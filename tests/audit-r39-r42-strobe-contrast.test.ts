@@ -995,19 +995,19 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       ).toBeLessThan(MAX_THROTTLED_DELTA_L);
     }
 
-    // Lifecycle resets clear chainSweepBrightCooldownMs on ALL 5 hooks
+    // [R68-P1-1] Direct reset & shutdown clear chainSweepBrightCooldownMs; live transitions preserve it
     s.chainSweepBrightCooldownMs = 200;
     s.resetTransientWorldFxPools();
     expect(s.chainSweepBrightCooldownMs).toBe(0);
     s.chainSweepBrightCooldownMs = 200;
     s.enterUpgradePhase();
-    expect(s.chainSweepBrightCooldownMs).toBe(0);
+    expect(s.chainSweepBrightCooldownMs).toBe(200);
     s.chainSweepBrightCooldownMs = 200;
     s.freezeEndPhaseVisuals('victory');
-    expect(s.chainSweepBrightCooldownMs).toBe(0);
+    expect(s.chainSweepBrightCooldownMs).toBe(200);
     s.chainSweepBrightCooldownMs = 200;
     s.startNewRun(4242);
-    expect(s.chainSweepBrightCooldownMs).toBe(0);
+    expect(s.chainSweepBrightCooldownMs).toBe(200);
     s.chainSweepBrightCooldownMs = 200;
     s.events.emit('shutdown');
     expect(s.chainSweepBrightCooldownMs).toBe(0);
@@ -1169,21 +1169,29 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       s.drawAsher(worldGfx, carapace, carapace.x, carapace.y, 1, 'standard');
       expect(worldGfx.strokePathCalls).toBe(0);
 
-      const glowTri = worldGfx.triangles.find((t) => t.color === 0x38bdf8)!;
-      expect(glowTri, `shield glow @ ${tier.label}`).toBeDefined();
+      const casingTri = worldGfx.triangles.find(
+        (t) => t.color === 0x0d1015 && (Math.abs(t.alpha - 0.78) < 1e-4 || Math.abs(t.alpha - 0.82) < 1e-4),
+      )!;
+      expect(casingTri, `shield dark casing @ ${tier.label}`).toBeDefined();
       const rimTri = worldGfx.triangles.find((t) => t.color === 0x5ea3cc || t.color === 0x7dd3fc)!;
       expect(rimTri, `shield rim @ ${tier.label}`).toBeDefined();
 
       if (!tier.flashEnabled) {
         expect(rimTri.color, 'non-Boss Flash-OFF must NOT leak raw 0x7dd3fc').toBe(0x5ea3cc);
         expect(rimTri.alpha).toBeCloseTo(0.92, 5);
-        expect(glowTri.alpha).toBeCloseTo(0.22, 5);
+        expect(casingTri.alpha).toBeCloseTo(0.78, 5);
       } else {
         expect(rimTri.color).toBe(0x7dd3fc);
         expect(rimTri.alpha).toBeCloseTo(0.96, 5);
-        expect(glowTri.alpha).toBeCloseTo(0.3, 5);
+        expect(casingTri.alpha).toBeCloseTo(0.82, 5);
       }
-      rimSamples.push({ tierLabel: tier.label, color: rimTri.color, alpha: rimTri.alpha });
+      rimSamples.push({
+        tierLabel: tier.label,
+        color: rimTri.color,
+        alpha: rimTri.alpha,
+        backingColor: casingTri.color,
+        backingAlpha: casingTri.alpha,
+      });
     }
     assertAuraContrastAndMonotonicity('nonBossShieldRim', rimSamples, auraPhases, MIN_WCAG_CR);
 
@@ -1238,17 +1246,17 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       expect(det).toBeDefined();
       const expectedBackAlpha = Math.min(0.95, Math.max(0, det.alpha * 1.32));
 
+      // [R75-F2] VolatileDetonation smoothly interpolates ringColor & heatRingColor across 0%..100% while preserving exact 0%/100% endpoints
+      if (tier.flashIntensity <= 0) {
+        expect(det.ringColor).toBe(VOLATILE_DETONATE_NON_FLASH_RING_COLOR);
+        expect(det.heatRingColor).toBe(VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR);
+      } else if (tier.flashIntensity >= 1) {
+        expect(det.ringColor).toBe(VOLATILE_DETONATE_FLASH_RING_COLOR);
+        expect(det.heatRingColor).toBe(VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR);
+      }
       const darkTris = fxGfx.triangles.filter((t) => t.color === 0x0d1015);
-      const ringFgTris = fxGfx.triangles.filter(
-        (t) =>
-          t.color === VOLATILE_DETONATE_NON_FLASH_RING_COLOR ||
-          t.color === VOLATILE_DETONATE_FLASH_RING_COLOR,
-      );
-      const heatFgTris = fxGfx.triangles.filter(
-        (t) =>
-          t.color === VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR ||
-          t.color === VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR,
-      );
+      const ringFgTris = fxGfx.triangles.filter((t) => t.color === det.ringColor);
+      const heatFgTris = fxGfx.triangles.filter((t) => t.color === det.heatRingColor);
 
       // Outer ring backing + heat ring backing + 6 shard backings (2 tris each = 12) => well over 40 dark tris
       expect(darkTris.length, `VolatileDetonation dark backing tris @ ${tier.label}`).toBeGreaterThanOrEqual(40);
@@ -1400,12 +1408,16 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       sw.elapsedMs = 0;
       fxGfx.clear();
       s.renderWorld(1);
-      const tri = fxGfx.triangles.find((t) => t.color === 0xb6c5d6 || t.color === 0xfbbf24)!;
+      const tri = fxGfx.triangles.find((t) => {
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        return cy >= 360 && cy <= 420 && t.color !== 0x1f242d && t.color !== 0x0d1015 && t.color !== 0xfef3c7;
+      })!;
       expect(tri, `ChainSweep bright arc @ ${tier.label}`).toBeDefined();
       sweepSamples.push({ tierLabel: tier.label, color: tri.color, alpha: tri.alpha });
     }
     expect(sweepSamples[0]!.color).toBe(0xb6c5d6);
     expect(sweepSamples[0]!.alpha).toBeCloseTo(0.74, 5);
+    expect(sweepSamples[sweepSamples.length - 1]!.color).toBe(0xfbbf24);
     assertAuraContrastAndMonotonicity('ChainSweep:bright', sweepSamples, auraPhases, MIN_WCAG_CR);
     for (const sw of s.chainSweeps) sw.active = false;
 
@@ -1465,8 +1477,8 @@ describe('R39-C R42 Strobe & Contrast Closure (R42-J1..J8 & Core R42-D1/D2)', ()
       // Sample at reticle pulse trough (sin = -1 -> t = 3 / (4 * 1.45) sec) for worst-case alpha
       const troughMs = (0.75 / 1.45) * 1000;
       drawDeliveryProjectile(g, mortarProj, tier.flashEnabled, tier.flashIntensity, troughMs);
-      // Outer reticle ring is emitted first (radius=68), inner countdown ring second (radius<68)
-      const outerTri = g.triangles[0]!;
+      // Outer foreground reticle ring is emitted first after 0x0d1015 dark backing pass (radius=68), inner countdown ring second (radius<68)
+      const outerTri = g.triangles.find((t) => t.color !== 0x0d1015)!;
       const innerTri = g.triangles.find((t) => t.color === outerTri.color && t.alpha < outerTri.alpha - 1e-4)!;
       expect(outerTri).toBeDefined();
       expect(innerTri).toBeDefined();

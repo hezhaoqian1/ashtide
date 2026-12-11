@@ -1,3 +1,7 @@
+import type { AshlingEliteAffixId } from '../data/ashlingsExpansion';
+
+export type { AshlingEliteAffixId } from '../data/ashlingsExpansion';
+
 export type WeaponKind =
   | 'heavy_cannon'
   | 'autocannon'
@@ -47,6 +51,7 @@ export interface RenderTurretSnapshot {
 export interface RenderEnemySnapshot {
   readonly id: string;
   readonly kind: EnemyArchetype;
+  readonly species?: string;
   readonly x: number;
   readonly y: number;
   readonly vx: number;
@@ -63,11 +68,19 @@ export interface RenderEnemySnapshot {
   readonly telegraphProgress?: number;
   readonly surgeActive?: boolean;
   readonly escortAuraRadius?: number;
+  readonly bulwarkAuraRadius?: number;
+  readonly enraged?: boolean;
+  readonly chargeRatio?: number;
+  readonly stopRange?: number;
+  readonly stunTicksLeft?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly shieldBlocksPierce?: boolean;
   readonly phaseTransitionActive?: boolean;
   readonly entranceActive?: boolean;
   readonly summonerBossId?: string;
   readonly shieldTetherActive?: boolean;
   readonly shieldTetherCount?: number;
+  readonly eliteAffix?: AshlingEliteAffixId;
 }
 
 export interface RenderProjectileSnapshot {
@@ -88,6 +101,7 @@ export interface RenderWorldSnapshot {
   readonly elapsedMs: number;
   readonly width: number;
   readonly height: number;
+  readonly defenseLineY?: number;
   readonly road: RenderRoadBounds;
   readonly phase: BattlePhase;
   readonly tide: number;
@@ -226,6 +240,7 @@ export interface RenderBossAbilityEvent {
   readonly y: number;
   readonly value: number;
   readonly backfireShieldDamage?: number;
+  readonly counterplayBreak?: boolean;
 }
 
 export type RenderSimEvent =

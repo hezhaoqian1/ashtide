@@ -5,6 +5,7 @@ import { clamp, clamp01, lerp } from './config';
 export const TURRET_VISUALS_ASPHALT_HEX = 0x25282f;
 
 export type ReturningBladePhase = 'outbound' | 'hover' | 'return';
+export type DeliveryProjectilePassMode = 'both' | 'backing' | 'foreground';
 
 /**
  * Minimal framework-light graphics surface structurally compatible with Phaser Graphics.
@@ -108,7 +109,7 @@ export interface TurretCameraShakePreset {
   readonly impactTrauma: number;
   /** Whether impacts/detonations may use the heavy directional shake envelope. */
   readonly heavyImpact: boolean;
-  /** Bounded peak offset in px (strictly <= 7.0 normal / <= 8.2 heavy). */
+  /** Bounded peak offset in px (strictly <= 5.0 normal / <= 6.5 heavy). */
   readonly maxOffsetPx: number;
   /** Bounded camera roll in radians (0 for non-heavy, strictly <= 0.003 rad max). */
   readonly maxRotationRad: number;
@@ -135,14 +136,47 @@ export const TURRET_FEEL_SAFETY_CAPS = Object.freeze({
   maxHitstopScale: 1.0,
   maxFireShakeTrauma: 0.32,
   maxDetonationShakeTrauma: 0.48,
-  maxNormalShakeOffsetPx: 7.0,
-  maxHeavyShakeOffsetPx: 8.2,
+  maxNormalShakeOffsetPx: 5.0,
+  maxHeavyShakeOffsetPx: 6.5,
   maxShakeRotationRad: 0.003,
 });
 
 const TWO_PI = Math.PI * 2;
 const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
 const MORTAR_RETICLE_PULSE_HZ = 1.45;
+// 4-fold tooth-pass frequency = 4 * spinRateRadPerMs * 1000 / TWO_PI (< 3.0 Hz WCAG 2.1 SC 2.3.1):
+// outbound: 0.0030 rad/ms -> 1.91 Hz; hot (hover/return): 0.0044 rad/ms -> 2.80 Hz
+const BLADE_OUTBOUND_SPIN_RAD_PER_MS = 0.003;
+const BLADE_HOT_SPIN_RAD_PER_MS = 0.0044;
+const BACKING_TRIANGLE_PAD_PX = 1.2;
+const BACKING_TRIANGLE_MAX_MITER = 16;
+const MORTAR_FIN_BASE_RATIO = 1.45;
+const MORTAR_FIN_TIP_RATIO = 0.4;
+const MORTAR_FIN_HALF_WIDTH_RATIO = 0.92;
+const SCATTER_DIAMOND_FRONT_RATIO = 1.35;
+const SCATTER_DIAMOND_BACK_RATIO = 0.95;
+const SCATTER_DIAMOND_HALF_W_RATIO = 0.85;
+const SCATTER_DIAMOND_FRONT_SIDE = Math.hypot(
+  SCATTER_DIAMOND_FRONT_RATIO,
+  SCATTER_DIAMOND_HALF_W_RATIO,
+);
+const SCATTER_DIAMOND_BACK_SIDE = Math.hypot(
+  SCATTER_DIAMOND_BACK_RATIO,
+  SCATTER_DIAMOND_HALF_W_RATIO,
+);
+const SCATTER_DIAMOND_FRONT_EXTEND_PX =
+  (BACKING_TRIANGLE_PAD_PX * SCATTER_DIAMOND_FRONT_SIDE) / SCATTER_DIAMOND_HALF_W_RATIO;
+const SCATTER_DIAMOND_BACK_EXTEND_PX =
+  (BACKING_TRIANGLE_PAD_PX * SCATTER_DIAMOND_BACK_SIDE) / SCATTER_DIAMOND_HALF_W_RATIO;
+const SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX =
+  (BACKING_TRIANGLE_PAD_PX * (SCATTER_DIAMOND_FRONT_SIDE + SCATTER_DIAMOND_BACK_SIDE)) /
+  (SCATTER_DIAMOND_FRONT_RATIO + SCATTER_DIAMOND_BACK_RATIO);
+const SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX =
+  (BACKING_TRIANGLE_PAD_PX *
+    (SCATTER_DIAMOND_BACK_RATIO * SCATTER_DIAMOND_FRONT_SIDE -
+      SCATTER_DIAMOND_FRONT_RATIO * SCATTER_DIAMOND_BACK_SIDE)) /
+  (SCATTER_DIAMOND_HALF_W_RATIO *
+    (SCATTER_DIAMOND_FRONT_RATIO + SCATTER_DIAMOND_BACK_RATIO));
 const BURN_ZONE_PULSE_HZ = 1.55;
 const BURN_ZONE_FLECK_COUNT = 6;
 const BURN_ZONE_SLAG_VEIN_COUNT = 4;
@@ -166,13 +200,20 @@ const BURN_ORBIT_SPARK_TABLE = new Float64Array([
 ]);
 
 // Industrial heavy-metal chassis tones matching src/render/palette.ts.
+const COLOR_PROJECTILE_CASING_DARK = 0x0d1015;
+// Batched WCAG 1.4.11 dark backing underneath steady ground cues (>= 3.05:1 over 2x Bulwark/Warder & #bc8025)
+const GROUND_CUE_BACKING_COLOR = COLOR_PROJECTILE_CASING_DARK;
+const GROUND_CUE_BACKING_ALPHA = 0.85;
+const GROUND_CUE_BACKING_PAD_PX = 2.0;
 const COLOR_CHASSIS_DARK = 0x11151d;
 const COLOR_CHASSIS_OUTLINE = 0x181c24;
 const COLOR_CHASSIS_SHADOW = 0x2b3038;
 const COLOR_CHASSIS_BASE = 0x4a525d;
 const COLOR_CHASSIS_MID = 0x5d6775;
+const COLOR_MORTAR_CASING = 0x687382;
 const COLOR_CHASSIS_STEEL = 0x7e8896;
 const COLOR_CHASSIS_BRIGHT = 0x9aa4b2;
+const COLOR_DART_ALLOY = 0xb6c0ce;
 const COLOR_CHASSIS_TRIM = 0xd9cbb5;
 
 // Thermal & emissive pairs guaranteeing WCAG 1.4.11 >= 3.0:1 over #25282f
@@ -300,7 +341,7 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
       fireTrauma: 0.24,
       impactTrauma: 0.34,
       heavyImpact: true,
-      maxOffsetPx: 7.0,
+      maxOffsetPx: 6.0,
       maxRotationRad: 0.002,
     }),
   }),
@@ -314,7 +355,7 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
       fireTrauma: 0.26,
       impactTrauma: 0.3,
       heavyImpact: true,
-      maxOffsetPx: 6.8,
+      maxOffsetPx: 5.8,
       maxRotationRad: 0.002,
     }),
   }),
@@ -342,7 +383,7 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
       fireTrauma: 0.16,
       impactTrauma: 0.44,
       heavyImpact: true,
-      maxOffsetPx: 8.0,
+      maxOffsetPx: 6.5,
       maxRotationRad: 0.0028,
     }),
   }),
@@ -460,12 +501,26 @@ function resolveMortarProgress(proj: DeliveryProjectileSnapshot): number {
 // A triangle (3 verts) clipped against 4 half-planes produces at most 7 vertices = 14 floats (<= 16).
 const CLIP_TRI_BUF_A = new Float64Array(16);
 const CLIP_TRI_BUF_B = new Float64Array(16);
+// Preallocated scratch for 4 sawblade teeth (4 * 6 = 24 floats: x0, y0, xTip, yTip, xBack, yBack).
+const BLADE_TOOTH_VERT_SCRATCH = new Float64Array(24);
+// Preallocated scratch for 4 kinked slag veins (4 * 7 = 28 floats: p0x, p0y, p1x, p1y, p2x, p2y, coreW).
+const BURN_SLAG_VEIN_SCRATCH = new Float64Array(BURN_ZONE_SLAG_VEIN_COUNT * 7);
 
 let activeClipEnabled = false;
 let activeClipMinX = 0;
 let activeClipMaxX = 0;
 let activeClipMinY = 0;
 let activeClipMaxY = 0;
+
+let pendingStyleActive = false;
+let pendingStyleColor = 0;
+let pendingStyleAlpha = 1;
+
+function setPendingFillStyle(color: number, alpha: number): void {
+  pendingStyleActive = true;
+  pendingStyleColor = color;
+  pendingStyleAlpha = alpha;
+}
 
 function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
@@ -641,6 +696,10 @@ export function fillClippedTriangle(
     return;
   }
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    if (pendingStyleActive) {
+      g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+      pendingStyleActive = false;
+    }
     g.fillTriangle(x0, y0, x1, y1, x2, y2);
     return;
   }
@@ -691,6 +750,10 @@ export function fillClippedTriangle(
     cur = next;
   }
 
+  if (pendingStyleActive) {
+    g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+    pendingStyleActive = false;
+  }
   const ax = cur[0]!;
   const ay = cur[1]!;
   for (let i = 1; i + 1 < count; i += 1) {
@@ -715,6 +778,10 @@ function emitTriangle(
   y2: number,
 ): void {
   if (!activeClipEnabled) {
+    if (pendingStyleActive) {
+      g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+      pendingStyleActive = false;
+    }
     g.fillTriangle(x0, y0, x1, y1, x2, y2);
     return;
   }
@@ -731,6 +798,148 @@ function emitTriangle(
     activeClipMinY,
     activeClipMaxY,
   );
+}
+
+/**
+ * Emits a zero-GC outward edge-normal offset backing triangle maintaining exact `padPx`
+ * perpendicular clearance along all 3 edges (winding-agnostic, overflow-safe, degenerate-guarded).
+ */
+function emitOffsetBackingTriangle(
+  g: GraphicsLike,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  padPx: number,
+  clip = true,
+): void {
+  if (
+    !Number.isFinite(ax) ||
+    !Number.isFinite(ay) ||
+    !Number.isFinite(bx) ||
+    !Number.isFinite(by) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(padPx)
+  ) {
+    return;
+  }
+  const abx = bx - ax;
+  const aby = by - ay;
+  const bcx = cx - bx;
+  const bcy = cy - by;
+  const cax = ax - cx;
+  const cay = ay - cy;
+  const lenAB = Math.hypot(abx, aby);
+  const lenBC = Math.hypot(bcx, bcy);
+  const lenCA = Math.hypot(cax, cay);
+  if (
+    !Number.isFinite(lenAB) ||
+    !Number.isFinite(lenBC) ||
+    !Number.isFinite(lenCA) ||
+    !(lenAB > 1e-6) ||
+    !(lenBC > 1e-6) ||
+    !(lenCA > 1e-6)
+  ) {
+    return;
+  }
+  const uABx = abx / lenAB;
+  const uABy = aby / lenAB;
+  const uBCx = bcx / lenBC;
+  const uBCy = bcy / lenBC;
+  const uCAx = cax / lenCA;
+  const uCAy = cay / lenCA;
+  // Signed sin(angle at A) = cross(uAB, -uCA) matches sign of cross(B-A, C-A) without overflow.
+  const sinA = uABy * uCAx - uABx * uCAy;
+  if (!(Math.abs(sinA) > 1e-6) || !(Math.abs(sinA) * lenAB * lenCA > 1e-8)) {
+    return;
+  }
+  if (!(padPx > 0)) {
+    if (clip) {
+      emitTriangle(g, ax, ay, bx, by, cx, cy);
+    } else {
+      g.fillTriangle(ax, ay, bx, by, cx, cy);
+    }
+    return;
+  }
+
+  const sign = sinA > 0 ? 1 : -1;
+  const nABx = sign * uABy;
+  const nABy = -sign * uABx;
+  const nBCx = sign * uBCy;
+  const nBCy = -sign * uBCx;
+  const nCAx = sign * uCAy;
+  const nCAy = -sign * uCAx;
+
+  const maxMiterLen = padPx * BACKING_TRIANGLE_MAX_MITER;
+  const maxMiterSq = maxMiterLen * maxMiterLen;
+  const minDenom = 1e-6;
+
+  // Vertex A (intersection of outward-offset lines CA and AB): nCA·ΔA = nAB·ΔA = padPx
+  const denomA = 1 + nCAx * nABx + nCAy * nABy;
+  if (!(denomA > minDenom)) {
+    return;
+  }
+  let dAx = (padPx * (nCAx + nABx)) / denomA;
+  let dAy = (padPx * (nCAy + nABy)) / denomA;
+  const magASq = dAx * dAx + dAy * dAy;
+  if (magASq > maxMiterSq) {
+    const scale = maxMiterLen / Math.sqrt(magASq);
+    dAx *= scale;
+    dAy *= scale;
+  }
+
+  // Vertex B (intersection of outward-offset lines AB and BC)
+  const denomB = 1 + nABx * nBCx + nABy * nBCy;
+  if (!(denomB > minDenom)) {
+    return;
+  }
+  let dBx = (padPx * (nABx + nBCx)) / denomB;
+  let dBy = (padPx * (nABy + nBCy)) / denomB;
+  const magBSq = dBx * dBx + dBy * dBy;
+  if (magBSq > maxMiterSq) {
+    const scale = maxMiterLen / Math.sqrt(magBSq);
+    dBx *= scale;
+    dBy *= scale;
+  }
+
+  // Vertex C (intersection of outward-offset lines BC and CA)
+  const denomC = 1 + nBCx * nCAx + nBCy * nCAy;
+  if (!(denomC > minDenom)) {
+    return;
+  }
+  let dCx = (padPx * (nBCx + nCAx)) / denomC;
+  let dCy = (padPx * (nBCy + nCAy)) / denomC;
+  const magCSq = dCx * dCx + dCy * dCy;
+  if (magCSq > maxMiterSq) {
+    const scale = maxMiterLen / Math.sqrt(magCSq);
+    dCx *= scale;
+    dCy *= scale;
+  }
+
+  const ox0 = ax + dAx;
+  const oy0 = ay + dAy;
+  const ox1 = bx + dBx;
+  const oy1 = by + dBy;
+  const ox2 = cx + dCx;
+  const oy2 = cy + dCy;
+  if (
+    !Number.isFinite(ox0) ||
+    !Number.isFinite(oy0) ||
+    !Number.isFinite(ox1) ||
+    !Number.isFinite(oy1) ||
+    !Number.isFinite(ox2) ||
+    !Number.isFinite(oy2)
+  ) {
+    return;
+  }
+  if (clip) {
+    emitTriangle(g, ox0, oy0, ox1, oy1, ox2, oy2);
+  } else {
+    g.fillTriangle(ox0, oy0, ox1, oy1, ox2, oy2);
+  }
 }
 
 function fillQuad(
@@ -818,7 +1027,28 @@ function fillThickLine(
   const invLen = (width * 0.5) / Math.sqrt(lenSq);
   const nx = -dy * invLen;
   const ny = dx * invLen;
-  g.fillStyle(color, alpha);
+  setPendingFillStyle(color, alpha);
+  fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+  pendingStyleActive = false;
+}
+
+function fillThickLineStyled(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (!(lenSq > 1e-8) || !(width > 0)) {
+    return;
+  }
+  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const nx = -dy * invLen;
+  const ny = dx * invLen;
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
 }
 
@@ -1006,6 +1236,7 @@ function fillBurnZoneVisualTone(
   flashVisible: boolean,
   flashIntensity: number,
   timeMs: number,
+  reducedMotion = false,
 ): MutableBurnZoneVisualTone {
   const safeMax = finiteOr(maxTicks, 0);
   const safeRem = finiteOr(remainingTicks, 0);
@@ -1021,8 +1252,11 @@ function fillBurnZoneVisualTone(
   const lifeRatio = clamp01(safeRem / safeMax);
   const fade = lifeRatio >= 0.15 ? 1 : lifeRatio / 0.15;
   const effFlash = effectiveFlash(flashVisible, flashIntensity);
-  const timeSec = finiteOr(timeMs, 0) * 0.001;
-  const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ) : 0;
+  const timeSec = reducedMotion ? 0 : finiteOr(timeMs, 0) * 0.001;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
+      : 0;
 
   out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
   out.rimAlpha = clamp((0.78 + (0.08 + 0.08 * pulse01) * effFlash) * fade, 0, 0.96);
@@ -1042,6 +1276,7 @@ export function resolveBurnZoneVisualTone(
   flashVisible: boolean,
   flashIntensity: number,
   timeMs: number,
+  reducedMotion = false,
 ): BurnZoneVisualTone {
   return fillBurnZoneVisualTone(
     { rimColor: 0, rimAlpha: 0, fleckColor: 0, fleckAlpha: 0, fade: 0 },
@@ -1050,6 +1285,7 @@ export function resolveBurnZoneVisualTone(
     flashVisible,
     flashIntensity,
     timeMs,
+    reducedMotion,
   );
 }
 
@@ -1107,20 +1343,21 @@ export function drawTurretBarrelProfile(
 
   switch (delivery) {
     case 'rapid_stream': {
-      // 骤雨: twin-rail rotary autocannon with ventilated heat shroud
+      // 骤雨: twin-rail rotary autocannon emerging from ventilated heat shroud
       const s = 6 - safeRecoil;
+      // Twin parallel rotary autocannon barrels painted BEFORE shroud so dark barrel outlines never slice glowing shroud louvers
+      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, -3.9, 2.0, barrelSteel);
+      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, 3.9, 2.0, barrelSteel);
+      // Armored ventilated heat shroud over rear barrel stubs
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 21, 0, 8.6, shroudMetal);
       // Recessed dark thermal vent cavity along shroud
       g.fillStyle(COLOR_CHASSIS_DARK, 1);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 3, s + 19, 0, 4.6);
-      // 3 ventilated heat louver slots glowing with thermal state
+      // 3 ventilated heat louver slots glowing with thermal state (100% unobstructed)
       g.fillStyle(thermal.color, thermal.alpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 4.5, s + 7.2, 0, 3.6);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9.2, s + 11.9, 0, 3.6);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 13.9, s + 16.6, 0, 3.6);
-      // Twin parallel rotary autocannon barrels
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, -3.9, 2.0, barrelSteel);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, 3.9, 2.0, barrelSteel);
       // Forward rotary stabilizer clamp collar
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24, s + 27.5, 0, 6.4, COLOR_CHASSIS_TRIM);
       // Recessed dark groove + central thermal tracer rail between barrels (WCAG >= 4.8:1 over 0x11151d)
@@ -1219,20 +1456,21 @@ export function drawTurretBarrelProfile(
         g.fillStyle(thermal.color, thermal.alpha);
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.7, ax + 2.5, 0, hw - 0.9);
       }
-      // Dark spearhead base collar seating razor spearhead cleanly on top without steel overlap (WCAG >= 4.8:1)
+      // Dark spearhead base collar + exact +1.2px 0x0d1015 normal-offset backing seating razor spearhead cleanly (WCAG >= 5.9:1, strict 2-Pass)
       const tipBase = s + 41;
       const tipEnd = s + 48.5;
+      const tipAx = safeCx + cos * tipBase + perpX * 2.8;
+      const tipAy = safeCy + sin * tipBase + perpY * 2.8;
+      const tipBx = safeCx + cos * tipEnd;
+      const tipBy = safeCy + sin * tipEnd;
+      const tipCx = safeCx + cos * tipBase - perpX * 2.8;
+      const tipCy = safeCy + sin * tipBase - perpY * 2.8;
       g.fillStyle(COLOR_CHASSIS_DARK, 1);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 40.6, s + 42.2, 0, 3.0);
+      g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+      emitOffsetBackingTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy, BACKING_TRIANGLE_PAD_PX, false);
       g.fillStyle(thermal.color, thermal.alpha);
-      g.fillTriangle(
-        safeCx + cos * tipBase + perpX * 2.8,
-        safeCy + sin * tipBase + perpY * 2.8,
-        safeCx + cos * tipEnd,
-        safeCy + sin * tipEnd,
-        safeCx + cos * tipBase - perpX * 2.8,
-        safeCy + sin * tipBase - perpY * 2.8,
-      );
+      g.fillTriangle(tipAx, tipAy, tipBx, tipBy, tipCx, tipCy);
       break;
     }
 
@@ -1273,7 +1511,10 @@ export function drawTurretBarrelProfile(
       // Wide forked launcher rail arms framing an open cradle
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, -9.8, 2.3, barrelSteel);
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, 9.8, 2.3, barrelSteel);
-      // Beveled inward launcher rail prongs at the fork tips
+      // Beveled inward launcher rail prongs at the fork tips (strict 2-Pass: dark 0x181c24 backing before bright trim)
+      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
+      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, -9.2);
+      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
       g.fillStyle(COLOR_CHASSIS_TRIM, 1);
       fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, -9.2);
       fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
@@ -1293,19 +1534,47 @@ export function drawTurretBarrelProfile(
       fillPolyDisk(g, discX, discY, discR + 1.1, UNIT_CIRCLE_8);
       g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
       fillPolyDisk(g, discX, discY, discR, UNIT_CIRCLE_8);
-      // 4 protruding sawblade teeth on the loaded disc (dark collar under tooth bases keeps full base WCAG >= 4.8:1)
-      g.fillStyle(thermal.color, thermal.alpha);
+      // 4 protruding sawblade teeth on the loaded disc (strict 2-Pass: +1.2px 0x0d1015 normal-offset backing before all foreground teeth, WCAG >= 5.9:1)
+      g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
       for (let t = 0; t < 4; t += 1) {
         const a = safeAngle + t * (Math.PI * 0.5) + 0.35;
         const aNext = a + 0.42;
         const tipA = a + 0.16;
+        const x0 = discX + Math.cos(a) * (discR - 0.1);
+        const y0 = discY + Math.sin(a) * (discR - 0.1);
+        const xTip = discX + Math.cos(tipA) * (discR + 2.9);
+        const yTip = discY + Math.sin(tipA) * (discR + 2.9);
+        const xBack = discX + Math.cos(aNext) * (discR - 0.1);
+        const yBack = discY + Math.sin(aNext) * (discR - 0.1);
+        const base = t * 6;
+        BLADE_TOOTH_VERT_SCRATCH[base] = x0;
+        BLADE_TOOTH_VERT_SCRATCH[base + 1] = y0;
+        BLADE_TOOTH_VERT_SCRATCH[base + 2] = xTip;
+        BLADE_TOOTH_VERT_SCRATCH[base + 3] = yTip;
+        BLADE_TOOTH_VERT_SCRATCH[base + 4] = xBack;
+        BLADE_TOOTH_VERT_SCRATCH[base + 5] = yBack;
+        emitOffsetBackingTriangle(
+          g,
+          x0,
+          y0,
+          xTip,
+          yTip,
+          xBack,
+          yBack,
+          BACKING_TRIANGLE_PAD_PX,
+          false,
+        );
+      }
+      g.fillStyle(thermal.color, thermal.alpha);
+      for (let t = 0; t < 4; t += 1) {
+        const base = t * 6;
         g.fillTriangle(
-          discX + Math.cos(a) * (discR - 0.1),
-          discY + Math.sin(a) * (discR - 0.1),
-          discX + Math.cos(tipA) * (discR + 2.9),
-          discY + Math.sin(tipA) * (discR + 2.9),
-          discX + Math.cos(aNext) * (discR - 0.1),
-          discY + Math.sin(aNext) * (discR - 0.1),
+          BLADE_TOOTH_VERT_SCRATCH[base]!,
+          BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
+          BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
+          BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
+          BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
+          BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
         );
       }
       // Dark recessed rim groove + heated rim ring + central slotted arbor hole (WCAG >= 4.8:1 over 0x11151d)
@@ -1324,6 +1593,9 @@ export function drawTurretBarrelProfile(
  * Renders unmistakable, zero-earcut projectile visuals for all 6 canonical turret deliveries,
  * including parabolic mortar arc scaling + ground impact reticle and spinning 4-tooth sawblade
  * phases (`outbound` vs hotter `hover`/`return`).
+ *
+ * `passMode` (`'both' | 'backing' | 'foreground'`, default `'both'`) allows callers with dense
+ * overlapping projectiles to emit all dark backings/shadows globally before all bright foregrounds.
  */
 export function drawDeliveryProjectile(
   g: GraphicsLike,
@@ -1333,6 +1605,8 @@ export function drawDeliveryProjectile(
   timeMs: number,
   clipBounds?: TurretClipBounds,
   reticleClipBounds?: TurretClipBounds,
+  reducedMotion = false,
+  passMode: DeliveryProjectilePassMode = 'both',
 ): void {
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
@@ -1368,6 +1642,14 @@ export function drawDeliveryProjectile(
   const baseClipMinY = activeClipMinY;
   const baseClipMaxY = activeClipMaxY;
 
+  const prevPendingStyleActive = pendingStyleActive;
+  const prevPendingStyleColor = pendingStyleColor;
+  const prevPendingStyleAlpha = pendingStyleAlpha;
+  pendingStyleActive = false;
+
+  const drawBacking = passMode !== 'foreground';
+  const drawForeground = passMode !== 'backing';
+
   try {
     const px = finiteOr(proj.x, 0);
     const py = finiteOr(proj.y, 0);
@@ -1390,33 +1672,52 @@ export function drawDeliveryProjectile(
       case 'rapid_stream': {
         // Crisp rapid autocannon tracer bolt
         const tailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0);
-        const outerColor = isRedline
-          ? lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_REDLINE_FLASH, effFlash)
-          : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
-        const outerAlpha = lerp(0.84, 0.94, effFlash);
-        const coreColor = lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
-        const coreAlpha = lerp(0.9, 1.0, effFlash);
+        const outerW = isRedline ? 6.2 : 4.4;
+        const coreW = isRedline ? 3.2 : 2.3;
 
-        fillThickLine(
-          g,
-          px - dirX * tailLen,
-          py - dirY * tailLen,
-          px + dirX * (radius * 1.15),
-          py + dirY * (radius * 1.15),
-          isRedline ? 6.2 : 4.4,
-          outerColor,
-          outerAlpha,
-        );
-        fillThickLine(
-          g,
-          px - dirX * (tailLen * 0.58),
-          py - dirY * (tailLen * 0.58),
-          px + dirX * (radius * 1.25),
-          py + dirY * (radius * 1.25),
-          isRedline ? 3.2 : 2.3,
-          coreColor,
-          coreAlpha,
-        );
+        if (drawBacking) {
+          // Pass 1: Batched 0x0d1015 dark backing underneath tracer bolt & core tip (single fillStyle, +2.0px)
+          setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
+          fillThickLineStyled(
+            g,
+            px - dirX * tailLen,
+            py - dirY * tailLen,
+            px + dirX * (radius * 1.25),
+            py + dirY * (radius * 1.25),
+            outerW + GROUND_CUE_BACKING_PAD_PX,
+          );
+        }
+
+        if (drawForeground) {
+          const outerColor = isRedline
+            ? lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash)
+            : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
+          const outerAlpha = lerp(0.84, 0.94, effFlash);
+          const coreColor = lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
+          const coreAlpha = lerp(0.9, 1.0, effFlash);
+
+          // Pass 2: Foreground outer bolt + incandescent tracer core
+          fillThickLine(
+            g,
+            px - dirX * tailLen,
+            py - dirY * tailLen,
+            px + dirX * (radius * 1.15),
+            py + dirY * (radius * 1.15),
+            outerW,
+            outerColor,
+            outerAlpha,
+          );
+          fillThickLine(
+            g,
+            px - dirX * (tailLen * 0.58),
+            py - dirY * (tailLen * 0.58),
+            px + dirX * (radius * 1.25),
+            py + dirY * (radius * 1.25),
+            coreW,
+            coreColor,
+            coreAlpha,
+          );
+        }
         break;
       }
 
@@ -1425,197 +1726,283 @@ export function drawDeliveryProjectile(
         const wakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0);
         const bodyLen = Math.max(16, radius * 2.4);
         const halfW = Math.max(3.6, radius * 0.72);
-        const wakeColor = lerpColorHex(0xf5a646, 0xfdce52, effFlash);
-        const wakeAlpha = lerp(0.84, 0.94, effFlash);
-        const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
-        const coreAlpha = lerp(0.92, 1.0, effFlash);
 
-        // Tapered molten wake flare behind tungsten dart
-        g.fillStyle(wakeColor, wakeAlpha);
-        emitTriangle(
-          g,
-          px - dirX * wakeLen,
-          py - dirY * wakeLen,
-          px - dirX * 4 + perpX * (halfW * 1.35),
-          py - dirY * 4 + perpY * (halfW * 1.35),
-          px - dirX * 4 - perpX * (halfW * 1.35),
-          py - dirY * 4 - perpY * (halfW * 1.35),
-        );
-        // Heavy armored tungsten dart body + stabilizer fins
-        g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
-        fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
-        // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
-        fillThickLine(
-          g,
-          px - dirX * (bodyLen * 0.55),
-          py - dirY * (bodyLen * 0.55),
-          px + dirX * (bodyLen * 0.36),
-          py + dirY * (bodyLen * 0.36),
-          4.6,
-          COLOR_CHASSIS_DARK,
-          1,
-        );
-        // Sharp armor-piercing dart nosecone
-        g.fillStyle(coreColor, coreAlpha);
-        emitTriangle(
-          g,
-          px + dirX * (bodyLen * 0.3) + perpX * halfW,
-          py + dirY * (bodyLen * 0.3) + perpY * halfW,
-          px + dirX * (bodyLen * 0.95),
-          py + dirY * (bodyLen * 0.95),
-          px + dirX * (bodyLen * 0.3) - perpX * halfW,
-          py + dirY * (bodyLen * 0.3) - perpY * halfW,
-        );
-        // Blazing internal tungsten spine
-        fillThickLine(
-          g,
-          px - dirX * (wakeLen * 0.55),
-          py - dirY * (wakeLen * 0.55),
-          px + dirX * (bodyLen * 0.75),
-          py + dirY * (bodyLen * 0.75),
-          3.0,
-          coreColor,
-          coreAlpha,
-        );
+        const wakeAx = px - dirX * wakeLen;
+        const wakeAy = py - dirY * wakeLen;
+        const wakeBx = px - dirX * 4 + perpX * (halfW * 1.35);
+        const wakeBy = py - dirY * 4 + perpY * (halfW * 1.35);
+        const wakeCx = px - dirX * 4 - perpX * (halfW * 1.35);
+        const wakeCy = py - dirY * 4 - perpY * (halfW * 1.35);
+        const noseAx = px + dirX * (bodyLen * 0.3) + perpX * halfW;
+        const noseAy = py + dirY * (bodyLen * 0.3) + perpY * halfW;
+        const noseBx = px + dirX * (bodyLen * 0.95);
+        const noseBy = py + dirY * (bodyLen * 0.95);
+        const noseCx = px + dirX * (bodyLen * 0.3) - perpX * halfW;
+        const noseCy = py + dirY * (bodyLen * 0.3) - perpY * halfW;
+
+        if (drawBacking) {
+          // Pass 1: Batched 0x0d1015 dark backing underneath molten wake, nosecone & trailing spine (+1.2px exact edge-normal offset),
+          // followed by opaque 0x0d1015 outer dart casing strictly before Pass-2 molten wake & alloy body.
+          setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
+          emitOffsetBackingTriangle(g, wakeAx, wakeAy, wakeBx, wakeBy, wakeCx, wakeCy, BACKING_TRIANGLE_PAD_PX);
+          emitOffsetBackingTriangle(g, noseAx, noseAy, noseBx, noseBy, noseCx, noseCy, BACKING_TRIANGLE_PAD_PX);
+          fillThickLineStyled(
+            g,
+            px - dirX * (wakeLen * 0.55),
+            py - dirY * (wakeLen * 0.55),
+            px + dirX * (bodyLen * 0.75),
+            py + dirY * (bodyLen * 0.75),
+            3.0 + GROUND_CUE_BACKING_PAD_PX,
+          );
+          setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+          fillRotatedTrapezoid(
+            g,
+            px,
+            py,
+            dirX,
+            dirY,
+            perpX,
+            perpY,
+            -bodyLen * 0.55 - 1.2,
+            halfW * 0.85 + 1.2,
+            bodyLen * 0.35 + 1.0,
+            halfW * 0.65 + 1.2,
+          );
+        }
+
+        if (drawForeground) {
+          const wakeColor = lerpColorHex(0xf5a646, 0xfdce52, effFlash);
+          const wakeAlpha = lerp(0.84, 0.94, effFlash);
+          const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
+          const coreAlpha = lerp(0.92, 1.0, effFlash);
+
+          // Pass 2: Tapered molten wake flare behind tungsten dart -> lifted dart alloy body (>= 3.05:1 over 2x Bulwark) -> recessed accelerator channel -> nosecone & spine
+          setPendingFillStyle(wakeColor, wakeAlpha);
+          emitTriangle(g, wakeAx, wakeAy, wakeBx, wakeBy, wakeCx, wakeCy);
+          setPendingFillStyle(COLOR_DART_ALLOY, 1);
+          fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
+          // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
+          fillThickLine(
+            g,
+            px - dirX * (bodyLen * 0.55),
+            py - dirY * (bodyLen * 0.55),
+            px + dirX * (bodyLen * 0.36),
+            py + dirY * (bodyLen * 0.36),
+            4.6,
+            COLOR_CHASSIS_DARK,
+            1,
+          );
+          // Sharp armor-piercing dart nosecone + blazing internal tungsten spine (batched coreColor fillStyle)
+          setPendingFillStyle(coreColor, coreAlpha);
+          emitTriangle(g, noseAx, noseAy, noseBx, noseBy, noseCx, noseCy);
+          fillThickLineStyled(
+            g,
+            px - dirX * (wakeLen * 0.55),
+            py - dirY * (wakeLen * 0.55),
+            px + dirX * (bodyLen * 0.75),
+            py + dirY * (bodyLen * 0.75),
+            3.0,
+          );
+        }
         break;
       }
 
       case 'breach_scatter': {
         // 裂口: hot staggered buckshot ember shards
-        const glowColor = lerpColorHex(BURN_RIM_STEADY, THERMAL_WARM_FLASH, effFlash);
-        const glowAlpha = lerp(0.78, 0.94, effFlash);
-        const coreColor = lerpColorHex(0xf7c96e, 0xfff3c4, effFlash);
-        const coreAlpha = lerp(0.9, 1.0, effFlash);
         const shardR = Math.max(4.5, radius * 0.95);
-
-        // Short wide hot buckshot fan wake
-        g.fillStyle(glowColor, glowAlpha);
-        emitTriangle(
-          g,
-          px - dirX * 16 + perpX * (shardR * 1.25),
-          py - dirY * 16 + perpY * (shardR * 1.25),
-          px + dirX * (shardR * 1.2),
-          py + dirY * (shardR * 1.2),
-          px - dirX * 16 - perpX * (shardR * 1.25),
-          py - dirY * 16 - perpY * (shardR * 1.25),
-        );
-        // Jagged primary buckshot diamond shard
-        g.fillStyle(coreColor, coreAlpha);
-        fillQuad(
-          g,
-          px + dirX * (shardR * 1.35),
-          py + dirY * (shardR * 1.35),
-          px + perpX * (shardR * 0.85),
-          py + perpY * (shardR * 0.85),
-          px - dirX * (shardR * 0.95),
-          py - dirY * (shardR * 0.95),
-          px - perpX * (shardR * 0.85),
-          py - perpY * (shardR * 0.85),
-        );
-        // Two staggered trailing hot slag splinters
         const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
         const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
         const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
         const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
-        g.fillStyle(glowColor, glowAlpha);
-        emitTriangle(
-          g,
-          s1x + dirX * 3.8,
-          s1y + dirY * 3.8,
-          s1x - dirX * 3.0 + perpX * 2.2,
-          s1y - dirY * 3.0 + perpY * 2.2,
-          s1x - dirX * 3.0 - perpX * 2.2,
-          s1y - dirY * 3.0 - perpY * 2.2,
-        );
-        emitTriangle(
-          g,
-          s2x + dirX * 3.5,
-          s2y + dirY * 3.5,
-          s2x - dirX * 2.8 + perpX * 2.0,
-          s2y - dirY * 2.8 + perpY * 2.0,
-          s2x - dirX * 2.8 - perpX * 2.0,
-          s2y - dirY * 2.8 - perpY * 2.0,
-        );
+
+        const fanAx = px - dirX * 16 + perpX * (shardR * 1.25);
+        const fanAy = py - dirY * 16 + perpY * (shardR * 1.25);
+        const fanBx = px + dirX * (shardR * 1.2);
+        const fanBy = py + dirY * (shardR * 1.2);
+        const fanCx = px - dirX * 16 - perpX * (shardR * 1.25);
+        const fanCy = py - dirY * 16 - perpY * (shardR * 1.25);
+        const s1Ax = s1x + dirX * 3.8;
+        const s1Ay = s1y + dirY * 3.8;
+        const s1Bx = s1x - dirX * 3.0 + perpX * 2.2;
+        const s1By = s1y - dirY * 3.0 + perpY * 2.2;
+        const s1Cx = s1x - dirX * 3.0 - perpX * 2.2;
+        const s1Cy = s1y - dirY * 3.0 - perpY * 2.2;
+        const s2Ax = s2x + dirX * 3.5;
+        const s2Ay = s2y + dirY * 3.5;
+        const s2Bx = s2x - dirX * 2.8 + perpX * 2.0;
+        const s2By = s2y - dirY * 2.8 + perpY * 2.0;
+        const s2Cx = s2x - dirX * 2.8 - perpX * 2.0;
+        const s2Cy = s2y - dirY * 2.8 - perpY * 2.0;
+        const diamFront = shardR * SCATTER_DIAMOND_FRONT_RATIO;
+        const diamBack = shardR * SCATTER_DIAMOND_BACK_RATIO;
+        const diamHalfW = shardR * SCATTER_DIAMOND_HALF_W_RATIO;
+        const diamBkHalfW = diamHalfW + SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX;
+
+        if (drawBacking) {
+          // Pass 1: Batched 0x0d1015 dark backing underneath buckshot fan, primary diamond & splinters (exact +1.2px edge-normal offset)
+          setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
+          emitOffsetBackingTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy, BACKING_TRIANGLE_PAD_PX);
+          fillQuad(
+            g,
+            px + dirX * (diamFront + SCATTER_DIAMOND_FRONT_EXTEND_PX),
+            py + dirY * (diamFront + SCATTER_DIAMOND_FRONT_EXTEND_PX),
+            px + dirX * SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX + perpX * diamBkHalfW,
+            py + dirY * SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX + perpY * diamBkHalfW,
+            px - dirX * (diamBack + SCATTER_DIAMOND_BACK_EXTEND_PX),
+            py - dirY * (diamBack + SCATTER_DIAMOND_BACK_EXTEND_PX),
+            px + dirX * SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX - perpX * diamBkHalfW,
+            py + dirY * SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX - perpY * diamBkHalfW,
+          );
+          emitOffsetBackingTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy, BACKING_TRIANGLE_PAD_PX);
+          emitOffsetBackingTriangle(g, s2Ax, s2Ay, s2Bx, s2By, s2Cx, s2Cy, BACKING_TRIANGLE_PAD_PX);
+        }
+
+        if (drawForeground) {
+          const glowColor = lerpColorHex(BURN_RIM_STEADY, THERMAL_WARM_FLASH, effFlash);
+          const glowAlpha = lerp(0.78, 0.94, effFlash);
+          const coreColor = lerpColorHex(0xf7c96e, 0xfff3c4, effFlash);
+          const coreAlpha = lerp(0.9, 1.0, effFlash);
+
+          // Pass 2: Short wide hot buckshot fan wake + jagged diamond + trailing splinters
+          setPendingFillStyle(glowColor, glowAlpha);
+          emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
+          // Jagged primary buckshot diamond shard
+          setPendingFillStyle(coreColor, coreAlpha);
+          fillQuad(
+            g,
+            px + dirX * diamFront,
+            py + dirY * diamFront,
+            px + perpX * diamHalfW,
+            py + perpY * diamHalfW,
+            px - dirX * diamBack,
+            py - dirY * diamBack,
+            px - perpX * diamHalfW,
+            py - perpY * diamHalfW,
+          );
+          // Two staggered trailing hot slag splinters
+          setPendingFillStyle(glowColor, glowAlpha);
+          emitTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy);
+          emitTriangle(g, s2Ax, s2Ay, s2Bx, s2By, s2Cx, s2Cy);
+        }
         break;
       }
 
       case 'escalating_lance': {
-        // 贯灰: razor-thin cyan/amber-gold magnetic spear intensifying with piercedCount
+        // 贯灰: bold cyan/amber-gold magnetic spear with lead stabilization collar & pierce escalation
         const pierced = Math.max(0, Math.trunc(finiteOr(proj.piercedCount, 0)));
         const ramp = clamp01(pierced / 5);
-        const spearLen = 34 + ramp * 22 + (isRedline ? 6 : 0);
-        const sheathW = 3.2 + ramp * 2.8;
-        const coreW = 1.6 + ramp * 1.4;
+        const spearLen = 38 + ramp * 22 + (isRedline ? 6 : 0);
+        const sheathW = 5.2 + ramp * 2.6;
+        const coreW = 2.2 + ramp * 1.4;
+        // Always render 1 lead magnetic stabilization collar at pierced=0 so the lance reads distinctly over the 6px center dash,
+        // escalating to 2..4 electrostatic penetration chevrons as piercedCount climbs.
+        const chevronCount = Math.min(4, 1 + pierced);
+        const chevronW = 2.0;
 
-        const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, LANCE_GOLD_STEADY, ramp);
-        const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, LANCE_GOLD_FLASH, ramp);
-        const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
-        const outerAlpha = lerp(0.78, 0.95, effFlash);
+        const spearHalfW = sheathW * 0.84;
+        const spearAx = px + dirX * 8 + perpX * spearHalfW;
+        const spearAy = py + dirY * 8 + perpY * spearHalfW;
+        const spearBx = px + dirX * 21;
+        const spearBy = py + dirY * 21;
+        const spearCx = px + dirX * 8 - perpX * spearHalfW;
+        const spearCy = py + dirY * 8 - perpY * spearHalfW;
 
-        const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, ramp);
-        const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, ramp);
-        const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
-        const coreAlpha = lerp(0.92, 1.0, effFlash);
+        if (drawBacking) {
+          // Pass 1: Batched 0x0d1015 dark backing underneath lance sheath (capped at +11 inside spearhead), spearhead (+1.2px exact edge-normal) & chevrons (single fillStyle)
+          setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
+          fillThickLineStyled(
+            g,
+            px - dirX * spearLen,
+            py - dirY * spearLen,
+            px + dirX * 11,
+            py + dirY * 11,
+            sheathW + GROUND_CUE_BACKING_PAD_PX,
+          );
+          emitOffsetBackingTriangle(g, spearAx, spearAy, spearBx, spearBy, spearCx, spearCy, BACKING_TRIANGLE_PAD_PX);
+          for (let c = 0; c < chevronCount; c += 1) {
+            const back = 6 + c * 9;
+            const wing = 6.2 + ramp * 3.0 - c * 0.55;
+            const cxPt = px - dirX * back;
+            const cyPt = py - dirY * back;
+            fillThickLineStyled(
+              g,
+              cxPt + dirX * 3.6,
+              cyPt + dirY * 3.6,
+              cxPt - dirX * 3.8 + perpX * wing,
+              cyPt - dirY * 3.8 + perpY * wing,
+              chevronW + GROUND_CUE_BACKING_PAD_PX,
+            );
+            fillThickLineStyled(
+              g,
+              cxPt + dirX * 3.6,
+              cyPt + dirY * 3.6,
+              cxPt - dirX * 3.8 - perpX * wing,
+              cyPt - dirY * 3.8 - perpY * wing,
+              chevronW + GROUND_CUE_BACKING_PAD_PX,
+            );
+          }
+        }
 
-        // Long razor magnetic needle sheath
-        fillThickLine(
-          g,
-          px - dirX * spearLen,
-          py - dirY * spearLen,
-          px + dirX * 14,
-          py + dirY * 14,
-          sheathW,
-          outerColor,
-          outerAlpha,
-        );
-        // Needle spearhead triangle
-        g.fillStyle(coreColor, coreAlpha);
-        emitTriangle(
-          g,
-          px + dirX * 8 + perpX * (sheathW * 0.72),
-          py + dirY * 8 + perpY * (sheathW * 0.72),
-          px + dirX * 20,
-          py + dirY * 20,
-          px + dirX * 8 - perpX * (sheathW * 0.72),
-          py + dirY * 8 - perpY * (sheathW * 0.72),
-        );
-        // Incandescent needle spine
-        fillThickLine(
-          g,
-          px - dirX * (spearLen * 0.8),
-          py - dirY * (spearLen * 0.8),
-          px + dirX * 16,
-          py + dirY * 16,
-          coreW,
-          coreColor,
-          coreAlpha,
-        );
-        // Escalating electrostatic penetration chevrons (1..3 rings as piercedCount climbs)
-        const chevronCount = Math.min(3, pierced);
-        for (let c = 0; c < chevronCount; c += 1) {
-          const back = 6 + c * 9;
-          const wing = 4.6 + ramp * 3.2 - c * 0.6;
-          const cxPt = px - dirX * back;
-          const cyPt = py - dirY * back;
+        if (drawForeground) {
+          const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, LANCE_GOLD_STEADY, ramp);
+          const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, LANCE_GOLD_FLASH, ramp);
+          const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
+          const outerAlpha = lerp(0.78, 0.95, effFlash);
+
+          const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, ramp);
+          const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, ramp);
+          const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
+          const coreAlpha = lerp(0.92, 1.0, effFlash);
+
+          // Pass 2: Bold magnetic needle sheath (+11 recessed inside spearhead) -> spearhead -> outerColor chevrons -> continuous incandescent coreColor spine
           fillThickLine(
             g,
-            cxPt + dirX * 3.2,
-            cyPt + dirY * 3.2,
-            cxPt - dirX * 3.5 + perpX * wing,
-            cyPt - dirY * 3.5 + perpY * wing,
-            1.8,
+            px - dirX * spearLen,
+            py - dirY * spearLen,
+            px + dirX * 11,
+            py + dirY * 11,
+            sheathW,
             outerColor,
             outerAlpha,
           );
+          // Needle spearhead triangle (kept at fgTris[2] for downstream silhouette geometry invariants)
+          setPendingFillStyle(coreColor, coreAlpha);
+          emitTriangle(g, spearAx, spearAy, spearBx, spearBy, spearCx, spearCy);
+          // Lead stabilization collar (pierced=0) + escalating electrostatic penetration chevrons (1..4 rings, dir <= -2.4)
+          // emitted strictly BEFORE the incandescent spine so dark outerColor chevrons never break the bright spine.
+          setPendingFillStyle(outerColor, outerAlpha);
+          for (let c = 0; c < chevronCount; c += 1) {
+            const back = 6 + c * 9;
+            const wing = 6.2 + ramp * 3.0 - c * 0.55;
+            const cxPt = px - dirX * back;
+            const cyPt = py - dirY * back;
+            fillThickLineStyled(
+              g,
+              cxPt + dirX * 3.6,
+              cyPt + dirY * 3.6,
+              cxPt - dirX * 3.8 + perpX * wing,
+              cyPt - dirY * 3.8 + perpY * wing,
+              chevronW,
+            );
+            fillThickLineStyled(
+              g,
+              cxPt + dirX * 3.6,
+              cyPt + dirY * 3.6,
+              cxPt - dirX * 3.8 - perpX * wing,
+              cyPt - dirY * 3.8 - perpY * wing,
+              chevronW,
+            );
+          }
+          // Continuous incandescent needle spine strictly ABOVE sheath & chevrons
           fillThickLine(
             g,
-            cxPt + dirX * 3.2,
-            cyPt + dirY * 3.2,
-            cxPt - dirX * 3.5 - perpX * wing,
-            cyPt - dirY * 3.5 - perpY * wing,
-            1.8,
-            outerColor,
-            outerAlpha,
+            px - dirX * (spearLen * 0.8),
+            py - dirY * (spearLen * 0.8),
+            px + dirX * 16,
+            py + dirY * 16,
+            coreW,
+            coreColor,
+            coreAlpha,
           );
         }
         break;
@@ -1628,11 +2015,9 @@ export function drawDeliveryProjectile(
         const targetX = finiteOr(proj.targetX, px);
         const targetY = finiteOr(proj.targetY, py);
 
-        const pulse01 =
-          effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * MORTAR_RETICLE_PULSE_HZ) : 0;
-        const reticleColor = lerpColorHex(MORTAR_RETICLE_STEADY, MORTAR_RETICLE_FLASH, effFlash);
-        const reticleAlpha = clamp(0.86 + (0.04 + 0.06 * pulse01) * effFlash, 0.86, 0.96);
-        const innerReticleAlpha = clamp(0.82 + (0.06 + 0.06 * pulse01) * effFlash, 0.82, 0.94);
+        const reticleColor = drawForeground
+          ? lerpColorHex(MORTAR_RETICLE_STEADY, MORTAR_RETICLE_FLASH, effFlash)
+          : MORTAR_RETICLE_STEADY;
 
         // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
         // Optional reticleClipBounds keeps the ground reticle strictly inside the combat highway while
@@ -1661,24 +2046,45 @@ export function drawDeliveryProjectile(
           }
         }
         if (drawReticle) {
-          g.fillStyle(reticleColor, reticleAlpha);
-          fillPolyRing(g, targetX, targetY, blastR, 2.8, UNIT_CIRCLE_20, 2);
-
-          // Shrinking fuse-countdown inner ring converging toward detonation center
           const countdownR = Math.max(4, blastR * (1 - progress * 0.85));
-          g.fillStyle(reticleColor, innerReticleAlpha);
-          fillPolyRing(g, targetX, targetY, countdownR, 2.0, UNIT_CIRCLE_16, 1);
-
-          // 4 cardinal crosshair bracket ticks at exact blastRadius perimeter
           const tickIn = Math.max(2, blastR - 7);
           const tickOut = blastR + 4;
-          fillThickLine(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2, reticleColor, reticleAlpha);
-          fillThickLine(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2, reticleColor, reticleAlpha);
-          fillThickLine(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2, reticleColor, reticleAlpha);
-          fillThickLine(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2, reticleColor, reticleAlpha);
+
+          if (drawBacking) {
+            // Pass 1: Batched 0x0d1015 dark backing underneath ground impact reticle rings & cardinal ticks
+            setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
+            fillPolyRing(g, targetX, targetY, blastR, 2.8 + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_20, 2);
+            fillPolyRing(g, targetX, targetY, countdownR, 2.0 + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_16, 1);
+            fillThickLineStyled(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2 + GROUND_CUE_BACKING_PAD_PX);
+            fillThickLineStyled(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2 + GROUND_CUE_BACKING_PAD_PX);
+            fillThickLineStyled(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2 + GROUND_CUE_BACKING_PAD_PX);
+            fillThickLineStyled(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2 + GROUND_CUE_BACKING_PAD_PX);
+          }
+
+          if (drawForeground) {
+            const pulse01 =
+              effFlash > 0 && !reducedMotion
+                ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * MORTAR_RETICLE_PULSE_HZ)
+                : 0;
+            const reticleAlpha = clamp(0.86 + (0.04 + 0.06 * pulse01) * effFlash, 0.86, 0.96);
+            const innerReticleAlpha = clamp(0.82 + (0.06 + 0.06 * pulse01) * effFlash, 0.82, 0.94);
+
+            // Pass 2: Foreground outer blast ring, shrinking fuse countdown ring & 4 cardinal bracket ticks
+            setPendingFillStyle(reticleColor, reticleAlpha);
+            fillPolyRing(g, targetX, targetY, blastR, 2.8, UNIT_CIRCLE_20, 2);
+            fillThickLineStyled(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2);
+            fillThickLineStyled(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2);
+            fillThickLineStyled(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2);
+            fillThickLineStyled(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2);
+
+            // Shrinking fuse-countdown inner ring converging toward detonation center
+            setPendingFillStyle(reticleColor, innerReticleAlpha);
+            fillPolyRing(g, targetX, targetY, countdownR, 2.0, UNIT_CIRCLE_16, 1);
+          }
         }
 
         // Restore projectile clipBounds for the airborne parabolic mortar shell & drop-shadow
+        pendingStyleActive = false;
         activeClipEnabled = baseClipEnabled;
         activeClipMinX = baseClipMinX;
         activeClipMaxX = baseClipMaxX;
@@ -1691,93 +2097,142 @@ export function drawDeliveryProjectile(
         const shellR = Math.max(5.5, radius * 0.95) * shellScale;
         const shadowOffsetY = arcLift * 14;
 
-        // Ground drop-shadow indicating height above asphalt
-        g.fillStyle(COLOR_CHASSIS_DARK, 0.42);
-        fillPolyDisk(g, px, py + shadowOffsetY, shellR * 0.78, UNIT_CIRCLE_8);
+        const finBaseDist = shellR * MORTAR_FIN_BASE_RATIO;
+        const finTipDist = shellR * MORTAR_FIN_TIP_RATIO;
+        const finHalfW = shellR * MORTAR_FIN_HALF_WIDTH_RATIO;
+        const finAx = px - dirX * finBaseDist + perpX * finHalfW;
+        const finAy = py - dirY * finBaseDist + perpY * finHalfW;
+        const finBx = px - dirX * finTipDist;
+        const finBy = py - dirY * finTipDist;
+        const finCx = px - dirX * finBaseDist - perpX * finHalfW;
+        const finCy = py - dirY * finBaseDist - perpY * finHalfW;
 
-        // Rear stabilizer fins
-        g.fillStyle(COLOR_CHASSIS_TRIM, 1);
-        emitTriangle(
-          g,
-          px - dirX * (shellR * 1.45) + perpX * (shellR * 0.92),
-          py - dirY * (shellR * 1.45) + perpY * (shellR * 0.92),
-          px - dirX * (shellR * 0.4),
-          py - dirY * (shellR * 0.4),
-          px - dirX * (shellR * 1.45) - perpX * (shellR * 0.92),
-          py - dirY * (shellR * 1.45) - perpY * (shellR * 0.92),
-        );
-        // Heavy mortar bomb casing + dark recessed nose collar (WCAG >= 5.5:1 under glowing warhead cap)
-        g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
-        g.fillStyle(COLOR_CHASSIS_MID, 1);
-        fillPolyDisk(g, px, py, shellR, UNIT_CIRCLE_12);
-        const warheadX = px + dirX * (shellR * 0.28);
-        const warheadY = py + dirY * (shellR * 0.28);
-        g.fillStyle(COLOR_CHASSIS_DARK, 1);
-        fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
-        // Glowing incandescent incendiary warhead cap
-        g.fillStyle(reticleColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
-        fillPolyDisk(g, warheadX, warheadY, shellR * 0.5, UNIT_CIRCLE_8);
+        if (drawBacking) {
+          // Ground drop-shadow indicating height above asphalt
+          setPendingFillStyle(COLOR_CHASSIS_DARK, 0.42);
+          fillPolyDisk(g, px, py + shadowOffsetY, shellR * 0.78, UNIT_CIRCLE_8);
+
+          // Pass 1 (shell): Batched 0x0d1015 @ 1.0 dark outer casing for bomb body & rear stabilizer fins (+1.2px exact perpendicular offset)
+          // Emitting bomb outline before fin backing avoids dark-outline slicing of the bright fin while keeping fin backing immediately before the fin.
+          setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+          fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
+          emitOffsetBackingTriangle(g, finAx, finAy, finBx, finBy, finCx, finCy, BACKING_TRIANGLE_PAD_PX);
+        }
+
+        if (drawForeground) {
+          // Pass 2 (shell): Bright stabilizer fin -> lifted 0x687382 bomb body (>= 3.05:1) -> dark recessed nose collar -> glowing warhead cap
+          setPendingFillStyle(COLOR_CHASSIS_TRIM, 1);
+          emitTriangle(g, finAx, finAy, finBx, finBy, finCx, finCy);
+          setPendingFillStyle(COLOR_MORTAR_CASING, 1);
+          fillPolyDisk(g, px, py, shellR, UNIT_CIRCLE_12);
+          const warheadX = px + dirX * (shellR * 0.28);
+          const warheadY = py + dirY * (shellR * 0.28);
+          setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+          fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
+          // Glowing incandescent incendiary warhead cap
+          setPendingFillStyle(reticleColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
+          fillPolyDisk(g, warheadX, warheadY, shellR * 0.5, UNIT_CIRCLE_8);
+        }
         break;
       }
 
       case 'returning_blade': {
-        // 折潮: rotating 4-tooth industrial sawblade spinning rapidly with timeMs,
-        // glowing visibly hotter (1.34x sweep boost) during 'hover' and 'return' phases
+        // 折潮: rotating 4-tooth industrial sawblade with WCAG-safe < 3.0 Hz tooth-pass rate,
+        // glowing visibly hotter (1.34x sweep boost) and spinning faster during 'hover' and 'return' phases
         const phase = resolveBladePhase(proj);
         const isHotPhase = phase === 'hover' || phase === 'return';
-        const spinRateRadPerMs = isHotPhase ? 0.028 : 0.016;
-        const spinAngle = finiteOr(timeMs, 0) * spinRateRadPerMs;
+        const spinRateRadPerMs = isHotPhase
+          ? BLADE_HOT_SPIN_RAD_PER_MS
+          : BLADE_OUTBOUND_SPIN_RAD_PER_MS;
+        const spinAngle = reducedMotion ? 0 : finiteOr(timeMs, 0) * spinRateRadPerMs;
 
         const bladeR = Math.max(9.5, radius * (isHotPhase ? 1.24 : 1.05));
-        const rimColor = isHotPhase
-          ? lerpColorHex(BLADE_HOT_STEADY, BLADE_HOT_FLASH, effFlash)
-          : lerpColorHex(BLADE_OUTBOUND_STEADY, BLADE_OUTBOUND_FLASH, effFlash);
-        const rimAlpha = isHotPhase
-          ? lerp(0.84, 0.98, effFlash)
-          : lerp(0.78, 0.9, effFlash);
-        const hubFill = isHotPhase
-          ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
-          : COLOR_CHASSIS_STEEL;
-
-        // Outer kinetic cutting-arc glow ring
-        g.fillStyle(rimColor, rimAlpha);
-        fillPolyRing(g, px, py, bladeR + (isHotPhase ? 2.8 : 1.4), isHotPhase ? 3.2 : 2.0, UNIT_CIRCLE_16);
-
-        // 4 swept industrial sawblade teeth rotating rapidly
+        const outerRingR = bladeR + (isHotPhase ? 2.8 : 1.4);
+        const outerRingW = isHotPhase ? 3.2 : 2.0;
         const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
         const toothInnerR = bladeR * 0.64;
-        g.fillStyle(rimColor, rimAlpha);
+
+        // Precompute 4 sawblade tooth vertices once in module scratch so 'both' stays <= 24 trig calls
+        // and independent 'backing'/'foreground' passes never read stale vertices from another blade.
         for (let t = 0; t < 4; t += 1) {
           const a0 = spinAngle + t * (Math.PI * 0.5);
           const aTip = a0 + 0.22;
           const aBack = a0 + 0.72;
-          emitTriangle(
-            g,
-            px + Math.cos(a0) * toothInnerR,
-            py + Math.sin(a0) * toothInnerR,
-            px + Math.cos(aTip) * toothOuterR,
-            py + Math.sin(aTip) * toothOuterR,
-            px + Math.cos(aBack) * toothInnerR,
-            py + Math.sin(aBack) * toothInnerR,
-          );
+          const base = t * 6;
+          BLADE_TOOTH_VERT_SCRATCH[base] = px + Math.cos(a0) * toothInnerR;
+          BLADE_TOOTH_VERT_SCRATCH[base + 1] = py + Math.sin(a0) * toothInnerR;
+          BLADE_TOOTH_VERT_SCRATCH[base + 2] = px + Math.cos(aTip) * toothOuterR;
+          BLADE_TOOTH_VERT_SCRATCH[base + 3] = py + Math.sin(aTip) * toothOuterR;
+          BLADE_TOOTH_VERT_SCRATCH[base + 4] = px + Math.cos(aBack) * toothInnerR;
+          BLADE_TOOTH_VERT_SCRATCH[base + 5] = py + Math.sin(aBack) * toothInnerR;
         }
 
-        // Octagonal metallic saw disc body + dark recessed thermal groove (WCAG >= 5.0:1) + central dark arbor cutout
-        g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillPolyDisk(g, px, py, bladeR * 0.78 + 1.0, UNIT_CIRCLE_8);
-        g.fillStyle(hubFill, 1);
-        fillPolyDisk(g, px, py, bladeR * 0.78, UNIT_CIRCLE_8);
-        g.fillStyle(COLOR_CHASSIS_DARK, 1);
-        fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 3.8 : 3.0, UNIT_CIRCLE_8);
-        g.fillStyle(rimColor, rimAlpha);
-        fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 2.2 : 1.5, UNIT_CIRCLE_8);
-        g.fillStyle(COLOR_CHASSIS_DARK, 1);
-        fillPolyDisk(g, px, py, bladeR * 0.26, UNIT_CIRCLE_8);
+        if (drawBacking) {
+          // Pass 1: Batched 0x0d1015 dark backing underneath outer cutting-arc ring & 4 sawblade teeth (+1.2px exact edge-normal offset),
+          // followed by opaque 0x0d1015 hub disc outer casing.
+          setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
+          fillPolyRing(g, px, py, outerRingR, outerRingW + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_16);
+          for (let t = 0; t < 4; t += 1) {
+            const base = t * 6;
+            emitOffsetBackingTriangle(
+              g,
+              BLADE_TOOTH_VERT_SCRATCH[base]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
+              BACKING_TRIANGLE_PAD_PX,
+            );
+          }
+          setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+          fillPolyDisk(g, px, py, bladeR * 0.78 + 1.0, UNIT_CIRCLE_8);
+        }
+
+        if (drawForeground) {
+          const rimColor = isHotPhase
+            ? lerpColorHex(BLADE_HOT_STEADY, BLADE_HOT_FLASH, effFlash)
+            : lerpColorHex(BLADE_OUTBOUND_STEADY, BLADE_OUTBOUND_FLASH, effFlash);
+          const rimAlpha = isHotPhase
+            ? lerp(0.84, 0.98, effFlash)
+            : lerp(0.78, 0.9, effFlash);
+          const hubFill = isHotPhase
+            ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
+            : COLOR_CHASSIS_STEEL;
+
+          // Pass 2: Outer kinetic cutting-arc glow ring + 4 swept industrial sawblade teeth (reusing cached vertices)
+          setPendingFillStyle(rimColor, rimAlpha);
+          fillPolyRing(g, px, py, outerRingR, outerRingW, UNIT_CIRCLE_16);
+          for (let t = 0; t < 4; t += 1) {
+            const base = t * 6;
+            emitTriangle(
+              g,
+              BLADE_TOOTH_VERT_SCRATCH[base]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
+            );
+          }
+
+          // Octagonal metallic saw disc body + dark recessed thermal groove (WCAG >= 5.0:1) + central dark arbor cutout
+          setPendingFillStyle(hubFill, 1);
+          fillPolyDisk(g, px, py, bladeR * 0.78, UNIT_CIRCLE_8);
+          setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+          fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 3.8 : 3.0, UNIT_CIRCLE_8);
+          setPendingFillStyle(rimColor, rimAlpha);
+          fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 2.2 : 1.5, UNIT_CIRCLE_8);
+          setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+          fillPolyDisk(g, px, py, bladeR * 0.26, UNIT_CIRCLE_8);
+        }
         break;
       }
     }
   } finally {
+    pendingStyleActive = prevPendingStyleActive;
+    pendingStyleColor = prevPendingStyleColor;
+    pendingStyleAlpha = prevPendingStyleAlpha;
     activeClipEnabled = prevClipEnabled;
     activeClipMinX = prevClipMinX;
     activeClipMaxX = prevClipMaxX;
@@ -1798,6 +2253,7 @@ export function drawBurnZone(
   flashIntensity: number,
   timeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   const x = finiteOr(zone.x, 0);
   const y = finiteOr(zone.y, 0);
@@ -1847,14 +2303,18 @@ export function drawBurnZone(
       flashVisible,
       flashIntensity,
       timeMs,
+      reducedMotion,
     );
     if (tone.fade <= 0) {
       return;
     }
 
-    const timeSec = finiteOr(timeMs, 0) * 0.001;
+    const timeSec = reducedMotion ? 0 : finiteOr(timeMs, 0) * 0.001;
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
-    const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ) : 0;
+    const pulse01 =
+      effFlash > 0 && !reducedMotion
+        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
+        : 0;
     const seedBase = x * 0.013 + y * 0.007;
     const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
 
@@ -1870,11 +2330,15 @@ export function drawBurnZone(
     g.fillStyle(tone.rimColor, innerRingAlpha);
     fillPolyRing(g, x, y, radius * 0.56, innerRingW, UNIT_CIRCLE_16);
 
-    // 3. Four staggered asymmetric kinked 2-segment slag fracture veins (r * 0.15..0.68, dark recess + molten ember core)
+    // 3. Four staggered asymmetric kinked 2-segment slag fracture veins (r * 0.15..0.68, strict 2-Pass with batched fillStyle)
     const recessAlpha = 0.86 * tone.fade;
     const veinCoreAlpha = tone.rimAlpha * 0.92;
     const veinTipAlpha = tone.rimAlpha * 0.86;
     const maxVeinW = radius * 0.62;
+    // Pass 1: Batched dark scorched fracture recess backing (all 8 segments strictly before any bright core)
+    if (recessAlpha > 0) {
+      g.fillStyle(BURN_CHAR_OUTER, recessAlpha);
+    }
     for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
       const off = v * 7;
       const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
@@ -1894,21 +2358,65 @@ export function drawBurnZone(
       const p2x = x + Math.cos(a2) * r2;
       const p2y = y + Math.sin(a2) * r2;
 
-      // Dark scorched fracture recess backing
-      fillThickLine(g, p0x, p0y, p1x, p1y, recessW1, BURN_CHAR_OUTER, recessAlpha);
-      fillThickLine(g, p1x, p1y, p2x, p2y, recessW2, BURN_CHAR_OUTER, recessAlpha);
-      // Glowing molten ember fracture core
-      fillThickLine(g, p0x, p0y, p1x, p1y, coreW, tone.rimColor, veinCoreAlpha);
-      fillThickLine(g, p1x, p1y, p2x, p2y, coreW * 0.78, tone.fleckColor, veinTipAlpha);
+      BURN_SLAG_VEIN_SCRATCH[off] = p0x;
+      BURN_SLAG_VEIN_SCRATCH[off + 1] = p0y;
+      BURN_SLAG_VEIN_SCRATCH[off + 2] = p1x;
+      BURN_SLAG_VEIN_SCRATCH[off + 3] = p1y;
+      BURN_SLAG_VEIN_SCRATCH[off + 4] = p2x;
+      BURN_SLAG_VEIN_SCRATCH[off + 5] = p2y;
+      BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
+
+      if (recessAlpha > 0) {
+        fillThickLineStyled(g, p0x, p0y, p1x, p1y, recessW1);
+        fillThickLineStyled(g, p1x, p1y, p2x, p2y, recessW2);
+      }
+    }
+    // Pass 2: Batched glowing molten ember inner cores & outer tips
+    if (veinCoreAlpha > 0) {
+      g.fillStyle(tone.rimColor, veinCoreAlpha);
+      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+        const off = v * 7;
+        fillThickLineStyled(
+          g,
+          BURN_SLAG_VEIN_SCRATCH[off]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 1]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 2]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 3]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 6]!,
+        );
+      }
+    }
+    if (veinTipAlpha > 0) {
+      g.fillStyle(tone.fleckColor, veinTipAlpha);
+      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+        const off = v * 7;
+        fillThickLineStyled(
+          g,
+          BURN_SLAG_VEIN_SCRATCH[off + 2]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 3]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 4]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 5]!,
+          BURN_SLAG_VEIN_SCRATCH[off + 6]! * 0.78,
+        );
+      }
     }
 
     // 4. Pulsing jagged WCAG-safe outer ember rim (bounded strictly inside radius for all radius > 0) + crackling inner ember highlights
     const outerRimW = Math.min(3.2, radius * 0.45);
-    const outerRimR = Math.max(outerRimW * 0.5, radius - outerRimW * 0.5);
+    const outerBackW = Math.min(outerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.72);
+    const outerRimR = Math.max(outerBackW * 0.5, radius - outerBackW * 0.5);
+    const innerRimW = Math.min(1.6, radius * 0.24);
+    const innerBackW = Math.min(innerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.48);
+    const innerRimR = Math.min(radius * 0.86, Math.max(innerBackW * 0.5, radius - innerBackW * 0.5));
+
+    // Pass 1: Batched 0x0d1015 dark backing rings strictly underneath outer & inner ember rims
+    g.fillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * tone.fade);
+    fillPolyRing(g, x, y, outerRimR, outerBackW, BURN_JAGGED_RING_16);
+    fillPolyRing(g, x, y, innerRimR, innerBackW, BURN_JAGGED_RING_16, 2);
+
+    // Pass 2: Foreground outer & inner ember rims
     g.fillStyle(tone.rimColor, tone.rimAlpha);
     fillPolyRing(g, x, y, outerRimR, outerRimW, BURN_JAGGED_RING_16);
-    const innerRimW = Math.min(1.6, radius * 0.24);
-    const innerRimR = Math.min(radius * 0.86, Math.max(innerRimW * 0.5, radius - innerRimW * 0.5));
     g.fillStyle(tone.fleckColor, tone.rimAlpha * 0.84);
     fillPolyRing(g, x, y, innerRimR, innerRimW, BURN_JAGGED_RING_16, 2);
 
@@ -1921,11 +2429,11 @@ export function drawBurnZone(
       const orbR = radius * BURN_ORBIT_SPARK_TABLE[off + 1]!;
       const sparkHz = BURN_ORBIT_SPARK_TABLE[off + 3]!;
       const sparkFlicker01 =
-        effFlash > 0
+        effFlash > 0 && !reducedMotion
           ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
           : 0;
       const sparkSize = Math.min(
-        BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01),
+        BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01 * effFlash),
         maxOrbitSparkSize,
       );
       const sparkAlpha = clamp(
@@ -1973,7 +2481,7 @@ export function drawBurnZone(
         y - radius + padTop,
         y + radius - padBottom,
       );
-      const fleckAlpha = tone.fleckAlpha * (0.74 + 0.26 * env);
+      const fleckAlpha = tone.fleckAlpha * (0.92 + 0.08 * env);
 
       g.fillStyle(tone.fleckColor, fleckAlpha);
       emitTriangle(

@@ -1,15 +1,24 @@
 export {
+  buildCardConflictMap,
+  buildCardExcludedTurretsMap,
   createBotPolicyRuntime,
   type BotAimDecision,
+  type BotCardConstants,
+  type BotCardConstantsInput,
+  type BotColdBoreCardConstants,
   type BotControllerState,
   type BotPolicyRuntime,
   type BotThrottleDecision,
   type BotThrottleInput,
   type BotUpgradeContext,
+  type CardConflictCatalogEntry,
+  type CardExcludedTurretsCatalogEntry,
 } from './bot-policy.ts';
 export {
   buildBrowserHarnessScript,
   computeVirtualNowMs,
+  measureTimerResolutionMs,
+  readLiveBotCardConstants,
   type BrowserHarnessConfig,
 } from './browser-harness.ts';
 export {
@@ -22,6 +31,11 @@ export {
   type WaitForPageTargetOptions,
 } from './cdp.ts';
 export {
+  formatCliUsage,
+  formatComparableMultiRunSpreadSummary,
+  formatMultiRunSpreadSummary,
+  formatPolicyPairSummary,
+  formatRunSummary,
   parseCliArgs,
   validateRunReport,
   type ParsedCliArgs,
@@ -29,9 +43,12 @@ export {
   type RunValidationResult,
 } from './cli.ts';
 export {
+  ALL_META_CARD_IDS,
+  LIVE_CARD_POOL_COUNTS,
   PLAYTEST_TURRET_IDS,
   buildPlaytestMetaStoragePayload,
   isSupportedPlaytestTurret,
+  type BuildPlaytestMetaOptions,
   type SeededMetaStoragePayload,
 } from './meta-seed.ts';
 export {
@@ -48,27 +65,49 @@ export {
   waitForPortClosed,
   type HeadlessChromeHandle,
   type ViteServerHandle,
+  type ViteServerReusePath,
 } from './process-manager.ts';
 export {
   DEFAULT_NORMAL_MAX_FRAMES,
   DEFAULT_NORMAL_WARMUP_FRAMES,
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
+  buildDeviceEmulationCommands,
   buildPlaytestUrl,
+  computeCombatEffectiveFps,
+  computeHitstopFrozenFrameRatio,
   getProjectRoot,
   normalizeRunOptions,
   readGitMetadata,
+  resolveLiveSimTurretId,
   runDeterminismVerification,
   runPlaytest,
+  type DeviceEmulationCommand,
   type GitProvenanceMetadata,
 } from './runner.ts';
 export {
   compareDeterminism,
   computeHeapSummary,
   computePercentiles,
+  evaluateComparableMultiRunSpread,
   evaluateDifficultyGate,
+  evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  findInvalidEntityIdIndex,
+  formatInvalidEntityIdListReason,
+  isValidTimerResolutionMs,
   roundMetric,
+  validateCoreSingleRunProvenance,
+  validateFrameWorkStats,
+  validateOutcomeHpBounds,
+  validatePlaytestDocHonesty,
+  validateRunProvenance,
+  validateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency,
+  type ComparableMultiRunSpreadResult,
+  type MultiRunSpreadEvaluation,
+  type PlaytestDocHonestyOptions,
+  type PlaytestDocHonestyResult,
 } from './stats.ts';
 export { createViteQaConfig, type ViteQaConfig, type ViteQaServerOptions } from './vite-qa.config.ts';
 export type {

@@ -1,7 +1,21 @@
+import {
+  ASHLING_ELITE_DEBUT_TIDE,
+  EXPANSION_ELITE_SCHEDULE,
+  type AshlingEliteTideSchedule,
+} from '../data/ashlingsExpansion.ts';
 import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
-import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
+import {
+  TIDEBRINGERS,
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+  TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+  getTidebringerWarningLeadTicks,
+} from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
+  MAX_TOTAL_ASHERS,
+  applyEliteAffixToSpec,
+  isEliteAffixAllowedOnTide,
   resolveAshlingDefById,
   resolveExpansionTideSpawnGroups,
   resolveShieldBlocksPierce,
@@ -11,6 +25,9 @@ import type {
   AshlingDef,
   FieldTuningDef,
   TidebringerDef,
+  TidebringerId,
+  TidebringerPhaseDef,
+  TidebringerSummonDef,
 } from '../data/types.ts';
 import { onBeginTideExpansion } from './cardsExpansion.ts';
 import {
@@ -21,7 +38,6 @@ import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   BOSS_MIN_COLOSSAL_RADIUS,
-  BOSS_WARNING_LEAD_TICKS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_INTERMISSION_TICKS,
   DEFAULT_TIDE_CLEAR_REPAIR,
@@ -60,7 +76,218 @@ import type {
 export const HIGHWAY_LANES: readonly number[] = [105, 188, 270, 352, 435];
 
 const BOSS_SPAWN_SHIFT_HALF_WIDTH = 60;
+const CORRIDOR_FLANK_OFFSETS: readonly number[] = [0, 0.25, 0.5, 0.75];
+const FREE_LANE_OFFSETS: readonly number[] = [0, 1 / 7, -1 / 7, 2 / 7, -2 / 7, 3 / 7, -3 / 7];
+const spawnCandidatesScratch: number[] = [];
+const entryBandAshersScratch: Asher[] = [];
+const MAX_ENTRY_DEFER_TICKS = 600;
+const FORCED_SPAWN_MIN_RATIO = 0.85;
+const FORCED_SPAWN_CLEAN_RATIO = 0.98;
+const FORCED_SPAWN_MAX_ROWS = 16;
+const ON_TIME_FALLBACK_MIN_RATIO = 0.70;
 const FAST_FORWARD_MS_PER_TIDE = 24_000;
+
+let forcedSpawnXScratch = 0;
+let forcedSpawnYScratch = 0;
+
+export function computeSpawnSlotMinRatio(
+  ashers: readonly Asher[],
+  candX: number,
+  candY: number,
+  radius: number,
+  cutoffRatio = Number.NEGATIVE_INFINITY,
+): number {
+  let minRatioSq = Number.POSITIVE_INFINITY;
+  const cutoffRatioSq =
+    cutoffRatio > 0
+      ? cutoffRatio * cutoffRatio
+      : cutoffRatio === 0
+        ? 0
+        : Number.NEGATIVE_INFINITY;
+  const asherLen = ashers.length;
+  for (let ai = 0; ai < asherLen; ai += 1) {
+    const other = ashers[ai]!;
+    const sumR = radius + other.radius;
+    if (!(sumR > 0)) {
+      continue;
+    }
+    const maxAxis = sumR * 1.05;
+    const dy = candY - other.y;
+    const absDy = dy < 0 ? -dy : dy;
+    if (absDy >= maxAxis) {
+      continue;
+    }
+    const dx = candX - other.x;
+    const absDx = dx < 0 ? -dx : dx;
+    if (absDx >= maxAxis) {
+      continue;
+    }
+    const ratioSq = (dx * dx + dy * dy) / (sumR * sumR);
+    if (ratioSq < minRatioSq) {
+      minRatioSq = ratioSq;
+      if (minRatioSq <= cutoffRatioSq) {
+        return Math.sqrt(minRatioSq);
+      }
+    }
+  }
+  return minRatioSq < Number.POSITIVE_INFINITY
+    ? Math.sqrt(minRatioSq)
+    : Number.POSITIVE_INFINITY;
+}
+
+function resolveForcedTimeoutSpawnPos(
+  ashers: readonly Asher[],
+  radius: number,
+  rawMinX: number,
+  rawMaxX: number,
+  centerX: number,
+  baseX: number,
+  avoidCorridor: boolean,
+): void {
+  const fullLeftFlankMax = Math.max(rawMinX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
+  const fullRightFlankMin = Math.min(rawMaxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
+  const hasFullFlanks =
+    avoidCorridor && fullLeftFlankMax > rawMinX && fullRightFlankMin < rawMaxX;
+  const preferLeft = baseX < centerX;
+  const rowStepY = Math.max(radius * 2, 20);
+  const fullSpan = Math.max(0, rawMaxX - rawMinX);
+
+  let topMostEdgeY = Number.POSITIVE_INFINITY;
+  entryBandAshersScratch.length = 0;
+  try {
+    const asherLen = ashers.length;
+    for (let ai = 0; ai < asherLen; ai += 1) {
+      const other = ashers[ai]!;
+      if (
+        other.hp <= 0 ||
+        !Number.isFinite(other.x) ||
+        !Number.isFinite(other.y) ||
+        !Number.isFinite(other.radius) ||
+        other.radius <= 0
+      ) {
+        continue;
+      }
+      const topEdge = other.y - other.radius;
+      if (topEdge < 0 && topEdge < topMostEdgeY) {
+        topMostEdgeY = topEdge;
+      }
+      if (other.y <= -radius + (radius + other.radius) * 1.15) {
+        entryBandAshersScratch.push(other);
+      }
+    }
+
+    const cutoffFloor = FORCED_SPAWN_MIN_RATIO - 1e-4;
+    const cutoffCeil = FORCED_SPAWN_CLEAN_RATIO - 1e-9;
+
+    for (let row = 0; row <= FORCED_SPAWN_MAX_ROWS; row += 1) {
+      const candY = -radius - row * rowStepY;
+      let rowBestX = rawMinX;
+      let rowBestRatio = Number.NEGATIVE_INFINITY;
+
+      if (hasFullFlanks) {
+        const pMin = preferLeft ? rawMinX : fullRightFlankMin;
+        const pMax = preferLeft ? fullLeftFlankMax : rawMaxX;
+        const sMin = preferLeft ? fullRightFlankMin : rawMinX;
+        const sMax = preferLeft ? rawMaxX : fullLeftFlankMax;
+        const flankSlots = 8;
+        const totalSlots = flankSlots * 2;
+        for (let slot = 0; slot < totalSlots; slot += 1) {
+          const isPrimary = slot < flankSlots;
+          const fMin = isPrimary ? pMin : sMin;
+          const fMax = isPrimary ? pMax : sMax;
+          const candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+          const cutoff = Math.min(cutoffCeil, Math.max(cutoffFloor, rowBestRatio + 1e-6));
+          const ratio = computeSpawnSlotMinRatio(
+            entryBandAshersScratch,
+            candX,
+            candY,
+            radius,
+            cutoff,
+          );
+          if (ratio >= FORCED_SPAWN_CLEAN_RATIO) {
+            forcedSpawnXScratch = candX;
+            forcedSpawnYScratch = candY;
+            return;
+          }
+          if (ratio > rowBestRatio + 1e-6) {
+            rowBestRatio = ratio;
+            rowBestX = candX;
+          }
+        }
+      } else {
+        const totalSlots = 24;
+        const clampedBase = clamp(baseX, rawMinX, rawMaxX);
+        const baseSlot =
+          fullSpan > 1e-6
+            ? clamp(
+                Math.round(((clampedBase - rawMinX) / fullSpan) * (totalSlots - 1)),
+                0,
+                totalSlots - 1,
+              )
+            : 0;
+        let leftSlot = preferLeft ? baseSlot : baseSlot - 1;
+        let rightSlot = preferLeft ? baseSlot + 1 : baseSlot;
+        let takeLeft = preferLeft;
+        for (let visited = 0; visited < totalSlots; visited += 1) {
+          let slotIdx: number;
+          if (leftSlot < 0) {
+            slotIdx = rightSlot;
+            rightSlot += 1;
+          } else if (rightSlot >= totalSlots) {
+            slotIdx = leftSlot;
+            leftSlot -= 1;
+          } else if (takeLeft) {
+            slotIdx = leftSlot;
+            leftSlot -= 1;
+            takeLeft = false;
+          } else {
+            slotIdx = rightSlot;
+            rightSlot += 1;
+            takeLeft = true;
+          }
+          const candX =
+            totalSlots > 1
+              ? rawMinX + (fullSpan * slotIdx) / (totalSlots - 1)
+              : rawMinX;
+          const cutoff = Math.min(cutoffCeil, Math.max(cutoffFloor, rowBestRatio + 1e-6));
+          const ratio = computeSpawnSlotMinRatio(
+            entryBandAshersScratch,
+            candX,
+            candY,
+            radius,
+            cutoff,
+          );
+          if (ratio >= FORCED_SPAWN_CLEAN_RATIO) {
+            forcedSpawnXScratch = candX;
+            forcedSpawnYScratch = candY;
+            return;
+          }
+          if (ratio > rowBestRatio + 1e-6) {
+            rowBestRatio = ratio;
+            rowBestX = candX;
+          }
+        }
+      }
+
+      if (rowBestRatio >= FORCED_SPAWN_MIN_RATIO) {
+        forcedSpawnXScratch = rowBestX;
+        forcedSpawnYScratch = candY;
+        return;
+      }
+    }
+
+    forcedSpawnYScratch = Number.isFinite(topMostEdgeY)
+      ? Math.min(-radius, topMostEdgeY - radius - 2)
+      : -radius;
+    forcedSpawnXScratch = hasFullFlanks
+      ? preferLeft
+        ? (rawMinX + fullLeftFlankMax) * 0.5
+        : (fullRightFlankMin + rawMaxX) * 0.5
+      : clamp(baseX, rawMinX, rawMaxX);
+  } finally {
+    entryBandAshersScratch.length = 0;
+  }
+}
 const FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID = 'tide-blood-surge';
 const FAST_FORWARD_COLD_BORE_CARD_ID = 'chassis-cold-bore-chamber';
 const FAST_FORWARD_OVERHEAT_BLAST_CARD_ID = 'chassis-overheat-blast';
@@ -234,6 +461,8 @@ export function getTideHpScale(tideNumber: number): number {
 }
 
 export const LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.03;
+export const BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.04;
+export const DEFAULT_LUNGE_INTERRUPT_THRESHOLD_RATIO = 0.1;
 export const BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO = 0.3;
 
 export function resolveTidebringerPhaseInterruptThresholdRatio(
@@ -245,13 +474,107 @@ export function resolveTidebringerPhaseInterruptThresholdRatio(
   if (phase.pressure?.kind === 'ranged_barrage' && phase.ruleOverride !== undefined) {
     return LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO;
   }
+  if (phase.pressure?.kind === 'ranged_barrage') {
+    return BARRAGE_INTERRUPT_THRESHOLD_RATIO;
+  }
+  if (phase.pressure?.kind === 'lunge_surge') {
+    return DEFAULT_LUNGE_INTERRUPT_THRESHOLD_RATIO;
+  }
   return 0;
 }
 
-export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
+/**
+ * Zero-allocation Yield-to-SSOT resolver for Tidebringer phase escort summons.
+ * Upgrades canonical T15 P2 & T20 P2/P3 fallback summons to #9/#10 expansion ashling
+ * escorts when registered in `resolveAshlingDefById`, while preserving custom test `phase.summon`
+ * overrides untouched.
+ */
+export function resolveTidebringerPhaseSummon(
+  tidebringerId: TidebringerId | undefined,
+  phase: Pick<TidebringerPhaseDef, 'phaseIndex' | 'summon'> | undefined,
+): TidebringerSummonDef | undefined {
+  if (phase?.summon === undefined) {
+    return undefined;
+  }
+  if (tidebringerId !== undefined) {
+    const canonicalPhase = TIDEBRINGER_BY_ID[tidebringerId]?.phases[phase.phaseIndex - 1];
+    if (canonicalPhase?.summon === phase.summon) {
+      const override = TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]?.[phase.phaseIndex];
+      if (override !== undefined && resolveAshlingDefById(override.ashlingId) !== undefined) {
+        return override;
+      }
+    }
+  }
+  return phase.summon;
+}
+
+const ENDLESS_BOSS_START_TIDE = 20;
+const ENDLESS_BOSS_BASE_HP_SCALE = 1.6;
+const ENDLESS_BOSS_GROWTH_PER_TIDE = 1.06;
+const ENDLESS_BOSS_MAX_HP_CAP = 1_000_000_000;
+
+/**
+ * Resolves the registered Tidebringer for a Boss tide.
+ * T1..T20 resolve strictly via `TIDEBRINGER_BY_TIDE` (zero drift).
+ * Endless Boss tides (`tide > 20 && tide % 5 === 0`) cycle deterministically through `TIDEBRINGERS`:
+ * T25 -> Ironspine, T30 -> Veilcaster, T35 -> Breachfang, T40 -> Ashencrown, T45 -> Ironspine, ...
+ */
+export function resolveTidebringerForTide(tideNumber: number): TidebringerDef | undefined {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
+  const direct = TIDEBRINGER_BY_TIDE[tide];
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (tide > ENDLESS_BOSS_START_TIDE && tide % 5 === 0 && TIDEBRINGERS.length > 0) {
+    const cycleIndex = (Math.floor(tide / 5) - 1) % TIDEBRINGERS.length;
+    return TIDEBRINGERS[cycleIndex];
+  }
+  return undefined;
+}
+
+/**
+ * Computes monotonic Endless Boss maxHp scaling strictly above T20 Ashencrown (`4500 * 1.6 = 7200`),
+ * anchored at `max(def.baseHp, T20.baseHp)` and growing smoothly at `1.06^(tide - 20)` within finite bounds.
+ */
+export function computeEndlessTidebringerMaxHp(def: TidebringerDef, tideNumber: number): number {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 25, 1, 1_000)));
+  const climaxBaseHp = sanitizeFinite(
+    TIDEBRINGER_BY_TIDE[ENDLESS_BOSS_START_TIDE]?.baseHp ?? 4500,
+    4500,
+    1,
+    ENDLESS_BOSS_MAX_HP_CAP,
+  );
+  const anchorBaseHp = Math.max(
+    sanitizeFinite(def.baseHp, climaxBaseHp, 1, ENDLESS_BOSS_MAX_HP_CAP),
+    climaxBaseHp,
+  );
+  const endlessTides = Math.max(0, tide - ENDLESS_BOSS_START_TIDE);
+  const endlessScale =
+    ENDLESS_BOSS_BASE_HP_SCALE * Math.pow(ENDLESS_BOSS_GROWTH_PER_TIDE, endlessTides);
+  return Math.max(
+    1,
+    Math.round(
+      sanitizeFinite(
+        anchorBaseHp * endlessScale,
+        ENDLESS_BOSS_MAX_HP_CAP,
+        1,
+        ENDLESS_BOSS_MAX_HP_CAP,
+      ),
+    ),
+  );
+}
+
+export function makeTidebringerSpec(
+  def: TidebringerDef,
+  hpScale = 1,
+  maxHpOverride?: number,
+): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const phase1 = def.phases[0];
-  const maxHp = Math.max(1, Math.round(def.baseHp * safeScale));
+  const maxHp =
+    maxHpOverride !== undefined && Number.isFinite(maxHpOverride) && maxHpOverride > 0
+      ? Math.max(1, Math.round(sanitizeFinite(maxHpOverride, 1, 1, ENDLESS_BOSS_MAX_HP_CAP)))
+      : Math.max(1, Math.round(def.baseHp * safeScale));
   const maxShield =
     phase1.shieldGrantRatio > 0 ? Math.round(maxHp * phase1.shieldGrantRatio) : 0;
   const rawRadius = Number((def.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
@@ -438,9 +761,18 @@ export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec
 
 export function makeWardenSpec(tideNumber: number): AsherSpec {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
-  const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
-  if (tidebringerDef !== undefined) {
-    return makeTidebringerSpec(tidebringerDef, getTideHpScale(tide));
+  const directDef = TIDEBRINGER_BY_TIDE[tide];
+  if (directDef !== undefined) {
+    return makeTidebringerSpec(directDef, getTideHpScale(tide));
+  }
+
+  const endlessDef = resolveTidebringerForTide(tide);
+  if (endlessDef !== undefined) {
+    return makeTidebringerSpec(
+      endlessDef,
+      getTideHpScale(tide),
+      computeEndlessTidebringerMaxHp(endlessDef, tide),
+    );
   }
 
   const formIndex = Math.max(1, Math.min(4, Math.floor(tide / 5)));
@@ -503,6 +835,501 @@ export function computeHitFlashMs(hardness: number): number {
   return Math.round(BASE_HIT_FLASH_MS * (1 - clamped * HIT_FLASH_HARDNESS_FACTOR));
 }
 
+/**
+ * Resolves the elite schedule lookup key for a tide number.
+ * - Non-finite or `tide < ASHLING_ELITE_DEBUT_TIDE` (`< 10`): `undefined`.
+ * - Explicit own keys in `schedule` (all authored T10..T20 schedules and caller overrides):
+ *   exact truncated tide key (100% bit-identical for all `tide <= 20`).
+ * - Endless Mode (`tide > 20`):
+ *   - Boss tides (`tide % 5 === 0`, e.g. T25, T30): `undefined` (zero elites, matching T10/T15/T20).
+ *   - Non-Boss tides (`tide % 5 !== 0`): deterministically cycles across mature schedules
+ *     `16, 17, 18, 19` (`16 + ((tide - 21) % 5)`), covering all 12 elite variants (`E1..E12`)
+ *     and all 4 affixes (`surge`, `bastion`, `fission`, `scorch-wake`).
+ */
+export function resolveExpansionEliteScheduleKey(
+  tideNumber: number,
+  schedule: Readonly<
+    Record<number, readonly AshlingEliteTideSchedule[]>
+  > = EXPANSION_ELITE_SCHEDULE,
+): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+    return undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(schedule, tide)) {
+    return tide;
+  }
+  if (tide > 20) {
+    if (tide % 5 === 0) {
+      return undefined;
+    }
+    const cycleKey = 16 + ((tide - 21) % 5);
+    if (Object.prototype.hasOwnProperty.call(schedule, cycleKey)) {
+      return cycleKey;
+    }
+  }
+  return undefined;
+}
+
+export function resolveExpansionEliteSpawnGroups(
+  tideNumber: number,
+  baseGroups: readonly TideSpawnGroup[],
+  hpScale = getTideHpScale(tideNumber),
+  schedule: Readonly<
+    Record<number, readonly AshlingEliteTideSchedule[]>
+  > = EXPANSION_ELITE_SCHEDULE,
+): readonly TideSpawnGroup[] {
+  if (!Number.isFinite(tideNumber)) {
+    return baseGroups;
+  }
+  const tide = Math.trunc(tideNumber);
+  const scheduleKey = resolveExpansionEliteScheduleKey(tide, schedule);
+  if (scheduleKey === undefined) {
+    return baseGroups;
+  }
+  const entries = schedule[scheduleKey];
+  if (entries === undefined || entries.length === 0) {
+    return baseGroups;
+  }
+
+  const availableById = Object.create(null) as Record<string, number>;
+  const eligibleRewardById = Object.create(null) as Record<string, number>;
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+      continue;
+    }
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    if (safeCount <= 0) {
+      continue;
+    }
+    const id = grp.spec.id;
+    availableById[id] = (availableById[id] ?? 0) + safeCount;
+    const grpReward = Number.isFinite(grp.spec.reward) ? grp.spec.reward : -1;
+    if (eligibleRewardById[id] === undefined) {
+      eligibleRewardById[id] = grpReward;
+    } else if (eligibleRewardById[id] !== grpReward) {
+      eligibleRewardById[id] = -1;
+    }
+  }
+
+  const validEntries: AshlingEliteTideSchedule[] = [];
+  const validEliteSpecs: AsherSpec[] = [];
+  const validCounts: number[] = [];
+  const validReplaceBaseCounts: number[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (
+      !isEliteAffixAllowedOnTide(entry.affixId, tide) ||
+      !Number.isFinite(entry.count) ||
+      resolveAshlingDefById(entry.ashlingId) === undefined
+    ) {
+      continue;
+    }
+    const clampedCount = Math.trunc(sanitizeFinite(entry.count, 0, 0, MAX_TOTAL_ASHERS));
+    if (clampedCount <= 0) {
+      continue;
+    }
+    const baseSpec = makeDataAsherSpec(entry.ashlingId, hpScale);
+    if (
+      entry.affixId === 'scorch-wake' &&
+      Number.isFinite(baseSpec.stopRange) &&
+      (baseSpec.stopRange ?? 0) > 0
+    ) {
+      continue;
+    }
+    const eliteSpec = applyEliteAffixToSpec(baseSpec, entry.affixId, tide);
+    if (eliteSpec.eliteAffix === undefined) {
+      continue;
+    }
+    validEntries.push(entry);
+    validEliteSpecs.push(eliteSpec);
+    validCounts.push(clampedCount);
+    const dec =
+      entry.replaceBaseCount !== undefined &&
+      Number.isFinite(entry.replaceBaseCount) &&
+      entry.replaceBaseCount > 0
+        ? Math.trunc(sanitizeFinite(entry.replaceBaseCount, 0, 0, MAX_TOTAL_ASHERS))
+        : 0;
+    validReplaceBaseCounts.push(dec);
+  }
+
+  if (validEntries.length === 0) {
+    return baseGroups;
+  }
+
+  const remainingReduce = Object.create(null) as Record<string, number>;
+  const matchingGroupCounts = Object.create(null) as Record<string, number>;
+  const targetSlotsById = Object.create(null) as Record<string, number[]>;
+  const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * TICK_RATE);
+  const replacedByEntry = new Int32Array(validEntries.length);
+
+  // Step 1: Reserve native base-species replacement capacity before any cross-species fallback
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const dec = validReplaceBaseCounts[i]!;
+    if (dec <= 0) {
+      continue;
+    }
+    const entry = validEntries[i]!;
+    const clampedCount = validCounts[i]!;
+    const id = entry.ashlingId;
+    const avail = availableById[id] ?? 0;
+    const primaryTake = Math.min(avail, dec);
+    if (primaryTake > 0) {
+      availableById[id] = avail - primaryTake;
+      replacedByEntry[i] = primaryTake;
+      remainingReduce[id] = (remainingReduce[id] ?? 0) + primaryTake;
+      matchingGroupCounts[id] = 0;
+      if (Number.isFinite(entry.startDelaySec)) {
+        const safeDelayTicks = Math.max(
+          0,
+          Math.round(sanitizeFinite(entry.startDelaySec, 0, 0, 600) * TICK_RATE),
+        );
+        const hasFiniteInterval = Number.isFinite(entry.intervalSec);
+        const safeIntervalTicks = Math.max(
+          3,
+          Math.round(sanitizeFinite(entry.intervalSec, 1, 0.05, 60) * TICK_RATE),
+        );
+        const targetSlots = targetSlotsById[id] ?? (targetSlotsById[id] = []);
+        const slotMatches = hasFiniteInterval ? Math.min(clampedCount, primaryTake) : 1;
+        for (let k = 0; k < slotMatches; k += 1) {
+          targetSlots.push(safeDelayTicks + k * safeIntervalTicks);
+        }
+      }
+    }
+  }
+
+  // Step 2: E12 full-SSOT parity fallback — when ash-mite is absent from full-SSOT T11/14/16/17
+  // baseGroups, deduct shortfall from reward-equivalent ash-dragger (reward 7 === E12 rewardFloor 7),
+  // and cap emitted count to actualReplaced whenever replaceBaseCount > actualReplaced (0 inflation).
+  const emittedCounts = new Int32Array(validEntries.length);
+  let hasAnyEmittedElite = false;
+  let hasAnyReplacement = false;
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const dec = validReplaceBaseCounts[i]!;
+    const clampedCount = validCounts[i]!;
+    let actualReplaced = replacedByEntry[i]!;
+    if (dec > 0 && actualReplaced < dec) {
+      const entry = validEntries[i]!;
+      const eliteSpec = validEliteSpecs[i]!;
+      if (
+        entry.ashlingId === 'ash-mite' &&
+        eliteSpec.reward === (eligibleRewardById['ash-dragger'] ?? -1)
+      ) {
+        const draggerAvail = availableById['ash-dragger'] ?? 0;
+        const fallbackTake = Math.min(draggerAvail, dec - actualReplaced);
+        if (fallbackTake > 0) {
+          availableById['ash-dragger'] = draggerAvail - fallbackTake;
+          remainingReduce['ash-dragger'] = (remainingReduce['ash-dragger'] ?? 0) + fallbackTake;
+          matchingGroupCounts['ash-dragger'] = 0;
+          actualReplaced += fallbackTake;
+          replacedByEntry[i] = actualReplaced;
+        }
+      }
+    }
+    if (actualReplaced > 0) {
+      hasAnyReplacement = true;
+    }
+    const emitted =
+      dec > 0 && actualReplaced < dec ? Math.min(clampedCount, actualReplaced) : clampedCount;
+    emittedCounts[i] = emitted;
+    if (emitted > 0) {
+      hasAnyEmittedElite = true;
+    }
+  }
+
+  if (!hasAnyEmittedElite && !hasAnyReplacement) {
+    return baseGroups;
+  }
+
+  // Phase A (cross-group): claim globally closest exact/near-colliding (< 0.35s) base slots across
+  // all same-species eligible groups before falling back to Phase-B fair-share tail deduction.
+  // Deterministic tie-break: lowest groupIdx, then lowest slotIdx, then lowest target index.
+  const preRemovedByGroup: Array<Uint8Array | undefined> = new Array<Uint8Array | undefined>(
+    baseGroups.length,
+  );
+  const preRemovedCountByGroup = new Int32Array(baseGroups.length);
+  for (const id of Object.keys(targetSlotsById)) {
+    const targetSlots = targetSlotsById[id]!;
+    while ((remainingReduce[id] ?? 0) > 0) {
+      let bestDist = EXACT_SLOT_MATCH_TICKS;
+      let bestGIdx = -1;
+      let bestSIdx = -1;
+      let bestTIdx = -1;
+      for (let gIdx = 0; gIdx < baseGroups.length; gIdx += 1) {
+        const grp = baseGroups[gIdx]!;
+        if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined || grp.spec.id !== id) {
+          continue;
+        }
+        const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+        if (safeCount <= 0 || preRemovedCountByGroup[gIdx]! >= safeCount) {
+          continue;
+        }
+        const grpStart = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(grp.startDelayTicks ?? 0, 0, 0, 1_000_000)),
+        );
+        const grpInterval = Math.max(
+          1,
+          Math.trunc(sanitizeFinite(grp.spawnIntervalTicks, 1, 1, 1_000_000)),
+        );
+        const existingRemoved = preRemovedByGroup[gIdx];
+        for (let sIdx = 0; sIdx < safeCount; sIdx += 1) {
+          if (existingRemoved !== undefined && existingRemoved[sIdx] !== 0) {
+            continue;
+          }
+          const slotTick = grpStart + sIdx * grpInterval;
+          for (let ti = 0; ti < targetSlots.length; ti += 1) {
+            const targetTick = targetSlots[ti]!;
+            if (targetTick < 0) {
+              continue;
+            }
+            const dist = Math.abs(slotTick - targetTick);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestGIdx = gIdx;
+              bestSIdx = sIdx;
+              bestTIdx = ti;
+            }
+          }
+        }
+      }
+      if (bestGIdx < 0) {
+        break;
+      }
+      let removed = preRemovedByGroup[bestGIdx];
+      if (removed === undefined) {
+        const bestCount = Math.max(
+          0,
+          Math.trunc(sanitizeFinite(baseGroups[bestGIdx]!.count, 0, 0, 10_000)),
+        );
+        removed = new Uint8Array(bestCount);
+        preRemovedByGroup[bestGIdx] = removed;
+      }
+      removed[bestSIdx] = 1;
+      preRemovedCountByGroup[bestGIdx] = preRemovedCountByGroup[bestGIdx]! + 1;
+      targetSlots[bestTIdx] = -1;
+      remainingReduce[id] = (remainingReduce[id] ?? 0) - 1;
+    }
+  }
+
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    const availCount = safeCount - preRemovedCountByGroup[i]!;
+    if (
+      availCount > 0 &&
+      !grp.spec.isBoss &&
+      grp.spec.eliteAffix === undefined &&
+      matchingGroupCounts[grp.spec.id] !== undefined
+    ) {
+      matchingGroupCounts[grp.spec.id] = matchingGroupCounts[grp.spec.id]! + 1;
+    }
+  }
+
+  // Phase B Pass 1: distribute remaining unmatched deductions evenly across twin symmetric spawn groups
+  const phaseBDeductedByGroup = new Int32Array(baseGroups.length);
+  let hasPhaseBOverflow = false;
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+      continue;
+    }
+    const id = grp.spec.id;
+    const toReduce = remainingReduce[id] ?? 0;
+    if (toReduce <= 0) {
+      continue;
+    }
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    const availCount = safeCount - preRemovedCountByGroup[i]!;
+    if (availCount <= 0) {
+      continue;
+    }
+    const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+    const fairShare = Math.ceil(toReduce / remainingMatches);
+    const deducted = Math.min(availCount, fairShare);
+    phaseBDeductedByGroup[i] = deducted;
+    const nextRemaining = toReduce - deducted;
+    remainingReduce[id] = nextRemaining;
+    matchingGroupCounts[id] = remainingMatches - 1;
+    if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+      hasPhaseBOverflow = true;
+    }
+  }
+
+  // Phase B Pass 2+: deterministic overflow sweep runs ONLY when a trailing smaller group
+  // exhausted before absorbing its fairShare, eliminating replaceBaseCount underflow.
+  while (hasPhaseBOverflow) {
+    hasPhaseBOverflow = false;
+    const overflowKeys = Object.keys(remainingReduce);
+    for (let k = 0; k < overflowKeys.length; k += 1) {
+      matchingGroupCounts[overflowKeys[k]!] = 0;
+    }
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const grp = baseGroups[i]!;
+      const id = grp.spec.id;
+      if (
+        !grp.spec.isBoss &&
+        grp.spec.eliteAffix === undefined &&
+        (remainingReduce[id] ?? 0) > 0
+      ) {
+        const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+        const availCount = safeCount - preRemovedCountByGroup[i]! - phaseBDeductedByGroup[i]!;
+        if (availCount > 0) {
+          matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+        }
+      }
+    }
+    let madeProgress = false;
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const grp = baseGroups[i]!;
+      if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+        continue;
+      }
+      const id = grp.spec.id;
+      const toReduce = remainingReduce[id] ?? 0;
+      if (toReduce <= 0) {
+        continue;
+      }
+      const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+      const availCount = safeCount - preRemovedCountByGroup[i]! - phaseBDeductedByGroup[i]!;
+      if (availCount <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const extra = Math.min(availCount, fairShare);
+      if (extra > 0) {
+        phaseBDeductedByGroup[i] = phaseBDeductedByGroup[i]! + extra;
+        const nextRemaining = toReduce - extra;
+        remainingReduce[id] = nextRemaining;
+        matchingGroupCounts[id] = remainingMatches - 1;
+        madeProgress = true;
+        if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+          hasPhaseBOverflow = true;
+        }
+      }
+    }
+    if (!madeProgress) {
+      break;
+    }
+  }
+
+  const resolved: TideSpawnGroup[] = [];
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    const preRemoved = preRemovedByGroup[i];
+    const preCount = preRemovedCountByGroup[i]!;
+    const phaseBDeducted = phaseBDeductedByGroup[i]!;
+    if (phaseBDeducted > 0 || preCount > 0) {
+      const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+      if (safeCount <= 0) {
+        continue;
+      }
+      const deducted = preCount + phaseBDeducted;
+      const nextCount = safeCount - deducted;
+      if (nextCount > 0) {
+        if (preRemoved !== undefined) {
+          const grpStart = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(grp.startDelayTicks ?? 0, 0, 0, 1_000_000)),
+          );
+          const grpInterval = Math.max(
+            1,
+            Math.trunc(sanitizeFinite(grp.spawnIntervalTicks, 1, 1, 1_000_000)),
+          );
+          const removed = preRemoved;
+          let removedCount = preCount;
+          // Phase B: deduct any remaining replacement quota from tail slots
+          for (let sIdx = safeCount - 1; sIdx >= 0 && removedCount < deducted; sIdx -= 1) {
+            if (removed[sIdx] === 0) {
+              removed[sIdx] = 1;
+              removedCount += 1;
+            }
+          }
+          // Fast path: if only tail slots were removed, emit the exact single truncated group
+          let pureTailRemoval = true;
+          for (let sIdx = 0; sIdx < nextCount; sIdx += 1) {
+            if (removed[sIdx] !== 0) {
+              pureTailRemoval = false;
+              break;
+            }
+          }
+          if (pureTailRemoval) {
+            resolved.push({
+              ...grp,
+              count: nextCount,
+            });
+          } else {
+            // Split around removed interior/leading slot(s), preserving exact timestamps and per-slot laneX
+            const srcLaneX = grp.laneX && grp.laneX.length > 0 ? grp.laneX : undefined;
+            let sIdx = 0;
+            while (sIdx < safeCount) {
+              if (removed[sIdx] !== 0) {
+                sIdx += 1;
+                continue;
+              }
+              const runStart = sIdx;
+              while (sIdx < safeCount && removed[sIdx] === 0) {
+                sIdx += 1;
+              }
+              const runLen = sIdx - runStart;
+              const runDelay = grpStart + runStart * grpInterval;
+              if (srcLaneX !== undefined) {
+                const runLaneX: number[] = [];
+                for (let k = 0; k < runLen; k += 1) {
+                  runLaneX.push(srcLaneX[(runStart + k) % srcLaneX.length]!);
+                }
+                resolved.push({
+                  ...grp,
+                  count: runLen,
+                  startDelayTicks: runDelay,
+                  laneX: runLaneX,
+                });
+              } else {
+                resolved.push({
+                  ...grp,
+                  count: runLen,
+                  startDelayTicks: runDelay,
+                });
+              }
+            }
+          }
+        } else {
+          resolved.push({
+            ...grp,
+            count: nextCount,
+          });
+        }
+      }
+    } else {
+      resolved.push(grp);
+    }
+  }
+
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const safeCount = emittedCounts[i]!;
+    if (safeCount <= 0) {
+      continue;
+    }
+    const entry = validEntries[i]!;
+    const eliteSpec = validEliteSpecs[i]!;
+    const safeDelaySec = sanitizeFinite(entry.startDelaySec, 0, 0, 600);
+    const safeIntervalSec = sanitizeFinite(entry.intervalSec, 1, 0.05, 60);
+    resolved.push({
+      spec: eliteSpec,
+      count: safeCount,
+      spawnIntervalTicks: Math.max(3, Math.round(safeIntervalSec * TICK_RATE)),
+      startDelayTicks: Math.max(0, Math.round(safeDelaySec * TICK_RATE)),
+    });
+  }
+
+  return resolved;
+}
+
 export function getDefaultTideConfig(tideNumber: number): TideConfig {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 1, 1, 1_000)));
   const isBossTide = tide % 5 === 0;
@@ -521,10 +1348,10 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
   }
 
   const resolvedGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
-  const groups: TideSpawnGroup[] = [];
+  const baseSimGroups: TideSpawnGroup[] = [];
   for (let i = 0; i < resolvedGroups.length; i += 1) {
     const g = resolvedGroups[i]!;
-    groups.push({
+    baseSimGroups.push({
       spec: makeDataAsherSpec(g.ashlingId, hpScale),
       count: Math.max(1, Math.trunc(g.count)),
       spawnIntervalTicks: Math.max(3, Math.round(g.intervalSec * TICK_RATE)),
@@ -532,7 +1359,14 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
     });
   }
 
+  const withElites = resolveExpansionEliteSpawnGroups(tide, baseSimGroups, hpScale);
+  const groups: TideSpawnGroup[] =
+    withElites === baseSimGroups ? baseSimGroups : [...withElites];
+
   if (isBossTide) {
+    // [Commit #89L] Authored T1..T20 Boss tides use canonical Tidebringer spawnDelaySec;
+    // Endless Boss tides (T25+) retain 90-tick (1.5s) entrance delay so they enter cleanly
+    // ahead of #7..#12 expansion groups (>= 120t / 2.0s, tests/ashlings-expansion.test.ts 111.2).
     const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
     const wardenDelayTicks =
       tidebringerDef !== undefined
@@ -642,6 +1476,9 @@ export function spawnAsherFromSpec(
   laneX: number | null,
   events: SimEvent[],
   overrideY?: number,
+  useEntryGridFallback = false,
+  forceTimeoutSpread = false,
+  avoidCorridorOverride?: boolean,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
@@ -673,15 +1510,22 @@ export function spawnAsherFromSpec(
   const reward = Math.trunc(sanitizeFinite(spec.reward, 0, 0, 1_000_000));
 
   const isBoss = Boolean(spec.isBoss);
-  const avoidCorridor = !isBoss && isBossCorridorActive(state);
-  const rawMinX = state.world.roadLeft + radius;
-  const rawMaxX = state.world.roadRight - radius;
-  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const roadLeft = sanitizeFinite(state.world.roadLeft, 0, -100_000, 100_000);
+  const roadRight = sanitizeFinite(state.world.roadRight, roadLeft + 2, roadLeft, 100_000);
+  const centerX = (roadLeft + roadRight) * 0.5;
+  const rawMinX = Math.min(roadLeft + radius, centerX);
+  const rawMaxX = Math.max(roadRight - radius, centerX);
   const spawnWidthMult = clamp(
     sanitizeFinite(state.cardMods.spawnWidthMultiplier, 1, 0.05, 1),
     0.05,
     1,
   );
+  const hasExplicitLane = laneX !== null && Number.isFinite(laneX);
+  const needsCorridorCheck =
+    !isBoss && (!hasExplicitLane || (overrideY === undefined && spawnWidthMult < 1));
+  const avoidCorridor =
+    needsCorridorCheck &&
+    (avoidCorridorOverride !== undefined ? avoidCorridorOverride : isBossCorridorActive(state));
   const compressSpawn =
     !isBoss && !avoidCorridor && overrideY === undefined && spawnWidthMult < 1;
   const minX = compressSpawn
@@ -690,7 +1534,7 @@ export function spawnAsherFromSpec(
   const maxX = compressSpawn
     ? clamp(centerX + (rawMaxX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
     : rawMaxX;
-  const y = overrideY !== undefined && Number.isFinite(overrideY) ? overrideY : -radius;
+  let y = overrideY !== undefined && Number.isFinite(overrideY) ? overrideY : -radius;
 
   let x: number;
   if (laneX !== null && Number.isFinite(laneX)) {
@@ -700,72 +1544,215 @@ export function spawnAsherFromSpec(
     x = clamp(targetLaneX, minX, maxX);
   } else {
     const baseX = nextRange(state, minX, maxX);
-    const span = Math.max(0, maxX - minX);
-    const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
-    const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
-    const candidates: number[] = [];
-
-    if (avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX) {
-      const preferLeft = baseX < centerX;
-      const primaryMin = preferLeft ? minX : rightFlankMin;
-      const primaryMax = preferLeft ? leftFlankMax : maxX;
-      const secondaryMin = preferLeft ? rightFlankMin : minX;
-      const secondaryMax = preferLeft ? maxX : leftFlankMax;
-      const pSpan = Math.max(0, primaryMax - primaryMin);
-      const sSpan = Math.max(0, secondaryMax - secondaryMin);
-      const baseFrac = span > 1e-6 ? clamp((baseX - minX) / span, 0, 1) : 0.5;
-      const offsets = [0, 0.25, 0.5, 0.75];
-      for (let oi = 0; oi < offsets.length; oi += 1) {
-        const frac = (baseFrac + offsets[oi]!) % 1;
-        candidates.push(primaryMin + frac * pSpan);
-      }
-      for (let oi = 0; oi < offsets.length; oi += 1) {
-        const frac = (baseFrac + offsets[oi]!) % 1;
-        candidates.push(secondaryMin + frac * sSpan);
-      }
+    if (forceTimeoutSpread && !isBoss && overrideY === undefined) {
+      resolveForcedTimeoutSpawnPos(
+        state.ashers,
+        radius,
+        rawMinX,
+        rawMaxX,
+        centerX,
+        baseX,
+        avoidCorridor,
+      );
+      x = forcedSpawnXScratch;
+      y = forcedSpawnYScratch;
     } else {
-      const offsets = [0, 1 / 7, -1 / 7, 2 / 7, -2 / 7, 3 / 7, -3 / 7];
-      for (let oi = 0; oi < offsets.length; oi += 1) {
-        let cx = baseX + offsets[oi]! * span;
-        if (cx < minX) {
-          cx += span;
-        } else if (cx > maxX) {
-          cx -= span;
-        }
-        candidates.push(clamp(cx, minX, maxX));
-      }
-    }
+      const span = Math.max(0, maxX - minX);
+      const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
+      const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
+      spawnCandidatesScratch.length = 0;
+      entryBandAshersScratch.length = 0;
 
-    let bestX = candidates[0] ?? baseX;
-    let bestClearance = Number.NEGATIVE_INFINITY;
-    for (let ci = 0; ci < candidates.length; ci += 1) {
-      const candX = candidates[ci]!;
-      let minClearance = Number.POSITIVE_INFINITY;
-      for (let ai = 0; ai < state.ashers.length; ai += 1) {
-        const other = state.ashers[ai]!;
-        if (other.hp <= 0 || other.y > y + radius + other.radius + 48) {
-          continue;
+      try {
+        if (avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX) {
+          const preferLeft = baseX < centerX;
+          const primaryMin = preferLeft ? minX : rightFlankMin;
+          const primaryMax = preferLeft ? leftFlankMax : maxX;
+          const secondaryMin = preferLeft ? rightFlankMin : minX;
+          const secondaryMax = preferLeft ? maxX : leftFlankMax;
+          const pSpan = Math.max(0, primaryMax - primaryMin);
+          const sSpan = Math.max(0, secondaryMax - secondaryMin);
+          const baseFrac = span > 1e-6 ? clamp((baseX - minX) / span, 0, 1) : 0.5;
+          for (let oi = 0; oi < CORRIDOR_FLANK_OFFSETS.length; oi += 1) {
+            const frac = (baseFrac + CORRIDOR_FLANK_OFFSETS[oi]!) % 1;
+            spawnCandidatesScratch.push(primaryMin + frac * pSpan);
+          }
+          for (let oi = 0; oi < CORRIDOR_FLANK_OFFSETS.length; oi += 1) {
+            const frac = (baseFrac + CORRIDOR_FLANK_OFFSETS[oi]!) % 1;
+            spawnCandidatesScratch.push(secondaryMin + frac * sSpan);
+          }
+        } else {
+          for (let oi = 0; oi < FREE_LANE_OFFSETS.length; oi += 1) {
+            let cx = baseX + FREE_LANE_OFFSETS[oi]! * span;
+            if (cx < minX) {
+              cx += span;
+            } else if (cx > maxX) {
+              cx -= span;
+            }
+            spawnCandidatesScratch.push(clamp(cx, minX, maxX));
+          }
         }
-        const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
-        if (clearance < minClearance) {
-          minClearance = clearance;
+
+        const ashers = state.ashers;
+        const asherLen = ashers.length;
+        for (let ai = 0; ai < asherLen; ai += 1) {
+          const other = ashers[ai]!;
+          if (
+            other.hp <= 0 ||
+            !Number.isFinite(other.x) ||
+            !Number.isFinite(other.y) ||
+            !Number.isFinite(other.radius) ||
+            other.radius <= 0 ||
+            other.y > y + radius + other.radius + 48
+          ) {
+            continue;
+          }
+          entryBandAshersScratch.push(other);
         }
-      }
-      if (minClearance > bestClearance + 1e-6) {
-        bestClearance = minClearance;
-        bestX = candX;
-        if (minClearance >= 4) {
-          break;
+        const bandLen = entryBandAshersScratch.length;
+
+        let bestX = spawnCandidatesScratch[0] ?? baseX;
+        let bestClearance = Number.NEGATIVE_INFINITY;
+        let bestMinPairRatio = Number.NEGATIVE_INFINITY;
+        for (let ci = 0; ci < spawnCandidatesScratch.length; ci += 1) {
+          const candX = spawnCandidatesScratch[ci]!;
+          let minClearance = Number.POSITIVE_INFINITY;
+          let minPairRatio = Number.POSITIVE_INFINITY;
+          for (let ai = 0; ai < bandLen; ai += 1) {
+            const other = entryBandAshersScratch[ai]!;
+            const sumR = radius + other.radius;
+            const dx = candX - other.x;
+            const dy = y - other.y;
+            if (
+              minClearance < Number.POSITIVE_INFINITY &&
+              minPairRatio < Number.POSITIVE_INFINITY
+            ) {
+              const limit = Math.max(minClearance + sumR, minPairRatio * sumR);
+              if (
+                limit < -1e-9 ||
+                dx > limit + 1e-9 ||
+                dx < -limit - 1e-9 ||
+                dy > limit + 1e-9 ||
+                dy < -limit - 1e-9
+              ) {
+                continue;
+              }
+            }
+            const dist = Math.hypot(dx, dy);
+            const clearance = dist - sumR;
+            if (clearance < minClearance) {
+              minClearance = clearance;
+            }
+            const pairRatio = dist / sumR;
+            if (pairRatio < minPairRatio) {
+              minPairRatio = pairRatio;
+            }
+          }
+          const betterCandidate =
+            (bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO &&
+              minPairRatio > bestMinPairRatio + 1e-6) ||
+            (minPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+              bestMinPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+              minClearance > bestClearance + 1e-6);
+          if (betterCandidate) {
+            bestClearance = minClearance;
+            bestMinPairRatio = minPairRatio;
+            bestX = candX;
+            if (minClearance >= 4) {
+              break;
+            }
+          }
         }
+        const fallbackClearanceThreshold =
+          avoidCorridor || useEntryGridFallback ? -radius * 0.25 : -radius * 0.55;
+        if (
+          !isBoss &&
+          overrideY === undefined &&
+          (bestClearance < fallbackClearanceThreshold ||
+            bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO)
+        ) {
+          const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+          const preferLeft = baseX < centerX;
+          const pMin = preferLeft ? minX : rightFlankMin;
+          const pMax = preferLeft ? leftFlankMax : maxX;
+          const sMin = preferLeft ? rightFlankMin : minX;
+          const sMax = preferLeft ? maxX : leftFlankMax;
+          const flankSlots = 5;
+          const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+          for (let slot = 0; slot < totalSlots; slot += 1) {
+            let candX: number;
+            if (splitFlanks) {
+              const isPrimary = slot < flankSlots;
+              const fMin = isPrimary ? pMin : sMin;
+              const fMax = isPrimary ? pMax : sMax;
+              candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+            } else {
+              const orderedSlot = preferLeft ? slot : totalSlots - 1 - slot;
+              candX = minX + ((maxX - minX) * orderedSlot) / (totalSlots - 1);
+            }
+            let minClearance = Number.POSITIVE_INFINITY;
+            let minPairRatio = Number.POSITIVE_INFINITY;
+            for (let ai = 0; ai < bandLen; ai += 1) {
+              const other = entryBandAshersScratch[ai]!;
+              const sumR = radius + other.radius;
+              const dx = candX - other.x;
+              const dy = y - other.y;
+              if (
+                minClearance < Number.POSITIVE_INFINITY &&
+                minPairRatio < Number.POSITIVE_INFINITY
+              ) {
+                const limit = Math.max(minClearance + sumR, minPairRatio * sumR);
+                if (
+                  limit < -1e-9 ||
+                  dx > limit + 1e-9 ||
+                  dx < -limit - 1e-9 ||
+                  dy > limit + 1e-9 ||
+                  dy < -limit - 1e-9
+                ) {
+                  continue;
+                }
+              }
+              const dist = Math.hypot(dx, dy);
+              const clearance = dist - sumR;
+              if (clearance < minClearance) {
+                minClearance = clearance;
+              }
+              const pairRatio = dist / sumR;
+              if (pairRatio < minPairRatio) {
+                minPairRatio = pairRatio;
+              }
+            }
+            const betterSlot =
+              (bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO &&
+                minPairRatio > bestMinPairRatio + 1e-6) ||
+              (minPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+                bestMinPairRatio >= ON_TIME_FALLBACK_MIN_RATIO &&
+                minClearance > bestClearance + 1e-6);
+            if (betterSlot) {
+              bestClearance = minClearance;
+              bestMinPairRatio = minPairRatio;
+              bestX = candX;
+              if (minClearance >= 0) {
+                break;
+              }
+            }
+          }
+        }
+        x = bestX;
+      } finally {
+        spawnCandidatesScratch.length = 0;
+        entryBandAshersScratch.length = 0;
       }
     }
-    x = bestX;
   }
 
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
-  const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
+  const defaultForm = spec.tidebringerId !== undefined ? 1 : 0;
+  const formIndex = Math.trunc(
+    sanitizeFinite(spec.formIndex ?? defaultForm, defaultForm, defaultForm, 100),
+  );
   const bossEngageY = isBoss
     ? getBossEngageY({
         isBoss,
@@ -810,6 +1797,13 @@ export function spawnAsherFromSpec(
     formIndex,
     hitFlashMs: 0,
   };
+
+  if (
+    !isBoss &&
+    ((forceTimeoutSpread && overrideY === undefined) || y < -radius - 1e-6)
+  ) {
+    asher.offscreenStaged = true;
+  }
 
   if (isBoss) {
     asher.entranceComplete = entranceComplete;
@@ -887,9 +1881,10 @@ export function spawnAsherFromSpec(
           )
         : 0;
     asher.surgeTicksLeft = 0;
+    const phase1Summon = resolveTidebringerPhaseSummon(def?.id, phase1);
     asher.summonCooldownTicks =
-      phase1?.summon && phase1.summon.periodicCount > 0
-        ? Math.max(1, Math.round(phase1.summon.intervalSec * TICK_RATE))
+      phase1Summon && phase1Summon.periodicCount > 0
+        ? Math.max(1, Math.round(phase1Summon.intervalSec * TICK_RATE))
         : 0;
     asher.summonedInPhaseCount = 0;
   } else {
@@ -991,6 +1986,9 @@ export function spawnAsherFromSpec(
       };
       asher.enraged = false;
     }
+    if (!isBoss && spec.eliteAffix !== undefined) {
+      asher.eliteAffix = spec.eliteAffix;
+    }
   }
 
   state.ashers.push(asher);
@@ -1026,11 +2024,12 @@ export function beginTide(
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
   const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
-  // Base #16 and expansion #49/#50 preserve cross-tide barrier clamped to ventBarrierMax
+  // Base #16 and expansion #49/#50/#59 preserve cross-tide barrier clamped to ventBarrierMax
   const preservesCrossTideBarrier =
     cm.hasManualVentBarrier ||
     state.expansionMods?.hasAegisDischarge === true ||
-    state.expansionMods?.hasBulwarkSlam === true;
+    state.expansionMods?.hasBulwarkSlam === true ||
+    state.expansionMods?.hasWeldDroneBay === true;
   cm.ventBarrierHp =
     preservesCrossTideBarrier && maxVentBar > 0
       ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
@@ -1038,6 +2037,9 @@ export function beginTide(
   cm.ventBarrierArmed = false;
   cm.ventBarrierGrantsInTide = 0;
   cm.fieldRepairUsedInTide = 0;
+  if ((cm.salvageHullHealUsedInTide ?? 0) !== 0) {
+    cm.salvageHullHealUsedInTide = 0;
+  }
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,
@@ -1113,7 +2115,10 @@ export function beginTide(
   const spawnRateMult = sanitizeFinite(cm.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
     const scaled = state.tideState.pendingSpawns.map((entry, index) => ({
-      spawnAtTick: Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
+      spawnAtTick:
+        entry.spec.isBoss === true
+          ? entry.spawnAtTick
+          : Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
       order: index,
       spec: entry.spec,
       laneX: entry.laneX,
@@ -1274,6 +2279,7 @@ export function fastForwardSimToTide(
     state.turret.overheatCycleLockCutUsedSec = 0;
     state.turret.fireCooldown = 0;
     state.turret.fireCooldownTier = state.turret.throttleTier;
+    state.turret.ceaseFireTicks = undefined;
     state.turret.recoil = 0;
     state.turret.inRedlineZone = false;
   }
@@ -1304,8 +2310,9 @@ function updateBossWarningState(state: SimState, events: SimEvent[]): void {
     return;
   }
 
+  const leadTicks = getTidebringerWarningLeadTicks(nextBoss.spec.tidebringerId);
   const ticksUntil = nextBoss.spawnAtTick - ts.tideTick;
-  if (ticksUntil > BOSS_WARNING_LEAD_TICKS) {
+  if (ticksUntil > leadTicks) {
     ts.bossWarningTicksLeft = 0;
     ts.bossWarningName = '';
     ts.bossWarningEmitted = false;
@@ -1336,12 +2343,106 @@ function updateBossWarningState(state: SimState, events: SimEvent[]): void {
   }
 }
 
+function hasEntryLineSpawnClearance(
+  state: SimState,
+  radius: number,
+  avoidCorridor: boolean,
+): boolean {
+  const safeRadius = sanitizeFinite(radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
+  const roadLeft = sanitizeFinite(state.world.roadLeft, 0, -100_000, 100_000);
+  const roadRight = sanitizeFinite(state.world.roadRight, roadLeft + 2, roadLeft, 100_000);
+  const centerX = (roadLeft + roadRight) * 0.5;
+  const rawMinX = Math.min(roadLeft + safeRadius, centerX);
+  const rawMaxX = Math.max(roadRight - safeRadius, centerX);
+  const spawnWidthMult = clamp(
+    sanitizeFinite(state.cardMods.spawnWidthMultiplier, 1, 0.05, 1),
+    0.05,
+    1,
+  );
+  const compressSpawn = !avoidCorridor && spawnWidthMult < 1;
+  const minX = compressSpawn
+    ? clamp(centerX + (rawMinX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMinX;
+  const maxX = compressSpawn
+    ? clamp(centerX + (rawMaxX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMaxX;
+  const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - safeRadius);
+  const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + safeRadius);
+  const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+  const y = -safeRadius;
+  const ashers = state.ashers;
+  const asherLen = ashers.length;
+
+  entryBandAshersScratch.length = 0;
+  try {
+    for (let ai = 0; ai < asherLen; ai += 1) {
+      const other = ashers[ai]!;
+      if (
+        other.hp <= 0 ||
+        other.speed <= 0 ||
+        !Number.isFinite(other.x) ||
+        !Number.isFinite(other.y) ||
+        !Number.isFinite(other.radius) ||
+        other.radius <= 0
+      ) {
+        continue;
+      }
+      const minDist = (safeRadius + other.radius) * 0.85;
+      const dy = y - other.y;
+      if (dy >= minDist || dy <= -minDist) {
+        continue;
+      }
+      entryBandAshersScratch.push(other);
+    }
+
+    const bandLen = entryBandAshersScratch.length;
+    if (bandLen === 0) {
+      return true;
+    }
+
+    const flankSlots = 5;
+    const totalSlots = splitFlanks ? flankSlots * 2 : 16;
+    for (let slot = 0; slot < totalSlots; slot += 1) {
+      let candX: number;
+      if (splitFlanks) {
+        const isLeft = slot < flankSlots;
+        const fMin = isLeft ? minX : rightFlankMin;
+        const fMax = isLeft ? leftFlankMax : maxX;
+        candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
+      } else {
+        candX = minX + ((maxX - minX) * slot) / (totalSlots - 1);
+      }
+      let blocked = false;
+      for (let ai = 0; ai < bandLen; ai += 1) {
+        const other = entryBandAshersScratch[ai]!;
+        const minDist = (safeRadius + other.radius) * 0.85;
+        const dx = candX - other.x;
+        if (dx >= minDist || dx <= -minDist) {
+          continue;
+        }
+        const dy = y - other.y;
+        if (dx * dx + dy * dy < minDist * minDist) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    entryBandAshersScratch.length = 0;
+  }
+}
+
 export function stepTideSpawner(
   state: SimState,
   events: SimEvent[],
   tideProvider: TideProvider = getDefaultTideConfig,
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
   tuningPoolOverride?: readonly FieldTuningDef[],
+  corridorActiveOverride?: boolean,
 ): void {
   if (state.phase === 'intermission') {
     state.tideState.intermissionTicksLeft -= 1;
@@ -1388,15 +2489,57 @@ export function stepTideSpawner(
   const ts = state.tideState;
   const currentTideTick = ts.tideTick;
   const corridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
-  let corridorActive = isBossCorridorActive(state);
+  let corridorActive = corridorActiveOverride === true;
+  let corridorResolved = corridorActiveOverride !== undefined;
   let bossSpawnedThisTick = false;
 
-  let spawnIndex = 0;
-  while (
-    spawnIndex < ts.pendingSpawns.length &&
-    ts.pendingSpawns[spawnIndex]!.spawnAtTick <= currentTideTick
-  ) {
-    const entry = ts.pendingSpawns[spawnIndex]!;
+  // Entry-line backpressure gate (zero-GC in-place compaction): never spawn free-lane non-Boss
+  // units directly on top of a saturated entry row (Boss-corridor flanks, narrow-choke, or dense late tides).
+  // Keep strict FIFO order among deferred free-lane spawns while never delaying Boss or explicit-lane spawns.
+  let writeIdx = 0;
+  let queueBlocked = false;
+  const pendingLen = ts.pendingSpawns.length;
+  for (let idx = 0; idx < pendingLen; idx += 1) {
+    const entry = ts.pendingSpawns[idx]!;
+    if (entry.spawnAtTick > currentTideTick) {
+      if (writeIdx !== idx) {
+        for (let rem = idx; rem < pendingLen; rem += 1) {
+          ts.pendingSpawns[writeIdx] = ts.pendingSpawns[rem]!;
+          writeIdx += 1;
+        }
+      } else {
+        writeIdx = pendingLen;
+      }
+      break;
+    }
+
+    if (!corridorResolved) {
+      corridorActive = isBossCorridorActive(state);
+      corridorResolved = true;
+    }
+
+    const entryGateActive =
+      !entry.spec.isBoss &&
+      entry.laneX === null &&
+      entry.spec.speed !== 0;
+    let forcedByTimeout = false;
+    if (entryGateActive) {
+      const entryRadius = sanitizeFinite(entry.spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
+      const hasClearance =
+        !queueBlocked &&
+        hasEntryLineSpawnClearance(state, entryRadius, corridorActive);
+      forcedByTimeout =
+        !queueBlocked &&
+        !hasClearance &&
+        currentTideTick - entry.spawnAtTick >= MAX_ENTRY_DEFER_TICKS;
+      if (!hasClearance && !forcedByTimeout) {
+        queueBlocked = true;
+        ts.pendingSpawns[writeIdx] = entry;
+        writeIdx += 1;
+        continue;
+      }
+    }
+
     let effectiveLaneX = entry.laneX;
     if (
       !entry.spec.isBoss &&
@@ -1407,20 +2550,34 @@ export function stepTideSpawner(
       effectiveLaneX =
         ts.spawnedCount % 2 === 0 ? HIGHWAY_LANES[0]! : HIGHWAY_LANES[4]!;
     }
-    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events);
+    const useEntryGridFallback =
+      entryGateActive &&
+      (corridorActive ||
+        entry.spawnAtTick < currentTideTick ||
+        state.cardMods.spawnWidthMultiplier < 1);
+    spawnAsherFromSpec(
+      state,
+      entry.spec,
+      effectiveLaneX,
+      events,
+      undefined,
+      useEntryGridFallback,
+      forcedByTimeout,
+      corridorActive,
+    );
     ts.spawnedCount += 1;
+    if (forcedByTimeout) {
+      queueBlocked = true;
+    }
     if (entry.spec.isBoss) {
       bossSpawnedThisTick = true;
       corridorActive = isBossCorridorActive(state);
+      corridorResolved = true;
     }
-    spawnIndex += 1;
   }
 
+  ts.pendingSpawns.length = writeIdx;
   ts.tideTick = currentTideTick + 1;
-
-  if (spawnIndex > 0) {
-    ts.pendingSpawns.splice(0, spawnIndex);
-  }
 
   if (bossSpawnedThisTick) {
     ts.bossWarningEmitted = false;

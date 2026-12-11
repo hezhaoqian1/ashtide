@@ -94,7 +94,7 @@ function makeMockKey(code: number): MockKey {
 }
 
 describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecycle cleanup', () => {
-  it('releases all 22 Keyboard Keys & global captures across real Phaser 3.90 SHUTDOWN/DESTROY ordering, resets keys without removeKey, and detaches prior lifecycle listeners on repeated bindInput()', () => {
+  it('releases all 26 Keyboard Keys & global captures across real Phaser 3.90 SHUTDOWN/DESTROY ordering, resets keys without removeKey, and detaches prior lifecycle listeners on repeated bindInput()', () => {
     const scene = new AshtideScene() as unknown as {
       bindInput(): void;
       cleanupInputListeners: (() => void) | null;
@@ -120,7 +120,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
         unlock(): void;
       };
       resetHeldInputs(): void;
-      getMetaStore(): { syncFromStorage(): void };
+      getMetaStore(): { syncFromStorage(): void; retryBackupMirror(): void };
     };
 
     const createdKeys = new Map<number, MockKey>();
@@ -187,7 +187,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
       },
     };
     scene.resetHeldInputs = vi.fn();
-    scene.getMetaStore = () => ({ syncFromStorage: vi.fn() });
+    scene.getMetaStore = () => ({ syncFromStorage: vi.fn(), retryBackupMirror: vi.fn() });
 
     // Capture visibilitychange listener registered on document
     const docListeners: Record<string, Array<() => void>> = {};
@@ -219,8 +219,8 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
 
     try {
       scene.bindInput();
-      expect(createdKeys.size).toBe(22);
-      expect(captures.size).toBe(22);
+      expect(createdKeys.size).toBe(26);
+      expect(captures.size).toBe(26);
       expect(eventListeners['shutdown']).toHaveLength(1);
       expect(eventListeners['destroy']).toHaveLength(1);
 
@@ -239,54 +239,54 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
 
       // (1) Simulate REAL Phaser 3.90 SHUTDOWN order:
       // KeyboardPlugin.shutdown() runs FIRST via removeAllKeys(true) (removeCapture=false),
-      // clearing keys[] while leaving all 22 keyCodes in global KeyboardManager.captures!
+      // clearing keys[] while leaving all 26 keyCodes in global KeyboardManager.captures!
       keysArr.length = 0;
       for (const k of createdKeys.values()) {
         k.isDown = true;
       }
-      expect(captures.size).toBe(22);
+      expect(captures.size).toBe(26);
       expect(scene.cleanupInputListeners).not.toBeNull();
       scene.cleanupInputListeners!();
-      expect(removedCalls).toHaveLength(22);
+      expect(removedCalls).toHaveLength(26);
       for (const call of removedCalls) {
         expect(call.destroy).toBe(true);
         expect(call.removeCapture).toBe(true);
         expect(call.key.resetCalls).toBe(1);
         expect(call.key.isDown).toBe(false);
       }
-      // Explicit removeCapture() MUST clear all 22 global captures even after KeyboardPlugin.shutdown() cleared keys[]!
+      // Explicit removeCapture() MUST clear all 26 global captures even after KeyboardPlugin.shutdown() cleared keys[]!
       expect(captures.size).toBe(0);
 
       // Idempotent second cleanup must not double-remove keys
       scene.cleanupInputListeners!();
-      expect(removedCalls).toHaveLength(22);
+      expect(removedCalls).toHaveLength(26);
 
       // (2) Repeated bindInput() must detach prior SHUTDOWN/DESTROY lifecycle listeners (no listener leak)
       createdKeys.clear();
       scene.bindInput();
       expect(eventListeners['shutdown']).toHaveLength(1);
       expect(eventListeners['destroy']).toHaveLength(1);
-      expect(captures.size).toBe(22);
+      expect(captures.size).toBe(26);
 
       // (3) Simulate Phaser 3.90 DESTROY order: KeyboardPlugin.destroy() runs removeAllKeys(true)
-      // (leaving all 22 captures in global KeyboardManager.captures) and sets keyboard.manager = null.
-      // cleanupInputListeners() must NOT throw AND must still release all 22 global captures via snapshotted manager!
+      // (leaving all 26 captures in global KeyboardManager.captures) and sets keyboard.manager = null.
+      // cleanupInputListeners() must NOT throw AND must still release all 26 global captures via snapshotted manager!
       keysArr.length = 0;
       scene.input.keyboard.manager = null;
       expect(() => scene.cleanupInputListeners!()).not.toThrow();
       expect(
         captures.size,
-        '[Audit-83a7ea6 · P1] direct scene DESTROY must clear all 22 global KeyboardManager captures even after KeyboardPlugin.destroy() nulls keyboard.manager',
+        '[Audit-83a7ea6 · P1] direct scene DESTROY must clear all 26 global KeyboardManager captures even after KeyboardPlugin.destroy() nulls keyboard.manager',
       ).toBe(0);
 
       // (3b) Guard undefined keyboard.manager: removeKey must receive removeCapture=false so real Phaser removeKey cannot throw on undefined manager
       scene.input.keyboard.manager = manager;
       scene.bindInput();
-      expect(captures.size).toBe(22);
+      expect(captures.size).toBe(26);
       const removedBeforeUndef = removedCalls.length;
       (scene.input.keyboard as { manager?: unknown }).manager = undefined;
       expect(() => scene.cleanupInputListeners!()).not.toThrow();
-      expect(removedCalls.length).toBe(removedBeforeUndef + 22);
+      expect(removedCalls.length).toBe(removedBeforeUndef + 26);
       for (let i = removedBeforeUndef; i < removedCalls.length; i += 1) {
         expect(removedCalls[i]!.removeCapture).toBe(false);
       }
@@ -395,7 +395,12 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
       s['showBanner'] = vi.fn();
       s['setTextIfChanged'] = vi.fn();
       s['checkAshlingDebutEmergence'] = vi.fn();
-      s['damageNumberPool'] = { clear: vi.fn(), clearCorridorExclusion: vi.fn() };
+      s['damageNumberPool'] = {
+        clear: vi.fn(),
+        clearCorridorExclusion: vi.fn(),
+        clearBossSilhouetteExclusion: vi.fn(),
+        setNonBossFlippedBarExclusions: vi.fn(),
+      };
       s['damageNumberRenderer'] = { clear: vi.fn(), reset: vi.fn(), render: vi.fn() };
 
       const origConsumeSimEvents = (
@@ -413,6 +418,17 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
           callOrder.push('metaStore.syncFromStorage');
         },
         buildSimOptions: () => ({}),
+        getState: () => ({
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          unlockedCardIds: [],
+          bonuses: {},
+          ash: 0,
+          totalAshEarned: 0,
+          runsPlayed: 0,
+          bestTide: 0,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        }),
       });
       scene.startNewRun(20261129);
       expect(resetRunSpy).toHaveBeenCalledTimes(1);
@@ -480,7 +496,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
       },
     };
     scene['resetHeldInputs'] = vi.fn();
-    scene['getMetaStore'] = () => ({ syncFromStorage: vi.fn() });
+    scene['getMetaStore'] = () => ({ syncFromStorage: vi.fn(), retryBackupMirror: vi.fn() });
 
     const origDoc = globalThis.document;
     const origWin = globalThis.window;

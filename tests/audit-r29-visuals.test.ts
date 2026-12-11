@@ -612,9 +612,14 @@ describe('R29 Visual Polish — Mortar Launch Clip (R29-1), Overheat Label Clear
       worldGfx.clear();
       fxGfx.clear();
       s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
-      const tri = fxGfx.triangles.find(
-        (t) => t.color === 0xe87a38 || t.color === 0xff6b2b,
-      );
+      const expectedColor =
+        flashEnabled && flashIntensity > 0
+          ? (((Math.round(0xe8 + (0xff - 0xe8) * flashIntensity) << 16) |
+              (Math.round(0x7a + (0x8c - 0x7a) * flashIntensity) << 8) |
+              Math.round(0x38 + (0x3a - 0x38) * flashIntensity)) >>>
+            0)
+          : 0xe87a38;
+      const tri = fxGfx.triangles.find((t) => t.color === expectedColor);
       expect(tri, `redline muzzle flash @ flash=${flashEnabled ? flashIntensity : 0}`).toBeDefined();
       return tri!;
     };
@@ -632,7 +637,7 @@ describe('R29 Visual Polish — Mortar Launch Clip (R29-1), Overheat Label Clear
       const l1 = blendedLum(lowTri.color, lowTri.alpha, bg);
       const l50 = blendedLum(midTri.color, midTri.alpha, bg);
       const l100 = blendedLum(maxTri.color, maxTri.alpha, bg);
-      expect(l0, `bg=#${bg.toString(16)}: L(0%) < L(1%)`).toBeLessThan(l1);
+      expect(l0, `bg=#${bg.toString(16)}: L(0%) <= L(1%)`).toBeLessThanOrEqual(l1);
       expect(l1, `bg=#${bg.toString(16)}: L(1%) < L(50%)`).toBeLessThan(l50);
       expect(l50, `bg=#${bg.toString(16)}: L(50%) < L(100%)`).toBeLessThan(l100);
     }

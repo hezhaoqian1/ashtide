@@ -419,12 +419,14 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
 
     const baseStats = getFastWebGLGraphicsBatchStats(baseGfx)!;
     const critStats = getFastWebGLGraphicsBatchStats(critGfx)!;
-    expect(baseStats.triCount).toBe(44);
+    // With main's 340ms WCAG anti-strobe cooldown, pendingSlash (16 tris) + armored (8) + normal (4) = 28 tris
+    // on the simultaneous frame while critItem's second same-frame slash defers to refractory cooldown.
+    expect(baseStats.triCount).toBe(28);
     expect(baseStats.hasFastSeg).toBe(true);
     expect(baseStats.hasLegacySeg).toBe(false);
     expect(baseStats.legacyCmdCount).toBe(0);
 
-    expect(critStats.triCount).toBe(36);
+    expect(critStats.triCount).toBe(44);
     expect(critStats.hasFastSeg).toBe(true);
     expect(critStats.hasLegacySeg).toBe(false);
     expect(critStats.legacyCmdCount).toBe(0);
@@ -499,18 +501,25 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     expect(pipeline.vertexViewF32[0]!).toBeLessThan(360);
     expect(pipeline.vertexViewF32[1]!).toBeGreaterThan(220);
     expect(pipeline.vertexViewF32[1]!).toBeLessThan(400);
-    // critGfx vertices start at baseVertCount: 6 plate tris (18 verts, COLOR_CRIT_PLATE_BG) + border (COLOR_CRIT_GOLD) + accents (COLOR_CRIT_ACCENT)
+    // critGfx vertices start at baseVertCount:
+    // Pass 1A: 6 dark contour tris (18 verts, COLOR_STROKE @ 0.9)
+    // Pass 1B: 6 plate tris (18 verts, COLOR_CRIT_PLATE_BG @ 0.72)
+    // Pass 2: border (COLOR_CRIT_GOLD @ 1.0) + accents (COLOR_CRIT_ACCENT)
     const critRgbs = new Set<number>();
     for (let v = baseVertCount; v < pipeline.vertexCount; v += 1) {
       critRgbs.add(pipeline.vertexViewU32[v * 7 + 6]! & 0x00ffffff);
     }
     const critFirstVertOffset = baseVertCount * 7;
-    const firstCritTint = pipeline.vertexViewU32[critFirstVertOffset + 6]!;
-    expect(firstCritTint & 0x00ffffff).toBe(critPlateBgRgb);
-    expect((firstCritTint >>> 24) & 0xff).toBeGreaterThan(0);
-    const critBorderTint = pipeline.vertexViewU32[(baseVertCount + 18) * 7 + 6]!;
+    const firstCritContourTint = pipeline.vertexViewU32[critFirstVertOffset + 6]!;
+    expect(firstCritContourTint & 0x00ffffff).toBe(strokeRgb);
+    expect((firstCritContourTint >>> 24) & 0xff).toBeGreaterThan(0);
+    const critPlateTint = pipeline.vertexViewU32[(baseVertCount + 18) * 7 + 6]!;
+    expect(critPlateTint & 0x00ffffff).toBe(critPlateBgRgb);
+    expect((critPlateTint >>> 24) & 0xff).toBeGreaterThan(0);
+    const critBorderTint = pipeline.vertexViewU32[(baseVertCount + 54) * 7 + 6]!;
     expect(critBorderTint & 0x00ffffff).toBe(critGoldRgb);
     expect((critBorderTint >>> 24) & 0xff).toBeGreaterThan(0);
+    expect(critRgbs.has(strokeRgb)).toBe(true);
     expect(critRgbs.has(critPlateBgRgb)).toBe(true);
     expect(critRgbs.has(critGoldRgb)).toBe(true);
     expect(critRgbs.has(critAccentRgb)).toBe(true);
@@ -522,9 +531,10 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     pipeline.flush();
     const halfAlphaCamera = { ...camera, alpha: 0.5 };
     critGfx.renderWebGL(webglRenderer, critGfx, halfAlphaCamera);
-    // drawCritBackdrop uses alpha=1.0 for ageMs=25ms (< fade start): plate=0.72 * 0.5 = 0.36, border=1.0 * 0.5 = 0.50
-    expect(pipeline.vertexViewU32[6]!).toBe(packPhaserTint(critPlateBgRgb, 0.72 * 0.5));
-    expect(pipeline.vertexViewU32[18 * 7 + 6]!).toBe(packPhaserTint(critGoldRgb, 1.0 * 0.5));
+    // drawCritBackdrop uses alpha=1.0 for ageMs=25ms (< fade start): contour=0.9 * 0.5, plate=0.72 * 0.5, border=1.0 * 0.5
+    expect(pipeline.vertexViewU32[6]!).toBe(packPhaserTint(strokeRgb, 0.9 * 0.5));
+    expect(pipeline.vertexViewU32[18 * 7 + 6]!).toBe(packPhaserTint(critPlateBgRgb, 0.72 * 0.5));
+    expect(pipeline.vertexViewU32[54 * 7 + 6]!).toBe(packPhaserTint(critGoldRgb, 1.0 * 0.5));
 
     // Frame 2: expiring crit & aging normal past 100ms clears previous frame geometry with zero commandBuffer growth
     pipeline.flush();
@@ -576,7 +586,7 @@ describe('PhaserDamageNumberRenderer FastGraphicsBatch WebGL wiring', () => {
     critGfx.renderWebGL(mismatchedRenderer, critGfx, camera);
     expect(origWebGL).toHaveBeenCalledTimes(1);
     expect(materializedCmdLen).toBeGreaterThan(0);
-    expect(materializedFillTriangleCount).toBe(36);
+    expect(materializedFillTriangleCount).toBe(44);
     expect(critGfx.commandBuffer.length).toBe(0);
     expect(mismatchedPipeline.vertexCount).toBe(0);
     expect(mismatchedRenderer.pipelines.set).not.toHaveBeenCalled();

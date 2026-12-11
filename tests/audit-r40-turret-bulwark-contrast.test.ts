@@ -400,8 +400,9 @@ describe('R40-C Turret Visuals & Aim Preview Bulwark Contrast Audit Closure ([R4
       expect(g.strokePathCalls).toBe(0);
       expect(g.triangles.length).toBeGreaterThanOrEqual(6);
 
-      // First emitted triangle is the tapered molten wake flare extending behind the tungsten dart (+Y when moving up)
-      const wakeTri = g.triangles[0]!;
+      // First foreground triangle (after 0x0d1015 dark backing pass) is the tapered molten wake flare extending behind the tungsten dart (+Y when moving up)
+      const wakeTri = g.triangles.find((t) => t.color !== 0x0d1015)!;
+      expect(wakeTri).toBeDefined();
       const maxWakeY = Math.max(wakeTri.y0, wakeTri.y1, wakeTri.y2);
       expect(maxWakeY, `pierce_slug wake tail extends behind dart @ ${tier.label}`).toBeGreaterThan(
         slugProj.y + 40,
@@ -445,15 +446,17 @@ describe('R40-C Turret Visuals & Aim Preview Bulwark Contrast Audit Closure ([R4
         expect(g.strokePathCalls).toBe(0);
         expect(g.triangles.length).toBeGreaterThanOrEqual(20);
 
-        // First emitted triangles form the dashed blast-radius landing preview ring at r=70
-        const ringTri = g.triangles[0]!;
+        // First foreground triangles (after 0x0d1015 dark backing pass) form the dashed blast-radius landing preview ring at r=70
+        const fgTris = g.triangles.filter((tri) => tri.color !== 0x0d1015);
+        expect(fgTris.length).toBeGreaterThanOrEqual(20);
+        const ringTri = fgTris[0]!;
         const rCx = (ringTri.x0 + ringTri.x1 + ringTri.x2) / 3;
         const rCy = (ringTri.y0 + ringTri.y1 + ringTri.y2) / 3;
         expect(Math.abs(Math.hypot(rCx - 270, rCy - 360) - 70)).toBeLessThanOrEqual(3.5);
 
-        // Also track minimum-alpha triangle emitted across the entire delayed_mortar preview
-        let minAlphaTri = g.triangles[0]!;
-        for (const tri of g.triangles) {
+        // Also track minimum-alpha foreground triangle emitted across the entire delayed_mortar preview
+        let minAlphaTri = fgTris[0]!;
+        for (const tri of fgTris) {
           if (tri.alpha < minAlphaTri.alpha) {
             minAlphaTri = tri;
           }
@@ -520,8 +523,9 @@ describe('R40-C Turret Visuals & Aim Preview Bulwark Contrast Audit Closure ([R4
         expect(g.forbiddenCalls).toEqual([]);
         expect(g.strokePathCalls).toBe(0);
 
-        // Isolate center dashed sweet-spot arc triangles at radial distance ~270 near center axis
+        // Isolate center dashed sweet-spot arc foreground triangles at radial distance ~270 near center axis
         const arcTris = g.triangles.filter((tri) => {
+          if (tri.color === 0x0d1015) return false;
           const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
           const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
           const r = Math.hypot(cx - TURRET_X, cy - TURRET_Y);
@@ -567,8 +571,9 @@ describe('R40-C Turret Visuals & Aim Preview Bulwark Contrast Audit Closure ([R4
           }),
         );
         expect(g.forbiddenCalls).toEqual([]);
-        expect(g.triangles.length).toBeGreaterThan(0);
-        samples.push({ tierLabel: tier.label, color: g.triangles[0]!.color, alpha: g.triangles[0]!.alpha });
+        const fgTri = g.triangles.find((t) => t.color !== 0x0d1015);
+        expect(fgTri).toBeDefined();
+        samples.push({ tierLabel: tier.label, color: fgTri!.color, alpha: fgTri!.alpha });
       }
       assertTurretBulwarkContrast(
         `turretAimPreview:rapid_stream:heat=${heatRatio}`,
@@ -599,8 +604,9 @@ describe('R40-C Turret Visuals & Aim Preview Bulwark Contrast Audit Closure ([R4
           250,
         );
         expect(g.forbiddenCalls).toEqual([]);
-        expect(g.triangles.length).toBeGreaterThan(0);
-        samples.push({ tierLabel: tier.label, color: g.triangles[0]!.color, alpha: g.triangles[0]!.alpha });
+        const fgTri = g.triangles.find((t) => t.color !== 0x0d1015);
+        expect(fgTri).toBeDefined();
+        samples.push({ tierLabel: tier.label, color: fgTri!.color, alpha: fgTri!.alpha });
       }
       assertTurretBulwarkContrast(
         `turretVisuals:escalating_lance:pierced=${piercedCount}`,
@@ -632,8 +638,8 @@ describe('R40-C Turret Visuals & Aim Preview Bulwark Contrast Audit Closure ([R4
           250,
         );
         expect(g.forbiddenCalls).toEqual([]);
-        expect(g.triangles.length).toBeGreaterThan(0);
-        const rimTri = g.triangles[0]!;
+        const rimTri = g.triangles.find((t) => t.color !== 0x0d1015)!;
+        expect(rimTri).toBeDefined();
         samples.push({ tierLabel: tier.label, color: rimTri.color, alpha: rimTri.alpha });
       }
       assertTurretBulwarkContrast(

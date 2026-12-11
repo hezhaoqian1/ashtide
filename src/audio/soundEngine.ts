@@ -14,6 +14,7 @@ import type {
   AudioEndedHandler,
   AudioNodeLike,
   AudioParamLike,
+  AudioScheduledSourceNodeLike,
   AudioSettings,
   AudioTelemetrySnapshot,
   AudioToneShape,
@@ -33,9 +34,27 @@ import type {
   TurretDelivery,
 } from './types.ts';
 
+export interface BossAbilityEventLike {
+  readonly type: 'boss_ability';
+  readonly tick?: number | undefined;
+  readonly targetId?: number | undefined;
+  readonly kind?: string | undefined;
+  readonly abilityKind: BossAbilityKind;
+  readonly phase: BossAbilityPhase;
+  readonly x?: number | undefined;
+  readonly y?: number | undefined;
+  readonly value?: number | undefined;
+  readonly backfireShieldDamage?: number | undefined;
+  readonly counterplayBreak?: boolean | undefined;
+  readonly [key: string]: unknown;
+}
+
+export type BossInterruptAudioVariant = 'standard' | 'shield_shatter' | 'bare_core_backfire';
+
 export type SoundEngineEvent =
   | SimEvent
   | BossWarningEventLike
+  | BossAbilityEventLike
   | ThrottleChangeEventLike
   | MortarDetonateEventLike
   | BladePhaseEventLike;
@@ -131,6 +150,7 @@ interface BossSpawnAudioRecipe {
     readonly endHz: number;
     readonly q: number;
   };
+  readonly noiseStartHz: number;
   readonly noiseFilter: {
     readonly type: BiquadFilterType;
     readonly startHz: number;
@@ -143,24 +163,28 @@ const BOSS_SPAWN_RECIPES: Readonly<Record<BossAudioProfile, BossSpawnAudioRecipe
     shape: 'sawtooth',
     freqs: [55, 55.8],
     hornFilter: { type: 'lowpass', startHz: 240, midHz: 620, midRatio: 0.32, endHz: 200, q: 2.0 },
+    noiseStartHz: 320,
     noiseFilter: { type: 'lowpass', startHz: 320, q: 1.0 },
   },
   molten_siren: {
     shape: 'triangle',
     freqs: [73.4, 74.3],
     hornFilter: { type: 'lowpass', startHz: 320, midHz: 860, midRatio: 0.34, endHz: 260, q: 2.2 },
+    noiseStartHz: 420,
     noiseFilter: { type: 'lowpass', startHz: 420, q: 1.0 },
   },
   abyss_drone: {
     shape: 'sawtooth',
     freqs: [46, 46.8],
     hornFilter: { type: 'lowpass', startHz: 190, midHz: 520, midRatio: 0.3, endHz: 155, q: 2.4 },
+    noiseStartHz: 260,
     noiseFilter: { type: 'lowpass', startHz: 260, q: 1.0 },
   },
   finale_brass_choir: {
     shape: 'sawtooth',
     freqs: [36.7, 73.4],
     hornFilter: { type: 'lowpass', startHz: 280, midHz: 780, midRatio: 0.32, endHz: 220, q: 2.1 },
+    noiseStartHz: 360,
     noiseFilter: { type: 'lowpass', startHz: 360, q: 1.0 },
   },
 };
@@ -172,10 +196,16 @@ const BOSS_PHASE_PITCH_MULT: Readonly<Record<BossAudioProfile, number>> = {
   finale_brass_choir: 1.08,
 };
 const TAIL_FADE_SEC = 0.005;
+const PREEMPT_STOP_OFFSET_SEC = TAIL_FADE_SEC + 0.001;
+const PREEMPT_EXPIRE_OFFSET_SEC = TAIL_FADE_SEC + 0.002;
 const STOP_PAD_SEC = 0.005;
 const VOICE_EXPIRY_MARGIN_SEC = 0.02;
 const MUTE_RAMP_SEC = 0.015;
 const NOISE_BUFFER_DURATION_SEC = 1.0;
+const VOICE_POOL_SPARE_SLOTS = 6;
+const INITIAL_POOLED_SOURCE_CAPACITY = 14;
+const ONENDED_EPOCH_COUNT = 4;
+const ONENDED_EPOCH_MASK = ONENDED_EPOCH_COUNT - 1;
 
 const WEAPON_THROTTLE_MS: Readonly<Record<AudioWeaponKind, number>> = {
   heavy_cannon: 80,
@@ -241,9 +271,43 @@ export const BOSS_ABILITY_COOLDOWN_MS: Readonly<
   charge_interrupt: { telegraph: 180, trigger: 200 },
   rule_override: { telegraph: 320, trigger: 360 },
 };
+const BOSS_ABILITY_THROTTLE_KEYS: Readonly<
+  Record<BossAbilityKind, Readonly<Record<BossAbilityPhase, string>>>
+> = {
+  heat_flare: {
+    telegraph: 'boss_ability:heat_flare:telegraph',
+    trigger: 'boss_ability:heat_flare:trigger',
+  },
+  lunge_surge: {
+    telegraph: 'boss_ability:lunge_surge:telegraph',
+    trigger: 'boss_ability:lunge_surge:trigger',
+  },
+  summon: {
+    telegraph: 'boss_ability:summon:telegraph',
+    trigger: 'boss_ability:summon:trigger',
+  },
+  ranged_barrage: {
+    telegraph: 'boss_ability:ranged_barrage:telegraph',
+    trigger: 'boss_ability:ranged_barrage:trigger',
+  },
+  shield_tether: {
+    telegraph: 'boss_ability:shield_tether:telegraph',
+    trigger: 'boss_ability:shield_tether:trigger',
+  },
+  charge_interrupt: {
+    telegraph: 'boss_ability:charge_interrupt:telegraph',
+    trigger: 'boss_ability:charge_interrupt:trigger',
+  },
+  rule_override: {
+    telegraph: 'boss_ability:rule_override:telegraph',
+    trigger: 'boss_ability:rule_override:trigger',
+  },
+};
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
+export const THERMAL_BRINK_TICK_COOLDOWN_MS = 850;
+export const CHAMBER_READY_CLICK_COOLDOWN_MS = 260;
 export const HEAT_VENT_COOLDOWN_MS = 260;
 export const OVERHEAT_LOCKED_CLICK_COOLDOWN_MS = 280;
 export const OVERHEAT_MISFIRE_COOLDOWN_MS = 320;
@@ -257,6 +321,7 @@ export const FLARE_SKITTER_DETONATE_THROTTLE_MS = 130;
 export const CINDER_BROOD_SPLIT_THROTTLE_MS = 140;
 export const BARRIER_DEFLECT_THROTTLE_MS = 55;
 export const SHIELD_BLOCK_CLANG_THROTTLE_MS = 36;
+export const ASHLING_SHIELD_SHATTER_THROTTLE_MS = 65;
 export const GUARDRAIL_BOUNCE_THROTTLE_MS = 42;
 export const OVERKILL_BLAST_THROTTLE_MS = 65;
 export const EMBER_DETONATE_THROTTLE_MS = 75;
@@ -268,6 +333,18 @@ export const QUENCH_CONE_THROTTLE_MS = 120;
 export const FUEL_AIR_BLAST_THROTTLE_MS = 95;
 export const BULWARK_SLAM_THROTTLE_MS = 130;
 export const PAIN_SHACKLE_LINK_THROTTLE_MS = 85;
+export const FURNACE_BLAST_THROTTLE_MS = 120;
+export const RESONANCE_CRATER_THROTTLE_MS = 120;
+export const CAPACITOR_STRIKE_THROTTLE_MS = 95;
+export const SLAG_MINE_DETONATE_THROTTLE_MS = 100;
+export const CINDERLET_DETONATE_THROTTLE_MS = 75;
+export const TRENCH_SPIKE_THROTTLE_MS = 115;
+export const EMERGENCY_BULKHEAD_THROTTLE_MS = 250;
+export const SLAG_CONTAGION_THROTTLE_MS = 85;
+export const BOSS_INTERRUPT_STAGGER_THROTTLE_MS = 200;
+export const BOSS_TETHER_BREAK_THROTTLE_MS = 150;
+export const COOLANT_BACKWASH_SNAP_THROTTLE_MS = 220;
+export const BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS = 200;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -279,185 +356,60 @@ interface GlobalAudioScope {
   readonly webkitAudioContext?: AudioContextConstructorLike;
 }
 
-const INITIAL_POOLED_NODES_PER_VOICE = 8;
-const INITIAL_POOLED_SOURCES_PER_VOICE = 4;
-export const MAX_RETAINED_POOLED_NODES_PER_VOICE = 16;
-export const MAX_RETAINED_POOLED_SOURCES_PER_VOICE = 6;
-const MAX_INITIAL_VOICE_POOL_CAPACITY = 65;
-
-interface PooledScheduledSource {
+interface PooledSourceEntry {
   kind: 'oscillator' | 'buffer';
-  source: OscillatorNodeLike | AudioBufferSourceNodeLike | null;
+  source: AudioScheduledSourceNodeLike | null;
+  bufferSource: AudioBufferSourceNodeLike | null;
   startTime: number;
   stopTime: number;
   bufferOffset: number;
   ended: boolean;
-  generation: number;
-  readonly onEndedHandler: AudioEndedHandler;
+  readonly onEndedByEpoch: readonly AudioEndedHandler[];
+}
+
+interface AudioParamWithCancelAndHoldLike extends AudioParamLike {
+  cancelAndHoldAtTime?(cancelTime: number): unknown;
 }
 
 type VoicePriority = 1 | 2 | 3 | 4;
 
-interface ActiveVoiceHandle {
-  readonly tag: string;
-  readonly priority: VoicePriority;
-  readonly startedAtSec: number;
-  readonly expiresAtSec: number;
-  readonly voiceSeq: number;
-  release(stopSources?: boolean): void;
-}
-
-function createPooledScheduledSource(slot: PooledVoiceHandle): PooledScheduledSource {
-  const entry: PooledScheduledSource = {
-    kind: 'oscillator',
-    source: null,
-    startTime: 0,
-    stopTime: 0,
-    bufferOffset: 0,
-    ended: true,
-    generation: 0,
-    onEndedHandler(this: unknown, ev?: unknown): void {
-      if (
-        !slot.active ||
-        entry.ended ||
-        entry.source === null ||
-        entry.generation !== slot.generation
-      ) {
-        return;
-      }
-      if (this !== undefined && this !== null && this !== entry.source) {
-        return;
-      }
-      if (ev !== undefined && ev !== null && typeof ev === 'object') {
-        const evObj = ev as { readonly target?: unknown; readonly currentTarget?: unknown };
-        if (
-          (evObj.target !== undefined && evObj.target !== null && evObj.target !== entry.source) ||
-          (evObj.currentTarget !== undefined &&
-            evObj.currentTarget !== null &&
-            evObj.currentTarget !== entry.source)
-        ) {
-          return;
-        }
-      }
-      const expectedGeneration = entry.generation;
-      entry.ended = true;
-      const src = entry.source;
-      entry.source = null;
-      safeClearOnEnded(src);
-      safeDisconnect(src);
-      if (!slot.active || slot.generation !== expectedGeneration) {
-        return;
-      }
-      slot.remainingSources -= 1;
-      if (slot.remainingSources <= 0) {
-        slot.release(false);
-      }
-    },
-  };
-  return entry;
-}
-
-class PooledVoiceHandle implements ActiveVoiceHandle {
-  tag = '';
-  priority: VoicePriority = 1;
-  startedAtSec = 0;
-  expiresAtSec = 0;
-  voiceSeq = 0;
-  active = false;
-  abortedByStop = false;
-  inPool = false;
-  generation = 0;
-  remainingSources = 0;
-  nodeCount = 0;
-  sourceCount = 0;
-  readonly nodes: (AudioNodeLike | null)[] = [];
-  readonly sources: PooledScheduledSource[] = [];
-  readonly release: (stopSources?: boolean) => void;
-
-  constructor(onRelease: (slot: PooledVoiceHandle, stopSources: boolean) => void) {
-    for (let i = 0; i < INITIAL_POOLED_NODES_PER_VOICE; i += 1) {
-      this.nodes.push(null);
-    }
-    for (let i = 0; i < INITIAL_POOLED_SOURCES_PER_VOICE; i += 1) {
-      this.sources.push(createPooledScheduledSource(this));
-    }
-    this.release = (stopSources = false): void => {
-      onRelease(this, stopSources);
-    };
-  }
-
-  addNode(node: AudioNodeLike): void {
-    const idx = this.nodeCount;
-    if (idx < this.nodes.length) {
-      this.nodes[idx] = node;
-    } else {
-      this.nodes.push(node);
-    }
-    this.nodeCount = idx + 1;
-  }
-
-  addOscillatorSource(source: OscillatorNodeLike, startTime: number, stopTime: number): void {
-    const idx = this.sourceCount;
-    let entry: PooledScheduledSource;
-    if (idx < this.sources.length) {
-      entry = this.sources[idx]!;
-    } else {
-      entry = createPooledScheduledSource(this);
-      this.sources.push(entry);
-    }
-    entry.kind = 'oscillator';
-    entry.source = source;
-    entry.startTime = startTime;
-    entry.stopTime = stopTime;
-    entry.bufferOffset = 0;
-    entry.ended = true;
-    this.sourceCount = idx + 1;
-  }
-
-  addBufferSource(
-    source: AudioBufferSourceNodeLike,
-    startTime: number,
-    stopTime: number,
-    bufferOffset: number,
-  ): void {
-    const idx = this.sourceCount;
-    let entry: PooledScheduledSource;
-    if (idx < this.sources.length) {
-      entry = this.sources[idx]!;
-    } else {
-      entry = createPooledScheduledSource(this);
-      this.sources.push(entry);
-    }
-    entry.kind = 'buffer';
-    entry.source = source;
-    entry.startTime = startTime;
-    entry.stopTime = stopTime;
-    entry.bufferOffset = bufferOffset;
-    entry.ended = true;
-    this.sourceCount = idx + 1;
-  }
+interface PooledVoiceRecord {
+  readonly poolIndex: number;
+  readonly nodes: AudioNodeLike[];
+  readonly gainNodes: GainNodeLike[];
+  readonly scheduledSources: PooledSourceEntry[];
+  readonly startedSources: AudioScheduledSourceNodeLike[];
+  scheduledCount: number;
+  remainingSources: number;
+  generation: number;
+  epoch: number;
+  inUse: boolean;
+  released: boolean;
+  fadingOut: boolean;
+  tag: string;
+  priority: VoicePriority;
+  startedAtSec: number;
+  expiresAtSec: number;
 }
 
 interface MutablePreparedVoiceSlot {
   throttleKey: string;
   throttleMs: number;
   priority: VoicePriority;
-  singleVoice: boolean;
   nowSec: number;
   nowMs: number;
-  runEpoch: number;
-  preemptCandidate: ActiveVoiceHandle | null;
+  preemptCandidate: PooledVoiceRecord | null;
+  preemptCandidateGeneration: number;
 }
 
 interface PreparedVoiceSlot {
   readonly throttleKey: string;
   readonly throttleMs: number;
   readonly priority: VoicePriority;
-  readonly singleVoice: boolean;
   readonly nowSec: number;
   readonly nowMs: number;
-  readonly runEpoch: number;
-  readonly preemptCandidate: ActiveVoiceHandle | null;
+  readonly preemptCandidate: PooledVoiceRecord | null;
+  readonly preemptCandidateGeneration: number;
 }
 
 interface MutablePlayHitSoundOptions {
@@ -533,6 +485,9 @@ interface MutableNoiseLayerSpec {
   peakGain: number;
   filter: MutableFilterSpec;
 }
+
+type ScratchToneIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+type ScratchNoiseIndex = 0 | 1 | 2 | 3;
 
 function createMutableFilterScratch(): MutableFilterSpec {
   return {
@@ -626,6 +581,35 @@ function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1
   return 3;
 }
 
+const BOSS_TETHER_BATCH_SCRATCH_CAP = 8;
+const BOSS_TARGET_ID_UNKNOWN = -1;
+
+function normalizeBossTargetId(targetId: number | undefined): number {
+  return typeof targetId === 'number' && Number.isFinite(targetId)
+    ? Math.trunc(targetId) | 0
+    : BOSS_TARGET_ID_UNKNOWN;
+}
+
+function containsInt32(buf: Int32Array, count: number, value: number): boolean {
+  for (let i = 0; i < count; i += 1) {
+    if (buf[i] === value) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pushUniqueInt32(buf: Int32Array, count: number, value: number): number {
+  if (containsInt32(buf, count, value)) {
+    return count;
+  }
+  if (count >= buf.length) {
+    return -1;
+  }
+  buf[count] = value;
+  return count + 1;
+}
+
 function sanitizePiercedCount(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) {
     return 0;
@@ -689,16 +673,66 @@ function safeStop(source: { stop(when?: number): void } | null | undefined): voi
   }
 }
 
-function safeClearOnEnded(
-  source: { onended: AudioEndedHandler | null } | null | undefined,
+function safeStopAt(
+  source: { stop(when?: number): void } | null | undefined,
+  when: number,
 ): void {
   if (!source) {
     return;
   }
   try {
-    source.onended = null;
+    source.stop(when);
   } catch {
-    // Ignore hosts that reject clearing onended on closed or faulted sources.
+    try {
+      source.stop();
+    } catch {
+      // Ignore sources that have not started or already ended.
+    }
+  }
+}
+
+function rampGainNodeToZero(
+  gainNode: GainNodeLike,
+  fadeStart: number,
+  fadeEnd: number,
+): boolean {
+  const gainParam = gainNode.gain as AudioParamWithCancelAndHoldLike | undefined;
+  if (
+    gainParam === undefined ||
+    gainParam === null ||
+    typeof gainParam.linearRampToValueAtTime !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    let held = false;
+    if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+      try {
+        gainParam.cancelAndHoldAtTime(fadeStart);
+        held = true;
+      } catch {
+        held = false;
+      }
+    }
+    if (!held) {
+      if (
+        typeof gainParam.cancelScheduledValues !== 'function' ||
+        typeof gainParam.setValueAtTime !== 'function'
+      ) {
+        return false;
+      }
+      const rawCurrent = gainParam.value;
+      const anchor =
+        Number.isFinite(rawCurrent) && rawCurrent > MIN_EXP_VALUE
+          ? rawCurrent
+          : MIN_EXP_VALUE;
+      gainParam.cancelScheduledValues(fadeStart);
+      gainParam.setValueAtTime(anchor, fadeStart);
+    }
+    gainParam.linearRampToValueAtTime(0, fadeEnd);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -736,32 +770,26 @@ export class ProceduralSoundEngine {
 
   private isUnlocked = false;
   private unlockAttemptToken = 0;
-  private runEpoch = 0;
-  private stopEpoch = 0;
-  private nextVoiceSeq = 1;
-  private synthesizingDepth = 0;
   private disposed = false;
   private playedCount = 0;
   private throttledCount = 0;
 
-  private readonly activeVoiceHandles: ActiveVoiceHandle[] = [];
-  private freeVoicePool: (PooledVoiceHandle | null)[] = [];
-  private freeVoicePoolHead = 0;
-  private freeVoicePoolTail = 0;
-  private freeVoicePoolCount = 0;
-  private readonly onVoiceSlotRelease = (slot: PooledVoiceHandle, stopSources: boolean): void => {
-    this.releaseVoiceSlot(slot, stopSources);
-  };
+  private readonly activeVoiceHandles: PooledVoiceRecord[] = [];
+  private readonly fadingVoiceHandles: PooledVoiceRecord[] = [];
+  private readonly voiceRecordPool: PooledVoiceRecord[];
+  private readonly freeVoiceQueue: PooledVoiceRecord[];
+  private freeVoiceHead = 0;
+  private freeVoiceTail = 0;
+  private freeVoiceCount = 0;
   private readonly lastPlayedMs = new Map<string, number>();
   private readonly preparedSlotScratch: MutablePreparedVoiceSlot = {
     throttleKey: '',
     throttleMs: 0,
     priority: 1,
-    singleVoice: false,
     nowSec: 0,
     nowMs: 0,
-    runEpoch: -1,
     preemptCandidate: null,
+    preemptCandidateGeneration: 0,
   };
   private readonly hitOptsScratch: MutablePlayHitSoundOptions = {
     isCrit: false,
@@ -769,12 +797,25 @@ export class ProceduralSoundEngine {
     hardness: undefined,
     piercedCount: undefined,
   };
+  private readonly bossPhaseTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
+  private readonly bossTetherLockTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
+  private readonly bossTetherBreakTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
   private readonly toneFilterScratchPool: readonly [
     MutableFilterSpec,
     MutableFilterSpec,
     MutableFilterSpec,
     MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
+    MutableFilterSpec,
   ] = [
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
+    createMutableFilterScratch(),
     createMutableFilterScratch(),
     createMutableFilterScratch(),
     createMutableFilterScratch(),
@@ -785,7 +826,17 @@ export class ProceduralSoundEngine {
     MutableToneLayerSpec,
     MutableToneLayerSpec,
     MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
+    MutableToneLayerSpec,
   ] = [
+    createMutableToneScratch(),
+    createMutableToneScratch(),
+    createMutableToneScratch(),
+    createMutableToneScratch(),
+    createMutableToneScratch(),
     createMutableToneScratch(),
     createMutableToneScratch(),
     createMutableToneScratch(),
@@ -795,7 +846,9 @@ export class ProceduralSoundEngine {
     MutableNoiseLayerSpec,
     MutableNoiseLayerSpec,
     MutableNoiseLayerSpec,
+    MutableNoiseLayerSpec,
   ] = [
+    createMutableNoiseScratch(),
     createMutableNoiseScratch(),
     createMutableNoiseScratch(),
     createMutableNoiseScratch(),
@@ -806,6 +859,51 @@ export class ProceduralSoundEngine {
     readonly [MutableToneLayerSpec, MutableToneLayerSpec],
     readonly [MutableToneLayerSpec, MutableToneLayerSpec, MutableToneLayerSpec],
     readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+    ],
+    readonly [
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
+      MutableToneLayerSpec,
       MutableToneLayerSpec,
       MutableToneLayerSpec,
       MutableToneLayerSpec,
@@ -822,17 +920,74 @@ export class ProceduralSoundEngine {
       this.toneScratchPool[2],
       this.toneScratchPool[3],
     ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+      this.toneScratchPool[6],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+      this.toneScratchPool[6],
+      this.toneScratchPool[7],
+    ],
+    [
+      this.toneScratchPool[0],
+      this.toneScratchPool[1],
+      this.toneScratchPool[2],
+      this.toneScratchPool[3],
+      this.toneScratchPool[4],
+      this.toneScratchPool[5],
+      this.toneScratchPool[6],
+      this.toneScratchPool[7],
+      this.toneScratchPool[8],
+    ],
   ];
   private readonly noisesViews: readonly [
     readonly [],
     readonly [MutableNoiseLayerSpec],
     readonly [MutableNoiseLayerSpec, MutableNoiseLayerSpec],
     readonly [MutableNoiseLayerSpec, MutableNoiseLayerSpec, MutableNoiseLayerSpec],
+    readonly [
+      MutableNoiseLayerSpec,
+      MutableNoiseLayerSpec,
+      MutableNoiseLayerSpec,
+      MutableNoiseLayerSpec,
+    ],
   ] = [
     [],
     [this.noiseScratchPool[0]],
     [this.noiseScratchPool[0], this.noiseScratchPool[1]],
     [this.noiseScratchPool[0], this.noiseScratchPool[1], this.noiseScratchPool[2]],
+    [
+      this.noiseScratchPool[0],
+      this.noiseScratchPool[1],
+      this.noiseScratchPool[2],
+      this.noiseScratchPool[3],
+    ],
   ];
 
   constructor(options: ProceduralSoundEngineOptions = {}) {
@@ -852,15 +1007,17 @@ export class ProceduralSoundEngine {
     this.baseSeed = hashSeed(rawSeed);
     this.rngState = this.baseSeed;
 
-    const initialPoolCapacity = Math.min(this.maxVoices + 1, MAX_INITIAL_VOICE_POOL_CAPACITY);
-    for (let i = 0; i < initialPoolCapacity; i += 1) {
-      const slot = new PooledVoiceHandle(this.onVoiceSlotRelease);
-      slot.inPool = true;
-      this.freeVoicePool.push(slot);
+    const poolCapacity = this.maxVoices + VOICE_POOL_SPARE_SLOTS;
+    this.voiceRecordPool = new Array<PooledVoiceRecord>(poolCapacity);
+    this.freeVoiceQueue = new Array<PooledVoiceRecord>(poolCapacity);
+    for (let i = 0; i < poolCapacity; i += 1) {
+      const record = this.createPooledVoiceRecord(i);
+      this.voiceRecordPool[i] = record;
+      this.freeVoiceQueue[i] = record;
     }
-    this.freeVoicePoolHead = 0;
-    this.freeVoicePoolTail = 0;
-    this.freeVoicePoolCount = initialPoolCapacity;
+    this.freeVoiceHead = 0;
+    this.freeVoiceTail = 0;
+    this.freeVoiceCount = poolCapacity;
   }
 
   get settings(): AudioSettings {
@@ -985,86 +1142,6 @@ export class ProceduralSoundEngine {
     };
   }
 
-  pruneExpired(): number {
-    if (this.disposed || this.ctx === null) {
-      return 0;
-    }
-    return this.pruneExpiredVoices(this.getSafeCurrentTime());
-  }
-
-  stopAllVoices(): number {
-    if (this.disposed) {
-      return 0;
-    }
-    this.stopEpoch += 1;
-    const epochBefore = this.runEpoch;
-    const stopCutoffSeq = this.nextVoiceSeq;
-    const handles = this.activeVoiceHandles;
-    let stopped = 0;
-    let guard = handles.length + 1;
-    while (!this.disposed && this.runEpoch === epochBefore && guard > 0) {
-      let target: ActiveVoiceHandle | undefined = undefined;
-      for (let i = handles.length - 1; i >= 0; i -= 1) {
-        const candidate = handles[i];
-        if (candidate !== undefined && candidate.voiceSeq < stopCutoffSeq) {
-          target = candidate;
-          break;
-        }
-      }
-      if (target === undefined) {
-        break;
-      }
-      guard -= 1;
-      target.release(true);
-      stopped += 1;
-    }
-    return stopped;
-  }
-
-  resetRun(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.runEpoch += 1;
-    const myEpoch = this.runEpoch;
-
-    this.lastPlayedMs.clear();
-
-    const prepared = this.preparedSlotScratch;
-    prepared.throttleKey = '';
-    prepared.throttleMs = 0;
-    prepared.priority = 1;
-    prepared.singleVoice = false;
-    prepared.nowSec = 0;
-    prepared.nowMs = 0;
-    prepared.runEpoch = -1;
-    prepared.preemptCandidate = null;
-
-    const hitOpts = this.hitOptsScratch;
-    hitOpts.isCrit = false;
-    hitOpts.armorMitigated = false;
-    hitOpts.hardness = undefined;
-    hitOpts.piercedCount = undefined;
-
-    for (let i = 0; i < this.toneScratchPool.length; i += 1) {
-      this.toneScratchPool[i]!.filter = undefined;
-    }
-
-    const now = this.getSafeCurrentTime();
-    if (now >= this.lastMasterRampEndTime || now < this.lastMasterRampStartTime) {
-      const effectiveGain = this.effectiveMasterGain();
-      this.lastMasterRampStartTime = now;
-      this.lastMasterRampStartGain = effectiveGain;
-      this.lastMasterRampEndTime = now;
-      this.lastMasterRampEndGain = effectiveGain;
-    }
-
-    this.stopAllVoices();
-    if (this.disposed || this.runEpoch !== myEpoch) {
-      return;
-    }
-  }
-
   consumeSimEvents(events: readonly SoundEngineEvent[]): void {
     if (events.length === 0 || !this.canSynthesize()) {
       return;
@@ -1092,6 +1169,23 @@ export class ProceduralSoundEngine {
     let maxFuelAirRadius = 0;
     let hasBulwarkSlam = false;
     let maxBulwarkSlamRadius = 0;
+    let hasFurnaceBlast = false;
+    let maxFurnaceStacks = 0;
+    let hasResonanceCrater = false;
+    let maxResonanceHitCount = 0;
+    let hasCapacitorStrike = false;
+    let maxCapacitorHopCount = 0;
+    let hasSlagMineDetonate = false;
+    let slagMineEmpowered = false;
+    let hasCinderletDetonate = false;
+    let maxCinderletHitCount = 0;
+    let hasTrenchSpike = false;
+    let maxTrenchSpikeHitCount = 0;
+    let hasEmergencyBulkhead = false;
+    let maxEmergencyBulkheadInvulnTicks = 0;
+    let hasSlagContagion = false;
+    let maxSlagContagionTargets = 0;
+    let maxSlagContagionChainDepth = 0;
     let piercedHitCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
@@ -1099,6 +1193,19 @@ export class ProceduralSoundEngine {
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
     let hasWarderKill = false;
+    let bossPhaseCount = 0;
+    let bossPhaseOverflow = false;
+    let hasTurretHit = false;
+    let hasAnyKill = false;
+    let tetherBreakCount = 0;
+    let tetherBreakOverflow = false;
+    let tetherLockCount = 0;
+    let tetherLockOverflow = false;
+    let hasExplicitCounterplayTetherBreak = false;
+    let hasCounterplayHeatFlareVent = false;
+    let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
+    let hasBossInterruptBackfireShield = false;
+    let maxBossInterruptBackfireShield = 0;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -1150,6 +1257,7 @@ export class ProceduralSoundEngine {
           break;
         }
         case 'kill':
+          hasAnyKill = true;
           if (event.isBoss) {
             this.playKill(true, event.kind);
           } else {
@@ -1172,6 +1280,7 @@ export class ProceduralSoundEngine {
           this.playOverheatBlast();
           break;
         case 'turret_hit':
+          hasTurretHit = true;
           this.playTurretHit();
           break;
         case 'boss_warning':
@@ -1182,10 +1291,104 @@ export class ProceduralSoundEngine {
         case 'boss_spawn':
           this.playBossSpawn(event.name);
           break;
-        case 'boss_phase_change':
+        case 'boss_phase_change': {
+          const nextPhaseCount = pushUniqueInt32(
+            this.bossPhaseTargetIdsScratch,
+            bossPhaseCount,
+            normalizeBossTargetId(event.targetId),
+          );
+          if (nextPhaseCount < 0) {
+            bossPhaseOverflow = true;
+          } else {
+            bossPhaseCount = nextPhaseCount;
+          }
           this.playBossPhaseChange(event.toForm, event.kind);
           break;
+        }
         case 'boss_ability':
+          if (
+            event.abilityKind === 'heat_flare' &&
+            event.phase !== 'telegraph' &&
+            'counterplayBreak' in event &&
+            event.counterplayBreak === true &&
+            (event.value === undefined ||
+              (typeof event.value === 'number' && Number.isFinite(event.value) && event.value === 0))
+          ) {
+            hasCounterplayHeatFlareVent = true;
+            break;
+          }
+          if (event.abilityKind === 'charge_interrupt' && event.phase !== 'telegraph') {
+            const rawBackfireShield =
+              'backfireShieldDamage' in event && typeof event.backfireShieldDamage === 'number'
+                ? event.backfireShieldDamage
+                : undefined;
+            const hasShieldBackfire =
+              rawBackfireShield !== undefined &&
+              Number.isFinite(rawBackfireShield) &&
+              rawBackfireShield > 0;
+            const isBareCoreBackfire =
+              !hasShieldBackfire &&
+              'counterplayBreak' in event &&
+              event.counterplayBreak === true &&
+              (event.kind === undefined ||
+                event.kind === 'tidebringer-ashencrown' ||
+                event.kind === 'tidebringer-veilcaster');
+            const variantRank: 1 | 2 | 3 = hasShieldBackfire
+              ? 3
+              : isBareCoreBackfire
+                ? 2
+                : 1;
+            if (variantRank > bossInterruptVariantRank) {
+              bossInterruptVariantRank = variantRank;
+            }
+            if (hasShieldBackfire) {
+              maxBossInterruptBackfireShield = coalesceMaxFinite(
+                hasBossInterruptBackfireShield,
+                maxBossInterruptBackfireShield,
+                rawBackfireShield,
+              );
+              hasBossInterruptBackfireShield = true;
+            }
+            break;
+          }
+          if (
+            event.abilityKind === 'shield_tether' &&
+            event.phase !== 'telegraph' &&
+            typeof event.value === 'number' &&
+            Number.isFinite(event.value)
+          ) {
+            if (event.value <= 0) {
+              const counterplayBreak =
+                'counterplayBreak' in event && typeof event.counterplayBreak === 'boolean'
+                  ? event.counterplayBreak
+                  : undefined;
+              if (counterplayBreak === true) {
+                hasExplicitCounterplayTetherBreak = true;
+              } else if (counterplayBreak === undefined) {
+                const nextBreakCount = pushUniqueInt32(
+                  this.bossTetherBreakTargetIdsScratch,
+                  tetherBreakCount,
+                  normalizeBossTargetId(event.targetId),
+                );
+                if (nextBreakCount < 0) {
+                  tetherBreakOverflow = true;
+                } else {
+                  tetherBreakCount = nextBreakCount;
+                }
+              }
+              break;
+            }
+            const nextLockCount = pushUniqueInt32(
+              this.bossTetherLockTargetIdsScratch,
+              tetherLockCount,
+              normalizeBossTargetId(event.targetId),
+            );
+            if (nextLockCount < 0) {
+              tetherLockOverflow = true;
+            } else {
+              tetherLockCount = nextLockCount;
+            }
+          }
           this.playBossAbility(event.abilityKind, event.phase, event.value);
           break;
         case 'tide_start':
@@ -1220,7 +1423,7 @@ export class ProceduralSoundEngine {
         case 'arc_chain':
           if (event.arcSource === 'shackle') {
             hasPainShackle = true;
-          } else {
+          } else if (event.arcSource !== 'capacitor') {
             hasArcChain = true;
             if (event.viaPylon || event.arcSource === 'pylon') {
               arcChainViaPylon = true;
@@ -1237,6 +1440,7 @@ export class ProceduralSoundEngine {
             deployableSpawnKind = event.kind;
           } else if (
             event.kind === 'arc_pylon' ||
+            (event.kind === 'weld_drone' && deployableSpawnKind !== 'arc_pylon') ||
             (deployableSpawnKind === undefined && event.kind !== undefined)
           ) {
             deployableSpawnKind = event.kind;
@@ -1248,6 +1452,7 @@ export class ProceduralSoundEngine {
             deployableFireKind = event.kind;
           } else if (
             event.kind === 'arc_pylon' ||
+            (event.kind === 'weld_drone' && deployableFireKind !== 'arc_pylon') ||
             (deployableFireKind === undefined && event.kind !== undefined)
           ) {
             deployableFireKind = event.kind;
@@ -1273,12 +1478,130 @@ export class ProceduralSoundEngine {
           );
           hasBulwarkSlam = true;
           break;
+        case 'furnace_blast':
+          maxFurnaceStacks = coalesceMaxFinite(hasFurnaceBlast, maxFurnaceStacks, event.stacks);
+          hasFurnaceBlast = true;
+          break;
+        case 'resonance_crater':
+          maxResonanceHitCount = coalesceMaxFinite(
+            hasResonanceCrater,
+            maxResonanceHitCount,
+            event.hitCount,
+          );
+          hasResonanceCrater = true;
+          break;
+        case 'capacitor_strike':
+          maxCapacitorHopCount = coalesceMaxFinite(
+            hasCapacitorStrike,
+            maxCapacitorHopCount,
+            event.hopCount,
+          );
+          hasCapacitorStrike = true;
+          break;
+        case 'slag_mine_detonate':
+          hasSlagMineDetonate = true;
+          if (event.empowered === true) {
+            slagMineEmpowered = true;
+          }
+          break;
+        case 'cinderlet_detonate':
+          maxCinderletHitCount = coalesceMaxFinite(
+            hasCinderletDetonate,
+            maxCinderletHitCount,
+            event.hitCount,
+          );
+          hasCinderletDetonate = true;
+          break;
+        case 'trench_spike':
+          if (event.hitCount !== undefined && event.hitCount <= 0) {
+            break;
+          }
+          maxTrenchSpikeHitCount = coalesceMaxFinite(
+            hasTrenchSpike,
+            maxTrenchSpikeHitCount,
+            event.hitCount,
+          );
+          hasTrenchSpike = true;
+          break;
+        case 'emergency_bulkhead':
+          maxEmergencyBulkheadInvulnTicks = coalesceMaxFinite(
+            hasEmergencyBulkhead,
+            maxEmergencyBulkheadInvulnTicks,
+            event.invulnTicks,
+          );
+          hasEmergencyBulkhead = true;
+          break;
+        case 'slag_contagion':
+          maxSlagContagionTargets = coalesceMaxFinite(
+            hasSlagContagion,
+            maxSlagContagionTargets,
+            event.targetCount,
+          );
+          maxSlagContagionChainDepth = coalesceMaxFinite(
+            hasSlagContagion,
+            maxSlagContagionChainDepth,
+            event.chainDepth,
+          );
+          hasSlagContagion = true;
+          break;
         case 'upgrade_offered':
         case 'run_end':
           break;
       }
     }
 
+    let shouldPlayBossTetherBreak = hasExplicitCounterplayTetherBreak;
+    if (
+      !shouldPlayBossTetherBreak &&
+      (tetherBreakCount > 0 || tetherBreakOverflow) &&
+      (!hasTurretHit || hasAnyKill)
+    ) {
+      if (tetherBreakOverflow && !bossPhaseOverflow && !tetherLockOverflow) {
+        shouldPlayBossTetherBreak = true;
+      }
+      for (let i = 0; !shouldPlayBossTetherBreak && i < tetherBreakCount; i += 1) {
+        const tid = this.bossTetherBreakTargetIdsScratch[i]!;
+        const suppressedByPhase =
+          bossPhaseOverflow ||
+          (tid === BOSS_TARGET_ID_UNKNOWN
+            ? bossPhaseCount > 0
+            : containsInt32(this.bossPhaseTargetIdsScratch, bossPhaseCount, tid) ||
+              containsInt32(
+                this.bossPhaseTargetIdsScratch,
+                bossPhaseCount,
+                BOSS_TARGET_ID_UNKNOWN,
+              ));
+        const suppressedByLock =
+          tetherLockOverflow ||
+          (tid === BOSS_TARGET_ID_UNKNOWN
+            ? tetherLockCount > 0
+            : containsInt32(this.bossTetherLockTargetIdsScratch, tetherLockCount, tid) ||
+              containsInt32(
+                this.bossTetherLockTargetIdsScratch,
+                tetherLockCount,
+                BOSS_TARGET_ID_UNKNOWN,
+              ));
+        if (!suppressedByPhase && !suppressedByLock) {
+          shouldPlayBossTetherBreak = true;
+        }
+      }
+    }
+    if (hasEmergencyBulkhead) {
+      this.playEmergencyBulkhead(maxEmergencyBulkheadInvulnTicks);
+    }
+    if (bossInterruptVariantRank === 3) {
+      this.playBossInterruptStagger('shield_shatter', maxBossInterruptBackfireShield);
+    } else if (bossInterruptVariantRank === 2) {
+      this.playBossInterruptStagger('bare_core_backfire');
+    } else if (bossInterruptVariantRank === 1) {
+      this.playBossInterruptStagger();
+    }
+    if (shouldPlayBossTetherBreak) {
+      this.playBossTetherBreak();
+    }
+    if (hasCounterplayHeatFlareVent) {
+      this.playBossHeatFlareDeflect();
+    }
     if (hasQuenchCone) {
       this.playQuenchCone(maxQuenchVentedHeat);
     }
@@ -1287,6 +1610,15 @@ export class ProceduralSoundEngine {
     }
     if (hasBulwarkSlam) {
       this.playBulwarkSlam(maxBulwarkSlamRadius);
+    }
+    if (hasTrenchSpike) {
+      this.playTrenchSpike(maxTrenchSpikeHitCount);
+    }
+    if (hasFurnaceBlast) {
+      this.playFurnaceBlast(maxFurnaceStacks);
+    }
+    if (hasResonanceCrater) {
+      this.playResonanceCrater(maxResonanceHitCount);
     }
     if (hasShieldDischarge) {
       this.playShieldDischarge(maxShieldSpent);
@@ -1297,6 +1629,12 @@ export class ProceduralSoundEngine {
     if (hasEmberDetonate) {
       this.playEmberDetonate(maxEmberCharges);
     }
+    if (hasSlagMineDetonate) {
+      this.playSlagMineDetonate(slagMineEmpowered);
+    }
+    if (hasCinderletDetonate) {
+      this.playCinderletDetonate(maxCinderletHitCount);
+    }
     if (normalKillCount > 0 && this.canSynthesize()) {
       if (normalKillCount >= 3) {
         this.playMultiKillSweep(normalKillCount, hasCritNormalKill, hasWarderKill);
@@ -1306,11 +1644,17 @@ export class ProceduralSoundEngine {
         this.playKill(false, firstNormalKillKind);
       }
     }
+    if (hasSlagContagion) {
+      this.playSlagContagion(maxSlagContagionTargets, maxSlagContagionChainDepth);
+    }
     if (hasOverkillBlast) {
       this.playOverkillBlast(maxOverkillRadius);
     }
     if (hasArcChain) {
       this.playArcChain(arcChainViaPylon);
+    }
+    if (hasCapacitorStrike) {
+      this.playCapacitorStrike(maxCapacitorHopCount);
     }
     if (hasPainShackle) {
       this.playPainShackleLink();
@@ -2217,138 +2561,70 @@ export class ProceduralSoundEngine {
     const d3Start = isAbyssal ? 1120 : isHeavy ? 1880 : 1490;
     const d3End = isAbyssal ? 740 : isHeavy ? 1320 : 1080;
 
-    return this.renderVoice(
-      [
-        // Heavy primary sub-bass drop (Ironspine 68->26 / Veilcaster 74->28 / Breachfang 58->22)
-        {
-          shape: 'sine',
-          startHz: subStart,
-          endHz: subEnd,
-          startOffsetSec: 0,
-          durationSec: 0.32,
-          attackSec: 0.003,
-          peakGain: base * 0.72,
-        },
-        // Deep hull-collapse sub tail extending past secondary detonation
-        {
-          shape: 'sine',
-          startHz: tailStart,
-          endHz: tailEnd,
-          startOffsetSec: 0.06,
-          durationSec: 0.56,
-          attackSec: 0.02,
-          sustainSec: 0.08,
-          peakGain: base * 0.42,
-        },
-        // Staggered secondary blast core punch (+140ms)
-        {
-          shape: 'sawtooth',
-          startHz: coreStart,
-          endHz: coreEnd,
-          startOffsetSec: 0.14,
-          durationSec: 0.26,
-          attackSec: 0.002,
-          peakGain: base * 0.36,
-          filter: {
-            type: 'lowpass',
-            startHz: coreLpStart,
-            endHz: coreLpEnd,
-            q: 1.4,
-          },
-        },
-        // High-passed metallic/prism/anvil debris clatter transients (+260ms..+480ms)
-        {
-          shape: 'triangle',
-          startHz: d1Start,
-          endHz: d1End,
-          startOffsetSec: 0.26,
-          durationSec: 0.075,
-          attackSec: 0.001,
-          peakGain: base * 0.18,
-          filter: {
-            type: 'highpass',
-            startHz: isAbyssal ? 820 : isHeavy ? 1350 : 1100,
-            q: 1.6,
-          },
-        },
-        {
-          shape: isHeavy ? 'sine' : 'square',
-          startHz: d2Start,
-          endHz: d2End,
-          startOffsetSec: 0.355,
-          durationSec: 0.08,
-          attackSec: 0.001,
-          peakGain: base * 0.13,
-          filter: {
-            type: 'highpass',
-            startHz: isAbyssal ? 1150 : isHeavy ? 1850 : 1500,
-            q: 2.0,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: d3Start,
-          endHz: d3End,
-          startOffsetSec: 0.465,
-          durationSec: 0.095,
-          attackSec: 0.001,
-          peakGain: base * 0.15,
-          filter: {
-            type: 'highpass',
-            startHz: isAbyssal ? 760 : isHeavy ? 1250 : 1000,
-            q: 1.8,
-          },
-        },
-      ],
-      [
-        // Broadband explosion rumble burst
-        {
-          color: 'pink',
-          startOffsetSec: 0,
-          durationSec: 0.58,
-          attackSec: 0.004,
-          sustainSec: 0.06,
-          peakGain: base * 0.48,
-          filter: {
-            type: 'lowpass',
-            startHz: 1100,
-            midHz: 420,
-            midRatio: 0.4,
-            endHz: 140,
-            q: 0.9,
-          },
-        },
-        // Initial detonation shock crack
-        {
-          color: 'white',
-          startOffsetSec: 0,
-          durationSec: 0.19,
-          attackSec: 0.002,
-          peakGain: base * 0.34,
-          filter: {
-            type: 'bandpass',
-            startHz: 1500,
-            endHz: 380,
-            q: 0.8,
-          },
-        },
-        // Staggered secondary blast crack burst (+140ms)
-        {
-          color: 'white',
-          startOffsetSec: 0.14,
-          durationSec: 0.22,
-          attackSec: 0.002,
-          peakGain: base * 0.38,
-          filter: {
-            type: 'bandpass',
-            startHz: 2100,
-            endHz: 460,
-            q: 1.1,
-          },
-        },
-      ],
-      slot,
+    // Heavy primary sub-bass drop (Ironspine 68->26 / Veilcaster 74->28 / Breachfang 58->22)
+    this.setScratchTone(0, 'sine', subStart, subEnd, 0.32, 0.003, base * 0.72, 0);
+    // Deep hull-collapse sub tail extending past secondary detonation
+    this.setScratchTone(1, 'sine', tailStart, tailEnd, 0.56, 0.02, base * 0.42, 0.06, 0.08);
+    // Staggered secondary blast core punch (+140ms)
+    this.setScratchTone(2, 'sawtooth', coreStart, coreEnd, 0.26, 0.002, base * 0.36, 0.14);
+    this.setScratchToneFilter(2, 'lowpass', coreLpStart, coreLpEnd, 1.4);
+    // High-passed metallic/prism/anvil debris clatter transients (+260ms..+480ms)
+    this.setScratchTone(3, 'triangle', d1Start, d1End, 0.075, 0.001, base * 0.18, 0.26);
+    this.setScratchToneFilter(
+      3,
+      'highpass',
+      isAbyssal ? 820 : isHeavy ? 1350 : 1100,
+      undefined,
+      1.6,
     );
+    this.setScratchTone(
+      4,
+      isHeavy ? 'sine' : 'square',
+      d2Start,
+      d2End,
+      0.08,
+      0.001,
+      base * 0.13,
+      0.355,
+    );
+    this.setScratchToneFilter(
+      4,
+      'highpass',
+      isAbyssal ? 1150 : isHeavy ? 1850 : 1500,
+      undefined,
+      2.0,
+    );
+    this.setScratchTone(5, 'triangle', d3Start, d3End, 0.095, 0.001, base * 0.15, 0.465);
+    this.setScratchToneFilter(
+      5,
+      'highpass',
+      isAbyssal ? 760 : isHeavy ? 1250 : 1000,
+      undefined,
+      1.8,
+    );
+
+    // Broadband explosion rumble burst
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.58,
+      0.004,
+      base * 0.48,
+      'lowpass',
+      1100,
+      140,
+      0.9,
+      0,
+      0.06,
+      420,
+      0.4,
+    );
+    // Initial detonation shock crack
+    this.setScratchNoise(1, 'white', 0.19, 0.002, base * 0.34, 'bandpass', 1500, 380, 0.8, 0);
+    // Staggered secondary blast crack burst (+140ms)
+    this.setScratchNoise(2, 'white', 0.22, 0.002, base * 0.38, 'bandpass', 2100, 460, 1.1, 0.14);
+
+    return this.renderVoice(this.tonesViews[6], this.noisesViews[3], slot);
   }
 
   /**
@@ -2367,208 +2643,53 @@ export class ProceduralSoundEngine {
 
     const base = dbToGain(-4.2);
 
-    return this.renderVoice(
-      [
-        // Stage 1 (0ms): Colossal primary core implosion drop (64 Hz -> 22 Hz)
-        {
-          shape: 'sine',
-          startHz: 64,
-          endHz: 22,
-          startOffsetSec: 0,
-          durationSec: 0.42,
-          attackSec: 0.003,
-          peakGain: base * 0.68,
-        },
-        // Stage 2 (+120ms): Carapace fracture sweep
-        {
-          shape: 'sawtooth',
-          startHz: 156,
-          endHz: 42,
-          startOffsetSec: 0.12,
-          durationSec: 0.24,
-          attackSec: 0.002,
-          peakGain: base * 0.3,
-          filter: {
-            type: 'lowpass',
-            startHz: 820,
-            endHz: 160,
-            q: 1.4,
-          },
-        },
-        // Stage 3 (+245ms): Metallic crown shatter clang
-        {
-          shape: 'triangle',
-          startHz: 1840,
-          endHz: 1220,
-          startOffsetSec: 0.245,
-          durationSec: 0.11,
-          attackSec: 0.001,
-          peakGain: base * 0.16,
-          filter: {
-            type: 'highpass',
-            startHz: 1050,
-            q: 1.8,
-          },
-        },
-        // Stage 4 (+380ms): Secondary abyssal rupture sub punch
-        {
-          shape: 'sawtooth',
-          startHz: 124,
-          endHz: 32,
-          startOffsetSec: 0.38,
-          durationSec: 0.26,
-          attackSec: 0.002,
-          peakGain: base * 0.32,
-          filter: {
-            type: 'lowpass',
-            startHz: 680,
-            endHz: 130,
-            q: 1.5,
-          },
-        },
-        // Stage 5 (+530ms): Final sovereign furnace collapse drop
-        {
-          shape: 'sine',
-          startHz: 82,
-          endHz: 26,
-          startOffsetSec: 0.53,
-          durationSec: 0.32,
-          attackSec: 0.003,
-          peakGain: base * 0.46,
-        },
-        // Stage 6 (+580ms): Resonant industrial brass victory fanfare chord (D3 + A3 + D4 + F#4)
-        {
-          shape: 'sawtooth',
-          startHz: 146.83,
-          startOffsetSec: 0.58,
-          durationSec: 0.78,
-          attackSec: 0.055,
-          sustainSec: 0.26,
-          peakGain: base * 0.22,
-          filter: {
-            type: 'lowpass',
-            startHz: 360,
-            midHz: 980,
-            midRatio: 0.45,
-            endHz: 420,
-            q: 1.5,
-          },
-        },
-        {
-          shape: 'sawtooth',
-          startHz: 220,
-          startOffsetSec: 0.59,
-          durationSec: 0.76,
-          attackSec: 0.06,
-          sustainSec: 0.24,
-          peakGain: base * 0.18,
-          filter: {
-            type: 'lowpass',
-            startHz: 440,
-            midHz: 1180,
-            midRatio: 0.45,
-            endHz: 520,
-            q: 1.4,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: 293.66,
-          startOffsetSec: 0.6,
-          durationSec: 0.75,
-          attackSec: 0.065,
-          sustainSec: 0.24,
-          peakGain: base * 0.18,
-          filter: {
-            type: 'lowpass',
-            startHz: 620,
-            midHz: 1520,
-            midRatio: 0.45,
-            endHz: 760,
-            q: 1.2,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: 369.99,
-          startOffsetSec: 0.615,
-          durationSec: 0.72,
-          attackSec: 0.07,
-          sustainSec: 0.22,
-          peakGain: base * 0.15,
-          filter: {
-            type: 'lowpass',
-            startHz: 760,
-            midHz: 1840,
-            midRatio: 0.45,
-            endHz: 880,
-            q: 1.2,
-          },
-        },
-      ],
-      [
-        // Deep sustained furnace rumble across stages 1..5
-        {
-          color: 'pink',
-          startOffsetSec: 0,
-          durationSec: 0.68,
-          attackSec: 0.004,
-          sustainSec: 0.14,
-          peakGain: base * 0.44,
-          filter: {
-            type: 'lowpass',
-            startHz: 1200,
-            midHz: 460,
-            midRatio: 0.48,
-            endHz: 140,
-            q: 0.9,
-          },
-        },
-        // Primary core crack (0ms)
-        {
-          color: 'white',
-          startOffsetSec: 0,
-          durationSec: 0.18,
-          attackSec: 0.002,
-          peakGain: base * 0.32,
-          filter: {
-            type: 'bandpass',
-            startHz: 1650,
-            endHz: 400,
-            q: 0.85,
-          },
-        },
-        // Secondary crown shatter blast (+245ms)
-        {
-          color: 'white',
-          startOffsetSec: 0.245,
-          durationSec: 0.2,
-          attackSec: 0.002,
-          peakGain: base * 0.32,
-          filter: {
-            type: 'bandpass',
-            startHz: 2200,
-            endHz: 520,
-            q: 1.1,
-          },
-        },
-        // Final supernova rupture crack (+530ms)
-        {
-          color: 'white',
-          startOffsetSec: 0.53,
-          durationSec: 0.24,
-          attackSec: 0.002,
-          peakGain: base * 0.34,
-          filter: {
-            type: 'bandpass',
-            startHz: 2450,
-            endHz: 480,
-            q: 1.0,
-          },
-        },
-      ],
-      slot,
+    // Stage 1 (0ms): Colossal primary core implosion drop (64 Hz -> 22 Hz)
+    this.setScratchTone(0, 'sine', 64, 22, 0.42, 0.003, base * 0.68, 0);
+    // Stage 2 (+120ms): Carapace fracture sweep
+    this.setScratchTone(1, 'sawtooth', 156, 42, 0.24, 0.002, base * 0.3, 0.12);
+    this.setScratchToneFilter(1, 'lowpass', 820, 160, 1.4);
+    // Stage 3 (+245ms): Metallic crown shatter clang
+    this.setScratchTone(2, 'triangle', 1840, 1220, 0.11, 0.001, base * 0.16, 0.245);
+    this.setScratchToneFilter(2, 'highpass', 1050, undefined, 1.8);
+    // Stage 4 (+380ms): Secondary abyssal rupture sub punch
+    this.setScratchTone(3, 'sawtooth', 124, 32, 0.26, 0.002, base * 0.32, 0.38);
+    this.setScratchToneFilter(3, 'lowpass', 680, 130, 1.5);
+    // Stage 5 (+530ms): Final sovereign furnace collapse drop
+    this.setScratchTone(4, 'sine', 82, 26, 0.32, 0.003, base * 0.46, 0.53);
+    // Stage 6 (+580ms): Resonant industrial brass victory fanfare chord (D3 + A3 + D4 + F#4)
+    this.setScratchTone(5, 'sawtooth', 146.83, undefined, 0.78, 0.055, base * 0.22, 0.58, 0.26);
+    this.setScratchToneFilter(5, 'lowpass', 360, 420, 1.5, 980, 0.45);
+    this.setScratchTone(6, 'sawtooth', 220, undefined, 0.76, 0.06, base * 0.18, 0.59, 0.24);
+    this.setScratchToneFilter(6, 'lowpass', 440, 520, 1.4, 1180, 0.45);
+    this.setScratchTone(7, 'triangle', 293.66, undefined, 0.75, 0.065, base * 0.18, 0.6, 0.24);
+    this.setScratchToneFilter(7, 'lowpass', 620, 760, 1.2, 1520, 0.45);
+    this.setScratchTone(8, 'triangle', 369.99, undefined, 0.72, 0.07, base * 0.15, 0.615, 0.22);
+    this.setScratchToneFilter(8, 'lowpass', 760, 880, 1.2, 1840, 0.45);
+
+    // Deep sustained furnace rumble across stages 1..5
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.68,
+      0.004,
+      base * 0.44,
+      'lowpass',
+      1200,
+      140,
+      0.9,
+      0,
+      0.14,
+      460,
+      0.48,
     );
+    // Primary core crack (0ms)
+    this.setScratchNoise(1, 'white', 0.18, 0.002, base * 0.32, 'bandpass', 1650, 400, 0.85, 0);
+    // Secondary crown shatter blast (+245ms)
+    this.setScratchNoise(2, 'white', 0.2, 0.002, base * 0.32, 'bandpass', 2200, 520, 1.1, 0.245);
+    // Final supernova rupture crack (+530ms)
+    this.setScratchNoise(3, 'white', 0.24, 0.002, base * 0.34, 'bandpass', 2450, 480, 1.0, 0.53);
+
+    return this.renderVoice(this.tonesViews[9], this.noisesViews[4], slot);
   }
 
   playOverheat(entered: boolean): boolean {
@@ -2642,55 +2763,47 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    if (this.synthesizingDepth > 0) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      return false;
-    }
-
     const throttleKey = slot.throttleKey;
     const throttleMs = slot.throttleMs;
     const priority = slot.priority;
-    const singleVoice = slot.singleVoice;
     const now = slot.nowSec;
     const nowMs = slot.nowMs;
-    const runEpochBefore = slot.runEpoch;
     const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
     this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
 
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
-    if (
-      !ctx ||
-      !voiceBus ||
-      !pinkBuffer ||
-      !this.isAudioOutputActive() ||
-      this.runEpoch !== runEpochBefore
-    ) {
+    if (!ctx || !voiceBus || !pinkBuffer) {
       return false;
     }
 
-    const stopEpochBefore = this.stopEpoch;
+    const record = this.acquireVoiceRecord();
+    if (record === null) {
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const acquiredGeneration = record.generation;
     const base = dbToGain(-4.5);
     const recipe = BOSS_WARNING_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = recipe.durationSec;
     const attackSec = recipe.attackSec;
-
-    this.synthesizingDepth += 1;
-    let voiceSlot: PooledVoiceHandle | null = null;
+    const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
-      voiceSlot = this.acquireVoiceSlot();
       const hornFilter = ctx.createBiquadFilter();
-      voiceSlot.addNode(hornFilter);
+      nodes.push(hornFilter);
       this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
 
       const hornGain = ctx.createGain();
-      voiceSlot.addNode(hornGain);
+      nodes.push(hornGain);
+      gainNodes.push(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -2699,47 +2812,27 @@ export class ProceduralSoundEngine {
         durationSec,
         0,
       );
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
 
       for (let i = 0; i < recipe.chord.length; i += 1) {
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
         const voice = recipe.chord[i]!;
         const osc = ctx.createOscillator();
-        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
+        this.pushPooledOscillatorSource(record, osc, now, hornEnd + STOP_PAD_SEC);
         osc.type = voice.shape;
         const clampedHz = safeFreqHz(voice.hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
         osc.connect(hornFilter);
       }
 
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
-
       const airFilter = ctx.createBiquadFilter();
-      voiceSlot.addNode(airFilter);
+      nodes.push(airFilter);
       this.configureFilter(airFilter, recipe.airFilter, now, durationSec);
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
 
       const airGain = ctx.createGain();
-      voiceSlot.addNode(airGain);
+      nodes.push(airGain);
+      gainNodes.push(airGain);
       const airEnd = this.scheduleADREnvelope(
         airGain.gain,
         now,
@@ -2748,39 +2841,36 @@ export class ProceduralSoundEngine {
         durationSec,
         0,
       );
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
 
-      const airBufferOffset = this.nextBufferOffset(pinkBuffer);
       const airSource = ctx.createBufferSource();
-      voiceSlot.addBufferSource(airSource, now, airEnd + STOP_PAD_SEC, airBufferOffset);
+      const airEntry = this.pushPooledBufferSource(
+        record,
+        airSource,
+        now,
+        airEnd + STOP_PAD_SEC,
+        0,
+      );
       airSource.buffer = pinkBuffer;
       airSource.loop = true;
       airSource.connect(airFilter);
       airFilter.connect(airGain);
       airGain.connect(voiceBus);
+      airEntry.bufferOffset = this.nextBufferOffset(pinkBuffer);
 
       return this.commitVoice(
-        voiceSlot,
+        record,
+        acquiredGeneration,
         throttleKey,
         throttleMs,
         priority,
-        singleVoice,
         now,
         nowMs,
-        runEpochBefore,
-        stopEpochBefore,
         preemptCandidate,
+        preemptCandidateGeneration,
       );
     } catch {
-      if (voiceSlot !== null) {
-        this.abortVoiceSlot(voiceSlot, 0);
-      }
+      this.abortVoiceRecord(record, acquiredGeneration);
       return false;
-    } finally {
-      this.synthesizingDepth -= 1;
     }
   }
 
@@ -2794,56 +2884,48 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    if (this.synthesizingDepth > 0) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      return false;
-    }
-
     const throttleKey = slot.throttleKey;
     const throttleMs = slot.throttleMs;
     const priority = slot.priority;
-    const singleVoice = slot.singleVoice;
     const now = slot.nowSec;
     const nowMs = slot.nowMs;
-    const runEpochBefore = slot.runEpoch;
     const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
     this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
 
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
-    if (
-      !ctx ||
-      !voiceBus ||
-      !pinkBuffer ||
-      !this.isAudioOutputActive() ||
-      this.runEpoch !== runEpochBefore
-    ) {
+    if (!ctx || !voiceBus || !pinkBuffer) {
       return false;
     }
 
-    const stopEpochBefore = this.stopEpoch;
+    const record = this.acquireVoiceRecord();
+    if (record === null) {
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const acquiredGeneration = record.generation;
     const base = dbToGain(-4);
     const recipe = BOSS_SPAWN_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = 1.67;
     const attackSec = 0.22;
     const sustainSec = 0.9;
-
-    this.synthesizingDepth += 1;
-    let voiceSlot: PooledVoiceHandle | null = null;
+    const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
-      voiceSlot = this.acquireVoiceSlot();
       const hornFilter = ctx.createBiquadFilter();
-      voiceSlot.addNode(hornFilter);
+      nodes.push(hornFilter);
       this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
 
       const hornGain = ctx.createGain();
-      voiceSlot.addNode(hornGain);
+      nodes.push(hornGain);
+      gainNodes.push(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -2852,47 +2934,27 @@ export class ProceduralSoundEngine {
         durationSec,
         sustainSec,
       );
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
 
       for (let i = 0; i < recipe.freqs.length; i += 1) {
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
         const hz = recipe.freqs[i]!;
         const osc = ctx.createOscillator();
-        voiceSlot.addOscillatorSource(osc, now, hornEnd + STOP_PAD_SEC);
+        this.pushPooledOscillatorSource(record, osc, now, hornEnd + STOP_PAD_SEC);
         osc.type = recipe.shape;
         const clampedHz = safeFreqHz(hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
         osc.connect(hornFilter);
       }
 
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
-
       const noiseFilter = ctx.createBiquadFilter();
-      voiceSlot.addNode(noiseFilter);
+      nodes.push(noiseFilter);
       this.configureFilter(noiseFilter, recipe.noiseFilter, now, durationSec);
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
 
       const noiseGain = ctx.createGain();
-      voiceSlot.addNode(noiseGain);
+      nodes.push(noiseGain);
+      gainNodes.push(noiseGain);
       const noiseEnd = this.scheduleADREnvelope(
         noiseGain.gain,
         now,
@@ -2901,39 +2963,36 @@ export class ProceduralSoundEngine {
         durationSec,
         sustainSec,
       );
-      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-        this.abortVoiceSlot(voiceSlot, 0);
-        return false;
-      }
 
-      const noiseBufferOffset = this.nextBufferOffset(pinkBuffer);
       const noiseSource = ctx.createBufferSource();
-      voiceSlot.addBufferSource(noiseSource, now, noiseEnd + STOP_PAD_SEC, noiseBufferOffset);
+      const noiseEntry = this.pushPooledBufferSource(
+        record,
+        noiseSource,
+        now,
+        noiseEnd + STOP_PAD_SEC,
+        0,
+      );
       noiseSource.buffer = pinkBuffer;
       noiseSource.loop = true;
       noiseSource.connect(noiseFilter);
       noiseFilter.connect(noiseGain);
       noiseGain.connect(voiceBus);
+      noiseEntry.bufferOffset = this.nextBufferOffset(pinkBuffer);
 
       return this.commitVoice(
-        voiceSlot,
+        record,
+        acquiredGeneration,
         throttleKey,
         throttleMs,
         priority,
-        singleVoice,
         now,
         nowMs,
-        runEpochBefore,
-        stopEpochBefore,
         preemptCandidate,
+        preemptCandidateGeneration,
       );
     } catch {
-      if (voiceSlot !== null) {
-        this.abortVoiceSlot(voiceSlot, 0);
-      }
+      this.abortVoiceRecord(record, acquiredGeneration);
       return false;
-    } finally {
-      this.synthesizingDepth -= 1;
     }
   }
 
@@ -2951,139 +3010,74 @@ export class ProceduralSoundEngine {
     const isForm3 = Number.isFinite(toForm) && toForm >= 3;
     const pm = BOSS_PHASE_PITCH_MULT[resolveBossAudioProfile(bossKind)];
 
-    const tones: ToneLayerSpec[] = [
-      // Deep pitch-drop sub impact
-      {
-        shape: 'sine',
-        startHz: (isForm3 ? 92 : 84) * pm,
-        endHz: 30 * pm,
-        startOffsetSec: 0,
-        durationSec: 0.46,
-        attackSec: 0.004,
-        peakGain: base * 0.58,
-      },
-      // Heavy armored hydraulic growl
-      {
-        shape: 'sawtooth',
-        startHz: (isForm3 ? 124 : 110) * pm,
-        endHz: 44 * pm,
-        startOffsetSec: 0,
-        durationSec: 0.48,
-        attackSec: 0.012,
-        peakGain: base * 0.38,
-        filter: {
-          type: 'lowpass',
-          startHz: (isForm3 ? 760 : 640) * pm,
-          endHz: 160 * pm,
-          q: 2.0,
-        },
-      },
-      // Metallic armor-shear clang pair
-      {
-        shape: 'square',
-        startHz: (isForm3 ? 1180 : 980) * pm,
-        endHz: (isForm3 ? 520 : 440) * pm,
-        startOffsetSec: 0.015,
-        durationSec: 0.16,
-        attackSec: 0.002,
-        peakGain: base * 0.2,
-        filter: {
-          type: 'bandpass',
-          startHz: 1850 * pm,
-          endHz: 780 * pm,
-          q: 3.6,
-        },
-      },
-      {
-        shape: 'triangle',
-        startHz: (isForm3 ? 1735 : 1440) * pm,
-        endHz: (isForm3 ? 860 : 720) * pm,
-        startOffsetSec: 0.02,
-        durationSec: 0.14,
-        attackSec: 0.002,
-        peakGain: base * 0.16,
-        filter: {
-          type: 'highpass',
-          startHz: 900 * pm,
-          q: 1.4,
-        },
-      },
-    ];
+    // Deep pitch-drop sub impact
+    this.setScratchTone(0, 'sine', (isForm3 ? 92 : 84) * pm, 30 * pm, 0.46, 0.004, base * 0.58, 0);
+    // Heavy armored hydraulic growl
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (isForm3 ? 124 : 110) * pm,
+      44 * pm,
+      0.48,
+      0.012,
+      base * 0.38,
+      0,
+    );
+    this.setScratchToneFilter(1, 'lowpass', (isForm3 ? 760 : 640) * pm, 160 * pm, 2.0);
+    // Metallic armor-shear clang pair
+    this.setScratchTone(
+      2,
+      'square',
+      (isForm3 ? 1180 : 980) * pm,
+      (isForm3 ? 520 : 440) * pm,
+      0.16,
+      0.002,
+      base * 0.2,
+      0.015,
+    );
+    this.setScratchToneFilter(2, 'bandpass', 1850 * pm, 780 * pm, 3.6);
+    this.setScratchTone(
+      3,
+      'triangle',
+      (isForm3 ? 1735 : 1440) * pm,
+      (isForm3 ? 860 : 720) * pm,
+      0.14,
+      0.002,
+      base * 0.16,
+      0.02,
+    );
+    this.setScratchToneFilter(3, 'highpass', 900 * pm, undefined, 1.4);
 
     if (isForm3) {
       // Rising molten core hum unique to Form 3
-      tones.push(
-        {
-          shape: 'sawtooth',
-          startHz: 74 * pm,
-          endHz: 148 * pm,
-          startOffsetSec: 0.12,
-          durationSec: 0.56,
-          attackSec: 0.14,
-          sustainSec: 0.08,
-          peakGain: base * 0.36,
-          filter: {
-            type: 'lowpass',
-            startHz: 220 * pm,
-            midHz: 540 * pm,
-            midRatio: 0.65,
-            endHz: 280 * pm,
-            q: 2.4,
-          },
-        },
-        {
-          shape: 'triangle',
-          startHz: 111 * pm,
-          endHz: 222 * pm,
-          startOffsetSec: 0.14,
-          durationSec: 0.52,
-          attackSec: 0.14,
-          sustainSec: 0.06,
-          peakGain: base * 0.24,
-          filter: {
-            type: 'bandpass',
-            startHz: 320 * pm,
-            endHz: 680 * pm,
-            q: 1.8,
-          },
-        },
-      );
+      this.setScratchTone(4, 'sawtooth', 74 * pm, 148 * pm, 0.56, 0.14, base * 0.36, 0.12, 0.08);
+      this.setScratchToneFilter(4, 'lowpass', 220 * pm, 280 * pm, 2.4, 540 * pm, 0.65);
+      this.setScratchTone(5, 'triangle', 111 * pm, 222 * pm, 0.52, 0.14, base * 0.24, 0.14, 0.06);
+      this.setScratchToneFilter(5, 'bandpass', 320 * pm, 680 * pm, 1.8);
     }
 
+    // Gritty metallic armor-shear crunch noise
+    this.setScratchNoise(
+      0,
+      'white',
+      0.24,
+      0.003,
+      base * 0.3,
+      'bandpass',
+      2400,
+      480,
+      2.2,
+      0.005,
+      0,
+      1100,
+      0.45,
+    );
+    // Heavy low armor body rumble
+    this.setScratchNoise(1, 'pink', 0.42, 0.01, base * 0.28, 'lowpass', 520, 180, 1.2, 0);
+
     return this.renderVoice(
-      tones,
-      [
-        // Gritty metallic armor-shear crunch noise
-        {
-          color: 'white',
-          startOffsetSec: 0.005,
-          durationSec: 0.24,
-          attackSec: 0.003,
-          peakGain: base * 0.3,
-          filter: {
-            type: 'bandpass',
-            startHz: 2400,
-            midHz: 1100,
-            midRatio: 0.45,
-            endHz: 480,
-            q: 2.2,
-          },
-        },
-        // Heavy low armor body rumble
-        {
-          color: 'pink',
-          startOffsetSec: 0,
-          durationSec: 0.42,
-          attackSec: 0.01,
-          peakGain: base * 0.28,
-          filter: {
-            type: 'lowpass',
-            startHz: 520,
-            endHz: 180,
-            q: 1.2,
-          },
-        },
-      ],
+      isForm3 ? this.tonesViews[6] : this.tonesViews[4],
+      this.noisesViews[2],
       slot,
     );
   }
@@ -3092,21 +3086,52 @@ export class ProceduralSoundEngine {
     abilityKind: BossAbilityKind,
     phase: BossAbilityPhase,
     value?: number,
+    backfireShieldDamage?: number,
+    counterplayBreak?: boolean,
   ): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
 
+    if (abilityKind === 'charge_interrupt' && phase !== 'telegraph') {
+      const hasShieldBackfire =
+        typeof backfireShieldDamage === 'number' &&
+        Number.isFinite(backfireShieldDamage) &&
+        backfireShieldDamage > 0;
+      if (hasShieldBackfire) {
+        return this.playBossInterruptStagger('shield_shatter', backfireShieldDamage);
+      }
+      if (counterplayBreak === true) {
+        return this.playBossInterruptStagger('bare_core_backfire');
+      }
+      return this.playBossInterruptStagger();
+    }
+    if (
+      abilityKind === 'shield_tether' &&
+      phase !== 'telegraph' &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value <= 0
+    ) {
+      return this.playBossTetherBreak();
+    }
+    if (
+      abilityKind === 'heat_flare' &&
+      phase !== 'telegraph' &&
+      counterplayBreak === true &&
+      (value === undefined ||
+        (typeof value === 'number' && Number.isFinite(value) && value === 0))
+    ) {
+      return this.playBossHeatFlareDeflect();
+    }
+
     const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
     const throttleMs = abilityCooldown?.[phase] ?? 100;
+    const throttleKey =
+      BOSS_ABILITY_THROTTLE_KEYS[abilityKind]?.[phase] ?? 'boss_ability:unknown';
     const priority: VoicePriority =
       phase === 'trigger' ? (abilityKind === 'rule_override' ? 4 : 3) : 2;
-    const slot = this.prepareVoiceSlot(
-      `boss_ability:${abilityKind}:${phase}`,
-      throttleMs,
-      priority,
-      true,
-    );
+    const slot = this.prepareVoiceSlot(throttleKey, throttleMs, priority, true);
     if (!slot) {
       return false;
     }
@@ -3115,724 +3140,231 @@ export class ProceduralSoundEngine {
     switch (abilityKind) {
       case 'heat_flare': {
         if (phase === 'telegraph') {
-          return this.renderVoice(
-            [
-              {
-                shape: 'sine',
-                startHz: 280,
-                endHz: 640,
-                durationSec: 0.32,
-                attackSec: 0.02,
-                peakGain: base * 0.65,
-              },
-            ],
-            [],
-            slot,
-          );
+          this.setScratchTone(0, 'sine', 280, 640, 0.32, 0.02, base * 0.65);
+          return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
         }
-        return this.renderVoice(
-          [
-            {
-              shape: 'sawtooth',
-              startHz: 420,
-              endHz: 130,
-              durationSec: 0.26,
-              attackSec: 0.004,
-              peakGain: base * 0.65,
-              filter: {
-                type: 'bandpass',
-                startHz: 1100,
-                endHz: 420,
-                q: 1.8,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              durationSec: 0.24,
-              attackSec: 0.005,
-              peakGain: base * 0.58,
-              filter: {
-                type: 'bandpass',
-                startHz: 2200,
-                endHz: 900,
-                q: 2.0,
-              },
-            },
-          ],
-          slot,
-        );
+        this.setScratchTone(0, 'sawtooth', 420, 130, 0.26, 0.004, base * 0.65);
+        this.setScratchToneFilter(0, 'bandpass', 1100, 420, 1.8);
+        this.setScratchNoise(0, 'white', 0.24, 0.005, base * 0.58, 'bandpass', 2200, 900, 2.0);
+        return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
       }
 
       case 'lunge_surge': {
         if (phase === 'telegraph') {
-          return this.renderVoice(
-            [
-              {
-                shape: 'triangle',
-                startHz: 150,
-                endHz: 240,
-                durationSec: 0.28,
-                attackSec: 0.015,
-                peakGain: base * 0.7,
-              },
-            ],
-            [],
-            slot,
-          );
+          this.setScratchTone(0, 'triangle', 150, 240, 0.28, 0.015, base * 0.7);
+          return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
         }
-        return this.renderVoice(
-          [
-            {
-              shape: 'sawtooth',
-              startHz: 165,
-              endHz: 58,
-              durationSec: 0.3,
-              attackSec: 0.004,
-              peakGain: base * 0.8,
-              filter: {
-                type: 'lowpass',
-                startHz: 540,
-                endHz: 160,
-                q: 1.6,
-              },
-            },
-          ],
-          [
-            {
-              color: 'pink',
-              durationSec: 0.24,
-              attackSec: 0.004,
-              peakGain: base * 0.55,
-              filter: {
-                type: 'lowpass',
-                startHz: 460,
-                q: 1.1,
-              },
-            },
-          ],
-          slot,
-        );
+        this.setScratchTone(0, 'sawtooth', 165, 58, 0.3, 0.004, base * 0.8);
+        this.setScratchToneFilter(0, 'lowpass', 540, 160, 1.6);
+        this.setScratchNoise(0, 'pink', 0.24, 0.004, base * 0.55, 'lowpass', 460, undefined, 1.1);
+        return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
       }
 
       case 'ranged_barrage': {
         if (phase === 'telegraph') {
           // Tense rising triple-pip harmonic chirp staircase (distinct from heat_flare)
-          return this.renderVoice(
-            [
-              {
-                shape: 'triangle',
-                startHz: 620,
-                endHz: 780,
-                startOffsetSec: 0,
-                durationSec: 0.062,
-                attackSec: 0.002,
-                peakGain: base * 0.4,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1100,
-                  endHz: 1450,
-                  q: 3.4,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 840,
-                endHz: 1060,
-                startOffsetSec: 0.075,
-                durationSec: 0.062,
-                attackSec: 0.002,
-                peakGain: base * 0.45,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1500,
-                  endHz: 1950,
-                  q: 3.6,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 1140,
-                endHz: 1480,
-                startOffsetSec: 0.15,
-                durationSec: 0.088,
-                attackSec: 0.002,
-                peakGain: base * 0.5,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 2050,
-                  endHz: 2700,
-                  q: 3.8,
-                },
-              },
-            ],
-            [
-              {
-                color: 'white',
-                startOffsetSec: 0.02,
-                durationSec: 0.21,
-                attackSec: 0.03,
-                peakGain: base * 0.16,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1400,
-                  endHz: 2800,
-                  q: 3.2,
-                },
-              },
-            ],
-            slot,
+          this.setScratchTone(0, 'triangle', 620, 780, 0.062, 0.002, base * 0.4, 0);
+          this.setScratchToneFilter(0, 'bandpass', 1100, 1450, 3.4);
+          this.setScratchTone(1, 'triangle', 840, 1060, 0.062, 0.002, base * 0.45, 0.075);
+          this.setScratchToneFilter(1, 'bandpass', 1500, 1950, 3.6);
+          this.setScratchTone(2, 'triangle', 1140, 1480, 0.088, 0.002, base * 0.5, 0.15);
+          this.setScratchToneFilter(2, 'bandpass', 2050, 2700, 3.8);
+          this.setScratchNoise(
+            0,
+            'white',
+            0.21,
+            0.03,
+            base * 0.16,
+            'bandpass',
+            1400,
+            2800,
+            3.2,
+            0.02,
           );
+          return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
         }
         // Crisp staggered 3-burst caustic/arcane volley launch (well-spaced pitch-drop pips)
-        return this.renderVoice(
-          [
-            {
-              shape: 'sawtooth',
-              startHz: 1180,
-              endHz: 340,
-              startOffsetSec: 0,
-              durationSec: 0.072,
-              attackSec: 0.001,
-              peakGain: base * 0.44,
-              filter: {
-                type: 'bandpass',
-                startHz: 1900,
-                endHz: 640,
-                q: 2.6,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 1290,
-              endHz: 370,
-              startOffsetSec: 0.068,
-              durationSec: 0.072,
-              attackSec: 0.001,
-              peakGain: base * 0.46,
-              filter: {
-                type: 'bandpass',
-                startHz: 2100,
-                endHz: 700,
-                q: 2.6,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 1420,
-              endHz: 320,
-              startOffsetSec: 0.136,
-              durationSec: 0.088,
-              attackSec: 0.001,
-              peakGain: base * 0.5,
-              filter: {
-                type: 'bandpass',
-                startHz: 2350,
-                endHz: 600,
-                q: 2.4,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              startOffsetSec: 0,
-              durationSec: 0.042,
-              attackSec: 0.001,
-              peakGain: base * 0.3,
-              filter: {
-                type: 'bandpass',
-                startHz: 3000,
-                endHz: 1150,
-                q: 2.4,
-              },
-            },
-            {
-              color: 'white',
-              startOffsetSec: 0.068,
-              durationSec: 0.042,
-              attackSec: 0.001,
-              peakGain: base * 0.32,
-              filter: {
-                type: 'bandpass',
-                startHz: 3200,
-                endHz: 1250,
-                q: 2.4,
-              },
-            },
-            {
-              color: 'white',
-              startOffsetSec: 0.136,
-              durationSec: 0.052,
-              attackSec: 0.001,
-              peakGain: base * 0.36,
-              filter: {
-                type: 'bandpass',
-                startHz: 3400,
-                endHz: 1100,
-                q: 2.2,
-              },
-            },
-          ],
-          slot,
+        this.setScratchTone(0, 'sawtooth', 1180, 340, 0.072, 0.001, base * 0.44, 0);
+        this.setScratchToneFilter(0, 'bandpass', 1900, 640, 2.6);
+        this.setScratchTone(1, 'sawtooth', 1290, 370, 0.072, 0.001, base * 0.46, 0.068);
+        this.setScratchToneFilter(1, 'bandpass', 2100, 700, 2.6);
+        this.setScratchTone(2, 'sawtooth', 1420, 320, 0.088, 0.001, base * 0.5, 0.136);
+        this.setScratchToneFilter(2, 'bandpass', 2350, 600, 2.4);
+        this.setScratchNoise(0, 'white', 0.042, 0.001, base * 0.3, 'bandpass', 3000, 1150, 2.4, 0);
+        this.setScratchNoise(
+          1,
+          'white',
+          0.042,
+          0.001,
+          base * 0.32,
+          'bandpass',
+          3200,
+          1250,
+          2.4,
+          0.068,
         );
+        this.setScratchNoise(
+          2,
+          'white',
+          0.052,
+          0.001,
+          base * 0.36,
+          'bandpass',
+          3400,
+          1100,
+          2.2,
+          0.136,
+        );
+        return this.renderVoice(this.tonesViews[3], this.noisesViews[3], slot);
       }
 
       case 'shield_tether': {
         if (phase === 'telegraph') {
           // Resonant crystalline/metallic dual-oscillator phase lock sweep
-          return this.renderVoice(
-            [
-              {
-                shape: 'sine',
-                startHz: 540,
-                endHz: 1080,
-                durationSec: 0.28,
-                attackSec: 0.014,
-                peakGain: base * 0.42,
-              },
-              {
-                shape: 'triangle',
-                startHz: 816,
-                endHz: 1624,
-                durationSec: 0.28,
-                attackSec: 0.018,
-                peakGain: base * 0.34,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 1200,
-                  endHz: 2600,
-                  q: 4.5,
-                },
-              },
-            ],
-            [],
-            slot,
-          );
+          this.setScratchTone(0, 'sine', 540, 1080, 0.28, 0.014, base * 0.42);
+          this.setScratchTone(1, 'triangle', 816, 1624, 0.28, 0.018, base * 0.34);
+          this.setScratchToneFilter(1, 'bandpass', 1200, 2600, 4.5);
+          return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
         }
         // Crisp metallic-glass harmonic chord snap + brief steady fifth lock hum
-        return this.renderVoice(
-          [
-            {
-              shape: 'sine',
-              startHz: 1760,
-              endHz: 1568,
-              startOffsetSec: 0,
-              durationSec: 0.11,
-              attackSec: 0.001,
-              peakGain: base * 0.36,
-            },
-            {
-              shape: 'triangle',
-              startHz: 2637,
-              endHz: 2349,
-              startOffsetSec: 0,
-              durationSec: 0.095,
-              attackSec: 0.001,
-              peakGain: base * 0.28,
-              filter: {
-                type: 'bandpass',
-                startHz: 2900,
-                endHz: 2200,
-                q: 5.0,
-              },
-            },
-            {
-              shape: 'sine',
-              startHz: 440,
-              startOffsetSec: 0.02,
-              durationSec: 0.3,
-              attackSec: 0.012,
-              sustainSec: 0.11,
-              peakGain: base * 0.38,
-            },
-            {
-              shape: 'triangle',
-              startHz: 660,
-              startOffsetSec: 0.02,
-              durationSec: 0.3,
-              attackSec: 0.014,
-              sustainSec: 0.1,
-              peakGain: base * 0.26,
-              filter: {
-                type: 'bandpass',
-                startHz: 960,
-                q: 3.4,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              startOffsetSec: 0,
-              durationSec: 0.032,
-              attackSec: 0.001,
-              peakGain: base * 0.22,
-              filter: {
-                type: 'highpass',
-                startHz: 4200,
-                q: 2.4,
-              },
-            },
-          ],
-          slot,
+        this.setScratchTone(0, 'sine', 1760, 1568, 0.11, 0.001, base * 0.36, 0);
+        this.setScratchTone(1, 'triangle', 2637, 2349, 0.095, 0.001, base * 0.28, 0);
+        this.setScratchToneFilter(1, 'bandpass', 2900, 2200, 5.0);
+        this.setScratchTone(2, 'sine', 440, undefined, 0.3, 0.012, base * 0.38, 0.02, 0.11);
+        this.setScratchTone(3, 'triangle', 660, undefined, 0.3, 0.014, base * 0.26, 0.02, 0.1);
+        this.setScratchToneFilter(3, 'bandpass', 960, undefined, 3.4);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.032,
+          0.001,
+          base * 0.22,
+          'highpass',
+          4200,
+          undefined,
+          2.4,
+          0,
         );
+        return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
       }
 
       case 'charge_interrupt': {
-        if (phase === 'telegraph') {
-          // Hydraulic pressure vent + low iron groan
-          return this.renderVoice(
-            [
-              {
-                shape: 'sawtooth',
-                startHz: 108,
-                endHz: 76,
-                durationSec: 0.3,
-                attackSec: 0.022,
-                sustainSec: 0.04,
-                peakGain: base * 0.44,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 380,
-                  midHz: 520,
-                  midRatio: 0.45,
-                  endHz: 210,
-                  q: 2.8,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 72,
-                endHz: 54,
-                durationSec: 0.28,
-                attackSec: 0.018,
-                peakGain: base * 0.4,
-              },
-            ],
-            [
-              {
-                color: 'white',
-                startOffsetSec: 0.01,
-                durationSec: 0.26,
-                attackSec: 0.006,
-                peakGain: base * 0.42,
-                filter: {
-                  type: 'bandpass',
-                  startHz: 2600,
-                  endHz: 940,
-                  q: 2.6,
-                },
-              },
-            ],
-            slot,
-          );
-        }
-        // Impactful metallic hydraulic slam + descending 3-step clang stagger reward cue
-        return this.renderVoice(
-          [
-            {
-              shape: 'sine',
-              startHz: 128,
-              endHz: 38,
-              startOffsetSec: 0,
-              durationSec: 0.24,
-              attackSec: 0.002,
-              peakGain: base * 0.65,
-            },
-            {
-              shape: 'square',
-              startHz: 1120,
-              endHz: 740,
-              startOffsetSec: 0.012,
-              durationSec: 0.15,
-              attackSec: 0.001,
-              peakGain: base * 0.26,
-              filter: {
-                type: 'bandpass',
-                startHz: 1750,
-                endHz: 980,
-                q: 4.2,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 840,
-              endHz: 520,
-              startOffsetSec: 0.095,
-              durationSec: 0.16,
-              attackSec: 0.001,
-              peakGain: base * 0.3,
-              filter: {
-                type: 'bandpass',
-                startHz: 1320,
-                endHz: 720,
-                q: 4.0,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 590,
-              endHz: 330,
-              startOffsetSec: 0.185,
-              durationSec: 0.18,
-              attackSec: 0.001,
-              peakGain: base * 0.26,
-              filter: {
-                type: 'highpass',
-                startHz: 420,
-                q: 2.2,
-              },
-            },
-          ],
-          [
-            {
-              color: 'pink',
-              startOffsetSec: 0,
-              durationSec: 0.16,
-              attackSec: 0.002,
-              peakGain: base * 0.4,
-              filter: {
-                type: 'lowpass',
-                startHz: 740,
-                endHz: 180,
-                q: 1.4,
-              },
-            },
-            {
-              color: 'white',
-              startOffsetSec: 0.02,
-              durationSec: 0.14,
-              attackSec: 0.003,
-              peakGain: base * 0.24,
-              filter: {
-                type: 'bandpass',
-                startHz: 2400,
-                endHz: 860,
-                q: 2.8,
-              },
-            },
-          ],
-          slot,
+        // Non-telegraph trigger phase delegates above to zero-GC playBossInterruptStagger().
+        // Hydraulic pressure vent + low iron groan (telegraph)
+        this.setScratchTone(0, 'sawtooth', 108, 76, 0.3, 0.022, base * 0.44, 0, 0.04);
+        this.setScratchToneFilter(0, 'lowpass', 380, 210, 2.8, 520, 0.45);
+        this.setScratchTone(1, 'triangle', 72, 54, 0.28, 0.018, base * 0.4);
+        this.setScratchNoise(
+          0,
+          'white',
+          0.26,
+          0.006,
+          base * 0.42,
+          'bandpass',
+          2600,
+          940,
+          2.6,
+          0.01,
         );
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
       }
 
       case 'rule_override': {
         if (phase === 'telegraph') {
           // Ominous slow low-brass + sub-fifth warning swell (C2/G2 brass over G1 sub-fifth)
-          return this.renderVoice(
-            [
-              {
-                shape: 'sawtooth',
-                startHz: 65.4,
-                durationSec: 0.54,
-                attackSec: 0.14,
-                sustainSec: 0.1,
-                peakGain: base * 0.28,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 150,
-                  midHz: 420,
-                  midRatio: 0.62,
-                  endHz: 210,
-                  q: 2.2,
-                },
-              },
-              {
-                shape: 'sawtooth',
-                startHz: 66.1,
-                durationSec: 0.54,
-                attackSec: 0.14,
-                sustainSec: 0.1,
-                peakGain: base * 0.26,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 150,
-                  midHz: 420,
-                  midRatio: 0.62,
-                  endHz: 210,
-                  q: 2.2,
-                },
-              },
-              {
-                shape: 'triangle',
-                startHz: 98.1,
-                durationSec: 0.52,
-                attackSec: 0.15,
-                sustainSec: 0.08,
-                peakGain: base * 0.24,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 220,
-                  endHz: 520,
-                  q: 1.8,
-                },
-              },
-              {
-                shape: 'sine',
-                startHz: 49,
-                durationSec: 0.54,
-                attackSec: 0.12,
-                sustainSec: 0.1,
-                peakGain: base * 0.34,
-              },
-            ],
-            [
-              {
-                color: 'pink',
-                durationSec: 0.5,
-                attackSec: 0.12,
-                sustainSec: 0.08,
-                peakGain: base * 0.22,
-                filter: {
-                  type: 'lowpass',
-                  startHz: 160,
-                  midHz: 320,
-                  midRatio: 0.55,
-                  endHz: 150,
-                  q: 1.2,
-                },
-              },
-            ],
-            slot,
+          this.setScratchTone(0, 'sawtooth', 65.4, undefined, 0.54, 0.14, base * 0.28, 0, 0.1);
+          this.setScratchToneFilter(0, 'lowpass', 150, 210, 2.2, 420, 0.62);
+          this.setScratchTone(1, 'sawtooth', 66.1, undefined, 0.54, 0.14, base * 0.26, 0, 0.1);
+          this.setScratchToneFilter(1, 'lowpass', 150, 210, 2.2, 420, 0.62);
+          this.setScratchTone(2, 'triangle', 98.1, undefined, 0.52, 0.15, base * 0.24, 0, 0.08);
+          this.setScratchToneFilter(2, 'lowpass', 220, 520, 1.8);
+          this.setScratchTone(3, 'sine', 49, undefined, 0.54, 0.12, base * 0.34, 0, 0.1);
+          this.setScratchNoise(
+            0,
+            'pink',
+            0.5,
+            0.12,
+            base * 0.22,
+            'lowpass',
+            160,
+            150,
+            1.2,
+            0,
+            0.08,
+            320,
+            0.55,
           );
+          return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
         }
         // Solemn industrial anvil strike + dark low-brass power chord (ascending harmonic roots for Laws 1/2/3, safely gain-bounded)
         const lawScale = value === 2 ? 1.1225 : value === 3 ? 1.2599 : 1;
-        return this.renderVoice(
-          [
-            {
-              shape: 'sine',
-              startHz: 98 * lawScale,
-              endHz: 36 * lawScale,
-              startOffsetSec: 0,
-              durationSec: 0.34,
-              attackSec: 0.002,
-              peakGain: base * 0.4,
-            },
-            {
-              shape: 'square',
-              startHz: 1180 * lawScale,
-              endHz: 1140 * lawScale,
-              startOffsetSec: 0,
-              durationSec: 0.38,
-              attackSec: 0.001,
-              peakGain: base * 0.18,
-              filter: {
-                type: 'bandpass',
-                startHz: 1320 * lawScale,
-                endHz: 1080 * lawScale,
-                q: 6.5,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 2840 * lawScale,
-              endHz: 2720 * lawScale,
-              startOffsetSec: 0,
-              durationSec: 0.28,
-              attackSec: 0.001,
-              peakGain: base * 0.14,
-              filter: {
-                type: 'highpass',
-                startHz: 1800,
-                q: 3.0,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 65.4 * lawScale,
-              startOffsetSec: 0.018,
-              durationSec: 0.62,
-              attackSec: 0.035,
-              sustainSec: 0.16,
-              peakGain: base * 0.24,
-              filter: {
-                type: 'lowpass',
-                startHz: 480 * lawScale,
-                endHz: 170 * lawScale,
-                q: 2.0,
-              },
-            },
-            {
-              shape: 'sawtooth',
-              startHz: 98.1 * lawScale,
-              startOffsetSec: 0.018,
-              durationSec: 0.6,
-              attackSec: 0.04,
-              sustainSec: 0.14,
-              peakGain: base * 0.2,
-              filter: {
-                type: 'lowpass',
-                startHz: 560 * lawScale,
-                endHz: 200 * lawScale,
-                q: 1.9,
-              },
-            },
-            {
-              shape: 'triangle',
-              startHz: 130.8 * lawScale,
-              startOffsetSec: 0.022,
-              durationSec: 0.56,
-              attackSec: 0.045,
-              sustainSec: 0.12,
-              peakGain: base * 0.16,
-              filter: {
-                type: 'lowpass',
-                startHz: 680 * lawScale,
-                endHz: 240 * lawScale,
-                q: 1.6,
-              },
-            },
-          ],
-          [
-            {
-              color: 'white',
-              startOffsetSec: 0,
-              durationSec: 0.055,
-              attackSec: 0.001,
-              peakGain: base * 0.22,
-              filter: {
-                type: 'bandpass',
-                startHz: 3200,
-                endHz: 1400,
-                q: 3.0,
-              },
-            },
-            {
-              color: 'pink',
-              startOffsetSec: 0.01,
-              durationSec: 0.44,
-              attackSec: 0.012,
-              peakGain: base * 0.18,
-              filter: {
-                type: 'lowpass',
-                startHz: 340,
-                endHz: 120,
-                q: 1.1,
-              },
-            },
-          ],
-          slot,
+        this.setScratchTone(0, 'sine', 98 * lawScale, 36 * lawScale, 0.34, 0.002, base * 0.4, 0);
+        this.setScratchTone(
+          1,
+          'square',
+          1180 * lawScale,
+          1140 * lawScale,
+          0.38,
+          0.001,
+          base * 0.18,
+          0,
         );
+        this.setScratchToneFilter(1, 'bandpass', 1320 * lawScale, 1080 * lawScale, 6.5);
+        this.setScratchTone(
+          2,
+          'triangle',
+          2840 * lawScale,
+          2720 * lawScale,
+          0.28,
+          0.001,
+          base * 0.14,
+          0,
+        );
+        this.setScratchToneFilter(2, 'highpass', 1800, undefined, 3.0);
+        this.setScratchTone(
+          3,
+          'sawtooth',
+          65.4 * lawScale,
+          undefined,
+          0.62,
+          0.035,
+          base * 0.24,
+          0.018,
+          0.16,
+        );
+        this.setScratchToneFilter(3, 'lowpass', 480 * lawScale, 170 * lawScale, 2.0);
+        this.setScratchTone(
+          4,
+          'sawtooth',
+          98.1 * lawScale,
+          undefined,
+          0.6,
+          0.04,
+          base * 0.2,
+          0.018,
+          0.14,
+        );
+        this.setScratchToneFilter(4, 'lowpass', 560 * lawScale, 200 * lawScale, 1.9);
+        this.setScratchTone(
+          5,
+          'triangle',
+          130.8 * lawScale,
+          undefined,
+          0.56,
+          0.045,
+          base * 0.16,
+          0.022,
+          0.12,
+        );
+        this.setScratchToneFilter(5, 'lowpass', 680 * lawScale, 240 * lawScale, 1.6);
+        this.setScratchNoise(0, 'white', 0.055, 0.001, base * 0.22, 'bandpass', 3200, 1400, 3.0, 0);
+        this.setScratchNoise(1, 'pink', 0.44, 0.012, base * 0.18, 'lowpass', 340, 120, 1.1, 0.01);
+        return this.renderVoice(this.tonesViews[6], this.noisesViews[2], slot);
       }
 
       case 'summon': {
-        return this.renderVoice(
-          [
-            {
-              shape: 'triangle',
-              startHz: 520,
-              endHz: 340,
-              durationSec: 0.14,
-              attackSec: 0.004,
-              peakGain: base * 0.55,
-            },
-          ],
-          [],
-          slot,
-        );
+        this.setScratchTone(0, 'triangle', 520, 340, 0.14, 0.004, base * 0.55);
+        return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
       }
     }
   }
@@ -3848,26 +3380,9 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-9);
-    return this.renderVoice(
-      [
-        {
-          shape: 'sine',
-          startHz: 440,
-          durationSec: 0.38,
-          attackSec: 0.01,
-          peakGain: base * 0.7,
-        },
-        {
-          shape: 'sine',
-          startHz: 660,
-          durationSec: 0.38,
-          attackSec: 0.01,
-          peakGain: base * 0.45,
-        },
-      ],
-      [],
-      slot,
-    );
+    this.setScratchTone(0, 'sine', 440, undefined, 0.38, 0.01, base * 0.7);
+    this.setScratchTone(1, 'sine', 660, undefined, 0.38, 0.01, base * 0.45);
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
   }
 
   playUpgradeSelect(): boolean {
@@ -3881,20 +3396,8 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-8);
-    return this.renderVoice(
-      [
-        {
-          shape: 'triangle',
-          startHz: 520,
-          endHz: 780,
-          durationSec: 0.09,
-          attackSec: 0.001,
-          peakGain: base * 0.85,
-        },
-      ],
-      [],
-      slot,
-    );
+    this.setScratchTone(0, 'triangle', 520, 780, 0.09, 0.001, base * 0.85);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
   }
 
   playThrottleChange(tier: number, prevTier?: number): boolean {
@@ -3988,6 +3491,50 @@ export class ProceduralSoundEngine {
     );
     this.setScratchToneFilter(1, 'bandpass', 1950 * pitchScale, undefined, 2.8);
     return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
+  }
+
+  playThermalBrinkTick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'thermal_brink_tick',
+      THERMAL_BRINK_TICK_COOLDOWN_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    // Subtle crisp metallic thermal pressure tick on Overheat Brink rising edge (35ms, peakGain <= 0.12, zero-GC)
+    this.setScratchTone(0, 'triangle', 1520, 1880, 0.035, 0.002, 0.068);
+    this.setScratchToneFilter(0, 'bandpass', 2100, undefined, 2.8);
+    this.setScratchNoise(0, 'white', 0.018, 0.001, 0.032, 'bandpass', 3200, 2200, 3.0);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+  }
+
+  playChamberReadyClick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'ui:chamber_ready',
+      CHAMBER_READY_CLICK_COOLDOWN_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    // Subtle, ultra-crisp metallic bolt-seat click (~22ms, combined peakGain <= 0.085, zero-GC)
+    this.setScratchTone(0, 'triangle', 2420, 1860, 0.022, 0.001, 0.048);
+    this.setScratchToneFilter(0, 'bandpass', 2600, undefined, 3.6);
+    this.setScratchNoise(0, 'white', 0.014, 0.001, 0.032, 'highpass', 4200, 2800, 2.2);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playHeatVent(isKillVent = false): boolean {
@@ -4385,6 +3932,44 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
+  playAshlingShieldShatter(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'fx:ashling_shield_shatter',
+      ASHLING_SHIELD_SHATTER_THROTTLE_MS,
+      2,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(-7.5);
+
+    // Crisp high crystalline crack descending chirp (sine bandpass, 120ms)
+    this.setScratchTone(0, 'sine', 1620 * pitch, 640 * pitch, 0.12, 0.001, base * 0.42);
+    this.setScratchToneFilter(0, 'bandpass', 1850 * pitch, 820 * pitch, 2.8);
+    // Short brittle shard fracture transient (triangle highpass, 50ms)
+    this.setScratchTone(1, 'triangle', 2680 * pitch, 1480 * pitch, 0.05, 0.001, base * 0.28);
+    this.setScratchToneFilter(1, 'highpass', 1650 * pitch, undefined, 1.8);
+    // Short bandpassed crystalline shatter hiss (white noise, 110ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.11,
+      0.001,
+      base * 0.38,
+      'bandpass',
+      3100 * pitch,
+      1250 * pitch,
+      2.2,
+    );
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+  }
+
   playGuardrailBounce(side?: 'left' | 'right'): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -4681,6 +4266,28 @@ export class ProceduralSoundEngine {
       return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
     }
 
+    if (kind === 'weld_drone') {
+      // Precision electric arc-weld drone deploy: micro-servo rail lock + twin bright arc-weld chirps + fine spark crackle
+      this.setScratchTone(0, 'triangle', 760 * pitch, 1340 * pitch, 0.048, 0.002, 0.088, 0);
+      this.setScratchToneFilter(0, 'bandpass', 1120 * pitch, 1960 * pitch, 2.8);
+      this.setScratchTone(1, 'sine', 2320 * pitch, 3180 * pitch, 0.052, 0.001, 0.098, 0.022);
+      this.setScratchTone(2, 'square', 1860 * pitch, 2640 * pitch, 0.062, 0.001, 0.072, 0.068);
+      this.setScratchToneFilter(2, 'bandpass', 2480 * pitch, 3420 * pitch, 4.2);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.095,
+        0.001,
+        0.085,
+        'bandpass',
+        5400 * pitch,
+        3600 * pitch,
+        3.6,
+        0.024,
+      );
+      return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+    }
+
     // Shoulder autocannon / default mechanical deploy: steel clamp-lock thud + crisp dual-latch click
     this.setScratchTone(0, 'triangle', 215 * pitch, 78 * pitch, 0.115, 0.002, 0.15, 0);
     this.setScratchToneFilter(0, 'lowpass', 760 * pitch, 280 * pitch, 1.6);
@@ -4733,6 +4340,23 @@ export class ProceduralSoundEngine {
         3400 * pitch,
         undefined,
         1.6,
+      );
+      return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+    }
+
+    if (kind === 'weld_drone') {
+      // Quiet compact precision repair-arc zap (priority 1, <= 0.09 peak, <= 0.055s)
+      this.setScratchTone(0, 'sine', 2520 * pitch, 1820 * pitch, 0.04, 0.001, 0.044);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.032,
+        0.001,
+        0.036,
+        'bandpass',
+        4900 * pitch,
+        3200 * pitch,
+        3.4,
       );
       return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
     }
@@ -4998,6 +4622,1167 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
+  playFurnaceBlast(stacks?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:furnace_blast',
+      FURNACE_BLAST_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedStacks = clampFiniteRange(stacks, 1, 8, 1);
+    const stackNorm = (clampedStacks - 1) / 7;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.78 + stackNorm * 0.28;
+    const durScale = 0.88 + stackNorm * 0.24;
+    const subDropShift = 1.0 - stackNorm * 0.16;
+
+    // Heavy pressurized furnace sub-bass punch (sine 112..94 -> 32..27 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      112 * subDropShift * pitch,
+      32 * subDropShift * pitch,
+      0.24 * durScale,
+      0.002,
+      0.21 * gainScale,
+      0,
+    );
+    // Stack-scaled brassy furnace overpressure body (sawtooth lowpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (195 + stackNorm * 45) * pitch,
+      (62 + stackNorm * 12) * pitch,
+      0.19 * durScale,
+      0.003,
+      (0.075 + stackNorm * 0.055) * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'lowpass',
+      (540 + stackNorm * 340) * pitch,
+      (165 + stackNorm * 65) * pitch,
+      1.8 + stackNorm * 0.6,
+    );
+    // Stack-weighted pressurized chamber harmonic ring (triangle bandpass)
+    this.setScratchTone(
+      2,
+      'triangle',
+      (390 + stackNorm * 140) * pitch,
+      (175 + stackNorm * 45) * pitch,
+      0.13 * durScale,
+      0.002,
+      (0.045 + stackNorm * 0.05) * gainScale,
+      0.008,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      (780 + stackNorm * 320) * pitch,
+      (340 + stackNorm * 90) * pitch,
+      2.4,
+    );
+    // Pressurized steam/valve relief noise burst (white bandpass 3400..4050 -> 1150..1000 Hz)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.18 * durScale,
+      0.002,
+      0.115 * gainScale,
+      'bandpass',
+      (3400 + stackNorm * 650) * pitch,
+      (1150 - stackNorm * 150) * pitch,
+      2.1,
+      0,
+    );
+    // Deep kiln firebox exhaust rumble (pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.24 * durScale,
+      0.004,
+      0.11 * gainScale,
+      'lowpass',
+      (880 + stackNorm * 180) * pitch,
+      150 * pitch,
+      1.1,
+      0.006,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playResonanceCrater(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:resonance_crater',
+      RESONANCE_CRATER_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 1, 8, 1);
+    const hitNorm = (clampedHits - 1) / 7;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.82 + hitNorm * 0.22;
+    const durScale = 0.9 + hitNorm * 0.2;
+    const ringScale = 1.0 + hitNorm * 0.18;
+
+    // Deep downward pitch-swept seismic crater thud (sine 148 -> 36 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      148 * pitch,
+      36 * pitch,
+      0.21 * durScale,
+      0.002,
+      0.22 * gainScale,
+      0,
+    );
+    // Primary metallic resonant crater bell overtone scaled gently by hitCount
+    this.setScratchTone(
+      1,
+      'triangle',
+      620 * ringScale * pitch,
+      495 * ringScale * pitch,
+      0.23 * durScale,
+      0.002,
+      (0.09 + hitNorm * 0.045) * gainScale,
+      0.006,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      840 * ringScale * pitch,
+      560 * ringScale * pitch,
+      4.2,
+    );
+    // Inharmonic steel-anvil upper ringing partial
+    this.setScratchTone(
+      2,
+      'sine',
+      1495 * ringScale * pitch,
+      1280 * ringScale * pitch,
+      0.185 * durScale,
+      0.001,
+      (0.055 + hitNorm * 0.035) * gainScale,
+      0.01,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      1580 * ringScale * pitch,
+      1260 * ringScale * pitch,
+      5.4,
+    );
+    // Seismic slag-bed impact crunch (pink bandpass 980 -> 240 Hz)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.16 * durScale,
+      0.002,
+      0.13 * gainScale,
+      'bandpass',
+      980 * pitch,
+      240 * pitch,
+      1.5,
+      0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  playCapacitorStrike(hopCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:capacitor_strike',
+      CAPACITOR_STRIKE_THROTTLE_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHops = clampFiniteRange(hopCount, 1, 6, 1);
+    const hopNorm = (clampedHops - 1) / 5;
+    const stepScale = 1.0 + (clampedHops - 1) * 0.095;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.84 + hopNorm * 0.22;
+
+    // Tight high-voltage electric discharge transient snap (square bandpass)
+    this.setScratchTone(
+      0,
+      'square',
+      2680 * stepScale * pitch,
+      740 * stepScale * pitch,
+      0.052,
+      0.001,
+      0.135 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      0,
+      'bandpass',
+      3100 * stepScale * pitch,
+      1250 * stepScale * pitch,
+      3.2,
+    );
+    // Pitch-stepped secondary capacitor arc discharge chirp (+24ms rising sawtooth)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      1540 * stepScale * pitch,
+      2280 * stepScale * pitch,
+      0.072 + hopNorm * 0.032,
+      0.001,
+      (0.095 + hopNorm * 0.04) * gainScale,
+      0.024,
+    );
+    this.setScratchToneFilter(1, 'highpass', 1180 * stepScale * pitch, undefined, 2.0);
+    // Primary high-voltage spark snap burst (white highpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.036,
+      0.001,
+      0.13 * gainScale,
+      'highpass',
+      4400 * stepScale * pitch,
+      2600 * stepScale * pitch,
+      2.4,
+      0,
+    );
+    // Pitch-stepped electric crackle tail (+28ms white bandpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.078 + hopNorm * 0.042,
+      0.001,
+      (0.095 + hopNorm * 0.04) * gainScale,
+      'bandpass',
+      3600 * stepScale * pitch,
+      1950 * stepScale * pitch,
+      3.8,
+      0.028,
+    );
+
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[2], slot);
+  }
+
+  playSlagMineDetonate(empowered?: boolean): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const isEmpowered = empowered === true;
+    const slot = this.prepareVoiceSlot(
+      'card:slag_mine_detonate',
+      SLAG_MINE_DETONATE_THROTTLE_MS,
+      isEmpowered ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Sharp metallic firing-pin snap at t=0 (square bandpass 2120 -> 920 Hz, 28ms)
+    this.setScratchTone(0, 'square', 2120 * pitch, 920 * pitch, 0.028, 0.001, 0.125, 0);
+    this.setScratchToneFilter(0, 'bandpass', 2650 * pitch, 1400 * pitch, 4.6);
+    // Dirty mid-low slag charge detonation crunch (+16ms lowpass sawtooth)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (isEmpowered ? 185 : 205) * pitch,
+      (isEmpowered ? 52 : 62) * pitch,
+      isEmpowered ? 0.19 : 0.155,
+      0.002,
+      isEmpowered ? 0.195 : 0.165,
+      0.016,
+    );
+    this.setScratchToneFilter(
+      1,
+      'lowpass',
+      (isEmpowered ? 920 : 760) * pitch,
+      180 * pitch,
+      2.1,
+    );
+    if (isEmpowered) {
+      // Crisp high-contrast molten-ring overtone unique to empowered slag mines (+20ms)
+      this.setScratchTone(2, 'triangle', 1760 * pitch, 1320 * pitch, 0.175, 0.002, 0.135, 0.02);
+      this.setScratchToneFilter(2, 'bandpass', 2050 * pitch, 1420 * pitch, 5.2);
+    }
+    // Crisp metallic trigger-pin click transient at t=0 (white highpass)
+    this.setScratchNoise(0, 'white', 0.026, 0.001, 0.11, 'highpass', 3400 * pitch, undefined, 2.2, 0);
+    // Dirty mid-low slag shrapnel crunch wash (+16ms pink bandpass 840 -> 220 Hz)
+    this.setScratchNoise(
+      1,
+      'pink',
+      isEmpowered ? 0.195 : 0.16,
+      0.002,
+      isEmpowered ? 0.17 : 0.14,
+      'bandpass',
+      840 * pitch,
+      220 * pitch,
+      1.4,
+      0.016,
+    );
+
+    return this.renderVoice(
+      isEmpowered ? this.tonesViews[3] : this.tonesViews[2],
+      this.noisesViews[2],
+      slot,
+    );
+  }
+
+  playCinderletDetonate(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 0, 6, 0);
+    const slot = this.prepareVoiceSlot(
+      'card:cinderlet_detonate',
+      CINDERLET_DETONATE_THROTTLE_MS,
+      clampedHits >= 3 ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const hitNorm = clampedHits / 6;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.78 + hitNorm * 0.28;
+    const durScale = 0.88 + hitNorm * 0.22;
+
+    // Crisp pyro-casing crack transient at t=0 (triangle bandpass 1480 -> 310 Hz)
+    this.setScratchTone(
+      0,
+      'triangle',
+      1480 * pitch,
+      310 * pitch,
+      0.036,
+      0.001,
+      0.13 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(0, 'bandpass', 2100 * pitch, 780 * pitch, 2.8);
+    // Compact bomblet concussive pop (+6ms sine 168..146 -> 46..40 Hz)
+    this.setScratchTone(
+      1,
+      'sine',
+      (168 - hitNorm * 22) * pitch,
+      (46 - hitNorm * 6) * pitch,
+      0.145 * durScale,
+      0.001,
+      0.19 * gainScale,
+      0.006,
+    );
+    // Hot cinder ember-spark zip (+22ms sawtooth highpass)
+    this.setScratchTone(
+      2,
+      'sawtooth',
+      (920 + hitNorm * 280) * pitch,
+      (460 + hitNorm * 120) * pitch,
+      0.088 * durScale,
+      0.001,
+      (0.055 + hitNorm * 0.04) * gainScale,
+      0.022,
+    );
+    this.setScratchToneFilter(2, 'highpass', 1250 * pitch, undefined, 2.2);
+    // Sharp cinder-spark burst at t=0 (white highpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.072 * durScale,
+      0.001,
+      0.115 * gainScale,
+      'highpass',
+      (3600 + hitNorm * 700) * pitch,
+      1650 * pitch,
+      2.1,
+      0,
+    );
+    // Compact hot-ash puff (+8ms pink bandpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.155 * durScale,
+      0.002,
+      0.125 * gainScale,
+      'bandpass',
+      (1280 + hitNorm * 260) * pitch,
+      290 * pitch,
+      1.3,
+      0.008,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playTrenchSpike(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:trench_spike',
+      TRENCH_SPIKE_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 1, 8, 1);
+    const hitNorm = (clampedHits - 1) / 7;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.8 + hitNorm * 0.24;
+    const durScale = 0.88 + hitNorm * 0.22;
+
+    // Mechanical trench-piston launch thud at t=0 (triangle lowpass 162 -> 44 Hz)
+    this.setScratchTone(
+      0,
+      'triangle',
+      162 * pitch,
+      44 * pitch,
+      0.165 * durScale,
+      0.001,
+      0.205 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(0, 'lowpass', 520 * pitch, 150 * pitch, 1.5);
+    // Upward steel-spike shear eruption (+4ms rising sawtooth bandpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (380 + hitNorm * 70) * pitch,
+      (1180 + hitNorm * 240) * pitch,
+      0.082 * durScale,
+      0.001,
+      (0.095 + hitNorm * 0.035) * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (720 + hitNorm * 140) * pitch,
+      (2150 + hitNorm * 350) * pitch,
+      3.2,
+    );
+    // Impaling steel-spike resonant clash (+24ms square high-Q bandpass)
+    this.setScratchTone(
+      2,
+      'square',
+      (1640 + hitNorm * 260) * pitch,
+      (1220 + hitNorm * 160) * pitch,
+      0.145 * durScale,
+      0.001,
+      (0.075 + hitNorm * 0.035) * gainScale,
+      0.024,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      (1920 + hitNorm * 280) * pitch,
+      (1340 + hitNorm * 180) * pitch,
+      4.8,
+    );
+    // Rising metallic blade-shear scrape burst at t=0 (white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.095 * durScale,
+      0.001,
+      0.125 * gainScale,
+      'bandpass',
+      (2400 + hitNorm * 450) * pitch,
+      (4100 + hitNorm * 650) * pitch,
+      3.4,
+      0,
+    );
+    // Trench-lip gravel/earth eject wash (+12ms pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.175 * durScale,
+      0.002,
+      0.12 * gainScale,
+      'lowpass',
+      1050 * pitch,
+      210 * pitch,
+      1.3,
+      0.012,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playEmergencyBulkhead(invulnTicks?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:emergency_bulkhead',
+      EMERGENCY_BULKHEAD_THROTTLE_MS,
+      4,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedTicks = clampFiniteRange(invulnTicks, 30, 240, 132);
+    const durNorm = (clampedTicks - 30) / 210;
+    const pitch = this.nextPitchFactor();
+    const tailScale = 0.88 + durNorm * 0.24;
+
+    // Massive blast-door hull-slam sub-drop at t=0 (sine 126 -> 33 Hz)
+    this.setScratchTone(0, 'sine', 126 * pitch, 33 * pitch, 0.24 * tailScale, 0.002, 0.235, 0);
+    // Heavy hydraulic deadbolt lock clank (+18ms square bandpass 420 -> 155 Hz)
+    this.setScratchTone(1, 'square', 420 * pitch, 155 * pitch, 0.072, 0.001, 0.135, 0.018);
+    this.setScratchToneFilter(1, 'bandpass', 680 * pitch, 260 * pitch, 3.6);
+    // Ascending invulnerability field lock root (+48ms triangle bandpass A4 -> A5)
+    this.setScratchTone(
+      2,
+      'triangle',
+      440 * pitch,
+      880 * pitch,
+      0.25 * tailScale,
+      0.004,
+      0.135,
+      0.048,
+    );
+    this.setScratchToneFilter(2, 'bandpass', 720 * pitch, 1520 * pitch, 2.4);
+    // Upper crystalline safety-field fifth lock (+78ms sine E5 -> E6)
+    this.setScratchTone(
+      3,
+      'sine',
+      659 * pitch,
+      1318 * pitch,
+      0.235 * tailScale,
+      0.005,
+      0.115,
+      0.078,
+    );
+    // Heavy bulkhead kinetic concussion at t=0 (pink lowpass)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.205 * tailScale,
+      0.002,
+      0.145,
+      'lowpass',
+      920 * pitch,
+      140 * pitch,
+      1.2,
+      0,
+    );
+    // Pressurized heat-flush steam purge (+22ms white highpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.165 * tailScale,
+      0.002,
+      0.115,
+      'highpass',
+      3100 * pitch,
+      1450 * pitch,
+      2.0,
+      0.022,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playSlagContagion(targetCount?: number, chainDepth?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedTargets = clampFiniteRange(targetCount, 1, 6, 1);
+    const clampedDepth = clampFiniteRange(chainDepth, 1, 4, 1);
+    const slot = this.prepareVoiceSlot(
+      'card:slag_contagion',
+      SLAG_CONTAGION_THROTTLE_MS,
+      clampedDepth >= 2 ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const targetNorm = (clampedTargets - 1) / 5;
+    const depthNorm = (clampedDepth - 1) / 3;
+    const chainPitchMult = 1.0 + depthNorm * 0.24;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.8 + targetNorm * 0.16 + depthNorm * 0.1;
+    const durScale = 0.9 + targetNorm * 0.16;
+
+    // Wet corrosive rupture pop at t=0 (triangle high-Q bandpass)
+    this.setScratchTone(
+      0,
+      'triangle',
+      520 * chainPitchMult * pitch,
+      165 * chainPitchMult * pitch,
+      0.088 * durScale,
+      0.002,
+      0.135 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      0,
+      'bandpass',
+      940 * chainPitchMult * pitch,
+      310 * chainPitchMult * pitch,
+      4.4,
+    );
+    // Corrosive tendril splash-whip sweep (+18ms rising sawtooth high-Q bandpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (290 + targetNorm * 90) * chainPitchMult * pitch,
+      (640 + targetNorm * 160) * chainPitchMult * pitch,
+      0.135 * durScale,
+      0.004,
+      (0.085 + targetNorm * 0.03) * gainScale,
+      0.018,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      780 * chainPitchMult * pitch,
+      1880 * chainPitchMult * pitch,
+      4.8,
+    );
+    // Escalating chain-depth toxic blight shimmer (+44ms sine bandpass)
+    this.setScratchTone(
+      2,
+      'sine',
+      (1120 + depthNorm * 320) * chainPitchMult * pitch,
+      (760 + depthNorm * 220) * chainPitchMult * pitch,
+      0.14 * durScale,
+      0.003,
+      (0.065 + depthNorm * 0.04) * gainScale,
+      0.044,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      1420 * chainPitchMult * pitch,
+      880 * chainPitchMult * pitch,
+      3.8,
+    );
+    // Acid-slag corrosive sizzle hiss (+4ms white resonant bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.175 * durScale,
+      0.004,
+      0.14 * gainScale,
+      'bandpass',
+      (4600 + targetNorm * 700) * pitch,
+      (1850 + depthNorm * 450) * pitch,
+      3.4,
+      0.004,
+    );
+    // Bubbling molten-slag boil wash (+12ms pink bandpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.195 * durScale,
+      0.006,
+      0.125 * gainScale,
+      'bandpass',
+      (1180 + targetNorm * 240) * pitch,
+      360 * pitch,
+      2.6,
+      0.012,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playBossInterruptStagger(
+    variant: BossInterruptAudioVariant = 'standard',
+    backfireShieldDamage?: number,
+  ): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:interrupt_stagger',
+      BOSS_INTERRUPT_STAGGER_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    if (variant === 'shield_shatter') {
+      const clampedShield = clampFiniteRange(backfireShieldDamage, 1, 300, 60);
+      const shatterNorm = (clampedShield - 1) / 299;
+      const gainScale = 0.9 + shatterNorm * 0.14;
+      const durScale = 0.92 + shatterNorm * 0.14;
+
+      // Heavy armor-cracking sub-impact drop at t=0
+      this.setScratchTone(
+        0,
+        'sine',
+        (154 - shatterNorm * 14) * pitch,
+        (38 - shatterNorm * 4) * pitch,
+        0.215 * durScale,
+        0.002,
+        0.21 * gainScale,
+        0,
+      );
+      // Brutal metallic armor-plate shear crunch at t=0
+      this.setScratchTone(
+        1,
+        'sawtooth',
+        (1780 + shatterNorm * 180) * pitch,
+        (340 + shatterNorm * 40) * pitch,
+        0.078 * durScale,
+        0.001,
+        0.145 * gainScale,
+        0,
+      );
+      this.setScratchToneFilter(
+        1,
+        'bandpass',
+        (2450 + shatterNorm * 250) * pitch,
+        740 * pitch,
+        3.2,
+      );
+      // Crystalline barrier fracture splinter 1 (+12ms high-Q bandpass)
+      this.setScratchTone(
+        2,
+        'triangle',
+        (2640 + shatterNorm * 260) * pitch,
+        (1180 + shatterNorm * 120) * pitch,
+        0.135 * durScale,
+        0.001,
+        0.135 * gainScale,
+        0.012,
+      );
+      this.setScratchToneFilter(
+        2,
+        'bandpass',
+        (3100 + shatterNorm * 300) * pitch,
+        1420 * pitch,
+        5.4,
+      );
+      // Secondary high-Q glass-armor shatter ring (+48ms square bandpass)
+      this.setScratchTone(
+        3,
+        'square',
+        (2120 + shatterNorm * 180) * pitch,
+        (1340 + shatterNorm * 100) * pitch,
+        0.125 * durScale,
+        0.001,
+        0.095 * gainScale,
+        0.048,
+      );
+      this.setScratchToneFilter(
+        3,
+        'bandpass',
+        (2520 + shatterNorm * 220) * pitch,
+        1520 * pitch,
+        5.8,
+      );
+      // Grounded metallic confirmation drop (+108ms)
+      this.setScratchTone(
+        4,
+        'triangle',
+        (920 + shatterNorm * 80) * pitch,
+        (580 + shatterNorm * 40) * pitch,
+        0.185 * durScale,
+        0.002,
+        0.115 * gainScale,
+        0.108,
+      );
+      this.setScratchToneFilter(4, 'bandpass', 1220 * pitch, 760 * pitch, 3.4);
+      // Sharp crystalline shield-shatter crack burst at t=0 (white highpass)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.105 * durScale,
+        0.001,
+        0.165 * gainScale,
+        'highpass',
+        (3800 + shatterNorm * 500) * pitch,
+        1450 * pitch,
+        2.6,
+        0,
+      );
+      // Heavy armor-plate debris crunch rumble (+12ms pink bandpass)
+      this.setScratchNoise(
+        1,
+        'pink',
+        0.21 * durScale,
+        0.002,
+        0.125 * gainScale,
+        'bandpass',
+        (980 + shatterNorm * 160) * pitch,
+        210 * pitch,
+        1.5,
+        0.012,
+      );
+
+      return this.renderVoice(this.tonesViews[5], this.noisesViews[2], slot);
+    }
+
+    if (variant === 'bare_core_backfire') {
+      // Deep bare-core implosion sub-drop at t=0 (sine 122 -> 30 Hz)
+      this.setScratchTone(0, 'sine', 122 * pitch, 30 * pitch, 0.265, 0.002, 0.235, 0);
+      // Molten core overload groan-snap (+6ms sawtooth lowpass)
+      this.setScratchTone(1, 'sawtooth', 310 * pitch, 96 * pitch, 0.165, 0.002, 0.115, 0.006);
+      this.setScratchToneFilter(1, 'lowpass', 1280 * pitch, 260 * pitch, 2.4);
+      // Resonant core-detonation bell chime root (+24ms ascending sine A5 -> E6)
+      this.setScratchTone(2, 'sine', 880 * pitch, 1318 * pitch, 0.185, 0.002, 0.135, 0.024);
+      // Resonant core-detonation harmonic fifth chime (+88ms ascending triangle C#6 -> A6)
+      this.setScratchTone(3, 'triangle', 1109 * pitch, 1760 * pitch, 0.21, 0.002, 0.12, 0.088);
+      this.setScratchToneFilter(3, 'bandpass', 1580 * pitch, 2380 * pitch, 4.2);
+      // High bare-core overtone confirmation shimmer (+155ms sine G6 -> E6)
+      this.setScratchTone(4, 'sine', 1568 * pitch, 1318 * pitch, 0.205, 0.003, 0.105, 0.155);
+      // Core-rupture pressure flash crack at t=0 (white bandpass)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.082,
+        0.001,
+        0.145,
+        'bandpass',
+        3600 * pitch,
+        1200 * pitch,
+        2.2,
+        0,
+      );
+      // Deep molten core-vent blast tail (+16ms pink lowpass)
+      this.setScratchNoise(
+        1,
+        'pink',
+        0.255,
+        0.003,
+        0.135,
+        'lowpass',
+        840 * pitch,
+        150 * pitch,
+        1.3,
+        0.016,
+      );
+
+      return this.renderVoice(this.tonesViews[5], this.noisesViews[2], slot);
+    }
+
+    // Heavy visceral armor-break core impact drop (sine 142 -> 42 Hz, 220ms)
+    this.setScratchTone(0, 'sine', 142 * pitch, 42 * pitch, 0.22, 0.002, 0.23, 0);
+    // Sharp armor-plate fracture crack transient at t=0 (sawtooth bandpass 1480 -> 380 Hz)
+    this.setScratchTone(1, 'sawtooth', 1480 * pitch, 380 * pitch, 0.062, 0.001, 0.15, 0);
+    this.setScratchToneFilter(1, 'bandpass', 2200 * pitch, 780 * pitch, 3.0);
+    // Resonant downward confirmation chime step 1 (+26ms C6 -> A5 triangle bell)
+    this.setScratchTone(2, 'triangle', 1046 * pitch, 880 * pitch, 0.165, 0.002, 0.14, 0.026);
+    this.setScratchToneFilter(2, 'bandpass', 1350 * pitch, 960 * pitch, 3.6);
+    // Resonant downward confirmation chime step 2 (+105ms G5 -> C5 grounded sine resolution)
+    this.setScratchTone(3, 'sine', 784 * pitch, 523 * pitch, 0.215, 0.003, 0.155, 0.105);
+    // Visceral armor-plate shatter crack burst at t=0 (white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.068,
+      0.001,
+      0.165,
+      'bandpass',
+      3100 * pitch,
+      1050 * pitch,
+      2.4,
+      0,
+    );
+    // Armored stagger recoil exhale rumble (+10ms pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.19,
+      0.003,
+      0.12,
+      'lowpass',
+      680 * pitch,
+      170 * pitch,
+      1.3,
+      0.01,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playBossTetherBreak(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:tether_break',
+      BOSS_TETHER_BREAK_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Taut crystalline shield-snap release transient at t=0 (triangle high-Q bandpass 2340 -> 1180 Hz)
+    this.setScratchTone(0, 'triangle', 2340 * pitch, 1180 * pitch, 0.075, 0.001, 0.155, 0);
+    this.setScratchToneFilter(0, 'bandpass', 2850 * pitch, 1450 * pitch, 5.0);
+    // Primary downward crystalline unlink shimmer (+14ms sine 1760 -> 740 Hz)
+    this.setScratchTone(1, 'sine', 1760 * pitch, 740 * pitch, 0.185, 0.002, 0.145, 0.014);
+    // Upper glassy harmonic shimmer tail (+32ms sine bandpass 2640 -> 1320 Hz)
+    this.setScratchTone(2, 'sine', 2640 * pitch, 1320 * pitch, 0.175, 0.003, 0.095, 0.032);
+    this.setScratchToneFilter(2, 'bandpass', 2900 * pitch, 1500 * pitch, 4.2);
+    // Crisp crystalline tether-snap air release at t=0 (white highpass 4600 -> 2200 Hz)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.115,
+      0.001,
+      0.125,
+      'highpass',
+      4600 * pitch,
+      2200 * pitch,
+      2.6,
+      0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  playCoolantBackwashSnap(snaredCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:coolant_backwash_snap',
+      COOLANT_BACKWASH_SNAP_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedSnared = clampFiniteRange(snaredCount, 0, 30, 0);
+    const snareNorm = clampedSnared / 30;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.88 + snareNorm * 0.16;
+    const durScale = 0.92 + snareNorm * 0.18;
+
+    // Cryo-backwash pressure sub-drop at t=0 (sine 138..122 -> 46..40 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      (138 - snareNorm * 16) * pitch,
+      (46 - snareNorm * 6) * pitch,
+      0.155 * durScale,
+      0.002,
+      0.175 * gainScale,
+      0,
+    );
+    // Flash-freeze crystal fracture snap (+4ms triangle high-Q bandpass)
+    this.setScratchTone(
+      1,
+      'triangle',
+      (2960 + snareNorm * 260) * pitch,
+      (1480 + snareNorm * 120) * pitch,
+      0.068 * durScale,
+      0.001,
+      0.115 * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (3400 + snareNorm * 320) * pitch,
+      1650 * pitch,
+      4.6,
+    );
+    // Ascending crystalline frost shimmer harmonic 1 (+22ms sine bandpass)
+    this.setScratchTone(
+      2,
+      'sine',
+      (1640 + snareNorm * 160) * pitch,
+      (2720 + snareNorm * 320) * pitch,
+      0.195 * durScale,
+      0.003,
+      (0.095 + snareNorm * 0.025) * gainScale,
+      0.022,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      2100 * pitch,
+      (3250 + snareNorm * 350) * pitch,
+      4.2,
+    );
+    // High rime-ice crystal bell overtone (+56ms sine highpass)
+    this.setScratchTone(
+      3,
+      'sine',
+      (3180 + snareNorm * 240) * pitch,
+      (3960 + snareNorm * 300) * pitch,
+      0.185 * durScale,
+      0.003,
+      (0.068 + snareNorm * 0.028) * gainScale,
+      0.056,
+    );
+    this.setScratchToneFilter(3, 'highpass', 2400 * pitch, undefined, 2.6);
+    // Pressurized cryo-coolant backwash spray sweep (+2ms white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.245 * durScale,
+      0.003,
+      (0.13 + snareNorm * 0.02) * gainScale,
+      'bandpass',
+      (5400 + snareNorm * 500) * pitch,
+      (1750 - snareNorm * 180) * pitch,
+      2.6,
+      0.002,
+    );
+    // Crystalline frost-glaze high-frequency sparkle tail (+36ms white highpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.215 * durScale,
+      0.004,
+      (0.075 + snareNorm * 0.025) * gainScale,
+      'highpass',
+      (5800 + snareNorm * 400) * pitch,
+      3600 * pitch,
+      3.2,
+      0.036,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playBossHeatFlareDeflect(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:heat_flare_deflect',
+      BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Crisp pressurized coolant relief-valve snap at t=0 (triangle bandpass 2520 -> 1520 Hz, 56ms)
+    this.setScratchTone(0, 'triangle', 2520 * pitch, 1520 * pitch, 0.056, 0.001, 0.145, 0);
+    this.setScratchToneFilter(0, 'bandpass', 2950 * pitch, 1650 * pitch, 3.8);
+    // Ascending harmonic confirmation chime root (+18ms sine D5 -> A5, 160ms)
+    this.setScratchTone(1, 'sine', 587 * pitch, 880 * pitch, 0.16, 0.002, 0.135, 0.018);
+    // Bright crystalline overtone chime fifth (+58ms sine bandpass A5 -> D6, 175ms)
+    this.setScratchTone(2, 'sine', 880 * pitch, 1175 * pitch, 0.175, 0.002, 0.115, 0.058);
+    this.setScratchToneFilter(2, 'bandpass', 1240 * pitch, 1760 * pitch, 3.6);
+    // Pressurized coolant steam-vent sweep at t=0 (white bandpass 4200 -> 1550 Hz, Q = 2.4, 155ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.155,
+      0.003,
+      0.15,
+      'bandpass',
+      4200 * pitch,
+      1550 * pitch,
+      2.4,
+      0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  pruneExpired(): number {
+    if (this.disposed) {
+      return 0;
+    }
+    const before = this.activeVoiceHandles.length + this.fadingVoiceHandles.length;
+    this.pruneExpiredVoices(this.getSafeCurrentTime());
+    const after = this.activeVoiceHandles.length + this.fadingVoiceHandles.length;
+    return Math.max(0, before - after);
+  }
+
+  stopAllVoices(): void {
+    if (this.disposed) {
+      return;
+    }
+    let activeGuard = this.activeVoiceHandles.length + 1;
+    while (this.activeVoiceHandles.length > 0 && activeGuard > 0) {
+      activeGuard -= 1;
+      const handle = this.activeVoiceHandles[this.activeVoiceHandles.length - 1];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
+      } else {
+        this.activeVoiceHandles.pop();
+      }
+    }
+    let fadingGuard = this.fadingVoiceHandles.length + 1;
+    while (this.fadingVoiceHandles.length > 0 && fadingGuard > 0) {
+      fadingGuard -= 1;
+      const handle = this.fadingVoiceHandles[this.fadingVoiceHandles.length - 1];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
+      } else {
+        this.fadingVoiceHandles.pop();
+      }
+    }
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+  }
+
+  resetRun(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.lastPlayedMs.clear();
+    this.stopAllVoices();
+    this.lastPlayedMs.clear();
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
@@ -5005,22 +5790,23 @@ export class ProceduralSoundEngine {
     this.disposed = true;
     this.isUnlocked = false;
     this.unlockAttemptToken += 1;
-    this.runEpoch += 1;
-    this.stopEpoch += 1;
 
-    let guard = this.activeVoiceHandles.length + 1;
-    while (this.activeVoiceHandles.length > 0 && guard > 0) {
-      const handle = this.activeVoiceHandles[this.activeVoiceHandles.length - 1];
-      if (handle === undefined) {
-        this.activeVoiceHandles.pop();
-        continue;
+    for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
+      const handle = this.activeVoiceHandles[i];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
       }
-      guard -= 1;
-      handle.release(true);
     }
     this.activeVoiceHandles.length = 0;
+    for (let i = this.fadingVoiceHandles.length - 1; i >= 0; i -= 1) {
+      const handle = this.fadingVoiceHandles[i];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
+      }
+    }
+    this.fadingVoiceHandles.length = 0;
     this.preparedSlotScratch.preemptCandidate = null;
-    this.clearVoicePool();
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
     this.lastPlayedMs.clear();
 
     const ctxToClose = this.ctx;
@@ -5101,6 +5887,11 @@ export class ProceduralSoundEngine {
   }
 
   private teardownGraphReferences(): void {
+    this.activeVoiceHandles.length = 0;
+    this.fadingVoiceHandles.length = 0;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+    this.resetVoiceRecordPool(true);
     this.ctx = null;
     this.voiceBus = null;
     this.compressor = null;
@@ -5196,7 +5987,7 @@ export class ProceduralSoundEngine {
     }
   }
 
-  private isAudioOutputActive(): boolean {
+  private canSynthesize(): boolean {
     return (
       !this.disposed &&
       this.isUnlocked &&
@@ -5207,10 +5998,6 @@ export class ProceduralSoundEngine {
       !this.currentSettings.muted &&
       this.currentSettings.masterVolume > 0
     );
-  }
-
-  private canSynthesize(): boolean {
-    return this.synthesizingDepth === 0 && this.isAudioOutputActive();
   }
 
   private getSafeCurrentTime(): number {
@@ -5247,7 +6034,333 @@ export class ProceduralSoundEngine {
     return this.nextRandom() * durationSec * 0.75;
   }
 
-  private hasActiveVoiceHandle(handle: ActiveVoiceHandle): boolean {
+  private createPooledVoiceRecord(poolIndex: number): PooledVoiceRecord {
+    const scheduledSources = new Array<PooledSourceEntry>(INITIAL_POOLED_SOURCE_CAPACITY);
+    const record: PooledVoiceRecord = {
+      poolIndex,
+      nodes: [],
+      gainNodes: [],
+      scheduledSources,
+      startedSources: [],
+      scheduledCount: 0,
+      remainingSources: 0,
+      generation: 0,
+      epoch: 0,
+      inUse: false,
+      released: true,
+      fadingOut: false,
+      tag: '',
+      priority: 1,
+      startedAtSec: 0,
+      expiresAtSec: 0,
+    };
+    for (let i = 0; i < INITIAL_POOLED_SOURCE_CAPACITY; i += 1) {
+      scheduledSources[i] = this.createPooledSourceEntry(record, i);
+    }
+    return record;
+  }
+
+  private createPooledSourceEntry(
+    record: PooledVoiceRecord,
+    sourceIndex: number,
+  ): PooledSourceEntry {
+    const onEndedByEpoch = new Array<AudioEndedHandler>(ONENDED_EPOCH_COUNT);
+    for (let epoch = 0; epoch < ONENDED_EPOCH_COUNT; epoch += 1) {
+      onEndedByEpoch[epoch] = this.createPooledSourceEndedHandler(record, sourceIndex, epoch);
+    }
+    return {
+      kind: 'oscillator',
+      source: null,
+      bufferSource: null,
+      startTime: 0,
+      stopTime: 0,
+      bufferOffset: 0,
+      ended: false,
+      onEndedByEpoch,
+    };
+  }
+
+  private createPooledSourceEndedHandler(
+    record: PooledVoiceRecord,
+    sourceIndex: number,
+    expectedEpoch: number,
+  ): AudioEndedHandler {
+    const engine = this;
+    return function onPooledSourceEnded(this: unknown, ev?: unknown): void {
+      if (!record.inUse || record.released || record.epoch !== expectedEpoch) {
+        return;
+      }
+      if (sourceIndex >= record.scheduledCount) {
+        return;
+      }
+      const entry = record.scheduledSources[sourceIndex];
+      if (entry === undefined || entry.ended || entry.source === null) {
+        return;
+      }
+      if (ev !== undefined && ev !== null && typeof ev === 'object' && 'target' in ev) {
+        const target = (ev as { readonly target?: unknown }).target;
+        if (target !== undefined && target !== entry.source) {
+          return;
+        }
+      }
+      if (
+        this !== undefined &&
+        this !== null &&
+        typeof this === 'object' &&
+        'disconnect' in this &&
+        'start' in this &&
+        this !== entry.source
+      ) {
+        return;
+      }
+
+      const currentGeneration = record.generation;
+      entry.ended = true;
+      const src = entry.source;
+      entry.source = null;
+      entry.bufferSource = null;
+      src.onended = null;
+      record.remainingSources -= 1;
+      const shouldRelease = record.remainingSources <= 0;
+      safeDisconnect(src);
+
+      if (
+        shouldRelease &&
+        record.inUse &&
+        !record.released &&
+        record.generation === currentGeneration
+      ) {
+        engine.releaseVoiceRecord(record, false);
+      }
+    };
+  }
+
+  private acquireVoiceRecord(): PooledVoiceRecord | null {
+    while (this.freeVoiceCount === 0 && this.fadingVoiceHandles.length > 0 && !this.disposed) {
+      const oldestFading = this.findOldestFadingVoiceHandle();
+      if (oldestFading === null) {
+        break;
+      }
+      this.removeFadingVoiceHandle(oldestFading);
+      if (oldestFading.inUse && !oldestFading.released) {
+        this.releaseVoiceRecord(oldestFading, true);
+      }
+    }
+    if (this.disposed || this.freeVoiceCount === 0) {
+      return null;
+    }
+    const capacity = this.freeVoiceQueue.length;
+    const record = this.freeVoiceQueue[this.freeVoiceHead]!;
+    this.freeVoiceHead += 1;
+    if (this.freeVoiceHead >= capacity) {
+      this.freeVoiceHead = 0;
+    }
+    this.freeVoiceCount -= 1;
+
+    record.generation += 1;
+    record.epoch = (record.epoch + 1) & ONENDED_EPOCH_MASK;
+    record.inUse = true;
+    record.released = false;
+    record.fadingOut = false;
+    record.scheduledCount = 0;
+    record.remainingSources = 0;
+    record.nodes.length = 0;
+    record.gainNodes.length = 0;
+    record.startedSources.length = 0;
+    record.tag = '';
+    record.priority = 1;
+    record.startedAtSec = 0;
+    record.expiresAtSec = 0;
+    return record;
+  }
+
+  private returnVoiceRecordToPool(record: PooledVoiceRecord): void {
+    if (!record.inUse) {
+      return;
+    }
+    record.inUse = false;
+    record.released = true;
+    record.fadingOut = false;
+    record.scheduledCount = 0;
+    record.remainingSources = 0;
+    record.nodes.length = 0;
+    record.gainNodes.length = 0;
+    record.startedSources.length = 0;
+    record.tag = '';
+
+    const capacity = this.freeVoiceQueue.length;
+    if (this.freeVoiceCount < capacity) {
+      this.freeVoiceQueue[this.freeVoiceTail] = record;
+      this.freeVoiceTail += 1;
+      if (this.freeVoiceTail >= capacity) {
+        this.freeVoiceTail = 0;
+      }
+      this.freeVoiceCount += 1;
+    }
+  }
+
+  private ensurePooledSourceEntry(record: PooledVoiceRecord, index: number): PooledSourceEntry {
+    const entries = record.scheduledSources;
+    while (entries.length <= index) {
+      entries.push(this.createPooledSourceEntry(record, entries.length));
+    }
+    return entries[index]!;
+  }
+
+  private pushPooledOscillatorSource(
+    record: PooledVoiceRecord,
+    source: OscillatorNodeLike,
+    startTime: number,
+    stopTime: number,
+  ): PooledSourceEntry {
+    const idx = record.scheduledCount;
+    const entry = this.ensurePooledSourceEntry(record, idx);
+    entry.kind = 'oscillator';
+    entry.source = source;
+    entry.bufferSource = null;
+    entry.startTime = startTime;
+    entry.stopTime = stopTime;
+    entry.bufferOffset = 0;
+    entry.ended = false;
+    record.scheduledCount = idx + 1;
+    return entry;
+  }
+
+  private pushPooledBufferSource(
+    record: PooledVoiceRecord,
+    source: AudioBufferSourceNodeLike,
+    startTime: number,
+    stopTime: number,
+    bufferOffset: number,
+  ): PooledSourceEntry {
+    const idx = record.scheduledCount;
+    const entry = this.ensurePooledSourceEntry(record, idx);
+    entry.kind = 'buffer';
+    entry.source = source;
+    entry.bufferSource = source;
+    entry.startTime = startTime;
+    entry.stopTime = stopTime;
+    entry.bufferOffset = bufferOffset;
+    entry.ended = false;
+    record.scheduledCount = idx + 1;
+    return entry;
+  }
+
+  private releaseVoiceRecord(record: PooledVoiceRecord, stopSources: boolean): void {
+    if (record.released || !record.inUse) {
+      return;
+    }
+    record.released = true;
+    record.fadingOut = false;
+    record.generation += 1;
+    this.removeActiveVoiceHandle(record);
+    this.removeFadingVoiceHandle(record);
+
+    const sources = record.scheduledSources;
+    const sourceCount = record.scheduledCount;
+    for (let i = 0; i < sourceCount; i += 1) {
+      const entry = sources[i];
+      if (entry !== undefined) {
+        const src = entry.source;
+        entry.source = null;
+        entry.bufferSource = null;
+        entry.ended = false;
+        if (src !== null) {
+          src.onended = null;
+          if (stopSources) {
+            safeStop(src);
+          }
+          safeDisconnect(src);
+        }
+      }
+    }
+    const nodes = record.nodes;
+    for (let i = 0; i < nodes.length; i += 1) {
+      safeDisconnect(nodes[i]);
+    }
+    this.returnVoiceRecordToPool(record);
+  }
+
+  private abortVoiceRecord(record: PooledVoiceRecord, acquiredGeneration: number): void {
+    if (this.disposed) {
+      this.resetVoiceRecordPool(false);
+      return;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
+      return;
+    }
+    record.released = true;
+    record.generation += 1;
+    const sources = record.scheduledSources;
+    const sourceCount = record.scheduledCount;
+    for (let i = 0; i < sourceCount; i += 1) {
+      const entry = sources[i];
+      if (entry !== undefined) {
+        const src = entry.source;
+        entry.source = null;
+        entry.bufferSource = null;
+        entry.ended = false;
+        if (src !== null) {
+          src.onended = null;
+          safeDisconnect(src);
+        }
+      }
+    }
+    const nodes = record.nodes;
+    for (let i = 0; i < nodes.length; i += 1) {
+      safeDisconnect(nodes[i]);
+    }
+    this.returnVoiceRecordToPool(record);
+  }
+
+  private resetVoiceRecordPool(stopSources: boolean): void {
+    const pool = this.voiceRecordPool;
+    const capacity = pool.length;
+    for (let i = 0; i < capacity; i += 1) {
+      const record = pool[i];
+      if (record === undefined) {
+        continue;
+      }
+      record.released = true;
+      record.generation += 1;
+      const sources = record.scheduledSources;
+      for (let j = 0; j < sources.length; j += 1) {
+        const entry = sources[j];
+        if (entry !== undefined) {
+          const src = entry.source;
+          entry.source = null;
+          entry.bufferSource = null;
+          entry.ended = false;
+          if (src !== null) {
+            src.onended = null;
+            if (stopSources) {
+              safeStop(src);
+            }
+            safeDisconnect(src);
+          }
+        }
+      }
+      const nodes = record.nodes;
+      for (let j = 0; j < nodes.length; j += 1) {
+        safeDisconnect(nodes[j]);
+      }
+      record.scheduledCount = 0;
+      record.remainingSources = 0;
+      record.nodes.length = 0;
+      record.gainNodes.length = 0;
+      record.startedSources.length = 0;
+      record.tag = '';
+      record.fadingOut = false;
+      record.inUse = false;
+      this.freeVoiceQueue[i] = record;
+    }
+    this.fadingVoiceHandles.length = 0;
+    this.freeVoiceHead = 0;
+    this.freeVoiceTail = 0;
+    this.freeVoiceCount = capacity;
+  }
+
+  private hasActiveVoiceHandle(handle: PooledVoiceRecord): boolean {
     const handles = this.activeVoiceHandles;
     for (let i = 0; i < handles.length; i += 1) {
       if (handles[i] === handle) {
@@ -5257,7 +6370,7 @@ export class ProceduralSoundEngine {
     return false;
   }
 
-  private removeActiveVoiceHandle(handle: ActiveVoiceHandle): boolean {
+  private removeActiveVoiceHandle(handle: PooledVoiceRecord): boolean {
     const handles = this.activeVoiceHandles;
     for (let i = 0; i < handles.length; i += 1) {
       if (handles[i] === handle) {
@@ -5271,37 +6384,122 @@ export class ProceduralSoundEngine {
     return false;
   }
 
-  private pruneExpiredVoices(nowSec: number): number {
-    const epochBefore = this.runEpoch;
-    const pruneCutoffSeq = this.nextVoiceSeq;
-    const handles = this.activeVoiceHandles;
-    let pruned = 0;
-    let guard = handles.length + 1;
-    while (!this.disposed && this.runEpoch === epochBefore && guard > 0) {
-      let target: ActiveVoiceHandle | undefined = undefined;
-      for (let i = handles.length - 1; i >= 0; i -= 1) {
-        const candidate = handles[i];
-        if (
-          candidate !== undefined &&
-          candidate.voiceSeq < pruneCutoffSeq &&
-          nowSec >= candidate.expiresAtSec
-        ) {
-          target = candidate;
-          break;
+  private removeFadingVoiceHandle(handle: PooledVoiceRecord): boolean {
+    const handles = this.fadingVoiceHandles;
+    for (let i = 0; i < handles.length; i += 1) {
+      if (handles[i] === handle) {
+        const lastHandle = handles.pop();
+        if (lastHandle !== undefined && i < handles.length) {
+          handles[i] = lastHandle;
         }
+        return true;
       }
-      if (target === undefined) {
-        break;
-      }
-      guard -= 1;
-      target.release(true);
-      pruned += 1;
     }
-    return pruned;
+    return false;
   }
 
-  private findPreemptionCandidate(priority: VoicePriority): ActiveVoiceHandle | null {
-    let candidate: ActiveVoiceHandle | null = null;
+  private findOldestFadingVoiceHandle(): PooledVoiceRecord | null {
+    const handles = this.fadingVoiceHandles;
+    let oldest: PooledVoiceRecord | null = null;
+    for (let i = 0; i < handles.length; i += 1) {
+      const handle = handles[i];
+      if (handle === undefined) {
+        continue;
+      }
+      if (oldest === null || handle.expiresAtSec < oldest.expiresAtSec) {
+        oldest = handle;
+      }
+    }
+    return oldest;
+  }
+
+  private fadeOutVoiceRecord(record: PooledVoiceRecord, nowSec: number): void {
+    if (record.released || !record.inUse || record.fadingOut) {
+      return;
+    }
+    const safeNow = Number.isFinite(nowSec) && nowSec >= 0 ? nowSec : 0;
+    const currentCtxTime = this.getSafeCurrentTime();
+    const fadeStart = safeNow > currentCtxTime ? safeNow : currentCtxTime;
+    const fadeEnd = fadeStart + TAIL_FADE_SEC;
+    const fadeStopAt = fadeStart + PREEMPT_STOP_OFFSET_SEC;
+    const recordGen = record.generation;
+
+    const gainNodes = record.gainNodes;
+    let rampedGainCount = 0;
+    for (let i = 0; i < gainNodes.length; i += 1) {
+      const gainNode = gainNodes[i];
+      if (gainNode !== undefined && rampGainNodeToZero(gainNode, fadeStart, fadeEnd)) {
+        rampedGainCount += 1;
+      }
+      if (
+        this.disposed ||
+        record.released ||
+        !record.inUse ||
+        record.fadingOut ||
+        record.generation !== recordGen
+      ) {
+        return;
+      }
+    }
+
+    if (gainNodes.length === 0 || rampedGainCount < gainNodes.length) {
+      this.releaseVoiceRecord(record, true);
+      return;
+    }
+
+    record.fadingOut = true;
+    record.expiresAtSec = fadeStart + PREEMPT_EXPIRE_OFFSET_SEC;
+    this.removeActiveVoiceHandle(record);
+    this.fadingVoiceHandles.push(record);
+
+    const sources = record.scheduledSources;
+    const sourceCount = record.scheduledCount;
+    let scheduledSourceCount = 0;
+    for (let i = 0; i < sourceCount; i += 1) {
+      if (this.disposed || record.released || !record.inUse || record.generation !== recordGen) {
+        return;
+      }
+      const entry = sources[i];
+      if (entry === undefined || entry.ended || entry.source === null) {
+        continue;
+      }
+      scheduledSourceCount += 1;
+      const minValidStop = entry.startTime + 0.001;
+      const desiredStop = fadeStopAt > minValidStop ? fadeStopAt : minValidStop;
+      const stopAt = entry.stopTime < desiredStop ? entry.stopTime : desiredStop;
+      safeStopAt(entry.source, stopAt);
+    }
+
+    if (
+      scheduledSourceCount === 0 &&
+      !this.disposed &&
+      record.inUse &&
+      !record.released &&
+      record.generation === recordGen
+    ) {
+      this.releaseVoiceRecord(record, false);
+    }
+  }
+
+  private pruneExpiredVoices(nowSec: number): void {
+    const handles = this.activeVoiceHandles;
+    for (let i = handles.length - 1; i >= 0; i -= 1) {
+      const handle = handles[i];
+      if (handle !== undefined && nowSec >= handle.expiresAtSec) {
+        this.releaseVoiceRecord(handle, false);
+      }
+    }
+    const fading = this.fadingVoiceHandles;
+    for (let i = fading.length - 1; i >= 0; i -= 1) {
+      const handle = fading[i];
+      if (handle !== undefined && nowSec >= handle.expiresAtSec) {
+        this.releaseVoiceRecord(handle, true);
+      }
+    }
+  }
+
+  private findPreemptionCandidate(priority: VoicePriority): PooledVoiceRecord | null {
+    let candidate: PooledVoiceRecord | null = null;
     const handles = this.activeVoiceHandles;
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i];
@@ -5329,10 +6527,6 @@ export class ProceduralSoundEngine {
     priority: VoicePriority,
     singleVoice = false,
   ): PreparedVoiceSlot | null {
-    if (!this.canSynthesize()) {
-      return null;
-    }
-    const runEpochBefore = this.runEpoch;
     const nowSec = this.getSafeCurrentTime();
     const nowMs = nowSec * 1000;
     if (throttleMs > 0) {
@@ -5344,25 +6538,8 @@ export class ProceduralSoundEngine {
     }
 
     this.pruneExpiredVoices(nowSec);
-    if (this.disposed || this.runEpoch !== runEpochBefore || !this.canSynthesize()) {
-      return null;
-    }
 
-    const postPruneNowSec = this.getSafeCurrentTime();
-    const postPruneNowMs = postPruneNowSec * 1000;
-    if (throttleMs > 0) {
-      const prevMsAfterPrune = this.lastPlayedMs.get(throttleKey);
-      if (
-        prevMsAfterPrune !== undefined &&
-        postPruneNowMs >= prevMsAfterPrune &&
-        postPruneNowMs - prevMsAfterPrune < throttleMs
-      ) {
-        this.throttledCount += 1;
-        return null;
-      }
-    }
-
-    let preemptCandidate: ActiveVoiceHandle | null = null;
+    let preemptCandidate: PooledVoiceRecord | null = null;
     if (singleVoice) {
       const handles = this.activeVoiceHandles;
       for (let i = 0; i < handles.length; i += 1) {
@@ -5386,11 +6563,10 @@ export class ProceduralSoundEngine {
     slot.throttleKey = throttleKey;
     slot.throttleMs = throttleMs;
     slot.priority = priority;
-    slot.singleVoice = singleVoice;
-    slot.nowSec = postPruneNowSec;
-    slot.nowMs = postPruneNowMs;
-    slot.runEpoch = runEpochBefore;
+    slot.nowSec = nowSec;
+    slot.nowMs = nowMs;
     slot.preemptCandidate = preemptCandidate;
+    slot.preemptCandidateGeneration = preemptCandidate !== null ? preemptCandidate.generation : 0;
     return slot;
   }
 
@@ -5491,7 +6667,7 @@ export class ProceduralSoundEngine {
   }
 
   private setScratchTone(
-    idx: 0 | 1 | 2 | 3,
+    idx: ScratchToneIndex,
     shape: AudioToneShape,
     startHz: number,
     endHz: number | undefined,
@@ -5514,7 +6690,7 @@ export class ProceduralSoundEngine {
   }
 
   private setScratchToneFilter(
-    idx: 0 | 1 | 2 | 3,
+    idx: ScratchToneIndex,
     type: BiquadFilterType,
     startHz: number,
     endHz: number | undefined,
@@ -5533,7 +6709,7 @@ export class ProceduralSoundEngine {
   }
 
   private setScratchNoise(
-    idx: 0 | 1 | 2,
+    idx: ScratchNoiseIndex,
     color: 'white' | 'pink',
     durationSec: number,
     attackSec: number,
@@ -5563,243 +6739,60 @@ export class ProceduralSoundEngine {
     flt.q = filterQ;
   }
 
-  private acquireVoiceSlot(): PooledVoiceHandle {
-    if (this.freeVoicePoolCount > 0) {
-      const pool = this.freeVoicePool;
-      const slot = pool[this.freeVoicePoolHead]!;
-      pool[this.freeVoicePoolHead] = null;
-      this.freeVoicePoolHead += 1;
-      if (this.freeVoicePoolHead >= pool.length) {
-        this.freeVoicePoolHead = 0;
-      }
-      this.freeVoicePoolCount -= 1;
-      slot.inPool = false;
-      slot.active = false;
-      slot.abortedByStop = false;
-      slot.voiceSeq = 0;
-      slot.nodeCount = 0;
-      slot.sourceCount = 0;
-      slot.remainingSources = 0;
-      slot.tag = '';
-      return slot;
-    }
-    return new PooledVoiceHandle(this.onVoiceSlotRelease);
-  }
-
-  private returnVoiceSlotToPool(slot: PooledVoiceHandle): void {
-    if (slot.inPool || slot.active) {
-      return;
-    }
-    if (slot.nodes.length > MAX_RETAINED_POOLED_NODES_PER_VOICE) {
-      slot.nodes.length = MAX_RETAINED_POOLED_NODES_PER_VOICE;
-    }
-    if (slot.sources.length > MAX_RETAINED_POOLED_SOURCES_PER_VOICE) {
-      slot.sources.length = MAX_RETAINED_POOLED_SOURCES_PER_VOICE;
-    }
-    let pool = this.freeVoicePool;
-    if (this.freeVoicePoolCount >= pool.length) {
-      const oldLen = pool.length;
-      const newLen = Math.max(2, oldLen * 2);
-      const nextPool: (PooledVoiceHandle | null)[] = [];
-      for (let i = 0; i < this.freeVoicePoolCount; i += 1) {
-        const idx = (this.freeVoicePoolHead + i) % oldLen;
-        nextPool.push(pool[idx] ?? null);
-      }
-      for (let i = this.freeVoicePoolCount; i < newLen; i += 1) {
-        nextPool.push(null);
-      }
-      this.freeVoicePool = nextPool;
-      this.freeVoicePoolHead = 0;
-      this.freeVoicePoolTail = this.freeVoicePoolCount;
-      pool = nextPool;
-    }
-    slot.inPool = true;
-    pool[this.freeVoicePoolTail] = slot;
-    this.freeVoicePoolTail += 1;
-    if (this.freeVoicePoolTail >= pool.length) {
-      this.freeVoicePoolTail = 0;
-    }
-    this.freeVoicePoolCount += 1;
-  }
-
-  private releaseVoiceSlot(slot: PooledVoiceHandle, stopSources: boolean): void {
-    if (!slot.active) {
-      return;
-    }
-    slot.active = false;
-    slot.abortedByStop = stopSources;
-    slot.generation += 1;
-    slot.remainingSources = 0;
-    this.removeActiveVoiceHandle(slot);
-
-    const sourceCount = slot.sourceCount;
-    const sources = slot.sources;
-    for (let i = 0; i < sourceCount; i += 1) {
-      const entry = sources[i]!;
-      entry.ended = true;
-      const src = entry.source;
-      entry.source = null;
-      if (src !== null) {
-        safeClearOnEnded(src);
-        if (stopSources) {
-          safeStop(src);
-        }
-        safeDisconnect(src);
-      }
-    }
-    slot.sourceCount = 0;
-
-    const nodeCount = slot.nodeCount;
-    const nodes = slot.nodes;
-    for (let i = 0; i < nodeCount; i += 1) {
-      const node = nodes[i];
-      nodes[i] = null;
-      if (node !== null && node !== undefined) {
-        safeDisconnect(node);
-      }
-    }
-    slot.nodeCount = 0;
-    slot.tag = '';
-    slot.voiceSeq = 0;
-
-    if (this.disposed) {
-      slot.nodes.length = 0;
-      slot.sources.length = 0;
-    } else {
-      this.returnVoiceSlotToPool(slot);
-    }
-  }
-
-  private abortVoiceSlot(slot: PooledVoiceHandle, startedCount: number): void {
-    if (slot.inPool) {
-      return;
-    }
-    if (slot.active) {
-      this.releaseVoiceSlot(slot, true);
-      return;
-    }
-
-    slot.abortedByStop = true;
-    slot.generation += 1;
-    slot.remainingSources = 0;
-
-    const sourceCount = slot.sourceCount;
-    const sources = slot.sources;
-    for (let i = 0; i < sourceCount; i += 1) {
-      const entry = sources[i]!;
-      entry.ended = true;
-      const src = entry.source;
-      entry.source = null;
-      if (src !== null) {
-        safeClearOnEnded(src);
-        if (i < startedCount) {
-          safeStop(src);
-        }
-        safeDisconnect(src);
-      }
-    }
-    slot.sourceCount = 0;
-
-    const nodeCount = slot.nodeCount;
-    const nodes = slot.nodes;
-    for (let i = 0; i < nodeCount; i += 1) {
-      const node = nodes[i];
-      nodes[i] = null;
-      if (node !== null && node !== undefined) {
-        safeDisconnect(node);
-      }
-    }
-    slot.nodeCount = 0;
-    slot.tag = '';
-    slot.voiceSeq = 0;
-
-    if (this.disposed) {
-      slot.nodes.length = 0;
-      slot.sources.length = 0;
-    } else {
-      this.returnVoiceSlotToPool(slot);
-    }
-  }
-
-  private clearVoicePool(): void {
-    const pool = this.freeVoicePool;
-    for (let i = 0; i < pool.length; i += 1) {
-      const slot = pool[i];
-      if (slot !== null && slot !== undefined) {
-        slot.inPool = false;
-        slot.active = false;
-        slot.abortedByStop = false;
-        slot.voiceSeq = 0;
-        slot.nodeCount = 0;
-        slot.sourceCount = 0;
-        slot.remainingSources = 0;
-        slot.nodes.length = 0;
-        slot.sources.length = 0;
-        pool[i] = null;
-      }
-    }
-    pool.length = 0;
-    this.freeVoicePoolHead = 0;
-    this.freeVoicePoolTail = 0;
-    this.freeVoicePoolCount = 0;
-  }
-
-  private isSynthesisStillValid(runEpochBefore: number, stopEpochBefore: number): boolean {
-    return (
-      this.isAudioOutputActive() &&
-      this.runEpoch === runEpochBefore &&
-      this.stopEpoch === stopEpochBefore
-    );
-  }
-
   private renderVoice(
     tones: readonly ToneLayerSpec[],
     noises: readonly NoiseLayerSpec[],
     slot: PreparedVoiceSlot,
   ): boolean {
-    if (this.synthesizingDepth > 0) {
-      this.preparedSlotScratch.preemptCandidate = null;
-      return false;
-    }
-
     const throttleKey = slot.throttleKey;
     const throttleMs = slot.throttleMs;
     const priority = slot.priority;
-    const singleVoice = slot.singleVoice;
-    const nowSec = slot.nowSec;
+    const baseTime = slot.nowSec;
     const nowMs = slot.nowMs;
-    const runEpochBefore = slot.runEpoch;
     const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
     this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
 
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
-    if (!ctx || !voiceBus || !this.isAudioOutputActive() || this.runEpoch !== runEpochBefore) {
+    if (!ctx || !voiceBus) {
       return false;
     }
 
-    const stopEpochBefore = this.stopEpoch;
-    const baseTime = nowSec;
-    this.synthesizingDepth += 1;
-    let voiceSlot: PooledVoiceHandle | null = null;
+    const record = this.acquireVoiceRecord();
+    if (record === null) {
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const acquiredGeneration = record.generation;
+    const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
-      voiceSlot = this.acquireVoiceSlot();
-
       for (let i = 0; i < tones.length; i += 1) {
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
         const tone = tones[i]!;
         const offset =
           tone.startOffsetSec !== undefined && Number.isFinite(tone.startOffsetSec)
             ? Math.max(0, tone.startOffsetSec)
             : 0;
         const startTime = baseTime + offset;
-        const toneFilter = tone.filter;
+        const osc = ctx.createOscillator();
+        const entry = this.pushPooledOscillatorSource(
+          record,
+          osc,
+          startTime,
+          startTime + STOP_PAD_SEC,
+        );
+        osc.type = tone.shape;
+        this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
+
         const gainNode = ctx.createGain();
-        voiceSlot.addNode(gainNode);
+        nodes.push(gainNode);
+        gainNodes.push(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -5808,28 +6801,11 @@ export class ProceduralSoundEngine {
           tone.durationSec,
           tone.sustainSec ?? 0,
         );
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
 
-        const osc = ctx.createOscillator();
-        voiceSlot.addOscillatorSource(osc, startTime, endTime + STOP_PAD_SEC);
-        osc.type = tone.shape;
-        this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
-
-        if (toneFilter) {
+        if (tone.filter) {
           const filter = ctx.createBiquadFilter();
-          voiceSlot.addNode(filter);
-          this.configureFilter(filter, toneFilter, startTime, tone.durationSec);
-          if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-            this.abortVoiceSlot(voiceSlot, 0);
-            return false;
-          }
+          nodes.push(filter);
+          this.configureFilter(filter, tone.filter, startTime, tone.durationSec);
           osc.connect(filter);
           filter.connect(gainNode);
         } else {
@@ -5837,13 +6813,10 @@ export class ProceduralSoundEngine {
         }
 
         gainNode.connect(voiceBus);
+        entry.stopTime = endTime + STOP_PAD_SEC;
       }
 
       for (let i = 0; i < noises.length; i += 1) {
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
         const noise = noises[i]!;
         const buffer = noise.color === 'pink' ? this.pinkNoiseBuffer : this.whiteNoiseBuffer;
         if (!buffer) {
@@ -5854,16 +6827,24 @@ export class ProceduralSoundEngine {
             ? Math.max(0, noise.startOffsetSec)
             : 0;
         const startTime = baseTime + offset;
+        const source: AudioBufferSourceNodeLike = ctx.createBufferSource();
+        const entry = this.pushPooledBufferSource(
+          record,
+          source,
+          startTime,
+          startTime + STOP_PAD_SEC,
+          0,
+        );
+        source.buffer = buffer;
+        source.loop = true;
+
         const filter = ctx.createBiquadFilter();
-        voiceSlot.addNode(filter);
+        nodes.push(filter);
         this.configureFilter(filter, noise.filter, startTime, noise.durationSec);
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
 
         const gainNode = ctx.createGain();
-        voiceSlot.addNode(gainNode);
+        nodes.push(gainNode);
+        gainNodes.push(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -5872,227 +6853,189 @@ export class ProceduralSoundEngine {
           noise.durationSec,
           noise.sustainSec ?? 0,
         );
-        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
-          this.abortVoiceSlot(voiceSlot, 0);
-          return false;
-        }
-
-        const bufferOffset = this.nextBufferOffset(buffer);
-        const source: AudioBufferSourceNodeLike = ctx.createBufferSource();
-        voiceSlot.addBufferSource(source, startTime, endTime + STOP_PAD_SEC, bufferOffset);
-        source.buffer = buffer;
-        source.loop = true;
 
         source.connect(filter);
         filter.connect(gainNode);
         gainNode.connect(voiceBus);
+
+        entry.stopTime = endTime + STOP_PAD_SEC;
+        entry.bufferOffset = this.nextBufferOffset(buffer);
       }
 
       return this.commitVoice(
-        voiceSlot,
+        record,
+        acquiredGeneration,
         throttleKey,
         throttleMs,
         priority,
-        singleVoice,
-        nowSec,
+        baseTime,
         nowMs,
-        runEpochBefore,
-        stopEpochBefore,
         preemptCandidate,
+        preemptCandidateGeneration,
       );
     } catch {
-      if (voiceSlot !== null) {
-        this.abortVoiceSlot(voiceSlot, 0);
-      }
+      this.abortVoiceRecord(record, acquiredGeneration);
       return false;
-    } finally {
-      this.synthesizingDepth -= 1;
     }
   }
 
   private commitVoice(
-    voiceSlot: PooledVoiceHandle,
+    record: PooledVoiceRecord,
+    acquiredGeneration: number,
     throttleKey: string,
     throttleMs: number,
     priority: VoicePriority,
-    singleVoice: boolean,
     nowSec: number,
     nowMs: number,
-    runEpochBefore: number,
-    stopEpochBefore: number,
-    preemptCandidate: ActiveVoiceHandle | null,
+    preemptCandidate: PooledVoiceRecord | null,
+    preemptCandidateGeneration: number,
   ): boolean {
-    const sourceCount = voiceSlot.sourceCount;
-    if (
-      sourceCount === 0 ||
-      !this.isAudioOutputActive() ||
-      this.runEpoch !== runEpochBefore ||
-      this.stopEpoch !== stopEpochBefore
-    ) {
-      this.abortVoiceSlot(voiceSlot, 0);
+    if (this.disposed) {
+      this.resetVoiceRecordPool(false);
+      return false;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
       return false;
     }
 
-    let startedCount = 0;
+    const sourceCount = record.scheduledCount;
+    if (sourceCount === 0) {
+      this.abortVoiceRecord(record, acquiredGeneration);
+      return false;
+    }
+
+    const hasValidPreemptBeforeStart =
+      preemptCandidate !== null &&
+      preemptCandidate.inUse &&
+      !preemptCandidate.released &&
+      !preemptCandidate.fadingOut &&
+      preemptCandidate.generation === preemptCandidateGeneration &&
+      this.hasActiveVoiceHandle(preemptCandidate);
+    if (!hasValidPreemptBeforeStart && this.activeVoiceHandles.length >= this.maxVoices) {
+      this.abortVoiceRecord(record, acquiredGeneration);
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const scheduledSources = record.scheduledSources;
+    const startedSources = record.startedSources;
+    startedSources.length = 0;
     try {
       for (let i = 0; i < sourceCount; i += 1) {
-        if (
-          !this.isAudioOutputActive() ||
-          this.runEpoch !== runEpochBefore ||
-          this.stopEpoch !== stopEpochBefore
-        ) {
-          this.abortVoiceSlot(voiceSlot, startedCount);
-          return false;
-        }
-        const entry = voiceSlot.sources[i]!;
-        const source = entry.source;
-        if (source === null) {
+        const entry = scheduledSources[i]!;
+        const src = entry.source;
+        if (src === null) {
           continue;
         }
-        if (entry.kind === 'buffer') {
-          (source as AudioBufferSourceNodeLike).start(entry.startTime, entry.bufferOffset);
+        if (entry.kind === 'buffer' && entry.bufferSource !== null) {
+          entry.bufferSource.start(entry.startTime, entry.bufferOffset);
         } else {
-          source.start(entry.startTime);
+          src.start(entry.startTime);
         }
-        startedCount = i + 1;
-        source.stop(entry.stopTime);
+        startedSources.push(src);
+        src.stop(entry.stopTime);
       }
     } catch {
-      this.abortVoiceSlot(voiceSlot, startedCount);
-      return false;
-    }
-
-    if (
-      !this.isAudioOutputActive() ||
-      this.runEpoch !== runEpochBefore ||
-      this.stopEpoch !== stopEpochBefore
-    ) {
-      this.abortVoiceSlot(voiceSlot, startedCount);
-      return false;
-    }
-
-    if (preemptCandidate !== null && this.hasActiveVoiceHandle(preemptCandidate)) {
-      preemptCandidate.release(true);
-    }
-
-    if (singleVoice) {
-      let guard = this.activeVoiceHandles.length + 1;
-      while (
-        this.isAudioOutputActive() &&
-        this.runEpoch === runEpochBefore &&
-        this.stopEpoch === stopEpochBefore &&
-        guard > 0
-      ) {
-        let duplicate: ActiveVoiceHandle | undefined = undefined;
-        const handles = this.activeVoiceHandles;
-        for (let i = handles.length - 1; i >= 0; i -= 1) {
-          const handle = handles[i];
-          if (handle !== undefined && handle.tag === throttleKey) {
-            duplicate = handle;
-            break;
-          }
-        }
-        if (duplicate === undefined) {
-          break;
-        }
-        guard -= 1;
-        duplicate.release(true);
+      for (let i = 0; i < startedSources.length; i += 1) {
+        const src = startedSources[i]!;
+        src.onended = null;
+        safeStop(src);
+        safeDisconnect(src);
       }
+      startedSources.length = 0;
+      this.abortVoiceRecord(record, acquiredGeneration);
+      return false;
+    }
+    startedSources.length = 0;
+
+    if (this.disposed) {
+      this.resetVoiceRecordPool(true);
+      return false;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
+      return false;
     }
 
     if (
-      !this.isAudioOutputActive() ||
-      this.runEpoch !== runEpochBefore ||
-      this.stopEpoch !== stopEpochBefore
+      preemptCandidate !== null &&
+      preemptCandidate.inUse &&
+      !preemptCandidate.released &&
+      !preemptCandidate.fadingOut &&
+      preemptCandidate.generation === preemptCandidateGeneration &&
+      this.hasActiveVoiceHandle(preemptCandidate)
     ) {
-      this.abortVoiceSlot(voiceSlot, startedCount);
+      this.fadeOutVoiceRecord(preemptCandidate, nowSec);
+    }
+
+    if (this.disposed) {
+      this.resetVoiceRecordPool(true);
+      return false;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
       return false;
     }
 
     if (this.activeVoiceHandles.length >= this.maxVoices) {
-      this.abortVoiceSlot(voiceSlot, startedCount);
-      this.throttledCount += 1;
+      record.released = true;
+      record.generation += 1;
+      for (let i = 0; i < sourceCount; i += 1) {
+        const entry = scheduledSources[i];
+        if (entry !== undefined) {
+          const src = entry.source;
+          entry.source = null;
+          entry.bufferSource = null;
+          entry.ended = false;
+          if (src !== null) {
+            src.onended = null;
+            safeStop(src);
+            safeDisconnect(src);
+          }
+        }
+      }
+      const nodes = record.nodes;
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
+      }
+      this.returnVoiceRecordToPool(record);
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
       return false;
     }
 
     let maxStopTime = 0;
     for (let i = 0; i < sourceCount; i += 1) {
-      const stopTime = voiceSlot.sources[i]!.stopTime;
+      const stopTime = scheduledSources[i]!.stopTime;
       if (stopTime > maxStopTime) {
         maxStopTime = stopTime;
       }
     }
 
-    const generation = voiceSlot.generation + 1;
-    const voiceSeq = this.nextVoiceSeq;
-    this.nextVoiceSeq += 1;
-    voiceSlot.generation = generation;
-    voiceSlot.voiceSeq = voiceSeq;
-    voiceSlot.abortedByStop = false;
-    voiceSlot.tag = throttleKey;
-    voiceSlot.priority = priority;
-    voiceSlot.startedAtSec = nowSec;
-    voiceSlot.expiresAtSec = maxStopTime + VOICE_EXPIRY_MARGIN_SEC;
-    voiceSlot.remainingSources = sourceCount;
-    voiceSlot.active = true;
+    record.tag = throttleKey;
+    record.priority = priority;
+    record.startedAtSec = nowSec;
+    record.expiresAtSec = maxStopTime + VOICE_EXPIRY_MARGIN_SEC;
+    record.remainingSources = sourceCount;
+    record.released = false;
 
-    this.activeVoiceHandles.push(voiceSlot);
-
-    for (let i = 0; i < sourceCount; i += 1) {
-      const entry = voiceSlot.sources[i]!;
-      entry.ended = false;
-      entry.generation = generation;
-    }
-
-    try {
-      for (let i = 0; i < sourceCount; i += 1) {
-        if (
-          !voiceSlot.active ||
-          voiceSlot.generation !== generation ||
-          voiceSlot.abortedByStop ||
-          !this.isAudioOutputActive() ||
-          this.runEpoch !== runEpochBefore ||
-          this.stopEpoch !== stopEpochBefore
-        ) {
-          break;
-        }
-        const entry = voiceSlot.sources[i]!;
-        const src = entry.source;
-        if (src !== null) {
-          src.onended = entry.onEndedHandler;
-          if (
-            voiceSlot.abortedByStop ||
-            !this.isAudioOutputActive() ||
-            this.runEpoch !== runEpochBefore ||
-            this.stopEpoch !== stopEpochBefore
-          ) {
-            safeClearOnEnded(src);
-            break;
-          }
-        }
-      }
-    } catch {
-      if (voiceSlot.active && voiceSlot.generation === generation) {
-        this.releaseVoiceSlot(voiceSlot, true);
-      }
-      return false;
-    }
-
-    if (
-      !this.isAudioOutputActive() ||
-      this.runEpoch !== runEpochBefore ||
-      this.stopEpoch !== stopEpochBefore ||
-      voiceSlot.abortedByStop
-    ) {
-      if (voiceSlot.active && voiceSlot.generation === generation) {
-        this.releaseVoiceSlot(voiceSlot, true);
-      }
-      return false;
-    }
-
+    this.activeVoiceHandles.push(record);
     this.playedCount += 1;
     if (throttleMs > 0) {
       this.lastPlayedMs.set(throttleKey, nowMs);
+    }
+
+    const activeEpoch = record.epoch;
+    for (let i = 0; i < sourceCount; i += 1) {
+      if (record.released || !record.inUse || record.generation !== acquiredGeneration) {
+        break;
+      }
+      const entry = scheduledSources[i]!;
+      entry.ended = false;
+      if (entry.source !== null) {
+        entry.source.onended = entry.onEndedByEpoch[activeEpoch]!;
+      }
     }
 
     return true;

@@ -19,7 +19,9 @@ export type VictoryOutroGraphicsLike = Pick<
 export type ClimaxFlashAccessibility = Pick<
   AccessibilitySettings,
   'flashEnabled' | 'flashIntensity'
->;
+> & {
+  readonly reducedMotion?: boolean | undefined;
+};
 
 export type ClimaxVictoryOutroAct = 'idle' | 'detonation' | 'tide_recede' | 'settlement';
 
@@ -173,6 +175,9 @@ export interface ClimaxVictoryOutroSnapshot {
   readonly motes: readonly ClimaxDawnMoteSnapshot[];
   readonly activeMoteCount: number;
   readonly flashFactor: number;
+  readonly flashEnabled?: boolean;
+  readonly flashIntensity?: number;
+  readonly reducedMotion?: boolean;
   readonly crestAlpha: number;
 }
 
@@ -184,6 +189,7 @@ export interface ClimaxVictoryCrestInput {
   readonly visualTimeMs?: number | undefined;
   readonly flashEnabled?: boolean | undefined;
   readonly flashIntensity?: number | undefined;
+  readonly reducedMotion?: boolean | undefined;
   readonly accessibility?: Partial<ClimaxFlashAccessibility> | undefined;
 }
 
@@ -243,6 +249,9 @@ interface MutableClimaxVictoryOutroSnapshot {
   motes: readonly ClimaxDawnMoteSnapshot[];
   activeMoteCount: number;
   flashFactor: number;
+  flashEnabled: boolean;
+  flashIntensity: number;
+  reducedMotion: boolean;
   crestAlpha: number;
 }
 
@@ -349,18 +358,67 @@ function smoothstep01(t: number): number {
   return k * k * (3 - 2 * k);
 }
 
+const VICTORY_OUTRO_FLASH_MACRO_STEPS = 16;
+
+function quantizeFlashMacroStep(t: number): number {
+  const k = clamp01(t);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return Math.round(k * VICTORY_OUTRO_FLASH_MACRO_STEPS) / VICTORY_OUTRO_FLASH_MACRO_STEPS;
+}
+
 function lerpColorHex(a: number, b: number, t: number): number {
   const k = clamp01(t);
+  if (k <= 0) {
+    return a >>> 0;
+  }
+  if (k >= 1) {
+    return b >>> 0;
+  }
   const r1 = (a >>> 16) & 0xff;
   const g1 = (a >>> 8) & 0xff;
   const b1 = a & 0xff;
   const r2 = (b >>> 16) & 0xff;
   const g2 = (b >>> 8) & 0xff;
   const b2 = b & 0xff;
-  const r = Math.round(r1 + (r2 - r1) * k);
-  const g = Math.round(g1 + (g2 - g1) * k);
-  const bl = Math.round(b1 + (b2 - b1) * k);
+  const u = r2 < r1 || g2 < g1 || b2 < b1 ? quantizeFlashMacroStep(k) : k;
+  const r = Math.round(r1 + (r2 - r1) * u);
+  const g = Math.round(g1 + (g2 - g1) * u);
+  const bl = Math.round(b1 + (b2 - b1) * u);
   return ((r << 16) | (g << 8) | bl) >>> 0;
+}
+
+function hasFlashAccessibilityField(
+  accessibility?: Partial<ClimaxFlashAccessibility>,
+): accessibility is Partial<ClimaxFlashAccessibility> {
+  return (
+    accessibility !== undefined &&
+    (typeof accessibility.flashEnabled === 'boolean' || accessibility.flashIntensity !== undefined)
+  );
+}
+
+function resolveMergedFlashEnabled(
+  baseEnabled: boolean,
+  accessibility?: Partial<ClimaxFlashAccessibility>,
+): boolean {
+  if (accessibility !== undefined && typeof accessibility.flashEnabled === 'boolean') {
+    return accessibility.flashEnabled;
+  }
+  return baseEnabled;
+}
+
+function resolveMergedFlashIntensity(
+  baseIntensity: number,
+  accessibility?: Partial<ClimaxFlashAccessibility>,
+): number {
+  if (accessibility !== undefined && accessibility.flashIntensity !== undefined) {
+    return clamp01(finiteOr(accessibility.flashIntensity, baseIntensity));
+  }
+  return clamp01(finiteOr(baseIntensity, 1));
 }
 
 function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility>): number {
@@ -398,6 +456,7 @@ function computeDawnWashAlpha(
   act: ClimaxVictoryOutroAct,
   elapsedMs: number,
   flash: number,
+  reducedMotion = false,
 ): number {
   if (act === 'idle' || act === 'detonation') {
     return 0;
@@ -411,8 +470,9 @@ function computeDawnWashAlpha(
     const actElapsed = clamp(safeElapsed - CLIMAX_OUTRO_DETONATION_END_MS, 0, RECEDE_SPAN_MS);
     const breathSec = actElapsed * 0.001;
     // Non-negative breath scaled by flash guarantees 0% <= 25% <= 50% <= 75% <= 100% at every ms.
-    const breathBonus =
-      DAWN_BREATH_BONUS_FLASH * f * (0.5 + 0.5 * Math.sin(TWO_PI * DAWN_BREATH_HZ * breathSec));
+    const breathBonus = reducedMotion
+      ? 0
+      : DAWN_BREATH_BONUS_FLASH * f * (0.5 + 0.5 * Math.sin(TWO_PI * DAWN_BREATH_HZ * breathSec));
     if (actElapsed < DAWN_RISE_MS) {
       const k = smoothstep01(actElapsed / DAWN_RISE_MS);
       return Math.min(CLIMAX_OUTRO_MAX_WASH_ALPHA, (peakBase + breathBonus) * k);
@@ -421,19 +481,21 @@ function computeDawnWashAlpha(
       return Math.min(CLIMAX_OUTRO_MAX_WASH_ALPHA, peakBase + breathBonus);
     }
     const settleT = smoothstep01((actElapsed - DAWN_SETTLE_START_OFFSET_MS) / DAWN_SETTLE_SPAN_MS);
-    const ambientBreath =
-      AMBIENT_BREATH_BONUS_FLASH *
-      f *
-      (0.5 + 0.5 * Math.sin(TWO_PI * SETTLEMENT_BREATH_HZ * breathSec));
+    const ambientBreath = reducedMotion
+      ? 0
+      : AMBIENT_BREATH_BONUS_FLASH *
+        f *
+        (0.5 + 0.5 * Math.sin(TWO_PI * SETTLEMENT_BREATH_HZ * breathSec));
     const settled = lerp(peakBase + breathBonus, ambientBase + ambientBreath, settleT);
     return Math.min(CLIMAX_OUTRO_MAX_WASH_ALPHA, settled);
   }
 
   const settleSec = Math.max(0, safeElapsed - CLIMAX_OUTRO_RECEDE_END_MS) * 0.001;
-  const ambientBreath =
-    AMBIENT_BREATH_BONUS_FLASH *
-    f *
-    (0.5 + 0.5 * Math.sin(TWO_PI * SETTLEMENT_BREATH_HZ * settleSec));
+  const ambientBreath = reducedMotion
+    ? 0
+    : AMBIENT_BREATH_BONUS_FLASH *
+      f *
+      (0.5 + 0.5 * Math.sin(TWO_PI * SETTLEMENT_BREATH_HZ * settleSec));
   return Math.min(CLIMAX_OUTRO_MAX_WASH_ALPHA, ambientBase + ambientBreath);
 }
 
@@ -488,6 +550,7 @@ function computeMoteAlpha(
   actElapsedMs: number,
   recedeSec: number,
   flash: number,
+  reducedMotion = false,
 ): number {
   if (act === 'idle' || act === 'detonation') {
     return 0;
@@ -506,8 +569,9 @@ function computeMoteAlpha(
 
   const steadyBase = 0.22 + (moteIndex % 3) * 0.03;
   const flashBase = 0.32 + (moteIndex % 3) * 0.03;
-  const shimmer =
-    0.04 * f * (0.5 + 0.5 * Math.sin(TWO_PI * shimmerHz * recedeSec + driftPhase));
+  const shimmer = reducedMotion
+    ? 0
+    : 0.04 * f * (0.5 + 0.5 * Math.sin(TWO_PI * shimmerHz * recedeSec + driftPhase));
   const raw = (lerp(steadyBase, flashBase, f) + shimmer) * envelope;
   return clamp(raw, 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
 }
@@ -639,7 +703,10 @@ export class ClimaxVictoryOutroController {
   private act: ClimaxVictoryOutroAct;
   private elapsedMs: number;
   private settlementElapsedMs: number;
+  private lastFlashEnabled: boolean;
+  private lastFlashIntensity: number;
   private lastFlashFactor: number;
+  private lastReducedMotion: boolean;
   private readonly motePool: MutableClimaxDawnMote[];
   private readonly bannerSpec: MutableClimaxBannerSpec;
   private readonly snapshot: MutableClimaxVictoryOutroSnapshot;
@@ -650,7 +717,10 @@ export class ClimaxVictoryOutroController {
     this.act = 'idle';
     this.elapsedMs = 0;
     this.settlementElapsedMs = 0;
+    this.lastFlashEnabled = true;
+    this.lastFlashIntensity = 1;
     this.lastFlashFactor = 1;
+    this.lastReducedMotion = false;
 
     this.motePool = [];
     for (let i = 0; i < CLIMAX_OUTRO_DAWN_MOTE_COUNT; i += 1) {
@@ -711,13 +781,27 @@ export class ClimaxVictoryOutroController {
       motes: this.motePool,
       activeMoteCount: 0,
       flashFactor: 1,
+      flashEnabled: true,
+      flashIntensity: 1,
+      reducedMotion: false,
       crestAlpha: 0,
     };
   }
 
-  public start(isClimax: boolean): ClimaxVictoryOutroSnapshot {
+  public start(
+    isClimax: boolean,
+    accessibility?: Partial<ClimaxFlashAccessibility>,
+  ): ClimaxVictoryOutroSnapshot {
     this.active = true;
     this.isClimax = Boolean(isClimax);
+    if (hasFlashAccessibilityField(accessibility)) {
+      this.lastFlashEnabled = resolveMergedFlashEnabled(this.lastFlashEnabled, accessibility);
+      this.lastFlashIntensity = resolveMergedFlashIntensity(this.lastFlashIntensity, accessibility);
+      this.lastFlashFactor = this.lastFlashEnabled ? this.lastFlashIntensity : 0;
+    }
+    if (accessibility !== undefined && typeof accessibility.reducedMotion === 'boolean') {
+      this.lastReducedMotion = accessibility.reducedMotion;
+    }
     if (this.isClimax) {
       this.elapsedMs = 0;
       this.settlementElapsedMs = 0;
@@ -728,7 +812,7 @@ export class ClimaxVictoryOutroController {
       this.settlementElapsedMs = CLIMAX_OUTRO_SETTLEMENT_FADE_MS;
       this.act = 'settlement';
     }
-    this.syncSnapshot(this.lastFlashFactor);
+    this.syncSnapshot(this.lastFlashFactor, this.lastReducedMotion);
     return this.snapshot;
   }
 
@@ -736,11 +820,20 @@ export class ClimaxVictoryOutroController {
     dtMs: number,
     accessibility?: Partial<ClimaxFlashAccessibility>,
   ): ClimaxVictoryOutroSnapshot {
-    const flash = resolveFlashFactor(accessibility);
-    this.lastFlashFactor = flash;
+    if (hasFlashAccessibilityField(accessibility)) {
+      this.lastFlashEnabled = resolveMergedFlashEnabled(this.lastFlashEnabled, accessibility);
+      this.lastFlashIntensity = resolveMergedFlashIntensity(this.lastFlashIntensity, accessibility);
+      this.lastFlashFactor = this.lastFlashEnabled ? this.lastFlashIntensity : 0;
+    }
+    const flash = this.lastFlashFactor;
+    const reducedMotion =
+      accessibility !== undefined && typeof accessibility.reducedMotion === 'boolean'
+        ? accessibility.reducedMotion
+        : this.lastReducedMotion;
+    this.lastReducedMotion = reducedMotion;
 
     if (!this.active) {
-      this.syncSnapshot(flash);
+      this.syncSnapshot(flash, reducedMotion);
       return this.snapshot;
     }
 
@@ -766,7 +859,7 @@ export class ClimaxVictoryOutroController {
       this.settlementElapsedMs = CLIMAX_OUTRO_SETTLEMENT_FADE_MS;
     }
 
-    this.syncSnapshot(flash);
+    this.syncSnapshot(flash, reducedMotion);
     return this.snapshot;
   }
 
@@ -780,7 +873,7 @@ export class ClimaxVictoryOutroController {
       this.settlementElapsedMs,
       CLIMAX_OUTRO_SETTLEMENT_FADE_MS,
     );
-    this.syncSnapshot(this.lastFlashFactor);
+    this.syncSnapshot(this.lastFlashFactor, this.lastReducedMotion);
     return this.snapshot;
   }
 
@@ -790,7 +883,11 @@ export class ClimaxVictoryOutroController {
     this.act = 'idle';
     this.elapsedMs = 0;
     this.settlementElapsedMs = 0;
-    this.syncSnapshot(this.lastFlashFactor);
+    this.lastFlashEnabled = true;
+    this.lastFlashIntensity = 1;
+    this.lastFlashFactor = 1;
+    this.lastReducedMotion = false;
+    this.syncSnapshot(this.lastFlashFactor, this.lastReducedMotion);
   }
 
   public isHoldingSettlement(): boolean {
@@ -805,13 +902,14 @@ export class ClimaxVictoryOutroController {
     return this.snapshot;
   }
 
-  private syncSnapshot(flash: number): void {
+  private syncSnapshot(flash: number, reducedMotion: boolean): void {
     const snap = this.snapshot;
     const banner = this.bannerSpec;
     const f = clamp01(flash);
+    const qf = quantizeFlashMacroStep(f);
 
-    const washColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_FLASH_HEX, f);
-    const peakColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_PEAK_HEX, f);
+    const washColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_FLASH_HEX, qf);
+    const peakColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_PEAK_HEX, qf);
 
     snap.active = this.active;
     snap.isClimax = this.isClimax;
@@ -819,6 +917,9 @@ export class ClimaxVictoryOutroController {
     snap.elapsedMs = this.elapsedMs;
     snap.totalMs = CLIMAX_OUTRO_TOTAL_MS;
     snap.flashFactor = f;
+    snap.flashEnabled = this.lastFlashEnabled;
+    snap.flashIntensity = this.lastFlashIntensity;
+    snap.reducedMotion = reducedMotion;
     snap.dawnWashColor = washColor;
     snap.dawnPeakColor = peakColor;
 
@@ -839,7 +940,7 @@ export class ClimaxVictoryOutroController {
       snap.crestAlpha = 0;
       snap.activeMoteCount = 0;
       this.clearMotes();
-      this.syncBanner(banner, 0, 0, washColor, peakColor, f);
+      this.syncBanner(banner, 0, 0, washColor, peakColor, qf);
       return;
     }
 
@@ -860,7 +961,7 @@ export class ClimaxVictoryOutroController {
       snap.crestAlpha = 0;
       snap.activeMoteCount = 0;
       this.clearMotes();
-      this.syncBanner(banner, 0, 0, washColor, peakColor, f);
+      this.syncBanner(banner, 0, 0, washColor, peakColor, qf);
       return;
     }
 
@@ -882,7 +983,7 @@ export class ClimaxVictoryOutroController {
       snap.crestAlpha = 0;
       snap.activeMoteCount = 0;
       this.clearMotes();
-      this.syncBanner(banner, 0, 0, washColor, peakColor, f);
+      this.syncBanner(banner, 0, 0, washColor, peakColor, qf);
       return;
     }
 
@@ -896,9 +997,9 @@ export class ClimaxVictoryOutroController {
       const retreatProg = smoothstep01(actProg);
       const curtainFadeIn = smoothstep01(clamp01(actElapsed / CURTAIN_FADE_IN_MS));
       const curtainAlpha = CURTAIN_PEAK_ALPHA * curtainFadeIn * (1 - retreatProg);
-      const washAlpha = computeDawnWashAlpha('tide_recede', this.elapsedMs, f);
+      const washAlpha = computeDawnWashAlpha('tide_recede', this.elapsedMs, qf, reducedMotion);
       const bannerAlpha = computeBannerAlpha(this.elapsedMs);
-      const slideOffsetY = computeBannerSlideOffsetY(this.elapsedMs);
+      const slideOffsetY = reducedMotion ? 0 : computeBannerSlideOffsetY(this.elapsedMs);
 
       snap.actElapsedMs = actElapsed;
       snap.actProgress = actProg;
@@ -909,28 +1010,40 @@ export class ClimaxVictoryOutroController {
       snap.dawnWashAlpha = washAlpha;
       snap.ambientGlowAlpha = Math.min(
         CLIMAX_OUTRO_MAX_WASH_ALPHA,
-        lerp(AMBIENT_ALPHA_STEADY, AMBIENT_ALPHA_FLASH, f) * smoothstep01(actProg),
+        lerp(AMBIENT_ALPHA_STEADY, AMBIENT_ALPHA_FLASH, qf) * smoothstep01(actProg),
       );
       snap.curtainRetreatProgress = retreatProg;
-      snap.curtainBottomY = lerp(
-        CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y,
-        CLIMAX_OUTRO_PLAYFIELD_TOP_Y,
-        retreatProg,
-      );
+      snap.curtainBottomY = reducedMotion
+        ? CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y
+        : lerp(
+            CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y,
+            CLIMAX_OUTRO_PLAYFIELD_TOP_Y,
+            retreatProg,
+          );
       snap.curtainAlpha = clamp(curtainAlpha, 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
       snap.bannerAlpha = bannerAlpha;
       snap.crestAlpha = 0;
-      this.updateMotes('tide_recede', actElapsed, actElapsed * 0.001, washColor, peakColor, f);
+      this.updateMotes(
+        'tide_recede',
+        actElapsed,
+        actElapsed * 0.001,
+        washColor,
+        peakColor,
+        qf,
+        reducedMotion,
+      );
       snap.activeMoteCount = CLIMAX_OUTRO_DAWN_MOTE_COUNT;
-      this.syncBanner(banner, bannerAlpha, slideOffsetY, washColor, peakColor, f);
+      this.syncBanner(banner, bannerAlpha, slideOffsetY, washColor, peakColor, qf);
       return;
     }
 
     // Act 3: settlement
     const settleElapsed = Math.max(0, this.settlementElapsedMs);
     const settleFade = smoothstep01(clamp01(settleElapsed / CLIMAX_OUTRO_SETTLEMENT_FADE_MS));
-    const washAlpha = computeDawnWashAlpha('settlement', this.elapsedMs, f);
-    const recedeSec = Math.max(0, this.elapsedMs - CLIMAX_OUTRO_DETONATION_END_MS) * 0.001;
+    const washAlpha = computeDawnWashAlpha('settlement', this.elapsedMs, qf, reducedMotion);
+    const recedeSec = reducedMotion
+      ? 0
+      : Math.max(0, this.elapsedMs - CLIMAX_OUTRO_DETONATION_END_MS) * 0.001;
 
     snap.actElapsedMs = settleElapsed;
     snap.actProgress = settleFade;
@@ -945,9 +1058,17 @@ export class ClimaxVictoryOutroController {
     snap.curtainAlpha = 0;
     snap.bannerAlpha = 0;
     snap.crestAlpha = settleFade;
-    this.updateMotes('settlement', settleElapsed, recedeSec, washColor, peakColor, f);
+    this.updateMotes(
+      'settlement',
+      settleElapsed,
+      recedeSec,
+      washColor,
+      peakColor,
+      qf,
+      reducedMotion,
+    );
     snap.activeMoteCount = CLIMAX_OUTRO_DAWN_MOTE_COUNT;
-    this.syncBanner(banner, 0, 0, washColor, peakColor, f);
+    this.syncBanner(banner, 0, 0, washColor, peakColor, qf);
   }
 
   private clearMotes(): void {
@@ -965,8 +1086,9 @@ export class ClimaxVictoryOutroController {
     washColor: number,
     peakColor: number,
     flash: number,
+    reducedMotion = false,
   ): void {
-    const wrappedSec = recedeSec % 600;
+    const wrappedSec = reducedMotion ? 0 : recedeSec % 600;
     for (let i = 0; i < CLIMAX_OUTRO_DAWN_MOTE_COUNT; i += 1) {
       const baseIdx = i * MOTE_STRIDE;
       const baseX = DAWN_MOTE_TABLE[baseIdx] ?? CLIMAX_OUTRO_CENTER_X;
@@ -979,7 +1101,9 @@ export class ClimaxVictoryOutroController {
 
       const travel = (startFrac * MOTE_VERTICAL_SPAN + riseSpeed * wrappedSec) % MOTE_VERTICAL_SPAN;
       const y = MOTE_MAX_Y - travel;
-      const driftX = Math.sin(TWO_PI * driftHz * wrappedSec + driftPhase) * driftAmp;
+      const driftX = reducedMotion
+        ? 0
+        : Math.sin(TWO_PI * driftHz * wrappedSec + driftPhase) * driftAmp;
       const x = clamp(baseX + driftX, MOTE_MIN_X, MOTE_MAX_X);
 
       // Soft vertical taper near top horizon and bottom defense edge.
@@ -991,7 +1115,8 @@ export class ClimaxVictoryOutroController {
       mote.x = x;
       mote.y = clamp(y, MOTE_MIN_Y, MOTE_MAX_Y);
       mote.radius = radius;
-      mote.alpha = computeMoteAlpha(i, act, actElapsedMs, wrappedSec, flash) * edgeTaper;
+      mote.alpha =
+        computeMoteAlpha(i, act, actElapsedMs, wrappedSec, flash, reducedMotion) * edgeTaper;
       mote.color = washColor;
       mote.coreColor = peakColor;
       mote.visible = mote.alpha > 0.002;
@@ -1041,13 +1166,37 @@ export function drawClimaxTideRecede(
     return;
   }
 
-  const flash =
-    accessibility !== undefined
-      ? resolveFlashFactor(accessibility)
-      : clamp01(finiteOr(snapshot.flashFactor, 1));
-  const washAlpha = computeDawnWashAlpha(snapshot.act, snapshot.elapsedMs, flash);
-  const washColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_FLASH_HEX, flash);
-  const peakColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_PEAK_HEX, flash);
+  const hasFlashOverride = hasFlashAccessibilityField(accessibility);
+  const hasReducedMotionOverride =
+    accessibility !== undefined && typeof accessibility.reducedMotion === 'boolean';
+  const baseFlash = clamp01(finiteOr(snapshot.flashFactor, 1));
+  const baseFlashEnabled =
+    typeof snapshot.flashEnabled === 'boolean' ? snapshot.flashEnabled : baseFlash > 0;
+  const baseFlashIntensity =
+    snapshot.flashIntensity !== undefined && Number.isFinite(snapshot.flashIntensity)
+      ? clamp01(snapshot.flashIntensity)
+      : baseFlash > 0
+        ? baseFlash
+        : 1;
+  const mergedFlashEnabled = hasFlashOverride
+    ? resolveMergedFlashEnabled(baseFlashEnabled, accessibility)
+    : baseFlashEnabled;
+  const mergedFlashIntensity = hasFlashOverride
+    ? resolveMergedFlashIntensity(baseFlashIntensity, accessibility)
+    : baseFlashIntensity;
+  const flash = hasFlashOverride ? (mergedFlashEnabled ? mergedFlashIntensity : 0) : baseFlash;
+  const qf = quantizeFlashMacroStep(flash);
+  const reducedMotion = hasReducedMotionOverride
+    ? accessibility.reducedMotion === true
+    : snapshot.reducedMotion === true;
+  const resumeMotionFromTime =
+    !reducedMotion && hasReducedMotionOverride && snapshot.reducedMotion === true;
+  const washAlpha =
+    hasFlashOverride || hasReducedMotionOverride
+      ? computeDawnWashAlpha(snapshot.act, snapshot.elapsedMs, qf, reducedMotion)
+      : clamp(finiteOr(snapshot.dawnWashAlpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
+  const washColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_FLASH_HEX, qf);
+  const peakColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_PEAK_HEX, qf);
 
   // 1. Non-overlapping golden dawn horizon wash bands (y = 66..820, strictly <= 0.42 peak alpha).
   if (washAlpha > 0.001) {
@@ -1084,12 +1233,21 @@ export function drawClimaxTideRecede(
   }
 
   // 2. Receding ash-curtain sweep retreating upward off the highway (Act 2 only).
+  //    Under reducedMotion, pin bottom edge at CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y for in-place alpha fade.
   const curtainAlpha = clamp(finiteOr(snapshot.curtainAlpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
-  const curtainBottomY = clamp(
-    finiteOr(snapshot.curtainBottomY, CLIMAX_OUTRO_PLAYFIELD_TOP_Y),
-    CLIMAX_OUTRO_PLAYFIELD_TOP_Y,
-    CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y,
-  );
+  const curtainBottomY = reducedMotion
+    ? CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y
+    : resumeMotionFromTime
+      ? lerp(
+          CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y,
+          CLIMAX_OUTRO_PLAYFIELD_TOP_Y,
+          clamp01(finiteOr(snapshot.curtainRetreatProgress, 0)),
+        )
+      : clamp(
+          finiteOr(snapshot.curtainBottomY, CLIMAX_OUTRO_PLAYFIELD_TOP_Y),
+          CLIMAX_OUTRO_PLAYFIELD_TOP_Y,
+          CLIMAX_OUTRO_PLAYFIELD_BOTTOM_Y,
+        );
   if (
     snapshot.act === 'tide_recede' &&
     curtainAlpha > 0.001 &&
@@ -1140,24 +1298,50 @@ export function drawClimaxTideRecede(
   // 3. 18 deterministic rising dawn-ember motes (zero allocation, diamond fillTriangle pairs).
   const motes = snapshot.motes;
   const moteCount = Math.min(motes.length, CLIMAX_OUTRO_DAWN_MOTE_COUNT);
-  const recedeSec =
-    Math.max(0, finiteOr(snapshot.elapsedMs, 0) - CLIMAX_OUTRO_DETONATION_END_MS) * 0.001;
+  const recedeSec = reducedMotion
+    ? 0
+    : Math.max(0, finiteOr(snapshot.elapsedMs, 0) - CLIMAX_OUTRO_DETONATION_END_MS) * 0.001;
   const wrappedSec = recedeSec % 600;
   for (let i = 0; i < moteCount; i += 1) {
     const mote = motes[i];
-    if (!mote || !mote.visible) {
+    if (!mote || (!reducedMotion && !resumeMotionFromTime && !mote.visible)) {
       continue;
     }
-    const mx = clamp(finiteOr(mote.x, CLIMAX_OUTRO_CENTER_X), MOTE_MIN_X, MOTE_MAX_X);
-    const my = clamp(finiteOr(mote.y, MOTE_MAX_Y), MOTE_MIN_Y, MOTE_MAX_Y);
+    const baseIdx = i * MOTE_STRIDE;
+    let mx: number;
+    let my: number;
+    if (reducedMotion) {
+      mx = clamp(DAWN_MOTE_TABLE[baseIdx] ?? CLIMAX_OUTRO_CENTER_X, MOTE_MIN_X, MOTE_MAX_X);
+      my = clamp(
+        MOTE_MAX_Y - (DAWN_MOTE_TABLE[baseIdx + 1] ?? 0.5) * MOTE_VERTICAL_SPAN,
+        MOTE_MIN_Y,
+        MOTE_MAX_Y,
+      );
+    } else if (resumeMotionFromTime) {
+      const baseX = DAWN_MOTE_TABLE[baseIdx] ?? CLIMAX_OUTRO_CENTER_X;
+      const startFrac = DAWN_MOTE_TABLE[baseIdx + 1] ?? 0.5;
+      const riseSpeed = DAWN_MOTE_TABLE[baseIdx + 2] ?? 70;
+      const driftAmp = DAWN_MOTE_TABLE[baseIdx + 3] ?? 8;
+      const driftHz = DAWN_MOTE_TABLE[baseIdx + 4] ?? 0.55;
+      const driftPhase = DAWN_MOTE_TABLE[baseIdx + 5] ?? 0;
+      const travel =
+        (startFrac * MOTE_VERTICAL_SPAN + riseSpeed * wrappedSec) % MOTE_VERTICAL_SPAN;
+      const driftX = Math.sin(TWO_PI * driftHz * wrappedSec + driftPhase) * driftAmp;
+      mx = clamp(baseX + driftX, MOTE_MIN_X, MOTE_MAX_X);
+      my = clamp(MOTE_MAX_Y - travel, MOTE_MIN_Y, MOTE_MAX_Y);
+    } else {
+      mx = clamp(finiteOr(mote.x, CLIMAX_OUTRO_CENTER_X), MOTE_MIN_X, MOTE_MAX_X);
+      my = clamp(finiteOr(mote.y, MOTE_MAX_Y), MOTE_MIN_Y, MOTE_MAX_Y);
+    }
     const r = clamp(finiteOr(mote.radius, 3), 1, 8);
 
     const topFade = clamp01((my - MOTE_MIN_Y) / 44);
     const bottomFade = clamp01((MOTE_MAX_Y - my) / 44);
     const edgeTaper = Math.min(topFade, bottomFade);
     const moteAlpha =
-      accessibility !== undefined
-        ? computeMoteAlpha(i, snapshot.act, snapshot.actElapsedMs, wrappedSec, flash) * edgeTaper
+      hasFlashOverride || hasReducedMotionOverride
+        ? computeMoteAlpha(i, snapshot.act, snapshot.actElapsedMs, wrappedSec, qf, reducedMotion) *
+          edgeTaper
         : clamp(finiteOr(mote.alpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
 
     if (moteAlpha <= 0.002) {
@@ -1176,15 +1360,19 @@ export function drawClimaxTideRecede(
   // 4. Ceremonial Act 2 Title/Subtitle Banner Plate & High-Contrast Golden Trim.
   const bannerAlpha = clamp01(finiteOr(snapshot.bannerAlpha, 0));
   if (snapshot.act === 'tide_recede' && bannerAlpha > 0.001) {
-    const slideY = clamp(finiteOr(snapshot.banner.slideOffsetY, 0), -12, 16);
+    const slideY = reducedMotion
+      ? 0
+      : resumeMotionFromTime
+        ? clamp(computeBannerSlideOffsetY(snapshot.elapsedMs), -12, 16)
+        : clamp(finiteOr(snapshot.banner.slideOffsetY, 0), -12, 16);
     const px = CLIMAX_OUTRO_BANNER_RECT.x;
     const py = CLIMAX_OUTRO_BANNER_RECT.y + slideY;
     const pw = CLIMAX_OUTRO_BANNER_RECT.w;
     const ph = CLIMAX_OUTRO_BANNER_RECT.h;
     const cx = CLIMAX_OUTRO_BANNER_RECT.centerX;
 
-    const trimAlpha = lerp(0.84, 0.96, flash) * bannerAlpha;
-    const accentAlpha = lerp(0.76, 0.92, flash) * bannerAlpha;
+    const trimAlpha = lerp(0.84, 0.96, qf) * bannerAlpha;
+    const accentAlpha = lerp(0.76, 0.92, qf) * bannerAlpha;
 
     // Dark obsidian matte plate providing high contrast for golden typography & trim.
     g.fillStyle(CLIMAX_OUTRO_BANNER_PLATE_HEX, 0.88 * bannerAlpha);
@@ -1255,39 +1443,45 @@ export function drawClimaxVictoryCrest(
     CLIMAX_OUTRO_WORLD_HEIGHT,
   );
   const flash = resolveCrestFlashFactor(input);
+  const qf = quantizeFlashMacroStep(flash);
+  const reducedMotion =
+    typeof input?.reducedMotion === 'boolean'
+      ? input.reducedMotion
+      : input?.accessibility?.reducedMotion === true;
   const timeSec = (sanitizeDtMs(finiteOr(input?.visualTimeMs, 0)) % 600_000) * 0.001;
 
   const bodyColor = lerpColorHex(
     CLIMAX_OUTRO_CREST_BODY_STEADY_HEX,
     CLIMAX_OUTRO_CREST_BODY_FLASH_HEX,
-    flash,
+    qf,
   );
   const trimColor = lerpColorHex(
     CLIMAX_OUTRO_CREST_TRIM_STEADY_HEX,
     CLIMAX_OUTRO_CREST_TRIM_FLASH_HEX,
-    flash,
+    qf,
   );
   const jewelColor = lerpColorHex(
     CLIMAX_OUTRO_CREST_JEWEL_STEADY_HEX,
     CLIMAX_OUTRO_CREST_JEWEL_FLASH_HEX,
-    flash,
+    qf,
   );
 
   // 1. Soft golden dawn aura behind the crown (photosensitive-safe <= 0.27 <= 0.42, steady at 0%).
-  const haloPulse =
-    0.03 * flash * (0.5 + 0.5 * Math.sin(TWO_PI * CREST_HALO_PULSE_HZ * timeSec));
+  const haloPulse = reducedMotion
+    ? 0
+    : 0.03 * qf * (0.5 + 0.5 * Math.sin(TWO_PI * CREST_HALO_PULSE_HZ * timeSec));
   const haloAlpha = Math.min(
     CLIMAX_OUTRO_MAX_WASH_ALPHA,
-    (lerp(0.12, 0.24, flash) + haloPulse) * baseAlpha,
+    (lerp(0.12, 0.24, qf) + haloPulse) * baseAlpha,
   );
   if (haloAlpha > 0.001) {
     g.fillStyle(trimColor, haloAlpha);
     fillEllipseFan12(g, cx, cy, 56 * scale, 22 * scale);
   }
 
-  const bodyAlpha = lerp(0.88, 0.96, flash) * baseAlpha;
-  const trimAlpha = lerp(0.9, 0.98, flash) * baseAlpha;
-  const jewelAlpha = lerp(0.92, 1.0, flash) * baseAlpha;
+  const bodyAlpha = lerp(0.88, 0.96, qf) * baseAlpha;
+  const trimAlpha = lerp(0.9, 0.98, qf) * baseAlpha;
+  const jewelAlpha = lerp(0.92, 1.0, qf) * baseAlpha;
 
   // 2. Symmetrical swept armored wings flanking the victory crown (body gold).
   g.fillStyle(bodyColor, bodyAlpha);

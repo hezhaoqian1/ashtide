@@ -32,6 +32,9 @@ export type {
   CardEffect,
   RuleHook,
   DraftPolicy,
+  DraftableCardDef,
+  DraftCategoryBalanceMode,
+  CardEligibilityContext,
   UpgradeCardDef,
   AshlingArchetype,
   AshlingDef,
@@ -62,6 +65,9 @@ export { TURRETS, TURRET_BY_ID } from './turrets.ts';
 export { UPGRADE_CARDS, CARD_BY_ID } from './cards.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from './tunings.ts';
 export {
+  canDraftCard,
+  hasBuildBurnSource,
+  hasBuildStatusSource,
   filterEligibleCards,
   generateDraftOffer,
   getTideDraftKind,
@@ -69,9 +75,11 @@ export {
 } from './draft.ts';
 export { ASHLINGS, ASHLING_BY_ID } from './enemies.ts';
 export {
+  DEFAULT_BOSS_WARNING_LEAD_TICKS,
   TIDEBRINGERS,
   TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   getTidebringerPresentation,
+  getTidebringerWarningLeadTicks,
 } from './tidebringers.ts';
 export { TIDES } from './tides.ts';

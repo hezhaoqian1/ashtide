@@ -232,9 +232,10 @@ describe('Vite QA & production Phaser-slim configuration parity ([Audit-7f82b90 
 
     const rawMainSource = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
     const strippedMainSource = stripJsComments(rawMainSource);
-    const configBlockMatch = /const\s+config\s*:\s*Phaser\.Types\.Core\.GameConfig\s*=\s*\{([\s\S]*?)\n\};/.exec(
-      strippedMainSource,
-    );
+    const configBlockMatch =
+      /(?:const\s+config\s*:\s*Phaser\.Types\.Core\.GameConfig\s*=\s*\{|export\s+function\s+createPhaserGameConfig[\s\S]*?:\s*Phaser\.Types\.Core\.GameConfig\s*\{\s*return\s*\{)([\s\S]*?)\n\s*\};/.exec(
+        strippedMainSource,
+      );
     expect(configBlockMatch).not.toBeNull();
     const configBody = configBlockMatch![1]!;
     const audioBlock = extractTopLevelObjectBlock(configBody, 'audio');
