@@ -1004,6 +1004,19 @@ function validateCardEffect(
       if (!isFiniteNum(effect.hullHealOnBreak) || effect.hullHealOnBreak < 0 || effect.hullHealOnBreak > 4 + 1e-9) {
         errors.push(`${cardContext}[armor_break_salvage_surge]: hullHealOnBreak must be in [0, 4]`);
       }
+      if (effect.maxHealPerTide !== undefined) {
+        const minValidCap = isFiniteNum(effect.hullHealOnBreak) && effect.hullHealOnBreak > 0 ? effect.hullHealOnBreak : 1;
+        if (
+          !isFiniteNum(effect.maxHealPerTide) ||
+          !Number.isInteger(effect.maxHealPerTide) ||
+          effect.maxHealPerTide < minValidCap ||
+          effect.maxHealPerTide > 36
+        ) {
+          errors.push(
+            `${cardContext}[armor_break_salvage_surge]: optional maxHealPerTide (${String(effect.maxHealPerTide)}) must be an integer in [${minValidCap}, 36]`,
+          );
+        }
+      }
       const hasDownside =
         isFiniteNum(effect.extraArmoredPerTide) &&
         Number.isInteger(effect.extraArmoredPerTide) &&
@@ -8080,6 +8093,59 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  // [Commit 5Y / R42-COPY-1] Core 20 conflict-copy completeness monitor (Core-vs-Core ruleHook + all-pool hover cardVisualMeta.detailSummary)
+  {
+    const coreCardIds = new Set(bundle.cards.filter((c) => c !== undefined && c !== null).map((c) => c.id));
+    const coreRuleOmissions: string[] = [];
+    const coreDetailOmissions: string[] = [];
+    for (const coreCard of bundle.cards) {
+      if (coreCard === undefined || coreCard === null) continue;
+      const corePartnerNames: string[] = [];
+      const allPartnerNames: string[] = [];
+      const seenAll = new Set<string>();
+      for (const other of allCardById.values()) {
+        if (other.id === coreCard.id || seenAll.has(other.id)) continue;
+        const hasConflict =
+          (conflictPairsByCard.get(coreCard.id)?.has(other.id) ?? false) ||
+          (isNonEmptyString(coreCard.draftPolicy.exclusiveGroup) &&
+            other.draftPolicy.exclusiveGroup === coreCard.draftPolicy.exclusiveGroup);
+        if (hasConflict && isNonEmptyString(other.name)) {
+          seenAll.add(other.id);
+          allPartnerNames.push(other.name);
+          if (coreCardIds.has(other.id)) {
+            corePartnerNames.push(other.name);
+          }
+        }
+      }
+      if (corePartnerNames.length > 0) {
+        const ruleText = `${coreCard.ruleHook.ruleChangeSummary ?? ''} ${coreCard.ruleHook.tradeoffSummary ?? ''}`;
+        const missingCoreRule = corePartnerNames.filter((name) => !ruleText.includes(name));
+        if (missingCoreRule.length > 0) {
+          coreRuleOmissions.push(`${coreCard.id}(missing: ${missingCoreRule.join('/')})`);
+        }
+      }
+      if (allPartnerNames.length > 0) {
+        const meta = bundle.cardVisualMeta?.[coreCard.id];
+        if (meta !== undefined && meta !== null && isNonEmptyString(meta.detailSummary)) {
+          const missingDetail = allPartnerNames.filter((name) => !meta.detailSummary.includes(name));
+          if (missingDetail.length > 0) {
+            coreDetailOmissions.push(`${coreCard.id}(missing: ${missingDetail.join('/')})`);
+          }
+        }
+      }
+    }
+    if (coreRuleOmissions.length > 0 || coreDetailOmissions.length > 0) {
+      const parts: string[] = [];
+      if (coreRuleOmissions.length > 0) {
+        parts.push(`core ruleHook summary omissions (${coreRuleOmissions.length}): [${coreRuleOmissions.join('; ')}]`);
+      }
+      if (coreDetailOmissions.length > 0) {
+        parts.push(`hover detailSummary omissions (${coreDetailOmissions.length}): [${coreDetailOmissions.join('; ')}]`);
+      }
+      warnings.push(`core conflict-copy omissions: ${parts.join('; ')}`);
+    }
+  }
+
   if (bundle.cardVisualMeta !== undefined) {
     for (const id of allCardById.keys()) {
       if (bundle.cardVisualMeta[id] === undefined) {
@@ -8973,6 +9039,147 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!(scheduledTidesByPair.get(pairKey)?.has(variant.debutTide) ?? false)) {
           errors.push(
             `eliteVariant[${variant.id}]: registered debutTide ${variant.debutTide} has no matching "${pairKey}" entry in bundle.eliteSchedule[${variant.debutTide}]`,
+          );
+        }
+      }
+    }
+  }
+
+  // [Commit 5Y / R42-BAL-1] Per-tide shield-break heal budget check for armor_break_salvage_surge across live species, replacements, shield-granting elites, and Tidebringers
+  if (Array.isArray(bundle.tides) && bundle.tides.length > 0) {
+    const bossByTideNum = new Map<number, TidebringerDef>();
+    for (const tb of Array.isArray(bundle.tidebringers) ? bundle.tidebringers : []) {
+      if (tb !== undefined && tb !== null && isFiniteNum(tb.tideNumber)) {
+        bossByTideNum.set(tb.tideNumber, tb);
+      }
+    }
+    const baseShieldedByTide = new Map<number, number>();
+    for (const tide of bundle.tides) {
+      if (tide === undefined || tide === null || !isFiniteNum(tide.tideNumber)) continue;
+      const counts = new Map<string, number>();
+      if (Array.isArray(tide.groups)) {
+        for (const g of tide.groups) {
+          if (g !== undefined && g !== null && isFiniteNum(g.count) && g.count > 0) {
+            counts.set(g.ashlingId, (counts.get(g.ashlingId) ?? 0) + g.count);
+          }
+        }
+      }
+      const rep = bundle.expansionTideReplacements?.[tide.tideNumber];
+      if (rep !== undefined && rep !== null && typeof rep === 'object') {
+        if (rep.reduceCounts !== undefined && rep.reduceCounts !== null && typeof rep.reduceCounts === 'object') {
+          for (const [aid, reduceBy] of Object.entries(rep.reduceCounts)) {
+            if (isFiniteNum(reduceBy) && reduceBy > 0) {
+              counts.set(aid, Math.max(0, (counts.get(aid) ?? 0) - reduceBy));
+            }
+          }
+        }
+        if (Array.isArray(rep.addGroups)) {
+          for (const ag of rep.addGroups) {
+            if (ag !== undefined && ag !== null && isFiniteNum(ag.count) && ag.count > 0) {
+              counts.set(ag.ashlingId, (counts.get(ag.ashlingId) ?? 0) + ag.count);
+            }
+          }
+        }
+      }
+      let shielded = 0;
+      for (const [aid, cnt] of counts.entries()) {
+        const ash = allAshlingsById.get(aid);
+        if (ash !== undefined && isFiniteNum(ash.shield) && ash.shield > 0) {
+          shielded += cnt;
+        }
+      }
+      const eliteEntriesRaw = bundle.eliteSchedule?.[tide.tideNumber];
+      const eliteEntries = Array.isArray(eliteEntriesRaw) ? eliteEntriesRaw : [];
+      const replacedRemainingBySpecies = new Map<string, number>(counts);
+      for (const el of eliteEntries) {
+        if (el === undefined || el === null || !isFiniteNum(el.count) || el.count <= 0) continue;
+        const ash = allAshlingsById.get(el.ashlingId);
+        const baseHasShield = ash !== undefined && isFiniteNum(ash.shield) && ash.shield > 0;
+        const affixDef = eliteAffixById.get(el.affixId);
+        // Live sim (src/sim/ashlings.ts:757-777): shieldMultiplier only scales existing shields; only grantShieldHpRatio > 0 grants shields to unshielded enemies (bastion/fission fallback if eliteAffixes omitted).
+        const affixGrantsShieldToUnshielded =
+          affixDef !== undefined
+            ? isFiniteNum(affixDef.grantShieldHpRatio) && affixDef.grantShieldHpRatio > 0
+            : el.affixId === 'bastion' || el.affixId === 'fission';
+        const availForSpecies = replacedRemainingBySpecies.get(el.ashlingId) ?? 0;
+        const rawReplaced = isFiniteNum(el.replaceBaseCount) && el.replaceBaseCount > 0 ? el.replaceBaseCount : 0;
+        const replaced = Math.min(availForSpecies, rawReplaced);
+        replacedRemainingBySpecies.set(el.ashlingId, Math.max(0, availForSpecies - replaced));
+        if (!baseHasShield && affixGrantsShieldToUnshielded) {
+          shielded += el.count;
+        } else if (baseHasShield && el.count !== replaced) {
+          shielded = Math.max(0, shielded + el.count - replaced);
+        }
+      }
+      const tb = bossByTideNum.get(tide.tideNumber);
+      if (tb !== undefined && Array.isArray(tb.phases)) {
+        const tbPhases: readonly TidebringerDef['phases'][number][] = tb.phases;
+        for (const phase of tbPhases) {
+          if (phase === undefined || phase === null) continue;
+          if (isFiniteNum(phase.shieldGrantRatio) && phase.shieldGrantRatio > 0) {
+            shielded += 1;
+          }
+          const summonOv = bundle.tidebringerExpansionSummonOverrides?.[tb.id]?.[phase.phaseIndex] ?? phase.summon;
+          if (
+            summonOv !== undefined &&
+            summonOv !== null &&
+            isFiniteNum(summonOv.maxTotalSummons) &&
+            summonOv.maxTotalSummons > 0
+          ) {
+            const sumAsh = allAshlingsById.get(summonOv.ashlingId);
+            if (sumAsh !== undefined && isFiniteNum(sumAsh.shield) && sumAsh.shield > 0) {
+              shielded += summonOv.maxTotalSummons;
+            }
+          }
+        }
+      }
+      baseShieldedByTide.set(tide.tideNumber, shielded);
+    }
+    const salvageCards: readonly { readonly id: string; readonly effects: readonly unknown[] }[] = [
+      ...bundle.cards
+        .filter((c) => c !== undefined && c !== null && Array.isArray(c.ruleHook?.effects))
+        .map((c) => ({ id: c.id, effects: c.ruleHook.effects as readonly unknown[] })),
+      ...Array.from(expansionCardMap.values())
+        .filter((c) => c !== undefined && c !== null && Array.isArray(c.ruleHook?.effects))
+        .map((c) => ({ id: c.id, effects: c.ruleHook.effects as readonly unknown[] })),
+    ];
+    for (const card of salvageCards) {
+      for (const rawEff of card.effects) {
+        if (rawEff === undefined || rawEff === null || typeof rawEff !== 'object') continue;
+        const eff = rawEff as Partial<Extract<CardEffect, { kind: 'armor_break_salvage_surge' }>>;
+        if (eff.kind !== 'armor_break_salvage_surge') continue;
+        if (!isFiniteNum(eff.hullHealOnBreak) || eff.hullHealOnBreak <= 0) continue;
+        const hasExplicitCap = eff.maxHealPerTide !== undefined;
+        const validCap =
+          hasExplicitCap &&
+          isFiniteNum(eff.maxHealPerTide) &&
+          Number.isInteger(eff.maxHealPerTide) &&
+          eff.maxHealPerTide >= eff.hullHealOnBreak &&
+          eff.maxHealPerTide <= 36;
+        // Skip duplicate/contradictory monitor warning if maxHealPerTide was supplied with an invalid value (already hard-errored in validateCardEffect).
+        if (hasExplicitCap && !validCap) continue;
+        let peakUncappedHeal = 0;
+        let peakTide = 0;
+        for (const [tideNum, baseShielded] of baseShieldedByTide.entries()) {
+          const extraArmored =
+            isFiniteNum(eff.extraArmoredPerTide) &&
+            eff.extraArmoredPerTide > 0 &&
+            isFiniteNum(eff.minExtraTide) &&
+            tideNum >= eff.minExtraTide
+              ? eff.extraArmoredPerTide
+              : 0;
+          const totalHeal = (baseShielded + extraArmored) * eff.hullHealOnBreak;
+          if (totalHeal > peakUncappedHeal) {
+            peakUncappedHeal = totalHeal;
+            peakTide = tideNum;
+          }
+        }
+        const effectivePeakHeal = validCap
+          ? Math.min(peakUncappedHeal, eff.maxHealPerTide as number)
+          : peakUncappedHeal;
+        if (effectivePeakHeal > 24 + 1e-9) {
+          warnings.push(
+            `card[${card.id}][armor_break_salvage_surge]: ${validCap ? `capped (${eff.maxHealPerTide})` : 'uncapped'} per-tide shield-break heal reaches +${effectivePeakHeal.toFixed(0)} HP on Tide ${peakTide} (> 24 HP/tide sustain cap; set maxHealPerTide <= 24)`,
           );
         }
       }
