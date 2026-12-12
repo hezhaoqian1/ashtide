@@ -3573,7 +3573,11 @@ describe('Playtest Harness Regression Suite', () => {
       const boundaryEndEvt = boundaryBox.notifications.find((n) => n['type'] === 'end-phase-enter');
       expect(boundaryEndEvt).toBeDefined();
       expect(boundaryEndEvt?.['frame']).toBe(9);
-      expect(boundaryBox.getResult().heapTimeline).toEqual([{ frame: 9, usedMb: 30 }]);
+      // [R73-4] end-phase-enter frame parity (9) stays intact while warmup/0-measured-frame defeat
+      // must NOT leak pre-measurement boot heap into heapTimeline/heapSamplesMb.
+      const boundaryRes = boundaryBox.getResult();
+      expect(boundaryRes.heapTimeline).toEqual([]);
+      expect(boundaryRes.heapSamplesMb).toEqual([]);
 
       // Case C (P1-2): defeat inside warmup (warmupFrames=10, defeat on frame 5, 60-frame settle)
       const earlyBox = createHarnessSandbox({
@@ -3614,8 +3618,10 @@ describe('Playtest Harness Regression Suite', () => {
       expect(earlyEndEvt).toBeDefined();
       expect(earlyEndEvt?.['frame']).toBe(4);
       expect(Number(earlyEndEvt?.['frame'])).toBeLessThanOrEqual(earlyRes.renderedFrames);
-      expect(earlyRes.heapTimeline).toEqual([{ frame: 4, usedMb: 32 }]);
-      expect(earlyRes.heapSamplesMb).toEqual([32]);
+      // [R73-4] end-phase-enter frame parity (4) stays intact while warmup/0-measured-frame defeat
+      // must NOT leak pre-measurement boot heap into heapTimeline/heapSamplesMb.
+      expect(earlyRes.heapTimeline).toEqual([]);
+      expect(earlyRes.heapSamplesMb).toEqual([]);
     });
 
     it('[R30-1] browser-harness waits through 793ec6b 3-act T20 Grand Climax Outro (210 outro + 56 roll = 266 frames) on BOTH full run and ?tide=20 dev-jump', () => {
