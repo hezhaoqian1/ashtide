@@ -219,6 +219,9 @@ export interface TelegraphDrawOptions {
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI * 0.5;
 const BACKING_HALF_PAD_PX = TELEGRAPH_BACKING_PAD_PX * 0.5;
+const MIN_SEGMENT_LEN_PX = 1e-4;
+const COS_PI_8 = Math.cos(Math.PI / 8);
+const SIN_PI_8 = Math.sin(Math.PI / 8);
 const INCOMING_BARB_SPREAD_RAD = (32 * Math.PI) / 180;
 const INCOMING_BARB_COS = Math.cos(INCOMING_BARB_SPREAD_RAD);
 const INCOMING_BARB_SIN = Math.sin(INCOMING_BARB_SPREAD_RAD);
@@ -786,17 +789,17 @@ function fillPaddedSegmentBatched(
   scratch: FillStyleBatchScratch,
   clipBounds: TelegraphClipBounds,
 ): boolean {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > MIN_SEGMENT_LEN_PX)) {
+    return false;
+  }
   let sx0 = x0;
   let sy0 = y0;
   let sx1 = x1;
   let sy1 = y1;
   if (endPadPx > 0) {
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const len = Math.hypot(dx, dy);
-    if (!Number.isFinite(len) || !(len > 1e-4)) {
-      return false;
-    }
     const ux = (dx / len) * endPadPx;
     const uy = (dy / len) * endPadPx;
     sx0 -= ux;
@@ -887,6 +890,221 @@ function fillChevronBatched(
     emitted = true;
   }
   return emitted;
+}
+
+// ---------------------------------------------------------------------------
+// Zero-GC O(1) Foreground Pre-Cull Guards (Zero Orphan Backing on Grazing Cues)
+// ---------------------------------------------------------------------------
+
+function canAreaBlastForegroundOverlap(
+  cx: number,
+  cy: number,
+  radius: number,
+  progress: number,
+  urgencyWeight: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  const outerFgW = 2.4 + 0.6 * urgencyWeight;
+  const innerFgW = 2.0 + 0.5 * progress + 0.3 * urgencyWeight;
+  const tickFgHalfW = (2.1 + 0.35 * urgencyWeight) * 0.5;
+  const outerRingR = radius + outerFgW * 0.5 * SEC_16;
+  const innerRingR = radius * (0.92 - 0.78 * progress) + innerFgW * 0.5 * SEC_12;
+  const cardinalOut = radius + Math.min(6, Math.max(radius * 0.1, Math.min(3, radius * 0.25)));
+  const diagOut = radius + Math.min(3.5, Math.max(radius * 0.05, Math.min(1.8, radius * 0.14)));
+  const fgExtent = Math.max(outerRingR, innerRingR, cardinalOut);
+  if (!Number.isFinite(fgExtent)) {
+    return false;
+  }
+  if (
+    cx + fgExtent <= minX ||
+    cx - fgExtent >= maxX ||
+    cy + fgExtent <= minY ||
+    cy - fgExtent >= maxY
+  ) {
+    return false;
+  }
+  // Exact corner-quadrant circle-vs-AABB cull so corner-grazing cues never emit orphan dark backing
+  const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
+  const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
+  const dx = Math.abs(cx - nearX);
+  const dy = Math.abs(cy - nearY);
+  if (dx > 0 && dy > 0) {
+    const cornerR =
+      dx > tickFgHalfW && dy > tickFgHalfW
+        ? Math.max(outerRingR, innerRingR, Math.hypot(diagOut, tickFgHalfW))
+        : Math.max(outerRingR, innerRingR, Math.hypot(cardinalOut, tickFgHalfW));
+    if (dx * dx + dy * dy >= cornerR * cornerR) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function canLaneChargeForegroundOverlap(
+  cx: number,
+  topY: number,
+  width: number,
+  laneLength: number,
+  progress: number,
+  urgencyWeight: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  const halfW = width * 0.5;
+  const botY = topY + laneLength;
+  if (!Number.isFinite(halfW) || !Number.isFinite(botY)) {
+    return false;
+  }
+
+  const railFgW = 2.4 + 0.6 * urgencyWeight;
+  const railHalfW = railFgW * 0.5;
+  const capFgHalfW = (2.0 + 0.4 * urgencyWeight) * 0.5;
+  const capLen = Math.min(halfW * 0.46, 12);
+
+  const hasRails = laneLength > MIN_SEGMENT_LEN_PX;
+  const hasCaps = capLen >= 2 && capLen > MIN_SEGMENT_LEN_PX;
+  const innerHalfW = halfW - railHalfW - 3.2;
+  const hasChevrons = innerHalfW >= 2.5 && laneLength >= 14;
+  if (!hasRails && !hasCaps && !hasChevrons) {
+    return false;
+  }
+
+  const xPad = hasRails ? railHalfW : 0;
+  const fgMinX = cx - halfW - xPad;
+  const fgMaxX = cx + halfW + xPad;
+  let fgMinY = hasCaps ? topY - capFgHalfW : topY;
+  let fgMaxY = hasCaps ? botY + capFgHalfW : botY;
+
+  if (hasChevrons) {
+    const chevHalfW = Math.min(innerHalfW, Math.max(3.5, halfW * 0.62));
+    const chevH = Math.min(laneLength * 0.22, Math.max(4.5, chevHalfW * 0.58));
+    const chevronCount = laneLength >= 96 ? 3 : laneLength >= 48 ? 2 : 1;
+    const spacing = Math.min(laneLength * 0.19, Math.max(chevH + 5, 18));
+    const formationH = chevH + (chevronCount - 1) * spacing;
+    const padTop = Math.min(6, laneLength * 0.08);
+    const padBot = Math.min(6, laneLength * 0.08);
+    const travelSpan = Math.max(0, laneLength - padTop - padBot - formationH);
+    const headTipY = topY + padTop + formationH + travelSpan * progress;
+    const chevFgW = 2.1 + 0.45 * urgencyWeight + 0.3 * progress;
+    const vt = (chevFgW * 0.5 * Math.hypot(chevHalfW, chevH)) / chevHalfW;
+    const chevMinY = headTipY - (chevronCount - 1) * spacing - chevH - vt;
+    const chevMaxY = headTipY + vt;
+    if (chevMinY < fgMinY) fgMinY = chevMinY;
+    if (chevMaxY > fgMaxY) fgMaxY = chevMaxY;
+  }
+
+  return fgMaxX > minX && fgMinX < maxX && fgMaxY > minY && fgMinY < maxY;
+}
+
+function canRangedDropForegroundOverlap(
+  cx: number,
+  cy: number,
+  radius: number,
+  progress: number,
+  incomingAngleRad: number,
+  urgencyWeight: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  const outerFgW = 2.2 + 0.55 * urgencyWeight;
+  const innerFgW = 1.9 + 0.45 * progress + 0.3 * urgencyWeight;
+  const indicatorFgW = 2.1 + 0.35 * urgencyWeight;
+  const octOuterR = radius + outerFgW * 0.5 * SEC_8;
+  // Exact horizontal/vertical half-extent of the pi/8-rotated chamfered octagon
+  const octExtent = octOuterR * COS_PI_8;
+  const diamondExtent = radius * (0.84 - 0.7 * progress) + innerFgW * 0.5 * SEC_4;
+  const dotR = Math.min(2.8, Math.max(0.5, radius * 0.085));
+  const baseExtent = Math.max(octExtent, diamondExtent, dotR);
+  if (!Number.isFinite(baseExtent)) {
+    return false;
+  }
+
+  // 1. Check base octagon + inner diamond + bullseye dot (including exact 45-deg L1 corner chamfer plane)
+  if (
+    cx + baseExtent > minX &&
+    cx - baseExtent < maxX &&
+    cy + baseExtent > minY &&
+    cy - baseExtent < maxY
+  ) {
+    const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
+    const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
+    const dx = Math.abs(cx - nearX);
+    const dy = Math.abs(cy - nearY);
+    if (dx === 0 || dy === 0) {
+      return true;
+    }
+    const chamferLimit = Math.max(octOuterR * (COS_PI_8 + SIN_PI_8), diamondExtent, dotR);
+    if (dx + dy < chamferLimit) {
+      return true;
+    }
+  }
+
+  // 2. Check exact butt-capped quad extents of incoming shaft & twin arrowhead barbs independently
+  const dirX = Math.cos(incomingAngleRad);
+  const dirY = Math.sin(incomingAngleRad);
+  const tipDist = radius * 0.96;
+  const tailDist = radius + Math.min(18, Math.max(radius * 0.46, Math.min(8, radius * 0.7)));
+  const tipX = cx + dirX * tipDist;
+  const tipY = cy + dirY * tipDist;
+  const tailX = cx + dirX * tailDist;
+  const tailY = cy + dirY * tailDist;
+
+  if (tailDist - tipDist > MIN_SEGMENT_LEN_PX) {
+    const indHalfW = indicatorFgW * 0.5;
+    const nx = Math.abs(dirY) * indHalfW;
+    const ny = Math.abs(dirX) * indHalfW;
+    if (
+      Math.max(tipX, tailX) + nx > minX &&
+      Math.min(tipX, tailX) - nx < maxX &&
+      Math.max(tipY, tailY) + ny > minY &&
+      Math.min(tipY, tailY) - ny < maxY
+    ) {
+      return true;
+    }
+  }
+
+  const barbLen = Math.min(8, Math.max(radius * 0.24, Math.min(4.5, radius * 0.36)));
+  if (barbLen > MIN_SEGMENT_LEN_PX) {
+    const barbHalfW = indicatorFgW * 0.9 * 0.5;
+    const b1x = dirX * INCOMING_BARB_COS - dirY * INCOMING_BARB_SIN;
+    const b1y = dirX * INCOMING_BARB_SIN + dirY * INCOMING_BARB_COS;
+    const e1x = tipX + b1x * barbLen;
+    const e1y = tipY + b1y * barbLen;
+    const n1x = Math.abs(b1y) * barbHalfW;
+    const n1y = Math.abs(b1x) * barbHalfW;
+    if (
+      Math.max(tipX, e1x) + n1x > minX &&
+      Math.min(tipX, e1x) - n1x < maxX &&
+      Math.max(tipY, e1y) + n1y > minY &&
+      Math.min(tipY, e1y) - n1y < maxY
+    ) {
+      return true;
+    }
+
+    const b2x = dirX * INCOMING_BARB_COS + dirY * INCOMING_BARB_SIN;
+    const b2y = -dirX * INCOMING_BARB_SIN + dirY * INCOMING_BARB_COS;
+    const e2x = tipX + b2x * barbLen;
+    const e2y = tipY + b2y * barbLen;
+    const n2x = Math.abs(b2y) * barbHalfW;
+    const n2y = Math.abs(b2x) * barbHalfW;
+    if (
+      Math.max(tipX, e2x) + n2x > minX &&
+      Math.min(tipX, e2x) - n2x < maxX &&
+      Math.max(tipY, e2y) + n2y > minY &&
+      Math.min(tipY, e2y) - n2y < maxY
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1468,7 +1686,13 @@ export function drawTelegraphCue(
         return false;
       }
       laneLength = spec.endY - spec.y;
+      if (!Number.isFinite(laneLength) || !(laneLength > 0)) {
+        return false;
+      }
     } else {
+      return false;
+    }
+    if (!Number.isFinite(spec.y + laneLength)) {
       return false;
     }
   } else if (kind === 'ranged_drop') {
@@ -1500,6 +1724,50 @@ export function drawTelegraphCue(
     rawAlpha,
   );
   if (!(tone.fgAlpha > 0) || !(tone.backingAlpha > 0)) {
+    return false;
+  }
+
+  // O(1) zero-GC foreground pre-cull BEFORE Pass 1: prevents grazing off-highway cues
+  // from emitting orphan dark `#0d1015` curb backing when foreground cannot intersect clipBounds.
+  const canOverlapFg =
+    kind === 'area_blast'
+      ? canAreaBlastForegroundOverlap(
+          spec.x,
+          spec.y,
+          radius,
+          spec.progress,
+          tone.urgencyWeight,
+          minX,
+          maxX,
+          minY,
+          maxY,
+        )
+      : kind === 'lane_charge'
+        ? canLaneChargeForegroundOverlap(
+            spec.x,
+            spec.y,
+            width,
+            laneLength,
+            spec.progress,
+            tone.urgencyWeight,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          )
+        : canRangedDropForegroundOverlap(
+            spec.x,
+            spec.y,
+            radius,
+            spec.progress,
+            incomingAngle,
+            tone.urgencyWeight,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          );
+  if (!canOverlapFg) {
     return false;
   }
 

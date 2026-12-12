@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getFastWebGLGraphicsBatchStats,
+  installFastWebGLGraphicsBatch,
+} from '../src/render/fastGraphicsBatch.ts';
+import {
   ASH_WARDER_AURA_MAX_FILL_ALPHA,
   ASH_WARDER_FLASH_TEAL_HEX,
   BULWARK_AURA_MAX_FILL_ALPHA,
@@ -115,6 +119,10 @@ const ALL_BACKED_SURFACES = [
   {
     label: '2x Ash Warder aura over #bc8025',
     rgb: stack2xAura(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, 0xbc8025),
+  },
+  {
+    label: '2x Bulwark cyan aura over #bc8025',
+    rgb: stack2xAura(BULWARK_FLASH_CYAN_HEX, BULWARK_AURA_MAX_FILL_ALPHA, 0xbc8025),
   },
 ] as const;
 
@@ -962,6 +970,77 @@ describe('Strict Highway Clipping Containment & Zero NaN', () => {
       expect(c2d.fillStyleCalls).toBe(0);
     }
   });
+
+  it('[P2] pre-culls grazing off-highway cues (0.5..1.2px outside clipBounds) with 0 orphan backing, 0 fillStyle, and drawnCount === 0 across all 3 kinds', () => {
+    const bounds = TELEGRAPH_DEFAULT_CLIP_BOUNDS; // minX=50, maxX=490, minY=74, maxY=826
+    const grazingSpecs: readonly TelegraphCueSpec[] = [
+      // Exact audit repro: lane_charge left rail fg edge at 521.5 - 30 - 1.2 = 490.3 (>= 490), backing would reach 489.1
+      { kind: 'lane_charge', x: 521.5, y: 200, width: 60, length: 200, progress: 0.5 },
+      // Left-curb grazing lane_charge: right rail fg edge at 18.5 + 30 + 1.2 = 49.7 (<= 50), backing would reach 50.9
+      { kind: 'lane_charge', x: 18.5, y: 200, width: 60, length: 200, progress: 0.5 },
+      // Exact audit repro: area_blast outer tick at 534.5 - 44 = 490.5 (>= 490), backing would reach 489.3
+      { kind: 'area_blast', x: 534.5, y: 400, radius: 40, progress: 0.5 },
+      // Corner-grazing area_blast: AABB overlaps top-right corner, circle distance > fgExtent, backing would reach corner
+      { kind: 'area_blast', x: 490 + 31.4, y: 74 - 31.4, radius: 40, progress: 0.5 },
+      // Right-curb grazing ranged_drop: octagon flat fg edge at 517.5 - (28*cos(pi/8)+1.1) = 490.53 (>= 490), backing would reach 489.33
+      { kind: 'ranged_drop', x: 517.5, y: 400, radius: 28, progress: 0.5, incomingAngleRad: -Math.PI / 2 },
+      // Corner-grazing ranged_drop: AABB overlaps top-right corner, 45-deg chamfer L1 dist 39.0 > 38.14 (fg), backing would reach 39.84
+      { kind: 'ranged_drop', x: 490 + 19.5, y: 74 - 19.5, radius: 28, progress: 0.5, incomingAngleRad: -Math.PI / 2 },
+      // Top-edge grazing ranged_drop with downward incoming indicator tip at 74 - 0.5 = 73.5 (<= 74), backing endPad would reach 74.7
+      {
+        kind: 'ranged_drop',
+        x: 270,
+        y: bounds.minY - (28 + 28 * 0.46) - 0.5,
+        radius: 28,
+        progress: 0.5,
+        incomingAngleRad: Math.PI / 2,
+      },
+    ];
+
+    for (let i = 0; i < grazingSpecs.length; i += 1) {
+      const spec = grazingSpecs[i]!;
+      const wg = new WebGLRecordingGraphics();
+      const c2d = new Canvas2DRecordingGraphics();
+
+      expect(
+        drawTelegraphCue(wg, spec, {
+          clipBounds: bounds,
+          flashVisible: true,
+          flashIntensity: 1,
+          timeMs: 166,
+        }),
+        `grazing[${i}] ${spec.kind} WebGL`,
+      ).toBe(false);
+      expect(
+        drawTelegraphCue(c2d, spec, {
+          clipBounds: bounds,
+          flashVisible: true,
+          flashIntensity: 1,
+          timeMs: 166,
+        }),
+        `grazing[${i}] ${spec.kind} Canvas2D`,
+      ).toBe(false);
+
+      expect(wg.triangles.length, `grazing[${i}] ${spec.kind} WebGL 0 orphan tris`).toBe(0);
+      expect(wg.fillStyleCalls, `grazing[${i}] ${spec.kind} WebGL 0 fillStyle`).toBe(0);
+      expect(c2d.polygons.length, `grazing[${i}] ${spec.kind} Canvas2D 0 orphan polys`).toBe(0);
+      expect(c2d.fillStyleCalls, `grazing[${i}] ${spec.kind} Canvas2D 0 fillStyle`).toBe(0);
+    }
+
+    // Batch check: all grazing cues together must emit 0 primitives, 0 fillStyle calls, and return drawnCount === 0
+    const wgBatch = new WebGLRecordingGraphics();
+    const c2dBatch = new Canvas2DRecordingGraphics();
+    expect(
+      drawTelegraphCueBatch(wgBatch, grazingSpecs, grazingSpecs.length, bounds, true, 1, 166, false),
+    ).toBe(0);
+    expect(
+      drawTelegraphCueBatch(c2dBatch, grazingSpecs, grazingSpecs.length, bounds, true, 1, 166, false),
+    ).toBe(0);
+    expect(wgBatch.triangles.length).toBe(0);
+    expect(wgBatch.fillStyleCalls).toBe(0);
+    expect(c2dBatch.polygons.length).toBe(0);
+    expect(c2dBatch.fillStyleCalls).toBe(0);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1008,6 +1087,7 @@ describe('Fail-Closed Boundary Hardening (Zero Draw Calls, Zero NaN, Zero Throws
       { label: 'lane length=-50', spec: { kind: 'lane_charge', x: 270, y: 200, width: 50, length: -50, progress: 0.5 } },
       { label: 'lane endY<=y', spec: { kind: 'lane_charge', x: 270, y: 400, width: 50, endY: 400, progress: 0.5 } },
       { label: 'lane endY<y', spec: { kind: 'lane_charge', x: 270, y: 400, width: 50, endY: 300, progress: 0.5 } },
+      { label: 'lane endY-y overflow (+Inf)', spec: { kind: 'lane_charge', x: 270, y: -1e308, width: 60, endY: 1e308, progress: 0.5 } },
       { label: 'lane missing length&endY', spec: { kind: 'lane_charge', x: 270, y: 200, width: 50, progress: 0.5 } },
 
       // Invalid alpha
@@ -1201,6 +1281,45 @@ describe('Fail-Closed Boundary Hardening (Zero Draw Calls, Zero NaN, Zero Throws
     expect(secondCueTris[0]!.color).toBe(TELEGRAPH_BACKING_HEX);
     expect(secondCueTris[secondCueTris.length - 1]!.color).toBe(TELEGRAPH_AREA_STANDARD_STEADY_HEX);
   });
+
+  it('[P2] maintains strict 2-Pass backing/foreground length-cutoff parity for sub-pixel lane_charge (width=6, length=8e-5) with 0 unbacked foreground', () => {
+    const bounds = TELEGRAPH_DEFAULT_CLIP_BOUNDS;
+    const microSpec: TelegraphCueSpec = {
+      kind: 'lane_charge',
+      x: 270,
+      y: 300,
+      width: 6,
+      length: 8e-5,
+      progress: 0.5,
+    };
+
+    const wg = new WebGLRecordingGraphics();
+    const c2d = new Canvas2DRecordingGraphics();
+    const wgRes = drawTelegraphCue(wg, microSpec, {
+      clipBounds: bounds,
+      flashVisible: true,
+      flashIntensity: 1,
+      timeMs: 166,
+    });
+    const c2dRes = drawTelegraphCue(c2d, microSpec, {
+      clipBounds: bounds,
+      flashVisible: true,
+      flashIntensity: 1,
+      timeMs: 166,
+    });
+
+    const wgBacking = wg.triangles.filter((t) => t.color === TELEGRAPH_BACKING_HEX);
+    const wgFg = wg.triangles.filter((t) => t.color !== TELEGRAPH_BACKING_HEX);
+    const c2dBacking = c2d.polygons.filter((p) => p.color === TELEGRAPH_BACKING_HEX);
+    const c2dFg = c2d.polygons.filter((p) => p.color !== TELEGRAPH_BACKING_HEX);
+
+    expect(wgRes).toBe(false);
+    expect(c2dRes).toBe(false);
+    expect(wgFg.length).toBe(0);
+    expect(wgBacking.length).toBe(0);
+    expect(c2dFg.length).toBe(0);
+    expect(c2dBacking.length).toBe(0);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1389,5 +1508,142 @@ describe('Zero-GC Per-Frame Hot Path Contract', () => {
     expect(sliceSpy).toHaveBeenCalledTimes(0);
     expect(sortSpy).toHaveBeenCalledTimes(0);
     expect(concatSpy).toHaveBeenCalledTimes(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 9. FastWebGLGraphicsBatch Integration Contract (Zero SEG_LEGACY)
+// ---------------------------------------------------------------------------
+
+describe('installFastWebGLGraphicsBatch Pure SEG_FAST Contract', () => {
+  function createPatchableFastBatchGraphics(): TelegraphGraphicsLike & {
+    commandBuffer: Array<number | boolean>;
+    clear: () => unknown;
+    renderWebGL: () => void;
+    fillRect: (x: number, y: number, w: number, h: number) => unknown;
+    fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => unknown;
+  } {
+    const g = {
+      commandBuffer: [] as Array<number | boolean>,
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scrollFactorX: 1,
+      scrollFactorY: 1,
+      alpha: 1,
+      hasPostPipeline: false,
+      defaultFillColor: 0xffffff,
+      defaultFillAlpha: 1,
+      defaultStrokeWidth: 1,
+      defaultStrokeColor: 0xffffff,
+      defaultStrokeAlpha: 1,
+      _lineWidth: 1,
+      clear() {
+        this.commandBuffer.length = 0;
+        return this;
+      },
+      fillStyle(color: number, alpha = 1) {
+        this.defaultFillColor = color;
+        this.defaultFillAlpha = alpha;
+        this.commandBuffer.push(7, color, alpha);
+        return this;
+      },
+      lineStyle(width: number, color: number, alpha = 1) {
+        this._lineWidth = width;
+        this.defaultStrokeWidth = width;
+        this.defaultStrokeColor = color;
+        this.defaultStrokeAlpha = alpha;
+        this.commandBuffer.push(6, width, color, alpha);
+        return this;
+      },
+      fillRect(x: number, y: number, w: number, h: number) {
+        this.commandBuffer.push(3, x, y, w, h);
+        return this;
+      },
+      fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+        this.commandBuffer.push(10, x0, y0, x1, y1, x2, y2);
+        return this;
+      },
+      beginPath() {
+        this.commandBuffer.push(1);
+        return this;
+      },
+      moveTo(x: number, y: number) {
+        this.commandBuffer.push(5, x, y);
+        return this;
+      },
+      lineTo(x: number, y: number) {
+        this.commandBuffer.push(4, x, y);
+        return this;
+      },
+      closePath() {
+        this.commandBuffer.push(2);
+        return this;
+      },
+      fillPath() {
+        this.commandBuffer.push(8);
+        return this;
+      },
+      strokePath() {
+        this.commandBuffer.push(9);
+        return this;
+      },
+      renderWebGL() {},
+      preDestroy() {},
+    };
+    expect(installFastWebGLGraphicsBatch(g)).toBe(true);
+    return g;
+  }
+
+  it('keeps all 3 telegraph kinds and drawTelegraphCueBatch 100% in SEG_FAST (hasLegacySeg === false, legacyCmdCount === 0)', () => {
+    const bounds = TELEGRAPH_DEFAULT_CLIP_BOUNDS;
+    const specs: readonly TelegraphCueSpec[] = [
+      { kind: 'area_blast', x: 220, y: 380, radius: 52, progress: 0.4, urgency: 'standard' },
+      { kind: 'lane_charge', x: 270, y: 180, width: 60, length: 260, progress: 0.55, urgency: 'critical' },
+      { kind: 'ranged_drop', x: 340, y: 540, radius: 30, progress: 0.7, urgency: 'boss' },
+    ];
+
+    for (const spec of specs) {
+      const fastGfx = createPatchableFastBatchGraphics();
+      fastGfx.clear();
+      const emitted = drawTelegraphCue(fastGfx, spec, {
+        clipBounds: bounds,
+        flashVisible: true,
+        flashIntensity: 1,
+        timeMs: 166,
+      });
+      expect(emitted).toBe(true);
+
+      const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+      expect(stats).not.toBeNull();
+      expect(stats!.hasFastSeg, `${spec.kind}: uses SEG_FAST`).toBe(true);
+      expect(stats!.hasLegacySeg, `${spec.kind}: hasLegacySeg === false`).toBe(false);
+      expect(stats!.legacyCmdCount, `${spec.kind}: 0 legacy commands`).toBe(0);
+      expect(stats!.triCount, `${spec.kind}: emits fast triangles`).toBeGreaterThan(0);
+    }
+
+    // Batch path through installFastWebGLGraphicsBatch
+    const fastBatchGfx = createPatchableFastBatchGraphics();
+    fastBatchGfx.clear();
+    const drawnCount = drawTelegraphCueBatch(
+      fastBatchGfx,
+      specs,
+      specs.length,
+      bounds,
+      true,
+      1,
+      166,
+      false,
+    );
+    expect(drawnCount).toBe(3);
+
+    const batchStats = getFastWebGLGraphicsBatchStats(fastBatchGfx);
+    expect(batchStats).not.toBeNull();
+    expect(batchStats!.hasFastSeg).toBe(true);
+    expect(batchStats!.hasLegacySeg).toBe(false);
+    expect(batchStats!.legacyCmdCount).toBe(0);
+    expect(batchStats!.triCount).toBeGreaterThan(0);
   });
 });
