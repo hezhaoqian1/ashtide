@@ -2,7 +2,7 @@
  * Slim GameObjects.Components barrel for Phaser 3.90 (ASHTIDE_PHASER_MODE=slim).
  *
  * Preserves all 21 components used by Camera, BaseCamera, Graphics, Image, and Text
- * (with FX and Mask intercepted by their slim stubs) while pruning unused `PathFollower.js`
+ * (with FX, Mask, and PostPipeline intercepted by their slim stubs) while pruning unused `PathFollower.js`
  * (plus transitive `tweens/tween/const.js` & `tweens/builders/GetBoolean.js`) and `Texture.js`
  * (`Image` uses `TextureCrop`, `Text` uses `Crop`, `Graphics` uses neither).
  *
@@ -25,7 +25,7 @@ module.exports = {
     Origin: require('phaser/src/gameobjects/components/Origin.js'),
     PathFollower: {},
     Pipeline: require('phaser/src/gameobjects/components/Pipeline.js'),
-    PostPipeline: require('phaser/src/gameobjects/components/PostPipeline.js'),
+    PostPipeline: require('./phaser-slim-post-pipeline.cjs'),
     ScrollFactor: require('phaser/src/gameobjects/components/ScrollFactor.js'),
     Size: require('phaser/src/gameobjects/components/Size.js'),
     Texture: {},
