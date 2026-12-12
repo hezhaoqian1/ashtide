@@ -1,3 +1,4 @@
+import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import type {
   TidebringerDef,
@@ -9,6 +10,7 @@ import { clampRangedReentryCooldown } from './ashlings.ts';
 import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   MIN_BOSS_ENTRANCE_SPEED,
@@ -72,6 +74,7 @@ export interface TidebringerAbilityCallbacks {
     rawDamage: number,
     events: SimEvent[],
     projectileCount?: number,
+    cardPoolOverride?: readonly AnyUpgradeCardDef[],
   ) => void;
   readonly onBossShieldBroken?: (state: SimState, boss: Asher, events: SimEvent[]) => void;
   readonly summonHelpers: TidebringerSummonHelpers;
@@ -290,6 +293,7 @@ function computeBossEffectiveSnareMult(
     | 'hardness'
   >,
   kbResistRaw: number,
+  applySurgeFloor = false,
 ): number {
   const kbResist = clamp(sanitizeFinite(kbResistRaw, 0, 0, 1), 0, 1);
   let mult = 1;
@@ -359,7 +363,7 @@ function computeBossEffectiveSnareMult(
     const bossAdjusted = 1 - (1 - rawFilMult) * 0.5;
     mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
   }
-  return mult;
+  return applySurgeFloor ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, mult) : mult;
 }
 
 function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean {
@@ -2279,6 +2283,7 @@ export function stepTidebringerAbilities(
   events: SimEvent[],
   callbacks: TidebringerAbilityCallbacks,
   activeBosses?: readonly Asher[],
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
 ): void {
   if (!(state.hp > 0)) {
     return;
@@ -2685,7 +2690,8 @@ export function stepTidebringerAbilities(
           const stepKbResist =
             nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
           const predictedNextY =
-            asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
+            asher.y +
+            surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist, nextSurge > 0) * FIXED_DT;
           const willReachWallThisTick =
             canReachWallLunge &&
             Number.isFinite(predictedNextY) &&
@@ -2753,7 +2759,10 @@ export function stepTidebringerAbilities(
             const stepKbResist =
               nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
             const predictedNextY =
-              asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
+              asher.y +
+              surgeVy *
+                computeBossEffectiveSnareMult(asher, stepKbResist, nextSurge > 0) *
+                FIXED_DT;
             const willReachWallThisTick =
               canReachWallLunge &&
               Number.isFinite(predictedNextY) &&
@@ -2920,6 +2929,7 @@ export function stepTidebringerAbilities(
                 pressure.projectileCount * pressure.damagePerHit,
                 events,
                 pressure.projectileCount,
+                cardPoolOverride,
               );
               if (!(state.hp > 0)) {
                 break;

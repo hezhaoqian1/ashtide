@@ -225,6 +225,7 @@ export class OnboardingFlowController {
   private thermalRescueRemainingMs = 0;
   private thermalRescueTriggers = 0;
   private thermalRescueEpisodeActive = false;
+  private thermalRescueLockShownInEpisode = false;
   private manualCoolHoldMs = 0;
 
   constructor(options: OnboardingFlowOptions) {
@@ -272,6 +273,7 @@ export class OnboardingFlowController {
     this.thermalRescueMode = 'none';
     this.thermalRescueRemainingMs = 0;
     this.thermalRescueEpisodeActive = false;
+    this.thermalRescueLockShownInEpisode = false;
     this.manualCoolHoldMs = 0;
   }
 
@@ -597,12 +599,14 @@ export class OnboardingFlowController {
         this.manualCoolHoldMs = 0;
         if (!overheated && heatRatio < THERMAL_RESCUE_EPISODE_RESET_RATIO) {
           this.thermalRescueEpisodeActive = false;
+          this.thermalRescueLockShownInEpisode = false;
         }
         return false;
       }
       if (overheated && tier > 0 && this.thermalRescueMode === 'near_overheat') {
         this.thermalRescueMode = 'overheat_lock';
         this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
+        this.thermalRescueLockShownInEpisode = true;
         this.manualCoolHoldMs = 0;
       } else if (this.thermalRescueMode === 'overheat_lock' && !overheated) {
         this.manualCoolHoldMs = 0;
@@ -614,6 +618,7 @@ export class OnboardingFlowController {
           this.thermalRescueRemainingMs = 0;
           if (heatRatio < THERMAL_RESCUE_EPISODE_RESET_RATIO) {
             this.thermalRescueEpisodeActive = false;
+            this.thermalRescueLockShownInEpisode = false;
           }
         }
       } else if (
@@ -626,6 +631,7 @@ export class OnboardingFlowController {
         this.thermalRescueMode = 'none';
         this.thermalRescueRemainingMs = 0;
         this.thermalRescueEpisodeActive = false;
+        this.thermalRescueLockShownInEpisode = false;
         this.manualCoolHoldMs = 0;
       }
       return false;
@@ -633,6 +639,7 @@ export class OnboardingFlowController {
 
     if (!overheated && heatRatio < THERMAL_RESCUE_EPISODE_RESET_RATIO) {
       this.thermalRescueEpisodeActive = false;
+      this.thermalRescueLockShownInEpisode = false;
     }
 
     if (deferredByBanner) {
@@ -658,7 +665,10 @@ export class OnboardingFlowController {
     if (desired === 'none') {
       return false;
     }
-    if (this.thermalRescueEpisodeActive) {
+    if (
+      this.thermalRescueEpisodeActive &&
+      !(desired === 'overheat_lock' && !this.thermalRescueLockShownInEpisode)
+    ) {
       return false;
     }
     if (this.thermalRescueTriggers >= ONBOARDING_THERMAL_RESCUE_MAX_TRIGGERS) {
@@ -682,6 +692,7 @@ export class OnboardingFlowController {
     this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
     this.thermalRescueTriggers += 1;
     this.thermalRescueEpisodeActive = true;
+    this.thermalRescueLockShownInEpisode = desired === 'overheat_lock';
     return true;
   }
 
@@ -901,7 +912,8 @@ export class OnboardingFlowController {
     if (extPickedCard) {
       satisfiedMask |= PATCH_BIT_PICKED_CARD;
     }
-    if (extCompleted || (extAimed && extShiftedThrottle && extPickedCard)) {
+    const extAllDone = extCompleted || (extAimed && extShiftedThrottle && extPickedCard);
+    if (extAllDone) {
       satisfiedMask |=
         PATCH_BIT_AIMED |
         PATCH_BIT_SHIFTED_THROTTLE |
@@ -909,12 +921,7 @@ export class OnboardingFlowController {
         PATCH_BIT_COMPLETED;
     }
     let nextPendingMask = prevPendingMask & ~satisfiedMask;
-    if (
-      nextCompleted &&
-      !prevCompleted &&
-      !extCompleted &&
-      !(extAimed && extShiftedThrottle && extPickedCard)
-    ) {
+    if (nextCompleted && !extAllDone && (nextPendingMask !== 0 || !prevCompleted)) {
       nextPendingMask |= PATCH_BIT_COMPLETED;
     }
 

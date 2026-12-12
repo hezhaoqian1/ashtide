@@ -1,8 +1,14 @@
 /// <reference path="./node-env.d.ts" />
 import { minifySync } from 'vite';
-import { scanHtmlDocument } from './html-scanner.ts';
+import {
+  decodeBasicHtmlEntities,
+  scanHtmlDocument,
+  stripAsciiWhitespace,
+} from './html-scanner.ts';
 
-const CLASSIC_JS_MIME_REGEX = /^(?:text|application)\/(?:javascript|ecmascript|x-javascript)$/i;
+// WHATWG HTML5 §4.12.1.1 / MIME Sniffing §4.6 JavaScript MIME type essence match (no parameters allowed)
+const CLASSIC_JS_MIME_REGEX =
+  /^(?:(?:text|application)\/(?:javascript|ecmascript|x-javascript|x-ecmascript)|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i;
 const UNSAFE_HTML_SCRIPT_BODY_REGEX = /<\/script|<!--/i;
 
 function isClassicInlineJsScript(attrs: ReadonlyMap<string, string>): boolean {
@@ -13,15 +19,15 @@ function isClassicInlineJsScript(attrs: ReadonlyMap<string, string>): boolean {
   if (rawType === undefined) {
     return true;
   }
-  const trimmedRaw = rawType.trim();
-  if (trimmedRaw.length === 0) {
+  const decodedRaw = decodeBasicHtmlEntities(rawType, true);
+  if (decodedRaw.length === 0) {
     return true;
   }
-  const essence = trimmedRaw.split(';', 1)[0]?.trim() ?? '';
-  if (essence.length === 0) {
+  const decodedType = stripAsciiWhitespace(decodedRaw);
+  if (decodedType.length === 0) {
     return false;
   }
-  return CLASSIC_JS_MIME_REGEX.test(essence);
+  return CLASSIC_JS_MIME_REGEX.test(decodedType);
 }
 
 /**
@@ -39,9 +45,9 @@ export function minifyInlineClassicScriptsInHtml(html: string): string {
   let cursor = 0;
 
   scanHtmlDocument(html, {
-    onHtmlScript(openTag, bodyStart, bodyEnd, _closeEnd, hasCloseTag, contextDepth) {
-      // Fail-safe: only minify closed top-level HTML classic <script> blocks (never inside <svg>/<math> subtrees).
-      if (!hasCloseTag || contextDepth !== 0 || !isClassicInlineJsScript(openTag.attrs)) {
+    onHtmlScript(openTag, bodyStart, bodyEnd, _closeEnd, hasCloseTag, contextDepth, inTemplate) {
+      // Fail-safe: only minify closed top-level HTML classic <script> blocks (never inside <svg>/<math>/<template>).
+      if (!hasCloseTag || contextDepth !== 0 || inTemplate || !isClassicInlineJsScript(openTag.attrs)) {
         return;
       }
       const rawBody = html.slice(bodyStart, bodyEnd);

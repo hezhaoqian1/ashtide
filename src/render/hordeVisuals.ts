@@ -606,6 +606,7 @@ export interface SwarmLodHullOutlineEntity {
   readonly selfDestructOnAttack?: boolean | undefined;
   readonly turretHeatOnHit?: number | undefined;
   readonly splitIntoId?: string | undefined;
+  readonly eliteAffix?: string | undefined;
 }
 
 export interface SwarmLodHullOutline {
@@ -722,6 +723,7 @@ export function resolveSwarmLodHullOutline(
     !hasShield &&
     !hasEliteArmor &&
     !hasSplit &&
+    (entity.eliteAffix === undefined || entity.eliteAffix.length === 0) &&
     !isSpecialSwarmLodSpecies(entity.kind);
 
   const rimExpandPx =
