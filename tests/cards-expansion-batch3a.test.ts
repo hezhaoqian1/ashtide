@@ -195,13 +195,13 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(applyUpgradeCard(s, 'ballistics-terminal-execution')).toBe(true);
     for (let i = 1; i <= 10; i += 1) s.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 200, maxHp: 200 }));
     const hits = fireOnce(s, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
-    expect(hits.map((h) => h.targetId)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(hits.map((h) => h.targetId)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     for (let idx = 0; idx < hits.length; idx += 1) {
-      const isTerm = idx === 4 || idx === 6 || idx === 8;
+      const isTerm = idx === 2 || idx === 4 || idx === 6;
       expect(hits[idx]!.isCrit).toBe(isTerm);
       expect(hits[idx]!.damage).toBeCloseTo(isTerm ? 270 : 100, 1);
     }
-    expect(s.ashers.find((a) => a.id === 10)?.hp).toBe(200);
+    expect(s.ashers.find((a) => a.id === 8)?.hp).toBe(200);
 
     // Non-kill terminal does NOT refund; spec.pierce=0 clamps to 1 hit & refunds on kill
     const noKill = makeRealTurret(3302, 'ridgebreaker', 3);
@@ -209,11 +209,11 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     applyUpgradeCard(noKill, 'ballistics-terminal-execution');
     for (let i = 1; i <= 7; i += 1) noKill.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 1000, maxHp: 1000 }));
     const nkHits = fireOnce(noKill, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
-    expect(nkHits.length).toBe(5);
+    expect(nkHits.length).toBe(3);
     expect(nkHits[0]!.isCrit).toBe(false);
     expect(nkHits[0]!.damage).toBeCloseTo(100, 1);
-    expect(nkHits[4]!.isCrit).toBe(true);
-    expect(nkHits[4]!.damage).toBeCloseTo(270, 1);
+    expect(nkHits[2]!.isCrit).toBe(true);
+    expect(nkHits[2]!.damage).toBeCloseTo(270, 1);
 
     const oneHit = makeSim(3303, { damage: 50, pierce: 0, critChance: 0, critMultiplier: 2.0 }, 3);
     applyUpgradeCard(oneHit, 'ballistics-terminal-execution');
@@ -345,8 +345,8 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(applyUpgradeCard(combo, 'ballistics-cluster-cinderlets')).toBe(true);
     for (let i = 1; i <= 5; i += 1) combo.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 500, maxHp: 500 }));
     const cHits = fireOnce(combo, TURRET_X, 200, 40).filter((e): e is HitEvent => e.type === 'hit');
-    expect(cHits[4]!.isCrit).toBe(true);
-    expect(cHits[4]!.damage).toBeCloseTo(100 * 1.35 * 1.28, 1);
+    expect(cHits[2]!.isCrit).toBe(true);
+    expect(cHits[2]!.damage).toBeCloseTo(100 * 1.35 * 1.28, 1);
     expect(combo.cinderlets?.length).toBe(3);
   });
 
@@ -555,7 +555,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(applyUpgradeCard(sc, 'ballistics-sniper-horizon')).toBe(true);
     sc.turret.heat = 0; sc.turret.shotsFired = 0;
     sc.turret.spec = { ...sc.turret.spec, critMultiplier: 2.0, knockback: 0, pierce: 7 };
-    for (let i = 0; i < 6; i += 1) sc.ashers.push(makeAsher({ id: 10 + i, x: TURRET_X, y: 740 - i * 24, hp: 5000, maxHp: 5000 }));
+    for (let i = 0; i < 2; i += 1) sc.ashers.push(makeAsher({ id: 10 + i, x: TURRET_X, y: 740 - i * 24, hp: 5000, maxHp: 5000 }));
     sc.ashers.push(bossT);
     const scHits = fireOnce(sc, TURRET_X, 140, 45).filter((e): e is HitEvent => e.type === 'hit' && e.targetId === bossT.id);
     expect(scHits.length).toBe(1);

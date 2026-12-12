@@ -1577,7 +1577,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(eff.pulseMaxTargets).toBe(1);
     expect(eff.pulseDamage).toBe(14);
     expect(eff.relayMaxTargets).toBe(3);
-    expect(eff.relayDamageRatio).toBe(0.5);
+    expect(eff.relayDamageRatio).toBe(0.35);
     expect(eff.mainTurretDirectDamageMultiplier).toBe(0.92);
 
     // 1. Spawning, aim clamping, 85% floor credit, max 2 eviction, zero-pierce-cost relay + 45% shred
@@ -2762,7 +2762,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     });
     const bankedRelayEvs = stepSim(bankRelaySim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const bankedRelayArc = bankedRelayEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.01 * 0.5, 2);
+    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.01 * 0.35, 2);
 
     // 4. Same-tick pylon-before-unanchored-enemy causality: pylon at y=580 fires BEFORE unanchored E1 at y=520 is hit!
     const causalSim = createSimState(9504, {
@@ -3353,7 +3353,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const bankedPylonArc = mawPylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(bankedPylonArc).toBeDefined();
     expect(bankedPylonArc.damage).toBeCloseTo(
-      mawOpts.turretSpec.damage * 1.01 * expectedOrigFalloff * 0.5,
+      mawOpts.turretSpec.damage * 1.01 * expectedOrigFalloff * 0.35,
       1,
     );
 
@@ -3726,7 +3726,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const chainToR2 = ndEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.toX === r2.x)!;
     expect(relayToR1).toBeDefined();
     expect(chainToR2).toBeDefined();
-    expect(relayToR1.damage).toBeCloseTo(100 * 0.92 * 0.5, 2);
+    expect(relayToR1.damage).toBeCloseTo(100 * 0.92 * 0.35, 2);
     expect(chainToR2.damage).toBeCloseTo(100 * 0.92 * 0.5, 2);
 
     // 5. Pre-crit trigger base guard: guaranteed 2.5x crit strips critMultiplier before 0.45x arc ratio (and undoes 0.88x direct tax)!
@@ -3920,7 +3920,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(eff.pulseIntervalSec).toBe(1.5);
     expect(eff.pulseMaxTargets).toBe(1);
     expect(eff.relayMaxTargets).toBe(3);
-    expect(eff.relayDamageRatio).toBe(0.5);
+    expect(eff.relayDamageRatio).toBe(0.35);
     expect(eff.mainTurretDirectDamageMultiplier).toBe(0.92);
 
     // 1. Two pylons aligned along bullet path: shared global 0.40s relay cooldown + PYLON_RELAY_SHARED_ARC_BUDGET ensures total arcs <= 5!
@@ -3999,9 +3999,9 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const mawPylonFarMult = mawOpts.turretSpec.farRangeDamageMult ?? 0.36;
     const expectedFalloff =
       1 - ((660 - mawPylonOpt) / (mawPylonRange - mawPylonOpt)) * (1 - mawPylonFarMult);
-    expect(mawRelayArc.damage).toBeCloseTo(mawOpts.turretSpec.damage * expectedFalloff * 0.5, 1);
+    expect(mawRelayArc.damage).toBeCloseTo(mawOpts.turretSpec.damage * expectedFalloff * 0.35, 1);
 
-    // 4. Pre-crit relay cap guard: guaranteed 2.5x crit projectile hitting pylon strips critMultiplier before 0.50x relay!
+    // 4. Pre-crit relay cap guard: guaranteed 2.5x crit projectile hitting pylon strips critMultiplier before 0.35x relay!
     const critRelaySim = createSimState(10905, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, pierce: 0, critChance: 1.0, critMultiplier: 2.5, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
       enableUpgrades: false,
@@ -4019,7 +4019,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     critRelaySim.ashers.push(critRelayVictim);
     const critRelayEvs = stepAndCollect(critRelaySim, 25, (t) => ({ aimX: TURRET_X, aimY: 300, holdFire: t === 0 }));
     const critRelayArc = critRelayEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
-    expect(critRelayArc.damage).toBeCloseTo(100 * 0.5, 2);
+    expect(critRelayArc.damage).toBeCloseTo(100 * 0.35, 2);
 
     // 5. P2-1 Same-tick dual-pylon sweep: fast bullet sweeping empty front pylon + populated back pylon in ONE tick still relays back pylon!
     const sameTickSim = createSimState(10904, {
@@ -4067,7 +4067,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(stFrontEmpty.relayCooldownTicks).toBe(0);
     expect(stBackPopulated.relayCooldownTicks).toBeGreaterThan(0);
     expect(stEvs.filter((e) => e.type === 'arc_chain' && e.viaPylon).length).toBe(1);
-    expect(stVictim.hp).toBeCloseTo(5000 - 100 * 0.5, 2);
+    expect(stVictim.hp).toBeCloseTo(5000 - 100 * 0.35, 2);
   });
 
   it('[Audit #10] createSimState merges EXPANSION_IMPLEMENTED_CARDS deduplicated when upgradeCards & includeExpansionCards:true, and baseline #01/#09 oneLiners fixed', () => {
@@ -4170,7 +4170,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('pulseMaxTargets: 1');
     expect(doc).toContain('pulseDamage: 14');
     expect(doc).toContain('relayMaxTargets: 3');
-    expect(doc).toContain('relayDamageRatio: 0.5');
+    expect(doc).toContain('relayDamageRatio: 0.35');
     expect(doc).toContain('mainTurretDirectDamageMultiplier: 0.92');
     expect(doc).toContain('PYLON_RELAY_SHARED_ARC_BUDGET = 5');
     // Batch 2-4 audit fixes
@@ -4363,7 +4363,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const mortarEvs = stepAndCollect(mortarCombo, 45, (t) => ({ aimX: TURRET_X, aimY: 450, holdFire: t === 0 }));
     const mortarArc = mortarEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(mortarArc).toBeDefined();
-    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.92 * 0.5, 2);
+    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.92 * 0.35, 2);
 
     // 3. Anti-nuke <= 2.0x cap STILL strictly enforced after undoing own direct tax with redline + aegis + gearshift!
     const capSim = createSimState(18706, {
@@ -4387,7 +4387,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const capEvs = stepAndCollect(capSim, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0, throttleTier: 2 }));
     const capArc = capEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(capArc).toBeDefined();
-    expect(capArc.damage).toBeCloseTo(100 * 2.0 * 0.5, 2); // capped strictly at 2.0x * 0.50 = 100!
+    expect(capArc.damage).toBeCloseTo(100 * 2.0 * 0.35, 2); // capped strictly at 2.0x * 0.35 = 70!
   });
 
   it('[187c49c4 · #36] Hands-free overheat detonation triggers at 0.50x with 0 burnZones while holdFire:true/undefined AND quadratic O(k^2) same-tick overlap decays strictly 1.0x / 0.50x / 0.25x / 0.0x (max 1.75x)', () => {
@@ -5528,7 +5528,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     const pylonEvs = stepAndCollect(stackSim, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0 }));
     const relayEv = pylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(relayEv).toBeDefined();
-    expect(relayEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.5, 2);
+    expect(relayEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.35, 2);
 
     // 2. Same-tick discharge & re-anchor block: single mortar blast hitting anchored A+B and unanchored C discharges A->B and MUST NOT plant an anchor on C on that same tick!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);

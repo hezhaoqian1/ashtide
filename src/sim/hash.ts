@@ -1029,7 +1029,7 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x3a01, em.hasCryoInversion === true);
     h = hashOptFloat(h, 0x3a02, em.cryoHotPenaltyStartRatio); h = hashOptFloat(h, 0x3a03, em.cryoHotPenaltyPer10Pct); h = hashOptFloat(h, 0x3a04, em.cryoOverheatLockReductionRatio);
     h = hashOptFloat(h, 0x3a30, em.cryoRedlineFireRateMult); h = hashOptFloat(h, 0x3a31, em.cryoRedlineArmorShredBonus);
-    h = hashTaggedBool(h, 0x3a05, em.hasTerminalExecution === true); h = hashOptInt(h, 0x3a06, em.terminalInitialPierceDelta); h = hashOptFloat(h, 0x3a07, em.terminalDamageMult);
+    h = hashTaggedBool(h, 0x3a05, em.hasTerminalExecution === true); h = hashOptInt(h, 0x3a06, em.terminalInitialPierceDelta); h = hashOptInt(h, 0x3a32, em.terminalMaxStartingPierceLeft); h = hashOptFloat(h, 0x3a07, em.terminalDamageMult);
     if (em.terminalGuaranteedCrit !== undefined) h = hashBool(hashInt32(h, 0x3a08), em.terminalGuaranteedCrit);
     h = hashOptInt(h, 0x3a09, em.terminalKillPierceRefund); h = hashOptInt(h, 0x3a0a, em.terminalMaxRefundsPerProj);
     h = hashTaggedBool(h, 0x3a0b, em.hasClusterCinderlets === true); h = hashOptInt(h, 0x3a0c, em.cinderletCount); h = hashOptInt(h, 0x3a0d, em.cinderletCooldownResetTicks); h = hashTaggedInt(h, 0x3a0e, em.cinderletCooldownTicks ?? 0);

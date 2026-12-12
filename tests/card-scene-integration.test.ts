@@ -5741,7 +5741,11 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       scene.update(160, 17);
       expect(s.sim.projectiles).toHaveLength(0);
       expect(s.terminalExecutionFxPool.filter((e) => e.active).map((e) => e.refunded)).toEqual([false]);
-      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const rawBaseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const baseTerm =
+        typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+          ? Math.min(rawBaseTerm, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+          : rawBaseTerm;
       resetCombat();
       s.sim.ashers = [{ ...makeB3AAsher(43, TURRET_X, 504, 5), kind: 'slag-aegis', shield: 5, maxShield: 5, shieldBlocksPierce: true }];
       s.sim.projectiles = [{ ...baseSlug, id: 742, lifeTicks: 1, prevX: TURRET_X, prevY: 540, x: TURRET_X, y: 480, pierceLeft: 1, piercedCount: 2, terminalRefundsUsed: 1, hitIds: [43] }];
@@ -6226,7 +6230,11 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       em.hasResonanceCrater = false;
 
       // 4. [R78-D1b] Same-tick #05 ricochet honors (!critRequired || ev.isCrit), blocks shield-blocked & non-terminal piercedCount hits
-      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const rawBaseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const baseTerm =
+        typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+          ? Math.min(rawBaseTerm, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+          : rawBaseTerm;
       const mkTermHit = (tick: number, targetId: number, y: number, piercedCount: number, isCrit: boolean, shieldDamage = 0): SimEvent => ({
         type: 'hit', tick, targetId, x: TURRET_X, y, damage: 40, isCrit, shieldDamage, hpDamage: shieldDamage > 0 ? 5 : 40,
         armorMitigated: 0, hardness: 0, piercedCount, angle: -Math.PI / 2, flashMs: 40,
@@ -6280,7 +6288,11 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.sim.phase = 'combat'; s.sim.tick = 500; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 0;
       const em = getOrCreateExpansionMods(s.sim);
       for (const eff of BATCH3A_CARD_BY_ID['ballistics-terminal-execution']!.ruleHook.effects) applyExpansionCardEffect(s.sim, eff);
-      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1))); // 6 - 1 = 5
+      const rawBaseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const baseTerm =
+        typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+          ? Math.min(rawBaseTerm, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+          : rawBaseTerm; // 6 - 1 = 5
       const mkHit = (tick: number, targetId: number, x: number, y: number, piercedCount: number, isCrit: boolean, shieldDamage = 0): SimEvent => ({
         type: 'hit', tick, targetId, x, y, damage: 40, isCrit, shieldDamage, hpDamage: shieldDamage > 0 ? 5 : 40,
         armorMitigated: 0, hardness: 0, piercedCount, angle: -Math.PI / 2, flashMs: 40,
