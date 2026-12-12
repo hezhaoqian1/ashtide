@@ -186,6 +186,7 @@ type PendingMetaMutation =
       readonly kind: 'settle_run';
       readonly ashEarned: number;
       readonly firstDefeatSupplyAsh?: number;
+      readonly enableFirstDefeatSupply?: boolean;
       readonly runs: number;
       readonly victories: number;
       readonly maxBestTide: number;
@@ -1275,6 +1276,11 @@ export class MetaProgressionStore {
       this.externalFutureVersion !== null ||
       this.readError !== null ||
       sync.storageError !== undefined;
+    const preserveDeferredFirstDefeatSupply =
+      options?.enableFirstDefeatSupply === true &&
+      this.externalFutureVersion === null &&
+      !this.repairedFromCorruption &&
+      this.loadStatus !== 'repaired_corrupt';
     this.persistAndNotify(sync.storageError, {
       kind: 'settle_run',
       ashEarned: settlement.totalAshEarned,
@@ -1293,6 +1299,7 @@ export class MetaProgressionStore {
               kills: summary.kills,
             },
             settlementSeq: seq,
+            ...(preserveDeferredFirstDefeatSupply ? { enableFirstDefeatSupply: true } : {}),
           }
         : {}),
     });
@@ -1577,15 +1584,29 @@ export class MetaProgressionStore {
           let effectiveAshEarned = op.ashEarned;
           let maxBestTide = op.maxBestTide;
           let stripSupply = false;
+          let deferredSupplyAsh = 0;
           if (op.rawSummary !== undefined) {
             reconciledAnyDeferred = true;
+            const allowDeferredSupply =
+              op.enableFirstDefeatSupply === true &&
+              this.readError === null &&
+              !this.repairedFromCorruption &&
+              this.loadStatus !== 'repaired_corrupt' &&
+              this.externalFutureVersion === null &&
+              isCleanFreshAccount(current);
             const recalculated = calculateRunAshSettlement(
               op.rawSummary,
               current.bonusLevels.ash_salvage,
               current.stats.bestTide,
               current.ash,
+              allowDeferredSupply ? { enableFirstDefeatSupply: true } : undefined,
             );
             effectiveAshEarned = recalculated.totalAshEarned;
+            deferredSupplyAsh =
+              recalculated.firstDefeatSupplyAsh !== undefined &&
+              recalculated.firstDefeatSupplyAsh > 0
+                ? recalculated.firstDefeatSupplyAsh
+                : 0;
             maxBestTide = recalculated.newBestTide;
             if (op.settlementSeq !== undefined && op.settlementSeq === this.lastRunSettlementSeq) {
               reconciledSettlement = recalculated;
@@ -1638,6 +1659,7 @@ export class MetaProgressionStore {
               ? {
                   kind: 'settle_run' as const,
                   ashEarned: effectiveAshEarned,
+                  ...(deferredSupplyAsh > 0 ? { firstDefeatSupplyAsh: deferredSupplyAsh } : {}),
                   runs: op.runs,
                   victories: op.victories,
                   maxBestTide: op.rawSummary !== undefined ? nextBestTide : op.maxBestTide,
@@ -1985,6 +2007,7 @@ export class MetaProgressionStore {
       this.lastSyncedRaw = rawPrimary;
       this.lastSyncedBackupRaw = rawBackup;
       this.externalFutureVersion = inspected.version;
+      this.stripDeferredFirstDefeatSupplyFromPending();
       if (!this.readOnly) {
         this.lastSaveResult = {
           ok: false,
@@ -2207,6 +2230,17 @@ export class MetaProgressionStore {
     }
   }
 
+  private stripDeferredFirstDefeatSupplyFromPending(): void {
+    for (let i = 0; i < this.pendingMutations.length; i += 1) {
+      const entry = this.pendingMutations[i]!;
+      if (entry.kind === 'settle_run' && entry.enableFirstDefeatSupply === true) {
+        const { enableFirstDefeatSupply: _stripped, ...rest } = entry;
+        void _stripped;
+        this.pendingMutations[i] = rest;
+      }
+    }
+  }
+
   private finalizeDeferredSettlementsAgainstBaseline(): {
     readonly stateChanged: boolean;
     readonly settlementReconciled: boolean;
@@ -2351,6 +2385,7 @@ export class MetaProgressionStore {
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         this.externalFutureVersion = inspected.version;
+        this.stripDeferredFirstDefeatSupplyFromPending();
         this.pendingStorageHeal = false;
         this.pendingPrimaryHeal = false;
         this.pendingBackupMirrorRaw = null;
