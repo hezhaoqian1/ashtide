@@ -1808,15 +1808,15 @@ const SLAG_BLEED_COOLER: ExpansionUpgradeCardDef = {
 
 const CHOKE_BORE_SABOT: ExpansionUpgradeCardDef = {
   id: 'chassis-choke-bore-sabot', name: '缩膛收束套', category: 'chassis', archetype: 'pierce', rarity: 'rare',
-  oneLiner: '缩散15%增2穿，贯穿增伤泄热；射速86%热+28%',
+  oneLiner: '缩散25%增2穿，贯穿增伤泄热；射速86%热+28%',
   tags: ['choke_bore', 'spread_converge', 'range_extend'],
   ruleHook: {
     targetRule: 'projectile_trajectory', trigger: 'on_fire',
-    ruleChangeSummary: '将基础散射与满热扩散缩至 15%，弹速提至 140%、贯穿 +2，裂口满伤距炮台起延至 460 距；主炮非跳弹贯穿第 2/3+ 名目标时伤害递增 +15%/+30%，且每弹首次贯穿（非过热、未弹墙）按该弹实耗热量返还 8%；基础射速降至 86%、单发产热 +28%（仅适用于裂口与骤雨，与蓄压重发互斥）。',
+    ruleChangeSummary: '将基础散射与满热扩散缩至 25%，弹速提至 140%、贯穿 +2，裂口满伤距炮台起延至 460 距；主炮非跳弹贯穿第 2/3+ 名目标时伤害递增 +15%/+30%，且每弹首次贯穿（非过热、未弹墙）按该弹实耗热量返还 8%；基础射速降至 86%、单发产热 +28%（仅适用于裂口与骤雨，与蓄压重发互斥）。',
     playstyleShift: '把宽扇近距霰炮或高热散机炮改铸为中远距穿甲束流炮，主动寻觅纵列目标一穿到底——借贯穿递增加伤与首次贯穿泄热抵消高热代价。',
     tradeoffSummary: '基础射速降至 86% 且单发产热 +28%，同时剥离宽扇近防容错；打单目标无贯穿增伤也无泄热返还，面对多线快冲极度考验瞄准与排队。',
     effects: [{
-      kind: 'choke_bore_sabot', spreadMultiplier: 0.15, projectileSpeedMultiplier: 1.4,
+      kind: 'choke_bore_sabot', spreadMultiplier: 0.25, projectileSpeedMultiplier: 1.4,
       pierceBonus: 2, optimalRangeMinRoadUnits: 460, fireRateMultiplier: 0.86, heatPerShotMultiplier: 1.28,
       pierceDamageBonusPerStack: 0.15, pierceDamageMaxStacks: 2, firstPierceHeatRefundRatio: 0.08,
     }],
