@@ -105,6 +105,14 @@ export function computeSpawnSlotMinRatio(
   radius: number,
   cutoffRatio = Number.NEGATIVE_INFINITY,
 ): number {
+  if (
+    !Number.isFinite(candX) ||
+    !Number.isFinite(candY) ||
+    !Number.isFinite(radius) ||
+    !(radius >= 0)
+  ) {
+    return 0;
+  }
   let minRatioSq = Number.POSITIVE_INFINITY;
   const cutoffRatioSq =
     cutoffRatio > 0
@@ -115,22 +123,49 @@ export function computeSpawnSlotMinRatio(
   const asherLen = ashers.length;
   for (let ai = 0; ai < asherLen; ai += 1) {
     const other = ashers[ai]!;
-    const sumR = radius + other.radius;
+    const ox = other.x;
+    const oy = other.y;
+    const or = other.radius;
+    if (
+      !Number.isFinite(ox) ||
+      !Number.isFinite(oy) ||
+      !Number.isFinite(or) ||
+      !(or >= 0)
+    ) {
+      continue;
+    }
+    const sumR = radius + or;
     if (!(sumR > 0)) {
       continue;
     }
     const maxAxis = sumR * 1.05;
-    const dy = candY - other.y;
-    const absDy = dy < 0 ? -dy : dy;
-    if (absDy >= maxAxis) {
-      continue;
+    const dy = candY - oy;
+    const dx = candX - ox;
+    let nx: number;
+    let ny: number;
+    if (Number.isFinite(maxAxis) && Number.isFinite(dx) && Number.isFinite(dy)) {
+      const absDy = dy < 0 ? -dy : dy;
+      if (absDy >= maxAxis) {
+        continue;
+      }
+      const absDx = dx < 0 ? -dx : dx;
+      if (absDx >= maxAxis) {
+        continue;
+      }
+      nx = dx / sumR;
+      ny = dy / sumR;
+    } else {
+      const maxR = radius > other.radius ? radius : other.radius;
+      const sumNorm = radius / maxR + other.radius / maxR;
+      nx = (candX / maxR - other.x / maxR) / sumNorm;
+      ny = (candY / maxR - other.y / maxR) / sumNorm;
+      const absNx = nx < 0 ? -nx : nx;
+      const absNy = ny < 0 ? -ny : ny;
+      if (absNx >= 1.05 || absNy >= 1.05) {
+        continue;
+      }
     }
-    const dx = candX - other.x;
-    const absDx = dx < 0 ? -dx : dx;
-    if (absDx >= maxAxis) {
-      continue;
-    }
-    const ratioSq = (dx * dx + dy * dy) / (sumR * sumR);
+    const ratioSq = nx * nx + ny * ny;
     if (ratioSq < minRatioSq) {
       minRatioSq = ratioSq;
       if (minRatioSq <= cutoffRatioSq) {
@@ -376,13 +411,21 @@ export interface FastForwardTideOptions {
   readonly fieldTunings?: readonly FieldTuningDef[];
 }
 
+function resolveTidebringerDef(
+  id: TidebringerId | undefined,
+): TidebringerDef | undefined {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, id)
+    ? TIDEBRINGER_BY_ID[id]
+    : undefined;
+}
+
 export function hasTidebringerRuleOverride(
   asher: Pick<Asher, 'isBoss'> & Partial<Pick<Asher, 'tidebringerId' | 'formIndex'>>,
 ): boolean {
   if (!asher.isBoss || asher.tidebringerId === undefined) {
     return false;
   }
-  const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+  const def = resolveTidebringerDef(asher.tidebringerId);
   const phaseIdx = (asher.formIndex ?? 1) - 1;
   return def?.phases[phaseIdx]?.ruleOverride !== undefined;
 }
@@ -505,9 +548,19 @@ export function resolveTidebringerPhaseSummon(
     return undefined;
   }
   if (tidebringerId !== undefined) {
-    const canonicalPhase = TIDEBRINGER_BY_ID[tidebringerId]?.phases[phase.phaseIndex - 1];
+    const canonicalPhase = resolveTidebringerDef(tidebringerId)?.phases[phase.phaseIndex - 1];
     if (canonicalPhase?.summon === phase.summon) {
-      const override = TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]?.[phase.phaseIndex];
+      const overrideByPhase = Object.prototype.hasOwnProperty.call(
+        TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+        tidebringerId,
+      )
+        ? TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]
+        : undefined;
+      const override =
+        overrideByPhase !== undefined &&
+        Object.prototype.hasOwnProperty.call(overrideByPhase, phase.phaseIndex)
+          ? overrideByPhase[phase.phaseIndex]
+          : undefined;
       if (override !== undefined && resolveAshlingDefById(override.ashlingId) !== undefined) {
         return override;
       }
@@ -730,9 +783,15 @@ export interface SimAshlingDef extends AshlingDef {
  */
 export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
-  const maxHp = Math.max(1, Math.round(def.hp * safeScale));
-  const maxShield = def.shield > 0 ? Math.round(def.shield * safeScale) : 0;
-  const speed = Number((def.speed * ROAD_TO_WORLD_SCALE).toFixed(2));
+  const safeHp = sanitizeFinite(def.hp, 1, 1, 1_000_000_000);
+  const maxHp = Math.max(1, Math.round(safeHp * safeScale));
+  const safeShield =
+    Number.isFinite(def.shield) && def.shield > 0
+      ? sanitizeFinite(def.shield, 0, 0, 1_000_000_000)
+      : 0;
+  const maxShield = safeShield > 0 ? Math.round(safeShield * safeScale) : 0;
+  const safeSpeed = sanitizeFinite(def.speed, 0, 0, 10_000);
+  const speed = Number((safeSpeed * ROAD_TO_WORLD_SCALE).toFixed(2));
   const radius =
     def.visualRadius !== undefined && Number.isFinite(def.visualRadius) && def.visualRadius > 0
       ? Math.round(sanitizeFinite(def.visualRadius, 12, 4, 80))
@@ -759,16 +818,27 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
                           : def.archetype === 'sprinter'
                             ? 11
                             : 12;
-  const reward = Math.max(3, Math.round(def.threatWeight * 12));
+  const safeThreatWeight = sanitizeFinite(def.threatWeight, 0, 0, 10_000);
+  const reward = Math.max(3, Math.round(safeThreatWeight * 12));
+  const safeAttackRange =
+    Number.isFinite(def.attackRange) && def.attackRange > 0
+      ? sanitizeFinite(def.attackRange, 0, 0, 10_000)
+      : 0;
   const stopRange =
-    def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
+    safeAttackRange > 0 ? Number((safeAttackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
+  const contactDamage = sanitizeFinite(def.contactDamage, 0, 0, 1_000_000_000);
+  const hardness = sanitizeFinite(def.armorHardness, 0, 0, 1);
+  const shieldDamageReduction = sanitizeFinite(def.shieldDamageReduction, 0, 0, 1);
+  const kbResist = sanitizeFinite(def.knockbackResist, 0, 0, 1);
   const turretHeatOnHit =
     def.turretHeatOnHit !== undefined && Number.isFinite(def.turretHeatOnHit) && def.turretHeatOnHit > 0
       ? sanitizeFinite(def.turretHeatOnHit, 0, 0, 1_000_000)
       : 0;
   const bulwarkAura =
     def.bulwarkAura !== undefined &&
+    Number.isFinite(def.bulwarkAura.radius) &&
     def.bulwarkAura.radius > 0 &&
+    Number.isFinite(def.bulwarkAura.damageReduction) &&
     def.bulwarkAura.damageReduction > 0
       ? {
           radius: Number(
@@ -783,7 +853,9 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
       : undefined;
   const enrage =
     def.enrage !== undefined &&
+    Number.isFinite(def.enrage.hpThresholdRatio) &&
     def.enrage.hpThresholdRatio > 0 &&
+    Number.isFinite(def.enrage.speedMultiplier) &&
     def.enrage.speedMultiplier > 0
       ? {
           hpThresholdRatio: clamp(
@@ -807,19 +879,22 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
     armor: 0,
     speed,
     radius,
-    contactDamage: def.contactDamage,
+    contactDamage,
     reward,
-    hardness: def.armorHardness,
+    hardness,
     ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
     ...(shieldBlocksPierce ? { shieldBlocksPierce: true } : {}),
-    shieldDamageReduction: def.shieldDamageReduction,
-    kbResist: def.knockbackResist,
+    shieldDamageReduction,
+    kbResist,
     stopRange,
-    ...(def.splitIntoId !== undefined && def.splitCount !== undefined && def.splitCount > 0
-      ? { splitIntoId: def.splitIntoId, splitCount: def.splitCount }
+    ...(def.splitIntoId !== undefined &&
+    def.splitCount !== undefined &&
+    Number.isFinite(def.splitCount) &&
+    def.splitCount > 0
+      ? { splitIntoId: def.splitIntoId, splitCount: Math.max(1, Math.trunc(sanitizeFinite(def.splitCount, 1, 1, 100))) }
       : {}),
-    ...(stopRange > 0 && def.attackCooldownSec > 0
-      ? { attackCooldownSec: def.attackCooldownSec }
+    ...(stopRange > 0 && Number.isFinite(def.attackCooldownSec) && def.attackCooldownSec > 0
+      ? { attackCooldownSec: sanitizeFinite(def.attackCooldownSec, 1, 1e-6, 600) }
       : {}),
     ...(turretHeatOnHit > 0 ? { turretHeatOnHit } : {}),
     ...(def.selfDestructOnAttack === true ? { selfDestructOnAttack: true } : {}),
@@ -1942,7 +2017,7 @@ export function spawnAsherFromSpec(
     asher.activeTetherCount = 0;
     asher.phase1SummonTriggered = false;
 
-    const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
+    const def = resolveTidebringerDef(spec.tidebringerId);
     const phase1 = def?.phases[0];
     const openingLead =
       def?.id === 'tidebringer-breachfang' || def?.id === 'tidebringer-ashencrown' ? 0.35 : 1;

@@ -98,7 +98,16 @@ const DEFAULT_OFFER_COUNT = 3;
 
 export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
   const { data } = options;
-  const auditCards: readonly DraftableCardDef[] = options.cards ?? data.cards;
+  const rawCards: readonly DraftableCardDef[] = options.cards ?? data.cards;
+  const seenCardIds = new Set<string>();
+  const auditCards: DraftableCardDef[] = [];
+  for (const card of rawCards) {
+    if (seenCardIds.has(card.id)) {
+      continue;
+    }
+    seenCardIds.add(card.id);
+    auditCards.push(card);
+  }
   const offersPerTurret = options.offersPerTurret ?? 500;
   const baseSeed = options.baseSeed ?? 20261129;
 

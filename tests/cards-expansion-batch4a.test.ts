@@ -857,10 +857,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     s.cardMods.ventBarrierMax = 75;
     s.cardMods.ventBarrierHp = 74.1;
     s.cardMods.salvageHullHealUsedInTide = 0;
-    s.turret.spec.damage = 60;
-    s.turret.spec.critChance = 0;
-    s.turret.spec.spreadRad = 0;
-    s.turret.spec.heatSpreadRad = 0;
+    s.turret.spec = { ...s.turret.spec, damage: 60, critChance: 0, spreadRad: 0, heatSpreadRad: 0 };
     injectAsher(s, { id: 94401, x: TURRET_X, y: 600, hp: 500, maxHp: 500, shield: 10, maxShield: 10, armor: 0, speed: 0, vy: 0 });
     stepMany(s, 30, { aimX: TURRET_X, aimY: 600, holdFire: true });
     expect(s.cardMods.ventBarrierHp).toBeCloseTo(75, 2);
@@ -893,11 +890,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(victim.barricadeSlowTicksLeft ?? 0).toBeGreaterThanOrEqual(2);
     // On the very next tick, kill victim via scorch-free lethal shot in stepTurret (BEFORE stepDeployablesExpansion runs!)
     // Use non-zero burnZone or direct shot: fire from turret at victim so stepTurret fires before stepDeployablesExpansion
-    s.turret.spec.projectileSpeed = 20_000;
-    s.turret.spec.damage = 100;
-    s.turret.spec.critChance = 0;
-    s.turret.spec.spreadRad = 0;
-    s.turret.spec.heatSpreadRad = 0;
+    s.turret.spec = { ...s.turret.spec, projectileSpeed: 20_000, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0 };
     let sawContagion = false;
     for (let t = 0; t < 4; t += 1) {
       const evs = stepSim(s, { aimX: victim.x, aimY: victim.y, holdFire: t === 0 });

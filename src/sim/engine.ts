@@ -53,6 +53,7 @@ import {
   onThrottleChangeExpansion,
   prepareGuardrailWallContact,
   pruneDeadPainShackles,
+  flushDeferredAsherScorchBurnDecayExpansion,
   releaseAsherEmberCharges,
   resolveThermalShieldOverheatBuyoutExpansion,
   shouldTriggerOverheatExpansion,
@@ -2027,8 +2028,13 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
           1_000_000_000,
         );
         const safeMaxHpForLoss = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+        const bulkheadMinLossRatio = clamp(
+          sanitizeFinite(state.expansionMods?.bulkheadMinHullLossRatio ?? 0.1, 0.1, 0, 1),
+          0,
+          1,
+        );
         state.tideState.hullLossInTide = savedByBulkhead
-          ? round2(Math.max(prevHullLoss + preClampSelfDmg, safeMaxHpForLoss * 0.1))
+          ? round2(Math.max(prevHullLoss + preClampSelfDmg, safeMaxHpForLoss * bulkheadMinLossRatio))
           : round2(prevHullLoss + selfDmg);
         // Self-burn bypasses Aegis plate, but resets recharge timer if the plate is currently recharging
         if (!cm.aegisReady) {
@@ -2601,9 +2607,9 @@ function notifyAsherDiedForSplitGrid(
 
 function isPotentialAuraEmitter(asher: Asher): boolean {
   if (
-    asher.hp <= 0 ||
+    !(asher.hp > 0) ||
     (asher.isBoss && (isBossEntering(asher) || isBossPendingPhase1ArrivalSync(asher))) ||
-    asher.y + asher.radius <= TOP_ENGAGE_Y
+    !(asher.y + asher.radius > TOP_ENGAGE_Y)
   ) {
     return false;
   }
@@ -2742,9 +2748,9 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
     const other = pool[i]!;
     if (
       other.id === target.id ||
-      other.hp <= 0 ||
+      !(other.hp > 0) ||
       (other.isBoss && (isBossEntering(other) || isBossPendingPhase1ArrivalSync(other))) ||
-      other.y + other.radius <= TOP_ENGAGE_Y
+      !(other.y + other.radius > TOP_ENGAGE_Y)
     ) {
       continue;
     }
@@ -3535,7 +3541,7 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
   }
   let hasDead = false;
   for (let i = 0; i < ashers.length; i += 1) {
-    if (ashers[i]!.hp <= 0) {
+    if (!(ashers[i]!.hp > 0)) {
       hasDead = true;
       break;
     }
@@ -3905,7 +3911,7 @@ function applyDamageToAsher(
   let armorShred = clamp(sanitizeFinite(params.armorShred, 0, 0, 1), 0, 1);
   if (casingConditionActive && armorShredMult > 0) {
     const heavyShredBonus = clamp(
-      sanitizeFinite(em.casingHeavyArmorShredBonus ?? 0.25, 0.25, 0, 1),
+      sanitizeFinite(em.casingHeavyArmorShredBonus ?? 0.35, 0.35, 0, 1),
       0,
       1,
     );
@@ -7023,9 +7029,14 @@ function fireTurretVolley(
     redlineMinRatio,
     redlineMaxRatio,
   );
-  const count = Math.max(1, Math.trunc(spec.projectileCount));
-  const snareKnockbackMult =
-    sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state);
+  const count = Math.max(1, Math.trunc(sanitizeFinite(spec.projectileCount, 1, 1, 64)));
+  const specDamage = sanitizeFinite(spec.damage, DEFAULT_TURRET_SPEC.damage, 0, 1_000_000_000);
+  const specSpeed = sanitizeFinite(spec.projectileSpeed, DEFAULT_TURRET_SPEC.projectileSpeed, 1, 100_000);
+  const specPierce = Math.max(0, Math.trunc(sanitizeFinite(spec.pierce, 0, 0, 100)));
+  const specRadius = sanitizeFinite(spec.projectileRadius, DEFAULT_TURRET_SPEC.projectileRadius, 0.5, 500);
+  const baseSnareKnockbackMult = sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100);
+  const globalKbMult = getGlobalKnockbackMultExpansion(state);
+  const snareKnockbackMult = baseSnareKnockbackMult * globalKbMult;
   computeExpansionShotMods(
     state,
     heatRatioBeforeShot,
@@ -7123,12 +7134,15 @@ function fireTurretVolley(
     }
   }
   const polarityAllowExtraKb = polarityKnockbackMult > 0 ? 1 : 0;
+  // Note: expansionShotModsScratch.extraKnockbackPerProj already includes globalKbMult (per Batch 2B #30/#49 contract),
+  // so apply globalKbMult only to base spec knockback and apply baseSnareKnockbackMult once to the combined sum.
   const effectiveKnockback =
     (sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) *
       splitMods.damageMult *
-      polarityKnockbackMult +
+      polarityKnockbackMult *
+      globalKbMult +
       expansionShotModsScratch.extraKnockbackPerProj * polarityAllowExtraKb) *
-    snareKnockbackMult;
+    baseSnareKnockbackMult;
   const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
   const specOptimalRange = sanitizeFinite(spec.optimalRangeMax ?? 0, 0, 0, 100_000);
   const specFarMult = sanitizeFinite(spec.farRangeDamageMult ?? 1, 1, 0, 10);
@@ -7197,7 +7211,7 @@ function fireTurretVolley(
 
     const isCrit = nextFloat(state) < effectiveCritChance;
     const rawBaseDamage =
-      (isCrit ? spec.damage * effectiveCritMult : spec.damage) * tuningDamageMult;
+      (isCrit ? specDamage * effectiveCritMult : specDamage) * tuningDamageMult;
     const baseDamage =
       rawBaseDamage *
       activeDamageMult *
@@ -7286,7 +7300,7 @@ function fireTurretVolley(
         prevY: muzzleY,
         vx: (tx - muzzleX) / flightSec,
         vy: (ty - muzzleY) / flightSec,
-        radius: spec.projectileRadius,
+        radius: specRadius,
         damage,
         baseDamage,
         isCrit,
@@ -7385,7 +7399,7 @@ function fireTurretVolley(
       const bladeRadius =
         effectiveBlastRadius > 0
           ? Math.max(7.5, Math.min(18, effectiveBlastRadius * 0.55))
-          : spec.projectileRadius;
+          : specRadius;
       const hoverSec = sanitizeFinite(spec.fuseSec ?? 0.45, 0.45, 0.05, 10);
       const hoverTicks = Math.max(1, Math.round(hoverSec * TICK_RATE));
       const returnMult = sanitizeFinite(spec.returnDamageMult ?? 1.34, 1.34, 0.1, 10);
@@ -7404,15 +7418,15 @@ function fireTurretVolley(
       const fallbackAngle = clamp(turret.aimAngle + spreadOffset, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
       const vx =
         launchDist > 1e-6
-          ? (launchDx / launchDist) * spec.projectileSpeed
-          : Math.cos(fallbackAngle) * spec.projectileSpeed;
+          ? (launchDx / launchDist) * specSpeed
+          : Math.cos(fallbackAngle) * specSpeed;
       const vy =
         launchDist > 1e-6
-          ? (launchDy / launchDist) * spec.projectileSpeed
-          : Math.sin(fallbackAngle) * spec.projectileSpeed;
+          ? (launchDy / launchDist) * specSpeed
+          : Math.sin(fallbackAngle) * specSpeed;
       const bladeMaxPierce = Math.max(
         0,
-        Math.trunc(spec.pierce) + expansionShotModsScratch.extraPierce,
+        specPierce + expansionShotModsScratch.extraPierce,
       );
 
       state.projectiles.push({
@@ -7481,15 +7495,15 @@ function fireTurretVolley(
       y: muzzleY,
       prevX: turret.x,
       prevY: turret.y,
-      vx: Math.cos(shotAngle) * spec.projectileSpeed,
-      vy: Math.sin(shotAngle) * spec.projectileSpeed,
-      radius: spec.projectileRadius,
+      vx: Math.cos(shotAngle) * specSpeed,
+      vy: Math.sin(shotAngle) * specSpeed,
+      radius: specRadius,
       damage,
       baseDamage,
       isCrit,
       inRedline: effectiveInRedline,
       inLaw3Hot: effectiveInLaw3Hot,
-      pierceLeft: Math.max(0, Math.trunc(spec.pierce) + expansionShotModsScratch.extraPierce),
+      pierceLeft: Math.max(0, specPierce + expansionShotModsScratch.extraPierce),
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
       bouncedCount: 0,
@@ -7637,6 +7651,9 @@ function stepTurret(
   const turret = state.turret;
   const spec = turret.spec;
   const overheatedBeforeThrottle = turret.overheated;
+  if (!Number.isFinite(turret.fireCooldown)) {
+    turret.fireCooldown = 0;
+  }
   updateTurretThrottle(state, input, events);
   if (isSimDefeated(state)) {
     return;
@@ -8477,7 +8494,16 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
   let hasActiveZone = false;
   for (let z = 0; z < burnZones.length; z += 1) {
     const zone = burnZones[z]!;
-    if (zone.remainingTicks <= 0 || zone.dps <= 0 || zone.radius <= 0) {
+    if (
+      !Number.isFinite(zone.remainingTicks) ||
+      !(zone.remainingTicks > 0) ||
+      !Number.isFinite(zone.dps) ||
+      !(zone.dps > 0) ||
+      !Number.isFinite(zone.radius) ||
+      !(zone.radius > 0) ||
+      !Number.isFinite(zone.x) ||
+      !Number.isFinite(zone.y)
+    ) {
       continue;
     }
     hasActiveZone = true;
@@ -8527,7 +8553,16 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
       let bestShred = activeArmorShred;
       for (let z = 0; z < burnZones.length; z += 1) {
         const zone = burnZones[z]!;
-        if (zone.remainingTicks <= 0 || zone.dps <= 0 || zone.radius <= 0) {
+        if (
+          !Number.isFinite(zone.remainingTicks) ||
+          !(zone.remainingTicks > 0) ||
+          !Number.isFinite(zone.dps) ||
+          !(zone.dps > 0) ||
+          !Number.isFinite(zone.radius) ||
+          !(zone.radius > 0) ||
+          !Number.isFinite(zone.x) ||
+          !Number.isFinite(zone.y)
+        ) {
           continue;
         }
         const dx = asher.x - zone.x;
@@ -8600,7 +8635,16 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
   let zoneWrite = 0;
   for (let z = 0; z < burnZones.length; z += 1) {
     const zone = burnZones[z]!;
-    zone.remainingTicks = Math.max(0, Math.trunc(zone.remainingTicks) - 1);
+    const zoneValid =
+      Number.isFinite(zone.remainingTicks) &&
+      zone.remainingTicks > 0 &&
+      Number.isFinite(zone.dps) &&
+      zone.dps > 0 &&
+      Number.isFinite(zone.radius) &&
+      zone.radius > 0 &&
+      Number.isFinite(zone.x) &&
+      Number.isFinite(zone.y);
+    zone.remainingTicks = zoneValid ? Math.max(0, Math.trunc(zone.remainingTicks) - 1) : 0;
     if (zone.remainingTicks > 0) {
       burnZones[zoneWrite] = zone;
       zoneWrite += 1;
@@ -8665,7 +8709,7 @@ function resolveProjectileImpact(
 
   // #31 破壳穿芯弹: Tier 0/1 unpierced shots deal full 1.00x to unshielded mobs (no bypass/shred);
   // only when casing bypass stance is active (Tier 2/3 or pierced >= 1) do non-ricochet main hits
-  // targeting unshielded, non-armored, low-hardness, non-Boss ashers take 0.90x direct damage
+  // targeting unshielded, non-armored, low-hardness, non-Boss ashers take 0.95x direct damage
   // (#05 ricochet excluded; heavy-hardness brutes like #12 kiln-ram and broken-shield elites like #11 cinder-brood are exempt)
   const em = state.expansionMods;
   const casingConditionActive = _isHighThrottleShot === true || _piercedCount >= 1;
@@ -8678,7 +8722,7 @@ function resolveProjectileImpact(
       asher.archetype === 'armored' ||
       (asher.baseHardness ?? asher.hardness) >= 0.7;
     if (!targetProtected) {
-      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.9, 0.9, 0.05, 10);
+      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.95, 0.95, 0.05, 10);
     }
   }
   if (hitX !== undefined && hitY !== undefined) {
@@ -8759,7 +8803,7 @@ function resolveProjectileImpact(
     }
   }
 
-  if (isTerminalHit && em?.hasTerminalExecution === true && !isRicochetShot) {
+  if (em?.hasTerminalExecution === true && !isRicochetShot && isTerminalHit) {
     dmg *= sanitizeFinite(em.terminalDamageMult ?? 1.35, 1.35, 0.1, 10);
     if (em.terminalGuaranteedCrit !== false && !crit && em.hasCapacitorStrike !== true && !(em.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)) {
       fillEffectiveCritStats(state); crit = true; dmg *= critStatsScratch.critMultiplier;
@@ -10117,8 +10161,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.damage *= retMult;
           proj.baseDamage *= retMult;
           proj.piercedCount = 0;
-          proj.pierceLeft =
-            proj.bladeMaxPierce ?? Math.max(0, Math.trunc(state.turret.spec.pierce));
+          const fallbackPierce = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(state.turret.spec.pierce, 0, 0, 100)),
+          );
+          proj.pierceLeft = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(proj.bladeMaxPierce ?? fallbackPierce, fallbackPierce, 0, 100)),
+          );
           proj.returnStartX = proj.x;
           proj.returnStartY = proj.y;
           proj.returnProgress = 0;
@@ -19448,8 +19498,15 @@ function resolveEnemyAttackOnTurret(
       state.tideState.breachedInTide += 1;
       const prevHullLoss = sanitizeFinite(state.tideState.hullLossInTide ?? 0, 0, 0, 1_000_000_000);
       const safeMaxHpForLoss = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
-      state.tideState.hullLossInTide = round2(Math.max(prevHullLoss + preClampIncomingDmg, safeMaxHpForLoss * 0.1));
-      hullDamaged = realizedLoss > 0;
+      const bulkheadMinLossRatio = clamp(
+        sanitizeFinite(state.expansionMods?.bulkheadMinHullLossRatio ?? 0.1, 0.1, 0, 1),
+        0,
+        1,
+      );
+      state.tideState.hullLossInTide = round2(
+        Math.max(prevHullLoss + preClampIncomingDmg, safeMaxHpForLoss * bulkheadMinLossRatio),
+      );
+      hullDamaged = true;
     } else {
       state.hp = candidateHp;
       state.tideState.breachedInTide += 1;
@@ -19469,6 +19526,7 @@ function resolveEnemyAttackOnTurret(
   if (
     remainingDmg > 0 ||
     barrierAbsorbed > 0 ||
+    bulkheadSavedHit ||
     (safeRawDamage === 0 && isMeleeBreach) ||
     attacker.selfDestructOnAttack === true ||
     (attacker.turretHeatOnHit ?? 0) > 0 ||
@@ -20822,15 +20880,23 @@ export function stepSim(
     const provider = resolveTideProvider(state, tideProviderOverride);
     let finalizedEarlyVictory = false;
     beginDeferredKillVentPhase();
-    stepBurnZones(state, events);
-    if (
-      (state.expansionMods?.hasSlagContagion === true ||
-        state.expansionMods?.hasKilnDraftBellows === true) &&
-      state.phase === 'combat' &&
-      state.ashers.length > 0
-    ) {
-      const acquiredScorchAuras = collectActiveAuraEmitters(state);
-      try { stepAsherScorchBurnsExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS); } finally { releaseActiveAuraEmitters(acquiredScorchAuras); }
+    let hasDeferredScorchDecay = false;
+    try {
+      if (
+        (state.expansionMods?.hasSlagContagion === true ||
+          state.expansionMods?.hasKilnDraftBellows === true) &&
+        state.phase === 'combat' &&
+        state.ashers.length > 0
+      ) {
+        const acquiredScorchAuras = collectActiveAuraEmitters(state);
+        hasDeferredScorchDecay = true;
+        try { stepAsherScorchBurnsExpansion(state, events, DEFAULT_EXPANSION_CALLBACKS, true); } finally { releaseActiveAuraEmitters(acquiredScorchAuras); }
+      }
+      stepBurnZones(state, events);
+    } finally {
+      if (hasDeferredScorchDecay) {
+        flushDeferredAsherScorchBurnDecayExpansion();
+      }
     }
     finishDeferredKillVentPhase(state, events);
     if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {

@@ -35,6 +35,7 @@ import type {
   AshlingArchetype,
   AshlingDef,
   CardEffect,
+  DraftableCardDef,
   FieldTuningDef,
   TidebringerDef,
   TidebringerId,
@@ -43,6 +44,7 @@ import type {
   TurretDef,
   UpgradeCardDef,
 } from '../../src/data/types.ts';
+import { cardProvidesStatusSource } from '../../src/data/draft.ts';
 import { CARD_ARCHETYPES } from '../../src/data/cardsExpansion.ts';
 import type {
   CardVisualMeta,
@@ -1653,6 +1655,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           other !== undefined &&
           other.id !== card.id &&
           other.draftPolicy.requiresStatusSource !== true &&
+          other.draftPolicy.requiresBurnSource !== true &&
           !(
             policy.exclusiveGroup !== undefined &&
             other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
@@ -1664,6 +1667,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const oeKind = (oe as Readonly<Record<string, unknown>>)['kind'];
             return typeof oeKind === 'string' && STATUS_SOURCE_EFFECT_KINDS.has(oeKind);
           }) &&
+          cardProvidesStatusSource(other as unknown as DraftableCardDef) &&
           eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
       );
       if (!hasNativeStatus && !hasCardStatus) {
@@ -1721,9 +1725,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     if (
       !isFiniteNum(ash.shieldDamageReduction) ||
       ash.shieldDamageReduction < 0 ||
-      ash.shieldDamageReduction > 1
+      ash.shieldDamageReduction >= 1
     ) {
-      errors.push(`${ctx}: shieldDamageReduction must be in [0, 1]`);
+      errors.push(`${ctx}: shieldDamageReduction must be in [0, 1)`);
     }
     if (!isFiniteNum(ash.speed) || ash.speed <= 0) {
       errors.push(`${ctx}: speed must be > 0`);
@@ -5303,6 +5307,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       case 'terminal_pierce_execution': {
         const initDelta = effect.initialPierceDelta;
         const termDmg = effect.terminalDamageMultiplier;
+        const nonTermDmg = effect.nonTerminalDamageMultiplier;
         const termCrit = effect.terminalGuaranteedCrit;
         const killRefund = effect.killPierceRefund;
         const maxRefunds = effect.maxRefundsPerProjectile;
@@ -5316,6 +5321,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!isFiniteNum(termDmg) || termDmg <= 1 + 1e-9 || termDmg > 1.5 + 1e-9) {
           errors.push(
             `${cardContext}[terminal_pierce_execution]: terminalDamageMultiplier must be in (1.0, 1.50]`,
+          );
+        }
+        if (
+          nonTermDmg !== undefined &&
+          (!isFiniteNum(nonTermDmg) || nonTermDmg <= 0.85 + 1e-9 || nonTermDmg > 1.08 + 1e-9)
+        ) {
+          errors.push(
+            `${cardContext}[terminal_pierce_execution]: nonTerminalDamageMultiplier must be in (0.85, 1.08] when specified`,
           );
         }
         if (typeof termCrit !== 'boolean') {
@@ -6059,6 +6072,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             `${cardContext}[emergency_bulkhead_last_stand]: postTriggerCoolMultiplier must be in [0.40, 0.85]`,
           );
         }
+        if (
+          effect.minHullLossRatioOnTrigger !== undefined &&
+          (!isFiniteNum(effect.minHullLossRatioOnTrigger) ||
+            effect.minHullLossRatioOnTrigger < 0 - 1e-9 ||
+            effect.minHullLossRatioOnTrigger > 0.5 + 1e-9)
+        ) {
+          errors.push(
+            `${cardContext}[emergency_bulkhead_last_stand]: minHullLossRatioOnTrigger must be in [0, 0.50] when specified`,
+          );
+        }
         return { hasDownside: validHpTax && validCoolTax };
       }
 
@@ -6237,6 +6260,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             other !== undefined &&
             other.id !== card.id &&
             other.draftPolicy.requiresStatusSource !== true &&
+            other.draftPolicy.requiresBurnSource !== true &&
             !(
               policy.exclusiveGroup !== undefined &&
               other.draftPolicy.exclusiveGroup === policy.exclusiveGroup
@@ -6248,6 +6272,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               const oeKind = (oe as Readonly<Record<string, unknown>>)['kind'];
               return typeof oeKind === 'string' && STATUS_SOURCE_EFFECT_KINDS.has(oeKind);
             }) &&
+            cardProvidesStatusSource(other as unknown as DraftableCardDef) &&
             eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
         );
         if (!hasNativeStatus && !hasCardStatus) {
@@ -7560,12 +7585,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
           const surgeEff = baseCard.ruleHook.effects.find((e) => e !== null && typeof e === 'object' && e.kind === 'tide_rush_wager');
-          // [R30-A3] Commit Q6 (src/sim/engine.ts:1879-1881, 18641-18642) floors hullLossInTide at >= 10% maxHp on lethal bulkhead clamp, so only warn if #06 cleanClearMaxHullLossRatio >= 0.10
+          // [R30-A3] Commit Q6 floors hullLossInTide at >= minHullLossRatioOnTrigger (default 10% maxHp) on lethal bulkhead clamp
+          const minTriggerLoss = isFiniteNum(eff.minHullLossRatioOnTrigger) ? eff.minHullLossRatioOnTrigger : 0.1;
           if (
             surgeEff !== undefined &&
             surgeEff.kind === 'tide_rush_wager' &&
             isFiniteNum(surgeEff.cleanClearMaxHullLossRatio) &&
-            surgeEff.cleanClearMaxHullLossRatio >= 0.1 - 1e-9
+            surgeEff.cleanClearMaxHullLossRatio > 0 &&
+            minTriggerLoss <= surgeEff.cleanClearMaxHullLossRatio + 1e-9
           ) {
             warnings.push(
               `expansionCard[${expCard.id}]: lethal 1-HP clamp co-drafts with ${baseCard.id} (clamped hullLossInTide >= 10% maxHp still falls inside cleanClearMaxHullLossRatio=${surgeEff.cleanClearMaxHullLossRatio})`,
@@ -8506,7 +8533,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
 
   if (bundle.cardVisualMeta !== undefined) {
     for (const id of allCardById.keys()) {
-      if (bundle.cardVisualMeta[id] === undefined) {
+      if (
+        !Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, id) ||
+        bundle.cardVisualMeta[id] === undefined
+      ) {
         errors.push(`cardVisualMeta: missing visual meta entry for card "${id}"`);
       }
     }
@@ -9171,6 +9201,34 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         affix.steadyAccentHex > 0xffffff
       ) {
         errors.push(`${ctx}: steadyAccentHex must be an integer in [0, 0xffffff]`);
+      }
+      if (
+        affix.hpFloorAtBaseScale !== undefined &&
+        (!isFiniteNum(affix.hpFloorAtBaseScale) ||
+          affix.hpFloorAtBaseScale <= 0 ||
+          affix.hpFloorAtBaseScale > 500)
+      ) {
+        errors.push(
+          `${ctx}: hpFloorAtBaseScale (${String(affix.hpFloorAtBaseScale)}) must be in (0, 500]`,
+        );
+      }
+      if (
+        affix.sigilAccentHex !== undefined &&
+        (!isFiniteNum(affix.sigilAccentHex) ||
+          !Number.isInteger(affix.sigilAccentHex) ||
+          affix.sigilAccentHex < 0 ||
+          affix.sigilAccentHex > 0xffffff)
+      ) {
+        errors.push(`${ctx}: sigilAccentHex must be an integer in [0, 0xffffff]`);
+      }
+      if (
+        affix.sigilSteadyAccentHex !== undefined &&
+        (!isFiniteNum(affix.sigilSteadyAccentHex) ||
+          !Number.isInteger(affix.sigilSteadyAccentHex) ||
+          affix.sigilSteadyAccentHex < 0 ||
+          affix.sigilSteadyAccentHex > 0xffffff)
+      ) {
+        errors.push(`${ctx}: sigilSteadyAccentHex must be an integer in [0, 0xffffff]`);
       }
     }
   }

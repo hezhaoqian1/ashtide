@@ -888,7 +888,7 @@ export interface ExpansionCardModifiers {
   shredResonanceMaxBaseCapMult?: number; shredResonanceCooldownResetTicks?: number; shredResonanceCooldownTicks?: number;
   shredResonanceMitigationReduction?: number; shredResonanceDebuffTicks?: number; shredResonanceSoftTargetMult?: number;
   hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
-  bulkheadPostTriggerCoolMult?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
+  bulkheadPostTriggerCoolMult?: number; bulkheadMinHullLossRatio?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
   bulkheadCoolPenaltyActive?: boolean;
   // Batch 4B-1 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
   hasVolatileAshfall?: boolean; volatileAshfallEveryNth?: number;

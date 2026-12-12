@@ -252,7 +252,6 @@ export function fillThickLineBatched(
     typeof g.beginPath === 'function' &&
     typeof g.moveTo === 'function' &&
     typeof g.lineTo === 'function' &&
-    typeof g.closePath === 'function' &&
     typeof g.fillPath === 'function';
   if (
     (!hasFastTri && !hasCanvasPath) ||
@@ -349,7 +348,7 @@ export function fillThickLineBatched(
     g.lineTo!(bx, by);
     g.lineTo!(cx, cy);
     g.lineTo!(ex, ey);
-    g.closePath!();
+    g.closePath?.();
     g.fillPath!();
     return true;
   }
@@ -464,7 +463,7 @@ export function fillThickLineBatched(
   for (let i = 1; i < count; i += 1) {
     g.lineTo!(srcBuf[i * 2]!, srcBuf[i * 2 + 1]!);
   }
-  g.closePath!();
+  g.closePath?.();
   g.fillPath!();
   return true;
 }

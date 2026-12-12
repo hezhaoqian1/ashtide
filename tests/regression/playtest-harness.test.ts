@@ -237,7 +237,7 @@ function makeSampleRunReport(overrides?: {
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],
-    peakConcurrentByTide: { '1': 12, '5': 18 },
+    peakConcurrentByTide: { '1': 12 },
     tideTimeline: [
       {
         tide: 1,
@@ -281,6 +281,19 @@ function makeSampleRunReport(overrides?: {
     defaultWallDurationMs,
     Math.max(gameplay.combatFrames > 0 ? gameplay.combatFrames * 2 + 500 : 0, 11800),
   );
+  const effectiveShotStartTide =
+    typeof gameplay.startTide === 'number' &&
+    Number.isSafeInteger(gameplay.startTide) &&
+    gameplay.startTide >= 2
+      ? gameplay.startTide
+      : 1;
+  const effectiveFinalShotTide = Math.max(gameplay.finalTide, effectiveShotStartTide);
+  const effectiveFinalShotPhase =
+    gameplay.outcome === 'defeat'
+      ? 'defeat'
+      : gameplay.outcome === 'victory'
+        ? 'victory'
+        : 'combat';
   return {
     schemaVersion: 1,
     timestampIso: '2026-11-30T00:00:00.000Z',
@@ -372,11 +385,11 @@ function makeSampleRunReport(overrides?: {
       cdpPostGcStartMb: 38,
       cdpPostGcStartFrame: 0,
       cdpPostGcEndMb: 39,
-      cdpPostGcEndFrame: 32000,
+      cdpPostGcEndFrame: gameplay.renderedFrames,
       cdpRetainedDeltaMb: 1,
       cdpHeapTimeline: [
-        { frame: 600, tide: 1, usedMb: 40 },
-        { frame: 1200, tide: 1, usedMb: 41 },
+        { frame: 0, tide: effectiveShotStartTide, usedMb: 38 },
+        { frame: gameplay.renderedFrames, tide: effectiveFinalShotTide, usedMb: 39 },
       ],
       heapSummarySource: 'performance_memory',
       heapSummary: {
@@ -386,9 +399,9 @@ function makeSampleRunReport(overrides?: {
         slopeMbPer1kFrames: null,
       },
       cdpHeapSummary: {
-        startMb: 40,
-        peakMb: 41,
-        endMb: 41,
+        startMb: 38,
+        peakMb: 39,
+        endMb: 39,
         slopeMbPer1kFrames: null,
       },
     },
@@ -396,11 +409,20 @@ function makeSampleRunReport(overrides?: {
       {
         key: 'early-combat',
         path: 'D:\\learn-data\\.tmp\\early-combat.png',
-        frame: 180,
-        tick: 180,
-        tide: 1,
+        frame: Math.min(180, gameplay.renderedFrames),
+        tick: Math.min(180, gameplay.finalTick),
+        tide: effectiveShotStartTide,
         phase: 'combat',
         bytes: 48_000,
+      },
+      {
+        key: 'final',
+        path: 'D:\\learn-data\\.tmp\\final.png',
+        frame: gameplay.renderedFrames,
+        tick: gameplay.finalTick,
+        tide: effectiveFinalShotTide,
+        phase: effectiveFinalShotPhase,
+        bytes: 52_000,
       },
     ],
     consoleErrors: overrides?.consoleErrors ?? [],
@@ -19858,7 +19880,7 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R49-2 / R49-9] registers all 5 Batch 3A cards in KNOWN_RULE_CARD_IDS, 50-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
+    it('[R49-2 / R49-9 / R14-AUD-1] registers all Batch 3A & Batch 3B cards in KNOWN_RULE_CARD_IDS, 50-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
@@ -19866,17 +19888,45 @@ describe('Playtest Harness Regression Suite', () => {
       const expectedConflicts = buildCardConflictMap(fullCatalog);
       const expectedExcluded = buildCardExcludedTurretsMap(fullCatalog);
 
-      // All 5 Batch 3A cards in KNOWN_RULE_CARD_IDS
-      for (const card of BATCH3A_EXPANSION_CARDS) {
+      // All 5 Batch 3A + 5 Batch 3B cards in KNOWN_RULE_CARD_IDS
+      for (const card of [...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS]) {
         expect(liveBot.KNOWN_RULE_CARD_IDS, `missing ${card.id}`).toContain(card.id);
         expect(defaultBot.KNOWN_RULE_CARD_IDS, `default missing ${card.id}`).toContain(card.id);
       }
 
-      // 45-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
+      // 50-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
       expect(liveConsts.cardConflicts).toEqual(expectedConflicts);
       expect(defaultBot.CARD_CONSTANTS.cardConflicts).toEqual(expectedConflicts);
       expect(liveConsts.cardExcludedTurrets).toEqual(expectedExcluded);
       expect(defaultBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual(expectedExcluded);
+
+      // [R14-AUD-1 / P2] Batch 3B conflict & turret-exclusion enforcement in liveBot + defaultBot against 10-pt sentinel
+      for (const bot of [liveBot, defaultBot] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ashrain',
+            [
+              { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: ['chassis-overheat-blast'] },
+          ),
+          '[R14-AUD-1] #25 slag-bleed-cooler must lose to 10-pt sentinel when #04 overheat-blast is owned',
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ridgebreaker',
+            [
+              { id: 'chassis-choke-bore-sabot', name: '缩膛收束套', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: [] },
+          ),
+          '[R14-AUD-1] #32 choke-bore-sabot must lose to 10-pt sentinel on excluded turret ridgebreaker',
+        ).toBe(1);
+      }
 
       // Blank-VM key-set parity without hardcoded length
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(

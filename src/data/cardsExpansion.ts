@@ -86,7 +86,9 @@ export function buildBaseCardOneLiner(card: UpgradeCardDef): string {
 }
 
 function getDynamicBaseOneLiner(cardId: string): string {
-  const card = CARD_BY_ID[cardId];
+  const card = Object.prototype.hasOwnProperty.call(CARD_BY_ID, cardId)
+    ? CARD_BY_ID[cardId]
+    : undefined;
   return card ? buildBaseCardOneLiner(card) : '';
 }
 
@@ -199,7 +201,9 @@ export function buildBaseCardDetailSummary(card: UpgradeCardDef): string {
 }
 
 function getDynamicBaseDetailSummary(cardId: string): string {
-  const card = CARD_BY_ID[cardId];
+  const card = Object.prototype.hasOwnProperty.call(CARD_BY_ID, cardId)
+    ? CARD_BY_ID[cardId]
+    : undefined;
   return card ? buildBaseCardDetailSummary(card) : '';
 }
 
@@ -578,7 +582,7 @@ export type ExpansionCardEffect =
     }
   | {
       readonly kind: 'casing_bypass_core';
-      /** 2/3档或贯穿命中带护盾灰者时绕过护盾与护盾减伤直切本体 HP 的伤害比例，默认 0.48 */
+      /** 2/3档或贯穿命中带护盾灰者时绕过护盾与护盾减伤直切本体 HP 的伤害比例（阻穿塔盾减半且受盾减伤折减），默认 0.48 */
       readonly shieldBypassRatio: number;
       /** 满足高档(2/3档)或贯穿(>=1)条件时附加的额外破甲值，默认 0.25 */
       readonly heavyArmorShredBonus: number;
@@ -718,6 +722,7 @@ export type ExpansionCardEffect =
   | {
       readonly kind: 'terminal_pierce_execution';
       readonly initialPierceDelta: number; readonly terminalDamageMultiplier: number;
+      readonly nonTerminalDamageMultiplier?: number;
       readonly terminalGuaranteedCrit: boolean; readonly killPierceRefund: number;
       readonly maxRefundsPerProjectile: number;
     }
@@ -777,6 +782,7 @@ export type ExpansionCardEffect =
       readonly kind: 'emergency_bulkhead_last_stand';
       readonly maxHpMultiplier: number; readonly invulnDurationSec: number;
       readonly fireRateBoostMultiplier: number; readonly postTriggerCoolMultiplier: number;
+      readonly minHullLossRatioOnTrigger?: number;
     };
 
 export type StagedBatch4B1CardEffect =
@@ -870,6 +876,8 @@ export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
 export interface ExpansionDraftPolicy extends DraftPolicy {
   /** 为 true 时，仅在炮台固有焦区（burnDurationSec > 0）或已持有焦区生成卡（#36/#57）时允许入池 */
   readonly requiresBurnSource?: boolean;
+  /** 为 true 时，仅在炮台固有异常（如余烬迫炮）或已持有 6 家族异常源卡（#11/#23/#25/#28/#36/#42/#46/#57）时允许入池 */
+  readonly requiresStatusSource?: boolean;
   /** 与指定卡牌 ID 双向互斥（任一方已持有时另一方不可抽取或应用，不修改基线 cards.ts） */
   readonly conflictsWithCardIds?: readonly string[];
 }
@@ -1875,6 +1883,7 @@ const EMERGENCY_BULKHEAD: ExpansionUpgradeCardDef = {
     effects: [{
       kind: 'emergency_bulkhead_last_stand', maxHpMultiplier: 0.85, invulnDurationSec: 2.2,
       fireRateBoostMultiplier: 1.25, postTriggerCoolMultiplier: 0.65,
+      minHullLossRatioOnTrigger: 0.1,
     }],
   },
   draftPolicy: { minTide: 5, maxStacks: 1, powerBudget: 7, excludedTurrets: [] },
@@ -2708,6 +2717,9 @@ export const CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = 
 };
 
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
+  if (typeof cardId !== 'string') {
+    return undefined;
+  }
   if (Object.prototype.hasOwnProperty.call(CARD_VISUAL_META_BY_ID, cardId)) {
     return CARD_VISUAL_META_BY_ID[cardId];
   }

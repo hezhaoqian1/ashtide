@@ -1106,6 +1106,10 @@ function hasValidBounds(bounds: ClipBoundsRect | undefined): bounds is ClipBound
   );
 }
 
+function hasInvalidProvidedBounds(bounds: ClipBoundsRect | undefined): boolean {
+  return bounds !== undefined && !hasValidBounds(bounds);
+}
+
 // ---------------------------------------------------------------------------
 // Public Style Queries & WCAG 2.1 Math
 // ---------------------------------------------------------------------------
@@ -2927,6 +2931,7 @@ function drawSegmentQuadFast(
   ) {
     return;
   }
+  if (hasInvalidProvidedBounds(bounds)) return;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -2995,6 +3000,7 @@ function drawPolylineFast(
   ) {
     return;
   }
+  if (hasInvalidProvidedBounds(bounds)) return;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -3279,6 +3285,7 @@ function drawPolygonOutlineFast(
   ) {
     return;
   }
+  if (hasInvalidProvidedBounds(bounds)) return;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -3546,6 +3553,7 @@ function drawRingOutlineFromTableFast(
     return initialStyleSet;
   }
   const count = table.length >> 1;
+  if (hasInvalidProvidedBounds(bounds)) return initialStyleSet;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -3692,6 +3700,7 @@ function drawArcOutlineFast(
     return initialStyleSet;
   }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
+  if (hasInvalidProvidedBounds(bounds)) return initialStyleSet;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -4287,6 +4296,7 @@ export function drawArcChainBolt(
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -4518,6 +4528,7 @@ export function drawAsherExpansionMarkers(
   }
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -4740,6 +4751,7 @@ function strokeClippedPolyArc(
     return;
   }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
+  if (hasInvalidProvidedBounds(bounds)) return;
   if (!hasValidBounds(bounds)) {
     if (hasLazyStyle) {
       g.lineStyle(lineWidth, color, safeAlpha);
@@ -4814,6 +4826,7 @@ export function drawGuardrailBankshotSpark(
   const safeSeed = Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
   const inwardDir = side === 'left' ? 1 : -1;
 
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -5131,6 +5144,7 @@ export function drawConcussionShockRing(
     const halfCone = Math.PI * 0.25; // 45 deg half-angle => 90 deg total directional cone
     const startAngle = opts.angle - halfCone;
     const endAngle = opts.angle + halfCone;
+    if (hasInvalidProvidedBounds(opts.clipBounds)) return;
     const hasClip = hasValidBounds(opts.clipBounds);
     const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
     const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -5362,6 +5376,7 @@ export function drawEmberDetonationBurst(
   const safeCharges = Number.isFinite(charges) ? clamp(Math.floor(charges), 1, 4) : 1;
   const safeSeed = Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -5523,6 +5538,7 @@ function strokeScratchSegs(
   if (segCount <= 0 || !Number.isFinite(lineWidth) || lineWidth <= 0 || !Number.isFinite(alpha) || alpha <= 0) {
     return initialStyleSet;
   }
+  if (hasInvalidProvidedBounds(bounds)) return initialStyleSet;
   if (typeof g.fillTriangle === 'function') {
     const hasClip = hasValidBounds(bounds);
     const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
@@ -5749,6 +5765,7 @@ export function drawQuenchCryoCone(
   const halfAngle = clamp(halfAngleRad, 0.01, Math.PI * 0.99);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -6183,6 +6200,7 @@ export function drawFuelAirDetonation(
   const backAlpha = visFade * lerp(0.75, 0.76, effFlash);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -6378,12 +6396,13 @@ export function drawFuelAirDetonation(
     }
   } else {
     let streakSegs = 0;
+    const fgStreakMaxR = Math.max(streakInnerR, outerR - (isBright ? (streakW + 2.0) * 0.5 : streakW * 0.5));
     for (let i = 0; i < streakCount; i += 1) {
       const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
       const a = phase + i * streakStep + jitter;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
-      const streakOuterR = outerR * ((i & 1) === 0 ? 0.98 : 0.90);
+      const streakOuterR = Math.min(outerR * ((i & 1) === 0 ? 0.98 : 0.90), fgStreakMaxR);
       streakSegs = appendClippedSeg(
         BATCH2A_SEG_SCRATCH,
         streakSegs,
@@ -6431,6 +6450,7 @@ export function drawPainShackleTether(
   const safeTimeSec = Number.isFinite(timeSec) ? timeSec : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
 
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -6669,6 +6689,7 @@ export function drawBulwarkSlamRing(
   const isBright = alphaScale >= 0.99;
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  if (hasInvalidProvidedBounds(opts.clipBounds)) return;
   const hasClip = hasValidBounds(opts.clipBounds);
   const loX = hasClip ? Math.min(opts.clipBounds.minX, opts.clipBounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
@@ -6935,6 +6956,7 @@ export function drawFurnaceOverpressureBlast(
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = hasValidBounds(opts.bounds);
   const loX = hasClip ? Math.min(opts.bounds.minX, opts.bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.bounds.minX, opts.bounds.maxX) : Infinity;
@@ -7064,6 +7086,7 @@ export function drawVacuumSlipstreamLane(
   const safeTimeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = hasValidBounds(opts.bounds);
   const loX = hasClip ? Math.min(opts.bounds.minX, opts.bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.bounds.minX, opts.bounds.maxX) : Infinity;
@@ -7163,6 +7186,7 @@ export function drawResonanceCraterFx(
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = hasValidBounds(opts.bounds);
   const loX = hasClip ? Math.min(opts.bounds.minX, opts.bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.bounds.minX, opts.bounds.maxX) : Infinity;
@@ -7297,6 +7321,7 @@ export function drawCapacitorStrikeBolt(
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = hasValidBounds(opts.bounds);
   const loX = hasClip ? Math.min(opts.bounds.minX, opts.bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.bounds.minX, opts.bounds.maxX) : Infinity;
@@ -7475,6 +7500,7 @@ export function drawSlagMineStake(
   const pulse01 = isReducedMotion ? 0 : 0.5 + 0.5 * Math.sin(safeTimeSec * 1.35 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF & reducedMotion stay steady-state
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = hasValidBounds(opts.bounds);
   const loX = hasClip ? Math.min(opts.bounds.minX, opts.bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(opts.bounds.minX, opts.bounds.maxX) : Infinity;
@@ -7627,6 +7653,7 @@ export function drawCryoInversionHalo(g: ProceduralGraphicsLike, opts: CryoInver
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const pulse01 = 0.5 + 0.5 * Math.sin((Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * 1.2 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF stays steady-state
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const outerR = opts.radiusPx * (0.90 + 0.10 * active);
@@ -7680,6 +7707,7 @@ export function drawTerminalExecutionSlash(g: ProceduralGraphicsLike, opts: Term
   const visFade = 1 - t * t;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
 
@@ -7751,6 +7779,7 @@ export function drawClusterCinderletMine(g: ProceduralGraphicsLike, opts: Cluste
   const fuse = Number.isFinite(opts.fuseRatio) ? clamp01(opts.fuseRatio) : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
 
@@ -7843,6 +7872,7 @@ export function drawTrenchBaffleSpikePulse(g: ProceduralGraphicsLike, opts: Tren
 
   const visFade = 1 - t * t;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
 
@@ -7910,6 +7940,7 @@ export function drawWeldDroneUnit(g: ProceduralGraphicsLike, opts: WeldDroneUnit
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const pulse01 = 0.5 + 0.5 * Math.sin((Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * (opts.tier0Boosted ? 1.7 : 1.3) * TWO_PI); // Strictly < 2.0 Hz
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
 
@@ -8040,6 +8071,7 @@ export function drawSlagBleedHeatBand(g: ProceduralGraphicsLike, opts: SlagBleed
   const vent = clamp01(opts.ventProgress), alphaScale = resolveAlphaScale(opts.alphaScale);
   if (vent <= 0.001 || alphaScale <= 0.001) return;
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const topY = opts.defenseY - opts.bandDepthPx, botY = opts.defenseY;
@@ -8115,6 +8147,7 @@ export function drawChokeBoreFocusCones(g: ProceduralGraphicsLike, opts: ChokeBo
   const focus = clamp01(opts.focusRatio), alphaScale = resolveAlphaScale(opts.alphaScale);
   if (focus <= 0.001 || alphaScale <= 0.001) return;
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const visFade = 1 - (1 - focus) * (1 - focus);
@@ -8210,6 +8243,7 @@ export function drawSlagContagionLinkBurst(g: ProceduralGraphicsLike, opts: Slag
 
   const visFade = 1 - t * t, easeOut = 1 - fade * fade, effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const curR = Math.min(opts.radiusPx, Math.max(Math.min(8, opts.radiusPx), opts.radiusPx * (0.30 + 0.70 * easeOut))), ringR = curR * 0.46;
@@ -8326,6 +8360,7 @@ export function drawShredResonanceArc(g: ProceduralGraphicsLike, opts: ShredReso
   const shred = clamp01(opts.shredRatio), visFade = 1 - t * t, easeOut = 1 - fade * fade;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const ux = dx / dist, uy = dy / dist, px = -uy, py = ux;
@@ -8423,6 +8458,7 @@ export function drawEmergencyBulkheadShutter(g: ProceduralGraphicsLike, opts: Em
   const rem = clamp01(opts.remainingRatio), alphaScale = resolveAlphaScale(opts.alphaScale);
   if (rem <= 0.001 || alphaScale <= 0.001) return;
 
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const topY = opts.y - h, botY = opts.y;

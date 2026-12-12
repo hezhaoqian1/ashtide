@@ -709,4 +709,92 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       g.assertAllFinite();
     }
   });
+
+  it('[R22-AUD-2] normalizes inverted topEngageY/defenseLineY bounds and stays finite on huge road spans without midpoint or lenSq overflow', () => {
+    // 1. Inverted vertical bounds (topEngageY=820 > defenseLineY=74) with clipTopY=120 must still clip cleanly inside [120, 820]
+    const gInverted = new RecordingGraphics();
+    drawTurretAimPreview(
+      gInverted,
+      makeInput('delayed_mortar', {
+        turretX: 270,
+        turretY: 820,
+        aimX: 270,
+        aimY: 400,
+        topEngageY: 820,
+        defenseLineY: 74,
+        clipTopY: 120,
+        blastRadius: 60,
+      }),
+    );
+    expect(gInverted.forbiddenCalls).toEqual([]);
+    expect(gInverted.triangles.length).toBeGreaterThanOrEqual(4);
+    gInverted.assertAllFinite();
+    expect(gInverted.bounds().minY).toBeGreaterThanOrEqual(120 - 0.5);
+    expect(gInverted.bounds().maxY).toBeLessThanOrEqual(820 + 0.5);
+
+    // 2. Huge finite road coordinates & cross-origin spans must NOT produce NaN/Infinity from (minX+maxX)*0.5 or dx*dx+dy*dy
+    for (const delivery of ['returning_blade', 'delayed_mortar'] as const) {
+      const gHuge = new RecordingGraphics();
+      drawTurretAimPreview(
+        gHuge,
+        makeInput(delivery, {
+          roadLeft: 1e308,
+          roadRight: 1.5e308,
+          turretX: 1.25e308,
+          turretY: 820,
+          aimX: 1.25e308,
+          aimY: 300,
+          range: 760,
+          blastRadius: 36,
+        }),
+      );
+      expect(gHuge.forbiddenCalls).toEqual([]);
+      gHuge.assertAllFinite();
+    }
+
+    // Exercise fillThickLineStyled with |dx| > 1e154 (lenSq overflows to Infinity) and x1 - x0 === Infinity
+    for (const spanCase of [
+      { roadLeft: -1e308, roadRight: 1e308, turretX: -1e308, aimX: 1e308, range: 1e308 },
+      { roadLeft: 0, roadRight: 1e200, turretX: 0, aimX: 1e200, range: 1e200 },
+    ] as const) {
+      const gSpan = new RecordingGraphics();
+      drawTurretAimPreview(
+        gSpan,
+        makeInput('returning_blade', {
+          roadLeft: spanCase.roadLeft,
+          roadRight: spanCase.roadRight,
+          turretX: spanCase.turretX,
+          turretY: 820,
+          aimX: spanCase.aimX,
+          aimY: 300,
+          range: spanCase.range,
+          blastRadius: 36,
+        }),
+      );
+      expect(gSpan.forbiddenCalls).toEqual([]);
+      gSpan.assertAllFinite();
+    }
+
+    // [R25-AUD-3] delayed_mortar huge +/-1e308 road & blastRadius exercises clipSegToRect without NaN leak
+    // Include slight horizontal offset (aimX: 1e-3) so tiny |dx| overflows (roadBound - x0) / dx to +/-Infinity
+    for (const aimX of [0, 1e-3] as const) {
+      const gMortarHuge = new RecordingGraphics();
+      drawTurretAimPreview(
+        gMortarHuge,
+        makeInput('delayed_mortar', {
+          roadLeft: -1e308,
+          roadRight: 1e308,
+          turretX: 0,
+          turretY: 820,
+          aimX,
+          aimY: 300,
+          range: 1e308,
+          blastRadius: 1e308,
+        }),
+      );
+      expect(gMortarHuge.forbiddenCalls).toEqual([]);
+      expect(gMortarHuge.triangles.length).toBeGreaterThan(0);
+      gMortarHuge.assertAllFinite();
+    }
+  });
 });

@@ -16584,6 +16584,83 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(topDataSalvaged.data.totalAshEarned).toBe(120);
   });
 
+  it('[R13-AUD-5] recognizes Batch 3A/3B canonical cards in meta catalog & salvage even behind 300 junk IDs', () => {
+    expect(
+      isValidMetaCardId('chassis-cryo-inversion-core'),
+      '[R13-AUD-5] Batch 3A #26 must be recognized by isValidMetaCardId',
+    ).toBe(true);
+    expect(
+      isValidMetaCardId('survival-emergency-bulkhead'),
+      '[R13-AUD-5] Batch 3B #53 must be recognized by isValidMetaCardId',
+    ).toBe(true);
+
+    const junkIds = Array.from({ length: 300 }, (_, idx) => `unknown-future-card-${idx}`);
+    const salvageOnly3AB = salvageCorruptedMetaSavePair(
+      JSON.stringify({
+        unlockedCardIds: [...junkIds, 'chassis-cryo-inversion-core', 'survival-emergency-bulkhead'],
+      }),
+      null,
+    );
+    expect(
+      salvageOnly3AB.salvagedAnyField,
+      '[R13-AUD-5] Batch 3A/3B cards alone must count as known canonical cards for salvage',
+    ).toBe(true);
+    expect(salvageOnly3AB.data.unlockedCardIds).toContain('chassis-cryo-inversion-core');
+    expect(salvageOnly3AB.data.unlockedCardIds).toContain('survival-emergency-bulkhead');
+  });
+
+  it('[R19-AUD-3] getMetaBonusNextCost returns null cleanly for unknown or Object.prototype bonus IDs', () => {
+    expect(getMetaBonusNextCost(META_BONUSES[0]!.id, 0)).toBe(META_BONUSES[0]!.costs[0]);
+    for (const badId of ['bogus', 'toString', 'constructor', '__proto__']) {
+      expect(() => getMetaBonusNextCost(badId as unknown as MetaBonusId, 0)).not.toThrow();
+      expect(getMetaBonusNextCost(badId as unknown as MetaBonusId, 0)).toBeNull();
+    }
+  });
+
+  it('[R23-AUD-5b] turretDefToSimSpec and turretDefToCreateSimOptions cap projectileCount, pierce, numeric stats, and clearHealAmount', () => {
+    const extremeDef = {
+      ...TURRET_BY_ID.ashrain,
+      stats: {
+        ...TURRET_BY_ID.ashrain.stats,
+        projectileCount: 1e9,
+        pierce: 1e9,
+        fireRate: 1e308,
+        projectileSpeed: 1e308,
+        heatPerShot: 1e308,
+        critMultiplier: 1e308,
+        knockback: 1e308,
+        range: 1e308,
+        optimalRangeMax: 1e308,
+        pierceDamageRamp: 1e308,
+        fuseSec: 1e308,
+        blastRadius: 1e308,
+        returnDamageMult: 1e308,
+        burnDurationSec: 1e308,
+      },
+      hull: {
+        ...TURRET_BY_ID.ashrain.hull,
+        tideClearRepair: 1e308,
+      },
+      feel: {
+        ...TURRET_BY_ID.ashrain.feel,
+        hitstopMs: 1e308,
+      },
+    };
+    const opts = turretDefToCreateSimOptions(extremeDef);
+    expect(opts.turretSpec.projectileCount).toBeLessThanOrEqual(64);
+    expect(opts.turretSpec.pierce).toBeLessThanOrEqual(1_000);
+    expect(opts.turretSpec.fireRate).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.projectileSpeed).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.heatPerShot).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.critMultiplier).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.knockback).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.range).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.optimalRangeMax).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.blastRadius).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.burnDurationSec).toBeLessThanOrEqual(1_000_000);
+    expect(opts.clearHealAmount).toBeLessThanOrEqual(1_000_000);
+  });
+
   it('Wave-29A R16-A-1 [P1]: truncated-turret older primary against newer 3rd-turret .bak adopts .bak ash & selection (including Tide-6 +150/-300) while 3-turret pure switch still preserves primary', () => {
     const olderTruncatedPrimaryRaw = JSON.stringify({
       v: 2,
@@ -26297,6 +26374,85 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     expect(tabA.getState().unlockedCardIds).toContain('chassis-cold-bore-chamber');
     expect(tabA.getState().bonusLevels.hull_reinforce).toBe(2);
     expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(1000);
+
+    // Zero-spend strictly-newer corrupted blob (onboarding/stats bump ONLY + ash: 0) MUST NOT wipe trusted local Ash (1000 -> 1000)
+    const backingZeroSpend = createMemoryStorage();
+    saveMetaSave(
+      backingZeroSpend,
+      migrateAndSanitizeMetaSave({
+        ash: 1000,
+        totalAshEarned: 1000,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 90 },
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const tabZeroSpend = new MetaProgressionStore(backingZeroSpend);
+    const corruptedZeroSpend = {
+      ...tabZeroSpend.getState(),
+      ash: 0,
+      stats: { ...tabZeroSpend.getState().stats, runsCompleted: 4, totalKills: 91 },
+      onboarding: { ...tabZeroSpend.getState().onboarding, aimed: true },
+    };
+    backingZeroSpend.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 2, checksum: 'bad_zero_spend', payload: corruptedZeroSpend }),
+    );
+    backingZeroSpend.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(tabZeroSpend.syncFromStorage()).toBe(true);
+    expect(tabZeroSpend.getState().stats.runsCompleted).toBe(4);
+    expect(tabZeroSpend.getState().onboarding.aimed).toBe(true);
+    expect(tabZeroSpend.getState().ash).toBe(1000);
+    expect(loadMetaSave(backingZeroSpend, { readOnly: true }).data.ash).toBe(1000);
+
+    // Strictly-newer corrupted blob with small purchase (hull_reinforce Lv.1 = 20 Ash) + ash: 0 MUST clamp 1000 -> 980, NOT wipe to 0
+    const backingClamp = createMemoryStorage();
+    saveMetaSave(
+      backingClamp,
+      migrateAndSanitizeMetaSave({
+        ash: 1000,
+        totalAshEarned: 1000,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 90 },
+      }),
+    );
+    const tabClamp = new MetaProgressionStore(backingClamp);
+    const corruptedSinglePurchase = {
+      ...tabClamp.getState(),
+      ash: 0,
+      bonusLevels: { ...tabClamp.getState().bonusLevels, hull_reinforce: 1 },
+    };
+    backingClamp.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 2, checksum: 'bad_single_clamp', payload: corruptedSinglePurchase }),
+    );
+    backingClamp.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(tabClamp.syncFromStorage()).toBe(true);
+    expect(tabClamp.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(tabClamp.getState().ash).toBe(980);
+    expect(loadMetaSave(backingClamp, { readOnly: true }).data.ash).toBe(980);
+
+    // Follow-up strictly-newer multi-item corrupted blob (ridgebreaker=80 + cold-bore=65 + hull Lv.1->2=85 -> 230 cost) + ash: 0 clamps 980 -> 750
+    const corruptedMultiPurchase = {
+      ...tabClamp.getState(),
+      ash: 0,
+      unlockedTurretIds: [...tabClamp.getState().unlockedTurretIds, 'ridgebreaker'],
+      unlockedCardIds: [...tabClamp.getState().unlockedCardIds, 'chassis-cold-bore-chamber'],
+      bonusLevels: { ...tabClamp.getState().bonusLevels, hull_reinforce: 2 },
+    };
+    backingClamp.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 2, checksum: 'bad_multi_clamp', payload: corruptedMultiPurchase }),
+    );
+    backingClamp.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(tabClamp.syncFromStorage()).toBe(true);
+    expect(tabClamp.getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(tabClamp.getState().unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(tabClamp.getState().bonusLevels.hull_reinforce).toBe(2);
+    expect(tabClamp.getState().ash).toBe(750);
+    expect(loadMetaSave(backingClamp, { readOnly: true }).data.ash).toBe(750);
 
     // Positive control: strictly-newer corrupted snapshot carrying full progression + exact spend (20 -> 0 for hull_reinforce Lv.1) applies ash: 0 cleanly
     const backingExact = createMemoryStorage();

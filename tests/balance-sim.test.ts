@@ -8082,6 +8082,151 @@ describe('Headless balance simulator', () => {
         `[R26-D4] tactical max pickRateWhenOffered (${maxTacCard.cardId}=${(maxTacCard.pickRateWhenOffered * 100).toFixed(2)}%) must be <= 74%`,
       ).toBeLessThanOrEqual(0.74);
     }, 30_000);
+
+    it('[R14-AUD-5] runPairMatrix validates finite baseSeed, skips conflictsWithCardIds pairs, and computes apples-to-apples shared-turret synergyLift/tideSynergyLift', () => {
+      const cardA = findCardByEffectKind('split_projectile'); // ballistics-trifurcate-prism (eligible: ashlance, ridgebreaker)
+      const cardB = findCardByEffectKind('kill_heat_vent'); // chassis-kill-vent
+      const cardGlass = findCardByEffectKind('mutual_fragility_pact'); // tide-glass-bounty (excludes: ridgebreaker)
+
+      // 1) Non-finite baseSeed throws RangeError
+      expect(() =>
+        runPairMatrix({
+          data: { ...DATA, cards: [cardA, cardB] },
+          runsPerCell: 2,
+          baseSeed: Number.NaN,
+          profile: 'tactical',
+        }),
+      ).toThrow(RangeError);
+
+      // 2) conflictsWithCardIds excludes conflicting pair even with distinct exclusiveGroup
+      const conflictingA: UpgradeCardDef = {
+        ...cardA,
+        draftPolicy: {
+          ...cardA.draftPolicy,
+          exclusiveGroup: 'group_alpha',
+          conflictsWithCardIds: [cardB.id],
+        },
+      };
+      const conflictReport = runPairMatrix({
+        data: { ...DATA, cards: [conflictingA, cardB] },
+        runsPerCell: 2,
+        baseSeed: 20261129,
+        profile: 'tactical',
+      });
+      expect(
+        conflictReport.pairs.length,
+        '[R14-AUD-5] runPairMatrix must skip pairs declared incompatible via conflictsWithCardIds',
+      ).toBe(0);
+
+      // 3) Asymmetric turret eligibility: overheat-blast (excludes cinderlob, mawbore) + glass-bounty (excludes ridgebreaker)
+      //    share only [ashrain, ashlance, tidereel] -> synergyLift & tideSynergyLift must compare against each single's shared cells, NOT wider turret averages!
+      const cardOverheat = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!;
+      const asymReport = runPairMatrix({
+        data: { ...DATA, cards: [cardOverheat, cardGlass] },
+        runsPerCell: 4,
+        baseSeed: 20261129,
+        profile: 'tactical',
+      });
+      expect(asymReport.pairs.length).toBe(1);
+      const pairRow = asymReport.pairs[0]!;
+      const singleA = asymReport.singles.find((s) => s.cardIds[0] === cardOverheat.id)!;
+      const singleGlass = asymReport.singles.find((s) => s.cardIds[0] === cardGlass.id)!;
+      const sharedIds = pairRow.byTurret.filter((c) => !c.excluded).map((c) => c.turretId);
+      expect(sharedIds.length).toBeGreaterThan(0);
+      expect(sharedIds.length).toBeLessThan(DATA.turrets.length);
+      const meanOnShared = (row: typeof singleA, field: 'winRate' | 'avgTideReached'): number => {
+        let sum = 0;
+        for (const tid of sharedIds) {
+          sum += row.byTurret.find((c) => c.turretId === tid)![field];
+        }
+        return sum / sharedIds.length;
+      };
+      const expectedWrLift =
+        pairRow.meanWinRate - Math.max(meanOnShared(singleA, 'winRate'), meanOnShared(singleGlass, 'winRate'));
+      const expectedTideLift =
+        pairRow.meanAvgTide -
+        Math.max(meanOnShared(singleA, 'avgTideReached'), meanOnShared(singleGlass, 'avgTideReached'));
+      const naiveTideLift = pairRow.meanAvgTide - Math.max(singleA.meanAvgTide, singleGlass.meanAvgTide);
+      expect(
+        Math.abs(expectedTideLift - naiveTideLift),
+        '[R14-AUD-5] non-vacuous check: shared-turret baseline must actually differ from naive all-turret single mean',
+      ).toBeGreaterThan(1e-6);
+      expect(
+        pairRow.synergyLift,
+        '[R14-AUD-5] synergyLift must compare pair against best single on shared eligible turrets only',
+      ).toBeCloseTo(expectedWrLift, 6);
+      expect(
+        pairRow.tideSynergyLift,
+        '[R14-AUD-5] tideSynergyLift must compare pair against best single on shared eligible turrets only',
+      ).toBeCloseTo(expectedTideLift, 6);
+    });
+
+    it('[R17-AUD-5] validates runBatch baseSeed, simulateRun maxDrafts/maxRuleCardDrafts, and overflow-free wide-span rng.range/rng.int', () => {
+      // 1. runBatch throws RangeError on non-finite baseSeed
+      for (const badSeed of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(() =>
+          runBatch({
+            data: DATA,
+            runs: 1,
+            baseSeed: badSeed,
+            profile: 'tactical',
+            turretFilter: 'ashrain',
+          }),
+        ).toThrow(RangeError);
+      }
+
+      // 2. simulateRun rejects NaN or negative maxDrafts / maxRuleCardDrafts while accepting undefined, >= 0, and +Infinity
+      const oneTideData: GameDataBundle = { ...DATA, tides: [TIDES[0]!] };
+      for (const badLimit of [Number.NaN, -1, Number.NEGATIVE_INFINITY]) {
+        expect(() =>
+          simulateRun({
+            data: oneTideData,
+            turretId: 'ashrain',
+            seed: 1705,
+            maxDrafts: badLimit,
+          }),
+        ).toThrow(RangeError);
+        expect(() =>
+          simulateRun({
+            data: oneTideData,
+            turretId: 'ashrain',
+            seed: 1705,
+            maxRuleCardDrafts: badLimit,
+          }),
+        ).toThrow(RangeError);
+      }
+      for (const validLimit of [undefined, 0, 2, Number.POSITIVE_INFINITY]) {
+        const res = simulateRun({
+          data: oneTideData,
+          turretId: 'ashrain',
+          seed: 1705,
+          maxDrafts: validLimit,
+          maxRuleCardDrafts: validLimit,
+        });
+        expect(res.tideReached).toBeGreaterThanOrEqual(1);
+      }
+
+      // 3. Wide finite spans [-1e308, 1e308] in rng.range and rng.int stay finite and in-bounds
+      const rng = createRng(20261705);
+      for (let i = 0; i < 50; i += 1) {
+        const r = rng.range(-1e308, 1e308);
+        expect(Number.isFinite(r), '[R17-AUD-5] rng.range(-1e308, 1e308) must be finite').toBe(true);
+        expect(r).toBeGreaterThanOrEqual(-1e308);
+        expect(r).toBeLessThan(1e308);
+
+        const n = rng.int(-1e308, 1e308);
+        expect(Number.isFinite(n), '[R17-AUD-5] rng.int(-1e308, 1e308) must be finite').toBe(true);
+        expect(Number.isInteger(n), '[R17-AUD-5] rng.int(-1e308, 1e308) must be an integer').toBe(true);
+        expect(n).toBeGreaterThanOrEqual(-1e308);
+        expect(n).toBeLessThanOrEqual(1e308);
+      }
+
+      // Normal-span RNG draws stay bit-exact
+      const normalA = createRng(20261129);
+      const normalB = createRng(20261129);
+      expect(normalA.range(10, 20)).toBe(normalB.range(10, 20));
+      expect(normalA.int(-50, 50)).toBe(normalB.int(-50, 50));
+    });
   });
 
   describe('[Commit 5K / R28-D6] Live Boss #78C/#79B counterplay parity in headless sim', () => {

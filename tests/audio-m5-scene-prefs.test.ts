@@ -368,6 +368,10 @@ interface SceneInternals {
     playMixPreviewCue(kind: string, level?: number): boolean;
     unlock(): void;
   };
+  touchTracker: {
+    isAimPointerActive(): boolean;
+    isUiPointerCaptured(pointerId: number): boolean;
+  };
   armoryOpen: boolean;
   sim: { phase: string };
   syncAccessibilityIconPills(): void;
@@ -2282,8 +2286,8 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     const { s } = createScene();
     s.sim.phase = 'combat';
 
-    // 3. [Audit P1 Repro A] Hold LMB on highway -> chord RMB on AUDIO_PILL -> must NOT leave pointerDownLeft stuck true,
-    // and releasing LMB while still holding RMB must NOT arm manual cool (pointerDownRight stays false)!
+    // 3. [Audit P1 Repro A + Finding #4] Hold LMB on highway -> chord RMB on AUDIO_PILL -> keeps live LMB aim/fire
+    // without arming manual cool, and releasing LMB while still holding RMB cleanly clears pointerDownLeft without arming cool!
     s.input.emit('pointerdown', {
       id: 0,
       x: 270,
@@ -2307,9 +2311,9 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       rightButtonDown: () => true,
     });
     expect(s.soundEngine.isMusicEnabled()).toBe(false);
-    expect(s.pointerDownLeft).toBe(false);
+    expect(s.pointerDownLeft).toBe(true);
     expect(s.pointerDownRight).toBe(false);
-    expect(s.pillPointerCaptured).toBe(true);
+    expect(s.pillPointerCaptured).toBe(false);
 
     // Release LMB first while RMB is still held -> pointerDownRight MUST stay false (no accidental cool!)
     s.input.emit('pointerup', {
@@ -2655,5 +2659,127 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       leftButtonDown: () => false,
       rightButtonDown: () => false,
     });
+  });
+
+  it('[Red-Team Finding #4] desktop LMB+RMB chord on AUDIO_PILL keeps LMB aim & firing alive after RMB release, and bottom/top bar RMB clears stale UI capture', () => {
+    const { s } = createScene();
+    s.sim.phase = 'combat';
+
+    // 1. Hold LMB on combat lane (pointerId=0 -> role='aim')
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 220,
+      y: 360,
+      button: 0,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.pointerDownLeft).toBe(true);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.pillPointerCaptured).toBe(false);
+
+    // 2. While holding LMB, move onto AUDIO_PILL and press RMB -> toggles BGM mute without overwriting live LMB aim pointer
+    const wasMusicEnabled = s.soundEngine.isMusicEnabled();
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 411,
+      y: 933,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.soundEngine.isMusicEnabled()).toBe(!wasMusicEnabled);
+    expect(s.pointerDownRight).toBe(false);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.pillPointerCaptured).toBe(false);
+    expect(s.pointerDownLeft).toBe(true);
+
+    // 3. Release RMB while still holding LMB, then drag back into combat lane -> aim & firing remain 100% responsive!
+    s.input.emit('pointerup', {
+      id: 0,
+      x: 411,
+      y: 933,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointermove', {
+      id: 0,
+      x: 140,
+      y: 320,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.pillPointerCaptured).toBe(false);
+    expect(s.pointerDownLeft).toBe(true);
+    expect(s.aimX).toBe(140);
+    expect(s.aimY).toBe(320);
+
+    // Release LMB cleanly
+    s.input.emit('pointerup', {
+      id: 0,
+      x: 140,
+      y: 320,
+      button: 0,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+
+    // 4. Bottom-bar RMB and Top-HUD RMB (ly < 66) clear stale UI pointer capture & pillPointerCaptured
+    for (const target of [
+      { label: 'bottom bar', x: 100, y: 930 },
+      { label: 'top HUD', x: 200, y: 30 },
+    ] as const) {
+      // First capture pointerId=7 on SHAKE_PILL (leaves ui capture + pillPointerCaptured=true)
+      s.input.emit('pointerdown', {
+        id: 7,
+        x: 455,
+        y: 933,
+        button: 0,
+        isDown: true,
+        wasTouch: false,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      });
+      expect(s.pillPointerCaptured, `${target.label} setup captured`).toBe(true);
+      expect(s.touchTracker.isUiPointerCaptured(7), `${target.label} setup ui capture`).toBe(true);
+
+      // Now press RMB on bottom bar / top HUD with same pointerId=7 -> engages cool-vent & releases stale UI capture
+      s.input.emit('pointerdown', {
+        id: 7,
+        x: target.x,
+        y: target.y,
+        button: 2,
+        isDown: true,
+        wasTouch: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => true,
+      });
+      expect(s.pointerDownRight, `${target.label} engages RMB cool`).toBe(true);
+      expect(s.pillPointerCaptured, `${target.label} clears pillPointerCaptured`).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(7), `${target.label} clears ui pointer capture`).toBe(false);
+
+      s.input.emit('pointerup', {
+        id: 7,
+        x: target.x,
+        y: target.y,
+        button: 2,
+        isDown: false,
+        wasTouch: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    }
   });
 });

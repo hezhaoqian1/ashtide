@@ -153,6 +153,13 @@ function sanitizeNonNegative(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+function sanitizeNonNegativeSaturating(value: number): number {
+  if (value === Number.POSITIVE_INFINITY) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function fract(value: number): number {
   return value - Math.floor(value);
 }
@@ -244,14 +251,15 @@ export function computeHorizonHordeState(
     ensureScratchCapacity(state);
   }
 
-  const reserve = sanitizeNonNegative(input.remainingReserve);
-  const farActive = sanitizeNonNegative(input.farFieldActiveCount);
+  const reserve = sanitizeNonNegativeSaturating(input.remainingReserve);
+  const farActive = sanitizeNonNegativeSaturating(input.farFieldActiveCount);
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
 
   const rawLeft = sanitizeFinite(input.roadLeft, DEFAULT_ROAD_LEFT);
   const rawRight = sanitizeFinite(input.roadRight, DEFAULT_ROAD_RIGHT);
-  const roadLeft = rawRight > rawLeft ? rawLeft : DEFAULT_ROAD_LEFT;
-  const roadRight = rawRight > rawLeft ? rawRight : DEFAULT_ROAD_RIGHT;
+  const hasFiniteRoadSpan = rawRight > rawLeft && Number.isFinite(rawRight - rawLeft);
+  const roadLeft = hasFiniteRoadSpan ? rawLeft : DEFAULT_ROAD_LEFT;
+  const roadRight = hasFiniteRoadSpan ? rawRight : DEFAULT_ROAD_RIGHT;
   const roadWidth = Math.max(32, roadRight - roadLeft);
   const horizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
 
@@ -328,7 +336,10 @@ export function computeHorizonHordeState(
     const maxPuffY = Math.max(minPuffY, dustMaxY - radius);
     const rawY = horizonY + 4 + cycle * Math.max(12, maxPuffY - minPuffY - 6) + rowBias * 5;
 
-    puff.x = minPuffX <= maxPuffX ? clamp(rawX, minPuffX, maxPuffX) : (roadLeft + roadRight) * 0.5;
+    puff.x =
+      minPuffX <= maxPuffX
+        ? clamp(rawX, minPuffX, maxPuffX)
+        : roadLeft + (roadRight - roadLeft) * 0.5;
     puff.y = clamp(rawY, minPuffY, maxPuffY);
     puff.radius = radius;
     puff.alpha = clamp((0.11 + 0.24 * pressure) * (0.22 + 0.78 * envelope), 0.02, 0.36);
@@ -383,7 +394,7 @@ export function computeHorizonHordeState(
     const x =
       minCrowdX <= maxCrowdX
         ? clamp(roadLeft + crowdMarginX + baseNormX * crowdSpanX + swayOffset, minCrowdX, maxCrowdX)
-        : (roadLeft + roadRight) * 0.5;
+        : roadLeft + (roadRight - roadLeft) * 0.5;
 
     silhouette.x = x;
     silhouette.y = y;
@@ -445,8 +456,8 @@ export function classifyHordeEntityLod(
       return 'elite';
     case 'crawler':
     case 'sprinter': {
-      const safeMaxShield = sanitizeNonNegative(entity.maxShield);
-      const safeArmor = sanitizeNonNegative(entity.armor);
+      const safeMaxShield = sanitizeNonNegativeSaturating(entity.maxShield);
+      const safeArmor = sanitizeNonNegativeSaturating(entity.armor);
       if (
         safeMaxShield > 0 ||
         safeArmor >= ELITE_ARMOR_THRESHOLD ||
@@ -459,7 +470,7 @@ export function classifyHordeEntityLod(
         return 'elite';
       }
 
-      const safeCount = sanitizeNonNegative(activeCount);
+      const safeCount = sanitizeNonNegativeSaturating(activeCount);
       const safeDefenseLineY = sanitizeFinite(defenseLineY, DEFAULT_DEFENSE_LINE_Y);
       const safeY = sanitizeFinite(entity.y, 0);
 
@@ -761,17 +772,19 @@ export function shouldDrawEntityHealthBar(
     lodTier === 'elite' ||
     entity.isBoss ||
     isEliteArchetype(entity.archetype) ||
-    sanitizeNonNegative(entity.shield) > 0
+    sanitizeNonNegativeSaturating(entity.shield) > 0
   ) {
     return true;
   }
 
   const safeMaxHp = sanitizeNonNegative(entity.maxHp);
   const safeHp = sanitizeFinite(entity.hp, safeMaxHp);
-  const safeCount = sanitizeNonNegative(activeCount);
+  const safeCount = sanitizeNonNegativeSaturating(activeCount);
 
   if (lodTier === 'standard') {
-    return safeHp < safeMaxHp || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD;
+    return (
+      safeMaxHp > 0 && (safeHp < safeMaxHp || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD)
+    );
   }
 
   const safeY = sanitizeFinite(entity.y, 0);

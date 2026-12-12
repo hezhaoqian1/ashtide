@@ -1097,5 +1097,27 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
         }
       }
     }
+
+    // [Audit P3] Off-clipBounds muzzle flash emits 0 orphan fillStyle calls & 0 geometry (WebGL & Canvas2D)
+    const offWg = new WebGLRecordingGfx();
+    const offC2d = new Canvas2DRecordingGfx();
+    const offOpts = makeOpts({
+      x: -400,
+      y: -400,
+      angle: -Math.PI / 2,
+      delivery: 'rapid_stream',
+      inRedline: true,
+      scale: 1,
+      flashVisible: true,
+      flashIntensity: 1,
+      bright: true,
+      clipBounds: projClip,
+    });
+    drawTurretMuzzleFlash(offWg, offOpts);
+    drawTurretMuzzleFlash(offC2d, offOpts);
+    expect(offWg.fillCalls, 'P3: completely off-clip WebGL muzzle emits 0 orphan fillStyle calls').toHaveLength(0);
+    expect(offWg.triangles).toHaveLength(0);
+    expect(offC2d.fillCalls, 'P3: completely off-clip Canvas2D muzzle emits 0 orphan fillStyle calls').toHaveLength(0);
+    expect(offC2d.polys).toHaveLength(0);
   });
 });

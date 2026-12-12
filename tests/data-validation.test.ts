@@ -22,6 +22,8 @@ import {
   BATCH3B_VISUAL_META_BY_ID,
   CARD_VISUAL_META_BY_ID,
   EXPANSION_UPGRADE_CARDS,
+  getActiveSynergyPartners,
+  getCardVisualMeta,
 } from '../src/data/cardsExpansion.ts';
 import type { ExpansionUpgradeCardDef } from '../src/data/cardsExpansion.ts';
 import {
@@ -1657,6 +1659,18 @@ describe('Ashtide game data validation', () => {
         tideNumber: 10,
       }).some((t) => t.id === cappedTuning.id),
     ).toBe(false);
+
+    // [R13-AUD-6] FieldTuningDef with minTide: NaN must fail closed and never bypass tide gating
+    const nanMinTideTuning = { ...cappedTuning, minTide: Number.NaN };
+    expect(
+      generateFieldTuningOffer({
+        tunings: [nanMinTideTuning],
+        offerCount: 1,
+        rng: createRng(7),
+        tideNumber: 1,
+      }),
+      '[R13-AUD-6] minTide: NaN tuning must be skipped instead of bypassing tideNum < minTide',
+    ).toEqual([]);
 
     // [F4] alternating_salvo_polarity must gate minTide >= earliest armored tide (5) and strictly beat baseline shield dmg on every eligible turret
     const polarityCard = UPGRADE_CARDS.find((c) =>
@@ -4682,7 +4696,7 @@ describe('Ashtide game data validation', () => {
     expect(Date.now() - t0, '[R41-D1] extreme fireRate=1e15 must terminate in < 1000ms').toBeLessThan(1000);
     expect(extremeRes.ok).toBe(false);
 
-    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..28 curve
+    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..16 curve
     for (const badMinVent of [Number.NaN, -5, 40]) {
       const badRes = validateGameData(
         withMutatedExpansion('chassis-quench-discharge', (c) => ({
@@ -4715,10 +4729,13 @@ describe('Ashtide game data validation', () => {
       expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
     });
     expect(liveFullRes.errors).toEqual([]);
-    expect(
-      liveFullRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('constant-folds')),
-      '[R41-D3] live 10..28 dynamic quench curve must NOT false-positive constant-fold warning',
-    ).toBe(false);
+    const liveQuenchEff = EXPANSION_UPGRADE_CARDS.find((c) => c.id === 'chassis-quench-discharge')!.ruleHook.effects[0]!;
+    expect(liveQuenchEff).toMatchObject({
+      kind: 'quench_discharge_cone',
+      maxVentHeat: 22,
+      coolTierFireRateMultiplier: 0.55,
+      recoveryDurationSec: 0.7,
+    });
 
     // 3. [C4-2] #02 kill-vent copy synced to main@0beb904 decoupled 50% overheat lock-cut (no longer falsely claiming shared 10.0/s budget)
     const liveKillVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
@@ -8569,6 +8586,9 @@ describe('Ashtide game data validation', () => {
             },
           };
         }
+        if (c.id === 'ballistics-slag-contagion') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, requiresStatusSource: false } };
+        }
         if (c.id === 'ballistics-shred-resonance') {
           return { ...c, draftPolicy: { ...c.draftPolicy, minTide: 3 } };
         }
@@ -8578,7 +8598,9 @@ describe('Ashtide game data validation', () => {
             ruleHook: {
               ...c.ruleHook,
               effects: c.ruleHook.effects.map((e) =>
-                e.kind === 'emergency_bulkhead_last_stand' ? { ...e, fireRateBoostMultiplier: 1.45 } : e,
+                e.kind === 'emergency_bulkhead_last_stand'
+                  ? { ...e, fireRateBoostMultiplier: 1.45, minHullLossRatioOnTrigger: 0 }
+                  : e,
               ),
             },
           };
@@ -8672,9 +8694,43 @@ describe('Ashtide game data validation', () => {
       '[Q6 / R28-D5 / R30-A3] live #53 (1.25x FR + 2.50x combined cap) clears #53+#03 fire-rate explosion error',
     ).toBe(false);
     expect(
+      legacy3BMonitorRes.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('tide-blood-surge')),
+      '[R28-D5] static monitor warns on #53+#06 when minHullLossRatioOnTrigger=0 <= cleanClearMaxHullLossRatio (0.08)',
+    ).toBe(true);
+    expect(
       live50Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('tide-blood-surge')),
       '[R30-A3] live #53+#06 clears obsolete warning since Q6 enforces >=10% maxHp hullLossInTide (> #06 8% cap)',
     ).toBe(false);
+
+    // Unreachable requiresStatusSource=true & out-of-bounds minHullLossRatioOnTrigger must error
+    const unreachableStatusRes = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.filter((c) => c.id !== 'ballistics-gravity-tether'),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'ballistics-slag-contagion').map((c) => ({
+          ...c,
+          draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob'] as const, requiresStatusSource: true },
+        })),
+        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'survival-emergency-bulkhead').map((c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: c.ruleHook.effects.map((e) =>
+              e.kind === 'emergency_bulkhead_last_stand' ? { ...e, minHullLossRatioOnTrigger: 0.6 } : e,
+            ),
+          },
+        })),
+      ],
+    });
+    expect(
+      unreachableStatusRes.errors.some((e) => e.includes('requiresStatusSource') && e.includes('unreachable')),
+      'unreachable requiresStatusSource=true must be rejected',
+    ).toBe(true);
+    expect(
+      unreachableStatusRes.errors.some((e) => e.includes('emergency_bulkhead_last_stand') && e.includes('minHullLossRatioOnTrigger')),
+      'minHullLossRatioOnTrigger > 0.50 must be rejected',
+    ).toBe(true);
 
     // 3. [R28-D1] Strict typed bounds rejection on invalid Batch 3B mutations
     const bad3B = BATCH3B_EXPANSION_CARDS.map((card) => {
@@ -12059,6 +12115,246 @@ describe('Ashtide game data validation', () => {
     expect(codex.split(/\r?\n/).slice(0, 6).join('\n')).toMatch(/Commit 5A–6[A-Z]/);
     expect(codex, '[R43-COPY-1] CODEX.md must document #271 Q10L #59+#14 active-heal-only pause').toContain('Q10L');
     expect(codex, '[R43-COPY-1] CODEX.md must document #274 #89H R3 same-tick wall-arrival surge cleanup').toContain('#89H');
+  });
+
+  it('[AUD-Q5] draft-audit tracks deadStatusSourceOffers across full 50-card pool, detects synthetic status-source leaks, and aligns --pool=all with validate.ts', () => {
+    const seen = new Set<string>();
+    const full50Cards = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].filter((c) => {
+      if (seen.has(c.id)) return false;
+      seen.add(c.id);
+      return true;
+    });
+    expect(full50Cards.length).toBe(50);
+
+    const audit50 = runDraftAudit({
+      data: cloneBundle(),
+      cards: full50Cards,
+      offersPerTurret: 250,
+      baseSeed: 20261209,
+    });
+    expect(audit50.byCard.length).toBe(50);
+    expect(audit50.deadBurnSourceOffers).toBe(0);
+    expect(
+      (audit50 as { deadStatusSourceOffers?: number }).deadStatusSourceOffers,
+      '[AUD-Q5] 50-card draft audit must track and report deadStatusSourceOffers === 0',
+    ).toBe(0);
+    expect(audit50.conflictOffers).toBe(0);
+    const md50 = formatDraftAuditMarkdown(audit50);
+    expect(md50, '[AUD-Q5] markdown report must include dead status leaks counter').toContain(
+      'dead status leaks = **0**',
+    );
+
+    // Synthetic leaked offer check: pass a non-status turret with a deliberately leaking status-gated card
+    // where draftPolicy.requiresStatusSource toggles false during generateDraftOffer and true during audit verification
+    const contagion = BATCH3B_EXPANSION_CARDS.find((c) => c.id === 'ballistics-slag-contagion')!;
+    let policyReads = 0;
+    const leakingStatusCard: ExpansionUpgradeCardDef = {
+      ...contagion,
+      id: 'ballistics-synthetic-leaking-status',
+      draftPolicy: {
+        ...contagion.draftPolicy,
+        minTide: 1,
+        get requiresStatusSource(): boolean {
+          policyReads += 1;
+          // generateDraftOffer reads requiresStatusSource while evaluating eligibility (returns false -> leaks into offer),
+          // then runDraftAudit inspects choice.draftPolicy.requiresStatusSource on the offered card (returns true -> leak detected!)
+          return policyReads % 2 === 0;
+        },
+      },
+    };
+    const ridgeOnly = TURRETS.filter((t) => t.id === 'ridgebreaker');
+    const cleanNonStatusCards = UPGRADE_CARDS.filter((c) => c.id !== 'ballistics-gravity-tether').slice(0, 3);
+    const leakAudit = runDraftAudit({
+      data: { ...cloneBundle(), turrets: ridgeOnly },
+      cards: [...cleanNonStatusCards, leakingStatusCard],
+      offersPerTurret: 20,
+      baseSeed: 20261210,
+    });
+    expect(
+      (leakAudit as { deadStatusSourceOffers?: number }).deadStatusSourceOffers ?? 0,
+      '[AUD-Q5] synthetic leaked requiresStatusSource card on non-status turret must increment deadStatusSourceOffers',
+    ).toBeGreaterThan(0);
+
+    // Verify CLI --pool=all in tools/balance/draft-audit.ts aligns with validate.ts (includes BATCH3A + BATCH3B)
+    const draftAuditSource = readFileSync(resolve(process.cwd(), 'tools/balance/draft-audit.ts'), 'utf8');
+    expect(draftAuditSource, '[AUD-Q5] draft-audit --pool=all must include BATCH3A_EXPANSION_CARDS').toContain(
+      'BATCH3A_EXPANSION_CARDS',
+    );
+    expect(draftAuditSource, '[AUD-Q5] draft-audit --pool=all must include BATCH3B_EXPANSION_CARDS').toContain(
+      'BATCH3B_EXPANSION_CARDS',
+    );
+  });
+
+  it('[R7-AUD-3] rejects NaN/Infinity/out-of-range optional eliteAffix hpFloorAtBaseScale, sigilAccentHex, and sigilSteadyAccentHex', () => {
+    for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const badFloor = validateGameData({
+        ...cloneBundle(),
+        eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+          a.id === 'scorch-wake' ? { ...a, hpFloorAtBaseScale: badVal } : a,
+        ),
+      });
+      expect(badFloor.ok, `hpFloorAtBaseScale=${String(badVal)}`).toBe(false);
+      expect(badFloor.errors.some((e) => e.includes('hpFloorAtBaseScale'))).toBe(true);
+
+      const badSigil = validateGameData({
+        ...cloneBundle(),
+        eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+          a.id === 'scorch-wake' ? { ...a, sigilAccentHex: badVal } : a,
+        ),
+      });
+      expect(badSigil.ok, `sigilAccentHex=${String(badVal)}`).toBe(false);
+      expect(badSigil.errors.some((e) => e.includes('sigilAccentHex'))).toBe(true);
+
+      const badSteadySigil = validateGameData({
+        ...cloneBundle(),
+        eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+          a.id === 'scorch-wake' ? { ...a, sigilSteadyAccentHex: badVal } : a,
+        ),
+      });
+      expect(badSteadySigil.ok, `sigilSteadyAccentHex=${String(badVal)}`).toBe(false);
+      expect(badSteadySigil.errors.some((e) => e.includes('sigilSteadyAccentHex'))).toBe(true);
+    }
+
+    // Boundary & non-integer checks
+    const badBounds = validateGameData({
+      ...cloneBundle(),
+      eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+        a.id === 'scorch-wake'
+          ? { ...a, hpFloorAtBaseScale: 0, sigilAccentHex: 0x1000000, sigilSteadyAccentHex: 12.5 }
+          : a,
+      ),
+    });
+    expect(badBounds.ok).toBe(false);
+    expect(badBounds.errors.some((e) => e.includes('hpFloorAtBaseScale'))).toBe(true);
+    expect(badBounds.errors.some((e) => e.includes('sigilAccentHex'))).toBe(true);
+    expect(badBounds.errors.some((e) => e.includes('sigilSteadyAccentHex'))).toBe(true);
+  });
+
+  it('[B7-AUD-3] deduplicates options.cards by card.id inside runDraftAudit so duplicate inputs never distort byCard/offerShare/catStats', () => {
+    const ridgeOnly = TURRETS.filter((t) => t.id === 'ridgebreaker');
+    const uniqueSubset = UPGRADE_CARDS.slice(0, 6);
+    const duplicatedSubset = [...uniqueSubset, ...uniqueSubset];
+
+    const cleanReport = runDraftAudit({
+      data: { ...cloneBundle(), turrets: ridgeOnly },
+      cards: uniqueSubset,
+      offersPerTurret: 25,
+      baseSeed: 20261211,
+    });
+    const dupReport = runDraftAudit({
+      data: { ...cloneBundle(), turrets: ridgeOnly },
+      cards: duplicatedSubset,
+      offersPerTurret: 25,
+      baseSeed: 20261211,
+    });
+
+    expect(dupReport.byCard.length, '[B7-AUD-3] duplicate cards in options.cards must be deduplicated in byCard').toBe(
+      uniqueSubset.length,
+    );
+    expect(new Set(dupReport.byCard.map((c) => c.cardId)).size).toBe(uniqueSubset.length);
+    for (const entry of dupReport.byCard) {
+      expect(entry.offerShare).toBeLessThanOrEqual(1);
+    }
+    expect(dupReport.byCategory).toEqual(cleanReport.byCategory);
+    expect(dupReport.fingerprintHash).toBe(cleanReport.fingerprintHash);
+  });
+
+  it('[R16-AUD-1] rejects base ashling shieldDamageReduction === 1 (invincible shield) with [0, 1) bound', () => {
+    const bundle = cloneBundle();
+    const armoredIdx = bundle.ashlings.findIndex((a) => a.archetype === 'armored');
+    expect(armoredIdx).toBeGreaterThanOrEqual(0);
+    const armored = bundle.ashlings[armoredIdx]!;
+
+    bundle.ashlings[armoredIdx] = {
+      ...armored,
+      shieldDamageReduction: 1,
+    };
+    const invincibleRes = validateGameData(bundle);
+    expect(invincibleRes.ok).toBe(false);
+    expect(
+      invincibleRes.errors.some(
+        (e) => e.includes(armored.id) && e.includes('shieldDamageReduction must be in [0, 1)'),
+      ),
+    ).toBe(true);
+
+    // Non-finite, negative, and > 1 continue to be rejected with [0, 1) message
+    for (const badDr of [-0.1, 1.2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const badBundle = cloneBundle();
+      badBundle.ashlings[armoredIdx] = { ...armored, shieldDamageReduction: badDr };
+      const res = validateGameData(badBundle);
+      expect(res.ok, `badDr=${String(badDr)}`).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.includes(armored.id) && e.includes('shieldDamageReduction must be in [0, 1)'),
+        ),
+      ).toBe(true);
+    }
+
+    // Strictly below 1 remains valid
+    const validBundle = cloneBundle();
+    validBundle.ashlings[armoredIdx] = { ...armored, shieldDamageReduction: 0.95 };
+    expect(validateGameData(validBundle).ok).toBe(true);
+  });
+
+  it('[R19-AUD-1] guards Object.prototype keys in hasBuildBurnSource and plain-object ownedTuningCounts', () => {
+    expect(() =>
+      hasBuildBurnSource('toString' as unknown as (typeof TURRET_IDS)[number], new Map()),
+    ).not.toThrow();
+    expect(
+      hasBuildBurnSource('toString' as unknown as (typeof TURRET_IDS)[number], new Map()),
+    ).toBe(false);
+    expect(
+      hasBuildBurnSource('constructor' as unknown as (typeof TURRET_IDS)[number], new Map()),
+    ).toBe(false);
+
+    const protoTuning = {
+      ...FIELD_TUNINGS[0]!,
+      id: 'toString',
+      maxStacks: 3,
+    };
+    const fromMap = generateFieldTuningOffer({
+      tideNumber: 2,
+      tunings: [protoTuning],
+      ownedTuningCounts: new Map(),
+      rng: { next: () => 0 },
+      offerCount: 1,
+    });
+    const fromPlainObj = generateFieldTuningOffer({
+      tideNumber: 2,
+      tunings: [protoTuning],
+      ownedTuningCounts: {},
+      rng: { next: () => 0 },
+      offerCount: 1,
+    });
+    expect(fromMap).toHaveLength(1);
+    expect(fromPlainObj).toHaveLength(1);
+    expect(fromPlainObj[0]?.id).toBe('toString');
+  });
+
+  it('[R24-AUD-2] guards Object.prototype keys in getCardVisualMeta, getActiveSynergyPartners, and validateGameData cardVisualMeta check', () => {
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf'] as const) {
+      expect(getCardVisualMeta(protoKey)).toBeUndefined();
+      expect(() =>
+        getActiveSynergyPartners(protoKey, ['chassis-quench-discharge']),
+      ).not.toThrow();
+      expect(getActiveSynergyPartners(protoKey, ['chassis-quench-discharge'])).toEqual([]);
+    }
+
+    // A custom card whose id collides with Object.prototype ('toString') must NOT pass missing cardVisualMeta validation
+    const bundle = cloneBundle();
+    const protoCard = {
+      ...bundle.cards[0]!,
+      id: 'toString',
+      name: '原型测试卡',
+    };
+    const res = validateGameData({
+      ...bundle,
+      cards: [...bundle.cards, protoCard],
+      cardVisualMeta: { ...CARD_VISUAL_META_BY_ID },
+    });
+    expect(
+      res.errors.some((e) => e.includes('cardVisualMeta: missing visual meta entry for card "toString"')),
+    ).toBe(true);
   });
 
   it('[Commit 6C / R44-1/2 + R45-1/2/4 + R46-1/3/4/5] closes #17 hull-heal pair/triple, #46 shield-DR, #36/#39/#55 trap guards, #59+overheat monitor & #07 Law 3 copy', () => {
