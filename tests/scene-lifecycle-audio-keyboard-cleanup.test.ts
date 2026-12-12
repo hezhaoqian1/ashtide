@@ -241,7 +241,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
 
       // (1) Simulate REAL Phaser 3.90 SHUTDOWN order:
       // KeyboardPlugin.shutdown() runs FIRST via removeAllKeys(true) (removeCapture=false),
-      // clearing keys[] while leaving all 26 keyCodes in global KeyboardManager.captures!
+      // clearing keys[] while leaving all 22 captured keyCodes in global KeyboardManager.captures!
       keysArr.length = 0;
       for (const k of createdKeys.values()) {
         k.isDown = true;
@@ -431,7 +431,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
           totalAshEarned: 0,
           runsPlayed: 0,
           bestTide: 0,
-          stats: { victories: 0, bestTide: 0, runsPlayed: 0 },
+          stats: { victories: 0, bestTide: 0, runsCompleted: 0 },
           onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
         }),
       });

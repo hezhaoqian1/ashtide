@@ -260,9 +260,39 @@ describe('Commit C3: FastGraphicsBatch direct poly/quad/star emitters & pure-tri
     spy.mockRestore();
     h.gfx.fillTriangle = origTri;
 
-    // 4. After restoring fillTriangle, fast batch works again and preDestroy disables it cleanly
+    // 3b. Active path (beginPath -> canFastWrite=false) MUST block all 3 direct emitters until path ends
+    h.gfx.beginPath();
+    expect(tryFillConvexPolyFanFastBatch(h.gfx, quadVerts, 4)).toBe(false);
+    expect(tryFillQuadFastBatch(h.gfx, 10, 10, 30, 10, 30, 30, 10, 30)).toBe(false);
+    expect(tryFillStarPolyFastBatch(h.gfx, 20, 20, quadVerts, 4)).toBe(false);
+    h.gfx.clear();
+    h.gfx.fillStyle(0xffffff, 1);
+
+    // 4. After restoring fillTriangle, fast batch works again; verify run-shrink hysteresis (120 low-usage clears)
+    //    preserves runHasRect alignment for mixed rect+tri runs, then preDestroy disables cleanly
     expect(tryFillConvexPolyFanFastBatch(h.gfx, quadVerts, 4)).toBe(true);
     expect(getFastWebGLGraphicsBatchStats(h.gfx)?.triCount).toBe(2);
+
+    // Trigger runCapacity > SHRINK_HIGH_WATERMARK_RUNS (4096) then 120 low-usage clears to fire shrink hysteresis
+    for (let i = 0; i < 4200; i += 1) {
+      h.gfx.fillStyle((i & 0xffffff) + 1, 1);
+      h.gfx.fillRect(10, 10, 4, 4);
+    }
+    expect(getFastWebGLGraphicsBatchStats(h.gfx)!.runCapacity).toBeGreaterThan(4096);
+    for (let f = 0; f < 121; f += 1) {
+      h.gfx.clear();
+    }
+    expect(getFastWebGLGraphicsBatchStats(h.gfx)!.runCapacity).toBe(1024);
+    // Verify post-shrink mixed rect + tri run renders exact TRI_KIND_RECT_TAIL UVs without throwing
+    h.gfx.fillStyle(0x38bdf8, 1);
+    h.gfx.fillRect(20, 30, 40, 20);
+    expect(tryFillQuadFastBatch(h.gfx, 100, 100, 120, 100, 120, 120, 100, 120)).toBe(true);
+    const postShrinkSnap = h.renderAndSnapshot();
+    expect(postShrinkSnap.vertexCount).toBe(12); // 2 rect tris + 2 quad tris = 4 tris = 12 verts
+    // Rect tail (tri index 1, vertex 4 -> slot 4*7+2 = u1, vertex 5 -> slot 5*7+3 = v2) has rect-tail UV (1, 0)
+    expect(postShrinkSnap.f32[4 * 7 + 2]).toBe(1);
+    expect(postShrinkSnap.f32[5 * 7 + 3]).toBe(0);
+
     h.gfx.preDestroy();
     expect(tryFillConvexPolyFanFastBatch(h.gfx, quadVerts, 4)).toBe(false);
     expect(tryFillQuadFastBatch(h.gfx, 10, 10, 30, 10, 30, 30, 10, 30)).toBe(false);

@@ -43,9 +43,11 @@ export function createViteQaConfig(
   const trimmedInstance = typeof rawInstance === 'string' ? rawInstance.trim() : '';
 
   const identityRoot = existsSync(resolve(qaRoot, 'package.json')) ? qaRoot : CONFIG_ROOT;
+  const qaEnv: Readonly<Record<string, string | undefined>> = {};
   const prodBase = createAshtideViteConfig({
     projectRoot: qaRoot,
-    identity: resolveBuildIdentity(identityRoot),
+    env: qaEnv,
+    identity: resolveBuildIdentity(identityRoot, { env: qaEnv }),
   });
 
   const qaHeaders: Readonly<Record<string, string>> = {
