@@ -4,6 +4,9 @@ import {
   ASH_WARDER_CRIT_PULSE_HZ,
   ASH_WARDER_CRIT_STEADY_HEX,
   ASH_WARDER_CRIT_VOID_HEX,
+  BASTION_ELITE_SHIELD_CRACK_FLASH_HEX,
+  BASTION_ELITE_SHIELD_CRACK_PULSE_HZ,
+  BASTION_ELITE_SHIELD_CRACK_STEADY_HEX,
   FISSION_IMMINENT_SPLIT_FLASH_HEX,
   FISSION_IMMINENT_SPLIT_PULSE_HZ,
   FISSION_IMMINENT_SPLIT_STEADY_HEX,
@@ -16,6 +19,7 @@ import {
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
   isAshWarderCriticalAuraUnstable,
+  isBastionEliteShieldCracking,
   isFissionEliteImminentSplit,
   isKilnRamVisualEnraged,
   isSlagAegisShieldCracking,
@@ -130,6 +134,72 @@ const SLAG_AEGIS_SHIELD_CRACK_SCRATCH: MutableSlagAegisShieldCrackScratch = {
   kind: 'slag-aegis',
   shield: 0,
   maxShield: 0,
+};
+
+interface MutableBastionEliteShieldCrackScratch {
+  kind: string | undefined;
+  eliteAffix: AshlingEliteAffixId | string | undefined;
+  shield: number;
+  maxShield: number;
+  hp: number | undefined;
+  isBoss: boolean | undefined;
+  archetype: string | undefined;
+  isWarden: boolean | undefined;
+}
+
+const BASTION_ELITE_SHIELD_CRACK_SCRATCH: MutableBastionEliteShieldCrackScratch = {
+  kind: undefined,
+  eliteAffix: undefined,
+  shield: 0,
+  maxShield: 0,
+  hp: undefined,
+  isBoss: false,
+  archetype: undefined,
+  isWarden: false,
+};
+
+interface MutableBastionCrackGeomScratch {
+  fgAlpha: number;
+  bkInnerAng: number;
+  bkOuterAng: number;
+  bApexX: number;
+  bApexY: number;
+  bNotchX: number;
+  bNotchY: number;
+  bWLX: number;
+  bWLY: number;
+  bWRX: number;
+  bWRY: number;
+  fApexX: number;
+  fApexY: number;
+  fNotchX: number;
+  fNotchY: number;
+  fWLX: number;
+  fWLY: number;
+  fWRX: number;
+  fWRY: number;
+}
+
+const BASTION_CRACK_GEOM_SCRATCH: MutableBastionCrackGeomScratch = {
+  fgAlpha: 0.96,
+  bkInnerAng: 0,
+  bkOuterAng: 0,
+  bApexX: 0,
+  bApexY: 0,
+  bNotchX: 0,
+  bNotchY: 0,
+  bWLX: 0,
+  bWLY: 0,
+  bWRX: 0,
+  bWRY: 0,
+  fApexX: 0,
+  fApexY: 0,
+  fNotchX: 0,
+  fNotchY: 0,
+  fWLX: 0,
+  fWLY: 0,
+  fWRX: 0,
+  fWRY: 0,
 };
 
 interface MutableFissionImminentSplitScratch {
@@ -255,6 +325,10 @@ const FLARE_SKITTER_POUNCE_FG_END_RAD = (172 * Math.PI) / 180;
 const ELITE_AFFIX_BACKING_ALPHA = 0.84;
 const ELITE_AFFIX_PULSE_HZ = 1.5;
 const TWO_PI = Math.PI * 2;
+const BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD = (28 * Math.PI) / 180;
+const BASTION_ELITE_SHIELD_CRACK_SIN = Math.sin(BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD);
+const BASTION_ELITE_SHIELD_CRACK_COS = Math.cos(BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD);
+const BASTION_ELITE_SHIELD_CRACK_BACKING_ALPHA = 0.96;
 
 const SPECIES_HULL_SLAG_AEGIS = '#2B3544';
 const SPECIES_HULL_SCORCH_HEXER = '#3B231E';
@@ -349,6 +423,14 @@ const AEGIS_CRACK_FLASH_G = (SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX >>> 8) & 255;
 const AEGIS_CRACK_FLASH_B = SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX & 255;
 const MUTED_AEGIS_SHIELD_CRACK = hexNumberToCss(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX);
 const BRIGHT_AEGIS_SHIELD_CRACK = hexNumberToCss(SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX);
+const BASTION_CRACK_STEADY_R = (BASTION_ELITE_SHIELD_CRACK_STEADY_HEX >>> 16) & 255;
+const BASTION_CRACK_STEADY_G = (BASTION_ELITE_SHIELD_CRACK_STEADY_HEX >>> 8) & 255;
+const BASTION_CRACK_STEADY_B = BASTION_ELITE_SHIELD_CRACK_STEADY_HEX & 255;
+const BASTION_CRACK_FLASH_R = (BASTION_ELITE_SHIELD_CRACK_FLASH_HEX >>> 16) & 255;
+const BASTION_CRACK_FLASH_G = (BASTION_ELITE_SHIELD_CRACK_FLASH_HEX >>> 8) & 255;
+const BASTION_CRACK_FLASH_B = BASTION_ELITE_SHIELD_CRACK_FLASH_HEX & 255;
+const MUTED_BASTION_SHIELD_CRACK = hexNumberToCss(BASTION_ELITE_SHIELD_CRACK_STEADY_HEX);
+const BRIGHT_BASTION_SHIELD_CRACK = hexNumberToCss(BASTION_ELITE_SHIELD_CRACK_FLASH_HEX);
 const FISSION_SPLIT_STEADY_R = (FISSION_IMMINENT_SPLIT_STEADY_HEX >>> 16) & 255;
 const FISSION_SPLIT_STEADY_G = (FISSION_IMMINENT_SPLIT_STEADY_HEX >>> 8) & 255;
 const FISSION_SPLIT_STEADY_B = FISSION_IMMINENT_SPLIT_STEADY_HEX & 255;
@@ -422,6 +504,7 @@ interface FlashPaletteCache {
   ashRingInner: string;
   aegisCyan: string;
   aegisShieldCrack: string;
+  bastionShieldCrack: string;
   amberAccent: string;
   amberCore: string;
   warderAuraDisc: string;
@@ -460,6 +543,7 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   ashRingInner: BRIGHT_ASH_RING_INNER,
   aegisCyan: BRIGHT_AEGIS_CYAN,
   aegisShieldCrack: BRIGHT_AEGIS_SHIELD_CRACK,
+  bastionShieldCrack: BRIGHT_BASTION_SHIELD_CRACK,
   amberAccent: BRIGHT_AMBER_ACCENT,
   amberCore: BRIGHT_AMBER_CORE,
   warderAuraDisc: BRIGHT_WARDER_DISC,
@@ -510,6 +594,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingInner = MUTED_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = MUTED_AEGIS_CYAN;
     FLASH_PALETTE_CACHE.aegisShieldCrack = MUTED_AEGIS_SHIELD_CRACK;
+    FLASH_PALETTE_CACHE.bastionShieldCrack = MUTED_BASTION_SHIELD_CRACK;
     FLASH_PALETTE_CACHE.amberAccent = MUTED_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = MUTED_AMBER_CORE;
     FLASH_PALETTE_CACHE.warderAuraDisc = MUTED_WARDER_DISC;
@@ -545,6 +630,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingInner = BRIGHT_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = BRIGHT_AEGIS_CYAN;
     FLASH_PALETTE_CACHE.aegisShieldCrack = BRIGHT_AEGIS_SHIELD_CRACK;
+    FLASH_PALETTE_CACHE.bastionShieldCrack = BRIGHT_BASTION_SHIELD_CRACK;
     FLASH_PALETTE_CACHE.amberAccent = BRIGHT_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = BRIGHT_AMBER_CORE;
     FLASH_PALETTE_CACHE.warderAuraDisc = BRIGHT_WARDER_DISC;
@@ -586,6 +672,15 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
       AEGIS_CRACK_FLASH_R,
       AEGIS_CRACK_FLASH_G,
       AEGIS_CRACK_FLASH_B,
+      safeIntensity,
+    );
+    FLASH_PALETTE_CACHE.bastionShieldCrack = lerpHexRgb(
+      BASTION_CRACK_STEADY_R,
+      BASTION_CRACK_STEADY_G,
+      BASTION_CRACK_STEADY_B,
+      BASTION_CRACK_FLASH_R,
+      BASTION_CRACK_FLASH_G,
+      BASTION_CRACK_FLASH_B,
       safeIntensity,
     );
     FLASH_PALETTE_CACHE.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, safeIntensity);
@@ -2031,6 +2126,16 @@ function drawExpansionSpeciesDetails(
       }
     }
     const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    const bastionCrackGeom =
+      hasBastionShield && isCanvasBastionEliteShieldCracking(enemy)
+        ? computeBastionEliteShieldCrackGeom(
+            r,
+            resolveExpansionBastionShieldRadius(species, r),
+            safeFlash,
+            elapsedMs,
+            reducedMotion,
+          )
+        : null;
 
     // Dark iron backplate + twin rear smokestack housings
     ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
@@ -2101,6 +2206,9 @@ function drawExpansionSpeciesDetails(
 
     if (hasBastionShield) {
       drawExpansionBastionShieldArcBacking(ctx, enemy, r);
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackBacking(ctx, bastionCrackGeom);
+      }
     }
 
     // Pass 2: All bright amber/core/Bastion foregrounds strictly AFTER Pass-1 dark backings
@@ -2163,7 +2271,10 @@ function drawExpansionSpeciesDetails(
     }
 
     if (hasBastionShield) {
-      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors);
+      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors, bastionCrackGeom);
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackForeground(ctx, bastionCrackGeom, colors);
+      }
     }
     ctx.restore();
     return;
@@ -2184,6 +2295,10 @@ function drawExpansionSpeciesDetails(
         ? clamp01(enemy.shield / enemy.maxShield)
         : 1;
     const shieldR = r + 5;
+    const bastionCrackGeom =
+      hasShield && isCanvasBastionEliteShieldCracking(enemy)
+        ? computeBastionEliteShieldCrackGeom(r, shieldR, safeFlash, elapsedMs, reducedMotion)
+        : null;
 
     ASH_WARDER_CRIT_SCRATCH.kind = 'ash-warder';
     ASH_WARDER_CRIT_SCRATCH.shield = enemy.shield;
@@ -2235,6 +2350,9 @@ function drawExpansionSpeciesDetails(
       ctx.beginPath();
       ctx.arc(0, 0, shieldR, -Math.PI * 0.56, Math.PI * 0.56);
       ctx.stroke();
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackBacking(ctx, bastionCrackGeom);
+      }
     }
 
     // Pass 2: All bright teal/crest foregrounds strictly AFTER Pass-1 dark backings
@@ -2279,9 +2397,10 @@ function drawExpansionSpeciesDetails(
       ctx.globalAlpha = brightAlpha;
       ctx.strokeStyle = colors.warderTeal;
       ctx.lineWidth = 2.4 + shieldRatio * 1.1;
-      ctx.beginPath();
-      ctx.arc(0, 0, shieldR, -Math.PI * 0.56, Math.PI * 0.56);
-      ctx.stroke();
+      strokeShieldArcWithOptionalCrackGaps(ctx, shieldR, Math.PI * 0.56, bastionCrackGeom);
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackForeground(ctx, bastionCrackGeom, colors);
+      }
     }
     ctx.restore();
     return;
@@ -2290,6 +2409,16 @@ function drawExpansionSpeciesDetails(
   if (species === 'flare-skitter') {
     const isVolatile = isEnemySelfDestructVolatile(enemy);
     const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    const bastionCrackGeom =
+      hasBastionShield && isCanvasBastionEliteShieldCracking(enemy)
+        ? computeBastionEliteShieldCrackGeom(
+            r,
+            resolveExpansionBastionShieldRadius(species, r),
+            safeFlash,
+            elapsedMs,
+            reducedMotion,
+          )
+        : null;
     const sacR = Math.max(4.0, r * 0.44);
 
     // Dark ribbed dorsal carapace brackets flanking bulbous abdomen
@@ -2328,6 +2457,9 @@ function drawExpansionSpeciesDetails(
 
     if (hasBastionShield) {
       drawExpansionBastionShieldArcBacking(ctx, enemy, r);
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackBacking(ctx, bastionCrackGeom);
+      }
     }
 
     // Pass 2: All bright amber/core/Bastion foregrounds strictly AFTER Pass-1 dark backings
@@ -2366,7 +2498,10 @@ function drawExpansionSpeciesDetails(
     }
 
     if (hasBastionShield) {
-      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors);
+      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors, bastionCrackGeom);
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackForeground(ctx, bastionCrackGeom, colors);
+      }
     }
     ctx.restore();
     return;
@@ -2374,6 +2509,16 @@ function drawExpansionSpeciesDetails(
 
   if (species === 'cinder-brood') {
     const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    const bastionCrackGeom =
+      hasShield && isCanvasBastionEliteShieldCracking(enemy)
+        ? computeBastionEliteShieldCrackGeom(
+            r,
+            Math.max(r + 7, r * 1.44),
+            safeFlash,
+            elapsedMs,
+            reducedMotion,
+          )
+        : null;
     const isFission =
       enemy.eliteAffix === 'fission' &&
       enemy.isBoss !== true &&
@@ -2428,6 +2573,9 @@ function drawExpansionSpeciesDetails(
       ctx.lineTo(r * 1.06, r * 0.62);
       ctx.lineTo(r * 0.52, r * 1.12);
       ctx.stroke();
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackBacking(ctx, bastionCrackGeom);
+      }
     } else {
       ctx.lineWidth = 4.0;
       ctx.beginPath();
@@ -2498,6 +2646,9 @@ function drawExpansionSpeciesDetails(
       ctx.lineTo(r * 1.06, r * 0.62);
       ctx.lineTo(r * 0.52, r * 1.12);
       ctx.stroke();
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackForeground(ctx, bastionCrackGeom, colors);
+      }
     } else {
       // Exposed front prow rupture cracks when shield breaks
       ctx.strokeStyle = colors.broodPodBroken;
@@ -2526,6 +2677,16 @@ function drawExpansionSpeciesDetails(
       preEnrage = computeKilnRamPreEnrageRatio(KILN_RAM_PRE_ENRAGE_SCRATCH);
     }
     const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    const bastionCrackGeom =
+      hasBastionShield && isCanvasBastionEliteShieldCracking(enemy)
+        ? computeBastionEliteShieldCrackGeom(
+            r,
+            resolveExpansionBastionShieldRadius(species, r),
+            safeFlash,
+            elapsedMs,
+            reducedMotion,
+          )
+        : null;
 
     // Dark cast-iron blast-furnace chamber recess
     ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
@@ -2560,6 +2721,9 @@ function drawExpansionSpeciesDetails(
 
     if (hasBastionShield) {
       drawExpansionBastionShieldArcBacking(ctx, enemy, r);
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackBacking(ctx, bastionCrackGeom);
+      }
     }
 
     // Pass 2: All bright prow/grate/core/exhaust/Bastion foregrounds strictly AFTER Pass-1 dark backings
@@ -2610,10 +2774,153 @@ function drawExpansionSpeciesDetails(
     }
 
     if (hasBastionShield) {
-      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors);
+      drawExpansionBastionShieldArcForeground(ctx, enemy, r, safeFlash, colors, bastionCrackGeom);
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackForeground(ctx, bastionCrackGeom, colors);
+      }
     }
     ctx.restore();
   }
+}
+
+function isCanvasBastionEliteShieldCracking(enemy: RenderEnemySnapshot): boolean {
+  if (
+    enemy.eliteAffix !== 'bastion' ||
+    !Number.isFinite(enemy.radius) ||
+    enemy.radius <= 0
+  ) {
+    return false;
+  }
+  const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.kind = enemy.species;
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.eliteAffix = enemy.eliteAffix;
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.shield = enemy.shield;
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.maxShield = enemy.maxShield;
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.hp = enemy.hp;
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.isBoss = isBoss;
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.archetype = enemy.kind;
+  BASTION_ELITE_SHIELD_CRACK_SCRATCH.isWarden = isBoss;
+  return isBastionEliteShieldCracking(BASTION_ELITE_SHIELD_CRACK_SCRATCH);
+}
+
+function computeBastionEliteShieldCrackGeom(
+  r: number,
+  shieldR: number,
+  safeFlash: number,
+  elapsedMs: number,
+  reducedMotion: boolean,
+): MutableBastionCrackGeomScratch | null {
+  if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(shieldR) || shieldR <= 0) {
+    return null;
+  }
+  const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+  const pulse01 =
+    safeFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * BASTION_ELITE_SHIELD_CRACK_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.14 * pulse01 * safeFlash;
+  const pDepth = 0.2 * pulse01 * safeFlash;
+
+  const fgHalfArc = Math.max(2.6, Math.min(4.0, r * 0.22)) * pulseScale;
+  const bkHalfArc = fgHalfArc + 1.25;
+  const fgDTheta = fgHalfArc / shieldR;
+  const bkDTheta = bkHalfArc / shieldR;
+
+  const fApexR = Math.max(0.5, shieldR - 0.45 - pDepth * 0.5);
+  const fNotchR = shieldR + 0.45 - pDepth * 0.2;
+  const fWingR = shieldR + 1.5 + pDepth * 0.35;
+
+  const bApexR = Math.max(0.5, fApexR - 0.75);
+  const bNotchR = fNotchR + 0.65;
+  const bWingR = Math.min(shieldR + 2.25, fWingR + 0.65);
+
+  const bkInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - bkDTheta;
+  const bkOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + bkDTheta;
+  const fgInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - fgDTheta;
+  const fgOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + fgDTheta;
+
+  const g = BASTION_CRACK_GEOM_SCRATCH;
+  g.fgAlpha = clamp(0.96 + (0.02 + 0.02 * pulse01) * safeFlash, 0.96, 1);
+  g.bkInnerAng = bkInnerAng;
+  g.bkOuterAng = bkOuterAng;
+
+  g.bApexX = BASTION_ELITE_SHIELD_CRACK_COS * bApexR;
+  g.bApexY = BASTION_ELITE_SHIELD_CRACK_SIN * bApexR;
+  g.bNotchX = BASTION_ELITE_SHIELD_CRACK_COS * bNotchR;
+  g.bNotchY = BASTION_ELITE_SHIELD_CRACK_SIN * bNotchR;
+  g.bWLX = Math.cos(bkInnerAng) * bWingR;
+  g.bWLY = Math.sin(bkInnerAng) * bWingR;
+  g.bWRX = Math.cos(bkOuterAng) * bWingR;
+  g.bWRY = Math.sin(bkOuterAng) * bWingR;
+
+  g.fApexX = BASTION_ELITE_SHIELD_CRACK_COS * fApexR;
+  g.fApexY = BASTION_ELITE_SHIELD_CRACK_SIN * fApexR;
+  g.fNotchX = BASTION_ELITE_SHIELD_CRACK_COS * fNotchR;
+  g.fNotchY = BASTION_ELITE_SHIELD_CRACK_SIN * fNotchR;
+  g.fWLX = Math.cos(fgInnerAng) * fWingR;
+  g.fWLY = Math.sin(fgInnerAng) * fWingR;
+  g.fWRX = Math.cos(fgOuterAng) * fWingR;
+  g.fWRY = Math.sin(fgOuterAng) * fWingR;
+  return g;
+}
+
+function drawBastionEliteShieldCrackBacking(
+  ctx: CanvasRenderingContext2D,
+  g: MutableBastionCrackGeomScratch,
+): void {
+  ctx.fillStyle = PALETTE.damageNumber.stroke;
+  ctx.globalAlpha = BASTION_ELITE_SHIELD_CRACK_BACKING_ALPHA;
+  for (let side = -1; side <= 1; side += 2) {
+    const apexY = side * g.bApexY;
+    const notchY = side * g.bNotchY;
+    fillCanvasTriangle(ctx, g.bApexX, apexY, g.bWLX, side * g.bWLY, g.bNotchX, notchY);
+    fillCanvasTriangle(ctx, g.bApexX, apexY, g.bNotchX, notchY, g.bWRX, side * g.bWRY);
+  }
+}
+
+function drawBastionEliteShieldCrackForeground(
+  ctx: CanvasRenderingContext2D,
+  g: MutableBastionCrackGeomScratch,
+  colors: FlashPaletteCache,
+): void {
+  ctx.fillStyle = colors.bastionShieldCrack;
+  ctx.globalAlpha = g.fgAlpha;
+  for (let side = -1; side <= 1; side += 2) {
+    const apexY = side * g.fApexY;
+    const notchY = side * g.fNotchY;
+    fillCanvasTriangle(ctx, g.fApexX, apexY, g.fWLX, side * g.fWLY, g.fNotchX, notchY);
+    fillCanvasTriangle(ctx, g.fApexX, apexY, g.fNotchX, notchY, g.fWRX, side * g.fWRY);
+  }
+}
+
+function strokeShieldArcWithOptionalCrackGaps(
+  ctx: CanvasRenderingContext2D,
+  shieldR: number,
+  arcHalfSpan: number,
+  crackGeom: MutableBastionCrackGeomScratch | null,
+): void {
+  if (crackGeom === null) {
+    ctx.beginPath();
+    ctx.arc(0, 0, shieldR, -arcHalfSpan, arcHalfSpan);
+    ctx.stroke();
+    return;
+  }
+  const prevCap = ctx.lineCap;
+  ctx.lineCap = 'butt';
+  const gapIn = Math.max(0.02, crackGeom.bkInnerAng);
+  const gapOut = Math.min(arcHalfSpan - 0.02, crackGeom.bkOuterAng);
+  ctx.beginPath();
+  if (-arcHalfSpan < -gapOut) {
+    ctx.arc(0, 0, shieldR, -arcHalfSpan, -gapOut);
+  }
+  ctx.moveTo(Math.cos(-gapIn) * shieldR, Math.sin(-gapIn) * shieldR);
+  ctx.arc(0, 0, shieldR, -gapIn, gapIn);
+  if (gapOut < arcHalfSpan) {
+    ctx.moveTo(Math.cos(gapOut) * shieldR, Math.sin(gapOut) * shieldR);
+    ctx.arc(0, 0, shieldR, gapOut, arcHalfSpan);
+  }
+  ctx.stroke();
+  ctx.lineCap = prevCap;
 }
 
 function resolveExpansionBastionShieldRadius(species: string | undefined, r: number): number {
@@ -2652,6 +2959,7 @@ function drawExpansionBastionShieldArcForeground(
   r: number,
   safeFlash: number,
   colors: FlashPaletteCache,
+  crackGeom: MutableBastionCrackGeomScratch | null = null,
 ): void {
   const shieldRatio =
     Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
@@ -2662,9 +2970,7 @@ function drawExpansionBastionShieldArcForeground(
   ctx.globalAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
   ctx.strokeStyle = colors.aegisCyan;
   ctx.lineWidth = fgWidth;
-  ctx.beginPath();
-  ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
-  ctx.stroke();
+  strokeShieldArcWithOptionalCrackGaps(ctx, shieldR, Math.PI * 0.58, crackGeom);
 }
 
 function drawEnemyDetails(
@@ -2720,6 +3026,10 @@ function drawEnemyDetails(
   const shieldR = r + 5;
   const shieldFgWidth = 3 + shieldRatio * 1.5;
   const shieldBkWidth = shieldFgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+  const bastionCrackGeom =
+    hasShield && isCanvasBastionEliteShieldCracking(enemy)
+      ? computeBastionEliteShieldCrackGeom(r, shieldR, safeFlash, elapsedMs, reducedMotion)
+      : null;
 
   // Pass 1: All state overlay dark backings strictly BEFORE switch(enemy.kind) bright archetype details
   if (hasStateOverlay) {
@@ -2755,6 +3065,9 @@ function drawEnemyDetails(
       ctx.beginPath();
       ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
       ctx.stroke();
+      if (bastionCrackGeom !== null) {
+        drawBastionEliteShieldCrackBacking(ctx, bastionCrackGeom);
+      }
     }
     ctx.restore();
   }
@@ -2905,17 +3218,20 @@ function drawEnemyDetails(
     ctx.strokeStyle = colors.aegisCyan;
     ctx.lineWidth = shieldFgWidth;
     ctx.globalAlpha = accentAlpha;
-    ctx.beginPath();
-    ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
-    ctx.stroke();
+    strokeShieldArcWithOptionalCrackGaps(ctx, shieldR, Math.PI * 0.62, bastionCrackGeom);
 
+    const shieldFillR = bastionCrackGeom !== null ? Math.max(r * 0.5, shieldR - 1.4) : shieldR;
     ctx.fillStyle = colors.aegisCyan;
     ctx.globalAlpha = 0.14 + shieldRatio * 0.12;
     ctx.beginPath();
-    ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
+    ctx.arc(0, 0, shieldFillR, -Math.PI * 0.58, Math.PI * 0.58);
     ctx.lineTo(r * 0.3, 0);
     ctx.closePath();
     ctx.fill();
+
+    if (bastionCrackGeom !== null) {
+      drawBastionEliteShieldCrackForeground(ctx, bastionCrackGeom, colors);
+    }
   }
   ctx.restore();
 }
