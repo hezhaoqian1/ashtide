@@ -129,6 +129,7 @@ export interface BotCardConstants {
   readonly scorchWakeNearDeathMinY?: number;
   readonly surgeSpeedMult?: number;
   readonly gravityTetherSlowMult?: number;
+  readonly armorSalvageMaxHealPerTide?: number;
   readonly cardConflicts?: Readonly<Record<string, readonly string[]>>;
   readonly cardExcludedTurrets?: Readonly<Record<string, readonly TurretId[]>>;
 }
@@ -695,6 +696,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.gravityTetherSlowMult)
       ? Math.min(1, Math.max(0.01, cardConstants.gravityTetherSlowMult))
       : 0.35;
+  // [R68-5] #17 tide-armor-salvage-bounty maxHealPerTide SSOT default (12 on src/data/cards.ts Commit 6B)
+  const ARMOR_SALVAGE_MAX_HEAL_PER_TIDE =
+    typeof cardConstants?.armorSalvageMaxHealPerTide === 'number' &&
+    Number.isFinite(cardConstants.armorSalvageMaxHealPerTide) &&
+    cardConstants.armorSalvageMaxHealPerTide > 0
+      ? Math.min(1000, cardConstants.armorSalvageMaxHealPerTide)
+      : 12;
   // [R47-A / R49-2 / R51-1 / R54-2 / Q9] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
   // synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A_EXPANSION_CARDS + BATCH3B_EXPANSION_CARDS (50 cards, Commit Q9 / 7b1e81f).
   const DEFAULT_CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
@@ -4259,6 +4267,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const coldBoreHoldStart = coldBoreColdRatio - 0.005;
     const coldBoreUpshiftCap = coldBoreColdRatio - 0.002;
     const coldBoreEmergencyCeiling = coldBoreHotRatio - 0.015;
+    // [R69-3] Under Ashencrown P3 Law 3 (<50% heat), firing in (28%, 48%] loses BOTH #07 cold bonus and Law 3 +50%
+    // (-63.7% effective damage vs <=28% 2.7565x w/ 35% shred); preserve cold-bore hold even under lunge_surge / simY>=680.
+    const inAshencrownP3ColdLaw3 = ashencrownForm === 3 && heatRatio < 0.5;
     const hasUrgentT0FireNeed =
       hasBossInterruptTelegraph || maxAsherSimY >= 640 || hasUrgentCloseSpecial;
 
@@ -4567,7 +4578,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const coldBoreHoldInvalidated =
       !hasColdBoreActive ||
       heatRatio < coldBoreHoldStart ||
-      (heatRatio < coldBoreEmergencyCeiling && maxAsherSimY >= 680);
+      (!inAshencrownP3ColdLaw3 && heatRatio < coldBoreEmergencyCeiling && maxAsherSimY >= 680);
     const cryoAbovePenalty = heatRatio >= CRYO_HOT_PENALTY_START_RATIO - 0.01;
     const cryoWouldBreachPenalty =
       heatRatio >= CRYO_LOW_REDLINE_MAX_RATIO - 0.02 &&
@@ -4601,10 +4612,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       maxNonBossSimY < 740;
     const hitstopColdBoreHold =
       hasColdBoreActive &&
-      !hasBossInterruptTelegraph &&
-      maxAsherSimY < WALL_BREACH_BYPASS_Y &&
-      heatRatio >= coldBoreHoldStart &&
-      (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680);
+      (inAshencrownP3ColdLaw3
+        ? heatRatio >= coldBoreHoldStart
+        : !hasBossInterruptTelegraph &&
+          maxAsherSimY < WALL_BREACH_BYPASS_Y &&
+          heatRatio >= coldBoreHoldStart &&
+          (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680));
     const hitstopCryoHold =
       hasCryoInversion &&
       !hasBossInterruptTelegraph &&
@@ -5149,10 +5162,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       effectiveImminentFloor === 0 &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
-    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304]
+    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304 / R69-3]
     // Cold-bore-chamber (<=28% heat = 1.49x dmg + 35% shred, >48% heat = 0.73x, 0.92x passiveCool).
     // Keep active during Ashencrown P3 Law 3 (#304 Core Slice J: cold shots <=coldThreshold qualify
-    // for Law 3 +50% -> 1.49 * 1.50 = 2.235x + 35% shred, strictly beating Redline 1.58775x).
+    // for Law 3 +50% -> 1.49 * 1.50 = 2.235x + 35% shred, strictly beating Redline 1.58775x and (28%, 48%] 1.00x).
     if (hasColdBoreActive) {
       const coldTarget = coldBoreTarget;
       const coldBoreT1DownThreshold = Math.min(
@@ -5161,12 +5174,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
       const coldBoreDownImminent =
         heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03;
+      const coldBoreCrisisBypass =
+        !inAshencrownP3ColdLaw3 &&
+        (hasBossInterruptTelegraph || maxAsherSimY >= WALL_BREACH_BYPASS_Y);
+      const coldBoreHighTierEmergency = coldBoreDownImminent || heatRatio >= safeCeiling;
       if (
         currentTier > 1 &&
-        (coldBoreDownImminent ||
-          (heatRatio >= coldBoreHoldStart && !wouldStripGearshiftOrigin(currentTier - 1))) &&
+        (coldBoreHighTierEmergency ||
+          (!coldBoreCrisisBypass &&
+            heatRatio >= coldBoreHoldStart &&
+            !wouldStripGearshiftOrigin(currentTier - 1))) &&
         canEmitShift &&
-        !isBlockedByShiftDwell('down', coldBoreDownImminent)
+        !isBlockedByShiftDwell('down', coldBoreHighTierEmergency)
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
@@ -5175,8 +5194,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const coldBoreT1Emergency = heatRatio >= safeCeiling || coldBoreDownImminent;
       if (
         currentTier === 1 &&
-        (heatRatio >= safeCeiling ||
-          (!inSafeMidReload &&
+        (coldBoreT1Emergency ||
+          (!coldBoreCrisisBypass &&
+            !inSafeMidReload &&
             heatRatio >= coldBoreT1DownThreshold &&
             !wouldStripGearshiftOrigin(0))) &&
         canEmitShift &&
@@ -5212,11 +5232,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.pendingTargetTier = 2;
         return finish('up', shouldHoldFireOnUpshift(2));
       }
-      const holdForColdBore =
-        !hasBossInterruptTelegraph &&
-        maxAsherSimY < WALL_BREACH_BYPASS_Y &&
-        heatRatio >= coldBoreHoldStart &&
-        (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680);
+      const holdForColdBore = inAshencrownP3ColdLaw3
+        ? heatRatio >= coldBoreHoldStart
+        : !hasBossInterruptTelegraph &&
+          maxAsherSimY < WALL_BREACH_BYPASS_Y &&
+          heatRatio >= coldBoreHoldStart &&
+          (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680);
       const coldBoreOverheatHold =
         imminentOverheatAtT0 ||
         (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.02);
@@ -6201,9 +6222,28 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           return 24;
         }
         return turretId === 'ashlance' ? 34 : 44;
-      case 'tide-armor-salvage-bounty':
-        // [R34-1D / R46-6] Conflict with #31 casing-bypass returns 5 via CARD_CONFLICTS above
-        return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
+      case 'tide-armor-salvage-bounty': {
+        // [R34-1D / R46-6 / R68-5] Conflict with #31 casing-bypass returns 5 via CARD_CONFLICTS above.
+        // Commit 6B caps hull salvage at maxHealPerTide (12 live) while keeping T5+ +2 slag-carapace/tide:
+        // score dynamically by turret shred tier, hpRatio, and live ARMOR_SALVAGE_MAX_HEAL_PER_TIDE.
+        const baseScore =
+          turretId === 'ridgebreaker' || turretId === 'ashlance'
+            ? hpRatio < 0.75
+              ? 76
+              : 66
+            : turretId === 'ashrain'
+              ? hpRatio < 0.6
+                ? 48
+                : 38
+              : hpRatio < 0.7
+                ? 56
+                : 44;
+        const highCapBonus =
+          ARMOR_SALVAGE_MAX_HEAL_PER_TIDE > 15
+            ? Math.min(10, Math.round((ARMOR_SALVAGE_MAX_HEAL_PER_TIDE - 15) * 0.5))
+            : 0;
+        return baseScore + highCapBonus;
+      }
       case 'tide-split-harvest': {
         const base = turretId === 'ashrain' || turretId === 'cinderlob' ? 72 : 42;
         return ownsClusterCinderlets ? Math.max(12, base - 30) : base;
@@ -6541,6 +6581,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       scorchWakeNearDeathMinY: SCORCH_WAKE_NEAR_DEATH_MIN_Y,
       surgeSpeedMult: SURGE_SPEED_MULT,
       gravityTetherSlowMult: GRAVITY_TETHER_SLOW_MULT,
+      armorSalvageMaxHealPerTide: ARMOR_SALVAGE_MAX_HEAL_PER_TIDE,
       cardConflicts: CARD_CONFLICTS,
       cardExcludedTurrets: CARD_EXCLUDED_TURRETS,
     },

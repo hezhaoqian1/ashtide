@@ -45,6 +45,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const gravityTether = UPGRADE_CARDS.find((c) => c.id === 'ballistics-gravity-tether')?.ruleHook.effects.find(
     (e) => e.kind === 'impact_snare_anchor',
   );
+  const armorSalvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')?.ruleHook.effects.find(
+    (e) => e.kind === 'armor_break_salvage_surge',
+  );
   const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'quench_discharge_cone',
   );
@@ -207,6 +210,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       gravityTether.slowSpeedMultiplier <= 1
         ? gravityTether.slowSpeedMultiplier
         : 0.35,
+    armorSalvageMaxHealPerTide:
+      armorSalvage?.kind === 'armor_break_salvage_surge' &&
+      typeof armorSalvage.maxHealPerTide === 'number' &&
+      Number.isFinite(armorSalvage.maxHealPerTide) &&
+      armorSalvage.maxHealPerTide > 0
+        ? armorSalvage.maxHealPerTide
+        : 12,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
