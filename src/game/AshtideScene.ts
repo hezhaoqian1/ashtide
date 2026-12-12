@@ -15606,7 +15606,7 @@ export class AshtideScene extends Phaser.Scene {
             this.heldDesktopAimPointerId = null;
             this.pointerDownLeft = false;
             this.leftClickBuffered = false;
-            if (!wasTouch && pointer.rightButtonDown()) {
+            if (!wasTouch && pointer.rightButtonDown() && !this.pointerDownRight) {
               this.suppressRightCoolUntilRelease = true;
               this.pointerDownRight = false;
             }

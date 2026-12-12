@@ -115,7 +115,7 @@ export const ENDLESS_CHARGE_INTERRUPT_DAMAGE_CAP = 400;
  * [@tide-sys R46-2] Computes the effective charge-interrupt damage threshold for a Tidebringer.
  * For `tide <= 20`, preserves the exact un-capped `maxHp * ratio` contract (0 golden-hash drift).
  * For Endless tides (`tide > 20`), anchors `maxHp` at T20 Ashencrown's `7200` HP and caps the
- * window threshold at `<= 400` so maxed T20-capped player DPS can still break T25/T35/T45+ Boss
+ * telegraph threshold at `<= 400` so maxed T20-capped player DPS can still break T25/T35/T45+ Boss
  * telegraphs (including T35 Breachfang P3 `#90A` thermal-duel lunges).
  */
 export function computeTidebringerChargeInterruptThreshold(

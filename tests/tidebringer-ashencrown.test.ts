@@ -4268,20 +4268,20 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(infWarnSnap.bossWarningProgress).toBe(0);
   });
 
-  it('verifies Ashencrown P3 lunge_surge telegraph (1.0s / 60 ticks, 4.5% interrupt threshold) registers cinderlob mortar interrupt damage inside the window', () => {
+  it('verifies Ashencrown P3 lunge_surge telegraph (1.25s / 75 ticks, 4.5% interrupt threshold) registers cinderlob mortar interrupt damage inside the window', () => {
     const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
     const p3 = def.phases[2]!;
     expect(p3.pressure?.kind).toBe('lunge_surge');
     if (p3.pressure?.kind === 'lunge_surge') {
-      expect(p3.pressure.telegraphSec).toBe(1.0);
-      expect(Math.round(p3.pressure.telegraphSec * TICK_RATE)).toBe(60);
+      expect(p3.pressure.telegraphSec).toBe(1.25);
+      expect(Math.round(p3.pressure.telegraphSec * TICK_RATE)).toBe(75);
       expect(p3.pressure.intervalSec).toBe(6.2);
       expect(p3.pressure.durationSec).toBe(1.0);
     }
     expect(p3.chargeInterrupt?.damageThresholdRatio).toBe(0.045);
 
     // Real 60Hz cinderlob (0.50s fuse = 30 ticks, zero crit, zero spread) fighting Ashencrown P3 in Redline + Law 3:
-    // Shot 1 fires at tick 0 -> detonates at tick 30 inside the 60-tick telegraph window, registering interrupt damage.
+    // Shot 1 fires at tick 0 -> detonates at tick 30 inside the 75-tick telegraph window, registering interrupt damage.
     const cinderDef = TURRET_BY_ID.cinderlob;
     const baseCinderSpec = turretDefToSimSpec(cinderDef);
     const state = createSimState(20261210, {
@@ -4346,14 +4346,14 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.turret.fireCooldown = 0;
     state.burnZones = [];
 
-    // Trigger P3 lunge_surge telegraph (1.0s = 60 ticks on main)
+    // Trigger P3 lunge_surge telegraph (1.25s = 75 ticks per #90B-R62)
     stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
     expect(boss.telegraphKind).toBe('lunge_surge');
-    expect(boss.telegraphTotalTicks).toBe(60);
+    expect(boss.telegraphTotalTicks).toBe(75);
 
-    // Fire cinderlob at Tier 3 during the 60-tick window -> Shot 1 mortar lands at tick 30 and registers interrupt damage
+    // Fire cinderlob at Tier 3 during the 75-tick window -> Shot 1 mortar lands at tick 30 and registers interrupt damage
     let sawPeakTelegraphDmg = 0;
-    for (let t = 0; t < 60; t += 1) {
+    for (let t = 0; t < 75; t += 1) {
       stepSim(state, {
         aimX: boss.x,
         aimY: boss.y,
