@@ -94,7 +94,7 @@ function makeMockKey(code: number): MockKey {
 }
 
 describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecycle cleanup', () => {
-  it('releases all 26 Keyboard Keys & global captures across real Phaser 3.90 SHUTDOWN/DESTROY ordering, resets keys without removeKey, and detaches prior lifecycle listeners on repeated bindInput()', () => {
+  it('releases all 31 Keyboard Keys & global captures across real Phaser 3.90 SHUTDOWN/DESTROY ordering, resets keys without removeKey, and detaches prior lifecycle listeners on repeated bindInput()', () => {
     const scene = new AshtideScene() as unknown as {
       bindInput(): void;
       cleanupInputListeners: (() => void) | null;
@@ -105,7 +105,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
         keyboard: {
           manager: { captures: Set<number>; removeCapture(codes: number | number[]): void } | null;
           keys: Array<MockKey | undefined>;
-          addKey(code: number): MockKey;
+          addKey(code: number, enableCapture?: boolean): MockKey;
           removeKey?: (key: MockKey, destroy?: boolean, removeCapture?: boolean) => void;
           removeCapture?: (codes: number | number[]) => void;
         };
@@ -144,11 +144,13 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
       keyboard: {
         manager,
         keys: keysArr,
-        addKey(code: number) {
+        addKey(code: number, enableCapture = true) {
           const k = makeMockKey(code);
           createdKeys.set(code, k);
           keysArr[code] = k;
-          captures.add(code);
+          if (enableCapture !== false) {
+            captures.add(code);
+          }
           return k;
         },
         removeKey(key: MockKey, destroy?: boolean, removeCapture?: boolean) {
@@ -219,8 +221,8 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
 
     try {
       scene.bindInput();
-      expect(createdKeys.size).toBe(26);
-      expect(captures.size).toBe(26);
+      expect(createdKeys.size).toBe(31);
+      expect(captures.size).toBe(22);
       expect(eventListeners['shutdown']).toHaveLength(1);
       expect(eventListeners['destroy']).toHaveLength(1);
 
@@ -244,49 +246,49 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
       for (const k of createdKeys.values()) {
         k.isDown = true;
       }
-      expect(captures.size).toBe(26);
+      expect(captures.size).toBe(22);
       expect(scene.cleanupInputListeners).not.toBeNull();
       scene.cleanupInputListeners!();
-      expect(removedCalls).toHaveLength(26);
+      expect(removedCalls).toHaveLength(31);
       for (const call of removedCalls) {
         expect(call.destroy).toBe(true);
         expect(call.removeCapture).toBe(true);
         expect(call.key.resetCalls).toBe(1);
         expect(call.key.isDown).toBe(false);
       }
-      // Explicit removeCapture() MUST clear all 26 global captures even after KeyboardPlugin.shutdown() cleared keys[]!
+      // Explicit removeCapture() MUST clear all 22 global captures even after KeyboardPlugin.shutdown() cleared keys[]!
       expect(captures.size).toBe(0);
 
       // Idempotent second cleanup must not double-remove keys
       scene.cleanupInputListeners!();
-      expect(removedCalls).toHaveLength(26);
+      expect(removedCalls).toHaveLength(31);
 
       // (2) Repeated bindInput() must detach prior SHUTDOWN/DESTROY lifecycle listeners (no listener leak)
       createdKeys.clear();
       scene.bindInput();
       expect(eventListeners['shutdown']).toHaveLength(1);
       expect(eventListeners['destroy']).toHaveLength(1);
-      expect(captures.size).toBe(26);
+      expect(captures.size).toBe(22);
 
       // (3) Simulate Phaser 3.90 DESTROY order: KeyboardPlugin.destroy() runs removeAllKeys(true)
-      // (leaving all 26 captures in global KeyboardManager.captures) and sets keyboard.manager = null.
-      // cleanupInputListeners() must NOT throw AND must still release all 26 global captures via snapshotted manager!
+      // (leaving all 22 captures in global KeyboardManager.captures) and sets keyboard.manager = null.
+      // cleanupInputListeners() must NOT throw AND must still release all 22 global captures via snapshotted manager!
       keysArr.length = 0;
       scene.input.keyboard.manager = null;
       expect(() => scene.cleanupInputListeners!()).not.toThrow();
       expect(
         captures.size,
-        '[Audit-83a7ea6 · P1] direct scene DESTROY must clear all 26 global KeyboardManager captures even after KeyboardPlugin.destroy() nulls keyboard.manager',
+        '[Audit-83a7ea6 · P1] direct scene DESTROY must clear all 22 global KeyboardManager captures even after KeyboardPlugin.destroy() nulls keyboard.manager',
       ).toBe(0);
 
       // (3b) Guard undefined keyboard.manager: removeKey must receive removeCapture=false so real Phaser removeKey cannot throw on undefined manager
       scene.input.keyboard.manager = manager;
       scene.bindInput();
-      expect(captures.size).toBe(26);
+      expect(captures.size).toBe(22);
       const removedBeforeUndef = removedCalls.length;
       (scene.input.keyboard as { manager?: unknown }).manager = undefined;
       expect(() => scene.cleanupInputListeners!()).not.toThrow();
-      expect(removedCalls.length).toBe(removedBeforeUndef + 26);
+      expect(removedCalls.length).toBe(removedBeforeUndef + 31);
       for (let i = removedBeforeUndef; i < removedCalls.length; i += 1) {
         expect(removedCalls[i]!.removeCapture).toBe(false);
       }
@@ -418,6 +420,8 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
           callOrder.push('metaStore.syncFromStorage');
         },
         buildSimOptions: () => ({}),
+        getLoadStatus: () => 'ok',
+        wasRepairedFromCorruption: () => false,
         getState: () => ({
           unlockedTurretIds: ['ashrain'],
           selectedTurretId: 'ashrain',
@@ -427,6 +431,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
           totalAshEarned: 0,
           runsPlayed: 0,
           bestTide: 0,
+          stats: { victories: 0, bestTide: 0, runsPlayed: 0 },
           onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
         }),
       });
