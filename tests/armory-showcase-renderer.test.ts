@@ -2797,6 +2797,290 @@ describe('Robustness edge cases and pure module isolation', () => {
     }
   });
 
+  it('Wave-32K: clips all 6 turret projectiles (including redline crit ridgebreaker nosecone), rings, and sparks strictly inside the 1.5px lane border (LANE_* ± 2) without premature disappearance or earcut', () => {
+    const laneLeft = SHOWCASE_LANE_RECT.x;
+    const laneRight = laneLeft + SHOWCASE_LANE_RECT.w;
+    const laneTop = SHOWCASE_LANE_RECT.y;
+    const laneBottom = laneTop + SHOWCASE_LANE_RECT.h;
+    const innerLeft = laneLeft + 2;
+    const innerRight = laneRight - 2;
+    const innerTop = laneTop + 2;
+    const innerBottom = laneBottom - 2;
+    const eps = 1e-6;
+
+    const makeBaseState = (turretId: (typeof TURRETS)[number]['id']): TurretShowcaseRenderState => ({
+      open: true,
+      mode: 'preview',
+      turretDef: TURRET_BY_ID[turretId],
+      aimAngle: -Math.PI * 0.5,
+      recoilPx: 0,
+      heatRatio: 0.85,
+      muzzleFlashAlpha: 0,
+      elapsedMs: 420,
+      dummies: [],
+      projectiles: [],
+      burnZones: [],
+      rings: [],
+      sparks: [],
+      hitPopups: [],
+      statBars: [],
+      deliveryBadgeText: '试射',
+    });
+
+    const triKey = (t: RecordedTri): string =>
+      `${t.x0.toFixed(3)},${t.y0.toFixed(3)},${t.x1.toFixed(3)},${t.y1.toFixed(3)},${t.x2.toFixed(3)},${t.y2.toFixed(3)},${t.color},${t.alpha.toFixed(4)}`;
+    const rectKey = (r: RecordedRect): string =>
+      `${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)},${r.color},${r.alpha.toFixed(4)}`;
+
+    const diffTris = (base: readonly RecordedTri[], full: readonly RecordedTri[]): RecordedTri[] => {
+      const counts = new Map<string, number>();
+      for (const t of base) {
+        const k = triKey(t);
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      const added: RecordedTri[] = [];
+      for (const t of full) {
+        const k = triKey(t);
+        const rem = counts.get(k) ?? 0;
+        if (rem > 0) {
+          counts.set(k, rem - 1);
+        } else {
+          added.push(t);
+        }
+      }
+      return added;
+    };
+
+    const diffRects = (base: readonly RecordedRect[], full: readonly RecordedRect[]): RecordedRect[] => {
+      const counts = new Map<string, number>();
+      for (const r of base) {
+        const k = rectKey(r);
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+      const added: RecordedRect[] = [];
+      for (const r of full) {
+        const k = rectKey(r);
+        const rem = counts.get(k) ?? 0;
+        if (rem > 0) {
+          counts.set(k, rem - 1);
+        } else {
+          added.push(r);
+        }
+      }
+      return added;
+    };
+
+    const assertInsideInnerLane = (
+      label: string,
+      tris: readonly RecordedTri[],
+      rects: readonly RecordedRect[],
+    ): void => {
+      for (const t of tris) {
+        expect(Math.min(t.x0, t.x1, t.x2), `${label} tri minX`).toBeGreaterThanOrEqual(innerLeft - eps);
+        expect(Math.max(t.x0, t.x1, t.x2), `${label} tri maxX`).toBeLessThanOrEqual(innerRight + eps);
+        expect(Math.min(t.y0, t.y1, t.y2), `${label} tri minY`).toBeGreaterThanOrEqual(innerTop - eps);
+        expect(Math.max(t.y0, t.y1, t.y2), `${label} tri maxY`).toBeLessThanOrEqual(innerBottom + eps);
+      }
+      for (const r of rects) {
+        expect(r.x, `${label} rect x`).toBeGreaterThanOrEqual(innerLeft - eps);
+        expect(r.x + r.w, `${label} rect right`).toBeLessThanOrEqual(innerRight + eps);
+        expect(r.y, `${label} rect y`).toBeGreaterThanOrEqual(innerTop - eps);
+        expect(r.y + r.h, `${label} rect bottom`).toBeLessThanOrEqual(innerBottom + eps);
+      }
+    };
+
+    const turretCases: ReadonlyArray<{
+      readonly id: (typeof TURRETS)[number]['id'];
+      readonly delivery: (typeof TURRETS)[number]['delivery'];
+      readonly radius: number;
+      readonly projectiles: TurretShowcaseRenderState['projectiles'];
+    }> = [
+      {
+        id: 'ashrain',
+        delivery: 'rapid_stream',
+        radius: 5,
+        projectiles: [
+          { x: SHOWCASE_TURRET_X, y: laneTop + 3, vx: 0, vy: -520, radius: 5, delivery: 'rapid_stream', weaponId: 'ashrain', inRedline: true, isCrit: true },
+          { x: laneLeft + 3, y: laneTop + 60, vx: -420, vy: -240, radius: 5, delivery: 'rapid_stream', weaponId: 'ashrain', inRedline: true },
+          { x: laneRight - 3, y: laneTop + 60, vx: 420, vy: -240, radius: 5, delivery: 'rapid_stream', weaponId: 'ashrain', inRedline: true },
+        ],
+      },
+      {
+        id: 'ridgebreaker',
+        delivery: 'pierce_slug',
+        radius: 8,
+        projectiles: [
+          // Redline + crit long heavy-rail nosecone hugging top border & exiting smoothly at laneTop + 1
+          { x: SHOWCASE_TURRET_X, y: laneTop + 4, vx: 0, vy: -640, radius: 8, delivery: 'pierce_slug', weaponId: 'ridgebreaker', inRedline: true, isCrit: true, piercedCount: 2 },
+          { x: SHOWCASE_TURRET_X + 36, y: laneTop + 1, vx: 0, vy: -640, radius: 8, delivery: 'pierce_slug', weaponId: 'ridgebreaker', inRedline: true, isCrit: true },
+          { x: laneLeft + 3, y: laneTop + 80, vx: -500, vy: -300, radius: 8, delivery: 'pierce_slug', weaponId: 'ridgebreaker', inRedline: true, isCrit: true },
+          { x: laneRight - 3, y: laneTop + 80, vx: 500, vy: -300, radius: 8, delivery: 'pierce_slug', weaponId: 'ridgebreaker', inRedline: true, isCrit: true },
+        ],
+      },
+      {
+        id: 'mawbore',
+        delivery: 'breach_scatter',
+        radius: 6,
+        projectiles: [
+          { x: SHOWCASE_TURRET_X, y: laneTop + 3, vx: 0, vy: -460, radius: 6, delivery: 'breach_scatter', weaponId: 'mawbore', inRedline: true, isCrit: true },
+          { x: laneLeft + 3, y: laneTop + 70, vx: -360, vy: -260, radius: 6, delivery: 'breach_scatter', weaponId: 'mawbore', inRedline: true },
+          { x: laneRight - 3, y: laneTop + 70, vx: 360, vy: -260, radius: 6, delivery: 'breach_scatter', weaponId: 'mawbore', inRedline: true },
+        ],
+      },
+      {
+        id: 'ashlance',
+        delivery: 'escalating_lance',
+        radius: 7,
+        projectiles: [
+          { x: SHOWCASE_TURRET_X, y: laneTop + 3, vx: 0, vy: -580, radius: 7, delivery: 'escalating_lance', weaponId: 'ashlance', inRedline: true, isCrit: true, piercedCount: 3 },
+          { x: laneLeft + 3, y: laneTop + 75, vx: -420, vy: -320, radius: 7, delivery: 'escalating_lance', weaponId: 'ashlance', inRedline: true, piercedCount: 2 },
+          { x: laneRight - 3, y: laneTop + 75, vx: 420, vy: -320, radius: 7, delivery: 'escalating_lance', weaponId: 'ashlance', inRedline: true, piercedCount: 2 },
+        ],
+      },
+      {
+        id: 'cinderlob',
+        delivery: 'delayed_mortar',
+        radius: 8,
+        projectiles: [
+          {
+            x: SHOWCASE_TURRET_X,
+            y: laneTop + 3,
+            vx: 0,
+            vy: -240,
+            radius: 8,
+            delivery: 'delayed_mortar',
+            weaponId: 'cinderlob',
+            inRedline: true,
+            targetX: SHOWCASE_TURRET_X,
+            targetY: laneTop + 52,
+            blastRadius: 48,
+            fuseProgress: 0.5,
+          },
+          {
+            x: laneLeft + 3,
+            y: laneTop + 90,
+            vx: -180,
+            vy: -140,
+            radius: 8,
+            delivery: 'delayed_mortar',
+            weaponId: 'cinderlob',
+            inRedline: true,
+            targetX: laneLeft + 52,
+            targetY: laneTop + 90,
+            blastRadius: 48,
+            fuseProgress: 0.45,
+          },
+          {
+            x: laneRight - 3,
+            y: laneTop + 90,
+            vx: 180,
+            vy: -140,
+            radius: 8,
+            delivery: 'delayed_mortar',
+            weaponId: 'cinderlob',
+            inRedline: true,
+            targetX: laneRight - 52,
+            targetY: laneTop + 90,
+            blastRadius: 48,
+            fuseProgress: 0.45,
+          },
+        ],
+      },
+      {
+        id: 'tidereel',
+        delivery: 'returning_blade',
+        radius: 10,
+        projectiles: [
+          { x: SHOWCASE_TURRET_X, y: laneTop + 3, vx: 0, vy: -320, radius: 10, delivery: 'returning_blade', weaponId: 'tidereel', inRedline: true, bladePhase: 'hover' },
+          { x: laneLeft + 3, y: laneTop + 80, vx: -280, vy: -120, radius: 10, delivery: 'returning_blade', weaponId: 'tidereel', inRedline: true, bladePhase: 'outbound' },
+          { x: laneRight - 3, y: laneTop + 80, vx: 280, vy: -120, radius: 10, delivery: 'returning_blade', weaponId: 'tidereel', inRedline: true, bladePhase: 'return' },
+          { x: SHOWCASE_TURRET_X + 48, y: laneBottom - 3, vx: 0, vy: 280, radius: 10, delivery: 'returning_blade', weaponId: 'tidereel', inRedline: true, bladePhase: 'return' },
+        ],
+      },
+    ];
+
+    // Confirm all 6 turrets from TURRETS catalog are covered
+    expect(turretCases.map((tc) => tc.id).sort()).toEqual(TURRETS.map((t) => t.id).sort());
+
+    const opts = { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 } as const;
+
+    for (const tc of turretCases) {
+      const baseState = makeBaseState(tc.id);
+      const recBase = createStrictRecorder();
+      drawTurretShowcaseModal(recBase.g, baseState, opts);
+
+      // 1. Single-projectile path ('both') for each edge-hugging probe
+      for (let idx = 0; idx < tc.projectiles.length; idx += 1) {
+        const proj = tc.projectiles[idx]!;
+        const recSingle = createStrictRecorder();
+        drawTurretShowcaseModal(recSingle.g, { ...baseState, projectiles: [proj] }, opts);
+        expect(recSingle.getForbiddenTotal(), `${tc.id}[${idx}] forbidden`).toBe(0);
+        expect(recSingle.forbiddenCalls.strokePath, `${tc.id}[${idx}] strokePath`).toBe(0);
+        expect(recSingle.getNonFiniteArgs(), `${tc.id}[${idx}] nonFinite`).toBe(0);
+        expect(recSingle.getInvalidStyleArgs(), `${tc.id}[${idx}] invalidStyle`).toBe(0);
+
+        const addedTris = diffTris(recBase.tris, recSingle.tris);
+        const addedRects = diffRects(recBase.rects, recSingle.rects);
+        expect(addedTris.length, `${tc.id}[${idx}] still renders clipped geometry without vanishing`).toBeGreaterThan(0);
+        assertInsideInnerLane(`${tc.id}[${idx}]`, addedTris, addedRects);
+
+        // Lane border (1.5px) is drawn before projectiles, so inner inset protects it from overdraw
+        const topLaneBorder = recSingle.rects.find(
+          (r) => r.x === laneLeft && r.y === laneTop && r.w === SHOWCASE_LANE_RECT.w && r.h === 1.5,
+        );
+        expect(topLaneBorder, `${tc.id}[${idx}] lane top border`).toBeDefined();
+        expect(topLaneBorder!.order).toBeLessThan(addedTris[0]!.order);
+      }
+
+      // 2. Multi-projectile two-pass path ('backing' + 'foreground')
+      const recMulti = createStrictRecorder();
+      drawTurretShowcaseModal(recMulti.g, { ...baseState, projectiles: tc.projectiles }, opts);
+      expect(recMulti.getForbiddenTotal(), `${tc.id} multi forbidden`).toBe(0);
+      expect(recMulti.forbiddenCalls.strokePath, `${tc.id} multi strokePath`).toBe(0);
+      expect(recMulti.getNonFiniteArgs(), `${tc.id} multi nonFinite`).toBe(0);
+      expect(recMulti.getInvalidStyleArgs(), `${tc.id} multi invalidStyle`).toBe(0);
+
+      const addedMultiTris = diffTris(recBase.tris, recMulti.tris);
+      const addedMultiRects = diffRects(recBase.rects, recMulti.rects);
+      expect(addedMultiTris.length, `${tc.id} multi renders clipped geometry`).toBeGreaterThan(0);
+      assertInsideInnerLane(`${tc.id} multi`, addedMultiTris, addedMultiRects);
+    }
+
+    // 3. Impact rings & sparks also respect the 2px inner lane inset (never paint over the 1.5px border)
+    const fxBase = makeBaseState('ridgebreaker');
+    const recFxBase = createStrictRecorder();
+    drawTurretShowcaseModal(recFxBase.g, fxBase, opts);
+    const recFx = createStrictRecorder();
+    drawTurretShowcaseModal(
+      recFx.g,
+      {
+        ...fxBase,
+        rings: [
+          { x: laneLeft + 10, y: laneTop + 10, radius: 48, maxRadius: 48, alpha: 0.9, color: 0xfde047, lineWidth: 3 },
+          { x: laneRight - 10, y: laneBottom - 10, radius: 48, maxRadius: 48, alpha: 0.9, color: 0xfde047, lineWidth: 3 },
+        ],
+        sparks: [
+          // Border-overlapping spark (y - half = laneTop + 0.5 < laneTop + 2) must be culled
+          { x: SHOWCASE_TURRET_X, y: laneTop + 2.5, vx: 0, vy: -30, size: 4, alpha: 0.95, color: 0xfccf4d },
+          // Border-overlapping spark on left edge (x - half = laneLeft + 1 < laneLeft + 2) must be culled
+          { x: laneLeft + 3, y: laneTop + 40, vx: -20, vy: 0, size: 4, alpha: 0.95, color: 0xfccf4d },
+          // Clean interior spark (y - half = laneTop + 2.5 >= laneTop + 2) must still render
+          { x: SHOWCASE_TURRET_X + 24, y: laneTop + 4.5, vx: 0, vy: -30, size: 4, alpha: 0.95, color: 0xfccf4d },
+        ],
+      },
+      opts,
+    );
+    expect(recFx.getForbiddenTotal()).toBe(0);
+    expect(recFx.getNonFiniteArgs()).toBe(0);
+    expect(recFx.getInvalidStyleArgs()).toBe(0);
+
+    const addedFxTris = diffTris(recFxBase.tris, recFx.tris);
+    const addedFxRects = diffRects(recFxBase.rects, recFx.rects);
+    expect(addedFxTris.length).toBeGreaterThan(0);
+    expect(addedFxRects).toHaveLength(1);
+    assertInsideInnerLane('Wave-32K rings & sparks', addedFxTris, addedFxRects);
+  });
+
   it('keeps src/game/armoryShowcaseRenderer.ts 100% pure without Phaser, DOM, any, ts-ignore, forbidden terminology, or earcut calls', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'src/game/armoryShowcaseRenderer.ts'),
