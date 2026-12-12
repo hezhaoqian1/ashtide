@@ -1576,6 +1576,7 @@ export class BossPresentationController {
   private warningElapsedMs = 0;
   private warningTimeMs = 0;
   private lastCorridorLaneX = DEFAULT_BOSS_CENTER_LANE_X;
+  private lastWarningWalkInTaper = 1;
 
   private trackedBossId: number | null = null;
   private walkInCompletedBossId: number | null = null;
@@ -1722,6 +1723,7 @@ export class BossPresentationController {
     this.warningElapsedMs = 0;
     this.warningTimeMs = 0;
     this.lastCorridorLaneX = DEFAULT_BOSS_CENTER_LANE_X;
+    this.lastWarningWalkInTaper = 1;
 
     this.trackedBossId = null;
     this.walkInCompletedBossId = null;
@@ -1783,12 +1785,7 @@ export class BossPresentationController {
     const warning = this.warningState;
     const effectiveFi = effectiveFlashVisible ? flashIntensity : 0;
     if (warning.warningActive) {
-      const walkInTaper =
-        warning.warningProgress >= 1
-          ? this.walkInState.entryProgress <= 0.65
-            ? 1
-            : clamp01((1 - this.walkInState.entryProgress) / 0.35)
-          : 1;
+      const walkInTaper = this.lastWarningWalkInTaper;
       const pulsePeriodMs = 1000 / WARNING_PULSE_HZ;
       const pulseTimeSec = ((this.lastVisualTimeMs ?? this.warningTimeMs) % pulsePeriodMs) * 0.001;
       this.applyWarningFlashOutputs(
@@ -2337,6 +2334,7 @@ export class BossPresentationController {
       const rawPulseMs = hasVisualTime ? (input.visualTimeMs as number) : this.warningTimeMs;
       const pulseTimeSec = (rawPulseMs % pulsePeriodMs) * 0.001;
 
+      this.lastWarningWalkInTaper = walkInTaper;
       warning.warningActive = true;
       warning.warningProgress = warningProgress;
       warning.warningIntensity = warningIntensity;
@@ -2365,6 +2363,7 @@ export class BossPresentationController {
       this.pendingHornAwaitingBossBind = false;
       this.warningElapsedMs = 0;
       this.warningTimeMs = 0;
+      this.lastWarningWalkInTaper = 1;
       this.resetWarningOutputs(this.lastCorridorLaneX);
     }
 
@@ -2884,6 +2883,7 @@ export class BossPresentationController {
   }
 
   private resetWarningOutputs(corridorLaneX: number): void {
+    this.lastWarningWalkInTaper = 1;
     const warning = this.warningState;
     const effectiveFlashVisible =
       this.lastFlashEnabled && this.lastFlashIntensity > 0 && !this.lastReducedMotion;
