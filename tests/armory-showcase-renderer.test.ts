@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import { TURRET_DELIVERIES } from '../src/data/types.ts';
 import {
   ARMORY_LOCKED_PREVIEW_BADGE_SIZE,
   ARMORY_OWNED_BONUS_BADGE_H,
@@ -41,7 +42,16 @@ import {
   TurretShowcaseController,
   type TurretShowcaseRenderState,
 } from '../src/game/turretShowcase.ts';
-import { TURRET_VISUALS_ASPHALT_HEX, type GraphicsLike } from '../src/render/turretVisuals.ts';
+import {
+  TURRET_VISUALS_ASPHALT_HEX,
+  drawBurnZone,
+  drawDeliveryProjectile,
+  fillClippedTriangle,
+  type BurnZoneSnapshot,
+  type DeliveryProjectileSnapshot,
+  type GraphicsLike,
+  type TurretClipBounds,
+} from '../src/render/turretVisuals.ts';
 
 // ---------------------------------------------------------------------------
 // WCAG 1.4.11 / 1.4.3 Relative Luminance & Contrast Helpers
@@ -3097,5 +3107,1311 @@ describe('Robustness edge cases and pure module isolation', () => {
     expect(source).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
     expect(source).not.toMatch(/(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸/i);
     expect(source).not.toMatch(/\.\s*(strokePath|strokeRect|fillCircle|strokeCircle|arc|fillRoundedRect|strokeRoundedRect|fillPath)\s*\(/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. Wave-7 Finding 4: Strict SHOWCASE_LANE_RECT Clipping for Projectiles & BurnZones
+// ---------------------------------------------------------------------------
+
+describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
+  const LANE_EPS = 1e-6;
+  const lLeft = SHOWCASE_LANE_RECT.x;
+  const lRight = lLeft + SHOWCASE_LANE_RECT.w;
+  const lTop = SHOWCASE_LANE_RECT.y;
+  const lBottom = lTop + SHOWCASE_LANE_RECT.h;
+
+  function assertLaneLayerStrictlyContained(
+    rec: ReturnType<typeof createStrictRecorder>,
+    hasStatBars: boolean,
+    label: string,
+  ): void {
+    expect(rec.getNonFiniteArgs(), `${label}: non-finite args`).toBe(0);
+    expect(rec.getInvalidStyleArgs(), `${label}: invalid style args`).toBe(0);
+    expect(rec.getForbiddenTotal(), `${label}: forbidden earcut/strokePath calls`).toBe(0);
+    expect(rec.forbiddenCalls.strokePath, `${label}: strokePath`).toBe(0);
+
+    for (const tri of rec.tris) {
+      expect(Math.min(tri.x0, tri.x1, tri.x2), `${label}: tri minX`).toBeGreaterThanOrEqual(lLeft - LANE_EPS);
+      expect(Math.max(tri.x0, tri.x1, tri.x2), `${label}: tri maxX`).toBeLessThanOrEqual(lRight + LANE_EPS);
+      expect(Math.min(tri.y0, tri.y1, tri.y2), `${label}: tri minY`).toBeGreaterThanOrEqual(lTop - LANE_EPS);
+      expect(Math.max(tri.y0, tri.y1, tri.y2), `${label}: tri maxY`).toBeLessThanOrEqual(lBottom + LANE_EPS);
+    }
+
+    const laneAsphaltRect = rec.rects.find(
+      (r) =>
+        r.x === lLeft &&
+        r.y === lTop &&
+        r.w === SHOWCASE_LANE_RECT.w &&
+        r.h === SHOWCASE_LANE_RECT.h &&
+        r.color === ARMORY_SHOWCASE_COLORS.laneAsphalt,
+    );
+    const stat0 = getShowcaseStatBarRect(0);
+    const postLaneRect = hasStatBars
+      ? rec.rects.find(
+          (r) =>
+            r.x === stat0.x &&
+            r.y === stat0.y &&
+            r.w === stat0.w &&
+            r.h === stat0.h &&
+            r.color === ARMORY_SHOWCASE_COLORS.statCellBg,
+        )
+      : rec.rects.find(
+          (r) =>
+            r.x === SHOWCASE_LAUNCH_BTN.x &&
+            r.y === SHOWCASE_LAUNCH_BTN.y &&
+            r.w === SHOWCASE_LAUNCH_BTN.w &&
+            r.h === SHOWCASE_LAUNCH_BTN.h &&
+            r.color === ARMORY_SHOWCASE_COLORS.launchFill,
+        );
+
+    expect(laneAsphaltRect, `${label}: lane asphalt rect`).toBeDefined();
+    expect(postLaneRect, `${label}: post-lane boundary rect`).toBeDefined();
+
+    const laneRects = rec.rects.filter(
+      (r) => r.order >= laneAsphaltRect!.order && r.order < postLaneRect!.order,
+    );
+    expect(laneRects.length, `${label}: lane rect count`).toBeGreaterThan(0);
+    for (const r of laneRects) {
+      expect(r.x, `${label}: lane rect left`).toBeGreaterThanOrEqual(lLeft - LANE_EPS);
+      expect(r.x + r.w, `${label}: lane rect right`).toBeLessThanOrEqual(lRight + LANE_EPS);
+      expect(r.y, `${label}: lane rect top`).toBeGreaterThanOrEqual(lTop - LANE_EPS);
+      expect(r.y + r.h, `${label}: lane rect bottom`).toBeLessThanOrEqual(lBottom + LANE_EPS);
+    }
+  }
+
+  it('clips edge-hugging projectiles across all 6 deliveries and burnZones strictly within SHOWCASE_LANE_RECT without silently dropping them', () => {
+    const emptyLaneState: TurretShowcaseRenderState = {
+      open: true,
+      mode: 'preview',
+      turretDef: TURRET_BY_ID.ashrain,
+      aimAngle: -Math.PI * 0.5,
+      recoilPx: 0,
+      heatRatio: 0.4,
+      muzzleFlashAlpha: 0,
+      elapsedMs: 420,
+      dummies: [],
+      projectiles: [],
+      burnZones: [],
+      rings: [],
+      sparks: [],
+      hitPopups: [],
+      statBars: [],
+      deliveryBadgeText: '',
+    };
+
+    const recBase = createStrictRecorder();
+    drawTurretShowcaseModal(recBase.g, emptyLaneState, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 420,
+      showTurretSwitchers: false,
+    });
+    assertLaneLayerStrictlyContained(recBase, false, 'empty-lane-baseline');
+    const baselineTriCount = recBase.tris.length;
+
+    const edgeProjectiles: ReadonlyArray<readonly [string, DeliveryProjectileSnapshot]> = [
+      [
+        'pierce_slug bottom muzzle launch (redline crit wake)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: SHOWCASE_TURRET_Y,
+          vx: 0,
+          vy: -900,
+          radius: 6.5,
+          delivery: 'pierce_slug',
+          inRedline: true,
+          isCrit: true,
+        },
+      ],
+      [
+        'pierce_slug bottom muzzle launch (standard wake)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: SHOWCASE_TURRET_Y,
+          vx: 0,
+          vy: -900,
+          radius: 6.5,
+          delivery: 'pierce_slug',
+        },
+      ],
+      [
+        'pierce_slug top lane exit (nosecone)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: lTop + 4,
+          vx: 0,
+          vy: -900,
+          radius: 6.5,
+          delivery: 'pierce_slug',
+        },
+      ],
+      [
+        'escalating_lance top lane exit (spearhead at y=220)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 220,
+          vx: 0,
+          vy: -900,
+          radius: 5,
+          delivery: 'escalating_lance',
+          piercedCount: 3,
+          inRedline: true,
+        },
+      ],
+      [
+        'escalating_lance bottom muzzle launch (long spear tail)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: SHOWCASE_TURRET_Y,
+          vx: 0,
+          vy: -1100,
+          radius: 5,
+          delivery: 'escalating_lance',
+          piercedCount: 5,
+          inRedline: true,
+        },
+      ],
+      [
+        'rapid_stream bottom edge tail',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: lBottom - 8,
+          vx: 0,
+          vy: -680,
+          radius: 4.5,
+          delivery: 'rapid_stream',
+          inRedline: true,
+          isCrit: true,
+        },
+      ],
+      [
+        'rapid_stream top edge tip',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: lTop + 2,
+          vx: 0,
+          vy: -680,
+          radius: 4.5,
+          delivery: 'rapid_stream',
+          inRedline: true,
+        },
+      ],
+      [
+        'delayed_mortar near bottom-left shell + top-left corner reticle',
+        {
+          x: lLeft + 4,
+          y: lBottom - 4,
+          vx: 120,
+          vy: -300,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          fuseProgress: 0.5,
+          targetX: lLeft + 64,
+          targetY: lTop + 64,
+          blastRadius: 60,
+        },
+      ],
+      [
+        'delayed_mortar near top-right shell + top-right corner reticle',
+        {
+          x: lRight - 4,
+          y: lTop + 4,
+          vx: -120,
+          vy: -260,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          fuseProgress: 0.5,
+          targetX: lRight - 64,
+          targetY: lTop + 64,
+          blastRadius: 60,
+        },
+      ],
+      [
+        'returning_blade left-wall hover outer teeth',
+        {
+          x: lLeft + 4,
+          y: 340,
+          vx: -180,
+          vy: -120,
+          radius: 14,
+          delivery: 'returning_blade',
+          bladePhase: 'hover',
+        },
+      ],
+      [
+        'returning_blade right-wall return outer teeth',
+        {
+          x: lRight - 4,
+          y: 340,
+          vx: 180,
+          vy: 120,
+          radius: 14,
+          delivery: 'returning_blade',
+          bladePhase: 'return',
+        },
+      ],
+      [
+        'breach_scatter top-left edge shards',
+        {
+          x: lLeft + 3,
+          y: lTop + 3,
+          vx: -420,
+          vy: -480,
+          radius: 5.5,
+          delivery: 'breach_scatter',
+        },
+      ],
+      [
+        'breach_scatter bottom-right edge shards',
+        {
+          x: lRight - 3,
+          y: lBottom - 3,
+          vx: 420,
+          vy: -480,
+          radius: 5.5,
+          delivery: 'breach_scatter',
+        },
+      ],
+    ];
+
+    for (const [label, proj] of edgeProjectiles) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(
+        rec.g,
+        { ...emptyLaneState, projectiles: [proj] },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
+      );
+      expect(rec.tris.length, `${label}: must emit visible clipped triangles`).toBeGreaterThan(
+        baselineTriCount,
+      );
+      assertLaneLayerStrictlyContained(rec, false, label);
+    }
+
+    const edgeBurnZones: ReadonlyArray<readonly [string, BurnZoneSnapshot]> = [
+      [
+        'burnZone top-left edge (clamped + clipped)',
+        { x: lLeft + 14, y: lTop + 14, radius: 60, remainingTicks: 90, maxTicks: 144 },
+      ],
+      [
+        'burnZone bottom-right edge (clamped + clipped)',
+        { x: lRight - 16, y: lBottom - 16, radius: 60, remainingTicks: 90, maxTicks: 144 },
+      ],
+      [
+        'burnZone top-left corner exact-fit (clipped)',
+        { x: lLeft + 64, y: lTop + 64, radius: 60, remainingTicks: 144, maxTicks: 144 },
+      ],
+    ];
+
+    for (const [label, zone] of edgeBurnZones) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(
+        rec.g,
+        { ...emptyLaneState, burnZones: [zone] },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
+      );
+      expect(rec.tris.length, `${label}: must emit visible clipped triangles`).toBeGreaterThan(
+        baselineTriCount,
+      );
+      assertLaneLayerStrictlyContained(rec, false, label);
+    }
+
+    // Combined stress frame with all edge projectiles & burnZones together across Flash-OFF and Flash-ON
+    for (const [flashEnabled, flashIntensity] of [
+      [false, 0],
+      [true, 1],
+    ] as const) {
+      const recAll = createStrictRecorder();
+      drawTurretShowcaseModal(
+        recAll.g,
+        {
+          ...emptyLaneState,
+          projectiles: edgeProjectiles.map(([, p]) => p),
+          burnZones: edgeBurnZones.map(([, z]) => z),
+        },
+        { flashEnabled, flashIntensity, visualTimeMs: 420, showTurretSwitchers: false },
+      );
+      expect(recAll.tris.length).toBeGreaterThan(baselineTriCount);
+      assertLaneLayerStrictlyContained(recAll, false, `combined-edge-flash-${flashEnabled}`);
+    }
+  });
+
+  function createStreamingLaneContainmentValidator(): {
+    readonly g: StrictRecorderGraphics;
+    readonly beginFrame: (
+      frameHasStatBars: boolean,
+      turretId: string,
+      isCorner: boolean,
+      tick: number,
+      targetX?: number,
+      targetY?: number,
+    ) => void;
+    readonly endFrame: () => void;
+    readonly getFirstViolation: () => string | null;
+    readonly getNonFiniteArgs: () => number;
+    readonly getInvalidStyleArgs: () => number;
+    readonly getForbiddenTotal: () => number;
+    readonly getStrokePathCalls: () => number;
+    readonly getTotalFrames: () => number;
+    readonly getTotalLaneRects: () => number;
+    readonly getTotalTris: () => number;
+  } {
+    const minAllowedX = lLeft - LANE_EPS;
+    const maxAllowedX = lRight + LANE_EPS;
+    const minAllowedY = lTop - LANE_EPS;
+    const maxAllowedY = lBottom + LANE_EPS;
+    const laneW = SHOWCASE_LANE_RECT.w;
+    const laneH = SHOWCASE_LANE_RECT.h;
+    const laneAsphaltColor = ARMORY_SHOWCASE_COLORS.laneAsphalt;
+    const stat0 = getShowcaseStatBarRect(0);
+    const statCellBgColor = ARMORY_SHOWCASE_COLORS.statCellBg;
+    const launchX = SHOWCASE_LAUNCH_BTN.x;
+    const launchY = SHOWCASE_LAUNCH_BTN.y;
+    const launchW = SHOWCASE_LAUNCH_BTN.w;
+    const launchH = SHOWCASE_LAUNCH_BTN.h;
+    const launchFillColor = ARMORY_SHOWCASE_COLORS.launchFill;
+
+    let currentColor = 0;
+    let hasStatBars = false;
+    let sawLaneAsphalt = false;
+    let sawPostLane = false;
+    let inLaneSection = false;
+    let laneRectCount = 0;
+
+    let frameTurretId = '';
+    let frameIsCorner = false;
+    let frameTick = 0;
+    let frameTargetX = 0;
+    let frameTargetY = 0;
+
+    let nonFiniteArgs = 0;
+    let invalidStyleArgs = 0;
+    let forbiddenCallsTotal = 0;
+    let strokePathCalls = 0;
+    let totalFrames = 0;
+    let totalLaneRects = 0;
+    let totalTris = 0;
+    let firstViolation: string | null = null;
+
+    const recordViolation = (detail: string): void => {
+      if (firstViolation === null) {
+        const label = frameIsCorner
+          ? `${frameTurretId} corner(${frameTargetX},${frameTargetY}) tick=${frameTick}`
+          : `${frameTurretId} auto tick=${frameTick}`;
+        firstViolation = `${label}: ${detail}`;
+      }
+    };
+
+    const recordForbidden = (name: string): void => {
+      forbiddenCallsTotal += 1;
+      if (name === 'strokePath') strokePathCalls += 1;
+      recordViolation(`forbidden earcut/strokePath call ${name}`);
+    };
+
+    const g: StrictRecorderGraphics = {
+      fillStyle(color: number, alpha = 1) {
+        if (
+          alpha >= 0 &&
+          alpha <= 1 &&
+          color >= 0 &&
+          color <= 0xffffff &&
+          Number.isInteger(color)
+        ) {
+          currentColor = color;
+          return;
+        }
+        if (!Number.isFinite(color) || !Number.isFinite(alpha)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite fillStyle(${color}, ${alpha})`);
+        }
+        if (!Number.isInteger(color) || color < 0 || color > 0xffffff || alpha < 0 || alpha > 1) {
+          invalidStyleArgs += 1;
+          recordViolation(`invalid style args fillStyle(${color}, ${alpha})`);
+        }
+        currentColor = color;
+      },
+      lineStyle(lineWidth: number, color: number, alpha = 1) {
+        if (!Number.isFinite(lineWidth) || !Number.isFinite(color) || !Number.isFinite(alpha)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite lineStyle(${lineWidth}, ${color}, ${alpha})`);
+        }
+        recordForbidden('lineStyle');
+      },
+      fillRect(x: number, y: number, w: number, h: number) {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite fillRect(${x}, ${y}, ${w}, ${h})`);
+        }
+        const isPostLane = hasStatBars
+          ? x === stat0.x &&
+            y === stat0.y &&
+            w === stat0.w &&
+            h === stat0.h &&
+            currentColor === statCellBgColor
+          : x === launchX &&
+            y === launchY &&
+            w === launchW &&
+            h === launchH &&
+            currentColor === launchFillColor;
+        if (!sawPostLane && isPostLane) {
+          sawPostLane = true;
+          inLaneSection = false;
+        } else if (
+          !sawLaneAsphalt &&
+          x === lLeft &&
+          y === lTop &&
+          w === laneW &&
+          h === laneH &&
+          currentColor === laneAsphaltColor
+        ) {
+          sawLaneAsphalt = true;
+          if (!sawPostLane) {
+            inLaneSection = true;
+          }
+        }
+        if (inLaneSection) {
+          laneRectCount += 1;
+          totalLaneRects += 1;
+          if (
+            !(x >= minAllowedX) ||
+            !(x + w <= maxAllowedX) ||
+            !(y >= minAllowedY) ||
+            !(y + h <= maxAllowedY)
+          ) {
+            if (!(x >= minAllowedX)) recordViolation(`lane rect left < ${lLeft} (got ${x})`);
+            else if (!(x + w <= maxAllowedX)) recordViolation(`lane rect right > ${lRight} (got ${x + w})`);
+            else if (!(y >= minAllowedY)) recordViolation(`lane rect top < ${lTop} (got ${y})`);
+            else recordViolation(`lane rect bottom > ${lBottom} (got ${y + h})`);
+          }
+        }
+      },
+      fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+        totalTris += 1;
+        if (
+          x0 >= minAllowedX &&
+          x1 >= minAllowedX &&
+          x2 >= minAllowedX &&
+          x0 <= maxAllowedX &&
+          x1 <= maxAllowedX &&
+          x2 <= maxAllowedX &&
+          y0 >= minAllowedY &&
+          y1 >= minAllowedY &&
+          y2 >= minAllowedY &&
+          y0 <= maxAllowedY &&
+          y1 <= maxAllowedY &&
+          y2 <= maxAllowedY
+        ) {
+          return;
+        }
+        if (
+          !Number.isFinite(x0) ||
+          !Number.isFinite(y0) ||
+          !Number.isFinite(x1) ||
+          !Number.isFinite(y1) ||
+          !Number.isFinite(x2) ||
+          !Number.isFinite(y2)
+        ) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite fillTriangle(${x0}, ${y0}, ${x1}, ${y1}, ${x2}, ${y2})`);
+          return;
+        }
+        const minX = Math.min(x0, x1, x2);
+        if (minX < minAllowedX) {
+          recordViolation(`tri minX < ${lLeft} (got ${minX})`);
+          return;
+        }
+        const maxX = Math.max(x0, x1, x2);
+        if (maxX > maxAllowedX) {
+          recordViolation(`tri maxX > ${lRight} (got ${maxX})`);
+          return;
+        }
+        const minY = Math.min(y0, y1, y2);
+        if (minY < minAllowedY) {
+          recordViolation(`tri minY < ${lTop} (got ${minY})`);
+          return;
+        }
+        const maxY = Math.max(y0, y1, y2);
+        if (maxY > maxAllowedY) {
+          recordViolation(`tri maxY > ${lBottom} (got ${maxY})`);
+        }
+      },
+      beginPath() { recordForbidden('beginPath'); },
+      moveTo(x: number, y: number) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite moveTo(${x}, ${y})`);
+        }
+        recordForbidden('moveTo');
+      },
+      lineTo(x: number, y: number) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          nonFiniteArgs += 1;
+          recordViolation(`non-finite lineTo(${x}, ${y})`);
+        }
+        recordForbidden('lineTo');
+      },
+      strokePath() { recordForbidden('strokePath'); },
+      strokeRect() { recordForbidden('strokeRect'); },
+      fillCircle() { recordForbidden('fillCircle'); },
+      strokeCircle() { recordForbidden('strokeCircle'); },
+      arc() { recordForbidden('arc'); },
+      fillRoundedRect() { recordForbidden('fillRoundedRect'); },
+      strokeRoundedRect() { recordForbidden('strokeRoundedRect'); },
+      fillPath() { recordForbidden('fillPath'); },
+    };
+
+    return {
+      g,
+      beginFrame(
+        frameHasStatBars: boolean,
+        turretId: string,
+        isCorner: boolean,
+        tick: number,
+        targetX = 0,
+        targetY = 0,
+      ) {
+        currentColor = 0;
+        hasStatBars = frameHasStatBars;
+        sawLaneAsphalt = false;
+        sawPostLane = false;
+        inLaneSection = false;
+        laneRectCount = 0;
+        frameTurretId = turretId;
+        frameIsCorner = isCorner;
+        frameTick = tick;
+        frameTargetX = targetX;
+        frameTargetY = targetY;
+      },
+      endFrame() {
+        totalFrames += 1;
+        if (!sawLaneAsphalt) {
+          recordViolation('lane asphalt rect missing');
+        }
+        if (!sawPostLane) {
+          recordViolation('post-lane boundary rect missing');
+        }
+        if (laneRectCount <= 0) {
+          recordViolation(`lane rect count (${laneRectCount}) <= 0`);
+        }
+      },
+      getFirstViolation: () => firstViolation,
+      getNonFiniteArgs: () => nonFiniteArgs,
+      getInvalidStyleArgs: () => invalidStyleArgs,
+      getForbiddenTotal: () => forbiddenCallsTotal,
+      getStrokePathCalls: () => strokePathCalls,
+      getTotalFrames: () => totalFrames,
+      getTotalLaneRects: () => totalLaneRects,
+      getTotalTris: () => totalTris,
+    };
+  }
+
+  it('keeps all projectile, burnZone, dummy, turret, ring, and spark geometry strictly inside SHOWCASE_LANE_RECT across multi-frame TurretShowcaseController playback for all 6 turrets', () => {
+    const dt = 1000 / 60;
+    const cornerTargets: ReadonlyArray<readonly [number, number]> = [
+      [lLeft, lTop],
+      [lRight, lTop],
+      [lLeft, SHOWCASE_TURRET_Y - 40],
+      [lRight, SHOWCASE_TURRET_Y - 40],
+    ];
+    const validator = createStreamingLaneContainmentValidator();
+
+    for (const def of TURRETS) {
+      // 1. Auto-aim multi-frame playback (2.6s @ 60Hz)
+      const ctrlAuto = new TurretShowcaseController();
+      ctrlAuto.open(def.id, 'preview');
+      let sawProjectiles = false;
+      let sawBurnZones = false;
+
+      for (let tick = 0; tick < 156; tick += 1) {
+        ctrlAuto.step(dt);
+        const state = ctrlAuto.getRenderState();
+        if (state.projectiles.length > 0) sawProjectiles = true;
+        if (state.burnZones.length > 0) sawBurnZones = true;
+
+        validator.beginFrame(state.statBars.length > 0, def.id, false, tick);
+        drawTurretShowcaseModal(validator.g, state, {
+          flashEnabled: tick % 2 === 0,
+          flashIntensity: tick % 2 === 0 ? 1 : 0,
+          visualTimeMs: state.elapsedMs,
+          showTurretSwitchers: false,
+        });
+        validator.endFrame();
+      }
+
+      expect(sawProjectiles, `${def.id}: fired projectiles during auto playback`).toBe(true);
+      if (def.id === 'cinderlob') {
+        expect(sawBurnZones, 'cinderlob: spawned burnZones during auto playback').toBe(true);
+      }
+
+      // 2. Extreme corner manual-aim playback to stress oblique muzzle launches and side/top wall exits
+      for (const [tx, ty] of cornerTargets) {
+        const ctrlCorner = new TurretShowcaseController();
+        ctrlCorner.open(def.id, 'unlock');
+        let sawCornerProj = false;
+
+        for (let tick = 0; tick < 40; tick += 1) {
+          ctrlCorner.setManualAim(tx, ty);
+          ctrlCorner.step(dt);
+          const state = ctrlCorner.getRenderState();
+          if (state.projectiles.length > 0) sawCornerProj = true;
+
+          validator.beginFrame(state.statBars.length > 0, def.id, true, tick, tx, ty);
+          drawTurretShowcaseModal(validator.g, state, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            visualTimeMs: state.elapsedMs,
+            showTurretSwitchers: false,
+          });
+          validator.endFrame();
+        }
+
+        expect(sawCornerProj, `${def.id}: fired projectiles at corner (${tx},${ty})`).toBe(true);
+      }
+    }
+
+    expect(validator.getFirstViolation()).toBeNull();
+    expect(validator.getNonFiniteArgs()).toBe(0);
+    expect(validator.getInvalidStyleArgs()).toBe(0);
+    expect(validator.getForbiddenTotal()).toBe(0);
+    expect(validator.getStrokePathCalls()).toBe(0);
+    expect(validator.getTotalFrames()).toBe(TURRETS.length * (156 + cornerTargets.length * 40));
+    expect(validator.getTotalLaneRects()).toBeGreaterThan(0);
+    expect(validator.getTotalTris()).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. Retro Audit Regression Tests (P1-3, P2-4, P2-5)
+// ---------------------------------------------------------------------------
+
+describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
+  const LANE_EPS = 1e-6;
+  const lLeft = SHOWCASE_LANE_RECT.x;
+  const lRight = lLeft + SHOWCASE_LANE_RECT.w;
+  const lTop = SHOWCASE_LANE_RECT.y;
+  const lBottom = lTop + SHOWCASE_LANE_RECT.h;
+  const laneClipBounds: TurretClipBounds = {
+    minX: lLeft,
+    maxX: lRight,
+    minY: lTop,
+    maxY: lBottom,
+  };
+
+  function makeEmptyShowcaseState(
+    overrides: Partial<TurretShowcaseRenderState> = {},
+  ): TurretShowcaseRenderState {
+    return {
+      open: true,
+      mode: 'preview',
+      turretDef: TURRET_BY_ID.ashrain,
+      aimAngle: -Math.PI * 0.5,
+      recoilPx: 0,
+      heatRatio: 0.4,
+      muzzleFlashAlpha: 0,
+      elapsedMs: 420,
+      dummies: [],
+      projectiles: [],
+      burnZones: [],
+      rings: [],
+      sparks: [],
+      hitPopups: [],
+      statBars: [],
+      deliveryBadgeText: '',
+      ...overrides,
+    };
+  }
+
+  function assertAllTrisInsideClip(
+    tris: readonly RecordedTri[],
+    clip: TurretClipBounds,
+    label: string,
+  ): void {
+    for (const tri of tris) {
+      expect(Math.min(tri.x0, tri.x1, tri.x2), `${label}: tri minX`).toBeGreaterThanOrEqual(
+        clip.minX - LANE_EPS,
+      );
+      expect(Math.max(tri.x0, tri.x1, tri.x2), `${label}: tri maxX`).toBeLessThanOrEqual(
+        clip.maxX + LANE_EPS,
+      );
+      expect(Math.min(tri.y0, tri.y1, tri.y2), `${label}: tri minY`).toBeGreaterThanOrEqual(
+        clip.minY - LANE_EPS,
+      );
+      expect(Math.max(tri.y0, tri.y1, tri.y2), `${label}: tri maxY`).toBeLessThanOrEqual(
+        clip.maxY + LANE_EPS,
+      );
+    }
+  }
+
+  it('[Retro P1-3] keeps edge-hugging delayed_mortar projectiles visible and clipped inside SHOWCASE_LANE_RECT without silent drop', () => {
+    const emptyState = makeEmptyShowcaseState();
+    const recBase = createStrictRecorder();
+    drawTurretShowcaseModal(recBase.g, emptyState, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 420,
+      showTurretSwitchers: false,
+    });
+    const baselineTriCount = recBase.tris.length;
+
+    // Edge-hugging mortar whose blastRadius (60) overshoots left & top lane walls by 34px
+    const edgeMortars: ReadonlyArray<readonly [string, DeliveryProjectileSnapshot]> = [
+      [
+        'explicit delayed_mortar near top-left edge',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 360,
+          vx: -140,
+          vy: -260,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          fuseProgress: 0.45,
+          targetX: lLeft + 30,
+          targetY: lTop + 30,
+          blastRadius: 60,
+        },
+      ],
+      [
+        'weaponId cinderlob near top-left edge',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 360,
+          vx: -140,
+          vy: -260,
+          radius: 7,
+          weaponId: 'cinderlob',
+          fuseProgress: 0.45,
+          targetX: lLeft + 30,
+          targetY: lTop + 30,
+          blastRadius: 60,
+        },
+      ],
+    ];
+
+    for (const [label, mortarProj] of edgeMortars) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(
+        rec.g,
+        makeEmptyShowcaseState({ projectiles: [mortarProj] }),
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
+      );
+      expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite args`).toBe(0);
+      expect(rec.getInvalidStyleArgs(), `${label}: 0 invalid style args`).toBe(0);
+      expect(rec.getForbiddenTotal(), `${label}: 0 forbidden calls`).toBe(0);
+      expect(
+        rec.tris.length,
+        `${label}: edge mortar must not be silently dropped`,
+      ).toBeGreaterThan(baselineTriCount);
+      assertAllTrisInsideClip(rec.tris, laneClipBounds, label);
+    }
+  });
+
+  it('[Retro P1-3] handles non-string weaponId (null, 123) in drawTurretShowcaseModal and drawDeliveryProjectile without throwing or emitting non-finite coords', () => {
+    const recBase = createStrictRecorder();
+    drawTurretShowcaseModal(recBase.g, makeEmptyShowcaseState(), {
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 420,
+      showTurretSwitchers: false,
+    });
+    const baselineTriCount = recBase.tris.length;
+
+    const malformedWeaponIds: ReadonlyArray<readonly [string, unknown]> = [
+      ['null weaponId', null],
+      ['numeric weaponId (123)', 123],
+    ];
+
+    for (const [label, rawWeaponId] of malformedWeaponIds) {
+      const proj: DeliveryProjectileSnapshot = {
+        x: SHOWCASE_TURRET_X,
+        y: 340,
+        vx: 0,
+        vy: -420,
+        radius: 6,
+        weaponId: rawWeaponId as unknown as string,
+      };
+
+      const recModal = createStrictRecorder();
+      expect(() =>
+        drawTurretShowcaseModal(
+          recModal.g,
+          makeEmptyShowcaseState({ projectiles: [proj] }),
+          { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
+        ),
+      ).not.toThrow();
+      expect(recModal.getNonFiniteArgs(), `modal ${label}: 0 non-finite`).toBe(0);
+      expect(recModal.getInvalidStyleArgs(), `modal ${label}: 0 invalid style`).toBe(0);
+      expect(recModal.getForbiddenTotal(), `modal ${label}: 0 forbidden`).toBe(0);
+      expect(recModal.tris.length, `modal ${label}: emits projectile tris`).toBeGreaterThan(
+        baselineTriCount,
+      );
+      assertAllTrisInsideClip(recModal.tris, laneClipBounds, `modal ${label}`);
+
+      const recDirect = createStrictRecorder();
+      expect(() =>
+        drawDeliveryProjectile(recDirect.g, proj, true, 1, 420, laneClipBounds, laneClipBounds),
+      ).not.toThrow();
+      expect(recDirect.getNonFiniteArgs(), `direct ${label}: 0 non-finite`).toBe(0);
+      expect(recDirect.getInvalidStyleArgs(), `direct ${label}: 0 invalid style`).toBe(0);
+      expect(recDirect.getForbiddenTotal(), `direct ${label}: 0 forbidden`).toBe(0);
+      expect(recDirect.tris.length, `direct ${label}: emits tris`).toBeGreaterThan(0);
+      assertAllTrisInsideClip(recDirect.tris, laneClipBounds, `direct ${label}`);
+    }
+  });
+
+  it('[Retro P2-4] emits 0 draw calls from fillClippedTriangle on NaN/non-finite vertices or inverted/NaN/±Infinity clipBounds', () => {
+    const badVertexCases: ReadonlyArray<readonly [string, number, number, number, number, number, number]> = [
+      ['x0=NaN', Number.NaN, 300, 200, 320, 220, 280],
+      ['y0=NaN', 180, Number.NaN, 200, 320, 220, 280],
+      ['x1=NaN', 180, 300, Number.NaN, 320, 220, 280],
+      ['y1=NaN', 180, 300, 200, Number.NaN, 220, 280],
+      ['x2=NaN', 180, 300, 200, 320, Number.NaN, 280],
+      ['y2=NaN', 180, 300, 200, 320, 220, Number.NaN],
+      ['x0=+Infinity', Number.POSITIVE_INFINITY, 300, 200, 320, 220, 280],
+      ['y1=-Infinity', 180, 300, 200, Number.NEGATIVE_INFINITY, 220, 280],
+    ];
+    for (const [label, x0, y0, x1, y1, x2, y2] of badVertexCases) {
+      const rec = createStrictRecorder();
+      fillClippedTriangle(rec.g, x0, y0, x1, y1, x2, y2, lLeft, lRight, lTop, lBottom);
+      expect(rec.getTotalCalls(), `fillClippedTriangle(${label}): 0 calls`).toBe(0);
+      expect(rec.tris.length, `fillClippedTriangle(${label}): 0 tris`).toBe(0);
+    }
+
+    const badClipBoxes: ReadonlyArray<readonly [string, TurretClipBounds]> = [
+      ['inverted X (minX > maxX)', { minX: 400, maxX: 100, minY: 220, maxY: 500 }],
+      ['collapsed X (minX === maxX)', { minX: 200, maxX: 200, minY: 220, maxY: 500 }],
+      ['inverted Y (minY > maxY)', { minX: 100, maxX: 400, minY: 500, maxY: 220 }],
+      ['collapsed Y (minY === maxY)', { minX: 100, maxX: 400, minY: 300, maxY: 300 }],
+      ['minX=NaN', { minX: Number.NaN, maxX: 400, minY: 220, maxY: 500 }],
+      ['maxX=NaN', { minX: 100, maxX: Number.NaN, minY: 220, maxY: 500 }],
+      ['minY=NaN', { minX: 100, maxX: 400, minY: Number.NaN, maxY: 500 }],
+      ['maxY=NaN', { minX: 100, maxX: 400, minY: 220, maxY: Number.NaN }],
+      ['minX=-Infinity', { minX: Number.NEGATIVE_INFINITY, maxX: 400, minY: 220, maxY: 500 }],
+      ['maxX=+Infinity', { minX: 100, maxX: Number.POSITIVE_INFINITY, minY: 220, maxY: 500 }],
+      ['minY=-Infinity', { minX: 100, maxX: 400, minY: Number.NEGATIVE_INFINITY, maxY: 500 }],
+      ['maxY=+Infinity', { minX: 100, maxX: 400, minY: 220, maxY: Number.POSITIVE_INFINITY }],
+    ];
+    for (const [label, clip] of badClipBoxes) {
+      const rec = createStrictRecorder();
+      fillClippedTriangle(
+        rec.g,
+        240,
+        340,
+        280,
+        340,
+        260,
+        300,
+        clip.minX,
+        clip.maxX,
+        clip.minY,
+        clip.maxY,
+      );
+      expect(rec.getTotalCalls(), `fillClippedTriangle(${label}): 0 calls`).toBe(0);
+      expect(rec.tris.length, `fillClippedTriangle(${label}): 0 tris`).toBe(0);
+    }
+  });
+
+  it('[Retro P2-4] guards all 6 drawDeliveryProjectile deliveries against radius=1e308 and blastRadius=1e308 overflow with 0 non-finite coords and 0 clip bleed', () => {
+    for (const delivery of TURRET_DELIVERIES) {
+      const extremeProj: DeliveryProjectileSnapshot = {
+        x: SHOWCASE_TURRET_X,
+        y: 360,
+        vx: 0,
+        vy: -500,
+        radius: 1e308,
+        delivery,
+        targetX: SHOWCASE_TURRET_X,
+        targetY: 320,
+        blastRadius: 1e308,
+        fuseProgress: 0.5,
+        piercedCount: 4,
+        bladePhase: 'return',
+        inRedline: true,
+        isCrit: true,
+      };
+
+      const recUnclipped = createStrictRecorder();
+      drawDeliveryProjectile(recUnclipped.g, extremeProj, true, 1, 420);
+      expect(recUnclipped.getNonFiniteArgs(), `${delivery} unclipped 1e308: 0 non-finite`).toBe(0);
+      expect(recUnclipped.getInvalidStyleArgs(), `${delivery} unclipped 1e308: 0 invalid style`).toBe(0);
+      expect(recUnclipped.getForbiddenTotal(), `${delivery} unclipped 1e308: 0 forbidden`).toBe(0);
+      expect(recUnclipped.tris.length, `${delivery} unclipped 1e308: emits tris`).toBeGreaterThan(0);
+
+      const recClipped = createStrictRecorder();
+      drawDeliveryProjectile(
+        recClipped.g,
+        extremeProj,
+        true,
+        1,
+        420,
+        laneClipBounds,
+        laneClipBounds,
+      );
+      expect(recClipped.getNonFiniteArgs(), `${delivery} clipped 1e308: 0 non-finite`).toBe(0);
+      expect(recClipped.getInvalidStyleArgs(), `${delivery} clipped 1e308: 0 invalid style`).toBe(0);
+      expect(recClipped.getForbiddenTotal(), `${delivery} clipped 1e308: 0 forbidden`).toBe(0);
+      expect(recClipped.tris.length, `${delivery} clipped 1e308: emits tris`).toBeGreaterThan(0);
+      assertAllTrisInsideClip(recClipped.tris, laneClipBounds, `${delivery} clipped 1e308`);
+
+      // Extreme velocity overflow (Math.hypot(1.5e308, 1.5e308) === +Infinity) must stay finite & clipped
+      const extremeVelProj: DeliveryProjectileSnapshot = {
+        ...extremeProj,
+        vx: 1.5e308,
+        vy: 1.5e308,
+        radius: 7,
+        blastRadius: 56,
+      };
+      const recVel = createStrictRecorder();
+      drawDeliveryProjectile(recVel.g, extremeVelProj, true, 1, 420, laneClipBounds, laneClipBounds);
+      expect(recVel.getNonFiniteArgs(), `${delivery} vx/vy=1.5e308: 0 non-finite`).toBe(0);
+      expect(recVel.getInvalidStyleArgs(), `${delivery} vx/vy=1.5e308: 0 invalid style`).toBe(0);
+      expect(recVel.tris.length, `${delivery} vx/vy=1.5e308: emits tris`).toBeGreaterThan(0);
+      assertAllTrisInsideClip(recVel.tris, laneClipBounds, `${delivery} vx/vy=1.5e308`);
+    }
+
+    // Runtime delivery: null must fall back cleanly to weaponId rather than silently skipping draw
+    const nullDeliveryProj = {
+      x: SHOWCASE_TURRET_X,
+      y: 360,
+      vx: 0,
+      vy: -500,
+      radius: 7,
+      delivery: null,
+      weaponId: 'ridgebreaker',
+    } as unknown as DeliveryProjectileSnapshot;
+    const recNullDel = createStrictRecorder();
+    drawDeliveryProjectile(recNullDel.g, nullDeliveryProj, true, 1, 420, laneClipBounds);
+    expect(recNullDel.getNonFiniteArgs(), 'delivery=null fallback: 0 non-finite').toBe(0);
+    expect(recNullDel.tris.length, 'delivery=null fallback: emits tris').toBeGreaterThan(0);
+    assertAllTrisInsideClip(recNullDel.tris, laneClipBounds, 'delivery=null fallback');
+
+    // drawBurnZone radius=1e308 must clamp before AABB/geometry (WebGL-safe finite vertices, non-degenerate clip)
+    const extremeBurnZone = {
+      x: SHOWCASE_TURRET_X,
+      y: 360,
+      radius: 1e308,
+      remainingTicks: 100,
+      maxTicks: 156,
+    };
+    const recBurnUnclipped = createStrictRecorder();
+    drawBurnZone(recBurnUnclipped.g, extremeBurnZone, true, 1, 420);
+    expect(recBurnUnclipped.getNonFiniteArgs(), 'burnZone 1e308 unclipped: 0 non-finite').toBe(0);
+    expect(recBurnUnclipped.getInvalidStyleArgs(), 'burnZone 1e308 unclipped: 0 invalid style').toBe(0);
+    expect(recBurnUnclipped.tris.length, 'burnZone 1e308 unclipped: emits tris').toBeGreaterThan(0);
+    for (const tri of recBurnUnclipped.tris) {
+      for (const coord of [tri.x0, tri.y0, tri.x1, tri.y1, tri.x2, tri.y2]) {
+        expect(Math.abs(coord), 'burnZone 1e308 unclipped: WebGL-safe bounded vertex').toBeLessThanOrEqual(10_000);
+      }
+    }
+
+    const recBurnClipped = createStrictRecorder();
+    drawBurnZone(recBurnClipped.g, extremeBurnZone, true, 1, 420, laneClipBounds);
+    expect(recBurnClipped.getNonFiniteArgs(), 'burnZone 1e308 clipped: 0 non-finite').toBe(0);
+    expect(recBurnClipped.tris.length, 'burnZone 1e308 clipped: emits tris').toBeGreaterThan(0);
+    assertAllTrisInsideClip(recBurnClipped.tris, laneClipBounds, 'burnZone 1e308 clipped');
+    const clippedArea = recBurnClipped.tris.reduce(
+      (sum, t) => sum + 0.5 * Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0)),
+      0,
+    );
+    expect(clippedArea, 'burnZone 1e308 clipped: non-degenerate area').toBeGreaterThan(1000);
+
+    // Extreme off-lane x=1e308 + radius=1e308 must cull cleanly to 0 triangles under clipBounds
+    const recBurnFar = createStrictRecorder();
+    drawBurnZone(
+      recBurnFar.g,
+      { x: 1e308, y: 360, radius: 1e308, remainingTicks: 100, maxTicks: 156 },
+      true,
+      1,
+      420,
+      laneClipBounds,
+    );
+    expect(recBurnFar.getNonFiniteArgs(), 'burnZone x=1e308 r=1e308: 0 non-finite').toBe(0);
+    expect(recBurnFar.tris.length, 'burnZone x=1e308 r=1e308: culled to 0 tris').toBe(0);
+  });
+
+  it('[Retro P2-4] rejects ±Infinity clipBounds in drawDeliveryProjectile and drawBurnZone cleanly with 0 non-finite coords and 0 out-of-bounds triangles', () => {
+    const infiniteClips: ReadonlyArray<readonly [string, TurretClipBounds]> = [
+      ['minX=-Infinity', { minX: Number.NEGATIVE_INFINITY, maxX: lRight, minY: lTop, maxY: lBottom }],
+      ['maxX=+Infinity', { minX: lLeft, maxX: Number.POSITIVE_INFINITY, minY: lTop, maxY: lBottom }],
+      ['minY=-Infinity', { minX: lLeft, maxX: lRight, minY: Number.NEGATIVE_INFINITY, maxY: lBottom }],
+      ['maxY=+Infinity', { minX: lLeft, maxX: lRight, minY: lTop, maxY: Number.POSITIVE_INFINITY }],
+    ];
+    for (const [label, infClip] of infiniteClips) {
+      for (const delivery of TURRET_DELIVERIES) {
+        const recProj = createStrictRecorder();
+        drawDeliveryProjectile(
+          recProj.g,
+          {
+            x: SHOWCASE_TURRET_X,
+            y: 360,
+            vx: 0,
+            vy: -400,
+            radius: 7,
+            delivery,
+            targetX: SHOWCASE_TURRET_X,
+            targetY: 320,
+            blastRadius: 60,
+            fuseProgress: 0.5,
+          },
+          true,
+          1,
+          420,
+          infClip,
+        );
+        expect(recProj.getNonFiniteArgs(), `drawDeliveryProjectile(${delivery}, ${label}): 0 non-finite`).toBe(0);
+        expect(recProj.tris.length, `drawDeliveryProjectile(${delivery}, ${label}): 0 tris`).toBe(0);
+      }
+
+      const recReticleInf = createStrictRecorder();
+      drawDeliveryProjectile(
+        recReticleInf.g,
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 360,
+          vx: 0,
+          vy: -400,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          targetX: SHOWCASE_TURRET_X,
+          targetY: 320,
+          blastRadius: 60,
+          fuseProgress: 0.5,
+        },
+        true,
+        1,
+        420,
+        laneClipBounds,
+        infClip,
+      );
+      const recReticleValid = createStrictRecorder();
+      drawDeliveryProjectile(
+        recReticleValid.g,
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 360,
+          vx: 0,
+          vy: -400,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          targetX: SHOWCASE_TURRET_X,
+          targetY: 320,
+          blastRadius: 60,
+          fuseProgress: 0.5,
+        },
+        true,
+        1,
+        420,
+        laneClipBounds,
+        laneClipBounds,
+      );
+      expect(recReticleInf.getNonFiniteArgs(), `mortar reticleClip(${label}): 0 non-finite`).toBe(0);
+      expect(recReticleInf.tris.length, `mortar reticleClip(${label}): shell still renders`).toBeGreaterThan(0);
+      expect(recReticleInf.tris.length, `mortar reticleClip(${label}): reticle suppressed`).toBeLessThan(
+        recReticleValid.tris.length,
+      );
+      assertAllTrisInsideClip(recReticleInf.tris, laneClipBounds, `mortar reticleClip(${label})`);
+
+      const recBurn = createStrictRecorder();
+      drawBurnZone(
+        recBurn.g,
+        { x: SHOWCASE_TURRET_X, y: 340, radius: 60, remainingTicks: 90, maxTicks: 144 },
+        true,
+        1,
+        420,
+        infClip,
+      );
+      expect(recBurn.getNonFiniteArgs(), `drawBurnZone(${label}): 0 non-finite`).toBe(0);
+      expect(recBurn.tris.length, `drawBurnZone(${label}): 0 tris`).toBe(0);
+    }
+  });
+
+  it('[Retro P2-5] clamps out-of-range aimAngle (including Math.PI * 0.5 with ashlance muzzleFlashAlpha=1) strictly inside SHOWCASE_LANE_RECT', () => {
+    const invalidAimAngles = [Math.PI * 0.5, 0, Math.PI, -Math.PI, 4.2, -5.5] as const;
+    for (const def of TURRETS) {
+      for (const aimAngle of invalidAimAngles) {
+        for (const recoilPx of [0, 18] as const) {
+          const rec = createStrictRecorder();
+          drawTurretShowcaseModal(
+            rec.g,
+            makeEmptyShowcaseState({
+              turretDef: def,
+              aimAngle,
+              recoilPx,
+              heatRatio: 0.9,
+              muzzleFlashAlpha: 1,
+            }),
+            { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
+          );
+          const label = `${def.id} aimAngle=${aimAngle} recoil=${recoilPx}`;
+          expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
+          expect(rec.getInvalidStyleArgs(), `${label}: 0 invalid style`).toBe(0);
+          expect(rec.getForbiddenTotal(), `${label}: 0 forbidden`).toBe(0);
+          expect(rec.tris.length, `${label}: emits turret & muzzle tris`).toBeGreaterThan(0);
+          assertAllTrisInsideClip(rec.tris, laneClipBounds, label);
+        }
+      }
+    }
+  });
+
+  it('[Retro P2-5] survives null, undefined, and sparse holes in burnZones, projectiles, rings, sparks, statBars, and dummies with 0 non-finite coords', () => {
+    const sparseBurnZones = new Array<BurnZoneSnapshot>(4);
+    sparseBurnZones[1] = null as unknown as BurnZoneSnapshot;
+    sparseBurnZones[2] = undefined as unknown as BurnZoneSnapshot;
+    sparseBurnZones[3] = { x: SHOWCASE_TURRET_X, y: 340, radius: 42, remainingTicks: 60, maxTicks: 120 };
+
+    const sparseProjectiles = new Array<DeliveryProjectileSnapshot>(4);
+    sparseProjectiles[1] = null as unknown as DeliveryProjectileSnapshot;
+    sparseProjectiles[2] = undefined as unknown as DeliveryProjectileSnapshot;
+    sparseProjectiles[3] = { x: SHOWCASE_TURRET_X, y: 340, vx: 0, vy: -420, radius: 5, delivery: 'rapid_stream' };
+
+    const sparseRings = new Array<TurretShowcaseRenderState['rings'][number]>(4);
+    sparseRings[1] = null as unknown as TurretShowcaseRenderState['rings'][number];
+    sparseRings[2] = undefined as unknown as TurretShowcaseRenderState['rings'][number];
+    sparseRings[3] = { x: SHOWCASE_TURRET_X, y: 340, radius: 18, maxRadius: 40, alpha: 0.85, color: 0xf59e0b, lineWidth: 2 };
+
+    const sparseSparks = new Array<TurretShowcaseRenderState['sparks'][number]>(4);
+    sparseSparks[1] = null as unknown as TurretShowcaseRenderState['sparks'][number];
+    sparseSparks[2] = undefined as unknown as TurretShowcaseRenderState['sparks'][number];
+    sparseSparks[3] = { x: SHOWCASE_TURRET_X, y: 320, vx: 0, vy: 0, size: 4, alpha: 0.9, color: 0xfccf4d };
+
+    const sparseStatBars = new Array<TurretShowcaseRenderState['statBars'][number]>(4);
+    sparseStatBars[1] = null as unknown as TurretShowcaseRenderState['statBars'][number];
+    sparseStatBars[2] = undefined as unknown as TurretShowcaseRenderState['statBars'][number];
+    sparseStatBars[3] = { label: 'D', ratio: 0.75, valueText: '75%' };
+
+    const sparseDummies = new Array<TurretShowcaseRenderState['dummies'][number]>(4);
+    sparseDummies[1] = null as unknown as TurretShowcaseRenderState['dummies'][number];
+    sparseDummies[2] = undefined as unknown as TurretShowcaseRenderState['dummies'][number];
+    sparseDummies[3] = {
+      id: 1,
+      x: SHOWCASE_TURRET_X,
+      y: 300,
+      radius: 14,
+      hpRatio: 0.8,
+      shieldRatio: 0.5,
+      flashAlpha: 0.4,
+      alive: true,
+      armored: true,
+    };
+
+    const recSparse = createStrictRecorder();
+    expect(() =>
+      drawTurretShowcaseModal(
+        recSparse.g,
+        makeEmptyShowcaseState({
+          turretDef: TURRET_BY_ID.ashlance,
+          aimAngle: -Math.PI * 0.5,
+          muzzleFlashAlpha: 0.9,
+          dummies: sparseDummies,
+          burnZones: sparseBurnZones,
+          projectiles: sparseProjectiles,
+          rings: sparseRings,
+          sparks: sparseSparks,
+          statBars: sparseStatBars,
+        }),
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
+      ),
+    ).not.toThrow();
+
+    expect(recSparse.getNonFiniteArgs()).toBe(0);
+    expect(recSparse.getInvalidStyleArgs()).toBe(0);
+    expect(recSparse.getForbiddenTotal()).toBe(0);
+    expect(recSparse.tris.length).toBeGreaterThan(0);
+    assertAllTrisInsideClip(recSparse.tris, laneClipBounds, 'sparse-lists');
+  });
+
+  it('[Wave-17 P1-2] guards drawRectBorderFast and drawArmoryUnlockPulse against x+w/y+h overflow, subnormal t===0, and -0 coordinates', () => {
+    // 1. drawRectBorderFast: x + w or y + h overflow to Infinity must emit 0 draw calls
+    for (const [label, x, y, w, h] of [
+      ['x+w overflow', 1e308, 10, 1e308, 40],
+      ['y+h overflow', 10, 1e308, 40, 1e308],
+      ['both overflow', 1e308, 1e308, 1e308, 1e308],
+    ] as const) {
+      const rec = createStrictRecorder();
+      drawRectBorderFast(rec.g, x, y, w, h, 2, 0xf59e0b, 1);
+      expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
+      expect(rec.getTotalCalls(), `${label}: 0 calls`).toBe(0);
+    }
+
+    // 2. drawRectBorderFast: subnormal w/h where w*0.5 === 0 -> t === 0 must emit 0 zero-thickness draw calls
+    for (const [label, w, h] of [
+      ['subnormal w', Number.MIN_VALUE, 40],
+      ['subnormal h', 40, Number.MIN_VALUE],
+      ['both subnormal', Number.MIN_VALUE, Number.MIN_VALUE],
+    ] as const) {
+      const rec = createStrictRecorder();
+      drawRectBorderFast(rec.g, 10, 20, w, h, 2, 0xf59e0b, 1);
+      expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
+      expect(rec.getTotalCalls(), `${label}: 0 calls`).toBe(0);
+    }
+
+    // 3. drawRectBorderFast: -0 origin normalizes to +0 across every emitted fillRect argument
+    const recNegZero = createStrictRecorder();
+    drawRectBorderFast(recNegZero.g, -0, -0, 100, 40, 2, 0xf59e0b, 1);
+    expect(recNegZero.getNonFiniteArgs()).toBe(0);
+    expect(recNegZero.rects.length).toBe(4);
+    for (const r of recNegZero.rects) {
+      for (const coord of [r.x, r.y, r.w, r.h]) {
+        expect(Object.is(coord, -0)).toBe(false);
+        expect(Number.isFinite(coord)).toBe(true);
+      }
+      expect(r.w).toBeGreaterThan(0);
+      expect(r.h).toBeGreaterThan(0);
+    }
+
+    // 4. drawArmoryUnlockPulse: extreme overflow rects emit 0 draw calls; near-MAX_VALUE, subnormal, and -0 rects emit 0 non-finite / 0-thick / -0 calls
+    const overflowPulseRects: readonly Rect[] = [
+      { x: 1e308, y: 10, w: 1e308, h: 40 },
+      { x: 10, y: 1e308, w: 40, h: 1e308 },
+      { x: 1e308, y: 1e308, w: 1e308, h: 1e308 },
+    ];
+    for (const badRect of overflowPulseRects) {
+      const rec = createStrictRecorder();
+      drawArmoryUnlockPulse(rec.g, badRect, 0.35, true, 1);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getTotalCalls()).toBe(0);
+    }
+
+    const edgePulseRects: readonly Rect[] = [
+      { x: 1e308, y: 10, w: 7.976931348623157e307, h: 40 },
+      { x: 0, y: 0, w: Number.MAX_VALUE, h: 40 },
+      { x: 0, y: 0, w: Number.MIN_VALUE, h: 40 },
+      { x: -0, y: -0, w: 120, h: 48 },
+    ];
+    for (const edgeRect of edgePulseRects) {
+      for (const flashEnabled of [false, true]) {
+        const rec = createStrictRecorder();
+        drawArmoryUnlockPulse(rec.g, edgeRect, 0.25, flashEnabled, 1);
+        expect(rec.getNonFiniteArgs()).toBe(0);
+        expect(rec.getInvalidStyleArgs()).toBe(0);
+        expect(rec.getForbiddenTotal()).toBe(0);
+        for (const r of rec.rects) {
+          expect(r.w).toBeGreaterThan(0);
+          expect(r.h).toBeGreaterThan(0);
+          for (const coord of [r.x, r.y, r.w, r.h]) {
+            expect(Object.is(coord, -0)).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('[Wave-23 P2] drawArmoryUnlockPulse suppresses orphan outer halo when subnormal w/h yields zero primary border thickness', () => {
+    const subnormalRects: readonly [string, Rect][] = [
+      ['subnormal w', { x: 0, y: 0, w: Number.MIN_VALUE, h: 40 }],
+      ['subnormal h', { x: 0, y: 0, w: 40, h: Number.MIN_VALUE }],
+      ['both subnormal', { x: 0, y: 0, w: Number.MIN_VALUE, h: Number.MIN_VALUE }],
+    ];
+    for (const [label, rect] of subnormalRects) {
+      const rec = createStrictRecorder();
+      drawArmoryUnlockPulse(rec.g, rect, 0.25, true, 1);
+      expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
+      expect(rec.getTotalCalls(), `${label}: 0 draw calls (no orphan halo)`).toBe(0);
+    }
+
+    // Control: normal finite rect with flashEnabled=true, flashIntensity=1 still emits primary rim + outer halo
+    const controlRec = createStrictRecorder();
+    drawArmoryUnlockPulse(controlRec.g, { x: 0, y: 0, w: 40, h: 40 }, 0.25, true, 1);
+    expect(controlRec.getNonFiniteArgs()).toBe(0);
+    expect(controlRec.rects.length).toBe(8);
   });
 });

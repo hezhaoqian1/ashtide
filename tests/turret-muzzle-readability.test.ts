@@ -1448,6 +1448,99 @@ describe('P2-6 Live AshtideScene.drawTurret() Plan-A 2-Pass 6-Turret Bespoke Muz
     });
     expect(wgZeroOuterOnly.triangles, 'P1-2: outerAlphaOverride=0 without outerColorOverride fails closed').toHaveLength(0);
 
+    // [R3 Audit Part B #4 (P2)]: passMode:'backing' on breach_scatter & delayed_mortar MUST NOT emit orphan core backing disk when coreAlphaOverride is 0 or NaN
+    for (const delivery of ['breach_scatter', 'delayed_mortar'] as const) {
+      const wgBackNormal = new WebGLRecordingGfx();
+      const wgBackZeroCore = new WebGLRecordingGfx();
+      const wgBackNanCore = new WebGLRecordingGfx();
+      const base = makeOpts({
+        delivery,
+        x: 270,
+        y: 800,
+        angle: -Math.PI / 2,
+        progress: 1,
+        scale: 1,
+        inRedline: false,
+        flashVisible: true,
+        flashIntensity: 1,
+        bright: true,
+        smoothMorph: true,
+      });
+      drawTurretMuzzleFlash(wgBackNormal, {
+        ...base,
+        passMode: 'backing',
+        backingPadPx: 2,
+        backingColor: 0x0d1015,
+        backingAlpha: 0.9,
+      });
+      drawTurretMuzzleFlash(wgBackZeroCore, {
+        ...base,
+        passMode: 'backing',
+        backingPadPx: 2,
+        backingColor: 0x0d1015,
+        backingAlpha: 0.9,
+        coreAlphaOverride: 0,
+      });
+      drawTurretMuzzleFlash(wgBackNanCore, {
+        ...base,
+        passMode: 'backing',
+        backingPadPx: 2,
+        backingColor: 0x0d1015,
+        backingAlpha: 0.9,
+        coreAlphaOverride: Number.NaN,
+      });
+      expect(
+        wgBackZeroCore.triangles.length,
+        `R3-B#4 ${delivery}: coreAlphaOverride=0 omits 8-tri core backing disk`,
+      ).toBe(wgBackNormal.triangles.length - 8);
+      expect(
+        wgBackNanCore.triangles.length,
+        `R3-B#4 ${delivery}: coreAlphaOverride=NaN fails closed and omits 8-tri core backing disk`,
+      ).toBe(wgBackNormal.triangles.length - 8);
+    }
+
+    // [R3 Audit Part B #5.1 (P3)]: Pass-1 dark-backing enclosure ALSO holds for outerTris across all 6 deliveries at low progress (0.1) & Flash-OFF
+    for (const delivery of TURRET_DELIVERIES) {
+      for (const flashVisible of [false, true]) {
+        const wgBack = new WebGLRecordingGfx();
+        const wgFg = new WebGLRecordingGfx();
+        const base = makeOpts({
+          delivery,
+          x: 270,
+          y: 800,
+          angle: -Math.PI / 2,
+          progress: 0.1,
+          scale: 1.0,
+          inRedline: false,
+          flashVisible,
+          flashIntensity: flashVisible ? 1 : 0,
+          bright: true,
+          smoothMorph: true,
+        });
+        drawTurretMuzzleFlash(wgBack, {
+          ...base,
+          passMode: 'backing',
+          backingPadPx: 2,
+          backingColor: 0x0d1015,
+          backingAlpha: 0.9,
+        });
+        drawTurretMuzzleFlash(wgFg, {
+          ...base,
+          passMode: 'foreground',
+        });
+        expect(wgFg.triangles.length, `R3-B#5.1 ${delivery} flash=${flashVisible} emits fg tris`).toBeGreaterThan(0);
+        for (const ft of wgFg.triangles) {
+          const cx = (ft.x0 + ft.x1 + ft.x2) / 3;
+          const cy = (ft.y0 + ft.y1 + ft.y2) / 3;
+          const covered = wgBack.triangles.some((bt) => pointInTri(cx, cy, bt));
+          expect(
+            covered,
+            `R3-B#5.1 ${delivery} flash=${flashVisible} progress=0.1 fg centroid (${cx.toFixed(2)},${cy.toFixed(2)}) must be enclosed by Pass-1 backing`,
+          ).toBe(true);
+        }
+      }
+    }
+
     const wgOver1 = new WebGLRecordingGfx();
     drawTurretMuzzleFlash(wgOver1, {
       ...makeOpts({ delivery: 'rapid_stream', flashVisible: true, flashIntensity: 1, bright: true }),
