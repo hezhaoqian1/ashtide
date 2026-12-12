@@ -1227,7 +1227,7 @@ export function fillClippedStyledTriangleWebGL(
   return true;
 }
 
-function fillStyledClippedRectFast(
+export function fillStyledClippedRectFast(
   g: AshlingVisualGraphicsLike,
   x: number,
   y: number,
@@ -1251,6 +1251,16 @@ function fillStyledClippedRectFast(
     return false;
   }
   if (clipBounds === undefined) {
+    const ux1 = x + w;
+    const uy1 = y + h;
+    if (
+      !Number.isFinite(ux1) ||
+      !Number.isFinite(uy1) ||
+      Math.fround(ux1) === Math.fround(x) ||
+      Math.fround(uy1) === Math.fround(y)
+    ) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1266,7 +1276,15 @@ function fillStyledClippedRectFast(
   const y1 = y + h > clipBounds.maxY ? clipBounds.maxY : y + h;
   const cw = x1 - x0;
   const ch = y1 - y0;
-  if (cw <= 0 || ch <= 0) {
+  if (
+    !(cw > 0 && ch > 0) ||
+    !Number.isFinite(cw) ||
+    !Number.isFinite(ch) ||
+    Math.fround(x1) === Math.fround(x0) ||
+    Math.fround(y1) === Math.fround(y0) ||
+    Math.fround(x0 + cw) === Math.fround(x0) ||
+    Math.fround(y0 + ch) === Math.fround(y0)
+  ) {
     return false;
   }
   if (!alreadyStyled) {
@@ -2056,14 +2074,16 @@ export function fillStyledStarPolyFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count; i += 1) {
-      const nx = verts[i * 2]!;
-      const ny = verts[i * 2 + 1]!;
-      g.fillTriangle(cx, cy, px, py, nx, ny);
-      px = nx;
-      py = ny;
+    if (!tryFillStarPolyFastBatch(g, cx, cy, verts, count)) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = verts[i * 2]!;
+        const ny = verts[i * 2 + 1]!;
+        g.fillTriangle(cx, cy, px, py, nx, ny);
+        px = nx;
+        py = ny;
+      }
+      g.fillTriangle(cx, cy, px, py, firstX, firstY);
     }
-    g.fillTriangle(cx, cy, px, py, firstX, firstY);
     return true;
   }
   if (useClip) {
@@ -3190,14 +3210,24 @@ function fillStyledDiskFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count; i += 1) {
-      const nx = cx + table[i * 2]! * r;
-      const ny = cy + table[i * 2 + 1]! * r;
-      g.fillTriangle(cx, cy, px, py, nx, ny);
-      px = nx;
-      py = ny;
+    let batched = false;
+    if (count * 2 <= CANVAS_DISK_SCRATCH.length) {
+      for (let i = 0; i < count; i += 1) {
+        CANVAS_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+        CANVAS_DISK_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+      }
+      batched = tryFillStarPolyFastBatch(g, cx, cy, CANVAS_DISK_SCRATCH, count);
     }
-    g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    if (!batched) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = cx + table[i * 2]! * r;
+        const ny = cy + table[i * 2 + 1]! * r;
+        g.fillTriangle(cx, cy, px, py, nx, ny);
+        px = nx;
+        py = ny;
+      }
+      g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    }
     return true;
   }
   if (clipBounds !== undefined) {

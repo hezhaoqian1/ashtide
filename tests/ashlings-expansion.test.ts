@@ -175,6 +175,7 @@ import {
   fillClippedQuadCanvas2D,
   fillClippedStyledQuadCanvas2D,
   fillClippedTriangleCanvas2D,
+  fillStyledClippedRectFast,
   fillStyledStarPolyFast,
   fillThickLineFast as fillAshlingThickLineFast,
   isAshWarderCriticalAuraUnstable,
@@ -93886,6 +93887,754 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       } finally {
         s.events.emit('shutdown');
       }
+    });
+  });
+
+  describe('125. Commit 35BV-Audit28SubUlpSegLegacyAndStarPolyFastBatch — Close 275c828a #2 (Sub-ULP SEG_LEGACY & Orphan fillStyle Guard + fillStyledStarPolyFast #361 Direct Batch Wiring)', () => {
+    interface StyleEvent125 {
+      readonly color: number;
+      readonly alpha: number;
+      draws: number;
+    }
+    interface Tri125 {
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly color: number;
+      readonly alpha: number;
+    }
+    interface Rect125 {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+      readonly color: number;
+      readonly alpha: number;
+    }
+
+    class StyleTrackerWebGL125 implements AshlingVisualGraphicsLike {
+      public styles: StyleEvent125[] = [];
+      public triangles: Tri125[] = [];
+      public rects: Rect125[] = [];
+      public strokePathCount = 0;
+      private curColor = -1;
+      private curAlpha = -1;
+
+      public clear(): this {
+        this.styles = [];
+        this.triangles = [];
+        this.rects = [];
+        this.strokePathCount = 0;
+        this.curColor = -1;
+        this.curAlpha = -1;
+        return this;
+      }
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.curColor = color;
+        this.curAlpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+
+      public lineStyle(): this {
+        return this;
+      }
+
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.rects.push({ x, y, w, h, color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public strokeRect(): this {
+        return this;
+      }
+
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.triangles.push({ x0, y0, x1, y1, x2, y2, color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    const findOrphans125 = (styles: readonly StyleEvent125[]): StyleEvent125[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findConsecutiveDups125 = (
+      styles: readonly StyleEvent125[],
+    ): Array<{ idx: number; color: number; alpha: number }> => {
+      const dups: Array<{ idx: number; color: number; alpha: number }> = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push({ idx: i, color: cur.color, alpha: cur.alpha });
+        }
+      }
+      return dups;
+    };
+
+    type Scene125Probe = Omit<SceneProbe, 'drawAsher'> & {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      activeLaw2TempoSurge: boolean;
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+      drawAsher(
+        g: unknown,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: 'swarm_lod' | 'standard' | 'elite',
+        skipGroundAura?: boolean,
+      ): void;
+    };
+
+    type Species125 =
+      | 'ash-dragger'
+      | 'cinder-dart'
+      | 'slag-carapace'
+      | 'fissure-husk'
+      | 'ember-spitter'
+      | 'ash-mite'
+      | 'slag-aegis'
+      | 'scorch-hexer'
+      | 'ash-warder'
+      | 'flare-skitter'
+      | 'cinder-brood'
+      | 'kiln-ram';
+
+    const makeUnit125 = (species: Species125, overrides: Partial<Asher> = {}): Asher => {
+      const spec = makeDataAsherSpec(species, 1);
+      return {
+        id: 125001,
+        kind: species,
+        archetype: spec.archetype,
+        name: spec.name,
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: spec.speed,
+        speed: spec.speed,
+        radius: spec.radius,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        armor: spec.armor,
+        shield: spec.maxShield,
+        maxShield: spec.maxShield,
+        hardness: spec.hardness ?? 0.2,
+        kbResist: spec.kbResist ?? 0.1,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        formIndex: 0,
+        hitFlashMs: 0,
+        isBoss: false,
+        splitCount: spec.splitCount,
+        enrage: spec.enrage,
+        ...overrides,
+      };
+    };
+
+    const createFastBatchMockGfx125 = () => {
+      const gfx = {
+        commandBuffer: [6, 1, 0, 0, 7, 0, 0] as Array<number | boolean>,
+        x: 0,
+        y: 0,
+        rotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+        scrollFactorX: 1,
+        scrollFactorY: 1,
+        alpha: 1,
+        pipeline: {},
+        hasPostPipeline: false,
+        defaultFillColor: -1,
+        defaultFillAlpha: 1,
+        defaultStrokeWidth: 1,
+        defaultStrokeColor: -1,
+        defaultStrokeAlpha: 1,
+        _lineWidth: 1,
+        clear() {
+          this.commandBuffer.length = 0;
+          return this;
+        },
+        fillStyle(color: number, alpha = 1) {
+          this.commandBuffer.push(7, color, alpha);
+          return this;
+        },
+        lineStyle(lineWidth: number, color: number, alpha = 1) {
+          this.commandBuffer.push(6, lineWidth, color, alpha);
+          this._lineWidth = lineWidth;
+          return this;
+        },
+        fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+          this.commandBuffer.push(10, x0, y0, x1, y1, x2, y2);
+          return this;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          this.commandBuffer.push(3, x, y, w, h);
+          return this;
+        },
+        beginPath() {
+          this.commandBuffer.push(1);
+          return this;
+        },
+        moveTo(x: number, y: number) {
+          this.commandBuffer.push(5, x, y);
+          return this;
+        },
+        lineTo(x: number, y: number) {
+          this.commandBuffer.push(4, x, y);
+          return this;
+        },
+        closePath() {
+          this.commandBuffer.push(2);
+          return this;
+        },
+        fillPath() {
+          this.commandBuffer.push(8);
+          return this;
+        },
+        strokePath() {
+          this.commandBuffer.push(9);
+          return this;
+        },
+        renderWebGL() {},
+        renderCanvas() {},
+        preDestroy() {
+          this.commandBuffer = [];
+        },
+      };
+      expect(
+        installFastWebGLGraphicsBatch(
+          gfx as unknown as Parameters<typeof installFastWebGLGraphicsBatch>[0],
+        ),
+      ).toBe(true);
+      return gfx;
+    };
+
+    it('125.1 [275c828a #2 · P1]: sub-ULP graze at DEFENSE_LINE_Y=820 (1e-5) & TOP_ENGAGE_Y=74 (1e-6) across #7..#12 full-detail & swarm_lod emits hasLegacySeg===false (0 legacy commands), 0 orphan fillStyle, 0 consecutive dup fillStyle, 0 strokePath, while preserving unclipped geometry', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene125Probe;
+      const fastGfx = createFastBatchMockGfx125();
+      const tracker = new StyleTrackerWebGL125();
+      const highwayClip125 = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+
+      // Direct fillStyledClippedRectFast sub-ULP unit assertions (clipped at 820 & 74 + unclipped + normal parity)
+      fastGfx.clear();
+      tracker.clear();
+      expect(
+        fillStyledClippedRectFast(
+          fastGfx as unknown as AshlingVisualGraphicsLike,
+          260,
+          DEFENSE_LINE_Y - 1e-5,
+          10,
+          4,
+          0xfacc15,
+          1,
+          highwayClip125,
+          false,
+        ),
+        'direct clipped sub-ULP at DEFENSE_LINE_Y=820 returns false',
+      ).toBe(false);
+      expect(
+        fillStyledClippedRectFast(
+          fastGfx as unknown as AshlingVisualGraphicsLike,
+          260,
+          TOP_ENGAGE_Y - 4 + 1e-6,
+          10,
+          4,
+          0xfacc15,
+          1,
+          highwayClip125,
+          false,
+        ),
+        'direct clipped sub-ULP at TOP_ENGAGE_Y=74 returns false',
+      ).toBe(false);
+      expect(
+        fillStyledClippedRectFast(
+          fastGfx as unknown as AshlingVisualGraphicsLike,
+          260,
+          DEFENSE_LINE_Y,
+          10,
+          1e-5,
+          0xfacc15,
+          1,
+          undefined,
+          false,
+        ),
+        'direct unclipped sub-ULP returns false',
+      ).toBe(false);
+      const directSubUlpStats = getFastWebGLGraphicsBatchStats(fastGfx);
+      expect(directSubUlpStats!.hasLegacySeg).toBe(false);
+      expect(directSubUlpStats!.legacyCmdCount).toBe(0);
+      expect(directSubUlpStats!.triCount).toBe(0);
+
+      expect(
+        fillStyledClippedRectFast(tracker, 260, DEFENSE_LINE_Y - 1e-5, 10, 4, 0xfacc15, 1, highwayClip125, false),
+      ).toBe(false);
+      expect(
+        fillStyledClippedRectFast(tracker, 260, TOP_ENGAGE_Y - 4 + 1e-6, 10, 4, 0xfacc15, 1, highwayClip125, false),
+      ).toBe(false);
+      expect(tracker.styles).toHaveLength(0);
+      expect(tracker.rects).toHaveLength(0);
+
+      // Normal unclipped rect preserves exact geometry
+      expect(
+        fillStyledClippedRectFast(tracker, 260, 360, 12, 6, 0x38bdf8, 0.9, undefined, false),
+      ).toBe(true);
+      expect(tracker.rects).toEqual([{ x: 260, y: 360, w: 12, h: 6, color: 0x38bdf8, alpha: 0.9 }]);
+      expect(findOrphans125(tracker.styles)).toEqual([]);
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 240;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const expansionSpecies: ReadonlyArray<{
+          readonly kind:
+            | 'slag-aegis'
+            | 'scorch-hexer'
+            | 'ash-warder'
+            | 'flare-skitter'
+            | 'cinder-brood'
+            | 'kiln-ram';
+          readonly overrides: Partial<Asher>;
+          readonly fullDetailGrazeYs: ReadonlyArray<{ readonly label: string; readonly cy: number }>;
+          readonly swarmLodGrazeYs: ReadonlyArray<{ readonly label: string; readonly cy: number }>;
+        }> = [
+          {
+            kind: 'slag-aegis',
+            overrides: { shield: 20, maxShield: 100 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'visor graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.28 },
+              { label: 'stripe graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 + 16 * 0.1 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 16 * 0.54 },
+              { label: 'heavyEdge graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.96 },
+              { label: 'eyes graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.2 },
+            ],
+          },
+          {
+            kind: 'scorch-hexer',
+            overrides: { shield: 30, maxShield: 30 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'visor graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 14 * 0.36 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'sac graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 14 * 0.32 },
+              { label: 'spine graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 + 14 * 0.54 - 14 * 0.68 },
+            ],
+          },
+          {
+            kind: 'ash-warder',
+            overrides: { hp: 30, maxHp: 100 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'visor graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.32 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 16 * 0.54 },
+              { label: 'eyes graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.2 },
+            ],
+          },
+          {
+            kind: 'flare-skitter',
+            overrides: { selfDestructOnAttack: true },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              {
+                label: 'eye graze DEFENSE_LINE_Y',
+                cy: DEFENSE_LINE_Y - 1e-5 - (12 * 0.48 - Math.max(2.4, 12 * 0.22) * 0.5),
+              },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 12 * 0.54 },
+              { label: 'eyes graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 12 * 0.2 },
+            ],
+          },
+          {
+            kind: 'cinder-brood',
+            overrides: { shield: 40, maxShield: 80 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'ridge graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.72 },
+              { label: 'ridge graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 - 18 * 0.46 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'shieldBar graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 18 * 0.78 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.54 },
+            ],
+          },
+          {
+            kind: 'kiln-ram',
+            overrides: { hp: 40, maxHp: 100, enraged: true },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'furnace graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.54 },
+              { label: 'furnace graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 - 18 * 0.38 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'prowBevel graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 18 * 0.88 },
+              { label: 'grate graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.42 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.54 },
+            ],
+          },
+        ];
+
+        for (let si = 0; si < expansionSpecies.length; si += 1) {
+          const entry = expansionSpecies[si]!;
+          const baseUnit = makeUnit125(entry.kind, {
+            id: 125100 + si,
+            x: 270,
+            y: 360,
+            ...entry.overrides,
+          });
+          // Keep unit radius matching the graze formulas
+          const r = baseUnit.radius;
+          const fullCases = [
+            ...entry.fullDetailGrazeYs,
+            { label: 'actual-r eyes/body bottom graze', cy: DEFENSE_LINE_Y - 1e-5 - r * 0.28 },
+          ];
+          const lodCases = [
+            ...entry.swarmLodGrazeYs,
+            { label: 'actual-r lod spine top graze', cy: DEFENSE_LINE_Y - 1e-5 + r * 0.54 },
+            { label: 'actual-r lod eyes top graze', cy: DEFENSE_LINE_Y - 1e-5 - r * 0.2 },
+            {
+              label: 'actual-r lod spine bottom graze TOP',
+              cy: TOP_ENGAGE_Y + 1e-6 + r * 0.54 - Math.max(4, r * 0.68),
+            },
+          ];
+
+          for (const tc of fullCases) {
+            const unit = { ...baseUnit, y: tc.cy };
+            s.sim.ashers = [unit];
+            const tag = `full-detail ${entry.kind} (${tc.label})`;
+            fastGfx.clear();
+            s.drawAsher(fastGfx, unit, 270, tc.cy, 8, 'standard');
+            const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+            expect(stats, `${tag}: FastBatch stats present`).not.toBeNull();
+            expect(stats!.hasLegacySeg, `${tag}: hasLegacySeg === false`).toBe(false);
+            expect(stats!.legacyCmdCount, `${tag}: 0 legacy commands`).toBe(0);
+
+            tracker.clear();
+            s.drawAsher(tracker, unit, 270, tc.cy, 8, 'standard');
+            expect(tracker.strokePathCount, `${tag}: 0 strokePath`).toBe(0);
+            expect(findOrphans125(tracker.styles), `${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups125(tracker.styles), `${tag}: 0 consecutive dup fillStyle`).toEqual([]);
+          }
+
+          for (const tc of lodCases) {
+            const unit = { ...baseUnit, y: tc.cy };
+            s.sim.ashers = [unit];
+            const tag = `swarm_lod ${entry.kind} (${tc.label})`;
+            fastGfx.clear();
+            s.drawAsher(fastGfx, unit, 270, tc.cy, 140, 'swarm_lod');
+            const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+            expect(stats, `${tag}: FastBatch stats present`).not.toBeNull();
+            expect(stats!.hasLegacySeg, `${tag}: hasLegacySeg === false`).toBe(false);
+            expect(stats!.legacyCmdCount, `${tag}: 0 legacy commands`).toBe(0);
+
+            tracker.clear();
+            s.drawAsher(tracker, unit, 270, tc.cy, 140, 'swarm_lod');
+            expect(tracker.strokePathCount, `${tag}: 0 strokePath`).toBe(0);
+            expect(findOrphans125(tracker.styles), `${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups125(tracker.styles), `${tag}: 0 consecutive dup fillStyle`).toEqual([]);
+          }
+
+          // (b) Unclipped normal interior geometry stays intact (nonzero rects + tris, 0 SEG_LEGACY, 0 orphans/dups)
+          const interiorUnit = { ...baseUnit, y: 360 };
+          s.sim.ashers = [interiorUnit];
+          for (const lod of ['standard', 'swarm_lod'] as const) {
+            const cnt = lod === 'swarm_lod' ? 140 : 8;
+            const tag = `unclipped ${lod} ${entry.kind}`;
+            fastGfx.clear();
+            s.drawAsher(fastGfx, interiorUnit, 270, 360, cnt, lod);
+            const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+            expect(stats!.hasFastSeg, `${tag}: hasFastSeg === true`).toBe(true);
+            expect(stats!.hasLegacySeg, `${tag}: hasLegacySeg === false`).toBe(false);
+            expect(stats!.triCount, `${tag}: emits interior batched tris`).toBeGreaterThan(0);
+
+            tracker.clear();
+            s.drawAsher(tracker, interiorUnit, 270, 360, cnt, lod);
+            expect(tracker.rects.length, `${tag}: preserves interior rects`).toBeGreaterThan(0);
+            expect(tracker.triangles.length, `${tag}: preserves interior tris`).toBeGreaterThan(0);
+            expect(tracker.strokePathCount, `${tag}: 0 strokePath`).toBe(0);
+            expect(findOrphans125(tracker.styles), `${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups125(tracker.styles), `${tag}: 0 consecutive dup fillStyle`).toEqual([]);
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('125.2 [275c828a #2 · P1]: fillStyledStarPolyFast routes interior polygons (clipBounds=undefined & strictly inside clipBounds) directly through tryFillStarPolyFastBatch (0 fillTriangle wrapper fallback calls, exact triCount===count, 0 SEG_LEGACY), AND full-detail drawAsher for #8 scorch-hexer & #1..#6 hits 0 fillTriangle fallback calls + 0 orphan fillStyle', () => {
+      const fastGfx = createFastBatchMockGfx125();
+      const installedFillTri = fastGfx.fillTriangle;
+      let fillTriangleFallbackCalls = 0;
+      const fallbackCallers: string[] = [];
+      const sourceLineCache = new Map<string, readonly string[]>();
+      const isNonInvocationFillTriRead = (callerLine: string): boolean => {
+        if (
+          callerLine.includes('isFastTriangleGraphics') ||
+          callerLine.includes('resolveDirectFastBatchState')
+        ) {
+          return true;
+        }
+        const locMatch = /\(?([A-Za-z]:[^():]+|\/[^():]+):(\d+):(\d+)\)?$/.exec(callerLine);
+        if (locMatch === null) {
+          return false;
+        }
+        const filePath = locMatch[1]!;
+        const lineNo = Number(locMatch[2]);
+        let lines = sourceLineCache.get(filePath);
+        if (lines === undefined) {
+          try {
+            lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+          } catch {
+            lines = [];
+          }
+          sourceLineCache.set(filePath, lines);
+        }
+        const srcLine = lines[lineNo - 1] ?? '';
+        return /typeof\s+[A-Za-z0-9_.]+\.fillTriangle\b/.test(srcLine) && !/\.fillTriangle\s*\(/.test(srcLine);
+      };
+
+      // Non-mutating property getter spy that preserves strict reference identity
+      // (candidate.fillTriangle === state.fillTriangleFn) so tryFillStarPolyFastBatch remains active,
+      // while counting every g.fillTriangle(...) invocation outside typeof/identity checks.
+      Object.defineProperty(fastGfx, 'fillTriangle', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          const stack = new Error().stack ?? '';
+          const callerLine = stack.split('\n')[2]?.trim() ?? 'unknown';
+          if (!isNonInvocationFillTriRead(callerLine)) {
+            fillTriangleFallbackCalls += 1;
+            if (fallbackCallers.length < 8) {
+              fallbackCallers.push(callerLine);
+            }
+          }
+          return installedFillTri;
+        },
+        set(next: typeof installedFillTri) {
+          Object.defineProperty(fastGfx, 'fillTriangle', {
+            configurable: true,
+            enumerable: true,
+            writable: true,
+            value: next,
+          });
+        },
+      });
+
+      const makeStarRing = (cx: number, cy: number, rOuter: number, rInner: number, count: number): Float64Array => {
+        const verts = new Float64Array(count * 2);
+        for (let i = 0; i < count; i += 1) {
+          const ang = (i / count) * Math.PI * 2;
+          const rad = i % 2 === 0 ? rOuter : rInner;
+          verts[i * 2] = cx + Math.cos(ang) * rad;
+          verts[i * 2 + 1] = cy + Math.sin(ang) * rad;
+        }
+        return verts;
+      };
+
+      const highwayClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+
+      // Part A: Direct fillStyledStarPolyFast on unclipped & strictly-interior clipped star polygons
+      for (const count of [6, 8, 12] as const) {
+        const starVerts = makeStarRing(270, 360, 20, 11, count);
+        for (const [label, clip] of [
+          ['clipBounds=undefined', undefined],
+          ['strictly inside clipBounds', highwayClip],
+        ] as const) {
+          fastGfx.clear();
+          fillTriangleFallbackCalls = 0;
+          fallbackCallers.length = 0;
+          const drew = fillStyledStarPolyFast(
+            fastGfx as unknown as AshlingVisualGraphicsLike,
+            270,
+            360,
+            starVerts,
+            count,
+            0xef4444,
+            0.95,
+            clip,
+            false,
+          );
+          expect(drew, `star count=${count} ${label}: returns true`).toBe(true);
+          expect(
+            fillTriangleFallbackCalls,
+            `star count=${count} ${label}: 0 fillTriangle fallback calls (callers: ${fallbackCallers.join('; ')})`,
+          ).toBe(0);
+          const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+          expect(stats, `star count=${count} ${label}: stats present`).not.toBeNull();
+          expect(stats!.triCount, `star count=${count} ${label}: exact triCount === ${count}`).toBe(count);
+          expect(stats!.hasFastSeg, `star count=${count} ${label}: hasFastSeg === true`).toBe(true);
+          expect(stats!.hasLegacySeg, `star count=${count} ${label}: hasLegacySeg === false`).toBe(false);
+          expect(stats!.legacyCmdCount, `star count=${count} ${label}: 0 legacy commands`).toBe(0);
+        }
+      }
+
+      // Part B: Real drawAsher full-detail rendering of #8 scorch-hexer & #1..#6 (0 fillTriangle fallback, 0 SEG_LEGACY, 0 orphan fillStyle)
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene125Probe;
+      const tracker = new StyleTrackerWebGL125();
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 240;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const targetSpecies: ReadonlyArray<Species125> = [
+          'scorch-hexer',
+          'ash-dragger',
+          'cinder-dart',
+          'slag-carapace',
+          'fissure-husk',
+          'ember-spitter',
+          'ash-mite',
+        ];
+        for (let i = 0; i < targetSpecies.length; i += 1) {
+          const kind = targetSpecies[i]!;
+          const unit = makeUnit125(kind, { id: 125200 + i, x: 270, y: 360 });
+          s.sim.ashers = [unit];
+
+          fastGfx.clear();
+          fillTriangleFallbackCalls = 0;
+          fallbackCallers.length = 0;
+          s.drawAsher(fastGfx, unit, 270, 360, 8, 'standard');
+          const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+          expect(stats, `drawAsher full-detail ${kind}: stats present`).not.toBeNull();
+          expect(stats!.hasFastSeg, `drawAsher full-detail ${kind}: hasFastSeg === true`).toBe(true);
+          expect(stats!.hasLegacySeg, `drawAsher full-detail ${kind}: hasLegacySeg === false`).toBe(false);
+          expect(stats!.legacyCmdCount, `drawAsher full-detail ${kind}: 0 legacy commands`).toBe(0);
+          expect(stats!.triCount, `drawAsher full-detail ${kind}: emits batched tris`).toBeGreaterThan(0);
+          expect(
+            fillTriangleFallbackCalls,
+            `drawAsher full-detail ${kind}: 0 fillTriangle fallback calls (callers: ${fallbackCallers.join('; ')})`,
+          ).toBe(0);
+
+          tracker.clear();
+          s.drawAsher(tracker, unit, 270, 360, 8, 'standard');
+          expect(tracker.strokePathCount, `drawAsher full-detail ${kind}: 0 strokePath`).toBe(0);
+          expect(findOrphans125(tracker.styles), `drawAsher full-detail ${kind}: 0 orphan fillStyle`).toEqual([]);
+          expect(
+            findConsecutiveDups125(tracker.styles),
+            `drawAsher full-detail ${kind}: 0 consecutive dup fillStyle`,
+          ).toEqual([]);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // Part C: Explicit spied fillTriangle wrapper cleanly triggers fallback loop (safety guard parity)
+      const fallbackGfx = createFastBatchMockGfx125();
+      const triSpy = vi.spyOn(fallbackGfx, 'fillTriangle');
+      const octVerts = makeStarRing(270, 360, 18, 10, 8);
+      expect(
+        fillStyledStarPolyFast(
+          fallbackGfx as unknown as AshlingVisualGraphicsLike,
+          270,
+          360,
+          octVerts,
+          8,
+          0x38bdf8,
+          0.9,
+          highwayClip,
+          false,
+        ),
+      ).toBe(true);
+      expect(triSpy).toHaveBeenCalledTimes(8);
+      const fallbackStats = getFastWebGLGraphicsBatchStats(fallbackGfx);
+      expect(fallbackStats!.triCount).toBe(8);
+      expect(fallbackStats!.hasLegacySeg).toBe(false);
+      triSpy.mockRestore();
     });
   });
 });
