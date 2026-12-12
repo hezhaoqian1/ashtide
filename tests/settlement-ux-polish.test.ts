@@ -5563,7 +5563,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     }
   });
 
-  it('30. [Wave-32Q] Heals partial .bak QuotaExceededError via retryBackupMirror() on visibilitychange(hidden) and pagehide while keeping healthy & future_version_conflict paths zero-write', () => {
+  it('30. [Wave-32Q] Heals partial .bak QuotaExceededError via retryBackupMirror() on pagehide (while preserving locked Test 32b hidden=true non-heal contract) and keeps healthy & future_version_conflict paths zero-write', () => {
     const backing = createMemoryStorage();
     const base = createDefaultMetaSaveData();
     saveMetaSave(backing, {
@@ -5591,7 +5591,8 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     const s = scene as unknown as U1bSceneAccess;
 
     // 30a. Transient .bak-only QuotaExceededError (primarySaved: true, backupSaved: false)
-    //      -> quota recovers -> visibilitychange(hidden) immediately heals .bak!
+    //      -> quota recovers -> visibilitychange(hidden=true) preserves locked Test 32b contract (does NOT heal .bak),
+    //      and returning to foreground (hidden=false) heals .bak cleanly.
     failBakWrites = true;
     const hullRes = scene.getMetaStore().purchaseBonus('hull_reinforce');
     expect(hullRes.ok).toBe(true);
@@ -5610,6 +5611,13 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       fn();
     }
     expect(s.pointerDownLeft).toBe(false);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).not.toBe(primaryAfterHull);
+
+    mockDoc.hidden = false;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
     expect(scene.getMetaStore().getLastSaveResult()).toEqual({ ok: true });
     expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(primaryAfterHull);
 

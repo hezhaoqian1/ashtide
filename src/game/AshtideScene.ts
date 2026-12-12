@@ -18179,9 +18179,6 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           try {
             this.syncMetaStoreRespectingArmoryOcclusion();
-            if (!this.isMetaFutureVersionConflict()) {
-              this.getMetaStore().retryBackupMirror();
-            }
           } catch {
             /* best-effort unload flush */
           }
