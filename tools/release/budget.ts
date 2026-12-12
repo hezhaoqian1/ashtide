@@ -21,16 +21,16 @@ export interface BundleBudgetLimits {
 export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_400 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against github/main@5634de6c + Phaser Slim Round-4B 4-chunk build
-  // (~2.54 MB raw / ~701 KB gzip L9 / ~716 KB zip; phaser-engine ~347.95 KB raw / 92.00 KB gz9 / 74.86 KiB br11
-  // after pruning FX/Utility pipelines, atlas parsers, DynamicTexture, GenerateTexture, AnimationManager,
-  // math/index.js 3D/easing, Camera2D effects, Matrix4/Vector3 3D, Device Video/Audio/DebugHeader,
-  // PathFollower/Texture/PostPipeline components, BitmapMask/GeometryMask, Utils.Array matrix/unused helpers,
-  // DataManager, CacheManager, KeyCombo, Snapshot, Geom Circle/Ellipse/Triangle/Line & Rectangle sampling,
-  // Display.Color HSV/helpers, RandomDataGenerator extras, Structs.Map, and Windows FX duplicate module ID):
-  // leaves ~20% feature-growth headroom on game chunks while immediately catching regressions back to
-  // Round-4A Batch 2 (~355 KB), Round-4A Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB),
-  // Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
+  // Guardrails calibrated against github/main@a3a38101 + Phaser Slim Round-4B 7-chunk build
+  // (zero-cycle split: phaser-engine, game-audio, game-data, game-sim, game-render, game-ui, index;
+  // phaser-engine ~348.4 KB raw / 92.1 KB gz9 / 75.0 KiB br11 after pruning FX/Utility pipelines,
+  // atlas parsers, DynamicTexture, GenerateTexture, AnimationManager, math 3D/easing, Camera2D effects,
+  // Matrix4/Vector3 3D, Device Video/Audio/DebugHeader, PathFollower/Texture/PostPipeline components,
+  // BitmapMask/GeometryMask, Utils.Array matrix/unused helpers, DataManager, CacheManager, KeyCombo,
+  // Snapshot, Geom Circle/Ellipse/Triangle/Line & Rectangle sampling, Display.Color HSV/helpers,
+  // RandomDataGenerator extras, Structs.Map, and Windows FX duplicate module ID):
+  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4A Batch 2 (~355 KB),
+  // Round-4A Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
   maxTotalRawBytes: 3_100_000,
   maxTotalGzipBytes: 860_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
@@ -41,7 +41,10 @@ export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
     'assets/index-',
     'assets/phaser-engine-',
     'assets/game-sim-',
+    'assets/game-data-',
+    'assets/game-audio-',
     'assets/game-render-',
+    'assets/game-ui-',
   ]),
 });
 

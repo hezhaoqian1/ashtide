@@ -294,15 +294,31 @@ describe('vite.config.ts build hardening & determinism', () => {
       codeSplitting && !Array.isArray(codeSplitting) && typeof codeSplitting.codeSplitting === 'object'
         ? codeSplitting.codeSplitting.groups
         : undefined;
-    expect(groups?.map((g) => g.name)).toEqual(['phaser-engine', 'game-sim', 'game-render']);
+    expect(groups?.map((g) => g.name)).toEqual([
+      'phaser-engine',
+      'game-audio',
+      'game-data',
+      'game-sim',
+      'game-render',
+      'game-ui',
+    ]);
     const phaserGroup = groups?.[0];
-    const simGroup = groups?.[1];
-    const renderGroup = groups?.[2];
-    expect((phaserGroup?.priority ?? 0) > (simGroup?.priority ?? 0)).toBe(true);
+    const audioGroup = groups?.[1];
+    const dataGroup = groups?.[2];
+    const simGroup = groups?.[3];
+    const renderGroup = groups?.[4];
+    const uiGroup = groups?.[5];
+    expect((phaserGroup?.priority ?? 0) > (audioGroup?.priority ?? 0)).toBe(true);
+    expect((audioGroup?.priority ?? 0) > (dataGroup?.priority ?? 0)).toBe(true);
+    expect((dataGroup?.priority ?? 0) > (simGroup?.priority ?? 0)).toBe(true);
     expect((simGroup?.priority ?? 0) > (renderGroup?.priority ?? 0)).toBe(true);
+    expect((renderGroup?.priority ?? 0) > (uiGroup?.priority ?? 0)).toBe(true);
     expect(phaserGroup?.test instanceof RegExp).toBe(true);
+    expect(audioGroup?.test instanceof RegExp).toBe(true);
+    expect(dataGroup?.test instanceof RegExp).toBe(true);
     expect(simGroup?.test instanceof RegExp).toBe(true);
     expect(renderGroup?.test instanceof RegExp).toBe(true);
+    expect(uiGroup?.test instanceof RegExp).toBe(true);
     if (phaserGroup?.test instanceof RegExp) {
       expect(phaserGroup.test.test('/repo/node_modules/phaser/src/core/Game.js')).toBe(true);
       expect(phaserGroup.test.test('D:\\repo\\node_modules\\eventemitter3\\index.js')).toBe(true);
@@ -333,17 +349,35 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(phaserGroup.test.test('/repo/tools/release/other.js')).toBe(false);
       expect(phaserGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
     }
+    if (audioGroup?.test instanceof RegExp) {
+      expect(audioGroup.test.test('/repo/src/audio/soundEngine.ts')).toBe(true);
+      expect(audioGroup.test.test('D:\\repo\\src\\audio\\musicEngine.ts')).toBe(true);
+      expect(audioGroup.test.test('/repo/src/sim/engine.ts')).toBe(false);
+    }
+    if (dataGroup?.test instanceof RegExp) {
+      expect(dataGroup.test.test('D:\\repo\\src\\data\\cardsExpansion.ts')).toBe(true);
+      expect(dataGroup.test.test('/repo/src/data/enemies.ts')).toBe(true);
+      expect(dataGroup.test.test('/repo/src/sim/engine.ts')).toBe(false);
+    }
     if (simGroup?.test instanceof RegExp) {
       expect(simGroup.test.test('/repo/src/sim/engine.ts')).toBe(true);
-      expect(simGroup.test.test('D:\\repo\\src\\data\\cardsExpansion.ts')).toBe(true);
-      expect(simGroup.test.test('/repo/src/audio/soundEngine.ts')).toBe(true);
       expect(simGroup.test.test('/repo/src/meta/store.ts')).toBe(true);
+      expect(simGroup.test.test('D:\\repo\\src\\data\\cardsExpansion.ts')).toBe(false);
+      expect(simGroup.test.test('/repo/src/audio/soundEngine.ts')).toBe(false);
       expect(simGroup.test.test('/repo/src/render/damageNumbers.ts')).toBe(false);
     }
     if (renderGroup?.test instanceof RegExp) {
       expect(renderGroup.test.test('/repo/src/render/damageNumbers.ts')).toBe(true);
       expect(renderGroup.test.test('D:\\repo\\src\\render\\bossDeathFx.ts')).toBe(true);
       expect(renderGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
+    }
+    if (uiGroup?.test instanceof RegExp) {
+      expect(uiGroup.test.test('/repo/src/game/hudOverlay.ts')).toBe(true);
+      expect(uiGroup.test.test('D:\\repo\\src\\game\\AshtideSceneHelper.ts')).toBe(true);
+      expect(uiGroup.test.test('/repo/src/game/sub/panel.ts')).toBe(true);
+      expect(uiGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
+      expect(uiGroup.test.test('D:\\repo\\src\\game\\AshtideScene.ts?import')).toBe(false);
+      expect(uiGroup.test.test('/repo/src/main.ts')).toBe(false);
     }
 
     const tags1 = invokeMetaPluginTags(cfg1.plugins);
@@ -5430,32 +5464,42 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(run2?.exitCode).toBe(0);
       expect(run1?.htmlAuditErrors).toEqual([]);
       expect(run2?.htmlAuditErrors).toEqual([]);
-      expect(run1?.inventory.length).toBeGreaterThanOrEqual(5);
+      expect(run1?.inventory.length).toBeGreaterThanOrEqual(8);
       expect(run1?.manifestSha256).toBe(run2?.manifestSha256);
       expect(run1?.inventory).toEqual(run2?.inventory);
       expect(existsSync(join(outDir, 'stale.txt'))).toBe(false);
 
-      // Verify Milestone R3 4-chunk architectural split & <1024 KiB per-chunk regression ceiling
+      // Verify 7-chunk zero-cycle architectural split & <1024 KiB per-chunk regression ceiling
       const invPaths = (run1?.inventory ?? []).map((e) => e.relativePath);
       expect(invPaths).toContain('index.html');
       const phaserChunk = run1?.inventory.find((e) => /^assets\/phaser-engine-[^/]+\.js$/.test(e.relativePath));
+      const audioChunk = run1?.inventory.find((e) => /^assets\/game-audio-[^/]+\.js$/.test(e.relativePath));
+      const dataChunk = run1?.inventory.find((e) => /^assets\/game-data-[^/]+\.js$/.test(e.relativePath));
       const simChunk = run1?.inventory.find((e) => /^assets\/game-sim-[^/]+\.js$/.test(e.relativePath));
       const renderChunk = run1?.inventory.find((e) => /^assets\/game-render-[^/]+\.js$/.test(e.relativePath));
+      const uiChunk = run1?.inventory.find((e) => /^assets\/game-ui-[^/]+\.js$/.test(e.relativePath));
       const indexChunk = run1?.inventory.find((e) => /^assets\/index-[^/]+\.js$/.test(e.relativePath));
       expect(phaserChunk, `missing phaser-engine chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(audioChunk, `missing game-audio chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(dataChunk, `missing game-data chunk in ${invPaths.join(', ')}`).toBeDefined();
       expect(simChunk, `missing game-sim chunk in ${invPaths.join(', ')}`).toBeDefined();
       expect(renderChunk, `missing game-render chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(uiChunk, `missing game-ui chunk in ${invPaths.join(', ')}`).toBeDefined();
       expect(indexChunk, `missing index chunk in ${invPaths.join(', ')}`).toBeDefined();
-      for (const chunk of [phaserChunk!, simChunk!, renderChunk!, indexChunk!]) {
+      for (const chunk of [
+        phaserChunk!,
+        audioChunk!,
+        dataChunk!,
+        simChunk!,
+        renderChunk!,
+        uiChunk!,
+        indexChunk!,
+      ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4A Batch 2: pruned FX/Utility pipelines, atlas parsers, DynamicTexture,
-      // GenerateTexture, AnimationManager, math 3D/easing, Camera2D effects, Matrix4/Vector3 3D,
-      // Device Video/Audio/DebugHeader, PathFollower/Texture, BitmapMask/GeometryMask, Utils.Array
-      // matrix/unused helpers, DataManager, CacheManager, KeyCombo, Snapshot & Geom Circle/Ellipse/Triangle
-      // keep phaser-engine < 360 KiB
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4A Batch 2 360 KiB ceiling`).toBeLessThan(
-        360 * 1024,
+      // Phaser Slim Round-4B keeps phaser-engine < 346 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4B 346 KiB ceiling`).toBeLessThan(
+        346 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
