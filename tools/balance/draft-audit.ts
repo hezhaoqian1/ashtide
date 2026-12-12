@@ -538,6 +538,9 @@ export interface AuditCardsExpansionModuleLike {
   readonly BATCH3B_EXPANSION_CARDS?: readonly DraftableCardDef[];
   readonly BATCH4A_EXPANSION_CARDS?: readonly DraftableCardDef[];
   readonly BATCH4B_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4A1_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4B1_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4B2_EXPANSION_CARDS?: readonly DraftableCardDef[];
 }
 
 export function resolveAuditCliPoolCards(
@@ -555,6 +558,9 @@ export function resolveAuditCliPoolCards(
           ...(cardsModule.BATCH3B_EXPANSION_CARDS ?? []),
           ...(cardsModule.BATCH4A_EXPANSION_CARDS ?? []),
           ...(cardsModule.BATCH4B_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4A1_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4B1_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4B2_EXPANSION_CARDS ?? []),
         ]
       : [
           ...cardsModule.ALL_UPGRADE_CARDS,
