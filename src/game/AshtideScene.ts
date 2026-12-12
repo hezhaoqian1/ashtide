@@ -4483,14 +4483,91 @@ export function computeBossRingBackingAlpha(
  *   begins Surge Tick #1 on tick `T` (`tidebringer.ts:2084-2096`).
  * - `snareTicksLeft` is evaluated BEFORE decrement in `stepAshersAndBreaches` (`engine.ts:18986-18999`),
  *   so `remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks)`.
- * - `quenchSlowTicksLeft` & `slagBleedSlowTicksLeft` are both decremented in `stepExpansionTickTimers`
- *   (`cardsExpansion.ts:2551-2562`) BEFORE `stepAshersAndBreaches`, so
- *   `remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks)` and
- *   `remSlag = clamp(slagTicks - (stationaryTeleTicks + 1), 0, surgeTicks)`.
- * Computes the 4-segment piecewise time-averaged speed multiplier across all 3 channels via a
- * zero-GC scalar sorting network (`d1 <= d2 <= d3`) with zero allocations. Omitting
- * `telegraphTicksLeft`/`durationSec` preserves constant-mult mode.
+ * - `quenchSlowTicksLeft`, `slagBleedSlowTicksLeft`, `barricadeSlowTicksLeft`, and
+ *   `filamentSlowTicksLeft` are all decremented in `stepExpansionTickTimers`
+ *   (`cardsExpansion.ts:2987-3008`) BEFORE `stepAshersAndBreaches`, so each uses
+ *   `rem = clamp(ticks - (stationaryTeleTicks + 1), 0, surgeTicks)`.
+ * Computes the 6-segment piecewise time-averaged speed multiplier across all 5 channels via a
+ * zero-GC 9-comparator scalar sorting network (`d1 <= d2 <= d3 <= d4 <= d5`) with zero allocations.
+ * Omitting `telegraphTicksLeft`/`durationSec` preserves constant-mult mode.
  */
+function integrateFiveChannelLungeSlow(
+  ticks: number,
+  returnAverage: boolean,
+  d1: number,
+  m1: number,
+  d2: number,
+  m2: number,
+  d3: number,
+  m3: number,
+  d4: number,
+  m4: number,
+  d5: number,
+  m5: number,
+): number {
+  let td = 0;
+  let tm = 0;
+  // Optimal 9-comparator Bose-Nelson sorting network for 5 (duration, mult) pairs
+  if (d1 > d2) {
+    td = d1; d1 = d2; d2 = td;
+    tm = m1; m1 = m2; m2 = tm;
+  }
+  if (d4 > d5) {
+    td = d4; d4 = d5; d5 = td;
+    tm = m4; m4 = m5; m5 = tm;
+  }
+  if (d3 > d5) {
+    td = d3; d3 = d5; d5 = td;
+    tm = m3; m3 = m5; m5 = tm;
+  }
+  if (d3 > d4) {
+    td = d3; d3 = d4; d4 = td;
+    tm = m3; m3 = m4; m4 = tm;
+  }
+  if (d1 > d4) {
+    td = d1; d1 = d4; d4 = td;
+    tm = m1; m1 = m4; m4 = tm;
+  }
+  if (d1 > d3) {
+    td = d1; d1 = d3; d3 = td;
+    tm = m1; m1 = m3; m3 = tm;
+  }
+  if (d2 > d5) {
+    td = d2; d2 = d5; d5 = td;
+    tm = m2; m2 = m5; m5 = tm;
+  }
+  if (d2 > d4) {
+    td = d2; d2 = d4; d4 = td;
+    tm = m2; m2 = m4; m4 = tm;
+  }
+  if (d2 > d3) {
+    td = d2; d2 = d3; d3 = td;
+    tm = m2; m2 = m3; m3 = tm;
+  }
+  if (d5 <= 0) {
+    return returnAverage ? 1 : ticks;
+  }
+  const m45 = Math.min(m4, m5);
+  const m345 = Math.min(m3, m45);
+  const m2345 = Math.min(m2, m345);
+  const m12345 = Math.min(m1, m2345);
+  if (returnAverage) {
+    if (d1 >= ticks) return m12345;
+    if (d1 === 0 && d2 >= ticks) return m2345;
+    if (d1 === 0 && d2 === 0 && d3 >= ticks) return m345;
+    if (d1 === 0 && d2 === 0 && d3 === 0 && d4 >= ticks) return m45;
+    if (d1 === 0 && d2 === 0 && d3 === 0 && d4 === 0 && d5 >= ticks) return m5;
+  }
+  const sum =
+    d1 * m12345 +
+    (d2 - d1) * m2345 +
+    (d3 - d2) * m345 +
+    (d4 - d3) * m45 +
+    (d5 - d4) * m5 +
+    (ticks - d5);
+  return returnAverage ? sum / ticks : sum;
+}
+
 export function computeBossLungeSnareMult(
   asher:
     | Partial<
@@ -4502,6 +4579,10 @@ export function computeBossLungeSnareMult(
           | 'quenchSlowSpeedMult'
           | 'slagBleedSlowTicksLeft'
           | 'slagBleedSlowSpeedMult'
+          | 'barricadeSlowTicksLeft'
+          | 'barricadeSlowSpeedMult'
+          | 'filamentSlowTicksLeft'
+          | 'filamentSlowSpeedMult'
           | 'kbResist'
           | 'hardness'
         >
@@ -4525,7 +4606,23 @@ export function computeBossLungeSnareMult(
   const rawSlagTicks = asher.slagBleedSlowTicksLeft ?? 0;
   const slagTicks =
     Number.isFinite(rawSlagTicks) && rawSlagTicks > 0 ? Math.trunc(rawSlagTicks) : 0;
-  if (snareTicks <= 0 && quenchTicks <= 0 && slagTicks <= 0) {
+  const rawBarricadeTicks = asher.barricadeSlowTicksLeft ?? 0;
+  const barricadeTicks =
+    Number.isFinite(rawBarricadeTicks) && rawBarricadeTicks > 0
+      ? Math.trunc(rawBarricadeTicks)
+      : 0;
+  const rawFilamentTicks = asher.filamentSlowTicksLeft ?? 0;
+  const filamentTicks =
+    Number.isFinite(rawFilamentTicks) && rawFilamentTicks > 0
+      ? Math.trunc(rawFilamentTicks)
+      : 0;
+  if (
+    snareTicks <= 0 &&
+    quenchTicks <= 0 &&
+    slagTicks <= 0 &&
+    barricadeTicks <= 0 &&
+    filamentTicks <= 0
+  ) {
     return 1;
   }
   const rawKb =
@@ -4542,9 +4639,16 @@ export function computeBossLungeSnareMult(
   const safeQuenchMult = Number.isFinite(rawQuenchMult) ? clamp(rawQuenchMult, 0.01, 1) : 1;
   const rawSlagMult = asher.slagBleedSlowSpeedMult ?? 1;
   const safeSlagMult = Number.isFinite(rawSlagMult) ? clamp(rawSlagMult, 0.01, 1) : 1;
+  const rawBarMult = asher.barricadeSlowSpeedMult ?? 1;
+  const safeBarMult = Number.isFinite(rawBarMult) ? clamp(rawBarMult, 0.01, 1) : 1;
+  const bossAdjBar = 1 - (1 - safeBarMult) * 0.5;
+  const rawFilMult = asher.filamentSlowSpeedMult ?? 1;
+  const safeFilMult = Number.isFinite(rawFilMult) ? clamp(rawFilMult, 0.01, 1) : 1;
+  const bossAdjFil = 1 - (1 - safeFilMult) * 0.5;
 
-  // [Core Slice K / R62-C2-1] Active surge body ticks (surgeTicksLeft > 0) floor slow multipliers at BOSS_SURGE_SNARE_FLOOR_MULT (0.90),
-  // matching engine.ts computeEffectiveSnareMult & tidebringer.ts computeBossEffectiveSnareMult, while final tick restores unfloored phase.knockbackResist.
+  // [Core Slice K / R62-C2-1 + #89R68 R122-1] Active surge body ticks (surgeTicksLeft > 0) floor all 5 slow
+  // channels at BOSS_SURGE_SNARE_FLOOR_MULT (0.90), matching engine.ts computeEffectiveSnareMult &
+  // tidebringer.ts computeBossEffectiveSnareMult, while final tick restores unfloored phase.knockbackResist.
   const multSnare =
     snareTicks > 0
       ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - safeSnareMult) * (1 - 0.5 * kbResist))
@@ -4556,6 +4660,14 @@ export function computeBossLungeSnareMult(
   const multSlag =
     slagTicks > 0
       ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - safeSlagMult) * (1 - 0.5 * heavyResist))
+      : 1;
+  const multBarricade =
+    barricadeTicks > 0
+      ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - bossAdjBar) * (1 - 0.5 * kbResist))
+      : 1;
+  const multFilament =
+    filamentTicks > 0
+      ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - bossAdjFil) * (1 - 0.5 * kbResist))
       : 1;
 
   if (
@@ -4572,6 +4684,8 @@ export function computeBossLungeSnareMult(
       const remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks);
       const remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
       const remSlag = clamp(slagTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
+      const remBarricade = clamp(barricadeTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
+      const remFilament = clamp(filamentTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
 
       if (finalTickKbResist !== undefined && Number.isFinite(finalTickKbResist)) {
         // [Commit #84 / R83-D3] Final surge tick restores phase.knockbackResist BEFORE stepAshersAndBreaches runs computeEffectiveSnareMult
@@ -4583,106 +4697,56 @@ export function computeBossLungeSnareMult(
           quenchTicks > 0 ? 1 - (1 - safeQuenchMult) * (1 - 0.5 * finalKb) : 1;
         const finalMultSlag =
           slagTicks > 0 ? 1 - (1 - safeSlagMult) * (1 - 0.5 * finalHeavy) : 1;
+        const finalMultBarricade =
+          barricadeTicks > 0 ? 1 - (1 - bossAdjBar) * (1 - 0.5 * finalKb) : 1;
+        const finalMultFilament =
+          filamentTicks > 0 ? 1 - (1 - bossAdjFil) * (1 - 0.5 * finalKb) : 1;
         const bodyTicks = surgeTicks - 1;
         const finalMult = Math.min(
           remSnare > bodyTicks ? finalMultSnare : 1,
           remQuench > bodyTicks ? finalMultQuench : 1,
           remSlag > bodyTicks ? finalMultSlag : 1,
+          remBarricade > bodyTicks ? finalMultBarricade : 1,
+          remFilament > bodyTicks ? finalMultFilament : 1,
         );
         if (bodyTicks <= 0) {
           return finalMult;
         }
-        let d1 = remSnare > bodyTicks ? bodyTicks : remSnare;
-        let m1 = multSnare;
-        let d2 = remQuench > bodyTicks ? bodyTicks : remQuench;
-        let m2 = multQuench;
-        let d3 = remSlag > bodyTicks ? bodyTicks : remSlag;
-        let m3 = multSlag;
-        if (d1 > d2) {
-          const td = d1;
-          d1 = d2;
-          d2 = td;
-          const tm = m1;
-          m1 = m2;
-          m2 = tm;
-        }
-        if (d2 > d3) {
-          const td = d2;
-          d2 = d3;
-          d3 = td;
-          const tm = m2;
-          m2 = m3;
-          m3 = tm;
-        }
-        if (d1 > d2) {
-          const td = d1;
-          d1 = d2;
-          d2 = td;
-          const tm = m1;
-          m1 = m2;
-          m2 = tm;
-        }
-        let bodySum: number;
-        if (d3 <= 0) {
-          bodySum = bodyTicks;
-        } else {
-          const m23 = Math.min(m2, m3);
-          const m123 = Math.min(m1, m23);
-          bodySum = d1 * m123 + (d2 - d1) * m23 + (d3 - d2) * m3 + (bodyTicks - d3);
-        }
+        const bodySum = integrateFiveChannelLungeSlow(
+          bodyTicks,
+          false,
+          remSnare > bodyTicks ? bodyTicks : remSnare,
+          multSnare,
+          remQuench > bodyTicks ? bodyTicks : remQuench,
+          multQuench,
+          remSlag > bodyTicks ? bodyTicks : remSlag,
+          multSlag,
+          remBarricade > bodyTicks ? bodyTicks : remBarricade,
+          multBarricade,
+          remFilament > bodyTicks ? bodyTicks : remFilament,
+          multFilament,
+        );
         return (bodySum + finalMult) / surgeTicks;
       }
 
-      // Zero-GC 3-element scalar sorting network: order (d1, m1), (d2, m2), (d3, m3) with d1 <= d2 <= d3
-      let d1 = remSnare;
-      let m1 = multSnare;
-      let d2 = remQuench;
-      let m2 = multQuench;
-      let d3 = remSlag;
-      let m3 = multSlag;
-      if (d1 > d2) {
-        const td = d1;
-        d1 = d2;
-        d2 = td;
-        const tm = m1;
-        m1 = m2;
-        m2 = tm;
-      }
-      if (d2 > d3) {
-        const td = d2;
-        d2 = d3;
-        d3 = td;
-        const tm = m2;
-        m2 = m3;
-        m3 = tm;
-      }
-      if (d1 > d2) {
-        const td = d1;
-        d1 = d2;
-        d2 = td;
-        const tm = m1;
-        m1 = m2;
-        m2 = tm;
-      }
-      if (d3 <= 0) {
-        return 1;
-      }
-      const m23 = Math.min(m2, m3);
-      const m123 = Math.min(m1, m23);
-      if (d1 >= surgeTicks) {
-        return m123;
-      }
-      if (d1 === 0 && d2 >= surgeTicks) {
-        return m23;
-      }
-      if (d1 === 0 && d2 === 0 && d3 >= surgeTicks) {
-        return m3;
-      }
-      return (d1 * m123 + (d2 - d1) * m23 + (d3 - d2) * m3 + (surgeTicks - d3)) / surgeTicks;
+      return integrateFiveChannelLungeSlow(
+        surgeTicks,
+        true,
+        remSnare,
+        multSnare,
+        remQuench,
+        multQuench,
+        remSlag,
+        multSlag,
+        remBarricade,
+        multBarricade,
+        remFilament,
+        multFilament,
+      );
     }
   }
 
-  return Math.min(multSnare, multQuench, multSlag);
+  return Math.min(multSnare, multQuench, multSlag, multBarricade, multFilament);
 }
 
 /**
@@ -26153,6 +26217,12 @@ export class AshtideScene extends Phaser.Scene {
                   ev.backfireShieldDamage > 0
                     ? ev.backfireShieldDamage
                     : 0;
+                const rawBackfireHp =
+                  typeof ev.backfireHpDamage === 'number' &&
+                  Number.isFinite(ev.backfireHpDamage) &&
+                  ev.backfireHpDamage > 0
+                    ? ev.backfireHpDamage
+                    : 0;
                 const shieldDrop =
                   preStep !== undefined &&
                   livingBoss !== null &&
@@ -26185,20 +26255,31 @@ export class AshtideScene extends Phaser.Scene {
                     } else if (
                       other.type === 'boss_ability' &&
                       other.phase === 'trigger' &&
-                      other.targetId === ev.targetId &&
-                      typeof other.backfireShieldDamage === 'number' &&
-                      Number.isFinite(other.backfireShieldDamage) &&
-                      other.backfireShieldDamage > 0
+                      other.targetId === ev.targetId
                     ) {
-                      directBossShieldDmg += other.backfireShieldDamage;
+                      if (
+                        typeof other.backfireShieldDamage === 'number' &&
+                        Number.isFinite(other.backfireShieldDamage) &&
+                        other.backfireShieldDamage > 0
+                      ) {
+                        directBossShieldDmg += other.backfireShieldDamage;
+                      }
+                      if (
+                        typeof other.backfireHpDamage === 'number' &&
+                        Number.isFinite(other.backfireHpDamage) &&
+                        other.backfireHpDamage > 0
+                      ) {
+                        directBossHpDmg += other.backfireHpDamage;
+                      }
                     }
                   }
                 }
                 const backfireShieldDrop = Math.max(0, shieldDrop - directBossShieldDmg);
                 const backfireHpDrop = Math.max(0, hpDrop - directBossHpDmg);
                 const effectiveBackfireShield = Math.max(backfireShieldDrop, rawBackfireShield);
+                const effectiveBackfireHp = Math.max(backfireHpDrop, rawBackfireHp);
                 const totalBackfireDmg = isAshencrownFlare
-                  ? Math.round(effectiveBackfireShield + backfireHpDrop)
+                  ? Math.round(effectiveBackfireShield + effectiveBackfireHp)
                   : 0;
                 const recoilPx =
                   isAshencrownFlare &&
@@ -26279,6 +26360,45 @@ export class AshtideScene extends Phaser.Scene {
                           effectiveBackfireShield > 0 ? 0x7dd3fc : 0xfbbf24,
                           BOSS_INTERRUPT_RECOIL_DURATION_MS,
                         );
+                      }
+                    }
+                  }
+                  if (
+                    totalBackfireDmg > 0 &&
+                    livingBoss !== null &&
+                    livingBoss.hp > 0 &&
+                    !killedEntities.has(ev.targetId)
+                  ) {
+                    this.hitFlashController.trigger(
+                      this.getEntityIdKey(ev.targetId),
+                      livingBoss.hardness ?? 0.35,
+                      false,
+                    );
+                    if (effectiveBackfireHp > 0) {
+                      const trail = this.hpTrailMap.get(ev.targetId);
+                      if (trail !== undefined) {
+                        trail.holdMs = HP_TRAIL_HOLD_MS;
+                        if (
+                          this.freshHpTrailIdsScratch.has(ev.targetId) &&
+                          livingBoss.maxHp > 0
+                        ) {
+                          trail.ratio = clamp(
+                            trail.ratio + effectiveBackfireHp / livingBoss.maxHp,
+                            0,
+                            1,
+                          );
+                        }
+                      } else if (livingBoss.maxHp > 0) {
+                        const preRatio = clamp(
+                          (livingBoss.hp + effectiveBackfireHp) / livingBoss.maxHp,
+                          0,
+                          1,
+                        );
+                        this.hpTrailMap.set(
+                          ev.targetId,
+                          this.acquireHpTrailEntry(preRatio, HP_TRAIL_HOLD_MS),
+                        );
+                        this.freshHpTrailIdsScratch.add(ev.targetId);
                       }
                     }
                   }
@@ -26878,7 +26998,7 @@ export class AshtideScene extends Phaser.Scene {
                     dragOriginY,
                     ev.y,
                     computeBossVisualRadius(bossR),
-                    shieldBackfired ? cyanSparkColor : amberSparkColor,
+                    shieldBackfired ? 0x7dd3fc : 0xfbbf24,
                     BOSS_INTERRUPT_RECOIL_DURATION_MS,
                   );
                 }
@@ -28168,7 +28288,7 @@ export class AshtideScene extends Phaser.Scene {
     slot.targetId = this.getEntityIdKey(bossId);
     slot.entityX = x;
     slot.entityY = y;
-    slot.entityRadius = safeRadius;
+    slot.entityRadius = computeBossVisualRadius(safeRadius);
     slot.entityTopClearancePx = undefined;
     slot.entityBottomClearancePx = undefined;
     slot.entityBarHalfWidthPx = undefined;
@@ -28225,12 +28345,22 @@ export class AshtideScene extends Phaser.Scene {
       } else if (
         other.type === 'boss_ability' &&
         other.phase === 'trigger' &&
-        other.targetId === boss.id &&
-        typeof other.backfireShieldDamage === 'number' &&
-        Number.isFinite(other.backfireShieldDamage) &&
-        other.backfireShieldDamage > 0
+        other.targetId === boss.id
       ) {
-        directBossShieldDmg += other.backfireShieldDamage;
+        if (
+          typeof other.backfireShieldDamage === 'number' &&
+          Number.isFinite(other.backfireShieldDamage) &&
+          other.backfireShieldDamage > 0
+        ) {
+          directBossShieldDmg += other.backfireShieldDamage;
+        }
+        if (
+          typeof other.backfireHpDamage === 'number' &&
+          Number.isFinite(other.backfireHpDamage) &&
+          other.backfireHpDamage > 0
+        ) {
+          directBossHpDmg += other.backfireHpDamage;
+        }
       }
     }
     const preShield = Number.isFinite(bossPre.shield) && bossPre.shield > 0 ? bossPre.shield : 0;
@@ -28242,6 +28372,20 @@ export class AshtideScene extends Phaser.Scene {
     const bossDrop = backlashShieldDrop + backlashHpDrop;
     if (bossDrop < 1) {
       return;
+    }
+    this.hitFlashController.trigger(this.getEntityIdKey(boss.id), boss.hardness ?? 0.35, false);
+    if (backlashHpDrop > 0) {
+      const trail = this.hpTrailMap.get(boss.id);
+      if (trail !== undefined) {
+        trail.holdMs = HP_TRAIL_HOLD_MS;
+        if (this.freshHpTrailIdsScratch.has(boss.id) && boss.maxHp > 0) {
+          trail.ratio = clamp(trail.ratio + backlashHpDrop / boss.maxHp, 0, 1);
+        }
+      } else if (boss.maxHp > 0) {
+        const preRatio = clamp((boss.hp + backlashHpDrop) / boss.maxHp, 0, 1);
+        this.hpTrailMap.set(boss.id, this.acquireHpTrailEntry(preRatio, HP_TRAIL_HOLD_MS));
+        this.freshHpTrailIdsScratch.add(boss.id);
+      }
     }
     const rmActive = this.isReducedMotionActive();
     const backlashFxFi = rmActive ? 0 : bossFxFi;
@@ -44522,32 +44666,7 @@ export class AshtideScene extends Phaser.Scene {
               bossHudClip,
             );
           }
-          // Pass-2 luminous foreground sightline beams (strictly HUD/highway-clipped)
-          for (let idx = 0; idx < barrageCount; idx += 1) {
-            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
-            const startX = isWallPinnedBarrage
-              ? Math.abs(b) > 0.01
-                ? clamp(cx + b * (r + 14), roadMinX, roadMaxX)
-                : cx
-              : cx + b * r * 0.58;
-            const startY = isWallPinnedBarrage
-              ? pinnedStartY
-              : Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
-            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineBatched(
-              g,
-              startX,
-              startY,
-              targetX,
-              beamEndY,
-              beamWidth,
-              barrageColor,
-              beamAlpha,
-              barrageBatch,
-              bossHudClip,
-            );
-          }
-          // Pass-3 lock-on crossbar 0x0d1015@0.92 dark backings flush above defenseLineY (strictly clipped <= 820)
+          // Pass-2 lock-on crossbar 0x0d1015@0.92 dark backings flush above defenseLineY (strictly clipped <= 820; emitted BEFORE all bright foregrounds)
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
@@ -44572,6 +44691,31 @@ export class AshtideScene extends Phaser.Scene {
               2.2 + BOSS_RING_BACKING_EXTRA_W,
               BOSS_RING_BACKING_COLOR,
               BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              barrageBatch,
+              bossHudClip,
+            );
+          }
+          // Pass-3 luminous foreground sightline beams (strictly HUD/highway-clipped)
+          for (let idx = 0; idx < barrageCount; idx += 1) {
+            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+            const startX = isWallPinnedBarrage
+              ? Math.abs(b) > 0.01
+                ? clamp(cx + b * (r + 14), roadMinX, roadMaxX)
+                : cx
+              : cx + b * r * 0.58;
+            const startY = isWallPinnedBarrage
+              ? pinnedStartY
+              : Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
+            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
+            fillThickLineBatched(
+              g,
+              startX,
+              startY,
+              targetX,
+              beamEndY,
+              beamWidth,
+              barrageColor,
+              beamAlpha,
               barrageBatch,
               bossHudClip,
             );
