@@ -3526,4 +3526,83 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(doc.slice(doc.indexOf('#### #32 `chassis-choke-bore-sabot`'), doc.indexOf('#### #33'))).toContain('距炮台起 460');
     expect(doc.slice(doc.indexOf('#### #59 `survival-weld-drone-bay`'), doc.indexOf('#### #60'))).toContain('单潮限 **6**');
   });
+
+  it('[Q10O] upgrades #37 scorch-fuel-air (60% shred / 73 flat / 200 cap / 2.4x mult + bot sprinter gate, 1.08x QA heat lock preserved) and #30 vacuum-slipstream (2.6s / +24% dmg / 1.12x heat lock preserved) with synced copy & docs', () => {
+    const devCopyRe = /\b(?:Batch\s*\d|Commit|Q\d|R\d+|DPS|tick|ticks|px|u\b|cooldown|multiplier|ratio|heatRatio)\b/i;
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+
+    // 1. #37 Scorch Fuel-Air: live data + 60Hz armored blast shred (60%), 200 cap, 1.08x heat lock, cinderlob payoff & bot sprinter relaxation
+    const card37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
+    const eff37 = card37.ruleHook.effects[0]!;
+    expect(eff37.kind).toBe('scorch_fuel_air_blast');
+    if (eff37.kind === 'scorch_fuel_air_blast') {
+      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
+      expect(eff37.armorShred).toBeCloseTo(0.6, 6);
+      expect(eff37.remainingBurnDamageRatio).toBeCloseTo(3.0, 6);
+      expect(eff37.flatBonusDamage).toBe(73);
+      expect(eff37.minDamageCap).toBe(200);
+      expect(eff37.maxBaseDamageCapMult).toBeCloseTo(2.4, 6);
+      expect(eff37.mortarBlastRadiusMultiplier).toBeCloseTo(0.95, 6);
+    }
+    const faSim = makeSim(101501, { damage: 100, fireRate: 6, heatPerShot: 10, pierce: 0, burnDps: 14, burnDurationSec: 1.75 }, 3);
+    expect(applyUpgradeCard(faSim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(faSim.turret.spec.heatPerShot).toBeCloseTo(10.8, 4);
+    const armoredTarget = makeAsher({ id: 15011, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000, armor: 100, speed: 0, vy: 0 });
+    faSim.ashers.push(armoredTarget);
+    faSim.burnZones.push({ id: 15019, x: TURRET_X, y: 500, radius: 55, dps: 200, remainingTicks: 300, maxTicks: 300, createdAtTick: -30 });
+    const faEvs = fireOnce(faSim, TURRET_X, 500, 25);
+    const faBlast = faEvs.find((e) => e.type === 'fuel_air_blast');
+    expect(faBlast).toBeDefined();
+    expect(faBlast && 'damage' in faBlast ? faBlast.damage : 0).toBeCloseTo(200, 2);
+    // 60% armorShred against armor=100: effectiveArmor = 100 * (1 - 0.60) = 40 -> mitigation = 50 / (50 + 40) = 50 / 90
+    const faHit = faEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === armoredTarget.id && e.damage > 105);
+    expect(faHit).toBeDefined();
+    expect(faHit!.damage).toBeCloseTo(200 * (50 / 90), 1);
+
+    // Bot #37 gate relaxation: hasScorchFuelAir detonates armed burn zones while distant sprinter.y < 600 (without drifting non-#37 cards)
+    const simBotSrc = readFileSync(resolve(process.cwd(), 'tools/balance/cards-expansion-sim.ts'), 'utf8');
+    expect(simBotSrc).toMatch(/hasScorchFuelAir === true[\s\S]{0,160}bestSprinter === null \|\| bestSprinter\.y < 600[\s\S]{0,120}findArmedBurnZoneTarget/);
+
+    // 2. #30 Vacuum Slipstream: 2.60s (156t) lane + +24% Boss/pierced in-lane damage + 1.12x heat preserved
+    const card30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
+    const eff30 = card30.ruleHook.effects[0]!;
+    expect(eff30.kind).toBe('vacuum_slipstream_lane');
+    if (eff30.kind === 'vacuum_slipstream_lane') {
+      expect(eff30.laneDurationSec).toBeCloseTo(2.6, 6);
+      expect(eff30.bossInLaneDamageBonus).toBeCloseTo(0.24, 6);
+      expect(eff30.heatPerShotMultiplier).toBeCloseTo(1.12, 6);
+      expect(eff30.knockbackMultiplier).toBe(0);
+    }
+    const vacSim = makeSim(101502, { damage: 100, fireRate: 6, heatPerShot: 10, pierce: 4, knockback: 40 }, 3);
+    expect(applyUpgradeCard(vacSim, 'ballistics-vacuum-slipstream', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(vacSim.turret.spec.heatPerShot).toBeCloseTo(11.2, 4);
+    const vBoss = makeAsher({ id: 15021, x: TURRET_X, y: 420, radius: 34, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true });
+    vacSim.ashers.push(vBoss);
+    fireOnce(vacSim, TURRET_X, 420, 30);
+    expect(vacSim.vacuumLanes?.length).toBe(1);
+    expect(vacSim.vacuumLanes![0]!.maxTicks).toBe(156);
+    const bossHit2 = fireOnce(vacSim, TURRET_X, 420, 30).find((e): e is HitEvent => e.type === 'hit' && e.targetId === vBoss.id);
+    expect(bossHit2?.damage).toBeCloseTo(124, 1);
+
+    // 3. Copy redlines (<=28 oneLiner, <=192 ruleChangeSummary, <=165 detailSummary, zero dev copy) & docs/CARDS.md sync
+    for (const card of [card37, card30]) {
+      const meta = getCardVisualMeta(card.id)!;
+      expect(card.oneLiner.length, `${card.id} oneLiner <= 28`).toBeLessThanOrEqual(28);
+      expect(card.ruleHook.ruleChangeSummary.length, `${card.id} ruleChangeSummary <= 192`).toBeLessThanOrEqual(192);
+      expect(meta.detailSummary.length, `${card.id} detailSummary <= 165`).toBeLessThanOrEqual(165);
+      expect(devCopyRe.test(card.oneLiner), `${card.id} oneLiner clean`).toBe(false);
+      expect(devCopyRe.test(card.ruleHook.ruleChangeSummary), `${card.id} ruleChangeSummary clean`).toBe(false);
+      expect(devCopyRe.test(meta.detailSummary), `${card.id} detailSummary clean`).toBe(false);
+      expect(doc, `${card.id} oneLiner synced in docs/CARDS.md`).toContain(card.oneLiner);
+    }
+    expect(card37.oneLiner).toContain('+8%');
+    expect(card37.ruleHook.ruleChangeSummary).toContain('附 73 伤');
+    expect(card37.ruleHook.ruleChangeSummary).toContain('95–200');
+    expect(card37.ruleHook.ruleChangeSummary).toContain('60% 破甲');
+    expect(getCardVisualMeta(card37.id)!.detailSummary).toContain('108%');
+    expect(card30.oneLiner).toContain('+24%');
+    expect(card30.ruleHook.ruleChangeSummary).toContain('2.60 秒');
+    expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('2.6 秒');
+    expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('+24%');
+  });
 });
