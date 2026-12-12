@@ -7164,6 +7164,7 @@ export class AshtideScene extends Phaser.Scene {
   private _upgradeDetailBody: Phaser.GameObjects.Text | undefined;
   private upgradeDetailAppliedText = '';
   private upgradeDetailAppliedCompact: boolean | null = null;
+  private upgradeDetailAppliedTextRes = -1;
   private readonly cjkWrapCache = new Map<string, string>();
   private readonly textFontMetricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private _upgradeCardSlots: UpgradeCardSlot[] = [];
@@ -7927,6 +7928,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastArmoryOverlayPressedTargetId: string | null = null;
   private lastArmoryOverlayReadOnly: boolean | null = null;
   private lastArmoryStatsFooterScale = 1;
+  private lastShowcaseHintScale = 1;
   private lastPausedBackdropMode: 0 | 1 | 2 = 0;
   private lastPausedBackdropPhase: SimPhase | '' = '';
   private lastPausedBackdropTide = -1;
@@ -9694,6 +9696,8 @@ export class AshtideScene extends Phaser.Scene {
     const nextTextRes = computeTextResolution(zoomX, zoomY);
     if (nextTextRes !== this.textResolution) {
       this.textResolution = nextTextRes;
+      this.cjkWrapCache.clear();
+      this.textFontMetricsCache.clear();
       this.resetArmoryOverlayCache();
       this.resetUpgradeOverlayCache(true);
       this.resetPausedBackdropCache();
@@ -14132,6 +14136,7 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility = { ...this.accessibility, shakeEnabled: true, shakeIntensity: 1 };
     }
     this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
     this.showA11yToast(
       `震屏 ${this.formatAccessibilityLevel(this.accessibility.shakeEnabled, this.accessibility.shakeIntensity)}`,
     );
@@ -14188,6 +14193,7 @@ export class AshtideScene extends Phaser.Scene {
       this.setColorIfChanged(this.sweepCalloutLabel, syncedColor);
     }
     this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
     this.showA11yToast(
       `闪白 ${this.formatAccessibilityLevel(this.accessibility.flashEnabled, this.accessibility.flashIntensity)}`,
     );
@@ -31621,6 +31627,7 @@ export class AshtideScene extends Phaser.Scene {
     this._showcaseTitleLabel = undefined;
     this._showcaseDeliveryLabel = undefined;
     this._showcaseHintLabel = undefined;
+    this.lastShowcaseHintScale = 1;
     this._showcasePersonalityLabel = undefined;
     this._showcaseLaunchLabel = undefined;
     this._showcaseCloseLabel = undefined;
@@ -32236,6 +32243,7 @@ export class AshtideScene extends Phaser.Scene {
         .setDepth(67)
         .setScrollFactor(0)
         .setVisible(false);
+      this.lastShowcaseHintScale = 1;
 
       this._showcasePersonalityLabel = this.createManagedText(WORLD_WIDTH / 2, 586, '', {
         fontFamily,
@@ -53607,6 +53615,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.upgradeDetailAppliedText = '';
     this.upgradeDetailAppliedCompact = null;
+    this.upgradeDetailAppliedTextRes = -1;
     for (let i = 0; i < this._upgradeCardSlots.length; i += 1) {
       const slot = this._upgradeCardSlots[i]!;
       slot.summaryAppliedText = '';
@@ -54657,7 +54666,8 @@ export class AshtideScene extends Phaser.Scene {
       this.upgradeDetailBody.setPosition(panelX + 14, bodyY);
       if (
         this.upgradeDetailAppliedText !== detailMeta.detailSummary ||
-        this.upgradeDetailAppliedCompact !== layout.compact
+        this.upgradeDetailAppliedCompact !== layout.compact ||
+        this.upgradeDetailAppliedTextRes !== this.textResolution
       ) {
         let detailFs = layout.compact ? 11 : 12.5;
         let detailLs = layout.compact ? 1.5 : 3;
@@ -54786,6 +54796,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.upgradeDetailAppliedText = detailMeta.detailSummary;
         this.upgradeDetailAppliedCompact = layout.compact;
+        this.upgradeDetailAppliedTextRes = this.textResolution;
       }
       this.upgradeDetailBody.setVisible(true);
     } else {
@@ -56821,7 +56832,8 @@ export class AshtideScene extends Phaser.Scene {
     if (this.isPointInRect(px, py, launchRect)) {
       return 'launch';
     }
-    for (let i = 0; i < ARMORY_TURRET_SLOTS; i += 1) {
+    const turretSlotCount = Math.min(META_TURRET_UNLOCKS.length, ARMORY_TURRET_SLOTS);
+    for (let i = 0; i < turretSlotCount; i += 1) {
       if (this.isPointInRect(px, py, this.getArmoryTurretSlotRect(i))) {
         return `turret:${i}`;
       }
@@ -56831,7 +56843,8 @@ export class AshtideScene extends Phaser.Scene {
         return `card:${i}`;
       }
     }
-    for (let i = 0; i < ARMORY_BONUS_SLOTS; i += 1) {
+    const bonusSlotCount = Math.min(META_BONUSES.length, ARMORY_BONUS_SLOTS);
+    for (let i = 0; i < bonusSlotCount; i += 1) {
       if (this.isPointInRect(px, py, this.getArmoryBonusSlotRect(i))) {
         return `bonus:${i}`;
       }
@@ -56840,50 +56853,31 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private handleArmoryClick(px: number, py: number, isTouch = false): void {
-    const showcaseLaunchHitRect = isTouch ? TOUCH_SHOWCASE_LAUNCH_HIT_RECT : SHOWCASE_LAUNCH_BTN;
-    if (this.turretShowcase.isOpen() && this.isPointInRect(px, py, showcaseLaunchHitRect)) {
-      this.handleShowcaseLaunchAction(true);
-      return;
-    }
-    if (!this.turretShowcase.isOpen()) {
-      const turretSlotCount = Math.min(META_TURRET_UNLOCKS.length, ARMORY_TURRET_SLOTS);
-      for (let i = 0; i < turretSlotCount; i += 1) {
-        if (this.isPointInRect(px, py, this.getArmoryTurretSlotRect(i))) {
-          this.handleArmoryTurretAction(i, true);
-          return;
-        }
-      }
-      for (let i = 0; i < ARMORY_CARD_SLOTS; i += 1) {
-        if (this.isPointInRect(px, py, this.getArmoryCardSlotRect(i))) {
-          this.handleArmoryCardSlotAction(i);
-          return;
-        }
-      }
-      const bonusSlotCount = Math.min(META_BONUSES.length, ARMORY_BONUS_SLOTS);
-      for (let i = 0; i < bonusSlotCount; i += 1) {
-        if (this.isPointInRect(px, py, this.getArmoryBonusSlotRect(i))) {
-          this.handleArmoryBonusSlotAction(i);
-          return;
-        }
-      }
-    }
-    this.getMetaStore().syncFromStorage();
     if (this.turretShowcase.isOpen()) {
       const prevHitRect = isTouch ? TOUCH_SHOWCASE_PREV_HIT_RECT : SHOWCASE_PREV_BTN;
       if (this.isPointInRect(px, py, prevHitRect)) {
+        this.getMetaStore().syncFromStorage();
         this.stepTurretShowcase(-1);
         return;
       }
       const nextHitRect = isTouch ? TOUCH_SHOWCASE_NEXT_HIT_RECT : SHOWCASE_NEXT_BTN;
       if (this.isPointInRect(px, py, nextHitRect)) {
+        this.getMetaStore().syncFromStorage();
         this.stepTurretShowcase(1);
+        return;
+      }
+      const launchHitRect = isTouch ? TOUCH_SHOWCASE_LAUNCH_HIT_RECT : SHOWCASE_LAUNCH_BTN;
+      if (this.isPointInRect(px, py, launchHitRect)) {
+        this.handleShowcaseLaunchAction(true);
         return;
       }
       const closeHitRect = isTouch ? TOUCH_SHOWCASE_CLOSE_HIT_RECT : SHOWCASE_CLOSE_BTN;
       if (this.isPointInRect(px, py, closeHitRect)) {
+        this.getMetaStore().syncFromStorage();
         this.closeTurretShowcase();
         return;
       }
+      this.getMetaStore().syncFromStorage();
       if (this.isPointInRect(px, py, SHOWCASE_LANE_RECT)) {
         this.clearArmoryRestartConfirm();
         this.turretShowcase.setManualAim(px, py);
@@ -56895,6 +56889,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const previewHitRect = isTouch ? TOUCH_ARMORY_PREVIEW_HIT_RECT : ARMORY_PREVIEW_BTN;
     if (this.isPointInRect(px, py, previewHitRect)) {
+      this.getMetaStore().syncFromStorage();
       this.clearArmoryRestartConfirm();
       const selectedId = this.getSelectedArmoryTurretId();
       this.openTurretShowcase(selectedId, 'preview');
@@ -56904,6 +56899,7 @@ export class AshtideScene extends Phaser.Scene {
     const canResumeMidRun = this.canResumeMidRunFromArmory();
     const resumeHitRect = isTouch ? TOUCH_ARMORY_RESUME_HIT_RECT : ARMORY_RESUME_BTN;
     if (canResumeMidRun && this.isPointInRect(px, py, resumeHitRect)) {
+      this.getMetaStore().syncFromStorage();
       this.closeArmoryResumeRun(true);
       return;
     }
@@ -56916,10 +56912,33 @@ export class AshtideScene extends Phaser.Scene {
         ? TOUCH_ARMORY_LAUNCH_HIT_RECT
         : ARMORY_LAUNCH_BTN;
     if (this.isPointInRect(px, py, launchRect)) {
+      this.getMetaStore().syncFromStorage();
       this.requestArmoryLaunch(true);
       return;
     }
 
+    const turretSlotCount = Math.min(META_TURRET_UNLOCKS.length, ARMORY_TURRET_SLOTS);
+    for (let i = 0; i < turretSlotCount; i += 1) {
+      if (this.isPointInRect(px, py, this.getArmoryTurretSlotRect(i))) {
+        this.handleArmoryTurretAction(i, true);
+        return;
+      }
+    }
+    for (let i = 0; i < ARMORY_CARD_SLOTS; i += 1) {
+      if (this.isPointInRect(px, py, this.getArmoryCardSlotRect(i))) {
+        this.handleArmoryCardSlotAction(i);
+        return;
+      }
+    }
+    const bonusSlotCount = Math.min(META_BONUSES.length, ARMORY_BONUS_SLOTS);
+    for (let i = 0; i < bonusSlotCount; i += 1) {
+      if (this.isPointInRect(px, py, this.getArmoryBonusSlotRect(i))) {
+        this.handleArmoryBonusSlotAction(i);
+        return;
+      }
+    }
+
+    this.getMetaStore().syncFromStorage();
     this.clearArmoryRestartConfirm();
   }
 
@@ -57208,16 +57227,27 @@ export class AshtideScene extends Phaser.Scene {
       !saveFailedWarning &&
       this.showcaseInsufficientHintMs > 0 &&
       this.showcaseInsufficientHintText.length > 0;
-    this.setTextIfChanged(
-      this.showcaseHintLabel,
-      restartArmed
-        ? ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE
-        : saveFailedWarning
-          ? '⚠ 存档写入失败：本次解锁仅留当前会话'
-          : showInsufficientHint
-            ? this.showcaseInsufficientHintText
-            : actionState.hintText,
-    );
+    const hintText = restartArmed
+      ? ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE
+      : saveFailedWarning
+        ? '⚠ 存档写入失败：本次解锁仅留当前会话'
+        : showInsufficientHint
+          ? this.showcaseInsufficientHintText
+          : actionState.hintText;
+    this.setTextIfChanged(this.showcaseHintLabel, hintText);
+    const estHintW = estimateHudLabelWidthPx(hintText, 11);
+    const measuredHintW =
+      typeof this.showcaseHintLabel.width === 'number' &&
+      Number.isFinite(this.showcaseHintLabel.width) &&
+      this.showcaseHintLabel.width > 0
+        ? this.showcaseHintLabel.width
+        : 0;
+    const hintWidth = Math.max(estHintW, measuredHintW);
+    const hintTargetScale = hintWidth > 352 ? clamp(352 / hintWidth, 0.72, 1) : 1;
+    if (hintTargetScale !== this.lastShowcaseHintScale) {
+      this.lastShowcaseHintScale = hintTargetScale;
+      this.showcaseHintLabel.setScale?.(hintTargetScale);
+    }
     this.setColorIfChanged(
       this.showcaseHintLabel,
       restartArmed || saveFailedWarning
