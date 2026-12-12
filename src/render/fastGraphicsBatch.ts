@@ -270,6 +270,7 @@ interface FastBatchState {
   runTriEnd: Int32Array;
   runColor: Uint32Array;
   runAlpha: Float64Array;
+  runHasRect: Uint8Array;
   runCount: number;
   runCapacity: number;
 
@@ -329,6 +330,7 @@ interface FastBatchState {
   lowRunWatermarkFrames: number;
   lowSegWatermarkFrames: number;
   destroyed: boolean;
+  fillTriangleFn: MutablePhaserGraphicsLike['fillTriangle'] | null;
 
   readonly calcMat: ScratchMatrix;
   readonly legacyCamera: ScratchLegacyCamera;
@@ -349,6 +351,7 @@ export interface FastGraphicsBatchStats {
 }
 
 const INSTALLED_STATES = new WeakMap<object, FastBatchState>();
+const FAST_BATCH_STATE_SYM = Symbol('ashtideFastBatchState');
 const NOOP_ON_BATCH_CACHE = new WeakMap<object, boolean>();
 
 const SCRATCH_CAM_MAT: ScratchMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -369,6 +372,7 @@ function createInitialState(): FastBatchState {
     runTriEnd: new Int32Array(INITIAL_RUN_CAPACITY),
     runColor: new Uint32Array(INITIAL_RUN_CAPACITY),
     runAlpha: new Float64Array(INITIAL_RUN_CAPACITY),
+    runHasRect: new Uint8Array(INITIAL_RUN_CAPACITY),
     runCount: 0,
     runCapacity: INITIAL_RUN_CAPACITY,
 
@@ -428,6 +432,7 @@ function createInitialState(): FastBatchState {
     lowRunWatermarkFrames: 0,
     lowSegWatermarkFrames: 0,
     destroyed: false,
+    fillTriangleFn: null,
 
     calcMat: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
     legacyCamera: {
@@ -487,14 +492,17 @@ function growRuns(state: FastBatchState, neededRuns: number): boolean {
   const nextEnd = new Int32Array(nextCap);
   const nextColor = new Uint32Array(nextCap);
   const nextAlpha = new Float64Array(nextCap);
+  const nextHasRect = new Uint8Array(nextCap);
   if (state.runCount > 0) {
     nextEnd.set(state.runTriEnd.subarray(0, state.runCount));
     nextColor.set(state.runColor.subarray(0, state.runCount));
     nextAlpha.set(state.runAlpha.subarray(0, state.runCount));
+    nextHasRect.set(state.runHasRect.subarray(0, state.runCount));
   }
   state.runTriEnd = nextEnd;
   state.runColor = nextColor;
   state.runAlpha = nextAlpha;
+  state.runHasRect = nextHasRect;
   state.runCapacity = nextCap;
   return true;
 }
@@ -549,6 +557,7 @@ function commitFastRunSlow(state: FastBatchState, nextTriCount: number): boolean
     state.runColor[r] = color;
     state.runAlpha[r] = alpha;
     state.runTriEnd[r] = nextTriCount;
+    state.runHasRect[r] = 0;
     state.runCount = r + 1;
     state.segEnd[segCount - 1] = r + 1;
     state.activeFastRun = r;
@@ -565,6 +574,7 @@ function commitFastRunSlow(state: FastBatchState, nextTriCount: number): boolean
   state.runColor[r] = color;
   state.runAlpha[r] = alpha;
   state.runTriEnd[r] = nextTriCount;
+  state.runHasRect[r] = 0;
   state.runCount = r + 1;
 
   state.segKind[segCount] = SEG_FAST;
@@ -1212,12 +1222,14 @@ function emitFastRunRange(
   const e = calcMat.e;
   const f = calcMat.f;
   const isAxisAligned = b === 0 && c === 0;
+  const isIdentity = isAxisAligned && a === 1 && d === 1 && e === 0 && f === 0;
 
   const coords = state.triCoords;
   const triKinds = state.triIsRectHead;
   const runEnds = state.runTriEnd;
   const runColors = state.runColor;
   const runAlphas = state.runAlpha;
+  const runHasRect = state.runHasRect;
   const capacity = pipeline.vertexCapacity;
 
   let triCursor = startRun === 0 ? 0 : runEnds[startRun - 1]!;
@@ -1229,6 +1241,7 @@ function emitFastRunRange(
     }
 
     const packedTint = packTint(runColors[r]!, runAlphas[r]! * combinedAlpha);
+    const hasRect = runHasRect[r] !== 0;
 
     while (triCursor < runEnd) {
       if (pipeline.shouldFlush(3) || pipeline.vertexCount + 3 > capacity) {
@@ -1255,10 +1268,106 @@ function emitFastRunRange(
 
       let cOff = triCursor * 6;
       const cEnd = cOff + chunkTris * 6;
-      let tIdx = triCursor;
       let vOff = pipeline.vertexCount * 7;
 
-      if (isAxisAligned) {
+      if (!hasRect) {
+        if (isIdentity) {
+          while (cOff < cEnd) {
+            f32[vOff] = coords[cOff]!;
+            f32[vOff + 1] = coords[cOff + 1]!;
+            f32[vOff + 2] = 0;
+            f32[vOff + 3] = 0;
+            f32[vOff + 4] = unit;
+            f32[vOff + 5] = 2;
+            u32[vOff + 6] = packedTint;
+
+            f32[vOff + 7] = coords[cOff + 2]!;
+            f32[vOff + 8] = coords[cOff + 3]!;
+            f32[vOff + 9] = 0;
+            f32[vOff + 10] = 1;
+            f32[vOff + 11] = unit;
+            f32[vOff + 12] = 2;
+            u32[vOff + 13] = packedTint;
+
+            f32[vOff + 14] = coords[cOff + 4]!;
+            f32[vOff + 15] = coords[cOff + 5]!;
+            f32[vOff + 16] = 1;
+            f32[vOff + 17] = 1;
+            f32[vOff + 18] = unit;
+            f32[vOff + 19] = 2;
+            u32[vOff + 20] = packedTint;
+
+            cOff += 6;
+            vOff += 21;
+          }
+        } else if (isAxisAligned) {
+          while (cOff < cEnd) {
+            f32[vOff] = coords[cOff]! * a + e;
+            f32[vOff + 1] = coords[cOff + 1]! * d + f;
+            f32[vOff + 2] = 0;
+            f32[vOff + 3] = 0;
+            f32[vOff + 4] = unit;
+            f32[vOff + 5] = 2;
+            u32[vOff + 6] = packedTint;
+
+            f32[vOff + 7] = coords[cOff + 2]! * a + e;
+            f32[vOff + 8] = coords[cOff + 3]! * d + f;
+            f32[vOff + 9] = 0;
+            f32[vOff + 10] = 1;
+            f32[vOff + 11] = unit;
+            f32[vOff + 12] = 2;
+            u32[vOff + 13] = packedTint;
+
+            f32[vOff + 14] = coords[cOff + 4]! * a + e;
+            f32[vOff + 15] = coords[cOff + 5]! * d + f;
+            f32[vOff + 16] = 1;
+            f32[vOff + 17] = 1;
+            f32[vOff + 18] = unit;
+            f32[vOff + 19] = 2;
+            u32[vOff + 20] = packedTint;
+
+            cOff += 6;
+            vOff += 21;
+          }
+        } else {
+          while (cOff < cEnd) {
+            const x0 = coords[cOff]!;
+            const y0 = coords[cOff + 1]!;
+            const x1 = coords[cOff + 2]!;
+            const y1 = coords[cOff + 3]!;
+            const x2 = coords[cOff + 4]!;
+            const y2 = coords[cOff + 5]!;
+            cOff += 6;
+
+            f32[vOff] = x0 * a + y0 * c + e;
+            f32[vOff + 1] = x0 * b + y0 * d + f;
+            f32[vOff + 2] = 0;
+            f32[vOff + 3] = 0;
+            f32[vOff + 4] = unit;
+            f32[vOff + 5] = 2;
+            u32[vOff + 6] = packedTint;
+
+            f32[vOff + 7] = x1 * a + y1 * c + e;
+            f32[vOff + 8] = x1 * b + y1 * d + f;
+            f32[vOff + 9] = 0;
+            f32[vOff + 10] = 1;
+            f32[vOff + 11] = unit;
+            f32[vOff + 12] = 2;
+            u32[vOff + 13] = packedTint;
+
+            f32[vOff + 14] = x2 * a + y2 * c + e;
+            f32[vOff + 15] = x2 * b + y2 * d + f;
+            f32[vOff + 16] = 1;
+            f32[vOff + 17] = 1;
+            f32[vOff + 18] = unit;
+            f32[vOff + 19] = 2;
+            u32[vOff + 20] = packedTint;
+
+            vOff += 21;
+          }
+        }
+      } else if (isAxisAligned) {
+        let tIdx = triCursor;
         while (cOff < cEnd) {
           const x0 = coords[cOff]!;
           const y0 = coords[cOff + 1]!;
@@ -1298,6 +1407,7 @@ function emitFastRunRange(
           vOff += 21;
         }
       } else {
+        let tIdx = triCursor;
         while (cOff < cEnd) {
           const x0 = coords[cOff]!;
           const y0 = coords[cOff + 1]!;
@@ -1607,6 +1717,10 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
 
   const state = createInitialState();
   INSTALLED_STATES.set(gfx, state);
+  Object.defineProperty(gfx, FAST_BATCH_STATE_SYM, {
+    value: state,
+    configurable: true,
+  });
 
   const origRenderWebGL: RenderWebGLFn = gfx.renderWebGL;
   const origRenderCanvas: RenderCanvasFn | null =
@@ -1692,6 +1806,7 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
         if (state.activeFastRun >= 0) {
           state.triCount = nextTriCount;
           state.runTriEnd[state.activeFastRun] = nextTriCount;
+          state.runHasRect[state.activeFastRun] = 1;
           if (state.hasLivePath) {
             state.pathInterruptedByFast = true;
           }
@@ -1699,6 +1814,7 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
         }
         if (commitFastRunSlow(state, nextTriCount)) {
           state.triCount = nextTriCount;
+          state.runHasRect[state.activeFastRun] = 1;
           if (state.hasLivePath) {
             state.pathInterruptedByFast = true;
           }
@@ -1742,6 +1858,7 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
           state.runTriEnd = new Int32Array(SHRINK_RESET_RUNS);
           state.runColor = new Uint32Array(SHRINK_RESET_RUNS);
           state.runAlpha = new Float64Array(SHRINK_RESET_RUNS);
+          state.runHasRect = new Uint8Array(SHRINK_RESET_RUNS);
           state.runCapacity = SHRINK_RESET_RUNS;
           state.lowRunWatermarkFrames = 0;
         }
@@ -1998,7 +2115,7 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     return gfx;
   };
 
-  gfx.fillTriangle = function fillTriangleFast(
+  const fillTriangleFast = function fillTriangleFast(
     x0: number,
     y0: number,
     x1: number,
@@ -2010,22 +2127,21 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       return gfx;
     }
 
-    const fastTriEligible =
+    if (
       state.canFastWrite &&
-      Number.isFinite(x0) &&
-      Number.isFinite(y0) &&
-      Number.isFinite(x1) &&
-      Number.isFinite(y1) &&
-      Number.isFinite(x2) &&
-      Number.isFinite(y2) &&
+      typeof x0 === 'number' &&
+      typeof y0 === 'number' &&
+      typeof x1 === 'number' &&
+      typeof y1 === 'number' &&
+      typeof x2 === 'number' &&
+      typeof y2 === 'number' &&
       Math.abs(x0) <= FAST_RECT_MAX_COORD &&
       Math.abs(y0) <= FAST_RECT_MAX_COORD &&
       Math.abs(x1) <= FAST_RECT_MAX_COORD &&
       Math.abs(y1) <= FAST_RECT_MAX_COORD &&
       Math.abs(x2) <= FAST_RECT_MAX_COORD &&
-      Math.abs(y2) <= FAST_RECT_MAX_COORD;
-
-    if (fastTriEligible) {
+      Math.abs(y2) <= FAST_RECT_MAX_COORD
+    ) {
       const triIdx = state.triCount;
       const nextTriCount = triIdx + 1;
       const hasTriRoom =
@@ -2066,6 +2182,8 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     }
     return gfx;
   };
+  gfx.fillTriangle = fillTriangleFast;
+  state.fillTriangleFn = fillTriangleFast;
 
   gfx.fillRect = recordFillRect;
 
@@ -2716,8 +2834,10 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     state.runTriEnd = EMPTY_I32;
     state.runColor = EMPTY_U32;
     state.runAlpha = EMPTY_F64;
+    state.runHasRect = EMPTY_U8;
     state.runCount = 0;
     state.runCapacity = 0;
+    state.fillTriangleFn = null;
 
     state.segKind = EMPTY_U8;
     state.segStart = EMPTY_I32;
@@ -2805,4 +2925,239 @@ export function getFastWebGLGraphicsBatchStats(gfx: unknown): FastGraphicsBatchS
     hasCanvasTransform: state.hasCanvasTransform,
     mustMaterializeWebGL: state.mustMaterializeWebGL,
   };
+}
+
+function resolveDirectFastBatchState(gfx: unknown): FastBatchState | null {
+  if (gfx === null || typeof gfx !== 'object') {
+    return null;
+  }
+  const candidate = gfx as {
+    readonly [FAST_BATCH_STATE_SYM]?: FastBatchState;
+    readonly fillTriangle?: unknown;
+  };
+  const state = candidate[FAST_BATCH_STATE_SYM];
+  if (
+    !state ||
+    state.destroyed ||
+    !state.canFastWrite ||
+    candidate.fillTriangle !== state.fillTriangleFn
+  ) {
+    return null;
+  }
+  return state;
+}
+
+/**
+ * Direct zero-GC fast-batch emitter for a 4-vertex quad split into triangles
+ * `(x0,y0,x1,y1,x2,y2)` and `(x0,y0,x2,y2,x3,y3)`.
+ * Returns `false` (leaving state untouched) on non-fast, spied, destroyed, non-finite, or
+ * out-of-range inputs so callers fall back cleanly to standard `g.fillTriangle(...)`.
+ */
+export function tryFillQuadFastBatch(
+  gfx: unknown,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): boolean {
+  const state = resolveDirectFastBatchState(gfx);
+  if (
+    state === null ||
+    typeof x0 !== 'number' ||
+    typeof y0 !== 'number' ||
+    typeof x1 !== 'number' ||
+    typeof y1 !== 'number' ||
+    typeof x2 !== 'number' ||
+    typeof y2 !== 'number' ||
+    typeof x3 !== 'number' ||
+    typeof y3 !== 'number' ||
+    !(Math.abs(x0) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y0) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x1) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y1) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x2) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y2) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x3) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y3) <= FAST_RECT_MAX_COORD)
+  ) {
+    return false;
+  }
+  const triIdx = state.triCount;
+  const nextTriCount = triIdx + 2;
+  if (nextTriCount > state.triCapacity && !growTriCoords(state, nextTriCount)) {
+    return false;
+  }
+  const coords = state.triCoords;
+  const off = triIdx * 6;
+  coords[off] = x0;
+  coords[off + 1] = y0;
+  coords[off + 2] = x1;
+  coords[off + 3] = y1;
+  coords[off + 4] = x2;
+  coords[off + 5] = y2;
+  coords[off + 6] = x0;
+  coords[off + 7] = y0;
+  coords[off + 8] = x2;
+  coords[off + 9] = y2;
+  coords[off + 10] = x3;
+  coords[off + 11] = y3;
+  state.triIsRectHead[triIdx] = TRI_KIND_NORMAL;
+  state.triIsRectHead[triIdx + 1] = TRI_KIND_NORMAL;
+  if (state.activeFastRun >= 0) {
+    state.triCount = nextTriCount;
+    state.runTriEnd[state.activeFastRun] = nextTriCount;
+  } else {
+    if (!commitFastRunSlow(state, nextTriCount)) {
+      return false;
+    }
+    state.triCount = nextTriCount;
+  }
+  if (state.hasLivePath) {
+    state.pathInterruptedByFast = true;
+  }
+  return true;
+}
+
+/**
+ * Direct zero-GC fast-batch emitter for an N-vertex convex polygon fanned from `(verts[0], verts[1])`.
+ * Emits bit-for-bit identical triangles to `for (i = 1; i < count - 1; i++) g.fillTriangle(...)`.
+ */
+export function tryFillConvexPolyFanFastBatch(
+  gfx: unknown,
+  verts: ArrayLike<number>,
+  count: number,
+): boolean {
+  const state = resolveDirectFastBatchState(gfx);
+  if (state === null || !Number.isInteger(count) || count < 3 || verts.length < count * 2) {
+    return false;
+  }
+  const coordCount = count * 2;
+  for (let i = 0; i < coordCount; i += 1) {
+    const v = verts[i]!;
+    if (typeof v !== 'number' || !(Math.abs(v) <= FAST_RECT_MAX_COORD)) {
+      return false;
+    }
+  }
+  const triIdx = state.triCount;
+  const nextTriCount = triIdx + (count - 2);
+  if (nextTriCount > state.triCapacity && !growTriCoords(state, nextTriCount)) {
+    return false;
+  }
+  const coords = state.triCoords;
+  const kinds = state.triIsRectHead;
+  const x0 = verts[0]!;
+  const y0 = verts[1]!;
+  let off = triIdx * 6;
+  let k = triIdx;
+  const vEnd = coordCount - 2;
+  for (let vi = 2; vi < vEnd; vi += 2) {
+    coords[off] = x0;
+    coords[off + 1] = y0;
+    coords[off + 2] = verts[vi]!;
+    coords[off + 3] = verts[vi + 1]!;
+    coords[off + 4] = verts[vi + 2]!;
+    coords[off + 5] = verts[vi + 3]!;
+    kinds[k] = TRI_KIND_NORMAL;
+    off += 6;
+    k += 1;
+  }
+  if (state.activeFastRun >= 0) {
+    state.triCount = nextTriCount;
+    state.runTriEnd[state.activeFastRun] = nextTriCount;
+  } else {
+    if (!commitFastRunSlow(state, nextTriCount)) {
+      return false;
+    }
+    state.triCount = nextTriCount;
+  }
+  if (state.hasLivePath) {
+    state.pathInterruptedByFast = true;
+  }
+  return true;
+}
+
+/**
+ * Direct zero-GC fast-batch emitter for an N-vertex star polygon fanned around `(cx, cy)`.
+ * Emits bit-for-bit identical triangles to looping `g.fillTriangle(cx, cy, prev, next)` around the ring.
+ */
+export function tryFillStarPolyFastBatch(
+  gfx: unknown,
+  cx: number,
+  cy: number,
+  verts: ArrayLike<number>,
+  count: number,
+): boolean {
+  const state = resolveDirectFastBatchState(gfx);
+  if (
+    state === null ||
+    !Number.isInteger(count) ||
+    count < 3 ||
+    verts.length < count * 2 ||
+    typeof cx !== 'number' ||
+    typeof cy !== 'number' ||
+    !(Math.abs(cx) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(cy) <= FAST_RECT_MAX_COORD)
+  ) {
+    return false;
+  }
+  const coordCount = count * 2;
+  for (let i = 0; i < coordCount; i += 1) {
+    const v = verts[i]!;
+    if (typeof v !== 'number' || !(Math.abs(v) <= FAST_RECT_MAX_COORD)) {
+      return false;
+    }
+  }
+  const triIdx = state.triCount;
+  const nextTriCount = triIdx + count;
+  if (nextTriCount > state.triCapacity && !growTriCoords(state, nextTriCount)) {
+    return false;
+  }
+  const coords = state.triCoords;
+  const kinds = state.triIsRectHead;
+  const firstX = verts[0]!;
+  const firstY = verts[1]!;
+  let px = firstX;
+  let py = firstY;
+  let off = triIdx * 6;
+  let k = triIdx;
+  for (let vi = 2; vi < coordCount; vi += 2) {
+    const nx = verts[vi]!;
+    const ny = verts[vi + 1]!;
+    coords[off] = cx;
+    coords[off + 1] = cy;
+    coords[off + 2] = px;
+    coords[off + 3] = py;
+    coords[off + 4] = nx;
+    coords[off + 5] = ny;
+    kinds[k] = TRI_KIND_NORMAL;
+    px = nx;
+    py = ny;
+    off += 6;
+    k += 1;
+  }
+  coords[off] = cx;
+  coords[off + 1] = cy;
+  coords[off + 2] = px;
+  coords[off + 3] = py;
+  coords[off + 4] = firstX;
+  coords[off + 5] = firstY;
+  kinds[k] = TRI_KIND_NORMAL;
+
+  if (state.activeFastRun >= 0) {
+    state.triCount = nextTriCount;
+    state.runTriEnd[state.activeFastRun] = nextTriCount;
+  } else {
+    if (!commitFastRunSlow(state, nextTriCount)) {
+      return false;
+    }
+    state.triCount = nextTriCount;
+  }
+  if (state.hasLivePath) {
+    state.pathInterruptedByFast = true;
+  }
+  return true;
 }

@@ -1,11 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TURRET_DELIVERIES, type TurretDelivery } from '../src/data/types.ts';
 import {
+  DEFAULT_ACCESSIBILITY,
   createTurretMuzzleFlashScratch,
   drawTurretMuzzleFlash,
+  type AccessibilitySettings,
   type MuzzleFlashGraphicsLike,
   type TurretMuzzleFlashOptions,
 } from '../src/render/index.ts';
+import { TURRET_X, type SimState } from '../src/sim/index.ts';
 
 // ---------------------------------------------------------------------------
 // Phaser mock for live AshtideScene.drawTurret integration tests
@@ -49,6 +52,7 @@ const { MockSceneBase } = vi.hoisted(() => {
   }
 
   interface TriRecord {
+    readonly order: number;
     readonly color: number;
     readonly alpha: number;
     readonly x0: number;
@@ -62,6 +66,7 @@ const { MockSceneBase } = vi.hoisted(() => {
   class RecordedGraphics {
     public currentColor = 0;
     public currentAlpha = 1;
+    public seq = 0;
     public triangles: TriRecord[] = [];
     public fillCalls: Array<{ color: number; alpha: number }> = [];
     public strokePathCalls = 0;
@@ -70,6 +75,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public setDepth(): this { return this; }
     public setScrollFactor(): this { return this; }
     public clear(): this {
+      this.seq = 0;
       this.triangles = [];
       this.fillCalls = [];
       this.strokePathCalls = 0;
@@ -83,8 +89,15 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public lineStyle(): this { return this; }
-    public fillRect(): this { return this; }
+    public fillRect(): this { this.seq += 1; return this; }
     public strokeRect(): this { return this; }
+    public fillRoundedRect(): this { return this; }
+    public strokeRoundedRect(): this { return this; }
+    public fillCircle(): this { return this; }
+    public strokeCircle(): this { return this; }
+    public strokeTriangle(): this { return this; }
+    public lineBetween(): this { return this; }
+    public arc(): this { return this; }
     public fillTriangle(
       x0: number,
       y0: number,
@@ -94,6 +107,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       y2: number,
     ): this {
       this.triangles.push({
+        order: this.seq++,
         color: this.currentColor,
         alpha: this.currentAlpha,
         x0,
@@ -169,6 +183,13 @@ const { MockSceneBase } = vi.hoisted(() => {
   class MockSceneBase {
     public readonly events = new Emitter();
     public readonly keysByCode = new Map<number, StubKey>();
+    public readonly time = { now: 1000 };
+    public readonly game = {
+      canvas: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    };
     public readonly scale = {
       width: 540,
       height: 960,
@@ -214,6 +235,11 @@ const { MockSceneBase } = vi.hoisted(() => {
             this.keysByCode.set(code, k);
           }
           return k;
+        },
+        resetKeys: () => {
+          for (const k of this.keysByCode.values()) {
+            k.isDown = false;
+          }
         },
       },
     };
@@ -1119,5 +1145,392 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
     expect(offWg.triangles).toHaveLength(0);
     expect(offC2d.fillCalls, 'P3: completely off-clip Canvas2D muzzle emits 0 orphan fillStyle calls').toHaveLength(0);
     expect(offC2d.polys).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live AshtideScene.drawTurret() Plan-A 2-Pass 6-Turret Bespoke Muzzle Flash
+// ---------------------------------------------------------------------------
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+interface LiveMuzzleSceneProbe {
+  events: { emit(ev: string): void };
+  create(): void;
+  startNewRun(seed?: number): void;
+  getMetaStore(): {
+    resetForTesting(state: Record<string, unknown>): void;
+  };
+  sim: SimState;
+  accessibility: AccessibilitySettings;
+  armoryOpen: boolean;
+  prefersReducedMotion: boolean;
+  breachFlashMs: number;
+  aegisDischargeFlashMs: number;
+  muzzleFlash: {
+    x: number;
+    y: number;
+    angle: number;
+    remainingMs: number;
+    totalMs: number;
+    inRedline: boolean;
+    bright: boolean;
+  };
+  worldGfx: {
+    clear(): void;
+    strokePathCalls: number;
+    triangles: Array<{
+      order: number;
+      color: number;
+      alpha: number;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }>;
+  };
+  fxGfx: {
+    clear(): void;
+    strokePathCalls: number;
+    fillPathCalls: number;
+    triangles: Array<{
+      order: number;
+      color: number;
+      alpha: number;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }>;
+    fillCalls: Array<{ color: number; alpha: number }>;
+  };
+  drawTurret(
+    g: unknown,
+    fx: unknown,
+    aimAngle: number,
+    recoilOffset: number,
+    renderAlpha?: number,
+    allowLocalJitter?: boolean,
+  ): void;
+}
+
+describe('P2-6 Live AshtideScene.drawTurret() Plan-A 2-Pass 6-Turret Bespoke Muzzle Flash Integration', () => {
+  const scenes: LiveMuzzleSceneProbe[] = [];
+  afterEach(() => {
+    while (scenes.length > 0) {
+      const sc = scenes.pop()!;
+      try {
+        sc.events.emit('shutdown');
+      } catch {
+        // ignore cleanup noise
+      }
+    }
+  });
+
+  function mountScene(): LiveMuzzleSceneProbe {
+    const s = new AshtideScene() as unknown as LiveMuzzleSceneProbe;
+    s.getMetaStore().resetForTesting({
+      ash: 20,
+      totalAshEarned: 20,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.create();
+    s.startNewRun(26001);
+    s.sim.phase = 'combat';
+    s.sim.ashers.length = 0;
+    s.sim.projectiles.length = 0;
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    s.sim.turret.inRedlineZone = false;
+    s.armoryOpen = false;
+    s.prefersReducedMotion = false;
+    s.breachFlashMs = 0;
+    s.aegisDischargeFlashMs = 0;
+    scenes.push(s);
+    return s;
+  }
+
+  it('renders 6 distinct bespoke turret muzzle silhouettes in live drawTurret() with strict Plan-A 2-Pass backing<fg, >=6 core tris, 0 WebGL strokePath, and unbacked <=0.14 throttled cap', () => {
+    const s = mountScene();
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+
+    const signatures = new Map<
+      TurretDelivery,
+      {
+        backCount: number;
+        outerCount: number;
+        coreCount: number;
+        spanX: number;
+        spanY: number;
+        asymmetry: number;
+      }
+    >();
+
+    for (const delivery of TURRET_DELIVERIES) {
+      (s.sim.turret.spec as { delivery: TurretDelivery }).delivery = delivery;
+      s.muzzleFlash = {
+        x: TURRET_X,
+        y: s.sim.turret.y - 34,
+        angle: -Math.PI / 2,
+        remainingMs: 52,
+        totalMs: 52,
+        inRedline: false,
+        bright: true,
+      };
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0, 1, false);
+
+      expect(s.worldGfx.strokePathCalls, `${delivery} WebGL worldGfx 0 strokePath`).toBe(0);
+      expect(s.fxGfx.strokePathCalls, `${delivery} WebGL fxGfx 0 strokePath`).toBe(0);
+      expect(s.fxGfx.fillPathCalls, `${delivery} WebGL fxGfx 0 fillPath`).toBe(0);
+
+      const backTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+      const outerTris = s.fxGfx.triangles.filter((t) => t.color === 0xf59e0b);
+      const coreTris = s.fxGfx.triangles.filter((t) => t.color === 0xffffff);
+
+      expect(backTris.length, `${delivery} emits Pass-1 dark backing tris`).toBeGreaterThanOrEqual(2);
+      expect(outerTris.length, `${delivery} emits Pass-2 outer tris`).toBeGreaterThanOrEqual(2);
+      expect(coreTris.length, `${delivery} emits >= 6 bright core tris for audit-r101`).toBeGreaterThanOrEqual(6);
+      expect(
+        Math.max(...backTris.map((t) => t.order)),
+        `${delivery} ALL Pass-1 dark backings precede ALL Pass-2 outer tris`,
+      ).toBeLessThan(Math.min(...outerTris.map((t) => t.order)));
+      expect(
+        Math.max(...outerTris.map((t) => t.order)),
+        `${delivery} ALL outer tris precede ALL bright core tris`,
+      ).toBeLessThan(Math.min(...coreTris.map((t) => t.order)));
+
+      // Exact audit-r83 color/alpha contract at Flash=100%
+      expect(backTris[0]!.alpha).toBeCloseTo(0.9, 5);
+      expect(outerTris[0]!.alpha).toBeCloseTo(0.96, 5);
+      expect(coreTris[0]!.alpha).toBeCloseTo(0.96, 5);
+
+      const xs = outerTris.flatMap((t) => [t.x0, t.x1, t.x2]);
+      const ys = outerTris.flatMap((t) => [t.y0, t.y1, t.y2]);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      const leftReach = TURRET_X - minX;
+      const rightReach = maxX - TURRET_X;
+      signatures.set(delivery, {
+        backCount: backTris.length,
+        outerCount: outerTris.length,
+        coreCount: coreTris.length,
+        spanX: maxX - minX,
+        spanY: maxY - minY,
+        asymmetry: Math.abs(rightReach - leftReach),
+      });
+
+      // Cadence-throttled (!bright) mode: 0 dark backing, 0 white core, outer alpha strictly <= 0.14
+      s.muzzleFlash.bright = false;
+      s.worldGfx.clear();
+      s.fxGfx.clear();
+      s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0, 1, false);
+      expect(s.fxGfx.triangles.filter((t) => t.color === 0x0d1015), `${delivery} !bright has 0 dark backing`).toHaveLength(0);
+      expect(s.fxGfx.triangles.filter((t) => t.color === 0xffffff), `${delivery} !bright has 0 white core`).toHaveLength(0);
+      const throttledOuter = s.fxGfx.triangles.filter((t) => t.color === 0xd99226);
+      expect(throttledOuter.length, `${delivery} !bright renders bespoke outer silhouette`).toBeGreaterThanOrEqual(2);
+      expect(throttledOuter[0]!.alpha).toBeCloseTo(0.14, 5);
+    }
+
+    // Geometric uniqueness proof across all 6 canonical turret deliveries in live AshtideScene:
+    const rapid = signatures.get('rapid_stream')!;
+    const pierce = signatures.get('pierce_slug')!;
+    const scatter = signatures.get('breach_scatter')!;
+    const lance = signatures.get('escalating_lance')!;
+    const mortar = signatures.get('delayed_mortar')!;
+    const blade = signatures.get('returning_blade')!;
+
+    expect(lance.spanY, 'escalating_lance railgun spear is > 1.8x taller than rapid_stream').toBeGreaterThan(rapid.spanY * 1.8);
+    expect(pierce.spanX, 'pierce_slug twin-baffle side ports are > 2.2x wider than rapid_stream').toBeGreaterThan(rapid.spanX * 2.2);
+    expect(scatter.outerCount, 'breach_scatter 3-petal bloom emits 6 outer tris vs rapid_stream 2').toBe(6);
+    expect(mortar.outerCount, 'delayed_mortar cupped crown + outer halo emits multi-segment arc strips').toBeGreaterThanOrEqual(16);
+    expect(blade.asymmetry, 'returning_blade rotary launch crescent is distinctly asymmetric').toBeGreaterThan(2.5);
+    expect(rapid.outerCount, 'rapid_stream stays compact 2-tri needle diamond').toBe(2);
+  });
+
+  it('[R1 Audit P1-1, P1-2, P1-3, P2-5, P2-6] enforces 100% Pass-1 dark backing enclosure of bright cores, fail-closed/clamped overrides, small-scale bit-identity, and unclipped small-scale !bright AABB', () => {
+    // Point-in-triangle union helper for exact Pass-1 backing coverage of foreground & core vertices
+    const pointInTri = (
+      px: number,
+      py: number,
+      t: { x0: number; y0: number; x1: number; y1: number; x2: number; y2: number },
+    ): boolean => {
+      const d1 = (px - t.x1) * (t.y0 - t.y1) - (t.x0 - t.x1) * (py - t.y1);
+      const d2 = (px - t.x2) * (t.y1 - t.y2) - (t.x1 - t.x2) * (py - t.y2);
+      const d3 = (px - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (py - t.y0);
+      const hasNeg = d1 < -1e-4 || d2 < -1e-4 || d3 < -1e-4;
+      const hasPos = d1 > 1e-4 || d2 > 1e-4 || d3 > 1e-4;
+      return !(hasNeg && hasPos);
+    };
+
+    // P1-1: Across ALL 6 deliveries × scales [1.0, 1.64] × flashIntensity [0.01, 0.5, 1.0],
+    // EVERY bright core vertex AND centroid MUST lie strictly inside the Pass-1 dark backing union!
+    for (const delivery of TURRET_DELIVERIES) {
+      for (const scale of [1.0, 1.64]) {
+        for (const fi of [0.01, 0.5, 1.0]) {
+          const wgBack = new WebGLRecordingGfx();
+          const wgFg = new WebGLRecordingGfx();
+          const base = makeOpts({
+            delivery,
+            x: 270,
+            y: 800,
+            angle: -Math.PI / 2,
+            progress: 1,
+            scale,
+            inRedline: scale > 1.2,
+            flashVisible: true,
+            flashIntensity: fi,
+            bright: true,
+            smoothMorph: true,
+          });
+          drawTurretMuzzleFlash(wgBack, {
+            ...base,
+            passMode: 'backing',
+            backingPadPx: 2,
+            backingColor: 0x0d1015,
+            backingAlpha: 0.9,
+          });
+          drawTurretMuzzleFlash(wgFg, {
+            ...base,
+            passMode: 'foreground',
+            coreAlphaOverride: 0.96 * fi,
+          });
+          const coreHex = scale > 1.2 ? 0xfde047 : 0xffffff;
+          const coreTris = wgFg.triangles.filter((t) => t.color === coreHex);
+          expect(coreTris.length, `${delivery} s=${scale} fi=${fi} emits core`).toBeGreaterThanOrEqual(6);
+          for (const ct of coreTris) {
+            const pts: Array<[number, number]> = [
+              [ct.x0, ct.y0],
+              [ct.x1, ct.y1],
+              [ct.x2, ct.y2],
+              [(ct.x0 + ct.x1 + ct.x2) / 3, (ct.y0 + ct.y1 + ct.y2) / 3],
+            ];
+            for (const [px, py] of pts) {
+              const covered = wgBack.triangles.some((bt) => pointInTri(px, py, bt));
+              expect(
+                covered,
+                `P1-1: ${delivery} s=${scale} fi=${fi} core pt (${px.toFixed(2)},${py.toFixed(2)}) must be covered by Pass-1 backing`,
+              ).toBe(true);
+            }
+          }
+        }
+      }
+    }
+
+    // P1-2: Non-finite / zero overrides fail CLOSED (never fall back to bright default), and finite > 1 clamps to 1.0
+    const wgNanCore = new WebGLRecordingGfx();
+    drawTurretMuzzleFlash(wgNanCore, {
+      ...makeOpts({ delivery: 'rapid_stream', flashVisible: true, flashIntensity: 1, bright: true }),
+      passMode: 'foreground',
+      coreAlphaOverride: Number.NaN,
+    });
+    expect(wgNanCore.triangles.filter((t) => t.color === 0xffffff), 'P1-2: coreAlphaOverride=NaN fails closed').toHaveLength(0);
+
+    const wgNanBack = new WebGLRecordingGfx();
+    drawTurretMuzzleFlash(wgNanBack, {
+      ...makeOpts({ delivery: 'rapid_stream', flashVisible: true, flashIntensity: 1, bright: true }),
+      passMode: 'backing',
+      backingAlpha: Number.NaN,
+    });
+    expect(wgNanBack.triangles, 'P1-2: backingAlpha=NaN fails closed').toHaveLength(0);
+
+    const wgZeroOuterOnly = new WebGLRecordingGfx();
+    drawTurretMuzzleFlash(wgZeroOuterOnly, {
+      ...makeOpts({ delivery: 'rapid_stream', flashVisible: true, flashIntensity: 1, bright: true }),
+      passMode: 'foreground',
+      outerAlphaOverride: 0,
+    });
+    expect(wgZeroOuterOnly.triangles, 'P1-2: outerAlphaOverride=0 without outerColorOverride fails closed').toHaveLength(0);
+
+    const wgOver1 = new WebGLRecordingGfx();
+    drawTurretMuzzleFlash(wgOver1, {
+      ...makeOpts({ delivery: 'rapid_stream', flashVisible: true, flashIntensity: 1, bright: true }),
+      passMode: 'foreground',
+      outerAlphaOverride: 2.5,
+      coreAlphaOverride: 1.8,
+    });
+    for (const c of wgOver1.fillCalls) {
+      expect(c.alpha, 'P1-2: override alpha > 1 clamped to <= 1').toBeLessThanOrEqual(1);
+    }
+
+    // P1-3: Small-scale pierce_slug (scale=0.05, progress=0.1) preserves un-inverted side-port quads & arc backing never exceeds fg rIn
+    const wgTinyPierce = new WebGLRecordingGfx();
+    drawTurretMuzzleFlash(wgTinyPierce, makeOpts({ delivery: 'pierce_slug', scale: 0.05, progress: 0.1, flashVisible: false, flashIntensity: 0 }));
+    for (const t of wgTinyPierce.triangles) {
+      const area2 = Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0));
+      expect(Number.isFinite(area2), 'P1-3 tiny pierce_slug finite area').toBe(true);
+    }
+    // Check that side-port inner lateral x is strictly closer to mx=270 than outer lateral x (not inverted > portEndLat!)
+    const sidePortTris = wgTinyPierce.triangles.slice(2);
+    expect(sidePortTris.length).toBe(4);
+    const maxLat = Math.max(...sidePortTris.flatMap((t) => [Math.abs(t.x0 - 270), Math.abs(t.x1 - 270), Math.abs(t.x2 - 270)]));
+    expect(maxLat, 'P1-3: tiny pierce_slug side-port stays <= portEndLat (no 0.5px inversion)').toBeLessThan(0.35);
+
+    const wgTinyMortarBack = new WebGLRecordingGfx();
+    const wgTinyMortarFg = new WebGLRecordingGfx();
+    const tinyMortarBase = makeOpts({ delivery: 'delayed_mortar', scale: 0.2, progress: 0.05, flashVisible: false, flashIntensity: 0 });
+    drawTurretMuzzleFlash(wgTinyMortarBack, { ...tinyMortarBase, passMode: 'backing', backingPadPx: 2 });
+    drawTurretMuzzleFlash(wgTinyMortarFg, { ...tinyMortarBase, passMode: 'foreground' });
+    for (const ft of wgTinyMortarFg.triangles) {
+      for (const [px, py] of [[ft.x0, ft.y0], [ft.x1, ft.y1], [ft.x2, ft.y2]] as const) {
+        expect(
+          wgTinyMortarBack.triangles.some((bt) => pointInTri(px, py, bt)),
+          `P1-3: tiny delayed_mortar fg vertex (${px.toFixed(3)},${py.toFixed(3)}) covered by backing`,
+        ).toBe(true);
+      }
+    }
+
+    // P2-5: Small-scale !bright rapid_stream with smoothMorph & clipBounds covering mx,my-5 is NOT falsely culled by unscaled +5px offset
+    const wgSmallClip = new WebGLRecordingGfx();
+    drawTurretMuzzleFlash(wgSmallClip, {
+      ...makeOpts({
+        delivery: 'rapid_stream',
+        x: 270,
+        y: 800,
+        angle: -Math.PI / 2,
+        scale: 0.2,
+        progress: 0.01,
+        bright: false,
+        flashVisible: false,
+        flashIntensity: 0,
+        clipBounds: { minX: 250, maxX: 290, minY: 790, maxY: 796.5 },
+      }),
+      smoothMorph: true,
+      passMode: 'foreground',
+      outerColorOverride: 0xd99226,
+      outerAlphaOverride: 0.14,
+    });
+    expect(wgSmallClip.triangles.length, 'P2-5: small-scale !bright rapid_stream inside clipBounds is not falsely culled').toBeGreaterThan(0);
+
+    // P2-6: explicit backingPadPx: 0 preserves 0 pad (matches foreground bbox) & scratch initializes all optional keys monomorphically
+    const wgPad0 = new WebGLRecordingGfx();
+    const wgFgRef = new WebGLRecordingGfx();
+    const pad0Base = makeOpts({ delivery: 'rapid_stream', progress: 1, scale: 1, flashVisible: false, flashIntensity: 0 });
+    drawTurretMuzzleFlash(wgPad0, { ...pad0Base, passMode: 'backing', backingPadPx: 0 });
+    drawTurretMuzzleFlash(wgFgRef, { ...pad0Base, passMode: 'foreground' });
+    expect(
+      wgPad0.triangles.map((t) => [t.x0, t.y0, t.x1, t.y1, t.x2, t.y2]),
+      'P2-6: backingPadPx: 0 matches foreground coordinates exactly (not coerced to 2)',
+    ).toEqual(wgFgRef.triangles.map((t) => [t.x0, t.y0, t.x1, t.y1, t.x2, t.y2]));
+
+    const scratch = createTurretMuzzleFlashScratch();
+    for (const key of [
+      'passMode',
+      'backingPadPx',
+      'backingColor',
+      'backingAlpha',
+      'outerColorOverride',
+      'outerAlphaOverride',
+      'coreAlphaOverride',
+      'smoothMorph',
+    ]) {
+      expect(Object.prototype.hasOwnProperty.call(scratch, key), `P2-6 scratch has monomorphic key ${key}`).toBe(true);
+    }
   });
 });

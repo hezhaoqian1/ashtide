@@ -322,6 +322,7 @@ export function drawLowHpCornerBrackets(
   state: LowHpWarningState,
   safeTopPx: number = DEFAULT_LOW_HP_SAFE_TOP_PX,
   safeBottomPx: number = DEFAULT_LOW_HP_SAFE_BOTTOM_PX,
+  sideInsetPx: number = LOW_HP_CORNER_INSET_PX,
 ): boolean {
   if (!state.active) {
     return false;
@@ -333,6 +334,7 @@ export function drawLowHpCornerBrackets(
     height <= 0 ||
     !Number.isFinite(safeTopPx) ||
     !Number.isFinite(safeBottomPx) ||
+    !Number.isFinite(sideInsetPx) ||
     !Number.isFinite(state.bracketAlpha) ||
     state.bracketAlpha <= 0 ||
     !Number.isFinite(state.bracketThicknessPx) ||
@@ -353,11 +355,13 @@ export function drawLowHpCornerBrackets(
     return false;
   }
 
-  const inset = Math.min(LOW_HP_CORNER_INSET_PX, width * 0.1, availH * 0.1);
-  const outerLeft = inset;
-  const outerRight = width - inset;
-  const outerTop = safeTop + inset;
-  const outerBottom = safeBottomY - inset;
+  const vertInset = Math.min(LOW_HP_CORNER_INSET_PX, availH * 0.1);
+  const requestedSideInset = Math.max(LOW_HP_CORNER_INSET_PX, sideInsetPx);
+  const horizInset = Math.min(requestedSideInset, width * 0.1);
+  const outerLeft = horizInset;
+  const outerRight = width - horizInset;
+  const outerTop = safeTop + vertInset;
+  const outerBottom = safeBottomY - vertInset;
   const outerW = outerRight - outerLeft;
   const outerH = outerBottom - outerTop;
   if (outerW <= 4 || outerH <= 4) {

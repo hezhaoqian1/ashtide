@@ -3069,7 +3069,7 @@ describe('Strict 6-Cat Audit (2477f4bf · Batch 2B + c40df5e) 6-Defect Red-to-Gr
     expect(eff24.kind).toBe('furnace_overpressure_chamber');
     if (eff24.kind === 'furnace_overpressure_chamber') {
       expect(eff24.heatPerStack).toBe(10);
-      expect(eff24.blastRadiusRoadUnits).toBe(155);
+      expect(eff24.blastRadiusRoadUnits).toBe(225);
       expect(eff24.blastDamagePerStack).toBe(56);
       expect(eff24.blastDamageCap).toBe(280);
       expect(eff24.tier3SpreadAddDeg).toBe(3);
@@ -5589,7 +5589,7 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     const eff24 = card24.ruleHook.effects[0]!;
     expect(eff24.kind).toBe('furnace_overpressure_chamber');
     if (eff24.kind === 'furnace_overpressure_chamber') {
-      expect(eff24.blastRadiusRoadUnits).toBe(155);
+      expect(eff24.blastRadiusRoadUnits).toBe(225);
       expect(eff24.idleResetSec).toBeCloseTo(2.0, 6);
     }
 
@@ -5638,7 +5638,7 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     expect(r3.ticks, '3 stacks must unlock faster than 2 stacks').toBeLessThan(r2.ticks - 5);
     expect(r5.ticks, '5 stacks must unlock ~30% faster than 1 stack and faster than 3 stacks').toBeLessThan(r3.ticks - 5);
 
-    // 3. Armed blast uses widened 155u radius & idleResetSec=2.0 keeps stacks at 1.5s idle before clearing at 2.0s
+    // 3. Armed blast uses widened 225u radius & idleResetSec=2.0 keeps stacks at 1.5s idle before clearing at 2.0s
     const rb = createSimState(595079, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
       turretSpec: { ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker).turretSpec, critChance: 0, knockback: 0 },
@@ -5661,7 +5661,7 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     const blastEv = stepAndCollect(rb, 35, (t) => ({ aimX: TURRET_X, aimY: 460, holdFire: t === 0, throttleTier: 3 }))
       .find((e): e is FurnaceBlastEvent => e.type === 'furnace_blast')!;
     expect(blastEv).toBeDefined();
-    expect(blastEv.radiusPx).toBeCloseTo(155 * ROAD_TO_WORLD_SCALE, 3);
+    expect(blastEv.radiusPx).toBeCloseTo(225 * ROAD_TO_WORLD_SCALE, 3);
 
     // Copy & docs parity
     const meta24 = getCardVisualMeta('chassis-furnace-overpressure')!;
@@ -5670,7 +5670,7 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     expect(/\d/.test(meta24.cardSummary)).toBe(false);
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc).toMatch(/#### #24 `chassis-furnace-overpressure`[\s\S]{0,300}minTide: 1/);
-    expect(doc).toMatch(/#### #24 `chassis-furnace-overpressure`[\s\S]{0,800}155/);
+    expect(doc).toMatch(/#### #24 `chassis-furnace-overpressure`[\s\S]{0,800}225/);
   });
 
   it('[P1-8 · Cat 5+2] #31 casing-bypass lifts shieldBypassRatio=0.62 & unshielded=0.95 so shielded elites genuinely collapse through their shields', () => {
@@ -6635,5 +6635,54 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     if (faEv?.type === 'fuel_air_blast') {
       expect(faEv.radiusPx, '#37 NaN fuelAirBlastRadiusMult fallback must be 1.45x (50*1.45=72.5)').toBeCloseTo(72.5, 2);
     }
+  });
+
+  it('[Post-#340 Balance #24] furnace-overpressure widens blast=225u & shred=0.72 so armed slag blasts catch flank armored packs and sync copy/docs SSOT', () => {
+    const card24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!;
+    const eff24 = card24.ruleHook.effects[0]!;
+    expect(eff24.kind).toBe('furnace_overpressure_chamber');
+    if (eff24.kind === 'furnace_overpressure_chamber') {
+      expect(eff24.blastRadiusRoadUnits).toBe(225);
+      expect(eff24.blastArmorShred).toBeCloseTo(0.72, 6);
+      expect(eff24.blastDamagePerStack).toBe(56);
+      expect(eff24.blastDamageCap).toBe(280);
+    }
+
+    const sim = createSimState(740241, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      turretSpec: { ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker).turretSpec, critChance: 0, knockback: 0 },
+      enableUpgrades: false,
+      tideProvider: makeTideProvider(0),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(sim);
+    sim.tide = 1;
+    expect(applyUpgradeCard(sim, 'chassis-furnace-overpressure')).toBe(true);
+    sim.expansionMods!.furnaceStacks = 5;
+    sim.expansionMods!.furnaceOverpressureArmed = true;
+
+    const primary = makeTestAsher({ id: 7402401, x: TURRET_X, y: 460, hp: 5000, maxHp: 5000, radius: 18, armor: 0, speed: 0 });
+    // 145px flank (~193 road units): missed by old 155u (116.25px), caught by 225u (168.75px)
+    const flankArmored = makeTestAsher({ id: 7402402, x: TURRET_X + 145, y: 460, hp: 5000, maxHp: 5000, radius: 18, armor: 120, speed: 0 });
+    sim.ashers = [primary, flankArmored];
+
+    const evs = stepAndCollect(sim, 35, (t) => ({ aimX: TURRET_X, aimY: 460, holdFire: t === 0, throttleTier: 3 }));
+    const blastEv = evs.find((e): e is FurnaceBlastEvent => e.type === 'furnace_blast');
+    expect(blastEv).toBeDefined();
+    expect(blastEv!.radiusPx).toBeCloseTo(225 * ROAD_TO_WORLD_SCALE, 3);
+    expect(blastEv!.hitCount, '225u blast must catch flank armored enemy at 145px (~193u)').toBe(2);
+
+    const expectedFlankDmg = 280 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 120 * (1 - 0.72)));
+    const actualFlankDmg = 5000 - flankArmored.hp;
+    expect(actualFlankDmg, 'flank armored target must take 72% armor-shredded 280 blast damage').toBeCloseTo(expectedFlankDmg, 1);
+
+    const meta24 = getCardVisualMeta('chassis-furnace-overpressure')!;
+    expect(meta24.detailSummary).toContain('72%破甲');
+    expect(meta24.detailSummary.length).toBeLessThanOrEqual(158);
+    expect(card24.ruleHook.ruleChangeSummary).toContain('72% 破甲');
+    expect(card24.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc).toMatch(/#### #24 `chassis-furnace-overpressure`[\s\S]{0,800}半径 225 路距/);
+    expect(doc).toMatch(/#### #24 `chassis-furnace-overpressure`[\s\S]{0,800}72% 破甲/);
   });
 });

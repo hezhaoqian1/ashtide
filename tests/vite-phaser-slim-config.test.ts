@@ -25,8 +25,22 @@ describe('Vite production & QA Phaser-slim + GameConfig cold-boot configuration 
     ).find((entry) => entry.find instanceof RegExp && entry.find.source === '^phaser$');
     expect(prodPhaserAlias?.replacement).toBe(PHASER_SLIM_ENTRY);
 
-    // [Audit Finding #3 / Audit-7f82b90 · P1] QA Vite config must retain full Phaser-slim parity with prod
-    const qaConfig = createViteQaConfig('16810', projectRoot, 'qa-parity-check');
+    // [Audit Finding #3 / Audit-7f82b90 · P1 / Audit 83c66efb · P2 #4] QA Vite config must retain full Phaser-slim
+    // parity with prod AND stay isolated from ambient ASHTIDE_BASE shell exports (while honoring R69-1 explicit ASHTIDE_PHASER_MODE opt-out).
+    const prevBase = process.env['ASHTIDE_BASE'];
+    const prevMode = process.env['ASHTIDE_PHASER_MODE'];
+    process.env['ASHTIDE_BASE'] = '/subpath-should-not-leak/';
+    delete process.env['ASHTIDE_PHASER_MODE'];
+    let qaConfig: ReturnType<typeof createViteQaConfig>;
+    try {
+      qaConfig = createViteQaConfig('16810', projectRoot, 'qa-parity-check');
+    } finally {
+      if (prevBase === undefined) delete process.env['ASHTIDE_BASE'];
+      else process.env['ASHTIDE_BASE'] = prevBase;
+      if (prevMode === undefined) delete process.env['ASHTIDE_PHASER_MODE'];
+      else process.env['ASHTIDE_PHASER_MODE'] = prevMode;
+    }
+    expect(qaConfig.base).toBe('./');
     expect(qaConfig.root).toBe(projectRoot);
     expect(qaConfig.define).toEqual(prodConfig.define);
     expect(qaConfig.build).toEqual(prodConfig.build);
