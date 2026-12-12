@@ -1,23 +1,24 @@
 import type Phaser from 'phaser';
 
-interface WebGLTextureLike {
+export interface WebGLTextureLike {
   readonly webGLTexture?: unknown;
 }
 
-interface FrameSourceLike {
+export interface FrameSourceLike {
   width: number;
   height: number;
+  resolution?: number;
   glTexture: WebGLTextureLike | null;
 }
 
-interface FrameLike {
+export interface FrameLike {
   readonly source?: FrameSourceLike | null;
   width: number;
   height: number;
   setSize?: (width: number, height: number) => unknown;
 }
 
-interface WebGLRendererLike {
+export interface WebGLRendererLike {
   readonly gl?: { readonly isContextLost?: () => boolean } | null;
   readonly contextLost?: boolean;
   readonly deleteTexture?: (texture: WebGLTextureLike) => unknown;
@@ -69,7 +70,7 @@ interface CanvasLike {
   readonly height?: number;
 }
 
-interface PhaserTextInternal {
+export interface PhaserTextInternal {
   _text?: string;
   readonly text: string;
   width: number;
@@ -92,15 +93,18 @@ interface PhaserTextInternal {
   updateDisplayOrigin?: () => unknown;
 }
 
-interface CachedWebGLTextEntry {
-  readonly glTexture: WebGLTextureLike;
-  readonly expectedWebGLTexture: unknown;
+export interface CachedWebGLTextGeometry {
   readonly frameWidth: number;
   readonly frameHeight: number;
   readonly width: number;
   readonly height: number;
   readonly displayOriginX: number;
   readonly displayOriginY: number;
+}
+
+interface CachedWebGLTextEntry extends CachedWebGLTextGeometry {
+  readonly glTexture: WebGLTextureLike;
+  readonly expectedWebGLTexture: unknown;
   readonly text: string;
   readonly color: string;
 }
@@ -108,7 +112,7 @@ interface CachedWebGLTextEntry {
 const MAX_CACHE_ENTRIES_CAP = 128;
 const RESTORE_WEBGL_EVENT = 'restorewebgl';
 
-function isDestroyedText(internal: PhaserTextInternal): boolean {
+export function isDestroyedText(internal: PhaserTextInternal): boolean {
   if (internal.destroyed === true) {
     return true;
   }
@@ -127,7 +131,7 @@ function isDestroyedText(internal: PhaserTextInternal): boolean {
   return false;
 }
 
-function syncFrameDimensionsToCanvas(
+export function syncFrameDimensionsToCanvas(
   internal: PhaserTextInternal,
   frame: FrameLike,
   source: FrameSourceLike,
@@ -164,11 +168,11 @@ function syncFrameDimensionsToCanvas(
   }
 }
 
-function applyCachedEntryGeometry(
+export function applyCachedEntryGeometry(
   internal: PhaserTextInternal,
   frame: FrameLike,
   source: FrameSourceLike,
-  entry: CachedWebGLTextEntry,
+  entry: CachedWebGLTextGeometry,
 ): void {
   source.width = entry.frameWidth;
   source.height = entry.frameHeight;
@@ -235,7 +239,7 @@ export function setTextAndColorAtomic(
   }
 }
 
-function isEligibleWebGLText(internal: PhaserTextInternal): boolean {
+export function isEligibleWebGLText(internal: PhaserTextInternal): boolean {
   if (isDestroyedText(internal)) {
     return false;
   }
