@@ -1205,6 +1205,79 @@ describe('weaponMuzzleFx', () => {
       assertVerticesInsideClip(p2dAtCap.shapes, nearCapBounds, 'p2d at 999_000');
       expect(totalArea(wgAtCap.shapes)).toBeCloseTo(totalArea(p2dAtCap.shapes), 4);
     });
+
+    it('[Merge Audit P2 #4] keeps Pass-3 core scaled by modeScale strictly inside Pass-2 outer plume envelope across all 6 deliveries at low flashIntensity (0.25)', () => {
+      const lowFlash: AccessibilitySettings = {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: true,
+        flashIntensity: 0.25,
+      };
+      const clip = { minX: 50, maxX: 490, minY: 74, maxY: 906 };
+      for (const delivery of TURRET_DELIVERIES) {
+        const g = new RecordingMuzzleGraphics('webgl');
+        drawWeaponMuzzleFlash(
+          g,
+          makeInput({ delivery, x: 270, y: 780, angle: -Math.PI / 2, inRedline: false }),
+          clip,
+          lowFlash,
+        );
+        const outerShapes = g.shapes.filter(
+          (sh) =>
+            sh.color !== WEAPON_MUZZLE_BACKING_HEX &&
+            sh.color !== WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX &&
+            sh.color !== WEAPON_MUZZLE_CORE_REDLINE_FLASH_HEX,
+        );
+        const coreShapes = g.shapes.filter(
+          (sh) => sh.color === WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX,
+        );
+        expect(outerShapes.length, `${delivery} outer shapes emitted`).toBeGreaterThan(0);
+        expect(coreShapes.length, `${delivery} core shapes emitted`).toBeGreaterThan(0);
+
+        let outerMinX = Number.POSITIVE_INFINITY;
+        let outerMaxX = Number.NEGATIVE_INFINITY;
+        let outerMinY = Number.POSITIVE_INFINITY;
+        let outerMaxY = Number.NEGATIVE_INFINITY;
+        for (const sh of outerShapes) {
+          for (const v of sh.vertices) {
+            if (v.x < outerMinX) outerMinX = v.x;
+            if (v.x > outerMaxX) outerMaxX = v.x;
+            if (v.y < outerMinY) outerMinY = v.y;
+            if (v.y > outerMaxY) outerMaxY = v.y;
+          }
+        }
+        for (const sh of coreShapes) {
+          for (const v of sh.vertices) {
+            expect(v.x, `${delivery} core vx=${v.x} >= outerMinX=${outerMinX}`).toBeGreaterThanOrEqual(
+              outerMinX - 1e-4,
+            );
+            expect(v.x, `${delivery} core vx=${v.x} <= outerMaxX=${outerMaxX}`).toBeLessThanOrEqual(
+              outerMaxX + 1e-4,
+            );
+            expect(v.y, `${delivery} core vy=${v.y} >= outerMinY=${outerMinY}`).toBeGreaterThanOrEqual(
+              outerMinY - 1e-4,
+            );
+            expect(v.y, `${delivery} core vy=${v.y} <= outerMaxY=${outerMaxY}`).toBeLessThanOrEqual(
+              outerMaxY + 1e-4,
+            );
+          }
+        }
+        // Also assert Pass-3 core scales down strictly monotonically with modeScale (flashT=0.25 < flashT=1.0)
+        const gFull = new RecordingMuzzleGraphics('webgl');
+        drawWeaponMuzzleFlash(
+          gFull,
+          makeInput({ delivery, x: 270, y: 780, angle: -Math.PI / 2, inRedline: false }),
+          clip,
+          { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 },
+        );
+        const fullCoreShapes = gFull.shapes.filter(
+          (sh) => sh.color === WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX,
+        );
+        expect(
+          totalArea(coreShapes),
+          `${delivery} Pass-3 core area at flashT=0.25 (modeScale=0.88) must scale smaller than flashT=1.0 (modeScale=1.0)`,
+        ).toBeLessThan(totalArea(fullCoreShapes) * 0.9);
+      }
+    });
   });
 
   describe('5. Static isolation & repository redline verification', () => {

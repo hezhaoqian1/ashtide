@@ -963,7 +963,7 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
   // -------------------------------------------------------------------------
   // 3. [Audit1-P1-3 / R2-P2-1] chainSweeps Canvas2D fallback clips to WORLD_HIGHWAY_CLIP_BOUNDS
   // -------------------------------------------------------------------------
-  it('[Audit1-P1-3 / R2-P2-1] clips chainSweeps strictly inside WORLD_HIGHWAY_CLIP_BOUNDS [50,490]x[74,820] on Canvas2D fallback with 0 strokePath calls', () => {
+  it('[Audit1-P1-3 / R2-P2-1] clips chainSweeps strictly inside WORLD_HIGHWAY_CLIP_BOUNDS [50,490]x[74,820] on Canvas2D (with throttled single-chord anti-strobe cap) and WebGL (0 strokePath)', () => {
     const { s } = createSceneHarness();
     const c2dFx = new RecordingCanvas2DGraphics();
     s.fxGfx = c2dFx;
@@ -1068,7 +1068,7 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
       }
     }
 
-    // Also verify WebGL path emits exact 0 strokePath calls for the exact same boundary-crossing chainSweeps
+    // Also verify WebGL path emits exact 0 strokePath calls for the exact same 2 bright boundary-crossing chainSweeps
     const wglFx = new RecordingWebGLGraphics();
     s.fxGfx = wglFx as unknown as typeof s.fxGfx;
     s.sim.phase = 'upgrade';
@@ -1077,6 +1077,39 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
     s.renderWorld(1);
     expect(wglFx.strokePathCalls).toBe(0);
     expect(wglFx.triangles.length).toBeGreaterThan(0);
+
+    // [Merge Audit P2 #6] Throttled (!bright) 5-point chainSweep on Canvas2D MUST collapse to a single non-overlapping chord (2 points) with 0 dark-backing / 0 white-core strokes, matching WebGL anti-strobe cap
+    sw1.active = false;
+    sw0.active = true;
+    sw0.bright = false;
+    sw0.pointCount = 5;
+    sw0.xs[0] = 120;
+    sw0.ys[0] = 180;
+    sw0.xs[1] = 200;
+    sw0.ys[1] = 240;
+    sw0.xs[2] = 150;
+    sw0.ys[2] = 310;
+    sw0.xs[3] = 260;
+    sw0.ys[3] = 380;
+    sw0.xs[4] = 220;
+    sw0.ys[4] = 440;
+    s.fxGfx = c2dFx;
+    s.accessibility = flashOn100;
+    c2dFx.clear();
+    s.renderWorld(1);
+    const throttledSweepStrokes = c2dFx.strokes.filter((st) => st.color === 0xb6c5d6 || st.color === 0xfbbf24);
+    expect(throttledSweepStrokes.length, 'Merge Audit P2 #6: throttled Canvas2D chainSweep emits 1 chord stroke').toBe(1);
+    expect(
+      throttledSweepStrokes[0]!.points,
+      'Merge Audit P2 #6: throttled Canvas2D chainSweep collapses 5-point polyline to exact [120,180]->[220,440] chord',
+    ).toEqual([
+      [120, 180],
+      [220, 440],
+    ]);
+    expect(
+      c2dFx.strokes.filter((st) => st.color === 0x0d1015 || st.color === 0xfef3c7).length,
+      'Merge Audit P2 #6: throttled Canvas2D chainSweep emits 0 dark-backing & 0 white-core strokes',
+    ).toBe(0);
 
     s.events.emit('shutdown');
   });

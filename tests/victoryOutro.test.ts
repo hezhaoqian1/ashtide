@@ -650,6 +650,26 @@ describe('WebGL-safe rendering primitives, viewport bounds, and architecture iso
     const hidden = createStrictGraphicsMock();
     drawClimaxVictoryCrest(hidden, { alpha: 0 });
     expect(hidden.calls.length).toBe(0);
+
+    // [Merge Audit P2 #7] Extreme visualTimeMs (> 1e12, e.g. 1e308 / Infinity) must fail closed to phase 0 (matching visualTimeMs=0)
+    const crestZero = createStrictGraphicsMock();
+    drawClimaxVictoryCrest(crestZero, {
+      alpha: 1,
+      visualTimeMs: 0,
+      accessibility: { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 },
+    });
+    for (const badTime of [-1, 1e308, -1e308, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      const crestBad = createStrictGraphicsMock();
+      drawClimaxVictoryCrest(crestBad, {
+        alpha: 1,
+        visualTimeMs: badTime,
+        accessibility: { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 },
+      });
+      expect(
+        crestBad.calls,
+        `Merge Audit P2 #7: drawClimaxVictoryCrest(visualTimeMs=${badTime}) must fail closed to visualTimeMs=0`,
+      ).toEqual(crestZero.calls);
+    }
   });
 
   it('keeps src/render/victoryOutro.ts strictly framework-free, deterministic, and free of forbidden WebGL/naming APIs', () => {

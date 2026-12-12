@@ -654,7 +654,7 @@ function makeBossAsher(overrides: Partial<Asher> = {}): Asher {
   } as Asher;
 }
 
-describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Readability Hardening', () => {
+describe('[M2-2] Canvas2D Breach-Strip Parity & Telegraph Readability Hardening', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     const storage = new Map<string, string>();
@@ -685,7 +685,7 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     vi.restoreAllMocks();
   });
 
-  it('1. emits 0 breach-strip strokePath calls on Canvas2D (no fillTriangle) with exact WebGL fillRect parity, WCAG >= 5.0:1 over #bc8025 & #25282f, 8-tier monotonicity, and Flash-OFF invariance', () => {
+  it('1. renders breach-strip on Canvas2D (no fillTriangle) with clipped fillRect + main stroke parity, WCAG >= 5.0:1 over #bc8025 & #25282f, 8-tier monotonicity, and Flash-OFF invariance', () => {
     const { s, c2dFx } = createHarness();
     expect('fillTriangle' in c2dFx).toBe(false);
 
@@ -1419,10 +1419,50 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     c2dWorld.clear();
     s.drawAsher(c2dWorld, bossMidHeat, bossMidHeat.x, bossMidHeat.y, 1, 'elite');
     expect(c2dWorld.nonFiniteArgs).toBe(0);
+    expect(
+      c2dWorld.fillPolys.length + c2dWorld.strokes.length,
+      'Canvas2D mid-road Boss heat_flare emits visible clipped geometry',
+    ).toBeGreaterThan(0);
+    for (const poly of c2dWorld.fillPolys) {
+      for (const [vx, vy] of poly.points) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
+    for (const st of c2dWorld.strokes) {
+      for (const [vx, vy] of st.points) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
 
     c2dWorld.clear();
     s.drawAsher(c2dWorld, bossMidLunge, bossMidLunge.x, bossMidLunge.y, 1, 'elite');
     expect(c2dWorld.nonFiniteArgs).toBe(0);
+    expect(
+      c2dWorld.fillPolys.length + c2dWorld.strokes.length,
+      'Canvas2D mid-road Boss lunge_surge emits visible clipped geometry',
+    ).toBeGreaterThan(0);
+    for (const poly of c2dWorld.fillPolys) {
+      for (const [vx, vy] of poly.points) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
+    for (const st of c2dWorld.strokes) {
+      for (const [vx, vy] of st.points) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
 
     s.events.emit('shutdown');
   });
@@ -1635,6 +1675,21 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     sceneHud.bossLawBadgeVisible = false;
     mutableWorld.defenseLineY = DEFENSE_LINE_Y;
 
+    // [Merge Audit P2 #5] Zero dead-zone gap when flare-skitter sim y=599 (< 600) renders at interpolated cy=600.5 (>= 600):
+    // since 35U pounce arc is gated on isFlareSkitterPounceActive(asher) (false at y=599), M2-3 MUST still render!
+    mutableWorld.defenseLineY = DEFENSE_LINE_Y;
+    const skitterThresholdRef = { ...skitterFar, id: 9408, y: 300 } as Asher;
+    const skitterCrossBorder = { ...skitterFar, id: 9409, y: 599 } as Asher;
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterThresholdRef, 270, 600.5, 1, 'elite');
+    const borderBasePolys = c2dWorld.fillPolys.length;
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterCrossBorder, 270, 600.5, 1, 'elite');
+    expect(
+      c2dWorld.fillPolys.length,
+      'Merge Audit P2 #5: flare-skitter at sim y=599 rendered at cy=600.5 must NOT hit telegraph dead-zone',
+    ).toBeGreaterThan(borderBasePolys + 8);
+
     // Full renderWorld(1) with live flare-skitter leaves hashSimState(s.sim) bit-identical
     s.sim.phase = 'combat';
     s.sim.ashers = [skitterImminent];
@@ -1649,7 +1704,7 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     s.events.emit('shutdown');
   });
 
-  it('9. [Audit R12 P1-1, P2-2 & P2-3] wires Law-2 speed mult into M2-3 scene telegraph, batches unclipped Canvas2D rings into 1 fillPath, eliminates heatWaveBands Canvas2D strokePath, and preserves clamp(+Infinity) === max', () => {
+  it('9. [Audit R12 P1-1, P2-2 & P2-3] wires Law-2 speed mult into M2-3 scene telegraph, renders Canvas2D rings & blastBands cleanly inside highway bounds, and preserves clamp(+Infinity) === max', () => {
     const { s, c2dWorld, c2dFx } = createHarness();
     const sAny = s as unknown as {
       sim: {
@@ -1911,7 +1966,7 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     s.events.emit('shutdown');
   });
 
-  it('11. [Audit R14-3b P2] Canvas2D mid-road Boss (tide-warden & Ironspine) eliminates all 5 legacy bracket/hull strokePath calls while preserving full filled geometry inside highway', () => {
+  it('11. [Audit R14-3b P2] mid-road Boss (tide-warden & Ironspine) keeps WebGL at 0 strokePath and Canvas2D geometry strictly clipped inside highway', () => {
     const { s, c2dWorld } = createHarness();
     const midWarden: Asher = {
       id: 9701,

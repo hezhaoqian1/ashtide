@@ -29414,41 +29414,71 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
 
-          let styledOuter = false;
-          let lastOuterX = Number.NaN;
-          let lastOuterY = Number.NaN;
-          for (let p = 1; p < sweep.pointCount; p += 1) {
+          if (sweepBright) {
+            let styledOuter = false;
+            let lastOuterX = Number.NaN;
+            let lastOuterY = Number.NaN;
+            for (let p = 1; p < sweep.pointCount; p += 1) {
+              if (
+                clipSegmentLiangBarsky(
+                  sweep.xs[p - 1] ?? sweep.x,
+                  sweep.ys[p - 1] ?? sweep.y,
+                  sweep.xs[p] ?? sweep.x,
+                  sweep.ys[p] ?? sweep.y,
+                  clipMinX,
+                  clipMaxX,
+                  clipMinY,
+                  clipMaxY,
+                )
+              ) {
+                if (!styledOuter) {
+                  fx.lineStyle(outerWidth, outerColor, outerAlpha);
+                  fx.beginPath();
+                  styledOuter = true;
+                }
+                const ax = CLIP_SEG_SCRATCH[0]!;
+                const ay = CLIP_SEG_SCRATCH[1]!;
+                const bx = CLIP_SEG_SCRATCH[2]!;
+                const by = CLIP_SEG_SCRATCH[3]!;
+                if (Math.abs(ax - lastOuterX) > 1e-4 || Math.abs(ay - lastOuterY) > 1e-4) {
+                  fx.moveTo(ax, ay);
+                }
+                fx.lineTo(bx, by);
+                lastOuterX = bx;
+                lastOuterY = by;
+              }
+            }
+            if (styledOuter) {
+              fx.strokePath();
+            }
+          } else {
+            const startX = sweep.xs[0] ?? sweep.x;
+            const startY = sweep.ys[0] ?? sweep.y;
+            let endX = sweep.xs[sweep.pointCount - 1] ?? sweep.x;
+            let endY = sweep.ys[sweep.pointCount - 1] ?? sweep.y;
+            if (Math.hypot(endX - startX, endY - startY) < 1e-3 && sweep.pointCount >= 2) {
+              endX = sweep.xs[1] ?? sweep.x;
+              endY = sweep.ys[1] ?? sweep.y;
+            }
             if (
+              Math.hypot(endX - startX, endY - startY) >= 1e-3 &&
               clipSegmentLiangBarsky(
-                sweep.xs[p - 1] ?? sweep.x,
-                sweep.ys[p - 1] ?? sweep.y,
-                sweep.xs[p] ?? sweep.x,
-                sweep.ys[p] ?? sweep.y,
+                startX,
+                startY,
+                endX,
+                endY,
                 clipMinX,
                 clipMaxX,
                 clipMinY,
                 clipMaxY,
               )
             ) {
-              if (!styledOuter) {
-                fx.lineStyle(outerWidth, outerColor, outerAlpha);
-                fx.beginPath();
-                styledOuter = true;
-              }
-              const ax = CLIP_SEG_SCRATCH[0]!;
-              const ay = CLIP_SEG_SCRATCH[1]!;
-              const bx = CLIP_SEG_SCRATCH[2]!;
-              const by = CLIP_SEG_SCRATCH[3]!;
-              if (Math.abs(ax - lastOuterX) > 1e-4 || Math.abs(ay - lastOuterY) > 1e-4) {
-                fx.moveTo(ax, ay);
-              }
-              fx.lineTo(bx, by);
-              lastOuterX = bx;
-              lastOuterY = by;
+              fx.lineStyle(outerWidth, outerColor, outerAlpha);
+              fx.beginPath();
+              fx.moveTo(CLIP_SEG_SCRATCH[0]!, CLIP_SEG_SCRATCH[1]!);
+              fx.lineTo(CLIP_SEG_SCRATCH[2]!, CLIP_SEG_SCRATCH[3]!);
+              fx.strokePath();
             }
-          }
-          if (styledOuter) {
-            fx.strokePath();
           }
 
           if (sweepFlashVisible && flashIntensity > 0) {
@@ -37404,11 +37434,12 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // M2-3: Read-only 2.2s breach-proximity countdown telegraph for volatile self-destruct rushers & approaching `flare-skitter`
-    // (yields cleanly on `flare-skitter` once `35U-SkitterPounceFeel` near-detonation pounce arc is active so the two telegraphs never clash).
+    // (shares the exact `isFlareSkitterPounceActive(asher)` predicate with `drawFlareSkitterDetailOverlay` so `flare-skitter`
+    // hands off cleanly to `35U-SkitterPounceFeel` with zero overlap and zero 1-frame dead-zone gap).
     if (
       !isWarden &&
-      (asher.selfDestructOnAttack === true || asher.kind === 'flare-skitter') &&
-      !(asher.kind === 'flare-skitter' && (isFlareSkitterPounceActive(asher) || cy >= FLARE_SKITTER_POUNCE_MIN_Y))
+      asher.selfDestructOnAttack === true &&
+      !(asher.kind === 'flare-skitter' && isFlareSkitterPounceActive(asher))
     ) {
       const defY = this.sim.world.defenseLineY;
       const volatileTelegraph = computeVolatileBreachTelegraph(

@@ -1742,5 +1742,59 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
       frontMover.y,
       'earlier mover knocked back by bulwark_slam must not forward-teleport back toward preY',
     ).toBeLessThan(DEFENSE_LINE_Y - 120);
+
+    // [Merge Audit P1 #2] 0-effect counterbarrage at heat=0 (0 shots in range, 0 existing heat, 0 stagger)
+    // must NEVER leak unspentHeatRefund into pendingHeatRefundRemainderScratch with 0 cooldown.
+    const leakState = createSimState(5105, {
+      maxHp: 200,
+      enableUpgrades: false,
+      turretSpec: { ...DEFAULT_TURRET_SPEC, range: 10, fireRate: 0.01 },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    leakState.cardMods.counterSalvoShots = 1;
+    leakState.cardMods.counterSalvoHeatRefund = 15;
+    leakState.cardMods.counterSalvoCooldownSec = 2.0;
+    leakState.cardMods.counterSalvoFireStaggerSec = 0;
+    leakState.cardMods.counterSalvoCooldownTicks = 0;
+    leakState.turret.heat = 0;
+    leakState.turret.overheated = false;
+    leakState.turret.fireCooldown = 10;
+    // Two lone breaching units with turretHeatOnHit=25 + 1 anchor out of range so tide remains in combat
+    leakState.ashers.push(
+      makeTestAsher({
+        id: 986,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y - 0.1,
+        radius: 14,
+        hp: 40,
+        maxHp: 40,
+        speed: 60,
+        contactDamage: 8,
+        turretHeatOnHit: 25,
+        selfDestructOnAttack: true,
+      }),
+      makeTestAsher({
+        id: 987,
+        x: TURRET_X,
+        y: 120,
+        radius: 14,
+        hp: 500,
+        maxHp: 500,
+        speed: 0,
+        contactDamage: 10,
+      }),
+    );
+    stepSim(leakState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      leakState.cardMods.counterSalvoCooldownTicks,
+      'Merge Audit P1 #2: no-op counterbarrage does not burn cooldown',
+    ).toBe(0);
+    expect(
+      leakState.turret.heat,
+      'Merge Audit P1 #2: no-op counterbarrage at heat=0 must NOT leak unspentHeatRefund to cancel breach heat',
+    ).toBeCloseTo(25, 3);
   });
 });

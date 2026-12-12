@@ -1505,7 +1505,15 @@ export function drawClimaxVictoryCrest(
     typeof input?.reducedMotion === 'boolean'
       ? input.reducedMotion
       : input?.accessibility?.reducedMotion === true;
-  const timeSec = (sanitizeDtMs(finiteOr(input?.visualTimeMs, 0)) % 600_000) * 0.001;
+  const rawVisualTimeMs = input?.visualTimeMs;
+  const safeVisualTimeMs =
+    rawVisualTimeMs !== undefined &&
+    Number.isFinite(rawVisualTimeMs) &&
+    rawVisualTimeMs >= 0 &&
+    rawVisualTimeMs <= 1e12
+      ? rawVisualTimeMs
+      : 0;
+  const timeSec = (safeVisualTimeMs % 600_000) * 0.001;
 
   const bodyColor = lerpColorHex(
     CLIMAX_OUTRO_CREST_BODY_STEADY_HEX,

@@ -4637,7 +4637,8 @@ function hasKnockbackPathTunneling(
         }
         const ox = other.x;
         const oy = other.y;
-        const sumR = radius + sanitizeAsherRadius(other.radius);
+        const otherRadius = sanitizeAsherRadius(other.radius);
+        const sumR = radius + otherRadius;
         const minDist = sumR * KNOCKBACK_TUNNEL_RATIO;
         if (other.isBoss && originY > oy + 1e-6 && candY < oy - 1e-6) {
           const crossT = (oy - originY) / sy;
@@ -4699,7 +4700,7 @@ function hasKnockbackPathTunneling(
                 const absSdx = Math.abs(sdx);
                 const absPreSdx = Math.abs(preSdx);
                 const flankerPinchedInward = absPreSdx > absSdx + 1e-6;
-                const preCorridorMinDist = Math.max(minDist, other.radius);
+                const preCorridorMinDist = Math.max(minDist, otherRadius);
                 if (
                   !isBossSideFlip &&
                   flankerPinchedInward &&
@@ -5598,13 +5599,13 @@ function resolveKnockbackPlacement(
     const midAlreadyChecked = checkFirstVert && Math.abs(midY - firstVertY) <= 1e-9;
     if (!midAlreadyChecked && hasExplicitLat) {
       if (
-        !hasOverlapWithGrid(clampedBaseX, midY, asher.radius, settled, maxSettledRadius, settledCount) &&
+        !hasOverlapWithGrid(clampedBaseX, midY, safeRadius, settled, maxSettledRadius, settledCount) &&
         !hasKnockbackPathTunneling(
           originX,
           originalY,
           clampedBaseX,
           midY,
-          asher.radius,
+          safeRadius,
           settled,
           maxSettledRadius,
           settledCount,
@@ -5615,13 +5616,13 @@ function resolveKnockbackPlacement(
         return kbPlacedScratch;
       }
       if (
-        !hasOverlapWithGrid(originX, midY, asher.radius, settled, maxSettledRadius, settledCount) &&
+        !hasOverlapWithGrid(originX, midY, safeRadius, settled, maxSettledRadius, settledCount) &&
         !hasKnockbackPathTunneling(
           originX,
           originalY,
           originX,
           midY,
-          asher.radius,
+          safeRadius,
           settled,
           maxSettledRadius,
           settledCount,
@@ -5635,7 +5636,7 @@ function resolveKnockbackPlacement(
     const lateralAtMid = findBestLateralXGrid(
       clampedBaseX,
       midY,
-      asher.radius,
+      safeRadius,
       asher.id,
       settled,
       maxSettledRadius,
@@ -5747,13 +5748,13 @@ function resolveKnockbackPlacement(
     const checkedBaseAtMax = hasExplicitLat && maxY < originalY - 1e-6;
     if (
       checkedBaseAtMax &&
-      !hasOverlapWithGrid(clampedBaseX, maxY, asher.radius, settled, maxSettledRadius, settledCount) &&
+      !hasOverlapWithGrid(clampedBaseX, maxY, safeRadius, settled, maxSettledRadius, settledCount) &&
       !hasKnockbackPathTunneling(
         originX,
         originalY,
         clampedBaseX,
         maxY,
-        asher.radius,
+        safeRadius,
         settled,
         maxSettledRadius,
         settledCount,
@@ -5764,13 +5765,13 @@ function resolveKnockbackPlacement(
       return kbPlacedScratch;
     }
     if (
-      !hasOverlapWithGrid(originX, maxY, asher.radius, settled, maxSettledRadius, settledCount) &&
+      !hasOverlapWithGrid(originX, maxY, safeRadius, settled, maxSettledRadius, settledCount) &&
       !hasKnockbackPathTunneling(
         originX,
         originalY,
         originX,
         maxY,
-        asher.radius,
+        safeRadius,
         settled,
         maxSettledRadius,
         settledCount,
@@ -5783,7 +5784,7 @@ function resolveKnockbackPlacement(
     const candXAtMax = findBestLateralXGrid(
       clampedBaseX,
       maxY,
-      asher.radius,
+      safeRadius,
       asher.id,
       settled,
       maxSettledRadius,
@@ -19059,7 +19060,11 @@ function triggerHitCounterSalvo(
       didApplyFireStagger = true;
     }
   }
-  if (counterCooldownSec > 0 && (firedCounterShot || didRefundHeat || didApplyFireStagger)) {
+  const triggered = firedCounterShot || didRefundHeat || didApplyFireStagger;
+  if (!triggered) {
+    return 0;
+  }
+  if (counterCooldownSec > 0) {
     cm.counterSalvoCooldownTicks = Math.max(1, Math.round(counterCooldownSec * TICK_RATE));
   }
   return unspentHeatRefund;

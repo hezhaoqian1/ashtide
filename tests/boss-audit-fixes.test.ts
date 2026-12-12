@@ -5338,6 +5338,60 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(healthyTarget.y).toBeCloseTo(222, 3);
     }
 
+    // [Merge Audit P1 #3] resolveKnockbackPlacement hasMidRow / maxY fallback must use safeRadius (not raw NaN):
+    // when a NaN-radius unit is knocked back toward a blocked startY while a settled unit sits at (TURRET_X, originalY),
+    // maxY overlap check must NOT pass NaN and falsely land directly core-stacked on the settled unit.
+    const nanMaxYState = createSimState(9399, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 10,
+        critChance: 0,
+        knockback: 4,
+        range: 0,
+      },
+    });
+    nanMaxYState.cardMods.counterSalvoShots = 1;
+    nanMaxYState.cardMods.counterSalvoDamageMult = 1;
+    // Settled unit at (TURRET_X + 14, 500, r=18) overlaps BOTH startY=495.8 (dist=14.62 < 17.28)
+    // and maxY=499.8 (dist=14.00 < 17.28) with sanitized radius=0, forcing maxY fallback -> Step 3 clearance (495.8).
+    const stackedBlocker = spawnAsherFromSpec(
+      nanMaxYState,
+      { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 1, radius: 18 },
+      TURRET_X + 14,
+      [],
+      500,
+    );
+    const nanVictim = spawnAsherFromSpec(
+      nanMaxYState,
+      { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 0, radius: 14 },
+      TURRET_X,
+      [],
+      499.8,
+    );
+    nanVictim.radius = Number.NaN;
+    // Breacher at defense line triggers counterSalvo knockback on closest target (nanVictim: dist=364.2 < stackedBlocker: 364.269)
+    spawnAsherFromSpec(
+      nanMaxYState,
+      { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 60, contactDamage: 1 },
+      TURRET_X,
+      [],
+      DEFENSE_LINE_Y - 0.1,
+    );
+    const nanMaxYEvs = stepSim(nanMaxYState, IDLE_INPUT);
+    expect(nanMaxYEvs.some((e) => e.type === 'hit' && e.targetId === nanVictim.id)).toBe(true);
+    expect(Number.isFinite(nanVictim.x)).toBe(true);
+    expect(Number.isFinite(nanVictim.y)).toBe(true);
+    // With sanitized radius=0 vs stackedBlocker r=18 at (TURRET_X+14, 500), minDist = 18 * 0.96 = 17.28px > 14.001px;
+    // maxY fallback must detect overlap at (TURRET_X, 499.8) and shift nanVictim upward to best clearance (y=495.8)
+    expect(
+      nanVictim.y,
+      'Merge Audit P1 #3: NaN-radius maxY fallback must detect overlap and shift upward instead of bypassing with NaN',
+    ).toBeLessThan(498);
+    expect(Math.hypot(nanVictim.x - stackedBlocker.x, nanVictim.y - stackedBlocker.y)).toBeGreaterThan(14.4);
+
     // [Audit R3 P1-1 / P1-2] Settled unit with radius=999 clamps to 200 across grid queries,
     // so a healthy target at y=460 pushed to targetY=420 (dy=220 > (14+200)*0.96=205.44, while
     // still querying row 5 containing badSettled at y=200) is NOT falsely blocked by raw 999.

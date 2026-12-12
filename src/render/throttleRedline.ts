@@ -605,6 +605,9 @@ export function resolveThrottleRedlineState(
   const reducedMotion = accessibility != null && accessibility.reducedMotion === true;
   const flashEnabled = accessibility != null && Boolean(accessibility.flashEnabled);
   const rawFlashIntensity = accessibility != null ? accessibility.flashIntensity : 0;
+  // Note: `main` R76 contract (`tests/audit-r76-throttle-redline-smooth.test.ts:729-741`) explicitly
+  // specifies `flashIntensity: undefined | NaN -> 1` when `flashEnabled` is true, while `±Infinity` /
+  // `1e308` / `MAX_VALUE` / `<= 0` / `null` fail closed to `0` via `resolveSafeIntensity01`.
   const flashIntensity =
     accessibility == null
       ? 0

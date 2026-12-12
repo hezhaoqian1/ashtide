@@ -605,7 +605,7 @@ function fillWorldDisk10(
 /**
  * Transforms a convex quad in muzzle-local `(forward, lateral)` coordinates into world space
  * and submits it through the shared zero-GC clipping pipeline. When `activeQuadPadPx > 0`,
- * expands each edge strictly outward by `activeQuadPadPx` (clamped miter <= 2x) for Pass-1 backing.
+ * expands each edge strictly outward by `activeQuadPadPx` (clamped miter <= 2.5x) for Pass-1 backing.
  */
 function fillLocalQuad(
   g: WeaponMuzzleGraphicsLike,
@@ -1692,8 +1692,8 @@ export function drawWeaponMuzzleFlash(
           sin,
           perpX,
           perpY,
-          baseTip,
-          baseSide,
+          baseTip * modeScale,
+          baseSide * modeScale,
           seqSign,
         );
       }
