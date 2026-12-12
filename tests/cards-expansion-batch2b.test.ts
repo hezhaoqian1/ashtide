@@ -160,7 +160,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     s.ashers.push(a1, makeAsher({ id: 2, x: TURRET_X, y: 420 }), makeAsher({ id: 3, x: TURRET_X, y: 340 }), pull, boss, top);
     fireShots(s, 1, TURRET_X, 300, 45);
     expect(a1.y).toBe(500); expect(s.vacuumLanes?.length).toBe(1);
-    expect(s.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(48 * ROAD_TO_WORLD_SCALE, 3); expect(s.vacuumLanes![0]!.maxTicks).toBe(108);
+    expect(s.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(48 * ROAD_TO_WORLD_SCALE, 3); expect(s.vacuumLanes![0]!.maxTicks).toBe(156);
     expect(pull.x).toBeLessThan(TURRET_X + 36); expect(pull.x).toBeGreaterThanOrEqual(ROAD_LEFT + pull.radius);
     expect(pull.x).toBeLessThanOrEqual(ROAD_RIGHT - pull.radius); expect(boss.x).toBe(TURRET_X + 36); expect(top.x).toBe(TURRET_X + 25);
 
@@ -544,7 +544,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     sb.ashers.push(makeAsher({ id: 10, x: TURRET_X, y: 400, radius: 34, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true }));
     expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(100, 1);
     expect(sb.vacuumLanes?.length).toBe(1); expect(sb.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(48 * ROAD_TO_WORLD_SCALE, 3);
-    expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(116, 1);
+    expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(124, 1);
   });
 
   it('[B2B-7] all Batch 2B secondary AoEs/chains pass shrapnelDepth=2 (0 #10 cascade) and enforce ruleChangeSummary <= 192 chars', () => {
@@ -828,7 +828,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
 
     it('[18c489d0-9 | P2 Copy Drift] syncs #30 oneLiner Boss +16%, #44 no-banking copy, #24/#30/#38 exclusions, docs/CARDS.md #43 40%, and removes stale +5.5deg comment', () => {
       const c30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
-      expect(c30.oneLiner.length).toBeLessThanOrEqual(28); expect(c30.oneLiner).toContain('16%'); expect(c30.ruleHook.ruleChangeSummary).toContain('断脊');
+      expect(c30.oneLiner.length).toBeLessThanOrEqual(28); expect(c30.oneLiner).toContain('24%'); expect(c30.ruleHook.ruleChangeSummary).toContain('断脊');
       const c24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!;
       expect(c24.ruleHook.ruleChangeSummary).toContain('折潮'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 280'); expect(c24.ruleHook.ruleChangeSummary).toContain('55% 破甲');
       expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.ruleHook.ruleChangeSummary).toContain('骤雨');
