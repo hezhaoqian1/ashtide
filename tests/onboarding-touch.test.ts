@@ -4218,6 +4218,99 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(cssHeight).toBeGreaterThanOrEqual(38.5);
   });
 
+  it('exits touchMode immediately when a mouse pointerId with a lost Cool Pad pointerup is freshly pressed after the quiet window (Wave-10 P2-1)', () => {
+    // (a) Stale mouse Cool Pad pointerId reused as aim after quiet window must exit touchMode immediately
+    for (const nextRole of ['aim', 'ui'] as const) {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      expect(tracker.isTouchModeActive()).toBe(true);
+
+      // Mouse clicks Cool Pad inside 500ms quiet window, then pointerup is lost (e.g., dragged off-canvas)
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1200 });
+      expect(tracker.isTouchModeActive()).toBe(true);
+      expect(tracker.isCoolPadHeld()).toBe(true);
+
+      // After >500ms quiet window, same mouse pointerId clicks playfield/UI -> must clear stale cool role & exit touchMode
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: false, role: nextRole, nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(false);
+      expect(tracker.isTouchModeActive()).toBe(false);
+      if (nextRole === 'aim') {
+        expect(tracker.getAimPointerId()).toBe(1);
+      } else {
+        expect(tracker.isUiPointerCaptured(1)).toBe(true);
+      }
+    }
+
+    // (b) Negative guard: another active Cool Pad pointer must keep touchMode active
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1200 });
+      tracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1250 });
+
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: false, role: 'aim', nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(true);
+    }
+
+    // (c) Audit DEFECT-6 guard: reused pointerId that was an active touch finger still refreshes quiet window
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1000 });
+      // Lost touch pointerup; same ID arrives as mouse at t=2200 -> refreshes lastTouchActivityMs=2200, stays in touchMode
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 400, wasTouch: false, role: 'aim', nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(false);
+      expect(tracker.isTouchModeActive()).toBe(true);
+      expect(tracker.exitTouchModeOnMouse(2699)).toBe(false);
+      expect(tracker.exitTouchModeOnMouse(2700)).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(false);
+    }
+
+    // (d) Cool Pad guard: mouse pressing/re-pressing role:'cool' must never produce isCoolPadHeld() && !isTouchModeActive()
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1000 });
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 2000 });
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 2600 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(true);
+    }
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1200 });
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(true);
+    }
+
+    // (e) Wave-12 P2-3: modal-suppressed touch pointer with lost pointerup reused as mouse still refreshes quiet window
+    for (const nextRole of ['ui', 'aim'] as const) {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.beginModalSession(1010);
+      // Finger held through modal > 500ms, pointerup dropped; same ID reused as mouse at t=2200
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 400, wasTouch: false, role: nextRole, nowMs: 2200 });
+      expect(tracker.isTouchModeActive()).toBe(true);
+      expect(tracker.exitTouchModeOnMouse(2699)).toBe(false);
+      expect(tracker.exitTouchModeOnMouse(2700)).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(false);
+    }
+    // Negative guard: modal-suppressed mouse pointer (wasTouch=false) does NOT falsely refresh touch quiet window
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 500, wasTouch: false, role: 'aim', nowMs: 1200 });
+      tracker.beginModalSession(1210);
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: false, role: 'aim', nowMs: 2200 });
+      expect(tracker.isTouchModeActive()).toBe(false);
+    }
+  });
+
   it('Wave-21B: getTouchThrottleBadgeHitRect and hitTestTouchThrottleBadge provide centered non-overlapping touch hit-testing with strict >=2px dead-zones', () => {
     // Desktop mouse mode returns exact layout.badge
     const mouseBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, false);
@@ -5087,6 +5180,225 @@ describe('Mobile viewport & pure-module contracts', () => {
       expect(src).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
       expect(src).not.toMatch(/\.\.\/meta\b/);
     }
+  });
+
+  it('[Wave-17 P2-4] guards getTouchThrottleHitRects against -Infinity/NaN rightGuardX and enforces atomic non-touch aim coordinate pairs on down and secondary promotion', () => {
+    const upRawRight = DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.w; // 372
+
+    // 1. rightGuardX = -Infinity: guard is infinitely to the left -> rightSlop = 0 (right edge stops at upRawRight = 372)
+    const negInfRects = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      Number.NEGATIVE_INFINITY,
+    );
+    expect(negInfRects.up.x + negInfRects.up.w).toBe(upRawRight);
+    expect(
+      hitTestTouchThrottleControl(
+        upRawRight + 1,
+        930,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+        Number.NEGATIVE_INFINITY,
+      ),
+    ).toBeNull();
+
+    // 2. rightGuardX = NaN: conservative right slop cap (<= upRawRight + 4 = 376, never bleeds past dead-zone)
+    const nanRects = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      Number.NaN,
+    );
+    expect(nanRects.up.x + nanRects.up.w).toBeLessThanOrEqual(upRawRight + 4);
+    expect(nanRects.up.x + nanRects.up.w).toBe(376);
+    expect(
+      hitTestTouchThrottleControl(
+        377,
+        930,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+        Number.NaN,
+      ),
+    ).toBeNull();
+
+    // 3. rightGuardX = +Infinity: explicit unguarded contract preserves full TOUCH_SLOP_PX (372 + 10 = 382)
+    const posInfRects = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      Number.POSITIVE_INFINITY,
+    );
+    expect(posInfRects.up.x + posInfRects.up.w).toBe(upRawRight + TOUCH_SLOP_PX);
+
+    // 4. Primary non-touch pointerdown with half-NaN coordinates must not tear X or Y
+    const primaryTracker = new TouchInputTracker({ initialTouchMode: false });
+    primaryTracker.onPointerDown({ pointerId: 1, x: 200, y: 458, wasTouch: false, role: 'aim' });
+    primaryTracker.onPointerUp(1);
+    expect(primaryTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+
+    primaryTracker.onPointerDown({
+      pointerId: 2,
+      x: 300,
+      y: Number.NaN,
+      wasTouch: false,
+      role: 'aim',
+    });
+    expect(primaryTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+    primaryTracker.onPointerUp(2);
+
+    primaryTracker.onPointerDown({
+      pointerId: 3,
+      x: Number.NaN,
+      y: 500,
+      wasTouch: false,
+      role: 'aim',
+    });
+    expect(primaryTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+    primaryTracker.onPointerUp(3);
+
+    // 5. Secondary non-touch aim with half-NaN / half-Infinity promoted on primary release:
+    //    must preserve prior aim without X/Y tearing AND return updatedAim: false!
+    for (const [badX, badY] of [
+      [300, Number.NaN],
+      [Number.NaN, 500],
+      [300, Number.POSITIVE_INFINITY],
+      [Number.NEGATIVE_INFINITY, 500],
+    ] as const) {
+      const promoTracker = new TouchInputTracker({ initialTouchMode: false });
+      promoTracker.onPointerDown({ pointerId: 10, x: 200, y: 500, wasTouch: true, role: 'aim' });
+      expect(promoTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+
+      promoTracker.onPointerDown({
+        pointerId: 11,
+        x: badX,
+        y: badY,
+        wasTouch: false,
+        role: 'aim',
+      });
+      const res = promoTracker.onPointerMove({
+        pointerId: 10,
+        x: 200,
+        y: 500,
+        isDown: false,
+        wasTouch: true,
+      });
+      expect(res).toEqual({ updatedAim: false, aimX: 200, aimY: 458 });
+      expect(promoTracker.getAimPointerId()).toBe(11);
+      expect(promoTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+      promoTracker.onPointerUp(11);
+    }
+
+    // 6. Control: valid finite secondary non-touch aim promotes with updatedAim: true and exact coords
+    const validPromo = new TouchInputTracker({ initialTouchMode: false });
+    validPromo.onPointerDown({ pointerId: 20, x: 200, y: 500, wasTouch: true, role: 'aim' });
+    validPromo.onPointerDown({ pointerId: 21, x: 310, y: 420, wasTouch: false, role: 'aim' });
+    const validRes = validPromo.onPointerMove({
+      pointerId: 20,
+      x: 200,
+      y: 500,
+      isDown: false,
+      wasTouch: true,
+    });
+    expect(validRes).toEqual({ updatedAim: true, aimX: 310, aimY: 420 });
+    expect(validPromo.getLastAimPoint()).toEqual({ x: 310, y: 420 });
+  });
+});
+
+describe('[Wave-18 P2-1] Cross-tab onboarding completion persistence', () => {
+  it('marks completed: true in pending persist patch when local unflushed progress merges with partial external progress to complete onboarding, while keeping 0 patch when external is already completed', () => {
+    // 1. Tab A has unflushed aimed + shiftedThrottle; Tab B syncs only pickedCard: true (completed: false)
+    const mergedCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    mergedCtrl.recordAimMove(200, 400);
+    mergedCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(mergedCtrl.recordHit(1)).toEqual({ aimed: true });
+    expect(mergedCtrl.recordThrottleChange()).toEqual({ shiftedThrottle: true });
+    expect(mergedCtrl.hasPendingPatch()).toBe(true);
+    expect(mergedCtrl.isCompleted()).toBe(false);
+
+    expect(
+      mergedCtrl.syncExternalProgress({
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: true,
+        completed: false,
+      }),
+    ).toBe(true);
+    expect(mergedCtrl.isCompleted()).toBe(true);
+    expect(mergedCtrl.getStep()).toBe('done');
+    expect(mergedCtrl.hasPendingPatch()).toBe(true);
+    expect(mergedCtrl.consumePendingPatch()).toEqual({
+      aimed: true,
+      shiftedThrottle: true,
+      completed: true,
+    });
+    expect(mergedCtrl.consumePendingPatch()).toBeNull();
+
+    // 2. Local already had aimed + shiftedThrottle with 0 pending mask; partial external pickedCard completes onboarding -> persists completed: true
+    const alreadyFlushedCtrl = new OnboardingFlowController({
+      initialProgress: {
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+        completed: false,
+      },
+    });
+    expect(alreadyFlushedCtrl.hasPendingPatch()).toBe(false);
+    expect(
+      alreadyFlushedCtrl.syncExternalProgress({
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: true,
+        completed: false,
+      }),
+    ).toBe(true);
+    expect(alreadyFlushedCtrl.isCompleted()).toBe(true);
+    expect(alreadyFlushedCtrl.consumePendingPatch()).toEqual({ completed: true });
+    expect(alreadyFlushedCtrl.consumePendingPatch()).toBeNull();
+
+    // 3. Negative guard A: external already reports completed: true -> pending patch clears to null
+    const externalDoneCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    externalDoneCtrl.recordAimMove(200, 400);
+    externalDoneCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    externalDoneCtrl.recordHit(1);
+    externalDoneCtrl.recordThrottleChange();
+    expect(externalDoneCtrl.hasPendingPatch()).toBe(true);
+    expect(externalDoneCtrl.syncExternalProgress({ completed: true })).toBe(true);
+    expect(externalDoneCtrl.isCompleted()).toBe(true);
+    expect(externalDoneCtrl.hasPendingPatch()).toBe(false);
+    expect(externalDoneCtrl.consumePendingPatch()).toBeNull();
+
+    // 4. Negative guard B: external already has all 3 milestones satisfied -> 0 pending patch
+    const externalAllThreeCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    externalAllThreeCtrl.recordAimMove(200, 400);
+    externalAllThreeCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    externalAllThreeCtrl.recordHit(1);
+    externalAllThreeCtrl.recordThrottleChange();
+    expect(
+      externalAllThreeCtrl.syncExternalProgress({
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+        completed: false,
+      }),
+    ).toBe(true);
+    expect(externalAllThreeCtrl.isCompleted()).toBe(true);
+    expect(externalAllThreeCtrl.hasPendingPatch()).toBe(false);
+    expect(externalAllThreeCtrl.consumePendingPatch()).toBeNull();
+
+    // 5. Negative guard C: already-completed controller with 0 pending mask ignores stale all-false snapshot (O(1) no-op)
+    expect(
+      externalDoneCtrl.syncExternalProgress({
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+        completed: false,
+      }),
+    ).toBe(false);
+    expect(externalDoneCtrl.consumePendingPatch()).toBeNull();
   });
 
   it('43. [Wave-31N] preserves suppressed mouse pointers on touch-mode exit, queues completed patch on combined external onboarding merge, and replaces 100vh/100vw fallback on #viewport-shell', () => {

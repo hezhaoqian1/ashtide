@@ -240,6 +240,9 @@ const BURN_ZONE_PULSE_HZ = 1.55;
 const BURN_ZONE_FLECK_COUNT = 6;
 const BURN_ZONE_SLAG_VEIN_COUNT = 4;
 const BURN_ZONE_ORBIT_SPARK_COUNT = 5;
+const MAX_DELIVERY_VISUAL_RADIUS = 2048;
+const MAX_MORTAR_VISUAL_BLAST_RADIUS = 2048;
+const MAX_BURN_ZONE_VISUAL_RADIUS = 2048;
 
 // 4 short staggered asymmetric kinked slag veins: [baseAngle, rStart, rMid, midAngleDelta, rEnd, endAngleDelta, coreW]
 const BURN_SLAG_VEIN_TABLE = new Float64Array([
@@ -488,10 +491,10 @@ function lerpColorHex(a: number, b: number, t: number): number {
 }
 
 function resolveProjectileDelivery(proj: DeliveryProjectileSnapshot): TurretDelivery {
-  if (proj.delivery !== undefined) {
+  if (proj.delivery !== undefined && proj.delivery !== null) {
     return proj.delivery;
   }
-  const weapon = (proj.weaponId ?? '').trim().toLowerCase();
+  const weapon = typeof proj.weaponId === 'string' ? proj.weaponId.trim().toLowerCase() : '';
   switch (weapon) {
     case 'ridgebreaker':
     case 'heavy_cannon':
@@ -853,6 +856,16 @@ function emitTriangle(
   y2: number,
 ): void {
   if (!activeClipEnabled) {
+    if (
+      !Number.isFinite(x0) ||
+      !Number.isFinite(y0) ||
+      !Number.isFinite(x1) ||
+      !Number.isFinite(y1) ||
+      !Number.isFinite(x2) ||
+      !Number.isFinite(y2)
+    ) {
+      return;
+    }
     if (pendingStyleActive) {
       g.fillStyle(pendingStyleColor, pendingStyleAlpha);
       pendingStyleActive = false;
@@ -1096,7 +1109,7 @@ function fillThickLine(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0) || !(alpha > 0)) {
+  if (!Number.isFinite(lenSq) || !(lenSq > 1e-8) || !Number.isFinite(width) || !(width > 0) || !(alpha > 0)) {
     return;
   }
   const invLen = (width * 0.5) / Math.sqrt(lenSq);
@@ -1697,10 +1710,10 @@ export function drawDeliveryProjectile(
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
     if (
-      Number.isNaN(cMinX) ||
-      Number.isNaN(cMaxX) ||
-      Number.isNaN(cMinY) ||
-      Number.isNaN(cMaxY) ||
+      !Number.isFinite(cMinX) ||
+      !Number.isFinite(cMaxX) ||
+      !Number.isFinite(cMinY) ||
+      !Number.isFinite(cMaxY) ||
       cMinX >= cMaxX ||
       cMinY >= cMaxY
     ) {
@@ -1733,7 +1746,7 @@ export function drawDeliveryProjectile(
     const py = finiteOr(proj.y, 0);
     const vx = finiteOr(proj.vx, 0);
     const vy = finiteOr(proj.vy, -1);
-    const radius = Math.max(2, finiteOr(proj.radius, 5));
+    const radius = clamp(finiteOr(proj.radius, 5), 2, MAX_DELIVERY_VISUAL_RADIUS);
     const delivery = resolveProjectileDelivery(proj);
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
     const timeSec = finiteOr(timeMs, 0) * 0.001;
@@ -2097,7 +2110,11 @@ export function drawDeliveryProjectile(
       case 'delayed_mortar': {
         // 余烬: ground impact reticle showing exact blastRadius + parabolic arcing mortar shell
         const progress = resolveMortarProgress(proj);
-        const blastR = Math.max(12, finiteOr(proj.blastRadius, Math.max(radius * 3, 52)));
+        const blastR = clamp(
+          finiteOr(proj.blastRadius, Math.max(radius * 3, 52)),
+          12,
+          MAX_MORTAR_VISUAL_BLAST_RADIUS,
+        );
         const targetX = finiteOr(proj.targetX, px);
         const targetY = finiteOr(proj.targetY, py);
 
@@ -2115,10 +2132,10 @@ export function drawDeliveryProjectile(
           const rMinY = reticleClipBounds.minY;
           const rMaxY = reticleClipBounds.maxY;
           if (
-            Number.isNaN(rMinX) ||
-            Number.isNaN(rMaxX) ||
-            Number.isNaN(rMinY) ||
-            Number.isNaN(rMaxY) ||
+            !Number.isFinite(rMinX) ||
+            !Number.isFinite(rMaxX) ||
+            !Number.isFinite(rMinY) ||
+            !Number.isFinite(rMaxY) ||
             rMinX >= rMaxX ||
             rMinY >= rMaxY
           ) {
@@ -2349,10 +2366,11 @@ export function drawBurnZone(
 ): void {
   const x = finiteOr(zone.x, 0);
   const y = finiteOr(zone.y, 0);
-  const radius = finiteOr(zone.radius, 0);
-  if (!(radius > 0)) {
+  const rawRadius = finiteOr(zone.radius, 0);
+  if (!(rawRadius > 0)) {
     return;
   }
+  const radius = Math.min(rawRadius, MAX_BURN_ZONE_VISUAL_RADIUS);
 
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
@@ -2365,10 +2383,10 @@ export function drawBurnZone(
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
     if (
-      Number.isNaN(cMinX) ||
-      Number.isNaN(cMaxX) ||
-      Number.isNaN(cMinY) ||
-      Number.isNaN(cMaxY) ||
+      !Number.isFinite(cMinX) ||
+      !Number.isFinite(cMaxX) ||
+      !Number.isFinite(cMinY) ||
+      !Number.isFinite(cMaxY) ||
       cMinX >= cMaxX ||
       cMinY >= cMaxY ||
       x + radius <= cMinX ||
