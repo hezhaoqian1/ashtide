@@ -2155,7 +2155,20 @@ export function validateCoreSingleRunProvenance(
       shotCount += 1;
     }
   }
-  const maxRafPauseDrops = envScreenshotsEnabled === true ? shotCount + 2 : 0;
+  // [R71-3] Account for 1 extra rAF boundary drop from the normal-mode steady-baseline host GC pause/resume,
+  // which can only fire after clearing at least one tide and returning from upgrade -> combat (finalTide > effectiveStartTide),
+  // keeping Tide-1 defeats, --start-tide=N same-tide endings, and stress runs strictly bounded.
+  const readValidJumpStartTide = (v: unknown): number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 2 ? v : 1;
+  const effectiveStartTideForRaf = Math.max(
+    readValidJumpStartTide(ownStartTide),
+    readValidJumpStartTide(ownRequestedStartTide),
+    readValidJumpStartTide(readOwnField(env, 'startTide')),
+  );
+  const canHaveSteadyBaselineDrop =
+    ownMode === 'normal' && validFinalTide && ownFinalTide > effectiveStartTideForRaf;
+  const maxRafPauseDrops =
+    (envScreenshotsEnabled === true ? shotCount + 2 : 0) + (canHaveSteadyBaselineDrop ? 1 : 0);
 
   const maxExpectedRafDtCount = validPerfMeasuredFrames
     ? Math.max(0, rawPerfMeasuredFrames - 1)
@@ -2930,6 +2943,11 @@ export function validateCoreSingleRunProvenance(
           `${label}: performance.cdpPostGcStartFrame=${postGcStartFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
         );
       }
+      if (postGcStart === null || postGcStart === undefined) {
+        issues.push(
+          `${label}: performance.cdpPostGcStartFrame=${postGcStartFrame} must be null when cdpPostGcStartMb=${formatSafeValue(postGcStart)} is missing`,
+        );
+      }
     }
   } else if (hasValidStart) {
     issues.push(
@@ -2952,6 +2970,11 @@ export function validateCoreSingleRunProvenance(
           `${label}: performance.cdpPostGcEndFrame=${postGcEndFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
         );
       }
+      if (postGcEnd === null || postGcEnd === undefined) {
+        issues.push(
+          `${label}: performance.cdpPostGcEndFrame=${postGcEndFrame} must be null when cdpPostGcEndMb=${formatSafeValue(postGcEnd)} is missing`,
+        );
+      }
     }
   } else if (hasValidEnd) {
     issues.push(
@@ -2962,6 +2985,183 @@ export function validateCoreSingleRunProvenance(
     issues.push(
       `${label}: performance.cdpPostGcStartFrame=${validStartFrame} exceeds performance.cdpPostGcEndFrame=${validEndFrame}`,
     );
+  }
+
+  // [R71-1] Validate R68-1 post-hydration steady-state CDP heap fields (backward-compatible when all 4 absent)
+  const hasOwnSteadyMb = hasOwnField(p, 'cdpPostGcSteadyStartMb');
+  const hasOwnSteadyFrame = hasOwnField(p, 'cdpPostGcSteadyStartFrame');
+  const hasOwnLazyDelta = hasOwnField(p, 'cdpLazyHydrationDeltaMb');
+  const hasOwnSteadyDelta = hasOwnField(p, 'cdpSteadyRetainedDeltaMb');
+  const rawSteadyMb: unknown = readOwnField(p, 'cdpPostGcSteadyStartMb');
+  const rawSteadyFrame: unknown = readOwnField(p, 'cdpPostGcSteadyStartFrame');
+  const rawLazyDelta: unknown = readOwnField(p, 'cdpLazyHydrationDeltaMb');
+  const rawSteadyDelta: unknown = readOwnField(p, 'cdpSteadyRetainedDeltaMb');
+  const steadyPresentMb = hasOwnSteadyMb && rawSteadyMb !== undefined;
+  const steadyPresentFrame = hasOwnSteadyFrame && rawSteadyFrame !== undefined;
+  const steadyPresentLazyDelta = hasOwnLazyDelta && rawLazyDelta !== undefined;
+  const steadyPresentSteadyDelta = hasOwnSteadyDelta && rawSteadyDelta !== undefined;
+  if (steadyPresentMb || steadyPresentFrame || steadyPresentLazyDelta || steadyPresentSteadyDelta) {
+    if (!steadyPresentMb) {
+      issues.push(
+        `${label}: performance.cdpPostGcSteadyStartMb is missing (all 4 R68-1 steady-heap fields must be own properties when any is present)`,
+      );
+    }
+    if (!steadyPresentFrame) {
+      issues.push(
+        `${label}: performance.cdpPostGcSteadyStartFrame is missing (all 4 R68-1 steady-heap fields must be own properties when any is present)`,
+      );
+    }
+    if (!steadyPresentLazyDelta) {
+      issues.push(
+        `${label}: performance.cdpLazyHydrationDeltaMb is missing (all 4 R68-1 steady-heap fields must be own properties when any is present)`,
+      );
+    }
+    if (!steadyPresentSteadyDelta) {
+      issues.push(
+        `${label}: performance.cdpSteadyRetainedDeltaMb is missing (all 4 R68-1 steady-heap fields must be own properties when any is present)`,
+      );
+    }
+
+    if (ownMode === 'stress') {
+      if (steadyPresentMb && rawSteadyMb !== null) {
+        issues.push(
+          `${label}: performance.cdpPostGcSteadyStartMb=${formatSafeValue(rawSteadyMb)} (must be null for mode=stress)`,
+        );
+      }
+      if (steadyPresentFrame && rawSteadyFrame !== null) {
+        issues.push(
+          `${label}: performance.cdpPostGcSteadyStartFrame=${formatSafeValue(rawSteadyFrame)} (must be null for mode=stress)`,
+        );
+      }
+      if (steadyPresentLazyDelta && rawLazyDelta !== null) {
+        issues.push(
+          `${label}: performance.cdpLazyHydrationDeltaMb=${formatSafeValue(rawLazyDelta)} (must be null for mode=stress)`,
+        );
+      }
+      if (steadyPresentSteadyDelta && rawSteadyDelta !== null) {
+        issues.push(
+          `${label}: performance.cdpSteadyRetainedDeltaMb=${formatSafeValue(rawSteadyDelta)} (must be null for mode=stress)`,
+        );
+      }
+    } else if (steadyPresentMb && rawSteadyMb === null) {
+      if (steadyPresentFrame && rawSteadyFrame !== null) {
+        issues.push(
+          `${label}: performance.cdpPostGcSteadyStartFrame=${formatSafeValue(rawSteadyFrame)} must be null when cdpPostGcSteadyStartMb=null`,
+        );
+      }
+      if (steadyPresentLazyDelta && rawLazyDelta !== null) {
+        issues.push(
+          `${label}: performance.cdpLazyHydrationDeltaMb=${formatSafeValue(rawLazyDelta)} must be null when cdpPostGcSteadyStartMb=null`,
+        );
+      }
+      if (steadyPresentSteadyDelta && rawSteadyDelta !== null) {
+        issues.push(
+          `${label}: performance.cdpSteadyRetainedDeltaMb=${formatSafeValue(rawSteadyDelta)} must be null when cdpPostGcSteadyStartMb=null`,
+        );
+      }
+    } else if (steadyPresentMb) {
+      const hasValidSteadyMb =
+        typeof rawSteadyMb === 'number' && Number.isFinite(rawSteadyMb) && rawSteadyMb >= 0;
+      if (!hasValidSteadyMb) {
+        issues.push(
+          `${label}: performance.cdpPostGcSteadyStartMb=${formatSafeValue(rawSteadyMb)} (must be finite non-negative number or null)`,
+        );
+      }
+      if (steadyPresentFrame) {
+        if (
+          typeof rawSteadyFrame !== 'number' ||
+          !Number.isSafeInteger(rawSteadyFrame) ||
+          rawSteadyFrame < 1
+        ) {
+          issues.push(
+            `${label}: performance.cdpPostGcSteadyStartFrame=${formatSafeValue(rawSteadyFrame)} (must be positive safe integer while cdpPostGcSteadyStartMb=${formatSafeValue(rawSteadyMb)} is non-null)`,
+          );
+        } else {
+          if (validGameplayWarmupFrames && rawSteadyFrame <= rawGameplayWarmupFrames) {
+            issues.push(
+              `${label}: performance.cdpPostGcSteadyStartFrame=${rawSteadyFrame} must be strictly greater than gameplay.warmupFrames=${rawGameplayWarmupFrames}`,
+            );
+          }
+          if (validGameplayRenderedFrames && rawSteadyFrame > rawGameplayRenderedFrames) {
+            issues.push(
+              `${label}: performance.cdpPostGcSteadyStartFrame=${rawSteadyFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
+            );
+          }
+          if (validStartFrame !== null && rawSteadyFrame <= validStartFrame) {
+            issues.push(
+              `${label}: performance.cdpPostGcSteadyStartFrame=${rawSteadyFrame} must be strictly greater than cdpPostGcStartFrame=${validStartFrame}`,
+            );
+          }
+          if (validEndFrame !== null && rawSteadyFrame > validEndFrame) {
+            issues.push(
+              `${label}: performance.cdpPostGcSteadyStartFrame=${rawSteadyFrame} exceeds cdpPostGcEndFrame=${validEndFrame}`,
+            );
+          }
+        }
+      }
+      const hasFiniteLazyDelta =
+        typeof rawLazyDelta === 'number' && Number.isFinite(rawLazyDelta);
+      if (steadyPresentLazyDelta) {
+        if (rawLazyDelta !== null && !hasFiniteLazyDelta) {
+          issues.push(
+            `${label}: performance.cdpLazyHydrationDeltaMb=${formatSafeValue(rawLazyDelta)} (must be finite number or null)`,
+          );
+        } else if (hasValidSteadyMb && hasValidStart) {
+          if (!hasFiniteLazyDelta) {
+            issues.push(
+              `${label}: performance.cdpLazyHydrationDeltaMb=${formatSafeValue(rawLazyDelta)} is missing while cdpPostGcStartMb=${postGcStart} and cdpPostGcSteadyStartMb=${rawSteadyMb} are finite`,
+            );
+          } else {
+            const expectedLazyDelta = rawSteadyMb - postGcStart;
+            const lazyDiff = Math.abs(rawLazyDelta - expectedLazyDelta);
+            if (
+              !Number.isFinite(expectedLazyDelta) ||
+              !Number.isFinite(lazyDiff) ||
+              roundMetric(lazyDiff, 6) > 0.05
+            ) {
+              issues.push(
+                `${label}: performance.cdpLazyHydrationDeltaMb=${rawLazyDelta} mismatches cdpPostGcSteadyStartMb - cdpPostGcStartMb=${roundMetric(expectedLazyDelta, 3)} (${rawSteadyMb} - ${postGcStart}, |diff| > 0.05)`,
+              );
+            }
+          }
+        } else if (hasFiniteLazyDelta && (postGcStart === null || postGcStart === undefined)) {
+          issues.push(
+            `${label}: performance.cdpLazyHydrationDeltaMb=${rawLazyDelta} must be null when cdpPostGcStartMb=${formatSafeValue(postGcStart)} is missing`,
+          );
+        }
+      }
+      const hasFiniteSteadyDelta =
+        typeof rawSteadyDelta === 'number' && Number.isFinite(rawSteadyDelta);
+      if (steadyPresentSteadyDelta) {
+        if (rawSteadyDelta !== null && !hasFiniteSteadyDelta) {
+          issues.push(
+            `${label}: performance.cdpSteadyRetainedDeltaMb=${formatSafeValue(rawSteadyDelta)} (must be finite number or null)`,
+          );
+        } else if (hasValidSteadyMb && hasValidEnd) {
+          if (!hasFiniteSteadyDelta) {
+            issues.push(
+              `${label}: performance.cdpSteadyRetainedDeltaMb=${formatSafeValue(rawSteadyDelta)} is missing while cdpPostGcSteadyStartMb=${rawSteadyMb} and cdpPostGcEndMb=${postGcEnd} are finite`,
+            );
+          } else {
+            const expectedSteadyDelta = postGcEnd - rawSteadyMb;
+            const steadyDiff = Math.abs(rawSteadyDelta - expectedSteadyDelta);
+            if (
+              !Number.isFinite(expectedSteadyDelta) ||
+              !Number.isFinite(steadyDiff) ||
+              roundMetric(steadyDiff, 6) > 0.05
+            ) {
+              issues.push(
+                `${label}: performance.cdpSteadyRetainedDeltaMb=${rawSteadyDelta} mismatches cdpPostGcEndMb - cdpPostGcSteadyStartMb=${roundMetric(expectedSteadyDelta, 3)} (${postGcEnd} - ${rawSteadyMb}, |diff| > 0.05)`,
+              );
+            }
+          }
+        } else if (hasFiniteSteadyDelta && (postGcEnd === null || postGcEnd === undefined)) {
+          issues.push(
+            `${label}: performance.cdpSteadyRetainedDeltaMb=${rawSteadyDelta} must be null when cdpPostGcEndMb=${formatSafeValue(postGcEnd)} is missing`,
+          );
+        }
+      }
+    }
   }
 
   const validateHeapTimelineArray = (
@@ -2983,6 +3183,8 @@ export function validateCoreSingleRunProvenance(
     const requireTide = opts?.requireTide === true;
     const points: Array<{ readonly frame: number; readonly usedMb: number }> = [];
     let prevFrame: number | null = null;
+    let prevTide: number | null = null;
+    const effectiveMinTide = validEffectiveStartTide ? rawEffectiveStartTide : 1;
     for (let hi = 0; hi < rawTimeline.length; hi += 1) {
       if (!Object.prototype.hasOwnProperty.call(rawTimeline, hi)) {
         issues.push(`${label}: performance.${fieldName}[${hi}] is a sparse hole`);
@@ -3027,12 +3229,25 @@ export function validateCoreSingleRunProvenance(
           );
           return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
         }
+        if (tide < effectiveMinTide) {
+          issues.push(
+            `${label}: performance.${fieldName}[${hi}].tide=${tide} is below effective startTide=${effectiveMinTide}`,
+          );
+          return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+        }
         if (maxAllowedRunTide !== null && tide > maxAllowedRunTide) {
           issues.push(
             `${label}: performance.${fieldName}[${hi}].tide=${tide} exceeds max allowed tide ${maxAllowedRunTide} (finalTide=${ownFinalTide}, startTide=${formatSafeValue(ownStartTide ?? null)})`,
           );
           return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
         }
+        if (prevTide !== null && tide < prevTide) {
+          issues.push(
+            `${label}: performance.${fieldName}[${hi}].tide=${tide} is not monotonic non-decreasing (previous=${prevTide})`,
+          );
+          return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+        }
+        prevTide = tide;
       }
       const usedMb = readOwnField(entry, 'usedMb');
       if (typeof usedMb !== 'number' || !Number.isFinite(usedMb) || usedMb < 0) {
@@ -3056,9 +3271,40 @@ export function validateCoreSingleRunProvenance(
     { requireTide: true },
   );
 
-  // [R68-2] Cross-check cdpHeapTimeline endpoints against post-GC start/end baselines (#320 R65-1)
+  // [R68-2 / R70-2] Cross-check cdpHeapTimeline cardinality & endpoints against post-GC start/end baselines (#320 R65-1)
   if (cdpHeapTlResult.valid) {
     const cdpPts = cdpHeapTlResult.points;
+    const startMissing = postGcStart === null || postGcStart === undefined;
+    const endMissing = postGcEnd === null || postGcEnd === undefined;
+    if (startMissing && endMissing) {
+      if (cdpPts.length !== 0) {
+        issues.push(
+          `${label}: performance.cdpHeapTimeline.length=${cdpPts.length} (must be 0 when both cdpPostGcStartMb and cdpPostGcEndMb are null/missing)`,
+        );
+      }
+    } else if (hasValidStart && endMissing) {
+      if (cdpPts.length !== 1) {
+        issues.push(
+          `${label}: performance.cdpHeapTimeline.length=${cdpPts.length} (must be 1 when only cdpPostGcStartMb=${postGcStart} is finite and cdpPostGcEndMb=${formatSafeValue(postGcEnd)} is missing)`,
+        );
+      }
+    } else if (hasValidEnd && startMissing) {
+      if (cdpPts.length !== 1) {
+        issues.push(
+          `${label}: performance.cdpHeapTimeline.length=${cdpPts.length} (must be 1 when only cdpPostGcEndMb=${postGcEnd} is finite and cdpPostGcStartMb=${formatSafeValue(postGcStart)} is missing)`,
+        );
+      }
+    } else if (hasValidStart && hasValidEnd) {
+      const minExpectedCdpPts =
+        validStartFrame !== null && validEndFrame !== null && validStartFrame === validEndFrame
+          ? 1
+          : 2;
+      if (cdpPts.length < minExpectedCdpPts) {
+        issues.push(
+          `${label}: performance.cdpHeapTimeline.length=${cdpPts.length} (must be >= ${minExpectedCdpPts} when both cdpPostGcStartMb=${postGcStart} and cdpPostGcEndMb=${postGcEnd} are finite)`,
+        );
+      }
+    }
     if (hasValidStart && validStartFrame !== null) {
       if (cdpPts.length === 0) {
         issues.push(

@@ -21,8 +21,7 @@ import {
   type RunEndAudioOutcome,
 } from '../audio/index.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID, type AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
-import { CARD_BY_ID } from '../data/cards.ts';
-import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import { EXPANSION_CARD_BY_ID, getAnyKnownCardDef } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -11517,11 +11516,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const visualMeta = getCardVisualMeta(ev.cardId);
-    const cardDef = Object.prototype.hasOwnProperty.call(CARD_BY_ID, ev.cardId)
-      ? CARD_BY_ID[ev.cardId]
-      : Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, ev.cardId)
-        ? EXPANSION_CARD_BY_ID[ev.cardId]
-        : undefined;
+    const cardDef = getAnyKnownCardDef(ev.cardId);
 
     const rawRarity = captured?.rarity ?? visualMeta?.rarity ?? cardDef?.rarity;
     const rarity: CardAudioRarity =
@@ -15900,6 +15895,7 @@ export class AshtideScene extends Phaser.Scene {
         this.toggleMusicMute();
         this.suppressRightCoolUntilRelease = true;
         this.pointerDownRight = false;
+        this.resetManualCoolHoldIfReleased();
         if (!keepLiveDesktopAim && !this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.heldDesktopAimPointerId = null;
@@ -16124,9 +16120,14 @@ export class AshtideScene extends Phaser.Scene {
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
-          if (!wasTouch && pointer.rightButtonDown()) {
+          if (
+            !wasTouch &&
+            pointer.rightButtonDown() &&
+            (!isLeftClick || !this.pointerDownRight)
+          ) {
             this.suppressRightCoolUntilRelease = true;
             this.pointerDownRight = false;
+            this.resetManualCoolHoldIfReleased();
           }
         }
         return;
@@ -16817,6 +16818,7 @@ export class AshtideScene extends Phaser.Scene {
         this.aimY = pt.y;
         if (!wasTouch) {
           this.pointerDownRight = false;
+          this.suppressRightCoolUntilRelease = false;
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
@@ -17175,6 +17177,7 @@ export class AshtideScene extends Phaser.Scene {
             this.aimY = pt.y;
             if (pType !== 'touch' && !wasTouchOwned) {
               this.pointerDownRight = false;
+              this.suppressRightCoolUntilRelease = false;
             }
             this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
             this.resetManualCoolHoldIfReleased();
@@ -50200,8 +50203,7 @@ export class AshtideScene extends Phaser.Scene {
     const flashIntensity =
       flashVisible && Number.isFinite(rawFi) && rawFi > 0 ? clamp(rawFi, 0, 1) : 0;
     // 1. Rising dark soot & ember plumes behind scrap debris across all active Boss death slots
-    // (pool-level strict 2-Pass: Pass-1 ALL active dark soot puffs -> Pass-2 ALL active bright embers;
-    // zero strokePath, zero orphan fillStyle, zero GC)
+    // (pool-level strict 2-Pass: Pass-1 ALL active dark soot puffs -> Pass-2 ALL active bright embers; zero strokePath, zero orphan fillStyle, zero GC)
     for (let slotIdx = 0; slotIdx < this.bossDeathFxSlots.length; slotIdx += 1) {
       const slot = this.bossDeathFxSlots[slotIdx]!;
       if (slotIdx > 0 && !slot.isActive()) {
@@ -50261,7 +50263,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // 2. Scattered metallic scrap debris pieces bouncing & settling across the highway across all active Boss death slots
     // (pool-level strict 2-Pass: Pass-1 ALL active 0x06080c ground shadows -> Pass-2 ALL active molten bodies & #fde047 bright rims;
-    // eliminates later ground shadows occluding earlier glowing scrap rims; zero strokePath, zero orphan fillStyle, zero GC)
+    // eliminates later ground shadows occluding earlier glowing scrap rims across single or dual Endless Boss deaths; zero strokePath, zero orphan fillStyle, zero GC)
     for (let slotIdx = 0; slotIdx < this.bossDeathFxSlots.length; slotIdx += 1) {
       const slot = this.bossDeathFxSlots[slotIdx]!;
       if (slotIdx > 0 && !slot.isActive()) {

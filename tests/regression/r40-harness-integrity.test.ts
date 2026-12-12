@@ -834,7 +834,7 @@ function makeSampleRunReport(overrides?: {
   const effectivePostGcStartFrame: number | null =
     perfOverrides && Object.prototype.hasOwnProperty.call(perfOverrides, 'cdpPostGcStartFrame')
       ? (perfOverrides.cdpPostGcStartFrame ?? null)
-      : defaultNullPostGc
+      : defaultNullPostGc || effectivePostGcStartMb === null
         ? null
         : 0;
   const effectivePostGcEndMb: number | null =
@@ -846,7 +846,7 @@ function makeSampleRunReport(overrides?: {
   const effectivePostGcEndFrame: number | null =
     perfOverrides && Object.prototype.hasOwnProperty.call(perfOverrides, 'cdpPostGcEndFrame')
       ? (perfOverrides.cdpPostGcEndFrame ?? null)
-      : defaultNullPostGc
+      : defaultNullPostGc || effectivePostGcEndMb === null
         ? null
         : safeRenderedForHeap;
   const effectiveRetainedDeltaMb: number | null =
@@ -888,7 +888,10 @@ function makeSampleRunReport(overrides?: {
             ]
           : [{ frame: 0, usedMb: 40 }];
   const buildDefaultCdpHeapTimeline = (): PlaytestRunReport['performance']['cdpHeapTimeline'] => {
-    if (effectiveHeapSource === 'none') {
+    if (
+      effectiveHeapSource === 'none' ||
+      (effectivePostGcStartMb === null && effectivePostGcEndMb === null)
+    ) {
       return [];
     }
     const pts: Array<{ readonly frame: number; readonly tide: number; readonly usedMb: number }> = [];
@@ -15819,9 +15822,14 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         { frame: 120, usedMb: 41 },
         { frame: 600, usedMb: 44 },
       ];
+      const cdpStartTide =
+        typeof overrides?.gameplay?.startTide === 'number' && overrides.gameplay.startTide >= 2
+          ? overrides.gameplay.startTide
+          : 1;
+      const cdpEndTide = Math.max(cdpStartTide, overrides?.gameplay?.finalTide ?? 2);
       const defaultCdpTl = [
-        { frame: 0, tide: 1, usedMb: 14 },
-        { frame: 1000, tide: 2, usedMb: 16 },
+        { frame: 0, tide: cdpStartTide, usedMb: 14 },
+        { frame: 1000, tide: cdpEndTide, usedMb: 16 },
       ];
       return makeSampleRunReport({
         mode: overrides?.mode ?? 'normal',
@@ -16777,8 +16785,22 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         ],
       ];
 
-      // [R64-8 R2] Legacy compatibility control: null postGc MB with non-null frames remains allowed
-      const legacyNullMbWithFrames: PlaytestRunReport = {
+      // [R64-8 R2 -> R70-2] Null postGc MB requires null frames & empty cdpHeapTimeline (orphan frames rejected fail-closed)
+      const allNullPostGcClean: PlaytestRunReport = {
+        ...clean,
+        performance: {
+          ...clean.performance,
+          cdpPostGcStartMb: null,
+          cdpPostGcEndMb: null,
+          cdpRetainedDeltaMb: null,
+          cdpPostGcStartFrame: null,
+          cdpPostGcEndFrame: null,
+          cdpHeapTimeline: [],
+          cdpHeapSummary: { startMb: null, peakMb: null, endMb: null, slopeMbPer1kFrames: null },
+        },
+      };
+      expect(validateCoreSingleRunProvenance(allNullPostGcClean, 'AllNullPostGcOk')).toEqual([]);
+      const legacyNullMbWithOrphanFrames: PlaytestRunReport = {
         ...clean,
         performance: {
           ...clean.performance,
@@ -16789,7 +16811,13 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           cdpPostGcEndFrame: 1000,
         },
       };
-      expect(validateCoreSingleRunProvenance(legacyNullMbWithFrames, 'LegacyNullMbOk')).toEqual([]);
+      const orphanFrameIssues = validateCoreSingleRunProvenance(
+        legacyNullMbWithOrphanFrames,
+        'OrphanPostGcFramesRejected',
+      );
+      expect(orphanFrameIssues.some((e) => e.includes('cdpPostGcStartFrame'))).toBe(true);
+      expect(orphanFrameIssues.some((e) => e.includes('cdpPostGcEndFrame'))).toBe(true);
+      expect(orphanFrameIssues.some((e) => e.includes('cdpHeapTimeline.length'))).toBe(true);
 
       // [R64-8 + R65-6 R2 Nit #1] Non-null slopeMbPer1kFrames (>= 5 points & span >= 2000 frames)
       const longHeapTl = [
@@ -18673,9 +18701,14 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           { frame: 120, usedMb: 41 },
           { frame: 600, usedMb: 44 },
         ];
+        const r68StartTide =
+          typeof overrides?.gameplay?.startTide === 'number' && overrides.gameplay.startTide >= 2
+            ? overrides.gameplay.startTide
+            : 1;
+        const r68EndTide = Math.max(r68StartTide, overrides?.gameplay?.finalTide ?? 2);
         const defaultCdpTl: PlaytestRunReport['performance']['cdpHeapTimeline'] = [
-          { frame: 0, tide: 1, usedMb: 14 },
-          { frame: 1000, tide: 2, usedMb: 16 },
+          { frame: 0, tide: r68StartTide, usedMb: 14 },
+          { frame: 1000, tide: r68EndTide, usedMb: 16 },
         ];
         const shot1: PlaytestRunReport['screenshots'][number] = {
           key: 'early-combat',
@@ -19474,6 +19507,1147 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           delete objProto['99'];
         }
       });
+  });
+
+  describe('[R70-2 / R71-1 / R71-5] CDP Heap Provenance Tightening, R68-1 Steady-Heap Validation & CLI Summary', () => {
+    const makeR70CleanReport = (overrides?: {
+      readonly mode?: PlaytestRunReport['mode'];
+      readonly noHitstop?: boolean;
+      readonly environment?: Partial<PlaytestRunReport['environment']>;
+      readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+      readonly performance?: Partial<PlaytestRunReport['performance']>;
+      readonly screenshots?: PlaytestRunReport['screenshots'];
+    }): PlaytestRunReport => {
+      const startTide =
+        typeof overrides?.gameplay?.startTide === 'number' && overrides.gameplay.startTide >= 2
+          ? overrides.gameplay.startTide
+          : 1;
+      const finalTide = overrides?.gameplay?.finalTide ?? 2;
+      const endTide = Math.max(startTide, finalTide);
+      const defaultHeapTl: PlaytestRunReport['performance']['heapTimeline'] = [
+        { frame: 60, usedMb: 40 },
+        { frame: 120, usedMb: 41 },
+        { frame: 600, usedMb: 44 },
+      ];
+      const defaultCdpTl: PlaytestRunReport['performance']['cdpHeapTimeline'] = [
+        { frame: 0, tide: startTide, usedMb: 14 },
+        { frame: 1000, tide: endTide, usedMb: 16 },
+      ];
+      const shot1: PlaytestRunReport['screenshots'][number] = {
+        key: 'early-combat',
+        path: 'D:\\learn-data\\.tmp\\r70-early.png',
+        frame: 180,
+        tick: 180,
+        tide: startTide,
+        phase: 'combat',
+        bytes: 52_000,
+      };
+      const shotFinal: PlaytestRunReport['screenshots'][number] = {
+        key: 'final',
+        path: 'D:\\learn-data\\.tmp\\r70-final.png',
+        frame: 1000,
+        tick: 1000,
+        tide: endTide,
+        phase: 'victory',
+        bytes: 62_000,
+      };
+      return makeSampleRunReport({
+        mode: overrides?.mode ?? 'normal',
+        policy: 'tactical',
+        noHitstop: overrides?.noHitstop ?? false,
+        environment: {
+          screenshotsEnabled: true,
+          ...overrides?.environment,
+        },
+        gameplay: {
+          outcome: 'victory',
+          finalTide,
+          finalTick: 1000,
+          renderedFrames: 1000,
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          combatFrames: 900,
+          kills: 120,
+          redlineFrames: 675,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [100, 600, 150, 50],
+          peakConcurrentByTide: { '1': 12, '2': 24 },
+          ...overrides?.gameplay,
+        },
+        performance: {
+          wallDurationMs: 2500,
+          combatWallDurationMs: 2250,
+          screenshotPauseMs: 50,
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 100,
+          hitstopFrozenFrameRatio: roundMetric(100 / 900, 4),
+          effectiveFps: 400,
+          combatEffectiveFps: roundMetric(1000 / 2.2, 2),
+          rafDtMs: { count: 997, min: 1.0, avg: 2.1, p50: 2.0, p95: 3.2, p99: 4.5, max: 6.0 },
+          frameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+          combatRafDtMs: { count: 895, min: 1.1, avg: 2.2, p50: 2.1, p95: 3.1, p99: 4.4, max: 5.8 },
+          combatFrameWorkMs: { count: 900, min: 0.9, avg: 1.65, p50: 1.55, p95: 2.5, p99: 3.5, max: 5.0 },
+          simActiveCombatFrameWorkMs: {
+            count: 800,
+            min: 0.95,
+            avg: 1.7,
+            p50: 1.6,
+            p95: 2.5,
+            p99: 3.5,
+            max: 5.0,
+          },
+          perfByTide: {
+            '1': {
+              combatFrames: 400,
+              frameWorkMs: { count: 400, min: 0.9, avg: 1.4, p50: 1.35, p95: 2.1, p99: 2.9, max: 4.2 },
+              simActiveCombatFrames: 360,
+              simActiveFrameWorkMs: {
+                count: 360,
+                min: 0.95,
+                avg: 1.45,
+                p50: 1.4,
+                p95: 2.1,
+                p99: 2.9,
+                max: 4.2,
+              },
+              peakConcurrent: 12,
+            },
+            '2': {
+              combatFrames: 500,
+              frameWorkMs: { count: 500, min: 1.0, avg: 1.85, p50: 1.75, p95: 2.6, p99: 3.6, max: 5.0 },
+              simActiveCombatFrames: 440,
+              simActiveFrameWorkMs: {
+                count: 440,
+                min: 1.0,
+                avg: 1.905,
+                p50: 1.8,
+                p95: 2.6,
+                p99: 3.6,
+                max: 5.0,
+              },
+              peakConcurrent: 24,
+            },
+          },
+          heapSamplesMb: [40, 41, 44],
+          heapTimeline: defaultHeapTl,
+          heapPeakMb: 44,
+          cdpJsHeapUsedMb: 41,
+          cdpJsHeapTotalMb: 64,
+          cdpPostGcStartMb: 14,
+          cdpPostGcStartFrame: 0,
+          cdpPostGcEndMb: 16,
+          cdpPostGcEndFrame: 1000,
+          cdpRetainedDeltaMb: 2,
+          cdpHeapTimeline: defaultCdpTl,
+          heapSummarySource: 'performance_memory',
+          heapSummary: computeHeapSummary(defaultHeapTl),
+          cdpHeapSummary: computeHeapSummary(defaultCdpTl),
+          ...overrides?.performance,
+        },
+        screenshots: overrides?.screenshots ?? [shot1, shotFinal],
+      });
+    };
+
+    const makeR70StressReport = (
+      perfOverrides?: Partial<PlaytestRunReport['performance']>,
+    ): PlaytestRunReport =>
+      makeR70CleanReport({
+        mode: 'stress',
+        noHitstop: true,
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalTide: 1,
+          combatFrames: 1000,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          peakConcurrentByTide: { '1': 200 },
+        },
+        performance: {
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatRafDtMs: { count: 997, min: 1.0, avg: 2.1, p50: 2.0, p95: 3.2, p99: 4.5, max: 6.0 },
+          combatEffectiveFps: roundMetric(1000 / 2.1, 2),
+          combatFrameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+          perfByTide: {
+            '1': {
+              combatFrames: 1000,
+              frameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+              simActiveCombatFrames: 1000,
+              simActiveFrameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+              peakConcurrent: 200,
+            },
+          },
+          cdpHeapTimeline: [
+            { frame: 0, tide: 1, usedMb: 14 },
+            { frame: 1000, tide: 1, usedMb: 16 },
+          ],
+          cdpHeapSummary: computeHeapSummary([
+            { frame: 0, usedMb: 14 },
+            { frame: 1000, usedMb: 16 },
+          ]),
+          ...perfOverrides,
+        },
+        screenshots: [
+          {
+            key: 'final',
+            path: 'D:\\learn-data\\.tmp\\r70-stress-final.png',
+            frame: 1000,
+            tick: 1000,
+            tide: 1,
+            phase: 'combat',
+            bytes: 62_000,
+          },
+        ],
+      });
+
+    it('[R70-2] rejects orphan post-GC frames, jump-start/non-monotonic timeline tides, and forged cdpHeapTimeline cardinality while allowing valid baselines', () => {
+      const posControls: readonly [string, PlaytestRunReport][] = [
+        ['clean-2pt', makeR70CleanReport()],
+        [
+          'jump-start-t15-t18-valid-tides',
+          makeR70CleanReport({
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 18 },
+            performance: {
+              heapTimeline: [
+                { frame: 60, usedMb: 40, tide: 15 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                { frame: 120, usedMb: 41, tide: 16 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                { frame: 600, usedMb: 44, tide: 18 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+              ],
+              cdpHeapTimeline: [
+                { frame: 0, tide: 15, usedMb: 14 },
+                { frame: 1000, tide: 18, usedMb: 16 },
+              ],
+            },
+          }),
+        ],
+        [
+          'both-null-empty-cdp-timeline',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: null,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [],
+              cdpHeapSummary: { startMb: null, peakMb: null, endMb: null, slopeMbPer1kFrames: null },
+            },
+          }),
+        ],
+        [
+          'start-only-1pt',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: null,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 14 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+            },
+          }),
+        ],
+        [
+          'end-only-1pt',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcEndMb: 16,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [{ frame: 1000, tide: 2, usedMb: 16 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1000, usedMb: 16 }]),
+            },
+          }),
+        ],
+        [
+          'same-frame-both-valid-1pt',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: 14,
+              cdpPostGcEndFrame: 0,
+              cdpRetainedDeltaMb: 0,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 14 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+            },
+          }),
+        ],
+        [
+          'same-frame-both-valid-2pt',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: 16,
+              cdpPostGcEndFrame: 0,
+              cdpRetainedDeltaMb: 2,
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 14 },
+                { frame: 0, tide: 1, usedMb: 16 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 14 },
+                { frame: 0, usedMb: 16 },
+              ]),
+            },
+          }),
+        ],
+      ];
+      for (const [tag, rep] of posControls) {
+        expect(validateRunProvenance(rep, tag), `${tag} provenance`).toEqual([]);
+        expect(validateRunReport(tag, rep), `${tag} cli`).toEqual({ ok: true, errors: [] });
+      }
+
+      const negCases: readonly [string, PlaytestRunReport, string][] = [
+        // 1. Orphan start/end frames when corresponding MB is null
+        [
+          'orphan-startFrame-when-startMb-null',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: 16,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [{ frame: 1000, tide: 2, usedMb: 16 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1000, usedMb: 16 }]),
+            },
+          }),
+          'cdpPostGcStartFrame',
+        ],
+        [
+          'orphan-endFrame-when-endMb-null',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 14 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+            },
+          }),
+          'cdpPostGcEndFrame',
+        ],
+        [
+          'orphan-both-frames-when-both-mb-null',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [],
+              cdpHeapSummary: { startMb: null, peakMb: null, endMb: null, slopeMbPer1kFrames: null },
+            },
+          }),
+          'cdpPostGcStartFrame',
+        ],
+        // 2. validateHeapTimelineArray effectiveStartTide lower bound & monotonic non-decreasing tide
+        [
+          'cdpHeapTimeline-tide-below-jump-startTide-1',
+          makeR70CleanReport({
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 18 },
+            performance: {
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 14 },
+                { frame: 1000, tide: 18, usedMb: 16 },
+              ],
+            },
+          }),
+          'startTide=15',
+        ],
+        [
+          'cdpHeapTimeline-tide-below-jump-startTide-14',
+          makeR70CleanReport({
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 18 },
+            performance: {
+              cdpHeapTimeline: [
+                { frame: 0, tide: 14, usedMb: 14 },
+                { frame: 1000, tide: 18, usedMb: 16 },
+              ],
+            },
+          }),
+          'cdpHeapTimeline[0].tide',
+        ],
+        [
+          'heapTimeline-optional-tide-below-jump-startTide',
+          makeR70CleanReport({
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 18 },
+            performance: {
+              heapTimeline: [
+                { frame: 60, usedMb: 40, tide: 14 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                { frame: 120, usedMb: 41, tide: 16 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+              ],
+              heapSummary: computeHeapSummary([
+                { frame: 60, usedMb: 40 },
+                { frame: 120, usedMb: 41 },
+              ]),
+            },
+          }),
+          'heapTimeline[0].tide',
+        ],
+        [
+          'cdpHeapTimeline-non-monotonic-tide',
+          makeR70CleanReport({
+            performance: {
+              cdpHeapTimeline: [
+                { frame: 0, tide: 2, usedMb: 14 },
+                { frame: 1000, tide: 1, usedMb: 16 },
+              ],
+            },
+          }),
+          'cdpHeapTimeline[1].tide',
+        ],
+        [
+          'heapTimeline-optional-non-monotonic-tide',
+          makeR70CleanReport({
+            performance: {
+              heapTimeline: [
+                { frame: 60, usedMb: 40, tide: 2 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                { frame: 120, usedMb: 41, tide: 1 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+              ],
+              heapSummary: computeHeapSummary([
+                { frame: 60, usedMb: 40 },
+                { frame: 120, usedMb: 41 },
+              ]),
+            },
+          }),
+          'heapTimeline[1].tide',
+        ],
+        // 3. cdpHeapTimeline cardinality vs post-GC baselines
+        [
+          'both-null-with-nonempty-cdpHeapTimeline',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: null,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 14 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+            },
+          }),
+          'cdpHeapTimeline.length',
+        ],
+        [
+          'start-only-with-forged-2pt-pregc-end',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: null,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 14 },
+                { frame: 1000, tide: 2, usedMb: 68 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 14 },
+                { frame: 1000, usedMb: 68 },
+              ]),
+            },
+          }),
+          'cdpHeapTimeline.length',
+        ],
+        [
+          'end-only-with-forged-2pt-pregc-start',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcEndMb: 16,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: null,
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 31.5 },
+                { frame: 1000, tide: 2, usedMb: 16 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 31.5 },
+                { frame: 1000, usedMb: 16 },
+              ]),
+            },
+          }),
+          'cdpHeapTimeline.length',
+        ],
+        [
+          'both-valid-distinct-frames-with-1pt',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: 16,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: 2,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 14 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+            },
+          }),
+          'cdpHeapTimeline.length',
+        ],
+      ];
+
+      for (const [tag, rep, expectedToken] of negCases) {
+        const provIssues = validateRunProvenance(rep, tag);
+        expect(
+          provIssues.some((e) => e.includes(expectedToken)),
+          `${tag}: validateRunProvenance must mention ${expectedToken} (got: ${provIssues.join(' | ')})`,
+        ).toBe(true);
+        const cliRes = validateRunReport(tag, rep);
+        expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+        expect(
+          cliRes.errors.some((e) => e.includes(expectedToken)),
+          `${tag}: validateRunReport must mention ${expectedToken} (got: ${cliRes.errors.join(' | ')})`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R71-1] validates R68-1 steady-heap fields (backward-compat legacy absent, stress-mode null, orphan/range/delta parity, and prototype-pollution resistance)', () => {
+      const legacyNoSteady = makeR70CleanReport();
+      const legacyUndefinedSteady = makeR70CleanReport({
+        performance: {
+          cdpPostGcSteadyStartMb: undefined,
+          cdpPostGcSteadyStartFrame: undefined,
+          cdpLazyHydrationDeltaMb: undefined,
+          cdpSteadyRetainedDeltaMb: undefined,
+        },
+      });
+      const validSteadyNormal = makeR70CleanReport({
+        performance: {
+          cdpPostGcStartMb: 6.69,
+          cdpPostGcStartFrame: 0,
+          cdpPostGcSteadyStartMb: 14.3,
+          cdpPostGcSteadyStartFrame: 538,
+          cdpPostGcEndMb: 25.28,
+          cdpPostGcEndFrame: 1000,
+          cdpRetainedDeltaMb: 18.59,
+          cdpLazyHydrationDeltaMb: 7.61,
+          cdpSteadyRetainedDeltaMb: 10.98,
+          cdpHeapTimeline: [
+            { frame: 0, tide: 1, usedMb: 6.69 },
+            { frame: 1000, tide: 2, usedMb: 25.28 },
+          ],
+          cdpHeapSummary: computeHeapSummary([
+            { frame: 0, usedMb: 6.69 },
+            { frame: 1000, usedMb: 25.28 },
+          ]),
+        },
+      });
+
+      const posControls: readonly [string, PlaytestRunReport][] = [
+        ['legacy-absent-all-4', legacyNoSteady],
+        ['legacy-undefined-all-4', legacyUndefinedSteady],
+        ['normal-valid-steady', validSteadyNormal],
+        [
+          'normal-exact-0.05-delta-tol',
+          makeR70CleanReport({
+            performance: {
+              ...validSteadyNormal.performance,
+              cdpLazyHydrationDeltaMb: 7.66,
+              cdpSteadyRetainedDeltaMb: 11.03,
+            },
+          }),
+        ],
+        [
+          'normal-negative-steady-delta-and-equal-end-frame',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 10,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcSteadyStartMb: 15,
+              cdpPostGcSteadyStartFrame: 1000,
+              cdpPostGcEndMb: 14.5,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: 4.5,
+              cdpLazyHydrationDeltaMb: 5,
+              cdpSteadyRetainedDeltaMb: -0.5,
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 10 },
+                { frame: 1000, tide: 2, usedMb: 14.5 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 10 },
+                { frame: 1000, usedMb: 14.5 },
+              ]),
+            },
+          }),
+        ],
+        [
+          'normal-all-4-steady-null',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcSteadyStartMb: null,
+              cdpPostGcSteadyStartFrame: null,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: null,
+            },
+          }),
+        ],
+        [
+          'normal-steady-valid-end-gc-failed',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: 6.69,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcSteadyStartMb: 14.3,
+              cdpPostGcSteadyStartFrame: 538,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: null,
+              cdpRetainedDeltaMb: null,
+              cdpLazyHydrationDeltaMb: 7.61,
+              cdpSteadyRetainedDeltaMb: null,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 6.69 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 6.69 }]),
+            },
+          }),
+        ],
+        [
+          'normal-steady-valid-warmup-gc-failed',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcSteadyStartMb: 14.3,
+              cdpPostGcSteadyStartFrame: 538,
+              cdpPostGcEndMb: 25.28,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: null,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: 10.98,
+              cdpHeapTimeline: [{ frame: 1000, tide: 2, usedMb: 25.28 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1000, usedMb: 25.28 }]),
+            },
+          }),
+        ],
+        [
+          'normal-steady-valid-warmup120-startMb-null',
+          makeR70CleanReport({
+            gameplay: { warmupFrames: 120, renderedFrames: 1120 },
+            performance: {
+              warmupFrames: 120,
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcSteadyStartMb: 14.3,
+              cdpPostGcSteadyStartFrame: 121,
+              cdpPostGcEndMb: 25.28,
+              cdpPostGcEndFrame: 1120,
+              cdpRetainedDeltaMb: null,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: 10.98,
+              cdpHeapTimeline: [{ frame: 1120, tide: 2, usedMb: 25.28 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1120, usedMb: 25.28 }]),
+            },
+          }),
+        ],
+        [
+          'stress-all-4-steady-null',
+          makeR70StressReport({
+            cdpPostGcSteadyStartMb: null,
+            cdpPostGcSteadyStartFrame: null,
+            cdpLazyHydrationDeltaMb: null,
+            cdpSteadyRetainedDeltaMb: null,
+          }),
+        ],
+      ];
+      for (const [tag, rep] of posControls) {
+        expect(validateRunProvenance(rep, tag), `${tag} provenance`).toEqual([]);
+        expect(validateRunReport(tag, rep), `${tag} cli`).toEqual({ ok: true, errors: [] });
+      }
+
+      const stripSteadyKey = (
+        base: PlaytestRunReport,
+        key:
+          | 'cdpPostGcSteadyStartMb'
+          | 'cdpPostGcSteadyStartFrame'
+          | 'cdpLazyHydrationDeltaMb'
+          | 'cdpSteadyRetainedDeltaMb',
+      ): PlaytestRunReport => {
+        const pOwn: Record<string, unknown> = {
+          ...(base.performance as unknown as Record<string, unknown>),
+        };
+        delete pOwn[key];
+        return { ...base, performance: pOwn as unknown as PlaytestRunReport['performance'] };
+      };
+
+      const negCases: readonly [string, PlaytestRunReport, string][] = [
+        // 1. Partial presence (must enforce all 4 own properties)
+        ['missing-steadyMb-when-others-present', stripSteadyKey(validSteadyNormal, 'cdpPostGcSteadyStartMb'), 'cdpPostGcSteadyStartMb'],
+        ['missing-steadyFrame-when-others-present', stripSteadyKey(validSteadyNormal, 'cdpPostGcSteadyStartFrame'), 'cdpPostGcSteadyStartFrame'],
+        ['missing-lazyDelta-when-others-present', stripSteadyKey(validSteadyNormal, 'cdpLazyHydrationDeltaMb'), 'cdpLazyHydrationDeltaMb'],
+        ['missing-steadyDelta-when-others-present', stripSteadyKey(validSteadyNormal, 'cdpSteadyRetainedDeltaMb'), 'cdpSteadyRetainedDeltaMb'],
+        // 2. Stress mode must reject any non-null steady field
+        [
+          'stress-nonnull-steady',
+          makeR70StressReport({
+            cdpPostGcSteadyStartMb: 15,
+            cdpPostGcSteadyStartFrame: 500,
+            cdpLazyHydrationDeltaMb: 1,
+            cdpSteadyRetainedDeltaMb: 1,
+          }),
+          'mode=stress',
+        ],
+        [
+          'stress-orphan-steady-frame-only',
+          makeR70StressReport({
+            cdpPostGcSteadyStartMb: null,
+            cdpPostGcSteadyStartFrame: 500,
+            cdpLazyHydrationDeltaMb: null,
+            cdpSteadyRetainedDeltaMb: null,
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        // 3. SteadyStartMb === null rejects orphan frame or orphan deltas
+        [
+          'steadyMb-null-orphan-frame',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcSteadyStartMb: null,
+              cdpPostGcSteadyStartFrame: 538,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: null,
+            },
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        [
+          'steadyMb-null-orphan-lazyDelta',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcSteadyStartMb: null,
+              cdpPostGcSteadyStartFrame: null,
+              cdpLazyHydrationDeltaMb: 7.61,
+              cdpSteadyRetainedDeltaMb: null,
+            },
+          }),
+          'cdpLazyHydrationDeltaMb',
+        ],
+        [
+          'steadyMb-null-orphan-steadyDelta',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcSteadyStartMb: null,
+              cdpPostGcSteadyStartFrame: null,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: 10.98,
+            },
+          }),
+          'cdpSteadyRetainedDeltaMb',
+        ],
+        // 4. SteadyStartMb domain validation
+        [
+          'steadyMb-negative',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpPostGcSteadyStartMb: -1 },
+          }),
+          'cdpPostGcSteadyStartMb',
+        ],
+        [
+          'steadyMb-nan',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpPostGcSteadyStartMb: Number.NaN },
+          }),
+          'cdpPostGcSteadyStartMb',
+        ],
+        [
+          'steadyMb-string',
+          makeR70CleanReport({
+            performance: {
+              ...validSteadyNormal.performance,
+              cdpPostGcSteadyStartMb: '14.3' as unknown as number,
+            },
+          }),
+          'cdpPostGcSteadyStartMb',
+        ],
+        // 5. SteadyStartFrame domain & ordering validation
+        [
+          'steadyFrame-null-when-steadyMb-finite',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpPostGcSteadyStartFrame: null },
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        [
+          'steadyFrame-float',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpPostGcSteadyStartFrame: 538.5 },
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        [
+          'steadyFrame-exceeds-renderedFrames',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpPostGcSteadyStartFrame: 1001 },
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        [
+          'steadyFrame-equal-startFrame',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpPostGcSteadyStartFrame: 0 },
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        [
+          'steadyFrame-zero-when-startMb-null',
+          makeR70CleanReport({
+            performance: {
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcSteadyStartMb: 14.3,
+              cdpPostGcSteadyStartFrame: 0,
+              cdpPostGcEndMb: 25.28,
+              cdpPostGcEndFrame: 1000,
+              cdpRetainedDeltaMb: null,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: 10.98,
+              cdpHeapTimeline: [{ frame: 1000, tide: 2, usedMb: 25.28 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1000, usedMb: 25.28 }]),
+            },
+          }),
+          'positive safe integer',
+        ],
+        [
+          'steadyFrame-below-warmupFrames-when-startMb-null',
+          makeR70CleanReport({
+            gameplay: { warmupFrames: 120, renderedFrames: 1120 },
+            performance: {
+              warmupFrames: 120,
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcSteadyStartMb: 14.3,
+              cdpPostGcSteadyStartFrame: 50,
+              cdpPostGcEndMb: 25.28,
+              cdpPostGcEndFrame: 1120,
+              cdpRetainedDeltaMb: null,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: 10.98,
+              cdpHeapTimeline: [{ frame: 1120, tide: 2, usedMb: 25.28 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1120, usedMb: 25.28 }]),
+            },
+          }),
+          'gameplay.warmupFrames=120',
+        ],
+        [
+          'steadyFrame-equal-warmupFrames-when-startMb-null',
+          makeR70CleanReport({
+            gameplay: { warmupFrames: 120, renderedFrames: 1120 },
+            performance: {
+              warmupFrames: 120,
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpPostGcSteadyStartMb: 14.3,
+              cdpPostGcSteadyStartFrame: 120,
+              cdpPostGcEndMb: 25.28,
+              cdpPostGcEndFrame: 1120,
+              cdpRetainedDeltaMb: null,
+              cdpLazyHydrationDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: 10.98,
+              cdpHeapTimeline: [{ frame: 1120, tide: 2, usedMb: 25.28 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1120, usedMb: 25.28 }]),
+            },
+          }),
+          'gameplay.warmupFrames=120',
+        ],
+        [
+          'steadyFrame-equal-nonzero-startFrame',
+          makeR70CleanReport({
+            performance: {
+              ...validSteadyNormal.performance,
+              cdpPostGcStartFrame: 100,
+              cdpPostGcSteadyStartFrame: 100,
+              cdpHeapTimeline: [
+                { frame: 100, tide: 1, usedMb: 6.69 },
+                { frame: 1000, tide: 2, usedMb: 25.28 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 100, usedMb: 6.69 },
+                { frame: 1000, usedMb: 25.28 },
+              ]),
+            },
+          }),
+          'cdpPostGcStartFrame=100',
+        ],
+        [
+          'steadyFrame-below-startFrame',
+          makeR70CleanReport({
+            performance: {
+              ...validSteadyNormal.performance,
+              cdpPostGcStartFrame: 100,
+              cdpPostGcSteadyStartFrame: 50,
+              cdpHeapTimeline: [
+                { frame: 100, tide: 1, usedMb: 6.69 },
+                { frame: 1000, tide: 2, usedMb: 25.28 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 100, usedMb: 6.69 },
+                { frame: 1000, usedMb: 25.28 },
+              ]),
+            },
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        [
+          'steadyFrame-exceeds-endFrame',
+          makeR70CleanReport({
+            performance: {
+              ...validSteadyNormal.performance,
+              cdpPostGcEndFrame: 500,
+              cdpPostGcSteadyStartFrame: 538,
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 6.69 },
+                { frame: 500, tide: 2, usedMb: 25.28 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 6.69 },
+                { frame: 500, usedMb: 25.28 },
+              ]),
+            },
+          }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        // 6. Delta parity & phantom deltas
+        [
+          'lazyDelta-null-when-start-and-steady-finite',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpLazyHydrationDeltaMb: null },
+          }),
+          'cdpLazyHydrationDeltaMb',
+        ],
+        [
+          'lazyDelta-drifted-beyond-0.05',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpLazyHydrationDeltaMb: 7.67 },
+          }),
+          'cdpLazyHydrationDeltaMb',
+        ],
+        [
+          'lazyDelta-phantom-when-startMb-null',
+          makeR70CleanReport({
+            performance: {
+              ...validSteadyNormal.performance,
+              cdpPostGcStartMb: null,
+              cdpPostGcStartFrame: null,
+              cdpRetainedDeltaMb: null,
+              cdpLazyHydrationDeltaMb: 7.61,
+              cdpHeapTimeline: [{ frame: 1000, tide: 2, usedMb: 25.28 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 1000, usedMb: 25.28 }]),
+            },
+          }),
+          'cdpLazyHydrationDeltaMb',
+        ],
+        [
+          'steadyDelta-null-when-steady-and-end-finite',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpSteadyRetainedDeltaMb: null },
+          }),
+          'cdpSteadyRetainedDeltaMb',
+        ],
+        [
+          'steadyDelta-drifted-beyond-0.05',
+          makeR70CleanReport({
+            performance: { ...validSteadyNormal.performance, cdpSteadyRetainedDeltaMb: 11.04 },
+          }),
+          'cdpSteadyRetainedDeltaMb',
+        ],
+        [
+          'steadyDelta-phantom-when-endMb-null',
+          makeR70CleanReport({
+            performance: {
+              ...validSteadyNormal.performance,
+              cdpPostGcEndMb: null,
+              cdpPostGcEndFrame: null,
+              cdpRetainedDeltaMb: null,
+              cdpSteadyRetainedDeltaMb: 10.98,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 6.69 }],
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 6.69 }]),
+            },
+          }),
+          'cdpSteadyRetainedDeltaMb',
+        ],
+      ];
+
+      for (const [tag, rep, expectedToken] of negCases) {
+        const provIssues = validateRunProvenance(rep, tag);
+        expect(
+          provIssues.some((e) => e.includes(expectedToken)),
+          `${tag}: validateRunProvenance must mention ${expectedToken} (got: ${provIssues.join(' | ')})`,
+        ).toBe(true);
+        const cliRes = validateRunReport(tag, rep);
+        expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+        expect(
+          cliRes.errors.some((e) => e.includes(expectedToken)),
+          `${tag}: validateRunReport must mention ${expectedToken} (got: ${cliRes.errors.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // Direct Object.prototype pollution MUST NOT trigger false positives on legacy reports nor mask missing own steady fields
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, 'cdpPostGcSteadyStartMb', { value: 14.3, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'cdpPostGcSteadyStartFrame', { value: 538, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'cdpLazyHydrationDeltaMb', { value: 7.61, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'cdpSteadyRetainedDeltaMb', { value: 10.98, configurable: true, writable: true });
+
+        expect(validateRunProvenance(legacyNoSteady, 'R71-1-LegacyUnderProto')).toEqual([]);
+        const partialUnderProto = stripSteadyKey(validSteadyNormal, 'cdpPostGcSteadyStartFrame');
+        expect(
+          validateRunProvenance(partialUnderProto, 'R71-1-PartialUnderProto').some((e) =>
+            e.includes('cdpPostGcSteadyStartFrame'),
+          ),
+        ).toBe(true);
+      } finally {
+        delete objProto['cdpPostGcSteadyStartMb'];
+        delete objProto['cdpPostGcSteadyStartFrame'];
+        delete objProto['cdpLazyHydrationDeltaMb'];
+        delete objProto['cdpSteadyRetainedDeltaMb'];
+      }
+    });
+
+    it('[R71-5] formatRunSummary displays steadyDelta(lazy@frame) right after gcDelta when cdpPostGcSteadyStartMb is finite and leaves legacy/null output unchanged', () => {
+      const legacyRep = makeR70CleanReport({
+        performance: {
+          cdpRetainedDeltaMb: 2,
+          cdpJsHeapUsedMb: 41,
+        },
+      });
+      const legacySummary = formatRunSummary('Legacy', legacyRep);
+      expect(legacySummary).toContain('gcDelta=2MB cdpHeap=41MB');
+      expect(legacySummary).not.toContain('steadyDelta=');
+
+      const stressNullRep = makeR70StressReport({
+        cdpRetainedDeltaMb: 2.2,
+        cdpJsHeapUsedMb: 30.3,
+        cdpPostGcSteadyStartMb: null,
+        cdpPostGcSteadyStartFrame: null,
+        cdpLazyHydrationDeltaMb: null,
+        cdpSteadyRetainedDeltaMb: null,
+      });
+      const stressSummary = formatRunSummary('Stress', stressNullRep);
+      expect(stressSummary).toContain('gcDelta=2.2MB cdpHeap=30.3MB');
+      expect(stressSummary).not.toContain('steadyDelta=');
+
+      const steadyRep = makeR70CleanReport({
+        performance: {
+          cdpPostGcStartMb: 6.69,
+          cdpPostGcStartFrame: 0,
+          cdpPostGcSteadyStartMb: 14.3,
+          cdpPostGcSteadyStartFrame: 538,
+          cdpPostGcEndMb: 25.28,
+          cdpPostGcEndFrame: 1000,
+          cdpRetainedDeltaMb: 18.59,
+          cdpLazyHydrationDeltaMb: 7.61,
+          cdpSteadyRetainedDeltaMb: 10.98,
+          cdpJsHeapUsedMb: 40.33,
+          cdpHeapTimeline: [
+            { frame: 0, tide: 1, usedMb: 6.69 },
+            { frame: 1000, tide: 2, usedMb: 25.28 },
+          ],
+          cdpHeapSummary: computeHeapSummary([
+            { frame: 0, usedMb: 6.69 },
+            { frame: 1000, usedMb: 25.28 },
+          ]),
+        },
+      });
+      const steadySummary = formatRunSummary('DesktopCinderlob', steadyRep);
+      expect(steadySummary).toContain(
+        'gcDelta=18.59MB steadyDelta=10.98MB(lazy=7.61MB@f538) cdpHeap=40.33MB',
+      );
+
+      // Finite steadyMb with null sub-deltas (e.g. end GC failed) falls back cleanly to n/a without throwing
+      const partialSteadyRep = makeR70CleanReport({
+        performance: {
+          cdpRetainedDeltaMb: null,
+          cdpPostGcSteadyStartMb: 14.3,
+          cdpPostGcSteadyStartFrame: 538,
+          cdpLazyHydrationDeltaMb: 7.61,
+          cdpSteadyRetainedDeltaMb: null,
+          cdpJsHeapUsedMb: 40.33,
+        },
+      });
+      const partialSummary = formatRunSummary('EndGcFailed', partialSteadyRep);
+      expect(partialSummary).toContain(
+        'gcDelta=n/aMB steadyDelta=n/aMB(lazy=7.61MB@f538) cdpHeap=40.33MB',
+      );
+
+      // Malformed non-finite steadyMb never throws and omits steadyDelta segment
+      for (const badSteady of [Number.NaN, Number.POSITIVE_INFINITY, '14.3' as unknown as number]) {
+        const badRep = makeR70CleanReport({
+          performance: {
+            cdpRetainedDeltaMb: 2,
+            cdpJsHeapUsedMb: 41,
+            cdpPostGcSteadyStartMb: badSteady,
+          },
+        });
+        const badSummary = formatRunSummary('BadSteady', badRep);
+        expect(badSummary).toContain('gcDelta=2MB cdpHeap=41MB');
+        expect(badSummary).not.toContain('steadyDelta=');
+      }
+
+      // Direct Object.prototype pollution MUST NOT leak steadyDelta onto legacy reports nor forge missing sub-fields
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, 'cdpPostGcSteadyStartMb', {
+          value: 14.3,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(objProto, 'cdpPostGcSteadyStartFrame', {
+          value: 538,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(objProto, 'cdpLazyHydrationDeltaMb', {
+          value: 7.61,
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(objProto, 'cdpSteadyRetainedDeltaMb', {
+          value: 10.98,
+          configurable: true,
+          writable: true,
+        });
+
+        const legacyProtoSummary = formatRunSummary('Legacy', legacyRep);
+        expect(legacyProtoSummary).toContain('gcDelta=2MB cdpHeap=41MB');
+        expect(legacyProtoSummary).not.toContain('steadyDelta=');
+
+        const ownSteadyOnlyPerf: Record<string, unknown> = {
+          ...(legacyRep.performance as unknown as Record<string, unknown>),
+          cdpPostGcSteadyStartMb: 14.3,
+        };
+        const ownSteadyOnlyRep: PlaytestRunReport = {
+          ...legacyRep,
+          performance: ownSteadyOnlyPerf as unknown as PlaytestRunReport['performance'],
+        };
+        const ownSteadyOnlySummary = formatRunSummary('OwnSteadyOnly', ownSteadyOnlyRep);
+        expect(ownSteadyOnlySummary).toContain(
+          'gcDelta=2MB steadyDelta=n/aMB(lazy=n/aMB@fn/a) cdpHeap=41MB',
+        );
+      } finally {
+        delete objProto['cdpPostGcSteadyStartMb'];
+        delete objProto['cdpPostGcSteadyStartFrame'];
+        delete objProto['cdpLazyHydrationDeltaMb'];
+        delete objProto['cdpSteadyRetainedDeltaMb'];
+      }
+    });
   });
 });
 
