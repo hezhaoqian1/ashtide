@@ -36,6 +36,18 @@ function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
 function makeHealthyInventory(): ArtifactEntry[] {
   return [
     {
+      relativePath: 'assets/game-audio-ltMDzKyy.js',
+      bytes: 179_930,
+      gzipBytes: 45_140,
+      sha256: '6'.repeat(64),
+    },
+    {
+      relativePath: 'assets/game-data-BG6R_leg.js',
+      bytes: 193_300,
+      gzipBytes: 61_220,
+      sha256: '7'.repeat(64),
+    },
+    {
       relativePath: 'assets/game-render-BhuGA3tO.js',
       bytes: 536_530,
       gzipBytes: 157_870,
@@ -43,14 +55,20 @@ function makeHealthyInventory(): ArtifactEntry[] {
     },
     {
       relativePath: 'assets/game-sim-Cf88-aM6.js',
-      bytes: 781_427,
-      gzipBytes: 226_330,
+      bytes: 408_197,
+      gzipBytes: 119_970,
       sha256: '2'.repeat(64),
     },
     {
+      relativePath: 'assets/game-ui-Or8icA4h.js',
+      bytes: 122_950,
+      gzipBytes: 38_390,
+      sha256: '8'.repeat(64),
+    },
+    {
       relativePath: 'assets/index-C58RBvYJ.js',
-      bytes: 846_024,
-      gzipBytes: 224_330,
+      bytes: 723_074,
+      gzipBytes: 185_940,
       sha256: '3'.repeat(64),
     },
     {
@@ -74,7 +92,10 @@ function writeHealthyDiskDist(distDir: string): void {
   writeFileSync(join(distDir, 'assets', 'index-Ab12Cd34.js'), 'export const a = 1;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'phaser-engine-Ef56Gh78.js'), 'export const b = 2;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'game-sim-Ij90Kl12.js'), 'export const c = 3;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-data-Qr12St34.js'), 'export const e = 5;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-audio-Uv56Wx78.js'), 'export const f = 6;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'game-render-Mn34Op56.js'), 'export const d = 4;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-ui-Yz90Ab12.js'), 'export const g = 7;\n', 'utf8');
 }
 
 describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4)', () => {
@@ -122,7 +143,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
     );
   });
 
-  it('passes healthy Milestone R3 4-chunk inventory + ZIP with accurate non-contradictory PASS details', () => {
+  it('passes healthy 7-chunk inventory + ZIP with accurate non-contradictory PASS details', () => {
     withTempDir('ashtide-budget-pass-', (rootDir) => {
       const report = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
@@ -132,7 +153,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
 
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
-      expect(report.totalFiles).toBe(5);
+      expect(report.totalFiles).toBe(8);
       expect(report.totalRawBytes).toBe(2_520_353);
       expect(report.totalGzipBytes).toBe(704_001);
       expect(report.zipBytes).toBe(726_728);
@@ -201,6 +222,9 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.violations.some((v) => v.includes('Phaser engine chunk'))).toBe(true);
       expect(report.violations.some((v) => v.includes('index.html'))).toBe(true);
       expect(report.violations.some((v) => v.includes('assets/game-render-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-audio-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-data-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-ui-'))).toBe(true);
       expect(report.violations.some((v) => v.includes('Playable ZIP archive'))).toBe(true);
 
       const formatted = formatBundleBudgetReport(report);

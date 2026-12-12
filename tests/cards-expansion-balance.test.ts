@@ -29,6 +29,7 @@ import {
 import {
   BATCH1_SYNERGY_PRESETS,
   BATCH3_SYNERGY_PRESETS,
+  BATCH4_EXPANSION_CARDS,
   EXPANSION_BOT_FALLBACK_DEFAULTS,
   EXPANSION_SYNERGY_PRESETS,
   chooseDraftCardIndex,
@@ -4972,5 +4973,54 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       qProtIn.holdFire,
       'when Tier 1 shot would breach hardLimitHeat under #16 protection, release fire cleanly at Tier >= 1',
     ).toBe(false);
+  });
+
+  it('[R37 Audit P1-3] fails closed on Infinity timers/barriers in expansion bot (#54 buyout, #49 empower, #21 surge)', () => {
+    // 1) #54 ventBarrierHp = +Infinity during criticalBreach must fail closed (matching core sim consumed=0/cancelled=false), NOT force Tier 3 at 97% heat
+    const inf54 = makeBotTestState('ridgebreaker', []);
+    inf54.tide = 5;
+    expect(
+      applyUpgradeCard(inf54, 'survival-thermal-shield-capacitor', [
+        ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+        ...BATCH4_EXPANSION_CARDS,
+      ]),
+    ).toBe(true);
+    inf54.cardMods.ventBarrierHp = Number.POSITIVE_INFINITY;
+    inf54.turret.heat = inf54.turret.spec.maxHeat * 0.97;
+    inf54.ashers = [makeAsher({ id: 99981, x: TURRET_X, y: 760, vy: 50, hp: 300, maxHp: 300 })];
+    const inf54In = chooseExpansionBotInput(inf54, 'ridgebreaker', createExpansionBotState());
+    expect(
+      inf54In.throttleTier,
+      '#54 +Infinity ventBarrierHp must fail closed (no buyout push into Tier 3 overheat)',
+    ).toBeLessThan(3);
+
+    // 2) #49 aegisEmpoweredRemainingTicks = +Infinity with 0 barrier must fail closed (drop to Tier 0 to forge shield, not push Tier 3)
+    const inf49 = makeBotTestState('ashlance', ['survival-aegis-discharge']);
+    inf49.turret.heat = 40;
+    inf49.cardMods.ventBarrierHp = 0;
+    inf49.expansionMods!.aegisEmpoweredRemainingTicks = Number.POSITIVE_INFINITY;
+    inf49.expansionMods!.aegisEmpoweredShotsLeft = 2;
+    inf49.ashers = [makeAsher({ id: 99982, x: TURRET_X, y: 360, vy: 0, hp: 400, maxHp: 400 })];
+    const inf49In = chooseExpansionBotInput(inf49, 'ashlance', createExpansionBotState());
+    expect(
+      inf49In.throttleTier,
+      '#49 +Infinity aegisEmpoweredRemainingTicks must fail closed and drop to Tier 0 for shield forging',
+    ).toBe(0);
+
+    // 3) #21 gearshiftSurgeExpireTicks = +Infinity with stale heat must NOT falsely apply 0.65x surge discount in bot heat prediction
+    const inf21 = makeBotTestState('ashlance', ['chassis-gearshift-surge', 'chassis-redline-governor']);
+    inf21.turret.heat = 79;
+    inf21.turret.throttleTier = 1;
+    inf21.expansionMods!.gearshiftSurgeActive = true;
+    inf21.expansionMods!.gearshiftSurgeExpireTicks = Number.POSITIVE_INFINITY;
+    inf21.expansionMods!.gearshiftSurgeWindowTicks = Number.POSITIVE_INFINITY;
+    inf21.expansionMods!.gearshiftCooldownTicks = 60;
+    inf21.expansionMods!.sameTierFiringTicks = 140; // stale 1.30x! At heat=79: 79 + 11.2*1.30 = 93.56 >= 88.5 (must drop from T1 -> T0 or stop!)
+    inf21.ashers = [makeAsher({ id: 99983, x: TURRET_X, y: 360, vy: 0, hp: 400, maxHp: 400 })];
+    const inf21In = chooseExpansionBotInput(inf21, 'ashlance', createExpansionBotState());
+    expect(
+      inf21In.throttleTier === 0 || inf21In.holdFire === false,
+      '#21 +Infinity surge timers must fail closed so bot accounts for 1.30x stale heat instead of fake 0.65x surge',
+    ).toBe(true);
   });
 });

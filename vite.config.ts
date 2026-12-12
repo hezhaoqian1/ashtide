@@ -414,6 +414,9 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
       if (inSlimToolsDir && SLIM_RELATIVE_CJS_RE.test(normalizedSource)) {
         return resolveSlimTarget(`tools/release/${normalizedSource.slice(2)}`);
       }
+      if (normalizedSource.startsWith('phaser/src/')) {
+        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
+      }
       const markerIdx = normalizedImporter.lastIndexOf(PHASER_SRC_MARKER);
       if (markerIdx < 0) {
         return null;
@@ -423,9 +426,6 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
         const importerDir = getPosixDirname(importerSubpath);
         const joined = importerDir ? `${importerDir}/${normalizedSource}` : normalizedSource;
         return lookupSlimTarget(joined);
-      }
-      if (normalizedSource.startsWith('phaser/src/')) {
-        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
       }
       return null;
     },
@@ -479,13 +479,10 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4A Batch 2 (WebGL+Canvas2D; unused FX/Utility pipelines, atlas parsers,
-      // DynamicTexture, GenerateTexture, AnimationManager, math 3D/easing, Camera2D effects,
-      // Matrix4/Vector3 3D, Device Video/Audio/DebugHeader, PathFollower/Texture, Mask,
-      // Utils.Array matrix/unused helpers, DataManager, CacheManager, KeyCombo, Snapshot &
-      // Geom Circle/Ellipse/Triangle pruned) is ~355 kB while main game chunks (AshtideScene
-      // ~846 kB, game-sim ~781 kB) sit well below 1024 kB; 1024 kB keeps zero warnings on healthy
-      // 4-chunk builds while still warning if full stock Phaser (~1.19 MB) or collapsed chunks leak back.
+      // Slim Phaser Round-4B (~348 kB) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~348 kB), game-audio (~179 kB), game-data (~194 kB), game-sim (~606 kB),
+      // game-render (~647 kB), game-ui (~123 kB), and index (~869 kB) keep every chunk well below
+      // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {
         output: {
@@ -497,14 +494,29 @@ export function createAshtideViteConfig(
                 priority: 30,
               },
               {
+                name: 'game-audio',
+                test: /[\\/]src[\\/]audio[\\/]/,
+                priority: 26,
+              },
+              {
+                name: 'game-data',
+                test: /[\\/]src[\\/]data[\\/]/,
+                priority: 24,
+              },
+              {
                 name: 'game-sim',
-                test: /[\\/]src[\\/](?:sim|data|meta|audio)[\\/]/,
+                test: /[\\/]src[\\/](?:sim|meta)[\\/]/,
                 priority: 20,
               },
               {
                 name: 'game-render',
                 test: /[\\/]src[\\/]render[\\/]/,
                 priority: 10,
+              },
+              {
+                name: 'game-ui',
+                test: /[\\/]src[\\/]game[\\/](?!AshtideScene\.ts(?:$|\?))/,
+                priority: 5,
               },
             ],
           },

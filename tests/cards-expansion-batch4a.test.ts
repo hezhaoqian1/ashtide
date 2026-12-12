@@ -15,6 +15,12 @@ import {
 import { FIELD_TUNINGS } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  getKilnDraftCritMultBonusExpansion,
+  getKilnDraftForcedHeatPerSecExpansion,
+  getKilnDraftNonBossSpeedMultExpansion,
+  resolveThermalShieldOverheatBuyoutExpansion,
+} from '../src/sim/cardsExpansion.ts';
+import {
   DEFAULT_ASHER_SPEC,
   TURRET_X,
   applyFieldTuning,
@@ -1017,6 +1023,145 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(staleVictim.filamentSlowSpeedMult).toBeCloseTo(0.75, 4);
   });
 
+  it('[R37 Audit P1-1/P1-2/P2-4] hardens #27, #47, #60, #54 & #21 runtime timers/counters against NaN/Infinity/fractional fail-open', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+
+    // 1) [P1-1] #27 kiln_draft_bellows: NaN / +Infinity / fractional (0,1) fail closed & no permanent lockout or spam
+    const s27 = createCombatState(47001, 'ridgebreaker');
+    s27.tide = 5;
+    expect(applyUpgradeCard(s27, 'tide-kiln-draft-bellows', fullPool)).toBe(true);
+    // NaN activeTicks must NOT fail open in getters!
+    s27.expansionMods!.kilnDraftActiveTicks = Number.NaN;
+    s27.expansionMods!.kilnDraftCooldownTicks = 600;
+    const heatBeforeNan = s27.turret.heat;
+    s27.turret.heat = 50;
+    expect(getKilnDraftForcedHeatPerSecExpansion(s27), '#27 NaN activeTicks must fail closed (0 forced heat)').toBe(0);
+    expect(getKilnDraftNonBossSpeedMultExpansion(s27), '#27 NaN activeTicks must fail closed (1x speed)').toBe(1);
+    expect(getKilnDraftCritMultBonusExpansion(s27), '#27 NaN activeTicks must fail closed (0 crit bonus)').toBe(0);
+    s27.turret.heat = heatBeforeNan;
+    // Fractional 0.5, NaN, and +Infinity activeTicks during active wind (kilnDraftCooldownTicks === 0)
+    // must ALL fail closed to 0 AND restore calm cooldown (> 0) without launching a fresh 300-tick kiln wind!
+    for (const badActive of [0.5, Number.NaN, Number.POSITIVE_INFINITY] as const) {
+      s27.expansionMods!.kilnDraftActiveTicks = badActive;
+      s27.expansionMods!.kilnDraftCooldownTicks = 0;
+      expect(
+        getKilnDraftForcedHeatPerSecExpansion(s27),
+        `#27 activeTicks=${String(badActive)} must fail closed (0 forced heat)`,
+      ).toBe(0);
+      const badEvs = stepSim(s27, IDLE_INPUT).filter((e) => e.type === 'kiln_draft_wind' && e.active === true);
+      expect(badEvs.length, `#27 activeTicks=${String(badActive)} with cd=0 must NOT launch a fresh kiln wind`).toBe(0);
+      expect(
+        s27.expansionMods!.kilnDraftActiveTicks,
+        `#27 activeTicks=${String(badActive)} with cd=0 must collapse to 0`,
+      ).toBe(0);
+      expect(
+        s27.expansionMods!.kilnDraftCooldownTicks!,
+        `#27 activeTicks=${String(badActive)} with cd=0 must restore calm cooldown > 0`,
+      ).toBeGreaterThan(0);
+    }
+    // +Infinity cooldownTicks must clamp finitely (no permanent lockout)
+    s27.expansionMods!.kilnDraftCooldownTicks = Number.POSITIVE_INFINITY;
+    stepSim(s27, IDLE_INPUT);
+    expect(Number.isFinite(s27.expansionMods!.kilnDraftCooldownTicks)).toBe(true);
+    expect(s27.expansionMods!.kilnDraftCooldownTicks!).toBeLessThan(60 * 60);
+    // NaN durationTicks at cooldown=1 must fall back to finite 300 ticks (no NaN spam)
+    s27.expansionMods!.kilnDraftActiveTicks = 0;
+    s27.expansionMods!.kilnDraftCooldownTicks = 1;
+    s27.expansionMods!.kilnDraftDurationTicks = Number.NaN;
+    const windEvs = stepSim(s27, IDLE_INPUT).filter((e) => e.type === 'kiln_draft_wind');
+    expect(windEvs.length).toBe(1);
+    expect(Number.isFinite(s27.expansionMods!.kilnDraftActiveTicks)).toBe(true);
+    expect(s27.expansionMods!.kilnDraftActiveTicks!).toBe(300);
+
+    // 2) [P1-2] #47 twin_beam_filament: NaN/+Infinity filaments expire (not immortal), NaN window fails closed, NaN/Inf slow recovers
+    const s47 = createCombatState(47002, 'ridgebreaker');
+    s47.tide = 5;
+    expect(applyUpgradeCard(s47, 'chassis-twin-beam-filament', fullPool)).toBe(true);
+    s47.filaments = [
+      { id: 47021, x1: 220, y1: 400, x2: 320, y2: 400, remainingTicks: Number.NaN, maxTicks: 96, pulseCooldownTicks: 1, createdAtTick: -1 },
+      { id: 47022, x1: 220, y1: 440, x2: 320, y2: 440, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 96, pulseCooldownTicks: 1, createdAtTick: -1 },
+    ];
+    stepSim(s47, IDLE_INPUT);
+    expect(s47.filaments!.length, '#47 NaN/+Infinity remainingTicks filaments must expire immediately (not immortal)').toBe(0);
+
+    s47.tick = 600;
+    s47.turret.spec = { ...s47.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    s47.expansionMods!.filamentLastHitTick = 0;
+    s47.expansionMods!.filamentLastHitX = 270;
+    s47.expansionMods!.filamentLastHitY = 400;
+    s47.expansionMods!.filamentWindowTicks = Number.NaN;
+    const sameSpotTarget = injectAsher(s47, { id: 47024, x: 270, y: 400, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    for (let t = 0; t < 20 && sameSpotTarget.hp === 500; t += 1) {
+      stepSim(s47, { aimX: 270, aimY: 400, holdFire: t === 0, throttleTier: 1 });
+    }
+    expect(
+      500 - sameSpotTarget.hp,
+      '#47 NaN filamentWindowTicks at dt=600 must fall back to default 72t (full 100 dmg, not permanent 0.80x=80 penalty)',
+    ).toBeCloseTo(100, 1);
+    s47.ashers.length = 0;
+    s47.projectiles.length = 0;
+
+    const fTarget = injectAsher(s47, { id: 47025, x: 270, y: 400, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    fTarget.filamentSlowTicksLeft = Number.NaN;
+    s47.expansionMods!.filamentPulseIntervalTicks = Number.POSITIVE_INFINITY;
+    s47.filaments = [
+      { id: 47026, x1: 220, y1: 400, x2: 320, y2: 400, remainingTicks: 60, maxTicks: 96, pulseCooldownTicks: 1, createdAtTick: -1 },
+    ];
+    stepSim(s47, IDLE_INPUT);
+    expect(Number.isFinite(fTarget.filamentSlowTicksLeft)).toBe(true);
+    expect(fTarget.filamentSlowTicksLeft!).toBeGreaterThan(0);
+
+    // 3) [P1-3 core] #21 gearshift_surge: +Infinity expireTicks fails closed (not infinite surge)
+    const s21 = createCombatState(47003, 'ridgebreaker');
+    s21.tide = 5;
+    expect(applyUpgradeCard(s21, 'chassis-gearshift-surge', fullPool)).toBe(true);
+    s21.expansionMods!.gearshiftSurgeActive = true;
+    s21.expansionMods!.gearshiftSurgeExpireTicks = Number.POSITIVE_INFINITY;
+    s21.expansionMods!.gearshiftSurgeWindowTicks = Number.POSITIVE_INFINITY;
+    stepSim(s21, IDLE_INPUT);
+    expect(s21.expansionMods!.gearshiftSurgeActive, '#21 +Infinity surge timers must fail closed').toBe(false);
+    expect(s21.expansionMods!.gearshiftSurgeExpireTicks).toBe(0);
+
+    // 4) [P2-4] #60 gravity_barricade & #54 thermal_shield_capacitor NaN/+Infinity guards
+    const s60 = createCombatState(47004, 'ridgebreaker');
+    s60.tide = 5;
+    expect(applyUpgradeCard(s60, 'tide-gravity-barricade-rig', fullPool)).toBe(true);
+    const barTarget = injectAsher(s60, { id: 47041, x: 270, y: 500, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    barTarget.barricadeSlowTicksLeft = Number.NaN;
+    s60.deployables = [
+      { id: 47042, kind: 'gravity_barricade', x: 270, y: 500, radius: 22, hp: Number.NaN, maxHp: 100, side: -1, remainingTicks: -1, maxTicks: -1, actionCooldownTicks: 0, relayCooldownTicks: 0, createdAtTick: -1, permanent: true },
+      { id: 47043, kind: 'gravity_barricade', x: 270, y: 500, radius: 22, hp: 100, maxHp: 100, side: 1, remainingTicks: -1, maxTicks: -1, actionCooldownTicks: 0, relayCooldownTicks: 0, createdAtTick: -1, permanent: true },
+    ];
+    // Separate non-detonating side (+1) rebuild clamp check so side -1 detonation cannot mask +Infinity
+    s60.expansionMods!.gravityBarricadeRightRebuildTicks = Number.POSITIVE_INFINITY;
+    stepSim(s60, IDLE_INPUT);
+    expect(s60.deployables!.some((d) => d.id === 47042), '#60 NaN hp ghost barricade must detonate & be removed').toBe(false);
+    expect(Number.isFinite(barTarget.barricadeSlowTicksLeft) && barTarget.barricadeSlowTicksLeft! >= 2).toBe(true);
+    expect(Number.isFinite(s60.expansionMods!.gravityBarricadeRightRebuildTicks)).toBe(true);
+    expect(
+      s60.expansionMods!.gravityBarricadeRightRebuildTicks!,
+      '#60 +Infinity right rebuild timer must clamp finitely (< 60*60) via stepGravityBarricadeRebuilds',
+    ).toBeLessThan(60 * 60);
+
+    const s54 = createCombatState(47005, 'ridgebreaker');
+    s54.tide = 5;
+    expect(applyUpgradeCard(s54, 'survival-thermal-shield-capacitor', fullPool)).toBe(true);
+    // Inject engageable asher + fresh thermalShieldLastFireTick so stepThermalShieldCapacitorRecharge reaches intervalTicks/timerTicks!
+    injectAsher(s54, { id: 47051, x: 270, y: 400, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    s54.expansionMods!.thermalShieldLastFireTick = s54.tick;
+    s54.cardMods.ventBarrierHp = 0;
+    s54.expansionMods!.thermalShieldIntervalTicks = Number.NaN;
+    s54.expansionMods!.thermalShieldTimerTicks = Number.NaN;
+    stepSim(s54, IDLE_INPUT);
+    expect(s54.cardMods.ventBarrierHp, '#54 NaN interval/timer must NOT grant free instant +10 barrier on tick 1').toBe(0);
+    expect(s54.expansionMods!.thermalShieldTimerTicks, '#54 NaN timerTicks must normalize to 0 and advance to 1').toBe(1);
+    s54.cardMods.ventBarrierHp = 50;
+    s54.expansionMods!.thermalShieldMaxCancelsPerTide = Number.POSITIVE_INFINITY;
+    s54.expansionMods!.thermalShieldCancelsUsedInTide = 2;
+    const buyoutRes = resolveThermalShieldOverheatBuyoutExpansion(s54);
+    expect(buyoutRes.cancelled, '#54 +Infinity maxCancelsPerTide must fall back to finite cap (2) and NOT bypass 2/tide limit').toBe(false);
+  });
+
   it('[Sys-0924 #1/#2/#3] #58 scales overheatCoolRate & conflicts #04, #51 locks cryo-redline & conflicts #26, #34 co-drafts #01, and #54/#58/#51 list full conflict names', () => {
     const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
 
@@ -1193,5 +1338,159 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     for (const name of ['熔芯泄爆', '紧急泄压罩', '窑压蓄爆膛', '蓄盾重轰', '破罩反震壁', '焊修机蜂坞', '熔壳铸盾炉', '逆温淬冷芯']) {
       expect(meta54.detailSummary).toContain(name);
     }
+  });
+
+  it('[f284f719-R5 #1 P0] Boss Heat-Flare vent backfire triggers #17 + #40, and #17 salvage-pulse Boss interrupt shield-break triggers #40', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    // Part A: Ashencrown P1 Heat-Flare counterplay vent backfire shatters shield -> MUST fire BOTH #17 salvage & #40 shatter cone!
+    const sA = createCombatState(4701, 'ridgebreaker');
+    sA.tide = 20;
+    sA.maxHp = 116;
+    sA.hp = 80;
+    expect(applyUpgradeCard(sA, 'tide-armor-salvage-bounty', fullPool)).toBe(true);
+    expect(applyUpgradeCard(sA, 'ballistics-shatter-breach-charge', fullPool)).toBe(true);
+    const ashencrown = injectAsher(sA, {
+      x: TURRET_X,
+      y: 360,
+      hp: 3000,
+      maxHp: 3000,
+      shield: 20,
+      maxShield: 200,
+      radius: 34,
+      speed: 0,
+      vy: 0,
+      isBoss: true,
+      tidebringerId: 'tidebringer-ashencrown',
+      formIndex: 1,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 1,
+      telegraphTotalTicks: 60,
+      pressureCooldownTicks: 0,
+    });
+    const behindBoss = injectAsher(sA, { x: TURRET_X, y: 220, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    sA.turret.shotsFired = 1;
+    sA.turret.heat = 50;
+    sA.turret.ceaseFireTicks = 30;
+    const evsA = stepSim(sA, { aimX: TURRET_X, aimY: 360, holdFire: false, throttleTier: 0 });
+    expect(ashencrown.shield).toBe(0);
+    expect(evsA.some((e) => e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.counterplayBreak === true)).toBe(true);
+    expect(sA.hp, '#17 salvage heal must fire on Ashencrown heat_flare vent backfire shield break').toBeGreaterThan(80);
+    expect(evsA.some((e) => e.type === 'shatter_breach_cone'), '#40 cone must fire on Ashencrown heat_flare vent backfire shield break').toBe(true);
+    expect(behindBoss.hp).toBeLessThan(500);
+
+    // Part B: #17 salvage pulse interrupting a charging Boss and breaking its shield MUST also trigger #40 on the Boss!
+    const sB = createCombatState(4702, 'ridgebreaker');
+    sB.tide = 15;
+    sB.turret.spec = { ...sB.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, pierce: 0, projectileSpeed: 30_000, knockback: 0 };
+    expect(applyUpgradeCard(sB, 'tide-armor-salvage-bounty', fullPool)).toBe(true);
+    expect(applyUpgradeCard(sB, 'ballistics-shatter-breach-charge', fullPool)).toBe(true);
+    const escort = injectAsher(sB, { x: TURRET_X, y: 460, hp: 500, maxHp: 500, shield: 10, maxShield: 100, speed: 0, vy: 0 });
+    const chargingBoss = injectAsher(sB, {
+      x: TURRET_X + 85,
+      y: 480,
+      hp: 4000,
+      maxHp: 4000,
+      shield: 40,
+      maxShield: 400,
+      radius: 34,
+      speed: 0,
+      vy: 0,
+      isBoss: true,
+      tidebringerId: 'tidebringer-breachfang',
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      telegraphTotalTicks: 60,
+      telegraphDamageTaken: 9999,
+      telegraphShieldDamageTaken: 9999,
+    });
+    const evsB = stepSim(sB, { aimX: escort.x, aimY: escort.y, holdFire: true, throttleTier: 1 });
+    expect(escort.shield).toBe(0);
+    expect(chargingBoss.shield).toBe(0);
+    const cones = evsB.filter((e) => e.type === 'shatter_breach_cone');
+    expect(cones.length, 'both escort break AND #17-salvage Boss interrupt break must fire #40 shatter_breach_cone').toBe(2);
+  });
+
+  it('[f284f719-R5 #2 P1] #47 monotonic volleyId blocks tidereel V1/V2 return ping-pong duplicate filaments & false 0.80x penalty', () => {
+    const s = createCombatState(4703, 'tidereel');
+    expect(applyUpgradeCard(s, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    s.turret.spec = { ...s.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, fireRate: 3.0 };
+    // Two spaced targets at y=260 (100px = 133u apart): fire Volley 1 at A, then Volley 2 at B BEFORE Volley 1 returns!
+    const mobA = injectAsher(s, { x: TURRET_X - 50, y: 260, hp: 5000, maxHp: 5000, speed: 0, vy: 0, radius: 22 });
+    const mobB = injectAsher(s, { x: TURRET_X + 50, y: 260, hp: 5000, maxHp: 5000, speed: 0, vy: 0, radius: 22 });
+    let spawnedCount = 0;
+    let sawV1Outbound = false;
+    let firedV2 = false;
+    for (let t = 0; t < 240; t += 1) {
+      if (!sawV1Outbound && (s.expansionMods?.filamentLastVolleyId ?? 0) === 1) sawV1Outbound = true;
+      const fireV2Now = sawV1Outbound && !firedV2 && s.turret.fireCooldown <= 0;
+      if (fireV2Now) firedV2 = true;
+      const evs = stepSim(s, {
+        aimX: fireV2Now ? mobB.x : mobA.x,
+        aimY: mobA.y,
+        holdFire: t === 0 || fireV2Now,
+        throttleTier: 1,
+      });
+      spawnedCount += evs.filter((e) => e.type === 'filament_spawn').length;
+    }
+    expect(firedV2).toBe(true);
+    // Exactly 1 filament (V1 -> V2), NEVER 2-3 ping-pong duplicates when V1 & V2 return blades arrive!
+    expect(spawnedCount, '2 tidereel volleys must spawn exactly 1 filament (zero return ping-pong duplicates)').toBe(1);
+    expect(s.expansionMods?.filamentLastVolleyId).toBe(2);
+
+    // Out-of-order older volley (V1 arriving after V2 anchored at same spot) must NEVER receive false 0.80x penalty against future V2!
+    const sP = createCombatState(4704, 'tidereel');
+    expect(applyUpgradeCard(sP, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    sP.turret.spec = { ...sP.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, fireRate: 3.0 };
+    const boss = injectAsher(sP, { x: TURRET_X, y: 260, hp: 9000, maxHp: 9000, speed: 0, vy: 0, radius: 34, isBoss: true, entranceComplete: true });
+    let firedSecond = false;
+    const hitLog: { tick: number; dmg: number }[] = [];
+    for (let t = 0; t < 200; t += 1) {
+      const fireSecond = !firedSecond && (sP.expansionMods?.filamentLastVolleyId ?? 0) === 1 && sP.turret.fireCooldown <= 0;
+      if (fireSecond) firedSecond = true;
+      const evs = stepSim(sP, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 || fireSecond, throttleTier: 1 });
+      for (const e of evs) {
+        if (e.type === 'hit' && e.targetId === boss.id) hitLog.push({ tick: sP.tick, dmg: e.damage });
+      }
+    }
+    expect(firedSecond).toBe(true);
+    // Expected 4 hits: V1 outbound (100), V2 outbound (80), V1 return (140 - NEVER penalized by future V2 to 112!), V2 return (112)
+    expect(hitLog.length).toBeGreaterThanOrEqual(4);
+    expect(hitLog[0]!.dmg).toBeCloseTo(100, 1);
+    expect(hitLog[1]!.dmg).toBeCloseTo(80, 1);
+    expect(hitLog[2]!.dmg, 'V1 return blade must keep full 140 (never penalized against future V2)').toBeCloseTo(140, 1);
+  });
+
+  it('[f284f719-R5 #3 P1] #45 slag-contagion discloses 0.2s barricade slow carryover & docs/CARDS.md includes Batch 4 status sources (#27/#47/#60)', () => {
+    const card45 = ALL_UPGRADE_CARDS.find((c) => c.id === 'ballistics-slag-contagion')!;
+    const meta45 = getCardVisualMeta('ballistics-slag-contagion')!;
+    expect(card45.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta45.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card45.ruleHook.ruleChangeSummary).toContain('磁阻');
+    expect(meta45.detailSummary).toContain('磁阻');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec45 = doc.slice(doc.indexOf('#### #45 `ballistics-slag-contagion`'), doc.indexOf('#### #46'));
+    expect(sec45).toContain('#27');
+    expect(sec45).toContain('#47');
+    expect(sec45).toContain('#60');
+    expect(sec45).toContain('0.20 秒');
+  });
+
+  it('[f284f719-R5 #4 P2] #24 furnace-overpressure displays 225 radius in-game & completes conflict list (#25/#26) in copy and docs/CARDS.md', () => {
+    const card24 = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-furnace-overpressure')!;
+    const meta24 = getCardVisualMeta('chassis-furnace-overpressure')!;
+    expect(card24.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta24.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card24.ruleHook.ruleChangeSummary).toContain('225');
+    expect(meta24.detailSummary).toContain('225');
+    expect(card24.ruleHook.tradeoffSummary).toContain('逆温淬冷芯');
+    expect(card24.ruleHook.tradeoffSummary).toContain('沥渣导热管');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec24 = doc.slice(doc.indexOf('#### #24 `chassis-furnace-overpressure`'), doc.indexOf('#### #25'));
+    expect(sec24).toContain('225 路距');
+    expect(sec24).toContain('#25');
+    expect(sec24).toContain('#26');
   });
 });
