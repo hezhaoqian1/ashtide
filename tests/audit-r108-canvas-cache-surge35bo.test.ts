@@ -29,7 +29,6 @@ import type {
   RenderWorldSnapshot,
 } from '../src/render/contracts.ts';
 import { FeedbackPipeline } from '../src/render/feedbackPipeline.ts';
-import { PALETTE } from '../src/render/palette.ts';
 import type { ShakeSample } from '../src/render/screenShake.ts';
 import { adaptSimStateToRenderSnapshot } from '../src/render/simAdapter.ts';
 import type { Asher } from '../src/sim/types.ts';
@@ -83,13 +82,15 @@ interface AuditSurface {
   readonly pureBacking?: boolean;
 }
 
-const SURGE_BACKING_CSS = PALETTE.damageNumber.stroke.toUpperCase(); // #0E1116
-const SURGE_BACKING_HEX = 0x0e1116;
 const AFFIX_BACKING_CSS = '#0D1015';
+const AFFIX_BACKING_HEX = 0x0d1015;
+const AFFIX_BACKING_ALPHA = 0.84;
 const SURGE_STEADY_CSS = hexToCss(SURGE_ELITE_RUSH_STEADY_HEX); // #FD8A9C
 const SURGE_FLASH_CSS = hexToCss(SURGE_ELITE_RUSH_FLASH_HEX); // #FECDD3
 const MIN_WCAG_CR = 3.05;
-const TARGET_35BO_WCAG_CR = 6.21;
+// Unified #0D1015 @ 0.84 backing worst-case CR over #FFFDF7 hit-flash at Flash-OFF (#FD8A9C @ 0.94):
+// float 4.931:1 / 8-bit 4.926:1 (> 4.5:1 WCAG AA and >> 3.05:1 WCAG 1.4.11; >= 6.31:1 on hazard/road/Warder)
+const TARGET_35BO_WCAG_CR = 4.92;
 
 const PERIOD_MS = 1000 / SURGE_ELITE_RUSH_PULSE_HZ; // 500ms
 const PEAK_MS = PERIOD_MS * 0.25; // 125ms (sin = +1)
@@ -156,7 +157,7 @@ function contrastRatio(lumA: number, lumB: number): number {
 }
 
 function buildAuditSurfaces(): readonly AuditSurface[] {
-  const bk = unpackHex(SURGE_BACKING_HEX);
+  const bk = unpackHex(AFFIX_BACKING_HEX);
   const warderRgb = unpackHex(ASH_WARDER_FLASH_TEAL_HEX);
   const slate4e = unpackHex(0x4e5460);
   let wf = slate4e;
@@ -166,7 +167,7 @@ function buildAuditSurfaces(): readonly AuditSurface[] {
     w8 = blend8Bit(warderRgb, ASH_WARDER_AURA_MAX_FILL_ALPHA, w8);
   }
   return [
-    { label: '#0E1116', f: bk, b8: bk, pureBacking: true },
+    { label: '#0D1015', f: bk, b8: bk, pureBacking: true },
     { label: '#25282f(asphalt)', f: unpackHex(0x25282f), b8: unpackHex(0x25282f) },
     { label: '#333845(road-mid)', f: unpackHex(0x333845), b8: unpackHex(0x333845) },
     { label: '#464b56(road-edge)', f: unpackHex(0x464b56), b8: unpackHex(0x464b56) },
@@ -695,24 +696,41 @@ function isSurgeRushFgColor(css: string): boolean {
   );
 }
 
-function splitSurgeAffixOps(affixOps: readonly SpyDrawOp[]): {
+function splitSurgeAffixOps(
+  affixOps: readonly SpyDrawOp[],
+  radius: number,
+): {
   readonly calmBackings: readonly SpyDrawOp[];
   readonly calmFgs: readonly SpyDrawOp[];
   readonly rushBackings: readonly SpyDrawOp[];
   readonly rushFgs: readonly SpyDrawOp[];
 } {
+  const r = Math.max(6, Number.isFinite(radius) ? radius : 18);
+  const outboardThreshold = r * 1.68 + 8;
   const unrotatedFills = affixOps.filter((o) => o.op === 'fill' && !o.inRotatedFrame);
   const calmBackings = unrotatedFills.filter(
-    (o) => o.points.length === 4 && o.color === AFFIX_BACKING_CSS,
+    (o) =>
+      o.points.length === 4 &&
+      o.color === AFFIX_BACKING_CSS &&
+      o.points.every((p) => Math.abs(p[0]) < outboardThreshold),
   );
   const calmFgs = unrotatedFills.filter(
-    (o) => o.points.length === 4 && o.color !== AFFIX_BACKING_CSS,
+    (o) =>
+      o.points.length === 4 &&
+      o.color !== AFFIX_BACKING_CSS &&
+      o.points.every((p) => Math.abs(p[0]) < outboardThreshold),
   );
   const rushBackings = unrotatedFills.filter(
-    (o) => o.points.length === 3 && o.color === SURGE_BACKING_CSS,
+    (o) =>
+      o.points.length === 4 &&
+      o.color === AFFIX_BACKING_CSS &&
+      o.points.every((p) => Math.abs(p[0]) > outboardThreshold),
   );
   const rushFgs = unrotatedFills.filter(
-    (o) => o.points.length === 3 && isSurgeRushFgColor(o.color),
+    (o) =>
+      o.points.length === 4 &&
+      isSurgeRushFgColor(o.color) &&
+      o.points.every((p) => Math.abs(p[0]) > outboardThreshold),
   );
   return { calmBackings, calmFgs, rushBackings, rushFgs };
 }
@@ -721,7 +739,7 @@ function countDarkAfterBright(ops: readonly SpyDrawOp[]): number {
   let seenBright = false;
   let violations = 0;
   for (const op of ops) {
-    const isDark = op.color === SURGE_BACKING_CSS || op.color === AFFIX_BACKING_CSS;
+    const isDark = op.color === AFFIX_BACKING_CSS;
     if (isDark) {
       if (seenBright) {
         violations += 1;
@@ -1039,7 +1057,7 @@ describe('R107-P1-2 [P1 · 60Hz GC]: Zero-Recompute Flash Palette Cache & Empty-
 // ===========================================================================
 
 describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motion (y >= 74, vy > 0, unstunned) 2-Pass Slipstream Wake Parity', () => {
-  it('2A. emits strict 2-Pass (#0E1116 backing before #FD8A9C->#FECDD3 chevrons, darkAfterBright===0) across all 4 surge elites & simAdapter round-trip', () => {
+  it('2A. emits strict 2-Pass (unified #0D1015 @ 0.84 backing before #FD8A9C->#FECDD3 chevrons, darkAfterBright===0) across all 4 surge elites & simAdapter round-trip', () => {
     expect(SURGE_ELITE_RUSH_MIN_Y).toBe(74);
     expect(SURGE_ELITE_RUSH_PULSE_HZ).toBe(2.0);
 
@@ -1116,11 +1134,14 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
           `${unit.label} y=${y}: strict 2-Pass darkAfterBright === 0 across entire surge affix + wake`,
         ).toBe(0);
 
-        const { calmBackings, calmFgs, rushBackings, rushFgs } = splitSurgeAffixOps(affixOps);
+        const { calmBackings, calmFgs, rushBackings, rushFgs } = splitSurgeAffixOps(
+          affixOps,
+          unit.radius,
+        );
         expect(calmBackings, `${unit.label} y=${y}: 4 calm surge backing quads`).toHaveLength(4);
         expect(calmFgs, `${unit.label} y=${y}: 4 calm surge fg quads`).toHaveLength(4);
-        expect(rushBackings, `${unit.label} y=${y}: 4 Pass-1 #0E1116 wake backing tris`).toHaveLength(4);
-        expect(rushFgs, `${unit.label} y=${y}: 4 Pass-2 wake fg tris`).toHaveLength(4);
+        expect(rushBackings, `${unit.label} y=${y}: 2 Pass-1 #0D1015 wake backing chevron quads`).toHaveLength(2);
+        expect(rushFgs, `${unit.label} y=${y}: 2 Pass-2 wake fg chevron quads`).toHaveLength(2);
 
         const lastBkOrder = Math.max(...calmBackings.map((o) => o.order), ...rushBackings.map((o) => o.order));
         const firstFgOrder = Math.min(...calmFgs.map((o) => o.order), ...rushFgs.map((o) => o.order));
@@ -1128,15 +1149,15 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
           firstFgOrder,
         );
 
-        // Bilateral left/right symmetry (2 left tris + 2 right tris for both backing & foreground)
-        expect(rushBackings.filter((o) => o.points.every((p) => p[0] < 0))).toHaveLength(2);
-        expect(rushBackings.filter((o) => o.points.every((p) => p[0] > 0))).toHaveLength(2);
-        expect(rushFgs.filter((o) => o.points.every((p) => p[0] < 0))).toHaveLength(2);
-        expect(rushFgs.filter((o) => o.points.every((p) => p[0] > 0))).toHaveLength(2);
+        // Bilateral left/right symmetry (1 left chevron quad + 1 right chevron quad for both backing & foreground)
+        expect(rushBackings.filter((o) => o.points.every((p) => p[0] < 0))).toHaveLength(1);
+        expect(rushBackings.filter((o) => o.points.every((p) => p[0] > 0))).toHaveLength(1);
+        expect(rushFgs.filter((o) => o.points.every((p) => p[0] < 0))).toHaveLength(1);
+        expect(rushFgs.filter((o) => o.points.every((p) => p[0] > 0))).toHaveLength(1);
 
         for (const bk of rushBackings) {
-          expect(bk.color).toBe(SURGE_BACKING_CSS);
-          expect(bk.alpha).toBeCloseTo(0.96, 5);
+          expect(bk.color).toBe(AFFIX_BACKING_CSS);
+          expect(bk.alpha).toBeCloseTo(AFFIX_BACKING_ALPHA, 5);
         }
         for (const fg of rushFgs) {
           expect(fg.color).toBe(SURGE_FLASH_CSS);
@@ -1186,9 +1207,9 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
       flashIntensity: 1,
       elapsedMs: PEAK_MS,
     });
-    const adaptedSplit = splitSurgeAffixOps(adaptedOps);
-    expect(adaptedSplit.rushBackings).toHaveLength(4);
-    expect(adaptedSplit.rushFgs).toHaveLength(4);
+    const adaptedSplit = splitSurgeAffixOps(adaptedOps, adapted.radius);
+    expect(adaptedSplit.rushBackings).toHaveLength(2);
+    expect(adaptedSplit.rushFgs).toHaveLength(2);
     expect(countDarkAfterBright(adaptedOps)).toBe(0);
   });
 
@@ -1235,7 +1256,7 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
         flashIntensity: 1,
         elapsedMs: PEAK_MS,
       });
-      const { rushBackings, rushFgs } = splitSurgeAffixOps(affixOps);
+      const { rushBackings, rushFgs } = splitSurgeAffixOps(affixOps, tc.enemy.radius);
       expect(rushBackings, `${tc.label}: 0 rush backing tris`).toHaveLength(0);
       expect(rushFgs, `${tc.label}: 0 rush fg tris`).toHaveLength(0);
     }
@@ -1274,9 +1295,9 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
           shield > 0 ? 4 : 2,
         );
 
-        const { calmBackings, rushBackings, rushFgs } = splitSurgeAffixOps(noBar.affixOps);
-        expect(rushBackings).toHaveLength(4);
-        expect(rushFgs).toHaveLength(4);
+        const { calmBackings, rushBackings, rushFgs } = splitSurgeAffixOps(noBar.affixOps, r);
+        expect(rushBackings).toHaveLength(2);
+        expect(rushFgs).toHaveLength(2);
 
         const rightRushBox = opsBounds([
           ...rushBackings.filter((o) => o.points.every((p) => p[0] > 0)),
@@ -1302,20 +1323,20 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
         expect(leftCalmBox.left - leftRushBox.right, `r=${r}: left wake clears calm surge sigil by >=1.0px`).toBeGreaterThanOrEqual(1.0);
 
         // 3. Exact perpendicular backing contour margin >= 1.10px on right wake chevron
-        const rightFgTris = rushFgs.filter((o) => o.points.every((p) => p[0] > 0));
-        const rightBkTris = rushBackings.filter((o) => o.points.every((p) => p[0] > 0));
-        const bkOuterApex = rightBkTris[0]!.points[0]!;
-        const bkInWing = rightBkTris[0]!.points[1]!;
-        const bkNotch = rightBkTris[0]!.points[2]!;
-        const bkOutWing = rightBkTris[1]!.points[2]!;
+        const rightFgQuads = rushFgs.filter((o) => o.points.every((p) => p[0] > 0));
+        const rightBkQuads = rushBackings.filter((o) => o.points.every((p) => p[0] > 0));
+        const bkOuterApex = rightBkQuads[0]!.points[0]!;
+        const bkInWing = rightBkQuads[0]!.points[1]!;
+        const bkNotch = rightBkQuads[0]!.points[2]!;
+        const bkOutWing = rightBkQuads[0]!.points[3]!;
         const bkBoundaryEdges: ReadonlyArray<readonly [Point2D, Point2D]> = [
           [bkOuterApex, bkInWing],
           [bkInWing, bkNotch],
           [bkNotch, bkOutWing],
           [bkOutWing, bkOuterApex],
         ];
-        for (const fgTri of rightFgTris) {
-          for (const pt of fgTri.points) {
+        for (const fgQuad of rightFgQuads) {
+          for (const pt of fgQuad.points) {
             let minDist = Number.POSITIVE_INFINITY;
             for (const [e0, e1] of bkBoundaryEdges) {
               const d = pointToSegmentDistance(pt, e0, e1);
@@ -1344,9 +1365,9 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
         flashIntensity: 1,
         elapsedMs: PEAK_MS,
       });
-      const { rushBackings, rushFgs } = splitSurgeAffixOps(res.affixOps);
-      expect(rushBackings).toHaveLength(4);
-      expect(rushFgs).toHaveLength(4);
+      const { rushBackings, rushFgs } = splitSurgeAffixOps(res.affixOps, skitter.radius);
+      expect(rushBackings).toHaveLength(2);
+      expect(rushFgs).toHaveLength(2);
       const pounceArcs = res.baseOps.filter(
         (o) => o.op === 'stroke' && !o.inRotatedFrame && o.arcs.length === 1 && o.arcs[0]!.r > 18,
       );
@@ -1387,9 +1408,9 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
         elapsedMs: PEAK_MS,
         road: hRoad,
       });
-      const { rushBackings, rushFgs } = splitSurgeAffixOps(res.affixOps);
-      expect(rushBackings, `horizontal vx=${vx}: 4 backing tris`).toHaveLength(4);
-      expect(rushFgs, `horizontal vx=${vx}: 4 fg tris`).toHaveLength(4);
+      const { rushBackings, rushFgs } = splitSurgeAffixOps(res.affixOps, unit.radius);
+      expect(rushBackings, `horizontal vx=${vx}: 2 backing chevron quads`).toHaveLength(2);
+      expect(rushFgs, `horizontal vx=${vx}: 2 fg chevron quads`).toHaveLength(2);
       expect(countDarkAfterBright(res.affixOps), `horizontal vx=${vx}: 0 darkAfterBright`).toBe(0);
 
       // Compare world-space rotated hull vertices against right/left wake bounds
@@ -1412,9 +1433,9 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
     }
   });
 
-  it('2D. meets WCAG >= 3.05:1 (>= 6.21:1), 101-step float/8-bit luminance & geometry monotonicity, calm 2.0Hz pulse (|ΔL| < 0.048), and 0Hz freeze under dual-path reducedMotion & Flash-OFF', () => {
+  it('2D. meets WCAG >= 3.05:1 (>= 4.92:1 AA over #FFFDF7, >= 6.31:1 over hazard/road), 101-step float/8-bit luminance & geometry monotonicity, calm 2.0Hz pulse (|ΔL| < 0.048), and 0Hz freeze under dual-path reducedMotion & Flash-OFF', () => {
     const surfaces = buildAuditSurfaces();
-    const bkRgb = unpackHex(SURGE_BACKING_HEX);
+    const bkRgb = unpackHex(AFFIX_BACKING_HEX);
     const target = makeEnemy({
       kind: 'rusher',
       species: 'flare-skitter',
@@ -1442,9 +1463,9 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
           flashIntensity: intensity,
           elapsedMs: phase.elapsedMs,
         });
-        const { rushBackings, rushFgs } = splitSurgeAffixOps(affixOps);
-        expect(rushBackings).toHaveLength(4);
-        expect(rushFgs).toHaveLength(4);
+        const { rushBackings, rushFgs } = splitSurgeAffixOps(affixOps, target.radius);
+        expect(rushBackings).toHaveLength(2);
+        expect(rushFgs).toHaveLength(2);
 
         const bkOp = rushBackings[0]!;
         const fgOp = rushFgs[0]!;
@@ -1473,11 +1494,11 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
           const l8 = rgbLum(blend8Bit(fgRgb, fgOp.alpha, effBg8));
           expect(
             contrastRatio(lF, rgbLum(effBgF)),
-            `${phase.label} step ${step}% ${surf.label} float CR >= 6.21`,
+            `${phase.label} step ${step}% ${surf.label} float CR >= ${TARGET_35BO_WCAG_CR}`,
           ).toBeGreaterThanOrEqual(TARGET_35BO_WCAG_CR);
           expect(
             contrastRatio(l8, rgbLum(effBg8)),
-            `${phase.label} step ${step}% ${surf.label} 8-bit CR >= 6.21`,
+            `${phase.label} step ${step}% ${surf.label} 8-bit CR >= ${TARGET_35BO_WCAG_CR}`,
           ).toBeGreaterThanOrEqual(TARGET_35BO_WCAG_CR);
           expect(contrastRatio(lF, rgbLum(effBgF))).toBeGreaterThanOrEqual(MIN_WCAG_CR);
 
@@ -1516,12 +1537,15 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
     // Calm 2.0Hz pulse peak vs trough |ΔL| < 0.048 & non-negative expansion (peak > mid > trough === static)
     const peakRes = splitSurgeAffixOps(
       extractSurgeAffixDeltaOps(target, { flashEnabled: true, flashIntensity: 1, elapsedMs: PEAK_MS }).affixOps,
+      target.radius,
     );
     const midRes = splitSurgeAffixOps(
       extractSurgeAffixDeltaOps(target, { flashEnabled: true, flashIntensity: 1, elapsedMs: MID_MS }).affixOps,
+      target.radius,
     );
     const troughRes = splitSurgeAffixOps(
       extractSurgeAffixDeltaOps(target, { flashEnabled: true, flashIntensity: 1, elapsedMs: TROUGH_MS }).affixOps,
+      target.radius,
     );
     const peakRight = opsBounds(peakRes.rushFgs.filter((o) => o.points.every((p) => p[0] > 0))).right;
     const midRight = opsBounds(midRes.rushFgs.filter((o) => o.points.every((p) => p[0] > 0))).right;
@@ -1578,6 +1602,7 @@ describe('#334 Commit 35BO / #367 Commit 35BR: Canvas2D Surge Elite Active-Motio
           reducedMotion: true,
           elapsedMs: PEAK_MS,
         }).affixOps,
+        target.radius,
       ).rushFgs.filter((o) => o.points.every((p) => p[0] > 0)),
     ).right;
     expect(rmRight).toBeCloseTo(troughRight, 6);

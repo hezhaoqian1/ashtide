@@ -2011,6 +2011,98 @@ describe('AshtideScene live combat particle budget, priority eviction & congeste
       } finally {
         s.particles = savedParticles;
       }
+
+      // [R3 Audit Part B #1 (P1) & #5.2 (P3)]: spawnImpactRing bright/full-pool reclaims expired/NaN highPriority zombies,
+      // evicts oldest highPriority by progress/spawnSeq (never blindly overwriting fresh slot at baseCursor), and survives bad cursors on all-highPriority pools
+      s.resetTransientWorldFxPools();
+      for (let i = 0; i < sAny.impactRings.length; i += 1) {
+        const r = sAny.impactRings[i]!;
+        r.active = true;
+        r.bright = true;
+        r.highPriority = true;
+        r.x = i === 0 ? 270 : 100 + i * 10;
+        r.y = 320;
+        r.elapsedMs = i === 0 ? 0 : i % 2 === 0 ? 250 : 10;
+        r.lifeMs = i === 0 ? 260 : i % 2 === 0 ? 200 : Number.NaN;
+        r.spawnSeq = i === 0 ? 100 : i;
+      }
+      sAny.impactRingCursor = 0;
+      sAny.spawnImpactRing(160, 340, 8, 28, 0xfbbf24, 180, 0.72, true, 0, false);
+      expect(
+        sAny.impactRings.some((r) => r.active && r.x === 160 && r.highPriority === false),
+        'R3-B#1a: incoming routine ring reclaims expired/NaN highPriority zombie slot instead of dropping',
+      ).toBe(true);
+      expect(
+        sAny.impactRings[0]!.active && sAny.impactRings[0]!.x === 270,
+        'R3-B#1a: fresh highPriority slot 0 remains untouched',
+      ).toBe(true);
+
+      // All 24 slots LIVE highPriority=true: slot 0 is fresh (0/260, seq 100), slot 17 is oldest (190/200, seq 1), cursor=0
+      for (let i = 0; i < sAny.impactRings.length; i += 1) {
+        const r = sAny.impactRings[i]!;
+        r.active = true;
+        r.bright = true;
+        r.highPriority = true;
+        r.x = 100 + i * 10;
+        r.y = 320;
+        r.elapsedMs = i === 0 ? 0 : i === 17 ? 190 : 40;
+        r.lifeMs = i === 0 ? 260 : 200;
+        r.spawnSeq = i === 0 ? 100 : i === 17 ? 1 : 50 + i;
+      }
+      // [R4 P3]: Incoming routine (highPriority=false) ring on an all-live-highPriority pool must drop without evicting any slot
+      sAny.impactRingCursor = 0;
+      sAny.spawnImpactRing(412, 340, 8, 28, 0xfbbf24, 180, 0.72, true, 0, false);
+      expect(
+        sAny.impactRings.every((r, idx) => r.active && r.highPriority === true && r.x === 100 + idx * 10),
+        'R4-P3: incoming routine ring must NOT evict any live highPriority slot when pool is 100% live highPriority',
+      ).toBe(true);
+      for (const badCursor of [0, -1, Number.NaN, 1.5]) {
+        sAny.impactRingCursor = badCursor;
+        expect(() => {
+          sAny.spawnImpactRing(380, 340, 12, 48, 0x7dd3fc, 220, 0.9, true, 0, true);
+        }, `R3-B#1b/#5.2 all-highPriority full pool cursor=${badCursor}`).not.toThrow();
+        if (badCursor === 0) {
+          expect(
+            sAny.impactRings[0]!.x,
+            'R3-B#1b: fresh highPriority slot 0 at baseCursor must NOT be blindly overwritten',
+          ).toBe(100);
+          expect(
+            sAny.impactRings[17]!.x,
+            'R3-B#1b: oldest highPriority slot 17 (progress 0.95) is evicted instead',
+          ).toBe(380);
+        }
+        expect(Number.isInteger(sAny.impactRingCursor)).toBe(true);
+        expect(sAny.impactRingCursor).toBeGreaterThanOrEqual(0);
+        expect(sAny.impactRingCursor).toBeLessThan(sAny.impactRings.length);
+      }
+
+      // [R3 Audit Part B #2 (P2)]: Boss p3 charge_interrupt bursts hoist activeCombat scan (<= 3 scans, NOT 18-24 per-particle scans)
+      s.resetTransientWorldFxPools();
+      s.sim.tick = 980;
+      const bossCountSpy = vi.spyOn(sAny, 'countActiveCombatParticles');
+      try {
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 980,
+            targetId: 9901,
+            kind: 'tidebringer-ironspine',
+            abilityKind: 'charge_interrupt',
+            phase: 'trigger',
+            x: 270,
+            y: 340,
+            value: 1,
+            backfireShieldDamage: 100,
+          },
+        ]);
+        expect(
+          bossCountSpy.mock.calls.length,
+          'R3-B#2: Boss charge_interrupt (10 sparks + 8 backfire shards) scans pool once per burst (<= 3), not once per particle (18+)',
+        ).toBeLessThanOrEqual(3);
+        expect(s.particles.filter((p) => p.active && p.kind !== 'steam').length).toBeGreaterThanOrEqual(18);
+      } finally {
+        bossCountSpy.mockRestore();
+      }
     } finally {
       s.events.emit('shutdown');
     }

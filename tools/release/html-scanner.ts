@@ -28,7 +28,13 @@ const HTML_TABLE_INTERNAL_TAGS = new Set([
 const HTML_TABLE_SECTION_TAGS = new Set(['tbody', 'tfoot', 'thead']);
 const HTML_TABLE_CELL_TAGS = new Set(['td', 'th']);
 const HTML_TABLE_NO_AFE_TEXT_CONTAINERS = new Set([
-  'table', 'tbody', 'thead', 'tfoot', 'tr', 'colgroup', 'select',
+  'table', 'tbody', 'thead', 'tfoot', 'tr', 'colgroup', 'select', 'option', 'optgroup',
+]);
+const HTML_SELECT_ALLOWED_START_TAGS = new Set([
+  'html', 'option', 'optgroup', 'hr', 'select', 'input', 'keygen', 'textarea', 'script', 'template',
+]);
+const HTML_SELECT_IN_TABLE_BREAKOUT_TAGS = new Set([
+  'caption', 'table', 'tbody', 'tfoot', 'thead', 'tr', 'td', 'th',
 ]);
 const HTML_VOID_AFE_RECONSTRUCT_TAGS = new Set([
   'area', 'br', 'embed', 'image', 'img', 'input', 'keygen', 'wbr',
@@ -212,6 +218,32 @@ const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = {
   VerticalLine: '|',
   rcub: '}',
   rbrace: '}',
+  // Exhaustive non-ASCII WHATWG HTML5 §13.5 named character references sharing legacy no-semicolon
+  // prefixes ('lt', 'gt'; none exist for 'LT', 'GT', 'amp', 'AMP', 'quot', 'QUOT') so text-mode
+  // decoding never corrupts valid entities like &ltimes; into '<imes;'.
+  ltcc: '\u2AA6',
+  ltcir: '\u2A79',
+  ltdot: '\u22D6',
+  lthree: '\u22CB',
+  ltimes: '\u22C9',
+  ltlarr: '\u2976',
+  ltquest: '\u2A7B',
+  ltrPar: '\u2996',
+  ltri: '\u25C3',
+  ltrie: '\u22B4',
+  ltrif: '\u25C2',
+  gtcc: '\u2AA7',
+  gtcir: '\u2A7A',
+  gtdot: '\u22D7',
+  gtlPar: '\u2995',
+  gtquest: '\u2A7C',
+  gtrapprox: '\u2A86',
+  gtrarr: '\u2978',
+  gtrdot: '\u22D7',
+  gtreqless: '\u22DB',
+  gtreqqless: '\u2A8C',
+  gtrless: '\u2277',
+  gtrsim: '\u2273',
 };
 
 const HTML_LEGACY_NOSEMI_PREFIXES: readonly (readonly [string, string])[] = [
@@ -883,7 +915,9 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
       activeFormNode = node;
     }
     if (!skipAfePush) {
-      if ((ns === 'html' && HTML_AFE_MARKER_TAGS.has(tag)) || isIntegrationPoint) {
+      // WHATWG HTML5 §13.2.4.3: AFE markers are inserted ONLY for HTML_AFE_MARKER_TAGS
+      // (never for foreign integration points such as <svg><foreignObject>).
+      if (ns === 'html' && HTML_AFE_MARKER_TAGS.has(tag)) {
         afeList.push(null);
       } else if (ns === 'html' && HTML_FORMATTING_TAGS.has(tag)) {
         pushAfeFormatting(node);
@@ -891,6 +925,78 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
     }
 
     return node;
+  };
+
+  // Re-attach an existing OpenElement object onto openStack after temporary unwind, preserving
+  // object identity so afeList entries and activeFormNode remain O(1) valid without scanning.
+  const repushElement = (node: OpenElement): void => {
+    if (node.isDefaultScopeBarrier) {
+      defaultScopeSegments.push(new Map());
+    }
+    node.defaultScopeSeg = defaultScopeSegments[defaultScopeSegments.length - 1]!;
+    incrementCount(node.defaultScopeSeg, node.key);
+
+    if (node.isButtonScopeBarrier) {
+      buttonScopeSegments.push(new Map());
+    }
+    node.buttonScopeSeg = buttonScopeSegments[buttonScopeSegments.length - 1]!;
+    incrementCount(node.buttonScopeSeg, node.key);
+
+    if (node.isListItemScopeBarrier) {
+      listItemScopeSegments.push(new Map());
+    }
+    node.listItemScopeSeg = listItemScopeSegments[listItemScopeSegments.length - 1]!;
+    incrementCount(node.listItemScopeSeg, node.key);
+
+    if (node.isTableScopeBarrier) {
+      tableScopeSegments.push(new Map());
+    }
+    node.tableScopeSeg = tableScopeSegments[tableScopeSegments.length - 1]!;
+    incrementCount(node.tableScopeSeg, node.key);
+
+    if (node.isSpecial) {
+      specialSegments.push(new Map());
+      specialBarrierNodes.push(node);
+    }
+    node.specialSegIdx = specialSegments.length - 1;
+    node.specialSeg = specialSegments[node.specialSegIdx]!;
+    incrementCount(node.specialSeg, node.key);
+
+    if (node.isListAutoCloseBarrier) {
+      listAutoCloseSegments.push(new Map());
+    }
+    node.listAutoCloseSeg = listAutoCloseSegments[listAutoCloseSegments.length - 1]!;
+    incrementCount(node.listAutoCloseSeg, node.key);
+
+    if (node.ns === 'html') {
+      htmlNodeCount += 1;
+      if (openStack.tail !== null && openStack.tail.ns === 'html' && openStack.tail.htmlRun !== null) {
+        node.htmlRun = openStack.tail.htmlRun;
+        node.htmlRun.count += 1;
+      } else {
+        node.htmlRun = { count: 1 };
+        htmlRunStack.push(node.htmlRun);
+        foreignSegments.push(new Map());
+      }
+      node.foreignSeg = null;
+      if (node.tag === 'template') {
+        openTemplateCount += 1;
+      }
+    } else {
+      foreignDepth += 1;
+      node.htmlRun = null;
+      node.foreignSeg = foreignSegments[foreignSegments.length - 1]!;
+      incrementCount(node.foreignSeg, node.tag);
+    }
+
+    node.live = true;
+    node.prev = openStack.tail;
+    node.next = null;
+    if (openStack.tail !== null) {
+      openStack.tail.next = node;
+    }
+    openStack.tail = node;
+    stackSize += 1;
   };
 
   const reconstructActiveFormattingElements = (): void => {
@@ -979,10 +1085,7 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
       }
     }
 
-    if (
-      clearAfeMarkers &&
-      ((node.ns === 'html' && HTML_AFE_MARKER_TAGS.has(node.tag)) || node.isIntegrationPoint)
-    ) {
+    if (clearAfeMarkers && node.ns === 'html' && HTML_AFE_MARKER_TAGS.has(node.tag)) {
       clearAfeToLastMarker();
     }
 
@@ -1000,39 +1103,26 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
 
   const popTop = (): OpenElement | null => popTopInternal(true, true);
 
-  // WHATWG HTML5 §13.2.6.4.7 ("in body" -> </form> when no <template> is open):
-  // remove ONLY the active <form> node without unwinding open descendants. Strictly O(N) total
-  // amortized because non-template <form> intervals are strictly disjoint.
-  const removeNonTemplateFormNode = (formNode: OpenElement): void => {
-    if (openStack.tail === formNode) {
+  // Remove a target node from anywhere in openStack without unwinding open descendants,
+  // preserving exact object identity (so afeList & activeFormNode stay O(1) intact) and
+  // cleanly merging adjacent foreign segments if target was the sole node in its htmlRun.
+  const removeNodeByUnwind = (targetNode: OpenElement): void => {
+    if (openStack.tail === targetNode) {
       popTop();
       return;
     }
     const above: OpenElement[] = [];
-    while (openStack.tail !== null && openStack.tail !== formNode) {
+    while (openStack.tail !== null && openStack.tail !== targetNode) {
       const popped = popTopInternal(false, false);
       if (popped !== null) {
         above.push(popped);
       }
     }
-    if (openStack.tail === formNode) {
+    if (openStack.tail === targetNode) {
       popTopInternal(false, false);
     }
     for (let k = above.length - 1; k >= 0; k -= 1) {
-      const old = above[k]!;
-      const fresh = pushElement(old.ns, old.tag, old.isIntegrationPoint, old.capture, true);
-      if (old.ns === 'html' && HTML_FORMATTING_TAGS.has(old.tag)) {
-        for (let a = afeList.length - 1; a >= 0; a -= 1) {
-          const entry = afeList[a];
-          if (entry === null) {
-            break;
-          }
-          if (entry === old) {
-            afeList[a] = fresh;
-            break;
-          }
-        }
-      }
+      repushElement(above[k]!);
     }
   };
 
@@ -1293,6 +1383,45 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
       }
       return;
     }
+    // WHATWG HTML5 §13.2.6.4.16 ("in select") & §13.2.6.4.17 ("in select in table"):
+    // restrict end tags while an open <select> is active in select scope.
+    if (findOpenSelectInSelectScope() !== null) {
+      if (tagName === 'select') {
+        popUntilHtmlTag('select');
+        return;
+      }
+      if (tagName === 'option') {
+        if (openStack.tail !== null && openStack.tail.ns === 'html' && openStack.tail.tag === 'option') {
+          popTop();
+        }
+        return;
+      }
+      if (tagName === 'optgroup') {
+        if (
+          openStack.tail !== null &&
+          openStack.tail.ns === 'html' &&
+          openStack.tail.tag === 'option' &&
+          openStack.tail.prev !== null &&
+          openStack.tail.prev.ns === 'html' &&
+          openStack.tail.prev.tag === 'optgroup'
+        ) {
+          popTop();
+        }
+        if (openStack.tail !== null && openStack.tail.ns === 'html' && openStack.tail.tag === 'optgroup') {
+          popTop();
+        }
+        return;
+      }
+      if (HTML_SELECT_IN_TABLE_BREAKOUT_TAGS.has(tagName) && inTableScope('table')) {
+        if (!inTableScope(tagName)) {
+          return;
+        }
+        popUntilHtmlTag('select');
+        // Fall through to reprocess the table end tag after closing <select>
+      } else {
+        return;
+      }
+    }
     if (tagName === 'form') {
       if (openTemplateCount > 0) {
         if (inDefaultScope('form')) {
@@ -1313,7 +1442,7 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
         popTop();
       }
       if (formNode.live) {
-        removeNonTemplateFormNode(formNode);
+        removeNodeByUnwind(formNode);
       }
       return;
     }
@@ -1503,6 +1632,39 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
       inForeignContent = false;
     }
 
+    // WHATWG HTML5 §13.2.6.4.16 ("in select") & §13.2.6.4.17 ("in select in table"):
+    // filter disallowed start tags (e.g. <style>, <xmp>, <plaintext>, <svg>, <math>, <meta>)
+    // BEFORE visitor dispatch or raw-text/foreign state transitions.
+    if (!inForeignContent && findOpenSelectInSelectScope() !== null) {
+      if (HTML_SELECT_IN_TABLE_BREAKOUT_TAGS.has(openTag.tagName) && inTableScope('table')) {
+        popUntilHtmlTag('select');
+      } else if (
+        openTag.tagName === 'input' ||
+        openTag.tagName === 'textarea' ||
+        openTag.tagName === 'keygen'
+      ) {
+        popUntilHtmlTag('select');
+      } else if (openTag.tagName === 'hr') {
+        if (openStack.tail !== null && openStack.tail.ns === 'html' && openStack.tail.tag === 'option') {
+          popTop();
+        }
+        if (openStack.tail !== null && openStack.tail.ns === 'html' && openStack.tail.tag === 'optgroup') {
+          popTop();
+        }
+        visitor.onOpenTag?.(openTag, inForeignContent, foreignDepth, openTemplateCount > 0);
+        i = openTag.endPos;
+        continue;
+      } else if (openTag.tagName === 'select') {
+        visitor.onOpenTag?.(openTag, inForeignContent, foreignDepth, openTemplateCount > 0);
+        popUntilHtmlTag('select');
+        i = openTag.endPos;
+        continue;
+      } else if (!HTML_SELECT_ALLOWED_START_TAGS.has(openTag.tagName)) {
+        i = openTag.endPos;
+        continue;
+      }
+    }
+
     const inTemplateNow = openTemplateCount > 0;
     visitor.onOpenTag?.(openTag, inForeignContent, foreignDepth, inTemplateNow);
 
@@ -1568,14 +1730,6 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
 
     if (openTag.tagName === 'plaintext') {
       break;
-    }
-
-    // WHATWG HTML5 §13.2.6.4.16 ("in select"): <input>, <textarea>, and <keygen> auto-close an open <select>
-    if (
-      (openTag.tagName === 'input' || openTag.tagName === 'textarea' || openTag.tagName === 'keygen') &&
-      findOpenSelectInSelectScope() !== null
-    ) {
-      popUntilHtmlTag('select');
     }
 
     // WHATWG HTML5 §13.2.6.4.7: nested <form> outside <template> is ignored BEFORE closing <p>
@@ -1701,7 +1855,11 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
           runAdoptionAgency('a');
           removeFromAfe(existingA);
           if (existingA.live) {
-            removeMiddleHtmlNode(existingA);
+            if (existingA.htmlRun !== null && existingA.htmlRun.count === 1) {
+              removeNodeByUnwind(existingA);
+            } else {
+              removeMiddleHtmlNode(existingA);
+            }
           }
         }
       } else if (tag === 'nobr') {
