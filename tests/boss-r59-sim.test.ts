@@ -146,7 +146,7 @@ const LUNGE_BOSS_CASES: readonly LungeBossCase[] = [
     phase: 3,
     expectedPhaseKbResist: 0.92,
     expectedSurgeKbResist: 0.96,
-    expectedSpeedMultiplier: 2.2,
+    expectedSpeedMultiplier: 3.0,
     expectedDurationTicks: Math.round(1.0 * TICK_RATE), // 60
     expectedIntervalTicks: Math.round(6.2 * TICK_RATE), // 372
   },

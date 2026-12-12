@@ -18,7 +18,7 @@
 
 var Class = require('phaser/src/utils/Class.js');
 var CONST = require('phaser/src/renderer/webgl/pipelines/const.js');
-var CustomMap = require('phaser/src/structs/Map.js');
+var CustomMap = require('./phaser-slim-map.cjs');
 var Device = require('phaser/src/device/index.js');
 var MobilePipeline = require('phaser/src/renderer/webgl/pipelines/MobilePipeline.js');
 var MultiPipeline = require('phaser/src/renderer/webgl/pipelines/MultiPipeline.js');

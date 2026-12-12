@@ -5,6 +5,12 @@ import {
   BATCH3A_EXPANSION_CARDS,
   BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
+  BATCH4A1_CARD_BY_ID,
+  BATCH4A1_EXPANSION_CARDS,
+  BATCH4B1_CARD_BY_ID,
+  BATCH4B1_EXPANSION_CARDS,
+  BATCH4B2_CARD_BY_ID,
+  BATCH4B2_EXPANSION_CARDS,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
   type AnyUpgradeCardDef,
@@ -31,6 +37,7 @@ import type {
 import {
   applyExpansionCardEffect,
   getOrCreateExpansionMods,
+  getSlagPlateTuningHealMultExpansion,
   isImplementedExpansionEffect,
 } from './cardsExpansion.ts';
 import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
@@ -81,11 +88,15 @@ export const ONBOARDING_T1_TRAP_CARD_IDS: readonly string[] = Object.freeze([
   'ballistics-sniper-horizon',
   'chassis-gearshift-surge',
   'tide-glass-bounty',
+  'survival-trench-baffle',
+  'chassis-choke-bore-sabot',
 ]);
 
-const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set(
-  ONBOARDING_T1_TRAP_CARD_IDS,
-);
+const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set([
+  ...ONBOARDING_T1_TRAP_CARD_IDS,
+  'survival-thermal-shield-capacitor',
+  'survival-slag-plate-converter',
+]);
 
 const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'split_projectile',
@@ -347,6 +358,15 @@ function lookupKnownCardById(id: string): AnyUpgradeCardDef | undefined {
   if (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)) {
     return BATCH3B_CARD_BY_ID[id];
   }
+  if (Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, id)) {
+    return BATCH4B1_CARD_BY_ID[id];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, id)) {
+    return BATCH4B2_CARD_BY_ID[id];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, id)) {
+    return BATCH4A1_CARD_BY_ID[id];
+  }
   return undefined;
 }
 
@@ -433,6 +453,9 @@ const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set([
   ...EXPANSION_UPGRADE_CARDS.map((card) => card.id),
   ...BATCH3A_EXPANSION_CARDS.map((card) => card.id),
   ...BATCH3B_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH4A1_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH4B1_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH4B2_EXPANSION_CARDS.map((card) => card.id),
 ]);
 
 interface SimDraftContext {
@@ -511,6 +534,12 @@ function buildSimDraftContext(
     em?.hasSkewerRupture === true ||
     em?.hasArcConductor === true ||
     em?.hasShredResonance === true ||
+    em?.hasKilnDraftBellows === true ||
+    em?.hasTwinBeamFilament === true ||
+    ownedCardIds.has('tide-kiln-draft-bellows') ||
+    ownedCardIds.has('chassis-twin-beam-filament') ||
+    (ownedStacks.get('tide-kiln-draft-bellows') ?? 0) > 0 ||
+    (ownedStacks.get('chassis-twin-beam-filament') ?? 0) > 0 ||
     hasBuildStatusSource(turretId, ownedStacks, catalog, ownedCardIds);
 
   return {
@@ -634,6 +663,15 @@ function lookupAnyKnownCardDef(cardId: string): AnyUpgradeCardDef | undefined {
       : undefined) ??
     (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
       ? BATCH3B_CARD_BY_ID[cardId]
+      : undefined) ??
+    (Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, cardId)
+      ? BATCH4B1_CARD_BY_ID[cardId]
+      : undefined) ??
+    (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, cardId)
+      ? BATCH4B2_CARD_BY_ID[cardId]
+      : undefined) ??
+    (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, cardId)
+      ? BATCH4A1_CARD_BY_ID[cardId]
       : undefined)
   );
 }
@@ -2006,7 +2044,9 @@ export function applyFieldTuning(
     }
 
     case 'hull_repair': {
-      const repair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
+      const baseRepair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
+      const tuningHealMult = getSlagPlateTuningHealMultExpansion(state);
+      const repair = tuningHealMult === 1 ? baseRepair : round2(baseRepair * tuningHealMult);
       if (state.hp > 0 && repair > 0) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
         state.hp = normalizeHp(state.hp + repair, safeMaxHp);
@@ -2023,7 +2063,10 @@ export function applyFieldTuning(
         maxHpMult === 1 ? bonus : Math.max(0, Math.round(bonus * maxHpMult));
       state.maxHp = round2(prevMaxHp + scaledBonus);
       const realizedGain = Math.max(0, state.maxHp - prevMaxHp);
-      const healAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
+      const baseHealAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
+      const tuningHealMult = getSlagPlateTuningHealMultExpansion(state);
+      const healAmount =
+        tuningHealMult === 1 ? baseHealAmount : round2(baseHealAmount * tuningHealMult);
       if (state.hp > 0 && healAmount > 0) {
         state.hp = normalizeHp(state.hp + healAmount, state.maxHp);
       }
