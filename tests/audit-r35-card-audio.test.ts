@@ -69,26 +69,30 @@ class MockAudioParam implements AudioParamLike {
       this.value = value;
       this.lastScheduledValue = value;
       this.lastScheduledTime = time;
+    } else {
+      this.lastScheduledTime = null;
     }
   }
 
   setValueAtTime(value: number, startTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(startTime)) {
-      throw new RangeError(`setValueAtTime requires finite args, got (${value}, ${startTime})`);
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(`setValueAtTime requires finite args and time >= 0, got (${value}, ${startTime})`);
     }
     this.record('setValueAtTime', value, startTime);
   }
 
   linearRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(endTime)) {
-      throw new RangeError(`linearRampToValueAtTime requires finite args, got (${value}, ${endTime})`);
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `linearRampToValueAtTime requires finite args and time >= 0, got (${value}, ${endTime})`,
+      );
     }
     this.record('linearRampToValueAtTime', value, endTime);
   }
 
   exponentialRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || value <= 0) {
-      throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${value}`);
+    if (!Number.isFinite(value) || value < 0.0001) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${value}`);
     }
     if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
       throw new RangeError(
@@ -98,10 +102,18 @@ class MockAudioParam implements AudioParamLike {
     if (!Number.isFinite(endTime) || endTime < 0) {
       throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${endTime}`);
     }
+    if (this.lastScheduledTime !== null && endTime <= this.lastScheduledTime) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime endTime (${endTime}) must be > lastScheduledTime (${this.lastScheduledTime})`,
+      );
+    }
     this.record('exponentialRampToValueAtTime', value, endTime);
   }
 
   cancelScheduledValues(cancelTime: number): void {
+    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${cancelTime}`);
+    }
     this.record('cancelScheduledValues', Number.NaN, cancelTime);
   }
 }
@@ -231,12 +243,14 @@ class MockAudioBufferSourceNode
   loop = false;
   onended: (() => unknown) | null = null;
   startedAt: number | null = null;
+  startedOffset: number | undefined = undefined;
   stoppedAt: number | null = null;
   stopCalls = 0;
   private endedFired = false;
 
-  start(when = 0, _offset?: number, _duration?: number): void {
+  start(when = 0, offset?: number, _duration?: number): void {
     this.startedAt = when;
+    this.startedOffset = offset;
   }
 
   stop(when = 0): void {
@@ -382,28 +396,39 @@ function assertVoiceHygiene(
 
   for (const osc of oscs) {
     expect(osc.frequency.ops.length).toBeGreaterThan(0);
-    for (const op of osc.frequency.ops) {
+    for (let i = 0; i < osc.frequency.ops.length; i += 1) {
+      const op = osc.frequency.ops[i]!;
       expect(Number.isFinite(op.value)).toBe(true);
       expect(op.value).toBeGreaterThanOrEqual(20);
       expect(op.value).toBeLessThanOrEqual(12000);
       expect(Number.isFinite(op.time)).toBe(true);
+      if (i > 0) {
+        expect(op.time).toBeGreaterThan(osc.frequency.ops[i - 1]!.time);
+      }
     }
   }
 
   for (const flt of flts) {
     expect(Number.isFinite(flt.Q.value)).toBe(true);
     expect(flt.Q.value).toBeGreaterThan(0);
-    for (const op of flt.frequency.ops) {
+    for (let i = 0; i < flt.frequency.ops.length; i += 1) {
+      const op = flt.frequency.ops[i]!;
       expect(Number.isFinite(op.value)).toBe(true);
       expect(op.value).toBeGreaterThanOrEqual(20);
       expect(op.value).toBeLessThanOrEqual(12000);
       expect(Number.isFinite(op.time)).toBe(true);
+      if (i > 0) {
+        expect(op.time).toBeGreaterThan(flt.frequency.ops[i - 1]!.time);
+      }
     }
   }
 
   for (const g of gains) {
     const ops = g.gain.ops;
     expect(ops.length).toBeGreaterThanOrEqual(4);
+    for (let i = 1; i < ops.length; i += 1) {
+      expect(ops[i]!.time).toBeGreaterThan(ops[i - 1]!.time);
+    }
     expect(ops[0]?.op).toBe('setValueAtTime');
     expect(ops[0]?.value).toBe(0);
     const attack = ops[1];
@@ -417,6 +442,7 @@ function assertVoiceHygiene(
     expect(tailZero?.op).toBe('linearRampToValueAtTime');
     expect(tailZero?.value).toBe(0);
     expect(tailZero!.time).toBeGreaterThan(expDecay!.time);
+    expect(tailZero!.time - expDecay!.time).toBeCloseTo(0.005, 5);
   }
 }
 
@@ -588,12 +614,16 @@ describe('R35-A Expansion Card Procedural Audio Engine', () => {
     expect(rUnder.sumPeak).toBeCloseTo(rMin.sumPeak, 6);
     expect(rOver.sumPeak).toBeCloseTo(rMax.sumPeak, 6);
 
-    // Non-finite, zero, and negative inputs never throw and stay strictly finite
-    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -80]) {
+    // Non-finite inputs match exact default (90); zero and negative inputs match exact minimum (40)
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const res = measureRadius(bad);
-      expect(Number.isFinite(res.sumPeak)).toBe(true);
-      expect(res.sumPeak).toBeGreaterThan(0);
-      expect(res.sumPeak).toBeLessThan(0.5);
+      expect(res.sumPeak).toBeCloseTo(r90.sumPeak, 6);
+      expect(res.maxDur).toBeCloseTo(r90.maxDur, 6);
+    }
+    for (const low of [0, -80]) {
+      const res = measureRadius(low);
+      expect(res.sumPeak).toBeCloseTo(rMin.sumPeak, 6);
+      expect(res.maxDur).toBeCloseTo(rMin.maxDur, 6);
     }
   });
 
@@ -644,11 +674,12 @@ describe('R35-A Expansion Card Procedural Audio Engine', () => {
     expect(c4.thumpStartHz).toBeLessThan(c1.thumpStartHz);
     expect(cOver.sumPeak).toBeCloseTo(c4.sumPeak, 6);
 
-    // Non-finite, zero, and negative values guard cleanly
+    // Non-finite, zero, and negative values all match exact default/minimum (charges = 1)
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -4]) {
       const res = measureCharges(bad);
-      expect(Number.isFinite(res.sumPeak)).toBe(true);
-      expect(res.sumPeak).toBeGreaterThan(0);
+      expect(res.sumPeak).toBeCloseTo(c1.sumPeak, 6);
+      expect(res.maxDur).toBeCloseTo(c1.maxDur, 6);
+      expect(res.thumpStartHz).toBeCloseTo(c1.thumpStartHz, 6);
     }
 
     // Priority check under maxVoices = 1:
@@ -750,11 +781,16 @@ describe('R35-A Expansion Card Procedural Audio Engine', () => {
     expect(sUnder.sumPeak).toBeCloseTo(sMin.sumPeak, 6);
     expect(sOver.sumPeak).toBeCloseTo(sMax.sumPeak, 6);
 
-    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -15]) {
+    // Non-finite values match exact default (10); zero and negative values match exact minimum (1)
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const res = measureSpent(bad);
-      expect(Number.isFinite(res.sumPeak)).toBe(true);
-      expect(res.sumPeak).toBeGreaterThan(0);
-      expect(res.sumPeak).toBeLessThan(0.5);
+      expect(res.sumPeak).toBeCloseTo(s10.sumPeak, 6);
+      expect(res.maxDur).toBeCloseTo(s10.maxDur, 6);
+    }
+    for (const low of [0, -15]) {
+      const res = measureSpent(low);
+      expect(res.sumPeak).toBeCloseTo(sMin.sumPeak, 6);
+      expect(res.maxDur).toBeCloseTo(sMin.maxDur, 6);
     }
 
     // Priority 3 preempts priority-2 voice
@@ -1031,5 +1067,128 @@ describe('R35-A Expansion Card Procedural Audio Engine', () => {
     for (const node of stormCtx.allVoiceNodes) {
       expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
     }
+  });
+
+  it('coalesces same-tick multi-event Batch 1 card bursts (including arc_pylon precedence) and preserves rngState on throttled/pool-full calls', () => {
+    // 1. Same-tick multi-event coalescing across all 7 Batch 1 card events
+    const { ctx, engine } = createUnlockedHarness({ seed: 0x3590 });
+    const bounceSpy = vi.spyOn(engine, 'playGuardrailBounce');
+    const overkillSpy = vi.spyOn(engine, 'playOverkillBlast');
+    const emberSpy = vi.spyOn(engine, 'playEmberDetonate');
+    const arcSpy = vi.spyOn(engine, 'playArcChain');
+    const shieldSpy = vi.spyOn(engine, 'playShieldDischarge');
+    const spawnSpy = vi.spyOn(engine, 'playDeployableSpawn');
+    const fireSpy = vi.spyOn(engine, 'playDeployableFire');
+
+    engine.consumeSimEvents([
+      { type: 'guardrail_bounce', tick: 1, x: 52, y: 400, side: undefined as unknown as 'left' },
+      { type: 'guardrail_bounce', tick: 1, x: 488, y: 400, side: 'right' },
+      { type: 'guardrail_bounce', tick: 1, x: 52, y: 400, side: 'left' },
+      { type: 'overkill_blast', tick: 1, x: 270, y: 360, radiusPx: Number.NaN, damage: 30, hitCount: 2 },
+      { type: 'overkill_blast', tick: 1, x: 270, y: 360, radiusPx: 75, damage: 40, hitCount: 3 },
+      { type: 'overkill_blast', tick: 1, x: 270, y: 360, radiusPx: 165, damage: 60, hitCount: 5 },
+      { type: 'overkill_blast', tick: 1, x: 270, y: 360, radiusPx: 110, damage: 45, hitCount: 4 },
+      { type: 'ember_detonate', tick: 1, x: 290, y: 310, radiusPx: 110, charges: 1, damage: 40, hitCount: 2 },
+      { type: 'ember_detonate', tick: 1, x: 290, y: 310, radiusPx: 110, charges: Number.POSITIVE_INFINITY, damage: 40, hitCount: 2 },
+      { type: 'ember_detonate', tick: 1, x: 290, y: 310, radiusPx: 110, charges: 4, damage: 120, hitCount: 5 },
+      { type: 'ember_detonate', tick: 1, x: 290, y: 310, radiusPx: 110, charges: 2, damage: 60, hitCount: 3 },
+      { type: 'arc_chain', tick: 1, fromX: 250, fromY: 320, toX: 330, toY: 280, damage: 24, viaPylon: false },
+      { type: 'arc_chain', tick: 1, fromX: 250, fromY: 320, toX: 330, toY: 280, damage: 34, viaPylon: true },
+      { type: 'shield_discharge', tick: 1, shieldSpent: 6, shieldRemaining: 24 },
+      { type: 'shield_discharge', tick: 1, shieldSpent: Number.NaN, shieldRemaining: 20 },
+      { type: 'shield_discharge', tick: 1, shieldSpent: 26, shieldRemaining: 4 },
+      { type: 'shield_discharge', tick: 1, shieldSpent: 12, shieldRemaining: 0 },
+      { type: 'deployable_spawn', tick: 1, deployableId: 1, kind: 'shoulder_autocannon', x: 200, y: 780 },
+      { type: 'deployable_spawn', tick: 1, deployableId: 2, kind: 'arc_pylon', x: 340, y: 500 },
+      { type: 'deployable_spawn', tick: 1, deployableId: 3, kind: 'shoulder_autocannon', x: 220, y: 780 },
+      { type: 'deployable_fire', tick: 1, deployableId: 1, kind: 'shoulder_autocannon', x: 200, y: 780, targetX: 260, targetY: 340 },
+      { type: 'deployable_fire', tick: 1, deployableId: 2, kind: 'arc_pylon', x: 340, y: 500, targetX: 260, targetY: 340 },
+      { type: 'deployable_fire', tick: 1, deployableId: 3, kind: 'shoulder_autocannon', x: 220, y: 780, targetX: 260, targetY: 340 },
+    ]);
+
+    expect(bounceSpy).toHaveBeenCalledTimes(1);
+    expect(bounceSpy).toHaveBeenCalledWith('right');
+    expect(overkillSpy).toHaveBeenCalledTimes(1);
+    expect(overkillSpy).toHaveBeenCalledWith(165);
+    expect(emberSpy).toHaveBeenCalledTimes(1);
+    expect(emberSpy).toHaveBeenCalledWith(4);
+    expect(arcSpy).toHaveBeenCalledTimes(1);
+    expect(arcSpy).toHaveBeenCalledWith(true);
+    expect(shieldSpy).toHaveBeenCalledTimes(1);
+    expect(shieldSpy).toHaveBeenCalledWith(26);
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(spawnSpy).toHaveBeenCalledWith('arc_pylon');
+    expect(fireSpy).toHaveBeenCalledTimes(1);
+    expect(fireSpy).toHaveBeenCalledWith('arc_pylon');
+    expect(engine.getTelemetry().playedCount).toBe(7);
+    assertVoiceHygiene(ctx.oscillators, ctx.filters, ctx.voiceGains());
+    engine.dispose();
+
+    // 2. rngState preservation across throttled AND pool-full calls for all 7 Batch 1 card methods
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly throttleMs: number;
+      readonly invoke: (eng: ProceduralSoundEngine) => boolean;
+    }> = [
+      { name: 'guardrail_bounce', throttleMs: GUARDRAIL_BOUNCE_THROTTLE_MS, invoke: (e) => e.playGuardrailBounce('left') },
+      { name: 'overkill_blast', throttleMs: OVERKILL_BLAST_THROTTLE_MS, invoke: (e) => e.playOverkillBlast(120) },
+      { name: 'ember_detonate', throttleMs: EMBER_DETONATE_THROTTLE_MS, invoke: (e) => e.playEmberDetonate(2) },
+      { name: 'arc_chain', throttleMs: ARC_CHAIN_THROTTLE_MS, invoke: (e) => e.playArcChain(true) },
+      { name: 'shield_discharge', throttleMs: SHIELD_DISCHARGE_THROTTLE_MS, invoke: (e) => e.playShieldDischarge(15) },
+      { name: 'deployable_spawn', throttleMs: DEPLOYABLE_SPAWN_THROTTLE_MS, invoke: (e) => e.playDeployableSpawn('arc_pylon') },
+      { name: 'deployable_fire', throttleMs: DEPLOYABLE_FIRE_THROTTLE_MS, invoke: (e) => e.playDeployableFire('shoulder_autocannon') },
+    ];
+
+    for (const c of cases) {
+      const spammed = createUnlockedHarness({ seed: 0x3591 });
+      const clean = createUnlockedHarness({ seed: 0x3591 });
+      expect(c.invoke(spammed.engine)).toBe(true);
+      expect(c.invoke(clean.engine)).toBe(true);
+
+      for (let i = 0; i < 4; i += 1) {
+        spammed.ctx.advanceTime(0.004);
+        expect(c.invoke(spammed.engine)).toBe(false);
+      }
+
+      const nextT = 1.0 + c.throttleMs / 1000 + 0.02;
+      spammed.ctx.currentTime = nextT;
+      clean.ctx.currentTime = nextT;
+      const sOsc = spammed.ctx.oscillators.length;
+      const cOsc = clean.ctx.oscillators.length;
+      const sBuf = spammed.ctx.bufferSources.length;
+      const cBuf = clean.ctx.bufferSources.length;
+      expect(c.invoke(spammed.engine)).toBe(true);
+      expect(c.invoke(clean.engine)).toBe(true);
+      expect(spammed.ctx.oscillators[sOsc]!.frequency.ops[0]!.value).toBe(
+        clean.ctx.oscillators[cOsc]!.frequency.ops[0]!.value,
+      );
+      expect(spammed.ctx.bufferSources[sBuf]!.startedOffset).toBe(
+        clean.ctx.bufferSources[cBuf]!.startedOffset,
+      );
+      spammed.engine.dispose();
+      clean.engine.dispose();
+    }
+
+    // Pool-full rejection preserves rngState across all 7 methods
+    const full = createUnlockedHarness({ maxVoices: 1, seed: 0x3592 });
+    const ref = createUnlockedHarness({ maxVoices: 1, seed: 0x3592 });
+    expect(full.engine.playBossSpawn()).toBe(true);
+    expect(ref.engine.playBossSpawn()).toBe(true);
+    for (const c of cases) {
+      expect(c.invoke(full.engine)).toBe(false);
+    }
+    full.ctx.triggerAllEnded();
+    ref.ctx.triggerAllEnded();
+    full.ctx.advanceTime(0.5);
+    ref.ctx.advanceTime(0.5);
+    const fOsc = full.ctx.oscillators.length;
+    const rOsc = ref.ctx.oscillators.length;
+    expect(full.engine.playOverkillBlast(110)).toBe(true);
+    expect(ref.engine.playOverkillBlast(110)).toBe(true);
+    expect(full.ctx.oscillators[fOsc]!.frequency.ops[0]!.value).toBe(
+      ref.ctx.oscillators[rOsc]!.frequency.ops[0]!.value,
+    );
+    full.engine.dispose();
+    ref.engine.dispose();
   });
 });

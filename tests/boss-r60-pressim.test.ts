@@ -540,7 +540,7 @@ describe('Commit #89K-R60-PresSim: Boss Presentation & Sim Quality Fixes (Zero G
       expect((aboveHalfEvs[0] as BossAbilityEvent).value).toBe(61);
     });
 
-    it('enforces shielded mutual exclusion, sub-meaningful sliver parity, NaN fail-closed, P3 non-overlap, and twin-run JSON round-trip determinism', () => {
+    it('enforces shielded mutual exclusion, sub-meaningful sliver parity, NaN fail-closed, R63-C5-1 P3 bare-core parity, and twin-run JSON round-trip determinism', () => {
       // 1. Shielded Veilcaster P2 takes 30% maxShield backfire (34), 0 bare-core HP backfire, omits counterplayBreak
       const { state: shState, boss: shBoss } = makeVeilcasterP2State(60511, 60);
       shBoss.hp = 640;
@@ -600,20 +600,103 @@ describe('Commit #89K-R60-PresSim: Boss Presentation & Sim Quality Fixes (Zero G
       expect(shBoss.hp).toBe(640);
       expect((nanCurEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
 
-      // 5. Veilcaster P3 (has explicit 65u pushback chargeInterrupt) does NOT double-dip bare-core HP backfire
+      // 5. [R63-C5-1] Veilcaster P3 (孤幕崩压) unshielded ranged_barrage interrupt grants 3.5% maxHp
+      //    (40 HP) bare-core overload parity (counterplayBreak: true, clamped >= 1 HP) alongside its
+      //    explicit 65u (48.75px) pushback & 0.75s (45t) stagger, while shielded P3 & non-bare-core
+      //    Bosses (Breachfang P1 / Ironspine P3) remain strictly excluded from bare-core HP backfire.
       const { state: p3State, boss: p3Boss } = makeVeilcasterP2State(60512, 60);
       p3Boss.formIndex = 3;
+      p3Boss.y = 460;
       p3Boss.hp = 350;
       p3Boss.shield = 0;
+      p3Boss.maxShield = Math.round(p3Boss.maxHp * 0.08); // 91
       p3Boss.chargeInterruptPushbackPx = undefined;
       p3Boss.telegraphKind = 'ranged_barrage';
       p3Boss.telegraphTicksLeft = 40;
+      p3Boss.telegraphTotalTicks = 51;
       p3Boss.telegraphDamageTaken = 0;
       p3Boss.telegraphShieldDamageTaken = 0;
       const p3Evs: SimEvent[] = [];
       expect(maybeTriggerTidebringerChargeInterrupt(p3State, p3Boss, 0, 60, p3Evs)).toBe(true);
-      expect(p3Boss.hp, 'Veilcaster P3 keeps 65u pushback without bare-core HP backfire').toBe(350);
-      expect((p3Evs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+      expect(p3Boss.hp, '[R63-C5-1] Veilcaster P3 bare-core overload deals 40 HP backfire (350 -> 310)').toBe(
+        310,
+      );
+      expect((p3Evs[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+      expect((p3Evs[0] as BossAbilityEvent).backfireShieldDamage).toBeUndefined();
+      expect((p3Evs[0] as BossAbilityEvent).value).toBe(100);
+      expect(p3Boss.y, '[R63-C5-1] Veilcaster P3 still applies explicit 65u (48.75px) pushback').toBeCloseTo(
+        460 - 65 * 0.75,
+        4,
+      );
+      expect(p3Boss.chargeInterruptStaggerTicks, '[R63-C5-1] Veilcaster P3 still applies 0.75s (45t) stagger').toBe(
+        Math.round(0.75 * TICK_RATE),
+      );
+
+      // 5b. Veilcaster P3 final-form bare-core floor strictly clamps >= 1 HP (never executes Boss directly)
+      p3Boss.hp = 18;
+      p3Boss.shield = 0;
+      p3Boss.telegraphKind = 'ranged_barrage';
+      p3Boss.telegraphTicksLeft = 40;
+      p3Boss.telegraphDamageTaken = 0;
+      p3Boss.telegraphShieldDamageTaken = 0;
+      const p3FloorEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(p3State, p3Boss, 0, 60, p3FloorEvs)).toBe(true);
+      expect(p3Boss.hp, '[R63-C5-1] Veilcaster P3 bare-core clamps strictly >= 1 HP').toBe(1);
+      expect((p3FloorEvs[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+      expect((p3FloorEvs[0] as BossAbilityEvent).value).toBe(60 + 17);
+
+      // 5c. Shielded Veilcaster P3 takes 30% maxShield backfire (27), 0 bare-core HP backfire, omits counterplayBreak
+      p3Boss.hp = 350;
+      p3Boss.shield = p3Boss.maxShield; // 91
+      p3Boss.telegraphKind = 'ranged_barrage';
+      p3Boss.telegraphTicksLeft = 40;
+      p3Boss.telegraphDamageTaken = 0;
+      p3Boss.telegraphShieldDamageTaken = 0;
+      const p3ShEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(p3State, p3Boss, 91, 60, p3ShEvs)).toBe(true);
+      expect(p3Boss.hp, 'shielded Veilcaster P3 receives 0 bare-core HP backfire').toBe(350);
+      expect((p3ShEvs[0] as BossAbilityEvent).backfireShieldDamage).toBe(Math.round(91 * 0.3));
+      expect((p3ShEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      // 5d. Negative control: non-bare-core Boss (Ironspine P3 unshielded) receives 0 bare-core HP backfire
+      const ironState = createSimState(60514, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 60 }),
+        tideProvider: () => ({
+          tide: 5,
+          name: 'R63-Ironspine-Neg',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(5),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(ironState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const ironBoss = ironState.ashers.find((a) => a.isBoss)!;
+      ironBoss.entranceComplete = true;
+      ironBoss.phase1SummonTriggered = true;
+      ironBoss.formIndex = 3;
+      ironBoss.hp = 160;
+      ironBoss.shield = 0;
+      ironBoss.telegraphKind = 'ranged_barrage';
+      ironBoss.telegraphTicksLeft = 40;
+      ironBoss.telegraphTotalTicks = 51;
+      ironBoss.telegraphDamageTaken = 0;
+      ironBoss.telegraphShieldDamageTaken = 0;
+      ironBoss.chargeInterruptThresholdRatio = 0.04;
+      const ironEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(ironState, ironBoss, 0, 60, ironEvs)).toBe(true);
+      expect(ironBoss.hp, 'non-bare-core Boss (Ironspine P3) receives 0 bare-core HP backfire').toBe(160);
+      expect((ironEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
 
       // 6. Twin-run + mid-interrupt JSON round-trip determinism
       const runDet = (roundTrip: boolean): string[] => {

@@ -240,6 +240,12 @@ const CANVAS_HIT_FLASH_A11Y_SCRATCH: MutableCanvasHitFlashA11y = {
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
 
+function resolveEnemyPalette(kind: EnemyArchetype): (typeof PALETTE.enemies)[EnemyArchetype] {
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(PALETTE.enemies, kind)
+    ? PALETTE.enemies[kind]
+    : PALETTE.enemies.crawler;
+}
+
 const ROAD_SCRATCH: {
   left: number;
   right: number;
@@ -1156,7 +1162,7 @@ function drawRoadEnvironment(
     ctx.globalAlpha = 0.58;
     ctx.lineWidth = 3.5;
     ctx.setLineDash(ROAD_CENTER_DASH);
-    const midY = (road.top + road.bottom) * 0.5;
+    const midY = road.top * 0.5 + road.bottom * 0.5;
     ctx.beginPath();
     ctx.moveTo(road.left + 12, midY);
     ctx.lineTo(road.right - 12, midY);
@@ -1172,7 +1178,7 @@ function drawRoadEnvironment(
     ctx.globalAlpha = 0.58;
     ctx.lineWidth = 3.5;
     ctx.setLineDash(ROAD_CENTER_DASH);
-    const midX = (road.left + road.right) * 0.5;
+    const midX = road.left * 0.5 + road.right * 0.5;
     ctx.beginPath();
     ctx.moveTo(midX, road.top + 12);
     ctx.lineTo(midX, road.bottom - 12);
@@ -2998,7 +3004,7 @@ function drawEnemyDetails(
     return;
   }
 
-  const palette = PALETTE.enemies[enemy.kind];
+  const palette = resolveEnemyPalette(enemy.kind);
 
   // Inner charcoal core plate
   ctx.fillStyle = palette.core;
@@ -3813,7 +3819,7 @@ function drawEnemy(
   const speedSq = evx * evx + evy * evy;
   const heading =
     speedSq > 1e-3 ? Math.atan2(evy, evx) : Math.atan2(ty - ey, tx - ex);
-  const palette = PALETTE.enemies[enemy.kind];
+  const palette = resolveEnemyPalette(enemy.kind);
   const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
   const safeFlash = resolveSafeFlashIntensity(true, flashIntensity);
   const colors = syncFlashPaletteCache(safeFlash);
@@ -5023,8 +5029,8 @@ function drawDamageNumbers(
   }
 
   const roadHeight = Math.max(0, road.bottom - road.top);
-  const roadMidX = (road.left + road.right) * 0.5;
-  const roadMidY = (road.top + road.bottom) * 0.5;
+  const roadMidX = road.left * 0.5 + road.right * 0.5;
+  const roadMidY = road.top * 0.5 + road.bottom * 0.5;
 
   const pendingScratchCap = PENDING_SLASH_BRIGHT_SCRATCH.length;
   const itemScratchCap = ITEM_BRIGHT_SCRATCH.length;

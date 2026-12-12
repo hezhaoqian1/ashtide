@@ -646,16 +646,18 @@ function makeSampleRunReport(overrides?: {
       : validDefaultCombat
         ? effectiveCombatFrames
         : 0;
-  const defaultPeakConcurrentMap: Record<string, number> =
-    mode === 'stress' ? { '1': 200 } : { '1': 12, '20': 140 };
-  if (
-    overrides?.gameplay?.peakConcurrentByTide === undefined &&
+  const hasOverridePerfByTide =
     overrides?.performance?.perfByTide !== undefined &&
     overrides.performance.perfByTide !== null &&
     typeof overrides.performance.perfByTide === 'object' &&
-    !Array.isArray(overrides.performance.perfByTide)
-  ) {
-    for (const [tk, slice] of Object.entries(overrides.performance.perfByTide)) {
+    !Array.isArray(overrides.performance.perfByTide);
+  const defaultPeakConcurrentMap: Record<string, number> = hasOverridePerfByTide
+    ? {}
+    : validDefaultCombat
+      ? { '1': mode === 'stress' ? 200 : 12 }
+      : {};
+  if (overrides?.gameplay?.peakConcurrentByTide === undefined && hasOverridePerfByTide) {
+    for (const [tk, slice] of Object.entries(overrides.performance!.perfByTide!)) {
       if (
         slice !== null &&
         slice !== undefined &&
@@ -800,7 +802,71 @@ function makeSampleRunReport(overrides?: {
     gameplay.finalTick >= 0
       ? gameplay.finalTick
       : 32000;
+  const safeFinalTideForShot =
+    typeof gameplay.finalTide === 'number' &&
+    Number.isSafeInteger(gameplay.finalTide) &&
+    gameplay.finalTide >= 1
+      ? Math.min(1000, gameplay.finalTide)
+      : 1;
+  const safeStartTideForShot =
+    typeof gameplay.startTide === 'number' &&
+    Number.isSafeInteger(gameplay.startTide) &&
+    gameplay.startTide >= 2 &&
+    gameplay.startTide <= Math.max(20, safeFinalTideForShot)
+      ? gameplay.startTide
+      : 1;
+  const safeEndTideForShot = Math.min(1000, Math.max(safeFinalTideForShot, safeStartTideForShot));
   const effectiveHeapSource = overrides?.performance?.heapSummarySource ?? 'performance_memory';
+  const defaultNullPostGc = effectiveHeapSource === 'none';
+  const perfOverrides = overrides?.performance;
+  const effectivePostGcStartMb: number | null =
+    perfOverrides && Object.prototype.hasOwnProperty.call(perfOverrides, 'cdpPostGcStartMb')
+      ? (perfOverrides.cdpPostGcStartMb ?? null)
+      : defaultNullPostGc
+        ? null
+        : 14;
+  const effectivePostGcStartFrame: number | null =
+    perfOverrides && Object.prototype.hasOwnProperty.call(perfOverrides, 'cdpPostGcStartFrame')
+      ? (perfOverrides.cdpPostGcStartFrame ?? null)
+      : defaultNullPostGc
+        ? null
+        : 0;
+  const effectivePostGcEndMb: number | null =
+    perfOverrides && Object.prototype.hasOwnProperty.call(perfOverrides, 'cdpPostGcEndMb')
+      ? (perfOverrides.cdpPostGcEndMb ?? null)
+      : defaultNullPostGc
+        ? null
+        : 15;
+  const effectivePostGcEndFrame: number | null =
+    perfOverrides && Object.prototype.hasOwnProperty.call(perfOverrides, 'cdpPostGcEndFrame')
+      ? (perfOverrides.cdpPostGcEndFrame ?? null)
+      : defaultNullPostGc
+        ? null
+        : safeRenderedForHeap;
+  const effectiveRetainedDeltaMb: number | null =
+    perfOverrides && Object.prototype.hasOwnProperty.call(perfOverrides, 'cdpRetainedDeltaMb')
+      ? (perfOverrides.cdpRetainedDeltaMb ?? null)
+      : defaultNullPostGc
+        ? null
+        : 1;
+  const validDefaultStartMb =
+    typeof effectivePostGcStartMb === 'number' &&
+    Number.isFinite(effectivePostGcStartMb) &&
+    effectivePostGcStartMb >= 0;
+  const validDefaultStartFrame =
+    typeof effectivePostGcStartFrame === 'number' &&
+    Number.isSafeInteger(effectivePostGcStartFrame) &&
+    effectivePostGcStartFrame >= 0 &&
+    effectivePostGcStartFrame <= safeRenderedForHeap;
+  const validDefaultEndMb =
+    typeof effectivePostGcEndMb === 'number' &&
+    Number.isFinite(effectivePostGcEndMb) &&
+    effectivePostGcEndMb >= 0;
+  const validDefaultEndFrame =
+    typeof effectivePostGcEndFrame === 'number' &&
+    Number.isSafeInteger(effectivePostGcEndFrame) &&
+    effectivePostGcEndFrame >= 0 &&
+    effectivePostGcEndFrame <= safeRenderedForHeap;
   const defaultHeapTimeline: PlaytestRunReport['performance']['heapTimeline'] =
     effectiveHeapSource === 'cdp_timeline' || effectiveHeapSource === 'none'
       ? []
@@ -815,20 +881,38 @@ function makeSampleRunReport(overrides?: {
               { frame: safeRenderedForHeap, usedMb: 41 },
             ]
           : [{ frame: 0, usedMb: 40 }];
-  const defaultCdpHeapTimeline: PlaytestRunReport['performance']['cdpHeapTimeline'] =
-    effectiveHeapSource === 'none'
-      ? []
-      : safeRenderedForHeap >= 1200
-        ? [
-            { frame: 600, tide: 1, usedMb: 40 },
-            { frame: 1200, tide: 1, usedMb: 41 },
-          ]
-        : safeRenderedForHeap >= 1
-          ? [
-              { frame: 0, tide: 1, usedMb: 40 },
-              { frame: safeRenderedForHeap, tide: 1, usedMb: 41 },
-            ]
-          : [{ frame: 0, tide: 1, usedMb: 40 }];
+  const buildDefaultCdpHeapTimeline = (): PlaytestRunReport['performance']['cdpHeapTimeline'] => {
+    if (effectiveHeapSource === 'none') {
+      return [];
+    }
+    const pts: Array<{ readonly frame: number; readonly tide: number; readonly usedMb: number }> = [];
+    if (validDefaultStartMb && validDefaultStartFrame) {
+      pts.push({
+        frame: effectivePostGcStartFrame as number,
+        tide: safeStartTideForShot,
+        usedMb: effectivePostGcStartMb as number,
+      });
+    }
+    if (
+      validDefaultEndMb &&
+      validDefaultEndFrame &&
+      (pts.length === 0 || (effectivePostGcEndFrame as number) >= pts[0]!.frame)
+    ) {
+      pts.push({
+        frame: effectivePostGcEndFrame as number,
+        tide: safeEndTideForShot,
+        usedMb: effectivePostGcEndMb as number,
+      });
+    }
+    if (pts.length > 0) {
+      return pts;
+    }
+    return [
+      { frame: 0, tide: safeStartTideForShot, usedMb: 14 },
+      { frame: safeRenderedForHeap, tide: safeEndTideForShot, usedMb: 15 },
+    ];
+  };
+  const defaultCdpHeapTimeline = buildDefaultCdpHeapTimeline();
   const effectiveHeapTimeline = overrides?.performance?.heapTimeline ?? defaultHeapTimeline;
   const effectiveCdpHeapTimeline =
     overrides?.performance?.cdpHeapTimeline ?? defaultCdpHeapTimeline;
@@ -844,6 +928,12 @@ function makeSampleRunReport(overrides?: {
     Object.prototype.hasOwnProperty.call(envRest, 'screenshotsEnabled')
       ? envRest.screenshotsEnabled
       : true;
+  const defaultFinalShotPhase =
+    effectiveOutcome === 'defeat'
+      ? 'defeat'
+      : effectiveOutcome === 'victory'
+        ? 'victory'
+        : 'combat';
   const defaultScreenshots: PlaytestRunReport['screenshots'] =
     effectiveScreenshotsEnabled === true && safeRenderedForHeap > 0
       ? [
@@ -852,9 +942,18 @@ function makeSampleRunReport(overrides?: {
             path: 'D:\\learn-data\\.tmp\\early-combat.png',
             frame: Math.min(180, safeRenderedForHeap),
             tick: Math.min(180, safeFinalTickForShot),
-            tide: 1,
+            tide: safeStartTideForShot,
             phase: 'combat',
             bytes: 48_000,
+          },
+          {
+            key: 'final',
+            path: 'D:\\learn-data\\.tmp\\final.png',
+            frame: safeRenderedForHeap,
+            tick: safeFinalTickForShot,
+            tide: safeEndTideForShot,
+            phase: defaultFinalShotPhase,
+            bytes: 52_000,
           },
         ]
       : [];
@@ -921,11 +1020,11 @@ function makeSampleRunReport(overrides?: {
       heapPeakMb: 41,
       cdpJsHeapUsedMb: 41,
       cdpJsHeapTotalMb: 64,
-      cdpPostGcStartMb: 14,
-      cdpPostGcStartFrame: 0,
-      cdpPostGcEndMb: 15,
-      cdpPostGcEndFrame: safeRenderedForHeap,
-      cdpRetainedDeltaMb: 1,
+      cdpPostGcStartMb: effectivePostGcStartMb,
+      cdpPostGcStartFrame: effectivePostGcStartFrame,
+      cdpPostGcEndMb: effectivePostGcEndMb,
+      cdpPostGcEndFrame: effectivePostGcEndFrame,
+      cdpRetainedDeltaMb: effectiveRetainedDeltaMb,
       cdpHeapTimeline: defaultCdpHeapTimeline,
       heapSummarySource: 'performance_memory',
       heapSummary: defaultHeapSummary,
@@ -9891,13 +9990,13 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       // 1. Live-like normal Chrome report (7 screenshots, 14 tides, 13 upgrades): rafDtMs & combatRafDtMs counts < frame counts
       const liveLikeNormal = makeR55Base({
         screenshots: Array.from({ length: 7 }, (_, i) => ({
-          key: `shot-${i}`,
+          key: i === 6 ? 'final' : `shot-${i}`,
           path: `/tmp/shot-${i}.png`,
           bytes: 24_000,
           frame: (i + 1) * 100,
           tick: (i + 1) * 100,
           tide: i + 1,
-          phase: 'combat',
+          phase: i === 6 ? 'victory' : 'combat',
         })),
         gameplay: {
           combatFrames: 20863,
@@ -15267,36 +15366,38 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
 
       const shotA1 = { key: 'early-combat', path: 'D:\\tmp\\r1\\early.png', frame: 180, tick: 180, tide: 1, phase: 'combat', bytes: 42_000 };
       const shotA2 = { key: 'boss-t5', path: 'D:\\tmp\\r1\\boss.png', frame: 900, tick: 900, tide: 5, phase: 'combat', bytes: 51_000 };
+      const shotA3 = { key: 'final', path: 'D:\\tmp\\r1\\final.png', frame: 1000, tick: 1000, tide: 20, phase: 'victory', bytes: 60_000 };
       // Same keys & frames, different paths/bytes -> comparable: true
       const shotB1 = { ...shotA1, path: 'D:\\tmp\\r2\\early.png', bytes: 43_123 };
       const shotB2 = { ...shotA2, path: 'D:\\tmp\\r2\\boss.png', bytes: 52_456 };
+      const shotB3 = { ...shotA3, path: 'D:\\tmp\\r2\\final.png', bytes: 61_234 };
       expect(
         evaluateComparableMultiRunSpread([
-          makeNormalWithShots([shotA1, shotA2], 1.5),
-          makeNormalWithShots([shotB1, shotB2], 1.52),
+          makeNormalWithShots([shotA1, shotA2, shotA3], 1.5),
+          makeNormalWithShots([shotB1, shotB2, shotB3], 1.52),
         ]).comparable,
       ).toBe(true);
 
       // Same length, different key -> comparable: false
       const diffKeyRes = evaluateComparableMultiRunSpread([
-        makeNormalWithShots([shotA1, shotA2]),
-        makeNormalWithShots([shotB1, { ...shotB2, key: 'boss-t10' }]),
+        makeNormalWithShots([shotA1, shotA2, shotA3]),
+        makeNormalWithShots([shotB1, { ...shotB2, key: 'boss-t10' }, shotB3]),
       ]);
       expect(diffKeyRes.comparable).toBe(false);
       expect(diffKeyRes.issues.some((e) => e.includes('screenshots[1].key'))).toBe(true);
 
       // Same length & keys, different trigger frame -> comparable: false
       const diffFrameRes = evaluateComparableMultiRunSpread([
-        makeNormalWithShots([shotA1, shotA2]),
-        makeNormalWithShots([shotB1, { ...shotB2, frame: 950 }]),
+        makeNormalWithShots([shotA1, shotA2, shotA3]),
+        makeNormalWithShots([shotB1, { ...shotB2, frame: 950 }, shotB3]),
       ]);
       expect(diffFrameRes.comparable).toBe(false);
       expect(diffFrameRes.issues.some((e) => e.includes('screenshots[1].frame'))).toBe(true);
 
       // Same length & same entries swapped order -> comparable: false
       const swappedOrderRes = evaluateComparableMultiRunSpread([
-        makeNormalWithShots([shotA1, shotA2]),
-        makeNormalWithShots([shotB2, shotB1]),
+        makeNormalWithShots([shotA1, shotA2, shotA3]),
+        makeNormalWithShots([shotB2, shotB1, shotB3]),
       ]);
       expect(swappedOrderRes.comparable).toBe(false);
 
@@ -15692,7 +15793,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       ];
       const defaultCdpTl = [
         { frame: 0, tide: 1, usedMb: 14 },
-        { frame: 1000, tide: 2, usedMb: 38 },
+        { frame: 1000, tide: 2, usedMb: 16 },
       ];
       return makeSampleRunReport({
         mode: overrides?.mode ?? 'normal',
@@ -15951,6 +16052,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           redlineFrames: 750,
           redlineFrameRatio: 0.75,
           throttleTierFrames: [100, 700, 150, 50],
+          peakConcurrentByTide: { '1': 12 },
         },
         performance: {
           measuredFrames: 1000,
@@ -16363,6 +16465,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           heapSamplesMb: [],
           heapTimeline: [],
           heapPeakMb: null,
+          cdpPostGcEndMb: 38,
+          cdpRetainedDeltaMb: 24,
           cdpHeapTimeline: [
             { frame: 0, tide: 1, usedMb: 14 },
             { frame: 0, tide: 1, usedMb: 18 },
@@ -16389,6 +16493,11 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           heapSamplesMb: [],
           heapTimeline: [],
           heapPeakMb: null,
+          cdpPostGcStartMb: null,
+          cdpPostGcStartFrame: null,
+          cdpPostGcEndMb: null,
+          cdpPostGcEndFrame: null,
+          cdpRetainedDeltaMb: null,
           cdpHeapTimeline: [],
           heapSummarySource: 'none',
           heapSummary: { startMb: null, peakMb: null, endMb: null, slopeMbPer1kFrames: null },
@@ -16589,7 +16698,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
             ...clean,
             performance: {
               ...clean.performance,
-              cdpHeapSummary: { startMb: 14, peakMb: 38, endMb: 37.5, slopeMbPer1kFrames: null },
+              cdpHeapSummary: { startMb: 14, peakMb: 16, endMb: 15.5, slopeMbPer1kFrames: null },
             },
           },
           'cdpHeapSummary',
@@ -16717,6 +16826,14 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           heapTimeline: longHeapTl,
           heapPeakMb: 46,
           cdpPostGcEndFrame: 2500,
+          cdpHeapTimeline: [
+            { frame: 0, tide: 1, usedMb: 14 },
+            { frame: 2500, tide: 2, usedMb: 16 },
+          ],
+          cdpHeapSummary: computeHeapSummary([
+            { frame: 0, usedMb: 14 },
+            { frame: 2500, usedMb: 16 },
+          ]),
           heapSummarySource: 'performance_memory',
           heapSummary: expectedLongSummary,
         },
@@ -18153,6 +18270,823 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(badRes.issues.some((e) => e.includes('gameplay.unlockedCardCount'))).toBe(true);
       }
     });
+  });
+
+  describe('[R68-2/3/4] Heap, Screenshot, and peakConcurrentByTide Evidence-Chain Integrity', () => {
+      const makeR68CleanReport = (overrides?: {
+        readonly mode?: PlaytestRunReport['mode'];
+        readonly noHitstop?: boolean;
+        readonly environment?: Partial<PlaytestRunReport['environment']>;
+        readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+        readonly performance?: Partial<PlaytestRunReport['performance']>;
+        readonly screenshots?: PlaytestRunReport['screenshots'];
+      }): PlaytestRunReport => {
+        const defaultHeapTl: PlaytestRunReport['performance']['heapTimeline'] = [
+          { frame: 60, usedMb: 40 },
+          { frame: 120, usedMb: 41 },
+          { frame: 600, usedMb: 44 },
+        ];
+        const defaultCdpTl: PlaytestRunReport['performance']['cdpHeapTimeline'] = [
+          { frame: 0, tide: 1, usedMb: 14 },
+          { frame: 1000, tide: 2, usedMb: 16 },
+        ];
+        const shot1: PlaytestRunReport['screenshots'][number] = {
+          key: 'early-combat',
+          path: 'D:\\learn-data\\.tmp\\r68-early.png',
+          frame: 180,
+          tick: 180,
+          tide: 1,
+          phase: 'combat',
+          bytes: 52_000,
+        };
+        const shotFinal: PlaytestRunReport['screenshots'][number] = {
+          key: 'final',
+          path: 'D:\\learn-data\\.tmp\\r68-final.png',
+          frame: 1000,
+          tick: 1000,
+          tide: 2,
+          phase: 'victory',
+          bytes: 62_000,
+        };
+        return makeSampleRunReport({
+          mode: overrides?.mode ?? 'normal',
+          policy: 'tactical',
+          noHitstop: overrides?.noHitstop ?? false,
+          environment: {
+            screenshotsEnabled: true,
+            ...overrides?.environment,
+          },
+          gameplay: {
+            outcome: 'victory',
+            finalTide: 2,
+            finalTick: 1000,
+            renderedFrames: 1000,
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            combatFrames: 900,
+            kills: 120,
+            redlineFrames: 675,
+            redlineFrameRatio: 0.75,
+            throttleTierFrames: [100, 600, 150, 50],
+            peakConcurrentByTide: { '1': 12, '2': 24 },
+            ...overrides?.gameplay,
+          },
+          performance: {
+            wallDurationMs: 2500,
+            combatWallDurationMs: 2250,
+            screenshotPauseMs: 50,
+            warmupFrames: 0,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 100,
+            hitstopFrozenFrameRatio: roundMetric(100 / 900, 4),
+            effectiveFps: 400,
+            combatEffectiveFps: roundMetric(1000 / 2.2, 2),
+            rafDtMs: { count: 997, min: 1.0, avg: 2.1, p50: 2.0, p95: 3.2, p99: 4.5, max: 6.0 },
+            frameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+            combatRafDtMs: { count: 895, min: 1.1, avg: 2.2, p50: 2.1, p95: 3.1, p99: 4.4, max: 5.8 },
+            combatFrameWorkMs: { count: 900, min: 0.9, avg: 1.65, p50: 1.55, p95: 2.5, p99: 3.5, max: 5.0 },
+            simActiveCombatFrameWorkMs: {
+              count: 800,
+              min: 0.95,
+              avg: 1.7,
+              p50: 1.6,
+              p95: 2.5,
+              p99: 3.5,
+              max: 5.0,
+            },
+            perfByTide: {
+              '1': {
+                combatFrames: 400,
+                frameWorkMs: { count: 400, min: 0.9, avg: 1.4, p50: 1.35, p95: 2.1, p99: 2.9, max: 4.2 },
+                simActiveCombatFrames: 360,
+                simActiveFrameWorkMs: {
+                  count: 360,
+                  min: 0.95,
+                  avg: 1.45,
+                  p50: 1.4,
+                  p95: 2.1,
+                  p99: 2.9,
+                  max: 4.2,
+                },
+                peakConcurrent: 12,
+              },
+              '2': {
+                combatFrames: 500,
+                frameWorkMs: { count: 500, min: 1.0, avg: 1.85, p50: 1.75, p95: 2.6, p99: 3.6, max: 5.0 },
+                simActiveCombatFrames: 440,
+                simActiveFrameWorkMs: {
+                  count: 440,
+                  min: 1.0,
+                  avg: 1.905,
+                  p50: 1.8,
+                  p95: 2.6,
+                  p99: 3.6,
+                  max: 5.0,
+                },
+                peakConcurrent: 24,
+              },
+            },
+            heapSamplesMb: [40, 41, 44],
+            heapTimeline: defaultHeapTl,
+            heapPeakMb: 44,
+            cdpJsHeapUsedMb: 41,
+            cdpJsHeapTotalMb: 64,
+            cdpPostGcStartMb: 14,
+            cdpPostGcStartFrame: 0,
+            cdpPostGcEndMb: 16,
+            cdpPostGcEndFrame: 1000,
+            cdpRetainedDeltaMb: 2,
+            cdpHeapTimeline: defaultCdpTl,
+            heapSummarySource: 'performance_memory',
+            heapSummary: computeHeapSummary(defaultHeapTl),
+            cdpHeapSummary: computeHeapSummary(defaultCdpTl),
+            ...overrides?.performance,
+          },
+          screenshots: overrides?.screenshots ?? [shot1, shotFinal],
+        });
+      };
+
+      it('[R68-2] enforces cdpJsHeapUsedMb/TotalMb bounds, cdpHeapTimeline/heapTimeline own tide checks, and cdpHeapTimeline endpoint parity with cdpPostGcStart/End', () => {
+        const clean = makeR68CleanReport();
+        expect(validateRunProvenance(clean, 'R68-2-Clean')).toEqual([]);
+        expect(validateRunReport('R68-2-Clean', clean)).toEqual({ ok: true, errors: [] });
+
+        // Positive controls: exact +0.05MB tolerance, null CDP heap metrics, partial single-endpoint GC failure, and optional valid own tide on heapTimeline
+        const posControls: readonly [string, PlaytestRunReport][] = [
+          [
+            'exact-used-total-tol',
+            makeR68CleanReport({ performance: { cdpJsHeapUsedMb: 64.05, cdpJsHeapTotalMb: 64 } }),
+          ],
+          [
+            'both-cdp-heap-null',
+            makeR68CleanReport({ performance: { cdpJsHeapUsedMb: null, cdpJsHeapTotalMb: null } }),
+          ],
+          [
+            'total-null-only',
+            makeR68CleanReport({ performance: { cdpJsHeapUsedMb: 41, cdpJsHeapTotalMb: null } }),
+          ],
+          [
+            'endpoint-within-0.05-tol',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1, usedMb: 14.05 },
+                  { frame: 1000, tide: 2, usedMb: 15.95 },
+                ],
+                cdpHeapSummary: computeHeapSummary([
+                  { frame: 0, usedMb: 14.05 },
+                  { frame: 1000, usedMb: 15.95 },
+                ]),
+              },
+            }),
+          ],
+          [
+            'warmup-gc-failed-end-only',
+            makeR68CleanReport({
+              performance: {
+                cdpPostGcStartMb: null,
+                cdpPostGcStartFrame: null,
+                cdpPostGcEndMb: 16,
+                cdpPostGcEndFrame: 1000,
+                cdpRetainedDeltaMb: null,
+                cdpHeapTimeline: [{ frame: 1000, tide: 2, usedMb: 16 }],
+                cdpHeapSummary: computeHeapSummary([{ frame: 1000, usedMb: 16 }]),
+              },
+            }),
+          ],
+          [
+            'end-gc-failed-start-only',
+            makeR68CleanReport({
+              performance: {
+                cdpPostGcStartMb: 14,
+                cdpPostGcStartFrame: 0,
+                cdpPostGcEndMb: null,
+                cdpPostGcEndFrame: null,
+                cdpRetainedDeltaMb: null,
+                cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 14 }],
+                cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+              },
+            }),
+          ],
+          [
+            'heapTimeline-optional-valid-own-tide',
+            makeR68CleanReport({
+              performance: {
+                heapTimeline: [
+                  { frame: 60, usedMb: 40, tide: 1 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                  { frame: 120, usedMb: 41, tide: 2 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                ],
+                heapSummary: computeHeapSummary([
+                  { frame: 60, usedMb: 40 },
+                  { frame: 120, usedMb: 41 },
+                ]),
+              },
+            }),
+          ],
+        ];
+        for (const [tag, rep] of posControls) {
+          expect(validateRunProvenance(rep, tag), `${tag} provenance`).toEqual([]);
+          expect(validateRunReport(tag, rep), `${tag} cli`).toEqual({ ok: true, errors: [] });
+        }
+
+        // Negative cases covering all 3 R68-2 sub-gaps
+        const stripPerfField = (field: 'cdpJsHeapUsedMb' | 'cdpJsHeapTotalMb'): PlaytestRunReport => {
+          const pOwn: Record<string, unknown> = { ...(clean.performance as unknown as Record<string, unknown>) };
+          delete pOwn[field];
+          return { ...clean, performance: pOwn as unknown as PlaytestRunReport['performance'] };
+        };
+        const makeCdpEntryNoOwnTide = (proto?: Record<string, unknown>) => {
+          const base = proto ? (Object.create(proto) as Record<string, unknown>) : {};
+          base['frame'] = 0;
+          base['usedMb'] = 14;
+          return base as unknown as PlaytestRunReport['performance']['cdpHeapTimeline'][number];
+        };
+
+        const negCases: readonly [string, PlaytestRunReport, string][] = [
+          // 1. cdpJsHeapUsedMb / cdpJsHeapTotalMb domain & ordering
+          [
+            'cdpJsHeapUsedMb-negative',
+            makeR68CleanReport({ performance: { cdpJsHeapUsedMb: -1 } }),
+            'cdpJsHeapUsedMb',
+          ],
+          [
+            'cdpJsHeapUsedMb-nan',
+            makeR68CleanReport({ performance: { cdpJsHeapUsedMb: Number.NaN } }),
+            'cdpJsHeapUsedMb',
+          ],
+          [
+            'cdpJsHeapUsedMb-string',
+            makeR68CleanReport({ performance: { cdpJsHeapUsedMb: '41' as unknown as number } }),
+            'cdpJsHeapUsedMb',
+          ],
+          [
+            'cdpJsHeapTotalMb-negative',
+            makeR68CleanReport({ performance: { cdpJsHeapTotalMb: -1 } }),
+            'cdpJsHeapTotalMb',
+          ],
+          [
+            'cdpJsHeapTotalMb-infinity',
+            makeR68CleanReport({ performance: { cdpJsHeapTotalMb: Number.POSITIVE_INFINITY } }),
+            'cdpJsHeapTotalMb',
+          ],
+          [
+            'cdpJsHeapUsedMb-exceeds-total-beyond-tol',
+            makeR68CleanReport({ performance: { cdpJsHeapUsedMb: 64.06, cdpJsHeapTotalMb: 64 } }),
+            'cdpJsHeapTotalMb',
+          ],
+          ['cdpJsHeapUsedMb-missing', stripPerfField('cdpJsHeapUsedMb'), 'cdpJsHeapUsedMb'],
+          ['cdpJsHeapTotalMb-missing', stripPerfField('cdpJsHeapTotalMb'), 'cdpJsHeapTotalMb'],
+          // 2. validateHeapTimelineArray tide validation
+          [
+            'cdpHeapTimeline-missing-tide',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [makeCdpEntryNoOwnTide(), { frame: 1000, tide: 2, usedMb: 16 }],
+              },
+            }),
+            'cdpHeapTimeline[0].tide',
+          ],
+          [
+            'cdpHeapTimeline-proto-tide',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [makeCdpEntryNoOwnTide({ tide: 1 }), { frame: 1000, tide: 2, usedMb: 16 }],
+              },
+            }),
+            'cdpHeapTimeline[0].tide',
+          ],
+          [
+            'cdpHeapTimeline-tide-zero',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 0, usedMb: 14 },
+                  { frame: 1000, tide: 2, usedMb: 16 },
+                ],
+              },
+            }),
+            'cdpHeapTimeline[0].tide',
+          ],
+          [
+            'cdpHeapTimeline-tide-neg',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: -1, usedMb: 14 },
+                  { frame: 1000, tide: 2, usedMb: 16 },
+                ],
+              },
+            }),
+            'cdpHeapTimeline[0].tide',
+          ],
+          [
+            'cdpHeapTimeline-tide-float',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1.5, usedMb: 14 },
+                  { frame: 1000, tide: 2, usedMb: 16 },
+                ],
+              },
+            }),
+            'cdpHeapTimeline[0].tide',
+          ],
+          [
+            'cdpHeapTimeline-tide-nan',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: Number.NaN, usedMb: 14 },
+                  { frame: 1000, tide: 2, usedMb: 16 },
+                ],
+              },
+            }),
+            'cdpHeapTimeline[0].tide',
+          ],
+          [
+            'cdpHeapTimeline-tide-string',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: '1' as unknown as number, usedMb: 14 },
+                  { frame: 1000, tide: 2, usedMb: 16 },
+                ],
+              },
+            }),
+            'cdpHeapTimeline[0].tide',
+          ],
+          [
+            'cdpHeapTimeline-tide-above-cap',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1, usedMb: 14 },
+                  { frame: 1000, tide: 1001, usedMb: 16 },
+                ],
+              },
+            }),
+            'cdpHeapTimeline[1].tide',
+          ],
+          [
+            'cdpHeapTimeline-tide-above-finalTide',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1, usedMb: 14 },
+                  { frame: 1000, tide: 50, usedMb: 16 },
+                ],
+              },
+            }),
+            'cdpHeapTimeline[1].tide',
+          ],
+          [
+            'heapTimeline-invalid-own-tide-zero',
+            makeR68CleanReport({
+              performance: {
+                heapTimeline: [
+                  { frame: 60, usedMb: 40, tide: 0 } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                ],
+                heapSummary: computeHeapSummary([{ frame: 60, usedMb: 40 }]),
+              },
+            }),
+            'heapTimeline[0].tide',
+          ],
+          [
+            'heapTimeline-invalid-own-tide-string',
+            makeR68CleanReport({
+              performance: {
+                heapTimeline: [
+                  { frame: 60, usedMb: 40, tide: 'bogus' } as unknown as PlaytestRunReport['performance']['heapTimeline'][number],
+                ],
+                heapSummary: computeHeapSummary([{ frame: 60, usedMb: 40 }]),
+              },
+            }),
+            'heapTimeline[0].tide',
+          ],
+          // 3. cdpHeapTimeline endpoints vs cdpPostGcStart/End
+          [
+            'cdpHeapTimeline-empty-with-valid-start-end',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [],
+                cdpHeapSummary: { startMb: null, peakMb: null, endMb: null, slopeMbPer1kFrames: null },
+              },
+            }),
+            'cdpHeapTimeline',
+          ],
+          [
+            'cdpHeapTimeline-start-frame-mismatch',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 10, tide: 1, usedMb: 14 },
+                  { frame: 1000, tide: 2, usedMb: 16 },
+                ],
+                cdpHeapSummary: computeHeapSummary([
+                  { frame: 10, usedMb: 14 },
+                  { frame: 1000, usedMb: 16 },
+                ]),
+              },
+            }),
+            'cdpPostGcStart',
+          ],
+          [
+            'cdpHeapTimeline-start-mb-drift-gt-0.05',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1, usedMb: 14.06 },
+                  { frame: 1000, tide: 2, usedMb: 16 },
+                ],
+                cdpHeapSummary: computeHeapSummary([
+                  { frame: 0, usedMb: 14.06 },
+                  { frame: 1000, usedMb: 16 },
+                ]),
+              },
+            }),
+            'cdpPostGcStart',
+          ],
+          [
+            'cdpHeapTimeline-end-frame-mismatch',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1, usedMb: 14 },
+                  { frame: 990, tide: 2, usedMb: 16 },
+                ],
+                cdpHeapSummary: computeHeapSummary([
+                  { frame: 0, usedMb: 14 },
+                  { frame: 990, usedMb: 16 },
+                ]),
+              },
+            }),
+            'cdpPostGcEnd',
+          ],
+          [
+            'cdpHeapTimeline-end-mb-drift-gt-0.05',
+            makeR68CleanReport({
+              performance: {
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1, usedMb: 14 },
+                  { frame: 1000, tide: 2, usedMb: 16.06 },
+                ],
+                cdpHeapSummary: computeHeapSummary([
+                  { frame: 0, usedMb: 14 },
+                  { frame: 1000, usedMb: 16.06 },
+                ]),
+              },
+            }),
+            'cdpPostGcEnd',
+          ],
+        ];
+
+        for (const [tag, rep, expectedToken] of negCases) {
+          const provIssues = validateRunProvenance(rep, tag);
+          expect(
+            provIssues.some((e) => e.includes(expectedToken)),
+            `${tag}: validateRunProvenance must mention ${expectedToken} (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+          const cliRes = validateRunReport(tag, rep);
+          expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+          expect(
+            cliRes.errors.some((e) => e.includes(expectedToken)),
+            `${tag}: validateRunReport must mention ${expectedToken} (got: ${cliRes.errors.join(' | ')})`,
+          ).toBe(true);
+        }
+
+        // Direct Object.prototype pollution MUST NOT mask missing cdpJsHeapUsedMb / cdpJsHeapTotalMb / cdpHeapTimeline[].tide
+        const objProto = Object.prototype as Record<string, unknown>;
+        try {
+          Object.defineProperty(objProto, 'cdpJsHeapUsedMb', {
+            value: 41,
+            configurable: true,
+            writable: true,
+          });
+          Object.defineProperty(objProto, 'cdpJsHeapTotalMb', {
+            value: 64,
+            configurable: true,
+            writable: true,
+          });
+          Object.defineProperty(objProto, 'tide', {
+            value: 1,
+            configurable: true,
+            writable: true,
+          });
+
+          const missingUsed = stripPerfField('cdpJsHeapUsedMb');
+          expect(
+            validateRunProvenance(missingUsed, 'ProtoUsed').some((e) =>
+              e.includes('cdpJsHeapUsedMb'),
+            ),
+          ).toBe(true);
+          const missingTotal = stripPerfField('cdpJsHeapTotalMb');
+          expect(
+            validateRunProvenance(missingTotal, 'ProtoTotal').some((e) =>
+              e.includes('cdpJsHeapTotalMb'),
+            ),
+          ).toBe(true);
+          const missingCdpTide = makeR68CleanReport({
+            performance: {
+              cdpHeapTimeline: [makeCdpEntryNoOwnTide(), { frame: 1000, tide: 2, usedMb: 16 }],
+            },
+          });
+          expect(
+            validateRunProvenance(missingCdpTide, 'ProtoCdpTide').some((e) =>
+              e.includes('cdpHeapTimeline[0].tide'),
+            ),
+          ).toBe(true);
+          // Positive control under Object.prototype.tide pollution: normal heapTimeline (no own tide) still passes!
+          expect(validateRunProvenance(clean, 'ProtoTideCleanHeapTl')).toEqual([]);
+        } finally {
+          delete objProto['cdpJsHeapUsedMb'];
+          delete objProto['cdpJsHeapTotalMb'];
+          delete objProto['tide'];
+        }
+      });
+
+      it('[R68-3] enforces screenshot jump-start tide lower bound, PlaytestSimPhase whitelist, and required "final" screenshot key', () => {
+        const clean = makeR68CleanReport();
+
+        // Positive controls: jump-start screenshots >= startTide, all 6 valid PlaytestSimPhase values, screenshotsEnabled=false
+        const jumpValid = makeR68CleanReport({
+          environment: { startTide: 15, unlockAllCards: true },
+          gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 18 },
+          screenshots: [
+            {
+              key: 'early-combat',
+              path: 'D:\\learn-data\\.tmp\\j-early.png',
+              frame: 180,
+              tick: 180,
+              tide: 15,
+              phase: 'combat',
+              bytes: 52_000,
+            },
+            {
+              key: 'final',
+              path: 'D:\\learn-data\\.tmp\\j-final.png',
+              frame: 1000,
+              tick: 1000,
+              tide: 18,
+              phase: 'victory',
+              bytes: 62_000,
+            },
+          ],
+        });
+        expect(validateRunProvenance(jumpValid, 'R68-3-JumpValid')).toEqual([]);
+        expect(validateRunReport('R68-3-JumpValid', jumpValid)).toEqual({ ok: true, errors: [] });
+
+        const allValidPhases = makeR68CleanReport({
+          screenshots: [
+            { key: 's-combat', path: 'D:\\learn-data\\.tmp\\1.png', frame: 100, tick: 100, tide: 1, phase: 'combat', bytes: MIN_VALID_SCREENSHOT_BYTES },
+            { key: 's-inter', path: 'D:\\learn-data\\.tmp\\2.png', frame: 200, tick: 200, tide: 1, phase: 'intermission', bytes: MIN_VALID_SCREENSHOT_BYTES },
+            { key: 's-upg', path: 'D:\\learn-data\\.tmp\\3.png', frame: 300, tick: 300, tide: 1, phase: 'upgrade', bytes: MIN_VALID_SCREENSHOT_BYTES },
+            { key: 's-boss', path: 'D:\\learn-data\\.tmp\\4.png', frame: 400, tick: 400, tide: 2, phase: 'boss_intro', bytes: MIN_VALID_SCREENSHOT_BYTES },
+            { key: 's-defeat', path: 'D:\\learn-data\\.tmp\\5.png', frame: 500, tick: 500, tide: 2, phase: 'defeat', bytes: MIN_VALID_SCREENSHOT_BYTES },
+            { key: 'final', path: 'D:\\learn-data\\.tmp\\6.png', frame: 1000, tick: 1000, tide: 2, phase: 'victory', bytes: MIN_VALID_SCREENSHOT_BYTES },
+          ],
+        });
+        expect(validateRunProvenance(allValidPhases, 'R68-3-AllPhases')).toEqual([]);
+        expect(validateRunReport('R68-3-AllPhases', allValidPhases)).toEqual({ ok: true, errors: [] });
+
+        const disabledShots = makeR68CleanReport({
+          environment: { screenshotsEnabled: false },
+          performance: {
+            screenshotPauseMs: 0,
+            rafDtMs: { ...clean.performance.rafDtMs, count: 999 },
+          },
+          screenshots: [],
+        });
+        expect(validateRunProvenance(disabledShots, 'R68-3-DisabledShots')).toEqual([]);
+
+        // Negative cases
+        const baseFinalShot = clean.screenshots[1]!;
+        const negCases: readonly [string, PlaytestRunReport, string, boolean?][] = [
+          [
+            'jump-start-historical-tide-1',
+            makeR68CleanReport({
+              environment: { startTide: 15, unlockAllCards: true },
+              gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 18 },
+              screenshots: [
+                { ...clean.screenshots[0]!, tide: 1 },
+                { ...baseFinalShot, tide: 18 },
+              ],
+            }),
+            'screenshots[0].tide',
+          ],
+          [
+            'jump-start-tide-14-below-15',
+            makeR68CleanReport({
+              environment: { startTide: 15, unlockAllCards: true },
+              gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 18 },
+              screenshots: [
+                { ...clean.screenshots[0]!, tide: 14 },
+                { ...baseFinalShot, tide: 18 },
+              ],
+            }),
+            'startTide=15',
+          ],
+          [
+            'forged-phase-fake',
+            makeR68CleanReport({
+              screenshots: [
+                { ...clean.screenshots[0]!, phase: 'fake' },
+                baseFinalShot,
+              ],
+            }),
+            'screenshots[0].phase',
+          ],
+          [
+            'forged-phase-uppercase',
+            makeR68CleanReport({
+              screenshots: [
+                { ...clean.screenshots[0]!, phase: 'COMBAT' },
+                baseFinalShot,
+              ],
+            }),
+            'screenshots[0].phase',
+          ],
+          [
+            'forged-phase-settlement',
+            makeR68CleanReport({
+              screenshots: [
+                clean.screenshots[0]!,
+                { ...baseFinalShot, phase: 'settlement' },
+              ],
+            }),
+            'screenshots[1].phase',
+          ],
+          [
+            'missing-final-key-victory',
+            makeR68CleanReport({
+              screenshots: [clean.screenshots[0]!],
+            }),
+            'final',
+          ],
+          [
+            'missing-final-key-defeat',
+            makeR68CleanReport({
+              gameplay: { outcome: 'defeat', finalHp: 0 },
+              screenshots: [clean.screenshots[0]!],
+            }),
+            'final',
+          ],
+          [
+            'missing-final-key-stress-complete',
+            makeR68CleanReport({
+              mode: 'stress',
+              noHitstop: true,
+              gameplay: {
+                outcome: 'stress_complete',
+                simTurretId: 'autocannon',
+                stressTargetCount: 200,
+                finalTide: 1,
+                combatFrames: 1000,
+                redlineFrames: 0,
+                redlineFrameRatio: 0,
+                throttleTierFrames: [0, 1000, 0, 0],
+                peakConcurrentByTide: { '1': 200 },
+              },
+              performance: {
+                hitstopFrozenFrames: 0,
+                hitstopFrozenFrameRatio: 0,
+                combatRafDtMs: { count: 997, min: 1.0, avg: 2.1, p50: 2.0, p95: 3.2, p99: 4.5, max: 6.0 },
+                combatEffectiveFps: roundMetric(1000 / 2.1, 2),
+                combatFrameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+                simActiveCombatFrameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+                perfByTide: {
+                  '1': {
+                    combatFrames: 1000,
+                    frameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+                    simActiveCombatFrames: 1000,
+                    simActiveFrameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+                    peakConcurrent: 200,
+                  },
+                },
+                cdpHeapTimeline: [
+                  { frame: 0, tide: 1, usedMb: 14 },
+                  { frame: 1000, tide: 1, usedMb: 16 },
+                ],
+                cdpHeapSummary: computeHeapSummary([
+                  { frame: 0, usedMb: 14 },
+                  { frame: 1000, usedMb: 16 },
+                ]),
+              },
+              screenshots: [clean.screenshots[0]!],
+            }),
+            'final',
+          ],
+          [
+            'missing-final-key-timeout',
+            makeR68CleanReport({
+              gameplay: { outcome: 'timeout' },
+              screenshots: [clean.screenshots[0]!],
+            }),
+            'final',
+            true,
+          ],
+          [
+            'proto-final-key-blocked',
+            makeR68CleanReport({
+              screenshots: [
+                (() => {
+                  const sOwn = { ...(baseFinalShot as unknown as Record<string, unknown>) };
+                  delete sOwn['key'];
+                  return Object.assign(
+                    Object.create({ key: 'final' }) as Record<string, unknown>,
+                    sOwn,
+                  ) as unknown as PlaytestRunReport['screenshots'][number];
+                })(),
+              ],
+            }),
+            'final',
+          ],
+        ];
+
+        for (const [tag, rep, expectedToken, allowTimeout] of negCases) {
+          const coreIssues = validateCoreSingleRunProvenance(rep, tag, {
+            allowNormalTimeout: allowTimeout === true,
+          });
+          expect(
+            coreIssues.some((e) => e.includes(expectedToken)),
+            `${tag}: validateCoreSingleRunProvenance must mention ${expectedToken} (got: ${coreIssues.join(' | ')})`,
+          ).toBe(true);
+          const cliRes = validateRunReport(tag, rep, { allowTimeout: allowTimeout === true });
+          expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+          expect(
+            cliRes.errors.some((e) => e.includes(expectedToken)),
+            `${tag}: validateRunReport must mention ${expectedToken} (got: ${cliRes.errors.join(' | ')})`,
+          ).toBe(true);
+        }
+      });
+
+      it('[R68-4] validates gameplay.peakConcurrentByTide reverse full-key integrity (canonical keys, non-negative ints, and own-key membership in perfByTide)', () => {
+        const clean = makeR68CleanReport();
+        expect(validateRunProvenance(clean, 'R68-4-Clean')).toEqual([]);
+        expect(validateRunReport('R68-4-Clean', clean)).toEqual({ ok: true, errors: [] });
+
+        // Positive control: null-prototype map with matching own keys
+        const nullProtoPeaks = Object.assign(Object.create(null) as Record<string, number>, {
+          '1': 12,
+          '2': 24,
+        });
+        const nullProtoRep = makeR68CleanReport({
+          gameplay: { peakConcurrentByTide: nullProtoPeaks },
+        });
+        expect(validateRunProvenance(nullProtoRep, 'R68-4-NullProtoOk')).toEqual([]);
+        expect(validateRunReport('R68-4-NullProtoOk', nullProtoRep)).toEqual({ ok: true, errors: [] });
+
+        // Negative cases: invalid keys, invalid values, ghost tide keys (non-zero & zero)
+        const negPeakCases: readonly [string, Record<string, unknown>, string][] = [
+          ['key-zero', { '1': 12, '2': 24, '0': 5 }, 'peakConcurrentByTide'],
+          ['key-negative', { '1': 12, '2': 24, '-1': 5 }, 'peakConcurrentByTide'],
+          ['key-bogus', { '1': 12, '2': 24, bogus: 5 }, 'peakConcurrentByTide'],
+          ['key-leading-zero', { '1': 12, '2': 24, '01': 12 }, 'peakConcurrentByTide'],
+          ['ghost-neg-value', { '1': 12, '2': 24, '99': -500 }, 'peakConcurrentByTide[99]'],
+          ['ghost-nan-value', { '1': 12, '2': 24, '99': Number.NaN }, 'peakConcurrentByTide[99]'],
+          ['ghost-inf-value', { '1': 12, '2': 24, '99': Number.POSITIVE_INFINITY }, 'peakConcurrentByTide[99]'],
+          ['ghost-float-value', { '1': 12, '2': 24, '99': 12.5 }, 'peakConcurrentByTide[99]'],
+          ['ghost-string-value', { '1': 12, '2': 24, '99': '12' }, 'peakConcurrentByTide[99]'],
+          ['ghost-tide-99-nonzero', { '1': 12, '2': 24, '99': 12 }, 'perfByTide'],
+          ['ghost-tide-99-zero', { '1': 12, '2': 24, '99': 0 }, 'perfByTide'],
+        ];
+
+        for (const [tag, badPeaks, expectedToken] of negPeakCases) {
+          const rep = makeR68CleanReport({
+            gameplay: { peakConcurrentByTide: badPeaks as Record<string, number> },
+          });
+          const provIssues = validateRunProvenance(rep, tag);
+          expect(
+            provIssues.some((e) => e.includes(expectedToken)),
+            `${tag}: validateRunProvenance must mention ${expectedToken} (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+          const cliRes = validateRunReport(tag, rep);
+          expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+          expect(
+            cliRes.errors.some((e) => e.includes(expectedToken)),
+            `${tag}: validateRunReport must mention ${expectedToken} (got: ${cliRes.errors.join(' | ')})`,
+          ).toBe(true);
+        }
+
+        // Direct Object.prototype['99'] pollution on rawPerfByTide MUST NOT mask ghost key '99' in peakConcurrentByTide
+        const objProto = Object.prototype as Record<string, unknown>;
+        try {
+          Object.defineProperty(objProto, '99', {
+            value: clean.performance.perfByTide['1'],
+            configurable: true,
+            writable: true,
+          });
+          const ghostUnderProto = makeR68CleanReport({
+            gameplay: { peakConcurrentByTide: { '1': 12, '2': 24, '99': 12 } },
+          });
+          const issues = validateRunProvenance(ghostUnderProto, 'R68-4-ProtoPerfByTide');
+          expect(
+            issues.some((e) => e.includes('peakConcurrentByTide[99]') && e.includes('perfByTide')),
+            `must reject ghost key 99 even under Object.prototype['99'] pollution (got: ${issues.join(' | ')})`,
+          ).toBe(true);
+        } finally {
+          delete objProto['99'];
+        }
+      });
   });
 });
 

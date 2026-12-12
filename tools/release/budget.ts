@@ -33,7 +33,7 @@ export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
   maxTotalGzipBytes: 860_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
   maxPhaserChunkBytes: 360 * 1024,
-  maxIndexHtmlBytes: 24 * 1024,
+  maxIndexHtmlBytes: 12 * 1024,
   maxZipBytes: 880 * 1024,
   requiredChunkPrefixes: Object.freeze([
     'assets/index-',

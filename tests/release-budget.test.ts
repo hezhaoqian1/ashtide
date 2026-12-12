@@ -229,6 +229,18 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         ).toBe(true);
       }
 
+      // 1c. [Audit R84 P2 #6] Tightened 12 KiB index.html ceiling catches unminified/bloated HTML (~13 KiB)
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxIndexHtmlBytes).toBe(12 * 1024);
+      const bloatedHtmlInv = makeHealthyInventory().map((e) =>
+        e.relativePath === 'index.html' ? { ...e, bytes: 13 * 1024, gzipBytes: 5_000 } : e,
+      );
+      const bloatedHtmlReport = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: bloatedHtmlInv,
+      });
+      expect(bloatedHtmlReport.ok).toBe(false);
+      expect(bloatedHtmlReport.violations.some((v) => v.includes('index.html'))).toBe(true);
+
       // 2. [Finding #2a & P3] Non-JS decoy (.js.map) and empty-hash (phaser-engine-.js) MUST NOT satisfy required-chunks or phaser-engine-chunk
       const decoyInventory = makeHealthyInventory().filter(
         (e) => !e.relativePath.startsWith('assets/phaser-engine-'),
@@ -255,21 +267,25 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(decoyReport.violations.some((v) => v.includes('Missing required phaser-engine JS chunk'))).toBe(true);
       expect(decoyReport.violations.some((v) => v.includes('assets/phaser-engine-'))).toBe(true);
 
-      // 3. [Finding #2b] Split/duplicate phaser-engine chunks MUST be summed against maxPhaserChunkBytes
+      // 3. [Finding #2b & Audit R84 P1 #3] Split/duplicate phaser-engine chunks MUST be summed against maxPhaserChunkBytes
+      // Each individual split chunk MUST stay below maxPhaserChunkBytes so the test fails if summing regresses
+      const splitEachBytes = 200 * 1024;
+      expect(splitEachBytes).toBeLessThan(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes);
+      expect(splitEachBytes * 2).toBeGreaterThan(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes);
       const splitPhaserInventory = makeHealthyInventory().filter(
         (e) => !e.relativePath.startsWith('assets/phaser-engine-'),
       );
       splitPhaserInventory.push(
         {
           relativePath: 'assets/phaser-engine-Aa11Bb22.js',
-          bytes: 400 * 1024,
-          gzipBytes: 100_000,
+          bytes: splitEachBytes,
+          gzipBytes: 52_000,
           sha256: '7'.repeat(64),
         },
         {
           relativePath: 'assets/phaser-engine-Cc33Dd44.js',
-          bytes: 400 * 1024,
-          gzipBytes: 100_000,
+          bytes: splitEachBytes,
+          gzipBytes: 52_000,
           sha256: '8'.repeat(64),
         },
       );
@@ -279,7 +295,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       });
       expect(splitReport.ok).toBe(false);
       expect(splitReport.phaserChunk?.chunkCount).toBe(2);
-      expect(splitReport.phaserChunk?.bytes).toBe(800 * 1024);
+      expect(splitReport.phaserChunk?.bytes).toBe(splitEachBytes * 2);
       expect(splitReport.violations.some((v) => v.includes('across 2 file(s)'))).toBe(true);
 
       // 4. [Finding #2c] Nested JS chunk under assets/chunks/ exceeding 1024 KiB MUST fail largest-js-chunk
