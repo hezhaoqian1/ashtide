@@ -218,10 +218,12 @@ import {
   drawBastionEliteShieldCrackOverlay,
   computeFlareSkitterPounceArcOuterRadius,
   SURGE_ELITE_RUSH_MIN_Y,
+  SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT,
   SURGE_ELITE_RUSH_PULSE_HZ,
   SURGE_ELITE_RUSH_BACKING_HEX,
   SURGE_ELITE_RUSH_STEADY_HEX,
   SURGE_ELITE_RUSH_FLASH_HEX,
+  computeSurgeEliteEffectiveSlowMult,
   isSurgeEliteRedZoneRushing,
   isSurgeEliteActivelySurging,
   drawSurgeEliteRushWakeOverlay,
@@ -301,6 +303,7 @@ import {
   type HitEvent,
   type KillEvent,
   type OverheatEvent,
+  type Projectile,
   type SimAshlingDef,
   type SimEvent,
   type SimState,
@@ -95916,6 +95919,817 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.activeLaw2TempoSurge = false;
         s.prefersReducedMotion = false;
         s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('126. Commit 35BX-Audit28AndR121b2HonestSurgeSlowAndKnockbackWake — Close 275c828a #4 (5-Class Soft-Control Slow Threshold <= 1.0x Baseline) & @tide-core R121b-2 (True Tick Displacement dy > 1e-6 Knockback/Stall Wake Suppression)', () => {
+    interface StyleEntry126 {
+      color: number;
+      alpha: number;
+      draws: number;
+    }
+    interface Tri126 {
+      order: number;
+      color: number;
+      alpha: number;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }
+    interface Poly126 {
+      order: number;
+      color: number;
+      alpha: number;
+      pts: Array<[number, number]>;
+    }
+
+    class TrackerWebGL126 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry126[] = [];
+      public readonly triangles: Tri126[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(_x: number, _y: number, _w: number, _h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      public lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+      }
+    }
+
+    class TrackerCanvas2D126 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry126[] = [];
+      public readonly polys: Poly126[] = [];
+      private currentPath: Array<[number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillRect(_x: number, _y: number, _w: number, _h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const findOrphans126 = (styles: readonly StyleEntry126[]): StyleEntry126[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findDups126 = (styles: readonly StyleEntry126[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const makeSurge126 = (
+      species: 'slag-carapace' | 'fissure-husk' | 'ash-warder' | 'flare-skitter',
+      id: number,
+      overrides: Partial<Asher> = {},
+    ): Asher => {
+      const spec = applyEliteAffixToSpec(makeDataAsherSpec(species, 1), 'surge', 14);
+      return {
+        id,
+        kind: species,
+        archetype: spec.archetype,
+        name: spec.name,
+        x: 270,
+        y: 260,
+        vx: 0,
+        vy: spec.speed,
+        speed: spec.speed,
+        radius: spec.radius,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        armor: spec.armor,
+        shield: spec.maxShield,
+        maxShield: spec.maxShield,
+        hardness: spec.hardness ?? 0.2,
+        kbResist: spec.kbResist ?? 0.35,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        formIndex: 0,
+        hitFlashMs: 0,
+        isBoss: false,
+        eliteAffix: 'surge',
+        selfDestructOnAttack: spec.selfDestructOnAttack,
+        bulwarkAura: spec.bulwarkAura,
+        splitIntoId: spec.splitIntoId,
+        splitCount: spec.splitCount,
+        stunTicksLeft: 0,
+        ...overrides,
+      };
+    };
+
+    type Scene126Probe = SceneProbe & {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      activeLaw2TempoSurge: boolean;
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+      armoryOpen: boolean;
+      accumulatorMs: number;
+      surgeWakeSnapFallbackTick: number;
+      openArmory: (inputLockMs?: number) => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+      startNewRun: (seed?: number) => void;
+      freezeEndPhaseVisuals: (phase: 'victory' | 'defeat') => void;
+      update: (time: number, delta: number) => void;
+      renderInterp: {
+        captureBeforeTick: (sim: SimState) => void;
+        snap: (sim: SimState) => void;
+        clear: () => void;
+        getTrackedAsherCount: () => number;
+      };
+    };
+
+    it('126.1 [275c828a #4 · P1]: all 5 soft-control slow channels (snare / quenchSlow / slagBleedSlow / barricadeSlow / filamentSlow) extinguish surge rush wake once effectiveSlowMult <= 1/1.22 across E8/E7/E4/E3 × full-detail & swarm_lod × WebGL & Canvas2D, recover cleanly on expiry, stay lit on mild > 1.0x slow, and fail closed on non-finite slow/resist fields', () => {
+      expect(SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT).toBeCloseTo(1 / 1.22, 12);
+      // Exact threshold & formula mirror parity (kbResist=0.35 -> 1 - 0.5*0.35 = 0.825)
+      expect(
+        computeSurgeEliteEffectiveSlowMult({
+          eliteAffix: 'surge',
+          hp: 50,
+          y: 260,
+          kbResist: 0.35,
+          snareTicksLeft: 30,
+          snareSpeedMult: 0.35,
+        }),
+      ).toBeCloseTo(1 - (1 - 0.35) * (1 - 0.5 * 0.35), 12);
+      // Exact boundary: effectiveSlowMult === 1/1.22 (net 1.00x) -> false; +0.01 above -> true
+      const rawAtBoundary = 1 - (1 - SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT) / (1 - 0.5 * 0.35);
+      expect(
+        isSurgeEliteRedZoneRushing({
+          eliteAffix: 'surge',
+          hp: 50,
+          y: 260,
+          vy: 50,
+          kbResist: 0.35,
+          snareTicksLeft: 30,
+          snareSpeedMult: rawAtBoundary,
+        }),
+        'exact 1.00x net speed boundary must extinguish wake',
+      ).toBe(false);
+      expect(
+        isSurgeEliteRedZoneRushing({
+          eliteAffix: 'surge',
+          hp: 50,
+          y: 260,
+          vy: 50,
+          kbResist: 0.35,
+          snareTicksLeft: 30,
+          snareSpeedMult: rawAtBoundary + 0.015,
+        }),
+        'strictly > 1.00x net speed keeps wake lit',
+      ).toBe(true);
+      // Slag Bleed heavyResist = max(kbResist, hardness * 0.5) parity & stacking min across channels
+      expect(
+        computeSurgeEliteEffectiveSlowMult({
+          eliteAffix: 'surge',
+          hp: 50,
+          y: 260,
+          kbResist: 0.35,
+          hardness: 0.9,
+          slagBleedSlowTicksLeft: 30,
+          slagBleedSlowSpeedMult: 0.68,
+        }),
+      ).toBeCloseTo(1 - (1 - 0.68) * (1 - 0.5 * 0.45), 12);
+      expect(
+        computeSurgeEliteEffectiveSlowMult({
+          eliteAffix: 'surge',
+          hp: 50,
+          y: 260,
+          kbResist: 0.35,
+          snareTicksLeft: 30,
+          snareSpeedMult: 0.9,
+          barricadeSlowTicksLeft: 30,
+          barricadeSlowSpeedMult: 0.48,
+        }),
+      ).toBeCloseTo(1 - (1 - 0.48) * (1 - 0.5 * 0.35), 12);
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene126Probe;
+      const wgl = new TrackerWebGL126();
+      const c2d = new TrackerCanvas2D126();
+      const surgePeakMs = (1000 / SURGE_ELITE_RUSH_PULSE_HZ) * 0.25;
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = surgePeakMs;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const surgeSpecies = ['slag-carapace', 'fissure-husk', 'ash-warder', 'flare-skitter'] as const;
+
+        for (const species of surgeSpecies) {
+          // Real sim slow profiles pressing each surge elite to <= 1.0x non-elite baseline speed
+          // (Note: E8 has kbResist=0.80 so filamentSlowSpeedMult=0.68 -> eff=0.808 <= 1/1.22, whereas 0.75 -> eff=0.85 > 1/1.22!)
+          const slowCases: ReadonlyArray<readonly [string, Partial<Asher>, Partial<Asher>]> = [
+            ['snare', { snareTicksLeft: 60, snareSpeedMult: 0.35 }, { snareTicksLeft: 0, snareSpeedMult: 1 }],
+            ['quenchSlow', { quenchSlowTicksLeft: 60, quenchSlowSpeedMult: 0.62 }, { quenchSlowTicksLeft: 0, quenchSlowSpeedMult: 1 }],
+            ['slagBleedSlow', { slagBleedSlowTicksLeft: 60, slagBleedSlowSpeedMult: 0.68 }, { slagBleedSlowTicksLeft: 0, slagBleedSlowSpeedMult: 1 }],
+            ['barricadeSlow', { barricadeSlowTicksLeft: 60, barricadeSlowSpeedMult: 0.48 }, { barricadeSlowTicksLeft: 0, barricadeSlowSpeedMult: 1 }],
+            [
+              'filamentSlow',
+              {
+                filamentSlowTicksLeft: 60,
+                filamentSlowSpeedMult: species === 'slag-carapace' ? 0.68 : 0.75,
+              },
+              { filamentSlowTicksLeft: 0, filamentSlowSpeedMult: 1 },
+            ],
+          ];
+
+          for (const [channelLabel, slowPatch, expiredPatch] of slowCases) {
+            const slowed = makeSurge126(species, 126100, slowPatch);
+            const recovered = makeSurge126(species, 126101, expiredPatch);
+
+            expect(
+              isSurgeEliteRedZoneRushing(slowed),
+              `${species} ${channelLabel}: slowed <= 1.0x baseline MUST extinguish wake predicate`,
+            ).toBe(false);
+            expect(
+              isSurgeEliteRedZoneRushing(recovered),
+              `${species} ${channelLabel}: expired slow MUST restore wake predicate`,
+            ).toBe(true);
+
+            for (const lod of ['elite', 'swarm_lod'] as const) {
+              const activeCount = lod === 'swarm_lod' ? 140 : 12;
+
+              // Slowed -> 0 wake tris on WebGL & Canvas2D
+              s.sim.ashers = [slowed];
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, slowed, 270, 260, activeCount, lod);
+              s.drawAsher(c2d as unknown as RecordingWebGLGraphics, slowed, 270, 260, activeCount, lod);
+
+              expect(wgl.strokePathCount).toBe(0);
+              expect(c2d.strokePathCount).toBe(0);
+              expect(findOrphans126(wgl.styles), `WGL ${species} ${channelLabel} ${lod} slowed: 0 orphan`).toEqual([]);
+              expect(findDups126(wgl.styles), `WGL ${species} ${channelLabel} ${lod} slowed: 0 dup`).toEqual([]);
+              expect(findOrphans126(c2d.styles), `C2D ${species} ${channelLabel} ${lod} slowed: 0 orphan`).toEqual([]);
+              expect(findDups126(c2d.styles), `C2D ${species} ${channelLabel} ${lod} slowed: 0 dup`).toEqual([]);
+              expect(
+                wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+                `WGL ${species} ${channelLabel} ${lod} slowed: 0 wake backing tris`,
+              ).toHaveLength(0);
+              expect(
+                wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+                `WGL ${species} ${channelLabel} ${lod} slowed: 0 wake fg tris`,
+              ).toHaveLength(0);
+              expect(
+                c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+                `C2D ${species} ${channelLabel} ${lod} slowed: 0 wake backing polys`,
+              ).toHaveLength(0);
+              expect(
+                c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+                `C2D ${species} ${channelLabel} ${lod} slowed: 0 wake fg polys`,
+              ).toHaveLength(0);
+
+              // Recovered -> 4 backing + 4 fg wake tris restored
+              s.sim.ashers = [recovered];
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, recovered, 270, 260, activeCount, lod);
+              s.drawAsher(c2d as unknown as RecordingWebGLGraphics, recovered, 270, 260, activeCount, lod);
+
+              expect(
+                wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+                `WGL ${species} ${channelLabel} ${lod} recovered: 4 wake backing tris`,
+              ).toHaveLength(4);
+              expect(
+                wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+                `WGL ${species} ${channelLabel} ${lod} recovered: 4 wake fg tris`,
+              ).toHaveLength(4);
+              expect(
+                c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+                `C2D ${species} ${channelLabel} ${lod} recovered: 4 wake backing polys`,
+              ).toHaveLength(4);
+              expect(
+                c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+                `C2D ${species} ${channelLabel} ${lod} recovered: 4 wake fg polys`,
+              ).toHaveLength(4);
+            }
+          }
+
+          // Mild slow keeping net speed > 1.0x baseline keeps wake lit!
+          const mildSlow = makeSurge126(species, 126102, {
+            snareTicksLeft: 60,
+            snareSpeedMult: 0.9,
+          });
+          expect(
+            isSurgeEliteRedZoneRushing(mildSlow),
+            `${species} mild snareSpeedMult=0.90 stays > 1.0x baseline -> wake stays lit`,
+          ).toBe(true);
+          s.sim.ashers = [mildSlow];
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, mildSlow, 270, 260, 12, 'elite');
+          expect(wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toHaveLength(4);
+        }
+
+        // Honest high-resist parity: E8 (kbResist=0.80) under filament 0.75 has eff=0.85 -> 1.037x > 1.0x (stays lit),
+        // and E3 in red-zone pounce (y=620, kbResist floor 0.60) under filament 0.75 has eff=0.825 -> 1.0065x > 1.0x (stays lit)!
+        const e8FilamentMild = makeSurge126('slag-carapace', 126110, {
+          filamentSlowTicksLeft: 45,
+          filamentSlowSpeedMult: 0.75,
+        });
+        expect(isSurgeEliteRedZoneRushing(e8FilamentMild)).toBe(true);
+        const e3RedZoneFilament = makeSurge126('flare-skitter', 126111, {
+          y: 620,
+          filamentSlowTicksLeft: 45,
+          filamentSlowSpeedMult: 0.75,
+        });
+        expect(isSurgeEliteRedZoneRushing(e3RedZoneFilament)).toBe(true);
+
+        // Non-finite fail-closed safety defense across ALL slow & resist fields
+        for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+          const badFieldCases: ReadonlyArray<Partial<Asher>> = [
+            { kbResist: bad },
+            { hardness: bad },
+            { snareTicksLeft: bad, snareSpeedMult: 0.95 },
+            { snareTicksLeft: 30, snareSpeedMult: bad },
+            { quenchSlowTicksLeft: bad, quenchSlowSpeedMult: 0.95 },
+            { quenchSlowTicksLeft: 30, quenchSlowSpeedMult: bad },
+            { slagBleedSlowTicksLeft: bad, slagBleedSlowSpeedMult: 0.95 },
+            { slagBleedSlowTicksLeft: 30, slagBleedSlowSpeedMult: bad },
+            { barricadeSlowTicksLeft: bad, barricadeSlowSpeedMult: 0.95 },
+            { barricadeSlowTicksLeft: 30, barricadeSlowSpeedMult: bad },
+            { filamentSlowTicksLeft: bad, filamentSlowSpeedMult: 0.95 },
+            { filamentSlowTicksLeft: 30, filamentSlowSpeedMult: bad },
+          ];
+          for (const patch of badFieldCases) {
+            const corrupted = makeSurge126('fissure-husk', 126120, patch);
+            expect(
+              isSurgeEliteRedZoneRushing(corrupted),
+              `non-finite slow/resist field (${JSON.stringify(patch)}) must fail closed`,
+            ).toBe(false);
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('126.2 [@tide-core R121b-2 · P1]: prevY displacement gate unit matrix (knockback y+12 / stall y / sub-eps / non-finite -> false; forward y-0.5 -> true) AND live stepSim + AshtideScene renderInterp closed-loop E8/E3 knockback wake extinction & recovery across full-detail & swarm_lod', () => {
+      // A. Pure unit matrix for optional prevY displacement gate
+      const baseSnap = { eliteAffix: 'surge' as const, hp: 100, y: 320, vy: 45, stunTicksLeft: 0 };
+      expect(isSurgeEliteRedZoneRushing(baseSnap, 320 + 12), 'knockback prevY = y + 12 -> false').toBe(false);
+      expect(isSurgeEliteRedZoneRushing(baseSnap, 320), 'stagnant prevY = y -> false').toBe(false);
+      expect(isSurgeEliteRedZoneRushing(baseSnap, 320 - 1e-7), 'sub-epsilon dy <= 1e-6 -> false').toBe(false);
+      expect(isSurgeEliteRedZoneRushing(baseSnap, Number.NaN), 'prevY = NaN -> false').toBe(false);
+      expect(isSurgeEliteRedZoneRushing(baseSnap, Number.POSITIVE_INFINITY), 'prevY = +Infinity -> false').toBe(false);
+      expect(isSurgeEliteRedZoneRushing(baseSnap, Number.NEGATIVE_INFINITY), 'prevY = -Infinity -> false').toBe(false);
+      expect(isSurgeEliteRedZoneRushing(baseSnap, 320 - 0.5), 'normal advance prevY = y - 0.5 -> true').toBe(true);
+      expect(isSurgeEliteRedZoneRushing(baseSnap, undefined), 'omitted prevY falls back to vy > 0 -> true').toBe(true);
+      expect(
+        isSurgeEliteRedZoneRushing({ ...baseSnap, vy: 0 }, 320 - 0.5),
+        'vy === 0 still fails closed even when prevY < y',
+      ).toBe(false);
+
+      // B. Real stepSim + real AshtideScene renderInterp end-to-end closed loop for E8 & E3
+      const wgl = new TrackerWebGL126();
+      const c2d = new TrackerCanvas2D126();
+      const surgePeakMs = (1000 / SURGE_ELITE_RUSH_PULSE_HZ) * 0.25;
+
+      for (const species of ['slag-carapace', 'flare-skitter'] as const) {
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as Scene126Probe;
+        try {
+          s.fxGfx = new RecordingWebGLGraphics();
+          s.hudGfx = new RecordingWebGLGraphics();
+          s.sim.phase = 'combat';
+          s.sim.tide = 14;
+          s.sim.tideState.pendingSpawns = [];
+          s.sim.projectiles = [];
+          s.sim.turret.fireCooldown = 999;
+          s.bossBarBoundsApplied = false;
+          s.bossLawBadgeVisible = false;
+          s.activeLaw2TempoSurge = false;
+          s.prefersReducedMotion = false;
+          s.visualTimeMs = surgePeakMs;
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: true,
+            flashIntensity: 1.0,
+            reducedMotion: false,
+          } as SceneProbe['accessibility'];
+
+          const elite = makeSurge126(species, species === 'slag-carapace' ? 126201 : 126202, {
+            x: 270,
+            y: 320,
+            hp: 400,
+            maxHp: 400,
+            shield: 0,
+            maxShield: 0,
+          });
+          s.sim.ashers = [elite];
+          s.renderInterp.clear();
+
+          // Tick 1: Real downward march -> captureBeforeTick -> stepSim -> wake MUST be lit (4 bk + 4 fg)
+          s.renderInterp.captureBeforeTick(s.sim);
+          const yBeforeMarch = elite.y;
+          stepSim(s.sim, { aimX: 270, aimY: 320, holdFire: false });
+          expect(elite.y, `${species} Tick 1 advanced downward`).toBeGreaterThan(yBeforeMarch + 1e-3);
+          expect(elite.vy, `${species} Tick 1 vy > 0`).toBeGreaterThan(0);
+
+          for (const lod of ['elite', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 12;
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `WGL ${species} ${lod} Tick 1 forward march: 4 wake backing tris`,
+            ).toHaveLength(4);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `WGL ${species} ${lod} Tick 1 forward march: 4 wake fg tris`,
+            ).toHaveLength(4);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `C2D ${species} ${lod} Tick 1 forward march: 4 wake backing polys`,
+            ).toHaveLength(4);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `C2D ${species} ${lod} Tick 1 forward march: 4 wake fg polys`,
+            ).toHaveLength(4);
+          }
+
+          // Tick 2: Real projectile knockback during stepSim -> elite.y < prevY WHILE elite.vy stays > 0!
+          s.renderInterp.captureBeforeTick(s.sim);
+          const yBeforeKb = elite.y;
+          const kbProj: Projectile = {
+            id: 126900,
+            weaponId: 'autocannon',
+            x: elite.x,
+            y: elite.y + elite.radius + 2,
+            prevX: elite.x,
+            prevY: elite.y + elite.radius + 10,
+            vx: 0,
+            vy: -900,
+            radius: 6,
+            damage: 1,
+            baseDamage: 1,
+            isCrit: false,
+            pierceLeft: 0,
+            piercedCount: 0,
+            bouncesLeft: 0,
+            bouncedCount: 0,
+            hitIds: [],
+            lifeTicks: 60,
+            knockback: 120,
+          };
+          s.sim.projectiles = [kbProj];
+          stepSim(s.sim, { aimX: 270, aimY: 320, holdFire: false });
+
+          expect(elite.hp, `${species} Tick 2 survived low-dmg knockback shot`).toBeGreaterThan(0);
+          expect(
+            elite.y,
+            `${species} Tick 2 real knockback pushed elite.y strictly < prevY (${yBeforeKb})`,
+          ).toBeLessThan(yBeforeKb - 1);
+          expect(
+            elite.vy,
+            `${species} Tick 2 sim keeps non-Boss vy > 0 even during knockback (R121b-2 root cause)`,
+          ).toBeGreaterThan(0);
+          expect(elite.stunTicksLeft ?? 0, `${species} Tick 2 unstunned`).toBe(0);
+
+          for (const lod of ['elite', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 12;
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+
+            expect(wgl.strokePathCount).toBe(0);
+            expect(c2d.strokePathCount).toBe(0);
+            expect(findOrphans126(wgl.styles), `WGL ${species} ${lod} Tick 2 knockback: 0 orphan`).toEqual([]);
+            expect(findDups126(wgl.styles), `WGL ${species} ${lod} Tick 2 knockback: 0 dup`).toEqual([]);
+            expect(findOrphans126(c2d.styles), `C2D ${species} ${lod} Tick 2 knockback: 0 orphan`).toEqual([]);
+            expect(findDups126(c2d.styles), `C2D ${species} ${lod} Tick 2 knockback: 0 dup`).toEqual([]);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `WGL ${species} ${lod} Tick 2 knockback: MUST emit 0 wake backing tris`,
+            ).toHaveLength(0);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `WGL ${species} ${lod} Tick 2 knockback: MUST emit 0 wake fg tris`,
+            ).toHaveLength(0);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `C2D ${species} ${lod} Tick 2 knockback: MUST emit 0 wake backing polys`,
+            ).toHaveLength(0);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `C2D ${species} ${lod} Tick 2 knockback: MUST emit 0 wake fg polys`,
+            ).toHaveLength(0);
+          }
+
+          // Tick 3: Resume downward advance -> wake MUST immediately relight (4 bk + 4 fg)!
+          s.renderInterp.captureBeforeTick(s.sim);
+          const yBeforeRecovery = elite.y;
+          stepSim(s.sim, { aimX: 270, aimY: 320, holdFire: false });
+          expect(elite.y, `${species} Tick 3 resumed downward advance`).toBeGreaterThan(yBeforeRecovery + 1e-3);
+          expect(elite.vy, `${species} Tick 3 vy > 0`).toBeGreaterThan(0);
+
+          for (const lod of ['elite', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 12;
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `WGL ${species} ${lod} Tick 3 recovery: 4 wake backing tris`,
+            ).toHaveLength(4);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `WGL ${species} ${lod} Tick 3 recovery: 4 wake fg tris`,
+            ).toHaveLength(4);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `C2D ${species} ${lod} Tick 3 recovery: 4 wake backing polys`,
+            ).toHaveLength(4);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `C2D ${species} ${lod} Tick 3 recovery: 4 wake fg polys`,
+            ).toHaveLength(4);
+          }
+
+          // Part C [35BX-R2 / f18a024f]: openArmory() -> closeArmoryResumeRun() calls renderInterp.snap(sim)
+          // while accumulatorMs===0. On subsequent unstepped 120Hz render frames (dt=8.33ms, same sim.tick),
+          // active rushing surge wake MUST stay lit (zero 1-3 frame dark flicker), slowed surge MUST stay off,
+          // next sim tick knockback MUST re-engage y - prevY > 1e-6 gating (0 wake tris),
+          // freezeEndPhaseVisuals MUST NOT set fallback, and startNewRun / shutdown MUST reset fallback to -1.
+          const tickBeforeArmory = s.sim.tick;
+          s.openArmory();
+          expect(s.armoryOpen, `${species}: openArmory paused run`).toBe(true);
+          s.closeArmoryResumeRun();
+          expect(s.armoryOpen, `${species}: closeArmoryResumeRun resumed run`).toBe(false);
+          expect(s.sim.tick, `${species}: armory toggle leaves sim.tick unchanged`).toBe(tickBeforeArmory);
+          expect(
+            s.surgeWakeSnapFallbackTick,
+            `${species}: closeArmoryResumeRun records surgeWakeSnapFallbackTick === sim.tick`,
+          ).toBe(tickBeforeArmory);
+
+          // Simulate unstepped 120Hz frame (dt = 8.33ms < 16.67ms FIXED_DT_MS -> ticksRan === 0)
+          s.accumulatorMs = 0;
+          s.update(1000, 8.33);
+          expect(s.sim.tick, `${species}: 8.33ms frame did not step sim`).toBe(tickBeforeArmory);
+          s.visualTimeMs = surgePeakMs;
+
+          for (const lod of ['elite', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 12;
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `WGL ${species} ${lod} post-Armory 120Hz unstepped frame: wake MUST stay lit (4 bk tris)`,
+            ).toHaveLength(4);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `WGL ${species} ${lod} post-Armory 120Hz unstepped frame: wake MUST stay lit (4 fg tris)`,
+            ).toHaveLength(4);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `C2D ${species} ${lod} post-Armory 120Hz unstepped frame: wake MUST stay lit (4 bk polys)`,
+            ).toHaveLength(4);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `C2D ${species} ${lod} post-Armory 120Hz unstepped frame: wake MUST stay lit (4 fg polys)`,
+            ).toHaveLength(4);
+          }
+
+          // Slow gate still holds during the post-Armory fallback frame
+          elite.snareTicksLeft = 30;
+          elite.snareSpeedMult = 0.35;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, 12, 'elite');
+          expect(
+            wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+            `WGL ${species} post-Armory fallback frame still respects 5-class slow gate`,
+          ).toHaveLength(0);
+          elite.snareTicksLeft = 0;
+          elite.snareSpeedMult = 1;
+
+          // Next fixed tick advances sim.tick -> fallback auto-expires -> real knockback immediately extinguishes wake!
+          s.renderInterp.captureBeforeTick(s.sim);
+          const yBeforePostArmoryKb = elite.y;
+          const postArmoryKbProj: Projectile = {
+            id: 126950,
+            weaponId: 'autocannon',
+            x: elite.x,
+            y: elite.y + elite.radius + 2,
+            prevX: elite.x,
+            prevY: elite.y + elite.radius + 10,
+            vx: 0,
+            vy: -900,
+            radius: 6,
+            damage: 1,
+            baseDamage: 1,
+            isCrit: false,
+            pierceLeft: 0,
+            piercedCount: 0,
+            bouncesLeft: 0,
+            bouncedCount: 0,
+            hitIds: [],
+            lifeTicks: 60,
+            knockback: 120,
+          };
+          s.sim.projectiles = [postArmoryKbProj];
+          stepSim(s.sim, { aimX: 270, aimY: 320, holdFire: false });
+          expect(s.sim.tick).toBeGreaterThan(tickBeforeArmory);
+          expect(elite.y).toBeLessThan(yBeforePostArmoryKb - 1);
+          expect(elite.vy).toBeGreaterThan(0);
+
+          for (const lod of ['elite', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 12;
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, activeCount, lod);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `WGL ${species} ${lod} post-Armory next-tick knockback: 0 wake backing tris`,
+            ).toHaveLength(0);
+            expect(
+              wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `WGL ${species} ${lod} post-Armory next-tick knockback: 0 wake fg tris`,
+            ).toHaveLength(0);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+              `C2D ${species} ${lod} post-Armory next-tick knockback: 0 wake backing polys`,
+            ).toHaveLength(0);
+            expect(
+              c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+              `C2D ${species} ${lod} post-Armory next-tick knockback: 0 wake fg polys`,
+            ).toHaveLength(0);
+          }
+
+          // freezeEndPhaseVisuals must NOT arm fallback (keeps frozen end-phase wakes extinguished),
+          // and startNewRun / shutdown cleanly reset surgeWakeSnapFallbackTick to -1
+          s.openArmory();
+          s.closeArmoryResumeRun();
+          expect(s.surgeWakeSnapFallbackTick).toBe(s.sim.tick);
+          s.freezeEndPhaseVisuals('defeat');
+          expect(s.surgeWakeSnapFallbackTick, `${species}: freezeEndPhaseVisuals resets fallback to -1`).toBe(-1);
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, elite, elite.x, elite.y, 12, 'elite');
+          expect(
+            wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+            `WGL ${species}: freezeEndPhaseVisuals keeps frozen wake extinguished (0 tris)`,
+          ).toHaveLength(0);
+
+          s.surgeWakeSnapFallbackTick = 777;
+          s.startNewRun(126200);
+          expect(s.surgeWakeSnapFallbackTick, `${species}: startNewRun resets fallback to -1`).toBe(-1);
+
+          s.surgeWakeSnapFallbackTick = 888;
+          s.events.emit('shutdown');
+          expect(s.surgeWakeSnapFallbackTick, `${species}: shutdown resets fallback to -1`).toBe(-1);
+        } finally {
+          s.events.emit('shutdown');
+        }
       }
     });
   });

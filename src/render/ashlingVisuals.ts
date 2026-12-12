@@ -9921,6 +9921,18 @@ export const SURGE_ELITE_RUSH_STEADY_HEX = 0xfd8a9c;
 export const SURGE_ELITE_RUSH_FLASH_HEX = 0xfecdd3;
 
 const SURGE_ELITE_RUSH_BACKING_PAD_PX = 1.15;
+const SURGE_ELITE_AFFIX_SPEED_MULT = ASHLING_ELITE_AFFIX_BY_ID.surge.speedMultiplier ?? 1.22;
+const SURGE_ELITE_AFFIX_KB_RESIST_FLOOR = ASHLING_ELITE_AFFIX_BY_ID.surge.kbResistFloor ?? 0.35;
+const SURGE_ELITE_POUNCE_MIN_Y = 600;
+const SURGE_ELITE_POUNCE_KB_RESIST_FLOOR = 0.6;
+const SURGE_ELITE_RUSH_MIN_ADVANCE_DY = 1e-6;
+const SURGE_ELITE_RUSH_SLOW_EPS = 1e-9;
+
+/**
+ * Minimum effective soft-control speed multiplier (`1 / 1.22`) required for a `surge` elite
+ * (`+22%` haste) to keep net speed strictly above `1.0×` baseline non-elite speed (`275c828a #4`).
+ */
+export const SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT = 1 / SURGE_ELITE_AFFIX_SPEED_MULT;
 
 export interface SurgeEliteRedZoneRushSnapshot {
   readonly eliteAffix?: AshlingEliteAffixId | string | null;
@@ -9931,18 +9943,128 @@ export interface SurgeEliteRedZoneRushSnapshot {
   readonly isBoss?: boolean;
   readonly isWarden?: boolean;
   readonly archetype?: string;
+  readonly kbResist?: number;
+  readonly hardness?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly snareTicksLeft?: number;
+  readonly snareSpeedMult?: number;
+  readonly quenchSlowTicksLeft?: number;
+  readonly quenchSlowSpeedMult?: number;
+  readonly slagBleedSlowTicksLeft?: number;
+  readonly slagBleedSlowSpeedMult?: number;
+  readonly barricadeSlowTicksLeft?: number;
+  readonly barricadeSlowSpeedMult?: number;
+  readonly filamentSlowTicksLeft?: number;
+  readonly filamentSlowSpeedMult?: number;
 }
 
 /**
- * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` / `35BR`):
- * returns `true` iff a living non-Boss / non-Warden unit carrying `eliteAffix === 'surge'` has
- * entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`, matching `TOP_ENGAGE_Y`) and is
- * actively marching downward (`vy > 0` when provided, and NOT stunned `stunTicksLeft <= 0`).
- * Fails closed on non-surge / missing affix, `hp <= 0`, non-finite `hp`/`y`/`vy`/`stunTicksLeft`,
- * stunned/stopped/knocked-back motion (`stunTicksLeft > 0` or `vy <= 0`), or Boss/Warden snapshots.
+ * Pure zero-GC read-only mirror of sim `computeEffectiveSnareMult` (`src/sim/engine.ts:7940-8043`)
+ * across all 5 non-Boss soft-control channels (`snare`, `quenchSlow`, `slagBleedSlow`,
+ * `barricadeSlow`, `filamentSlow`). Returns `Number.NaN` (fail-closed) if any provided slow or
+ * resist field is non-finite.
+ */
+export function computeSurgeEliteEffectiveSlowMult(
+  asher: SurgeEliteRedZoneRushSnapshot,
+): number {
+  const rawSnareTicks = asher.snareTicksLeft;
+  const rawQuenchTicks = asher.quenchSlowTicksLeft;
+  const rawSlagTicks = asher.slagBleedSlowTicksLeft;
+  const rawBarricadeTicks = asher.barricadeSlowTicksLeft;
+  const rawFilamentTicks = asher.filamentSlowTicksLeft;
+  const rawSnareMult = asher.snareSpeedMult;
+  const rawQuenchMult = asher.quenchSlowSpeedMult;
+  const rawSlagMult = asher.slagBleedSlowSpeedMult;
+  const rawBarricadeMult = asher.barricadeSlowSpeedMult;
+  const rawFilamentMult = asher.filamentSlowSpeedMult;
+  const rawKbResist = asher.kbResist;
+  const rawHardness = asher.hardness;
+
+  if (
+    (rawSnareTicks !== undefined && !Number.isFinite(rawSnareTicks)) ||
+    (rawQuenchTicks !== undefined && !Number.isFinite(rawQuenchTicks)) ||
+    (rawSlagTicks !== undefined && !Number.isFinite(rawSlagTicks)) ||
+    (rawBarricadeTicks !== undefined && !Number.isFinite(rawBarricadeTicks)) ||
+    (rawFilamentTicks !== undefined && !Number.isFinite(rawFilamentTicks)) ||
+    (rawSnareMult !== undefined && !Number.isFinite(rawSnareMult)) ||
+    (rawQuenchMult !== undefined && !Number.isFinite(rawQuenchMult)) ||
+    (rawSlagMult !== undefined && !Number.isFinite(rawSlagMult)) ||
+    (rawBarricadeMult !== undefined && !Number.isFinite(rawBarricadeMult)) ||
+    (rawFilamentMult !== undefined && !Number.isFinite(rawFilamentMult)) ||
+    (rawKbResist !== undefined && !Number.isFinite(rawKbResist)) ||
+    (rawHardness !== undefined && !Number.isFinite(rawHardness))
+  ) {
+    return Number.NaN;
+  }
+
+  const snareTicks = rawSnareTicks !== undefined && rawSnareTicks > 0 ? Math.trunc(rawSnareTicks) : 0;
+  const quenchTicks =
+    rawQuenchTicks !== undefined && rawQuenchTicks > 0 ? Math.trunc(rawQuenchTicks) : 0;
+  const slagTicks = rawSlagTicks !== undefined && rawSlagTicks > 0 ? Math.trunc(rawSlagTicks) : 0;
+  const barricadeTicks =
+    rawBarricadeTicks !== undefined && rawBarricadeTicks > 0 ? Math.trunc(rawBarricadeTicks) : 0;
+  const filamentTicks =
+    rawFilamentTicks !== undefined && rawFilamentTicks > 0 ? Math.trunc(rawFilamentTicks) : 0;
+
+  if (
+    snareTicks <= 0 &&
+    quenchTicks <= 0 &&
+    slagTicks <= 0 &&
+    barricadeTicks <= 0 &&
+    filamentTicks <= 0
+  ) {
+    return 1;
+  }
+
+  const baseKbResist =
+    rawKbResist !== undefined ? clamp(rawKbResist, 0, 1) : SURGE_ELITE_AFFIX_KB_RESIST_FLOOR;
+  const kbResist =
+    asher.isBoss !== true &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= SURGE_ELITE_POUNCE_MIN_Y
+      ? Math.max(baseKbResist, SURGE_ELITE_POUNCE_KB_RESIST_FLOOR)
+      : baseKbResist;
+
+  let mult = 1;
+  if (snareTicks > 0) {
+    const safeSnare = clamp(rawSnareMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeSnare) * (1 - 0.5 * kbResist));
+  }
+  if (quenchTicks > 0) {
+    const safeQuench = clamp(rawQuenchMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeQuench) * (1 - 0.5 * kbResist));
+  }
+  if (slagTicks > 0) {
+    const safeSlag = clamp(rawSlagMult ?? 1, 0.01, 1);
+    const safeHardness = rawHardness !== undefined ? clamp(rawHardness, 0, 1) : 0;
+    const heavyResist = Math.max(kbResist, safeHardness * 0.5);
+    mult = Math.min(mult, 1 - (1 - safeSlag) * (1 - 0.5 * heavyResist));
+  }
+  if (barricadeTicks > 0) {
+    const safeBar = clamp(rawBarricadeMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeBar) * (1 - 0.5 * kbResist));
+  }
+  if (filamentTicks > 0) {
+    const safeFil = clamp(rawFilamentMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeFil) * (1 - 0.5 * kbResist));
+  }
+  return mult;
+}
+
+/**
+ * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` /
+ * `35BR` / `35BX`): returns `true` iff a living non-Boss / non-Warden unit carrying
+ * `eliteAffix === 'surge'` has entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`,
+ * matching `TOP_ENGAGE_Y`), is unstunned (`stunTicksLeft <= 0`), is actively advancing downward
+ * (`y - prevY > 1e-6` when previous tick `prevY` is supplied, falling back to `vy > 0` when omitted;
+ * closes `@tide-core R121b-2` knockback/stall wake leak), and retains strictly `> 1.0×` baseline
+ * non-elite speed after all 5 sim soft-control slow channels (`effectiveSlowMult > 1 / 1.22`;
+ * closes `275c828a #4`). Fails closed on any invalid or non-finite field.
  */
 export function isSurgeEliteRedZoneRushing(
   asher: SurgeEliteRedZoneRushSnapshot,
+  prevY?: number,
 ): boolean {
   if (
     asher.eliteAffix !== 'surge' ||
@@ -9968,6 +10090,19 @@ export function isSurgeEliteRedZoneRushing(
   }
   const vy = asher.vy;
   if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
+    return false;
+  }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > SURGE_ELITE_RUSH_MIN_ADVANCE_DY))
+  ) {
+    return false;
+  }
+  const effectiveSlowMult = computeSurgeEliteEffectiveSlowMult(asher);
+  if (
+    !Number.isFinite(effectiveSlowMult) ||
+    !(effectiveSlowMult > SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT + SURGE_ELITE_RUSH_SLOW_EPS)
+  ) {
     return false;
   }
   return true;
