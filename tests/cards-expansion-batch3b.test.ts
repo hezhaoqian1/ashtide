@@ -173,13 +173,13 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(capped.expansionMods?.slagBleedCurrentDps).toBe(64); expect(hpStart - dummy.hp).toBeCloseTo(64, 1);
   });
 
-  it('#32 chassis-choke-bore-sabot converges spread/heatSpread to 0.15x, boosts speed 1.4x & pierce +2, extends mawbore range to 345px (460u), with 0.86x rate & 1.28x heat', () => {
+  it('#32 chassis-choke-bore-sabot converges spread/heatSpread to 0.25x, boosts speed 1.4x & pierce +2, extends mawbore range to 345px (460u), with 0.86x rate & 1.28x heat', () => {
     const baseMaw = makeRealTurret(350201, 'mawbore', 3, 5000); const sabotMaw = makeRealTurret(350201, 'mawbore', 3, 5000);
     baseMaw.turret.spec = { ...baseMaw.turret.spec, critChance: 0 }; sabotMaw.turret.spec = { ...sabotMaw.turret.spec, critChance: 0 };
     const { spreadRad: prevSpread, heatSpreadRad: prevHeatSpread = 0, projectileSpeed: prevSpeed, pierce: prevPierce, fireRate: prevRate, heatPerShot: prevHeat } = sabotMaw.turret.spec;
     expect(applyUpgradeCard(sabotMaw, 'chassis-choke-bore-sabot')).toBe(true);
-    expect(sabotMaw.turret.spec.spreadRad).toBeCloseTo(prevSpread * 0.15, 3);
-    expect(sabotMaw.turret.spec.heatSpreadRad).toBeCloseTo(prevHeatSpread * 0.15, 3);
+    expect(sabotMaw.turret.spec.spreadRad).toBeCloseTo(prevSpread * 0.25, 3);
+    expect(sabotMaw.turret.spec.heatSpreadRad).toBeCloseTo(prevHeatSpread * 0.25, 3);
     expect(sabotMaw.turret.spec.projectileSpeed).toBeCloseTo(prevSpeed * 1.4, 2);
     expect(sabotMaw.turret.spec.pierce).toBe(prevPierce + 2);
     expect(sabotMaw.turret.spec.optimalRangeMax).toBe(345);
@@ -3066,14 +3066,15 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       expect(m.detailSummary).toContain('濒死有效生命');
     }
 
-    // Pure baseline 20-card (#16 + #03 without expansion barrier engine) MUST remain untouched
+    // [Core Slice K / @tide-sys R45-3] #16 + #03 counts active ventBarrierHp symmetrically toward #03 effective vitality
     const base = makeRealTurret(109903, 'ridgebreaker', 6);
     expect(applyUpgradeCard(base, 'survival-emergency-purge-shield', ALL_UPGRADE_CARDS)).toBe(true);
     expect(applyUpgradeCard(base, 'survival-redline-adrenaline', ALL_UPGRADE_CARDS)).toBe(true);
     base.hp = 1;
     base.cardMods.ventBarrierHp = 36;
     const baseRawMissing = ((base.maxHp - 1) / base.maxHp) * 10;
-    const baseExpected = 1 + baseRawMissing * base.cardMods.missingHpFireRatePer10Pct;
+    const baseEffectiveMissing = ((base.maxHp - Math.min(base.maxHp, 1 + 36)) / base.maxHp) * 10;
+    const baseExpected = 1 + baseEffectiveMissing * base.cardMods.missingHpFireRatePer10Pct;
     expect(computeCombinedCardFireRateMultExpansion(base, baseRawMissing)).toBeCloseTo(baseExpected, 4);
   });
 
@@ -3604,5 +3605,46 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(card30.ruleHook.ruleChangeSummary).toContain('2.60 秒');
     expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('2.6 秒');
     expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('+24%');
+  });
+
+  it('[Post-#350 Balance #32] relaxes choke-bore-sabot spreadMultiplier 0.15 -> 0.25 (4.75 deg mawbore bundle) rescuing mawbore overkill trap & syncing copy/docs SSOT', () => {
+    const card32 = EXPANSION_CARD_BY_ID['chassis-choke-bore-sabot']!;
+    const eff32 = card32.ruleHook.effects[0]!;
+    expect(eff32.kind).toBe('choke_bore_sabot');
+    if (eff32.kind === 'choke_bore_sabot') {
+      expect(eff32.spreadMultiplier).toBeCloseTo(0.25, 6);
+      expect(eff32.fireRateMultiplier).toBeCloseTo(0.86, 6);
+      expect(eff32.heatPerShotMultiplier).toBeCloseTo(1.28, 6);
+      expect(eff32.pierceDamageBonusPerStack).toBeCloseTo(0.15, 6);
+    }
+
+    // Behavioral geometry proof on mawbore (19 deg * 0.25 = 4.75 deg cone, +/-2.375 deg half-angle):
+    // At dist=330px, outer pellet sits at ~13.7px (vs 8.2px under old 0.15x).
+    // Adjacent flank target at dx=26px, radius=13px is MISSED by old 0.15x (26-8.2=17.8 > 13) and HIT by 0.25x (26-13.7=12.3 < 13)!
+    const maw = makeRealTurret(359321, 'mawbore', 3, 5000);
+    maw.turret.spec = { ...maw.turret.spec, critChance: 0 };
+    expect(applyUpgradeCard(maw, 'chassis-choke-bore-sabot')).toBe(true);
+    const targetY = maw.turret.y - 330;
+    const center = makeAsher({ id: 3593201, x: TURRET_X, y: targetY, hp: 5000, maxHp: 5000, radius: 13 });
+    const flank = makeAsher({ id: 3593202, x: TURRET_X + 26, y: targetY, hp: 5000, maxHp: 5000, radius: 13 });
+    maw.ashers.push(center, flank);
+    const hits = fireOnce(maw, TURRET_X, targetY, 45).filter((e): e is HitEvent => e.type === 'hit');
+    const hitIds = new Set(hits.map((h) => h.targetId));
+    expect(hitIds.has(center.id)).toBe(true);
+    expect(hitIds.has(flank.id), '0.25x (4.75 deg) sabot bundle must clip adjacent flank at dx=26px, r=13px').toBe(true);
+
+    const meta32 = getCardVisualMeta('chassis-choke-bore-sabot')!;
+    expect(card32.oneLiner).toContain('缩散25%');
+    expect(card32.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(card32.ruleHook.ruleChangeSummary).toContain('缩至 25%');
+    expect(card32.ruleHook.ruleChangeSummary).toContain('+15%/+30%');
+    expect(card32.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta32.detailSummary).toContain('25%');
+    expect(meta32.detailSummary.length).toBeLessThanOrEqual(165);
+    const doc32 = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec32 = doc32.slice(doc32.indexOf('#### #32 `chassis-choke-bore-sabot`'), doc32.indexOf('#### #33'));
+    expect(sec32).toContain('缩散25%');
+    expect(sec32).toContain('原值的 25%');
+    expect(sec32).toContain('4.75°');
   });
 });

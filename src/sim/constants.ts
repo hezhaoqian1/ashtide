@@ -284,3 +284,18 @@ export function computeFlareSkitterPounceSpeedMult(
     (FLARE_SKITTER_POUNCE_SPEED_MULT - FLARE_SKITTER_POUNCE_BASE_SPEED_MULT) * progress
   );
 }
+
+/**
+ * Minimum effective movement speed multiplier retained by a Tidebringer Boss while executing an
+ * active `lunge_surge` (`surgeTicksLeft > 0`), preventing soft slows (snare/quench/slag-bleed)
+ * from stalling a completed surge telegraph. Shared SSOT in leaf `constants.ts` for `engine.ts`
+ * and `tidebringer.ts`.
+ */
+export const BOSS_SURGE_SNARE_FLOOR_MULT = 0.9;
+
+export function isBossLungeSurging(
+  asher: Pick<Asher, 'isBoss' | 'surgeTicksLeft'>,
+): boolean {
+  const ticks = asher.surgeTicksLeft;
+  return asher.isBoss === true && ticks !== undefined && Number.isFinite(ticks) && ticks > 0;
+}

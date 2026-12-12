@@ -9180,17 +9180,19 @@ export function computeEffectiveMissingTenPctForAdrenaline(
   rawMissingTenPct: number,
 ): number {
   const safeRawMissingTenPct = clamp(sanitizeFinite(rawMissingTenPct, 0, 0, 10), 0, 10);
-  // When any expansion barrier_engine (#49/#50/#59) is active, count active barrier toward #03 effective
+  // When any barrier source (#16/#49/#50/#51/#54/#59) is active, count active barrier toward #03 effective
   // vitality symmetrically for BOTH fire-rate overdrive AND missing-HP heat surcharge (zero baseline drift).
+  const cm = state.cardMods;
   const em = state.expansionMods;
   if (
+    cm?.hasManualVentBarrier === true ||
     em?.hasWeldDroneBay === true ||
     em?.hasAegisDischarge === true ||
     em?.hasBulwarkSlam === true ||
     em?.hasThermalShieldCapacitor === true ||
     em?.hasSlagPlateConverter === true
   ) {
-    const barHp = sanitizeFinite(state.cardMods?.ventBarrierHp, 0, 0, 1_000_000_000);
+    const barHp = sanitizeFinite(cm?.ventBarrierHp, 0, 0, 1_000_000_000);
     if (barHp > 0) {
       const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
       const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);

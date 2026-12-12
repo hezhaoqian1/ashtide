@@ -8,8 +8,10 @@ import {
 } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { loadConfigFromFile, resolveConfig } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildQaViteChildEnv,
   ensureViteServer,
   findFreePort,
   isPortListening,
@@ -275,6 +277,27 @@ function findTimeoutMsForAbortSignal(
     }
   }
   return null;
+}
+
+function snapshotAndClearEnvKeys(canonicalKeys: readonly string[]): () => void {
+  const targets = new Set(canonicalKeys.map((key) => key.toUpperCase()));
+  const saved: Array<readonly [string, string]> = [];
+  for (const [key, value] of Object.entries(process.env)) {
+    if (targets.has(key.toUpperCase()) && value !== undefined) {
+      saved.push([key, value]);
+      delete process.env[key];
+    }
+  }
+  return () => {
+    for (const key of Object.keys(process.env)) {
+      if (targets.has(key.toUpperCase())) {
+        delete process.env[key];
+      }
+    }
+    for (const [key, value] of saved) {
+      process.env[key] = value;
+    }
+  };
 }
 
 describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
@@ -1572,27 +1595,65 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R59-4] preexisting slow QA server honors AbortSignal in <500ms after abort and never resolves reusePath="preexisting"', async () => {
+  it('[R59-4][R73-5] preexisting slow QA server honors AbortSignal before 2.5s slow sentinel and never resolves reusePath="preexisting"', async () => {
     let existingServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
     const responseTimers: ReturnType<typeof setTimeout>[] = [];
     let abortTimer: ReturnType<typeof setTimeout> | null = null;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     try {
       let fakeRootResolved = '';
+      let boundPort = 0;
       let probeRequests = 0;
       let abortedAt = 0;
       const abortController = new AbortController();
+      const abortReason = new Error('r59-4 preexisting abort');
+      let inFlightSignal: AbortSignal | null = null;
+      let abortedBefore: boolean | null = null;
+      let abortedImmediately: boolean | null = null;
+      let observedReason: unknown = undefined;
+      let delayedResponseSent = false;
+      let slowProbeClosed = false;
+      let slowProbeSocketClosedBeforeReply = false;
+      let resolveSlowProbeClosed: (() => void) | null = null;
+      const slowProbeClosedPromise = new Promise<void>((resolveClosed) => {
+        resolveSlowProbeClosed = resolveClosed;
+      });
 
       existingServer = createManagedHttpServer((_req, res) => {
         probeRequests += 1;
         if (probeRequests === 1 && abortTimer === null) {
           abortTimer = setTimeout(() => {
+            inFlightSignal = findLatestFetchSignalForPort(fetchSpy.mock.calls, boundPort);
+            abortedBefore = inFlightSignal !== null ? inFlightSignal.aborted : null;
             abortedAt = Date.now();
-            abortController.abort(new Error('r59-4 preexisting abort'));
+            abortController.abort(abortReason);
+            abortedImmediately = inFlightSignal !== null ? inFlightSignal.aborted : null;
+            observedReason = inFlightSignal !== null ? inFlightSignal.reason : undefined;
           }, 50);
         }
-        const timer = setTimeout(() => {
+        // [R73-5] Use 2500ms slow-response sentinel + deterministic socket-close / fetchSpy
+        // AbortSignal verification alongside <1500ms post-abort / <2400ms total ceilings.
+        const trackedRes = res as HttpResponseWithEvents;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        trackedRes.once('close', () => {
+          slowProbeClosed = true;
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (!trackedRes.writableEnded) {
+            slowProbeSocketClosedBeforeReply = true;
+          }
+          resolveSlowProbeClosed?.();
+        });
+        timer = setTimeout(() => {
+          timer = null;
+          if (slowProbeClosed || trackedRes.writableEnded) {
+            return;
+          }
+          delayedResponseSent = true;
           try {
             res.writeHead(200, {
               Connection: 'close',
@@ -1606,12 +1667,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           } catch {
             // Client already closed connection on abort
           }
-          // Delay 1200ms (< preexisting 2000ms timeout, > 1000ms assertion) so dropping `signal` from probeAshtideHttp fails both timing bounds
-        }, 1_200);
+        }, 2_500);
         responseTimers.push(timer);
       });
 
-      const boundPort = await existingServer.listen(0);
+      boundPort = await existingServer.listen(0);
       fakeRoot = createFakeViteProjectRoot(
         [
           "const fs = require('node:fs');",
@@ -1637,15 +1697,25 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       if (resolvedHandle !== null) {
         await resolvedHandle.stop();
       }
+      const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 1_000);
       expect(resolvedHandle).toBeNull();
       expect(caughtError).not.toBeNull();
       expect(caughtError!.message).toContain('r59-4 preexisting abort');
       expect(probeRequests).toBe(1);
       expect(abortedAt).toBeGreaterThan(0);
-      expect(settledAt - startedAt).toBeLessThan(1_000);
-      expect(Math.max(0, settledAt - abortedAt)).toBeLessThan(500);
+      expect(inFlightSignal).not.toBeNull();
+      expect(inFlightSignal).not.toBe(abortController.signal);
+      expect(abortedBefore).toBe(false);
+      expect(abortedImmediately).toBe(true);
+      expect(observedReason).toBe(abortReason);
+      expect(slowProbeObservedClose).toBe(true);
+      expect(delayedResponseSent).toBe(false);
+      expect(slowProbeSocketClosedBeforeReply).toBe(true);
+      expect(Math.max(0, settledAt - abortedAt)).toBeLessThan(1_500);
+      expect(settledAt - startedAt).toBeLessThan(2_400);
       expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
     } finally {
+      fetchSpy.mockRestore();
       if (abortTimer !== null) {
         clearTimeout(abortTimer);
       }
@@ -1659,20 +1729,34 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R59-4] live-poll slow candidate server honors AbortSignal in <1000ms without blocking 1500ms (and probeAshtideHttp guards non-finite & overflowing timeoutMs)', async () => {
+  it('[R59-4][R73-5] live-poll slow candidate server honors AbortSignal before 2.5s slow sentinel (and probeAshtideHttp guards non-finite & overflowing timeoutMs)', async () => {
     let slowCandidateServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
     let childPid: number | null = null;
     let childConfirmedDead = false;
     const responseTimers: ReturnType<typeof setTimeout>[] = [];
     let abortTimer: ReturnType<typeof setTimeout> | null = null;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     try {
       let fakeRootResolved = '';
+      let candidatePort = 0;
       let probeRequests = 0;
       let ownershipProbeRequests = 0;
       let abortedAt = 0;
       const abortController = new AbortController();
+      const abortReason = new Error('r59-4 live-poll abort');
+      let inFlightSignal: AbortSignal | null = null;
+      let abortedBefore: boolean | null = null;
+      let abortedImmediately: boolean | null = null;
+      let observedReason: unknown = undefined;
+      let delayedResponseSent = false;
+      let slowProbeClosed = false;
+      let slowProbeSocketClosedBeforeReply = false;
+      let resolveSlowProbeClosed: (() => void) | null = null;
+      const slowProbeClosedPromise = new Promise<void>((resolveClosed) => {
+        resolveSlowProbeClosed = resolveClosed;
+      });
 
       const respondSibling200 = (res: ServerResponse): void => {
         try {
@@ -1695,12 +1779,38 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         if (probeRequests === 1) {
           if (abortTimer === null) {
             abortTimer = setTimeout(() => {
+              inFlightSignal = findLatestFetchSignalForPort(fetchSpy.mock.calls, candidatePort);
+              abortedBefore = inFlightSignal !== null ? inFlightSignal.aborted : null;
               abortedAt = Date.now();
-              abortController.abort(new Error('r59-4 live-poll abort'));
+              abortController.abort(abortReason);
+              abortedImmediately = inFlightSignal !== null ? inFlightSignal.aborted : null;
+              observedReason = inFlightSignal !== null ? inFlightSignal.reason : undefined;
             }, 50);
           }
-          // Delay longer than live-poll's 1500ms probe timeout so unpropagated AbortSignal stalls ~1500ms
-          const timer = setTimeout(() => respondSibling200(res), 2_000);
+          // [R73-5] Use 2500ms slow-response sentinel + deterministic socket-close / fetchSpy
+          // AbortSignal checks alongside <2400ms post-abort ceiling (tolerating stop()'s
+          // ownershipProbe + Windows synchronous taskkill while staying below the 2.5s sentinel).
+          const trackedRes = res as HttpResponseWithEvents;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          trackedRes.once('close', () => {
+            slowProbeClosed = true;
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (!trackedRes.writableEnded) {
+              slowProbeSocketClosedBeforeReply = true;
+            }
+            resolveSlowProbeClosed?.();
+          });
+          timer = setTimeout(() => {
+            timer = null;
+            if (slowProbeClosed || trackedRes.writableEnded) {
+              return;
+            }
+            delayedResponseSent = true;
+            respondSibling200(res);
+          }, 2_500);
           responseTimers.push(timer);
           return;
         }
@@ -1717,7 +1827,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         respondSibling200(res);
       });
 
-      const candidatePort = await slowCandidateServer.listen(0);
+      candidatePort = await slowCandidateServer.listen(0);
       fakeRoot = createFakeViteProjectRoot(
         [
           "const fs = require('node:fs');",
@@ -1744,12 +1854,21 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       if (resolvedHandle !== null) {
         await resolvedHandle.stop();
       }
+      const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 1_000);
       expect(resolvedHandle).toBeNull();
       expect(caughtError).not.toBeNull();
       expect(caughtError!.message).toContain('r59-4 live-poll abort');
       expect(abortedAt).toBeGreaterThan(0);
-      expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(1_000);
-      expect(rejectedAt - startedAt).toBeLessThan(4_000);
+      expect(inFlightSignal).not.toBeNull();
+      expect(inFlightSignal).not.toBe(abortController.signal);
+      expect(abortedBefore).toBe(false);
+      expect(abortedImmediately).toBe(true);
+      expect(observedReason).toBe(abortReason);
+      expect(slowProbeObservedClose).toBe(true);
+      expect(delayedResponseSent).toBe(false);
+      expect(slowProbeSocketClosedBeforeReply).toBe(true);
+      expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(2_400);
+      expect(rejectedAt - startedAt).toBeLessThan(5_000);
       expect(ownershipProbeRequests).toBe(1);
 
       childPid = readChildPidMarker(fakeRoot);
@@ -1787,6 +1906,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(overflow32BitProbe.ok).toBe(true);
       expect(overflow32BitProbe.instanceId).toBe('qa-slow-live-sibling');
     } finally {
+      fetchSpy.mockRestore();
       if (abortTimer !== null) {
         clearTimeout(abortTimer);
       }
@@ -1808,21 +1928,37 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R60-5][R61-4] early-exit on idle explicit port fast-fails in <1800ms without stalling 2.5s grace window', async () => {
+  it('[R60-5][R61-4][R73-5] early-exit on idle explicit port fast-fails after child exit (<1500ms post-exit, bounded probes) without stalling 2.5s grace window', async () => {
     await withRetryableFreePort(async (targetPort) => {
       let fakeRoot: string | null = null;
       let childPid: number | null = null;
       let childConfirmedDead = false;
+      const probeTimestampsForPort: number[] = [];
+      const realFetch = globalThis.fetch;
+      const targetOrigin = `http://127.0.0.1:${targetPort}`;
+      const targetOriginPrefix = `${targetOrigin}/`;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const requestUrl = extractFetchRequestUrl(input);
+        if (
+          requestUrl !== null &&
+          (requestUrl === targetOrigin || requestUrl.startsWith(targetOriginPrefix))
+        ) {
+          probeTimestampsForPort.push(Date.now());
+        }
+        return realFetch(input, init);
+      });
 
       try {
         expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
 
+        const exitedAtMarkerFile = 'child-exited-at.txt';
         fakeRoot = createFakeViteProjectRoot(
           [
             "const fs = require('node:fs');",
             "const path = require('node:path');",
             `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
             "fs.writeSync(2, 'Fatal Vite config crash\\n');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(exitedAtMarkerFile)}), String(Date.now()), 'utf8');`,
             'process.exit(1);',
           ].join('\n'),
         );
@@ -1840,7 +1976,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           caughtError = err instanceof Error ? err : new Error(String(err));
         }
 
-        const elapsedMs = rejectedAt - startedAt;
         expect(caughtError).not.toBeNull();
         expect(caughtError!.message).toContain('Vite exited early with code 1');
         expect(caughtError!.message).toContain('Fatal Vite config crash');
@@ -1850,8 +1985,19 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         childConfirmedDead = await waitForProcessExit(childPid!);
         expect(childConfirmedDead).toBe(true);
         expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
-        expect(elapsedMs).toBeLessThan(1_800);
+
+        // [R73-5] Measure post-exit latency & post-exit HTTP probe count so cold Windows Node
+        // spawn time never flakes the fast-fail assertion while strictly catching a 2.5s stall.
+        const childExitedAt = Number(readFileSync(join(fakeRoot, exitedAtMarkerFile), 'utf8').trim());
+        expect(Number.isFinite(childExitedAt)).toBe(true);
+        expect(childExitedAt).toBeGreaterThanOrEqual(startedAt);
+        const postExitElapsedMs = Math.max(0, rejectedAt - childExitedAt);
+        const postExitProbeCount = probeTimestampsForPort.filter((ts) => ts >= childExitedAt).length;
+        expect(postExitProbeCount).toBeGreaterThanOrEqual(1);
+        expect(postExitProbeCount).toBeLessThanOrEqual(5);
+        expect(postExitElapsedMs).toBeLessThan(1_500);
       } finally {
+        fetchSpy.mockRestore();
         if (!childConfirmedDead) {
           if (childPid === null && fakeRoot !== null) {
             childPid = readChildPidMarker(fakeRoot);
@@ -3640,21 +3786,20 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R69-1] vite-qa.config.ts exports a lazy default factory and stays import-safe under invalid ASHTIDE_PHASER_MODE', () => {
+  it('[R69-1][R71-4] vite-qa.config.ts exports a lazy default factory, stays import-safe under invalid ASHTIDE_PHASER_MODE, and builds slim config when invoked', () => {
     const projectRoot = resolve(getProjectRoot());
-    const prevPhaserMode = process.env['ASHTIDE_PHASER_MODE'];
-    const prevBase = process.env['ASHTIDE_BASE'];
-    const prevQaPort = process.env['ASHTIDE_QA_PORT'];
-    const prevQaRoot = process.env['ASHTIDE_QA_ROOT'];
+    const restoreEnv = snapshotAndClearEnvKeys([
+      'ASHTIDE_PHASER_MODE',
+      'ASHTIDE_BASE',
+      'ASHTIDE_QA_PORT',
+      'ASHTIDE_QA_ROOT',
+      'ASHTIDE_QA_INSTANCE',
+    ]);
 
     try {
-      delete process.env['ASHTIDE_PHASER_MODE'];
-      delete process.env['ASHTIDE_BASE'];
-      delete process.env['ASHTIDE_QA_PORT'];
-      delete process.env['ASHTIDE_QA_ROOT'];
-
       expect(typeof viteQaConfig).toBe('function');
       const defaultQaConfig = viteQaConfig();
+      expect(defaultQaConfig.base).toBe('./');
       expect(defaultQaConfig.server.host).toBe('127.0.0.1');
       expect(defaultQaConfig.server.port).toBe(16786);
       expect(defaultQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
@@ -3663,57 +3808,98 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         resolve(process.cwd(), 'tools/release/phaser-slim.js'),
       );
     } finally {
-      if (prevPhaserMode === undefined) {
-        delete process.env['ASHTIDE_PHASER_MODE'];
-      } else {
-        process.env['ASHTIDE_PHASER_MODE'] = prevPhaserMode;
-      }
-      if (prevBase === undefined) {
-        delete process.env['ASHTIDE_BASE'];
-      } else {
-        process.env['ASHTIDE_BASE'] = prevBase;
-      }
-      if (prevQaPort === undefined) {
-        delete process.env['ASHTIDE_QA_PORT'];
-      } else {
-        process.env['ASHTIDE_QA_PORT'] = prevQaPort;
-      }
-      if (prevQaRoot === undefined) {
-        delete process.env['ASHTIDE_QA_ROOT'];
-      } else {
-        process.env['ASHTIDE_QA_ROOT'] = prevQaRoot;
-      }
+      restoreEnv();
     }
 
+    const strippedSubprocessEnvKeys = new Set<string>([
+      'ASHTIDE_PHASER_MODE',
+      'ASHTIDE_BASE',
+      'ASHTIDE_QA_PORT',
+      'ASHTIDE_QA_ROOT',
+      'ASHTIDE_QA_INSTANCE',
+      'NODE_OPTIONS',
+    ]);
     const childEnv: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
-      const upper = key.toUpperCase();
-      if (value !== undefined && upper !== 'ASHTIDE_PHASER_MODE' && upper !== 'ASHTIDE_BASE') {
+      if (value !== undefined && !strippedSubprocessEnvKeys.has(key.toUpperCase())) {
         childEnv[key] = value;
       }
     }
-    childEnv['ASHTIDE_PHASER_MODE'] = 'invalid-mode';
+    childEnv['ASHTIDE_PHASER_MODE'] = 'bogus';
 
-    const probe = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        "const mod = await import('./tools/playtest/vite-qa.config.ts'); await import('./tools/playtest/index.ts'); if (typeof mod.default !== 'function') { process.exit(2); } console.log('LAZY_IMPORT_OK');",
-      ],
-      {
-        cwd: projectRoot,
-        env: childEnv,
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 12_000,
-      },
-    );
-    expect(probe.error).toBeUndefined();
-    expect(probe.status).toBe(0);
+    const childScript = [
+      "const mod = await import('./tools/playtest/vite-qa.config.ts');",
+      "await import('./tools/playtest/index.ts');",
+      "if (typeof mod.default !== 'function') { console.error('default export is not a function'); process.exit(2); }",
+      "process.env['ASHTIDE_PHASER_MODE'] = 'slim';",
+      'const cfg = mod.default();',
+      "if (!cfg || typeof cfg !== 'object') { console.error('default factory did not return config object'); process.exit(3); }",
+      "if (cfg.base !== './') { console.error('unexpected base: ' + String(cfg.base)); process.exit(4); }",
+      "const hasSlimPlugin = Array.isArray(cfg.plugins) && cfg.plugins.some((p) => p && typeof p === 'object' && p.name === 'ashtide-phaser-slim-internals');",
+      "if (!hasSlimPlugin) { console.error('missing ashtide-phaser-slim-internals plugin'); process.exit(5); }",
+      "console.log('LAZY_IMPORT_OK');",
+    ].join(' ');
+
+    const probe = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], {
+      cwd: projectRoot,
+      env: childEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 25_000,
+    });
     const stdoutText = typeof probe.stdout === 'string' ? probe.stdout.trim() : '';
-    expect(stdoutText).toBe('LAZY_IMPORT_OK');
-  }, 15_000);
+    const stderrText = typeof probe.stderr === 'string' ? probe.stderr.trim() : '';
+    const diagnostics = `status=${String(probe.status)}, error=${probe.error?.message ?? 'none'}, stdout=${JSON.stringify(stdoutText)}, stderr=${JSON.stringify(stderrText)}`;
+    expect(probe.error, `lazy-import subprocess error (${diagnostics})`).toBeUndefined();
+    expect(probe.status, `lazy-import subprocess exited non-zero (${diagnostics})`).toBe(0);
+    expect(stdoutText, `unexpected lazy-import subprocess stdout (${diagnostics})`).toBe(
+      'LAZY_IMPORT_OK',
+    );
+  }, 35_000);
+
+  it('[R71-4] real Vite resolveConfig resolves lazy vite-qa.config.ts cleanly with base ./ and phaser-slim alias/plugin active', async () => {
+    const projectRoot = resolve(getProjectRoot());
+    const qaConfigFile = resolve(projectRoot, 'tools/playtest/vite-qa.config.ts');
+    const expectedSlimEntry = resolve(process.cwd(), 'tools/release/phaser-slim.js');
+    const restoreEnv = snapshotAndClearEnvKeys([
+      'ASHTIDE_PHASER_MODE',
+      'ASHTIDE_BASE',
+      'ASHTIDE_QA_PORT',
+      'ASHTIDE_QA_ROOT',
+      'ASHTIDE_QA_INSTANCE',
+    ]);
+
+    try {
+      const loaded = await loadConfigFromFile(
+        { command: 'serve', mode: 'development' },
+        qaConfigFile,
+      );
+      expect(loaded).not.toBeNull();
+      expect(loaded!.config.base).toBe('./');
+      expect(findPhaserSlimAlias(loaded!.config.resolve?.alias)?.replacement).toBe(
+        expectedSlimEntry,
+      );
+      expect(extractVitePluginNames(loaded!.config.plugins)).toContain(
+        'ashtide-phaser-slim-internals',
+      );
+
+      const resolved = await resolveConfig({ configFile: qaConfigFile }, 'serve');
+      // Vite normalizes relative base './' to '/' in serve mode (never leaking a subpath like '/ashtide/').
+      expect(resolved.base).toBe('/');
+      expect(findPhaserSlimAlias(resolved.resolve.alias)?.replacement).toBe(expectedSlimEntry);
+      expect(extractVitePluginNames(resolved.plugins)).toContain('ashtide-phaser-slim-internals');
+      expect(extractVitePluginNames(resolved.plugins)).toContain('ashtide-build-meta');
+      expect(resolved.define).toMatchObject(PHASER_SLIM_DEFINES);
+      expect(resolved.server.host).toBe('127.0.0.1');
+      expect(resolved.server.port).toBe(16786);
+      expect(resolved.server.strictPort).toBe(true);
+      expect(resolved.server.headers?.['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(resolved.server.headers?.['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      expect(resolved.server.headers?.[QA_ROOT_HEADER]).toBe(resolve(process.cwd()));
+    } finally {
+      restoreEnv();
+    }
+  }, 20_000);
 
   it('[R70-1] readGitMetadata tracks tools/release/ Phaser Slim runtime modules in gameDirty and gameTreeHash', () => {
     const repoDir = mkdtempSync(join(tmpdir(), 'ashtide-r70-release-gitmeta-'));
@@ -3857,4 +4043,145 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     ).toContain(releaseTreePrefix8);
     expect(realMeta.gameTreeHash!.endsWith(`-${releaseTreePrefix8}`)).toBe(true);
   }, 15_000);
+
+  it('[R71-2] ensureViteServer isolates spawned child env for ASHTIDE_BASE and ASHTIDE_PHASER_MODE with zero duplicate case-variant keys', async () => {
+    // 1. Direct helper verification with mixed-case duplicates and unrelated keys
+    const isolatedUnitEnv = buildQaViteChildEnv(
+      {
+        KEEP_UNRELATED: 'preserved',
+        OMIT_UNDEFINED: undefined,
+        ASHTIDE_BASE: '/ashtide/',
+        Ashtide_Base: '/other-base/',
+        ashtide_phaser_mode: 'full',
+        ASHTIDE_PHASER_MODE: 'full',
+        ashtide_qa_port: '29999',
+        Ashtide_Qa_Root: 'C:\\stale-root',
+        ashtide_qa_instance: 'stale-instance',
+      },
+      {
+        port: 16786,
+        qaRoot: 'C:\\worktree-root',
+        instanceId: 'qa-unit-inst',
+      },
+    );
+    expect(isolatedUnitEnv['KEEP_UNRELATED']).toBe('preserved');
+    expect('OMIT_UNDEFINED' in isolatedUnitEnv).toBe(false);
+    expect(
+      Object.entries(isolatedUnitEnv).filter(([key]) => key.toUpperCase() === 'ASHTIDE_BASE'),
+    ).toEqual([['ASHTIDE_BASE', './']]);
+    expect(
+      Object.entries(isolatedUnitEnv).filter(
+        ([key]) => key.toUpperCase() === 'ASHTIDE_PHASER_MODE',
+      ),
+    ).toEqual([['ASHTIDE_PHASER_MODE', 'slim']]);
+    expect(
+      Object.entries(isolatedUnitEnv).filter(([key]) => key.toUpperCase() === 'ASHTIDE_QA_PORT'),
+    ).toEqual([['ASHTIDE_QA_PORT', '16786']]);
+    expect(
+      Object.entries(isolatedUnitEnv).filter(([key]) => key.toUpperCase() === 'ASHTIDE_QA_ROOT'),
+    ).toEqual([['ASHTIDE_QA_ROOT', 'C:\\worktree-root']]);
+    expect(
+      Object.entries(isolatedUnitEnv).filter(
+        ([key]) => key.toUpperCase() === 'ASHTIDE_QA_INSTANCE',
+      ),
+    ).toEqual([['ASHTIDE_QA_INSTANCE', 'qa-unit-inst']]);
+
+    // 2. Real ensureViteServer child spawn under contaminated parent process.env
+    const restoreEnv = snapshotAndClearEnvKeys([
+      'ASHTIDE_BASE',
+      'ASHTIDE_PHASER_MODE',
+      'ASHTIDE_QA_PORT',
+      'ASHTIDE_QA_ROOT',
+      'ASHTIDE_QA_INSTANCE',
+    ]);
+    let fakeRoot: string | null = null;
+    let handle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+    let childPid: number | null = null;
+    let childConfirmedDead = false;
+
+    try {
+      process.env['ASHTIDE_BASE'] = '/ashtide/';
+      process.env['ashtide_phaser_mode'] = 'full';
+      process.env['ashtide_qa_port'] = '29999';
+      process.env['ashtide_qa_root'] = 'C:\\stale-qa-root';
+      process.env['ashtide_qa_instance'] = 'stale-qa-instance';
+
+      const envDumpFile = 'child-env.json';
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const http = require('node:http');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(envDumpFile)}), JSON.stringify(Object.entries(process.env)), 'utf8');`,
+          'const server = http.createServer((_req, res) => {',
+          '  res.writeHead(200, {',
+          "    Connection: 'close',",
+          "    'Content-Type': 'text/html; charset=utf-8',",
+          "    'Cross-Origin-Opener-Policy': 'same-origin',",
+          "    'Cross-Origin-Embedder-Policy': 'require-corp',",
+          "    'X-Ashtide-Qa-Root': process.env['ASHTIDE_QA_ROOT'] || '',",
+          "    'X-Ashtide-Qa-Instance': process.env['ASHTIDE_QA_INSTANCE'] || '',",
+          '  });',
+          `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
+          '});',
+          "server.listen(0, '127.0.0.1', () => {",
+          '  const addr = server.address();',
+          "  process.stdout.write('  Local:   http://127.0.0.1:' + addr.port + '/\\n');",
+          '});',
+        ].join('\n'),
+      );
+
+      handle = await ensureViteServer(fakeRoot, 0);
+      expect(handle.ownedByUs).toBe(true);
+      childPid = handle.pid;
+
+      const rawEntries: unknown = JSON.parse(readFileSync(join(fakeRoot, envDumpFile), 'utf8'));
+      expect(Array.isArray(rawEntries)).toBe(true);
+      const envEntries = (rawEntries as unknown[]).filter(
+        (item): item is readonly [string, string] =>
+          Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string',
+      );
+
+      const baseEntries = envEntries.filter(([key]) => key.toUpperCase() === 'ASHTIDE_BASE');
+      const phaserEntries = envEntries.filter(
+        ([key]) => key.toUpperCase() === 'ASHTIDE_PHASER_MODE',
+      );
+      const qaPortEntries = envEntries.filter(([key]) => key.toUpperCase() === 'ASHTIDE_QA_PORT');
+      const qaRootEntries = envEntries.filter(([key]) => key.toUpperCase() === 'ASHTIDE_QA_ROOT');
+      const qaInstanceEntries = envEntries.filter(
+        ([key]) => key.toUpperCase() === 'ASHTIDE_QA_INSTANCE',
+      );
+
+      expect(baseEntries).toEqual([['ASHTIDE_BASE', './']]);
+      expect(phaserEntries).toEqual([['ASHTIDE_PHASER_MODE', 'slim']]);
+      expect(qaPortEntries).toEqual([['ASHTIDE_QA_PORT', '0']]);
+      expect(qaRootEntries).toEqual([['ASHTIDE_QA_ROOT', resolve(fakeRoot)]]);
+      expect(qaInstanceEntries).toHaveLength(1);
+      expect(qaInstanceEntries[0]?.[0]).toBe('ASHTIDE_QA_INSTANCE');
+      expect(qaInstanceEntries[0]?.[1]).toMatch(/^qa-/);
+
+      await handle.stop();
+      handle = null;
+      if (childPid !== null) {
+        childConfirmedDead = await waitForProcessExit(childPid);
+      }
+    } finally {
+      restoreEnv();
+      if (handle !== null) {
+        await handle.stop();
+      }
+      if (!childConfirmedDead) {
+        if (childPid === null && fakeRoot !== null) {
+          childPid = readChildPidMarker(fakeRoot);
+        }
+        if (childPid !== null) {
+          killProcessTree(childPid);
+        }
+      }
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
 });
