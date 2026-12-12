@@ -1560,4 +1560,73 @@ describe('DenseDamageAggregator', () => {
     expect(traceA).toContain('W:1:64:-1:72:1');
     expect(traceA).toContain('W:2:20:29:119:3');
   });
+
+  it('[R18-AUD-2] conserves 100% damage when finite extreme coordinates overflow distSq to Infinity', () => {
+    const agg = new DenseDamageAggregator({
+      maxEmitPerFlush: 2,
+      denseActiveThreshold: 0,
+      clusterRadiusPx: 40,
+    });
+    const emitted = agg.aggregateBatch(
+      [
+        makeHit({ x: -1e200, y: 0, damage: 10, isCrit: false, armorMitigated: false }),
+        makeHit({ x: 0, y: 0, damage: 20, isCrit: false, armorMitigated: false }),
+        makeHit({ x: 1e200, y: 0, damage: 30, isCrit: false, armorMitigated: false }),
+      ],
+      20,
+    );
+    expect(emitted).toHaveLength(2);
+    const totalDamage = emitted.reduce((sum, item) => sum + item.damage, 0);
+    const totalHits = emitted.reduce((sum, item) => sum + item.hitCount, 0);
+    expect(totalDamage, '[R18-AUD-2] overflow bucket must fold into a kept bucket (10+20+30=60)').toBe(60);
+    expect(totalHits).toBe(3);
+
+    // Pool saturation (> MAX_BUCKETS) with overflowing pairwise distSq must still compact and conserve all damage
+    const fullPoolAgg = new DenseDamageAggregator({
+      maxEmitPerFlush: 3,
+      denseActiveThreshold: 0,
+      clusterRadiusPx: 40,
+    });
+    const saturatedHits: DamageNumberSpawnParams[] = [];
+    let expectedSum = 0;
+    for (let i = 0; i < MAX_BUCKETS + 2; i += 1) {
+      const dmg = 10 + i;
+      expectedSum += dmg;
+      saturatedHits.push(
+        makeHit({
+          x: i % 2 === 0 ? -1e200 - i * 1e198 : 1e200 + i * 1e198,
+          y: 0,
+          damage: dmg,
+          isCrit: false,
+          armorMitigated: false,
+        }),
+      );
+    }
+    // Late crit forces compactClosestSameTierPair when pool is full
+    saturatedHits.push(makeHit({ x: 0, y: 0, damage: 99, isCrit: true, armorMitigated: false }));
+    expectedSum += 99;
+    const saturatedOut = fullPoolAgg.aggregateBatch(saturatedHits, 24);
+    expect(saturatedOut.reduce((sum, item) => sum + item.damage, 0)).toBe(expectedSum);
+
+    // [RedTeam P1] Extreme +-1e308 coordinates must keep centroids finite (no Infinity/NaN out.x or distSq=NaN lock-in)
+    const extremeAgg = new DenseDamageAggregator({
+      maxEmitPerFlush: 1,
+      denseActiveThreshold: 0,
+      clusterRadiusPx: 40,
+    });
+    const extremeOut = extremeAgg.aggregateBatch(
+      [
+        makeHit({ x: -1e308, y: -1e308, damage: 25, entityX: -1e308, entityY: -1e308, entityRadius: 15 }),
+        makeHit({ x: 1e308, y: 1e308, damage: 15, entityX: 1e308, entityY: 1e308, entityRadius: 15 }),
+        makeHit({ x: 0, y: 0, damage: 10, entityX: 0, entityY: 0, entityRadius: 15 }),
+      ],
+      20,
+    );
+    expect(extremeOut).toHaveLength(1);
+    expect(extremeOut[0]?.damage).toBe(50);
+    expect(Number.isFinite(extremeOut[0]?.x), '[RedTeam P1] merged +-1e308 centroid x must be finite').toBe(true);
+    expect(Number.isFinite(extremeOut[0]?.y), '[RedTeam P1] merged +-1e308 centroid y must be finite').toBe(true);
+    expect(Number.isFinite(extremeOut[0]?.entityX), '[RedTeam P1] merged +-1e308 entityX must be finite').toBe(true);
+    expect(Number.isFinite(extremeOut[0]?.entityY), '[RedTeam P1] merged +-1e308 entityY must be finite').toBe(true);
+  });
 });

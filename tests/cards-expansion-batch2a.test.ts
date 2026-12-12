@@ -491,6 +491,26 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(q85).toEqual({ vented: 22, dmg: expect.closeTo(69.7, 2), endHeat: 63 });
     expect(q85.vented > q70.vented && q70.vented > q60.vented && q85.dmg > q60.dmg).toBe(true);
 
+    // 4c. [R29-AUD-3] Zero/non-finite runtime quench timer overrides must fall back to QUENCH_CFG (288t CD, 42t recovery, 96t slow)
+    for (const badVal of [0, Number.NaN, Number.POSITIVE_INFINITY] as const) {
+      sim.expansionMods!.quenchCooldownTicks = 0;
+      sim.expansionMods!.quenchRecoveryTicks = 0;
+      sim.expansionMods!.quenchCooldownResetTicks = badVal;
+      sim.expansionMods!.quenchRecoveryDurationTicks = badVal;
+      sim.expansionMods!.quenchSlowDurationTicks = badVal;
+      sim.turret.throttleTier = 2;
+      sim.turret.heat = 80;
+      const target = makeTestAsher({ id: 23990, x: TURRET_X, y: 700, hp: 500, maxHp: 500 });
+      sim.ashers = [target];
+      stepSim(sim, { aimX: TURRET_X, aimY: 600, holdFire: false, throttleTier: 0 });
+      expect(sim.expansionMods!.quenchCooldownTicks, `badVal=${String(badVal)} CD`).toBe(288);
+      expect(sim.expansionMods!.quenchRecoveryTicks, `badVal=${String(badVal)} recovery`).toBe(42);
+      expect(target.quenchSlowTicksLeft, `badVal=${String(badVal)} slowTicks`).toBe(96);
+    }
+    sim.expansionMods!.quenchCooldownResetTicks = 288;
+    sim.expansionMods!.quenchRecoveryDurationTicks = 42;
+    sim.expansionMods!.quenchSlowDurationTicks = 96;
+
     // 5. Balanced Tier 0 fire-rate tradeoff: Tier 0 drops from baseline 0.65x to 0.55x (11 shots vs 13 in 2.0s), while Tier 1/2/3 stay untouched outside recovery!
     const rateBaseline = createSimState(2302, {
       turretSpec: { ...baseSpec, fireRate: 10, maxHeat: 10_000, heatPerShot: 0 },

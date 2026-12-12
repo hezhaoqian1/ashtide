@@ -26,6 +26,7 @@ import type {
   PlaytestGameplayMetrics,
   PlaytestMode,
   PlaytestRunReport,
+  PlaytestSimPhase,
   PolicyPairGateAlarm,
   PolicyPairGateEvaluation,
   TideTimelineEntry,
@@ -36,8 +37,15 @@ export function roundMetric(value: number, decimals = 3): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
-  const factor = 10 ** decimals;
-  const rounded = Math.round(value * factor) / factor;
+  const safeDecimals = Number.isFinite(decimals)
+    ? Math.min(12, Math.max(0, Math.trunc(decimals)))
+    : 3;
+  const factor = 10 ** safeDecimals;
+  const scaled = value * factor;
+  if (!Number.isFinite(scaled)) {
+    return value === 0 ? 0 : value;
+  }
+  const rounded = Math.round(scaled) / factor;
   return rounded === 0 ? 0 : rounded;
 }
 
@@ -50,11 +58,16 @@ function pickPercentile(sorted: readonly number[], percentile: number): number {
   const highIndex = Math.ceil(rank);
   const low = sorted[lowIndex] ?? 0;
   const high = sorted[highIndex] ?? low;
-  if (lowIndex === highIndex) {
+  if (lowIndex === highIndex || low === high) {
     return low;
   }
   const weight = rank - lowIndex;
-  return low + (high - low) * weight;
+  const diff = high - low;
+  if (Number.isFinite(diff)) {
+    return low + diff * weight;
+  }
+  const blended = low * (1 - weight) + high * weight;
+  return blended < low ? low : blended > high ? high : blended;
 }
 
 export function computePercentiles(samples: readonly number[]): PercentileStats {
@@ -82,14 +95,16 @@ export function computePercentiles(samples: readonly number[]): PercentileStats 
     };
   }
   finite.sort((a, b) => a - b);
-  let sum = 0;
+  let mean = 0;
   for (let i = 0; i < finite.length; i += 1) {
-    sum += finite[i] ?? 0;
+    const v = finite[i] ?? 0;
+    const delta = v - mean;
+    mean += Number.isFinite(delta) ? delta / (i + 1) : v / (i + 1) - mean / (i + 1);
   }
   return {
     count: finite.length,
     min: roundMetric(finite[0] ?? 0),
-    avg: roundMetric(sum / finite.length),
+    avg: roundMetric(mean),
     p50: roundMetric(pickPercentile(finite, 50)),
     p95: roundMetric(pickPercentile(finite, 95)),
     p99: roundMetric(pickPercentile(finite, 99)),
@@ -100,6 +115,15 @@ export function computePercentiles(samples: readonly number[]): PercentileStats 
 export const DEFAULT_P50_WARN_THRESHOLD_RATIO = 0.15;
 export const DEFAULT_TAIL_P95_WARN_THRESHOLD_RATIO = 0.25;
 export const DEFAULT_TAIL_P99_WARN_THRESHOLD_RATIO = 0.35;
+
+const VALID_PLAYTEST_SIM_PHASES: ReadonlySet<string> = new Set<PlaytestSimPhase>([
+  'combat',
+  'intermission',
+  'upgrade',
+  'boss_intro',
+  'victory',
+  'defeat',
+]);
 
 export interface ComparableMultiRunSpreadOptions {
   readonly tailP95WarnThresholdRatio?: number;
@@ -201,7 +225,11 @@ export function evaluateMultiRunSpread(
   const hasNonPositive = minRaw <= 0;
   let spreadRatio: number;
   if (medianRaw > 0) {
-    spreadRatio = roundMetric((maxRaw - minRaw) / medianRaw, 4);
+    const diff = maxRaw - minRaw;
+    const rawRatio = Number.isFinite(diff)
+      ? diff / medianRaw
+      : maxRaw / medianRaw - minRaw / medianRaw;
+    spreadRatio = Number.isFinite(rawRatio) ? roundMetric(rawRatio, 4) : Number.POSITIVE_INFINITY;
   } else if (finite.length >= 2 && maxRaw > minRaw) {
     spreadRatio = Number.POSITIVE_INFINITY;
   } else {
@@ -1107,6 +1135,20 @@ export function validateCoreSingleRunProvenance(
   const ownFinalTick = readOwnField(g, 'finalTick');
   const validFinalTick = isValidNonNegativeInt(ownFinalTick) && Number.isSafeInteger(ownFinalTick);
   const ownStartTide = readOwnField(g, 'startTide');
+  const ownRequestedStartTide = readOwnField(g, 'requestedStartTide');
+  const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
+  const validEffectiveStartTide =
+    typeof rawEffectiveStartTide === 'number' &&
+    Number.isSafeInteger(rawEffectiveStartTide) &&
+    rawEffectiveStartTide >= 2;
+  const validJumpStartTide =
+    typeof ownStartTide === 'number' &&
+    Number.isSafeInteger(ownStartTide) &&
+    ownStartTide >= 2 &&
+    ownStartTide <= Math.max(20, validFinalTide ? ownFinalTide : 20);
+  const maxAllowedRunTide = validFinalTide
+    ? Math.max(ownFinalTide, validJumpStartTide ? ownStartTide : 0)
+    : null;
 
   if (ownMode === 'stress') {
     if (ownOutcome !== 'stress_complete') {
@@ -1241,20 +1283,14 @@ export function validateCoreSingleRunProvenance(
     );
   }
 
-  // [R65-7] Validate every screenshot record (own fields, unique non-empty key, non-empty path & phase,
-  // shared MIN_VALID_SCREENSHOT_BYTES with safe integer check, frame <= renderedFrames, tick <= finalTick, tide <= max(finalTide, validStartTide))
+  // [R65-7 / R68-3] Validate every screenshot record (own fields, unique non-empty key, non-empty path,
+  // valid PlaytestSimPhase whitelist, shared MIN_VALID_SCREENSHOT_BYTES with safe integer check,
+  // frame <= renderedFrames, tick <= finalTick, tide in [effectiveStartTide, max(finalTide, validStartTide)],
+  // and required "final" screenshot key when screenshotsEnabled && renderedFrames > 0)
   if (Array.isArray(ownScreenshots) && ownScreenshots.length > 0) {
     const seenShotKeys = new Set<string>();
     const maxShotErrorEntries = 8;
     let badShotEntryCount = 0;
-    const validJumpStartTide =
-      typeof ownStartTide === 'number' &&
-      Number.isSafeInteger(ownStartTide) &&
-      ownStartTide >= 2 &&
-      ownStartTide <= Math.max(20, validFinalTide ? ownFinalTide : 20);
-    const maxAllowedShotTide = validFinalTide
-      ? Math.max(ownFinalTide, validJumpStartTide ? ownStartTide : 0)
-      : null;
     for (let si = 0; si < ownScreenshots.length; si += 1) {
       if (badShotEntryCount >= maxShotErrorEntries) {
         break;
@@ -1295,9 +1331,9 @@ export function validateCoreSingleRunProvenance(
         entryBad = true;
       }
       const shotPhase = readOwnExactNonBlankString(shot, 'phase');
-      if (shotPhase === null) {
+      if (shotPhase === null || !VALID_PLAYTEST_SIM_PHASES.has(shotPhase)) {
         issues.push(
-          `${label}: screenshots[${si}].phase=${formatSafeValue(readOwnField(shot, 'phase'))} (must be non-empty trimmed string)`,
+          `${label}: screenshots[${si}].phase=${formatSafeValue(readOwnField(shot, 'phase'))} (must be valid PlaytestSimPhase: combat|intermission|upgrade|boss_intro|victory|defeat)`,
         );
         entryBad = true;
       }
@@ -1343,15 +1379,35 @@ export function validateCoreSingleRunProvenance(
           `${label}: screenshots[${si}].tide=${formatSafeValue(shotTide)} (must be positive safe integer)`,
         );
         entryBad = true;
-      } else if (maxAllowedShotTide !== null && shotTide > maxAllowedShotTide) {
+      } else if (maxAllowedRunTide !== null && shotTide > maxAllowedRunTide) {
         issues.push(
-          `${label}: screenshots[${si}].tide=${shotTide} exceeds max allowed tide ${maxAllowedShotTide} (finalTide=${ownFinalTide}, startTide=${formatSafeValue(ownStartTide ?? null)})`,
+          `${label}: screenshots[${si}].tide=${shotTide} exceeds max allowed tide ${maxAllowedRunTide} (finalTide=${ownFinalTide}, startTide=${formatSafeValue(ownStartTide ?? null)})`,
+        );
+        entryBad = true;
+      } else if (validEffectiveStartTide && shotTide < rawEffectiveStartTide) {
+        issues.push(
+          `${label}: screenshots[${si}].tide=${shotTide} is below effective startTide=${rawEffectiveStartTide}`,
         );
         entryBad = true;
       }
       if (entryBad) {
         badShotEntryCount += 1;
       }
+    }
+    if (
+      badShotEntryCount < maxShotErrorEntries &&
+      envScreenshotsEnabled === true &&
+      validGameplayRenderedFrames &&
+      rawGameplayRenderedFrames > 0 &&
+      (ownOutcome === 'victory' ||
+        ownOutcome === 'defeat' ||
+        ownOutcome === 'stress_complete' ||
+        ownOutcome === 'timeout') &&
+      !seenShotKeys.has('final')
+    ) {
+      issues.push(
+        `${label}: screenshots is missing required "final" screenshot (environment.screenshotsEnabled=true, renderedFrames=${rawGameplayRenderedFrames}, outcome=${ownOutcome})`,
+      );
     }
   }
 
@@ -1764,12 +1820,6 @@ export function validateCoreSingleRunProvenance(
       );
     }
     const scanLen = Math.min(rawCombatLongTasks.length, maxCombatLongTasksCap);
-    const ownRequestedStartTide = readOwnField(g, 'requestedStartTide');
-    const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
-    const validEffectiveStartTide =
-      typeof rawEffectiveStartTide === 'number' &&
-      Number.isSafeInteger(rawEffectiveStartTide) &&
-      rawEffectiveStartTide >= 2;
     let allEntriesValid = true;
     let maxEntryDurationMs = 0;
     for (let lti = 0; lti < scanLen; lti += 1) {
@@ -2411,6 +2461,35 @@ export function validateCoreSingleRunProvenance(
     issues.push(
       `${label}: gameplay.peakConcurrentByTide must be a plain object (got ${formatSafeValue(ownPeakConcurrentByTide)})`,
     );
+  } else {
+    // [R68-4] Reverse full-key validation of gameplay.peakConcurrentByTide (canonical tide keys,
+    // non-negative integer values, and own-property membership in performance.perfByTide)
+    const peakKeys = Object.keys(ownPeakConcurrentByTide);
+    const perfByTideIsPlain = isPlainObject(rawPerfByTide);
+    for (let pi = 0; pi < peakKeys.length; pi += 1) {
+      const peakKey = peakKeys[pi]!;
+      const peakVal: unknown = ownPeakConcurrentByTide[peakKey];
+      const validPeakKey = /^[1-9]\d*$/.test(peakKey);
+      if (!validPeakKey) {
+        issues.push(
+          `${label}: gameplay.peakConcurrentByTide key "${peakKey}" is invalid (must be canonical positive-integer string /^[1-9]\\d*$/)`,
+        );
+      }
+      if (!isValidNonNegativeInt(peakVal)) {
+        issues.push(
+          `${label}: gameplay.peakConcurrentByTide[${peakKey}]=${formatSafeValue(peakVal)} (must be finite non-negative integer)`,
+        );
+      }
+      if (
+        validPeakKey &&
+        perfByTideIsPlain &&
+        !Object.prototype.hasOwnProperty.call(rawPerfByTide, peakKey)
+      ) {
+        issues.push(
+          `${label}: gameplay.peakConcurrentByTide[${peakKey}]=${formatSafeValue(peakVal)} has no matching own tide entry in performance.perfByTide`,
+        );
+      }
+    }
   }
   if (!isPlainObject(rawPerfByTide)) {
     issues.push(
@@ -2736,7 +2815,37 @@ export function validateCoreSingleRunProvenance(
     }
   }
 
-  // [R52-4d / R52-B R2 NB-1 / R60-8 / R64-8 / R65-6] Complete heap evidence chain validation
+  // [R52-4d / R52-B R2 NB-1 / R60-8 / R64-8 / R65-6 / R68-2] Complete heap evidence chain validation
+  const rawCdpJsHeapUsedMb: unknown = readOwnField(p, 'cdpJsHeapUsedMb');
+  const rawCdpJsHeapTotalMb: unknown = readOwnField(p, 'cdpJsHeapTotalMb');
+  const hasValidCdpHeapUsed =
+    typeof rawCdpJsHeapUsedMb === 'number' &&
+    Number.isFinite(rawCdpJsHeapUsedMb) &&
+    rawCdpJsHeapUsedMb >= 0;
+  const hasValidCdpHeapTotal =
+    typeof rawCdpJsHeapTotalMb === 'number' &&
+    Number.isFinite(rawCdpJsHeapTotalMb) &&
+    rawCdpJsHeapTotalMb >= 0;
+  if (rawCdpJsHeapUsedMb !== null && !hasValidCdpHeapUsed) {
+    issues.push(
+      `${label}: performance.cdpJsHeapUsedMb=${formatSafeValue(rawCdpJsHeapUsedMb)} (must be finite non-negative number or null)`,
+    );
+  }
+  if (rawCdpJsHeapTotalMb !== null && !hasValidCdpHeapTotal) {
+    issues.push(
+      `${label}: performance.cdpJsHeapTotalMb=${formatSafeValue(rawCdpJsHeapTotalMb)} (must be finite non-negative number or null)`,
+    );
+  }
+  if (
+    hasValidCdpHeapUsed &&
+    hasValidCdpHeapTotal &&
+    roundMetric(rawCdpJsHeapUsedMb - rawCdpJsHeapTotalMb, 6) > 0.05
+  ) {
+    issues.push(
+      `${label}: performance.cdpJsHeapUsedMb=${rawCdpJsHeapUsedMb} exceeds performance.cdpJsHeapTotalMb=${rawCdpJsHeapTotalMb} (tol=0.05MB)`,
+    );
+  }
+
   const postGcStart: unknown = readOwnField(p, 'cdpPostGcStartMb');
   const postGcEnd: unknown = readOwnField(p, 'cdpPostGcEndMb');
   const retainedDelta: unknown = readOwnField(p, 'cdpRetainedDeltaMb');
@@ -2841,6 +2950,7 @@ export function validateCoreSingleRunProvenance(
   const validateHeapTimelineArray = (
     rawTimeline: unknown,
     fieldName: string,
+    opts?: { readonly requireTide?: boolean },
   ): {
     readonly isArray: boolean;
     readonly valid: boolean;
@@ -2853,6 +2963,7 @@ export function validateCoreSingleRunProvenance(
       );
       return { isArray: false, valid: false, length: 0, points: [] };
     }
+    const requireTide = opts?.requireTide === true;
     const points: Array<{ readonly frame: number; readonly usedMb: number }> = [];
     let prevFrame: number | null = null;
     for (let hi = 0; hi < rawTimeline.length; hi += 1) {
@@ -2886,6 +2997,26 @@ export function validateCoreSingleRunProvenance(
         );
         return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
       }
+      if (requireTide || Object.prototype.hasOwnProperty.call(entry, 'tide')) {
+        const tide = readOwnField(entry, 'tide');
+        if (
+          typeof tide !== 'number' ||
+          !Number.isSafeInteger(tide) ||
+          tide < 1 ||
+          tide > MAX_ENDLESS_TIDE_CAP
+        ) {
+          issues.push(
+            `${label}: performance.${fieldName}[${hi}].tide=${formatSafeValue(tide)} (must be positive safe integer in [1, ${MAX_ENDLESS_TIDE_CAP}])`,
+          );
+          return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+        }
+        if (maxAllowedRunTide !== null && tide > maxAllowedRunTide) {
+          issues.push(
+            `${label}: performance.${fieldName}[${hi}].tide=${tide} exceeds max allowed tide ${maxAllowedRunTide} (finalTide=${ownFinalTide}, startTide=${formatSafeValue(ownStartTide ?? null)})`,
+          );
+          return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+        }
+      }
       const usedMb = readOwnField(entry, 'usedMb');
       if (typeof usedMb !== 'number' || !Number.isFinite(usedMb) || usedMb < 0) {
         issues.push(
@@ -2899,11 +3030,53 @@ export function validateCoreSingleRunProvenance(
     return { isArray: true, valid: true, length: rawTimeline.length, points };
   };
 
-  const heapTlResult = validateHeapTimelineArray(readOwnField(p, 'heapTimeline'), 'heapTimeline');
+  const heapTlResult = validateHeapTimelineArray(readOwnField(p, 'heapTimeline'), 'heapTimeline', {
+    requireTide: false,
+  });
   const cdpHeapTlResult = validateHeapTimelineArray(
     readOwnField(p, 'cdpHeapTimeline'),
     'cdpHeapTimeline',
+    { requireTide: true },
   );
+
+  // [R68-2] Cross-check cdpHeapTimeline endpoints against post-GC start/end baselines (#320 R65-1)
+  if (cdpHeapTlResult.valid) {
+    const cdpPts = cdpHeapTlResult.points;
+    if (hasValidStart && validStartFrame !== null) {
+      if (cdpPts.length === 0) {
+        issues.push(
+          `${label}: performance.cdpHeapTimeline is empty while cdpPostGcStartMb=${postGcStart} at cdpPostGcStartFrame=${validStartFrame} is finite`,
+        );
+      } else {
+        const firstPt = cdpPts[0]!;
+        if (
+          firstPt.frame !== validStartFrame ||
+          roundMetric(Math.abs(firstPt.usedMb - postGcStart), 6) > 0.05
+        ) {
+          issues.push(
+            `${label}: performance.cdpHeapTimeline[0]=(frame=${firstPt.frame}, usedMb=${firstPt.usedMb}) mismatches cdpPostGcStart=(frame=${validStartFrame}, usedMb=${postGcStart}, tol=0.05MB)`,
+          );
+        }
+      }
+    }
+    if (hasValidEnd && validEndFrame !== null) {
+      if (cdpPts.length === 0) {
+        issues.push(
+          `${label}: performance.cdpHeapTimeline is empty while cdpPostGcEndMb=${postGcEnd} at cdpPostGcEndFrame=${validEndFrame} is finite`,
+        );
+      } else {
+        const lastPt = cdpPts[cdpPts.length - 1]!;
+        if (
+          lastPt.frame !== validEndFrame ||
+          roundMetric(Math.abs(lastPt.usedMb - postGcEnd), 6) > 0.05
+        ) {
+          issues.push(
+            `${label}: performance.cdpHeapTimeline[${cdpPts.length - 1}]=(frame=${lastPt.frame}, usedMb=${lastPt.usedMb}) mismatches cdpPostGcEnd=(frame=${validEndFrame}, usedMb=${postGcEnd}, tol=0.05MB)`,
+          );
+        }
+      }
+    }
+  }
 
   const ownHeapSummarySource = readOwnField(p, 'heapSummarySource');
   const validHeapSummarySource =

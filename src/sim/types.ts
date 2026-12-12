@@ -869,7 +869,7 @@ export interface ExpansionCardModifiers {
   shredResonanceMaxBaseCapMult?: number; shredResonanceCooldownResetTicks?: number; shredResonanceCooldownTicks?: number;
   shredResonanceMitigationReduction?: number; shredResonanceDebuffTicks?: number; shredResonanceSoftTargetMult?: number;
   hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
-  bulkheadPostTriggerCoolMult?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
+  bulkheadPostTriggerCoolMult?: number; bulkheadMinHullLossRatio?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
   bulkheadCoolPenaltyActive?: boolean;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
@@ -1293,6 +1293,8 @@ export interface SimState {
   vacuumLanes?: VacuumSlipstreamLane[];
   cinderlets?: CinderletMine[];
   enableUpgrades: boolean;
+  enableOnboardingT1Draft?: boolean;
+  enableOnboardingT3Draft?: boolean;
   appliedUpgrades: string[];
   ownedTuningCounts: Record<string, number>;
   killHeatRefund: number;
@@ -1317,6 +1319,8 @@ export interface CreateSimOptions {
   readonly clearHealAmount?: number;
   readonly baseArmorShred?: number;
   readonly enableUpgrades?: boolean;
+  readonly enableOnboardingT1Draft?: boolean;
+  readonly enableOnboardingT3Draft?: boolean;
   readonly startTide?: number;
   readonly tideProvider?: TideProvider;
   readonly upgradeCards?: readonly AnyUpgradeCardDef[];

@@ -1,10 +1,15 @@
-import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import {
+  ALL_CARD_BY_ID,
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
+} from '../data/cardsExpansion.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
   META_CARD_UNLOCK_BY_ID,
   META_GATED_CARD_IDS,
+  META_TURRET_UNLOCK_BY_ID,
   STARTER_CARD_IDS,
   STARTER_TURRET_ID,
   STARTER_TURRET_IDS,
@@ -33,11 +38,23 @@ export const META_SAVE_FUTURE_BACKUP_KEY = 'ashtide.meta.save.future.bak';
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
+function isKnownCanonicalCardId(id: string): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id) ||
+    Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id) ||
+    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
+  );
+}
+
 const STARTER_TURRET_ID_SET: ReadonlySet<TurretId> = new Set(STARTER_TURRET_IDS);
 const STARTER_CARD_ID_SET: ReadonlySet<string> = new Set(STARTER_CARD_IDS);
-const NON_META_CANONICAL_CARD_COUNT = Object.keys(ALL_CARD_BY_ID).filter(
-  (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
-).length;
+const NON_META_CANONICAL_CARD_COUNT = [
+  ...new Set([
+    ...Object.keys(ALL_CARD_BY_ID),
+    ...Object.keys(BATCH3A_CARD_BY_ID),
+    ...Object.keys(BATCH3B_CARD_BY_ID),
+  ]),
+].filter((id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)).length;
 
 const RECOGNIZED_SAVE_DATA_KEYS: ReadonlySet<string> = new Set([
   'ash',
@@ -167,7 +184,7 @@ function collectValidCards(
           if (STARTER_CARD_ID_SET.has(trimmed)) {
             seenStarterSet.add(trimmed);
           }
-        } else if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, trimmed)) {
+        } else if (isKnownCanonicalCardId(trimmed)) {
           canonicalCardSet.add(trimmed);
           anyKnown = true;
         } else {
@@ -2244,6 +2261,68 @@ function hasStrictlyNewerMetaPurchase(
     }
   }
   return false;
+}
+
+/**
+ * Sums the exact catalog Ash cost of all purchases present in `newer` that are absent in `older`
+ * (higher bonus levels, new non-starter turrets, and new `META_GATED_CARD_IDS` cards).
+ * Used to bound corrupted-save lower-Ash acceptance so a zero-spend progression bump or small
+ * purchase with a corrupted `ash: 0` can never wipe verified Ash beyond actual catalog spend.
+ */
+export function computeNewMetaPurchaseCatalogCost(
+  older: MetaSaveData,
+  newer: MetaSaveData,
+): number {
+  let totalCost = 0;
+  for (let i = 0; i < META_BONUS_IDS.length; i += 1) {
+    const id = META_BONUS_IDS[i]!;
+    const def = META_BONUS_BY_ID[id];
+    const oldLv = Math.max(0, Math.min(def.maxLevel, Math.trunc(older.bonusLevels[id] || 0)));
+    const newLv = Math.max(0, Math.min(def.maxLevel, Math.trunc(newer.bonusLevels[id] || 0)));
+    for (let lv = oldLv; lv < newLv; lv += 1) {
+      const stepCost = def.costs[lv];
+      if (typeof stepCost === 'number' && Number.isFinite(stepCost) && stepCost > 0) {
+        totalCost += stepCost;
+      }
+    }
+  }
+  const olderTurrets = new Set<string>(older.unlockedTurretIds);
+  const seenNewTurrets = new Set<string>();
+  for (let i = 0; i < newer.unlockedTurretIds.length; i += 1) {
+    const id = newer.unlockedTurretIds[i]!;
+    if (olderTurrets.has(id) || seenNewTurrets.has(id)) {
+      continue;
+    }
+    seenNewTurrets.add(id);
+    if (Object.prototype.hasOwnProperty.call(META_TURRET_UNLOCK_BY_ID, id)) {
+      const entry = META_TURRET_UNLOCK_BY_ID[id];
+      if (entry.cost > 0) {
+        totalCost += entry.cost;
+      }
+    }
+  }
+  const olderGatedCards = new Set<string>();
+  for (let i = 0; i < older.unlockedCardIds.length; i += 1) {
+    const id = older.unlockedCardIds[i]!;
+    if (META_GATED_CARD_IDS.has(id)) {
+      olderGatedCards.add(id);
+    }
+  }
+  const seenNewCards = new Set<string>();
+  for (let i = 0; i < newer.unlockedCardIds.length; i += 1) {
+    const id = newer.unlockedCardIds[i]!;
+    if (!META_GATED_CARD_IDS.has(id) || olderGatedCards.has(id) || seenNewCards.has(id)) {
+      continue;
+    }
+    seenNewCards.add(id);
+    if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)) {
+      const entry = META_CARD_UNLOCK_BY_ID[id];
+      if (entry !== undefined && entry.cost > 0) {
+        totalCost += entry.cost;
+      }
+    }
+  }
+  return totalCost;
 }
 
 /**

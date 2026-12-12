@@ -33,7 +33,13 @@ export function createRng(seed: number): Rng {
     if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) {
       throw new RangeError(`rng.range: invalid range [${min}, ${max}]`);
     }
-    return min + next() * (max - min);
+    const span = max - min;
+    const u = next();
+    if (Number.isFinite(span)) {
+      return min + u * span;
+    }
+    const scaled = min * (1 - u) + max * u;
+    return scaled >= max ? min : scaled;
   };
 
   const int = (min: number, max: number): number => {
@@ -45,7 +51,13 @@ export function createRng(seed: number): Rng {
     if (hi < lo) {
       throw new RangeError(`rng.int: invalid inclusive integer range [${min}, ${max}]`);
     }
-    return lo + Math.floor(next() * (hi - lo + 1));
+    const span = hi - lo + 1;
+    const u = next();
+    if (Number.isFinite(span)) {
+      return lo + Math.floor(u * span);
+    }
+    const scaled = Math.floor(lo * (1 - u) + hi * u);
+    return scaled < lo ? lo : scaled > hi ? hi : scaled;
   };
 
   const chance = (p: number): boolean => {
