@@ -122,6 +122,34 @@ export const PHASER_SLIM_MAP = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-map.cjs',
 );
+export const PHASER_SLIM_CANVAS_FEATURES = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-canvas-features.cjs',
+);
+export const PHASER_SLIM_STABLE_SORT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-stable-sort.cjs',
+);
+export const PHASER_SLIM_LIST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-list.cjs',
+);
+export const PHASER_SLIM_LOADER_EVENTS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-loader-events.cjs',
+);
+export const PHASER_SLIM_GET_PHYSICS_PLUGINS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-physics-plugins.cjs',
+);
+export const PHASER_SLIM_CREATE_DOM_CONTAINER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-create-dom-container.cjs',
+);
+export const PHASER_SLIM_GET_BOUNDS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-bounds.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -349,6 +377,13 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
   const slimValueToColor = resolveSlimTarget('tools/release/phaser-slim-value-to-color.cjs');
   const slimPostPipeline = resolveSlimTarget('tools/release/phaser-slim-post-pipeline.cjs');
   const slimMap = resolveSlimTarget('tools/release/phaser-slim-map.cjs');
+  const slimCanvasFeatures = resolveSlimTarget('tools/release/phaser-slim-canvas-features.cjs');
+  const slimStableSort = resolveSlimTarget('tools/release/phaser-slim-stable-sort.cjs');
+  const slimList = resolveSlimTarget('tools/release/phaser-slim-list.cjs');
+  const slimLoaderEvents = resolveSlimTarget('tools/release/phaser-slim-loader-events.cjs');
+  const slimGetPhysicsPlugins = resolveSlimTarget('tools/release/phaser-slim-get-physics-plugins.cjs');
+  const slimCreateDomContainer = resolveSlimTarget('tools/release/phaser-slim-create-dom-container.cjs');
+  const slimGetBounds = resolveSlimTarget('tools/release/phaser-slim-get-bounds.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -382,6 +417,13 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
     ['display/color/ValueToColor.js', slimValueToColor],
     ['gameobjects/components/PostPipeline.js', slimPostPipeline],
     ['structs/Map.js', slimMap],
+    ['device/CanvasFeatures.js', slimCanvasFeatures],
+    ['utils/array/StableSort.js', slimStableSort],
+    ['structs/List.js', slimList],
+    ['loader/events/index.js', slimLoaderEvents],
+    ['scene/GetPhysicsPlugins.js', slimGetPhysicsPlugins],
+    ['dom/CreateDOMContainer.js', slimCreateDomContainer],
+    ['gameobjects/components/GetBounds.js', slimGetBounds],
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {
@@ -479,13 +521,10 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4A Batch 2 (WebGL+Canvas2D; unused FX/Utility pipelines, atlas parsers,
-      // DynamicTexture, GenerateTexture, AnimationManager, math 3D/easing, Camera2D effects,
-      // Matrix4/Vector3 3D, Device Video/Audio/DebugHeader, PathFollower/Texture, Mask,
-      // Utils.Array matrix/unused helpers, DataManager, CacheManager, KeyCombo, Snapshot &
-      // Geom Circle/Ellipse/Triangle pruned) is ~355 kB while main game chunks (AshtideScene
-      // ~846 kB, game-sim ~781 kB) sit well below 1024 kB; 1024 kB keeps zero warnings on healthy
-      // 4-chunk builds while still warning if full stock Phaser (~1.19 MB) or collapsed chunks leak back.
+      // Slim Phaser Round-4B (~348 kB) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~348 kB), game-audio (~179 kB), game-data (~194 kB), game-sim (~606 kB),
+      // game-render (~647 kB), game-ui (~123 kB), and index (~869 kB) keep every chunk well below
+      // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {
         output: {
@@ -497,14 +536,29 @@ export function createAshtideViteConfig(
                 priority: 30,
               },
               {
+                name: 'game-audio',
+                test: /[\\/]src[\\/]audio[\\/]/,
+                priority: 26,
+              },
+              {
+                name: 'game-data',
+                test: /[\\/]src[\\/]data[\\/]/,
+                priority: 24,
+              },
+              {
                 name: 'game-sim',
-                test: /[\\/]src[\\/](?:sim|data|meta|audio)[\\/]/,
+                test: /[\\/]src[\\/](?:sim|meta)[\\/]/,
                 priority: 20,
               },
               {
                 name: 'game-render',
                 test: /[\\/]src[\\/]render[\\/]/,
                 priority: 10,
+              },
+              {
+                name: 'game-ui',
+                test: /[\\/]src[\\/]game[\\/](?!AshtideScene\.ts(?:$|\?))/,
+                priority: 5,
               },
             ],
           },

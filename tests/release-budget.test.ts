@@ -36,6 +36,18 @@ function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
 function makeHealthyInventory(): ArtifactEntry[] {
   return [
     {
+      relativePath: 'assets/game-audio-ltMDzKyy.js',
+      bytes: 179_930,
+      gzipBytes: 45_140,
+      sha256: '6'.repeat(64),
+    },
+    {
+      relativePath: 'assets/game-data-BG6R_leg.js',
+      bytes: 193_300,
+      gzipBytes: 61_220,
+      sha256: '7'.repeat(64),
+    },
+    {
       relativePath: 'assets/game-render-BhuGA3tO.js',
       bytes: 536_530,
       gzipBytes: 157_870,
@@ -43,20 +55,26 @@ function makeHealthyInventory(): ArtifactEntry[] {
     },
     {
       relativePath: 'assets/game-sim-Cf88-aM6.js',
-      bytes: 781_427,
-      gzipBytes: 226_330,
+      bytes: 408_197,
+      gzipBytes: 119_970,
       sha256: '2'.repeat(64),
     },
     {
+      relativePath: 'assets/game-ui-Or8icA4h.js',
+      bytes: 122_950,
+      gzipBytes: 38_390,
+      sha256: '8'.repeat(64),
+    },
+    {
       relativePath: 'assets/index-C58RBvYJ.js',
-      bytes: 846_024,
-      gzipBytes: 224_330,
+      bytes: 723_074,
+      gzipBytes: 185_940,
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-BSKByo2A.js',
-      bytes: 347_947,
-      gzipBytes: 92_001,
+      relativePath: 'assets/phaser-engine-DjNI8_Go.js',
+      bytes: 339_790,
+      gzipBytes: 89_992,
       sha256: '4'.repeat(64),
     },
     {
@@ -74,7 +92,10 @@ function writeHealthyDiskDist(distDir: string): void {
   writeFileSync(join(distDir, 'assets', 'index-Ab12Cd34.js'), 'export const a = 1;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'phaser-engine-Ef56Gh78.js'), 'export const b = 2;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'game-sim-Ij90Kl12.js'), 'export const c = 3;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-data-Qr12St34.js'), 'export const e = 5;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-audio-Uv56Wx78.js'), 'export const f = 6;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'game-render-Mn34Op56.js'), 'export const d = 4;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-ui-Yz90Ab12.js'), 'export const g = 7;\n', 'utf8');
 }
 
 describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4)', () => {
@@ -122,7 +143,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
     );
   });
 
-  it('passes healthy Milestone R3 4-chunk inventory + ZIP with accurate non-contradictory PASS details', () => {
+  it('passes healthy 7-chunk inventory + ZIP with accurate non-contradictory PASS details', () => {
     withTempDir('ashtide-budget-pass-', (rootDir) => {
       const report = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
@@ -132,15 +153,15 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
 
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
-      expect(report.totalFiles).toBe(5);
-      expect(report.totalRawBytes).toBe(2_520_353);
-      expect(report.totalGzipBytes).toBe(704_001);
+      expect(report.totalFiles).toBe(8);
+      expect(report.totalRawBytes).toBe(2_512_196);
+      expect(report.totalGzipBytes).toBe(701_992);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-BSKByo2A.js',
-        bytes: 347_947,
-        gzipBytes: 92_001,
+        path: 'assets/phaser-engine-DjNI8_Go.js',
+        bytes: 339_790,
+        gzipBytes: 89_992,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -201,14 +222,18 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.violations.some((v) => v.includes('Phaser engine chunk'))).toBe(true);
       expect(report.violations.some((v) => v.includes('index.html'))).toBe(true);
       expect(report.violations.some((v) => v.includes('assets/game-render-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-audio-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-data-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-ui-'))).toBe(true);
       expect(report.violations.some((v) => v.includes('Playable ZIP archive'))).toBe(true);
 
       const formatted = formatBundleBudgetReport(report);
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 346 KiB guardrail
+      // 1b. Regressing to Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 338 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4B', 348_442, 92_119],
         ['Round-4A-Batch2', 355_219, 93_360],
         ['Round-4A-Batch1', 372_476, 98_400],
         ['Round-3', 394_093, 105_993],
@@ -460,8 +485,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-2.0, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-0.1, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-2.3, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-0.4, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>

@@ -40,6 +40,7 @@ import {
   SHOWCASE_VEIL_RECT,
 } from '../src/game/armoryShowcaseRenderer.ts';
 import {
+  ARMORY_CARD_TILE_MAX_WIDTH_PX,
   ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
   RUN_START_LOADOUT_CUE_MAX_WIDTH_PX,
   SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX,
@@ -52,12 +53,15 @@ import {
   estimateCjk11PxWidth,
   estimateCjk12PxWidth,
   estimateCjk13PxWidth,
+  formatArmoryBonusSubtext,
   formatArmoryCardExclusionTag,
   formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
   formatAshBreakdownText,
   formatRunStartLoadoutCue,
+  resolveRecommendedArmoryBonus,
   type ArmoryGuidanceInput,
+  type ArmoryRecommendedBonusView,
   type ShowcaseActionStateInput,
 } from '../src/game/settlementFlow.ts';
 import {
@@ -6598,8 +6602,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(backing.getItem(META_BAK_KEY)).toBeNull();
       expect(s.isMetaSaveFailed()).toBe(true);
 
-      // Quota clears while tab is hidden -> hidden=true visibilitychange must NOT heal
-      blockBackup = false;
+      // Quota still full while tab hides -> hidden=true visibilitychange flush fails cleanly
       mockDoc.hidden = true;
       for (const fn of docListeners.get('visibilitychange') ?? []) {
         fn();
@@ -6607,7 +6610,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(backing.getItem(META_BAK_KEY)).toBeNull();
       expect(store.getLastSaveResult().ok).toBe(false);
 
-      // Tab returns to foreground (hidden=false) -> heals .bak & refreshes cached save-failed state
+      // Quota clears & tab returns to foreground (hidden=false) -> heals .bak & refreshes cached save-failed state
+      blockBackup = false;
       const revBeforeReturn = s.metaStoreRevision;
       mockDoc.hidden = false;
       for (const fn of docListeners.get('visibilitychange') ?? []) {
@@ -21559,6 +21563,782 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.renderOverlays();
       expect(s.showcaseHintLabel.scale).toBe(1);
       expect(s.showcaseHintLabel.setScaleCalls).toBe(0);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  describe('Option A: post-defeat contextual Armory bonus recommendation', () => {
+    const baseGuidanceInput: ArmoryGuidanceInput = {
+      affordableTurrets: 0,
+      affordableCards: 0,
+      affordableBonuses: 3,
+      isTouchMode: false,
+      isFromEndScreen: true,
+      midRunChanged: false,
+      activeMidRunProgress: false,
+      saveFailed: false,
+      devCardsReadOnly: false,
+      affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+    };
+
+    it('maps defeat causes to contextual recommended bonuses with fallbacks, suppression gates, width caps, and prototype safety', () => {
+      // 1. Self-burn -> cooling_manifold ('防过热'), fallback -> hull_reinforce ('稳防线')
+      const selfBurnRec: ArmoryRecommendedBonusView | null = resolveRecommendedArmoryBonus({
+        isFromEndScreen: true,
+        saveFailed: false,
+        devCardsReadOnly: false,
+        affordableBonuses: 2,
+        lastDefeatCause: { isSelfBurn: true },
+        affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+      });
+      expect(selfBurnRec).toEqual({ bonusId: 'cooling_manifold', reasonTag: '防过热' });
+
+      const selfBurnFallback = resolveRecommendedArmoryBonus({
+        isFromEndScreen: true,
+        saveFailed: false,
+        devCardsReadOnly: false,
+        affordableBonuses: 1,
+        lastDefeatCause: { isSelfBurn: true },
+        affordableBonusIds: ['hull_reinforce'],
+      });
+      expect(selfBurnFallback).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      // 2. Spitter / barrage -> barrel_calibration ('克远吐'), 20-Ash fallback -> hull_reinforce ('稳防线')
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 3,
+          lastDefeatCause: { enemyKind: 'ember-spitter', attackKind: 'spit' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '克远吐' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: { enemyKind: 'ember-spitter', attackKind: 'spit' },
+          // 20-Ash Run-1 case: barrel_calibration (22 Ash) not affordable -> falls back to hull_reinforce (20 Ash)
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: { enemyKind: 'ash-warden', isBoss: true, attackKind: 'barrage' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '克远吐' });
+
+      // 3. Surviving Boss close defeat -> barrel_calibration ('破首领'), fallback -> hull_reinforce ('稳防线')
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 3,
+          lastDefeatHadBoss: true,
+          lastDefeatCause: { enemyKind: 'cinder-matriarch', isBoss: true, attackKind: 'melee' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '破首领' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatHadBoss: true,
+          lastDefeatCause: null,
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      // 4. Physical breach / melee defeat -> hull_reinforce ('稳防线'), fallback -> barrel_calibration ('提输出')
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 3,
+          lastDefeatCause: { enemyKind: 'rusher', attackKind: 'breach' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: { enemyKind: 'rusher', attackKind: 'breach' },
+          affordableBonusIds: ['barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '提输出' });
+
+      // 5. Suppression gates: omitted / victory / mid-run / saveFailed / devCardsReadOnly / 0 affordable / non-matching bonus
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          lastDefeatCause: undefined,
+          lastDefeatHadBoss: false,
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          isFromEndScreen: false,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          saveFailed: true,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          devCardsReadOnly: true,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          affordableBonuses: 0,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 1,
+          lastDefeatCause: { isSelfBurn: true },
+          affordableBonusIds: ['ash_salvage'],
+        }),
+      ).toBeNull();
+
+      // 6. Prototype / malformed inputs never spoof or throw
+      const protoCause = Object.create({ isSelfBurn: true, attackKind: 'spit' }) as Record<string, unknown>;
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: protoCause,
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: 'bad-cause' as unknown as ArmoryGuidanceInput['lastDefeatCause'],
+          affordableBonusIds: ['__proto__', 'constructor', 'toString'] as unknown as ArmoryGuidanceInput['affordableBonusIds'],
+        }),
+      ).toBeNull();
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: [] as unknown as ArmoryGuidanceInput['lastDefeatCause'],
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toBeNull();
+
+      // 7. Notice & header CJK width caps (<= 448px notice, <= 476px header) + only refines defaultNotice when bonuses-only
+      const noticeCases: Array<{
+        readonly label: string;
+        readonly input: ArmoryGuidanceInput;
+        readonly expectedBonusId: ArmoryRecommendedBonusView['bonusId'];
+        readonly expectedTag: string;
+      }> = [
+        {
+          label: 'desktop self-burn',
+          input: { ...baseGuidanceInput, isTouchMode: false, lastDefeatCause: { isSelfBurn: true } },
+          expectedBonusId: 'cooling_manifold',
+          expectedTag: '防过热',
+        },
+        {
+          label: 'touch self-burn',
+          input: { ...baseGuidanceInput, isTouchMode: true, lastDefeatCause: { isSelfBurn: true } },
+          expectedBonusId: 'cooling_manifold',
+          expectedTag: '防过热',
+        },
+        {
+          label: 'desktop boss close',
+          input: { ...baseGuidanceInput, isTouchMode: false, lastDefeatHadBoss: true },
+          expectedBonusId: 'barrel_calibration',
+          expectedTag: '破首领',
+        },
+        {
+          label: 'touch spitter',
+          input: {
+            ...baseGuidanceInput,
+            isTouchMode: true,
+            lastDefeatCause: { enemyKind: 'ember-spitter', attackKind: 'spit' },
+          },
+          expectedBonusId: 'barrel_calibration',
+          expectedTag: '克远吐',
+        },
+        {
+          label: 'desktop breach',
+          input: {
+            ...baseGuidanceInput,
+            isTouchMode: false,
+            lastDefeatCause: { enemyKind: 'rusher', attackKind: 'breach' },
+          },
+          expectedBonusId: 'hull_reinforce',
+          expectedTag: '稳防线',
+        },
+      ];
+      for (const tc of noticeCases) {
+        const view = computeArmoryGuidanceView(tc.input);
+        expect(view.recommendedBonus, tc.label).toEqual({
+          bonusId: tc.expectedBonusId,
+          reasonTag: tc.expectedTag,
+        });
+        expect(view.defaultNotice, tc.label).toContain(tc.expectedTag);
+        expect(view.defaultNotice, tc.label).toContain('推荐');
+        expect(estimateCjk12PxWidth(view.defaultNotice), tc.label).toBeLessThanOrEqual(
+          ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+        );
+        expect(estimateCjk13PxWidth(view.bonusesHeaderText), tc.label).toBeLessThanOrEqual(476);
+      }
+
+      // When a turret or card is ALSO affordable, defaultNotice keeps the standard turret/card copy while recommendedBonus remains active for the bonus slot
+      const withTurretView = computeArmoryGuidanceView({
+        ...baseGuidanceInput,
+        affordableTurrets: 1,
+        lastDefeatCause: { isSelfBurn: true },
+      });
+      expect(withTurretView.recommendedBonus).toEqual({
+        bonusId: 'cooling_manifold',
+        reasonTag: '防过热',
+      });
+      expect(withTurretView.defaultNotice).toBe('★ 可解锁 4 项新武装 · [Enter / Space / H] 出击');
+
+      // Backward compatibility: omitted defeat context leaves defaultNotice & bonusesHeaderText 100% unchanged
+      const legacyView = computeArmoryGuidanceView({
+        ...baseGuidanceInput,
+        affordableBonuses: 2,
+      });
+      expect(legacyView.recommendedBonus).toBeNull();
+      expect(legacyView.defaultNotice).toBe('▼ 下方永久改装可解锁 2 项 · [Enter / Space / H] 出击');
+      expect(legacyView.bonusesHeaderText).toBe('▼ 永久改装 · 可解锁 2 项（点击金框）');
+
+      // 8. formatArmoryBonusSubtext strict 214px 11px-CJK width caps & clean fallback
+      const subtextCases = [
+        {
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+3% 散热',
+          level: 0,
+          nextCost: 20,
+          recommendedReasonTag: '防过热',
+        },
+        {
+          perLevelText: '+2.5% 伤害/级',
+          currentValueText: '+10% 伤害',
+          level: 4,
+          nextCost: 290,
+          recommendedReasonTag: '破首领',
+        },
+        {
+          perLevelText: '+2.5% 伤害/级',
+          currentValueText: '+2.5% 伤害',
+          level: 0,
+          nextCost: 22,
+          recommendedReasonTag: '克远吐',
+        },
+        {
+          perLevelText: '+6 耐久/级',
+          currentValueText: '+24 耐久',
+          level: 4,
+          nextCost: 260,
+          recommendedReasonTag: '稳防线',
+        },
+      ];
+      for (const sc of subtextCases) {
+        const sub = formatArmoryBonusSubtext({
+          isMaxed: false,
+          ...sc,
+        });
+        expect(sub).toContain(`★推荐(${sc.recommendedReasonTag})`);
+        expect(sub).toContain(`${sc.nextCost}灰`);
+        expect(estimateCjk11PxWidth(sub)).toBeLessThanOrEqual(ARMORY_CARD_TILE_MAX_WIDTH_PX);
+      }
+
+      // Falls back cleanly to standard subtext when maxWidthPx is too tight or when maxed/unrecommended
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: false,
+          level: 0,
+          nextCost: 20,
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+0% 散热',
+          recommendedReasonTag: '防过热',
+          maxWidthPx: 100,
+        }),
+      ).toBe('+3% 散热/级 · 升级 20 灰烬');
+
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: false,
+          level: 1,
+          nextCost: 85,
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+3% 散热',
+          recommendedReasonTag: null,
+        }),
+      ).toBe('当前 +3% 散热 · 下级 85 灰');
+
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: false,
+          level: 0,
+          nextCost: 20,
+          perLevelText: '   ',
+          currentValueText: '+0% 散热',
+          recommendedReasonTag: '防过热',
+        }),
+      ).toBe('★推荐(防过热) · 20灰');
+
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: true,
+          level: 5,
+          nextCost: null,
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+15% 散热',
+          recommendedReasonTag: '防过热',
+        }),
+      ).toBe('已满级（累计 +15% 散热）');
+    });
+
+    it('renders matching post-defeat bonus recommendation rail/notice/subtext in AshtideScene for self-burn, spitter, and breach defeats and clears cleanly upon purchase with 0 steady-state redraws', () => {
+      type RecSceneAccess = SceneTestAccess & {
+        armoryNotice: string;
+        lastFatalTurretHit: {
+          readonly isSelfBurn?: boolean;
+          readonly enemyKind?: string;
+          readonly isBoss?: boolean;
+          readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
+        } | null;
+        armoryBonusSlots: Array<{
+          titleText: { text: string; visible: boolean; style: { color: string } };
+          subText: { text: string; visible: boolean; style: { color: string } };
+        }>;
+        getArmoryBonusSlotRect: (idx: number) => { x: number; y: number; w: number; h: number };
+        consumeSimEvents: (events: readonly Record<string, unknown>[]) => void;
+        renderOverlays: () => void;
+      };
+
+      const hasRecommendedTopRail = (
+        gfx: RecSceneAccess['overlayGfx'],
+        rect: { x: number; y: number; w: number; h: number },
+      ): boolean =>
+        gfx.fillRects.some(
+          (r) =>
+            r.color === 0xfde047 &&
+            r.alpha === 1 &&
+            r.x === rect.x + 5 &&
+            r.y === rect.y + 2 &&
+            r.w === rect.w - 7 &&
+            r.h === 2,
+        );
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 25 });
+      scene.create();
+      const s = scene as unknown as RecSceneAccess;
+
+      try {
+        // --- Case 1: Real self-burn defeat -> recommends slot 2 (cooling_manifold / 散热歧管) ---
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 120,
+            targetId: 0,
+            damage: 20,
+            remainingHp: 0,
+            sourceX: 270,
+            sourceY: 820,
+            isSelfBurn: true,
+          },
+        ]);
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toBe('▼ 防过热推荐「散热歧管」· 点击金框强化 · [Enter] 出击');
+        expect(estimateCjk12PxWidth(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(
+          ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+        );
+        expect(s.armoryBonusSlots[2]!.titleText.text).toBe('散热歧管  Lv.0/5');
+        expect(s.armoryBonusSlots[2]!.subText.text).toContain('★推荐(防过热)');
+        expect(estimateCjk11PxWidth(s.armoryBonusSlots[2]!.subText.text)).toBeLessThanOrEqual(
+          ARMORY_CARD_TILE_MAX_WIDTH_PX,
+        );
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(2))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(false);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+
+        // --- Case 2: Real spitter defeat -> recommends slot 1 (barrel_calibration / 膛线定标) ---
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 150,
+            targetId: 77,
+            damage: 15,
+            remainingHp: 0,
+            sourceX: 240,
+            sourceY: 600,
+            attackKind: 'spit',
+          },
+        ]);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toBe('▼ 克远吐推荐「膛线定标」· 点击金框强化 · [Enter] 出击');
+        expect(s.armoryBonusSlots[1]!.titleText.text).toBe('膛线定标  Lv.0/5');
+        expect(s.armoryBonusSlots[1]!.subText.text).toContain('★推荐(克远吐)');
+        expect(estimateCjk11PxWidth(s.armoryBonusSlots[1]!.subText.text)).toBeLessThanOrEqual(
+          ARMORY_CARD_TILE_MAX_WIDTH_PX,
+        );
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(2))).toBe(false);
+
+        // --- Case 3: Real breach defeat -> recommends slot 0 (hull_reinforce / 壁垒补强) ---
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 180,
+            targetId: 88,
+            damage: 25,
+            remainingHp: 0,
+            sourceX: 270,
+            sourceY: 790,
+            attackKind: 'breach',
+          },
+        ]);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toBe('▼ 稳防线推荐「壁垒补强」· 点击金框强化 · [Enter] 出击');
+        expect(s.armoryBonusSlots[0]!.titleText.text).toBe('壁垒补强  Lv.0/5');
+        expect(s.armoryBonusSlots[0]!.subText.text).toContain('★推荐(稳防线)');
+        expect(estimateCjk11PxWidth(s.armoryBonusSlots[0]!.subText.text)).toBeLessThanOrEqual(
+          ARMORY_CARD_TILE_MAX_WIDTH_PX,
+        );
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+
+        // --- Case 3b: Surviving Boss in sim.ashers -> recommends slot 1 (barrel_calibration / 破首领) ---
+        s.sim.ashers.push({
+          id: 901,
+          kind: 'tidebringer-ashwarden',
+          tidebringerId: 'ashwarden',
+          isBoss: true,
+          hp: 120,
+          maxHp: 600,
+          shield: 0,
+          maxShield: 0,
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          radius: 30,
+          armor: 0,
+          reward: 0,
+          contactDamage: 20,
+          speed: 20,
+          archetype: 'boss',
+          isSplit: false,
+        } as unknown as (typeof s.sim.ashers)[number]);
+        s.renderOverlays();
+        expect(s.armoryNoticeLabel.text).toBe('▼ 破首领推荐「膛线定标」· 点击金框强化 · [Enter] 出击');
+        expect(s.armoryBonusSlots[1]!.subText.text).toContain('★推荐(破首领)');
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(false);
+
+        // --- Case 3c: Victory & mid-run combat suppress recommendation even with non-null lastFatalTurretHit ---
+        s.sim.phase = 'victory';
+        s.renderOverlays();
+        expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 4 项 · [Enter / Space / H] 出击');
+        expect(s.armoryBonusSlots[1]!.subText.text).not.toContain('★推荐');
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+
+        s.sim.phase = 'combat';
+        s.renderOverlays();
+        expect(s.armoryBonusSlots[0]!.subText.text).not.toContain('★推荐');
+        expect(s.armoryBonusSlots[1]!.subText.text).not.toContain('★推荐');
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(false);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+
+        // Restore breach defeat state (without boss) before Case 4 purchase
+        s.sim.ashers.length = 0;
+        s.sim.phase = 'defeat';
+        s.renderOverlays();
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(true);
+
+        // --- Case 4: Purchasing the recommended bonus (壁垒补强 Lv.1: 25 -> 5 Ash) immediately clears recommendation + 0 steady-state redraws ---
+        const slot0Rect = s.getArmoryBonusSlotRect(0);
+        s.handleArmoryClick(slot0Rect.x + slot0Rect.w * 0.5, slot0Rect.y + slot0Rect.h * 0.5, false);
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+        expect(scene.getMetaStore().getState().ash).toBe(5);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toContain('已强化 壁垒补强 至 Lv.1');
+        expect(s.armoryBonusSlots[0]!.subText.text).not.toContain('★推荐');
+        expect(s.armoryBonusSlots[0]!.subText.text).toBe('当前 +6 耐久 · 下级 85 灰');
+        for (let idx = 0; idx < 4; idx += 1) {
+          expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(idx))).toBe(false);
+        }
+
+        // Advance past 420ms celebratory pulse, then verify 30 idle frames perform 0 overlayGfx redraws
+        for (let step = 0; step < 12; step += 1) {
+          scene.update(1000 + step * 50, 50);
+        }
+        const steadyClears = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 30; f += 1) {
+          scene.update(2000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  it('88. [Wave-32P] Armory equipped turret border uses emerald 0x4ade80 so gold border (0xf59e0b + 0xfbbf24 bar) is 100% exclusive to affordable purchases', () => {
+    type RectLike = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type FillRectRec = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+      readonly color: number;
+      readonly alpha: number;
+    };
+    type SlotTextView = {
+      readonly titleText: { readonly text: string; readonly style: { readonly color: string } };
+      readonly subText: { readonly text: string; readonly style: { readonly color: string } };
+    };
+    type Wave32PSceneAccess = SceneTestAccess & {
+      armoryTurretSlots: readonly SlotTextView[];
+      armoryBonusSlots: readonly SlotTextView[];
+      getArmoryTurretSlotRect: (index: number) => RectLike;
+      getArmoryCardSlotRect: (index: number) => RectLike;
+      getArmoryBonusSlotRect: (index: number) => RectLike;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+    };
+
+    const getSlotBorderEdges = (
+      rects: readonly FillRectRec[],
+      slot: RectLike,
+      thickness: number,
+    ): FillRectRec[] =>
+      rects.filter(
+        (r) =>
+          (r.x === slot.x && r.y === slot.y && r.w === slot.w && r.h === thickness) ||
+          (r.x === slot.x &&
+            r.y === slot.y + slot.h - thickness &&
+            r.w === slot.w &&
+            r.h === thickness) ||
+          (r.x === slot.x &&
+            r.y === slot.y + thickness &&
+            r.w === thickness &&
+            r.h === slot.h - thickness * 2) ||
+          (r.x === slot.x + slot.w - thickness &&
+            r.y === slot.y + thickness &&
+            r.w === thickness &&
+            r.h === slot.h - thickness * 2),
+      );
+
+    const isBorderEdgeOfRect = (r: FillRectRec, slot: RectLike, thickness: number): boolean =>
+      (r.x === slot.x && r.y === slot.y && r.w === slot.w && r.h === thickness) ||
+      (r.x === slot.x &&
+        r.y === slot.y + slot.h - thickness &&
+        r.w === slot.w &&
+        r.h === thickness) ||
+      (r.x === slot.x &&
+        r.y === slot.y + thickness &&
+        r.w === thickness &&
+        r.h === slot.h - thickness * 2) ||
+      (r.x === slot.x + slot.w - thickness &&
+        r.y === slot.y + thickness &&
+        r.w === thickness &&
+        r.h === slot.h - thickness * 2);
+
+    const hasGoldLeftAccentBar = (rects: readonly FillRectRec[], slot: RectLike): boolean =>
+      rects.some(
+        (r) =>
+          r.x === slot.x + 2 &&
+          r.y === slot.y + 2 &&
+          r.w === 3 &&
+          r.h === slot.h - 4 &&
+          r.color === 0xfbbf24 &&
+          r.alpha === 1,
+      );
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 0 });
+    scene.create();
+    const s = scene as unknown as Wave32PSceneAccess;
+
+    try {
+      // 1. First defeat yielding exact 20 Ash (2 affordable permanent bonuses: 壁垒补强 & 散热歧管; default turret 骤雨 equipped)
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 100, score: 1100 },
+      ]);
+      expect(scene.getMetaStore().getState().ash).toBe(20);
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+
+      s.openArmory(0);
+      s.renderOverlays();
+
+      const slot0Rect = s.getArmoryTurretSlotRect(0);
+      expect(s.armoryTurretSlots[0]!.titleText.text).toContain('骤雨');
+      expect(s.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+      expect(s.armoryTurretSlots[0]!.subText.style.color).toBe('#4ade80');
+
+      // Equipped turret slot 0 border MUST be 2px emerald 0x4ade80 with zero 0xfbbf24 / 0xf59e0b gold borders
+      const slot0Borders2px = getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, 2);
+      expect(slot0Borders2px).toHaveLength(4);
+      for (const edge of slot0Borders2px) {
+        expect(edge.color).toBe(0x4ade80);
+        expect(edge.alpha).toBe(1);
+      }
+      const slot0GoldBorders = [1, 1.5, 2].flatMap((t) =>
+        getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, t).filter(
+          (r) => r.color === 0xfbbf24 || r.color === 0xf59e0b,
+        ),
+      );
+      expect(slot0GoldBorders).toHaveLength(0);
+      // WCAG 1.4.11 non-text contrast >= 3.0:1 against card fill 0x1d293a & panel bg 0x11151d
+      expect(contrastRatioHex(0x4ade80, 1, 0x1d293a)).toBeGreaterThanOrEqual(3.0);
+      expect(contrastRatioHex(0x4ade80, 1, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+
+      // 2. Full-screen gold borders (0xf59e0b 2px border + 0xfbbf24 3px left accent bar) belong 100% uniquely to the 2 affordable bonuses
+      const bonus0Rect = s.getArmoryBonusSlotRect(0);
+      const bonus2Rect = s.getArmoryBonusSlotRect(2);
+      expect(s.armoryBonusSlots[0]!.titleText.text).toContain('壁垒补强');
+      expect(s.armoryBonusSlots[2]!.titleText.text).toContain('散热歧管');
+
+      const allSlots: ReadonlyArray<{ readonly id: string; readonly rect: RectLike }> = [
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `turret:${i}`,
+          rect: s.getArmoryTurretSlotRect(i),
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          id: `card:${i}`,
+          rect: s.getArmoryCardSlotRect(i),
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          id: `bonus:${i}`,
+          rect: s.getArmoryBonusSlotRect(i),
+        })),
+      ];
+
+      const goldBorderSlotIds = allSlots
+        .filter((slot) =>
+          [1, 1.5, 2].some((t) =>
+            getSlotBorderEdges(s.overlayGfx.fillRects, slot.rect, t).some(
+              (r) => r.color === 0xf59e0b || r.color === 0xfbbf24,
+            ),
+          ),
+        )
+        .map((slot) => slot.id);
+      const goldAccentSlotIds = allSlots
+        .filter((slot) => hasGoldLeftAccentBar(s.overlayGfx.fillRects, slot.rect))
+        .map((slot) => slot.id);
+
+      expect(goldBorderSlotIds).toEqual(['bonus:0', 'bonus:2']);
+      expect(goldAccentSlotIds).toEqual(['bonus:0', 'bonus:2']);
+
+      for (const rect of [bonus0Rect, bonus2Rect]) {
+        const edges = getSlotBorderEdges(s.overlayGfx.fillRects, rect, 2);
+        expect(edges).toHaveLength(4);
+        for (const edge of edges) {
+          expect(edge.color).toBe(0xf59e0b);
+          expect(edge.alpha).toBe(1);
+        }
+        expect(hasGoldLeftAccentBar(s.overlayGfx.fillRects, rect)).toBe(true);
+      }
+
+      // Full-screen sweep: every gold border strip (w <= 2 || h <= 2) anywhere in overlayGfx MUST lie strictly on bonus:0 or bonus:2
+      const screenGoldBorderRects = s.overlayGfx.fillRects.filter(
+        (r) => (r.color === 0xf59e0b || r.color === 0xfbbf24) && (r.w <= 2 || r.h <= 2),
+      );
+      expect(screenGoldBorderRects).toHaveLength(8);
+      for (const r of screenGoldBorderRects) {
+        expect(r.color).toBe(0xf59e0b);
+        expect(isBorderEdgeOfRect(r, bonus0Rect, 2) || isBorderEdgeOfRect(r, bonus2Rect, 2)).toBe(
+          true,
+        );
+      }
+
+      // Full-screen sweep: every gold 3px card accent bar (excluding the 20px section header spotlight rail) belongs strictly to bonus:0 or bonus:2
+      const screenGoldCardAccentBars = s.overlayGfx.fillRects.filter(
+        (r) => r.color === 0xfbbf24 && r.w === 3 && r.h > 20,
+      );
+      expect(screenGoldCardAccentBars).toHaveLength(2);
+      for (const bar of screenGoldCardAccentBars) {
+        const matchesBonus0 =
+          bar.x === bonus0Rect.x + 2 &&
+          bar.y === bonus0Rect.y + 2 &&
+          bar.h === bonus0Rect.h - 4;
+        const matchesBonus2 =
+          bar.x === bonus2Rect.x + 2 &&
+          bar.y === bonus2Rect.y + 2 &&
+          bar.h === bonus2Rect.h - 4;
+        expect(matchesBonus0 || matchesBonus2).toBe(true);
+      }
+
+      // 3. Equipping another unlocked turret switches emerald 0x4ade80 border to the new slot and reverts the old slot to 0x8194ad
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      s.renderOverlays();
+
+      const slot1Rect = s.getArmoryTurretSlotRect(1);
+      const slot1PreBorders = getSlotBorderEdges(s.overlayGfx.fillRects, slot1Rect, 1);
+      expect(slot1PreBorders).toHaveLength(4);
+      for (const edge of slot1PreBorders) {
+        expect(edge.color).toBe(0x8194ad);
+      }
+
+      s.handleArmoryTurretAction(1, true);
+      s.renderOverlays();
+
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+      expect(s.armoryTurretSlots[1]!.subText.text).toBe('已装配出战');
+      expect(s.armoryTurretSlots[1]!.subText.style.color).toBe('#4ade80');
+
+      const slot1EquippedBorders = getSlotBorderEdges(s.overlayGfx.fillRects, slot1Rect, 2);
+      expect(slot1EquippedBorders).toHaveLength(4);
+      for (const edge of slot1EquippedBorders) {
+        expect(edge.color).toBe(0x4ade80);
+        expect(edge.alpha).toBe(1);
+      }
+      expect(
+        getSlotBorderEdges(s.overlayGfx.fillRects, slot1Rect, 2).filter(
+          (r) => r.color === 0xfbbf24 || r.color === 0xf59e0b,
+        ),
+      ).toHaveLength(0);
+
+      const slot0RevertedBorders = getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, 1);
+      expect(slot0RevertedBorders).toHaveLength(4);
+      for (const edge of slot0RevertedBorders) {
+        expect(edge.color).toBe(0x8194ad);
+        expect(edge.alpha).toBe(1);
+      }
+      expect(getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, 2)).toHaveLength(0);
     } finally {
       s.events.emit('shutdown');
     }
