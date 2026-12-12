@@ -182,6 +182,8 @@ import {
   MAX_ACID_SPIT_BOLTS,
   MAX_NON_BOSS_FLIPPED_BARS,
   MAX_SPLIT_POD_BURSTS,
+  OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS,
+  OverheatRecoveryFxController,
   REDLINE_ENTER_FLASH_MS,
   SCRAP_MOLTEN_COLOR,
   THROTTLE_SWITCH_FLASH_MS,
@@ -287,6 +289,7 @@ import {
   type MutableThrottleRedlineState,
   type MutableTurretHitstopTimings,
   type MutableVolatileBreachTelegraphState,
+  type OverheatRecoveryTriggerInput,
   type SplitPodBurst,
   type SwarmLodVisualFlags,
   type ThrottleRedlineState,
@@ -7117,6 +7120,19 @@ export class AshtideScene extends Phaser.Scene {
     isRedline: false,
     armorMitigatedRatio: 0.5,
   };
+  private readonly overheatRecoveryFx = new OverheatRecoveryFxController();
+  private readonly overheatRecoveryInputScratch: {
+    -readonly [K in keyof OverheatRecoveryTriggerInput]-?: Exclude<
+      OverheatRecoveryTriggerInput[K],
+      undefined
+    >;
+  } = {
+    x: TURRET_X,
+    y: TURRET_Y,
+    angle: -Math.PI / 2,
+    barrelLength: TURRET_MUZZLE_LENGTH,
+    recoilTier: 'medium',
+  };
   private readonly knockbackAfterimages = new KnockbackAfterimagePool();
   private readonly hitRecoilController = new HitRecoilController();
   private readonly hitRecoilScratch: MutableHitRecoilOffset = createHitRecoilOffsetScratch();
@@ -9661,6 +9677,7 @@ export class AshtideScene extends Phaser.Scene {
       this.overheatUnlockBrightCooldownMs,
       OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS,
     );
+    this.overheatRecoveryFx.reset(true);
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
     this.reticleHitConfirmMs = 0;
@@ -9850,6 +9867,7 @@ export class AshtideScene extends Phaser.Scene {
       this.overheatUnlockBrightCooldownMs,
       OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS,
     );
+    this.overheatRecoveryFx.reset(true);
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
     this.reticleHitConfirmMs = 0;
@@ -9918,6 +9936,8 @@ export class AshtideScene extends Phaser.Scene {
     this.clearActiveBossLawSweep();
     this.clearHeatFlareHudTagHold();
     this.clearCoolantBackwashSweep();
+    this.overheatUnlockReticleMs = 0;
+    this.overheatRecoveryFx.reset(true);
     this.clearBossTrackingScratch();
     this.resetBossHudCache(true);
     this.sweepCalloutTimerMs = 0;
@@ -15120,6 +15140,7 @@ export class AshtideScene extends Phaser.Scene {
       this.overheatMisfireTwitchMs = 0;
       this.overheatUnlockReticleMs = 0;
       this.overheatUnlockBrightCooldownMs = 0;
+      this.overheatRecoveryFx.clear();
       this.reticleThrottleShiftMs = 0;
       this.reticleThrottleShiftDir = 0;
       this.reticleHitConfirmMs = 0;
@@ -15191,7 +15212,11 @@ export class AshtideScene extends Phaser.Scene {
   };
 
   private resolveSafeShakeIntensity(): number {
-    if (!this.accessibility || !this.accessibility.shakeEnabled) {
+    if (
+      !this.accessibility ||
+      typeof this.accessibility !== 'object' ||
+      this.accessibility.shakeEnabled !== true
+    ) {
       return 0;
     }
     const raw = this.accessibility.shakeIntensity;
@@ -15199,7 +15224,11 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resolveSafeFlashIntensity(): number {
-    if (!this.accessibility || !this.accessibility.flashEnabled) {
+    if (
+      !this.accessibility ||
+      typeof this.accessibility !== 'object' ||
+      this.accessibility.flashEnabled !== true
+    ) {
       return 0;
     }
     const raw = this.accessibility.flashIntensity;
@@ -15224,6 +15253,23 @@ export class AshtideScene extends Phaser.Scene {
       return rawTier;
     }
     return getTurretFeelProfile(spec.delivery ?? 'rapid_stream').recoilTier;
+  }
+
+  private resolveActiveTurretBarrelLength(): number {
+    switch (this.sim.turret.spec.delivery ?? 'rapid_stream') {
+      case 'escalating_lance':
+        return 44;
+      case 'pierce_slug':
+        return 41;
+      case 'breach_scatter':
+        return 30;
+      case 'delayed_mortar':
+        return 28;
+      case 'returning_blade':
+      case 'rapid_stream':
+      default:
+        return TURRET_MUZZLE_LENGTH;
+    }
   }
 
   private syncTurretHitstopConfig(force = false): void {
@@ -15952,6 +15998,7 @@ export class AshtideScene extends Phaser.Scene {
       this.overheatUnlockBrightCooldownMs,
       OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS,
     );
+    this.overheatRecoveryFx.reset(true);
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
     this.reticleHitConfirmMs = 0;
@@ -20507,6 +20554,7 @@ export class AshtideScene extends Phaser.Scene {
             this.overheatMisfireCooldownMs = 240;
             this.overheatMisfireTwitchMs = 0;
             this.overheatUnlockReticleMs = 0;
+            this.overheatRecoveryFx.reset(true);
             this.leftClickBuffered = false;
             this.emitOverheatSteamBurst();
           } else {
@@ -20514,21 +20562,55 @@ export class AshtideScene extends Phaser.Scene {
             this.overheatMisfireTwitchMs = 0;
             this.leftClickBuffered = false;
             if (this.sim.phase === 'combat' && !hasUpgradePicked && !hasRunEndInBatch) {
-              const overheatUnlockReady = this.overheatUnlockBrightCooldownMs <= 0;
+              if (!Number.isFinite(this.overheatUnlockBrightCooldownMs)) {
+                this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
+              } else if (this.overheatUnlockBrightCooldownMs > OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS) {
+                this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
+              } else if (this.overheatUnlockBrightCooldownMs < 0) {
+                this.overheatUnlockBrightCooldownMs = 0;
+              }
+              const recoveryCd = this.overheatRecoveryFx.getBrightCooldownRemainingMs();
+              const overheatUnlockReady =
+                this.overheatUnlockBrightCooldownMs <= 0 &&
+                !this.overheatRecoveryFx.hasActiveBrightCooldown();
+              const turret = this.sim.turret;
+              const safeTx =
+                Number.isFinite(turret.x) && Math.abs(turret.x) <= 999_000 ? turret.x : TURRET_X;
+              const safeTy =
+                Number.isFinite(turret.y) && Math.abs(turret.y) <= 999_000 ? turret.y : TURRET_Y;
+              const aimAngle =
+                Number.isFinite(turret.aimAngle) && Math.abs(turret.aimAngle) <= 1e6
+                  ? turret.aimAngle
+                  : -Math.PI / 2;
               if (overheatUnlockReady) {
                 this.overheatUnlockReticleMs = OVERHEAT_UNLOCK_RETICLE_MS;
                 this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
                 this.sceneBrightOpenedThisFrame = true;
+              } else {
+                const rawSyncedCd = Math.max(this.overheatUnlockBrightCooldownMs, recoveryCd);
+                const syncedCd =
+                  rawSyncedCd > 0
+                    ? Math.min(OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS, rawSyncedCd)
+                    : OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
+                this.overheatUnlockReticleMs = 0;
+                this.overheatUnlockBrightCooldownMs = syncedCd;
+                this.overheatRecoveryFx.notifyExternalBrightBurst(syncedCd);
               }
-              const turret = this.sim.turret;
-              const aimAngle = Number.isFinite(turret.aimAngle) ? turret.aimAngle : -Math.PI / 2;
-              const muzzleX = turret.x + Math.cos(aimAngle) * TURRET_MUZZLE_LENGTH;
-              const muzzleY = turret.y + Math.sin(aimAngle) * TURRET_MUZZLE_LENGTH;
+              const muzzleX = safeTx + Math.cos(aimAngle) * TURRET_MUZZLE_LENGTH;
+              const muzzleY = safeTy + Math.sin(aimAngle) * TURRET_MUZZLE_LENGTH;
               const exitRingBright =
                 overheatUnlockReady && this.acquireHitImpactRingBright(ev.tick);
               this.spawnImpactRing(muzzleX, muzzleY, 6, 30, 0x7dd3fc, 190, 0.72, exitRingBright);
+              const recIn = this.overheatRecoveryInputScratch;
+              recIn.x = safeTx;
+              recIn.y = safeTy;
+              recIn.angle = aimAngle;
+              recIn.barrelLength = this.resolveActiveTurretBarrelLength();
+              recIn.recoilTier = this.resolveActiveTurretRecoilTier();
+              this.overheatRecoveryFx.trigger(recIn);
             } else {
               this.overheatUnlockReticleMs = 0;
+              this.overheatRecoveryFx.reset(true);
             }
           }
           break;
@@ -21899,6 +21981,7 @@ export class AshtideScene extends Phaser.Scene {
           this.ashlingShatterPool.reset(true);
           this.ashlingAuraCollapsePool.reset(true);
           this.armorDeflectFxPool.clear();
+          this.overheatRecoveryFx.reset(true);
           this.resetKnockbackFeedbackState();
           this.clearBossFlankCues(true);
           this.clearBarrageBolts();
@@ -24667,18 +24750,31 @@ export class AshtideScene extends Phaser.Scene {
           this.coolantBackwashSweepBrightCooldownMs - poolStrobeDecayMs,
         );
       }
+      if (!Number.isFinite(this.overheatUnlockBrightCooldownMs)) {
+        this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
+      } else if (this.overheatUnlockBrightCooldownMs > OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS) {
+        this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
+      } else if (this.overheatUnlockBrightCooldownMs < 0) {
+        this.overheatUnlockBrightCooldownMs = 0;
+      }
       if (this.overheatUnlockBrightCooldownMs > 0) {
         this.overheatUnlockBrightCooldownMs = Math.max(
           0,
           this.overheatUnlockBrightCooldownMs - poolStrobeDecayMs,
         );
       }
+      this.overheatRecoveryFx.tickBrightCooldown(poolStrobeDecayMs);
     }
     if (!Number.isFinite(this.bossLawSweepBrightCooldownMs)) {
       this.bossLawSweepBrightCooldownMs = BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS;
     }
     if (!Number.isFinite(this.coolantBackwashSweepBrightCooldownMs)) {
       this.coolantBackwashSweepBrightCooldownMs = COOLANT_BACKWASH_SWEEP_BRIGHT_COOLDOWN_MS;
+    }
+    if (!Number.isFinite(this.overheatUnlockBrightCooldownMs)) {
+      this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
+    } else if (this.overheatUnlockBrightCooldownMs > OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS) {
+      this.overheatUnlockBrightCooldownMs = OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS;
     }
     if (this.hitImpactRingBrightCooldownMs > 0) {
       this.hitImpactRingBrightCooldownMs = Math.max(
@@ -24729,6 +24825,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.sim.turret.overheated || this.sim.phase !== 'combat') {
       this.overheatUnlockReticleMs = 0;
+      if (this.overheatRecoveryFx.isActive()) {
+        this.overheatRecoveryFx.reset(true);
+      }
     } else if (this.overheatUnlockReticleMs > 0 && controllerStrobeDtMs > 0) {
       this.overheatUnlockReticleMs = Math.max(
         0,
@@ -25727,6 +25826,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.armorDeflectFxPool.isActive() && effDtMs > 0) {
       this.armorDeflectFxPool.update(effDtMs, false);
+    }
+    if (this.overheatRecoveryFx.isActive() && controllerStrobeDtMs > 0) {
+      this.overheatRecoveryFx.update(controllerStrobeDtMs, false);
     }
     if (this.knockbackAfterimages.activeCount > 0 && effDtMs > 0) {
       this.knockbackAfterimages.update(effDtMs, false);
@@ -29125,7 +29227,7 @@ export class AshtideScene extends Phaser.Scene {
       drawChokeBoreFocusCones(g, cb as ChokeBoreFocusConesOptions);
     }
 
-    // Draw turret + heat arc at interpolated angle & recoil
+    // Draw turret + heat arc at interpolated angle & recoil (defer overheatRecoveryFx until after impactRings Pass 1/2 so bright ring dark backings never cut across collar chevrons)
     if (
       this.drawTurret(
         g,
@@ -29134,6 +29236,7 @@ export class AshtideScene extends Phaser.Scene {
         renderRecoil,
         expansionThrottledInv,
         hasPriorWorldFxOverlay,
+        true,
       )
     ) {
       hasPriorWorldFxOverlay = true;
@@ -29271,6 +29374,21 @@ export class AshtideScene extends Phaser.Scene {
           ringClip,
         );
       }
+    }
+
+    // [M5-3] Render overheat recovery pneumatic unlock FX strictly above impactRings Pass-1/2 so bright ring 0x0d1015 dark backings never cut over barrel collar chevrons
+    if (
+      this.overheatRecoveryFx.isActive() &&
+      this.sim.phase === 'combat' &&
+      !this.armoryOpen &&
+      !this.sim.turret.overheated
+    ) {
+      hasPriorWorldFxOverlay = true;
+      this.overheatRecoveryFx.render(
+        fx,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
+        this.getSafeAccessibility(),
+      );
     }
 
     // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs
@@ -31369,6 +31487,7 @@ export class AshtideScene extends Phaser.Scene {
         this.ashlingShatterPool.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.ashlingAuraCollapsePool.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.hordeSpecialFx.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        this.overheatRecoveryFx.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.externalExpansionBrightLockMs = raiseBrightCooldownMs(
           this.externalExpansionBrightLockMs,
         );
@@ -38467,6 +38586,7 @@ export class AshtideScene extends Phaser.Scene {
     renderRecoil: number,
     expansionThrottledInv = 1,
     hasPriorWorldFxOverlay = false,
+    deferOverheatRecoveryFx = false,
   ): boolean {
     let drewToFx = false;
     const turret = this.sim.turret;
@@ -39307,6 +39427,22 @@ export class AshtideScene extends Phaser.Scene {
       drawPrecomputedRingFast(g, tx, ty, deferredDangerBackR, 18, 4.2, 0x0d1015, 0.88);
     }
 
+    // [M5-3] Overheat recovery pneumatic unlock FX (zero-GC, zero strokePath, strictly clipped to WORLD_PROJECTILE_CLIP_BOUNDS,
+    // WebGL + Canvas2D parity, reducedMotion steady seated lock, R44/R74 unbacked !bright <= 0.14 alpha cap)
+    const overheatRecoveryVisible =
+      this.overheatRecoveryFx.isActive() &&
+      this.sim.phase === 'combat' &&
+      !this.armoryOpen &&
+      !turret.overheated;
+    if (overheatRecoveryVisible && !deferOverheatRecoveryFx) {
+      drewToFx = true;
+      this.overheatRecoveryFx.render(
+        fx,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
+        this.getSafeAccessibility(),
+      );
+    }
+
     // [M5-2 + R74/R75/R83] Per-delivery differentiated muzzle flash (6 bespoke silhouettes, zero-GC, zero strokePath,
     // strictly clipped to WORLD_PROJECTILE_CLIP_BOUNDS, monotonic 0%..100% ramp, 0.14 throttled cap)
     if (
@@ -39366,6 +39502,7 @@ export class AshtideScene extends Phaser.Scene {
         const hasPriorTurretFxOverlay =
           hasPriorWorldFxOverlay ||
           !turretFastPath ||
+          (overheatRecoveryVisible && !deferOverheatRecoveryFx) ||
           this.muzzleFlash.remainingMs > 0 ||
           this.breachFlashMs > 0 ||
           this.sim.projectiles.length > 0 ||
@@ -47295,6 +47432,8 @@ export class AshtideScene extends Phaser.Scene {
     this.touchShowcaseAimPointerId = null;
     this.clearTouchShowcaseSwipe();
     this.leftClickBuffered = false;
+    this.overheatUnlockReticleMs = 0;
+    this.overheatRecoveryFx.reset(true);
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
     this.reticleHitConfirmMs = 0;
@@ -47687,6 +47826,8 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownRight = false;
     this.heldDesktopAimPointerId = null;
     this.leftClickBuffered = false;
+    this.overheatUnlockReticleMs = 0;
+    this.overheatRecoveryFx.reset(true);
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
     this.reticleHitConfirmMs = 0;
