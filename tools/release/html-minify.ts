@@ -15,19 +15,35 @@ function isClassicInlineJsScript(attrs: ReadonlyMap<string, string>): boolean {
   if (attrs.has('src')) {
     return false;
   }
+  // WHATWG HTML5 §4.12.1.1 ("prepare the script element", steps 7-10):
+  // - Empty type="" OR (absent type & absent/empty language="") -> "text/javascript" (classic JS)
+  // - Non-empty type -> type string is decoded type
+  // - Absent type & non-empty language -> type string is "text/" + decoded language
+  // - Strip leading/trailing ASCII whitespace and test JavaScript MIME type essence match
   const rawType = attrs.get('type');
-  if (rawType === undefined) {
-    return true;
+  let typeString: string;
+  if (rawType !== undefined) {
+    const decodedType = decodeBasicHtmlEntities(rawType, true);
+    if (decodedType.length === 0) {
+      return true;
+    }
+    typeString = decodedType;
+  } else {
+    const rawLanguage = attrs.get('language');
+    if (rawLanguage === undefined) {
+      return true;
+    }
+    const decodedLanguage = decodeBasicHtmlEntities(rawLanguage, true);
+    if (decodedLanguage.length === 0) {
+      return true;
+    }
+    typeString = `text/${decodedLanguage}`;
   }
-  const decodedRaw = decodeBasicHtmlEntities(rawType, true);
-  if (decodedRaw.length === 0) {
-    return true;
-  }
-  const decodedType = stripAsciiWhitespace(decodedRaw);
-  if (decodedType.length === 0) {
+  const stripped = stripAsciiWhitespace(typeString);
+  if (stripped.length === 0) {
     return false;
   }
-  return CLASSIC_JS_MIME_REGEX.test(decodedType);
+  return CLASSIC_JS_MIME_REGEX.test(stripped);
 }
 
 /**
