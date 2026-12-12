@@ -912,7 +912,8 @@ export class OnboardingFlowController {
     if (extPickedCard) {
       satisfiedMask |= PATCH_BIT_PICKED_CARD;
     }
-    if (extCompleted || (extAimed && extShiftedThrottle && extPickedCard)) {
+    const extAllDone = extCompleted || (extAimed && extShiftedThrottle && extPickedCard);
+    if (extAllDone) {
       satisfiedMask |=
         PATCH_BIT_AIMED |
         PATCH_BIT_SHIFTED_THROTTLE |
@@ -920,12 +921,7 @@ export class OnboardingFlowController {
         PATCH_BIT_COMPLETED;
     }
     let nextPendingMask = prevPendingMask & ~satisfiedMask;
-    if (
-      nextCompleted &&
-      !prevCompleted &&
-      !extCompleted &&
-      !(extAimed && extShiftedThrottle && extPickedCard)
-    ) {
+    if (nextCompleted && !extAllDone && (nextPendingMask !== 0 || !prevCompleted)) {
       nextPendingMask |= PATCH_BIT_COMPLETED;
     }
 

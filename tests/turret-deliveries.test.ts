@@ -1,13 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID } from '../src/data/cards.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import type { TurretId, UpgradeCardDef } from '../src/data/types.ts';
+import {
+  RECOIL_TIERS,
+  TURRET_DELIVERIES,
+  type RecoilTier,
+  type TurretDef,
+  type TurretDelivery,
+  type TurretId,
+  type UpgradeCardDef,
+} from '../src/data/types.ts';
 import {
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
   FIXED_DT,
   MAX_BURN_ZONES,
+  MIN_OVERHEAT_COOL_RATE,
   ROAD_LEFT,
   ROAD_RIGHT,
   TICK_RATE,
@@ -1086,6 +1095,159 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
       maxTicks: 156,
     });
     expect(hashSimState(withZone)).not.toBe(baseProjHash);
+  });
+
+  it('Wave-12 P2-1: clamps extreme overheatLockSec (>= 15001 or 1e308) to a positive MIN_OVERHEAT_COOL_RATE instead of rounding down to 0 permanent overheat', () => {
+    const baseDef = TURRET_BY_ID.ridgebreaker;
+    const normalSpec = turretDefToSimSpec({
+      ...baseDef,
+      stats: { ...baseDef.stats, overheatLockSec: 1.6 },
+    });
+    expect(normalSpec.overheatCoolRate).toBe(46.88);
+
+    for (const extremeLockSec of [15_001, 1e12, 1e308]) {
+      const extremeSpec = turretDefToSimSpec({
+        ...baseDef,
+        stats: { ...baseDef.stats, overheatLockSec: extremeLockSec },
+      });
+      expect(Number.isFinite(extremeSpec.overheatCoolRate)).toBe(true);
+      expect(extremeSpec.overheatCoolRate).toBeGreaterThanOrEqual(0.01);
+
+      // Verify in real sim that an overheated turret cools down rather than soft-locking at maxHeat
+      const sim = createSimState(12201, {
+        turretSpec: extremeSpec,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+          { count: 1, laneX: [TURRET_X] },
+        ),
+      });
+      sim.turret.overheated = true;
+      sim.turret.heat = extremeSpec.maxHeat;
+      for (let t = 0; t < 60; t += 1) {
+        stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(sim.turret.heat).toBeLessThan(extremeSpec.maxHeat);
+    }
+  });
+
+  it('[Wave-17 P1-1 + P2-2] enforces MIN_OVERHEAT_COOL_RATE finite unlock in sim, positive 0.01 floor in turretAdapter scaleAndRound2, and safe enum fallbacks for delivery & recoilTier', () => {
+    expect(MIN_OVERHEAT_COOL_RATE).toBe(0.01);
+
+    // 1. P1-1: Passing tiny positive (1e-6, 1e-12) or negative (-5) overheatCoolRate directly into createSimState
+    //    clamps to MIN_OVERHEAT_COOL_RATE (0.01) and unlocks in finite time (never soft-locking), including post-creation spec mutation
+    for (const rawCoolRate of [1e-6, 1e-12, -5] as const) {
+      const sim = createSimState(17101, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          maxHeat: 1,
+          heatPerShot: 2,
+          coolRate: 0,
+          overheatCoolRate: rawCoolRate,
+          overheatUnlockRatio: 0.99,
+        },
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+          { count: 1, laneX: [ROAD_LEFT + 20] },
+        ),
+      });
+
+      expect(sim.turret.spec.overheatCoolRate).toBe(MIN_OVERHEAT_COOL_RATE);
+
+      // Trigger overheat via live shot on tick 0
+      const enterEvs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      expect(sim.turret.overheated).toBe(true);
+      expect(enterEvs.some((e) => e.type === 'overheat' && e.entered === true)).toBe(true);
+      expect(Number.isFinite(sim.turret.overheatCycleInitialLockSec)).toBe(true);
+      expect(sim.turret.overheatCycleInitialLockSec!).toBeGreaterThan(0);
+      expect(sim.turret.overheatCycleInitialLockSec!).toBeLessThanOrEqual(1.01);
+
+      // Even if spec.overheatCoolRate is mutated down to 1e-6 mid-run, runtime stepTurret still enforces MIN_OVERHEAT_COOL_RATE
+      if (rawCoolRate === 1e-6) {
+        sim.turret.spec = { ...sim.turret.spec, overheatCoolRate: 1e-6 };
+      }
+
+      // With MIN_OVERHEAT_COOL_RATE = 0.01 heat/s and delta = 0.01 heat, unlocks cleanly within <= 120 ticks (2s)
+      let unlocked = false;
+      for (let t = 0; t < 120; t += 1) {
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (evs.some((e) => e.type === 'overheat' && e.entered === false)) {
+          unlocked = true;
+          break;
+        }
+      }
+      expect(unlocked).toBe(true);
+      expect(sim.turret.overheated).toBe(false);
+    }
+
+    // 2. P2-2a: turretDefToSimSpec preserves tiny positive damage / coolPerSec / burnDps at 0.01 floor (never silently rounded to 0), while explicit 0 stays 0
+    const cinder = TURRET_BY_ID.cinderlob;
+    const tinyPosDef: TurretDef = {
+      ...cinder,
+      stats: {
+        ...cinder.stats,
+        damage: 0.001,
+        coolPerSec: 0.001,
+        burnDps: 0.001,
+      },
+    };
+    const tinyPosSpec = turretDefToSimSpec(tinyPosDef);
+    expect(tinyPosSpec.damage).toBe(0.01);
+    expect(tinyPosSpec.coolRate).toBe(0.01);
+    expect(tinyPosSpec.burnDps).toBe(0.01);
+
+    const zeroBurnDef: TurretDef = {
+      ...cinder,
+      stats: {
+        ...cinder.stats,
+        damage: 0,
+        coolPerSec: 0,
+        burnDps: 0,
+      },
+    };
+    const zeroBurnSpec = turretDefToSimSpec(zeroBurnDef);
+    expect(zeroBurnSpec.damage).toBe(0);
+    expect(zeroBurnSpec.coolRate).toBe(0);
+    expect(zeroBurnSpec.burnDps).toBe(0);
+
+    // 3. P2-2b: Runtime-corrupted delivery and feel.recoilTier safely fall back to canonical enums without leaking invalid strings
+    const corruptDef: TurretDef = {
+      ...cinder,
+      delivery: 'corrupt_orbital_laser' as unknown as TurretDelivery,
+      feel: {
+        hitstopMs: 36,
+        recoilTier: 'mega_recoil' as unknown as RecoilTier,
+      },
+    };
+    const corruptSpec = turretDefToSimSpec(corruptDef);
+    expect(TURRET_DELIVERIES).toContain(corruptSpec.delivery);
+    expect(corruptSpec.delivery).toBe('rapid_stream');
+    expect(corruptSpec.projectileRadius).toBe(DEFAULT_TURRET_SPEC.projectileRadius);
+    expect(RECOIL_TIERS).toContain(corruptSpec.feel?.recoilTier);
+    expect(corruptSpec.feel?.recoilTier).toBe('medium');
+
+    const simA = createSimState(17202, {
+      turretSpec: corruptSpec,
+      enableUpgrades: false,
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 1, laneX: [TURRET_X] },
+      ),
+    });
+    const simB = createSimState(17202, {
+      turretSpec: corruptSpec,
+      enableUpgrades: false,
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 1, laneX: [TURRET_X] },
+      ),
+    });
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(simA, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      stepSim(simB, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    }
+    expect(hashSimState(simA)).toBe(hashSimState(simB));
   });
 
   it('[R17-AUD-4] guards turretAdapter arithmetic against +Infinity overflow from huge bonuses and tiny overheatLockSec while keeping normal outputs exact', () => {
