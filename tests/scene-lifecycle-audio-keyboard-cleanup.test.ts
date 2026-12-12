@@ -222,6 +222,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
     try {
       scene.bindInput();
       expect(createdKeys.size).toBe(31);
+      // 9 keys use enableCapture=false (TAB, N, [, ], \, S, DOWN, W, UP) -> 22 captured keys
       expect(captures.size).toBe(22);
       expect(eventListeners['shutdown']).toHaveLength(1);
       expect(eventListeners['destroy']).toHaveLength(1);
@@ -241,7 +242,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
 
       // (1) Simulate REAL Phaser 3.90 SHUTDOWN order:
       // KeyboardPlugin.shutdown() runs FIRST via removeAllKeys(true) (removeCapture=false),
-      // clearing keys[] while leaving all 26 keyCodes in global KeyboardManager.captures!
+      // clearing keys[] while leaving all 22 captured keyCodes in global KeyboardManager.captures!
       keysArr.length = 0;
       for (const k of createdKeys.values()) {
         k.isDown = true;
@@ -419,9 +420,9 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
         syncFromStorage: () => {
           callOrder.push('metaStore.syncFromStorage');
         },
-        buildSimOptions: () => ({}),
         getLoadStatus: () => 'ok',
         wasRepairedFromCorruption: () => false,
+        buildSimOptions: () => ({}),
         getState: () => ({
           unlockedTurretIds: ['ashrain'],
           selectedTurretId: 'ashrain',
@@ -431,7 +432,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
           totalAshEarned: 0,
           runsPlayed: 0,
           bestTide: 0,
-          stats: { victories: 0, bestTide: 0, runsPlayed: 0 },
+          stats: { victories: 1, runsCompleted: 1, runsPlayed: 1, totalKills: 0, bestTide: 0 },
           onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
         }),
       });

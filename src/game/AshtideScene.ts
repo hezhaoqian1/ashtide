@@ -17502,6 +17502,10 @@ export class AshtideScene extends Phaser.Scene {
         this.syncAudioPillHoverHint();
       });
       this.runCleanupSafely(() => {
+        this.audioPillHovered = false;
+        this.syncAudioPillHoverHint();
+      });
+      this.runCleanupSafely(() => {
         this.hideAshlingDebutLabels();
       });
       // Reset climax outro & hide climax labels BEFORE destroying scene display objects

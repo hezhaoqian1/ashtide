@@ -3565,11 +3565,17 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         totalTides: 20,
         isBossTide: false,
       };
+      const upgradeSelectSpy = vi.spyOn(
+        sAudio.soundEngine as unknown as { playUpgradeSelect(): boolean },
+        'playUpgradeSelect',
+      );
       sAudio.consumeSimEvents([pickEv, startEv]);
       const secondRef = consumeAudioSpy.mock.calls[1]![0];
       expect(secondRef).toBe(firstRef);
       expect(secondRef).toBe(sAudio.filteredAudioEventsScratch);
-      expect(secondRef).toEqual([pickEv]);
+      // M2.4 (#332 dev-audio) plays metadata-enriched playUpgradeSelect() directly and filters both tide_start & upgrade_picked to prevent double audio
+      expect(upgradeSelectSpy).toHaveBeenCalledTimes(1);
+      expect(secondRef).toEqual([]);
 
       // Subsequent unfiltered batch releases stale scratch refs cleanly
       sAudio.consumeSimEvents([sibEv]);
