@@ -4473,7 +4473,7 @@ export function computeBossRingBackingAlpha(
 /**
  * [Commit #75B / R36-C3-1 & @tide-core R65-D4 + Commit #78A / @tide-core R70-D1 + Commit #83 / R42-F1]
  * Zero-GC pure calculator mirroring sim `computeEffectiveSnareMult` (`engine.ts:7369-7418`) for Boss
- * `lunge_surge` rushes across all 3 slow channels (`snare`, `quenchSlow`, `slagBleedSlow`), applying
+ * `lunge_surge` rushes across all 5 slow channels (`snare`, `quenchSlow`, `slagBleedSlow`, `barricadeSlow`, `filamentSlow`), applying
  * `surgeKbResist` (and `heavyResist = Math.max(kbResist, clamp(hardness, 0, 1) * 0.5)` for Slag Bleed)
  * with fast-return `1` when unslowed.
  *
@@ -19212,9 +19212,15 @@ export class AshtideScene extends Phaser.Scene {
     const rm = this.isReducedMotionActive();
     const out = this.bossDeathA11yScratch;
     out.shakeEnabled = !rm && source.shakeEnabled;
-    out.shakeIntensity = !rm && source.shakeEnabled ? source.shakeIntensity : 0;
+    out.shakeIntensity =
+      !rm && source.shakeEnabled && Number.isFinite(source.shakeIntensity)
+        ? clamp(source.shakeIntensity, 0, 1)
+        : 0;
     out.flashEnabled = !rm && source.flashEnabled;
-    out.flashIntensity = !rm && source.flashEnabled ? source.flashIntensity : 0;
+    out.flashIntensity =
+      !rm && source.flashEnabled && Number.isFinite(source.flashIntensity)
+        ? clamp(source.flashIntensity, 0, 1)
+        : 0;
     return out;
   }
 
@@ -26310,6 +26316,7 @@ export class AshtideScene extends Phaser.Scene {
                     0xfbbf24,
                     true,
                   );
+                  let furnaceBackfireActiveCombat = this.countActiveCombatParticles();
                   for (let s = 0; s < 6; s += 1) {
                     const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
                     const spd = 120 + this.nextVisualRand() * 125;
@@ -26325,7 +26332,10 @@ export class AshtideScene extends Phaser.Scene {
                       true,
                       backwashBurstBright,
                       s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
+                      3,
+                      furnaceBackfireActiveCombat,
                     );
+                    furnaceBackfireActiveCombat += this.lastSpawnCombatDelta;
                   }
                   if (effectiveBackfireShield > 0) {
                     this.setSpatialPanAtX(ev.x);
@@ -28405,6 +28415,7 @@ export class AshtideScene extends Phaser.Scene {
       0x7dd3fc,
       true,
     );
+    let escortBacklashActiveCombat = this.countActiveCombatParticles();
     for (let s = 0; s < 6; s += 1) {
       const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
       const spd = 115 + this.nextVisualRand() * 125;
@@ -28420,7 +28431,10 @@ export class AshtideScene extends Phaser.Scene {
         true,
         backlashBright,
         s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
+        3,
+        escortBacklashActiveCombat,
       );
+      escortBacklashActiveCombat += this.lastSpawnCombatDelta;
     }
     this.considerCustomShake(2.0, Math.PI / 2, 100);
     if (backlashShieldDrop > 0) {
@@ -44639,7 +44653,7 @@ export class AshtideScene extends Phaser.Scene {
           const pinnedStartY = Math.max(bossHudClip.minY + 4, Math.min(cy - r * 0.55, defY - 44));
           const beamEndY = isWallPinnedBarrage ? defY - 2.5 : defY - 1.5;
           // [Commit #80A / R39-F3 #3] Pass-1 full-opacity (0.92) dark backings for sightline beams (0x0b0e14) so t=0..1 stays WCAG >= 3.0:1
-          // Batched across all 4 passes (36 -> <=4 fillStyle calls, preserving main's exact 4-pass order & clip geometry).
+          // Batched in strict 2-Pass order (Pass-1/2 all dark backings for sightline beams + lock-on crossbars strictly before Pass-3/4 all bright foregrounds; 36 -> <=4 fillStyle calls, preserving exact clip geometry).
           const barrageBatch = this.fillStyleBatchScratch;
           resetFillStyleBatch(barrageBatch);
           for (let idx = 0; idx < barrageCount; idx += 1) {
