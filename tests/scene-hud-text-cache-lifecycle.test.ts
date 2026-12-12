@@ -121,8 +121,13 @@ function makeSceneFakeWebGLText(resolution = 2) {
       return textObj;
     },
     updateText() {
-      const w = Math.max(1, textObj._text.length * 10);
-      const h = 16;
+      const lines = textObj._text.split('\n');
+      let maxChars = 0;
+      for (const line of lines) {
+        if (line.length > maxChars) maxChars = line.length;
+      }
+      const w = Math.max(1, maxChars * 10);
+      const h = Math.max(1, lines.length * 16);
       textObj.width = w;
       textObj.height = h;
       const fw = w * textObj.style.resolution;
@@ -130,6 +135,10 @@ function makeSceneFakeWebGLText(resolution = 2) {
       if (textObj.canvas.width !== fw || textObj.canvas.height !== fh) {
         textObj.canvas.width = fw;
         textObj.canvas.height = fh;
+        if (frame.source) {
+          frame.source.width = fw;
+          frame.source.height = fh;
+        }
         frame.setSize(fw, fh);
       }
       if (frame.source) {
@@ -256,5 +265,82 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
     expect(tBadge.created.every((t) => t.destroyed)).toBe(true);
     expect(tTrend.created.every((t) => t.destroyed)).toBe(true);
     expect(tTag.created.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('[Audit b934d508 · P2 #1 & #3] clears HUD caches on rollbackManagedTexts(0) and preserves crisp frame dims on resize after a size-shrinking cache hit', () => {
+    const scene = new AshtideScene() as unknown as {
+      textResolution: number;
+      scale: { width: number; height: number };
+      cameras: {
+        main: {
+          setViewport: ReturnType<typeof vi.fn>;
+          setZoom: ReturnType<typeof vi.fn>;
+          centerOn: ReturnType<typeof vi.fn>;
+        };
+      };
+      managedTexts: Phaser.GameObjects.Text[];
+      heatStatusTextCache: WebGLTextTextureCache;
+      redlineBadgeTextCache: WebGLTextTextureCache;
+      heatTrendTextCache: WebGLTextTextureCache;
+      turretTagTextCache: WebGLTextTextureCache;
+      syncCameraViewport: () => void;
+      rollbackManagedTexts: (startLen: number) => void;
+    };
+
+    const tHeat = makeSceneFakeWebGLText(2);
+    const tTrend = makeSceneFakeWebGLText(2);
+    scene.textResolution = 2;
+    scene.managedTexts = [tHeat.obj, tTrend.obj];
+    scene.cameras = {
+      main: {
+        setViewport: vi.fn(),
+        setZoom: vi.fn(),
+        centerOn: vi.fn(),
+      },
+    };
+
+    // Populate 1-line '▲' (10x16 -> 20x32 at res=2) -> 2-line '▲▲\n▲▲' (20x32 -> 40x64 at res=2)
+    // -> HIT '▲' (frame=20x32, stale canvas=40x64!), then resize res=2 -> res=4 where '▲' ALSO targets 40x64!
+    // Without clear(false) re-syncing label.canvas before setResolution(4), Text.js:1309 sees canvas===40x64
+    // and SKIPS frame.setSize(), leaving frame squashed at 20x32!
+    scene.heatTrendTextCache.apply(tTrend.obj, '▲', '#fbbf24');
+    scene.heatTrendTextCache.apply(tTrend.obj, '▲▲\n▲▲', '#60a5fa');
+    expect(scene.heatTrendTextCache.apply(tTrend.obj, '▲', '#fbbf24')).toBe(true);
+    const trendInternal = tTrend.obj as unknown as {
+      canvas: { width: number; height: number };
+      frame: { width: number; height: number };
+    };
+    expect(trendInternal.canvas.width).toBe(40);
+    expect(trendInternal.canvas.height).toBe(64);
+    expect(trendInternal.frame.width).toBe(20);
+    expect(trendInternal.frame.height).toBe(32);
+
+    scene.scale = { width: 1620, height: 2880 };
+    scene.syncCameraViewport();
+    expect(scene.textResolution).toBe(4);
+    expect(scene.heatTrendTextCache.size).toBe(0);
+    expect(tTrend.listenerCount()).toBe(0);
+    // At res=4, 1-line '▲' MUST have exact 40x64 canvas AND 40x64 frame (NOT squashed 20x32!)
+    expect(trendInternal.canvas.width).toBe(40);
+    expect(trendInternal.canvas.height).toBe(64);
+    expect(trendInternal.frame.width).toBe(40);
+    expect(trendInternal.frame.height).toBe(64);
+
+    // Repopulate caches then invoke rollbackManagedTexts(0) -> MUST clear caches & detach listeners with 0 leaked inactive textures!
+    scene.heatStatusTextCache.apply(tHeat.obj, '热量 10%', '#fbbf24');
+    scene.heatStatusTextCache.apply(tHeat.obj, '热量 20%', '#fbbf24');
+    scene.heatTrendTextCache.apply(tTrend.obj, '▲', '#fbbf24');
+    scene.heatTrendTextCache.apply(tTrend.obj, '◆', '#cbd5e1');
+    expect(scene.heatStatusTextCache.size).toBe(2);
+    expect(scene.heatTrendTextCache.size).toBe(2);
+
+    scene.rollbackManagedTexts(0);
+    expect(scene.managedTexts.length).toBe(0);
+    expect(scene.heatStatusTextCache.size).toBe(0);
+    expect(scene.heatTrendTextCache.size).toBe(0);
+    expect(tHeat.listenerCount()).toBe(0);
+    expect(tTrend.listenerCount()).toBe(0);
+    expect(tHeat.created.every((t) => t.destroyed)).toBe(true);
+    expect(tTrend.created.every((t) => t.destroyed)).toBe(true);
   });
 });

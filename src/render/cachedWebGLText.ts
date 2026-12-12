@@ -28,6 +28,35 @@ interface WebGLRendererLike {
 interface TextStyleLike {
   color: string;
   readonly resolution?: number;
+  readonly _font?: string;
+  readonly fontFamily?: string;
+  readonly fontSize?: string | number;
+  readonly fontStyle?: string;
+  readonly stroke?: string;
+  readonly strokeThickness?: number;
+  readonly backgroundColor?: string | null;
+  readonly shadowOffsetX?: number;
+  readonly shadowOffsetY?: number;
+  readonly shadowColor?: string;
+  readonly shadowBlur?: number;
+  readonly shadowStroke?: boolean;
+  readonly shadowFill?: boolean;
+  readonly align?: string;
+  readonly fixedWidth?: number;
+  readonly fixedHeight?: number;
+  readonly wordWrapWidth?: number | null;
+  readonly wordWrapUseAdvanced?: boolean;
+  readonly wordWrapCallback?: unknown;
+  readonly wordWrapCallbackScope?: unknown;
+  readonly maxLines?: number;
+  readonly rtl?: boolean;
+}
+
+interface TextPaddingLike {
+  readonly left?: number;
+  readonly right?: number;
+  readonly top?: number;
+  readonly bottom?: number;
 }
 
 interface TextInputLike {
@@ -53,6 +82,9 @@ interface PhaserTextInternal {
   readonly canvas?: CanvasLike | null;
   readonly frame?: FrameLike | null;
   readonly style?: TextStyleLike | null;
+  readonly padding?: TextPaddingLike | null;
+  readonly lineSpacing?: number;
+  readonly letterSpacing?: number;
   readonly input?: TextInputLike | null;
   setText?: (next: string) => unknown;
   setColor?: (color: string) => unknown;
@@ -248,7 +280,36 @@ export class WebGLTextTextureCache {
   private readonly ownedTextures = new Set<WebGLTextureLike>();
   private boundLabel: PhaserTextInternal | null = null;
   private boundResolution = 0;
+  private boundFont: string | undefined = undefined;
+  private boundFontFamily: string | undefined = undefined;
+  private boundFontSize: string | number | undefined = undefined;
+  private boundFontStyle: string | undefined = undefined;
+  private boundStroke: string | undefined = undefined;
+  private boundStrokeThickness: number | undefined = undefined;
+  private boundBackgroundColor: string | null | undefined = undefined;
+  private boundShadowOffsetX: number | undefined = undefined;
+  private boundShadowOffsetY: number | undefined = undefined;
+  private boundShadowColor: string | undefined = undefined;
+  private boundShadowBlur: number | undefined = undefined;
+  private boundShadowStroke: boolean | undefined = undefined;
+  private boundShadowFill: boolean | undefined = undefined;
+  private boundAlign: string | undefined = undefined;
+  private boundFixedWidth: number | undefined = undefined;
+  private boundFixedHeight: number | undefined = undefined;
+  private boundWordWrapWidth: number | null | undefined = undefined;
+  private boundWordWrapUseAdvanced: boolean | undefined = undefined;
+  private boundWordWrapCallback: unknown = undefined;
+  private boundWordWrapCallbackScope: unknown = undefined;
+  private boundMaxLines: number | undefined = undefined;
+  private boundRtl: boolean | undefined = undefined;
+  private boundLineSpacing: number | undefined = undefined;
+  private boundLetterSpacing: number | undefined = undefined;
+  private boundPadLeft: number | undefined = undefined;
+  private boundPadRight: number | undefined = undefined;
+  private boundPadTop: number | undefined = undefined;
+  private boundPadBottom: number | undefined = undefined;
   private activeEntry: CachedWebGLTextEntry | null = null;
+  private lastRenderedCanvasEntry: CachedWebGLTextEntry | null = null;
   private restoreListenerRenderer: WebGLRendererLike | null = null;
   private onRestoreWebGL: (() => void) | null = null;
 
@@ -293,10 +354,83 @@ export class WebGLTextTextureCache {
     }
   }
 
+  private captureBoundStyleSnapshot(internal: PhaserTextInternal, resolution: number): void {
+    const style = internal.style;
+    const pad = internal.padding;
+    this.boundResolution = resolution;
+    this.boundFont = style?._font;
+    this.boundFontFamily = style?.fontFamily;
+    this.boundFontSize = style?.fontSize;
+    this.boundFontStyle = style?.fontStyle;
+    this.boundStroke = style?.stroke;
+    this.boundStrokeThickness = style?.strokeThickness;
+    this.boundBackgroundColor = style?.backgroundColor;
+    this.boundShadowOffsetX = style?.shadowOffsetX;
+    this.boundShadowOffsetY = style?.shadowOffsetY;
+    this.boundShadowColor = style?.shadowColor;
+    this.boundShadowBlur = style?.shadowBlur;
+    this.boundShadowStroke = style?.shadowStroke;
+    this.boundShadowFill = style?.shadowFill;
+    this.boundAlign = style?.align;
+    this.boundFixedWidth = style?.fixedWidth;
+    this.boundFixedHeight = style?.fixedHeight;
+    this.boundWordWrapWidth = style?.wordWrapWidth;
+    this.boundWordWrapUseAdvanced = style?.wordWrapUseAdvanced;
+    this.boundWordWrapCallback = style?.wordWrapCallback;
+    this.boundWordWrapCallbackScope = style?.wordWrapCallbackScope;
+    this.boundMaxLines = style?.maxLines;
+    this.boundRtl = style?.rtl;
+    this.boundLineSpacing = internal.lineSpacing;
+    this.boundLetterSpacing = internal.letterSpacing;
+    this.boundPadLeft = pad?.left;
+    this.boundPadRight = pad?.right;
+    this.boundPadTop = pad?.top;
+    this.boundPadBottom = pad?.bottom;
+  }
+
+  private hasExternalStyleMutation(internal: PhaserTextInternal, resolution: number): boolean {
+    if (this.boundResolution === 0) {
+      return false;
+    }
+    const style = internal.style;
+    const pad = internal.padding;
+    return (
+      this.boundResolution !== resolution ||
+      this.boundFont !== style?._font ||
+      this.boundFontFamily !== style?.fontFamily ||
+      this.boundFontSize !== style?.fontSize ||
+      this.boundFontStyle !== style?.fontStyle ||
+      this.boundStroke !== style?.stroke ||
+      this.boundStrokeThickness !== style?.strokeThickness ||
+      this.boundBackgroundColor !== style?.backgroundColor ||
+      this.boundShadowOffsetX !== style?.shadowOffsetX ||
+      this.boundShadowOffsetY !== style?.shadowOffsetY ||
+      this.boundShadowColor !== style?.shadowColor ||
+      this.boundShadowBlur !== style?.shadowBlur ||
+      this.boundShadowStroke !== style?.shadowStroke ||
+      this.boundShadowFill !== style?.shadowFill ||
+      this.boundAlign !== style?.align ||
+      this.boundFixedWidth !== style?.fixedWidth ||
+      this.boundFixedHeight !== style?.fixedHeight ||
+      this.boundWordWrapWidth !== style?.wordWrapWidth ||
+      this.boundWordWrapUseAdvanced !== style?.wordWrapUseAdvanced ||
+      this.boundWordWrapCallback !== style?.wordWrapCallback ||
+      this.boundWordWrapCallbackScope !== style?.wordWrapCallbackScope ||
+      this.boundMaxLines !== style?.maxLines ||
+      this.boundRtl !== style?.rtl ||
+      this.boundLineSpacing !== internal.lineSpacing ||
+      this.boundLetterSpacing !== internal.letterSpacing ||
+      this.boundPadLeft !== pad?.left ||
+      this.boundPadRight !== pad?.right ||
+      this.boundPadTop !== pad?.top ||
+      this.boundPadBottom !== pad?.bottom
+    );
+  }
+
   private handleContextRestored(): void {
     const label = this.boundLabel;
     const active = this.activeEntry;
-    this.clear();
+    this.clear(true);
     if (!label || !active || isDestroyedText(label)) {
       return;
     }
@@ -331,7 +465,7 @@ export class WebGLTextTextureCache {
     const internal = label as unknown as PhaserTextInternal;
     if (isDestroyedText(internal)) {
       if (this.boundLabel === internal || this.entries.size > 0) {
-        this.clear();
+        this.clear(true);
       }
       return false;
     }
@@ -342,7 +476,7 @@ export class WebGLTextTextureCache {
     if (!isEligibleWebGLText(internal)) {
       const hadCachedEntry = this.boundLabel === internal && this.activeEntry !== null;
       if (this.entries.size > 0 || this.boundLabel !== null) {
-        this.clear();
+        this.clear(true);
       }
       if (
         hadCachedEntry &&
@@ -371,18 +505,23 @@ export class WebGLTextTextureCache {
     const style = internal.style!;
     const resolution = style.resolution!;
 
-    // Detect resolution change, WebGL context restore, or external mutation of the label.
-    if (this.boundResolution !== 0 && this.boundResolution !== resolution) {
-      this.clear();
+    // Detect resolution change, external style/geometry mutation, WebGL context restore, or external text/color mutation.
+    if (this.hasExternalStyleMutation(internal, resolution)) {
+      // External style/resolution mutation already rendered label.canvas & source.glTexture; flush stale entries without overwriting it.
+      this.clear(true);
     } else if (this.activeEntry !== null) {
       const handleChanged =
         this.activeEntry.glTexture.webGLTexture !== this.activeEntry.expectedWebGLTexture;
       const externallyMutated =
         internal.text !== this.activeEntry.text ||
         style.color !== this.activeEntry.color ||
-        source.glTexture !== this.activeEntry.glTexture;
+        source.glTexture !== this.activeEntry.glTexture ||
+        frame.width !== this.activeEntry.frameWidth ||
+        frame.height !== this.activeEntry.frameHeight ||
+        internal.width !== this.activeEntry.width ||
+        internal.height !== this.activeEntry.height;
       if (handleChanged || externallyMutated) {
-        this.clear();
+        this.clear(true);
       }
     }
 
@@ -414,15 +553,21 @@ export class WebGLTextTextureCache {
         return true;
       }
       // Cached texture handle was invalidated (e.g. context restore); flush all stale entries.
-      this.clear();
+      this.clear(true);
     }
 
-    // Cache miss: protect cached textures, reuse either an unowned initial texture or the
-    // LRU-evicted texture in-place (avoiding gl.createTexture/deleteTexture churn).
+    // Cache miss: protect cached textures, reuse either an unowned initial texture or an
+    // inactive LRU-evicted texture in-place (avoiding gl.createTexture/deleteTexture churn).
+    // When maxEntries === 1 (oldest entry IS activeEntry), render into a fresh texture first
+    // and delete the displaced active texture only AFTER updateText() succeeds so any throw
+    // rolls back both GPU pixels and geometry atomically.
     const prevText = internal._text;
     const prevColor = style.color;
     const prevGlTex = source.glTexture;
+    const prevActiveEntry = this.activeEntry;
     let evictedEntry: CachedWebGLTextEntry | undefined;
+    let deferredEvictKey: string | undefined;
+    let deferredEvictEntry: CachedWebGLTextEntry | undefined;
 
     if (prevGlTex !== null && !this.ownedTextures.has(prevGlTex)) {
       // Unowned texture (initial blank texture from new Text or post-clear active texture):
@@ -430,16 +575,20 @@ export class WebGLTextTextureCache {
     } else if (this.entries.size >= this.maxEntries) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey !== undefined) {
-        evictedEntry = this.entries.get(oldestKey);
-        this.entries.delete(oldestKey);
-        if (evictedEntry) {
-          this.ownedTextures.delete(evictedEntry.glTexture);
-          if (this.activeEntry === evictedEntry) {
-            this.activeEntry = null;
-          }
-          source.glTexture = evictedEntry.glTexture;
-        } else {
+        const oldestEntry = this.entries.get(oldestKey);
+        if (oldestEntry !== undefined && oldestEntry === prevActiveEntry) {
+          deferredEvictKey = oldestKey;
+          deferredEvictEntry = oldestEntry;
           source.glTexture = null;
+        } else {
+          evictedEntry = oldestEntry;
+          this.entries.delete(oldestKey);
+          if (evictedEntry) {
+            this.ownedTextures.delete(evictedEntry.glTexture);
+            source.glTexture = evictedEntry.glTexture;
+          } else {
+            source.glTexture = null;
+          }
         }
       } else {
         source.glTexture = null;
@@ -456,7 +605,7 @@ export class WebGLTextTextureCache {
         internal.updateText!();
       }
     } catch (err) {
-      // Roll back text/color and texture attachment so label never holds stale color or leaks VRAM.
+      // Roll back text/color, texture attachment, and geometry so label never holds stale pixels or leaks VRAM.
       style.color = prevColor;
       internal._text = prevText;
       const currentTex = source.glTexture;
@@ -490,9 +639,12 @@ export class WebGLTextTextureCache {
           // Isolate cleanup error during throw rollback
         }
       }
-      if (this.activeEntry !== null && source.glTexture === this.activeEntry.glTexture) {
-        applyCachedEntryGeometry(internal, frame, source, this.activeEntry);
+      if (prevActiveEntry !== null && source.glTexture === prevActiveEntry.glTexture) {
+        applyCachedEntryGeometry(internal, frame, source, prevActiveEntry);
+        this.activeEntry = prevActiveEntry;
       }
+      // Canvas pixels were mutated by the failed miss; mark canvas out-of-sync with prevActiveEntry.
+      this.lastRenderedCanvasEntry = null;
       throw err;
     }
 
@@ -501,6 +653,18 @@ export class WebGLTextTextureCache {
     syncFrameDimensionsToCanvas(internal, frame, source, resolution);
 
     const producedTex = source.glTexture;
+    if (deferredEvictKey !== undefined && deferredEvictEntry !== undefined) {
+      this.entries.delete(deferredEvictKey);
+      this.ownedTextures.delete(deferredEvictEntry.glTexture);
+      if (deferredEvictEntry.glTexture !== producedTex) {
+        try {
+          renderer.deleteTexture!(deferredEvictEntry.glTexture);
+        } catch {
+          // Isolate old texture deletion failure
+        }
+      }
+    }
+
     if (producedTex !== null && producedTex.webGLTexture != null) {
       const entry: CachedWebGLTextEntry = {
         glTexture: producedTex,
@@ -517,13 +681,15 @@ export class WebGLTextTextureCache {
       this.entries.set(key, entry);
       this.ownedTextures.add(producedTex);
       this.boundLabel = internal;
-      this.boundResolution = resolution;
+      this.captureBoundStyleSnapshot(internal, resolution);
       this.activeEntry = entry;
+      this.lastRenderedCanvasEntry = entry;
       this.attachRestoreListener(renderer);
     } else {
       this.boundLabel = internal;
-      this.boundResolution = resolution;
+      this.captureBoundStyleSnapshot(internal, resolution);
       this.activeEntry = null;
+      this.lastRenderedCanvasEntry = null;
     }
 
     return false;
@@ -533,12 +699,18 @@ export class WebGLTextTextureCache {
    * Releases all non-active cached WebGL textures while preserving the single texture currently
    * bound to `label.frame.source.glTexture` (so Phaser's own Text.setResolution or Text.destroy
    * can safely update or delete it with zero leaks and zero double-deletes).
+   *
+   * When `forDestroy` is `false` (default) and `label.canvas` still holds an older cache miss's
+   * pixels/dimensions after a cache hit, re-syncs `label.canvas` and `label.frame` to the active
+   * entry so subsequent `restorewebgl` or direct `setText()` calls never render stale/squashed pixels.
    */
-  public clear(): void {
+  public clear(forDestroy = false): void {
     this.detachRestoreListener();
     const label = this.boundLabel;
-    const activeGlTex =
-      label !== null && !isDestroyedText(label) ? (label.frame?.source?.glTexture ?? null) : null;
+    const active = this.activeEntry;
+    const lastCanvasEntry = this.lastRenderedCanvasEntry;
+    const labelAlive = label !== null && !isDestroyedText(label);
+    const activeGlTex = labelAlive ? (label.frame?.source?.glTexture ?? null) : null;
     const renderer = label?.renderer;
     if (this.entries.size > 0 && renderer && typeof renderer.deleteTexture === 'function') {
       for (const entry of this.entries.values()) {
@@ -555,6 +727,55 @@ export class WebGLTextTextureCache {
     this.ownedTextures.clear();
     this.boundLabel = null;
     this.boundResolution = 0;
+    this.boundFont = undefined;
+    this.boundFontFamily = undefined;
+    this.boundFontSize = undefined;
+    this.boundFontStyle = undefined;
+    this.boundStroke = undefined;
+    this.boundStrokeThickness = undefined;
+    this.boundBackgroundColor = undefined;
+    this.boundShadowOffsetX = undefined;
+    this.boundShadowOffsetY = undefined;
+    this.boundShadowColor = undefined;
+    this.boundShadowBlur = undefined;
+    this.boundShadowStroke = undefined;
+    this.boundShadowFill = undefined;
+    this.boundAlign = undefined;
+    this.boundFixedWidth = undefined;
+    this.boundFixedHeight = undefined;
+    this.boundWordWrapWidth = undefined;
+    this.boundWordWrapUseAdvanced = undefined;
+    this.boundWordWrapCallback = undefined;
+    this.boundWordWrapCallbackScope = undefined;
+    this.boundMaxLines = undefined;
+    this.boundRtl = undefined;
+    this.boundLineSpacing = undefined;
+    this.boundLetterSpacing = undefined;
+    this.boundPadLeft = undefined;
+    this.boundPadRight = undefined;
+    this.boundPadTop = undefined;
+    this.boundPadBottom = undefined;
     this.activeEntry = null;
+    this.lastRenderedCanvasEntry = null;
+
+    if (
+      !forDestroy &&
+      labelAlive &&
+      active !== null &&
+      active !== lastCanvasEntry &&
+      label.frame?.source &&
+      label.frame.source.glTexture === active.glTexture &&
+      typeof label.updateText === 'function'
+    ) {
+      const rawRes = label.style?.resolution;
+      const res =
+        typeof rawRes === 'number' && Number.isFinite(rawRes) && rawRes > 0 ? rawRes : 1;
+      try {
+        label.updateText();
+        syncFrameDimensionsToCanvas(label, label.frame, label.frame.source, res);
+      } catch {
+        // Keep clear() fail-safe
+      }
+    }
   }
 }

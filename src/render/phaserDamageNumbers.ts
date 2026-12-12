@@ -846,10 +846,10 @@ export class PhaserDamageNumberRenderer {
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
           ? emptyStyleMatchIdx
-          : probationStyleMatchIdx !== -1
-            ? probationStyleMatchIdx
-            : emptyFreeIdx !== -1
-              ? emptyFreeIdx
+          : emptyFreeIdx !== -1
+            ? emptyFreeIdx
+            : probationStyleMatchIdx !== -1
+              ? probationStyleMatchIdx
               : probationFreeIdx !== -1
                 ? probationFreeIdx
                 : protectedStyleMatchIdx !== -1
