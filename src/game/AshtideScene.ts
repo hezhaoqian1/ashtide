@@ -313,6 +313,7 @@ import { getTidebringerVisualBundle } from '../render/tidebringerRegistry.ts';
 import {
   DEFAULT_LOW_HP_SAFE_BOTTOM_PX,
   DEFAULT_LOW_HP_SAFE_TOP_PX,
+  LOW_HP_CORNER_INSET_PX,
   createLowHpWarningScratch,
   drawLowHpCornerBrackets,
   resolveLowHpWarningState,
@@ -5311,6 +5312,38 @@ function fillStyledPolyDisk(
     SCENE_DISK_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
   }
   return fillStyledConvexPolyFast(g, SCENE_DISK_SCRATCH, count, color, alpha, clipBounds, alreadyStyled);
+}
+
+function resolveChainSweepFade(sweep: ChainSweepEffect): number {
+  if (
+    !sweep.active ||
+    !Number.isFinite(sweep.elapsedMs) ||
+    !Number.isFinite(sweep.lifeMs) ||
+    sweep.lifeMs <= 0 ||
+    !Number.isFinite(sweep.x) ||
+    !Number.isFinite(sweep.y) ||
+    !Number.isFinite(sweep.spanRadius)
+  ) {
+    return 0;
+  }
+  const t = clamp(sweep.elapsedMs / sweep.lifeMs, 0, 1);
+  const fade = 1 - t;
+  return Number.isFinite(fade) && fade > 0 ? fade : 0;
+}
+
+function hasFiniteChainSweepPoints(sweep: ChainSweepEffect): boolean {
+  const pointCount = sweep.pointCount;
+  if (!Number.isInteger(pointCount) || pointCount < 2) {
+    return false;
+  }
+  for (let p = 0; p < pointCount; p += 1) {
+    const px = sweep.xs[p] ?? sweep.x;
+    const py = sweep.ys[p] ?? sweep.y;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function strokePolyRing(
@@ -28195,27 +28228,37 @@ export class AshtideScene extends Phaser.Scene {
         ? clamp(rawWorldFlashIntensity, 0, 1)
         : 0;
     const flashVisible = worldFlashIntensity > 0;
+    const worldReducedMotion = this.isReducedMotionActive();
     const renderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
     const renderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
 
-    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx)
-    if (this.breachFlashMs > 0) {
+    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx; fail-closed under reducedMotion / Flash-OFF / non-finite flashIntensity)
+    if (Number.isFinite(this.breachFlashMs) && this.breachFlashMs > 0) {
       hasPriorWorldFxOverlay = true;
-      const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
+      const safeBreachTotalMs =
+        Number.isFinite(this.breachFlashTotalMs) && this.breachFlashTotalMs > 0
+          ? this.breachFlashTotalMs
+          : 1;
+      const breachRatio = clamp(this.breachFlashMs / Math.max(1, safeBreachTotalMs), 0, 1);
       // Normalize defense-line strip onset to 190ms so Flash-OFF ranged spitter onset stays >= 5.0:1 vs #bc8025 & #25282f
       const stripRatio = clamp(this.breachFlashMs / 190, 0, 1);
+      const breachPeakScale = Number.isFinite(this.breachFlashPeakScale)
+        ? clamp(this.breachFlashPeakScale, 0, 1)
+        : 0;
       const roadLeft = this.sim.world.roadLeft;
       const roadRight = this.sim.world.roadRight;
       const roadSpan = roadRight - roadLeft;
       const defY = this.sim.world.defenseLineY;
       const backAlpha = 0.95 * stripRatio;
-      if (flashVisible) {
+      if (flashVisible && !worldReducedMotion) {
         const flashIntensity = worldFlashIntensity;
-        const alpha = breachRatio * 0.45 * this.breachFlashPeakScale * flashIntensity;
-        fx.fillStyle(0xef4444, alpha);
-        fx.fillRect(roadLeft, defY - 12, roadSpan, 24);
+        const alpha = breachRatio * 0.45 * breachPeakScale * flashIntensity;
+        if (alpha > 0) {
+          fx.fillStyle(0xef4444, alpha);
+          fx.fillRect(roadLeft, defY - 12, roadSpan, 24);
+        }
         // Dark-backed monotonic crisp defense-line accent strip (>= 5.12:1 over #bc8025 hazard stripes & #25282f asphalt, strictly >= 0% steady lum)
-        const lineAlpha = (0.78 + 0.18 * flashIntensity * this.breachFlashPeakScale) * stripRatio;
+        const lineAlpha = (0.78 + 0.18 * flashIntensity * breachPeakScale) * stripRatio;
         if (typeof fx.fillTriangle === 'function') {
           fx.fillStyle(0x0d1015, backAlpha);
           fx.fillRect(roadLeft, defY - 2.5, roadSpan, 5);
@@ -28404,7 +28447,6 @@ export class AshtideScene extends Phaser.Scene {
         reticleX = clamp(turret.x + aimDirX * projT, 0, WORLD_WIDTH);
       }
     }
-    const worldReducedMotion = this.isReducedMotionActive();
     if (
       previewDelivery !== undefined &&
       !this.armoryOpen &&
@@ -28643,7 +28685,7 @@ export class AshtideScene extends Phaser.Scene {
       this.drawBossScrapDebrisAndSmoke(g, flashVisible);
     }
 
-    // Incendiary mortar charred burn zones beneath advancing ashers (zero-earcut, WCAG >= 3.0:1)
+    // Incendiary mortar charred burn zones beneath advancing ashers (zero-earcut, WCAG >= 3.0:1, cross-zone strict 2-Pass)
     const burnZones = this.sim.burnZones;
     if (burnZones && burnZones.length > 0) {
       for (let i = 0; i < burnZones.length; i += 1) {
@@ -28655,6 +28697,19 @@ export class AshtideScene extends Phaser.Scene {
           this.visualTimeMs,
           WORLD_HIGHWAY_CLIP_BOUNDS,
           worldReducedMotion,
+          'backing',
+        );
+      }
+      for (let i = 0; i < burnZones.length; i += 1) {
+        drawBurnZone(
+          g,
+          burnZones[i]!,
+          flashVisible,
+          worldFlashIntensity,
+          this.visualTimeMs,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          worldReducedMotion,
+          'foreground',
         );
       }
     }
@@ -30286,63 +30341,145 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs
+    // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs (strict 6-slot pool-wide 2-Pass:
+    // Pass 1a: all active dark ash cloud cores -> Pass 1b: all active bright 0x0d1015 fracture contour backings ->
+    // Pass 2a: all active bright outer fracture arcs -> Pass 2b: all active Flash-ON white-gold inner cores;
+    // darkAfterBright === 0, reducedMotion fail-closed, zero WebGL strokePath, zero orphan fillStyle, zero 60Hz GC)
+    const chainSweepFastPath = typeof fx.fillTriangle === 'function';
+    const chainSweepFlashIntensity = worldReducedMotion ? 0 : flashIntensity;
+    const chainSweepFlashVisible = flashVisible && !worldReducedMotion;
+    let hasActiveChainSweep = false;
+    let hasBrightChainSweepArcs = false;
+    let hasFlashInnerChainSweepArcs = false;
     for (let i = 0; i < this.chainSweeps.length; i += 1) {
       const sweep = this.chainSweeps[i]!;
-      if (!sweep.active) {
+      const fade = resolveChainSweepFade(sweep);
+      if (fade <= 0) {
         continue;
       }
+      hasActiveChainSweep = true;
       hasPriorWorldFxOverlay = true;
-      const t = clamp(sweep.elapsedMs / Math.max(1, sweep.lifeMs), 0, 1);
-      const fade = 1 - t;
       const isCollapse = sweep.tier === 'collapse';
       const sweepBright = sweep.bright !== false;
+      if (sweepBright && hasFiniteChainSweepPoints(sweep)) {
+        hasBrightChainSweepArcs = true;
+        if (chainSweepFlashVisible && chainSweepFlashIntensity > 0) {
+          hasFlashInnerChainSweepArcs = true;
+        }
+      }
       // Expanding dark ash cloud core (capped <= 0.08 on !sweepBright so even 2x-stacked over #bc8025 + 2x Bulwark/Warder stays |ΔL| <= 0.0804 < 0.09)
       const cloudR = sweep.spanRadius * (0.45 + 0.65 * (1 - fade * fade));
-      fx.fillStyle(0x1f242d, (sweepBright ? (isCollapse ? 0.34 : 0.22) : 0.08) * fade);
-      fillPolyDisk(fx, sweep.x, sweep.y, cloudR, 12, WORLD_HIGHWAY_CLIP_BOUNDS);
+      const cloudAlpha = (sweepBright ? (isCollapse ? 0.34 : 0.22) : 0.08) * fade;
+      if (Number.isFinite(cloudR) && cloudR > 0 && Number.isFinite(cloudAlpha) && cloudAlpha > 0) {
+        fillStyledPolyDisk(
+          fx,
+          sweep.x,
+          sweep.y,
+          cloudR,
+          12,
+          0x1f242d,
+          cloudAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          false,
+        );
+      }
+    }
 
-      // Crisp chain fracture arcs connecting fallen coordinates in the cluster
+    if (hasActiveChainSweep) {
+      // Pass 1b: Dark 0x0d1015 fracture contour backings across all active bright slots
+      if (hasBrightChainSweepArcs) {
+        for (let i = 0; i < this.chainSweeps.length; i += 1) {
+          const sweep = this.chainSweeps[i]!;
+          const fade = resolveChainSweepFade(sweep);
+          if (fade <= 0 || sweep.bright === false || !hasFiniteChainSweepPoints(sweep)) {
+            continue;
+          }
+          const backAlpha = 0.88 * fade;
+          if (!(backAlpha > 0)) {
+            continue;
+          }
+          const outerWidth = sweep.tier === 'collapse' ? 3.2 : 2.2;
+          if (chainSweepFastPath) {
+            let styled = false;
+            for (let p = 1; p < sweep.pointCount; p += 1) {
+              if (
+                fillThickLineFast(
+                  fx,
+                  sweep.xs[p - 1] ?? sweep.x,
+                  sweep.ys[p - 1] ?? sweep.y,
+                  sweep.xs[p] ?? sweep.x,
+                  sweep.ys[p] ?? sweep.y,
+                  outerWidth + 2.0,
+                  0x0d1015,
+                  backAlpha,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                  styled,
+                )
+              ) {
+                styled = true;
+              }
+            }
+          } else {
+            fx.lineStyle(outerWidth + 2.0, 0x0d1015, backAlpha);
+            fx.beginPath();
+            for (let p = 0; p < sweep.pointCount; p += 1) {
+              const px = sweep.xs[p] ?? sweep.x;
+              const py = sweep.ys[p] ?? sweep.y;
+              if (p === 0) {
+                fx.moveTo(px, py);
+              } else {
+                fx.lineTo(px, py);
+              }
+            }
+            fx.strokePath();
+          }
+        }
+      }
+
+      // Pass 2a: Crisp chain fracture outer arcs across all active slots
       // (<= 2.94 Hz bright gate; bright clears >= 3.55:1 over 2x Bulwark across 8 tiers; throttled 0.14 stays 2x |ΔL| <= 0.078 < 0.09 with zero white core)
-      if (sweep.pointCount >= 2) {
-        const sweepFlashVisible = flashVisible && sweepBright;
-        const sweepEffFlash = sweepBright ? flashIntensity : 0;
+      for (let i = 0; i < this.chainSweeps.length; i += 1) {
+        const sweep = this.chainSweeps[i]!;
+        const fade = resolveChainSweepFade(sweep);
+        if (fade <= 0 || !hasFiniteChainSweepPoints(sweep)) {
+          continue;
+        }
+        const isCollapse = sweep.tier === 'collapse';
+        const sweepBright = sweep.bright !== false;
+        const sweepEffFlash = sweepBright ? chainSweepFlashIntensity : 0;
         const sweepAlphaT = resolveMonotonicAlphaT(0xb6c5d6, 0xfbbf24, sweepEffFlash);
         const outerWidth = isCollapse ? 3.2 : 2.2;
         const outerColor =
           sweepEffFlash > 0 ? lerpColorMonotonic(0xb6c5d6, 0xfbbf24, sweepEffFlash) : 0xb6c5d6;
-        // Bright 0%..100%: smooth luminance-monotonic 0xb6c5d6 @ 0.74 -> 0xfbbf24 @ max(0.96, sweep.ringAlpha) (zero 0%->1% cliff & zero 1% float/8-bit inversion);
+        // Bright 0%..100%: smooth luminance-monotonic 0xb6c5d6 @ 0.74 -> 0xfbbf24 @ max(0.96, safeRingAlpha) (zero 0%->1% cliff & zero 1% float/8-bit inversion);
         // Throttled (!sweepBright): single non-overlapping chord 0xb6c5d6 @ 0.14 (exact 2 tris, 0 bent-joint overlap, 2x-stacked |ΔL| <= 0.078 < 0.09, zero inner white core).
-        const peakOuterAlpha = Math.max(0.96, sweep.ringAlpha);
+        const safeRingAlpha = Number.isFinite(sweep.ringAlpha) ? clamp(sweep.ringAlpha, 0, 1) : 0;
+        const peakOuterAlpha = Math.max(0.96, safeRingAlpha);
         const outerAlpha =
           (sweepBright ? 0.74 + (peakOuterAlpha - 0.74) * sweepAlphaT : 0.14) * fade;
-        if (typeof fx.fillTriangle === 'function') {
+        if (!(outerAlpha > 0)) {
+          continue;
+        }
+        if (chainSweepFastPath) {
           if (sweepBright) {
+            let styled = false;
             for (let p = 1; p < sweep.pointCount; p += 1) {
-              fillThickLineFast(
-                fx,
-                sweep.xs[p - 1] ?? sweep.x,
-                sweep.ys[p - 1] ?? sweep.y,
-                sweep.xs[p] ?? sweep.x,
-                sweep.ys[p] ?? sweep.y,
-                outerWidth + 2.0,
-                0x0d1015,
-                0.88 * fade,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-            }
-            for (let p = 1; p < sweep.pointCount; p += 1) {
-              fillThickLineFast(
-                fx,
-                sweep.xs[p - 1] ?? sweep.x,
-                sweep.ys[p - 1] ?? sweep.y,
-                sweep.xs[p] ?? sweep.x,
-                sweep.ys[p] ?? sweep.y,
-                outerWidth,
-                outerColor,
-                outerAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
+              if (
+                fillThickLineFast(
+                  fx,
+                  sweep.xs[p - 1] ?? sweep.x,
+                  sweep.ys[p - 1] ?? sweep.y,
+                  sweep.xs[p] ?? sweep.x,
+                  sweep.ys[p] ?? sweep.y,
+                  outerWidth,
+                  outerColor,
+                  outerAlpha,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                  styled,
+                )
+              ) {
+                styled = true;
+              }
             }
           } else {
             const startX = sweep.xs[0] ?? sweep.x;
@@ -30367,38 +30504,7 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           }
-          if (sweepFlashVisible && flashIntensity > 0) {
-            const innerAlpha = 0.72 * flashIntensity * fade;
-            for (let p = 1; p < sweep.pointCount; p += 1) {
-              fillThickLineFast(
-                fx,
-                sweep.xs[p - 1] ?? sweep.x,
-                sweep.ys[p - 1] ?? sweep.y,
-                sweep.xs[p] ?? sweep.x,
-                sweep.ys[p] ?? sweep.y,
-                1.2,
-                0xfef3c7,
-                innerAlpha,
-                WORLD_HIGHWAY_CLIP_BOUNDS,
-              );
-            }
-          }
         } else {
-          if (sweepBright) {
-            fx.lineStyle(outerWidth + 2.0, 0x0d1015, 0.88 * fade);
-            fx.beginPath();
-            for (let p = 0; p < sweep.pointCount; p += 1) {
-              const px = sweep.xs[p] ?? sweep.x;
-              const py = sweep.ys[p] ?? sweep.y;
-              if (p === 0) {
-                fx.moveTo(px, py);
-              } else {
-                fx.lineTo(px, py);
-              }
-            }
-            fx.strokePath();
-          }
-
           fx.lineStyle(outerWidth, outerColor, outerAlpha);
           fx.beginPath();
           for (let p = 0; p < sweep.pointCount; p += 1) {
@@ -30411,9 +30517,43 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
           fx.strokePath();
+        }
+      }
 
-          if (sweepFlashVisible && flashIntensity > 0) {
-            fx.lineStyle(1.2, 0xfef3c7, 0.72 * flashIntensity * fade);
+      // Pass 2b: Flash-ON white-gold inner cores strictly above all outer fracture arcs
+      if (hasFlashInnerChainSweepArcs) {
+        for (let i = 0; i < this.chainSweeps.length; i += 1) {
+          const sweep = this.chainSweeps[i]!;
+          const fade = resolveChainSweepFade(sweep);
+          if (fade <= 0 || sweep.bright === false || !hasFiniteChainSweepPoints(sweep)) {
+            continue;
+          }
+          const innerAlpha = 0.72 * chainSweepFlashIntensity * fade;
+          if (!(innerAlpha > 0)) {
+            continue;
+          }
+          if (chainSweepFastPath) {
+            let styled = false;
+            for (let p = 1; p < sweep.pointCount; p += 1) {
+              if (
+                fillThickLineFast(
+                  fx,
+                  sweep.xs[p - 1] ?? sweep.x,
+                  sweep.ys[p - 1] ?? sweep.y,
+                  sweep.xs[p] ?? sweep.x,
+                  sweep.ys[p] ?? sweep.y,
+                  1.2,
+                  0xfef3c7,
+                  innerAlpha,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                  styled,
+                )
+              ) {
+                styled = true;
+              }
+            }
+          } else {
+            fx.lineStyle(1.2, 0xfef3c7, innerAlpha);
             fx.beginPath();
             for (let p = 0; p < sweep.pointCount; p += 1) {
               const px = sweep.xs[p] ?? sweep.x;
@@ -39514,36 +39654,12 @@ export class AshtideScene extends Phaser.Scene {
     const arcEnd = -0.22;
     const arcSpan = arcEnd - arcStart;
 
-    // Unified recessed dark instrument channel at r=34 backing both upper heat arc and lower 4-pip throttle arc
-    if (turretFastPath) {
-      drawPrecomputedRingFast(g, turret.x, turret.y, arcRadius, 24, 5.0, 0x161920, 0.92);
-    } else {
-      g.lineStyle(5.0, 0x161920, 0.92);
-      strokePolyRing(g, turret.x, turret.y, arcRadius, 24);
-    }
-
-    // 70%..90% redline sweet-spot bracket on the turret arc (dark amber 0x5c3a0f interior floor >= 6.0:1 vs 0xfbbf24 live needle + flanking rims)
+    // Precompute turret arc geometry & Boss heat_flare vent-deflect / surge preview BEFORE turret gauge Pass-1
+    // so ALL dark channels, troughs, governor lock floors, and heat_flare 0x0d1015 contour backings emit strictly
+    // before ALL bright rims, live heat fills, vent/surge arcs, and ticks ([R104-P2-2]: darkAfterBright === 0, zero GC).
     const rlArcStart = arcStart + arcSpan * redlineState.redlineMinRatio;
     const rlArcEnd = arcStart + arcSpan * redlineState.redlineMaxRatio;
     const hasRedlineGlowArc = redlineState.inRedlineZone && redlineState.redlineGlowAlpha > 0.01;
-    if (redlineState.inRedlineZone) {
-      const rimMonoT = resolveMonotonicAlphaT(0xd99226, 0xfbbf24, turretFi);
-      const rimColor = lerpColorMonotonic(0xd99226, 0xfbbf24, turretFi);
-      if (turretFastPath) {
-        const rimAlpha = 0.82 + 0.06 * rimMonoT;
-        // Recessed dark amber floor (0x5c3a0f @ 0.94 over 0x161920 -> 6.09:1 contrast vs live 0xfbbf24 heat arc!)
-        drawPolyArcFast(g, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8, 6.2, 0x5c3a0f, 0.94);
-        // Outer & inner flanking redline brackets keep sweet-spot edges unmistakably bright without washing out live heat fill
-        drawPolyArcFast(g, turret.x, turret.y, arcRadius + 3.6, rlArcStart, rlArcEnd, 8, 1.6, rimColor, rimAlpha);
-        drawPolyArcFast(g, turret.x, turret.y, arcRadius - 3.6, rlArcStart, rlArcEnd, 8, 1.4, rimColor, rimAlpha * 0.9);
-      } else {
-        // Legacy canvas fallback preserving R11-6 non-WebGL stroke contract
-        g.lineStyle(6.5, rimColor, 0.78 + 0.04 * rimMonoT);
-        strokePolyArc(g, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8);
-      }
-    }
-
-    // #22 红线稳压阀: crimson-amber locked [90%, 100%] cap band on the turret heat arc (zero arc()/fillPath(), Flash-OFF monotonic)
     const em = this.sim.expansionMods;
     const hasRedlineGov = em?.hasRedlineGovernor === true;
     const govLockRatio = hasRedlineGov
@@ -39557,6 +39673,115 @@ export class AshtideScene extends Phaser.Scene {
       : 1;
     const govArcStart = arcStart + arcSpan * govLockRatio;
     const turretFlashScale = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+
+    let hasHeatFlareVentPreview = false;
+    let heatFlareCooledRatio = heatRatio;
+    let heatFlareVentA0 = 0;
+    let heatFlareVentA1 = 0;
+    let hasHeatFlareSurgePreview = false;
+    let heatFlareProjRatio = heatRatio;
+    let heatFlareSurgeA0 = 0;
+    let heatFlareSurgeA1 = 0;
+    if (!turret.overheated && this.sim.phase === 'combat') {
+      const flareBoss = this.findActiveHeatFlareBoss();
+      const flareHeatAdd = flareBoss !== null ? this.resolveBossHeatFlareAdd(flareBoss) : 0;
+      const maxHeat = Math.max(1, turret.spec.maxHeat);
+      if (flareHeatAdd > 0) {
+        const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
+        if (ventCool > 0 && this.resolveDisplayedHeatFlareVentReady(flareBoss, turret, flareHeatAdd)) {
+          const cooledRatio = clamp((turret.heat - ventCool) / maxHeat, 0, heatRatio);
+          if (heatRatio > cooledRatio + 0.001) {
+            hasHeatFlareVentPreview = true;
+            heatFlareCooledRatio = cooledRatio;
+            heatFlareVentA0 = arcStart + arcSpan * cooledRatio;
+            heatFlareVentA1 = arcStart + arcSpan * heatRatio;
+          }
+        } else if (heatRatio < 0.999) {
+          const projRatio = clamp((turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
+          if (projRatio > heatRatio + 0.005) {
+            hasHeatFlareSurgePreview = true;
+            heatFlareProjRatio = projRatio;
+            heatFlareSurgeA0 = arcStart + arcSpan * heatRatio;
+            heatFlareSurgeA1 = arcStart + arcSpan * projRatio;
+          }
+        }
+      } else if (
+        this.heatFlareHudTagHoldCode !== 0 ||
+        this.heatFlareHudTagHoldMs !== 0 ||
+        this.heatFlareHudTagBossId !== -1
+      ) {
+        this.clearHeatFlareHudTagHold();
+      }
+    } else if (
+      this.heatFlareHudTagHoldCode !== 0 ||
+      this.heatFlareHudTagHoldMs !== 0 ||
+      this.heatFlareHudTagBossId !== -1
+    ) {
+      this.clearHeatFlareHudTagHold();
+    }
+
+    // Turret Gauge Arc Pass-1: ALL dark recessed channels, floors & heat_flare contour backings strictly BEFORE Pass-2 brights
+    if (turretFastPath) {
+      drawPrecomputedRingFast(g, turret.x, turret.y, arcRadius, 24, 5.0, 0x161920, 0.92);
+    } else {
+      g.lineStyle(5.0, 0x161920, 0.92);
+      strokePolyRing(g, turret.x, turret.y, arcRadius, 24);
+    }
+    if (redlineState.inRedlineZone && turretFastPath) {
+      // Recessed dark amber floor (0x5c3a0f @ 0.94 over 0x161920 -> 6.09:1 contrast vs live 0xfbbf24 heat arc!)
+      drawPolyArcFast(g, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8, 6.2, 0x5c3a0f, 0.94);
+    }
+    if (hasRedlineGov && govLockRatio < 0.999 && turretFastPath) {
+      drawPolyArcFast(g, turret.x, turret.y, arcRadius, govArcStart, arcEnd, 4, 5.2, 0x5c1922, 0.94);
+      drawPolyArcFast(g, turret.x, turret.y, arcRadius, govArcStart, arcEnd, 4, 3.8, 0x3b1018, 0.96);
+    }
+    if (hasHeatFlareVentPreview) {
+      const ventPadRad = 1.1 / arcRadius;
+      drawPolyArcFast(
+        g,
+        turret.x,
+        turret.y,
+        arcRadius,
+        heatFlareVentA0 - ventPadRad,
+        heatFlareVentA1 + ventPadRad,
+        8,
+        4.4 + BOSS_RING_BACKING_EXTRA_W,
+        BOSS_RING_BACKING_COLOR,
+        BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+      );
+      const ventTickCos = Math.cos(heatFlareVentA0);
+      const ventTickSin = Math.sin(heatFlareVentA0);
+      fillThickLineFast(
+        g,
+        turret.x + ventTickCos * (arcRadius - 5),
+        turret.y + ventTickSin * (arcRadius - 5),
+        turret.x + ventTickCos * (arcRadius + 5),
+        turret.y + ventTickSin * (arcRadius + 5),
+        3.8,
+        BOSS_RING_BACKING_COLOR,
+        BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+        undefined,
+        turretFastPath,
+      );
+    }
+
+    // Turret Gauge Arc Pass-2: ALL bright flanking rims, live heat fill, heat_flare foreground arc & radial ticks
+    if (redlineState.inRedlineZone) {
+      const rimMonoT = resolveMonotonicAlphaT(0xd99226, 0xfbbf24, turretFi);
+      const rimColor = lerpColorMonotonic(0xd99226, 0xfbbf24, turretFi);
+      if (turretFastPath) {
+        const rimAlpha = 0.82 + 0.06 * rimMonoT;
+        // Outer & inner flanking redline brackets keep sweet-spot edges unmistakably bright without washing out live heat fill
+        drawPolyArcFast(g, turret.x, turret.y, arcRadius + 3.6, rlArcStart, rlArcEnd, 8, 1.6, rimColor, rimAlpha);
+        drawPolyArcFast(g, turret.x, turret.y, arcRadius - 3.6, rlArcStart, rlArcEnd, 8, 1.4, rimColor, rimAlpha * 0.9);
+      } else {
+        // Legacy canvas fallback preserving R11-6 non-WebGL stroke contract
+        g.lineStyle(6.5, rimColor, 0.78 + 0.04 * rimMonoT);
+        strokePolyArc(g, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8);
+      }
+    }
+
+    // #22 红线稳压阀: crimson-amber locked [90%, 100%] bright rim rails on the turret heat arc
     if (hasRedlineGov && govLockRatio < 0.999) {
       const lockRimColor = flashVisible
         ? lerpColor(0xf26d6d, 0xfca5a5, turretFlashScale)
@@ -39564,8 +39789,6 @@ export class AshtideScene extends Phaser.Scene {
       const lockOuterRimAlpha = 0.9 + 0.1 * turretFlashScale;
       const lockInnerRimAlpha = 0.88 + 0.1 * turretFlashScale;
       if (turretFastPath) {
-        drawPolyArcFast(g, turret.x, turret.y, arcRadius, govArcStart, arcEnd, 4, 5.2, 0x5c1922, 0.94);
-        drawPolyArcFast(g, turret.x, turret.y, arcRadius, govArcStart, arcEnd, 4, 3.8, 0x3b1018, 0.96);
         drawPolyArcFast(
           g,
           turret.x,
@@ -39596,7 +39819,8 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    if (heatRatio > 0.005) {
+    const liveHeatFillEndRatio = hasHeatFlareVentPreview ? heatFlareCooledRatio : heatRatio;
+    if (liveHeatFillEndRatio > 0.005) {
       let heatColor: number;
       if (turret.overheated) {
         heatColor = lerpColor(0xdc2626, 0xff8080, hotPulse);
@@ -39615,7 +39839,7 @@ export class AshtideScene extends Phaser.Scene {
           turret.y,
           arcRadius,
           arcStart,
-          arcStart + arcSpan * heatRatio,
+          arcStart + arcSpan * liveHeatFillEndRatio,
           16,
           4.5,
           heatColor,
@@ -39623,105 +39847,73 @@ export class AshtideScene extends Phaser.Scene {
         );
       } else {
         g.lineStyle(4.5, heatColor, 1);
-        strokePolyArc(g, turret.x, turret.y, arcRadius, arcStart, arcStart + arcSpan * heatRatio, 16);
+        strokePolyArc(g, turret.x, turret.y, arcRadius, arcStart, arcStart + arcSpan * liveHeatFillEndRatio, 16);
       }
     }
 
-    // Boss heat_flare projected heat surge / cease-fire vent-deflect preview on turret arc ([R11-6], [Commit #80A / R39-F2 + R76-D3], WCAG monotonic, 0 strokePath on WebGL)
-    if (!turret.overheated && this.sim.phase === 'combat') {
-      const flareBoss = this.findActiveHeatFlareBoss();
-      const flareHeatAdd = flareBoss !== null ? this.resolveBossHeatFlareAdd(flareBoss) : 0;
-      const maxHeat = Math.max(1, turret.spec.maxHeat);
-      if (flareHeatAdd > 0) {
-        const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
-        if (ventCool > 0 && this.resolveDisplayedHeatFlareVentReady(flareBoss, turret, flareHeatAdd)) {
-          const cooledRatio = clamp((turret.heat - ventCool) / maxHeat, 0, heatRatio);
-          if (heatRatio > cooledRatio + 0.001) {
-            const surgePulse =
-              flashVisible && !reducedMotion
-                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-                : 0;
-            const ventColor = flashVisible
-              ? lerpColor(0x5ea3cc, 0x7dd3fc, turretFlashScale)
-              : 0x5ea3cc;
-            const ventAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
-            const ventA0 = arcStart + arcSpan * cooledRatio;
-            const ventA1 = arcStart + arcSpan * heatRatio;
-            drawBackedBossArcFast(
-              g,
-              turret.x,
-              turret.y,
-              arcRadius,
-              ventA0,
-              ventA1,
-              8,
-              4.4,
-              ventColor,
-              ventAlpha,
-              undefined,
-              BOSS_HIGH_CONTRAST_BACKING_ALPHA,
-            );
-            const ventTickColor = flashVisible
-              ? lerpColor(0x7dd3fc, 0xbae6fd, turretFlashScale)
-              : 0x7dd3fc;
-            this.drawTurretArcTick(
-              g,
-              turret.x,
-              turret.y,
-              arcRadius,
-              ventA0,
-              ventTickColor,
-              0.9 + 0.1 * turretFlashScale,
-            );
-          }
-        } else if (heatRatio < 0.999) {
-          const projRatio = clamp((turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
-          if (projRatio > heatRatio + 0.005) {
-            const surgePulse =
-              flashVisible && !reducedMotion
-                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-                : 0;
-            const surgeColor = flashVisible
-              ? lerpColor(0xf59e0b, 0xfbbf24, turretFlashScale)
-              : 0xf59e0b;
-            const surgeAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
-            const surgeA0 = arcStart + arcSpan * heatRatio;
-            const surgeA1 = arcStart + arcSpan * projRatio;
-            if (turretFastPath) {
-              drawPolyArcFast(g, turret.x, turret.y, arcRadius, surgeA0, surgeA1, 8, 5.0, surgeColor, surgeAlpha);
-            } else {
-              g.lineStyle(5.0, surgeColor, surgeAlpha);
-              strokePolyArc(g, turret.x, turret.y, arcRadius, surgeA0, surgeA1, 8);
-            }
-            if (projRatio >= govLockRatio - 1e-4) {
-              const capColor = flashVisible
-                ? lerpColor(0xf4685e, 0xfda4af, turretFlashScale)
-                : 0xf4685e;
-              this.drawTurretArcTick(
-                g,
-                turret.x,
-                turret.y,
-                arcRadius,
-                arcStart + arcSpan * Math.min(projRatio, govLockRatio),
-                capColor,
-                0.9 + 0.1 * turretFlashScale,
-              );
-            }
-          }
-        }
-      } else if (
-        this.heatFlareHudTagHoldCode !== 0 ||
-        this.heatFlareHudTagHoldMs !== 0 ||
-        this.heatFlareHudTagBossId !== -1
-      ) {
-        this.clearHeatFlareHudTagHold();
+    // Boss heat_flare Pass-2 foreground preview arc & radial marker ([R11-6], [Commit #80A / R39-F2 + R76-D3], [R104-P2-2] strict 2-Pass)
+    if (hasHeatFlareVentPreview) {
+      const surgePulse =
+        flashVisible && !reducedMotion
+          ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+          : 0;
+      const ventColor = flashVisible
+        ? lerpColor(0x5ea3cc, 0x7dd3fc, turretFlashScale)
+        : 0x5ea3cc;
+      const ventAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
+      drawPolyArcFast(
+        g,
+        turret.x,
+        turret.y,
+        arcRadius,
+        heatFlareVentA0,
+        heatFlareVentA1,
+        8,
+        4.4,
+        ventColor,
+        ventAlpha,
+      );
+      const ventTickColor = flashVisible
+        ? lerpColor(0x7dd3fc, 0xbae6fd, turretFlashScale)
+        : 0x7dd3fc;
+      this.drawTurretArcTick(
+        g,
+        turret.x,
+        turret.y,
+        arcRadius,
+        heatFlareVentA0,
+        ventTickColor,
+        0.9 + 0.1 * turretFlashScale,
+      );
+    } else if (hasHeatFlareSurgePreview) {
+      const surgePulse =
+        flashVisible && !reducedMotion
+          ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+          : 0;
+      const surgeColor = flashVisible
+        ? lerpColor(0xf59e0b, 0xfbbf24, turretFlashScale)
+        : 0xf59e0b;
+      const surgeAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
+      if (turretFastPath) {
+        drawPolyArcFast(g, turret.x, turret.y, arcRadius, heatFlareSurgeA0, heatFlareSurgeA1, 8, 5.0, surgeColor, surgeAlpha);
+      } else {
+        g.lineStyle(5.0, surgeColor, surgeAlpha);
+        strokePolyArc(g, turret.x, turret.y, arcRadius, heatFlareSurgeA0, heatFlareSurgeA1, 8);
       }
-    } else if (
-      this.heatFlareHudTagHoldCode !== 0 ||
-      this.heatFlareHudTagHoldMs !== 0 ||
-      this.heatFlareHudTagBossId !== -1
-    ) {
-      this.clearHeatFlareHudTagHold();
+      if (heatFlareProjRatio >= govLockRatio - 1e-4) {
+        const capColor = flashVisible
+          ? lerpColor(0xf4685e, 0xfda4af, turretFlashScale)
+          : 0xf4685e;
+        this.drawTurretArcTick(
+          g,
+          turret.x,
+          turret.y,
+          arcRadius,
+          arcStart + arcSpan * Math.min(heatFlareProjRatio, govLockRatio),
+          capColor,
+          0.9 + 0.1 * turretFlashScale,
+        );
+      }
     }
 
     // Crisp radial notch markers at redline min (70%) and max (90%) on turret arc (zero-closure, fast quad)
@@ -40635,21 +40827,70 @@ export class AshtideScene extends Phaser.Scene {
       g.strokePath();
     }
 
-    // Viewport-locked defense breach edge frame (smooth 0%..100% width/alpha, disjoint inner rim, light-hit <= 0.45, WCAG >= 3.0:1 vs #181a1f)
-    if (!this.armoryOpen && this.breachFlashMs > 0) {
-      const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
-      const flashScale =
-        this.accessibility.flashEnabled && Number.isFinite(this.accessibility.flashIntensity)
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
-      const peakScale = clamp(this.breachFlashPeakScale, 0, 1);
-      const outerW = 2.5 + (6 - 2.5) * flashScale;
+    // Precompute viewport breach edge frame state (fail-closed under reducedMotion / Flash-OFF / non-finite flashIntensity / non-positive peakScale)
+    const breachHudActive =
+      !this.armoryOpen &&
+      Number.isFinite(this.breachFlashMs) &&
+      this.breachFlashMs > 0 &&
+      Number.isFinite(this.breachFlashPeakScale) &&
+      this.breachFlashPeakScale > 0;
+    const breachFlashScale =
+      breachHudActive &&
+      !hudReducedMotion &&
+      this.accessibility.flashEnabled &&
+      Number.isFinite(this.accessibility.flashIntensity) &&
+      this.accessibility.flashIntensity > 0
+        ? clamp(this.accessibility.flashIntensity, 0, 1)
+        : 0;
+    const breachOuterW = breachHudActive ? 2.5 + (6 - 2.5) * breachFlashScale : 0;
+
+    // Defense-line low-HP (<= 35%) four-corner industrial alert brackets (strict 2-Pass fillRect, yields to overheat/Boss perimeter;
+    // drawn strictly BEFORE breachFlash edge frame & inset >= 2px clear of breach inner rim so zero dark-over-bright slicing occurs)
+    const lowHpInput = this.lowHpWarningInputScratch;
+    const lowHpA11y = this.lowHpWarningA11yScratch;
+    const lowHpModalBlocked = this.armoryOpen || this.turretShowcase.isOpen();
+    lowHpInput.hp = this.sim.hp;
+    lowHpInput.maxHp = this.sim.maxHp;
+    lowHpInput.phase = lowHpModalBlocked ? 'menu' : this.sim.phase;
+    lowHpInput.visualTimeMs = this.visualTimeMs;
+    lowHpInput.overheatBorderActive = this.sim.turret.overheated;
+    lowHpInput.bossWarningPerimeterActive =
+      this.bossPresentation.getState().warning.warningActive;
+    lowHpA11y.flashEnabled = this.accessibility.flashEnabled;
+    lowHpA11y.flashIntensity = this.accessibility.flashIntensity;
+    lowHpA11y.reducedMotion = hudReducedMotion;
+    const lowHpState = resolveLowHpWarningState(lowHpInput, lowHpA11y, this.lowHpWarningScratch);
+    if (lowHpState.active) {
+      const lowHpSafeTopPx = Math.max(DEFAULT_LOW_HP_SAFE_TOP_PX, 72);
+      const lowHpSafeBottomPx = Math.max(DEFAULT_LOW_HP_SAFE_BOTTOM_PX, WORLD_HEIGHT - DEFENSE_LINE_Y + 2);
+      drawLowHpCornerBrackets(
+        g,
+        WORLD_WIDTH,
+        WORLD_HEIGHT,
+        lowHpState,
+        lowHpSafeTopPx,
+        lowHpSafeBottomPx,
+        breachHudActive ? Math.max(LOW_HP_CORNER_INSET_PX, breachOuterW + 4) : LOW_HP_CORNER_INSET_PX,
+      );
+    }
+
+    // Viewport-locked defense breach edge frame (smooth 0%..100% width/alpha, disjoint inner rim, light-hit <= 0.45, WCAG >= 3.0:1 vs #181a1f, reducedMotion fail-closed)
+    if (breachHudActive) {
+      const safeBreachTotalMs =
+        Number.isFinite(this.breachFlashTotalMs) && this.breachFlashTotalMs > 0
+          ? this.breachFlashTotalMs
+          : 1;
+      const breachRatio = clamp(this.breachFlashMs / Math.max(1, safeBreachTotalMs), 0, 1);
+      const peakScale = Number.isFinite(this.breachFlashPeakScale)
+        ? clamp(this.breachFlashPeakScale, 0, 1)
+        : 0;
+      const outerW = breachOuterW;
       const outerBase = peakScale >= 1 ? 0.64 : Math.min(0.45, 0.64 * peakScale);
       const outerPeak = peakScale >= 1 ? 0.92 : Math.min(0.45, (0.64 + 0.28) * peakScale);
-      const outerAlpha = (outerBase + (outerPeak - outerBase) * flashScale) * breachRatio;
+      const outerAlpha = (outerBase + (outerPeak - outerBase) * breachFlashScale) * breachRatio;
       const innerBase = 0.52 + 0.04 * peakScale;
       const innerPeak = 0.56 + 0.14 * peakScale;
-      const innerAlpha = (innerBase + (innerPeak - innerBase) * flashScale) * breachRatio;
+      const innerAlpha = (innerBase + (innerPeak - innerBase) * breachFlashScale) * breachRatio;
       if (hudFastPath) {
         drawRectTrimFast(g, 0, 0, WORLD_WIDTH, WORLD_HEIGHT, outerW, 0xf87171, outerAlpha);
         drawRectTrimFast(
@@ -40725,37 +40966,6 @@ export class AshtideScene extends Phaser.Scene {
         g.lineStyle(frameW, frameColor, innerAlpha);
         g.strokeRect(halfFrame, halfFrame, WORLD_WIDTH - frameW, WORLD_HEIGHT - frameW);
       }
-    }
-
-    // Defense-line low-HP (<= 35%) four-corner industrial alert brackets (strict 2-Pass fillRect, yields to overheat/Boss perimeter)
-    const lowHpInput = this.lowHpWarningInputScratch;
-    const lowHpA11y = this.lowHpWarningA11yScratch;
-    const lowHpModalBlocked = this.armoryOpen || this.turretShowcase.isOpen();
-    lowHpInput.hp = this.sim.hp;
-    lowHpInput.maxHp = this.sim.maxHp;
-    lowHpInput.phase = lowHpModalBlocked ? 'menu' : this.sim.phase;
-    lowHpInput.visualTimeMs = this.visualTimeMs;
-    lowHpInput.overheatBorderActive = this.sim.turret.overheated;
-    lowHpInput.bossWarningPerimeterActive =
-      this.bossPresentation.getState().warning.warningActive;
-    lowHpA11y.flashEnabled = this.accessibility.flashEnabled;
-    lowHpA11y.flashIntensity = this.accessibility.flashIntensity;
-    lowHpA11y.reducedMotion = hudReducedMotion;
-    const lowHpState = resolveLowHpWarningState(lowHpInput, lowHpA11y, this.lowHpWarningScratch);
-    if (lowHpState.active) {
-      const lowHpSafeTopPx = Math.max(DEFAULT_LOW_HP_SAFE_TOP_PX, 72);
-      const lowHpSafeBottomPx = Math.max(
-        DEFAULT_LOW_HP_SAFE_BOTTOM_PX,
-        WORLD_HEIGHT - DEFENSE_LINE_Y + 2,
-      );
-      drawLowHpCornerBrackets(
-        g,
-        WORLD_WIDTH,
-        WORLD_HEIGHT,
-        lowHpState,
-        lowHpSafeTopPx,
-        lowHpSafeBottomPx,
-      );
     }
 
     // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode & Armory; clear of turret bunker & upgrade overlay)
