@@ -223,19 +223,33 @@ export interface GitProvenanceMetadata {
   readonly qaHarnessDirty: boolean | null;
 }
 
+const STRIPPED_GIT_ENV_KEYS = new Set<string>([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_QUARANTINE_PATH',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+]);
+
 function runGitCapture(
   projectRoot: string,
   args: readonly string[],
   preserveLeadingWhitespace = false,
 ): string | null {
   try {
-    // [R26-2.1] Strip ambient git-hook env vars so running inside pre-commit/pre-push hooks
-    // never redirects provenance probes away from projectRoot.
-    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete cleanEnv['GIT_DIR'];
-    delete cleanEnv['GIT_WORK_TREE'];
-    delete cleanEnv['GIT_INDEX_FILE'];
-    delete cleanEnv['GIT_COMMON_DIR'];
+    // [R26-2.1][R74-3] Strip ambient git-hook/repo env vars case-insensitively so running inside
+    // pre-commit/pre-push hooks or Windows mixed-case environments never redirects provenance probes.
+    const cleanEnv: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined || STRIPPED_GIT_ENV_KEYS.has(key.toUpperCase())) {
+        continue;
+      }
+      cleanEnv[key] = value;
+    }
     const res = spawnSync('git', args, {
       cwd: projectRoot,
       env: cleanEnv,
