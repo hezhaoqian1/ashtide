@@ -7896,10 +7896,11 @@ export class AshtideScene extends Phaser.Scene {
       : null;
   }
 
-  private getSelectedArmoryTurretId(): TurretId {
+  private getSelectedArmoryTurretId(fallbackTurretId?: TurretId): TurretId {
     return (
       this.devTurretOverride ??
       this.getReadOnlySelectedTurretId() ??
+      fallbackTurretId ??
       this.getMetaStore().getState().selectedTurretId
     );
   }
@@ -47547,7 +47548,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     const isMidRun = this.canResumeMidRunFromArmory();
     const isTouchMode = this.touchTracker.isTouchModeActive();
-    const selectedTurretId = this.getSelectedArmoryTurretId();
+    const selectedTurretId = this.getSelectedArmoryTurretId(snapshot.selectedTurretId);
     if (entry.id === selectedTurretId) {
       this.armoryInsufficientAshTarget = null;
       this.armoryNotice = `${entry.name}（${this.summarizeArmoryCopy(entry.personality, 16)}）· ${formatArmoryPreviewActionHint(isTouchMode)}`;
@@ -47702,13 +47703,13 @@ export class AshtideScene extends Phaser.Scene {
   private handleArmoryCardSlotAction(slotIndex: number): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
-    const preSyncState = store.getState();
-    const preSyncUnlockableCards = store.getCatalogSnapshot().cards.filter((c) => !c.starter);
+    const preSyncUnlockableCards = this.getCachedArmoryCatalogSnapshot(store).cards.filter(
+      (c) => !c.starter,
+    );
     const preSyncCard = preSyncUnlockableCards[slotIndex];
-    const preSyncLocked =
-      preSyncCard !== undefined && !preSyncState.unlockedCardIds.includes(preSyncCard.id);
-    const preSyncLockedUnaffordable = preSyncLocked && preSyncState.ash < preSyncCard.cost;
-    store.syncFromStorage();
+    const preSyncLocked = preSyncCard !== undefined && !preSyncCard.unlocked;
+    const preSyncLockedUnaffordable = preSyncLocked && !preSyncCard.canAfford;
+    this.prepareArmoryActionSync();
     const postSyncUnlockableCards = store.getCatalogSnapshot().cards.filter((c) => !c.starter);
     const entry = postSyncUnlockableCards[slotIndex];
     if (!entry) {
@@ -47719,6 +47720,7 @@ export class AshtideScene extends Phaser.Scene {
       ((preSyncLocked && entry.unlocked) || (preSyncLockedUnaffordable && entry.canAfford))
     ) {
       this.clearArmoryLockedPulse();
+      this.armoryInsufficientAshTarget = null;
       this.resetArmoryOverlayCache();
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
       this.armoryNotice = entry.unlocked
@@ -47727,18 +47729,31 @@ export class AshtideScene extends Phaser.Scene {
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
-    this.handleArmoryCardAction(entry, slotIndex);
+    this.handleArmoryCardAction(entry, slotIndex, true);
   }
 
-  private handleArmoryCardAction(entry: MetaCardCatalogEntry, slotIndex: number): void {
+  private handleArmoryCardAction(
+    entry: MetaCardCatalogEntry,
+    slotIndex: number,
+    skipSync = false,
+  ): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
     const revBeforeSync = store.getRevision();
-    this.prepareArmoryActionSync();
-    const liveEntry =
-      store.getRevision() !== revBeforeSync || !this.isMetaPersistenceDisabled()
-        ? (store.getCatalogSnapshot().cards.find((c) => c.id === entry.id) ?? entry)
-        : entry;
+    if (!skipSync) {
+      this.prepareArmoryActionSync();
+    }
+    const snapshotEntry = skipSync
+      ? entry
+      : store.getCatalogSnapshot().cards.find((c) => c.id === entry.id);
+    const keepSyntheticDevUnlockedEntry =
+      !skipSync &&
+      this.isMetaPersistenceDisabled() &&
+      store.getRevision() === revBeforeSync &&
+      entry.unlocked &&
+      snapshotEntry !== undefined &&
+      !snapshotEntry.unlocked;
+    const liveEntry = keepSyntheticDevUnlockedEntry ? entry : (snapshotEntry ?? entry);
     const cardSummaryText = getCardVisualMeta(liveEntry.id)?.cardSummary ?? liveEntry.summary;
     const exclusionTag = this.formatCardExclusionTag(liveEntry);
     const exclusionSuffix = exclusionTag.length > 0 ? `（${exclusionTag}）` : '';
@@ -47828,14 +47843,12 @@ export class AshtideScene extends Phaser.Scene {
   private handleArmoryBonusSlotAction(slotIndex: number): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
-    const preSyncDef = META_BONUSES[slotIndex];
-    const preSyncState = store.getState();
-    const preSyncLevel = preSyncDef !== undefined ? preSyncState.bonusLevels[preSyncDef.id] : -1;
-    const preSyncCost =
-      preSyncDef !== undefined ? getMetaBonusNextCost(preSyncDef.id, preSyncLevel) : null;
-    const preSyncAsh = preSyncState.ash;
-    const preSyncUnaffordable = preSyncCost !== null && preSyncAsh < preSyncCost;
-    store.syncFromStorage();
+    const preSyncEntry = this.getCachedArmoryCatalogSnapshot(store).bonuses[slotIndex];
+    const preSyncLevel = preSyncEntry !== undefined ? preSyncEntry.level : -1;
+    const preSyncCost = preSyncEntry !== undefined ? preSyncEntry.nextCost : null;
+    const preSyncUnaffordable =
+      preSyncEntry !== undefined && !preSyncEntry.isMaxed && !preSyncEntry.canAfford;
+    this.prepareArmoryActionSync();
     const snapshot = store.getCatalogSnapshot();
     const entry = snapshot.bonuses[slotIndex];
     if (!entry) {
@@ -47844,10 +47857,11 @@ export class AshtideScene extends Phaser.Scene {
     const postSyncLevel = entry.level;
     const postSyncCost = entry.nextCost;
     const levelOrCostChanged =
-      preSyncDef !== undefined && (postSyncLevel !== preSyncLevel || postSyncCost !== preSyncCost);
+      preSyncEntry !== undefined && (postSyncLevel !== preSyncLevel || postSyncCost !== preSyncCost);
     const becameAffordableOrMaxed = preSyncUnaffordable && (entry.isMaxed || entry.canAfford);
     if (!this.isMetaPersistenceDisabled() && (becameAffordableOrMaxed || levelOrCostChanged)) {
       this.clearArmoryLockedPulse();
+      this.armoryInsufficientAshTarget = null;
       this.resetArmoryOverlayCache();
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
       if (entry.isMaxed) {
@@ -47863,18 +47877,32 @@ export class AshtideScene extends Phaser.Scene {
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
-    this.handleArmoryBonusAction(entry, slotIndex);
+    this.handleArmoryBonusAction(entry, slotIndex, true);
   }
 
-  private handleArmoryBonusAction(entry: MetaBonusCatalogEntry, slotIndex: number): void {
+  private handleArmoryBonusAction(
+    entry: MetaBonusCatalogEntry,
+    slotIndex: number,
+    skipSync = false,
+  ): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
     const revBeforeSync = store.getRevision();
-    this.prepareArmoryActionSync();
-    const liveEntry =
-      store.getRevision() !== revBeforeSync || !this.isMetaPersistenceDisabled()
-        ? (store.getCatalogSnapshot().bonuses.find((b) => b.id === entry.id) ?? entry)
-        : entry;
+    if (!skipSync) {
+      this.prepareArmoryActionSync();
+    }
+    const snapshotEntry = skipSync
+      ? entry
+      : store.getCatalogSnapshot().bonuses.find((b) => b.id === entry.id);
+    const keepSyntheticDevMaxedEntry =
+      !skipSync &&
+      this.isMetaPersistenceDisabled() &&
+      store.getRevision() === revBeforeSync &&
+      (entry.isMaxed || entry.nextCost === null) &&
+      snapshotEntry !== undefined &&
+      !snapshotEntry.isMaxed &&
+      snapshotEntry.nextCost !== null;
+    const liveEntry = keepSyntheticDevMaxedEntry ? entry : (snapshotEntry ?? entry);
     if (liveEntry.isMaxed || liveEntry.nextCost === null) {
       if (!entry.isMaxed && entry.nextCost !== null) {
         this.resetArmoryOverlayCache();
@@ -48688,7 +48716,7 @@ export class AshtideScene extends Phaser.Scene {
     drawArmoryPreviewButton(g, armoryFlashEnabled, armoryFlashIntensity);
     this.armoryPreviewBtnLabel.setVisible(true);
 
-    const selectedTurretId = this.getSelectedArmoryTurretId();
+    const selectedTurretId = this.getSelectedArmoryTurretId(snapshot.selectedTurretId);
     for (let i = 0; i < this.armoryTurretSlots.length; i += 1) {
       const slot = this.armoryTurretSlots[i]!;
       const entry = snapshot.turrets[i];

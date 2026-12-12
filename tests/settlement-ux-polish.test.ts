@@ -4915,4 +4915,334 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     clearSpy.mockRestore();
     s.events.emit('shutdown');
   });
+
+  it('27a. Armory card/bonus slot clicks perform exact 1 syncFromStorage(), enforce pre-sync occlusion guard on boot recovery badge, and clear stale insufficientAshTarget on cross-tab unlock/upgrade', () => {
+    type SlotSyncAccess = U1bSceneAccess & {
+      getArmoryCardSlotRect: (i: number) => { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+      getArmoryBonusSlotRect: (i: number) => { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+      armoryInsufficientAshTarget: { readonly kind: string; readonly id: string; readonly level?: number } | null;
+      bootRecoveryBadgeVisibleInArmorySession: boolean;
+    };
+
+    // (i) Normal card & bonus clicks must call syncFromStorage() exact 1 time (no double-sync)
+    {
+      const backing = createMemoryStorage();
+      const base = migrateAndSanitizeMetaSave({ ash: 500, totalAshEarned: 500 });
+      saveMetaSave(backing, base);
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SlotSyncAccess;
+      const store = scene.getMetaStore();
+      s.openArmory(0);
+      s.renderOverlays();
+
+      const cardRect = s.getArmoryCardSlotRect(0);
+      const bonusRect = s.getArmoryBonusSlotRect(0);
+      const syncSpy = vi.spyOn(store, 'syncFromStorage');
+
+      s.handleArmoryClick(cardRect.x + cardRect.w / 2, cardRect.y + cardRect.h / 2, false);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+
+      syncSpy.mockClear();
+      s.handleArmoryClick(bonusRect.x + bonusRect.w / 2, bonusRect.y + bonusRect.h / 2, false);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+
+      syncSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // (ii) Occluded boot recovery badge (v99 conflict) healed during a card-slot cross-tab click MUST clear
+    // bootRecoveryBadgeVisibleInArmorySession (so closing Armory without rendering preserves latchedBootSaveStatus)
+    // AND clear stale armoryInsufficientAshTarget when another tab unlocked the card.
+    {
+      const backing = createMemoryStorage();
+      const recoveredData = migrateAndSanitizeMetaSave({
+        ash: 10,
+        totalAshEarned: 10,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(recoveredData)));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SlotSyncAccess;
+      const store = scene.getMetaStore();
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Click card slot 0 with insufficient ash to arm armoryInsufficientAshTarget
+      const cardRect = s.getArmoryCardSlotRect(0);
+      const unlockableCard0 = store.getCatalogSnapshot().cards.find((c) => !c.starter)!;
+      s.handleArmoryClick(cardRect.x + cardRect.w / 2, cardRect.y + cardRect.h / 2, false);
+      expect(s.armoryInsufficientAshTarget?.kind).toBe('card');
+      expect(s.armoryInsufficientAshTarget?.id).toBe(unlockableCard0.id);
+
+      // Another tab writes v99 conflict (occluding badge without a fresh render yet)
+      const v99Raw = makeV99Raw(999);
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      store.syncFromStorage();
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+      // Before next render, storage heals to v2 with unlockableCard0 already unlocked by another tab
+      const healedUnlocked = migrateAndSanitizeMetaSave({
+        ...recoveredData,
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedCardIds: [...recoveredData.unlockedCardIds, unlockableCard0.id],
+      });
+      saveMetaSave(backing, healedUnlocked);
+
+      // Click card slot 0 -> sync heals v99 + triggers cross-tab early return:
+      // MUST clear bootRecoveryBadgeVisibleInArmorySession AND clear stale armoryInsufficientAshTarget!
+      s.handleArmoryClick(cardRect.x + cardRect.w / 2, cardRect.y + cardRect.h / 2, false);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+      expect(s.armoryInsufficientAshTarget).toBeNull();
+      expect(s.armoryNotice).toContain('存档已同步');
+
+      // Closing Armory without rendering must preserve latchedBootSaveStatus!
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // (iii) Same occlusion + stale insufficientAshTarget clearing on bonus-slot cross-tab upgrade
+    {
+      const backing = createMemoryStorage();
+      const recoveredData = migrateAndSanitizeMetaSave({
+        ash: 5,
+        totalAshEarned: 5,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(recoveredData)));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SlotSyncAccess;
+      const store = scene.getMetaStore();
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      const bonusRect = s.getArmoryBonusSlotRect(0);
+      s.handleArmoryClick(bonusRect.x + bonusRect.w / 2, bonusRect.y + bonusRect.h / 2, false);
+      expect(s.armoryInsufficientAshTarget?.kind).toBe('bonus');
+
+      const v99Raw = makeV99Raw(999);
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      store.syncFromStorage();
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+      const healedBonus = migrateAndSanitizeMetaSave({
+        ...recoveredData,
+        ash: 50,
+        totalAshEarned: 50,
+        bonusLevels: { ...recoveredData.bonusLevels, hull_reinforce: 1 },
+      });
+      saveMetaSave(backing, healedBonus);
+
+      s.handleArmoryClick(bonusRect.x + bonusRect.w / 2, bonusRect.y + bonusRect.h / 2, false);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+      expect(s.armoryInsufficientAshTarget).toBeNull();
+      expect(s.armoryNotice).toContain('存档已同步');
+
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      s.events.emit('shutdown');
+    }
+
+    // (iv) Non-vacuous armoryInsufficientAshTarget clearing on cross-tab card unlock & bonus upgrade when ash decreases
+    // (subscriber leaves armoryInsufficientAshTarget intact because nextState.ash <= prevAsh and target remains unresolved)
+    {
+      // Card slot 0 cross-tab unlock while armoryInsufficientAshTarget points to locked card slot 1
+      const backing = createMemoryStorage();
+      const base = migrateAndSanitizeMetaSave({ ash: 70, totalAshEarned: 70 });
+      saveMetaSave(backing, base);
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SlotSyncAccess;
+      const store = scene.getMetaStore();
+      s.openArmory(0);
+      s.renderOverlays();
+
+      const unlockableCards = store.getCatalogSnapshot().cards.filter((c) => !c.starter);
+      const card0 = unlockableCards[0]!;
+      const card1 = unlockableCards.find((c, idx) => idx > 0 && c.cost > 70) ?? unlockableCards[1]!;
+      const card1SlotIdx = unlockableCards.indexOf(card1);
+      expect(card1.cost).toBeGreaterThan(70);
+
+      // Click unaffordable card1 -> arms armoryInsufficientAshTarget on card1
+      const card1Rect = s.getArmoryCardSlotRect(card1SlotIdx);
+      s.handleArmoryClick(card1Rect.x + card1Rect.w / 2, card1Rect.y + card1Rect.h / 2, false);
+      expect(s.armoryInsufficientAshTarget).toEqual({ kind: 'card', id: card1.id });
+
+      // Another tab spends 65 ash to unlock card0 (ash drops 70 -> 5, card1 still locked & unaffordable)
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ...base,
+          ash: 5,
+          totalAshEarned: 70,
+          unlockedCardIds: [...base.unlockedCardIds, card0.id],
+        }),
+      );
+
+      // Assert target is STILL armed immediately before clicking card slot 0
+      expect(s.armoryInsufficientAshTarget).toEqual({ kind: 'card', id: card1.id });
+      const card0Rect = s.getArmoryCardSlotRect(0);
+      s.handleArmoryClick(card0Rect.x + card0Rect.w / 2, card0Rect.y + card0Rect.h / 2, false);
+      expect(s.armoryNotice).toContain('存档已同步');
+      expect(s.armoryInsufficientAshTarget).toBeNull();
+      s.events.emit('shutdown');
+    }
+
+    {
+      // Bonus slot 0 cross-tab upgrade while armoryInsufficientAshTarget points to locked card slot 0
+      const backing = createMemoryStorage();
+      const base = migrateAndSanitizeMetaSave({ ash: 30, totalAshEarned: 30 });
+      saveMetaSave(backing, base);
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SlotSyncAccess;
+      const store = scene.getMetaStore();
+      s.openArmory(0);
+      s.renderOverlays();
+
+      const card0Rect = s.getArmoryCardSlotRect(0);
+      const unlockableCard0 = store.getCatalogSnapshot().cards.filter((c) => !c.starter)[0]!;
+      expect(unlockableCard0.cost).toBeGreaterThan(30);
+      s.handleArmoryClick(card0Rect.x + card0Rect.w / 2, card0Rect.y + card0Rect.h / 2, false);
+      expect(s.armoryInsufficientAshTarget).toEqual({ kind: 'card', id: unlockableCard0.id });
+
+      // Another tab spends 20 ash to upgrade hull_reinforce to Lv.1 (ash drops 30 -> 10, card0 still unaffordable)
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ...base,
+          ash: 10,
+          totalAshEarned: 30,
+          bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
+        }),
+      );
+
+      expect(s.armoryInsufficientAshTarget).toEqual({ kind: 'card', id: unlockableCard0.id });
+      const bonus0Rect = s.getArmoryBonusSlotRect(0);
+      s.handleArmoryClick(bonus0Rect.x + bonus0Rect.w / 2, bonus0Rect.y + bonus0Rect.h / 2, false);
+      expect(s.armoryNotice).toContain('存档已同步');
+      expect(s.armoryInsufficientAshTarget).toBeNull();
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('27b. Direct handleArmoryCardAction/handleArmoryBonusAction under ?cards=all refreshes stale locked/non-maxed entries from store while preserving synthetic dev unlocked/maxed entries', () => {
+    const backing = createMemoryStorage();
+    const base = migrateAndSanitizeMetaSave({
+      ash: 200,
+      totalAshEarned: 200,
+      bonusLevels: { hull_reinforce: 5, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+    });
+    const unlockableCard0 = new AshtideScene().getMetaStore().getCatalogSnapshot().cards.find((c) => !c.starter)!;
+    const withUnlockedCard = migrateAndSanitizeMetaSave({
+      ...base,
+      unlockedCardIds: [...base.unlockedCardIds, unlockableCard0.id],
+    });
+    saveMetaSave(backing, withUnlockedCard);
+    mockWin.localStorage = backing;
+    mockWin.location.search = '?cards=all';
+
+    try {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      const store = scene.getMetaStore();
+      s.openArmory(0);
+
+      // Pass stale locked card entry while real store already has it unlocked -> MUST read live unlocked state
+      const staleLockedCard: MetaCardCatalogEntry = { ...unlockableCard0, unlocked: false };
+      s.handleArmoryCardAction(staleLockedCard, 0);
+      expect(s.armoryNotice).toContain('已解锁并加入抽卡池');
+
+      // Pass stale non-maxed bonus entry while real store already has hull_reinforce maxed -> MUST read live maxed state
+      const liveHull = store.getCatalogSnapshot().bonuses[0]!;
+      expect(liveHull.isMaxed).toBe(true);
+      const staleNonMaxedHull: MetaBonusCatalogEntry = { ...liveHull, level: 0, isMaxed: false, nextCost: 20 };
+      s.handleArmoryBonusAction(staleNonMaxedHull, 0);
+      expect(s.armoryNotice).toContain('已达最高等级');
+
+      // Synthetic dev-unlocked card (not unlocked in store, rev unchanged) is still preserved
+      const lockedCard1 = store.getCatalogSnapshot().cards.filter((c) => !c.starter)[1]!;
+      expect(lockedCard1.unlocked).toBe(false);
+      s.handleArmoryCardAction({ ...lockedCard1, unlocked: true }, 1);
+      expect(s.armoryNotice).toContain('已入池');
+
+      // Synthetic dev-maxed bonus (not maxed in store, rev unchanged) is still preserved
+      const nonMaxedBonus1 = store.getCatalogSnapshot().bonuses[1]!;
+      expect(nonMaxedBonus1.id).toBe('barrel_calibration');
+      expect(nonMaxedBonus1.isMaxed).toBe(false);
+      expect(nonMaxedBonus1.nextCost).not.toBeNull();
+      s.armoryNotice = '';
+      s.handleArmoryBonusAction({ ...nonMaxedBonus1, isMaxed: true, nextCost: null }, 1);
+      expect(s.armoryNotice).toContain('已达最高等级');
+
+      s.events.emit('shutdown');
+    } finally {
+      mockWin.location.search = '';
+    }
+  });
+
+  it('27c. 60Hz Armory unlock pulse frames make 0 store.getState() allocations by reusing cached snapshot.selectedTurretId', () => {
+    type PulseStateSpyAccess = U1bSceneAccess & {
+      armoryUnlockPulseMs: number;
+      overlayGfx: { clear: () => unknown };
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 100 });
+    scene.create();
+    const s = scene as unknown as PulseStateSpyAccess;
+    const store = scene.getMetaStore();
+
+    s.openArmory(0);
+    s.renderOverlays();
+
+    const hullBonus = store.getCatalogSnapshot().bonuses[0]!;
+    s.handleArmoryBonusAction(hullBonus, 0);
+    expect(s.armoryUnlockPulseMs).toBe(420);
+
+    // Prime first post-purchase frame (warms paused backdrop + cached Armory snapshot), then verify all remaining 60Hz pulse frames make 0 getState() calls
+    scene.update(983.33, 16.67);
+    const getStateSpy = vi.spyOn(store, 'getState');
+    const clearSpy = vi.spyOn(s.overlayGfx, 'clear');
+
+    for (let f = 0; f < 30; f += 1) {
+      scene.update(1000 + f * 16.67, 16.67);
+    }
+
+    expect(s.armoryUnlockPulseMs).toBe(0);
+    expect(clearSpy.mock.calls.length).toBeGreaterThanOrEqual(20);
+    expect(getStateSpy).toHaveBeenCalledTimes(0);
+
+    getStateSpy.mockRestore();
+    clearSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
 });
