@@ -3786,6 +3786,13 @@ function triggerArmorBreakSalvage(
                 !isShieldBreakSuppressedExpansion(state)
               ) {
                 triggerArmorBreakSalvage(state, other, events, depth + 1);
+                onAsherShieldBrokenExpansion(
+                  state,
+                  other,
+                  0,
+                  events,
+                  activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
+                );
               }
               // Charge interrupt may displace subsequent ashers into/out of pulse range;
               // resume live linear scan from m + 1 for bit-identical parity.
@@ -3849,6 +3856,13 @@ function triggerArmorBreakSalvage(
             !isShieldBreakSuppressedExpansion(state)
           ) {
             triggerArmorBreakSalvage(state, other, events, depth + 1);
+            onAsherShieldBrokenExpansion(
+              state,
+              other,
+              0,
+              events,
+              activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
+            );
           }
         }
       }
@@ -18880,6 +18894,7 @@ const TIDEBRINGER_ABILITY_CALLBACKS: TidebringerAbilityCallbacks = {
   applyTurretHeatFlare,
   applyRangedBarrageDamage,
   summonHelpers: TIDEBRINGER_SUMMON_HELPERS,
+  onBossShieldBroken: handleBossTetherShieldBroken,
 };
 
 function steerAshersOutOfBossCorridor(state: SimState): void {

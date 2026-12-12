@@ -6205,7 +6205,7 @@ export function onMainHitAsherExpansion(
     ) {
       applyKilnDraftBurnOnHit(state, em, asher);
     }
-    // #47 跨发弧丝: record first hit per volley (distinguishing tidereel return pass) & stretch electric filament between spaced passes
+    // #47 跨发弧丝: record first hit per monotonic volley & stretch electric filament between spaced volleys
     if (
       em.hasTwinBeamFilament === true &&
       state.phase === 'combat' &&
@@ -11163,6 +11163,11 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   );
   const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
+  // Out-of-order older volley (e.g. tidereel V1 return arriving after V2 outbound, or delayed far hit):
+  // NEVER penalize an older volley against a newer volley's anchor!
+  if (passKey > 0 && lastVolleyId > 0 && passKey < lastVolleyId) {
+    return 1;
+  }
   const usePrevAnchor = passKey !== 0 && passKey === lastVolleyId;
   const refTick = Math.trunc(
     usePrevAnchor ? (em.filamentPrevHitTick ?? -999) : (em.filamentLastHitTick ?? -999),
@@ -11203,7 +11208,9 @@ function handleTwinBeamFilamentHit(
   const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
-  if (passKey !== 0 && passKey === lastVolleyId) {
+  // Monotonic volley deduplication: ignore same volley AND out-of-order older volleys so tidereel
+  // return ping-pong or delayed hits never spawn duplicate filaments or rewind filamentLastVolleyId!
+  if (passKey !== 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
     return;
   }
   if (passKey === 0 && lastTick === state.tick) {
