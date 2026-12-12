@@ -887,7 +887,6 @@ export class TurretShowcaseController {
   private hitBrightCooldownFloorMs = 0;
   private hitBrightBurstThisStep = false;
   private knockedDummyThisStep = false;
-  private spawnedPopupThisStep = false;
   private brightClockMs = 0;
   private readonly brightOnsetTimesMs = new Float64Array(SHOWCASE_MAX_BRIGHT_PER_SPAN).fill(
     SHOWCASE_BRIGHT_ONSET_INIT_MS,
@@ -946,7 +945,6 @@ export class TurretShowcaseController {
     this.venting = false;
     this.hitBrightBurstThisStep = false;
     this.knockedDummyThisStep = false;
-    this.spawnedPopupThisStep = false;
     this.fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
     this.shotSequence = 0;
     this.sparkSeed = 1;
@@ -1136,7 +1134,6 @@ export class TurretShowcaseController {
     this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
     this.hitBrightBurstThisStep = false;
     this.knockedDummyThisStep = false;
-    this.spawnedPopupThisStep = false;
     if (!Number.isFinite(dtMs) || dtMs <= 0) {
       return outCues;
     }
@@ -1166,7 +1163,7 @@ export class TurretShowcaseController {
     this.stepDummies(clampedDtMs, dtSec);
     this.stepBurnZones(clampedDtMs, outCues);
     this.stepProjectiles(clampedDtMs, dtSec, outCues);
-    if (this.knockedDummyThisStep && this.spawnedPopupThisStep) {
+    if (this.knockedDummyThisStep && this.hitPopups.length > 0) {
       this.reconcileFreshHitPopups();
     }
     this.stepAim(def, clampedDtMs, dtSec);
@@ -2138,11 +2135,10 @@ export class TurretShowcaseController {
     const len = popups.length;
     for (let i = 0; i < len; i += 1) {
       const h = popups[i]!;
-      if (h.ageMs !== 0) continue;
       const scale = h.isCrit ? 1.15 : 1;
       const popupHalfW = (h.text.length * 4.2 + 3.5) * scale + 0.5;
       const popupHalfH = 9.5 * scale + 0.5;
-      const maxRisePx = Math.ceil(28 * (h.durationMs * 0.001));
+      const maxRisePx = Math.ceil(28 * Math.max(0, h.durationMs - h.ageMs) * 0.001);
       this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, maxRisePx);
       if (!this.hasLiveDummyBarOverlap(h.x, h.y)) continue;
       const xSign: 1 | -1 = (h.spawnOrder & 1) === 0 ? 1 : -1;
@@ -2184,7 +2180,6 @@ export class TurretShowcaseController {
     slot.color = color; slot.isCrit = isCrit; slot.isBurn = isBurn;
     slot.ageMs = 0; slot.durationMs = durationMs; slot.spawnOrder = spawnOrder;
     this.resolveHitPopupPosition(slot, baseX, baseY, xSign, candSepTerm, skipIdx);
-    this.spawnedPopupThisStep = true;
   }
 
   private stepRings(dtMs: number): void {

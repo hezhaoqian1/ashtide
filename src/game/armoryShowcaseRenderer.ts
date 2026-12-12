@@ -1,7 +1,8 @@
 import type { TurretDelivery } from '../data/types.ts';
 import {
   TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile,
-  type DeliveryProjectileSnapshot, type GraphicsLike, type TurretClipBounds,
+  type BurnZonePassMode, type BurnZoneSnapshot, type DeliveryProjectileSnapshot,
+  type GraphicsLike, type TurretClipBounds,
 } from '../render/turretVisuals.ts';
 import type { SettlementRecapHeadlineTone } from './settlementFlow.ts';
 import {
@@ -858,6 +859,40 @@ function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot): boole
   return true;
 }
 
+function drawShowcaseBurnZone(
+  g: GraphicsLike,
+  zone: BurnZoneSnapshot,
+  flashVisible: boolean,
+  effFlash: number,
+  elapsedMs: number,
+  reducedMotion: boolean,
+  passMode: BurnZonePassMode,
+): void {
+  if (
+    !Number.isFinite(zone.x) || !Number.isFinite(zone.y) ||
+    !Number.isFinite(zone.radius) || !(zone.radius > 0) ||
+    !Number.isFinite(zone.remainingTicks) || !(zone.remainingTicks > 0) ||
+    !Number.isFinite(zone.maxTicks) || !(zone.maxTicks > 0)
+  ) return;
+  if (zone.x <= LANE_LEFT + 2 || zone.x >= LANE_RIGHT - 2 || zone.y <= LANE_TOP + 2 || zone.y >= LANE_BOTTOM - 2) return;
+  const maxR = Math.min(zone.x - LANE_LEFT, LANE_RIGHT - zone.x, zone.y - LANE_TOP, LANE_BOTTOM - zone.y) - 2;
+  if (!(maxR > 1)) return;
+  if (zone.radius > maxR) {
+    clampedBurnZoneScratch.x = zone.x;
+    clampedBurnZoneScratch.y = zone.y;
+    clampedBurnZoneScratch.radius = maxR;
+    clampedBurnZoneScratch.remainingTicks = zone.remainingTicks;
+    clampedBurnZoneScratch.maxTicks = zone.maxTicks;
+    drawBurnZone(
+      g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion, passMode,
+    );
+  } else {
+    drawBurnZone(
+      g, zone, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion, passMode,
+    );
+  }
+}
+
 function drawShowcaseMutedLockIcon(g: GraphicsLike, btn: Rect): void {
   const iconCx = btn.x + 22;
   const cy = btn.y + btn.h * 0.5;
@@ -919,26 +954,15 @@ export function drawTurretShowcaseModal(
   if (opts.showTurretSwitchers !== false) {
     drawShowcaseTurretSwitchers(g, switchPulseDir, switchPulseRatio);
   }
-  for (let i = 0; i < state.burnZones.length; i += 1) {
-    const zone = state.burnZones[i]!;
-    if (
-      !Number.isFinite(zone.x) || !Number.isFinite(zone.y) ||
-      !Number.isFinite(zone.radius) || !(zone.radius > 0) ||
-      !Number.isFinite(zone.remainingTicks) || !(zone.remainingTicks > 0) ||
-      !Number.isFinite(zone.maxTicks) || !(zone.maxTicks > 0)
-    ) continue;
-    if (zone.x <= LANE_LEFT + 2 || zone.x >= LANE_RIGHT - 2 || zone.y <= LANE_TOP + 2 || zone.y >= LANE_BOTTOM - 2) continue;
-    const maxR = Math.min(zone.x - LANE_LEFT, LANE_RIGHT - zone.x, zone.y - LANE_TOP, LANE_BOTTOM - zone.y) - 2;
-    if (!(maxR > 1)) continue;
-    if (zone.radius > maxR) {
-      clampedBurnZoneScratch.x = zone.x;
-      clampedBurnZoneScratch.y = zone.y;
-      clampedBurnZoneScratch.radius = maxR;
-      clampedBurnZoneScratch.remainingTicks = zone.remainingTicks;
-      clampedBurnZoneScratch.maxTicks = zone.maxTicks;
-      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
-    } else {
-      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
+  const burnZoneCount = state.burnZones.length;
+  if (burnZoneCount === 1) {
+    drawShowcaseBurnZone(g, state.burnZones[0]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'both');
+  } else if (burnZoneCount > 1) {
+    for (let i = 0; i < burnZoneCount; i += 1) {
+      drawShowcaseBurnZone(g, state.burnZones[i]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'backing');
+    }
+    for (let i = 0; i < burnZoneCount; i += 1) {
+      drawShowcaseBurnZone(g, state.burnZones[i]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'foreground');
     }
   }
   drawShowcaseDummies(g, state, effFlash);
