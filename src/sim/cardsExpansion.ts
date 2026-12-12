@@ -1308,10 +1308,10 @@ export function applyExpansionCardEffect(
       );
       em.gearshiftStaleThresholdTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.staleTierThresholdSec, 1.8, 0.05, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.staleTierThresholdSec, 2.2, 0.05, 60) * TICK_RATE),
       );
       em.gearshiftStaleHeatMult = round4(
-        sanitizeFinite(effect.staleTierHeatMultiplier, 1.35, 1, 10),
+        sanitizeFinite(effect.staleTierHeatMultiplier, 1.3, 1, 10),
       );
       em.gearshiftCooldownTicks = 0;
       em.gearshiftSurgeActive = false;
@@ -1734,13 +1734,13 @@ export function applyExpansionCardEffect(
     case 'casing_bypass_core': {
       em.hasCasingBypass = true;
       em.casingBypassRatio = round4(
-        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.28, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.48, 0, 1), 0, 1),
       );
       em.casingHeavyArmorShredBonus = round4(
-        clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.35, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
       );
       em.casingUnshieldedDamageMult = round4(
-        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.95, 0.05, 10),
+        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.9, 0.05, 10),
       );
       em.casingSuppressShieldBreak = effect.suppressShieldBreakTriggers !== false;
       break;
@@ -1753,7 +1753,7 @@ export function applyExpansionCardEffect(
         Math.round(sanitizeFinite(effect.armingGraceSec, 0.25, 0, 60) * TICK_RATE),
       );
       em.fuelAirBlastRadiusMult = round4(
-        sanitizeFinite(effect.blastRadiusMultiplier, 1.2, 0.1, 10),
+        sanitizeFinite(effect.blastRadiusMultiplier, 1.45, 0.1, 10),
       );
       em.fuelAirMaxBlastRadiusPx = round2(
         sanitizeFinite(effect.maxBlastRadiusPx, 165, 1, 10_000),
@@ -2771,7 +2771,7 @@ export function onThrottleChangeExpansion(
     em.furnaceStacks = 0; em.furnaceHeatAccum = 0; em.furnaceIdleTicks = 0;
   }
 
-  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 10–16 heat by excess above 45% and fires 340u/24deg cryo cone
+  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 10–22 heat by excess above 45% and fires 340u/24deg cryo cone
   if (
     em.hasQuenchDischarge === true &&
     nextTier === 0 &&
@@ -3195,9 +3195,9 @@ export function computeExpansionShotMods(
         em.gearshiftSurgeStartedDownshift = false;
       }
     } else if (
-      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 108)
+      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
     ) {
-      out.heatMult *= sanitizeFinite(em.gearshiftStaleHeatMult ?? 1.35, 1.35, 1, 10);
+      out.heatMult *= sanitizeFinite(em.gearshiftStaleHeatMult ?? 1.3, 1.3, 1, 10);
     }
   }
 
@@ -4699,7 +4699,7 @@ function detonateFuelAirBurnZone(
 
   const remainingSec = Math.max(0, zone.remainingTicks) / TICK_RATE;
   const remainingTotalBurn = Math.max(0, zone.dps) * remainingSec;
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.2, 1.2, 0.1, 10);
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
 
@@ -4840,7 +4840,7 @@ function triggerFuelAirForCircleOverlap(
   }
 
   const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? 15));
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.2, 1.2, 0.1, 10);
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   let bestIdx = -1;
   let bestId = Number.POSITIVE_INFINITY;

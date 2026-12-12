@@ -834,7 +834,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     // Verify P3 lunge_surge fires with surgeKbResist = 0.96
     boss.pressureCooldownTicks = 2;
     let surgeEv: BossAbilityEvent | undefined;
-    for (let t = 0; t < 85 && !surgeEv; t += 1) {
+    for (let t = 0; t < 70 && !surgeEv; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       surgeEv ??= evs.find(
         (e): e is BossAbilityEvent =>

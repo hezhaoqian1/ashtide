@@ -4040,7 +4040,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.sim.ashers = [crown];
         s.sim.projectiles = [];
         s.sim.turret.throttleTier = 2;
-        s.sim.turret.heat = 98.5; // vents 16 -> 82.5, minus 0.34 passive cool -> 82.16 >= 70 REDLINE_MIN_RATIO (tests BOTH Law 3 AND Redline!)
+        s.sim.turret.heat = 98.5; // vents 22 -> 76.5, minus 0.34 passive cool -> 76.16 >= 70 REDLINE_MIN_RATIO (tests BOTH Law 3 AND Redline!)
         s.sim.turret.fireCooldown = 10;
         s.sim.turret.overheated = false;
         s.aimX = 270;
@@ -4066,7 +4066,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         ).toBe(true);
         expect(
           s.sim.turret.inRedlineZone,
-          'Sub-case C precondition: turret remains in Redline zone (>= 70%) after 16-heat quench vent + passive cooling',
+          'Sub-case C precondition: turret remains in Redline zone (>= 70%) after 22-heat quench vent + passive cooling',
         ).toBe(true);
         expect(crown.hp, 'Sub-case C precondition: quench_cone damaged Ashencrown').toBeLessThan(2000);
         expect(
@@ -5632,12 +5632,12 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.sim.turret.overheated = false;
         s.pointerDownLeft = false;
 
-        // BurnZone & hovering blade at (270, 520), zone radius=120 -> blastRadius=144 (120 * 1.20).
+        // BurnZone & hovering blade at (270, 520), zone radius=100 -> blastRadius=145 (100 * 1.45).
         // #06 world shrapnel radius = 48 * 0.75 = 36.
         // T0 (1900) at (270, 560) [dist from blade=40 <= 36+51=87, dist from T1=110 > 36+12+51=99] on #37 cooldown.
-        // T1 (1901) at (270, 450, r=12) [dist from blade=70 > 36+12=48, inside blast=144+12].
+        // T1 (1901) at (270, 450, r=12) [dist from blade=70 > 36+12=48, inside blast=145+12].
         // S1 (1902) at (270, 420, r=12) [dist from T1=30 <= 36+12+12=60 -> killed by T1 depth-1 shrapnel -> depth-2 emits 0].
-        // T2 (1903) at (270, 380, r=12) [dist from T1=70 > 60, dist from S1=40 <= 60, dist from zone=140 <= 144+12 -> direct #37 hit #2].
+        // T2 (1903) at (270, 380, r=12) [dist from T1=70 > 60, dist from S1=40 <= 60, dist from zone=140 <= 145+12 -> direct #37 hit #2].
         const t0 = { ...makeAshencrownLaw3(1900, 270, 560), lastFuelAirHitTick: 39 };
         const t1 = { ...makeSlagAegis(1901, 270, 450, 0, 5), maxHp: 200, armor: 0, radius: 12, kbResist: 1 };
         const s1 = { ...makeSlagAegis(1902, 270, 420, 0, 5), maxHp: 200, armor: 0, radius: 12, kbResist: 1 };
@@ -5648,7 +5648,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
             id: 9201,
             x: 270,
             y: 520,
-            radius: 120,
+            radius: 100,
             dps: 20,
             armorShred: 0.25,
             remainingTicks: 180,

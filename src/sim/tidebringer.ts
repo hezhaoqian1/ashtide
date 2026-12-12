@@ -2347,7 +2347,8 @@ export function stepTidebringerAbilities(
             0,
             Math.trunc(sanitizeFinite(asher.surgeTicksLeft!, 0, 0, 1_000_000)) - 1,
           );
-          const stepKbResist = pressure.surgeKnockbackResist;
+          const stepKbResist =
+            nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
           const predictedNextY =
             asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
           const willReachWallThisTick =
@@ -2414,7 +2415,8 @@ export function stepTidebringerAbilities(
             });
             const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
             const nextSurge = Math.max(0, surgeTicks - 1);
-            const stepKbResist = pressure.surgeKnockbackResist;
+            const stepKbResist =
+              nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
             const predictedNextY =
               asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
             const willReachWallThisTick =
