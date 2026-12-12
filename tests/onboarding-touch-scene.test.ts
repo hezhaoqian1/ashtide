@@ -8312,6 +8312,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     sC.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
     sC.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sC.sim.tide = 20;
     sC.sim.phase = 'victory';
     sC.consumeSimEvents([
       {
@@ -8541,6 +8542,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     });
     sceneClimax.create();
     const sC = sceneClimax as unknown as SceneTestAccess;
+    sC.sim.tide = 20;
     sC.sim.phase = 'victory';
     sC.consumeSimEvents([
       {
