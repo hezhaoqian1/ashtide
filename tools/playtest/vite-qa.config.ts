@@ -1,5 +1,9 @@
 /// <reference path="./node-env.d.ts" />
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { UserConfig } from 'vite';
+import { CONFIG_ROOT, createAshtideViteConfig } from '../../vite.config.ts';
+import { resolveBuildIdentity } from '../release/version.ts';
 
 export interface ViteQaServerOptions {
   readonly host: string;
@@ -8,7 +12,8 @@ export interface ViteQaServerOptions {
   readonly headers: Readonly<Record<string, string>>;
 }
 
-export interface ViteQaConfig {
+export interface ViteQaConfig extends Omit<UserConfig, 'root' | 'server' | 'preview'> {
+  readonly root: string;
   readonly server: ViteQaServerOptions;
   readonly preview: ViteQaServerOptions;
 }
@@ -17,10 +22,10 @@ export const QA_ROOT_HEADER = 'X-Ashtide-Qa-Root';
 export const QA_INSTANCE_HEADER = 'X-Ashtide-Qa-Instance';
 
 /**
- * Pure factory for QA Vite config. Uses QA-namespaced `ASHTIDE_QA_PORT`, `ASHTIDE_QA_ROOT`,
- * and optional `ASHTIDE_QA_INSTANCE` so ambient `PORT` env vars cannot hijack port 16786 and
- * `probeAshtideHttp` can verify COOP/COEP isolation, exact worktree identity, and per-spawn
- * server instance ownership before claiming or reusing an existing server.
+ * Pure factory for QA Vite config. Composes `createAshtideViteConfig` so QA dev/preview
+ * servers share production Phaser-slim defines, alias, internal slimming plugins,
+ * optimizeDeps, and build config while using QA-namespaced `ASHTIDE_QA_PORT`,
+ * `ASHTIDE_QA_ROOT`, and optional `ASHTIDE_QA_INSTANCE` for isolated COOP/COEP ownership.
  */
 export function createViteQaConfig(
   rawPort: string | undefined = process.env['ASHTIDE_QA_PORT'],
@@ -37,6 +42,12 @@ export function createViteQaConfig(
   const qaRoot = resolve(trimmedRoot.length > 0 ? trimmedRoot : process.cwd());
   const trimmedInstance = typeof rawInstance === 'string' ? rawInstance.trim() : '';
 
+  const identityRoot = existsSync(resolve(qaRoot, 'package.json')) ? qaRoot : CONFIG_ROOT;
+  const prodBase = createAshtideViteConfig({
+    projectRoot: qaRoot,
+    identity: resolveBuildIdentity(identityRoot),
+  });
+
   const qaHeaders: Readonly<Record<string, string>> = {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'require-corp',
@@ -45,6 +56,8 @@ export function createViteQaConfig(
   };
 
   return {
+    ...prodBase,
+    root: qaRoot,
     server: {
       host: '127.0.0.1',
       port,

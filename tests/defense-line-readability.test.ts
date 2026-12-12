@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ASH_WARDER_FLASH_TEAL_HEX,
   ASH_WARDER_AURA_MAX_FILL_ALPHA,
@@ -23,12 +23,15 @@ import {
   fillDefenseLineCueTone,
   type DefenseLineGraphicsLike,
   type DefenseLineThreatAsherLike,
+  type DefenseLineThreatState,
 } from '../src/render/index.ts';
 import {
   DEFENSE_LINE_Y,
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
+  type Asher,
+  type Projectile,
 } from '../src/sim/index.ts';
 
 // ---------------------------------------------------------------------------
@@ -145,12 +148,14 @@ class WebGLRecordingGraphics implements DefenseLineGraphicsLike {
   orderSeq = 0;
   rects: RecordedRect[] = [];
   triangles: RecordedTri[] = [];
+  fillStyleCalls = 0;
   strokePathCalls = 0;
   fillPathCalls = 0;
 
   clear(): this {
     this.rects.length = 0;
     this.triangles.length = 0;
+    this.fillStyleCalls = 0;
     this.strokePathCalls = 0;
     this.fillPathCalls = 0;
     this.orderSeq = 0;
@@ -168,6 +173,7 @@ class WebGLRecordingGraphics implements DefenseLineGraphicsLike {
   fillStyle(color: number, alpha = 1): this {
     this.fillColor = color;
     this.fillAlpha = alpha;
+    this.fillStyleCalls += 1;
     return this;
   }
   lineStyle(width: number, color: number, alpha = 1): this {
@@ -550,6 +556,7 @@ const { MockSceneBase } = vi.hoisted(() => {
           }
           return k;
         },
+        resetKeys: () => {},
       },
     };
   }
@@ -580,6 +587,10 @@ vi.mock('phaser', () => ({
           H: 72,
           ESC: 27,
           ENTER: 13,
+          NUMPAD_ONE: 97,
+          NUMPAD_TWO: 98,
+          NUMPAD_THREE: 99,
+          NUMPAD_FOUR: 100,
         },
       },
     },
@@ -587,6 +598,109 @@ vi.mock('phaser', () => ({
     Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
   },
 }));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+interface SceneAccess {
+  sim: {
+    phase: string;
+    world: { roadLeft: number; roadRight: number; defenseLineY: number };
+    ashers: Asher[];
+    projectiles: Projectile[];
+    turret: {
+      heat: number;
+      overheated: boolean;
+      inRedlineZone: boolean;
+    };
+  };
+  accessibility: {
+    shakeEnabled: boolean;
+    shakeIntensity: number;
+    flashEnabled: boolean;
+    flashIntensity: number;
+    reducedMotion?: boolean;
+  };
+  prefersReducedMotion: boolean;
+  armoryOpen: boolean;
+  breachFlashMs: number;
+  visualTimeMs: number;
+  aimX: number;
+  aimY: number;
+  defenseLineThreatScratch: DefenseLineThreatState;
+  worldGfx: WebGLRecordingGraphics;
+  fxGfx: WebGLRecordingGraphics;
+  renderWorld(renderAlpha?: number): void;
+  spawnParticle(
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    size: number,
+    color: number,
+    lifeMs: number,
+    kind: 'spark' | 'shard' | 'steam',
+    clipToHighway?: boolean,
+    bright?: boolean,
+    renderColorHint?: number,
+  ): void;
+  resetTransientWorldFxPools(preserveCooldown?: boolean): void;
+  enterUpgradePhase(): void;
+  freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
+  startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
+  events: { emit(event: string): void };
+}
+
+function makeMockAsher(overrides: Partial<Asher> = {}): Asher {
+  return {
+    id: 1,
+    kind: 'ash_crawler',
+    name: 'Ash Crawler',
+    archetype: 'crawler',
+    x: 160,
+    y: 750,
+    vx: 0,
+    vy: 50,
+    radius: 16,
+    hp: 40,
+    maxHp: 40,
+    shield: 0,
+    maxShield: 0,
+    armor: 0,
+    hardness: 0.1,
+    speed: 50,
+    contactDamage: 10,
+    reward: 8,
+    isBoss: false,
+    formIndex: 0,
+    hitFlashMs: 0,
+    ...overrides,
+  };
+}
+
+function makeMockProjectile(overrides: Partial<Projectile> = {}): Projectile {
+  return {
+    id: 101,
+    weaponId: 'autocannon',
+    x: 270,
+    y: 520,
+    prevX: 270,
+    prevY: 540,
+    vx: 0,
+    vy: -600,
+    radius: 6,
+    damage: 25,
+    baseDamage: 25,
+    pierceLeft: 0,
+    piercedCount: 0,
+    bouncesLeft: 0,
+    bouncedCount: 0,
+    lifeTicks: 60,
+    isCrit: false,
+    inRedline: false,
+    hitIds: [],
+    ...overrides,
+  };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -1989,5 +2103,470 @@ describe('Defense-Line Proximity Renderer (WCAG, Monotonicity, WebGL/Canvas2D Pa
     ];
     assertBossDrawnStrictlyAfterMobs('res1 Boss+4mobs (Flash ON)', res1Ashers, true, 1, 166);
     assertBossDrawnStrictlyAfterMobs('res1 Boss+4mobs (Flash OFF)', res1Ashers, false, 0, 0);
+  });
+
+  it('[R2 P1-3] WebGL defense-line chevron backing preserves exact V-slope parity so narrow Boss segments never expose unbacked foreground wingtips', () => {
+    const scratch = createDefenseLineThreatScratch();
+    // Narrow 10px Boss segment (halfWidth=5, segW=10, urgency=1.0 -> 1-chevron cascade with fit1=1.875)
+    scratch.count = 1;
+    scratch.maxUrgency = 1.0;
+    scratch.hasBossThreat = true;
+    const slot = scratch.slots[0]!;
+    slot.x = 270;
+    slot.halfWidth = 5;
+    slot.urgency = 1.0;
+    slot.isBoss = true;
+
+    const webgl = new WebGLRecordingGraphics();
+    drawDefenseLineProximityCue(
+      webgl,
+      scratch,
+      ROAD_LEFT,
+      ROAD_RIGHT,
+      TOP_ENGAGE_Y,
+      DEFENSE_LINE_Y,
+      true,
+      1.0,
+      500,
+    );
+    expect(webgl.strokePathCalls).toBe(0);
+
+    const tone = fillDefenseLineCueTone(createDefenseLineCueToneScratch(), 1.0, true, true, 1.0, 500);
+    const bkChevTris = webgl.triangles.filter((t) => t.color === tone.backingColor);
+    const fgChevTris = webgl.triangles.filter((t) => t.color === tone.fgColor);
+    expect(bkChevTris.length, 'narrow Boss segment emits backing chevron tris').toBeGreaterThanOrEqual(4);
+    expect(fgChevTris.length, 'narrow Boss segment emits foreground chevron tris').toBeGreaterThanOrEqual(4);
+
+    // Exact 2D geometric containment: EVERY foreground chevron vertex MUST lie strictly inside the union of backing triangles
+    const pointInTri = (
+      px: number,
+      py: number,
+      t: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number },
+    ): boolean => {
+      const sign = (ax: number, ay: number, bx: number, by: number, cx0: number, cy0: number): number =>
+        (ax - cx0) * (by - cy0) - (bx - cx0) * (ay - cy0);
+      const d1 = sign(px, py, t.x0, t.y0, t.x1, t.y1);
+      const d2 = sign(px, py, t.x1, t.y1, t.x2, t.y2);
+      const d3 = sign(px, py, t.x2, t.y2, t.x0, t.y0);
+      const eps = 1e-4;
+      const hasNeg = d1 < -eps || d2 < -eps || d3 < -eps;
+      const hasPos = d1 > eps || d2 > eps || d3 > eps;
+      return !(hasNeg && hasPos);
+    };
+    const isCoveredByBacking = (px: number, py: number): boolean =>
+      bkChevTris.some((bt) => pointInTri(px, py, bt));
+
+    for (const ft of fgChevTris) {
+      for (const [vx, vy] of [
+        [ft.x0, ft.y0],
+        [ft.x1, ft.y1],
+        [ft.x2, ft.y2],
+      ] as const) {
+        expect(
+          isCoveredByBacking(vx, vy),
+          `R2 P1-3: foreground chevron vertex (${vx.toFixed(3)}, ${vy.toFixed(3)}) must be 100% covered by dark backing triangles`,
+        ).toBe(true);
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. AshtideScene Layer 1 Integration Tests
+// ---------------------------------------------------------------------------
+
+describe('AshtideScene Defense-Line Proximity Integration (Layer 1 ordering, calm zero-overhead, reducedMotion & phase resets)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+      location: { search: '' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+    });
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function createHeadlessScene(): { scene: AshtideScene; s: SceneAccess } {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneAccess;
+    const fxGfx = new WebGLRecordingGraphics().setDepth(s.fxGfx.depth);
+    const worldGfx = new WebGLRecordingGraphics().setDepth(s.worldGfx.depth);
+    s.fxGfx = fxGfx;
+    s.worldGfx = worldGfx;
+    s.aimX = 270;
+    s.aimY = 300;
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    s.sim.turret.inRedlineZone = false;
+    s.prefersReducedMotion = false;
+    return { scene, s };
+  }
+
+  function filterDefenseLineCueRects(fxGfx: WebGLRecordingGraphics): RecordedRect[] {
+    return fxGfx.rects.filter(
+      (r) =>
+        r.y >= DEFENSE_LINE_Y - 12 &&
+        r.y + r.h <= DEFENSE_LINE_Y + DEFENSE_LINE_BELOW_CLIP_MARGIN_PX + 1e-6 &&
+        r.x >= ROAD_LEFT - 1e-6 &&
+        r.x + r.w <= ROAD_RIGHT + 1e-6,
+    );
+  }
+
+  function filterDefenseLineChevronTris(fxGfx: WebGLRecordingGraphics): RecordedTri[] {
+    return fxGfx.triangles.filter(
+      (t) =>
+        Math.min(t.y0, t.y1, t.y2) >= DEFENSE_LINE_Y - 30 &&
+        Math.max(t.y0, t.y1, t.y2) <= DEFENSE_LINE_Y - DEFENSE_LINE_CHEVRON_MAX_Y_OFFSET_PX + 1e-6,
+    );
+  }
+
+  it('renders Layer 1 proximity cue on fxGfx strictly BEFORE projectiles, sparks (with elevated Pass-1 dark backing) & reticle, with 0 WebGL strokePath', () => {
+    const { s } = createHeadlessScene();
+    s.sim.phase = 'combat';
+    s.armoryOpen = false;
+    s.breachFlashMs = 0;
+    s.visualTimeMs = 166;
+    s.accessibility = {
+      shakeEnabled: true,
+      shakeIntensity: 1,
+      flashEnabled: true,
+      flashIntensity: 1,
+      reducedMotion: false,
+    };
+
+    const nearAsher = makeMockAsher({ id: 7, x: 165, y: 760, radius: 16, hp: 40 });
+    const playerBolt = makeMockProjectile({ id: 201, x: 270, y: 500, prevX: 270, prevY: 525 });
+    s.sim.ashers = [nearAsher];
+    s.sim.projectiles = [playerBolt];
+    s.resetTransientWorldFxPools();
+    s.spawnParticle(320, 620, 140, -60, 4, 0xfbbf24, 240, 'spark', true, true);
+
+    s.renderWorld(1);
+
+    // Zero WebGL strokePath or fillPath calls across the entire fxGfx render pass
+    expect(s.fxGfx.strokePathCalls).toBe(0);
+    expect(s.fxGfx.fillPathCalls).toBe(0);
+
+    // Defense-line proximity rail + chevrons emitted on fxGfx Layer 1
+    const cueRects = filterDefenseLineCueRects(s.fxGfx);
+    const cueTris = filterDefenseLineChevronTris(s.fxGfx);
+    expect(cueRects.length).toBeGreaterThanOrEqual(2);
+    expect(cueTris.length).toBeGreaterThan(0);
+
+    // Projectiles drawn near y = 500 on fxGfx
+    const projTris = s.fxGfx.triangles.filter(
+      (t) => Math.min(t.y0, t.y1, t.y2) >= 460 && Math.max(t.y0, t.y1, t.y2) <= 560,
+    );
+    expect(projTris.length).toBeGreaterThan(0);
+
+    // Bright spark Pass-1 dark backing (0x0d1015) elevated onto fxGfx & Pass-2 foreground spark near y = 620
+    const sparkBackTris = s.fxGfx.triangles.filter(
+      (t) =>
+        t.color === DEFENSE_LINE_BACKING_HEX &&
+        Math.min(t.y0, t.y1, t.y2) >= 600 &&
+        Math.max(t.y0, t.y1, t.y2) <= 645,
+    );
+    const sparkFgTris = s.fxGfx.triangles.filter(
+      (t) =>
+        t.color !== DEFENSE_LINE_BACKING_HEX &&
+        Math.min(t.y0, t.y1, t.y2) >= 600 &&
+        Math.max(t.y0, t.y1, t.y2) <= 645,
+    );
+    expect(sparkBackTris.length).toBeGreaterThan(0);
+    expect(sparkFgTris.length).toBeGreaterThan(0);
+
+    // Reticle draws on fxGfx near aimY = 300 strictly AFTER particles
+    const reticleRects = s.fxGfx.rects.filter(
+      (r) => r.y >= 275 && r.y + r.h <= 325 && r.x >= 245 && r.x + r.w <= 295,
+    );
+    expect(reticleRects.length).toBeGreaterThan(0);
+
+    const lastCueOrder = Math.max(
+      ...cueRects.map((r) => r.order),
+      ...cueTris.map((t) => t.order),
+    );
+    const firstProjOrder = Math.min(...projTris.map((t) => t.order));
+    const firstSparkBackOrder = Math.min(...sparkBackTris.map((t) => t.order));
+    const firstSparkFgOrder = Math.min(...sparkFgTris.map((t) => t.order));
+    const lastSparkFgOrder = Math.max(...sparkFgTris.map((t) => t.order));
+    const firstReticleOrder = Math.min(...reticleRects.map((r) => r.order));
+
+    // Strict painter's order on fxGfx: Layer 1 proximity cue < projectiles < spark backing < spark fg < reticle
+    expect(lastCueOrder).toBeLessThan(firstProjOrder);
+    expect(firstProjOrder).toBeLessThan(firstSparkBackOrder);
+    expect(firstSparkBackOrder).toBeLessThan(firstSparkFgOrder);
+    expect(lastSparkFgOrder).toBeLessThan(firstReticleOrder);
+
+    s.events.emit('shutdown');
+  });
+
+  it('emits 0 primitives, 0 fillStyle calls & keeps hasPriorWorldFxOverlay false on calm frames and suppresses cue in non-combat/upgrade/victory/defeat/boss_intro/armory/breach states', () => {
+    const { s } = createHeadlessScene();
+    s.breachFlashMs = 0;
+    s.sim.projectiles = [];
+    s.accessibility = {
+      shakeEnabled: true,
+      shakeIntensity: 1,
+      flashEnabled: true,
+      flashIntensity: 1,
+      reducedMotion: false,
+    };
+
+    // 1. Calm combat frame (asher far up the highway) MUST emit 0 proximity primitives, 0 extra fillStyle calls,
+    //    stay 100% bit-identical across calm enemy positions, and keep hasPriorWorldFxOverlay false (spark backing stays on worldGfx!)
+    s.sim.phase = 'combat';
+    s.armoryOpen = false;
+    s.resetTransientWorldFxPools();
+    s.spawnParticle(320, 620, 140, -60, 4, 0xfbbf24, 240, 'spark', true, true);
+
+    s.sim.ashers = [];
+    s.renderWorld(1);
+    const emptyFillStyleCalls = s.fxGfx.fillStyleCalls;
+    const emptyRectCount = s.fxGfx.rects.length;
+    const emptyTriCount = s.fxGfx.triangles.length;
+
+    s.sim.ashers = [makeMockAsher({ id: 1, x: 200, y: 400, radius: 16, hp: 40 })];
+    s.renderWorld(1);
+    const calmFillStyleCalls = s.fxGfx.fillStyleCalls;
+    const calmRects = s.fxGfx.rects.slice();
+    const calmTris = s.fxGfx.triangles.slice();
+    expect(s.defenseLineThreatScratch.count).toBe(0);
+    expect(filterDefenseLineCueRects(s.fxGfx).length).toBe(0);
+    expect(filterDefenseLineChevronTris(s.fxGfx).length).toBe(0);
+    expect(calmFillStyleCalls).toBe(emptyFillStyleCalls);
+    expect(calmRects.length).toBe(emptyRectCount);
+    expect(calmTris.length).toBe(emptyTriCount);
+
+    // Second calm frame right outside the 140px warn boundary (660 + 16 = 676 < 680) is 100% bit-identical
+    s.sim.ashers = [makeMockAsher({ id: 1, x: 200, y: 660, radius: 16, hp: 40 })];
+    s.renderWorld(1);
+    expect(s.defenseLineThreatScratch.count).toBe(0);
+    expect(s.fxGfx.fillStyleCalls).toBe(calmFillStyleCalls);
+    expect(s.fxGfx.rects).toEqual(calmRects);
+    expect(s.fxGfx.triangles).toEqual(calmTris);
+    // Spark Pass-1 dark backing stayed on worldGfx (proving hasPriorWorldFxOverlay remained false on calm frame)
+    const calmSparkBackOnFx = s.fxGfx.triangles.filter(
+      (t) =>
+        t.color === DEFENSE_LINE_BACKING_HEX &&
+        Math.min(t.y0, t.y1, t.y2) >= 600 &&
+        Math.max(t.y0, t.y1, t.y2) <= 645,
+    );
+    const calmSparkBackOnWorld = s.worldGfx.triangles.filter(
+      (t) =>
+        t.color === DEFENSE_LINE_BACKING_HEX &&
+        Math.min(t.y0, t.y1, t.y2) >= 600 &&
+        Math.max(t.y0, t.y1, t.y2) <= 645,
+    );
+    expect(calmSparkBackOnFx.length).toBe(0);
+    expect(calmSparkBackOnWorld.length).toBeGreaterThan(0);
+
+    // Confirm positive control: moving the same asher near the wall elevates spark backing onto fxGfx via hasPriorWorldFxOverlay = true
+    s.sim.ashers = [makeMockAsher({ id: 2, x: 200, y: 770, radius: 16, hp: 40 })];
+    s.renderWorld(1);
+    expect(s.defenseLineThreatScratch.count).toBe(1);
+    expect(filterDefenseLineCueRects(s.fxGfx).length).toBeGreaterThanOrEqual(2);
+    const threatSparkBackOnFx = s.fxGfx.triangles.filter(
+      (t) =>
+        t.color === DEFENSE_LINE_BACKING_HEX &&
+        Math.min(t.y0, t.y1, t.y2) >= 600 &&
+        Math.max(t.y0, t.y1, t.y2) <= 645,
+    );
+    expect(threatSparkBackOnFx.length).toBeGreaterThan(0);
+
+    // Clear particles so overlay/non-combat assertions measure pure fxGfx overhead
+    s.resetTransientWorldFxPools();
+
+    // 2. Intermission with lingering close threat renders cue cleanly
+    s.sim.phase = 'intermission';
+    s.sim.ashers = [makeMockAsher({ id: 2, x: 200, y: 770, radius: 16, hp: 40 })];
+    s.renderWorld(1);
+    expect(filterDefenseLineCueRects(s.fxGfx).length).toBeGreaterThanOrEqual(2);
+
+    // 3. Overlay non-combat phases (upgrade, victory, defeat) emit strictly 0 fxGfx primitives & 0 fillStyle calls
+    for (const phase of ['upgrade', 'victory', 'defeat']) {
+      s.sim.phase = phase;
+      s.armoryOpen = false;
+      s.renderWorld(1);
+      expect(s.defenseLineThreatScratch.count, `scratch reset in phase=${phase}`).toBe(0);
+      expect(s.fxGfx.fillStyleCalls, `0 fxGfx fillStyle in phase=${phase}`).toBe(0);
+      expect(s.fxGfx.rects.length, `0 fxGfx rects in phase=${phase}`).toBe(0);
+      expect(s.fxGfx.triangles.length, `0 fxGfx tris in phase=${phase}`).toBe(0);
+    }
+
+    // 4. Non-combat phases with reticle (boss_intro, menu) and armoryOpen suppress cue with 0 cue primitives & 0 extra fillStyle
+    for (const cfg of [
+      { label: 'boss_intro', phase: 'boss_intro', armoryOpen: false },
+      { label: 'menu', phase: 'menu', armoryOpen: false },
+      { label: 'armoryOpen', phase: 'combat', armoryOpen: true },
+    ]) {
+      s.sim.phase = cfg.phase;
+      s.armoryOpen = cfg.armoryOpen;
+      s.sim.ashers = [makeMockAsher({ id: 8, x: 200, y: 400, radius: 16, hp: 40 })];
+      s.renderWorld(1);
+      const calmPhaseFillCalls = s.fxGfx.fillStyleCalls;
+      const calmPhaseRects = s.fxGfx.rects.slice();
+      const calmPhaseTris = s.fxGfx.triangles.slice();
+
+      s.sim.ashers = [makeMockAsher({ id: 9, x: 200, y: 775, radius: 16, hp: 40 })];
+      s.renderWorld(1);
+      expect(s.defenseLineThreatScratch.count, `scratch reset in ${cfg.label}`).toBe(0);
+      expect(filterDefenseLineCueRects(s.fxGfx).length, `0 cue rects in ${cfg.label}`).toBe(0);
+      expect(filterDefenseLineChevronTris(s.fxGfx).length, `0 cue tris in ${cfg.label}`).toBe(0);
+      expect(s.fxGfx.fillStyleCalls, `0 extra fillStyle in ${cfg.label}`).toBe(calmPhaseFillCalls);
+      expect(s.fxGfx.rects, `bit-identical rects in ${cfg.label}`).toEqual(calmPhaseRects);
+      expect(s.fxGfx.triangles, `bit-identical tris in ${cfg.label}`).toEqual(calmPhaseTris);
+    }
+
+    // 5. Active hull breach flash (breachFlashMs > 0) cleanly yields Layer 1 without chevron clutter,
+    //    then resumes proximity chevrons immediately once breachFlashMs returns to 0
+    s.sim.phase = 'combat';
+    s.armoryOpen = false;
+    s.breachFlashMs = 190;
+    s.renderWorld(1);
+    expect(s.defenseLineThreatScratch.count).toBe(0);
+    expect(filterDefenseLineChevronTris(s.fxGfx).length).toBe(0);
+
+    s.breachFlashMs = 0;
+    s.renderWorld(1);
+    expect(s.defenseLineThreatScratch.count).toBe(1);
+    expect(filterDefenseLineChevronTris(s.fxGfx).length).toBeGreaterThan(0);
+
+    s.events.emit('shutdown');
+  });
+
+  it('freezes proximity cue pulse & chevron bob cleanly under reducedMotion (prefersReducedMotion & accessibility.reducedMotion)', () => {
+    const { s } = createHeadlessScene();
+    s.sim.phase = 'combat';
+    s.armoryOpen = false;
+    s.breachFlashMs = 0;
+    s.sim.projectiles = [];
+    s.sim.ashers = [
+      makeMockAsher({
+        id: 42,
+        x: 270,
+        y: 745,
+        radius: 44,
+        hp: 1200,
+        maxHp: 1200,
+        isBoss: true,
+        entranceComplete: true,
+      }),
+    ];
+
+    const sampleCue = (
+      prefersRM: boolean,
+      a11yRM: boolean,
+      timeMs: number,
+    ): { rects: RecordedRect[]; tris: RecordedTri[] } => {
+      s.prefersReducedMotion = prefersRM;
+      s.accessibility = {
+        shakeEnabled: true,
+        shakeIntensity: 1,
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: a11yRM,
+      };
+      s.visualTimeMs = timeMs;
+      s.renderWorld(1);
+      expect(s.fxGfx.strokePathCalls).toBe(0);
+      return {
+        rects: filterDefenseLineCueRects(s.fxGfx),
+        tris: filterDefenseLineChevronTris(s.fxGfx),
+      };
+    };
+
+    // 1. prefersReducedMotion = true freezes pulse & bob identically across timestamps
+    const rmPref0 = sampleCue(true, false, 0);
+    expect(rmPref0.rects.length).toBeGreaterThanOrEqual(2);
+    expect(rmPref0.tris.length).toBeGreaterThan(0);
+    for (const t of [166, 333, 500]) {
+      const snap = sampleCue(true, false, t);
+      expect(snap.rects, `prefersRM frozen rects at t=${t}`).toEqual(rmPref0.rects);
+      expect(snap.tris, `prefersRM frozen chevrons at t=${t}`).toEqual(rmPref0.tris);
+    }
+
+    // 2. accessibility.reducedMotion = true also freezes pulse & bob identically across timestamps
+    const rmA11y0 = sampleCue(false, true, 0);
+    for (const t of [166, 333, 500]) {
+      const snap = sampleCue(false, true, t);
+      expect(snap.rects, `a11yRM frozen rects at t=${t}`).toEqual(rmA11y0.rects);
+      expect(snap.tris, `a11yRM frozen chevrons at t=${t}`).toEqual(rmA11y0.tris);
+    }
+
+    // 3. Negative control (reducedMotion = false): peak (t=166ms) vs trough (t=500ms) animates color/bob
+    const normPeak = sampleCue(false, false, 166);
+    const normTrough = sampleCue(false, false, 500);
+    expect(normPeak.rects).not.toEqual(normTrough.rects);
+    expect(normPeak.tris).not.toEqual(normTrough.tris);
+
+    s.events.emit('shutdown');
+  });
+
+  it('resets defenseLineThreatScratch across resetTransientWorldFxPools, enterUpgradePhase, freezeEndPhaseVisuals, startNewRun & shutdown cleanup', () => {
+    const { s } = createHeadlessScene();
+    const populateThreat = (): void => {
+      s.sim.phase = 'combat';
+      s.armoryOpen = false;
+      s.breachFlashMs = 0;
+      s.sim.ashers = [
+        makeMockAsher({
+          id: 99,
+          x: 270,
+          y: 745,
+          radius: 44,
+          hp: 1000,
+          maxHp: 1000,
+          isBoss: true,
+          entranceComplete: true,
+        }),
+      ];
+      s.renderWorld(1);
+      expect(s.defenseLineThreatScratch.count).toBe(1);
+      expect(s.defenseLineThreatScratch.maxUrgency).toBeGreaterThan(0);
+      expect(s.defenseLineThreatScratch.hasBossThreat).toBe(true);
+    };
+    const expectReset = (label: string): void => {
+      expect(s.defenseLineThreatScratch.count, `${label}: count === 0`).toBe(0);
+      expect(s.defenseLineThreatScratch.maxUrgency, `${label}: maxUrgency === 0`).toBe(0);
+      expect(s.defenseLineThreatScratch.hasBossThreat, `${label}: hasBossThreat === false`).toBe(false);
+    };
+
+    populateThreat();
+    s.resetTransientWorldFxPools();
+    expectReset('resetTransientWorldFxPools');
+
+    populateThreat();
+    s.enterUpgradePhase();
+    expectReset('enterUpgradePhase');
+
+    populateThreat();
+    s.freezeEndPhaseVisuals('victory');
+    expectReset('freezeEndPhaseVisuals(victory)');
+
+    populateThreat();
+    s.freezeEndPhaseVisuals('defeat');
+    expectReset('freezeEndPhaseVisuals(defeat)');
+
+    populateThreat();
+    s.startNewRun(12345);
+    expectReset('startNewRun');
+
+    populateThreat();
+    s.events.emit('shutdown');
+    expectReset('handleSceneCleanup(shutdown)');
   });
 });

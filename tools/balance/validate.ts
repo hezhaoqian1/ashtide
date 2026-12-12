@@ -7,6 +7,7 @@
 import { isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
 import {
   DEFAULT_TURRET_SPEC,
+  REDLINE_MAX_RATIO,
   REDLINE_MIN_RATIO,
   THROTTLE_TIERS,
 } from '../../src/sim/constants.ts';
@@ -506,6 +507,15 @@ function validateCardEffect(
         effect.coldDamageMultiplier > 1.6 + 1e-9
       ) {
         errors.push(`${cardContext}[cold_bore_burst]: coldDamageMultiplier must be in (1, 1.60]`);
+      }
+      // [Commit 6D / R47-SYS-2] Optional shield-only cold-bore multiplier contract (for Core Slice K anti-shield cold-sniper differentiation)
+      if (
+        effect.coldShieldDamageMultiplier !== undefined &&
+        (!isFiniteNum(effect.coldShieldDamageMultiplier) ||
+          effect.coldShieldDamageMultiplier < 1 - 1e-9 ||
+          effect.coldShieldDamageMultiplier > 1.6 + 1e-9)
+      ) {
+        errors.push(`${cardContext}[cold_bore_burst]: optional coldShieldDamageMultiplier must be in [1.0, 1.60]`);
       }
       if (
         !isFiniteNum(effect.coldArmorShredBonus) ||
@@ -2167,6 +2177,51 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               `card[${card.id}][cold_bore_burst]: turret[${t.id}] 4-tier cold sustained DPS / baseline Redline (${(coldSustainedDps / baseRedlineDps).toFixed(4)}x) must be <= 1.00x so cold-bore cannot obsolete Redline`,
             );
           }
+        }
+      }
+      // [Commit 6D / R47-SYS-1] Discrete heat-chunk Redline-singularity guard for charge_release_cadence (#08):
+      // flags turrets where T1 safe ceiling (96 - chargedHeat) drops below Redline min (70%) AND T0 reload cooling
+      // ejects wider than the entire [70%,90%] Redline band (-20 heat), collapsing Redline uptime.
+      if (
+        eff.kind === 'charge_release_cadence' &&
+        isFiniteNum(eff.fireRateMultiplier) &&
+        eff.fireRateMultiplier > 0 &&
+        isFiniteNum(eff.heatPerShotMultiplier) &&
+        eff.heatPerShotMultiplier > 0
+      ) {
+        const redlineMinPct = REDLINE_MIN_RATIO * HEAT_MAX;
+        const redlineWidthPct = (REDLINE_MAX_RATIO - REDLINE_MIN_RATIO) * HEAT_MAX;
+        const singularityTurrets: string[] = [];
+        for (const t of eligibleTurrets) {
+          if (
+            !isFiniteNum(t.stats.fireRate) ||
+            t.stats.fireRate <= 0 ||
+            !isFiniteNum(t.stats.heatPerShot) ||
+            t.stats.heatPerShot <= 0 ||
+            !isFiniteNum(t.stats.coolPerSec) ||
+            t.stats.coolPerSec <= 0
+          ) {
+            continue;
+          }
+          const chargedHeat = t.stats.heatPerShot * eff.heatPerShotMultiplier;
+          const chargedFr = t.stats.fireRate * eff.fireRateMultiplier;
+          const t1SafeAt96 = 96 - chargedHeat;
+          const t0ReloadSec = 1 / (chargedFr * THROTTLE_TIERS[0].fireRateMult);
+          const t0NetHeat = chargedHeat * THROTTLE_TIERS[0].heatPerShotMult - t.stats.coolPerSec * t0ReloadSec;
+          if (t1SafeAt96 < 60 - 1e-9 && t0NetHeat < -30 - 1e-9) {
+            errors.push(
+              `card[${card.id}][charge_release_cadence]: turret[${t.id}] severe discrete heat-chunk Redline singularity (T1safe=${t1SafeAt96.toFixed(1)}% < 60%, T0net=${t0NetHeat.toFixed(1)} < -30)`,
+            );
+          } else if (t1SafeAt96 < redlineMinPct - 1e-9 && t0NetHeat < -redlineWidthPct - 1e-9) {
+            singularityTurrets.push(
+              `${t.id}(T1safe=${t1SafeAt96.toFixed(1)}%<${redlineMinPct.toFixed(0)}%, T0net=${t0NetHeat.toFixed(1)}<-${redlineWidthPct.toFixed(0)})`,
+            );
+          }
+        }
+        if (singularityTurrets.length > 0) {
+          warnings.push(
+            `card[${card.id}][charge_release_cadence]: discrete heat-chunk Redline singularity collapses Redline uptime on [${singularityTurrets.join(', ')}]`,
+          );
         }
       }
       if (
@@ -5117,6 +5172,115 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             errors.push(`${cardContext}[capacitor_five_hit_strike]: ${t.delivery} turret[${t.id}] must be excluded`);
           }
         }
+        // [Commit 6D / R47-2] 60Hz per-turret crit-forfeiture payback guard (mirrors src/sim/cardsExpansion.ts:7520-7572)
+        if (
+          isFiniteNum(hitsReq) &&
+          Number.isInteger(hitsReq) &&
+          hitsReq >= 1 &&
+          isFiniteNum(cd) &&
+          cd > 0 &&
+          isFiniteNum(baseDmg) &&
+          baseDmg > 0 &&
+          isFiniteNum(baseScale) &&
+          baseScale > 0 &&
+          isFiniteNum(critConv) &&
+          critConv > 0 &&
+          isFiniteNum(dmgCap) &&
+          dmgCap > 0
+        ) {
+          const cdTicks = Math.max(1, Math.round(cd * 60));
+          const calcCapPayback = (
+            fireRate: number,
+            dmg: number,
+            critChance: number,
+            critMult: number,
+            frMult: number,
+          ): number => {
+            const clampedCrit = Math.min(1, Math.max(0, critChance));
+            const critLossPerHit = dmg * clampedCrit * Math.max(0, critMult - 1);
+            if (!(critLossPerHit > 1e-9)) return 1;
+            const strikePerHop = Math.min(
+              dmgCap,
+              (baseDmg + baseScale * dmg) * (1 + clampedCrit * Math.max(0, critMult - 1) * critConv),
+            );
+            const dt = 1 / 60;
+            const period = 1 / (fireRate * frMult);
+            let fireCd = 0;
+            let capCdTicks = 0;
+            let charges = 0;
+            let shots = 0;
+            let strikes = 0;
+            for (let tick = 0; tick < 1800; tick += 1) {
+              if (capCdTicks > 0) capCdTicks -= 1;
+              if (fireCd > 0) fireCd -= dt;
+              let safety = 0;
+              while (fireCd <= 1e-9 && safety < 8) {
+                shots += 1;
+                if (capCdTicks <= 0) {
+                  charges += 1;
+                  if (charges >= hitsReq) {
+                    charges = 0;
+                    strikes += 1;
+                    capCdTicks = cdTicks;
+                  }
+                }
+                fireCd += period;
+                safety += 1;
+              }
+            }
+            if (shots <= 0) return 1;
+            return (strikes * strikePerHop) / (shots * critLossPerHit);
+          };
+          const capTrapTurrets: string[] = [];
+          for (const t of capEligibleTurrets) {
+            if (
+              t.delivery === 'delayed_mortar' ||
+              t.delivery === 'breach_scatter' ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.damage) ||
+              t.stats.damage <= 0 ||
+              !isFiniteNum(t.stats.critChance) ||
+              t.stats.critChance <= 0 ||
+              !isFiniteNum(t.stats.critMultiplier) ||
+              t.stats.critMultiplier <= 1 + 1e-9
+            ) {
+              continue;
+            }
+            const pT1 = calcCapPayback(
+              t.stats.fireRate,
+              t.stats.damage,
+              t.stats.critChance,
+              t.stats.critMultiplier,
+              THROTTLE_TIERS[1].fireRateMult,
+            );
+            const pT2 = calcCapPayback(
+              t.stats.fireRate,
+              t.stats.damage,
+              t.stats.critChance,
+              t.stats.critMultiplier,
+              THROTTLE_TIERS[2].fireRateMult,
+            );
+            const worstP = Math.min(pT1, pT2);
+            const bestP = Math.max(pT1, pT2);
+            if (worstP < 0.25 - 1e-9) {
+              errors.push(
+                `${cardContext}[capacitor_five_hit_strike]: turret[${t.id}] 60Hz 1-target crit-forfeiture payback (${(worstP * 100).toFixed(1)}%) falls below 25% hard trap floor (add to excludedTurrets)`,
+              );
+            } else if (worstP < 0.5 - 1e-9) {
+              const label =
+                bestP > worstP + 1e-4
+                  ? `${(bestP * 100).toFixed(1)}%/${(worstP * 100).toFixed(1)}%`
+                  : `${(worstP * 100).toFixed(1)}%`;
+              capTrapTurrets.push(`${t.id}(${label})`);
+            }
+          }
+          if (capTrapTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[capacitor_five_hit_strike]: 60Hz 1-target crit-forfeiture payback falls below 50% on [${capTrapTurrets.join(', ')}]`,
+            );
+          }
+        }
         // Built-in rule downside: standard critical strikes are converted to 0% regular crits.
         return { hasDownside: true };
       }
@@ -5219,6 +5383,52 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         if (optHeat !== undefined && (!isFiniteNum(optHeat) || optHeat < 1 - 1e-9 || optHeat > 1.25 + 1e-9)) {
           errors.push(`${cardContext}[slag_mine_stake_deploy]: optional heatPerShotMultiplier must be in [1.0, 1.25]`);
+        }
+        // [Commit 6D / R47-3] Per-turret directDamageMultiplier cycle-tax vs passive proximity stake payback guard
+        if (
+          optDirect !== undefined &&
+          isFiniteNum(optDirect) &&
+          optDirect > 0 &&
+          optDirect < 1 - 1e-9 &&
+          isFiniteNum(spawnInt) &&
+          spawnInt > 0 &&
+          isFiniteNum(proxDmg) &&
+          proxDmg > 0
+        ) {
+          const stakeTrapTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (
+              excludedSet.has(t.id) ||
+              !isFiniteNum(t.stats.damage) ||
+              t.stats.damage <= 0 ||
+              !isFiniteNum(t.stats.projectileCount) ||
+              t.stats.projectileCount <= 0 ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.critChance) ||
+              !isFiniteNum(t.stats.critMultiplier)
+            ) {
+              continue;
+            }
+            const critMultEff =
+              1 + Math.min(1, Math.max(0, t.stats.critChance)) * Math.max(0, t.stats.critMultiplier - 1);
+            const cycleTax =
+              t.stats.damage * t.stats.projectileCount * critMultEff * t.stats.fireRate * spawnInt * (1 - optDirect);
+            if (!(cycleTax > 1e-9)) continue;
+            const passivePayback = proxDmg / cycleTax;
+            if (passivePayback < 0.25 - 1e-9) {
+              errors.push(
+                `${cardContext}[slag_mine_stake_deploy]: turret[${t.id}] passive proximity payback vs cycle direct-damage tax (${(passivePayback * 100).toFixed(1)}%) falls below 25% hard trap floor (add to excludedTurrets)`,
+              );
+            } else if (passivePayback < 0.5 - 1e-9) {
+              stakeTrapTurrets.push(`${t.id}(${(passivePayback * 100).toFixed(1)}%)`);
+            }
+          }
+          if (stakeTrapTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[slag_mine_stake_deploy]: passive proximity stake payback vs cycle direct-damage tax falls below 50% on [${stakeTrapTurrets.join(', ')}]`,
+            );
+          }
         }
         return { hasDownside: validProjSpeed && hasRealTax };
       }
@@ -6802,7 +7012,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
             if (sharedTurret) {
               warnings.push(
-                `cross-card weld+overheat: ${expCard.id} + ${other.id} are co-draftable (overheat stance clashes with weld-drone barrier retention / uniform overheat barrier wipe)`,
+                `cross-card weld+overheat: ${expCard.id} + ${other.id} are co-draftable (overheat stance clashes with weld-drone barrier retention)`,
               );
             }
           }
@@ -9594,12 +9804,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         const effectivePeakHeal = validCap
           ? Math.min(peakUncappedHeal, eff.maxHealPerTide as number)
           : peakUncappedHeal;
-        if (effectivePeakHeal > 0) {
-          salvagePeakHealByCardId.set(
-            card.id,
-            Math.max(salvagePeakHealByCardId.get(card.id) ?? 0, effectivePeakHeal),
-          );
-        }
+        // [Commit 6D / 6C-P2-1] Always record evaluated effectivePeakHeal (including 0 on zero-shielded-enemy tide bundles)
+        salvagePeakHealByCardId.set(
+          card.id,
+          Math.max(salvagePeakHealByCardId.get(card.id) ?? 0, effectivePeakHeal),
+        );
         if (effectivePeakHeal > 24 + 1e-9) {
           warnings.push(
             `card[${card.id}][armor_break_salvage_surge]: ${validCap ? `capped (${eff.maxHealPerTide})` : 'uncapped'} per-tide shield-break heal reaches +${effectivePeakHeal.toFixed(0)} HP on Tide ${peakTide} (> 24 HP/tide sustain cap; set maxHealPerTide <= 24)`,
@@ -9609,16 +9818,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  // [Commit 6A / R43-BAL-2 + Commit 6C / R44-1 / R46-5] Cross-card combat hull-heal stacking guard across co-draftable
-  // hold_fire_field_repair (#14), weld_drone_bay (#59) & armor_break_salvage_surge (#17), covering pairs AND mutually co-draftable triples
+  // [Commit 6A / R43-BAL-2 + Commit 6C / R44-1 / R46-5 + Commit 6D / R47-4] Cross-card combat hull-heal & hybrid heal+barrier EHP stacking guards
   {
-    interface CombatHealCard {
+    interface CombatSustainCard {
       readonly card: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] };
       readonly healPerTide: number;
       readonly barrierPerTide: number;
       readonly excl: ReadonlySet<string>;
     }
-    const combatHealCards: CombatHealCard[] = [];
+    const combatHealCards: CombatSustainCard[] = [];
+    const combatSustainCards: CombatSustainCard[] = [];
     for (const c of allCardsWithEffects) {
       if (c === undefined || c === null || !Array.isArray(c.effects)) continue;
       let healPerTide = 0;
@@ -9635,10 +9844,26 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const bCap = Number(rec.maxBarrierPerTide);
           if (isFiniteNum(hCap) && hCap > 0) healPerTide += hCap;
           if (isFiniteNum(bCap) && bCap > 0) barrierPerTide += bCap;
+        } else if (rec.kind === 'manual_vent_barrier') {
+          const amt = Number(rec.barrierGrant);
+          const grants = rec.maxGrantsPerTide === undefined ? 1 : Number(rec.maxGrantsPerTide);
+          if (isFiniteNum(amt) && amt > 0 && isFiniteNum(grants) && grants > 0) {
+            barrierPerTide += amt * grants;
+          }
+        } else if (rec.kind === 'aegis_shield_discharge') {
+          const start = Number(rec.tideStartShield);
+          const forged = rec.maxShieldForgedPerTide === undefined ? 0 : Number(rec.maxShieldForgedPerTide);
+          if (isFiniteNum(start) && start > 0) barrierPerTide += start;
+          if (isFiniteNum(forged) && forged > 0) barrierPerTide += forged;
+        } else if (rec.kind === 'kinetic_bulwark_slam') {
+          const start = Number(rec.tideStartShield);
+          const rebuild = rec.maxNearKillShieldPerTide === undefined ? 8 : Number(rec.maxNearKillShieldPerTide);
+          if (isFiniteNum(start) && start > 0) barrierPerTide += start;
+          if (isFiniteNum(rebuild) && rebuild > 0) barrierPerTide += rebuild;
         } else if (rec.kind === 'armor_break_salvage_surge' && !addedSalvageForCard) {
-          const computedPeak = salvagePeakHealByCardId.get(c.id);
-          if (computedPeak !== undefined && computedPeak > 0) {
-            healPerTide += computedPeak;
+          if (salvagePeakHealByCardId.has(c.id)) {
+            const computedPeak = salvagePeakHealByCardId.get(c.id)!;
+            if (computedPeak > 0) healPerTide += computedPeak;
             addedSalvageForCard = true;
           } else {
             const perBreak = Number(rec.hullHealOnBreak);
@@ -9660,15 +9885,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         }
       }
-      if (healPerTide > 0) {
-        combatHealCards.push({
+      if (healPerTide > 0 || barrierPerTide > 0) {
+        const entry: CombatSustainCard = {
           card: c,
           healPerTide,
           barrierPerTide,
           excl: new Set<string>(
             Array.isArray(c.draftPolicy?.excludedTurrets) ? c.draftPolicy.excludedTurrets : [],
           ),
-        });
+        };
+        combatSustainCards.push(entry);
+        if (healPerTide > 0) {
+          combatHealCards.push(entry);
+        }
       }
     }
     const fmtVal = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1));
@@ -9725,6 +9954,73 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const msg = `cross-card combat hull-heal (triple): ${a.card.id} + ${b.card.id} + ${c.card.id} reaches +${fmtVal(tripleHeal)} HP/tide (> 32 HP/tide triple sustain cap; combined sustain +${fmtVal(tripleEhp)} combat EHP/tide${tripleBarrier > 0 ? ` incl. +${fmtVal(tripleBarrier)} barrier` : ''})`;
             if (tripleHeal > 48 + 1e-9) {
               errors.push(`${msg} (> 48 HP/tide hard ceiling)`);
+            } else {
+              warnings.push(msg);
+            }
+          }
+        }
+      }
+    }
+    // [Commit 6D / R47-4] Hybrid combat-EHP monitor across heal (#14/#17/#59) + pure barrier (#16/#49/#50) pairs & triples
+    for (let i = 0; i < combatSustainCards.length; i++) {
+      const a = combatSustainCards[i]!;
+      for (let j = i + 1; j < combatSustainCards.length; j++) {
+        const b = combatSustainCards[j]!;
+        if (a.card.id === b.card.id || !canCoDraft(a.card, b.card)) continue;
+        if (turretIds.size > 0) {
+          let shared = 0;
+          for (const tid of turretIds) {
+            if (!a.excl.has(tid) && !b.excl.has(tid)) {
+              shared += 1;
+              break;
+            }
+          }
+          if (shared === 0) continue;
+        }
+        const pairHeal = a.healPerTide + b.healPerTide;
+        const pairBarrier = a.barrierPerTide + b.barrierPerTide;
+        const pairEhp = pairHeal + pairBarrier;
+        const hasPureBarrierCard2 =
+          (a.healPerTide === 0 && a.barrierPerTide > 0) || (b.healPerTide === 0 && b.barrierPerTide > 0);
+        if (pairHeal > 0 && pairBarrier > 0 && hasPureBarrierCard2 && pairEhp > 60 + 1e-9) {
+          const msg = `cross-card combat EHP: ${a.card.id} + ${b.card.id} reaches +${fmtVal(pairEhp)} combat EHP/tide (+${fmtVal(pairHeal)} HP + +${fmtVal(pairBarrier)} barrier > 60 EHP/tide)`;
+          if (pairEhp > 110 + 1e-9) {
+            errors.push(`${msg} (> 110 EHP/tide hard ceiling)`);
+          } else {
+            warnings.push(msg);
+          }
+        }
+        for (let k = j + 1; k < combatSustainCards.length; k++) {
+          const c = combatSustainCards[k]!;
+          if (
+            c.card.id === a.card.id ||
+            c.card.id === b.card.id ||
+            !canCoDraft(a.card, c.card) ||
+            !canCoDraft(b.card, c.card)
+          ) {
+            continue;
+          }
+          if (turretIds.size > 0) {
+            let shared3 = 0;
+            for (const tid of turretIds) {
+              if (!a.excl.has(tid) && !b.excl.has(tid) && !c.excl.has(tid)) {
+                shared3 += 1;
+                break;
+              }
+            }
+            if (shared3 === 0) continue;
+          }
+          const tripleHeal = a.healPerTide + b.healPerTide + c.healPerTide;
+          const tripleBarrier = a.barrierPerTide + b.barrierPerTide + c.barrierPerTide;
+          const tripleEhp = tripleHeal + tripleBarrier;
+          const hasPureBarrierCard3 =
+            (a.healPerTide === 0 && a.barrierPerTide > 0) ||
+            (b.healPerTide === 0 && b.barrierPerTide > 0) ||
+            (c.healPerTide === 0 && c.barrierPerTide > 0);
+          if (tripleHeal > 0 && tripleBarrier > 0 && hasPureBarrierCard3 && tripleEhp > 72 + 1e-9) {
+            const msg = `cross-card combat EHP (triple): ${a.card.id} + ${b.card.id} + ${c.card.id} reaches +${fmtVal(tripleEhp)} combat EHP/tide (+${fmtVal(tripleHeal)} HP + +${fmtVal(tripleBarrier)} barrier > 72 EHP/tide)`;
+            if (tripleEhp > 125 + 1e-9) {
+              errors.push(`${msg} (> 125 EHP/tide hard ceiling)`);
             } else {
               warnings.push(msg);
             }
