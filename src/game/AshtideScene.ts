@@ -3323,6 +3323,166 @@ function clipSegmentLiangBarsky(
   return true;
 }
 
+/**
+ * Zero-GC Canvas2D clipped corner-bracket stroker for elite markers:
+ * clips all 8 corner arms against `clipBounds` via `clipSegmentLiangBarsky`,
+ * preserving continuous mitered corner joins and emitting `lineStyle`/`strokePath`
+ * lazily ONLY when at least one clipped segment survives (0 orphan `lineStyle`).
+ */
+function strokeClippedEliteBracketsCanvas2D(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  b: number,
+  arm: number,
+  width: number,
+  color: number,
+  alpha: number,
+  clipBounds: TurretClipBounds,
+): void {
+  const clipMinX = clipBounds.minX;
+  const clipMaxX = clipBounds.maxX;
+  const clipMinY = clipBounds.minY;
+  const clipMaxY = clipBounds.maxY;
+  let styled = false;
+  for (let cIdx = 0; cIdx < 4; cIdx += 1) {
+    const ax0 = cIdx === 0 || cIdx === 2 ? cx - b : cx + b - arm;
+    const ay0 =
+      cIdx === 0 ? cy - b + arm : cIdx === 1 ? cy - b : cIdx === 2 ? cy + b - arm : cy + b;
+    const ax1 = cIdx === 0 || cIdx === 2 ? cx - b : cx + b;
+    const ay1 = cIdx === 0 || cIdx === 1 ? cy - b : cy + b;
+    const bx1 =
+      cIdx === 0 ? cx - b + arm : cIdx === 1 ? cx + b : cIdx === 2 ? cx - b + arm : cx + b;
+    const by1 =
+      cIdx === 0 ? cy - b : cIdx === 1 ? cy - b + arm : cIdx === 2 ? cy + b : cy + b - arm;
+    const arm1Vis = clipSegmentLiangBarsky(
+      ax0,
+      ay0,
+      ax1,
+      ay1,
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    );
+    const s1x0 = CLIP_SEG_SCRATCH[0]!;
+    const s1y0 = CLIP_SEG_SCRATCH[1]!;
+    const s1x1 = CLIP_SEG_SCRATCH[2]!;
+    const s1y1 = CLIP_SEG_SCRATCH[3]!;
+    const arm2Vis = clipSegmentLiangBarsky(
+      ax1,
+      ay1,
+      bx1,
+      by1,
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    );
+    const s2x0 = CLIP_SEG_SCRATCH[0]!;
+    const s2y0 = CLIP_SEG_SCRATCH[1]!;
+    const s2x1 = CLIP_SEG_SCRATCH[2]!;
+    const s2y1 = CLIP_SEG_SCRATCH[3]!;
+    if (arm1Vis || arm2Vis) {
+      if (!styled) {
+        g.lineStyle(width, color, alpha);
+        g.beginPath();
+        styled = true;
+      }
+      if (arm1Vis) {
+        g.moveTo(s1x0, s1y0);
+        g.lineTo(s1x1, s1y1);
+        if (arm2Vis) {
+          if (Math.abs(s2x0 - s1x1) <= 1e-6 && Math.abs(s2y0 - s1y1) <= 1e-6) {
+            g.lineTo(s2x1, s2y1);
+          } else {
+            g.moveTo(s2x0, s2y0);
+            g.lineTo(s2x1, s2y1);
+          }
+        }
+      } else {
+        g.moveTo(s2x0, s2y0);
+        g.lineTo(s2x1, s2y1);
+      }
+    }
+  }
+  if (styled) {
+    g.strokePath();
+  }
+}
+
+/**
+ * Zero-GC Canvas2D clipped top-prow chevron stroker for elite markers:
+ * clips both legs against `clipBounds` via `clipSegmentLiangBarsky`, keeping the
+ * continuous 3-point apex miter when both legs join and emitting `lineStyle` lazily.
+ */
+function strokeClippedEliteProwChevronCanvas2D(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  r: number,
+  width: number,
+  color: number,
+  alpha: number,
+  clipBounds: TurretClipBounds,
+): void {
+  const clipMinX = clipBounds.minX;
+  const clipMaxX = clipBounds.maxX;
+  const clipMinY = clipBounds.minY;
+  const clipMaxY = clipBounds.maxY;
+  const prowBaseY = cy - r * 1.06;
+  const prowApexY = cy - r * 1.28;
+  const leg1Vis = clipSegmentLiangBarsky(
+    cx - r * 0.46,
+    prowBaseY,
+    cx,
+    prowApexY,
+    clipMinX,
+    clipMaxX,
+    clipMinY,
+    clipMaxY,
+  );
+  const l1x0 = CLIP_SEG_SCRATCH[0]!;
+  const l1y0 = CLIP_SEG_SCRATCH[1]!;
+  const l1x1 = CLIP_SEG_SCRATCH[2]!;
+  const l1y1 = CLIP_SEG_SCRATCH[3]!;
+  const leg2Vis = clipSegmentLiangBarsky(
+    cx,
+    prowApexY,
+    cx + r * 0.46,
+    prowBaseY,
+    clipMinX,
+    clipMaxX,
+    clipMinY,
+    clipMaxY,
+  );
+  const l2x0 = CLIP_SEG_SCRATCH[0]!;
+  const l2y0 = CLIP_SEG_SCRATCH[1]!;
+  const l2x1 = CLIP_SEG_SCRATCH[2]!;
+  const l2y1 = CLIP_SEG_SCRATCH[3]!;
+  if (!leg1Vis && !leg2Vis) {
+    return;
+  }
+  g.lineStyle(width, color, alpha);
+  g.beginPath();
+  if (leg1Vis) {
+    g.moveTo(l1x0, l1y0);
+    g.lineTo(l1x1, l1y1);
+    if (leg2Vis) {
+      if (Math.abs(l2x0 - l1x1) <= 1e-6 && Math.abs(l2y0 - l1y1) <= 1e-6) {
+        g.lineTo(l2x1, l2y1);
+      } else {
+        g.moveTo(l2x0, l2y0);
+        g.lineTo(l2x1, l2y1);
+      }
+    }
+  } else {
+    g.moveTo(l2x0, l2y0);
+    g.lineTo(l2x1, l2y1);
+  }
+  g.strokePath();
+}
+
 /** Zero-GC width estimate for Boss HUD single-line labels (CJK/Roman=1.0em, ASCII=0.58em). */
 function estimateHudLabelWidthPx(text: string, fontSizePx: number): number {
   let units = 0;
@@ -37299,25 +37459,88 @@ export class AshtideScene extends Phaser.Scene {
           lodEyesVisible,
         );
       }
-      if (asher.kind !== 'cinder-brood' && isBastionEliteShieldCracking(asher)) {
-        const lodHeavyFrontShield =
-          !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
-        const crackShieldCy = lodHeavyFrontShield ? cy + r * 0.1 : cy + r * 0.08;
-        const crackShieldR = lodHeavyFrontShield
+      const hasLodBastionShieldArc =
+        !isWarden &&
+        !lodStyle.isHeavyShield &&
+        asher.kind !== 'cinder-brood' &&
+        asher.eliteAffix === 'bastion' &&
+        Number.isFinite(asher.hp) &&
+        asher.hp > 0 &&
+        Number.isFinite(asher.shield) &&
+        asher.shield > 0 &&
+        Number.isFinite(asher.maxShield) &&
+        asher.maxShield > 0;
+      if (hasLodBastionShieldArc) {
+        const lodHeavyFrontShield = asher.maxShield >= asher.maxHp * 3;
+        const lodShieldCy = lodHeavyFrontShield ? cy + r * 0.1 : cy + r * 0.08;
+        const lodShieldR = lodHeavyFrontShield
           ? r + 5.5
           : computeNonBossShieldArcRadius(asher.kind, r);
-        drawBastionEliteShieldCrackOverlay(
-          g,
-          cx,
-          crackShieldCy,
-          crackShieldR,
-          r,
-          flashVisible,
-          asherFlashIntensity,
-          this.visualTimeMs,
-          lodHeavyFrontShield ? bodyClip : overlayClip,
-          this.isReducedMotionActive(),
-        );
+        const lodShieldClip = lodHeavyFrontShield ? bodyClip : overlayClip;
+        // [Commit 35BN / 8564ed4c #5] Compact 2-Pass front Bastion shield arc anchor in swarm_lod
+        // (Pass-0 dark 0x0d1015 backing strictly before Pass-1 cyan/teal rim) so Bastion shields
+        // and <=30% fracture V-notches sit physically anchored on a visible shield arc.
+        // Gate Pass-0 backing on foreground rim AABB visibility to prevent unbacked dark edge slivers.
+        const rimOuterR = lodShieldR + 1.1;
+        const rimInnerR = Math.max(0.5, lodShieldR - 1.1);
+        const rimHalfX = rimOuterR * 0.809017;
+        const rimMinY = lodShieldCy + rimInnerR * 0.587785;
+        const rimMaxY = lodShieldCy + rimOuterR;
+        if (
+          cx + rimHalfX > lodShieldClip.minX &&
+          cx - rimHalfX < lodShieldClip.maxX &&
+          rimMaxY > lodShieldClip.minY &&
+          rimMinY < lodShieldClip.maxY
+        ) {
+          const lodShieldRimColor = isAshWarderLod
+            ? qWarderFlash > 0
+              ? lerpColor(0x38a89d, 0x2dd4bf, qWarderFlash)
+              : 0x38a89d
+            : asherFlashIntensity > 0
+              ? lerpColor(0x5ea3cc, 0x7dd3fc, asherFlashIntensity)
+              : 0x5ea3cc;
+          const lodShieldBackAlpha =
+            0.78 + 0.04 * (isAshWarderLod ? qWarderFlash : asherFlashIntensity);
+          const lodShieldRimAlpha = isAshWarderLod
+            ? 0.88 + 0.08 * qWarderFlash
+            : 0.92 + 0.04 * asherFlashIntensity;
+          drawPrecomputedArcFast(
+            g,
+            cx,
+            lodShieldCy,
+            lodShieldR,
+            SHIELD_ARC_UNIT_6,
+            4.2,
+            0x0d1015,
+            lodShieldBackAlpha,
+            lodShieldClip,
+          );
+          drawPrecomputedArcFast(
+            g,
+            cx,
+            lodShieldCy,
+            lodShieldR,
+            SHIELD_ARC_UNIT_6,
+            2.2,
+            lodShieldRimColor,
+            lodShieldRimAlpha,
+            lodShieldClip,
+          );
+        }
+        if (isBastionEliteShieldCracking(asher)) {
+          drawBastionEliteShieldCrackOverlay(
+            g,
+            cx,
+            lodShieldCy,
+            lodShieldR,
+            r,
+            flashVisible,
+            asherFlashIntensity,
+            this.visualTimeMs,
+            lodShieldClip,
+            this.isReducedMotionActive(),
+          );
+        }
       }
       if (
         !isWarden &&
@@ -37776,7 +37999,16 @@ export class AshtideScene extends Phaser.Scene {
 
     // Ground aura & tether layer (rendered directly when drawAsher is invoked standalone; skipped in Pass 3 since Pass 1 already drew it under grunts)
     if (!skipGroundAura && asher.isBoss) {
+      // Preserve drawAsher's overlayClip/bodyClip across drawBossGroundLayer (which reuses this.asherOverlayClipScratch)
+      const savedOverlayMinX = overlayClip.minX;
+      const savedOverlayMaxX = overlayClip.maxX;
+      const savedOverlayMinY = overlayClip.minY;
+      const savedOverlayMaxY = overlayClip.maxY;
       this.drawBossGroundLayer(g, asher, renderX, renderY, flashVisible);
+      overlayClip.minX = savedOverlayMinX;
+      overlayClip.maxX = savedOverlayMaxX;
+      overlayClip.minY = savedOverlayMinY;
+      overlayClip.maxY = savedOverlayMaxY;
     }
 
     // Active Phase 3 lunge_surge speed streaks behind hull ([R70-F3 #3] Pass-1 0x0d1015@0.85 dark backing + monotonic 8-tier WCAG >= 3.0:1 over #bc8025/#FFFDF7; zero strokePath on WebGL)
@@ -38179,11 +38411,14 @@ export class AshtideScene extends Phaser.Scene {
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
         const drawEliteProwChevron = !hasTopProtectionCrown;
+        const bracketPad = bracketBackW * 0.5;
         const bracketNeedsClip =
-          cx - b < bodyClip.minX ||
-          cx + b > bodyClip.maxX ||
-          (drawEliteProwChevron ? Math.min(cy - b, cy - r * 1.28) : cy - b) < bodyClip.minY ||
-          cy + b > bodyClip.maxY;
+          cx - b - bracketPad < bodyClip.minX ||
+          cx + b + bracketPad > bodyClip.maxX ||
+          (drawEliteProwChevron
+            ? Math.min(cy - b - bracketPad, cy - r * 1.28 - 1.9)
+            : cy - b - bracketPad) < bodyClip.minY ||
+          cy + b + bracketPad > bodyClip.maxY;
         if (hasFastTri || !isWarden || bracketNeedsClip) {
           // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (lazy batched fillStyle on WebGL & Canvas2D: 0 orphan fillStyle)
           let bracketBackStyled = false;
@@ -38216,53 +38451,16 @@ export class AshtideScene extends Phaser.Scene {
             fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, bodyClip, bracketProwStyled);
           }
         } else {
-          g.lineStyle(bracketBackW, 0x0d1015, 0.88);
-          g.beginPath();
-          g.moveTo(cx - b, cy - b + arm);
-          g.lineTo(cx - b, cy - b);
-          g.lineTo(cx - b + arm, cy - b);
-          g.moveTo(cx + b - arm, cy - b);
-          g.lineTo(cx + b, cy - b);
-          g.lineTo(cx + b, cy - b + arm);
-          g.moveTo(cx - b, cy + b - arm);
-          g.lineTo(cx - b, cy + b);
-          g.lineTo(cx - b + arm, cy + b);
-          g.moveTo(cx + b - arm, cy + b);
-          g.lineTo(cx + b, cy + b);
-          g.lineTo(cx + b, cy + b - arm);
-          g.strokePath();
-
-          g.lineStyle(bracketW, marker.rimColor, bracketAlpha);
-          g.beginPath();
-          g.moveTo(cx - b, cy - b + arm);
-          g.lineTo(cx - b, cy - b);
-          g.lineTo(cx - b + arm, cy - b);
-          g.moveTo(cx + b - arm, cy - b);
-          g.lineTo(cx + b, cy - b);
-          g.lineTo(cx + b, cy - b + arm);
-          g.moveTo(cx - b, cy + b - arm);
-          g.lineTo(cx - b, cy + b);
-          g.lineTo(cx - b + arm, cy + b);
-          g.moveTo(cx + b - arm, cy + b);
-          g.lineTo(cx + b, cy + b);
-          g.lineTo(cx + b, cy + b - arm);
-          g.strokePath();
-
+          // [Commit 35BN / 8564ed4c #4] Canvas2D (!hasFastTri) elite brackets:
+          // clip every arm & top-prow chevron leg against bodyClip via Liang-Barsky with lazy lineStyle,
+          // and emit BOTH Pass-1 dark 0x0d1015@0.88 backings strictly BEFORE BOTH Pass-2 bright strokes.
+          strokeClippedEliteBracketsCanvas2D(g, cx, cy, b, arm, bracketBackW, 0x0d1015, 0.88, bodyClip);
           if (drawEliteProwChevron) {
-            // Top-prow accent chevron for immediate archetype read inside a dense crowd
-            g.lineStyle(3.8, 0x0d1015, 0.88);
-            g.beginPath();
-            g.moveTo(cx - r * 0.46, cy - r * 1.06);
-            g.lineTo(cx, cy - r * 1.28);
-            g.lineTo(cx + r * 0.46, cy - r * 1.06);
-            g.strokePath();
-
-            g.lineStyle(1.8, marker.accentColor, 0.92);
-            g.beginPath();
-            g.moveTo(cx - r * 0.46, cy - r * 1.06);
-            g.lineTo(cx, cy - r * 1.28);
-            g.lineTo(cx + r * 0.46, cy - r * 1.06);
-            g.strokePath();
+            strokeClippedEliteProwChevronCanvas2D(g, cx, cy, r, 3.8, 0x0d1015, 0.88, bodyClip);
+          }
+          strokeClippedEliteBracketsCanvas2D(g, cx, cy, b, arm, bracketW, marker.rimColor, bracketAlpha, bodyClip);
+          if (drawEliteProwChevron) {
+            strokeClippedEliteProwChevronCanvas2D(g, cx, cy, r, 1.8, marker.accentColor, 0.92, bodyClip);
           }
         }
       }
@@ -44462,7 +44660,7 @@ export class AshtideScene extends Phaser.Scene {
       if (trailAlpha > 0.01) {
         const boltClipBounds =
           bolt.targetY >= DEFENSE_LINE_Y ? projHudClip : ashlingHudClip;
-        fillThickLineFast(
+        const trailBackDrawn = fillThickLineFast(
           fx,
           tailX,
           tailY,
@@ -44474,8 +44672,30 @@ export class AshtideScene extends Phaser.Scene {
           boltClipBounds,
         );
         if (travelProgress < 1) {
-          fx.fillStyle(0x0d1015, trailAlpha * 0.72);
-          fillPolyDisk(fx, headX, headY, 5.8, 8, boltClipBounds);
+          // [Commit 35BN / 8564ed4c #4] Gate Pass-1 r=5.8 backing octagon on exact foreground r=4.4 octagon
+          // intersection with boltClipBounds + lazy fillStyledPolyDisk (0 orphan/dup fillStyle & 0 dark head-sliver).
+          const headClampedX = clamp(headX, boltClipBounds.minX, boltClipBounds.maxX);
+          const headClampedY = clamp(headY, boltClipBounds.minY, boltClipBounds.maxY);
+          const headDistX = Math.abs(headClampedX - headX);
+          const headDistY = Math.abs(headClampedY - headY);
+          if (
+            headDistX < 4.4 - 1e-4 &&
+            headDistY < 4.4 - 1e-4 &&
+            headDistX * 0.9238795 + headDistY * 0.3826834 < 4.4 * 0.9238795 - 1e-4 &&
+            headDistX * 0.3826834 + headDistY * 0.9238795 < 4.4 * 0.9238795 - 1e-4
+          ) {
+            fillStyledPolyDisk(
+              fx,
+              headX,
+              headY,
+              5.8,
+              8,
+              0x0d1015,
+              trailAlpha * 0.72,
+              boltClipBounds,
+              trailBackDrawn,
+            );
+          }
         }
       }
 
@@ -44612,7 +44832,7 @@ export class AshtideScene extends Phaser.Scene {
       if (trailAlpha > 0.01) {
         const boltClipBounds =
           bolt.targetY >= DEFENSE_LINE_Y ? projHudClip : ashlingHudClip;
-        fillThickLineFast(
+        const trailFgDrawn = fillThickLineFast(
           fx,
           tailX,
           tailY,
@@ -44624,8 +44844,17 @@ export class AshtideScene extends Phaser.Scene {
           boltClipBounds,
         );
         if (travelProgress < 1) {
-          fx.fillStyle(boltColor, trailAlpha);
-          fillPolyDisk(fx, headX, headY, 4.4, 8, boltClipBounds);
+          fillStyledPolyDisk(
+            fx,
+            headX,
+            headY,
+            4.4,
+            8,
+            boltColor,
+            trailAlpha,
+            boltClipBounds,
+            trailFgDrawn,
+          );
         }
       }
 
