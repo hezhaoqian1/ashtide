@@ -74,22 +74,25 @@ export interface ProceduralMusicEngineOptions {
 type MusicVoicePriority = 1 | 2 | 3 | 4;
 
 interface ActiveMusicVoice {
-  readonly source: OscillatorNodeLike | AudioBufferSourceNodeLike;
-  readonly filter: BiquadFilterNodeLike | null;
-  readonly gain: GainNodeLike;
-  readonly panner: StereoPannerNodeLike | null;
-  readonly priority: MusicVoicePriority;
-  readonly startedAtSec: number;
-  readonly peakGain: number;
-  readonly attackEndSec: number;
-  readonly sustainEndSec: number;
-  readonly expEndSec: number;
-  readonly endTimeSec: number;
+  source: OscillatorNodeLike | AudioBufferSourceNodeLike | null;
+  filter: BiquadFilterNodeLike | null;
+  gain: GainNodeLike | null;
+  panner: StereoPannerNodeLike | null;
+  priority: MusicVoicePriority;
+  startedAtSec: number;
+  peakGain: number;
+  attackEndSec: number;
+  sustainEndSec: number;
+  expEndSec: number;
+  endTimeSec: number;
   fadeStartSec: number;
   expiresAtSec: number;
   released: boolean;
   fading: boolean;
   panRecentered: boolean;
+  inUse: boolean;
+  epoch: number;
+  readonly onEndedByEpoch: readonly (() => void)[];
 }
 
 const DEFAULT_MUSIC_SEED = 0x4d555343;
@@ -108,6 +111,9 @@ const VOICE_EXPIRY_MARGIN_SEC = 0.02;
 const REANCHOR_LEAD_SEC = 0.02;
 const BACKWARDS_CLOCK_THRESHOLD_SEC = 0.05;
 const MAX_FADING_VOICES = MAX_MUSIC_VOICES * 4;
+export const MUSIC_VOICE_POOL_CAPACITY = MAX_MUSIC_VOICES + MAX_FADING_VOICES + 4;
+const MUSIC_ONENDED_EPOCH_COUNT = 4;
+const MUSIC_ONENDED_EPOCH_MASK = MUSIC_ONENDED_EPOCH_COUNT - 1;
 const MAX_STEPS_PER_UPDATE = 4;
 const REST = -128;
 
@@ -137,6 +143,33 @@ const BUNKER_CRITICAL_MAX_BPM = 180;
 const BUNKER_HEARTBEAT_MAX_GAIN = 0.045;
 const BOSS_FORM_FILL_MAX_GAIN = 0.064;
 const BOSS_FORM_FILL_STEP_SEC = 0.075;
+const BOSS_WARN_SWELL_MIN_PROGRESS = 0.2;
+const BOSS_WARN_SWELL_MAX_GAIN = 0.042;
+const BOSS_WARN_SWELL_FILTER_Q = 2.6;
+const BOSS_WARN_SWELL_PAN = 0.26;
+const BOSS_WARN_METALLIC_MIN_PROGRESS = 0.78;
+const BOSS_WARN_METALLIC_MAX_GAIN = 0.038;
+const BOSS_WARN_METALLIC_MIN_HZ = 440;
+const BOSS_WARN_METALLIC_FILTER_Q = 2.4;
+const BOSS_WARN_METALLIC_PAN = 0.28;
+const BOSS_WARN_METALLIC_SEMITONES = new Int8Array([24, 31, 25, 31]);
+const BOSS_DEFEAT_CADENCE_MIN_HZ = 220;
+const BOSS_DEFEAT_CADENCE_FIFTH_SEMITONES = 7;
+const BOSS_DEFEAT_CADENCE_STEP_SEC = 0.11;
+const BOSS_DEFEAT_CADENCE_MAX_GAIN = 0.055;
+const BOSS_DEFEAT_CADENCE_HIT1_DUR_SEC = 0.22;
+const BOSS_DEFEAT_CADENCE_HIT1_ATTACK_SEC = 0.012;
+const BOSS_DEFEAT_CADENCE_HIT1_SUSTAIN_SEC = 0.04;
+const BOSS_DEFEAT_CADENCE_HIT1_GAIN = 0.048;
+const BOSS_DEFEAT_CADENCE_HIT1_PAN = -0.22;
+const BOSS_DEFEAT_CADENCE_HIT2_DUR_SEC = 0.36;
+const BOSS_DEFEAT_CADENCE_HIT2_ATTACK_SEC = 0.014;
+const BOSS_DEFEAT_CADENCE_HIT2_SUSTAIN_SEC = 0.06;
+const BOSS_DEFEAT_CADENCE_HIT2_GAIN = 0.052;
+const BOSS_DEFEAT_CADENCE_HIT2_PAN = 0.24;
+const BOSS_DEFEAT_CADENCE_HIT2_FILTER_START_MULT = 1.5;
+const BOSS_DEFEAT_CADENCE_HIT2_FILTER_END_MULT = 1.05;
+const BOSS_DEFEAT_CADENCE_HIT2_FILTER_Q = 1.6;
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -444,6 +477,19 @@ function resolveApproachingBossRootHz(tide: number, activeBossId: TidebringerId 
     if (tide <= 17) {
       return 46.25;
     }
+    if (tide <= 20) {
+      return 36.7;
+    }
+    const cycle = (Math.floor(Math.trunc(tide) / 5) - 1) & 3;
+    if (cycle === 0) {
+      return 55.0;
+    }
+    if (cycle === 1) {
+      return 73.4;
+    }
+    if (cycle === 2) {
+      return 46.25;
+    }
     return 36.7;
   }
   return 55.0;
@@ -519,6 +565,19 @@ function safeStopAt(source: { stop(when?: number): void } | null | undefined, wh
   }
 }
 
+function safeClearOnEnded(
+  source: OscillatorNodeLike | AudioBufferSourceNodeLike | null | undefined,
+): void {
+  if (!source) {
+    return;
+  }
+  try {
+    source.onended = null;
+  } catch {
+    // Ignore read-only or closed source onended setter errors.
+  }
+}
+
 export class ProceduralMusicEngine {
   private readonly baseSeed: number;
   private rngState: number;
@@ -536,6 +595,13 @@ export class ProceduralMusicEngine {
   private musicFilter: BiquadFilterNodeLike | null = null;
   private musicDuckGain: GainNodeLike | null = null;
   private musicBus: GainNodeLike | null = null;
+
+  // Preallocated fixed voice pool + FIFO free queue (zero per-note object/closure allocation)
+  private readonly voicePool: ActiveMusicVoice[];
+  private readonly freeVoiceQueue: ActiveMusicVoice[];
+  private freeVoiceHead = 0;
+  private freeVoiceTail = 0;
+  private freeVoiceCount = 0;
 
   // Flat active & fading voice arrays managed with swap-pop pruning
   private readonly activeVoices: ActiveMusicVoice[] = [];
@@ -610,6 +676,17 @@ export class ProceduralMusicEngine {
     );
     this.musicEnabled = Boolean(opts?.musicEnabled ?? true);
     this.spatialPanEnabled = Boolean(opts?.spatialPanEnabled ?? true);
+
+    this.voicePool = new Array<ActiveMusicVoice>(MUSIC_VOICE_POOL_CAPACITY);
+    this.freeVoiceQueue = new Array<ActiveMusicVoice>(MUSIC_VOICE_POOL_CAPACITY);
+    for (let i = 0; i < MUSIC_VOICE_POOL_CAPACITY; i += 1) {
+      const voice = this.createPooledVoice();
+      this.voicePool[i] = voice;
+      this.freeVoiceQueue[i] = voice;
+    }
+    this.freeVoiceHead = 0;
+    this.freeVoiceTail = 0;
+    this.freeVoiceCount = MUSIC_VOICE_POOL_CAPACITY;
   }
 
   isGraphInitialized(): boolean {
@@ -1128,7 +1205,8 @@ export class ProceduralMusicEngine {
     const intensity = clamp01(state.combatIntensity);
     const bossWarnProgress = clamp01(state.bossWarningProgress);
     const bossHpRatio = clamp01(state.activeBossHpRatio);
-    const clampedTide = clampFinite(state.tide, 1, 20, 1);
+    const sanitizedTide = clampFinite(state.tide, 1, 10000, 1);
+    const clampedTide = sanitizedTide > 20 ? 20 : sanitizedTide;
 
     let mode: MusicMode;
     let modeMixGain: number;
@@ -1328,7 +1406,28 @@ export class ProceduralMusicEngine {
       this.nextStepTime = safeNow + REANCHOR_LEAD_SEC;
     }
 
+    if (
+      mode === 'boss' &&
+      prevMode === 'boss' &&
+      !wasSuspended &&
+      wasPlaying &&
+      resolvedBossId !== null &&
+      prevBossId === resolvedBossId &&
+      resolvedBossForm > prevBossForm
+    ) {
+      this.triggerBossFormEscalationFill(resolvedBossId, resolvedBossForm, safeNow);
+    } else if (
+      prevMode === 'boss' &&
+      (mode === 'combat' || mode === 'intermission') &&
+      !wasSuspended &&
+      wasPlaying &&
+      prevBossId !== null
+    ) {
+      this.triggerBossDefeatResolutionCadence(prevBossId, safeNow);
+    }
+
     const stepBossId = mode === 'boss_warning' ? bossId : resolvedBossId;
+    const stepTide = mode === 'boss_warning' ? sanitizedTide : clampedTide;
     let stepsScheduled = 0;
     while (this.nextStepTime < lookaheadHorizon && stepsScheduled < MAX_STEPS_PER_UPDATE) {
       const behindHalfStep = this.nextStepTime < safeNow - stepDurationSec * 0.5;
@@ -1339,7 +1438,7 @@ export class ProceduralMusicEngine {
         this.barIndex,
         stepTime,
         stepDurationSec,
-        clampedTide,
+        stepTide,
         intensity,
         bossWarnProgress,
         stepBossId,
@@ -1359,18 +1458,6 @@ export class ProceduralMusicEngine {
         this.barIndex += 1;
       }
       stepsScheduled += 1;
-    }
-
-    if (
-      mode === 'boss' &&
-      prevMode === 'boss' &&
-      !wasSuspended &&
-      wasPlaying &&
-      resolvedBossId !== null &&
-      prevBossId === resolvedBossId &&
-      resolvedBossForm > prevBossForm
-    ) {
-      this.triggerBossFormEscalationFill(resolvedBossId, resolvedBossForm, safeNow);
     }
 
     this.playing = true;
@@ -1910,32 +1997,151 @@ export class ProceduralMusicEngine {
     progress: number,
     bossId: TidebringerId | null,
   ): void {
+    const safeProgress = clamp01(progress);
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
     const rootHz = resolveApproachingBossRootHz(tide, bossId);
     const semi = BOSS_WARN_EIGHTHS[step] ?? REST;
     if (semi !== REST) {
       const hz = semitoneHz(rootHz, semi);
-      const gain = 0.08 + progress * 0.04;
-      this.spawnToneVoice('sawtooth', hz, undefined, time, stepDur * 1.45, 0.008, 0.03, gain, 4);
+      const gain = 0.08 + safeProgress * 0.04;
+      this.spawnToneVoice('sawtooth', hz, undefined, time, safeStepDur * 1.45, 0.008, 0.03, gain, 4);
       this.spawnToneVoice(
         'triangle',
         hz * 2,
         undefined,
         time,
-        stepDur * 0.85,
+        safeStepDur * 0.85,
         0.004,
         0.01,
-        0.04 + progress * 0.025,
+        0.04 + safeProgress * 0.025,
         3,
       );
     }
 
-    if (progress >= 0.65) {
+    if (safeProgress >= 0.65) {
       const urgentSemi = BOSS_WARN_URGENT_SUB[step] ?? REST;
       if (urgentSemi !== REST) {
         const urgentHz = semitoneHz(rootHz, urgentSemi);
-        this.spawnToneVoice('square', urgentHz, undefined, time, stepDur * 0.55, 0.003, 0, 0.042, 2);
+        this.spawnToneVoice('square', urgentHz, undefined, time, safeStepDur * 0.55, 0.003, 0, 0.042, 2);
       }
     }
+
+    // Layer A: Rising bandpass pink-noise tension swell on half-bar downbeats (priority 1, zero-preemption)
+    if (safeProgress >= BOSS_WARN_SWELL_MIN_PROGRESS && (step === 0 || step === 8)) {
+      this.spawnBossWarningTensionSwell(step, time, safeStepDur, safeProgress);
+    }
+
+    // Layer B: Imminent-impact offbeat metallic tension pulse locked to approaching boss root (priority 1, zero-preemption)
+    if (
+      safeProgress >= BOSS_WARN_METALLIC_MIN_PROGRESS &&
+      (step === 2 || step === 6 || step === 10 || step === 14)
+    ) {
+      this.spawnBossWarningMetallicPulse(rootHz, step, time, safeStepDur, safeProgress);
+    }
+  }
+
+  private spawnBossWarningTensionSwell(
+    step: number,
+    time: number,
+    stepDur: number,
+    progress: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.activeVoices.length >= MAX_MUSIC_VOICES
+    ) {
+      return;
+    }
+    if (step !== 0 && step !== 8) {
+      return;
+    }
+    const safeProgress = clamp01(progress);
+    if (safeProgress < BOSS_WARN_SWELL_MIN_PROGRESS) {
+      return;
+    }
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
+    const startHz = 380 + safeProgress * 760;
+    const endHz = 560 + safeProgress * 1080;
+    const durationSec = clampFinite(safeStepDur * 6.5, 0.08, 1.6, 0.72);
+    const attackSec = clampFinite(safeStepDur * 2.2, 0.02, 0.3, 0.22);
+    const peakGain = Math.min(BOSS_WARN_SWELL_MAX_GAIN, 0.014 + safeProgress * 0.026);
+    const swellPan = step === 0 ? -BOSS_WARN_SWELL_PAN : BOSS_WARN_SWELL_PAN;
+    this.spawnNoiseVoice(
+      'pink',
+      time,
+      durationSec,
+      attackSec,
+      peakGain,
+      'bandpass',
+      startHz,
+      endHz,
+      BOSS_WARN_SWELL_FILTER_Q,
+      1,
+      swellPan,
+    );
+  }
+
+  private spawnBossWarningMetallicPulse(
+    rootHz: number,
+    step: number,
+    time: number,
+    stepDur: number,
+    progress: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.activeVoices.length >= MAX_MUSIC_VOICES
+    ) {
+      return;
+    }
+    if (step !== 2 && step !== 6 && step !== 10 && step !== 14) {
+      return;
+    }
+    const safeProgress = clamp01(progress);
+    if (safeProgress < BOSS_WARN_METALLIC_MIN_PROGRESS) {
+      return;
+    }
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
+    const slotIdx = (step >> 2) & 3;
+    const semi = BOSS_WARN_METALLIC_SEMITONES[slotIdx] ?? 24;
+    const validRoot = clampFinite(rootHz, MIN_FREQ_HZ, MAX_AUDIO_FREQ_HZ, 55.0);
+    let pulseHz = semitoneHz(validRoot, semi);
+    if (Number.isFinite(pulseHz) && pulseHz > 0) {
+      while (pulseHz < BOSS_WARN_METALLIC_MIN_HZ) {
+        pulseHz *= 2;
+      }
+    } else {
+      pulseHz = BOSS_WARN_METALLIC_MIN_HZ;
+    }
+
+    const urgencyRatio = clamp01(
+      (safeProgress - BOSS_WARN_METALLIC_MIN_PROGRESS) / (1 - BOSS_WARN_METALLIC_MIN_PROGRESS),
+    );
+    const peakGain = Math.min(BOSS_WARN_METALLIC_MAX_GAIN, 0.018 + urgencyRatio * 0.018);
+    const durationSec = clampFinite(safeStepDur * 0.42, 0.032, 0.25, 0.044);
+    const pulsePan = step === 2 || step === 10 ? -BOSS_WARN_METALLIC_PAN : BOSS_WARN_METALLIC_PAN;
+    this.spawnFilteredToneVoice(
+      'sawtooth',
+      pulseHz,
+      undefined,
+      time,
+      durationSec,
+      0.003,
+      0.008,
+      peakGain,
+      'bandpass',
+      pulseHz * 1.45,
+      pulseHz * 1.05,
+      BOSS_WARN_METALLIC_FILTER_Q,
+      1,
+      pulsePan,
+    );
   }
 
   private scheduleBossStep(
@@ -2116,6 +2322,90 @@ export class ProceduralMusicEngine {
       hit2Hz * 0.95,
       1.8,
       1,
+      hit2Pan,
+    );
+  }
+
+  private triggerBossDefeatResolutionCadence(
+    defeatedBossId: TidebringerId,
+    nowSec: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.ctx === null ||
+      this.ctx.state !== 'running' ||
+      this.musicFilter === null
+    ) {
+      return;
+    }
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    const theme = BOSS_THEMES[defeatedBossId];
+    if (theme === undefined || typeof theme.rootHz !== 'number') {
+      return;
+    }
+
+    const maxHz = getContextMaxFreqHz(this.ctx);
+    let rawHit1Hz = theme.rootHz;
+    if (Number.isFinite(rawHit1Hz) && rawHit1Hz > 0) {
+      let octaves = 0;
+      while (rawHit1Hz < BOSS_DEFEAT_CADENCE_MIN_HZ && octaves < 8) {
+        rawHit1Hz *= 2;
+        octaves += 1;
+      }
+    } else {
+      rawHit1Hz = BOSS_DEFEAT_CADENCE_MIN_HZ;
+    }
+
+    const safeNow = this.sanitizeTime(nowSec);
+    const t0 = sanitizeVoiceStartTime(safeNow + REANCHOR_LEAD_SEC);
+
+    // Hit 1: bright modal-root triangle cadence opener (strictly headroom-guarded for zero spawn theft,
+    // priority 4 so same-frame P2/P3 combat/intermission downbeats yield older boss tails instead of killing cadence).
+    const hit1Hz = safeFreqHz(rawHit1Hz, maxHz);
+    const hit1Gain = Math.min(BOSS_DEFEAT_CADENCE_MAX_GAIN, BOSS_DEFEAT_CADENCE_HIT1_GAIN);
+    const hit1Pan = hit1Hz >= STEREO_MIN_OSC_HZ ? BOSS_DEFEAT_CADENCE_HIT1_PAN : 0;
+    this.spawnToneVoice(
+      'triangle',
+      hit1Hz,
+      undefined,
+      t0,
+      BOSS_DEFEAT_CADENCE_HIT1_DUR_SEC,
+      BOSS_DEFEAT_CADENCE_HIT1_ATTACK_SEC,
+      BOSS_DEFEAT_CADENCE_HIT1_SUSTAIN_SEC,
+      hit1Gain,
+      4,
+      hit1Pan,
+    );
+
+    // Hit 2: re-check headroom strictly before spawning ascending perfect-5th resolution bloom (zero theft, priority 4)
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    const t1 = sanitizeVoiceStartTime(t0 + BOSS_DEFEAT_CADENCE_STEP_SEC);
+    const hit2Hz = safeFreqHz(semitoneHz(rawHit1Hz, BOSS_DEFEAT_CADENCE_FIFTH_SEMITONES), maxHz);
+    const hit2FilterStartHz = safeFreqHz(hit2Hz * BOSS_DEFEAT_CADENCE_HIT2_FILTER_START_MULT, maxHz);
+    const hit2FilterEndHz = safeFreqHz(hit2Hz * BOSS_DEFEAT_CADENCE_HIT2_FILTER_END_MULT, maxHz);
+    const hit2Gain = Math.min(BOSS_DEFEAT_CADENCE_MAX_GAIN, BOSS_DEFEAT_CADENCE_HIT2_GAIN);
+    const hit2Pan = hit2Hz >= STEREO_MIN_OSC_HZ ? BOSS_DEFEAT_CADENCE_HIT2_PAN : 0;
+    this.spawnFilteredToneVoice(
+      'triangle',
+      hit2Hz,
+      undefined,
+      t1,
+      BOSS_DEFEAT_CADENCE_HIT2_DUR_SEC,
+      BOSS_DEFEAT_CADENCE_HIT2_ATTACK_SEC,
+      BOSS_DEFEAT_CADENCE_HIT2_SUSTAIN_SEC,
+      hit2Gain,
+      'bandpass',
+      hit2FilterStartHz,
+      hit2FilterEndHz,
+      BOSS_DEFEAT_CADENCE_HIT2_FILTER_Q,
+      4,
       hit2Pan,
     );
   }
@@ -2660,7 +2950,7 @@ export class ProceduralMusicEngine {
       this.registerActiveVoice(osc, null, gainNode, panner, priority, safeStart, stopTime);
     } catch {
       if (osc !== null) {
-        osc.onended = null;
+        safeClearOnEnded(osc);
         if (started) {
           safeStop(osc);
         }
@@ -2750,7 +3040,7 @@ export class ProceduralMusicEngine {
       this.registerActiveVoice(osc, filter, gainNode, panner, priority, safeStart, stopTime);
     } catch {
       if (osc !== null) {
-        osc.onended = null;
+        safeClearOnEnded(osc);
         if (started) {
           safeStop(osc);
         }
@@ -2833,7 +3123,7 @@ export class ProceduralMusicEngine {
       this.registerActiveVoice(source, filter, gainNode, panner, priority, safeStart, stopTime);
     } catch {
       if (source !== null) {
-        source.onended = null;
+        safeClearOnEnded(source);
         if (started) {
           safeStop(source);
         }
@@ -2933,6 +3223,132 @@ export class ProceduralMusicEngine {
     return true;
   }
 
+  private createPooledVoice(): ActiveMusicVoice {
+    const onEndedByEpoch = new Array<() => void>(MUSIC_ONENDED_EPOCH_COUNT);
+    const voice: ActiveMusicVoice = {
+      source: null,
+      filter: null,
+      gain: null,
+      panner: null,
+      priority: 1,
+      startedAtSec: 0,
+      peakGain: MIN_EXP_VALUE,
+      attackEndSec: 0,
+      sustainEndSec: 0,
+      expEndSec: 0,
+      endTimeSec: 0,
+      fadeStartSec: Number.POSITIVE_INFINITY,
+      expiresAtSec: 0,
+      released: true,
+      fading: false,
+      panRecentered: false,
+      inUse: false,
+      epoch: 0,
+      onEndedByEpoch,
+    };
+    for (let e = 0; e < MUSIC_ONENDED_EPOCH_COUNT; e += 1) {
+      onEndedByEpoch[e] = this.createVoiceOnEndedHandler(voice, e);
+    }
+    return voice;
+  }
+
+  private createVoiceOnEndedHandler(voice: ActiveMusicVoice, expectedEpoch: number): () => void {
+    return () => {
+      if (!voice.inUse || voice.epoch !== expectedEpoch) {
+        return;
+      }
+      if (!voice.released) {
+        this.releaseVoiceImmediate(voice, false);
+      } else if (voice.fading) {
+        voice.fading = false;
+        this.finalizeFadingVoice(voice);
+      }
+    };
+  }
+
+  private acquireVoiceSlot(): ActiveMusicVoice | null {
+    while (this.freeVoiceCount === 0 && this.fadingVoices.length > 0) {
+      let oldest: ActiveMusicVoice | undefined = undefined;
+      const fading = this.fadingVoices;
+      for (let i = 0; i < fading.length; i += 1) {
+        const candidate = fading[i];
+        if (candidate === undefined) {
+          continue;
+        }
+        if (oldest === undefined || candidate.expiresAtSec < oldest.expiresAtSec) {
+          oldest = candidate;
+        }
+      }
+      if (oldest === undefined) {
+        fading.pop();
+        continue;
+      }
+      oldest.fading = false;
+      const oldestSource = oldest.source;
+      if (oldestSource !== null) {
+        safeClearOnEnded(oldestSource);
+        safeStop(oldestSource);
+      }
+      this.finalizeFadingVoice(oldest);
+    }
+    if (this.freeVoiceCount === 0 && this.activeVoices.length > 0) {
+      let oldestActive: ActiveMusicVoice | undefined = undefined;
+      const voices = this.activeVoices;
+      for (let i = 0; i < voices.length; i += 1) {
+        const candidate = voices[i];
+        if (candidate === undefined) {
+          continue;
+        }
+        if (
+          oldestActive === undefined ||
+          candidate.priority < oldestActive.priority ||
+          (candidate.priority === oldestActive.priority &&
+            candidate.expiresAtSec < oldestActive.expiresAtSec)
+        ) {
+          oldestActive = candidate;
+        }
+      }
+      if (oldestActive !== undefined) {
+        this.releaseVoiceImmediate(oldestActive, true);
+      }
+    }
+    if (this.freeVoiceCount === 0) {
+      return null;
+    }
+    const capacity = this.freeVoiceQueue.length;
+    const voice = this.freeVoiceQueue[this.freeVoiceHead];
+    this.freeVoiceHead += 1;
+    if (this.freeVoiceHead >= capacity) {
+      this.freeVoiceHead = 0;
+    }
+    this.freeVoiceCount -= 1;
+    return voice ?? null;
+  }
+
+  private returnVoiceToPool(voice: ActiveMusicVoice): void {
+    if (!voice.inUse) {
+      return;
+    }
+    voice.inUse = false;
+    voice.released = true;
+    voice.fading = false;
+    voice.panRecentered = false;
+    voice.source = null;
+    voice.filter = null;
+    voice.gain = null;
+    voice.panner = null;
+
+    const capacity = this.freeVoiceQueue.length;
+    if (this.freeVoiceCount < capacity) {
+      this.freeVoiceQueue[this.freeVoiceTail] = voice;
+      this.freeVoiceTail += 1;
+      if (this.freeVoiceTail >= capacity) {
+        this.freeVoiceTail = 0;
+      }
+      this.freeVoiceCount += 1;
+    }
+  }
+
   private registerActiveVoice(
     source: OscillatorNodeLike | AudioBufferSourceNodeLike,
     filter: BiquadFilterNodeLike | null,
@@ -2942,35 +3358,43 @@ export class ProceduralMusicEngine {
     startedAtSec: number,
     stopTime: number,
   ): void {
-    const voice: ActiveMusicVoice = {
-      source,
-      filter,
-      gain,
-      panner,
-      priority,
-      startedAtSec,
-      peakGain: this.lastAdrPeak,
-      attackEndSec: this.lastAdrAttackEnd,
-      sustainEndSec: this.lastAdrSustainEnd,
-      expEndSec: this.lastAdrExpEnd,
-      endTimeSec: this.lastAdrEndTime,
-      fadeStartSec: Number.POSITIVE_INFINITY,
-      expiresAtSec: stopTime + VOICE_EXPIRY_MARGIN_SEC,
-      released: false,
-      fading: false,
-      panRecentered: false,
-    };
+    const voice = this.acquireVoiceSlot();
+    if (voice === null) {
+      safeClearOnEnded(source);
+      safeStop(source);
+      safeDisconnect(source);
+      safeDisconnect(filter);
+      safeDisconnect(gain);
+      safeDisconnect(panner);
+      return;
+    }
+
+    voice.epoch = (voice.epoch + 1) & MUSIC_ONENDED_EPOCH_MASK;
+    voice.source = source;
+    voice.filter = filter;
+    voice.gain = gain;
+    voice.panner = panner;
+    voice.priority = priority;
+    voice.startedAtSec = startedAtSec;
+    voice.peakGain = this.lastAdrPeak;
+    voice.attackEndSec = this.lastAdrAttackEnd;
+    voice.sustainEndSec = this.lastAdrSustainEnd;
+    voice.expEndSec = this.lastAdrExpEnd;
+    voice.endTimeSec = this.lastAdrEndTime;
+    voice.fadeStartSec = Number.POSITIVE_INFINITY;
+    voice.expiresAtSec = stopTime + VOICE_EXPIRY_MARGIN_SEC;
+    voice.released = false;
+    voice.fading = false;
+    voice.panRecentered = false;
+    voice.inUse = true;
 
     this.activeVoices.push(voice);
 
-    source.onended = () => {
-      if (!voice.released) {
-        this.releaseVoiceImmediate(voice, false);
-      } else if (voice.fading) {
-        voice.fading = false;
-        this.finalizeFadingVoice(voice);
-      }
-    };
+    try {
+      source.onended = voice.onEndedByEpoch[voice.epoch]!;
+    } catch {
+      this.releaseVoiceImmediate(voice, true);
+    }
   }
 
   private sampleVoiceGain(voice: ActiveMusicVoice, nowSec: number): number {
@@ -3012,17 +3436,24 @@ export class ProceduralMusicEngine {
     const fadeStart = sanitizeVoiceStartTime(fadeNowSec);
     const fadeEnd = fadeStart + TAIL_FADE_SEC;
     if (voice.startedAtSec > fadeStart) {
-      try {
-        const gainParam = voice.gain.gain;
-        gainParam.cancelScheduledValues(fadeStart);
-        gainParam.setValueAtTime(0, fadeStart);
-        gainParam.linearRampToValueAtTime(0, fadeEnd);
-      } catch {
-        // Ignore closed or invalid context state.
+      const gain = voice.gain;
+      if (gain !== null) {
+        try {
+          const gainParam = gain.gain;
+          gainParam.cancelScheduledValues(fadeStart);
+          gainParam.setValueAtTime(0, fadeStart);
+          gainParam.linearRampToValueAtTime(0, fadeEnd);
+        } catch {
+          // Ignore closed or invalid context state.
+        }
       }
-      voice.source.onended = null;
-      safeStopAt(voice.source, voice.startedAtSec);
+      const source = voice.source;
+      if (source !== null) {
+        safeClearOnEnded(source);
+        safeStopAt(source, voice.startedAtSec);
+      }
       disconnectVoiceNodes(voice);
+      this.returnVoiceToPool(voice);
       return;
     }
 
@@ -3034,8 +3465,9 @@ export class ProceduralMusicEngine {
       const clockNow = Math.min(fadeStart, Math.max(this.lastUpdateNowSec, rawCtxNow));
       if (clockNow >= voice.expiresAtSec) {
         voice.fading = false;
-        voice.source.onended = null;
+        safeClearOnEnded(voice.source);
         disconnectVoiceNodes(voice);
+        this.returnVoiceToPool(voice);
         return;
       }
       voice.fading = true;
@@ -3048,16 +3480,29 @@ export class ProceduralMusicEngine {
       Math.max(voice.startedAtSec, fadeStart + VOICE_FADE_STOP_SEC),
     );
     const currentGain = this.sampleVoiceGain(voice, fadeStart);
+    const gain = voice.gain;
+    const source = voice.source;
+
+    if (gain === null || source === null) {
+      voice.fading = false;
+      if (source !== null) {
+        safeClearOnEnded(source);
+        safeStop(source);
+      }
+      disconnectVoiceNodes(voice);
+      this.returnVoiceToPool(voice);
+      return;
+    }
 
     try {
-      const gainParam = voice.gain.gain;
+      const gainParam = gain.gain;
       gainParam.cancelScheduledValues(fadeStart);
       gainParam.setValueAtTime(currentGain, fadeStart);
       gainParam.linearRampToValueAtTime(0, fadeEnd);
       voice.fadeStartSec = fadeStart;
 
       voice.fading = true;
-      safeStopAt(voice.source, stopAt);
+      safeStopAt(source, stopAt);
 
       if (voice.fading) {
         voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
@@ -3065,9 +3510,13 @@ export class ProceduralMusicEngine {
       }
     } catch {
       voice.fading = false;
-      voice.source.onended = null;
-      safeStop(voice.source);
+      const currentSource = voice.source;
+      if (currentSource !== null) {
+        safeClearOnEnded(currentSource);
+        safeStop(currentSource);
+      }
       disconnectVoiceNodes(voice);
+      this.returnVoiceToPool(voice);
     }
   }
 
@@ -3085,8 +3534,12 @@ export class ProceduralMusicEngine {
         }
       }
       if (oldest !== undefined) {
-        oldest.source.onended = null;
-        safeStop(oldest.source);
+        oldest.fading = false;
+        const oldestSource = oldest.source;
+        if (oldestSource !== null) {
+          safeClearOnEnded(oldestSource);
+          safeStop(oldestSource);
+        }
         this.finalizeFadingVoice(oldest);
       } else {
         fading.pop();
@@ -3098,8 +3551,9 @@ export class ProceduralMusicEngine {
   private finalizeFadingVoice(voice: ActiveMusicVoice): void {
     voice.fading = false;
     this.removeVoiceFrom(this.fadingVoices, voice);
-    voice.source.onended = null;
+    safeClearOnEnded(voice.source);
     disconnectVoiceNodes(voice);
+    this.returnVoiceToPool(voice);
   }
 
   private releaseVoiceImmediate(voice: ActiveMusicVoice, stopSource: boolean): void {
@@ -3107,12 +3561,17 @@ export class ProceduralMusicEngine {
       return;
     }
     voice.released = true;
+    voice.fading = false;
     this.removeVoiceFrom(this.activeVoices, voice);
-    voice.source.onended = null;
-    if (stopSource) {
-      safeStop(voice.source);
+    const source = voice.source;
+    if (source !== null) {
+      safeClearOnEnded(source);
+      if (stopSource) {
+        safeStop(source);
+      }
     }
     disconnectVoiceNodes(voice);
+    this.returnVoiceToPool(voice);
   }
 
   private removeVoiceFrom(voices: ActiveMusicVoice[], target: ActiveMusicVoice): void {
@@ -3190,8 +3649,11 @@ export class ProceduralMusicEngine {
       }
       if (this.disposed || this.ctx === null || this.ctx.state === 'closed') {
         voice.fading = false;
-        voice.source.onended = null;
-        safeStop(voice.source);
+        const src = voice.source;
+        if (src !== null) {
+          safeClearOnEnded(src);
+          safeStop(src);
+        }
         this.finalizeFadingVoice(voice);
         continue;
       }
@@ -3200,17 +3662,23 @@ export class ProceduralMusicEngine {
         continue;
       }
       if (voice.startedAtSec > fadeStart) {
-        try {
-          const gainParam = voice.gain.gain;
-          gainParam.cancelScheduledValues(fadeStart);
-          gainParam.setValueAtTime(0, fadeStart);
-          gainParam.linearRampToValueAtTime(0, fadeEnd);
-        } catch {
-          // Ignore closed or invalid context state.
+        const gain = voice.gain;
+        if (gain !== null) {
+          try {
+            const gainParam = gain.gain;
+            gainParam.cancelScheduledValues(fadeStart);
+            gainParam.setValueAtTime(0, fadeStart);
+            gainParam.linearRampToValueAtTime(0, fadeEnd);
+          } catch {
+            // Ignore closed or invalid context state.
+          }
         }
         voice.fading = false;
-        voice.source.onended = null;
-        safeStopAt(voice.source, voice.startedAtSec);
+        const src = voice.source;
+        if (src !== null) {
+          safeClearOnEnded(src);
+          safeStopAt(src, voice.startedAtSec);
+        }
         this.finalizeFadingVoice(voice);
         continue;
       }
@@ -3221,22 +3689,36 @@ export class ProceduralMusicEngine {
           Math.max(voice.startedAtSec, fadeStart + VOICE_FADE_STOP_SEC),
         );
         const currentGain = this.sampleVoiceGain(voice, fadeStart);
+        const gain = voice.gain;
+        const src = voice.source;
+        if (gain === null || src === null) {
+          voice.fading = false;
+          if (src !== null) {
+            safeClearOnEnded(src);
+            safeStop(src);
+          }
+          this.finalizeFadingVoice(voice);
+          continue;
+        }
         try {
-          const gainParam = voice.gain.gain;
+          const gainParam = gain.gain;
           gainParam.cancelScheduledValues(fadeStart);
           gainParam.setValueAtTime(currentGain, fadeStart);
           gainParam.linearRampToValueAtTime(0, fadeEnd);
           voice.fadeStartSec = fadeStart;
           if (stopAt < naturalStopAt - 1e-6) {
-            safeStopAt(voice.source, stopAt);
+            safeStopAt(src, stopAt);
           }
           if (voice.fading) {
             voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
           }
         } catch {
           voice.fading = false;
-          voice.source.onended = null;
-          safeStop(voice.source);
+          const currentSrc = voice.source;
+          if (currentSrc !== null) {
+            safeClearOnEnded(currentSrc);
+            safeStop(currentSrc);
+          }
           this.finalizeFadingVoice(voice);
         }
       }
@@ -3259,10 +3741,13 @@ export class ProceduralMusicEngine {
       if (voice === undefined) {
         fading.pop();
       } else {
-        this.removeVoiceFrom(fading, voice);
-        voice.source.onended = null;
-        safeStop(voice.source);
-        disconnectVoiceNodes(voice);
+        voice.fading = false;
+        const source = voice.source;
+        if (source !== null) {
+          safeClearOnEnded(source);
+          safeStop(source);
+        }
+        this.finalizeFadingVoice(voice);
       }
     }
   }

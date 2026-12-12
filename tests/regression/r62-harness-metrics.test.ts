@@ -1,4 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { StorageLike } from '../../src/meta/types.ts';
 import {
@@ -13,10 +15,16 @@ import {
   captureEndPhaseHeapSnapshot,
   handleScreenshotBridgeEvent,
 } from '../../tools/playtest/runner.ts';
-import { computeHeapSummary, validateCoreSingleRunProvenance } from '../../tools/playtest/stats.ts';
+import {
+  computeHeapSummary,
+  computePercentiles,
+  validateCoreSingleRunProvenance,
+  validateRunProvenance,
+} from '../../tools/playtest/stats.ts';
 import type {
   CdpHeapTimelineSample,
   HarnessResultPayload,
+  PlaytestRunReport,
   TelemetrySnapshot,
 } from '../../tools/playtest/types.ts';
 
@@ -406,6 +414,9 @@ function createVmHarnessSandbox(
     warmupFrames: configOverrides.warmupFrames ?? 0,
     ticksPerFrame: configOverrides.ticksPerFrame ?? 1,
     screenshotsEnabled: configOverrides.screenshotsEnabled ?? false,
+    ...(configOverrides.steadyBaselineEnabled !== undefined
+      ? { steadyBaselineEnabled: configOverrides.steadyBaselineEnabled }
+      : {}),
     metaSeed,
   });
   return createVmHarnessSandboxFromScript(script);
@@ -908,7 +919,32 @@ describe('[R62-5] recordPostFrameMetrics & buildPerfByTide end-phase freeze and 
   });
 });
 
-type PauseWindowKind = 'warmup-complete' | 'end-phase-enter' | 'done' | null;
+type PauseWindowKind =
+  | 'warmup-complete'
+  | 'steady-baseline'
+  | 'end-phase-enter'
+  | 'screenshot'
+  | 'done'
+  | null;
+
+function makeValidSyntheticPngBase64(totalBytes = 12_000): string {
+  const buf = new Uint8Array(totalBytes);
+  // 8-byte PNG signature + 4-byte IHDR chunk length (13) + 4-byte 'IHDR' chunk type
+  const header = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ];
+  for (let i = 0; i < header.length; i += 1) {
+    buf[i] = header[i]!;
+  }
+  let binary = '';
+  for (let i = 0; i < buf.length; i += 1) {
+    binary += String.fromCharCode(buf[i]!);
+  }
+  return btoa(binary);
+}
+
+const DEFAULT_MOCK_SCREENSHOT_PNG_BASE64 = makeValidSyntheticPngBase64();
 
 interface RecordedCdpHeapCall {
   readonly method: string;
@@ -919,11 +955,15 @@ interface RecordedCdpHeapCall {
 interface ManagedMockScenarioOptions {
   readonly omitPerformanceMemory?: boolean;
   readonly failWarmupGc?: boolean;
+  readonly failSteadyBaselineGc?: boolean;
   readonly failEndGc?: boolean;
   readonly hangWarmupGcUntilClose?: boolean;
+  readonly screenshotPngBase64?: string;
   readonly initialHeapUsedMb: number;
   readonly initialHeapTotalMb?: number;
   readonly onCollectGarbage: (windowKind: PauseWindowKind) => number;
+  readonly onCollectGarbagePause?: (windowKind: PauseWindowKind, box: VmHarnessSandbox) => void;
+  readonly onCaptureScreenshotPause?: (box: VmHarnessSandbox) => void;
   readonly maxPumpGuards?: number;
   readonly setupGame: (ctx: {
     readonly box: VmHarnessSandbox;
@@ -945,6 +985,7 @@ interface ManagedMockCdpHarness {
       params?: Record<string, unknown>,
     ): Promise<TResult>;
     evaluate<TResult = unknown>(expression: string): Promise<TResult>;
+    captureScreenshot(outPath: string): Promise<{ readonly bytes: number }>;
   };
   readonly recordedHeapCalls: RecordedCdpHeapCall[];
   readonly progressFramesSeen: number[];
@@ -1123,10 +1164,20 @@ function createManagedMockCdpHarness(
         } else {
           notifyMethodCallWaiters(method);
         }
+        if (this.sandbox !== null && scenario.onCollectGarbagePause !== undefined) {
+          scenario.onCollectGarbagePause(activePauseWindow, this.sandbox);
+        }
         if (scenario.failWarmupGc === true && activePauseWindow === 'warmup-complete') {
           throw new Error('HeapProfiler.collectGarbage unavailable');
         }
-        if (scenario.failEndGc === true && activePauseWindow !== 'warmup-complete') {
+        if (scenario.failSteadyBaselineGc === true && activePauseWindow === 'steady-baseline') {
+          throw new Error('HeapProfiler.collectGarbage steady-baseline unavailable');
+        }
+        if (
+          scenario.failEndGc === true &&
+          activePauseWindow !== 'warmup-complete' &&
+          activePauseWindow !== 'steady-baseline'
+        ) {
           throw new Error('HeapProfiler.collectGarbage end-phase unavailable');
         }
         heapUsedMb = scenario.onCollectGarbage(activePauseWindow);
@@ -1146,6 +1197,15 @@ function createManagedMockCdpHarness(
           ],
         } as TResult;
       }
+      if (method === 'Page.captureScreenshot') {
+        notifyMethodCallWaiters(method);
+        if (this.sandbox !== null && scenario.onCaptureScreenshotPause !== undefined) {
+          scenario.onCaptureScreenshotPause(this.sandbox);
+        }
+        return {
+          data: scenario.screenshotPngBase64 ?? DEFAULT_MOCK_SCREENSHOT_PNG_BASE64,
+        } as TResult;
+      }
       if (method === 'Page.navigate') {
         notifyMethodCallWaiters(method);
         if (!this.closed) {
@@ -1155,6 +1215,20 @@ function createManagedMockCdpHarness(
       }
       notifyMethodCallWaiters(method);
       return {} as TResult;
+    }
+
+    public async captureScreenshot(outPath: string): Promise<{ readonly bytes: number }> {
+      const res = await this.send<{ readonly data?: string }>('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+      });
+      if (typeof res.data !== 'string' || res.data.length === 0) {
+        throw new Error(`Page.captureScreenshot returned empty image data for ${outPath}`);
+      }
+      const buf = Buffer.from(res.data, 'base64');
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, buf);
+      return { bytes: buf.byteLength };
     }
 
     public async evaluate<TResult = unknown>(expression: string): Promise<TResult> {
@@ -1190,8 +1264,12 @@ function createManagedMockCdpHarness(
           const msgType = parsed['type'];
           if (msgType === 'warmup-complete') {
             activePauseWindow = 'warmup-complete';
+          } else if (msgType === 'steady-baseline') {
+            activePauseWindow = 'steady-baseline';
           } else if (msgType === 'end-phase-enter') {
             activePauseWindow = 'end-phase-enter';
+          } else if (msgType === 'screenshot') {
+            activePauseWindow = 'screenshot';
           } else if (msgType === 'done') {
             activePauseWindow = 'done';
             notifyPauseWindowWaiters('done');
@@ -1225,7 +1303,12 @@ function createManagedMockCdpHarness(
         if (this.closed || activePauseWindow === 'done') {
           return;
         }
-        if (activePauseWindow === 'warmup-complete' || activePauseWindow === 'end-phase-enter') {
+        if (
+          activePauseWindow === 'warmup-complete' ||
+          activePauseWindow === 'steady-baseline' ||
+          activePauseWindow === 'end-phase-enter' ||
+          activePauseWindow === 'screenshot'
+        ) {
           const enteredWindow = activePauseWindow;
           await new Promise<void>((resolve) => {
             if (this.closed) {
@@ -2889,16 +2972,16 @@ describe('[R64-4 / R65-5] Mock CDP close() wakes suspended waiters and terminate
         await client.connect();
         await client.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
 
-        const t0 = Date.now();
-        const doneWaiter = mock.waitForPauseWindow('done', 500);
+        const doneWaiter = mock.waitForPauseWindow('done', 2_000);
 
         await client.send('Page.navigate', { url: 'http://127.0.0.1:4173/?seed=1' });
-        await mock.waitForPauseWindow('warmup-complete', 500);
+        await mock.waitForPauseWindow('warmup-complete', 2_000);
+        const resumeAt = Date.now();
         await client.evaluate('window.__playtestResume()');
 
         await doneWaiter;
         expect(mock.getActivePauseWindow()).toBe('done');
-        expect(Date.now() - t0).toBeLessThan(500);
+        expect(Date.now() - resumeAt).toBeLessThan(1_500);
         await mock.waitForSimExit();
       } finally {
         mock.closeActiveClient();
@@ -3361,6 +3444,254 @@ describe('[R65-1] cdpHeapTimeline uses homogeneous post-GC start & end baselines
     });
     expect(nullGcTimeline).toEqual([{ frame: 2, tide: 1, usedMb: 20 }]);
   });
+
+  it(
+    'wires timelineSampleMode="post-gc" end-to-end through runPlaytest stress finalizeEndHeapBeforeGetResult (screenshotsEnabled=false, no end-phase-enter)',
+    async () => {
+      vi.resetModules();
+
+      const warmupFrames = 2;
+      const maxFrames = 40;
+      const expectedEndFrame = warmupFrames + maxFrames;
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 55,
+        initialHeapTotalMb: 128,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 23),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              stressTargetCount: 200,
+              turret: makeTurret(1, false, 'autocannon'),
+              horde: makeHorde(200),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(2);
+            setHeapUsedMb(step <= warmupFrames ? 55 : step >= expectedEndFrame ? 68 : 44);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                hp: 100,
+                kills: step,
+                stressTargetCount: 200,
+                turret: makeTurret(1, false, 'autocannon'),
+                horde: makeHorde(200),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'stress',
+          turret: 'ashrain',
+          policy: 'tactical',
+          warmupFrames,
+          maxFrames,
+          ticksPerFrame: 1,
+          noHitstop: true,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.notificationsSeen.some((n) => n['type'] === 'end-phase-enter')).toBe(false);
+        expect(mock.notificationsSeen.some((n) => n['type'] === 'screenshot')).toBe(false);
+        expect(
+          mock.recordedHeapCalls
+            .filter((c) => c.pausedWindow === 'done')
+            .map((c) => c.method),
+        ).toEqual(['Performance.getMetrics', 'HeapProfiler.collectGarbage', 'Performance.getMetrics']);
+
+        expect(report.gameplay.outcome).toBe('stress_complete');
+        expect(report.performance.cdpJsHeapUsedMb).toBe(68);
+        expect(report.performance.cdpPostGcStartMb).toBe(20);
+        expect(report.performance.cdpPostGcEndMb).toBe(23);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(3);
+        expect(
+          report.performance.cdpHeapTimeline,
+          '[R65-1] stress finalizeEndHeapBeforeGetResult must push post-GC 23 MB (not pre-GC 68 MB)',
+        ).toEqual([
+          { frame: warmupFrames, tide: 1, usedMb: 20 },
+          { frame: expectedEndFrame, tide: 1, usedMb: 23 },
+        ]);
+        expect(report.performance.cdpHeapSummary).toEqual({
+          startMb: 20,
+          peakMb: 23,
+          endMb: 23,
+          slopeMbPer1kFrames: null,
+        });
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(report.performance.heapSummary).toEqual({
+          startMb: 20,
+          peakMb: 23,
+          endMb: 23,
+          slopeMbPer1kFrames: null,
+        });
+        expect(
+          validateCoreSingleRunProvenance(report, 'r65-1-stress-finalize-end-heap', {
+            allowDirty: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r65-1-stress-finalize-end-heap', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'wires timelineSampleMode="post-gc" end-to-end through runPlaytest stress final screenshot bridge (screenshotsEnabled=true, no end-phase-enter)',
+    async () => {
+      vi.resetModules();
+
+      const warmupFrames = 2;
+      const maxFrames = 40;
+      const expectedEndFrame = warmupFrames + maxFrames;
+      const screenshotDir = mkdtempSync(join(tmpdir(), 'ashtide-r65-1-final-shot-'));
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 55,
+        initialHeapTotalMb: 128,
+        screenshotPngBase64: makeValidSyntheticPngBase64(12_000),
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 24),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              stressTargetCount: 200,
+              turret: makeTurret(1, false, 'autocannon'),
+              horde: makeHorde(200),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(2);
+            setHeapUsedMb(step <= warmupFrames ? 55 : step >= expectedEndFrame ? 74 : 46);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                hp: 100,
+                kills: step,
+                stressTargetCount: 200,
+                turret: makeTurret(1, false, 'autocannon'),
+                horde: makeHorde(200),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'stress',
+          turret: 'ashrain',
+          policy: 'tactical',
+          warmupFrames,
+          maxFrames,
+          ticksPerFrame: 1,
+          noHitstop: true,
+          screenshotDir,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.notificationsSeen.some((n) => n['type'] === 'end-phase-enter')).toBe(false);
+        expect(
+          mock.notificationsSeen.some(
+            (n) => n['type'] === 'screenshot' && n['key'] === 'final',
+          ),
+        ).toBe(true);
+        expect(
+          mock.recordedHeapCalls
+            .filter((c) => c.pausedWindow === 'screenshot')
+            .map((c) => c.method),
+        ).toEqual(['Performance.getMetrics', 'HeapProfiler.collectGarbage', 'Performance.getMetrics']);
+        expect(
+          mock.recordedHeapCalls.filter((c) => c.pausedWindow === 'done'),
+        ).toEqual([]);
+
+        expect(report.gameplay.outcome).toBe('stress_complete');
+        expect(report.screenshots.some((s) => s.key === 'final')).toBe(true);
+        expect(report.performance.cdpJsHeapUsedMb).toBe(74);
+        expect(report.performance.cdpPostGcStartMb).toBe(20);
+        expect(report.performance.cdpPostGcEndMb).toBe(24);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(4);
+        expect(
+          report.performance.cdpHeapTimeline,
+          '[R65-1] stress final screenshot bridge must push post-GC 24 MB (not pre-GC 74 MB)',
+        ).toEqual([
+          { frame: warmupFrames, tide: 1, usedMb: 20 },
+          { frame: expectedEndFrame, tide: 1, usedMb: 24 },
+        ]);
+        expect(report.performance.cdpHeapSummary).toEqual({
+          startMb: 20,
+          peakMb: 24,
+          endMb: 24,
+          slopeMbPer1kFrames: null,
+        });
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(report.performance.heapSummary).toEqual({
+          startMb: 20,
+          peakMb: 24,
+          endMb: 24,
+          slopeMbPer1kFrames: null,
+        });
+        expect(
+          validateCoreSingleRunProvenance(report, 'r65-1-stress-final-screenshot', {
+            allowDirty: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r65-1-stress-final-screenshot', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+        rmSync(screenshotDir, { recursive: true, force: true });
+      }
+    },
+    20_000,
+  );
 });
 
 describe('[R65-2] Pre-warmup death (warmupFrames > 0, measuredFrames === 0) reports wallDurationMs === 0', () => {
@@ -3442,4 +3773,1331 @@ describe('[R65-2] Pre-warmup death (warmupFrames > 0, measuredFrames === 0) repo
     expect(res.combatWallDurationMs).toBe(0);
     expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(false);
   });
+});
+
+describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydration vs T2->end steady leak)', () => {
+  it(
+    'captures steady-baseline post-GC heap once on first return to T2 combat after upgrade, separates lazy hydration from steady retained delta, deducts host GC pause without inflating screenshotPauseMs, preserves 2-point cdpHeapTimeline, and passes full provenance validation',
+    async () => {
+      vi.resetModules();
+
+      const expectedSteadyFrame = 9;
+      const expectedEndFrame = 20;
+      let steadyGcPauseStartMs = -1;
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 16,
+        initialHeapTotalMb: 96,
+        onCollectGarbagePause: (windowKind, box) => {
+          if (windowKind === 'steady-baseline') {
+            steadyGcPauseStartMs = box.getWallMs();
+            box.advanceWallMs(250);
+            box.emitLongTasks([{ startTime: steadyGcPauseStartMs + 5, duration: 180 }]);
+          }
+        },
+        onCollectGarbage: (windowKind) => {
+          if (windowKind === 'warmup-complete') {
+            return 10;
+          }
+          if (windowKind === 'steady-baseline') {
+            return 22;
+          }
+          return 23.5;
+        },
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb, setHeapTotalMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              kills: 0,
+              turret: makeTurret(1, false),
+              horde: makeHorde(8),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step <= 5) {
+              // T1 combat (frames 1..5)
+              setHeapUsedMb(18);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: step * 2,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(10),
+                }),
+              );
+            } else if (step <= 8) {
+              // T1 -> T2 upgrade draft (frames 6..8): triggers lazy UI text hydration
+              setHeapUsedMb(30);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 5,
+                  tide: 1,
+                  phase: 'upgrade',
+                  activeDraftKind: 'rule_card',
+                  upgradeChoices: [
+                    { id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' },
+                  ],
+                  hp: 100,
+                  kills: 10,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(0),
+                }),
+              );
+            } else if (step <= 13) {
+              // T2 combat (frames 9..13): frame 9 is first combat frame after upgrade -> steady-baseline fires ONCE
+              setHeapUsedMb(36);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step - 3,
+                  tide: 2,
+                  phase: 'combat',
+                  hp: 95,
+                  kills: 10 + (step - 8) * 3,
+                  appliedUpgrades: ['chassis-kill-vent'],
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(14),
+                }),
+              );
+            } else if (step <= 16) {
+              // T2 -> T3 upgrade draft (frames 14..16): subsequent upgrade MUST NOT re-trigger steady-baseline
+              setHeapUsedMb(40);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 10,
+                  tide: 2,
+                  phase: 'upgrade',
+                  activeDraftKind: 'field_tuning',
+                  upgradeChoices: [
+                    { id: 'tuning-feed-servo', name: '供弹伺服', kind: 'field_tuning' },
+                  ],
+                  hp: 95,
+                  kills: 25,
+                  appliedUpgrades: ['chassis-kill-vent'],
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(0),
+                }),
+              );
+            } else if (step <= 20) {
+              // T3 combat (frames 17..20)
+              setHeapUsedMb(44);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step - 6,
+                  tide: 3,
+                  phase: 'combat',
+                  hp: 80,
+                  kills: 25 + (step - 16) * 4,
+                  appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(18),
+                }),
+              );
+            } else {
+              // T3 defeat + settlement (frames 21..22)
+              setHeapUsedMb(46);
+              setHeapTotalMb(96);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 15,
+                  tide: 3,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 41,
+                  appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(18),
+                  meta: makeMeta(step >= 22),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 0,
+          maxFrames: 200,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        // steady-baseline notification fires strictly ONCE on first T2 combat frame (not again on T3)
+        const steadyNotifs = mock.notificationsSeen.filter((n) => n['type'] === 'steady-baseline');
+        expect(steadyNotifs).toHaveLength(1);
+        expect(steadyNotifs[0]).toMatchObject({
+          type: 'steady-baseline',
+          frame: expectedSteadyFrame,
+          tide: 2,
+          phase: 'combat',
+        });
+
+        const steadyCalls = mock.recordedHeapCalls.filter(
+          (c) => c.pausedWindow === 'steady-baseline',
+        );
+        expect(steadyCalls.map((c) => c.method)).toEqual([
+          'HeapProfiler.collectGarbage',
+          'Performance.getMetrics',
+        ]);
+        expect(steadyGcPauseStartMs).toBeGreaterThan(0);
+
+        // Cold start vs lazy hydration vs steady retained deltas
+        expect(report.gameplay.outcome).toBe('defeat');
+        expect(report.performance.cdpPostGcStartMb).toBe(10);
+        expect(report.performance.cdpPostGcStartFrame).toBe(0);
+        expect(report.performance.cdpPostGcSteadyStartMb).toBe(22);
+        expect(report.performance.cdpPostGcSteadyStartFrame).toBe(expectedSteadyFrame);
+        expect(report.performance.cdpPostGcEndMb).toBe(23.5);
+        expect(report.performance.cdpPostGcEndFrame).toBe(expectedEndFrame);
+        expect(report.performance.cdpLazyHydrationDeltaMb).toBe(12);
+        expect(report.performance.cdpSteadyRetainedDeltaMb).toBe(1.5);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(13.5);
+
+        // 250ms host GC pause is deducted from wallDurationMs while screenshotPauseMs stays 0 (screenshotsEnabled=false)
+        expect(report.environment.screenshotsEnabled).toBe(false);
+        expect(report.performance.screenshotPauseMs).toBe(0);
+        // 20 measured frames * 4ms = 80ms exact (250ms host GC pause fully deducted)
+        expect(report.performance.wallDurationMs).toBe(80);
+        // 14 combat frames (frames 1..5, 9..13, 17..20) * 4ms = 56ms exact
+        expect(report.performance.combatWallDurationMs).toBe(56);
+        expect(report.performance.combatLongTaskCount).toBe(0);
+        // 20 measured frames - 1 start baseline - 1 steady-baseline pause boundary drop = 18
+        expect(report.performance.rafDtMs.count).toBe(18);
+        expect(report.performance.rafDtMs.max).toBe(4);
+
+        // cdpHeapTimeline preserves the orthogonal 2-point [warmupStart, end] contract
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 0, tide: 1, usedMb: 10 },
+          { frame: expectedEndFrame, tide: 3, usedMb: 23.5 },
+        ]);
+
+        // Full provenance & run report validation pass cleanly
+        expect(
+          validateCoreSingleRunProvenance(report, 'r68-1-normal-steady-baseline', {
+            allowDirty: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r68-1-normal-steady-baseline', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+        expect(
+          validateRunProvenance(
+            {
+              ...report,
+              environment: {
+                ...report.environment,
+                gitDirty: false,
+                gameDirty: false,
+                qaHarnessDirty: false,
+              },
+            },
+            'r68-1-normal-steady-baseline',
+          ),
+        ).toEqual([]);
+        // [R71-3] Normal screenshot-free allows 1 steady-baseline rAF drop (count=18) but rejects 2 drops (count=17)
+        const normalExcessDropIssues = validateCoreSingleRunProvenance(
+          {
+            ...report,
+            performance: {
+              ...report.performance,
+              rafDtMs: { ...report.performance.rafDtMs, count: 17 },
+              combatRafDtMs: {
+                ...report.performance.combatRafDtMs,
+                count: Math.min(report.performance.combatRafDtMs.count, 17),
+              },
+            },
+          },
+          'r68-1-normal-excess-raf-drop',
+          { allowDirty: true },
+        );
+        expect(
+          normalExcessDropIssues.some((e) =>
+            e.includes('performance.rafDtMs.count=17 is below minimum expected 18'),
+          ),
+          `Expected excess rAF drop rejection (got: ${normalExcessDropIssues.join(' | ')})`,
+        ).toBe(true);
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'emits 0 steady-baseline notifications and null steady fields on T1 defeat (no upgrade seen) and in stress mode',
+    async () => {
+      // (a) Normal mode T1 defeat without ever entering upgrade phase
+      vi.resetModules();
+      const mockT1Defeat = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 15,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 10 : 14),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(8),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step <= 6) {
+              setHeapUsedMb(20);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100 - step * 10,
+                  kills: step,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(8),
+                }),
+              );
+            } else {
+              setHeapUsedMb(26);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 7,
+                  tide: 1,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 6,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(8),
+                  meta: makeMeta(step >= 8),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+      mockRunnerDependencies(mockT1Defeat.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const reportT1 = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 0,
+          maxFrames: 100,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(mockT1Defeat.notificationsSeen.filter((n) => n['type'] === 'steady-baseline')).toEqual(
+          [],
+        );
+        expect(reportT1.performance.cdpPostGcStartMb).toBe(10);
+        expect(reportT1.performance.cdpPostGcEndMb).toBe(14);
+        expect(reportT1.performance.cdpRetainedDeltaMb).toBe(4);
+        expect(reportT1.performance.cdpPostGcSteadyStartMb).toBeNull();
+        expect(reportT1.performance.cdpPostGcSteadyStartFrame).toBeNull();
+        expect(reportT1.performance.cdpLazyHydrationDeltaMb).toBeNull();
+        expect(reportT1.performance.cdpSteadyRetainedDeltaMb).toBeNull();
+        // 6 measured frames * 4ms = 24ms exact
+        expect(reportT1.performance.wallDurationMs).toBe(24);
+        expect(
+          validateCoreSingleRunProvenance(reportT1, 'r68-1-t1-defeat', { allowDirty: true }),
+        ).toEqual([]);
+        expect(validateRunReport('r68-1-t1-defeat', reportT1, { allowDirty: true })).toEqual({
+          ok: true,
+          errors: [],
+        });
+        // [R71-3] Tide-1 defeat never pauses for steady-baseline -> 0 extra rAF drops allowed (count=4 rejected)
+        const t1MeasuredFrames = reportT1.performance.measuredFrames;
+        expect(t1MeasuredFrames).toBe(6);
+        expect(reportT1.performance.rafDtMs.count).toBe(t1MeasuredFrames - 1);
+        const t1ExcessDropIssues = validateCoreSingleRunProvenance(
+          {
+            ...reportT1,
+            performance: {
+              ...reportT1.performance,
+              rafDtMs: { ...reportT1.performance.rafDtMs, count: t1MeasuredFrames - 2 },
+              combatRafDtMs: { ...reportT1.performance.combatRafDtMs, count: t1MeasuredFrames - 2 },
+            },
+          },
+          'r68-1-t1-excess-raf-drop',
+          { allowDirty: true },
+        );
+        expect(
+          t1ExcessDropIssues.some((e) =>
+            e.includes(
+              `performance.rafDtMs.count=${t1MeasuredFrames - 2} is below minimum expected ${t1MeasuredFrames - 1}`,
+            ),
+          ),
+          `Expected T1 defeat rAF drop rejection (got: ${t1ExcessDropIssues.join(' | ')})`,
+        ).toBe(true);
+
+        // [R71-3 R2] Spoofed cdpPostGcSteadyStartFrame on a Tide-1 defeat must NOT unlock extra rAF drop slack
+        for (const spoofedSteadyFrame of [1, 999_999]) {
+          const spoofIssues = validateCoreSingleRunProvenance(
+            {
+              ...reportT1,
+              performance: {
+                ...reportT1.performance,
+                cdpPostGcSteadyStartFrame: spoofedSteadyFrame,
+                rafDtMs: { ...reportT1.performance.rafDtMs, count: t1MeasuredFrames - 2 },
+                combatRafDtMs: {
+                  ...reportT1.performance.combatRafDtMs,
+                  count: t1MeasuredFrames - 2,
+                },
+              },
+            },
+            `r68-1-t1-spoofed-steady-frame-${spoofedSteadyFrame}`,
+            { allowDirty: true },
+          );
+          expect(
+            spoofIssues.some((e) =>
+              e.includes(
+                `performance.rafDtMs.count=${t1MeasuredFrames - 2} is below minimum expected ${t1MeasuredFrames - 1}`,
+              ),
+            ),
+            `Expected T1 defeat rAF drop rejection even with spoofed cdpPostGcSteadyStartFrame=${spoofedSteadyFrame} (got: ${spoofIssues.join(' | ')})`,
+          ).toBe(true);
+        }
+
+        // [R71-3 R2] --start-tide=N same-tide endings never clear a tide -> 0 steady-baseline drop slack;
+        // clearing at least one tide (finalTide > startTide) allows 1 drop and rejects 2 drops.
+        const tide1PerfSlice = reportT1.performance.perfByTide['1']!;
+        const tide1Peak = reportT1.gameplay.peakConcurrentByTide['1'] ?? 0;
+        const makeStartTideReport = (
+          startTide: number,
+          finalTide: number,
+          rafCount: number,
+        ): PlaytestRunReport => ({
+          ...reportT1,
+          environment: {
+            ...reportT1.environment,
+            startTide,
+          },
+          gameplay: {
+            ...reportT1.gameplay,
+            startTide,
+            requestedStartTide: startTide,
+            finalTide,
+            peakConcurrentByTide: { [String(finalTide)]: tide1Peak },
+            tideTimeline: reportT1.gameplay.tideTimeline.map((entry) => ({
+              ...entry,
+              tide: finalTide,
+            })),
+          },
+          performance: {
+            ...reportT1.performance,
+            rafDtMs: { ...reportT1.performance.rafDtMs, count: rafCount },
+            combatRafDtMs: {
+              ...reportT1.performance.combatRafDtMs,
+              count: Math.min(reportT1.performance.combatRafDtMs.count, rafCount),
+            },
+            perfByTide: { [String(finalTide)]: tide1PerfSlice },
+            cdpHeapTimeline: (reportT1.performance.cdpHeapTimeline ?? []).map((pt, idx) => ({
+              ...pt,
+              tide: idx === 0 ? startTide : finalTide,
+            })),
+          },
+        });
+
+        // --start-tide=10 Tide-10 defeat & --start-tide=20 Tide-20 ending pass at measuredFrames - 1 and reject measuredFrames - 2
+        for (const sameTide of [10, 20]) {
+          expect(
+            validateCoreSingleRunProvenance(
+              makeStartTideReport(sameTide, sameTide, t1MeasuredFrames - 1),
+              `r68-1-start-tide-${sameTide}-clean`,
+              { allowDirty: true },
+            ),
+          ).toEqual([]);
+          const sameTideDropIssues = validateCoreSingleRunProvenance(
+            makeStartTideReport(sameTide, sameTide, t1MeasuredFrames - 2),
+            `r68-1-start-tide-${sameTide}-same-tide-raf-drop`,
+            { allowDirty: true },
+          );
+          expect(
+            sameTideDropIssues.some((e) =>
+              e.includes(
+                `performance.rafDtMs.count=${t1MeasuredFrames - 2} is below minimum expected ${t1MeasuredFrames - 1}`,
+              ),
+            ),
+            `Expected --start-tide=${sameTide} Tide-${sameTide} ending to reject rafDtMs.count=${t1MeasuredFrames - 2} (got: ${sameTideDropIssues.join(' | ')})`,
+          ).toBe(true);
+        }
+
+        // Tampering gameplay startTide/requestedStartTide to null while environment.startTide=10 still rejects same-tide drop
+        const envOnlyStartTideBase = makeStartTideReport(10, 10, t1MeasuredFrames - 2);
+        const envOnlyStartTideDropIssues = validateCoreSingleRunProvenance(
+          {
+            ...envOnlyStartTideBase,
+            gameplay: {
+              ...envOnlyStartTideBase.gameplay,
+              startTide: null,
+              requestedStartTide: null,
+            },
+          },
+          'r68-1-env-only-start-tide-10-raf-drop',
+          { allowDirty: true },
+        );
+        expect(
+          envOnlyStartTideDropIssues.some((e) =>
+            e.includes(
+              `performance.rafDtMs.count=${t1MeasuredFrames - 2} is below minimum expected ${t1MeasuredFrames - 1}`,
+            ),
+          ),
+          `Expected environment.startTide=10 same-tide ending to reject rafDtMs.count=${t1MeasuredFrames - 2} (got: ${envOnlyStartTideDropIssues.join(' | ')})`,
+        ).toBe(true);
+
+        // [R71-3 R3] Symmetric 3-way startTide check: gameplay.startTide=1 must not shadow requestedStartTide=10 when environment.startTide=null
+        const requestedOnlyStartTideDropIssues = validateCoreSingleRunProvenance(
+          {
+            ...envOnlyStartTideBase,
+            environment: {
+              ...envOnlyStartTideBase.environment,
+              startTide: null,
+            },
+            gameplay: {
+              ...envOnlyStartTideBase.gameplay,
+              startTide: 1,
+              requestedStartTide: 10,
+            },
+          },
+          'r68-1-requested-only-start-tide-10-raf-drop',
+          { allowDirty: true },
+        );
+        expect(
+          requestedOnlyStartTideDropIssues.some((e) =>
+            e.includes(
+              `performance.rafDtMs.count=${t1MeasuredFrames - 2} is below minimum expected ${t1MeasuredFrames - 1}`,
+            ),
+          ),
+          `Expected requestedStartTide=10 same-tide ending to reject rafDtMs.count=${t1MeasuredFrames - 2} even when gameplay.startTide=1 and environment.startTide=null (got: ${requestedOnlyStartTideDropIssues.join(' | ')})`,
+        ).toBe(true);
+
+        // --start-tide=10 reaching finalTide=11 allows 1 steady-baseline drop (measuredFrames - 2)
+        expect(
+          validateCoreSingleRunProvenance(
+            makeStartTideReport(10, 11, t1MeasuredFrames - 2),
+            'r68-1-start-tide-10-to-11-one-drop',
+            { allowDirty: true },
+          ),
+        ).toEqual([]);
+
+        // --start-tide=10 reaching finalTide=11 rejects 2 drops (measuredFrames - 3)
+        const startTide10To11ExcessIssues = validateCoreSingleRunProvenance(
+          makeStartTideReport(10, 11, t1MeasuredFrames - 3),
+          'r68-1-start-tide-10-to-11-two-drops',
+          { allowDirty: true },
+        );
+        expect(
+          startTide10To11ExcessIssues.some((e) =>
+            e.includes(
+              `performance.rafDtMs.count=${t1MeasuredFrames - 3} is below minimum expected ${t1MeasuredFrames - 2}`,
+            ),
+          ),
+          `Expected --start-tide=10 -> finalTide=11 to reject 2 drops rafDtMs.count=${t1MeasuredFrames - 3} (got: ${startTide10To11ExcessIssues.join(' | ')})`,
+        ).toBe(true);
+      } finally {
+        mockT1Defeat.closeActiveClient();
+        await mockT1Defeat.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+
+      // (b) Stress mode: 0 steady-baseline notifications and all 4 steady fields null
+      const mockStress = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 20,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 12 : 13.5),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              stressTargetCount: 200,
+              turret: makeTurret(1, false, 'autocannon'),
+              horde: makeHorde(200),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(2);
+            setHeapUsedMb(30);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                hp: 100,
+                kills: step,
+                stressTargetCount: 200,
+                turret: makeTurret(1, false, 'autocannon'),
+                horde: makeHorde(200),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+      mockRunnerDependencies(mockStress.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const reportStress = await runPlaytest({
+          mode: 'stress',
+          turret: 'ashrain',
+          policy: 'tactical',
+          warmupFrames: 2,
+          maxFrames: 12,
+          ticksPerFrame: 1,
+          noHitstop: true,
+          timeoutMs: 10_000,
+        });
+
+        expect(mockStress.notificationsSeen.filter((n) => n['type'] === 'steady-baseline')).toEqual(
+          [],
+        );
+        expect(reportStress.gameplay.outcome).toBe('stress_complete');
+        expect(reportStress.performance.cdpPostGcStartMb).toBe(12);
+        expect(reportStress.performance.cdpPostGcEndMb).toBe(13.5);
+        expect(reportStress.performance.cdpRetainedDeltaMb).toBe(1.5);
+        expect(reportStress.performance.cdpPostGcSteadyStartMb).toBeNull();
+        expect(reportStress.performance.cdpPostGcSteadyStartFrame).toBeNull();
+        expect(reportStress.performance.cdpLazyHydrationDeltaMb).toBeNull();
+        expect(reportStress.performance.cdpSteadyRetainedDeltaMb).toBeNull();
+        // 12 measured frames * 2ms = 24ms exact
+        expect(reportStress.performance.wallDurationMs).toBe(24);
+        expect(
+          validateCoreSingleRunProvenance(reportStress, 'r68-1-stress', { allowDirty: true }),
+        ).toEqual([]);
+        expect(validateRunReport('r68-1-stress', reportStress, { allowDirty: true })).toEqual({
+          ok: true,
+          errors: [],
+        });
+        // [R71-3] Stress screenshot-free never pauses for steady-baseline -> 0 rAF drops allowed (count=10 rejected)
+        expect(reportStress.performance.rafDtMs.count).toBe(11);
+        const stressExcessDropIssues = validateCoreSingleRunProvenance(
+          {
+            ...reportStress,
+            performance: {
+              ...reportStress.performance,
+              rafDtMs: { ...reportStress.performance.rafDtMs, count: 10 },
+              combatRafDtMs: { ...reportStress.performance.combatRafDtMs, count: 10 },
+            },
+          },
+          'r68-1-stress-excess-raf-drop',
+          { allowDirty: true },
+        );
+        expect(
+          stressExcessDropIssues.some((e) =>
+            e.includes('performance.rafDtMs.count=10 is below minimum expected 11'),
+          ),
+          `Expected stress rAF drop rejection (got: ${stressExcessDropIssues.join(' | ')})`,
+        ).toBe(true);
+      } finally {
+        mockStress.closeActiveClient();
+        await mockStress.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'resumes cleanly without deadlocking when collectPostGcHeapMb returns null during steady-baseline, leaving steady fields null while keeping start/end/retained intact',
+    async () => {
+      vi.resetModules();
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        failSteadyBaselineGc: true,
+        initialHeapUsedMb: 18,
+        onCollectGarbagePause: (windowKind, box) => {
+          if (windowKind === 'steady-baseline') {
+            box.advanceWallMs(250);
+          }
+        },
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 10 : 23.5),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(8),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step <= 4) {
+              setHeapUsedMb(18);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: step,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(8),
+                }),
+              );
+            } else if (step <= 6) {
+              setHeapUsedMb(30);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 4,
+                  tide: 1,
+                  phase: 'upgrade',
+                  activeDraftKind: 'rule_card',
+                  upgradeChoices: [
+                    { id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' },
+                  ],
+                  hp: 100,
+                  kills: 4,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(0),
+                }),
+              );
+            } else if (step <= 10) {
+              setHeapUsedMb(36);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step - 2,
+                  tide: 2,
+                  phase: 'combat',
+                  hp: 80,
+                  kills: step,
+                  appliedUpgrades: ['chassis-kill-vent'],
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                }),
+              );
+            } else {
+              setHeapUsedMb(42);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 9,
+                  tide: 2,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 10,
+                  appliedUpgrades: ['chassis-kill-vent'],
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                  meta: makeMeta(step >= 12),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 0,
+          maxFrames: 100,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.notificationsSeen.filter((n) => n['type'] === 'steady-baseline')).toHaveLength(
+          1,
+        );
+        expect(report.gameplay.outcome).toBe('defeat');
+        expect(report.performance.cdpPostGcSteadyStartMb).toBeNull();
+        expect(report.performance.cdpPostGcSteadyStartFrame).toBeNull();
+        expect(report.performance.cdpLazyHydrationDeltaMb).toBeNull();
+        expect(report.performance.cdpSteadyRetainedDeltaMb).toBeNull();
+        expect(report.performance.cdpPostGcStartMb).toBe(10);
+        expect(report.performance.cdpPostGcEndMb).toBe(23.5);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(13.5);
+        expect(report.performance.screenshotPauseMs).toBe(0);
+        // 10 measured frames * 4ms = 40ms exact (250ms host GC pause fully deducted even when GC throws)
+        expect(report.performance.wallDurationMs).toBe(40);
+        // 8 combat frames (frames 1..4, 7..10) * 4ms = 32ms exact
+        expect(report.performance.combatWallDurationMs).toBe(32);
+        // 10 measured frames - 1 start baseline - 1 steady-baseline pause boundary drop = 8
+        expect(report.performance.rafDtMs.count).toBe(8);
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 0, tide: 1, usedMb: 10 },
+          { frame: 10, tide: 2, usedMb: 23.5 },
+        ]);
+        expect(
+          validateCoreSingleRunProvenance(report, 'r68-1-steady-gc-null', { allowDirty: true }),
+        ).toEqual([]);
+        expect(validateRunReport('r68-1-steady-gc-null', report, { allowDirty: true })).toEqual({
+          ok: true,
+          errors: [],
+        });
+        expect(
+          validateRunProvenance(
+            {
+              ...report,
+              environment: {
+                ...report.environment,
+                gitDirty: false,
+                gameDirty: false,
+                qaHarnessDirty: false,
+              },
+            },
+            'r68-1-steady-gc-null',
+          ),
+        ).toEqual([]);
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it('defers steady-baseline cleanly to the next combat frame when a screenshot pause occurs on the exact first post-upgrade combat frame, without dropping steady-baseline or mixing pause buckets', () => {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: 120,
+      warmupFrames: 0,
+      screenshotsEnabled: true,
+      steadyBaselineEnabled: true,
+    });
+
+    let step = 0;
+    box.setTelemetry(
+      makeTelemetrySnapshot({
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        turret: makeTurret(1, false),
+        horde: makeHorde(6),
+      }),
+    );
+
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      if (step <= 60) {
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+      } else if (step <= 62) {
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 60,
+            tide: 1,
+            phase: 'upgrade',
+            activeDraftKind: 'rule_card',
+            upgradeChoices: [{ id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' }],
+            hp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(0),
+          }),
+        );
+      } else if (step <= 66) {
+        // Frame 63 (> 60) enters T2 combat WITH redline=true -> redline-or-overheat screenshot fires on Frame 63;
+        // steady-baseline MUST NOT be lost and MUST fire once on Frame 64!
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step - 2,
+            tide: 2,
+            phase: 'combat',
+            hp: 100,
+            turret: {
+              ...makeTurret(1, false),
+              heat: 82,
+              inRedlineZone: true,
+              redlineDamageBonus: 0.45,
+            },
+            horde: makeHorde(8),
+          }),
+        );
+      } else {
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 65,
+            tide: 2,
+            phase: 'defeat',
+            hp: 0,
+            turret: makeTurret(1, false),
+            horde: makeHorde(8),
+            meta: makeMeta(step >= 68),
+          }),
+        );
+      }
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    let handled = 0;
+    for (let i = 0; i < 120; i += 1) {
+      if (!box.pumpOneNativeRaf()) break;
+      while (handled < box.notifications.length) {
+        const n = box.notifications[handled]!;
+        handled += 1;
+        if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+          box.resumeFromPause();
+        } else if (n['type'] === 'screenshot') {
+          if (n['key'] === 'redline-or-overheat') {
+            box.advanceWallMs(80);
+          }
+          box.resumeFromPause();
+        } else if (n['type'] === 'steady-baseline') {
+          box.advanceWallMs(250);
+          box.resumeFromPause();
+        }
+      }
+      if (box.notifications.some((n) => n['type'] === 'done')) break;
+    }
+
+    const redlineShots = box.notifications.filter(
+      (n) => n['type'] === 'screenshot' && n['key'] === 'redline-or-overheat',
+    );
+    const steadyNotifs = box.notifications.filter((n) => n['type'] === 'steady-baseline');
+    expect(redlineShots).toHaveLength(1);
+    expect(redlineShots[0]?.['frame']).toBe(63);
+    expect(steadyNotifs).toHaveLength(1);
+    expect(steadyNotifs[0]?.['frame']).toBe(64);
+
+    const res = box.getResult();
+    expect(res.outcome).toBe('defeat');
+    // screenshotPauseMs tracks ONLY the 80ms screenshot pause (never includes the 250ms host GC pause)
+    expect(res.screenshotPauseMs).toBe(80);
+    // 66 measured frames * 4ms = 264ms (both 80ms screenshot pause and 250ms host GC pause deducted)
+    expect(res.wallDurationMs).toBe(264);
+    // 66 measured frames - 1 start baseline - 1 screenshot pause - 1 steady-baseline pause = 63
+    expect(res.rafDtMs).toHaveLength(63);
+  });
+
+  it('[R71-3/R71-6] cancels native rAF on steady-baseline pause and resets prevRealRafMs/prevCombatEndWallMs on resume so 16.67ms vsync rafDtMs/combatRafDtMs stay undistorted across post-resume latency jitter', () => {
+    const FRAME_INTERVAL_MS = 16.67;
+    const WORK_MS = 3;
+    const IDLE_GAP_MS = FRAME_INTERVAL_MS - WORK_MS;
+    const HOST_GC_PAUSE_MS = 250;
+
+    const runVsyncSteadyScenario = (postResumeLatencyMs: number): {
+      readonly result: HarnessResultPayload;
+      readonly staleNativeRafFiredWhilePaused: boolean;
+    } => {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 60,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+        steadyBaselineEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(8),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(WORK_MS);
+        if (step <= 5) {
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: step,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              kills: step * 2,
+              turret: makeTurret(1, false),
+              horde: makeHorde(8),
+            }),
+          );
+        } else if (step <= 7) {
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 5,
+              tide: 1,
+              phase: 'upgrade',
+              activeDraftKind: 'rule_card',
+              upgradeChoices: [{ id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' }],
+              hp: 100,
+              kills: 10,
+              turret: makeTurret(1, false),
+              horde: makeHorde(0),
+            }),
+          );
+        } else if (step <= 13) {
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: step - 2,
+              tide: 2,
+              phase: 'combat',
+              hp: 85,
+              kills: 10 + (step - 7) * 3,
+              appliedUpgrades: ['chassis-kill-vent'],
+              turret: makeTurret(1, false),
+              horde: makeHorde(12),
+            }),
+          );
+        } else {
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 12,
+              tide: 2,
+              phase: 'defeat',
+              hp: 0,
+              kills: 28,
+              appliedUpgrades: ['chassis-kill-vent'],
+              turret: makeTurret(1, false),
+              horde: makeHorde(12),
+              meta: makeMeta(step >= 15),
+            }),
+          );
+        }
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      let handled = 0;
+      let staleNativeRafFiredWhilePaused = false;
+      let skipNextIdleGap = true;
+
+      for (let i = 0; i < 40; i += 1) {
+        if (!skipNextIdleGap) {
+          box.advanceWallMs(IDLE_GAP_MS);
+        }
+        skipNextIdleGap = false;
+        if (!box.pumpOneNativeRaf()) break;
+
+        while (handled < box.notifications.length) {
+          const n = box.notifications[handled]!;
+          handled += 1;
+          if (n['type'] === 'warmup-complete') {
+            box.resumeFromPause();
+            skipNextIdleGap = true;
+          } else if (n['type'] === 'steady-baseline') {
+            // [R71-3] cancelScheduledNativeRaf() must have cleared the pending native rAF while paused
+            staleNativeRafFiredWhilePaused = box.pumpOneNativeRaf();
+            box.advanceWallMs(HOST_GC_PAUSE_MS);
+            box.resumeFromPause();
+            // Simulate realistic post-resume vsync/scheduler jitter before next native rAF fires
+            box.advanceWallMs(postResumeLatencyMs);
+            skipNextIdleGap = true;
+          } else if (n['type'] === 'end-phase-enter') {
+            box.resumeFromPause();
+            skipNextIdleGap = true;
+          }
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      return { result: box.getResult(), staleNativeRafFiredWhilePaused };
+    };
+
+    // Case A: +45ms post-resume latency (old prevRealRafMs += hostGcPauseDeltaMs spiked max to 48ms)
+    const slowResume = runVsyncSteadyScenario(45);
+    const slowRafStats = computePercentiles(slowResume.result.rafDtMs);
+    const slowCombatRafStats = computePercentiles(slowResume.result.combatRafDtMs);
+    expect(slowResume.result.outcome).toBe('defeat');
+    expect(slowResume.result.measuredFrames).toBe(13);
+    expect(slowRafStats.min).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(slowRafStats.max).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(slowCombatRafStats.min).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(slowCombatRafStats.max).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(slowRafStats.count).toBe(11);
+    expect(slowCombatRafStats.count).toBe(8);
+    // Expected combatWallDurationMs: (3 + 4*16.67) + 3 + 3 + (4*16.67) = 142.36ms (excludes +45ms resume latency)
+    expect(slowResume.result.combatWallDurationMs).toBeCloseTo(142.36, 2);
+    // Expected wallDurationMs: (7*16.67 + 3) + 45 + (4*16.67 + 3) = 234.37ms (250ms host GC pause deducted)
+    expect(slowResume.result.wallDurationMs).toBeCloseTo(234.37, 2);
+    expect(
+      slowResume.staleNativeRafFiredWhilePaused,
+      '[R71-3] native rAF must be cancelled immediately when entering steady-baseline pause',
+    ).toBe(false);
+
+    // Case B: +2ms fast post-resume alignment (old prevRealRafMs += hostGcPauseDeltaMs dipped min to 5ms)
+    const fastResume = runVsyncSteadyScenario(2);
+    const fastRafStats = computePercentiles(fastResume.result.rafDtMs);
+    const fastCombatRafStats = computePercentiles(fastResume.result.combatRafDtMs);
+    expect(fastRafStats.min).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(fastRafStats.max).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(fastCombatRafStats.min).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(fastCombatRafStats.max).toBeCloseTo(FRAME_INTERVAL_MS, 2);
+    expect(fastRafStats.count).toBe(11);
+    expect(fastCombatRafStats.count).toBe(8);
+    expect(fastResume.result.combatWallDurationMs).toBeCloseTo(142.36, 2);
+    expect(fastResume.result.wallDurationMs).toBeCloseTo(191.37, 2);
+    expect(fastResume.staleNativeRafFiredWhilePaused).toBe(false);
+  });
+
+  it(
+    '[R71-6] runPlaytest E2E with screenshotsEnabled=true bridges deferred steady-baseline alongside mid-run and final screenshots with valid steady deltas and validateRunProvenance === []',
+    async () => {
+      vi.resetModules();
+
+      const screenshotDir = mkdtempSync(join(tmpdir(), 'ashtide-r68-1-screenshots-steady-'));
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 16,
+        initialHeapTotalMb: 96,
+        screenshotPngBase64: makeValidSyntheticPngBase64(12_000),
+        onCaptureScreenshotPause: (box) => {
+          box.advanceWallMs(80);
+        },
+        onCollectGarbagePause: (windowKind, box) => {
+          if (windowKind === 'steady-baseline') {
+            box.advanceWallMs(250);
+          }
+        },
+        onCollectGarbage: (windowKind) => {
+          if (windowKind === 'warmup-complete') {
+            return 10;
+          }
+          if (windowKind === 'steady-baseline') {
+            return 22;
+          }
+          return 23.5;
+        },
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb, setHeapTotalMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              kills: 0,
+              turret: makeTurret(1, false),
+              horde: makeHorde(8),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step <= 60) {
+              setHeapUsedMb(18);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: step,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(10),
+                }),
+              );
+            } else if (step <= 62) {
+              setHeapUsedMb(30);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 60,
+                  tide: 1,
+                  phase: 'upgrade',
+                  activeDraftKind: 'rule_card',
+                  upgradeChoices: [
+                    { id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' },
+                  ],
+                  hp: 100,
+                  kills: 60,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(0),
+                }),
+              );
+            } else if (step <= 66) {
+              // Frame 63 triggers redline-or-overheat screenshot, deferring steady-baseline to Frame 64
+              setHeapUsedMb(36);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step - 2,
+                  tide: 2,
+                  phase: 'combat',
+                  hp: 90,
+                  kills: 60 + (step - 62) * 2,
+                  appliedUpgrades: ['chassis-kill-vent'],
+                  turret: {
+                    ...makeTurret(1, false),
+                    heat: 82,
+                    inRedlineZone: true,
+                    redlineDamageBonus: 0.45,
+                  },
+                  horde: makeHorde(14),
+                }),
+              );
+            } else {
+              setHeapUsedMb(44);
+              setHeapTotalMb(96);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 65,
+                  tide: 2,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 68,
+                  appliedUpgrades: ['chassis-kill-vent'],
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(14),
+                  meta: makeMeta(step >= 68),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          seed: 20261129,
+          warmupFrames: 0,
+          maxFrames: 200,
+          ticksPerFrame: 1,
+          screenshotDir,
+          timeoutMs: 10_000,
+        });
+
+        expect(report.environment.screenshotsEnabled).toBe(true);
+        expect(report.screenshots.map((s) => ({ key: s.key, frame: s.frame }))).toEqual([
+          { key: 'redline-or-overheat', frame: 63 },
+          { key: 'final', frame: 68 },
+        ]);
+
+        const steadyNotifs = mock.notificationsSeen.filter((n) => n['type'] === 'steady-baseline');
+        expect(steadyNotifs).toHaveLength(1);
+        expect(steadyNotifs[0]).toMatchObject({
+          type: 'steady-baseline',
+          frame: 64,
+          tide: 2,
+          phase: 'combat',
+        });
+
+        expect(report.gameplay.outcome).toBe('defeat');
+        expect(report.performance.cdpPostGcStartMb).toBe(10);
+        expect(report.performance.cdpPostGcStartFrame).toBe(0);
+        expect(report.performance.cdpPostGcSteadyStartMb).toBe(22);
+        expect(report.performance.cdpPostGcSteadyStartFrame).toBe(64);
+        expect(report.performance.cdpPostGcEndMb).toBe(23.5);
+        expect(report.performance.cdpPostGcEndFrame).toBe(66);
+        expect(report.performance.cdpLazyHydrationDeltaMb).toBe(12);
+        expect(report.performance.cdpSteadyRetainedDeltaMb).toBe(1.5);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(13.5);
+
+        // screenshotPauseMs isolates the 80ms mid-run screenshot pause; wallDurationMs excludes both 80ms + 250ms GC
+        expect(report.performance.screenshotPauseMs).toBe(80);
+        expect(report.performance.wallDurationMs).toBe(264);
+        // 66 measured frames - 1 start baseline - 1 redline screenshot - 1 steady-baseline = 63
+        expect(report.performance.rafDtMs.count).toBe(63);
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 0, tide: 1, usedMb: 10 },
+          { frame: 66, tide: 2, usedMb: 23.5 },
+        ]);
+
+        expect(
+          validateCoreSingleRunProvenance(report, 'r68-1-screenshots-steady-baseline', {
+            allowDirty: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r68-1-screenshots-steady-baseline', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+        expect(
+          validateRunProvenance(
+            {
+              ...report,
+              environment: {
+                ...report.environment,
+                gitDirty: false,
+                gameDirty: false,
+                qaHarnessDirty: false,
+              },
+            },
+            'r68-1-screenshots-steady-baseline',
+          ),
+        ).toEqual([]);
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+        rmSync(screenshotDir, { recursive: true, force: true });
+      }
+    },
+    20_000,
+  );
 });

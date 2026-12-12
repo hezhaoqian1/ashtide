@@ -519,4 +519,14 @@ describe('R38-C CameraShakeController 420ms hard continuous cutoff & 180ms refra
     expect(postReset).toBe(scratch);
     expect(Math.hypot(postReset.x, postReset.y)).toBeCloseTo(MAX_SHAKE_PX, 3);
   });
+
+  it('[R21-AUD-4] CameraShakeController.trigger fails closed (returns 0, no throw) on unknown or Object.prototype impulse kinds', () => {
+    const ctrl = new CameraShakeController();
+    for (const badKind of ['bogus', 'toString', 'constructor', '__proto__']) {
+      expect(() => ctrl.trigger(badKind as unknown as ShakeImpulseKind)).not.toThrow();
+      expect(ctrl.trigger(badKind as unknown as ShakeImpulseKind)).toBe(0);
+    }
+    expect(ctrl.getActivePulseCount()).toBe(0);
+    expect(ctrl.sample(16, false)).toEqual({ x: 0, y: 0 });
+  });
 });

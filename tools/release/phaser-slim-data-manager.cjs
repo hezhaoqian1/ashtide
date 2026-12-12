@@ -46,7 +46,14 @@ DataManager.prototype.get = function (key)
 {
     if (Array.isArray(key))
     {
-        return [];
+        var out = [];
+
+        for (var i = 0; i < key.length; i++)
+        {
+            out.push(undefined);
+        }
+
+        return out;
     }
 
     return undefined;

@@ -2,9 +2,14 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PHASER_SLIM_ENTRY, createAshtideViteConfig } from '../vite.config.ts';
+import {
+  QA_INSTANCE_HEADER,
+  QA_ROOT_HEADER,
+  createViteQaConfig,
+} from '../tools/playtest/vite-qa.config.ts';
 
-describe('Vite production Phaser-slim & GameConfig cold-boot configuration ([Audit-7f82b90 · P3])', () => {
-  it('points root vite.config.ts phaser alias to main tools/release/phaser-slim.js and honors full-mode opt-out', () => {
+describe('Vite production & QA Phaser-slim + GameConfig cold-boot configuration ([Audit-7f82b90 · P1/P3])', () => {
+  it('shares identical Phaser-slim defines, alias, internal plugins, optimizeDeps, and build between root vite.config.ts and tools/playtest/vite-qa.config.ts', () => {
     const projectRoot = resolve(process.cwd());
     expect(PHASER_SLIM_ENTRY).toBe(resolve(projectRoot, 'tools/release/phaser-slim.js'));
 
@@ -15,10 +20,70 @@ describe('Vite production Phaser-slim & GameConfig cold-boot configuration ([Aud
 
     const prodAliases = prodConfig.resolve?.alias;
     expect(Array.isArray(prodAliases)).toBe(true);
-    const phaserAlias = (prodAliases as Array<{ find: RegExp | string; replacement: string }>).find(
-      (entry) => entry.find instanceof RegExp && entry.find.source === '^phaser$',
-    );
-    expect(phaserAlias?.replacement).toBe(PHASER_SLIM_ENTRY);
+    const prodPhaserAlias = (
+      prodAliases as Array<{ find: RegExp | string; replacement: string }>
+    ).find((entry) => entry.find instanceof RegExp && entry.find.source === '^phaser$');
+    expect(prodPhaserAlias?.replacement).toBe(PHASER_SLIM_ENTRY);
+
+    // [Audit Finding #3 / Audit-7f82b90 · P1 / Audit 83c66efb · P2 #4] QA Vite config must retain full Phaser-slim
+    // parity with prod AND stay isolated from ambient ASHTIDE_BASE shell exports (while honoring R69-1 explicit ASHTIDE_PHASER_MODE opt-out).
+    const prevBase = process.env['ASHTIDE_BASE'];
+    const prevMode = process.env['ASHTIDE_PHASER_MODE'];
+    process.env['ASHTIDE_BASE'] = '/subpath-should-not-leak/';
+    delete process.env['ASHTIDE_PHASER_MODE'];
+    let qaConfig: ReturnType<typeof createViteQaConfig>;
+    try {
+      qaConfig = createViteQaConfig('16810', projectRoot, 'qa-parity-check');
+    } finally {
+      if (prevBase === undefined) delete process.env['ASHTIDE_BASE'];
+      else process.env['ASHTIDE_BASE'] = prevBase;
+      if (prevMode === undefined) delete process.env['ASHTIDE_PHASER_MODE'];
+      else process.env['ASHTIDE_PHASER_MODE'] = prevMode;
+    }
+    expect(qaConfig.base).toBe('./');
+    expect(qaConfig.root).toBe(projectRoot);
+    expect(qaConfig.define).toEqual(prodConfig.define);
+    expect(qaConfig.build).toEqual(prodConfig.build);
+    expect(qaConfig.server.port).toBe(16810);
+    expect(qaConfig.server.headers[QA_ROOT_HEADER]).toBe(projectRoot);
+    expect(qaConfig.server.headers[QA_INSTANCE_HEADER]).toBe('qa-parity-check');
+    expect(qaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+    expect(qaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+
+    const qaAliases = qaConfig.resolve?.alias;
+    expect(Array.isArray(qaAliases)).toBe(true);
+    const qaPhaserAlias = (
+      qaAliases as Array<{ find: RegExp | string; replacement: string }>
+    ).find((entry) => entry.find instanceof RegExp && entry.find.source === '^phaser$');
+    expect(qaPhaserAlias?.replacement).toBe(PHASER_SLIM_ENTRY);
+
+    const qaPluginNames = (qaConfig.plugins ?? [])
+      .map((p) => (p && typeof p === 'object' && 'name' in p ? String(p.name) : ''))
+      .filter((name) => name.length > 0);
+    expect(qaPluginNames).toContain('ashtide-phaser-slim-internals');
+    const qaOptDeps = qaConfig.optimizeDeps as
+      | {
+          rolldownOptions?: {
+            plugins?: Array<{ name?: string }>;
+            transform?: { define?: Record<string, string> };
+          };
+        }
+      | undefined;
+    expect(qaOptDeps?.rolldownOptions?.transform?.define).toEqual(prodConfig.define);
+    expect(
+      (qaOptDeps?.rolldownOptions?.plugins ?? []).some(
+        (p) => p?.name === 'ashtide-phaser-slim-internals',
+      ),
+    ).toBe(true);
+
+    // [Audit-1ae443d · P2] Custom worktree root sets BOTH Vite top-level root AND phaser-slim.js alias
+    const altRoot = resolve(projectRoot, 'alt-worktree-check');
+    const altQa = createViteQaConfig('16810', altRoot);
+    expect(altQa.root).toBe(altRoot);
+    const altPhaserAlias = (
+      altQa.resolve?.alias as Array<{ find: RegExp | string; replacement: string }> | undefined
+    )?.find((entry) => entry.find instanceof RegExp && entry.find.source === '^phaser$');
+    expect(altPhaserAlias?.replacement).toBe(resolve(altRoot, 'tools/release/phaser-slim.js'));
 
     const fullConfig = createAshtideViteConfig({
       projectRoot,

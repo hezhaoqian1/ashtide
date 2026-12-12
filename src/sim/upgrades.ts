@@ -1,10 +1,12 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
-  ALL_CARD_BY_ID,
-  BATCH3A_CARD_BY_ID,
-  BATCH3B_CARD_BY_ID,
-  EXPANSION_CARD_BY_ID,
+  BATCH3A_EXPANSION_CARDS,
+  BATCH3B_EXPANSION_CARDS,
+  BATCH4A1_EXPANSION_CARDS,
+  BATCH4B1_EXPANSION_CARDS,
+  BATCH4B2_EXPANSION_CARDS,
   EXPANSION_UPGRADE_CARDS,
+  getAnyKnownCardDef,
   getCardVisualMeta,
   type AnyUpgradeCardDef,
   type ExpansionUpgradeCardDef,
@@ -16,6 +18,7 @@ import {
   generateFieldTuningOffer,
   getTideDraftKind,
   hasBuildBurnSource,
+  hasBuildStatusSource,
 } from '../data/draft.ts';
 import { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 import type {
@@ -29,6 +32,7 @@ import type {
 import {
   applyExpansionCardEffect,
   getOrCreateExpansionMods,
+  getSlagPlateTuningHealMultExpansion,
   isImplementedExpansionEffect,
 } from './cardsExpansion.ts';
 import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
@@ -50,11 +54,17 @@ export {
   EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getActiveSynergyPartners,
+  getAnyKnownCardDef,
   getCardVisualMeta,
 } from '../data/cardsExpansion.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 export { RULE_CARD_DRAFT_TIDES } from '../data/types.ts';
-export { canDraftCard, getTideDraftKind, hasBuildBurnSource } from '../data/draft.ts';
+export {
+  canDraftCard,
+  getTideDraftKind,
+  hasBuildBurnSource,
+  hasBuildStatusSource,
+} from '../data/draft.ts';
 
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
 export const FIELD_TUNING_CATEGORY = '野战整备' as const;
@@ -74,11 +84,15 @@ export const ONBOARDING_T1_TRAP_CARD_IDS: readonly string[] = Object.freeze([
   'ballistics-sniper-horizon',
   'chassis-gearshift-surge',
   'tide-glass-bounty',
+  'survival-trench-baffle',
+  'chassis-choke-bore-sabot',
 ]);
 
-const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set(
-  ONBOARDING_T1_TRAP_CARD_IDS,
-);
+const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set([
+  ...ONBOARDING_T1_TRAP_CARD_IDS,
+  'survival-thermal-shield-capacitor',
+  'survival-slag-plate-converter',
+]);
 
 const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'split_projectile',
@@ -318,6 +332,8 @@ export function registerUpgradeCards(
       }
     }
     getOrCreateExpansionMods(state).poolCardIds = uniqueIds;
+  } else if (state.expansionMods !== undefined) {
+    state.expansionMods.poolCardIds = [];
   }
 }
 
@@ -326,6 +342,10 @@ export function registerFieldTunings(
   tunings: readonly FieldTuningDef[],
 ): void {
   fieldTuningsRegistry.set(state, tunings);
+}
+
+function lookupKnownCardById(id: string): AnyUpgradeCardDef | undefined {
+  return getAnyKnownCardDef(id);
 }
 
 export function resolveRegisteredCardPool(
@@ -348,16 +368,7 @@ export function resolveRegisteredCardPool(
       if (typeof id !== 'string' || id.length === 0 || seen.has(id)) {
         continue;
       }
-      const def =
-        (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)
-          ? ALL_CARD_BY_ID[id]
-          : undefined) ??
-        (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id)
-          ? BATCH3A_CARD_BY_ID[id]
-          : undefined) ??
-        (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
-          ? BATCH3B_CARD_BY_ID[id]
-          : undefined);
+      const def = lookupKnownCardById(id);
       if (def !== undefined) {
         seen.add(id);
         reconstructed.push(def);
@@ -416,46 +427,14 @@ export function getOwnedTuningCount(state: SimState, tuningId: string): number {
   return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
 }
 
-const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set(
-  EXPANSION_UPGRADE_CARDS.map((card) => card.id),
-);
-
-const SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS: readonly string[] = [
-  'ballistics-gravity-tether',
-  'chassis-quench-discharge',
-  'chassis-slag-bleed-cooler',
-  'ballistics-skewer-rupture',
-  'ballistics-ember-detonator',
-  'ballistics-arc-conductor',
-  'ballistics-shred-resonance',
-  'ballistics-slag-mine-stake',
-];
-
-function hasBuildStatusSource(state: SimState, ctx: SimDraftContext): boolean {
-  if (ctx.turretId === 'cinderlob' || ctx.hasBurnSource) {
-    return true;
-  }
-  const em = state.expansionMods;
-  if (
-    state.cardMods.snareDurationSec > 0 ||
-    em?.hasQuenchDischarge === true ||
-    em?.hasSlagBleedCooler === true ||
-    em?.hasSkewerRupture === true ||
-    em?.hasEmberDetonator === true ||
-    em?.hasArcConductor === true ||
-    em?.hasShredResonance === true ||
-    em?.hasSlagMineStake === true
-  ) {
-    return true;
-  }
-  for (let i = 0; i < SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS.length; i += 1) {
-    const id = SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS[i]!;
-    if (ctx.ownedCardIds.has(id) || (ctx.ownedStacks.get(id) ?? 0) > 0) {
-      return true;
-    }
-  }
-  return false;
-}
+const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set([
+  ...EXPANSION_UPGRADE_CARDS.map((card) => card.id),
+  ...BATCH3A_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH3B_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH4A1_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH4B1_EXPANSION_CARDS.map((card) => card.id),
+  ...BATCH4B2_EXPANSION_CARDS.map((card) => card.id),
+]);
 
 interface SimDraftContext {
   readonly turretId: TurretId;
@@ -464,6 +443,7 @@ interface SimDraftContext {
   readonly ownedCardIds: Set<string>;
   readonly catalog: readonly AnyUpgradeCardDef[];
   readonly hasBurnSource: boolean;
+  readonly hasStatusSource: boolean;
 }
 
 function buildSimDraftContext(
@@ -497,16 +477,7 @@ function buildSimDraftContext(
       if (poolIds.has(appliedId)) {
         continue;
       }
-      const def =
-        (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
-          ? ALL_CARD_BY_ID[appliedId]
-          : undefined) ??
-        (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, appliedId)
-          ? BATCH3A_CARD_BY_ID[appliedId]
-          : undefined) ??
-        (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, appliedId)
-          ? BATCH3B_CARD_BY_ID[appliedId]
-          : undefined);
+      const def = lookupKnownCardById(appliedId);
       if (def !== undefined) {
         if (extraDefs === null) {
           extraDefs = [];
@@ -532,6 +503,22 @@ function buildSimDraftContext(
     state.expansionMods?.hasEmberDetonator === true ||
     state.expansionMods?.hasSlagMineStake === true ||
     hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds);
+  const em = state.expansionMods;
+  const hasStatusSource =
+    hasBurnSource ||
+    state.cardMods.snareDurationSec > 0 ||
+    em?.hasQuenchDischarge === true ||
+    em?.hasSlagBleedCooler === true ||
+    em?.hasSkewerRupture === true ||
+    em?.hasArcConductor === true ||
+    em?.hasShredResonance === true ||
+    em?.hasKilnDraftBellows === true ||
+    em?.hasTwinBeamFilament === true ||
+    ownedCardIds.has('tide-kiln-draft-bellows') ||
+    ownedCardIds.has('chassis-twin-beam-filament') ||
+    (ownedStacks.get('tide-kiln-draft-bellows') ?? 0) > 0 ||
+    (ownedStacks.get('chassis-twin-beam-filament') ?? 0) > 0 ||
+    hasBuildStatusSource(turretId, ownedStacks, catalog, ownedCardIds);
 
   return {
     turretId,
@@ -540,6 +527,7 @@ function buildSimDraftContext(
     ownedCardIds,
     catalog,
     hasBurnSource,
+    hasStatusSource,
   };
 }
 
@@ -556,7 +544,7 @@ function isCardEligible(
   if (!Number.isFinite(ctx.upcomingTide)) {
     return false;
   }
-  if (card.id === 'ballistics-slag-contagion' && !hasBuildStatusSource(state, ctx)) {
+  if (card.id === 'ballistics-slag-contagion' && !ctx.hasStatusSource) {
     return false;
   }
 
@@ -569,12 +557,12 @@ function isCardEligible(
     undefined,
     {
       hasBurnSource: ctx.hasBurnSource,
-      hasStatusSource: hasBuildStatusSource(state, ctx),
+      hasStatusSource: ctx.hasStatusSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
       canDraftCard: (candidate) =>
         isCardImplemented(candidate as AnyUpgradeCardDef) &&
-        (candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx)),
+        (candidate.id !== 'ballistics-slag-contagion' || ctx.hasStatusSource),
     },
   );
 }
@@ -609,21 +597,15 @@ export function countEligibleUpgrades(
     undefined,
     {
       hasBurnSource: ctx.hasBurnSource,
-      hasStatusSource: hasBuildStatusSource(state, ctx),
+      hasStatusSource: ctx.hasStatusSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
-      canDraftCard: (candidate) =>
-        candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
     },
   ).length;
 }
 
 function isExpansionCardId(cardId: string): boolean {
-  return (
-    Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId) ||
-    Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId) ||
-    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
-  );
+  return EXPANSION_CARD_ID_SET.has(cardId);
 }
 
 function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
@@ -650,17 +632,7 @@ function resolveCardArchetype(card: AnyUpgradeCardDef): string | undefined {
 }
 
 function lookupAnyKnownCardDef(cardId: string): AnyUpgradeCardDef | undefined {
-  return (
-    (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, cardId)
-      ? ALL_CARD_BY_ID[cardId]
-      : undefined) ??
-    (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId)
-      ? BATCH3A_CARD_BY_ID[cardId]
-      : undefined) ??
-    (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
-      ? BATCH3B_CARD_BY_ID[cardId]
-      : undefined)
-  );
+  return getAnyKnownCardDef(cardId);
 }
 
 function getSingleAppliedRuleCardId(
@@ -849,11 +821,11 @@ export function rollUpgradeChoices(
       undefined,
       {
         hasBurnSource: ctx.hasBurnSource,
-        hasStatusSource: hasBuildStatusSource(state, ctx),
+        hasStatusSource: ctx.hasStatusSource,
         ownedCardIds: ctx.ownedCardIds,
         allCards: ctx.catalog,
         canDraftCard: (candidate) =>
-          candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
+          candidate.id !== 'ballistics-slag-contagion' || ctx.hasStatusSource,
       },
     );
     const take = Math.min(targetCount, eligible.length);
@@ -1064,11 +1036,11 @@ export function rollUpgradeChoices(
       offerCount: targetCount,
       rng: { next: () => nextFloat(state) },
       hasBurnSource: ctx.hasBurnSource,
-      hasStatusSource: hasBuildStatusSource(state, ctx),
+      hasStatusSource: ctx.hasStatusSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
       canDraftCard: (candidate) =>
-        candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
+        candidate.id !== 'ballistics-slag-contagion' || ctx.hasStatusSource,
       recentOfferedCardIds,
       preferredCardIds,
       categoryBalanceMode: 'auto',
@@ -2031,7 +2003,9 @@ export function applyFieldTuning(
     }
 
     case 'hull_repair': {
-      const repair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
+      const baseRepair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
+      const tuningHealMult = getSlagPlateTuningHealMultExpansion(state);
+      const repair = tuningHealMult === 1 ? baseRepair : round2(baseRepair * tuningHealMult);
       if (state.hp > 0 && repair > 0) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
         state.hp = normalizeHp(state.hp + repair, safeMaxHp);
@@ -2048,7 +2022,10 @@ export function applyFieldTuning(
         maxHpMult === 1 ? bonus : Math.max(0, Math.round(bonus * maxHpMult));
       state.maxHp = round2(prevMaxHp + scaledBonus);
       const realizedGain = Math.max(0, state.maxHp - prevMaxHp);
-      const healAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
+      const baseHealAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
+      const tuningHealMult = getSlagPlateTuningHealMultExpansion(state);
+      const healAmount =
+        tuningHealMult === 1 ? baseHealAmount : round2(baseHealAmount * tuningHealMult);
       if (state.hp > 0 && healAmount > 0) {
         state.hp = normalizeHp(state.hp + healAmount, state.maxHp);
       }

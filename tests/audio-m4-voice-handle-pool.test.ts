@@ -1258,13 +1258,26 @@ describe('M4.1-B Zero-GC Voice Record Object Pooling', () => {
       for (let i = 0; i < futureOscs.length; i += 1) {
         expect(futureOscs[i]!.stoppedAt).toBeGreaterThanOrEqual(futureOscs[i]!.startedAt ?? 0);
       }
+      let activeClimaxGains = 0;
+      let futureClimaxGains = 0;
       for (let i = 0; i < climaxGains.length; i += 1) {
         const ops = climaxGains[i]!.gain.ops;
-        expect(ops[ops.length - 3]!.op).toBe('cancel');
-        expect(ops[ops.length - 2]!.op).toBe('set');
-        expect(ops[ops.length - 1]!.op).toBe('lin');
-        expect(ops[ops.length - 1]!.value).toBe(0);
+        if (ops[0]!.time > fadeStart) {
+          futureClimaxGains += 1;
+          expect(ops[ops.length - 2]!.op).toBe('cancel');
+          expect(ops[ops.length - 1]!.op).toBe('set');
+          expect(ops[ops.length - 1]!.value).toBe(0);
+        } else {
+          activeClimaxGains += 1;
+          expect(ops[ops.length - 3]!.op).toBe('cancel');
+          expect(ops[ops.length - 2]!.op).toBe('set');
+          expect(ops[ops.length - 2]!.value).toBeGreaterThanOrEqual(0.0001);
+          expect(ops[ops.length - 1]!.op).toBe('lin');
+          expect(ops[ops.length - 1]!.value).toBe(0);
+        }
       }
+      expect(activeClimaxGains).toBeGreaterThan(0);
+      expect(futureClimaxGains).toBeGreaterThan(0);
 
       // After fade expires, all 13 source slots on climaxHandle are completely nulled!
       ctx.advanceTime(0.01);

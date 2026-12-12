@@ -2527,6 +2527,90 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
 
       engine.dispose();
     });
+
+    it('[Red-Team Finding #1 & #5] rescans sim.ashers on stepSim frames that trigger hitstop (immediate M5.11 boss form escalation), resets musicStateScratch on startNewRun, and uses 90-tick Endless warning lead', () => {
+      const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
+      const extra = s as unknown as {
+        musicStateScratch: {
+          activeBossId: string | null;
+          activeBossForm: 1 | 2 | 3;
+          activeBossHpRatio: number;
+          combatIntensity: number;
+          bossWarningActive: boolean;
+          bossWarningProgress: number;
+        };
+        hitstopController: { trigger(kind: 'crit' | 'overheat' | 'boss_kill'): void; isFrozen: boolean };
+        startNewRun(seed: number): void;
+        syncAdaptiveMusic(): void;
+      };
+
+      let lastInput: MusicStateInput | null = null;
+      const origUpdate = soundEngine.updateMusic.bind(soundEngine);
+      vi.spyOn(soundEngine, 'updateMusic').mockImplementation((state, nowSec) => {
+        lastInput = { ...state };
+        origUpdate(state, nowSec);
+      });
+
+      // 1. Seed Form-1 Ironspine Boss in combat so hasMusicAsherScan = true and music enters 'boss' form 1
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.tideState.pendingSpawns = [];
+      const boss = makeBossAsher(7701, {
+        tidebringerId: 'tidebringer-ironspine',
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        formIndex: 1,
+        hp: 650,
+        maxHp: 1000,
+      });
+      s.sim.ashers = [boss];
+      audioCtx.currentTime = 1.0;
+      scene.update(16, 16);
+      expect(soundEngine.getMusicTelemetry().mode).toBe('boss');
+      expect(soundEngine.getMusicTelemetry().bossForm).toBe(1);
+
+      // 2. On the next update() frame, a real stepSim tick runs (dt=20ms >= FIXED_DT_MS),
+      //    mutates boss.formIndex -> 2 AND triggers hitstop (e.g. crit/boss_phase_change freeze on same frame)!
+      boss.formIndex = 2;
+      boss.hp = 520;
+      // Inject a crit projectile hit on the boss to trigger real crit hitstop during consumeSimEvents, OR trigger hitstop inside consumeSimEvents
+      const origConsume = (s as unknown as { consumeSimEvents(ev: unknown[]): void }).consumeSimEvents.bind(s);
+      vi.spyOn(s as unknown as { consumeSimEvents(ev: unknown[]): void }, 'consumeSimEvents').mockImplementation((ev: unknown[]) => {
+        origConsume(ev);
+        extra.hitstopController.trigger('crit');
+      });
+
+      audioCtx.currentTime = 1.05;
+      scene.update(36, 20);
+
+      // MUST rescan sim.ashers on the stepSim frame even though hitstop froze on the same frame!
+      expect(extra.hitstopController.isFrozen).toBe(true);
+      expect(lastInput!.activeBossForm).toBe(2);
+      expect(soundEngine.getMusicTelemetry().bossForm).toBe(2);
+
+      // 3. startNewRun() MUST immediately clear stale musicStateScratch boss fields
+      extra.startNewRun(4242);
+      expect(extra.musicStateScratch.activeBossId).toBeNull();
+      expect(extra.musicStateScratch.activeBossForm).toBe(1);
+      expect(extra.musicStateScratch.combatIntensity).toBe(0);
+
+      // 4. Endless Boss Tide 25 uses 90-tick warning lead (not 120-tick): at 90 ticks left progress === 0, at 45 ticks left progress === 0.5
+      s.sim.phase = 'combat';
+      s.sim.tide = 25;
+      s.sim.ashers = [];
+      s.sim.tideState.pendingSpawns = [];
+      s.sim.tideState.bossWarningTicksLeft = 90;
+      s.sim.tideState.bossWarningName = '';
+      extra.syncAdaptiveMusic();
+      expect(lastInput!.bossWarningActive).toBe(true);
+      expect(lastInput!.bossWarningProgress).toBeCloseTo(0, 5);
+
+      s.sim.tideState.bossWarningTicksLeft = 45;
+      extra.syncAdaptiveMusic();
+      expect(lastInput!.bossWarningProgress).toBeCloseTo(0.5, 5);
+
+      scene.events.emit('shutdown');
+    });
   });
 
   // ==========================================================================

@@ -55,8 +55,8 @@ function makeHealthyInventory(): ArtifactEntry[] {
     },
     {
       relativePath: 'assets/phaser-engine-BSKByo2A.js',
-      bytes: 354_758,
-      gzipBytes: 93_358,
+      bytes: 347_947,
+      gzipBytes: 92_001,
       sha256: '4'.repeat(64),
     },
     {
@@ -133,14 +133,14 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(5);
-      expect(report.totalRawBytes).toBe(2_527_164);
-      expect(report.totalGzipBytes).toBe(705_358);
+      expect(report.totalRawBytes).toBe(2_520_353);
+      expect(report.totalGzipBytes).toBe(704_001);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
         path: 'assets/phaser-engine-BSKByo2A.js',
-        bytes: 354_758,
-        gzipBytes: 93_358,
+        bytes: 347_947,
+        gzipBytes: 92_001,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -207,8 +207,9 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4A Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 360 KiB guardrail
+      // 1b. Regressing to Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 346 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4A-Batch2', 355_219, 93_360],
         ['Round-4A-Batch1', 372_476, 98_400],
         ['Round-3', 394_093, 105_993],
         ['Round-2', 455_530, 121_500],
@@ -228,6 +229,18 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
           regressedPhaserReport.violations.some((v) => v.includes('Phaser engine chunk')),
         ).toBe(true);
       }
+
+      // 1c. [Audit R84 P2 #6] Tightened 12 KiB index.html ceiling catches unminified/bloated HTML (~13 KiB)
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxIndexHtmlBytes).toBe(12 * 1024);
+      const bloatedHtmlInv = makeHealthyInventory().map((e) =>
+        e.relativePath === 'index.html' ? { ...e, bytes: 13 * 1024, gzipBytes: 5_000 } : e,
+      );
+      const bloatedHtmlReport = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: bloatedHtmlInv,
+      });
+      expect(bloatedHtmlReport.ok).toBe(false);
+      expect(bloatedHtmlReport.violations.some((v) => v.includes('index.html'))).toBe(true);
 
       // 2. [Finding #2a & P3] Non-JS decoy (.js.map) and empty-hash (phaser-engine-.js) MUST NOT satisfy required-chunks or phaser-engine-chunk
       const decoyInventory = makeHealthyInventory().filter(
@@ -255,21 +268,25 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(decoyReport.violations.some((v) => v.includes('Missing required phaser-engine JS chunk'))).toBe(true);
       expect(decoyReport.violations.some((v) => v.includes('assets/phaser-engine-'))).toBe(true);
 
-      // 3. [Finding #2b] Split/duplicate phaser-engine chunks MUST be summed against maxPhaserChunkBytes
+      // 3. [Finding #2b & Audit R84 P1 #3] Split/duplicate phaser-engine chunks MUST be summed against maxPhaserChunkBytes
+      // Each individual split chunk MUST stay below maxPhaserChunkBytes so the test fails if summing regresses
+      const splitEachBytes = 200 * 1024;
+      expect(splitEachBytes).toBeLessThan(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes);
+      expect(splitEachBytes * 2).toBeGreaterThan(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes);
       const splitPhaserInventory = makeHealthyInventory().filter(
         (e) => !e.relativePath.startsWith('assets/phaser-engine-'),
       );
       splitPhaserInventory.push(
         {
           relativePath: 'assets/phaser-engine-Aa11Bb22.js',
-          bytes: 400 * 1024,
-          gzipBytes: 100_000,
+          bytes: splitEachBytes,
+          gzipBytes: 52_000,
           sha256: '7'.repeat(64),
         },
         {
           relativePath: 'assets/phaser-engine-Cc33Dd44.js',
-          bytes: 400 * 1024,
-          gzipBytes: 100_000,
+          bytes: splitEachBytes,
+          gzipBytes: 52_000,
           sha256: '8'.repeat(64),
         },
       );
@@ -279,7 +296,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       });
       expect(splitReport.ok).toBe(false);
       expect(splitReport.phaserChunk?.chunkCount).toBe(2);
-      expect(splitReport.phaserChunk?.bytes).toBe(800 * 1024);
+      expect(splitReport.phaserChunk?.bytes).toBe(splitEachBytes * 2);
       expect(splitReport.violations.some((v) => v.includes('across 2 file(s)'))).toBe(true);
 
       // 4. [Finding #2c] Nested JS chunk under assets/chunks/ exceeding 1024 KiB MUST fail largest-js-chunk
@@ -443,8 +460,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-1.7, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(0.1, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-2.0, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-0.1, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>

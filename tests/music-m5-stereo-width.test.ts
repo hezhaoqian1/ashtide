@@ -1062,11 +1062,11 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
       }
     });
 
-    it('keeps Armory drones and Boss Warning low pulses strictly centered (0 panners)', () => {
+    it('keeps Armory drones and Boss Warning core/low pulses strictly centered (0 panners) while confining boss_warning panners to M5.12 high-frequency layers', () => {
       const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
       const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
 
-      let t = stepSimulation(
+      const t = stepSimulation(
         engine,
         ctx,
         masterGain,
@@ -1076,6 +1076,15 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
         0,
         2.0,
       );
+
+      // 1. Armory phase: all Armory oscillators + pink noise MUST remain strictly centered (0 panners)
+      expect(ctx.oscillators.length).toBeGreaterThan(0);
+      expect(ctx.bufferSources.length).toBeGreaterThan(0);
+      expect(ctx.panners.length).toBe(0);
+
+      const oscBeforeWarn = ctx.oscillators.length;
+      const bufBeforeWarn = ctx.bufferSources.length;
+
       stepSimulation(
         engine,
         ctx,
@@ -1092,10 +1101,84 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
         1.5,
       );
 
-      expect(ctx.oscillators.length).toBeGreaterThan(4);
-      expect(ctx.panners.length).toBe(0);
+      const warnOscs = ctx.oscillators.slice(oscBeforeWarn);
+      const warnBufs = ctx.bufferSources.slice(bufBeforeWarn);
+      expect(warnOscs.length).toBeGreaterThan(4);
+
+      // 2. Boss Warning core/low pulses (< 180Hz and all unfiltered core saw/tri/square pulses): strictly 0 panners
+      let corePulseCount = 0;
+      const accountedPanners = new Set<MockStereoPannerNode>();
+      for (const osc of warnOscs) {
+        const startHz = getOscStartHz(osc);
+        const filter = getVoiceFilter(osc);
+        const panner = getVoicePanner(osc);
+        if (startHz < 180 || filter === null) {
+          corePulseCount += 1;
+          expect(panner).toBeNull();
+        } else {
+          // M5.12 high-frequency filtered metallic pulse (>= 440Hz, |pan| <= 0.28)
+          expect(osc.type).toBe('sawtooth');
+          expect(filter.type).toBe('bandpass');
+          expect(startHz).toBeGreaterThanOrEqual(440 - 1e-6);
+          if (panner !== null) {
+            expect(Math.abs(panner.pan.value)).toBeLessThanOrEqual(0.28 + 1e-9);
+            accountedPanners.add(panner);
+          }
+        }
+      }
+      expect(corePulseCount).toBeGreaterThan(4);
+
+      // 3. Boss Warning noise swells: any panner belongs strictly to M5.12 >= 380Hz bandpass swell with |pan| <= 0.28
+      for (const src of warnBufs) {
+        const filter = getVoiceFilter(src);
+        const panner = getVoicePanner(src);
+        expect(filter).not.toBeNull();
+        expect(filter!.type).toBe('bandpass');
+        const filterStartHz = filter!.frequency.ops[0]?.value ?? filter!.frequency.value;
+        expect(filterStartHz).toBeGreaterThanOrEqual(380 - 1e-6);
+        if (panner !== null) {
+          expect(Math.abs(panner.pan.value)).toBeLessThanOrEqual(0.28 + 1e-9);
+          accountedPanners.add(panner);
+        }
+      }
+
+      expect(ctx.panners.length).toBeGreaterThan(0);
+      expect(accountedPanners.size).toBe(ctx.panners.length);
       expect(ctx.violations).toEqual([]);
       engine.dispose();
+
+      // 4. spatialPanEnabled: false collapses all Armory + boss_warning voices to 0 panners
+      const hMono = createHarness();
+      const eMono = new ProceduralMusicEngine({ musicVolume: 0.5, spatialPanEnabled: false });
+      const tMono = stepSimulation(
+        eMono,
+        hMono.ctx,
+        hMono.masterGain,
+        hMono.whiteBuf,
+        hMono.pinkBuf,
+        makeState({ armoryOpen: true }),
+        0,
+        2.0,
+      );
+      stepSimulation(
+        eMono,
+        hMono.ctx,
+        hMono.masterGain,
+        hMono.whiteBuf,
+        hMono.pinkBuf,
+        makeState({
+          phase: 'boss_intro',
+          tide: 5,
+          bossWarningActive: true,
+          bossWarningProgress: 0.85,
+        }),
+        tMono,
+        1.5,
+      );
+      expect(hMono.ctx.oscillators.length).toBeGreaterThan(4);
+      expect(hMono.ctx.panners.length).toBe(0);
+      expect(hMono.ctx.violations).toEqual([]);
+      eMono.dispose();
     });
 
     it('spreads Tide Recede upper dawn chord (>= 180Hz) while strictly keeping all < 180Hz fundamentals mono center across Tide Recede, Victory, and Defeat', () => {

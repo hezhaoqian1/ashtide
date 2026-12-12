@@ -1278,4 +1278,178 @@ describe('R61 Canvas2D & SimAdapter Fixes', () => {
       }
     }
   });
+
+  it('[R21-AUD-1/2] clears overflowAnchors between ticks in populateAdapterKillFallback and guards prototype tidebringerId in toRenderSnapshot', () => {
+    const adapter = createSimPresentationAdapter();
+    // Tick 1: kill targetId 70000 (>= 65536 flat table cap -> overflowAnchors) WITH a same-tick hit
+    // so needsAnchors=true and populateAdapterKillFallback actively populates overflowAnchors.
+    const tick1Out = adapter.toRenderEvents([
+      {
+        type: 'kill',
+        tick: 1,
+        targetId: 70000,
+        kind: 'ash-dragger',
+        x: 111,
+        y: 222,
+        radius: 19,
+        angle: -1.5,
+        overkillDamage: 0,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: 10,
+      },
+      {
+        type: 'hit',
+        tick: 1,
+        targetId: 70000,
+        x: 112,
+        y: 223,
+        damage: 10,
+        shieldDamage: 0,
+        hpDamage: 10,
+        armorMitigated: 0,
+        hardness: 0.1,
+        flashMs: 80,
+        isCrit: false,
+        piercedCount: 0,
+        angle: -1.5,
+      },
+    ]);
+    expect(tick1Out[1]).toMatchObject({ type: 'hit', targetId: '70000', entityX: 111, entityY: 222, entityRadius: 19 });
+    // Tick 2: kill targetId 70001 at (333, 444, r=25) + stray hit for stale 70000
+    const tick2Out = adapter.toRenderEvents([
+      {
+        type: 'kill',
+        tick: 2,
+        targetId: 70001,
+        kind: 'ash-dragger',
+        x: 333,
+        y: 444,
+        radius: 25,
+        angle: -1.5,
+        overkillDamage: 0,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: 10,
+      },
+      {
+        type: 'hit',
+        tick: 2,
+        targetId: 70000,
+        x: 12,
+        y: 34,
+        damage: 10,
+        shieldDamage: 0,
+        hpDamage: 10,
+        armorMitigated: 0,
+        hardness: 0.1,
+        flashMs: 80,
+        isCrit: false,
+        piercedCount: 0,
+        angle: -1.5,
+      },
+      {
+        type: 'hit',
+        tick: 2,
+        targetId: 70001,
+        x: 334,
+        y: 445,
+        damage: 10,
+        shieldDamage: 0,
+        hpDamage: 10,
+        armorMitigated: 0,
+        hardness: 0.1,
+        flashMs: 80,
+        isCrit: false,
+        piercedCount: 0,
+        angle: -1.5,
+      },
+    ]);
+    // Stale 70000 must neither alias 70001's (333, 444, 25) nor leak Tick-1's (111, 222, 19)
+    const staleHit = tick2Out[1]!;
+    expect(staleHit.type).toBe('hit');
+    if (staleHit.type === 'hit') {
+      expect(staleHit.entityX).toBeUndefined();
+      expect(staleHit.entityY).toBeUndefined();
+      expect(staleHit.entityRadius).toBeUndefined();
+    }
+    // Current-tick 70001 still resolves cleanly
+    expect(tick2Out[2]).toMatchObject({ type: 'hit', targetId: '70001', entityX: 333, entityY: 444, entityRadius: 25 });
+
+    // [R21-AUD-2] Prototype tidebringerId ('toString') must NOT throw in toRenderSnapshot
+    const protoState = createSimState(2102);
+    protoState.ashers = [
+      makeSimAsher(9001, 'tidebringer-ashencrown', 'warden', {
+        isBoss: true,
+        formIndex: 1,
+        entranceComplete: true,
+        tidebringerId: 'toString' as unknown as Asher['tidebringerId'],
+      }),
+    ];
+    expect(() => adapter.toRenderSnapshot(protoState)).not.toThrow();
+    const snap = adaptSimStateToRenderSnapshot(protoState);
+    expect(snap.enemies[0]?.activeRuleOverride).toBeNull();
+    expect(snap.enemies[0]?.deathTier).toBeUndefined();
+  });
+
+  it('[R23-AUD-1] CanvasRenderer guards unknown/prototype enemy.kind, non-finite slag-aegis shield, and huge road midpoint overflow', () => {
+    const pipe = new FeedbackPipeline({
+      accessibility: { flashEnabled: false, flashIntensity: 0, shakeEnabled: false, shakeIntensity: 0 },
+    });
+    const renderer = new CanvasRenderer();
+
+    // 1. Unknown and Object.prototype enemy.kind must NOT throw TypeError or pass undefined fillStyle
+    for (const badKind of ['unknown-kind', 'toString', 'constructor'] as const) {
+      const spy = createClipAwareCanvasSpy();
+      const badEnemy = makeEnemy({ id: `bad-${badKind}`, kind: badKind as unknown as EnemyArchetype });
+      expect(() =>
+        renderer.render(spy.ctx, makeWorldSnapshot([badEnemy]), pipe, {
+          showMinimalHud: false,
+          showAimReticle: false,
+          showEnemyBars: false,
+          dtMs: 16,
+        }),
+      ).not.toThrow();
+      expect(spy.getSaveDepth()).toBe(0);
+      expect(spy.getNanCalls()).toBe(0);
+      expect(spy.ops.every((op) => typeof op.color === 'string' && op.color.length > 0)).toBe(true);
+    }
+
+    // 2. slag-aegis with shield = +Infinity must match shattered amber rim (NOT cyan aegis rim)
+    const infAegis = makeEnemy({
+      id: 'inf-aegis',
+      kind: 'armored',
+      species: 'slag-aegis',
+      shield: Number.POSITIVE_INFINITY,
+      maxShield: 155,
+    });
+    const zeroAegis = makeEnemy({
+      id: 'zero-aegis',
+      kind: 'armored',
+      species: 'slag-aegis',
+      shield: 0,
+      maxShield: 155,
+    });
+    const infOps = renderEnemyOps(infAegis, pipe).enemyOps.map((o) => ({ op: o.op, color: o.color }));
+    const zeroOps = renderEnemyOps(zeroAegis, pipe).enemyOps.map((o) => ({ op: o.op, color: o.color }));
+    expect(infOps).toEqual(zeroOps);
+
+    // 3. Huge finite road coordinates (1e308..1.5e308) must NOT produce non-finite midpoint calls
+    for (const orientation of ['vertical', 'horizontal'] as const) {
+      const spy = createClipAwareCanvasSpy();
+      const hugeSnap: RenderWorldSnapshot = {
+        ...makeWorldSnapshot([]),
+        road: { left: 1e308, right: 1.5e308, top: 1e308, bottom: 1.5e308, orientation },
+      };
+      renderer.render(spy.ctx, hugeSnap, pipe, {
+        showMinimalHud: false,
+        showAimReticle: false,
+        showEnemyBars: false,
+        dtMs: 16,
+      });
+      expect(spy.getNanCalls(), `[R23-AUD-1] ${orientation} huge road midpoint must stay finite`).toBe(0);
+    }
+  });
 });

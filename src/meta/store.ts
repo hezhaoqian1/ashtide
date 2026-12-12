@@ -25,6 +25,7 @@ import {
   META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
   canRetryMirrorOverFutureBackup,
+  computeNewMetaPurchaseCatalogCost,
   createDefaultMetaSaveData,
   ensureFutureBackupArchived,
   getBrowserMetaStorage,
@@ -1786,15 +1787,12 @@ export class MetaProgressionStore {
         };
       }
       const isOwnBootFutureBackup =
+        !this.bootPrimaryReadFailed &&
         this.loadStatus === 'recovered_from_backup' &&
         this.lastSyncedBackupRaw !== null &&
         rawBackup !== null &&
         rawBackup === this.lastSyncedBackupRaw;
-      if (
-        isOwnBootFutureBackup &&
-        !this.bootPrimaryReadFailed &&
-        rawPrimary === this.lastSyncedBackupRaw
-      ) {
+      if (isOwnBootFutureBackup && rawPrimary === this.lastSyncedBackupRaw) {
         this.readError = null;
         this.bootPrimaryReadFailed = false;
         this.externalFutureVersion = null;
@@ -2476,7 +2474,14 @@ export class MetaProgressionStore {
       !salvaged.hasValidSelectedTurret ||
       salvagedStrictlyOlder ||
       (hadVerifiedState && !salvagedStrictlyNewer);
-    const nextAsh = keepLocalAsh ? localRef.ash : merged.ash;
+    const nextAsh = keepLocalAsh
+      ? localRef.ash
+      : merged.ash < localRef.ash
+        ? Math.max(
+            merged.ash,
+            Math.max(0, localRef.ash - computeNewMetaPurchaseCatalogCost(localRef, salvaged.data)),
+          )
+        : merged.ash;
     const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
     const nextSelectedTurretId =
       keepLocalSelected && merged.unlockedTurretIds.includes(localRef.selectedTurretId)

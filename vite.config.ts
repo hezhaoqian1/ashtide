@@ -102,61 +102,28 @@ export const PHASER_SLIM_GEOM_TRIANGLE = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-geom-triangle.cjs',
 );
+export const PHASER_SLIM_GEOM_RECTANGLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-geom-rectangle.cjs',
+);
+export const PHASER_SLIM_COLOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-color.cjs',
+);
+export const PHASER_SLIM_VALUE_TO_COLOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-value-to-color.cjs',
+);
+export const PHASER_SLIM_POST_PIPELINE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-post-pipeline.cjs',
+);
+export const PHASER_SLIM_MAP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-map.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
-const PHASER_SLIM_INTERNAL_SPECIFIER_REGEX =
-  /(?:^|\/)(?:PipelineManager|FX|DynamicTexture|GenerateTexture|AnimationManager|Matrix4|Video|Audio|DebugHeader|Mask|DataManager|CacheManager|KeyCombo|WebGLSnapshot|CanvasSnapshot|Circle|Ellipse|Triangle|Contains|(?:parsers|math|effects|components|array)(?:\/index)?)(?:\.js)?\/?$/;
-const PHASER_INTERNAL_PIPELINE_MANAGER_SUFFIX =
-  '/node_modules/phaser/src/renderer/webgl/PipelineManager.js';
-const PHASER_INTERNAL_FX_COMPONENT_SUFFIX =
-  '/node_modules/phaser/src/gameobjects/components/FX.js';
-const PHASER_INTERNAL_TEXTURE_PARSERS_SUFFIX =
-  '/node_modules/phaser/src/textures/parsers/index.js';
-const PHASER_INTERNAL_DYNAMIC_TEXTURE_SUFFIX =
-  '/node_modules/phaser/src/textures/DynamicTexture.js';
-const PHASER_INTERNAL_GENERATE_TEXTURE_SUFFIX =
-  '/node_modules/phaser/src/create/GenerateTexture.js';
-const PHASER_INTERNAL_ANIMATION_MANAGER_SUFFIX =
-  '/node_modules/phaser/src/animations/AnimationManager.js';
-const PHASER_INTERNAL_MATH_INDEX_SUFFIX =
-  '/node_modules/phaser/src/math/index.js';
-const PHASER_INTERNAL_CAMERA_EFFECTS_SUFFIX =
-  '/node_modules/phaser/src/cameras/2d/effects/index.js';
-const PHASER_INTERNAL_MATRIX4_SUFFIX =
-  '/node_modules/phaser/src/math/Matrix4.js';
-const PHASER_INTERNAL_DEVICE_VIDEO_SUFFIX =
-  '/node_modules/phaser/src/device/Video.js';
-const PHASER_INTERNAL_DEVICE_AUDIO_SUFFIX =
-  '/node_modules/phaser/src/device/Audio.js';
-const PHASER_INTERNAL_DEBUG_HEADER_SUFFIX =
-  '/node_modules/phaser/src/core/DebugHeader.js';
-const PHASER_INTERNAL_COMPONENTS_INDEX_SUFFIX =
-  '/node_modules/phaser/src/gameobjects/components/index.js';
-const PHASER_INTERNAL_MASK_COMPONENT_SUFFIX =
-  '/node_modules/phaser/src/gameobjects/components/Mask.js';
-const PHASER_INTERNAL_ARRAY_UTILS_SUFFIX =
-  '/node_modules/phaser/src/utils/array/index.js';
-const PHASER_INTERNAL_DATA_MANAGER_SUFFIX =
-  '/node_modules/phaser/src/data/DataManager.js';
-const PHASER_INTERNAL_CACHE_MANAGER_SUFFIX =
-  '/node_modules/phaser/src/cache/CacheManager.js';
-const PHASER_INTERNAL_KEY_COMBO_SUFFIX =
-  '/node_modules/phaser/src/input/keyboard/combo/KeyCombo.js';
-const PHASER_INTERNAL_WEBGL_SNAPSHOT_SUFFIX =
-  '/node_modules/phaser/src/renderer/snapshot/WebGLSnapshot.js';
-const PHASER_INTERNAL_CANVAS_SNAPSHOT_SUFFIX =
-  '/node_modules/phaser/src/renderer/snapshot/CanvasSnapshot.js';
-const PHASER_INTERNAL_GEOM_CIRCLE_SUFFIX =
-  '/node_modules/phaser/src/geom/circle/Circle.js';
-const PHASER_INTERNAL_GEOM_CIRCLE_CONTAINS_SUFFIX =
-  '/node_modules/phaser/src/geom/circle/Contains.js';
-const PHASER_INTERNAL_GEOM_ELLIPSE_SUFFIX =
-  '/node_modules/phaser/src/geom/ellipse/Ellipse.js';
-const PHASER_INTERNAL_GEOM_ELLIPSE_CONTAINS_SUFFIX =
-  '/node_modules/phaser/src/geom/ellipse/Contains.js';
-const PHASER_INTERNAL_GEOM_TRIANGLE_SUFFIX =
-  '/node_modules/phaser/src/geom/triangle/Triangle.js';
-const PHASER_INTERNAL_GEOM_TRIANGLE_CONTAINS_SUFFIX =
-  '/node_modules/phaser/src/geom/triangle/Contains.js';
+const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
 export const PHASER_SLIM_DEFINES: Readonly<Record<string, string>> = Object.freeze({
   'typeof CANVAS_RENDERER': 'true',
@@ -321,157 +288,144 @@ function normalizePosixModulePath(rawPath: string): string {
   return rawPath.replace(/\\/g, '/').split('?', 1)[0] ?? '';
 }
 
+function normalizePosixSubpath(rawPath: string): string {
+  const parts = rawPath.split('/');
+  const stack: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i]!;
+    if (seg === '' || seg === '.') {
+      continue;
+    }
+    if (seg === '..') {
+      if (stack.length === 0 || stack[stack.length - 1] === '..') {
+        stack.push('..');
+      } else {
+        stack.pop();
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+  return stack.join('/');
+}
+
+function getPosixDirname(subpath: string): string {
+  const lastSlash = subpath.lastIndexOf('/');
+  return lastSlash < 0 ? '' : subpath.slice(0, lastSlash);
+}
+
 export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROOT): Plugin {
-  const slimPipelineManager = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-pipeline-manager.cjs',
-  );
-  const slimFxStub = resolve(projectRoot, 'tools/release/phaser-slim-fx-stub.cjs');
-  const slimTextureParsers = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-texture-parsers.cjs',
-  );
-  const slimDynamicTextureStub = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-dynamic-texture-stub.cjs',
-  );
-  const slimGenerateTextureStub = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-generate-texture-stub.cjs',
-  );
-  const slimAnimationManager = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-animation-manager.cjs',
-  );
-  const slimMath = resolve(projectRoot, 'tools/release/phaser-slim-math.cjs');
-  const slimCameraEffects = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-camera-effects.cjs',
-  );
-  const slimMatrix4 = resolve(projectRoot, 'tools/release/phaser-slim-matrix4.cjs');
-  const slimDeviceVideo = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-device-video.cjs',
-  );
-  const slimDeviceAudio = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-device-audio.cjs',
-  );
-  const slimDebugHeader = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-debug-header.cjs',
-  );
-  const slimComponentsIndex = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-components-index.cjs',
-  );
-  const slimMask = resolve(projectRoot, 'tools/release/phaser-slim-mask.cjs');
-  const slimArrayUtils = resolve(projectRoot, 'tools/release/phaser-slim-array-utils.cjs');
-  const slimDataManager = resolve(projectRoot, 'tools/release/phaser-slim-data-manager.cjs');
-  const slimCacheManager = resolve(projectRoot, 'tools/release/phaser-slim-cache-manager.cjs');
-  const slimKeyCombo = resolve(projectRoot, 'tools/release/phaser-slim-key-combo.cjs');
-  const slimSnapshotStub = resolve(projectRoot, 'tools/release/phaser-slim-snapshot-stub.cjs');
-  const slimGeomCircle = resolve(projectRoot, 'tools/release/phaser-slim-geom-circle.cjs');
-  const slimGeomEllipse = resolve(projectRoot, 'tools/release/phaser-slim-geom-ellipse.cjs');
-  const slimGeomTriangle = resolve(projectRoot, 'tools/release/phaser-slim-geom-triangle.cjs');
+  const resolveSlimTarget = (relPath: string): string =>
+    normalizePosixModulePath(resolve(projectRoot, relPath));
+  const slimToolsDirPrefix = `${normalizePosixModulePath(resolve(projectRoot, 'tools/release'))}/`;
+  const slimToolsDirPrefixLower = slimToolsDirPrefix.toLowerCase();
+  const isWin32 = process.platform === 'win32';
+  const SLIM_RELATIVE_CJS_RE = /^\.\/phaser-slim-[a-z0-9-]+\.cjs$/;
+
+  const slimPipelineManager = resolveSlimTarget('tools/release/phaser-slim-pipeline-manager.cjs');
+  const slimFxStub = resolveSlimTarget('tools/release/phaser-slim-fx-stub.cjs');
+  const slimTextureParsers = resolveSlimTarget('tools/release/phaser-slim-texture-parsers.cjs');
+  const slimDynamicTextureStub = resolveSlimTarget('tools/release/phaser-slim-dynamic-texture-stub.cjs');
+  const slimGenerateTextureStub = resolveSlimTarget('tools/release/phaser-slim-generate-texture-stub.cjs');
+  const slimAnimationManager = resolveSlimTarget('tools/release/phaser-slim-animation-manager.cjs');
+  const slimMath = resolveSlimTarget('tools/release/phaser-slim-math.cjs');
+  const slimCameraEffects = resolveSlimTarget('tools/release/phaser-slim-camera-effects.cjs');
+  const slimMatrix4 = resolveSlimTarget('tools/release/phaser-slim-matrix4.cjs');
+  const slimDeviceVideo = resolveSlimTarget('tools/release/phaser-slim-device-video.cjs');
+  const slimDeviceAudio = resolveSlimTarget('tools/release/phaser-slim-device-audio.cjs');
+  const slimDebugHeader = resolveSlimTarget('tools/release/phaser-slim-debug-header.cjs');
+  const slimComponentsIndex = resolveSlimTarget('tools/release/phaser-slim-components-index.cjs');
+  const slimMask = resolveSlimTarget('tools/release/phaser-slim-mask.cjs');
+  const slimArrayUtils = resolveSlimTarget('tools/release/phaser-slim-array-utils.cjs');
+  const slimDataManager = resolveSlimTarget('tools/release/phaser-slim-data-manager.cjs');
+  const slimCacheManager = resolveSlimTarget('tools/release/phaser-slim-cache-manager.cjs');
+  const slimKeyCombo = resolveSlimTarget('tools/release/phaser-slim-key-combo.cjs');
+  const slimSnapshotStub = resolveSlimTarget('tools/release/phaser-slim-snapshot-stub.cjs');
+  const slimGeomCircle = resolveSlimTarget('tools/release/phaser-slim-geom-circle.cjs');
+  const slimGeomEllipse = resolveSlimTarget('tools/release/phaser-slim-geom-ellipse.cjs');
+  const slimGeomTriangle = resolveSlimTarget('tools/release/phaser-slim-geom-triangle.cjs');
+  const slimGeomRectangle = resolveSlimTarget('tools/release/phaser-slim-geom-rectangle.cjs');
+  const slimColor = resolveSlimTarget('tools/release/phaser-slim-color.cjs');
+  const slimValueToColor = resolveSlimTarget('tools/release/phaser-slim-value-to-color.cjs');
+  const slimPostPipeline = resolveSlimTarget('tools/release/phaser-slim-post-pipeline.cjs');
+  const slimMap = resolveSlimTarget('tools/release/phaser-slim-map.cjs');
+
+  const slimTargetMap = new Map<string, string>([
+    ['renderer/webgl/PipelineManager.js', slimPipelineManager],
+    ['gameobjects/components/FX.js', slimFxStub],
+    ['textures/parsers/index.js', slimTextureParsers],
+    ['textures/DynamicTexture.js', slimDynamicTextureStub],
+    ['create/GenerateTexture.js', slimGenerateTextureStub],
+    ['animations/AnimationManager.js', slimAnimationManager],
+    ['math/index.js', slimMath],
+    ['cameras/2d/effects/index.js', slimCameraEffects],
+    ['math/Matrix4.js', slimMatrix4],
+    ['device/Video.js', slimDeviceVideo],
+    ['device/Audio.js', slimDeviceAudio],
+    ['core/DebugHeader.js', slimDebugHeader],
+    ['gameobjects/components/index.js', slimComponentsIndex],
+    ['gameobjects/components/Mask.js', slimMask],
+    ['utils/array/index.js', slimArrayUtils],
+    ['data/DataManager.js', slimDataManager],
+    ['cache/CacheManager.js', slimCacheManager],
+    ['input/keyboard/combo/KeyCombo.js', slimKeyCombo],
+    ['renderer/snapshot/WebGLSnapshot.js', slimSnapshotStub],
+    ['renderer/snapshot/CanvasSnapshot.js', slimSnapshotStub],
+    ['geom/circle/Circle.js', slimGeomCircle],
+    ['geom/circle/Contains.js', slimGeomCircle],
+    ['geom/ellipse/Ellipse.js', slimGeomEllipse],
+    ['geom/ellipse/Contains.js', slimGeomEllipse],
+    ['geom/triangle/Triangle.js', slimGeomTriangle],
+    ['geom/triangle/Contains.js', slimGeomTriangle],
+    ['geom/rectangle/Rectangle.js', slimGeomRectangle],
+    ['display/color/Color.js', slimColor],
+    ['display/color/ValueToColor.js', slimValueToColor],
+    ['gameobjects/components/PostPipeline.js', slimPostPipeline],
+    ['structs/Map.js', slimMap],
+  ]);
+
+  function lookupSlimTarget(rawSubpath: string): string | null {
+    const normalized = normalizePosixSubpath(rawSubpath);
+    if (normalized === '..' || normalized.startsWith('../')) {
+      return null;
+    }
+    return (
+      slimTargetMap.get(normalized) ??
+      slimTargetMap.get(`${normalized}.js`) ??
+      slimTargetMap.get(normalized ? `${normalized}/index.js` : 'index.js') ??
+      null
+    );
+  }
 
   return {
     name: 'ashtide-phaser-slim-internals',
     enforce: 'pre',
-    async resolveId(source, importer, options) {
+    async resolveId(source, importer) {
       if (!importer) {
         return null;
       }
       const normalizedImporter = normalizePosixModulePath(importer);
-      if (!normalizedImporter.includes('/node_modules/phaser/src/')) {
-        return null;
-      }
       const normalizedSource = normalizePosixModulePath(source);
-      if (!PHASER_SLIM_INTERNAL_SPECIFIER_REGEX.test(normalizedSource)) {
+      // Keep slim-to-slim relative requires (e.g. ./phaser-slim-color.cjs) in exact POSIX ID parity
+      // across both production `vite build` and Windows dev `optimizeDeps` Rolldown passes.
+      const inSlimToolsDir = isWin32
+        ? normalizedImporter.toLowerCase().startsWith(slimToolsDirPrefixLower)
+        : normalizedImporter.startsWith(slimToolsDirPrefix);
+      if (inSlimToolsDir && SLIM_RELATIVE_CJS_RE.test(normalizedSource)) {
+        return resolveSlimTarget(`tools/release/${normalizedSource.slice(2)}`);
+      }
+      const markerIdx = normalizedImporter.lastIndexOf(PHASER_SRC_MARKER);
+      if (markerIdx < 0) {
         return null;
       }
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      if (!resolved) {
-        return null;
+      if (normalizedSource.startsWith('.')) {
+        const importerSubpath = normalizedImporter.slice(markerIdx + PHASER_SRC_MARKER.length);
+        const importerDir = getPosixDirname(importerSubpath);
+        const joined = importerDir ? `${importerDir}/${normalizedSource}` : normalizedSource;
+        return lookupSlimTarget(joined);
       }
-      const resolvedPath = normalizePosixModulePath(resolved.id);
-      if (resolvedPath.endsWith(PHASER_INTERNAL_PIPELINE_MANAGER_SUFFIX)) {
-        return slimPipelineManager;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_FX_COMPONENT_SUFFIX)) {
-        return slimFxStub;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_TEXTURE_PARSERS_SUFFIX)) {
-        return slimTextureParsers;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_DYNAMIC_TEXTURE_SUFFIX)) {
-        return slimDynamicTextureStub;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_GENERATE_TEXTURE_SUFFIX)) {
-        return slimGenerateTextureStub;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_ANIMATION_MANAGER_SUFFIX)) {
-        return slimAnimationManager;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_MATH_INDEX_SUFFIX)) {
-        return slimMath;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_CAMERA_EFFECTS_SUFFIX)) {
-        return slimCameraEffects;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_MATRIX4_SUFFIX)) {
-        return slimMatrix4;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_DEVICE_VIDEO_SUFFIX)) {
-        return slimDeviceVideo;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_DEVICE_AUDIO_SUFFIX)) {
-        return slimDeviceAudio;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_DEBUG_HEADER_SUFFIX)) {
-        return slimDebugHeader;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_COMPONENTS_INDEX_SUFFIX)) {
-        return slimComponentsIndex;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_MASK_COMPONENT_SUFFIX)) {
-        return slimMask;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_ARRAY_UTILS_SUFFIX)) {
-        return slimArrayUtils;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_DATA_MANAGER_SUFFIX)) {
-        return slimDataManager;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_CACHE_MANAGER_SUFFIX)) {
-        return slimCacheManager;
-      }
-      if (resolvedPath.endsWith(PHASER_INTERNAL_KEY_COMBO_SUFFIX)) {
-        return slimKeyCombo;
-      }
-      if (
-        resolvedPath.endsWith(PHASER_INTERNAL_WEBGL_SNAPSHOT_SUFFIX) ||
-        resolvedPath.endsWith(PHASER_INTERNAL_CANVAS_SNAPSHOT_SUFFIX)
-      ) {
-        return slimSnapshotStub;
-      }
-      if (
-        resolvedPath.endsWith(PHASER_INTERNAL_GEOM_CIRCLE_SUFFIX) ||
-        resolvedPath.endsWith(PHASER_INTERNAL_GEOM_CIRCLE_CONTAINS_SUFFIX)
-      ) {
-        return slimGeomCircle;
-      }
-      if (
-        resolvedPath.endsWith(PHASER_INTERNAL_GEOM_ELLIPSE_SUFFIX) ||
-        resolvedPath.endsWith(PHASER_INTERNAL_GEOM_ELLIPSE_CONTAINS_SUFFIX)
-      ) {
-        return slimGeomEllipse;
-      }
-      if (
-        resolvedPath.endsWith(PHASER_INTERNAL_GEOM_TRIANGLE_SUFFIX) ||
-        resolvedPath.endsWith(PHASER_INTERNAL_GEOM_TRIANGLE_CONTAINS_SUFFIX)
-      ) {
-        return slimGeomTriangle;
+      if (normalizedSource.startsWith('phaser/src/')) {
+        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
       }
       return null;
     },

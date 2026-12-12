@@ -45,6 +45,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const gravityTether = UPGRADE_CARDS.find((c) => c.id === 'ballistics-gravity-tether')?.ruleHook.effects.find(
     (e) => e.kind === 'impact_snare_anchor',
   );
+  const armorSalvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')?.ruleHook.effects.find(
+    (e) => e.kind === 'armor_break_salvage_surge',
+  );
   const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'quench_discharge_cone',
   );
@@ -119,6 +122,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.cooldownSec * 60) : 288,
     quenchRecoveryTicks:
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
+    quenchRangePx:
+      quench?.kind === 'quench_discharge_cone'
+        ? quench.rangeRoadUnits * ROAD_TO_WORLD_SCALE
+        : 340 * ROAD_TO_WORLD_SCALE,
+    quenchConeHalfAngleDeg:
+      quench?.kind === 'quench_discharge_cone' ? quench.coneHalfAngleDeg : 12,
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:
@@ -207,6 +216,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       gravityTether.slowSpeedMultiplier <= 1
         ? gravityTether.slowSpeedMultiplier
         : 0.35,
+    armorSalvageMaxHealPerTide:
+      armorSalvage?.kind === 'armor_break_salvage_surge' &&
+      typeof armorSalvage.maxHealPerTide === 'number' &&
+      Number.isFinite(armorSalvage.maxHealPerTide) &&
+      armorSalvage.maxHealPerTide > 0
+        ? armorSalvage.maxHealPerTide
+        : 12,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
@@ -272,6 +288,7 @@ export interface BrowserHarnessConfig {
   readonly ticksPerFrame: number;
   readonly screenshotsEnabled: boolean;
   readonly mobile?: boolean;
+  readonly steadyBaselineEnabled?: boolean;
   readonly metaSeed: SeededMetaStoragePayload;
 }
 
@@ -343,6 +360,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     ticksPerFrame: config.ticksPerFrame,
     screenshotsEnabled: config.screenshotsEnabled,
     mobile: config.mobile === true,
+    steadyBaselineEnabled: config.steadyBaselineEnabled === true,
     touchLayout: MOBILE_TOUCH_LAYOUT,
     metaPrimaryKey: config.metaSeed.primaryKey,
     metaBackupKey: config.metaSeed.backupKey,
@@ -503,6 +521,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let measuredStartWallMs = null;
   let lastActiveEndWallMs = null;
   let screenshotPauseMsAtLastActive = 0;
+  let hostGcPauseMsAtLastActive = 0;
   let frozeFromLastActive = false;
   let endPhaseEnteredWallMs = null;
   let inEndPhase = false;
@@ -512,11 +531,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let prevRealRafMs = null;
   let screenshotPauseStartMs = null;
   let totalScreenshotPauseMs = 0;
+  let steadyBaselinePauseStartMs = null;
+  let totalHostGcPauseMs = 0;
   let finished = false;
   let outcome = cfg.mode === 'stress' ? 'stress_complete' : 'timeout';
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
   let warmupPausedDone = false;
+  let seenUpgradePhase = false;
+  let steadyBaselinePausedDone = false;
   let endPhaseHeapPausedDone = false;
   let endPhaseFrozenFrame = 0;
 
@@ -535,8 +558,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const TOUCH_COOL_ID = TOUCH_LAYOUT.coolPointerId;
   const TOUCH_UI_ID = TOUCH_LAYOUT.uiPointerId;
   const AIM_RAW_Y_EDGE_INSET = 0.5;
+  // [R67-2] 120ms fireInputBufferMs ≈ 7.2 active 60Hz sim ticks; AshtideScene freezes decay
+  // during hitstop and decrements strictly on active sim ticks (AshtideScene.ts:9657-9663,9744-9746).
+  const AIM_FIRE_BUFFER_FLUSH_MAX_TICKS = 8;
   const activeTouches = new Map();
   const activeTouchSimCoords = new Map();
+  let aimTouchStartSimTick = -1;
+  let aimTouchStartRenderedFrame = -1;
   let cachedCanvasEl = null;
   let cachedCanvasRect = null;
   let cachedCanvasResizeObserver = null;
@@ -1090,7 +1118,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     );
   }
 
-  function touchStart(canvas, rect, identifier, simX, simY) {
+  function touchStart(canvas, rect, identifier, simX, simY, simTick) {
     if (
       !canvas ||
       !isValidCanvasRect(rect) ||
@@ -1106,11 +1134,24 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const touch = createTouchObject(identifier, canvas, pt);
     activeTouches.set(identifier, touch);
     activeTouchSimCoords.set(identifier, { simX, simY });
+    if (identifier === TOUCH_COOL_ID) {
+      aimTouchStartSimTick = -1;
+      aimTouchStartRenderedFrame = -1;
+    } else if (identifier === TOUCH_AIM_ID) {
+      if (!activeTouches.has(TOUCH_COOL_ID)) {
+        aimTouchStartSimTick =
+          typeof simTick === 'number' && Number.isFinite(simTick) ? simTick : -1;
+        aimTouchStartRenderedFrame = renderedFrames;
+      } else {
+        aimTouchStartSimTick = -1;
+        aimTouchStartRenderedFrame = -1;
+      }
+    }
     dispatchTouchEvent(canvas, 'touchstart', [touch]);
     return true;
   }
 
-  function touchMove(canvas, rect, identifier, simX, simY) {
+  function touchMove(canvas, rect, identifier, simX, simY, simTick) {
     if (
       !canvas ||
       !isValidCanvasRect(rect) ||
@@ -1120,7 +1161,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return false;
     }
     if (!activeTouches.has(identifier)) {
-      return touchStart(canvas, rect, identifier, simX, simY);
+      return touchStart(canvas, rect, identifier, simX, simY, simTick);
     }
     const pt = simToClientPoint(rect, simX, simY);
     if (!hasFiniteTouchCoords(pt)) {
@@ -1134,6 +1175,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function touchEnd(canvas, rect, identifier, simX, simY) {
+    if (identifier === TOUCH_AIM_ID) {
+      aimTouchStartSimTick = -1;
+      aimTouchStartRenderedFrame = -1;
+    }
     const prev = activeTouches.get(identifier);
     const prevSim = activeTouchSimCoords.get(identifier);
     if (!prev) {
@@ -1182,6 +1227,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function releaseAllTouches(canvas) {
+    aimTouchStartSimTick = -1;
+    aimTouchStartRenderedFrame = -1;
     if (activeTouches.size === 0) {
       return;
     }
@@ -1326,6 +1373,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     if (IS_MOBILE) {
       const hasValidRect = Boolean(canvas && isValidCanvasRect(rect));
+      const currentSimTick =
+        typeof t.tick === 'number' && Number.isFinite(t.tick) ? t.tick : Number.NaN;
 
       // Press COOL_ID=2 before AIM_ID=1 when cooling is already required on initial finger press
       // so AshtideScene immediately sees manualCoolPause=true (no fireInputBufferMs or misfire click).
@@ -1346,13 +1395,30 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             TOUCH_LAYOUT.aimRawMaxY - AIM_RAW_Y_EDGE_INSET,
           );
           if (activeTouches.has(TOUCH_AIM_ID)) {
-            touchMove(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY);
+            touchMove(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY, currentSimTick);
           } else {
-            touchStart(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY);
+            touchStart(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY, currentSimTick);
           }
         }
       } else if (activeTouches.has(TOUCH_AIM_ID)) {
+        // [R67-2] AshtideScene writes 120ms (~7.2 active 60Hz sim ticks, frozen during hitstop)
+        // fireInputBufferMs on touchstart when Cool Pad is not held and does not clear it on normal
+        // touchend; tapping Cool Pad flushes it immediately so slow-firing turrets never fire a
+        // wasted shot onto an empty road.
+        const hasSimTickWindow =
+          aimTouchStartSimTick >= 0 &&
+          Number.isFinite(currentSimTick) &&
+          currentSimTick >= aimTouchStartSimTick;
+        const withinFireBufferWindow = hasSimTickWindow
+          ? currentSimTick - aimTouchStartSimTick <= AIM_FIRE_BUFFER_FLUSH_MAX_TICKS
+          : aimTouchStartRenderedFrame >= 0 &&
+            renderedFrames - aimTouchStartRenderedFrame <= AIM_FIRE_BUFFER_FLUSH_MAX_TICKS;
+        const shouldFlushFireBuffer =
+          !activeTouches.has(TOUCH_COOL_ID) && hasValidRect && withinFireBufferWindow;
         touchEnd(canvas, hasValidRect ? rect : null, TOUCH_AIM_ID, Number.NaN, Number.NaN);
+        if (shouldFlushFireBuffer) {
+          touchTap(canvas, rect, TOUCH_COOL_ID, TOUCH_LAYOUT.coolPadX, TOUCH_LAYOUT.coolPadY);
+        }
       }
 
       if (!wantHoldFire && activeTouches.has(TOUCH_COOL_ID)) {
@@ -2368,6 +2434,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       lastActiveEndWallMs = tAfter;
       screenshotPauseMsAtLastActive = totalScreenshotPauseMs;
+      hostGcPauseMsAtLastActive = totalHostGcPauseMs;
       measuredFrames += 1;
       if (isCombatSimFrozen) {
         hitstopFrozenFrames += 1;
@@ -2414,6 +2481,38 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     recordPostFrameMetrics(telemetryAfter, isWarmupFrame, wasInEndPhase);
+
+    // [R68-1] After first upgrade draft renders and returns to combat, pause once so host
+    // collects post-hydration steady-state post-GC heap (separating lazy UI/text pool hydration
+    // from T2->end steady retention) without mutating screenshotPauseStartMs.
+    if (cfg.mode === 'normal') {
+      if (telemetryAfter.phase === 'upgrade') {
+        seenUpgradePhase = true;
+      } else if (
+        cfg.steadyBaselineEnabled === true &&
+        seenUpgradePhase &&
+        telemetryAfter.phase === 'combat' &&
+        !steadyBaselinePausedDone &&
+        !isWarmupFrame &&
+        !inEndPhase &&
+        !finished &&
+        pausedForScreenshot === null
+      ) {
+        steadyBaselinePausedDone = true;
+        pausedForScreenshot = 'steady-baseline';
+        cancelScheduledNativeRaf();
+        const pauseNow = realPerfNow();
+        steadyBaselinePauseStartMs = pauseNow;
+        screenshotPauseWindows.push({ start: pauseNow, end: null });
+        notifyHost({
+          type: 'steady-baseline',
+          frame: renderedFrames,
+          tick: telemetryAfter.tick,
+          tide: telemetryAfter.tide,
+          phase: telemetryAfter.phase,
+        });
+      }
+    }
 
     // [R29-D3-1/R29-R2-P1-1] Pause once right on end-phase entry (before settlement roll & final PNG)
     // so host collects pre-settlement post-GC retained heap cleanly without polluting wallDurationMs.
@@ -2474,6 +2573,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       screenshotPauseStartMs = null;
     }
+    if (!wasFinished && steadyBaselinePauseStartMs !== null) {
+      if (measuredStartWallMs !== null) {
+        totalHostGcPauseMs += Math.max(0, resumeNow - steadyBaselinePauseStartMs);
+      }
+      steadyBaselinePauseStartMs = null;
+    }
+    // [R71-3] Always reset prevRealRafMs & prevCombatEndWallMs across every pause boundary
+    // (including steady-baseline host GC) so post-resume timer/vsync jitter never distorts
+    // rafDtMs/combatRafDtMs min/max or leaks resume latency into combatWallDurationMs.
     prevRealRafMs = null;
     prevCombatEndWallMs = null;
     if (wasFinished) {
@@ -2520,7 +2628,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const effectivePauseMs = frozeFromLastActive
       ? screenshotPauseMsAtLastActive
       : totalScreenshotPauseMs;
-    const wallDurationMs = measuredFrames > 0 ? Math.max(0, rawWallMs - effectivePauseMs) : 0;
+    const effectiveHostGcPauseMs = frozeFromLastActive
+      ? hostGcPauseMsAtLastActive
+      : totalHostGcPauseMs;
+    const wallDurationMs =
+      measuredFrames > 0
+        ? Math.max(0, rawWallMs - effectivePauseMs - effectiveHostGcPauseMs)
+        : 0;
 
     const tideTimeline = Array.from(tideTimelineMap.values())
       .sort((a, b) => a.tide - b.tide)

@@ -3565,11 +3565,18 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         totalTides: 20,
         isBossTide: false,
       };
-      sAudio.consumeSimEvents([pickEv, startEv]);
+      const upgradeSelectSpy = vi.spyOn(
+        sAudio.soundEngine as unknown as { playUpgradeSelect(): boolean },
+        'playUpgradeSelect',
+      );
+      sAudio.consumeSimEvents([pickEv, startEv, sibEv]);
       const secondRef = consumeAudioSpy.mock.calls[1]![0];
       expect(secondRef).toBe(firstRef);
       expect(secondRef).toBe(sAudio.filteredAudioEventsScratch);
-      expect(secondRef).toEqual([pickEv]);
+      // M2.4 (#332 dev-audio) plays metadata-enriched playUpgradeSelect() directly and filters both tide_start & upgrade_picked,
+      // while reusing the exact same filteredAudioEventsScratch array for surviving events like sibEv.
+      expect(upgradeSelectSpy).toHaveBeenCalledTimes(1);
+      expect(secondRef).toEqual([sibEv]);
 
       // Subsequent unfiltered batch releases stale scratch refs cleanly
       sAudio.consumeSimEvents([sibEv]);
@@ -10010,6 +10017,18 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.drawAsher(s.worldGfx, crownP1, crownP1.x, crownP1.y, 1, 'elite');
       const govDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xff9494);
       expect(govDangerTris.length, 'T20 P1 +8 flare crossing #22 90% governor cap triggers Flash-OFF danger ring').toBeGreaterThanOrEqual(44);
+
+      // [R13-AUD-2] Non-finite redlineGovForcedOverheatRatio under #22 must fall back to 0.90 (matching sim & heat bar), not 1.0
+      if (s.sim.expansionMods) {
+        s.sim.expansionMods.redlineGovForcedOverheatRatio = Number.NaN;
+      }
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, crownP1, crownP1.x, crownP1.y, 1, 'elite');
+      const govNanDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xff9494);
+      expect(
+        govNanDangerTris.length,
+        '[R13-AUD-2] NaN #22 redlineGovForcedOverheatRatio must fall back to 0.90 and still draw Boss heat_flare danger ring',
+      ).toBeGreaterThanOrEqual(44);
     });
 
     it('3. renders >=75% near-break perpendicular leading tip on interrupt progress arc (cyan on shielded barrage, white-gold on lunge) without affecting 50% or 100% states', () => {

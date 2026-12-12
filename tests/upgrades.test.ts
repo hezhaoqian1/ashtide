@@ -1538,7 +1538,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     const t25Boss = makeWardenSpec(25);
     expect(t25Boss.id).toBe('tidebringer-ironspine');
     expect(t25Boss.formIndex).toBe(1);
-    expect(t25Boss.maxHp).toBe(7351);
+    expect(t25Boss.maxHp).toBe(8160);
     expect(t25Boss.reward).toBe(255);
     expect(t25Boss.contactDamage).toBe(26);
 
@@ -4691,6 +4691,8 @@ describe('R2-A: Onboarding Tide-1 teaching draft curve (enableOnboardingT1Draft)
       'ballistics-sniper-horizon',
       'chassis-gearshift-surge',
       'tide-glass-bounty',
+      'survival-trench-baffle',
+      'chassis-choke-bore-sabot',
     ]);
     for (const id of ONBOARDING_T1_TRAP_CARD_IDS) {
       expect(ALL_CARD_BY_ID[id], `trap card ${id} must exist`).toBeDefined();
@@ -5826,6 +5828,67 @@ describe('R2-B: Onboarding Tide-3 build-synergy teaching draft (enableOnboarding
       expect(simOff.expansionMods).toBeUndefined();
       expect(simOff.recentOfferedCardIds).toEqual(offT3Choices.map((c) => c.id));
       expect(hashSimState(simOff)).toBe(hashSimState(JSON.parse(JSON.stringify(simOff)) as SimState));
+    }
+  });
+
+  it('[Commit M5] excludes Batch 3A/3B novice trap cards (survival-trench-baffle, chassis-choke-bore-sabot) from onboarding T1/T3 drafts while preserving veteran/T5+ draft eligibility', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const batch3Traps = ['survival-trench-baffle', 'chassis-choke-bore-sabot'] as const;
+    const t1Cards = ONBOARDING_T1_TEACHING_BUCKETS.flat();
+
+    // 1. Onboarding T1 & T3 teaching drafts NEVER offer survival-trench-baffle or chassis-choke-bore-sabot
+    for (const t1Id of t1Cards) {
+      for (let seed = 1; seed <= 80; seed += 1) {
+        const sim = createSimState(seed, {
+          ...ashrainOpts,
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+          enableOnboardingT3Draft: true,
+        });
+        const t1Offer = rollUpgradeChoices(sim, 3);
+        for (const trapId of batch3Traps) {
+          expect(t1Offer.some((c) => c.id === trapId), `T1 seed=${seed} must exclude ${trapId}`).toBe(false);
+        }
+        expect(applyUpgradeCard(sim, t1Id)).toBe(true);
+        sim.tide = 3;
+        const t3Offer = rollUpgradeChoices(sim, 3);
+        for (const trapId of batch3Traps) {
+          expect(
+            t3Offer.some((c) => c.id === trapId),
+            `T3 after ${t1Id} seed=${seed} must exclude ${trapId}`,
+          ).toBe(false);
+        }
+      }
+    }
+
+    // 2. Normal/veteran runs (flags off) AND Tide-5+ runs (flags on) STILL draft both cards normally
+    const seenVeteranT3 = new Set<string>();
+    const seenOnboardingT5 = new Set<string>();
+    for (let seed = 1; seed <= 120; seed += 1) {
+      const vetSim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: starterPool,
+      });
+      vetSim.tide = 3;
+      for (const c of rollUpgradeChoices(vetSim, 3)) {
+        seenVeteranT3.add(c.id);
+      }
+
+      const t5Sim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+        enableOnboardingT3Draft: true,
+      });
+      expect(applyUpgradeCard(t5Sim, 'chassis-kill-vent')).toBe(true);
+      t5Sim.tide = 5;
+      for (const c of rollUpgradeChoices(t5Sim, 3)) {
+        seenOnboardingT5.add(c.id);
+      }
+    }
+    for (const trapId of batch3Traps) {
+      expect(seenVeteranT3.has(trapId), `veteran T3 must still offer ${trapId}`).toBe(true);
+      expect(seenOnboardingT5.has(trapId), `T5+ must still offer ${trapId}`).toBe(true);
     }
   });
 });

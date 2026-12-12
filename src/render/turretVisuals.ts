@@ -746,6 +746,22 @@ export function fillClippedTriangle(
   minY: number,
   maxY: number,
 ): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    minX >= maxX ||
+    minY >= maxY
+  ) {
+    return;
+  }
   const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
   const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
   const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
@@ -1353,7 +1369,10 @@ export function resolveBurnZoneVisualTone(
  * profile for any of the 6 canonical turret deliveries.
  */
 export function getTurretFeelProfile(delivery: TurretDelivery): TurretFeelProfile {
-  return TURRET_FEEL_PROFILES[delivery] ?? TURRET_FEEL_PROFILES.rapid_stream;
+  return typeof delivery === 'string' &&
+    Object.prototype.hasOwnProperty.call(TURRET_FEEL_PROFILES, delivery)
+    ? TURRET_FEEL_PROFILES[delivery]
+    : TURRET_FEEL_PROFILES.rapid_stream;
 }
 
 /**
@@ -1722,8 +1741,16 @@ export function drawDeliveryProjectile(
     const isCrit = Boolean(proj.isCrit);
 
     const speed = Math.hypot(vx, vy);
-    const dirX = speed > 1e-4 ? vx / speed : 0;
-    const dirY = speed > 1e-4 ? vy / speed : -1;
+    let dirX = 0;
+    let dirY = -1;
+    if (Number.isFinite(speed) && speed > 1e-4) {
+      dirX = vx / speed;
+      dirY = vy / speed;
+    } else if (!Number.isFinite(speed)) {
+      const ang = Math.atan2(vy, vx);
+      dirX = Math.cos(ang);
+      dirY = Math.sin(ang);
+    }
     const perpX = -dirY;
     const perpY = dirX;
 
