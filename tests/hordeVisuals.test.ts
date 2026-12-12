@@ -743,4 +743,98 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
       }
     });
   });
+
+  describe('8. [R16-AUD-5] Road-span overflow fallback, zero-maxHp bar guard, and +Infinity count/reserve/shield saturation', () => {
+    it('falls back to DEFAULT_ROAD_LEFT/DEFAULT_ROAD_RIGHT when roadRight - roadLeft overflows to Infinity', () => {
+      const state = computeHorizonHordeState(
+        makeHorizonInput({
+          remainingReserve: 60,
+          farFieldActiveCount: 10,
+          roadLeft: -1e308,
+          roadRight: 1e308,
+          visualTimeMs: 1200,
+        }),
+      );
+
+      expect(state.dustPuffCount).toBeGreaterThan(0);
+      expect(state.silhouetteCount).toBeGreaterThan(0);
+      for (let i = 0; i < state.dustPuffCount; i += 1) {
+        const puff = state.dustPuffs[i]!;
+        expect(Number.isFinite(puff.x)).toBe(true);
+        expect(Number.isFinite(puff.y)).toBe(true);
+        expect(puff.x).toBeGreaterThanOrEqual(DEFAULT_ROAD_LEFT);
+        expect(puff.x).toBeLessThanOrEqual(DEFAULT_ROAD_RIGHT);
+      }
+      for (let i = 0; i < state.silhouetteCount; i += 1) {
+        const sil = state.silhouettes[i]!;
+        expect(Number.isFinite(sil.x)).toBe(true);
+        expect(Number.isFinite(sil.y)).toBe(true);
+        expect(sil.x).toBeGreaterThanOrEqual(DEFAULT_ROAD_LEFT);
+        expect(sil.x).toBeLessThanOrEqual(DEFAULT_ROAD_RIGHT);
+      }
+    });
+
+    it('suppresses standard-LOD health bars when maxHp <= 0 or NaN', () => {
+      const zeroMaxHp = makeEntity({ archetype: 'crawler', hp: 0, maxHp: 0, shield: 0 });
+      const negHpZeroMax = makeEntity({ archetype: 'crawler', hp: -5, maxHp: 0, shield: 0 });
+      const nanMaxHp = makeEntity({ archetype: 'sprinter', hp: 10, maxHp: Number.NaN, shield: 0 });
+
+      expect(shouldDrawEntityHealthBar(zeroMaxHp, 'standard', 5)).toBe(false);
+      expect(shouldDrawEntityHealthBar(negHpZeroMax, 'standard', 25)).toBe(false);
+      expect(shouldDrawEntityHealthBar(nanMaxHp, 'standard', 5)).toBe(false);
+    });
+
+    it('saturates +Infinity counts, reserves, and shields instead of collapsing to 0 while keeping NaN/negative at 0', () => {
+      // Horizon reserve / farActive +Infinity -> saturated pressure=1 (not 0)
+      const infReserve = computeHorizonHordeState(
+        makeHorizonInput({ remainingReserve: Number.POSITIVE_INFINITY, farFieldActiveCount: 0 }),
+      );
+      expect(infReserve.pressure).toBe(1);
+      expect(infReserve.dustPuffCount).toBe(MAX_HORIZON_DUST_PUFFS);
+      expect(infReserve.silhouetteCount).toBe(MAX_HORIZON_SILHOUETTES);
+
+      const infFar = computeHorizonHordeState(
+        makeHorizonInput({ remainingReserve: 0, farFieldActiveCount: Number.POSITIVE_INFINITY }),
+      );
+      expect(infFar.pressure).toBe(1);
+
+      // NaN / negative still collapse to 0
+      const nanReserve = computeHorizonHordeState(
+        makeHorizonInput({ remainingReserve: Number.NaN, farFieldActiveCount: -5 }),
+      );
+      expect(nanReserve.pressure).toBe(0);
+
+      // classifyHordeEntityLod: +Infinity activeCount -> swarm_lod (dense), +Infinity shield/armor -> elite
+      const farGrunt = makeEntity({ archetype: 'crawler', y: 120, hp: 60, maxHp: 60 });
+      expect(
+        classifyHordeEntityLod(farGrunt, Number.POSITIVE_INFINITY, DEFAULT_DEFENSE_LINE_Y),
+      ).toBe('swarm_lod');
+      expect(
+        classifyHordeEntityLod(
+          makeEntity({ archetype: 'crawler', y: 120, maxShield: Number.POSITIVE_INFINITY }),
+          200,
+          DEFAULT_DEFENSE_LINE_Y,
+        ),
+      ).toBe('elite');
+      expect(
+        classifyHordeEntityLod(
+          makeEntity({ archetype: 'crawler', y: 120, armor: Number.POSITIVE_INFINITY }),
+          200,
+          DEFAULT_DEFENSE_LINE_Y,
+        ),
+      ).toBe('elite');
+
+      // shouldDrawEntityHealthBar: +Infinity shield -> true; +Infinity activeCount -> dense declutter (false for full-HP fodder)
+      const infShieldGrunt = makeEntity({
+        archetype: 'crawler',
+        y: 120,
+        hp: 60,
+        maxHp: 60,
+        shield: Number.POSITIVE_INFINITY,
+        maxShield: 100,
+      });
+      expect(shouldDrawEntityHealthBar(infShieldGrunt, 'swarm_lod', 200)).toBe(true);
+      expect(shouldDrawEntityHealthBar(farGrunt, 'standard', Number.POSITIVE_INFINITY)).toBe(false);
+    });
+  });
 });

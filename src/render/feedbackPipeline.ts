@@ -389,7 +389,9 @@ export class FeedbackPipeline {
           const kick =
             event.recoil !== undefined && Number.isFinite(event.recoil) && event.recoil > 0
               ? event.recoil
-              : (WEAPON_RECOIL_PX[event.weaponId] ?? WEAPON_RECOIL_PX.autocannon);
+              : Object.prototype.hasOwnProperty.call(WEAPON_RECOIL_PX, event.weaponId)
+                ? WEAPON_RECOIL_PX[event.weaponId]
+                : WEAPON_RECOIL_PX.autocannon;
           this.currentRecoilOffset = clamp(
             Math.max(this.currentRecoilOffset, kick),
             0,

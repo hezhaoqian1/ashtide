@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
-import { DEFAULT_FEEL_CONFIG, clamp01, sanitizeDtMs } from './config';
+import { DEFAULT_FEEL_CONFIG, MAX_DAMAGE_NUMBERS_ACTIVE, clamp01, sanitizeDtMs } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
-import { installFastWebGLGraphicsBatch } from './fastGraphicsBatch';
+import { installFastWebGLGraphicsBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 import { PALETTE } from './palette';
 
 // Phaser 3.90 CONST.WEBGL === 2 (verified against node_modules/phaser/src/const.js).
@@ -113,6 +113,8 @@ interface PooledMainText {
   lastScale: number;
   lastAlpha: number;
   lastAgeMs: number;
+  lastUsedSeq: number;
+  reuseCount: number;
   brightBaseline: boolean;
   baselineEvaluated: boolean;
 }
@@ -309,8 +311,10 @@ function fillThickSegment(
     const nx = -dy * invLen;
     const ny = dx * invLen;
     g.fillStyle(color, alpha);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    if (!tryFillQuadFastBatch(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny)) {
+      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    }
     return;
   }
   g.lineStyle(width, color, alpha);
@@ -369,6 +373,7 @@ export class PhaserDamageNumberRenderer {
   private critOpData: Float64Array;
   private critOpCount = 0;
   private renderFrameGen = 0;
+  private mainSlotUseSeq = 0;
   private globalBrightCdMs = 0;
   private pendingExternalBrightCdMs = 0;
   private globalBrightBurstOpenedThisFrame = false;
@@ -401,7 +406,10 @@ export class PhaserDamageNumberRenderer {
     initialPrewarmCount?: number,
   ) {
     this.scene = scene;
-    this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
+    this.capacity = Math.max(
+      1,
+      Math.min(MAX_DAMAGE_NUMBERS_ACTIVE, Math.floor(Number.isFinite(capacity) ? capacity : 64)),
+    );
     const slashDecisionCap = Math.max(64, this.capacity * 2);
     this.slashDecisionIds = new Float64Array(slashDecisionCap).fill(-1);
     this.slashDecisionBright = new Uint8Array(slashDecisionCap);
@@ -526,6 +534,8 @@ export class PhaserDamageNumberRenderer {
       lastScale: Number.NaN,
       lastAlpha: Number.NaN,
       lastAgeMs: Number.NaN,
+      lastUsedSeq: 0,
+      reuseCount: 0,
       brightBaseline: false,
       baselineEvaluated: false,
     };
@@ -724,6 +734,32 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
+  private touchMainSlot(
+    slot: PooledMainText,
+    mode: 'keep' | 'exact_reuse' | 'miss',
+  ): void {
+    if (mode !== 'keep') {
+      this.mainSlotUseSeq += 1;
+      if (this.mainSlotUseSeq >= 0x7fffffff) {
+        this.mainSlotUseSeq = 1;
+        for (let i = 0; i < this.mainTexts.length; i += 1) {
+          const s = this.mainTexts[i];
+          if (s) {
+            s.lastUsedSeq = 0;
+          }
+        }
+      }
+    }
+    slot.lastUsedSeq = this.mainSlotUseSeq;
+    if (mode === 'exact_reuse') {
+      if (slot.reuseCount < 0x7fffffff) {
+        slot.reuseCount += 1;
+      }
+    } else if (mode === 'miss') {
+      slot.reuseCount = 0;
+    }
+  }
+
   private acquireMainSlot(
     itemId: number,
     tier: DamageNumberTier,
@@ -734,27 +770,50 @@ export class PhaserDamageNumberRenderer {
   ): PooledMainText | null {
     const existingIdx = this.mainSlotById.get(itemId);
     if (existingIdx !== undefined) {
-      return this.mainTexts[existingIdx] ?? null;
+      const existing = this.mainTexts[existingIdx] ?? null;
+      if (existing) {
+        this.touchMainSlot(existing, 'keep');
+      }
+      return existing;
     }
 
     const tierIdx = tierToIndex(tier);
+    const hotProtectWindow = Math.max(16, this.capacity * 4);
+    const nowSeq = this.mainSlotUseSeq;
     let exactMatchIdx = -1;
     let emptyStyleMatchIdx = -1;
-    let styleMatchIdx = -1;
+    let probationStyleMatchIdx = -1;
+    let probationStyleMatchSeq = Number.POSITIVE_INFINITY;
+    let protectedStyleMatchIdx = -1;
+    let protectedStyleMatchSeq = Number.POSITIVE_INFINITY;
     let emptyFreeIdx = -1;
-    let firstFreeIdx = -1;
+    let probationFreeIdx = -1;
+    let probationFreeSeq = Number.POSITIVE_INFINITY;
+    let protectedFreeIdx = -1;
+    let protectedFreeSeq = Number.POSITIVE_INFINITY;
 
     for (let i = 0; i < this.mainTexts.length; i += 1) {
       const candidate = this.mainTexts[i];
       if (!candidate || candidate.boundItemId !== null) {
         continue;
       }
-      if (firstFreeIdx === -1) {
-        firstFreeIdx = i;
-      }
       const isEmpty = candidate.text === '';
       if (isEmpty && emptyFreeIdx === -1) {
         emptyFreeIdx = i;
+      }
+      const seq = candidate.lastUsedSeq;
+      const isHotProtected =
+        !isEmpty && candidate.reuseCount > 0 && nowSeq - seq <= hotProtectWindow;
+      if (!isEmpty) {
+        if (!isHotProtected) {
+          if (seq < probationFreeSeq) {
+            probationFreeSeq = seq;
+            probationFreeIdx = i;
+          }
+        } else if (seq < protectedFreeSeq) {
+          protectedFreeSeq = seq;
+          protectedFreeIdx = i;
+        }
       }
       if (
         candidate.lastTier === tierIdx &&
@@ -768,8 +827,16 @@ export class PhaserDamageNumberRenderer {
         }
         if (isEmpty && emptyStyleMatchIdx === -1) {
           emptyStyleMatchIdx = i;
-        } else if (styleMatchIdx === -1) {
-          styleMatchIdx = i;
+        } else if (!isEmpty) {
+          if (!isHotProtected) {
+            if (seq < probationStyleMatchSeq) {
+              probationStyleMatchSeq = seq;
+              probationStyleMatchIdx = i;
+            }
+          } else if (seq < protectedStyleMatchSeq) {
+            protectedStyleMatchSeq = seq;
+            protectedStyleMatchIdx = i;
+          }
         }
       }
     }
@@ -779,11 +846,15 @@ export class PhaserDamageNumberRenderer {
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
           ? emptyStyleMatchIdx
-          : styleMatchIdx !== -1
-            ? styleMatchIdx
+          : probationStyleMatchIdx !== -1
+            ? probationStyleMatchIdx
             : emptyFreeIdx !== -1
               ? emptyFreeIdx
-              : firstFreeIdx;
+              : probationFreeIdx !== -1
+                ? probationFreeIdx
+                : protectedStyleMatchIdx !== -1
+                  ? protectedStyleMatchIdx
+                  : protectedFreeIdx;
     if (chosenIdx === -1 && this.mainTexts.length < this.capacity) {
       if (this.allocateMainSlot() !== null) {
         chosenIdx = this.mainTexts.length - 1;
@@ -838,6 +909,7 @@ export class PhaserDamageNumberRenderer {
     chosen.boundItemId = itemId;
     chosen.seenGen = this.renderFrameGen;
     chosen.pendingTier = tierIdx;
+    this.touchMainSlot(chosen, exactMatchIdx !== -1 ? 'exact_reuse' : 'miss');
     this.mainSlotById.set(itemId, chosenIdx);
     if (chosen.appliedResolution !== this.textResolution) {
       const willRedraw =

@@ -19,8 +19,29 @@ export const SWARM_LOD_ACTIVE_THRESHOLD = 36;
 export const NEAR_BREACH_DETAIL_OFFSET_Y = 220;
 export const DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD = 12;
 export const STANDARD_FULL_HP_BAR_MAX_ACTIVE = 11;
+export const DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD = 24;
 export const SWARM_LOD_HP_BAR_MIN_Y = 150;
 export const ELITE_ARMOR_THRESHOLD = 12;
+
+/** Outer rim expansion (px) for non-decluttered swarm_lod entities (specials / priority overrides). */
+export const SWARM_LOD_DEFAULT_RIM_EXPAND_PX = 1.8;
+/** Slimmed outer rim expansion (px) for distant routine swarm_lod crawlers & sprinters. */
+export const SWARM_LOD_ROUTINE_RIM_EXPAND_PX = 1.15;
+
+/**
+ * Calmed far-back routine swarm_lod outline ramps (depthT = 0 at horizon -> 1 at near-breach boundary).
+ * Strictly calmer than standard rims (crawler #a9aeb5 L=0.4204, sprinter #f59e0b L=0.4389) and elite rims,
+ * channel-wise monotonic, 100% time-invariant (zero flash/strobe), and WCAG 1.4.11 >= 3.05:1 (float & 8-bit)
+ * over #181c23/#25282f/#2f343e/#333845, #685434 centerline, inner hullFills (#4e5460/#2c313c), #33485a,
+ * 1x & 2x Flash-OFF Bulwark auras on all road surfaces, 1x Flash-100% peak Bulwark auras on all road surfaces,
+ * and 2x Flash-100% peak Bulwark auras on asphalt.
+ */
+export const SWARM_LOD_CRAWLER_FAR_STROKE_HEX = 0xa1aab5;
+export const SWARM_LOD_CRAWLER_NEAR_STROKE_HEX = 0xa5acb5;
+export const SWARM_LOD_SPRINTER_FAR_STROKE_HEX = 0xda9e3c;
+export const SWARM_LOD_SPRINTER_NEAR_STROKE_HEX = 0xe79f3c;
+
+const SWARM_LOD_FALLBACK_STROKE_HEX = 0xa9aeb5;
 
 export const TOP_HUD_EMERGENCE_SHADOW_COLOR = 0x090c11;
 
@@ -132,6 +153,13 @@ function sanitizeNonNegative(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+function sanitizeNonNegativeSaturating(value: number): number {
+  if (value === Number.POSITIVE_INFINITY) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function fract(value: number): number {
   return value - Math.floor(value);
 }
@@ -223,14 +251,15 @@ export function computeHorizonHordeState(
     ensureScratchCapacity(state);
   }
 
-  const reserve = sanitizeNonNegative(input.remainingReserve);
-  const farActive = sanitizeNonNegative(input.farFieldActiveCount);
+  const reserve = sanitizeNonNegativeSaturating(input.remainingReserve);
+  const farActive = sanitizeNonNegativeSaturating(input.farFieldActiveCount);
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
 
   const rawLeft = sanitizeFinite(input.roadLeft, DEFAULT_ROAD_LEFT);
   const rawRight = sanitizeFinite(input.roadRight, DEFAULT_ROAD_RIGHT);
-  const roadLeft = rawRight > rawLeft ? rawLeft : DEFAULT_ROAD_LEFT;
-  const roadRight = rawRight > rawLeft ? rawRight : DEFAULT_ROAD_RIGHT;
+  const hasFiniteRoadSpan = rawRight > rawLeft && Number.isFinite(rawRight - rawLeft);
+  const roadLeft = hasFiniteRoadSpan ? rawLeft : DEFAULT_ROAD_LEFT;
+  const roadRight = hasFiniteRoadSpan ? rawRight : DEFAULT_ROAD_RIGHT;
   const roadWidth = Math.max(32, roadRight - roadLeft);
   const horizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
 
@@ -307,7 +336,10 @@ export function computeHorizonHordeState(
     const maxPuffY = Math.max(minPuffY, dustMaxY - radius);
     const rawY = horizonY + 4 + cycle * Math.max(12, maxPuffY - minPuffY - 6) + rowBias * 5;
 
-    puff.x = minPuffX <= maxPuffX ? clamp(rawX, minPuffX, maxPuffX) : (roadLeft + roadRight) * 0.5;
+    puff.x =
+      minPuffX <= maxPuffX
+        ? clamp(rawX, minPuffX, maxPuffX)
+        : roadLeft + (roadRight - roadLeft) * 0.5;
     puff.y = clamp(rawY, minPuffY, maxPuffY);
     puff.radius = radius;
     puff.alpha = clamp((0.11 + 0.24 * pressure) * (0.22 + 0.78 * envelope), 0.02, 0.36);
@@ -362,7 +394,7 @@ export function computeHorizonHordeState(
     const x =
       minCrowdX <= maxCrowdX
         ? clamp(roadLeft + crowdMarginX + baseNormX * crowdSpanX + swayOffset, minCrowdX, maxCrowdX)
-        : (roadLeft + roadRight) * 0.5;
+        : roadLeft + (roadRight - roadLeft) * 0.5;
 
     silhouette.x = x;
     silhouette.y = y;
@@ -424,8 +456,8 @@ export function classifyHordeEntityLod(
       return 'elite';
     case 'crawler':
     case 'sprinter': {
-      const safeMaxShield = sanitizeNonNegative(entity.maxShield);
-      const safeArmor = sanitizeNonNegative(entity.armor);
+      const safeMaxShield = sanitizeNonNegativeSaturating(entity.maxShield);
+      const safeArmor = sanitizeNonNegativeSaturating(entity.armor);
       if (
         safeMaxShield > 0 ||
         safeArmor >= ELITE_ARMOR_THRESHOLD ||
@@ -438,7 +470,7 @@ export function classifyHordeEntityLod(
         return 'elite';
       }
 
-      const safeCount = sanitizeNonNegative(activeCount);
+      const safeCount = sanitizeNonNegativeSaturating(activeCount);
       const safeDefenseLineY = sanitizeFinite(defenseLineY, DEFAULT_DEFENSE_LINE_Y);
       const safeY = sanitizeFinite(entity.y, 0);
 
@@ -555,6 +587,182 @@ function isEliteArchetype(archetype: HordeArchetype): boolean {
   );
 }
 
+export interface SwarmLodHullOutlineEntity {
+  readonly archetype: HordeArchetype;
+  readonly kind?: string | undefined;
+  readonly isBoss: boolean;
+  readonly y: number;
+  readonly radius: number;
+  readonly armor?: number | undefined;
+  readonly shield?: number | undefined;
+  readonly maxShield?: number | undefined;
+  readonly bulwarkAura?:
+    | { readonly radius: number; readonly damageReduction: number }
+    | undefined;
+  readonly enrage?:
+    | { readonly hpThresholdRatio: number; readonly speedMultiplier: number }
+    | undefined;
+  readonly enraged?: boolean | undefined;
+  readonly selfDestructOnAttack?: boolean | undefined;
+  readonly turretHeatOnHit?: number | undefined;
+  readonly splitIntoId?: string | undefined;
+}
+
+export interface SwarmLodHullOutline {
+  readonly outerRadius: number;
+  readonly rimExpandPx: number;
+  readonly strokeColor: number;
+  readonly strokeAlpha: number;
+  readonly isDecluttered: boolean;
+}
+
+export interface MutableSwarmLodHullOutline {
+  outerRadius: number;
+  rimExpandPx: number;
+  strokeColor: number;
+  strokeAlpha: number;
+  isDecluttered: boolean;
+}
+
+export function createSwarmLodHullOutlineScratch(): MutableSwarmLodHullOutline {
+  return {
+    outerRadius: SWARM_LOD_DEFAULT_RIM_EXPAND_PX,
+    rimExpandPx: SWARM_LOD_DEFAULT_RIM_EXPAND_PX,
+    strokeColor: SWARM_LOD_FALLBACK_STROKE_HEX,
+    strokeAlpha: 1,
+    isDecluttered: false,
+  };
+}
+
+function lerpRgbHex(fromHex: number, toHex: number, t: number): number {
+  const k = clamp01(t);
+  const r1 = (fromHex >>> 16) & 0xff;
+  const g1 = (fromHex >>> 8) & 0xff;
+  const b1 = fromHex & 0xff;
+  const r2 = (toHex >>> 16) & 0xff;
+  const g2 = (toHex >>> 8) & 0xff;
+  const b2 = toHex & 0xff;
+  const r = Math.round(r1 + (r2 - r1) * k);
+  const g = Math.round(g1 + (g2 - g1) * k);
+  const b = Math.round(b1 + (b2 - b1) * k);
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+function isSpecialSwarmLodSpecies(kind: string | undefined): boolean {
+  if (kind === undefined || kind.length === 0) {
+    return false;
+  }
+  switch (kind) {
+    case 'ash-warder':
+    case 'slag-aegis':
+    case 'scorch-hexer':
+    case 'flare-skitter':
+    case 'cinder-brood':
+    case 'kiln-ram':
+    case 'fissure-husk':
+    case 'ember-spitter':
+    case 'slag-carapace':
+      return true;
+    default:
+      return kind.startsWith('tidebringer-');
+  }
+}
+
+/**
+ * Resolves outer hull rim expansion and outline color for swarm_lod rendering (zero-GC when `out` is passed).
+ * Applies declutter ONLY to distant routine non-elite, non-special crawlers & sprinters in `swarm_lod`;
+ * all elites, Bosses, near-line `standard` units, shielded/armored/enraged/volatile/heat-attack/Bulwark/splitter
+ * entities, and `#7..#12` expansion species retain their exact untouched `r + 1.8` outline.
+ */
+export function resolveSwarmLodHullOutline(
+  entity: SwarmLodHullOutlineEntity,
+  lodTier: EntityLodTier,
+  baseStrokeColor: number,
+  renderRadius = entity.radius,
+  renderY = entity.y,
+  defenseLineY = DEFAULT_DEFENSE_LINE_Y,
+  out?: MutableSwarmLodHullOutline,
+): SwarmLodHullOutline {
+  const safeRadius = sanitizeNonNegative(renderRadius);
+  const safeBaseStroke = Number.isFinite(baseStrokeColor)
+    ? (Math.trunc(baseStrokeColor) & 0xffffff) >>> 0
+    : SWARM_LOD_FALLBACK_STROKE_HEX;
+
+  const isRoutineArchetype = entity.archetype === 'crawler' || entity.archetype === 'sprinter';
+  const hasBulwarkAura =
+    entity.bulwarkAura !== undefined &&
+    Number.isFinite(entity.bulwarkAura.radius) &&
+    entity.bulwarkAura.radius > 0 &&
+    Number.isFinite(entity.bulwarkAura.damageReduction) &&
+    entity.bulwarkAura.damageReduction > 0;
+  const hasHeatAttack =
+    entity.turretHeatOnHit !== undefined &&
+    Number.isFinite(entity.turretHeatOnHit) &&
+    entity.turretHeatOnHit > 0;
+  const hasShield =
+    sanitizeNonNegative(entity.shield ?? 0) > 0 ||
+    sanitizeNonNegative(entity.maxShield ?? 0) > 0;
+  const hasEliteArmor = sanitizeNonNegative(entity.armor ?? 0) >= ELITE_ARMOR_THRESHOLD;
+  const hasSplit = entity.splitIntoId !== undefined && entity.splitIntoId.length > 0;
+
+  const safeDefenseLineY = sanitizeFinite(defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const nearThresholdY = safeDefenseLineY - NEAR_BREACH_DETAIL_OFFSET_Y;
+  const isNearBreach = Number.isFinite(renderY) && renderY >= nearThresholdY;
+
+  const isDecluttered =
+    lodTier === 'swarm_lod' &&
+    !isNearBreach &&
+    !entity.isBoss &&
+    isRoutineArchetype &&
+    !hasBulwarkAura &&
+    entity.enraged !== true &&
+    entity.enrage === undefined &&
+    entity.selfDestructOnAttack !== true &&
+    !hasHeatAttack &&
+    !hasShield &&
+    !hasEliteArmor &&
+    !hasSplit &&
+    !isSpecialSwarmLodSpecies(entity.kind);
+
+  const rimExpandPx =
+    safeRadius > 0
+      ? isDecluttered
+        ? SWARM_LOD_ROUTINE_RIM_EXPAND_PX
+        : SWARM_LOD_DEFAULT_RIM_EXPAND_PX
+      : 0;
+  const outerRadius = safeRadius + rimExpandPx;
+
+  let strokeColor = safeBaseStroke;
+  if (isDecluttered) {
+    const span = nearThresholdY - DEFAULT_HORIZON_Y;
+    const depthT =
+      Number.isFinite(renderY) && span > 1
+        ? clamp01((renderY - DEFAULT_HORIZON_Y) / span)
+        : 0;
+    strokeColor =
+      entity.archetype === 'sprinter'
+        ? lerpRgbHex(SWARM_LOD_SPRINTER_FAR_STROKE_HEX, SWARM_LOD_SPRINTER_NEAR_STROKE_HEX, depthT)
+        : lerpRgbHex(SWARM_LOD_CRAWLER_FAR_STROKE_HEX, SWARM_LOD_CRAWLER_NEAR_STROKE_HEX, depthT);
+  }
+
+  if (out !== undefined) {
+    out.outerRadius = outerRadius;
+    out.rimExpandPx = rimExpandPx;
+    out.strokeColor = strokeColor;
+    out.strokeAlpha = 1;
+    out.isDecluttered = isDecluttered;
+    return out;
+  }
+
+  return {
+    outerRadius,
+    rimExpandPx,
+    strokeColor,
+    strokeAlpha: 1,
+    isDecluttered,
+  };
+}
+
 export function shouldDrawEntityHealthBar(
   entity: HordeEntitySnapshot,
   lodTier: EntityLodTier,
@@ -564,17 +772,19 @@ export function shouldDrawEntityHealthBar(
     lodTier === 'elite' ||
     entity.isBoss ||
     isEliteArchetype(entity.archetype) ||
-    sanitizeNonNegative(entity.shield) > 0
+    sanitizeNonNegativeSaturating(entity.shield) > 0
   ) {
     return true;
   }
 
   const safeMaxHp = sanitizeNonNegative(entity.maxHp);
   const safeHp = sanitizeFinite(entity.hp, safeMaxHp);
-  const safeCount = sanitizeNonNegative(activeCount);
+  const safeCount = sanitizeNonNegativeSaturating(activeCount);
 
   if (lodTier === 'standard') {
-    return safeHp < safeMaxHp || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD;
+    return (
+      safeMaxHp > 0 && (safeHp < safeMaxHp || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD)
+    );
   }
 
   const safeY = sanitizeFinite(entity.y, 0);
