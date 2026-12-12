@@ -4,7 +4,7 @@ import { ASHLING_BY_ID } from '../data/enemies.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TidebringerId, TurretId } from '../data/types.ts';
-import type { MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
+import type { MetaBonusId, MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
 
 /** Default duration (ms) for end-of-run numeric rolling animation. */
 export const SETTLEMENT_ROLL_DURATION_MS = 900;
@@ -203,6 +203,31 @@ export interface ArmoryPostPurchaseNoticeOptions {
   readonly maxWidthPx?: number;
 }
 
+export interface ArmoryRecommendedBonusView {
+  readonly bonusId: MetaBonusId;
+  readonly reasonTag: string;
+}
+
+export interface ResolveRecommendedArmoryBonusInput {
+  readonly isFromEndScreen: boolean;
+  readonly saveFailed?: boolean;
+  readonly devCardsReadOnly?: boolean;
+  readonly affordableBonuses: number;
+  readonly lastDefeatCause?: SettlementFatalCause | null;
+  readonly lastDefeatHadBoss?: boolean;
+  readonly affordableBonusIds?: readonly MetaBonusId[];
+}
+
+export interface FormatArmoryBonusSubtextInput {
+  readonly isMaxed: boolean;
+  readonly level: number;
+  readonly nextCost: number | null;
+  readonly perLevelText: string;
+  readonly currentValueText: string;
+  readonly recommendedReasonTag?: string | null;
+  readonly maxWidthPx?: number;
+}
+
 export interface ArmoryGuidanceInput {
   readonly affordableTurrets: number;
   readonly affordableCards: number;
@@ -217,6 +242,12 @@ export interface ArmoryGuidanceInput {
   readonly nextCheapestUnlock?: { readonly name: string; readonly missingAsh: number } | null;
   /** Whether at least one turret remains locked (defaults to true when omitted). */
   readonly hasLockedTurret?: boolean;
+  /** Optional fatal cause from the just-ended defeat run for contextual Armory bonus guidance. */
+  readonly lastDefeatCause?: SettlementFatalCause | null;
+  /** Optional flag indicating a surviving Boss was present when the run ended in defeat. */
+  readonly lastDefeatHadBoss?: boolean;
+  /** Optional list of currently affordable permanent bonus IDs for contextual defeat recommendation. */
+  readonly affordableBonusIds?: readonly MetaBonusId[];
 }
 
 export interface ArmoryGuidanceView {
@@ -230,6 +261,7 @@ export interface ArmoryGuidanceView {
   readonly cardsHeaderColor: string;
   readonly bonusesHeaderText: string;
   readonly bonusesHeaderColor: string;
+  readonly recommendedBonus?: ArmoryRecommendedBonusView | null;
 }
 
 function hasOwn(obj: object, key: PropertyKey): boolean {
@@ -1033,6 +1065,147 @@ const ARMORY_DEFAULT_CARDS_HEADER_COLOR = '#7cc7e8';
 const ARMORY_DEFAULT_BONUSES_HEADER_COLOR = '#8fb88a';
 const ARMORY_ACTIONABLE_HEADER_COLOR = '#fbbf24';
 
+const ARMORY_BONUS_DISPLAY_NAMES: Readonly<Record<MetaBonusId, string>> = Object.freeze({
+  hull_reinforce: '壁垒补强',
+  barrel_calibration: '膛线定标',
+  cooling_manifold: '散热歧管',
+  ash_salvage: '灰烬收集器',
+});
+
+function hasAffordableBonusId(
+  ids: readonly MetaBonusId[],
+  target: MetaBonusId,
+): boolean {
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    if (typeof id === 'string' && hasOwn(ARMORY_BONUS_DISPLAY_NAMES, id) && id === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Maps the just-ended defeat cause / surviving Boss into the single most actionable
+ * affordable permanent Armory bonus, with graceful 20-Ash fallbacks and strict suppression
+ * outside post-defeat spendable states.
+ */
+export function resolveRecommendedArmoryBonus(
+  input: ResolveRecommendedArmoryBonusInput,
+): ArmoryRecommendedBonusView | null {
+  if (
+    !input ||
+    input.isFromEndScreen !== true ||
+    input.saveFailed === true ||
+    input.devCardsReadOnly === true ||
+    sanitizeFloorNonNegInt(input.affordableBonuses) <= 0 ||
+    !Array.isArray(input.affordableBonusIds) ||
+    input.affordableBonusIds.length === 0
+  ) {
+    return null;
+  }
+
+  const rawCause = input.lastDefeatCause;
+  const hasCauseObj = typeof rawCause === 'object' && rawCause !== null && !Array.isArray(rawCause);
+  const hadBoss = input.lastDefeatHadBoss === true;
+  if (!hasCauseObj && !hadBoss) {
+    return null;
+  }
+
+  const isSelfBurn =
+    hasCauseObj &&
+    hasOwn(rawCause, 'isSelfBurn') &&
+    rawCause.isSelfBurn === true;
+  const attackKind =
+    hasCauseObj && hasOwn(rawCause, 'attackKind') && typeof rawCause.attackKind === 'string'
+      ? rawCause.attackKind
+      : undefined;
+  const ids = input.affordableBonusIds;
+
+  if (isSelfBurn) {
+    if (hasAffordableBonusId(ids, 'cooling_manifold')) {
+      return { bonusId: 'cooling_manifold', reasonTag: '防过热' };
+    }
+    if (hasAffordableBonusId(ids, 'hull_reinforce')) {
+      return { bonusId: 'hull_reinforce', reasonTag: '稳防线' };
+    }
+    return null;
+  }
+
+  if (hadBoss || attackKind === 'spit' || attackKind === 'barrage') {
+    if (hasAffordableBonusId(ids, 'barrel_calibration')) {
+      return { bonusId: 'barrel_calibration', reasonTag: hadBoss ? '破首领' : '克远吐' };
+    }
+    if (hasAffordableBonusId(ids, 'hull_reinforce')) {
+      return { bonusId: 'hull_reinforce', reasonTag: '稳防线' };
+    }
+    return null;
+  }
+
+  if (hasCauseObj) {
+    if (hasAffordableBonusId(ids, 'hull_reinforce')) {
+      return { bonusId: 'hull_reinforce', reasonTag: '稳防线' };
+    }
+    if (hasAffordableBonusId(ids, 'barrel_calibration')) {
+      return { bonusId: 'barrel_calibration', reasonTag: '提输出' };
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats an Armory permanent-bonus tile subtext within `maxWidthPx` (default `214px` at 11px CJK).
+ * Prepends a compact `★推荐(理由)` tag when actively recommended and width permits, falling back
+ * cleanly to standard level/cost copy whenever maxed, unrecommended, or constrained.
+ */
+export function formatArmoryBonusSubtext(input: FormatArmoryBonusSubtextInput): string {
+  const perLevelText = typeof input.perLevelText === 'string' ? input.perLevelText : '';
+  const currentValueText = typeof input.currentValueText === 'string' ? input.currentValueText : '';
+  if (input.isMaxed || input.nextCost === null || !Number.isFinite(input.nextCost)) {
+    return `已满级（累计 ${currentValueText}）`;
+  }
+  const safeCost = sanitizeNonNegInt(input.nextCost);
+  const hasLevels = sanitizeFloorNonNegInt(input.level) > 0;
+  const standard = hasLevels
+    ? `当前 ${currentValueText} · 下级 ${safeCost} 灰`
+    : `${perLevelText} · 升级 ${safeCost} 灰烬`;
+
+  const rawTag = input.recommendedReasonTag;
+  if (typeof rawTag !== 'string') {
+    return standard;
+  }
+  const tag = rawTag.trim();
+  if (tag.length === 0) {
+    return standard;
+  }
+
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : ARMORY_CARD_TILE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  const trimmedPerLevel = perLevelText.trim();
+  if (trimmedPerLevel.length > 0) {
+    const fullCandidate = `★推荐(${tag}) · ${trimmedPerLevel} · ${safeCost}灰`;
+    if (estimateCjk11PxTenths(fullCandidate) <= maxWidthTenths) {
+      return fullCandidate;
+    }
+    const compactPerLevel = trimmedPerLevel.replace(/\/级$/, '').replace(/\s+/g, '');
+    if (compactPerLevel.length > 0) {
+      const compactCandidate = `★推荐(${tag}) · ${compactPerLevel} · ${safeCost}灰`;
+      if (estimateCjk11PxTenths(compactCandidate) <= maxWidthTenths) {
+        return compactCandidate;
+      }
+    }
+  }
+  const minimalCandidate = `★推荐(${tag}) · ${safeCost}灰`;
+  if (estimateCjk11PxTenths(minimalCandidate) <= maxWidthTenths) {
+    return minimalCandidate;
+  }
+  return standard;
+}
+
 /**
  * Pure presentation view-model for Armory top guidance copy and section header highlights.
  * Guides first-unlock players directly toward affordable gold tiles (especially Run-1 Lv.1 bonuses
@@ -1053,6 +1226,10 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
   const defaultBonusesHeaderText = '永久改装（等级上限封顶）';
 
   const effectiveMidRunChanged = !input.isFromEndScreen && input.midRunChanged;
+  const includeRecommendationField =
+    input.lastDefeatCause !== undefined ||
+    input.lastDefeatHadBoss !== undefined ||
+    input.affordableBonusIds !== undefined;
 
   if (input.saveFailed || effectiveMidRunChanged || affordableTotal === 0) {
     let defaultNotice = input.saveFailed
@@ -1112,8 +1289,19 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
       cardsHeaderColor: ARMORY_DEFAULT_CARDS_HEADER_COLOR,
       bonusesHeaderText: defaultBonusesHeaderText,
       bonusesHeaderColor: ARMORY_DEFAULT_BONUSES_HEADER_COLOR,
+      ...(includeRecommendationField ? { recommendedBonus: null } : {}),
     };
   }
+
+  const recommendedBonus = resolveRecommendedArmoryBonus({
+    isFromEndScreen: input.isFromEndScreen,
+    saveFailed: input.saveFailed,
+    devCardsReadOnly: input.devCardsReadOnly,
+    affordableBonuses: effBonuses,
+    lastDefeatCause: input.lastDefeatCause,
+    lastDefeatHadBoss: input.lastDefeatHadBoss,
+    affordableBonusIds: input.affordableBonusIds,
+  });
 
   let defaultNotice: string;
   if (effTurrets === 0 && effCards === 0 && effBonuses > 0) {
@@ -1122,6 +1310,15 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
       : input.isFromEndScreen
         ? `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Enter / Space / H] 出击`
         : `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Esc] / [H] 返回`;
+    if (recommendedBonus !== null) {
+      const recBonusName = ARMORY_BONUS_DISPLAY_NAMES[recommendedBonus.bonusId];
+      const recNoticeCandidate = input.isTouchMode
+        ? `▼ ${recommendedBonus.reasonTag}推荐「${recBonusName}」· 轻点下方金框`
+        : `▼ ${recommendedBonus.reasonTag}推荐「${recBonusName}」· 点击金框强化 · [Enter] 出击`;
+      if (estimateCjk12PxWidth(recNoticeCandidate) <= ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX) {
+        defaultNotice = recNoticeCandidate;
+      }
+    }
   } else if (effTurrets === 0 && effCards > 0) {
     defaultNotice = input.isTouchMode
       ? effBonuses > 0
@@ -1174,6 +1371,7 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
     cardsHeaderColor,
     bonusesHeaderText,
     bonusesHeaderColor,
+    ...(includeRecommendationField ? { recommendedBonus } : {}),
   };
 }
 
