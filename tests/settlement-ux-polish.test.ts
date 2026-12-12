@@ -5562,4 +5562,135 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       }
     }
   });
+
+  it('30. [Wave-32Q] Heals partial .bak QuotaExceededError via retryBackupMirror() on visibilitychange(hidden) and pagehide while keeping healthy & future_version_conflict paths zero-write', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 300,
+      totalAshEarned: 300,
+    });
+
+    let failBakWrites = false;
+    let setItemCalls = 0;
+    mockWin.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        if (failBakWrites && k === META_SAVE_BACKUP_KEY) {
+          throw new DOMException('Backup quota full', 'QuotaExceededError');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // 30a. Transient .bak-only QuotaExceededError (primarySaved: true, backupSaved: false)
+    //      -> quota recovers -> visibilitychange(hidden) immediately heals .bak!
+    failBakWrites = true;
+    const hullRes = scene.getMetaStore().purchaseBonus('hull_reinforce');
+    expect(hullRes.ok).toBe(true);
+    const failBeforeHidden = scene.getMetaStore().getLastSaveResult();
+    expect(failBeforeHidden.ok).toBe(false);
+    expect(failBeforeHidden.primarySaved).toBe(true);
+    expect(failBeforeHidden.backupSaved).toBe(false);
+    const primaryAfterHull = backing.getItem(META_SAVE_KEY);
+    expect(primaryAfterHull).not.toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).not.toBe(primaryAfterHull);
+
+    failBakWrites = false;
+    s.pointerDownLeft = true;
+    mockDoc.hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(scene.getMetaStore().getLastSaveResult()).toEqual({ ok: true });
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(primaryAfterHull);
+
+    // 30b. Transient .bak-only QuotaExceededError (primarySaved: true, backupSaved: false)
+    //      -> quota recovers -> pagehide immediately heals .bak!
+    failBakWrites = true;
+    const barrelRes = scene.getMetaStore().purchaseBonus('barrel_calibration');
+    expect(barrelRes.ok).toBe(true);
+    const failBeforePageHide = scene.getMetaStore().getLastSaveResult();
+    expect(failBeforePageHide.ok).toBe(false);
+    expect(failBeforePageHide.primarySaved).toBe(true);
+    expect(failBeforePageHide.backupSaved).toBe(false);
+    const primaryAfterBarrel = backing.getItem(META_SAVE_KEY);
+    expect(primaryAfterBarrel).not.toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).not.toBe(primaryAfterBarrel);
+
+    failBakWrites = false;
+    s.pointerDownLeft = true;
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(s.pointerDownLeft).toBe(false);
+    expect(scene.getMetaStore().getLastSaveResult()).toEqual({ ok: true });
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(primaryAfterBarrel);
+
+    // 30c. Healthy counterexample: visibilitychange(hidden) & pagehide perform ZERO disk writes & 0 revision bumps
+    const revHealthy = s.metaStoreRevision;
+    const writesBeforeHealthy = setItemCalls;
+    mockDoc.hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(s.metaStoreRevision).toBe(revHealthy);
+    expect(setItemCalls).toBe(writesBeforeHealthy);
+
+    // 30d. High-version conflict counterexamples (both freshly-detected during unload sync and active conflict):
+    //      ZERO disk writes on visibilitychange(hidden) & pagehide!
+    failBakWrites = true;
+    const coolRes = scene.getMetaStore().purchaseBonus('cooling_manifold');
+    expect(coolRes.ok).toBe(true);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(scene.getMetaStore().getLastSaveResult().primarySaved).toBe(true);
+    expect(scene.getMetaStore().getLastSaveResult().backupSaved).toBe(false);
+
+    // Another tab upgrades disk to v99 while our pending .bak mirror is still queued
+    failBakWrites = false;
+    const v99Raw = makeV99Raw(999);
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    const writesBeforeV99Unload = setItemCalls;
+
+    mockDoc.hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(setItemCalls).toBe(writesBeforeV99Unload);
+    expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+    expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+
+    // Under active future_version_conflict, clearing both keys + hidden/pagehide still writes ZERO times
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    const writesBeforeClearedConflict = setItemCalls;
+    mockDoc.hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) {
+      fn();
+    }
+    for (const fn of winListeners.get('pagehide') ?? []) {
+      fn();
+    }
+    expect(setItemCalls).toBe(writesBeforeClearedConflict);
+    expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+    expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+    s.events.emit('shutdown');
+  });
 });
