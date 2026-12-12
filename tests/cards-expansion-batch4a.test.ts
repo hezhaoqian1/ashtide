@@ -1194,4 +1194,158 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       expect(meta54.detailSummary).toContain(name);
     }
   });
+
+  it('[f284f719-R5 #1 P0] Boss Heat-Flare vent backfire triggers #17 + #40, and #17 salvage-pulse Boss interrupt shield-break triggers #40', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    // Part A: Ashencrown P1 Heat-Flare counterplay vent backfire shatters shield -> MUST fire BOTH #17 salvage & #40 shatter cone!
+    const sA = createCombatState(4701, 'ridgebreaker');
+    sA.tide = 20;
+    sA.maxHp = 116;
+    sA.hp = 80;
+    expect(applyUpgradeCard(sA, 'tide-armor-salvage-bounty', fullPool)).toBe(true);
+    expect(applyUpgradeCard(sA, 'ballistics-shatter-breach-charge', fullPool)).toBe(true);
+    const ashencrown = injectAsher(sA, {
+      x: TURRET_X,
+      y: 360,
+      hp: 3000,
+      maxHp: 3000,
+      shield: 20,
+      maxShield: 200,
+      radius: 34,
+      speed: 0,
+      vy: 0,
+      isBoss: true,
+      tidebringerId: 'tidebringer-ashencrown',
+      formIndex: 1,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 1,
+      telegraphTotalTicks: 60,
+      pressureCooldownTicks: 0,
+    });
+    const behindBoss = injectAsher(sA, { x: TURRET_X, y: 220, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    sA.turret.shotsFired = 1;
+    sA.turret.heat = 50;
+    sA.turret.ceaseFireTicks = 30;
+    const evsA = stepSim(sA, { aimX: TURRET_X, aimY: 360, holdFire: false, throttleTier: 0 });
+    expect(ashencrown.shield).toBe(0);
+    expect(evsA.some((e) => e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.counterplayBreak === true)).toBe(true);
+    expect(sA.hp, '#17 salvage heal must fire on Ashencrown heat_flare vent backfire shield break').toBeGreaterThan(80);
+    expect(evsA.some((e) => e.type === 'shatter_breach_cone'), '#40 cone must fire on Ashencrown heat_flare vent backfire shield break').toBe(true);
+    expect(behindBoss.hp).toBeLessThan(500);
+
+    // Part B: #17 salvage pulse interrupting a charging Boss and breaking its shield MUST also trigger #40 on the Boss!
+    const sB = createCombatState(4702, 'ridgebreaker');
+    sB.tide = 15;
+    sB.turret.spec = { ...sB.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, pierce: 0, projectileSpeed: 30_000, knockback: 0 };
+    expect(applyUpgradeCard(sB, 'tide-armor-salvage-bounty', fullPool)).toBe(true);
+    expect(applyUpgradeCard(sB, 'ballistics-shatter-breach-charge', fullPool)).toBe(true);
+    const escort = injectAsher(sB, { x: TURRET_X, y: 460, hp: 500, maxHp: 500, shield: 10, maxShield: 100, speed: 0, vy: 0 });
+    const chargingBoss = injectAsher(sB, {
+      x: TURRET_X + 85,
+      y: 480,
+      hp: 4000,
+      maxHp: 4000,
+      shield: 40,
+      maxShield: 400,
+      radius: 34,
+      speed: 0,
+      vy: 0,
+      isBoss: true,
+      tidebringerId: 'tidebringer-breachfang',
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      telegraphTotalTicks: 60,
+      telegraphDamageTaken: 9999,
+      telegraphShieldDamageTaken: 9999,
+    });
+    const evsB = stepSim(sB, { aimX: escort.x, aimY: escort.y, holdFire: true, throttleTier: 1 });
+    expect(escort.shield).toBe(0);
+    expect(chargingBoss.shield).toBe(0);
+    const cones = evsB.filter((e) => e.type === 'shatter_breach_cone');
+    expect(cones.length, 'both escort break AND #17-salvage Boss interrupt break must fire #40 shatter_breach_cone').toBe(2);
+  });
+
+  it('[f284f719-R5 #2 P1] #47 monotonic volleyId blocks tidereel V1/V2 return ping-pong duplicate filaments & false 0.80x penalty', () => {
+    const s = createCombatState(4703, 'tidereel');
+    expect(applyUpgradeCard(s, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    s.turret.spec = { ...s.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, fireRate: 3.0 };
+    // Two spaced targets at y=260 (100px = 133u apart): fire Volley 1 at A, then Volley 2 at B BEFORE Volley 1 returns!
+    const mobA = injectAsher(s, { x: TURRET_X - 50, y: 260, hp: 5000, maxHp: 5000, speed: 0, vy: 0, radius: 22 });
+    const mobB = injectAsher(s, { x: TURRET_X + 50, y: 260, hp: 5000, maxHp: 5000, speed: 0, vy: 0, radius: 22 });
+    let spawnedCount = 0;
+    let sawV1Outbound = false;
+    let firedV2 = false;
+    for (let t = 0; t < 240; t += 1) {
+      if (!sawV1Outbound && (s.expansionMods?.filamentLastVolleyId ?? 0) === 1) sawV1Outbound = true;
+      const fireV2Now = sawV1Outbound && !firedV2 && s.turret.fireCooldown <= 0;
+      if (fireV2Now) firedV2 = true;
+      const evs = stepSim(s, {
+        aimX: fireV2Now ? mobB.x : mobA.x,
+        aimY: mobA.y,
+        holdFire: t === 0 || fireV2Now,
+        throttleTier: 1,
+      });
+      spawnedCount += evs.filter((e) => e.type === 'filament_spawn').length;
+    }
+    expect(firedV2).toBe(true);
+    // Exactly 1 filament (V1 -> V2), NEVER 2-3 ping-pong duplicates when V1 & V2 return blades arrive!
+    expect(spawnedCount, '2 tidereel volleys must spawn exactly 1 filament (zero return ping-pong duplicates)').toBe(1);
+    expect(s.expansionMods?.filamentLastVolleyId).toBe(2);
+
+    // Out-of-order older volley (V1 arriving after V2 anchored at same spot) must NEVER receive false 0.80x penalty against future V2!
+    const sP = createCombatState(4704, 'tidereel');
+    expect(applyUpgradeCard(sP, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    sP.turret.spec = { ...sP.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, fireRate: 3.0 };
+    const boss = injectAsher(sP, { x: TURRET_X, y: 260, hp: 9000, maxHp: 9000, speed: 0, vy: 0, radius: 34, isBoss: true, entranceComplete: true });
+    let firedSecond = false;
+    const hitLog: { tick: number; dmg: number }[] = [];
+    for (let t = 0; t < 200; t += 1) {
+      const fireSecond = !firedSecond && (sP.expansionMods?.filamentLastVolleyId ?? 0) === 1 && sP.turret.fireCooldown <= 0;
+      if (fireSecond) firedSecond = true;
+      const evs = stepSim(sP, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 || fireSecond, throttleTier: 1 });
+      for (const e of evs) {
+        if (e.type === 'hit' && e.targetId === boss.id) hitLog.push({ tick: sP.tick, dmg: e.damage });
+      }
+    }
+    expect(firedSecond).toBe(true);
+    // Expected 4 hits: V1 outbound (100), V2 outbound (80), V1 return (140 - NEVER penalized by future V2 to 112!), V2 return (112)
+    expect(hitLog.length).toBeGreaterThanOrEqual(4);
+    expect(hitLog[0]!.dmg).toBeCloseTo(100, 1);
+    expect(hitLog[1]!.dmg).toBeCloseTo(80, 1);
+    expect(hitLog[2]!.dmg, 'V1 return blade must keep full 140 (never penalized against future V2)').toBeCloseTo(140, 1);
+  });
+
+  it('[f284f719-R5 #3 P1] #45 slag-contagion discloses 0.2s barricade slow carryover & docs/CARDS.md includes Batch 4 status sources (#27/#47/#60)', () => {
+    const card45 = ALL_UPGRADE_CARDS.find((c) => c.id === 'ballistics-slag-contagion')!;
+    const meta45 = getCardVisualMeta('ballistics-slag-contagion')!;
+    expect(card45.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta45.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card45.ruleHook.ruleChangeSummary).toContain('磁阻');
+    expect(meta45.detailSummary).toContain('磁阻');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec45 = doc.slice(doc.indexOf('#### #45 `ballistics-slag-contagion`'), doc.indexOf('#### #46'));
+    expect(sec45).toContain('#27');
+    expect(sec45).toContain('#47');
+    expect(sec45).toContain('#60');
+    expect(sec45).toContain('0.20 秒');
+  });
+
+  it('[f284f719-R5 #4 P2] #24 furnace-overpressure displays 225 radius in-game & completes conflict list (#25/#26) in copy and docs/CARDS.md', () => {
+    const card24 = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-furnace-overpressure')!;
+    const meta24 = getCardVisualMeta('chassis-furnace-overpressure')!;
+    expect(card24.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta24.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card24.ruleHook.ruleChangeSummary).toContain('225');
+    expect(meta24.detailSummary).toContain('225');
+    expect(card24.ruleHook.tradeoffSummary).toContain('逆温淬冷芯');
+    expect(card24.ruleHook.tradeoffSummary).toContain('沥渣导热管');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec24 = doc.slice(doc.indexOf('#### #24 `chassis-furnace-overpressure`'), doc.indexOf('#### #25'));
+    expect(sec24).toContain('225 路距');
+    expect(sec24).toContain('#25');
+    expect(sec24).toContain('#26');
+  });
 });

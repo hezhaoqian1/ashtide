@@ -16,6 +16,9 @@ import {
   SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
   SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ,
   SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
+  SURGE_ELITE_RUSH_FLASH_HEX,
+  SURGE_ELITE_RUSH_PULSE_HZ,
+  SURGE_ELITE_RUSH_STEADY_HEX,
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
   isAshWarderCriticalAuraUnstable,
@@ -23,6 +26,7 @@ import {
   isFissionEliteImminentSplit,
   isKilnRamVisualEnraged,
   isSlagAegisShieldCracking,
+  isSurgeEliteRedZoneRushing,
 } from './ashlingVisuals';
 import { DEFAULT_FEEL_CONFIG, clamp, clamp01, sanitizeDtMs } from './config';
 import type { AccessibilitySettings } from './config';
@@ -217,6 +221,28 @@ const FISSION_IMMINENT_SPLIT_SCRATCH: MutableFissionImminentSplitScratch = {
   hp: undefined,
   maxHp: undefined,
   shield: 0,
+  isBoss: false,
+  archetype: undefined,
+  isWarden: false,
+};
+
+interface MutableSurgeEliteRedZoneRushScratch {
+  eliteAffix: AshlingEliteAffixId | string | undefined;
+  hp: number;
+  y: number;
+  vy: number | undefined;
+  stunTicksLeft: number | undefined;
+  isBoss: boolean | undefined;
+  archetype: string | undefined;
+  isWarden: boolean | undefined;
+}
+
+const SURGE_ELITE_RUSH_SCRATCH: MutableSurgeEliteRedZoneRushScratch = {
+  eliteAffix: undefined,
+  hp: 0,
+  y: 0,
+  vy: undefined,
+  stunTicksLeft: undefined,
   isBoss: false,
   archetype: undefined,
   isWarden: false,
@@ -445,6 +471,15 @@ const FISSION_SPLIT_FLASH_G = (FISSION_IMMINENT_SPLIT_FLASH_HEX >>> 8) & 255;
 const FISSION_SPLIT_FLASH_B = FISSION_IMMINENT_SPLIT_FLASH_HEX & 255;
 const MUTED_FISSION_IMMINENT_SPLIT = hexNumberToCss(FISSION_IMMINENT_SPLIT_STEADY_HEX);
 const BRIGHT_FISSION_IMMINENT_SPLIT = hexNumberToCss(FISSION_IMMINENT_SPLIT_FLASH_HEX);
+const SURGE_RUSH_STEADY_R = (SURGE_ELITE_RUSH_STEADY_HEX >>> 16) & 255;
+const SURGE_RUSH_STEADY_G = (SURGE_ELITE_RUSH_STEADY_HEX >>> 8) & 255;
+const SURGE_RUSH_STEADY_B = SURGE_ELITE_RUSH_STEADY_HEX & 255;
+const SURGE_RUSH_FLASH_R = (SURGE_ELITE_RUSH_FLASH_HEX >>> 16) & 255;
+const SURGE_RUSH_FLASH_G = (SURGE_ELITE_RUSH_FLASH_HEX >>> 8) & 255;
+const SURGE_RUSH_FLASH_B = SURGE_ELITE_RUSH_FLASH_HEX & 255;
+const MUTED_SURGE_ELITE_RUSH = hexNumberToCss(SURGE_ELITE_RUSH_STEADY_HEX);
+const BRIGHT_SURGE_ELITE_RUSH = hexNumberToCss(SURGE_ELITE_RUSH_FLASH_HEX);
+const SURGE_ELITE_RUSH_BACKING_PAD_PX = 1.15;
 
 function lerpHexRgb(
   r0: number,
@@ -495,7 +530,7 @@ function lerpCustomHexFromRgb(
   return lerpHexRgb(r0, g0, b0, r1, g1, b1, t);
 }
 
-interface FlashPaletteCache {
+interface MutableFlashPaletteCache {
   intensity: number;
   projCore: string;
   projCrit: string;
@@ -527,6 +562,7 @@ interface FlashPaletteCache {
   hexerSight: string;
   hexerSightLock: string;
   affixSurge: string;
+  surgeRushWake: string;
   affixBastion: string;
   affixFission: string;
   fissionImminentSplit: string;
@@ -534,8 +570,50 @@ interface FlashPaletteCache {
   affixScorchNearCore: string;
 }
 
-const FLASH_PALETTE_CACHE: FlashPaletteCache = {
-  intensity: -1,
+type FlashPaletteCache = Readonly<MutableFlashPaletteCache>;
+
+const MUTED_FLASH_PALETTE: FlashPaletteCache = Object.freeze({
+  intensity: 0,
+  projCore: MUTED_PROJ_CORE,
+  projCrit: MUTED_PROJ_CRIT,
+  projOverPen: MUTED_PROJ_OVERPEN,
+  projBoomerangFill: MUTED_BOOMERANG_FILL,
+  overPenTrailCore: MUTED_OVERPEN_TRAIL,
+  sparkNormal: MUTED_HIT_SPARK,
+  sparkCrit: MUTED_HIT_SPARK,
+  sparkEmber: MUTED_HIT_SPARK,
+  sparkArmored: MUTED_HIT_SPARK_ARMORED,
+  ashRingOuter: MUTED_ASH_RING_OUTER,
+  ashRingInner: MUTED_ASH_RING_INNER,
+  aegisCyan: MUTED_AEGIS_CYAN,
+  aegisShieldCrack: MUTED_AEGIS_SHIELD_CRACK,
+  bastionShieldCrack: MUTED_BASTION_SHIELD_CRACK,
+  amberAccent: MUTED_AMBER_ACCENT,
+  amberCore: MUTED_AMBER_CORE,
+  warderAuraDisc: MUTED_WARDER_DISC,
+  warderTeal: MUTED_WARDER_TEAL,
+  warderCrest: MUTED_WARDER_CREST,
+  warderCritOuter: MUTED_WARDER_CRIT_OUTER,
+  broodViolet: MUTED_BROOD_VIOLET,
+  broodPodBroken: MUTED_BROOD_POD_BROKEN,
+  broodRuptureCrack: MUTED_BROOD_RUPTURE_CRACK,
+  kilnCalmSteel: MUTED_KILN_STEEL,
+  kilnEnraged: MUTED_KILN_ENRAGED,
+  kilnEnragedOuter: MUTED_KILN_ENRAGED_OUTER,
+  kilnEnragedCore: MUTED_KILN_ENRAGED_CORE,
+  hexerSight: MUTED_HEXER_SIGHT,
+  hexerSightLock: MUTED_HEXER_SIGHT,
+  affixSurge: MUTED_AFFIX_SURGE,
+  surgeRushWake: MUTED_SURGE_ELITE_RUSH,
+  affixBastion: MUTED_AFFIX_BASTION,
+  affixFission: MUTED_AFFIX_FISSION,
+  fissionImminentSplit: MUTED_FISSION_IMMINENT_SPLIT,
+  affixScorchWake: MUTED_AFFIX_SCORCH_WAKE,
+  affixScorchNearCore: MUTED_SCORCH_NEAR_CORE,
+});
+
+const BRIGHT_FLASH_PALETTE: FlashPaletteCache = Object.freeze({
+  intensity: 1,
   projCore: PALETTE.projectile.core,
   projCrit: PALETTE.damageNumber.crit,
   projOverPen: PALETTE.projectile.overPen,
@@ -566,12 +644,29 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   hexerSight: BRIGHT_HEXER_SIGHT,
   hexerSightLock: BRIGHT_HEXER_SIGHT_LOCK,
   affixSurge: BRIGHT_AFFIX_SURGE,
+  surgeRushWake: BRIGHT_SURGE_ELITE_RUSH,
   affixBastion: BRIGHT_AFFIX_BASTION,
   affixFission: BRIGHT_AFFIX_FISSION,
   fissionImminentSplit: BRIGHT_FISSION_IMMINENT_SPLIT,
   affixScorchWake: BRIGHT_AFFIX_SCORCH_WAKE,
   affixScorchNearCore: BRIGHT_SCORCH_NEAR_CORE,
-};
+});
+
+function createIntermediateFlashPaletteSlot(): MutableFlashPaletteCache {
+  return {
+    ...BRIGHT_FLASH_PALETTE,
+    intensity: -1,
+  };
+}
+
+const FLASH_PALETTE_CACHE: MutableFlashPaletteCache = createIntermediateFlashPaletteSlot();
+const ALT_FLASH_PALETTE_CACHE: MutableFlashPaletteCache = createIntermediateFlashPaletteSlot();
+let flashPaletteNextEvictSlot = 0;
+let flashPaletteCacheRecomputeCount = 0;
+
+export function getFlashPaletteCacheRecomputeCount(): number {
+  return flashPaletteCacheRecomputeCount;
+}
 
 function resolveSafeFlashIntensity(flashEnabled: boolean, flashIntensity: number): number {
   if (!flashEnabled || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
@@ -582,167 +677,117 @@ function resolveSafeFlashIntensity(flashEnabled: boolean, flashIntensity: number
 
 function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
   const safeIntensity = resolveSafeFlashIntensity(true, flashIntensity);
+  if (safeIntensity <= 0) {
+    return MUTED_FLASH_PALETTE;
+  }
+  if (safeIntensity >= 1) {
+    return BRIGHT_FLASH_PALETTE;
+  }
   if (FLASH_PALETTE_CACHE.intensity === safeIntensity) {
+    flashPaletteNextEvictSlot = 1;
     return FLASH_PALETTE_CACHE;
   }
-  FLASH_PALETTE_CACHE.intensity = safeIntensity;
-  if (safeIntensity <= 0) {
-    FLASH_PALETTE_CACHE.projCore = MUTED_PROJ_CORE;
-    FLASH_PALETTE_CACHE.projCrit = MUTED_PROJ_CRIT;
-    FLASH_PALETTE_CACHE.projOverPen = MUTED_PROJ_OVERPEN;
-    FLASH_PALETTE_CACHE.projBoomerangFill = MUTED_BOOMERANG_FILL;
-    FLASH_PALETTE_CACHE.overPenTrailCore = MUTED_OVERPEN_TRAIL;
-    FLASH_PALETTE_CACHE.sparkNormal = MUTED_HIT_SPARK;
-    FLASH_PALETTE_CACHE.sparkCrit = MUTED_HIT_SPARK;
-    FLASH_PALETTE_CACHE.sparkEmber = MUTED_HIT_SPARK;
-    FLASH_PALETTE_CACHE.sparkArmored = MUTED_HIT_SPARK_ARMORED;
-    FLASH_PALETTE_CACHE.ashRingOuter = MUTED_ASH_RING_OUTER;
-    FLASH_PALETTE_CACHE.ashRingInner = MUTED_ASH_RING_INNER;
-    FLASH_PALETTE_CACHE.aegisCyan = MUTED_AEGIS_CYAN;
-    FLASH_PALETTE_CACHE.aegisShieldCrack = MUTED_AEGIS_SHIELD_CRACK;
-    FLASH_PALETTE_CACHE.bastionShieldCrack = MUTED_BASTION_SHIELD_CRACK;
-    FLASH_PALETTE_CACHE.amberAccent = MUTED_AMBER_ACCENT;
-    FLASH_PALETTE_CACHE.amberCore = MUTED_AMBER_CORE;
-    FLASH_PALETTE_CACHE.warderAuraDisc = MUTED_WARDER_DISC;
-    FLASH_PALETTE_CACHE.warderTeal = MUTED_WARDER_TEAL;
-    FLASH_PALETTE_CACHE.warderCrest = MUTED_WARDER_CREST;
-    FLASH_PALETTE_CACHE.warderCritOuter = MUTED_WARDER_CRIT_OUTER;
-    FLASH_PALETTE_CACHE.broodViolet = MUTED_BROOD_VIOLET;
-    FLASH_PALETTE_CACHE.broodPodBroken = MUTED_BROOD_POD_BROKEN;
-    FLASH_PALETTE_CACHE.broodRuptureCrack = MUTED_BROOD_RUPTURE_CRACK;
-    FLASH_PALETTE_CACHE.kilnCalmSteel = MUTED_KILN_STEEL;
-    FLASH_PALETTE_CACHE.kilnEnraged = MUTED_KILN_ENRAGED;
-    FLASH_PALETTE_CACHE.kilnEnragedOuter = MUTED_KILN_ENRAGED_OUTER;
-    FLASH_PALETTE_CACHE.kilnEnragedCore = MUTED_KILN_ENRAGED_CORE;
-    FLASH_PALETTE_CACHE.hexerSight = MUTED_HEXER_SIGHT;
-    FLASH_PALETTE_CACHE.hexerSightLock = MUTED_HEXER_SIGHT;
-    FLASH_PALETTE_CACHE.affixSurge = MUTED_AFFIX_SURGE;
-    FLASH_PALETTE_CACHE.affixBastion = MUTED_AFFIX_BASTION;
-    FLASH_PALETTE_CACHE.affixFission = MUTED_AFFIX_FISSION;
-    FLASH_PALETTE_CACHE.fissionImminentSplit = MUTED_FISSION_IMMINENT_SPLIT;
-    FLASH_PALETTE_CACHE.affixScorchWake = MUTED_AFFIX_SCORCH_WAKE;
-    FLASH_PALETTE_CACHE.affixScorchNearCore = MUTED_SCORCH_NEAR_CORE;
-  } else if (safeIntensity >= 1) {
-    FLASH_PALETTE_CACHE.projCore = PALETTE.projectile.core;
-    FLASH_PALETTE_CACHE.projCrit = PALETTE.damageNumber.crit;
-    FLASH_PALETTE_CACHE.projOverPen = PALETTE.projectile.overPen;
-    FLASH_PALETTE_CACHE.projBoomerangFill = PALETTE.enemies.rusher.rim;
-    FLASH_PALETTE_CACHE.overPenTrailCore = PALETTE.projectile.core;
-    FLASH_PALETTE_CACHE.sparkNormal = PALETTE.projectile.core;
-    FLASH_PALETTE_CACHE.sparkCrit = PALETTE.damageNumber.crit;
-    FLASH_PALETTE_CACHE.sparkEmber = PALETTE.projectile.ember;
-    FLASH_PALETTE_CACHE.sparkArmored = PALETTE.damageNumber.armored;
-    FLASH_PALETTE_CACHE.ashRingOuter = PALETTE.feedback.ashRingOuter;
-    FLASH_PALETTE_CACHE.ashRingInner = BRIGHT_ASH_RING_INNER;
-    FLASH_PALETTE_CACHE.aegisCyan = BRIGHT_AEGIS_CYAN;
-    FLASH_PALETTE_CACHE.aegisShieldCrack = BRIGHT_AEGIS_SHIELD_CRACK;
-    FLASH_PALETTE_CACHE.bastionShieldCrack = BRIGHT_BASTION_SHIELD_CRACK;
-    FLASH_PALETTE_CACHE.amberAccent = BRIGHT_AMBER_ACCENT;
-    FLASH_PALETTE_CACHE.amberCore = BRIGHT_AMBER_CORE;
-    FLASH_PALETTE_CACHE.warderAuraDisc = BRIGHT_WARDER_DISC;
-    FLASH_PALETTE_CACHE.warderTeal = BRIGHT_WARDER_TEAL;
-    FLASH_PALETTE_CACHE.warderCrest = BRIGHT_WARDER_CREST;
-    FLASH_PALETTE_CACHE.warderCritOuter = BRIGHT_WARDER_CRIT_OUTER;
-    FLASH_PALETTE_CACHE.broodViolet = BRIGHT_BROOD_VIOLET;
-    FLASH_PALETTE_CACHE.broodPodBroken = BRIGHT_BROOD_POD_BROKEN;
-    FLASH_PALETTE_CACHE.broodRuptureCrack = BRIGHT_BROOD_RUPTURE_CRACK;
-    FLASH_PALETTE_CACHE.kilnCalmSteel = BRIGHT_KILN_STEEL;
-    FLASH_PALETTE_CACHE.kilnEnraged = BRIGHT_KILN_ENRAGED;
-    FLASH_PALETTE_CACHE.kilnEnragedOuter = BRIGHT_KILN_ENRAGED_OUTER;
-    FLASH_PALETTE_CACHE.kilnEnragedCore = BRIGHT_KILN_ENRAGED_CORE;
-    FLASH_PALETTE_CACHE.hexerSight = BRIGHT_HEXER_SIGHT;
-    FLASH_PALETTE_CACHE.hexerSightLock = BRIGHT_HEXER_SIGHT_LOCK;
-    FLASH_PALETTE_CACHE.affixSurge = BRIGHT_AFFIX_SURGE;
-    FLASH_PALETTE_CACHE.affixBastion = BRIGHT_AFFIX_BASTION;
-    FLASH_PALETTE_CACHE.affixFission = BRIGHT_AFFIX_FISSION;
-    FLASH_PALETTE_CACHE.fissionImminentSplit = BRIGHT_FISSION_IMMINENT_SPLIT;
-    FLASH_PALETTE_CACHE.affixScorchWake = BRIGHT_AFFIX_SCORCH_WAKE;
-    FLASH_PALETTE_CACHE.affixScorchNearCore = BRIGHT_SCORCH_NEAR_CORE;
-  } else {
-    FLASH_PALETTE_CACHE.projCore = lerpHexRgb(212, 165, 106, 255, 247, 230, safeIntensity);
-    FLASH_PALETTE_CACHE.projCrit = lerpHexRgb(217, 178, 84, 255, 245, 192, safeIntensity);
-    FLASH_PALETTE_CACHE.projOverPen = lerpHexRgb(138, 184, 206, 216, 243, 255, safeIntensity);
-    FLASH_PALETTE_CACHE.projBoomerangFill = lerpHexRgb(170, 178, 190, 216, 220, 226, safeIntensity);
-    FLASH_PALETTE_CACHE.overPenTrailCore = lerpHexRgb(143, 168, 190, 255, 247, 230, safeIntensity);
-    FLASH_PALETTE_CACHE.sparkNormal = lerpHexRgb(217, 146, 38, 255, 247, 230, safeIntensity);
-    FLASH_PALETTE_CACHE.sparkCrit = lerpHexRgb(217, 146, 38, 255, 245, 192, safeIntensity);
-    FLASH_PALETTE_CACHE.sparkEmber = lerpHexRgb(217, 146, 38, 242, 166, 73, safeIntensity);
-    FLASH_PALETTE_CACHE.sparkArmored = lerpHexRgb(139, 160, 179, 159, 176, 194, safeIntensity);
-    FLASH_PALETTE_CACHE.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, safeIntensity);
-    FLASH_PALETTE_CACHE.ashRingInner = lerpHexRgb(169, 160, 144, 196, 185, 166, safeIntensity);
-    FLASH_PALETTE_CACHE.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, safeIntensity);
-    FLASH_PALETTE_CACHE.aegisShieldCrack = lerpHexRgb(
-      AEGIS_CRACK_STEADY_R,
-      AEGIS_CRACK_STEADY_G,
-      AEGIS_CRACK_STEADY_B,
-      AEGIS_CRACK_FLASH_R,
-      AEGIS_CRACK_FLASH_G,
-      AEGIS_CRACK_FLASH_B,
-      safeIntensity,
-    );
-    FLASH_PALETTE_CACHE.bastionShieldCrack = lerpHexRgb(
-      BASTION_CRACK_STEADY_R,
-      BASTION_CRACK_STEADY_G,
-      BASTION_CRACK_STEADY_B,
-      BASTION_CRACK_FLASH_R,
-      BASTION_CRACK_FLASH_G,
-      BASTION_CRACK_FLASH_B,
-      safeIntensity,
-    );
-    FLASH_PALETTE_CACHE.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, safeIntensity);
-    FLASH_PALETTE_CACHE.amberCore = lerpHexRgb(234, 179, 76, 254, 240, 138, safeIntensity);
-    const qDiscFlash = quantizeWarderAuraDiscFlash(safeIntensity);
-    FLASH_PALETTE_CACHE.warderAuraDisc =
-      qDiscFlash <= 0
-        ? MUTED_WARDER_DISC
-        : qDiscFlash >= 1
-          ? BRIGHT_WARDER_DISC
-          : lerpHexRgb(45, 168, 154, 45, 212, 191, qDiscFlash);
-    FLASH_PALETTE_CACHE.warderTeal = lerpHexRgb(45, 168, 157, 45, 212, 191, safeIntensity);
-    FLASH_PALETTE_CACHE.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, safeIntensity);
-    FLASH_PALETTE_CACHE.warderCritOuter = lerpHexRgb(
-      WARDER_CRIT_STEADY_R,
-      WARDER_CRIT_STEADY_G,
-      WARDER_CRIT_STEADY_B,
-      WARDER_CRIT_FLASH_R,
-      WARDER_CRIT_FLASH_G,
-      WARDER_CRIT_FLASH_B,
-      safeIntensity,
-    );
-    FLASH_PALETTE_CACHE.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, safeIntensity);
-    FLASH_PALETTE_CACHE.broodPodBroken = lerpHexRgb(229, 164, 50, 253, 224, 71, safeIntensity);
-    FLASH_PALETTE_CACHE.broodRuptureCrack =
-      BROOD_RUPTURE_CRACK_TABLE[Math.round(safeIntensity * BROOD_RUPTURE_CRACK_FLASH_STEPS)]!;
-    FLASH_PALETTE_CACHE.kilnCalmSteel = lerpHexRgb(148, 163, 184, 203, 213, 225, safeIntensity);
-    FLASH_PALETTE_CACHE.kilnEnraged = lerpHexRgb(229, 164, 50, 253, 230, 138, safeIntensity);
-    FLASH_PALETTE_CACHE.kilnEnragedOuter = lerpHexRgb(229, 164, 50, 251, 168, 60, safeIntensity);
-    FLASH_PALETTE_CACHE.kilnEnragedCore = lerpHexRgb(234, 216, 122, 253, 230, 138, safeIntensity);
-    FLASH_PALETTE_CACHE.hexerSight = lerpHexRgb(230, 110, 76, 255, 122, 89, safeIntensity);
-    FLASH_PALETTE_CACHE.hexerSightLock = lerpHexRgb(230, 110, 76, 255, 180, 162, safeIntensity);
-    FLASH_PALETTE_CACHE.affixSurge = lerpHexRgb(224, 93, 114, 251, 113, 133, safeIntensity);
-    FLASH_PALETTE_CACHE.affixBastion = lerpHexRgb(217, 168, 56, 245, 196, 81, safeIntensity);
-    FLASH_PALETTE_CACHE.affixFission = lerpHexRgb(207, 107, 224, 232, 121, 249, safeIntensity);
-    FLASH_PALETTE_CACHE.fissionImminentSplit = lerpHexRgb(
-      FISSION_SPLIT_STEADY_R,
-      FISSION_SPLIT_STEADY_G,
-      FISSION_SPLIT_STEADY_B,
-      FISSION_SPLIT_FLASH_R,
-      FISSION_SPLIT_FLASH_G,
-      FISSION_SPLIT_FLASH_B,
-      safeIntensity,
-    );
-    FLASH_PALETTE_CACHE.affixScorchWake = lerpHexRgb(255, 98, 62, 255, 115, 78, safeIntensity);
-    FLASH_PALETTE_CACHE.affixScorchNearCore = lerpHexRgb(
-      217,
-      146,
-      38,
-      254,
-      240,
-      138,
-      safeIntensity,
-    );
+  if (ALT_FLASH_PALETTE_CACHE.intensity === safeIntensity) {
+    flashPaletteNextEvictSlot = 0;
+    return ALT_FLASH_PALETTE_CACHE;
   }
-  return FLASH_PALETTE_CACHE;
+  const target =
+    flashPaletteNextEvictSlot === 0 ? FLASH_PALETTE_CACHE : ALT_FLASH_PALETTE_CACHE;
+  flashPaletteNextEvictSlot ^= 1;
+  flashPaletteCacheRecomputeCount += 1;
+  target.intensity = safeIntensity;
+  target.projCore = lerpHexRgb(212, 165, 106, 255, 247, 230, safeIntensity);
+  target.projCrit = lerpHexRgb(217, 178, 84, 255, 245, 192, safeIntensity);
+  target.projOverPen = lerpHexRgb(138, 184, 206, 216, 243, 255, safeIntensity);
+  target.projBoomerangFill = lerpHexRgb(170, 178, 190, 216, 220, 226, safeIntensity);
+  target.overPenTrailCore = lerpHexRgb(143, 168, 190, 255, 247, 230, safeIntensity);
+  target.sparkNormal = lerpHexRgb(217, 146, 38, 255, 247, 230, safeIntensity);
+  target.sparkCrit = lerpHexRgb(217, 146, 38, 255, 245, 192, safeIntensity);
+  target.sparkEmber = lerpHexRgb(217, 146, 38, 242, 166, 73, safeIntensity);
+  target.sparkArmored = lerpHexRgb(139, 160, 179, 159, 176, 194, safeIntensity);
+  target.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, safeIntensity);
+  target.ashRingInner = lerpHexRgb(169, 160, 144, 196, 185, 166, safeIntensity);
+  target.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, safeIntensity);
+  target.aegisShieldCrack = lerpHexRgb(
+    AEGIS_CRACK_STEADY_R,
+    AEGIS_CRACK_STEADY_G,
+    AEGIS_CRACK_STEADY_B,
+    AEGIS_CRACK_FLASH_R,
+    AEGIS_CRACK_FLASH_G,
+    AEGIS_CRACK_FLASH_B,
+    safeIntensity,
+  );
+  target.bastionShieldCrack = lerpHexRgb(
+    BASTION_CRACK_STEADY_R,
+    BASTION_CRACK_STEADY_G,
+    BASTION_CRACK_STEADY_B,
+    BASTION_CRACK_FLASH_R,
+    BASTION_CRACK_FLASH_G,
+    BASTION_CRACK_FLASH_B,
+    safeIntensity,
+  );
+  target.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, safeIntensity);
+  target.amberCore = lerpHexRgb(234, 179, 76, 254, 240, 138, safeIntensity);
+  const qDiscFlash = quantizeWarderAuraDiscFlash(safeIntensity);
+  target.warderAuraDisc =
+    qDiscFlash <= 0
+      ? MUTED_WARDER_DISC
+      : qDiscFlash >= 1
+        ? BRIGHT_WARDER_DISC
+        : lerpHexRgb(45, 168, 154, 45, 212, 191, qDiscFlash);
+  target.warderTeal = lerpHexRgb(45, 168, 157, 45, 212, 191, safeIntensity);
+  target.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, safeIntensity);
+  target.warderCritOuter = lerpHexRgb(
+    WARDER_CRIT_STEADY_R,
+    WARDER_CRIT_STEADY_G,
+    WARDER_CRIT_STEADY_B,
+    WARDER_CRIT_FLASH_R,
+    WARDER_CRIT_FLASH_G,
+    WARDER_CRIT_FLASH_B,
+    safeIntensity,
+  );
+  target.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, safeIntensity);
+  target.broodPodBroken = lerpHexRgb(229, 164, 50, 253, 224, 71, safeIntensity);
+  target.broodRuptureCrack =
+    BROOD_RUPTURE_CRACK_TABLE[Math.round(safeIntensity * BROOD_RUPTURE_CRACK_FLASH_STEPS)]!;
+  target.kilnCalmSteel = lerpHexRgb(148, 163, 184, 203, 213, 225, safeIntensity);
+  target.kilnEnraged = lerpHexRgb(229, 164, 50, 253, 230, 138, safeIntensity);
+  target.kilnEnragedOuter = lerpHexRgb(229, 164, 50, 251, 168, 60, safeIntensity);
+  target.kilnEnragedCore = lerpHexRgb(234, 216, 122, 253, 230, 138, safeIntensity);
+  target.hexerSight = lerpHexRgb(230, 110, 76, 255, 122, 89, safeIntensity);
+  target.hexerSightLock = lerpHexRgb(230, 110, 76, 255, 180, 162, safeIntensity);
+  target.affixSurge = lerpHexRgb(224, 93, 114, 251, 113, 133, safeIntensity);
+  target.surgeRushWake = lerpHexRgb(
+    SURGE_RUSH_STEADY_R,
+    SURGE_RUSH_STEADY_G,
+    SURGE_RUSH_STEADY_B,
+    SURGE_RUSH_FLASH_R,
+    SURGE_RUSH_FLASH_G,
+    SURGE_RUSH_FLASH_B,
+    safeIntensity,
+  );
+  target.affixBastion = lerpHexRgb(217, 168, 56, 245, 196, 81, safeIntensity);
+  target.affixFission = lerpHexRgb(207, 107, 224, 232, 121, 249, safeIntensity);
+  target.fissionImminentSplit = lerpHexRgb(
+    FISSION_SPLIT_STEADY_R,
+    FISSION_SPLIT_STEADY_G,
+    FISSION_SPLIT_STEADY_B,
+    FISSION_SPLIT_FLASH_R,
+    FISSION_SPLIT_FLASH_G,
+    FISSION_SPLIT_FLASH_B,
+    safeIntensity,
+  );
+  target.affixScorchWake = lerpHexRgb(255, 98, 62, 255, 115, 78, safeIntensity);
+  target.affixScorchNearCore = lerpHexRgb(
+    217,
+    146,
+    38,
+    254,
+    240,
+    138,
+    safeIntensity,
+  );
+  return target;
 }
 
 function resolveAshRingOuterColor(
@@ -3434,6 +3479,7 @@ function drawEnemyEliteAffixSigil(
   colors: FlashPaletteCache,
   reducedMotion = false,
   fissionImminentSplit = false,
+  surgeRedZoneRush = false,
 ): void {
   if (
     affixId !== 'surge' &&
@@ -3467,6 +3513,55 @@ function drawEnemyEliteAffixSigil(
     const backW = fgW + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
     const endPad = CANVAS_DARK_BACKING_WIDTH_PAD_PX * 0.5;
 
+    const showSurgeRush = surgeRedZoneRush === true;
+    let rushMidX = 0;
+    let rushFgHalfW = 0;
+    let rushBkArmW = 0;
+    let rushFgTrailY = 0;
+    let rushFgTipY = 0;
+    let rushFgNotchY = 0;
+    let rushBkTrailY = 0;
+    let rushBkTipY = 0;
+    let rushBkNotchY = 0;
+    let rushBackAlpha = 0.92;
+    let rushFgAlpha = 0.94;
+    if (showSurgeRush) {
+      const rushPulse01 =
+        !reducedMotion && safeFlash > 0
+          ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * SURGE_ELITE_RUSH_PULSE_HZ)
+          : 0;
+      const rushPulseScale = 1 + 0.14 * rushPulse01 * safeFlash;
+      rushFgHalfW = Math.max(2.6, Math.min(4.6, r * 0.24)) * rushPulseScale;
+      const rushFgLenY = Math.max(5.2, Math.min(8.8, r * 0.45)) * rushPulseScale;
+      const rushFgNotchDrop = rushFgLenY * 0.36;
+      const rushStemH = rushFgLenY - rushFgNotchDrop;
+      const rushLenOuter = Math.hypot(rushFgHalfW, rushFgLenY);
+      const rushLenInner = Math.hypot(rushFgHalfW, rushFgNotchDrop);
+
+      rushBkArmW =
+        rushFgHalfW +
+        (SURGE_ELITE_RUSH_BACKING_PAD_PX * (rushLenOuter + rushLenInner)) / rushStemH;
+      const rushBkInnerX = r * 1.68 + 8.6 + 0.6 * rushPulse01 * safeFlash;
+      rushMidX = rushBkInnerX + rushBkArmW;
+
+      rushFgTrailY = -r * 1.02 - 0.8 - 0.5 * rushPulse01 * safeFlash;
+      rushFgTipY = rushFgTrailY + rushFgLenY;
+      rushFgNotchY = rushFgTrailY + rushFgNotchDrop;
+
+      rushBkTipY =
+        rushFgTipY + (SURGE_ELITE_RUSH_BACKING_PAD_PX * rushLenOuter) / rushFgHalfW;
+      rushBkNotchY =
+        rushFgNotchY - (SURGE_ELITE_RUSH_BACKING_PAD_PX * rushLenInner) / rushFgHalfW;
+      rushBkTrailY =
+        rushFgNotchY -
+        (rushFgNotchDrop * rushBkArmW + SURGE_ELITE_RUSH_BACKING_PAD_PX * rushLenInner) /
+          rushFgHalfW;
+
+      rushBackAlpha = clamp(0.92 + 0.04 * safeFlash, 0.92, 0.96);
+      rushFgAlpha = clamp(0.94 + (0.03 + 0.03 * rushPulse01) * safeFlash, 0.94, 1);
+    }
+
+    // Pass 1: ALL dark contour backings (calm surge shoulder chevrons + Commit 35BO Red-Zone rush wake) strictly BEFORE Pass 2
     ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
     ctx.globalAlpha = ELITE_AFFIX_BACKING_ALPHA;
     for (let side = -1; side <= 1; side += 2) {
@@ -3475,12 +3570,37 @@ function drawEnemyEliteAffixSigil(
       fillCanvasSegmentQuad(ctx, tipX, midY, side * (inX + 1.0), botY - 1.0, backW, endPad);
     }
 
+    if (showSurgeRush) {
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      ctx.globalAlpha = rushBackAlpha;
+      for (let side = -1; side <= 1; side += 2) {
+        const mx = side * rushMidX;
+        const bInX = side * (rushMidX - rushBkArmW);
+        const bOutX = side * (rushMidX + rushBkArmW);
+        fillCanvasTriangle(ctx, mx, rushBkTipY, bInX, rushBkTrailY, mx, rushBkNotchY);
+        fillCanvasTriangle(ctx, mx, rushBkTipY, mx, rushBkNotchY, bOutX, rushBkTrailY);
+      }
+    }
+
+    // Pass 2: ALL bright foregrounds (calm surge shoulder chevrons + Commit 35BO Red-Zone rush wake)
     ctx.fillStyle = colors.affixSurge;
     ctx.globalAlpha = sigilAlpha;
     for (let side = -1; side <= 1; side += 2) {
       const tipX = side * (outX - 0.6);
       fillCanvasSegmentQuad(ctx, side * (inX + 1.4), topY + 1.2, tipX, midY, fgW, 0);
       fillCanvasSegmentQuad(ctx, tipX, midY, side * (inX + 1.0), botY - 1.0, fgW, 0);
+    }
+
+    if (showSurgeRush) {
+      ctx.fillStyle = colors.surgeRushWake;
+      ctx.globalAlpha = rushFgAlpha;
+      for (let side = -1; side <= 1; side += 2) {
+        const mx = side * rushMidX;
+        const fInX = side * (rushMidX - rushFgHalfW);
+        const fOutX = side * (rushMidX + rushFgHalfW);
+        fillCanvasTriangle(ctx, mx, rushFgTipY, fInX, rushFgTrailY, mx, rushFgNotchY);
+        fillCanvasTriangle(ctx, mx, rushFgTipY, mx, rushFgNotchY, fOutX, rushFgTrailY);
+      }
     }
   } else if (affixId === 'bastion') {
     ctx.fillStyle = CANVAS_DARK_BACKING_COLOR;
@@ -3808,6 +3928,7 @@ function drawEnemy(
   reducedMotion = false,
   defenseLineY?: number,
   hitFlashA11y: AccessibilitySettings = pipeline.accessibility,
+  isHorizontalRoad = false,
 ): void {
   const ex = finiteOr(enemy.x, 0);
   const ey = finiteOr(enemy.y, 0);
@@ -3967,6 +4088,27 @@ function drawEnemy(
       FISSION_IMMINENT_SPLIT_SCRATCH.isWarden = isBoss;
       fissionImminentSplit = isFissionEliteImminentSplit(FISSION_IMMINENT_SPLIT_SCRATCH);
     }
+    let surgeRedZoneRush = false;
+    if (
+      enemy.eliteAffix === 'surge' &&
+      Number.isFinite(enemy.x) &&
+      Number.isFinite(enemy.radius) &&
+      enemy.radius > 0
+    ) {
+      SURGE_ELITE_RUSH_SCRATCH.eliteAffix = enemy.eliteAffix;
+      SURGE_ELITE_RUSH_SCRATCH.hp = enemy.hp;
+      SURGE_ELITE_RUSH_SCRATCH.y = enemy.y;
+      SURGE_ELITE_RUSH_SCRATCH.vy = isHorizontalRoad
+        ? Number.isFinite(enemy.vx)
+          ? Math.abs(enemy.vx)
+          : Number.NaN
+        : enemy.vy;
+      SURGE_ELITE_RUSH_SCRATCH.stunTicksLeft = enemy.stunTicksLeft;
+      SURGE_ELITE_RUSH_SCRATCH.isBoss = isBoss;
+      SURGE_ELITE_RUSH_SCRATCH.archetype = enemy.kind;
+      SURGE_ELITE_RUSH_SCRATCH.isWarden = isBoss;
+      surgeRedZoneRush = isSurgeEliteRedZoneRushing(SURGE_ELITE_RUSH_SCRATCH);
+    }
     drawEnemyEliteAffixSigil(
       ctx,
       enemy.eliteAffix,
@@ -3976,6 +4118,7 @@ function drawEnemy(
       colors,
       reducedMotion,
       fissionImminentSplit,
+      surgeRedZoneRush,
     );
   }
 
@@ -4286,6 +4429,9 @@ function drawProjectiles(
   projectiles: readonly RenderProjectileSnapshot[],
   flashIntensity = 1,
 ): void {
+  if (projectiles.length === 0) {
+    return;
+  }
   const safeFlashIntensity = resolveSafeFlashIntensity(true, flashIntensity);
   const colors = syncFlashPaletteCache(safeFlashIntensity);
   const overPenStreakAlpha = 0.72 + 0.13 * safeFlashIntensity;
@@ -4506,6 +4652,9 @@ function drawBackParticles(
   flashIntensity: number,
   strobeGate: CanvasStrobeGate,
 ): void {
+  if (particles.length === 0) {
+    return;
+  }
   const safeFlashIntensity = resolveSafeFlashIntensity(true, flashIntensity);
   const colors = syncFlashPaletteCache(safeFlashIntensity);
   const overPenCoreAlphaScale = 0.72 + 0.28 * safeFlashIntensity;
@@ -4641,6 +4790,9 @@ function drawFrontParticles(
   flashIntensity: number,
   strobeGate: CanvasStrobeGate,
 ): void {
+  if (particles.length === 0) {
+    return;
+  }
   const safeFlashIntensity = resolveSafeFlashIntensity(true, flashIntensity);
   const colors = syncFlashPaletteCache(safeFlashIntensity);
   const sparkCoreAlphaScale = 0.68 + 0.32 * safeFlashIntensity;
@@ -6502,7 +6654,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     const respectShakeA11y = options.respectShakeAccessibility === true;
     const suppressOverrideByAccessibility = respectShakeA11y && suppressNormalShake;
     const overrideScale = hasShakeOverride
-      ? respectShakeA11y || shakeEnabled
+      ? respectShakeA11y || shakeEnabled || safeShakeIntensity > 0
         ? safeShakeIntensity
         : 1
       : 1;
@@ -6550,8 +6702,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
     drawEnemyGroundAuras(ctx, snapshot.enemies, road, snapshot.turret, effectiveFlashIntensity);
 
     const safeElapsedMs = finiteOr(snapshot.elapsedMs, 0);
-    const defenseLineY =
-      road.orientation === 'horizontal' ? Number.NaN : snapshot.defenseLineY;
+    const isHorizontalRoad = road.orientation === 'horizontal';
+    const defenseLineY = isHorizontalRoad ? Number.NaN : snapshot.defenseLineY;
     for (let i = 0; i < snapshot.enemies.length; i += 1) {
       drawEnemy(
         ctx,
@@ -6565,6 +6717,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         reducedMotion,
         defenseLineY,
         CANVAS_HIT_FLASH_A11Y_SCRATCH,
+        isHorizontalRoad,
       );
     }
 

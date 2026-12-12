@@ -1185,11 +1185,11 @@ describe('Item 2 [R61-C1-1 P2]: simAdapter bossWarningProgress reuses SSOT getTi
     expect(nanSpawnSnap.bossWarningProgress).toBeCloseTo(0.5, 6);
   });
 
-  it('2H. [R2 P2] aligns multi-Boss queue priority strictly with findIncomingBossPendingSpawn (delta>0 > delta===0 > first delta<0)', () => {
+  it('2H. [R2 P2] aligns multi-Boss queue priority strictly with findIncomingBossPendingSpawn (smallest delta>=0 > first delta<0)', () => {
     const ironSpec = makeWardenSpec(5); // SSOT 120t
     const ashenSpec = makeWardenSpec(20); // SSOT 90t
 
-    // 1. Multi-Boss priority: delta > 0 strictly beats delta === 0 (aligns with findIncomingBossPendingSpawn)
+    // 1. Multi-Boss priority: due-now delta === 0 strictly beats later delta > 0 (aligns 1:1 with #359 R65-#3 findIncomingBossPendingSpawn)
     const priorityState = createSimState(10301, { totalTides: 20, enableUpgrades: false });
     priorityState.tide = 20;
     priorityState.tideState.tideTick = 90;
@@ -1197,8 +1197,8 @@ describe('Item 2 [R61-C1-1 P2]: simAdapter bossWarningProgress reuses SSOT getTi
       { spawnAtTick: 90, laneX: 270, spec: ashenSpec }, // delta === 0 (90t)
       { spawnAtTick: 150, laneX: 270, spec: ironSpec }, // delta = 60 > 0 (120t)
     ];
-    priorityState.tideState.bossWarningName = ironSpec.name;
-    priorityState.tideState.bossWarningTicksLeft = 60;
+    priorityState.tideState.bossWarningName = ashenSpec.name;
+    priorityState.tideState.bossWarningTicksLeft = 0;
 
     const prioPresCtrl = new BossPresentationController();
     const prioPres = prioPresCtrl.update(
@@ -1213,9 +1213,13 @@ describe('Item 2 [R61-C1-1 P2]: simAdapter bossWarningProgress reuses SSOT getTi
     const prioSnap = adaptSimStateToRenderSnapshot(priorityState);
     expect(
       prioSnap.bossWarningProgress,
-      'delta>0 upcoming Ironspine (120t) must beat delta===0 Ashencrown (90t)',
-    ).toBeCloseTo(0.5, 6);
+      'delta===0 due-now Ashencrown (90t) must beat later delta=60 Ironspine (120t) and reach 1.0',
+    ).toBeCloseTo(1, 6);
     expect(prioSnap.bossWarningProgress).toBeCloseTo(prioPres.warning.warningProgress, 6);
+
+    // 1b. Non-zero delta === 0 denominator verification: picks 90t lead (45/90 = 0.5) over later 120t lead
+    priorityState.tideState.bossWarningTicksLeft = 45;
+    expect(adaptSimStateToRenderSnapshot(priorityState).bossWarningProgress).toBeCloseTo(0.5, 6);
 
     // 2. Secondary priority: when no delta > 0 exists, delta === 0 beats delta < 0
     const dueNowState = createSimState(10302, { totalTides: 20, enableUpgrades: false });

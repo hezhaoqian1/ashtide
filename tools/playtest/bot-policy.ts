@@ -4264,6 +4264,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       true,
       effectiveVentBarrierForAdrenaline,
     );
+    const nextShot1 = computeNextShotHeatRatio(
+      turretId,
+      1,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+      ashencrownForm,
+      heatRatio,
+      activeGearshiftMult,
+      true,
+      effectiveVentBarrierForAdrenaline,
+    );
     const nextShotCurrent = computeNextShotHeatRatio(
       turretId,
       currentTier,
@@ -4287,17 +4300,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const coldBoreHoldStart = coldBoreColdRatio - 0.005;
     const coldBoreUpshiftCap = coldBoreColdRatio - 0.002;
     const coldBoreEmergencyCeiling = coldBoreHotRatio - 0.015;
-    // [R69-3] Under Ashencrown P3 Law 3 (<50% heat), firing in (28%, 48%] loses BOTH #07 cold bonus and Law 3 +50%
-    // (-63.7% effective damage vs <=28% 2.7565x w/ 35% shred); preserve cold-bore hold even under lunge_surge / simY>=680.
-    const inAshencrownP3ColdLaw3 = ashencrownForm === 3 && heatRatio < 0.5;
-    const hasUrgentT0FireNeed =
-      hasBossInterruptTelegraph || maxAsherSimY >= 640 || hasUrgentCloseSpecial;
-
     // [R47-B4 / R48-A2] Human-plausible RMB holdFire dwell (>= 4 ticks / 67ms) to eliminate 17ms-33ms micro-flickers;
     // bypassed ONLY on Boss interrupt telegraph, rising-edge imminent wall breach (simY >= 740 when hold started < 740),
     // empty road, overheat, or cooling well below safeResumeHeat (never oscillating on sustained frontline simY >= 640).
     const HOLD_FIRE_MIN_DWELL_TICKS = 4;
     const WALL_BREACH_BYPASS_Y = 740;
+    const hasUrgentT0FireNeed =
+      hasBossInterruptTelegraph || maxAsherSimY >= 640 || hasUrgentCloseSpecial;
     const safeResumeHeat = hasColdBoreActive
       ? coldBoreTarget - 0.025
       : hasCryoInversion
@@ -4595,10 +4604,39 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const slagBleedHoldInvalidated =
       controller.slagBleedCoolCycleActive &&
       (barrelLockedInReload || maxNonBossSimY >= 740 || hasBossInterruptTelegraph);
-    const coldBoreHoldInvalidated =
-      !hasColdBoreActive ||
-      heatRatio < coldBoreHoldStart ||
-      (!inAshencrownP3ColdLaw3 && heatRatio < coldBoreEmergencyCeiling && maxAsherSimY >= 680);
+    // [R69-3 / R72-3] Under Ashencrown P3 Law 3 (<50% heat), firing in (28%, 48%] loses BOTH #07 cold bonus and Law 3 +50%
+    // (-63.7% effective damage vs <=28% 2.7565x w/ 35% shred). Because Ashencrown P3 has stopRange=0 and parks at the wall,
+    // P3 crisis is lunge_surge interrupt or a non-boss wall breacher (maxNonBossSimY >= WALL_BREACH_BYPASS_Y); preserve the
+    // cold-bore lock in P3 crisis ONLY when heatRatio <= p3ColdLaw3CrisisHeatCap (coldBoreColdRatio + 0.08, extended up to
+    // +0.12 solely to cover a single heavy-cannon T1 cold shot's post-reload residual) and maxNonBossSimY < WALL_BREACH_BYPASS_Y.
+    // Above that cap (e.g. 45%) or on non-boss wall breach, restore crisis firing immediately instead of freezing 57-86t.
+    const inAshencrownP3ColdLaw3 = ashencrownForm === 3 && heatRatio < 0.5;
+    const hasColdBoreCrisis = inAshencrownP3ColdLaw3
+      ? hasBossInterruptTelegraph || maxNonBossSimY >= WALL_BREACH_BYPASS_Y
+      : hasBossInterruptTelegraph || maxAsherSimY >= WALL_BREACH_BYPASS_Y;
+    const reloadTicksT1ForColdBore = Math.max(
+      1,
+      Math.floor(60 / (effFireRate * effectiveTierRateMult(1))),
+    );
+    const p3PostColdShotResidual =
+      coldBoreTarget +
+      nextShot1 -
+      (effCoolPerSec * reloadTicksT1ForColdBore) / (60 * maxHeatSafe);
+    const p3ColdLaw3CrisisHeatCap = Math.min(
+      coldBoreColdRatio + 0.12,
+      Math.max(coldBoreColdRatio + 0.08, p3PostColdShotResidual + 0.006),
+    );
+    const p3ColdLaw3CrisisLock =
+      inAshencrownP3ColdLaw3 &&
+      heatRatio <= p3ColdLaw3CrisisHeatCap + 1e-9 &&
+      maxNonBossSimY < WALL_BREACH_BYPASS_Y;
+    const coldBoreCrisisBypass = hasColdBoreCrisis && !p3ColdLaw3CrisisLock;
+    const shouldHoldForColdBore = inAshencrownP3ColdLaw3
+      ? !coldBoreCrisisBypass && heatRatio >= coldBoreHoldStart
+      : !hasColdBoreCrisis &&
+        heatRatio >= coldBoreHoldStart &&
+        (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680);
+    const coldBoreHoldInvalidated = !hasColdBoreActive || !shouldHoldForColdBore;
     const cryoAbovePenalty = heatRatio >= CRYO_HOT_PENALTY_START_RATIO - 0.01;
     const cryoWouldBreachPenalty =
       heatRatio >= CRYO_LOW_REDLINE_MAX_RATIO - 0.02 &&
@@ -4630,14 +4668,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.slagBleedCoolCycleActive &&
       !hasBossInterruptTelegraph &&
       maxNonBossSimY < 740;
-    const hitstopColdBoreHold =
-      hasColdBoreActive &&
-      (inAshencrownP3ColdLaw3
-        ? heatRatio >= coldBoreHoldStart
-        : !hasBossInterruptTelegraph &&
-          maxAsherSimY < WALL_BREACH_BYPASS_Y &&
-          heatRatio >= coldBoreHoldStart &&
-          (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680));
+    const hitstopColdBoreHold = hasColdBoreActive && shouldHoldForColdBore;
     const hitstopCryoHold =
       hasCryoInversion &&
       !hasBossInterruptTelegraph &&
@@ -4759,19 +4790,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     // Tactical policy: Redline [0.70, 0.90] cruise + single-shot overshoot guard (C1-1 fixed)
-    const nextShot1 = computeNextShotHeatRatio(
-      turretId,
-      1,
-      turret.maxHeat,
-      appliedCardIds,
-      snapshot.hp,
-      snapshot.maxHp,
-      ashencrownForm,
-      heatRatio,
-      activeGearshiftMult,
-      true,
-      effectiveVentBarrierForAdrenaline,
-    );
     const nextShot2 = computeNextShotHeatRatio(
       turretId,
       2,
@@ -5194,10 +5212,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
       const coldBoreDownImminent =
         heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03;
-      const coldBoreCrisisBypass =
-        !inAshencrownP3ColdLaw3 &&
-        (hasBossInterruptTelegraph || maxAsherSimY >= WALL_BREACH_BYPASS_Y);
       const coldBoreHighTierEmergency = coldBoreDownImminent || heatRatio >= safeCeiling;
+      const bypassColdBoreHoldDwell =
+        coldBoreCrisisBypass && controller.lastThrottleHoldReason === 'cold_bore';
       if (
         currentTier > 1 &&
         (coldBoreHighTierEmergency ||
@@ -5209,7 +5226,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
-        return finish('down', shouldHoldFireOnDownshift());
+        const downHold = shouldHoldFireOnDownshift();
+        return finish(
+          'down',
+          downHold || shouldHoldForColdBore,
+          false,
+          bypassColdBoreHoldDwell,
+          downHold ? 'other' : shouldHoldForColdBore ? 'cold_bore' : 'none',
+        );
       }
       const coldBoreT1Emergency = heatRatio >= safeCeiling || coldBoreDownImminent;
       if (
@@ -5224,20 +5248,32 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 0;
-        return finish('down', shouldHoldFireOnDownshift());
+        const downHold = shouldHoldFireOnDownshift();
+        return finish(
+          'down',
+          downHold || shouldHoldForColdBore,
+          false,
+          bypassColdBoreHoldDwell,
+          downHold ? 'other' : shouldHoldForColdBore ? 'cold_bore' : 'none',
+        );
       }
+      // [R72-3] Allow T0 -> T1 upshift during crisis bypass when safe so #07 cruising in T0 at heat >= 34%
+      // does not remain trapped at 0.65x fire rate through lunge_surge or wall breach.
+      const canColdBoreUpshiftT1 =
+        (heatRatio <= coldTarget &&
+          heatRatio + estimateUpshiftSurcharge(1) < coldBoreUpshiftCap) ||
+        (coldBoreCrisisBypass && canSafelyUpshiftTo(1));
       if (
         currentTier === 0 &&
         snapshot.hasEngageable &&
         !wouldStripGearshiftOrigin(1) &&
-        heatRatio <= coldTarget &&
-        heatRatio + estimateUpshiftSurcharge(1) < coldBoreUpshiftCap &&
+        canColdBoreUpshiftT1 &&
         canEmitShift &&
         !isBlockedByShiftDwell('up')
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
-        return finish('up', shouldHoldFireOnUpshift(1));
+        return finish('up', shouldHoldFireOnUpshift(1), false, bypassColdBoreHoldDwell);
       }
       if (
         currentTier === 1 &&
@@ -5250,14 +5286,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 2;
-        return finish('up', shouldHoldFireOnUpshift(2));
+        return finish('up', shouldHoldFireOnUpshift(2), false, bypassColdBoreHoldDwell);
       }
-      const holdForColdBore = inAshencrownP3ColdLaw3
-        ? heatRatio >= coldBoreHoldStart
-        : !hasBossInterruptTelegraph &&
-          maxAsherSimY < WALL_BREACH_BYPASS_Y &&
-          heatRatio >= coldBoreHoldStart &&
-          (heatRatio >= coldBoreEmergencyCeiling || maxAsherSimY < 680);
+      const holdForColdBore = shouldHoldForColdBore;
       const coldBoreOverheatHold =
         imminentOverheatAtT0 ||
         (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.02);
@@ -5265,7 +5296,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         'none',
         coldBoreOverheatHold || holdForColdBore,
         false,
-        false,
+        bypassColdBoreHoldDwell,
         coldBoreOverheatHold ? 'other' : holdForColdBore ? 'cold_bore' : 'none',
       );
     }

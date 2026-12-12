@@ -3692,7 +3692,11 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(surgeTicks).toBe(66);
 
     const snareRawMult = 0.35;
-    const expectedSurgeSnareMult = 1 - (1 - snareRawMult) * (1 - 0.5 * pressure.surgeKnockbackResist);
+    // [Core Slice K / R62-C2-1] Active surge body ticks floor slow multiplier at >= 0.90; final tick restores unfloored phase.knockbackResist
+    const expectedSurgeSnareMult = Math.max(
+      0.9,
+      1 - (1 - snareRawMult) * (1 - 0.5 * pressure.surgeKnockbackResist),
+    );
     const expectedPhaseSnareMult = 1 - (1 - snareRawMult) * (1 - 0.5 * p3.knockbackResist);
     const expectedSurgeStepPx = p3.speed * pressure.speedMultiplier * expectedSurgeSnareMult * FIXED_DT;
     const expectedPhaseStepPx = p3.speed * expectedPhaseSnareMult * FIXED_DT;

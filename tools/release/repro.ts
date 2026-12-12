@@ -13,7 +13,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { isAsciiWhitespace, scanHtmlDocument } from './html-scanner.ts';
+import { decodeBasicHtmlEntities, isAsciiWhitespace, scanHtmlDocument } from './html-scanner.ts';
 import {
   inspectPathColonAndReservedDevice,
   WINDOWS_DEVICE_PREFIX_REGEX,
@@ -408,7 +408,10 @@ function auditHtmlAttributeUrl(
         tagName === 'audio' ||
         tagName === 'iframe' ||
         tagName === 'embed')) ||
-    (tagName === 'link' && attrName === 'href');
+    (tagName === 'link' && attrName === 'href') ||
+    ((attrName === 'xlink:href' || attrName === 'href') &&
+      (tagName === 'script' || tagName === 'image' || tagName === 'use' || tagName === 'feimage')) ||
+    (tagName === 'object' && attrName === 'data');
   const isRelativeAssetsPath =
     rawRef.startsWith('./assets/') ||
     rawRef.startsWith('assets/') ||
@@ -464,8 +467,92 @@ function auditInlineScriptBody(body: string, errors: string[]): void {
   }
 }
 
+function isCssIdentChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 45
+  );
+}
+
+function stripCssCommentsPreserveStrings(css: string): string {
+  // CSS Syntax Level 3 §3.3 preprocessing normalizes CRLF / CR / FF to LF before tokenization
+  const normalized = css.replace(/\r\n?|\f/g, '\n');
+  const len = normalized.length;
+  let out = '';
+  let i = 0;
+  while (i < len) {
+    const ch = normalized[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < len) {
+        const cur = normalized[i]!;
+        if (cur === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (cur === quote || cur === '\n') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += normalized.slice(start, i);
+      continue;
+    }
+    // CSS Syntax Level 3 §4.3.6: unquoted url(...) consumes literal URL text (including /*) until ')'
+    if (
+      (ch === 'u' || ch === 'U') &&
+      i + 3 < len &&
+      (normalized[i + 1] === 'r' || normalized[i + 1] === 'R') &&
+      (normalized[i + 2] === 'l' || normalized[i + 2] === 'L') &&
+      normalized[i + 3] === '(' &&
+      (i === 0 || !isCssIdentChar(normalized[i - 1]!))
+    ) {
+      let ws = i + 4;
+      while (ws < len && isAsciiWhitespace(normalized[ws]!)) {
+        ws += 1;
+      }
+      const afterWs = normalized[ws];
+      if (afterWs !== '"' && afterWs !== "'") {
+        const urlStart = i;
+        let p = ws;
+        while (p < len) {
+          const cur = normalized[p]!;
+          if (cur === '\\' && p + 1 < len) {
+            p += 2;
+            continue;
+          }
+          if (cur === ')') {
+            p += 1;
+            break;
+          }
+          p += 1;
+        }
+        out += normalized.slice(urlStart, p);
+        i = p;
+        continue;
+      }
+    }
+    if (ch === '/' && i + 1 < len && normalized[i + 1] === '*') {
+      const closeIdx = normalized.indexOf('*/', i + 2);
+      out += ' ';
+      i = closeIdx >= 0 ? closeIdx + 2 : len;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 function auditInlineStyleBody(body: string, resolvedDist: string, errors: string[]): void {
-  const stripped = body.replace(/\/\*[\s\S]*?\*\//g, '');
+  const stripped = stripCssCommentsPreserveStrings(body);
 
   const checkStyleRef = (rawUrl: string, kind: 'url' | '@import'): void => {
     const trimmed = rawUrl.trim();
@@ -534,11 +621,13 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
   let foundVersionMeta = false;
 
   scanHtmlDocument(rawHtml, {
-    onOpenTag(openTag, inForeignContent) {
+    onOpenTag(openTag, inForeignContent, _contextDepth, inTemplate) {
       const { tagName, attrs } = openTag;
-      if (!inForeignContent && tagName === 'meta') {
-        const metaName = attrs.get('name')?.trim().toLowerCase();
-        const metaContent = attrs.get('content')?.trim() ?? '';
+      if (!inForeignContent && !inTemplate && tagName === 'meta') {
+        const metaName = decodeBasicHtmlEntities(attrs.get('name') ?? '', true)
+          .trim()
+          .toLowerCase();
+        const metaContent = decodeBasicHtmlEntities(attrs.get('content') ?? '', true).trim();
         if (metaName === 'ashtide-version') {
           foundVersionMeta = true;
           if (metaContent.length === 0) {
@@ -551,22 +640,43 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
         }
       }
 
-      for (const attrName of ['src', 'href', 'poster'] as const) {
+      for (const attrName of ['src', 'href', 'xlink:href', 'poster'] as const) {
         if (!attrs.has(attrName)) {
           continue;
         }
         auditHtmlAttributeUrl(
           tagName,
           attrName,
-          attrs.get(attrName) ?? '',
+          decodeBasicHtmlEntities(attrs.get(attrName) ?? '', true),
           attrs,
           resolvedDist,
           errors,
         );
       }
 
+      if (tagName === 'object' && attrs.has('data')) {
+        auditHtmlAttributeUrl(
+          tagName,
+          'data',
+          decodeBasicHtmlEntities(attrs.get('data') ?? '', true),
+          attrs,
+          resolvedDist,
+          errors,
+        );
+      }
+
+      if (attrs.has('style')) {
+        auditInlineStyleBody(
+          decodeBasicHtmlEntities(attrs.get('style') ?? '', true),
+          resolvedDist,
+          errors,
+        );
+      }
+
       if (attrs.has('srcset')) {
-        const candidates = parseSrcsetUrls(attrs.get('srcset') ?? '');
+        const candidates = parseSrcsetUrls(
+          decodeBasicHtmlEntities(attrs.get('srcset') ?? '', true),
+        );
         for (let c = 0; c < candidates.length; c += 1) {
           auditHtmlAttributeUrl(tagName, 'srcset', candidates[c]!, attrs, resolvedDist, errors);
         }
@@ -579,6 +689,12 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
     },
     onHtmlScript(_openTag, bodyStart, bodyEnd) {
       auditInlineScriptBody(rawHtml.slice(bodyStart, bodyEnd), errors);
+    },
+    onForeignStyle(_openTag, decodedBody) {
+      auditInlineStyleBody(decodedBody, resolvedDist, errors);
+    },
+    onForeignScript(_openTag, decodedBody) {
+      auditInlineScriptBody(decodedBody, errors);
     },
   });
 
@@ -600,25 +716,6 @@ export interface ExpectedHtmlIdentityMeta {
   readonly versionTag: string;
   readonly shortSha: string;
   readonly buildDateIso: string;
-}
-
-function decodeBasicHtmlEntities(value: string): string {
-  return value.replace(/&(quot|#39|lt|gt|amp);/g, (_match, entity: string) => {
-    switch (entity) {
-      case 'quot':
-        return '"';
-      case '#39':
-        return "'";
-      case 'lt':
-        return '<';
-      case 'gt':
-        return '>';
-      case 'amp':
-        return '&';
-      default:
-        return _match;
-    }
-  });
 }
 
 export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
@@ -645,12 +742,14 @@ export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
   const conflicts: string[] = [];
 
   scanHtmlDocument(rawHtml, {
-    onOpenTag(openTag, inForeignContent) {
-      if (inForeignContent || openTag.tagName !== 'meta') {
+    onOpenTag(openTag, inForeignContent, _contextDepth, inTemplate) {
+      if (inForeignContent || inTemplate || openTag.tagName !== 'meta') {
         return;
       }
-      const metaName = openTag.attrs.get('name')?.trim().toLowerCase();
-      const metaContent = decodeBasicHtmlEntities(openTag.attrs.get('content')?.trim() ?? '');
+      const metaName = decodeBasicHtmlEntities(openTag.attrs.get('name') ?? '', true)
+        .trim()
+        .toLowerCase();
+      const metaContent = decodeBasicHtmlEntities(openTag.attrs.get('content') ?? '', true).trim();
       if (metaName === 'ashtide-version') {
         if (version !== undefined && version !== metaContent) {
           conflicts.push(`Conflicting duplicate <meta name="ashtide-version"> tags in index.html`);

@@ -1787,15 +1787,12 @@ export class MetaProgressionStore {
         };
       }
       const isOwnBootFutureBackup =
+        !this.bootPrimaryReadFailed &&
         this.loadStatus === 'recovered_from_backup' &&
         this.lastSyncedBackupRaw !== null &&
         rawBackup !== null &&
         rawBackup === this.lastSyncedBackupRaw;
-      if (
-        isOwnBootFutureBackup &&
-        !this.bootPrimaryReadFailed &&
-        rawPrimary === this.lastSyncedBackupRaw
-      ) {
+      if (isOwnBootFutureBackup && rawPrimary === this.lastSyncedBackupRaw) {
         this.readError = null;
         this.bootPrimaryReadFailed = false;
         this.externalFutureVersion = null;

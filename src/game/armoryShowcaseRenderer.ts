@@ -94,11 +94,16 @@ const LANE_LEFT = SHOWCASE_LANE_RECT.x;
 const LANE_RIGHT = LANE_LEFT + SHOWCASE_LANE_RECT.w;
 const LANE_TOP = SHOWCASE_LANE_RECT.y;
 const LANE_BOTTOM = LANE_TOP + SHOWCASE_LANE_RECT.h;
+const LANE_INNER_INSET = 2;
+const LANE_INNER_LEFT = LANE_LEFT + LANE_INNER_INSET;
+const LANE_INNER_RIGHT = LANE_RIGHT - LANE_INNER_INSET;
+const LANE_INNER_TOP = LANE_TOP + LANE_INNER_INSET;
+const LANE_INNER_BOTTOM = LANE_BOTTOM - LANE_INNER_INSET;
 const SHOWCASE_LANE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
-  minX: LANE_LEFT,
-  maxX: LANE_RIGHT,
-  minY: LANE_TOP,
-  maxY: LANE_BOTTOM,
+  minX: LANE_INNER_LEFT,
+  maxX: LANE_INNER_RIGHT,
+  minY: LANE_INNER_TOP,
+  maxY: LANE_INNER_BOTTOM,
 });
 const SHOWCASE_BAR_TROUGH_FRAME_HEX = 0x708096;
 const SHOWCASE_BAR_TROUGH_FRAME_ALPHA = 0.95;
@@ -906,8 +911,8 @@ function drawShowcaseBurnZone(
     !Number.isFinite(zone.remainingTicks) || !(zone.remainingTicks > 0) ||
     !Number.isFinite(zone.maxTicks) || !(zone.maxTicks > 0)
   ) return;
-  if (zone.x <= LANE_LEFT + 2 || zone.x >= LANE_RIGHT - 2 || zone.y <= LANE_TOP + 2 || zone.y >= LANE_BOTTOM - 2) return;
-  const maxR = Math.min(zone.x - LANE_LEFT, LANE_RIGHT - zone.x, zone.y - LANE_TOP, LANE_BOTTOM - zone.y) - 2;
+  if (zone.x <= LANE_INNER_LEFT || zone.x >= LANE_INNER_RIGHT || zone.y <= LANE_INNER_TOP || zone.y >= LANE_INNER_BOTTOM) return;
+  const maxR = Math.min(zone.x - LANE_INNER_LEFT, LANE_INNER_RIGHT - zone.x, zone.y - LANE_INNER_TOP, LANE_INNER_BOTTOM - zone.y);
   if (!(maxR > 1)) return;
   if (zone.radius > maxR) {
     clampedBurnZoneScratch.x = zone.x;
@@ -1031,9 +1036,9 @@ export function drawTurretShowcaseModal(
   for (let i = 0; i < state.rings.length; i += 1) {
     const ring = state.rings[i]!;
     if (!Number.isFinite(ring.x) || !Number.isFinite(ring.y)) continue;
-    if (ring.x <= LANE_LEFT + 2 || ring.x >= LANE_RIGHT - 2 || ring.y <= LANE_TOP + 2 || ring.y >= LANE_BOTTOM - 2) continue;
+    if (ring.x <= LANE_INNER_LEFT || ring.x >= LANE_INNER_RIGHT || ring.y <= LANE_INNER_TOP || ring.y >= LANE_INNER_BOTTOM) continue;
     const lw = clamp(finiteOr(ring.lineWidth, 2), 1, 8);
-    const maxR = Math.min(ring.x - LANE_LEFT, LANE_RIGHT - ring.x, ring.y - LANE_TOP, LANE_BOTTOM - ring.y) - lw * 0.5;
+    const maxR = Math.min(ring.x - LANE_INNER_LEFT, LANE_INNER_RIGHT - ring.x, ring.y - LANE_INNER_TOP, LANE_INNER_BOTTOM - ring.y) - lw * 0.5;
     const rr = Math.min(finiteOr(ring.radius, 0), maxR);
     const ra = clamp01(finiteOr(ring.alpha, 0)) * ringScale;
     if (!(rr > 0.5) || !(ra > 0.01)) continue;
@@ -1051,7 +1056,7 @@ export function drawTurretShowcaseModal(
     if (!Number.isFinite(spark.x) || !Number.isFinite(spark.y) || !Number.isFinite(spark.size) || !(spark.size > 0)) continue;
     const sz = clamp(spark.size, 0.5, 16);
     const half = sz * 0.5;
-    if (spark.x - half < LANE_LEFT || spark.x + half > LANE_RIGHT || spark.y - half < LANE_TOP || spark.y + half > LANE_BOTTOM) continue;
+    if (spark.x - half < LANE_INNER_LEFT || spark.x + half > LANE_INNER_RIGHT || spark.y - half < LANE_INNER_TOP || spark.y + half > LANE_INNER_BOTTOM) continue;
     const sa = clamp01(finiteOr(spark.alpha, 0)) * sparkScale;
     if (!(sa > 0.01)) continue;
     const sparkColor = sanitizeColor(spark.color, c.modalBorderUnlock);

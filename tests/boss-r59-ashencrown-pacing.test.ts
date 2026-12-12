@@ -742,13 +742,25 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
     expect(floorEv.counterplayBreak).toBe(true);
     expect(floorEv.value).toBe(Math.round(324 + 399));
 
-    // E2. Meaningful same-hit shield-break mutual exclusion (prevShield=200 -> 0 deals 0 bare-core HP backfire)
+    // E2. [FiveClassAudit_R66 Finding #3] Meaningful same-hit shield-break at full threshold (350 >= 324):
+    //     prevShield=200 < targetShieldBackfire=518 spills proportionally ((518-200)/518 * 1008 = 619 HP),
+    //     while prevShield >= 518 (600 -> 0) deals 0 bare-core HP backfire
     primeP3Lunge(2000, 0);
     const evSameHit: SimEvent[] = [];
     expect(maybeTriggerTidebringerChargeInterrupt(sEdge, bEdge, 200, 350, evSameHit)).toBe(true);
-    expect(bEdge.hp).toBe(2000);
+    const expectedSpill200 = Math.round(
+      7200 * ASHENCROWN_LUNGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO * (1 - 200 / 518),
+    ); // 619
+    expect(bEdge.hp).toBe(2000 - expectedSpill200);
     expect((evSameHit[0] as BossAbilityEvent).backfireShieldDamage).toBeUndefined();
-    expect((evSameHit[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+    expect((evSameHit[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+
+    primeP3Lunge(2000, 0);
+    const evFullBreak: SimEvent[] = [];
+    expect(maybeTriggerTidebringerChargeInterrupt(sEdge, bEdge, 600, 600, evFullBreak)).toBe(true);
+    expect(bEdge.hp).toBe(2000);
+    expect((evFullBreak[0] as BossAbilityEvent).backfireShieldDamage).toBeUndefined();
+    expect((evFullBreak[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
 
     // E3. Sub-0.5 dust (hp = 1.4 -> 1) clamps to 1 and omits counterplayBreak (roundedBackfireHp === 0)
     primeP3Lunge(1.4, 0);
@@ -1036,7 +1048,8 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
     ).toThrow('simulated placement failure');
     expect(boss.summonedInPhaseCount).toBe(2);
 
-    // Clean cap termination once summonedInPhaseCount === 4 (no further warders or paired fissure-husk surges)
+    // [Commit #89L3 / R65-#4] 4th ash-warder at cap (4) arms its final 1.0s-later twin fissure-husk surge,
+    // fires ONCE, and terminates cleanly with zero looping thereafter
     boss.summonedInPhaseCount = 3;
     boss.summonCooldownTicks = 1;
     boss.pressureCooldownTicks = 9999;
@@ -1049,7 +1062,7 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
 
     stepSim(state, IDLE_INPUT);
     expect(boss.summonedInPhaseCount).toBe(4);
-    expect(boss.summonCooldownTicks).toBe(0);
+    expect(boss.summonCooldownTicks).toBe(ASHENCROWN_P2_SWARM_SURGE_DELAY_TICKS);
     expect(
       state.ashers.filter(
         (a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id && a.kind === 'ash-warder',
@@ -1060,6 +1073,7 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
       stepSim(state, IDLE_INPUT);
     }
     expect(boss.summonedInPhaseCount).toBe(4);
+    expect(boss.summonCooldownTicks).toBe(0);
     expect(
       state.ashers.filter(
         (a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id && a.kind === 'ash-warder',
@@ -1069,19 +1083,23 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
       state.ashers.filter(
         (a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id && a.kind === 'fissure-husk',
       ).length,
-    ).toBe(husksBeforeCap);
+    ).toBe(husksBeforeCap + ASHENCROWN_P2_SWARM_SURGE_COUNT);
 
-    // Even if summonCooldownTicks is manually primed across swarmSurgeTick at cap (4), zero extra surges spawn
-    boss.summonCooldownTicks = p2SwarmSurgeTick + 1;
-    for (let t = 0; t < 3; t += 1) {
-      stepSim(state, IDLE_INPUT);
+    // After the 4th surge finishes (summonCooldownTicks === 0), advancing another full cycle spawns ZERO extra units
+    const spawnedCountAfterFinalSurge = state.tideState.spawnedCount;
+    let extraSummonEvents = 0;
+    for (let t = 0; t < fullP2SummonTicks; t += 1) {
+      const evs = stepSim(state, IDLE_INPUT);
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'summon' && ev.targetId === boss.id) {
+          extraSummonEvents += 1;
+        }
+      }
     }
     expect(boss.summonedInPhaseCount).toBe(4);
-    expect(
-      state.ashers.filter(
-        (a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id && a.kind === 'fissure-husk',
-      ).length,
-    ).toBe(husksBeforeCap);
+    expect(boss.summonCooldownTicks).toBe(0);
+    expect(extraSummonEvents).toBe(0);
+    expect(state.tideState.spawnedCount).toBe(spawnedCountAfterFinalSurge);
   });
 
   it('7. [R62-C2-1] T20 Ashencrown P3 uninterrupted clear-lane lunge_surge moves decisively (>= 38px, 14*3.0=42px) with twin-run determinism', () => {
@@ -1140,11 +1158,11 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
     expect(computeTidebringerChargeInterruptThreshold(7200, 0.03, true, 20)).toBe(216);
     expect(computeTidebringerChargeInterruptThreshold(7200, 0.045, true, 20)).toBe(324);
 
-    // Endless T25 Ironspine P3 (7351 HP, 6% -> 432 capped to 400), T30 Veilcaster P3 (11348 HP, 4% -> 288),
-    // T35 Breachfang P3 (16565 HP, 7% -> 504 capped to 400), T40 Ashencrown P2/P3 (23091 HP -> 216/324), T100 capped <= 400
-    expect(computeTidebringerChargeInterruptThreshold(7351, 0.06, true, 25)).toBe(400);
-    expect(computeTidebringerChargeInterruptThreshold(11348, 0.04, true, 30)).toBe(288);
-    expect(computeTidebringerChargeInterruptThreshold(16565, 0.07, true, 35)).toBe(400);
+    // Endless T25 Ironspine P3 (8160 HP, 6% -> 432 capped to 400), T30 Veilcaster P3 (11865 HP, 4% -> 288),
+    // T35 Breachfang P3 (16940 HP, 7% -> 504 capped to 400), T40 Ashencrown P2/P3 (23091 HP -> 216/324), T100 capped <= 400
+    expect(computeTidebringerChargeInterruptThreshold(8160, 0.06, true, 25)).toBe(400);
+    expect(computeTidebringerChargeInterruptThreshold(11865, 0.04, true, 30)).toBe(288);
+    expect(computeTidebringerChargeInterruptThreshold(16940, 0.07, true, 35)).toBe(400);
     expect(computeTidebringerChargeInterruptThreshold(23091, 0.03, true, 40)).toBe(216);
     expect(computeTidebringerChargeInterruptThreshold(23091, 0.045, true, 40)).toBe(324);
     expect(computeTidebringerChargeInterruptThreshold(500_000, 0.07, true, 100)).toBe(400);
@@ -1177,7 +1195,7 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
     stepSim(t35State, IDLE_INPUT);
     const t35Boss = t35State.ashers.find((a) => a.isBoss)!;
     expect(t35Boss.tidebringerId).toBe('tidebringer-breachfang');
-    expect(t35Boss.maxHp).toBe(16565);
+    expect(t35Boss.maxHp).toBe(16940);
     t35Boss.entranceComplete = true;
     t35Boss.phase1SummonTriggered = true;
     t35Boss.x = TURRET_X;
@@ -1201,7 +1219,7 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
     const evs399: SimEvent[] = [];
     expect(maybeTriggerTidebringerChargeInterrupt(t35State, t35Boss, 0, 399, evs399)).toBe(false);
     expect(evs399).toHaveLength(0);
-    // +1 dmg (= 400 cap, well below un-capped 16565*0.07 = 1160!) MUST interrupt & vent -7 heat!
+    // +1 dmg (= 400 cap, well below un-capped 16940*0.07 = 1186!) MUST interrupt & vent -7 heat!
     const evs400: SimEvent[] = [];
     expect(maybeTriggerTidebringerChargeInterrupt(t35State, t35Boss, 0, 1, evs400)).toBe(true);
     expect(t35State.turret.heat).toBeCloseTo(53, 5);
@@ -1211,7 +1229,7 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
     );
     expect(ciEv?.counterplayBreak).toBe(true);
 
-    // 8C. Live Endless T25 Ironspine P3 (7351 HP): 399 dmg fails, 400 dmg breaks (NOT 7351*0.06 = 442)
+    // 8C. Live Endless T25 Ironspine P3 (8160 HP): 399 dmg fails, 400 dmg breaks (NOT 8160*0.06 = 490)
     const t25State = createSimState(46225, {
       totalTides: 25,
       enableUpgrades: false,
@@ -1237,7 +1255,7 @@ describe('Commit #90B-R62 — T20 Ashencrown Climax Pacing, R62-C5-1 Swarm Law S
     stepSim(t25State, IDLE_INPUT);
     const t25Boss = t25State.ashers.find((a) => a.isBoss)!;
     expect(t25Boss.tidebringerId).toBe('tidebringer-ironspine');
-    expect(t25Boss.maxHp).toBe(7351);
+    expect(t25Boss.maxHp).toBe(8160);
     t25Boss.entranceComplete = true;
     t25Boss.phase1SummonTriggered = true;
     t25Boss.x = TURRET_X;

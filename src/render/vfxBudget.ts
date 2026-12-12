@@ -219,9 +219,12 @@ export function selectCombatParticleSlot(
         return idx;
       }
     }
-    let victimIdx = -1;
-    let lowestPriority = 4;
-    let highestProgress = Number.NEGATIVE_INFINITY;
+    let steamVictimIdx = -1;
+    let steamLowestPriority = 4;
+    let steamHighestProgress = Number.NEGATIVE_INFINITY;
+    let otherVictimIdx = -1;
+    let otherLowestPriority = 4;
+    let otherHighestProgress = Number.NEGATIVE_INFINITY;
     for (let step = 0; step < len; step += 1) {
       const idx = (start + step) % len;
       const slot = slots[idx];
@@ -234,17 +237,27 @@ export function selectCombatParticleSlot(
         continue;
       }
       const progress = resolveSlotProgress(slot);
-      if (
-        victimIdx === -1 ||
-        slotPriority < lowestPriority ||
-        (slotPriority === lowestPriority && progress > highestProgress)
+      if (slot.kind === 'steam') {
+        if (
+          steamVictimIdx === -1 ||
+          slotPriority < steamLowestPriority ||
+          (slotPriority === steamLowestPriority && progress > steamHighestProgress)
+        ) {
+          steamVictimIdx = idx;
+          steamLowestPriority = slotPriority;
+          steamHighestProgress = progress;
+        }
+      } else if (
+        otherVictimIdx === -1 ||
+        slotPriority < otherLowestPriority ||
+        (slotPriority === otherLowestPriority && progress > otherHighestProgress)
       ) {
-        victimIdx = idx;
-        lowestPriority = slotPriority;
-        highestProgress = progress;
+        otherVictimIdx = idx;
+        otherLowestPriority = slotPriority;
+        otherHighestProgress = progress;
       }
     }
-    return victimIdx;
+    return steamVictimIdx >= 0 ? steamVictimIdx : otherVictimIdx;
   }
 
   const hardCap = Number.isFinite(combatHardCap)

@@ -3,6 +3,14 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CARD_BY_ID, HEAT_MAX, TURRETS, TURRET_BY_ID, type TurretId, type UpgradeCardDef } from '../src/data/index.ts';
 import {
+  ALL_CARD_BY_ID,
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
+  BATCH4A1_CARD_BY_ID,
+  BATCH4B1_CARD_BY_ID,
+  BATCH4B2_CARD_BY_ID,
+} from '../src/data/cardsExpansion.ts';
+import {
   FIRST_DEFEAT_ASH_FLOOR,
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
@@ -27311,6 +27319,1087 @@ describe('Corrupted-pair salvage per-axis integrity guard (Wave-31R)', () => {
     expect(saturatedLoaded.status, '5c-(v)-saturated-load').toBe('repaired_corrupt');
     expect(saturatedLoaded.data.ash, '5c-(v)-saturated-load').toBe(350);
     expect(saturatedLoaded.data.bonusLevels.hull_reinforce, '5c-(v)-saturated-load').toBe(1);
+  });
+});
+
+describe('RecoverFromReadError bootPrimaryReadFailed Case B guard (Wave-31S)', () => {
+  it('[Wave-31S] fails closed to future_version_conflict with 0 writes across idle and queued paths when boot primary read threw SecurityError while keeping non-primary-error Case A/B controls working', () => {
+    const v3Base = migrateAndSanitizeMetaSave({
+      ash: 444,
+      totalAshEarned: 500,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+      stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 300 },
+    });
+    const v3Payload = {
+      ...v3Base,
+      schemaVersion: 3,
+      v3Relics: ['sun-prism'],
+    };
+    const v3EnvRaw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3Payload),
+      payload: v3Payload,
+    });
+    const v0Raw = JSON.stringify({
+      ash: 900,
+      totalAshEarned: 900,
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      selectedTurretId: 'mawbore',
+      stats: { runsCompleted: 8, victories: 2, bestTide: 12, totalKills: 450 },
+    });
+
+    const bootPrimaryFailScenarios = [
+      { label: 'v0Primary+v3EnvBackup', primaryRaw: v0Raw, backupRaw: v3EnvRaw },
+      { label: 'corruptPrimary+v3EnvBackup', primaryRaw: '{corrupt', backupRaw: v3EnvRaw },
+      { label: 'nullPrimary+v3EnvBackup', primaryRaw: null, backupRaw: v3EnvRaw },
+    ] as const;
+
+    // 1. Path A (idle / no pendingMutations): boot primary read throws SecurityError ->
+    //    lifting SecurityError and calling syncFromStorage() + retryBackupMirror() MUST report
+    //    future_version_conflict with 0 writes and preserve META_SAVE_KEY (incl. v0Raw) & .bak verbatim.
+    for (const scenario of bootPrimaryFailScenarios) {
+      const backing = createMemoryStorage(
+        scenario.primaryRaw === null
+          ? { [META_SAVE_BACKUP_KEY]: scenario.backupRaw }
+          : { [META_SAVE_KEY]: scenario.primaryRaw, [META_SAVE_BACKUP_KEY]: scenario.backupRaw },
+      );
+      let failPrimaryRead = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failPrimaryRead && k === META_SAVE_KEY) {
+            throw new DOMException('Boot primary read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLoadStatus(), scenario.label).toBe('recovered_from_backup');
+      expect(store.getState().ash, scenario.label).toBe(444);
+      expect(store.getLastSaveResult().ok, scenario.label).toBe(false);
+      expect(store.getLastSaveResult().error, scenario.label).toContain('SecurityError');
+      expect(writes, scenario.label).toBe(0);
+
+      let notifications = 0;
+      const unsub = store.subscribe(() => {
+        notifications += 1;
+      });
+      const rev0 = store.revision;
+      try {
+        failPrimaryRead = false;
+        writes = 0;
+        expect(store.syncFromStorage(), scenario.label).toBe(false);
+        expect(writes, scenario.label).toBe(0);
+        expect(store.getLastSaveResult(), scenario.label).toEqual({
+          ok: false,
+          error: 'future_version_conflict: schema v3 > v2',
+          primarySaved: false,
+          backupSaved: false,
+        });
+        expect(store.revision, scenario.label).toBe(rev0 + 1);
+        expect(notifications, scenario.label).toBe(1);
+
+        // retryBackupMirror() MUST NOT overwrite primary (especially unseen v0Raw) with v3EnvRaw
+        expect(store.retryBackupMirror(), scenario.label).toBe(false);
+        expect(writes, scenario.label).toBe(0);
+        expect(backing.getItem(META_SAVE_KEY), scenario.label).toBe(scenario.primaryRaw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.backupRaw);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), scenario.label).toBeNull();
+      } finally {
+        unsub();
+      }
+
+      if (scenario.primaryRaw === v0Raw) {
+        const preservedV0 = loadMetaSave(createMemoryStorage({ [META_SAVE_KEY]: backing.getItem(META_SAVE_KEY)! }), {
+          readOnly: true,
+        });
+        expect(preservedV0.data.ash).toBe(900);
+        expect(preservedV0.data.unlockedTurretIds).toContain('mawbore');
+      }
+    }
+
+    // 2. Path B (queued pendingMutations.length > 0 during readError): settleRun + purchaseBonus
+    //    queued while primary throws SecurityError -> lifting SecurityError and calling
+    //    syncFromStorage() MUST report future_version_conflict with 0 writes (no v2 downgrade of
+    //    dual keys) and keep offline queued mutations intact until external conflict is resolved.
+    for (const scenario of bootPrimaryFailScenarios) {
+      const backing = createMemoryStorage(
+        scenario.primaryRaw === null
+          ? { [META_SAVE_BACKUP_KEY]: scenario.backupRaw }
+          : { [META_SAVE_KEY]: scenario.primaryRaw, [META_SAVE_BACKUP_KEY]: scenario.backupRaw },
+      );
+      let failPrimaryRead = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failPrimaryRead && k === META_SAVE_KEY) {
+            throw new DOMException('Boot primary read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      const settled = store.settleRun({ outcome: 'defeat', finalTide: 5, kills: 40 });
+      const purchased = store.purchaseBonus('hull_reinforce');
+      expect(purchased.ok, scenario.label).toBe(true);
+      expect(writes, scenario.label).toBe(0);
+      expect(store.getLastSaveResult().ok, scenario.label).toBe(false);
+      expect(store.getLastSaveResult().error, scenario.label).toContain('SecurityError');
+      const expectedInMemAsh = 444 + settled.totalAshEarned - purchased.costSpent;
+      expect(store.getState().ash, scenario.label).toBe(expectedInMemAsh);
+      expect(store.getState().bonusLevels.hull_reinforce, scenario.label).toBe(1);
+
+      let notifications = 0;
+      const unsub = store.subscribe(() => {
+        notifications += 1;
+      });
+      const rev0 = store.revision;
+      try {
+        failPrimaryRead = false;
+        writes = 0;
+        expect(store.syncFromStorage(), scenario.label).toBe(false);
+        expect(writes, scenario.label).toBe(0);
+        expect(store.getLastSaveResult(), scenario.label).toEqual({
+          ok: false,
+          error: 'future_version_conflict: schema v3 > v2',
+          primarySaved: false,
+          backupSaved: false,
+        });
+        expect(store.revision, scenario.label).toBe(rev0 + 1);
+        expect(notifications, scenario.label).toBe(1);
+        expect(store.retryBackupMirror(), scenario.label).toBe(false);
+        expect(writes, scenario.label).toBe(0);
+
+        // Both keys MUST remain untouched (no v2 downgrade overwrite!)
+        expect(backing.getItem(META_SAVE_KEY), scenario.label).toBe(scenario.primaryRaw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.backupRaw);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), scenario.label).toBeNull();
+        expect(store.getState().ash, scenario.label).toBe(expectedInMemAsh);
+        expect(store.getState().bonusLevels.hull_reinforce, scenario.label).toBe(1);
+
+        // Resolving the external conflict replays the intact offline queue without loss
+        if (scenario.primaryRaw === v0Raw) {
+          backing.removeItem(META_SAVE_BACKUP_KEY);
+          expect(store.syncFromStorage(), scenario.label).toBe(true);
+          expect(store.getLastSaveResult().ok, scenario.label).toBe(true);
+          expect(store.getState().unlockedTurretIds, scenario.label).toContain('mawbore');
+          expect(store.getState().unlockedTurretIds, scenario.label).toContain('ridgebreaker');
+          expect(store.getState().bonusLevels.hull_reinforce, scenario.label).toBe(1);
+          expect(store.getState().ash, scenario.label).toBe(
+            900 + settled.totalAshEarned - purchased.costSpent,
+          );
+          const persisted = loadMetaSave(backing, { readOnly: true });
+          expect(persisted.status, scenario.label).toBe('ok');
+          expect(persisted.data.ash, scenario.label).toBe(
+            900 + settled.totalAshEarned - purchased.costSpent,
+          );
+          expect(persisted.data.bonusLevels.hull_reinforce, scenario.label).toBe(1);
+          expect(persisted.data.unlockedTurretIds, scenario.label).toContain('mawbore');
+        } else {
+          const resolvedV2Raw = JSON.stringify(
+            createMetaSaveEnvelope(
+              migrateAndSanitizeMetaSave({
+                ash: 500,
+                totalAshEarned: 500,
+                unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+                selectedTurretId: 'ridgebreaker',
+                stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 300 },
+              }),
+            ),
+          );
+          backing.setItem(META_SAVE_KEY, resolvedV2Raw);
+          backing.setItem(META_SAVE_BACKUP_KEY, resolvedV2Raw);
+          expect(store.syncFromStorage(), scenario.label).toBe(true);
+          expect(store.getLastSaveResult().ok, scenario.label).toBe(true);
+          expect(store.getState().bonusLevels.hull_reinforce, scenario.label).toBe(1);
+          expect(store.getState().ash, scenario.label).toBe(
+            500 + settled.totalAshEarned - purchased.costSpent,
+          );
+          const persisted = loadMetaSave(backing, { readOnly: true });
+          expect(persisted.status, scenario.label).toBe('ok');
+          expect(persisted.data.ash, scenario.label).toBe(
+            500 + settled.totalAshEarned - purchased.costSpent,
+          );
+          expect(persisted.data.bonusLevels.hull_reinforce, scenario.label).toBe(1);
+        }
+      } finally {
+        unsub();
+      }
+    }
+
+    // 3. Positive negative control (bootPrimaryReadFailed === false): primary reads cleanly as
+    //    null / '{corrupt' while only META_SAVE_FUTURE_BACKUP_KEY throws SecurityError ->
+    //    Case A recovers cleanly with 0 writes and Case B restores META_SAVE_KEY verbatim.
+    for (const initialPrimary of [null, '{corrupt'] as const) {
+      // Case A control: external heals primary to v3EnvRaw before future.bak unlocks
+      {
+        const backing = createMemoryStorage(
+          initialPrimary === null
+            ? { [META_SAVE_BACKUP_KEY]: v3EnvRaw }
+            : { [META_SAVE_KEY]: initialPrimary, [META_SAVE_BACKUP_KEY]: v3EnvRaw },
+        );
+        let failFutureRead = true;
+        let writes = 0;
+        const store = new MetaProgressionStore({
+          getItem: (k) => {
+            if (failFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Transient future.bak lock', 'SecurityError');
+            }
+            return backing.getItem(k);
+          },
+          setItem: (k, v) => {
+            writes += 1;
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        });
+
+        backing.setItem(META_SAVE_KEY, v3EnvRaw);
+        failFutureRead = false;
+        writes = 0;
+        expect(store.syncFromStorage()).toBe(false);
+        expect(writes).toBe(0);
+        expect(store.getLastSaveResult()).toEqual({ ok: true });
+        expect(store.retryBackupMirror()).toBe(false);
+        expect(writes).toBe(0);
+      }
+
+      // Case B control: primary stays null / '{corrupt' -> Case B arms verbatim primary restore
+      {
+        const backing = createMemoryStorage(
+          initialPrimary === null
+            ? { [META_SAVE_BACKUP_KEY]: v3EnvRaw }
+            : { [META_SAVE_KEY]: initialPrimary, [META_SAVE_BACKUP_KEY]: v3EnvRaw },
+        );
+        let failFutureRead = true;
+        let writes = 0;
+        const store = new MetaProgressionStore({
+          getItem: (k) => {
+            if (failFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Transient future.bak lock', 'SecurityError');
+            }
+            return backing.getItem(k);
+          },
+          setItem: (k, v) => {
+            writes += 1;
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        });
+
+        failFutureRead = false;
+        writes = 0;
+        expect(store.syncFromStorage()).toBe(false);
+        expect(writes).toBe(0);
+        expect(store.getLastSaveResult()).toEqual({
+          ok: false,
+          error: 'storage_write_failed',
+          primarySaved: false,
+          backupSaved: true,
+        });
+        expect(store.retryBackupMirror()).toBe(true);
+        expect(writes).toBe(1);
+        expect(backing.getItem(META_SAVE_KEY)).toBe(v3EnvRaw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRaw);
+        expect(store.getLastSaveResult()).toEqual({ ok: true });
+        expect(store.retryBackupMirror()).toBe(false);
+      }
+    }
+  });
+});
+
+describe('Cold-boot dual-corrupt zero-spend Ash preservation (Wave-31T)', () => {
+  it('[Wave-31T] preserves backup Ash on dual-corrupt cold boot when primary advances non-spending progress with corrupted lower/zero Ash while keeping genuine spend and corrupt-axis controls intact', () => {
+    const richCorruptBackupRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_w31t_rich',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 150,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        unlockedCardIds: [...STARTER_CARD_IDS],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 5, victories: 0, bestTide: 6, totalKills: 120 },
+        onboarding: {
+          completed: false,
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      },
+    });
+
+    // Positive A: Dual-corrupt cold boot where primary has non-spending progression (runsCompleted +1
+    // + onboarding.shiftedThrottle: true) and corrupted ash: 0 -> salvageCorruptedMetaSavePair,
+    // loadMetaSave, MetaProgressionStore boot, and recoverFromReadError MUST ALL preserve ash: 150
+    // and heal both slots without wiping backup Ash to 0.
+    const primaryZeroAshRunsOnbRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_w31t_pos_a',
+      payload: {
+        schemaVersion: 2,
+        ash: 0,
+        totalAshEarned: 150,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        unlockedCardIds: [...STARTER_CARD_IDS],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 6, victories: 0, bestTide: 6, totalKills: 120 },
+        onboarding: {
+          completed: false,
+          aimed: true,
+          shiftedThrottle: true,
+          pickedCard: false,
+        },
+      },
+    });
+
+    const salvagedA = salvageCorruptedMetaSavePair(primaryZeroAshRunsOnbRaw, richCorruptBackupRaw);
+    expect(salvagedA.data.ash, 'Pos-A salvage ash').toBe(150);
+    expect(salvagedA.data.totalAshEarned, 'Pos-A salvage totalAshEarned').toBe(150);
+    expect(salvagedA.data.stats.runsCompleted, 'Pos-A salvage runsCompleted').toBe(6);
+    expect(salvagedA.data.onboarding, 'Pos-A salvage onboarding').toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    });
+
+    const memA = createMemoryStorage({
+      [META_SAVE_KEY]: primaryZeroAshRunsOnbRaw,
+      [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+    });
+    const loadedA = loadMetaSave(memA);
+    expect(loadedA.status, 'Pos-A loadMetaSave status').toBe('repaired_corrupt');
+    expect(loadedA.data.ash, 'Pos-A loadMetaSave ash').toBe(150);
+    expect(loadedA.data.stats.runsCompleted, 'Pos-A loadMetaSave runsCompleted').toBe(6);
+    expect(loadedA.data.onboarding.shiftedThrottle, 'Pos-A loadMetaSave onboarding').toBe(true);
+    const reloadedA = loadMetaSave(memA, { readOnly: true });
+    expect(reloadedA.status, 'Pos-A post-heal status').toBe('ok');
+    expect(reloadedA.data.ash, 'Pos-A post-heal ash').toBe(150);
+    expect(reloadedA.data.stats.runsCompleted, 'Pos-A post-heal runsCompleted').toBe(6);
+    expect(reloadedA.data.onboarding.shiftedThrottle, 'Pos-A post-heal onboarding').toBe(true);
+
+    const storeBackingA = createMemoryStorage({
+      [META_SAVE_KEY]: primaryZeroAshRunsOnbRaw,
+      [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+    });
+    const storeA = new MetaProgressionStore(storeBackingA);
+    expect(storeA.getLoadStatus(), 'Pos-A store boot status').toBe('repaired_corrupt');
+    expect(storeA.getLastSaveResult().ok, 'Pos-A store boot heal ok').toBe(true);
+    expect(storeA.getState().ash, 'Pos-A store boot ash').toBe(150);
+    expect(storeA.getState().stats.runsCompleted, 'Pos-A store boot runsCompleted').toBe(6);
+    expect(storeA.getState().onboarding.shiftedThrottle, 'Pos-A store boot onboarding').toBe(true);
+    expect(new MetaProgressionStore(storeBackingA).getState().ash, 'Pos-A second boot ash').toBe(
+      150,
+    );
+
+    // Positive A2: Transient boot read error recovery (recoverFromReadError) also preserves ash: 150
+    const errBackingA = createMemoryStorage({
+      [META_SAVE_KEY]: primaryZeroAshRunsOnbRaw,
+      [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+    });
+    let blockBootReads = true;
+    const errStoreA = new MetaProgressionStore({
+      getItem: (k) => {
+        if (blockBootReads) {
+          throw new DOMException('Transient boot read failure', 'SecurityError');
+        }
+        return errBackingA.getItem(k);
+      },
+      setItem: (k, v) => errBackingA.setItem(k, v),
+      removeItem: (k) => errBackingA.removeItem(k),
+    });
+    expect(errStoreA.getLastSaveResult().ok).toBe(false);
+    blockBootReads = false;
+    expect(errStoreA.syncFromStorage()).toBe(true);
+    expect(errStoreA.getState().ash, 'Pos-A2 recoverFromReadError ash').toBe(150);
+    expect(errStoreA.getState().stats.runsCompleted, 'Pos-A2 recoverFromReadError runs').toBe(6);
+    expect(errStoreA.getState().onboarding.shiftedThrottle, 'Pos-A2 recoverFromReadError onb').toBe(
+      true,
+    );
+    expect(loadMetaSave(errBackingA, { readOnly: true }).data.ash, 'Pos-A2 healed disk ash').toBe(
+      150,
+    );
+
+    // Positive B: Non-spending bestTide / totalKills / onboarding / non-meta canonical card progress
+    // with partially dropped Ash (ash: 20 < 150) or zero Ash (ash: 0 < 150) -> MUST preserve ash: 150
+    const posBVariants: readonly {
+      readonly label: string;
+      readonly payload: Record<string, unknown>;
+      readonly expectedBestTide: number;
+      readonly expectedTotalKills: number;
+      readonly expectedShifted: boolean;
+    }[] = [
+      {
+        label: 'pos-b-full-bestTide-kills-onb-ash20',
+        payload: {
+          schemaVersion: 2,
+          ash: 20,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 5, victories: 0, bestTide: 9, totalKills: 185 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: true,
+            pickedCard: false,
+          },
+        },
+        expectedBestTide: 9,
+        expectedTotalKills: 185,
+        expectedShifted: true,
+      },
+      {
+        label: 'pos-b-partial-omitted-axes-ash20',
+        payload: {
+          schemaVersion: 2,
+          ash: 20,
+          stats: { bestTide: 8, totalKills: 160 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: true,
+            pickedCard: false,
+          },
+        },
+        expectedBestTide: 8,
+        expectedTotalKills: 160,
+        expectedShifted: true,
+      },
+      {
+        label: 'pos-b-onboarding-only-ash20',
+        payload: {
+          schemaVersion: 2,
+          ash: 20,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 5, victories: 0, bestTide: 6, totalKills: 120 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: true,
+            pickedCard: false,
+          },
+        },
+        expectedBestTide: 6,
+        expectedTotalKills: 120,
+        expectedShifted: true,
+      },
+      {
+        label: 'pos-b-non-meta-canonical-card-ash0',
+        payload: {
+          schemaVersion: 2,
+          ash: 0,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS, 'ballistics-gravity-tether'],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 7, totalKills: 140 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: false,
+            pickedCard: false,
+          },
+        },
+        expectedBestTide: 7,
+        expectedTotalKills: 140,
+        expectedShifted: false,
+      },
+    ];
+
+    for (const variant of posBVariants) {
+      const primaryRaw = JSON.stringify({
+        v: 2,
+        checksum: `bad_pri_w31t_${variant.label}`,
+        payload: variant.payload,
+      });
+      const salvagedB = salvageCorruptedMetaSavePair(primaryRaw, richCorruptBackupRaw);
+      expect(salvagedB.data.ash, `${variant.label} salvage ash`).toBe(150);
+      expect(salvagedB.data.stats.bestTide, `${variant.label} salvage bestTide`).toBe(
+        variant.expectedBestTide,
+      );
+      expect(salvagedB.data.stats.totalKills, `${variant.label} salvage totalKills`).toBe(
+        variant.expectedTotalKills,
+      );
+      expect(salvagedB.data.onboarding.shiftedThrottle, `${variant.label} salvage onb`).toBe(
+        variant.expectedShifted,
+      );
+
+      const memB = createMemoryStorage({
+        [META_SAVE_KEY]: primaryRaw,
+        [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+      });
+      const loadedB = loadMetaSave(memB);
+      expect(loadedB.status, `${variant.label} load status`).toBe('repaired_corrupt');
+      expect(loadedB.data.ash, `${variant.label} load ash`).toBe(150);
+      expect(loadMetaSave(memB, { readOnly: true }).data.ash, `${variant.label} post-heal ash`).toBe(
+        150,
+      );
+
+      const storeB = new MetaProgressionStore(
+        createMemoryStorage({
+          [META_SAVE_KEY]: primaryRaw,
+          [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+        }),
+      );
+      expect(storeB.getState().ash, `${variant.label} store ash`).toBe(150);
+      expect(storeB.getState().stats.bestTide, `${variant.label} store bestTide`).toBe(
+        variant.expectedBestTide,
+      );
+      expect(storeB.getState().stats.totalKills, `${variant.label} store totalKills`).toBe(
+        variant.expectedTotalKills,
+      );
+    }
+
+    // Negative controls: genuine new spend on turret / META_GATED_CARD_IDS card / permanent bonus
+    // MUST NEVER bounce Ash back up to backup's 150 (zero Ash duplication).
+    const spendControls: readonly {
+      readonly label: string;
+      readonly payload: Record<string, unknown>;
+      readonly expectedAsh: number;
+      readonly assertPurchase: (data: ReturnType<typeof salvageCorruptedMetaSavePair>['data']) => void;
+    }[] = [
+      {
+        label: 'neg-turret-spend-ash70',
+        payload: {
+          schemaVersion: 2,
+          ash: 70,
+          totalAshEarned: 150,
+          selectedTurretId: 'ridgebreaker',
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          unlockedCardIds: [...STARTER_CARD_IDS],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 6, totalKills: 120 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: true,
+            pickedCard: false,
+          },
+        },
+        expectedAsh: 70,
+        assertPurchase: (data) => {
+          expect(data.unlockedTurretIds).toContain('ridgebreaker');
+          expect(data.selectedTurretId).toBe('ridgebreaker');
+        },
+      },
+      {
+        label: 'neg-turret-spend-ash0',
+        payload: {
+          schemaVersion: 2,
+          ash: 0,
+          totalAshEarned: 150,
+          selectedTurretId: 'mawbore',
+          unlockedTurretIds: ['ashrain', 'mawbore'],
+          unlockedCardIds: [...STARTER_CARD_IDS],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 6, totalKills: 120 },
+        },
+        expectedAsh: 0,
+        assertPurchase: (data) => {
+          expect(data.unlockedTurretIds).toContain('mawbore');
+          expect(data.selectedTurretId).toBe('mawbore');
+        },
+      },
+      {
+        label: 'neg-gated-card-spend-ash85',
+        payload: {
+          schemaVersion: 2,
+          ash: 85,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 6, totalKills: 120 },
+        },
+        expectedAsh: 85,
+        assertPurchase: (data) => {
+          expect(data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+        },
+      },
+      {
+        label: 'neg-gated-card-spend-ash0',
+        payload: {
+          schemaVersion: 2,
+          ash: 0,
+          unlockedCardIds: ['chassis-cold-bore-chamber'],
+        },
+        expectedAsh: 0,
+        assertPurchase: (data) => {
+          expect(data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+        },
+      },
+      {
+        label: 'neg-bonus-spend-ash130',
+        payload: {
+          schemaVersion: 2,
+          ash: 130,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS],
+          bonusLevels: {
+            hull_reinforce: 1,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 6, totalKills: 120 },
+        },
+        expectedAsh: 130,
+        assertPurchase: (data) => {
+          expect(data.bonusLevels.hull_reinforce).toBe(1);
+        },
+      },
+      {
+        label: 'neg-bonus-spend-ash0',
+        payload: {
+          schemaVersion: 2,
+          ash: 0,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS],
+          bonusLevels: {
+            hull_reinforce: 2,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 6, totalKills: 120 },
+        },
+        expectedAsh: 0,
+        assertPurchase: (data) => {
+          expect(data.bonusLevels.hull_reinforce).toBe(2);
+        },
+      },
+    ];
+
+    for (const ctrl of spendControls) {
+      const primaryRaw = JSON.stringify({
+        v: 2,
+        checksum: `bad_pri_w31t_${ctrl.label}`,
+        payload: ctrl.payload,
+      });
+      const salvagedCtrl = salvageCorruptedMetaSavePair(primaryRaw, richCorruptBackupRaw);
+      expect(salvagedCtrl.data.ash, `${ctrl.label} salvage ash`).toBe(ctrl.expectedAsh);
+      ctrl.assertPurchase(salvagedCtrl.data);
+
+      const loadedCtrl = loadMetaSave(
+        createMemoryStorage({
+          [META_SAVE_KEY]: primaryRaw,
+          [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+        }),
+      );
+      expect(loadedCtrl.status, `${ctrl.label} load status`).toBe('repaired_corrupt');
+      expect(loadedCtrl.data.ash, `${ctrl.label} load ash`).toBe(ctrl.expectedAsh);
+      ctrl.assertPurchase(loadedCtrl.data);
+
+      const storeCtrl = new MetaProgressionStore(
+        createMemoryStorage({
+          [META_SAVE_KEY]: primaryRaw,
+          [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+        }),
+      );
+      expect(storeCtrl.getState().ash, `${ctrl.label} store ash`).toBe(ctrl.expectedAsh);
+      ctrl.assertPurchase(storeCtrl.getState());
+    }
+
+    // Corrupt purchase-axis guard controls: when primary has a corrupt turret/bonus/card field
+    // alongside lower ash (20 < 150), preserve primary ash conservatively (do not resurrect backup Ash).
+    const corruptAxisControls: readonly {
+      readonly label: string;
+      readonly fieldOverride: Record<string, unknown>;
+    }[] = [
+      { label: 'corrupt-turrets-axis', fieldOverride: { unlockedTurretIds: 'corrupt' } },
+      { label: 'corrupt-bonuses-axis', fieldOverride: { bonusLevels: 'corrupt' } },
+      { label: 'corrupt-cards-axis', fieldOverride: { unlockedCardIds: 'corrupt' } },
+    ];
+    for (const axisCtrl of corruptAxisControls) {
+      const primaryRaw = JSON.stringify({
+        v: 2,
+        checksum: `bad_pri_w31t_${axisCtrl.label}`,
+        payload: {
+          schemaVersion: 2,
+          ash: 20,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 6, totalKills: 120 },
+          ...axisCtrl.fieldOverride,
+        },
+      });
+      const salvagedAxis = salvageCorruptedMetaSavePair(primaryRaw, richCorruptBackupRaw);
+      expect(salvagedAxis.data.ash, `${axisCtrl.label} salvage ash`).toBe(20);
+    }
+
+    // Veteran shared-unlocks control: when BOTH backup & primary already own non-starter turret/card/bonuses,
+    // advancing runsCompleted + switching turret selection with corrupted ash: 0 still preserves backup's 150 Ash
+    // AND keeps primary's newer selection & runsCompleted, whereas upgrading bonus Lv.2 -> Lv.3 keeps ash: 0.
+    const veteranBackupRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_w31t_vet',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 500,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+        bonusLevels: {
+          hull_reinforce: 2,
+          barrel_calibration: 1,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 10, victories: 2, bestTide: 12, totalKills: 450 },
+        onboarding: {
+          completed: true,
+          aimed: true,
+          shiftedThrottle: true,
+          pickedCard: true,
+        },
+      },
+    });
+    const veteranZeroSpendPrimaryRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_w31t_vet_zero_spend',
+      payload: {
+        schemaVersion: 2,
+        ash: 0,
+        totalAshEarned: 500,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+        bonusLevels: {
+          hull_reinforce: 2,
+          barrel_calibration: 1,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 11, victories: 2, bestTide: 12, totalKills: 480 },
+        onboarding: {
+          completed: true,
+          aimed: true,
+          shiftedThrottle: true,
+          pickedCard: true,
+        },
+      },
+    });
+    const vetSalvaged = salvageCorruptedMetaSavePair(veteranZeroSpendPrimaryRaw, veteranBackupRaw);
+    expect(vetSalvaged.data.ash, 'veteran shared-unlocks zero-spend ash').toBe(150);
+    expect(vetSalvaged.data.selectedTurretId, 'veteran shared-unlocks selection').toBe(
+      'ridgebreaker',
+    );
+    expect(vetSalvaged.data.stats.runsCompleted, 'veteran shared-unlocks runs').toBe(11);
+    expect(vetSalvaged.data.stats.totalKills, 'veteran shared-unlocks kills').toBe(480);
+
+    const veteranUpgradePrimaryRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_pri_w31t_vet_upgrade',
+      payload: {
+        schemaVersion: 2,
+        ash: 0,
+        totalAshEarned: 500,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+        bonusLevels: {
+          hull_reinforce: 3,
+          barrel_calibration: 1,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 11, victories: 2, bestTide: 12, totalKills: 480 },
+        onboarding: {
+          completed: true,
+          aimed: true,
+          shiftedThrottle: true,
+          pickedCard: true,
+        },
+      },
+    });
+    const vetUpgradeSalvaged = salvageCorruptedMetaSavePair(
+      veteranUpgradePrimaryRaw,
+      veteranBackupRaw,
+    );
+    expect(vetUpgradeSalvaged.data.ash, 'veteran Lv.2->3 upgrade keeps ash: 0').toBe(0);
+    expect(vetUpgradeSalvaged.data.bonusLevels.hull_reinforce, 'veteran Lv.2->3 upgrade level').toBe(
+      3,
+    );
+  });
+});
+
+describe('Batch 4 canonical card save recognition (Wave-31U)', () => {
+  it('159. [Wave-31U] recognizes Batch 4A1/4B1/4B2 canonical card IDs in loadMetaSave and dual-corrupt zero-spend Ash salvage while rejecting forged unknown IDs', () => {
+    const batch4a1Ids = Object.keys(BATCH4A1_CARD_BY_ID);
+    const batch4b1Ids = Object.keys(BATCH4B1_CARD_BY_ID);
+    const batch4b2Ids = Object.keys(BATCH4B2_CARD_BY_ID);
+    expect(batch4a1Ids).toContain('tide-kiln-draft-bellows');
+    expect(batch4a1Ids).toContain('chassis-twin-beam-filament');
+    expect(batch4a1Ids).toContain('survival-slag-plate-converter');
+    expect(batch4b1Ids).toContain('tide-volatile-ashfall');
+    expect(batch4b2Ids).toContain('chassis-thermal-sink-tower');
+    const allBatch4Ids = [...batch4a1Ids, ...batch4b1Ids, ...batch4b2Ids];
+    expect(allBatch4Ids.length).toBe(10);
+    for (const id of allBatch4Ids) {
+      expect(isValidMetaCardId(id), `isValidMetaCardId(${id})`).toBe(true);
+    }
+
+    // 1. Un-enveloped saves containing only Batch 4 canonical card IDs migrate cleanly (never repaired_corrupt)
+    const batchCases: readonly { readonly label: string; readonly ids: readonly string[] }[] = [
+      { label: 'batch4a1', ids: ['tide-kiln-draft-bellows', 'survival-slag-plate-converter'] },
+      { label: 'batch4b1', ids: ['tide-volatile-ashfall', 'tide-storm-pylon-surge'] },
+      { label: 'batch4b2', ids: ['chassis-thermal-sink-tower', 'tide-gravity-barricade-rig'] },
+      { label: 'all-batch4', ids: allBatch4Ids },
+    ];
+    for (const c of batchCases) {
+      const storage = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({ unlockedCardIds: [...c.ids] }),
+      });
+      const migrated = loadMetaSave(storage);
+      expect(migrated.status, `${c.label} un-enveloped load status`).toBe('migrated');
+      for (const id of c.ids) {
+        expect(migrated.data.unlockedCardIds, `${c.label} preserves ${id}`).toContain(id);
+      }
+      const reloaded = loadMetaSave(storage, { readOnly: true });
+      expect(reloaded.status, `${c.label} post-migration reload status`).toBe('ok');
+      for (const id of c.ids) {
+        expect(reloaded.data.unlockedCardIds, `${c.label} reload preserves ${id}`).toContain(id);
+      }
+    }
+
+    // 2. Valid checksummed v2 envelope containing all 10 Batch 4 IDs loads with status 'ok'
+    const v2Storage = createMemoryStorage();
+    const v2Data = {
+      ...createDefaultMetaSaveData(),
+      ash: 120,
+      totalAshEarned: 120,
+      unlockedCardIds: [...STARTER_CARD_IDS, ...allBatch4Ids],
+    };
+    const saveRes = saveMetaSave(v2Storage, v2Data);
+    expect(saveRes.ok).toBe(true);
+    const loadedV2 = loadMetaSave(v2Storage, { readOnly: true });
+    expect(loadedV2.status).toBe('ok');
+    for (const id of allBatch4Ids) {
+      expect(loadedV2.data.unlockedCardIds).toContain(id);
+    }
+
+    // 3. Wave-31T dual-corrupt cold-boot salvage: primary has corrupted ash: 0 + Batch 4 canonical cards
+    // -> hasCorruptCardField MUST be false so backup's 150 zero-spend Ash is preserved!
+    const richCorruptBackupRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad_bak_w31u_rich',
+      payload: {
+        schemaVersion: 2,
+        ash: 150,
+        totalAshEarned: 150,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        unlockedCardIds: [...STARTER_CARD_IDS],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        stats: { runsCompleted: 5, victories: 0, bestTide: 6, totalKills: 120 },
+        onboarding: {
+          completed: false,
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      },
+    });
+
+    for (const c of batchCases) {
+      const primaryRaw = JSON.stringify({
+        v: 2,
+        checksum: `bad_pri_w31u_${c.label}`,
+        payload: {
+          schemaVersion: 2,
+          ash: 0,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS, ...c.ids],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 7, totalKills: 140 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: false,
+            pickedCard: false,
+          },
+        },
+      });
+      const salvaged = salvageCorruptedMetaSavePair(primaryRaw, richCorruptBackupRaw);
+      expect(salvaged.data.ash, `${c.label} salvage preserves backup Ash`).toBe(150);
+      expect(salvaged.data.stats.bestTide, `${c.label} salvage bestTide`).toBe(7);
+      for (const id of c.ids) {
+        expect(salvaged.data.unlockedCardIds, `${c.label} salvage preserves ${id}`).toContain(id);
+      }
+
+      const mem = createMemoryStorage({
+        [META_SAVE_KEY]: primaryRaw,
+        [META_SAVE_BACKUP_KEY]: richCorruptBackupRaw,
+      });
+      const loaded = loadMetaSave(mem);
+      expect(loaded.status, `${c.label} dual-corrupt load status`).toBe('repaired_corrupt');
+      expect(loaded.data.ash, `${c.label} dual-corrupt load Ash`).toBe(150);
+      for (const id of c.ids) {
+        expect(loaded.data.unlockedCardIds, `${c.label} dual-corrupt load preserves ${id}`).toContain(id);
+      }
+    }
+
+    // 4. NON_META_CANONICAL_CARD_COUNT coverage: Batch 4 cards placed after all pre-Batch4 canonical
+    // cards + MAX_UNLOCKED_CARDS extra entries must NOT be dropped by premature loop early-break
+    const preBatch4CanonicalIds = [
+      ...new Set([
+        ...Object.keys(ALL_CARD_BY_ID),
+        ...Object.keys(BATCH3A_CARD_BY_ID),
+        ...Object.keys(BATCH3B_CARD_BY_ID),
+      ]),
+    ];
+    const fillerExtraIds: string[] = [];
+    for (let i = 0; i < MAX_UNLOCKED_CARDS; i += 1) {
+      fillerExtraIds.push(`future-filler-card-${i}`);
+    }
+    const migratedWithTrailingBatch4 = migrateAndSanitizeMetaSave({
+      unlockedCardIds: [
+        ...META_CARD_UNLOCKS.map((entry) => entry.id),
+        ...preBatch4CanonicalIds,
+        ...fillerExtraIds,
+        ...allBatch4Ids,
+      ],
+    });
+    for (const id of allBatch4Ids) {
+      expect(
+        migratedWithTrailingBatch4.unlockedCardIds,
+        `trailing canonical ${id} survives early-break guard`,
+      ).toContain(id);
+    }
+
+    // 5. Negative controls: forged/unknown & prototype-pollution card IDs MUST remain flagged illegal
+    const badCardIds: readonly string[] = [
+      'fake-unknown-card',
+      'toString',
+      'constructor',
+      '__proto__',
+      'hasOwnProperty',
+    ];
+    for (const badId of badCardIds) {
+      expect(isValidMetaCardId(badId), `isValidMetaCardId(${badId}) rejects bad ID`).toBe(false);
+
+      const forgedOnlyStorage = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({ unlockedCardIds: [badId] }),
+      });
+      const forgedOnlyLoaded = loadMetaSave(forgedOnlyStorage);
+      expect(forgedOnlyLoaded.status, `${badId}-only card triggers repaired_corrupt`).toBe(
+        'repaired_corrupt',
+      );
+
+      const forgedPrimaryRaw = JSON.stringify({
+        v: 2,
+        checksum: `bad_pri_w31u_forged_${badId}`,
+        payload: {
+          schemaVersion: 2,
+          ash: 0,
+          totalAshEarned: 150,
+          selectedTurretId: 'ashrain',
+          unlockedTurretIds: ['ashrain'],
+          unlockedCardIds: [...STARTER_CARD_IDS, badId],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 6, victories: 0, bestTide: 7, totalKills: 140 },
+        },
+      });
+      const forgedSalvaged = salvageCorruptedMetaSavePair(forgedPrimaryRaw, richCorruptBackupRaw);
+      expect(
+        forgedSalvaged.data.ash,
+        `${badId} keeps hasCorruptCardField=true and does not resurrect backup Ash`,
+      ).toBe(0);
+    }
   });
 });
 

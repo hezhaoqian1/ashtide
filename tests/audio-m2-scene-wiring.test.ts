@@ -1727,6 +1727,22 @@ describe('M2.4 Card, Armory & Run-End Audio Scene Wiring in AshtideScene', () =>
     } satisfies PlayUpgradeSelectOptions);
     s.pendingPickedUpgradeDraftKind = null;
 
+    // 9c. [Audit cd9072b4 P2-2] Staged Batch 4 rule cards without cached offer resolve category & rarity via getAnyKnownCardDef
+    const batch4Opts = s.resolveUpgradeSelectAudioOptions({
+      type: 'upgrade_picked',
+      tick: 51,
+      tide: 3,
+      draftKind: 'rule_card',
+      cardId: 'tide-kiln-draft-bellows',
+      cardName: '灰窑鼓风潮',
+      choiceIndex: 1,
+    });
+    expect(batch4Opts).toEqual({
+      draftKind: 'rule_card',
+      rarity: 'rare',
+      category: '潮汐',
+    } satisfies PlayUpgradeSelectOptions);
+
     s.events.emit('shutdown');
   });
 });

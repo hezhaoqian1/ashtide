@@ -2611,6 +2611,85 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
 
       scene.events.emit('shutdown');
     });
+
+    it('[Audit 44215f05 Finding #2 P1] preserves boss_warning mode during hitstop frozen frames without premature boss switch or spurious M5.13 defeat cadence', () => {
+      const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
+      const extra = s as unknown as {
+        musicStateScratch: {
+          activeBossId: string | null;
+          bossWarningActive: boolean;
+        };
+        frameHitstopFrozen: boolean;
+        syncAdaptiveMusicAllowAsherScan: boolean;
+        syncAdaptiveMusic(): void;
+      };
+
+      let lastInput: MusicStateInput | null = null;
+      const origUpdateMusic = soundEngine.updateMusic.bind(soundEngine);
+      vi.spyOn(soundEngine, 'updateMusic').mockImplementation((input) => {
+        lastInput = { ...input };
+        origUpdateMusic(input);
+      });
+
+      // 1. Live combat during Tide 5 boss_warning (approaching Ironspine pending, NO live boss in sim.ashers)
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.ashers = [];
+      s.sim.tideState.bossWarningTicksLeft = 60;
+      s.sim.tideState.bossWarningName = '执潮者·铁脊';
+      s.sim.tideState.pendingSpawns = [
+        {
+          atTick: 120,
+          spec: {
+            id: 'tidebringer-ironspine',
+            name: '执潮者·铁脊',
+            isBoss: true,
+            tidebringerId: 'tidebringer-ironspine',
+          },
+        } as unknown as (typeof s.sim.tideState.pendingSpawns)[number],
+      ];
+
+      audioCtx.currentTime = 1.0;
+      extra.frameHitstopFrozen = false;
+      extra.syncAdaptiveMusicAllowAsherScan = true;
+      extra.syncAdaptiveMusic();
+
+      expect(lastInput!.bossWarningActive).toBe(true);
+      expect(lastInput!.activeBossId).toBe('tidebringer-ironspine');
+      expect(soundEngine.getMusicTelemetry().mode).toBe('boss_warning');
+
+      // 2. Escort kill triggers hitstop frozen frame (reuseFrozenAsherScan === true)
+      audioCtx.currentTime = 1.02;
+      extra.frameHitstopFrozen = true;
+      extra.syncAdaptiveMusicAllowAsherScan = false;
+      extra.syncAdaptiveMusic();
+
+      // MUST stay in boss_warning — MUST NOT conflate approaching warning bossId with a live boss!
+      expect(lastInput!.bossWarningActive, 'hitstop frozen frame keeps bossWarningActive=true').toBe(true);
+      expect(soundEngine.getMusicTelemetry().mode, 'hitstop frozen frame stays in boss_warning').toBe('boss_warning');
+
+      // 3. Unfreeze & clear warning without ever spawning a live boss -> must enter combat with 0 spurious M5.13 cadence hits
+      const oscCountBeforeUnfreeze = audioCtx.oscillators.length;
+      audioCtx.currentTime = 1.04;
+      extra.frameHitstopFrozen = false;
+      extra.syncAdaptiveMusicAllowAsherScan = true;
+      s.sim.tideState.bossWarningTicksLeft = 0;
+      s.sim.tideState.bossWarningName = '';
+      s.sim.tideState.pendingSpawns = [];
+      extra.syncAdaptiveMusic();
+
+      expect(soundEngine.getMusicTelemetry().mode).toBe('combat');
+      // Inspect newly created oscillators: zero M5.13 cadence triangles (220Hz/329.63Hz) should be triggered
+      const newOscs = audioCtx.oscillators.slice(oscCountBeforeUnfreeze);
+      const spuriousCadence = newOscs.filter(
+        (o) =>
+          o.type === 'triangle' &&
+          Math.abs((o.frequency.ops[0]?.value ?? o.frequency.value) - 220) < 1,
+      );
+      expect(spuriousCadence.length, 'zero spurious M5.13 defeat cadence after warning hitstop').toBe(0);
+
+      scene.events.emit('shutdown');
+    });
   });
 
   // ==========================================================================

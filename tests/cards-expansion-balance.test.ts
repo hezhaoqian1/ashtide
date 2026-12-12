@@ -4907,4 +4907,70 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       '#23 NaN quenchRangeRoadUnits fallback must use 340u (255px), so enemy at dist=310px must NOT trigger Tier-0 quench',
     ).toBeGreaterThanOrEqual(2);
   });
+
+  it('[R33 Audit P1-1 & P1-2] fails closed on Infinity bulkheadInvulnTicksLeft and keeps #23 quench / #16 vent barrier consistent across throttle step-down', () => {
+    // 1) P1-1: Infinity bulkheadInvulnTicksLeft must fail closed (false) matching core sim, NOT wipe #25 slagBleedHoldTicksLeft
+    const infBulkhead = makeBotTestState('ashlance', [
+      'chassis-slag-bleed-cooler',
+      'survival-emergency-bulkhead',
+    ]);
+    infBulkhead.turret.heat = 95;
+    infBulkhead.turret.throttleTier = 2;
+    infBulkhead.expansionMods!.bulkheadInvulnTicksLeft = Number.POSITIVE_INFINITY;
+    infBulkhead.ashers = [makeAsher({ id: 9991, x: TURRET_X, y: 350, vy: 0, hp: 300, maxHp: 300 })];
+    const infBot = createExpansionBotState();
+    infBot.slagBleedHoldTicksLeft = 10;
+    const infIn = chooseExpansionBotInput(infBulkhead, 'ashlance', infBot);
+    expect(
+      infIn.holdFire,
+      'Infinity bulkheadInvulnTicksLeft must fail closed and keep #25 Slag Bleed passive vent hold',
+    ).toBe(false);
+    expect(
+      infBot.slagBleedHoldTicksLeft,
+      'Infinity bulkheadInvulnTicksLeft must NOT zero out slagBleedHoldTicksLeft',
+    ).toBe(9);
+
+    // 2a) P1-2a: #22 + #23 step-down from Tier 1 -> Tier 0 (quenchReady, threat outside cone) must recompute expectedQuenchVent
+    // so post-quench effectiveHeat + T0 shot stays well below hardLimitHeat and does NOT falsely drop holdFire=false
+    const qStepDown = makeBotTestState('ashlance', [
+      'chassis-quench-discharge',
+      'chassis-redline-governor',
+    ]);
+    qStepDown.turret.throttleTier = 1;
+    qStepDown.turret.heat = 83;
+    qStepDown.expansionMods!.quenchCooldownTicks = 0;
+    // Far enemy outside #23 340u (255px) cone so threatInCone === false, forcing step-down via hardLimitHeat=88.5
+    qStepDown.ashers = [makeAsher({ id: 9992, x: TURRET_X, y: 300, vy: 0, hp: 500, maxHp: 500 })];
+    const qStepIn = chooseExpansionBotInput(qStepDown, 'ashlance', createExpansionBotState());
+    expect(qStepIn.throttleTier, 'step-down enters Tier 0 emergency quench').toBe(0);
+    expect(
+      qStepIn.holdFire,
+      'recomputed post-quench heat (83 - 22 + ~5.5 = 66.5 < 88.5) must NOT falsely drop holdFire=false',
+    ).toBe(true);
+
+    // 2b) P1-2b: #16 + #23 with ventBarrierPending && !hasUrgent MUST NOT step down to Tier 0 and disarm #16 ventBarrierArmed
+    const qProtect16 = makeBotTestState('mawbore', [
+      'survival-emergency-purge-shield',
+      'chassis-quench-discharge',
+      'chassis-choke-bore-sabot',
+    ]);
+    qProtect16.turret.throttleTier = 1;
+    // Set custom ventBarrierMinPeakHeat=75 (ventArmPct=76%) so heat=74% has quenchReady=true (>=60%) AND ventBarrierPending=true (<76% without early return)
+    // With #32 choke-bore (+28% heat/shot, hardLimitRatio=0.90 => hardLimitHeat=90): 74 + 16.2*1.28 = 94.74 >= 90 triggers step-down!
+    qProtect16.cardMods.ventBarrierMinPeakHeat = 75;
+    qProtect16.turret.heat = 74;
+    qProtect16.cardMods.ventBarrierArmed = true;
+    qProtect16.cardMods.ventBarrierHp = 0;
+    qProtect16.expansionMods!.quenchCooldownTicks = 0;
+    qProtect16.ashers = [makeAsher({ id: 9993, x: TURRET_X, y: 260, vy: 0, hp: 500, maxHp: 500 })];
+    const qProtIn = chooseExpansionBotInput(qProtect16, 'mawbore', createExpansionBotState());
+    expect(
+      qProtIn.throttleTier,
+      'protecting pending #16 vent barrier MUST NOT drop to Tier 0 and fire accidental #23 Quench',
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      qProtIn.holdFire,
+      'when Tier 1 shot would breach hardLimitHeat under #16 protection, release fire cleanly at Tier >= 1',
+    ).toBe(false);
+  });
 });

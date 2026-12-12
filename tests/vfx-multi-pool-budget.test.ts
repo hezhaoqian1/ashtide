@@ -605,13 +605,17 @@ interface SceneInternals {
   countActiveTransientFx: () => number;
   getTransientFxCongestionProfile: () => Readonly<TransientFxCongestionProfile>;
   renderWorld: (renderAlpha?: number) => void;
-  drawImpactRingLayer: (
-    fx: WebGLRecordingGraphics | Canvas2DRecordingGraphics,
-    flashVisible: boolean,
-    flashIntensity: number,
-    highPriorityOnly: boolean,
-    strokeWidthScale?: number,
-    routineRingCap?: number,
+  spawnImpactRing: (
+    x: number,
+    y: number,
+    startRadius: number,
+    endRadius: number,
+    color: number,
+    lifeMs: number,
+    alpha?: number,
+    bright?: boolean,
+    renderColorHint?: number,
+    highPriority?: boolean,
   ) => void;
   resetTransientWorldFxPools: () => void;
   enterUpgradePhase: () => void;
@@ -1518,6 +1522,824 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
         expect(sc.active, 'P1-1: slagContagionFxPool lifeMs=0 expires').toBe(false);
         expect(sr.active, 'P1-1: shredResonanceFxPool lifeMs=0 expires').toBe(false);
         expect(eb.active, 'P1-1: emergencyBulkheadFxPool lifeMs=+Inf expires').toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. Live AshtideScene Multi-Pool Congestion Wiring Integration Tests
+  // -------------------------------------------------------------------------
+  describe('Live AshtideScene.renderWorld multi-pool congestion wiring', () => {
+    function totalTriArea(tris: readonly RecordedTri[]): number {
+      let sum = 0;
+      for (const t of tris) {
+        sum += Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0)) * 0.5;
+      }
+      return sum;
+    }
+
+    function trisNearCenter(
+      tris: readonly RecordedTri[],
+      cx: number,
+      cy: number,
+      maxDist: number,
+    ): RecordedTri[] {
+      return tris.filter((t) => {
+        const mx = (t.x0 + t.x1 + t.x2) / 3;
+        const my = (t.y0 + t.y1 + t.y2) / 3;
+        return Math.hypot(mx - cx, my - cy) <= maxDist;
+      });
+    }
+
+    function assertAllTrisFiniteAndHighwayClipped(
+      tris: readonly RecordedTri[],
+      label: string,
+    ): void {
+      for (const t of tris) {
+        expect(
+          Number.isFinite(t.x0) &&
+            Number.isFinite(t.y0) &&
+            Number.isFinite(t.x1) &&
+            Number.isFinite(t.y1) &&
+            Number.isFinite(t.x2) &&
+            Number.isFinite(t.y2) &&
+            Number.isFinite(t.alpha),
+          `${label}: all triangle coords/alpha finite`,
+        ).toBe(true);
+        for (const [vx, vy] of [
+          [t.x0, t.y0],
+          [t.x1, t.y1],
+          [t.x2, t.y2],
+        ] as const) {
+          expect(vx, `${label}: vx >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+          expect(vx, `${label}: vx <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+          expect(vy, `${label}: vy >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+          expect(vy, `${label}: vy <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+        }
+      }
+    }
+
+    function assertAllC2dOpsFiniteAndHighwayClipped(
+      ops: readonly RecordedCanvasOp[],
+      label: string,
+    ): void {
+      for (const op of ops) {
+        expect(
+          Number.isFinite(op.minX) &&
+            Number.isFinite(op.maxX) &&
+            Number.isFinite(op.minY) &&
+            Number.isFinite(op.maxY) &&
+            Number.isFinite(op.lineWidth) &&
+            Number.isFinite(op.alpha),
+          `${label}: Canvas2D op finite`,
+        ).toBe(true);
+        expect(op.minX, `${label}: minX >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+        expect(op.maxX, `${label}: maxX <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+        expect(op.minY, `${label}: minY >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+        expect(op.maxY, `${label}: maxY <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+      }
+    }
+
+    function seedChainSweep(
+      slot: ChainSweepSlot,
+      cx: number,
+      cy: number,
+      tier: 'single' | 'sweep' | 'collapse',
+    ): void {
+      slot.active = true;
+      slot.tier = tier;
+      slot.x = cx;
+      slot.y = cy;
+      slot.spanRadius = 32;
+      slot.ringAlpha = 0.85;
+      slot.bright = true;
+      slot.pointCount = 3;
+      slot.xs[0] = cx - 24;
+      slot.ys[0] = cy;
+      slot.xs[1] = cx;
+      slot.ys[1] = cy - 12;
+      slot.xs[2] = cx + 24;
+      slot.ys[2] = cy;
+      slot.elapsedMs = 20;
+      slot.lifeMs = 260;
+    }
+
+    it('preserves 100% bit-identical sparse parity (<= 8 active FX across all 6 pools) on WebGL and Canvas2D', () => {
+      // Compare a single ring rendered alone (count = 1) vs the exact same ring rendered alongside
+      // 7 other valid FX across the other 5 pools (count = 8 === TRANSIENT_FX_CONGESTION_START).
+      for (const useCanvas2D of [false, true]) {
+        const { s, worldGfx, fxGfx } = createSceneHarness(useCanvas2D);
+        try {
+          // Capture empty baseline (note: aim reticle is drawn AFTER transient FX at y=760 on fxGfx)
+          worldGfx.clear();
+          fxGfx.clear();
+          s.renderWorld(1);
+          expect(s.countActiveTransientFx()).toBe(0);
+          expect(s.getTransientFxCongestionProfile()).toEqual({
+            congestionT: 0,
+            strokeWidthScale: 1,
+            secondaryDetailScale: 1,
+            routineRingCap: TRANSIENT_FX_BASE_ROUTINE_RING_CAP,
+          });
+
+          // 1 active impactRing alone at (160, 220)
+          const r0 = s.impactRings[0]!;
+          r0.active = true;
+          r0.x = 160;
+          r0.y = 220;
+          r0.startRadius = 10;
+          r0.endRadius = 30;
+          r0.color = 0xfbbf24;
+          r0.alpha = 0.85;
+          r0.bright = true;
+          r0.highPriority = false;
+          r0.elapsedMs = 20;
+          r0.lifeMs = 200;
+
+          // Render ring in isolation first, then with 7 additional FX at far coords
+          worldGfx.clear();
+          fxGfx.clear();
+          s.renderWorld(1);
+          expect(s.countActiveTransientFx()).toBe(1);
+          const singleRingTris = useCanvas2D
+            ? []
+            : trisNearCenter((fxGfx as WebGLRecordingGraphics).triangles, 160, 220, 40).map(
+                ({ order: _order, ...rest }) => rest,
+              );
+          const singleRingOps = useCanvas2D
+            ? (fxGfx as Canvas2DRecordingGraphics).ops
+                .filter((op) => Math.hypot(op.cx - 160, op.cy - 220) <= 40)
+                .map(({ order: _order, ...rest }) => rest)
+            : [];
+
+          // Now add 7 more valid FX across all 6 pools (total = 8 === TRANSIENT_FX_CONGESTION_START)
+          const r1 = s.impactRings[1]!;
+          r1.active = true; r1.x = 360; r1.y = 220; r1.startRadius = 10; r1.endRadius = 28;
+          r1.color = 0xf8fafc; r1.alpha = 0.7; r1.bright = true; r1.highPriority = false; r1.elapsedMs = 30; r1.lifeMs = 200;
+
+          seedChainSweep(s.chainSweeps[0]!, 340, 340, 'collapse');
+
+          const arc0 = s.arcChainFxPool[0]!;
+          arc0.active = true; arc0.fromX = 280; arc0.fromY = 440; arc0.toX = 390; arc0.toY = 460;
+          arc0.viaPylon = false; arc0.bright = true; arc0.seed = 11; arc0.remainingMs = 120; arc0.lifeMs = 160;
+          const arc1 = s.arcChainFxPool[1]!;
+          arc1.active = true; arc1.fromX = 280; arc1.fromY = 480; arc1.toX = 390; arc1.toY = 500;
+          arc1.viaPylon = true; arc1.bright = true; arc1.seed = 12; arc1.remainingMs = 100; arc1.lifeMs = 160;
+
+          const ok0 = s.overkillRingFxPool[0]!;
+          ok0.active = true; ok0.x = 350; ok0.y = 560; ok0.radius = 48; ok0.angle = Number.NaN;
+          ok0.bright = true; ok0.remainingMs = 140; ok0.lifeMs = 180;
+
+          const emb0 = s.emberBurstFxPool[0]!;
+          emb0.active = true; emb0.x = 220; emb0.y = 560; emb0.radius = 44; emb0.charges = 3;
+          emb0.bright = true; emb0.seed = 21; emb0.remainingMs = 160; emb0.lifeMs = 200;
+
+          const fa0 = s.fuelAirFxPool[0]!;
+          fa0.active = true; fa0.x = 270; fa0.y = 650; fa0.radiusPx = 56;
+          fa0.bright = true; fa0.seed = 31; fa0.remainingMs = 280; fa0.lifeMs = 360;
+
+          expect(s.countActiveTransientFx()).toBe(8);
+          worldGfx.clear();
+          fxGfx.clear();
+          s.renderWorld(1);
+
+          const prof = s.getTransientFxCongestionProfile();
+          expect(prof.congestionT).toBe(0);
+          expect(prof.strokeWidthScale).toBe(1);
+          expect(prof.secondaryDetailScale).toBe(1);
+          expect(prof.routineRingCap).toBe(24);
+
+          if (!useCanvas2D) {
+            const glFx = fxGfx as WebGLRecordingGraphics;
+            expect(glFx.strokePathCount).toBe(0);
+            expect(glFx.fillPathCount).toBe(0);
+            expect(glFx.nanCount).toBe(0);
+            const eightFxRingTris = trisNearCenter(
+              glFx.triangles,
+              160,
+              220,
+              40,
+            ).map(({ order: _order, ...rest }) => rest);
+            expect(eightFxRingTris.length).toBeGreaterThan(0);
+            expect(eightFxRingTris).toEqual(singleRingTris);
+          } else {
+            const c2dFx = fxGfx as Canvas2DRecordingGraphics;
+            const eightFxRingOps = c2dFx.ops
+              .filter((op) => Math.hypot(op.cx - 160, op.cy - 220) <= 40)
+              .map(({ order: _order, ...rest }) => rest);
+            expect(eightFxRingOps.length).toBeGreaterThan(0);
+            expect(eightFxRingOps).toEqual(singleRingOps);
+          }
+        } finally {
+          s.events.emit('shutdown');
+        }
+      }
+    });
+
+    it('caps routine impactRings strictly to 12 freshest under peak congestion, preserves 100% of highPriority rings unslimmed, and maintains exact 1:1 Pass 1 backing / Pass 2 foreground parity', () => {
+      for (const useCanvas2D of [false, true]) {
+        for (const priorOverlay of [false, true]) {
+          // Test BOTH forward and reverse age ordering + dynamic > 24 pool length (28 slots: 4 old highPriority + 24 routine)
+          for (const reverseAges of [false, true]) {
+            const { s, worldGfx, fxGfx } = createSceneHarness(useCanvas2D);
+            try {
+              // Capture empty baseline before seeding
+              worldGfx.clear();
+              fxGfx.clear();
+              s.renderWorld(1);
+              const baseWorldTris = useCanvas2D ? 0 : (worldGfx as WebGLRecordingGraphics).triangles.length;
+
+              // Optionally trigger hasPriorWorldFxOverlay via a single non-counted blastBand at the top edge
+              // (so Pass 1 dark backings draw onto fxGfx instead of worldGfx)
+              if (priorOverlay) {
+                const b = s.blastBands[0] as unknown as {
+                  active: boolean; leftX: number; rightX: number; startY: number; endY: number; elapsedMs: number; lifeMs: number; bright: boolean;
+                };
+                b.active = true;
+                b.leftX = ROAD_LEFT;
+                b.rightX = ROAD_RIGHT;
+                b.startY = TOP_ENGAGE_Y + 2;
+                b.endY = TOP_ENGAGE_Y + 6;
+                b.elapsedMs = 10;
+                b.lifeMs = 200;
+                b.bright = true;
+              }
+
+              // Expand pool beyond 24 (28 slots total) to exercise dynamic impactRingDrawMask growth
+              while (s.impactRings.length < 28) {
+                s.impactRings.push({
+                  active: false,
+                  x: 0,
+                  y: 0,
+                  startRadius: 8,
+                  endRadius: 20,
+                  color: 0xfbbf24,
+                  alpha: 0.85,
+                  bright: true,
+                  highPriority: false,
+                  elapsedMs: 0,
+                  lifeMs: 200,
+                });
+              }
+
+              // 4 OLD highPriority (Boss) rings placed on row y = 190 (elapsedMs = 170/200 -> progress 0.85)
+              const hpCenters: Array<readonly [number, number]> = [
+                [120, 190],
+                [220, 190],
+                [320, 190],
+                [420, 190],
+              ];
+              for (let h = 0; h < 4; h += 1) {
+                const ring = s.impactRings[h]!;
+                ring.active = true;
+                ring.x = hpCenters[h]![0];
+                ring.y = hpCenters[h]![1];
+                ring.startRadius = 10;
+                ring.endRadius = 16;
+                ring.color = 0x7dd3fc;
+                ring.alpha = 0.9;
+                ring.bright = true;
+                ring.highPriority = true;
+                ring.elapsedMs = 170;
+                ring.lifeMs = 200;
+              }
+
+              // 24 routine rings laid out on a non-overlapping 4x6 grid inside the highway
+              const routineMeta: Array<{ idx: number; cx: number; cy: number; elapsedMs: number; isFresh: boolean }> = [];
+              for (let k = 0; k < 24; k += 1) {
+                const slotIdx = 4 + k;
+                const col = k % 4;
+                const row = Math.floor(k / 4);
+                const cx = 120 + col * 100;
+                const cy = 260 + row * 72;
+                const ageRank = reverseAges ? 23 - k : k; // 0..11 are freshest, 12..23 are oldest
+                const elapsedMs = 4 + ageRank * 7; // 4ms .. 165ms (< 200ms)
+                const ring = s.impactRings[slotIdx]!;
+                ring.active = true;
+                ring.x = cx;
+                ring.y = cy;
+                ring.startRadius = 10;
+                ring.endRadius = 16;
+                ring.color = 0xfbbf24;
+                ring.alpha = 0.85;
+                ring.bright = true;
+                ring.highPriority = false;
+                ring.elapsedMs = elapsedMs;
+                ring.lifeMs = 200;
+                routineMeta.push({ idx: slotIdx, cx, cy, elapsedMs, isFresh: ageRank < 12 });
+              }
+
+              expect(s.countActiveTransientFx()).toBe(28);
+              worldGfx.clear();
+              fxGfx.clear();
+              s.renderWorld(1);
+
+              const prof = s.getTransientFxCongestionProfile();
+              expect(prof.congestionT).toBe(1);
+              expect(prof.strokeWidthScale).toBeCloseTo(TRANSIENT_FX_MIN_STROKE_WIDTH_SCALE, 6);
+              expect(prof.secondaryDetailScale).toBeCloseTo(TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE, 6);
+              expect(prof.routineRingCap).toBe(TRANSIENT_FX_MIN_ROUTINE_RING_CAP);
+
+              if (!useCanvas2D) {
+                const glWorld = worldGfx as WebGLRecordingGraphics;
+                const glFx = fxGfx as WebGLRecordingGraphics;
+                expect(glFx.strokePathCount).toBe(0);
+                expect(glFx.fillPathCount).toBe(0);
+                expect(glFx.nanCount).toBe(0);
+                expect(glWorld.nanCount).toBe(0);
+
+                // Collect ring triangles strictly in the ring band (150 <= y < 700, excluding top-edge blastBand at y=66..70 & aim reticle at y=760)
+                const fxRingBandTris = glFx.triangles.filter((t) => {
+                  const my = (t.y0 + t.y1 + t.y2) / 3;
+                  return my >= 150 && my < 700;
+                });
+                const ringBackTris = priorOverlay
+                  ? fxRingBandTris.filter((t) => t.color === 0x0d1015)
+                  : glWorld.triangles.slice(baseWorldTris).filter((t) => t.color === 0x0d1015);
+                const ringFgTris = fxRingBandTris.filter(
+                  (t) => t.color !== 0x0d1015 && (t.color === 0x7dd3fc || t.color === 0xfbbf24),
+                );
+
+                assertAllTrisFiniteAndHighwayClipped(ringBackTris, 'WebGL peak congestion Pass 1 backings');
+                assertAllTrisFiniteAndHighwayClipped(ringFgTris, 'WebGL peak congestion Pass 2 foregrounds');
+
+                // Each 14-seg ring = 28 triangles. Exact 16 drawn rings (4 highPriority + 12 freshest routine)
+                expect(ringBackTris.length, 'Pass 1 dark backing count === 16 rings (28 tris each)').toBe(16 * 28);
+                expect(ringFgTris.length, 'Pass 2 bright foreground count === 16 rings (28 tris each)').toBe(16 * 28);
+
+                // Strict painter's order when both on fxGfx: ALL Pass 1 backings precede ALL Pass 2 foregrounds
+                if (priorOverlay) {
+                  const maxBackOrder = Math.max(...ringBackTris.map((t) => t.order));
+                  const minFgOrder = Math.min(...ringFgTris.map((t) => t.order));
+                  expect(maxBackOrder).toBeLessThan(minFgOrder);
+                }
+
+                // Verify ALL 4 highPriority rings present with EXACT unslimmed baseRingWidth!
+                const hpT = 170 / 200;
+                const expectedHpW = 3.5 * (1 - hpT) + 1; // 1.525px (unslimmed! if slimmed would be 1.2px)
+                for (const [hx, hy] of hpCenters) {
+                  const backHere = trisNearCenter(ringBackTris, hx, hy, 26);
+                  const fgHere = trisNearCenter(ringFgTris, hx, hy, 26);
+                  expect(backHere.length, `highPriority (${hx},${hy}) has Pass 1 backing`).toBe(28);
+                  expect(fgHere.length, `highPriority (${hx},${hy}) has Pass 2 foreground`).toBe(28);
+                  expect(measureAnnularRingThickness(fgHere, hx, hy)).toBeCloseTo(expectedHpW, 2);
+                  expect(measureAnnularRingThickness(backHere, hx, hy)).toBeCloseTo(expectedHpW + 2.0, 2);
+                }
+
+                // Verify EXACTLY the 12 freshest routine rings are drawn (slimmed by 0.68x) and the 12 oldest are DROPPED (0 backing, 0 fg)!
+                let keptRoutineCount = 0;
+                let droppedRoutineCount = 0;
+                for (const rm of routineMeta) {
+                  const backHere = trisNearCenter(ringBackTris, rm.cx, rm.cy, 26);
+                  const fgHere = trisNearCenter(ringFgTris, rm.cx, rm.cy, 26);
+                  if (rm.isFresh) {
+                    keptRoutineCount += 1;
+                    expect(backHere.length, `fresh routine (${rm.cx},${rm.cy}) has Pass 1 backing`).toBe(28);
+                    expect(fgHere.length, `fresh routine (${rm.cx},${rm.cy}) has Pass 2 foreground`).toBe(28);
+                    const rt = rm.elapsedMs / 200;
+                    const baseW = 3.5 * (1 - rt) + 1;
+                    const expectedSlimW = resolveTransientFxStrokeWidth(baseW, 0.68);
+                    expect(expectedSlimW).toBeLessThan(baseW);
+                    expect(measureAnnularRingThickness(fgHere, rm.cx, rm.cy)).toBeCloseTo(expectedSlimW, 2);
+                    expect(measureAnnularRingThickness(backHere, rm.cx, rm.cy)).toBeCloseTo(expectedSlimW + 2.0, 2);
+                  } else {
+                    droppedRoutineCount += 1;
+                    expect(backHere.length, `dropped routine (${rm.cx},${rm.cy}) emits 0 Pass 1 orphan backing`).toBe(0);
+                    expect(fgHere.length, `dropped routine (${rm.cx},${rm.cy}) emits 0 Pass 2 foreground`).toBe(0);
+                  }
+                }
+                expect(keptRoutineCount).toBe(12);
+                expect(droppedRoutineCount).toBe(12);
+              } else {
+                const c2dFx = fxGfx as Canvas2DRecordingGraphics;
+                const strokeOps = c2dFx.ops.filter(
+                  (op) => op.kind === 'strokePath' && op.cy >= 150 && op.cy < 700,
+                );
+                const backOps = strokeOps.filter((op) => op.color === 0x0d1015);
+                const fgOps = strokeOps.filter((op) => op.color === 0x7dd3fc || op.color === 0xfbbf24);
+                assertAllC2dOpsFiniteAndHighwayClipped(backOps, 'Canvas2D peak congestion Pass 1');
+                assertAllC2dOpsFiniteAndHighwayClipped(fgOps, 'Canvas2D peak congestion Pass 2');
+                expect(backOps.length, 'Canvas2D Pass 1 backing count === 16').toBe(16);
+                expect(fgOps.length, 'Canvas2D Pass 2 foreground count === 16').toBe(16);
+                expect(Math.max(...backOps.map((o) => o.order))).toBeLessThan(
+                  Math.min(...fgOps.map((o) => o.order)),
+                );
+
+                // Verify highPriority unslimmed & fresh routine slimmed on Canvas2D too
+                const hpT = 170 / 200;
+                const expectedHpW = 3.5 * (1 - hpT) + 1;
+                for (const [hx, hy] of hpCenters) {
+                  const fgOp = fgOps.find((o) => Math.hypot(o.cx - hx, o.cy - hy) <= 26);
+                  const backOp = backOps.find((o) => Math.hypot(o.cx - hx, o.cy - hy) <= 26);
+                  expect(fgOp).toBeDefined();
+                  expect(backOp).toBeDefined();
+                  expect(fgOp!.lineWidth).toBeCloseTo(expectedHpW, 4);
+                  expect(backOp!.lineWidth).toBeCloseTo(expectedHpW + 2.0, 4);
+                }
+                for (const rm of routineMeta) {
+                  const fgOp = fgOps.find((o) => Math.hypot(o.cx - rm.cx, o.cy - rm.cy) <= 26);
+                  const backOp = backOps.find((o) => Math.hypot(o.cx - rm.cx, o.cy - rm.cy) <= 26);
+                  if (rm.isFresh) {
+                    const baseW = 3.5 * (1 - rm.elapsedMs / 200) + 1;
+                    const expectedSlimW = resolveTransientFxStrokeWidth(baseW, 0.68);
+                    expect(fgOp).toBeDefined();
+                    expect(backOp).toBeDefined();
+                    expect(fgOp!.lineWidth).toBeCloseTo(expectedSlimW, 4);
+                    expect(backOp!.lineWidth).toBeCloseTo(expectedSlimW + 2.0, 4);
+                  } else {
+                    expect(fgOp).toBeUndefined();
+                    expect(backOp).toBeUndefined();
+                  }
+                }
+              }
+            } finally {
+              s.events.emit('shutdown');
+            }
+          }
+        }
+      }
+    });
+
+    it('slims chainSweeps, overkillRingFxPool, emberBurstFxPool, arcChainFxPool, and fuelAirFxPool geometry cleanly under peak multi-pool congestion on both WebGL and Canvas2D with 0 NaN and strict highway clipping', () => {
+      type PoolKey = 'chainSweep' | 'overkill' | 'ember' | 'arcChain' | 'fuelAir';
+      const targetCx = 270;
+      const targetCy = 460;
+
+      const seedTargetFx = (s: SceneInternals, key: PoolKey): void => {
+        if (key === 'chainSweep') {
+          seedChainSweep(s.chainSweeps[0]!, targetCx, targetCy, 'collapse');
+        } else if (key === 'overkill') {
+          const e = s.overkillRingFxPool[0]!;
+          e.active = true; e.x = targetCx; e.y = targetCy; e.radius = 60; e.angle = -Math.PI * 0.5;
+          e.bright = true; e.remainingMs = 160; e.lifeMs = 180;
+        } else if (key === 'ember') {
+          const e = s.emberBurstFxPool[0]!;
+          e.active = true; e.x = targetCx; e.y = targetCy; e.radius = 56; e.charges = 4;
+          e.bright = true; e.seed = 41; e.remainingMs = 180; e.lifeMs = 200;
+        } else if (key === 'arcChain') {
+          const e = s.arcChainFxPool[0]!;
+          e.active = true; e.fromX = targetCx - 60; e.fromY = targetCy; e.toX = targetCx + 60; e.toY = targetCy;
+          e.viaPylon = false; e.bright = true; e.seed = 42; e.remainingMs = 140; e.lifeMs = 160;
+        } else {
+          const e = s.fuelAirFxPool[0]!;
+          e.active = true; e.x = targetCx; e.y = targetCy; e.radiusPx = 68;
+          e.bright = true; e.seed = 43; e.remainingMs = 300; e.lifeMs = 360;
+        }
+      };
+
+      // Seed 24 filler FX in the upper highway band (y <= 240) far away from targetCy = 460
+      const seedUpperBandCongestion = (s: SceneInternals): void => {
+        for (let i = 0; i < 16; i += 1) {
+          const r = s.impactRings[i]!;
+          r.active = true;
+          r.x = 120 + (i % 8) * 42;
+          r.y = 165 + Math.floor(i / 8) * 36;
+          r.startRadius = 6;
+          r.endRadius = 14;
+          r.color = 0xfbbf24;
+          r.alpha = 0.7;
+          r.bright = true;
+          r.highPriority = false;
+          r.elapsedMs = 10 + i * 4;
+          r.lifeMs = 200;
+        }
+        for (let i = 1; i <= 8; i += 1) {
+          const a = s.arcChainFxPool[i]!;
+          a.active = true;
+          a.fromX = 120 + i * 24;
+          a.fromY = 175;
+          a.toX = 145 + i * 24;
+          a.toY = 215;
+          a.viaPylon = false;
+          a.bright = true;
+          a.seed = 100 + i;
+          a.remainingMs = 110;
+          a.lifeMs = 160;
+        }
+      };
+
+      for (const useCanvas2D of [false, true]) {
+        for (const poolKey of ['chainSweep', 'overkill', 'ember', 'arcChain', 'fuelAir'] as const) {
+          const { s, fxGfx } = createSceneHarness(useCanvas2D);
+          try {
+            // 1. Sparse render (count = 1 -> congestionT = 0)
+            seedTargetFx(s, poolKey);
+            expect(s.countActiveTransientFx()).toBe(1);
+            fxGfx.clear();
+            s.renderWorld(1);
+            expect(s.getTransientFxCongestionProfile().congestionT).toBe(0);
+
+            const sparseTris = useCanvas2D
+              ? []
+              : trisNearCenter((fxGfx as WebGLRecordingGraphics).triangles, targetCx, targetCy, 95);
+            const sparseOps = useCanvas2D
+              ? (fxGfx as Canvas2DRecordingGraphics).ops.filter(
+                  (op) => op.maxY >= targetCy - 95 && op.minY <= targetCy + 95,
+                )
+              : [];
+
+            // 2. Peak congestion render (count = 25 >= 24 -> congestionT = 1, 0.68x / 0.50x)
+            seedUpperBandCongestion(s);
+            expect(s.countActiveTransientFx()).toBe(25);
+            fxGfx.clear();
+            s.renderWorld(1);
+            const prof = s.getTransientFxCongestionProfile();
+            expect(prof.congestionT).toBe(1);
+            expect(prof.strokeWidthScale).toBeCloseTo(0.68, 6);
+            expect(prof.secondaryDetailScale).toBeCloseTo(0.5, 6);
+
+            if (!useCanvas2D) {
+              const glFx = fxGfx as WebGLRecordingGraphics;
+              expect(glFx.strokePathCount, `WebGL ${poolKey}: 0 strokePath`).toBe(0);
+              expect(glFx.fillPathCount, `WebGL ${poolKey}: 0 fillPath`).toBe(0);
+              expect(glFx.nanCount, `WebGL ${poolKey}: 0 NaN`).toBe(0);
+              const congTris = trisNearCenter(glFx.triangles, targetCx, targetCy, 95);
+              expect(sparseTris.length, `WebGL ${poolKey}: sparse non-empty`).toBeGreaterThan(0);
+              expect(congTris.length, `WebGL ${poolKey}: congested non-empty`).toBeGreaterThan(0);
+              assertAllTrisFiniteAndHighwayClipped(congTris, `WebGL ${poolKey} congested`);
+
+              if (poolKey === 'ember' || poolKey === 'fuelAir') {
+                expect(
+                  congTris.length,
+                  `WebGL ${poolKey}: secondaryDetailScale=0.5 emits strictly fewer triangles (${congTris.length} < ${sparseTris.length})`,
+                ).toBeLessThan(sparseTris.length);
+              }
+              expect(
+                totalTriArea(congTris),
+                `WebGL ${poolKey}: congested geometry area slims cleanly vs sparse`,
+              ).toBeLessThan(totalTriArea(sparseTris) * 0.96);
+            } else {
+              const c2dFx = fxGfx as Canvas2DRecordingGraphics;
+              const congOps = c2dFx.ops.filter(
+                (op) => op.maxY >= targetCy - 95 && op.minY <= targetCy + 95,
+              );
+              expect(sparseOps.length, `Canvas2D ${poolKey}: sparse non-empty`).toBeGreaterThan(0);
+              expect(congOps.length, `Canvas2D ${poolKey}: congested non-empty`).toBeGreaterThan(0);
+              assertAllC2dOpsFiniteAndHighwayClipped(congOps, `Canvas2D ${poolKey} congested`);
+
+              const strokeSum = (ops: readonly RecordedCanvasOp[]): number =>
+                ops.reduce((acc, op) => acc + (op.kind === 'strokePath' ? op.lineWidth : 0), 0);
+              const boxArea = (ops: readonly RecordedCanvasOp[]): number =>
+                ops.reduce((acc, op) => acc + Math.max(0, op.maxX - op.minX) * Math.max(0, op.maxY - op.minY), 0);
+
+              if (poolKey === 'ember') {
+                expect(congOps.length, 'Canvas2D ember: fewer shrapnel ops').toBeLessThan(sparseOps.length);
+              }
+              if (strokeSum(sparseOps) > 0) {
+                expect(
+                  strokeSum(congOps),
+                  `Canvas2D ${poolKey}: strokePath lineWidth sum slims under congestion`,
+                ).toBeLessThan(strokeSum(sparseOps));
+              } else {
+                expect(
+                  boxArea(congOps),
+                  `Canvas2D ${poolKey}: filled primitive area slims under congestion`,
+                ).toBeLessThan(boxArea(sparseOps));
+              }
+            }
+          } finally {
+            s.events.emit('shutdown');
+          }
+        }
+      }
+    });
+
+    it('never lets invalid/corrupted/expired slots inflate congestion count across all 6 pools, protects highPriority rings from routine eviction, and resets congestion scratch cleanly', () => {
+      const { s, worldGfx, fxGfx } = createSceneHarness(false);
+      const glFx = fxGfx as WebGLRecordingGraphics;
+      try {
+        // 1. Seed 4 valid active FX across 4 pools (count = 4 <= 8 -> sparse 1.0x)
+        const r0 = s.impactRings[0]!;
+        r0.active = true; r0.x = 170; r0.y = 300; r0.startRadius = 10; r0.endRadius = 32;
+        r0.color = 0xfbbf24; r0.alpha = 0.85; r0.bright = true; r0.highPriority = false; r0.elapsedMs = 20; r0.lifeMs = 200;
+
+        seedChainSweep(s.chainSweeps[0]!, 340, 300, 'collapse');
+
+        const emb0 = s.emberBurstFxPool[0]!;
+        emb0.active = true; emb0.x = 220; emb0.y = 480; emb0.radius = 52; emb0.charges = 4;
+        emb0.bright = true; emb0.seed = 51; emb0.remainingMs = 150; emb0.lifeMs = 200;
+
+        const fa0 = s.fuelAirFxPool[0]!;
+        fa0.active = true; fa0.x = 340; fa0.y = 540; fa0.radiusPx = 64;
+        fa0.bright = true; fa0.seed = 52; fa0.remainingMs = 260; fa0.lifeMs = 360;
+
+        expect(s.countActiveTransientFx()).toBe(4);
+        worldGfx.clear();
+        glFx.clear();
+        s.renderWorld(1);
+        const cleanTris = glFx.triangles.slice();
+        const cleanWorldTris = (worldGfx as WebGLRecordingGraphics).triangles.slice();
+        const cleanFillStyles = glFx.fillStyleCount;
+
+        // 2. Now pollute 23+ OTHER slots across ALL 6 pools with NaN / <=0 / +Infinity / expired / NaN-coord / NaN-alpha values
+        const badRings: Array<[number, number, number, number]> = [
+          [Number.NaN, 200, 270, 0.85],
+          [-5, 200, 270, 0.85],
+          [200, 200, 270, 0.85],
+          [250, 200, 270, 0.85],
+          [10, 0, 270, 0.85],
+          [10, -10, 270, 0.85],
+          [10, Number.NaN, 270, 0.85],
+          [10, Number.POSITIVE_INFINITY, 270, 0.85],
+          [10, 200, Number.NaN, 0.85],
+          [10, 200, 270, Number.NaN],
+        ];
+        for (let i = 0; i < badRings.length; i += 1) {
+          const r = s.impactRings[1 + i]!;
+          r.active = true;
+          r.x = badRings[i]![2];
+          r.y = 360;
+          r.startRadius = 8;
+          r.endRadius = 30;
+          r.color = 0xfbbf24;
+          r.alpha = badRings[i]![3];
+          r.bright = true;
+          r.highPriority = false;
+          r.elapsedMs = badRings[i]![0];
+          r.lifeMs = badRings[i]![1];
+        }
+        // Invalid chainSweeps
+        const cs1 = s.chainSweeps[1]!;
+        seedChainSweep(cs1, 270, 360, 'sweep'); cs1.elapsedMs = Number.NaN;
+        const cs2 = s.chainSweeps[2]!;
+        seedChainSweep(cs2, 270, 360, 'sweep'); cs2.elapsedMs = cs2.lifeMs;
+        const cs3 = s.chainSweeps[3]!;
+        seedChainSweep(cs3, 270, 360, 'sweep'); cs3.lifeMs = 0;
+        const cs4 = s.chainSweeps[4]!;
+        seedChainSweep(cs4, 270, 360, 'sweep'); cs4.spanRadius = Number.NaN;
+        // Invalid arcChainFxPool
+        for (let i = 0; i < 4; i += 1) {
+          const a = s.arcChainFxPool[i]!;
+          a.active = true; a.fromX = 180; a.fromY = 300; a.toX = 320; a.toY = 320;
+          a.bright = true; a.seed = i;
+          a.remainingMs = i === 0 ? 0 : i === 1 ? -10 : i === 2 ? Number.NaN : Number.POSITIVE_INFINITY;
+          a.lifeMs = i === 3 ? Number.NaN : 160;
+        }
+        // Invalid overkillRingFxPool
+        for (let i = 0; i < 3; i += 1) {
+          const o = s.overkillRingFxPool[i]!;
+          o.active = true; o.x = 270; o.y = 360; o.radius = 48; o.angle = Number.NaN; o.bright = true;
+          o.remainingMs = i === 0 ? 0 : 100;
+          o.lifeMs = i === 1 ? 0 : i === 2 ? Number.POSITIVE_INFINITY : 180;
+        }
+        // Invalid emberBurstFxPool
+        const eb1 = s.emberBurstFxPool[1]!;
+        eb1.active = true; eb1.x = 270; eb1.y = 360; eb1.radius = 48; eb1.charges = 2; eb1.bright = true;
+        eb1.remainingMs = Number.NaN; eb1.lifeMs = 200;
+        const eb2 = s.emberBurstFxPool[2]!;
+        eb2.active = true; eb2.x = 270; eb2.y = 360; eb2.radius = 48; eb2.charges = 2; eb2.bright = true;
+        eb2.remainingMs = 100; eb2.lifeMs = -5;
+        // Invalid fuelAirFxPool
+        const fa1 = s.fuelAirFxPool[1]!;
+        fa1.active = true; fa1.x = 270; fa1.y = 360; fa1.radiusPx = 60; fa1.bright = true;
+        fa1.remainingMs = -1; fa1.lifeMs = 300;
+        const fa2 = s.fuelAirFxPool[2]!;
+        fa2.active = true; fa2.x = 270; fa2.y = 360; fa2.radiusPx = 60; fa2.bright = true;
+        fa2.remainingMs = Number.POSITIVE_INFINITY; fa2.lifeMs = 300;
+
+        // Despite 4 valid + 22 invalid = 26 active flags, congestion MUST stay strictly at count = 4 (sparse 1.0x)!
+        expect(s.countActiveTransientFx()).toBe(4);
+        worldGfx.clear();
+        glFx.clear();
+        s.renderWorld(1);
+
+        expect(s.getTransientFxCongestionProfile()).toEqual({
+          congestionT: 0,
+          strokeWidthScale: 1,
+          secondaryDetailScale: 1,
+          routineRingCap: TRANSIENT_FX_BASE_ROUTINE_RING_CAP,
+        });
+        expect(glFx.nanCount).toBe(0);
+        expect(glFx.fillStyleCount).toBe(cleanFillStyles);
+        expect(glFx.triangles).toEqual(cleanTris);
+        expect((worldGfx as WebGLRecordingGraphics).triangles).toEqual(cleanWorldTris);
+
+        // 3. Verify spawnImpactRing protects highPriority rings from routine eviction when pool is physically full
+        clearAllPools(s);
+        s.spawnImpactRing(270, 220, 20, 96, 0x7dd3fc, 260, 0.9, true, 0x7dd3fc, true);
+        expect(s.impactRings.filter((r) => r.active && r.highPriority)).toHaveLength(1);
+        for (let k = 0; k < 40; k += 1) {
+          s.spawnImpactRing(140 + (k % 6) * 40, 320 + (k % 4) * 40, 8, 30, 0xfbbf24, 180, 0.72, true, 0, false);
+        }
+        const survivingHp = s.impactRings.filter((r) => r.active && r.highPriority);
+        expect(survivingHp).toHaveLength(1);
+        expect(survivingHp[0]!.x).toBe(270);
+        expect(survivingHp[0]!.y).toBe(220);
+
+        // 4. Verify midpoint ramp (16 active FX -> congestionT = 0.5, strokeWidthScale = 0.84, secondaryDetailScale = 0.75, routineRingCap = 18)
+        clearAllPools(s);
+        for (let k = 0; k < 16; k += 1) {
+          const r = s.impactRings[k]!;
+          r.active = true;
+          r.x = 120 + (k % 4) * 100;
+          r.y = 220 + Math.floor(k / 4) * 90;
+          r.startRadius = 10;
+          r.endRadius = 20;
+          r.color = 0xfbbf24;
+          r.alpha = 0.85;
+          r.bright = true;
+          r.highPriority = false;
+          r.elapsedMs = 20;
+          r.lifeMs = 200;
+        }
+        expect(s.countActiveTransientFx()).toBe(16);
+        glFx.clear();
+        s.renderWorld(1);
+        const midProf = s.getTransientFxCongestionProfile();
+        expect(midProf.congestionT).toBeCloseTo(0.5, 6);
+        expect(midProf.strokeWidthScale).toBeCloseTo(0.84, 6);
+        expect(midProf.secondaryDetailScale).toBeCloseTo(0.75, 6);
+        expect(midProf.routineRingCap).toBe(18);
+
+        // 5. Verify renderWorld congestion followed by resetTransientWorldFxPools clears profile & highPriority
+        for (let k = 16; k < 24; k += 1) {
+          const r = s.impactRings[k]!;
+          r.active = true;
+          r.x = 120 + (k % 4) * 100;
+          r.y = 580;
+          r.startRadius = 10;
+          r.endRadius = 20;
+          r.color = 0xfbbf24;
+          r.alpha = 0.85;
+          r.bright = true;
+          r.highPriority = k === 23;
+          r.elapsedMs = 20;
+          r.lifeMs = 200;
+        }
+        glFx.clear();
+        s.renderWorld(1);
+        expect(s.getTransientFxCongestionProfile().congestionT).toBe(1);
+        s.resetTransientWorldFxPools();
+        expect(s.countActiveTransientFx()).toBe(0);
+        expect(s.impactRings.some((r) => r.highPriority)).toBe(false);
+        expect(s.getTransientFxCongestionProfile()).toEqual({
+          congestionT: 0,
+          strokeWidthScale: 1,
+          secondaryDetailScale: 1,
+          routineRingCap: TRANSIENT_FX_BASE_ROUTINE_RING_CAP,
+        });
+
+        // 6. [Section B Audit P1-1, P2-1, P2-2] Throttled !bright anti-strobe cap <= 2 with priority-aware eviction,
+        // geometry-invalid expansion pool exclusion in countActiveTransientFx, and shutdown() profile reset!
+        // P1-1a: 3 throttled highPriority rings in one tick (e.g., Coolant Backwash counterplayBreak) MUST cap strictly at 2!
+        clearAllPools(s);
+        s.spawnImpactRing(270, 200, 12, 48, 0xd4a56a, 240, 0.15, false, 0, true);
+        s.spawnImpactRing(270, 800, 14, 52, 0xd4a56a, 240, 0.15, false, 0, true);
+        s.spawnImpactRing(270, 800, 18, 66, 0xd4a56a, 240, 0.15, false, 0, true);
+        const throttledAfter3Hp = s.impactRings.filter((r) => r.active && r.bright === false);
+        expect(throttledAfter3Hp, 'P1-1a: 3 throttled highPriority rings cap strictly at MAX_CONCURRENT_THROTTLED_FX_SLOTS=2').toHaveLength(2);
+        expect(throttledAfter3Hp.every((r) => r.highPriority === true)).toBe(true);
+
+        // P1-1b: Incoming routine throttled rings MUST NOT evict highPriority throttled rings NOR exceed cap 2
+        s.spawnImpactRing(140, 320, 8, 28, 0xd4a56a, 240, 0.15, false, 0, false);
+        s.spawnImpactRing(380, 320, 8, 28, 0xd4a56a, 240, 0.15, false, 0, false);
+        const throttledAfterRoutine = s.impactRings.filter((r) => r.active && r.bright === false);
+        expect(throttledAfterRoutine, 'P1-1b: routine throttled rings never push active throttled past 2').toHaveLength(2);
+        expect(throttledAfterRoutine.every((r) => r.highPriority === true), 'P1-1b: both highPriority throttled rings survive routine spam').toBe(true);
+
+        // P1-1c: 1 routine throttled + 1 highPriority throttled + 1 new highPriority throttled -> evicts routine, keeps BOTH highPriority (cap=2)
+        clearAllPools(s);
+        s.spawnImpactRing(140, 320, 8, 28, 0xd4a56a, 240, 0.15, false, 0, false);
+        s.spawnImpactRing(270, 220, 14, 52, 0xd4a56a, 240, 0.15, false, 0, true);
+        s.spawnImpactRing(270, 760, 16, 56, 0xd4a56a, 240, 0.15, false, 0, true);
+        const throttledPriorityMix = s.impactRings.filter((r) => r.active && r.bright === false);
+        expect(throttledPriorityMix, 'P1-1c: mixed throttled cap stays strictly 2').toHaveLength(2);
+        expect(throttledPriorityMix.every((r) => r.highPriority === true), 'P1-1c: incoming highPriority evicts routine slot before existing highPriority').toBe(true);
+
+        // P2-1: Geometry-invalid expansion slots (NaN coords / radius <= 0) must NOT inflate countActiveTransientFx()
+        clearAllPools(s);
+        const badArc = s.arcChainFxPool[0]!;
+        badArc.active = true; badArc.fromX = Number.NaN; badArc.fromY = 200; badArc.toX = 300; badArc.toY = 250;
+        badArc.remainingMs = 150; badArc.lifeMs = 200;
+        const badOk = s.overkillRingFxPool[0]!;
+        badOk.active = true; badOk.x = 200; badOk.y = 300; badOk.radius = 0; badOk.remainingMs = 150; badOk.lifeMs = 200;
+        const badEm = s.emberBurstFxPool[0]!;
+        badEm.active = true; badEm.x = 220; badEm.y = 320; badEm.radius = -4; badEm.remainingMs = 150; badEm.lifeMs = 200;
+        const badFa = s.fuelAirFxPool[0]!;
+        badFa.active = true; badFa.x = 240; badFa.y = Number.NaN; badFa.radiusPx = 40; badFa.remainingMs = 150; badFa.lifeMs = 200;
+        const badFa2 = s.fuelAirFxPool[1]!;
+        badFa2.active = true; badFa2.x = 240; badFa2.y = 360; badFa2.radiusPx = 0; badFa2.remainingMs = 150; badFa2.lifeMs = 200;
+        expect(s.countActiveTransientFx(), 'P2-1: geometry-invalid expansion slots emit 0 count').toBe(0);
+
+        // P2-2: shutdown() during peak congestion resets transientFxCongestionScratch back to sparse 1.0x
+        clearAllPools(s);
+        for (let k = 0; k < 24; k += 1) {
+          const r = s.impactRings[k]!;
+          r.active = true; r.x = 120 + (k % 4) * 90; r.y = 240 + Math.floor(k / 4) * 60;
+          r.startRadius = 10; r.endRadius = 24; r.color = 0xfbbf24; r.alpha = 0.85;
+          r.bright = true; r.highPriority = false; r.elapsedMs = 20; r.lifeMs = 200;
+        }
+        s.renderWorld(1);
+        expect(s.getTransientFxCongestionProfile().congestionT).toBe(1);
+        s.events.emit('shutdown');
+        expect(s.getTransientFxCongestionProfile(), 'P2-2: shutdown() resets transientFxCongestionScratch to sparse').toEqual({
+          congestionT: 0,
+          strokeWidthScale: 1,
+          secondaryDetailScale: 1,
+          routineRingCap: TRANSIENT_FX_BASE_ROUTINE_RING_CAP,
+        });
       } finally {
         s.events.emit('shutdown');
       }

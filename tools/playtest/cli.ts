@@ -952,6 +952,13 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     typeof p?.wallDurationMs === 'number' && Number.isFinite(p.wallDurationMs)
       ? `${(p.wallDurationMs / 1000).toFixed(2)}s`
       : 'n/a';
+  const pRecord = p as unknown as Record<string, unknown> | null;
+  const ownSteadyStartMb =
+    pRecord !== null ? readOwnRecordProp(pRecord, 'cdpPostGcSteadyStartMb') : undefined;
+  const steadyHeapNote =
+    pRecord !== null && typeof ownSteadyStartMb === 'number' && Number.isFinite(ownSteadyStartMb)
+      ? ` steadyDelta=${safeScalarString(readOwnRecordProp(pRecord, 'cdpSteadyRetainedDeltaMb') ?? 'n/a')}MB(lazy=${safeScalarString(readOwnRecordProp(pRecord, 'cdpLazyHydrationDeltaMb') ?? 'n/a')}MB@f${safeScalarString(readOwnRecordProp(pRecord, 'cdpPostGcSteadyStartFrame') ?? 'n/a')})`
+      : '';
 
   return [
     `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x${env?.viewport?.mobile === true ? '(mobile)' : ''} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr}${stressTargetsNote}`,
@@ -960,7 +967,7 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     ...diffGateLines,
     `  peaksByTide: ${peaks}`,
     coverageLine,
-    `  perf: wall=${wallSecLabel}${pauseNote} combatFps=${safeScalarString(p?.combatEffectiveFps)} allFps=${safeScalarString(p?.effectiveFps)} rafDt(p50/p95/p99)=${safeScalarString(p?.rafDtMs?.p50)}/${safeScalarString(p?.rafDtMs?.p95)}/${safeScalarString(p?.rafDtMs?.p99)}ms combatWork(p50/p95/p99)=${safeScalarString(p?.combatFrameWorkMs?.p50)}/${safeScalarString(p?.combatFrameWorkMs?.p95)}/${safeScalarString(p?.combatFrameWorkMs?.p99)}ms simActive=${safeScalarString(p?.simActiveCombatFrameWorkMs?.p50)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p95)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p99)}ms frz=${formatDisplayRatioPct(hitstopFrozenRatio)} longTasks(boot=${safeScalarString(p?.bootLongTaskCount)}/combat=${safeScalarString(p?.combatLongTaskCount)}, combatMax=${safeScalarString(p?.combatMaxLongTaskMs)}ms) heapSlope=${safeScalarString(p?.heapSummary?.slopeMbPer1kFrames ?? 'n/a')}MB/1kf gcDelta=${safeScalarString(p?.cdpRetainedDeltaMb ?? 'n/a')}MB cdpHeap=${safeScalarString(p?.cdpJsHeapUsedMb ?? 'n/a')}MB coi=${safeScalarString(env?.crossOriginIsolated)} timerRes=${safeScalarString(env?.timerResolutionMs)}ms renderer=${safeScalarString(env?.rendererType)}`,
+    `  perf: wall=${wallSecLabel}${pauseNote} combatFps=${safeScalarString(p?.combatEffectiveFps)} allFps=${safeScalarString(p?.effectiveFps)} rafDt(p50/p95/p99)=${safeScalarString(p?.rafDtMs?.p50)}/${safeScalarString(p?.rafDtMs?.p95)}/${safeScalarString(p?.rafDtMs?.p99)}ms combatWork(p50/p95/p99)=${safeScalarString(p?.combatFrameWorkMs?.p50)}/${safeScalarString(p?.combatFrameWorkMs?.p95)}/${safeScalarString(p?.combatFrameWorkMs?.p99)}ms simActive=${safeScalarString(p?.simActiveCombatFrameWorkMs?.p50)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p95)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p99)}ms frz=${formatDisplayRatioPct(hitstopFrozenRatio)} longTasks(boot=${safeScalarString(p?.bootLongTaskCount)}/combat=${safeScalarString(p?.combatLongTaskCount)}, combatMax=${safeScalarString(p?.combatMaxLongTaskMs)}ms) heapSlope=${safeScalarString(p?.heapSummary?.slopeMbPer1kFrames ?? 'n/a')}MB/1kf gcDelta=${safeScalarString(p?.cdpRetainedDeltaMb ?? 'n/a')}MB${steadyHeapNote} cdpHeap=${safeScalarString(p?.cdpJsHeapUsedMb ?? 'n/a')}MB coi=${safeScalarString(env?.crossOriginIsolated)} timerRes=${safeScalarString(env?.timerResolutionMs)}ms renderer=${safeScalarString(env?.rendererType)}`,
     screenshotsLine,
   ].join('\n');
 }

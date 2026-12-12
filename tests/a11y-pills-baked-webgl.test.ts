@@ -563,5 +563,12 @@ describe('AshtideScene baked static WebGL a11y pills texture (Commit C1)', () =>
     expect(h.createdImages[0]!.destroyed).toBe(true);
     expect(h.removedKeys).toEqual(['ashtide-a11y-pills-v1-10']);
     expect(h.registeredTextures.has('ashtide-a11y-pills-v1-10')).toBe(false);
+
+    // [Audit b934d508 · P2 #1] Re-entrant create() without prior destroySceneDisplayObjects()
+    // must destroy any pre-existing stale a11yPillsImage before nulling it!
+    const staleImg = { destroy: vi.fn() };
+    (raw as unknown as { a11yPillsImage: unknown }).a11yPillsImage = staleImg;
+    expect(() => raw.create()).toThrow('simulated post-bake create failure');
+    expect(staleImg.destroy).toHaveBeenCalledTimes(1);
   });
 });
