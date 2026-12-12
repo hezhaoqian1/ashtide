@@ -272,6 +272,7 @@ export interface BrowserHarnessConfig {
   readonly ticksPerFrame: number;
   readonly screenshotsEnabled: boolean;
   readonly mobile?: boolean;
+  readonly steadyBaselineEnabled?: boolean;
   readonly metaSeed: SeededMetaStoragePayload;
 }
 
@@ -343,6 +344,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     ticksPerFrame: config.ticksPerFrame,
     screenshotsEnabled: config.screenshotsEnabled,
     mobile: config.mobile === true,
+    steadyBaselineEnabled: config.steadyBaselineEnabled === true,
     touchLayout: MOBILE_TOUCH_LAYOUT,
     metaPrimaryKey: config.metaSeed.primaryKey,
     metaBackupKey: config.metaSeed.backupKey,
@@ -503,6 +505,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let measuredStartWallMs = null;
   let lastActiveEndWallMs = null;
   let screenshotPauseMsAtLastActive = 0;
+  let hostGcPauseMsAtLastActive = 0;
   let frozeFromLastActive = false;
   let endPhaseEnteredWallMs = null;
   let inEndPhase = false;
@@ -512,11 +515,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let prevRealRafMs = null;
   let screenshotPauseStartMs = null;
   let totalScreenshotPauseMs = 0;
+  let steadyBaselinePauseStartMs = null;
+  let totalHostGcPauseMs = 0;
   let finished = false;
   let outcome = cfg.mode === 'stress' ? 'stress_complete' : 'timeout';
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
   let warmupPausedDone = false;
+  let seenUpgradePhase = false;
+  let steadyBaselinePausedDone = false;
   let endPhaseHeapPausedDone = false;
   let endPhaseFrozenFrame = 0;
 
@@ -2411,6 +2418,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       lastActiveEndWallMs = tAfter;
       screenshotPauseMsAtLastActive = totalScreenshotPauseMs;
+      hostGcPauseMsAtLastActive = totalHostGcPauseMs;
       measuredFrames += 1;
       if (isCombatSimFrozen) {
         hitstopFrozenFrames += 1;
@@ -2458,6 +2466,37 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     recordPostFrameMetrics(telemetryAfter, isWarmupFrame, wasInEndPhase);
 
+    // [R68-1] After first upgrade draft renders and returns to combat, pause once so host
+    // collects post-hydration steady-state post-GC heap (separating lazy UI/text pool hydration
+    // from T2->end steady retention) without mutating screenshotPauseStartMs.
+    if (cfg.mode === 'normal') {
+      if (telemetryAfter.phase === 'upgrade') {
+        seenUpgradePhase = true;
+      } else if (
+        cfg.steadyBaselineEnabled === true &&
+        seenUpgradePhase &&
+        telemetryAfter.phase === 'combat' &&
+        !steadyBaselinePausedDone &&
+        !isWarmupFrame &&
+        !inEndPhase &&
+        !finished &&
+        pausedForScreenshot === null
+      ) {
+        steadyBaselinePausedDone = true;
+        pausedForScreenshot = 'steady-baseline';
+        const pauseNow = realPerfNow();
+        steadyBaselinePauseStartMs = pauseNow;
+        screenshotPauseWindows.push({ start: pauseNow, end: null });
+        notifyHost({
+          type: 'steady-baseline',
+          frame: renderedFrames,
+          tick: telemetryAfter.tick,
+          tide: telemetryAfter.tide,
+          phase: telemetryAfter.phase,
+        });
+      }
+    }
+
     // [R29-D3-1/R29-R2-P1-1] Pause once right on end-phase entry (before settlement roll & final PNG)
     // so host collects pre-settlement post-GC retained heap cleanly without polluting wallDurationMs.
     // Latch endPhaseHeapPausedDone only when actually emitted so no concurrent pause can drop it.
@@ -2495,6 +2534,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
   window.__playtestResume = function playtestResume() {
     const wasFinished = finished;
+    const isSteadyBaselineResume = pausedForScreenshot === 'steady-baseline';
     const last = lastTelemetry;
     const resumeNow = realPerfNow();
     if (pausedForScreenshot === 'warmup-complete') {
@@ -2517,8 +2557,28 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       screenshotPauseStartMs = null;
     }
-    prevRealRafMs = null;
-    prevCombatEndWallMs = null;
+    let hostGcPauseDeltaMs = 0;
+    if (!wasFinished && steadyBaselinePauseStartMs !== null) {
+      if (measuredStartWallMs !== null) {
+        hostGcPauseDeltaMs = Math.max(0, resumeNow - steadyBaselinePauseStartMs);
+        totalHostGcPauseMs += hostGcPauseDeltaMs;
+      }
+      steadyBaselinePauseStartMs = null;
+    }
+    // [R68-1] Excise host GC pause duration from prevRealRafMs & prevCombatEndWallMs rather than
+    // dropping an inter-frame sample so rafDtMs.count stays === measuredFrames - 1 when
+    // screenshotsEnabled=false while eliminating GC pause time from rafDtMs & combatWallDurationMs.
+    if (isSteadyBaselineResume && !wasFinished) {
+      if (prevRealRafMs !== null) {
+        prevRealRafMs += hostGcPauseDeltaMs;
+      }
+      if (prevCombatEndWallMs !== null) {
+        prevCombatEndWallMs += hostGcPauseDeltaMs;
+      }
+    } else {
+      prevRealRafMs = null;
+      prevCombatEndWallMs = null;
+    }
     if (wasFinished) {
       pausedForScreenshot = 'done';
       cancelScheduledNativeRaf();
@@ -2563,7 +2623,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const effectivePauseMs = frozeFromLastActive
       ? screenshotPauseMsAtLastActive
       : totalScreenshotPauseMs;
-    const wallDurationMs = measuredFrames > 0 ? Math.max(0, rawWallMs - effectivePauseMs) : 0;
+    const effectiveHostGcPauseMs = frozeFromLastActive
+      ? hostGcPauseMsAtLastActive
+      : totalHostGcPauseMs;
+    const wallDurationMs =
+      measuredFrames > 0
+        ? Math.max(0, rawWallMs - effectivePauseMs - effectiveHostGcPauseMs)
+        : 0;
 
     const tideTimeline = Array.from(tideTimelineMap.values())
       .sort((a, b) => a.tide - b.tide)

@@ -384,9 +384,13 @@ export interface PlaytestPerfMetrics {
   readonly cdpJsHeapTotalMb: number | null;
   readonly cdpPostGcStartMb: number | null;
   readonly cdpPostGcStartFrame: number | null;
+  readonly cdpPostGcSteadyStartMb?: number | null;
+  readonly cdpPostGcSteadyStartFrame?: number | null;
   readonly cdpPostGcEndMb: number | null;
   readonly cdpPostGcEndFrame: number | null;
   readonly cdpRetainedDeltaMb: number | null;
+  readonly cdpLazyHydrationDeltaMb?: number | null;
+  readonly cdpSteadyRetainedDeltaMb?: number | null;
   readonly cdpHeapTimeline: readonly CdpHeapTimelineSample[];
   readonly heapSummarySource: HeapSummarySource;
   readonly heapSummary: HeapSummary;
