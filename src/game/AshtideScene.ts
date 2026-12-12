@@ -31936,6 +31936,15 @@ export class AshtideScene extends Phaser.Scene {
     this.summonedEscortScratch.length = 0;
     this.renderWorldHasActiveBossScan = false;
     try {
+      const flippedBarBossHudActive =
+        this.bossBarBoundsApplied || (bossPres.bar.visible && bossPres.bar.alpha > 0.01);
+      const flippedBarDebutBottom = flippedBarBossHudActive ? 0 : debutBottom;
+      const flippedBarOnboardingBottom =
+        flippedBarBossHudActive === bossBarActive
+          ? onboardingBannerBottomY
+          : this.getCombatOnboardingBannerBottomY(flippedBarBossHudActive);
+      this.frameAsherDebutBottomY = flippedBarDebutBottom;
+      this.frameAsherOnboardingBottomY = flippedBarOnboardingBottom;
       for (let i = 0; i < activeCount; i += 1) {
         const asher = this.sim.ashers[i]!;
         if (asher.hp <= 0) {
@@ -32320,10 +32329,7 @@ export class AshtideScene extends Phaser.Scene {
         renderPhase !== 'upgrade' &&
         renderPhase !== 'defeat' &&
         (renderPhase !== 'victory' || this.climaxVictoryOutro.isHoldingSettlement());
-      const flippedBarBossHudActive =
-        this.bossBarBoundsApplied || (bossPres.bar.visible && bossPres.bar.alpha > 0.01);
       const flippedBarLawBadgeVisible = this.bossLawBadgeVisible;
-      const flippedBarDebutBottom = flippedBarBossHudActive ? 0 : debutBottom;
       const baseFlippedBarOverlayMinY = flippedBarLawBadgeVisible
         ? 131
         : flippedBarBossHudActive
@@ -32333,10 +32339,6 @@ export class AshtideScene extends Phaser.Scene {
         flippedBarDebutBottom > baseFlippedBarOverlayMinY
           ? flippedBarDebutBottom
           : baseFlippedBarOverlayMinY;
-      const flippedBarOnboardingBottom =
-        flippedBarBossHudActive === bossBarActive
-          ? onboardingBannerBottomY
-          : this.getCombatOnboardingBannerBottomY(flippedBarBossHudActive);
       const pass2MaybeParting =
         bossWarn.warningActive &&
         bossWarn.warningIntensity > 0.01 &&
@@ -32383,9 +32385,6 @@ export class AshtideScene extends Phaser.Scene {
       this.tetheredEscortScratch.length = 0;
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
-      this.frameAsherDebutBottomY = flippedBarDebutBottom;
-      this.frameAsherOnboardingBottomY = flippedBarOnboardingBottom;
-      try {
       for (let i = 0; i < activeCount; i += 1) {
         const asher = this.sim.ashers[i]!;
         if (asher.isBoss) {
@@ -32620,10 +32619,6 @@ export class AshtideScene extends Phaser.Scene {
             );
           }
         }
-      }
-      } finally {
-        this.frameAsherDebutBottomY = -1;
-        this.frameAsherOnboardingBottomY = -1;
       }
       this.lastFrameSwarmLodCount = swarmLodCount;
       this.lastFrameEliteCount = eliteCount;
@@ -35471,6 +35466,9 @@ export class AshtideScene extends Phaser.Scene {
         this.aegisDeflectedBoltBrightCooldownMs = raiseBrightCooldownMs(
           this.aegisDeflectedBoltBrightCooldownMs,
         );
+        this.externalAegisDeflectedBoltBrightLockMs = raiseBrightCooldownMs(
+          this.externalAegisDeflectedBoltBrightLockMs,
+        );
         this.ashlingShatterPool.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.ashlingAuraCollapsePool.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.hordeSpecialFx.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
@@ -35482,6 +35480,8 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.sceneBrightOpenedThisFrame = false;
     } finally {
+      this.frameAsherDebutBottomY = -1;
+      this.frameAsherOnboardingBottomY = -1;
       this.sceneBrightOpenedThisFrame = false;
       this.renderWorldHasActiveBossScan = false;
       this.activeBossScratch.length = 0;
@@ -45900,7 +45900,14 @@ export class AshtideScene extends Phaser.Scene {
           slot.elapsedMs >= AEGIS_DEFLECTED_BOLT_IMPACT_START_MS
         ) {
           slot.impactBrightEvaluated = true;
-          slot.impactBright = this.tryConsumeAegisDeflectedBoltBrightOnset();
+          const canOpenImpactBright =
+            Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs) &&
+            this.externalAegisDeflectedBoltBrightLockMs <= 0;
+          if (!Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)) {
+            this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          }
+          slot.impactBright =
+            canOpenImpactBright && this.tryConsumeAegisDeflectedBoltBrightOnset();
           if (slot.impactBright) {
             this.notifyCrossPoolBrightBurstOpened('boss');
           }
@@ -46037,7 +46044,14 @@ export class AshtideScene extends Phaser.Scene {
       if (elapsed >= impactStartMs) {
         if (!bolt.impactBrightEvaluated) {
           bolt.impactBrightEvaluated = true;
-          bolt.impactBright = this.tryConsumeAegisDeflectedBoltBrightOnset();
+          const canOpenImpactBright =
+            Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs) &&
+            this.externalAegisDeflectedBoltBrightLockMs <= 0;
+          if (!Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)) {
+            this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          }
+          bolt.impactBright =
+            canOpenImpactBright && this.tryConsumeAegisDeflectedBoltBrightOnset();
           if (bolt.impactBright) {
             this.notifyCrossPoolBrightBurstOpened('boss');
           }
@@ -46249,8 +46263,21 @@ export class AshtideScene extends Phaser.Scene {
       : bossBarHudActive
         ? 110
         : TOP_ENGAGE_Y;
-    const debutBottom = bossBarHudActive ? 0 : this.getAshlingDebutPlateBottomY();
-    clip.minY = debutBottom > baseMinY ? debutBottom : baseMinY;
+    const debutBottom =
+      this.frameAsherDebutBottomY >= 0
+        ? this.frameAsherDebutBottomY
+        : bossBarHudActive
+          ? 0
+          : this.getAshlingDebutPlateBottomY();
+    const onboardingBottom =
+      this.frameAsherOnboardingBottomY >= 0
+        ? this.frameAsherOnboardingBottomY
+        : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
+    clip.minY = Math.max(
+      baseMinY,
+      debutBottom,
+      onboardingBottom > 0 ? onboardingBottom + 2 : 0,
+    );
     clip.maxY = DEFENSE_LINE_Y;
     return clip;
   }

@@ -90937,4 +90937,605 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('121. Commit 35BQ-Audit27HudClipAndStrobeInterlock — Close d51c763c #1 (resolveAshlingHudClip Onboarding Clip + O(1) Frame Cache) & #2 (Delayed aegisDeflectedBolt impactBright External Lock + damageNumberRenderer Parity)', () => {
+    type Scene35BQProbe = Omit<SceneProbe, 'aegisDeflectedBolts' | 'hordeSpecialFx'> & {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      bannerTimerMs: number;
+      onboardingFlow: OnboardingFlowController;
+      sceneBrightOpenedThisFrame: boolean;
+      aegisDeflectedBoltBrightCooldownMs: number;
+      externalAegisDeflectedBoltBrightLockMs: number;
+      aegisDeflectedBoltActiveCount: number;
+      aegisDeflectedBoltOnsetTimesMs: Float64Array;
+      aegisDeflectedBoltOnsetCursor: number;
+      aegisDeflectedBolts: Array<{
+        active: boolean;
+        bright: boolean;
+        elapsedMs: number;
+        durationMs: number;
+        impactBrightEvaluated: boolean;
+        impactBright: boolean;
+      }>;
+      frameAsherDebutBottomY: number;
+      frameAsherOnboardingBottomY: number;
+      frameDamageNumberStrobeDtMs: number;
+      damageNumberPool: {
+        clear: () => void;
+        spawn: (opts: {
+          x: number;
+          y: number;
+          damage: number;
+          isCrit: boolean;
+          armorMitigated: boolean;
+          targetId: string;
+        }) => void;
+      };
+      damageNumberRenderer: {
+        clear: () => void;
+        openedBrightBurstThisFrame: boolean;
+      };
+      resolveAshlingHudClip: () => { minX: number; maxX: number; minY: number; maxY: number };
+      getCombatOnboardingBannerBottomY: (bossBarVisible: boolean) => number;
+      getAshlingDebutPlateBottomY: () => number;
+      spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+      updateAegisDeflectedBolts: (dtMs: number, advanceClock?: boolean) => void;
+      drawAegisDeflectedBolts: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+      drawHordeSpecialFx: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+      resetAegisDeflectedBolts: (preserveCooldown?: boolean) => void;
+      updateVisualEffects: (
+        rawDtMs: number,
+        effDtMs?: number,
+        frozenDtMs?: number,
+        strobeCooldownDtMs?: number,
+        strictStrobeDtMs?: number,
+      ) => void;
+      hordeSpecialFx: Omit<SceneProbe['hordeSpecialFx'], 'getActiveSpitsView'> & {
+        hasActiveBrightCooldown: () => boolean;
+        getActiveSpitsView: () => ReadonlyArray<{
+          readonly bright: boolean;
+          readonly impactBright: boolean;
+        }>;
+      };
+      renderInterp: {
+        snap: (sim: SimState) => void;
+      };
+    };
+
+    const makeUnit121 = (
+      overrides: Partial<Asher> & Pick<Asher, 'id' | 'kind' | 'archetype' | 'radius'>,
+    ): Asher => ({
+      name: overrides.kind,
+      x: 270,
+      y: 220,
+      vx: 0,
+      vy: 30,
+      hp: 80,
+      maxHp: 120,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.6,
+      speed: 30,
+      contactDamage: 12,
+      reward: 16,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    it('121.1 [d51c763c #1 · P1]: active combat onboarding banner elevates resolveAshlingHudClip().minY >= obBottom + 2 across normal/Boss-bar/Law-badge modes, clips #9 Bulwark field, #8 sightline, ashlingShatterPool, ashlingAuraCollapsePool, drawAegisDeflectedBolts & drawHordeSpecialFx strictly >= obBottom + 2 (0 vertices above banner), and caches O(1) (=== 1 call) across 120 ashers + FX pools with finally reset to -1', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BQProbe;
+      const origOnboardingFlow = s.onboardingFlow;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 1;
+        s.sim.tick = 120;
+        s.sim.turret.overheated = false;
+        s.bannerTimerMs = 0;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        // Activate Combat Onboarding Banner (Step 1 active prompt)
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: false,
+        });
+        s.onboardingFlow.step(16, 'combat', false);
+
+        // 1. Direct resolveAshlingHudClip() across normal, Boss-bar, and Boss-Law-badge modes
+        const hudModes: ReadonlyArray<{
+          label: string;
+          bossBar: boolean;
+          lawBadge: boolean;
+          baseMinY: number;
+        }> = [
+          { label: 'normal', bossBar: false, lawBadge: false, baseMinY: TOP_ENGAGE_Y },
+          { label: 'boss-bar', bossBar: true, lawBadge: false, baseMinY: 110 },
+          { label: 'boss-law-badge', bossBar: true, lawBadge: true, baseMinY: 131 },
+        ];
+
+        for (const mode of hudModes) {
+          s.bossBarBoundsApplied = mode.bossBar;
+          s.bossLawBadgeVisible = mode.lawBadge;
+          const obBottom = s.getCombatOnboardingBannerBottomY(mode.bossBar);
+          expect(obBottom, `${mode.label} onboarding bottom > baseMinY`).toBeGreaterThan(
+            mode.baseMinY,
+          );
+          const expectedMinY = Math.max(mode.baseMinY, obBottom + 2);
+          const clip = s.resolveAshlingHudClip();
+          expect(
+            clip.minY,
+            `${mode.label} resolveAshlingHudClip().minY === ${expectedMinY} (obBottom=${obBottom})`,
+          ).toBe(expectedMinY);
+
+          // 2. Render ALL 6 resolveAshlingHudClip() consumers straddling expectedMinY:
+          //    #9 Bulwark field, #8 charging sightline, ashlingShatterPool, ashlingAuraCollapsePool,
+          //    drawAegisDeflectedBolts, and drawHordeSpecialFx (volatile + spit)
+          const topWarder = makeUnit121({
+            id: 12101,
+            kind: 'ash-warder',
+            archetype: 'armored',
+            radius: 20,
+            x: 240,
+            y: expectedMinY + 6,
+            hp: 120,
+            maxHp: 120,
+            shield: 48,
+            maxShield: 48,
+            bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+          });
+          const topHexer = makeUnit121({
+            id: 12102,
+            kind: 'scorch-hexer',
+            archetype: 'spitter',
+            radius: 14,
+            x: 300,
+            y: expectedMinY - 16,
+            hp: 80,
+            maxHp: 80,
+            stopRange: 760,
+            rangedCooldownTicks: 5,
+            turretHeatOnHit: 10,
+          });
+          s.sim.ashers = [topWarder, topHexer];
+          s.renderInterp.snap(s.sim);
+
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.resetAegisDeflectedBolts(false);
+          s.aegisDeflectedBoltBrightCooldownMs = 0;
+          s.externalAegisDeflectedBoltBrightLockMs = 0;
+
+          s.ashlingShatterPool.triggerShieldShatter(270, expectedMinY + 2, 20, 'aegis');
+          s.ashlingAuraCollapsePool.triggerAuraCollapse(240, expectedMinY + 4, 101.25);
+          s.hordeSpecialFx.triggerVolatileDetonation(
+            270,
+            expectedMinY + 2,
+            16,
+            s.accessibility,
+            12,
+          );
+          s.hordeSpecialFx.triggerSpitterAttack(
+            300,
+            expectedMinY + 2,
+            300,
+            expectedMinY + 6,
+            s.accessibility,
+            'acid',
+          );
+          expect(
+            s.spawnAegisDeflectedBolt(250, expectedMinY + 2, 290, expectedMinY + 4),
+            `${mode.label} spawns deflected bolt`,
+          ).toBe(true);
+          const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          bolt.elapsedMs = 185;
+          bolt.impactBrightEvaluated = true;
+          bolt.impactBright = true;
+
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.renderWorld(1);
+
+          expect(s.worldGfx.strokePathCount, `${mode.label} worldGfx 0 strokePath`).toBe(0);
+          expect(s.fxGfx.strokePathCount, `${mode.label} fxGfx 0 strokePath`).toBe(0);
+          expect(s.frameAsherDebutBottomY, `${mode.label} resets frameAsherDebutBottomY`).toBe(-1);
+          expect(
+            s.frameAsherOnboardingBottomY,
+            `${mode.label} resets frameAsherOnboardingBottomY`,
+          ).toBe(-1);
+
+          // #9 Bulwark field + #8 charging sightline vertices on worldGfx strictly >= expectedMinY
+          const bulwarkTris = s.worldGfx.triangles.filter(
+            (t) =>
+              t.color === 0x2dd4bf ||
+              t.color === 0x38a89d ||
+              t.color === 0xccfbf1 ||
+              t.color === 0x74cfc4,
+          );
+          expect(bulwarkTris.length, `${mode.label} emits #9 Bulwark field tris`).toBeGreaterThan(
+            10,
+          );
+          for (const tri of bulwarkTris) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} #9 Bulwark field vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+          const sightlineTris = s.worldGfx.triangles.filter((t) => {
+            const r = (t.color >> 16) & 0xff;
+            const g = (t.color >> 8) & 0xff;
+            const b = t.color & 0xff;
+            return r >= 0xe0 && g >= 0x68 && g <= 0xc0 && b >= 0x48 && b <= 0xb0;
+          });
+          expect(
+            sightlineTris.length,
+            `${mode.label} emits #8 charging sightline tris`,
+          ).toBeGreaterThan(0);
+          for (const tri of sightlineTris) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} #8 sightline vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+
+          // All fxGfx triangles & rects (shatter, collapse, hordeSpecialFx, aegisDeflectedBolts) strictly >= expectedMinY
+          expect(s.fxGfx.triangles.length, `${mode.label} emits fxGfx tris`).toBeGreaterThan(20);
+          for (const tri of s.fxGfx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} fxGfx tri vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+          for (const rc of s.fxGfx.rects) {
+            expect(
+              rc.y,
+              `${mode.label} fxGfx rect y=${rc.y} >= ${expectedMinY}`,
+            ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+          }
+
+          // Direct isolated calls outside renderWorld (frame cache === -1): drawAegisDeflectedBolts & drawHordeSpecialFx
+          const isoFx = new RecordingWebGLGraphics();
+          s.drawAegisDeflectedBolts(isoFx, true);
+          expect(
+            isoFx.triangles.length,
+            `${mode.label} direct drawAegisDeflectedBolts emits tris`,
+          ).toBeGreaterThan(10);
+          for (const tri of isoFx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} direct drawAegisDeflectedBolts vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+          isoFx.clear();
+          s.drawHordeSpecialFx(isoFx, true);
+          expect(
+            isoFx.triangles.length,
+            `${mode.label} direct drawHordeSpecialFx emits tris`,
+          ).toBeGreaterThan(10);
+          for (const tri of isoFx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} direct drawHordeSpecialFx vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+        }
+
+        // 3. O(1) frame-cache check: 120 diverse ashers + #9 Bulwark + #8 sightline + all 4 FX pools
+        //    must call getCombatOnboardingBannerBottomY strictly === 1 time in renderWorld() and reset caches to -1!
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        const obNormal = s.getCombatOnboardingBannerBottomY(false);
+        const swarm120: Asher[] = [];
+        const kinds121 = [
+          ['ash-warder', 'armored', 20],
+          ['scorch-hexer', 'spitter', 14],
+          ['slag-aegis', 'armored', 20],
+          ['kiln-ram', 'crawler', 18],
+          ['cinder-brood', 'splitter', 16],
+          ['ash-crawler', 'crawler', 12],
+        ] as const;
+        for (let i = 0; i < 120; i += 1) {
+          const [kind, archetype, radius] = kinds121[i % kinds121.length]!;
+          swarm120.push(
+            makeUnit121({
+              id: 12200 + i,
+              kind,
+              archetype,
+              radius,
+              x: ROAD_LEFT + 30 + ((i * 37) % Math.max(40, Math.floor(ROAD_RIGHT - ROAD_LEFT - 60))),
+              y: obNormal + 12 + (i % 18) * 28,
+              hp: kind === 'kiln-ram' ? 90 : 80,
+              maxHp: kind === 'kiln-ram' ? 260 : 120,
+              shield: kind === 'slag-aegis' || kind === 'ash-warder' ? 40 : 0,
+              maxShield: kind === 'slag-aegis' || kind === 'ash-warder' ? 80 : 0,
+              bulwarkAura:
+                kind === 'ash-warder' ? { radius: 101.25, damageReduction: 0.32 } : undefined,
+              stopRange: kind === 'scorch-hexer' ? 760 : undefined,
+              rangedCooldownTicks: kind === 'scorch-hexer' ? 18 : undefined,
+              turretHeatOnHit: kind === 'scorch-hexer' ? 10 : undefined,
+              enraged: kind === 'kiln-ram' ? true : undefined,
+              eliteAffix: i % 4 === 0 ? 'bastion' : undefined,
+            }),
+          );
+        }
+        s.sim.ashers = swarm120;
+        s.renderInterp.snap(s.sim);
+        s.ashlingShatterPool.triggerShieldShatter(270, obNormal + 12, 20, 'aegis');
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(240, obNormal + 16, 101.25);
+        s.hordeSpecialFx.triggerVolatileDetonation(270, obNormal + 14, 16, s.accessibility, 12);
+        s.spawnAegisDeflectedBolt(250, obNormal + 14, 290, obNormal + 18);
+
+        const obSpy = vi.spyOn(s, 'getCombatOnboardingBannerBottomY');
+        const debutSpy = vi.spyOn(s, 'getAshlingDebutPlateBottomY');
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+
+        expect(
+          obSpy.mock.calls.length,
+          `renderWorld(120 ashers + ground/FX pools) must call getCombatOnboardingBannerBottomY strictly 1 time, got ${obSpy.mock.calls.length}`,
+        ).toBe(1);
+        expect(
+          debutSpy.mock.calls.length,
+          `renderWorld(120 ashers + ground/FX pools) getAshlingDebutPlateBottomY O(1) (<= 4), got ${debutSpy.mock.calls.length}`,
+        ).toBeLessThanOrEqual(4);
+        expect(s.frameAsherDebutBottomY).toBe(-1);
+        expect(s.frameAsherOnboardingBottomY).toBe(-1);
+        obSpy.mockRestore();
+        debutSpy.mockRestore();
+
+        // 4. Disabling onboarding immediately restores live resolveAshlingHudClip().minY === 74 / 110 / 131
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: true,
+        });
+        expect(s.resolveAshlingHudClip().minY).toBe(TOP_ENGAGE_Y);
+        s.bossBarBoundsApplied = true;
+        s.bossLawBadgeVisible = false;
+        expect(s.resolveAshlingHudClip().minY).toBe(110);
+        s.bossLawBadgeVisible = true;
+        expect(s.resolveAshlingHudClip().minY).toBe(131);
+      } finally {
+        s.onboardingFlow = origOnboardingFlow;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('121.2 [d51c763c #2 · P1]: externalAegisDeflectedBoltBrightLockMs (finite 340ms OR non-finite NaN/-Infinity/+Infinity) blocks delayed aegisDeflectedBolt impactBright across BOTH updateAegisDeflectedBolts (incl. same-frame Horde spit impact) and drawAegisDeflectedBolts without burning onset slots, self-heals non-finite to 340ms, and damageNumberRenderer.openedBrightBurstThisFrame raises externalAegisDeflectedBoltBrightLockMs >= 340', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BQProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 20;
+        s.sim.tick = 500;
+        s.sim.ashers = [];
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        const resetStrobe121 = (): void => {
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.damageNumberRenderer.clear();
+          s.damageNumberPool.clear();
+          s.aegisDeflectedBoltBrightCooldownMs = 0;
+          s.externalAegisDeflectedBoltBrightLockMs = 0;
+          s.resetAegisDeflectedBolts(false);
+          s.sceneBrightOpenedThisFrame = false;
+        };
+
+        // Part A: Same-frame delayed Horde spit impact + delayed Aegis deflected bolt impact (both cross 171ms in same updateVisualEffects frame)
+        resetStrobe121();
+        expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+        const sameFrameBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+        expect(sameFrameBolt.bright).toBe(true);
+        // Reset hordeSpecialFx so spit also opens bright at t=0 and reaches 171ms impact on the exact same 176ms frame as sameFrameBolt
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerSpitterAttack(270, 400, 270, DEFENSE_LINE_Y, s.accessibility, 'acid');
+        const activeSpit = s.hordeSpecialFx.getActiveSpitsView()[0]!;
+        expect(activeSpit.bright).toBe(true);
+        expect(activeSpit.impactBright).toBe(false);
+
+        // Advance 10 * 16ms = 160ms (< 171ms for both spit and Aegis bolt)
+        for (let k = 0; k < 10; k += 1) {
+          s.updateVisualEffects(16, 16, 0, 16, 16);
+        }
+        expect(sameFrameBolt.impactBrightEvaluated, 'pre-impact Aegis bolt not yet evaluated').toBe(
+          false,
+        );
+        expect(activeSpit.impactBright, 'pre-impact spit not yet impacted').toBe(false);
+        const cursorBeforeSameFrame = s.aegisDeflectedBoltOnsetCursor;
+        const onsetsBeforeSameFrame = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+
+        // Frame 11 (+16ms -> 176ms >= 171ms): Horde spit opens impactBright first -> locks externalAegisDeflectedBoltBrightLockMs=340 -> Aegis impact MUST be blocked!
+        s.updateVisualEffects(16, 16, 0, 16, 16);
+        expect(
+          s.hordeSpecialFx.getActiveSpitsView()[0]?.impactBright,
+          'same-frame Horde spit opened impactBright',
+        ).toBe(true);
+        expect(
+          s.externalAegisDeflectedBoltBrightLockMs,
+          'Horde delayed spit impact raised externalAegisDeflectedBoltBrightLockMs >= 340',
+        ).toBeGreaterThanOrEqual(340);
+        expect(sameFrameBolt.impactBrightEvaluated).toBe(true);
+        expect(
+          sameFrameBolt.impactBright,
+          '0ms double-bright blocked: Aegis impactBright MUST be false on same-frame Horde spit impact',
+        ).toBe(false);
+        expect(
+          s.aegisDeflectedBoltOnsetCursor,
+          'blocked Aegis impact does NOT advance onset cursor',
+        ).toBe(cursorBeforeSameFrame);
+        expect(
+          Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+          'blocked Aegis impact does NOT overwrite onset ring buffer',
+        ).toEqual(onsetsBeforeSameFrame);
+
+        // Part B: Direct updateAegisDeflectedBolts & drawAegisDeflectedBolts across 340ms AND non-finite (NaN, -Infinity, +Infinity)
+        const lockValues: ReadonlyArray<readonly [string, number]> = [
+          ['finite 340ms', 340],
+          ['NaN', Number.NaN],
+          ['-Infinity', Number.NEGATIVE_INFINITY],
+          ['+Infinity', Number.POSITIVE_INFINITY],
+        ];
+        for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+          for (const [label, lockVal] of lockValues) {
+            resetStrobe121();
+            expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+            const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            expect(bolt.bright).toBe(true);
+            expect(bolt.impactBrightEvaluated).toBe(false);
+
+            s.ashlingShatterPool.reset();
+            s.ashlingAuraCollapsePool.reset();
+            s.hordeSpecialFx.reset();
+            s.sceneBrightOpenedThisFrame = false;
+            s.externalAegisDeflectedBoltBrightLockMs = lockVal;
+
+            const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+            const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateAegisDeflectedBolts(180, true);
+            } else {
+              bolt.elapsedMs = 180;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(
+              bolt.impactBrightEvaluated,
+              `${impactPath} (${label}): marks impactBrightEvaluated`,
+            ).toBe(true);
+            expect(
+              bolt.impactBright,
+              `${impactPath} (${label}): forces impactBright === false`,
+            ).toBe(false);
+            expect(
+              s.externalAegisDeflectedBoltBrightLockMs,
+              `${impactPath} (${label}): preserves finite 340 / self-heals non-finite -> 340`,
+            ).toBe(340);
+            expect(
+              s.aegisDeflectedBoltOnsetCursor,
+              `${impactPath} (${label}): does NOT burn onset cursor`,
+            ).toBe(cursorBefore);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+              `${impactPath} (${label}): does NOT burn onset slot`,
+            ).toEqual(onsetsBefore);
+            expect(
+              s.sceneBrightOpenedThisFrame,
+              `${impactPath} (${label}): does NOT notify cross-pool when blocked`,
+            ).toBe(false);
+            expect(
+              s.ashlingShatterPool.getBrightCooldownRemainingMs(),
+              `${impactPath} (${label}): does NOT lock shatter pool when blocked`,
+            ).toBe(0);
+
+            if (impactPath === 'drawAegisDeflectedBolts') {
+              // Blocked impact renders calm muted <= 0.14 cyan ring and ZERO 0x0d1015 impact ring backing
+              const mutedCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => t.color === 0x67b8de && t.alpha <= 0.1401,
+              );
+              const brightCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => (t.color === 0x7dd3fc || t.color === 0x67b8de) && t.alpha > 0.2,
+              );
+              expect(
+                mutedCyanImpactTris.length,
+                `${impactPath} (${label}): emits calm muted impact ring`,
+              ).toBeGreaterThan(0);
+              expect(
+                brightCyanImpactTris.length,
+                `${impactPath} (${label}): emits 0 bright impact ring tris`,
+              ).toBe(0);
+            }
+          }
+        }
+
+        // Part C: damageNumberRenderer.openedBrightBurstThisFrame raises externalAegisDeflectedBoltBrightLockMs >= 340
+        //         (from 0 -> 340, preserving > 340 like 480, and self-healing NaN / -Infinity -> 340),
+        //         and immediately blocks a pending bright Aegis bolt's delayed impactBright!
+        const dnLockCases: ReadonlyArray<readonly [string, number, number]> = [
+          ['from 0 -> 340', 0, 340],
+          ['preserves > 340 (480)', 480, 480],
+          ['self-heals NaN -> 340', Number.NaN, 340],
+          ['self-heals -Infinity -> 340', Number.NEGATIVE_INFINITY, 340],
+        ];
+        for (let ci = 0; ci < dnLockCases.length; ci += 1) {
+          const [label, initLock, expectedLock] = dnLockCases[ci]!;
+          resetStrobe121();
+          expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+          const pendingBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          expect(pendingBolt.bright).toBe(true);
+          pendingBolt.elapsedMs = 150;
+          s.sceneBrightOpenedThisFrame = false;
+          s.aegisDeflectedBoltBrightCooldownMs = 0;
+          s.externalAegisDeflectedBoltBrightLockMs = initLock;
+
+          s.damageNumberPool.spawn({
+            x: 270,
+            y: 340,
+            damage: 320,
+            isCrit: true,
+            armorMitigated: false,
+            targetId: `c35bq-dn-${ci}`,
+          });
+          s.frameDamageNumberStrobeDtMs = 16;
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.renderWorld(1);
+
+          expect(
+            s.damageNumberRenderer.openedBrightBurstThisFrame,
+            `DN burst (${label}): openedBrightBurstThisFrame === true`,
+          ).toBe(true);
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `DN burst (${label}): raises aegisDeflectedBoltBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.externalAegisDeflectedBoltBrightLockMs,
+            `DN burst (${label}): sets externalAegisDeflectedBoltBrightLockMs === ${expectedLock}`,
+          ).toBe(expectedLock);
+
+          // Pending bright Aegis bolt crossing impactStartMs immediately after DN burst MUST have impactBright === false!
+          s.updateAegisDeflectedBolts(30, true);
+          expect(pendingBolt.impactBrightEvaluated).toBe(true);
+          expect(
+            pendingBolt.impactBright,
+            `DN burst (${label}): blocks immediate delayed Aegis impactBright`,
+          ).toBe(false);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
