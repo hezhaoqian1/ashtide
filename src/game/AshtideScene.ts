@@ -21683,7 +21683,7 @@ export class AshtideScene extends Phaser.Scene {
           r.elapsedMs < 0 ||
           r.elapsedMs >= r.lifeMs
         ) {
-          // Reclaim expired / NaN-corrupted zombie throttled ring immediately so it never poisons eviction or inflates the cap
+          // Reclaim expired / NaN-corrupted stale throttled ring immediately so it never poisons eviction or inflates the cap
           r.active = false;
           continue;
         }
