@@ -6719,6 +6719,7 @@ export class AshtideScene extends Phaser.Scene {
   private spatialPanEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.spatialPanEnabled;
   private windowBlurred = false;
   private hasMusicAsherScan = false;
+  private hasMusicLiveBoss = false;
   private syncAdaptiveMusicAllowAsherScan = true;
   private readonly musicStateScratch: MutableMusicStateScratch = {
     phase: 'combat',
@@ -9084,6 +9085,7 @@ export class AshtideScene extends Phaser.Scene {
       this.windowBlurred = false;
       this.audioPillHovered = false;
       this.hasMusicAsherScan = false;
+      this.hasMusicLiveBoss = false;
       this.applyAudioPreferences(
         loadAudioPreferences(undefined, this.getAudioPreferencesSnapshot()),
         false,
@@ -10632,6 +10634,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private resetMusicStateScratch(): void {
     this.hasMusicAsherScan = false;
+    this.hasMusicLiveBoss = false;
     const scratch = this.musicStateScratch;
     scratch.phase = 'combat';
     scratch.tide = 1;
@@ -10687,12 +10690,13 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       this.hasMusicAsherScan = true;
+      this.hasMusicLiveBoss = activeBoss !== null;
     }
 
     const bossWarn = this.bossPresentation.getState().warning;
     const simWarnTicksLeft = sim.tideState.bossWarningTicksLeft;
     const pendingBossWarn = bossWarn.warningActive && bossWarn.ticksUntilSpawn > 0;
-    const hasActiveBoss = reuseFrozenAsherScan ? scratch.activeBossId !== null : activeBoss !== null;
+    const hasActiveBoss = reuseFrozenAsherScan ? this.hasMusicLiveBoss : activeBoss !== null;
     const bossWarningActive =
       !hasActiveBoss && (pendingBossWarn || simWarnTicksLeft > 0);
     let bossWarningProgress = 0;
@@ -52867,7 +52871,7 @@ export class AshtideScene extends Phaser.Scene {
         const safeDamage =
           Number.isFinite(cue.damage) && cue.damage > 0 ? cue.damage : undefined;
         const safePierced =
-          Number.isFinite(cue.piercedCount) && cue.piercedCount >= 1
+          !cue.isBurn && Number.isFinite(cue.piercedCount) && cue.piercedCount >= 1
             ? Math.floor(cue.piercedCount)
             : undefined;
         this.showcaseHitAudioScratch.isCrit = Boolean(cue.isCrit);

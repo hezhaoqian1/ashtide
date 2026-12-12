@@ -5,6 +5,7 @@ import {
   type AudioBufferLike,
   type AudioBufferSourceNodeLike,
   type AudioContextLike,
+  type AudioEndedHandler,
   type AudioNodeLike,
   type AudioParamLike,
   type AudioToneShape,
@@ -92,7 +93,7 @@ interface ActiveMusicVoice {
   panRecentered: boolean;
   inUse: boolean;
   epoch: number;
-  readonly onEndedByEpoch: readonly (() => void)[];
+  readonly onEndedByEpoch: readonly AudioEndedHandler[];
 }
 
 const DEFAULT_MUSIC_SEED = 0x4d555343;
@@ -3224,7 +3225,7 @@ export class ProceduralMusicEngine {
   }
 
   private createPooledVoice(): ActiveMusicVoice {
-    const onEndedByEpoch = new Array<() => void>(MUSIC_ONENDED_EPOCH_COUNT);
+    const onEndedByEpoch = new Array<AudioEndedHandler>(MUSIC_ONENDED_EPOCH_COUNT);
     const voice: ActiveMusicVoice = {
       source: null,
       filter: null,
@@ -3252,16 +3253,36 @@ export class ProceduralMusicEngine {
     return voice;
   }
 
-  private createVoiceOnEndedHandler(voice: ActiveMusicVoice, expectedEpoch: number): () => void {
-    return () => {
-      if (!voice.inUse || voice.epoch !== expectedEpoch) {
+  private createVoiceOnEndedHandler(
+    voice: ActiveMusicVoice,
+    expectedEpoch: number,
+  ): AudioEndedHandler {
+    const engine = this;
+    return function onMusicVoiceEnded(this: unknown, ev?: unknown): void {
+      if (!voice.inUse || voice.epoch !== expectedEpoch || voice.source === null) {
+        return;
+      }
+      if (ev !== undefined && ev !== null && typeof ev === 'object' && 'target' in ev) {
+        const target = (ev as { readonly target?: unknown }).target;
+        if (target !== undefined && target !== voice.source) {
+          return;
+        }
+      }
+      if (
+        this !== undefined &&
+        this !== null &&
+        typeof this === 'object' &&
+        'disconnect' in this &&
+        'start' in this &&
+        this !== voice.source
+      ) {
         return;
       }
       if (!voice.released) {
-        this.releaseVoiceImmediate(voice, false);
+        engine.releaseVoiceImmediate(voice, false);
       } else if (voice.fading) {
         voice.fading = false;
-        this.finalizeFadingVoice(voice);
+        engine.finalizeFadingVoice(voice);
       }
     };
   }
