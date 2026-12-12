@@ -2155,7 +2155,20 @@ export function validateCoreSingleRunProvenance(
       shotCount += 1;
     }
   }
-  const maxRafPauseDrops = envScreenshotsEnabled === true ? shotCount + 2 : 0;
+  // [R71-3] Account for 1 extra rAF boundary drop from the normal-mode steady-baseline host GC pause/resume,
+  // which can only fire after clearing at least one tide and returning from upgrade -> combat (finalTide > effectiveStartTide),
+  // keeping Tide-1 defeats, --start-tide=N same-tide endings, and stress runs strictly bounded.
+  const readValidJumpStartTide = (v: unknown): number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 2 ? v : 1;
+  const effectiveStartTideForRaf = Math.max(
+    readValidJumpStartTide(ownStartTide),
+    readValidJumpStartTide(ownRequestedStartTide),
+    readValidJumpStartTide(readOwnField(env, 'startTide')),
+  );
+  const canHaveSteadyBaselineDrop =
+    ownMode === 'normal' && validFinalTide && ownFinalTide > effectiveStartTideForRaf;
+  const maxRafPauseDrops =
+    (envScreenshotsEnabled === true ? shotCount + 2 : 0) + (canHaveSteadyBaselineDrop ? 1 : 0);
 
   const maxExpectedRafDtCount = validPerfMeasuredFrames
     ? Math.max(0, rawPerfMeasuredFrames - 1)
