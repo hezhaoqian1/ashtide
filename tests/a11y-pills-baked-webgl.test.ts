@@ -399,7 +399,8 @@ describe('AshtideScene baked static WebGL a11y pills texture (Commit C1)', () =>
   });
 
   it('swaps baked texture on toggle, evicts superseded owned texture, preserves non-owned textures, and obeys SHUTDOWN vs DESTROY lifecycle', () => {
-    // key for touch=0, audioMuted=0, shakeTier=2, flashTier=2 is (0<<5)|(0<<4)|(2<<2)|2 = 10
+    // 7-bit key: (bgmMutedOnly<<6)|(touch<<5)|(audioMuted<<4)|(shakeTier<<2)|flashTier
+    // For bgmMutedOnly=0, touch=0, audioMuted=0, shakeTier=2, flashTier=2 -> key = 10
     const h = createHarness({
       rendererType: Phaser.WEBGL,
       preExistingKeys: ['ashtide-a11y-pills-v1-10'],
@@ -432,20 +433,41 @@ describe('AshtideScene baked static WebGL a11y pills texture (Commit C1)', () =>
     expect(h.registeredTextures.has('ashtide-a11y-pills-v1-26')).toBe(false);
     expect(h.registeredTextures.has('ashtide-a11y-pills-v1-24')).toBe(true);
 
-    // Real SHUTDOWN destroys Image display object while preserving owned key 24 for quick restart
+    // [Audit a9af5c96 · P2 #5] M5.15 bgmMutedOnly (bit 6): unmute master audio & mute BGM only -> key = (1<<6)|(2<<2) = 72!
+    // Must bake new texture within local bounds, swap cleanly, and evict superseded owned key 24!
+    h.scene.audioMuted = false;
+    (h.scene as unknown as { musicEnabled: boolean }).musicEnabled = false;
+    h.scene.syncAccessibilityIconPills();
+    expect(h.generatedLog).toHaveLength(3);
+    expect(h.generatedLog[2]!.key).toBe('ashtide-a11y-pills-v1-72');
+    expect(h.createdImages[0]!.textureKey).toBe('ashtide-a11y-pills-v1-72');
+    expect(h.removedKeys).toEqual(['ashtide-a11y-pills-v1-26', 'ashtide-a11y-pills-v1-24']);
+    expect(h.registeredTextures.has('ashtide-a11y-pills-v1-24')).toBe(false);
+    expect(h.registeredTextures.has('ashtide-a11y-pills-v1-72')).toBe(true);
+    // M5.15 amber indicator dot must stay strictly inside baked local texture bounds [0..148, 0..40]
+    expect(h.generatedLog[2]!.bounds.minX).toBeGreaterThanOrEqual(0);
+    expect(h.generatedLog[2]!.bounds.minY).toBeGreaterThanOrEqual(0);
+    expect(h.generatedLog[2]!.bounds.maxX).toBeLessThanOrEqual(148);
+    expect(h.generatedLog[2]!.bounds.maxY).toBeLessThanOrEqual(40);
+
+    // Real SHUTDOWN destroys Image display object while preserving owned key 72 for quick restart
     h.scene.events.emit(Phaser.Scenes.Events.SHUTDOWN);
     expect(h.createdImages[0]!.destroyed).toBe(true);
-    expect(h.registeredTextures.has('ashtide-a11y-pills-v1-24')).toBe(true);
+    expect(h.registeredTextures.has('ashtide-a11y-pills-v1-72')).toBe(true);
 
-    // Re-bind & direct DESTROY removes scene-owned key 24 while leaving non-owned key 10 untouched
+    // Re-bind & direct DESTROY removes scene-owned key 72 while leaving non-owned key 10 untouched
     h.scene.bindInput();
     h.scene.syncAccessibilityIconPills();
     expect(h.createdImages).toHaveLength(2);
-    expect(h.generatedLog).toHaveLength(2); // reused cached key 24 across restart!
+    expect(h.generatedLog).toHaveLength(3); // reused cached key 72 across restart!
     h.scene.events.emit(Phaser.Scenes.Events.DESTROY);
     expect(h.createdImages[1]!.destroyed).toBe(true);
-    expect(h.removedKeys).toEqual(['ashtide-a11y-pills-v1-26', 'ashtide-a11y-pills-v1-24']);
-    expect(h.registeredTextures.has('ashtide-a11y-pills-v1-24')).toBe(false);
+    expect(h.removedKeys).toEqual([
+      'ashtide-a11y-pills-v1-26',
+      'ashtide-a11y-pills-v1-24',
+      'ashtide-a11y-pills-v1-72',
+    ]);
+    expect(h.registeredTextures.has('ashtide-a11y-pills-v1-72')).toBe(false);
     expect(h.registeredTextures.has('ashtide-a11y-pills-v1-10')).toBe(true);
   });
 

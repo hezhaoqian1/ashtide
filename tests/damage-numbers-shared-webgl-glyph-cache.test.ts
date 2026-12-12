@@ -32,6 +32,7 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
   let contextLost = false;
   let glContextLost = false;
   let throwOnUpdateText = false;
+  let throwOnUpdateTextMatch: ((t: { _text: string }) => boolean) | null = null;
 
   const makeTex = (canvasSnapshot: { width: number; height: number; snapshot: string }): FakeGLTex => {
     const tex: FakeGLTex = {
@@ -310,7 +311,7 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
           },
           updateText() {
             updateTextCalls += 1;
-            if (throwOnUpdateText) {
+            if (throwOnUpdateText || (throwOnUpdateTextMatch !== null && throwOnUpdateTextMatch(textObj))) {
               throw new Error('simulated updateText failure');
             }
             const fs = Number.parseFloat(textObj.style.fontSize) || 26;
@@ -325,14 +326,11 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
             const snap = `${textObj._text}|${textObj.style.fontSize}|${textObj.style.fontStyle}|${textObj.style.color}|${textObj.style.stroke}|r${r}`;
             textObj.canvas.snapshot = snap;
             textObj.lastRenderedSnapshot = snap;
-            // Phaser 3.90 Text.js:1309 parity: ONLY call frame.setSize when canvas dims change!
+            // Phaser 3.90 Text.js:1309-1315 parity: ONLY call frame.setSize when canvas dims change,
+            // and NEVER mutate frame.source.width/height inside Text.updateText()!
             if (textObj.canvas.width !== pixelW || textObj.canvas.height !== pixelH) {
               textObj.canvas.width = pixelW;
               textObj.canvas.height = pixelH;
-              if (frame.source) {
-                frame.source.width = pixelW;
-                frame.source.height = pixelH;
-              }
               frame.setSize(pixelW, pixelH);
             }
             if (frame.source) {
@@ -416,6 +414,9 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
     setThrowOnUpdateText: (v: boolean) => {
       throwOnUpdateText = v;
     },
+    setThrowOnUpdateTextMatch: (pred: ((t: { _text: string }) => boolean) | null) => {
+      throwOnUpdateTextMatch = pred;
+    },
     mutateAllLiveHandlesSilently: () => {
       // Simulates WebGL handles invalidated before restorewebgl listener runs (e.g. earlier listener calls render())
       for (const tex of liveTextures) {
@@ -423,11 +424,15 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
       }
     },
     emitRestoreWebGL: () => {
-      // Phaser 3.90 WebGLRenderer.dispatchContextRestored re-uploads wrapper.pixels & swaps native handle
+      // Phaser 3.90 WebGLRenderer.dispatchContextRestored: WebGLTextureWrapper.createResource()
+      // re-uploads each live wrapper's bound `pixels` (its creator slot's current canvas, even if overwritten!).
       contextLost = false;
       glContextLost = false;
       for (const tex of liveTextures) {
         tex.webGLTexture = { handle: nextTexId++ };
+        if (tex.pixels) {
+          tex.pixels = { ...tex.pixels };
+        }
       }
       for (const fn of [...restoreListeners]) {
         fn();
@@ -853,6 +858,72 @@ describe('Commit C4a: PhaserDamageNumberRenderer shared WebGL glyph texture cach
       dmgr.destroy();
       expect(h.liveTextures.size).toBe(0);
       expect(h.getDoubleDeletes()).toBe(0);
+    }
+  });
+
+  it('[Audit a9af5c96 · P1 #1 & P1 #3] isolates per-slot throws/contextLost inside setTextResolution() and prevents mutual recursion in invalidateSharedGlyphCacheMidPass()', () => {
+    // 1. P1 #1: setTextResolution() with mid-loop throw on slot 0 MUST NOT abort setTextResolution,
+    //    MUST hide slot 0 (never visible with glTexture===null), and MUST still resize slot 1 cleanly!
+    {
+      const h = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h.scene, 8, 2, 4);
+      const itemA = makeItem(1, '64', { tier: 'crit', color: '#fde047', strokeColor: '#451a03', fontSizePx: 30 });
+      const itemB = makeItem(2, '88', { tier: 'normal', color: '#f8fafc', fontSizePx: 22 });
+      dmgr.render([itemA, itemB], [], 1, 16);
+
+      // Simulate slot0 throwing during setTextResolution(4)
+      h.setThrowOnUpdateTextMatch((t) => t._text === '64');
+      expect(() => dmgr.setTextResolution(4)).not.toThrow();
+      h.setThrowOnUpdateTextMatch(null);
+
+      // Slot 0 failed redraw -> must NOT remain visible with glTexture === null!
+      // Slot 1 ('88') MUST have been resized cleanly to r4 with valid non-null glTexture!
+      const slot64 = h.createdTexts.find((t) => t.text === '64')!;
+      const slot88 = h.createdTexts.find((t) => t.text === '88')!;
+      expect(slot64.visible).toBe(false);
+      expect(slot88.visible).toBe(true);
+      expect(slot88.style.resolution).toBe(4);
+      expect(slot88.frame.glTexture).not.toBeNull();
+      expect(slot88.frame.glTexture!.destroyed).toBe(false);
+      expect(slot88.frame.glTexture!.pixels!.snapshot).toContain('88|22px|800|#f8fafc|#090b10|r4');
+
+      // Also test setTextResolution during contextLost: no visible WebGL slot may end with glTexture === null
+      h.setContextLost(true);
+      expect(() => dmgr.setTextResolution(3)).not.toThrow();
+      for (const t of h.createdTexts.filter((x) => x.visible)) {
+        expect(t.frame.glTexture).not.toBeNull();
+      }
+      dmgr.destroy();
+      expect(h.liveTextures.size).toBe(0);
+      expect(h.getDoubleDeletes()).toBe(0);
+    }
+
+    // 2. P1 #3: Distinct renderer instances across >= 3 visible slots must NOT trigger unbounded mutual recursion
+    //    inside invalidateSharedGlyphCacheMidPass(), and must leave 0 visible slots with glTexture === null!
+    {
+      const h1 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const h2 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h1.scene, 8, 2, 4);
+      const item1 = makeItem(1, '11');
+      const item2 = makeItem(2, '22');
+      const item3 = makeItem(3, '33');
+      dmgr.render([item1, item2, item3], [], 1, 16);
+
+      // Mutate slots 1 & 2 to reference a second WebGL renderer R2 while slot 0 stays on R1
+      const r2 = (h2.scene as unknown as { game: { renderer: typeof h1.createdTexts[0]['renderer'] } }).game.renderer;
+      h1.createdTexts[1]!.renderer = r2;
+      h1.createdTexts[2]!.renderer = r2;
+
+      const updatesBefore = h1.getUpdateTextCalls();
+      expect(() => dmgr.render([item1, item2, item3], [], 1, 16)).not.toThrow();
+      // Bounded work (NOT stack-exhausting thousands of recursive redraws!)
+      expect(h1.getUpdateTextCalls() - updatesBefore).toBeLessThan(15);
+      for (const t of h1.createdTexts.filter((x) => x.visible)) {
+        expect(t.frame.glTexture).not.toBeNull();
+        expect(t.frame.glTexture!.destroyed).toBe(false);
+      }
+      dmgr.destroy();
+      expect(h1.getDoubleDeletes()).toBe(0);
     }
   });
 });
