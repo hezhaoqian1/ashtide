@@ -51815,7 +51815,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           totalTides: 20,
         });
         if (mode === 'FF') {
-          fastForwardSimToTide(st, tide);
+          // Decouple midgame STK check from random core rule card drafting (use field tunings only)
+          fastForwardSimToTide(st, tide, { upgradeCards: [] });
         }
         const dmgMult = mode === '1.25x' ? 1.25 : 1.0;
         st.turret.spec = {
@@ -52664,7 +52665,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         };
         const st = createSimState(202, opts);
         st.hp = 1_000_000;
-        fastForwardSimToTide(st, tide);
+        // Decouple #30 vacuum-lane test from random core rule cards (e.g. #19 extraSplitters) while keeping field tunings
+        fastForwardSimToTide(st, tide, { upgradeCards: [] });
         st.turret.spec = { ...st.turret.spec, damage: 1 };
         expect(applyUpgradeCard(st, 'ballistics-vacuum-slipstream', ALL_CARDS_62)).toBe(true);
         const prevY = new Map<number, number>();
