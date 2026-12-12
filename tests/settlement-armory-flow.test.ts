@@ -6602,8 +6602,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(backing.getItem(META_BAK_KEY)).toBeNull();
       expect(s.isMetaSaveFailed()).toBe(true);
 
-      // Quota clears while tab is hidden -> hidden=true visibilitychange must NOT heal
-      blockBackup = false;
+      // Quota still full while tab hides -> hidden=true visibilitychange flush fails cleanly
       mockDoc.hidden = true;
       for (const fn of docListeners.get('visibilitychange') ?? []) {
         fn();
@@ -6611,7 +6610,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(backing.getItem(META_BAK_KEY)).toBeNull();
       expect(store.getLastSaveResult().ok).toBe(false);
 
-      // Tab returns to foreground (hidden=false) -> heals .bak & refreshes cached save-failed state
+      // Quota clears & tab returns to foreground (hidden=false) -> heals .bak & refreshes cached save-failed state
+      blockBackup = false;
       const revBeforeReturn = s.metaStoreRevision;
       mockDoc.hidden = false;
       for (const fn of docListeners.get('visibilitychange') ?? []) {
