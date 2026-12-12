@@ -838,6 +838,9 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
 const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
+const AUDIO_PILL_HOLD_PROGRESS_DELAY_MS = 60;
+const AUDIO_PILL_HOLD_PROGRESS_H = 2;
+const AUDIO_PILL_HOLD_PROGRESS_Y = AUDIO_PILL.y - 4;
 const AUDIO_PILL_HOVER_HINT_Y = 894;
 const AUDIO_PILL_HOVER_HINT_ACTIVE = '左键 静音 · 右键 关音乐 · [ ] 音量 · \\ 声像';
 const AUDIO_PILL_HOVER_HINT_BGM_MUTED = '左键 全静音 · 右键 开音乐 · [ ] 音量 · \\ 声像';
@@ -6980,6 +6983,8 @@ export class AshtideScene extends Phaser.Scene {
   private fxGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
   private a11yPillsGfx!: Phaser.GameObjects.Graphics;
+  private a11yHoldProgressGfx: Phaser.GameObjects.Graphics | null = null;
+  private lastA11yHoldProgressPx = 0;
   private a11yPillsImage: Phaser.GameObjects.Image | null = null;
   private readonly ownedA11yPillsTextureKeys = new Set<string>();
   private lastA11yPillsKey = -1;
@@ -9364,6 +9369,14 @@ export class AshtideScene extends Phaser.Scene {
       this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
       this.a11yPillsImage = null;
       this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
+      this.a11yHoldProgressGfx = this.add.graphics().setDepth(42).setScrollFactor(0);
+      this.lastA11yHoldProgressPx = 0;
+      const holdProgressGfxVis = this.a11yHoldProgressGfx as Phaser.GameObjects.Graphics & {
+        setVisible?: (v: boolean) => unknown;
+      };
+      if (typeof holdProgressGfxVis.setVisible === 'function') {
+        holdProgressGfxVis.setVisible(false);
+      }
       this.lastA11yPillsKey = -1;
       this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
       this.installFastGraphicsOnWebGL();
@@ -9819,6 +9832,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryInputLockMs = Math.max(0, this.armoryInputLockMs - rawDt);
     }
     this.pollTouchAudioPillLongPress();
+    this.syncTouchAudioPillHoldProgress();
 
     if (this.armoryOpen) {
       this.accumulatorMs = 0;
@@ -13295,6 +13309,63 @@ export class AshtideScene extends Phaser.Scene {
       this.touchA11yPillLongPressTriggered = true;
       this.toggleMusicMute();
     }
+  }
+
+  private getTouchAudioPillHoldProgress(): number {
+    const pointerId = this.touchA11yPillDownPointerId;
+    if (
+      pointerId === null ||
+      this.touchA11yPillDownIndex !== 0 ||
+      this.touchA11yPillLongPressTriggered ||
+      this.windowBlurred ||
+      this.soundEngineDisposed ||
+      this.touchTracker.isPointerSuppressed(pointerId)
+    ) {
+      return 0;
+    }
+    const elapsed = this.getMonotonicNowMs() - this.touchA11yPillDownMs;
+    if (!Number.isFinite(elapsed) || elapsed < AUDIO_PILL_HOLD_PROGRESS_DELAY_MS) {
+      return 0;
+    }
+    return clamp(
+      (elapsed - AUDIO_PILL_HOLD_PROGRESS_DELAY_MS) /
+        (TOUCH_AUDIO_PILL_LONG_PRESS_MS - AUDIO_PILL_HOLD_PROGRESS_DELAY_MS),
+      0,
+      1,
+    );
+  }
+
+  private syncTouchAudioPillHoldProgress(): void {
+    const g = this.a11yHoldProgressGfx;
+    if (!g) {
+      this.lastA11yHoldProgressPx = 0;
+      return;
+    }
+    const progress = this.getTouchAudioPillHoldProgress();
+    const barW = AUDIO_PILL.w - 4;
+    const fillPx = progress > 0 ? Math.max(1, Math.round(barW * progress)) : 0;
+    if (fillPx === this.lastA11yHoldProgressPx) {
+      return;
+    }
+    this.lastA11yHoldProgressPx = fillPx;
+    g.clear();
+    const gfxVis = g as Phaser.GameObjects.Graphics & {
+      setVisible?: (v: boolean) => unknown;
+    };
+    if (fillPx <= 0) {
+      if (typeof gfxVis.setVisible === 'function') {
+        gfxVis.setVisible(false);
+      }
+      return;
+    }
+    const barX = AUDIO_PILL.x + 2;
+    if (typeof gfxVis.setVisible === 'function') {
+      gfxVis.setVisible(true);
+    }
+    g.fillStyle(0x11151d, 0.9);
+    g.fillRect(barX, AUDIO_PILL_HOLD_PROGRESS_Y, barW, AUDIO_PILL_HOLD_PROGRESS_H);
+    g.fillStyle(0xf59e0b, 0.95);
+    g.fillRect(barX, AUDIO_PILL_HOLD_PROGRESS_Y, fillPx, AUDIO_PILL_HOLD_PROGRESS_H);
   }
 
   private clearPendingTouchThrottleTap(): void {
@@ -18257,6 +18328,9 @@ export class AshtideScene extends Phaser.Scene {
     destroyIfPresent(this.a11yPillsImage);
     this.a11yPillsImage = null;
     destroyIfPresent(this.a11yPillsGfx);
+    destroyIfPresent(this.a11yHoldProgressGfx);
+    this.a11yHoldProgressGfx = null;
+    this.lastA11yHoldProgressPx = 0;
     this.lastA11yPillsKey = -1;
     destroyIfPresent(this.overlayGfx);
 
