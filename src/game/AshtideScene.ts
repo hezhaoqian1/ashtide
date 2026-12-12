@@ -8964,6 +8964,13 @@ export class AshtideScene extends Phaser.Scene {
       this.worldGfx = this.add.graphics().setDepth(10);
       this.fxGfx = this.add.graphics().setDepth(20);
       this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
+      if (this.a11yPillsImage && typeof this.a11yPillsImage.destroy === 'function') {
+        try {
+          this.a11yPillsImage.destroy();
+        } catch {
+          // Isolate stale image destroy failure during re-entrant create()
+        }
+      }
       this.a11yPillsImage = null;
       this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
       this.lastA11yPillsKey = -1;
@@ -17630,17 +17637,17 @@ export class AshtideScene extends Phaser.Scene {
     this.lastA11yPillsKey = -1;
     destroyIfPresent(this.overlayGfx);
 
-    this.clearCachedHudTextTextures();
+    this.clearCachedHudTextTextures(true);
     for (let i = 0; i < this.managedTexts.length; i += 1) {
       destroyIfPresent(this.managedTexts[i]);
     }
   }
 
-  private clearCachedHudTextTextures(): void {
-    this.heatStatusTextCache.clear();
-    this.redlineBadgeTextCache.clear();
-    this.heatTrendTextCache.clear();
-    this.turretTagTextCache.clear();
+  private clearCachedHudTextTextures(forDestroy = false): void {
+    this.heatStatusTextCache.clear(forDestroy);
+    this.redlineBadgeTextCache.clear(forDestroy);
+    this.heatTrendTextCache.clear(forDestroy);
+    this.turretTagTextCache.clear(forDestroy);
   }
 
   /** Resets Boss death FX pools, cached feedback, and per-frame composite flash accumulator in lockstep. */
@@ -29500,6 +29507,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private rollbackManagedTexts(startLen: number): void {
+    if (startLen === 0) {
+      this.clearCachedHudTextTextures(true);
+    }
     for (let i = this.managedTexts.length - 1; i >= startLen; i -= 1) {
       const txt = this.managedTexts[i];
       try {
