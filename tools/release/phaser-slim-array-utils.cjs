@@ -1,39 +1,109 @@
 /**
  * Slim Utils.Array barrel for Phaser 3.90 (ASHTIDE_PHASER_MODE=slim).
  *
- * Within Ashtide's slim module graph, `phaser/src/utils/array/index.js` is required
- * exclusively by `structs/List.js` and `gameobjects/components/Depth.js`.
- * Stock `utils/array/index.js` statically pulls in all 12 `utils/array/matrix/*` modules
- * plus 13 unused helpers (`FindClosestInSorted`, `Flatten`, `NumberArray`, `NumberArrayStep`,
- * `QuickSelect`, `Range`, `RemoveRandomElement`, `RotateLeft`, `RotateRight`, `SortByDigits`,
- * etc.).
- *
- * This barrel preserves the exact 20 array helpers referenced by `List.js` and `Depth.js`.
+ * Within Ashtide's slim module graph, `phaser/src/utils/array/index.js` is required only
+ * by `gameobjects/components/Depth.js` and `phaser-slim-list.cjs`.
+ * Preserves exact stock Phaser 3.90 semantics for BringToTop, SendToBack, MoveAbove, MoveBelow,
+ * and Remove while pruning unused array/matrix helpers.
  *
  * Escape hatch: build with ASHTIDE_PHASER_MODE=full to bundle stock Phaser 3.90 untouched.
  */
 
 'use strict';
 
+var Remove = require('phaser/src/utils/array/Remove.js');
+
+function BringToTop (array, item)
+{
+    var currentIndex = array.indexOf(item);
+
+    if (currentIndex !== -1 && currentIndex < array.length)
+    {
+        array.splice(currentIndex, 1);
+        array.push(item);
+    }
+
+    return item;
+}
+
+function SendToBack (array, item)
+{
+    var currentIndex = array.indexOf(item);
+
+    if (currentIndex !== -1 && currentIndex > 0)
+    {
+        array.splice(currentIndex, 1);
+        array.unshift(item);
+    }
+
+    return item;
+}
+
+function MoveAbove (array, item1, item2)
+{
+    if (item1 === item2)
+    {
+        return array;
+    }
+
+    var currentIndex = array.indexOf(item1);
+    var baseIndex = array.indexOf(item2);
+
+    if (currentIndex < 0 || baseIndex < 0)
+    {
+        throw new Error('Supplied items must be elements of the same array');
+    }
+
+    if (currentIndex > baseIndex)
+    {
+        return array;
+    }
+
+    array.splice(currentIndex, 1);
+    baseIndex = array.indexOf(item2);
+    array.splice(baseIndex + 1, 0, item1);
+
+    return array;
+}
+
+function MoveBelow (array, item1, item2)
+{
+    if (item1 === item2)
+    {
+        return array;
+    }
+
+    var currentIndex = array.indexOf(item1);
+    var baseIndex = array.indexOf(item2);
+
+    if (currentIndex < 0 || baseIndex < 0)
+    {
+        throw new Error('Supplied items must be elements of the same array');
+    }
+
+    if (currentIndex < baseIndex)
+    {
+        return array;
+    }
+
+    array.splice(currentIndex, 1);
+
+    if (baseIndex === 0)
+    {
+        array.unshift(item1);
+    }
+    else
+    {
+        array.splice(baseIndex, 0, item1);
+    }
+
+    return array;
+}
+
 module.exports = {
-    Add: require('phaser/src/utils/array/Add.js'),
-    AddAt: require('phaser/src/utils/array/AddAt.js'),
-    BringToTop: require('phaser/src/utils/array/BringToTop.js'),
-    CountAllMatching: require('phaser/src/utils/array/CountAllMatching.js'),
-    GetAll: require('phaser/src/utils/array/GetAll.js'),
-    GetFirst: require('phaser/src/utils/array/GetFirst.js'),
-    GetRandom: require('phaser/src/utils/array/GetRandom.js'),
-    MoveAbove: require('phaser/src/utils/array/MoveAbove.js'),
-    MoveBelow: require('phaser/src/utils/array/MoveBelow.js'),
-    MoveDown: require('phaser/src/utils/array/MoveDown.js'),
-    MoveTo: require('phaser/src/utils/array/MoveTo.js'),
-    MoveUp: require('phaser/src/utils/array/MoveUp.js'),
-    Remove: require('phaser/src/utils/array/Remove.js'),
-    RemoveAt: require('phaser/src/utils/array/RemoveAt.js'),
-    RemoveBetween: require('phaser/src/utils/array/RemoveBetween.js'),
-    Replace: require('phaser/src/utils/array/Replace.js'),
-    SendToBack: require('phaser/src/utils/array/SendToBack.js'),
-    SetAll: require('phaser/src/utils/array/SetAll.js'),
-    Shuffle: require('phaser/src/utils/array/Shuffle.js'),
-    Swap: require('phaser/src/utils/array/Swap.js')
+    BringToTop: BringToTop,
+    MoveAbove: MoveAbove,
+    MoveBelow: MoveBelow,
+    Remove: Remove,
+    SendToBack: SendToBack
 };
