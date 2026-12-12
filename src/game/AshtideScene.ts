@@ -59201,7 +59201,7 @@ export class AshtideScene extends Phaser.Scene {
               ? 0x13202b
               : 0x12161f;
       const borderColor = isSelected
-        ? 0xfbbf24
+        ? 0x4ade80
         : entry.unlocked
           ? 0x8194ad
           : isAffordableLocked
