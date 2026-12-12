@@ -2208,6 +2208,35 @@ export const ALL_CARD_BY_ID: Readonly<Record<string, AnyUpgradeCardDef>> = {
 };
 
 /**
+ * Prototype-safe SSOT lookup across every live and staged rule-card registry
+ * (`ALL_CARD_BY_ID`, Batch 3A/3B, Batch 4A1/4B1/4B2).
+ */
+export function getAnyKnownCardDef(cardId: string): AnyUpgradeCardDef | undefined {
+  if (typeof cardId !== 'string') {
+    return undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, cardId)) {
+    return ALL_CARD_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId)) {
+    return BATCH3A_CARD_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)) {
+    return BATCH3B_CARD_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, cardId)) {
+    return BATCH4B1_CARD_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, cardId)) {
+    return BATCH4B2_CARD_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, cardId)) {
+    return BATCH4A1_CARD_BY_ID[cardId];
+  }
+  return undefined;
+}
+
+/**
  * Read-only archetype / visual / synergy metadata for the 20 baseline cards (#01–#20),
  * dynamically deriving every `oneLiner` and `rarity` from `CARD_BY_ID` to stay drift-free
  * across balance branches without mutating src/data/cards.ts.

@@ -18088,4 +18088,181 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       rs.events.emit('shutdown');
     }
   });
+
+  it('63. [Audit cd9072b4 P1 & P2-1] bottom-bar chorded LMB preserves active highway RMB cooling, [M] RMB resets cool-hold, and active-aim desktop cancel clears suppressRightCoolUntilRelease', () => {
+    type Audit63Access = SceneTestAccess & {
+      activePointerIds: Set<number>;
+      pillPointerCaptured: boolean;
+      pointerDownLeft: boolean;
+      pointerDownRight: boolean;
+      suppressRightCoolUntilRelease: boolean;
+      aimX: number;
+      aimY: number;
+    };
+    const makeMouseBtnPointer = (
+      x: number,
+      y: number,
+      button: number,
+      leftDown: boolean,
+      rightDown: boolean,
+      id = 0,
+    ): PointerStub => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown: leftDown || rightDown,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+
+    // Part A (P1): Holding highway RMB + chorded LMB click on bottom-bar throttle [-] (269, 933) or gap (160, 933)
+    // MUST keep pointerDownRight=true & suppressRightCoolUntilRelease=false through LMB release & highway move
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as Audit63Access;
+    try {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.ashers.length = 0;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+
+      // Press highway RMB -> active manual cooling
+      s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+
+      // Chorded LMB click on bottom-bar throttle [-] (269, 933) while RMB remains held
+      s.input.emit('pointerdown', makeMouseBtnPointer(269, 933, 0, true, true, 0));
+      expect(
+        s.pointerDownRight,
+        'bottom-bar throttle [-] chorded LMB MUST NOT kill active highway RMB manual cooling',
+      ).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+
+      s.input.emit('pointerup', makeMouseBtnPointer(269, 933, 0, false, true, 0));
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      // Chorded LMB click on bottom-bar gap (160, 933) while RMB remains held
+      s.input.emit('pointerdown', makeMouseBtnPointer(160, 933, 0, true, true, 0));
+      expect(
+        s.pointerDownRight,
+        'bottom-bar gap chorded LMB MUST NOT kill active highway RMB manual cooling',
+      ).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+      s.input.emit('pointerup', makeMouseBtnPointer(160, 933, 0, false, true, 0));
+      s.input.emit('pointermove', makeMouseBtnPointer(310, 380, 2, false, true, 0));
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.aimX).toBe(310);
+      expect(s.aimY).toBe(380);
+
+      // Release RMB -> clean teardown & flush queued throttle [-] delta from Part A
+      s.input.emit('pointerup', makeMouseBtnPointer(310, 380, 2, false, false, 0));
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+      scene.update(80, 30);
+      expect(s.sim.turret.throttleTier).toBe(1);
+    } finally {
+      s.events.emit('shutdown');
+    }
+
+    // Part A2 (P1 companion hygiene): RMB click on [M] pill (411, 933) immediately resets partial manualCoolHoldMs
+    const mPillScene = new AshtideScene();
+    mPillScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    mPillScene.create();
+    const ms = mPillScene as unknown as Audit63Access;
+    try {
+      ms.bannerTimerMs = 0;
+      ms.sim.phase = 'combat';
+      ms.sim.tide = 2;
+      ms.sim.ashers.length = 0;
+      ms.sim.turret.throttleTier = 2;
+      ms.sim.turret.heat = ms.sim.turret.spec.maxHeat * 0.92;
+      ms.sim.turret.overheated = false;
+      mPillScene.update(50, 50);
+      expect(ms.onboardingFlow.isThermalRescueActive()).toBe(true);
+      ms.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        ms.sim.ashers.length = 0;
+        ms.sim.turret.heat = ms.sim.turret.spec.maxHeat * 0.85;
+        ms.sim.turret.overheated = false;
+        mPillScene.update(t, dt);
+        t += dt;
+      }
+      expect(ms.onboardingFlow.isThermalRescueActive()).toBe(true);
+      expect((ms.onboardingFlow as unknown as { manualCoolHoldMs: number }).manualCoolHoldMs).toBeGreaterThanOrEqual(
+        180,
+      );
+      // Right-click [M] pill suppresses RMB cooling -> partial 180ms cool hold MUST reset immediately
+      ms.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 2, false, true, 0));
+      expect(ms.pointerDownRight).toBe(false);
+      expect(ms.suppressRightCoolUntilRelease).toBe(true);
+      expect(
+        (ms.onboardingFlow as unknown as { manualCoolHoldMs: number }).manualCoolHoldMs,
+        '[M] pill RMB suppression MUST immediately reset partial manualCoolHoldMs before pointerup',
+      ).toBe(0);
+      ms.input.emit('pointerup', makeMouseBtnPointer(411, 933, 2, false, false, 0));
+      // Re-hold highway RMB for 100ms (< 250ms): MUST stay active (not 180+100=280ms)
+      ms.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      for (const dt of [50, 50]) {
+        ms.sim.ashers.length = 0;
+        ms.sim.turret.heat = ms.sim.turret.spec.maxHeat * 0.85;
+        ms.sim.turret.overheated = false;
+        mPillScene.update(t, dt);
+        t += dt;
+      }
+      expect(ms.onboardingFlow.isThermalRescueActive()).toBe(true);
+      ms.input.emit('pointerup', makeMouseBtnPointer(270, 420, 2, false, false, 0));
+    } finally {
+      ms.events.emit('shutdown');
+    }
+
+    // Part B (P2-1): Desktop RMB on [M] pill followed by active touch aim finger, then desktop
+    // pointercancel / window.pointercancel MUST clear BOTH pointerDownRight AND suppressRightCoolUntilRelease
+    for (const cancelVia of ['phaser', 'window'] as const) {
+      const cancelScene = new AshtideScene();
+      cancelScene.create();
+      const cs = cancelScene as unknown as Audit63Access;
+      try {
+        cs.bannerTimerMs = 0;
+        cs.sim.phase = 'combat';
+        // 1. Desktop RMB on [M] pill sets suppressRightCoolUntilRelease=true & registers activePointerId=61
+        cs.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 2, false, true, 61));
+        expect(cs.suppressRightCoolUntilRelease).toBe(true);
+        // 2. Touch aim finger (id=71) becomes active while desktop pointer 61 is still down
+        cs.input.emit('pointerdown', makePointer(71, 270, 460, true, true, 71));
+        expect(cs.touchTracker.isAimPointerActive()).toBe(true);
+        expect(cs.suppressRightCoolUntilRelease).toBe(true);
+        // 3. Cancel desktop pointer 61 while touch aim stays active
+        if (cancelVia === 'phaser') {
+          cs.input.emit('pointercancel', makeMouseBtnPointer(411, 933, 2, false, false, 61));
+        } else {
+          emitWindowEvent('pointercancel', { pointerId: 61, pointerType: 'mouse' });
+        }
+        expect(cs.touchTracker.isAimPointerActive()).toBe(true);
+        expect(cs.pointerDownRight).toBe(false);
+        expect(
+          cs.suppressRightCoolUntilRelease,
+          `desktop ${cancelVia} pointercancel during active touch aim MUST clear suppressRightCoolUntilRelease`,
+        ).toBe(false);
+      } finally {
+        cs.events.emit('shutdown');
+      }
+    }
+  });
 });

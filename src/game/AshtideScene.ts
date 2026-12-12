@@ -20,8 +20,7 @@ import {
   type RunEndAudioOutcome,
 } from '../audio/index.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID, type AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
-import { CARD_BY_ID } from '../data/cards.ts';
-import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import { EXPANSION_CARD_BY_ID, getAnyKnownCardDef } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -11414,11 +11413,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const visualMeta = getCardVisualMeta(ev.cardId);
-    const cardDef = Object.prototype.hasOwnProperty.call(CARD_BY_ID, ev.cardId)
-      ? CARD_BY_ID[ev.cardId]
-      : Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, ev.cardId)
-        ? EXPANSION_CARD_BY_ID[ev.cardId]
-        : undefined;
+    const cardDef = getAnyKnownCardDef(ev.cardId);
 
     const rawRarity = captured?.rarity ?? visualMeta?.rarity ?? cardDef?.rarity;
     const rarity: CardAudioRarity =
@@ -15790,6 +15785,7 @@ export class AshtideScene extends Phaser.Scene {
         this.toggleMusicMute();
         this.suppressRightCoolUntilRelease = true;
         this.pointerDownRight = false;
+        this.resetManualCoolHoldIfReleased();
         if (!keepLiveDesktopAim && !this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.heldDesktopAimPointerId = null;
@@ -16013,9 +16009,14 @@ export class AshtideScene extends Phaser.Scene {
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
-          if (!wasTouch && pointer.rightButtonDown()) {
+          if (
+            !wasTouch &&
+            pointer.rightButtonDown() &&
+            (!isLeftClick || !this.pointerDownRight)
+          ) {
             this.suppressRightCoolUntilRelease = true;
             this.pointerDownRight = false;
+            this.resetManualCoolHoldIfReleased();
           }
         }
         return;
@@ -16706,6 +16707,7 @@ export class AshtideScene extends Phaser.Scene {
         this.aimY = pt.y;
         if (!wasTouch) {
           this.pointerDownRight = false;
+          this.suppressRightCoolUntilRelease = false;
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
@@ -17064,6 +17066,7 @@ export class AshtideScene extends Phaser.Scene {
             this.aimY = pt.y;
             if (pType !== 'touch' && !wasTouchOwned) {
               this.pointerDownRight = false;
+              this.suppressRightCoolUntilRelease = false;
             }
             this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
             this.resetManualCoolHoldIfReleased();
