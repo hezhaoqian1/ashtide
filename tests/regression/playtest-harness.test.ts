@@ -17,6 +17,7 @@ import {
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
 import {
+  computeEffectiveMissingTenPctForAdrenaline,
   computeSurvivalFireRateMultExpansion,
   getCryoHotFireRateMultExpansion,
 } from '../../src/sim/cardsExpansion.ts';
@@ -47,6 +48,7 @@ import {
   THROTTLE_TIERS,
   TURRET_X,
   TURRET_Y,
+  resolveEffectiveKnockbackResist,
 } from '../../src/sim/constants.ts';
 import {
   computeFlareSkitterPounceSpeedMult,
@@ -159,6 +161,8 @@ function makeAsher(overrides: Partial<TelemetryAsherSnapshot> = {}): TelemetryAs
     shield: overrides.shield ?? 0,
     telegraphKind: overrides.telegraphKind ?? null,
     flashing: overrides.flashing ?? false,
+    ...(overrides.eliteAffix !== undefined ? { eliteAffix: overrides.eliteAffix } : {}),
+    ...(overrides.snareTicksLeft !== undefined ? { snareTicksLeft: overrides.snareTicksLeft } : {}),
     ...(overrides.invulnerable !== undefined ? { invulnerable: overrides.invulnerable } : {}),
     ...(overrides.summonerBossId !== undefined ? { summonerBossId: overrides.summonerBossId } : {}),
     ...(overrides.shieldTetherActive !== undefined
@@ -233,7 +237,7 @@ function makeSampleRunReport(overrides?: {
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],
-    peakConcurrentByTide: { '1': 12, '5': 18 },
+    peakConcurrentByTide: { '1': 12 },
     tideTimeline: [
       {
         tide: 1,
@@ -277,6 +281,19 @@ function makeSampleRunReport(overrides?: {
     defaultWallDurationMs,
     Math.max(gameplay.combatFrames > 0 ? gameplay.combatFrames * 2 + 500 : 0, 11800),
   );
+  const effectiveShotStartTide =
+    typeof gameplay.startTide === 'number' &&
+    Number.isSafeInteger(gameplay.startTide) &&
+    gameplay.startTide >= 2
+      ? gameplay.startTide
+      : 1;
+  const effectiveFinalShotTide = Math.max(gameplay.finalTide, effectiveShotStartTide);
+  const effectiveFinalShotPhase =
+    gameplay.outcome === 'defeat'
+      ? 'defeat'
+      : gameplay.outcome === 'victory'
+        ? 'victory'
+        : 'combat';
   return {
     schemaVersion: 1,
     timestampIso: '2026-11-30T00:00:00.000Z',
@@ -368,11 +385,11 @@ function makeSampleRunReport(overrides?: {
       cdpPostGcStartMb: 38,
       cdpPostGcStartFrame: 0,
       cdpPostGcEndMb: 39,
-      cdpPostGcEndFrame: 32000,
+      cdpPostGcEndFrame: gameplay.renderedFrames,
       cdpRetainedDeltaMb: 1,
       cdpHeapTimeline: [
-        { frame: 600, tide: 1, usedMb: 40 },
-        { frame: 1200, tide: 1, usedMb: 41 },
+        { frame: 0, tide: effectiveShotStartTide, usedMb: 38 },
+        { frame: gameplay.renderedFrames, tide: effectiveFinalShotTide, usedMb: 39 },
       ],
       heapSummarySource: 'performance_memory',
       heapSummary: {
@@ -382,9 +399,9 @@ function makeSampleRunReport(overrides?: {
         slopeMbPer1kFrames: null,
       },
       cdpHeapSummary: {
-        startMb: 40,
-        peakMb: 41,
-        endMb: 41,
+        startMb: 38,
+        peakMb: 39,
+        endMb: 39,
         slopeMbPer1kFrames: null,
       },
     },
@@ -392,11 +409,20 @@ function makeSampleRunReport(overrides?: {
       {
         key: 'early-combat',
         path: 'D:\\learn-data\\.tmp\\early-combat.png',
-        frame: 180,
-        tick: 180,
-        tide: 1,
+        frame: Math.min(180, gameplay.renderedFrames),
+        tick: Math.min(180, gameplay.finalTick),
+        tide: effectiveShotStartTide,
         phase: 'combat',
         bytes: 48_000,
+      },
+      {
+        key: 'final',
+        path: 'D:\\learn-data\\.tmp\\final.png',
+        frame: gameplay.renderedFrames,
+        tick: gameplay.finalTick,
+        tide: effectiveFinalShotTide,
+        phase: effectiveFinalShotPhase,
+        bytes: 52_000,
       },
     ],
     consoleErrors: overrides?.consoleErrors ?? [],
@@ -1366,11 +1392,12 @@ describe('Playtest Harness Regression Suite', () => {
       expect(createViteQaConfig('0').server.port).toBe(0);
       expect(createViteQaConfig('0').server.strictPort).toBe(false);
       expect(createViteQaConfig('not-a-port').server.port).toBe(16786);
-      expect(viteQaConfig.server.host).toBe('127.0.0.1');
-      expect(viteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
-      expect(viteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
-      expect(viteQaConfig.preview.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
-      expect(viteQaConfig.preview.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      const resolvedViteQaConfig = viteQaConfig();
+      expect(resolvedViteQaConfig.server.host).toBe('127.0.0.1');
+      expect(resolvedViteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(resolvedViteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      expect(resolvedViteQaConfig.preview.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(resolvedViteQaConfig.preview.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
     });
   });
 
@@ -3546,7 +3573,11 @@ describe('Playtest Harness Regression Suite', () => {
       const boundaryEndEvt = boundaryBox.notifications.find((n) => n['type'] === 'end-phase-enter');
       expect(boundaryEndEvt).toBeDefined();
       expect(boundaryEndEvt?.['frame']).toBe(9);
-      expect(boundaryBox.getResult().heapTimeline).toEqual([{ frame: 9, usedMb: 30 }]);
+      // [R73-4] end-phase-enter frame parity (9) stays intact while warmup/0-measured-frame defeat
+      // must NOT leak pre-measurement boot heap into heapTimeline/heapSamplesMb.
+      const boundaryRes = boundaryBox.getResult();
+      expect(boundaryRes.heapTimeline).toEqual([]);
+      expect(boundaryRes.heapSamplesMb).toEqual([]);
 
       // Case C (P1-2): defeat inside warmup (warmupFrames=10, defeat on frame 5, 60-frame settle)
       const earlyBox = createHarnessSandbox({
@@ -3587,8 +3618,10 @@ describe('Playtest Harness Regression Suite', () => {
       expect(earlyEndEvt).toBeDefined();
       expect(earlyEndEvt?.['frame']).toBe(4);
       expect(Number(earlyEndEvt?.['frame'])).toBeLessThanOrEqual(earlyRes.renderedFrames);
-      expect(earlyRes.heapTimeline).toEqual([{ frame: 4, usedMb: 32 }]);
-      expect(earlyRes.heapSamplesMb).toEqual([32]);
+      // [R73-4] end-phase-enter frame parity (4) stays intact while warmup/0-measured-frame defeat
+      // must NOT leak pre-measurement boot heap into heapTimeline/heapSamplesMb.
+      expect(earlyRes.heapTimeline).toEqual([]);
+      expect(earlyRes.heapSamplesMb).toEqual([]);
     });
 
     it('[R30-1] browser-harness waits through 793ec6b 3-act T20 Grand Climax Outro (210 outro + 56 roll = 266 frames) on BOTH full run and ?tide=20 dev-jump', () => {
@@ -6198,7 +6231,8 @@ describe('Playtest Harness Regression Suite', () => {
         [makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 300, hp: 70, maxHp: 100 })],
         ['ballistics-gravity-tether'],
       );
-      expect(snaredAim.aimY).toBeCloseTo(312.075, 1);
+      // [R65-3] ash-dragger (speed=34.5, kbResist=0.2) under SSOT 0.35x tether: 1 - 0.65 * (1 - 0.1) = 0.415 -> 300 + 34.5 * 0.415 * 0.5 = 307.15875
+      expect(snaredAim.aimY).toBeCloseTo(300 + 34.5 * 0.415 * 0.5, 2);
 
       // 30 enemies: 28 isolated far apart, plus 2 tight enemies 100px apart (both within BLAST_RADIUS=70 of midpoint)
       const crowd: TelemetryAsherSnapshot[] = [];
@@ -7522,7 +7556,7 @@ describe('Playtest Harness Regression Suite', () => {
   describe('16. R28 4-Category Red-Team Audit Regression Tests (D1.1-D4.3)', () => {
     const bot = createBotPolicyRuntime(readLiveBotCardConstants());
 
-    it('[D1.1 / R39-3] chassis-cold-bore-chamber avoids >62% Tier-0 starvation in normal combat and pivots into Redline under post-9a33893 Ashencrown Law 3 (+50%)', () => {
+    it('[D1.1 / R39-3 / #304] chassis-cold-bore-chamber avoids >62% Tier-0 starvation in normal combat and stays in <=coldThreshold cold-bore window under #304 Ashencrown Law 3 (+50% stacks to 2.235x)', () => {
       for (const turretId of ['ridgebreaker', 'mawbore', 'ashlance'] as const) {
         const normalTrial = runRealSimThrottleTrial({
           turretId,
@@ -7537,8 +7571,9 @@ describe('Playtest Harness Regression Suite', () => {
         ).toBeLessThanOrEqual(0.62);
       }
 
-      // Live post-9a33893 / Commit 5B math: Ashencrown Phase 3 Law 3 (+50% hot bonus) makes Redline
-      // (1.45 * 1.50 * 0.74 = 1.6095x) strictly beat Cold-Bore <=25% (1.46x), so bot pivots into Redline!
+      // [#304 Core Slice J] Cold-Bore <=coldThreshold now ALSO qualifies for Ashencrown P3 Law 3 (+50%):
+      // Cold-Bore (1.49 * 1.50 = 2.235x + 35% shred) strictly beats Redline (1.45 * 1.50 * 0.73 = 1.58775x),
+      // so tactical preserves cold-bore discipline in P3 instead of abandoning cold-bore for Redline.
       const coldBoreEff = UPGRADE_CARDS.find(
         (c) => c.id === 'chassis-cold-bore-chamber',
       )?.ruleHook.effects.find((e) => e.kind === 'cold_bore_burst');
@@ -7548,8 +7583,8 @@ describe('Playtest Harness Regression Suite', () => {
       const phase3Law = bossDef.phases.find((p) => p.phaseIndex === 3)?.ruleOverride;
       expect(phase3Law?.kind).toBe('redline_brinkmanship');
       if (coldBoreEff?.kind === 'cold_bore_burst' && phase3Law?.kind === 'redline_brinkmanship') {
-        expect(1.45 * (1 + phase3Law.hotDamageBonusRatio) * coldBoreEff.hotDamageMultiplier).toBeGreaterThan(
-          coldBoreEff.coldDamageMultiplier,
+        expect(coldBoreEff.coldDamageMultiplier * (1 + phase3Law.hotDamageBonusRatio)).toBeGreaterThan(
+          1.45 * (1 + phase3Law.hotDamageBonusRatio) * coldBoreEff.hotDamageMultiplier,
         );
       }
       const def = TURRET_BY_ID.ridgebreaker;
@@ -7582,10 +7617,19 @@ describe('Playtest Harness Regression Suite', () => {
       boss.entranceComplete = true;
       expect(getActiveTidebringerRuleOverride(sim)?.kind).toBe('redline_brinkmanship');
 
+      const coldRatioLimit =
+        coldBoreEff?.kind === 'cold_bore_burst' ? coldBoreEff.coldThreshold / 100 : 0.28;
+      const coldDmgMult =
+        coldBoreEff?.kind === 'cold_bore_burst' ? coldBoreEff.coldDamageMultiplier : 1.49;
+      const law3Mult =
+        phase3Law?.kind === 'redline_brinkmanship' ? 1 + phase3Law.hotDamageBonusRatio : 1.5;
+
       let overheats = 0;
       let prevOvh = false;
       let totalShots = 0;
+      let coldShots = 0;
       let redlineShots = 0;
+      let law3ColdEmpoweredShots = 0;
       for (let i = 0; i < 600; i += 1) {
         boss.x = TURRET_X;
         boss.y = 220;
@@ -7632,6 +7676,7 @@ describe('Playtest Harness Regression Suite', () => {
               : sim.turret.throttleTier;
         const heatBefore = sim.turret.heat;
         const shotsBefore = sim.turret.shotsFired;
+        const nextEntityIdBefore = sim.nextEntityId;
         stepSim(sim, {
           aimX: TURRET_X,
           aimY: 220,
@@ -7640,7 +7685,26 @@ describe('Playtest Harness Regression Suite', () => {
         });
         if (sim.turret.shotsFired > shotsBefore) {
           totalShots += 1;
-          if (heatBefore / sim.turret.spec.maxHeat >= 0.7) {
+          const heatRatioBeforeShot = heatBefore / sim.turret.spec.maxHeat;
+          if (heatRatioBeforeShot <= coldRatioLimit + 1e-6) {
+            coldShots += 1;
+            const spawnedProj = sim.projectiles.find((p) => p.id >= nextEntityIdBefore);
+            expect(spawnedProj, `shot ${totalShots} should spawn a live projectile`).toBeDefined();
+            if (spawnedProj) {
+              const expectedDmg =
+                sim.turret.spec.damage *
+                (spawnedProj.isCrit ? sim.turret.spec.critMultiplier : 1) *
+                coldDmgMult *
+                law3Mult;
+              expect(
+                spawnedProj.inLaw3Hot,
+                `[#304] cold-bore shot at ${(heatRatioBeforeShot * 100).toFixed(1)}% heat must qualify for Law 3 (+50%)`,
+              ).toBe(true);
+              expect(spawnedProj.damage).toBeCloseTo(expectedDmg, 3);
+              law3ColdEmpoweredShots += 1;
+            }
+          }
+          if (heatRatioBeforeShot >= 0.7) {
             redlineShots += 1;
           }
         }
@@ -7649,9 +7713,14 @@ describe('Playtest Harness Regression Suite', () => {
       }
       expect(overheats).toBe(0);
       expect(totalShots).toBeGreaterThanOrEqual(8);
-      // [R39-3 / R46-5] Post-9a33893 / Commit 5B Ashencrown Law 3 (+50% hot bonus): Redline (1.45*1.50*0.74 = 1.6095x)
-      // beats Cold-Bore (1.46x), so tactical bypasses <=25% clamp and cruises in Redline cleanly.
-      expect(redlineShots / totalShots).toBeGreaterThanOrEqual(0.5);
+      // [#304 Core Slice J] Keep firing inside <=coldThreshold window (earning 1.49 * 1.50 = 2.235x Law 3 bonus),
+      // never abandoning cold-bore to climb into Redline.
+      expect(
+        coldShots / totalShots,
+        `[#304] expected >=75% cold-bore shots in Ashencrown P3 (got ${coldShots}/${totalShots})`,
+      ).toBeGreaterThanOrEqual(0.75);
+      expect(redlineShots, '[#304] #07 must not abandon cold-bore into Redline during Ashencrown P3').toBe(0);
+      expect(law3ColdEmpoweredShots).toBe(coldShots);
 
       // [P2-1] Cold-bore branch MUST still hold fire on imminent overheat when currentTier > 0 && !canEmitShift
       const blockedCtrl = bot.createControllerState();
@@ -12679,7 +12748,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeLessThanOrEqual(2);
     });
 
-    it('[R39-3] bypasses #07 cold-bore <25% clamp during Ashencrown P3 Law 3 (+50% Redline beats 1.46x cold-bore)', () => {
+    it('[R39-3 / #304 / R69-3] preserves #07 cold-bore <=coldThreshold discipline during Ashencrown P3 Law 3 (<50% dead zone incl. lunge_surge/simY=750) while honoring non-P3 & >=50% crisis overrides', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const ctrl = bot.createControllerState();
       ctrl.lastObservedTier = 1;
@@ -12692,6 +12761,7 @@ describe('Playtest Harness Regression Suite', () => {
         simX: 270,
         simY: 420,
       });
+      // At heat=35% (> coldBoreT1DownThreshold=34%) in Tier 1, must step down to cool instead of climbing into Redline
       const p3Dec = bot.decideThrottleAction(
         'tactical',
         'ashrain',
@@ -12708,13 +12778,34 @@ describe('Playtest Harness Regression Suite', () => {
         ctrl,
         ['chassis-cold-bore-chamber'],
       );
-      expect(p3Dec.holdFire, 'must not hold RMB to cool <25% during Ashencrown P3 Law 3 (+50%)').toBe(false);
-      expect(p3Dec.action, 'must climb into Redline during Ashencrown P3 Law 3 (+50%)').toBe('up');
+      expect(p3Dec.action, '[#304] must step down from T1 to cool back into #07 cold window during Ashencrown P3').toBe('down');
 
-      // During Ashencrown P3 Redline combat, crit/kill hitstop must NOT trigger Cold-Bore holdFireDuringHitstop
+      // At heat=30% (> coldBoreHoldStart=27.5%) in Tier 0, must hold RMB to cool back <= coldThreshold
+      const holdCtrl = bot.createControllerState();
+      holdCtrl.lastObservedTier = 0;
+      holdCtrl.lastHeatRatio = 0.3;
+      const p3HoldDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 502,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [ashenP3],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        holdCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(p3HoldDec.holdFire, '[#304] must hold RMB above coldThreshold during normal Ashencrown P3 combat').toBe(true);
+
+      // During Ashencrown P3 hitstop above coldBoreHoldStart, must preserve cold-bore RMB discipline
       const p3HsCtrl = bot.createControllerState();
-      p3HsCtrl.lastObservedTier = 1;
-      p3HsCtrl.lastHeatRatio = 0.75;
+      p3HsCtrl.lastObservedTier = 0;
+      p3HsCtrl.lastHeatRatio = 0.3;
       p3HsCtrl.lastHoldFire = false;
       const p3HsDec = bot.decideThrottleAction(
         'tactical',
@@ -12727,12 +12818,133 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 100,
           hasEngageable: true,
           ashers: [ashenP3],
-          turret: { heat: 75, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
         },
         p3HsCtrl,
         ['chassis-cold-bore-chamber'],
       );
-      expect(p3HsDec.holdFire, 'hitstop at 75% Redline during Ashencrown P3 must NOT pause RMB for Cold-Bore').toBe(false);
+      expect(p3HsDec.holdFire, '[#304] hitstop at 30% during normal Ashencrown P3 must hold RMB for #07 cold-bore').toBe(true);
+
+      // [R69-3] Ashencrown P3 Law 3 (<50% heat dead zone): lunge_surge & simY=750 MUST hold RMB on both active & hitstop
+      // to drop <=28% (2.7565x effective dmg vs 1.00x dead zone; verified +106%-+144% DPS in 60Hz stepSim Section 53).
+      const ashenP3Lunge = makeAsher({
+        id: 991,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: 270,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      const interruptActive = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 510,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [ashenP3Lunge],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        bot.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(interruptActive.holdFire, '[R69-3] Ashencrown P3 heat=30 lunge_surge must holdFire out of (28%, 48%] dead zone').toBe(true);
+      const interruptHs = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 511,
+          tide: 20,
+          hitstopMs: 40,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [ashenP3Lunge],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        bot.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(interruptHs.holdFire, '[R69-3] Ashencrown P3 heat=30 lunge_surge hitstop must holdFire out of (28%, 48%] dead zone').toBe(true);
+
+      const ashenP3Wall = makeAsher({
+        id: 991,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: 270,
+        simY: 750,
+      });
+      const wallActive = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 512,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [ashenP3Wall],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        bot.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(wallActive.holdFire, '[R69-3] Ashencrown P3 heat=30 simY=750 must holdFire out of (28%, 48%] dead zone').toBe(true);
+
+      // Emergency crisis overrides remain intact for non-P3 lunge_surge / wall breach and P3 >=50% Law 3 hot zone
+      const nonP3Lunge = makeAsher({
+        id: 992,
+        kind: 'tidebringer-breachfang',
+        isBoss: true,
+        formIndex: 2,
+        simX: 270,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 513,
+            tide: 15,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [nonP3Lunge],
+            turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        '[R69-3] non-P3 lunge_surge interrupt still overrides #07 holdFire',
+      ).toBe(false);
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 514,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [ashenP3Wall],
+            turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        '[R69-3] Ashencrown P3 wall-breach at heat=55 (>=50% Law 3 hot zone) still overrides #07 holdFire',
+      ).toBe(false);
     });
 
     it('[R39-4] scores post-Commit-4G tuning-cooling-fins (+1.7%/+4) above barrel-rifling on heavy-heat turrets', () => {
@@ -14121,17 +14333,43 @@ describe('Playtest Harness Regression Suite', () => {
         ),
         'tidereel #31 (70) must rank below shrapnel-deathburst (74) in pure rule_card pool under Q7 R2',
       ).toBe(1);
+      // [R41-A3 / R68-5] Under Q7 R2, ashrain/mawbore #31 (48) sits in (46, 56): below mawbore slag-mine-stake (56)
+      // and ashrain survival-aegis-discharge (64), while above survival-reactive-counterbarrage (46) & full-HP #17 (38).
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'mawbore',
+          [
+            { id: 'ballistics-casing-bypass', name: '破壳穿芯弹', kind: 'rule_card' },
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+        'mawbore #31 (48) must rank below slag-mine-stake (56) under Q7 R2',
+      ).toBe(1);
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
           'ashrain',
           [
             { id: 'ballistics-casing-bypass', name: '破壳穿芯弹', kind: 'rule_card' },
-            { id: 'tide-armor-salvage-bounty', name: '碎甲充能赏金', kind: 'rule_card' },
+            { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
           ],
           baseCtx,
         ),
-        'ashrain #31 (48) must rank below armor-salvage-bounty (52) under Q7 R2',
+        'ashrain #31 (48) must rank below survival-aegis-discharge (64) under Q7 R2',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'survival-reactive-counterbarrage', name: '受击反制齐射', kind: 'rule_card' },
+            { id: 'ballistics-casing-bypass', name: '破壳穿芯弹', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+        'ashrain #31 (48) must outrank survival-reactive-counterbarrage (46) under Q7 R2',
       ).toBe(1);
     });
 
@@ -14698,9 +14936,31 @@ describe('Playtest Harness Regression Suite', () => {
         'cinderlob + custom #57 tether anchor lead must use 0.70s',
       ).toBeCloseTo(320 + 93 * 0.7, 1);
 
-      // (3) Boss interrupt lead
-      const lungeBoss = makeAsher({
+      // (3) Boss interrupt lead: marching Veilcaster P3 ranged_barrage advances during telegraph (propagates +0.20s fuse),
+      //     while stationary bracing lunge_surge Boss applies 0px lead ([R65-3]).
+      const marchingBarrageBoss = makeAsher({
         id: 4313,
+        kind: 'tidebringer-veilcaster',
+        name: '执潮者·灰幕',
+        isBoss: true,
+        formIndex: 3,
+        simX: 270,
+        simY: 400,
+        hp: 1800,
+        maxHp: 2100,
+        telegraphKind: 'ranged_barrage',
+      });
+      const baseBossAimY = customBot.decideAim('tactical', 'cinderlob', [marchingBarrageBoss], []).aimY;
+      const stakeBossAimY = customBot.decideAim(
+        'tactical',
+        'cinderlob',
+        [marchingBarrageBoss],
+        ['ballistics-slag-mine-stake'],
+      ).aimY;
+      expect(stakeBossAimY - baseBossAimY).toBeGreaterThan(5.0);
+
+      const lungeBoss = makeAsher({
+        id: 4314,
         kind: 'tidebringer-breachfang',
         name: '执潮者·蚀壁',
         isBoss: true,
@@ -14711,14 +14971,10 @@ describe('Playtest Harness Regression Suite', () => {
         maxHp: 2100,
         telegraphKind: 'lunge_surge',
       });
-      const baseBossAimY = customBot.decideAim('tactical', 'cinderlob', [lungeBoss], []).aimY;
-      const stakeBossAimY = customBot.decideAim(
-        'tactical',
-        'cinderlob',
-        [lungeBoss],
-        ['ballistics-slag-mine-stake'],
-      ).aimY;
-      expect(stakeBossAimY - baseBossAimY).toBeGreaterThan(5.0);
+      expect(customBot.decideAim('tactical', 'cinderlob', [lungeBoss], []).aimY).toBeCloseTo(400, 2);
+      expect(
+        customBot.decideAim('tactical', 'cinderlob', [lungeBoss], ['ballistics-slag-mine-stake']).aimY,
+      ).toBeCloseTo(400, 2);
 
       // (4) #30 vacuumSlipstreamHeatMult dynamic scaling
       const baseH = customBot.computeEffectiveHeatPerShot('ashlance', [], 124, 124, 0, 0.75);
@@ -19706,7 +19962,7 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R49-2 / R49-9] registers all 5 Batch 3A cards in KNOWN_RULE_CARD_IDS, 50-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
+    it('[R49-2 / R49-9 / R14-AUD-1] registers all Batch 3A & Batch 3B cards in KNOWN_RULE_CARD_IDS, 50-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
@@ -19714,17 +19970,45 @@ describe('Playtest Harness Regression Suite', () => {
       const expectedConflicts = buildCardConflictMap(fullCatalog);
       const expectedExcluded = buildCardExcludedTurretsMap(fullCatalog);
 
-      // All 5 Batch 3A cards in KNOWN_RULE_CARD_IDS
-      for (const card of BATCH3A_EXPANSION_CARDS) {
+      // All 5 Batch 3A + 5 Batch 3B cards in KNOWN_RULE_CARD_IDS
+      for (const card of [...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS]) {
         expect(liveBot.KNOWN_RULE_CARD_IDS, `missing ${card.id}`).toContain(card.id);
         expect(defaultBot.KNOWN_RULE_CARD_IDS, `default missing ${card.id}`).toContain(card.id);
       }
 
-      // 45-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
+      // 50-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
       expect(liveConsts.cardConflicts).toEqual(expectedConflicts);
       expect(defaultBot.CARD_CONSTANTS.cardConflicts).toEqual(expectedConflicts);
       expect(liveConsts.cardExcludedTurrets).toEqual(expectedExcluded);
       expect(defaultBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual(expectedExcluded);
+
+      // [R14-AUD-1 / P2] Batch 3B conflict & turret-exclusion enforcement in liveBot + defaultBot against 10-pt sentinel
+      for (const bot of [liveBot, defaultBot] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ashrain',
+            [
+              { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: ['chassis-overheat-blast'] },
+          ),
+          '[R14-AUD-1] #25 slag-bleed-cooler must lose to 10-pt sentinel when #04 overheat-blast is owned',
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ridgebreaker',
+            [
+              { id: 'chassis-choke-bore-sabot', name: '缩膛收束套', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: [] },
+          ),
+          '[R14-AUD-1] #32 choke-bore-sabot must lose to 10-pt sentinel on excluded turret ridgebreaker',
+        ).toBe(1);
+      }
 
       // Blank-VM key-set parity without hardcoded length
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
@@ -23990,29 +24274,29 @@ describe('Playtest Harness Regression Suite', () => {
       expect(bossAllowed.action, 'Boss interrupt up->up at elapsed=4t must be allowed').toBe('up');
     });
 
-    it('[R54-4] applies #11 ballistics-gravity-tether 0.7x snare lead only on hit/damaged targets (unhit fresh spawns keep 1.0x) and drops legacy ballistics-snare-anchor', () => {
+    it('[R54-4 / R65-3] applies #11 ballistics-gravity-tether SSOT 0.35x + kbResist snare lead only on hit/damaged targets (unhit fresh spawns keep 1.0x) and drops legacy ballistics-snare-anchor', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const tetherCards = ['ballistics-gravity-tether'];
 
-      // Fresh unhit cinder-dart keeps 1.0x speed (93 px/s -> 46.5px cinderlob lead), NOT 0.7x (65.1 px/s)
+      // Fresh unhit cinder-dart keeps 1.0x speed (93 px/s -> 46.5px cinderlob lead), NOT snared
       const unhitDart = makeAsher({ id: 5441, kind: 'cinder-dart', simX: TURRET_X, simY: 300, hp: 50, maxHp: 50 });
       expect(bot.estimateAsherWorldSpeed(unhitDart, tetherCards)).toBeCloseTo(93, 4);
       expect(bot.decideAim('tactical', 'cinderlob', [unhitDart], tetherCards).aimY).toBeCloseTo(300 + 93 * 0.5, 1);
 
-      // HP-damaged cinder-dart applies 0.7x snare discount (65.1 px/s -> 32.55px lead)
+      // HP-damaged cinder-dart (kbResist=0) applies exact 0.35x snare discount (32.55 px/s -> 16.275px lead)
       const damagedDart = makeAsher({ id: 5442, kind: 'cinder-dart', simX: TURRET_X, simY: 300, hp: 40, maxHp: 50 });
-      expect(bot.estimateAsherWorldSpeed(damagedDart, tetherCards)).toBeCloseTo(93 * 0.7, 4);
+      expect(bot.estimateAsherWorldSpeed(damagedDart, tetherCards)).toBeCloseTo(93 * 0.35, 4);
       expect(bot.decideAim('tactical', 'cinderlob', [damagedDart], tetherCards).aimY).toBeCloseTo(
-        300 + 93 * 0.7 * 0.5,
+        300 + 93 * 0.35 * 0.5,
         1,
       );
 
-      // Shield-damaged enemy with full HP also applies 0.7x snare discount when maxShield is present
+      // Shield-damaged ash-warder (kbResist=0.4) with full HP applies 1 - 0.65 * (1 - 0.2) = 0.48x snare when maxShield is present
       const shieldDamagedWarder = {
         ...makeAsher({ id: 5443, kind: 'ash-warder', simX: TURRET_X, simY: 360, hp: 72, maxHp: 72, shield: 20 }),
         maxShield: 48,
       } as TelemetryAsherSnapshot;
-      expect(bot.estimateAsherWorldSpeed(shieldDamagedWarder, tetherCards)).toBeCloseTo(28.5 * 0.7, 4);
+      expect(bot.estimateAsherWorldSpeed(shieldDamagedWarder, tetherCards)).toBeCloseTo(28.5 * 0.48, 4);
 
       // Dead legacy ID ballistics-snare-anchor must NOT apply speed scaling even on damaged enemies
       expect(bot.estimateAsherWorldSpeed(damagedDart, ['ballistics-snare-anchor'])).toBeCloseTo(93, 4);
@@ -30115,6 +30399,3487 @@ describe('Playtest Harness Regression Suite', () => {
         slagAfterReload.holdFire,
         '[R61-1 R3 Nit] #25 must seamlessly resume cool cycle RMB once barrelLockedInReload ends',
       ).toBe(true);
+    });
+  });
+
+  describe('51. R65-3/4 & R64-1/3 Bot Policy Sim Parity', () => {
+    const liveConsts = readLiveBotCardConstants();
+    const bot = createBotPolicyRuntime(liveConsts);
+
+    it('[R65-4A] clears #16 ventBarrierCycleActive and records lastVentBarrierTick on hitstop aborts with exact active-path parity', () => {
+      const quietTarget320 = [
+        makeAsher({ id: 9510, kind: 'ash-dragger', simX: TURRET_X, simY: 320, hp: 500, maxHp: 500 }),
+      ];
+      const closeTarget620 = [
+        makeAsher({ id: 9511, kind: 'ash-dragger', simX: TURRET_X, simY: 620, hp: 500, maxHp: 500 }),
+      ];
+      const parkedHexer = [
+        makeAsher({ id: 9512, kind: 'scorch-hexer', simX: TURRET_X, simY: 415, hp: 1000, maxHp: 1000 }),
+      ];
+      const earlyFlareBoss: TelemetryAsherSnapshot[] = [
+        {
+          ...makeAsher({
+            id: 9513,
+            kind: 'tidebringer-ironspine',
+            name: '执潮者 · 铁脊',
+            isBoss: true,
+            formIndex: 2,
+            telegraphKind: 'heat_flare',
+            simX: TURRET_X,
+            simY: 420,
+            hp: 4000,
+            maxHp: 4000,
+          }),
+          telegraphTicksLeft: 40,
+        } as TelemetryAsherSnapshot,
+      ];
+      const barrageBoss = [
+        makeAsher({
+          id: 9514,
+          kind: 'tidebringer-ironspine',
+          name: '执潮者 · 铁脊',
+          isBoss: true,
+          formIndex: 2,
+          telegraphKind: 'ranged_barrage',
+          simX: TURRET_X,
+          simY: 500,
+          hp: 4000,
+          maxHp: 4000,
+        }),
+      ];
+
+      const makeActiveVentCtrl = () => {
+        const c = bot.createControllerState();
+        c.lastVentTide = 6;
+        c.ventBarrierArmed = true;
+        c.ventBarrierCycleActive = true;
+        c.lastVentBarrierTick = -1000;
+        c.lastThrottleHoldFire = true;
+        c.lastThrottleHoldReason = 'vent';
+        c.lastHoldFire = true;
+        c.holdFireStartTick = 299;
+        c.holdFireStartHeatRatio = 0.58;
+        c.holdFireStartMaxAsherSimY = 320;
+        return c;
+      };
+
+      for (const [label, ashers] of [
+        ['maxAsherSimY >= 600', closeTarget620],
+        ['hasHeatFlareTelegraph', earlyFlareBoss],
+        ['hasBossInterruptTelegraph', barrageBoss],
+        ['asherHeatMargin > 0 (scorch-hexer)', parkedHexer],
+      ] as const) {
+        const hsCtrl = makeActiveVentCtrl();
+        const activeCtrl = makeActiveVentCtrl();
+
+        const hsDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 24,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [...ashers],
+            turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          hsCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [...ashers],
+            turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          activeCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+
+        expect(hsDec.holdFire, `[R65-4A] #16 hitstop abort (${label}) must release RMB`).toBe(false);
+        expect(
+          hsCtrl.ventBarrierCycleActive,
+          `[R65-4A] #16 hitstop abort (${label}) must clear ventBarrierCycleActive`,
+        ).toBe(false);
+        expect(
+          hsCtrl.lastVentBarrierTick,
+          `[R65-4A] #16 hitstop abort (${label}) must match active-path lastVentBarrierTick`,
+        ).toBe(activeCtrl.lastVentBarrierTick);
+
+        // Next tick unfreezes after the threat vanishes (e.g. killed in flight): must NOT re-enter vent cycle!
+        const unfreezeDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 301,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget320,
+            turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          hsCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+        expect(
+          hsCtrl.ventBarrierCycleActive,
+          `[R65-4A] unfreeze after ${label} hitstop abort must NOT stay in ventBarrierCycleActive`,
+        ).toBe(false);
+        expect(
+          unfreezeDec.holdFire,
+          `[R65-4A] unfreeze after ${label} hitstop abort must NOT immediately re-hold RMB`,
+        ).toBe(false);
+      }
+
+      // Positive guard: quiet hitstop with no abort condition retains ventBarrierCycleActive & holdFire=true
+      const quietCtrl = makeActiveVentCtrl();
+      const quietDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 6,
+          hitstopMs: 24,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget320,
+          turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        quietCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(quietDec.holdFire).toBe(true);
+      expect(quietCtrl.ventBarrierCycleActive).toBe(true);
+
+      // [R65-4A R2 / P2 #2] Overheated hitstop (both quiet and concurrent threat scenes):
+      // MUST clear ventBarrierCycleActive & ventBarrierArmed and NEVER mutate lastVentBarrierTick
+      // (100% parity with active-path if (turret.overheated)).
+      for (const [label, ashers] of [
+        ['overheated quiet', quietTarget320],
+        ['overheated + maxAsherSimY >= 600', closeTarget620],
+        ['overheated + scorch-hexer', parkedHexer],
+        ['overheated + heat_flare', earlyFlareBoss],
+        ['overheated + ranged_barrage', barrageBoss],
+      ] as const) {
+        const hsCtrl = makeActiveVentCtrl();
+        const activeCtrl = makeActiveVentCtrl();
+        const hsDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 24,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [...ashers],
+            turret: { heat: 100, maxHeat: 100, overheated: true, throttleTier: 1, inRedlineZone: false },
+          },
+          hsCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [...ashers],
+            turret: { heat: 100, maxHeat: 100, overheated: true, throttleTier: 1, inRedlineZone: false },
+          },
+          activeCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+
+        expect(hsDec.holdFire, `[R65-4A R2] ${label} hitstop must release RMB`).toBe(false);
+        expect(
+          hsCtrl.ventBarrierCycleActive,
+          `[R65-4A R2] ${label} hitstop must clear ventBarrierCycleActive`,
+        ).toBe(false);
+        expect(
+          hsCtrl.ventBarrierArmed,
+          `[R65-4A R2] ${label} hitstop must clear ventBarrierArmed`,
+        ).toBe(false);
+        expect(
+          hsCtrl.lastVentBarrierTick,
+          `[R65-4A R2] ${label} hitstop must NOT overwrite lastVentBarrierTick`,
+        ).toBe(-1000);
+        expect(hsCtrl.lastVentBarrierTick).toBe(activeCtrl.lastVentBarrierTick);
+      }
+    });
+
+    it('[R65-4B] prevents #12 ballistics-sniper-horizon top-spawn tunnel vision over near-wall 3-enemy piercing clusters while preserving safe-road far preference', () => {
+      const topSolo = makeAsher({ id: 9520, kind: 'ash-dragger', simX: 170, simY: 100, hp: 120, maxHp: 120 });
+
+      // (a) 3 collinear approaching draggers at simY=608/622/636 (all dist < 255px, all < 640 urgentThreshold):
+      //     both ashlance and ridgebreaker MUST aim at the near-wall 3-cluster, NOT the solo top spawn!
+      const nearWallCluster608 = [
+        makeAsher({ id: 9521, kind: 'ash-dragger', simX: 305, simY: 608, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9522, kind: 'ash-dragger', simX: 303, simY: 622, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9523, kind: 'ash-dragger', simX: 301, simY: 636, hp: 120, maxHp: 120 }),
+      ];
+      for (const tid of ['ashlance', 'ridgebreaker'] as const) {
+        const aim = bot.decideAim(
+          'tactical',
+          tid,
+          [topSolo, ...nearWallCluster608],
+          ['ballistics-sniper-horizon'],
+        );
+        expect(
+          aim.aimX,
+          `[R65-4B] ${tid}+#12 must aim at near-wall 3-cluster (simY=608..636) instead of top solo dragger`,
+        ).toBeGreaterThan(290);
+        expect(aim.aimY).toBeGreaterThanOrEqual(600);
+      }
+
+      // (b) 3 collinear near-wall draggers at simY=630/650/675 with #52 trench-baffle (urgentThreshold=680):
+      //     both ashlance and ridgebreaker MUST still pierce the near-wall 3-cluster over the top solo spawn!
+      const nearWallCluster630 = [
+        makeAsher({ id: 9524, kind: 'ash-dragger', simX: 312, simY: 630, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9525, kind: 'ash-dragger', simX: 308, simY: 650, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9526, kind: 'ash-dragger', simX: 304, simY: 675, hp: 120, maxHp: 120 }),
+      ];
+      for (const tid of ['ashlance', 'ridgebreaker'] as const) {
+        const aim = bot.decideAim(
+          'tactical',
+          tid,
+          [topSolo, ...nearWallCluster630],
+          ['ballistics-sniper-horizon', 'survival-trench-baffle'],
+        );
+        expect(
+          aim.aimX,
+          `[R65-4B] ${tid}+#12+#52 must aim at near-wall 3-cluster (simY=630..675) instead of top solo dragger`,
+        ).toBeGreaterThan(290);
+        expect(aim.aimY).toBeGreaterThanOrEqual(625);
+      }
+
+      // (c) Safe road (all simY < 560): #12 MUST still prefer far target (> SNIPER_FAR_WORLD_PX) over mid-road target!
+      const safeFar = makeAsher({ id: 9527, kind: 'ash-dragger', simX: 170, simY: 180, hp: 120, maxHp: 120 });
+      const safeMid = makeAsher({ id: 9528, kind: 'ash-dragger', simX: 370, simY: 480, hp: 120, maxHp: 120 });
+      for (const tid of ['ashlance', 'ridgebreaker'] as const) {
+        const safeAim = bot.decideAim(
+          'tactical',
+          tid,
+          [safeMid, safeFar],
+          ['ballistics-sniper-horizon'],
+        );
+        expect(
+          safeAim.aimX,
+          `[R65-4B] ${tid}+#12 on safe road (all simY<560) must still favor far >SNIPER_FAR_WORLD_PX target`,
+        ).toBeCloseTo(170, 1);
+        expect(safeAim.aimY).toBeCloseTo(180, 1);
+      }
+    });
+
+    it('[R65-3] aligns estimateAsherWorldSpeed with #11 gravity-tether SSOT 0.35x + kbResist formula, #282 R109-1 red-zone flare-skitter 0.60 kbResist floor, and 0-lead stationary/lunge_surge/wall-parked/staggered Bosses', () => {
+      const tetherEff = UPGRADE_CARDS.find((c) => c.id === 'ballistics-gravity-tether')?.ruleHook.effects.find(
+        (e) => e.kind === 'impact_snare_anchor',
+      );
+      expect(tetherEff?.kind).toBe('impact_snare_anchor');
+      const ssotSlow = tetherEff?.kind === 'impact_snare_anchor' ? tetherEff.slowSpeedMultiplier : 0.35;
+
+      // (a) [R65-3 R2 / P1 #1] Live SSOT gravityTetherSlowMult merged into BotCardConstants & readLiveBotCardConstants()
+      expect(liveConsts.gravityTetherSlowMult).toBeCloseTo(ssotSlow, 6);
+      expect(bot.CARD_CONSTANTS.gravityTetherSlowMult).toBeCloseTo(liveConsts.gravityTetherSlowMult, 6);
+      expect('GRAVITY_TETHER_CONSTANTS' in bot).toBe(false);
+      const customBot = createBotPolicyRuntime({ ...liveConsts, gravityTetherSlowMult: 0.5 });
+      expect(customBot.CARD_CONSTANTS.gravityTetherSlowMult).toBeCloseTo(0.5, 6);
+
+      const tetherCards = ['ballistics-gravity-tether'];
+      const damagedDart = makeAsher({ id: 9530, kind: 'cinder-dart', simX: TURRET_X, simY: 300, hp: 40, maxHp: 50 });
+      const damagedCarapace = makeAsher({ id: 9531, kind: 'slag-carapace', simX: TURRET_X, simY: 360, hp: 100, maxHp: 165 });
+      const damagedWarder = makeAsher({ id: 9532, kind: 'ash-warder', simX: TURRET_X, simY: 360, hp: 50, maxHp: 72 });
+      const damagedRam = makeAsher({ id: 9533, kind: 'kiln-ram', simX: TURRET_X, simY: 360, hp: 200, maxHp: 300 });
+
+      // Exact sim snare formula: 1 - (1 - rawSnareMult) * (1 - 0.5 * effectiveKbResist)
+      expect(bot.estimateAsherWorldSpeed(damagedDart, tetherCards)).toBeCloseTo(93 * 0.35, 4);
+      expect(customBot.estimateAsherWorldSpeed(damagedDart, tetherCards)).toBeCloseTo(93 * 0.5, 4);
+      // 80% kbResist slag-carapace -> 1 - 0.65 * (1 - 0.4) = 0.61 (matches src/data/cards.ts:355!)
+      expect(bot.estimateAsherWorldSpeed(damagedCarapace, tetherCards)).toBeCloseTo(24 * 0.61, 4);
+      // 40% kbResist ash-warder -> 1 - 0.65 * (1 - 0.2) = 0.48
+      expect(bot.estimateAsherWorldSpeed(damagedWarder, tetherCards)).toBeCloseTo(28.5 * 0.48, 4);
+      // 92% kbResist kiln-ram -> 1 - 0.65 * (1 - 0.46) = 0.649
+      expect(bot.estimateAsherWorldSpeed(damagedRam, tetherCards)).toBeCloseTo(24 * 0.649, 4);
+
+      // (b) #282 R109-1 red-zone flare-skitter (y>=600): 1.05x..1.35x pounce sprint + 0.60 kbResist floor
+      const preRedSkitter = makeAsher({
+        id: 9534,
+        kind: 'flare-skitter',
+        simX: TURRET_X,
+        simY: 500,
+        hp: 20,
+        maxHp: 30,
+        snareTicksLeft: 120,
+      });
+      const redSkitter = makeAsher({
+        id: 9535,
+        kind: 'flare-skitter',
+        simX: TURRET_X,
+        simY: 710,
+        hp: 20,
+        maxHp: 30,
+        snareTicksLeft: 120,
+      });
+      const preKb = resolveEffectiveKnockbackResist({ kbResist: 0.1, isBoss: false, selfDestructOnAttack: true, y: 500 });
+      const redKb = resolveEffectiveKnockbackResist({ kbResist: 0.1, isBoss: false, selfDestructOnAttack: true, y: 710 });
+      const redPounce = computeFlareSkitterPounceSpeedMult({ isBoss: false, selfDestructOnAttack: true, y: 710 }, 820);
+      expect(bot.estimateAsherWorldSpeed(preRedSkitter, tetherCards)).toBeCloseTo(
+        88.5 * (1 - (1 - ssotSlow) * (1 - 0.5 * preKb)),
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(redSkitter, tetherCards)).toBeCloseTo(
+        88.5 * redPounce * (1 - (1 - ssotSlow) * (1 - 0.5 * redKb)),
+        4,
+      );
+
+      // (b2) [R65-3 R2 / P2 #3 & Nit #3] Full-HP explicit snareTicksLeft (makeAsher pass-through),
+      //      explicit snareSpeedMult override, resolveEstimatedKbResist bastion elite & NaN fallback,
+      //      and non-finite simY: Infinity flare-skitter pounce guard
+      const fullHpSnaredDart = makeAsher({
+        id: 9544,
+        kind: 'cinder-dart',
+        simX: TURRET_X,
+        simY: 300,
+        hp: 50,
+        maxHp: 50,
+        snareTicksLeft: 90,
+      });
+      expect(fullHpSnaredDart.snareTicksLeft).toBe(90);
+      expect(
+        bot.estimateAsherWorldSpeed(fullHpSnaredDart, tetherCards),
+        '[R65-3 R2] full-HP target with snareTicksLeft > 0 must trigger explicit snare path',
+      ).toBeCloseTo(93 * ssotSlow, 4);
+
+      const explicitMultDart = {
+        ...makeAsher({
+          id: 9545,
+          kind: 'cinder-dart',
+          simX: TURRET_X,
+          simY: 300,
+          hp: 50,
+          maxHp: 50,
+          snareTicksLeft: 90,
+        }),
+        snareSpeedMult: 0.6,
+      } as TelemetryAsherSnapshot;
+      expect(
+        bot.estimateAsherWorldSpeed(explicitMultDart, tetherCards),
+        '[R65-3 R2] explicit snareSpeedMult must override CARD_CONSTANTS.gravityTetherSlowMult',
+      ).toBeCloseTo(93 * 0.6, 4);
+
+      const bastionDartSpec = applyEliteAffixToSpec(makeDataAsherSpec('cinder-dart', 11), 'bastion', 11);
+      expect(bastionDartSpec.kbResist).toBeCloseTo(0.75, 6);
+      const bastionDart = makeAsher({
+        id: 9546,
+        kind: 'cinder-dart',
+        simX: TURRET_X,
+        simY: 300,
+        hp: 50,
+        maxHp: 50,
+        snareTicksLeft: 90,
+        eliteAffix: 'bastion',
+      });
+      const bastionKb = bastionDartSpec.kbResist ?? 0.75;
+      const bastionExpectedMult = 1 - (1 - ssotSlow) * (1 - 0.5 * bastionKb);
+      expect(
+        bot.estimateAsherWorldSpeed(bastionDart, tetherCards),
+        '[R65-3 R2] bastion elite affix must enforce 0.75 kbResist floor in snare resistance',
+      ).toBeCloseTo(93 * bastionExpectedMult, 4);
+
+      const nanKbCarapace = {
+        ...makeAsher({
+          id: 9547,
+          kind: 'slag-carapace',
+          simX: TURRET_X,
+          simY: 360,
+          hp: 100,
+          maxHp: 165,
+        }),
+        kbResist: Number.NaN,
+      } as TelemetryAsherSnapshot;
+      expect(
+        bot.estimateAsherWorldSpeed(nanKbCarapace, tetherCards),
+        '[R65-3 R2] kbResist: NaN must fall back to slag-carapace kind lookup (0.80 -> 0.61x)',
+      ).toBeCloseTo(24 * 0.61, 4);
+
+      const nonFiniteSkitter = makeAsher({
+        id: 9548,
+        kind: 'flare-skitter',
+        simX: TURRET_X,
+        simY: Number.POSITIVE_INFINITY,
+        hp: 30,
+        maxHp: 30,
+      });
+      expect(
+        bot.estimateAsherWorldSpeed(nonFiniteSkitter, []),
+        '[R65-3 R2 Nit #3] flare-skitter with non-finite simY must NOT trigger red-zone pounce sprint',
+      ).toBeCloseTo(88.5, 4);
+
+      // (c) Stationary Boss states & immobilized units return 0 (no bogus +14px cinderlob lead!)
+      const lungeBoss = makeAsher({
+        id: 9536,
+        kind: 'tidebringer-ironspine',
+        name: '执潮者 · 铁脊',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 640,
+        hp: 3000,
+        maxHp: 4000,
+        telegraphKind: 'lunge_surge',
+      });
+      expect(bot.estimateAsherWorldSpeed(lungeBoss, [])).toBe(0);
+      const lobLungeAim = bot.decideAim('tactical', 'cinderlob', [lungeBoss], []);
+      expect(lobLungeAim.aimY, '[R65-3] cinderlob must apply 0px lead to stationary lunge_surge Boss').toBeCloseTo(640, 2);
+
+      const wallBoss = makeAsher({
+        id: 9537,
+        kind: 'tidebringer-breachfang',
+        name: '执潮者 · 蚀壁',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 820,
+        hp: 3000,
+        maxHp: 4000,
+      });
+      expect(bot.estimateAsherWorldSpeed(wallBoss, [])).toBe(0);
+
+      const veilcasterP2Barrage = makeAsher({
+        id: 9538,
+        kind: 'tidebringer-veilcaster',
+        name: '执潮者 · 灰幕',
+        isBoss: true,
+        formIndex: 2,
+        simX: TURRET_X,
+        simY: 535,
+        hp: 3000,
+        maxHp: 4000,
+        telegraphKind: 'ranged_barrage',
+      });
+      expect(bot.estimateAsherWorldSpeed(veilcasterP2Barrage, [])).toBe(0);
+      expect(bot.decideAim('tactical', 'cinderlob', [veilcasterP2Barrage], []).aimY).toBeCloseTo(535, 2);
+
+      const veilcasterP3Marching = makeAsher({
+        id: 9539,
+        kind: 'tidebringer-veilcaster',
+        name: '执潮者 · 灰幕',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 600,
+        hp: 2000,
+        maxHp: 4000,
+        telegraphKind: 'ranged_barrage',
+      });
+      expect(bot.estimateAsherWorldSpeed(veilcasterP3Marching, [])).toBeCloseTo(28, 4);
+
+      const staggeredBoss = {
+        ...makeAsher({ id: 9540, kind: 'tidebringer-ironspine', isBoss: true, formIndex: 1, simX: TURRET_X, simY: 360 }),
+        chargeInterruptStaggerTicks: 30,
+      } as TelemetryAsherSnapshot;
+      const transitioningBoss = {
+        ...makeAsher({ id: 9541, kind: 'tidebringer-ironspine', isBoss: true, formIndex: 1, simX: TURRET_X, simY: 360 }),
+        phaseTransitionTicks: 40,
+      } as TelemetryAsherSnapshot;
+      const stunnedDragger = {
+        ...makeAsher({ id: 9542, kind: 'ash-dragger', simX: TURRET_X, simY: 360 }),
+        stunTicksLeft: 20,
+      } as TelemetryAsherSnapshot;
+      const stunnedBoss = {
+        ...makeAsher({ id: 9543, kind: 'tidebringer-ironspine', isBoss: true, formIndex: 1, simX: TURRET_X, simY: 360 }),
+        stunTicksLeft: 20,
+      } as TelemetryAsherSnapshot;
+      expect(bot.estimateAsherWorldSpeed(staggeredBoss, [])).toBe(0);
+      expect(bot.estimateAsherWorldSpeed(transitioningBoss, [])).toBe(0);
+      expect(bot.estimateAsherWorldSpeed(stunnedDragger, [])).toBe(0);
+      expect(bot.estimateAsherWorldSpeed(stunnedBoss, [])).toBeCloseTo(28, 4);
+    });
+
+    it('[R64-3] uses pierce-capped ray-corridor scoring with shielded slag-aegis truncation for mawbore + #32 choke-bore-sabot while preserving 740px range & CHOKE_BORE_OPT_RANGE_PX', () => {
+      const chokeCards = ['chassis-choke-bore-sabot'];
+
+      // (a) Lane A (left): shielded slag-aegis (blocksLinePierce) in front of 3 collinear ash-draggers;
+      //     Lane B (right): 2 unblocked collinear ash-draggers at identical range.
+      //     mawbore + #32 MUST truncate behind shielded slag-aegis and pick unblocked Lane B!
+      const shieldedAegis = makeAsher({
+        id: 9550,
+        kind: 'slag-aegis',
+        simX: 190,
+        simY: 560,
+        hp: 200,
+        maxHp: 200,
+        shield: 120,
+      });
+      const hiddenBehindAegis = [
+        makeAsher({ id: 9551, kind: 'ash-dragger', simX: 174, simY: 500, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9552, kind: 'ash-dragger', simX: 158, simY: 440, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9553, kind: 'ash-dragger', simX: 142, simY: 380, hp: 120, maxHp: 120 }),
+      ];
+      const unblockedLaneB = [
+        makeAsher({ id: 9554, kind: 'ash-dragger', simX: 350, simY: 560, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9555, kind: 'ash-dragger', simX: 366, simY: 500, hp: 120, maxHp: 120 }),
+      ];
+
+      const blockedAim = bot.decideAim(
+        'tactical',
+        'mawbore',
+        [shieldedAegis, ...hiddenBehindAegis, ...unblockedLaneB],
+        chokeCards,
+      );
+      expect(
+        blockedAim.aimX,
+        '[R64-3] mawbore+#32 must NOT score targets hidden behind shielded slag-aegis and must pick unblocked 2-target Lane B',
+      ).toBeGreaterThan(TURRET_X + 30);
+
+      // (b) Once slag-aegis shield breaks (shield=0, blocksLinePierce=false), Lane A pierces 4 targets -> wins!
+      const exposedAegis = makeAsher({
+        id: 9550,
+        kind: 'slag-aegis',
+        simX: 190,
+        simY: 560,
+        hp: 200,
+        maxHp: 200,
+        shield: 0,
+      });
+      const unblockedAim = bot.decideAim(
+        'tactical',
+        'mawbore',
+        [exposedAegis, ...hiddenBehindAegis, ...unblockedLaneB],
+        chokeCards,
+      );
+      expect(
+        unblockedAim.aimX,
+        '[R64-3] mawbore+#32 must switch to Lane A once slag-aegis shield is broken (4-target pierce)',
+      ).toBeLessThan(TURRET_X - 30);
+
+      // (c) Dynamic pierce cap (base 2 + #32 2 = 4) + CHOKE_BORE_OPT_RANGE_PX weight + 740px range guard:
+      //     4 optimal-range targets (dist <= 345px) beat a 7-target far column (dist=420..680, capped at 4 hits!),
+      //     and targets beyond 740px still return holdFire=true!
+      const optCol = [
+        makeAsher({ id: 9560, kind: 'ash-dragger', simX: 220, simY: 610, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9561, kind: 'ash-dragger', simX: 212, simY: 570, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9562, kind: 'ash-dragger', simX: 204, simY: 530, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9563, kind: 'ash-dragger', simX: 196, simY: 490, hp: 120, maxHp: 120 }),
+      ];
+      const farSevenCol = [
+        makeAsher({ id: 9564, kind: 'ash-dragger', simX: 350, simY: 450, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9565, kind: 'ash-dragger', simX: 358, simY: 410, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9566, kind: 'ash-dragger', simX: 366, simY: 370, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9567, kind: 'ash-dragger', simX: 374, simY: 330, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9568, kind: 'ash-dragger', simX: 382, simY: 290, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9569, kind: 'ash-dragger', simX: 390, simY: 250, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 9570, kind: 'ash-dragger', simX: 398, simY: 210, hp: 120, maxHp: 120 }),
+      ];
+      const capAim = bot.decideAim('tactical', 'mawbore', [...optCol, ...farSevenCol], chokeCards);
+      expect(
+        capAim.aimX,
+        '[R64-3] mawbore+#32 pierce cap=4 must prevent 7-target far column from outscoring optimal-range 4-target column',
+      ).toBeLessThan(TURRET_X - 20);
+
+      const outOfRangeOnly = [makeAsher({ id: 9571, kind: 'ash-dragger', simX: TURRET_X, simY: 100 })];
+      expect(bot.decideAim('tactical', 'mawbore', outOfRangeOnly, chokeCards).holdFire).toBe(true);
+    });
+
+    it('[R64-1] discounts #03 survival-redline-adrenaline missing HP by active ventBarrierHp under #49/#50/#59 across fireRate, heatPerShot, safeCeiling, decideThrottleAction, and 60Hz stepSim', () => {
+      // (a) Direct API parity vs src/sim/cardsExpansion.ts across all 3 expansion barrier engines (#49/#50/#59)
+      for (const barrierCard of [
+        'survival-aegis-discharge',
+        'survival-kinetic-bulwark-slam',
+        'survival-weld-drone-bay',
+      ] as const) {
+        const cards = ['survival-redline-adrenaline', barrierCard];
+        const baseFr = bot.BASE_FIRE_RATE.cinderlob!;
+        const baseHeat = bot.BASE_HEAT_PER_SHOT.cinderlob!;
+        // hp=50, maxHp=100, ventBarrierHp=30 -> effectiveHp=80 -> missingHpRatio=0.2 (NOT 0.5!)
+        const expectedFr = baseFr * (1 + liveConsts.adrenalineFireRatePer10PctMissing * 10 * 0.2);
+        const expectedHeat = baseHeat * (1 + liveConsts.adrenalineHeatPer10PctMissing * 10 * 0.2);
+
+        expect(
+          bot.computeEffectiveFireRate('cinderlob', cards, 50, 100, -1, undefined, 30),
+          `[R64-1] #03+${barrierCard} fireRate must use effectiveHp=80 (missing=20%)`,
+        ).toBeCloseTo(expectedFr, 5);
+        expect(
+          bot.computeEffectiveHeatPerShot('cinderlob', cards, 50, 100, 0, -1, undefined, true, 30),
+          `[R64-1] #03+${barrierCard} heatPerShot must use effectiveHp=80 (missing=20%)`,
+        ).toBeCloseTo(expectedHeat, 5);
+
+        // Capped at maxHp: hp=85, maxHp=100, ventBarrierHp=30 -> effectiveHp=100 -> missing=0%
+        expect(
+          bot.computeEffectiveFireRate('cinderlob', cards, 85, 100, -1, undefined, 30),
+          `[R64-1] #03+${barrierCard} hp+barrier>=maxHp must clamp missingHpRatio to 0`,
+        ).toBeCloseTo(baseFr, 5);
+        expect(
+          bot.computeEffectiveHeatPerShot('cinderlob', cards, 85, 100, 0, -1, undefined, true, 30),
+          `[R64-1] #03+${barrierCard} hp+barrier>=maxHp heatPerShot must equal base`,
+        ).toBeCloseTo(baseHeat, 5);
+
+        // Safe ceiling with barrier=30 strictly exceeds safe ceiling without barrier
+        const ceilWithBar = bot.computeSafeCeiling('cinderlob', 1, 100, cards, 50, 100, false, 0, 0, 0.5, undefined, 30);
+        const ceilNoBar = bot.computeSafeCeiling('cinderlob', 1, 100, cards, 50, 100, false, 0, 0, 0.5, undefined, 0);
+        expect(ceilWithBar).toBeGreaterThan(ceilNoBar + 0.04);
+
+        // Backward-compatible default (omitted ventBarrierHp) keeps raw 50% missing HP
+        expect(bot.computeEffectiveHeatPerShot('cinderlob', cards, 50, 100)).toBeCloseTo(
+          baseHeat * (1 + liveConsts.adrenalineHeatPer10PctMissing * 10 * 0.5),
+          5,
+        );
+      }
+
+      // Negative guard: #03 alone and #03 + #16 (non-expansion barrier) MUST NOT discount missing HP!
+      for (const nonExpCards of [
+        ['survival-redline-adrenaline'],
+        ['survival-redline-adrenaline', 'survival-emergency-purge-shield'],
+      ] as const) {
+        const rawExpectedHeat =
+          bot.BASE_HEAT_PER_SHOT.cinderlob! * (1 + liveConsts.adrenalineHeatPer10PctMissing * 10 * 0.5);
+        expect(
+          bot.computeEffectiveHeatPerShot('cinderlob', nonExpCards, 50, 100, 0, -1, undefined, true, 30),
+          `[R64-1] ${nonExpCards.join('+')} must NOT apply expansion barrier discount`,
+        ).toBeCloseTo(rawExpectedHeat, 5);
+      }
+
+      // (b) decideThrottleAction end-to-end wiring: live ventBarrierHp AND #49 legacy aegisBarrierBudget fallback
+      const midTarget = [makeAsher({ id: 9580, kind: 'slag-carapace', simX: TURRET_X, simY: 420, hp: 500, maxHp: 500 })];
+      const liveCtrl = bot.createControllerState();
+      const liveDec = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 50,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 50,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 24,
+          },
+        },
+        liveCtrl,
+        ['survival-redline-adrenaline', 'survival-weld-drone-bay'],
+      );
+      const expectedWeldCeil = bot.computeSafeCeiling(
+        'cinderlob',
+        1,
+        100,
+        ['survival-redline-adrenaline', 'survival-weld-drone-bay'],
+        50,
+        100,
+        false,
+        0,
+        0,
+        0.5,
+        undefined,
+        24,
+      );
+      expect(liveDec.safeCeiling, '[R64-1] decideThrottleAction must propagate live ventBarrierHp into safeCeiling').toBeCloseTo(
+        expectedWeldCeil,
+        5,
+      );
+
+      // Legacy fallback: turret.ventBarrierHp omitted under #03 + #49 -> falls back to controller.aegisBarrierBudget
+      const aegisFallbackCtrl = bot.createControllerState();
+      aegisFallbackCtrl.aegisTide = 8;
+      aegisFallbackCtrl.aegisBarrierBudget = 20;
+      const aegisFallbackDec = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 50,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: midTarget,
+          turret: {
+            heat: 50,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+        },
+        aegisFallbackCtrl,
+        ['survival-redline-adrenaline', 'survival-aegis-discharge'],
+      );
+      const expectedAegisCeil = bot.computeSafeCeiling(
+        'cinderlob',
+        1,
+        100,
+        ['survival-redline-adrenaline', 'survival-aegis-discharge'],
+        50,
+        100,
+        false,
+        0,
+        0,
+        0.5,
+        undefined,
+        20,
+      );
+      expect(
+        aegisFallbackDec.safeCeiling,
+        '[R64-1] decideThrottleAction must fall back to controller.aegisBarrierBudget when turret.ventBarrierHp is omitted under #49',
+      ).toBeCloseTo(expectedAegisCeil, 5);
+
+      // (c) Real 60Hz stepSim parity: #03 + #59 at hp=50/100 with ventBarrierHp=24
+      const full50Cards = [...ALL_IMPLEMENTED_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+      const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
+      const sim = createSimState(20261211, {
+        ...adapted,
+        enableUpgrades: false,
+        maxHp: 100,
+        upgradeCards: full50Cards,
+      });
+      sim.tide = 8;
+      expect(applyUpgradeCard(sim, 'survival-redline-adrenaline', full50Cards)).toBe(true);
+      expect(applyUpgradeCard(sim, 'survival-weld-drone-bay', full50Cards)).toBe(true);
+      sim.hp = 50;
+      sim.cardMods.ventBarrierHp = 24;
+      const simEffMissingTenPct = computeEffectiveMissingTenPctForAdrenaline(sim, 5);
+      const simFrMult = computeSurvivalFireRateMultExpansion(sim, 5);
+      expect(simEffMissingTenPct).toBeCloseTo(2.6, 5);
+      expect(
+        bot.computeEffectiveFireRate(
+          'cinderlob',
+          ['survival-redline-adrenaline', 'survival-weld-drone-bay'],
+          sim.hp,
+          sim.maxHp,
+          -1,
+          undefined,
+          sim.cardMods.ventBarrierHp,
+        ),
+      ).toBeCloseTo(TURRET_BY_ID.cinderlob.stats.fireRate * simFrMult, 4);
+
+      const dummy = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 460);
+      dummy.speed = 0;
+      dummy.vy = 0;
+      dummy.hp = 50_000;
+      dummy.maxHp = 50_000;
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 460, holdFire: true, throttleTier: 1 });
+      const fireEv = evs.find((e) => e.type === 'fire');
+      expect(fireEv).toBeDefined();
+      // stepSim applies 1 tick of passive cooling (coolRate / 60) after firing on the same tick
+      expect(sim.turret.heat + sim.turret.spec.coolRate / 60).toBeCloseTo(
+        bot.computeEffectiveHeatPerShot(
+          'cinderlob',
+          ['survival-redline-adrenaline', 'survival-weld-drone-bay'],
+          50,
+          100,
+          0,
+          0,
+          undefined,
+          true,
+          24,
+        ),
+        4,
+      );
+    });
+
+    it('[R65-3/4 & R64-1/3] verifies CARD_CONSTANTS SSOT parity and blank-VM createContext({}) zero-closure smoke across all new paths', () => {
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefault = vmFactory();
+      const vmLive = vmFactory(liveConsts);
+
+      expect(vmLive.CARD_CONSTANTS).toEqual(liveConsts);
+      expect(Object.keys(vmDefault.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      expect(vmDefault.CARD_CONSTANTS.gravityTetherSlowMult).toBeCloseTo(0.35, 6);
+      expect(vmLive.CARD_CONSTANTS.gravityTetherSlowMult).toBeCloseTo(liveConsts.gravityTetherSlowMult, 6);
+      expect(vmFactory({ ...liveConsts, gravityTetherSlowMult: 0.45 }).CARD_CONSTANTS.gravityTetherSlowMult).toBeCloseTo(
+        0.45,
+        6,
+      );
+
+      // 1. Blank VM #16 hitstop abort clears ventBarrierCycleActive
+      const vmVentCtrl = vmLive.createControllerState();
+      vmVentCtrl.lastVentTide = 6;
+      vmVentCtrl.ventBarrierArmed = true;
+      vmVentCtrl.ventBarrierCycleActive = true;
+      vmVentCtrl.lastThrottleHoldFire = true;
+      vmVentCtrl.lastThrottleHoldReason = 'vent';
+      const vmVentDec = vmLive.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 6,
+          hitstopMs: 24,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9590, kind: 'ash-dragger', simX: TURRET_X, simY: 620 })],
+          turret: { heat: 58, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        vmVentCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(vmVentDec.holdFire).toBe(false);
+      expect(vmVentCtrl.ventBarrierCycleActive).toBe(false);
+
+      // 2. Blank VM #12 near-wall 3-cluster beats top solo spawn
+      const vmSniperAim = vmLive.decideAim(
+        'tactical',
+        'ashlance',
+        [
+          makeAsher({ id: 9591, kind: 'ash-dragger', simX: 170, simY: 100 }),
+          makeAsher({ id: 9592, kind: 'ash-dragger', simX: 305, simY: 608 }),
+          makeAsher({ id: 9593, kind: 'ash-dragger', simX: 303, simY: 622 }),
+          makeAsher({ id: 9594, kind: 'ash-dragger', simX: 301, simY: 636 }),
+        ],
+        ['ballistics-sniper-horizon'],
+      );
+      expect(vmSniperAim.aimX).toBeGreaterThan(290);
+
+      // 3. Blank VM #11 + #282 red-zone flare-skitter + stationary lunge_surge Boss
+      expect(
+        vmLive.estimateAsherWorldSpeed(
+          makeAsher({ id: 9595, kind: 'flare-skitter', simX: TURRET_X, simY: 710, hp: 10, maxHp: 30, snareTicksLeft: 60 }),
+          ['ballistics-gravity-tether'],
+        ),
+      ).toBeCloseTo(88.5 * 1.2 * 0.545, 3);
+      expect(
+        vmLive.estimateAsherWorldSpeed(
+          makeAsher({ id: 9596, kind: 'tidebringer-ironspine', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 640, telegraphKind: 'lunge_surge' }),
+          [],
+        ),
+      ).toBe(0);
+
+      // 4. Blank VM mawbore + #32 slag-aegis truncation
+      const vmMawAim = vmLive.decideAim(
+        'tactical',
+        'mawbore',
+        [
+          makeAsher({ id: 9597, kind: 'slag-aegis', simX: 190, simY: 560, shield: 120 }),
+          makeAsher({ id: 9598, kind: 'ash-dragger', simX: 174, simY: 500 }),
+          makeAsher({ id: 9599, kind: 'ash-dragger', simX: 158, simY: 440 }),
+          makeAsher({ id: 9600, kind: 'ash-dragger', simX: 350, simY: 560 }),
+          makeAsher({ id: 9601, kind: 'ash-dragger', simX: 366, simY: 500 }),
+        ],
+        ['chassis-choke-bore-sabot'],
+      );
+      expect(vmMawAim.aimX).toBeGreaterThan(TURRET_X + 30);
+
+      // 5. Blank VM #03 + #49 ventBarrierHp effective HP
+      expect(
+        vmLive.computeEffectiveHeatPerShot(
+          'cinderlob',
+          ['survival-redline-adrenaline', 'survival-aegis-discharge'],
+          50,
+          100,
+          0,
+          -1,
+          undefined,
+          true,
+          30,
+        ),
+      ).toBeCloseTo(vmLive.BASE_HEAT_PER_SHOT.cinderlob! * (1 + liveConsts.adrenalineHeatPer10PctMissing * 10 * 0.2), 4);
+    });
+  });
+
+  describe('52. R66-1 Breachfang P3 Lunge-Surge +5 Heat Margin & Denoising + #304 Core Slice J Blank-VM Verification', () => {
+    const liveConsts = readLiveBotCardConstants();
+    const bot = createBotPolicyRuntime(liveConsts);
+
+    it('[R66-1] guards Breachfang P3 lunge_surge unconditional +5 launch heat under #22 (0 overheat in 60Hz stepSim from ~0.84 heat), denoises omitted-shotsFired heuristic, and adds 0 redundant margin for non-Breachfang P3 lunge_surge', () => {
+      // Verify live SSOT: Tide 15 Breachfang P3 lunge_surge carries launchTurretHeatAdd === 5; Ashencrown P3 does not
+      const breachfangDef = TIDEBRINGERS.find((b) => b.id === 'tidebringer-breachfang')!;
+      const breachfangP3Pressure = breachfangDef.phases.find((p) => p.phaseIndex === 3)?.pressure;
+      expect(breachfangP3Pressure?.kind).toBe('lunge_surge');
+      if (breachfangP3Pressure?.kind === 'lunge_surge') {
+        expect(breachfangP3Pressure.launchTurretHeatAdd).toBe(5);
+      }
+      const ashencrownDef = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const ashencrownP3Pressure = ashencrownDef.phases.find((p) => p.phaseIndex === 3)?.pressure;
+      expect(ashencrownP3Pressure?.kind).toBe('lunge_surge');
+      if (ashencrownP3Pressure?.kind === 'lunge_surge') {
+        expect(ashencrownP3Pressure.launchTurretHeatAdd).toBeUndefined();
+      }
+
+      // (a) Real 60Hz stepSim: Breachfang P3 lunge_surge + #22 redline-governor starting at heatRatio = 0.84,
+      //     interrupt fails (high HP), unconditional +5 launch heat lands across multiple telegraph alignments
+      //     (18t / 45t / full 63t windup) -> overheatCount MUST be 0 while still firing!
+      for (const windupTicks of [18, 45, 63] as const) {
+        const def = TURRET_BY_ID.ashrain;
+        const adapted = turretDefToCreateSimOptions(def);
+        const sim = createSimState(20261211 + windupTicks, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 10,
+          upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
+        });
+        sim.tide = 15;
+        expect(applyUpgradeCard(sim, 'chassis-redline-governor', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+        sim.turret.heat = 84;
+        sim.turret.throttleTier = 1;
+        const boss = spawnAsherFromSpec(
+          sim,
+          {
+            id: breachfangDef.id,
+            name: breachfangDef.name,
+            archetype: 'armored',
+            maxHp: 1_000_000,
+            maxShield: 0,
+            armor: 0,
+            speed: 36,
+            radius: 52,
+            contactDamage: 0,
+            reward: 0,
+            kbResist: 0.86,
+          },
+          TURRET_X,
+          [],
+          260,
+        );
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-breachfang';
+        boss.formIndex = 3;
+        boss.entranceComplete = true;
+        boss.summonedInPhaseCount = 8;
+        boss.telegraphKind = 'lunge_surge';
+        boss.telegraphTicksLeft = windupTicks;
+        boss.telegraphTotalTicks = 63;
+        boss.telegraphDamageTaken = 0;
+        boss.telegraphShieldDamageTaken = 0;
+
+        const simCtrl = bot.createControllerState();
+        let overheatCount = 0;
+        let prevOverheated = false;
+        let lungeTriggerObserved = false;
+        let peakHeatOnTrigger = 0;
+        let shotsDuringTelegraph = 0;
+
+        for (let i = 0; i < windupTicks + 15; i += 1) {
+          const wasTelegraph = boss.telegraphKind === 'lunge_surge';
+          const decision = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: sim.tick,
+              tide: 15,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: boss.id,
+                  kind: 'tidebringer-breachfang',
+                  name: boss.name,
+                  isBoss: true,
+                  formIndex: 3,
+                  simX: boss.x,
+                  simY: boss.y,
+                  hp: boss.hp,
+                  maxHp: boss.maxHp,
+                  telegraphKind: boss.telegraphKind ?? null,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone:
+                  !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+              },
+            },
+            simCtrl,
+            ['chassis-redline-governor'],
+          );
+          const nextTier =
+            decision.action === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : decision.action === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier;
+          const shotsBefore = sim.turret.shotsFired;
+          const events = stepSim(sim, {
+            aimX: boss.x,
+            aimY: boss.y,
+            holdFire: !decision.holdFire,
+            throttleTier: nextTier as 0 | 1 | 2 | 3,
+          });
+          if (wasTelegraph && sim.turret.shotsFired > shotsBefore) {
+            shotsDuringTelegraph += sim.turret.shotsFired - shotsBefore;
+          }
+          for (const ev of events) {
+            if (ev.type === 'boss_ability' && ev.abilityKind === 'lunge_surge' && ev.phase === 'trigger') {
+              lungeTriggerObserved = true;
+              peakHeatOnTrigger = sim.turret.heat;
+            }
+          }
+          if (!prevOverheated && sim.turret.overheated) {
+            overheatCount += 1;
+          }
+          prevOverheated = sim.turret.overheated;
+        }
+
+        expect(
+          lungeTriggerObserved,
+          `[R66-1] windup=${windupTicks}t Breachfang P3 lunge_surge must fail interrupt and trigger +5 heat`,
+        ).toBe(true);
+        expect(
+          overheatCount,
+          `[R66-1] windup=${windupTicks}t Breachfang P3 +5 launch heat + #22 must have 0 overheats (peakHeatOnTrigger=${peakHeatOnTrigger.toFixed(2)})`,
+        ).toBe(0);
+        expect(
+          peakHeatOnTrigger,
+          `[R66-1] windup=${windupTicks}t post-+5 heat must stay strictly below #22 90% overheat cliff`,
+        ).toBeLessThan(90);
+        if (windupTicks === 63) {
+          expect(
+            shotsDuringTelegraph,
+            '[R66-1] must keep hasBossInterruptTelegraph=true and still fire below safe redline during full 63t windup',
+          ).toBeGreaterThan(0);
+        }
+      }
+
+      // (b) Omitted shotsFired heuristic denoising: +5 heat jump on Breachfang P3 lunge_surge end tick
+      //     must NOT be falsely classified as a barrel shot on a low-heat-per-shot turret (ashrain T2: ~4.7%/shot).
+      const denoiseCtrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 100,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9610,
+              kind: 'tidebringer-breachfang',
+              name: '蚀壁裂齿',
+              isBoss: true,
+              formIndex: 3,
+              simX: TURRET_X,
+              simY: 420,
+              telegraphKind: 'lunge_surge',
+            }),
+          ],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        denoiseCtrl,
+        [],
+      );
+      expect(denoiseCtrl.detectedShotCount).toBe(0);
+      expect(denoiseCtrl.lastShotTick).toBe(-1000);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 101,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9610,
+              kind: 'tidebringer-breachfang',
+              name: '蚀壁裂齿',
+              isBoss: true,
+              formIndex: 3,
+              simX: TURRET_X,
+              simY: 430,
+              telegraphKind: null,
+            }),
+          ],
+          turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        denoiseCtrl,
+        [],
+      );
+      expect(
+        denoiseCtrl.detectedShotCount,
+        '[R66-1] +5 heat jump when Breachfang P3 lunge_surge ends must NOT pollute detectedShotCount',
+      ).toBe(0);
+      expect(
+        denoiseCtrl.lastShotTick,
+        '[R66-1] +5 heat jump when Breachfang P3 lunge_surge ends must NOT pollute lastShotTick',
+      ).toBe(-1000);
+
+      // Controller reset hygiene: directly verify all 3 reset paths (!turret, isTideTransition, isBackwardTickReset)
+      // reusing Tick 200's lastHeatRatio = 0.50 so a real +4.7% ashrain T2 shot on the very next tick registers immediately.
+      // 1. Missing turret (!turret) reset on same tide 15
+      const resetCtrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 200,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9611,
+              kind: 'tidebringer-breachfang',
+              isBoss: true,
+              formIndex: 3,
+              simX: TURRET_X,
+              simY: 420,
+              telegraphKind: 'lunge_surge',
+            }),
+          ],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        resetCtrl,
+        [],
+      );
+      expect(resetCtrl.hadBreachfangP3LungePrevTick).toBe(true);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        { tick: 201, tide: 15, hitstopMs: 0, hp: 100, maxHp: 100, hasEngageable: false, ashers: [], turret: null },
+        resetCtrl,
+        [],
+      );
+      expect(resetCtrl.hadBreachfangP3LungePrevTick).toBe(false);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 202,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9612, kind: 'ash-dragger', simX: TURRET_X, simY: 420 })],
+          turret: { heat: 54.7, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        resetCtrl,
+        [],
+      );
+      expect(
+        resetCtrl.detectedShotCount,
+        '[R66-1] real +4.7% shot immediately after missing-turret reset on same tide 15 must register',
+      ).toBe(1);
+
+      // 2. Cross-tide reset (isTideTransition: tide 15 -> tide 16)
+      const tideResetCtrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 200,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9613,
+              kind: 'tidebringer-breachfang',
+              isBoss: true,
+              formIndex: 3,
+              simX: TURRET_X,
+              simY: 420,
+              telegraphKind: 'lunge_surge',
+            }),
+          ],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        tideResetCtrl,
+        [],
+      );
+      expect(tideResetCtrl.hadBreachfangP3LungePrevTick).toBe(true);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 201,
+          tide: 16,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9614, kind: 'ash-dragger', simX: TURRET_X, simY: 420 })],
+          turret: { heat: 54.7, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        tideResetCtrl,
+        [],
+      );
+      expect(
+        tideResetCtrl.detectedShotCount,
+        '[R66-1] real +4.7% shot immediately after cross-tide reset (tide 15 -> 16) must register',
+      ).toBe(1);
+
+      // 3. Backward tick reset (isBackwardTickReset: tick 200 -> tick 10 on same tide 15)
+      const tickResetCtrl = bot.createControllerState();
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 200,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9615,
+              kind: 'tidebringer-breachfang',
+              isBoss: true,
+              formIndex: 3,
+              simX: TURRET_X,
+              simY: 420,
+              telegraphKind: 'lunge_surge',
+            }),
+          ],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        tickResetCtrl,
+        [],
+      );
+      expect(tickResetCtrl.hadBreachfangP3LungePrevTick).toBe(true);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 10,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9616, kind: 'ash-dragger', simX: TURRET_X, simY: 420 })],
+          turret: { heat: 54.7, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        tickResetCtrl,
+        [],
+      );
+      expect(
+        tickResetCtrl.detectedShotCount,
+        '[R66-1] real +4.7% shot immediately after backward-tick reset (tick 200 -> 10) must register',
+      ).toBe(1);
+
+      // (c) Margin selectivity: Breachfang P3 (by kind OR Chinese name, including endless tide 35) deducts 5/maxHeat + 0.015;
+      //     invulnerable Breachfang P3, Breachfang P1, Ashencrown P3, and Ironspine P3 add 0 redundant margin.
+      // Live SSOT guard: Breachfang P1 (phaseIndex === 1) also uses lunge_surge but has launchTurretHeatAdd === undefined.
+      const breachfangP1Pressure = breachfangDef.phases.find((p) => p.phaseIndex === 1)?.pressure;
+      expect(breachfangP1Pressure?.kind).toBe('lunge_surge');
+      if (breachfangP1Pressure?.kind === 'lunge_surge') {
+        expect(breachfangP1Pressure.launchTurretHeatAdd).toBeUndefined();
+      }
+      const breachIdle = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9620, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420 })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const breachLunge = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9620, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const breachNameLunge = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9621, kind: 'boss-alias', name: '蚀壁裂齿', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const breachInvulnLunge = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9622, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, invulnerable: true, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const breachP1Lunge = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9625, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 1, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const expectedBreachMargin = 5 / 100 + 0.015;
+      expect(breachLunge.safeCeiling).toBeCloseTo(breachIdle.safeCeiling - expectedBreachMargin, 6);
+      expect(breachNameLunge.safeCeiling).toBeCloseTo(breachIdle.safeCeiling - expectedBreachMargin, 6);
+      expect(breachInvulnLunge.safeCeiling).toBeCloseTo(breachIdle.safeCeiling, 6);
+      expect(
+        breachP1Lunge.safeCeiling,
+        '[R66-1] Breachfang P1 (formIndex === 1) lunge_surge has no +5 launch heat and must add 0 redundant margin',
+      ).toBeCloseTo(breachIdle.safeCeiling, 6);
+
+      // Endless Tide 35 Breachfang P3 lunge_surge also applies the exact +5 launch heat margin
+      const breachEndlessIdle = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 35,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9626, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420 })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const breachEndlessLunge = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 35,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9626, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      expect(
+        breachEndlessLunge.safeCeiling,
+        '[R66-1] endless tide 35 Breachfang P3 lunge_surge must apply the same +5 launch heat margin',
+      ).toBeCloseTo(breachEndlessIdle.safeCeiling - expectedBreachMargin, 6);
+
+      // Non-Breachfang: T20 Ashencrown P3 lunge_surge (no +5 launch heat) adds 0 redundant margin
+      const ashenIdle = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9623, kind: 'tidebringer-ashencrown', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420 })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const ashenLunge = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9623, kind: 'tidebringer-ashencrown', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      expect(
+        ashenLunge.safeCeiling,
+        '[R66-1] Ashencrown P3 lunge_surge has no +5 heat flare and must add 0 redundant margin',
+      ).toBeCloseTo(ashenIdle.safeCeiling, 6);
+
+      // Non-Breachfang: T5 Ironspine P3 lunge_surge also adds 0 redundant margin
+      const ironIdle = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 5,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9624, kind: 'tidebringer-ironspine', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420 })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      const ironLunge = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 5,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9624, kind: 'tidebringer-ironspine', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-redline-governor'],
+      );
+      expect(ironLunge.safeCeiling).toBeCloseTo(ironIdle.safeCeiling, 6);
+
+      // (d) Remaining R66-1 branches: #23 avoidBlindQuenchDump threshold & heavy-cannon inSafeMidReload trigger-tick exit
+      // 1. #23 avoidBlindQuenchDump under Breachfang P3 lunge_surge + #22 (overheatLimit=0.90, imminentExternalHeat=0.05 -> cliff at 0.825):
+      //    safe heat (0.81 + 0.05 = 0.86 < 0.875) keeps anti-blind-quench-dump (action='none', holdFire=true),
+      //    near-overheat (0.83 + 0.05 = 0.88 >= 0.875) releases emergency quench (action='down').
+      const quenchSafeDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 350,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9627, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 81, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-quench-discharge', 'chassis-redline-governor'],
+      );
+      expect(quenchSafeDec.action, '[R66-1] #23 must preserve avoidBlindQuenchDump at safe heat under Breachfang P3 lunge_surge').toBe('none');
+      expect(quenchSafeDec.holdFire, '[R66-1] #23 must feather RMB at safe heat above safeCeiling under Breachfang P3 lunge_surge').toBe(true);
+
+      const quenchEmergencyDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 350,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9627, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 83, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        bot.createControllerState(),
+        ['chassis-quench-discharge', 'chassis-redline-governor'],
+      );
+      expect(
+        quenchEmergencyDec.action,
+        '[R66-1] #23 must allow emergency T1->T0 quench when heatRatio + Breachfang P3 +5 >= overheatLimit - 0.025',
+      ).toBe('down');
+
+      // 2. Heavy cannon (cinderlob, reloadTicks=52 >= 16) inSafeMidReload exits on Breachfang P3 lunge_surge trigger tick (!prevHadBreachfangP3Lunge)
+      const midReloadCleanCtrl = bot.createControllerState();
+      midReloadCleanCtrl.lastThrottleTick = 400;
+      midReloadCleanCtrl.lastShotsFired = 5;
+      const midReloadLungeCtrl = bot.createControllerState();
+      midReloadLungeCtrl.lastThrottleTick = 400;
+      midReloadLungeCtrl.lastShotsFired = 5;
+
+      bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 400,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9628, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: null })],
+          turret: { heat: 73, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true, shotsFired: 6 },
+        },
+        midReloadCleanCtrl,
+        [],
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 400,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9628, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 73, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true, shotsFired: 6 },
+        },
+        midReloadLungeCtrl,
+        [],
+      );
+      expect(midReloadCleanCtrl.lastShotTick).toBe(400);
+      expect(midReloadCleanCtrl.hadBreachfangP3LungePrevTick).toBe(false);
+      expect(midReloadLungeCtrl.lastShotTick).toBe(400);
+      expect(midReloadLungeCtrl.hadBreachfangP3LungePrevTick).toBe(true);
+
+      const midReloadCleanDec = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 401,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9628, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: null })],
+          turret: { heat: 78, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true, shotsFired: 6 },
+        },
+        midReloadCleanCtrl,
+        [],
+      );
+      const midReloadLungeDec = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 401,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9628, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: null })],
+          turret: { heat: 78, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true, shotsFired: 6 },
+        },
+        midReloadLungeCtrl,
+        [],
+      );
+      expect(
+        midReloadCleanDec.action,
+        '[R66-1] cinderlob without prior Breachfang P3 lunge_surge stays in inSafeMidReload at heat 78%',
+      ).toBe('none');
+      expect(
+        midReloadLungeDec.action,
+        '[R66-1] cinderlob must exit inSafeMidReload on Breachfang P3 lunge_surge trigger tick (!prevHadBreachfangP3Lunge) and step down',
+      ).toBe('down');
+    });
+
+    it('[R66-1 & #304] blank-VM createContext({}) zero-closure smoke covers Breachfang P3 lunge_surge +5 guard/denoise and #07 cold-bore Ashencrown P3 parity', () => {
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmLive = vmFactory(liveConsts);
+
+      // 1. Blank VM Breachfang P3 lunge_surge safeCeiling margin + omitted-shotsFired denoise
+      const vmCtrl = vmLive.createControllerState();
+      const vmLunge = vmLive.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 100,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9630, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: 'lunge_surge' })],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        vmCtrl,
+        [],
+      );
+      const vmIdle = vmLive.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 101,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9630, kind: 'tidebringer-breachfang', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420, telegraphKind: null })],
+          turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        vmCtrl,
+        [],
+      );
+      expect(vmLunge.safeCeiling).toBeCloseTo(vmIdle.safeCeiling - 0.065, 6);
+      expect(vmCtrl.detectedShotCount).toBe(0);
+
+      // 2. Blank VM #07 cold-bore active under Ashencrown P3 Law 3
+      const vmColdP3 = vmLive.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 500,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9631, kind: 'tidebringer-ashencrown', isBoss: true, formIndex: 3, simX: TURRET_X, simY: 420 })],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        vmLive.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(vmColdP3.holdFire).toBe(true);
+    });
+  });
+
+  describe('53. R68-5 #17 Armor-Salvage Dynamic Scoring & R69-3 #07 Cold-Bore Crisis/Ashencrown P3 Law 3 Verification', () => {
+    const liveConsts = readLiveBotCardConstants();
+    const bot = createBotPolicyRuntime(liveConsts);
+
+    it('[R68-5] wires #17 armorSalvageMaxHealPerTide=12 from live SSOT and scores tide-armor-salvage-bounty dynamically by shred tier, hpRatio, and cap override', () => {
+      // (a) Live SSOT & defaultBot parity: src/data/cards.ts Commit 6B maxHealPerTide === 12
+      const armorSalvageEff = UPGRADE_CARDS.find(
+        (c) => c.id === 'tide-armor-salvage-bounty',
+      )?.ruleHook.effects.find((e) => e.kind === 'armor_break_salvage_surge');
+      expect(armorSalvageEff?.kind).toBe('armor_break_salvage_surge');
+      if (armorSalvageEff?.kind === 'armor_break_salvage_surge') {
+        expect(armorSalvageEff.maxHealPerTide).toBe(12);
+      }
+      expect(liveConsts.armorSalvageMaxHealPerTide).toBe(12);
+      const defaultBot = createBotPolicyRuntime();
+      expect(defaultBot.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(bot.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+
+      // Invalid / non-positive overrides fall back cleanly to 12
+      expect(createBotPolicyRuntime({ armorSalvageMaxHealPerTide: 0 }).CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(createBotPolicyRuntime({ armorSalvageMaxHealPerTide: -8 }).CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(createBotPolicyRuntime({ armorSalvageMaxHealPerTide: Number.NaN }).CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+
+      const fullHpCtx = { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] as string[] };
+      const lowHpCtx = { hp: 66, maxHp: 120, tide: 8, appliedCardIds: [] as string[] }; // hpRatio = 0.55
+
+      // (b) High-shred turrets (ridgebreaker / ashlance):
+      //     Full HP (66) < shrapnel-deathburst (74), vacuum-slipstream (72), and > aegis-discharge (64);
+      //     Low HP (0.55 < 0.75 -> 76) > shrapnel-deathburst (74).
+      for (const turretId of ['ridgebreaker', 'ashlance'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} must pick shrapnel-deathburst (74) over capped #17 (66)`,
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+            ],
+            lowHpCtx,
+          ),
+          `[R68-5] low-HP (0.55) ${turretId} must pick #17 (76) over shrapnel-deathburst (74)`,
+        ).toBe(0);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (66) must still outrank survival-aegis-discharge (64)`,
+        ).toBe(1);
+      }
+
+      // (c) Medium-shred turrets (cinderlob / tidereel / mawbore):
+      //     Full HP (44) < chassis-alternating-barrels (48 on tidereel/mawbore) & > tide-blood-surge (40);
+      //     Low HP (0.55 < 0.70 -> 56) > chassis-alternating-barrels (48 on tidereel/mawbore) & > arc-pylon-beacon (46 w/ 2 tax on cinderlob).
+      for (const turretId of ['cinderlob', 'tidereel', 'mawbore'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (44) must outrank tide-blood-surge (40)`,
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (44) must rank below survival-aegis-discharge (64)`,
+        ).toBe(1);
+      }
+      for (const turretId of ['tidereel', 'mawbore'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'chassis-alternating-barrels', name: '双管交替', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (44) must rank below alternating-barrels (48)`,
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'chassis-alternating-barrels', name: '双管交替', kind: 'rule_card' },
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            ],
+            lowHpCtx,
+          ),
+          `[R68-5] low-HP (0.55) ${turretId} #17 (56) must flip to outrank alternating-barrels (48)`,
+        ).toBe(1);
+      }
+      // [R72-4] Strict cinderlob 44 -> 56 flip pair against a real non-excluded card scoring strictly in (44, 56):
+      // ballistics-arc-pylon-beacon scores 68 - 22 = 46 with 2 non-excluded direct-tax cards (independent of hpRatio),
+      // and chassis-slag-bleed-cooler scores 58 on cinderlob as a real upper-bound check (56 < 58).
+      expect(liveConsts.cardExcludedTurrets['ballistics-arc-pylon-beacon'] ?? []).not.toContain('cinderlob');
+      expect(liveConsts.cardExcludedTurrets['chassis-slag-bleed-cooler'] ?? []).not.toContain('cinderlob');
+      const cinderlobTwoTaxFullHpCtx = {
+        hp: 120,
+        maxHp: 120,
+        tide: 8,
+        appliedCardIds: ['ballistics-gravity-tether', 'ballistics-arc-conductor'] as string[],
+      };
+      const cinderlobTwoTaxLowHpCtx = {
+        hp: 66,
+        maxHp: 120,
+        tide: 8,
+        appliedCardIds: ['ballistics-gravity-tether', 'ballistics-arc-conductor'] as string[],
+      };
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'ballistics-arc-pylon-beacon', name: '公路导电塔', kind: 'rule_card' },
+          ],
+          cinderlobTwoTaxFullHpCtx,
+        ),
+        '[R72-4] full-HP cinderlob #17 (44) must rank below 2-tax arc-pylon-beacon (46)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'ballistics-arc-pylon-beacon', name: '公路导电塔', kind: 'rule_card' },
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+          ],
+          cinderlobTwoTaxLowHpCtx,
+        ),
+        '[R72-4] low-HP (0.55) cinderlob #17 (56) must flip to outrank 2-tax arc-pylon-beacon (46)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
+          ],
+          lowHpCtx,
+        ),
+        '[R72-4] low-HP (0.55) cinderlob #17 (56) must stay below slag-bleed-cooler (58)',
+      ).toBe(1);
+
+      // (d) Weak-shred turret (ashrain):
+      //     Full HP (38 < 45) ranks below tide-blood-surge (40) & slag-mine-stake (42), avoiding blind +2 armored spawns;
+      //     [R72-4] Low HP (0.55 < 0.60 -> 48) flips to outrank non-excluded slag-mine-stake (42) and stays below slag-bleed-cooler (66).
+      expect(liveConsts.cardExcludedTurrets['ballistics-slag-mine-stake'] ?? []).not.toContain('ashrain');
+      expect(liveConsts.cardExcludedTurrets['chassis-slag-bleed-cooler'] ?? []).not.toContain('ashrain');
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] full-HP ashrain #17 (38 < 45) must rank below tide-blood-surge (40)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] full-HP ashrain #17 (38 < 45) must rank below slag-mine-stake (42)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+          ],
+          lowHpCtx,
+        ),
+        '[R72-4] low-HP (0.55) ashrain #17 (48) must flip to outrank non-excluded slag-mine-stake (42)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
+          ],
+          lowHpCtx,
+        ),
+        '[R72-4] low-HP (0.55) ashrain #17 (48) must stay below non-excluded slag-bleed-cooler (66)',
+      ).toBe(1);
+
+      // (e) High armorSalvageMaxHealPerTide SSOT override (> 15) lifts score dynamically
+      const highCapBot = createBotPolicyRuntime({
+        ...liveConsts,
+        armorSalvageMaxHealPerTide: 35,
+      });
+      expect(highCapBot.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(35);
+      expect(
+        highCapBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] high maxHealPerTide=35 override must raise full-HP ridgebreaker #17 above shrapnel-deathburst (74)',
+      ).toBe(0);
+      expect(
+        highCapBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] high maxHealPerTide=35 override must raise full-HP ashrain #17 (48) above slag-mine-stake (42)',
+      ).toBe(1);
+    });
+
+    it('[R69-3] prevents #07 non-overheat crisis downshifts on non-P3 lunge_surge/simY=750 while holding fire in Ashencrown P3 <50% dead zone (active & hitstop)', () => {
+      // (a) Non-P3 crisis/interrupt bypass MUST NOT self-nerf fire rate by downshifting T1->T0 or T2->T1 at heat=35
+      const nonP3LungeBoss = makeAsher({
+        id: 9681,
+        kind: 'tidebringer-breachfang',
+        isBoss: true,
+        formIndex: 2,
+        simX: TURRET_X,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      const nonP3WallBreach = makeAsher({
+        id: 9682,
+        kind: 'ash-dragger',
+        simX: TURRET_X,
+        simY: 750,
+      });
+
+      for (const [label, ashers] of [
+        ['non-P3 lunge_surge', [nonP3LungeBoss]],
+        ['non-P3 wall-breach simY=750', [nonP3WallBreach]],
+      ] as const) {
+        for (const tier of [1, 2] as const) {
+          const ctrl = bot.createControllerState();
+          ctrl.lastObservedTier = tier;
+          ctrl.lastHeatRatio = 0.35;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 600,
+              tide: 15,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: {
+                heat: 35,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: tier,
+                inRedlineZone: false,
+              },
+            },
+            ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            dec.action,
+            `[R69-3] ashrain+#07 T${tier} heat=35 during ${label} must NOT downshift`,
+          ).not.toBe('down');
+          expect(
+            dec.holdFire,
+            `[R69-3] ashrain+#07 T${tier} heat=35 during ${label} must fire continuously`,
+          ).toBe(false);
+        }
+      }
+
+      // (b) Safety guard: overheat emergency downshift MUST remain unconditional during crisis bypass
+      for (const tier of [1, 2] as const) {
+        const emergencyCtrl = bot.createControllerState();
+        emergencyCtrl.lastObservedTier = tier;
+        emergencyCtrl.lastHeatRatio = 0.91;
+        const emergencyDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 610,
+            tide: 15,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [nonP3WallBreach],
+            turret: {
+              heat: 91,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: tier,
+              inRedlineZone: true,
+            },
+          },
+          emergencyCtrl,
+          ['chassis-cold-bore-chamber'],
+        );
+        expect(
+          emergencyDec.action,
+          `[R69-3] ashrain+#07 T${tier} heat=91 during wall breach MUST still emergency-downshift`,
+        ).toBe('down');
+      }
+
+      // (c) Ashencrown P3 Law 3 (<50% heat dead zone): MUST holdFire=true at heat=30 even under simY=750 or lunge_surge
+      //     in BOTH active and hitstop frames (refusing -63.7% dead-zone spam).
+      const ashenP3Wall = makeAsher({
+        id: 9683,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const ashenP3Lunge = makeAsher({
+        id: 9684,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      for (const [label, ashers] of [
+        ['Ashencrown P3 simY=750', [ashenP3Wall]],
+        ['Ashencrown P3 lunge_surge', [ashenP3Lunge]],
+      ] as const) {
+        for (const hitstopMs of [0, 40] as const) {
+          const ctrl = bot.createControllerState();
+          ctrl.lastObservedTier = 0;
+          ctrl.lastHeatRatio = 0.3;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 620,
+              tide: 20,
+              hitstopMs,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: {
+                heat: 30,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 0,
+                inRedlineZone: false,
+              },
+            },
+            ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            dec.holdFire,
+            `[R69-3] ashrain+#07 heat=30 (${label}, hitstopMs=${hitstopMs}) must holdFire to stay out of (28%, 48%] dead zone`,
+          ).toBe(true);
+        }
+      }
+
+      // (d) Ashencrown P3 at heat=55 (>=50%, already earning Law 3 +50%): crisis bypass still fires immediately
+      const p3HotLungeDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 630,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Lunge],
+          turret: {
+            heat: 55,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+        },
+        bot.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        p3HotLungeDec.holdFire,
+        '[R69-3] Ashencrown P3 heat=55 (>=50% Law 3 hot zone) during lunge_surge preserves crisis fire',
+      ).toBe(false);
+      expect(
+        p3HotLungeDec.action,
+        '[R69-3] Ashencrown P3 heat=55 (>=50% Law 3 hot zone) during lunge_surge must not downshift T1->T0',
+      ).not.toBe('down');
+    });
+
+    it('[R72-3] restores Ashencrown P3 crisis firing above coldBoreColdRatio+0.08 or on non-boss wall breach, and allows non-P3 #07 T0->T1 crisis upshift', () => {
+      const ashenP3Idle = makeAsher({
+        id: 9721,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 420,
+      });
+      const ashenP3Lunge = makeAsher({
+        id: 9722,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      const ashenP3Wall = makeAsher({
+        id: 9723,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const flareSkitterWallBreach = makeAsher({
+        id: 9724,
+        kind: 'flare-skitter',
+        simX: TURRET_X,
+        simY: 760,
+      });
+      const nonP3LungeBoss = makeAsher({
+        id: 9725,
+        kind: 'tidebringer-breachfang',
+        isBoss: true,
+        formIndex: 2,
+        simX: TURRET_X,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      const nonP3WallBreach = makeAsher({
+        id: 9726,
+        kind: 'ash-dragger',
+        simX: TURRET_X,
+        simY: 750,
+      });
+
+      // (a) Ashencrown P3 at heat=45 (> coldBoreColdRatio + 0.08 = 0.36) during lunge_surge:
+      //     MUST fire immediately (active & hitstop), MUST NOT downshift T1->T0, and MUST upshift T0->T1 when safe.
+      for (const turretId of ['tidereel', 'ashrain'] as const) {
+        const label = 'Ashencrown P3 lunge_surge';
+        const ashers = [ashenP3Lunge];
+        for (const hitstopMs of [0, 40] as const) {
+          const t1Ctrl = bot.createControllerState();
+          t1Ctrl.lastObservedTier = 1;
+          t1Ctrl.lastHeatRatio = 0.45;
+          const t1Dec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: 640,
+              tide: 20,
+              hitstopMs,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: {
+                heat: 45,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+              },
+            },
+            t1Ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            t1Dec.holdFire,
+            `[R72-3] ${turretId}+#07 T1 heat=45 (${label}, hitstopMs=${hitstopMs}) must fire immediately instead of cooling 57-86t`,
+          ).toBe(false);
+          expect(
+            t1Dec.action,
+            `[R72-3] ${turretId}+#07 T1 heat=45 (${label}, hitstopMs=${hitstopMs}) must not downshift`,
+          ).not.toBe('down');
+        }
+
+        const t0Ctrl = bot.createControllerState();
+        t0Ctrl.lastObservedTier = 0;
+        t0Ctrl.lastHeatRatio = 0.45;
+        const t0Dec = bot.decideThrottleAction(
+          'tactical',
+          turretId,
+          {
+            tick: 641,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers,
+            turret: {
+              heat: 45,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 0,
+              inRedlineZone: false,
+            },
+          },
+          t0Ctrl,
+          ['chassis-cold-bore-chamber'],
+        );
+        expect(
+          t0Dec.action,
+          `[R72-3] ${turretId}+#07 T0 heat=45 (${label}) must upshift T0->T1 in crisis`,
+        ).toBe('up');
+        expect(
+          t0Dec.holdFire,
+          `[R72-3] ${turretId}+#07 T0 heat=45 (${label}) must fire immediately`,
+        ).toBe(false);
+      }
+
+      // (b) Ashencrown P3 with non-boss wall breacher (#10 flare-skitter at simY=760 >= WALL_BREACH_BYPASS_Y):
+      //     MUST fire immediately at BOTH heat=45 AND heat=30 (active & hitstop), and upshift T0->T1.
+      for (const turretId of ['tidereel', 'ashrain'] as const) {
+        for (const heat of [45, 30] as const) {
+          for (const hitstopMs of [0, 40] as const) {
+            const ctrl = bot.createControllerState();
+            ctrl.lastObservedTier = 1;
+            ctrl.lastHeatRatio = heat / 100;
+            const dec = bot.decideThrottleAction(
+              'tactical',
+              turretId,
+              {
+                tick: 650,
+                tide: 20,
+                hitstopMs,
+                hp: 116,
+                maxHp: 116,
+                hasEngageable: true,
+                ashers: [ashenP3Idle, flareSkitterWallBreach],
+                turret: {
+                  heat,
+                  maxHeat: 100,
+                  overheated: false,
+                  throttleTier: 1,
+                  inRedlineZone: false,
+                },
+              },
+              ctrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            expect(
+              dec.holdFire,
+              `[R72-3] ${turretId}+#07 T1 heat=${heat} w/ P3 + #10 flare-skitter simY=760 (hitstopMs=${hitstopMs}) must fire immediately`,
+            ).toBe(false);
+            expect(
+              dec.action,
+              `[R72-3] ${turretId}+#07 T1 heat=${heat} w/ P3 + #10 flare-skitter simY=760 must not downshift`,
+            ).not.toBe('down');
+          }
+        }
+      }
+
+      // (c) RMB dwell release parity: if bot just entered cold_bore hold on tick 660 (Boss P3 simY=750, heat=30)
+      //     and a non-boss #10 flare-skitter hits simY=760 2 ticks later (< 4t dwell), release holdFire immediately.
+      const dwellCtrl = bot.createControllerState();
+      const preSkitterDec = bot.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 660,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Wall],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        dwellCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(preSkitterDec.holdFire, '[R72-3] P3 Boss alone at heat=30 enters cold_bore hold').toBe(true);
+      const skitterArrivesDec = bot.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 662,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Wall, flareSkitterWallBreach],
+          turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        dwellCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        skitterArrivesDec.holdFire,
+        '[R72-3] non-boss #10 flare-skitter at simY=760 must immediately release prior cold_bore hold without dwell lag',
+      ).toBe(false);
+
+      // [R72-3 R2] T1 -> T2 upshift inside cold-bore must also release prior cold_bore RMB dwell immediately on crisis
+      const t1ToT2DwellCtrl = bot.createControllerState();
+      const preT1HoldDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 664,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Wall],
+          turret: { heat: 27.55, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        t1ToT2DwellCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(preT1HoldDec.action, '[R72-3] ashrain+#07 T1 heat=27.55 with P3 Boss alone stays in T1').toBe('none');
+      expect(preT1HoldDec.holdFire, '[R72-3] ashrain+#07 T1 heat=27.55 with P3 Boss alone enters cold_bore hold').toBe(true);
+      expect(t1ToT2DwellCtrl.lastThrottleHoldReason).toBe('cold_bore');
+      const t1ToT2CrisisDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 666,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Wall, flareSkitterWallBreach],
+          turret: { heat: 22.6, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        t1ToT2DwellCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        t1ToT2CrisisDec.action,
+        '[R72-3] ashrain+#07 T1 heat=22.6 with #10 flare-skitter simY=760 must upshift T1->T2',
+      ).toBe('up');
+      expect(
+        t1ToT2CrisisDec.holdFire,
+        '[R72-3] T1->T2 upshift during coldBoreCrisisBypass must release prior cold_bore RMB dwell immediately',
+      ).toBe(false);
+
+      // [R72-3 R3] Crisis emergency downshift (T1->T0 and T2->T1) with downHold=false must also release
+      // prior cold_bore RMB dwell immediately (< 4t) across active (hitstopMs=0) & hitstop (hitstopMs=40).
+      const approachingHexerA = makeAsher({
+        id: 9727,
+        kind: 'scorch-hexer',
+        simX: TURRET_X - 60,
+        simY: 405,
+      });
+      const approachingHexerB = makeAsher({
+        id: 9728,
+        kind: 'scorch-hexer',
+        simX: TURRET_X + 60,
+        simY: 405,
+      });
+      const crisisDownshiftAshers = [
+        ashenP3Wall,
+        flareSkitterWallBreach,
+        approachingHexerA,
+        approachingHexerB,
+      ];
+      for (const { label, tier, crisisHeat } of [
+        { label: 'T1->T0', tier: 1 as const, crisisHeat: 46 },
+        { label: 'T2->T1', tier: 2 as const, crisisHeat: 41.8 },
+      ]) {
+        for (const hitstopMs of [0, 40] as const) {
+          const downDwellCtrl = bot.createControllerState();
+          if (tier === 2) {
+            // Upshift T1->T2 at tick 664 so tick 670 (6t < 12t opposite-shift dwell) enters cold_bore hold in T2
+            // while tick 672 (8t >= 4t emergency floor) permits the emergency T2->T1 downshift.
+            const upshiftDec = bot.decideThrottleAction(
+              'tactical',
+              'ridgebreaker',
+              {
+                tick: 664,
+                tide: 20,
+                hitstopMs: 0,
+                hp: 116,
+                maxHp: 116,
+                hasEngageable: true,
+                ashers: [ashenP3Wall],
+                turret: {
+                  heat: 1,
+                  maxHeat: 100,
+                  overheated: false,
+                  throttleTier: 1,
+                  inRedlineZone: false,
+                  shotsFired: 5,
+                },
+              },
+              downDwellCtrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            expect(
+              upshiftDec.action,
+              `[R72-3 R3] ${label} setup must upshift T1->T2 at tick 664`,
+            ).toBe('up');
+          }
+          const preDownHoldDec = bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: 670,
+              tide: 20,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: [ashenP3Wall],
+              turret: {
+                heat: 30,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: tier,
+                inRedlineZone: false,
+                shotsFired: 5,
+              },
+            },
+            downDwellCtrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            preDownHoldDec.action,
+            `[R72-3 R3] ridgebreaker+#07 ${label} setup at tick 670 must remain in T${tier}`,
+          ).toBe('none');
+          expect(
+            preDownHoldDec.holdFire,
+            `[R72-3 R3] ridgebreaker+#07 ${label} setup at tick 670 must enter cold_bore hold`,
+          ).toBe(true);
+          expect(downDwellCtrl.lastThrottleHoldReason).toBe('cold_bore');
+          expect(downDwellCtrl.holdFireStartMaxAsherSimY).toBe(750);
+
+          const crisisDownDec = bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: 672,
+              tide: 20,
+              hitstopMs,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: crisisDownshiftAshers,
+              turret: {
+                heat: crisisHeat,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: tier,
+                inRedlineZone: false,
+                shotsFired: 5,
+              },
+            },
+            downDwellCtrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            crisisDownDec.action,
+            `[R72-3 R3] ridgebreaker+#07 ${label} heat=${crisisHeat} (hitstopMs=${hitstopMs}) must ${hitstopMs === 0 ? 'emit emergency downshift' : 'suppress shift during hitstop'}`,
+          ).toBe(hitstopMs === 0 ? 'down' : 'none');
+          expect(
+            crisisDownDec.holdFire,
+            `[R72-3 R3] ridgebreaker+#07 ${label} heat=${crisisHeat} (hitstopMs=${hitstopMs}) crisis emergency downshift with downHold=false must immediately release prior cold_bore RMB dwell`,
+          ).toBe(false);
+        }
+      }
+
+      // (d) Normal non-crisis P3 <50% cold-bore discipline (including wall-parked Boss P3 with no lunge_surge & no non-boss breacher)
+      //     AND crisis <= p3ColdLaw3CrisisHeatCap lock stay intact across T0, T1->T0, and T2->T1 downshifts (active & hitstop)
+      for (const [label, ashers] of [
+        ['non-crisis P3 mid-road', [ashenP3Idle]],
+        ['non-crisis P3 wall-parked Boss alone', [ashenP3Wall]],
+      ] as const) {
+        for (const tier of [0, 1] as const) {
+          for (const hitstopMs of [0, 40] as const) {
+            const nonCrisisCtrl = bot.createControllerState();
+            nonCrisisCtrl.lastObservedTier = tier;
+            nonCrisisCtrl.lastHeatRatio = 0.45;
+            const nonCrisisDec = bot.decideThrottleAction(
+              'tactical',
+              'tidereel',
+              {
+                tick: 670,
+                tide: 20,
+                hitstopMs,
+                hp: 116,
+                maxHp: 116,
+                hasEngageable: true,
+                ashers,
+                turret: { heat: 45, maxHeat: 100, overheated: false, throttleTier: tier, inRedlineZone: false },
+              },
+              nonCrisisCtrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            expect(
+              nonCrisisDec.holdFire,
+              `[R72-3] ${label} T${tier} heat=45 (hitstopMs=${hitstopMs}) must keep cold-bore discipline`,
+            ).toBe(true);
+            if (tier === 1 && hitstopMs === 0) {
+              expect(
+                nonCrisisDec.action,
+                `[R72-3] ${label} T1 heat=45 active downshift must step T1->T0 while holding fire`,
+              ).toBe('down');
+              expect(nonCrisisCtrl.lastThrottleHoldReason).toBe('cold_bore');
+            }
+          }
+        }
+      }
+      for (const [turretId, heat] of [
+        ['tidereel', 36],
+        ['ashrain', 35],
+      ] as const) {
+        for (const tier of [0, 1] as const) {
+          for (const hitstopMs of [0, 40] as const) {
+            const lockCtrl = bot.createControllerState();
+            lockCtrl.lastObservedTier = tier;
+            lockCtrl.lastHeatRatio = heat / 100;
+            const boundaryLockDec = bot.decideThrottleAction(
+              'tactical',
+              turretId,
+              {
+                tick: 672,
+                tide: 20,
+                hitstopMs,
+                hp: 116,
+                maxHp: 116,
+                hasEngageable: true,
+                ashers: [ashenP3Lunge],
+                turret: { heat, maxHeat: 100, overheated: false, throttleTier: tier, inRedlineZone: false },
+              },
+              lockCtrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            expect(
+              boundaryLockDec.holdFire,
+              `[R72-3] ${turretId}+#07 T${tier} Ashencrown P3 lunge_surge at heat=${heat} (hitstopMs=${hitstopMs}) must keep cold lock`,
+            ).toBe(true);
+            if (tier === 1 && hitstopMs === 0) {
+              expect(
+                boundaryLockDec.action,
+                `[R72-3] ${turretId}+#07 T1 Ashencrown P3 lunge_surge at heat=${heat} must downshift T1->T0 without dropping holdFire`,
+              ).toBe('down');
+              expect(lockCtrl.lastThrottleHoldReason).toBe('cold_bore');
+            }
+          }
+        }
+      }
+      for (const [label, ashers, heat] of [
+        ['Ashencrown P3 lunge_surge', [ashenP3Lunge], 35],
+        ['non-crisis P3 mid-road', [ashenP3Idle], 30],
+      ] as const) {
+        for (const hitstopMs of [0, 40] as const) {
+          const t2Ctrl = bot.createControllerState();
+          t2Ctrl.lastObservedTier = 2;
+          t2Ctrl.lastHeatRatio = heat / 100;
+          const t2DownDec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 674,
+              tide: 20,
+              hitstopMs,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: { heat, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+            },
+            t2Ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            t2DownDec.holdFire,
+            `[R72-3] ashrain+#07 T2 ${label} heat=${heat} (hitstopMs=${hitstopMs}) must preserve holdFire=true on T2->T1 downshift`,
+          ).toBe(true);
+          if (hitstopMs === 0) {
+            expect(
+              t2DownDec.action,
+              `[R72-3] ashrain+#07 T2 ${label} heat=${heat} must emit T2->T1 downshift`,
+            ).toBe('down');
+            expect(t2Ctrl.lastThrottleHoldReason).toBe('cold_bore');
+          }
+        }
+      }
+      const boundaryUnlockDec = bot.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 673,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Lunge],
+          turret: { heat: 37, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        bot.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        boundaryUnlockDec.holdFire,
+        '[R72-3] Ashencrown P3 lunge_surge at heat=37 (> coldBoreColdRatio+0.08) unlocks immediate crisis fire',
+      ).toBe(false);
+
+      // [R72-3 R2] ridgebreaker dynamic p3ColdLaw3CrisisHeatCap (~0.376): heat=37 locks, heat=38 unlocks
+      for (const tier of [0, 1] as const) {
+        const rbLockCtrl = bot.createControllerState();
+        rbLockCtrl.lastObservedTier = tier;
+        rbLockCtrl.lastHeatRatio = 0.37;
+        const rbLockDec = bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 675,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [ashenP3Lunge],
+            turret: { heat: 37, maxHeat: 100, overheated: false, throttleTier: tier, inRedlineZone: false },
+          },
+          rbLockCtrl,
+          ['chassis-cold-bore-chamber'],
+        );
+        expect(
+          rbLockDec.holdFire,
+          `[R72-3] ridgebreaker+#07 T${tier} Ashencrown P3 lunge_surge at heat=37 (<= dynamic ~0.376 cap) must lock with holdFire=true`,
+        ).toBe(true);
+      }
+      const rbUnlockCtrl = bot.createControllerState();
+      rbUnlockCtrl.lastObservedTier = 1;
+      rbUnlockCtrl.lastHeatRatio = 0.38;
+      const rbUnlockDec = bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 676,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Lunge],
+          turret: { heat: 38, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        rbUnlockCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        rbUnlockDec.holdFire,
+        '[R72-3] ridgebreaker+#07 T1 Ashencrown P3 lunge_surge at heat=38 (> dynamic ~0.376 cap) must unlock immediate crisis fire',
+      ).toBe(false);
+      expect(
+        rbUnlockDec.action,
+        '[R72-3] ridgebreaker+#07 T1 Ashencrown P3 lunge_surge at heat=38 must not downshift',
+      ).not.toBe('down');
+
+      // (e) Non-P3 #07 starting in T0 at heat=35 during crisis (lunge_surge or wall breach):
+      //     MUST immediately upshift T0 -> T1 instead of staying trapped at 0.65x fire rate.
+      for (const turretId of ['ashrain', 'tidereel'] as const) {
+        for (const [label, ashers] of [
+          ['non-P3 lunge_surge', [nonP3LungeBoss]],
+          ['non-P3 wall-breach simY=750', [nonP3WallBreach]],
+        ] as const) {
+          const t0Ctrl = bot.createControllerState();
+          t0Ctrl.lastObservedTier = 0;
+          t0Ctrl.lastHeatRatio = 0.35;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: 680,
+              tide: 15,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: {
+                heat: 35,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 0,
+                inRedlineZone: false,
+              },
+            },
+            t0Ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            dec.action,
+            `[R72-3] ${turretId}+#07 T0 heat=35 during ${label} must upshift T0->T1`,
+          ).toBe('up');
+          expect(
+            dec.holdFire,
+            `[R72-3] ${turretId}+#07 T0 heat=35 during ${label} must fire continuously`,
+          ).toBe(false);
+        }
+      }
+
+      // (f) Safety guard: T0 crisis upshift MUST NOT trigger when heat is too high for canSafelyUpshiftTo(1)
+      const hotT0Ctrl = bot.createControllerState();
+      hotT0Ctrl.lastObservedTier = 0;
+      hotT0Ctrl.lastHeatRatio = 0.91;
+      const hotT0Dec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 685,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [nonP3WallBreach],
+          turret: {
+            heat: 91,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: true,
+          },
+        },
+        hotT0Ctrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        hotT0Dec.action,
+        '[R72-3] ashrain+#07 T0 heat=91 during wall breach must NOT unsafely upshift T0->T1',
+      ).not.toBe('up');
+    });
+
+    it('[R69-3] 60Hz stepSim proves ashrain+#07 and ridgebreaker+#07 cold-pulse strictly out-DPS (28%, 48%] dead-zone firing vs Ashencrown P3 at simY>=680 + lunge_surge with 0 overheats', () => {
+      const ashencrownDef = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const phase3 = ashencrownDef.phases.find((p) => p.phaseIndex === 3)!;
+      expect(phase3.ruleOverride?.kind).toBe('redline_brinkmanship');
+      const coldRatioLimit = liveConsts.coldBoreColdThreshold / 100;
+      const hotRatioLimit = liveConsts.coldBoreHotThreshold / 100;
+
+      const runAshencrownP3Trial = (
+        turretId: 'ashrain' | 'ridgebreaker',
+        mode: 'bot' | 'dead_zone_bypass',
+      ) => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261212, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 10,
+        });
+        sim.tide = 20;
+        expect(applyUpgradeCard(sim, 'chassis-cold-bore-chamber')).toBe(true);
+        // Start right at the cold-bore boundary (30% heat) as Ashencrown P3 closes past simY=680
+        sim.turret.heat = 30;
+        sim.turret.throttleTier = 0;
+
+        const boss = spawnAsherFromSpec(
+          sim,
+          {
+            id: ashencrownDef.id,
+            name: ashencrownDef.name,
+            archetype: 'armored',
+            maxHp: 500_000,
+            maxShield: 0,
+            armor: 0,
+            speed: 0,
+            radius: 51,
+            contactDamage: 0,
+            reward: 0,
+            kbResist: 1,
+          },
+          TURRET_X,
+          [],
+          750,
+        );
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-ashencrown';
+        boss.formIndex = 3;
+        boss.entranceComplete = true;
+        boss.hardness = phase3.armorHardness;
+        boss.baseHardness = phase3.armorHardness;
+        boss.summonedInPhaseCount = 10;
+        expect(getActiveTidebringerRuleOverride(sim)?.kind).toBe('redline_brinkmanship');
+
+        const ctrl = bot.createControllerState();
+        let overheats = 0;
+        let prevOverheated = false;
+        let totalDamage = 0;
+        let totalShots = 0;
+        let coldLaw3Shots = 0;
+        let deadZoneShots = 0;
+
+        for (let i = 0; i < 600; i += 1) {
+          // Alternate realistic Ashencrown P3 frontline pressure: simY=750 (>=WALL_BREACH_BYPASS_Y)
+          // and simY=700 (>=680) with periodic 60-tick lunge_surge telegraphs every 180 ticks.
+          const inLungeWindow = i % 180 >= 60 && i % 180 < 120;
+          boss.x = TURRET_X;
+          boss.y = i % 120 < 60 ? 750 : 700;
+          boss.telegraphKind = inLungeWindow ? 'lunge_surge' : null;
+          boss.telegraphTicksLeft = inLungeWindow ? 120 - (i % 180) : 0;
+          boss.hp = 500_000;
+
+          let holdFire = false;
+          let nextTier: number = sim.turret.throttleTier;
+          if (mode === 'bot') {
+            const dec = bot.decideThrottleAction(
+              'tactical',
+              turretId,
+              {
+                tick: sim.tick,
+                tide: 20,
+                hitstopMs: 0,
+                hp: sim.hp,
+                maxHp: sim.maxHp,
+                hasEngageable: true,
+                ashers: [
+                  makeAsher({
+                    id: boss.id,
+                    kind: 'tidebringer-ashencrown',
+                    name: boss.name,
+                    isBoss: true,
+                    formIndex: 3,
+                    simX: boss.x,
+                    simY: boss.y,
+                    hp: boss.hp,
+                    maxHp: boss.maxHp,
+                    telegraphKind: boss.telegraphKind,
+                  }),
+                ],
+                turret: {
+                  heat: sim.turret.heat,
+                  maxHeat: sim.turret.spec.maxHeat,
+                  overheated: sim.turret.overheated,
+                  throttleTier: sim.turret.throttleTier,
+                  inRedlineZone:
+                    !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+                  shotsFired: sim.turret.shotsFired,
+                },
+              },
+              ctrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            holdFire = dec.holdFire;
+            nextTier =
+              dec.action === 'up'
+                ? Math.min(3, sim.turret.throttleTier + 1)
+                : dec.action === 'down'
+                  ? Math.max(0, sim.turret.throttleTier - 1)
+                  : sim.turret.throttleTier;
+          } else {
+            // Baseline reproducing the pre-R69-3 dead-zone bug: fires continuously in T1 across (28%, 48%]
+            // at simY>=680 / lunge_surge, only holding at emergency ceiling (46.5%) to avoid hot tax / overheat.
+            const hr = sim.turret.heat / sim.turret.spec.maxHeat;
+            nextTier = 1;
+            holdFire = hr >= hotRatioLimit - 0.015;
+          }
+
+          const heatBefore = sim.turret.heat;
+          const shotsBefore = sim.turret.shotsFired;
+          const nextEntityIdBefore = sim.nextEntityId;
+          stepSim(sim, {
+            aimX: TURRET_X,
+            aimY: boss.y,
+            holdFire: !holdFire,
+            throttleTier: nextTier as 0 | 1 | 2 | 3,
+          });
+          totalDamage += 500_000 - boss.hp;
+          if (sim.turret.shotsFired > shotsBefore) {
+            totalShots += 1;
+            const hrBefore = heatBefore / sim.turret.spec.maxHeat;
+            const spawnedProj = sim.projectiles.find((p) => p.id >= nextEntityIdBefore);
+            if (hrBefore <= coldRatioLimit + 1e-6) {
+              if (spawnedProj?.inLaw3Hot) {
+                coldLaw3Shots += 1;
+              }
+            } else if (hrBefore <= hotRatioLimit + 1e-6) {
+              deadZoneShots += 1;
+            }
+          }
+          if (!prevOverheated && sim.turret.overheated) overheats += 1;
+          prevOverheated = sim.turret.overheated;
+        }
+        return { overheats, totalDamage, totalShots, coldLaw3Shots, deadZoneShots };
+      };
+
+      for (const turretId of ['ashrain', 'ridgebreaker'] as const) {
+        const botRes = runAshencrownP3Trial(turretId, 'bot');
+        const deadZoneRes = runAshencrownP3Trial(turretId, 'dead_zone_bypass');
+        expect(botRes.overheats, `[R69-3] ${turretId}+#07 must have 0 overheats in Ashencrown P3`).toBe(0);
+        expect(botRes.totalShots, `[R69-3] ${turretId}+#07 must sustain active fire in Ashencrown P3`).toBeGreaterThanOrEqual(8);
+        expect(
+          botRes.coldLaw3Shots / botRes.totalShots,
+          `[R69-3] ${turretId}+#07 cold+Law3 hit ratio must be >=80% (got ${botRes.coldLaw3Shots}/${botRes.totalShots})`,
+        ).toBeGreaterThanOrEqual(0.8);
+        expect(
+          botRes.deadZoneShots / botRes.totalShots,
+          `[R69-3] ${turretId}+#07 dead-zone (28%, 48%] shot share must stay <=15% (got ${botRes.deadZoneShots}/${botRes.totalShots})`,
+        ).toBeLessThanOrEqual(0.15);
+        expect(deadZoneRes.deadZoneShots, `[R69-3] ${turretId} dead-zone baseline must fire inside (28%, 48%]`).toBeGreaterThanOrEqual(8);
+        expect(
+          botRes.totalDamage,
+          `[R69-3] ${turretId}+#07 cold-pulse damage (${botRes.totalDamage.toFixed(1)}) must strictly exceed (28%, 48%] dead-zone baseline (${deadZoneRes.totalDamage.toFixed(1)})`,
+        ).toBeGreaterThan(deadZoneRes.totalDamage * 1.5);
+      }
+    });
+
+    it('[R72-3] 60Hz stepSim proves #07 fires immediately on Ashencrown P3 heat=45 lunge_surge & #10 flare-skitter simY=760, and upshifts T0->T1 in non-P3 heat=35 crisis with 0 overheats', () => {
+      const ashencrownDef = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const phase3 = ashencrownDef.phases.find((p) => p.phaseIndex === 3)!;
+      expect(phase3.chargeInterrupt).toBeDefined();
+
+      // (a) Ashencrown P3 at heat=45 with active 60-tick lunge_surge (tidereel+#07 starting from T0 cruise):
+      //     Must upshift T0->T1 and fire immediately (no 57-86t freeze), cross 50% into Law 3 hot zone, and break lunge_surge.
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+        const sim = createSimState(20261213, {
+          ...adapted,
+          enableUpgrades: false,
+        });
+        sim.tide = 20;
+        expect(applyUpgradeCard(sim, 'chassis-cold-bore-chamber')).toBe(true);
+        sim.turret.heat = 45;
+        sim.turret.throttleTier = 0;
+
+        const maxShield = Math.round(ashencrownDef.baseHp * phase3.shieldGrantRatio);
+        const boss = spawnAsherFromSpec(
+          sim,
+          {
+            id: ashencrownDef.id,
+            name: ashencrownDef.name,
+            archetype: 'armored',
+            maxHp: ashencrownDef.baseHp,
+            maxShield,
+            armor: 0,
+            speed: phase3.speed,
+            radius: ashencrownDef.bodyRadius,
+            contactDamage: ashencrownDef.contactDamage,
+            reward: 0,
+            kbResist: phase3.knockbackResist,
+          },
+          TURRET_X,
+          [],
+          500,
+        );
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-ashencrown';
+        boss.formIndex = 3;
+        boss.hp = Math.round(ashencrownDef.baseHp * 0.33);
+        // Realistic partially-chipped P3 barrier (60 >= meaningfulShieldBreak 41): immediate firing shatters & breaks lunge_surge,
+        // whereas pre-R72-3 freezes 57t, deals 0 damage, and eats the lunge.
+        boss.shield = 60;
+        boss.shieldDamageReduction = phase3.shieldDamageReduction;
+        boss.entranceComplete = true;
+        boss.hardness = phase3.armorHardness;
+        boss.baseHardness = phase3.armorHardness;
+        boss.summonedInPhaseCount = 10;
+        boss.pressureCooldownTicks = 600;
+        boss.telegraphKind = 'lunge_surge';
+        boss.telegraphTicksLeft = 60;
+        boss.telegraphTotalTicks = 60;
+        boss.telegraphDamageTaken = 0;
+        boss.telegraphShieldDamageTaken = 0;
+        boss.chargeInterruptThresholdRatio = phase3.chargeInterrupt!.damageThresholdRatio;
+        boss.chargeInterruptPushbackPx =
+          phase3.chargeInterrupt!.pushbackRoadUnits * ROAD_TO_WORLD_SCALE;
+
+        const ehpBefore = boss.hp + boss.shield;
+        const ctrl = bot.createControllerState();
+        let firstShotTick = -1;
+        let overheats = 0;
+        let prevOverheated = false;
+        let interruptedLunge = false;
+
+        for (let i = 0; i < 60; i += 1) {
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: sim.tick,
+              tide: 20,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: boss.id,
+                  kind: 'tidebringer-ashencrown',
+                  name: boss.name,
+                  isBoss: true,
+                  formIndex: 3,
+                  simX: boss.x,
+                  simY: boss.y,
+                  hp: boss.hp,
+                  maxHp: boss.maxHp,
+                  shield: boss.shield,
+                  telegraphKind: boss.telegraphKind,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone:
+                  !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+                shotsFired: sim.turret.shotsFired,
+              },
+            },
+            ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          const nextTier =
+            dec.action === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : dec.action === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier;
+          const shotsBefore = sim.turret.shotsFired;
+          stepSim(sim, {
+            aimX: boss.x,
+            aimY: boss.y,
+            holdFire: !dec.holdFire,
+            throttleTier: nextTier as 0 | 1 | 2 | 3,
+          });
+          if (sim.turret.shotsFired > shotsBefore && firstShotTick < 0) {
+            firstShotTick = i;
+          }
+          if ((boss.chargeInterruptStaggerTicks ?? 0) > 0) {
+            interruptedLunge = true;
+          }
+          if (!prevOverheated && sim.turret.overheated) overheats += 1;
+          prevOverheated = sim.turret.overheated;
+        }
+        const totalDamageDealt = ehpBefore - (boss.hp + boss.shield);
+        expect(overheats, '[R72-3] tidereel+#07 P3 heat=45 lunge_surge must have 0 overheats').toBe(0);
+        expect(
+          firstShotTick,
+          `[R72-3] tidereel+#07 P3 heat=45 lunge_surge must fire immediately (firstShotTick=${firstShotTick})`,
+        ).toBeGreaterThanOrEqual(0);
+        expect(firstShotTick).toBeLessThanOrEqual(2);
+        expect(
+          sim.turret.shotsFired,
+          '[R72-3] tidereel+#07 must fire >=2 shots during 60t lunge_surge telegraph',
+        ).toBeGreaterThanOrEqual(2);
+        expect(
+          totalDamageDealt,
+          `[R72-3] tidereel+#07 must deal substantial damage during P3 lunge_surge (dealt=${totalDamageDealt.toFixed(1)})`,
+        ).toBeGreaterThanOrEqual(100);
+        expect(
+          interruptedLunge,
+          `[R72-3] tidereel+#07 must actually break Ashencrown P3 lunge_surge within 60t telegraph (dealt=${totalDamageDealt.toFixed(1)})`,
+        ).toBe(true);
+      }
+
+      // (b) Ashencrown P3 at heat=45 with #10 flare-skitter at simY=760 (tidereel+#07 starting from T0 cruise):
+      //     Must upshift T0->T1 and fire immediately without holding fire, killing the wall breacher before contact (0 wall damage, 0 overheats).
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+        const sim = createSimState(20261214, {
+          ...adapted,
+          enableUpgrades: false,
+        });
+        sim.tide = 20;
+        expect(applyUpgradeCard(sim, 'chassis-cold-bore-chamber')).toBe(true);
+        sim.turret.heat = 45;
+        sim.turret.throttleTier = 0;
+
+        const boss = spawnAsherFromSpec(
+          sim,
+          {
+            id: ashencrownDef.id,
+            name: ashencrownDef.name,
+            archetype: 'armored',
+            maxHp: ashencrownDef.baseHp,
+            maxShield: 0,
+            armor: 0,
+            speed: 0,
+            radius: ashencrownDef.bodyRadius,
+            contactDamage: 0,
+            reward: 0,
+            kbResist: 1,
+          },
+          TURRET_X,
+          [],
+          420,
+        );
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-ashencrown';
+        boss.formIndex = 3;
+        boss.hp = Math.round(ashencrownDef.baseHp * 0.33);
+        boss.entranceComplete = true;
+        boss.hardness = phase3.armorHardness;
+        boss.baseHardness = phase3.armorHardness;
+        boss.summonedInPhaseCount = 10;
+        boss.pressureCooldownTicks = 600;
+
+        const skitterSpec = makeDataAsherSpec('flare-skitter', 20);
+        const skitter = spawnAsherFromSpec(sim, skitterSpec, TURRET_X, [], 760);
+        // Chipped skitter within 1-shot kill range at simY=760: immediate fire kills it cleanly (0 wall dmg),
+        // whereas pre-R72-3 freezes 57t and eats -14 HP + 10 heat breach.
+        skitter.hp = Math.min(skitter.hp, 30);
+
+        const ctrl = bot.createControllerState();
+        let firstShotTick = -1;
+        let overheats = 0;
+        let prevOverheated = false;
+
+        for (let i = 0; i < 40; i += 1) {
+          const ashersSnap = sim.ashers
+            .filter((a) => a.hp > 0)
+            .map((a) =>
+              makeAsher({
+                id: a.id,
+                kind: a.isBoss ? 'tidebringer-ashencrown' : a.kind,
+                name: a.name,
+                isBoss: Boolean(a.isBoss),
+                formIndex: a.formIndex ?? 0,
+                simX: a.x,
+                simY: a.y,
+                hp: a.hp,
+                maxHp: a.maxHp,
+                telegraphKind: a.telegraphKind ?? null,
+              }),
+            );
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: sim.tick,
+              tide: 20,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: ashersSnap.length > 0,
+              ashers: ashersSnap,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone:
+                  !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+                shotsFired: sim.turret.shotsFired,
+              },
+            },
+            ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          const nextTier =
+            dec.action === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : dec.action === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier;
+          const liveSkitter = sim.ashers.find((a) => a.id === skitter.id && a.hp > 0);
+          const shotsBefore = sim.turret.shotsFired;
+          stepSim(sim, {
+            aimX: liveSkitter ? liveSkitter.x : boss.x,
+            aimY: liveSkitter ? liveSkitter.y : boss.y,
+            holdFire: !dec.holdFire,
+            throttleTier: nextTier as 0 | 1 | 2 | 3,
+          });
+          if (sim.turret.shotsFired > shotsBefore && firstShotTick < 0) {
+            firstShotTick = i;
+          }
+          if (!prevOverheated && sim.turret.overheated) overheats += 1;
+          prevOverheated = sim.turret.overheated;
+        }
+        const skitterAlive = sim.ashers.some((a) => a.id === skitter.id && a.hp > 0);
+        expect(overheats, '[R72-3] tidereel+#07 P3 heat=45 + #10 flare-skitter must have 0 overheats').toBe(0);
+        expect(
+          firstShotTick,
+          `[R72-3] tidereel+#07 P3 heat=45 + #10 flare-skitter simY=760 must fire immediately (firstShotTick=${firstShotTick})`,
+        ).toBeGreaterThanOrEqual(0);
+        expect(firstShotTick).toBeLessThanOrEqual(2);
+        expect(skitterAlive, '[R72-3] #10 flare-skitter at simY=760 must be eliminated').toBe(false);
+        expect(sim.hp, '[R72-3] wall must take 0 damage from #10 flare-skitter').toBe(sim.maxHp);
+      }
+
+      // (c) Non-P3 #07 starting in T0 at heat=35 during wall-breach crisis (ashrain+#07):
+      //     Must upshift T0 -> T1 immediately on tick 1 and sustain T1 crisis fire rate with 0 overheats.
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+        const sim = createSimState(20261215, {
+          ...adapted,
+          enableUpgrades: false,
+        });
+        sim.tide = 15;
+        expect(applyUpgradeCard(sim, 'chassis-cold-bore-chamber')).toBe(true);
+        sim.turret.heat = 35;
+        sim.turret.throttleTier = 0;
+
+        const wallAsher = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('ash-dragger', 15),
+          TURRET_X,
+          [],
+          750,
+        );
+        wallAsher.hp = 5000;
+        wallAsher.maxHp = 5000;
+        wallAsher.speed = 0;
+        wallAsher.contactDamage = 0;
+        wallAsher.kbResist = 1;
+
+        const ctrl = bot.createControllerState();
+        let reachedTier1Tick = -1;
+        let ticksAtTier1OrHigher = 0;
+        let overheats = 0;
+        let prevOverheated = false;
+
+        for (let i = 0; i < 60; i += 1) {
+          wallAsher.y = 750;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: sim.tick,
+              tide: 15,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: wallAsher.id,
+                  kind: 'ash-dragger',
+                  simX: wallAsher.x,
+                  simY: wallAsher.y,
+                  hp: wallAsher.hp,
+                  maxHp: wallAsher.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone:
+                  !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+                shotsFired: sim.turret.shotsFired,
+              },
+            },
+            ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          const nextTier =
+            dec.action === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : dec.action === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier;
+          stepSim(sim, {
+            aimX: wallAsher.x,
+            aimY: wallAsher.y,
+            holdFire: !dec.holdFire,
+            throttleTier: nextTier as 0 | 1 | 2 | 3,
+          });
+          if (sim.turret.throttleTier >= 1) {
+            if (reachedTier1Tick < 0) reachedTier1Tick = i;
+            ticksAtTier1OrHigher += 1;
+          }
+          if (!prevOverheated && sim.turret.overheated) overheats += 1;
+          prevOverheated = sim.turret.overheated;
+        }
+        expect(overheats, '[R72-3] ashrain+#07 non-P3 T0->T1 crisis upshift must have 0 overheats').toBe(0);
+        expect(
+          reachedTier1Tick,
+          `[R72-3] ashrain+#07 starting in T0 at heat=35 during wall breach must upshift T0->T1 immediately (reachedTier1Tick=${reachedTier1Tick})`,
+        ).toBe(0);
+        expect(
+          ticksAtTier1OrHigher,
+          `[R72-3] ashrain+#07 must sustain T1 across crisis (ticksAtTier1OrHigher=${ticksAtTier1OrHigher})`,
+        ).toBeGreaterThanOrEqual(55);
+        expect(
+          sim.turret.shotsFired,
+          `[R72-3] ashrain+#07 at T1 must exceed T0 0.65x fire rate (shotsFired=${sim.turret.shotsFired})`,
+        ).toBeGreaterThanOrEqual(8);
+      }
+    });
+
+    it('[R68-5 & R69-3] blank-VM createContext({}) zero-closure smoke verifies armorSalvageMaxHealPerTide & #07 P3/crisis parity', () => {
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefault = vmFactory();
+      const vmLive = vmFactory(liveConsts);
+
+      expect(vmDefault.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(vmLive.CARD_CONSTANTS).toEqual(liveConsts);
+      expect(
+        vmLive.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+          ],
+          { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] },
+        ),
+      ).toBe(1);
+
+      const vmNonP3Ctrl = vmLive.createControllerState();
+      vmNonP3Ctrl.lastObservedTier = 1;
+      vmNonP3Ctrl.lastHeatRatio = 0.35;
+      expect(
+        vmLive.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 700,
+            tide: 15,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [makeAsher({ id: 9691, kind: 'ash-dragger', simX: TURRET_X, simY: 750 })],
+            turret: { heat: 35, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          vmNonP3Ctrl,
+          ['chassis-cold-bore-chamber'],
+        ).action,
+      ).not.toBe('down');
+
+      expect(
+        vmLive.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 701,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [
+              makeAsher({
+                id: 9692,
+                kind: 'tidebringer-ashencrown',
+                isBoss: true,
+                formIndex: 3,
+                simX: TURRET_X,
+                simY: 750,
+              }),
+            ],
+            turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          vmLive.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+      ).toBe(true);
+
+      // [R72-3] Blank-VM zero-closure parity: P3 heat=45 lunge_surge fires immediately (no downshift at T1, upshifts at T0)
+      // and non-P3 T0 heat=35 wall-breach upshifts T0->T1
+      const vmP3T1Dec = vmLive.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 702,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9693,
+              kind: 'tidebringer-ashencrown',
+              isBoss: true,
+              formIndex: 3,
+              simX: TURRET_X,
+              simY: 420,
+              telegraphKind: 'lunge_surge',
+            }),
+          ],
+          turret: { heat: 45, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        vmLive.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(vmP3T1Dec.holdFire).toBe(false);
+      expect(vmP3T1Dec.action).not.toBe('down');
+      const vmP3T0Dec = vmLive.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 703,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9694,
+              kind: 'tidebringer-ashencrown',
+              isBoss: true,
+              formIndex: 3,
+              simX: TURRET_X,
+              simY: 420,
+              telegraphKind: 'lunge_surge',
+            }),
+          ],
+          turret: { heat: 45, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        vmLive.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(vmP3T0Dec.holdFire).toBe(false);
+      expect(vmP3T0Dec.action).toBe('up');
+
+      const vmNonP3T0Ctrl = vmLive.createControllerState();
+      vmNonP3T0Ctrl.lastObservedTier = 0;
+      vmNonP3T0Ctrl.lastHeatRatio = 0.35;
+      expect(
+        vmLive.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 704,
+            tide: 15,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [makeAsher({ id: 9695, kind: 'ash-dragger', simX: TURRET_X, simY: 750 })],
+            turret: { heat: 35, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          vmNonP3T0Ctrl,
+          ['chassis-cold-bore-chamber'],
+        ).action,
+      ).toBe('up');
     });
   });
 });

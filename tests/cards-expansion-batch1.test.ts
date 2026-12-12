@@ -4173,8 +4173,9 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('relayDamageRatio: 0.5');
     expect(doc).toContain('mainTurretDirectDamageMultiplier: 0.92');
     expect(doc).toContain('PYLON_RELAY_SHARED_ARC_BUDGET = 5');
-    // Batch 2-4 audit fixes
-    expect(doc).toContain('exclusiveGroup: corridor_geometry');
+    // Batch 2-4 audit fixes (#363 B4-SysPreFlip dropped exclusiveGroup: corridor_geometry on #34 so #01+#34 is co-draftable, keeping conflictsWithCardIds: ['tide-narrow-choke'])
+    expect(doc).not.toContain('exclusiveGroup: corridor_geometry');
+    expect(doc).toContain("conflictsWithCardIds: ['tide-narrow-choke']");
     expect(doc).not.toContain('corridor_geometry_override');
     expect(doc).toContain('exclusiveGroup: overheat_stance');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']");

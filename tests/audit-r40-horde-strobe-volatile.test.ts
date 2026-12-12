@@ -804,4 +804,24 @@ describe('R40-B Closure: [R44-J3 Part A · P1] 340ms HordeSpecialFx Strobe Gates
     expect(src.match(/@ts-ignore|eslint-disable|console\.\w+|Math\.random/g)).toBeNull();
     expect(src.match(/:\s*any\b|\bas\s+any\b/g)).toBeNull();
   });
+
+  it('7. [R20-AUD-4] clamps dtMs and guards clockMs overflow so WCAG 2.1 3/s sliding-window & 340ms bright cooldown stay enforced', () => {
+    const fx = new HordeSpecialFxController();
+    fx.update(1e308, flashOn100);
+    fx.update(1e308, flashOn100);
+
+    // 4 staggered bursts spaced 50ms apart (20Hz): only 1st may open bright, 2nd..4th MUST be throttled
+    fx.triggerSpitterAttack(200, 300, 270, 820, flashOn100);
+    fx.update(50, flashOn100);
+    fx.triggerSplitterRupture(200, 300, 16, flashOn100);
+    fx.update(50, flashOn100);
+    fx.triggerVolatileDetonation(220, 320, 16, flashOn100);
+    fx.update(50, flashOn100);
+    fx.triggerEnrageIgnition(240, 340, 18, flashOn100);
+
+    expect(fx.getActiveSpitsView()[0]?.bright).toBe(true);
+    expect(fx.getActiveSplitsView()[0]?.bright, '[R20-AUD-4] split @ +50ms must be throttled').toBe(false);
+    expect(fx.getActiveVolatileDetonationsView()[0]?.bright, '[R20-AUD-4] volatile @ +100ms must be throttled').toBe(false);
+    expect(fx.getActiveEnrageIgnitionsView()[0]?.bright, '[R20-AUD-4] enrage @ +150ms must be throttled').toBe(false);
+  });
 });

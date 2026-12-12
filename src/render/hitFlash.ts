@@ -134,7 +134,8 @@ export class HitFlashController {
     if (!targetId) {
       return 0;
     }
-    const newDurationMs = resolveHitFlashDurationMs(hardness, armorMitigated, this.config);
+    const safeHardness = Number.isFinite(hardness) ? clamp01(hardness) : 0;
+    const newDurationMs = resolveHitFlashDurationMs(safeHardness, armorMitigated, this.config);
     const existing = this.entries.get(targetId);
     const existingRemainingMs = existing
       ? Math.max(0, existing.durationMs - existing.elapsedMs)
@@ -143,7 +144,7 @@ export class HitFlashController {
     const isHardHit =
       existing && existingRemainingMs > newDurationMs
         ? existing.isHardHit
-        : armorMitigated || clamp01(hardness) >= 0.6;
+        : armorMitigated || safeHardness >= 0.6;
     const prevTrigger = this.lastTriggerMs.get(targetId);
     const isSameFrame = existing !== undefined && prevTrigger === this.clockMs;
     const prevBright = this.lastBrightFlashMs.get(targetId);
@@ -248,14 +249,21 @@ export class HitFlashController {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeCooldownDtMs(dtMs);
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
-    // Cap per-step clock advance to 60_000ms (>> 340ms strobe window) so huge finite dtMs
-    // can never cause float64 ULP stall or Infinity overflow while entries still age by full dt.
-    const clockStep = dt > 60_000 ? 60_000 : dt;
-    this.clockMs += clockStep;
+    if (!Number.isFinite(this.clockMs + dt)) {
+      this.clockMs = 0;
+      this.lastTriggerMs.clear();
+      this.lastBrightFlashMs.clear();
+      this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+      this.lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+      this.externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
+      this.currentBurstBrightCount = 0;
+    } else {
+      this.clockMs += dt;
+    }
     this.activeUpdateDt = dt;
     if (this.entries.size > 0) {
       this.entries.forEach(this.advanceEntry);
@@ -313,12 +321,15 @@ export class HitFlashController {
 
     const progress = clamp01(entry.elapsedMs / entry.durationMs);
     const falloff = Math.pow(1 - progress, 1.35);
-    const validAcc = accessibility !== null && accessibility !== undefined && typeof accessibility === 'object';
+    const validAcc =
+      accessibility !== null && accessibility !== undefined && typeof accessibility === 'object';
     const rawIntensity = validAcc ? accessibility.flashIntensity : 0;
     const intensity =
-      Number.isFinite(rawIntensity) && rawIntensity > 0 && rawIntensity <= 1e6
-        ? clamp01(rawIntensity)
-        : 0;
+      validAcc && rawIntensity === undefined
+        ? DEFAULT_ACCESSIBILITY.flashIntensity
+        : Number.isFinite(rawIntensity) && rawIntensity > 0 && rawIntensity <= 1e6
+          ? clamp01(rawIntensity)
+          : 0;
     const flashAllowed = validAcc && accessibility.flashEnabled === true && intensity > 0;
     const peakWhiteAlpha = flashAllowed
       ? this.config.maxAlpha * entry.peakScale * intensity

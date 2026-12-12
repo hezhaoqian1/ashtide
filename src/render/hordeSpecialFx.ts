@@ -689,10 +689,13 @@ function resolveFlashIntensity(accessibility: AccessibilitySettings | null | und
     return 0;
   }
   const raw = accessibility.flashIntensity;
+  if (raw === undefined) {
+    return DEFAULT_ACCESSIBILITY.flashIntensity;
+  }
   if (!Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_HORDE_COORD_ABS) {
     return 0;
   }
-  return clamp01(raw);
+  return Number.isFinite(raw) ? clamp01(raw) : 0;
 }
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
@@ -1382,11 +1385,17 @@ export class HordeSpecialFxController {
    * so cooldowns keep draining even when pools are empty or during hitstop freeze (zero GC).
    */
   tickBrightCooldowns(dtMs: number): void {
-    const dt = sanitizeCooldownDtMs(dtMs);
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt <= 0) {
       return;
     }
-    this.clockMs += dt;
+    if (!Number.isFinite(this.clockMs + dt)) {
+      this.clockMs = 0;
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+      this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
+    } else {
+      this.clockMs += dt;
+    }
     if (this.globalBrightCooldownMs > 0) {
       this.globalBrightCooldownMs = Math.max(0, this.globalBrightCooldownMs - dt);
     }
@@ -1409,7 +1418,7 @@ export class HordeSpecialFxController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     tickCooldowns = true,
   ): void {
-    const dt = sanitizeCooldownDtMs(dtMs);
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (tickCooldowns && dt > 0) {
       this.tickBrightCooldowns(dt);
     }

@@ -1087,4 +1087,49 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     });
     expect(hashSimState(withZone)).not.toBe(baseProjHash);
   });
+
+  it('[R17-AUD-4] guards turretAdapter arithmetic against +Infinity overflow from huge bonuses and tiny overheatLockSec while keeping normal outputs exact', () => {
+    const extremeSpec = turretDefToSimSpec(TURRET_BY_ID.cinderlob, {
+      damageBonusRatio: 1e308,
+      coolRateBonusRatio: 1e308,
+    });
+    expect(Number.isFinite(extremeSpec.damage), '[R17-AUD-4] damage must stay finite').toBe(true);
+    expect(extremeSpec.damage).toBeLessThanOrEqual(1_000_000);
+    expect(Number.isFinite(extremeSpec.coolRate), '[R17-AUD-4] coolRate must stay finite').toBe(true);
+    expect(extremeSpec.coolRate).toBeLessThanOrEqual(1_000_000);
+    expect(Number.isFinite(extremeSpec.burnDps), '[R17-AUD-4] burnDps must stay finite').toBe(true);
+    expect(extremeSpec.burnDps).toBeLessThanOrEqual(1_000_000);
+
+    const tinyLockDef = {
+      ...TURRET_BY_ID.ashrain,
+      stats: {
+        ...TURRET_BY_ID.ashrain.stats,
+        overheatLockSec: 1e-310,
+      },
+    };
+    const tinyLockSpec = turretDefToSimSpec(tinyLockDef);
+    expect(
+      Number.isFinite(tinyLockSpec.overheatCoolRate),
+      '[R17-AUD-4] overheatCoolRate must stay finite for tiny overheatLockSec=1e-310',
+    ).toBe(true);
+    expect(tinyLockSpec.overheatCoolRate).toBeGreaterThan(0);
+    expect(tinyLockSpec.overheatCoolRate).toBeLessThanOrEqual(1_000_000);
+
+    const extremeOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob, {
+      damageBonusRatio: 1e308,
+      coolRateBonusRatio: 1e308,
+      maxHpBonus: 1e308,
+    });
+    expect(Number.isFinite(extremeOpts.maxHp)).toBe(true);
+    expect(extremeOpts.maxHp).toBeLessThanOrEqual(1_000_000);
+
+    // Normal-play parity stays exact
+    const normalSpec = turretDefToSimSpec(TURRET_BY_ID.cinderlob, {
+      damageBonusRatio: 0.15,
+      coolRateBonusRatio: 0.2,
+    });
+    expect(normalSpec.damage).toBe(Number((TURRET_BY_ID.cinderlob.stats.damage * 1.15).toFixed(2)));
+    expect(normalSpec.coolRate).toBe(Number((TURRET_BY_ID.cinderlob.stats.coolPerSec * 1.2).toFixed(2)));
+    expect(normalSpec.burnDps).toBe(Number((TURRET_BY_ID.cinderlob.stats.burnDps * 1.15).toFixed(2)));
+  });
 });

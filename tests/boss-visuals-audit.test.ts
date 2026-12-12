@@ -2845,9 +2845,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         s.worldGfx.clear();
         s.drawAsher(s.worldGfx, staggered, 270, 260, 1, 'elite');
         expect(s.worldGfx.strokePathCount).toBe(0);
-        const cyanHex = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
-        const goldHex = fi > 0 ? 0xfbbf24 : 0xd99226;
-        const skidHex = fi > 0 ? 0xcbd5e1 : 0x94a3b8;
+        const cyanHex = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
+        const goldHex = lerpColorMonotonic(0xd99226, 0xfbbf24, fi);
+        const skidHex = lerpColorMonotonic(0x94a3b8, 0xcbd5e1, fi);
         const cyanOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === cyanHex);
         const goldOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === goldHex);
         const skidOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === skidHex);
@@ -3565,11 +3565,18 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         totalTides: 20,
         isBossTide: false,
       };
-      sAudio.consumeSimEvents([pickEv, startEv]);
+      const upgradeSelectSpy = vi.spyOn(
+        sAudio.soundEngine as unknown as { playUpgradeSelect(): boolean },
+        'playUpgradeSelect',
+      );
+      sAudio.consumeSimEvents([pickEv, startEv, sibEv]);
       const secondRef = consumeAudioSpy.mock.calls[1]![0];
       expect(secondRef).toBe(firstRef);
       expect(secondRef).toBe(sAudio.filteredAudioEventsScratch);
-      expect(secondRef).toEqual([pickEv]);
+      // M2.4 (#332 dev-audio) plays metadata-enriched playUpgradeSelect() directly and filters both tide_start & upgrade_picked,
+      // while reusing the exact same filteredAudioEventsScratch array for surviving events like sibEv.
+      expect(upgradeSelectSpy).toHaveBeenCalledTimes(1);
+      expect(secondRef).toEqual([sibEv]);
 
       // Subsequent unfiltered batch releases stale scratch refs cleanly
       sAudio.consumeSimEvents([sibEv]);
@@ -8155,7 +8162,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         s.worldGfx.clear();
         internals.renderWorld(1);
         expect(s.worldGfx.strokePathCount, '0 WebGL strokePath on Breachfang stagger arc').toBe(0);
-        const goldHex = flashEnabled && flashIntensity > 0 ? 0xfbbf24 : 0xd99226;
+        const goldHex = lerpColorMonotonic(0xd99226, 0xfbbf24, flashEnabled ? flashIntensity : 0);
         // Filter outer countdown arc triangles (radial distance from (x, y) > 66px, excluding inner r+5..r+22 fracture ticks)
         return s.worldGfx.ops.filter((o) => {
           if (o.op !== 'tri' || o.color !== goldHex) return false;
@@ -9779,7 +9786,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.fxGfx.strokePathCount).toBe(0);
 
         const coreRimColor = fi > 0 ? 0xfbbf24 : 0xd4a56a;
-        const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
+        const rayColor = lerpColorMonotonic(0xd4a56a, 0xfde047, fi);
         const coreRimOp = s.fxGfx.ops.find(
           (o) =>
             o.op === 'tri' &&
@@ -9799,7 +9806,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         prevCoreRimLum = coreRimLum;
 
         const rayOp = s.fxGfx.ops.find(
-          (o) => o.op === 'tri' && o.color === rayColor && (o.alpha ?? 0) >= (fi > 0 ? 0.58 : 0.7),
+          (o) => o.op === 'tri' && o.color === rayColor && (o.alpha ?? 0) >= 0.7,
         );
         expect(rayOp, `fi=${fi} spark ray drawn with elevated alpha`).toBeDefined();
         expect(
@@ -10010,6 +10017,18 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.drawAsher(s.worldGfx, crownP1, crownP1.x, crownP1.y, 1, 'elite');
       const govDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xff9494);
       expect(govDangerTris.length, 'T20 P1 +8 flare crossing #22 90% governor cap triggers Flash-OFF danger ring').toBeGreaterThanOrEqual(44);
+
+      // [R13-AUD-2] Non-finite redlineGovForcedOverheatRatio under #22 must fall back to 0.90 (matching sim & heat bar), not 1.0
+      if (s.sim.expansionMods) {
+        s.sim.expansionMods.redlineGovForcedOverheatRatio = Number.NaN;
+      }
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, crownP1, crownP1.x, crownP1.y, 1, 'elite');
+      const govNanDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xff9494);
+      expect(
+        govNanDangerTris.length,
+        '[R13-AUD-2] NaN #22 redlineGovForcedOverheatRatio must fall back to 0.90 and still draw Boss heat_flare danger ring',
+      ).toBeGreaterThanOrEqual(44);
     });
 
     it('3. renders >=75% near-break perpendicular leading tip on interrupt progress arc (cyan on shielded barrage, white-gold on lunge) without affecting 50% or 100% states', () => {
@@ -18058,10 +18077,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(crownTerm780).toBeGreaterThan(780);
 
       // 2C. Active #13 Snare (snareTicksLeft: 90, snareSpeedMult: 0.45) reduces terminus distance identically to sim computeEffectiveSnareMult
-      //     T15 P3 surgeKnockbackResist = 0.96 -> effSnare = 1 - (1 - 0.45) * (1 - 0.5 * 0.96) = 0.714 -> delta = 72.9 * 0.714 = 52.0506px
-      //     T5 P3 surgeKnockbackResist = 0.95 -> effSnare = 1 - (1 - 0.45) * (1 - 0.5 * 0.95) = 0.71125 (33.54px shorter rush)
-      const expectedEffSnare = 1 - (1 - 0.45) * (1 - 0.5 * 0.96);
-      const expectedT5EffSnare = 1 - (1 - 0.45) * (1 - 0.5 * 0.95);
+      //     (with Core Slice K / R62-C2-1 >= 0.90 surge snare floor during active lunge_surge body ticks)
+      const expectedEffSnare = Math.max(0.9, 1 - (1 - 0.45) * (1 - 0.5 * 0.96));
+      const expectedT5EffSnare = Math.max(0.9, 1 - (1 - 0.45) * (1 - 0.5 * 0.95));
       expect(
         computeBossLungeSnareMult({ snareTicksLeft: 0, snareSpeedMult: 0.45, kbResist: 0.96 }, 0.96),
         'unsnared fast-path returns 1',
@@ -18866,11 +18884,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.sim.tide = 5;
       s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
 
-      // T5 Ironspine P3 surgeKbResist = 0.95
-      const mSnare = 1 - (1 - 0.35) * (1 - 0.5 * 0.95); // 0.65875
-      const mQuench = 1 - (1 - 0.62) * (1 - 0.5 * 0.95); // 0.8005
+      // T5 Ironspine P3 surgeKbResist = 0.95 (floored at R62-C2-1 >= 0.90 during active surge body ticks)
+      const mSnare = Math.max(0.9, 1 - (1 - 0.35) * (1 - 0.5 * 0.95)); // 0.90
+      const mQuench = Math.max(0.9, 1 - (1 - 0.62) * (1 - 0.5 * 0.95)); // 0.90
 
-      // 2A. #23 Quench 96t at tele=60t, dur=1.1 (surgeTicks=66): 36t slowed @ 0.8005 + 30t unslowed @ 1.0
+      // 2A. #23 Quench 96t at tele=60t, dur=1.1 (surgeTicks=66): 36t slowed @ 0.90 + 30t unslowed @ 1.0
       const expectedQuench96Mult = (36 * mQuench + 30 * 1.0) / 66;
       const actualQuench96Mult = computeBossLungeSnareMult(
         { quenchSlowTicksLeft: 96, quenchSlowSpeedMult: 0.62, kbResist: 0.75 },
@@ -18882,10 +18900,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expectedQuench96Mult,
         8,
       );
-      const expectedQuench96Terminus = 300 + 48 * actualQuench96Mult * 2.2 * 1.1; // 403.51968
+      const expectedQuench96Terminus = 300 + 48 * actualQuench96Mult * 2.2 * 1.1;
       expect(
         computeBossLungeTerminusY(300, 38, 48, 2.2, 1.1, DEFENSE_LINE_Y, actualQuench96Mult),
-      ).toBeCloseTo(403.51968, 5);
+      ).toBeCloseTo(expectedQuench96Terminus, 5);
 
       // #23 Quench 54t at tele=60t -> fully expired -> mult === 1 (closes -23.17px error)
       expect(
@@ -19051,6 +19069,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           p3Pressure!.surgeKnockbackResist,
           boss.telegraphTicksLeft,
           p3Pressure!.durationSec,
+          boss.kbResist,
         );
         const predictedY = computeBossLungeTerminusY(
           opts.startY,
@@ -19124,8 +19143,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
     });
 
     it('4. [R70-D1 · P1] preserves 2-arg backward compatibility and sanitizes negative / zero / NaN / Infinity inputs cleanly', () => {
-      const mSnare = 1 - (1 - 0.35) * (1 - 0.5 * 0.95);
-      const mQuench = 1 - (1 - 0.62) * (1 - 0.5 * 0.95);
+      const mSnare = Math.max(0.9, 1 - (1 - 0.35) * (1 - 0.5 * 0.95));
+      const mQuench = Math.max(0.9, 1 - (1 - 0.62) * (1 - 0.5 * 0.95));
 
       // 2-arg backward-compatible constant-mult behavior (omitting telegraphTicksLeft & durationSec)
       expect(computeBossLungeSnareMult(null, 0.95)).toBe(1);
@@ -20530,36 +20549,48 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(sGl.worldGfx.strokePathCount, `interrupt stagger fi=${fi} WebGL 0 strokePath`).toBe(0);
 
         const stagOps = sGl.worldGfx.ops.slice(baseOpCount);
-        const expectedGold = fi > 0 ? 0xfbbf24 : 0xd99226;
-        const expectedSteel = fi > 0 ? 0xcbd5e1 : 0x94a3b8;
-        const expectedCyan = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const expectedGold = lerpColorMonotonic(0xd99226, 0xfbbf24, fi);
+        const expectedSteel = lerpColorMonotonic(0x94a3b8, 0xcbd5e1, fi);
+        const expectedCyan = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
 
-        // First skid op (steel) & second skid op (cyan) must be preceded by 0x0d1015@0.85 dark backing triangles
+        // Strict 2-Pass ([R61-C3-1]): ALL 0x0d1015@0.85 dark backings & 0x0b0e14 countdown trough precede ALL bright foregrounds (inner cyan ring, countdown gold arc, radial ticks, steel & cyan skids)
         const firstSteelIdx = stagOps.findIndex((o) => o.op === 'tri' && o.color === expectedSteel);
         expect(firstSteelIdx, `stagger fi=${fi}: steel skid present`).toBeGreaterThan(0);
-        const skidBackOp = stagOps[firstSteelIdx - 1]!;
-        expect(skidBackOp.color, `stagger fi=${fi}: dark backing immediately precedes steel skid`).toBe(
+        const firstBrightIdx = stagOps.findIndex(
+          (o) => o.op === 'tri' && (o.color === expectedCyan || o.color === expectedGold || o.color === expectedSteel),
+        );
+        let lastDarkBackIdx = -1;
+        for (let i = 0; i < stagOps.length; i += 1) {
+          const c = stagOps[i]!.color;
+          if (stagOps[i]!.op === 'tri' && (c === BOSS_RING_BACKING_COLOR || c === 0x0b0e14)) {
+            lastDarkBackIdx = i;
+          }
+        }
+        expect(firstBrightIdx, `stagger fi=${fi}: bright fg starts after dark pass`).toBeGreaterThan(0);
+        expect(lastDarkBackIdx, `stagger fi=${fi}: strict 2-Pass — all dark backings precede all bright foregrounds`).toBeLessThan(firstBrightIdx);
+        const skidBackOp = stagOps[lastDarkBackIdx]!;
+        expect(skidBackOp.color, `stagger fi=${fi}: Pass-1 ends with 0x0d1015 skid dark backing`).toBe(
           BOSS_RING_BACKING_COLOR,
         );
         expect(skidBackOp.alpha, `stagger fi=${fi}: skid backing alpha >= 0.85`).toBeGreaterThanOrEqual(
           BOSS_RING_BACKING_ALPHA - 1e-4,
         );
 
-        // Count dark backing triangles emitted AFTER the countdown arc (specifically for 4 ticks [8 tris] + 4 skids [8 tris] = 16 tris)
+        // Count Pass-1 dark backing triangles emitted AFTER the countdown arc trough (inner ring [16 tris] + 4 ticks [8 tris] + 4 skids [8 tris] = 32 tris)
         const lastArcTroughIdx = stagOps.findIndex((o) => o.op === 'tri' && o.color === 0x0b0e14);
         const postArcBackTris = stagOps
           .slice(Math.max(0, lastArcTroughIdx))
           .filter((o) => o.op === 'tri' && o.color === BOSS_RING_BACKING_COLOR && o.alpha >= 0.85 - 1e-4);
         expect(
           postArcBackTris.length,
-          `stagger fi=${fi}: 4 radial ticks (8 tris) + 4 recoil skids (8 tris) = 16 dark backing tris`,
-        ).toBe(16);
+          `stagger fi=${fi}: inner ring (16 tris) + 4 radial ticks (8 tris) + 4 recoil skids (8 tris) = 32 dark backing tris`,
+        ).toBe(32);
 
-        // Find the last radial tick gold op (preceding the skids) and confirm its backing precedes it
+        // Find the radial tick gold op (in Pass 2, preceding the steel skids) and confirm Pass-1 backings precede it
         const goldTickIdx = stagOps.findIndex(
-          (o, idx) => idx > lastArcTroughIdx && idx < firstSteelIdx && o.op === 'tri' && o.color === expectedGold && stagOps[idx - 1]?.color === BOSS_RING_BACKING_COLOR,
+          (o, idx) => idx >= firstBrightIdx && idx < firstSteelIdx && o.op === 'tri' && o.color === expectedGold,
         );
-        expect(goldTickIdx, `stagger fi=${fi}: dark backing precedes radial gold ticks`).toBeGreaterThan(0);
+        expect(goldTickIdx, `stagger fi=${fi}: radial gold ticks rendered after Pass-1 dark backings`).toBeGreaterThan(lastDarkBackIdx);
 
         const tickOp = stagOps[goldTickIdx]!;
         const steelOp = stagOps[firstSteelIdx]!;
@@ -20645,9 +20676,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         prevRimLum = rimLum;
 
         // 5B. Radial shrapnel spark rays preceded by 0x0d1015 dark backing rays
-        const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
+        const rayColor = lerpColorMonotonic(0xd4a56a, 0xfde047, fi);
         const rayIdx = sGl.fxGfx.ops.findIndex(
-          (o, idx) => idx > rimIdx && o.op === 'tri' && o.color === rayColor && o.alpha >= (fi > 0 ? 0.58 : 0.7),
+          (o, idx) => idx > rimIdx && o.op === 'tri' && o.color === rayColor && o.alpha >= 0.7,
         );
         expect(rayIdx, `Boss death fi=${fi}: radial spark rays present`).toBeGreaterThan(rimIdx);
         const rayBackOp = sGl.fxGfx.ops[rayIdx - 1]!;
@@ -23483,8 +23514,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         'surgeKbResist=0.96 dominates hardness*0.5=0.20',
       ).toBeCloseTo(expectedHighKb, 10);
 
-      // 1B. hardness * 0.5 > kbResist (kbResist=0.10, hardness=0.80 -> heavyResist=0.40)
-      const expectedHighHardness = 1 - (1 - 0.85) * (1 - 0.5 * 0.4); // 0.88
+      // 1B. hardness * 0.5 > kbResist (kbResist=0.10, hardness=0.80 -> heavyResist=0.40; floored at 0.90 during active surge body ticks)
+      const expectedHighHardness = Math.max(0.9, 1 - (1 - 0.85) * (1 - 0.5 * 0.4)); // 0.90 (floored from 0.88)
       expect(
         computeBossLungeSnareMult({
           slagBleedSlowTicksLeft: 60,
@@ -23492,7 +23523,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           kbResist: 0.1,
           hardness: 0.8,
         }),
-        'hardness*0.5=0.40 dominates kbResist=0.10 (without surgeKbResist)',
+        'hardness*0.5=0.40 dominates kbResist=0.10 (without surgeKbResist, floored at R62-C2-1 0.90)',
       ).toBeCloseTo(expectedHighHardness, 10);
       expect(
         computeBossLungeSnareMult(
@@ -23504,13 +23535,26 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           },
           0.1,
         ),
-        'hardness*0.5=0.40 dominates surgeKbResist=0.10',
+        'hardness*0.5=0.40 dominates surgeKbResist=0.10 (floored at R62-C2-1 0.90)',
       ).toBeCloseTo(expectedHighHardness, 10);
+      // Verify hardness*0.5 dominance strictly above the 0.90 floor (slagBleedSlowSpeedMult=0.92 -> 0.936 > 0.924)
+      expect(
+        computeBossLungeSnareMult(
+          {
+            slagBleedSlowTicksLeft: 60,
+            slagBleedSlowSpeedMult: 0.92,
+            kbResist: 0.05,
+            hardness: 0.8,
+          },
+          0.1,
+        ),
+        'hardness*0.5=0.40 strictly dominates surgeKbResist=0.10 above 0.90 surge floor',
+      ).toBeCloseTo(1 - (1 - 0.92) * (1 - 0.5 * 0.4), 10);
 
-      // 1C. 3-channel min in constant-mult mode (snare + quench + slagBleed)
-      const mSnare = 1 - (1 - 0.7) * (1 - 0.5 * 0.1); // 0.715
-      const mQuench = 1 - (1 - 0.8) * (1 - 0.5 * 0.1); // 0.81
-      const mSlag = 1 - (1 - 0.5) * (1 - 0.5 * 0.4); // 0.60
+      // 1C. 3-channel min in constant-mult mode (snare + quench + slagBleed; each floored at >= 0.90 during surge)
+      const mSnare = Math.max(0.9, 1 - (1 - 0.7) * (1 - 0.5 * 0.1));
+      const mQuench = Math.max(0.9, 1 - (1 - 0.8) * (1 - 0.5 * 0.1));
+      const mSlag = Math.max(0.9, 1 - (1 - 0.5) * (1 - 0.5 * 0.4));
       expect(
         computeBossLungeSnareMult(
           {
@@ -23565,38 +23609,38 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           0.2,
         ),
       ).toBe(1);
-      // Negative/zero slagBleedSlowSpeedMult clamps to 0.01; >1 clamps to 1
+      // Negative/zero slagBleedSlowSpeedMult clamps to 0.01 (then floored at R62-C2-1 0.90 during surge); >1 clamps to 1
       expect(
         computeBossLungeSnareMult(
           { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: -2, kbResist: 0.1, hardness: 0.8 },
           0.1,
         ),
-      ).toBeCloseTo(1 - (1 - 0.01) * (1 - 0.5 * 0.4), 10);
+      ).toBeCloseTo(Math.max(0.9, 1 - (1 - 0.01) * (1 - 0.5 * 0.4)), 10);
       expect(
         computeBossLungeSnareMult(
           { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 3.5, kbResist: 0.1, hardness: 0.8 },
           0.1,
         ),
       ).toBe(1);
-      // Out-of-range / NaN hardness clamps cleanly to [0, 1] (NaN -> 0)
+      // Out-of-range / NaN hardness clamps cleanly to [0, 1] (NaN -> 0; test 0.92 above 0.90 surge floor)
       expect(
         computeBossLungeSnareMult(
-          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.85, kbResist: 0.1, hardness: 2.5 },
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.92, kbResist: 0.1, hardness: 2.5 },
           0.1,
         ),
-      ).toBeCloseTo(1 - (1 - 0.85) * (1 - 0.5 * 0.5), 10);
+      ).toBeCloseTo(1 - (1 - 0.92) * (1 - 0.5 * 0.5), 10);
       expect(
         computeBossLungeSnareMult(
-          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.85, kbResist: 0.1, hardness: -0.5 },
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.92, kbResist: 0.1, hardness: -0.5 },
           0.1,
         ),
-      ).toBeCloseTo(1 - (1 - 0.85) * (1 - 0.5 * 0.1), 10);
+      ).toBeCloseTo(1 - (1 - 0.92) * (1 - 0.5 * 0.1), 10);
       expect(
         computeBossLungeSnareMult(
-          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.85, kbResist: 0.1, hardness: Number.NaN },
+          { slagBleedSlowTicksLeft: 40, slagBleedSlowSpeedMult: 0.92, kbResist: 0.1, hardness: Number.NaN },
           0.1,
         ),
-      ).toBeCloseTo(1 - (1 - 0.85) * (1 - 0.5 * 0.1), 10);
+      ).toBeCloseTo(1 - (1 - 0.92) * (1 - 0.5 * 0.1), 10);
     });
 
     it('2. [R42-F1] piecewise 3-channel sorting network matches tick-by-tick reference sum across all 6 orderings, ties, full-duration fast-returns, and expired-channel isolation', () => {
@@ -23616,16 +23660,16 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const stationaryTeleTicks = params.teleTicks > 0 ? Math.trunc(params.teleTicks) - 1 : 0;
         const mSnare =
           params.snareTicks > 0
-            ? 1 - (1 - params.snareMult) * (1 - 0.5 * params.kbResist)
+            ? Math.max(0.9, 1 - (1 - params.snareMult) * (1 - 0.5 * params.kbResist))
             : 1;
         const mQuench =
           params.quenchTicks > 0
-            ? 1 - (1 - params.quenchMult) * (1 - 0.5 * params.kbResist)
+            ? Math.max(0.9, 1 - (1 - params.quenchMult) * (1 - 0.5 * params.kbResist))
             : 1;
         const heavyResist = Math.max(params.kbResist, params.hardness * 0.5);
         const mSlag =
           params.slagTicks > 0
-            ? 1 - (1 - params.slagMult) * (1 - 0.5 * heavyResist)
+            ? Math.max(0.9, 1 - (1 - params.slagMult) * (1 - 0.5 * heavyResist))
             : 1;
         let sum = 0;
         for (let j = 0; j < surgeTicks; j += 1) {
@@ -25521,8 +25565,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           1,
           oneTickDur,
         ),
-        '4-arg backward compatibility preserves surgeKbResist=0.95 when 5th arg omitted',
-      ).toBeCloseTo(1 - (1 - 0.35) * (1 - 0.5 * 0.95), 8);
+        '4-arg backward compatibility preserves surgeKbResist=0.95 + R62-C2-1 0.90 floor when 5th arg omitted',
+      ).toBeCloseTo(Math.max(0.9, 1 - (1 - 0.35) * (1 - 0.5 * 0.95)), 8);
       expect(
         invokeFiveArg(
           { snareTicksLeft: 10, snareSpeedMult: 0.35, kbResist: 0.75 },
@@ -25531,8 +25575,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           oneTickDur,
           Number.NaN,
         ),
-        'non-finite finalTickKbResist falls back to 4-arg surgeKbResist',
-      ).toBeCloseTo(1 - (1 - 0.35) * (1 - 0.5 * 0.95), 8);
+        'non-finite finalTickKbResist falls back to 4-arg surgeKbResist + R62-C2-1 0.90 floor',
+      ).toBeCloseTo(Math.max(0.9, 1 - (1 - 0.35) * (1 - 0.5 * 0.95)), 8);
 
       // 1-tick quench & slag-bleed (heavyResist = max(finalKb, hardness * 0.5))
       const oneTickQuench = invokeFiveArg(

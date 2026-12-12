@@ -1,0 +1,1714 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  assertSafeOutputFilePath,
+  BENCH_VIEWPORT_HEIGHT,
+  BENCH_VIEWPORT_WIDTH,
+  BenchCdpClient,
+  BenchNetworkTracker,
+  BOOT_SHELL_DISMISSED_SNIPPET,
+  ChromeStderrDevToolsTracker,
+  computeNumericSummary,
+  decideBenchPostCanvasStep,
+  DEFAULT_BENCH_COMPRESSION,
+  DEFAULT_BENCH_DIR,
+  DEFAULT_BENCH_PORT,
+  DEFAULT_BENCH_RENDERER,
+  DEFAULT_BENCH_ROUTE,
+  DEFAULT_BENCH_RUNS,
+  DEFAULT_BENCH_SUBPATH,
+  DEFAULT_BENCH_THROTTLE,
+  FINAL_METRICS_RESERVE_MS,
+  formatBenchReport,
+  getThrottlePreset,
+  isLeakedSameOriginSubpathRequest,
+  MAX_CHROME_STDERR_CHARS,
+  parseBenchCliArgs,
+  parseBenchDevToolsEndpoint,
+  recordObservedCdpHttpUrls,
+  runBenchCli,
+  runLoadBenchmark,
+  summarizeBenchRuns,
+  writeBenchJsonFileSafe,
+  type BenchLoadReport,
+  type BenchRunResult,
+} from '../tools/release/bench-load.ts';
+import { createDeterministicZip } from '../tools/release/zip.ts';
+
+async function withTempDirAsync<T>(prefix: string, fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+}
+
+function makeRunResult(overrides: Partial<BenchRunResult> = {}): BenchRunResult {
+  return {
+    runIndex: 1,
+    ok: true,
+    firstPaintMs: 42.3,
+    fcpMs: 55.6,
+    domInteractiveMs: 110.2,
+    domContentLoadedMs: 120.4,
+    loadEventEndMs: 145.8,
+    canvasReadyMs: 188.9,
+    bootShellDismissed: true,
+    canvasWidth: 1280,
+    canvasHeight: 720,
+    rendererKind: 'webgl',
+    requestCount: 6,
+    jsRequestCount: 3,
+    transferBytes: 420_000,
+    encodedBodyBytes: 410_000,
+    decodedBodyBytes: 1_450_000,
+    consoleErrors: [],
+    pageErrors: [],
+    failedRequests: [],
+    errors: [],
+    ...overrides,
+  };
+}
+
+describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
+  describe('computeNumericSummary', () => {
+    it('computes odd and even medians, min, max, mean, and rounding without mutating input', () => {
+      const oddInput = [30.16, 10.14, 20.15];
+      const oddSnapshot = [...oddInput];
+      const odd = computeNumericSummary(oddInput, 1);
+      expect(oddInput).toEqual(oddSnapshot);
+      expect(odd).toEqual({
+        count: 3,
+        median: 20.2,
+        min: 10.1,
+        max: 30.2,
+        mean: 20.2,
+      });
+
+      const evenInput = [40.25, 10.25, 30.75, 20.75];
+      expect(computeNumericSummary(evenInput, 1)).toEqual({
+        count: 4,
+        median: 25.8,
+        min: 10.3,
+        max: 40.3,
+        mean: 25.5,
+      });
+      expect(computeNumericSummary(evenInput, 2)).toEqual({
+        count: 4,
+        median: 25.75,
+        min: 10.25,
+        max: 40.25,
+        mean: 25.5,
+      });
+      expect(computeNumericSummary(evenInput, 0)).toEqual({
+        count: 4,
+        median: 26,
+        min: 10,
+        max: 40,
+        mean: 26,
+      });
+    });
+
+    it('normalizes negative zero to positive zero across decimal precisions', () => {
+      const negZero0 = computeNumericSummary([-0, -0.04], 0);
+      expect(negZero0).not.toBeNull();
+      expect(Object.is(negZero0!.median, 0)).toBe(true);
+      expect(Object.is(negZero0!.min, 0)).toBe(true);
+      expect(Object.is(negZero0!.max, 0)).toBe(true);
+      expect(Object.is(negZero0!.mean, 0)).toBe(true);
+
+      const negZero1 = computeNumericSummary([-0.01, -0.02], 1);
+      expect(negZero1).not.toBeNull();
+      expect(Object.is(negZero1!.median, 0)).toBe(true);
+      expect(Object.is(negZero1!.min, 0)).toBe(true);
+      expect(Object.is(negZero1!.max, 0)).toBe(true);
+      expect(Object.is(negZero1!.mean, 0)).toBe(true);
+    });
+
+    it('filters out non-finite values and returns null when no finite samples exist', () => {
+      expect(computeNumericSummary([])).toBeNull();
+      expect(computeNumericSummary([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])).toBeNull();
+
+      expect(
+        computeNumericSummary(
+          [Number.NaN, 12.34, Number.POSITIVE_INFINITY, 18.66, Number.NEGATIVE_INFINITY],
+          2,
+        ),
+      ).toEqual({
+        count: 2,
+        median: 15.5,
+        min: 12.34,
+        max: 18.66,
+        mean: 15.5,
+      });
+    });
+
+    it('throws on invalid decimal precision bounds', () => {
+      expect(() => computeNumericSummary([1, 2], -1)).toThrow(/Invalid decimals/);
+      expect(() => computeNumericSummary([1, 2], 7)).toThrow(/Invalid decimals/);
+      expect(() => computeNumericSummary([1, 2], 1.5)).toThrow(/Invalid decimals/);
+      expect(() => computeNumericSummary([1, 2], Number.NaN)).toThrow(/Invalid decimals/);
+    });
+  });
+
+  describe('getThrottlePreset', () => {
+    it('resolves none, 4g, and fast3g presets with case and whitespace normalization', () => {
+      const nonePreset = getThrottlePreset('  NONE \n');
+      expect(nonePreset.name).toBe('none');
+      expect(nonePreset.cdpConditions).toBeNull();
+      expect(nonePreset.label).toContain('None');
+
+      const fourGPreset = getThrottlePreset('\t4G ');
+      expect(fourGPreset.name).toBe('4g');
+      expect(fourGPreset.cdpConditions).toEqual({
+        offline: false,
+        latency: 40,
+        downloadThroughput: Math.floor((10 * 1024 * 1024) / 8),
+        uploadThroughput: Math.floor((3 * 1024 * 1024) / 8),
+      });
+
+      const fast3gPreset = getThrottlePreset('  Fast3G  ');
+      expect(fast3gPreset.name).toBe('fast3g');
+      expect(fast3gPreset.cdpConditions).toEqual({
+        offline: false,
+        latency: 150,
+        downloadThroughput: Math.floor((1.6 * 1024 * 1024) / 8),
+        uploadThroughput: Math.floor((750 * 1024) / 8),
+      });
+    });
+
+    it('throws descriptive errors for unknown throttle presets', () => {
+      expect(() => getThrottlePreset('')).toThrow(/Invalid --throttle/);
+      expect(() => getThrottlePreset('slow3g')).toThrow(/Invalid --throttle/);
+      expect(() => getThrottlePreset('wifi')).toThrow(/Invalid --throttle/);
+    });
+  });
+
+  describe('summarizeBenchRuns', () => {
+    it('handles empty runs cleanly', () => {
+      const empty = summarizeBenchRuns([]);
+      expect(empty).toEqual({
+        totalRuns: 0,
+        passedRuns: 0,
+        failedRuns: 0,
+        firstPaintMs: null,
+        fcpMs: null,
+        domInteractiveMs: null,
+        domContentLoadedMs: null,
+        loadEventEndMs: null,
+        canvasReadyMs: null,
+        requestCount: null,
+        jsRequestCount: null,
+        transferBytes: null,
+        encodedBodyBytes: null,
+        decodedBodyBytes: null,
+        totalConsoleErrors: 0,
+        totalPageErrors: 0,
+        totalFailedRequests: 0,
+        bootShellDismissedCount: 0,
+        rendererKinds: [],
+      });
+    });
+
+    it('aggregates all-pass runs, skips null paint entries, and deduplicates rendererKinds', () => {
+      const runs: BenchRunResult[] = [
+        makeRunResult({
+          runIndex: 1,
+          firstPaintMs: 40,
+          fcpMs: 60,
+          canvasReadyMs: 200,
+          requestCount: 5,
+          jsRequestCount: 2,
+          transferBytes: 300_000,
+          rendererKind: 'webgl',
+          bootShellDismissed: true,
+        }),
+        makeRunResult({
+          runIndex: 2,
+          firstPaintMs: null,
+          fcpMs: 80,
+          canvasReadyMs: 250,
+          requestCount: 7,
+          jsRequestCount: 4,
+          transferBytes: 500_000,
+          rendererKind: 'canvas',
+          bootShellDismissed: true,
+        }),
+        makeRunResult({
+          runIndex: 3,
+          firstPaintMs: 60,
+          fcpMs: 100,
+          canvasReadyMs: 300,
+          requestCount: 6,
+          jsRequestCount: 3,
+          transferBytes: 400_000,
+          rendererKind: 'webgl',
+          bootShellDismissed: true,
+        }),
+      ];
+
+      const summary = summarizeBenchRuns(runs);
+      expect(summary.totalRuns).toBe(3);
+      expect(summary.passedRuns).toBe(3);
+      expect(summary.failedRuns).toBe(0);
+      expect(summary.firstPaintMs).toEqual({ count: 2, median: 50, min: 40, max: 60, mean: 50 });
+      expect(summary.fcpMs).toEqual({ count: 3, median: 80, min: 60, max: 100, mean: 80 });
+      expect(summary.canvasReadyMs).toEqual({ count: 3, median: 250, min: 200, max: 300, mean: 250 });
+      expect(summary.requestCount).toEqual({ count: 3, median: 6, min: 5, max: 7, mean: 6 });
+      expect(summary.jsRequestCount).toEqual({ count: 3, median: 3, min: 2, max: 4, mean: 3 });
+      expect(summary.transferBytes).toEqual({
+        count: 3,
+        median: 400_000,
+        min: 300_000,
+        max: 500_000,
+        mean: 400_000,
+      });
+      expect(summary.bootShellDismissedCount).toBe(3);
+      expect(summary.rendererKinds).toEqual(['webgl', 'canvas']);
+      expect(summary.totalConsoleErrors).toBe(0);
+      expect(summary.totalPageErrors).toBe(0);
+      expect(summary.totalFailedRequests).toBe(0);
+    });
+
+    it('prefers passed runs for numeric summaries in mixed pass/fail sets while preserving global error and renderer counts', () => {
+      const runs: BenchRunResult[] = [
+        makeRunResult({
+          runIndex: 1,
+          ok: true,
+          canvasReadyMs: 150,
+          transferBytes: 250_000,
+          rendererKind: 'webgl',
+          bootShellDismissed: true,
+        }),
+        makeRunResult({
+          runIndex: 2,
+          ok: false,
+          firstPaintMs: null,
+          fcpMs: null,
+          canvasReadyMs: 9_999,
+          transferBytes: 0,
+          rendererKind: 'unknown',
+          bootShellDismissed: false,
+          consoleErrors: ['err-a', 'err-b'],
+          pageErrors: ['uncaught-1'],
+          failedRequests: ['HTTP 500 /assets/app.js'],
+          errors: ['run #2: failed'],
+        }),
+        makeRunResult({
+          runIndex: 3,
+          ok: true,
+          canvasReadyMs: 250,
+          transferBytes: 350_000,
+          rendererKind: 'webgl',
+          bootShellDismissed: true,
+        }),
+      ];
+
+      const summary = summarizeBenchRuns(runs);
+      expect(summary.totalRuns).toBe(3);
+      expect(summary.passedRuns).toBe(2);
+      expect(summary.failedRuns).toBe(1);
+      // Outlier 9999ms from failed run #2 must NOT pollute passed numeric metrics
+      expect(summary.canvasReadyMs).toEqual({ count: 2, median: 200, min: 150, max: 250, mean: 200 });
+      expect(summary.transferBytes).toEqual({
+        count: 2,
+        median: 300_000,
+        min: 250_000,
+        max: 350_000,
+        mean: 300_000,
+      });
+      expect(summary.totalConsoleErrors).toBe(2);
+      expect(summary.totalPageErrors).toBe(1);
+      expect(summary.totalFailedRequests).toBe(1);
+      expect(summary.bootShellDismissedCount).toBe(2);
+      expect(summary.rendererKinds).toEqual(['webgl', 'unknown']);
+    });
+
+    it('falls back to summarizing all runs when every run fails', () => {
+      const runs: BenchRunResult[] = [
+        makeRunResult({
+          runIndex: 1,
+          ok: false,
+          firstPaintMs: null,
+          fcpMs: null,
+          canvasReadyMs: 400,
+          transferBytes: 100_000,
+          bootShellDismissed: false,
+          rendererKind: 'canvas',
+          consoleErrors: ['c1'],
+          errors: ['run #1: timeout'],
+        }),
+        makeRunResult({
+          runIndex: 2,
+          ok: false,
+          firstPaintMs: null,
+          fcpMs: null,
+          canvasReadyMs: 600,
+          transferBytes: 200_000,
+          bootShellDismissed: true,
+          rendererKind: 'unknown',
+          pageErrors: ['p1', 'p2'],
+          failedRequests: ['loadingFailed: net::ERR_ABORTED'],
+          errors: ['run #2: crashed'],
+        }),
+      ];
+
+      const summary = summarizeBenchRuns(runs);
+      expect(summary.totalRuns).toBe(2);
+      expect(summary.passedRuns).toBe(0);
+      expect(summary.failedRuns).toBe(2);
+      expect(summary.firstPaintMs).toBeNull();
+      expect(summary.fcpMs).toBeNull();
+      expect(summary.canvasReadyMs).toEqual({ count: 2, median: 500, min: 400, max: 600, mean: 500 });
+      expect(summary.transferBytes).toEqual({
+        count: 2,
+        median: 150_000,
+        min: 100_000,
+        max: 200_000,
+        mean: 150_000,
+      });
+      expect(summary.totalConsoleErrors).toBe(1);
+      expect(summary.totalPageErrors).toBe(2);
+      expect(summary.totalFailedRequests).toBe(1);
+      expect(summary.bootShellDismissedCount).toBe(1);
+      expect(summary.rendererKinds).toEqual(['canvas', 'unknown']);
+    });
+  });
+
+  describe('parseBenchCliArgs', () => {
+    it('returns exact defaults for empty argv', () => {
+      expect(parseBenchCliArgs([])).toEqual({
+        help: false,
+        json: false,
+        dirPath: DEFAULT_BENCH_DIR,
+        runs: DEFAULT_BENCH_RUNS,
+        port: DEFAULT_BENCH_PORT,
+        route: DEFAULT_BENCH_ROUTE,
+        subpath: DEFAULT_BENCH_SUBPATH,
+        throttle: DEFAULT_BENCH_THROTTLE,
+        renderer: DEFAULT_BENCH_RENDERER,
+        compression: DEFAULT_BENCH_COMPRESSION,
+      });
+    });
+
+    it('parses all flags in "=" form and space-separated form', () => {
+      expect(
+        parseBenchCliArgs([
+          '--dir=build-out',
+          '--runs=7',
+          '--port=17001',
+          '--route=SUBPATH',
+          '--subpath=playtest-sub',
+          '--throttle=4G',
+          '--renderer=CANVAS',
+          '--compression=NONE',
+          '--chrome-path=/opt/browser/chrome',
+          '--out=reports/bench.json',
+          '--json',
+          '--help',
+        ]),
+      ).toEqual({
+        help: true,
+        json: true,
+        dirPath: 'build-out',
+        runs: 7,
+        port: 17001,
+        route: 'subpath',
+        subpath: '/playtest-sub/',
+        throttle: '4g',
+        renderer: 'canvas',
+        compression: 'none',
+        chromePath: '/opt/browser/chrome',
+        outPath: 'reports/bench.json',
+      });
+
+      const spaceParsed = parseBenchCliArgs([
+        '--zip',
+        'release/sample.zip',
+        '--runs',
+        '1',
+        '--port',
+        '17002',
+        '--route',
+        'root',
+        '--subpath',
+        '/nested/app/',
+        '--throttle',
+        'fast3g',
+        '--renderer',
+        'auto',
+        '--compression',
+        'gzip',
+        '--chrome-path',
+        '/usr/bin/chromium',
+        '--out',
+        'out/summary.json',
+        '-h',
+      ]);
+      expect(spaceParsed).toEqual({
+        help: true,
+        json: false,
+        zipPath: 'release/sample.zip',
+        runs: 1,
+        port: 17002,
+        route: 'root',
+        subpath: '/nested/app/',
+        throttle: 'fast3g',
+        renderer: 'auto',
+        compression: 'gzip',
+        chromePath: '/usr/bin/chromium',
+        outPath: 'out/summary.json',
+      });
+      expect(spaceParsed.dirPath).toBeUndefined();
+      expect(parseBenchCliArgs(['--compression=br']).compression).toBe('br');
+      expect(parseBenchCliArgs(['--compression', 'BR']).compression).toBe('br');
+      expect(() => parseBenchCliArgs(['--compression=brotli'])).toThrow(/Invalid --compression/i);
+    });
+
+    it('rejects mutually exclusive --zip and --dir, invalid values, missing values, and unknown flags', () => {
+      expect(() => parseBenchCliArgs(['--zip=a.zip', '--dir=dist'])).toThrow(/Cannot combine --zip and --dir/);
+      expect(() => parseBenchCliArgs(['--dir', 'dist', '--zip', 'a.zip'])).toThrow(
+        /Cannot combine --zip and --dir/,
+      );
+
+      expect(() => parseBenchCliArgs(['--runs=0'])).toThrow(/Invalid --runs/);
+      expect(() => parseBenchCliArgs(['--runs=16'])).toThrow(/Invalid --runs/);
+      expect(() => parseBenchCliArgs(['--runs=-2'])).toThrow(/Invalid --runs/);
+      expect(() => parseBenchCliArgs(['--runs=2.5'])).toThrow(/Invalid --runs/);
+      expect(() => parseBenchCliArgs(['--runs=abc'])).toThrow(/Invalid --runs/);
+
+      expect(() => parseBenchCliArgs(['--port=0'])).toThrow(/Invalid --port/);
+      expect(() => parseBenchCliArgs(['--port=65536'])).toThrow(/Invalid --port/);
+      expect(() => parseBenchCliArgs(['--port=abc'])).toThrow(/Invalid --port/);
+
+      expect(() => parseBenchCliArgs(['--route=spa'])).toThrow(/Invalid --route/);
+      expect(() => parseBenchCliArgs(['--subpath=../escape'])).toThrow(/Invalid verify subpath/);
+      expect(() => parseBenchCliArgs(['--throttle=slow3g'])).toThrow(/Invalid --throttle/);
+      expect(() => parseBenchCliArgs(['--renderer=webgl2'])).toThrow(/Invalid --renderer/);
+
+      expect(() => parseBenchCliArgs(['--dir'])).toThrow(/Missing value for flag --dir/);
+      expect(() => parseBenchCliArgs(['--dir='])).toThrow(/Missing value for flag --dir/);
+      expect(() => parseBenchCliArgs(['--dir', '   '])).toThrow(/Missing value for flag --dir/);
+      expect(() => parseBenchCliArgs(['--dir', '--json'])).toThrow(/Missing value for flag --dir/);
+      expect(() => parseBenchCliArgs(['--runs', '-h'])).toThrow(/Missing value for flag --runs/);
+      expect(() => parseBenchCliArgs(['--out'])).toThrow(/Missing value for flag --out/);
+
+      expect(() => parseBenchCliArgs(['--unknown-flag'])).toThrow(/Unknown CLI argument/);
+      expect(() => parseBenchCliArgs(['--json=true'])).toThrow(/Unknown CLI argument/);
+      expect(() => parseBenchCliArgs(['positional-arg'])).toThrow(/Unknown CLI argument/);
+    });
+  });
+
+  describe('formatBenchReport', () => {
+    it('formats PASS report with ms/byte units, human-readable byte hints, N/A cells, and zero failures', () => {
+      const passRun = makeRunResult({
+        firstPaintMs: null,
+        fcpMs: 84.5,
+        domInteractiveMs: 120.0,
+        domContentLoadedMs: 135.5,
+        loadEventEndMs: 180.2,
+        canvasReadyMs: 215.4,
+        requestCount: 4,
+        jsRequestCount: 2,
+        transferBytes: 980,
+        encodedBodyBytes: 24_576,
+        decodedBodyBytes: 1_572_864,
+        rendererKind: 'webgl',
+      });
+      const report: BenchLoadReport = {
+        schemaVersion: 1,
+        ok: true,
+        timestampIso: '2026-12-09T00:00:00.000Z',
+        sourceKind: 'dir',
+        sourcePath: '/mock/dist',
+        route: 'root',
+        subpath: DEFAULT_BENCH_SUBPATH,
+        url: 'http://127.0.0.1:17000/?seed=20261207',
+        throttle: getThrottlePreset('4g'),
+        renderer: 'auto',
+        compression: 'gzip',
+        viewport: { width: BENCH_VIEWPORT_WIDTH, height: BENCH_VIEWPORT_HEIGHT },
+        chromeExecutable: '/mock/chrome',
+        runs: [passRun],
+        summary: summarizeBenchRuns([passRun]),
+        errors: [],
+      };
+
+      const text = formatBenchReport(report);
+      expect(text).toContain('[灰潮 · Ashtide First-Load Benchmark] PASS');
+      expect(text).toContain('dir -> /mock/dist');
+      expect(text).toContain('Regular 4G (~10 Mbps, 40ms RTT) [4g]');
+      expect(text).toContain('auto (detected: webgl) | Viewport: 1280x720');
+      expect(text).toContain('1/1 passed (bootShell dismissed: 1/1)');
+      expect(text).toMatch(/First Paint \(FP\)\s+N\/A\s+N\/A\s+N\/A\s+N\/A/);
+      expect(text).toContain('84.5 ms');
+      expect(text).toContain('215.4 ms');
+      expect(text).toContain('980 B (980 B)');
+      expect(text).toContain('24,576 B (24.0 KiB)');
+      expect(text).toContain('1,572,864 B (1.50 MiB)');
+      expect(text).toContain('console=0, page=0, failedRequests=0');
+      expect(text).not.toContain('失败详情 / Failures');
+    });
+
+    it('formats FAIL report with failure details and unknown renderer fallback', () => {
+      const report: BenchLoadReport = {
+        schemaVersion: 1,
+        ok: false,
+        timestampIso: '2026-12-09T00:00:00.000Z',
+        sourceKind: 'zip',
+        sourcePath: '/mock/release.zip',
+        route: 'subpath',
+        subpath: DEFAULT_BENCH_SUBPATH,
+        url: 'http://127.0.0.1:17000/ashtide-playtest/?seed=20261207',
+        throttle: getThrottlePreset('fast3g'),
+        renderer: 'canvas',
+        compression: 'none',
+        viewport: { width: BENCH_VIEWPORT_WIDTH, height: BENCH_VIEWPORT_HEIGHT },
+        chromeExecutable: '/mock/chrome',
+        runs: [],
+        summary: summarizeBenchRuns([]),
+        errors: ['run #1: #boot-loader remained visible after load', 'run #1: 1 console error(s)'],
+      };
+
+      const text = formatBenchReport(report);
+      expect(text).toContain('[灰潮 · Ashtide First-Load Benchmark] FAIL');
+      expect(text).toContain('canvas (detected: unknown)');
+      expect(text).toContain('0/0 passed (bootShell dismissed: 0/0)');
+      expect(text).toContain('失败详情 / Failures (2):');
+      expect(text).toContain('! run #1: #boot-loader remained visible after load');
+      expect(text).toContain('! run #1: 1 console error(s)');
+    });
+  });
+
+  describe('ChromeStderrDevToolsTracker & parseBenchDevToolsEndpoint', () => {
+    it('parses IPv4, localhost, and IPv6 [::1] DevTools endpoints and rejects invalid hosts/ports', () => {
+      expect(
+        parseBenchDevToolsEndpoint('DevTools listening on ws://127.0.0.1:9222/devtools/browser/abc'),
+      ).toEqual({ host: '127.0.0.1', port: 9222 });
+      expect(
+        parseBenchDevToolsEndpoint('DevTools listening on ws://localhost:45123/devtools/browser/xyz'),
+      ).toEqual({ host: 'localhost', port: 45123 });
+      expect(
+        parseBenchDevToolsEndpoint('DevTools listening on ws://[::1]:54321/devtools/browser/v6'),
+      ).toEqual({ host: '[::1]', port: 54321 });
+
+      expect(
+        parseBenchDevToolsEndpoint('DevTools listening on ws://127.0.0.1:0/devtools/browser/bad'),
+      ).toBeNull();
+      expect(
+        parseBenchDevToolsEndpoint('DevTools listening on ws://127.0.0.1:65536/devtools/browser/bad'),
+      ).toBeNull();
+      expect(
+        parseBenchDevToolsEndpoint('DevTools listening on ws://0.0.0.0:9222/devtools/browser/bad'),
+      ).toBeNull();
+      expect(
+        parseBenchDevToolsEndpoint(
+          'DevTools listening on ws://127.0.0.1:99999/devtools/browser/bad\nDevTools listening on ws://[::1]:61234/devtools/browser/good',
+        ),
+      ).toEqual({ host: '[::1]', port: 61234 });
+    });
+
+    it('detects DevTools endpoint after >24 KiB startup noise and across chunk boundaries while capping stderr tail', () => {
+      const tracker = new ChromeStderrDevToolsTracker();
+      const noiseBlock = '[ANGLE/Vulkan] startup diagnostic line 0123456789abcdef\n';
+      const totalNoiseChunks = Math.ceil(28_000 / noiseBlock.length);
+      for (let i = 0; i < totalNoiseChunks; i += 1) {
+        expect(tracker.push(noiseBlock)).toBeNull();
+      }
+
+      // Split IPv6 DevTools announcement right across multiple tiny chunks
+      const announcement = '\nDevTools listening on ws://[::1]:49152/devtools/browser/test-id\n';
+      const pieces = [
+        announcement.slice(0, 18),
+        announcement.slice(18, 30),
+        announcement.slice(30, 35),
+        announcement.slice(35),
+      ];
+      let detected = null;
+      for (let i = 0; i < pieces.length; i += 1) {
+        detected = tracker.push(pieces[i]!);
+      }
+
+      expect(detected).toEqual({ host: '[::1]', port: 49152 });
+      expect(tracker.getEndpoint()).toEqual({ host: '[::1]', port: 49152 });
+      expect(tracker.getStderrTail().length).toBeLessThanOrEqual(MAX_CHROME_STDERR_CHARS);
+      expect(tracker.getStderrTail()).toContain('ws://[::1]:49152/devtools/browser/test-id');
+    });
+
+    it('detects endpoint buried inside a single >24 KiB chunk followed by heavy trailing noise', () => {
+      const tracker = new ChromeStderrDevToolsTracker();
+      const leadingNoise = 'A'.repeat(26_000);
+      const endpointLine = '\nDevTools listening on ws://127.0.0.1:60123/devtools/browser/mid\n';
+      const trailingNoise = 'Z'.repeat(8_000);
+
+      const detected = tracker.push(leadingNoise + endpointLine + trailingNoise);
+      expect(detected).toEqual({ host: '127.0.0.1', port: 60123 });
+      expect(tracker.getStderrTail().length).toBe(MAX_CHROME_STDERR_CHARS);
+      expect(tracker.getStderrTail().endsWith('Z'.repeat(100))).toBe(true);
+    });
+
+    it('rejects invalid tracker buffer configurations', () => {
+      expect(() => new ChromeStderrDevToolsTracker(0)).toThrow(/Invalid maxStderrChars/);
+      expect(() => new ChromeStderrDevToolsTracker(1024, 32)).toThrow(/Invalid scanWindowChars/);
+    });
+  });
+
+  describe('isLeakedSameOriginSubpathRequest', () => {
+    it('normalizes default ports (:80 / :443) so stripped ports do not trigger false leaks', () => {
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1/ashtide-playtest/assets/index-abc.js',
+          'http://127.0.0.1:80/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:80/ashtide-playtest/?seed=20261207',
+          'http://127.0.0.1/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'https://example.test/ashtide-playtest/assets/app.js',
+          'https://example.test:443/ashtide-playtest/',
+        ),
+      ).toBe(false);
+    });
+
+    it('detects genuine same-origin leaks and sibling prefixes while ignoring cross-origin or data URLs', () => {
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1/assets/index-abc.js',
+          'http://127.0.0.1:80/ashtide-playtest/',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/favicon.ico',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/ashtide-playtest-other/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(true);
+
+      // Different port or host or non-HTTP URL must not be flagged as same-origin leaks
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:19999/assets/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'https://cdn.example.test/lib.js',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'data:image/svg+xml,<svg/>',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(false);
+    });
+
+    it('returns false for same-origin blob: URLs and opaque-origin pairs (P2 #1)', () => {
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'blob:http://127.0.0.1:16819/550e8400-e29b-41d4-a716-446655440000',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'blob:https://example.test/9d35b3a0-0000-4000-8000-000000000001',
+          'https://example.test/ashtide-playtest/',
+        ),
+      ).toBe(false);
+
+      // Opaque-origin pairs both serialize origin as "null" and must NEVER match as same-origin leaks
+      expect(
+        isLeakedSameOriginSubpathRequest('data:text/plain;base64,SGVsbG8=', 'about:blank'),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest('file:///a/index.html', 'file:///b/'),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest('javascript:void(0)', 'about:blank'),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/assets/app.js',
+          'file:///ashtide-playtest/',
+        ),
+      ).toBe(false);
+    });
+
+    it('detects query/hash bypasses, dot-segment traversal escapes, and handles expectedRoutePrefix without trailing slash (P2 #1)', () => {
+      // Query and hash cannot spoof subpath prefix
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/?next=/ashtide-playtest/',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/#/ashtide-playtest/assets/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(true);
+
+      // Dot-segment traversal out of subpath is normalized by URL and caught as a leak
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/ashtide-playtest/../assets/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/ashtide-playtest/./assets/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(false);
+
+      // expectedRoutePrefix without trailing slash normalizes to "/ashtide-playtest/"
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/ashtide-playtest/assets/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/ashtide-playtest-other/assets/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/assets/app.js',
+          'http://127.0.0.1:16819/ashtide-playtest',
+        ),
+      ).toBe(true);
+    });
+  });
+
+  describe('recordObservedCdpHttpUrls (P2 #2)', () => {
+    it('retains intermediate leaked HTTP redirect hops from requestWillBeSent (reqUrl + redirectResponse.url) and responseReceived', () => {
+      const observed = new Set<string>();
+      const expectedPrefix = 'http://127.0.0.1:16819/ashtide-playtest/';
+
+      // Initial request outside subpath, followed by a 302 redirect back inside subpath (same requestId)
+      recordObservedCdpHttpUrls(
+        'Network.requestWillBeSent',
+        {
+          requestId: 'req-1',
+          request: { url: 'http://127.0.0.1:16819/assets/leaked-initial.js' },
+        },
+        observed,
+      );
+      recordObservedCdpHttpUrls(
+        'Network.requestWillBeSent',
+        {
+          requestId: 'req-1',
+          request: { url: 'http://127.0.0.1:16819/ashtide-playtest/assets/final.js' },
+          redirectResponse: { url: 'http://127.0.0.1:16819/assets/leaked-redirect-hop.js', status: 302 },
+        },
+        observed,
+      );
+      recordObservedCdpHttpUrls(
+        'Network.responseReceived',
+        {
+          requestId: 'req-1',
+          response: { url: 'http://127.0.0.1:16819/ashtide-playtest/assets/final.js', status: 200 },
+        },
+        observed,
+      );
+      // Non-HTTP URLs must be ignored while HTTP responseReceived URLs are recorded
+      recordObservedCdpHttpUrls(
+        'Network.requestWillBeSent',
+        {
+          requestId: 'req-2',
+          request: { url: 'blob:http://127.0.0.1:16819/uuid-1234' },
+        },
+        observed,
+      );
+      recordObservedCdpHttpUrls(
+        'Network.responseReceived',
+        {
+          requestId: 'req-3',
+          response: { url: 'http://127.0.0.1:16819/favicon.ico', status: 200 },
+        },
+        observed,
+      );
+
+      expect(observed.has('http://127.0.0.1:16819/assets/leaked-initial.js')).toBe(true);
+      expect(observed.has('http://127.0.0.1:16819/assets/leaked-redirect-hop.js')).toBe(true);
+      expect(observed.has('http://127.0.0.1:16819/ashtide-playtest/assets/final.js')).toBe(true);
+      expect(observed.has('http://127.0.0.1:16819/favicon.ico')).toBe(true);
+      expect(observed.has('blob:http://127.0.0.1:16819/uuid-1234')).toBe(false);
+
+      const leaked = Array.from(observed).filter((url) =>
+        isLeakedSameOriginSubpathRequest(url, expectedPrefix),
+      );
+      expect(leaked).toEqual([
+        'http://127.0.0.1:16819/assets/leaked-initial.js',
+        'http://127.0.0.1:16819/assets/leaked-redirect-hop.js',
+        'http://127.0.0.1:16819/favicon.ico',
+      ]);
+    });
+  });
+
+  describe('BOOT_SHELL_DISMISSED_SNIPPET (P2 #5)', () => {
+    it('checks visual dismissal only (ignoring aria-hidden="true") and treats zero client rects as dismissed', () => {
+      expect(BOOT_SHELL_DISMISSED_SNIPPET).not.toContain('aria-hidden');
+
+      interface MockLoader {
+        readonly hidden: boolean;
+        readonly ariaHidden?: string;
+        readonly style: {
+          readonly display: string;
+          readonly visibility: string;
+          readonly opacity: string;
+          readonly pointerEvents?: string;
+        };
+        readonly rects: readonly { readonly width: number; readonly height: number }[];
+      }
+
+      const evalDismissed = (mockLoader: MockLoader | null): boolean => {
+        const loaderElement =
+          mockLoader === null
+            ? null
+            : {
+                hidden: mockLoader.hidden,
+                getAttribute: (name: string) =>
+                  name === 'aria-hidden' ? (mockLoader.ariaHidden ?? null) : null,
+                getClientRects: () => mockLoader.rects,
+              };
+        const mockDocument = {
+          getElementById: (id: string) => (id === 'boot-loader' ? loaderElement : null),
+        };
+        const mockWindow = {
+          getComputedStyle: () =>
+            mockLoader?.style ?? { display: 'block', visibility: 'visible', opacity: '1' },
+        };
+        const fn = new Function(
+          'document',
+          'window',
+          `{${BOOT_SHELL_DISMISSED_SNIPPET}\nreturn bootShellDismissed;}`,
+        ) as (doc: unknown, win: unknown) => boolean;
+        return fn(mockDocument, mockWindow);
+      };
+
+      const visibleStyle = { display: 'flex', visibility: 'visible', opacity: '1' };
+      const nonEmptyRects = [{ width: 1280, height: 720 }];
+
+      // Missing #boot-loader => dismissed
+      expect(evalDismissed(null)).toBe(true);
+
+      // Visible #boot-loader with aria-hidden="true" MUST NOT be treated as dismissed
+      expect(
+        evalDismissed({
+          hidden: false,
+          ariaHidden: 'true',
+          style: visibleStyle,
+          rects: nonEmptyRects,
+        }),
+      ).toBe(false);
+
+      // Finding #4: HTML hidden attribute overridden by author CSS display:flex with non-empty rects is STILL visually blocking!
+      expect(
+        evalDismissed({ hidden: true, style: visibleStyle, rects: nonEmptyRects }),
+      ).toBe(false);
+      // Visual dismissal signals (only when actually hidden visually)
+      expect(
+        evalDismissed({
+          hidden: true,
+          style: { display: 'none', visibility: 'visible', opacity: '1' },
+          rects: [],
+        }),
+      ).toBe(true);
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: { display: 'none', visibility: 'visible', opacity: '1' },
+          rects: nonEmptyRects,
+        }),
+      ).toBe(true);
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: { display: 'flex', visibility: 'hidden', opacity: '1' },
+          rects: nonEmptyRects,
+        }),
+      ).toBe(true);
+      // Opacity <= 0.01 is ONLY dismissed when pointerEvents is also 'none' (invisible click-blocking overlay stays NOT dismissed)
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: { display: 'flex', visibility: 'visible', opacity: '0.01', pointerEvents: 'auto' },
+          rects: nonEmptyRects,
+        }),
+      ).toBe(false);
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: { display: 'flex', visibility: 'visible', opacity: '0.01', pointerEvents: 'none' },
+          rects: nonEmptyRects,
+        }),
+      ).toBe(true);
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: { display: 'flex', visibility: 'visible', opacity: '0.5' },
+          rects: nonEmptyRects,
+        }),
+      ).toBe(false);
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: { display: 'flex', visibility: 'visible', opacity: 'invalid' },
+          rects: nonEmptyRects,
+        }),
+      ).toBe(false);
+      expect(
+        evalDismissed({
+          hidden: false,
+          style: visibleStyle,
+          rects: [],
+        }),
+      ).toBe(true);
+    });
+  });
+
+  describe('BenchCdpClient.connect late open cleanup (P3 #1)', () => {
+    it('closes the WebSocket if open fires after connect has already settled via timeout or error', async () => {
+      interface FakeSocket {
+        readyState: number;
+        closeCalls: number;
+        sentMessages: string[];
+        emit(event: string, payload?: unknown): void;
+      }
+      const createdSockets: FakeSocket[] = [];
+
+      class MockWebSocket {
+        public static readonly OPEN = 1;
+        public readyState = 0;
+        public closeCalls = 0;
+        public sentMessages: string[] = [];
+        private readonly handlers = new Map<string, ((ev?: unknown) => void)[]>();
+
+        public constructor(_url: string) {
+          createdSockets.push(this);
+        }
+
+        public addEventListener(event: string, fn: (ev?: unknown) => void): void {
+          const list = this.handlers.get(event) ?? [];
+          list.push(fn);
+          this.handlers.set(event, list);
+        }
+
+        public emit(event: string, payload?: unknown): void {
+          const list = this.handlers.get(event) ?? [];
+          for (let i = 0; i < list.length; i += 1) {
+            list[i]!(payload);
+          }
+        }
+
+        public send(data: string): void {
+          this.sentMessages.push(data);
+        }
+
+        public close(): void {
+          this.closeCalls += 1;
+        }
+      }
+
+      const originalWebSocket = globalThis.WebSocket;
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
+      try {
+        // Case 1: error settles first, then late open fires
+        const client1 = new BenchCdpClient();
+        const p1 = client1.connect('ws://127.0.0.1:9222/devtools/page/1', 1_000);
+        const ws1 = createdSockets[0]!;
+        ws1.emit('error');
+        await expect(p1).rejects.toThrow(/CDP WebSocket error/);
+        expect(ws1.closeCalls).toBe(0);
+        ws1.emit('open');
+        expect(ws1.closeCalls).toBe(1);
+
+        // Case 2: timeout settles first (1 close call), then late open fires (must close again)
+        const client2 = new BenchCdpClient();
+        const p2 = client2.connect('ws://127.0.0.1:9222/devtools/page/2', 15);
+        const ws2 = createdSockets[1]!;
+        await expect(p2).rejects.toThrow(/Timed out connecting to CDP WebSocket/);
+        expect(ws2.closeCalls).toBe(1);
+        ws2.emit('open');
+        expect(ws2.closeCalls).toBe(2);
+
+        // Case 3: stale wsA late close/message after client reconnects wsB must NOT reject wsB's pending send()
+        const client3 = new BenchCdpClient();
+        const pA = client3.connect('ws://127.0.0.1:9222/devtools/page/a', 15);
+        const wsA = createdSockets[2]!;
+        await expect(pA).rejects.toThrow(/Timed out connecting to CDP WebSocket/);
+
+        const pB = client3.connect('ws://127.0.0.1:9222/devtools/page/b', 1_000);
+        const wsB = createdSockets[3]!;
+        wsB.readyState = MockWebSocket.OPEN;
+        wsB.emit('open');
+        await pB;
+
+        const cmdPromise = client3.send('Page.enable', undefined, 1_000);
+        const sent = JSON.parse(wsB.sentMessages[0]!) as { id: number };
+        // Stale socket emits close & forged message -> must be ignored!
+        wsA.emit('close');
+        wsA.emit('message', { data: JSON.stringify({ id: sent.id, error: { message: 'spoofed' } }) });
+        // Active wsB responds cleanly -> cmdPromise resolves!
+        wsB.emit('message', { data: JSON.stringify({ id: sent.id, result: { ok: true } }) });
+        await expect(cmdPromise).resolves.toEqual({ ok: true });
+        client3.close();
+      } finally {
+        (globalThis as unknown as { WebSocket: unknown }).WebSocket = originalWebSocket;
+      }
+    });
+  });
+
+  describe('assertSafeOutputFilePath & writeBenchJsonFileSafe (P2 #6)', () => {
+    it('rejects existing directories and directory junctions/symlinks while writing regular files safely', async () => {
+      await withTempDirAsync('ashtide-rel-bench-out-safe-', async (rootDir) => {
+        const existingDir = join(rootDir, 'existing-dir');
+        mkdirSync(existingDir, { recursive: true });
+
+        const targetDir = join(rootDir, 'junction-target');
+        mkdirSync(targetDir, { recursive: true });
+        const linkPath = join(rootDir, 'out-link');
+        symlinkSync(targetDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+        expect(() => assertSafeOutputFilePath(existingDir)).toThrow(/Invalid --out path/i);
+        expect(() => assertSafeOutputFilePath(linkPath)).toThrow(/Invalid --out path/i);
+        expect(() => writeBenchJsonFileSafe(existingDir, { ok: true })).toThrow(/Invalid --out path/i);
+        expect(() => writeBenchJsonFileSafe(linkPath, { ok: true })).toThrow(/Invalid --out path/i);
+
+        // Finding #5: nested leaf under symlink/junction parent, regular-file parent, or trailing slash must fail fast
+        const existingFile = join(rootDir, 'plain-file.txt');
+        writeFileSync(existingFile, 'hello', 'utf8');
+        expect(() => assertSafeOutputFilePath(join(linkPath, 'report.json'))).toThrow(
+          /Invalid --out path/i,
+        );
+        expect(() => assertSafeOutputFilePath(join(existingFile, 'report.json'))).toThrow(
+          /Invalid --out path/i,
+        );
+        expect(() => assertSafeOutputFilePath(`${existingDir}/`)).toThrow(/Invalid --out path/i);
+        // [Audit R47 P1 & R49 P1/P2] Drive-relative paths, device/verbatim prefixes, NUL/control chars,
+        // colons/NTFS ADS streams, and Windows reserved device names must fail fast with distinct reasons
+        for (const [unsafePath, reasonPattern] of [
+          ['C:bench.json', /drive-relative/i],
+          ['D:sub\\bench.json', /drive-relative/i],
+          ['\\\\?\\C:\\tmp\\bench.json', /device or verbatim/i],
+          ['\\\\.\\pipe\\bench.json', /device or verbatim/i],
+          ['//?/D:/bench.json', /device or verbatim/i],
+          ['bench\0.json', /control characters/i],
+          ['bench\n.json', /control characters/i],
+          ['NUL', /reserved device/i],
+          ['CON.json', /reserved device/i],
+          ['CON .json', /reserved device/i],
+          ['sub/LPT1.json', /reserved device/i],
+          ['COM1/bench.json', /reserved device/i],
+          ['COM0.json', /reserved device/i],
+          ['sub/LPT0.json', /reserved device/i],
+          ['NUL:', /colon|alternate data stream|reserved device/i],
+          ['CON:bench.json', /colon|alternate data stream|reserved device/i],
+          ['plain.txt:ads', /colon|alternate data stream/i],
+          [join(linkPath, 'report.json:stream'), /colon|alternate data stream/i],
+        ] as const) {
+          expect(
+            () => assertSafeOutputFilePath(unsafePath, rootDir),
+            `expected reject for ${JSON.stringify(unsafePath)}`,
+          ).toThrow(/Invalid --out path/i);
+          expect(
+            () => assertSafeOutputFilePath(unsafePath, rootDir),
+            `expected reason ${reasonPattern} for ${JSON.stringify(unsafePath)}`,
+          ).toThrow(reasonPattern);
+        }
+        expect(() => assertSafeOutputFilePath(join(rootDir, 'console.json'), rootDir)).not.toThrow();
+
+        // [Audit R57 P2-1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows,
+        // while user-supplied colons/reserved devices are still blocked on all OSes and ambient hazards remain blocked on win32
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/builds/org:ashtide', 'linux'),
+        ).not.toThrow();
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/tmp/aux/ashtide', 'linux'),
+        ).not.toThrow();
+        expect(() =>
+          assertSafeOutputFilePath(
+            join(resolve('/builds/org:ashtide'), 'bench.json'),
+            '/builds/org:ashtide',
+            'linux',
+          ),
+        ).not.toThrow();
+        expect(() =>
+          assertSafeOutputFilePath('plain.txt:ads', '/builds/org:ashtide', 'linux'),
+        ).toThrow(/colon|alternate data stream/i);
+        expect(() =>
+          assertSafeOutputFilePath('sub/CON/../safe.json', '/tmp/aux/ashtide', 'linux'),
+        ).toThrow(/reserved device/i);
+        expect(() =>
+          assertSafeOutputFilePath('../NUL', '/tmp/aux/ashtide', 'linux'),
+        ).toThrow(/reserved device/i);
+        // [Audit R62] Leaf target filename equal to ambientBaseDir or an ancestor containing ':' / reserved device MUST still be rejected
+        expect(() =>
+          assertSafeOutputFilePath(
+            resolve('/builds/org:ashtide'),
+            '/builds/org:ashtide',
+            'linux',
+          ),
+        ).toThrow(/colon|alternate data stream/i);
+        expect(() =>
+          assertSafeOutputFilePath(resolve('/tmp/aux'), '/tmp/aux/ashtide', 'linux'),
+        ).toThrow(/reserved device/i);
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/builds/org:ashtide', 'win32'),
+        ).toThrow(/colon|alternate data stream/i);
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/tmp/aux/ashtide', 'win32'),
+        ).toThrow(/reserved device/i);
+        expect(() => writeBenchJsonFileSafe(join(linkPath, 'report.json'), { ok: true })).toThrow(
+          /Invalid --out path/i,
+        );
+        expect(existsSync(join(targetDir, 'report.json'))).toBe(false);
+
+        const nestedFile = join(rootDir, 'nested', 'report.json');
+        expect(() => assertSafeOutputFilePath(nestedFile)).not.toThrow();
+        writeBenchJsonFileSafe(nestedFile, { schemaVersion: 1, ok: true });
+        expect(JSON.parse(readFileSync(nestedFile, 'utf8'))).toEqual({
+          schemaVersion: 1,
+          ok: true,
+        });
+        // Existing regular file is allowed to be overwritten
+        expect(() => assertSafeOutputFilePath(nestedFile)).not.toThrow();
+      });
+    });
+  });
+
+  describe('runLoadBenchmark direct validation (P3 #2 & P3 #5)', () => {
+    it('rejects blank/whitespace dirPath and zipPath, missing dirPath, and valid ZIP missing index.html', async () => {
+      await withTempDirAsync('ashtide-rel-bench-direct-', async (rootDir) => {
+        const missingChrome = join(rootDir, 'no-such-chrome-binary');
+
+        await expect(
+          runLoadBenchmark({ dirPath: '', chromePath: missingChrome }),
+        ).rejects.toThrow(/Invalid dirPath/i);
+        await expect(
+          runLoadBenchmark({ dirPath: '   \t\n  ', chromePath: missingChrome }),
+        ).rejects.toThrow(/Invalid dirPath/i);
+        await expect(
+          runLoadBenchmark({ zipPath: '', chromePath: missingChrome }),
+        ).rejects.toThrow(/Invalid zipPath/i);
+        await expect(
+          runLoadBenchmark({ zipPath: '   \t  ', chromePath: missingChrome }),
+        ).rejects.toThrow(/Invalid zipPath/i);
+
+        await expect(
+          runLoadBenchmark({
+            dirPath: join(rootDir, 'missing-dist'),
+            chromePath: missingChrome,
+          }),
+        ).rejects.toThrow(/Benchmark target directory not found/);
+
+        const noIndexZipPath = join(rootDir, 'valid-no-index.zip');
+        const zipBytes = createDeterministicZip([
+          { path: 'README.txt', data: new TextEncoder().encode('no index here\n') },
+        ]);
+        writeFileSync(noIndexZipPath, zipBytes);
+
+        await expect(
+          runLoadBenchmark({
+            zipPath: noIndexZipPath,
+            chromePath: missingChrome,
+          }),
+        ).rejects.toThrow(/does not contain index\.html/);
+      });
+    });
+  });
+
+  describe('runBenchCli', () => {
+    it('prints usage and returns exit code 0 for --help and -h', async () => {
+      const stdoutLines: string[] = [];
+      const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => {
+        stdoutLines.push(args.map((a) => String(a)).join(' '));
+      });
+      try {
+        expect(await runBenchCli(['--help'])).toBe(0);
+        expect(await runBenchCli(['-h'])).toBe(0);
+        expect(stdoutLines).toHaveLength(2);
+        expect(stdoutLines[0]).toContain('--throttle=none|4g|fast3g');
+        expect(stdoutLines[1]).toContain('--renderer=auto|canvas');
+      } finally {
+        logSpy.mockRestore();
+      }
+    });
+
+    it('emits valid structured JSON on stdout and returns exit code 1 for missing --dir, empty --dir, invalid CLI args, and --out with --json', async () => {
+      await withTempDirAsync('ashtide-rel-bench-cli-', async (rootDir) => {
+        const emptyDir = join(rootDir, 'empty-dist');
+        mkdirSync(emptyDir, { recursive: true });
+
+        const stdoutLines: string[] = [];
+        const stderrLines: string[] = [];
+        const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => {
+          stdoutLines.push(args.map((a) => String(a)).join(' '));
+        });
+        const errSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+          stderrLines.push(args.map((a) => String(a)).join(' '));
+        });
+
+        try {
+          // 1. Missing --dir with --json & --out
+          const outFile = join(rootDir, 'reports', 'missing-dir-report.json');
+          const missingCode = await runBenchCli(
+            ['--dir=does-not-exist', '--json', `--out=${outFile}`],
+            rootDir,
+          );
+          expect(missingCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const missingParsed = JSON.parse(stdoutLines[0]!) as {
+            schemaVersion: number;
+            ok: boolean;
+            errors: string[];
+          };
+          expect(missingParsed.schemaVersion).toBe(1);
+          expect(missingParsed.ok).toBe(false);
+          expect(missingParsed.errors).toHaveLength(1);
+          expect(missingParsed.errors[0]).toContain('Benchmark target directory not found');
+          expect(existsSync(outFile)).toBe(true);
+          expect(JSON.parse(readFileSync(outFile, 'utf8'))).toMatchObject({
+            ok: false,
+            errors: [expect.stringContaining('Benchmark target directory not found')],
+          });
+
+          // 2. Existing --dir without index.html with --json
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const noIndexCode = await runBenchCli(['--dir=empty-dist', '--json'], rootDir);
+          expect(noIndexCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const noIndexParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(noIndexParsed.ok).toBe(false);
+          expect(noIndexParsed.errors[0]).toContain('index.html');
+
+          // 3. Invalid CLI flag combined with --json must still emit structured JSON on stdout
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const badFlagCode = await runBenchCli(['--runs=999', '--json'], rootDir);
+          expect(badFlagCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const badFlagParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(badFlagParsed.ok).toBe(false);
+          expect(badFlagParsed.errors[0]).toContain('Invalid --runs');
+
+          // 4. Non-JSON mode reports errors to stderr (not stdout) and returns 1
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const plainFailCode = await runBenchCli(['--dir=does-not-exist'], rootDir);
+          expect(plainFailCode).toBe(1);
+          expect(stdoutLines).toHaveLength(0);
+          expect(stderrLines).toHaveLength(1);
+          expect(stderrLines[0]).toContain('FAIL');
+          expect(stderrLines[0]).toContain('Benchmark target directory not found');
+        } finally {
+          logSpy.mockRestore();
+          errSpy.mockRestore();
+        }
+      });
+    });
+
+    it('emits valid structured JSON on stdout and returns exit code 1 for corrupt --zip and missing --zip=latest', async () => {
+      await withTempDirAsync('ashtide-rel-bench-zip-', async (rootDir) => {
+        const corruptZipPath = join(rootDir, 'corrupt-playable.zip');
+        writeFileSync(corruptZipPath, new Uint8Array([0x00, 0x01, 0x02, 0x03, 0xff]));
+
+        const stdoutLines: string[] = [];
+        const stderrLines: string[] = [];
+        const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => {
+          stdoutLines.push(args.map((a) => String(a)).join(' '));
+        });
+        const errSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+          stderrLines.push(args.map((a) => String(a)).join(' '));
+        });
+
+        try {
+          const corruptCode = await runBenchCli(
+            [`--zip=${corruptZipPath}`, '--json'],
+            rootDir,
+          );
+          expect(corruptCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const corruptParsed = JSON.parse(stdoutLines[0]!) as {
+            schemaVersion: number;
+            ok: boolean;
+            errors: string[];
+          };
+          expect(corruptParsed.schemaVersion).toBe(1);
+          expect(corruptParsed.ok).toBe(false);
+          expect(corruptParsed.errors).toHaveLength(1);
+          expect(corruptParsed.errors[0]).toMatch(/Invalid ZIP archive/i);
+
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const latestMissingCode = await runBenchCli(['--zip=latest', '--json'], rootDir);
+          expect(latestMissingCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const latestParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(latestParsed.ok).toBe(false);
+          expect(latestParsed.errors[0]).toContain('No playable .zip archive found');
+        } finally {
+          logSpy.mockRestore();
+          errSpy.mockRestore();
+        }
+      });
+    });
+
+    it('fails fast with structured --json output and zero console.error when --out points to an existing directory or junction/symlink (P2 #6)', async () => {
+      await withTempDirAsync('ashtide-rel-bench-out-cli-', async (rootDir) => {
+        const existingOutDir = join(rootDir, 'existing-out-dir');
+        mkdirSync(existingOutDir, { recursive: true });
+
+        const targetDir = join(rootDir, 'real-target-dir');
+        mkdirSync(targetDir, { recursive: true });
+        const linkOutPath = join(rootDir, 'link-out');
+        symlinkSync(targetDir, linkOutPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+        const stdoutLines: string[] = [];
+        const stderrLines: string[] = [];
+        const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => {
+          stdoutLines.push(args.map((a) => String(a)).join(' '));
+        });
+        const errSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+          stderrLines.push(args.map((a) => String(a)).join(' '));
+        });
+
+        try {
+          // Even with missing --dir, --out validation MUST fail fast BEFORE runLoadBenchmark
+          const dirOutCode = await runBenchCli(
+            ['--dir=does-not-exist', '--json', `--out=${existingOutDir}`],
+            rootDir,
+          );
+          expect(dirOutCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const dirOutParsed = JSON.parse(stdoutLines[0]!) as {
+            schemaVersion: number;
+            ok: boolean;
+            errors: string[];
+          };
+          expect(dirOutParsed.schemaVersion).toBe(1);
+          expect(dirOutParsed.ok).toBe(false);
+          expect(dirOutParsed.errors).toHaveLength(1);
+          expect(dirOutParsed.errors[0]).toMatch(/Invalid --out path/i);
+          expect(dirOutParsed.errors[0]).toMatch(/directory/i);
+
+          // Windows junction / POSIX dir symlink MUST also fail fast with structured JSON
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const linkOutCode = await runBenchCli(
+            ['--dir=does-not-exist', '--json', `--out=${linkOutPath}`],
+            rootDir,
+          );
+          expect(linkOutCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const linkOutParsed = JSON.parse(stdoutLines[0]!) as {
+            schemaVersion: number;
+            ok: boolean;
+            errors: string[];
+          };
+          expect(linkOutParsed.schemaVersion).toBe(1);
+          expect(linkOutParsed.ok).toBe(false);
+          expect(linkOutParsed.errors).toHaveLength(1);
+          expect(linkOutParsed.errors[0]).toMatch(/Invalid --out path/i);
+          expect(linkOutParsed.errors[0]).toMatch(/symbolic link|directory|non-regular/i);
+
+          // Raw trailing slash --out=nonexistent-dir/ must fail fast without creating directory
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const trailingSlashCode = await runBenchCli(
+            ['--dir=does-not-exist', '--json', '--out=nonexistent-dir/'],
+            rootDir,
+          );
+          expect(trailingSlashCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          expect(existsSync(join(rootDir, 'nonexistent-dir'))).toBe(false);
+          const trailingParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(trailingParsed.ok).toBe(false);
+          expect(trailingParsed.errors[0]).toMatch(/Invalid --out path/i);
+
+          // Regular file as parent --out=plain-file.txt/report.json must fail fast on Windows & POSIX
+          const plainFile = join(rootDir, 'plain-file.txt');
+          writeFileSync(plainFile, 'data', 'utf8');
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const fileParentCode = await runBenchCli(
+            ['--dir=does-not-exist', '--json', '--out=plain-file.txt/report.json'],
+            rootDir,
+          );
+          expect(fileParentCode).toBe(1);
+          expect(stdoutLines).toHaveLength(1);
+          expect(stderrLines).toHaveLength(0);
+          const fileParentParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(fileParentParsed.ok).toBe(false);
+          expect(fileParentParsed.errors[0]).toMatch(/Invalid --out path/i);
+          expect(fileParentParsed.errors[0]).toMatch(/not a directory/i);
+
+          // [Audit 7f2402d5 P1/P2/P3] Trailing "."/"..", bare/drive-relative dots, filesystem root,
+          // and parent junction traversal MUST fail fast in runBenchCli WITHOUT clobbering existing files!
+          for (const badOut of [
+            'nonexistent-dir/.',
+            'plain-file.txt/.',
+            'plain-file.txt/sub/..',
+            ...(process.platform === 'win32' ? ['Q:', 'Q:.', 'Q:..', 'C:\\'] : ['/']),
+          ]) {
+            stdoutLines.length = 0;
+            stderrLines.length = 0;
+            const badCode = await runBenchCli(
+              ['--dir=does-not-exist', '--json', `--out=${badOut}`],
+              rootDir,
+            );
+            expect(badCode).toBe(1);
+            expect(stdoutLines).toHaveLength(1);
+            expect(stderrLines).toHaveLength(0);
+            const badParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+            expect(badParsed.ok).toBe(false);
+            expect(badParsed.errors[0]).toMatch(/Invalid --out path/i);
+          }
+          expect(existsSync(join(rootDir, 'nonexistent-dir'))).toBe(false);
+          expect(readFileSync(plainFile, 'utf8')).toBe('data');
+
+          // Parent junction traversal via runBenchCli (both nonexistent target and existing outside file)
+          const outsideBenchExisting = join(targetDir, 'existing.json');
+          writeFileSync(outsideBenchExisting, '{"keep":true}', 'utf8');
+          for (const juncOut of [
+            `${linkOutPath}/new-report.json`,
+            `${linkOutPath}/existing.json`,
+          ]) {
+            stdoutLines.length = 0;
+            stderrLines.length = 0;
+            const juncCode = await runBenchCli(
+              ['--dir=does-not-exist', '--json', `--out=${juncOut}`],
+              rootDir,
+            );
+            expect(juncCode).toBe(1);
+            expect(stdoutLines).toHaveLength(1);
+            const juncParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+            expect(juncParsed.ok).toBe(false);
+            expect(juncParsed.errors[0]).toMatch(/Invalid --out path/i);
+          }
+          expect(existsSync(join(targetDir, 'new-report.json'))).toBe(false);
+          expect(readFileSync(outsideBenchExisting, 'utf8')).toBe('{"keep":true}');
+
+          // Finding #6: relative --chrome-path must resolve against projectRoot (not process.cwd())
+          const distFixture = join(rootDir, 'dist-fixture');
+          mkdirSync(distFixture, { recursive: true });
+          writeFileSync(join(distFixture, 'index.html'), '<!doctype html><html></html>', 'utf8');
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const relChromeCode = await runBenchCli(
+            ['--dir=dist-fixture', '--chrome-path=./bin/missing-chrome', '--json'],
+            rootDir,
+          );
+          expect(relChromeCode).toBe(1);
+          const relChromeParsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(relChromeParsed.ok).toBe(false);
+          expect(relChromeParsed.errors[0]).toContain(join(rootDir, 'bin', 'missing-chrome'));
+        } finally {
+          logSpy.mockRestore();
+          errSpy.mockRestore();
+        }
+      });
+    });
+  });
+
+  describe('BenchNetworkTracker redirect accounting & post-canvas control flow (Finding #4)', () => {
+    it('preserves HTTP redirect hops and transfer bytes when CDP reuses requestId', () => {
+      const tracker = new BenchNetworkTracker();
+      const failed: string[] = [];
+
+      // Initial request to /ashtide-playtest -> 301 redirect to /ashtide-playtest/
+      tracker.onRequestWillBeSent({
+        requestId: 'req-1',
+        type: 'Document',
+        request: { url: 'http://127.0.0.1:16819/ashtide-playtest' },
+      });
+      tracker.onRequestWillBeSent({
+        requestId: 'req-1',
+        type: 'Document',
+        request: { url: 'http://127.0.0.1:16819/ashtide-playtest/' },
+        redirectResponse: {
+          url: 'http://127.0.0.1:16819/ashtide-playtest',
+          status: 301,
+          mimeType: 'text/plain',
+          encodedDataLength: 180,
+        },
+      });
+      tracker.onResponseReceived(
+        {
+          requestId: 'req-1',
+          type: 'Document',
+          response: {
+            url: 'http://127.0.0.1:16819/ashtide-playtest/',
+            status: 200,
+            mimeType: 'text/html',
+            encodedDataLength: 240,
+          },
+        },
+        failed,
+      );
+      tracker.onLoadingFinished({ requestId: 'req-1', encodedDataLength: 3_200 });
+
+      // Script chunk request
+      tracker.onRequestWillBeSent({
+        requestId: 'req-2',
+        type: 'Script',
+        request: { url: 'http://127.0.0.1:16819/ashtide-playtest/assets/index.js' },
+      });
+      tracker.onResponseReceived(
+        {
+          requestId: 'req-2',
+          type: 'Script',
+          response: {
+            url: 'http://127.0.0.1:16819/ashtide-playtest/assets/index.js',
+            status: 200,
+            mimeType: 'application/javascript',
+            encodedDataLength: 500,
+          },
+        },
+        failed,
+      );
+      tracker.onLoadingFinished({ requestId: 'req-2', encodedDataLength: 140_000 });
+
+      expect(failed).toEqual([]);
+      expect(tracker.getTotals()).toEqual({
+        requestCount: 3, // 301 redirect hop + 200 document + 200 script
+        jsRequestCount: 1,
+        transferBytes: 143_380, // 180 + 3200 + 140000
+      });
+
+      // [R2-3] redirectResponse: null on both fresh and existing requestId must NOT throw TypeError
+      const nullTracker = new BenchNetworkTracker();
+      expect(() =>
+        nullTracker.onRequestWillBeSent({
+          requestId: 'r-null',
+          type: 'Script',
+          request: { url: 'http://127.0.0.1:16819/a.js' },
+          redirectResponse: null,
+        }),
+      ).not.toThrow();
+      expect(() =>
+        nullTracker.onRequestWillBeSent({
+          requestId: 'r-null',
+          type: 'Script',
+          request: { url: 'http://127.0.0.1:16819/a.js' },
+          redirectResponse: null,
+        }),
+      ).not.toThrow();
+      expect(nullTracker.getTotals()).toEqual({
+        requestCount: 1,
+        jsRequestCount: 1,
+        transferBytes: 0,
+      });
+    });
+
+    it('skips settle/sleep/final-metrics on canvas timeout, closed CDP socket, or expired deadline and reserves final-metrics budget', () => {
+      // Closed CDP socket -> must NOT run settle or FINAL_METRICS_EXPRESSION
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: true, remainingBudgetMs: 5_000 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: 'CDP WebSocket closed before final metrics collection',
+      });
+
+      // Canvas never mounted -> skip settle loop & post-load sleep, no extra abortReason duplicate
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: false, cdpClosed: false, remainingBudgetMs: 5_000 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: null,
+      });
+
+      // [R2-2] Tight remaining budget (<= FINAL_METRICS_RESERVE_MS) skips settle & post-load sleep so FINAL_METRICS_EXPRESSION is never starved
+      expect(
+        decideBenchPostCanvasStep({
+          canvasReady: true,
+          cdpClosed: false,
+          remainingBudgetMs: Math.min(200, FINAL_METRICS_RESERVE_MS),
+        }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: true,
+        finalMetricsTimeoutMs: Math.min(200, FINAL_METRICS_RESERVE_MS),
+        abortReason: null,
+      });
+
+      // Expired deadline (<= 0) -> zero overrun (must NOT inflate to 250ms)
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: false, remainingBudgetMs: 0 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: 'benchmark deadline expired before final metrics collection',
+      });
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: false, remainingBudgetMs: -250 }),
+      ).toEqual({
+        runSettleLoop: false,
+        runPostLoadSleep: false,
+        evaluateFinalMetrics: false,
+        finalMetricsTimeoutMs: 0,
+        abortReason: 'benchmark deadline expired before final metrics collection',
+      });
+
+      // Healthy remaining budget -> runs settle, sleep, and caps finalMetricsTimeoutMs at 10s
+      expect(
+        decideBenchPostCanvasStep({ canvasReady: true, cdpClosed: false, remainingBudgetMs: 25_000 }),
+      ).toEqual({
+        runSettleLoop: true,
+        runPostLoadSleep: true,
+        evaluateFinalMetrics: true,
+        finalMetricsTimeoutMs: 10_000,
+        abortReason: null,
+      });
+    });
+  });
+});

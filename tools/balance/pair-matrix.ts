@@ -40,9 +40,9 @@ export interface ComboRow {
 export interface PairRow extends ComboRow {
   readonly cardAId: string;
   readonly cardBId: string;
-  /** pairMeanWinRate - max(cardAMeanWinRate, cardBMeanWinRate). */
+  /** pairMeanWinRate - max(cardASharedMeanWinRate, cardBSharedMeanWinRate) across shared eligible turrets. */
   readonly synergyLift: number;
-  /** pairMeanAvgTide - max(cardAMeanAvgTide, cardBMeanAvgTide). */
+  /** pairMeanAvgTide - max(cardASharedMeanAvgTide, cardBSharedMeanAvgTide) across shared eligible turrets. */
   readonly tideSynergyLift: number;
   readonly ranksFirstAllTurrets: boolean;
   readonly flaggedAutoWin: boolean;
@@ -172,6 +172,9 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
   if (!Number.isInteger(runsPerCell) || runsPerCell < 1) {
     throw new RangeError(`runPairMatrix: runsPerCell must be an integer >= 1, got ${runsPerCell}`);
   }
+  if (!Number.isFinite(baseSeed)) {
+    throw new RangeError(`runPairMatrix: baseSeed must be finite, got ${baseSeed}`);
+  }
 
   const turretIds = data.turrets.map((t) => t.id);
 
@@ -205,8 +208,10 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
         continue;
       }
       if (
-        cardA.draftPolicy.exclusiveGroup !== undefined &&
-        cardA.draftPolicy.exclusiveGroup === cardB.draftPolicy.exclusiveGroup
+        (cardA.draftPolicy.exclusiveGroup !== undefined &&
+          cardA.draftPolicy.exclusiveGroup === cardB.draftPolicy.exclusiveGroup) ||
+        (cardA.draftPolicy.conflictsWithCardIds?.includes(cardB.id) ?? false) ||
+        (cardB.draftPolicy.conflictsWithCardIds?.includes(cardA.id) ?? false)
       ) {
         continue;
       }
@@ -249,8 +254,30 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
   for (const p of rawPairs) {
     const singleA = singleById.get(p.cardA.id);
     const singleB = singleById.get(p.cardB.id);
-    const bestSingleWinRate = Math.max(singleA?.meanWinRate ?? 0, singleB?.meanWinRate ?? 0);
-    const bestSingleAvgTide = Math.max(singleA?.meanAvgTide ?? 0, singleB?.meanAvgTide ?? 0);
+    const sharedTurretIds = p.combo.byTurret.filter((c) => !c.excluded).map((c) => c.turretId);
+    const sharedSingleMean = (row: ComboRow | undefined, field: 'winRate' | 'avgTideReached'): number => {
+      if (row === undefined || sharedTurretIds.length === 0) {
+        return 0;
+      }
+      let sum = 0;
+      let count = 0;
+      for (const tid of sharedTurretIds) {
+        const cell = row.byTurret.find((c) => c.turretId === tid);
+        if (cell !== undefined && !cell.excluded) {
+          sum += cell[field];
+          count += 1;
+        }
+      }
+      return count > 0 ? sum / count : 0;
+    };
+    const bestSingleWinRate = Math.max(
+      sharedSingleMean(singleA, 'winRate'),
+      sharedSingleMean(singleB, 'winRate'),
+    );
+    const bestSingleAvgTide = Math.max(
+      sharedSingleMean(singleA, 'avgTideReached'),
+      sharedSingleMean(singleB, 'avgTideReached'),
+    );
     const synergyLift = p.combo.meanWinRate - bestSingleWinRate;
     const tideSynergyLift = p.combo.meanAvgTide - bestSingleAvgTide;
 

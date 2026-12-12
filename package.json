@@ -6,6 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:verify": "node tools/release/repro.ts",
+    "release": "node tools/release/cli.ts",
+    "release:verify": "node tools/release/verify.ts",
+    "release:bench": "node tools/release/bench-load.ts",
+    "release:budget": "node tools/release/budget.ts",
+    "release:changelog": "node tools/release/changelog.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2"
   },

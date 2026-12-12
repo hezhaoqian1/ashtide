@@ -16,6 +16,8 @@ import {
   DEFENSE_LINE_Y,
   TURRET_X,
   applyUpgradeCard,
+  computeExpansionPassiveCoolMult,
+  computeSurvivalFireRateMult,
   createSimState,
   getCryoHotFireRateMultExpansion,
   getThrottleTierSpec,
@@ -381,6 +383,11 @@ interface SceneProbe {
     spawnBatch: (batch: readonly DamageNumberSpawnParams[], replace?: boolean) => unknown;
   };
   computeEffectiveNetHeatPerSec: () => number;
+  isTurretInCryoInversionBand: () => boolean;
+  sampleReticleThermalMetrics: () => {
+    readonly redlineSuppressed: boolean;
+    readonly valid: boolean;
+  };
   sampleReticleChamberMetrics: () => {
     readonly effectiveFireRate: number;
     readonly shotIntervalSec: number;
@@ -1084,6 +1091,198 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
         probe.consumeSimEvents(eventsC, false);
         expect(probe.hitSecondaryFlagsScratch[0]).toBe(1);
         expect(probe.hitSecondaryFlagsScratch[2]).toBe(1);
+      } finally {
+        scene.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('[NEW-AUD-1] AshtideScene mirrors computeSurvivalFireRateMult (#53 invuln fire-rate boost & 2.5x survival cap) in chamber metrics & net heat/sec', () => {
+    it('reflects #53 Emergency Bulkhead invuln fire-rate boost and enforces the 2.5x survival fire-rate cap in reticle chamber metrics & HUD net heat/sec', () => {
+      // Scenario A: #53 Emergency Bulkhead invuln window active at full HP -> boost must apply in both reticle chamber & HUD net heat/sec
+      const simA = makeEmptySim(72061, 'ashlance');
+      expect(applyUpgradeCard(simA, 'survival-emergency-bulkhead')).toBe(true);
+      simA.turret.throttleTier = 1;
+      simA.hp = simA.maxHp; // missingTenPct = 0, so only bulkhead invuln mult applies
+      simA.expansionMods!.bulkheadInvulnTicksLeft = 90;
+      simA.expansionMods!.bulkheadCoolPenaltyActive = true;
+
+      const tierSpecA = getThrottleTierSpec(1);
+      const expectedSurvMultA = computeSurvivalFireRateMult(simA, 0);
+      expect(expectedSurvMultA).toBeGreaterThan(1.2);
+      const expectedFireRateA = simA.turret.spec.fireRate * tierSpecA.fireRateMult * expectedSurvMultA;
+      const expectedShotIntervalA = 1 / expectedFireRateA;
+
+      const { scene: sceneA, probe: probeA } = createSceneProbe(simA);
+      try {
+        // Fire one shot in sim to verify reticle matches real sim reload cadence
+        stepSim(simA, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 1 });
+        expect(simA.turret.fireCooldown).toBeCloseTo(expectedShotIntervalA, 2);
+
+        const metricsA = probeA.sampleReticleChamberMetrics();
+        expect(metricsA.valid).toBe(true);
+        expect(metricsA.effectiveFireRate).toBeCloseTo(expectedFireRateA, 3);
+        expect(metricsA.shotIntervalSec).toBeCloseTo(expectedShotIntervalA, 3);
+
+        const expectedNetHeatA =
+          expectedFireRateA * (simA.turret.spec.heatPerShot * tierSpecA.heatPerShotMult) -
+          simA.turret.spec.coolRate * computeExpansionPassiveCoolMult(simA);
+        expect(probeA.computeEffectiveNetHeatPerSec()).toBeCloseTo(expectedNetHeatA, 2);
+      } finally {
+        sceneA.events.emit('shutdown');
+      }
+
+      // Scenario B: #14 Adrenaline + #53 Emergency Bulkhead at 1 HP -> uncapped product exceeds 2.5x, must clamp to 2.5x cap!
+      const simB = makeEmptySim(72062, 'ridgebreaker');
+      expect(applyUpgradeCard(simB, 'survival-redline-adrenaline')).toBe(true);
+      expect(applyUpgradeCard(simB, 'survival-emergency-bulkhead')).toBe(true);
+      simB.cardMods.missingHpFireRatePer10Pct = 0.25; // at ~9.98 missingTenPct -> 1 + 2.495 = 3.495 uncapped, x1.25 = 4.37 -> capped at 2.5
+      simB.hp = 1;
+      simB.turret.throttleTier = 1;
+      simB.expansionMods!.bulkheadInvulnTicksLeft = 90;
+      simB.expansionMods!.bulkheadCoolPenaltyActive = true;
+
+      const missingTenPctB = ((simB.maxHp - simB.hp) / simB.maxHp) * 10;
+      expect(computeSurvivalFireRateMult(simB, missingTenPctB)).toBeCloseTo(2.5, 6);
+      const tierSpecB = getThrottleTierSpec(1);
+      const expectedFireRateB = simB.turret.spec.fireRate * tierSpecB.fireRateMult * 2.5;
+      const missingHeatBonusB = simB.cardMods.missingHpHeatPer10Pct;
+      const expectedHeatPerShotB =
+        simB.turret.spec.heatPerShot * tierSpecB.heatPerShotMult * (1 + missingTenPctB * missingHeatBonusB);
+      const expectedNetHeatB =
+        expectedFireRateB * expectedHeatPerShotB -
+        simB.turret.spec.coolRate * computeExpansionPassiveCoolMult(simB);
+
+      const { scene: sceneB, probe: probeB } = createSceneProbe(simB);
+      try {
+        const metricsB = probeB.sampleReticleChamberMetrics();
+        expect(metricsB.valid).toBe(true);
+        expect(metricsB.effectiveFireRate).toBeCloseTo(expectedFireRateB, 3);
+        expect(probeB.computeEffectiveNetHeatPerSec()).toBeCloseTo(expectedNetHeatB, 2);
+      } finally {
+        sceneB.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('[R10-AUD-2] AshtideScene computeEffectiveNetHeatPerSec mirrors Tide 20 Ashencrown Law 1 (0.82x cool) and Law 3 (1.18x heat)', () => {
+    it('prevents sign-inverted cooling HUD arrow on cinderlob + 2x cooling-fins under Ashencrown P1 thermal_suppression & P3 redline_brinkmanship', () => {
+      const makeAshencrownSim = (seed: number, formIndex: 1 | 2 | 3): SimState => {
+        const sim = makeEmptySim(seed, 'cinderlob');
+        sim.tide = 20;
+        sim.turret.throttleTier = 1;
+        // Cooling headroom (+25%) so Tier-1 cinderlob net-cools normally (-0.9/s) yet net-heats under Law 1 (0.82x cool) & Law 3 (1.18x heat)
+        sim.cardMods.tuningCoolRateBonus = 0.25;
+        sim.ashers.push({
+          id: 9201,
+          kind: 'tidebringer-ashencrown',
+          tidebringerId: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          archetype: 'warden',
+          x: TURRET_X,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          radius: 51,
+          hp: 4000,
+          maxHp: 7200,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.4,
+          speed: 18,
+          contactDamage: 20,
+          reward: 0,
+          isBoss: true,
+          formIndex,
+          entranceComplete: true,
+          hitFlashMs: 0,
+        });
+        return sim;
+      };
+
+      // Phase 2 (no thermal law): cinderlob + 2x cooling-fins net-cools in Tier 1 (< 0)
+      const simP2 = makeAshencrownSim(72072, 2);
+      const spec = simP2.turret.spec;
+      const baseGross = spec.fireRate * spec.heatPerShot;
+      const baseCool = spec.coolRate * (1 + simP2.cardMods.tuningCoolRateBonus);
+      const { scene: sceneP2, probe: probeP2 } = createSceneProbe(simP2);
+      try {
+        const netP2 = probeP2.computeEffectiveNetHeatPerSec();
+        expect(netP2).toBeCloseTo(baseGross - baseCool, 2);
+        expect(netP2).toBeLessThan(0);
+      } finally {
+        sceneP2.events.emit('shutdown');
+      }
+
+      // Phase 1 (thermal_suppression, 0.82x cool): real sim net heat is POSITIVE (heating up, NOT cooling!)
+      const simP1 = makeAshencrownSim(72071, 1);
+      const { scene: sceneP1, probe: probeP1 } = createSceneProbe(simP1);
+      try {
+        const netP1 = probeP1.computeEffectiveNetHeatPerSec();
+        const expectedP1 = baseGross - baseCool * 0.82;
+        expect(expectedP1).toBeGreaterThan(0);
+        expect(netP1, '[R10-AUD-2] P1 thermal_suppression must report positive net heat/sec (no inverted cooling arrow)').toBeCloseTo(
+          expectedP1,
+          2,
+        );
+        expect(netP1).toBeGreaterThan(0);
+      } finally {
+        sceneP1.events.emit('shutdown');
+      }
+
+      // Phase 3 (redline_brinkmanship, 1.18x heatPerShot): real sim net heat is POSITIVE (heating up, NOT cooling!)
+      const simP3 = makeAshencrownSim(72073, 3);
+      const { scene: sceneP3, probe: probeP3 } = createSceneProbe(simP3);
+      try {
+        const netP3 = probeP3.computeEffectiveNetHeatPerSec();
+        const expectedP3 = baseGross * 1.18 - baseCool;
+        expect(expectedP3).toBeGreaterThan(0);
+        expect(netP3, '[R10-AUD-2] P3 redline_brinkmanship must report positive net heat/sec (no inverted cooling arrow)').toBeCloseTo(
+          expectedP3,
+          2,
+        );
+        expect(netP3).toBeGreaterThan(0);
+      } finally {
+        sceneP3.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('[R11-AUD-4] AshtideScene isTurretInCryoInversionBand honors #24 Furnace Overpressure redline suppression', () => {
+    it('returns false when #26 Cryo Inversion [10%, 30%] is suppressed by #24 Tier-3 or armed furnace stacks, and true when unsuppressed', () => {
+      const sim = makeEmptySim(72081, 'ashlance');
+      expect(applyUpgradeCard(sim, 'chassis-cryo-inversion-core')).toBe(true);
+      // Note: #26 and #24 conflict in normal draft; set synthetic flag to verify Scene parity with sampleReticleThermalMetrics & sim
+      sim.expansionMods!.hasFurnaceOverpressure = true;
+      sim.turret.heat = sim.turret.spec.maxHeat * 0.2; // squarely inside [10%, 30%] Cryo band
+
+      const { scene, probe } = createSceneProbe(sim);
+      try {
+        // Unsuppressed Tier 1 with 0 stacks -> Cryo band active
+        sim.turret.throttleTier = 1;
+        sim.expansionMods!.furnaceOverpressureArmed = false;
+        sim.expansionMods!.furnaceStacks = 0;
+        expect(probe.sampleReticleThermalMetrics().redlineSuppressed).toBe(false);
+        expect(probe.isTurretInCryoInversionBand()).toBe(true);
+
+        // Suppressed via Tier 3 -> Cryo halo must turn OFF to match sim.turret.inRedlineZone === false
+        sim.turret.throttleTier = 3;
+        expect(probe.sampleReticleThermalMetrics().redlineSuppressed).toBe(true);
+        expect(
+          probe.isTurretInCryoInversionBand(),
+          '[R11-AUD-4] #24 Tier-3 suppression must disable isTurretInCryoInversionBand',
+        ).toBe(false);
+
+        // Suppressed via armed furnace stacks at Tier 1 -> Cryo halo must turn OFF
+        sim.turret.throttleTier = 1;
+        sim.expansionMods!.furnaceOverpressureArmed = true;
+        sim.expansionMods!.furnaceStacks = 2;
+        expect(probe.sampleReticleThermalMetrics().redlineSuppressed).toBe(true);
+        expect(
+          probe.isTurretInCryoInversionBand(),
+          '[R11-AUD-4] #24 armed furnace stacks must disable isTurretInCryoInversionBand',
+        ).toBe(false);
       } finally {
         scene.events.emit('shutdown');
       }

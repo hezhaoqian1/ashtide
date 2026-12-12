@@ -449,6 +449,46 @@ async function pollWarmingQaServer(options: {
   }
 }
 
+const QA_VITE_ISOLATED_ENV_KEYS = new Set<string>([
+  'ASHTIDE_QA_PORT',
+  'ASHTIDE_QA_ROOT',
+  'ASHTIDE_QA_INSTANCE',
+  'ASHTIDE_BASE',
+  'ASHTIDE_PHASER_MODE',
+]);
+
+/**
+ * Builds an isolated environment for the spawned QA Vite child process.
+ * Strips ambient QA and build-mode overrides case-insensitively (preventing Windows
+ * case-variant duplicates like `ashtide_phaser_mode=full` or `Ashtide_Base=/ashtide/`
+ * from leaking into Vite) and pins `ASHTIDE_BASE='./'` and `ASHTIDE_PHASER_MODE='slim'`.
+ */
+export function buildQaViteChildEnv(
+  parentEnv: NodeJS.ProcessEnv,
+  options: {
+    readonly port: number;
+    readonly qaRoot: string;
+    readonly instanceId: string;
+  },
+): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(parentEnv)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (QA_VITE_ISOLATED_ENV_KEYS.has(key.toUpperCase())) {
+      continue;
+    }
+    childEnv[key] = value;
+  }
+  childEnv['ASHTIDE_QA_PORT'] = String(options.port);
+  childEnv['ASHTIDE_QA_ROOT'] = options.qaRoot;
+  childEnv['ASHTIDE_QA_INSTANCE'] = options.instanceId;
+  childEnv['ASHTIDE_BASE'] = './';
+  childEnv['ASHTIDE_PHASER_MODE'] = 'slim';
+  return childEnv;
+}
+
 /**
  * Ensures Vite is serving Ashtide on `127.0.0.1:${port}` (or an ephemeral port when `port === 0`).
  * Launches Vite with `tools/playtest/vite-qa.config.ts` so COOP/COEP headers enable high-res timers
@@ -532,14 +572,14 @@ export async function ensureViteServer(
   viteArgs.push('--port', String(port));
 
   const instanceId = generateViteInstanceId();
+  const childEnv = buildQaViteChildEnv(process.env, {
+    port,
+    qaRoot: normalizedProjectRoot,
+    instanceId,
+  });
   const child: ChildProcess = spawn(process.execPath, viteArgs, {
     cwd: projectRoot,
-    env: {
-      ...process.env,
-      ASHTIDE_QA_PORT: String(port),
-      ASHTIDE_QA_ROOT: normalizedProjectRoot,
-      ASHTIDE_QA_INSTANCE: instanceId,
-    },
+    env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });

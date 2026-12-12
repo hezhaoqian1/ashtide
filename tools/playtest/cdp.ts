@@ -136,6 +136,9 @@ export async function waitForPageTarget(
  */
 export class CdpClient {
   private ws: WebSocket | null = null;
+  private connectingWs: WebSocket | null = null;
+  private cancelPendingConnect: (() => void) | null = null;
+  private detachActiveListeners: (() => void) | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly listeners = new Map<string, Set<CdpEventListener>>();
@@ -148,7 +151,7 @@ export class CdpClient {
     timeoutMs = 10_000,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (this.ws !== null) {
+    if (this.ws !== null || this.connectingWs !== null) {
       throw new Error('CdpClient is already connected');
     }
     if (signal?.aborted) {
@@ -159,13 +162,53 @@ export class CdpClient {
 
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
+      this.connectingWs = ws;
       let settled = false;
       let lastErrorMessage: string | null = null;
+
+      const closeSocketQuietly = (): void => {
+        try {
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close();
+          }
+        } catch {
+          // Ignore socket close errors during teardown
+        }
+      };
+
+      const detachSocketListeners = (): void => {
+        ws.removeEventListener('open', handleOpen);
+        ws.removeEventListener('error', handleError);
+        ws.removeEventListener('close', handleClose);
+        ws.removeEventListener('message', handleMessage);
+        if (this.detachActiveListeners === detachSocketListeners) {
+          this.detachActiveListeners = null;
+        }
+      };
 
       const cleanupHandshake = (): void => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', handleAbort);
+        if (this.connectingWs === ws) {
+          this.connectingWs = null;
+        }
+        if (this.cancelPendingConnect === cancelConnect) {
+          this.cancelPendingConnect = null;
+        }
       };
+
+      const cancelConnect = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanupHandshake();
+        detachSocketListeners();
+        closeSocketQuietly();
+        reject(new Error('CDP client closed'));
+      };
+      this.cancelPendingConnect = cancelConnect;
+      this.detachActiveListeners = detachSocketListeners;
 
       const handleAbort = (): void => {
         if (settled) {
@@ -175,11 +218,8 @@ export class CdpClient {
         this.closingIntentionally = true;
         this.closed = true;
         cleanupHandshake();
-        try {
-          ws.close();
-        } catch {
-          // Ignore close errors on abort
-        }
+        detachSocketListeners();
+        closeSocketQuietly();
         reject(signal ? createAbortError(signal) : new Error('CDP connection aborted'));
       };
 
@@ -189,11 +229,8 @@ export class CdpClient {
           this.closingIntentionally = true;
           this.closed = true;
           cleanupHandshake();
-          try {
-            ws.close();
-          } catch {
-            // Ignore close errors on timeout
-          }
+          detachSocketListeners();
+          closeSocketQuietly();
           reject(new Error(`Timed out connecting to CDP WebSocket ${wsUrl}`));
         }
       }, timeoutMs);
@@ -201,7 +238,15 @@ export class CdpClient {
       let opened = false;
 
       const handleOpen = (): void => {
-        if (settled) {
+        if (settled || this.connectingWs !== ws) {
+          return;
+        }
+        if (this.closed || this.closingIntentionally) {
+          settled = true;
+          cleanupHandshake();
+          detachSocketListeners();
+          closeSocketQuietly();
+          reject(new Error('CDP client closed'));
           return;
         }
         if (signal?.aborted) {
@@ -216,6 +261,9 @@ export class CdpClient {
       };
 
       const handleError = (ev: Event): void => {
+        if (this.ws !== ws && this.connectingWs !== ws) {
+          return;
+        }
         const errMsg =
           'message' in ev && typeof (ev as { readonly message?: unknown }).message === 'string'
             ? (ev as { readonly message: string }).message
@@ -224,6 +272,8 @@ export class CdpClient {
         if (!settled) {
           settled = true;
           cleanupHandshake();
+          detachSocketListeners();
+          closeSocketQuietly();
           reject(new Error(`CDP WebSocket error (${wsUrl}): ${errMsg}`));
         } else {
           this.rejectAllPending(new Error(`CDP WebSocket error: ${errMsg}`));
@@ -231,11 +281,18 @@ export class CdpClient {
       };
 
       const handleClose = (): void => {
+        if (this.ws !== ws && this.connectingWs !== ws) {
+          return;
+        }
         const wasIntentional = this.closingIntentionally;
-        this.ws = null;
-        this.closed = true;
+        if (this.ws === ws) {
+          this.ws = null;
+          this.closed = true;
+        }
+        detachSocketListeners();
         if (!settled) {
           settled = true;
+          this.closed = true;
           cleanupHandshake();
           reject(new Error(`CDP WebSocket closed before opening (${wsUrl})`));
         } else {
@@ -252,6 +309,9 @@ export class CdpClient {
       };
 
       const handleMessage = (ev: MessageEvent): void => {
+        if (this.ws !== ws) {
+          return;
+        }
         this.handleRawMessage(ev.data);
       };
 
@@ -375,9 +435,32 @@ export class CdpClient {
   public close(): void {
     this.closingIntentionally = true;
     this.closed = true;
+    const cancelConnect = this.cancelPendingConnect;
+    this.cancelPendingConnect = null;
+    const detachListeners = this.detachActiveListeners;
+    this.detachActiveListeners = null;
+    const connectingWs = this.connectingWs;
+    this.connectingWs = null;
     const ws = this.ws;
     this.ws = null;
     this.rejectAllPending(new Error('CDP client closed'));
+    if (detachListeners !== null) {
+      detachListeners();
+    }
+    if (cancelConnect !== null) {
+      cancelConnect();
+    } else if (connectingWs !== null) {
+      try {
+        if (
+          connectingWs.readyState === WebSocket.OPEN ||
+          connectingWs.readyState === WebSocket.CONNECTING
+        ) {
+          connectingWs.close();
+        }
+      } catch {
+        // Ignore close errors
+      }
+    }
     if (ws !== null) {
       try {
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {

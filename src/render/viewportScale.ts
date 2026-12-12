@@ -30,12 +30,29 @@ export const DEFAULT_LOGICAL_WIDTH = 540;
 export const DEFAULT_LOGICAL_HEIGHT = 960;
 export const DEFAULT_MAX_DPR = 3;
 export const DEFAULT_MAX_BACKING_HEIGHT = 2880;
+const MIN_DIMENSION_PX = 1;
+const MAX_LOGICAL_DIMENSION_PX = 16384;
+const MAX_VIEWPORT_DIMENSION_PX = 32768;
+const MAX_DPR_BOUND = 8;
+const MAX_BACKING_DIMENSION_PX = 16384;
 
 function sanitizePositive(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) {
     return fallback;
   }
   return value;
+}
+
+function sanitizePositiveBounded(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return fallback;
+  }
+  return value < min ? min : value > max ? max : value;
 }
 
 export function computeTextResolution(zoomX: number, zoomY: number): number {
@@ -50,16 +67,44 @@ export function computeTextResolution(zoomX: number, zoomY: number): number {
 }
 
 export function computeViewportScale(input: ViewportScaleInput): ViewportScaleMetrics {
-  const logicalWidth = sanitizePositive(input.logicalWidth, DEFAULT_LOGICAL_WIDTH);
-  const logicalHeight = sanitizePositive(input.logicalHeight, DEFAULT_LOGICAL_HEIGHT);
-  const viewportWidth = sanitizePositive(input.viewportWidth, logicalWidth);
-  const viewportHeight = sanitizePositive(input.viewportHeight, logicalHeight);
-  const maxDpr = Math.max(1, sanitizePositive(input.maxDpr, DEFAULT_MAX_DPR));
-  const rawDpr = sanitizePositive(input.devicePixelRatio, 1);
+  const logicalWidth = sanitizePositiveBounded(
+    input.logicalWidth,
+    DEFAULT_LOGICAL_WIDTH,
+    MIN_DIMENSION_PX,
+    MAX_LOGICAL_DIMENSION_PX,
+  );
+  const logicalHeight = sanitizePositiveBounded(
+    input.logicalHeight,
+    DEFAULT_LOGICAL_HEIGHT,
+    MIN_DIMENSION_PX,
+    MAX_LOGICAL_DIMENSION_PX,
+  );
+  const viewportWidth = sanitizePositiveBounded(
+    input.viewportWidth,
+    logicalWidth,
+    MIN_DIMENSION_PX,
+    MAX_VIEWPORT_DIMENSION_PX,
+  );
+  const viewportHeight = sanitizePositiveBounded(
+    input.viewportHeight,
+    logicalHeight,
+    MIN_DIMENSION_PX,
+    MAX_VIEWPORT_DIMENSION_PX,
+  );
+  const maxDpr = Math.max(
+    1,
+    sanitizePositiveBounded(input.maxDpr, DEFAULT_MAX_DPR, 1, MAX_DPR_BOUND),
+  );
+  const rawDpr = sanitizePositiveBounded(input.devicePixelRatio, 1, 0.25, MAX_DPR_BOUND);
   const dpr = Math.max(1, Math.min(maxDpr, rawDpr));
   const maxBackingHeight = Math.max(
     logicalHeight,
-    sanitizePositive(input.maxBackingHeight, DEFAULT_MAX_BACKING_HEIGHT),
+    sanitizePositiveBounded(
+      input.maxBackingHeight,
+      DEFAULT_MAX_BACKING_HEIGHT,
+      logicalHeight,
+      MAX_BACKING_DIMENSION_PX,
+    ),
   );
 
   // Fill viewport height on landscape/desktop and width on ultra-narrow mobile portrait,
@@ -69,12 +114,15 @@ export function computeViewportScale(input: ViewportScaleInput): ViewportScaleMe
   const displayHeight = Math.max(1, Math.min(Math.round(viewportHeight), Math.round(logicalHeight * cssScale)));
 
   // Match physical screen pixels 1:1 (cssSize * dpr) instead of letting the browser bilinearly
-  // stretch a fixed 540x960 bitmap. Cap maximum height at maxBackingHeight for GPU safety.
+  // stretch a fixed 540x960 bitmap. Cap maximum dimensions for GPU safety while preserving aspect ratio.
   const rawPhysicalScale = cssScale * dpr;
-  const maxScaleByHeight = maxBackingHeight / logicalHeight;
-  const physicalScale = Math.min(rawPhysicalScale, maxScaleByHeight);
-  const backingWidth = Math.max(1, Math.round(logicalWidth * physicalScale));
-  const backingHeight = Math.max(1, Math.round(logicalHeight * physicalScale));
+  const maxScaleByBacking = Math.min(
+    maxBackingHeight / logicalHeight,
+    MAX_BACKING_DIMENSION_PX / logicalWidth,
+  );
+  const physicalScale = Math.min(rawPhysicalScale, maxScaleByBacking);
+  const backingWidth = Math.max(1, Math.min(MAX_BACKING_DIMENSION_PX, Math.round(logicalWidth * physicalScale)));
+  const backingHeight = Math.max(1, Math.min(MAX_BACKING_DIMENSION_PX, Math.round(logicalHeight * physicalScale)));
 
   const zoomX = backingWidth / logicalWidth;
   const zoomY = backingHeight / logicalHeight;

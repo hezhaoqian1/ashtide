@@ -261,3 +261,41 @@ export function resolveEffectiveKnockbackResist(
     ? Math.max(baseResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR)
     : baseResist;
 }
+
+/**
+ * Progressive red-zone fuse-ignition sprint multiplier for `#10 flare-skitter` (and E3 surge):
+ * `1.00×` while `y < 600`, then accelerates smoothly from `1.05×` at `y = 600` to `1.35×` peak at `defenseLineY`.
+ * Lives in leaf `constants.ts` (and re-exported by `engine.ts`) so `engine.ts` and `cardsExpansion.ts`
+ * share one SSOT without circular ESM initialization.
+ */
+export function computeFlareSkitterPounceSpeedMult(
+  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+  defenseLineY: number,
+): number {
+  if (!isFlareSkitterPounceActive(asher)) {
+    return 1;
+  }
+  const safeLineY = Number.isFinite(defenseLineY) ? defenseLineY : DEFAULT_WORLD_BOUNDS.defenseLineY;
+  const span = Math.max(1, safeLineY - FLARE_SKITTER_POUNCE_MIN_Y);
+  const rawProgress = (asher.y - FLARE_SKITTER_POUNCE_MIN_Y) / span;
+  const progress = rawProgress < 0 ? 0 : rawProgress > 1 ? 1 : rawProgress;
+  return (
+    FLARE_SKITTER_POUNCE_BASE_SPEED_MULT +
+    (FLARE_SKITTER_POUNCE_SPEED_MULT - FLARE_SKITTER_POUNCE_BASE_SPEED_MULT) * progress
+  );
+}
+
+/**
+ * Minimum effective movement speed multiplier retained by a Tidebringer Boss while executing an
+ * active `lunge_surge` (`surgeTicksLeft > 0`), preventing soft slows (snare/quench/slag-bleed)
+ * from stalling a completed surge telegraph. Shared SSOT in leaf `constants.ts` for `engine.ts`
+ * and `tidebringer.ts`.
+ */
+export const BOSS_SURGE_SNARE_FLOOR_MULT = 0.9;
+
+export function isBossLungeSurging(
+  asher: Pick<Asher, 'isBoss' | 'surgeTicksLeft'>,
+): boolean {
+  const ticks = asher.surgeTicksLeft;
+  return asher.isBoss === true && ticks !== undefined && Number.isFinite(ticks) && ticks > 0;
+}

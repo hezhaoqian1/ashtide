@@ -699,12 +699,27 @@ describe('Commit #90A [R54-C5-3] — T15 Breachfang P3 Thermal-Duel Lunge', () =
         );
       }
       expect(intrEv, `${ctrl.label}: interrupted`).toBeDefined();
-      expect(intrEv?.backfireShieldDamage, `${ctrl.label}: no lunge shield backfire`).toBeUndefined();
-      expect(intrEv?.counterplayBreak, `${ctrl.label}: no counterplayBreak`).toBeUndefined();
-      expect(bIntr.shield, `${ctrl.label}: only direct hit shield dmg`).toBeCloseTo(
-        shieldBefore - ctrl.intrDmg,
-        5,
-      );
+      if (ctrl.tide === 20) {
+        // #90B-R62 R2 grants T20 Ashencrown P3 its own 60% lunge shield backfire while keeping ZERO Breachfang launch heat or -7 interrupt cooling
+        const expectedAshencrownBackfire = Math.min(
+          shieldBefore - ctrl.intrDmg,
+          Math.round(bIntr.maxShield * 0.6),
+        );
+        expect(intrEv?.backfireShieldDamage, `${ctrl.label}: Ashencrown P3 #90B shield backfire`).toBe(
+          expectedAshencrownBackfire,
+        );
+        expect(bIntr.shield, `${ctrl.label}: direct hit + #90B shield backfire`).toBeCloseTo(
+          shieldBefore - ctrl.intrDmg - expectedAshencrownBackfire,
+          5,
+        );
+      } else {
+        expect(intrEv?.backfireShieldDamage, `${ctrl.label}: no lunge shield backfire`).toBeUndefined();
+        expect(intrEv?.counterplayBreak, `${ctrl.label}: no counterplayBreak`).toBeUndefined();
+        expect(bIntr.shield, `${ctrl.label}: only direct hit shield dmg`).toBeCloseTo(
+          shieldBefore - ctrl.intrDmg,
+          5,
+        );
+      }
       expect(sIntr.turret.heat, `${ctrl.label}: 0 interrupt cooling`).toBeCloseTo(40, 5);
     }
   });

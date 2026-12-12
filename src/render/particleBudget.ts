@@ -3,7 +3,7 @@ import {
   clamp,
   clamp01,
   normalizeFeelConfig,
-  sanitizeCooldownDtMs,
+  sanitizeDtMs,
 } from './config';
 import type { ParticleBudgetConfig } from './config';
 import { PALETTE } from './palette';
@@ -290,7 +290,7 @@ export class ParticleBudgetPool {
       flashSlot.lifetimeMs = isHeavy ? 70 : 52;
     }
 
-    const sparkCount = this.config.muzzleSparksCount;
+    const sparkCount = Math.min(this.config.muzzleSparksCount, this.slots.length);
     const baseSpeed = isHeavy ? 280 : 210;
     const sparkLength = isHeavy ? 13 : 9;
     for (let i = 0; i < sparkCount; i += 1) {
@@ -333,11 +333,12 @@ export class ParticleBudgetPool {
         : EMPTY_HIT_SPARK_OPTIONS;
     const isCrit = safeOptions.isCrit === true;
     const armorMitigated = safeOptions.armorMitigated === true;
-    const count = isCrit
+    const rawCount = isCrit
       ? this.config.hitSparksCrit
       : armorMitigated
         ? this.config.hitSparksArmored
         : this.config.hitSparksNormal;
+    const count = Math.min(rawCount, this.slots.length);
     const priority = isCrit ? 3 : 2;
     const backAngle = angle + Math.PI;
     const spreadRange = armorMitigated ? 1.55 : isCrit ? 1.25 : 1.05;
@@ -415,9 +416,10 @@ export class ParticleBudgetPool {
       ringSlot.lifetimeMs = this.config.killRingLifetimeMs;
     }
 
-    const shardCount = isBoss
+    const rawShardCount = isBoss
       ? this.config.killShardsBossCount
       : this.config.killShardsCount;
+    const shardCount = Math.min(rawShardCount, this.slots.length);
     const shardColor = safeOptions.color ?? PALETTE.feedback.shellShardFill;
     const invCount = (Math.PI * 2) / Math.max(1, shardCount);
     const baseSpeed = isBoss ? 195 : 150;
@@ -478,11 +480,17 @@ export class ParticleBudgetPool {
       slot.y = y1;
       slot.x2 = x2;
       slot.y2 = y2;
-      slot.angle = Math.atan2(y2 - y1, x2 - x1);
+      const rawDx = x2 - x1;
+      const rawDy = y2 - y1;
+      const rawLen = Math.hypot(rawDx, rawDy);
+      slot.angle =
+        Number.isFinite(rawDx) && Number.isFinite(rawDy)
+          ? Math.atan2(rawDy, rawDx)
+          : Math.atan2(y2 * 0.5 - y1 * 0.5, x2 * 0.5 - x1 * 0.5);
       slot.startSize = width;
       slot.size = width;
       slot.endSize = 0.5;
-      slot.length = Math.hypot(x2 - x1, y2 - y1);
+      slot.length = Number.isFinite(rawLen) ? rawLen : 0;
       slot.color = PALETTE.projectile.overPen;
       slot.strokeColor = PALETTE.projectile.core;
       slot.lifetimeMs = this.config.overPenTrailLifetimeMs;
@@ -490,7 +498,7 @@ export class ParticleBudgetPool {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeCooldownDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     if (dt === 0 || this.activeCount === 0) {
       return;
     }

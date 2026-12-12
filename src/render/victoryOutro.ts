@@ -320,11 +320,11 @@ const DAWN_MOTE_TABLE = new Float64Array([
   270, 0.51, 96, 6.5, 0.57, 5.8, 4.2, 1.14,
 ]);
 
-// 5 non-overlapping horizontal dawn wash bands covering y = 66..820 (zero double-stacking).
+// 5 non-overlapping horizontal dawn wash bands covering y = 70..820 (below the 4px y = 66..70 horizon ribbon).
 // [y, h, alphaFactor, peakMix]
 const DAWN_WASH_BAND_COUNT = 5;
 const DAWN_WASH_BANDS = new Float64Array([
-  66, 84, 0.88, 0.55,
+  70, 80, 0.88, 0.55,
   150, 114, 0.64, 0.3,
   264, 146, 0.42, 0.12,
   410, 180, 0.24, 0.0,
@@ -1254,40 +1254,54 @@ export function drawClimaxTideRecede(
     accessibility !== undefined &&
     typeof accessibility === 'object' &&
     typeof accessibility.reducedMotion === 'boolean';
-  const baseFlash = resolveSafeFlashIntensity(snapshot.flashFactor);
+  const hasCorruptFlashFactor =
+    snapshot.flashFactor !== undefined &&
+    (!Number.isFinite(snapshot.flashFactor) || snapshot.flashFactor > 1e6);
+  const hasCorruptFlashIntensity =
+    snapshot.flashIntensity !== undefined &&
+    (!Number.isFinite(snapshot.flashIntensity) || snapshot.flashIntensity > 1e6);
+  const hasCorruptBaseFlash = hasCorruptFlashFactor || hasCorruptFlashIntensity;
+  const baseFlash = hasCorruptBaseFlash ? 0 : resolveSafeFlashIntensity(snapshot.flashFactor);
   const baseFlashEnabled =
     typeof snapshot.flashEnabled === 'boolean' ? snapshot.flashEnabled : baseFlash > 0;
-  const baseFlashIntensity =
-    snapshot.flashIntensity !== undefined
-      ? resolveSafeIntensity01(true, snapshot.flashIntensity)
-      : baseFlash > 0
+  const hasBaseFlashDisabledConflict =
+    !baseFlashEnabled && (snapshot.flashFactor === undefined || baseFlash > 0);
+  const baseFlashIntensity = hasCorruptBaseFlash
+    ? 0
+    : snapshot.flashIntensity === undefined
+      ? baseFlash > 0
         ? baseFlash
-        : 1;
+        : 1
+      : resolveSafeIntensity01(true, snapshot.flashIntensity);
   const mergedFlashEnabled = hasFlashOverride
     ? resolveMergedFlashEnabled(baseFlashEnabled, accessibility)
     : baseFlashEnabled;
   const mergedFlashIntensity = hasFlashOverride
     ? resolveMergedFlashIntensity(baseFlashIntensity, accessibility)
     : baseFlashIntensity;
-  const flash = hasFlashOverride ? (mergedFlashEnabled ? mergedFlashIntensity : 0) : baseFlash;
+  const flash = hasFlashOverride
+    ? (mergedFlashEnabled ? mergedFlashIntensity : 0)
+    : (baseFlashEnabled ? baseFlash : 0);
   const qf = quantizeFlashMacroStep(flash);
   const reducedMotion = hasReducedMotionOverride
     ? accessibility.reducedMotion === true
     : snapshot.reducedMotion === true;
   const resumeMotionFromTime =
     !reducedMotion && hasReducedMotionOverride && snapshot.reducedMotion === true;
-  const recomputeFromFlash =
+  const recomputeFlashVisuals =
     hasFlashOverride ||
     hasReducedMotionOverride ||
-    !Number.isFinite(snapshot.flashFactor) ||
+    hasCorruptBaseFlash ||
+    hasBaseFlashDisabledConflict ||
     snapshot.flashFactor !== flash;
-  const washAlpha = recomputeFromFlash
+  const washAlpha = recomputeFlashVisuals
     ? computeDawnWashAlpha(snapshot.act, snapshot.elapsedMs, qf, reducedMotion)
     : clamp(finiteOr(snapshot.dawnWashAlpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
   const washColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_FLASH_HEX, qf);
   const peakColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_PEAK_HEX, qf);
 
-  // 1. Non-overlapping golden dawn horizon wash bands (y = 66..820, strictly <= 0.42 peak alpha).
+  // 1. Non-overlapping golden dawn horizon wash bands (y = 70..820) + 4px horizon ribbon (y = 66..70),
+  //    guaranteed <= 0.42 Porter-Duff composite alpha at every pixel.
   if (washAlpha > 0.001) {
     for (let i = 0; i < DAWN_WASH_BAND_COUNT; i += 1) {
       const idx = i * 4;
@@ -1303,17 +1317,17 @@ export function drawClimaxTideRecede(
       }
     }
 
-    // Three non-overlapping golden sunrise fan rays descending from the upper horizon (y = 66).
-    // Combined worst-case pixel composite with top band stays strictly <= 0.40 <= 0.42.
-    const rayAlpha = Math.min(CLIMAX_OUTRO_MAX_WASH_ALPHA, washAlpha * 0.22);
+    // Three pairwise-disjoint golden sunrise fan rays descending below the horizon ribbon (y = 70..460).
+    // Worst-case Porter-Duff composite with Band 0 stays <= 0.399 at washAlpha=0.40 and <= 0.4173 < 0.42 at washAlpha=0.42.
+    const rayAlpha = Math.min(CLIMAX_OUTRO_MAX_WASH_ALPHA, washAlpha * 0.18);
     if (rayAlpha > 0.001) {
       g.fillStyle(peakColor, rayAlpha);
-      fillClampedTriangle(g, 270, 66, 190, 460, 350, 460);
-      fillClampedTriangle(g, 270, 66, 48, 360, 146, 410);
-      fillClampedTriangle(g, 270, 66, 394, 410, 492, 360);
+      fillClampedTriangle(g, 270, 70, 190, 460, 350, 460);
+      fillClampedTriangle(g, 268, 70, 48, 360, 146, 410);
+      fillClampedTriangle(g, 272, 70, 394, 410, 492, 360);
     }
 
-    // Crisp golden sunrise ribbon directly along the upper horizon break (y = 66..70).
+    // Crisp golden sunrise ribbon directly along the upper horizon break (y = 66..70, strictly disjoint from Band 0 & rays).
     const ribbonAlpha = Math.min(CLIMAX_OUTRO_MAX_WASH_ALPHA, washAlpha * 0.94);
     if (ribbonAlpha > 0.001) {
       g.fillStyle(peakColor, ribbonAlpha);
@@ -1427,7 +1441,7 @@ export function drawClimaxTideRecede(
     const topFade = clamp01((my - MOTE_MIN_Y) / 44);
     const bottomFade = clamp01((MOTE_MAX_Y - my) / 44);
     const edgeTaper = Math.min(topFade, bottomFade);
-    const moteAlpha = recomputeFromFlash
+    const moteAlpha = recomputeFlashVisuals
       ? computeMoteAlpha(i, snapshot.act, snapshot.actElapsedMs, wrappedSec, qf, reducedMotion) *
         edgeTaper
       : clamp(finiteOr(mote.alpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);

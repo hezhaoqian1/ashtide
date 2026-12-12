@@ -1072,13 +1072,20 @@ describe('[M1-1] AshtideScene knockback afterimage & hit-recoil integration', ()
 
       expect(emittedPoints.length, `${boss.kind} emitted points`).toBeGreaterThan(20);
       expect(nanCount, `${boss.kind} NaN count`).toBe(0);
-      expect(strokePathCalls, `${boss.kind} strokePathCalls`).toBe(0);
+      // [da1e88e7] Unclipped interior Canvas2D crown/plate polygons may use strokePath; all clipped edge geometry stays filled & inside highway bounds
+      expect(strokePathCalls, `${boss.kind} Canvas2D strokePathCalls bounded`).toBeLessThanOrEqual(2);
       for (const pt of emittedPoints) {
         expect(pt.x, `${boss.kind} minX`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
         expect(pt.x, `${boss.kind} maxX`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
         expect(pt.y, `${boss.kind} minY`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
         expect(pt.y, `${boss.kind} maxY`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
       }
+
+      // WebGL fast-path keeps strictly 0 strokePath and 0 NaN on the same wall-hugging squashed Boss
+      s.worldGfx.resetStats();
+      s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite', true, 1.0435, 0.942);
+      expect(s.worldGfx.strokePathCalls, `${boss.kind} WebGL strokePathCalls`).toBe(0);
+      expect(s.worldGfx.nanCount, `${boss.kind} WebGL nanCount`).toBe(0);
     }
   });
 

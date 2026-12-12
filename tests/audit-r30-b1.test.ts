@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RenderInterpolationTracker } from '../src/game/renderInterpolation.ts';
+import {
+  RenderInterpolationTracker,
+  lerpAngleRad,
+  lerpScalar,
+} from '../src/game/renderInterpolation.ts';
 import {
   DEFAULT_ACCESSIBILITY,
   DEFAULT_FEEL_CONFIG,
@@ -512,5 +516,17 @@ describe('R30-B1 Pure-Module Quality & Zero-GC Audit Regressions', () => {
     nullPool.setBounds({ left: 50, right: 490, top: 160, bottom: 780, orientation: 'vertical' });
     expect(nullPool.bounds).toBe(nullPoolRef);
     expect(nullPool.bounds!.top).toBe(160);
+  });
+
+  it('[R19-AUD-2] lerpScalar and lerpAngleRad stay finite when curr - prev overflows IEEE-754', () => {
+    expect(lerpScalar(-1e308, 1e308, 0)).toBe(-1e308);
+    expect(lerpScalar(-1e308, 1e308, 0.5)).toBe(0);
+    expect(lerpScalar(-1e308, 1e308, 1)).toBe(1e308);
+    expect(lerpScalar(Number.MAX_VALUE, Number.MAX_VALUE, 0.5)).toBe(Number.MAX_VALUE);
+
+    expect(lerpAngleRad(-1e308, 1e308, 0)).toBe(-1e308);
+    expect(lerpAngleRad(-1e308, 1e308, 1)).toBe(1e308);
+    expect(Number.isFinite(lerpAngleRad(-1e308, 1e308, 0.5))).toBe(true);
+    expect(lerpAngleRad(-0.5, 0.5, 0.5)).toBeCloseTo(0, 8);
   });
 });

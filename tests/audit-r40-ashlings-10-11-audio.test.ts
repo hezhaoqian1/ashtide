@@ -2,6 +2,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CINDER_BROOD_SPLIT_THROTTLE_MS as INDEX_CINDER_BROOD_SPLIT_THROTTLE_MS,
+  FLARE_SKITTER_DETONATE_THROTTLE_MS as INDEX_FLARE_SKITTER_DETONATE_THROTTLE_MS,
+  FLARE_SKITTER_POUNCE_THROTTLE_MS as INDEX_FLARE_SKITTER_POUNCE_THROTTLE_MS,
+} from '../src/audio/index.ts';
+import {
   CINDER_BROOD_SPLIT_THROTTLE_MS,
   FLARE_SKITTER_DETONATE_THROTTLE_MS,
   FLARE_SKITTER_POUNCE_THROTTLE_MS,
@@ -1194,5 +1199,14 @@ describe('R40-F Ashlings #10/#11 Zero-GC Procedural Audio', () => {
 
     refHarness.engine.dispose();
     altHarness.engine.dispose();
+  });
+
+  it('re-exports Ashlings #10/#11 throttle constants from src/audio/index.ts matching soundEngine.ts', () => {
+    expect(INDEX_FLARE_SKITTER_POUNCE_THROTTLE_MS).toBe(FLARE_SKITTER_POUNCE_THROTTLE_MS);
+    expect(INDEX_FLARE_SKITTER_DETONATE_THROTTLE_MS).toBe(FLARE_SKITTER_DETONATE_THROTTLE_MS);
+    expect(INDEX_CINDER_BROOD_SPLIT_THROTTLE_MS).toBe(CINDER_BROOD_SPLIT_THROTTLE_MS);
+    expect(INDEX_FLARE_SKITTER_POUNCE_THROTTLE_MS).toBe(110);
+    expect(INDEX_FLARE_SKITTER_DETONATE_THROTTLE_MS).toBe(130);
+    expect(INDEX_CINDER_BROOD_SPLIT_THROTTLE_MS).toBe(140);
   });
 });

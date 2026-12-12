@@ -1420,7 +1420,7 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
       s.events.emit('shutdown');
     });
 
-    it('scales ordinary crit hit sparks by recoilTier (light 8/3.8, medium 10/4.2, heavy 12/4.8) with zero GC', () => {
+    it('scales ordinary crit hit sparks by recoilTier (light 10/3.8, medium 11/4.2, heavy 12/4.8) with zero GC', () => {
       const { s } = createSceneHarness();
       const particleRefsBefore = s.particles.slice();
 
@@ -1429,8 +1429,8 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
         readonly expectedCount: number;
         readonly expectedSize: number;
       }> = [
-        { id: 'ashrain', expectedCount: 8, expectedSize: 3.8 },
-        { id: 'ashlance', expectedCount: 10, expectedSize: 4.2 },
+        { id: 'ashrain', expectedCount: 10, expectedSize: 3.8 },
+        { id: 'ashlance', expectedCount: 11, expectedSize: 4.2 },
         { id: 'ridgebreaker', expectedCount: 12, expectedSize: 4.8 },
       ];
 

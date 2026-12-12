@@ -66,7 +66,6 @@ const MIN_SPAN_RADIUS_PX = 18;
 const MAX_SPAN_RADIUS_PX = 140;
 const HORDE_COMPRESS_MIN_KILLS = 20;
 const HORDE_COMPRESS_TARGET_CLUSTERS = 4;
-const MAX_SAFE_COORD = 1e6;
 const MAX_SAFE_RADIUS = 1e4;
 const MAX_SAFE_OVERKILL = 1e12;
 const MAX_SAFE_ACCESSIBILITY_INTENSITY = 1e6;
@@ -188,10 +187,6 @@ function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
-function sanitizeCoord(value: number): number {
-  return Number.isFinite(value) ? clamp(value, -MAX_SAFE_COORD, MAX_SAFE_COORD) : 0;
-}
-
 function resolveAccessibilityIntensity(value: number | undefined, fallback: number): number {
   if (value === undefined) {
     return fallback;
@@ -200,6 +195,26 @@ function resolveAccessibilityIntensity(value: number | undefined, fallback: numb
     return 0;
   }
   return clamp01(value);
+}
+
+function blendFiniteConvex(a: number, b: number, rawRatio: number): number {
+  if (a === b) {
+    return a;
+  }
+  const r = rawRatio <= 0 ? 0 : rawRatio >= 1 ? 1 : rawRatio;
+  if (r === 0) {
+    return a;
+  }
+  if (r === 1) {
+    return b;
+  }
+  const lo = a < b ? a : b;
+  const hi = a < b ? b : a;
+  const blended = a * (1 - r) + b * r;
+  if (!Number.isFinite(blended)) {
+    return blended > 0 ? hi : blended < 0 ? lo : a * 0.5 + b * 0.5;
+  }
+  return blended < lo ? lo : blended > hi ? hi : blended;
 }
 
 function sanitizeColorHex(colorHex: number | undefined): number {
@@ -508,8 +523,8 @@ export class KillClusterer {
     activeCount: number,
     kill: KillSample,
   ): number {
-    const x = sanitizeCoord(kill.x);
-    const y = sanitizeCoord(kill.y);
+    const x = Number.isFinite(kill.x) ? kill.x : 0;
+    const y = Number.isFinite(kill.y) ? kill.y : 0;
     const radius =
       Number.isFinite(kill.radius) && kill.radius > 0
         ? Math.min(kill.radius, MAX_SAFE_RADIUS)
@@ -630,12 +645,17 @@ export class KillClusterer {
     if (isCrit) {
       cluster.hasCrit = true;
     }
-    const invCount = 1 / nextCount;
-    const keepWeight = 1 - invCount;
-    cluster.centroidX = cluster.centroidX * keepWeight + x * invCount;
-    cluster.centroidY = cluster.centroidY * keepWeight + y * invCount;
-    cluster.sumX = cluster.centroidX * nextCount;
-    cluster.sumY = cluster.centroidY * nextCount;
+    cluster.sumX += x;
+    cluster.sumY += y;
+    const cx = cluster.sumX / nextCount;
+    const cy = cluster.sumY / nextCount;
+    const sampleRatio = 1 / nextCount;
+    cluster.centroidX = Number.isFinite(cx)
+      ? cx
+      : blendFiniteConvex(cluster.centroidX, x, sampleRatio);
+    cluster.centroidY = Number.isFinite(cy)
+      ? cy
+      : blendFiniteConvex(cluster.centroidY, y, sampleRatio);
 
     if (x < cluster.minX) {
       cluster.minX = x;
@@ -777,14 +797,20 @@ export class KillClusterer {
       return activeCount;
     }
 
-    const totalCount = a.count + b.count;
-    const ratioB = b.count / totalCount;
-    const ratioA = 1 - ratioB;
+    const prevCountA = a.count;
+    const totalCount = prevCountA + b.count;
     a.count = totalCount;
-    a.centroidX = a.centroidX * ratioA + b.centroidX * ratioB;
-    a.centroidY = a.centroidY * ratioA + b.centroidY * ratioB;
-    a.sumX = a.centroidX * totalCount;
-    a.sumY = a.centroidY * totalCount;
+    a.sumX += b.sumX;
+    a.sumY += b.sumY;
+    const cx = a.sumX / totalCount;
+    const cy = a.sumY / totalCount;
+    const ratioB = b.count / totalCount;
+    a.centroidX = Number.isFinite(cx)
+      ? cx
+      : blendFiniteConvex(a.centroidX, b.centroidX, ratioB);
+    a.centroidY = Number.isFinite(cy)
+      ? cy
+      : blendFiniteConvex(a.centroidY, b.centroidY, ratioB);
 
     if (b.minX < a.minX) {
       a.minX = b.minX;

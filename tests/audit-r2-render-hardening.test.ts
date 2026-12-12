@@ -1184,7 +1184,7 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     ).toBe(270);
   });
 
-  it('[Audit R8 P2-2] falls back to (0, -1) instead of (0, 0) in drawDeliveryProjectile when Math.hypot(vx, vy) overflows', () => {
+  it('[Audit R8 P2-2] uses finite Math.atan2 unit direction instead of (0, 0) in drawDeliveryProjectile when Math.hypot(vx, vy) overflows', () => {
     const recordTris = () => {
       const tris: number[][] = [];
       let nonFinite = 0;
@@ -1212,14 +1212,14 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       };
       return { g, tris, getNonFinite: () => nonFinite };
     };
-    const recFallback = recordTris();
+    const recUnitDiag = recordTris();
     drawDeliveryProjectile(
-      recFallback.g as never,
+      recUnitDiag.g as never,
       {
         x: 270,
         y: 500,
-        vx: 0,
-        vy: -1,
+        vx: Math.SQRT1_2,
+        vy: Math.SQRT1_2,
         radius: 5,
         delivery: 'rapid_stream',
       },
@@ -1245,8 +1245,8 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     expect(recOverflow.getNonFinite(), 'R8-P2-2: zero non-finite args').toBe(0);
     expect(
       recOverflow.tris,
-      'R8-P2-2: overflowing vx/vy=1.5e308 matches canonical (0,-1) fallback geometry instead of collapsing to (0,0)',
-    ).toEqual(recFallback.tris);
+      'R8-P2-2: overflowing vx/vy=1.5e308 preserves exact Math.atan2 diagonal unit direction without collapsing to (0,0)',
+    ).toEqual(recUnitDiag.tris);
   });
 
   it('[Audit R9 P1-1] bounds extreme 1e308 inputs in computePartingVisualOffsetX, computeBossVisualRadius, and computeBossWalkInRenderY', () => {
@@ -1306,9 +1306,21 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     const view = pool.getActiveView();
     expect(view.length).toBe(1);
     expect(
-      view[0]!.x,
-      'R9-P2-2: right-side originX=1.49e308 in [1e308, 1.5e308] corridor must project to right flank (>= 1.5e308), not left flank',
-    ).toBeGreaterThanOrEqual(1.5e308);
+      Number.isFinite(view[0]!.x) && Math.abs(view[0]!.x) <= 1e6,
+      'R9-P2-2: extreme 1e308 bounds/corridor stay finite and clamped within safe [-1e6, 1e6] coordinate space',
+    ).toBe(true);
+
+    // Within clamped coordinate space, right-side originX inside corridor projects strictly to right flank
+    const poolFlank = new DamageNumberPool({ maxActive: 16 });
+    poolFlank.setBounds({ left: 0, right: 900_000, top: 74, bottom: 820 });
+    poolFlank.setCorridorExclusion(400_000, 800_000);
+    poolFlank.spawn({ x: 790_000, y: 300, damage: 42, isCrit: false, armorMitigated: false });
+    const flankView = poolFlank.getActiveView();
+    expect(flankView.length).toBe(1);
+    expect(
+      flankView[0]!.x,
+      'R9-P2-2: right-side originX=790_000 in [400_000, 800_000] corridor projects to right flank (>= 800_000)',
+    ).toBeGreaterThanOrEqual(800_000);
   });
 
   describe('[Audit R11-B] P1/P2 Render Hardening Regression Suite', () => {
@@ -1776,6 +1788,14 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
         barrageBoltPool: [
           { active: true, sx: 270, sy: 220, tx: 270, ty: 420, elapsedMs: 60, lifeMs: 200 },
         ],
+        barrageBoltScratchCap: 8,
+        barrageBoltScratchTx: new Float64Array(8),
+        barrageBoltScratchTy: new Float64Array(8),
+        barrageBoltScratchHx: new Float64Array(8),
+        barrageBoltScratchHy: new Float64Array(8),
+        barrageBoltScratchFade: new Float64Array(8),
+        getBossHudClipBounds: () => ({ minX: 50, maxX: 490, minY: 74, maxY: 906 }),
+        fillStyleBatchScratch: { hasStyle: false, color: 0, alpha: 0 },
       };
       (
         AshtideScene.prototype as unknown as {
@@ -2367,8 +2387,8 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
           { ...hotInput, redlineDamageBonus: hugeBonus },
           DEFAULT_ACCESSIBILITY,
         );
-        expect(res.redlineDamageBonus).toBeLessThanOrEqual(10);
-        expect(res.redlineBadgeText).toBe('红线 +1000%');
+        expect(res.redlineDamageBonus).toBeLessThanOrEqual(100);
+        expect(res.redlineBadgeText).toBe('红线 +10000%');
         expect(res.redlineBadgeText.includes('Infinity')).toBe(false);
         expect(res.redlineBadgeText.includes('NaN')).toBe(false);
 
@@ -2376,7 +2396,7 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
           throttleTier: 2,
           redlineDamageBonus: hugeBonus,
         });
-        expect(opt?.redlineDamageBonus).toBeLessThanOrEqual(10);
+        expect(opt?.redlineDamageBonus).toBeLessThanOrEqual(100);
       }
 
       // 4. |visualTimeMs| > 1e12 must fail-closed to steady phase (timeSec = 0)

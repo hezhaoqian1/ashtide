@@ -586,10 +586,10 @@ function fillThickLine(
 ): void {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
+  const len = Math.hypot(dx, dy);
   if (
-    !Number.isFinite(lenSq) ||
-    !(lenSq > 1e-8) ||
+    !Number.isFinite(len) ||
+    !(len > 1e-4) ||
     !Number.isFinite(width) ||
     !(width > 0) ||
     !Number.isFinite(alpha) ||
@@ -597,7 +597,7 @@ function fillThickLine(
   ) {
     return;
   }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
   if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
@@ -618,11 +618,11 @@ function fillThickLineStyled(
 ): void {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!Number.isFinite(lenSq) || !(lenSq > 1e-8) || !Number.isFinite(width) || !(width > 0)) {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > 1e-4) || !Number.isFinite(width) || !(width > 0)) {
     return;
   }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
   if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
@@ -672,6 +672,9 @@ function clipSegToRect(
   } else {
     const tLeft = (minX - x0) / dx;
     const tRight = (maxX - x0) / dx;
+    if (!Number.isFinite(tLeft) || !Number.isFinite(tRight)) {
+      return false;
+    }
     if (dx < 0) {
       if (tLeft < t1) t1 = tLeft;
       if (tRight > t0) t0 = tRight;
@@ -691,6 +694,9 @@ function clipSegToRect(
   } else {
     const tTop = (minY - y0) / dy;
     const tBot = (maxY - y0) / dy;
+    if (!Number.isFinite(tTop) || !Number.isFinite(tBot)) {
+      return false;
+    }
     if (dy < 0) {
       if (tTop < t1) t1 = tTop;
       if (tBot > t0) t0 = tBot;
@@ -715,8 +721,8 @@ function clipSegToRect(
   ) {
     return false;
   }
-  const segLenSq = (cx1 - cx0) * (cx1 - cx0) + (cy1 - cy0) * (cy1 - cy0);
-  if (!Number.isFinite(segLenSq) || segLenSq < 0.25) {
+  const clippedLen = Math.hypot(cx1 - cx0, cy1 - cy0);
+  if (!Number.isFinite(clippedLen) || clippedLen < 0.5) {
     return false;
   }
   clipSegX0 = cx0;
@@ -2432,8 +2438,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const minX = Math.min(rawRoadLeft, rawRoadRight);
   const maxX = Math.max(rawRoadLeft, rawRoadRight);
 
-  const topEngageY = finiteCoordOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
-  const defenseLineY = finiteCoordOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const rawTopEngageY = finiteCoordOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
+  const rawDefenseLineY = finiteCoordOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const topEngageY = Math.min(rawTopEngageY, rawDefenseLineY);
+  const defenseLineY = Math.max(rawTopEngageY, rawDefenseLineY);
   const maxMortarZoneY = Math.max(topEngageY, defenseLineY - MORTAR_DEFENSE_MARGIN);
   const maxBladeZoneY = Math.max(topEngageY, defenseLineY - BLADE_DEFENSE_MARGIN);
   const maxCursorY = Math.max(topEngageY, defenseLineY - CURSOR_DEFENSE_MARGIN);

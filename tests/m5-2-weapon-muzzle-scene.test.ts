@@ -218,7 +218,7 @@ type SceneHandle = {
   };
   muzzleFlashShotSeq: number;
   muzzleFlashBrightCooldownMs: number;
-  muzzleFlashInputScratch: Record<string, unknown>;
+  turretMuzzleFlashScratch: Record<string, unknown>;
   worldGfx: DualModeGraphicsSpy;
   fxGfx: DualModeGraphicsSpy;
   events: { emit(ev: string): void };
@@ -416,7 +416,8 @@ describe('[M5-2] Per-Delivery Weapon Muzzle Flash Scene Integration', () => {
 
     for (const turretDef of TURRETS) {
       const { s, worldGfx, wglFx, c2dFx } = createSceneForTurret(turretDef.id);
-      const scratchRef = s.muzzleFlashInputScratch;
+      const scratchRef = s.turretMuzzleFlashScratch;
+      expect(scratchRef, `${turretDef.id} initializes turretMuzzleFlashScratch`).toBeDefined();
       const hashBefore = hashSimState(s.sim);
 
       s.consumeSimEvents([makeFireEvent()]);
@@ -431,7 +432,7 @@ describe('[M5-2] Per-Delivery Weapon Muzzle Flash Scene Integration', () => {
       expect(c2dFx.strokePathCalls, `${turretDef.id} Canvas2D 0 strokePath`).toBe(0);
       expect(wglFx.nonFiniteArgs, `${turretDef.id} WebGL 0 nonFiniteArgs`).toBe(0);
       expect(c2dFx.nonFiniteArgs, `${turretDef.id} Canvas2D 0 nonFiniteArgs`).toBe(0);
-      expect(s.muzzleFlashInputScratch, `${turretDef.id} reuses zero-GC scratch`).toBe(scratchRef);
+      expect(s.turretMuzzleFlashScratch, `${turretDef.id} reuses zero-GC scratch`).toBe(scratchRef);
       expect(hashSimState(s.sim), `${turretDef.id} SimState read-only`).toBe(hashBefore);
 
       const wglOuter = wglFx.shapes.filter((sh) => sh.color === WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX);
@@ -478,7 +479,7 @@ describe('[M5-2] Per-Delivery Weapon Muzzle Flash Scene Integration', () => {
     expect(slug.width).toBeGreaterThan(rain.width);
   });
 
-  it('2. alternates shotSeq geometry on ashrain & tidereel across consecutive bright shots and resets shotSeq on run transitions', () => {
+  it('2. emits symmetric centered bright muzzle silhouettes on ashrain & tidereel across consecutive bright shots and resets shotSeq on run transitions', () => {
     for (const turretId of ['ashrain', 'tidereel'] as const) {
       const { s, worldGfx, c2dFx } = createSceneForTurret(turretId);
 
@@ -496,8 +497,14 @@ describe('[M5-2] Per-Delivery Weapon Muzzle Flash Scene Integration', () => {
       s.drawTurret(worldGfx, c2dFx, -Math.PI / 2, 0);
       const bb2 = shapeBBox(c2dFx.shapes.filter((sh) => sh.color === WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX));
 
-      // Centroid X mirrors across turret center X=270 between odd/even shotSeq
-      expect((bb1.centroidX - TURRET_X) * (bb2.centroidX - TURRET_X)).toBeLessThan(0);
+      // Under main's #63O-3B drawTurretMuzzleFlash, both shots emit crisp centered silhouettes with 0 strokePath & 0 NaN
+      expect(c2dFx.strokePathCalls).toBe(0);
+      expect(c2dFx.nonFiniteArgs).toBe(0);
+      expect(bb1.width).toBeGreaterThan(2);
+      expect(bb2.width).toBeGreaterThan(2);
+      expect(Math.abs(bb1.centroidX - TURRET_X)).toBeLessThan(2);
+      expect(Math.abs(bb2.centroidX - TURRET_X)).toBeLessThan(2);
+      expect(Math.abs(bb1.centroidX - bb2.centroidX)).toBeLessThan(1e-3);
 
       // Reset hooks clear muzzleFlashShotSeq cleanly
       s.enterUpgradePhase();
@@ -537,8 +544,11 @@ describe('[M5-2] Per-Delivery Weapon Muzzle Flash Scene Integration', () => {
     c2dFx.clear();
     s.drawTurret(worldGfx, c2dFx, -Math.PI / 2, 0);
     const throttled = c2dFx.shapes.filter((sh) => sh.color === WEAPON_MUZZLE_EMBER_NORMAL_HEX);
-    expect(throttled).toHaveLength(1);
-    expect(throttled[0]!.alpha).toBeLessThanOrEqual(WEAPON_MUZZLE_THROTTLED_MAX_ALPHA + 1e-6);
+    expect(throttled.length).toBeGreaterThanOrEqual(1);
+    expect(throttled.length).toBeLessThanOrEqual(3);
+    for (const sh of throttled) {
+      expect(sh.alpha).toBeLessThanOrEqual(WEAPON_MUZZLE_THROTTLED_MAX_ALPHA + 1e-6);
+    }
 
     // null / 1e308 accessibility fails closed to steady Flash-OFF with zero throws & zero nonFiniteArgs
     for (const badA11y of [

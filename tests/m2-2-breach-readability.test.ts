@@ -1339,7 +1339,8 @@ describe('[M2-2] Canvas2D Breach-Strip Parity & Telegraph Readability Hardening'
     s.drawAsher(wglWorld, ashencrown, ashencrown.x, ashencrown.y, 1, 'elite');
     s.drawAsher(c2dWorld, ashencrown, ashencrown.x, ashencrown.y, 1, 'elite');
     const baselineWglTris = wglWorld.fillTriangleCalls;
-    const baselineC2dPolys = c2dWorld.fillPolys.length + c2dWorld.fillRects.length;
+    const baselineC2dPolys =
+      c2dWorld.fillPolys.length + c2dWorld.fillRects.length + c2dWorld.strokes.length;
     expect(baselineWglTris).toBeGreaterThan(80);
     expect(baselineC2dPolys).toBeGreaterThanOrEqual(40);
 
@@ -1356,7 +1357,7 @@ describe('[M2-2] Canvas2D Breach-Strip Parity & Telegraph Readability Hardening'
       'WebGL Ashencrown at visualTimeMs=1e10 must retain 3-Law Astral Rings geometry',
     ).toBeGreaterThanOrEqual(baselineWglTris - 12);
     expect(
-      c2dWorld.fillPolys.length + c2dWorld.fillRects.length,
+      c2dWorld.fillPolys.length + c2dWorld.fillRects.length + c2dWorld.strokes.length,
       'Canvas2D Ashencrown at visualTimeMs=1e10 must retain 3-Law Astral Rings geometry',
     ).toBeGreaterThanOrEqual(baselineC2dPolys - 12);
 
@@ -1933,10 +1934,25 @@ describe('[M2-2] Canvas2D Breach-Strip Parity & Telegraph Readability Hardening'
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
     s.visualTimeMs = 0;
 
+    const wglWorld = new RecordingWebGLGraphics();
     for (const boss of [edgeWarden, edgeIronspine]) {
+      wglWorld.clear();
+      s.drawAsher(wglWorld, boss, boss.x, boss.y, 1, 'elite');
+      expect(wglWorld.strokePathCalls, `R13 P2: ${boss.kind} wall-edge WebGL emits 0 strokePath`).toBe(0);
+      expect(wglWorld.nonFiniteArgs).toBe(0);
+
       c2dWorld.clear();
       s.drawAsher(c2dWorld, boss, boss.x, boss.y, 1, 'elite');
-      expect(c2dWorld.strokePathCalls, `R13 P2: ${boss.kind} wall-edge Canvas2D emits 0 strokePath`).toBe(0);
+      // [da1e88e7] Clipped wall-straddling spikes emit 0 strokePath; unclipped interior armor plates may use strokePath strictly inside highway bounds
+      expect(c2dWorld.strokePathCalls, `R13 P2: ${boss.kind} wall-edge Canvas2D strokePath bounded`).toBeLessThanOrEqual(2);
+      for (const st of c2dWorld.strokes) {
+        for (const [vx, vy] of st.points) {
+          expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        }
+      }
       expect(c2dWorld.nonFiniteArgs).toBe(0);
 
       // Crown spikes: 0x1e293b (Ironspine Form 1) / 0x3f0c0c (generic Warden Form 1)

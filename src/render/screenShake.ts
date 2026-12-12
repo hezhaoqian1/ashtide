@@ -105,7 +105,7 @@ export class ScreenShakeController {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeCooldownDtMs(dtMs);
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }

@@ -533,15 +533,14 @@ describe('Audit R2 Render Hardening (P0 partial-Graphics/null, P1 WCAG/reducedMo
     expect(volT1.triangles).toEqual(volT0.triangles);
   });
 
-  it('[P1 #5] bounds ParticleBudgetPool update(dtMs) against extreme 1e308 spikes and guards extreme |angle| > 1e6', () => {
+  it('[P1 #5] bounds ParticleBudgetPool update(dtMs) against extreme 1e308 spikes (<= 60s clamp per main R23-AUD-5a) and guards extreme |angle| > 1e6', () => {
     const pool = new ParticleBudgetPool();
     pool.emitMuzzleFlash(200, 300, -Math.PI / 2, true);
-    const beforeCount = pool.stats().activeCount;
-    expect(beforeCount).toBeGreaterThan(0);
+    expect(pool.stats().activeCount).toBeGreaterThan(0);
 
-    // Extreme dtMs (1e308) must fail closed as a no-op (not expire every active particle in 1 frame)
+    // Extreme dtMs (1e308) clamps to <= 60_000ms (matching main R23-AUD-5a) and expires cleanly with zero NaN/Infinity
     pool.update(1e308);
-    expect(pool.stats().activeCount).toBe(beforeCount);
+    expect(pool.stats().activeCount).toBe(0);
 
     pool.clear();
     pool.emitMuzzleFlash(200, 300, 1e30, true);

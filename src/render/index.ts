@@ -29,3 +29,6 @@ export * from './volatileTelegraph';
 export * from './armorDeflectFx';
 export * from './weaponMuzzleFx';
 export * from './overheatRecoveryFx';
+export * from './vfxBudget';
+export * from './defenseLineVisuals';
+export * from './graphicsBatch';
