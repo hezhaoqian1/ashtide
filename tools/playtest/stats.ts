@@ -33,6 +33,8 @@ import type {
   UpgradePickRecord,
 } from './types.ts';
 
+const MAX_ENDLESS_TIDE_CAP = 1000;
+
 export function roundMetric(value: number, decimals = 3): number {
   if (!Number.isFinite(value)) {
     return 0;
@@ -1550,30 +1552,41 @@ export function validateCoreSingleRunProvenance(
     }
   }
 
-  // [R52-4c / R60-8 / R65-2] Core perf stats & perfByTide validation (own-property reads)
-  const allowZeroWallDuration = validPerfMeasuredFrames && rawPerfMeasuredFrames === 0;
+  // [R52-4c / R60-8 / R65-2 / R69-2] Core perf stats & perfByTide validation (own-property reads)
+  const requireZeroWallDuration = validPerfMeasuredFrames && rawPerfMeasuredFrames === 0;
   const ownWallDurationMs = readOwnField(p, 'wallDurationMs');
   const validWallDuration =
     typeof ownWallDurationMs === 'number' &&
     Number.isFinite(ownWallDurationMs) &&
-    (allowZeroWallDuration ? ownWallDurationMs >= 0 : ownWallDurationMs > 0);
+    (requireZeroWallDuration ? ownWallDurationMs === 0 : ownWallDurationMs > 0);
   if (!validWallDuration) {
     issues.push(
-      `${label}: performance.wallDurationMs=${formatSafeValue(ownWallDurationMs)} (must be finite ${allowZeroWallDuration ? '>= 0' : '> 0'})`,
+      `${label}: performance.wallDurationMs=${formatSafeValue(ownWallDurationMs)} (must be ${requireZeroWallDuration ? '0 when measuredFrames === 0' : 'finite > 0'})`,
     );
   }
+  const requireZeroCombatWallDuration =
+    requireZeroWallDuration || (validCombatFrames && ownCombatFrames === 0);
+  const requirePositiveCombatWallDuration =
+    !requireZeroCombatWallDuration && validCombatFrames && ownCombatFrames > 0;
   const ownCombatWallDurationMs = readOwnField(p, 'combatWallDurationMs');
   const validCombatWallDuration =
     typeof ownCombatWallDurationMs === 'number' &&
     Number.isFinite(ownCombatWallDurationMs) &&
-    ownCombatWallDurationMs >= 0;
+    (requireZeroCombatWallDuration
+      ? ownCombatWallDurationMs === 0
+      : requirePositiveCombatWallDuration
+        ? ownCombatWallDurationMs > 0
+        : ownCombatWallDurationMs >= 0);
   if (!validCombatWallDuration) {
     issues.push(
-      `${label}: performance.combatWallDurationMs=${formatSafeValue(ownCombatWallDurationMs)} (must be finite >= 0)`,
+      `${label}: performance.combatWallDurationMs=${formatSafeValue(ownCombatWallDurationMs)} (must be ${requireZeroCombatWallDuration ? '0 when combatFrames === 0 or measuredFrames === 0' : requirePositiveCombatWallDuration ? 'finite > 0 when combatFrames > 0' : 'finite >= 0'})`,
     );
-  } else if (validWallDuration && ownCombatWallDurationMs > ownWallDurationMs + 1) {
+  } else if (
+    validWallDuration &&
+    ownCombatWallDurationMs > (ownWallDurationMs === 0 ? 0 : ownWallDurationMs + 1)
+  ) {
     issues.push(
-      `${label}: performance.combatWallDurationMs=${ownCombatWallDurationMs} exceeds wallDurationMs=${ownWallDurationMs} (+ 1ms tolerance)`,
+      `${label}: performance.combatWallDurationMs=${ownCombatWallDurationMs} exceeds wallDurationMs=${ownWallDurationMs}${ownWallDurationMs === 0 ? '' : ' (+ 1ms tolerance)'}`,
     );
   }
   if (!validCombatFrames) {
@@ -1586,10 +1599,14 @@ export function validateCoreSingleRunProvenance(
   if (
     typeof ownEffectiveFps !== 'number' ||
     !Number.isFinite(ownEffectiveFps) ||
-    (requirePositiveEffectiveFps ? ownEffectiveFps <= 0 : ownEffectiveFps < 0)
+    (requirePositiveEffectiveFps
+      ? ownEffectiveFps <= 0
+      : requireZeroWallDuration
+        ? ownEffectiveFps !== 0
+        : ownEffectiveFps < 0)
   ) {
     issues.push(
-      `${label}: performance.effectiveFps=${formatSafeValue(ownEffectiveFps)} (must be finite ${requirePositiveEffectiveFps ? '> 0 when measuredFrames > 0' : '>= 0'})`,
+      `${label}: performance.effectiveFps=${formatSafeValue(ownEffectiveFps)} (must be ${requirePositiveEffectiveFps ? 'finite > 0 when measuredFrames > 0' : requireZeroWallDuration ? '0 when measuredFrames === 0' : 'finite >= 0'})`,
     );
   } else if (validWallDuration && validPerfMeasuredFrames) {
     const rawExpectedEffectiveFps =
@@ -1613,14 +1630,19 @@ export function validateCoreSingleRunProvenance(
   }
   const ownCombatRafDtMs = readOwnField(p, 'combatRafDtMs') as PercentileStats | null | undefined;
   const requirePositiveCombatFps = validCombatFrames && ownCombatFrames > 0;
+  const requireZeroCombatFps = requireZeroCombatWallDuration;
   const ownCombatEffectiveFps = readOwnField(p, 'combatEffectiveFps');
   if (
     typeof ownCombatEffectiveFps !== 'number' ||
     !Number.isFinite(ownCombatEffectiveFps) ||
-    (requirePositiveCombatFps ? ownCombatEffectiveFps <= 0 : ownCombatEffectiveFps < 0)
+    (requirePositiveCombatFps
+      ? ownCombatEffectiveFps <= 0
+      : requireZeroCombatFps
+        ? ownCombatEffectiveFps !== 0
+        : ownCombatEffectiveFps < 0)
   ) {
     issues.push(
-      `${label}: performance.combatEffectiveFps=${formatSafeValue(ownCombatEffectiveFps)} (must be finite ${requirePositiveCombatFps ? '> 0 when combatFrames > 0' : '>= 0'})`,
+      `${label}: performance.combatEffectiveFps=${formatSafeValue(ownCombatEffectiveFps)} (must be ${requirePositiveCombatFps ? 'finite > 0 when combatFrames > 0' : requireZeroCombatFps ? '0 when combatFrames === 0 or measuredFrames === 0' : 'finite >= 0'})`,
     );
   } else {
     const rawCombatRafCount = readOwnField(ownCombatRafDtMs, 'count');
@@ -1632,7 +1654,10 @@ export function validateCoreSingleRunProvenance(
       rawCombatRafAvg >= 0;
     let expectedCombatEffectiveFps: number | null = null;
     let combatFpsSource = '';
-    if (validCombatRafForFps && rawCombatRafCount > 0 && rawCombatRafAvg > 0) {
+    if (requireZeroCombatFps) {
+      expectedCombatEffectiveFps = 0;
+      combatFpsSource = requireZeroWallDuration ? 'measuredFrames(0)' : 'combatFrames(0)';
+    } else if (validCombatRafForFps && rawCombatRafCount > 0 && rawCombatRafAvg > 0) {
       const rawExpectedCombatFps = 1000 / rawCombatRafAvg;
       const roundedCombatFps = Number.isFinite(rawExpectedCombatFps)
         ? roundMetric(rawExpectedCombatFps, 2)
@@ -1645,30 +1670,23 @@ export function validateCoreSingleRunProvenance(
       } else {
         expectedCombatEffectiveFps = roundedCombatFps;
       }
-    } else if (
-      validCombatRafForFps &&
-      validCombatWallDuration &&
-      validCombatFrames &&
-      validPerfMeasuredFrames
-    ) {
-      const numeratorFrames = ownCombatFrames > 0 ? ownCombatFrames : rawPerfMeasuredFrames;
-      if (ownCombatWallDurationMs > 0) {
-        const rawExpectedCombatFps = (numeratorFrames * 1000) / ownCombatWallDurationMs;
-        const roundedCombatFps = Number.isFinite(rawExpectedCombatFps)
-          ? roundMetric(rawExpectedCombatFps, 2)
-          : Number.POSITIVE_INFINITY;
-        combatFpsSource = `frames(${numeratorFrames})*1000/combatWallDurationMs(${ownCombatWallDurationMs})`;
-        if (!Number.isFinite(roundedCombatFps)) {
-          issues.push(
-            `${label}: performance.combatEffectiveFps=${ownCombatEffectiveFps} cannot be verified because derived FPS overflowed (${combatFpsSource})`,
-          );
-        } else {
-          expectedCombatEffectiveFps = roundedCombatFps;
-        }
+    } else if (validCombatRafForFps && validCombatWallDuration && validCombatFrames) {
+      const rawExpectedCombatFps = (ownCombatFrames * 1000) / ownCombatWallDurationMs;
+      const roundedCombatFps = Number.isFinite(rawExpectedCombatFps)
+        ? roundMetric(rawExpectedCombatFps, 2)
+        : Number.POSITIVE_INFINITY;
+      combatFpsSource = `combatFrames(${ownCombatFrames})*1000/combatWallDurationMs(${ownCombatWallDurationMs})`;
+      if (!Number.isFinite(roundedCombatFps)) {
+        issues.push(
+          `${label}: performance.combatEffectiveFps=${ownCombatEffectiveFps} cannot be verified because derived FPS overflowed (${combatFpsSource})`,
+        );
       } else {
-        expectedCombatEffectiveFps = 0;
-        combatFpsSource = 'combatWallDurationMs(0)';
+        expectedCombatEffectiveFps = roundedCombatFps;
       }
+    } else if (validCombatRafForFps && validCombatFrames && ownCombatWallDurationMs === 0) {
+      issues.push(
+        `${label}: performance.combatEffectiveFps=${ownCombatEffectiveFps} cannot be verified because performance.combatWallDurationMs=0 while gameplay.combatFrames=${ownCombatFrames} > 0`,
+      );
     }
     if (expectedCombatEffectiveFps !== null) {
       const combatFpsTolerance =
@@ -2105,7 +2123,6 @@ export function validateCoreSingleRunProvenance(
   // [R55-4 / R60-7 / R60-8 / R63-6 / R67-5] Validate rafDtMs and combatRafDtMs while respecting legitimate real-browser
   // interval drops (measured frame 1 baseline, mid-run screenshot pauses, and combat segment transitions across up to 1000 endless tides),
   // plus combatRafDtMs ⊆ rafDtMs subset bounds, work/rAF-sum <= wallDurationMs bounds, and rAF-max vs work-min ordering.
-  const MAX_ENDLESS_TIDE_CAP = 1000;
   const rawPerfByTide: unknown = readOwnField(p, 'perfByTide');
   let activePerfTideCount = 0;
   if (isPlainObject(rawPerfByTide)) {
@@ -6253,8 +6270,10 @@ export function validatePlaytestDocHonesty(
     /(?<![A-Za-z0-9_])T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?(?:\s*(?:→|->)\s*T[0-3](?:\s*[-–~～至/]\s*T?[0-3])*(?:\s*档)?)+(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])T[0-3](?:\s*(?:[-–~～至/]|→|->)\s*T?[0-3])*\s*档(?![A-Za-z0-9_=%])/g;
   const throttleContextPattern =
     /(?:切档|换档|升档|降档|反弹|回弹|滞档|锁档|省热|急射|超频|(?<![0-9])[0-3]\s*档)/;
+  // [R67-5 / R69-4] Apply matching hyphen negative lookbehind to Branch 1 and capture unbounded
+  // positive integers so out-of-cap ranges (e.g. T5-T1001) are consumed whole and filtered by MAX_ENDLESS_TIDE_CAP.
   const tideMentionPattern =
-    /(?:(?<![A-Za-z0-9_])T(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*T?(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|第\s*(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*(1000|[1-9]\d{0,2})\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|第\s*(1000|[1-9]\d{0,2})\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%]))/g;
+    /(?:(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T([1-9]\d*)\s*([-–~～至]|→|->)\s*T?([1-9]\d*)(?![A-Za-z0-9_=%])|第\s*([1-9]\d*)\s*([-–~～至]|→|->)\s*([1-9]\d*)\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*([1-9]\d*)\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?([1-9]\d*)(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T([1-9]\d*)(?![A-Za-z0-9_=%])|第\s*([1-9]\d*)\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*([1-9]\d*)(?![A-Za-z0-9_=%]))/g;
   const scopeUnits = splitHonestyScopeUnits(markdown);
   for (let ui = 0; ui < scopeUnits.length; ui += 1) {
     const unitForDebut = stripInlineMarkdownFormatting(
@@ -6293,11 +6312,21 @@ export function validatePlaytestDocHonesty(
         if (rangeStart !== undefined && rangeEnd !== undefined) {
           const s = Number(rangeStart);
           const e = Number(rangeEnd);
+          if (
+            !Number.isSafeInteger(s) ||
+            !Number.isSafeInteger(e) ||
+            s < 1 ||
+            s > MAX_ENDLESS_TIDE_CAP ||
+            e < 1 ||
+            e > MAX_ENDLESS_TIDE_CAP
+          ) {
+            continue;
+          }
           tideNum = (rangeConn === '→' || rangeConn === '->') && s > e ? e : Math.max(s, e);
         } else {
           tideNum = Number(single);
         }
-        if (Number.isInteger(tideNum) && tideNum >= 1 && tideNum <= 1000) {
+        if (Number.isSafeInteger(tideNum) && tideNum >= 1 && tideNum <= MAX_ENDLESS_TIDE_CAP) {
           const startIdx = tm.index ?? 0;
           tides.push({ idx: startIdx, end: startIdx + tm[0].length, tide: tideNum, raw: tm[0] });
         }
