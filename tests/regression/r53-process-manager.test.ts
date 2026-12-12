@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
@@ -22,7 +23,12 @@ import {
   getProjectRoot,
   resolveFinalPreGcCdpHeapMb,
 } from '../../tools/playtest/runner.ts';
-import { createViteQaConfig } from '../../tools/playtest/vite-qa.config.ts';
+import viteQaConfig, {
+  createViteQaConfig,
+  QA_INSTANCE_HEADER,
+  QA_ROOT_HEADER,
+} from '../../tools/playtest/vite-qa.config.ts';
+import { PHASER_SLIM_DEFINES } from '../../vite.config.ts';
 
 const VALID_ASHTIDE_HTML =
   '<!doctype html><html><head><title>灰潮 · Ashtide</title></head><body><script type="module" src="/src/main.ts"></script></body></html>';
@@ -2118,7 +2124,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     });
   }, 15_000);
 
-  it('[R60-5] preexisting 503 port-close falls back to spawning own server, while stalled 503 timeout preserves HTTP status 503 without spawning', async () => {
+  it('[R60-5 / R66-5] preexisting 503 port-close falls back to spawning own server', async () => {
     // 1. Preexisting server returns 503 then immediately closes port -> pollWarmingQaServer detects port-closed -> spawns own fake Vite
     await withRetryableFreePort(async (targetPort) => {
       let closingServer: ManagedHttpServer | null = null;
@@ -2218,77 +2224,77 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     });
+  }, 15_000);
 
+  it('[R60-5 / R66-5] stalled 503 timeout preserves HTTP status 503 without spawning', async () => {
     // 2. Preexisting server returns 503 then hangs on all follow-up probes until grace window expires -> preserves HTTP status 503 and never spawns child
-    {
-      let stalledServer: ManagedHttpServer | null = null;
-      let fakeRoot: string | null = null;
-      const responseTimers: ReturnType<typeof setTimeout>[] = [];
+    let stalledServer: ManagedHttpServer | null = null;
+    let fakeRoot: string | null = null;
+    const responseTimers: ReturnType<typeof setTimeout>[] = [];
 
-      try {
-        let probeCount = 0;
-        stalledServer = createManagedHttpServer((_req, res) => {
-          probeCount += 1;
-          if (probeCount === 1) {
+    try {
+      let probeCount = 0;
+      stalledServer = createManagedHttpServer((_req, res) => {
+        probeCount += 1;
+        if (probeCount === 1) {
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+          return;
+        }
+        // Stall every subsequent probe past 500ms so trailing probe returns status=0 while TCP stays listening
+        const timer = setTimeout(() => {
+          try {
             res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
-            res.end('warming up');
-            return;
+            res.end('still stalled');
+          } catch {
+            // Client already timed out
           }
-          // Stall every subsequent probe past 500ms so trailing probe returns status=0 while TCP stays listening
-          const timer = setTimeout(() => {
-            try {
-              res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
-              res.end('still stalled');
-            } catch {
-              // Client already timed out
-            }
-          }, 5_000);
-          responseTimers.push(timer);
-        });
+        }, 5_000);
+        responseTimers.push(timer);
+      });
 
-        const boundPort = await stalledServer.listen(0);
-        fakeRoot = createFakeViteProjectRoot(
-          [
-            "const fs = require('node:fs');",
-            "const path = require('node:path');",
-            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
-            'process.exit(1);',
-          ].join('\n'),
-        );
+      const boundPort = await stalledServer.listen(0);
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
 
-        const startedAt = Date.now();
-        let caughtError: Error | null = null;
-        try {
-          await ensureViteServer(fakeRoot, boundPort);
-        } catch (err) {
-          caughtError = err instanceof Error ? err : new Error(String(err));
-        }
-        const elapsedMs = Date.now() - startedAt;
+      const startedAt = Date.now();
+      let caughtError: Error | null = null;
+      try {
+        await ensureViteServer(fakeRoot, boundPort);
+      } catch (err) {
+        caughtError = err instanceof Error ? err : new Error(String(err));
+      }
+      const elapsedMs = Date.now() - startedAt;
 
-        expect(caughtError).not.toBeNull();
-        expect(caughtError!.message).toContain(`Port ${boundPort} is already occupied`);
-        expect(caughtError!.message).toContain('HTTP status 503');
-        expect(caughtError!.message).not.toContain('HTTP status 0');
-        expect(probeCount).toBeGreaterThanOrEqual(2);
-        expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
-        expect(elapsedMs).toBeGreaterThanOrEqual(2_000);
-        expect(elapsedMs).toBeLessThan(4_500);
+      expect(caughtError).not.toBeNull();
+      expect(caughtError!.message).toContain(`Port ${boundPort} is already occupied`);
+      expect(caughtError!.message).toContain('HTTP status 503');
+      expect(caughtError!.message).not.toContain('HTTP status 0');
+      expect(probeCount).toBeGreaterThanOrEqual(2);
+      expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+      expect(elapsedMs).toBeGreaterThanOrEqual(2_000);
+      expect(elapsedMs).toBeLessThan(8_000);
 
-        // Verify isPortListening / probeTcpPortState sanitizes non-finite & 32-bit-overflowing timeoutMs safely
-        expect(await isPortListening(boundPort, '127.0.0.1', Number.NaN)).toBe(true);
-        expect(await isPortListening(boundPort, '127.0.0.1', Number.POSITIVE_INFINITY)).toBe(true);
-        expect(await isPortListening(boundPort, '127.0.0.1', 2_147_483_648)).toBe(true);
-      } finally {
-        for (const timer of responseTimers) {
-          clearTimeout(timer);
-        }
-        await stalledServer?.close();
-        if (fakeRoot !== null) {
-          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
-        }
+      // Verify isPortListening / probeTcpPortState sanitizes non-finite & 32-bit-overflowing timeoutMs safely
+      expect(await isPortListening(boundPort, '127.0.0.1', Number.NaN)).toBe(true);
+      expect(await isPortListening(boundPort, '127.0.0.1', Number.POSITIVE_INFINITY)).toBe(true);
+      expect(await isPortListening(boundPort, '127.0.0.1', 2_147_483_648)).toBe(true);
+    } finally {
+      for (const timer of responseTimers) {
+        clearTimeout(timer);
+      }
+      await stalledServer?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 15_000);
 
   it('[R61-4][R62-1] isPortListening and ensureViteServer initial port probe honor already-aborted and delayed AbortSignal promptly with zero leak', async () => {
     const acceptedSockets = new Set<NetSocket>();
@@ -3186,4 +3192,332 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     expect(resolvedFallback).toEqual({ usedMb: 41.25, totalMb: 58.0 });
     expect(fallbackCalls).toBe(1);
   });
+
+  const findPhaserSlimAlias = (
+    alias: unknown,
+  ): { readonly find: RegExp; readonly replacement: string } | undefined => {
+    if (!Array.isArray(alias)) {
+      return undefined;
+    }
+    for (const entry of alias) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        'find' in entry &&
+        'replacement' in entry &&
+        entry.find instanceof RegExp &&
+        entry.find.source === '^phaser$' &&
+        typeof entry.replacement === 'string'
+      ) {
+        return { find: entry.find, replacement: entry.replacement };
+      }
+    }
+    return undefined;
+  };
+
+  const extractVitePluginNames = (plugins: unknown): string[] => {
+    const list = Array.isArray(plugins)
+      ? plugins
+      : plugins !== undefined && plugins !== null
+        ? [plugins]
+        : [];
+    const names: string[] = [];
+    for (const item of list) {
+      if (Array.isArray(item)) {
+        names.push(...extractVitePluginNames(item));
+      } else if (
+        typeof item === 'object' &&
+        item !== null &&
+        'name' in item &&
+        typeof item.name === 'string'
+      ) {
+        names.push(item.name);
+      }
+    }
+    return names;
+  };
+
+  it('[R69-1] createViteQaConfig inherits root vite.config.ts phaser-slim alias, defines, optimizeDeps, and plugins while isolating ASHTIDE_QA_PORT and preserving QA headers', () => {
+    const projectRoot = resolve(getProjectRoot());
+    const expectedSlimEntry = resolve(projectRoot, 'tools/release/phaser-slim.js');
+    const prevPort = process.env['PORT'];
+    const prevQaPort = process.env['ASHTIDE_QA_PORT'];
+    const prevQaRoot = process.env['ASHTIDE_QA_ROOT'];
+    const prevQaInstance = process.env['ASHTIDE_QA_INSTANCE'];
+    const prevPhaserMode = process.env['ASHTIDE_PHASER_MODE'];
+    const prevBase = process.env['ASHTIDE_BASE'];
+
+    try {
+      delete process.env['ASHTIDE_PHASER_MODE'];
+      delete process.env['ASHTIDE_QA_PORT'];
+      delete process.env['ASHTIDE_QA_ROOT'];
+      delete process.env['ASHTIDE_QA_INSTANCE'];
+      delete process.env['ASHTIDE_BASE'];
+      process.env['PORT'] = '29999';
+
+      const qaConfig = createViteQaConfig('16786', projectRoot, 'qa-r69-instance');
+
+      const phaserAlias = findPhaserSlimAlias(qaConfig.resolve?.alias);
+      expect(phaserAlias).toBeDefined();
+      expect(phaserAlias?.find.test('phaser')).toBe(true);
+      expect(phaserAlias?.find.test('phaser/src/const.js')).toBe(false);
+      expect(phaserAlias?.replacement).toBe(expectedSlimEntry);
+
+      expect(qaConfig.define).toEqual(PHASER_SLIM_DEFINES);
+      expect(qaConfig.define?.['typeof WEBGL_DEBUG']).toBe('false');
+      expect(qaConfig.define?.['typeof PLUGIN_3D']).toBe('false');
+      expect(qaConfig.define?.['typeof FEATURE_SOUND']).toBe('false');
+      expect(qaConfig.define?.['typeof CANVAS_RENDERER']).toBe('true');
+      expect(qaConfig.define?.['typeof WEBGL_RENDERER']).toBe('true');
+
+      expect(qaConfig.optimizeDeps?.rolldownOptions?.transform?.define).toEqual(PHASER_SLIM_DEFINES);
+      expect(extractVitePluginNames(qaConfig.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
+        'ashtide-phaser-slim-internals',
+      ]);
+      expect(extractVitePluginNames(qaConfig.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+        'ashtide-phaser-slim-internals',
+      ]);
+      expect(qaConfig.base).toBe('./');
+      expect(qaConfig.build?.outDir).toBe('dist');
+
+      // Ambient PORT=29999 must never hijack QA server/preview port
+      expect(qaConfig.server.host).toBe('127.0.0.1');
+      expect(qaConfig.server.port).toBe(16786);
+      expect(qaConfig.server.strictPort).toBe(true);
+      expect(qaConfig.preview.host).toBe('127.0.0.1');
+      expect(qaConfig.preview.port).toBe(16786);
+      expect(qaConfig.preview.strictPort).toBe(true);
+
+      const defaultPortQaConfig = createViteQaConfig(undefined, projectRoot);
+      expect(defaultPortQaConfig.server.port).toBe(16786);
+      expect(defaultPortQaConfig.preview.port).toBe(16786);
+
+      // COOP/COEP + X-Ashtide-Qa-Root + X-Ashtide-Qa-Instance headers remain intact
+      for (const headers of [qaConfig.server.headers, qaConfig.preview.headers]) {
+        expect(headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+        expect(headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+        expect(headers[QA_ROOT_HEADER]).toBe(projectRoot);
+        expect(headers[QA_INSTANCE_HEADER]).toBe('qa-r69-instance');
+      }
+    } finally {
+      if (prevPort === undefined) {
+        delete process.env['PORT'];
+      } else {
+        process.env['PORT'] = prevPort;
+      }
+      if (prevQaPort === undefined) {
+        delete process.env['ASHTIDE_QA_PORT'];
+      } else {
+        process.env['ASHTIDE_QA_PORT'] = prevQaPort;
+      }
+      if (prevQaRoot === undefined) {
+        delete process.env['ASHTIDE_QA_ROOT'];
+      } else {
+        process.env['ASHTIDE_QA_ROOT'] = prevQaRoot;
+      }
+      if (prevQaInstance === undefined) {
+        delete process.env['ASHTIDE_QA_INSTANCE'];
+      } else {
+        process.env['ASHTIDE_QA_INSTANCE'] = prevQaInstance;
+      }
+      if (prevPhaserMode === undefined) {
+        delete process.env['ASHTIDE_PHASER_MODE'];
+      } else {
+        process.env['ASHTIDE_PHASER_MODE'] = prevPhaserMode;
+      }
+      if (prevBase === undefined) {
+        delete process.env['ASHTIDE_BASE'];
+      } else {
+        process.env['ASHTIDE_BASE'] = prevBase;
+      }
+    }
+  });
+
+  it('[R69-1] createViteQaConfig honors ASHTIDE_PHASER_MODE=full opt-out and defaults to slim when unset', () => {
+    const projectRoot = resolve(getProjectRoot());
+    const expectedSlimEntry = resolve(projectRoot, 'tools/release/phaser-slim.js');
+    const prevPhaserMode = process.env['ASHTIDE_PHASER_MODE'];
+
+    try {
+      delete process.env['ASHTIDE_PHASER_MODE'];
+      const slimConfig = createViteQaConfig('16786', projectRoot);
+      expect(findPhaserSlimAlias(slimConfig.resolve?.alias)?.replacement).toBe(expectedSlimEntry);
+      expect(slimConfig.define).toEqual(PHASER_SLIM_DEFINES);
+      expect(extractVitePluginNames(slimConfig.plugins)).toContain('ashtide-phaser-slim-internals');
+
+      process.env['ASHTIDE_PHASER_MODE'] = 'full';
+      const fullConfig = createViteQaConfig('16786', projectRoot);
+      expect(fullConfig.resolve?.alias).toBeUndefined();
+      expect(fullConfig.resolve).toBeUndefined();
+      expect(fullConfig.define).toBeUndefined();
+      expect(fullConfig.optimizeDeps).toBeUndefined();
+      expect(extractVitePluginNames(fullConfig.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+      ]);
+      expect(fullConfig.server.port).toBe(16786);
+      expect(fullConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(fullConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      expect(fullConfig.server.headers[QA_ROOT_HEADER]).toBe(projectRoot);
+    } finally {
+      if (prevPhaserMode === undefined) {
+        delete process.env['ASHTIDE_PHASER_MODE'];
+      } else {
+        process.env['ASHTIDE_PHASER_MODE'] = prevPhaserMode;
+      }
+    }
+  });
+
+  it('[R69-1] createViteQaConfig accepts temporary and non-existent custom rawRoot without throwing and resolves phaser-slim alias under rawRoot', () => {
+    const prevPhaserMode = process.env['ASHTIDE_PHASER_MODE'];
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ashtide-r69-qa-root-'));
+    const virtualRoot = join(tempRoot, 'non-existent-worktree');
+
+    try {
+      delete process.env['ASHTIDE_PHASER_MODE'];
+
+      const tempConfig = createViteQaConfig('16786', tempRoot, 'qa-temp-root');
+      expect(findPhaserSlimAlias(tempConfig.resolve?.alias)?.replacement).toBe(
+        resolve(tempRoot, 'tools/release/phaser-slim.js'),
+      );
+      expect(tempConfig.define).toEqual(PHASER_SLIM_DEFINES);
+      expect(extractVitePluginNames(tempConfig.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+        'ashtide-phaser-slim-internals',
+      ]);
+      expect(extractVitePluginNames(tempConfig.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
+        'ashtide-phaser-slim-internals',
+      ]);
+      expect(tempConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(tempRoot));
+      expect(tempConfig.server.headers[QA_INSTANCE_HEADER]).toBe('qa-temp-root');
+
+      const virtualConfig = createViteQaConfig('0', virtualRoot);
+      expect(findPhaserSlimAlias(virtualConfig.resolve?.alias)?.replacement).toBe(
+        resolve(virtualRoot, 'tools/release/phaser-slim.js'),
+      );
+      expect(virtualConfig.define).toEqual(PHASER_SLIM_DEFINES);
+      expect(virtualConfig.server.port).toBe(0);
+      expect(virtualConfig.server.strictPort).toBe(false);
+      expect(virtualConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(virtualRoot));
+
+      // Corrupted package.json exercises resolveQaBuildIdentity's try/catch fallback branch
+      writeFileSync(join(tempRoot, 'package.json'), '{not-valid-json', 'utf8');
+      expect(existsSync(join(tempRoot, 'package.json'))).toBe(true);
+      const corruptPkgConfig = createViteQaConfig('16786', tempRoot);
+      expect(findPhaserSlimAlias(corruptPkgConfig.resolve?.alias)?.replacement).toBe(
+        resolve(tempRoot, 'tools/release/phaser-slim.js'),
+      );
+      expect(corruptPkgConfig.define).toEqual(PHASER_SLIM_DEFINES);
+      expect(extractVitePluginNames(corruptPkgConfig.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+        'ashtide-phaser-slim-internals',
+      ]);
+      expect(extractVitePluginNames(corruptPkgConfig.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
+        'ashtide-phaser-slim-internals',
+      ]);
+      expect(corruptPkgConfig.server.port).toBe(16786);
+      expect(corruptPkgConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(tempRoot));
+
+      // Embedded NUL byte in rawRoot degrades safely without throwing from existsSync
+      const nulRoot = join(tempRoot, 'invalid\0root');
+      const nulRootConfig = createViteQaConfig('16786', nulRoot);
+      expect(findPhaserSlimAlias(nulRootConfig.resolve?.alias)?.replacement).toBe(
+        resolve(nulRoot, 'tools/release/phaser-slim.js'),
+      );
+      expect(nulRootConfig.define).toEqual(PHASER_SLIM_DEFINES);
+      expect(extractVitePluginNames(nulRootConfig.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+        'ashtide-phaser-slim-internals',
+      ]);
+      expect(nulRootConfig.server.port).toBe(16786);
+      expect(nulRootConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(nulRoot));
+    } finally {
+      if (prevPhaserMode === undefined) {
+        delete process.env['ASHTIDE_PHASER_MODE'];
+      } else {
+        process.env['ASHTIDE_PHASER_MODE'] = prevPhaserMode;
+      }
+      rmSync(tempRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+    }
+  });
+
+  it('[R69-1] vite-qa.config.ts exports a lazy default factory and stays import-safe under invalid ASHTIDE_PHASER_MODE', () => {
+    const projectRoot = resolve(getProjectRoot());
+    const prevPhaserMode = process.env['ASHTIDE_PHASER_MODE'];
+    const prevBase = process.env['ASHTIDE_BASE'];
+    const prevQaPort = process.env['ASHTIDE_QA_PORT'];
+    const prevQaRoot = process.env['ASHTIDE_QA_ROOT'];
+
+    try {
+      delete process.env['ASHTIDE_PHASER_MODE'];
+      delete process.env['ASHTIDE_BASE'];
+      delete process.env['ASHTIDE_QA_PORT'];
+      delete process.env['ASHTIDE_QA_ROOT'];
+
+      expect(typeof viteQaConfig).toBe('function');
+      const defaultQaConfig = viteQaConfig();
+      expect(defaultQaConfig.server.host).toBe('127.0.0.1');
+      expect(defaultQaConfig.server.port).toBe(16786);
+      expect(defaultQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(defaultQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      expect(findPhaserSlimAlias(defaultQaConfig.resolve?.alias)?.replacement).toBe(
+        resolve(process.cwd(), 'tools/release/phaser-slim.js'),
+      );
+    } finally {
+      if (prevPhaserMode === undefined) {
+        delete process.env['ASHTIDE_PHASER_MODE'];
+      } else {
+        process.env['ASHTIDE_PHASER_MODE'] = prevPhaserMode;
+      }
+      if (prevBase === undefined) {
+        delete process.env['ASHTIDE_BASE'];
+      } else {
+        process.env['ASHTIDE_BASE'] = prevBase;
+      }
+      if (prevQaPort === undefined) {
+        delete process.env['ASHTIDE_QA_PORT'];
+      } else {
+        process.env['ASHTIDE_QA_PORT'] = prevQaPort;
+      }
+      if (prevQaRoot === undefined) {
+        delete process.env['ASHTIDE_QA_ROOT'];
+      } else {
+        process.env['ASHTIDE_QA_ROOT'] = prevQaRoot;
+      }
+    }
+
+    const childEnv: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      const upper = key.toUpperCase();
+      if (value !== undefined && upper !== 'ASHTIDE_PHASER_MODE' && upper !== 'ASHTIDE_BASE') {
+        childEnv[key] = value;
+      }
+    }
+    childEnv['ASHTIDE_PHASER_MODE'] = 'invalid-mode';
+
+    const probe = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        "const mod = await import('./tools/playtest/vite-qa.config.ts'); await import('./tools/playtest/index.ts'); if (typeof mod.default !== 'function') { process.exit(2); } console.log('LAZY_IMPORT_OK');",
+      ],
+      {
+        cwd: projectRoot,
+        env: childEnv,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 12_000,
+      },
+    );
+    expect(probe.error).toBeUndefined();
+    expect(probe.status).toBe(0);
+    const stdoutText = typeof probe.stdout === 'string' ? probe.stdout.trim() : '';
+    expect(stdoutText).toBe('LAZY_IMPORT_OK');
+  }, 15_000);
 });

@@ -125,7 +125,8 @@ export class HitFlashController {
     if (!targetId) {
       return 0;
     }
-    const newDurationMs = resolveHitFlashDurationMs(hardness, armorMitigated, this.config);
+    const safeHardness = Number.isFinite(hardness) ? clamp01(hardness) : 0;
+    const newDurationMs = resolveHitFlashDurationMs(safeHardness, armorMitigated, this.config);
     const existing = this.entries.get(targetId);
     const existingRemainingMs = existing
       ? Math.max(0, existing.durationMs - existing.elapsedMs)
@@ -134,7 +135,7 @@ export class HitFlashController {
     const isHardHit =
       existing && existingRemainingMs > newDurationMs
         ? existing.isHardHit
-        : armorMitigated || clamp01(hardness) >= 0.6;
+        : armorMitigated || safeHardness >= 0.6;
     const prevTrigger = this.lastTriggerMs.get(targetId);
     const isSameFrame = existing !== undefined && prevTrigger === this.clockMs;
     const prevBright = this.lastBrightFlashMs.get(targetId);
@@ -239,11 +240,21 @@ export class HitFlashController {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
-    this.clockMs += dt;
+    if (!Number.isFinite(this.clockMs + dt)) {
+      this.clockMs = 0;
+      this.lastTriggerMs.clear();
+      this.lastBrightFlashMs.clear();
+      this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+      this.lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+      this.externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
+      this.currentBurstBrightCount = 0;
+    } else {
+      this.clockMs += dt;
+    }
     this.activeUpdateDt = dt;
     if (this.entries.size > 0) {
       this.entries.forEach(this.advanceEntry);
@@ -278,7 +289,13 @@ export class HitFlashController {
 
     const progress = clamp01(entry.elapsedMs / entry.durationMs);
     const falloff = Math.pow(1 - progress, 1.35);
-    const intensity = clamp01(accessibility.flashIntensity);
+    const rawIntensity = accessibility.flashIntensity;
+    const intensity =
+      rawIntensity === undefined
+        ? DEFAULT_ACCESSIBILITY.flashIntensity
+        : Number.isFinite(rawIntensity)
+          ? clamp01(rawIntensity)
+          : 0;
     const flashAllowed = accessibility.flashEnabled && intensity > 0;
     const peakWhiteAlpha = flashAllowed
       ? this.config.maxAlpha * entry.peakScale * intensity

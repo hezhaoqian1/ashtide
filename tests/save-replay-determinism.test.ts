@@ -3473,9 +3473,9 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
       expect(Number.isFinite(opts.maxHp)).toBe(true);
       expect(Number.isFinite(opts.clearHealAmount)).toBe(true);
 
-      expect(opts.turretSpec.damage).toBe(1_000_000_000);
+      expect(opts.turretSpec.damage).toBe(1_000_000);
       expect(opts.turretSpec.coolRate).toBe(1_000_000);
-      expect(opts.maxHp).toBe(1_000_000_000);
+      expect(opts.maxHp).toBe(1_000_000);
       if (def.stats.burnDps > 0) {
         expect(opts.turretSpec.burnDps).toBe(1_000_000);
       } else {
@@ -3484,9 +3484,9 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
 
       // Passing adapted options into createSimState must preserve capped values (NEVER fall back to defaults 20/26/100/0)
       const sim = createSimState(90501, opts);
-      expect(sim.turret.spec.damage).toBe(1_000_000_000);
+      expect(sim.turret.spec.damage).toBe(1_000_000);
       expect(sim.turret.spec.coolRate).toBe(1_000_000);
-      expect(sim.maxHp).toBe(1_000_000_000);
+      expect(sim.maxHp).toBe(1_000_000);
       if (def.stats.burnDps > 0) {
         expect(sim.turret.spec.burnDps).toBe(1_000_000);
       }
@@ -3533,23 +3533,23 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     expect(extremeOpts.turretSpec.overheatCoolRate).toBe(1_000_000);
     expect(extremeOpts.turretSpec.spreadRad).toBe(Math.PI / 2);
     expect(extremeOpts.turretSpec.heatSpreadRad).toBe(Math.PI / 2);
-    expect(extremeOpts.turretSpec.damage).toBe(1_000_000_000);
+    expect(extremeOpts.turretSpec.damage).toBe(1_000_000);
     expect(extremeOpts.turretSpec.coolRate).toBe(1_000_000);
     expect(extremeOpts.turretSpec.burnDps).toBe(1_000_000);
     expect(extremeOpts.turretSpec.fireRate).toBe(1_000);
     expect(extremeOpts.turretSpec.projectileSpeed).toBe(100_000);
     expect(extremeOpts.turretSpec.projectileCount).toBe(64);
     expect(extremeOpts.turretSpec.pierce).toBe(1_000);
-    expect(extremeOpts.maxHp).toBe(1_000_000_000);
-    expect(extremeOpts.clearHealAmount).toBe(1_000_000_000);
+    expect(extremeOpts.maxHp).toBe(1_000_000);
+    expect(extremeOpts.clearHealAmount).toBe(1_000_000);
 
     const extremeSim = createSimState(90502, extremeOpts);
     expect(extremeSim.turret.spec.overheatCoolRate).toBe(1_000_000);
     expect(extremeSim.turret.spec.spreadRad).toBe(Math.PI / 2);
     expect(extremeSim.turret.spec.heatSpreadRad).toBe(Math.PI / 2);
-    expect(extremeSim.turret.spec.damage).toBe(1_000_000_000);
-    expect(extremeSim.maxHp).toBe(1_000_000_000);
-    expect(extremeSim.clearHealAmount).toBe(1_000_000_000);
+    expect(extremeSim.turret.spec.damage).toBe(1_000_000);
+    expect(extremeSim.maxHp).toBe(1_000_000);
+    expect(extremeSim.clearHealAmount).toBe(1_000_000);
 
     // Runtime unknown delivery must fall back to DEFAULT_TURRET_SPEC.projectileRadius (never undefined)
     const unknownDeliveryDef: TurretDef = {

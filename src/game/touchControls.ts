@@ -397,7 +397,7 @@ export function hitTestTouchBottomBarPills(
         if (gap < leftGap) {
           leftGap = gap;
         }
-      } else if (otherLeft < pillLeft && otherRight > pillLeft) {
+      } else if (otherLeft <= pillLeft && otherRight > pillLeft) {
         leftGap = 0;
       }
       if (otherLeft >= pillRight) {
@@ -405,7 +405,7 @@ export function hitTestTouchBottomBarPills(
         if (gap < rightGap) {
           rightGap = gap;
         }
-      } else if (otherLeft < pillRight && otherRight > pillRight) {
+      } else if (otherLeft < pillRight && otherRight >= pillRight) {
         rightGap = 0;
       }
     }

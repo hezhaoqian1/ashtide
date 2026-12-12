@@ -27,36 +27,27 @@ export interface TouchCoolPadRenderInput {
 
 /** Top onboarding banner clearing HUD (0..66), upgradeHeader (131..165), and Boss warning (166+). */
 export const ONBOARDING_BANNER_RECT: TouchRect = Object.freeze({ x: 86, y: 74, w: 368, h: 30 });
-
 /** Lowered Y coordinate when the Boss HP bar (y=66..112) owns the upper band. */
 export const ONBOARDING_BANNER_BOSS_Y = 118;
-
 /** Lowered Y coordinate clearing Ashencrown's Live Law Badge (y=109..129) and Boss warning (216+). */
 export const ONBOARDING_BANNER_LAW_BADGE_Y = 136;
-
 const ONBOARDING_BANNER_BOSS_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_RECT.x, y: ONBOARDING_BANNER_BOSS_Y, w: ONBOARDING_BANNER_RECT.w, h: ONBOARDING_BANNER_RECT.h });
 const ONBOARDING_BANNER_LAW_BADGE_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_RECT.x, y: ONBOARDING_BANNER_LAW_BADGE_Y, w: ONBOARDING_BANNER_RECT.w, h: ONBOARDING_BANNER_RECT.h });
-
 export const ONBOARDING_STEP_BADGE_WIDTH = 34;
 export const ONBOARDING_STEP_BADGE_HEIGHT = 20;
-
 const ONBOARDING_STEP_BADGE_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_RECT.x + 6, y: ONBOARDING_BANNER_RECT.y + 5, w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT });
 const ONBOARDING_STEP_BADGE_BOSS_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_BOSS_RECT.x + 6, y: ONBOARDING_BANNER_BOSS_RECT.y + 5, w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT });
 const ONBOARDING_STEP_BADGE_LAW_BADGE_RECT: TouchRect = Object.freeze({ x: ONBOARDING_BANNER_LAW_BADGE_RECT.x + 6, y: ONBOARDING_BANNER_LAW_BADGE_RECT.y + 5, w: ONBOARDING_STEP_BADGE_WIDTH, h: ONBOARDING_STEP_BADGE_HEIGHT });
-
 /** Mid-highway Y for Step 1 horizontal aim-sweep chevrons (clears TOP_ENGAGE_Y=74 & DEFENSE_LINE_Y=820). */
 export const ONBOARDING_ROAD_GUIDE_Y = 470;
 /** Deferred Step 1 cold-boot road hint pill centered at x=270 in pure-asphalt gap (498..522, clear of 464..496 & 528..560 dashes). */
 export const ONBOARDING_ROAD_HINT_RECT: TouchRect = Object.freeze({ x: 185, y: 498, w: 170, h: 24 });
-
 /** Default throttle highlight bracket framing [-], tier badge, and [+] while clearing [M] at x=390. */
 export const DEFAULT_THROTTLE_HIGHLIGHT_RECT: TouchRect = Object.freeze({ x: 244, y: 912, w: 134, h: 42 });
 /** Expanded throttle highlight bracket clearing #21 Gearshift Surge cap (y=911.5..914.5), side bar (x=374.5..379.5), and [M] (x=390, touch left 388). */
 export const GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT: TouchRect = Object.freeze({ x: 244, y: 909, w: 137.75, h: 45 });
-
 /** Contact diamond half-extent for the active touch-aim offset tether. */
 export const TOUCH_TETHER_DIAMOND_RADIUS = 5;
-
 /** Combat a11y toast Y clearing defense hazard stripe bottom (826) and TOUCH_COOL_PAD_RECT.y (854) / hit top (851). */
 export const COMBAT_A11Y_TOAST_Y = 836;
 
@@ -85,21 +76,17 @@ export const ONBOARDING_TOUCH_COLORS = Object.freeze({
 });
 
 const finiteOr = (v: number, fb: number): number => (Number.isFinite(v) ? (v === 0 ? 0 : v) : fb);
-
 const clamp = (v: number, min: number, max: number): number => {
   const r = !Number.isFinite(v) ? min : v < min ? min : v > max ? max : v;
   return r === 0 ? 0 : r;
 };
-
 const clamp01 = (v: number): number => clamp(v, 0, 1);
-
 function effectiveFlash(flashEnabled: boolean, flashIntensity: number): number {
   if (!flashEnabled) return 0;
   if (Number.isNaN(flashIntensity) || flashIntensity === Number.POSITIVE_INFINITY) return 1;
   if (flashIntensity === Number.NEGATIVE_INFINITY) return 0;
   return clamp01(flashIntensity);
 }
-
 const isValidRect = (r: TouchRect): boolean =>
   Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.w) && Number.isFinite(r.h) &&
   Number.isFinite(r.x + r.w) && Number.isFinite(r.y + r.h) && r.w > 0 && r.h > 0;
@@ -150,16 +137,14 @@ export function shouldDeferOnboardingBanner(tideBannerRemainingMs: number): bool
   return Number.isFinite(tideBannerRemainingMs) && tideBannerRemainingMs > 0;
 }
 
-/**
- * Renders the top onboarding banner and contextual highway/throttle/upgrade cues
- * using strictly fillRect and fillTriangle primitives (zero allocation, WCAG compliant).
- */
+/** Renders top onboarding banner and contextual road/throttle/upgrade cues (fillRect + optional fillTriangle, 0 alloc). */
 export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInput): void {
   const { view } = input;
   const confirmAlpha = clamp01(finiteOr(view.confirmAlpha, 0));
   const showingConfirm = confirmAlpha > 0.01;
   if (!view.active && !showingConfirm) return;
 
+  const hasTri = typeof g.fillTriangle === 'function';
   const c = ONBOARDING_TOUCH_COLORS;
   const effFlash = effectiveFlash(input.flashEnabled, input.flashIntensity);
   const pulse = clamp01(finiteOr(view.pulseAlpha, 0));
@@ -199,8 +184,13 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     g.fillRect(trackLeft - 1, cy - 5, 4, 10);
     g.fillRect(trackLeft + trackW - 3, cy - 5, 4, 10);
     g.fillRect(cx - 4, cy - 7, 8, 14);
-    g.fillTriangle(cx - 27.5, cy, cx - 10.2, cy - 11.5, cx - 10.2, cy + 11.5);
-    g.fillTriangle(cx + 27.5, cy, cx + 10.2, cy - 11.5, cx + 10.2, cy + 11.5);
+    if (hasTri) {
+      g.fillTriangle(cx - 27.5, cy, cx - 10.2, cy - 11.5, cx - 10.2, cy + 11.5);
+      g.fillTriangle(cx + 27.5, cy, cx + 10.2, cy - 11.5, cx + 10.2, cy + 11.5);
+    } else {
+      g.fillRect(cx - 26, cy - 5, 16, 10);
+      g.fillRect(cx + 10, cy - 5, 16, 10);
+    }
 
     g.fillStyle(c.aimTrack, clamp(0.55 + 0.25 * accentMix, 0.55, 0.85));
     g.fillRect(trackLeft, cy - 1, trackW, 2);
@@ -209,8 +199,13 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
 
     const chevronColor = lerpColorHex(c.aimChevronSteady, c.aimChevronFlash, accentMix);
     g.fillStyle(chevronColor, clamp(0.84 + 0.16 * accentMix, 0.84, 1));
-    g.fillTriangle(cx - 24, cy, cx - 12, cy - 8, cx - 12, cy + 8);
-    g.fillTriangle(cx + 24, cy, cx + 12, cy - 8, cx + 12, cy + 8);
+    if (hasTri) {
+      g.fillTriangle(cx - 24, cy, cx - 12, cy - 8, cx - 12, cy + 8);
+      g.fillTriangle(cx + 24, cy, cx + 12, cy - 8, cx + 12, cy + 8);
+    } else {
+      g.fillRect(cx - 24, cy - 3, 12, 6);
+      g.fillRect(cx + 12, cy - 3, 12, 6);
+    }
     g.fillRect(cx - 2, cy - 5, 4, 10);
     if (input.deferBanner === true && input.showRoadHint !== false) {
       const r = ONBOARDING_ROAD_HINT_RECT;
@@ -234,16 +229,19 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     drawRectBorder(g, cx, cy, cw, ch, 2, col, alpha);
     if (isThrottle && cy >= 12 && cy <= WORLD_HEIGHT) {
       const tipX = clamp(cx + cw * 0.5, 8, WORLD_WIDTH - 8);
+      const tipY = cy - 2;
       g.fillStyle(col, alpha);
-      g.fillTriangle(tipX, cy - 2, tipX - 7, cy - 10, tipX + 7, cy - 10);
+      if (hasTri) {
+        g.fillTriangle(tipX, tipY, tipX - 7, tipY - 8, tipX + 7, tipY - 8);
+      } else {
+        g.fillRect(tipX - 5, tipY - 6, 10, 3);
+        g.fillRect(tipX - 2, tipY - 3, 4, 3);
+      }
     }
   }
 }
 
-/**
- * Renders the right-bunker hold-to-cool ("按住散热") pad strictly inside TOUCH_COOL_PAD_RECT.
- * Maintains WCAG >= 3.0:1 UI border contrast across idle, active-held, and overheated states.
- */
+/** Renders right-bunker hold-to-cool ("按住散热") pad strictly inside TOUCH_COOL_PAD_RECT (WCAG >= 3.0:1). */
 export function drawTouchCoolPad(g: GraphicsLike, input: TouchCoolPadRenderInput): void {
   const c = ONBOARDING_TOUCH_COLORS;
   const { x, y, w, h } = TOUCH_COOL_PAD_RECT;
@@ -285,10 +283,7 @@ export function drawTouchCoolPad(g: GraphicsLike, input: TouchCoolPadRenderInput
   }
 }
 
-/**
- * Renders an upward contact diamond + 3 vertical guide ticks connecting the raw touch fingertip
- * to the offset aim reticle, strictly clamped inside logical 540x960 bounds.
- */
+/** Renders upward contact diamond + 3 vertical guide ticks from fingertip to offset aim reticle (clamped 540x960). */
 export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapshot | null, flashEnabled: boolean, flashIntensity: number): void {
   if (
     finger === null ||

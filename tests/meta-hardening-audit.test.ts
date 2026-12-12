@@ -3969,4 +3969,88 @@ describe('Wave-20 Deep Retro Audit Fixes (#1, #5, #6)', () => {
       }
     }
   });
+
+  it('6. [Merge R1 Defect 1] flushPendingOrHealedState() bumps revision and notifies subscribers when loadStatus transitions migrated -> ok with ok:true preserved', () => {
+    const backing = createMemoryStorage();
+    // Legacy v0 save triggers boot migration (loadStatus === 'migrated', lastSaveResult.ok === true)
+    backing.setItem(META_SAVE_KEY, JSON.stringify({ ash: 100, totalAshEarned: 100 }));
+    const store = new MetaProgressionStore(backing);
+    expect(store.getLoadStatus()).toBe('migrated');
+    expect(store.getLastSaveResult().ok).toBe(true);
+
+    // External storage deletes primary and writes a strictly stale valid v1 .bak ->
+    // syncFromStorage() merges unchanged state (synced=false, loadStatusChanged=false, ok stays true),
+    // then flushPendingOrHealedState() heals disk and flips loadStatus 'migrated' -> 'ok'.
+    const staleV1 = migrateAndSanitizeMetaSave({ ash: 50, totalAshEarned: 50 });
+    backing.removeItem(META_SAVE_KEY);
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify({ ...staleV1, schemaVersion: 1 }));
+
+    let notifications = 0;
+    const unsub = store.subscribe(() => {
+      notifications += 1;
+    });
+    const revBefore = store.getRevision();
+    try {
+      store.syncFromStorage();
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getRevision()).toBeGreaterThan(revBefore);
+      expect(notifications).toBeGreaterThanOrEqual(1);
+    } finally {
+      unsub();
+    }
+  });
+
+  it('7. [Merge R1 Defect 3] retryFuturePrimaryRestore() notifies subscribers and bumps revision when external sync yields loadStatusChanged === true with identical save failure flags', () => {
+    const base = migrateAndSanitizeMetaSave({ ash: 180, totalAshEarned: 180 });
+    const futurePayload = { ...base, schemaVersion: 3 };
+    const futureRaw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    let failPrimaryWrite = true;
+    const backing = createMemoryStorage();
+    backing.setItem(META_SAVE_BACKUP_KEY, futureRaw);
+    const guardedStorage: StorageLike = {
+      getItem: (key) => backing.getItem(key),
+      setItem: (key, value) => {
+        if (failPrimaryWrite && key === META_SAVE_KEY) {
+          throw new Error('storage_write_failed');
+        }
+        backing.setItem(key, value);
+      },
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    // Boot with missing primary + future .bak while primary writes fail -> arms pendingFuturePrimaryRestoreRaw
+    // with lastSaveResult { ok: false, error: 'storage_write_failed', primarySaved: false, backupSaved: true }.
+    const store = new MetaProgressionStore(guardedStorage);
+    expect(store.getLoadStatus()).toBe('recovered_from_backup');
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().primarySaved).toBe(false);
+    expect(store.getLastSaveResult().backupSaved).toBe(true);
+    const seqBefore = store.getLastRecoveredLoadStatusSeq();
+
+    // External disk now changes to corrupt primary + valid v2 .bak with identical state (ash: 180).
+    // Primary writes still throw 'storage_write_failed' while .bak writes succeed ->
+    // flush keeps identical { ok:false, error:'storage_write_failed', primarySaved:false, backupSaved:true },
+    // so ONLY sync.loadStatusChanged === true reflects the new recovery seq!
+    backing.setItem(META_SAVE_KEY, '{corrupt_primary_after_future_boot');
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(base)));
+
+    let notifications = 0;
+    const unsub = store.subscribe(() => {
+      notifications += 1;
+    });
+    const revBefore = store.getRevision();
+    try {
+      failPrimaryWrite = true;
+      store.retryBackupMirror();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBeGreaterThan(seqBefore);
+      expect(store.getRevision()).toBeGreaterThan(revBefore);
+      expect(notifications).toBeGreaterThanOrEqual(1);
+    } finally {
+      unsub();
+    }
+  });
 });

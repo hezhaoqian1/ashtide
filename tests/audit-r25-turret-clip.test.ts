@@ -10,6 +10,8 @@ import {
 import {
   drawBurnZone,
   drawDeliveryProjectile,
+  fillClippedTriangle,
+  getTurretFeelProfile,
   type BurnZoneClipBounds,
   type BurnZoneSnapshot,
   type DeliveryProjectileSnapshot,
@@ -569,5 +571,63 @@ describe('R25-8 Zero-Allocation Turret Visuals & Aim-Preview Clipping Audit', ()
     expect(previewClipSlice).not.toMatch(/new\s+[A-Z]/);
     expect(previewClipSlice).not.toMatch(/=>/);
     expect(previewClipSlice).not.toMatch(/\.\s*(strokePath|strokeRect|strokeCircle|fillCircle|arc|fillPath)\s*\(/);
+  });
+
+  it('[R23-AUD-2] fillClippedTriangle rejects NaN/inverted bounds, getTurretFeelProfile guards prototype keys, and drawDeliveryProjectile survives overflowing hypot velocity', () => {
+    // 1. fillClippedTriangle must emit 0 triangles on NaN vertex, NaN clip bound, or inverted clip bounds
+    const gNanVert = new ClipAuditGraphicsSpy();
+    fillClippedTriangle(gNanVert, Number.NaN, 10, 20, 20, 30, 10, 0, 100, 0, 100);
+    expect(gNanVert.triangles).toHaveLength(0);
+
+    const gNanBound = new ClipAuditGraphicsSpy();
+    fillClippedTriangle(gNanBound, -50, -50, -40, -50, -50, -40, Number.NaN, 100, 0, 100);
+    expect(gNanBound.triangles).toHaveLength(0);
+
+    const gInvBound = new ClipAuditGraphicsSpy();
+    fillClippedTriangle(gInvBound, 10, 10, 20, 20, 30, 10, 100, 0, 0, 100);
+    expect(gInvBound.triangles).toHaveLength(0);
+
+    // 2. getTurretFeelProfile must fall back to rapid_stream for unknown or Object.prototype keys
+    const rapidProfile = getTurretFeelProfile('rapid_stream');
+    for (const badDelivery of ['bogus', 'toString', 'constructor', '__proto__'] as const) {
+      expect(getTurretFeelProfile(badDelivery as unknown as TurretDelivery)).toBe(rapidProfile);
+    }
+
+    // 3. drawDeliveryProjectile with vx=1.5e308, vy=1.5e308 (Math.hypot overflows to Infinity) keeps finite non-collapsed diagonal orientation
+    expect(Number.isFinite(Math.hypot(1.5e308, 1.5e308))).toBe(false);
+    const gHugeVel = new ClipAuditGraphicsSpy();
+    drawDeliveryProjectile(
+      gHugeVel,
+      { x: 200, y: 300, vx: 1.5e308, vy: 1.5e308, radius: 5, delivery: 'rapid_stream' },
+      true,
+      1,
+      100,
+    );
+    expect(gHugeVel.triangles.length).toBeGreaterThan(0);
+    gHugeVel.assertAllFinite('[R23-AUD-2] huge velocity projectile');
+    const b = gHugeVel.bounds();
+    expect(b.maxX - b.minX).toBeGreaterThan(10);
+    expect(b.maxY - b.minY).toBeGreaterThan(10);
+
+    // 4. Sub-threshold nonzero velocity (0 < hypot <= 1e-4) preserves upright (0, -1) deadzone fallback identically to (0, 0)
+    const gZeroVel = new ClipAuditGraphicsSpy();
+    const gTinyVel = new ClipAuditGraphicsSpy();
+    drawDeliveryProjectile(
+      gZeroVel,
+      { x: 200, y: 300, vx: 0, vy: 0, radius: 5, delivery: 'rapid_stream' },
+      true,
+      1,
+      100,
+    );
+    drawDeliveryProjectile(
+      gTinyVel,
+      { x: 200, y: 300, vx: 1e-6, vy: 0, radius: 5, delivery: 'rapid_stream' },
+      true,
+      1,
+      100,
+    );
+    expect(gTinyVel.triangles.length).toBeGreaterThan(0);
+    expect(gTinyVel.triangles).toEqual(gZeroVel.triangles);
+    expect(gHugeVel.triangles).not.toEqual(gZeroVel.triangles);
   });
 });

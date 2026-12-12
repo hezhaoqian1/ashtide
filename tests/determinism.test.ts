@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_ASHER_SPEC,
   ROAD_LEFT,
   ROAD_RIGHT,
   createDefaultExpansionCardModifiers,
   createSimState,
   hashSimState,
   stepSim,
+  type Asher,
   type SimInput,
   type SimState,
 } from '../src/sim/index.ts';
+import { nextRange } from '../src/sim/rng.ts';
+import { computeSpawnSlotMinRatio } from '../src/sim/tide.ts';
 
 function scriptedInputForTick(tick: number): SimInput {
   // Periodic sweeping aim across the highway plus deliberate cooling pauses
@@ -176,6 +180,131 @@ describe('simulation determinism and state hashing', () => {
       stepSim(cloned, input, customProvider);
       expect(hashSimState(cloned)).toBe(hashSimState(orig));
     }
+  });
+
+  it('[R12-AUD-5] nextRange guards NaN/Infinity without mutating rngState and avoids Infinity overflow on huge [-1e308, 1e308] spans', () => {
+    const nanMinCarrier = { rngState: 0x12345678 };
+    const nanMinVal = nextRange(nanMinCarrier, Number.NaN, 10);
+    expect(Number.isFinite(nanMinVal), '[R12-AUD-5] nextRange(NaN, 10) must return finite fallback').toBe(true);
+    expect(nanMinCarrier.rngState, '[R12-AUD-5] nextRange(NaN, 10) must not mutate rngState').toBe(0x12345678);
+
+    const nanMaxCarrier = { rngState: 0x12345678 };
+    const nanMaxVal = nextRange(nanMaxCarrier, 5, Number.NaN);
+    expect(nanMaxVal, '[R12-AUD-5] nextRange(5, NaN) must return finite min fallback').toBe(5);
+    expect(nanMaxCarrier.rngState, '[R12-AUD-5] nextRange(5, NaN) must not mutate rngState').toBe(0x12345678);
+
+    const infCarrier = { rngState: 0x12345678 };
+    const infVal = nextRange(infCarrier, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(infVal), '[R12-AUD-5] nextRange(-Inf, +Inf) must return finite fallback').toBe(true);
+    expect(infCarrier.rngState, '[R12-AUD-5] nextRange(-Inf, +Inf) must not mutate rngState').toBe(0x12345678);
+
+    const hugeCarrier = { rngState: 0x87654321 };
+    const hugeVal = nextRange(hugeCarrier, -1e308, 1e308);
+    expect(Number.isFinite(hugeVal), '[R12-AUD-5] nextRange(-1e308, 1e308) must stay finite (no max-min Infinity overflow)').toBe(true);
+    expect(hugeVal).toBeGreaterThanOrEqual(-1e308);
+    expect(hugeVal).toBeLessThanOrEqual(1e308);
+  });
+
+  it('[R13-AUD-4] computeSpawnSlotMinRatio fails closed to 0 on NaN candidate coords and avoids Infinity/Infinity overflow on huge finite radii', () => {
+    const makeSampleAsher = (id: number, x: number, y: number, radius: number): Asher => ({
+      ...DEFAULT_ASHER_SPEC,
+      id,
+      kind: 'ash-dragger',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 40,
+      contactDamage: 10,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+
+    const normal = makeSampleAsher(1, 200, -12, 12);
+    expect(
+      computeSpawnSlotMinRatio([normal], Number.NaN, -12, 12),
+      '[R13-AUD-4] NaN candidate X must return 0 (never +Infinity clear slot)',
+    ).toBe(0);
+    expect(
+      computeSpawnSlotMinRatio([normal], 200, Number.NaN, 12),
+      '[R13-AUD-4] NaN candidate Y must return 0',
+    ).toBe(0);
+    expect(
+      computeSpawnSlotMinRatio([normal], 200, -12, Number.NaN),
+      '[R13-AUD-4] NaN candidate radius must return 0',
+    ).toBe(0);
+
+    const huge = makeSampleAsher(2, 0, 0, 1e200);
+    const hugeRatio = computeSpawnSlotMinRatio([huge], 1e160, 0, 1e200);
+    expect(
+      Number.isFinite(hugeRatio) && hugeRatio < 1e-30,
+      '[R13-AUD-4] huge finite overlapping circles (1e200 radius, 1e160 offset) must stay finite ~5e-41 instead of Infinity',
+    ).toBe(true);
+
+    // [R15-AUD-4] finite radii whose sum overflows to +Infinity (1e308 + 1e308) must NOT be skipped as +Infinity clear
+    const maxValAsher = makeSampleAsher(3, 0, 0, 1e308);
+    expect(
+      computeSpawnSlotMinRatio([maxValAsher], 0, 0, 1e308),
+      '[R15-AUD-4] concentric 1e308 circles must return ratio 0 (not +Infinity)',
+    ).toBe(0);
+    const oppAsher = makeSampleAsher(4, -1e308, 0, 1e308);
+    expect(
+      computeSpawnSlotMinRatio([oppAsher], 1e308, 0, 1e308),
+      '[R15-AUD-4] tangent 1e308 circles at -1e308 and +1e308 must return ratio 1',
+    ).toBeCloseTo(1, 6);
+  });
+
+  it('[R14-AUD-2] hashSimState distinguishes NaN / +Infinity / -Infinity from 0 across integer counters & optional guarded fields', () => {
+    const base = createSimState(42, { includeExpansionCards: true });
+    const baseHash = hashSimState(base);
+
+    const nanScrap = structuredClone(base);
+    nanScrap.scrap = Number.NaN;
+    expect(hashSimState(nanScrap), '[R14-AUD-2] scrap=NaN must not collide with scrap=0').not.toBe(baseHash);
+
+    const infScore = structuredClone(base);
+    infScore.score = Number.POSITIVE_INFINITY;
+    expect(hashSimState(infScore), '[R14-AUD-2] score=+Infinity must not collide with score=0').not.toBe(baseHash);
+
+    const negInfScore = structuredClone(base);
+    negInfScore.score = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(negInfScore), '[R14-AUD-2] score=-Infinity must differ from +Infinity and 0').not.toBe(baseHash);
+    expect(hashSimState(negInfScore)).not.toBe(hashSimState(infScore));
+
+    const nanCease = structuredClone(base);
+    nanCease.turret.ceaseFireTicks = Number.NaN;
+    expect(hashSimState(nanCease), '[R14-AUD-2] ceaseFireTicks=NaN must not be omitted').not.toBe(baseHash);
+    const negInfCease = structuredClone(base);
+    negInfCease.turret.ceaseFireTicks = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(negInfCease), '[R14-AUD-2] ceaseFireTicks=-Infinity must not be omitted').not.toBe(baseHash);
+
+    const nanForged = structuredClone(base);
+    nanForged.expansionMods!.aegisForgedInTide = Number.NaN;
+    expect(hashSimState(nanForged), '[R14-AUD-2] aegisForgedInTide=NaN must not be omitted').not.toBe(baseHash);
+    const negInfForged = structuredClone(base);
+    negInfForged.expansionMods!.aegisForgedInTide = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(negInfForged), '[R14-AUD-2] aegisForgedInTide=-Infinity must not be omitted').not.toBe(
+      baseHash,
+    );
+
+    const nanBulkhead = structuredClone(base);
+    const posInfBulkhead = structuredClone(base);
+    const negInfBulkhead = structuredClone(base);
+    nanBulkhead.expansionMods!.bulkheadInvulnTicksLeft = Number.NaN;
+    posInfBulkhead.expansionMods!.bulkheadInvulnTicksLeft = Number.POSITIVE_INFINITY;
+    negInfBulkhead.expansionMods!.bulkheadInvulnTicksLeft = Number.NEGATIVE_INFINITY;
+    expect(hashSimState(nanBulkhead)).not.toBe(hashSimState(posInfBulkhead));
+    expect(hashSimState(posInfBulkhead)).not.toBe(hashSimState(negInfBulkhead));
+    expect(hashSimState(nanBulkhead)).not.toBe(hashSimState(negInfBulkhead));
   });
 });
 

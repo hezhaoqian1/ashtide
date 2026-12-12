@@ -9,6 +9,7 @@ import {
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
   loadMetaSave,
+  MetaProgressionStore,
   migrateAndSanitizeMetaSave,
   saveMetaSave,
   type MetaBonusCatalogEntry,
@@ -837,7 +838,8 @@ describe('U1a Settlement & Armory UX Polish Pure Helpers (src/game/settlementFlo
         affordableBonuses: 1e25,
       });
       expect(extreme.hasActionableGuidance).toBe(true);
-      expect(extreme.affordableTotal).toBe(MAX_SAFE_META_INT);
+      // Each per-category count caps at MAX_SAFE_META_INT (1_000_000_000), so affordableTotal === effTurrets + effCards + effBonuses === 3_000_000_000
+      expect(extreme.affordableTotal).toBe(MAX_SAFE_META_INT * 3);
       expect(extreme.turretsHeaderText).toBe(`★ 炮型装配 · 可解锁 ${MAX_SAFE_META_INT} 门`);
       expect(extreme.cardsHeaderText).toBe(`★ 进阶规则卡 · 可解锁 ${MAX_SAFE_META_INT} 项（入局内卡池）`);
       expect(extreme.bonusesHeaderText).toBe(`▼ 永久改装 · 可解锁 ${MAX_SAFE_META_INT} 项（轻点金框）`);
@@ -5464,5 +5466,100 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.hoveredUpgradeIndex).toBe(-1);
 
     s.events.emit('shutdown');
+  });
+
+  it('29. [Merge R1 Defect 2] handleWindowStorage with key:null (localStorage.clear) respects Armory boot-recovery occlusion guard', () => {
+    const backing = new Map<string, string>();
+    const storageListeners = new Set<(ev: { key?: string | null; storageArea?: unknown }) => void>();
+    const mockStorage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+      clear: () => {
+        backing.clear();
+      },
+    };
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const stubWin = {
+      localStorage: mockStorage,
+      location: { search: '' },
+      addEventListener: (type: string, fn: (ev: { key?: string | null; storageArea?: unknown }) => void) => {
+        if (type === 'storage') {
+          storageListeners.add(fn);
+        }
+      },
+      removeEventListener: (type: string, fn: (ev: { key?: string | null; storageArea?: unknown }) => void) => {
+        if (type === 'storage') {
+          storageListeners.delete(fn);
+        }
+      },
+    };
+    (globalThis as { window?: unknown }).window = stubWin;
+
+    try {
+      // Seed corrupt primary + valid .bak -> boot recovered_from_backup (seq = 1)
+      const base = migrateAndSanitizeMetaSave({ ash: 120, totalAshEarned: 120 });
+      backing.set(META_SAVE_KEY, '{corrupt_boot');
+      backing.set(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(base)));
+
+      const store = new MetaProgressionStore(mockStorage);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      const scene = new AshtideScene();
+      const s = scene as unknown as U1bSceneAccess & {
+        metaStore: MetaProgressionStore;
+        latchedBootSaveStatus: string | null;
+        bootRecoveryBadgeVisibleInArmorySession: boolean;
+        toggleArmory: () => void;
+      };
+      s.metaStore = store;
+      scene.create();
+
+      // Open Armory and render 1 frame so bootRecoveryBadgeVisibleInArmorySession === true
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Enter future_version_conflict occlusion WITHOUT an intervening Armory render
+      const futurePayload = { ...base, schemaVersion: 3 };
+      const futureRaw = JSON.stringify({
+        v: 3,
+        checksum: computeMetaChecksum(futurePayload),
+        payload: futurePayload,
+      });
+      backing.set(META_SAVE_KEY, futureRaw);
+      backing.set(META_SAVE_BACKUP_KEY, futureRaw);
+      store.syncFromStorage();
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Another tab calls localStorage.clear() -> storage event with key: null
+      backing.clear();
+      for (const listener of storageListeners) {
+        listener({ key: null, storageArea: mockStorage });
+      }
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+      // Occlusion guard MUST have cleared bootRecoveryBadgeVisibleInArmorySession before clearing conflict!
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // Closing Armory without re-rendering MUST NOT prematurely clear latchedBootSaveStatus!
+      s.toggleArmory();
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+
+      s.events.emit('shutdown');
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
   });
 });

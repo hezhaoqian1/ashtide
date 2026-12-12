@@ -801,6 +801,7 @@ describe('AshtideScene SHUTDOWN/DESTROY global listener & soundEngine cleanup', 
 
     expect(winTarget.registeredTypes()).toEqual([
       'blur',
+      'focus',
       'keydown',
       'pagehide',
       'pointercancel',
@@ -1016,6 +1017,7 @@ describe('AshtideScene SHUTDOWN/DESTROY global listener & soundEngine cleanup', 
     expect(raw.soundEngineDisposed).toBe(false);
     expect(winTarget.registeredTypes()).toEqual([
       'blur',
+      'focus',
       'keydown',
       'pagehide',
       'pointercancel',
@@ -1055,6 +1057,7 @@ describe('AshtideScene SHUTDOWN/DESTROY global listener & soundEngine cleanup', 
     expect(createdContexts[1]!.ctx.state).toBe('running');
     expect(winTarget.registeredTypes()).toEqual([
       'blur',
+      'focus',
       'keydown',
       'pagehide',
       'pointercancel',

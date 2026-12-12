@@ -1,4 +1,8 @@
-import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import {
+  ALL_CARD_BY_ID,
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
+} from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
 import type { AnyUpgradeCardDef, RunSummary } from '../sim/types.ts';
@@ -17,6 +21,22 @@ import {
 } from './types.ts';
 
 export const STARTER_TURRET_ID: TurretId = 'ashrain';
+
+/**
+ * Guaranteed Ash floor for a brand-new player's very first defeat (Run 1),
+ * matching the cheapest Lv.1 Armory permanent bonus (20 Ash: 壁垒补强 / 散热歧管)
+ * so first death always leads to an immediately actionable Armory upgrade.
+ */
+export const FIRST_DEFEAT_ASH_FLOOR = 20;
+
+export interface CalculateRunAshSettlementOptions {
+  /**
+   * When true on a valid early-tide defeat (finalTide >= 1 && finalTide <= 3 && kills > 0), tops up
+   * total Ash earned to at least `FIRST_DEFEAT_ASH_FLOOR` (20) and records the top-up in
+   * `firstDefeatSupplyAsh`. Defaults to false to preserve base settlement formula & legacy tests.
+   */
+  readonly enableFirstDefeatSupply?: boolean;
+}
 
 export const META_TURRET_UNLOCKS: readonly MetaTurretUnlockDef[] = [
   { id: 'ashrain', cost: 0, starter: true, order: 0 },
@@ -131,7 +151,12 @@ export function isValidTurretId(id: unknown): id is TurretId {
 }
 
 export function isValidMetaCardId(id: unknown): id is string {
-  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id);
+  return (
+    typeof id === 'string' &&
+    (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id) ||
+      Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id) ||
+      Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id))
+  );
 }
 
 export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | null {
@@ -319,6 +344,7 @@ export function calculateRunAshSettlement(
   salvageLevel: number,
   prevBestTide: number,
   previousAsh = 0,
+  options?: CalculateRunAshSettlementOptions,
 ): RunAshSettlement {
   const outcome: 'victory' | 'defeat' = summary.outcome === 'victory' ? 'victory' : 'defeat';
   const finalTide = clampInt(summary.finalTide, 0, MAX_BEST_TIDE);
@@ -343,8 +369,22 @@ export function calculateRunAshSettlement(
   const salvageMultiplier = Number(
     (1 + clampedSalvageLevel * META_BONUS_BY_ID.ash_salvage.perLevelValue).toFixed(4),
   );
-  const totalAshEarned = clampInt(
+  const baseTotalAshEarned = clampInt(
     Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMultiplier),
+    0,
+    MAX_SAFE_META_INT,
+  );
+  const firstDefeatSupplyAsh =
+    options?.enableFirstDefeatSupply === true &&
+    outcome === 'defeat' &&
+    finalTide >= 1 &&
+    finalTide <= 3 &&
+    kills > 0 &&
+    baseTotalAshEarned < FIRST_DEFEAT_ASH_FLOOR
+      ? FIRST_DEFEAT_ASH_FLOOR - baseTotalAshEarned
+      : 0;
+  const totalAshEarned = clampInt(
+    baseTotalAshEarned + firstDefeatSupplyAsh,
     0,
     MAX_SAFE_META_INT,
   );
@@ -359,6 +399,7 @@ export function calculateRunAshSettlement(
     tideAsh,
     killAsh,
     victoryBonusAsh,
+    ...(firstDefeatSupplyAsh > 0 ? { firstDefeatSupplyAsh } : {}),
     salvageLevel: clampedSalvageLevel,
     salvageMultiplier,
     totalAshEarned,
