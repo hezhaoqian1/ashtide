@@ -2679,8 +2679,9 @@ function selectTargetForTurret(
         }
         const otherSnare = getEffectiveSnareMult(e);
         const otherSpeed = liveSpeed * speedMult * otherSnare;
+        const effectiveStop = getEffectiveEnemyStopRange(e);
         const predX =
-          e.x <= e.stopRange ? e.x : Math.max(e.stopRange, e.x - otherSpeed * discreteFuseSec);
+          e.x <= effectiveStop ? e.x : Math.max(effectiveStop, e.x - otherSpeed * discreteFuseSec);
         const rawThreat = enemyThreatScore(e, 'ace', mods, nextShotIsOdd, activeTetherBossId, true);
         const threat =
           e.def.archetype === 'spitter' && isEnemyAttackingHull(e, 24)

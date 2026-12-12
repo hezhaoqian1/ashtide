@@ -102,6 +102,26 @@ export const PHASER_SLIM_GEOM_TRIANGLE = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-geom-triangle.cjs',
 );
+export const PHASER_SLIM_GEOM_RECTANGLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-geom-rectangle.cjs',
+);
+export const PHASER_SLIM_COLOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-color.cjs',
+);
+export const PHASER_SLIM_VALUE_TO_COLOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-value-to-color.cjs',
+);
+export const PHASER_SLIM_POST_PIPELINE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-post-pipeline.cjs',
+);
+export const PHASER_SLIM_MAP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-map.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -295,58 +315,40 @@ function getPosixDirname(subpath: string): string {
 }
 
 export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROOT): Plugin {
-  const slimPipelineManager = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-pipeline-manager.cjs',
-  );
-  const slimFxStub = resolve(projectRoot, 'tools/release/phaser-slim-fx-stub.cjs');
-  const slimTextureParsers = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-texture-parsers.cjs',
-  );
-  const slimDynamicTextureStub = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-dynamic-texture-stub.cjs',
-  );
-  const slimGenerateTextureStub = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-generate-texture-stub.cjs',
-  );
-  const slimAnimationManager = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-animation-manager.cjs',
-  );
-  const slimMath = resolve(projectRoot, 'tools/release/phaser-slim-math.cjs');
-  const slimCameraEffects = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-camera-effects.cjs',
-  );
-  const slimMatrix4 = resolve(projectRoot, 'tools/release/phaser-slim-matrix4.cjs');
-  const slimDeviceVideo = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-device-video.cjs',
-  );
-  const slimDeviceAudio = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-device-audio.cjs',
-  );
-  const slimDebugHeader = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-debug-header.cjs',
-  );
-  const slimComponentsIndex = resolve(
-    projectRoot,
-    'tools/release/phaser-slim-components-index.cjs',
-  );
-  const slimMask = resolve(projectRoot, 'tools/release/phaser-slim-mask.cjs');
-  const slimArrayUtils = resolve(projectRoot, 'tools/release/phaser-slim-array-utils.cjs');
-  const slimDataManager = resolve(projectRoot, 'tools/release/phaser-slim-data-manager.cjs');
-  const slimCacheManager = resolve(projectRoot, 'tools/release/phaser-slim-cache-manager.cjs');
-  const slimKeyCombo = resolve(projectRoot, 'tools/release/phaser-slim-key-combo.cjs');
-  const slimSnapshotStub = resolve(projectRoot, 'tools/release/phaser-slim-snapshot-stub.cjs');
-  const slimGeomCircle = resolve(projectRoot, 'tools/release/phaser-slim-geom-circle.cjs');
-  const slimGeomEllipse = resolve(projectRoot, 'tools/release/phaser-slim-geom-ellipse.cjs');
-  const slimGeomTriangle = resolve(projectRoot, 'tools/release/phaser-slim-geom-triangle.cjs');
+  const resolveSlimTarget = (relPath: string): string =>
+    normalizePosixModulePath(resolve(projectRoot, relPath));
+  const slimToolsDirPrefix = `${normalizePosixModulePath(resolve(projectRoot, 'tools/release'))}/`;
+  const slimToolsDirPrefixLower = slimToolsDirPrefix.toLowerCase();
+  const isWin32 = process.platform === 'win32';
+  const SLIM_RELATIVE_CJS_RE = /^\.\/phaser-slim-[a-z0-9-]+\.cjs$/;
+
+  const slimPipelineManager = resolveSlimTarget('tools/release/phaser-slim-pipeline-manager.cjs');
+  const slimFxStub = resolveSlimTarget('tools/release/phaser-slim-fx-stub.cjs');
+  const slimTextureParsers = resolveSlimTarget('tools/release/phaser-slim-texture-parsers.cjs');
+  const slimDynamicTextureStub = resolveSlimTarget('tools/release/phaser-slim-dynamic-texture-stub.cjs');
+  const slimGenerateTextureStub = resolveSlimTarget('tools/release/phaser-slim-generate-texture-stub.cjs');
+  const slimAnimationManager = resolveSlimTarget('tools/release/phaser-slim-animation-manager.cjs');
+  const slimMath = resolveSlimTarget('tools/release/phaser-slim-math.cjs');
+  const slimCameraEffects = resolveSlimTarget('tools/release/phaser-slim-camera-effects.cjs');
+  const slimMatrix4 = resolveSlimTarget('tools/release/phaser-slim-matrix4.cjs');
+  const slimDeviceVideo = resolveSlimTarget('tools/release/phaser-slim-device-video.cjs');
+  const slimDeviceAudio = resolveSlimTarget('tools/release/phaser-slim-device-audio.cjs');
+  const slimDebugHeader = resolveSlimTarget('tools/release/phaser-slim-debug-header.cjs');
+  const slimComponentsIndex = resolveSlimTarget('tools/release/phaser-slim-components-index.cjs');
+  const slimMask = resolveSlimTarget('tools/release/phaser-slim-mask.cjs');
+  const slimArrayUtils = resolveSlimTarget('tools/release/phaser-slim-array-utils.cjs');
+  const slimDataManager = resolveSlimTarget('tools/release/phaser-slim-data-manager.cjs');
+  const slimCacheManager = resolveSlimTarget('tools/release/phaser-slim-cache-manager.cjs');
+  const slimKeyCombo = resolveSlimTarget('tools/release/phaser-slim-key-combo.cjs');
+  const slimSnapshotStub = resolveSlimTarget('tools/release/phaser-slim-snapshot-stub.cjs');
+  const slimGeomCircle = resolveSlimTarget('tools/release/phaser-slim-geom-circle.cjs');
+  const slimGeomEllipse = resolveSlimTarget('tools/release/phaser-slim-geom-ellipse.cjs');
+  const slimGeomTriangle = resolveSlimTarget('tools/release/phaser-slim-geom-triangle.cjs');
+  const slimGeomRectangle = resolveSlimTarget('tools/release/phaser-slim-geom-rectangle.cjs');
+  const slimColor = resolveSlimTarget('tools/release/phaser-slim-color.cjs');
+  const slimValueToColor = resolveSlimTarget('tools/release/phaser-slim-value-to-color.cjs');
+  const slimPostPipeline = resolveSlimTarget('tools/release/phaser-slim-post-pipeline.cjs');
+  const slimMap = resolveSlimTarget('tools/release/phaser-slim-map.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -375,6 +377,11 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
     ['geom/ellipse/Contains.js', slimGeomEllipse],
     ['geom/triangle/Triangle.js', slimGeomTriangle],
     ['geom/triangle/Contains.js', slimGeomTriangle],
+    ['geom/rectangle/Rectangle.js', slimGeomRectangle],
+    ['display/color/Color.js', slimColor],
+    ['display/color/ValueToColor.js', slimValueToColor],
+    ['gameobjects/components/PostPipeline.js', slimPostPipeline],
+    ['structs/Map.js', slimMap],
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {
@@ -398,11 +405,19 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
         return null;
       }
       const normalizedImporter = normalizePosixModulePath(importer);
+      const normalizedSource = normalizePosixModulePath(source);
+      // Keep slim-to-slim relative requires (e.g. ./phaser-slim-color.cjs) in exact POSIX ID parity
+      // across both production `vite build` and Windows dev `optimizeDeps` Rolldown passes.
+      const inSlimToolsDir = isWin32
+        ? normalizedImporter.toLowerCase().startsWith(slimToolsDirPrefixLower)
+        : normalizedImporter.startsWith(slimToolsDirPrefix);
+      if (inSlimToolsDir && SLIM_RELATIVE_CJS_RE.test(normalizedSource)) {
+        return resolveSlimTarget(`tools/release/${normalizedSource.slice(2)}`);
+      }
       const markerIdx = normalizedImporter.lastIndexOf(PHASER_SRC_MARKER);
       if (markerIdx < 0) {
         return null;
       }
-      const normalizedSource = normalizePosixModulePath(source);
       if (normalizedSource.startsWith('.')) {
         const importerSubpath = normalizedImporter.slice(markerIdx + PHASER_SRC_MARKER.length);
         const importerDir = getPosixDirname(importerSubpath);

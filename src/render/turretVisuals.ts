@@ -71,6 +71,22 @@ export interface TurretMuzzleFlashOptions {
   bright: boolean;
   /** Optional AABB clip rectangle (e.g. WORLD_PROJECTILE_CLIP_BOUNDS) constraining both WebGL & Canvas2D muzzle ink. */
   clipBounds?: TurretClipBounds | undefined;
+  /** Optional Plan-A 2-Pass mode: `'backing'` emits dark contour only, `'foreground'` (default) emits outer + core. */
+  passMode?: 'backing' | 'foreground' | undefined;
+  /** Optional outward dark-backing contour pad in px (used only in `passMode: 'backing'`, default `2`). */
+  backingPadPx?: number | undefined;
+  /** Optional dark-backing hex color (used only in `passMode: 'backing'`, default `0x0d1015`). */
+  backingColor?: number | undefined;
+  /** Optional dark-backing alpha (used only in `passMode: 'backing'`). */
+  backingAlpha?: number | undefined;
+  /** Optional outer plume color override (e.g., `lerpColorMonotonic` 101-step scene ramp). */
+  outerColorOverride?: number | undefined;
+  /** Optional outer plume alpha override (e.g., exact scene monotonicity or `0.14 * t` throttled cap). */
+  outerAlphaOverride?: number | undefined;
+  /** Optional bright core alpha override (e.g., `0.96 * fi * t` continuous 0%->100% ramp). */
+  coreAlphaOverride?: number | undefined;
+  /** When true, smoothly interpolates `modeScale` from `MUZZLE_FLASH_OFF_SIZE_SCALE` (0%) to `1.0` (100%) by `flashIntensity`. */
+  smoothMorph?: boolean | undefined;
 }
 
 export interface DeliveryProjectileSnapshot {
@@ -2764,6 +2780,14 @@ export function createTurretMuzzleFlashScratch(): TurretMuzzleFlashOptions {
     flashIntensity: 0,
     bright: true,
     clipBounds: undefined,
+    passMode: undefined,
+    backingPadPx: undefined,
+    backingColor: undefined,
+    backingAlpha: undefined,
+    outerColorOverride: undefined,
+    outerAlphaOverride: undefined,
+    coreAlphaOverride: undefined,
+    smoothMorph: undefined,
   };
 }
 
@@ -3003,35 +3027,70 @@ function emitMuzzleArcStrip(
   perpY: number,
   scale: number,
   lut: Float32Array,
+  padPx = 0,
 ): void {
   const count = lut.length >> 2;
   if (count < 2 || !(scale > 0)) {
     return;
+  }
+  const hasPad = padPx > 0;
+  let startTanX = 0;
+  let startTanY = 0;
+  let endTanX = 0;
+  let endTanY = 0;
+  if (hasPad) {
+    const sDx0 = cos * lut[0]! + perpX * lut[1]!;
+    const sDy0 = sin * lut[0]! + perpY * lut[1]!;
+    const sDx1 = cos * lut[4]! + perpX * lut[5]!;
+    const sDy1 = sin * lut[4]! + perpY * lut[5]!;
+    const stx = sDx1 - sDx0;
+    const sty = sDy1 - sDy0;
+    const stLen = Math.hypot(stx, sty);
+    if (stLen > 1e-6) {
+      startTanX = (stx / stLen) * padPx;
+      startTanY = (sty / stLen) * padPx;
+    }
+    const lastOff = (count - 1) * 4;
+    const prevOff = (count - 2) * 4;
+    const eDx0 = cos * lut[prevOff]! + perpX * lut[prevOff + 1]!;
+    const eDy0 = sin * lut[prevOff]! + perpY * lut[prevOff + 1]!;
+    const eDx1 = cos * lut[lastOff]! + perpX * lut[lastOff + 1]!;
+    const eDy1 = sin * lut[lastOff]! + perpY * lut[lastOff + 1]!;
+    const etx = eDx1 - eDx0;
+    const ety = eDy1 - eDy0;
+    const etLen = Math.hypot(etx, ety);
+    if (etLen > 1e-6) {
+      endTanX = (etx / etLen) * padPx;
+      endTanY = (ety / etLen) * padPx;
+    }
   }
   if (useFastTri || activeClipEnabled) {
     // Disjoint convex radial quads: on WebGL uses fillClippedTriangle; on Canvas2D with clipBounds
     // avoids non-convex C-shape Sutherland-Hodgman bridge artifacts while keeping strict zero overlap.
     let pC = lut[0]!;
     let pS = lut[1]!;
-    let pRIn = lut[2]! * scale;
-    let pROut = lut[3]! * scale;
-    let pInX = cx + (cos * pC + perpX * pS) * pRIn;
-    let pInY = cy + (sin * pC + perpY * pS) * pRIn;
-    let pOutX = cx + (cos * pC + perpX * pS) * pROut;
-    let pOutY = cy + (sin * pC + perpY * pS) * pROut;
+    let pRIn = hasPad ? Math.max(0, lut[2]! * scale - padPx) : lut[2]! * scale;
+    let pROut = lut[3]! * scale + padPx;
+    const pDx = cos * pC + perpX * pS;
+    const pDy = sin * pC + perpY * pS;
+    let pInX = cx + pDx * pRIn - startTanX;
+    let pInY = cy + pDy * pRIn - startTanY;
+    let pOutX = cx + pDx * pROut - startTanX;
+    let pOutY = cy + pDy * pROut - startTanY;
 
     for (let i = 1; i < count; i += 1) {
       const off = i * 4;
       pC = lut[off]!;
       pS = lut[off + 1]!;
-      pRIn = lut[off + 2]! * scale;
-      pROut = lut[off + 3]! * scale;
+      pRIn = hasPad ? Math.max(0, lut[off + 2]! * scale - padPx) : lut[off + 2]! * scale;
+      pROut = lut[off + 3]! * scale + padPx;
       const dx = cos * pC + perpX * pS;
       const dy = sin * pC + perpY * pS;
-      const nInX = cx + dx * pRIn;
-      const nInY = cy + dy * pRIn;
-      const nOutX = cx + dx * pROut;
-      const nOutY = cy + dy * pROut;
+      const isLast = hasPad && i === count - 1;
+      const nInX = cx + dx * pRIn + (isLast ? endTanX : 0);
+      const nInY = cy + dy * pRIn + (isLast ? endTanY : 0);
+      const nOutX = cx + dx * pROut + (isLast ? endTanX : 0);
+      const nOutY = cy + dy * pROut + (isLast ? endTanY : 0);
       emitMuzzleQuad(fx, useFastTri, pInX, pInY, pOutX, pOutY, nOutX, nOutY, nInX, nInY);
       pInX = nInX;
       pInY = nInY;
@@ -3046,9 +3105,11 @@ function emitMuzzleArcStrip(
     const off = i * 4;
     const c = lut[off]!;
     const s = lut[off + 1]!;
-    const rOut = lut[off + 3]! * scale;
-    const wx = cx + (cos * c + perpX * s) * rOut;
-    const wy = cy + (sin * c + perpY * s) * rOut;
+    const rOut = lut[off + 3]! * scale + padPx;
+    const ox = hasPad ? (i === 0 ? -startTanX : i === count - 1 ? endTanX : 0) : 0;
+    const oy = hasPad ? (i === 0 ? -startTanY : i === count - 1 ? endTanY : 0) : 0;
+    const wx = cx + (cos * c + perpX * s) * rOut + ox;
+    const wy = cy + (sin * c + perpY * s) * rOut + oy;
     if (i === 0) {
       fx.moveTo!(wx, wy);
     } else {
@@ -3059,9 +3120,11 @@ function emitMuzzleArcStrip(
     const off = i * 4;
     const c = lut[off]!;
     const s = lut[off + 1]!;
-    const rIn = lut[off + 2]! * scale;
-    const wx = cx + (cos * c + perpX * s) * rIn;
-    const wy = cy + (sin * c + perpY * s) * rIn;
+    const rIn = hasPad ? Math.max(0, lut[off + 2]! * scale - padPx) : lut[off + 2]! * scale;
+    const ox = hasPad ? (i === 0 ? -startTanX : i === count - 1 ? endTanX : 0) : 0;
+    const oy = hasPad ? (i === 0 ? -startTanY : i === count - 1 ? endTanY : 0) : 0;
+    const wx = cx + (cos * c + perpX * s) * rIn + ox;
+    const wy = cy + (sin * c + perpY * s) * rIn + oy;
     fx.lineTo!(wx, wy);
   }
   fx.closePath?.();
@@ -3187,6 +3250,29 @@ export function drawTurretMuzzleFlash(
   const intensity = flashVisible && bright ? clamp01(rawIntensity) : 0;
   const inRedline = Boolean(options.inRedline);
   const isBrightFlash = flashVisible && intensity > 0 && bright;
+  const isBackingPass = options.passMode === 'backing';
+  if (isBackingPass && !bright) {
+    return;
+  }
+  const pad = isBackingPass
+    ? options.backingPadPx !== undefined
+      ? Number.isFinite(options.backingPadPx) && options.backingPadPx >= 0
+        ? options.backingPadPx
+        : 0
+      : 2
+    : 0;
+  const emitCore = !isBackingPass && isBrightFlash;
+  let coreAlpha = 0;
+  if (emitCore) {
+    if (options.coreAlphaOverride !== undefined) {
+      coreAlpha =
+        Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0
+          ? clamp01(options.coreAlphaOverride)
+          : 0;
+    } else {
+      coreAlpha = (0.52 + 0.44 * intensity) * t;
+    }
+  }
 
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
@@ -3205,12 +3291,28 @@ export function drawTurretMuzzleFlash(
   const perpX = -sin;
   const perpY = cos;
 
-  const modeScale = isBrightFlash ? 1 : MUZZLE_FLASH_OFF_SIZE_SCALE;
+  const modeScale = options.smoothMorph
+    ? bright
+      ? MUZZLE_FLASH_OFF_SIZE_SCALE + (1 - MUZZLE_FLASH_OFF_SIZE_SCALE) * intensity
+      : MUZZLE_FLASH_OFF_SIZE_SCALE
+    : isBrightFlash
+      ? 1
+      : MUZZLE_FLASH_OFF_SIZE_SCALE;
   const pulse = 0.31 + 0.69 * t;
   const sm = scale * modeScale * pulse;
   const baseLen = (18 * t + 8) * scale * modeScale;
   const baseW = (8 * t + 3) * scale * modeScale;
-  const maxReach = baseLen * 2.5 + baseW;
+  const isRapidThrottledDisk =
+    Boolean(options.smoothMorph) &&
+    !bright &&
+    !isBackingPass &&
+    options.delivery !== 'pierce_slug' &&
+    options.delivery !== 'breach_scatter' &&
+    options.delivery !== 'escalating_lance' &&
+    options.delivery !== 'delayed_mortar' &&
+    options.delivery !== 'returning_blade';
+  const baseReach = baseLen * 2.5 + baseW + pad * 2;
+  const maxReach = isRapidThrottledDisk ? Math.max(baseReach, 5 + (4 * t + 2) * scale) : baseReach;
   if (
     !Number.isFinite(sm) ||
     !Number.isFinite(maxReach) ||
@@ -3227,15 +3329,56 @@ export function drawTurretMuzzleFlash(
     return;
   }
 
-  // 1. Resolve exact outer / ember color & alpha BEFORE any geometry (preserves fillCalls[0] contract)
-  if (isBrightFlash) {
-    const outerColor = inRedline ? MUZZLE_OUTER_REDLINE_HEX : MUZZLE_OUTER_NORMAL_HEX;
-    const outerAlpha =
-      (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
-    fx.fillStyle(outerColor, outerAlpha);
+  // 1. Resolve exact backing / outer / ember color & alpha BEFORE any geometry (preserves fillCalls[0] contract; fail-closed on non-finite/non-positive overrides)
+  let resolvedBackColor = 0x0d1015;
+  let resolvedBackAlpha = 0;
+  if (isBackingPass) {
+    if (options.backingColor !== undefined) {
+      if (!Number.isFinite(options.backingColor)) {
+        return;
+      }
+      resolvedBackColor = options.backingColor;
+    }
+    if (options.backingAlpha !== undefined) {
+      if (!Number.isFinite(options.backingAlpha) || !(options.backingAlpha > 0)) {
+        return;
+      }
+      resolvedBackAlpha = clamp01(options.backingAlpha);
+    } else {
+      resolvedBackAlpha = (0.88 + 0.02 * intensity) * t;
+    }
+    if (!(resolvedBackAlpha > 0)) {
+      return;
+    }
+    fx.fillStyle(resolvedBackColor, resolvedBackAlpha);
   } else {
-    const baseAlpha = bright ? (inRedline ? 0.82 : 0.76) : 0.35;
-    fx.fillStyle(inRedline ? MUZZLE_EMBER_REDLINE_HEX : MUZZLE_EMBER_NORMAL_HEX, baseAlpha * t);
+    let outerColor: number;
+    if (options.outerColorOverride !== undefined) {
+      if (!Number.isFinite(options.outerColorOverride)) {
+        return;
+      }
+      outerColor = options.outerColorOverride;
+    } else if (isBrightFlash) {
+      outerColor = inRedline ? MUZZLE_OUTER_REDLINE_HEX : MUZZLE_OUTER_NORMAL_HEX;
+    } else {
+      outerColor = inRedline ? MUZZLE_EMBER_REDLINE_HEX : MUZZLE_EMBER_NORMAL_HEX;
+    }
+    let outerAlpha: number;
+    if (options.outerAlphaOverride !== undefined) {
+      if (!Number.isFinite(options.outerAlphaOverride) || !(options.outerAlphaOverride > 0)) {
+        return;
+      }
+      outerAlpha = clamp01(options.outerAlphaOverride);
+    } else if (isBrightFlash) {
+      outerAlpha = (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
+    } else {
+      const baseAlpha = bright ? (inRedline ? 0.82 : 0.76) : 0.35;
+      outerAlpha = baseAlpha * t;
+    }
+    if (!(outerAlpha > 0)) {
+      return;
+    }
+    fx.fillStyle(outerColor, outerAlpha);
   }
 
   // 2. Emit strictly non-overlapping outer silhouette per turret delivery (zero self-overlap in !bright mode)
@@ -3255,14 +3398,14 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        tip,
+        tip + pad,
         0,
         shoulderA,
-        centerW,
-        back,
+        centerW + pad,
+        back - pad,
         0,
         shoulderA,
-        -centerW,
+        -(centerW + pad),
       );
 
       // Disjoint twin side-port baffle plumes strictly outside |lat| >= centerW + 1.5 * sm
@@ -3274,6 +3417,10 @@ export function drawTurretMuzzleFlash(
       const portFwdA = portCenterA + 5.2 * sm;
       const portRearA = portCenterA - 4.4 * sm;
       const portTipA = portCenterA - 1.6 * sm;
+      const pStart = pad > 0 ? Math.max(0, portStartLat - pad * 0.5) : portStartLat;
+      const pEnd = portEndLat + pad;
+      const pMid = portMidLat + pad * 0.25;
+      const pRearMid = portRearMidLat + pad * 0.25;
 
       // +mPerp baffle plume
       emitMuzzleLocalQuad(
@@ -3286,13 +3433,13 @@ export function drawTurretMuzzleFlash(
         perpX,
         perpY,
         portCenterA,
-        portStartLat,
-        portFwdA,
-        portMidLat,
+        pStart,
+        portFwdA + pad,
+        pMid,
         portTipA,
-        portEndLat,
-        portRearA,
-        portRearMidLat,
+        pEnd,
+        portRearA - pad,
+        pRearMid,
       );
       // -mPerp baffle plume
       emitMuzzleLocalQuad(
@@ -3305,19 +3452,19 @@ export function drawTurretMuzzleFlash(
         perpX,
         perpY,
         portCenterA,
-        -portStartLat,
-        portFwdA,
-        -portMidLat,
+        -pStart,
+        portFwdA + pad,
+        -pMid,
         portTipA,
-        -portEndLat,
-        portRearA,
-        -portRearMidLat,
+        -pEnd,
+        portRearA - pad,
+        -pRearMid,
       );
 
-      if (isBrightFlash) {
+      if (emitCore && coreAlpha > 0) {
         fx.fillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          (0.52 + 0.44 * intensity) * t,
+          coreAlpha,
         );
         emitMuzzleLocalQuad(
           fx,
@@ -3395,14 +3542,14 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        centerLen,
+        centerLen + pad,
         0,
         centerShA,
-        centerShW,
-        1.0 * sm,
+        centerShW + pad,
+        1.0 * sm - pad,
         0,
         centerShA,
-        -centerShW,
+        -(centerShW + pad),
       );
 
       const sideRootA = 0.8 * sm;
@@ -3420,13 +3567,13 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        sideRootA,
-        sideRootL,
+        sideRootA - SCATTER_PETAL_COS * pad * 0.5,
+        sideRootL - SCATTER_PETAL_SIN * pad * 0.5,
         SCATTER_PETAL_COS,
         SCATTER_PETAL_SIN,
-        sideLen,
-        sideShDist,
-        sideShHalfW,
+        sideLen + pad * 1.5,
+        sideShDist + pad * 0.5,
+        sideShHalfW + pad,
       );
       // -22° petal
       emitScatterPetal(
@@ -3438,19 +3585,27 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        sideRootA,
-        -sideRootL,
+        sideRootA - SCATTER_PETAL_COS * pad * 0.5,
+        -(sideRootL - SCATTER_PETAL_SIN * pad * 0.5),
         SCATTER_PETAL_COS,
         -SCATTER_PETAL_SIN,
-        sideLen,
-        sideShDist,
-        sideShHalfW,
+        sideLen + pad * 1.5,
+        sideShDist + pad * 0.5,
+        sideShHalfW + pad,
       );
 
-      if (isBrightFlash) {
+      if (isBackingPass && isBrightFlash) {
+        // Back the bright breech core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
+        if (intensity < 1) {
+          fx.fillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+        }
+        emitMuzzleDisk(fx, useFastTri, mx + cos * 3.0 * sm, my + sin * 3.0 * sm, 3.4 * sm + pad, UNIT_CIRCLE_10);
+      }
+
+      if (emitCore && coreAlpha > 0) {
         fx.fillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          (0.52 + 0.44 * intensity) * t,
+          coreAlpha,
         );
         emitMuzzleLocalQuad(
           fx,
@@ -3524,14 +3679,14 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        spearLen,
+        spearLen + pad,
         0,
         spearShA,
-        spearHalfW,
-        back,
+        spearHalfW + pad,
+        back - pad,
         0,
         spearShA,
-        -spearHalfW,
+        -(spearHalfW + pad),
       );
 
       // Twin parallel rail-discharge side needles strictly outside |lat| >= spearHalfW + 1.55 * sm
@@ -3549,14 +3704,14 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        needleFront,
+        needleFront + pad,
         sideLat,
         needleMid,
-        sideLat + needleHalfW,
-        needleBack,
+        sideLat + needleHalfW + pad,
+        needleBack - pad,
         sideLat,
         needleMid,
-        sideLat - needleHalfW,
+        sideLat - needleHalfW - pad,
       );
       emitMuzzleLocalQuad(
         fx,
@@ -3567,20 +3722,20 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        needleFront,
+        needleFront + pad,
         -sideLat,
         needleMid,
-        -sideLat + needleHalfW,
-        needleBack,
+        -sideLat + needleHalfW + pad,
+        needleBack - pad,
         -sideLat,
         needleMid,
-        -sideLat - needleHalfW,
+        -sideLat - needleHalfW - pad,
       );
 
-      if (isBrightFlash) {
+      if (emitCore && coreAlpha > 0) {
         fx.fillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          (0.52 + 0.44 * intensity) * t,
+          coreAlpha,
         );
         emitMuzzleLocalQuad(
           fx,
@@ -3648,13 +3803,21 @@ export function drawTurretMuzzleFlash(
       // Thick cupped mortar blast crown (upward crescent + detached concentric outer propellant halo ring)
       const cx = mx + cos * 4.5 * sm;
       const cy = my + sin * 4.5 * sm;
-      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_OUTER_LUT);
-      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_HALO_OUTER_LUT);
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_OUTER_LUT, pad);
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_HALO_OUTER_LUT, pad);
 
-      if (isBrightFlash) {
+      if (isBackingPass && isBrightFlash) {
+        // Back the bright bore core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
+        if (intensity < 1) {
+          fx.fillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+        }
+        emitMuzzleDisk(fx, useFastTri, mx + cos * 3.2 * sm, my + sin * 3.2 * sm, 3.8 * sm + pad, UNIT_CIRCLE_10);
+      }
+
+      if (emitCore && coreAlpha > 0) {
         fx.fillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          (0.52 + 0.44 * intensity) * t,
+          coreAlpha,
         );
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_CORE_LUT);
         emitMuzzleDisk(fx, useFastTri, mx + cos * 3.2 * sm, my + sin * 3.2 * sm, 3.8 * sm, UNIT_CIRCLE_10);
@@ -3666,13 +3829,13 @@ export function drawTurretMuzzleFlash(
       // Swept asymmetric rotary launch crescent (twin curved directional sawblade release arcs)
       const cx = mx + cos * 5.0 * sm + perpX * 1.5 * sm;
       const cy = my + sin * 5.0 * sm + perpY * 1.5 * sm;
-      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_PRIMARY_OUTER_LUT);
-      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_OUTER_LUT);
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_PRIMARY_OUTER_LUT, pad);
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_OUTER_LUT, pad);
 
-      if (isBrightFlash) {
+      if (emitCore && coreAlpha > 0) {
         fx.fillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          (0.52 + 0.44 * intensity) * t,
+          coreAlpha,
         );
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_PRIMARY_CORE_LUT);
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_CORE_LUT);
@@ -3682,6 +3845,18 @@ export function drawTurretMuzzleFlash(
 
     case 'rapid_stream':
     default: {
+      if (options.smoothMorph && !bright && !isBackingPass) {
+        // Cadence-throttled (!bright) rapid_stream preserves exact 10-gon calm ember silhouette (8 tris, 0 self-overlap)
+        emitMuzzleDisk(
+          fx,
+          useFastTri,
+          mx + cos * 5,
+          my + sin * 5,
+          (4 * t + 2) * scale,
+          UNIT_CIRCLE_10,
+        );
+        break;
+      }
       // Compact tight high-cadence needle diamond + crisp central core (keeps 8.9/s sightlines clean)
       const tip = baseLen * 0.86;
       const shoulderA = tip * 0.14;
@@ -3696,27 +3871,27 @@ export function drawTurretMuzzleFlash(
         sin,
         perpX,
         perpY,
-        tip,
+        tip + pad,
         0,
         shoulderA,
-        halfW,
-        back,
+        halfW + pad,
+        back - pad,
         0,
         shoulderA,
-        -halfW,
+        -(halfW + pad),
       );
 
-      if (isBrightFlash) {
+      if (emitCore && coreAlpha > 0) {
         fx.fillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          (0.52 + 0.44 * intensity) * t,
+          coreAlpha,
         );
         emitMuzzleDisk(
           fx,
           useFastTri,
           mx + cos * 3.8 * sm,
           my + sin * 3.8 * sm,
-          (4.2 * t + 1.8) * scale,
+          (4.2 * t + 1.8) * scale * (options.smoothMorph ? modeScale : 1),
           UNIT_CIRCLE_10,
         );
       }

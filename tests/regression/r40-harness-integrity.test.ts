@@ -599,22 +599,28 @@ function makeSampleRunReport(overrides?: {
     effectiveCombatRafForWall.avg > 0
       ? effectiveCombatRafForWall.avg
       : 2;
-  const defaultWallDurationMs = Math.max(
-    12000,
-    Math.ceil(safeMeasuredForWall * fwAvgForWall) + 1000,
-    Math.ceil(safeCombatForWall * cfwAvgForWall) + 1000,
-    Math.ceil(Math.max(0, safeMeasuredForWall - 1) * rafAvgForWall) + 500,
-  );
-  const defaultCombatWallDurationMs = Math.min(
-    defaultWallDurationMs,
-    Math.max(
-      safeCombatForWall > 0 ? Math.ceil(safeCombatForWall * cfwAvgForWall) + 500 : 0,
-      safeCombatForWall > 1
-        ? Math.ceil(Math.max(0, safeCombatForWall - 1) * combatRafAvgForWall) + 500
-        : 0,
-      11800,
-    ),
-  );
+  const defaultWallDurationMs =
+    safeMeasuredForWall === 0
+      ? 0
+      : Math.max(
+          12000,
+          Math.ceil(safeMeasuredForWall * fwAvgForWall) + 1000,
+          Math.ceil(safeCombatForWall * cfwAvgForWall) + 1000,
+          Math.ceil(Math.max(0, safeMeasuredForWall - 1) * rafAvgForWall) + 500,
+        );
+  const defaultCombatWallDurationMs =
+    safeMeasuredForWall === 0 || safeCombatForWall === 0
+      ? 0
+      : Math.min(
+          defaultWallDurationMs,
+          Math.max(
+            Math.ceil(safeCombatForWall * cfwAvgForWall) + 500,
+            safeCombatForWall > 1
+              ? Math.ceil(Math.max(0, safeCombatForWall - 1) * combatRafAvgForWall) + 500
+              : 0,
+            11800,
+          ),
+        );
   const effectiveWallDurationMs = overrides?.performance?.wallDurationMs ?? defaultWallDurationMs;
   const effectiveCombatWallDurationMs =
     overrides?.performance?.combatWallDurationMs ?? defaultCombatWallDurationMs;
@@ -10133,7 +10139,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       });
       expect(validateRunProvenance(oneFrameRun, 'OneFrameRun')).toEqual([]);
 
-      // 4. Zero-frame timeout allows effectiveFps=0, combatEffectiveFps=0, and all-zero rafDtMs/combatRafDtMs
+      // 4. Zero-frame timeout allows wallDurationMs=0, effectiveFps=0, combatEffectiveFps=0, and all-zero rafDtMs/combatRafDtMs
       const zeroFrameTimeout = makeR55Base({
         gameplay: {
           outcome: 'timeout',
@@ -10144,6 +10150,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           throttleTierFrames: [0, 0, 0, 0],
         },
         performance: {
+          wallDurationMs: 0,
           measuredFrames: 0,
           combatWallDurationMs: 0,
           effectiveFps: 0,
@@ -11861,8 +11868,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       });
       expect(validateRunProvenance(withinTolerance, 'WithinFpsTol')).toEqual([]);
 
-      // Positive control: zero-combat timeout with fallback combatWallDurationMs > 0 uses measuredFrames
-      const zeroCombatFallbackFps = makeR57NormalBase({
+      // Positive control: zero-combat timeout with combatWallDurationMs=0 & combatEffectiveFps=0 passes cleanly
+      const zeroCombatCleanTimeout = makeR57NormalBase({
         gameplay: {
           outcome: 'timeout',
           combatFrames: 0,
@@ -11874,10 +11881,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         },
         performance: {
           wallDurationMs: 1000,
-          combatWallDurationMs: 1000,
+          combatWallDurationMs: 0,
           measuredFrames: 100,
           effectiveFps: 100,
-          combatEffectiveFps: 100,
+          combatEffectiveFps: 0,
           rafDtMs: makeStats(99, 5),
           frameWorkMs: makeStats(100),
           combatRafDtMs: zeroStats,
@@ -11887,10 +11894,31 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         },
       });
       expect(
-        validateCoreSingleRunProvenance(zeroCombatFallbackFps, 'ZeroCombatFallbackFps', {
+        validateCoreSingleRunProvenance(zeroCombatCleanTimeout, 'ZeroCombatCleanTimeout', {
           allowNormalTimeout: true,
         }),
       ).toEqual([]);
+
+      // [R69-2] Forged zero-combat timeout trying to reuse measuredFrames via combatWallDurationMs=1000 & combatEffectiveFps=100 MUST fail both fields
+      const zeroCombatFallbackFps = makeR57NormalBase({
+        gameplay: { ...zeroCombatCleanTimeout.gameplay },
+        performance: {
+          ...zeroCombatCleanTimeout.performance,
+          combatWallDurationMs: 1000,
+          combatEffectiveFps: 100,
+        },
+      });
+      const zeroCombatFallbackIssues = validateCoreSingleRunProvenance(
+        zeroCombatFallbackFps,
+        'ZeroCombatFallbackFps',
+        { allowNormalTimeout: true },
+      );
+      expect(zeroCombatFallbackIssues.some((e) => e.includes('performance.combatWallDurationMs'))).toBe(
+        true,
+      );
+      expect(zeroCombatFallbackIssues.some((e) => e.includes('performance.combatEffectiveFps'))).toBe(
+        true,
+      );
 
       // Negative cases: forged effectiveFps & combatEffectiveFps MUST fail across all 4 gates
       const forgedEffectiveFpsHigh = makeR57NormalBase({
@@ -18058,6 +18086,73 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
 
+    it('[R69-4] validatePlaytestDocHonesty excludes hyphen-prefixed T-ranges and over-1000 ranges without truncating to start tide while preserving T3 + T2026 & reverse-arrow checks', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r69-4-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `76d28bc-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const kilnRamName = EXPANSION_ASHLING_BY_ID['kiln-ram']!.name;
+        const baseDoc = [
+          '# 灰潮实测报告（`github/main@76d28bc`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}\`、\`#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}\`、\`#12 ${kilnRamName}\`，\`spreadRatio = 3.2%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+
+        // 1. Positive controls: hyphen-prefixed label r67-T1-T5, throttle chain T0-T1-T3,
+        //    over-cap range T5-T1001 (plus Chinese/Tide syntax and reverse-arrow over-cap ranges),
+        //    ISO timestamp & T0→T3/T1→T3 throttle tiers
+        const positiveClauses = [
+          `基线标签 r67-T1-T5 复测${kilnRamName}行为。`,
+          `${kilnRamName}在 T0-T1-T3 换档压测中稳定击杀。`,
+          `无尽 T5-T1001 区间出现${kilnRamName}。`,
+          `无尽第 5-1001 潮与 Tide 5-1001 区间出现${kilnRamName}。`,
+          `2026-12-11T12:34:56Z 复测 ${kilnRamName}，配合 T0→T3 与 T1→T3 换档压制。`,
+          `无尽 T1001→T5 区间出现${kilnRamName}。`,
+          `无尽 T2026→T5 区间出现${kilnRamName}。`,
+          `无尽第 1001→5 潮区间出现${kilnRamName}。`,
+          `无尽 Tide 1001->5 区间出现${kilnRamName}。`,
+        ];
+        for (const clause of positiveClauses) {
+          const res = validatePlaytestDocHonesty(`${baseDoc}\n\n${clause}`, tmpScreensDir, {
+            requireFullExpansionRoster: true,
+          });
+          expect(res.errors, `Expected zero false positives for: ${clause}`).toEqual([]);
+          expect(res.ok, `Expected ok=true for: ${clause}`).toBe(true);
+        }
+
+        // 2. Negative control: out-of-cap year/seed T2026 is ignored while real earlier T3 (< 12) IS still caught
+        const t3WithYearDoc = `${baseDoc}\n\nT3 先遣测试，版本 T2026 出现${kilnRamName}。`;
+        const t3WithYearRes = validatePlaytestDocHonesty(t3WithYearDoc, tmpScreensDir, {
+          requireFullExpansionRoster: true,
+        });
+        expect(t3WithYearRes.ok).toBe(false);
+        expect(t3WithYearRes.errors.some((e) => e.includes('Debut-tide inconsistency'))).toBe(true);
+
+        // 3. Negative control: reverse arrow T26→T5 (destination T5 < 12) MUST still be caught
+        const reverseDoc = `${baseDoc}\n\nT26→T5 倒叙出现${kilnRamName}。`;
+        const reverseRes = validatePlaytestDocHonesty(reverseDoc, tmpScreensDir, {
+          requireFullExpansionRoster: true,
+        });
+        expect(reverseRes.ok).toBe(false);
+        expect(reverseRes.errors.some((e) => e.includes('Debut-tide inconsistency'))).toBe(true);
+
+        // 4. Negative control: genuine standalone range T1-T5 (no hyphen prefix) MUST still be caught
+        const trueLowRangeDoc = `${baseDoc}\n\n无尽 T1-T5 区间出现${kilnRamName}。`;
+        const trueLowRangeRes = validatePlaytestDocHonesty(trueLowRangeDoc, tmpScreensDir, {
+          requireFullExpansionRoster: true,
+        });
+        expect(trueLowRangeRes.ok).toBe(false);
+        expect(trueLowRangeRes.errors.some((e) => e.includes('Debut-tide inconsistency'))).toBe(true);
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+
     it('[R65-2] validateCoreSingleRunProvenance allows wallDurationMs === 0 when measuredFrames === 0 without 0/0 NaN overflow while keeping > 0 when measuredFrames > 0', () => {
       const zeroStats: PercentileStats = { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
       const makeZeroMeasuredTimeout = (overrides?: {
@@ -18195,6 +18290,298 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           allowNormalTimeout: true,
         }),
       ).toEqual([]);
+      expect(validateRunReport('PreCombatTimeout', preCombatTimeout, { allowTimeout: true }).ok).toBe(
+        true,
+      );
+
+      // 6. [R69-2 Loophole 1] measuredFrames=0 with positive wallDurationMs=5000 MUST fail
+      const zeroFramesPosWall = makeZeroMeasuredTimeout({ wallDurationMs: 5000 });
+      const zeroFramesPosWallIssues = validateCoreSingleRunProvenance(
+        zeroFramesPosWall,
+        'ZeroFramesPosWall',
+        { allowNormalTimeout: true },
+      );
+      expect(
+        zeroFramesPosWallIssues.some((e) => e.includes('performance.wallDurationMs')),
+        `Expected wallDurationMs rejection for measuredFrames=0 & wallDurationMs=5000 (got: ${zeroFramesPosWallIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(validateRunReport('ZeroFramesPosWall', zeroFramesPosWall, { allowTimeout: true }).ok).toBe(
+        false,
+      );
+
+      // 7. [R69-2 Loophole 2] measuredFrames=0 & wallDurationMs=0 with combatWallDurationMs=0.9 (+1ms tolerance bypass) MUST fail
+      const zeroWallPosCombatWall = makeZeroMeasuredTimeout({
+        wallDurationMs: 0,
+        combatWallDurationMs: 0.9,
+      });
+      const zeroWallPosCombatWallIssues = validateCoreSingleRunProvenance(
+        zeroWallPosCombatWall,
+        'ZeroWallPosCombatWall',
+        { allowNormalTimeout: true },
+      );
+      expect(
+        zeroWallPosCombatWallIssues.some((e) => e.includes('performance.combatWallDurationMs')),
+        `Expected combatWallDurationMs rejection for wallDurationMs=0 & combatWallDurationMs=0.9 (got: ${zeroWallPosCombatWallIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(
+        validateRunReport('ZeroWallPosCombatWall', zeroWallPosCombatWall, { allowTimeout: true }).ok,
+      ).toBe(false);
+
+      // 8. [R69-2 Loophole 2 & 3] measuredFrames=10 & combatFrames=0 with forged combatWallDurationMs=100 & combatEffectiveFps=100 MUST fail both fields
+      const zeroCombatForgedFpsAndWall = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        environment: { screenshotsEnabled: false },
+        gameplay: { ...preCombatTimeout.gameplay },
+        performance: {
+          ...preCombatTimeout.performance,
+          combatWallDurationMs: 100,
+          combatEffectiveFps: 100,
+        },
+        screenshots: [],
+      });
+      const zeroCombatForgedIssues = validateCoreSingleRunProvenance(
+        zeroCombatForgedFpsAndWall,
+        'ZeroCombatForgedFpsAndWall',
+        { allowNormalTimeout: true },
+      );
+      expect(
+        zeroCombatForgedIssues.some((e) => e.includes('performance.combatWallDurationMs')),
+        `Expected combatWallDurationMs rejection for combatFrames=0 & combatWallDurationMs=100 (got: ${zeroCombatForgedIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(
+        zeroCombatForgedIssues.some((e) => e.includes('performance.combatEffectiveFps')),
+        `Expected combatEffectiveFps rejection for combatFrames=0 & combatEffectiveFps=100 (got: ${zeroCombatForgedIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(
+        validateRunReport('ZeroCombatForgedFpsAndWall', zeroCombatForgedFpsAndWall, {
+          allowTimeout: true,
+        }).ok,
+      ).toBe(false);
+
+      // 9. [R69-2 Loophole 3b] combatFrames > 0 with empty combatRafDtMs & combatWallDurationMs=0 MUST fail explicitly (no Infinity/NaN)
+      const oneFrameStats: PercentileStats = {
+        count: 1,
+        min: 1.0,
+        avg: 1.0,
+        p50: 1.0,
+        p95: 1.0,
+        p99: 1.0,
+        max: 1.0,
+      };
+      const posCombatZeroCombatWall = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        environment: { screenshotsEnabled: false },
+        gameplay: {
+          outcome: 'timeout',
+          finalTide: 1,
+          finalTick: 1,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 0,
+          overheatCount: 0,
+          warmupFrames: 0,
+          measuredFrames: 1,
+          renderedFrames: 1,
+          combatFrames: 1,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 1, 0, 0],
+          peakConcurrentByTide: { '1': 3 },
+          tideTimeline: [
+            {
+              tide: 1,
+              startTick: 0,
+              endTick: 1,
+              hpStart: 120,
+              hpEnd: 120,
+              hpLost: 0,
+              killsInTide: 0,
+              overheatsInTide: 0,
+              peakConcurrent: 3,
+              combatFrames: 1,
+              redlineFrames: 0,
+              overheatedFrames: 0,
+              throttleTierFrames: [0, 1, 0, 0],
+            },
+          ],
+        },
+        performance: {
+          warmupFrames: 0,
+          measuredFrames: 1,
+          wallDurationMs: 16.67,
+          combatWallDurationMs: 0,
+          effectiveFps: 60,
+          combatEffectiveFps: 60,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          rafDtMs: zeroStats,
+          frameWorkMs: oneFrameStats,
+          combatRafDtMs: zeroStats,
+          combatFrameWorkMs: oneFrameStats,
+          simActiveCombatFrameWorkMs: oneFrameStats,
+          perfByTide: {
+            '1': {
+              combatFrames: 1,
+              frameWorkMs: oneFrameStats,
+              simActiveCombatFrames: 1,
+              simActiveFrameWorkMs: oneFrameStats,
+              peakConcurrent: 3,
+            },
+          },
+        },
+        screenshots: [],
+      });
+      const posCombatZeroWallIssues = validateCoreSingleRunProvenance(
+        posCombatZeroCombatWall,
+        'PosCombatZeroCombatWall',
+        { allowNormalTimeout: true },
+      );
+      expect(
+        posCombatZeroWallIssues.some(
+          (e) =>
+            e.includes('performance.combatWallDurationMs') &&
+            e.includes('finite > 0 when combatFrames > 0'),
+        ),
+        `Expected upfront combatWallDurationMs > 0 rejection for combatFrames=1 & combatWallDurationMs=0 (got: ${posCombatZeroWallIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(
+        posCombatZeroWallIssues.some(
+          (e) =>
+            e.includes('performance.combatEffectiveFps') &&
+            e.includes('combatWallDurationMs=0'),
+        ),
+        `Expected explicit combatEffectiveFps/combatWallDurationMs=0 rejection (got: ${posCombatZeroWallIssues.join(' | ')})`,
+      ).toBe(true);
+
+      // 10. [R69-2 Positive Control] combatFrames > 0 retains <= wallDurationMs + 1ms rounding tolerance
+      const baseCombatReport = makeSampleRunReport();
+      const combatWithinOneMsTol = makeSampleRunReport({
+        performance: {
+          combatWallDurationMs: baseCombatReport.performance.wallDurationMs + 0.8,
+        },
+      });
+      expect(
+        validateCoreSingleRunProvenance(combatWithinOneMsTol, 'CombatWithinOneMsTol'),
+      ).toEqual([]);
+      const combatExceedsOneMsTol = makeSampleRunReport({
+        performance: {
+          combatWallDurationMs: baseCombatReport.performance.wallDurationMs + 1.2,
+        },
+      });
+      expect(
+        validateCoreSingleRunProvenance(combatExceedsOneMsTol, 'CombatExceedsOneMsTol').some((e) =>
+          e.includes('performance.combatWallDurationMs'),
+        ),
+      ).toBe(true);
+
+      // 11. [R69-2 R2] combatFrames=2 with combatRafDtMs.count=1 (2ms), work=0.5ms, combatWallDurationMs=0
+      //     MUST be rejected upfront at performance.combatWallDurationMs (cannot bypass via 1000/combatRafDtMs.avg + tol)
+      const twoFrameWorkStats: PercentileStats = {
+        count: 2,
+        min: 0.5,
+        avg: 0.5,
+        p50: 0.5,
+        p95: 0.5,
+        p99: 0.5,
+        max: 0.5,
+      };
+      const oneIntervalRafStats: PercentileStats = {
+        count: 1,
+        min: 2.0,
+        avg: 2.0,
+        p50: 2.0,
+        p95: 2.0,
+        p99: 2.0,
+        max: 2.0,
+      };
+      const posCombatWithRafZeroCombatWall = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        environment: { screenshotsEnabled: false },
+        gameplay: {
+          outcome: 'timeout',
+          finalTide: 1,
+          finalTick: 2,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 0,
+          overheatCount: 0,
+          warmupFrames: 0,
+          measuredFrames: 2,
+          renderedFrames: 2,
+          combatFrames: 2,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 2, 0, 0],
+          peakConcurrentByTide: { '1': 3 },
+          tideTimeline: [
+            {
+              tide: 1,
+              startTick: 0,
+              endTick: 2,
+              hpStart: 120,
+              hpEnd: 120,
+              hpLost: 0,
+              killsInTide: 0,
+              overheatsInTide: 0,
+              peakConcurrent: 3,
+              combatFrames: 2,
+              redlineFrames: 0,
+              overheatedFrames: 0,
+              throttleTierFrames: [0, 2, 0, 0],
+            },
+          ],
+        },
+        performance: {
+          warmupFrames: 0,
+          measuredFrames: 2,
+          wallDurationMs: 5,
+          combatWallDurationMs: 0,
+          effectiveFps: 400,
+          combatEffectiveFps: 500,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          rafDtMs: oneIntervalRafStats,
+          frameWorkMs: twoFrameWorkStats,
+          combatRafDtMs: oneIntervalRafStats,
+          combatFrameWorkMs: twoFrameWorkStats,
+          simActiveCombatFrameWorkMs: twoFrameWorkStats,
+          perfByTide: {
+            '1': {
+              combatFrames: 2,
+              frameWorkMs: twoFrameWorkStats,
+              simActiveCombatFrames: 2,
+              simActiveFrameWorkMs: twoFrameWorkStats,
+              peakConcurrent: 3,
+            },
+          },
+        },
+        screenshots: [],
+      });
+      const posCombatWithRafZeroWallIssues = validateCoreSingleRunProvenance(
+        posCombatWithRafZeroCombatWall,
+        'PosCombatWithRafZeroCombatWall',
+        { allowNormalTimeout: true },
+      );
+      expect(
+        posCombatWithRafZeroWallIssues.some(
+          (e) =>
+            e.includes('performance.combatWallDurationMs') &&
+            e.includes('finite > 0 when combatFrames > 0'),
+        ),
+        `Expected combatWallDurationMs > 0 rejection for combatFrames=2 & combatRafDtMs.count=1 & combatWallDurationMs=0 (got: ${posCombatWithRafZeroWallIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(
+        validateRunReport('PosCombatWithRafZeroCombatWall', posCombatWithRafZeroCombatWall, {
+          allowTimeout: true,
+        }).ok,
+      ).toBe(false);
     });
 
     it('[8a0ee06b-Nit] evaluateComparableMultiRunSpread enforces own-property and domain validation on gameplay.unlockedCardCount', () => {
