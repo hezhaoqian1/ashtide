@@ -963,6 +963,7 @@ const ARMORY_CARD_SLOTS = 4;
 const ARMORY_BONUS_SLOTS = 4;
 const UPGRADE_INPUT_LOCK_MS = 240;
 const TOUCH_UPGRADE_LONG_PRESS_MS = 320;
+const TOUCH_AUDIO_PILL_LONG_PRESS_MS = 420;
 const UPGRADE_CARD_COUNT = 4;
 const UPGRADE_CARD_X = 48;
 const UPGRADE_CARD_W = 444;
@@ -6745,6 +6746,7 @@ export class AshtideScene extends Phaser.Scene {
   private spatialPanEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.spatialPanEnabled;
   private windowBlurred = false;
   private hasMusicAsherScan = false;
+  private hasMusicLiveBoss = false;
   private syncAdaptiveMusicAllowAsherScan = true;
   private readonly musicStateScratch: MutableMusicStateScratch = {
     phase: 'combat',
@@ -6839,6 +6841,8 @@ export class AshtideScene extends Phaser.Scene {
   private touchA11yPillDownY = 0;
   private touchA11yPillDownPointerId: number | null = null;
   private touchA11yPillDownIndex: 0 | 1 | 2 | null = null;
+  private touchA11yPillDownMs = 0;
+  private touchA11yPillLongPressTriggered = false;
   private touchThrottleDownX = 0;
   private touchThrottleDownY = 0;
   private touchThrottleDownPointerId: number | null = null;
@@ -9150,6 +9154,7 @@ export class AshtideScene extends Phaser.Scene {
       this.windowBlurred = false;
       this.audioPillHovered = false;
       this.hasMusicAsherScan = false;
+      this.hasMusicLiveBoss = false;
       this.applyAudioPreferences(
         loadAudioPreferences(undefined, this.getAudioPreferencesSnapshot()),
         false,
@@ -9840,6 +9845,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.armoryInputLockMs > 0) {
       this.armoryInputLockMs = Math.max(0, this.armoryInputLockMs - rawDt);
     }
+    this.pollTouchAudioPillLongPress();
 
     if (this.armoryOpen) {
       this.accumulatorMs = 0;
@@ -10705,6 +10711,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private resetMusicStateScratch(): void {
     this.hasMusicAsherScan = false;
+    this.hasMusicLiveBoss = false;
     const scratch = this.musicStateScratch;
     scratch.phase = 'combat';
     scratch.tide = 1;
@@ -10760,12 +10767,13 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       this.hasMusicAsherScan = true;
+      this.hasMusicLiveBoss = activeBoss !== null;
     }
 
     const bossWarn = this.bossPresentation.getState().warning;
     const simWarnTicksLeft = sim.tideState.bossWarningTicksLeft;
     const pendingBossWarn = bossWarn.warningActive && bossWarn.ticksUntilSpawn > 0;
-    const hasActiveBoss = reuseFrozenAsherScan ? scratch.activeBossId !== null : activeBoss !== null;
+    const hasActiveBoss = reuseFrozenAsherScan ? this.hasMusicLiveBoss : activeBoss !== null;
     const bossWarningActive =
       !hasActiveBoss && (pendingBossWarn || simWarnTicksLeft > 0);
     let bossWarningProgress = 0;
@@ -13296,6 +13304,30 @@ export class AshtideScene extends Phaser.Scene {
   private clearPendingTouchA11yPillTap(): void {
     this.touchA11yPillDownPointerId = null;
     this.touchA11yPillDownIndex = null;
+    this.touchA11yPillDownMs = 0;
+    this.touchA11yPillLongPressTriggered = false;
+  }
+
+  private pollTouchAudioPillLongPress(): void {
+    const pointerId = this.touchA11yPillDownPointerId;
+    if (
+      this.soundEngineDisposed ||
+      this.windowBlurred ||
+      pointerId === null ||
+      this.touchA11yPillDownIndex !== 0 ||
+      this.touchA11yPillLongPressTriggered
+    ) {
+      return;
+    }
+    if (this.touchTracker.isPointerSuppressed(pointerId)) {
+      this.clearPendingTouchA11yPillTap();
+      return;
+    }
+    const nowMs = this.getMonotonicNowMs();
+    if (nowMs - this.touchA11yPillDownMs >= TOUCH_AUDIO_PILL_LONG_PRESS_MS) {
+      this.touchA11yPillLongPressTriggered = true;
+      this.toggleMusicMute();
+    }
   }
 
   private clearPendingTouchThrottleTap(): void {
@@ -15269,6 +15301,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.onPointerMove(moveEvent, this.touchMoveScratch);
         if (
           !isDown ||
+          this.touchTracker.isPointerSuppressed(pointerId) ||
           !isTouchTapWithinThreshold(this.touchA11yPillDownX, this.touchA11yPillDownY, lx, ly) ||
           this.hitTestAccessibilityPillIndex(lx, ly, true) !== this.touchA11yPillDownIndex
         ) {
@@ -15861,6 +15894,8 @@ export class AshtideScene extends Phaser.Scene {
               this.touchA11yPillDownIndex = a11yPillIdx;
               this.touchA11yPillDownX = lx;
               this.touchA11yPillDownY = ly;
+              this.touchA11yPillDownMs = a11yPillIdx === 0 ? nowMs : 0;
+              this.touchA11yPillLongPressTriggered = false;
             }
           } else {
             this.activateAccessibilityPill(a11yPillIdx);
@@ -16616,8 +16651,11 @@ export class AshtideScene extends Phaser.Scene {
         const downX = this.touchA11yPillDownX;
         const downY = this.touchA11yPillDownY;
         const downIdx = this.touchA11yPillDownIndex;
+        const downMs = this.touchA11yPillDownMs;
+        const wasLongPress = this.touchA11yPillLongPressTriggered;
         this.clearPendingTouchA11yPillTap();
         if (
+          !wasLongPress &&
           allowModalConfirm &&
           !wasCanceled &&
           !wasSuppressed &&
@@ -16625,7 +16663,11 @@ export class AshtideScene extends Phaser.Scene {
           isTouchTapWithinThreshold(downX, downY, lx, ly) &&
           this.hitTestAccessibilityPillIndex(lx, ly, true) === downIdx
         ) {
-          this.activateAccessibilityPill(downIdx);
+          if (downIdx === 0 && nowMs - downMs >= TOUCH_AUDIO_PILL_LONG_PRESS_MS) {
+            this.toggleMusicMute();
+          } else {
+            this.activateAccessibilityPill(downIdx);
+          }
         }
       }
 
@@ -54841,7 +54883,7 @@ export class AshtideScene extends Phaser.Scene {
         const safeDamage =
           Number.isFinite(cue.damage) && cue.damage > 0 ? cue.damage : undefined;
         const safePierced =
-          Number.isFinite(cue.piercedCount) && cue.piercedCount >= 1
+          !cue.isBurn && Number.isFinite(cue.piercedCount) && cue.piercedCount >= 1
             ? Math.floor(cue.piercedCount)
             : undefined;
         this.showcaseHitAudioScratch.isCrit = Boolean(cue.isCrit);

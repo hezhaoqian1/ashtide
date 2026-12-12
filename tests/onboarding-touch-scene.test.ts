@@ -672,6 +672,7 @@ interface SceneTestAccess {
     dismiss(): void;
   };
   audioMuted: boolean;
+  musicEnabled: boolean;
   accessibility: {
     shakeEnabled: boolean;
     shakeIntensity: number;
@@ -7007,8 +7008,11 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.pendingThrottleDelta).toBe(1);
     s.pendingThrottleDelta = 0;
 
-    // 3. Bottom-bar [M] A11y pill pending tap (pid=31): colliding mouse events MUST NOT toggle mute or cancel!
+    // 3. Bottom-bar [M] A11y pill pending tap (pid=31): colliding mouse events MUST NOT toggle mute/BGM or cancel!
+    //    Releasing after >= 420ms (TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50 = 550ms) confirms M5.15 BGM long-press;
+    //    follow-up short tap (< 420ms) confirms master mute toggle (mirroring Upgrade card sub-case #1 above).
     const mutedBefore = s.audioMuted;
+    const musicBefore = s.musicEnabled;
     nowClockMs += 20;
     s.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 31));
     expect(s.touchA11yPillDownPointerId).toBe(31);
@@ -7018,6 +7022,18 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 31));
     emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 31 });
     emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 31 });
+    expect(s.touchA11yPillDownPointerId).toBe(31);
+    expect(s.audioMuted).toBe(mutedBefore);
+    expect(s.musicEnabled).toBe(musicBefore);
+    s.input.emit('pointerup', makePointer(1, 412, 933, true, false, 31));
+    expect(s.touchA11yPillDownPointerId).toBeNull();
+    expect(s.audioMuted).toBe(mutedBefore);
+    expect(s.musicEnabled).toBe(!musicBefore);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 31));
+    nowClockMs += 50;
+    s.input.emit('pointerdown', makePointer(0, 412, 933, false, true, 31));
+    s.input.emit('pointerup', makePointer(0, 412, 933, false, false, 31));
     expect(s.touchA11yPillDownPointerId).toBe(31);
     expect(s.audioMuted).toBe(mutedBefore);
     s.input.emit('pointerup', makePointer(1, 412, 933, true, false, 31));

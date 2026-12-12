@@ -1161,6 +1161,61 @@ describe('R118b-3: ProceduralMusicEngine preallocated voice pool & zero-GC onend
     expect(filter2.disconnectCount).toBe(1);
     expect(panner2.disconnectCount).toBe(1);
     assertPoolFullyClean(internal, ctx, 1, 2, 'stale callback immunity');
+
+    // [Audit 44215f05 Finding #1 P1] 4-epoch wraparound collision immunity via source identity (ev.target & this)
+    // Rotate `slot` 3 more times (V2 was +1, plus 2 more = +3, then V5 is +4 -> wraps back to `epoch1`) holding live `osc5`.
+    // A late browser-queued `ended` callback from `osc1` with `ev.target === osc1` or `this === osc1` MUST NOT kill `osc5`!
+    for (let wrap = 0; wrap < 2; wrap += 1) {
+      for (let i = 0; i < EXPECTED_POOL_CAPACITY - 1; i += 1) {
+        const t = 3.0 + wrap * 2.0 + i * 0.01;
+        ctx.currentTime = t;
+        internal.spawnToneVoice('sine', 220, undefined, t, 0.1, 0.004, 0.01, 0.05, 2);
+        ctx.oscillators[ctx.oscillators.length - 1]!.triggerEnded();
+      }
+      const tWrap = 4.0 + wrap * 2.0;
+      ctx.currentTime = tWrap;
+      internal.spawnToneVoice('triangle', 330, undefined, tWrap, 0.1, 0.004, 0.01, 0.05, 2);
+      const wrapSlot = internal.activeVoices[0]!;
+      expect(wrapSlot).toBe(slot);
+      ctx.oscillators[ctx.oscillators.length - 1]!.triggerEnded();
+    }
+    for (let i = 0; i < EXPECTED_POOL_CAPACITY - 1; i += 1) {
+      const t = 10.0 + i * 0.01;
+      ctx.currentTime = t;
+      internal.spawnToneVoice('sine', 220, undefined, t, 0.1, 0.004, 0.01, 0.05, 2);
+      ctx.oscillators[ctx.oscillators.length - 1]!.triggerEnded();
+    }
+    ctx.currentTime = 11.0;
+    internal.spawnToneVoice('triangle', 520, undefined, 11.0, 0.6, 0.005, 0.1, 0.05, 3, 0.25);
+    const wrappedSlot = internal.activeVoices[0]!;
+    const osc5 = ctx.oscillators[ctx.oscillators.length - 1]!;
+    expect(wrappedSlot).toBe(slot);
+    expect(wrappedSlot.epoch).toBe(epoch1); // Exact 4-epoch wraparound!
+    expect(osc5.onended).toBe(staleCallback); // Exact same pre-bound handler slot!
+
+    // Late queued osc1 ended event with target=osc1 and/or this=osc1 MUST be ignored
+    const typedStale = staleCallback as unknown as (this: unknown, ev?: unknown) => void;
+    typedStale.call(osc1, { target: osc1 });
+    typedStale.call(undefined, { target: osc1 });
+    typedStale.call(osc1);
+    expect(internal.activeVoices.includes(wrappedSlot), '4-epoch wraparound active voice survived').toBe(true);
+    expect(wrappedSlot.inUse).toBe(true);
+    expect(wrappedSlot.source).toBe(osc5);
+    expect(osc5.disconnectCount).toBe(0);
+
+    // Same wraparound immunity while osc5 is in fadingVoices
+    ctx.currentTime = 11.05;
+    internal.fadeOutVoice(wrappedSlot, 11.05);
+    expect(internal.fadingVoices.includes(wrappedSlot)).toBe(true);
+    typedStale.call(osc1, { target: osc1 });
+    typedStale.call(osc1);
+    expect(internal.fadingVoices.includes(wrappedSlot), '4-epoch wraparound fading voice survived').toBe(true);
+    expect(osc5.disconnectCount).toBe(0);
+
+    // Legitimate osc5 ended event cleanly releases & returns slot
+    typedStale.call(osc5, { target: osc5 });
+    expect(osc5.disconnectCount).toBe(1);
+    assertPoolFullyClean(internal, ctx, 1, 2, '4-epoch wraparound source-identity immunity');
     engine.dispose();
   });
 
