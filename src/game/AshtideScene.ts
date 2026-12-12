@@ -24952,6 +24952,7 @@ export class AshtideScene extends Phaser.Scene {
                     0.84 + 0.06 * backwashFxFi,
                     backwashBurstBright,
                     0xfbbf24,
+                    true,
                   );
                   for (let s = 0; s < 6; s += 1) {
                     const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
@@ -26930,6 +26931,7 @@ export class AshtideScene extends Phaser.Scene {
       0.84 + 0.06 * backlashFxFi,
       backlashBright,
       0x7dd3fc,
+      true,
     );
     for (let s = 0; s < 6; s += 1) {
       const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
