@@ -154,7 +154,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
   it('#30 ballistics-vacuum-slipstream: >=3 distinct hits spawns 108t/96u lane (max 3), tidereel return never double-counts same enemy, 0 KB & +12% heat', () => {
     const s = makeSim(3001, { damage: 20, heatPerShot: 10, pierce: 5, knockback: 60 });
     expect(applyUpgradeCard(s, 'ballistics-vacuum-slipstream')).toBe(true);
-    expect(s.turret.spec.heatPerShot).toBeCloseTo(11.2, 3);
+    expect(s.turret.spec.heatPerShot).toBeCloseTo(10.8, 3);
     const a1 = makeAsher({ id: 1, x: TURRET_X, y: 500 }); const pull = makeAsher({ id: 4, x: TURRET_X + 36, y: 420, speed: 46, vy: 46, kbResist: 0.5 });
     const boss = makeAsher({ id: 5, x: TURRET_X + 36, y: 360, isBoss: true }); const top = makeAsher({ id: 6, x: TURRET_X + 25, y: TOP_ENGAGE_Y - 10 });
     s.ashers.push(a1, makeAsher({ id: 2, x: TURRET_X, y: 420 }), makeAsher({ id: 3, x: TURRET_X, y: 340 }), pull, boss, top);

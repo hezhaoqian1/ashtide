@@ -1417,17 +1417,17 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'pierce',
   rarity: 'relic',
-  oneLiner: '高档/贯穿透盾48%+25%破甲常怪84%，低档满伤',
+  oneLiner: '高档/贯穿透盾48%常怪84%增热6%，低档满伤',
   tags: ['shield_bypass', 'anti_armor', 'no_shield_break'],
   ruleHook: {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)切入穿芯态：+25% 破甲、48% 伤透盾直扣本体（阻穿塔盾目标减半至 24% 且受护盾减伤折减，执潮者仍守换相锁血），打无盾常怪降至 84%（重甲/高硬/曾带盾/执潮者免降）；0/1 档首击不启穿芯保持满伤（焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
+      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)切入穿芯态：+25% 破甲、48% 伤透盾直扣本体（阻穿塔盾减半至 24% 且受盾减伤折减，执潮者仍守换相锁血），打无盾常怪降至 84%（重甲/高硬/曾带盾/执潮者免降）；0/1 档首击保满伤，产热 +6%（焦区/跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
     playstyleShift:
       '在「0/1 档首击满伤清群」与「2/3 档或贯穿切穿芯态透盾点杀重甲/执潮者」间主动换档切态，不再无脑锁死单一档位。',
     tradeoffSummary:
-      '切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 84%，且与破甲熔炉双向互斥，需要按目标类型在低档清群与高档穿芯间切换。',
+      '切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 84%，全程单发产热 +6% 且与破甲熔炉双向互斥，需要按目标类型在低档清群与高档穿芯间切换。',
     effects: [
       {
         kind: 'casing_bypass_core',
@@ -1435,6 +1435,7 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
         heavyArmorShredBonus: 0.25,
         unshieldedDamageMultiplier: 0.84,
         suppressShieldBreakTriggers: true,
+        heatPerShotMultiplier: 1.06,
       },
     ],
   },
@@ -1453,17 +1454,17 @@ const SCORCH_FUEL_AIR: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'blast',
   rarity: 'rare',
-  oneLiner: '命中焦区引爆油气并吞噬，迫炮引爆不留新火，产热+8%',
+  oneLiner: '命中焦区引爆油气并吞噬，迫炮引爆不留新火，产热+5%',
   tags: ['burn_detonate', 'fuel_air', 'burn_zone_synergy'],
   ruleHook: {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '仅在有焦区来源（燃雷迫炮/埋信引燃栓/震雷地桩）时入池。主炮命中预热 ≥ 0.25 秒焦区内灰者或迫炮覆盖已预热焦区时，吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 145% 范围炸出随整备缩放的油气爆伤（剩余灼烧 ×3.00 + 附 73 伤按余时缩放，迫炮保底 70%，上限 95–200，60% 破甲，同帧限 2 爆、同目标 0.25 秒冷却）；产热 +8%、迫炮爆径 95%。',
+      '仅在有焦区来源（燃雷迫炮/埋信引燃栓/震雷地桩）时入池。主炮命中预热 ≥ 0.25 秒焦区内灰者或迫炮覆盖已预热焦区时，吞噬最旧焦区（迫炮引爆焦区时不留新火区）：以 145% 范围炸出随整备缩放的油气爆伤（剩余灼烧 ×3.00 + 附 73 伤按余时缩放，迫炮保底 70%，上限 95–200，60% 破甲，同帧限 2 爆、同目标 0.25 秒冷却）；产热 +5%、迫炮爆径 95%。',
     playstyleShift:
       '把「留地焦区慢烤」升级为「先铺火、等 0.25 秒立刻点爆清屏」的瞬时高爆二段连招，迫炮引爆焦区后需重新铺火形成节拍循环。',
     tradeoffSummary:
-      '扩爆会立刻吞噬焦区且迫炮引爆焦区时不留新火区，并全程多交 8% 产热税、迫炮常态爆径微降至 95%。',
+      '扩爆会立刻吞噬焦区且迫炮引爆焦区时不留新火区，并全程多交 5% 产热税、迫炮常态爆径微降至 95%。',
     effects: [
       {
         kind: 'scorch_fuel_air_blast',
@@ -1476,7 +1477,7 @@ const SCORCH_FUEL_AIR: ExpansionUpgradeCardDef = {
         maxBaseDamageCapMult: 2.4,
         armorShred: 0.6,
         maxDetonationsPerTick: 2,
-        heatPerShotMultiplier: 1.08,
+        heatPerShotMultiplier: 1.05,
         mortarBlastRadiusMultiplier: 0.95,
       },
     ],
@@ -1601,13 +1602,13 @@ const VACUUM_SLIPSTREAM: ExpansionUpgradeCardDef = {
   tags: ['pierce_pull', 'vacuum_lane', 'funnel'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 2.60 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +24%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。',
+    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 2.60 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +24%；但全局正向击退归零且单发产热 +8%（排除余烬/骤雨/裂口/断脊）。',
     playstyleShift: '打造自循环纵列串烧阵——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿享 +24% 增伤并重创槽内执潮者。',
-    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +12%，且不会牵引已停驻的远吐灰者。',
+    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +8%，且不会牵引已停驻的远吐灰者。',
     effects: [{
       kind: 'vacuum_slipstream_lane', minDistinctHits: 2, laneDurationSec: 2.6, laneWidthRoadUnits: 96,
       maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 124, bossInLaneDamageBonus: 0.24,
-      knockbackMultiplier: 0, heatPerShotMultiplier: 1.12,
+      knockbackMultiplier: 0, heatPerShotMultiplier: 1.08,
     }],
   },
   draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker'] },
@@ -1802,16 +1803,16 @@ export const BATCH3A_CARD_BY_ID: Readonly<Record<string, ExpansionUpgradeCardDef
 
 const SLAG_BLEED_COOLER: ExpansionUpgradeCardDef = {
   id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', category: 'chassis', archetype: 'thermal', rarity: 'common',
-  oneLiner: '回膛后停火0.15秒展灼缓带并增冷，开火散热85%',
+  oneLiner: '回膛后停火0.25秒展灼缓带并增冷，开火散热85%',
   tags: ['slag_bleed', 'ceasefire_cooling', 'heat_band'],
   ruleHook: {
     targetRule: 'heat_cycle', trigger: 'passive_threshold',
-    ruleChangeSummary: '非过热且有余热时，回膛后主动停火满 0.15 秒散热提至 185% 并在防线前 280 距展开全宽热浪灼带：每秒造成当前被动散热速率 × 1.5 的独立灼带伤害（上限 64 点/秒，随整备增伤缩放，45% 破甲）并附加 0.20 秒 32% 缓速（重甲抗性折抵）；交战开火、回膛与停火初段 0.15 秒散热降至 85%（与熔芯泄爆、窑压蓄爆膛、逆温淬冷芯、红线稳压阀、冷膛首弹互斥）。',
-    playstyleShift: '把边打边冷拆成双相节拍——先以高档火力把炮膛热量顶起，再主动松手停火 0.15 秒让炮口导热灼带加速泄热并烤化压线灰群。',
-    tradeoffSummary: '交战开火、回膛与停火前 0.15 秒被动散热降至 85% 令连射温升加速，零余热挂机无法白嫖灼带，且难以触及远端站桩灰者。',
+    ruleChangeSummary: '非过热且有余热时，回膛后主动停火满 0.25 秒散热提至 145% 并在防线前 280 距展开全宽热浪灼带：每秒造成当前被动散热速率 × 1.5 的独立灼带伤害（上限 64 点/秒，随整备增伤缩放，45% 破甲）并附加 0.20 秒 32% 缓速（重甲抗性折抵）；交战开火、回膛与停火初段 0.25 秒散热降至 85%（与熔芯泄爆、窑压蓄爆膛、逆温淬冷芯、红线稳压阀、冷膛首弹互斥）。',
+    playstyleShift: '把边打边冷拆成双相节拍——先以高档火力把炮膛热量顶起，再主动松手停火 0.25 秒让炮口导热灼带加速泄热并烤化压线灰群。',
+    tradeoffSummary: '交战开火、回膛与停火前 0.25 秒被动散热降至 85% 令连射温升加速，零余热挂机无法白嫖灼带，且难以触及远端站桩灰者。',
     effects: [{
-      kind: 'slag_bleed_heat_band', ceaseFireDelaySec: 0.15, bandDepthRoadUnits: 280,
-      firingCoolMultiplier: 0.85, ventingCoolMultiplier: 1.85,
+      kind: 'slag_bleed_heat_band', ceaseFireDelaySec: 0.25, bandDepthRoadUnits: 280,
+      firingCoolMultiplier: 0.85, ventingCoolMultiplier: 1.45,
       dpsPerCoolRate: 1.5, maxBandDps: 64, armorShred: 0.45, slowSpeedMultiplier: 0.68,
     }],
   },

@@ -137,10 +137,10 @@
 
 #### #25 `chassis-slag-bleed-cooler` — 沥渣导热管
 - **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: cooling_rule_override` ｜ `conflictsWithCardIds: ['chassis-overheat-blast', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-redline-governor', 'chassis-cold-bore-chamber']` ｜ `批次: Batch 3B（已实装）`
-- **它改变什么（25字）**：回膛后停火0.15秒展灼缓带并增冷，开火散热85%
-- **核心规则与精确数值**：非过热且存在余热时，射击回膛（`fireCooldown <= 0`）后主动停火满 0.15 秒被动散热提至 **185%** 并在防线前 **280 路距**全宽区域展开「热浪灼带」，对区内灰者造成每秒 `当前被动散热速率 × 1.50` 的独立灼带伤害（上限 **64 点/秒**，随整备增伤缩放，45% 破甲）并附加持续 0.20 秒（12 ticks）的 **32% 缓速**（`0.68x` 移速，重甲抗性折抵）；但交战阶段持续开火、回膛与停火后前 0.15 秒内被动散热降至 **85%**（潮间休整正常散热，且与 `#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#26 逆温淬冷芯`、`#22 红线稳压阀`、`#07 冷膛首弹` 双向互斥）。
-- **打法转向**：把「边打边散热」拆成鲜明的双相操作：先高档倾泻把热槽顶起，再刻意松手回膛停火 0.15 秒让炮口导热灼带加速泄热并把贴线灰群烤化拖慢。
-- **硬代价**：交战开火、回膛与停火初段 0.15 秒被动散热降至 85% 令连射温升加速，零余热挂机无法白嫖灼带，且 280 路距外远吐无法触及。
+- **它改变什么（25字）**：回膛后停火0.25秒展灼缓带并增冷，开火散热85%
+- **核心规则与精确数值**：非过热且存在余热时，射击回膛（`fireCooldown <= 0`）后主动停火满 0.25 秒被动散热提至 **145%** 并在防线前 **280 路距**全宽区域展开「热浪灼带」，对区内灰者造成每秒 `当前被动散热速率 × 1.50` 的独立灼带伤害（上限 **64 点/秒**，随整备增伤缩放，45% 破甲）并附加持续 0.20 秒（12 ticks）的 **32% 缓速**（`0.68x` 移速，重甲抗性折抵）；但交战阶段持续开火、回膛与停火后前 0.25 秒内被动散热降至 **85%**（潮间休整正常散热，且与 `#04 熔芯泄爆`、`#24 窑压蓄爆膛`、`#26 逆温淬冷芯`、`#22 红线稳压阀`、`#07 冷膛首弹` 双向互斥）。
+- **打法转向**：把「边打边散热」拆成鲜明的双相操作：先高档倾泻把热槽顶起，再刻意松手回膛停火 0.25 秒让炮口导热灼带加速泄热并把贴线灰群烤化拖慢。
+- **硬代价**：交战开火、回膛与停火初段 0.25 秒被动散热降至 85% 令连射温升加速，零余热挂机无法白嫖灼带，且 280 路距外远吐无法触及。
 
 #### #26 `chassis-cryo-inversion-core` — 逆温淬冷芯
 - **基础属性**：`category: chassis` ｜ `archetype: thermal` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: redline_window_override` ｜ `conflictsWithCardIds: ['chassis-redline-governor', 'chassis-cold-bore-chamber', 'chassis-overheat-blast', 'chassis-furnace-overpressure', 'survival-emergency-purge-shield', 'chassis-quench-discharge', 'chassis-slag-bleed-cooler']` ｜ `批次: Batch 3A（已实装）`
@@ -179,16 +179,16 @@
 #### #30 `ballistics-vacuum-slipstream` — 穿幕真空槽 ★ Batch 2B
 - **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2B（已实装）`
 - **它改变什么（25字）**：2穿开槽聚怪，槽内贯穿与执潮+24%伤；零击退增热
-- **核心规则与精确数值**：单发非跳弹弹体在同一次飞行（含 `tidereel` 去回程跨段按敌方 ID 去重）累计命中 ≥ 2 名不同灰者或命中执潮者时，沿其弹道段（最小保底延伸 180px）撕开持续 2.60 秒（156 ticks）、宽 96 路距的「负压真空槽」（同屏上限 3 条，超出覆盖最旧）：每帧将槽内 `y > TOP_ENGAGE_Y` 推进中（`vy > 0` 且未麻痹）的非执潮者（跳过停驻远吐、贴墙近战与 `#44` 麻痹目标防横向叠怪）按 124 路距/秒（`1.55 px/tick × (1 - 0.5 × kbResist)`，严守公路边界与 Commit B v11 `preMoveXScratch` 4px 横移上限）横向牵引向弹道中轴；槽内执潮者及已贯穿目标（`piercedCount >= 1`）所受非跳弹主炮直伤 +24%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。
+- **核心规则与精确数值**：单发非跳弹弹体在同一次飞行（含 `tidereel` 去回程跨段按敌方 ID 去重）累计命中 ≥ 2 名不同灰者或命中执潮者时，沿其弹道段（最小保底延伸 180px）撕开持续 2.60 秒（156 ticks）、宽 96 路距的「负压真空槽」（同屏上限 3 条，超出覆盖最旧）：每帧将槽内 `y > TOP_ENGAGE_Y` 推进中（`vy > 0` 且未麻痹）的非执潮者（跳过停驻远吐、贴墙近战与 `#44` 麻痹目标防横向叠怪）按 124 路距/秒（`1.55 px/tick × (1 - 0.5 × kbResist)`，严守公路边界与 Commit B v11 `preMoveXScratch` 4px 横移上限）横向牵引向弹道中轴；槽内执潮者及已贯穿目标（`piercedCount >= 1`）所受非跳弹主炮直伤 +24%；但全局正向击退归零且单发产热 +8%（排除余烬/骤雨/裂口/断脊）。
 - **打法转向**：打造自循环「排队串烧机」——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成笔直长龙，下一发顺着同一根中轴线一穿到底享 +24% 增伤并重创槽内执潮者。
-- **硬代价**：彻底丧失正向击退救场能力且单发多吃 12% 产热，且无法牵引已停驻的远吐灰者。
+- **硬代价**：彻底丧失正向击退救场能力且单发多吃 8% 产热，且无法牵引已停驻的远吐灰者。
 
 #### #31 `ballistics-casing-bypass` — 破壳穿芯弹 ★ Batch 2A
 - **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: relic` ｜ `minTide: 5` ｜ `powerBudget: 7` ｜ `excludedTurrets: ['cinderlob']` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['tide-armor-salvage-bounty']` ｜ `批次: Batch 2A（已实装）`
-- **它改变什么（26字）**：高档/贯穿透盾48%+25%破甲常怪84%，低档满伤
-- **核心规则与精确数值**：主炮非跳弹直击与回旋（排除 `cinderlob`、`#05` 跳弹与哨炮）在 **高档位（`2/3 档`）或已贯穿命中（`piercedCount >= 1`）** 时切入穿芯态：附加 **+25% 破甲**，命中常规带护盾灰者（含熔甲重灰、灰巢重母与执潮者护盾期，`shieldBlocksPierce !== true`）时 **48%** 伤害无视护盾与护盾减伤直接扣除本体 HP（发出 `HitEvent.bypassedShield = true`；执潮者仍严格遵守换相锁血阈值与无敌帧），其余 52% 正常结算护盾；命中**阻穿塔盾目标**（`shieldBlocksPierce === true`，如 `#7 炉盾前卫`、`E2 炉盾堡垒`）时透盾比例减半至 **24%** 且透盾直伤额外受当前护盾减伤 `(1 - effectiveShieldDr)` 折减（其余 76% 正常结算护盾，与 `#46` 削盾减伤协同生效）；仅在穿芯态激活时，命中**无盾常规灰者**（`!(shield > 0 || maxShield > 0 || armor > 0 || isBoss || archetype === 'armored' || (baseHardness ?? hardness) >= 0.70)`）直伤降至 **84%**（重甲、高硬 `#12 焦炉撞角`、破盾 `#11 灰巢重母`、带盾与执潮者免受降伤），而在 `0/1 档` 首击（未贯穿）时关闭穿芯，对无盾常规灰者保持 **100% 满伤**（焦区与 `#05` 跳弹不受影响），并与 `#17 破甲熔炉` 双向抽牌互斥（代码保留 `suppressShieldBreakTriggers: true` 防御兜底）。
+- **它改变什么（24字）**：高档/贯穿透盾48%常怪84%增热6%，低档满伤
+- **核心规则与精确数值**：主炮非跳弹直击与回旋（排除 `cinderlob`、`#05` 跳弹与哨炮）在 **高档位（`2/3 档`）或已贯穿命中（`piercedCount >= 1`）** 时切入穿芯态：附加 **+25% 破甲**，命中常规带护盾灰者（含熔甲重灰、灰巢重母与执潮者护盾期，`shieldBlocksPierce !== true`）时 **48%** 伤害无视护盾与护盾减伤直接扣除本体 HP（发出 `HitEvent.bypassedShield = true`；执潮者仍严格遵守换相锁血阈值与无敌帧），其余 52% 正常结算护盾；命中**阻穿塔盾目标**（`shieldBlocksPierce === true`，如 `#7 炉盾前卫`、`E2 炉盾堡垒`）时透盾比例减半至 **24%** 且透盾直伤额外受当前护盾减伤 `(1 - effectiveShieldDr)` 折减（其余 76% 正常结算护盾，与 `#46` 削盾减伤协同生效）；仅在穿芯态激活时，命中**无盾常规灰者**（`!(shield > 0 || maxShield > 0 || armor > 0 || isBoss || archetype === 'armored' || (baseHardness ?? hardness) >= 0.70)`）直伤降至 **84%**（重甲、高硬 `#12 焦炉撞角`、破盾 `#11 灰巢重母`、带盾与执潮者免受降伤），而在 `0/1 档` 首击（未贯穿）时关闭穿芯，对无盾常规灰者保持 **100% 满伤**（焦区与 `#05` 跳弹不受影响）；全局主炮单发产热 **+6%**（×1.06），并与 `#17 破甲熔炉` 双向抽牌互斥（代码保留 `suppressShieldBreakTriggers: true` 防御兜底）。
 - **打法转向**：在「0/1 档首击满伤清群」与「2/3 档或贯穿切穿芯态透盾点杀 T5+ 熔甲重灰、炉盾前卫与执潮者护盾期」间主动换档切态。
-- **硬代价**：切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 84%，且与破甲熔炉互斥（与 `#17 破甲熔炉` 双向抽牌互斥），要求玩家按目标类型在低档清群与高档穿芯间切换。
+- **硬代价**：切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 84%，全程单发产热 +6% 且与破甲熔炉互斥（与 `#17 破甲熔炉` 双向抽牌互斥），要求玩家按目标类型在低档清群与高档穿芯间切换。
 
 #### #32 `chassis-choke-bore-sabot` — 缩膛收束套
 - **基础属性**：`category: chassis` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 1` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel']` ｜ `exclusiveGroup: projectile_geometry_override` ｜ `conflictsWithCardIds: ['chassis-charge-capacitor']` ｜ `批次: Batch 3B（已实装）`
@@ -233,10 +233,10 @@
 
 #### #37 `ballistics-scorch-fuel-air` — 焦域油气爆 ★ Batch 2A
 - **基础属性**：`category: ballistics` ｜ `archetype: blast` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `requiresBurnSource: true` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2A（已实装）`
-- **它改变什么（26字）**：命中焦区引爆油气并吞噬，迫炮引爆不留新火，产热+8%
-- **核心规则与精确数值**：仅在具备焦区来源（炮台固有 `burnDurationSec > 0` 如 `cinderlob`，或已持有 `#36 埋信引燃栓` / `#57 震雷地桩`）时进入抽牌池（彻底杜绝无焦区废卡陷阱）。当主炮非哨炮、非跳弹直击/回旋命中处于已预热 ≥ 0.25 秒（15 ticks，防同帧自爆）焦区（`BurnZone`）内的灰者，或余烬迫炮新落点覆盖已预热焦区时，立即确定性引爆最旧（`id` 最小）一片重叠焦区并吞噬移除（**迫炮引爆焦区时不留新火区**；单次命中/起爆至多 1 爆、同帧上限 2 爆、同目标 0.25 秒受爆间隔）：以 `min(焦区半径 × 1.45, 165 px)` 炸出 `min(焦区剩余总灼烧伤 × 3.00 + min(73 × flatFrac, 剩余总灼烧伤 × capMult), min(200, max(95, 整轮基伤 × 2.4))) × (1 + 整备增伤)` 爆破伤害（非迫炮 `flatFrac = 余时比例, capMult = 2.5` 防 1 帧残火炸满额；`delayed_mortar` 迫炮保底 `flatFrac = max(0.70, 余时比例), capMult = 8.0` 确保 0.86s–1.33s 二发稳健净收益；基础伤上限 95–200 且随整备增伤缩放，60% 破甲、非暴击、`shrapnelDepth = 2`）；全局主炮单发产热 +8%（×1.08），迫炮常态主爆半径微降至 `0.95x`（满足系统组 `validate.ts <= 0.95` 守卫）。
+- **它改变什么（26字）**：命中焦区引爆油气并吞噬，迫炮引爆不留新火，产热+5%
+- **核心规则与精确数值**：仅在具备焦区来源（炮台固有 `burnDurationSec > 0` 如 `cinderlob`，或已持有 `#36 埋信引燃栓` / `#57 震雷地桩`）时进入抽牌池（彻底杜绝无焦区废卡陷阱）。当主炮非哨炮、非跳弹直击/回旋命中处于已预热 ≥ 0.25 秒（15 ticks，防同帧自爆）焦区（`BurnZone`）内的灰者，或余烬迫炮新落点覆盖已预热焦区时，立即确定性引爆最旧（`id` 最小）一片重叠焦区并吞噬移除（**迫炮引爆焦区时不留新火区**；单次命中/起爆至多 1 爆、同帧上限 2 爆、同目标 0.25 秒受爆间隔）：以 `min(焦区半径 × 1.45, 165 px)` 炸出 `min(焦区剩余总灼烧伤 × 3.00 + min(73 × flatFrac, 剩余总灼烧伤 × capMult), min(200, max(95, 整轮基伤 × 2.4))) × (1 + 整备增伤)` 爆破伤害（非迫炮 `flatFrac = 余时比例, capMult = 2.5` 防 1 帧残火炸满额；`delayed_mortar` 迫炮保底 `flatFrac = max(0.70, 余时比例), capMult = 8.0` 确保 0.86s–1.33s 二发稳健净收益；基础伤上限 95–200 且随整备增伤缩放，60% 破甲、非暴击、`shrapnelDepth = 2`）；全局主炮单发产热 +5%（×1.05），迫炮常态主爆半径微降至 `0.95x`（满足系统组 `validate.ts <= 0.95` 守卫）。
 - **打法转向**：把「留地焦区慢烤」升级为「先铺火、立刻点爆清屏、再重新铺火」的瞬时高爆节拍连招，迫炮引爆焦区时不留新火区形成明确代价取舍。
-- **硬代价**：扩爆会立刻吞噬焦区且迫炮引爆焦区时不留新火区，并全程多交 8% 产热税、迫炮常态爆径 95%。
+- **硬代价**：扩爆会立刻吞噬焦区且迫炮引爆焦区时不留新火区，并全程多交 5% 产热税、迫炮常态爆径 95%。
 
 #### #38 `ballistics-resonance-crater` — 同点共振坑 ★ Batch 2B
 - **基础属性**：`category: ballistics` ｜ `archetype: blast` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 5` ｜ `excludedTurrets: ['mawbore', 'ashrain', 'cinderlob']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2B（已实装）`

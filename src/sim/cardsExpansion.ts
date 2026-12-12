@@ -4388,7 +4388,7 @@ export function stepTurretPostFireExpansion(
     }
   }
 
-  // #25 沥渣导热管: deploy defense-line heat band while cooling with non-zero heat after >= 0.15s cease-fire
+  // #25 沥渣导热管: deploy defense-line heat band while cooling with non-zero heat after >= 0.25s cease-fire
   if (em.hasSlagBleedCooler === true) {
     stepSlagBleedHeatBand(
       state,

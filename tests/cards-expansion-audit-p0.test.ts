@@ -278,7 +278,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
     sim.tide = 3;
     expect(applyUpgradeCard(sim, 'ballistics-ember-detonator')).toBe(true);
     expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
-    expect(sim.turret.spec.heatPerShot).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot * 1.08, 4);
+    expect(sim.turret.spec.heatPerShot).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot * 1.05, 4);
 
     const victim = makeTestAsher({ id: 401, x: TURRET_X, y: TURRET_Y - 70, hp: 5000, maxHp: 5000 });
     sim.ashers.push(victim);
@@ -2624,7 +2624,7 @@ describe('6-Category Quality Audit (af80be28) 5-Defect Red-to-Green Fix Suite', 
     const sceneSrc = readFileSync(resolve(process.cwd(), 'src/game/AshtideScene.ts'), 'utf8');
     expect(sceneSrc).toContain('hasActivePainShackle(this.sim)');
     expect(sceneSrc).not.toContain('includes its +10% heat tax');
-    expect(sceneSrc).toContain('includes its +8% heat tax');
+    expect(sceneSrc).toContain('includes its +5% heat tax');
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc).not.toContain('每跳电弧造成税前无直伤税触发基伤');
     expect(doc).toContain('每跳电弧造成仅抵消本卡直伤税触发基伤');
@@ -3473,7 +3473,7 @@ describe('Strict 6-Cat Audit (7e5e8190 · a50952f Post-4J) F1–F9 Red-to-Green 
       expect(eff37.remainingBurnDamageRatio).toBe(3.0);
       expect(eff37.flatBonusDamage).toBe(73);
       expect(eff37.minDamageCap).toBe(200);
-      expect(eff37.heatPerShotMultiplier).toBe(1.08);
+      expect(eff37.heatPerShotMultiplier).toBe(1.05);
     }
     const probeFuelAir = (tuningBonus: number): number => {
       const s = createSimState(75051, {
@@ -4047,7 +4047,7 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
     if (eff30.kind === 'vacuum_slipstream_lane') {
       expect(eff30.minDistinctHits).toBe(2);
-      expect(eff30.heatPerShotMultiplier).toBe(1.12);
+      expect(eff30.heatPerShotMultiplier).toBe(1.08);
     }
     const s30 = createSimState(95003, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
@@ -4174,7 +4174,7 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
     if (eff30.kind === 'vacuum_slipstream_lane') {
       expect(eff30.pullSpeedRoadUnitsPerSec).toBe(124);
-      expect(eff30.heatPerShotMultiplier).toBe(1.12);
+      expect(eff30.heatPerShotMultiplier).toBe(1.08);
     }
 
     const s = createSimState(97001, {
@@ -4258,7 +4258,7 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.flatBonusDamage).toBe(73);
       expect(eff37.remainingBurnDamageRatio).toBe(3.0);
-      expect(eff37.heatPerShotMultiplier).toBe(1.08);
+      expect(eff37.heatPerShotMultiplier).toBe(1.05);
     }
 
     const s = createSimState(97030, {
@@ -4813,7 +4813,7 @@ describe('Post-19afadb 6-Cat Audit (b60a1f9a) P1-1..6 Red-to-Green Suite', () =>
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.remainingBurnDamageRatio).toBeCloseTo(3.0, 6);
       expect(eff37.flatBonusDamage).toBe(73);
-      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
+      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.05, 6);
       expect(eff37.mortarBlastRadiusMultiplier).toBeCloseTo(0.95, 6);
       expect(eff37.minDamageCap).toBe(200);
     }
@@ -5514,8 +5514,8 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
       expect(eff37.remainingBurnDamageRatio).toBeCloseTo(3.0, 6);
       expect(eff37.flatBonusDamage).toBe(73);
       expect(eff37.minDamageCap).toBe(200);
-      // Cross-team lock preserved
-      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
+      // Post-#423 unlocked Q10Q heat tax
+      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.05, 6);
       expect(eff37.mortarBlastRadiusMultiplier).toBeCloseTo(0.95, 6);
     }
 
@@ -6069,7 +6069,7 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
       expect(eff37.minDamageCap).toBe(200);
       expect(eff37.maxBaseDamageCapMult).toBeCloseTo(2.4, 6);
       expect(eff37.armorShred).toBeCloseTo(0.6, 6);
-      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
+      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.05, 6);
       expect(eff37.mortarBlastRadiusMultiplier).toBeCloseTo(0.95, 6);
     }
 

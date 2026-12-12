@@ -1018,8 +1018,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.tide = 3;
     expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
 
-    // Hard Tradeoff 1: global heatPerShot × 1.08
-    expect(sim.turret.spec.heatPerShot).toBeCloseTo(10 * 1.08, 4);
+    // Hard Tradeoff 1: global heatPerShot × 1.05
+    expect(sim.turret.spec.heatPerShot).toBeCloseTo(10 * 1.05, 4);
 
     // 1. Arming grace (< 15 ticks): fresh BurnZone MUST NOT detonate on direct hit!
     const target = makeTestAsher({ id: 371, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 });
