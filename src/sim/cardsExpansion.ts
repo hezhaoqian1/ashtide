@@ -2886,6 +2886,16 @@ export function stepExpansionTickTimers(state: SimState): void {
   ) {
     em.bulkheadInvulnTicksLeft = 0;
   }
+  if (
+    em.hasKilnDraftBellows === true &&
+    em.kilnDraftActiveTicks !== undefined &&
+    !Number.isFinite(em.kilnDraftActiveTicks)
+  ) {
+    em.kilnDraftActiveTicks = 0;
+    if ((em.kilnDraftCooldownTicks ?? 0) <= 0 || !Number.isFinite(em.kilnDraftCooldownTicks ?? 0)) {
+      em.kilnDraftCooldownTicks = getSafeKilnDraftIntervalTicks(em);
+    }
+  }
 
   if (state.phase !== 'combat') {
     return;
@@ -3528,8 +3538,10 @@ export function computeExpansionShotMods(
     const minShots = em.gearshiftMinShots ?? 1;
     const maxShots = em.gearshiftMaxShots ?? 4;
     const shotsUsed = em.gearshiftSurgeShotsUsed ?? 0;
-    const spanTicks = em.gearshiftSurgeWindowTicks ?? 0;
-    const expireTicks = em.gearshiftSurgeExpireTicks ?? 0;
+    const rawSpan = em.gearshiftSurgeWindowTicks;
+    const spanTicks = typeof rawSpan === 'number' && Number.isFinite(rawSpan) ? rawSpan : 0;
+    const rawExpire = em.gearshiftSurgeExpireTicks;
+    const expireTicks = typeof rawExpire === 'number' && Number.isFinite(rawExpire) ? rawExpire : 0;
     const surgeApplies =
       em.gearshiftSurgeActive === true &&
       expireTicks > 0 &&
@@ -4101,15 +4113,12 @@ export function stepTurretPostFireExpansion(
   // #21 换档脉涌: surge span decay & stale-tier counter
   if (em.hasGearshiftSurge === true && state.phase === 'combat') {
     if (em.gearshiftSurgeActive === true) {
-      const nextSpan = Math.max(0, Math.trunc(em.gearshiftSurgeWindowTicks ?? 0) - 1);
+      const nextSpan = decrementExpansionEffectTimer(em.gearshiftSurgeWindowTicks);
       em.gearshiftSurgeWindowTicks = nextSpan;
       if (firedThisTick) {
         em.gearshiftSurgeExpireTicks = GEARSHIFT_EXPIRE_TICKS;
       } else {
-        em.gearshiftSurgeExpireTicks = Math.max(
-          0,
-          Math.trunc(em.gearshiftSurgeExpireTicks ?? 0) - 1,
-        );
+        em.gearshiftSurgeExpireTicks = decrementExpansionEffectTimer(em.gearshiftSurgeExpireTicks);
       }
       const minShots = em.gearshiftMinShots ?? 1;
       const maxShots = em.gearshiftMaxShots ?? 4;
@@ -6178,8 +6187,7 @@ export function onMainHitAsherExpansion(
     }
     // #27 灰窑鼓风潮: during active kiln draft wind, main non-ricochet hit applies max non-stacking 2.0s scorch burn
     if (
-      em.hasKilnDraftBellows === true &&
-      (em.kilnDraftActiveTicks ?? 0) > 0 &&
+      isKilnDraftWindActive(em) &&
       state.phase === 'combat' &&
       isAsherEngageable(asher, state.tick) &&
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
@@ -7009,15 +7017,15 @@ export function stepDeployablesExpansion(
     }
 
     if (d.kind === 'gravity_barricade') {
-      if (d.hp <= 0) {
+      if (!Number.isFinite(d.hp) || d.hp <= 0) {
         if (detonateGravityBarricade(state, em, d, events, callbacks)) {
           anyAsherKilled = true;
         }
         continue;
       }
       if (d.createdAtTick !== state.tick) {
-        if (d.actionCooldownTicks > 0) {
-          d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
+        if (d.actionCooldownTicks !== 0) {
+          d.actionCooldownTicks = decrementExpansionCooldownCounter(d.actionCooldownTicks, 60 * TICK_RATE);
         }
         if (d.actionCooldownTicks <= 0) {
           const chewDmg = computeGravityBarricadeChewDamage(state, d);
@@ -9786,13 +9794,20 @@ function stepThermalShieldCapacitorRecharge(
   if (usedRegen >= maxRegenPerTide - 1e-9) {
     return;
   }
+  const defaultIntervalTicks = Math.max(1, Math.round(THERMAL_SHIELD_CFG.periodicIntervalSec * TICK_RATE));
   const intervalTicks = Math.max(
     1,
     Math.trunc(
-      em.thermalShieldIntervalTicks ?? Math.round(THERMAL_SHIELD_CFG.periodicIntervalSec * TICK_RATE),
+      sanitizeFinite(
+        em.thermalShieldIntervalTicks ?? defaultIntervalTicks,
+        defaultIntervalTicks,
+        1,
+        600 * TICK_RATE,
+      ),
     ),
   );
-  const nextTimer = Math.max(0, Math.trunc(em.thermalShieldTimerTicks ?? 0)) + 1;
+  const safeTimer = Math.trunc(sanitizeFinite(em.thermalShieldTimerTicks ?? 0, 0, 0, 600 * TICK_RATE));
+  const nextTimer = safeTimer + 1;
   if (nextTimer < intervalTicks) {
     em.thermalShieldTimerTicks = nextTimer;
     return;
@@ -9862,11 +9877,22 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     0,
     1_000_000,
   );
+  const defaultMaxCancels = THERMAL_SHIELD_CFG.maxOverheatCancelsPerTide ?? 2;
   const maxCancels = Math.max(
     0,
-    Math.trunc(em.thermalShieldMaxCancelsPerTide ?? THERMAL_SHIELD_CFG.maxOverheatCancelsPerTide ?? 2),
+    Math.trunc(
+      sanitizeFinite(
+        em.thermalShieldMaxCancelsPerTide ?? defaultMaxCancels,
+        defaultMaxCancels,
+        0,
+        100,
+      ),
+    ),
   );
-  const cancelsUsed = Math.max(0, Math.trunc(em.thermalShieldCancelsUsedInTide ?? 0));
+  const cancelsUsed = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(em.thermalShieldCancelsUsedInTide ?? 0, 0, 0, 1000)),
+  );
   if (consumed >= threshold - 1e-9 && cancelsUsed < maxCancels) {
     em.thermalShieldCancelsUsedInTide = cancelsUsed + 1;
     const maxHeat = sanitizeFinite(
@@ -10273,18 +10299,18 @@ function stepGravityBarricadeRebuilds(
   em: ExpansionCardModifiers,
   events: SimEvent[],
 ): void {
-  const leftCd = Math.max(0, Math.trunc(em.gravityBarricadeLeftRebuildTicks ?? 0));
-  if (leftCd > 0) {
-    const nextLeft = leftCd - 1;
+  const rawLeft = em.gravityBarricadeLeftRebuildTicks;
+  if (rawLeft !== undefined && rawLeft !== 0) {
+    const nextLeft = decrementExpansionCooldownCounter(rawLeft, 60 * TICK_RATE);
     if (nextLeft <= 0) {
       em.gravityBarricadeLeftRebuildTicks = spawnGravityBarricadeSlot(state, -1, events) ? 0 : 1;
     } else {
       em.gravityBarricadeLeftRebuildTicks = nextLeft;
     }
   }
-  const rightCd = Math.max(0, Math.trunc(em.gravityBarricadeRightRebuildTicks ?? 0));
-  if (rightCd > 0) {
-    const nextRight = rightCd - 1;
+  const rawRight = em.gravityBarricadeRightRebuildTicks;
+  if (rawRight !== undefined && rawRight !== 0) {
+    const nextRight = decrementExpansionCooldownCounter(rawRight, 60 * TICK_RATE);
     if (nextRight <= 0) {
       em.gravityBarricadeRightRebuildTicks = spawnGravityBarricadeSlot(state, 1, events) ? 0 : 1;
     } else {
@@ -10325,7 +10351,11 @@ function applyGravityBarricadeFieldSlow(
     const dy = a.y - barricade.y;
     const reach = slowRadiusPx + a.radius;
     if (dx * dx + dy * dy <= reach * reach + 1e-9) {
-      const prevTicks = a.barricadeSlowTicksLeft ?? 0;
+      const rawPrevBar = a.barricadeSlowTicksLeft;
+      const prevTicks =
+        typeof rawPrevBar === 'number' && Number.isFinite(rawPrevBar) && rawPrevBar > 0
+          ? Math.trunc(rawPrevBar)
+          : 0;
       a.barricadeSlowTicksLeft = Math.max(prevTicks, 2);
       a.barricadeSlowSpeedMult =
         prevTicks > 0 && Number.isFinite(a.barricadeSlowSpeedMult)
@@ -10422,9 +10452,17 @@ function detonateGravityBarricade(
     eventSpan: events.length - eventsStart,
   });
   if (em !== undefined && em.hasGravityBarricadeRig === true) {
+    const defaultRebuildTicks = Math.max(1, Math.round(GRAVITY_BARRICADE_CFG.rebuildSec * TICK_RATE));
     const rebuildTicks = Math.max(
       1,
-      Math.trunc(em.gravityBarricadeRebuildTicks ?? Math.round(GRAVITY_BARRICADE_CFG.rebuildSec * TICK_RATE)),
+      Math.trunc(
+        sanitizeFinite(
+          em.gravityBarricadeRebuildTicks ?? defaultRebuildTicks,
+          defaultRebuildTicks,
+          1,
+          60 * TICK_RATE,
+        ),
+      ),
     );
     if (slotSide === -1) {
       em.gravityBarricadeLeftRebuildTicks = rebuildTicks;
@@ -10492,7 +10530,7 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
     let targetPullX = centerX;
     for (let j = 0; j < deployables.length; j += 1) {
       const d = deployables[j]!;
-      if (d.kind !== 'gravity_barricade' || d.hp <= 0) {
+      if (d.kind !== 'gravity_barricade' || !Number.isFinite(d.hp) || d.hp <= 0) {
         continue;
       }
       const dx = a.x - d.x;
@@ -10549,6 +10587,21 @@ function getOrInitFilaments(state: SimState): ElectricFilament[] {
   return state.filaments;
 }
 
+function getSafeKilnDraftIntervalTicks(em: ExpansionCardModifiers): number {
+  const defaultIntervalTicks = Math.max(1, Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE));
+  return Math.max(
+    1,
+    Math.trunc(
+      sanitizeFinite(
+        em.kilnDraftIntervalTicks ?? defaultIntervalTicks,
+        defaultIntervalTicks,
+        1,
+        300 * TICK_RATE,
+      ),
+    ),
+  );
+}
+
 function resetBatch4ACombatState(
   state: SimState,
   em: ExpansionCardModifiers,
@@ -10556,10 +10609,7 @@ function resetBatch4ACombatState(
 ): void {
   if (em.hasKilnDraftBellows === true) {
     em.kilnDraftActiveTicks = 0;
-    em.kilnDraftCooldownTicks = Math.max(
-      1,
-      Math.trunc(em.kilnDraftIntervalTicks ?? Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE)),
-    );
+    em.kilnDraftCooldownTicks = getSafeKilnDraftIntervalTicks(em);
   }
   if (em.hasTwinBeamFilament === true) {
     em.filamentLastHitX = 0;
@@ -10592,6 +10642,14 @@ function resetBatch4ACombatState(
   }
 }
 
+function isKilnDraftWindActive(em: ExpansionCardModifiers | undefined): boolean {
+  if (em === undefined || em.hasKilnDraftBellows !== true) {
+    return false;
+  }
+  const raw = em.kilnDraftActiveTicks;
+  return typeof raw === 'number' && Number.isFinite(raw) && Math.trunc(raw) > 0;
+}
+
 export function stepKilnDraftBellowsExpansion(
   state: SimState,
   events: SimEvent[],
@@ -10600,15 +10658,21 @@ export function stepKilnDraftBellowsExpansion(
   if (em === undefined || em.hasKilnDraftBellows !== true || state.phase !== 'combat') {
     return;
   }
-  const activeTicks = Math.max(0, Math.trunc(em.kilnDraftActiveTicks ?? 0));
+  const safeInterval = getSafeKilnDraftIntervalTicks(em);
+  const rawActive = em.kilnDraftActiveTicks;
+  if (rawActive !== undefined && !Number.isFinite(rawActive)) {
+    em.kilnDraftActiveTicks = 0;
+    if ((em.kilnDraftCooldownTicks ?? 0) <= 0 || !Number.isFinite(em.kilnDraftCooldownTicks ?? 0)) {
+      em.kilnDraftCooldownTicks = safeInterval;
+    }
+    return;
+  }
+  const activeTicks = rawActive !== undefined && rawActive > 0 ? Math.trunc(rawActive) : 0;
   if (activeTicks > 0) {
-    const nextActive = activeTicks - 1;
+    const nextActive = decrementExpansionEffectTimer(rawActive, 120 * TICK_RATE);
     em.kilnDraftActiveTicks = nextActive;
     if (nextActive <= 0) {
-      em.kilnDraftCooldownTicks = Math.max(
-        1,
-        Math.trunc(em.kilnDraftIntervalTicks ?? Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE)),
-      );
+      em.kilnDraftCooldownTicks = safeInterval;
       events.push({
         type: 'kiln_draft_wind',
         tick: state.tick,
@@ -10618,15 +10682,33 @@ export function stepKilnDraftBellowsExpansion(
     }
     return;
   }
-  const cd = Math.max(
-    0,
-    Math.trunc(em.kilnDraftCooldownTicks ?? Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE)),
-  );
-  const nextCd = Math.max(0, cd - 1);
+  if (rawActive !== undefined && rawActive !== 0) {
+    em.kilnDraftActiveTicks = 0;
+    if (rawActive > 0) {
+      if ((em.kilnDraftCooldownTicks ?? 0) <= 0 || !Number.isFinite(em.kilnDraftCooldownTicks ?? 0)) {
+        em.kilnDraftCooldownTicks = safeInterval;
+      }
+      return;
+    }
+  }
+  const rawCd = em.kilnDraftCooldownTicks;
+  const cdMaxTicks = Math.max(safeInterval, 60 * TICK_RATE);
+  const nextCd =
+    rawCd === undefined || Number.isNaN(rawCd)
+      ? Math.max(0, safeInterval - 1)
+      : decrementExpansionCooldownCounter(rawCd, cdMaxTicks);
   if (nextCd <= 0) {
+    const defaultDurTicks = Math.max(1, Math.round(KILN_DRAFT_CFG.durationSec * TICK_RATE));
     const dur = Math.max(
       1,
-      Math.trunc(em.kilnDraftDurationTicks ?? Math.round(KILN_DRAFT_CFG.durationSec * TICK_RATE)),
+      Math.trunc(
+        sanitizeFinite(
+          em.kilnDraftDurationTicks ?? defaultDurTicks,
+          defaultDurTicks,
+          1,
+          120 * TICK_RATE,
+        ),
+      ),
     );
     em.kilnDraftCooldownTicks = 0;
     em.kilnDraftActiveTicks = dur;
@@ -10644,16 +10726,14 @@ export function stepKilnDraftBellowsExpansion(
 export function getKilnDraftForcedHeatPerSecExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (
-    em === undefined ||
-    em.hasKilnDraftBellows !== true ||
+    !isKilnDraftWindActive(em) ||
     state.phase !== 'combat' ||
-    state.turret.overheated ||
-    (em.kilnDraftActiveTicks ?? 0) <= 0
+    state.turret.overheated
   ) {
     return 0;
   }
   return sanitizeFinite(
-    em.kilnDraftForcedHeatPerSec ?? KILN_DRAFT_CFG.forcedHeatPerSec,
+    em!.kilnDraftForcedHeatPerSec ?? KILN_DRAFT_CFG.forcedHeatPerSec,
     KILN_DRAFT_CFG.forcedHeatPerSec,
     0,
     200,
@@ -10663,16 +10743,14 @@ export function getKilnDraftForcedHeatPerSecExpansion(state: SimState): number {
 export function getKilnDraftNonBossSpeedMultExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (
-    em === undefined ||
-    em.hasKilnDraftBellows !== true ||
-    state.phase !== 'combat' ||
-    (em.kilnDraftActiveTicks ?? 0) <= 0
+    !isKilnDraftWindActive(em) ||
+    state.phase !== 'combat'
   ) {
     return 1;
   }
   return clamp(
     sanitizeFinite(
-      em.kilnDraftEnemySpeedMult ?? KILN_DRAFT_CFG.enemySpeedMultiplier,
+      em!.kilnDraftEnemySpeedMult ?? KILN_DRAFT_CFG.enemySpeedMultiplier,
       KILN_DRAFT_CFG.enemySpeedMultiplier,
       0.5,
       3,
@@ -10685,15 +10763,13 @@ export function getKilnDraftNonBossSpeedMultExpansion(state: SimState): number {
 export function getKilnDraftCritMultBonusExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (
-    em === undefined ||
-    em.hasKilnDraftBellows !== true ||
-    state.phase !== 'combat' ||
-    (em.kilnDraftActiveTicks ?? 0) <= 0
+    !isKilnDraftWindActive(em) ||
+    state.phase !== 'combat'
   ) {
     return 0;
   }
   return sanitizeFinite(
-    em.kilnDraftCritMultBonus ?? KILN_DRAFT_CFG.critMultiplierBonus,
+    em!.kilnDraftCritMultBonus ?? KILN_DRAFT_CFG.critMultiplierBonus,
     KILN_DRAFT_CFG.critMultiplierBonus,
     0,
     5,
@@ -10710,9 +10786,17 @@ function applyKilnDraftBurnOnHit(
     sanitizeFinite(em.kilnDraftBurnDps ?? KILN_DRAFT_CFG.burnDps, KILN_DRAFT_CFG.burnDps, 0, 10_000) *
       tuningMult,
   );
+  const defaultBurnTicks = Math.max(1, Math.round(KILN_DRAFT_CFG.burnDurationSec * TICK_RATE));
   const burnTicks = Math.max(
     1,
-    Math.trunc(em.kilnDraftBurnDurationTicks ?? Math.round(KILN_DRAFT_CFG.burnDurationSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.kilnDraftBurnDurationTicks ?? defaultBurnTicks,
+        defaultBurnTicks,
+        1,
+        60 * TICK_RATE,
+      ),
+    ),
   );
   const burnShred = clamp(
     sanitizeFinite(em.kilnDraftBurnArmorShred ?? KILN_DRAFT_CFG.burnArmorShred, KILN_DRAFT_CFG.burnArmorShred, 0, 1),
@@ -10722,7 +10806,11 @@ function applyKilnDraftBurnOnHit(
   if (!(burnDps > 0)) {
     return;
   }
-  const curTicks = Math.max(0, Math.trunc(target.scorchBurnTicksLeft ?? 0));
+  const rawCurTicks = target.scorchBurnTicksLeft;
+  const curTicks =
+    typeof rawCurTicks === 'number' && Number.isFinite(rawCurTicks) && rawCurTicks > 0
+      ? Math.trunc(rawCurTicks)
+      : 0;
   const curDps = sanitizeFinite(target.scorchBurnDps ?? 0, 0, 0, 1_000_000);
   if (curTicks <= 0 || burnDps > curDps + 1e-9) {
     target.scorchBurnDps = burnDps;
@@ -11155,9 +11243,17 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   if (refTick < 0) {
     return 1;
   }
+  const defaultWinTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE));
   const windowTicks = Math.max(
     1,
-    Math.trunc(em.filamentWindowTicks ?? Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.filamentWindowTicks ?? defaultWinTicks,
+        defaultWinTicks,
+        1,
+        60 * TICK_RATE,
+      ),
+    ),
   );
   if (state.tick - refTick > windowTicks) {
     return 1;
@@ -11194,9 +11290,17 @@ function handleTwinBeamFilamentHit(
   if (passKey === 0 && lastTick === state.tick) {
     return;
   }
+  const defaultWinTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE));
   const windowTicks = Math.max(
     1,
-    Math.trunc(em.filamentWindowTicks ?? Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.filamentWindowTicks ?? defaultWinTicks,
+        defaultWinTicks,
+        1,
+        60 * TICK_RATE,
+      ),
+    ),
   );
   const minDistPx =
     sanitizeFinite(
@@ -11224,7 +11328,12 @@ function handleTwinBeamFilamentHit(
       penalized = true;
     } else if (distSq <= maxDistPx * maxDistPx + 1e-9) {
       const filaments = getOrInitFilaments(state);
-      const maxActive = Math.max(1, Math.min(12, Math.trunc(em.filamentMaxActive ?? TWIN_BEAM_CFG.maxActive)));
+      const maxActive = Math.max(
+        1,
+        Math.trunc(
+          sanitizeFinite(em.filamentMaxActive ?? TWIN_BEAM_CFG.maxActive, TWIN_BEAM_CFG.maxActive, 1, 12),
+        ),
+      );
       while (filaments.length >= maxActive) {
         let oldestIdx = 0;
         let oldestId = filaments[0]!.id;
@@ -11236,9 +11345,17 @@ function handleTwinBeamFilamentHit(
         }
         filaments.splice(oldestIdx, 1);
       }
+      const defaultDurTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.durationSec * TICK_RATE));
       const durationTicks = Math.max(
         1,
-        Math.trunc(em.filamentDurationTicks ?? Math.round(TWIN_BEAM_CFG.durationSec * TICK_RATE)),
+        Math.trunc(
+          sanitizeFinite(
+            em.filamentDurationTicks ?? defaultDurTicks,
+            defaultDurTicks,
+            1,
+            120 * TICK_RATE,
+          ),
+        ),
       );
       const id = state.nextEntityId;
       state.nextEntityId += 1;
@@ -11314,9 +11431,17 @@ function stepFilamentsExpansion(
   if (!Array.isArray(filaments) || filaments.length === 0) {
     return;
   }
+  const defaultPulseTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE));
   const pulseInterval = Math.max(
     1,
-    Math.trunc(em.filamentPulseIntervalTicks ?? Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.filamentPulseIntervalTicks ?? defaultPulseTicks,
+        defaultPulseTicks,
+        1,
+        10 * TICK_RATE,
+      ),
+    ),
   );
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const pulseDmg = round2(
@@ -11344,12 +11469,12 @@ function stepFilamentsExpansion(
       write += 1;
       continue;
     }
-    const nextRem = Math.max(0, Math.trunc(f.remainingTicks) - 1);
+    const nextRem = decrementExpansionEffectTimer(f.remainingTicks, 120 * TICK_RATE);
     f.remainingTicks = nextRem;
     if (nextRem <= 0) {
       continue;
     }
-    const nextCd = Math.max(0, Math.trunc(f.pulseCooldownTicks) - 1);
+    const nextCd = decrementExpansionCooldownCounter(f.pulseCooldownTicks, 60 * TICK_RATE);
     if (nextCd <= 0) {
       f.pulseCooldownTicks = pulseInterval;
       filamentTargetsScratch.length = 0;
@@ -11374,7 +11499,11 @@ function stepFilamentsExpansion(
           if (!isAsherEngageable(target, state.tick)) {
             continue;
           }
-          const prevFilamentTicks = target.filamentSlowTicksLeft ?? 0;
+          const rawPrevFil = target.filamentSlowTicksLeft;
+          const prevFilamentTicks =
+            typeof rawPrevFil === 'number' && Number.isFinite(rawPrevFil) && rawPrevFil > 0
+              ? Math.trunc(rawPrevFil)
+              : 0;
           target.filamentSlowTicksLeft = Math.max(prevFilamentTicks, slowDurTicks);
           target.filamentSlowSpeedMult =
             prevFilamentTicks > 0 && Number.isFinite(target.filamentSlowSpeedMult)

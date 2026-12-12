@@ -839,6 +839,10 @@ function computeGuardrailBankAim(
   return { aimX: wallX, aimY: wallY };
 }
 
+function isFinitePositive(v: number | undefined): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
 function findArcConductorTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
   if (em === undefined || em.hasArcConductor !== true || (em.arcDischargeCooldownTicks ?? 0) > 0) {
@@ -854,7 +858,7 @@ function findArcConductorTarget(state: SimState): Asher | null {
   let anyAnchored = false;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+    if (!isAsherEngageable(state, a) || !isFinitePositive(a.arcAnchorTicksLeft)) {
       continue;
     }
     anyAnchored = true;
@@ -862,7 +866,7 @@ function findArcConductorTarget(state: SimState): Asher | null {
     for (let j = 0; j < ashers.length; j += 1) {
       if (i === j) continue;
       const b = ashers[j]!;
-      if (!isAsherEngageable(state, b) || (b.arcAnchorTicksLeft ?? 0) <= 0) {
+      if (!isAsherEngageable(state, b) || !isFinitePositive(b.arcAnchorTicksLeft)) {
         continue;
       }
       const dx = b.x - a.x;
@@ -914,12 +918,12 @@ function findArcConductorTarget(state: SimState): Asher | null {
   let bestDistSq = Number.POSITIVE_INFINITY;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+    if (!isAsherEngageable(state, a) || !isFinitePositive(a.arcAnchorTicksLeft)) {
       continue;
     }
     for (let j = 0; j < ashers.length; j += 1) {
       const u = ashers[j]!;
-      if (!isAsherEngageable(state, u) || (u.arcAnchorTicksLeft ?? 0) > 0) {
+      if (!isAsherEngageable(state, u) || isFinitePositive(u.arcAnchorTicksLeft)) {
         continue;
       }
       const dx = u.x - a.x;
@@ -2065,7 +2069,11 @@ function selectPrimaryTarget(
     }
   }
   if (safeForBatch4Chain && em?.hasTwinBeamFilament === true && (em.filamentLastHitTick ?? -999) >= 0) {
-    const windowTicks = em.filamentWindowTicks ?? Math.round(1.2 * TICK_RATE);
+    const rawWin = em.filamentWindowTicks;
+    const windowTicks =
+      typeof rawWin === 'number' && Number.isFinite(rawWin) && rawWin > 0
+        ? Math.max(1, Math.min(60 * TICK_RATE, Math.trunc(rawWin)))
+        : Math.round(1.2 * TICK_RATE);
     if (state.tick - (em.filamentLastHitTick ?? -999) <= windowTicks) {
       const minDistPx = (em.filamentMinDistRoadUnits ?? 40) * ROAD_TO_WORLD_SCALE;
       const maxDistPx = (em.filamentMaxDistRoadUnits ?? 220) * ROAD_TO_WORLD_SCALE;
@@ -2225,9 +2233,9 @@ function predictNextShotHeat(
     const surgeActive =
       willTriggerGearshiftSurge ||
       (em.gearshiftSurgeActive === true &&
-        (em.gearshiftSurgeExpireTicks ?? 0) > 0 &&
+        isFinitePositive(em.gearshiftSurgeExpireTicks) &&
         (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMaxShots ?? 4) &&
-        ((em.gearshiftSurgeWindowTicks ?? 0) > 0 ||
+        (isFinitePositive(em.gearshiftSurgeWindowTicks) ||
           (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMinShots ?? 1)));
     if (surgeActive) {
       const surgeMult =
@@ -2786,11 +2794,34 @@ export function chooseExpansionBotInput(
     (furnaceStacksNow >= 1 || (em?.furnaceHeatAccum ?? 0) > 0 || heatRatio < 0.35);
   const criticalBreach = maxEnemyY >= CRITICAL_BREACH_Y;
   let tier: ThrottleTier;
-  const kilnWindActive = em?.hasKilnDraftBellows === true && (em.kilnDraftActiveTicks ?? 0) > 0;
+  const kilnWindActive =
+    em?.hasKilnDraftBellows === true &&
+    typeof em.kilnDraftActiveTicks === 'number' &&
+    Number.isFinite(em.kilnDraftActiveTicks) &&
+    Math.trunc(em.kilnDraftActiveTicks) > 0;
+  const safeVentBarrier = Number.isFinite(state.cardMods.ventBarrierHp)
+    ? Math.max(0, state.cardMods.ventBarrierHp)
+    : 0;
+  const safeCancelThreshold =
+    typeof em?.thermalShieldCancelThreshold === 'number' &&
+    Number.isFinite(em.thermalShieldCancelThreshold)
+      ? Math.max(0, em.thermalShieldCancelThreshold)
+      : 40;
+  const safeMaxCancels =
+    typeof em?.thermalShieldMaxCancelsPerTide === 'number' &&
+    Number.isFinite(em.thermalShieldMaxCancelsPerTide)
+      ? Math.max(0, Math.min(100, Math.trunc(em.thermalShieldMaxCancelsPerTide)))
+      : 2;
+  const safeCancelsUsed =
+    typeof em?.thermalShieldCancelsUsedInTide === 'number' &&
+    Number.isFinite(em.thermalShieldCancelsUsedInTide)
+      ? Math.max(0, Math.trunc(em.thermalShieldCancelsUsedInTide))
+      : 0;
   const thermalShieldBuyoutReady =
     em?.hasThermalShieldCapacitor === true &&
-    state.cardMods.ventBarrierHp >= (em.thermalShieldCancelThreshold ?? 40) &&
-    (em.thermalShieldCancelsUsedInTide ?? 0) < (em.thermalShieldMaxCancelsPerTide ?? 2);
+    safeVentBarrier > 0 &&
+    safeVentBarrier >= safeCancelThreshold - 1e-9 &&
+    safeCancelsUsed < safeMaxCancels;
   const thermalShieldPushingBuyout = thermalShieldBuyoutReady && criticalBreach && !turret.overheated;
   if (bossHeatFlare && heatRatio > (hasRedlineGov ? 0.58 : 0.65)) {
     tier = 0;
@@ -2873,8 +2904,8 @@ export function chooseExpansionBotInput(
     const canForgeMoreShield =
       (em?.aegisForgedInTide ?? 0) < (em?.aegisMaxShieldForgedPerTide ?? 36) - 1e-9;
     const hasActiveEmpowerSpan =
-      (em?.aegisEmpoweredRemainingTicks ?? 0) > 0 &&
-      (em?.aegisEmpoweredShotsLeft ?? 0) > 0;
+      isFinitePositive(em?.aegisEmpoweredRemainingTicks) &&
+      isFinitePositive(em?.aegisEmpoweredShotsLeft);
     const hasShieldReserve =
       hasActiveEmpowerSpan ||
       cm.ventBarrierHp >= forgeFloorShield ||
