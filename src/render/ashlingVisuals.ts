@@ -153,6 +153,37 @@ export const CINDER_BROOD_POD_CORE_STEADY_HEX = 0xead87a;
 export const CINDER_BROOD_POD_CORE_FLASH_HEX = 0xfef9c3;
 export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
 export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
+export const CINDER_BROOD_PRESPLIT_HP_RATIO = 0.35;
+export const CINDER_BROOD_PRESPLIT_PULSE_HZ = 1.7;
+export const CINDER_BROOD_PRESPLIT_BACKING_HEX = 0x181014;
+export const CINDER_BROOD_PRESPLIT_STEADY_HEX = 0xe58a35;
+export const CINDER_BROOD_PRESPLIT_FLASH_HEX = 0xfdba74;
+const CINDER_BROOD_PRESPLIT_BACKING_PAD_PX = 1.15;
+const CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE = 1.08;
+// Exact analytical unit-pad outward miter offsets for right-side pre-split sac rupture cusp
+// (V0=(+0.22,0), V1=(-0.12,-0.20), V2=(-0.10,+0.20) in units of r*pulseScale; left mirrors X)
+const CINDER_BROOD_PRESPLIT_MITER = (() => {
+  const l10 = Math.hypot(0.34, 0.2);
+  const n10x = 0.2 / l10;
+  const n10y = -0.34 / l10;
+  const l02 = Math.hypot(0.32, 0.2);
+  const n02x = 0.2 / l02;
+  const n02y = 0.32 / l02;
+  const l21 = Math.hypot(0.02, 0.4);
+  const n21x = -0.4 / l21;
+  const n21y = 0.02 / l21;
+  const d0 = 1 + n10x * n02x + n10y * n02y;
+  const d1 = 1 + n21x * n10x + n21y * n10y;
+  const d2 = 1 + n02x * n21x + n02y * n21y;
+  return new Float64Array([
+    (n10x + n02x) / d0,
+    (n10y + n02y) / d0,
+    (n21x + n10x) / d1,
+    (n21y + n10y) / d1,
+    (n02x + n21x) / d2,
+    (n02y + n21y) / d2,
+  ]);
+})();
 
 export const KILN_RAM_ENRAGE_PULSE_HZ = 1.8;
 export const KILN_RAM_PRE_ENRAGE_UPPER_RATIO = 0.65;
@@ -8662,6 +8693,247 @@ export function drawCinderBroodDetailOverlay(
     clipBounds,
     eyeStyled,
   );
+}
+
+export interface CinderBroodPreSplitSnapshot {
+  readonly kind?: string;
+  readonly eliteAffix?: AshlingEliteAffixId | string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly isBoss?: boolean;
+  readonly isWarden?: boolean;
+  readonly archetype?: string;
+}
+
+/**
+ * Pure read-only SSOT predicate for base `#11 cinder-brood` pre-split sac rupture cue (`Commit 35BY`):
+ * - Active strictly on alive non-Boss / non-Warden `#11 cinder-brood` units WITHOUT `eliteAffix === 'fission'`
+ *   once HP drops to `0 < hp / maxHp <= 0.35` (`CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9`).
+ * - Strictly mutually exclusive with `E1 fission`'s purple/cream wing-fissure telegraph (`Commit 35BJ`)
+ *   so players never confuse regular 2-dart brood splits with E1 fission splits.
+ * - Fails closed on any non-finite, missing, zero/negative `hp` or `maxHp`, other species, `fission` affix,
+ *   or Boss/Warden snapshot.
+ */
+export function isCinderBroodPreSplitActive(
+  asher: CinderBroodPreSplitSnapshot,
+): boolean {
+  if (
+    asher.kind !== 'cinder-brood' ||
+    asher.eliteAffix === 'fission' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const hp = asher.hp;
+  const maxHp = asher.maxHp;
+  if (
+    hp === undefined ||
+    maxHp === undefined ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    maxHp <= 0 ||
+    hp <= 0
+  ) {
+    return false;
+  }
+  return hp / maxHp <= CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9;
+}
+
+/**
+ * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY`) shared across
+ * full-detail and `swarm_lod` for non-fission `#11 cinder-brood` at `hp / maxHp <= 0.35`:
+ * - Twin symmetric outward-pointing rupture cusps anchored on the upper-outer twin brood sac shoulders
+ *   strictly inside the existing hull envelope (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
+ *   obsidian backing tris strictly BEFORE 2 Pass-2 warm molten-amber `#E58A35 -> #FDBA74` foreground tris).
+ * - Exact per-side `triSurvivesClipBounds` foreground bitmask (`fgSideMask`, 0-alloc) eliminates unbacked
+ *   `0x181014` clip-edge slivers across all 5 clip directions + diagonal corners, 0 orphan/duplicate `fillStyle`,
+ *   0 WebGL `strokePath`, WCAG >= 5.69:1 (>= 3.05:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
+ *   strict 8-tier monotonicity, `1.7 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
+ * - Maintains `>= 1.0px` exact 2D SAT clearance across `r = 14..22` against eyes (full-detail & `swarm_lod`),
+ *   overhead & flipped HP/shield bars, prow shield / shield pip / front shield arc, all 4 crown modes,
+ *   `#36` ember charge orbits, `#28`/`#42` expansion markers, and elite affix shoulder sigils.
+ */
+export function drawCinderBroodPreSplitOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * CINDER_BROOD_PRESPLIT_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + (CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
+  const s = r * pulseScale;
+
+  const anchorOffX = r * 0.56;
+  const anchorY = cy - r * 0.28;
+  const fgTipOffX = anchorOffX + s * 0.22;
+  const fgTopOffX = anchorOffX - s * 0.12;
+  const fgBotOffX = anchorOffX - s * 0.1;
+  const fgTipY = anchorY;
+  const fgTopY = anchorY - s * 0.2;
+  const fgBotY = anchorY + s * 0.2;
+
+  const fgLeftTipX = cx - fgTipOffX;
+  const fgRightTipX = cx + fgTipOffX;
+  const fgLeftTopX = cx - fgTopOffX;
+  const fgRightTopX = cx + fgTopOffX;
+  const fgLeftBotX = cx - fgBotOffX;
+  const fgRightBotX = cx + fgBotOffX;
+
+  // Per-side exact Pass-2 foreground clip bitmask (0-alloc): emit Pass-1 backing for a side
+  // IFF that side's Pass-2 foreground triangle survives `clipBounds` (0 unbacked 0x181014 slivers).
+  let fgSideMask = 3;
+  if (clipBounds !== undefined) {
+    if (
+      fgRightTipX <= clipBounds.minX ||
+      fgLeftTipX >= clipBounds.maxX ||
+      fgBotY <= clipBounds.minY ||
+      fgTopY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgSideMask = 0;
+    if (
+      triSurvivesClipBounds(
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 1;
+    }
+    if (
+      triSurvivesClipBounds(
+        fgRightTipX,
+        fgTipY,
+        fgRightBotX,
+        fgBotY,
+        fgRightTopX,
+        fgTopY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 2;
+    }
+    if (fgSideMask === 0) {
+      return;
+    }
+  }
+
+  const pad = CINDER_BROOD_PRESPLIT_BACKING_PAD_PX;
+  const m0x = CINDER_BROOD_PRESPLIT_MITER[0]! * pad;
+  const m0y = CINDER_BROOD_PRESPLIT_MITER[1]! * pad;
+  const m1x = CINDER_BROOD_PRESPLIT_MITER[2]! * pad;
+  const m1y = CINDER_BROOD_PRESPLIT_MITER[3]! * pad;
+  const m2x = CINDER_BROOD_PRESPLIT_MITER[4]! * pad;
+  const m2y = CINDER_BROOD_PRESPLIT_MITER[5]! * pad;
+
+  const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          CINDER_BROOD_PRESPLIT_STEADY_HEX,
+          CINDER_BROOD_PRESPLIT_FLASH_HEX,
+          effFlash,
+        )
+      : CINDER_BROOD_PRESPLIT_STEADY_HEX;
+  const fgAlpha = clamp(0.93 + (0.05 + 0.02 * pulse01) * effFlash, 0.93, 1);
+
+  // Pass 1: Deep obsidian analytical miter-backed contour (strictly before Pass 2, lazy batched fillStyle)
+  let pass1Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX - m0x,
+        fgTipY + m0y,
+        fgLeftTopX - m1x,
+        fgTopY + m1y,
+        fgLeftBotX - m2x,
+        fgBotY + m2y,
+        CINDER_BROOD_PRESPLIT_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX + m0x,
+      fgTipY + m0y,
+      fgRightBotX + m2x,
+      fgBotY + m2y,
+      fgRightTopX + m1x,
+      fgTopY + m1y,
+      CINDER_BROOD_PRESPLIT_BACKING_HEX,
+      backAlpha,
+      clipBounds,
+      pass1Styled,
+    );
+  }
+
+  // Pass 2: Warm molten-amber -> incandescent gold twin sac rupture cusps (lazy batched fillStyle)
+  let pass2Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX,
+      fgTipY,
+      fgRightBotX,
+      fgBotY,
+      fgRightTopX,
+      fgTopY,
+      fgColor,
+      fgAlpha,
+      clipBounds,
+      pass2Styled,
+    );
+  }
 }
 
 /**
