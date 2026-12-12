@@ -5700,6 +5700,48 @@ function resolveChainSweepFade(sweep: ChainSweepEffect): number {
   return Number.isFinite(fade) && fade > 0 ? fade : 0;
 }
 
+function resolveBlastBandFade(band: BlastBandEffect): number {
+  if (
+    !band.active ||
+    !Number.isFinite(band.elapsedMs) ||
+    band.elapsedMs < 0 ||
+    !Number.isFinite(band.lifeMs) ||
+    !(band.lifeMs > 0) ||
+    band.elapsedMs >= band.lifeMs ||
+    !Number.isFinite(band.leftX) ||
+    !Number.isFinite(band.rightX) ||
+    !(band.rightX > band.leftX) ||
+    !Number.isFinite(band.rightX - band.leftX) ||
+    !Number.isFinite(band.startY) ||
+    !Number.isFinite(band.endY) ||
+    !Number.isFinite(band.endY - band.startY)
+  ) {
+    return 0;
+  }
+  const t = clamp(band.elapsedMs / band.lifeMs, 0, 1);
+  const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+  return Number.isFinite(fade) && fade > 0 ? fade : 0;
+}
+
+function resolveSlagMineBlastFade(entry: SlagMineBlastFxEntry): number {
+  if (
+    !entry.active ||
+    !Number.isFinite(entry.remainingMs) ||
+    !(entry.remainingMs > 0) ||
+    !Number.isFinite(entry.lifeMs) ||
+    !(entry.lifeMs > 0) ||
+    !Number.isFinite(entry.x) ||
+    !Number.isFinite(entry.y) ||
+    !Number.isFinite(entry.radiusPx) ||
+    !(entry.radiusPx > 0)
+  ) {
+    return 0;
+  }
+  const t = clamp(1 - entry.remainingMs / entry.lifeMs, 0, 1);
+  const fade = 1 - t;
+  return Number.isFinite(fade) && fade > 0.001 ? fade : 0;
+}
+
 function hasFiniteChainSweepPoints(sweep: ChainSweepEffect): boolean {
   const pointCount = sweep.pointCount;
   if (!Number.isInteger(pointCount) || pointCount < 2) {
@@ -31352,8 +31394,13 @@ export class AshtideScene extends Phaser.Scene {
     const renderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
     const renderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
 
-    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx; fail-closed under reducedMotion / Flash-OFF / non-finite flashIntensity)
-    if (Number.isFinite(this.breachFlashMs) && this.breachFlashMs > 0) {
+    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx; fail-closed under reducedMotion / Flash-OFF / non-finite flashIntensity / non-positive peakScale)
+    if (
+      Number.isFinite(this.breachFlashMs) &&
+      this.breachFlashMs > 0 &&
+      Number.isFinite(this.breachFlashPeakScale) &&
+      this.breachFlashPeakScale > 0
+    ) {
       this.resetDefenseLineThreatScratch();
       hasPriorWorldFxOverlay = true;
       const safeBreachTotalMs =
@@ -33349,24 +33396,14 @@ export class AshtideScene extends Phaser.Scene {
     // preserves >=4.76:1 / >=3.95:1 WCAG 1.4.11 contour isolation over wakes, prevents cross-band wake occlusion,
     // respects worldFlashIntensity, smooth 0%->1% expansion, zero GC, zero WebGL strokePath)
     const flashIntensity = worldFlashIntensity;
-    const fi = flashIntensity;
+    const blastFi = worldReducedMotion ? 0 : flashIntensity;
     let hasActiveBlastBands = false;
     let hasBrightBlastBands = false;
     // Pass 0: ALL active bright bands' background translucent curtains (0xff5a1f) & wakes (0xf97316)
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
-      if (
-        !band.active ||
-        !Number.isFinite(band.elapsedMs) ||
-        band.elapsedMs < 0 ||
-        !Number.isFinite(band.lifeMs) ||
-        !(band.lifeMs > 0) ||
-        band.elapsedMs >= band.lifeMs ||
-        !Number.isFinite(band.leftX) ||
-        !Number.isFinite(band.rightX) ||
-        !Number.isFinite(band.startY) ||
-        !Number.isFinite(band.endY)
-      ) {
+      const fade = resolveBlastBandFade(band);
+      if (!(fade > 0)) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -33374,12 +33411,8 @@ export class AshtideScene extends Phaser.Scene {
       if (band.bright === false) {
         continue;
       }
-      const t = clamp(band.elapsedMs / Math.max(1, band.lifeMs), 0, 1);
-      const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
-      if (!(fade > 0)) {
-        continue;
-      }
       hasBrightBlastBands = true;
+      const t = clamp(band.elapsedMs / band.lifeMs, 0, 1);
       const moveT = clamp(t / 0.65, 0, 1);
       const invMove = 1 - moveT;
       const easeOut = 1 - invMove * invMove * invMove;
@@ -33391,7 +33424,7 @@ export class AshtideScene extends Phaser.Scene {
       const curtainH = Math.min(trailSpan, 96);
       if (curtainH > 0) {
         const curtainY = isDownward ? frontY - curtainH : frontY;
-        const curtainAlpha = 0.14 + 0.1 * fi;
+        const curtainAlpha = 0.14 + 0.1 * blastFi;
         fillStyledClippedRectFast(
           fx,
           band.leftX,
@@ -33407,7 +33440,7 @@ export class AshtideScene extends Phaser.Scene {
       const wakeH = Math.min(trailSpan, 34);
       if (wakeH > 0) {
         const wakeY = isDownward ? frontY - wakeH : frontY;
-        const wakeAlpha = 0.22 + 0.22 * fi;
+        const wakeAlpha = 0.22 + 0.22 * blastFi;
         fillStyledClippedRectFast(
           fx,
           band.leftX,
@@ -33426,14 +33459,14 @@ export class AshtideScene extends Phaser.Scene {
     if (hasBrightBlastBands) {
       for (let i = 0; i < this.blastBands.length; i += 1) {
         const band = this.blastBands[i]!;
-        if (!band.active || band.bright === false) {
+        if (band.bright === false) {
           continue;
         }
-        const t = clamp(band.elapsedMs / Math.max(1, band.lifeMs), 0, 1);
-        const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+        const fade = resolveBlastBandFade(band);
         if (!(fade > 0)) {
           continue;
         }
+        const t = clamp(band.elapsedMs / band.lifeMs, 0, 1);
         const moveT = clamp(t / 0.65, 0, 1);
         const invMove = 1 - moveT;
         const easeOut = 1 - invMove * invMove * invMove;
@@ -33442,12 +33475,12 @@ export class AshtideScene extends Phaser.Scene {
         const isDownward = band.endY > band.startY;
         const trailSpan = Math.abs(frontY - band.startY);
 
-        const wallBackTop = frontY - (3.1 + 2.9 * fi);
-        const wallBackH = 6.2 + 7.8 * fi;
-        const edgeTickH = Math.min(trailSpan + 6, 24 + 4 * fi);
-        const edgeTickPad = 2 + 2 * fi;
+        const wallBackTop = frontY - (3.1 + 2.9 * blastFi);
+        const wallBackH = 6.2 + 7.8 * blastFi;
+        const edgeTickH = Math.min(trailSpan + 6, 24 + 4 * blastFi);
+        const edgeTickPad = 2 + 2 * blastFi;
         const edgeTickY = isDownward ? frontY - edgeTickH + edgeTickPad : frontY - edgeTickPad;
-        const edgeTickW = 3 + fi;
+        const edgeTickW = 3 + blastFi;
         const edgeTickBackW = edgeTickW + 4;
         const backAlpha = 0.88 * fade;
         let styledBack = false;
@@ -33498,17 +33531,14 @@ export class AshtideScene extends Phaser.Scene {
     // Pass 2: ALL active bands' bright foregrounds (throttled calm strips, leading gold/incandescent cores & edge ticks)
     if (hasActiveBlastBands) {
       const hasFastTri = typeof fx.fillTriangle === 'function';
-      const edgeTickColor = fi > 0 ? lerpColor(0xfbbf24, 0xfef3c7, fi) : 0xfbbf24;
+      const edgeTickColor = blastFi > 0 ? lerpColor(0xfbbf24, 0xfef3c7, blastFi) : 0xfbbf24;
       for (let i = 0; i < this.blastBands.length; i += 1) {
         const band = this.blastBands[i]!;
-        if (!band.active) {
-          continue;
-        }
-        const t = clamp(band.elapsedMs / Math.max(1, band.lifeMs), 0, 1);
-        const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+        const fade = resolveBlastBandFade(band);
         if (!(fade > 0)) {
           continue;
         }
+        const t = clamp(band.elapsedMs / band.lifeMs, 0, 1);
         const moveT = clamp(t / 0.65, 0, 1);
         const invMove = 1 - moveT;
         const easeOut = 1 - invMove * invMove * invMove;
@@ -33561,14 +33591,14 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
 
-        // Incandescent orange-to-white leading heat layers fade in continuously from 0 -> 100% peaks by fi
-        if (fi > 0) {
-          const orangeTop = frontY - (1.1 + 2.9 * fi);
-          const orangeH = 2.2 + 7.8 * fi;
-          const yellowTop = frontY - (1.1 + 0.9 * fi);
-          const yellowH = 2.2 + 2.8 * fi;
-          const whiteTop = frontY - (1.1 + 0.15 * fi);
-          const whiteH = 2.2 + 0.3 * fi;
+        // Incandescent orange-to-white leading heat layers fade in continuously from 0 -> 100% peaks by blastFi
+        if (blastFi > 0) {
+          const orangeTop = frontY - (1.1 + 2.9 * blastFi);
+          const orangeH = 2.2 + 7.8 * blastFi;
+          const yellowTop = frontY - (1.1 + 0.9 * blastFi);
+          const yellowH = 2.2 + 2.8 * blastFi;
+          const whiteTop = frontY - (1.1 + 0.15 * blastFi);
+          const whiteH = 2.2 + 0.3 * blastFi;
           fillStyledClippedRectFast(
             fx,
             band.leftX,
@@ -33576,7 +33606,7 @@ export class AshtideScene extends Phaser.Scene {
             bandW,
             orangeH,
             0xff6b1a,
-            0.85 * fi * fade,
+            0.85 * blastFi * fade,
             WORLD_HIGHWAY_CLIP_BOUNDS,
             false,
           );
@@ -33587,11 +33617,11 @@ export class AshtideScene extends Phaser.Scene {
             bandW,
             yellowH,
             0xfef08a,
-            0.92 * fi * fade,
+            0.92 * blastFi * fade,
             WORLD_HIGHWAY_CLIP_BOUNDS,
             false,
           );
-          const frontAlpha = 0.92 * fi * fade;
+          const frontAlpha = 0.92 * blastFi * fade;
           if (hasFastTri) {
             fillStyledClippedRectFast(
               fx,
@@ -33621,11 +33651,11 @@ export class AshtideScene extends Phaser.Scene {
         }
 
         // Road-edge containment ticks smoothly interpolated 0% (0xfbbf24 @ 0.78, 3px) -> 100% (0xfef3c7 @ 0.82, 4px)
-        const edgeTickH = Math.min(trailSpan + 6, 24 + 4 * fi);
-        const edgeTickPad = 2 + 2 * fi;
+        const edgeTickH = Math.min(trailSpan + 6, 24 + 4 * blastFi);
+        const edgeTickPad = 2 + 2 * blastFi;
         const edgeTickY = isDownward ? frontY - edgeTickH + edgeTickPad : frontY - edgeTickPad;
-        const edgeTickW = 3 + fi;
-        const tickAlpha = (0.78 + 0.04 * fi) * fade;
+        const edgeTickW = 3 + blastFi;
+        const tickAlpha = (0.78 + 0.04 * blastFi) * fade;
         const styledLeftTick = fillStyledClippedRectFast(
           fx,
           band.leftX,
@@ -34514,10 +34544,8 @@ export class AshtideScene extends Phaser.Scene {
     let hasActiveSlagMineBlast = false;
     for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
       const entry = this.slagMineBlastFxPool[i]!;
-      if (!entry.active || !Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) continue;
-      const t = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
-      const fade = 1 - t;
-      if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
+      const fade = resolveSlagMineBlastFade(entry);
+      if (!(fade > 0)) continue;
       hasActiveSlagMineBlast = true;
       hasPriorWorldFxOverlay = true;
       if (!entry.bright) continue;
@@ -34558,17 +34586,16 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     if (hasActiveSlagMineBlast) {
-      const slagEffF = flashVisible ? flashIntensity : 0;
+      const slagEffF = b3bSteadyFlash ? flashIntensity : 0;
       const slagRingColor = lerpColor(0xe89c44, 0xffd47a, slagEffF);
       const slagInnerColor = lerpColor(0xed943c, 0xffbe5c, slagEffF);
       const slagSparkColor = lerpColor(0xf0a848, 0xffe8a0, slagEffF);
       // Pass 2: ALL active foreground rings (throttled & bright) and radial sparks
       for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
         const entry = this.slagMineBlastFxPool[i]!;
-        if (!entry.active) continue;
-        const t = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
-        const fade = 1 - t;
-        if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
+        const fade = resolveSlagMineBlastFade(entry);
+        if (!(fade > 0)) continue;
+        const t = 1 - fade;
         const easeOut = 1 - fade * fade;
         const ringR = Math.max(8, entry.radiusPx * (0.28 + 0.72 * easeOut));
         if (!entry.bright) {
@@ -44956,7 +44983,8 @@ export class AshtideScene extends Phaser.Scene {
     const muzzleTierScale =
       turretFeel.recoilTier === 'heavy' ? 1.24 : turretFeel.recoilTier === 'medium' ? 1.08 : 1;
     const muzzleRlScale = (this.muzzleFlash.inRedline ? 1.32 : 1) * muzzleTierScale;
-    const muzzleFi = turretFlashScale;
+    const muzzleFlashVisible = turretFi > 0;
+    const muzzleFi = turretFi;
     const muzzleMonoT = hasBrightMuzzleFlash
       ? this.muzzleFlash.inRedline
         ? muzzleFi
@@ -45026,7 +45054,7 @@ export class AshtideScene extends Phaser.Scene {
       mf.scale = muzzleRlScale;
       mf.delivery = turretDelivery;
       mf.inRedline = this.muzzleFlash.inRedline;
-      mf.flashVisible = flashVisible;
+      mf.flashVisible = muzzleFlashVisible;
       mf.flashIntensity = muzzleFi;
       mf.bright = true;
       mf.clipBounds = WORLD_PROJECTILE_CLIP_BOUNDS;
@@ -45426,7 +45454,7 @@ export class AshtideScene extends Phaser.Scene {
       mf.scale = muzzleRlScale;
       mf.delivery = turretDelivery;
       mf.inRedline = this.muzzleFlash.inRedline;
-      mf.flashVisible = flashVisible;
+      mf.flashVisible = muzzleFlashVisible;
       mf.flashIntensity = muzzleFi;
       mf.bright = hasBrightMuzzleFlash;
       mf.clipBounds = WORLD_PROJECTILE_CLIP_BOUNDS;
