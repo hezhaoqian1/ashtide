@@ -835,9 +835,10 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     stepMany(sWithWind, 60);
     expect(500 - m2.hp).toBeCloseTo(500 - m1.hp, 1);
 
-    // #7 [P2]: #34 exclusiveGroup='corridor_geometry', #54 symmetric #51 conflict, #41 Boss cap copy
+    // #7 [P2] / [Sys-0924 #3]: #34 drops corridor_geometry (allows #01+#34) while keeping #18 conflict, #54 symmetric #51 conflict, #41 Boss cap copy
     const card34 = BATCH4A1_CARD_BY_ID['tide-rail-corridor-protocol']!;
-    expect(card34.draftPolicy.exclusiveGroup).toBe('corridor_geometry');
+    expect(card34.draftPolicy.exclusiveGroup).toBeUndefined();
+    expect(card34.draftPolicy.conflictsWithCardIds).toContain('tide-narrow-choke');
     const card54 = BATCH4B1_CARD_BY_ID['survival-thermal-shield-capacitor']!;
     expect(card54.draftPolicy.conflictsWithCardIds).toContain('survival-slag-plate-converter');
     const card41 = BATCH4B1_CARD_BY_ID['tide-volatile-ashfall']!;
@@ -1003,5 +1004,72 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     stepSim(s47, IDLE_INPUT);
     expect(staleVictim.filamentSlowTicksLeft).toBeGreaterThan(0);
     expect(staleVictim.filamentSlowSpeedMult).toBeCloseTo(0.75, 4);
+  });
+
+  it('[Sys-0924 #1/#2/#3] #58 scales overheatCoolRate & conflicts #04, #51 locks cryo-redline & conflicts #26, #34 co-drafts #01, and #54/#58/#51 list full conflict names', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+
+    // #1 [P0/P1]: #58 scales overheatCoolRate proportionally with maxHeat across all 6 turrets (0% free overheat lock reduction) & conflicts with #04
+    for (const tid of ['ridgebreaker', 'ashrain', 'cinderlob', 'mawbore', 'ashlance', 'tidereel'] as const) {
+      const s58 = createCombatState(4501, tid);
+      s58.tide = 5;
+      const baseRatio = s58.turret.spec.maxHeat / s58.turret.spec.overheatCoolRate;
+      expect(applyUpgradeCard(s58, 'chassis-thermal-sink-tower', fullPool)).toBe(true);
+      const afterRatio = s58.turret.spec.maxHeat / s58.turret.spec.overheatCoolRate;
+      expect(afterRatio, `${tid} #58 overheat lock ratio must remain unchanged`).toBeCloseTo(baseRatio, 3);
+      expect(applyUpgradeCard(s58, 'chassis-overheat-blast', fullPool)).toBe(false);
+    }
+    const card58 = BATCH4B2_EXPANSION_CARDS.find((c) => c.id === 'chassis-thermal-sink-tower')!;
+    const meta58 = getCardVisualMeta(card58.id)!;
+    expect(card58.draftPolicy.conflictsWithCardIds).toContain('chassis-overheat-blast');
+    expect(card58.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta58.detailSummary.length).toBeLessThanOrEqual(165);
+    for (const name of ['逆温淬冷芯', '熔芯泄爆']) {
+      expect(card58.ruleHook.ruleChangeSummary).toContain(name);
+      expect(meta58.detailSummary).toContain(name);
+    }
+
+    // #2 [P1]: #51 conflicts with #26 AND suppresses >1x shielded cooling inside #26 cryo redline; drops redundant 濒死 phrase
+    const s51 = createCombatState(4502, 'ridgebreaker');
+    s51.tide = 5;
+    expect(applyUpgradeCard(s51, 'survival-slag-plate-converter', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s51, 'chassis-cryo-inversion-core', fullPool)).toBe(false);
+    // Synthetic defense-in-depth: even if #26 flags are present on #51 state, cryo redline [10%, 35%] suppresses shieldedCoolMultiplier > 1
+    s51.expansionMods!.hasCryoInversion = true;
+    s51.turret.redlineMinRatio = 0.1;
+    s51.turret.redlineMaxRatio = 0.35;
+    s51.cardMods.ventBarrierMax = 80;
+    s51.cardMods.ventBarrierHp = 50;
+    const cryoHeat = s51.turret.spec.maxHeat * 0.22;
+    s51.turret.heat = cryoHeat;
+    stepSim(s51, IDLE_INPUT);
+    expect(cryoHeat - s51.turret.heat).toBeCloseTo(s51.turret.spec.coolRate / 60, 4);
+    const card51 = BATCH4A1_CARD_BY_ID['survival-slag-plate-converter']!;
+    const meta51 = getCardVisualMeta(card51.id)!;
+    expect(card51.draftPolicy.conflictsWithCardIds).toContain('chassis-cryo-inversion-core');
+    expect(card51.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta51.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card51.ruleHook.ruleChangeSummary).not.toContain('计入濒死有效生命');
+    expect(meta51.detailSummary).not.toContain('计入濒死有效生命');
+    for (const name of ['紧急泄压罩', '蓄盾重轰', '破罩反震壁', '吸热稳盾槽', '焊修机蜂坞', '濒死狂振', '逆温淬冷芯']) {
+      expect(card51.ruleHook.ruleChangeSummary).toContain(name);
+      expect(meta51.detailSummary).toContain(name);
+    }
+
+    // #3 [P1/P2]: #34 allows #01 trifurcate co-draft while blocking #18 narrow-choke; #54 lists all 8 full conflict names
+    const s34 = createCombatState(4503, 'ridgebreaker');
+    s34.tide = 5;
+    expect(applyUpgradeCard(s34, 'ballistics-trifurcate-prism', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s34, 'tide-rail-corridor-protocol', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s34, 'tide-narrow-choke', fullPool)).toBe(false);
+
+    const card54 = BATCH4B1_CARD_BY_ID['survival-thermal-shield-capacitor']!;
+    const meta54 = getCardVisualMeta(card54.id)!;
+    expect(card54.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta54.detailSummary.length).toBeLessThanOrEqual(165);
+    for (const name of ['熔芯泄爆', '紧急泄压罩', '窑压蓄爆膛', '蓄盾重轰', '破罩反震壁', '焊修机蜂坞', '熔壳铸盾炉', '逆温淬冷芯']) {
+      expect(card54.ruleHook.ruleChangeSummary, `#54 ruleChangeSummary missing ${name}`).toContain(name);
+      expect(meta54.detailSummary, `#54 detailSummary missing ${name}`).toContain(name);
+    }
   });
 });
