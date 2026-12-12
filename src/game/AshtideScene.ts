@@ -345,6 +345,7 @@ import {
   isSurgeEliteRedZoneRushing,
   type MutableScorchHexerSightPipGeometry,
 } from '../render/ashlingVisuals.ts';
+import { WebGLTextTextureCache, setTextAndColorAtomic } from '../render/cachedWebGLText.ts';
 import { installFastWebGLGraphicsBatch } from '../render/fastGraphicsBatch.ts';
 import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
@@ -786,6 +787,11 @@ const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
 const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
 const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 } as const;
 const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 } as const;
+const A11Y_PILLS_TEXTURE_KEY_PREFIX = 'ashtide-a11y-pills-v1-';
+const A11Y_PILLS_TEX_ORIGIN_X = AUDIO_PILL.x - 4;
+const A11Y_PILLS_TEX_ORIGIN_Y = AUDIO_PILL.y - 4;
+const A11Y_PILLS_TEX_WIDTH = FLASH_PILL.x + FLASH_PILL.w + 4 - A11Y_PILLS_TEX_ORIGIN_X;
+const A11Y_PILLS_TEX_HEIGHT = AUDIO_PILL.h + 8;
 // Dims non-interactive left/center bottom combat controls while keeping >= 8px clear of AUDIO_PILL.x
 const MODAL_BOTTOM_COMBAT_VEIL_WIDTH = AUDIO_PILL.x - 8;
 const BOTTOM_BAR_A11Y_PILLS: readonly TouchRect[] = Object.freeze([
@@ -6881,6 +6887,8 @@ export class AshtideScene extends Phaser.Scene {
   private fxGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
   private a11yPillsGfx!: Phaser.GameObjects.Graphics;
+  private a11yPillsImage: Phaser.GameObjects.Image | null = null;
+  private readonly ownedA11yPillsTextureKeys = new Set<string>();
   private lastA11yPillsKey = -1;
   private overlayGfx!: Phaser.GameObjects.Graphics;
 
@@ -6893,6 +6901,10 @@ export class AshtideScene extends Phaser.Scene {
   private redlineBadgeLabel!: Phaser.GameObjects.Text;
   private throttleTierLabel!: Phaser.GameObjects.Text;
   private turretTagLabel!: Phaser.GameObjects.Text;
+  private readonly heatStatusTextCache = new WebGLTextTextureCache(48);
+  private readonly redlineBadgeTextCache = new WebGLTextTextureCache(8);
+  private readonly heatTrendTextCache = new WebGLTextTextureCache(8);
+  private readonly turretTagTextCache = new WebGLTextTextureCache(16);
   private overheatReticleLabel!: Phaser.GameObjects.Text;
   private audioKeyLabel!: Phaser.GameObjects.Text;
   private shakeKeyLabel!: Phaser.GameObjects.Text;
@@ -9116,6 +9128,7 @@ export class AshtideScene extends Phaser.Scene {
       this.worldGfx = this.add.graphics().setDepth(10);
       this.fxGfx = this.add.graphics().setDepth(20);
       this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
+      this.a11yPillsImage = null;
       this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
       this.lastA11yPillsKey = -1;
       this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
@@ -9229,6 +9242,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.detachSceneLifecycleListeners?.();
       this.releaseOwnedStaticHighwayTexture();
+      this.releaseOwnedA11yPillsTextures();
       throw err;
     }
   }
@@ -9289,6 +9303,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       this.resetUpgradeOverlayCache(true);
       this.resetPausedBackdropCache();
+      this.clearCachedHudTextTextures();
       this.damageNumberRenderer?.setTextResolution(nextTextRes);
       for (let i = 0; i < this.managedTexts.length; i += 1) {
         const txt = this.managedTexts[i];
@@ -17214,6 +17229,7 @@ export class AshtideScene extends Phaser.Scene {
       // release owned highway texture on direct DESTROY (Phaser 3.90 SceneManager.remove -> sys.destroy).
       if (isDestroy) {
         this.releaseOwnedStaticHighwayTexture();
+        this.releaseOwnedA11yPillsTextures();
       }
       if (!this.soundEngineDisposed) {
         this.runCleanupSafely(() => {
@@ -17778,6 +17794,23 @@ export class AshtideScene extends Phaser.Scene {
     });
   }
 
+  private releaseOwnedA11yPillsTextures(keepKey?: string): void {
+    if (this.ownedA11yPillsTextureKeys.size === 0) {
+      return;
+    }
+    for (const texKey of this.ownedA11yPillsTextureKeys) {
+      if (keepKey !== undefined && texKey === keepKey) {
+        continue;
+      }
+      this.ownedA11yPillsTextureKeys.delete(texKey);
+      this.runCleanupSafely(() => {
+        if (this.textures?.exists?.(texKey)) {
+          this.textures.remove(texKey);
+        }
+      });
+    }
+  }
+
   private runCleanupSafely(fn: (() => void) | null | undefined): void {
     if (typeof fn !== 'function') {
       return;
@@ -17807,13 +17840,23 @@ export class AshtideScene extends Phaser.Scene {
     destroyIfPresent(this.worldGfx);
     destroyIfPresent(this.fxGfx);
     destroyIfPresent(this.hudGfx);
+    destroyIfPresent(this.a11yPillsImage);
+    this.a11yPillsImage = null;
     destroyIfPresent(this.a11yPillsGfx);
     this.lastA11yPillsKey = -1;
     destroyIfPresent(this.overlayGfx);
 
+    this.clearCachedHudTextTextures();
     for (let i = 0; i < this.managedTexts.length; i += 1) {
       destroyIfPresent(this.managedTexts[i]);
     }
+  }
+
+  private clearCachedHudTextTextures(): void {
+    this.heatStatusTextCache.clear();
+    this.redlineBadgeTextCache.clear();
+    this.heatTrendTextCache.clear();
+    this.turretTagTextCache.clear();
   }
 
   /** Resets Boss death FX pools, cached feedback, and per-frame composite flash accumulator in lockstep. */
@@ -26579,8 +26622,7 @@ export class AshtideScene extends Phaser.Scene {
           calloutApplied = true;
           this.sweepCalloutIsBossPriority = false;
           this.sweepCalloutBossKind = null;
-          this.setTextIfChanged(this.sweepCalloutLabel, cluster.calloutText);
-          this.setColorIfChanged(this.sweepCalloutLabel, '#fde68a');
+          this.setTextAndColorIfChanged(this.sweepCalloutLabel, cluster.calloutText, '#fde68a');
           // Anchor callout BELOW the cluster & clear Boss warning banner (216..284) or active bannerPlate
           const bossWarnActive = this.bossPresentation.getState().warning.warningActive;
           const bannerBottom = this.getBannerPlateBottomY();
@@ -27026,8 +27068,7 @@ export class AshtideScene extends Phaser.Scene {
     if (!this.sweepCalloutLabel || this.sim.phase !== 'combat') {
       return;
     }
-    this.setTextIfChanged(this.sweepCalloutLabel, text);
-    this.setColorIfChanged(this.sweepCalloutLabel, colorCss);
+    this.setTextAndColorIfChanged(this.sweepCalloutLabel, text, colorCss);
     const bossWarnActive = this.bossPresentation.getState().warning.warningActive;
     const bannerBottom = this.getBannerPlateBottomY();
     const bossOnboardingMinY = this.bossLawBadgeVisible ? 184 : 166;
@@ -27263,6 +27304,14 @@ export class AshtideScene extends Phaser.Scene {
     if (label.style.color !== color) {
       label.setColor(color);
     }
+  }
+
+  private setTextAndColorIfChanged(
+    label: Phaser.GameObjects.Text,
+    next: string,
+    color: string,
+  ): void {
+    setTextAndColorAtomic(label, next, color);
   }
 
   private updateVisualEffects(
@@ -43492,12 +43541,9 @@ export class AshtideScene extends Phaser.Scene {
       this.lastHudBarrierCeil = barrierCeil;
       this.lastHudLowHp = isLowHp;
       this.lastHudDefeat = isDefeat;
-      this.setTextIfChanged(
+      this.setTextAndColorIfChanged(
         this.hpLabel,
         `${isLowHp ? '危急 · ' : ''}防线耐久 ${hpCeil} / ${this.sim.maxHp}${barrierCeil > 0 ? ` · 盾 ${barrierCeil}` : ''}`,
-      );
-      this.setColorIfChanged(
-        this.hpLabel,
         isDefeat ? '#fecaca' : isLowHp ? '#ff6347' : '#d9cbb5',
       );
     }
@@ -43598,32 +43644,53 @@ export class AshtideScene extends Phaser.Scene {
       this.lastHeatLockSec = lockSec;
       this.lastHeatPct = heatPct;
       if (heatMode === 'ended') {
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 已停火 ${heatPct}%`);
-        this.setColorIfChanged(this.heatStatusLabel, '#94a3b8');
+        this.heatStatusTextCache.apply(
+          this.heatStatusLabel,
+          `${specName} · 已停火 ${heatPct}%`,
+          '#94a3b8',
+        );
       } else if (heatMode === 'lock') {
         // Concise lock label fits 6-char turret names (e.g. 骤雨转管机炮) strictly left of throttle '-' button (x=250)
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 锁死 ${lockSec}s ${heatPct}%`);
-        this.setColorIfChanged(this.heatStatusLabel, '#f87171');
+        this.heatStatusTextCache.apply(
+          this.heatStatusLabel,
+          `${specName} · 锁死 ${lockSec}s ${heatPct}%`,
+          '#f87171',
+        );
       } else if (heatMode === 'overheat') {
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 过热锁定 ${heatPct}%`);
-        this.setColorIfChanged(this.heatStatusLabel, '#f87171');
+        this.heatStatusTextCache.apply(
+          this.heatStatusLabel,
+          `${specName} · 过热锁定 ${heatPct}%`,
+          '#f87171',
+        );
       } else if (heatMode === 'manual_pause_compact') {
         // Compact cooling label keeps >= 16px horizontal clearance before right-aligned 红线 +45% badge on 5-char turrets
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 散热 ${heatPct}%`);
-        this.setColorIfChanged(this.heatStatusLabel, '#60a5fa');
-      } else if (heatMode === 'manual_pause') {
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 停火散热 ${heatPct}%`);
-        this.setColorIfChanged(this.heatStatusLabel, '#60a5fa');
-      } else if (heatMode === 'auto_standby_compact') {
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 散热 ${heatPct}%`);
-        this.setColorIfChanged(this.heatStatusLabel, '#93c5fd');
-      } else if (heatMode === 'auto_standby') {
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 待命散热 ${heatPct}%`);
-        this.setColorIfChanged(this.heatStatusLabel, '#93c5fd');
-      } else {
-        this.setTextIfChanged(this.heatStatusLabel, `${specName} · 热量 ${heatPct}%`);
-        this.setColorIfChanged(
+        this.heatStatusTextCache.apply(
           this.heatStatusLabel,
+          `${specName} · 散热 ${heatPct}%`,
+          '#60a5fa',
+        );
+      } else if (heatMode === 'manual_pause') {
+        this.heatStatusTextCache.apply(
+          this.heatStatusLabel,
+          `${specName} · 停火散热 ${heatPct}%`,
+          '#60a5fa',
+        );
+      } else if (heatMode === 'auto_standby_compact') {
+        this.heatStatusTextCache.apply(
+          this.heatStatusLabel,
+          `${specName} · 散热 ${heatPct}%`,
+          '#93c5fd',
+        );
+      } else if (heatMode === 'auto_standby') {
+        this.heatStatusTextCache.apply(
+          this.heatStatusLabel,
+          `${specName} · 待命散热 ${heatPct}%`,
+          '#93c5fd',
+        );
+      } else {
+        this.heatStatusTextCache.apply(
+          this.heatStatusLabel,
+          `${specName} · 热量 ${heatPct}%`,
           heatMode === 'normal_hot' ? '#fbbf24' : '#cbd5e1',
         );
       }
@@ -43844,16 +43911,22 @@ export class AshtideScene extends Phaser.Scene {
         displayRedlineBadge = this.lastCryoDisplayBadgeText;
       }
       const displayRedlineColorCss = isCryoBadge ? '#7dd3fc' : redlineState.redlineBadgeColorCss;
-      this.setTextIfChanged(this.redlineBadgeLabel, displayRedlineBadge);
-      this.setColorIfChanged(this.redlineBadgeLabel, displayRedlineColorCss);
+      this.redlineBadgeTextCache.apply(
+        this.redlineBadgeLabel,
+        displayRedlineBadge,
+        displayRedlineColorCss,
+      );
       this.redlineBadgeLabel.setVisible(true);
     } else {
       this.redlineBadgeLabel.setVisible(false);
     }
 
     if (!isEndPhase && redlineState.heatTrendSymbol.length > 0) {
-      this.setTextIfChanged(this.heatTrendLabel, redlineState.heatTrendSymbol);
-      this.setColorIfChanged(this.heatTrendLabel, redlineState.heatTrendColorCss);
+      this.heatTrendTextCache.apply(
+        this.heatTrendLabel,
+        redlineState.heatTrendSymbol,
+        redlineState.heatTrendColorCss,
+      );
       this.heatTrendLabel.setVisible(true);
     } else {
       this.heatTrendLabel.setVisible(false);
@@ -43875,8 +43948,11 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(tagBoxX, tagBoxY, tagBoxW, 1.2);
       g.fillRect(tagBoxX, tagBoxY + tagBoxH - 1.2, tagBoxW, 1.2);
       g.fillRect(tagBoxX, tagBoxY, 2.5, tagBoxH);
-      this.setTextIfChanged(this.turretTagLabel, redlineState.turretTagText);
-      this.setColorIfChanged(this.turretTagLabel, redlineState.turretTagColorCss);
+      this.turretTagTextCache.apply(
+        this.turretTagLabel,
+        redlineState.turretTagText,
+        redlineState.turretTagColorCss,
+      );
       this.turretTagLabel.setVisible(true);
     } else {
       this.turretTagLabel.setVisible(false);
@@ -43933,9 +44009,9 @@ export class AshtideScene extends Phaser.Scene {
       this.coolPadRenderScratch.inRedlineZone = this.sim.turret.inRedlineZone;
       this.coolPadRenderScratch.cryoInversion = hasCryoHudCue;
       drawTouchCoolPad(g, this.coolPadRenderScratch);
-      this.setTextIfChanged(this.coolPadLabel, coolActive ? '散热中' : '按住散热');
-      this.setColorIfChanged(
+      this.setTextAndColorIfChanged(
         this.coolPadLabel,
+        coolActive ? '散热中' : '按住散热',
         coolActive ? '#f0f9ff' : coolOverheated ? '#fee2e2' : '#e2e8f0',
       );
       this.coolPadLabel.setVisible(true);
@@ -48784,8 +48860,7 @@ export class AshtideScene extends Phaser.Scene {
       const formDisplay =
         this.stressTargetCount > 0 && bar.notches.length === 0 ? '重甲执潮者' : bar.formLabel;
       this.setTextIfChanged(this.bossBarNameLabel, bar.displayName);
-      this.setTextIfChanged(this.bossBarFormLabel, formDisplay);
-      this.setColorIfChanged(this.bossBarFormLabel, this.lastBossBarTrimCss);
+      this.setTextAndColorIfChanged(this.bossBarFormLabel, formDisplay, this.lastBossBarTrimCss);
       let availWChanged = false;
       if (
         bar.displayName !== this.lastBossBarNameText ||
@@ -49136,8 +49211,7 @@ export class AshtideScene extends Phaser.Scene {
                   : law3HotActive
                     ? lerpCssHexColor('#dec85e', '#fef08a', 0xdec85e, 0xfef08a, hudLabelFi)
                     : lerpCssHexColor('#e5aeb6', '#ffe4e6', 0xe5aeb6, 0xffe4e6, hudLabelFi);
-            this.setTextIfChanged(this.bossLawBadgeLabel, badgeText);
-            this.setColorIfChanged(this.bossLawBadgeLabel, badgeColor);
+            this.setTextAndColorIfChanged(this.bossLawBadgeLabel, badgeText, badgeColor);
           }
           this.bossLawBadgeLabel.setAlpha(a).setVisible(true);
         }
@@ -49177,6 +49251,21 @@ export class AshtideScene extends Phaser.Scene {
     return (bgmMutedOnly << 6) | (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
   }
 
+  private isWebGLRenderer(): boolean {
+    const rendererType = this.game?.renderer?.type ?? this.sys?.game?.renderer?.type;
+    const webglType = typeof Phaser.WEBGL === 'number' ? Phaser.WEBGL : 2;
+    return typeof rendererType === 'number' && rendererType === webglType;
+  }
+
+  private canUseBakedWebGLA11yPills(): boolean {
+    return (
+      this.isWebGLRenderer() &&
+      typeof this.textures?.exists === 'function' &&
+      typeof this.add?.graphics === 'function' &&
+      typeof this.add?.image === 'function'
+    );
+  }
+
   private syncAccessibilityIconPills(): void {
     const key = this.computeAccessibilityPillsKey();
     if (this.lastA11yPillsKey === key || !this.a11yPillsGfx) {
@@ -49187,11 +49276,105 @@ export class AshtideScene extends Phaser.Scene {
     this.audioKeyLabel?.setVisible(showDesktopKeys);
     this.shakeKeyLabel?.setVisible(showDesktopKeys);
     this.flashKeyLabel?.setVisible(showDesktopKeys);
+    const pillsGfx = this.a11yPillsGfx as Phaser.GameObjects.Graphics & {
+      setVisible?: (v: boolean) => unknown;
+    };
+
+    if (this.canUseBakedWebGLA11yPills()) {
+      const texKey = `${A11Y_PILLS_TEXTURE_KEY_PREFIX}${key}`;
+      const existedBefore = this.textures.exists(texKey);
+      try {
+        if (!existedBefore) {
+          const tmpGfx = this.add.graphics() as Phaser.GameObjects.Graphics & {
+            setScale?: (x: number, y?: number) => unknown;
+          };
+          try {
+            const bakeScale = typeof tmpGfx.setScale === 'function' ? 2 : 1;
+            if (bakeScale > 1 && typeof tmpGfx.setScale === 'function') {
+              tmpGfx.setScale(bakeScale);
+            }
+            this.drawAccessibilityIconPills(
+              tmpGfx,
+              A11Y_PILLS_TEX_ORIGIN_X,
+              A11Y_PILLS_TEX_ORIGIN_Y,
+            );
+            tmpGfx.generateTexture(
+              texKey,
+              A11Y_PILLS_TEX_WIDTH * bakeScale,
+              A11Y_PILLS_TEX_HEIGHT * bakeScale,
+            );
+            if (this.textures.exists(texKey)) {
+              this.ownedA11yPillsTextureKeys.add(texKey);
+            }
+          } finally {
+            this.runCleanupSafely(() => {
+              tmpGfx.destroy();
+            });
+          }
+        }
+        if (this.textures.exists(texKey)) {
+          if (!this.a11yPillsImage) {
+            const img = this.add.image(
+              A11Y_PILLS_TEX_ORIGIN_X,
+              A11Y_PILLS_TEX_ORIGIN_Y,
+              texKey,
+            ) as Phaser.GameObjects.Image & {
+              setDisplaySize?: (w: number, h: number) => unknown;
+            };
+            this.a11yPillsImage = img;
+            img.setOrigin(0, 0).setDepth(41).setScrollFactor(0);
+            if (typeof img.setDisplaySize === 'function') {
+              img.setDisplaySize(A11Y_PILLS_TEX_WIDTH, A11Y_PILLS_TEX_HEIGHT);
+            }
+          } else {
+            const img = this.a11yPillsImage as Phaser.GameObjects.Image & {
+              setDisplaySize?: (w: number, h: number) => unknown;
+              setVisible?: (v: boolean) => unknown;
+            };
+            img.setTexture(texKey);
+            img.setOrigin(0, 0);
+            if (typeof img.setDisplaySize === 'function') {
+              img.setDisplaySize(A11Y_PILLS_TEX_WIDTH, A11Y_PILLS_TEX_HEIGHT);
+            }
+            if (typeof img.setVisible === 'function') {
+              img.setVisible(true);
+            }
+          }
+          this.a11yPillsGfx.clear();
+          if (typeof pillsGfx.setVisible === 'function') {
+            pillsGfx.setVisible(false);
+          }
+          this.releaseOwnedA11yPillsTextures(texKey);
+          return;
+        }
+      } catch {
+        if (!existedBefore && this.textures?.exists?.(texKey)) {
+          this.ownedA11yPillsTextureKeys.add(texKey);
+        }
+      }
+    }
+
+    if (this.a11yPillsImage !== null || this.ownedA11yPillsTextureKeys.size > 0) {
+      const staleImg = this.a11yPillsImage;
+      this.a11yPillsImage = null;
+      this.runCleanupSafely(() => {
+        staleImg?.destroy?.();
+      });
+      this.releaseOwnedA11yPillsTextures();
+    }
+
+    if (typeof pillsGfx.setVisible === 'function') {
+      pillsGfx.setVisible(true);
+    }
     this.a11yPillsGfx.clear();
     this.drawAccessibilityIconPills(this.a11yPillsGfx);
   }
 
-  private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
+  private drawAccessibilityIconPills(
+    g: Phaser.GameObjects.Graphics,
+    offsetX = 0,
+    offsetY = 0,
+  ): void {
     const isTouchMode = this.touchTracker.isTouchModeActive();
     const audioMuted = this.audioMuted;
     const bgmMutedOnly = !audioMuted && (!this.musicEnabled || this.musicVolume <= 0);
@@ -49205,8 +49388,8 @@ export class AshtideScene extends Phaser.Scene {
     );
 
     // 0. Audio icon pill [M] (low-poly rounded rect + polygon arcs — zero expensive Phaser arc calls)
-    const ax = AUDIO_PILL.x;
-    const ay = AUDIO_PILL.y;
+    const ax = AUDIO_PILL.x - offsetX;
+    const ay = AUDIO_PILL.y - offsetY;
     const aw = AUDIO_PILL.w;
     const ah = AUDIO_PILL.h;
     const audioIconColor = audioMuted ? 0x8490a3 : 0xf4efe6;
@@ -49245,8 +49428,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // 1. Shake icon pill [V]
-    const sx = SHAKE_PILL.x;
-    const sy = SHAKE_PILL.y;
+    const sx = SHAKE_PILL.x - offsetX;
+    const sy = SHAKE_PILL.y - offsetY;
     const sw = SHAKE_PILL.w;
     const sh = SHAKE_PILL.h;
     const shakeIconColor = shakeTier === 2 ? 0xf4efe6 : shakeTier === 1 ? 0xf2a649 : 0x8490a3;
@@ -49290,8 +49473,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // 2. Flash icon pill [B]
-    const fx = FLASH_PILL.x;
-    const fy = FLASH_PILL.y;
+    const fx = FLASH_PILL.x - offsetX;
+    const fy = FLASH_PILL.y - offsetY;
     const fw = FLASH_PILL.w;
     const fh = FLASH_PILL.h;
     const flashIconColor = flashTier === 2 ? 0xfff5c0 : flashTier === 1 ? 0xe89b3c : 0x8490a3;
