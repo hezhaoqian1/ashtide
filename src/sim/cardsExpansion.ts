@@ -5380,12 +5380,7 @@ function triggerFuelAirForCircleOverlap(
   }
 
   const defaultGraceTicks = Math.round(FUEL_AIR_CFG.armingGraceSec * TICK_RATE);
-  const graceTicks = sanitizeInt(
-    em.fuelAirArmingGraceTicks ?? defaultGraceTicks,
-    defaultGraceTicks,
-    0,
-    36_000,
-  );
+  const graceTicks = sanitizeInt(em.fuelAirArmingGraceTicks ?? defaultGraceTicks, defaultGraceTicks, 0, 36_000);
   const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? FUEL_AIR_CFG.blastRadiusMultiplier, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10);
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? FUEL_AIR_CFG.maxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000);
   let bestIdx = -1;
