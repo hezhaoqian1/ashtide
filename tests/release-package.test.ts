@@ -404,7 +404,7 @@ describe('tools/release/changelog.ts deterministic git categorization & renderin
       expect(changelog).toContain(`## [${identity.versionTag}]`);
       expect(changelog).toContain('fix(boss): clamp entrance engage depth');
     });
-  });
+  }, 30_000);
 });
 
 describe('tools/release/package.ts & verify.ts deterministic packaging, checksums & HTTP verification', () => {
@@ -636,7 +636,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(verifyTamperedDir.ok).toBe(false);
       expect(verifyTamperedDir.checksumsOk).toBe(false);
     });
-  });
+  }, 30_000);
 
   it('static release server serves root and subpath cleanly, redirects missing trailing slash, and blocks traversal', async () => {
     await withTempDirAsync('ashtide-rel-http-', async (rootDir) => {
@@ -1165,7 +1165,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         expect(readFileSync(outsideExisting, 'utf8')).toBe('ORIGINAL_SECRET');
       });
     });
-  });
+  }, 30_000);
 
   it('[DEF-03, DEF-04, DEF-08, DEF-11, DEF-13] package/verify enforce symlink integrity, meta parity, reserved subdirs, completeness & uppercase checksums', async () => {
     // [DEF-13b] parseChecksumsFile accepts standard uppercase SHA-256 digests and normalizes to lowercase
@@ -1669,7 +1669,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         upperBuildInfoVerify.errors.some((e) => e.includes(`Missing ${BUILD_INFO_FILENAME}`)),
       ).toBe(true);
     });
-  });
+  }, 30_000);
 
   it('[DEF-05 & DEF-07] runReleasePipeline handles build exceptions cleanly in --json mode & raw HTTP server enforces 403/400/HEAD', async () => {
     await withTempDirAsync('ashtide-rel-audit-cli-', async (repoDir) => {

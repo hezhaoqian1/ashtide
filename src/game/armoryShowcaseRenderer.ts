@@ -1,7 +1,8 @@
 import type { TurretDelivery } from '../data/types.ts';
 import {
   TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile,
-  type DeliveryProjectileSnapshot, type GraphicsLike, type TurretClipBounds,
+  type BurnZonePassMode, type BurnZoneSnapshot, type DeliveryProjectileSnapshot,
+  type GraphicsLike, type TurretClipBounds,
 } from '../render/turretVisuals.ts';
 import type { SettlementRecapHeadlineTone } from './settlementFlow.ts';
 import {
@@ -99,6 +100,8 @@ const SHOWCASE_LANE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
   minY: LANE_TOP,
   maxY: LANE_BOTTOM,
 });
+const SHOWCASE_BAR_TROUGH_FRAME_HEX = 0x708096;
+const SHOWCASE_BAR_TROUGH_FRAME_ALPHA = 0.95;
 
 function buildUnitCircleTable(segments: number): Float32Array {
   const count = Math.max(3, Math.trunc(segments));
@@ -620,6 +623,36 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
     }
   }
 
+  // Single-batch Pass-2 1px steel-gray trough frame (>= 3.4:1 vs asphalt, >= 4.2:1 vs 0x0f131a trough, >= 3.2:1 below HP fill).
+  g.fillStyle(SHOWCASE_BAR_TROUGH_FRAME_HEX, SHOWCASE_BAR_TROUGH_FRAME_ALPHA);
+  for (let i = 0; i < count; i += 1) {
+    const d = dummies[i]!;
+    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const r = clamp(d.radius, 4, 36);
+    const margin = r + 6;
+    const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
+    const dy = clamp(d.y, LANE_TOP + margin, LANE_BOTTOM - margin);
+    const shieldRatio = clamp01(finiteOr(d.shieldRatio, 0));
+    const barW = clamp(r * 2.1, 24, SHOWCASE_LANE_RECT.w - 10);
+    const barX = clamp(dx - barW * 0.5, LANE_LEFT + 5, LANE_RIGHT - 5 - barW);
+    const hpBarY = clamp(dy - r - (shieldRatio > 0 ? 11 : 9), LANE_TOP + (shieldRatio > 0 ? 8 : 3), LANE_BOTTOM - 7);
+    const frameX = barX - 1;
+    const frameW = barW + 2;
+    const hpFrameY = hpBarY - 1;
+    g.fillRect(frameX, hpFrameY, frameW, 1);
+    g.fillRect(frameX, hpFrameY + 5, frameW, 1);
+    g.fillRect(frameX, hpBarY, 1, 4);
+    g.fillRect(barX + barW, hpBarY, 1, 4);
+    if (shieldRatio > 0) {
+      const shieldY = Math.max(LANE_TOP + 3, hpBarY - 5);
+      const shieldFrameY = shieldY - 1;
+      g.fillRect(frameX, shieldFrameY, frameW, 1);
+      g.fillRect(frameX, shieldFrameY + 3, frameW, 1);
+      g.fillRect(frameX, shieldY, 1, 2);
+      g.fillRect(barX + barW, shieldY, 1, 2);
+    }
+  }
+
   let hpStyled = false;
   for (let i = 0; i < count; i += 1) {
     const d = dummies[i]!;
@@ -858,6 +891,40 @@ function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot): boole
   return true;
 }
 
+function drawShowcaseBurnZone(
+  g: GraphicsLike,
+  zone: BurnZoneSnapshot,
+  flashVisible: boolean,
+  effFlash: number,
+  elapsedMs: number,
+  reducedMotion: boolean,
+  passMode: BurnZonePassMode,
+): void {
+  if (
+    !Number.isFinite(zone.x) || !Number.isFinite(zone.y) ||
+    !Number.isFinite(zone.radius) || !(zone.radius > 0) ||
+    !Number.isFinite(zone.remainingTicks) || !(zone.remainingTicks > 0) ||
+    !Number.isFinite(zone.maxTicks) || !(zone.maxTicks > 0)
+  ) return;
+  if (zone.x <= LANE_LEFT + 2 || zone.x >= LANE_RIGHT - 2 || zone.y <= LANE_TOP + 2 || zone.y >= LANE_BOTTOM - 2) return;
+  const maxR = Math.min(zone.x - LANE_LEFT, LANE_RIGHT - zone.x, zone.y - LANE_TOP, LANE_BOTTOM - zone.y) - 2;
+  if (!(maxR > 1)) return;
+  if (zone.radius > maxR) {
+    clampedBurnZoneScratch.x = zone.x;
+    clampedBurnZoneScratch.y = zone.y;
+    clampedBurnZoneScratch.radius = maxR;
+    clampedBurnZoneScratch.remainingTicks = zone.remainingTicks;
+    clampedBurnZoneScratch.maxTicks = zone.maxTicks;
+    drawBurnZone(
+      g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion, passMode,
+    );
+  } else {
+    drawBurnZone(
+      g, zone, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion, passMode,
+    );
+  }
+}
+
 function drawShowcaseMutedLockIcon(g: GraphicsLike, btn: Rect): void {
   const iconCx = btn.x + 22;
   const cy = btn.y + btn.h * 0.5;
@@ -919,26 +986,15 @@ export function drawTurretShowcaseModal(
   if (opts.showTurretSwitchers !== false) {
     drawShowcaseTurretSwitchers(g, switchPulseDir, switchPulseRatio);
   }
-  for (let i = 0; i < state.burnZones.length; i += 1) {
-    const zone = state.burnZones[i]!;
-    if (
-      !Number.isFinite(zone.x) || !Number.isFinite(zone.y) ||
-      !Number.isFinite(zone.radius) || !(zone.radius > 0) ||
-      !Number.isFinite(zone.remainingTicks) || !(zone.remainingTicks > 0) ||
-      !Number.isFinite(zone.maxTicks) || !(zone.maxTicks > 0)
-    ) continue;
-    if (zone.x <= LANE_LEFT + 2 || zone.x >= LANE_RIGHT - 2 || zone.y <= LANE_TOP + 2 || zone.y >= LANE_BOTTOM - 2) continue;
-    const maxR = Math.min(zone.x - LANE_LEFT, LANE_RIGHT - zone.x, zone.y - LANE_TOP, LANE_BOTTOM - zone.y) - 2;
-    if (!(maxR > 1)) continue;
-    if (zone.radius > maxR) {
-      clampedBurnZoneScratch.x = zone.x;
-      clampedBurnZoneScratch.y = zone.y;
-      clampedBurnZoneScratch.radius = maxR;
-      clampedBurnZoneScratch.remainingTicks = zone.remainingTicks;
-      clampedBurnZoneScratch.maxTicks = zone.maxTicks;
-      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
-    } else {
-      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
+  const burnZoneCount = state.burnZones.length;
+  if (burnZoneCount === 1) {
+    drawShowcaseBurnZone(g, state.burnZones[0]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'both');
+  } else if (burnZoneCount > 1) {
+    for (let i = 0; i < burnZoneCount; i += 1) {
+      drawShowcaseBurnZone(g, state.burnZones[i]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'backing');
+    }
+    for (let i = 0; i < burnZoneCount; i += 1) {
+      drawShowcaseBurnZone(g, state.burnZones[i]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'foreground');
     }
   }
   drawShowcaseDummies(g, state, effFlash);

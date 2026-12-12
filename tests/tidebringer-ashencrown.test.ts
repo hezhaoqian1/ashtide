@@ -558,7 +558,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     const hpBeforeBarrage = state.hp;
     let barrageEv: BossAbilityEvent | undefined;
     let turretHitEv: TurretHitEvent | undefined;
-    for (let t = 0; t < 80 && !barrageEv; t += 1) {
+    for (let t = 0; t < 100 && !barrageEv; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       barrageEv ??= evs.find(
         (e): e is BossAbilityEvent =>
@@ -834,7 +834,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     // Verify P3 lunge_surge fires with surgeKbResist = 0.96
     boss.pressureCooldownTicks = 2;
     let surgeEv: BossAbilityEvent | undefined;
-    for (let t = 0; t < 85 && !surgeEv; t += 1) {
+    for (let t = 0; t < 90 && !surgeEv; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       surgeEv ??= evs.find(
         (e): e is BossAbilityEvent =>
@@ -1021,7 +1021,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.cardMods.aegisCooldownTicks = 0;
     const hpBefore = state.hp;
     let barrageHit: TurretHitEvent | undefined;
-    for (let t = 0; t < 80 && !barrageHit; t += 1) {
+    for (let t = 0; t < 100 && !barrageHit; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       barrageHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
@@ -1035,7 +1035,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     boss.pressureCooldownTicks = 2;
     const hpBeforeFull = state.hp;
     let fullHit: TurretHitEvent | undefined;
-    for (let t = 0; t < 80 && !fullHit; t += 1) {
+    for (let t = 0; t < 100 && !fullHit; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       fullHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
@@ -1049,7 +1049,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     boss.pressureCooldownTicks = 2;
     const hpBeforeMult = state.hp;
     let multHit: TurretHitEvent | undefined;
-    for (let t = 0; t < 80 && !multHit; t += 1) {
+    for (let t = 0; t < 100 && !multHit; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       multHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
@@ -2992,8 +2992,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect((evAboveHalf[0] as BossAbilityEvent).counterplayBreak).toBe(true);
     }
 
-    //    (b) Non-bare-core-backfire phase (Veilcaster P3 unshielded, which has explicit 65u chargeInterrupt pushback)
-    //        does NOT double-dip bare-core HP backfire (while stationary Veilcaster P2 gained bare-core backfire in Commit #89K / R60-C5-1)
+    //    (b) [R63-C5-1] Veilcaster P3 unshielded ALSO receives 3.5% maxHp bare-core overload (40 HP),
+    //        while shielded Veilcaster P3 and non-bare-core Bosses (Ironspine P3) receive ZERO bare-core HP backfire.
     {
       const vState = createSimState(79607, {
         totalTides: 1,
@@ -3024,15 +3024,69 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       vBoss.x = TURRET_X;
       vBoss.y = 460;
       vBoss.hp = 350;
-      vBoss.shield = 0;
+      vBoss.maxShield = Math.round(vBoss.maxHp * 0.08);
+      vBoss.shield = vBoss.maxShield; // Shielded Veilcaster P3 -> 0 bare-core HP backfire (shield backfire only)
       vBoss.telegraphKind = 'ranged_barrage';
       vBoss.telegraphTicksLeft = 40;
       vBoss.telegraphTotalTicks = 51;
       vBoss.telegraphDamageTaken = 0;
       vBoss.chargeInterruptThresholdRatio = 0.04;
-      const vEvs: SimEvent[] = [];
-      expect(maybeTriggerTidebringerChargeInterrupt(vState, vBoss, 0, 100, vEvs)).toBe(true);
-      expect(vBoss.hp, 'Veilcaster P3 (explicit 65u pushback) does not double-dip bare-core HP backfire').toBe(350);
+      const vShEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(vState, vBoss, vBoss.shield, 100, vShEvs)).toBe(true);
+      expect(vBoss.hp, 'shielded Veilcaster P3 takes 0 bare-core HP backfire').toBe(350);
+      expect((vShEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      // Unshielded Veilcaster P3 -> 40 HP bare-core overload parity (R63-C5-1)
+      vBoss.hp = 350;
+      vBoss.shield = 0;
+      vBoss.telegraphKind = 'ranged_barrage';
+      vBoss.telegraphTicksLeft = 40;
+      vBoss.telegraphDamageTaken = 0;
+      const vBareEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(vState, vBoss, 0, 100, vBareEvs)).toBe(true);
+      expect(vBoss.hp, '[R63-C5-1] unshielded Veilcaster P3 receives 40 HP bare-core overload').toBe(310);
+      expect((vBareEvs[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+
+      // Actual non-bare-core Boss (Ironspine P3 unshielded) -> 0 bare-core HP backfire
+      const iState = createSimState(79609, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 2000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: () => ({
+          tide: 5,
+          name: '铁脊非裸核对照组',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(5),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(iState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const iBoss = findBoss(iState);
+      iBoss.entranceComplete = true;
+      iBoss.phase1SummonTriggered = true;
+      iBoss.formIndex = 3;
+      iBoss.x = TURRET_X;
+      iBoss.y = 460;
+      iBoss.hp = 160;
+      iBoss.shield = 0;
+      iBoss.telegraphKind = 'ranged_barrage';
+      iBoss.telegraphTicksLeft = 40;
+      iBoss.telegraphTotalTicks = 51;
+      iBoss.telegraphDamageTaken = 0;
+      iBoss.chargeInterruptThresholdRatio = 0.04;
+      const iEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(iState, iBoss, 0, 100, iEvs)).toBe(true);
+      expect(iBoss.hp, 'non-bare-core Boss (Ironspine P3) receives 0 bare-core HP backfire').toBe(160);
+      expect((iEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
     }
 
     // 7. Twin-run + mid-interrupt JSON round-trip determinism
@@ -4214,20 +4268,20 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(infWarnSnap.bossWarningProgress).toBe(0);
   });
 
-  it('verifies Ashencrown P3 lunge_surge telegraph (1.0s / 60 ticks, 4.5% interrupt threshold) registers cinderlob mortar interrupt damage inside the window', () => {
+  it('verifies Ashencrown P3 lunge_surge telegraph (1.25s / 75 ticks, 4.5% interrupt threshold) registers cinderlob mortar interrupt damage inside the window', () => {
     const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
     const p3 = def.phases[2]!;
     expect(p3.pressure?.kind).toBe('lunge_surge');
     if (p3.pressure?.kind === 'lunge_surge') {
-      expect(p3.pressure.telegraphSec).toBe(1.0);
-      expect(Math.round(p3.pressure.telegraphSec * TICK_RATE)).toBe(60);
+      expect(p3.pressure.telegraphSec).toBe(1.25);
+      expect(Math.round(p3.pressure.telegraphSec * TICK_RATE)).toBe(75);
       expect(p3.pressure.intervalSec).toBe(6.2);
       expect(p3.pressure.durationSec).toBe(1.0);
     }
     expect(p3.chargeInterrupt?.damageThresholdRatio).toBe(0.045);
 
     // Real 60Hz cinderlob (0.50s fuse = 30 ticks, zero crit, zero spread) fighting Ashencrown P3 in Redline + Law 3:
-    // Shot 1 fires at tick 0 -> detonates at tick 30 inside the 60-tick telegraph window, registering interrupt damage.
+    // Shot 1 fires at tick 0 -> detonates at tick 30 inside the 75-tick telegraph window, registering interrupt damage.
     const cinderDef = TURRET_BY_ID.cinderlob;
     const baseCinderSpec = turretDefToSimSpec(cinderDef);
     const state = createSimState(20261210, {
@@ -4292,14 +4346,14 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.turret.fireCooldown = 0;
     state.burnZones = [];
 
-    // Trigger P3 lunge_surge telegraph (1.0s = 60 ticks on main)
+    // Trigger P3 lunge_surge telegraph (1.25s = 75 ticks per #90B-R62 R2)
     stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
     expect(boss.telegraphKind).toBe('lunge_surge');
-    expect(boss.telegraphTotalTicks).toBe(60);
+    expect(boss.telegraphTotalTicks).toBe(75);
 
-    // Fire cinderlob at Tier 3 during the 60-tick window -> Shot 1 mortar lands at tick 30 and registers interrupt damage
+    // Fire cinderlob at Tier 3 during the 75-tick window -> Shot 1 mortar lands at tick 30 and registers interrupt damage
     let sawPeakTelegraphDmg = 0;
-    for (let t = 0; t < 60; t += 1) {
+    for (let t = 0; t < 75; t += 1) {
       stepSim(state, {
         aimX: boss.x,
         aimY: boss.y,

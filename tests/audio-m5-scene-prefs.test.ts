@@ -22,10 +22,13 @@ interface StubKeyLike {
 }
 
 interface StubTextLike {
+  x: number;
+  y: number;
+  depth: number;
   text: string;
   visible: boolean;
   alpha: number;
-  readonly style: { color: string };
+  readonly style: { color: string; backgroundColor?: string };
 }
 
 interface StubGraphicsLike {
@@ -196,24 +199,33 @@ const { MockSceneBase } = vi.hoisted(() => {
   class StubText {
     public x = 0;
     public y = 0;
+    public depth = 0;
     public text = '';
     public visible = true;
     public alpha = 1;
     public width = 64;
     public height = 16;
-    public readonly style: { color: string } = { color: '#ffffff' };
+    public readonly style: { color: string; backgroundColor?: string } = { color: '#ffffff' };
 
-    public constructor(x: number, y: number, text: string, style?: { color?: string }) {
+    public constructor(
+      x: number,
+      y: number,
+      text: string,
+      style?: { color?: string; backgroundColor?: string },
+    ) {
       this.x = x;
       this.y = y;
       this.text = text;
       if (style?.color) {
         this.style.color = style.color;
       }
+      if (style?.backgroundColor !== undefined) {
+        this.style.backgroundColor = style.backgroundColor;
+      }
     }
 
     public setOrigin(): this { return this; }
-    public setDepth(): this { return this; }
+    public setDepth(d = 0): this { this.depth = d; return this; }
     public setScrollFactor(): this { return this; }
     public setResolution(): this { return this; }
     public setWordWrapWidth(): this { return this; }
@@ -260,8 +272,12 @@ const { MockSceneBase } = vi.hoisted(() => {
     public readonly add = {
       image: () => new StubImage(),
       graphics: () => new StubGraphics(),
-      text: (x: number, y: number, text: string, style?: { color?: string }) =>
-        new StubText(x, y, text, style),
+      text: (
+        x: number,
+        y: number,
+        text: string,
+        style?: { color?: string; backgroundColor?: string },
+      ) => new StubText(x, y, text, style),
     };
     public readonly keysByCode = new Map<number, StubKey>();
     public readonly addedKeyOrder: number[] = [];
@@ -344,6 +360,10 @@ interface SceneInternals {
   audioMuted: boolean;
   audioKeyLabel: StubTextLike;
   a11yToastLabel: StubTextLike;
+  a11yToastMs: number;
+  audioPillHovered: boolean;
+  audioPillHoverHintLabel?: StubTextLike;
+  windowBlurred: boolean;
   a11yPillsGfx: StubGraphicsLike;
   lastA11yPillsKey: number;
   aimX: number;
@@ -359,6 +379,20 @@ interface SceneInternals {
   addedKeyOrder: number[];
   events: { emit(event: string, ...args: unknown[]): void };
   input: { emit(event: string, ...args: unknown[]): void };
+  touchTracker: {
+    isAimPointerActive(): boolean;
+    isUiPointerCaptured(pointerId: number): boolean;
+    isTouchModeActive(): boolean;
+    onPointerDown(ev: {
+      pointerId: number;
+      x: number;
+      y: number;
+      wasTouch: boolean;
+      role: 'aim' | 'cool' | 'ui';
+      nowMs?: number;
+    }): void;
+    onPointerUp(pointerId: number, nowMs?: number): void;
+  };
   soundEngine: {
     getSettings(): { readonly masterVolume: number; readonly muted: boolean };
     isMusicEnabled(): boolean;
@@ -368,14 +402,12 @@ interface SceneInternals {
     playMixPreviewCue(kind: string, level?: number): boolean;
     unlock(): void;
   };
-  touchTracker: {
-    isAimPointerActive(): boolean;
-    isUiPointerCaptured(pointerId: number): boolean;
-  };
   armoryOpen: boolean;
   sim: { phase: string };
   syncAccessibilityIconPills(): void;
+  syncAudioPillHoverHint(): void;
   applyAudioPreferences(prefs: AudioPreferences, syncHudColors: boolean): void;
+  startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
 }
 
 interface TelemetryView {
@@ -2591,7 +2623,9 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       rightButtonDown: () => true,
     });
     expect(s.audioMuted).toBe(true);
-    expect(s.pointerDownRight).toBe(false);
+    // Active highway RMB cooling stays live while RMB remains held (aligned with Commit M3 chorded LMB+RMB),
+    // and MUST immediately clear to false when RMB is released while LMB stays held below (zero stuck cooling).
+    expect(s.pointerDownRight).toBe(true);
 
     // Release RMB while LMB stays held & move mouse -> pointerDownRight MUST stay false!
     s.input.emit('pointermove', {
@@ -2659,6 +2693,429 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       leftButtonDown: () => false,
       rightButtonDown: () => false,
     });
+  });
+
+  it('[M5.10] hovering AUDIO_PILL on desktop displays exact shortcut hint for all 3 audio states at y=894, depth=66, rgba bg and updates live across phases & cross-tab sync', () => {
+    const { scene, s, env: browser } = createScene();
+    const hint = s.audioPillHoverHintLabel;
+    expect(hint).toBeDefined();
+    expect(hint!.visible).toBe(false);
+    expect(hint!.x).toBe(526);
+    expect(hint!.y).toBe(894);
+    expect(hint!.depth).toBe(66);
+    expect(s.a11yToastLabel.depth).toBe(66);
+    expect(hint!.style.backgroundColor).toBe('rgba(17, 22, 31, 0.9)');
+
+    const emitHover = (
+      x: number,
+      y: number,
+      overrides: Partial<{ isDown: boolean; wasTouch: boolean; leftDown: boolean; rightDown: boolean }> = {},
+    ) => {
+      const leftDown = overrides.leftDown ?? false;
+      const rightDown = overrides.rightDown ?? false;
+      s.input.emit('pointermove', {
+        id: 1,
+        x,
+        y,
+        isDown: overrides.isDown ?? (leftDown || rightDown),
+        wasTouch: overrides.wasTouch ?? false,
+        leftButtonDown: () => leftDown,
+        rightButtonDown: () => rightDown,
+      });
+    };
+
+    // 1. Both SFX + BGM active
+    s.sim.phase = 'combat';
+    emitHover(411, 933);
+    expect(s.audioPillHovered).toBe(true);
+    expect(hint!.visible).toBe(true);
+    expect(hint!.text).toBe('左键 静音 · 右键 关音乐 · [ ] 音量 · \\ 声像');
+
+    // 2. Cross-tab storage sync to BGM muted (musicEnabled: false) updates hint live with no extra pointer move
+    browser.entries.set(
+      AUDIO_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: false,
+        musicEnabled: false,
+        musicVolume: 0.56,
+        spatialPanEnabled: true,
+      }),
+    );
+    browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
+    expect(hint!.visible).toBe(true);
+    expect(hint!.text).toBe('左键 全静音 · 右键 开音乐 · [ ] 音量 · \\ 声像');
+
+    // 3. Cross-tab storage sync to BGM 0% volume (musicEnabled: true, musicVolume: 0) also shows BGM-muted hint
+    browser.entries.set(
+      AUDIO_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: false,
+        musicEnabled: true,
+        musicVolume: 0,
+        spatialPanEnabled: true,
+      }),
+    );
+    browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
+    expect(hint!.visible).toBe(true);
+    expect(hint!.text).toBe('左键 全静音 · 右键 开音乐 · [ ] 音量 · \\ 声像');
+
+    // 4. Cross-tab storage sync to master muted (muted: true) shows master-muted hint
+    browser.entries.set(
+      AUDIO_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: true,
+        musicEnabled: true,
+        musicVolume: 0.36,
+        spatialPanEnabled: true,
+      }),
+    );
+    browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
+    expect(hint!.visible).toBe(true);
+    expect(hint!.text).toBe('左键 开音效 · 右键 切音乐 · [ ] 音量 · \\ 声像');
+
+    // 5. Restoring both active returns to active hint
+    browser.entries.set(
+      AUDIO_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: false,
+        musicEnabled: true,
+        musicVolume: 0.36,
+        spatialPanEnabled: true,
+      }),
+    );
+    browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
+    expect(hint!.visible).toBe(true);
+    expect(hint!.text).toBe('左键 静音 · 右键 关音乐 · [ ] 音量 · \\ 声像');
+
+    // 6. Works across upgrade, armoryOpen, victory, and defeat phases (depth 66 stays above overlays 60..65)
+    for (const phase of ['upgrade', 'victory', 'defeat'] as const) {
+      s.armoryOpen = false;
+      s.sim.phase = phase;
+      emitHover(200, 400);
+      expect(hint!.visible).toBe(false);
+      emitHover(411, 933);
+      expect(hint!.visible).toBe(true);
+      expect(hint!.text).toBe('左键 静音 · 右键 关音乐 · [ ] 音量 · \\ 声像');
+    }
+
+    s.sim.phase = 'combat';
+    s.armoryOpen = true;
+    emitHover(200, 400);
+    expect(hint!.visible).toBe(false);
+    emitHover(411, 933);
+    expect(hint!.visible).toBe(true);
+    expect(hint!.depth).toBe(66);
+    // Keep scene clean
+    s.armoryOpen = false;
+    scene.update(16, 16);
+  });
+
+  it('[M5.10] hides AUDIO_PILL hover hint on move-off, click/drag, gameout, window.blur, startNewRun, shutdown, and touch mode', () => {
+    const { s, env: browser } = createScene();
+    const hint = s.audioPillHoverHintLabel!;
+    s.sim.phase = 'combat';
+
+    const hoverPill = () => {
+      s.input.emit('pointermove', {
+        id: 2,
+        x: 411,
+        y: 933,
+        isDown: false,
+        wasTouch: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    // Move off to highway / SHAKE_PILL / FLASH_PILL hides hint
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    s.input.emit('pointermove', {
+      id: 2,
+      x: 455,
+      y: 933,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+
+    // Dragging over AUDIO_PILL (isDown: true) must NOT show hint
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    s.input.emit('pointermove', {
+      id: 2,
+      x: 411,
+      y: 933,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+
+    // Clicking anywhere (pointerdown) dismisses hint immediately
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    s.input.emit('pointerdown', {
+      id: 2,
+      x: 270,
+      y: 420,
+      button: 0,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+    s.input.emit('pointerup', {
+      id: 2,
+      x: 270,
+      y: 420,
+      button: 0,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+
+    // gameout hides hint
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    s.input.emit('gameout');
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+
+    // window.blur hides hint, and hovering while windowBlurred stays hidden
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    browser.emitWindowEvent('blur');
+    expect(s.windowBlurred).toBe(true);
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+    hoverPill();
+    expect(hint.visible).toBe(false);
+    browser.emitWindowEvent('focus');
+    hoverPill();
+    expect(hint.visible).toBe(true);
+
+    // startNewRun hides hint
+    s.startNewRun(999);
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+
+    // Touch move (wasTouch: true) hides hint and touchMode suppresses hover
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    s.input.emit('pointermove', {
+      id: 3,
+      x: 411,
+      y: 933,
+      isDown: false,
+      wasTouch: true,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+
+    // Active touchMode keeps hint hidden even on mouse move within quiet window
+    s.touchTracker.onPointerDown({ pointerId: 4, x: 200, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    hoverPill();
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+    s.touchTracker.onPointerUp(4, 1001);
+
+    // shutdown hides hint cleanly
+    s.events.emit('shutdown');
+    activeScene = null;
+    browser.cleanup();
+    env = null;
+    const { s: s2 } = createScene();
+    const hint2 = s2.audioPillHoverHintLabel!;
+    s2.input.emit('pointermove', {
+      id: 5,
+      x: 411,
+      y: 933,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(hint2.visible).toBe(true);
+    s2.events.emit('shutdown');
+    activeScene = null;
+    expect(s2.audioPillHovered).toBe(false);
+    expect(hint2.visible).toBe(false);
+  });
+
+  it('[M5.10] suppresses hover hint with zero overlap whenever a11yToastLabel is active (combat/upgrade/armory/settlement) and restores updated hint on toast expiry + stays null-safe', () => {
+    const { scene, s } = createScene();
+    const hint = s.audioPillHoverHintLabel!;
+    const keyM = s.keysByCode.get(77)!;
+    const keyN = s.keysByCode.get(78)!;
+    const keyVolDown = s.keysByCode.get(219)!;
+
+    const hoverPill = () => {
+      s.input.emit('pointermove', {
+        id: 6,
+        x: 411,
+        y: 933,
+        isDown: false,
+        wasTouch: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
+    };
+
+    // 1. Combat: hover AUDIO_PILL -> press [N] -> toast visible & hover hint immediately hidden (zero overlap)
+    s.sim.phase = 'combat';
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    keyN.emit('down');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastMs).toBeGreaterThan(0);
+    expect(hint.visible).toBe(false);
+
+    // Re-hovering while toast is still active MUST keep hint hidden
+    hoverPill();
+    expect(hint.visible).toBe(false);
+
+    // Advance update() until toast expires -> toast hides and parked hover hint returns with BGM-muted copy!
+    for (let i = 0; i < 25; i += 1) {
+      scene.update(i * 50, 50);
+    }
+    expect(s.a11yToastMs).toBe(0);
+    expect(s.a11yToastLabel.visible).toBe(false);
+    expect(hint.visible).toBe(true);
+    expect(hint.text).toBe('左键 全静音 · 右键 开音乐 · [ ] 音量 · \\ 声像');
+
+    // 2. Armory open (toast at y=894 matching hint y=894 for zero vertical jitter): press [M] -> zero overlap, then expiry restores master-muted hint!
+    s.armoryOpen = true;
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    keyM.emit('down');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(894);
+    expect(hint.y).toBe(894);
+    expect(hint.visible).toBe(false);
+
+    for (let i = 0; i < 25; i += 1) {
+      scene.update(2000 + i * 50, 50);
+    }
+    expect(s.a11yToastMs).toBe(0);
+    expect(s.a11yToastLabel.visible).toBe(false);
+    expect(hint.visible).toBe(true);
+    expect(hint.text).toBe('左键 开音效 · 右键 切音乐 · [ ] 音量 · \\ 声像');
+    s.armoryOpen = false;
+
+    // 3. Upgrade phase: toast suppresses hover hint and expiry restores updated hint
+    s.sim.phase = 'upgrade';
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    keyVolDown.emit('down');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(hint.visible).toBe(false);
+    for (let i = 0; i < 25; i += 1) {
+      scene.update(4000 + i * 50, 50);
+    }
+    expect(s.a11yToastMs).toBe(0);
+    expect(s.a11yToastLabel.visible).toBe(false);
+    expect(hint.visible).toBe(true);
+
+    // 4. Settlement (victory) phase (including steady post-roll settlement cache): toast suppresses hover hint and expiry restores updated hint
+    s.sim.phase = 'victory';
+    (s as unknown as { settlementRollMs: number }).settlementRollMs = 10_000;
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    keyM.emit('down');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(hint.visible).toBe(false);
+    for (let i = 0; i < 25; i += 1) {
+      scene.update(6000 + i * 50, 50);
+    }
+    expect(s.a11yToastMs).toBe(0);
+    expect(s.a11yToastLabel.visible).toBe(false);
+    expect(hint.visible).toBe(true);
+    expect(hint.text).toBe('左键 全静音 · 右键 开音乐 · [ ] 音量 · \\ 声像');
+
+    // 4b. [M5.10 Review P2 #1] Upgrade keyboard focus (e.g. Tab on compact 4-card draft) dismisses & suppresses hover hint (zero overlap with y=815..902 detail panel)
+    const keyTab = s.keysByCode.get(9)!;
+    const simUpgrade = s.sim as unknown as {
+      phase: string;
+      upgradeChoices: Array<{ id: string }>;
+    };
+    simUpgrade.phase = 'upgrade';
+    simUpgrade.upgradeChoices = [{ id: 'c0' }, { id: 'c1' }, { id: 'c2' }, { id: 'c3' }];
+    hoverPill();
+    expect(s.audioPillHovered).toBe(true);
+    expect(hint.visible).toBe(true);
+    keyTab.emit('down');
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+    // Defense-in-depth: while keyboardFocusedUpgradeIndex >= 0, syncAudioPillHoverHint keeps hint hidden
+    s.audioPillHovered = true;
+    s.syncAudioPillHoverHint();
+    expect(hint.visible).toBe(false);
+    // Re-hovering AUDIO_PILL with mouse clears keyboard focus and immediately restores hint (no 1-move desync!)
+    hoverPill();
+    expect((s as unknown as { keyboardFocusedUpgradeIndex: number }).keyboardFocusedUpgradeIndex).toBe(-1);
+    expect(s.audioPillHovered).toBe(true);
+    expect(hint.visible).toBe(true);
+
+    // 4c. [M5.10 Review P2 #2] Phaser pointercancel and window pointercancel both dismiss hover hint when idle (!isDown)
+    s.sim.phase = 'combat';
+    hoverPill();
+    expect(s.audioPillHovered).toBe(true);
+    expect(hint.visible).toBe(true);
+    s.input.emit('pointercancel', { id: 6, wasTouch: false });
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+
+    hoverPill();
+    expect(s.audioPillHovered).toBe(true);
+    expect(hint.visible).toBe(true);
+    env?.emitWindowEvent('pointercancel', { pointerId: 6, pointerType: 'mouse' });
+    expect(s.audioPillHovered).toBe(false);
+    expect(hint.visible).toBe(false);
+
+    // 5. Null-safety when audioPillHoverHintLabel is undefined
+    const savedHint = s.audioPillHoverHintLabel;
+    s.audioPillHoverHintLabel = undefined;
+    expect(() => hoverPill()).not.toThrow();
+    expect(() => s.syncAudioPillHoverHint()).not.toThrow();
+    expect(() => keyM.emit('down')).not.toThrow();
+    expect(() => keyN.emit('down')).not.toThrow();
+    expect(() => keyVolDown.emit('down')).not.toThrow();
+    expect(() =>
+      s.applyAudioPreferences(
+        { muted: false, musicEnabled: true, musicVolume: 0.36, spatialPanEnabled: true },
+        true,
+      ),
+    ).not.toThrow();
+    expect(() => s.input.emit('gameout')).not.toThrow();
+    expect(() => s.startNewRun(1234)).not.toThrow();
+    s.audioPillHoverHintLabel = savedHint;
+
+    // 6. [M5.10 Review P2 #3] shutdown hides hint AND clears audioPillHoverHintLabel reference to undefined (no destroyed Text retention)
+    s.a11yToastMs = 0;
+    s.a11yToastLabel.visible = false;
+    hoverPill();
+    expect(hint.visible).toBe(true);
+    s.events.emit('shutdown');
+    activeScene = null;
+    expect(hint.visible).toBe(false);
+    expect(s.audioPillHoverHintLabel).toBeUndefined();
+    expect(() => s.syncAudioPillHoverHint()).not.toThrow();
   });
 
   it('[Red-Team Finding #4] desktop LMB+RMB chord on AUDIO_PILL keeps LMB aim & firing alive after RMB release, and bottom/top bar RMB clears stale UI capture', () => {

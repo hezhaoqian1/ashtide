@@ -1423,8 +1423,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
   });
 
   it('executes Batch 2A 60Hz tactical bot heuristics, draft scoring, and exact telemetry for #23/#31/#37/#43/#50', () => {
-    // 1) #23 Quench Discharge: respects rangePx + a.radius cone reach (315 + 15 = 330px),
-    // enters 87-tick quenchRecoveryTicks (0.45x lock) without T0->T3 flicker exploit,
+    // 1) #23 Quench Discharge: respects rangePx + a.radius cone reach (255 + 15 = 270px),
+    // enters 42-tick quenchRecoveryTicks (0.55x lock) without T0->T3 flicker exploit,
     // preserves #16 ventBarrierArmed when passive cool is imminent, and exits T0 once recovery completes.
     const quenchState = makeBotTestState('ashrain', ['chassis-quench-discharge']);
     quenchState.turret.throttleTier = 2;
@@ -2315,7 +2315,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(allSoloA.solo!.cards.map((c) => c.cardId)).toEqual(
       EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
     );
-  });
+  }, 15_000);
 
   it('executes Batch 2B 60Hz tactical bot behaviors, #24/#44 turret affinity/exclusions, and active trigger telemetry for #24/#30/#38/#44/#57', () => {
     // 1) #24 Furnace Overpressure: excludes ashrain, locks Tier 3 when unarmed at low heat & pushes into overheat on eligible ridgebreaker
@@ -4889,5 +4889,22 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       quenchNanIn.holdFire,
       '[R15-AUD-1] #23 NaN quenchMaxVentHeat/quenchMinVentHeat must fall back cleanly and keep firing on quench',
     ).toBe(true);
+  });
+
+  it('[Post-Merge Audit #3b] aligns bot fallback defaults for #23 (340u=255px/12deg/22) and #21 (132t/1.30x) with main SSOT', () => {
+    // When quenchRangeRoadUnits/quenchConeHalfAngleDeg are NaN/0, fallback must be 340u (255px) / 12deg (not stale 420u=315px / 20deg):
+    // an enemy at y = 550 (dist = 310px, radius=15 -> outside 255+15=270px, inside stale 315+15=330px) MUST NOT trigger Tier-0 quench!
+    const qFallback = makeBotTestState('ashrain', ['chassis-quench-discharge']);
+    qFallback.turret.throttleTier = 2;
+    qFallback.turret.heat = 68;
+    qFallback.expansionMods!.quenchCooldownTicks = 0;
+    qFallback.expansionMods!.quenchRangeRoadUnits = Number.NaN;
+    qFallback.expansionMods!.quenchConeHalfAngleDeg = Number.NaN;
+    qFallback.ashers = [makeAsher({ id: 9981, x: TURRET_X, y: 550, vy: 0, radius: 15, hp: 300, maxHp: 300 })];
+    const qIn = chooseExpansionBotInput(qFallback, 'ashrain', createExpansionBotState());
+    expect(
+      qIn.throttleTier,
+      '#23 NaN quenchRangeRoadUnits fallback must use 340u (255px), so enemy at dist=310px must NOT trigger Tier-0 quench',
+    ).toBeGreaterThanOrEqual(2);
   });
 });

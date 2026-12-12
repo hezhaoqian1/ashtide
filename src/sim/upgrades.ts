@@ -88,6 +88,8 @@ export const ONBOARDING_T1_TRAP_CARD_IDS: readonly string[] = Object.freeze([
   'ballistics-sniper-horizon',
   'chassis-gearshift-surge',
   'tide-glass-bounty',
+  'survival-trench-baffle',
+  'chassis-choke-bore-sabot',
 ]);
 
 const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set([
