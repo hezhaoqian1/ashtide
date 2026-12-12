@@ -578,10 +578,22 @@ const ENDLESS_BOSS_MAX_HP_CAP = 1_000_000_000;
 const ENDLESS_BOSS_MAX_REWARD_CAP = 1_000_000;
 
 /**
- * Computes a Tidebringer's total shield-adjusted Effective HP multiplier across all phases:
- * `1 + sum_{phase}(clamp(phase.shieldGrantRatio, 0, 2) / max(0.1, 1 - clamp(phase.shieldDamageReduction, 0, 0.9)))`.
+ * [@tide-sys R47-1] Realistic T20+ endgame reference armor shred used to normalize Endless Boss
+ * shield-adjusted EHP so high-shield cycled Bosses (T25/T45 Ironspine) are not over-compressed
+ * under a 0%-shred assumption and T25->T30 avoids a +43%..+54% shredded EHP cliff.
  */
-export function computeTidebringerTotalEhpMultiplier(def: TidebringerDef): number {
+export const ENDLESS_EHP_REF_SHRED = 0.55;
+
+/**
+ * Computes a Tidebringer's total shield-adjusted Effective HP multiplier across all phases at a
+ * reference armor shred (`refArmorShred`, default `ENDLESS_EHP_REF_SHRED = 0.55`):
+ * `1 + sum_{phase}(clamp(phase.shieldGrantRatio, 0, 2) / max(0.1, 1 - clamp(shieldDr * (1 - shred), 0, 0.9)))`.
+ */
+export function computeTidebringerTotalEhpMultiplier(
+  def: TidebringerDef,
+  refArmorShred = ENDLESS_EHP_REF_SHRED,
+): number {
+  const shred = clamp(sanitizeFinite(refArmorShred, ENDLESS_EHP_REF_SHRED, 0, 1), 0, 1);
   let mult = 1;
   for (let i = 0; i < def.phases.length; i += 1) {
     const phase = def.phases[i]!;
@@ -590,7 +602,8 @@ export function computeTidebringerTotalEhpMultiplier(def: TidebringerDef): numbe
       continue;
     }
     const shieldDr = clamp(sanitizeFinite(phase.shieldDamageReduction, 0, 0, 0.9), 0, 0.9);
-    mult += grantRatio / Math.max(0.1, 1 - shieldDr);
+    const effDr = clamp(shieldDr * (1 - shred), 0, 0.9);
+    mult += grantRatio / Math.max(0.1, 1 - effDr);
   }
   return mult;
 }
@@ -616,10 +629,10 @@ export function resolveTidebringerForTide(tideNumber: number): TidebringerDef | 
 
 /**
  * Computes EHP-normalized monotonic Endless Boss `maxHp` anchored to T20 Ashencrown's
- * Total EHP (`7200 * refEhpMult`) growing smoothly at `1.06^(tide - 20)` (`+33.82%` per 5 tides).
- * Dividing target Total EHP by `computeTidebringerTotalEhpMultiplier(def)` keeps both raw `maxHp`
- * and shield-adjusted Total EHP strictly monotonic across all T20..T100+ Boss tides without
- * T25/T45 Ironspine `+75.4%` sawtooth cliffs.
+ * Total EHP (`7200 * refEhpMult` at `ENDLESS_EHP_REF_SHRED = 0.55`) growing smoothly at
+ * `1.06^(tide - 20)` (`+33.82%` per 5 tides). Dividing target Total EHP by
+ * `computeTidebringerTotalEhpMultiplier(def)` keeps raw `maxHp` and shredded/unshredded Total EHP
+ * strictly monotonic across T20..T100+ without T25 Ironspine over-compression or T25->T30 shred cliffs.
  */
 export function computeEndlessTidebringerMaxHp(def: TidebringerDef, tideNumber: number): number {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 25, 1, 1_000)));

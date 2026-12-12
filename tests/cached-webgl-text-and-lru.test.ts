@@ -645,6 +645,31 @@ describe('Commit C2: WebGLTextTextureCache, atomic text+color update, and Damage
       `expected 0 setText misses for hot numbers, log=${JSON.stringify(setTextLog)}`,
     ).toBe(7);
 
+    // [Audit 83c66efb · P1 #1] Mixed tiers: slots 0..2 hold hot-protected 'normal' ('17','24','34'),
+    // slot 3 holds a cold probation 'crit' ('99×4'). When a transient 'normal' merged hit ('142×5') arrives,
+    // SLRU MUST evict cold probation slot 3 (different tier) instead of hot-protected 'normal' slot 0 ('17')!
+    renderer.render([]);
+    renderer.render([
+      {
+        ...makeDamageItem(40, '99×4', 'crit'),
+        fontSizePx: 28,
+        color: '#ffe066',
+      },
+    ]);
+    expect(setTextCalls).toBe(8);
+    renderer.render([]);
+    renderer.render([makeDamageItem(41, '142×5', 'normal')]);
+    expect(setTextCalls).toBe(9);
+    renderer.render([
+      makeDamageItem(42, '17', 'normal'),
+      makeDamageItem(43, '24', 'normal'),
+      makeDamageItem(44, '34', 'normal'),
+    ]);
+    expect(
+      setTextCalls,
+      `expected 0 setText misses after mixed-tier eviction, log=${JSON.stringify(setTextLog)}`,
+    ).toBe(9);
+
     renderer.destroy();
   });
 });

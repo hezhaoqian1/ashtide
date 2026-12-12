@@ -4,6 +4,7 @@ import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../src/data/tidebringers
 import type { TidebringerDef } from '../src/data/types.ts';
 import {
   DEFAULT_TURRET_SPEC,
+  ENDLESS_EHP_REF_SHRED,
   HIGHWAY_LANES,
   TURRET_X,
   buildTideState,
@@ -24,22 +25,36 @@ import {
   type TurretSpec,
 } from '../src/sim/index.ts';
 
-function computeReferenceEhpMultiplier(def: TidebringerDef): number {
+function computeReferenceEhpMultiplier(
+  def: TidebringerDef,
+  shred = ENDLESS_EHP_REF_SHRED,
+): number {
+  const safeShred = Math.min(1, Math.max(0, shred));
   let mult = 1;
   for (const phase of def.phases) {
     const grant = Math.min(2, Math.max(0, phase.shieldGrantRatio));
+    if (grant <= 0) {
+      continue;
+    }
     const dr = Math.min(0.9, Math.max(0, phase.shieldDamageReduction));
-    mult += grant / Math.max(0.1, 1 - dr);
+    const effDr = Math.min(0.9, Math.max(0, dr * (1 - safeShred)));
+    mult += grant / Math.max(0.1, 1 - effDr);
   }
   return mult;
 }
 
-function computeRoundedPhaseTotalEhp(def: TidebringerDef, maxHp: number): number {
+function computeRoundedPhaseTotalEhp(
+  def: TidebringerDef,
+  maxHp: number,
+  shred = ENDLESS_EHP_REF_SHRED,
+): number {
+  const safeShred = Math.min(1, Math.max(0, shred));
   let total = maxHp;
   for (const phase of def.phases) {
     const shield = phase.shieldGrantRatio > 0 ? Math.round(maxHp * phase.shieldGrantRatio) : 0;
     const dr = Math.min(0.9, Math.max(0, phase.shieldDamageReduction));
-    total += shield / Math.max(0.1, 1 - dr);
+    const effDr = Math.min(0.9, Math.max(0, dr * (1 - safeShred)));
+    total += shield / Math.max(0.1, 1 - effDr);
   }
   return total;
 }
@@ -88,19 +103,21 @@ function advanceUntilBossEngaged(state: SimState, maxTicks = 360): Asher {
   throw new Error(`Boss on tide ${state.tide} did not finish entrance within ${maxTicks} ticks`);
 }
 
-describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotonic Reward & Bounded Contact Damage', () => {
-  it('eliminates the T25/T45/T65 +75.4% EHP sawtooth cliff: strictly monotonic raw maxHp and smooth 1.338x (±0.02) 5-tide Total EHP across T20..T100', () => {
+describe('[Commit #89L2 / #89L3 / R64-#13 / R47-1] Endless Boss EHP-Normalized Balance (ENDLESS_EHP_REF_SHRED=0.55), Monotonic Reward & Bounded Contact Damage', () => {
+  it('eliminates T25/T45 sawtooth & T25->T30 endgame shred cliff: ENDLESS_EHP_REF_SHRED=0.55 yields monotonic raw maxHp, smooth 1.338x (±0.02) ref EHP, and bounded <= 1.40x T25->T30 across multi-shred (0.00..1.00)', () => {
+    expect(ENDLESS_EHP_REF_SHRED).toBe(0.55);
+
     const t20Def = TIDEBRINGER_BY_TIDE[20]!;
     const t20Spec = makeWardenSpec(20);
     expect(t20Spec.maxHp).toBe(7200);
 
     const expectedT20ToT45 = [
       { tide: 20, id: 'tidebringer-ashencrown', maxHp: 7200, p1Shield: 288, reward: 220, contactDamage: 15 },
-      { tide: 25, id: 'tidebringer-ironspine', maxHp: 7351, p1Shield: 2058, reward: 255, contactDamage: 26 },
-      { tide: 30, id: 'tidebringer-veilcaster', maxHp: 11348, p1Shield: 1816, reward: 296, contactDamage: 26 },
-      { tide: 35, id: 'tidebringer-breachfang', maxHp: 16565, p1Shield: 2319, reward: 343, contactDamage: 24 },
+      { tide: 25, id: 'tidebringer-ironspine', maxHp: 8160, p1Shield: 2285, reward: 255, contactDamage: 26 },
+      { tide: 30, id: 'tidebringer-veilcaster', maxHp: 11865, p1Shield: 1898, reward: 296, contactDamage: 26 },
+      { tide: 35, id: 'tidebringer-breachfang', maxHp: 16940, p1Shield: 2372, reward: 343, contactDamage: 24 },
       { tide: 40, id: 'tidebringer-ashencrown', maxHp: 23091, p1Shield: 924, reward: 397, contactDamage: 15 },
-      { tide: 45, id: 'tidebringer-ironspine', maxHp: 23576, p1Shield: 6601, reward: 461, contactDamage: 26 },
+      { tide: 45, id: 'tidebringer-ironspine', maxHp: 26171, p1Shield: 7328, reward: 461, contactDamage: 26 },
     ] as const;
 
     for (const row of expectedT20ToT45) {
@@ -112,27 +129,31 @@ describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotoni
       expect(spec.contactDamage, `T${row.tide} contactDamage`).toBe(row.contactDamage);
     }
 
+    // T20 -> T25 raw HP avoids the old +2.1% over-compression (>= +13.3%), and T25 -> T30 raw jump stays < +46%
+    expect(makeWardenSpec(25).maxHp / makeWardenSpec(20).maxHp).toBeGreaterThanOrEqual(1.13);
+    expect(makeWardenSpec(30).maxHp / makeWardenSpec(25).maxHp).toBeLessThan(1.46);
+
     let prevHp = t20Spec.maxHp;
-    let prevAnalyticalEhp = t20Spec.maxHp * computeReferenceEhpMultiplier(t20Def);
-    let prevRoundedEhp = computeRoundedPhaseTotalEhp(t20Def, t20Spec.maxHp);
+    let prevAnalyticalEhp = t20Spec.maxHp * computeReferenceEhpMultiplier(t20Def, ENDLESS_EHP_REF_SHRED);
+    let prevRoundedEhp = computeRoundedPhaseTotalEhp(t20Def, t20Spec.maxHp, ENDLESS_EHP_REF_SHRED);
     let prevReward = t20Spec.reward;
 
     for (let tide = 25; tide <= 100; tide += 5) {
       const spec = makeWardenSpec(tide);
       const def = TIDEBRINGER_BY_ID[spec.tidebringerId!]!;
-      const analyticalEhp = spec.maxHp * computeReferenceEhpMultiplier(def);
-      const roundedEhp = computeRoundedPhaseTotalEhp(def, spec.maxHp);
+      const analyticalEhp = spec.maxHp * computeReferenceEhpMultiplier(def, ENDLESS_EHP_REF_SHRED);
+      const roundedEhp = computeRoundedPhaseTotalEhp(def, spec.maxHp, ENDLESS_EHP_REF_SHRED);
       const analyticalStep = analyticalEhp / prevAnalyticalEhp;
       const roundedStep = roundedEhp / prevRoundedEhp;
 
       // Raw HP must stay strictly monotonic (no dips on high-shield Ironspine tides)
       expect(spec.maxHp, `T${tide} raw maxHp > T${tide - 5}`).toBeGreaterThan(prevHp);
 
-      // Total EHP 5-tide step must track 1.06^5 (~1.3382x) within ±0.02 (zero +75.4% sawtooth cliff)
-      expect(analyticalStep, `T${tide} analytical EHP step`).toBeGreaterThanOrEqual(1.318);
-      expect(analyticalStep, `T${tide} analytical EHP step`).toBeLessThanOrEqual(1.358);
-      expect(roundedStep, `T${tide} rounded EHP step`).toBeGreaterThanOrEqual(1.318);
-      expect(roundedStep, `T${tide} rounded EHP step`).toBeLessThanOrEqual(1.358);
+      // Reference-shred (0.55) Total EHP 5-tide step must track 1.06^5 (~1.3382x) within ±0.02
+      expect(analyticalStep, `T${tide} analytical EHP step @ 0.55 shred`).toBeGreaterThanOrEqual(1.318);
+      expect(analyticalStep, `T${tide} analytical EHP step @ 0.55 shred`).toBeLessThanOrEqual(1.358);
+      expect(roundedStep, `T${tide} rounded EHP step @ 0.55 shred`).toBeGreaterThanOrEqual(1.318);
+      expect(roundedStep, `T${tide} rounded EHP step @ 0.55 shred`).toBeLessThanOrEqual(1.358);
 
       // Monotonic non-regressive reward >= T20 Ashencrown (220)
       expect(spec.reward, `T${tide} reward >= 220`).toBeGreaterThanOrEqual(220);
@@ -149,6 +170,30 @@ describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotoni
       prevAnalyticalEhp = analyticalEhp;
       prevRoundedEhp = roundedEhp;
       prevReward = spec.reward;
+    }
+
+    // Explicit multi-shred (0.00, 0.55, 0.68, 0.85, 1.00) T20->T25->T30->T35->T40->T45 monotonicity & bounded jump
+    for (const shred of [0.0, 0.55, 0.68, 0.85, 1.0] as const) {
+      let prevShredEhp =
+        t20Spec.maxHp * computeTidebringerTotalEhpMultiplier(t20Def, shred);
+      for (const tide of [25, 30, 35, 40, 45] as const) {
+        const spec = makeWardenSpec(tide);
+        const def = TIDEBRINGER_BY_ID[spec.tidebringerId!]!;
+        const curShredEhp = spec.maxHp * computeTidebringerTotalEhpMultiplier(def, shred);
+        const ratio = curShredEhp / prevShredEhp;
+
+        // Strictly monotonic across ALL shred tiers (0%..100%)
+        expect(ratio, `shred=${shred} T${tide - 5}->T${tide} strictly monotonic > 1.25x`).toBeGreaterThan(1.25);
+        expect(ratio, `shred=${shred} T${tide - 5}->T${tide} bounded < 1.50x`).toBeLessThan(1.5);
+
+        // At realistic endgame armor shred >= 0.55, every 5-tide step (including T25->T30) stays <= 1.40x (tight +27%..+38% band)
+        if (shred >= 0.55) {
+          expect(ratio, `shred=${shred} T${tide - 5}->T${tide} >= 1.27x`).toBeGreaterThanOrEqual(1.27);
+          expect(ratio, `shred=${shred} T${tide - 5}->T${tide} <= 1.40x`).toBeLessThanOrEqual(1.4);
+        }
+
+        prevShredEhp = curShredEhp;
+      }
     }
   });
 
@@ -187,8 +232,8 @@ describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotoni
       });
       const boss = advanceUntilBossEngaged(state);
       expect(boss.tidebringerId).toBe('tidebringer-ironspine');
-      expect(boss.maxHp).toBe(7351);
-      expect(boss.maxShield).toBe(2058);
+      expect(boss.maxHp).toBe(8160);
+      expect(boss.maxShield).toBe(2285);
       expect(boss.contactDamage).toBe(26);
       expect(boss.reward).toBe(255);
 
@@ -214,7 +259,7 @@ describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotoni
 
       expect(sawP2).toBe(true);
       expect(sawP3).toBe(true);
-      expect(p3Shield).toBe(Math.round(7351 * 0.14));
+      expect(p3Shield).toBe(Math.round(8160 * 0.14));
       expect(killed).toBe(true);
       // Boss reward alone must contribute at least 255 scrap (non-regressive vs T20's 220)
       expect(state.scrap - scrapBeforeKill).toBeGreaterThanOrEqual(255);
@@ -273,20 +318,40 @@ describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotoni
     const breach = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
     const crown = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
 
+    // Default refArmorShred = ENDLESS_EHP_REF_SHRED (0.55)
     expect(computeTidebringerTotalEhpMultiplier(iron)).toBeCloseTo(
-      1 + 0.28 / 0.52 + 0.14 / 0.65,
+      1 + 0.28 / (1 - 0.48 * 0.45) + 0.14 / (1 - 0.35 * 0.45),
       10,
     );
     expect(computeTidebringerTotalEhpMultiplier(veil)).toBeCloseTo(
-      1 + 0.16 / 0.6 + 0.1 / 0.68 + 0.08 / 0.75,
+      1 + 0.16 / (1 - 0.4 * 0.45) + 0.1 / (1 - 0.32 * 0.45) + 0.08 / (1 - 0.25 * 0.45),
       10,
     );
     expect(computeTidebringerTotalEhpMultiplier(breach)).toBeCloseTo(
-      1 + 0.14 / 0.65 + 0.05 / 0.78 + 0.08 / 0.7,
+      1 + 0.14 / (1 - 0.35 * 0.45) + 0.05 / (1 - 0.22 * 0.45) + 0.08 / (1 - 0.3 * 0.45),
       10,
     );
     expect(computeTidebringerTotalEhpMultiplier(crown)).toBeCloseTo(
-      1 + 0.04 / 0.76 + 0.1 / 0.76 + 0.12 / 0.78,
+      1 + 0.04 / (1 - 0.24 * 0.45) + 0.1 / (1 - 0.24 * 0.45) + 0.12 / (1 - 0.22 * 0.45),
+      10,
+    );
+
+    // Explicit refArmorShred = 0.00 (unshredded), 1.00 (full shred), and non-finite / out-of-range sanitization
+    expect(computeTidebringerTotalEhpMultiplier(iron, 0)).toBeCloseTo(
+      1 + 0.28 / 0.52 + 0.14 / 0.65,
+      10,
+    );
+    expect(computeTidebringerTotalEhpMultiplier(iron, 1)).toBeCloseTo(1 + 0.28 + 0.14, 10);
+    expect(computeTidebringerTotalEhpMultiplier(iron, Number.NaN)).toBeCloseTo(
+      computeTidebringerTotalEhpMultiplier(iron, ENDLESS_EHP_REF_SHRED),
+      10,
+    );
+    expect(computeTidebringerTotalEhpMultiplier(iron, -5)).toBeCloseTo(
+      computeTidebringerTotalEhpMultiplier(iron, 0),
+      10,
+    );
+    expect(computeTidebringerTotalEhpMultiplier(iron, 5)).toBeCloseTo(
+      computeTidebringerTotalEhpMultiplier(iron, 1),
       10,
     );
 
@@ -296,7 +361,7 @@ describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotoni
     expect(makeTidebringerSpec(iron, getTideHpScale(5), undefined, 20)).toEqual(makeWardenSpec(5));
 
     // Helper direct outputs
-    expect(computeEndlessTidebringerMaxHp(iron, 25)).toBe(7351);
+    expect(computeEndlessTidebringerMaxHp(iron, 25)).toBe(8160);
     expect(computeEndlessTidebringerReward(iron, 25)).toBe(255);
     expect(computeEndlessTidebringerReward(iron, 20)).toBe(65);
     expect(computeEndlessTidebringerContactDamage(iron)).toBe(26);
@@ -325,8 +390,11 @@ describe('[Commit #89L2 / R64-#13] Endless Boss EHP-Normalized Balance, Monotoni
         { ...iron.phases[2], shieldGrantRatio: -1, shieldDamageReduction: -1 },
       ],
     };
-    const safeMult = computeTidebringerTotalEhpMultiplier(extremeDef);
-    expect(Number.isFinite(safeMult)).toBe(true);
-    expect(safeMult).toBeCloseTo(1 + 2 / 0.1, 10);
+    const safeMultDefault = computeTidebringerTotalEhpMultiplier(extremeDef);
+    expect(Number.isFinite(safeMultDefault)).toBe(true);
+    expect(safeMultDefault).toBeCloseTo(1 + 2 / (1 - 0.9 * 0.45), 10);
+    const safeMultZeroShred = computeTidebringerTotalEhpMultiplier(extremeDef, 0);
+    expect(Number.isFinite(safeMultZeroShred)).toBe(true);
+    expect(safeMultZeroShred).toBeCloseTo(1 + 2 / 0.1, 10);
   });
 });

@@ -2094,7 +2094,14 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
       const heatCut = overheatCoolRate * (remTicks * FIXED_DT);
       turret.heat = Math.max(minPartialHeat, turret.heat - heatCut);
     }
-    turret.overheatCycleInitialLockSec = Math.max(0, totalInitialLockSec - clampedCutSec);
+    const prevUsedCutSec = sanitizeFinite(
+      turret.overheatCycleLockCutUsedSec ?? 0,
+      0,
+      0,
+      1_000_000_000,
+    );
+    turret.overheatCycleInitialLockSec = totalInitialLockSec;
+    turret.overheatCycleLockCutUsedSec = Math.min(totalInitialLockSec, prevUsedCutSec + clampedCutSec);
     syncTurretThrottleDerived(turret, state);
     events.push({
       type: 'thermal_shield_capacitor',

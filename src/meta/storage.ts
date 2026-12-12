@@ -2465,7 +2465,12 @@ export function salvageCorruptedMetaSavePair(
         primaryStrictlyStale ||
         (primaryCandidate.data.ash === 0 &&
           !primaryHasProgress &&
-          backupCandidate.data.ash > 0));
+          backupCandidate.data.ash > 0) ||
+        (merged.ash < backupCandidate.data.ash &&
+          !primaryCandidate.hasCorruptTurretField &&
+          !primaryCandidate.hasCorruptBonusField &&
+          !primaryCandidate.hasCorruptCardField &&
+          !hasStrictlyNewerMetaPurchase(backupCandidate.data, primaryCandidate.data)));
     const nextAsh = shouldTakeBackupAsh ? backupCandidate.data.ash : merged.ash;
     const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
     const primarySelected =
