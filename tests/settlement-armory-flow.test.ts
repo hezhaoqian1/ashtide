@@ -304,6 +304,9 @@ const { MockSceneBase } = vi.hoisted(() => {
     public height = 18;
     public fontSizePx = 14;
     public lineSpacing = 0;
+    public scale = 1;
+    public scaleX = 1;
+    public scaleY = 1;
     public cjkWidthScale = 1;
     public cjkLineHeightRatio = 1.32;
     public setTextCalls = 0;
@@ -311,6 +314,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public updateTextCalls = 0;
     public setFontSizeCalls = 0;
     public setLineSpacingCalls = 0;
+    public setScaleCalls = 0;
     public readonly context: {
       measureText: (s: string) => { width: number };
     };
@@ -438,7 +442,11 @@ const { MockSceneBase } = vi.hoisted(() => {
       this.recomputeMetrics();
       return this;
     }
-    public setScale(): this {
+    public setScale(x = 1, y = x): this {
+      this.setScaleCalls += 1;
+      this.scale = x;
+      this.scaleX = x;
+      this.scaleY = y;
       return this;
     }
     public setStroke(): this {
@@ -20406,6 +20414,542 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryMidRunRestartArmed).toBe(false);
     } finally {
       s.events.emit('shutdown');
+    }
+  });
+
+  it('82. [Wave-32J] Showcase cache invalidation & key alignment, Lazy HUD rollback/early-return symmetry, and armoryStatsFooter extreme-stats clamping', () => {
+    type Wave32JText = {
+      text: string;
+      visible: boolean;
+      scale: number;
+      setScaleCalls: number;
+      setVisible: (v: boolean) => Wave32JText;
+    };
+    type Wave32JSceneAccess = Omit<SceneTestAccess, 'turretShowcase'> & {
+      hudActive: boolean;
+      armoryNotice: string;
+      armoryPillLabel: Wave32JText;
+      armoryStatsFooter: Wave32JText;
+      upgradeOverlayHudCreated: boolean;
+      armoryOverlayHudCreated: boolean;
+      showcaseOverlayHudCreated: boolean;
+      lastUpgradeOverlayValid: boolean;
+      lastArmoryOverlayValid: boolean;
+      upgradeDetailAppliedText: string;
+      upgradeDetailBody: Wave32JText;
+      _upgradeHeader?: Wave32JText;
+      _upgradeDetailBody?: Wave32JText;
+      _upgradeCardSlots: Array<{ titleText: Wave32JText }>;
+      _armoryHeaderTitle?: Wave32JText;
+      _armoryStatsFooter?: Wave32JText;
+      _armoryTurretSlots: Array<{ titleText: Wave32JText }>;
+      lastArmoryStatsFooterScale: number;
+      cachedShowcaseActionState: { readonly actionKind: string } | null;
+      cachedShowcaseActionTurretId: string | null;
+      cachedShowcaseActionMode: 'unlock' | 'preview' | null;
+      cachedShowcaseActionActiveMidRun: boolean;
+      cachedShowcaseActionRestartArmed: boolean;
+      turretShowcase: {
+        isOpen: () => boolean;
+      };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      handleShowcaseLaunchAction: (fromPointerClick: boolean) => void;
+      ensureUpgradeOverlayHud: () => boolean;
+      ensureArmoryOverlayHud: () => boolean;
+      ensureShowcaseOverlayHud: () => boolean;
+      clearUpgradeOverlayHudRefs: () => void;
+      clearArmoryOverlayHudRefs: () => void;
+      clearShowcaseOverlayHudRefs: () => void;
+      resetArmoryOverlayCache: () => void;
+    };
+
+    const estimateHud12PxWidth = (text: string): number => {
+      let units = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        units +=
+          (code >= 0x3000 && code <= 0x9fff) ||
+          (code >= 0xff00 && code <= 0xffef) ||
+          (code >= 0x2160 && code <= 0x216f)
+            ? 1
+            : 0.58;
+      }
+      return units * 12;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    try {
+      // --- Part A (Audit #4): Showcase cache invalidation on openTurretShowcase & key alignment in handleShowcaseLaunchAction ---
+      // A1: Preview render -> in-place unlock -> immediate launch WITHOUT intermediate renderOverlays() MUST launch cleanly
+      {
+        win.location.search = '';
+        const storage = createMemoryStorage();
+        saveMetaSave(storage, {
+          ...createDefaultMetaSaveData(),
+          ash: 100,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        win.localStorage = storage;
+
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as Wave32JSceneAccess;
+        try {
+          s.sim.phase = 'defeat';
+          s.openArmory(0);
+          s.openTurretShowcase('ridgebreaker', 'preview', false);
+          s.renderOverlays();
+
+          expect(s.cachedShowcaseActionState?.actionKind).toBe('unlock');
+          expect(s.cachedShowcaseActionTurretId).toBe('ridgebreaker');
+          expect(s.cachedShowcaseActionMode).toBe('preview');
+
+          // In-place unlock switches Showcase into 'unlock' mode and MUST clear cachedShowcaseActionState
+          s.handleShowcaseLaunchAction(true);
+          expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+          expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+          expect(scene.getTurretShowcaseState().open).toBe(true);
+          expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+          expect(s.cachedShowcaseActionState).toBeNull();
+
+          // Expire input lock WITHOUT rendering a frame, then trigger launch -> MUST launch new run with ridgebreaker
+          s.armoryInputLockMs = 0;
+          s.handleShowcaseLaunchAction(true);
+          expect(s.armoryOpen).toBe(false);
+          expect(scene.getTurretShowcaseState().open).toBe(false);
+          expect(s.sim.phase).toBe('combat');
+          expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+
+          // A2: Defense-in-depth key alignment in handleShowcaseLaunchAction when stale preview cache lingers in unlock mode
+          s.sim.phase = 'defeat';
+          s.openArmory(0);
+          s.openTurretShowcase('ridgebreaker', 'unlock', false);
+          s.cachedShowcaseActionState = { actionKind: 'unlock' };
+          s.cachedShowcaseActionTurretId = 'ridgebreaker';
+          s.cachedShowcaseActionMode = 'preview';
+          s.cachedShowcaseActionActiveMidRun = false;
+          s.cachedShowcaseActionRestartArmed = false;
+          s.armoryInputLockMs = 0;
+          s.handleShowcaseLaunchAction(true);
+          expect(s.armoryOpen).toBe(false);
+          expect(scene.getTurretShowcaseState().open).toBe(false);
+          expect(s.sim.phase).toBe('combat');
+          expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+        } finally {
+          s.events.emit('shutdown');
+        }
+      }
+
+      // A3: Negative control — real cross-tab race guard #2 (Tab B unlocks while Tab A stays in 'preview') STILL intercepts cleanly
+      {
+        win.location.search = '';
+        const storage = createMemoryStorage();
+        saveMetaSave(storage, {
+          ...createDefaultMetaSaveData(),
+          ash: 100,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        win.localStorage = storage;
+
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as Wave32JSceneAccess;
+        try {
+          s.sim.phase = 'defeat';
+          s.openArmory(0);
+          s.openTurretShowcase('ridgebreaker', 'preview', false);
+          s.renderOverlays();
+          expect(s.cachedShowcaseActionState?.actionKind).toBe('unlock');
+          expect(scene.getTurretShowcaseState().mode).toBe('preview');
+
+          // Tab B unlocks ridgebreaker in storage before Tab A clicks
+          saveMetaSave(storage, {
+            ...createDefaultMetaSaveData(),
+            ash: 20,
+            totalAshEarned: 100,
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            selectedTurretId: 'ashrain',
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+
+          s.handleShowcaseLaunchAction(true);
+          expect(s.armoryOpen).toBe(true);
+          expect(scene.getTurretShowcaseState().open).toBe(true);
+          expect(scene.getTurretShowcaseState().mode).toBe('preview');
+          expect(s.sim.phase).toBe('defeat');
+          expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+          expect(s.armoryNotice).toContain('已解锁并装配');
+        } finally {
+          s.events.emit('shutdown');
+        }
+      }
+
+      // A4: Negative control — real cross-tab race guard #1 (locked_insufficient -> unlock / launch) STILL intercepts without silently spending or launching
+      {
+        win.location.search = '';
+        const storage = createMemoryStorage();
+        saveMetaSave(storage, {
+          ...createDefaultMetaSaveData(),
+          ash: 10,
+          totalAshEarned: 10,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        win.localStorage = storage;
+
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as Wave32JSceneAccess;
+        try {
+          s.sim.phase = 'defeat';
+          s.openArmory(0);
+          s.openTurretShowcase('ridgebreaker', 'preview', false);
+          s.renderOverlays();
+          expect(s.cachedShowcaseActionState?.actionKind).toBe('locked_insufficient');
+          expect(scene.getTurretShowcaseState().mode).toBe('preview');
+
+          // Subcase 1: Tab B earns Ash in storage before Tab A clicks disabled CTA -> MUST refresh CTA to 'unlock' without spending Ash
+          saveMetaSave(storage, {
+            ...createDefaultMetaSaveData(),
+            ash: 200,
+            totalAshEarned: 200,
+            unlockedTurretIds: ['ashrain'],
+            selectedTurretId: 'ashrain',
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.armoryInputLockMs = 0;
+          s.handleShowcaseLaunchAction(true);
+          expect(s.armoryOpen).toBe(true);
+          expect(scene.getTurretShowcaseState().open).toBe(true);
+          expect(scene.getTurretShowcaseState().mode).toBe('preview');
+          expect(s.sim.phase).toBe('defeat');
+          expect(scene.getMetaStore().getState().ash).toBe(200);
+          expect(scene.getMetaStore().getState().unlockedTurretIds).not.toContain('ridgebreaker');
+          expect(s.cachedShowcaseActionState?.actionKind).toBe('unlock');
+          expect(s.armoryInputLockMs).toBeGreaterThan(0);
+
+          // Subcase 2: Reset to insufficient ash, then Tab B unlocks & equips turret in storage -> MUST refresh CTA to 'launch' without launching run
+          saveMetaSave(storage, {
+            ...createDefaultMetaSaveData(),
+            ash: 10,
+            totalAshEarned: 10,
+            unlockedTurretIds: ['ashrain'],
+            selectedTurretId: 'ashrain',
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          scene.getMetaStore().syncFromStorage();
+          s.openTurretShowcase('ridgebreaker', 'preview', false);
+          s.renderOverlays();
+          expect(s.cachedShowcaseActionState?.actionKind).toBe('locked_insufficient');
+
+          saveMetaSave(storage, {
+            ...createDefaultMetaSaveData(),
+            ash: 20,
+            totalAshEarned: 100,
+            unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+            selectedTurretId: 'ridgebreaker',
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.armoryInputLockMs = 0;
+          s.handleShowcaseLaunchAction(true);
+          expect(s.armoryOpen).toBe(true);
+          expect(scene.getTurretShowcaseState().open).toBe(true);
+          expect(scene.getTurretShowcaseState().mode).toBe('preview');
+          expect(s.sim.phase).toBe('defeat');
+          expect(s.cachedShowcaseActionState?.actionKind).toBe('launch');
+          expect(s.armoryInputLockMs).toBeGreaterThan(0);
+        } finally {
+          s.events.emit('shutdown');
+        }
+      }
+
+      // --- Part B (Audit #5a): Lazy HUD rollback cache reset symmetry & upgrade early-return hiding ---
+      // B1: ensureUpgradeOverlayHud() mid-init throw resets lastUpgradeOverlayValid & upgradeDetailAppliedText; retry renders cleanly
+      {
+        win.location.search = '';
+        win.localStorage = createMemoryStorage();
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as Wave32JSceneAccess;
+        try {
+          s.sim.phase = 'upgrade';
+          s.sim.upgradeChoices = rollUpgradeChoices(s.sim);
+          s.renderOverlays();
+          expect(s.upgradeOverlayHudCreated).toBe(true);
+          expect(s.lastUpgradeOverlayValid).toBe(true);
+          const expectedDetailText = s.upgradeDetailAppliedText;
+          expect(expectedDetailText.length).toBeGreaterThan(0);
+          expect(s.upgradeDetailBody.text.length).toBeGreaterThan(0);
+
+          // Clear refs without resetting cache, then fail mid-init inside ensureUpgradeOverlayHud()
+          s.clearUpgradeOverlayHudRefs();
+          expect(s.lastUpgradeOverlayValid).toBe(true);
+          expect(s.upgradeDetailAppliedText).toBe(expectedDetailText);
+
+          const origAddText = s.add.text;
+          let calls = 0;
+          s.add.text = ((...args: Parameters<typeof origAddText>) => {
+            calls += 1;
+            if (calls === 4) {
+              throw new Error('simulated upgrade hud mid-init error');
+            }
+            return origAddText(...args);
+          }) as typeof s.add.text;
+
+          expect(() => s.ensureUpgradeOverlayHud()).toThrow('simulated upgrade hud mid-init error');
+          expect(s.upgradeOverlayHudCreated).toBe(false);
+          expect(s.lastUpgradeOverlayValid).toBe(false);
+          expect(s.upgradeDetailAppliedText).toBe('');
+
+          // Restore add.text & verify retry render cleanly repopulates upgradeDetailBody
+          s.add.text = origAddText;
+          s.renderOverlays();
+          expect(s.upgradeOverlayHudCreated).toBe(true);
+          expect(s.lastUpgradeOverlayValid).toBe(true);
+          expect(s.upgradeDetailBody.visible).toBe(true);
+          expect(s.upgradeDetailBody.text.length).toBeGreaterThan(0);
+          expect(s.upgradeDetailAppliedText).toBe(expectedDetailText);
+
+          // B2: Symmetric catch rollback for Armory & Showcase lazy overlay HUDs
+          s.sim.phase = 'defeat';
+          s.openArmory(0);
+          s.renderOverlays();
+          expect(s.armoryOverlayHudCreated).toBe(true);
+          expect(s.lastArmoryOverlayValid).toBe(true);
+          s.clearArmoryOverlayHudRefs();
+          calls = 0;
+          s.add.text = ((...args: Parameters<typeof origAddText>) => {
+            calls += 1;
+            if (calls === 4) {
+              throw new Error('simulated armory hud mid-init error');
+            }
+            return origAddText(...args);
+          }) as typeof s.add.text;
+          expect(() => s.ensureArmoryOverlayHud()).toThrow('simulated armory hud mid-init error');
+          expect(s.armoryOverlayHudCreated).toBe(false);
+          expect(s.lastArmoryOverlayValid).toBe(false);
+
+          s.add.text = origAddText;
+          s.openTurretShowcase('ashrain', 'preview', false);
+          s.renderOverlays();
+          expect(s.showcaseOverlayHudCreated).toBe(true);
+          expect(s.cachedShowcaseActionState).not.toBeNull();
+          s.clearShowcaseOverlayHudRefs();
+          calls = 0;
+          s.add.text = ((...args: Parameters<typeof origAddText>) => {
+            calls += 1;
+            if (calls === 4) {
+              throw new Error('simulated showcase hud mid-init error');
+            }
+            return origAddText(...args);
+          }) as typeof s.add.text;
+          expect(() => s.ensureShowcaseOverlayHud()).toThrow('simulated showcase hud mid-init error');
+          expect(s.showcaseOverlayHudCreated).toBe(false);
+          expect(s.cachedShowcaseActionState).toBeNull();
+          s.add.text = origAddText;
+        } finally {
+          s.events.emit('shutdown');
+        }
+      }
+
+      // B3: renderOverlays() in phase === 'upgrade' when ensureUpgradeOverlayHud() returns false hides armoryPillLabel & residual upgrade texts
+      {
+        win.location.search = '';
+        win.localStorage = createMemoryStorage();
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as Wave32JSceneAccess;
+        try {
+          s.sim.phase = 'upgrade';
+          s.sim.upgradeChoices = rollUpgradeChoices(s.sim);
+          s.renderOverlays();
+          expect(s._upgradeHeader?.visible).toBe(true);
+          expect(s._upgradeCardSlots[0]?.titleText.visible).toBe(true);
+
+          // Leave partial residual upgrade texts + armoryPillLabel visible while ensureUpgradeOverlayHud() returns false
+          s.armoryPillLabel.setVisible(true);
+          s.upgradeOverlayHudCreated = false;
+          s._upgradeDetailBody = undefined;
+          s.hudActive = false;
+          s.lastUpgradeOverlayValid = false;
+
+          expect(s.armoryPillLabel.visible).toBe(true);
+          expect(s._upgradeHeader?.visible).toBe(true);
+          expect(s._upgradeCardSlots[0]?.titleText.visible).toBe(true);
+
+          s.renderOverlays();
+          expect(s.upgradeOverlayHudCreated).toBe(false);
+          expect(s.armoryPillLabel.visible).toBe(false);
+          expect(s._upgradeHeader?.visible).toBe(false);
+          expect(s._upgradeCardSlots[0]?.titleText.visible).toBe(false);
+
+          // Symmetric Armory early-return: ensureArmoryOverlayHud() returning false hides residual armory texts & armoryPillLabel without triggering lazy getters
+          s.hudActive = true;
+          s.sim.phase = 'defeat';
+          s.openArmory(0);
+          s.renderOverlays();
+          expect(s.armoryOverlayHudCreated).toBe(true);
+          expect(s._armoryHeaderTitle?.visible).toBe(true);
+          expect(s._armoryTurretSlots[0]?.titleText.visible).toBe(true);
+
+          s.armoryPillLabel.setVisible(true);
+          s.armoryOverlayHudCreated = false;
+          s._armoryStatsFooter = undefined;
+          s.hudActive = false;
+          s.lastArmoryOverlayValid = false;
+
+          expect(s.armoryPillLabel.visible).toBe(true);
+          expect(s._armoryHeaderTitle?.visible).toBe(true);
+          expect(s._armoryTurretSlots[0]?.titleText.visible).toBe(true);
+
+          s.renderOverlays();
+          expect(s.armoryOverlayHudCreated).toBe(false);
+          expect(s.armoryPillLabel.visible).toBe(false);
+          expect(s._armoryHeaderTitle?.visible).toBe(false);
+          expect(s._armoryTurretSlots[0]?.titleText.visible).toBe(false);
+        } finally {
+          s.events.emit('shutdown');
+        }
+      }
+
+      // --- Part C (Audit #5b): armoryStatsFooter extreme-stats width clamping (0 GC) ---
+      {
+        win.location.search = '';
+        win.localStorage = createMemoryStorage();
+        const scene = new AshtideScene();
+        scene.getMetaStore().resetForTesting({
+          ash: 200,
+          totalAshEarned: 1250,
+          stats: { runsCompleted: 12, victories: 3, bestTide: 8, totalKills: 420 },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        scene.create();
+        const s = scene as unknown as Wave32JSceneAccess;
+        try {
+          s.sim.phase = 'defeat';
+          s.openArmory(0);
+          s.renderOverlays();
+
+          // Normal stats: scale stays 1 with 0 setScale calls
+          expect(s.armoryStatsFooter.visible).toBe(true);
+          expect(estimateHud12PxWidth(s.armoryStatsFooter.text)).toBeLessThanOrEqual(476);
+          expect(s.armoryStatsFooter.scale).toBe(1);
+          expect(s.armoryStatsFooter.setScaleCalls).toBe(0);
+
+          // Extreme stats (9-digit ash/runs/victories, 3-digit tide): clamped into [0.72, 1) so scaled width <= 476px
+          scene.getMetaStore().resetForTesting({
+            ash: 999999999,
+            totalAshEarned: 999999999,
+            stats: { runsCompleted: 999999999, victories: 999999999, bestTide: 999, totalKills: 999999999 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.renderOverlays();
+          const extremeRawW = estimateHud12PxWidth(s.armoryStatsFooter.text);
+          expect(extremeRawW).toBeGreaterThan(476);
+          expect(s.armoryStatsFooter.scale).toBeGreaterThanOrEqual(0.72);
+          expect(s.armoryStatsFooter.scale).toBeLessThan(1);
+          expect(extremeRawW * s.armoryStatsFooter.scale).toBeLessThanOrEqual(476 + 1e-3);
+          const scaleCallsAfterClamp = s.armoryStatsFooter.setScaleCalls;
+          expect(scaleCallsAfterClamp).toBe(1);
+
+          // Steady-state idle frames produce 0 redundant setScale calls
+          scene.update(1000, 16.67);
+          for (let f = 0; f < 30; f += 1) {
+            scene.update(1016.67 + f * 16.67, 16.67);
+          }
+          expect(s.armoryStatsFooter.setScaleCalls).toBe(scaleCallsAfterClamp);
+
+          // Reverting back to normal stats restores scale === 1 (both direct re-render and after resetArmoryOverlayCache)
+          scene.getMetaStore().resetForTesting({
+            ash: 200,
+            totalAshEarned: 1250,
+            stats: { runsCompleted: 12, victories: 3, bestTide: 8, totalKills: 420 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.renderOverlays();
+          expect(s.armoryStatsFooter.scale).toBe(1);
+
+          // Re-clamp extreme stats, then resetArmoryOverlayCache() MUST NOT snap visible footer back to scale 1 or churn setScale on re-render
+          scene.getMetaStore().resetForTesting({
+            ash: 1000000000,
+            totalAshEarned: 1000000000,
+            stats: { runsCompleted: 1000000000, victories: 1000000000, bestTide: 1000, totalKills: 1000000000 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.renderOverlays();
+          const maxCapRawW = estimateHud12PxWidth(s.armoryStatsFooter.text);
+          expect(maxCapRawW).toBeGreaterThan(476);
+          expect(s.armoryStatsFooter.scale).toBeGreaterThanOrEqual(0.72);
+          expect(s.armoryStatsFooter.scale).toBeLessThan(1);
+          expect(maxCapRawW * s.armoryStatsFooter.scale).toBeLessThanOrEqual(476 + 1e-3);
+
+          const clampedScaleBeforeReset = s.armoryStatsFooter.scale;
+          const setScaleCallsBeforeReset = s.armoryStatsFooter.setScaleCalls;
+          s.resetArmoryOverlayCache();
+          // Immediately after cache reset (while armory stays open): scale MUST stay clamped (< 1), 0 setScale churn
+          expect(s.armoryStatsFooter.scale).toBeLessThan(1);
+          expect(s.armoryStatsFooter.scale).toBe(clampedScaleBeforeReset);
+          expect(s.armoryStatsFooter.setScaleCalls).toBe(setScaleCallsBeforeReset);
+
+          // Re-rendering while still under extreme stats MUST NOT invoke setScale again
+          s.renderOverlays();
+          expect(s.armoryStatsFooter.scale).toBe(clampedScaleBeforeReset);
+          expect(s.armoryStatsFooter.setScaleCalls).toBe(setScaleCallsBeforeReset);
+
+          // Switching back to normal stats and re-rendering restores scale === 1 cleanly
+          scene.getMetaStore().resetForTesting({
+            ash: 50,
+            totalAshEarned: 50,
+            stats: { runsCompleted: 1, victories: 0, bestTide: 2, totalKills: 15 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.renderOverlays();
+          expect(s.armoryStatsFooter.scale).toBe(1);
+          expect(s.armoryStatsFooter.setScaleCalls).toBe(setScaleCallsBeforeReset + 1);
+          expect(s.lastArmoryStatsFooterScale).toBe(1);
+
+          // Clearing armory HUD refs & recreating fresh armory HUD under normal stats keeps cache synced at 1 with 0 setScale calls
+          scene.getMetaStore().resetForTesting({
+            ash: 1000000000,
+            totalAshEarned: 1000000000,
+            stats: { runsCompleted: 1000000000, victories: 1000000000, bestTide: 1000, totalKills: 1000000000 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.renderOverlays();
+          expect(s.lastArmoryStatsFooterScale).toBeLessThan(1);
+          s.clearArmoryOverlayHudRefs();
+          expect(s.lastArmoryStatsFooterScale).toBe(1);
+          s.resetArmoryOverlayCache();
+          scene.getMetaStore().resetForTesting({
+            ash: 50,
+            totalAshEarned: 50,
+            stats: { runsCompleted: 1, victories: 0, bestTide: 2, totalKills: 15 },
+            onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+          });
+          s.renderOverlays();
+          expect(s.armoryStatsFooter.scale).toBe(1);
+          expect(s.armoryStatsFooter.setScaleCalls).toBe(0);
+          expect(s.lastArmoryStatsFooterScale).toBe(1);
+        } finally {
+          s.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });
