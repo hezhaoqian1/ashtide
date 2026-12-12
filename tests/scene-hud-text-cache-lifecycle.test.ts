@@ -135,10 +135,6 @@ function makeSceneFakeWebGLText(resolution = 2) {
       if (textObj.canvas.width !== fw || textObj.canvas.height !== fh) {
         textObj.canvas.width = fw;
         textObj.canvas.height = fh;
-        if (frame.source) {
-          frame.source.width = fw;
-          frame.source.height = fh;
-        }
         frame.setSize(fw, fh);
       }
       if (frame.source) {
@@ -363,5 +359,58 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
     expect(tHeat.created.every((t) => t.destroyed)).toBe(true);
     expect(tTrend.created.every((t) => t.destroyed)).toBe(true);
     expect(tThrottle.created.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('[Audit a9af5c96 · P2 #5] drawBottomBarThrottleControls routes throttleTierLabel through throttleTierTextCache with constant #e2e8f0 color', () => {
+    const scene = new AshtideScene() as unknown as {
+      throttleTierLabel: Phaser.GameObjects.Text;
+      throttleTierTextCache: WebGLTextTextureCache;
+      throttleSwitchFlashMs: number;
+      touchThrottleDownPointerId: number | null;
+      touchThrottleDownDir: string | null;
+      armoryOpen: boolean;
+      getEffectiveUiFlashIntensity: () => number;
+      drawBottomBarThrottleControls: (
+        g: Phaser.GameObjects.Graphics,
+        state: {
+          hasSimThrottle: boolean;
+          tier: number;
+          tierLabel: string;
+          turretTierColor: number;
+          switchFlashAlpha: number;
+        },
+      ) => void;
+    };
+    const tThrottle = makeSceneFakeWebGLText(2);
+    const setVisibleSpy = vi.fn(() => tThrottle.obj);
+    (tThrottle.obj as unknown as { setVisible: typeof setVisibleSpy }).setVisible = setVisibleSpy;
+    // Deliberately seed a non-default style.color to prove drawBottomBarThrottleControls passes constant '#e2e8f0'
+    (tThrottle.obj as unknown as { style: { color: string } }).style.color = '#ff0000';
+    scene.throttleTierLabel = tThrottle.obj;
+    (scene as unknown as { sim: { expansionMods?: unknown } }).sim = { expansionMods: undefined };
+    scene.throttleSwitchFlashMs = 9999;
+    scene.touchThrottleDownPointerId = null;
+    scene.touchThrottleDownDir = null;
+    scene.armoryOpen = false;
+    scene.getEffectiveUiFlashIntensity = () => 0;
+
+    const mockGfx = {
+      fillStyle() { return mockGfx; },
+      fillRect() { return mockGfx; },
+      fillTriangle() { return mockGfx; },
+      lineStyle() { return mockGfx; },
+    } as unknown as Phaser.GameObjects.Graphics;
+
+    scene.drawBottomBarThrottleControls(mockGfx, {
+      hasSimThrottle: true,
+      tier: 1,
+      tierLabel: '标准',
+      turretTierColor: 0xfbbf24,
+      switchFlashAlpha: 0,
+    });
+    expect(scene.throttleTierTextCache.size).toBe(1);
+    expect((tThrottle.obj as unknown as { style: { color: string } }).style.color).toBe('#e2e8f0');
+    expect(setVisibleSpy).toHaveBeenCalledWith(true);
+    scene.throttleTierTextCache.clear(true);
   });
 });
