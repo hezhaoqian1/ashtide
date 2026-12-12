@@ -17987,28 +17987,28 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(ds.aimY).toBe(315);
       expect(ds.pointerDownRight).toBe(true);
 
-      // 4b. Chorded desktop LMB+RMB on [M] pill (411, 933) follows main's #337 suppressRightCoolUntilRelease
-      //     while still clearing pillPointerCaptured & suppressLeftFireUntilRelease on LMB release
+      // 4b. Chorded desktop LMB+RMB on [M] pill (411, 933) keeps active highway RMB cooling live (reconciled in #349/#348 cf698cbd)
+      //     while clearing pillPointerCaptured & suppressLeftFireUntilRelease on LMB release and clearing RMB cleanly on RMB release
       const mutedBefore = ds.audioMuted;
       ds.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 0, true, true, 0));
       ds.suppressLeftFireUntilRelease = true;
       expect(ds.audioMuted).toBe(!mutedBefore);
       expect(ds.pillPointerCaptured).toBe(true);
       expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(true);
-      expect(ds.pointerDownRight).toBe(false);
+      expect(ds.pointerDownRight).toBe(true);
 
       ds.input.emit('pointerup', makeMouseBtnPointer(411, 933, 0, false, true, 0));
       expect(ds.activePointerIds.size).toBe(1);
       expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(false);
       expect(ds.pillPointerCaptured).toBe(false);
       expect(ds.suppressLeftFireUntilRelease).toBe(false);
-      expect(ds.pointerDownRight).toBe(false);
+      expect(ds.pointerDownRight).toBe(true);
       ds.input.emit('pointermove', makeMouseBtnPointer(360, 330, 2, false, true, 0));
       expect(ds.aimX).toBe(360);
       expect(ds.aimY).toBe(330);
-      expect(ds.pointerDownRight).toBe(false);
+      expect(ds.pointerDownRight).toBe(true);
 
-      // Release RMB -> clean teardown & clears suppressRightCoolUntilRelease
+      // Release RMB -> clean teardown & clears pointerDownRight (zero stuck cooling)
       ds.input.emit('pointerup', makeMouseBtnPointer(360, 330, 2, false, false, 0));
       expect(ds.pointerDownRight).toBe(false);
       expect(ds.activePointerIds.size).toBe(0);
