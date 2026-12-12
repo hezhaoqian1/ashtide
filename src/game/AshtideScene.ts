@@ -21490,7 +21490,12 @@ export class AshtideScene extends Phaser.Scene {
           const shotIdx = Math.max(0, Math.trunc(this.sim.turret.shotsFired) - (this.sim.turret.shotsFired > 0 ? 1 : 0));
           const govBonus = em.hasRedlineGovernor === true && isRedlineHit && (this.sim.turret.spec.delivery !== 'rapid_stream' || (shotIdx & 1) === 0)
             ? Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1)) : 0;
-          expectedInitPierce = Math.max(0, Math.trunc(this.sim.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1) + govBonus);
+          const baseInitPierce = Math.max(0, Math.trunc(this.sim.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1));
+          const cappedBaseInit =
+            typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+              ? Math.min(baseInitPierce, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+              : baseInitPierce;
+          expectedInitPierce = Math.max(0, cappedBaseInit + govBonus);
         }
         if (ev.piercedCount >= expectedInitPierce && (ev.piercedCount - expectedInitPierce) % refundStep === 0) {
           isTerminal = true;
@@ -21530,7 +21535,12 @@ export class AshtideScene extends Phaser.Scene {
           const shotIdx = Math.max(0, Math.trunc(this.sim.turret.shotsFired) - (this.sim.turret.shotsFired > 0 ? 1 : 0));
           const govBonus = em.hasRedlineGovernor === true && isRedlineHit && (this.sim.turret.spec.delivery !== 'rapid_stream' || (shotIdx & 1) === 0)
             ? Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1)) : 0;
-          expectedInitPierce = Math.max(0, Math.trunc(this.sim.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1) + govBonus);
+          const baseInitPierce = Math.max(0, Math.trunc(this.sim.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1));
+          const cappedBaseInit =
+            typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+              ? Math.min(baseInitPierce, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+              : baseInitPierce;
+          expectedInitPierce = Math.max(0, cappedBaseInit + govBonus);
         }
         if ((!critRequired || ev.isCrit) && ev.piercedCount >= expectedInitPierce && (ev.piercedCount - expectedInitPierce) % refundStep === 0) {
           isTerminal = true;
@@ -22994,6 +23004,12 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.expansionMods?.hasTerminalExecution === true
         ? Math.trunc(this.sim.expansionMods.terminalInitialPierceDelta ?? -1)
         : 0;
+    const terminalMaxStartingPierceLeft =
+      this.sim.expansionMods?.hasTerminalExecution === true &&
+      typeof this.sim.expansionMods.terminalMaxStartingPierceLeft === 'number' &&
+      Number.isFinite(this.sim.expansionMods.terminalMaxStartingPierceLeft)
+        ? Math.max(0, Math.trunc(this.sim.expansionMods.terminalMaxStartingPierceLeft))
+        : undefined;
     let totalMainFires = 0;
     for (let i = 0; i < events.length; i += 1) {
       if (events[i]?.type === 'fire') totalMainFires += 1;
@@ -23226,13 +23242,18 @@ export class AshtideScene extends Phaser.Scene {
           fireInRedline && (fireDelivery !== 'rapid_stream' || (shotIdx & 1) === 0)
             ? redlineGovBonusPierce
             : 0;
+        const baseFirePierce = Math.max(
+          0,
+          Math.trunc(turretForFire.spec.pierce) + terminalInitialPierceDelta,
+        );
+        const cappedBaseFirePierce =
+          terminalMaxStartingPierceLeft !== undefined
+            ? Math.min(baseFirePierce, terminalMaxStartingPierceLeft)
+            : baseFirePierce;
         const firePierce =
           fireDelivery === 'delayed_mortar'
             ? 0
-            : Math.max(
-                0,
-                Math.trunc(turretForFire.spec.pierce) + terminalInitialPierceDelta + extraRedlinePierce,
-              );
+            : Math.max(0, cappedBaseFirePierce + extraRedlinePierce);
         const rayIdx = this.sameTickFireRayCount;
         let ray = this.sameTickFireRays[rayIdx];
         const rdx = Math.cos(ev0.angle);
@@ -28389,10 +28410,24 @@ export class AshtideScene extends Phaser.Scene {
             this.sim.expansionMods?.hasTerminalExecution === true
               ? Math.trunc(this.sim.expansionMods.terminalInitialPierceDelta ?? -1)
               : 0;
+          const terminalMaxStart =
+            this.sim.expansionMods?.hasTerminalExecution === true &&
+            typeof this.sim.expansionMods.terminalMaxStartingPierceLeft === 'number' &&
+            Number.isFinite(this.sim.expansionMods.terminalMaxStartingPierceLeft)
+              ? Math.max(0, Math.trunc(this.sim.expansionMods.terminalMaxStartingPierceLeft))
+              : undefined;
+          const baseEffectiveInitialPierce = Math.max(
+            0,
+            Math.trunc(this.sim.turret.spec.pierce) + terminalDelta,
+          );
+          const cappedBaseEffective =
+            terminalMaxStart !== undefined
+              ? Math.min(baseEffectiveInitialPierce, terminalMaxStart)
+              : baseEffectiveInitialPierce;
           const effectiveInitialPierce =
             bestBounceRayIdx >= 0
               ? this.sameTickFireRays[bestBounceRayIdx]!.piercePerProj
-              : Math.max(0, Math.trunc(this.sim.turret.spec.pierce) + terminalDelta + extraRedlinePierce);
+              : Math.max(0, cappedBaseEffective + extraRedlinePierce);
           if (
             matchedProj.delivery === 'returning_blade' &&
             matchedProj.bladePhase !== 'return' &&
