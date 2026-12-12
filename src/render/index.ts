@@ -26,3 +26,4 @@ export * from './victoryOutro';
 export * from './vfxBudget';
 export * from './defenseLineVisuals';
 export * from './graphicsBatch';
+export * from './telegraphVisuals';
