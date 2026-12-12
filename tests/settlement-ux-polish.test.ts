@@ -948,6 +948,12 @@ type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
     subText: { text: string; visible: boolean; style: { color: string } };
   }>;
   settlementBreakdownLabel: { text: string; visible: boolean; style: { color: string } };
+  settlementNewBestLabel: { text: string; visible: boolean; style: { color: string } };
+  settlementMilestoneLabel: { text: string; visible: boolean; style: { color: string } };
+  overlayHint: { text: string; visible: boolean; style: { color: string } };
+  overlayGfx: {
+    fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => unknown;
+  };
   showcaseHintLabel: { text: string; visible: boolean; style: { color: string } };
   recordOnboardingAim: (aimX: number, aimY: number) => void;
   startNewRun: (seed: number, preserveSuppressedPointers?: boolean) => void;
@@ -5561,5 +5567,201 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
         (globalThis as { window?: unknown }).window = origWindow;
       }
     }
+  });
+
+  it('30a. [Supply UX Defect 1 Scene] cross-tab firstDefeatSupplyAsh strip adopts reconciled store.lastRunSettlement (clears fake newBest & reentrant stale supply)', () => {
+    let blockWrites = true;
+    const backing = createMemoryStorage();
+    mockWin.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    s.sim.phase = 'defeat';
+    s.sim.tide = 1;
+    s.sim.kills = 5;
+    s.settleRunOnce({ outcome: 'defeat', finalTide: 1, kills: 5 });
+    s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+    s.renderOverlays();
+    expect(s.settlementNewBestLabel.visible).toBe(true);
+
+    // Tab B has veteran progress (bestTide: 5, ash: 100); quota clears -> syncFromStorage strips supply & reconciles newBest
+    const veteran = migrateAndSanitizeMetaSave({
+      ash: 100,
+      totalAshEarned: 100,
+      stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 120 },
+    });
+    backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+    blockWrites = false;
+    scene.getMetaStore().syncFromStorage();
+    s.renderOverlays();
+
+    const view = scene.getRunSettlementViewState()!;
+    expect(view.settlement?.firstDefeatSupplyAsh).toBeUndefined();
+    expect(view.settlement?.totalAshEarned).toBe(4);
+    expect(view.settlement?.isNewBestTide).toBe(false);
+    expect(view.newBestBadgeText).toBe('');
+    expect(s.settlementNewBestLabel.visible).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('30b. [Supply UX Defects 2 & 5] futureVersionConflict suppresses Settlement affordable/save-fail contradiction and hides Armory locked-turret preview badges', () => {
+    const backing = createMemoryStorage();
+    const base = migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 });
+    saveMetaSave(backing, base);
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    s.sim.phase = 'defeat';
+    s.sim.tide = 3;
+    s.sim.kills = 30;
+    s.settleRunOnce({ outcome: 'defeat', finalTide: 3, kills: 30 });
+    s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+
+    // Cross-tab v99 save locks storage read-only
+    const v99Raw = makeV99Raw(500);
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    scene.getMetaStore().syncFromStorage();
+    s.renderOverlays();
+
+    const view = scene.getRunSettlementViewState()!;
+    expect(view.futureVersionConflict).toBe(true);
+    expect(view.hasAffordableUnlock).toBe(false);
+    expect(view.unlockProgressRatio).toBe(0);
+    expect(view.unlockTeaserText).not.toContain('可解锁');
+    expect(view.secondaryHintText).not.toContain('存档写入失败');
+    expect(view.secondaryHintText).toContain('只读');
+    expect(s.overlayHint.text).not.toContain('存档写入失败');
+    expect(s.settlementMilestoneLabel.text).not.toContain('可解锁');
+
+    // Open Armory under futureVersionConflict -> locked turrets MUST NOT render cyan preview triangles (试射 badge)
+    s.openArmory();
+    const triSpy = vi.spyOn(s.overlayGfx, 'fillTriangle');
+    s.renderOverlays();
+    // Locked turret grid spans y in [186, 420] inside ARMORY_PANEL; only unlocked/preview button (y=154..182) can draw triangles, NOT locked turret slots
+    const lockedSlotTriangles = triSpy.mock.calls.filter(
+      ([, y0]) => typeof y0 === 'number' && y0 >= 186 && y0 <= 420,
+    );
+    expect(lockedSlotTriangles).toHaveLength(0);
+    triSpy.mockRestore();
+
+    s.events.emit('shutdown');
+  });
+
+  it('30c. [Supply UX Defect 3] rolling back an offline Armory bonus purchase after cross-tab supply strip clears stale notice instead of promoting green upgrade text', () => {
+    let blockWrites = true;
+    const backing = createMemoryStorage();
+    mockWin.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+
+    // Run-1 defeat under QuotaExceeded -> +20 Ash (incl. +16 supply) queued
+    s.sim.phase = 'defeat';
+    s.sim.tide = 1;
+    s.sim.kills = 5;
+    s.settleRunOnce({ outcome: 'defeat', finalTide: 1, kills: 5 });
+    s.openArmory();
+    const hullBonus = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+    s.handleArmoryBonusAction(hullBonus, 0);
+    expect(s.armoryNotice).toContain('已强化 壁垒补强');
+    expect(s.armoryNotice).toContain('未能写入存档');
+
+    // Tab B spent the real 20 Ash on cooling_manifold Lv.1 (hull_reinforce stays 0); quota clears
+    const tabB = migrateAndSanitizeMetaSave({
+      ash: 0,
+      totalAshEarned: 20,
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 1, ash_salvage: 0 },
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 5 },
+    });
+    backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+    blockWrites = false;
+    scene.getMetaStore().syncFromStorage();
+
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(0);
+    expect(s.armoryNotice).not.toContain('已强化 壁垒补强');
+
+    s.events.emit('shutdown');
+  });
+
+  it('30d. [E2E S2 Real Bug] closing and reopening Armory without an intervening meta write acknowledges boot recovery header to 存档已载入, and re-surfaces on a fresh recovery seq', () => {
+    const backing = createMemoryStorage();
+    const returningSave = migrateAndSanitizeMetaSave({
+      ash: 345,
+      totalAshEarned: 520,
+      stats: { runsCompleted: 3, victories: 1, bestTide: 9, totalKills: 240 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    backing.setItem(META_SAVE_KEY, '{corrupt_primary');
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(returningSave)));
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess & { toggleArmory: () => void };
+    expect(scene.getMetaStore().getLoadStatus()).toBe('recovered_from_backup');
+
+    // Open Armory -> shows recovered badge
+    s.openArmory();
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toBe('灰烬 345 · 已从备份恢复');
+
+    // Close and reopen WITHOUT any meta-save write (loadStatus still 'recovered_from_backup')
+    s.toggleArmory();
+    expect(s.armoryOpen).toBe(false);
+    expect(scene.getMetaStore().getLoadStatus()).toBe('recovered_from_backup');
+    s.openArmory();
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toBe('灰烬 345 · 存档已载入');
+
+    // A brand-new mid-session backup recovery (seq 1 -> 2) MUST re-surface the badge cleanly
+    backing.setItem(META_SAVE_KEY, '{corrupt_again_mid_session');
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(returningSave)));
+    scene.getMetaStore().syncFromStorage();
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toBe('灰烬 345 · 已从备份恢复');
+
+    // Cross-type mid-session recovery (boot recovered_from_backup -> mid-session legacy v1 migrated without intervening write)
+    // MUST display the newer latched '存档已升级' (#93c5fd) instead of stale boot '已从备份恢复' (#fbbf24)!
+    const newerLegacyV1 = migrateAndSanitizeMetaSave({
+      ash: 400,
+      totalAshEarned: 600,
+      stats: { runsCompleted: 4, victories: 1, bestTide: 9, totalKills: 300 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    backing.setItem(META_SAVE_KEY, JSON.stringify({ ...newerLegacyV1, schemaVersion: 1 }));
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLoadStatus()).toBe('recovered_from_backup');
+    expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('migrated');
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toBe('灰烬 400 · 存档已升级');
+    expect(s.armoryHeaderAsh.style.color).toBe('#93c5fd');
+
+    s.events.emit('shutdown');
   });
 });
