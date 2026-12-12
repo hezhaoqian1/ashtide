@@ -7291,6 +7291,7 @@ export class AshtideScene extends Phaser.Scene {
   private touchSettlementPressedTargetId: 'cta' | 'restart' | null = null;
   private readonly armoryPressedRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private readonly activePointerIds = new Set<number>();
+  private readonly touchUiCapturedPointerIds = new Set<number>();
   private readonly touchIdentifierToPointerId = new Map<number, number>();
   private readonly orphanLiveTouchIdsScratch = new Set<number>();
   private readonly orphanLiveMappedPidsScratch = new Set<number>();
@@ -14439,6 +14440,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     this.activePointerIds.clear();
+    this.touchUiCapturedPointerIds.clear();
     this.touchIdentifierToPointerId.clear();
     this.pendingWindowCancelDedupeCount = 0;
     this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
@@ -15751,6 +15753,7 @@ export class AshtideScene extends Phaser.Scene {
       nowMs: number,
     ): void => {
       this.activePointerIds.delete(pointerId);
+      this.touchUiCapturedPointerIds.delete(pointerId);
       this.removeTouchIdentifierMapping(pointerId, this.getTouchIdentifier(pointer));
       this.touchTracker.onPointerUp(pointerId, nowMs);
       clearCaptureAndSuppressionIfIdle();
@@ -15759,6 +15762,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const releaseDroppedDesktopModalPointer = (pointerId: number, nowMs: number): void => {
       this.activePointerIds.delete(pointerId);
+      this.touchUiCapturedPointerIds.delete(pointerId);
       this.touchTracker.onPointerUp(pointerId, nowMs);
       if (this.heldDesktopAimPointerId === pointerId) {
         this.heldDesktopAimPointerId = null;
@@ -15769,6 +15773,23 @@ export class AshtideScene extends Phaser.Scene {
       clearCaptureAndSuppressionIfIdle();
     };
 
+    const hasOtherActiveTouchUiPointer = (excludePointerId: number): boolean => {
+      let found = false;
+      for (const id of this.touchUiCapturedPointerIds) {
+        if (
+          !this.touchTracker.isUiPointerCaptured(id) ||
+          !this.touchTracker.isTouchPointerTracked(id)
+        ) {
+          this.touchUiCapturedPointerIds.delete(id);
+          continue;
+        }
+        if (id !== excludePointerId) {
+          found = true;
+        }
+      }
+      return found;
+    };
+
     const captureUiPointerDown = (
       pointerId: number,
       x: number,
@@ -15776,8 +15797,23 @@ export class AshtideScene extends Phaser.Scene {
       wasTouch: boolean,
       nowMs: number,
     ): void => {
+      if (
+        wasTouch &&
+        this.touchArmoryPillDownPointerId !== null &&
+        this.touchArmoryPillDownPointerId !== pointerId
+      ) {
+        this.clearPendingTouchArmoryPillTap();
+      }
       const wasCoolHeld = this.touchTracker.isCoolPadHeld();
       this.touchTracker.onPointerDown({ pointerId, x, y, wasTouch, role: 'ui', nowMs });
+      if (wasTouch) {
+        if (this.touchUiCapturedPointerIds.size >= 32) {
+          this.touchUiCapturedPointerIds.clear();
+        }
+        this.touchUiCapturedPointerIds.add(pointerId);
+      } else {
+        this.touchUiCapturedPointerIds.delete(pointerId);
+      }
       if (wasCoolHeld && !this.touchTracker.isCoolPadHeld()) {
         this.resetManualCoolHoldIfReleased();
       }
@@ -15847,6 +15883,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clearPendingTouchSettlementTap();
       }
       this.activePointerIds.delete(staleId);
+      this.touchUiCapturedPointerIds.delete(staleId);
       this.removeTouchIdentifierMapping(staleId, null);
       this.touchTracker.onPointerCancel(staleId, nowMs);
       syncCombatFlagsAfterOrphanPurge();
@@ -15945,6 +15982,7 @@ export class AshtideScene extends Phaser.Scene {
             releaseOrphanedPointerId(pointerId, nowMs);
           }
           this.touchTracker.resetTouchPointers(nowMs);
+          this.touchUiCapturedPointerIds.clear();
           this.touchIdentifierToPointerId.clear();
           if (hadTrackedTouchPointer) {
             syncCombatFlagsAfterOrphanPurge();
@@ -16370,6 +16408,9 @@ export class AshtideScene extends Phaser.Scene {
           this.touchArmoryPillDownPointerId === pointerId &&
           (!isDown ||
             !this.isArmoryPillVisible() ||
+            hasOtherActiveTouchUiPointer(pointerId) ||
+            this.touchThrottleDownPointerId !== null ||
+            this.touchA11yPillDownPointerId !== null ||
             !isTouchTapWithinThreshold(
               this.touchArmoryPillDownX,
               this.touchArmoryPillDownY,
@@ -16424,6 +16465,9 @@ export class AshtideScene extends Phaser.Scene {
           !this.isArmoryPillVisible() ||
           this.touchTracker.isAimPointerActive() ||
           this.touchTracker.isCoolPadHeld() ||
+          hasOtherActiveTouchUiPointer(pointerId) ||
+          this.touchThrottleDownPointerId !== null ||
+          this.touchA11yPillDownPointerId !== null ||
           !isTouchTapWithinThreshold(
             this.touchArmoryPillDownX,
             this.touchArmoryPillDownY,
@@ -16819,9 +16863,21 @@ export class AshtideScene extends Phaser.Scene {
           ? hitTestTouchArmoryPill(lx, ly)
           : this.isPointInRect(lx, ly, ARMORY_PILL));
       if (hitArmoryPill) {
+        const hadOtherTouchUiPointer = wasTouch && hasOtherActiveTouchUiPointer(pointerId);
         captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (useTouchHit) {
           if (this.touchTracker.isAimPointerActive() || this.touchTracker.isCoolPadHeld()) {
+            return;
+          }
+          if (
+            hadOtherTouchUiPointer ||
+            this.touchThrottleDownPointerId !== null ||
+            this.touchA11yPillDownPointerId !== null
+          ) {
+            this.pillPointerCaptured = true;
+            this.heldDesktopAimPointerId = null;
+            this.pointerDownLeft = false;
+            this.leftClickBuffered = false;
             return;
           }
           if (
@@ -17119,6 +17175,7 @@ export class AshtideScene extends Phaser.Scene {
       // Right-bunker hold-to-cool ("按住散热") pad in touch mode (multi-touch safe alongside Finger #1 aim)
       if (isLeftClick && useTouchHit && hitTestTouchCoolPad(lx, ly, true)) {
         this.clearPendingTouchArmoryPillTap();
+        this.touchUiCapturedPointerIds.delete(pointerId);
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'cool', nowMs });
         if (!this.touchTracker.isAimPointerActive()) {
           this.pointerDownLeft = false;
@@ -17160,6 +17217,7 @@ export class AshtideScene extends Phaser.Scene {
         this.leftClickBuffered = false;
       } else if (isLeftClick) {
         this.clearPendingTouchArmoryPillTap();
+        this.touchUiCapturedPointerIds.delete(pointerId);
         const prevAimId = this.touchTracker.getAimPointerId();
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'aim', nowMs });
         if (prevAimId === null || this.touchTracker.getAimPointerId() === pointerId) {
@@ -17412,6 +17470,9 @@ export class AshtideScene extends Phaser.Scene {
           !wasSuppressed &&
           !this.touchTracker.isAimPointerActive() &&
           !this.touchTracker.isCoolPadHeld() &&
+          !hasOtherActiveTouchUiPointer(pointerId) &&
+          this.touchThrottleDownPointerId === null &&
+          this.touchA11yPillDownPointerId === null &&
           this.isArmoryPillVisible() &&
           isTouchTapWithinThreshold(downX, downY, lx, ly) &&
           hitTestTouchArmoryPill(lx, ly)
@@ -17482,8 +17543,10 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.pendingWindowCancelDedupeCount += 1;
         this.lastPhaserCancelMs = nowMs;
+        this.touchUiCapturedPointerIds.delete(pointerId);
         this.touchTracker.onPointerCancel(pointerId, nowMs);
       } else if (wasTouch || !pointer.leftButtonDown()) {
+        this.touchUiCapturedPointerIds.delete(pointerId);
         this.touchTracker.onPointerUp(pointerId, nowMs);
       }
 
@@ -17569,6 +17632,7 @@ export class AshtideScene extends Phaser.Scene {
         this.syncAudioPillHoverHint();
       }
       const wasKnownActive = this.activePointerIds.delete(pointerId);
+      this.touchUiCapturedPointerIds.delete(pointerId);
       if (!wasTouch && this.touchTracker.isTouchModeActive() && !wasKnownActive && !wasSuppressed) {
         if (this.heldDesktopAimPointerId === pointerId) {
           this.heldDesktopAimPointerId = null;
@@ -17654,6 +17718,7 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressRightCoolUntilRelease = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
+      this.touchUiCapturedPointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.orphanLiveTouchIdsScratch.clear();
       this.orphanLiveMappedPidsScratch.clear();
@@ -17735,6 +17800,7 @@ export class AshtideScene extends Phaser.Scene {
             matchedAny = true;
             this.removeTouchIdentifierMapping(mappedId, identifier);
             this.activePointerIds.delete(mappedId);
+            this.touchUiCapturedPointerIds.delete(mappedId);
             if (this.touchUpgradeDownPointerId === mappedId) {
               if (
                 this.touchUpgradeLongPressTriggered &&
@@ -17900,6 +17966,7 @@ export class AshtideScene extends Phaser.Scene {
           this.syncAudioPillHoverHint();
         }
         const wasKnownActive = this.activePointerIds.delete(rawId);
+        this.touchUiCapturedPointerIds.delete(rawId);
         const wasTouchOwned = isTouchOwnedPointerId(rawId);
         const matchedHeldDesktopAim = this.heldDesktopAimPointerId === rawId;
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
@@ -18496,6 +18563,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
+      this.touchUiCapturedPointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.orphanLiveTouchIdsScratch.clear();
       this.orphanLiveMappedPidsScratch.clear();
@@ -19866,6 +19934,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchModalTaps();
     if (!preserveSuppressedPointers) {
       this.activePointerIds.clear();
+      this.touchUiCapturedPointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.orphanLiveTouchIdsScratch.clear();
       this.orphanLiveMappedPidsScratch.clear();
