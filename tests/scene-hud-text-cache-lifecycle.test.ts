@@ -181,7 +181,7 @@ function makeSceneFakeWebGLText(resolution = 2) {
 }
 
 describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Commit C2)', () => {
-  it('clears all 4 HUD text caches before setResolution on viewport zoom change and before destroySceneDisplayObjects with 0 VRAM or listener leaks', () => {
+  it('clears all 5 HUD text caches before setResolution on viewport zoom change and before destroySceneDisplayObjects with 0 VRAM or listener leaks', () => {
     const scene = new AshtideScene() as unknown as {
       textResolution: number;
       scale: { width: number; height: number };
@@ -197,6 +197,7 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
       redlineBadgeTextCache: WebGLTextTextureCache;
       heatTrendTextCache: WebGLTextTextureCache;
       turretTagTextCache: WebGLTextTextureCache;
+      throttleTierTextCache: WebGLTextTextureCache;
       syncCameraViewport: () => void;
       destroySceneDisplayObjects: () => void;
     };
@@ -205,9 +206,10 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
     const tBadge = makeSceneFakeWebGLText(2);
     const tTrend = makeSceneFakeWebGLText(2);
     const tTag = makeSceneFakeWebGLText(2);
+    const tThrottle = makeSceneFakeWebGLText(2);
 
     scene.textResolution = 2;
-    scene.managedTexts = [tHeat.obj, tBadge.obj, tTrend.obj, tTag.obj];
+    scene.managedTexts = [tHeat.obj, tBadge.obj, tTrend.obj, tTag.obj, tThrottle.obj];
     scene.cameras = {
       main: {
         setViewport: vi.fn(),
@@ -216,7 +218,7 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
       },
     };
 
-    // Populate 2 entries in each of the 4 HUD caches (8 WebGL textures total, 4 restorewebgl listeners)
+    // Populate 2 entries in each of the 5 HUD caches (10 WebGL textures total, 5 restorewebgl listeners)
     scene.heatStatusTextCache.apply(tHeat.obj, '骤雨 · 热量 75%', '#fbbf24');
     scene.heatStatusTextCache.apply(tHeat.obj, '骤雨 · 热量 76%', '#fbbf24');
     scene.redlineBadgeTextCache.apply(tBadge.obj, '红线 +45%', '#fbbf24');
@@ -225,14 +227,17 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
     scene.heatTrendTextCache.apply(tTrend.obj, '▼', '#60a5fa');
     scene.turretTagTextCache.apply(tTag.obj, '标准 ▲', '#fbbf24');
     scene.turretTagTextCache.apply(tTag.obj, '标准 ▼', '#60a5fa');
+    scene.throttleTierTextCache.apply(tThrottle.obj, 'T1', '#e2e8f0');
+    scene.throttleTierTextCache.apply(tThrottle.obj, 'T2', '#e2e8f0');
 
     expect(scene.heatStatusTextCache.size).toBe(2);
     expect(scene.redlineBadgeTextCache.size).toBe(2);
     expect(scene.heatTrendTextCache.size).toBe(2);
     expect(scene.turretTagTextCache.size).toBe(2);
+    expect(scene.throttleTierTextCache.size).toBe(2);
 
-    // 1. Viewport resize shifting textResolution (HiDPI 1620x2880 -> zoom 3 -> res=4) must clear all 4 caches
-    //    BEFORE calling setResolution(), deleting all 4 inactive cached textures and detaching all 4 listeners
+    // 1. Viewport resize shifting textResolution (HiDPI 1620x2880 -> zoom 3 -> res=4) must clear all 5 caches
+    //    BEFORE calling setResolution(), deleting all inactive cached textures and detaching all listeners
     scene.scale = { width: 1620, height: 2880 };
     scene.syncCameraViewport();
     expect(scene.textResolution).toBe(4);
@@ -240,10 +245,12 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
     expect(scene.redlineBadgeTextCache.size).toBe(0);
     expect(scene.heatTrendTextCache.size).toBe(0);
     expect(scene.turretTagTextCache.size).toBe(0);
+    expect(scene.throttleTierTextCache.size).toBe(0);
     expect(tHeat.listenerCount()).toBe(0);
     expect(tBadge.listenerCount()).toBe(0);
     expect(tTrend.listenerCount()).toBe(0);
     expect(tTag.listenerCount()).toBe(0);
+    expect(tThrottle.listenerCount()).toBe(0);
     // Inactive textures from pre-resize destroyed; active textures preserved & reused by setResolution
     expect(tHeat.created[0]!.destroyed).toBe(true);
     expect(tHeat.created[1]!.destroyed).toBe(false);
@@ -253,18 +260,24 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
     scene.heatStatusTextCache.apply(tHeat.obj, '骤雨 · 热量 81%', '#fbbf24');
     scene.heatTrendTextCache.apply(tTrend.obj, '▲', '#fbbf24');
     scene.heatTrendTextCache.apply(tTrend.obj, '◆', '#cbd5e1');
+    scene.throttleTierTextCache.apply(tThrottle.obj, 'T3', '#e2e8f0');
+    scene.throttleTierTextCache.apply(tThrottle.obj, 'T4', '#e2e8f0');
     expect(scene.heatStatusTextCache.size).toBe(2);
     expect(scene.heatTrendTextCache.size).toBe(2);
+    expect(scene.throttleTierTextCache.size).toBe(2);
 
     scene.destroySceneDisplayObjects();
     expect(scene.heatStatusTextCache.size).toBe(0);
     expect(scene.heatTrendTextCache.size).toBe(0);
+    expect(scene.throttleTierTextCache.size).toBe(0);
     expect(tHeat.listenerCount()).toBe(0);
     expect(tTrend.listenerCount()).toBe(0);
+    expect(tThrottle.listenerCount()).toBe(0);
     expect(tHeat.created.every((t) => t.destroyed)).toBe(true);
     expect(tBadge.created.every((t) => t.destroyed)).toBe(true);
     expect(tTrend.created.every((t) => t.destroyed)).toBe(true);
     expect(tTag.created.every((t) => t.destroyed)).toBe(true);
+    expect(tThrottle.created.every((t) => t.destroyed)).toBe(true);
   });
 
   it('[Audit b934d508 · P2 #1 & #3] clears HUD caches on rollbackManagedTexts(0) and preserves crisp frame dims on resize after a size-shrinking cache hit', () => {
@@ -283,14 +296,16 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
       redlineBadgeTextCache: WebGLTextTextureCache;
       heatTrendTextCache: WebGLTextTextureCache;
       turretTagTextCache: WebGLTextTextureCache;
+      throttleTierTextCache: WebGLTextTextureCache;
       syncCameraViewport: () => void;
       rollbackManagedTexts: (startLen: number) => void;
     };
 
     const tHeat = makeSceneFakeWebGLText(2);
     const tTrend = makeSceneFakeWebGLText(2);
+    const tThrottle = makeSceneFakeWebGLText(2);
     scene.textResolution = 2;
-    scene.managedTexts = [tHeat.obj, tTrend.obj];
+    scene.managedTexts = [tHeat.obj, tTrend.obj, tThrottle.obj];
     scene.cameras = {
       main: {
         setViewport: vi.fn(),
@@ -331,16 +346,22 @@ describe('AshtideScene HUD WebGLTextTextureCache lifecycle & resize cleanup (Com
     scene.heatStatusTextCache.apply(tHeat.obj, '热量 20%', '#fbbf24');
     scene.heatTrendTextCache.apply(tTrend.obj, '▲', '#fbbf24');
     scene.heatTrendTextCache.apply(tTrend.obj, '◆', '#cbd5e1');
+    scene.throttleTierTextCache.apply(tThrottle.obj, 'T1', '#e2e8f0');
+    scene.throttleTierTextCache.apply(tThrottle.obj, 'T2', '#e2e8f0');
     expect(scene.heatStatusTextCache.size).toBe(2);
     expect(scene.heatTrendTextCache.size).toBe(2);
+    expect(scene.throttleTierTextCache.size).toBe(2);
 
     scene.rollbackManagedTexts(0);
     expect(scene.managedTexts.length).toBe(0);
     expect(scene.heatStatusTextCache.size).toBe(0);
     expect(scene.heatTrendTextCache.size).toBe(0);
+    expect(scene.throttleTierTextCache.size).toBe(0);
     expect(tHeat.listenerCount()).toBe(0);
     expect(tTrend.listenerCount()).toBe(0);
+    expect(tThrottle.listenerCount()).toBe(0);
     expect(tHeat.created.every((t) => t.destroyed)).toBe(true);
     expect(tTrend.created.every((t) => t.destroyed)).toBe(true);
+    expect(tThrottle.created.every((t) => t.destroyed)).toBe(true);
   });
 });

@@ -7062,6 +7062,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly redlineBadgeTextCache = new WebGLTextTextureCache(8);
   private readonly heatTrendTextCache = new WebGLTextTextureCache(8);
   private readonly turretTagTextCache = new WebGLTextTextureCache(16);
+  private readonly throttleTierTextCache = new WebGLTextTextureCache(8);
   private overheatReticleLabel!: Phaser.GameObjects.Text;
   private audioKeyLabel!: Phaser.GameObjects.Text;
   private shakeKeyLabel!: Phaser.GameObjects.Text;
@@ -18399,6 +18400,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineBadgeTextCache.clear(forDestroy);
     this.heatTrendTextCache.clear(forDestroy);
     this.turretTagTextCache.clear(forDestroy);
+    this.throttleTierTextCache.clear(forDestroy);
   }
 
   /** Returns true if any preallocated Boss death FX slot currently has active explosions, rings, smoke, or scrap. */
@@ -50103,7 +50105,13 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(lit ? state.turretTierColor : unlitPipColor, 1);
       g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, 4);
     }
-    this.setTextIfChanged(this.throttleTierLabel, state.tierLabel);
+    this.throttleTierTextCache.apply(
+      this.throttleTierLabel,
+      state.tierLabel,
+      typeof this.throttleTierLabel.style?.color === 'string'
+        ? this.throttleTierLabel.style.color
+        : '#e2e8f0',
+    );
     this.throttleTierLabel.setVisible(true);
 
     // Up '+' armored plate (disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
