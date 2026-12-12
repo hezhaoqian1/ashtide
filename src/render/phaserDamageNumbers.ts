@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 import { DEFAULT_FEEL_CONFIG, clamp01, sanitizeDtMs } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
-import { installFastWebGLGraphicsBatch } from './fastGraphicsBatch';
+import { installFastWebGLGraphicsBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 import { PALETTE } from './palette';
 
 // Phaser 3.90 CONST.WEBGL === 2 (verified against node_modules/phaser/src/const.js).
@@ -311,8 +311,10 @@ function fillThickSegment(
     const nx = -dy * invLen;
     const ny = dx * invLen;
     g.fillStyle(color, alpha);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    if (!tryFillQuadFastBatch(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny)) {
+      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    }
     return;
   }
   g.lineStyle(width, color, alpha);

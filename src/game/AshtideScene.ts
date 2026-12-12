@@ -337,7 +337,11 @@ import {
   type MutableScorchHexerSightPipGeometry,
 } from '../render/ashlingVisuals.ts';
 import { WebGLTextTextureCache, setTextAndColorAtomic } from '../render/cachedWebGLText.ts';
-import { installFastWebGLGraphicsBatch } from '../render/fastGraphicsBatch.ts';
+import {
+  installFastWebGLGraphicsBatch,
+  tryFillConvexPolyFanFastBatch,
+  tryFillQuadFastBatch,
+} from '../render/fastGraphicsBatch.ts';
 import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
   PhaserDamageNumberRenderer,
@@ -2330,6 +2334,9 @@ export function fillConvexPolyFan(
       }
       return;
     }
+    if (tryFillConvexPolyFanFastBatch(g, verts, count)) {
+      return;
+    }
     for (let i = 1; i < count - 1; i += 1) {
       g.fillTriangle(
         x0,
@@ -3026,6 +3033,7 @@ export function fillThickLineFast(
   ) {
     return false;
   }
+  let strictlyInsideClip = false;
   if (clipBounds !== undefined) {
     const qMinX = Math.min(ax, bx, cx, ex);
     const qMaxX = Math.max(ax, bx, cx, ex);
@@ -3039,9 +3047,14 @@ export function fillThickLineFast(
     ) {
       return false;
     }
+    strictlyInsideClip =
+      qMinX > clipBounds.minX &&
+      qMaxX < clipBounds.maxX &&
+      qMinY > clipBounds.minY &&
+      qMaxY < clipBounds.maxY;
   }
   if (typeof g.fillTriangle === 'function') {
-    if (clipBounds !== undefined) {
+    if (clipBounds !== undefined && !strictlyInsideClip) {
       let styled = skipFillStyle;
       let drewAny = false;
       if (
@@ -3090,8 +3103,10 @@ export function fillThickLineFast(
     if (!skipFillStyle) {
       g.fillStyle(color, alpha);
     }
-    g.fillTriangle(ax, ay, bx, by, cx, cy);
-    g.fillTriangle(ax, ay, cx, cy, ex, ey);
+    if (!tryFillQuadFastBatch(g, ax, ay, bx, by, cx, cy, ex, ey)) {
+      g.fillTriangle(ax, ay, bx, by, cx, cy);
+      g.fillTriangle(ax, ay, cx, cy, ex, ey);
+    }
     return true;
   }
   if (clipBounds !== undefined) {
