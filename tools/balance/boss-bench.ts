@@ -22,6 +22,7 @@ import {
   TURRET_X,
   applyFieldTuning,
   applyUpgradeCard,
+  computeSurvivalFireRateMult,
   createSimState,
   getActiveTidebringerRuleOverride,
   getDefaultTideConfig,
@@ -183,6 +184,9 @@ export interface BossBenchmarkReport {
 }
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return value === Number.POSITIVE_INFINITY ? max : min;
+  }
   if (value < min) {
     return min;
   }
@@ -296,12 +300,12 @@ const TIDE20_RULE_CARD_PRIORITY_BY_TURRET: Readonly<Record<TurretId, readonly st
     'chassis-kill-vent',
     'survival-redline-adrenaline',
     'ballistics-gravity-tether',
-    'chassis-alternating-barrels',
+    'tide-split-harvest',
     'survival-ablative-plates',
     'survival-recoil-bulwark',
     'survival-emergency-purge-shield',
     'survival-reactive-counterbarrage',
-    'tide-split-harvest',
+    'chassis-alternating-barrels',
   ],
   mawbore: [
     'chassis-kill-vent',
@@ -396,10 +400,15 @@ export function deriveEncounterSeed(
 }
 
 function isAsherEngageable(state: SimState, asher: Asher): boolean {
-  if (asher.hp <= 0) {
+  if (
+    !Number.isFinite(asher.hp) ||
+    asher.hp <= 0 ||
+    !Number.isFinite(asher.radius) ||
+    asher.radius < 0
+  ) {
     return false;
   }
-  if (asher.y + asher.radius <= TOP_ENGAGE_Y) {
+  if (!(asher.y + asher.radius > TOP_ENGAGE_Y)) {
     return false;
   }
   if (asher.isBoss) {
@@ -408,7 +417,7 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
     }
   }
   const specRange = state.turret.spec.range ?? 0;
-  if (specRange > 0) {
+  if (Number.isFinite(specRange) && specRange > 0) {
     const dist = Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y);
     const delivery = state.turret.spec.delivery;
     const hitAllowance =
@@ -418,7 +427,7 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
           ? Math.max(state.turret.spec.projectileRadius, state.turret.spec.blastRadius ?? 0)
           : state.turret.spec.projectileRadius;
     const maxReach = specRange + hitAllowance + asher.radius;
-    if (dist > maxReach) {
+    if (!Number.isFinite(dist) || !Number.isFinite(maxReach) || dist > maxReach) {
       return false;
     }
   }
@@ -532,7 +541,10 @@ function hasInterruptibleBossTelegraph(boss: Asher): boolean {
   ) {
     return true;
   }
-  if (boss.tidebringerId !== undefined) {
+  if (
+    typeof boss.tidebringerId === 'string' &&
+    Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, boss.tidebringerId)
+  ) {
     const def = TIDEBRINGER_BY_ID[boss.tidebringerId];
     const phase = def?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
     if (phase !== undefined && phase.pressure?.kind === boss.telegraphKind) {
@@ -555,7 +567,7 @@ function countCollinearPierceTargets(state: SimState, candidate: Asher): number 
   const dx = candidate.x - tx;
   const dy = candidate.y - ty;
   const len = Math.hypot(dx, dy);
-  if (len < 1e-6) {
+  if (!Number.isFinite(len) || len < 1e-6) {
     return 0;
   }
   const ux = dx / len;
@@ -617,7 +629,7 @@ export function selectBotTarget(state: SimState): Asher | null {
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (a.isBoss && a.hp > 0) {
+    if (a.isBoss && Number.isFinite(a.hp) && a.hp > 0 && Number.isFinite(a.x) && Number.isFinite(a.y)) {
       if (aliveBoss === null || a.y > aliveBoss.y) {
         aliveBoss = a;
       }
@@ -642,6 +654,8 @@ export function selectBotTarget(state: SimState): Asher | null {
       if (
         !a.isBoss &&
         a.summonerBossId === aliveBoss.id &&
+        Number.isFinite(a.x) &&
+        Number.isFinite(a.y) &&
         isAsherEngageable(state, a)
       ) {
         if (bestEscort === null || compareTetherEscorts(a, bestEscort) < 0) {
@@ -664,10 +678,17 @@ export function selectBotTarget(state: SimState): Asher | null {
   let bestSpitter: Asher | null = null;
   let bestMidBrood: Asher | null = null;
   let closestThreat: Asher | null = null;
+  let nonFiniteFallback: Asher | null = null;
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
     if (!isAsherEngageable(state, a)) {
+      continue;
+    }
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+      if (nonFiniteFallback === null) {
+        nonFiniteFallback = a;
+      }
       continue;
     }
     if (closestThreat === null || compareByClosestToWall(a, closestThreat) < 0) {
@@ -752,7 +773,7 @@ export function selectBotTarget(state: SimState): Asher | null {
   if (engageableBoss !== null) {
     return engageableBoss;
   }
-  return closestThreat;
+  return closestThreat ?? nonFiniteFallback;
 }
 
 interface BotThermalEval {
@@ -803,14 +824,17 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
 
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
-    if (a.hp <= 0) {
+    if (!Number.isFinite(a.hp) || a.hp <= 0) {
       continue;
     }
     if (a.isBoss) {
       if (a.telegraphKind === 'heat_flare') {
         bossTelegraphingHeatFlare = true;
         let flareAdd = 16;
-        if (a.tidebringerId !== undefined) {
+        if (
+          typeof a.tidebringerId === 'string' &&
+          Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, a.tidebringerId)
+        ) {
           const def = TIDEBRINGER_BY_ID[a.tidebringerId];
           const phase = def?.phases[Math.max(0, (a.formIndex ?? 1) - 1)];
           if (phase?.pressure?.kind === 'heat_flare' && Number.isFinite(phase.pressure.turretHeatAdd)) {
@@ -820,15 +844,17 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
         if (flareAdd > bossFlareHeatAdd) {
           bossFlareHeatAdd = flareAdd;
         }
-      } else if (hasInterruptibleBossTelegraph(a)) {
+      } else if (Number.isFinite(a.x) && Number.isFinite(a.y) && hasInterruptibleBossTelegraph(a)) {
         bossTelegraphingChargeInterrupt = true;
       }
     } else if (
       a.selfDestructOnAttack === true &&
-      (a.turretHeatOnHit ?? 0) > 0 &&
+      Number.isFinite(a.turretHeatOnHit) &&
+      a.turretHeatOnHit! > 0 &&
+      Number.isFinite(a.y) &&
       a.y >= SKITTER_HEAT_RESERVE_Y
     ) {
-      const spike = a.turretHeatOnHit!;
+      const spike = maxHeat > 0 ? Math.min(maxHeat, a.turretHeatOnHit!) : a.turretHeatOnHit!;
       if (spike > imminentHeatReserve) {
         imminentHeatReserve = spike;
       }
@@ -836,6 +862,8 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
 
     if (
       !hasUrgentWallThreat &&
+      Number.isFinite(a.x) &&
+      Number.isFinite(a.y) &&
       isAsherEngageable(state, a) &&
       (a.y > URGENT_NEAR_WALL_Y ||
         (!a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y) ||
@@ -862,9 +890,6 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
   const missingTenPct = safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
   const missingHpHeatRate = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
     ? clamp(state.cardMods.missingHpHeatPer10Pct, 0, 100)
-    : 0;
-  const missingHpFireRate = Number.isFinite(state.cardMods.missingHpFireRatePer10Pct)
-    ? clamp(state.cardMods.missingHpFireRatePer10Pct, 0, 100)
     : 0;
   const tuningFireRateMult =
     1 +
@@ -902,7 +927,7 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
     baseFireRate *
     tier0Spec.fireRateMult *
     tuningFireRateMult *
-    (1 + missingTenPct * missingHpFireRate);
+    computeSurvivalFireRateMult(state, missingTenPct);
   const tier0GrossHeatPerSec = tier0FireRate * effectiveBaseHeatPerShot * tier0Spec.heatPerShotMult;
   const effectiveCoolRate = baseCoolRate * tuningCoolMult * lawCoolMult;
 
@@ -932,8 +957,7 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
  * Applies a single-shot overheat guard so high heat-per-shot weapons land inside Redline
  * instead of jumping over 100% on a single trigger pull.
  */
-export function chooseBotThrottleTier(state: SimState): ThrottleTier {
-  const thermal = evaluateBotThermalState(state);
+function chooseBotThrottleTierFromThermal(thermal: BotThermalEval): ThrottleTier {
   const {
     maxHeat,
     heat,
@@ -989,17 +1013,19 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   return tier;
 }
 
-/**
- * Decides whether the bot should hold fire (`true`) or release the trigger (`false`)
- * to prevent self-overheat lockouts (R26-S2) and to cash in armed Manual Vent Barrier
- * shields from `survival-emergency-purge-shield` (R26-S3).
- */
-export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean {
+export function chooseBotThrottleTier(state: SimState): ThrottleTier {
+  return chooseBotThrottleTierFromThermal(evaluateBotThermalState(state));
+}
+
+function shouldBotHoldFireFromThermal(
+  state: SimState,
+  tier: ThrottleTier,
+  thermal: BotThermalEval,
+): boolean {
   if (state.turret.overheated) {
     return false;
   }
 
-  const thermal = evaluateBotThermalState(state);
   const {
     maxHeat,
     heat,
@@ -1065,6 +1091,18 @@ export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean 
   return true;
 }
 
+/**
+ * Decides whether the bot should hold fire (`true`) or release the trigger (`false`)
+ * to prevent self-overheat lockouts (R26-S2) and to cash in armed Manual Vent Barrier
+ * shields from `survival-emergency-purge-shield` (R26-S3).
+ */
+export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean {
+  if (state.turret.overheated) {
+    return false;
+  }
+  return shouldBotHoldFireFromThermal(state, tier, evaluateBotThermalState(state));
+}
+
 export function chooseBotInput(state: SimState): SimInput {
   const target = selectBotTarget(state);
 
@@ -1077,16 +1115,22 @@ export function chooseBotInput(state: SimState): SimInput {
     };
   }
 
-  const throttleTier = chooseBotThrottleTier(state);
-  const holdFire = shouldBotHoldFire(state, throttleTier);
+  const thermal = evaluateBotThermalState(state);
+  const throttleTier = chooseBotThrottleTierFromThermal(thermal);
+  const holdFire = shouldBotHoldFireFromThermal(state, throttleTier, thermal);
 
-  let aimX = target.x;
-  let aimY = target.y;
+  let aimX = Number.isFinite(target.x) ? target.x : TURRET_X;
+  let aimY = Number.isFinite(target.y) ? target.y : IDLE_AIM_Y;
   if (state.turret.spec.delivery === 'delayed_mortar') {
-    const fuseSec = state.turret.spec.fuseSec ?? 0.5;
+    const rawFuse = state.turret.spec.fuseSec;
+    const fuseSec = rawFuse !== undefined && Number.isFinite(rawFuse) && rawFuse >= 0 ? rawFuse : 0.5;
     const maxMortarY = Math.max(TOP_ENGAGE_Y, state.world.defenseLineY - MORTAR_WALL_MARGIN);
-    aimX = clamp(target.x + target.vx * fuseSec, state.world.roadLeft, state.world.roadRight);
-    aimY = clamp(target.y + target.vy * fuseSec, TOP_ENGAGE_Y, maxMortarY);
+    const vx = Number.isFinite(target.vx) ? target.vx : 0;
+    const vy = Number.isFinite(target.vy) ? target.vy : 0;
+    const leadX = aimX + vx * fuseSec;
+    const leadY = aimY + vy * fuseSec;
+    aimX = clamp(Number.isFinite(leadX) ? leadX : aimX, state.world.roadLeft, state.world.roadRight);
+    aimY = clamp(Number.isFinite(leadY) ? leadY : aimY, TOP_ENGAGE_Y, maxMortarY);
   }
 
   return {

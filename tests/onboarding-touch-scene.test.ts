@@ -24,6 +24,7 @@ import {
   ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_ROAD_HINT_RECT,
   ONBOARDING_TOUCH_COLORS,
+  getOnboardingStepBadgeRect,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
   TOUCH_AIM_OFFSET_Y,
@@ -12228,6 +12229,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       // Part B: Cold Boot in Desktop Mode + Live Desktop <-> Touch across Combat,
       //         Paused Armory (mode=1), and Steady Settlement (mode=2) backdrops
       // =========================================================================
+      win.localStorage = createMemoryStorage();
       win.matchMedia = (query: string) =>
         query === '(pointer: fine)' ? { matches: true } : { matches: false };
 
@@ -13558,6 +13560,204 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.matchMedia = prevMatchMedia;
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('74. [Wave-32I] Canvas2D fallback renders onboarding banner & step-tag pill behind #0b0e14 labels in combat & upgrade, and mid-run Armory cleanly hides & restores active Tide-5 Boss HP bar/labels', () => {
+    interface Wave32ISceneAccess extends SceneTestAccess {
+      bossBarNameLabel: StubTextView;
+      bossBarHpLabel: StubTextView;
+      bossBarFormLabel: StubTextView;
+      bossPresentation: {
+        getState(): {
+          bar: { visible: boolean; alpha: number; panelY: number; panelHeight: number };
+        };
+      };
+      enterUpgradePhase(): void;
+      renderOverlays(): void;
+    }
+
+    // --- Part A: Canvas2D fallback (hudGfx & overlayGfx lacking fillTriangle) draws onboarding cue in combat (Step 1) and upgrade (Step 3) ---
+    const sceneA = new AshtideScene();
+    sceneA.getMetaStore().resetForTesting({
+      ash: 0,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    sceneA.create();
+    const sA = sceneA as unknown as Wave32ISceneAccess;
+    try {
+      (sA.hudGfx as unknown as { fillTriangle?: undefined }).fillTriangle = undefined;
+      (sA.overlayGfx as unknown as { fillTriangle?: undefined }).fillTriangle = undefined;
+      expect(typeof (sA.hudGfx as unknown as { fillTriangle?: unknown }).fillTriangle).toBe('undefined');
+      expect(typeof (sA.overlayGfx as unknown as { fillTriangle?: unknown }).fillTriangle).toBe('undefined');
+
+      // Advance past opening tide banner -> Step 1 banner active in combat
+      advanceMs(sceneA, 1600, 50);
+      expect(sA.bannerTimerMs).toBe(0);
+      expect(sA.onboardingFlow.getStep()).toBe('aim');
+      expect(sA.onboardingStepTagLabel.visible).toBe(true);
+      expect(sA.onboardingStepTagLabel.style.color).toBe('#0b0e14');
+
+      const badge = getOnboardingStepBadgeRect(false, false);
+      expect(
+        sA.hudGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.bannerFill &&
+            r.x === ONBOARDING_BANNER_RECT.x &&
+            r.y === ONBOARDING_BANNER_RECT.y &&
+            r.w === ONBOARDING_BANNER_RECT.w &&
+            r.h === ONBOARDING_BANNER_RECT.h,
+        ),
+      ).toBe(true);
+      expect(
+        sA.hudGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.stepBadgeFill &&
+            r.x === badge.x &&
+            r.y === badge.y &&
+            r.w === badge.w &&
+            r.h === badge.h,
+        ),
+      ).toBe(true);
+
+      // Advance onboarding to Step 3 (upgrade_cards) & enter upgrade phase
+      sA.onboardingFlow.recordAimMove(180, 420);
+      sA.onboardingFlow.recordAimMove(310, 420);
+      sA.onboardingFlow.recordHit(1);
+      sA.onboardingFlow.recordRedlineEntered();
+      sA.onboardingFlow.step(1200, 'combat');
+      expect(sA.onboardingFlow.getStep()).toBe('pick_card');
+
+      sA.sim.phase = 'upgrade';
+      sA.sim.activeDraftKind = 'rule_card';
+      sA.sim.upgradeChoices = [
+        { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+        { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+        { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+      ];
+      sA.enterUpgradePhase();
+      sA.renderHud();
+      sA.renderOverlays();
+      expect(sA.onboardingStepTagLabel.visible).toBe(true);
+      expect(sA.onboardingStepTagLabel.style.color).toBe('#0b0e14');
+      expect(
+        sA.overlayGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.bannerFill &&
+            r.x === ONBOARDING_BANNER_RECT.x &&
+            r.y === ONBOARDING_BANNER_RECT.y &&
+            r.w === ONBOARDING_BANNER_RECT.w &&
+            r.h === ONBOARDING_BANNER_RECT.h,
+        ),
+      ).toBe(true);
+      expect(
+        sA.overlayGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.stepBadgeFill &&
+            r.x === badge.x &&
+            r.y === badge.y &&
+            r.w === badge.w &&
+            r.h === badge.h,
+        ),
+      ).toBe(true);
+    } finally {
+      sA.events.emit('shutdown');
+    }
+
+    // --- Part B: Mid-run Tide-5 Boss fight -> openArmory() hides Boss HP bar & labels while keeping y=0..66 top HUD visible; closeArmoryResumeRun() restores both ---
+    const sceneB = new AshtideScene();
+    sceneB.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneB.create();
+    const sB = sceneB as unknown as Wave32ISceneAccess;
+    try {
+      sB.bannerTimerMs = 0;
+      sB.sim.phase = 'combat';
+      sB.sim.tide = 5;
+      sB.sim.kills = 12;
+      const boss: Asher = {
+        id: 32005,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        archetype: 'warden',
+        x: TURRET_X,
+        y: 300,
+        vx: 0,
+        vy: 0,
+        speed: 30,
+        radius: 44,
+        hp: 780,
+        maxHp: 780,
+        shield: 240,
+        maxShield: 240,
+        armor: 18,
+        hardness: 0.72,
+        contactDamage: 50,
+        reward: 120,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 1,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ironspine',
+        escortAuraRadius: 0,
+      };
+      sB.sim.ashers = [boss];
+      advanceMs(sceneB, 250, 50);
+
+      const bossBarBefore = sB.bossPresentation.getState().bar;
+      expect(bossBarBefore.visible).toBe(true);
+      expect(bossBarBefore.alpha).toBeGreaterThan(0.5);
+      expect(sB.bossBarNameLabel.visible).toBe(true);
+      expect(sB.bossBarHpLabel.visible).toBe(true);
+      expect(sB.bossBarFormLabel.visible).toBe(true);
+
+      const getBossBarRects = () =>
+        sB.hudGfx.fillRects.filter(
+          (r) =>
+            r.x >= 50 &&
+            r.x + r.w <= WORLD_WIDTH - 50 &&
+            r.y >= 66 &&
+            r.y + r.h <= 112 &&
+            r.w >= 200 &&
+            r.h >= 10,
+        );
+      expect(getBossBarRects().length).toBeGreaterThan(0);
+
+      // Open Armory mid-run during active Boss fight
+      sB.openArmory(0);
+      expect(sB.bossBarNameLabel.visible).toBe(false);
+      expect(sB.bossBarHpLabel.visible).toBe(false);
+      expect(sB.bossBarFormLabel.visible).toBe(false);
+
+      sceneB.update(2000, 16.67);
+      expect(sB.armoryOpen).toBe(true);
+      expect(sB.bossBarNameLabel.visible).toBe(false);
+      expect(sB.bossBarHpLabel.visible).toBe(false);
+      expect(sB.bossBarFormLabel.visible).toBe(false);
+      // Zero Boss HP bar rects on hudGfx while Armory is open
+      expect(getBossBarRects()).toHaveLength(0);
+      // Top HUD band y=0..66 remains visible
+      expect(
+        sB.hudGfx.fillRects.some((r) => r.x === 0 && r.y === 0 && r.w === WORLD_WIDTH && r.h === 66),
+      ).toBe(true);
+
+      // Resume combat via closeArmoryResumeRun -> Boss HP bar & labels restore cleanly on next update
+      sB.closeArmoryResumeRun(false);
+      sceneB.update(2050, 16.67);
+      expect(sB.armoryOpen).toBe(false);
+      expect(sB.bossPresentation.getState().bar.visible).toBe(true);
+      expect(sB.bossBarNameLabel.visible).toBe(true);
+      expect(sB.bossBarHpLabel.visible).toBe(true);
+      expect(sB.bossBarFormLabel.visible).toBe(true);
+      expect(getBossBarRects().length).toBeGreaterThan(0);
+    } finally {
+      sB.events.emit('shutdown');
     }
   });
 
@@ -17752,23 +17952,21 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(ds.aimX).toBe(310);
       expect(ds.aimY).toBe(360);
 
-      // 4. Chorded desktop LMB+RMB on same pointerId=0: releasing LMB off a pill while RMB remains held
-      //    MUST still clear pillPointerCaptured & suppressLeftFireUntilRelease and keep aim/RMB responsive!
+      // 4a. Chorded desktop LMB+RMB on same pointerId=0 (Top HUD UI capture): releasing LMB while RMB remains held
+      //     MUST still clear pillPointerCaptured & suppressLeftFireUntilRelease and keep aim/RMB responsive!
       ds.sim.turret.heat = 55;
       ds.input.emit('pointerdown', makeMouseBtnPointer(270, 400, 2, false, true, 0));
       expect(ds.pointerDownRight).toBe(true);
       expect(ds.activePointerIds.has(0)).toBe(true);
 
-      const mutedBefore = ds.audioMuted;
-      ds.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 0, true, true, 0));
+      ds.input.emit('pointerdown', makeMouseBtnPointer(200, 20, 0, true, true, 0));
       ds.suppressLeftFireUntilRelease = true;
-      expect(ds.audioMuted).toBe(!mutedBefore);
       expect(ds.pillPointerCaptured).toBe(true);
       expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(true);
       expect(ds.pointerDownRight).toBe(true);
 
       // Lift LMB while RMB stays held -> pointerId=0 stays in activePointerIds (size === 1)
-      ds.input.emit('pointerup', makeMouseBtnPointer(411, 933, 0, false, true, 0));
+      ds.input.emit('pointerup', makeMouseBtnPointer(200, 20, 0, false, true, 0));
       expect(ds.activePointerIds.size).toBe(1);
       expect(ds.activePointerIds.has(0)).toBe(true);
       expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(false);
@@ -17776,11 +17974,11 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(ds.pointerDownLeft).toBe(false);
       expect(
         ds.pillPointerCaptured,
-        'releasing chorded LMB off pill while RMB stays held MUST clear pillPointerCaptured so aim never jams',
+        'releasing chorded LMB off Top HUD while RMB stays held MUST clear pillPointerCaptured so aim never jams',
       ).toBe(false);
       expect(
         ds.suppressLeftFireUntilRelease,
-        'releasing chorded LMB off pill while RMB stays held MUST clear suppressLeftFireUntilRelease',
+        'releasing chorded LMB off Top HUD while RMB stays held MUST clear suppressLeftFireUntilRelease',
       ).toBe(false);
 
       // Dragging mouse while RMB stays held smoothly updates aim
@@ -17789,8 +17987,29 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(ds.aimY).toBe(315);
       expect(ds.pointerDownRight).toBe(true);
 
-      // Release RMB -> clean teardown
-      ds.input.emit('pointerup', makeMouseBtnPointer(345, 315, 2, false, false, 0));
+      // 4b. Chorded desktop LMB+RMB on [M] pill (411, 933) follows main's #337 suppressRightCoolUntilRelease
+      //     while still clearing pillPointerCaptured & suppressLeftFireUntilRelease on LMB release
+      const mutedBefore = ds.audioMuted;
+      ds.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 0, true, true, 0));
+      ds.suppressLeftFireUntilRelease = true;
+      expect(ds.audioMuted).toBe(!mutedBefore);
+      expect(ds.pillPointerCaptured).toBe(true);
+      expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(true);
+      expect(ds.pointerDownRight).toBe(false);
+
+      ds.input.emit('pointerup', makeMouseBtnPointer(411, 933, 0, false, true, 0));
+      expect(ds.activePointerIds.size).toBe(1);
+      expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(false);
+      expect(ds.pillPointerCaptured).toBe(false);
+      expect(ds.suppressLeftFireUntilRelease).toBe(false);
+      expect(ds.pointerDownRight).toBe(false);
+      ds.input.emit('pointermove', makeMouseBtnPointer(360, 330, 2, false, true, 0));
+      expect(ds.aimX).toBe(360);
+      expect(ds.aimY).toBe(330);
+      expect(ds.pointerDownRight).toBe(false);
+
+      // Release RMB -> clean teardown & clears suppressRightCoolUntilRelease
+      ds.input.emit('pointerup', makeMouseBtnPointer(360, 330, 2, false, false, 0));
       expect(ds.pointerDownRight).toBe(false);
       expect(ds.activePointerIds.size).toBe(0);
     } finally {

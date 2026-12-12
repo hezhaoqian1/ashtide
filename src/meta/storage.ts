@@ -1,4 +1,8 @@
-import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import {
+  ALL_CARD_BY_ID,
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
+} from '../data/cardsExpansion.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
@@ -34,11 +38,23 @@ export const META_SAVE_FUTURE_BACKUP_KEY = 'ashtide.meta.save.future.bak';
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
+function isKnownCanonicalCardId(id: string): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id) ||
+    Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id) ||
+    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
+  );
+}
+
 const STARTER_TURRET_ID_SET: ReadonlySet<TurretId> = new Set(STARTER_TURRET_IDS);
 const STARTER_CARD_ID_SET: ReadonlySet<string> = new Set(STARTER_CARD_IDS);
-const NON_META_CANONICAL_CARD_COUNT = Object.keys(ALL_CARD_BY_ID).filter(
-  (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
-).length;
+const NON_META_CANONICAL_CARD_COUNT = [
+  ...new Set([
+    ...Object.keys(ALL_CARD_BY_ID),
+    ...Object.keys(BATCH3A_CARD_BY_ID),
+    ...Object.keys(BATCH3B_CARD_BY_ID),
+  ]),
+].filter((id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)).length;
 
 const RECOGNIZED_SAVE_DATA_KEYS: ReadonlySet<string> = new Set([
   'ash',
@@ -168,7 +184,7 @@ function collectValidCards(
           if (STARTER_CARD_ID_SET.has(trimmed)) {
             seenStarterSet.add(trimmed);
           }
-        } else if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, trimmed)) {
+        } else if (isKnownCanonicalCardId(trimmed)) {
           canonicalCardSet.add(trimmed);
           anyKnown = true;
         } else {
@@ -677,7 +693,17 @@ function inspectAndMigrateMetaSave(
       const aimed = aimedParsed.value;
       const shiftedThrottle = shiftedParsed.value;
       const pickedCard = pickedParsed.value;
-      const explicitNotCompleted = completedParsed.valid && !completedParsed.value;
+      const hasCorruptCompletedField =
+        hasOwn(rawOnboarding, 'completed') &&
+        rawOnboarding.completed !== undefined &&
+        !rawCompletedParsed.valid;
+      const hasExplicitFalseStep =
+        (aimedParsed.valid && !aimedParsed.value) ||
+        (shiftedParsed.valid && !shiftedParsed.value) ||
+        (pickedParsed.valid && !pickedParsed.value);
+      const explicitNotCompleted =
+        (completedParsed.valid && !completedParsed.value) ||
+        (!hasCorruptCompletedField && hasExplicitFalseStep);
       const completedFromExplicitOrSteps =
         completedParsed.value || (aimed && shiftedThrottle && pickedCard);
       const completedFromProgress =
@@ -1666,6 +1692,16 @@ export function readMetaSaveFutureBackupRaw(storage: StorageLike | null): Storag
 }
 
 /**
+ * Writes a raw primary save string directly to `META_SAVE_KEY` without throwing.
+ */
+export function writeMetaSavePrimaryRaw(
+  storage: StorageLike | null,
+  raw: string,
+): { readonly ok: boolean; readonly error?: string } {
+  return trySetItem(storage, META_SAVE_KEY, raw, 'storage_write_failed');
+}
+
+/**
  * Writes a raw backup mirror string directly to `META_SAVE_BACKUP_KEY` without throwing.
  */
 export function writeMetaSaveBackupRaw(
@@ -2403,17 +2439,25 @@ export function salvageCorruptedMetaSavePair(
     const nextSelectedTurretId = shouldTakeBackupSelectedTurret
       ? backupSelected
       : (primarySelected ?? merged.selectedTurretId);
+    const nextOnboarding =
+      primaryOnboardingReliable && !backupOnboardingReliable
+        ? primaryCandidate.data.onboarding
+        : backupOnboardingReliable && !primaryOnboardingReliable
+          ? backupCandidate.data.onboarding
+          : merged.onboarding;
 
     const combinedData: MetaSaveData =
       nextAsh === merged.ash &&
       nextTotalAshEarned === merged.totalAshEarned &&
-      nextSelectedTurretId === merged.selectedTurretId
+      nextSelectedTurretId === merged.selectedTurretId &&
+      nextOnboarding === merged.onboarding
         ? merged
         : {
             ...merged,
             ash: nextAsh,
             totalAshEarned: nextTotalAshEarned,
             selectedTurretId: nextSelectedTurretId,
+            onboarding: nextOnboarding,
           };
 
     return {
@@ -2422,10 +2466,7 @@ export function salvageCorruptedMetaSavePair(
       salvagedAnyField: true,
       hasValidAsh: primaryCandidate.hasValidAsh || backupCandidate.hasValidAsh,
       hasValidSelectedTurret: primarySelected !== null || backupSelected !== null,
-      hasExplicitOnboarding:
-        (primaryCandidate.hasExplicitOnboarding || backupCandidate.hasExplicitOnboarding) &&
-        !primaryCandidate.onboardingSynthesizedFromProgress &&
-        !backupCandidate.onboardingSynthesizedFromProgress,
+      hasExplicitOnboarding: primaryOnboardingReliable || backupOnboardingReliable,
     };
   }
 
@@ -2748,6 +2789,7 @@ export interface MetaLoadWithRawResult {
   readonly loadResult: MetaLoadResult;
   readonly primaryRaw: string | null;
   readonly backupRaw: string | null;
+  readonly primaryReadFailed?: boolean;
 }
 
 export function loadMetaSaveWithRaw(
@@ -2770,6 +2812,7 @@ export function loadMetaSaveWithRaw(
       },
       primaryRaw: null,
       backupRaw: null,
+      primaryReadFailed: true,
     };
   }
 
@@ -2837,6 +2880,7 @@ export function loadMetaSaveWithRaw(
             },
       primaryRaw: null,
       backupRaw: null,
+      ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
     };
   }
 
@@ -3177,6 +3221,7 @@ export function loadMetaSaveWithRaw(
         },
         primaryRaw: nextPrimaryRaw,
         backupRaw: nextBackupRaw,
+        ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
       };
     }
     if (
@@ -3241,6 +3286,7 @@ export function loadMetaSaveWithRaw(
           },
           primaryRaw: nextPrimaryRaw,
           backupRaw: nextBackupRaw,
+          ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
         };
       }
     }
@@ -3266,6 +3312,7 @@ export function loadMetaSaveWithRaw(
     },
     primaryRaw: nextPrimaryRaw,
     backupRaw: nextBackupRaw,
+    ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
   };
 }
 

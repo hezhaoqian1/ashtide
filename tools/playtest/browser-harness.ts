@@ -10,7 +10,12 @@ import {
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import type { TurretId } from '../../src/data/types.ts';
-import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
+import {
+  DEFENSE_LINE_Y,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
+} from '../../src/sim/constants.ts';
 import {
   buildCardConflictMap,
   buildCardExcludedTurretsMap,
@@ -36,6 +41,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   );
   const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')?.ruleHook.effects.find(
     (e) => e.kind === 'long_range_acceleration',
+  );
+  const gravityTether = UPGRADE_CARDS.find((c) => c.id === 'ballistics-gravity-tether')?.ruleHook.effects.find(
+    (e) => e.kind === 'impact_snare_anchor',
   );
   const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'quench_discharge_cone',
@@ -111,6 +119,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.cooldownSec * 60) : 288,
     quenchRecoveryTicks:
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
+    quenchRangePx:
+      quench?.kind === 'quench_discharge_cone'
+        ? quench.rangeRoadUnits * ROAD_TO_WORLD_SCALE
+        : 340 * ROAD_TO_WORLD_SCALE,
+    quenchConeHalfAngleDeg:
+      quench?.kind === 'quench_discharge_cone' ? quench.coneHalfAngleDeg : 12,
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:
@@ -130,7 +144,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     slagMineMortarFuseAddSec:
       slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
-      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
+      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.06,
     coldBoreColdThreshold:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 28,
     coldBoreHotThreshold:
@@ -192,10 +206,68 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       typeof scorchWakeAffix.nearDeathMinY === 'number' ? scorchWakeAffix.nearDeathMinY : 560,
     surgeSpeedMult:
       typeof surgeAffix.speedMultiplier === 'number' ? surgeAffix.speedMultiplier : 1.22,
+    gravityTetherSlowMult:
+      gravityTether?.kind === 'impact_snare_anchor' &&
+      Number.isFinite(gravityTether.slowSpeedMultiplier) &&
+      gravityTether.slowSpeedMultiplier > 0 &&
+      gravityTether.slowSpeedMultiplier <= 1
+        ? gravityTether.slowSpeedMultiplier
+        : 0.35,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
 }
+
+export interface MobileTouchUpgradeLayout {
+  readonly startY: number;
+  readonly cardH: number;
+  readonly gap: number;
+}
+
+export interface MobileTouchLayoutConstants {
+  readonly aimPointerId: 1;
+  readonly coolPointerId: 2;
+  readonly uiPointerId: 3;
+  readonly aimOffsetY: number;
+  readonly aimRawMinX: number;
+  readonly aimRawMaxX: number;
+  readonly aimRawMinY: number;
+  readonly aimRawMaxY: number;
+  readonly coolPadX: number;
+  readonly coolPadY: number;
+  readonly throttleDownX: number;
+  readonly throttleDownY: number;
+  readonly throttleUpX: number;
+  readonly throttleUpY: number;
+  readonly upgradeCardCenterX: number;
+  readonly upgradeCardStandard: MobileTouchUpgradeLayout;
+  readonly upgradeCardCompact: MobileTouchUpgradeLayout;
+}
+
+/**
+ * [R58-5] Logical 540x960 mobile touch coordinates aligned with `src/game/touchControls.ts`,
+ * `src/render/throttleRedline.ts`, and `src/game/AshtideScene.ts` (kept Node-ESM safe with
+ * no extensionless `src/render/` transitive imports).
+ */
+export const MOBILE_TOUCH_LAYOUT: MobileTouchLayoutConstants = Object.freeze({
+  aimPointerId: 1,
+  coolPointerId: 2,
+  uiPointerId: 3,
+  aimOffsetY: -42,
+  aimRawMinX: ROAD_LEFT - 12,
+  aimRawMaxX: ROAD_RIGHT + 12,
+  aimRawMinY: 66,
+  aimRawMaxY: DEFENSE_LINE_Y - 12 + 42,
+  coolPadX: 473,
+  coolPadY: 875,
+  throttleDownX: 269,
+  throttleDownY: 933,
+  throttleUpX: 353,
+  throttleUpY: 933,
+  upgradeCardCenterX: 270,
+  upgradeCardStandard: Object.freeze({ startY: 216, cardH: 164, gap: 18 }),
+  upgradeCardCompact: Object.freeze({ startY: 201, cardH: 144, gap: 10 }),
+});
 
 export interface BrowserHarnessConfig {
   readonly mode: PlaytestMode;
@@ -205,6 +277,7 @@ export interface BrowserHarnessConfig {
   readonly warmupFrames: number;
   readonly ticksPerFrame: number;
   readonly screenshotsEnabled: boolean;
+  readonly mobile?: boolean;
   readonly metaSeed: SeededMetaStoragePayload;
 }
 
@@ -275,6 +348,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     warmupFrames: Math.max(0, Math.trunc(config.warmupFrames)),
     ticksPerFrame: config.ticksPerFrame,
     screenshotsEnabled: config.screenshotsEnabled,
+    mobile: config.mobile === true,
+    touchLayout: MOBILE_TOUCH_LAYOUT,
     metaPrimaryKey: config.metaSeed.primaryKey,
     metaBackupKey: config.metaSeed.backupKey,
     metaSerializedEnvelope: config.metaSeed.serializedEnvelope,
@@ -460,6 +535,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let rightMouseHeld = false;
   let lastClientX = 0;
   let lastClientY = 0;
+  const IS_MOBILE = cfg.mobile === true;
+  const TOUCH_LAYOUT = cfg.touchLayout;
+  const TOUCH_AIM_ID = TOUCH_LAYOUT.aimPointerId;
+  const TOUCH_COOL_ID = TOUCH_LAYOUT.coolPointerId;
+  const TOUCH_UI_ID = TOUCH_LAYOUT.uiPointerId;
+  const AIM_RAW_Y_EDGE_INSET = 0.5;
+  // [R67-2] 120ms fireInputBufferMs ≈ 7.2 active 60Hz sim ticks; AshtideScene freezes decay
+  // during hitstop and decrements strictly on active sim ticks (AshtideScene.ts:9657-9663,9744-9746).
+  const AIM_FIRE_BUFFER_FLUSH_MAX_TICKS = 8;
+  const activeTouches = new Map();
+  const activeTouchSimCoords = new Map();
+  let aimTouchStartSimTick = -1;
+  let aimTouchStartRenderedFrame = -1;
   let cachedCanvasEl = null;
   let cachedCanvasRect = null;
   let cachedCanvasResizeObserver = null;
@@ -786,6 +874,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     cachedCanvasRect = null;
   });
 
+  function isValidCanvasRect(rect) {
+    return (
+      rect != null &&
+      Number.isFinite(rect.left) &&
+      Number.isFinite(rect.top) &&
+      Number.isFinite(rect.width) &&
+      Number.isFinite(rect.height) &&
+      rect.width > 0 &&
+      rect.height > 0
+    );
+  }
+
   function getCachedCanvasAndRect() {
     if (!cachedCanvasEl || !cachedCanvasEl.isConnected) {
       if (cachedCanvasResizeObserver) {
@@ -813,11 +913,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (!cachedCanvasEl) {
       return { canvas: null, rect: null };
     }
-    if (
-      cachedCanvasRect === null ||
-      !(cachedCanvasRect.width > 0) ||
-      !(cachedCanvasRect.height > 0)
-    ) {
+    if (!isValidCanvasRect(cachedCanvasRect)) {
       cachedCanvasRect = cachedCanvasEl.getBoundingClientRect();
     }
     return { canvas: cachedCanvasEl, rect: cachedCanvasRect };
@@ -877,6 +973,271 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
+  function clampNumber(val, min, max) {
+    if (!Number.isFinite(val)) return min;
+    if (val < min) return min;
+    if (val > max) return max;
+    return val;
+  }
+
+  function simToClientPoint(rect, simX, simY) {
+    const clientX = rect.left + (simX / WORLD_WIDTH) * rect.width;
+    const clientY = rect.top + (simY / WORLD_HEIGHT) * rect.height;
+    const scrollX =
+      typeof window.scrollX === 'number' && Number.isFinite(window.scrollX) ? window.scrollX : 0;
+    const scrollY =
+      typeof window.scrollY === 'number' && Number.isFinite(window.scrollY) ? window.scrollY : 0;
+    return {
+      clientX,
+      clientY,
+      pageX: clientX + scrollX,
+      pageY: clientY + scrollY,
+      screenX: clientX,
+      screenY: clientY,
+    };
+  }
+
+  function createTouchObject(identifier, target, pt) {
+    const init = {
+      identifier,
+      target,
+      clientX: pt.clientX,
+      clientY: pt.clientY,
+      pageX: pt.pageX,
+      pageY: pt.pageY,
+      screenX: pt.screenX,
+      screenY: pt.screenY,
+      radiusX: 1,
+      radiusY: 1,
+      rotationAngle: 0,
+      force: 1,
+    };
+    const TouchCtor =
+      typeof window.Touch === 'function'
+        ? window.Touch
+        : typeof Touch === 'function'
+          ? Touch
+          : null;
+    if (TouchCtor !== null) {
+      try {
+        return new TouchCtor(init);
+      } catch {
+        // Fall back to plain W3C Touch-compatible object in restricted mock environments
+      }
+    }
+    return init;
+  }
+
+  function createTouchEventObject(type, target, touches, targetTouches, changedTouches) {
+    const TouchEventCtor =
+      typeof window.TouchEvent === 'function'
+        ? window.TouchEvent
+        : typeof TouchEvent === 'function'
+          ? TouchEvent
+          : null;
+    if (TouchEventCtor !== null) {
+      try {
+        return new TouchEventCtor(type, {
+          touches,
+          targetTouches,
+          changedTouches,
+          bubbles: true,
+          cancelable: true,
+          view: window,
+        });
+      } catch {
+        // Fall back to Event with touch lists in restricted mock environments
+      }
+    }
+    const EventCtor =
+      typeof window.Event === 'function'
+        ? window.Event
+        : typeof Event === 'function'
+          ? Event
+          : null;
+    if (EventCtor !== null) {
+      const ev = new EventCtor(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'touches', { value: touches, configurable: true });
+      Object.defineProperty(ev, 'targetTouches', { value: targetTouches, configurable: true });
+      Object.defineProperty(ev, 'changedTouches', { value: changedTouches, configurable: true });
+      return ev;
+    }
+    return {
+      type,
+      target,
+      bubbles: true,
+      cancelable: true,
+      touches,
+      targetTouches,
+      changedTouches,
+      preventDefault: function noopPreventDefault() {},
+    };
+  }
+
+  function dispatchTouchEvent(canvas, type, changedList) {
+    if (!canvas) {
+      return;
+    }
+    const allTouches = Array.from(activeTouches.values());
+    const targetTouches = [];
+    for (let i = 0; i < allTouches.length; i += 1) {
+      if (allTouches[i].target === canvas) {
+        targetTouches.push(allTouches[i]);
+      }
+    }
+    const ev = createTouchEventObject(type, canvas, allTouches, targetTouches, changedList);
+    canvas.dispatchEvent(ev);
+  }
+
+  function hasFiniteTouchCoords(pt) {
+    return (
+      pt != null &&
+      Number.isFinite(pt.clientX) &&
+      Number.isFinite(pt.clientY) &&
+      Number.isFinite(pt.pageX) &&
+      Number.isFinite(pt.pageY) &&
+      Number.isFinite(pt.screenX) &&
+      Number.isFinite(pt.screenY)
+    );
+  }
+
+  function touchStart(canvas, rect, identifier, simX, simY, simTick) {
+    if (
+      !canvas ||
+      !isValidCanvasRect(rect) ||
+      !Number.isFinite(simX) ||
+      !Number.isFinite(simY)
+    ) {
+      return false;
+    }
+    const pt = simToClientPoint(rect, simX, simY);
+    if (!hasFiniteTouchCoords(pt)) {
+      return false;
+    }
+    const touch = createTouchObject(identifier, canvas, pt);
+    activeTouches.set(identifier, touch);
+    activeTouchSimCoords.set(identifier, { simX, simY });
+    if (identifier === TOUCH_COOL_ID) {
+      aimTouchStartSimTick = -1;
+      aimTouchStartRenderedFrame = -1;
+    } else if (identifier === TOUCH_AIM_ID) {
+      if (!activeTouches.has(TOUCH_COOL_ID)) {
+        aimTouchStartSimTick =
+          typeof simTick === 'number' && Number.isFinite(simTick) ? simTick : -1;
+        aimTouchStartRenderedFrame = renderedFrames;
+      } else {
+        aimTouchStartSimTick = -1;
+        aimTouchStartRenderedFrame = -1;
+      }
+    }
+    dispatchTouchEvent(canvas, 'touchstart', [touch]);
+    return true;
+  }
+
+  function touchMove(canvas, rect, identifier, simX, simY, simTick) {
+    if (
+      !canvas ||
+      !isValidCanvasRect(rect) ||
+      !Number.isFinite(simX) ||
+      !Number.isFinite(simY)
+    ) {
+      return false;
+    }
+    if (!activeTouches.has(identifier)) {
+      return touchStart(canvas, rect, identifier, simX, simY, simTick);
+    }
+    const pt = simToClientPoint(rect, simX, simY);
+    if (!hasFiniteTouchCoords(pt)) {
+      return false;
+    }
+    const touch = createTouchObject(identifier, canvas, pt);
+    activeTouches.set(identifier, touch);
+    activeTouchSimCoords.set(identifier, { simX, simY });
+    dispatchTouchEvent(canvas, 'touchmove', [touch]);
+    return true;
+  }
+
+  function touchEnd(canvas, rect, identifier, simX, simY) {
+    if (identifier === TOUCH_AIM_ID) {
+      aimTouchStartSimTick = -1;
+      aimTouchStartRenderedFrame = -1;
+    }
+    const prev = activeTouches.get(identifier);
+    const prevSim = activeTouchSimCoords.get(identifier);
+    if (!prev) {
+      activeTouchSimCoords.delete(identifier);
+      return false;
+    }
+    activeTouches.delete(identifier);
+    activeTouchSimCoords.delete(identifier);
+    const target = canvas || prev.target;
+    if (!target) {
+      return false;
+    }
+    let endSimX = simX;
+    let endSimY = simY;
+    if (!Number.isFinite(endSimX) || !Number.isFinite(endSimY)) {
+      if (prevSim && Number.isFinite(prevSim.simX) && Number.isFinite(prevSim.simY)) {
+        endSimX = prevSim.simX;
+        endSimY = prevSim.simY;
+      } else {
+        endSimX = Number.NaN;
+        endSimY = Number.NaN;
+      }
+    }
+    let endedTouch = null;
+    if (isValidCanvasRect(rect) && Number.isFinite(endSimX) && Number.isFinite(endSimY)) {
+      const pt = simToClientPoint(rect, endSimX, endSimY);
+      if (hasFiniteTouchCoords(pt)) {
+        endedTouch = createTouchObject(identifier, target, pt);
+      }
+    }
+    if (endedTouch === null && hasFiniteTouchCoords(prev)) {
+      endedTouch = prev;
+    }
+    if (endedTouch === null) {
+      return false;
+    }
+    dispatchTouchEvent(target, 'touchend', [endedTouch]);
+    return true;
+  }
+
+  function touchTap(canvas, rect, identifier, simX, simY) {
+    if (!touchStart(canvas, rect, identifier, simX, simY)) {
+      return false;
+    }
+    return touchEnd(canvas, rect, identifier, simX, simY);
+  }
+
+  function releaseAllTouches(canvas) {
+    aimTouchStartSimTick = -1;
+    aimTouchStartRenderedFrame = -1;
+    if (activeTouches.size === 0) {
+      return;
+    }
+    const releaseOrder = [TOUCH_UI_ID, TOUCH_COOL_ID, TOUCH_AIM_ID];
+    for (let i = 0; i < releaseOrder.length; i += 1) {
+      const id = releaseOrder[i];
+      if (activeTouches.has(id)) {
+        touchEnd(canvas, null, id, Number.NaN, Number.NaN);
+      }
+    }
+    if (activeTouches.size > 0) {
+      const remaining = Array.from(activeTouches.keys());
+      for (let i = 0; i < remaining.length; i += 1) {
+        touchEnd(canvas, null, remaining[i], Number.NaN, Number.NaN);
+      }
+    }
+  }
+
+  function releaseCombatControls(canvas) {
+    if (IS_MOBILE) {
+      releaseAllTouches(canvas);
+    } else {
+      releaseRightMouse(canvas);
+    }
+  }
+
   function buildUpgradeDraftKey(t) {
     let key = String(t.tide) + ':' + String(t.tick) + ':' + String(t.activeDraftKind ?? '');
     if (Array.isArray(t.upgradeChoices)) {
@@ -897,10 +1258,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const { canvas, rect } = getCachedCanvasAndRect();
 
     if (t.phase === 'upgrade') {
-      releaseRightMouse(canvas);
+      releaseCombatControls(canvas);
       upgradePhaseElapsedMs += VIRTUAL_STEP_MS;
 
       if (upgradePhaseElapsedMs >= 300 && pendingUpgradePick === null) {
+        if (IS_MOBILE && (!canvas || !isValidCanvasRect(rect))) {
+          return;
+        }
         const choices = Array.isArray(t.upgradeChoices) ? t.upgradeChoices : [];
         const slotIndex = botPolicy.selectUpgradeChoiceIndex(cfg.policy, cfg.turretId, choices, {
           hp: typeof t.hp === 'number' ? t.hp : null,
@@ -923,8 +1287,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             ? t.appliedUpgrades.length
             : appliedCardIds.length,
         };
-        const digit = String(safeSlot + 1);
-        dispatchKeyTap(digit, 'Digit' + digit, 49 + safeSlot);
+        if (IS_MOBILE) {
+          const cardLayout =
+            choices.length >= 4
+              ? TOUCH_LAYOUT.upgradeCardCompact
+              : TOUCH_LAYOUT.upgradeCardStandard;
+          const cardCenterX = TOUCH_LAYOUT.upgradeCardCenterX;
+          const cardCenterY =
+            cardLayout.startY +
+            safeSlot * (cardLayout.cardH + cardLayout.gap) +
+            cardLayout.cardH * 0.5;
+          touchTap(canvas, rect, TOUCH_UI_ID, cardCenterX, cardCenterY);
+        } else {
+          const digit = String(safeSlot + 1);
+          dispatchKeyTap(digit, 'Digit' + digit, 49 + safeSlot);
+        }
       }
       return;
     }
@@ -933,7 +1310,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     pendingUpgradePick = null;
 
     if (t.phase !== 'combat') {
-      releaseRightMouse(canvas);
+      releaseCombatControls(canvas);
       return;
     }
 
@@ -977,7 +1354,99 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const wantHoldFire = Boolean(aimDecision.holdFire || throttleDecision.holdFire);
     const isWarmupFrame = renderedFrames < cfg.warmupFrames;
 
-    if (canvas && rect && rect.width > 0 && rect.height > 0) {
+    if (IS_MOBILE) {
+      const hasValidRect = Boolean(canvas && isValidCanvasRect(rect));
+      const currentSimTick =
+        typeof t.tick === 'number' && Number.isFinite(t.tick) ? t.tick : Number.NaN;
+
+      // Press COOL_ID=2 before AIM_ID=1 when cooling is already required on initial finger press
+      // so AshtideScene immediately sees manualCoolPause=true (no fireInputBufferMs or misfire click).
+      if (wantHoldFire && !activeTouches.has(TOUCH_COOL_ID) && hasValidRect) {
+        touchStart(canvas, rect, TOUCH_COOL_ID, TOUCH_LAYOUT.coolPadX, TOUCH_LAYOUT.coolPadY);
+      }
+
+      if (aimDecision.hasEngageable) {
+        if (hasValidRect) {
+          const aimRawX = clampNumber(
+            aimDecision.aimX,
+            TOUCH_LAYOUT.aimRawMinX,
+            TOUCH_LAYOUT.aimRawMaxX,
+          );
+          const aimRawY = clampNumber(
+            aimDecision.aimY - TOUCH_LAYOUT.aimOffsetY,
+            TOUCH_LAYOUT.aimRawMinY + AIM_RAW_Y_EDGE_INSET,
+            TOUCH_LAYOUT.aimRawMaxY - AIM_RAW_Y_EDGE_INSET,
+          );
+          if (activeTouches.has(TOUCH_AIM_ID)) {
+            touchMove(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY, currentSimTick);
+          } else {
+            touchStart(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY, currentSimTick);
+          }
+        }
+      } else if (activeTouches.has(TOUCH_AIM_ID)) {
+        // [R67-2] AshtideScene writes 120ms (~7.2 active 60Hz sim ticks, frozen during hitstop)
+        // fireInputBufferMs on touchstart when Cool Pad is not held and does not clear it on normal
+        // touchend; tapping Cool Pad flushes it immediately so slow-firing turrets never fire a
+        // wasted shot onto an empty road.
+        const hasSimTickWindow =
+          aimTouchStartSimTick >= 0 &&
+          Number.isFinite(currentSimTick) &&
+          currentSimTick >= aimTouchStartSimTick;
+        const withinFireBufferWindow = hasSimTickWindow
+          ? currentSimTick - aimTouchStartSimTick <= AIM_FIRE_BUFFER_FLUSH_MAX_TICKS
+          : aimTouchStartRenderedFrame >= 0 &&
+            renderedFrames - aimTouchStartRenderedFrame <= AIM_FIRE_BUFFER_FLUSH_MAX_TICKS;
+        const shouldFlushFireBuffer =
+          !activeTouches.has(TOUCH_COOL_ID) && hasValidRect && withinFireBufferWindow;
+        touchEnd(canvas, hasValidRect ? rect : null, TOUCH_AIM_ID, Number.NaN, Number.NaN);
+        if (shouldFlushFireBuffer) {
+          touchTap(canvas, rect, TOUCH_COOL_ID, TOUCH_LAYOUT.coolPadX, TOUCH_LAYOUT.coolPadY);
+        }
+      }
+
+      if (!wantHoldFire && activeTouches.has(TOUCH_COOL_ID)) {
+        touchEnd(
+          canvas,
+          hasValidRect ? rect : null,
+          TOUCH_COOL_ID,
+          TOUCH_LAYOUT.coolPadX,
+          TOUCH_LAYOUT.coolPadY,
+        );
+      }
+
+      if (hasValidRect) {
+        if (throttleDecision.action === 'down') {
+          if (
+            touchTap(
+              canvas,
+              rect,
+              TOUCH_UI_ID,
+              TOUCH_LAYOUT.throttleDownX,
+              TOUCH_LAYOUT.throttleDownY,
+            ) &&
+            !isWarmupFrame
+          ) {
+            throttleDownCount += 1;
+          }
+        } else if (throttleDecision.action === 'up') {
+          if (
+            touchTap(
+              canvas,
+              rect,
+              TOUCH_UI_ID,
+              TOUCH_LAYOUT.throttleUpX,
+              TOUCH_LAYOUT.throttleUpY,
+            ) &&
+            !isWarmupFrame
+          ) {
+            throttleUpCount += 1;
+          }
+        }
+      }
+      return;
+    }
+
+    if (canvas && isValidCanvasRect(rect)) {
       const clientX = rect.left + (aimDecision.aimX / WORLD_WIDTH) * rect.width;
       const clientY = rect.top + (aimDecision.aimY / WORLD_HEIGHT) * rect.height;
       lastClientX = clientX;
@@ -1531,7 +2000,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         sampleHeapIfDue(true);
       }
       const { canvas } = getCachedCanvasAndRect();
-      releaseRightMouse(canvas);
+      releaseCombatControls(canvas);
       if (cachedCanvasResizeObserver) {
         try {
           cachedCanvasResizeObserver.disconnect();
@@ -2089,12 +2558,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       lastTelemetry ??
       (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
     const endWall = endPhaseEnteredWallMs ?? finishedWallMs ?? realPerfNow();
-    const startWall = measuredStartWallMs ?? warmupResumeWallMs ?? firstTelemetryWallMs;
+    // [R65-2] When measuredFrames === 0 (e.g., defeat/victory before warmup completes or on the
+    // first post-warmup frame), wallDurationMs MUST be strictly 0 instead of falling back to
+    // firstTelemetryWallMs (which would attribute warmup wall time to a zero-measured-frame run).
+    const startWall =
+      measuredFrames > 0
+        ? (measuredStartWallMs ?? warmupResumeWallMs ?? firstTelemetryWallMs)
+        : null;
     const rawWallMs = startWall !== null ? Math.max(0, endWall - startWall) : 0;
     const effectivePauseMs = frozeFromLastActive
       ? screenshotPauseMsAtLastActive
       : totalScreenshotPauseMs;
-    const wallDurationMs = Math.max(0, rawWallMs - effectivePauseMs);
+    const wallDurationMs = measuredFrames > 0 ? Math.max(0, rawWallMs - effectivePauseMs) : 0;
 
     const tideTimeline = Array.from(tideTimelineMap.values())
       .sort((a, b) => a.tide - b.tide)

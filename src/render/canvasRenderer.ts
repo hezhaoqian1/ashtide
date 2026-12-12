@@ -129,6 +129,12 @@ const SLAG_AEGIS_SHIELD_CRACK_SCRATCH: MutableSlagAegisShieldCrackScratch = {
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
 
+function resolveEnemyPalette(kind: EnemyArchetype): (typeof PALETTE.enemies)[EnemyArchetype] {
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(PALETTE.enemies, kind)
+    ? PALETTE.enemies[kind]
+    : PALETTE.enemies.crawler;
+}
+
 const ROAD_SCRATCH: {
   left: number;
   right: number;
@@ -990,7 +996,7 @@ function drawRoadEnvironment(
     ctx.globalAlpha = 0.58;
     ctx.lineWidth = 3.5;
     ctx.setLineDash(ROAD_CENTER_DASH);
-    const midY = (road.top + road.bottom) * 0.5;
+    const midY = road.top * 0.5 + road.bottom * 0.5;
     ctx.beginPath();
     ctx.moveTo(road.left + 12, midY);
     ctx.lineTo(road.right - 12, midY);
@@ -1006,7 +1012,7 @@ function drawRoadEnvironment(
     ctx.globalAlpha = 0.58;
     ctx.lineWidth = 3.5;
     ctx.setLineDash(ROAD_CENTER_DASH);
-    const midX = (road.left + road.right) * 0.5;
+    const midX = road.left * 0.5 + road.right * 0.5;
     ctx.beginPath();
     ctx.moveTo(midX, road.top + 12);
     ctx.lineTo(midX, road.bottom - 12);
@@ -1700,8 +1706,17 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
 
     ctx.save();
-    // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
-    // (twin bastion stripes + prow barricade wall + outer reinforcement bar & 3 lock bolts + low-shield stress fractures)
+    // Pass 1: All dark plates & #0E1116 backings strictly BEFORE bright foregrounds
+    // (broken-shield dark furnace core cavity + twin bastion stripes & broken-shield shatter flank cracks
+    //  + prow barricade wall + outer reinforcement bar & 3 lock bolts + low-shield stress fractures)
+    if (!hasShield) {
+      ctx.globalAlpha = 0.96;
+      ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 4.2;
@@ -1710,6 +1725,15 @@ function drawExpansionSpeciesDetails(
     ctx.lineTo(r * 0.44, -r * 0.52);
     ctx.moveTo(-r * 0.66, r * 0.52);
     ctx.lineTo(r * 0.44, r * 0.52);
+    if (!hasShield) {
+      // Shatter flank crack dark backings batched into the Pass-1 #0E1116 stroke (strictly before Pass-2)
+      ctx.moveTo(r * 0.2, -r * 0.62);
+      ctx.lineTo(0, -r * 0.34);
+      ctx.lineTo(-r * 0.24, -r * 0.56);
+      ctx.moveTo(r * 0.2, r * 0.62);
+      ctx.lineTo(0, r * 0.34);
+      ctx.lineTo(-r * 0.24, r * 0.56);
+    }
     ctx.stroke();
 
     const boltR = Math.max(2.4, r * 0.14);
@@ -1802,13 +1826,7 @@ function drawExpansionSpeciesDetails(
         ctx.stroke();
       }
     } else {
-      // Exposed fragile core after shield break (zero cyan barrier)
-      ctx.globalAlpha = 0.96;
-      ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
-      ctx.beginPath();
-      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
-      ctx.fill();
-
+      // Exposed fragile core bright foregrounds after shield break (zero cyan barrier; dark plate & crack backing painted in Pass-1)
       ctx.globalAlpha = accentAlpha;
       ctx.fillStyle = colors.amberAccent;
       ctx.beginPath();
@@ -2525,7 +2543,7 @@ function drawEnemyDetails(
     return;
   }
 
-  const palette = PALETTE.enemies[enemy.kind];
+  const palette = resolveEnemyPalette(enemy.kind);
 
   // Inner charcoal core plate
   ctx.fillStyle = palette.core;
@@ -3271,7 +3289,7 @@ function drawEnemy(
   const speedSq = evx * evx + evy * evy;
   const heading =
     speedSq > 1e-3 ? Math.atan2(evy, evx) : Math.atan2(ty - ey, tx - ex);
-  const palette = PALETTE.enemies[enemy.kind];
+  const palette = resolveEnemyPalette(enemy.kind);
   const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
   const safeFlash = clamp01(flashIntensity);
   const colors = syncFlashPaletteCache(safeFlash);
@@ -4460,8 +4478,8 @@ function drawDamageNumbers(
   }
 
   const roadHeight = Math.max(0, road.bottom - road.top);
-  const roadMidX = (road.left + road.right) * 0.5;
-  const roadMidY = (road.top + road.bottom) * 0.5;
+  const roadMidX = road.left * 0.5 + road.right * 0.5;
+  const roadMidY = road.top * 0.5 + road.bottom * 0.5;
 
   const pendingScratchCap = PENDING_SLASH_BRIGHT_SCRATCH.length;
   const itemScratchCap = ITEM_BRIGHT_SCRATCH.length;

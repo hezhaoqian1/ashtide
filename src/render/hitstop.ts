@@ -26,6 +26,8 @@ function priorityFor(kind: HitstopKind): number {
       return 3;
     case 'boss_kill':
       return 4;
+    default:
+      return 0;
   }
 }
 
@@ -150,6 +152,8 @@ export class HitstopController {
             ? durationOverrideMs
             : this.config.bossKillMs;
         break;
+      default:
+        return 0;
     }
     const minMs = Math.max(0, Number.isFinite(this.config.minMs) ? this.config.minMs : 0);
     const maxMs = Math.max(minMs, Number.isFinite(this.config.maxMs) ? this.config.maxMs : minMs);
@@ -171,13 +175,15 @@ export class HitstopController {
     if (scale <= 0) {
       return false;
     }
-    const baseMs = this.resolveBaseDurationMs(kind, durationOverrideMs);
-    const durationMs = baseMs * scale;
-    if (durationMs <= 0) {
+    const rank = priorityFor(kind);
+    if (rank <= 0) {
       return false;
     }
-
-    const rank = priorityFor(kind);
+    const baseMs = this.resolveBaseDurationMs(kind, durationOverrideMs);
+    const durationMs = baseMs * scale;
+    if (!Number.isFinite(durationMs) || durationMs <= 0) {
+      return false;
+    }
 
     if (this.freezeRemainingMs > 0) {
       // Same-frame or in-freeze higher-priority escalation: never stack additively past durationMs
