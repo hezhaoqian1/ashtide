@@ -8262,11 +8262,7 @@ function spawnSlagMineStake(state: SimState, events: SimEvent[]): void {
   const maxStakes = Math.max(1, Math.trunc(em.slagMineMaxActiveStakes ?? SLAG_MINE_CFG.maxActiveStakes));
   while (activeStakes >= maxStakes) { if (!evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake')) break; activeStakes -= 1; }
   while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
-    const evicted =
-      evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake') ||
-      ((em.hasThermalSinkTower === true || em.hasGravityBarricadeRig === true) &&
-        evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade'));
-    if (!evicted) return;
+    if (!evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake')) return;
   }
   const w = state.world; const minX = w.roadLeft + 34; const maxX = w.roadRight - 34;
   const minY = Math.max(TOP_ENGAGE_Y + 120, 260); const maxY = Math.min(w.defenseLineY - 120, 700);
@@ -11149,7 +11145,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   hitY: number,
   volleyId: number,
   isRicochetShot: boolean,
-  isReturningBladeReturn = false,
+  _isReturningBladeReturn = false,
 ): number {
   const em = state.expansionMods;
   if (em === undefined || em.hasTwinBeamFilament !== true || isRicochetShot) {
@@ -11165,7 +11161,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
     0.1,
     2,
   );
-  const passKey = volleyId > 0 ? (isReturningBladeReturn ? -volleyId : volleyId) : 0;
+  const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const usePrevAnchor = passKey !== 0 && passKey === lastVolleyId;
   const refTick = Math.trunc(
@@ -11202,9 +11198,9 @@ function handleTwinBeamFilamentHit(
   hitY: number,
   volleyId: number,
   events: SimEvent[],
-  isReturningBladeReturn = false,
+  _isReturningBladeReturn = false,
 ): void {
-  const passKey = volleyId > 0 ? (isReturningBladeReturn ? -volleyId : volleyId) : 0;
+  const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
   if (passKey !== 0 && passKey === lastVolleyId) {
