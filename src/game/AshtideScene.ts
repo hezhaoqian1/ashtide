@@ -15,6 +15,7 @@ import {
   type CardAudioCategory,
   type CardAudioRarity,
   type ClimaxOutroAct,
+  type HitImpactTier,
   type MusicTelemetrySnapshot,
   type PlayUpgradeSelectOptions,
   type RunEndAudioOutcome,
@@ -7108,9 +7109,18 @@ export class AshtideScene extends Phaser.Scene {
     switchPulseRatio: 0,
     reducedMotion: false,
   };
-  private readonly showcaseHitAudioScratch = {
+  private readonly showcaseHitAudioScratch: {
+    isCrit: boolean;
+    armorMitigated: boolean;
+    damage: number | undefined;
+    piercedCount: number | undefined;
+    impactTier: HitImpactTier | undefined;
+  } = {
     isCrit: false,
     armorMitigated: false,
+    damage: undefined,
+    piercedCount: undefined,
+    impactTier: undefined,
   };
   private lastShowcaseTitleTurretId: TurretId | null = null;
   private showcaseInsufficientHintText = '';
@@ -52827,21 +52837,47 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private dispatchShowcaseAudioCue(cue: ShowcaseAudioCue): void {
+    if (!this.soundEngine) {
+      return;
+    }
+    if (typeof this.soundEngine.clearNextVoicePan === 'function') {
+      this.soundEngine.clearNextVoicePan();
+    }
     switch (cue.kind) {
-      case 'fire':
-        this.soundEngine.playTurretFire(cue.delivery, cue.heatRatio >= 0.7, cue.heatRatio);
+      case 'fire': {
+        const safeHeatRatio = Number.isFinite(cue.heatRatio)
+          ? cue.heatRatio <= 0
+            ? 0
+            : cue.heatRatio >= 1
+              ? 1
+              : cue.heatRatio
+          : 0;
+        this.soundEngine.playTurretFire(cue.delivery, safeHeatRatio >= 0.7, safeHeatRatio);
         break;
-      case 'mortar_detonate':
-        this.soundEngine.playMortarDetonate(cue.radius);
+      }
+      case 'mortar_detonate': {
+        const safeRadius = Number.isFinite(cue.radius) && cue.radius > 0 ? cue.radius : 1;
+        this.soundEngine.playMortarDetonate(safeRadius);
         break;
+      }
       case 'blade_phase':
         this.soundEngine.playBladeHoverOrReturn(cue.phase);
         break;
-      case 'hit':
-        this.showcaseHitAudioScratch.isCrit = cue.isCrit;
-        this.showcaseHitAudioScratch.armorMitigated = cue.armorMitigated;
+      case 'hit': {
+        const safeDamage =
+          Number.isFinite(cue.damage) && cue.damage > 0 ? cue.damage : undefined;
+        const safePierced =
+          Number.isFinite(cue.piercedCount) && cue.piercedCount >= 1
+            ? Math.floor(cue.piercedCount)
+            : undefined;
+        this.showcaseHitAudioScratch.isCrit = Boolean(cue.isCrit);
+        this.showcaseHitAudioScratch.armorMitigated = Boolean(cue.armorMitigated);
+        this.showcaseHitAudioScratch.damage = safeDamage;
+        this.showcaseHitAudioScratch.piercedCount = safePierced;
+        this.showcaseHitAudioScratch.impactTier = cue.isBurn ? 'light' : undefined;
         this.soundEngine.playHit(this.showcaseHitAudioScratch);
         break;
+      }
     }
   }
 
