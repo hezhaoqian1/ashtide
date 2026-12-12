@@ -567,6 +567,7 @@ function readBatch2BEffect<K extends ExpansionCardEffect['kind']>(cardId: string
   return eff as Extract<ExpansionCardEffect, { readonly kind: K }>;
 }
 const FURNACE_CFG = readBatch2BEffect('chassis-furnace-overpressure', 'furnace_overpressure_chamber');
+const FUEL_AIR_CFG = readBatch2BEffect('ballistics-scorch-fuel-air', 'scorch_fuel_air_blast');
 const VACUUM_CFG = readBatch2BEffect('ballistics-vacuum-slipstream', 'vacuum_slipstream_lane');
 const QUENCH_CFG = readBatch2BEffect('chassis-quench-discharge', 'quench_discharge_cone');
 const RESONANCE_CFG = readBatch2BEffect('ballistics-resonance-crater', 'resonance_crater_anchor');
@@ -1889,38 +1890,38 @@ export function applyExpansionCardEffect(
       em.hasScorchFuelAir = true;
       em.fuelAirArmingGraceTicks = Math.max(
         0,
-        Math.round(sanitizeFinite(effect.armingGraceSec, 0.25, 0, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.armingGraceSec, FUEL_AIR_CFG.armingGraceSec, 0, 60) * TICK_RATE),
       );
       em.fuelAirBlastRadiusMult = round4(
-        sanitizeFinite(effect.blastRadiusMultiplier, 1.45, 0.1, 10),
+        sanitizeFinite(effect.blastRadiusMultiplier, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10),
       );
       em.fuelAirMaxBlastRadiusPx = round2(
-        sanitizeFinite(effect.maxBlastRadiusPx, 165, 1, 10_000),
+        sanitizeFinite(effect.maxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000),
       );
       em.fuelAirRemainingBurnRatio = round4(
-        sanitizeFinite(effect.remainingBurnDamageRatio, 3.0, 0, 100),
+        sanitizeFinite(effect.remainingBurnDamageRatio, FUEL_AIR_CFG.remainingBurnDamageRatio, 0, 100),
       );
       em.fuelAirFlatBonusDamage = round2(
-        sanitizeFinite(effect.flatBonusDamage, 62, 0, 1_000_000),
+        sanitizeFinite(effect.flatBonusDamage, FUEL_AIR_CFG.flatBonusDamage, 0, 1_000_000),
       );
       em.fuelAirMinDamageCap = round2(
-        sanitizeFinite(effect.minDamageCap, 175, 1, 1_000_000),
+        sanitizeFinite(effect.minDamageCap, FUEL_AIR_CFG.minDamageCap, 1, 1_000_000),
       );
       em.fuelAirMaxBaseDamageCapMult = round4(
-        sanitizeFinite(effect.maxBaseDamageCapMult, 2.0, 0.1, 100),
+        sanitizeFinite(effect.maxBaseDamageCapMult, FUEL_AIR_CFG.maxBaseDamageCapMult, 0.1, 100),
       );
       em.fuelAirArmorShred = round4(
-        clamp(sanitizeFinite(effect.armorShred, 0.5, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.armorShred, FUEL_AIR_CFG.armorShred, 0, 1), 0, 1),
       );
       em.fuelAirMaxDetonationsPerTick = Math.max(
         1,
-        Math.trunc(sanitizeFinite(effect.maxDetonationsPerTick, 2, 1, 20)),
+        Math.trunc(sanitizeFinite(effect.maxDetonationsPerTick, FUEL_AIR_CFG.maxDetonationsPerTick, 1, 20)),
       );
       em.fuelAirDetonationsThisTick = 0;
-      const heatMult = round4(sanitizeFinite(effect.heatPerShotMultiplier, 1.08, 0.05, 10));
+      const heatMult = round4(sanitizeFinite(effect.heatPerShotMultiplier, FUEL_AIR_CFG.heatPerShotMultiplier, 0.05, 10));
       em.fuelAirHeatMult = heatMult;
       em.fuelAirMortarBlastMult = round4(
-        sanitizeFinite(effect.mortarBlastRadiusMultiplier, 0.95, 0.1, 10),
+        sanitizeFinite(effect.mortarBlastRadiusMultiplier, FUEL_AIR_CFG.mortarBlastRadiusMultiplier, 0.1, 10),
       );
 
       const spec = state.turret.spec;
@@ -5095,7 +5096,7 @@ function detonateFuelAirBurnZone(
   if (em === undefined || em.hasScorchFuelAir !== true) {
     return false;
   }
-  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? 2));
+  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? FUEL_AIR_CFG.maxDetonationsPerTick));
   const usedThisTick = Math.max(0, Math.trunc(em.fuelAirDetonationsThisTick ?? 0));
   if (usedThisTick >= maxPerTick) {
     return false;
@@ -5110,14 +5111,14 @@ function detonateFuelAirBurnZone(
 
   const remainingSec = Math.max(0, zone.remainingTicks) / TICK_RATE;
   const remainingTotalBurn = Math.max(0, zone.dps) * remainingSec;
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
-  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? FUEL_AIR_CFG.blastRadiusMultiplier, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10);
+  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? FUEL_AIR_CFG.maxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000);
   const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
 
-  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 3.0, 3.0, 0, 100);
-  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 62, 62, 0, 1_000_000);
-  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? 175, 175, 1, 1_000_000);
-  const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
+  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? FUEL_AIR_CFG.remainingBurnDamageRatio, FUEL_AIR_CFG.remainingBurnDamageRatio, 0, 100);
+  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? FUEL_AIR_CFG.flatBonusDamage, FUEL_AIR_CFG.flatBonusDamage, 0, 1_000_000);
+  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? FUEL_AIR_CFG.minDamageCap, FUEL_AIR_CFG.minDamageCap, 1, 1_000_000);
+  const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? FUEL_AIR_CFG.maxBaseDamageCapMult, FUEL_AIR_CFG.maxBaseDamageCapMult, 0.1, 100);
   const specDmg = getUninflatedVolleyBaseDamage(state);
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const damageCap = Math.min(minCap, Math.max(95, specDmg * baseCapMult));
@@ -5134,7 +5135,7 @@ function detonateFuelAirBurnZone(
   const flatCapMult = isDelayedMortar ? 8.0 : 2.5;
   const scaledFlat = Math.min(flatBonus * flatFrac, preTuningRemainingBurn * flatCapMult);
   const blastDamage = Math.min(preTuningRemainingBurn * burnRatio + scaledFlat, damageCap) * tuningMult;
-  const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
+  const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? FUEL_AIR_CFG.armorShred, FUEL_AIR_CFG.armorShred, 0, 1), 0, 1);
 
   const hasTriggerOrigin =
     triggerAsherId !== undefined &&
@@ -5245,14 +5246,14 @@ function triggerFuelAirForCircleOverlap(
   ) {
     return false;
   }
-  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? 2));
+  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? FUEL_AIR_CFG.maxDetonationsPerTick));
   if (Math.max(0, Math.trunc(em.fuelAirDetonationsThisTick ?? 0)) >= maxPerTick) {
     return false;
   }
 
-  const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? 15));
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
-  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
+  const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? Math.round(FUEL_AIR_CFG.armingGraceSec * TICK_RATE)));
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? FUEL_AIR_CFG.blastRadiusMultiplier, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10);
+  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? FUEL_AIR_CFG.maxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000);
   let bestIdx = -1;
   let bestId = Number.POSITIVE_INFINITY;
   const zones = state.burnZones;
@@ -8261,11 +8262,7 @@ function spawnSlagMineStake(state: SimState, events: SimEvent[]): void {
   const maxStakes = Math.max(1, Math.trunc(em.slagMineMaxActiveStakes ?? SLAG_MINE_CFG.maxActiveStakes));
   while (activeStakes >= maxStakes) { if (!evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake')) break; activeStakes -= 1; }
   while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
-    const evicted =
-      evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake') ||
-      ((em.hasThermalSinkTower === true || em.hasGravityBarricadeRig === true) &&
-        evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade'));
-    if (!evicted) return;
+    if (!evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake')) return;
   }
   const w = state.world; const minX = w.roadLeft + 34; const maxX = w.roadRight - 34;
   const minY = Math.max(TOP_ENGAGE_Y + 120, 260); const maxY = Math.min(w.defenseLineY - 120, 700);
@@ -11148,7 +11145,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   hitY: number,
   volleyId: number,
   isRicochetShot: boolean,
-  isReturningBladeReturn = false,
+  _isReturningBladeReturn = false,
 ): number {
   const em = state.expansionMods;
   if (em === undefined || em.hasTwinBeamFilament !== true || isRicochetShot) {
@@ -11164,7 +11161,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
     0.1,
     2,
   );
-  const passKey = volleyId > 0 ? (isReturningBladeReturn ? -volleyId : volleyId) : 0;
+  const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const usePrevAnchor = passKey !== 0 && passKey === lastVolleyId;
   const refTick = Math.trunc(
@@ -11201,9 +11198,9 @@ function handleTwinBeamFilamentHit(
   hitY: number,
   volleyId: number,
   events: SimEvent[],
-  isReturningBladeReturn = false,
+  _isReturningBladeReturn = false,
 ): void {
-  const passKey = volleyId > 0 ? (isReturningBladeReturn ? -volleyId : volleyId) : 0;
+  const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
   if (passKey !== 0 && passKey === lastVolleyId) {
