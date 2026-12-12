@@ -95,6 +95,11 @@ export function createViteQaConfig(
   const qaRoot = resolve(trimmedRoot.length > 0 ? trimmedRoot : process.cwd());
   const trimmedInstance = typeof rawInstance === 'string' ? rawInstance.trim() : '';
 
+  // Isolate QA from ambient ASHTIDE_BASE / PORT while honoring dev-qa R69-1 explicit ASHTIDE_PHASER_MODE opt-out (defaults to slim).
+  const rawPhaserMode = readEnvCaseAware(process.env, 'ASHTIDE_PHASER_MODE');
+  const qaEnv: Readonly<Record<string, string | undefined>> =
+    rawPhaserMode !== undefined ? { ASHTIDE_PHASER_MODE: rawPhaserMode } : {};
+
   const qaHeaders: Readonly<Record<string, string>> = {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'require-corp',
@@ -104,6 +109,7 @@ export function createViteQaConfig(
 
   const baseConfig = createAshtideViteConfig({
     projectRoot: qaRoot,
+    env: qaEnv,
     identity: resolveQaBuildIdentity(qaRoot),
   });
 

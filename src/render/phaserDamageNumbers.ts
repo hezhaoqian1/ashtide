@@ -841,19 +841,20 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    const styleMatchIdx =
-      probationStyleMatchIdx !== -1 ? probationStyleMatchIdx : protectedStyleMatchIdx;
-    const anyFreeIdx = probationFreeIdx !== -1 ? probationFreeIdx : protectedFreeIdx;
     let chosenIdx =
       exactMatchIdx !== -1
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
           ? emptyStyleMatchIdx
-          : styleMatchIdx !== -1
-            ? styleMatchIdx
+          : probationStyleMatchIdx !== -1
+            ? probationStyleMatchIdx
             : emptyFreeIdx !== -1
               ? emptyFreeIdx
-              : anyFreeIdx;
+              : probationFreeIdx !== -1
+                ? probationFreeIdx
+                : protectedStyleMatchIdx !== -1
+                  ? protectedStyleMatchIdx
+                  : protectedFreeIdx;
     if (chosenIdx === -1 && this.mainTexts.length < this.capacity) {
       if (this.allocateMainSlot() !== null) {
         chosenIdx = this.mainTexts.length - 1;
