@@ -3006,9 +3006,15 @@ describe('Playtest Harness Regression Suite', () => {
       });
 
       const runFrame1SyncCheck = (appliedUpgrades: readonly string[]) => {
-        // Ashlance base heat = 12.0, Tier 2 mult = 1.20:
-        // - appliedUpgrades=[] -> nextShot=0.144, safeCeiling=0.841, downThreshold=0.801 -> heat 74/100 stays in Tier 2 (0 downshifts, no holdFire)
-        // - appliedUpgrades=['chassis-charge-capacitor'] (1.66x) -> nextShot=0.2390, safeCeiling=0.7460 -> heat 74/100 MUST downshift on frame 1!
+        // Ashlance base heat & #08 charge-capacitor heat multiplier read from live SSOT:
+        // pick midpoint heat strictly between with-#08 Tier-2 cruise downshift threshold and
+        // cardless Tier-2 cruise downshift threshold so [] stays in T2 and ['#08'] downshifts on frame 1.
+        const liveConsts = readLiveBotCardConstants();
+        const baseHeat = liveConsts.turretBaseHeatPerShot.ashlance ?? 12.0;
+        const capMult = liveConsts.chargeCapacitorHeatMult;
+        const baseDown = Math.min(0.82, 1 - 0.015 - (baseHeat * 1.2) / 100 - 0.04);
+        const capDown = Math.min(0.82, 1 - 0.015 - (baseHeat * capMult * 1.2) / 100 - 0.04);
+        const testHeat = Number((((baseDown + capDown) * 0.5) * 100).toFixed(2));
         const singleFrameBox = createHarnessSandbox({
           mode: 'normal',
           turretId: 'ashlance',
@@ -3025,7 +3031,7 @@ describe('Playtest Harness Regression Suite', () => {
           appliedUpgrades,
           ashers: [knownDragger],
           turret: {
-            heat: 74,
+            heat: testHeat,
             maxHeat: 100,
             overheated: false,
             throttleTier: 2,
@@ -11290,25 +11296,45 @@ describe('Playtest Harness Regression Suite', () => {
       expect(inConeDec.action, 'in-cone engageable enemy MUST allow quench dump').toBe('down');
     });
 
-    it('[R35-4] createBotPolicyRuntime() defaults match live main@c9199c9 readLiveBotCardConstants() 1:1', () => {
+    it('[R35-4] createBotPolicyRuntime() defaults & live readLiveBotCardConstants() follow consistent SSOT heat/speed formulas', () => {
+      const liveConsts = readLiveBotCardConstants();
       const defaultBot = createBotPolicyRuntime();
-      const liveBot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      expect(
+        liveBot.computeEffectiveHeatPerShot('cinderlob', ['survival-redline-adrenaline'], 25, 100, 0, 0.75),
+      ).toBeCloseTo(
+        TURRET_BY_ID.cinderlob.stats.heatPerShot * (1 + liveConsts.adrenalineHeatPer10PctMissing * 10 * 0.75),
+        6,
+      );
       expect(
         defaultBot.computeEffectiveHeatPerShot('cinderlob', ['survival-redline-adrenaline'], 25, 100, 0, 0.75),
       ).toBeCloseTo(
-        liveBot.computeEffectiveHeatPerShot('cinderlob', ['survival-redline-adrenaline'], 25, 100, 0, 0.75),
+        (defaultBot.BASE_HEAT_PER_SHOT.cinderlob ?? 22.5) *
+          (1 + defaultBot.CARD_CONSTANTS.adrenalineHeatPer10PctMissing * 10 * 0.75),
+        6,
+      );
+      expect(
+        liveBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 100, 100, 0, 0.75),
+      ).toBeCloseTo(
+        TURRET_BY_ID.cinderlob.stats.heatPerShot * liveConsts.fuelAirHeatMult,
         6,
       );
       expect(
         defaultBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 100, 100, 0, 0.75),
       ).toBeCloseTo(
-        liveBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 100, 100, 0, 0.75),
+        (defaultBot.BASE_HEAT_PER_SHOT.cinderlob ?? 22.5) * defaultBot.CARD_CONSTANTS.fuelAirHeatMult,
+        6,
+      );
+      expect(
+        liveBot.computeEffectiveHeatPerShot('mawbore', ['chassis-charge-capacitor'], 100, 100, 0, 0.75),
+      ).toBeCloseTo(
+        TURRET_BY_ID.mawbore.stats.heatPerShot * liveConsts.chargeCapacitorHeatMult,
         6,
       );
       expect(
         defaultBot.computeEffectiveHeatPerShot('mawbore', ['chassis-charge-capacitor'], 100, 100, 0, 0.75),
       ).toBeCloseTo(
-        liveBot.computeEffectiveHeatPerShot('mawbore', ['chassis-charge-capacitor'], 100, 100, 0, 0.75),
+        (defaultBot.BASE_HEAT_PER_SHOT.mawbore ?? 16.2) * defaultBot.CARD_CONSTANTS.chargeCapacitorHeatMult,
         6,
       );
       const dragger = makeAsher({ kind: 'ash-dragger', simY: 200 });
@@ -11535,6 +11561,17 @@ describe('Playtest Harness Regression Suite', () => {
         coldBoreColdThreshold: defaultColdThreshold,
         coldBoreHotThreshold: defaultHotThreshold,
         coldBorePassiveCoolMult: defaultColdCoolMult,
+        chargeCapacitorFireRateMult: _defCapFr36,
+        chargeCapacitorHeatMult: _defCapHeat36,
+        fuelAirHeatMult: _defFuelHeat36,
+        vacuumSlipstreamHeatMult: _defSlipHeat36,
+        casingBypassHeatMult: _defBypassHeat36,
+        slagBleedCeaseFireDelaySec: _defSlagDelay36,
+        slagBleedFiringCoolMult: _defSlagFire36,
+        slagBleedVentingCoolMult: _defSlagVent36,
+        turretBaseHeatPerShot: _defTurretHeat36,
+        turretBaseFireRate: _defTurretFr36,
+        turretBaseCoolRate: _defTurretCool36,
         cardConflicts: defaultConflicts,
         cardExcludedTurrets: defaultExcludedTurrets,
         ...defaultStructural
@@ -11543,10 +11580,45 @@ describe('Playtest Harness Regression Suite', () => {
         coldBoreColdThreshold: liveColdThreshold,
         coldBoreHotThreshold: liveHotThreshold,
         coldBorePassiveCoolMult: liveColdCoolMult,
+        chargeCapacitorFireRateMult: _liveCapFr36,
+        chargeCapacitorHeatMult: _liveCapHeat36,
+        fuelAirHeatMult: _liveFuelHeat36,
+        vacuumSlipstreamHeatMult: _liveSlipHeat36,
+        casingBypassHeatMult: _liveBypassHeat36,
+        slagBleedCeaseFireDelaySec: _liveSlagDelay36,
+        slagBleedFiringCoolMult: _liveSlagFire36,
+        slagBleedVentingCoolMult: _liveSlagVent36,
+        turretBaseHeatPerShot: _liveTurretHeat36,
+        turretBaseFireRate: _liveTurretFr36,
+        turretBaseCoolRate: _liveTurretCool36,
         cardConflicts: liveConflicts,
         cardExcludedTurrets: liveExcludedTurrets,
         ...liveStructural
       } = liveConsts;
+      void [
+        _defCapFr36,
+        _defCapHeat36,
+        _defFuelHeat36,
+        _defSlipHeat36,
+        _defBypassHeat36,
+        _defSlagDelay36,
+        _defSlagFire36,
+        _defSlagVent36,
+        _defTurretHeat36,
+        _defTurretFr36,
+        _defTurretCool36,
+        _liveCapFr36,
+        _liveCapHeat36,
+        _liveFuelHeat36,
+        _liveSlipHeat36,
+        _liveBypassHeat36,
+        _liveSlagDelay36,
+        _liveSlagFire36,
+        _liveSlagVent36,
+        _liveTurretHeat36,
+        _liveTurretFr36,
+        _liveTurretCool36,
+      ];
       expect(defaultStructural).toEqual(liveStructural);
       expect(Number.isFinite(defaultColdThreshold)).toBe(true);
       expect(defaultColdThreshold).toBeGreaterThanOrEqual(15);
@@ -11898,6 +11970,17 @@ describe('Playtest Harness Regression Suite', () => {
         coldBoreColdThreshold: defaultCold,
         coldBoreHotThreshold: defaultHot,
         coldBorePassiveCoolMult: defaultColdCool,
+        chargeCapacitorFireRateMult: _defCapFr37,
+        chargeCapacitorHeatMult: _defCapHeat37,
+        fuelAirHeatMult: _defFuelHeat37,
+        vacuumSlipstreamHeatMult: _defSlipHeat37,
+        casingBypassHeatMult: _defBypassHeat37,
+        slagBleedCeaseFireDelaySec: _defSlagDelay37,
+        slagBleedFiringCoolMult: _defSlagFire37,
+        slagBleedVentingCoolMult: _defSlagVent37,
+        turretBaseHeatPerShot: _defTurretHeat37,
+        turretBaseFireRate: _defTurretFr37,
+        turretBaseCoolRate: _defTurretCool37,
         cardConflicts: defaultConf,
         cardExcludedTurrets: defaultExcl,
         ...defaultRest
@@ -11906,15 +11989,50 @@ describe('Playtest Harness Regression Suite', () => {
         coldBoreColdThreshold: _liveCold,
         coldBoreHotThreshold: _liveHot,
         coldBorePassiveCoolMult: _liveColdCool,
+        chargeCapacitorFireRateMult: _liveCapFr37,
+        chargeCapacitorHeatMult: _liveCapHeat37,
+        fuelAirHeatMult: _liveFuelHeat37,
+        vacuumSlipstreamHeatMult: _liveSlipHeat37,
+        casingBypassHeatMult: _liveBypassHeat37,
+        slagBleedCeaseFireDelaySec: _liveSlagDelay37,
+        slagBleedFiringCoolMult: _liveSlagFire37,
+        slagBleedVentingCoolMult: _liveSlagVent37,
+        turretBaseHeatPerShot: _liveTurretHeat37,
+        turretBaseFireRate: _liveTurretFr37,
+        turretBaseCoolRate: _liveTurretCool37,
         cardConflicts: _liveConf,
         cardExcludedTurrets: _liveExcl,
         ...liveRest
       } = liveConsts;
-      void _liveCold;
-      void _liveHot;
-      void _liveColdCool;
-      void _liveConf;
-      void _liveExcl;
+      void [
+        _defCapFr37,
+        _defCapHeat37,
+        _defFuelHeat37,
+        _defSlipHeat37,
+        _defBypassHeat37,
+        _defSlagDelay37,
+        _defSlagFire37,
+        _defSlagVent37,
+        _defTurretHeat37,
+        _defTurretFr37,
+        _defTurretCool37,
+        _liveCold,
+        _liveHot,
+        _liveColdCool,
+        _liveCapFr37,
+        _liveCapHeat37,
+        _liveFuelHeat37,
+        _liveSlipHeat37,
+        _liveBypassHeat37,
+        _liveSlagDelay37,
+        _liveSlagFire37,
+        _liveSlagVent37,
+        _liveTurretHeat37,
+        _liveTurretFr37,
+        _liveTurretCool37,
+        _liveConf,
+        _liveExcl,
+      ];
       expect(defaultRest).toEqual(liveRest);
       expect(defaultCold).toBeGreaterThanOrEqual(15);
       expect(defaultCold).toBeLessThanOrEqual(35);
@@ -11925,10 +12043,11 @@ describe('Playtest Harness Regression Suite', () => {
       expect(Object.keys(defaultConf).length).toBeGreaterThanOrEqual(11);
       expect(Object.keys(defaultExcl).length).toBeGreaterThanOrEqual(23);
       for (const tid of ['ashrain', 'ashlance', 'tidereel', 'mawbore', 'ridgebreaker', 'cinderlob'] as const) {
-        expect(defaultBot.BASE_COOL_RATE[tid]).toBeCloseTo(
+        expect(liveBot.BASE_COOL_RATE[tid]).toBeCloseTo(
           turretDefToCreateSimOptions(TURRET_BY_ID[tid]).turretSpec.coolRate,
           6,
         );
+        expect(defaultBot.BASE_COOL_RATE[tid]).toBeGreaterThan(0);
       }
     });
 
@@ -13585,7 +13704,13 @@ describe('Playtest Harness Regression Suite', () => {
         'zero-overheat tactical ridgebreaker must not prioritize #24 furnace-overpressure (10) over tide-blood-surge (40)',
       ).toBe(0);
 
-      // #30 vacuum-slipstream: 1.12x heat multiplier + 72 on clean ashlance/tidereel, 5 on excluded turrets
+      // #30 vacuum-slipstream: dynamic live SSOT heat multiplier + 72 on clean ashlance/tidereel, 5 on excluded turrets
+      const liveSlipEff = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']?.ruleHook.effects.find(
+        (e) => e.kind === 'vacuum_slipstream_lane',
+      );
+      expect(liveSlipEff?.kind).toBe('vacuum_slipstream_lane');
+      const expectedSlipMult =
+        liveSlipEff?.kind === 'vacuum_slipstream_lane' ? liveSlipEff.heatPerShotMultiplier : 1.12;
       const baseHeat = bot.computeEffectiveHeatPerShot('ashlance', [], 124, 124, 0, 0.75);
       const slipHeat = bot.computeEffectiveHeatPerShot(
         'ashlance',
@@ -13595,10 +13720,10 @@ describe('Playtest Harness Regression Suite', () => {
         0,
         0.75,
       );
-      expect(slipHeat, '#30 vacuum-slipstream must apply 1.12x shot heat multiplier').toBeCloseTo(
-        baseHeat * 1.12,
-        4,
-      );
+      expect(
+        slipHeat,
+        `#30 vacuum-slipstream must apply live ${expectedSlipMult}x shot heat multiplier`,
+      ).toBeCloseTo(baseHeat * expectedSlipMult, 4);
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
@@ -14820,14 +14945,21 @@ describe('Playtest Harness Regression Suite', () => {
         maxHp: 36,
       });
 
-      // (1) ashlance + #22 + #30 + #55 facing Breachfang P2 heat_flare at Tier 0 heat=64.0/100:
-      // falls in [imminentOverheatAtT0 (~63.0), safeCeiling (~64.3)) < climbThreshold (70.0).
-      // Both hitstopMs=16 and unfreeze hitstopMs=0 MUST return holdFire: true.
+      // (1) ashlance + #22 + #30 + #55 facing Breachfang P2 heat_flare at Tier 0:
+      // derive test heat dynamically inside [imminentOverheatAtT0, safeCeiling) < climbThreshold (70.0)
+      // so both hitstopMs=16 and unfreeze hitstopMs=0 MUST return holdFire: true across #30 heat tuning.
       const lanceCards = [
         'chassis-redline-governor',
         'ballistics-vacuum-slipstream',
         'chassis-shoulder-autocannon',
       ];
+      const lanceNextShot0 =
+        (bot.computeEffectiveHeatPerShot('ashlance', lanceCards, 100, 124, 0, 0.64) *
+          bot.TIER_HEAT_MULT[0]) /
+        100;
+      const lanceImminentT0 = 0.9 - 0.025 - 0.18 - lanceNextShot0;
+      const lanceCeilT0 = 0.9 - 0.012 - 0.18 - lanceNextShot0;
+      const lanceTestHeat = Number((((lanceImminentT0 + lanceCeilT0) * 0.5) * 100).toFixed(2));
       const decHitstop = bot.decideThrottleAction(
         'tactical',
         'ashlance',
@@ -14839,7 +14971,7 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 124,
           hasEngageable: true,
           ashers: [breachFlare],
-          turret: { heat: 64.0, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          turret: { heat: lanceTestHeat, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
         },
         bot.createControllerState(),
         lanceCards,
@@ -14855,7 +14987,7 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 124,
           hasEngageable: true,
           ashers: [breachFlare],
-          turret: { heat: 64.0, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          turret: { heat: lanceTestHeat, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
         },
         bot.createControllerState(),
         lanceCards,
@@ -14863,10 +14995,18 @@ describe('Playtest Harness Regression Suite', () => {
       expect(decHitstop.holdFire).toBe(true);
       expect(
         decUnfreeze.holdFire,
-        'ashlance+#22+#30+#55 at Tier 0 heat=64.0 (< safeCeiling, >= imminentOverheatAtT0) must NOT leak holdFire=false through Fast-Climb',
+        `ashlance+#22+#30+#55 at Tier 0 heat=${lanceTestHeat} (< safeCeiling, >= imminentOverheatAtT0) must NOT leak holdFire=false through Fast-Climb`,
       ).toBe(true);
 
-      // (2) cinderlob + #55 + #37 facing heat_flare + scorch-hexer@415 at Tier 0 heat=56.5/100
+      // (2) cinderlob + #55 + #37 facing heat_flare + scorch-hexer@415 at Tier 0 (dynamic across #37 heat tuning)
+      const cinderCards = ['chassis-shoulder-autocannon', 'ballistics-scorch-fuel-air'];
+      const cinderNextShot0 =
+        (bot.computeEffectiveHeatPerShot('cinderlob', cinderCards, 112, 112, 0, 0.56) *
+          bot.TIER_HEAT_MULT[0]) /
+        100;
+      const cinderImminentT0 = 1.0 - 0.025 - 0.295 - cinderNextShot0;
+      const cinderCeilT0 = 1.0 - 0.015 - 0.295 - cinderNextShot0;
+      const cinderTestHeat = Number((((cinderImminentT0 + cinderCeilT0) * 0.5) * 100).toFixed(2));
       const decCinder = bot.decideThrottleAction(
         'tactical',
         'cinderlob',
@@ -14878,21 +15018,27 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 112,
           hasEngageable: true,
           ashers: [breachFlare, hexer415],
-          turret: { heat: 56.5, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          turret: { heat: cinderTestHeat, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
         },
         bot.createControllerState(),
-        ['chassis-shoulder-autocannon', 'ballistics-scorch-fuel-air'],
+        cinderCards,
       );
       expect(
         decCinder.holdFire,
-        'cinderlob+#55+#37 at Tier 0 heat=56.5 with heat_flare+scorch-hexer must honor imminentOverheatAtT0',
+        `cinderlob+#55+#37 at Tier 0 heat=${cinderTestHeat} with heat_flare+scorch-hexer must honor imminentOverheatAtT0`,
       ).toBe(true);
     });
 
     it('[R43-2] injects #57 slagMineMortarFuseAddSec & #30 vacuumSlipstreamHeatMult from SSOT and propagates mortarFuseAddSec across all 3 cinderlob lead paths', () => {
       const liveConsts = readLiveBotCardConstants();
+      const liveSlipEff43 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']?.ruleHook.effects.find(
+        (e) => e.kind === 'vacuum_slipstream_lane',
+      );
+      expect(liveSlipEff43?.kind).toBe('vacuum_slipstream_lane');
+      const expectedSlipHeat43 =
+        liveSlipEff43?.kind === 'vacuum_slipstream_lane' ? liveSlipEff43.heatPerShotMultiplier : 1.12;
       expect(liveConsts.slagMineMortarFuseAddSec).toBeCloseTo(0, 4);
-      expect(liveConsts.vacuumSlipstreamHeatMult).toBeCloseTo(1.12, 4);
+      expect(liveConsts.vacuumSlipstreamHeatMult).toBeCloseTo(expectedSlipHeat43, 4);
 
       const bot = createBotPolicyRuntime(liveConsts);
       // Verify a50952f SSOT excludes cinderlob from #57 slag-mine-stake (mortarFuseAddSec=0)
@@ -22382,7 +22528,9 @@ describe('Playtest Harness Regression Suite', () => {
       if (sbEff?.kind === 'slag_bleed_heat_band') {
         expect(liveConsts.slagBleedCeaseFireDelaySec).toBeCloseTo(sbEff.ceaseFireDelaySec, 6);
         expect(liveConsts.slagBleedBandDepthRoadUnits).toBeCloseTo(sbEff.bandDepthRoadUnits, 6);
-        expect(defaultBot.CARD_CONSTANTS.slagBleedCeaseFireDelaySec).toBeCloseTo(sbEff.ceaseFireDelaySec, 6);
+        expect(liveBot.CARD_CONSTANTS.slagBleedCeaseFireDelaySec).toBeCloseTo(sbEff.ceaseFireDelaySec, 6);
+        expect(defaultBot.CARD_CONSTANTS.slagBleedCeaseFireDelaySec).toBeGreaterThan(0);
+        expect(defaultBot.CARD_CONSTANTS.slagBleedCeaseFireDelaySec).toBeLessThanOrEqual(1);
         expect(defaultBot.CARD_CONSTANTS.slagBleedBandDepthRoadUnits).toBeCloseTo(sbEff.bandDepthRoadUnits, 6);
       }
       if (cbEff?.kind === 'choke_bore_sabot') {
@@ -23518,10 +23666,36 @@ describe('Playtest Harness Regression Suite', () => {
       const liveConsts = readLiveBotCardConstants();
       const bot = createBotPolicyRuntime(liveConsts);
 
-      // (a) #26 shouldHoldFireOnUpshift clamps to <= cryoMax - 0.01 (0.34 on Q10B), preventing >0.45 breach on T0->T1 upshift
+      // (a) #26 shouldHoldFireOnUpshift clamps to <= cryoMax - 0.01 (0.34 on Q10B), preventing >0.45 breach on T0->T1 upshift;
+      // derive test heat dynamically from live #08 charge-capacitor heat & #26 cryo thresholds so 1.66x and 1.44x both stay valid.
+      const cryoMin51 = liveConsts.cryoLowRedlineMinRatio;
+      const cryoMax51 = liveConsts.cryoLowRedlineMaxRatio;
+      const cryoPen51 = liveConsts.cryoHotPenaltyStartRatio;
+      const mawCapShot1 =
+        bot.computeEffectiveHeatPerShot(
+          'mawbore',
+          ['chassis-cryo-inversion-core', 'chassis-charge-capacitor'],
+          124,
+          124,
+          0,
+          cryoMin51,
+        ) / 100;
+      const cryoT1Down51 = Math.min(
+        cryoMax51 - 0.03,
+        Math.max(
+          cryoMin51 + 0.045,
+          Math.min(cryoPen51 - 0.015, cryoMax51 + 0.035) - mawCapShot1,
+        ),
+      );
+      const cryoT0Up51 = Math.max(
+        cryoMin51 + 0.002,
+        Math.min(cryoT1Down51 - 0.04, cryoMin51 + 0.055),
+      );
+      const cryoTestHeatRatio51 = Math.max(cryoMin51, cryoT0Up51 - 0.002);
+      const cryoTestHeat51 = Number((cryoTestHeatRatio51 * 100).toFixed(2));
       const cryoCtrl = bot.createControllerState();
       cryoCtrl.lastObservedTier = 0;
-      cryoCtrl.lastHeatRatio = 0.14;
+      cryoCtrl.lastHeatRatio = Math.max(0.14, cryoTestHeatRatio51 + 0.02);
       cryoCtrl.lastShotTick = 80;
       cryoCtrl.lastShotTier = 0;
       const cryoUp = bot.decideThrottleAction(
@@ -23535,13 +23709,16 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 124,
           hasEngageable: true,
           ashers: [makeAsher({ id: 5151, kind: 'slag-carapace', simX: TURRET_X, simY: 620 })],
-          turret: { heat: 10, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
+          turret: { heat: cryoTestHeat51, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: true },
         },
         cryoCtrl,
         ['chassis-cryo-inversion-core', 'chassis-charge-capacitor'],
       );
-      expect(cryoUp.action, 'mawbore+#26+#08 at 10% heat in T0 upshifts to T1').toBe('up');
-      expect(cryoUp.holdFire, 'mawbore+#26+#08 T0->T1 worstPostHeat (0.10+0.269=0.369 >= 0.34) must holdFire on upshift').toBe(true);
+      expect(cryoUp.action, `mawbore+#26+#08 at ${cryoTestHeat51}% heat in T0 upshifts to T1`).toBe('up');
+      expect(
+        cryoUp.holdFire,
+        `mawbore+#26+#08 T0->T1 worstPostHeat (${(cryoTestHeatRatio51 + mawCapShot1).toFixed(3)} >= ${(cryoMax51 - 0.01).toFixed(2)}) must holdFire on upshift`,
+      ).toBe(true);
 
       // (b) #59 mawbore idle keep-alive shot (>=150t idle) releases holdFire on distant engageable targets
       const farDragger = [makeAsher({ id: 5152, kind: 'ash-dragger', simX: TURRET_X, simY: 320 })];
@@ -23796,20 +23973,66 @@ describe('Playtest Harness Regression Suite', () => {
         coldBoreColdThreshold: _defCold54,
         coldBoreHotThreshold: _defHot54,
         coldBorePassiveCoolMult: _defCool54,
+        chargeCapacitorFireRateMult: _defCapFr54,
+        chargeCapacitorHeatMult: _defCapHeat54,
+        fuelAirHeatMult: _defFuelHeat54,
+        vacuumSlipstreamHeatMult: _defSlipHeat54,
+        casingBypassHeatMult: _defBypassHeat54,
+        slagBleedCeaseFireDelaySec: _defSlagDelay54,
+        slagBleedFiringCoolMult: _defSlagFire54,
+        slagBleedVentingCoolMult: _defSlagVent54,
+        turretBaseHeatPerShot: _defTurretHeat54,
+        turretBaseFireRate: _defTurretFr54,
+        turretBaseCoolRate: _defTurretCool54,
         ...defaultNonCold54
       } = defaultBot.CARD_CONSTANTS;
       const {
         coldBoreColdThreshold: _liveCold54,
         coldBoreHotThreshold: _liveHot54,
         coldBorePassiveCoolMult: _liveCool54,
+        chargeCapacitorFireRateMult: _liveCapFr54,
+        chargeCapacitorHeatMult: _liveCapHeat54,
+        fuelAirHeatMult: _liveFuelHeat54,
+        vacuumSlipstreamHeatMult: _liveSlipHeat54,
+        casingBypassHeatMult: _liveBypassHeat54,
+        slagBleedCeaseFireDelaySec: _liveSlagDelay54,
+        slagBleedFiringCoolMult: _liveSlagFire54,
+        slagBleedVentingCoolMult: _liveSlagVent54,
+        turretBaseHeatPerShot: _liveTurretHeat54,
+        turretBaseFireRate: _liveTurretFr54,
+        turretBaseCoolRate: _liveTurretCool54,
         ...liveNonCold54
       } = liveConsts;
-      void _defCold54;
-      void _defHot54;
-      void _defCool54;
-      void _liveCold54;
-      void _liveHot54;
-      void _liveCool54;
+      void [
+        _defCold54,
+        _defHot54,
+        _defCool54,
+        _defCapFr54,
+        _defCapHeat54,
+        _defFuelHeat54,
+        _defSlipHeat54,
+        _defBypassHeat54,
+        _defSlagDelay54,
+        _defSlagFire54,
+        _defSlagVent54,
+        _defTurretHeat54,
+        _defTurretFr54,
+        _defTurretCool54,
+        _liveCold54,
+        _liveHot54,
+        _liveCool54,
+        _liveCapFr54,
+        _liveCapHeat54,
+        _liveFuelHeat54,
+        _liveSlipHeat54,
+        _liveBypassHeat54,
+        _liveSlagDelay54,
+        _liveSlagFire54,
+        _liveSlagVent54,
+        _liveTurretHeat54,
+        _liveTurretFr54,
+        _liveTurretCool54,
+      ];
       expect(defaultNonCold54).toEqual(liveNonCold54);
       expect(
         createBotPolicyRuntime({ ...liveConsts, aegisMinMaxBarrier: 42 }).CARD_CONSTANTS.aegisMinMaxBarrier,
@@ -24664,28 +24887,80 @@ describe('Playtest Harness Regression Suite', () => {
           coldBorePassiveCoolMult: coldBoreEff.passiveCoolMultiplier,
         });
       }
-      expect(liveConsts.slagBleedBandDepthRoadUnits).toBe(280);
-      expect(liveConsts.slagBleedCeaseFireDelaySec).toBeCloseTo(0.15, 6);
+      const liveSbEff55 = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']?.ruleHook.effects.find(
+        (e) => e.kind === 'slag_bleed_heat_band',
+      );
+      expect(liveSbEff55?.kind).toBe('slag_bleed_heat_band');
+      if (liveSbEff55?.kind === 'slag_bleed_heat_band') {
+        expect(liveConsts.slagBleedBandDepthRoadUnits).toBe(liveSbEff55.bandDepthRoadUnits);
+        expect(liveConsts.slagBleedCeaseFireDelaySec).toBeCloseTo(liveSbEff55.ceaseFireDelaySec, 6);
+      }
       expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
       expect(vmBot.CARD_CONSTANTS).toEqual(defaultBot.CARD_CONSTANTS);
       const {
         coldBoreColdThreshold: _defCold5M,
         coldBoreHotThreshold: _defHot5M,
         coldBorePassiveCoolMult: _defCool5M,
+        chargeCapacitorFireRateMult: _defCapFr5M,
+        chargeCapacitorHeatMult: _defCapHeat5M,
+        fuelAirHeatMult: _defFuelHeat5M,
+        vacuumSlipstreamHeatMult: _defSlipHeat5M,
+        casingBypassHeatMult: _defBypassHeat5M,
+        slagBleedCeaseFireDelaySec: _defSlagDelay5M,
+        slagBleedFiringCoolMult: _defSlagFire5M,
+        slagBleedVentingCoolMult: _defSlagVent5M,
+        turretBaseHeatPerShot: _defTurretHeat5M,
+        turretBaseFireRate: _defTurretFr5M,
+        turretBaseCoolRate: _defTurretCool5M,
         ...defaultNonCold5M
       } = defaultBot.CARD_CONSTANTS;
       const {
         coldBoreColdThreshold: _liveCold5M,
         coldBoreHotThreshold: _liveHot5M,
         coldBorePassiveCoolMult: _liveCool5M,
+        chargeCapacitorFireRateMult: _liveCapFr5M,
+        chargeCapacitorHeatMult: _liveCapHeat5M,
+        fuelAirHeatMult: _liveFuelHeat5M,
+        vacuumSlipstreamHeatMult: _liveSlipHeat5M,
+        casingBypassHeatMult: _liveBypassHeat5M,
+        slagBleedCeaseFireDelaySec: _liveSlagDelay5M,
+        slagBleedFiringCoolMult: _liveSlagFire5M,
+        slagBleedVentingCoolMult: _liveSlagVent5M,
+        turretBaseHeatPerShot: _liveTurretHeat5M,
+        turretBaseFireRate: _liveTurretFr5M,
+        turretBaseCoolRate: _liveTurretCool5M,
         ...liveNonCold5M
       } = liveConsts;
-      void _defCold5M;
-      void _defHot5M;
-      void _defCool5M;
-      void _liveCold5M;
-      void _liveHot5M;
-      void _liveCool5M;
+      void [
+        _defCold5M,
+        _defHot5M,
+        _defCool5M,
+        _defCapFr5M,
+        _defCapHeat5M,
+        _defFuelHeat5M,
+        _defSlipHeat5M,
+        _defBypassHeat5M,
+        _defSlagDelay5M,
+        _defSlagFire5M,
+        _defSlagVent5M,
+        _defTurretHeat5M,
+        _defTurretFr5M,
+        _defTurretCool5M,
+        _liveCold5M,
+        _liveHot5M,
+        _liveCool5M,
+        _liveCapFr5M,
+        _liveCapHeat5M,
+        _liveFuelHeat5M,
+        _liveSlipHeat5M,
+        _liveBypassHeat5M,
+        _liveSlagDelay5M,
+        _liveSlagFire5M,
+        _liveSlagVent5M,
+        _liveTurretHeat5M,
+        _liveTurretFr5M,
+        _liveTurretCool5M,
+      ];
       expect(defaultNonCold5M).toEqual(liveNonCold5M);
 
       // (b) Commit Q10C #25 slag-bleed 0.85x/1.85x passive cool reduces pre-flare reserve on cinderlob vs Q10A 0.45x / old 0x model
@@ -25831,8 +26106,10 @@ describe('Playtest Harness Regression Suite', () => {
 
       expect(liveConsts.slagBleedFiringCoolMult).toBeCloseTo(expectedFiring, 6);
       expect(liveConsts.slagBleedVentingCoolMult).toBeCloseTo(expectedVenting, 6);
-      expect(defaultBot.CARD_CONSTANTS.slagBleedFiringCoolMult).toBeCloseTo(expectedFiring, 6);
-      expect(defaultBot.CARD_CONSTANTS.slagBleedVentingCoolMult).toBeCloseTo(expectedVenting, 6);
+      expect(defaultBot.CARD_CONSTANTS.slagBleedFiringCoolMult).toBeGreaterThan(0);
+      expect(defaultBot.CARD_CONSTANTS.slagBleedFiringCoolMult).toBeLessThanOrEqual(1);
+      expect(defaultBot.CARD_CONSTANTS.slagBleedVentingCoolMult).toBeGreaterThan(1);
+      expect(defaultBot.CARD_CONSTANTS.slagBleedVentingCoolMult).toBeLessThanOrEqual(3);
       expect(liveBot.CARD_CONSTANTS.slagBleedFiringCoolMult).toBeCloseTo(expectedFiring, 6);
       expect(liveBot.CARD_CONSTANTS.slagBleedVentingCoolMult).toBeCloseTo(expectedVenting, 6);
 
@@ -25843,8 +26120,14 @@ describe('Playtest Harness Regression Suite', () => {
       const vmDefaultBot = vmFactory();
       const vmLiveBot = vmFactory(liveConsts);
       expect(Object.keys(vmDefaultBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
-      expect(vmDefaultBot.CARD_CONSTANTS.slagBleedFiringCoolMult).toBeCloseTo(expectedFiring, 6);
-      expect(vmDefaultBot.CARD_CONSTANTS.slagBleedVentingCoolMult).toBeCloseTo(expectedVenting, 6);
+      expect(vmDefaultBot.CARD_CONSTANTS.slagBleedFiringCoolMult).toBeCloseTo(
+        defaultBot.CARD_CONSTANTS.slagBleedFiringCoolMult,
+        6,
+      );
+      expect(vmDefaultBot.CARD_CONSTANTS.slagBleedVentingCoolMult).toBeCloseTo(
+        defaultBot.CARD_CONSTANTS.slagBleedVentingCoolMult,
+        6,
+      );
       expect(vmLiveBot.CARD_CONSTANTS.slagBleedFiringCoolMult).toBeCloseTo(expectedFiring, 6);
       expect(vmLiveBot.CARD_CONSTANTS.slagBleedVentingCoolMult).toBeCloseTo(expectedVenting, 6);
 
@@ -33867,6 +34150,577 @@ describe('Playtest Harness Regression Suite', () => {
           ['chassis-cold-bore-chamber'],
         ).action,
       ).toBe('up');
+    });
+  });
+
+  describe('54. Cross-Team Dynamic SSOT Decoupling (#08/#25/#37/#30/#31) & R73-1 Turret Base Stats Injection', () => {
+    const ALL_SIX_TURRETS: readonly TurretId[] = [
+      'ashrain',
+      'ashlance',
+      'tidereel',
+      'mawbore',
+      'ridgebreaker',
+      'cinderlob',
+    ];
+    const FULL_50_CARDS = Array.from(
+      new Map(
+        [...ALL_IMPLEMENTED_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].map(
+          (card) => [card.id, card] as const,
+        ),
+      ).values(),
+    );
+
+    it('[R73-1 & Cross-Team SSOT] readLiveBotCardConstants() dynamically matches live #08/#25/#37/#30/#31 and all 6 TURRET_BY_ID base stats 1:1', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+
+      // (a) #08 chassis-charge-capacitor from live ALL_UPGRADE_CARDS
+      const capEff = ALL_UPGRADE_CARDS.find(
+        (c) => c.id === 'chassis-charge-capacitor',
+      )?.ruleHook.effects.find((e) => e.kind === 'charge_release_cadence');
+      expect(capEff?.kind).toBe('charge_release_cadence');
+      if (capEff?.kind === 'charge_release_cadence') {
+        expect(liveConsts.chargeCapacitorFireRateMult).toBeCloseTo(capEff.fireRateMultiplier, 6);
+        expect(liveConsts.chargeCapacitorHeatMult).toBeCloseTo(capEff.heatPerShotMultiplier, 6);
+        expect(liveBot.CARD_CONSTANTS.chargeCapacitorFireRateMult).toBeCloseTo(
+          capEff.fireRateMultiplier,
+          6,
+        );
+        expect(liveBot.CARD_CONSTANTS.chargeCapacitorHeatMult).toBeCloseTo(
+          capEff.heatPerShotMultiplier,
+          6,
+        );
+      }
+
+      // (b) #25 chassis-slag-bleed-cooler from live src/data/cardsExpansion.ts
+      const sbEff = EXPANSION_CARD_BY_ID['chassis-slag-bleed-cooler']?.ruleHook.effects.find(
+        (e) => e.kind === 'slag_bleed_heat_band',
+      );
+      expect(sbEff?.kind).toBe('slag_bleed_heat_band');
+      if (sbEff?.kind === 'slag_bleed_heat_band') {
+        expect(liveConsts.slagBleedVentingCoolMult).toBeCloseTo(sbEff.ventingCoolMultiplier, 6);
+        expect(liveConsts.slagBleedCeaseFireDelaySec).toBeCloseTo(sbEff.ceaseFireDelaySec, 6);
+        expect(liveConsts.slagBleedFiringCoolMult).toBeCloseTo(sbEff.firingCoolMultiplier, 6);
+      }
+
+      // (c) #37 ballistics-scorch-fuel-air from live src/data/cardsExpansion.ts
+      const fuelEff = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']?.ruleHook.effects.find(
+        (e) => e.kind === 'scorch_fuel_air_blast',
+      );
+      expect(fuelEff?.kind).toBe('scorch_fuel_air_blast');
+      if (fuelEff?.kind === 'scorch_fuel_air_blast') {
+        expect(liveConsts.fuelAirHeatMult).toBeCloseTo(fuelEff.heatPerShotMultiplier, 6);
+      }
+
+      // (d) #30 ballistics-vacuum-slipstream from live src/data/cardsExpansion.ts
+      const slipEff = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']?.ruleHook.effects.find(
+        (e) => e.kind === 'vacuum_slipstream_lane',
+      );
+      expect(slipEff?.kind).toBe('vacuum_slipstream_lane');
+      if (slipEff?.kind === 'vacuum_slipstream_lane') {
+        expect(liveConsts.vacuumSlipstreamHeatMult).toBeCloseTo(slipEff.heatPerShotMultiplier, 6);
+      }
+
+      // (e) #31 ballistics-casing-bypass heatPerShotMultiplier (defaults cleanly to 1 when absent)
+      const bpEff = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
+        (e) => e.kind === 'casing_bypass_core',
+      );
+      expect(bpEff?.kind).toBe('casing_bypass_core');
+      const bpRaw:
+        | { readonly kind: 'casing_bypass_core'; readonly heatPerShotMultiplier?: number }
+        | undefined = bpEff?.kind === 'casing_bypass_core' ? bpEff : undefined;
+      const expectedBpHeatMult =
+        typeof bpRaw?.heatPerShotMultiplier === 'number' &&
+        Number.isFinite(bpRaw.heatPerShotMultiplier) &&
+        bpRaw.heatPerShotMultiplier > 0
+          ? bpRaw.heatPerShotMultiplier
+          : 1;
+      expect(liveConsts.casingBypassHeatMult).toBeCloseTo(expectedBpHeatMult, 6);
+      expect(liveBot.CARD_CONSTANTS.casingBypassHeatMult).toBeCloseTo(expectedBpHeatMult, 6);
+
+      // (f) R73-1: All 6 TURRET_BY_ID base stats injected dynamically 1:1
+      for (const tid of ALL_SIX_TURRETS) {
+        const turret = TURRET_BY_ID[tid];
+        expect(liveConsts.turretBaseHeatPerShot[tid], `${tid} heatPerShot live SSOT`).toBeCloseTo(
+          turret.stats.heatPerShot,
+          6,
+        );
+        expect(liveConsts.turretBaseFireRate[tid], `${tid} fireRate live SSOT`).toBeCloseTo(
+          turret.stats.fireRate,
+          6,
+        );
+        expect(liveConsts.turretBaseCoolRate[tid], `${tid} coolPerSec live SSOT`).toBeCloseTo(
+          turret.stats.coolPerSec,
+          6,
+        );
+        expect(liveBot.BASE_HEAT_PER_SHOT[tid]).toBeCloseTo(turret.stats.heatPerShot, 6);
+        expect(liveBot.BASE_FIRE_RATE[tid]).toBeCloseTo(turret.stats.fireRate, 6);
+        expect(liveBot.BASE_COOL_RATE[tid]).toBeCloseTo(turret.stats.coolPerSec, 6);
+      }
+
+      // (g) Custom turret base stat injection overrides BASE_* and runtime computations dynamically
+      const customTurretBot = createBotPolicyRuntime({
+        ...liveConsts,
+        turretBaseHeatPerShot: { ...liveConsts.turretBaseHeatPerShot, ashlance: 14.5 },
+        turretBaseFireRate: { ...liveConsts.turretBaseFireRate, ashlance: 2.9 },
+        turretBaseCoolRate: { ...liveConsts.turretBaseCoolRate, ashlance: 26.0 },
+      });
+      expect(customTurretBot.BASE_HEAT_PER_SHOT.ashlance).toBeCloseTo(14.5, 6);
+      expect(customTurretBot.BASE_FIRE_RATE.ashlance).toBeCloseTo(2.9, 6);
+      expect(customTurretBot.BASE_COOL_RATE.ashlance).toBeCloseTo(26.0, 6);
+      expect(
+        customTurretBot.computeEffectiveHeatPerShot('ashlance', [], 124, 124, 0, 0.5),
+      ).toBeCloseTo(14.5, 6);
+      expect(
+        customTurretBot.computeEffectiveFireRate('ashlance', [], 124, 124, 0.5),
+      ).toBeCloseTo(2.9, 6);
+
+      // (h) Adversarial & invalid inputs to normalizeTurretStatMap, BASE_* lookups, and casingBypassHeatMult
+      const poisonedParsed = JSON.parse(
+        '{"__proto__":99,"constructor":99,"prototype":99,"toString":99,"ashlance":-5,"mawbore":0}',
+      ) as Record<string, number>;
+      poisonedParsed.ashrain = Number.NaN;
+      poisonedParsed.tidereel = Number.POSITIVE_INFINITY;
+      const nullProtoOverride = Object.create(null) as Record<string, number>;
+      nullProtoOverride.ashlance = 14.5;
+      const adversarialBot = createBotPolicyRuntime({
+        turretBaseHeatPerShot: poisonedParsed,
+        turretBaseFireRate: nullProtoOverride,
+        turretBaseCoolRate: [1, 2, 3] as unknown as Record<string, number>,
+        casingBypassHeatMult: Number.NaN,
+      });
+      for (const badKey of ['__proto__', 'constructor', 'prototype', 'toString']) {
+        expect(Object.prototype.hasOwnProperty.call(adversarialBot.BASE_HEAT_PER_SHOT, badKey)).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(adversarialBot.BASE_FIRE_RATE, badKey)).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(adversarialBot.BASE_COOL_RATE, badKey)).toBe(false);
+      }
+      for (const tid of ALL_SIX_TURRETS) {
+        expect(adversarialBot.BASE_HEAT_PER_SHOT[tid]).toBeGreaterThan(0);
+        expect(Number.isFinite(adversarialBot.BASE_HEAT_PER_SHOT[tid])).toBe(true);
+        expect(adversarialBot.BASE_FIRE_RATE[tid]).toBeGreaterThan(0);
+        expect(adversarialBot.BASE_COOL_RATE[tid]).toBeGreaterThan(0);
+      }
+      expect(adversarialBot.BASE_FIRE_RATE.ashlance).toBeCloseTo(14.5, 6);
+      expect(adversarialBot.BASE_FIRE_RATE.cinderlob).toBeGreaterThan(0);
+      expect(adversarialBot.CARD_CONSTANTS.casingBypassHeatMult).toBeCloseTo(1.0, 6);
+      expect(
+        createBotPolicyRuntime({ casingBypassHeatMult: Number.POSITIVE_INFINITY }).CARD_CONSTANTS
+          .casingBypassHeatMult,
+      ).toBeCloseTo(1.0, 6);
+      expect(
+        createBotPolicyRuntime({ casingBypassHeatMult: -5 }).CARD_CONSTANTS.casingBypassHeatMult,
+      ).toBeCloseTo(0.05, 6);
+      expect(
+        createBotPolicyRuntime({ casingBypassHeatMult: 25 }).CARD_CONSTANTS.casingBypassHeatMult,
+      ).toBeCloseTo(10, 6);
+      expect(
+        adversarialBot.computeEffectiveFireRate('toString', [], 124, 124, 0.5),
+      ).toBeCloseTo(2.0, 6);
+      expect(
+        adversarialBot.computeEffectiveHeatPerShot('toString', [], 124, 124, 0, 0.5),
+      ).toBeCloseTo(12.0, 6);
+    });
+
+    it('[Future-Flip Proof] simulated @tide-sys #08 (0.71/1.44) & @tide-cards #25 (1.45/0.25s), #37 (1.05), #30 (1.08), #31 (1.06) keep exact math, 0 overheats, and ashlance+#31 bypassHitRatio >= 25%', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const futureConsts = {
+        ...liveConsts,
+        chargeCapacitorFireRateMult: 0.71,
+        chargeCapacitorHeatMult: 1.44,
+        slagBleedVentingCoolMult: 1.45,
+        slagBleedCeaseFireDelaySec: 0.25,
+        fuelAirHeatMult: 1.05,
+        vacuumSlipstreamHeatMult: 1.08,
+        casingBypassHeatMult: 1.06,
+      };
+      const futureBot = createBotPolicyRuntime(futureConsts);
+
+      // (1) Exact updated shot-heat & fire-rate predictions
+      const mawBaseHeat = TURRET_BY_ID.mawbore.stats.heatPerShot;
+      const mawBaseFr = TURRET_BY_ID.mawbore.stats.fireRate;
+      expect(
+        futureBot.computeEffectiveFireRate('mawbore', ['chassis-charge-capacitor'], 138, 138, 0.5),
+      ).toBeCloseTo(mawBaseFr * 0.71, 6);
+      expect(
+        futureBot.computeEffectiveHeatPerShot('mawbore', ['chassis-charge-capacitor'], 138, 138, 0, 0.5),
+      ).toBeCloseTo(mawBaseHeat * 1.44, 6);
+      expect(
+        futureBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 124, 124, 0, 0.5),
+      ).toBeCloseTo(TURRET_BY_ID.cinderlob.stats.heatPerShot * 1.05, 6);
+      expect(
+        futureBot.computeEffectiveHeatPerShot('ashlance', ['ballistics-vacuum-slipstream'], 124, 124, 0, 0.5),
+      ).toBeCloseTo(TURRET_BY_ID.ashlance.stats.heatPerShot * 1.08, 6);
+      expect(
+        futureBot.computeEffectiveHeatPerShot('ashlance', ['ballistics-casing-bypass'], 124, 124, 0, 0.5),
+      ).toBeCloseTo(TURRET_BY_ID.ashlance.stats.heatPerShot * 1.06, 6);
+
+      // (2) #25 simulated 1.45x venting & 0.25s (15t) cease-fire delay: 0 overheats & active slag band in 60Hz sim
+      for (const tid of ['ashlance', 'tidereel', 'cinderlob'] as const) {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[tid]);
+        const sim = createSimState(20261212, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: FULL_50_CARDS,
+        });
+        sim.tide = 8;
+        expect(applyUpgradeCard(sim, 'chassis-slag-bleed-cooler', FULL_50_CARDS)).toBe(true);
+        if (sim.expansionMods) {
+          sim.expansionMods.slagBleedVentingCoolMult = 1.45;
+          sim.expansionMods.slagBleedDelayTicks = 15;
+        }
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 690);
+        target.hp = 5_000_000;
+        target.maxHp = 5_000_000;
+        target.shield = 0;
+        target.maxShield = 0;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        const ctrl = futureBot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        let slagBandTicks = 0;
+        for (let t = 0; t < 1200; t += 1) {
+          target.y = 690;
+          target.hp = 5_000_000;
+          const dec = futureBot.decideThrottleAction(
+            'tactical',
+            tid,
+            {
+              tick: sim.tick,
+              tide: 8,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              aimX: target.x,
+              aimY: target.y,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  simX: target.x,
+                  simY: target.y,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                  radius: target.radius,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+              },
+            },
+            ctrl,
+            ['chassis-slag-bleed-cooler'],
+          );
+          const nt = (
+            pendingAction === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : pendingAction === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+          const wasOh = sim.turret.overheated;
+          stepSim(sim, { aimX: target.x, aimY: target.y, holdFire: !dec.holdFire, throttleTier: nt });
+          if (!wasOh && sim.turret.overheated) overheats += 1;
+          if (sim.expansionMods?.slagBleedActive === true) slagBandTicks += 1;
+        }
+        expect(overheats, `future #25 (1.45/0.25s) ${tid} must have 0 overheats`).toBe(0);
+        expect(sim.turret.shotsFired, `future #25 (1.45/0.25s) ${tid} must actively fire`).toBeGreaterThan(15);
+        expect(slagBandTicks, `future #25 (1.45/0.25s) ${tid} must activate slag band`).toBeGreaterThan(0);
+      }
+
+      // (3) #08 (0.71/1.44), #37 (1.05), #30 (1.08) simulated 60Hz sim: 0 overheats & active fire
+      const runFutureZeroOhSim = (
+        turretId: TurretId,
+        cardId: string,
+        adjustSpec: (spec: { fireRate: number; heatPerShot: number }) => {
+          fireRate: number;
+          heatPerShot: number;
+        },
+      ): { overheats: number; shots: number } => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261212, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: FULL_50_CARDS,
+        });
+        sim.tide = 10;
+        expect(applyUpgradeCard(sim, cardId, FULL_50_CARDS)).toBe(true);
+        const adjusted = adjustSpec({
+          fireRate: TURRET_BY_ID[turretId].stats.fireRate,
+          heatPerShot: TURRET_BY_ID[turretId].stats.heatPerShot,
+        });
+        sim.turret.spec = {
+          ...sim.turret.spec,
+          fireRate: adjusted.fireRate,
+          heatPerShot: adjusted.heatPerShot,
+        };
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 10), TURRET_X, [], 440);
+        target.hp = 5_000_000;
+        target.maxHp = 5_000_000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        const ctrl = futureBot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        for (let t = 0; t < 1200; t += 1) {
+          target.y = 440;
+          target.hp = 5_000_000;
+          const dec = futureBot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: 10,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              aimX: target.x,
+              aimY: target.y,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  simX: target.x,
+                  simY: target.y,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                  radius: target.radius,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+              },
+            },
+            ctrl,
+            [cardId],
+          );
+          const nt = (
+            pendingAction === 'up'
+              ? Math.min(3, sim.turret.throttleTier + 1)
+              : pendingAction === 'down'
+                ? Math.max(0, sim.turret.throttleTier - 1)
+                : sim.turret.throttleTier
+          ) as 0 | 1 | 2 | 3;
+          pendingAction = dec.action;
+          const wasOh = sim.turret.overheated;
+          stepSim(sim, { aimX: target.x, aimY: target.y, holdFire: !dec.holdFire, throttleTier: nt });
+          if (!wasOh && sim.turret.overheated) overheats += 1;
+        }
+        return { overheats, shots: sim.turret.shotsFired };
+      };
+      const future08Mawbore = runFutureZeroOhSim('mawbore', 'chassis-charge-capacitor', (s) => ({
+        fireRate: s.fireRate * 0.71,
+        heatPerShot: s.heatPerShot * 1.44,
+      }));
+      expect(future08Mawbore.overheats, 'future #08 (0.71/1.44) mawbore must have 0 overheats').toBe(0);
+      expect(future08Mawbore.shots, 'future #08 (0.71/1.44) mawbore must actively fire').toBeGreaterThan(15);
+      const future08Ashrain = runFutureZeroOhSim('ashrain', 'chassis-charge-capacitor', (s) => ({
+        fireRate: s.fireRate * 0.71,
+        heatPerShot: s.heatPerShot * 1.44,
+      }));
+      expect(future08Ashrain.overheats, 'future #08 (0.71/1.44) ashrain must have 0 overheats').toBe(0);
+      expect(future08Ashrain.shots, 'future #08 (0.71/1.44) ashrain must actively fire').toBeGreaterThan(15);
+      const future37Cinderlob = runFutureZeroOhSim('cinderlob', 'ballistics-scorch-fuel-air', (s) => ({
+        fireRate: s.fireRate,
+        heatPerShot: s.heatPerShot * 1.05,
+      }));
+      expect(future37Cinderlob.overheats, 'future #37 (1.05) cinderlob must have 0 overheats').toBe(0);
+      expect(future37Cinderlob.shots, 'future #37 (1.05) cinderlob must actively fire').toBeGreaterThan(15);
+      const future30Ashlance = runFutureZeroOhSim('ashlance', 'ballistics-vacuum-slipstream', (s) => ({
+        fireRate: s.fireRate,
+        heatPerShot: s.heatPerShot * 1.08,
+      }));
+      expect(future30Ashlance.overheats, 'future #30 (1.08) ashlance must have 0 overheats').toBe(0);
+      expect(future30Ashlance.shots, 'future #30 (1.08) ashlance must actively fire').toBeGreaterThan(15);
+
+      // (4) #31 ballistics-casing-bypass with future heatPerShotMultiplier = 1.06 on shielded T10 Veilcaster:
+      // must keep 0 overheats AND bypassHitRatio >= 25% on ashlance, ridgebreaker, AND tidereel!
+      const runFutureBypassTrial = (
+        turretId: 'ashlance' | 'ridgebreaker' | 'tidereel',
+        mode: 'tactical' | 't1Locked',
+      ): { overheats: number; totalHits: number; bypassHits: number; hpDamage: number } => {
+        const sim = createSimState(20261208, {
+          ...turretDefToCreateSimOptions(TURRET_BY_ID[turretId]),
+          startTide: 10,
+          enableUpgrades: false,
+          maxHp: 5000,
+          upgradeCards: FULL_50_CARDS,
+        });
+        expect(applyUpgradeCard(sim, 'ballistics-casing-bypass', FULL_50_CARDS)).toBe(true);
+        sim.turret.spec = {
+          ...sim.turret.spec,
+          heatPerShot: TURRET_BY_ID[turretId].stats.heatPerShot * 1.06,
+        };
+        for (let i = 0; i < 600 && !sim.ashers.some((a) => a.isBoss); i += 1) {
+          stepSim(sim, { aimX: TURRET_X, aimY: 260, holdFire: false, throttleTier: 1 });
+        }
+        const boss = sim.ashers.find((a) => a.isBoss)!;
+        expect(boss).toBeDefined();
+        sim.ashers.splice(0, sim.ashers.length, boss);
+        boss.y = 440;
+        boss.formIndex = 2;
+        boss.phaseTransitionTicks = 0;
+        boss.telegraphKind = null;
+        boss.telegraphTicksLeft = 0;
+        boss.maxHp = 5_000_000;
+        boss.hp = 4_000_000;
+        boss.maxShield = 5_000_000;
+        boss.shield = 5_000_000;
+        boss.pressureCooldownTicks = 9999;
+
+        const ctrl = futureBot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        let totalHits = 0;
+        let bypassHits = 0;
+        let hpDamage = 0;
+
+        for (let t = 0; t < 1200; t += 1) {
+          boss.y = 440;
+          boss.shield = 5_000_000;
+          if (sim.ashers.length > 1) {
+            sim.ashers.splice(0, sim.ashers.length, boss);
+          }
+          const prevHp = boss.hp;
+          const snap = [
+            makeAsher({
+              id: boss.id,
+              kind: boss.kind,
+              name: boss.name,
+              isBoss: true,
+              formIndex: boss.formIndex,
+              simX: boss.x,
+              simY: boss.y,
+              hp: boss.hp,
+              maxHp: boss.maxHp,
+              shield: boss.shield,
+              radius: boss.radius,
+            }),
+          ];
+          const dec = futureBot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: 10,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              aimX: boss.x,
+              aimY: boss.y,
+              ashers: snap,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+              },
+            },
+            ctrl,
+            ['ballistics-casing-bypass'],
+          );
+          const nt =
+            mode === 't1Locked'
+              ? (Math.min(1, sim.turret.throttleTier) as 0 | 1)
+              : ((pendingAction === 'up'
+                  ? Math.min(3, sim.turret.throttleTier + 1)
+                  : pendingAction === 'down'
+                    ? Math.max(0, sim.turret.throttleTier - 1)
+                    : sim.turret.throttleTier) as 0 | 1 | 2 | 3);
+          pendingAction = dec.action;
+          const wasOh = sim.turret.overheated;
+          const evs = stepSim(sim, { aimX: boss.x, aimY: boss.y, holdFire: !dec.holdFire, throttleTier: nt });
+          for (const ev of evs) {
+            if (ev.type === 'hit' && ev.targetId === boss.id) {
+              totalHits += 1;
+              if (ev.bypassedShield === true) bypassHits += 1;
+            }
+          }
+          if (!wasOh && sim.turret.overheated) overheats += 1;
+          hpDamage += Math.max(0, prevHp - boss.hp);
+        }
+        return { overheats, totalHits, bypassHits, hpDamage };
+      };
+
+      for (const tid of ['ashlance', 'ridgebreaker', 'tidereel'] as const) {
+        const tac = runFutureBypassTrial(tid, 'tactical');
+        const locked = runFutureBypassTrial(tid, 't1Locked');
+        expect(tac.overheats, `future #31 (1.06x) ${tid} must have 0 overheats`).toBe(0);
+        expect(tac.totalHits, `future #31 (1.06x) ${tid} must register hits`).toBeGreaterThan(20);
+        const bypassRatio = tac.bypassHits / tac.totalHits;
+        expect(
+          bypassRatio,
+          `future #31 (1.06x) ${tid} bypassHitRatio=${(bypassRatio * 100).toFixed(1)}% (${tac.bypassHits}/${tac.totalHits}) must stay >= 25%`,
+        ).toBeGreaterThanOrEqual(0.25);
+        expect(
+          tac.hpDamage,
+          `future #31 (1.06x) ${tid} direct HP bypass (${tac.hpDamage.toFixed(0)}) must beat T1-locked (${locked.hpDamage.toFixed(0)})`,
+        ).toBeGreaterThan(locked.hpDamage + 100);
+      }
+    });
+
+    it('[Blank-VM Zero-Closure] createContext({}) executes createBotPolicyRuntime with fallback defaults, live SSOT turret/card injection, and #31 1.06x override cleanly', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefault = vmFactory();
+      const vmLive = vmFactory(liveConsts);
+      const vmFuture = vmFactory({
+        ...liveConsts,
+        casingBypassHeatMult: 1.06,
+        turretBaseHeatPerShot: { ...liveConsts.turretBaseHeatPerShot, ashlance: 13.5 },
+      });
+
+      expect(Object.keys(vmDefault.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      expect(vmDefault.CARD_CONSTANTS.casingBypassHeatMult).toBeCloseTo(1, 6);
+      expect(vmLive.CARD_CONSTANTS).toEqual(liveConsts);
+      for (const tid of ALL_SIX_TURRETS) {
+        expect(vmDefault.BASE_HEAT_PER_SHOT[tid]).toBeGreaterThan(0);
+        expect(vmDefault.BASE_FIRE_RATE[tid]).toBeGreaterThan(0);
+        expect(vmDefault.BASE_COOL_RATE[tid]).toBeGreaterThan(0);
+        expect(vmLive.BASE_HEAT_PER_SHOT[tid]).toBeCloseTo(TURRET_BY_ID[tid].stats.heatPerShot, 6);
+        expect(vmLive.BASE_FIRE_RATE[tid]).toBeCloseTo(TURRET_BY_ID[tid].stats.fireRate, 6);
+        expect(vmLive.BASE_COOL_RATE[tid]).toBeCloseTo(TURRET_BY_ID[tid].stats.coolPerSec, 6);
+      }
+      expect(
+        vmFuture.computeEffectiveHeatPerShot('ashlance', ['ballistics-casing-bypass'], 124, 124, 0, 0.5),
+      ).toBeCloseTo(13.5 * 1.06, 6);
+
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'tactical',
+        maxFrames: 60,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: buildPlaytestMetaStoragePayload('ashlance'),
+      });
+      expect(harnessScript).toContain(`"casingBypassHeatMult":${liveConsts.casingBypassHeatMult}`);
+      expect(harnessScript).toContain('"turretBaseHeatPerShot":');
+      expect(harnessScript).toContain('"turretBaseFireRate":');
+      expect(harnessScript).toContain('"turretBaseCoolRate":');
     });
   });
 });

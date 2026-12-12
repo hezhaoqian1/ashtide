@@ -9,6 +9,7 @@ import {
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
+import { TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import {
   DEFENSE_LINE_Y,
@@ -33,7 +34,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const adr = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')?.ruleHook.effects.find(
     (e) => e.kind === 'missing_hp_overdrive',
   );
-  const cap = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
+  const cap = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
     (e) => e.kind === 'charge_release_cadence',
   );
   const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')?.ruleHook.effects.find(
@@ -92,6 +93,26 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
     (e) => e.kind === 'casing_bypass_core',
   );
+  const casingBypassRaw:
+    | { readonly kind: 'casing_bypass_core'; readonly heatPerShotMultiplier?: number }
+    | undefined = casingBypass?.kind === 'casing_bypass_core' ? casingBypass : undefined;
+  const turretIdsSorted = Object.keys(TURRET_BY_ID).sort();
+  const turretBaseHeatPerShot: Record<string, number> = {};
+  const turretBaseFireRate: Record<string, number> = {};
+  const turretBaseCoolRate: Record<string, number> = {};
+  for (let i = 0; i < turretIdsSorted.length; i += 1) {
+    const tid = turretIdsSorted[i] as TurretId | undefined;
+    if (!tid) {
+      continue;
+    }
+    const turret = TURRET_BY_ID[tid];
+    if (!turret) {
+      continue;
+    }
+    turretBaseHeatPerShot[tid] = turret.stats.heatPerShot;
+    turretBaseFireRate[tid] = turret.stats.fireRate;
+    turretBaseCoolRate[tid] = turret.stats.coolPerSec;
+  }
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
   const fullCardCatalog = Array.from(
@@ -191,6 +212,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         : 1.25,
     casingBypassShieldRatio:
       casingBypass?.kind === 'casing_bypass_core' ? casingBypass.shieldBypassRatio : 0.48,
+    casingBypassHeatMult:
+      typeof casingBypassRaw?.heatPerShotMultiplier === 'number' &&
+      Number.isFinite(casingBypassRaw.heatPerShotMultiplier) &&
+      casingBypassRaw.heatPerShotMultiplier > 0
+        ? casingBypassRaw.heatPerShotMultiplier
+        : 1,
     scorchWakeSpeedMult:
       typeof scorchWakeAffix.speedMultiplier === 'number' ? scorchWakeAffix.speedMultiplier : 1.12,
     scorchWakeBreachHeat:
@@ -217,6 +244,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       armorSalvage.maxHealPerTide > 0
         ? armorSalvage.maxHealPerTide
         : 12,
+    turretBaseHeatPerShot,
+    turretBaseFireRate,
+    turretBaseCoolRate,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
