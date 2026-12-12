@@ -62585,7 +62585,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
 
         // #77B [R37-1] Hitstop frozen frame (effDt === 0): 0 sim.ashers element reads & 0 pounce calls!
         const frozenSk = spawnAsherFromSpec(s.sim, baseSkitter, TURRET_X, [], 599);
-        s.hitstopController.trigger('boss_break');
+        s.hitstopController.trigger('boss_kill');
         let asherReadsDuringHitstop = 0;
         const realAshers = s.sim.ashers;
         const proxiedAshers = new Proxy(realAshers, {
