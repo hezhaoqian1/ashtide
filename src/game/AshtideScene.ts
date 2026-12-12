@@ -6821,6 +6821,8 @@ export class AshtideScene extends Phaser.Scene {
   };
   private readonly renderInterp = new RenderInterpolationTracker();
   private readonly interpPosScratch: Vec2 = { x: 0, y: 0 };
+  private readonly surgePrevPosScratch: Vec2 = { x: 0, y: 0 };
+  private surgeWakeSnapFallbackTick = -1;
   private readonly lookupPosScratch: {
     x: number;
     y: number;
@@ -11195,6 +11197,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetExpansionFxPools(true);
     this.trimTransientCombatPools();
     this.renderInterp.snap(this.sim);
+    this.surgeWakeSnapFallbackTick = -1;
   }
 
   private trimTransientCombatPools(): void {
@@ -11357,6 +11360,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
     this.renderInterp.snap(this.sim);
+    this.surgeWakeSnapFallbackTick = -1;
     this.leftClickBuffered = false;
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
@@ -17853,6 +17857,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hitFlashController.reset();
       this.cameraShake.reset();
       this.renderInterp.clear();
+      this.surgeWakeSnapFallbackTick = -1;
       this.damageNumberPool?.clear();
       this.managedTexts.length = 0;
       this.hudActive = false;
@@ -19188,6 +19193,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cameras.main.setScroll(0, 0);
     this.seedHpTrails();
     this.renderInterp.snap(this.sim);
+    this.surgeWakeSnapFallbackTick = -1;
     this.showBanner(
       isStressMode ? `压测模式 · ${this.stressTargetCount} 灰者` : `第 ${this.sim.tide} 潮 来袭`,
       1500,
@@ -38947,6 +38953,23 @@ export class AshtideScene extends Phaser.Scene {
     drawVolatileAshfallShellCue(g, o as VolatileAshfallShellCueOptions);
   }
 
+  /**
+   * Zero-GC lookup of an Ashling's previous fixed-tick Y coordinate from `renderInterp` for
+   * honest `surge` slipstream wake displacement gating (`@tide-core R121b-2`).
+   * Returns `undefined` when no tracked interpolation history exists yet or on unstepped
+   * post-Armory resume frames snapped at the current `sim.tick` (`Commit 35BX-R2`), so active
+   * rushing units cleanly fall back to `vy > 0` + 5-class slow gating without 1–3 frame flicker.
+   */
+  private resolveSurgeElitePrevY(asher: Asher): number | undefined {
+    if (
+      this.renderInterp.getTrackedAsherCount() <= 0 ||
+      this.sim.tick === this.surgeWakeSnapFallbackTick
+    ) {
+      return undefined;
+    }
+    return this.renderInterp.getAsherPos(asher, 0, this.surgePrevPosScratch).y;
+  }
+
   private drawAsher(
     g: Phaser.GameObjects.Graphics,
     asher: Asher,
@@ -40629,7 +40652,11 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
       }
-      if (!isWarden && isSurgeEliteRedZoneRushing(asher)) {
+      if (
+        !isWarden &&
+        asher.eliteAffix === 'surge' &&
+        isSurgeEliteRedZoneRushing(asher, this.resolveSurgeElitePrevY(asher))
+      ) {
         const surgeClip = this.eliteAffixClipScratch;
         surgeClip.minX = overlayClip.minX;
         surgeClip.maxX = overlayClip.maxX;
@@ -44564,7 +44591,11 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
-    if (!isWarden && isSurgeEliteRedZoneRushing(asher)) {
+    if (
+      !isWarden &&
+      asher.eliteAffix === 'surge' &&
+      isSurgeEliteRedZoneRushing(asher, this.resolveSurgeElitePrevY(asher))
+    ) {
       const surgeClip = this.eliteAffixClipScratch;
       surgeClip.minX = overlayClip.minX;
       surgeClip.maxX = overlayClip.maxX;
@@ -56183,6 +56214,9 @@ export class AshtideScene extends Phaser.Scene {
     this.hideShowcaseOverlayTexts();
     if (this.sim !== undefined) {
       this.renderInterp.snap(this.sim);
+      if (this.sim.phase === 'combat') {
+        this.surgeWakeSnapFallbackTick = this.sim.tick;
+      }
     }
     if (fromPointerClick) {
       this.touchTracker.beginModalSession(this.getMonotonicNowMs());
