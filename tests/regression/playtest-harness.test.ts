@@ -1392,11 +1392,12 @@ describe('Playtest Harness Regression Suite', () => {
       expect(createViteQaConfig('0').server.port).toBe(0);
       expect(createViteQaConfig('0').server.strictPort).toBe(false);
       expect(createViteQaConfig('not-a-port').server.port).toBe(16786);
-      expect(viteQaConfig.server.host).toBe('127.0.0.1');
-      expect(viteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
-      expect(viteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
-      expect(viteQaConfig.preview.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
-      expect(viteQaConfig.preview.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      const resolvedViteQaConfig = viteQaConfig();
+      expect(resolvedViteQaConfig.server.host).toBe('127.0.0.1');
+      expect(resolvedViteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(resolvedViteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      expect(resolvedViteQaConfig.preview.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(resolvedViteQaConfig.preview.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
     });
   });
 
