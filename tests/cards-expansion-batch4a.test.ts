@@ -19,6 +19,7 @@ import {
   TURRET_X,
   applyFieldTuning,
   applyUpgradeCard,
+  countEligibleUpgrades,
   createSimState,
   hashSimState,
   rollUpgradeChoices,
@@ -1347,5 +1348,122 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(sec24).toContain('225 路距');
     expect(sec24).toContain('#25');
     expect(sec24).toContain('#26');
+  });
+
+  it('[328a8c79-R6 #2 P1] #60 gravity-barricade-rig unlocks #45 slag-contagion in live sim drafts (while #27 stays out of #37 BurnZone gate)', () => {
+    const card45 = ALL_UPGRADE_CARDS.find((c) => c.id === 'ballistics-slag-contagion')!;
+    const card37 = ALL_UPGRADE_CARDS.find((c) => c.id === 'ballistics-scorch-fuel-air')!;
+    const full60 = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+    ];
+    expect(card45).toBeDefined();
+    expect(card37).toBeDefined();
+
+    // Baseline ashrain at tide 3 has 0 status sources -> #45 ineligible
+    const baseSim = createSimState(604501, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
+      upgradeCards: full60,
+      tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+    });
+    baseSim.tide = 3;
+    expect(countEligibleUpgrades(baseSim, [card45])).toBe(0);
+
+    // #60 alone unlocks #45 in live sim drafts
+    const sim60 = createSimState(604502, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
+      upgradeCards: full60,
+      tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+    });
+    sim60.tide = 3;
+    expect(applyUpgradeCard(sim60, 'tide-gravity-barricade-rig')).toBe(true);
+    expect(countEligibleUpgrades(sim60, [card45])).toBe(1);
+
+    // #27 unlocks #45 (status source) but MUST NOT unlock #37 (BurnZone-only gate)
+    const sim27 = createSimState(604503, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
+      upgradeCards: full60,
+      tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+    });
+    sim27.tide = 3;
+    expect(applyUpgradeCard(sim27, 'tide-kiln-draft-bellows')).toBe(true);
+    expect(countEligibleUpgrades(sim27, [card45])).toBe(1);
+    expect(countEligibleUpgrades(sim27, [card37])).toBe(0);
+
+    // #47 unlocks #45 on ridgebreaker
+    const sim47 = createSimState(604504, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      upgradeCards: full60,
+      tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+    });
+    sim47.tide = 3;
+    expect(applyUpgradeCard(sim47, 'chassis-twin-beam-filament')).toBe(true);
+    expect(countEligibleUpgrades(sim47, [card45])).toBe(1);
+  });
+
+  it('[ac5a7078-R6 #3 P0] #27 kiln-draft-bellows activates the <=8.0x crit-inclusive anti-nuke soft-cap guardrail when paired solely with baseline damage cards (#09/#12)', () => {
+    const full60 = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+    ];
+    const sim = createSimState(278001, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+      upgradeCards: full60,
+      tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+    });
+    sim.tide = 5;
+    // 100% legal 3-card build: baseline #09 Alternating Barrels (even shot) + #12 Sniper Horizon + Batch 4 #27 Kiln Draft wind
+    expect(applyUpgradeCard(sim, 'chassis-alternating-barrels', full60)).toBe(true);
+    expect(applyUpgradeCard(sim, 'ballistics-sniper-horizon', full60)).toBe(true);
+    expect(applyUpgradeCard(sim, 'tide-kiln-draft-bellows', full60)).toBe(true);
+    sim.turret.spec = { ...sim.turret.spec, critChance: 1.0, spreadRad: 0, heatSpreadRad: 0 };
+    sim.expansionMods!.kilnDraftActiveTicks = 180;
+    sim.turret.heat = sim.turret.spec.maxHeat * 0.89; // redline 1.45x
+    sim.turret.shotsFired = 1; // next shot is #09 even power shot
+    sim.phase = 'combat';
+    sim.tideState.totalToSpawn = 999;
+    sim.tideState.pendingSpawns = [
+      { spawnAtTick: 999_999, spec: { ...DEFAULT_ASHER_SPEC, maxHp: 100, speed: 0 }, laneX: TURRET_X },
+    ];
+    sim.ashers = [1, 2, 3, 4, 5].map((id, i) => ({
+      id: 27800 + id,
+      kind: 'ash-dragger',
+      name: '痂灰蠕者',
+      archetype: 'crawler',
+      x: TURRET_X,
+      y: 580 - i * 110,
+      vx: 0,
+      vy: 0,
+      radius: 16,
+      hp: 50000,
+      maxHp: 50000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 10,
+      reward: 10,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    }));
+    let peakHitDmg = 0;
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 120, holdFire: t === 0, throttleTier: 3 });
+      for (const e of evs) {
+        if (e.type === 'hit' && e.damage > peakHitDmg) {
+          peakHitDmg = e.damage;
+        }
+      }
+    }
+    const baseDmg = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance).turretSpec.damage;
+    expect(peakHitDmg).toBeGreaterThan(baseDmg * 6.5);
+    // Strict anti-nuke guardrail: total crit damage with #27 MUST stay <= 8.0x uninflated base damage (pre-fix leaks to 8.45x!)
+    expect(peakHitDmg).toBeLessThanOrEqual(baseDmg * 8.0 + 1e-6);
   });
 });

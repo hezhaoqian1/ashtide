@@ -4494,7 +4494,8 @@ export function applyExpansionConditionalDamageSoftCap(
       em.hasVacuumSlipstream === true ||
       em.hasCryoInversion === true ||
       em.hasTerminalExecution === true ||
-      em.hasChokeBoreSabot === true);
+      em.hasChokeBoreSabot === true ||
+      em.hasKilnDraftBellows === true);
   const ruptureBonus =
     (asher.ruptureMarkTicksLeft ?? 0) > 0
       ? clamp(sanitizeFinite(asher.ruptureBonusRatio ?? 0, 0, 0, 10), 0, 10)

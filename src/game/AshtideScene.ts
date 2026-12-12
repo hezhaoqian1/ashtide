@@ -4188,14 +4188,73 @@ export function computeBossRingBackingAlpha(
  *   begins Surge Tick #1 on tick `T` (`tidebringer.ts:2084-2096`).
  * - `snareTicksLeft` is evaluated BEFORE decrement in `stepAshersAndBreaches` (`engine.ts:18986-18999`),
  *   so `remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks)`.
- * - `quenchSlowTicksLeft` & `slagBleedSlowTicksLeft` are both decremented in `stepExpansionTickTimers`
- *   (`cardsExpansion.ts:2551-2562`) BEFORE `stepAshersAndBreaches`, so
- *   `remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks)` and
- *   `remSlag = clamp(slagTicks - (stationaryTeleTicks + 1), 0, surgeTicks)`.
- * Computes the 4-segment piecewise time-averaged speed multiplier across all 3 channels via a
- * zero-GC scalar sorting network (`d1 <= d2 <= d3`) with zero allocations. Omitting
+ * - `quenchSlowTicksLeft`, `slagBleedSlowTicksLeft`, `barricadeSlowTicksLeft` & `filamentSlowTicksLeft`
+ *   are all decremented in `stepExpansionTickTimers` (`cardsExpansion.ts:3024-3041`) BEFORE
+ *   `stepAshersAndBreaches`, so each remaining count subtracts `(stationaryTeleTicks + 1)`.
+ * Computes the piecewise time-averaged speed multiplier across all 5 channels via a zero-GC
+ * fixed-length typed-array insertion sort (`d[0] <= ... <= d[4]`) with zero allocations. Omitting
  * `telegraphTicksLeft`/`durationSec` preserves constant-mult mode.
  */
+const LUNGE_SNARE_DUR_SCRATCH = new Float64Array(5);
+const LUNGE_SNARE_MULT_SCRATCH = new Float64Array(5);
+
+function sumPiecewiseMinSnareTicks(
+  totalTicks: number,
+  d0: number,
+  m0: number,
+  d1: number,
+  m1: number,
+  d2: number,
+  m2: number,
+  d3: number,
+  m3: number,
+  d4: number,
+  m4: number,
+): number {
+  const ds = LUNGE_SNARE_DUR_SCRATCH;
+  const ms = LUNGE_SNARE_MULT_SCRATCH;
+  ds[0] = d0;
+  ms[0] = m0;
+  ds[1] = d1;
+  ms[1] = m1;
+  ds[2] = d2;
+  ms[2] = m2;
+  ds[3] = d3;
+  ms[3] = m3;
+  ds[4] = d4;
+  ms[4] = m4;
+  for (let i = 1; i < 5; i += 1) {
+    const td = ds[i]!;
+    const tm = ms[i]!;
+    let j = i - 1;
+    while (j >= 0 && ds[j]! > td) {
+      ds[j + 1] = ds[j]!;
+      ms[j + 1] = ms[j]!;
+      j -= 1;
+    }
+    ds[j + 1] = td;
+    ms[j + 1] = tm;
+  }
+  const maxD = ds[4]!;
+  if (maxD <= 0) {
+    return totalTicks;
+  }
+  let sufMin = 1;
+  let sum = totalTicks - maxD;
+  for (let k = 4; k >= 0; k -= 1) {
+    const mk = ms[k]!;
+    if (mk < sufMin) {
+      sufMin = mk;
+    }
+    const prevD = k > 0 ? ds[k - 1]! : 0;
+    const span = ds[k]! - prevD;
+    if (span > 0) {
+      sum += span * sufMin;
+    }
+  }
+  return sum;
+}
+
 export function computeBossLungeSnareMult(
   asher:
     | Partial<
@@ -4207,6 +4266,10 @@ export function computeBossLungeSnareMult(
           | 'quenchSlowSpeedMult'
           | 'slagBleedSlowTicksLeft'
           | 'slagBleedSlowSpeedMult'
+          | 'barricadeSlowTicksLeft'
+          | 'barricadeSlowSpeedMult'
+          | 'filamentSlowTicksLeft'
+          | 'filamentSlowSpeedMult'
           | 'kbResist'
           | 'hardness'
         >
@@ -4230,7 +4293,13 @@ export function computeBossLungeSnareMult(
   const rawSlagTicks = asher.slagBleedSlowTicksLeft ?? 0;
   const slagTicks =
     Number.isFinite(rawSlagTicks) && rawSlagTicks > 0 ? Math.trunc(rawSlagTicks) : 0;
-  if (snareTicks <= 0 && quenchTicks <= 0 && slagTicks <= 0) {
+  const rawBarTicks = asher.barricadeSlowTicksLeft ?? 0;
+  const barTicks =
+    Number.isFinite(rawBarTicks) && rawBarTicks > 0 ? Math.trunc(rawBarTicks) : 0;
+  const rawFilTicks = asher.filamentSlowTicksLeft ?? 0;
+  const filTicks =
+    Number.isFinite(rawFilTicks) && rawFilTicks > 0 ? Math.trunc(rawFilTicks) : 0;
+  if (snareTicks <= 0 && quenchTicks <= 0 && slagTicks <= 0 && barTicks <= 0 && filTicks <= 0) {
     return 1;
   }
   const rawKb =
@@ -4247,9 +4316,13 @@ export function computeBossLungeSnareMult(
   const safeQuenchMult = Number.isFinite(rawQuenchMult) ? clamp(rawQuenchMult, 0.01, 1) : 1;
   const rawSlagMult = asher.slagBleedSlowSpeedMult ?? 1;
   const safeSlagMult = Number.isFinite(rawSlagMult) ? clamp(rawSlagMult, 0.01, 1) : 1;
+  const rawBarMult = asher.barricadeSlowSpeedMult ?? 1;
+  const bossBarMult = 1 - (1 - (Number.isFinite(rawBarMult) ? clamp(rawBarMult, 0.01, 1) : 1)) * 0.5;
+  const rawFilMult = asher.filamentSlowSpeedMult ?? 1;
+  const bossFilMult = 1 - (1 - (Number.isFinite(rawFilMult) ? clamp(rawFilMult, 0.01, 1) : 1)) * 0.5;
 
-  // [Core Slice K / R62-C2-1] Active surge body ticks (surgeTicksLeft > 0) floor slow multipliers at BOSS_SURGE_SNARE_FLOOR_MULT (0.90),
-  // matching engine.ts computeEffectiveSnareMult & tidebringer.ts computeBossEffectiveSnareMult, while final tick restores unfloored phase.knockbackResist.
+  // [Core Slice K / R62-C2-1 + R6-#1] Active surge body ticks (surgeTicksLeft > 0) floor slow multipliers at BOSS_SURGE_SNARE_FLOOR_MULT (0.90)
+  // across all 5 channels (matching engine.ts:8023-8069 & tidebringer.ts:305-365), while final tick restores unfloored phase.knockbackResist.
   const multSnare =
     snareTicks > 0
       ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - safeSnareMult) * (1 - 0.5 * kbResist))
@@ -4261,6 +4334,14 @@ export function computeBossLungeSnareMult(
   const multSlag =
     slagTicks > 0
       ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - safeSlagMult) * (1 - 0.5 * heavyResist))
+      : 1;
+  const multBar =
+    barTicks > 0
+      ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - bossBarMult) * (1 - 0.5 * kbResist))
+      : 1;
+  const multFil =
+    filTicks > 0
+      ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - bossFilMult) * (1 - 0.5 * kbResist))
       : 1;
 
   if (
@@ -4277,6 +4358,8 @@ export function computeBossLungeSnareMult(
       const remSnare = clamp(snareTicks - stationaryTeleTicks, 0, surgeTicks);
       const remQuench = clamp(quenchTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
       const remSlag = clamp(slagTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
+      const remBar = clamp(barTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
+      const remFil = clamp(filTicks - (stationaryTeleTicks + 1), 0, surgeTicks);
 
       if (finalTickKbResist !== undefined && Number.isFinite(finalTickKbResist)) {
         // [Commit #84 / R83-D3] Final surge tick restores phase.knockbackResist BEFORE stepAshersAndBreaches runs computeEffectiveSnareMult
@@ -4288,106 +4371,55 @@ export function computeBossLungeSnareMult(
           quenchTicks > 0 ? 1 - (1 - safeQuenchMult) * (1 - 0.5 * finalKb) : 1;
         const finalMultSlag =
           slagTicks > 0 ? 1 - (1 - safeSlagMult) * (1 - 0.5 * finalHeavy) : 1;
+        const finalMultBar =
+          barTicks > 0 ? 1 - (1 - bossBarMult) * (1 - 0.5 * finalKb) : 1;
+        const finalMultFil =
+          filTicks > 0 ? 1 - (1 - bossFilMult) * (1 - 0.5 * finalKb) : 1;
         const bodyTicks = surgeTicks - 1;
         const finalMult = Math.min(
           remSnare > bodyTicks ? finalMultSnare : 1,
           remQuench > bodyTicks ? finalMultQuench : 1,
           remSlag > bodyTicks ? finalMultSlag : 1,
+          remBar > bodyTicks ? finalMultBar : 1,
+          remFil > bodyTicks ? finalMultFil : 1,
         );
         if (bodyTicks <= 0) {
           return finalMult;
         }
-        let d1 = remSnare > bodyTicks ? bodyTicks : remSnare;
-        let m1 = multSnare;
-        let d2 = remQuench > bodyTicks ? bodyTicks : remQuench;
-        let m2 = multQuench;
-        let d3 = remSlag > bodyTicks ? bodyTicks : remSlag;
-        let m3 = multSlag;
-        if (d1 > d2) {
-          const td = d1;
-          d1 = d2;
-          d2 = td;
-          const tm = m1;
-          m1 = m2;
-          m2 = tm;
-        }
-        if (d2 > d3) {
-          const td = d2;
-          d2 = d3;
-          d3 = td;
-          const tm = m2;
-          m2 = m3;
-          m3 = tm;
-        }
-        if (d1 > d2) {
-          const td = d1;
-          d1 = d2;
-          d2 = td;
-          const tm = m1;
-          m1 = m2;
-          m2 = tm;
-        }
-        let bodySum: number;
-        if (d3 <= 0) {
-          bodySum = bodyTicks;
-        } else {
-          const m23 = Math.min(m2, m3);
-          const m123 = Math.min(m1, m23);
-          bodySum = d1 * m123 + (d2 - d1) * m23 + (d3 - d2) * m3 + (bodyTicks - d3);
-        }
+        const bodySum = sumPiecewiseMinSnareTicks(
+          bodyTicks,
+          remSnare > bodyTicks ? bodyTicks : remSnare,
+          multSnare,
+          remQuench > bodyTicks ? bodyTicks : remQuench,
+          multQuench,
+          remSlag > bodyTicks ? bodyTicks : remSlag,
+          multSlag,
+          remBar > bodyTicks ? bodyTicks : remBar,
+          multBar,
+          remFil > bodyTicks ? bodyTicks : remFil,
+          multFil,
+        );
         return (bodySum + finalMult) / surgeTicks;
       }
 
-      // Zero-GC 3-element scalar sorting network: order (d1, m1), (d2, m2), (d3, m3) with d1 <= d2 <= d3
-      let d1 = remSnare;
-      let m1 = multSnare;
-      let d2 = remQuench;
-      let m2 = multQuench;
-      let d3 = remSlag;
-      let m3 = multSlag;
-      if (d1 > d2) {
-        const td = d1;
-        d1 = d2;
-        d2 = td;
-        const tm = m1;
-        m1 = m2;
-        m2 = tm;
-      }
-      if (d2 > d3) {
-        const td = d2;
-        d2 = d3;
-        d3 = td;
-        const tm = m2;
-        m2 = m3;
-        m3 = tm;
-      }
-      if (d1 > d2) {
-        const td = d1;
-        d1 = d2;
-        d2 = td;
-        const tm = m1;
-        m1 = m2;
-        m2 = tm;
-      }
-      if (d3 <= 0) {
-        return 1;
-      }
-      const m23 = Math.min(m2, m3);
-      const m123 = Math.min(m1, m23);
-      if (d1 >= surgeTicks) {
-        return m123;
-      }
-      if (d1 === 0 && d2 >= surgeTicks) {
-        return m23;
-      }
-      if (d1 === 0 && d2 === 0 && d3 >= surgeTicks) {
-        return m3;
-      }
-      return (d1 * m123 + (d2 - d1) * m23 + (d3 - d2) * m3 + (surgeTicks - d3)) / surgeTicks;
+      const fullSum = sumPiecewiseMinSnareTicks(
+        surgeTicks,
+        remSnare,
+        multSnare,
+        remQuench,
+        multQuench,
+        remSlag,
+        multSlag,
+        remBar,
+        multBar,
+        remFil,
+        multFil,
+      );
+      return fullSum / surgeTicks;
     }
   }
 
-  return Math.min(multSnare, multQuench, multSlag);
+  return Math.min(multSnare, multQuench, multSlag, multBar, multFil);
 }
 
 /**
