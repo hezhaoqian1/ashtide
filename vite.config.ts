@@ -414,6 +414,9 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
       if (inSlimToolsDir && SLIM_RELATIVE_CJS_RE.test(normalizedSource)) {
         return resolveSlimTarget(`tools/release/${normalizedSource.slice(2)}`);
       }
+      if (normalizedSource.startsWith('phaser/src/')) {
+        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
+      }
       const markerIdx = normalizedImporter.lastIndexOf(PHASER_SRC_MARKER);
       if (markerIdx < 0) {
         return null;
@@ -423,9 +426,6 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
         const importerDir = getPosixDirname(importerSubpath);
         const joined = importerDir ? `${importerDir}/${normalizedSource}` : normalizedSource;
         return lookupSlimTarget(joined);
-      }
-      if (normalizedSource.startsWith('phaser/src/')) {
-        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
       }
       return null;
     },
