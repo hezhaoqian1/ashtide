@@ -30026,111 +30026,199 @@ export class AshtideScene extends Phaser.Scene {
     }
     }
 
-    // Draw full-road-width overheat thermal blast bands (respects flashEnabled / flashIntensity; smooth 0%->1% expansion)
+    // Draw full-road-width overheat thermal blast bands in pool-level strict 3-Pass
+    // (Pass 0: ALL active bright bands' translucent curtains & wakes ->
+    //  Pass 1: ALL active bright bands' 0x0d1015 @ 0.88*fade dark contour backings ->
+    //  Pass 2: ALL active bands' throttled calm strips, 2.2px gold cores, incandescent fronts & road-edge ticks;
+    // preserves >=4.76:1 / >=3.95:1 WCAG 1.4.11 contour isolation over wakes, prevents cross-band wake occlusion,
+    // respects worldFlashIntensity, smooth 0%->1% expansion, zero GC, zero WebGL strokePath)
     const flashIntensity = worldFlashIntensity;
+    const fi = flashIntensity;
+    let hasActiveBlastBands = false;
+    let hasBrightBlastBands = false;
+    // Pass 0: ALL active bright bands' background translucent curtains (0xff5a1f) & wakes (0xf97316)
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
       if (!band.active) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
+      hasActiveBlastBands = true;
+      if (band.bright === false) {
+        continue;
+      }
       const t = clamp(band.elapsedMs / Math.max(1, band.lifeMs), 0, 1);
+      const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+      if (!(fade > 0)) {
+        continue;
+      }
+      hasBrightBlastBands = true;
       const moveT = clamp(t / 0.65, 0, 1);
       const invMove = 1 - moveT;
       const easeOut = 1 - invMove * invMove * invMove;
       const frontY = band.startY + (band.endY - band.startY) * easeOut;
-      const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
       const bandW = band.rightX - band.leftX;
-
       const isDownward = band.endY > band.startY;
       const trailSpan = Math.abs(frontY - band.startY);
-      const bandBright = band.bright !== false;
-      if (!bandBright) {
-        // Throttled repeat (!bright): strictly unbacked calm leading strip <= 0.14 (|ΔL| < 0.09, fill-only)
-        fx.fillStyle(0xfbbf24, 0.14 * fade);
-        fillClippedRectFast(fx, band.leftX, frontY - 1.1, bandW, 2.2, WORLD_HIGHWAY_CLIP_BOUNDS);
-        continue;
-      }
 
-      const fi = flashIntensity;
       const curtainH = Math.min(trailSpan, 96);
       if (curtainH > 0) {
         const curtainY = isDownward ? frontY - curtainH : frontY;
         const curtainAlpha = 0.14 + 0.1 * fi;
-        fx.fillStyle(0xff5a1f, curtainAlpha * fade);
-        fillClippedRectFast(fx, band.leftX, curtainY, bandW, curtainH, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillStyledClippedRectFast(
+          fx,
+          band.leftX,
+          curtainY,
+          bandW,
+          curtainH,
+          0xff5a1f,
+          curtainAlpha * fade,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          false,
+        );
       }
       const wakeH = Math.min(trailSpan, 34);
       if (wakeH > 0) {
         const wakeY = isDownward ? frontY - wakeH : frontY;
         const wakeAlpha = 0.22 + 0.22 * fi;
-        fx.fillStyle(0xf97316, wakeAlpha * fade);
-        fillClippedRectFast(fx, band.leftX, wakeY, bandW, wakeH, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillStyledClippedRectFast(
+          fx,
+          band.leftX,
+          wakeY,
+          bandW,
+          wakeH,
+          0xf97316,
+          wakeAlpha * fade,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          false,
+        );
       }
+    }
 
-      // Bright-only +2.0px 0x0d1015 @ 0.88 * fade dark contour backing smoothly expanding 6.2 -> 14px with fi
-      const wallBackTop = frontY - (3.1 + 2.9 * fi);
-      const wallBackH = 6.2 + 7.8 * fi;
-      const edgeTickH = Math.min(trailSpan + 6, 24 + 4 * fi);
-      const edgeTickPad = 2 + 2 * fi;
-      const edgeTickY = isDownward ? frontY - edgeTickH + edgeTickPad : frontY - edgeTickPad;
-      const edgeTickW = 3 + fi;
-      const edgeTickBackW = edgeTickW + 4;
-      fx.fillStyle(0x0d1015, 0.88 * fade);
-      fillClippedRectFast(fx, band.leftX, wallBackTop, bandW, wallBackH, WORLD_HIGHWAY_CLIP_BOUNDS);
-      fillClippedRectFast(
-        fx,
-        band.leftX - 2,
-        edgeTickY - 2,
-        edgeTickBackW,
-        edgeTickH + 4,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
-      fillClippedRectFast(
-        fx,
-        band.rightX - (edgeTickW + 2),
-        edgeTickY - 2,
-        edgeTickBackW,
-        edgeTickH + 4,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
-
-      // Continuous 0%..100% 2.2px golden core base (WCAG 1.4.11 >= 3.95:1 at 0% & smooth anchor for 0%->1%)
-      const hasFastTri = typeof fx.fillTriangle === 'function';
-      if (hasFastTri) {
-        fx.fillStyle(0xfbbf24, 0.76 * fade);
-        fillClippedRectFast(fx, band.leftX, frontY - 1.1, bandW, 2.2, WORLD_HIGHWAY_CLIP_BOUNDS);
-      } else if (
-        frontY >= WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
-        frontY <= WORLD_HIGHWAY_CLIP_BOUNDS.maxY
-      ) {
-        const lineX0 = Math.max(band.leftX, WORLD_HIGHWAY_CLIP_BOUNDS.minX);
-        const lineX1 = Math.min(band.rightX, WORLD_HIGHWAY_CLIP_BOUNDS.maxX);
-        if (lineX1 > lineX0) {
-          fx.lineStyle(2.2, 0xfbbf24, 0.76 * fade);
-          fx.beginPath();
-          fx.moveTo(lineX0, frontY);
-          fx.lineTo(lineX1, frontY);
-          fx.strokePath();
+    // Pass 1: ALL active bright bands' +2.0px 0x0d1015 @ 0.88 * fade dark contour backings (strictly over all trails & under all foregrounds)
+    if (hasBrightBlastBands) {
+      for (let i = 0; i < this.blastBands.length; i += 1) {
+        const band = this.blastBands[i]!;
+        if (!band.active || band.bright === false) {
+          continue;
         }
-      }
+        const t = clamp(band.elapsedMs / Math.max(1, band.lifeMs), 0, 1);
+        const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+        if (!(fade > 0)) {
+          continue;
+        }
+        const moveT = clamp(t / 0.65, 0, 1);
+        const invMove = 1 - moveT;
+        const easeOut = 1 - invMove * invMove * invMove;
+        const frontY = band.startY + (band.endY - band.startY) * easeOut;
+        const bandW = band.rightX - band.leftX;
+        const isDownward = band.endY > band.startY;
+        const trailSpan = Math.abs(frontY - band.startY);
 
-      // Incandescent orange-to-white leading heat layers fade in continuously from 0 -> 100% peaks by fi
-      if (fi > 0) {
-        const orangeTop = frontY - (1.1 + 2.9 * fi);
-        const orangeH = 2.2 + 7.8 * fi;
-        const yellowTop = frontY - (1.1 + 0.9 * fi);
-        const yellowH = 2.2 + 2.8 * fi;
-        const whiteTop = frontY - (1.1 + 0.15 * fi);
-        const whiteH = 2.2 + 0.3 * fi;
-        fx.fillStyle(0xff6b1a, 0.85 * fi * fade);
-        fillClippedRectFast(fx, band.leftX, orangeTop, bandW, orangeH, WORLD_HIGHWAY_CLIP_BOUNDS);
-        fx.fillStyle(0xfef08a, 0.92 * fi * fade);
-        fillClippedRectFast(fx, band.leftX, yellowTop, bandW, yellowH, WORLD_HIGHWAY_CLIP_BOUNDS);
-        const frontAlpha = 0.92 * fi * fade;
+        const wallBackTop = frontY - (3.1 + 2.9 * fi);
+        const wallBackH = 6.2 + 7.8 * fi;
+        const edgeTickH = Math.min(trailSpan + 6, 24 + 4 * fi);
+        const edgeTickPad = 2 + 2 * fi;
+        const edgeTickY = isDownward ? frontY - edgeTickH + edgeTickPad : frontY - edgeTickPad;
+        const edgeTickW = 3 + fi;
+        const edgeTickBackW = edgeTickW + 4;
+        const backAlpha = 0.88 * fade;
+        let styledBack = false;
+        if (
+          fillStyledClippedRectFast(
+            fx,
+            band.leftX,
+            wallBackTop,
+            bandW,
+            wallBackH,
+            0x0d1015,
+            backAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            styledBack,
+          )
+        ) {
+          styledBack = true;
+        }
+        if (
+          fillStyledClippedRectFast(
+            fx,
+            band.leftX - 2,
+            edgeTickY - 2,
+            edgeTickBackW,
+            edgeTickH + 4,
+            0x0d1015,
+            backAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            styledBack,
+          )
+        ) {
+          styledBack = true;
+        }
+        fillStyledClippedRectFast(
+          fx,
+          band.rightX - (edgeTickW + 2),
+          edgeTickY - 2,
+          edgeTickBackW,
+          edgeTickH + 4,
+          0x0d1015,
+          backAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          styledBack,
+        );
+      }
+    }
+
+    // Pass 2: ALL active bands' bright foregrounds (throttled calm strips, leading gold/incandescent cores & edge ticks)
+    if (hasActiveBlastBands) {
+      const hasFastTri = typeof fx.fillTriangle === 'function';
+      const edgeTickColor = fi > 0 ? lerpColor(0xfbbf24, 0xfef3c7, fi) : 0xfbbf24;
+      for (let i = 0; i < this.blastBands.length; i += 1) {
+        const band = this.blastBands[i]!;
+        if (!band.active) {
+          continue;
+        }
+        const t = clamp(band.elapsedMs / Math.max(1, band.lifeMs), 0, 1);
+        const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+        if (!(fade > 0)) {
+          continue;
+        }
+        const moveT = clamp(t / 0.65, 0, 1);
+        const invMove = 1 - moveT;
+        const easeOut = 1 - invMove * invMove * invMove;
+        const frontY = band.startY + (band.endY - band.startY) * easeOut;
+        const bandW = band.rightX - band.leftX;
+        const isDownward = band.endY > band.startY;
+        const trailSpan = Math.abs(frontY - band.startY);
+
+        if (band.bright === false) {
+          // Throttled repeat (!bright): strictly unbacked calm leading strip <= 0.14 (|ΔL| < 0.09, fill-only)
+          fillStyledClippedRectFast(
+            fx,
+            band.leftX,
+            frontY - 1.1,
+            bandW,
+            2.2,
+            0xfbbf24,
+            0.14 * fade,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            false,
+          );
+          continue;
+        }
+
+        // Continuous 0%..100% 2.2px golden core base (WCAG 1.4.11 >= 3.95:1 at 0% & smooth anchor for 0%->1%)
         if (hasFastTri) {
-          fx.fillStyle(0xfff7ed, frontAlpha);
-          fillClippedRectFast(fx, band.leftX, whiteTop, bandW, whiteH, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillStyledClippedRectFast(
+            fx,
+            band.leftX,
+            frontY - 1.1,
+            bandW,
+            2.2,
+            0xfbbf24,
+            0.76 * fade,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            false,
+          );
         } else if (
           frontY >= WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
           frontY <= WORLD_HIGHWAY_CLIP_BOUNDS.maxY
@@ -30138,27 +30226,102 @@ export class AshtideScene extends Phaser.Scene {
           const lineX0 = Math.max(band.leftX, WORLD_HIGHWAY_CLIP_BOUNDS.minX);
           const lineX1 = Math.min(band.rightX, WORLD_HIGHWAY_CLIP_BOUNDS.maxX);
           if (lineX1 > lineX0) {
-            fx.lineStyle(whiteH, 0xfff7ed, frontAlpha);
+            fx.lineStyle(2.2, 0xfbbf24, 0.76 * fade);
             fx.beginPath();
             fx.moveTo(lineX0, frontY);
             fx.lineTo(lineX1, frontY);
             fx.strokePath();
           }
         }
-      }
 
-      // Road-edge containment ticks smoothly interpolated 0% (0xfbbf24 @ 0.78, 3px) -> 100% (0xfef3c7 @ 0.82, 4px)
-      const edgeTickColor = fi > 0 ? lerpColor(0xfbbf24, 0xfef3c7, fi) : 0xfbbf24;
-      fx.fillStyle(edgeTickColor, (0.78 + 0.04 * fi) * fade);
-      fillClippedRectFast(fx, band.leftX, edgeTickY, edgeTickW, edgeTickH, WORLD_HIGHWAY_CLIP_BOUNDS);
-      fillClippedRectFast(
-        fx,
-        band.rightX - edgeTickW,
-        edgeTickY,
-        edgeTickW,
-        edgeTickH,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
+        // Incandescent orange-to-white leading heat layers fade in continuously from 0 -> 100% peaks by fi
+        if (fi > 0) {
+          const orangeTop = frontY - (1.1 + 2.9 * fi);
+          const orangeH = 2.2 + 7.8 * fi;
+          const yellowTop = frontY - (1.1 + 0.9 * fi);
+          const yellowH = 2.2 + 2.8 * fi;
+          const whiteTop = frontY - (1.1 + 0.15 * fi);
+          const whiteH = 2.2 + 0.3 * fi;
+          fillStyledClippedRectFast(
+            fx,
+            band.leftX,
+            orangeTop,
+            bandW,
+            orangeH,
+            0xff6b1a,
+            0.85 * fi * fade,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            false,
+          );
+          fillStyledClippedRectFast(
+            fx,
+            band.leftX,
+            yellowTop,
+            bandW,
+            yellowH,
+            0xfef08a,
+            0.92 * fi * fade,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            false,
+          );
+          const frontAlpha = 0.92 * fi * fade;
+          if (hasFastTri) {
+            fillStyledClippedRectFast(
+              fx,
+              band.leftX,
+              whiteTop,
+              bandW,
+              whiteH,
+              0xfff7ed,
+              frontAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+              false,
+            );
+          } else if (
+            frontY >= WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
+            frontY <= WORLD_HIGHWAY_CLIP_BOUNDS.maxY
+          ) {
+            const lineX0 = Math.max(band.leftX, WORLD_HIGHWAY_CLIP_BOUNDS.minX);
+            const lineX1 = Math.min(band.rightX, WORLD_HIGHWAY_CLIP_BOUNDS.maxX);
+            if (lineX1 > lineX0) {
+              fx.lineStyle(whiteH, 0xfff7ed, frontAlpha);
+              fx.beginPath();
+              fx.moveTo(lineX0, frontY);
+              fx.lineTo(lineX1, frontY);
+              fx.strokePath();
+            }
+          }
+        }
+
+        // Road-edge containment ticks smoothly interpolated 0% (0xfbbf24 @ 0.78, 3px) -> 100% (0xfef3c7 @ 0.82, 4px)
+        const edgeTickH = Math.min(trailSpan + 6, 24 + 4 * fi);
+        const edgeTickPad = 2 + 2 * fi;
+        const edgeTickY = isDownward ? frontY - edgeTickH + edgeTickPad : frontY - edgeTickPad;
+        const edgeTickW = 3 + fi;
+        const tickAlpha = (0.78 + 0.04 * fi) * fade;
+        const styledLeftTick = fillStyledClippedRectFast(
+          fx,
+          band.leftX,
+          edgeTickY,
+          edgeTickW,
+          edgeTickH,
+          edgeTickColor,
+          tickAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          false,
+        );
+        fillStyledClippedRectFast(
+          fx,
+          band.rightX - edgeTickW,
+          edgeTickY,
+          edgeTickW,
+          edgeTickH,
+          edgeTickColor,
+          tickAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          styledLeftTick,
+        );
+      }
     }
 
     // #26 chassis-cryo-inversion-core: inverted low-heat [10%, 30%] hexagonal frost halo around turret
@@ -30868,34 +31031,20 @@ export class AshtideScene extends Phaser.Scene {
       drawCapacitorStrikeBolt(fx, this.capacitorOptScratch as CapacitorStrikeBoltOptions);
     }
 
+    // Pool-level strict 2-Pass for slagMineBlastFxPool (zero GC, zero strokePath on WebGL):
+    // Pass 1 paints ALL active bright slots' 0x0d1015 dark backings strictly beneath Pass 2 foregrounds & throttled rings.
+    let hasActiveSlagMineBlast = false;
     for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
       const entry = this.slagMineBlastFxPool[i]!;
       if (!entry.active) continue;
       const t = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
       const fade = 1 - t;
       if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
+      hasActiveSlagMineBlast = true;
       hasPriorWorldFxOverlay = true;
+      if (!entry.bright) continue;
       const easeOut = 1 - fade * fade;
       const ringR = Math.max(8, entry.radiusPx * (0.28 + 0.72 * easeOut));
-      if (!entry.bright) {
-        drawPrecomputedRingFast(
-          fx,
-          entry.x,
-          entry.y,
-          ringR,
-          12,
-          (entry.empowered ? 2.0 : 1.6) * (0.55 + 0.45 * fade),
-          0xe89c44,
-          0.04 * fade * expansionThrottledInv,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
-        continue;
-      }
-      const effF = flashVisible ? flashIntensity : 0;
-      const ringColor = lerpColor(0xe89c44, 0xffd47a, effF);
-      const innerColor = lerpColor(0xed943c, 0xffbe5c, effF);
-      const sparkColor = lerpColor(0xf0a848, 0xffe8a0, effF);
-      const ringAlpha = (1 - t * t) * (0.82 + 0.16 * effF);
       const backingAlpha = 0.78 * fade;
       const outerW = (entry.empowered ? 3.2 : 2.2) * (0.55 + 0.45 * fade);
       const innerW = 1.8 * (0.55 + 0.45 * fade);
@@ -30905,7 +31054,7 @@ export class AshtideScene extends Phaser.Scene {
       const sparkIn = ringR * 0.48;
       const sparkOut = Math.min(entry.radiusPx, ringR * 1.06);
 
-      // Paint 0x0d1015 dark backing (+2.0px) strictly beneath outer ring, empowered inner ring & sparks
+      // Pass 1: 0x0d1015 dark backing (+2.0px) beneath outer ring, empowered inner ring & sparks
       drawPrecomputedRingFast(
         fx, entry.x, entry.y, ringR, 12,
         outerW + 2.0,
@@ -30929,29 +31078,67 @@ export class AshtideScene extends Phaser.Scene {
           0x0d1015, backingAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
+    }
+    if (hasActiveSlagMineBlast) {
+      const slagEffF = flashVisible ? flashIntensity : 0;
+      const slagRingColor = lerpColor(0xe89c44, 0xffd47a, slagEffF);
+      const slagInnerColor = lerpColor(0xed943c, 0xffbe5c, slagEffF);
+      const slagSparkColor = lerpColor(0xf0a848, 0xffe8a0, slagEffF);
+      // Pass 2: ALL active foreground rings (throttled & bright) and radial sparks
+      for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
+        const entry = this.slagMineBlastFxPool[i]!;
+        if (!entry.active) continue;
+        const t = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
+        const fade = 1 - t;
+        if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
+        const easeOut = 1 - fade * fade;
+        const ringR = Math.max(8, entry.radiusPx * (0.28 + 0.72 * easeOut));
+        if (!entry.bright) {
+          drawPrecomputedRingFast(
+            fx,
+            entry.x,
+            entry.y,
+            ringR,
+            12,
+            (entry.empowered ? 2.0 : 1.6) * (0.55 + 0.45 * fade),
+            0xe89c44,
+            0.04 * fade * expansionThrottledInv,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          continue;
+        }
+        const ringAlpha = (1 - t * t) * (0.82 + 0.16 * slagEffF);
+        const outerW = (entry.empowered ? 3.2 : 2.2) * (0.55 + 0.45 * fade);
+        const innerW = 1.8 * (0.55 + 0.45 * fade);
+        const sparkW = (entry.empowered ? 2.0 : 1.5) * (0.5 + 0.5 * fade);
+        const sparkCount = entry.empowered ? 6 : 4;
+        const baseAngle = ((entry.seed & 0xff) / 255) * Math.PI * 2;
+        const sparkIn = ringR * 0.48;
+        const sparkOut = Math.min(entry.radiusPx, ringR * 1.06);
 
-      drawPrecomputedRingFast(
-        fx, entry.x, entry.y, ringR, 12,
-        outerW,
-        ringColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
-      if (entry.empowered) {
         drawPrecomputedRingFast(
-          fx, entry.x, entry.y, ringR * 0.64, 10,
-          innerW,
-          innerColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+          fx, entry.x, entry.y, ringR, 12,
+          outerW,
+          slagRingColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
         );
-      }
-      for (let s = 0; s < sparkCount; s += 1) {
-        const ang = baseAngle + (s / sparkCount) * Math.PI * 2;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
-        fillThickLineFast(
-          fx, entry.x + ca * sparkIn, entry.y + sa * sparkIn,
-          entry.x + ca * sparkOut, entry.y + sa * sparkOut,
-          sparkW,
-          sparkColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
+        if (entry.empowered) {
+          drawPrecomputedRingFast(
+            fx, entry.x, entry.y, ringR * 0.64, 10,
+            innerW,
+            slagInnerColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
+        for (let s = 0; s < sparkCount; s += 1) {
+          const ang = baseAngle + (s / sparkCount) * Math.PI * 2;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          fillThickLineFast(
+            fx, entry.x + ca * sparkIn, entry.y + sa * sparkIn,
+            entry.x + ca * sparkOut, entry.y + sa * sparkOut,
+            sparkW,
+            slagSparkColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
       }
     }
 
@@ -31416,6 +31603,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!overlayActive) {
       const fxFastPath = typeof fx.fillTriangle === 'function';
+      const overheatReticleActive = turret.overheated && !this.armoryOpen;
       const reticleThermal = this.sampleReticleThermalMetrics();
       const thermalArcActive =
         !turret.overheated &&
@@ -31424,26 +31612,138 @@ export class AshtideScene extends Phaser.Scene {
         reticleThermal.valid &&
         reticleThermal.heatFrac > RETICLE_THERMAL_ARC_MIN_HEAT_FRAC;
       const inBrink = this.syncReticleThermalVisualBrink(reticleThermal, thermalArcActive);
-      const reticleAlpha = turret.overheated && !this.armoryOpen ? 0.94 : 0.88;
+      const reticleAlpha = overheatReticleActive ? 0.94 : 0.88;
       const baseRingAlpha = thermalArcActive
         ? RETICLE_THERMAL_BASE_RING_CALMED_ALPHA
         : reticleAlpha;
-      // Dark outline backing ensures reticle remains >= 3.0:1 even directly over white hit flashes (zero strokePath on WebGL)
+      let overheatCoolProgress = 0;
+      let overheatArcColor = 0xef4444;
+      let lockCrossColor = 0xe66a6a;
+      let lockCrossAlpha = 0.86;
+      if (overheatReticleActive) {
+        const heatRatio =
+          turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
+        const unlockRatio = clamp(turret.spec.overheatUnlockRatio, 0, 0.99);
+        overheatCoolProgress = clamp(
+          (heatRatio - unlockRatio) / Math.max(0.01, 1 - unlockRatio),
+          0,
+          1,
+        );
+        // WCAG 2.1 SC 2.3.1: keep red overheat pulse strictly below 2.0 Hz (1.83 Hz), scale amplitude by flashIntensity, and freeze under reducedMotion
+        const pulse =
+          flashVisible && !worldReducedMotion
+            ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
+              flashIntensity
+            : 0;
+        overheatArcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
+        // Inner lock cross warning inside reticle with 4.0px dark backing (0x090b10 @ 0.92 -> >= 4.5:1 over bare + 1x/2x Bulwark aura)
+        lockCrossColor = flashVisible
+          ? lerpColor(0xe66a6a, 0xff7a7a, flashIntensity)
+          : 0xe66a6a;
+        lockCrossAlpha = flashVisible ? 0.86 + 0.12 * flashIntensity : 0.86;
+      }
+      // Strict 2-Pass: Pass-1 emits ALL 0x090b10 dark backings (base reticle + overheat ring/lock cross),
+      // Pass-2 emits ALL bright foregrounds (zero darkAfterBright, zero strokePath/SEG_LEGACY/GC on WebGL).
       if (fxFastPath) {
+        // Pass-1: ALL 0x090b10 dark backings
         drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 3.6, 0x090b10, 0.92);
-        fx.fillStyle(0x090b10, 0.92);
         fx.fillRect(reticleX - 15.5 - recoilKickPx, clampedReticleY - 1.8, 10, 3.6);
         fx.fillRect(reticleX + 5.5 + recoilKickPx, clampedReticleY - 1.8, 10, 3.6);
         fx.fillRect(reticleX - 1.8, clampedReticleY - 15.5 - recoilKickPx, 3.6, 10);
         fx.fillRect(reticleX - 1.8, clampedReticleY + 5.5 + recoilKickPx, 3.6, 10);
+        if (overheatReticleActive) {
+          // Reuse active 0x090b10@0.92 fillStyle for the 4px lock-X dark backing quads before r=18 @ 0.88 ring
+          fillThickLineFast(
+            fx,
+            reticleX - 5.5,
+            clampedReticleY - 5.5,
+            reticleX + 5.5,
+            clampedReticleY + 5.5,
+            4,
+            0x090b10,
+            0.92,
+            undefined,
+            true,
+          );
+          fillThickLineFast(
+            fx,
+            reticleX + 5.5,
+            clampedReticleY - 5.5,
+            reticleX - 5.5,
+            clampedReticleY + 5.5,
+            4,
+            0x090b10,
+            0.92,
+            undefined,
+            true,
+          );
+          drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
+        }
 
+        // Pass-2: ALL bright foregrounds
         drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 1.6, sightColor, baseRingAlpha);
-        fx.fillStyle(sightColor, reticleAlpha);
+        if (baseRingAlpha !== reticleAlpha) {
+          fx.fillStyle(sightColor, reticleAlpha);
+        }
         fx.fillRect(reticleX - 15 - recoilKickPx, clampedReticleY - 0.8, 9, 1.6);
         fx.fillRect(reticleX + 6 + recoilKickPx, clampedReticleY - 0.8, 9, 1.6);
         fx.fillRect(reticleX - 0.8, clampedReticleY - 15 - recoilKickPx, 1.6, 9);
         fx.fillRect(reticleX - 0.8, clampedReticleY + 6 + recoilKickPx, 1.6, 9);
+        if (overheatReticleActive) {
+          if (overheatCoolProgress > 0.004) {
+            if (overheatCoolProgress >= 0.995) {
+              drawPrecomputedRingFast(
+                fx,
+                reticleX,
+                clampedReticleY,
+                18,
+                24,
+                4,
+                overheatArcColor,
+                0.98,
+              );
+            } else {
+              drawPolyArcFast(
+                fx,
+                reticleX,
+                clampedReticleY,
+                18,
+                -Math.PI / 2,
+                -Math.PI / 2 + Math.PI * 2 * overheatCoolProgress,
+                16,
+                4,
+                overheatArcColor,
+                0.98,
+              );
+            }
+          }
+          fillThickLineFast(
+            fx,
+            reticleX - 5,
+            clampedReticleY - 5,
+            reticleX + 5,
+            clampedReticleY + 5,
+            2,
+            lockCrossColor,
+            lockCrossAlpha,
+            undefined,
+            false,
+          );
+          fillThickLineFast(
+            fx,
+            reticleX + 5,
+            clampedReticleY - 5,
+            reticleX - 5,
+            clampedReticleY + 5,
+            2,
+            lockCrossColor,
+            lockCrossAlpha,
+            undefined,
+            true,
+          );
+        }
       } else {
+        // Pass-1: ALL 0x090b10 dark backings (Canvas2D fallback)
         fx.lineStyle(3.6, 0x090b10, 0.92);
         strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
         fx.beginPath();
@@ -31456,7 +31756,19 @@ export class AshtideScene extends Phaser.Scene {
         fx.moveTo(reticleX, clampedReticleY + 5.5 + recoilKickPx);
         fx.lineTo(reticleX, clampedReticleY + 15.5 + recoilKickPx);
         fx.strokePath();
+        if (overheatReticleActive) {
+          fx.lineStyle(5, 0x090b10, 0.88);
+          strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+          fx.lineStyle(4, 0x090b10, 0.92);
+          fx.beginPath();
+          fx.moveTo(reticleX - 5.5, clampedReticleY - 5.5);
+          fx.lineTo(reticleX + 5.5, clampedReticleY + 5.5);
+          fx.moveTo(reticleX + 5.5, clampedReticleY - 5.5);
+          fx.lineTo(reticleX - 5.5, clampedReticleY + 5.5);
+          fx.strokePath();
+        }
 
+        // Pass-2: ALL bright foregrounds (Canvas2D fallback)
         fx.lineStyle(1.6, sightColor, baseRingAlpha);
         strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
         if (baseRingAlpha !== reticleAlpha) {
@@ -31472,6 +31784,31 @@ export class AshtideScene extends Phaser.Scene {
         fx.moveTo(reticleX, clampedReticleY + 6 + recoilKickPx);
         fx.lineTo(reticleX, clampedReticleY + 15 + recoilKickPx);
         fx.strokePath();
+        if (overheatReticleActive) {
+          if (overheatCoolProgress > 0.004) {
+            fx.lineStyle(4, overheatArcColor, 0.98);
+            if (overheatCoolProgress >= 0.995) {
+              strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+            } else {
+              strokePolyArc(
+                fx,
+                reticleX,
+                clampedReticleY,
+                18,
+                -Math.PI / 2,
+                -Math.PI / 2 + Math.PI * 2 * overheatCoolProgress,
+                16,
+              );
+            }
+          }
+          fx.lineStyle(2, lockCrossColor, lockCrossAlpha);
+          fx.beginPath();
+          fx.moveTo(reticleX - 5, clampedReticleY - 5);
+          fx.lineTo(reticleX + 5, clampedReticleY + 5);
+          fx.moveTo(reticleX + 5, clampedReticleY - 5);
+          fx.lineTo(reticleX - 5, clampedReticleY + 5);
+          fx.strokePath();
+        }
       }
 
       if (thermalArcActive) {
@@ -32030,125 +32367,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      if (turret.overheated && !this.armoryOpen) {
-        const heatRatio =
-          turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
-        const unlockRatio = clamp(turret.spec.overheatUnlockRatio, 0, 0.99);
-        const coolProgress = clamp(
-          (heatRatio - unlockRatio) / Math.max(0.01, 1 - unlockRatio),
-          0,
-          1,
-        );
-        // WCAG 2.1 SC 2.3.1: keep red overheat pulse strictly below 2.0 Hz (1.83 Hz), scale amplitude by flashIntensity, and freeze under reducedMotion
-        const pulse =
-          flashVisible && !this.isReducedMotionActive()
-            ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
-              flashIntensity
-            : 0;
-
-        // Dark outer ring backing (radius 18px) & real-time shrinking bright red cooldown arc
-        // Inner lock cross warning inside reticle with 4.0px dark backing (0x090b10 @ 0.92 -> >= 4.5:1 over bare + 1x/2x Bulwark aura)
-        const lockCrossColor = flashVisible
-          ? lerpColor(0xe66a6a, 0xff7a7a, flashIntensity)
-          : 0xe66a6a;
-        const lockCrossAlpha = flashVisible ? 0.86 + 0.12 * flashIntensity : 0.86;
-        if (fxFastPath) {
-          drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
-          if (coolProgress > 0.004) {
-            const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
-            if (coolProgress >= 0.995) {
-              drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 4, arcColor, 0.98);
-            } else {
-              drawPolyArcFast(
-                fx,
-                reticleX,
-                clampedReticleY,
-                18,
-                -Math.PI / 2,
-                -Math.PI / 2 + Math.PI * 2 * coolProgress,
-                16,
-                4,
-                arcColor,
-                0.98,
-              );
-            }
-          }
-          fillThickLineFast(
-            fx,
-            reticleX - 5.5,
-            clampedReticleY - 5.5,
-            reticleX + 5.5,
-            clampedReticleY + 5.5,
-            4,
-            0x090b10,
-            0.92,
-          );
-          fillThickLineFast(
-            fx,
-            reticleX + 5.5,
-            clampedReticleY - 5.5,
-            reticleX - 5.5,
-            clampedReticleY + 5.5,
-            4,
-            0x090b10,
-            0.92,
-          );
-          fillThickLineFast(
-            fx,
-            reticleX - 5,
-            clampedReticleY - 5,
-            reticleX + 5,
-            clampedReticleY + 5,
-            2,
-            lockCrossColor,
-            lockCrossAlpha,
-          );
-          fillThickLineFast(
-            fx,
-            reticleX + 5,
-            clampedReticleY - 5,
-            reticleX - 5,
-            clampedReticleY + 5,
-            2,
-            lockCrossColor,
-            lockCrossAlpha,
-          );
-        } else {
-          fx.lineStyle(5, 0x090b10, 0.88);
-          strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
-          if (coolProgress > 0.004) {
-            const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
-            fx.lineStyle(4, arcColor, 0.98);
-            if (coolProgress >= 0.995) {
-              strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
-            } else {
-              strokePolyArc(
-                fx,
-                reticleX,
-                clampedReticleY,
-                18,
-                -Math.PI / 2,
-                -Math.PI / 2 + Math.PI * 2 * coolProgress,
-                16,
-              );
-            }
-          }
-          fx.lineStyle(4, 0x090b10, 0.92);
-          fx.beginPath();
-          fx.moveTo(reticleX - 5.5, clampedReticleY - 5.5);
-          fx.lineTo(reticleX + 5.5, clampedReticleY + 5.5);
-          fx.moveTo(reticleX + 5.5, clampedReticleY - 5.5);
-          fx.lineTo(reticleX - 5.5, clampedReticleY + 5.5);
-          fx.strokePath();
-          fx.lineStyle(2, lockCrossColor, lockCrossAlpha);
-          fx.beginPath();
-          fx.moveTo(reticleX - 5, clampedReticleY - 5);
-          fx.lineTo(reticleX + 5, clampedReticleY + 5);
-          fx.moveTo(reticleX + 5, clampedReticleY - 5);
-          fx.lineTo(reticleX - 5, clampedReticleY + 5);
-          fx.strokePath();
-        }
-
+      if (overheatReticleActive) {
         const labelX = clamp(reticleX, 46, WORLD_WIDTH - 46);
         const bannerBottom = this.getBannerPlateBottomY();
         const debutBottom = this.getAshlingDebutPlateBottomY();
@@ -32296,7 +32515,7 @@ export class AshtideScene extends Phaser.Scene {
             this.setTextIfChanged(this.overheatReticleLabel, `锁死 ${lockSec}s`);
           }
         } else {
-          const steppedPct = quantizeHudPercent(coolProgress * 100, 2);
+          const steppedPct = quantizeHudPercent(overheatCoolProgress * 100, 2);
           if (this.lastReticleLocked !== false || this.lastReticlePct !== steppedPct) {
             this.lastReticleLocked = false;
             this.lastReticleLockSec = '';
@@ -41689,22 +41908,31 @@ export class AshtideScene extends Phaser.Scene {
         // Strict 2-Pass: Pass-1 emits ALL 0x090b10 dark backings (base reticle + overheat ring/lock cross),
         // Pass-2 emits ALL bright foregrounds (zero darkAfterBright, zero strokePath/GC on WebGL).
         if (hudFastPath) {
-          // Pass-1: dark backings
+          // Pass-1: dark backings (0 consecutive duplicate fillStyle, 0 strokePath/SEG_LEGACY)
           drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 3.2, 0x090b10, 0.88);
-          g.fillStyle(0x090b10, 0.88);
           g.fillRect(hudRx - 15.5 - hudKick, hudRy - 1.6, 10, 3.2);
           g.fillRect(hudRx + 5.5 + hudKick, hudRy - 1.6, 10, 3.2);
           g.fillRect(hudRx - 1.6, hudRy - 15.5 - hudKick, 3.2, 10);
           g.fillRect(hudRx - 1.6, hudRy + 5.5 + hudKick, 3.2, 10);
           if (turret.overheated) {
-            drawPrecomputedRingFast(g, hudRx, hudRy, 18, 24, 5, 0x090b10, 0.88);
             fillThickLineFast(g, hudRx - 5.5, hudRy - 5.5, hudRx + 5.5, hudRy + 5.5, 4, 0x090b10, 0.92);
-            fillThickLineFast(g, hudRx + 5.5, hudRy - 5.5, hudRx - 5.5, hudRy + 5.5, 4, 0x090b10, 0.92);
+            fillThickLineFast(
+              g,
+              hudRx + 5.5,
+              hudRy - 5.5,
+              hudRx - 5.5,
+              hudRy + 5.5,
+              4,
+              0x090b10,
+              0.92,
+              undefined,
+              true,
+            );
+            drawPrecomputedRingFast(g, hudRx, hudRy, 18, 24, 5, 0x090b10, 0.88);
           }
 
           // Pass-2: bright foregrounds
           drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 1.6, ghostColor, ghostAlpha);
-          g.fillStyle(ghostColor, ghostAlpha);
           g.fillRect(hudRx - 15 - hudKick, hudRy - 0.8, 9, 1.6);
           g.fillRect(hudRx + 6 + hudKick, hudRy - 0.8, 9, 1.6);
           g.fillRect(hudRx - 0.8, hudRy - 15 - hudKick, 1.6, 9);
@@ -41729,7 +41957,18 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
             fillThickLineFast(g, hudRx - 5, hudRy - 5, hudRx + 5, hudRy + 5, 2, lockCrossColor, lockCrossAlpha);
-            fillThickLineFast(g, hudRx + 5, hudRy - 5, hudRx - 5, hudRy + 5, 2, lockCrossColor, lockCrossAlpha);
+            fillThickLineFast(
+              g,
+              hudRx + 5,
+              hudRy - 5,
+              hudRx - 5,
+              hudRy + 5,
+              2,
+              lockCrossColor,
+              lockCrossAlpha,
+              undefined,
+              true,
+            );
           }
         } else {
           // Pass-1: dark backings
