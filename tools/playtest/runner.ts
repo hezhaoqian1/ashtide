@@ -253,10 +253,11 @@ function runGitCapture(
 }
 
 /**
- * [C3-1 / R38-4 / R38-6 / R49-7] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
+ * [C3-1 / R38-4 / R38-6 / R49-7 / R70-1] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
  * provenance (`qaHarnessTreeHash` / `qaHarnessDirty`) in 4 git spawns (down from 9) so QA-only commits
- * never make identical `src/` builds appear to be different game commits, `tsconfig.json` changes are tracked
- * as game provenance, non-ASCII paths are unquoted via `-c core.quotepath=false`, and missing `src/` yields null.
+ * never make identical `src/` builds appear to be different game commits, `tsconfig.json` and `tools/release/`
+ * Phaser Slim runtime changes are tracked as game provenance, non-ASCII paths are unquoted via
+ * `-c core.quotepath=false`, and missing `src/` yields null.
  */
 export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   const rev = runGitCapture(projectRoot, ['rev-parse', '--short', 'HEAD']);
@@ -274,6 +275,7 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
     'package-lock.json',
     'vite.config.ts',
     'tsconfig.json',
+    'tools/release',
   ]);
   const gameEntries = new Map<string, { readonly type: string; readonly sha: string }>();
   if (gameLsTreeRaw !== null && gameLsTreeRaw.length > 0) {
@@ -302,6 +304,10 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
       if (entry && entry.type === 'blob') {
         gameHashParts.push(entry.sha.slice(0, 8));
       }
+    }
+    const releaseEntry = gameEntries.get('tools/release');
+    if (releaseEntry && releaseEntry.type === 'tree') {
+      gameHashParts.push(releaseEntry.sha.slice(0, 8));
     }
     gameTreeHash = gameHashParts.join('-');
   }
@@ -361,6 +367,7 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
       'package-lock.json',
       'vite.config.ts',
       'tsconfig.json',
+      'tools/release/',
       'tools/playtest/',
       ':(exclude)tools/playtest/screens',
     ],
@@ -394,7 +401,9 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
           normalized === 'package.json' ||
           normalized === 'package-lock.json' ||
           normalized === 'vite.config.ts' ||
-          normalized === 'tsconfig.json'
+          normalized === 'tsconfig.json' ||
+          normalized === 'tools/release' ||
+          normalized.startsWith('tools/release/')
         ) {
           gameDirty = true;
         }

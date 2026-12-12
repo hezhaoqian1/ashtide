@@ -191,6 +191,28 @@ function createFakePhaserWebGLText(options?: {
     },
     style: {
       color: '#ffffff',
+      fontSize: '12px',
+      fontStyle: '',
+      fontFamily: 'sans-serif',
+      _font: '12px sans-serif',
+      stroke: '#000000',
+      strokeThickness: 0,
+      backgroundColor: null as string | null,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      shadowColor: '#000000',
+      shadowBlur: 0,
+      shadowStroke: false,
+      shadowFill: false,
+      align: 'left',
+      fixedWidth: 0,
+      fixedHeight: 0,
+      wordWrapWidth: null as number | null,
+      wordWrapUseAdvanced: false,
+      wordWrapCallback: null as unknown,
+      wordWrapCallbackScope: null as unknown,
+      maxLines: 0,
+      rtl: false,
       resolution: options?.resolution ?? 2,
       setColor(c: string) {
         textObj.style.color = c;
@@ -198,6 +220,9 @@ function createFakePhaserWebGLText(options?: {
         return textObj.style;
       },
     },
+    lineSpacing: 0,
+    letterSpacing: 0,
+    padding: { left: 0, right: 0, top: 0, bottom: 0 },
     updateDisplayOrigin() {
       textObj.displayOriginX = textObj.width * textObj.originX;
       textObj.displayOriginY = textObj.height * textObj.originY;
@@ -209,8 +234,11 @@ function createFakePhaserWebGLText(options?: {
       }
       updateTextCalls += 1;
       const res = textObj.style.resolution;
-      textObj.width = Math.max(1, textObj._text.length * 10);
-      textObj.height = 16;
+      const fs = Number.parseFloat(textObj.style.fontSize) || 12;
+      const charW = Math.round((10 * fs) / 12);
+      const lineH = Math.round((16 * fs) / 12);
+      textObj.width = Math.max(1, textObj._text.length * charW + textObj.padding.left + textObj.padding.right);
+      textObj.height = Math.max(1, lineH + textObj.padding.top + textObj.padding.bottom);
       textObj.updateDisplayOrigin();
       const fw = Math.max(1, textObj.width * res);
       const fh = Math.max(1, textObj.height * res);
@@ -218,6 +246,8 @@ function createFakePhaserWebGLText(options?: {
       if (textObj.canvas.width !== fw || textObj.canvas.height !== fh) {
         textObj.canvas.width = fw;
         textObj.canvas.height = fh;
+        frame.source.width = fw;
+        frame.source.height = fh;
         frame.setSize(fw, fh);
       }
       textObj.canvas.lastPaintedText = textObj._text;
@@ -232,6 +262,32 @@ function createFakePhaserWebGLText(options?: {
         textObj.input.hitArea.width = textObj.width;
         textObj.input.hitArea.height = textObj.height;
       }
+      return textObj;
+    },
+    setFontSize(size: string | number) {
+      textObj.style.fontSize = typeof size === 'number' ? `${size}px` : size;
+      textObj.style._font = `${textObj.style.fontStyle} ${textObj.style.fontSize} ${textObj.style.fontFamily}`.trim();
+      textObj.updateText();
+      return textObj;
+    },
+    setStroke(color: string, thickness: number) {
+      textObj.style.stroke = color;
+      textObj.style.strokeThickness = thickness;
+      textObj.updateText();
+      return textObj;
+    },
+    setLetterSpacing(spacing: number) {
+      textObj.letterSpacing = spacing;
+      textObj.updateText();
+      return textObj;
+    },
+    setWordWrapWidth(width: number | null) {
+      textObj.style.wordWrapWidth = width;
+      textObj.updateText();
+      return textObj;
+    },
+    setRTL(value: boolean) {
+      textObj.style.rtl = value;
       return textObj;
     },
     setText(next: string) {
@@ -645,6 +701,217 @@ describe('Commit C2: WebGLTextTextureCache, atomic text+color update, and Damage
       `expected 0 setText misses for hot numbers, log=${JSON.stringify(setTextLog)}`,
     ).toBe(7);
 
+    // [Audit 83c66efb · P1 #1] Mixed tiers: slots 0..2 hold hot-protected 'normal' ('17','24','34'),
+    // slot 3 holds a cold probation 'crit' ('99×4'). When a transient 'normal' merged hit ('142×5') arrives,
+    // SLRU MUST evict cold probation slot 3 (different tier) instead of hot-protected 'normal' slot 0 ('17')!
+    renderer.render([]);
+    renderer.render([
+      {
+        ...makeDamageItem(40, '99×4', 'crit'),
+        fontSizePx: 28,
+        color: '#ffe066',
+      },
+    ]);
+    expect(setTextCalls).toBe(8);
+    renderer.render([]);
+    renderer.render([makeDamageItem(41, '142×5', 'normal')]);
+    expect(setTextCalls).toBe(9);
+    renderer.render([
+      makeDamageItem(42, '17', 'normal'),
+      makeDamageItem(43, '24', 'normal'),
+      makeDamageItem(44, '34', 'normal'),
+    ]);
+    expect(
+      setTextCalls,
+      `expected 0 setText misses after mixed-tier eviction, log=${JSON.stringify(setTextLog)}`,
+    ).toBe(9);
+
     renderer.destroy();
+  });
+
+  it('[Audit b934d508 · P1 #1] PhaserDamageNumberRenderer.acquireMainSlot prioritizes blank emptyFreeIdx ahead of populated probationStyleMatchIdx for crit/armored tiers', () => {
+    let setTextCalls = 0;
+    const setTextLog: string[] = [];
+    const stubScene = {
+      add: {
+        graphics: () => ({
+          clear() { return this; },
+          fillStyle() { return this; },
+          fillRect() { return this; },
+          fillTriangle() { return this; },
+          lineStyle() { return this; },
+          beginPath() { return this; },
+          moveTo() { return this; },
+          lineTo() { return this; },
+          closePath() { return this; },
+          strokePath() { return this; },
+          setDepth() { return this; },
+          destroy() {},
+        }),
+        text: (_x: number, _y: number, initText: string, initStyle: { fontSize?: string; resolution?: number }) => {
+          const obj = {
+            text: initText,
+            style: {
+              resolution: initStyle.resolution ?? 2,
+              fontSize: initStyle.fontSize ?? '26px',
+              metrics: { ascent: 20, descent: 6, fontSize: 26 },
+              getTextMetrics: () => obj.style.metrics,
+              setStyle: () => {},
+            },
+            setOrigin: () => obj,
+            setDepth: () => obj,
+            setVisible: () => obj,
+            setPosition: () => obj,
+            setRotation: () => obj,
+            setScale: () => obj,
+            setAlpha: () => obj,
+            setResolution: () => obj,
+            setText(next: string) {
+              setTextCalls += 1;
+              setTextLog.push(next);
+              obj.text = next;
+              return obj;
+            },
+            destroy: () => {},
+          };
+          return obj;
+        },
+      },
+    };
+
+    const renderer = new PhaserDamageNumberRenderer(
+      stubScene as unknown as Phaser.Scene,
+      8,
+      2,
+      4,
+    );
+
+    const crit68 = { ...makeDamageItem(1, '68', 'crit'), fontSizePx: 28, color: '#ffe066' };
+    const crit96 = { ...makeDamageItem(2, '96', 'crit'), fontSizePx: 28, color: '#ffe066' };
+
+    // Frame 1: crit '68' claims blank slot 0 (slots 1..3 remain empty)
+    renderer.render([crit68]);
+    expect(setTextCalls).toBe(1);
+    renderer.render([]);
+
+    // Frame 3: crit '96' MUST claim blank slot 1 via emptyFreeIdx instead of overwriting populated slot 0!
+    renderer.render([crit96]);
+    expect(setTextCalls).toBe(2);
+    renderer.render([]);
+
+    // Frame 5: crit '68' MUST hit slot 0 (0 new setText calls!) and crit '96' MUST hit slot 1!
+    renderer.render([{ ...crit68, id: 3 }]);
+    renderer.render([]);
+    renderer.render([{ ...crit96, id: 4 }]);
+    expect(
+      setTextCalls,
+      `expected alternating crit numbers to populate blank slots instead of thrashing slot 0, log=${JSON.stringify(setTextLog)}`,
+    ).toBe(2);
+
+    renderer.destroy();
+  });
+
+  it('[Audit b934d508 · P1 #2, P1 #3, P2 #2] WebGLTextTextureCache re-syncs stale canvas on clear(), detects external setFontSize/setStroke mutations, and rolls back maxEntries===1 post-upload throw cleanly', () => {
+    // 1. P1 #2: clear() after a size-shrinking cache hit MUST re-sync label.canvas & frame so
+    //    both subsequent restorewebgl AND same-canvas-size setText() render crisp, non-squashed pixels!
+    {
+      const fake = createFakePhaserWebGLText({ resolution: 2 });
+      const cache = new WebGLTextTextureCache(4);
+      cache.apply(fake.label, '▲', '#fbbf24'); // 1 char -> 20x32 (tex1)
+      cache.apply(fake.label, '▼ 散热', '#60a5fa'); // 4 chars -> 80x32 (tex2; canvas is now 80x32 '▼ 散热')
+      expect(cache.apply(fake.label, '▲', '#fbbf24')).toBe(true); // cache HIT: frame=20x32, canvas still 80x32 '▼ 散热'
+      expect(fake.raw.canvas.width).toBe(80);
+      expect(fake.raw.frame.width).toBe(20);
+
+      cache.clear();
+      expect(fake.raw.canvas.lastPaintedText).toBe('▲');
+      expect(fake.raw.canvas.lastPaintedColor).toBe('#fbbf24');
+      expect(fake.raw.canvas.width).toBe(20);
+      expect(fake.raw.frame.width).toBe(20);
+
+      // Post-clear restorewebgl MUST NOT upload stale '▼ 散热' pixels!
+      if (isFakeWebGLRenderer(fake.renderer)) {
+        fake.renderer.emitRestoreWebGL();
+      }
+      expect(fake.raw.frame.glTexture?.lastText).toBe('▲');
+      expect(fake.raw.frame.width).toBe(20);
+
+      // Post-clear direct setText() matching earlier 4-char width MUST resize frame to 80 (not stay squashed at 20!)
+      fake.label.setText('▲ 过热');
+      expect(fake.raw.canvas.width).toBe(80);
+      expect(fake.raw.frame.width).toBe(80);
+    }
+
+    // 2. P1 #3: External setFontSize / setStroke mutation mutates active glTexture in-place without
+    //    swapping webGLTexture handle; cache MUST invalidate instead of serving stale 12px or squashing frame!
+    {
+      const fake = createFakePhaserWebGLText({ resolution: 2 });
+      const cache = new WebGLTextTextureCache(4);
+      cache.apply(fake.label, 'A', '#ffffff'); // 12px -> frameWidth=20 (texA)
+      cache.apply(fake.label, 'BB', '#ffffff'); // 12px -> frameWidth=40 (texB, active)
+      const texA = fake.createdTextures[0]!;
+      expect(cache.size).toBe(2);
+
+      // External mutation at 24px -> updates texB in-place to frameWidth=80 without changing webGLTexture handle
+      fake.raw.setFontSize('24px');
+      expect(fake.raw.frame.width).toBe(80);
+
+      // Next apply('A') MUST NOT serve stale 12px texA!
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(false);
+      expect(texA.destroyed).toBe(true);
+      expect(fake.raw.frame.width).toBe(40); // 1 char at 24px -> 20 logical * 2 res = 40
+
+      // Next apply('BB') MUST NOT squash frame back to 40 — must stay 80 at 24px!
+      expect(cache.apply(fake.label, 'BB', '#ffffff')).toBe(false);
+      expect(fake.raw.frame.width).toBe(80);
+
+      // External setStroke mutation must also invalidate cache
+      fake.raw.setStroke('#ff0000', 4);
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(false);
+      // 1-char active entry ('A') + external setLetterSpacing / setWordWrapWidth / setRTL (dims unchanged for 1-char!)
+      // MUST STILL invalidate cache so cached multi-char 'BB' never serves a stale texture!
+      expect(cache.apply(fake.label, 'BB', '#ffffff')).toBe(false);
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(true);
+      fake.raw.setLetterSpacing(4);
+      expect(cache.apply(fake.label, 'BB', '#ffffff')).toBe(false);
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(false);
+      fake.raw.setWordWrapWidth(120);
+      expect(cache.apply(fake.label, 'BB', '#ffffff')).toBe(false);
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(false);
+      fake.raw.setRTL(true);
+      expect(cache.apply(fake.label, 'BB', '#ffffff')).toBe(false);
+      cache.clear();
+    }
+
+    // 3. P2 #2: WebGLTextTextureCache(1) post-upload throw MUST preserve BOTH prior texZ pixels AND geometry!
+    {
+      const fake = createFakePhaserWebGLText({ resolution: 2 });
+      const cache = new WebGLTextTextureCache(1);
+      cache.apply(fake.label, 'Z', '#333333'); // width=10, frameWidth=20
+      const texZ = fake.raw.frame.glTexture!;
+      expect(texZ.lastText).toBe('Z');
+      expect(fake.raw.frame.width).toBe(20);
+      expect(fake.raw.width).toBe(10);
+
+      fake.setThrowAfterUpload(true);
+      expect(() => cache.apply(fake.label, 'BOOM2', '#ff0000')).toThrow(
+        'simulated post-upload updateText failure',
+      );
+      fake.setThrowAfterUpload(false);
+
+      // Text, color, GPU texture pixels, and frame/logical geometry MUST ALL roll back atomically to 'Z'!
+      expect(fake.raw.text).toBe('Z');
+      expect(fake.raw.style.color).toBe('#333333');
+      expect(fake.raw.frame.glTexture).toBe(texZ);
+      expect(texZ.destroyed).toBe(false);
+      expect(texZ.lastText).toBe('Z');
+      expect(texZ.lastColor).toBe('#333333');
+      expect(fake.raw.frame.width).toBe(20);
+      expect(fake.raw.width).toBe(10);
+      // Any temporary texture allocated during the failed miss must have been deleted (0 leaks)
+      const liveTextures = fake.createdTextures.filter((t) => !t.destroyed);
+      expect(liveTextures).toEqual([texZ]);
+      cache.clear();
+    }
   });
 });

@@ -648,26 +648,37 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(sameHit && sameHit.type === 'hit' ? sameHit.damage : 0).toBeCloseTo(40, 1);
     expect(farHit && farHit.type === 'hit' ? farHit.damage : 0).toBeCloseTo(50, 1);
 
-    // tidereel outbound + return leg carry distinct pass keys so return pass stretches a filament
+    // tidereel return pass that is the first hit of Volley 1 still anchors and stretches a filament to Volley 2 (without 1-shot self-link!)
     const reelState = createCombatState(4109, 'tidereel');
     expect(applyUpgradeCard(reelState, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
     reelState.turret.spec = { ...reelState.turret.spec, damage: 40, critChance: 0, spreadRad: 0, knockback: 0 };
-    const outMob = injectAsher(reelState, { x: 270, y: 520, hp: 25, maxHp: 25, armor: 0, speed: 0, vy: 0, radius: 20 });
     let injectedReturnMob = false;
+    let firedVolley2 = false;
     let sawReelFilament = false;
-    for (let t = 0; t < 180; t += 1) {
-      const rEvs = stepSim(reelState, { holdFire: t === 0, aimX: outMob.x, aimY: outMob.y, throttleTier: 1 });
+    for (let t = 0; t < 240; t += 1) {
       const blade = reelState.projectiles[0];
       if (!injectedReturnMob && blade && blade.bladePhase === 'return') {
         injectAsher(reelState, { x: 270, y: 630, hp: 600, maxHp: 600, armor: 0, speed: 0, vy: 0, radius: 22 });
         injectedReturnMob = true;
       }
+      const shouldFireV2 = injectedReturnMob && !firedVolley2 && (reelState.expansionMods?.filamentLastVolleyId ?? 0) > 0 && reelState.turret.fireCooldown <= 0;
+      if (shouldFireV2) {
+        injectAsher(reelState, { x: 350, y: 540, hp: 600, maxHp: 600, armor: 0, speed: 0, vy: 0, radius: 22 });
+        firedVolley2 = true;
+      }
+      const rEvs = stepSim(reelState, {
+        holdFire: t === 0 || shouldFireV2,
+        aimX: shouldFireV2 ? 350 : 270,
+        aimY: shouldFireV2 ? 540 : 480,
+        throttleTier: 1,
+      });
       if (rEvs.some((e) => e.type === 'filament_spawn')) {
         sawReelFilament = true;
         break;
       }
     }
     expect(injectedReturnMob).toBe(true);
+    expect(firedVolley2).toBe(true);
     expect(sawReelFilament).toBe(true);
 
     // #45 contagion spreads #47 filamentSlowTicksLeft on kill
@@ -841,9 +852,10 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     stepMany(sWithWind, 60);
     expect(500 - m2.hp).toBeCloseTo(500 - m1.hp, 1);
 
-    // #7 [P2]: #34 exclusiveGroup='corridor_geometry', #54 symmetric #51 conflict, #41 Boss cap copy
+    // #7 [P2] / [Sys-0924 #3]: #34 drops corridor_geometry (allows #01+#34) while keeping #18 conflict, #54 symmetric #51 conflict, #41 Boss cap copy
     const card34 = BATCH4A1_CARD_BY_ID['tide-rail-corridor-protocol']!;
-    expect(card34.draftPolicy.exclusiveGroup).toBe('corridor_geometry');
+    expect(card34.draftPolicy.exclusiveGroup).toBeUndefined();
+    expect(card34.draftPolicy.conflictsWithCardIds).toContain('tide-narrow-choke');
     const card54 = BATCH4B1_CARD_BY_ID['survival-thermal-shield-capacitor']!;
     expect(card54.draftPolicy.conflictsWithCardIds).toContain('survival-slag-plate-converter');
     const card41 = BATCH4B1_CARD_BY_ID['tide-volatile-ashfall']!;
@@ -1148,5 +1160,183 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     s54.expansionMods!.thermalShieldCancelsUsedInTide = 2;
     const buyoutRes = resolveThermalShieldOverheatBuyoutExpansion(s54);
     expect(buyoutRes.cancelled, '#54 +Infinity maxCancelsPerTide must fall back to finite cap (2) and NOT bypass 2/tide limit').toBe(false);
+  });
+
+  it('[Sys-0924 #1/#2/#3] #58 scales overheatCoolRate & conflicts #04, #51 locks cryo-redline & conflicts #26, #34 co-drafts #01, and #54/#58/#51 list full conflict names', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+
+    // #1 [P0/P1]: #58 scales overheatCoolRate proportionally with maxHeat across all 6 turrets (0% free overheat lock reduction) & conflicts with #04
+    for (const tid of ['ridgebreaker', 'ashrain', 'cinderlob', 'mawbore', 'ashlance', 'tidereel'] as const) {
+      const s58 = createCombatState(4501, tid);
+      s58.tide = 5;
+      const baseRatio = s58.turret.spec.maxHeat / s58.turret.spec.overheatCoolRate;
+      expect(applyUpgradeCard(s58, 'chassis-thermal-sink-tower', fullPool)).toBe(true);
+      const afterRatio = s58.turret.spec.maxHeat / s58.turret.spec.overheatCoolRate;
+      expect(afterRatio, `${tid} #58 overheat lock ratio must remain unchanged`).toBeCloseTo(baseRatio, 3);
+      expect(applyUpgradeCard(s58, 'chassis-overheat-blast', fullPool)).toBe(false);
+    }
+    const card58 = BATCH4B2_EXPANSION_CARDS.find((c) => c.id === 'chassis-thermal-sink-tower')!;
+    const meta58 = getCardVisualMeta(card58.id)!;
+    expect(card58.draftPolicy.conflictsWithCardIds).toContain('chassis-overheat-blast');
+    expect(card58.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta58.detailSummary.length).toBeLessThanOrEqual(165);
+    for (const name of ['逆温淬冷芯', '熔芯泄爆']) {
+      expect(card58.ruleHook.ruleChangeSummary).toContain(name);
+      expect(meta58.detailSummary).toContain(name);
+    }
+
+    // #2 [P1]: #51 conflicts with #26 AND suppresses >1x shielded cooling inside #26 cryo redline; drops redundant 濒死 phrase
+    const s51 = createCombatState(4502, 'ridgebreaker');
+    s51.tide = 5;
+    expect(applyUpgradeCard(s51, 'survival-slag-plate-converter', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s51, 'chassis-cryo-inversion-core', fullPool)).toBe(false);
+    // Synthetic defense-in-depth: even if #26 flags are present on #51 state, cryo redline [10%, 35%] suppresses shieldedCoolMultiplier > 1
+    s51.expansionMods!.hasCryoInversion = true;
+    s51.turret.redlineMinRatio = 0.1;
+    s51.turret.redlineMaxRatio = 0.35;
+    s51.cardMods.ventBarrierMax = 80;
+    s51.cardMods.ventBarrierHp = 50;
+    const cryoHeat = s51.turret.spec.maxHeat * 0.22;
+    s51.turret.heat = cryoHeat;
+    stepSim(s51, IDLE_INPUT);
+    expect(cryoHeat - s51.turret.heat).toBeCloseTo(s51.turret.spec.coolRate / 60, 4);
+    const card51 = BATCH4A1_CARD_BY_ID['survival-slag-plate-converter']!;
+    const meta51 = getCardVisualMeta(card51.id)!;
+    expect(card51.draftPolicy.conflictsWithCardIds).toContain('chassis-cryo-inversion-core');
+    expect(card51.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta51.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card51.ruleHook.ruleChangeSummary).not.toContain('计入濒死有效生命');
+    expect(meta51.detailSummary).not.toContain('计入濒死有效生命');
+    for (const name of ['紧急泄压罩', '蓄盾重轰', '破罩反震壁', '吸热稳盾槽', '焊修机蜂坞', '濒死狂振', '逆温淬冷芯']) {
+      expect(card51.ruleHook.ruleChangeSummary).toContain(name);
+      expect(meta51.detailSummary).toContain(name);
+    }
+
+    // #3 [P1/P2]: #34 allows #01 trifurcate co-draft while blocking #18 narrow-choke; #54 lists all 8 full conflict names
+    const s34 = createCombatState(4503, 'ridgebreaker');
+    s34.tide = 5;
+    expect(applyUpgradeCard(s34, 'ballistics-trifurcate-prism', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s34, 'tide-rail-corridor-protocol', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s34, 'tide-narrow-choke', fullPool)).toBe(false);
+
+    const card54 = BATCH4B1_CARD_BY_ID['survival-thermal-shield-capacitor']!;
+    const meta54 = getCardVisualMeta(card54.id)!;
+    expect(card54.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta54.detailSummary.length).toBeLessThanOrEqual(165);
+    for (const name of ['熔芯泄爆', '紧急泄压罩', '窑压蓄爆膛', '蓄盾重轰', '破罩反震壁', '焊修机蜂坞', '熔壳铸盾炉', '逆温淬冷芯']) {
+      expect(card54.ruleHook.ruleChangeSummary, `#54 ruleChangeSummary missing ${name}`).toContain(name);
+      expect(meta54.detailSummary, `#54 detailSummary missing ${name}`).toContain(name);
+    }
+  });
+
+  it('[f284f719-R4 #1 P0] #54 + #02 share one unified overheat lock-cut ledger (cannot stack up to 82.5% past 50%/65% caps)', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    const runStackCase = (barrierHp: number, cancelsUsed: number) => {
+      const s = createCombatState(4601, 'ridgebreaker');
+      s.tide = 5;
+      expect(applyUpgradeCard(s, 'survival-thermal-shield-capacitor', fullPool)).toBe(true);
+      expect(applyUpgradeCard(s, 'chassis-kill-vent', fullPool)).toBe(true);
+      s.expansionMods!.thermalShieldCancelsUsedInTide = cancelsUsed;
+      s.cardMods.ventBarrierMax = 80;
+      s.cardMods.ventBarrierHp = barrierHp;
+      s.turret.heat = s.turret.spec.maxHeat - 1;
+      const expectedTotalLockSec =
+        (s.turret.spec.maxHeat * (1 - s.turret.spec.overheatUnlockRatio)) / s.turret.spec.overheatCoolRate;
+      const enterEvs = stepSim(s, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
+      expect(s.turret.overheated).toBe(true);
+      const capEv = enterEvs.find((e) => e.type === 'thermal_shield_capacitor');
+      expect(capEv && capEv.type === 'thermal_shield_capacitor' ? capEv.cancelledOverheat : true).toBe(false);
+      // Ledger invariant: initial lock stays at full un-shaved duration, and #54 cut is charged to overheatCycleLockCutUsedSec!
+      expect(s.turret.overheatCycleInitialLockSec).toBeCloseTo(expectedTotalLockSec, 3);
+      expect(s.turret.overheatCycleLockCutUsedSec ?? 0).toBeGreaterThan(1.0);
+      // Trigger 4 residual burn-zone kills while overheated so #02 fires 4 times
+      s.burnZones.push({ id: 9901, x: 250, y: 400, radius: 200, dps: 500, remainingTicks: 60, maxTicks: 60, createdAtTick: -10 });
+      for (let i = 0; i < 4; i += 1) {
+        injectAsher(s, { x: 200 + i * 35, y: 400, hp: 1, maxHp: 100, speed: 0, vy: 0 });
+      }
+      stepSim(s, IDLE_INPUT);
+      // Combined cut ratio charged to the unified ledger must NOT exceed max(50% #02 cap, #54 partial cut <= 65%)
+      const usedRatio = (s.turret.overheatCycleLockCutUsedSec ?? 0) / expectedTotalLockSec;
+      return { usedRatio, initialLockSec: s.turret.overheatCycleInitialLockSec ?? 0 };
+    };
+    // Case A: 39 barrier (< 40 cancel threshold): #54 shaves 32.2%, #02 may top up only to unified 50% cap (NOT 66.1%!)
+    const caseA = runStackCase(39, 0);
+    expect(caseA.usedRatio).toBeLessThanOrEqual(0.501);
+    // Case B: 60 barrier after 2/2 cancels spent: #54 shaves 49.5%, #02 may top up only 0.5% to 50% cap (NOT 74.8%!)
+    const caseB = runStackCase(60, 2);
+    expect(caseB.usedRatio).toBeLessThanOrEqual(0.501);
+  });
+
+  it('[f284f719-R4 #2 P1] #47 keys strictly by volleyId so tidereel return pass never self-penalizes -20% on Shot 1 or spawns a 1-shot filament', () => {
+    // Repro A: Single shot at Boss — BOTH outbound and return pass must deal 1.0x (no -20% self-sabotage!)
+    const sA = createCombatState(4602, 'tidereel');
+    expect(applyUpgradeCard(sA, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    sA.turret.spec = { ...sA.turret.spec, damage: 100, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    const boss = injectAsher(sA, { x: TURRET_X, y: 420, hp: 5000, maxHp: 5000, armor: 0, speed: 0, vy: 0, radius: 34, isBoss: true, entranceComplete: true });
+    const hits: number[] = [];
+    for (let t = 0; t < 180; t += 1) {
+      const evs = stepSim(sA, { aimX: boss.x, aimY: boss.y, holdFire: t === 0, throttleTier: 1 });
+      for (const e of evs) {
+        if (e.type === 'hit' && e.targetId === boss.id) hits.push(e.damage);
+      }
+      if (hits.length >= 2) break;
+    }
+    expect(hits.length).toBeGreaterThanOrEqual(2);
+    expect(hits[0]).toBeCloseTo(100, 1);
+    expect(hits[1], 'tidereel Shot 1 return pass must keep full 1.4x (140) and NOT self-penalize to 0.80x (112)').toBeCloseTo(140, 1);
+
+    // Repro B: Single shot hitting Enemy A outbound and Enemy B on return (110px apart) must NOT spawn a 1-shot filament!
+    const sB = createCombatState(4603, 'tidereel');
+    expect(applyUpgradeCard(sB, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    sB.turret.spec = { ...sB.turret.spec, damage: 40, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    const mobA = injectAsher(sB, { x: TURRET_X, y: 520, hp: 25, maxHp: 25, armor: 0, speed: 0, vy: 0, radius: 20 });
+    let injectedReturnMob = false;
+    let oneShotFilaments = 0;
+    for (let t = 0; t < 180; t += 1) {
+      const evs = stepSim(sB, { aimX: mobA.x, aimY: mobA.y, holdFire: t === 0, throttleTier: 1 });
+      const blade = sB.projectiles[0];
+      if (!injectedReturnMob && blade && blade.bladePhase === 'return') {
+        injectAsher(sB, { x: TURRET_X, y: 630, hp: 600, maxHp: 600, armor: 0, speed: 0, vy: 0, radius: 22 });
+        injectedReturnMob = true;
+      }
+      oneShotFilaments += evs.filter((e) => e.type === 'filament_spawn').length;
+    }
+    expect(injectedReturnMob).toBe(true);
+    expect(oneShotFilaments, 'single tidereel shot must NEVER spawn a filament between its own outbound & return passes').toBe(0);
+  });
+
+  it('[f284f719-R4 #3 P1] #57 slag-mine-stake never evicts #58 thermal-sink-towers or #56 arc-pylons when highway deployables are full', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    const s = createCombatState(4604, 'ridgebreaker');
+    s.tide = 5;
+    expect(applyUpgradeCard(s, 'tide-gravity-barricade-rig', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s, 'chassis-thermal-sink-tower', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-arc-pylon-beacon', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-slag-mine-stake', fullPool)).toBe(true);
+    // Fill all 6 highway slots: 2 barricades + 2 thermal sink towers + 2 arc pylons (0 stakes)
+    expect(s.deployables.filter((d) => d.kind === 'gravity_barricade').length).toBe(2);
+    s.deployables.push(
+      { id: 9701, kind: 'thermal_sink_tower', x: 180, y: 380, radius: 16, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 1, side: 0 },
+      { id: 9702, kind: 'thermal_sink_tower', x: 360, y: 380, radius: 16, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 2, side: 0 },
+      { id: 9703, kind: 'arc_pylon', x: 200, y: 460, radius: 18, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 90, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 3, side: 0 },
+      { id: 9704, kind: 'arc_pylon', x: 340, y: 460, radius: 18, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 90, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 4, side: 0 },
+    );
+    // Fire past #57's 3.5s spawn timer while keeping heat low so #58 doesn't spawn
+    for (let t = 0; t < 260; t += 1) {
+      s.turret.heat = 0;
+      stepSim(s, { aimX: TURRET_X, aimY: 360, holdFire: t % 15 === 0, throttleTier: 1 });
+    }
+    expect(s.deployables.filter((d) => d.kind === 'thermal_sink_tower').length).toBe(2);
+    expect(s.deployables.filter((d) => d.kind === 'arc_pylon').length).toBe(2);
+    expect(s.deployables.filter((d) => d.kind === 'slag_mine_stake').length).toBe(0);
+  });
+
+  it('[f284f719-R4 #4 P2] #54 thermal-shield-capacitor hover detailSummary restores 盾计濒死有效生命 within 165-char cap', () => {
+    const meta54 = getCardVisualMeta('survival-thermal-shield-capacitor')!;
+    expect(meta54.detailSummary).toContain('濒死');
+    expect(meta54.detailSummary.length).toBeLessThanOrEqual(165);
+    for (const name of ['熔芯泄爆', '紧急泄压罩', '窑压蓄爆膛', '蓄盾重轰', '破罩反震壁', '焊修机蜂坞', '熔壳铸盾炉', '逆温淬冷芯']) {
+      expect(meta54.detailSummary).toContain(name);
+    }
   });
 });

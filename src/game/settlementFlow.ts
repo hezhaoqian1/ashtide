@@ -1,5 +1,5 @@
 import { EXPANSION_ASHLING_BY_ID } from '../data/ashlingsExpansion.ts';
-import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import { getAnyKnownCardDef } from '../data/cardsExpansion.ts';
 import { ASHLING_BY_ID } from '../data/enemies.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -357,7 +357,7 @@ export function buildSettlementRunRecap(input: SettlementRunRecapInput): Settlem
   if (Array.isArray(input.appliedCardIds)) {
     for (let i = 0; i < input.appliedCardIds.length; i += 1) {
       const cardId = input.appliedCardIds[i];
-      if (typeof cardId !== 'string' || !hasOwn(ALL_CARD_BY_ID, cardId)) {
+      if (typeof cardId !== 'string' || getAnyKnownCardDef(cardId) === undefined) {
         continue;
       }
       totalCardCount += 1;
@@ -374,7 +374,11 @@ export function buildSettlementRunRecap(input: SettlementRunRecapInput): Settlem
   const cardLabels: string[] = [];
   for (let i = 0; i < orderedCardIds.length; i += 1) {
     const cardId = orderedCardIds[i]!;
-    const name = ALL_CARD_BY_ID[cardId]!.name;
+    const cardDef = getAnyKnownCardDef(cardId);
+    if (cardDef === undefined) {
+      continue;
+    }
+    const name = cardDef.name;
     const count = cardCounts.get(cardId) ?? 1;
     cardLabels.push(count > 1 ? `${name}×${count}` : name);
   }

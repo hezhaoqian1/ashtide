@@ -1906,10 +1906,12 @@ function selectPrimaryTarget(
     };
   }
 
-  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #24 furnace armed cluster, #30 vacuum lane, #44 capacitor weave, #28 skewer)
+  // [Q10O] Priority 4a: #37 Scorch Fuel-Air — actively detonate armed burn zones without blocking on distant sprinters (y < 600);
+  // strictly scoped to hasScorchFuelAir so all other cards retain zero bot-policy drift.
   if (
+    em?.hasScorchFuelAir === true &&
     bestSpitter === null &&
-    bestSprinter === null &&
+    (bestSprinter === null || bestSprinter.y < 600) &&
     (closestThreat === null || closestThreat.y < 600)
   ) {
     const fuelAirTarget = findArmedBurnZoneTarget(state);
@@ -1921,7 +1923,14 @@ function selectPrimaryTarget(
         blockDeployableOverride: false,
       };
     }
+  }
 
+  // Priority 4: High-impact card tactical targets (#43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #24 furnace armed cluster, #30 vacuum lane, #44 capacitor weave, #28 skewer)
+  if (
+    bestSpitter === null &&
+    bestSprinter === null &&
+    (closestThreat === null || closestThreat.y < 600)
+  ) {
     const shackleTarget = findPainShackleTarget(state);
     if (shackleTarget !== null) {
       return {

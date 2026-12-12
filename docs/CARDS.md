@@ -178,9 +178,9 @@
 
 #### #30 `ballistics-vacuum-slipstream` — 穿幕真空槽 ★ Batch 2B
 - **基础属性**：`category: ballistics` ｜ `archetype: pierce` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker']` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2B（已实装）`
-- **它改变什么（25字）**：2穿开槽聚怪，槽内贯穿与执潮+16%伤；零击退增热
-- **核心规则与精确数值**：单发非跳弹弹体在同一次飞行（含 `tidereel` 去回程跨段按敌方 ID 去重）累计命中 ≥ 2 名不同灰者或命中执潮者时，沿其弹道段（最小保底延伸 180px）撕开持续 1.80 秒（108 ticks）、宽 96 路距的「负压真空槽」（同屏上限 3 条，超出覆盖最旧）：每帧将槽内 `y > TOP_ENGAGE_Y` 推进中（`vy > 0` 且未麻痹）的非执潮者（跳过停驻远吐、贴墙近战与 `#44` 麻痹目标防横向叠怪）按 124 路距/秒（`1.55 px/tick × (1 - 0.5 × kbResist)`，严守公路边界与 Commit B v11 `preMoveXScratch` 4px 横移上限）横向牵引向弹道中轴；槽内执潮者及已贯穿目标（`piercedCount >= 1`）所受非跳弹主炮直伤 +16%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。
-- **打法转向**：打造自循环「排队串烧机」——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成笔直长龙，下一发顺着同一根中轴线一穿到底并重创槽内执潮者。
+- **它改变什么（25字）**：2穿开槽聚怪，槽内贯穿与执潮+24%伤；零击退增热
+- **核心规则与精确数值**：单发非跳弹弹体在同一次飞行（含 `tidereel` 去回程跨段按敌方 ID 去重）累计命中 ≥ 2 名不同灰者或命中执潮者时，沿其弹道段（最小保底延伸 180px）撕开持续 2.60 秒（156 ticks）、宽 96 路距的「负压真空槽」（同屏上限 3 条，超出覆盖最旧）：每帧将槽内 `y > TOP_ENGAGE_Y` 推进中（`vy > 0` 且未麻痹）的非执潮者（跳过停驻远吐、贴墙近战与 `#44` 麻痹目标防横向叠怪）按 124 路距/秒（`1.55 px/tick × (1 - 0.5 × kbResist)`，严守公路边界与 Commit B v11 `preMoveXScratch` 4px 横移上限）横向牵引向弹道中轴；槽内执潮者及已贯穿目标（`piercedCount >= 1`）所受非跳弹主炮直伤 +24%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。
+- **打法转向**：打造自循环「排队串烧机」——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成笔直长龙，下一发顺着同一根中轴线一穿到底享 +24% 增伤并重创槽内执潮者。
 - **硬代价**：彻底丧失正向击退救场能力且单发多吃 12% 产热，且无法牵引已停驻的远吐灰者。
 
 #### #31 `ballistics-casing-bypass` — 破壳穿芯弹 ★ Batch 2A
@@ -205,9 +205,9 @@
 - **硬代价**：初始少 1 层贯穿且所有非末段命中暴击率减半，若末段命中未能击杀目标或被塔盾阻穿便立即耗尽弹体失去返穿滚雪球。
 
 #### #34 `tide-rail-corridor-protocol` — 铁轨双渠令
-- **基础属性**：`category: tide` ｜ `archetype: pierce` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: corridor_geometry` ｜ `conflictsWithCardIds: ['tide-narrow-choke']` ｜ `批次: Batch 4（已实装待合池）`
+- **基础属性**：`category: tide` ｜ `archetype: pierce` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['tide-narrow-choke']` ｜ `批次: Batch 4（已实装待合池）`
 - **它改变什么（25字）**：灰者强制沿左右窄铁轨纵列推进，双轨并进互授12%减伤
-- **核心规则与精确数值**：普通灰者刷怪横向压缩至 `x = 175 ± 12` 与 `x = 365 ± 12` 两条紧束铁轨纵列（与 `#18 断桥窄道` 同属 `corridor_geometry` 互斥）；但只要左右双轨纵向相距 ≤ 48 路距的同深度区间内均存在存活非执潮灰者（需真实双轨横向间距 ≥ 60 px），双方互授 12% 减伤（执潮者不享），单侧击穿即可解除互护。
+- **核心规则与精确数值**：普通灰者刷怪横向压缩至 `x = 175 ± 12` 与 `x = 365 ± 12` 两条紧束铁轨纵列（与 `#18 断桥窄道` 互斥，可与 `#01 三棱折裂` 同抽）；但只要左右双轨纵向相距 ≤ 48 路距的同深度区间内均存在存活非执潮灰者（需真实双轨横向间距 ≥ 60 px），双方互授 12% 减伤（执潮者不享），单侧击穿即可解除互护。
 - **打法转向**：把无序公路战改写成左右铁轨破阵——集中深穿先把单侧紧束铁轨一整段清零破除互护，再切另一轨享满伤连穿。
 - **硬代价**：若火力平均分散导致两列并肩推进，全潮非执潮灰者常驻 12% 互护减伤，输出会被明显拖垮。
 
@@ -234,7 +234,7 @@
 #### #37 `ballistics-scorch-fuel-air` — 焦域油气爆 ★ Batch 2A
 - **基础属性**：`category: ballistics` ｜ `archetype: blast` ｜ `rarity: rare` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `requiresBurnSource: true` ｜ `exclusiveGroup: 无` ｜ `批次: Batch 2A（已实装）`
 - **它改变什么（26字）**：命中焦区引爆油气并吞噬，迫炮引爆不留新火，产热+8%
-- **核心规则与精确数值**：仅在具备焦区来源（炮台固有 `burnDurationSec > 0` 如 `cinderlob`，或已持有 `#36 埋信引燃栓` / `#57 震雷地桩`）时进入抽牌池（彻底杜绝无焦区废卡陷阱）。当主炮非哨炮、非跳弹直击/回旋命中处于已预热 ≥ 0.25 秒（15 ticks，防同帧自爆）焦区（`BurnZone`）内的灰者，或余烬迫炮新落点覆盖已预热焦区时，立即确定性引爆最旧（`id` 最小）一片重叠焦区并吞噬移除（**迫炮引爆焦区时不留新火区**；单次命中/起爆至多 1 爆、同帧上限 2 爆、同目标 0.25 秒受爆间隔）：以 `min(焦区半径 × 1.45, 165 px)` 炸出 `min(焦区剩余总灼烧伤 × 3.00 + min(62 × flatFrac, 剩余总灼烧伤 × capMult), min(175, max(95, 整轮基伤 × 2.0))) × (1 + 整备增伤)` 爆破伤害（非迫炮 `flatFrac = 余时比例, capMult = 2.5` 防 1 帧残火炸满额；`delayed_mortar` 迫炮保底 `flatFrac = max(0.70, 余时比例), capMult = 8.0` 确保 0.86s–1.33s 二发稳健净收益；基础伤上限 95–175 且随整备增伤缩放，50% 破甲、非暴击、`shrapnelDepth = 2`）；全局主炮单发产热 +8%（×1.08），迫炮常态主爆半径微降至 `0.95x`（满足系统组 `validate.ts <= 0.95` 守卫）。
+- **核心规则与精确数值**：仅在具备焦区来源（炮台固有 `burnDurationSec > 0` 如 `cinderlob`，或已持有 `#36 埋信引燃栓` / `#57 震雷地桩`）时进入抽牌池（彻底杜绝无焦区废卡陷阱）。当主炮非哨炮、非跳弹直击/回旋命中处于已预热 ≥ 0.25 秒（15 ticks，防同帧自爆）焦区（`BurnZone`）内的灰者，或余烬迫炮新落点覆盖已预热焦区时，立即确定性引爆最旧（`id` 最小）一片重叠焦区并吞噬移除（**迫炮引爆焦区时不留新火区**；单次命中/起爆至多 1 爆、同帧上限 2 爆、同目标 0.25 秒受爆间隔）：以 `min(焦区半径 × 1.45, 165 px)` 炸出 `min(焦区剩余总灼烧伤 × 3.00 + min(73 × flatFrac, 剩余总灼烧伤 × capMult), min(200, max(95, 整轮基伤 × 2.4))) × (1 + 整备增伤)` 爆破伤害（非迫炮 `flatFrac = 余时比例, capMult = 2.5` 防 1 帧残火炸满额；`delayed_mortar` 迫炮保底 `flatFrac = max(0.70, 余时比例), capMult = 8.0` 确保 0.86s–1.33s 二发稳健净收益；基础伤上限 95–200 且随整备增伤缩放，60% 破甲、非暴击、`shrapnelDepth = 2`）；全局主炮单发产热 +8%（×1.08），迫炮常态主爆半径微降至 `0.95x`（满足系统组 `validate.ts <= 0.95` 守卫）。
 - **打法转向**：把「留地焦区慢烤」升级为「先铺火、立刻点爆清屏、再重新铺火」的瞬时高爆节拍连招，迫炮引爆焦区时不留新火区形成明确代价取舍。
 - **硬代价**：扩爆会立刻吞噬焦区且迫炮引爆焦区时不留新火区，并全程多交 8% 产热税、迫炮常态爆径 95%。
 
@@ -342,9 +342,9 @@
 - **硬代价**：全炮型主炮直伤永久 -8% 且普攻击退砍半，单潮近防补盾上限 8（仅 160 路距贴线击杀生效、反震自身击杀不续盾）、碎盾不足 10 伤不触发反震，一旦护罩空窗且反震在冷却中，面对成群重甲逼近缺乏常规推线手段。
 
 #### #51 `survival-slag-plate-converter` — 熔壳铸盾炉
-- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: hull_repair_override` ｜ `conflictsWithCardIds: ['survival-emergency-purge-shield', 'survival-aegis-discharge', 'survival-kinetic-bulwark-slam', 'survival-thermal-shield-capacitor', 'survival-weld-drone-bay', 'survival-redline-adrenaline']` ｜ `批次: Batch 4（已实装待合池）`
+- **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 6` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: hull_repair_override` ｜ `conflictsWithCardIds: ['survival-emergency-purge-shield', 'survival-aegis-discharge', 'survival-kinetic-bulwark-slam', 'survival-thermal-shield-capacitor', 'survival-weld-drone-bay', 'survival-redline-adrenaline', 'chassis-cryo-inversion-core']` ｜ `批次: Batch 4（已实装待合池）`
 - **它改变什么（23字）**：潮修卡修1.8倍转跨潮厚盾，持盾冷+6%整备修减半
-- **核心规则与精确数值**：潮修与卡牌耐久回复不再修本体 HP，全部以 1.8 倍转为跨潮临时护罩（上限最大耐久 75%、单潮限转 48 盾，计入濒死有效生命）；持盾被动散热 +6%（红线稳压锁定下不生效）；仅野战整备抢修可补真血且减半（互斥 `#16 紧急泄压罩` / `#49 蓄盾重轰` / `#50 破罩反震壁` / `#54 吸热稳盾槽` / `#59 焊修机蜂坞` / `#03 濒死狂振`）。
+- **核心规则与精确数值**：潮修与卡牌耐久回复不再修本体 HP，全部以 1.8 倍转为跨潮临时护罩（上限最大耐久 75%、单潮限转 48 盾）；持盾被动散热 +6%（红线稳压锁定与逆温低温红线下不生效）；仅野战整备抢修可补真血且减半（互斥 `#16 紧急泄压罩` / `#49 蓄盾重轰` / `#50 破罩反震壁` / `#54 吸热稳盾槽` / `#59 焊修机蜂坞` / `#03 濒死狂振` / `#26 逆温淬冷芯`）。
 - **打法转向**：把传统血量管理改写成跨潮厚盾滚雪球——把每潮自动修血与回血卡铸成巨额护罩，并靠持盾状态白赚 6% 额外散热。
 - **硬代价**：本体真血几乎不可逆损耗且单潮转换封顶 48 盾，一旦护罩被砸穿或吃进穿盾自灼真伤，整备抢修减半极难救回。
 
@@ -365,7 +365,7 @@
 #### #54 `survival-thermal-shield-capacitor` — 吸热稳盾槽
 - **基础属性**：`category: survival` ｜ `archetype: shield` ｜ `rarity: common` ｜ `minTide: 1` ｜ `powerBudget: 5` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: overheat_stance` ｜ `conflictsWithCardIds: ['survival-aegis-discharge', 'survival-kinetic-bulwark-slam', 'survival-weld-drone-bay', 'survival-slag-plate-converter', 'chassis-cryo-inversion-core']` ｜ `批次: Batch 4（已实装待合池）`
 - **它改变什么（25字）**：保底30盾周期蓄盾，过热耗全盾缩锁，满40盾免锁降热
-- **核心规则与精确数值**：选卡与开潮保底 30 盾（跨潮保留至池限），3 秒内开火交战且有敌非过热每 10.0 秒补 10 盾（池限 60 / 单潮限充 30，护盾计入濒死有效生命）。过热优先耗尽全盾：每点削 0.035 秒锁死（至多 65%）；耗满 40 盾免锁拉热至 55%（每潮限 2 次）。被动散热永久降至 82%（互斥 `#49 蓄盾重轰` / `#50 破罩反震壁` / `#59 焊修机蜂坞` / `#51 熔壳铸盾炉` / `#26 逆温淬冷芯` 及 `overheat_stance` 过热系）。
+- **核心规则与精确数值**：选卡与开潮保底 30 盾（跨潮保留至池限），3 秒内开火交战且有敌非过热每 10.0 秒补 10 盾（池限 60 / 单潮限充 30，护盾计入濒死有效生命）。过热优先耗尽全盾：每点削 0.035 秒锁死（至多 65%）；耗满 40 盾免锁拉热至 55%（每潮限 2 次）。被动散热永久降至 82%（互斥 `#04 熔芯泄爆` / `#16 紧急泄压罩` / `#24 窑压蓄爆膛` / `#49 蓄盾重轰` / `#50 破罩反震壁` / `#59 焊修机蜂坞` / `#51 熔壳铸盾炉` / `#26 逆温淬冷芯`）。
 - **打法转向**：把临时护罩改造成过热买断券——关键时刻敢顶着超频强冲过热线，用攒满的护罩直接买断哑火期实现无缝倾泻。
 - **硬代价**：被动散热永久损失 18% 令日常温升加快，单潮限充 30 盾且免锁限 2 次，每次买断过热后都会瞬间裸血无盾直面敌潮。
 
@@ -397,9 +397,9 @@
 - **硬代价**：主炮直伤永久降至 96%、弹速降 8%，且手打地桩消耗 1 层贯穿并须主动预判甩枪（排除余烬迫炮）。
 
 #### #58 `chassis-thermal-sink-tower` — 散热导炉桩
-- **基础属性**：`category: chassis` ｜ `archetype: summon` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 5` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['chassis-cryo-inversion-core']` ｜ `批次: Batch 4（已实装待合池）`
+- **基础属性**：`category: chassis` ｜ `archetype: summon` ｜ `rarity: common` ｜ `minTide: 3` ｜ `powerBudget: 5` ｜ `excludedTurrets: []` ｜ `exclusiveGroup: 无` ｜ `conflictsWithCardIds: ['chassis-cryo-inversion-core', 'chassis-overheat-blast']` ｜ `批次: Batch 4（已实装待合池）`
 - **它改变什么（25字）**：热量过72%立导炉桩替炮散热并灼烧周边，热容-15%
-- **核心规则与精确数值**：主炮最大热容永久降至 85%（红线按比例映射）。非过热热量达到 72% 时（冷却 9.0 秒），沿瞄准前方 320 路距投下 1 座 12.0 秒导炉桩（上限 2 座，占公路工事席位）：首座/次座分别提供 +1.2 / +0.6 点/秒基础散热（受律法、冷却惩罚与 `#22` 红线稳压锁定约束），并以 95 路距 12 点/秒（吃整备、25% 破甲）灼烧周边（与 `#26 逆温淬冷芯` 互斥）。
+- **核心规则与精确数值**：主炮最大热容永久降至 85%（红线与过热冷却速率按比例映射，不缩减过热锁死时长）。非过热热量达到 72% 时（冷却 9.0 秒），沿瞄准前方 320 路距投下 1 座 12.0 秒导炉桩（上限 2 座，占公路工事席位）：首座/次座分别提供 +1.2 / +0.6 点/秒基础散热（受律法、冷却惩罚与 `#22` 红线稳压锁定约束），并以 95 路距 12 点/秒（吃整备、25% 破甲）灼烧周边（与 `#26 逆温淬冷芯` / `#04 熔芯泄爆` 互斥）。
 - **打法转向**：把高热压力甩锅给公路上的外置炉芯——周期性踩过 72% 线立起导炉桩，一边灼烤战线一边获取受律法约束的额外散热。
 - **硬代价**：热容上限缩水 15% 令单轮爆发余地变窄，一旦在 9 秒冷却空窗内贪枪极易直接过热锁死，且与逆温淬冷芯互斥。
 
