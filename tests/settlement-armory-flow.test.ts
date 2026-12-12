@@ -40,6 +40,7 @@ import {
   SHOWCASE_VEIL_RECT,
 } from '../src/game/armoryShowcaseRenderer.ts';
 import {
+  ARMORY_CARD_TILE_MAX_WIDTH_PX,
   ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
   RUN_START_LOADOUT_CUE_MAX_WIDTH_PX,
   SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX,
@@ -52,12 +53,15 @@ import {
   estimateCjk11PxWidth,
   estimateCjk12PxWidth,
   estimateCjk13PxWidth,
+  formatArmoryBonusSubtext,
   formatArmoryCardExclusionTag,
   formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
   formatAshBreakdownText,
   formatRunStartLoadoutCue,
+  resolveRecommendedArmoryBonus,
   type ArmoryGuidanceInput,
+  type ArmoryRecommendedBonusView,
   type ShowcaseActionStateInput,
 } from '../src/game/settlementFlow.ts';
 import {
@@ -21562,5 +21566,549 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       s.events.emit('shutdown');
     }
+  });
+
+  describe('Option A: post-defeat contextual Armory bonus recommendation', () => {
+    const baseGuidanceInput: ArmoryGuidanceInput = {
+      affordableTurrets: 0,
+      affordableCards: 0,
+      affordableBonuses: 3,
+      isTouchMode: false,
+      isFromEndScreen: true,
+      midRunChanged: false,
+      activeMidRunProgress: false,
+      saveFailed: false,
+      devCardsReadOnly: false,
+      affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+    };
+
+    it('maps defeat causes to contextual recommended bonuses with fallbacks, suppression gates, width caps, and prototype safety', () => {
+      // 1. Self-burn -> cooling_manifold ('防过热'), fallback -> hull_reinforce ('稳防线')
+      const selfBurnRec: ArmoryRecommendedBonusView | null = resolveRecommendedArmoryBonus({
+        isFromEndScreen: true,
+        saveFailed: false,
+        devCardsReadOnly: false,
+        affordableBonuses: 2,
+        lastDefeatCause: { isSelfBurn: true },
+        affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+      });
+      expect(selfBurnRec).toEqual({ bonusId: 'cooling_manifold', reasonTag: '防过热' });
+
+      const selfBurnFallback = resolveRecommendedArmoryBonus({
+        isFromEndScreen: true,
+        saveFailed: false,
+        devCardsReadOnly: false,
+        affordableBonuses: 1,
+        lastDefeatCause: { isSelfBurn: true },
+        affordableBonusIds: ['hull_reinforce'],
+      });
+      expect(selfBurnFallback).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      // 2. Spitter / barrage -> barrel_calibration ('克远吐'), 20-Ash fallback -> hull_reinforce ('稳防线')
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 3,
+          lastDefeatCause: { enemyKind: 'ember-spitter', attackKind: 'spit' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '克远吐' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: { enemyKind: 'ember-spitter', attackKind: 'spit' },
+          // 20-Ash Run-1 case: barrel_calibration (22 Ash) not affordable -> falls back to hull_reinforce (20 Ash)
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: { enemyKind: 'ash-warden', isBoss: true, attackKind: 'barrage' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '克远吐' });
+
+      // 3. Surviving Boss close defeat -> barrel_calibration ('破首领'), fallback -> hull_reinforce ('稳防线')
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 3,
+          lastDefeatHadBoss: true,
+          lastDefeatCause: { enemyKind: 'cinder-matriarch', isBoss: true, attackKind: 'melee' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '破首领' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatHadBoss: true,
+          lastDefeatCause: null,
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      // 4. Physical breach / melee defeat -> hull_reinforce ('稳防线'), fallback -> barrel_calibration ('提输出')
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 3,
+          lastDefeatCause: { enemyKind: 'rusher', attackKind: 'breach' },
+          affordableBonusIds: ['hull_reinforce', 'barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: { enemyKind: 'rusher', attackKind: 'breach' },
+          affordableBonusIds: ['barrel_calibration', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'barrel_calibration', reasonTag: '提输出' });
+
+      // 5. Suppression gates: omitted / victory / mid-run / saveFailed / devCardsReadOnly / 0 affordable / non-matching bonus
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          lastDefeatCause: undefined,
+          lastDefeatHadBoss: false,
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          isFromEndScreen: false,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          saveFailed: true,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          devCardsReadOnly: true,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        computeArmoryGuidanceView({
+          ...baseGuidanceInput,
+          affordableBonuses: 0,
+          lastDefeatCause: { isSelfBurn: true },
+        }).recommendedBonus,
+      ).toBeNull();
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 1,
+          lastDefeatCause: { isSelfBurn: true },
+          affordableBonusIds: ['ash_salvage'],
+        }),
+      ).toBeNull();
+
+      // 6. Prototype / malformed inputs never spoof or throw
+      const protoCause = Object.create({ isSelfBurn: true, attackKind: 'spit' }) as Record<string, unknown>;
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: protoCause,
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toEqual({ bonusId: 'hull_reinforce', reasonTag: '稳防线' });
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: 'bad-cause' as unknown as ArmoryGuidanceInput['lastDefeatCause'],
+          affordableBonusIds: ['__proto__', 'constructor', 'toString'] as unknown as ArmoryGuidanceInput['affordableBonusIds'],
+        }),
+      ).toBeNull();
+
+      expect(
+        resolveRecommendedArmoryBonus({
+          isFromEndScreen: true,
+          affordableBonuses: 2,
+          lastDefeatCause: [] as unknown as ArmoryGuidanceInput['lastDefeatCause'],
+          affordableBonusIds: ['hull_reinforce', 'cooling_manifold'],
+        }),
+      ).toBeNull();
+
+      // 7. Notice & header CJK width caps (<= 448px notice, <= 476px header) + only refines defaultNotice when bonuses-only
+      const noticeCases: Array<{
+        readonly label: string;
+        readonly input: ArmoryGuidanceInput;
+        readonly expectedBonusId: ArmoryRecommendedBonusView['bonusId'];
+        readonly expectedTag: string;
+      }> = [
+        {
+          label: 'desktop self-burn',
+          input: { ...baseGuidanceInput, isTouchMode: false, lastDefeatCause: { isSelfBurn: true } },
+          expectedBonusId: 'cooling_manifold',
+          expectedTag: '防过热',
+        },
+        {
+          label: 'touch self-burn',
+          input: { ...baseGuidanceInput, isTouchMode: true, lastDefeatCause: { isSelfBurn: true } },
+          expectedBonusId: 'cooling_manifold',
+          expectedTag: '防过热',
+        },
+        {
+          label: 'desktop boss close',
+          input: { ...baseGuidanceInput, isTouchMode: false, lastDefeatHadBoss: true },
+          expectedBonusId: 'barrel_calibration',
+          expectedTag: '破首领',
+        },
+        {
+          label: 'touch spitter',
+          input: {
+            ...baseGuidanceInput,
+            isTouchMode: true,
+            lastDefeatCause: { enemyKind: 'ember-spitter', attackKind: 'spit' },
+          },
+          expectedBonusId: 'barrel_calibration',
+          expectedTag: '克远吐',
+        },
+        {
+          label: 'desktop breach',
+          input: {
+            ...baseGuidanceInput,
+            isTouchMode: false,
+            lastDefeatCause: { enemyKind: 'rusher', attackKind: 'breach' },
+          },
+          expectedBonusId: 'hull_reinforce',
+          expectedTag: '稳防线',
+        },
+      ];
+      for (const tc of noticeCases) {
+        const view = computeArmoryGuidanceView(tc.input);
+        expect(view.recommendedBonus, tc.label).toEqual({
+          bonusId: tc.expectedBonusId,
+          reasonTag: tc.expectedTag,
+        });
+        expect(view.defaultNotice, tc.label).toContain(tc.expectedTag);
+        expect(view.defaultNotice, tc.label).toContain('推荐');
+        expect(estimateCjk12PxWidth(view.defaultNotice), tc.label).toBeLessThanOrEqual(
+          ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+        );
+        expect(estimateCjk13PxWidth(view.bonusesHeaderText), tc.label).toBeLessThanOrEqual(476);
+      }
+
+      // When a turret or card is ALSO affordable, defaultNotice keeps the standard turret/card copy while recommendedBonus remains active for the bonus slot
+      const withTurretView = computeArmoryGuidanceView({
+        ...baseGuidanceInput,
+        affordableTurrets: 1,
+        lastDefeatCause: { isSelfBurn: true },
+      });
+      expect(withTurretView.recommendedBonus).toEqual({
+        bonusId: 'cooling_manifold',
+        reasonTag: '防过热',
+      });
+      expect(withTurretView.defaultNotice).toBe('★ 可解锁 4 项新武装 · [Enter / Space / H] 出击');
+
+      // Backward compatibility: omitted defeat context leaves defaultNotice & bonusesHeaderText 100% unchanged
+      const legacyView = computeArmoryGuidanceView({
+        ...baseGuidanceInput,
+        affordableBonuses: 2,
+      });
+      expect(legacyView.recommendedBonus).toBeNull();
+      expect(legacyView.defaultNotice).toBe('▼ 下方永久改装可解锁 2 项 · [Enter / Space / H] 出击');
+      expect(legacyView.bonusesHeaderText).toBe('▼ 永久改装 · 可解锁 2 项（点击金框）');
+
+      // 8. formatArmoryBonusSubtext strict 214px 11px-CJK width caps & clean fallback
+      const subtextCases = [
+        {
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+3% 散热',
+          level: 0,
+          nextCost: 20,
+          recommendedReasonTag: '防过热',
+        },
+        {
+          perLevelText: '+2.5% 伤害/级',
+          currentValueText: '+10% 伤害',
+          level: 4,
+          nextCost: 290,
+          recommendedReasonTag: '破首领',
+        },
+        {
+          perLevelText: '+2.5% 伤害/级',
+          currentValueText: '+2.5% 伤害',
+          level: 0,
+          nextCost: 22,
+          recommendedReasonTag: '克远吐',
+        },
+        {
+          perLevelText: '+6 耐久/级',
+          currentValueText: '+24 耐久',
+          level: 4,
+          nextCost: 260,
+          recommendedReasonTag: '稳防线',
+        },
+      ];
+      for (const sc of subtextCases) {
+        const sub = formatArmoryBonusSubtext({
+          isMaxed: false,
+          ...sc,
+        });
+        expect(sub).toContain(`★推荐(${sc.recommendedReasonTag})`);
+        expect(sub).toContain(`${sc.nextCost}灰`);
+        expect(estimateCjk11PxWidth(sub)).toBeLessThanOrEqual(ARMORY_CARD_TILE_MAX_WIDTH_PX);
+      }
+
+      // Falls back cleanly to standard subtext when maxWidthPx is too tight or when maxed/unrecommended
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: false,
+          level: 0,
+          nextCost: 20,
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+0% 散热',
+          recommendedReasonTag: '防过热',
+          maxWidthPx: 100,
+        }),
+      ).toBe('+3% 散热/级 · 升级 20 灰烬');
+
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: false,
+          level: 1,
+          nextCost: 85,
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+3% 散热',
+          recommendedReasonTag: null,
+        }),
+      ).toBe('当前 +3% 散热 · 下级 85 灰');
+
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: false,
+          level: 0,
+          nextCost: 20,
+          perLevelText: '   ',
+          currentValueText: '+0% 散热',
+          recommendedReasonTag: '防过热',
+        }),
+      ).toBe('★推荐(防过热) · 20灰');
+
+      expect(
+        formatArmoryBonusSubtext({
+          isMaxed: true,
+          level: 5,
+          nextCost: null,
+          perLevelText: '+3% 散热/级',
+          currentValueText: '+15% 散热',
+          recommendedReasonTag: '防过热',
+        }),
+      ).toBe('已满级（累计 +15% 散热）');
+    });
+
+    it('renders matching post-defeat bonus recommendation rail/notice/subtext in AshtideScene for self-burn, spitter, and breach defeats and clears cleanly upon purchase with 0 steady-state redraws', () => {
+      type RecSceneAccess = SceneTestAccess & {
+        armoryNotice: string;
+        lastFatalTurretHit: {
+          readonly isSelfBurn?: boolean;
+          readonly enemyKind?: string;
+          readonly isBoss?: boolean;
+          readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
+        } | null;
+        armoryBonusSlots: Array<{
+          titleText: { text: string; visible: boolean; style: { color: string } };
+          subText: { text: string; visible: boolean; style: { color: string } };
+        }>;
+        getArmoryBonusSlotRect: (idx: number) => { x: number; y: number; w: number; h: number };
+        consumeSimEvents: (events: readonly Record<string, unknown>[]) => void;
+        renderOverlays: () => void;
+      };
+
+      const hasRecommendedTopRail = (
+        gfx: RecSceneAccess['overlayGfx'],
+        rect: { x: number; y: number; w: number; h: number },
+      ): boolean =>
+        gfx.fillRects.some(
+          (r) =>
+            r.color === 0xfde047 &&
+            r.alpha === 1 &&
+            r.x === rect.x + 5 &&
+            r.y === rect.y + 2 &&
+            r.w === rect.w - 7 &&
+            r.h === 2,
+        );
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 25 });
+      scene.create();
+      const s = scene as unknown as RecSceneAccess;
+
+      try {
+        // --- Case 1: Real self-burn defeat -> recommends slot 2 (cooling_manifold / 散热歧管) ---
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 120,
+            targetId: 0,
+            damage: 20,
+            remainingHp: 0,
+            sourceX: 270,
+            sourceY: 820,
+            isSelfBurn: true,
+          },
+        ]);
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toBe('▼ 防过热推荐「散热歧管」· 点击金框强化 · [Enter] 出击');
+        expect(estimateCjk12PxWidth(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(
+          ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
+        );
+        expect(s.armoryBonusSlots[2]!.titleText.text).toBe('散热歧管  Lv.0/5');
+        expect(s.armoryBonusSlots[2]!.subText.text).toContain('★推荐(防过热)');
+        expect(estimateCjk11PxWidth(s.armoryBonusSlots[2]!.subText.text)).toBeLessThanOrEqual(
+          ARMORY_CARD_TILE_MAX_WIDTH_PX,
+        );
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(2))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(false);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+
+        // --- Case 2: Real spitter defeat -> recommends slot 1 (barrel_calibration / 膛线定标) ---
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 150,
+            targetId: 77,
+            damage: 15,
+            remainingHp: 0,
+            sourceX: 240,
+            sourceY: 600,
+            attackKind: 'spit',
+          },
+        ]);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toBe('▼ 克远吐推荐「膛线定标」· 点击金框强化 · [Enter] 出击');
+        expect(s.armoryBonusSlots[1]!.titleText.text).toBe('膛线定标  Lv.0/5');
+        expect(s.armoryBonusSlots[1]!.subText.text).toContain('★推荐(克远吐)');
+        expect(estimateCjk11PxWidth(s.armoryBonusSlots[1]!.subText.text)).toBeLessThanOrEqual(
+          ARMORY_CARD_TILE_MAX_WIDTH_PX,
+        );
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(2))).toBe(false);
+
+        // --- Case 3: Real breach defeat -> recommends slot 0 (hull_reinforce / 壁垒补强) ---
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 180,
+            targetId: 88,
+            damage: 25,
+            remainingHp: 0,
+            sourceX: 270,
+            sourceY: 790,
+            attackKind: 'breach',
+          },
+        ]);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toBe('▼ 稳防线推荐「壁垒补强」· 点击金框强化 · [Enter] 出击');
+        expect(s.armoryBonusSlots[0]!.titleText.text).toBe('壁垒补强  Lv.0/5');
+        expect(s.armoryBonusSlots[0]!.subText.text).toContain('★推荐(稳防线)');
+        expect(estimateCjk11PxWidth(s.armoryBonusSlots[0]!.subText.text)).toBeLessThanOrEqual(
+          ARMORY_CARD_TILE_MAX_WIDTH_PX,
+        );
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+
+        // --- Case 3b: Surviving Boss in sim.ashers -> recommends slot 1 (barrel_calibration / 破首领) ---
+        s.sim.ashers.push({
+          id: 901,
+          kind: 'tidebringer-ashwarden',
+          tidebringerId: 'ashwarden',
+          isBoss: true,
+          hp: 120,
+          maxHp: 600,
+          shield: 0,
+          maxShield: 0,
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          radius: 30,
+          armor: 0,
+          reward: 0,
+          contactDamage: 20,
+          speed: 20,
+          archetype: 'boss',
+          isSplit: false,
+        } as unknown as (typeof s.sim.ashers)[number]);
+        s.renderOverlays();
+        expect(s.armoryNoticeLabel.text).toBe('▼ 破首领推荐「膛线定标」· 点击金框强化 · [Enter] 出击');
+        expect(s.armoryBonusSlots[1]!.subText.text).toContain('★推荐(破首领)');
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(true);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(false);
+
+        // --- Case 3c: Victory & mid-run combat suppress recommendation even with non-null lastFatalTurretHit ---
+        s.sim.phase = 'victory';
+        s.renderOverlays();
+        expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 4 项 · [Enter / Space / H] 出击');
+        expect(s.armoryBonusSlots[1]!.subText.text).not.toContain('★推荐');
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+
+        s.sim.phase = 'combat';
+        s.renderOverlays();
+        expect(s.armoryBonusSlots[0]!.subText.text).not.toContain('★推荐');
+        expect(s.armoryBonusSlots[1]!.subText.text).not.toContain('★推荐');
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(false);
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(1))).toBe(false);
+
+        // Restore breach defeat state (without boss) before Case 4 purchase
+        s.sim.ashers.length = 0;
+        s.sim.phase = 'defeat';
+        s.renderOverlays();
+        expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(0))).toBe(true);
+
+        // --- Case 4: Purchasing the recommended bonus (壁垒补强 Lv.1: 25 -> 5 Ash) immediately clears recommendation + 0 steady-state redraws ---
+        const slot0Rect = s.getArmoryBonusSlotRect(0);
+        s.handleArmoryClick(slot0Rect.x + slot0Rect.w * 0.5, slot0Rect.y + slot0Rect.h * 0.5, false);
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+        expect(scene.getMetaStore().getState().ash).toBe(5);
+        s.renderOverlays();
+
+        expect(s.armoryNoticeLabel.text).toContain('已强化 壁垒补强 至 Lv.1');
+        expect(s.armoryBonusSlots[0]!.subText.text).not.toContain('★推荐');
+        expect(s.armoryBonusSlots[0]!.subText.text).toBe('当前 +6 耐久 · 下级 85 灰');
+        for (let idx = 0; idx < 4; idx += 1) {
+          expect(hasRecommendedTopRail(s.overlayGfx, s.getArmoryBonusSlotRect(idx))).toBe(false);
+        }
+
+        // Advance past 420ms celebratory pulse, then verify 30 idle frames perform 0 overlayGfx redraws
+        for (let step = 0; step < 12; step += 1) {
+          scene.update(1000 + step * 50, 50);
+        }
+        const steadyClears = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 30; f += 1) {
+          scene.update(2000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
   });
 });

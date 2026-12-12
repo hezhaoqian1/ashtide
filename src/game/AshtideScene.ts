@@ -77,6 +77,7 @@ import {
   computeArmoryGuidanceView,
   computeShowcaseActionState,
   estimateCjk12PxWidth,
+  formatArmoryBonusSubtext,
   formatArmoryCardTileSubtext,
   formatArmoryHeaderStatus,
   formatArmoryMidRunEquippedNotice,
@@ -7931,6 +7932,9 @@ export class AshtideScene extends Phaser.Scene {
   private lastArmoryOverlayTouchMode: boolean | null = null;
   private lastArmoryOverlayPressedTargetId: string | null = null;
   private lastArmoryOverlayReadOnly: boolean | null = null;
+  private lastArmoryOverlayFatalCauseKey: -1 | 0 | 1 | 2 | 3 = -1;
+  private lastArmoryOverlayHadBoss: boolean | null = null;
+  private readonly armoryAffordableBonusIdsScratch: MetaBonusId[] = [];
   private lastArmoryStatsFooterScale = 1;
   private lastShowcaseHintScale = 1;
   private lastPausedBackdropMode: 0 | 1 | 2 = 0;
@@ -54595,6 +54599,8 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedArmoryCatalogSnapshotRevision = -1;
     this.cachedArmoryCatalogSnapshotStoreRevision = -1;
     this.cachedArmoryCatalogSnapshotStore = null;
+    this.lastArmoryOverlayFatalCauseKey = -1;
+    this.lastArmoryOverlayHadBoss = null;
   }
 
   private syncMetaSaveResultCache(): void {
@@ -54673,6 +54679,17 @@ export class AshtideScene extends Phaser.Scene {
         const devCardsReadOnly = this.isMetaPersistenceDisabled();
         const pressedTargetId =
           isTouchMode && this.armoryInputLockMs <= 0 ? this.touchArmoryPressedTargetId : null;
+        const isDefeatPhase = this.sim.phase === 'defeat';
+        const fc = isDefeatPhase ? this.lastFatalTurretHit : null;
+        const armoryFatalCauseKey: 0 | 1 | 2 | 3 =
+          fc === null
+            ? 0
+            : fc.isSelfBurn === true
+              ? 1
+              : fc.attackKind === 'spit' || fc.attackKind === 'barrage'
+                ? 2
+                : 3;
+        const armoryHadBoss = isDefeatPhase && this.findSurvivingSettlementBoss() !== null;
         if (
           this.lastOverlayHadGraphics &&
           this.lastArmoryOverlayValid &&
@@ -54692,7 +54709,9 @@ export class AshtideScene extends Phaser.Scene {
           this.lastArmoryOverlayFlashKey === flashKey &&
           this.lastArmoryOverlayTouchMode === isTouchMode &&
           this.lastArmoryOverlayPressedTargetId === pressedTargetId &&
-          this.lastArmoryOverlayReadOnly === devCardsReadOnly
+          this.lastArmoryOverlayReadOnly === devCardsReadOnly &&
+          this.lastArmoryOverlayFatalCauseKey === armoryFatalCauseKey &&
+          this.lastArmoryOverlayHadBoss === armoryHadBoss
         ) {
           return;
         }
@@ -54736,6 +54755,8 @@ export class AshtideScene extends Phaser.Scene {
         this.lastArmoryOverlayTouchMode = isTouchMode;
         this.lastArmoryOverlayPressedTargetId = pressedTargetId;
         this.lastArmoryOverlayReadOnly = devCardsReadOnly;
+        this.lastArmoryOverlayFatalCauseKey = armoryFatalCauseKey;
+        this.lastArmoryOverlayHadBoss = armoryHadBoss;
         return;
       }
       this.resetArmoryOverlayCache();
@@ -58679,13 +58700,17 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     let affordableBonuses = 0;
+    const affordableBonusIds = this.armoryAffordableBonusIdsScratch;
+    affordableBonusIds.length = 0;
     for (let i = 0; i < snapshot.bonuses.length; i += 1) {
       const entry = snapshot.bonuses[i]!;
       if (!entry.isMaxed && entry.canAfford) {
         affordableBonuses += 1;
+        affordableBonusIds.push(entry.id);
       }
     }
 
+    const isDefeatScreen = this.sim?.phase === 'defeat';
     const guidance = computeArmoryGuidanceView({
       affordableTurrets,
       affordableCards,
@@ -58699,6 +58724,9 @@ export class AshtideScene extends Phaser.Scene {
       nextCheapestUnlock: snapshot.milestones.nextCheapestUnlock,
       hasLockedTurret: snapshot.milestones.nextLockedTurret !== null,
       futureVersionConflict,
+      lastDefeatCause: isDefeatScreen ? this.lastFatalTurretHit : null,
+      lastDefeatHadBoss: isDefeatScreen && this.findSurvivingSettlementBoss() !== null,
+      affordableBonusIds,
     });
 
     const showNextTargetProgress =
@@ -59003,6 +59031,11 @@ export class AshtideScene extends Phaser.Scene {
       }
       const rect = this.getArmoryBonusSlotRect(i);
       const isAffordable = !purchaseReadOnly && !entry.isMaxed && entry.canAfford;
+      const recommendedBonus = guidance.recommendedBonus ?? null;
+      const isRecommendedBonus =
+        isAffordable &&
+        recommendedBonus !== null &&
+        recommendedBonus.bonusId === entry.id;
       const hasLevels = !entry.isMaxed && entry.level > 0;
       const isNextTarget =
         !futureVersionConflict &&
@@ -59030,6 +59063,10 @@ export class AshtideScene extends Phaser.Scene {
       if (isAffordable) {
         g.fillStyle(0xfbbf24, 1);
         g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
+        if (isRecommendedBonus) {
+          g.fillStyle(0xfde047, 1);
+          g.fillRect(rect.x + 5, rect.y + 2, rect.w - 7, 2);
+        }
       } else if (isBonusCyan) {
         g.fillStyle(0x38bdf8, 1);
         g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
@@ -59080,12 +59117,14 @@ export class AshtideScene extends Phaser.Scene {
       );
       slot.titleText.setVisible(true);
 
-      const subStr =
-        entry.isMaxed || entry.nextCost === null
-          ? `已满级（累计 ${this.formatBonusValue(entry)}）`
-          : hasLevels
-            ? `当前 ${this.formatBonusValue(entry)} · 下级 ${entry.nextCost} 灰`
-            : `${this.formatBonusPerLevel(entry)} · 升级 ${entry.nextCost} 灰烬`;
+      const subStr = formatArmoryBonusSubtext({
+        isMaxed: entry.isMaxed,
+        level: entry.level,
+        nextCost: entry.nextCost,
+        perLevelText: this.formatBonusPerLevel(entry),
+        currentValueText: this.formatBonusValue(entry),
+        recommendedReasonTag: isRecommendedBonus ? recommendedBonus.reasonTag : null,
+      });
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
