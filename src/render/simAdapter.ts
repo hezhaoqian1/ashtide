@@ -937,18 +937,13 @@ function resolveBossWarningLeadTicks(state: SimState): number {
   const pendingSpawns = state.tideState.pendingSpawns;
   const tideTick = Number.isFinite(state.tideState.tideTick) ? state.tideState.tideTick : 0;
 
-  // Priority 1: earliest strictly upcoming Boss (delta > 0, smallest delta) — aligns with findIncomingBossPendingSpawn
-  let hasUpcoming = false;
-  let upcomingDelta = Number.POSITIVE_INFINITY;
-  let upcomingTidebringerId: string | undefined;
-  let upcomingSpawnAtTick = Number.NaN;
+  // Priority 1: earliest non-overdue Boss (delta >= 0, smallest delta; ties pick first in queue order) — aligns 1:1 with findIncomingBossPendingSpawn (#359 R65-#3)
+  let hasIncoming = false;
+  let incomingDelta = Number.POSITIVE_INFINITY;
+  let incomingTidebringerId: string | undefined;
+  let incomingSpawnAtTick = Number.NaN;
 
-  // Priority 2: due-now Boss (delta === 0, first in queue order)
-  let hasDueNow = false;
-  let dueNowTidebringerId: string | undefined;
-  let dueNowSpawnAtTick = Number.NaN;
-
-  // Priority 3: first overdue Boss (delta < 0, first in queue order) — aligns with findNextPendingBoss
+  // Priority 2: first overdue Boss (delta < 0, first in queue order) — aligns with findNextPendingBoss
   let hasOverdue = false;
   let overdueTidebringerId: string | undefined;
   let overdueSpawnAtTick = Number.NaN;
@@ -970,18 +965,12 @@ function resolveBossWarningLeadTicks(state: SimState): number {
     if (!Number.isFinite(delta)) {
       continue;
     }
-    if (delta > 0) {
-      if (delta < upcomingDelta) {
-        hasUpcoming = true;
-        upcomingDelta = delta;
-        upcomingTidebringerId = entry.spec.tidebringerId;
-        upcomingSpawnAtTick = entry.spawnAtTick;
-      }
-    } else if (delta === 0) {
-      if (!hasDueNow) {
-        hasDueNow = true;
-        dueNowTidebringerId = entry.spec.tidebringerId;
-        dueNowSpawnAtTick = entry.spawnAtTick;
+    if (delta >= 0) {
+      if (delta < incomingDelta) {
+        hasIncoming = true;
+        incomingDelta = delta;
+        incomingTidebringerId = entry.spec.tidebringerId;
+        incomingSpawnAtTick = entry.spawnAtTick;
       }
     } else if (!hasOverdue) {
       hasOverdue = true;
@@ -992,12 +981,9 @@ function resolveBossWarningLeadTicks(state: SimState): number {
 
   let resolvedTidebringerId: string | undefined;
   let chosenSpawnAtTick = Number.NaN;
-  if (hasUpcoming) {
-    resolvedTidebringerId = upcomingTidebringerId;
-    chosenSpawnAtTick = upcomingSpawnAtTick;
-  } else if (hasDueNow) {
-    resolvedTidebringerId = dueNowTidebringerId;
-    chosenSpawnAtTick = dueNowSpawnAtTick;
+  if (hasIncoming) {
+    resolvedTidebringerId = incomingTidebringerId;
+    chosenSpawnAtTick = incomingSpawnAtTick;
   } else if (hasOverdue) {
     resolvedTidebringerId = overdueTidebringerId;
     chosenSpawnAtTick = overdueSpawnAtTick;
