@@ -45,6 +45,7 @@ import {
   RUN_START_LOADOUT_CUE_MAX_WIDTH_PX,
   SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX,
   SETTLEMENT_ROLL_DURATION_MS,
+  UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX,
   buildRunSettlementViewState,
   buildSettlementRunRecap,
   computeArmoryGuidanceView,
@@ -59,6 +60,7 @@ import {
   formatArmoryPostPurchaseNotice,
   formatAshBreakdownText,
   formatRunStartLoadoutCue,
+  formatUpgradeDetailTitle,
   resolveRecommendedArmoryBonus,
   type ArmoryGuidanceInput,
   type ArmoryRecommendedBonusView,
@@ -22110,5 +22112,110 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         s.events.emit('shutdown');
       }
     });
+  });
+
+  it('[Commit M9] formatUpgradeDetailTitle appends owned synergy or same-archetype card names within 416px 12.5px-CJK content width budget', () => {
+    expect(UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX).toBe(416);
+
+    // 1. Plain baseline when no synergy/same-archetype partner exists (plus empty/whitespace cardName)
+    expect(formatUpgradeDetailTitle({ cardName: '换档脉涌' })).toBe('精确数值 · 换档脉涌');
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '   ',
+        synergyPartnerNames: ['杀烬急冷'],
+      }),
+    ).toBe('精确数值 · 协同：杀烬急冷');
+    expect(formatUpgradeDetailTitle({ cardName: '' })).toBe('精确数值');
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '换档脉涌',
+        synergyPartnerNames: ['', '   ', null as unknown as string, 123 as unknown as string],
+        sameArchetypeNames: [],
+      }),
+    ).toBe('精确数值 · 换档脉涌');
+
+    // 2. Single and dual synergy partner names (with deduplication)
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '换档脉涌',
+        synergyPartnerNames: ['杀烬急冷', '杀烬急冷'],
+      }),
+    ).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷');
+
+    const dualSynergy = formatUpgradeDetailTitle({
+      cardName: '换档脉涌',
+      synergyPartnerNames: ['杀烬急冷', '红线稳压阀'],
+    });
+    expect(dualSynergy).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 红线稳压阀');
+    expect(estimateCjk12PxWidth(dualSynergy) * (12.5 / 12)).toBeLessThanOrEqual(
+      UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX,
+    );
+
+    // 3. 3+ synergy partners compact cleanly into `+N`
+    const tripleSynergy = formatUpgradeDetailTitle({
+      cardName: '换档脉涌',
+      synergyPartnerNames: ['杀烬急冷', '红线稳压阀', '骤冷卸压弹'],
+    });
+    expect(tripleSynergy).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 +2');
+
+    // 4. Direct synergy strictly outranks same-archetype names; same-archetype shows when synergy is empty
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '换档脉涌',
+        synergyPartnerNames: ['杀烬急冷'],
+        sameArchetypeNames: ['熔芯泄爆'],
+      }),
+    ).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷');
+
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '骤冷卸压弹',
+        sameArchetypeNames: ['杀烬急冷'],
+      }),
+    ).toBe('精确数值 · 骤冷卸压弹 · 同系：杀烬急冷');
+
+    // 5. Default 416px budget prevents long 7-CJK card + two 8-CJK partners (438.9px, previously <=444px) from overflowing right panel border
+    const longPairDefault = formatUpgradeDetailTitle({
+      cardName: '高压蓄能震荡炮',
+      synergyPartnerNames: ['复合热导散热塔桩', '重型电磁稳压护板'],
+    });
+    expect(longPairDefault).toBe('精确数值 · 高压蓄能震荡炮 · 协同：复合热导散热塔桩 +1');
+    expect(estimateCjk12PxWidth(longPairDefault) * (12.5 / 12)).toBeLessThanOrEqual(416);
+
+    // 6. Tight maxWidthPx falls back gracefully across all 3 tiers without overflowing or truncating cardName
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '换档脉涌',
+        synergyPartnerNames: ['杀烬急冷', '红线稳压阀'],
+        maxWidthPx: 260,
+      }),
+    ).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 +1');
+
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '换档脉涌',
+        synergyPartnerNames: ['杀烬急冷', '红线稳压阀'],
+        maxWidthPx: 240,
+      }),
+    ).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷');
+
+    expect(
+      formatUpgradeDetailTitle({
+        cardName: '换档脉涌',
+        synergyPartnerNames: ['杀烬急冷'],
+        maxWidthPx: 140,
+      }),
+    ).toBe('精确数值 · 换档脉涌');
+
+    // 7. Non-finite / non-positive maxWidthPx falls back safely to default 416px budget
+    for (const badWidth of [Number.NaN, 0, -5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(
+        formatUpgradeDetailTitle({
+          cardName: '换档脉涌',
+          synergyPartnerNames: ['杀烬急冷', '红线稳压阀'],
+          maxWidthPx: badWidth,
+        }),
+      ).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 红线稳压阀');
+    }
   });
 });

@@ -85,6 +85,7 @@ import {
   formatArmoryPreviewActionHint,
   formatBootSaveRecoveryNotice,
   formatRunStartLoadoutCue,
+  formatUpgradeDetailTitle,
   isFutureVersionConflictError,
   type RunSettlementViewState,
   type RunStartLoadoutChange,
@@ -1112,6 +1113,96 @@ function hasActiveSameArchetypePartner(
     }
   }
   return false;
+}
+
+function computeStringListFnv1aHash(list: readonly string[]): number {
+  let hash = 2166136261;
+  for (let i = 0; i < list.length; i += 1) {
+    const s = list[i];
+    if (typeof s === 'string') {
+      for (let j = 0; j < s.length; j += 1) {
+        hash = Math.imul(hash ^ s.charCodeAt(j), 16777619);
+      }
+    }
+    hash = Math.imul(hash ^ 0x7c, 16777619);
+  }
+  return hash;
+}
+
+function collectActiveSynergyPartnerNames(
+  cardId: string,
+  appliedUpgrades: readonly string[],
+  out: string[],
+): void {
+  out.length = 0;
+  if (appliedUpgrades.length === 0) {
+    return;
+  }
+  const meta = getCardVisualMeta(cardId);
+  const directPartners =
+    meta !== undefined && Array.isArray(meta.synergyPartnerIds) ? meta.synergyPartnerIds : null;
+  for (let i = 0; i < appliedUpgrades.length; i += 1) {
+    const ownedId = appliedUpgrades[i]!;
+    if (ownedId === cardId) {
+      continue;
+    }
+    let linked = false;
+    if (directPartners !== null) {
+      for (let j = 0; j < directPartners.length; j += 1) {
+        if (directPartners[j] === ownedId) {
+          linked = true;
+          break;
+        }
+      }
+    }
+    if (!linked) {
+      const ownedMeta = getCardVisualMeta(ownedId);
+      if (ownedMeta !== undefined && Array.isArray(ownedMeta.synergyPartnerIds)) {
+        const ownedPartners = ownedMeta.synergyPartnerIds;
+        for (let k = 0; k < ownedPartners.length; k += 1) {
+          if (ownedPartners[k] === cardId) {
+            linked = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!linked) {
+      continue;
+    }
+    const ownedDef = getAnyKnownCardDef(ownedId);
+    const name = ownedDef?.name;
+    if (typeof name === 'string' && name.length > 0 && !out.includes(name)) {
+      out.push(name);
+    }
+  }
+}
+
+function collectActiveSameArchetypePartnerNames(
+  cardId: string,
+  cardArchetype: VisualCardArchetype,
+  appliedUpgrades: readonly string[],
+  out: string[],
+): void {
+  out.length = 0;
+  if (appliedUpgrades.length === 0) {
+    return;
+  }
+  for (let i = 0; i < appliedUpgrades.length; i += 1) {
+    const ownedId = appliedUpgrades[i]!;
+    if (ownedId === cardId) {
+      continue;
+    }
+    const ownedMeta = getCardVisualMeta(ownedId);
+    if (ownedMeta === undefined || ownedMeta.archetype !== cardArchetype) {
+      continue;
+    }
+    const ownedDef = getAnyKnownCardDef(ownedId);
+    const name = ownedDef?.name;
+    if (typeof name === 'string' && name.length > 0 && !out.includes(name)) {
+      out.push(name);
+    }
+  }
 }
 
 const CJK_NO_LINE_START = /^[，。、；：！？）》】」%°]$/;
@@ -8252,6 +8343,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpgradeOverlayTouchMode = false;
   private lastUpgradeOverlayFlashKey = -1;
   private lastUpgradeOverlayAppliedCount = -1;
+  private lastUpgradeOverlayAppliedHash = 0;
   private lastUpgradeOverlayLastAppliedId = '';
   private lastUpgradeOverlaySynergyMask = -1;
   private lastUpgradeOverlaySameArchMask = -1;
@@ -8288,6 +8380,15 @@ export class AshtideScene extends Phaser.Scene {
   private lastArmoryOverlayFatalCauseKey: -1 | 0 | 1 | 2 | 3 = -1;
   private lastArmoryOverlayHadBoss: boolean | null = null;
   private readonly armoryAffordableBonusIdsScratch: MetaBonusId[] = [];
+  private readonly upgradeDetailPartnerNamesScratch: string[] = [];
+  private readonly upgradeDetailSameArchNamesScratch: string[] = [];
+  private lastUpgradeDetailTitleChoiceId = '';
+  private lastUpgradeDetailTitleChoiceName = '';
+  private lastUpgradeDetailTitleChoiceArch = '';
+  private lastUpgradeDetailTitleAppliedCount = -1;
+  private lastUpgradeDetailTitleAppliedHash = 0;
+  private lastUpgradeDetailTitleShowSameArch = false;
+  private lastUpgradeDetailTitleCached = '';
   private lastArmoryStatsFooterScale = 1;
   private lastShowcaseHintScale = 1;
   private lastPausedBackdropMode: 0 | 1 | 2 = 0;
@@ -54909,6 +55010,13 @@ export class AshtideScene extends Phaser.Scene {
     this.upgradeDetailAppliedText = '';
     this.upgradeDetailAppliedCompact = null;
     this.upgradeDetailAppliedTextRes = -1;
+    this.lastUpgradeDetailTitleChoiceId = '';
+    this.lastUpgradeDetailTitleChoiceName = '';
+    this.lastUpgradeDetailTitleChoiceArch = '';
+    this.lastUpgradeDetailTitleAppliedCount = -1;
+    this.lastUpgradeDetailTitleAppliedHash = 0;
+    this.lastUpgradeDetailTitleShowSameArch = false;
+    this.lastUpgradeDetailTitleCached = '';
     for (let i = 0; i < this._upgradeCardSlots.length; i += 1) {
       const slot = this._upgradeCardSlots[i]!;
       slot.summaryAppliedText = '';
@@ -54938,6 +55046,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastUpgradeOverlayTouchMode = false;
     this.lastUpgradeOverlayFlashKey = -1;
     this.lastUpgradeOverlayAppliedCount = -1;
+    this.lastUpgradeOverlayAppliedHash = 0;
     this.lastUpgradeOverlayLastAppliedId = '';
     this.lastUpgradeOverlaySynergyMask = -1;
     this.lastUpgradeOverlaySameArchMask = -1;
@@ -55241,6 +55350,7 @@ export class AshtideScene extends Phaser.Scene {
           ? Math.floor(this.visualTimeMs / 83)
           : 0;
       const appliedCount = this.sim.appliedUpgrades.length;
+      const appliedHash = computeStringListFnv1aHash(this.sim.appliedUpgrades);
       const lastAppliedId =
         appliedCount > 0 ? (this.sim.appliedUpgrades[appliedCount - 1] ?? '') : '';
       const pressedCardIdx =
@@ -55285,6 +55395,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastUpgradeOverlayTouchMode === isTouchMode &&
         this.lastUpgradeOverlayFlashKey === flashKey &&
         this.lastUpgradeOverlayAppliedCount === appliedCount &&
+        this.lastUpgradeOverlayAppliedHash === appliedHash &&
         this.lastUpgradeOverlayLastAppliedId === lastAppliedId &&
         this.lastUpgradeOverlaySynergyMask === synergyMask &&
         this.lastUpgradeOverlaySameArchMask === sameArchMask &&
@@ -55331,7 +55442,7 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       g.clear();
-      this.renderUpgradeOverlay(g);
+      this.renderUpgradeOverlay(g, appliedHash);
       this.lastOverlayHadGraphics = true;
       this.lastUpgradeOverlayValid = true;
       this.lastUpgradeOverlayTide = this.sim.tide;
@@ -55344,6 +55455,7 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpgradeOverlayTouchMode = isTouchMode;
       this.lastUpgradeOverlayFlashKey = flashKey;
       this.lastUpgradeOverlayAppliedCount = appliedCount;
+      this.lastUpgradeOverlayAppliedHash = appliedHash;
       this.lastUpgradeOverlayLastAppliedId = lastAppliedId;
       this.lastUpgradeOverlaySynergyMask = synergyMask;
       this.lastUpgradeOverlaySameArchMask = sameArchMask;
@@ -55680,7 +55792,10 @@ export class AshtideScene extends Phaser.Scene {
     this.hideClimaxBannerLabels();
   }
 
-  private renderUpgradeOverlay(g: Phaser.GameObjects.Graphics): void {
+  private renderUpgradeOverlay(
+    g: Phaser.GameObjects.Graphics,
+    appliedHash = computeStringListFnv1aHash(this.sim.appliedUpgrades),
+  ): void {
     if (!this.ensureUpgradeOverlayHud()) {
       return;
     }
@@ -56041,8 +56156,52 @@ export class AshtideScene extends Phaser.Scene {
       const bodyY = layout.compact ? panelY + 21 : panelY + 33;
       const bottomPad = layout.compact ? 5 : 6;
       const availDetailH = Math.max(28, panelY + panelH - bottomPad - bodyY);
+      const detailArch = this.resolveUpgradeChoiceArchetype(detailChoice, false);
+      const showSameArch = this.sim.tide === 3 && isOnboardingT3DraftActiveSim(this.sim);
+      const appliedCount = this.sim.appliedUpgrades.length;
+      let detailTitleText: string;
+      if (
+        this.lastUpgradeDetailTitleChoiceId === detailChoice.id &&
+        this.lastUpgradeDetailTitleChoiceName === detailChoice.name &&
+        this.lastUpgradeDetailTitleChoiceArch === detailArch &&
+        this.lastUpgradeDetailTitleAppliedCount === appliedCount &&
+        this.lastUpgradeDetailTitleAppliedHash === appliedHash &&
+        this.lastUpgradeDetailTitleShowSameArch === showSameArch &&
+        this.lastUpgradeDetailTitleCached.length > 0
+      ) {
+        detailTitleText = this.lastUpgradeDetailTitleCached;
+      } else {
+        collectActiveSynergyPartnerNames(
+          detailChoice.id,
+          this.sim.appliedUpgrades,
+          this.upgradeDetailPartnerNamesScratch,
+        );
+        if (this.upgradeDetailPartnerNamesScratch.length === 0 && showSameArch) {
+          collectActiveSameArchetypePartnerNames(
+            detailChoice.id,
+            detailArch,
+            this.sim.appliedUpgrades,
+            this.upgradeDetailSameArchNamesScratch,
+          );
+        } else {
+          this.upgradeDetailSameArchNamesScratch.length = 0;
+        }
+        detailTitleText = formatUpgradeDetailTitle({
+          cardName: detailChoice.name,
+          synergyPartnerNames: this.upgradeDetailPartnerNamesScratch,
+          sameArchetypeNames: this.upgradeDetailSameArchNamesScratch,
+          maxWidthPx: UPGRADE_DETAIL_WRAP_W,
+        });
+        this.lastUpgradeDetailTitleChoiceId = detailChoice.id;
+        this.lastUpgradeDetailTitleChoiceName = detailChoice.name;
+        this.lastUpgradeDetailTitleChoiceArch = detailArch;
+        this.lastUpgradeDetailTitleAppliedCount = appliedCount;
+        this.lastUpgradeDetailTitleAppliedHash = appliedHash;
+        this.lastUpgradeDetailTitleShowSameArch = showSameArch;
+        this.lastUpgradeDetailTitleCached = detailTitleText;
+      }
       this.upgradeDetailTitle.setPosition(panelX + 14, titleY);
-      this.setTextIfChanged(this.upgradeDetailTitle, `精确数值 · ${detailChoice.name}`);
+      this.setTextIfChanged(this.upgradeDetailTitle, detailTitleText);
       this.setColorIfChanged(this.upgradeDetailTitle, detailStyle.textCss);
       this.upgradeDetailTitle.setVisible(true);
 
