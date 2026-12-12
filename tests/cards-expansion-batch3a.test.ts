@@ -7,7 +7,10 @@ import {
   EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta, type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import { applyExpansionConditionalDamageSoftCap } from '../src/sim/cardsExpansion.ts';
+import {
+  applyExpansionConditionalDamageSoftCap,
+  onMainHitAsherExpansion,
+} from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, ARMOR_MITIGATION_SCALE, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y, EXPANSION_IMPLEMENTED_CARDS, EXPANSION_MAX_BURN_ZONES, MAX_DEPLOYABLES,
@@ -207,7 +210,10 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     for (let i = 1; i <= 7; i += 1) noKill.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 1000, maxHp: 1000 }));
     const nkHits = fireOnce(noKill, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
     expect(nkHits.length).toBe(5);
+    expect(nkHits[0]!.isCrit).toBe(false);
+    expect(nkHits[0]!.damage).toBeCloseTo(100, 1);
     expect(nkHits[4]!.isCrit).toBe(true);
+    expect(nkHits[4]!.damage).toBeCloseTo(270, 1);
 
     const oneHit = makeSim(3303, { damage: 50, pierce: 0, critChance: 0, critMultiplier: 2.0 }, 3);
     applyUpgradeCard(oneHit, 'ballistics-terminal-execution');
@@ -215,7 +221,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     const ohHits = fireOnce(oneHit, TURRET_X, 400, 50).filter((e): e is HitEvent => e.type === 'hit');
     expect(ohHits.length).toBe(2);
     expect(ohHits[0]!.isCrit).toBe(true); expect(ohHits[0]!.damage).toBeCloseTo(135, 1);
-    expect(ohHits[1]!.isCrit).toBe(false);
+    expect(ohHits[1]!.isCrit).toBe(false); expect(ohHits[1]!.damage).toBeCloseTo(50, 1);
 
     // tidereel returning_blade outbound terminal kill refunds +2 pierce; #05 ricochet child is never terminal
     const reel = makeRealTurret(3304, 'tidereel', 3);
@@ -232,8 +238,11 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     applyUpgradeCard(rico, 'ballistics-terminal-execution');
     rico.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 }), makeAsher({ id: 2, x: TURRET_X + 60, y: 600, hp: 5000, maxHp: 5000 }));
     const rcHits = fireOnce(rico, TURRET_X, 620, 45).filter((e): e is HitEvent => e.type === 'hit');
-    expect(rcHits.find((h) => h.targetId === 1)?.isCrit).toBe(true);
-    expect(rcHits.find((h) => h.targetId === 2)?.isCrit).toBe(false);
+    const rcHit1 = rcHits.find((h) => h.targetId === 1)!;
+    const rcHit2 = rcHits.find((h) => h.targetId === 2)!;
+    expect(rcHit1.isCrit).toBe(true);
+    expect(rcHit2.isCrit).toBe(false);
+    expect(rcHit2.damage).toBeCloseTo(86, 1);
 
     // [R1 P2-1] tidereel return pass + #05 ricochet: terminal kill must refund pierce BEFORE bounce reservation
     const rr = makeSim(3306, { ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel).turretSpec, id: 'custom-blade', damage: 100, pierce: 1, critChance: 0, critMultiplier: 2.0, knockback: 0, spreadRad: 0, heatSpreadRad: 0 }, 3);
@@ -643,6 +652,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     // 7. docs/CARDS.md sync spot-checks (#26/#33/#38/#39/#52/#59 + synergy rows #5/#8/#9/#10)
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).toContain('135%');
+    expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).toContain('50%');
     expect(doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'))).not.toContain('210%');
     expect(doc.slice(doc.indexOf('#### #39 `ballistics-cluster-cinderlets`'), doc.indexOf('#### #40'))).toContain('1.28x');
     expect(doc.slice(doc.indexOf('#### #52 `survival-trench-baffle`'), doc.indexOf('#### #53'))).toContain('160');
@@ -651,6 +661,123 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(syn8).not.toContain('#50'); expect(syn8).not.toContain('#49');
     const syn9 = doc.split(/\r?\n/).find((l) => l.includes('绝境冷膛窑压炮')) ?? '';
     expect(syn9).toContain('+35% 破甲');
+  });
+
+  it('[AUD-3 + Q-AUD-4] allows #39 cinderlets on >0-damage Boss phase-gate crit, blocks 0-applied-damage phase-clamped hits, and sanitizes NaN/Infinity #52 spike cooldown', () => {
+    // 1. Real stepSim crit crossing a Boss phase gate with clampedAppliedDamage > 0 spawns cinderlets normally
+    const phaseBossSim = makeRealTurret(39011, 'ridgebreaker', 10);
+    phaseBossSim.turret.spec = { ...phaseBossSim.turret.spec, critChance: 1.0, critMultiplier: 1.85, knockback: 0 };
+    expect(applyUpgradeCard(phaseBossSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    const boss = makeAsher({
+      id: 901, kind: 'tidebringer-veilcaster', name: '灰幕铸潮者', archetype: 'warden',
+      isBoss: true, tidebringerId: 'tidebringer-veilcaster', formIndex: 1, entranceComplete: true,
+      x: TURRET_X, y: 460, radius: 36, hp: 1310, maxHp: 2000,
+    });
+    phaseBossSim.ashers.push(boss);
+    const phaseEvs = fireOnce(phaseBossSim, TURRET_X, 460, 25);
+    expect(phaseEvs.some((e) => e.type === 'boss_phase_change')).toBe(true);
+    expect(boss.phaseTransitionTicks ?? 0).toBeGreaterThan(0);
+    expect(phaseBossSim.cinderlets?.length ?? 0).toBe(3);
+    expect(phaseBossSim.expansionMods!.cinderletCooldownTicks).toBeGreaterThan(0);
+
+    // 2. [AUD-3] Direct 0-applied-damage phase-clamped crit (clampedAppliedDamage === 0, even while boss remains engageable) must NOT spawn cinderlets or spend cooldown
+    const zeroAppliedSim = makeSim(39012, { damage: 100, critChance: 1.0, critMultiplier: 1.8 }, 10);
+    expect(applyUpgradeCard(zeroAppliedSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    const clampedBoss = makeAsher({
+      id: 902, kind: 'tidebringer-veilcaster', name: '灰幕铸潮者', archetype: 'warden',
+      isBoss: true, tidebringerId: 'tidebringer-veilcaster', formIndex: 1, entranceComplete: true,
+      x: TURRET_X, y: 460, radius: 36, hp: 1300, maxHp: 2000,
+    });
+    zeroAppliedSim.ashers.push(clampedBoss);
+    onMainHitAsherExpansion(
+      zeroAppliedSim, clampedBoss, false, 128, 0, false, [],
+      { applyDamage() {} }, 0, false, true, false, true, undefined, TURRET_X, 460, 0,
+    );
+    expect(zeroAppliedSim.cinderlets?.length ?? 0).toBe(0);
+    expect(zeroAppliedSim.expansionMods!.cinderletCooldownTicks).toBe(0);
+
+    // 3. [Q-AUD-4] #52 trenchSpikeCooldownResetTicks = NaN must fall back to canonical 84t CD (never 0-CD infinite spikes)
+    const nanSpikeSim = makeSim(52011, { damage: 10 }, 3);
+    expect(applyUpgradeCard(nanSpikeSim, 'survival-trench-baffle')).toBe(true);
+    nanSpikeSim.expansionMods!.trenchSpikeCooldownResetTicks = Number.NaN;
+    const nearby1 = makeAsher({ id: 911, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 500, maxHp: 500 });
+    nanSpikeSim.ashers.push(
+      makeAsher({ id: 910, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
+      nearby1,
+    );
+    const nanEv1 = stepSim(nanSpikeSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(nanEv1.filter((e) => e.type === 'trench_spike')).toHaveLength(1);
+    expect(nanSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBe(84);
+    nanSpikeSim.ashers.push(makeAsher({ id: 912, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }));
+    const nanEv2 = stepSim(nanSpikeSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(nanEv2.filter((e) => e.type === 'trench_spike')).toHaveLength(0);
+
+    // 4. [Q-AUD-4] #52 trenchSpikeCooldownResetTicks = Infinity must clamp to finite upper bound (never permanent lockout)
+    const infSpikeSim = makeSim(52012, { damage: 10 }, 3);
+    expect(applyUpgradeCard(infSpikeSim, 'survival-trench-baffle')).toBe(true);
+    infSpikeSim.expansionMods!.trenchSpikeCooldownResetTicks = Number.POSITIVE_INFINITY;
+    infSpikeSim.ashers.push(
+      makeAsher({ id: 913, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
+      makeAsher({ id: 914, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 40, hp: 500, maxHp: 500 }),
+    );
+    stepSim(infSpikeSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(Number.isFinite(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks)).toBe(true);
+    expect(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBeGreaterThanOrEqual(1);
+    expect(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBeLessThanOrEqual(3600);
+  });
+
+  it('[NEW-AUD-3] sanitizes #39 cinderlet params (NaN/Infinity cooldown, count, fuse, maxGlobal) and stepExpansionTickTimers active counters', () => {
+    // 1. #39 cinderletCooldownResetTicks = NaN (plus NaN fuse/maxGlobal) must fall back to canonical finite defaults
+    const nanCindSim = makeSim(39021, { damage: 40, critChance: 1.0, critMultiplier: 1.8, knockback: 0 }, 5);
+    expect(applyUpgradeCard(nanCindSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    nanCindSim.expansionMods!.cinderletCooldownResetTicks = Number.NaN;
+    nanCindSim.expansionMods!.cinderletFuseTicks = Number.NaN;
+    nanCindSim.expansionMods!.cinderletMaxGlobal = Number.NaN;
+    nanCindSim.ashers.push(makeAsher({ id: 921, x: TURRET_X, y: 760, hp: 5000, maxHp: 5000 }));
+    fireOnce(nanCindSim, TURRET_X, 760, 4);
+    expect(nanCindSim.cinderlets?.length).toBe(3);
+    expect(Number.isFinite(nanCindSim.expansionMods!.cinderletCooldownTicks)).toBe(true);
+    expect(nanCindSim.expansionMods!.cinderletCooldownTicks).toBeGreaterThanOrEqual(1);
+    expect(nanCindSim.expansionMods!.cinderletCooldownTicks).toBeLessThanOrEqual(24);
+    for (const c of nanCindSim.cinderlets!) {
+      expect(Number.isFinite(c.fuseTicksLeft)).toBe(true);
+      expect(c.fuseTicksLeft).toBeGreaterThanOrEqual(1);
+      expect(c.fuseTicksLeft).toBeLessThanOrEqual(33);
+    }
+
+    // 2. #39 cinderletCount = Infinity + Infinity cooldown/fuse/maxGlobal must NEVER hang/OOM or permanently lock out
+    const infCindSim = makeSim(39022, { damage: 40, critChance: 1.0, critMultiplier: 1.8, knockback: 0 }, 5);
+    expect(applyUpgradeCard(infCindSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    infCindSim.expansionMods!.cinderletCount = Number.POSITIVE_INFINITY;
+    infCindSim.expansionMods!.cinderletCooldownResetTicks = Number.POSITIVE_INFINITY;
+    infCindSim.expansionMods!.cinderletFuseTicks = Number.POSITIVE_INFINITY;
+    infCindSim.expansionMods!.cinderletMaxGlobal = Number.POSITIVE_INFINITY;
+    infCindSim.ashers.push(makeAsher({ id: 922, x: TURRET_X, y: 760, hp: 5000, maxHp: 5000 }));
+    fireOnce(infCindSim, TURRET_X, 760, 4);
+    expect(infCindSim.cinderlets?.length).toBe(3);
+    expect(Number.isFinite(infCindSim.expansionMods!.cinderletCooldownTicks)).toBe(true);
+    expect(infCindSim.expansionMods!.cinderletCooldownTicks).toBeGreaterThanOrEqual(1);
+    expect(infCindSim.expansionMods!.cinderletCooldownTicks).toBeLessThanOrEqual(3600);
+    for (const c of infCindSim.cinderlets!) {
+      expect(Number.isFinite(c.fuseTicksLeft)).toBe(true);
+      expect(c.fuseTicksLeft).toBeGreaterThanOrEqual(1);
+      expect(c.fuseTicksLeft).toBeLessThanOrEqual(3600);
+    }
+
+    // 3. stepExpansionTickTimers sanitizes NaN -> 0 and clamps Infinity -> finite countdown on active #39/#52 cooldown counters
+    const timerSim = makeSim(39023, { damage: 10 }, 5);
+    expect(applyUpgradeCard(timerSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    expect(applyUpgradeCard(timerSim, 'survival-trench-baffle')).toBe(true);
+    timerSim.expansionMods!.cinderletCooldownTicks = Number.NaN;
+    timerSim.expansionMods!.trenchSpikeCooldownTicks = Number.POSITIVE_INFINITY;
+    stepSim(timerSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(timerSim.expansionMods!.cinderletCooldownTicks).toBe(0);
+    const spikeAfter1 = timerSim.expansionMods!.trenchSpikeCooldownTicks!;
+    expect(Number.isFinite(spikeAfter1)).toBe(true);
+    expect(spikeAfter1).toBeGreaterThanOrEqual(1);
+    expect(spikeAfter1).toBeLessThan(3600);
+    stepSim(timerSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(timerSim.expansionMods!.trenchSpikeCooldownTicks).toBe(spikeAfter1 - 1);
   });
 
   it('[Q7] #33 ballistics-terminal-execution retains 50% non-terminal crit across fireTurretVolley (+#21), #12 far crit, and #15 counter-salvo while keeping 100% terminal crit', () => {

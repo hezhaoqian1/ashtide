@@ -129,7 +129,7 @@
 --max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：860000）
 --max-chunk=<bytes>        覆盖单 JS 分块上限（默认：1048576 / 1024 KiB）
 --max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：368640 / 360 KiB）
---max-html=<bytes>         覆盖 index.html 上限（默认：24576 / 24 KiB）
+--max-html=<bytes>         覆盖 index.html 上限（默认：12288 / 12 KiB）
 --max-zip=<bytes>          覆盖 .zip 归档上限（默认：901120 / 880 KiB）
 --precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 2457600 / 2400 KiB）
 --json                     向 stdout 输出完整结构化 JSON 报告
