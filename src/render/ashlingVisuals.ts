@@ -1852,6 +1852,206 @@ export function fillStarPolyFast(
   g.fillPath?.();
 }
 
+/**
+ * Lazy-styled zero-GC star-shaped polygon fan centered on `(cx, cy)`, optionally clipped
+ * triangle-by-triangle against `clipBounds`. Calls `g.fillStyle(color, alpha)` ONLY when at
+ * least one clipped triangle/polygon survives, supports `alreadyStyled` batching, and returns
+ * `true` iff any geometry was emitted (100% WebGL & Canvas2D unclipped parity with `fillStarPolyFast`).
+ */
+export function fillStyledStarPolyFast(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  verts: Float64Array,
+  count: number,
+  color: number,
+  alpha: number,
+  clipBounds: TurretClipBounds | undefined,
+  alreadyStyled = false,
+): boolean {
+  if (
+    !Number.isInteger(count) ||
+    count < 3 ||
+    verts.length < count * 2 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  let useClip = false;
+  let minX = 0;
+  let maxX = 0;
+  let minY = 0;
+  let maxY = 0;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return false;
+    }
+    minX = clipBounds.minX;
+    maxX = clipBounds.maxX;
+    minY = clipBounds.minY;
+    maxY = clipBounds.maxY;
+    let pMinX = cx;
+    let pMaxX = cx;
+    let pMinY = cy;
+    let pMaxY = cy;
+    for (let i = 0; i < count; i += 1) {
+      const vx = verts[i * 2]!;
+      const vy = verts[i * 2 + 1]!;
+      if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+        return false;
+      }
+      if (vx < pMinX) pMinX = vx;
+      else if (vx > pMaxX) pMaxX = vx;
+      if (vy < pMinY) pMinY = vy;
+      else if (vy > pMaxY) pMaxY = vy;
+    }
+    if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+      return false;
+    }
+    useClip = pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY;
+  } else {
+    for (let i = 0; i < count; i += 1) {
+      if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+        return false;
+      }
+    }
+  }
+  if (isFastTriangleGraphics(g)) {
+    let px = verts[0]!;
+    let py = verts[1]!;
+    const firstX = px;
+    const firstY = py;
+    if (useClip) {
+      let styled = alreadyStyled;
+      let drewAny = false;
+      for (let i = 1; i < count; i += 1) {
+        const nx = verts[i * 2]!;
+        const ny = verts[i * 2 + 1]!;
+        if (
+          fillClippedStyledTriangleWebGL(
+            g,
+            cx,
+            cy,
+            px,
+            py,
+            nx,
+            ny,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            color,
+            alpha,
+            styled,
+          )
+        ) {
+          styled = true;
+          drewAny = true;
+        }
+        px = nx;
+        py = ny;
+      }
+      if (
+        fillClippedStyledTriangleWebGL(
+          g,
+          cx,
+          cy,
+          px,
+          py,
+          firstX,
+          firstY,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        drewAny = true;
+      }
+      return drewAny;
+    }
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
+    for (let i = 1; i < count; i += 1) {
+      const nx = verts[i * 2]!;
+      const ny = verts[i * 2 + 1]!;
+      g.fillTriangle(cx, cy, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+    g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    return true;
+  }
+  if (useClip) {
+    let styled = alreadyStyled;
+    let drewAny = false;
+    let px = verts[0]!;
+    let py = verts[1]!;
+    const firstX = px;
+    const firstY = py;
+    for (let i = 1; i < count; i += 1) {
+      const nx = verts[i * 2]!;
+      const ny = verts[i * 2 + 1]!;
+      if (
+        fillClippedStyledTriangleCanvas2D(
+          g,
+          cx,
+          cy,
+          px,
+          py,
+          nx,
+          ny,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        styled = true;
+        drewAny = true;
+      }
+      px = nx;
+      py = ny;
+    }
+    if (
+      fillClippedStyledTriangleCanvas2D(
+        g,
+        cx,
+        cy,
+        px,
+        py,
+        firstX,
+        firstY,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        color,
+        alpha,
+        styled,
+      )
+    ) {
+      drewAny = true;
+    }
+    return drewAny;
+  }
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
+  emitCanvasPolyPath(g, verts, count);
+  return true;
+}
+
 export function fillThickLineFast(
   g: AshlingVisualGraphicsLike,
   x0: number,
@@ -3921,7 +4121,8 @@ export function drawSlagAegisShieldNonFlashCue(
   alpha: number,
   clipBounds?: TurretClipBounds,
   passMode: AshlingFxPoolPassMode = 'both',
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -3930,42 +4131,54 @@ export function drawSlagAegisShieldNonFlashCue(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   const safeAlpha = clamp01(alpha);
+  let drewAny = false;
   if (passMode !== 'core') {
-    drawBarricadeStripFast(
-      g,
-      cx,
-      cy,
-      r,
-      BARRICADE_PROW_POS_7,
-      BARRICADE_PROW_NORM_7,
-      3.2,
-      7.4,
-      0x0d1015,
-      safeAlpha * 0.72,
-      clipBounds,
-    );
+    if (
+      drawBarricadeStripFast(
+        g,
+        cx,
+        cy,
+        r,
+        BARRICADE_PROW_POS_7,
+        BARRICADE_PROW_NORM_7,
+        3.2,
+        7.4,
+        0x0d1015,
+        safeAlpha * 0.72,
+        clipBounds,
+        alreadyStyled,
+      )
+    ) {
+      drewAny = true;
+    }
   }
   if (passMode !== 'backing') {
-    drawBarricadeStripFast(
-      g,
-      cx,
-      cy,
-      r,
-      BARRICADE_PROW_POS_7,
-      BARRICADE_PROW_NORM_7,
-      4.2,
-      6.4,
-      SLAG_AEGIS_NON_FLASH_CUE_HEX,
-      safeAlpha,
-      clipBounds,
-    );
+    if (
+      drawBarricadeStripFast(
+        g,
+        cx,
+        cy,
+        r,
+        BARRICADE_PROW_POS_7,
+        BARRICADE_PROW_NORM_7,
+        4.2,
+        6.4,
+        SLAG_AEGIS_NON_FLASH_CUE_HEX,
+        safeAlpha,
+        clipBounds,
+        passMode === 'core' ? alreadyStyled : false,
+      )
+    ) {
+      drewAny = true;
+    }
   }
+  return drewAny;
 }
 
 /**
@@ -8098,7 +8311,8 @@ export function drawCinderBroodShieldNonFlashCue(
   alpha: number,
   clipBounds?: TurretClipBounds,
   passMode: AshlingFxPoolPassMode = 'both',
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -8107,42 +8321,54 @@ export function drawCinderBroodShieldNonFlashCue(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   const safeAlpha = clamp01(alpha);
+  let drewAny = false;
   if (passMode !== 'core') {
-    drawBarricadeStripFast(
-      g,
-      cx,
-      cy,
-      r,
-      CINDER_BROOD_PROW_POS_5,
-      CINDER_BROOD_PROW_NORM_5,
-      2.2,
-      6.4,
-      0x0d1015,
-      safeAlpha * 0.72,
-      clipBounds,
-    );
+    if (
+      drawBarricadeStripFast(
+        g,
+        cx,
+        cy,
+        r,
+        CINDER_BROOD_PROW_POS_5,
+        CINDER_BROOD_PROW_NORM_5,
+        2.2,
+        6.4,
+        0x0d1015,
+        safeAlpha * 0.72,
+        clipBounds,
+        alreadyStyled,
+      )
+    ) {
+      drewAny = true;
+    }
   }
   if (passMode !== 'backing') {
-    drawBarricadeStripFast(
-      g,
-      cx,
-      cy,
-      r,
-      CINDER_BROOD_PROW_POS_5,
-      CINDER_BROOD_PROW_NORM_5,
-      3.2,
-      5.4,
-      SLAG_AEGIS_NON_FLASH_CUE_HEX,
-      safeAlpha,
-      clipBounds,
-    );
+    if (
+      drawBarricadeStripFast(
+        g,
+        cx,
+        cy,
+        r,
+        CINDER_BROOD_PROW_POS_5,
+        CINDER_BROOD_PROW_NORM_5,
+        3.2,
+        5.4,
+        SLAG_AEGIS_NON_FLASH_CUE_HEX,
+        safeAlpha,
+        clipBounds,
+        passMode === 'core' ? alreadyStyled : false,
+      )
+    ) {
+      drewAny = true;
+    }
   }
+  return drewAny;
 }
 
 /**
