@@ -432,7 +432,7 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
           totalAshEarned: 0,
           runsPlayed: 0,
           bestTide: 0,
-          stats: { victories: 1, runsCompleted: 1, totalKills: 0, bestTide: 0 },
+          stats: { victories: 1, runsCompleted: 1, runsPlayed: 1, totalKills: 0, bestTide: 0 },
           onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
         }),
       });

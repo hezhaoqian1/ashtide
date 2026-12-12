@@ -237,7 +237,7 @@ function makeSampleRunReport(overrides?: {
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],
-    peakConcurrentByTide: { '1': 12, '5': 18 },
+    peakConcurrentByTide: { '1': 12 },
     tideTimeline: [
       {
         tide: 1,
@@ -281,6 +281,19 @@ function makeSampleRunReport(overrides?: {
     defaultWallDurationMs,
     Math.max(gameplay.combatFrames > 0 ? gameplay.combatFrames * 2 + 500 : 0, 11800),
   );
+  const effectiveShotStartTide =
+    typeof gameplay.startTide === 'number' &&
+    Number.isSafeInteger(gameplay.startTide) &&
+    gameplay.startTide >= 2
+      ? gameplay.startTide
+      : 1;
+  const effectiveFinalShotTide = Math.max(gameplay.finalTide, effectiveShotStartTide);
+  const effectiveFinalShotPhase =
+    gameplay.outcome === 'defeat'
+      ? 'defeat'
+      : gameplay.outcome === 'victory'
+        ? 'victory'
+        : 'combat';
   return {
     schemaVersion: 1,
     timestampIso: '2026-11-30T00:00:00.000Z',
@@ -372,11 +385,11 @@ function makeSampleRunReport(overrides?: {
       cdpPostGcStartMb: 38,
       cdpPostGcStartFrame: 0,
       cdpPostGcEndMb: 39,
-      cdpPostGcEndFrame: 32000,
+      cdpPostGcEndFrame: gameplay.renderedFrames,
       cdpRetainedDeltaMb: 1,
       cdpHeapTimeline: [
-        { frame: 600, tide: 1, usedMb: 40 },
-        { frame: 1200, tide: 1, usedMb: 41 },
+        { frame: 0, tide: effectiveShotStartTide, usedMb: 38 },
+        { frame: gameplay.renderedFrames, tide: effectiveFinalShotTide, usedMb: 39 },
       ],
       heapSummarySource: 'performance_memory',
       heapSummary: {
@@ -386,9 +399,9 @@ function makeSampleRunReport(overrides?: {
         slopeMbPer1kFrames: null,
       },
       cdpHeapSummary: {
-        startMb: 40,
-        peakMb: 41,
-        endMb: 41,
+        startMb: 38,
+        peakMb: 39,
+        endMb: 39,
         slopeMbPer1kFrames: null,
       },
     },
@@ -396,11 +409,20 @@ function makeSampleRunReport(overrides?: {
       {
         key: 'early-combat',
         path: 'D:\\learn-data\\.tmp\\early-combat.png',
-        frame: 180,
-        tick: 180,
-        tide: 1,
+        frame: Math.min(180, gameplay.renderedFrames),
+        tick: Math.min(180, gameplay.finalTick),
+        tide: effectiveShotStartTide,
         phase: 'combat',
         bytes: 48_000,
+      },
+      {
+        key: 'final',
+        path: 'D:\\learn-data\\.tmp\\final.png',
+        frame: gameplay.renderedFrames,
+        tick: gameplay.finalTick,
+        tide: effectiveFinalShotTide,
+        phase: effectiveFinalShotPhase,
+        bytes: 52_000,
       },
     ],
     consoleErrors: overrides?.consoleErrors ?? [],
@@ -1370,11 +1392,12 @@ describe('Playtest Harness Regression Suite', () => {
       expect(createViteQaConfig('0').server.port).toBe(0);
       expect(createViteQaConfig('0').server.strictPort).toBe(false);
       expect(createViteQaConfig('not-a-port').server.port).toBe(16786);
-      expect(viteQaConfig.server.host).toBe('127.0.0.1');
-      expect(viteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
-      expect(viteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
-      expect(viteQaConfig.preview.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
-      expect(viteQaConfig.preview.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      const resolvedViteQaConfig = viteQaConfig();
+      expect(resolvedViteQaConfig.server.host).toBe('127.0.0.1');
+      expect(resolvedViteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(resolvedViteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      expect(resolvedViteQaConfig.preview.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(resolvedViteQaConfig.preview.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
     });
   });
 
@@ -12719,7 +12742,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeLessThanOrEqual(2);
     });
 
-    it('[R39-3 / #304] preserves #07 cold-bore <=coldThreshold discipline during Ashencrown P3 Law 3 (+50% stacks in cold window) while honoring interrupt & wall-breach overrides', () => {
+    it('[R39-3 / #304 / R69-3] preserves #07 cold-bore <=coldThreshold discipline during Ashencrown P3 Law 3 (<50% dead zone incl. lunge_surge/simY=750) while honoring non-P3 & >=50% crisis overrides', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const ctrl = bot.createControllerState();
       ctrl.lastObservedTier = 1;
@@ -12796,7 +12819,8 @@ describe('Playtest Harness Regression Suite', () => {
       );
       expect(p3HsDec.holdFire, '[#304] hitstop at 30% during normal Ashencrown P3 must hold RMB for #07 cold-bore').toBe(true);
 
-      // Emergency override 1: Ashencrown P3 lunge_surge interrupt telegraph releases RMB on both active & hitstop
+      // [R69-3] Ashencrown P3 Law 3 (<50% heat dead zone): lunge_surge & simY=750 MUST hold RMB on both active & hitstop
+      // to drop <=28% (2.7565x effective dmg vs 1.00x dead zone; verified +106%-+144% DPS in 60Hz stepSim Section 53).
       const ashenP3Lunge = makeAsher({
         id: 991,
         kind: 'tidebringer-ashencrown',
@@ -12822,7 +12846,7 @@ describe('Playtest Harness Regression Suite', () => {
         bot.createControllerState(),
         ['chassis-cold-bore-chamber'],
       );
-      expect(interruptActive.holdFire, '[#304] Ashencrown P3 lunge_surge interrupt must override #07 holdFire').toBe(false);
+      expect(interruptActive.holdFire, '[R69-3] Ashencrown P3 heat=30 lunge_surge must holdFire out of (28%, 48%] dead zone').toBe(true);
       const interruptHs = bot.decideThrottleAction(
         'tactical',
         'ashrain',
@@ -12839,9 +12863,8 @@ describe('Playtest Harness Regression Suite', () => {
         bot.createControllerState(),
         ['chassis-cold-bore-chamber'],
       );
-      expect(interruptHs.holdFire, '[#304] Ashencrown P3 lunge_surge interrupt hitstop must override #07 holdFire').toBe(false);
+      expect(interruptHs.holdFire, '[R69-3] Ashencrown P3 heat=30 lunge_surge hitstop must holdFire out of (28%, 48%] dead zone').toBe(true);
 
-      // Emergency override 2: Wall-breach crisis (simY >= 740) releases RMB in Ashencrown P3
       const ashenP3Wall = makeAsher({
         id: 991,
         kind: 'tidebringer-ashencrown',
@@ -12866,7 +12889,56 @@ describe('Playtest Harness Regression Suite', () => {
         bot.createControllerState(),
         ['chassis-cold-bore-chamber'],
       );
-      expect(wallActive.holdFire, '[#304] wall-breach crisis (simY=750) in Ashencrown P3 must override #07 holdFire').toBe(false);
+      expect(wallActive.holdFire, '[R69-3] Ashencrown P3 heat=30 simY=750 must holdFire out of (28%, 48%] dead zone').toBe(true);
+
+      // Emergency crisis overrides remain intact for non-P3 lunge_surge / wall breach and P3 >=50% Law 3 hot zone
+      const nonP3Lunge = makeAsher({
+        id: 992,
+        kind: 'tidebringer-breachfang',
+        isBoss: true,
+        formIndex: 2,
+        simX: 270,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 513,
+            tide: 15,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [nonP3Lunge],
+            turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        '[R69-3] non-P3 lunge_surge interrupt still overrides #07 holdFire',
+      ).toBe(false);
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 514,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [ashenP3Wall],
+            turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        '[R69-3] Ashencrown P3 wall-breach at heat=55 (>=50% Law 3 hot zone) still overrides #07 holdFire',
+      ).toBe(false);
     });
 
     it('[R39-4] scores post-Commit-4G tuning-cooling-fins (+1.7%/+4) above barrel-rifling on heavy-heat turrets', () => {
@@ -14255,17 +14327,43 @@ describe('Playtest Harness Regression Suite', () => {
         ),
         'tidereel #31 (70) must rank below shrapnel-deathburst (74) in pure rule_card pool under Q7 R2',
       ).toBe(1);
+      // [R41-A3 / R68-5] Under Q7 R2, ashrain/mawbore #31 (48) sits in (46, 56): below mawbore slag-mine-stake (56)
+      // and ashrain survival-aegis-discharge (64), while above survival-reactive-counterbarrage (46) & full-HP #17 (38).
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'mawbore',
+          [
+            { id: 'ballistics-casing-bypass', name: '破壳穿芯弹', kind: 'rule_card' },
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+        'mawbore #31 (48) must rank below slag-mine-stake (56) under Q7 R2',
+      ).toBe(1);
       expect(
         bot.selectUpgradeChoiceIndex(
           'tactical',
           'ashrain',
           [
             { id: 'ballistics-casing-bypass', name: '破壳穿芯弹', kind: 'rule_card' },
-            { id: 'tide-armor-salvage-bounty', name: '碎甲充能赏金', kind: 'rule_card' },
+            { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
           ],
           baseCtx,
         ),
-        'ashrain #31 (48) must rank below armor-salvage-bounty (52) under Q7 R2',
+        'ashrain #31 (48) must rank below survival-aegis-discharge (64) under Q7 R2',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'survival-reactive-counterbarrage', name: '受击反制齐射', kind: 'rule_card' },
+            { id: 'ballistics-casing-bypass', name: '破壳穿芯弹', kind: 'rule_card' },
+          ],
+          baseCtx,
+        ),
+        'ashrain #31 (48) must outrank survival-reactive-counterbarrage (46) under Q7 R2',
       ).toBe(1);
     });
 
@@ -19858,7 +19956,7 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R49-2 / R49-9] registers all 5 Batch 3A cards in KNOWN_RULE_CARD_IDS, 50-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
+    it('[R49-2 / R49-9 / R14-AUD-1] registers all Batch 3A & Batch 3B cards in KNOWN_RULE_CARD_IDS, 50-card SSOT conflict/exclusion maps, blank-VM key parity, and explicit scoreUpgradeChoice synergies/anti-synergies', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
@@ -19866,17 +19964,45 @@ describe('Playtest Harness Regression Suite', () => {
       const expectedConflicts = buildCardConflictMap(fullCatalog);
       const expectedExcluded = buildCardExcludedTurretsMap(fullCatalog);
 
-      // All 5 Batch 3A cards in KNOWN_RULE_CARD_IDS
-      for (const card of BATCH3A_EXPANSION_CARDS) {
+      // All 5 Batch 3A + 5 Batch 3B cards in KNOWN_RULE_CARD_IDS
+      for (const card of [...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS]) {
         expect(liveBot.KNOWN_RULE_CARD_IDS, `missing ${card.id}`).toContain(card.id);
         expect(defaultBot.KNOWN_RULE_CARD_IDS, `default missing ${card.id}`).toContain(card.id);
       }
 
-      // 45-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
+      // 50-card conflict & exclusion 1:1 parity in both live and default blank-VM bot
       expect(liveConsts.cardConflicts).toEqual(expectedConflicts);
       expect(defaultBot.CARD_CONSTANTS.cardConflicts).toEqual(expectedConflicts);
       expect(liveConsts.cardExcludedTurrets).toEqual(expectedExcluded);
       expect(defaultBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual(expectedExcluded);
+
+      // [R14-AUD-1 / P2] Batch 3B conflict & turret-exclusion enforcement in liveBot + defaultBot against 10-pt sentinel
+      for (const bot of [liveBot, defaultBot] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ashrain',
+            [
+              { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: ['chassis-overheat-blast'] },
+          ),
+          '[R14-AUD-1] #25 slag-bleed-cooler must lose to 10-pt sentinel when #04 overheat-blast is owned',
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ridgebreaker',
+            [
+              { id: 'chassis-choke-bore-sabot', name: '缩膛收束套', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: [] },
+          ),
+          '[R14-AUD-1] #32 choke-bore-sabot must lose to 10-pt sentinel on excluded turret ridgebreaker',
+        ).toBe(1);
+      }
 
       // Blank-VM key-set parity without hardcoded length
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
@@ -31956,6 +32082,629 @@ describe('Playtest Harness Regression Suite', () => {
         ['chassis-cold-bore-chamber'],
       );
       expect(vmColdP3.holdFire).toBe(true);
+    });
+  });
+
+  describe('53. R68-5 #17 Armor-Salvage Dynamic Scoring & R69-3 #07 Cold-Bore Crisis/Ashencrown P3 Law 3 Verification', () => {
+    const liveConsts = readLiveBotCardConstants();
+    const bot = createBotPolicyRuntime(liveConsts);
+
+    it('[R68-5] wires #17 armorSalvageMaxHealPerTide=12 from live SSOT and scores tide-armor-salvage-bounty dynamically by shred tier, hpRatio, and cap override', () => {
+      // (a) Live SSOT & defaultBot parity: src/data/cards.ts Commit 6B maxHealPerTide === 12
+      const armorSalvageEff = UPGRADE_CARDS.find(
+        (c) => c.id === 'tide-armor-salvage-bounty',
+      )?.ruleHook.effects.find((e) => e.kind === 'armor_break_salvage_surge');
+      expect(armorSalvageEff?.kind).toBe('armor_break_salvage_surge');
+      if (armorSalvageEff?.kind === 'armor_break_salvage_surge') {
+        expect(armorSalvageEff.maxHealPerTide).toBe(12);
+      }
+      expect(liveConsts.armorSalvageMaxHealPerTide).toBe(12);
+      const defaultBot = createBotPolicyRuntime();
+      expect(defaultBot.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(bot.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+
+      // Invalid / non-positive overrides fall back cleanly to 12
+      expect(createBotPolicyRuntime({ armorSalvageMaxHealPerTide: 0 }).CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(createBotPolicyRuntime({ armorSalvageMaxHealPerTide: -8 }).CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(createBotPolicyRuntime({ armorSalvageMaxHealPerTide: Number.NaN }).CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+
+      const fullHpCtx = { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] as string[] };
+      const lowHpCtx = { hp: 66, maxHp: 120, tide: 8, appliedCardIds: [] as string[] }; // hpRatio = 0.55
+
+      // (b) High-shred turrets (ridgebreaker / ashlance):
+      //     Full HP (66) < shrapnel-deathburst (74), vacuum-slipstream (72), and > aegis-discharge (64);
+      //     Low HP (0.55 < 0.75 -> 76) > shrapnel-deathburst (74).
+      for (const turretId of ['ridgebreaker', 'ashlance'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} must pick shrapnel-deathburst (74) over capped #17 (66)`,
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+            ],
+            lowHpCtx,
+          ),
+          `[R68-5] low-HP (0.55) ${turretId} must pick #17 (76) over shrapnel-deathburst (74)`,
+        ).toBe(0);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (66) must still outrank survival-aegis-discharge (64)`,
+        ).toBe(1);
+      }
+
+      // (c) Medium-shred turrets (cinderlob / tidereel / mawbore):
+      //     Full HP (44) < chassis-alternating-barrels (48 on tidereel/mawbore) & > tide-blood-surge (40);
+      //     Low HP (0.55 < 0.70 -> 56) > chassis-alternating-barrels (48) & > tide-narrow-choke (44).
+      for (const turretId of ['cinderlob', 'tidereel', 'mawbore'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (44) must outrank tide-blood-surge (40)`,
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (44) must rank below survival-aegis-discharge (64)`,
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'chassis-alternating-barrels', name: '双管交替', kind: 'rule_card' },
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            ],
+            lowHpCtx,
+          ),
+          `[R68-5] low-HP (0.55) ${turretId} #17 (56) must outrank alternating-barrels (34/48)`,
+        ).toBe(1);
+      }
+      for (const turretId of ['tidereel', 'mawbore'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            turretId,
+            [
+              { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+              { id: 'chassis-alternating-barrels', name: '双管交替', kind: 'rule_card' },
+            ],
+            fullHpCtx,
+          ),
+          `[R68-5] full-HP ${turretId} #17 (44) must rank below alternating-barrels (48)`,
+        ).toBe(1);
+      }
+
+      // (d) Weak-shred turret (ashrain):
+      //     Full HP (38 < 45) ranks below tide-blood-surge (40) & slag-mine-stake (42), avoiding blind +2 armored spawns;
+      //     Low HP (0.55 < 0.60 -> 48) outranks survival-reactive-counterbarrage (46) & slag-mine-stake (42).
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] full-HP ashrain #17 (38 < 45) must rank below tide-blood-surge (40)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] full-HP ashrain #17 (38 < 45) must rank below slag-mine-stake (42)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'survival-reactive-counterbarrage', name: '受击反制齐射', kind: 'rule_card' },
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+          ],
+          lowHpCtx,
+        ),
+        '[R68-5] low-HP (0.55) ashrain #17 (48) must outrank reactive-counterbarrage (46)',
+      ).toBe(1);
+
+      // (e) High armorSalvageMaxHealPerTide SSOT override (> 15) lifts score dynamically
+      const highCapBot = createBotPolicyRuntime({
+        ...liveConsts,
+        armorSalvageMaxHealPerTide: 35,
+      });
+      expect(highCapBot.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(35);
+      expect(
+        highCapBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] high maxHealPerTide=35 override must raise full-HP ridgebreaker #17 above shrapnel-deathburst (74)',
+      ).toBe(0);
+      expect(
+        highCapBot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [
+            { id: 'ballistics-slag-mine-stake', name: '震雷地桩', kind: 'rule_card' },
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+          ],
+          fullHpCtx,
+        ),
+        '[R68-5] high maxHealPerTide=35 override must raise full-HP ashrain #17 (48) above slag-mine-stake (42)',
+      ).toBe(1);
+    });
+
+    it('[R69-3] prevents #07 non-overheat crisis downshifts on non-P3 lunge_surge/simY=750 while holding fire in Ashencrown P3 <50% dead zone (active & hitstop)', () => {
+      // (a) Non-P3 crisis/interrupt bypass MUST NOT self-nerf fire rate by downshifting T1->T0 or T2->T1 at heat=35
+      const nonP3LungeBoss = makeAsher({
+        id: 9681,
+        kind: 'tidebringer-breachfang',
+        isBoss: true,
+        formIndex: 2,
+        simX: TURRET_X,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      const nonP3WallBreach = makeAsher({
+        id: 9682,
+        kind: 'ash-dragger',
+        simX: TURRET_X,
+        simY: 750,
+      });
+
+      for (const [label, ashers] of [
+        ['non-P3 lunge_surge', [nonP3LungeBoss]],
+        ['non-P3 wall-breach simY=750', [nonP3WallBreach]],
+      ] as const) {
+        for (const tier of [1, 2] as const) {
+          const ctrl = bot.createControllerState();
+          ctrl.lastObservedTier = tier;
+          ctrl.lastHeatRatio = 0.35;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 600,
+              tide: 15,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: {
+                heat: 35,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: tier,
+                inRedlineZone: false,
+              },
+            },
+            ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            dec.action,
+            `[R69-3] ashrain+#07 T${tier} heat=35 during ${label} must NOT downshift`,
+          ).not.toBe('down');
+          expect(
+            dec.holdFire,
+            `[R69-3] ashrain+#07 T${tier} heat=35 during ${label} must fire continuously`,
+          ).toBe(false);
+        }
+      }
+
+      // (b) Safety guard: overheat emergency downshift MUST remain unconditional during crisis bypass
+      for (const tier of [1, 2] as const) {
+        const emergencyCtrl = bot.createControllerState();
+        emergencyCtrl.lastObservedTier = tier;
+        emergencyCtrl.lastHeatRatio = 0.91;
+        const emergencyDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 610,
+            tide: 15,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [nonP3WallBreach],
+            turret: {
+              heat: 91,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: tier,
+              inRedlineZone: true,
+            },
+          },
+          emergencyCtrl,
+          ['chassis-cold-bore-chamber'],
+        );
+        expect(
+          emergencyDec.action,
+          `[R69-3] ashrain+#07 T${tier} heat=91 during wall breach MUST still emergency-downshift`,
+        ).toBe('down');
+      }
+
+      // (c) Ashencrown P3 Law 3 (<50% heat dead zone): MUST holdFire=true at heat=30 even under simY=750 or lunge_surge
+      //     in BOTH active and hitstop frames (refusing -63.7% dead-zone spam).
+      const ashenP3Wall = makeAsher({
+        id: 9683,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const ashenP3Lunge = makeAsher({
+        id: 9684,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 420,
+        telegraphKind: 'lunge_surge',
+      });
+      for (const [label, ashers] of [
+        ['Ashencrown P3 simY=750', [ashenP3Wall]],
+        ['Ashencrown P3 lunge_surge', [ashenP3Lunge]],
+      ] as const) {
+        for (const hitstopMs of [0, 40] as const) {
+          const ctrl = bot.createControllerState();
+          ctrl.lastObservedTier = 0;
+          ctrl.lastHeatRatio = 0.3;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 620,
+              tide: 20,
+              hitstopMs,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: {
+                heat: 30,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 0,
+                inRedlineZone: false,
+              },
+            },
+            ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            dec.holdFire,
+            `[R69-3] ashrain+#07 heat=30 (${label}, hitstopMs=${hitstopMs}) must holdFire to stay out of (28%, 48%] dead zone`,
+          ).toBe(true);
+        }
+      }
+
+      // (d) Ashencrown P3 at heat=55 (>=50%, already earning Law 3 +50%): crisis bypass still fires immediately
+      const p3HotLungeDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 630,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [ashenP3Lunge],
+          turret: {
+            heat: 55,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+        },
+        bot.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(
+        p3HotLungeDec.holdFire,
+        '[R69-3] Ashencrown P3 heat=55 (>=50% Law 3 hot zone) during lunge_surge preserves crisis fire',
+      ).toBe(false);
+      expect(
+        p3HotLungeDec.action,
+        '[R69-3] Ashencrown P3 heat=55 (>=50% Law 3 hot zone) during lunge_surge must not downshift T1->T0',
+      ).not.toBe('down');
+    });
+
+    it('[R69-3] 60Hz stepSim proves ashrain+#07 and ridgebreaker+#07 cold-pulse strictly out-DPS (28%, 48%] dead-zone firing vs Ashencrown P3 at simY>=680 + lunge_surge with 0 overheats', () => {
+      const ashencrownDef = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const phase3 = ashencrownDef.phases.find((p) => p.phaseIndex === 3)!;
+      expect(phase3.ruleOverride?.kind).toBe('redline_brinkmanship');
+      const coldRatioLimit = liveConsts.coldBoreColdThreshold / 100;
+      const hotRatioLimit = liveConsts.coldBoreHotThreshold / 100;
+
+      const runAshencrownP3Trial = (
+        turretId: 'ashrain' | 'ridgebreaker',
+        mode: 'bot' | 'dead_zone_bypass',
+      ) => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261212, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 10,
+        });
+        sim.tide = 20;
+        expect(applyUpgradeCard(sim, 'chassis-cold-bore-chamber')).toBe(true);
+        // Start right at the cold-bore boundary (30% heat) as Ashencrown P3 closes past simY=680
+        sim.turret.heat = 30;
+        sim.turret.throttleTier = 0;
+
+        const boss = spawnAsherFromSpec(
+          sim,
+          {
+            id: ashencrownDef.id,
+            name: ashencrownDef.name,
+            archetype: 'armored',
+            maxHp: 500_000,
+            maxShield: 0,
+            armor: 0,
+            speed: 0,
+            radius: 51,
+            contactDamage: 0,
+            reward: 0,
+            kbResist: 1,
+          },
+          TURRET_X,
+          [],
+          750,
+        );
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-ashencrown';
+        boss.formIndex = 3;
+        boss.entranceComplete = true;
+        boss.hardness = phase3.armorHardness;
+        boss.baseHardness = phase3.armorHardness;
+        boss.summonedInPhaseCount = 10;
+        expect(getActiveTidebringerRuleOverride(sim)?.kind).toBe('redline_brinkmanship');
+
+        const ctrl = bot.createControllerState();
+        let overheats = 0;
+        let prevOverheated = false;
+        let totalDamage = 0;
+        let totalShots = 0;
+        let coldLaw3Shots = 0;
+        let deadZoneShots = 0;
+
+        for (let i = 0; i < 600; i += 1) {
+          // Alternate realistic Ashencrown P3 frontline pressure: simY=750 (>=WALL_BREACH_BYPASS_Y)
+          // and simY=700 (>=680) with periodic 60-tick lunge_surge telegraphs every 180 ticks.
+          const inLungeWindow = i % 180 >= 60 && i % 180 < 120;
+          boss.x = TURRET_X;
+          boss.y = i % 120 < 60 ? 750 : 700;
+          boss.telegraphKind = inLungeWindow ? 'lunge_surge' : null;
+          boss.telegraphTicksLeft = inLungeWindow ? 120 - (i % 180) : 0;
+          boss.hp = 500_000;
+
+          let holdFire = false;
+          let nextTier: number = sim.turret.throttleTier;
+          if (mode === 'bot') {
+            const dec = bot.decideThrottleAction(
+              'tactical',
+              turretId,
+              {
+                tick: sim.tick,
+                tide: 20,
+                hitstopMs: 0,
+                hp: sim.hp,
+                maxHp: sim.maxHp,
+                hasEngageable: true,
+                ashers: [
+                  makeAsher({
+                    id: boss.id,
+                    kind: 'tidebringer-ashencrown',
+                    name: boss.name,
+                    isBoss: true,
+                    formIndex: 3,
+                    simX: boss.x,
+                    simY: boss.y,
+                    hp: boss.hp,
+                    maxHp: boss.maxHp,
+                    telegraphKind: boss.telegraphKind,
+                  }),
+                ],
+                turret: {
+                  heat: sim.turret.heat,
+                  maxHeat: sim.turret.spec.maxHeat,
+                  overheated: sim.turret.overheated,
+                  throttleTier: sim.turret.throttleTier,
+                  inRedlineZone:
+                    !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+                  shotsFired: sim.turret.shotsFired,
+                },
+              },
+              ctrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            holdFire = dec.holdFire;
+            nextTier =
+              dec.action === 'up'
+                ? Math.min(3, sim.turret.throttleTier + 1)
+                : dec.action === 'down'
+                  ? Math.max(0, sim.turret.throttleTier - 1)
+                  : sim.turret.throttleTier;
+          } else {
+            // Baseline reproducing the pre-R69-3 dead-zone bug: fires continuously in T1 across (28%, 48%]
+            // at simY>=680 / lunge_surge, only holding at emergency ceiling (46.5%) to avoid hot tax / overheat.
+            const hr = sim.turret.heat / sim.turret.spec.maxHeat;
+            nextTier = 1;
+            holdFire = hr >= hotRatioLimit - 0.015;
+          }
+
+          const heatBefore = sim.turret.heat;
+          const shotsBefore = sim.turret.shotsFired;
+          const nextEntityIdBefore = sim.nextEntityId;
+          stepSim(sim, {
+            aimX: TURRET_X,
+            aimY: boss.y,
+            holdFire: !holdFire,
+            throttleTier: nextTier as 0 | 1 | 2 | 3,
+          });
+          totalDamage += 500_000 - boss.hp;
+          if (sim.turret.shotsFired > shotsBefore) {
+            totalShots += 1;
+            const hrBefore = heatBefore / sim.turret.spec.maxHeat;
+            const spawnedProj = sim.projectiles.find((p) => p.id >= nextEntityIdBefore);
+            if (hrBefore <= coldRatioLimit + 1e-6) {
+              if (spawnedProj?.inLaw3Hot) {
+                coldLaw3Shots += 1;
+              }
+            } else if (hrBefore <= hotRatioLimit + 1e-6) {
+              deadZoneShots += 1;
+            }
+          }
+          if (!prevOverheated && sim.turret.overheated) overheats += 1;
+          prevOverheated = sim.turret.overheated;
+        }
+        return { overheats, totalDamage, totalShots, coldLaw3Shots, deadZoneShots };
+      };
+
+      for (const turretId of ['ashrain', 'ridgebreaker'] as const) {
+        const botRes = runAshencrownP3Trial(turretId, 'bot');
+        const deadZoneRes = runAshencrownP3Trial(turretId, 'dead_zone_bypass');
+        expect(botRes.overheats, `[R69-3] ${turretId}+#07 must have 0 overheats in Ashencrown P3`).toBe(0);
+        expect(botRes.totalShots, `[R69-3] ${turretId}+#07 must sustain active fire in Ashencrown P3`).toBeGreaterThanOrEqual(8);
+        expect(
+          botRes.coldLaw3Shots / botRes.totalShots,
+          `[R69-3] ${turretId}+#07 cold+Law3 hit ratio must be >=80% (got ${botRes.coldLaw3Shots}/${botRes.totalShots})`,
+        ).toBeGreaterThanOrEqual(0.8);
+        expect(
+          botRes.deadZoneShots / botRes.totalShots,
+          `[R69-3] ${turretId}+#07 dead-zone (28%, 48%] shot share must stay <=15% (got ${botRes.deadZoneShots}/${botRes.totalShots})`,
+        ).toBeLessThanOrEqual(0.15);
+        expect(deadZoneRes.deadZoneShots, `[R69-3] ${turretId} dead-zone baseline must fire inside (28%, 48%]`).toBeGreaterThanOrEqual(8);
+        expect(
+          botRes.totalDamage,
+          `[R69-3] ${turretId}+#07 cold-pulse damage (${botRes.totalDamage.toFixed(1)}) must strictly exceed (28%, 48%] dead-zone baseline (${deadZoneRes.totalDamage.toFixed(1)})`,
+        ).toBeGreaterThan(deadZoneRes.totalDamage * 1.5);
+      }
+    });
+
+    it('[R68-5 & R69-3] blank-VM createContext({}) zero-closure smoke verifies armorSalvageMaxHealPerTide & #07 P3/crisis parity', () => {
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefault = vmFactory();
+      const vmLive = vmFactory(liveConsts);
+
+      expect(vmDefault.CARD_CONSTANTS.armorSalvageMaxHealPerTide).toBe(12);
+      expect(vmLive.CARD_CONSTANTS).toEqual(liveConsts);
+      expect(
+        vmLive.selectUpgradeChoiceIndex(
+          'tactical',
+          'ridgebreaker',
+          [
+            { id: 'tide-armor-salvage-bounty', name: '破甲熔炉', kind: 'rule_card' },
+            { id: 'ballistics-shrapnel-deathburst', name: '裂片残骸', kind: 'rule_card' },
+          ],
+          { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] },
+        ),
+      ).toBe(1);
+
+      const vmNonP3Ctrl = vmLive.createControllerState();
+      vmNonP3Ctrl.lastObservedTier = 1;
+      vmNonP3Ctrl.lastHeatRatio = 0.35;
+      expect(
+        vmLive.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 700,
+            tide: 15,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [makeAsher({ id: 9691, kind: 'ash-dragger', simX: TURRET_X, simY: 750 })],
+            turret: { heat: 35, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          vmNonP3Ctrl,
+          ['chassis-cold-bore-chamber'],
+        ).action,
+      ).not.toBe('down');
+
+      expect(
+        vmLive.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 701,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [
+              makeAsher({
+                id: 9692,
+                kind: 'tidebringer-ashencrown',
+                isBoss: true,
+                formIndex: 3,
+                simX: TURRET_X,
+                simY: 750,
+              }),
+            ],
+            turret: { heat: 30, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          vmLive.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+      ).toBe(true);
     });
   });
 });

@@ -38,9 +38,26 @@ function unsupportedCacheMethod (methodName)
     );
 }
 
+var EMPTY_ENTRIES_MAP = Object.freeze({
+    entries: Object.freeze({}),
+    size: 0,
+    has: function () { return false; },
+    get: function () { return undefined; },
+    keys: function () { return []; },
+    values: function () { return []; },
+    clear: function () {}
+});
+
+var EMPTY_CACHE_EVENTS = Object.freeze({
+    on: function () { return EMPTY_CACHE_EVENTS; },
+    once: function () { return EMPTY_CACHE_EVENTS; },
+    off: function () { return EMPTY_CACHE_EVENTS; },
+    removeAllListeners: function () { return EMPTY_CACHE_EVENTS; }
+});
+
 var EMPTY_BASE_CACHE = Object.freeze({
-    entries: null,
-    events: null,
+    entries: EMPTY_ENTRIES_MAP,
+    events: EMPTY_CACHE_EVENTS,
     has: function () { return false; },
     exists: function () { return false; },
     get: function () { return undefined; },
@@ -74,6 +91,11 @@ CacheManager.prototype.addCustom = function ()
 
 CacheManager.prototype.destroy = function ()
 {
+    if (this.game && this.game.events && typeof this.game.events.off === 'function')
+    {
+        this.game.events.off('destroy', this.destroy, this);
+    }
+
     for (var i = 0; i < CACHE_KEYS.length; i++)
     {
         this[CACHE_KEYS[i]] = null;

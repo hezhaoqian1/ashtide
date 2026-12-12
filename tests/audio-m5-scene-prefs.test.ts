@@ -2623,7 +2623,9 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       rightButtonDown: () => true,
     });
     expect(s.audioMuted).toBe(true);
-    expect(s.pointerDownRight).toBe(false);
+    // Active highway RMB cooling stays live while RMB remains held (aligned with Commit M3 chorded LMB+RMB),
+    // and MUST immediately clear to false when RMB is released while LMB stays held below (zero stuck cooling).
+    expect(s.pointerDownRight).toBe(true);
 
     // Release RMB while LMB stays held & move mouse -> pointerDownRight MUST stay false!
     s.input.emit('pointermove', {

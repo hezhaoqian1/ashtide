@@ -9,7 +9,14 @@ import {
   type FillStyleBatcher,
 } from '../src/render/graphicsBatch.ts';
 import {
+  CINDER_BROOD_RIM_FLASH_HEX,
   DEFAULT_ACCESSIBILITY,
+  SWARM_LOD_CRAWLER_FAR_STROKE_HEX,
+  SWARM_LOD_CRAWLER_NEAR_STROKE_HEX,
+  SWARM_LOD_DEFAULT_RIM_EXPAND_PX,
+  SWARM_LOD_ROUTINE_RIM_EXPAND_PX,
+  SWARM_LOD_SPRINTER_FAR_STROKE_HEX,
+  SWARM_LOD_SPRINTER_NEAR_STROKE_HEX,
   applyFillStyleCached as applyFillStyleCachedFromIndex,
   computeBossVisualRadius,
   createFillStyleBatchScratch as createFillStyleBatchScratchFromIndex,
@@ -17,6 +24,7 @@ import {
   fillClippedTriangle,
   fillThickLineBatched as fillThickLineBatchedFromIndex,
   resetFillStyleBatch as resetFillStyleBatchFromIndex,
+  resolveSwarmLodHullOutline,
   type AccessibilitySettings,
   type HordeSpecialFxController,
   type TurretClipBounds,
@@ -1650,7 +1658,7 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
 
     // P2-1 & P3-3: Live particles loop must NEVER draw ghost geometry with stale spark color on NaN shard/steam,
     // and off-highway shards must NOT emit avoidable fillStyle switches!
-    const { s, fxGfx } = createSceneHarness(false);
+    const { s, worldGfx, fxGfx } = createSceneHarness(false);
     try {
       const fx = fxGfx as WebGLRecordingGraphics;
       s.renderWorld(1);
@@ -1728,9 +1736,68 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       offShard.priority = 1;
       offShard.clipToHighway = true;
 
+      // Slot 4 ([Audit P2-4]): NaN-color bright spark alongside valid bright spark (must emit 0 orphan dark backing bars!)
+      const badSpark = s.particles[4]!;
+      badSpark.active = true;
+      badSpark.kind = 'spark';
+      badSpark.x = 240;
+      badSpark.y = 360;
+      badSpark.vx = 100;
+      badSpark.vy = -80;
+      badSpark.size = 4;
+      badSpark.color = Number.NaN;
+      badSpark.alpha = 0.8;
+      badSpark.elapsedMs = 20;
+      badSpark.lifeMs = 200;
+      badSpark.rotation = 0;
+      badSpark.vRot = 0;
+      badSpark.priority = 1;
+      badSpark.clipToHighway = true;
+      (badSpark as unknown as { bright?: boolean }).bright = true;
+
+      // Slot 5 ([Audit P3]): overflowing rotated shard (x=1e308, size=1.7e308 -> sx1=+Infinity, sx3=-1.14e307 straddling clip; must emit 0 orphan fillStyle!)
+      const hugeShard = s.particles[5]!;
+      hugeShard.active = true;
+      hugeShard.kind = 'shard';
+      hugeShard.x = 1e308;
+      hugeShard.y = 380;
+      hugeShard.vx = 0;
+      hugeShard.vy = 0;
+      hugeShard.size = 1.7e308;
+      hugeShard.color = 0x38bdf8;
+      hugeShard.alpha = 0.9;
+      hugeShard.elapsedMs = 10;
+      hugeShard.lifeMs = 200;
+      hugeShard.rotation = 0.4;
+      hugeShard.vRot = 0;
+      hugeShard.priority = 1;
+      hugeShard.clipToHighway = true;
+
+      // Also verify [Audit P2-6]: minimal Canvas2D graphics surface omitting optional closePath still renders via fillThickLineBatched
+      let minimalFillPaths = 0;
+      const minimalC2d = {
+        fillStyle: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        fillPath: () => { minimalFillPaths += 1; },
+      };
+      const minBatch = createFillStyleBatchScratch();
+      expect(
+        fillThickLineBatched(minimalC2d, 120, 200, 320, 200, 4, 0xfbbf24, 0.9, minBatch, HIGHWAY_CLIP),
+        'P2-6: fillThickLineBatched supports Canvas2D surfaces omitting optional closePath',
+      ).toBe(true);
+      expect(minimalFillPaths).toBe(1);
+
+      const wg = worldGfx as WebGLRecordingGraphics;
       s.renderWorld(1);
       expect(fx.nanCount).toBe(0);
-      expect(fx.fillStyleCalls.length - baseCalls, 'P2-1/P3-3: only valid spark emits fillStyle (1)').toBe(1);
+      expect(wg.nanCount).toBe(0);
+      const sparkBackTris = [...wg.triangles, ...fx.triangles].filter(
+        (t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.8 * 0.88) < 1e-4,
+      );
+      expect(sparkBackTris.length, 'P2-4: only 1 valid bright spark emits dark backing (2 tris, 0 orphan for NaN-color spark)').toBe(2);
+      expect(fx.fillStyleCalls.length - baseCalls, 'P2-1/P3-3/P3: only valid spark emits fillStyle (1)').toBe(1);
       expect(fx.triangles.length - baseTris, 'P2-1/P3-3: only valid spark emits 2 triangles (0 ghost shard/steam)').toBe(2);
     } finally {
       s.events.emit('shutdown');
@@ -1831,9 +1898,18 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       expect(boltG.fillStyleCalls.length, 'Audit #6: 6 simultaneous barrage bolts batch to <= 5 fillStyle calls instead of 30').toBeLessThanOrEqual(5);
       const boltBackTris = boltG.triangles.filter((t) => t.color === 0x0d1015);
       const boltFgTris = boltG.triangles.filter((t) => t.color !== 0x0d1015);
+      const boltCoreTris = boltG.triangles.filter((t) => t.color === 0xfef08a);
+      // 6-bolt volley: 12 fg shaft tris + 36 fg head octagon tris share boltColor (0xfbbf24); head octagons must cap core endpoints (P1-2)
+      const boltHeadTris = boltG.triangles.filter((t) => t.color === 0xfbbf24).slice(12);
       expect(Math.max(...boltBackTris.map((t) => t.order)), 'Audit #6: all drawBarrageBolts backings precede all foregrounds').toBeLessThan(
         Math.min(...boltFgTris.map((t) => t.order)),
       );
+      expect(boltCoreTris.length, '6 bolts emit 12 bright core tris').toBe(12);
+      expect(boltHeadTris.length, '6 bolts emit 36 head octagon tris').toBe(36);
+      expect(
+        Math.max(...boltCoreTris.map((t) => t.order)),
+        'P1-2: drawBarrageBolts bright cores (0xfef08a) must paint strictly BEFORE head octagons so head caps core cleanly',
+      ).toBeLessThan(Math.min(...boltHeadTris.map((t) => t.order)));
 
       // 4. Audit #6 P2: Off-highway hordeSpecialFx spit bolt head emits 0 fillStyle calls
       s.hordeSpecialFx.reset();
@@ -1922,6 +1998,51 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       expect(fx.nanCount, 'corrupted NaN/Infinity projectiles emit 0 NaN').toBe(0);
       expect(fx.fillStyleCalls.length - baseCalls, 'corrupted/off-highway projectiles emit 0 extra fillStyle').toBe(0);
       expect(fx.triangles.length - baseTris, 'corrupted/off-highway projectiles emit 0 triangles').toBe(0);
+
+      // 4b. [Audit P1-3] Mixed delivery: deployable rapid_stream pellets MUST paint strictly BEFORE hero deliveries (e.g., delayed_mortar / pierce_slug)
+      // and all dark backings across both deliveries strictly precede all foregrounds.
+      s.sim.projectiles = [
+        {
+          ...normalShots[0]!,
+          id: 7101,
+          x: 270,
+          y: 440,
+          isDeployableShot: true,
+          delivery: undefined,
+        },
+        {
+          ...normalShots[0]!,
+          id: 7102,
+          x: 270,
+          y: 440,
+          radius: 9,
+          delivery: 'delayed_mortar',
+          mortarTargetX: 270,
+          mortarTargetY: 320,
+          mortarStartX: 270,
+          mortarStartY: 740,
+          mortarFlightTicks: 30,
+          mortarTotalTicks: 60,
+        },
+      ] as unknown as SimState['projectiles'];
+      s.renderWorld(1);
+      expect(fx.nanCount, 'P1-3 mixed delivery emits 0 NaN').toBe(0);
+      // Deployable rapid_stream core uses 0xd8fff6 (Flash-ON 100%); mortar shell foreground uses amber/orange > 0x0d1015
+      const deployCoreTris = fx.triangles.filter((t) => t.color === 0xd8fff6);
+      const mortarFgTris = fx.triangles.filter(
+        (t) =>
+          t.color !== 0x0d1015 &&
+          t.color !== 0x4de0c8 &&
+          t.color !== 0xd8fff6 &&
+          t.order >= baseTris &&
+          Math.max(t.y0, t.y1, t.y2) < 620,
+      );
+      expect(deployCoreTris.length, 'P1-3 deployable rapid_stream core emitted').toBe(2);
+      expect(mortarFgTris.length, 'P1-3 hero delayed_mortar foreground emitted').toBeGreaterThan(0);
+      expect(
+        Math.max(...deployCoreTris.map((t) => t.order)),
+        'P1-3: minor deployable rapid_stream foreground must paint strictly BEFORE hero delayed_mortar foreground',
+      ).toBeLessThan(Math.min(...mortarFgTris.map((t) => t.order)));
     } finally {
       s.events.emit('shutdown');
     }
@@ -1964,6 +2085,303 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       ).toBeGreaterThanOrEqual(160 * 3);
     } finally {
       s2d.events.emit('shutdown');
+    }
+  });
+
+  it('wires resolveSwarmLodHullOutline + emitSwarmLodWedgeFast live in AshtideScene swarm_lod (rim slimming, depth ramp, non-declutter invariants, zero orphan fillStyle, straddle+Flash-OFF HULL_VERTS_SCRATCH parity & Canvas2D parity)', () => {
+    const { s } = createSceneHarness(false);
+    try {
+      const r = 14;
+      const cx = 270;
+      const farY = 140;
+      const midY = 540;
+
+      const bboxOf = (tris: readonly RecordedTri[]) => {
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const t of tris) {
+          minX = Math.min(minX, t.x0, t.x1, t.x2);
+          maxX = Math.max(maxX, t.x0, t.x1, t.x2);
+          minY = Math.min(minY, t.y0, t.y1, t.y2);
+          maxY = Math.max(maxY, t.y0, t.y1, t.y2);
+        }
+        return { minX, maxX, minY, maxY };
+      };
+
+      // 1. Distant routine 5-vert crawler & sprinter: slimmed r + 1.15 outer rim & depth-ramped calm outline color
+      const farCrawler = { ...makeGrunt(4101, cx, farY, r), kind: 'ash-dragger' } as unknown as Asher;
+      const midCrawler = { ...makeGrunt(4102, cx, midY, r), kind: 'ash-dragger' } as unknown as Asher;
+      const farSprinter = {
+        ...makeGrunt(4103, cx, farY, r),
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+      } as unknown as Asher;
+      const midSprinter = {
+        ...makeGrunt(4104, cx, midY, r),
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+      } as unknown as Asher;
+
+      for (const [label, unit, baseStroke, farHex, nearHex] of [
+        ['far crawler', farCrawler, 0xa9aeb5, SWARM_LOD_CRAWLER_FAR_STROKE_HEX, SWARM_LOD_CRAWLER_NEAR_STROKE_HEX],
+        ['mid crawler', midCrawler, 0xa9aeb5, SWARM_LOD_CRAWLER_FAR_STROKE_HEX, SWARM_LOD_CRAWLER_NEAR_STROKE_HEX],
+        ['far sprinter', farSprinter, 0xf59e0b, SWARM_LOD_SPRINTER_FAR_STROKE_HEX, SWARM_LOD_SPRINTER_NEAR_STROKE_HEX],
+        ['mid sprinter', midSprinter, 0xf59e0b, SWARM_LOD_SPRINTER_FAR_STROKE_HEX, SWARM_LOD_SPRINTER_NEAR_STROKE_HEX],
+      ] as const) {
+        const expected = resolveSwarmLodHullOutline(unit, 'swarm_lod', baseStroke, r, unit.y, DEFENSE_LINE_Y);
+        expect(expected.isDecluttered, label).toBe(true);
+        expect(expected.rimExpandPx, label).toBe(SWARM_LOD_ROUTINE_RIM_EXPAND_PX);
+        expect(expected.strokeColor, `${label} calm color differs from standard`).not.toBe(baseStroke);
+        expect(expected.strokeColor, `${label} within depth ramp`).toBeGreaterThanOrEqual(
+          Math.min(farHex, nearHex),
+        );
+        expect(expected.strokeColor, `${label} within depth ramp`).toBeLessThanOrEqual(
+          Math.max(farHex, nearHex),
+        );
+
+        const g = new WebGLRecordingGraphics();
+        s.drawAsher(g, unit, unit.x, unit.y, 120, 'swarm_lod');
+        expect(g.strokePathCount, label).toBe(0);
+        expect(g.nanCount, label).toBe(0);
+
+        const rimTris = g.triangles.filter((t) => t.color === expected.strokeColor && t.alpha === 1);
+        expect(rimTris, `${label} emits exact 3 fast-path outer rim tris`).toHaveLength(3);
+        const rimBox = bboxOf(rimTris);
+        const slimRo = r + SWARM_LOD_ROUTINE_RIM_EXPAND_PX;
+        expect(rimBox.minX, label).toBeCloseTo(cx - slimRo * 0.96, 6);
+        expect(rimBox.maxX, label).toBeCloseTo(cx + slimRo * 0.96, 6);
+        expect(rimBox.minY, label).toBeCloseTo(unit.y - slimRo * 0.82, 6);
+        expect(rimBox.maxY, label).toBeCloseTo(unit.y + slimRo * 1.14, 6);
+
+        // Bit-for-bit triangle coordinate parity with clipped reference wedge
+        const refG = new WebGLRecordingGraphics();
+        refG.fillStyle(expected.strokeColor, 1);
+        emitReferenceSwarmWedgeWebGL(refG, unit.x, unit.y, slimRo, HIGHWAY_CLIP);
+        for (let i = 0; i < 3; i += 1) {
+          expect(Object.is(rimTris[i]!.x0, refG.triangles[i]!.x0), `${label} tri ${i} x0`).toBe(true);
+          expect(Object.is(rimTris[i]!.y0, refG.triangles[i]!.y0), `${label} tri ${i} y0`).toBe(true);
+          expect(Object.is(rimTris[i]!.x1, refG.triangles[i]!.x1), `${label} tri ${i} x1`).toBe(true);
+          expect(Object.is(rimTris[i]!.y1, refG.triangles[i]!.y1), `${label} tri ${i} y1`).toBe(true);
+          expect(Object.is(rimTris[i]!.x2, refG.triangles[i]!.x2), `${label} tri ${i} x2`).toBe(true);
+          expect(Object.is(rimTris[i]!.y2, refG.triangles[i]!.y2), `${label} tri ${i} y2`).toBe(true);
+        }
+      }
+
+      // 2. ZERO behavior change for #2 ash-mite (4-vert), #12 kiln-ram (6-vert), #7..#11 expansion species,
+      // near-line grunts, elites/affixed, shielded/armored/enraged/volatile/heat/Bulwark/splitter units
+      const fullRo = r + SWARM_LOD_DEFAULT_RIM_EXPAND_PX;
+
+      // 2a. #2 ash-mite (4-vert diamond) retains exact r + 1.8 and untouched 0xf59e0b
+      const mite = {
+        ...makeGrunt(4110, cx, farY, r),
+        kind: 'ash-mite',
+        archetype: 'sprinter',
+      } as unknown as Asher;
+      const miteG = new WebGLRecordingGraphics();
+      s.drawAsher(miteG, mite, mite.x, mite.y, 120, 'swarm_lod');
+      const miteRim = miteG.triangles.filter((t) => t.color === 0xf59e0b && t.alpha === 1);
+      expect(miteRim).toHaveLength(2); // 4-vert diamond = 2 fan triangles
+      expect(bboxOf(miteRim).minX).toBeCloseTo(cx - fullRo * 1.04, 6);
+      expect(bboxOf(miteRim).minY).toBeCloseTo(farY - fullRo * 0.82, 6);
+
+      // 2b. #12 kiln-ram (6-vert anvil) retains exact r + 1.8 + dark backing rb = r + 3.4
+      const kilnRam = {
+        ...makeGrunt(4111, cx, farY, r),
+        kind: 'kiln-ram',
+        archetype: 'armored',
+        armor: 14,
+      } as unknown as Asher;
+      const kilnG = new WebGLRecordingGraphics();
+      s.drawAsher(kilnG, kilnRam, kilnRam.x, kilnRam.y, 120, 'swarm_lod');
+      const kilnBack = kilnG.triangles.filter((t) => t.color === 0x0d1015 && t.alpha === 0.84);
+      expect(kilnBack).toHaveLength(4); // 6-vert convex poly = 4 fan triangles
+      expect(bboxOf(kilnBack).minY).toBeCloseTo(farY - (fullRo + 1.6) * 0.86, 6);
+
+      // 2c. Untouched 5-vert units (near-line, shielded, armored>=12, enraged, volatile, heat, Bulwark, splitter, eliteAffix, #7..#11)
+      const untouched5VertCases: Array<{ label: string; unit: Asher; expectedStroke: number }> = [
+        {
+          label: 'near-line crawler',
+          unit: { ...makeGrunt(4120, cx, DEFENSE_LINE_Y - 220, r), kind: 'ash-dragger' } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: 'shielded crawler',
+          unit: { ...makeGrunt(4121, cx, farY, r), kind: 'ash-dragger', shield: 30, maxShield: 30 } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: 'armored>=12 crawler',
+          unit: { ...makeGrunt(4122, cx, farY, r), kind: 'ash-dragger', armor: 14 } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: 'enraged sprinter',
+          unit: { ...makeGrunt(4123, cx, farY, r), kind: 'cinder-dart', archetype: 'sprinter', enraged: true } as unknown as Asher,
+          expectedStroke: 0xf59e0b,
+        },
+        {
+          label: 'volatile crawler',
+          unit: { ...makeGrunt(4124, cx, farY, r), kind: 'ash-dragger', selfDestructOnAttack: true } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: 'heat-attack crawler',
+          unit: { ...makeGrunt(4125, cx, farY, r), kind: 'ash-dragger', turretHeatOnHit: 12 } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: 'Bulwark emitter crawler',
+          unit: {
+            ...makeGrunt(4126, cx, farY, r),
+            kind: 'ash-dragger',
+            bulwarkAura: { radius: 100, damageReduction: 0.25 },
+          } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: 'splitter crawler',
+          unit: { ...makeGrunt(4127, cx, farY, r), kind: 'ash-dragger', splitIntoId: 'ash-mite' } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: 'eliteAffix crawler',
+          unit: { ...makeGrunt(4128, cx, farY, r), kind: 'ash-dragger', eliteAffix: 'scorch-wake' } as unknown as Asher,
+          expectedStroke: 0xa9aeb5,
+        },
+        {
+          label: '#7 slag-aegis (needsHullDarkBacking)',
+          unit: { ...makeGrunt(4129, cx, farY, r), kind: 'slag-aegis', archetype: 'armored', armor: 14, shield: 40, maxShield: 40 } as unknown as Asher,
+          expectedStroke: 0xcbd5e1, // Flash=1.0 default harness
+        },
+        {
+          label: '#8 scorch-hexer (needsHullDarkBacking)',
+          unit: { ...makeGrunt(4130, cx, farY, r), kind: 'scorch-hexer', archetype: 'spitter' } as unknown as Asher,
+          expectedStroke: 0xfba83c,
+        },
+        {
+          label: '#9 ash-warder (needsHullDarkBacking)',
+          unit: {
+            ...makeGrunt(4131, cx, farY, r),
+            kind: 'ash-warder',
+            archetype: 'crawler',
+            bulwarkAura: { radius: 96, damageReduction: 0.3 },
+          } as unknown as Asher,
+          expectedStroke: 0x2dd4bf,
+        },
+        {
+          label: '#10 flare-skitter (needsHullDarkBacking)',
+          unit: { ...makeGrunt(4132, cx, farY, r), kind: 'flare-skitter', archetype: 'sprinter' } as unknown as Asher,
+          expectedStroke: 0xfba83c,
+        },
+        {
+          label: '#11 cinder-brood (needsHullDarkBacking)',
+          unit: { ...makeGrunt(4133, cx, farY, r), kind: 'cinder-brood', archetype: 'splitter', splitIntoId: 'ash-mite' } as unknown as Asher,
+          expectedStroke: CINDER_BROOD_RIM_FLASH_HEX,
+        },
+      ];
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      for (const tc of untouched5VertCases) {
+        const g = new WebGLRecordingGraphics();
+        s.drawAsher(g, tc.unit, tc.unit.x, tc.unit.y, 120, 'swarm_lod');
+        expect(g.strokePathCount, tc.label).toBe(0);
+        expect(g.nanCount, tc.label).toBe(0);
+        const rimTris = g.triangles.filter((t) => t.color === tc.expectedStroke && t.alpha === 1);
+        expect(rimTris.length, `${tc.label} untouched rim tris`).toBeGreaterThanOrEqual(3);
+        const rimBox = bboxOf(rimTris.slice(0, 3));
+        expect(rimBox.minX, `${tc.label} keeps full r + 1.8`).toBeCloseTo(cx - fullRo * 0.96, 5);
+        expect(rimBox.minY, `${tc.label} keeps full r + 1.8 top`).toBeCloseTo(tc.unit.y - fullRo * 0.82, 5);
+      }
+
+      // 3. Outer-straddles / inner-interior boundary case + Flash-OFF on-demand HULL_VERTS_SCRATCH population
+      // & Flash-ON white hit-flash fast-path + straddle clipping parity!
+      // Place grunt so outer slim rim (r + 1.15) straddles ROAD_LEFT while inner hull (r) stays strictly inside ROAD_LEFT.
+      const straddleCx = ROAD_LEFT + r * 0.96 + 0.4;
+      const straddleGrunt = { ...makeGrunt(4140, straddleCx, 260, r), kind: 'ash-dragger' } as unknown as Asher;
+      s.hitFlashController.trigger(String(straddleGrunt.id), 0.9, true);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      const straddleG = new WebGLRecordingGraphics();
+      s.drawAsher(straddleG, straddleGrunt, straddleGrunt.x, straddleGrunt.y, 120, 'swarm_lod');
+      expect(straddleG.strokePathCount).toBe(0);
+      expect(straddleG.nanCount).toBe(0);
+      // Outer rim clipped strictly >= ROAD_LEFT; inner hull uses fast path; Flash-OFF cue populated on demand at inner radius r!
+      const cueBackTris = straddleG.triangles.filter((t) => t.color === 0x0d1015);
+      const cueFgTris = straddleG.triangles.filter((t) => t.color === 0x9fd4e8);
+      // 5 edges x 2 tris = 10 base tris, plus extra tris when the 2.2px/4.0px stroke clips against ROAD_LEFT
+      expect(cueBackTris.length).toBeGreaterThanOrEqual(10);
+      expect(cueFgTris.length).toBeGreaterThanOrEqual(10);
+      // Verify cue outline is centered at inner radius r (top edge at cy - r * 0.82 - 1.1, NOT stale wedgeRo!)
+      const cueTopMinY = Math.min(...cueFgTris.map((t) => Math.min(t.y0, t.y1, t.y2)));
+      const innerTopY = straddleGrunt.y - r * 0.82;
+      expect(cueTopMinY).toBeCloseTo(innerTopY - 1.1, 4);
+      for (const t of straddleG.triangles) {
+        expect(Math.min(t.x0, t.x1, t.x2)).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+      }
+
+      // 3b. Flash-ON white hit-flash fast-path bit-for-bit parity on interior grunt + clipped fallback on inner-straddling grunt
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const flashInteriorG = new WebGLRecordingGraphics();
+      s.hitFlashController.trigger(String(farCrawler.id), 0.9, true);
+      s.drawAsher(flashInteriorG, farCrawler, farCrawler.x, farCrawler.y, 120, 'swarm_lod');
+      const whiteFastTris = flashInteriorG.triangles.filter((t) => t.color === 0xfffdf7 && t.alpha > 0.01);
+      expect(whiteFastTris).toHaveLength(3);
+      const refWhiteG = new WebGLRecordingGraphics();
+      refWhiteG.fillStyle(0xfffdf7, whiteFastTris[0]!.alpha);
+      emitReferenceSwarmWedgeWebGL(refWhiteG, farCrawler.x, farCrawler.y, r, HIGHWAY_CLIP);
+      for (let i = 0; i < 3; i += 1) {
+        expect(Object.is(whiteFastTris[i]!.x0, refWhiteG.triangles[i]!.x0)).toBe(true);
+        expect(Object.is(whiteFastTris[i]!.y0, refWhiteG.triangles[i]!.y0)).toBe(true);
+        expect(Object.is(whiteFastTris[i]!.x1, refWhiteG.triangles[i]!.x1)).toBe(true);
+        expect(Object.is(whiteFastTris[i]!.y1, refWhiteG.triangles[i]!.y1)).toBe(true);
+        expect(Object.is(whiteFastTris[i]!.x2, refWhiteG.triangles[i]!.x2)).toBe(true);
+        expect(Object.is(whiteFastTris[i]!.y2, refWhiteG.triangles[i]!.y2)).toBe(true);
+      }
+
+      const deepStraddleGrunt = { ...makeGrunt(4142, ROAD_LEFT + 4, 260, r), kind: 'ash-dragger' } as unknown as Asher;
+      s.hitFlashController.trigger(String(deepStraddleGrunt.id), 0.9, true);
+      const deepStraddleG = new WebGLRecordingGraphics();
+      s.drawAsher(deepStraddleG, deepStraddleGrunt, deepStraddleGrunt.x, deepStraddleGrunt.y, 120, 'swarm_lod');
+      const whiteClippedTris = deepStraddleG.triangles.filter((t) => t.color === 0xfffdf7 && t.alpha > 0.01);
+      expect(whiteClippedTris.length).toBeGreaterThanOrEqual(3);
+      for (const t of whiteClippedTris) {
+        expect(Math.min(t.x0, t.x1, t.x2)).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(Math.max(t.x0, t.x1, t.x2)).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+
+      // 4. Fully occluded grunt above bodyClip emits 0 triangles & 0 orphan fillStyle (even with active hit-flash)
+      const occludedGrunt = { ...makeGrunt(4141, cx, TOP_ENGAGE_Y - 40, r), kind: 'ash-dragger' } as unknown as Asher;
+      s.hitFlashController.trigger(String(occludedGrunt.id), 0.9, true);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const occG = new WebGLRecordingGraphics();
+      s.drawAsher(occG, occludedGrunt, occludedGrunt.x, occludedGrunt.y, 120, 'swarm_lod');
+      expect(occG.triangles).toHaveLength(0);
+      expect(occG.fillStyleCalls).toHaveLength(0);
+      expect(occG.nanCount).toBe(0);
+
+      // 5. Canvas2D parity for interior + boundary-straddling decluttered crawler & sprinter
+      const c2d = new Canvas2DRecordingGraphics();
+      const expectedFarCrawler = resolveSwarmLodHullOutline(farCrawler, 'swarm_lod', 0xa9aeb5, r, farY, DEFENSE_LINE_Y);
+      const expectedFarSprinter = resolveSwarmLodHullOutline(farSprinter, 'swarm_lod', 0xf59e0b, r, farY, DEFENSE_LINE_Y);
+      s.drawAsher(c2d, farCrawler, farCrawler.x, farCrawler.y, 120, 'swarm_lod');
+      s.drawAsher(c2d, farSprinter, farSprinter.x, farSprinter.y, 120, 'swarm_lod');
+      s.drawAsher(c2d, straddleGrunt, straddleGrunt.x, straddleGrunt.y, 120, 'swarm_lod');
+      expect(c2d.nanCount).toBe(0);
+      expect(c2d.ops.filter((o) => o.kind === 'strokePath')).toHaveLength(0);
+      const c2dCrawlerRim = c2d.ops.find((o) => o.kind === 'fillPath' && o.color === expectedFarCrawler.strokeColor);
+      const c2dSprinterRim = c2d.ops.find((o) => o.kind === 'fillPath' && o.color === expectedFarSprinter.strokeColor);
+      expect(c2dCrawlerRim).toBeDefined();
+      expect(c2dSprinterRim).toBeDefined();
+      expect(c2dCrawlerRim!.maxX - c2dCrawlerRim!.minX).toBeCloseTo((r + SWARM_LOD_ROUTINE_RIM_EXPAND_PX) * 1.92, 5);
+      expect(c2dSprinterRim!.maxX - c2dSprinterRim!.minX).toBeCloseTo((r + SWARM_LOD_ROUTINE_RIM_EXPAND_PX) * 1.92, 5);
+      for (const op of c2d.ops.filter((o) => o.kind === 'fillPath')) {
+        expect(op.minX).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(op.maxX).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        expect(op.minY).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(op.maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+      }
+    } finally {
+      s.events.emit('shutdown');
     }
   });
 });

@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
-import { createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
+import { build as viteBuild, createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { minifyInlineClassicScriptsInHtml } from '../tools/release/html-minify.ts';
 import {
@@ -57,6 +57,7 @@ import {
   PHASER_SLIM_ARRAY_UTILS,
   PHASER_SLIM_CACHE_MANAGER,
   PHASER_SLIM_CAMERA_EFFECTS,
+  PHASER_SLIM_COLOR,
   PHASER_SLIM_COMPONENTS_INDEX,
   PHASER_SLIM_DATA_MANAGER,
   PHASER_SLIM_DEBUG_HEADER,
@@ -69,14 +70,18 @@ import {
   PHASER_SLIM_GENERATE_TEXTURE_STUB,
   PHASER_SLIM_GEOM_CIRCLE,
   PHASER_SLIM_GEOM_ELLIPSE,
+  PHASER_SLIM_GEOM_RECTANGLE,
   PHASER_SLIM_GEOM_TRIANGLE,
   PHASER_SLIM_KEY_COMBO,
+  PHASER_SLIM_MAP,
   PHASER_SLIM_MASK,
   PHASER_SLIM_MATH,
   PHASER_SLIM_MATRIX4,
   PHASER_SLIM_PIPELINE_MANAGER,
+  PHASER_SLIM_POST_PIPELINE,
   PHASER_SLIM_SNAPSHOT_STUB,
   PHASER_SLIM_TEXTURE_PARSERS,
+  PHASER_SLIM_VALUE_TO_COLOR,
   resolveBasePath,
   resolvePhaserMode,
   resolveServerPort,
@@ -442,6 +447,11 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_GEOM_CIRCLE)).toBe(true);
     expect(existsSync(PHASER_SLIM_GEOM_ELLIPSE)).toBe(true);
     expect(existsSync(PHASER_SLIM_GEOM_TRIANGLE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GEOM_RECTANGLE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_COLOR)).toBe(true);
+    expect(existsSync(PHASER_SLIM_VALUE_TO_COLOR)).toBe(true);
+    expect(existsSync(PHASER_SLIM_POST_PIPELINE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_MAP)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -860,55 +870,59 @@ describe('vite.config.ts build hardening & determinism', () => {
         {},
       );
 
-    expect(
-      await invokeResolve(
-        './PipelineManager',
-        'D:\\repo\\node_modules\\phaser\\src\\renderer\\webgl\\WebGLRenderer.js',
-      ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-pipeline-manager.cjs'));
+    const expectSlimTarget = (relPath: string): string =>
+      resolve(customRoot, relPath).replace(/\\/g, '/');
+
+    const resolvedPm = await invokeResolve(
+      './PipelineManager',
+      'D:\\repo\\node_modules\\phaser\\src\\renderer\\webgl\\WebGLRenderer.js',
+    );
+    expect(resolvedPm).toBe(expectSlimTarget('tools/release/phaser-slim-pipeline-manager.cjs'));
+    // POSIX forward-slash return is required so Rolldown never duplicates CJS modules on Windows
+    expect(String(resolvedPm)).not.toContain('\\');
     expect(
       await invokeResolve(
         '../components/FX',
         'D:/repo/node_modules/phaser/src/gameobjects/components/PostPipeline.js',
       ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-fx-stub.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-fx-stub.cjs'));
     expect(
       await invokeResolve(
         './parsers',
         'D:/repo/node_modules/phaser/src/textures/TextureManager.js',
       ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-texture-parsers.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-texture-parsers.cjs'));
     expect(
       await invokeResolve(
         './DynamicTexture',
         'D:/repo/node_modules/phaser/src/textures/TextureManager.js',
       ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-dynamic-texture-stub.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-dynamic-texture-stub.cjs'));
     expect(
       await invokeResolve(
         '../create/GenerateTexture',
         'D:/repo/node_modules/phaser/src/textures/TextureManager.js',
       ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-generate-texture-stub.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-generate-texture-stub.cjs'));
     expect(
       await invokeResolve(
         '../animations/AnimationManager',
         'D:/repo/node_modules/phaser/src/core/Game.js',
       ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-animation-manager.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-animation-manager.cjs'));
     // Unrelated ./parsers in tilemaps & ./effects outside cameras/2d MUST NOT collide
     expect(
       await invokeResolve('./parsers', 'D:/repo/node_modules/phaser/src/tilemaps/index.js'),
     ).toBeNull();
     expect(
       await invokeResolve('../math/', 'D:/repo/node_modules/phaser/src/core/Config.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-math.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-math.cjs'));
     expect(
       await invokeResolve('../../math', 'D:/repo/node_modules/phaser/src/utils/object/GetAdvancedValue.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-math.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-math.cjs'));
     expect(
       await invokeResolve('./effects', 'D:/repo/node_modules/phaser/src/cameras/2d/Camera.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-camera-effects.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-camera-effects.cjs'));
     expect(
       await invokeResolve('./effects', 'D:/repo/node_modules/phaser/src/sound/index.js'),
     ).toBeNull();
@@ -917,77 +931,126 @@ describe('vite.config.ts build hardening & determinism', () => {
         '../../math/Matrix4',
         'D:/repo/node_modules/phaser/src/renderer/webgl/WebGLRenderer.js',
       ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-matrix4.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-matrix4.cjs'));
     expect(
       await invokeResolve('./Video', 'D:/repo/node_modules/phaser/src/device/index.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-device-video.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-device-video.cjs'));
     expect(
       await invokeResolve('./Video', 'D:/repo/node_modules/phaser/src/gameobjects/index.js'),
     ).toBeNull();
     expect(
       await invokeResolve('./Audio', 'D:/repo/node_modules/phaser/src/device/index.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-device-audio.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-device-audio.cjs'));
     expect(
       await invokeResolve('./Audio', 'D:/repo/node_modules/phaser/src/sound/index.js'),
     ).toBeNull();
     expect(
       await invokeResolve('./DebugHeader', 'D:/repo/node_modules/phaser/src/core/Game.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-debug-header.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-debug-header.cjs'));
     expect(
       await invokeResolve(
         '../components',
         'D:/repo/node_modules/phaser/src/gameobjects/graphics/Graphics.js',
       ),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-components-index.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-components-index.cjs'));
     expect(
       await invokeResolve('./Mask', 'D:/repo/node_modules/phaser/src/gameobjects/components/index.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-mask.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-mask.cjs'));
     expect(
       await invokeResolve('./Mask', 'D:/repo/node_modules/phaser/src/display/mask/index.js'),
     ).toBeNull();
     // Round-4A Batch 2 intercepts & non-collision checks
     expect(
       await invokeResolve('../utils/array', 'D:/repo/node_modules/phaser/src/structs/List.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-array-utils.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-array-utils.cjs'));
     expect(
       await invokeResolve('../../utils/array', 'D:/repo/node_modules/phaser/src/gameobjects/components/Depth.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-array-utils.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-array-utils.cjs'));
     expect(
       await invokeResolve('../data/DataManager', 'D:/repo/node_modules/phaser/src/core/Game.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-data-manager.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-data-manager.cjs'));
     expect(
       await invokeResolve('../cache/CacheManager', 'D:/repo/node_modules/phaser/src/core/Game.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-cache-manager.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-cache-manager.cjs'));
     expect(
       await invokeResolve('./combo/KeyCombo', 'D:/repo/node_modules/phaser/src/input/keyboard/KeyboardPlugin.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-key-combo.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-key-combo.cjs'));
     expect(
       await invokeResolve('../snapshot/WebGLSnapshot', 'D:/repo/node_modules/phaser/src/renderer/webgl/WebGLRenderer.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-snapshot-stub.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-snapshot-stub.cjs'));
     expect(
       await invokeResolve('../snapshot/CanvasSnapshot', 'D:/repo/node_modules/phaser/src/renderer/canvas/CanvasRenderer.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-snapshot-stub.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-snapshot-stub.cjs'));
     expect(
       await invokeResolve('../geom/circle/Circle', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-circle.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-geom-circle.cjs'));
     expect(
       await invokeResolve('../geom/circle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-circle.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-geom-circle.cjs'));
     expect(
       await invokeResolve('../../geom/ellipse/Ellipse', 'D:/repo/node_modules/phaser/src/gameobjects/graphics/Graphics.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-ellipse.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-geom-ellipse.cjs'));
     expect(
       await invokeResolve('../geom/ellipse/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-ellipse.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-geom-ellipse.cjs'));
     expect(
       await invokeResolve('../geom/triangle/Triangle', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-triangle.cjs'));
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-geom-triangle.cjs'));
     expect(
       await invokeResolve('../geom/triangle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
-    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-triangle.cjs'));
-    // Unrelated Rectangle.Contains and Shape Ellipse/Triangle MUST NOT collide
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-geom-triangle.cjs'));
+    // Round-4B intercepts (Geom.Rectangle, Display.Color, ValueToColor, PostPipeline, Structs.Map)
+    expect(
+      await invokeResolve('../../geom/rectangle/Rectangle', 'D:/repo/node_modules/phaser/src/cameras/2d/BaseCamera.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-geom-rectangle.cjs'));
+    expect(
+      await invokeResolve('../display/color/Color', 'D:/repo/node_modules/phaser/src/textures/CanvasTexture.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-color.cjs'));
+    expect(
+      await invokeResolve('../display/color/ValueToColor', 'D:/repo/node_modules/phaser/src/core/Config.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-value-to-color.cjs'));
+    expect(
+      await invokeResolve('./PostPipeline', 'D:/repo/node_modules/phaser/src/gameobjects/components/index.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-post-pipeline.cjs'));
+    expect(
+      await invokeResolve('../structs/Map', 'D:/repo/node_modules/phaser/src/textures/TextureManager.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-map.cjs'));
+    // Slim-to-slim relative requires normalize to identical POSIX IDs across build & Windows dev optimizeDeps
+    expect(
+      await invokeResolve(
+        './phaser-slim-color.cjs',
+        resolve(customRoot, 'tools/release/phaser-slim-value-to-color.cjs'),
+      ),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-color.cjs'));
+    expect(
+      await invokeResolve(
+        './other-helper.cjs',
+        resolve(customRoot, 'tools/release/phaser-slim-value-to-color.cjs'),
+      ),
+    ).toBeNull();
+    // [Audit R84 P1 #2] Relative index imports ('./index', './', '../') inside intercepted dirs MUST be caught
+    expect(
+      await invokeResolve('./index', 'D:/repo/node_modules/phaser/src/utils/array/Add.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-array-utils.cjs'));
+    expect(
+      await invokeResolve('./index.js', 'D:/repo/node_modules/phaser/src/gameobjects/components/Alpha.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-components-index.cjs'));
+    expect(
+      await invokeResolve('./', 'D:/repo/node_modules/phaser/src/math/Clamp.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-math.cjs'));
+    expect(
+      await invokeResolve('../', 'D:/repo/node_modules/phaser/src/utils/array/matrix/RotateMatrix.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-array-utils.cjs'));
+    // Unrelated Rectangle.Contains/CenterOn, Shape Ellipse/Triangle, KeyMap MUST NOT collide AND MUST NOT incur fallback this.resolve()
+    const callsBeforeNonCollisions = resolveCalls;
     expect(
       await invokeResolve('../geom/rectangle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
+    ).toBeNull();
+    expect(
+      await invokeResolve('../../geom/rectangle/CenterOn', 'D:/repo/node_modules/phaser/src/cameras/2d/Camera.js'),
+    ).toBeNull();
+    expect(
+      await invokeResolve('./keys/KeyMap', 'D:/repo/node_modules/phaser/src/input/keyboard/KeyboardPlugin.js'),
     ).toBeNull();
     expect(
       await invokeResolve('./Ellipse', 'D:/repo/node_modules/phaser/src/gameobjects/shape/ellipse/index.js'),
@@ -995,8 +1058,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('./Triangle', 'D:/repo/node_modules/phaser/src/gameobjects/shape/triangle/index.js'),
     ).toBeNull();
-    // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly
-    const callsBeforePassthrough = resolveCalls;
+    // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly with 0 this.resolve() calls
     expect(await invokeResolve('./fx', 'D:/repo/node_modules/phaser/src/phaser.js')).toBeNull();
     expect(
       await invokeResolve(
@@ -1006,7 +1068,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     ).toBeNull();
     expect(await invokeResolve('./PipelineManager', 'D:/repo/src/game/AshtideScene.ts')).toBeNull();
     expect(await invokeResolve('./PipelineManager', undefined)).toBeNull();
-    expect(resolveCalls).toBe(callsBeforePassthrough);
+    expect(resolveCalls).toBe(callsBeforeNonCollisions);
 
     // 2. Execute phaser-slim-pipeline-manager.cjs in VM and verify dependencies + lifecycle + fail-loudly guards
     const pmSource = readFileSync(PHASER_SLIM_PIPELINE_MANAGER, 'utf8');
@@ -1117,10 +1179,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     )(
       (id: string) => {
         pmRequires.push(id);
+        if (id === './phaser-slim-map.cjs') return MockCustomMap;
         expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
         if (id.endsWith('/utils/Class.js')) return makeSimpleClass;
         if (id.endsWith('/pipelines/const.js')) return pipelineConst;
-        if (id.endsWith('/structs/Map.js')) return MockCustomMap;
         if (id.endsWith('/device/index.js')) return deviceState;
         if (id.endsWith('/MultiPipeline.js')) return makeMockPipelineClass('multi', false);
         if (id.endsWith('/SinglePipeline.js')) return makeMockPipelineClass('single', true);
@@ -1475,10 +1537,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     animFactory(
       (id: string) => {
         animRequires.push(id);
+        if (id === './phaser-slim-map.cjs') return MockCustomMap;
         expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
         if (id.endsWith('/events/EventEmitter.js')) return MockEventEmitter;
         if (id.endsWith('/utils/Class.js')) return makeExtensibleClass;
-        if (id.endsWith('/structs/Map.js')) return MockCustomMap;
         if (id.endsWith('/core/events/index.js')) return { BOOT: 'boot', DESTROY: 'destroy' };
         throw new Error(`Unexpected require in phaser-slim-animation-manager.cjs: ${id}`);
       },
@@ -1486,9 +1548,9 @@ describe('vite.config.ts build hardening & determinism', () => {
       animModule.exports,
     );
     expect(animRequires.sort()).toEqual([
+      './phaser-slim-map.cjs',
       'phaser/src/core/events/index.js',
       'phaser/src/events/EventEmitter.js',
-      'phaser/src/structs/Map.js',
       'phaser/src/utils/Class.js',
     ]);
 
@@ -1548,44 +1610,72 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(anims.textureManager).toBeNull();
     expect(anims.game).toBeNull();
 
-    // 5. Execute Phaser Slim Round-3B stubs (math & camera effects) in VM and verify runtime contracts
+    // 5. Execute Phaser Slim Round-3B/4B stubs (math Alea RND & camera effects) in VM and verify runtime contracts
     const mathModule: { exports: Record<string, unknown> } = { exports: {} };
     const mathRequires: string[] = [];
-    class MockRandomDataGenerator {
-      seeds: unknown;
-      constructor(seeds: unknown) {
-        this.seeds = seeds;
-      }
-      pick(arr: unknown[]) {
-        return arr[0];
-      }
-    }
     (
       runInContext(
         `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_MATH, 'utf8')}\n})`,
-        createContext({}),
+        createContext({ Date, Math, Error, parseFloat }),
       ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
     )(
       (id: string) => {
         mathRequires.push(id);
-        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
-        if (id.endsWith('/math/random-data-generator/RandomDataGenerator.js')) {
-          return MockRandomDataGenerator;
-        }
         throw new Error(`Unexpected require in phaser-slim-math.cjs: ${id}`);
       },
       mathModule,
       mathModule.exports,
     );
-    expect(mathRequires).toEqual(['phaser/src/math/random-data-generator/RandomDataGenerator.js']);
-    expect(mathModule.exports.RandomDataGenerator).toBe(MockRandomDataGenerator);
+    expect(mathRequires).toEqual([]);
+    expect(typeof mathModule.exports.RandomDataGenerator).toBe('function');
     expect(mathModule.exports.RND).toBeNull();
-    // Mutable singleton contract: Config.js writes PhaserMath.RND and GetAdvancedValue.js reads it
-    const RndCtor = mathModule.exports.RandomDataGenerator as new (seeds: unknown) => MockRandomDataGenerator;
-    const rndInstance = new RndCtor(['seed-1']);
-    mathModule.exports.RND = rndInstance;
-    expect(mathModule.exports.RND).toBe(rndInstance);
-    expect((mathModule.exports.RND as MockRandomDataGenerator).pick(['a', 'b'])).toBe('a');
+    // Mutable singleton contract + bit-exact Alea determinism against stock Phaser RandomDataGenerator
+    type SlimRndInstance = {
+      rnd(): number;
+      frac(): number;
+      integer(): number;
+      real(): number;
+      integerInRange(min: number, max: number): number;
+      between(min: number, max: number): number;
+      realInRange(min: number, max: number): number;
+      pick<T>(arr: T[]): T;
+      state(s?: string): string;
+      [k: string]: unknown;
+    };
+    const RndCtor = mathModule.exports.RandomDataGenerator as new (seeds?: unknown) => SlimRndInstance;
+    const stockRndModule = { exports: {} as unknown };
+    (
+      runInContext(
+        `(function(require, module, exports) {\n${readFileSync(
+          resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/random-data-generator/RandomDataGenerator.js'),
+          'utf8',
+        )}\n})`,
+        createContext({ Date, Math, parseFloat }),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(() => makeSimpleClass, stockRndModule, stockRndModule.exports);
+    const StockRndCtor = stockRndModule.exports as new (seeds?: unknown) => SlimRndInstance;
+    const slimRnd = new RndCtor(['ashtide-seed-42', 'round-4b']);
+    const stockRnd = new StockRndCtor(['ashtide-seed-42', 'round-4b']);
+    expect(slimRnd.state()).toBe(stockRnd.state());
+    expect(slimRnd.frac()).toBe(stockRnd.frac());
+    expect(slimRnd.integer()).toBe(stockRnd.integer());
+    expect(slimRnd.real()).toBe(stockRnd.real());
+    expect(slimRnd.integerInRange(3, 19)).toBe(stockRnd.integerInRange(3, 19));
+    expect(slimRnd.between(-10, 10)).toBe(stockRnd.between(-10, 10));
+    expect(slimRnd.realInRange(0.5, 9.5)).toBe(stockRnd.realInRange(0.5, 9.5));
+    expect(slimRnd.pick(['a', 'b', 'c', 'd'])).toBe(stockRnd.pick(['a', 'b', 'c', 'd']));
+    // State save/restore parity
+    const savedRndState = slimRnd.state();
+    const restoredSlim = new RndCtor(savedRndState);
+    const restoredStock = new StockRndCtor(savedRndState);
+    expect(restoredSlim.frac()).toBe(restoredStock.frac());
+    mathModule.exports.RND = slimRnd;
+    expect(mathModule.exports.RND).toBe(slimRnd);
+    for (const prunedRndMethod of ['normal', 'uuid', 'sign', 'weightedPick', 'timestamp', 'angle', 'rotation', 'shuffle']) {
+      expect(() => (slimRnd[prunedRndMethod] as () => void)()).toThrow(
+        new RegExp(`Math\\.RandomDataGenerator\\.${prunedRndMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
 
     const camFxModule: { exports: Record<string, unknown> } = { exports: {} };
     (
@@ -1768,17 +1858,23 @@ describe('vite.config.ts build hardening & determinism', () => {
       if (id === './phaser-slim-mask.cjs') {
         return slimMask;
       }
+      if (id === './phaser-slim-post-pipeline.cjs') {
+        return { __postPipelineStub: true };
+      }
       expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser component: ${id}`).toBe(true);
       return { __phaserComponent: id };
     }) as Record<string, unknown>;
     expect(compRequires).toContain('./phaser-slim-fx-stub.cjs');
     expect(compRequires).toContain('./phaser-slim-mask.cjs');
+    expect(compRequires).toContain('./phaser-slim-post-pipeline.cjs');
     expect(compRequires.some((r) => r.includes('PathFollower'))).toBe(false);
     expect(compRequires.some((r) => r.endsWith('/Texture.js'))).toBe(false);
+    expect(compRequires.some((r) => r.endsWith('/PostPipeline.js'))).toBe(false);
     expect(slimComponents.PathFollower).toEqual({});
     expect(slimComponents.Texture).toEqual({});
     expect(slimComponents.Mask).toBe(slimMask);
     expect(slimComponents.FX).toEqual({ __fxStub: true });
+    expect(slimComponents.PostPipeline).toEqual({ __postPipelineStub: true });
 
     // Round-4A Batch 2 VM contract tests (Utils.Array, DataManager, CacheManager, KeyCombo, Snapshot, Geom Circle/Ellipse/Triangle)
     const arrayRequires: string[] = [];
@@ -1839,13 +1935,17 @@ describe('vite.config.ts build hardening & determinism', () => {
       destroy(): void;
     };
     let dmDestroyCb: (() => void) | null = null;
-    const dmOffEvents: string[] = [];
+    let dmDestroyCtx: unknown = null;
+    const dmOffCalls: Array<{ ev: string; fn?: unknown; ctx?: unknown }> = [];
     const dmEmitter = {
-      once: (ev: string, fn: () => void) => {
-        if (ev === 'destroy') dmDestroyCb = fn;
+      once: (ev: string, fn: () => void, ctx?: unknown) => {
+        if (ev === 'destroy') {
+          dmDestroyCb = fn;
+          dmDestroyCtx = ctx;
+        }
       },
-      off: (ev: string) => {
-        dmOffEvents.push(ev);
+      off: (ev: string, fn?: unknown, ctx?: unknown) => {
+        dmOffCalls.push({ ev, fn, ctx });
       },
     };
     const dmParent = { id: 'game' };
@@ -1861,7 +1961,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(dm.setFreeze(false)).toBe(dm);
     expect(dm.freeze).toBe(false);
     expect(dm.get('gold')).toBeUndefined();
-    expect(dm.get(['a', 'b'])).toEqual([]);
+    // [Audit R84 P1 #1] Stock DataManager.get(Array) preserves array length with undefined entries
+    expect(dm.get(['a', 'b'])).toEqual([undefined, undefined]);
+    expect(dm.get([])).toEqual([]);
     expect(dm.getAll()).toEqual({});
     expect(dm.query()).toEqual({});
     expect(dm.has('gold')).toBe(false);
@@ -1871,10 +1973,46 @@ describe('vite.config.ts build hardening & determinism', () => {
         new RegExp(`Data\\.DataManager\\.${mName}[\\s\\S]*ASHTIDE_PHASER_MODE=slim[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
+    // [Audit R84 P2 #5] Verify context binding on once('destroy', fn, this) + actual callback execution + double destroy
     expect(dmDestroyCb).not.toBeNull();
-    dm.destroy();
+    expect(dmDestroyCtx).toBe(dm);
+    dmDestroyCb!.call(dmDestroyCtx);
     expect(dm.parent).toBeNull();
-    expect(dmOffEvents).toEqual(['changedata', 'setdata', 'removedata', 'destroy']);
+    expect(dmOffCalls.map((c) => c.ev)).toEqual(['changedata', 'setdata', 'removedata', 'destroy']);
+    expect(() => dm.destroy()).not.toThrow();
+
+    // [Audit R84 P2 #5] DataManager omitted eventEmitter (GameObject path) & Scene parent with own 'sys' (no destroy hook)
+    let goDestroyCb: (() => void) | null = null;
+    let goDestroyCtx: unknown = null;
+    const goParent = {
+      once: (ev: string, fn: () => void, ctx?: unknown) => {
+        if (ev === 'destroy') {
+          goDestroyCb = fn;
+          goDestroyCtx = ctx;
+        }
+      },
+      off: () => {},
+    };
+    const goDm = new SlimDataManager(goParent);
+    expect(goDm.events).toBe(goParent);
+    expect(goDestroyCtx).toBe(goDm);
+    goDestroyCb!.call(goDestroyCtx);
+    expect(goDm.parent).toBeNull();
+
+    let sceneSubscribed = false;
+    const sceneParent = {
+      sys: {},
+      events: {
+        once: () => {
+          sceneSubscribed = true;
+        },
+        off: () => {},
+      },
+    };
+    const sceneDm = new SlimDataManager(sceneParent);
+    expect(sceneDm.events).toBe(sceneParent.events);
+    expect(sceneSubscribed).toBe(false);
+    expect(() => sceneDm.destroy()).not.toThrow();
 
     const SlimCacheManager = runCjsStub(PHASER_SLIM_CACHE_MANAGER) as new (
       game: Record<string, unknown>,
@@ -1883,10 +2021,18 @@ describe('vite.config.ts build hardening & determinism', () => {
       destroy(): void;
     };
     let cmDestroyCb: (() => void) | null = null;
+    let cmDestroyCtx: unknown = null;
+    const cmOffCalls: Array<{ ev: string; fn?: unknown; ctx?: unknown }> = [];
     const cmGame = {
       events: {
-        once: (ev: string, fn: () => void) => {
-          if (ev === 'destroy') cmDestroyCb = fn;
+        once: (ev: string, fn: () => void, ctx?: unknown) => {
+          if (ev === 'destroy') {
+            cmDestroyCb = fn;
+            cmDestroyCtx = ctx;
+          }
+        },
+        off: (ev: string, fn?: unknown, ctx?: unknown) => {
+          cmOffCalls.push({ ev, fn, ctx });
         },
       },
     };
@@ -1907,6 +2053,8 @@ describe('vite.config.ts build hardening & determinism', () => {
     ] as const;
     for (const slot of expectedCacheSlots) {
       const c = cm[slot] as {
+        entries: { size: number; has(k: string): boolean; get(k: string): unknown; keys(): string[] };
+        events: { off(): void; removeAllListeners(): void };
         has(k: string): boolean;
         exists(k: string): boolean;
         get(k: string): unknown;
@@ -1914,6 +2062,12 @@ describe('vite.config.ts build hardening & determinism', () => {
         add(): void;
         remove(): void;
       };
+      // [Audit R84 P2 #5] Live read-only entries/events pre-destroy (matches BaseCache shape)
+      expect(c.entries.size).toBe(0);
+      expect(c.entries.has('x')).toBe(false);
+      expect(c.entries.get('x')).toBeUndefined();
+      expect(c.entries.keys()).toEqual([]);
+      expect(typeof c.events.off).toBe('function');
       expect(c.has('x')).toBe(false);
       expect(c.exists('x')).toBe(false);
       expect(c.get('x')).toBeUndefined();
@@ -1923,12 +2077,22 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
     expect(() => cm.addCustom('foo')).toThrow(/Cache\.CacheManager\.addCustom[\s\S]*ASHTIDE_PHASER_MODE=full/);
     expect(cmDestroyCb).not.toBeNull();
+    expect(cmDestroyCtx).toBe(cm);
+    // [Audit R84 P2 #5] Manual destroy() must detach 'destroy' listener from game.events & remain idempotent
     cm.destroy();
+    expect(cmOffCalls).toHaveLength(1);
+    expect(cmOffCalls[0]).toEqual({ ev: 'destroy', fn: cm.destroy, ctx: cm });
     for (const slot of expectedCacheSlots) {
       expect(cm[slot]).toBeNull();
     }
     expect(cm.custom).toBeNull();
     expect(cm.game).toBeNull();
+    expect(() => cm.destroy()).not.toThrow();
+    // Verify once('destroy', fn, ctx) callback execution path on a fresh instance
+    const cm2 = new SlimCacheManager(cmGame);
+    expect(cmDestroyCtx).toBe(cm2);
+    cmDestroyCb!.call(cmDestroyCtx);
+    expect(cm2.game).toBeNull();
 
     const SlimKeyCombo = runCjsStub(PHASER_SLIM_KEY_COMBO) as new () => unknown;
     expect(() => new SlimKeyCombo()).toThrow(/Input\.Keyboard\.KeyCombo[\s\S]*ASHTIDE_PHASER_MODE=full/);
@@ -1940,6 +2104,301 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() => new SlimGeomEllipse()).toThrow(/Geom\.Ellipse[\s\S]*ASHTIDE_PHASER_MODE=full/);
     const SlimGeomTriangle = runCjsStub(PHASER_SLIM_GEOM_TRIANGLE) as new () => unknown;
     expect(() => new SlimGeomTriangle()).toThrow(/Geom\.Triangle[\s\S]*ASHTIDE_PHASER_MODE=full/);
+
+    // Round-4B VM contract tests (Geom.Rectangle, Display.Color, ValueToColor, PostPipeline, Structs.Map)
+    const rectRequires: string[] = [];
+    const SlimRectangle = runCjsStub(PHASER_SLIM_GEOM_RECTANGLE, (id) => {
+      rectRequires.push(id);
+      const depPath = resolve(CONFIG_ROOT, 'node_modules', id);
+      expect(existsSync(depPath), `missing Phaser dep: ${id}`).toBe(true);
+      if (id === 'phaser/src/geom/const.js' || id === 'phaser/src/geom/rectangle/Contains.js') {
+        return runCjsStub(depPath);
+      }
+      throw new Error(`Unexpected require in phaser-slim-geom-rectangle.cjs: ${id}`);
+    }) as new (x?: number, y?: number, w?: number, h?: number) => {
+      type: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+      centerX: number;
+      centerY: number;
+      contains(x: number, y: number): boolean;
+      setTo(x: number, y: number, w: number, h: number): unknown;
+      setEmpty(): unknown;
+      setPosition(x: number, y?: number): unknown;
+      setSize(w: number, h?: number): unknown;
+      isEmpty(): boolean;
+      [k: string]: unknown;
+    };
+    expect(rectRequires.sort()).toEqual([
+      'phaser/src/geom/const.js',
+      'phaser/src/geom/rectangle/Contains.js',
+    ]);
+    const defaultRect = new SlimRectangle();
+    expect([defaultRect.x, defaultRect.y, defaultRect.width, defaultRect.height]).toEqual([0, 0, 0, 0]);
+    expect(defaultRect.isEmpty()).toBe(true);
+    expect(defaultRect.contains(0, 0)).toBe(false);
+    const rect = new SlimRectangle(10, 20, 100, 50);
+    expect(rect.type).toBe(5);
+    expect(rect.isEmpty()).toBe(false);
+    expect(rect.contains(50, 40)).toBe(true);
+    expect(rect.contains(111, 40)).toBe(false);
+    expect([rect.left, rect.right, rect.top, rect.bottom, rect.centerX, rect.centerY]).toEqual([
+      10, 110, 20, 70, 60, 45,
+    ]);
+    rect.left = 30;
+    expect([rect.x, rect.width]).toEqual([30, 80]);
+    rect.left = 200;
+    expect([rect.x, rect.width]).toEqual([200, 0]);
+    rect.setTo(10, 20, 40, 30);
+    rect.right = 70;
+    expect(rect.width).toBe(60);
+    rect.right = 5;
+    expect(rect.width).toBe(0);
+    rect.setTo(10, 20, 40, 30);
+    rect.top = 35;
+    expect([rect.y, rect.height]).toEqual([35, 15]);
+    rect.top = 100;
+    expect([rect.y, rect.height]).toEqual([100, 0]);
+    rect.setTo(10, 20, 40, 30);
+    rect.bottom = 65;
+    expect(rect.height).toBe(45);
+    rect.bottom = 5;
+    expect(rect.height).toBe(0);
+    rect.setSize(20);
+    expect([rect.width, rect.height]).toEqual([20, 20]);
+    rect.setPosition(7);
+    expect([rect.x, rect.y]).toEqual([7, 7]);
+    rect.centerX = 50;
+    rect.centerY = 80;
+    expect([rect.x, rect.y]).toEqual([40, 70]);
+    rect.setEmpty();
+    expect(rect.isEmpty()).toBe(true);
+    expect([rect.x, rect.y, rect.width, rect.height]).toEqual([0, 0, 0, 0]);
+    for (const prunedRectMethod of ['getPoint', 'getPoints', 'getRandomPoint', 'getLineA', 'getLineB', 'getLineC', 'getLineD']) {
+      expect(() => (rect[prunedRectMethod] as () => void)()).toThrow(
+        new RegExp(`Geom\\.Rectangle\\.${prunedRectMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    type SlimColorInstance = {
+      r: number;
+      g: number;
+      b: number;
+      a: number;
+      red: number;
+      green: number;
+      blue: number;
+      alpha: number;
+      redGL: number;
+      greenGL: number;
+      blueGL: number;
+      alphaGL: number;
+      gl: number[];
+      color: number;
+      color32: number;
+      rgba: string;
+      setTo(r: number, g: number, b: number, a?: number): SlimColorInstance;
+      setGLTo(r: number, g: number, b: number, a?: number): SlimColorInstance;
+      setFromRGB(c: { r: number; g: number; b: number; a?: number }): SlimColorInstance;
+      transparent(): SlimColorInstance;
+      gray(shade: number): SlimColorInstance;
+      clone(): SlimColorInstance;
+      [k: string]: unknown;
+    };
+    const SlimColor = runCjsStub(PHASER_SLIM_COLOR) as new (
+      r?: number,
+      g?: number,
+      b?: number,
+      a?: number,
+    ) => SlimColorInstance;
+    const c = new SlimColor(13, 16, 21);
+    expect([c.r, c.g, c.b, c.a]).toEqual([13, 16, 21, 255]);
+    expect(c.color).toBe(0x0d1015);
+    expect(c.color32).toBe((255 << 24) | 0x0d1015);
+    expect(c.rgba).toBe('rgba(13,16,21,1)');
+    expect(c.redGL).toBeCloseTo(13 / 255, 6);
+    expect(c.alphaGL).toBe(1);
+    c.alpha = 0;
+    expect(c.alpha).toBe(0);
+    expect(c.alphaGL).toBe(0);
+    expect(c.rgba).toBe('rgba(13,16,21,0)');
+    c.setGLTo(0.5, 1.5, -0.25, 0.5);
+    expect([c.r, c.g, c.b, c.a]).toEqual([127, 255, 63, 127]);
+    expect([c.redGL, c.greenGL, c.blueGL, c.alphaGL]).toEqual([0.5, 1, 0.25, 0.5]);
+    c.red = 400;
+    expect([c.r, c.redGL]).toEqual([255, 1]);
+    c.setFromRGB({ r: 10, g: 20, b: 30 });
+    expect([c.r, c.g, c.b, c.a]).toEqual([10, 20, 30, 127]);
+    c.setFromRGB({ r: 1, g: 2, b: 3, a: 64 });
+    expect([c.r, c.g, c.b, c.a]).toEqual([1, 2, 3, 64]);
+    const clonedColor = c.clone();
+    expect(clonedColor).not.toBe(c);
+    expect([clonedColor.r, clonedColor.g, clonedColor.b, clonedColor.a]).toEqual([1, 2, 3, 64]);
+    c.gray(128);
+    expect([c.r, c.g, c.b, c.a]).toEqual([128, 128, 128, 255]);
+    c.transparent();
+    expect([c.r, c.g, c.b, c.a]).toEqual([0, 0, 0, 0]);
+    for (const prunedColorMethod of ['setFromHSV', 'updateHSV', 'random', 'randomGray', 'saturate', 'desaturate', 'lighten', 'darken', 'brighten']) {
+      expect(() => (c[prunedColorMethod] as () => void)()).toThrow(
+        new RegExp(`Display\\.Color\\.${prunedColorMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    // [Audit R85 P2 #3] Pruned HSV accessors h/s/v MUST fail loudly on both read and write
+    for (const hsvProp of ['h', 's', 'v'] as const) {
+      expect(() => c[hsvProp]).toThrow(
+        new RegExp(`Display\\.Color\\.${hsvProp}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+      expect(() => {
+        c[hsvProp] = 0.5;
+      }).toThrow(
+        new RegExp(`Display\\.Color\\.${hsvProp}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    const slimValueToColor = runCjsStub(PHASER_SLIM_VALUE_TO_COLOR, (id) => {
+      if (id === './phaser-slim-color.cjs') return SlimColor;
+      throw new Error(`Unexpected require in phaser-slim-value-to-color.cjs: ${id}`);
+    }) as (input: unknown) => SlimColorInstance | undefined;
+    expect(slimValueToColor('#0d1015')?.color).toBe(0x0d1015);
+    expect(slimValueToColor('#03f')?.color).toBe(0x0033ff);
+    expect(slimValueToColor('0x112233')?.color).toBe(0x112233);
+    const rgbaZero = slimValueToColor('rgba(0,0,0,0)')!;
+    expect([rgbaZero.r, rgbaZero.g, rgbaZero.b, rgbaZero.a]).toEqual([0, 0, 0, 0]);
+    const rgbaHalf = slimValueToColor('rgba(255, 128, 0, 0.5)')!;
+    expect([rgbaHalf.r, rgbaHalf.g, rgbaHalf.b, rgbaHalf.a]).toEqual([255, 128, 0, 127]);
+    const rgbSolid = slimValueToColor('rgb(10, 20, 30)')!;
+    expect([rgbSolid.r, rgbSolid.g, rgbSolid.b, rgbSolid.a]).toEqual([10, 20, 30, 255]);
+    const badHex = slimValueToColor('not-a-color')!;
+    expect([badHex.r, badHex.g, badHex.b, badHex.a]).toEqual([0, 0, 0, 255]);
+    const int24 = slimValueToColor(0x112233)!;
+    expect([int24.r, int24.g, int24.b, int24.a]).toEqual([0x11, 0x22, 0x33, 255]);
+    const int32 = slimValueToColor(0x80112233)!;
+    expect([int32.r, int32.g, int32.b, int32.a]).toEqual([0x11, 0x22, 0x33, 0x80]);
+    const objColor = slimValueToColor({ r: 4, g: 5, b: 6, a: 7 })!;
+    expect([objColor.r, objColor.g, objColor.b, objColor.a]).toEqual([4, 5, 6, 7]);
+    const nullColor = slimValueToColor(null)!;
+    expect([nullColor.r, nullColor.g, nullColor.b, nullColor.a]).toEqual([0, 0, 0, 255]);
+    expect(slimValueToColor(undefined)).toBeUndefined();
+
+    const clearedFx: string[] = [];
+    class MockSlimFxForPost {
+      go: unknown;
+      isPost: boolean;
+      constructor(go: unknown, isPost: boolean) {
+        this.go = go;
+        this.isPost = isPost;
+      }
+      clear() {
+        clearedFx.push(this.isPost ? 'post' : 'pre');
+      }
+    }
+    const slimPostPipeline = runCjsStub(PHASER_SLIM_POST_PIPELINE, (id) => {
+      if (id === './phaser-slim-fx-stub.cjs') return MockSlimFxForPost;
+      throw new Error(`Unexpected require in phaser-slim-post-pipeline.cjs: ${id}`);
+    }) as Record<string, unknown>;
+    const hostGo: Record<string, unknown> = Object.assign({}, slimPostPipeline);
+    (hostGo.initPostPipeline as (pre?: boolean) => void)(true);
+    expect(hostGo.hasPostPipeline).toBe(false);
+    expect(hostGo.postPipelines).toEqual([]);
+    expect(hostGo.postFX).toBeInstanceOf(MockSlimFxForPost);
+    expect(hostGo.preFX).toBeInstanceOf(MockSlimFxForPost);
+    expect((hostGo.setPostPipelineData as (k: string, v: unknown) => unknown)('k', 42)).toBe(hostGo);
+    expect(hostGo.postPipelineData).toEqual({ k: 42 });
+    (hostGo.setPostPipelineData as (k: string, v: unknown) => unknown)('k', undefined);
+    expect(hostGo.postPipelineData).toEqual({});
+    expect((hostGo.getPostPipeline as () => unknown[])()).toEqual([]);
+    expect((hostGo.removePostPipeline as () => unknown)()).toBe(hostGo);
+    expect((hostGo.clearFX as () => unknown)()).toBe(hostGo);
+    expect(clearedFx).toEqual(['pre', 'post']);
+    let fakePipeDestroyed = false;
+    (hostGo.postPipelines as unknown[]).push({ destroy: () => { fakePipeDestroyed = true; } });
+    (hostGo.resetPostPipeline as (resetData?: boolean) => void)(true);
+    expect(fakePipeDestroyed).toBe(true);
+    expect(hostGo.postPipelines).toEqual([]);
+    expect(hostGo.postPipelineData).toEqual({});
+    expect(() => (hostGo.setPostPipeline as () => void)()).toThrow(
+      /GameObjects\.Components\.PostPipeline\.setPostPipeline[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+
+    const SlimMap = runCjsStub(PHASER_SLIM_MAP) as new (initial?: Array<[string, unknown]>) => {
+      entries: Record<string, unknown>;
+      size: number;
+      set(k: string, v: unknown): unknown;
+      get(k: string): unknown;
+      has(k: string): boolean;
+      delete(k: string): unknown;
+      clear(): unknown;
+      keys(): string[];
+      values(): unknown[];
+      getArray(): unknown[];
+      each(cb: (k: string, v: unknown) => unknown): unknown;
+      contains(v: unknown): boolean;
+      merge(other: { entries: Record<string, unknown> }, override?: boolean): unknown;
+      dump(): void;
+    };
+    const sm = new SlimMap([['a', 1], ['b', 2]]);
+    expect(sm.size).toBe(2);
+    expect(sm.has('a')).toBe(true);
+    expect(sm.has('toString')).toBe(false);
+    expect(sm.get('b')).toBe(2);
+    expect(sm.get('toString')).toBeUndefined();
+    sm.set('b', 20);
+    expect(sm.size).toBe(2);
+    expect(sm.get('b')).toBe(20);
+    expect(sm.keys()).toEqual(['a', 'b']);
+    expect(sm.values()).toEqual([1, 20]);
+    expect(sm.getArray()).toEqual([1, 20]);
+    expect(sm.contains(20)).toBe(true);
+    expect(sm.contains(999)).toBe(false);
+    const seenEach: string[] = [];
+    sm.each((k) => {
+      seenEach.push(k);
+      return false;
+    });
+    expect(seenEach).toEqual(['a']);
+    // [Audit R85 P2 #1] Null-prototype entries prevents __proto__/constructor/hasOwnProperty corruption
+    const protoSentinel = { leaked: 1 };
+    for (const trickyKey of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(sm.has(trickyKey)).toBe(false);
+      sm.set(trickyKey, protoSentinel);
+      expect(sm.has(trickyKey)).toBe(true);
+      expect(sm.get(trickyKey)).toBe(protoSentinel);
+    }
+    expect(sm.size).toBe(6);
+    expect(Object.getPrototypeOf(sm.entries)).toBeNull();
+    sm.set('__proto__', { updated: 2 });
+    expect(sm.size).toBe(6);
+    for (const trickyKey of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      sm.delete(trickyKey);
+      expect(sm.has(trickyKey)).toBe(false);
+    }
+    expect(sm.size).toBe(2);
+    // [Audit R85 P2 #2] merge(map, override) parity + fail-loud dump()
+    const smOther = new SlimMap([['b', 200], ['c', 3]]);
+    expect(sm.merge(smOther, false)).toBe(sm);
+    expect(sm.get('b')).toBe(20);
+    expect(sm.get('c')).toBe(3);
+    expect(sm.size).toBe(3);
+    expect(sm.merge(smOther, true)).toBe(sm);
+    expect(sm.get('b')).toBe(200);
+    expect(sm.size).toBe(3);
+    expect(() => sm.dump()).toThrow(/Structs\.Map\.dump[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    sm.delete('c');
+    sm.delete('a');
+    expect(sm.size).toBe(1);
+    sm.delete('missing');
+    expect(sm.size).toBe(1);
+    const entriesRef = sm.entries;
+    sm.clear();
+    expect(sm.entries).toBe(entriesRef);
+    expect(sm.size).toBe(0);
+    expect(sm.keys()).toEqual([]);
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -2771,7 +3230,7 @@ describe('tools/release/version.ts deterministic metadata & isolation', () => {
       expect(detachedMeta.branch).toBe('detached');
       expect(detachedMeta.commitSha).toBe(sha);
     });
-  });
+  }, 30_000);
 
   it('isolates git probes from ambient GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_COMMON_DIR pollution', () => {
     withTempDir('ashtide-rel-iso-', (rootDir) => {
@@ -2865,7 +3324,7 @@ describe('tools/release/version.ts deterministic metadata & isolation', () => {
         expect(lowerSde.versionTag).toBe('v2.0.0');
       }
     });
-  });
+  }, 30_000);
 
   it('falls back deterministically in non-git directories and unborn git repos, and sanitizes artifact slugs', () => {
     withTempDir('ashtide-rel-nogit-', (dir) => {
@@ -2929,7 +3388,7 @@ describe('tools/release/version.ts deterministic metadata & isolation', () => {
     expect(() => normalizeReleaseTag('../escape')).toThrow(/Invalid release tag/);
     expect(() => normalizeReleaseTag('v1.0.0<script>')).toThrow(/Invalid release tag/);
     expect(() => normalizeReleaseTag('v1.0.0 with space')).toThrow(/Invalid release tag/);
-  });
+  }, 30_000);
 });
 
 describe('tools/release/repro.ts inventory, HTML audit & reproducible build verification', () => {
@@ -3948,7 +4407,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         'assets/app.js',
       ]);
     });
-  });
+  }, 30_000);
 
   it('verifyReproducibleBuild honors explicit undefined env overrides without resurrecting ambient process.env vars', () => {
     withTempDir('ashtide-rel-env-unset-', (tmpDir) => {
@@ -3985,7 +4444,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
     });
   }, 60_000);
 
-  it('end-to-end verifyReproducibleBuild executes two clean Vite builds with 100% identical SHA-256 and subpath-portable HTML', () => {
+  it('end-to-end verifyReproducibleBuild executes two clean Vite builds with 100% identical SHA-256 and subpath-portable HTML', async () => {
     withTempDir('ashtide-rel-e2e-', (tmpDir) => {
       const outDir = join(tmpDir, 'dist-repro');
       // Seed stale file to confirm clean wipe before each build
@@ -4054,6 +4513,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Geom.Circle');
       expect(builtPhaserCode).toContain('Geom.Ellipse');
       expect(builtPhaserCode).toContain('Geom.Triangle');
+      expect(builtPhaserCode).toContain('Geom.Rectangle.');
+      expect(builtPhaserCode).toContain('Display.Color.');
+      expect(builtPhaserCode).toContain('Math.RandomDataGenerator.');
+      expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
       expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
       expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
       expect(builtPhaserCode).not.toContain('uMainSampler2');
@@ -4083,6 +4546,12 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('diameter');
       expect(builtPhaserCode).not.toContain('getMajorRadius');
       expect(builtPhaserCode).not.toContain('getMinorRadius');
+      // Phaser Slim Round-4B pruned markers (verified present in full Phaser below)
+      expect(builtPhaserCode).not.toContain('getPointA');
+      expect(builtPhaserCode).not.toContain('getPointB');
+      expect(builtPhaserCode).not.toContain('console.group');
+      expect(builtPhaserCode).not.toContain('HSVToRGB');
+      expect(builtPhaserCode).not.toContain('RGBToHSV');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -4129,6 +4598,11 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('diameter');
       expect(builtFullPhaserCode).toContain('getMajorRadius');
       expect(builtFullPhaserCode).toContain('getMinorRadius');
+      expect(builtFullPhaserCode).toContain('getPointA');
+      expect(builtFullPhaserCode).toContain('getPointB');
+      expect(builtFullPhaserCode).toContain('console.group');
+      expect(builtFullPhaserCode).toContain('HSVToRGB');
+      expect(builtFullPhaserCode).toContain('RGBToHSV');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -4161,7 +4635,280 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       runInContext(builtBootScript!, createContext({ window: vmWin, document: fakeDoc }));
       expect(addedClasses).toContain('is-file-protocol');
       expect(statusNode.textContent).toContain('HTTP');
+
+      // [Audit R84 P2 #6] Also execute the HTTP MutationObserver -> canvas mount -> dismiss & error paths on the built minified script
+      const httpClasses = new Set<string>();
+      const httpStatus = { textContent: '' };
+      let canvasMountedNow = false;
+      let observerCb: (() => void) | null = null;
+      let observerDisconnected = false;
+      const winListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const queuedTimers = new Map<number, () => void>();
+      let nextTimerId = 0;
+      const queuedRafs: Array<() => void> = [];
+      let loaderRemoved = false;
+      const httpLoaderEl = {
+        isConnected: true,
+        classList: {
+          add: (c: string) => httpClasses.add(c),
+          remove: (c: string) => httpClasses.delete(c),
+          contains: (c: string) => httpClasses.has(c),
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        remove: () => {
+          loaderRemoved = true;
+          httpLoaderEl.isConnected = false;
+        },
+        parentNode: { removeChild: () => { loaderRemoved = true; httpLoaderEl.isConnected = false; } },
+      };
+      const httpAppEl = {
+        querySelector: (sel: string) =>
+          sel === 'canvas' && canvasMountedNow
+            ? { isConnected: true, width: 540, height: 960, getBoundingClientRect: () => ({ width: 405, height: 720 }) }
+            : null,
+      };
+      const httpDoc = {
+        hidden: false,
+        getElementById: (id: string) => {
+          if (id === 'boot-loader') return httpLoaderEl;
+          if (id === 'app') return httpAppEl;
+          if (id === 'boot-status') return httpStatus;
+          return null;
+        },
+        addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          const s = docListeners.get(ev) ?? new Set();
+          s.add(fn);
+          docListeners.set(ev, s);
+        },
+        removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          docListeners.get(ev)?.delete(fn);
+        },
+      };
+      class FakeMutationObserver {
+        constructor(cb: () => void) {
+          observerCb = cb;
+        }
+        observe() {}
+        disconnect() {
+          observerDisconnected = true;
+        }
+      }
+      const httpWin = {
+        location: { protocol: 'http:', reload: () => {} },
+        document: httpDoc,
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: (cb: () => void) => {
+          queuedRafs.push(cb);
+          return queuedRafs.length;
+        },
+        cancelAnimationFrame: () => {},
+        setTimeout: (cb: () => void) => {
+          nextTimerId += 1;
+          queuedTimers.set(nextTimerId, cb);
+          return nextTimerId;
+        },
+        clearTimeout: (id: number) => {
+          queuedTimers.delete(id);
+        },
+        addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          const s = winListeners.get(ev) ?? new Set();
+          s.add(fn);
+          winListeners.set(ev, s);
+        },
+        removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          winListeners.get(ev)?.delete(fn);
+        },
+      };
+      runInContext(
+        builtBootScript!,
+        createContext({
+          window: httpWin,
+          document: httpDoc,
+          MutationObserver: FakeMutationObserver,
+          setTimeout: httpWin.setTimeout,
+          clearTimeout: httpWin.clearTimeout,
+          requestAnimationFrame: httpWin.requestAnimationFrame,
+          cancelAnimationFrame: httpWin.cancelAnimationFrame,
+        }),
+      );
+      expect(observerCb).not.toBeNull();
+      expect(httpClasses.has('is-dismissed')).toBe(false);
+      canvasMountedNow = true;
+      observerCb!();
+      while (queuedRafs.length > 0) {
+        queuedRafs.shift()!();
+      }
+      expect(httpClasses.has('is-dismissed')).toBe(true);
+      expect(observerDisconnected).toBe(true);
+      // Watchdog was cleared; only removeTimer remains pending -> draining removes loader cleanly
+      expect(queuedTimers.size).toBe(1);
+      for (const cb of [...queuedTimers.values()]) {
+        cb();
+      }
+      expect(loaderRemoved).toBe(true);
+      expect(winListeners.get('error')?.size ?? 0).toBe(0);
+
+      // Watchdog timeout error path on the built minified script (no canvas ever mounts -> is-error + retry button)
+      const errClasses = new Set<string>();
+      const errStatus = { textContent: '' };
+      let retryClickHandler: (() => void) | null = null;
+      let reloaded = false;
+      const errTimers = new Map<number, () => void>();
+      let nextErrTimer = 0;
+      const errDoc = {
+        hidden: false,
+        getElementById: (id: string) => {
+          if (id === 'boot-loader') return { isConnected: true, classList: { add: (c: string) => errClasses.add(c) } };
+          if (id === 'app') return { querySelector: () => null };
+          if (id === 'boot-status') return errStatus;
+          if (id === 'boot-retry') {
+            return {
+              addEventListener: (ev: string, fn: () => void) => {
+                if (ev === 'click') retryClickHandler = fn;
+              },
+            };
+          }
+          return null;
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const errWin = {
+        location: { protocol: 'http:', reload: () => { reloaded = true; } },
+        document: errDoc,
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (cb: () => void) => {
+          nextErrTimer += 1;
+          errTimers.set(nextErrTimer, cb);
+          return nextErrTimer;
+        },
+        clearTimeout: (id: number) => {
+          errTimers.delete(id);
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      runInContext(
+        builtBootScript!,
+        createContext({
+          window: errWin,
+          document: errDoc,
+          setTimeout: errWin.setTimeout,
+          clearTimeout: errWin.clearTimeout,
+        }),
+      );
+      expect(errTimers.size).toBe(1);
+      for (const cb of [...errTimers.values()]) {
+        cb();
+      }
+      expect(errClasses.has('is-error')).toBe(true);
+      expect(errStatus.textContent).toContain('超时');
+      expect(retryClickHandler).not.toBeNull();
+      retryClickHandler!();
+      expect(reloaded).toBe(true);
     });
+
+    // [Audit R84 P1 #4] Verify production Rolldown moduleIds directly prove ALL 31 intercepted Phaser modules
+    // (including Round-4A/4B pruned modules) are excluded while non-intercepted geom/rectangle/Contains.js,
+    // CenterOn.js & core/Game.js stay bundled.
+    const cfgForGraph = createAshtideViteConfig({ env: { SOURCE_DATE_EPOCH: '1700000000' } });
+    const buildRes = await viteBuild({
+      ...cfgForGraph,
+      configFile: false,
+      logLevel: 'silent',
+      build: {
+        ...cfgForGraph.build,
+        write: false,
+      },
+    });
+    const buildOutputs = (Array.isArray(buildRes) ? buildRes : [buildRes]).flatMap((r) =>
+      'output' in r ? r.output : [],
+    );
+    const phaserGraphChunk = buildOutputs.find(
+      (o) => o.type === 'chunk' && /^assets\/phaser-engine-[^/]+\.js$/.test(o.fileName),
+    );
+    expect(phaserGraphChunk?.type).toBe('chunk');
+    const normalizedModuleIds =
+      phaserGraphChunk && phaserGraphChunk.type === 'chunk'
+        ? phaserGraphChunk.moduleIds.map((id) => id.replace(/\\/g, '/').split('?', 1)[0] ?? '')
+        : [];
+    // Ensure POSIX-normalized resolveId prevents duplicate module inclusion (e.g. D:/... vs D:\... on Windows)
+    const canonicalCounts = new Map<string, number>();
+    for (const id of normalizedModuleIds) {
+      const canonical = id.toLowerCase();
+      canonicalCounts.set(canonical, (canonicalCounts.get(canonical) ?? 0) + 1);
+    }
+    const duplicateModuleIds = [...canonicalCounts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([canonical, count]) => `${canonical} (${count}x)`);
+    expect(duplicateModuleIds, 'expected zero duplicate normalized moduleIds in phaser-engine').toEqual([]);
+    expect(normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/core/Game.js'))).toBe(true);
+    expect(
+      normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/Contains.js')),
+    ).toBe(true);
+    expect(
+      normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/CenterOn.js')),
+    ).toBe(true);
+    for (const excludedSubpath of [
+      '/node_modules/phaser/src/renderer/webgl/PipelineManager.js',
+      '/node_modules/phaser/src/gameobjects/components/FX.js',
+      '/node_modules/phaser/src/textures/parsers/index.js',
+      '/node_modules/phaser/src/textures/DynamicTexture.js',
+      '/node_modules/phaser/src/create/GenerateTexture.js',
+      '/node_modules/phaser/src/animations/AnimationManager.js',
+      '/node_modules/phaser/src/math/index.js',
+      '/node_modules/phaser/src/cameras/2d/effects/index.js',
+      '/node_modules/phaser/src/math/Matrix4.js',
+      '/node_modules/phaser/src/device/Video.js',
+      '/node_modules/phaser/src/device/Audio.js',
+      '/node_modules/phaser/src/core/DebugHeader.js',
+      '/node_modules/phaser/src/gameobjects/components/index.js',
+      '/node_modules/phaser/src/gameobjects/components/Mask.js',
+      '/node_modules/phaser/src/utils/array/index.js',
+      '/node_modules/phaser/src/data/DataManager.js',
+      '/node_modules/phaser/src/cache/CacheManager.js',
+      '/node_modules/phaser/src/cache/BaseCache.js',
+      '/node_modules/phaser/src/input/keyboard/combo/KeyCombo.js',
+      '/node_modules/phaser/src/renderer/snapshot/WebGLSnapshot.js',
+      '/node_modules/phaser/src/renderer/snapshot/CanvasSnapshot.js',
+      '/node_modules/phaser/src/geom/circle/Circle.js',
+      '/node_modules/phaser/src/geom/circle/Contains.js',
+      '/node_modules/phaser/src/geom/ellipse/Ellipse.js',
+      '/node_modules/phaser/src/geom/ellipse/Contains.js',
+      '/node_modules/phaser/src/geom/triangle/Triangle.js',
+      '/node_modules/phaser/src/geom/triangle/Contains.js',
+      '/node_modules/phaser/src/geom/rectangle/Rectangle.js',
+      '/node_modules/phaser/src/geom/rectangle/GetPoint.js',
+      '/node_modules/phaser/src/geom/rectangle/GetPoints.js',
+      '/node_modules/phaser/src/geom/rectangle/Perimeter.js',
+      '/node_modules/phaser/src/geom/rectangle/Random.js',
+      '/node_modules/phaser/src/geom/line/Line.js',
+      '/node_modules/phaser/src/geom/line/GetPoint.js',
+      '/node_modules/phaser/src/geom/line/GetPoints.js',
+      '/node_modules/phaser/src/geom/line/Length.js',
+      '/node_modules/phaser/src/geom/line/Random.js',
+      '/node_modules/phaser/src/display/color/Color.js',
+      '/node_modules/phaser/src/display/color/ValueToColor.js',
+      '/node_modules/phaser/src/display/color/HexStringToColor.js',
+      '/node_modules/phaser/src/display/color/RGBStringToColor.js',
+      '/node_modules/phaser/src/display/color/IntegerToColor.js',
+      '/node_modules/phaser/src/display/color/IntegerToRGB.js',
+      '/node_modules/phaser/src/display/color/ObjectToColor.js',
+      '/node_modules/phaser/src/display/color/GetColor.js',
+      '/node_modules/phaser/src/display/color/GetColor32.js',
+      '/node_modules/phaser/src/display/color/HSVToRGB.js',
+      '/node_modules/phaser/src/display/color/RGBToHSV.js',
+      '/node_modules/phaser/src/math/random-data-generator/RandomDataGenerator.js',
+      '/node_modules/phaser/src/gameobjects/components/PostPipeline.js',
+      '/node_modules/phaser/src/structs/Map.js',
+    ]) {
+      expect(
+        normalizedModuleIds.some((id) => id.endsWith(excludedSubpath)),
+        `expected slim phaser-engine moduleIds to exclude ${excludedSubpath}`,
+      ).toBe(false);
+    }
   }, 60_000);
 
   it('end-to-end repro CLI succeeds in --single --json mode and fails non-zero on root-absolute ASHTIDE_BASE', () => {
@@ -4268,6 +5015,11 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('diameter');
       expect(allDepsBody).not.toContain('getMajorRadius');
       expect(allDepsBody).not.toContain('getMinorRadius');
+      expect(allDepsBody).not.toContain('getPointA');
+      expect(allDepsBody).not.toContain('getPointB');
+      expect(allDepsBody).not.toContain('console.group');
+      expect(allDepsBody).not.toContain('HSVToRGB');
+      expect(allDepsBody).not.toContain('RGBToHSV');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -4285,6 +5037,57 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Geom.Circle');
       expect(allDepsBody).toContain('Geom.Ellipse');
       expect(allDepsBody).toContain('Geom.Triangle');
+      expect(allDepsBody).toContain('Geom.Rectangle.');
+      expect(allDepsBody).toContain('Display.Color.');
+      expect(allDepsBody).toContain('Math.RandomDataGenerator.');
+      expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
+      // [Audit R84 P1 #4] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
+      // (including Round-4A/4B pruned modules) are excluded while rectangle/Contains & CenterOn stay
+      expect(allDepsBody).toContain('// node_modules/phaser/src/core/Game.js');
+      expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/Contains.js');
+      expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/CenterOn.js');
+      // Verify each slim CJS module header appears at most once across dev optimizeDeps chunks (no Windows path duplication)
+      const devSlimHeaders = [...allDepsBody.matchAll(/^\/\/ (tools\/release\/phaser-slim-[^.\r\n]+\.cjs)$/gm)].map(
+        (m) => m[1]!,
+      );
+      expect(devSlimHeaders.length).toBeGreaterThan(0);
+      const devSlimCounts = new Map<string, number>();
+      for (const h of devSlimHeaders) {
+        devSlimCounts.set(h, (devSlimCounts.get(h) ?? 0) + 1);
+      }
+      const duplicateDevSlimHeaders = [...devSlimCounts.entries()]
+        .filter(([, count]) => count > 1)
+        .map(([h, count]) => `${h} (${count}x)`);
+      expect(duplicateDevSlimHeaders).toEqual([]);
+      for (const excludedDevModule of [
+        '// node_modules/phaser/src/cache/CacheManager.js',
+        '// node_modules/phaser/src/cache/BaseCache.js',
+        '// node_modules/phaser/src/renderer/snapshot/WebGLSnapshot.js',
+        '// node_modules/phaser/src/renderer/snapshot/CanvasSnapshot.js',
+        '// node_modules/phaser/src/geom/circle/Circle.js',
+        '// node_modules/phaser/src/geom/circle/Contains.js',
+        '// node_modules/phaser/src/geom/ellipse/Ellipse.js',
+        '// node_modules/phaser/src/geom/ellipse/Contains.js',
+        '// node_modules/phaser/src/geom/triangle/Triangle.js',
+        '// node_modules/phaser/src/geom/triangle/Contains.js',
+        '// node_modules/phaser/src/geom/rectangle/Rectangle.js',
+        '// node_modules/phaser/src/geom/rectangle/GetPoint.js',
+        '// node_modules/phaser/src/geom/rectangle/GetPoints.js',
+        '// node_modules/phaser/src/geom/rectangle/Perimeter.js',
+        '// node_modules/phaser/src/geom/rectangle/Random.js',
+        '// node_modules/phaser/src/geom/line/Line.js',
+        '// node_modules/phaser/src/display/color/Color.js',
+        '// node_modules/phaser/src/display/color/ValueToColor.js',
+        '// node_modules/phaser/src/display/color/HSVToRGB.js',
+        '// node_modules/phaser/src/display/color/RGBToHSV.js',
+        '// node_modules/phaser/src/math/random-data-generator/RandomDataGenerator.js',
+        '// node_modules/phaser/src/gameobjects/components/PostPipeline.js',
+        '// node_modules/phaser/src/structs/Map.js',
+      ]) {
+        expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
+          excludedDevModule,
+        );
+      }
     } finally {
       await server?.close();
       rmSync(cacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });

@@ -482,11 +482,11 @@ function fillThickLine(
 ): void {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0) || !(alpha > 0)) {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > 1e-4) || !(width > 0) || !(alpha > 0)) {
     return;
   }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
   g.fillStyle(color, alpha);
@@ -503,11 +503,11 @@ function fillThickLineStyled(
 ): void {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0)) {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > 1e-4) || !(width > 0)) {
     return;
   }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
@@ -527,8 +527,23 @@ function clipSegToRect(
   minY: number,
   maxY: number,
 ): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY)
+  ) {
+    return false;
+  }
   const dx = x1 - x0;
   const dy = y1 - y0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return false;
+  }
   let t0 = 0;
   let t1 = 1;
 
@@ -539,6 +554,9 @@ function clipSegToRect(
   } else {
     const tLeft = (minX - x0) / dx;
     const tRight = (maxX - x0) / dx;
+    if (!Number.isFinite(tLeft) || !Number.isFinite(tRight)) {
+      return false;
+    }
     if (dx < 0) {
       if (tLeft < t1) t1 = tLeft;
       if (tRight > t0) t0 = tRight;
@@ -558,6 +576,9 @@ function clipSegToRect(
   } else {
     const tTop = (minY - y0) / dy;
     const tBot = (maxY - y0) / dy;
+    if (!Number.isFinite(tTop) || !Number.isFinite(tBot)) {
+      return false;
+    }
     if (dy < 0) {
       if (tTop < t1) t1 = tTop;
       if (tBot > t0) t0 = tBot;
@@ -574,7 +595,16 @@ function clipSegToRect(
   const cy0 = y0 + dy * t0;
   const cx1 = x0 + dx * t1;
   const cy1 = y0 + dy * t1;
-  if ((cx1 - cx0) * (cx1 - cx0) + (cy1 - cy0) * (cy1 - cy0) < 0.25) {
+  if (
+    !Number.isFinite(cx0) ||
+    !Number.isFinite(cy0) ||
+    !Number.isFinite(cx1) ||
+    !Number.isFinite(cy1)
+  ) {
+    return false;
+  }
+  const clippedLen = Math.hypot(cx1 - cx0, cy1 - cy0);
+  if (!Number.isFinite(clippedLen) || clippedLen < 0.5) {
     return false;
   }
   clipSegX0 = cx0;
@@ -1247,7 +1277,7 @@ function drawReturningBladePreview(
   const chordX = turretX - apexX;
   const chordY = turretY - apexY;
   const chordLen = Math.hypot(chordX, chordY);
-  const midX = (minX + maxX) * 0.5;
+  const midX = minX * 0.5 + maxX * 0.5;
   const normalizedShots = Number.isFinite(shotsFired) ? Math.trunc(shotsFired) : 0;
   const flankSign =
     Math.abs(apexX - midX) > 10
@@ -2278,8 +2308,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const minX = Math.min(rawRoadLeft, rawRoadRight);
   const maxX = Math.max(rawRoadLeft, rawRoadRight);
 
-  const topEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
-  const defenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const rawTopEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
+  const rawDefenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const topEngageY = Math.min(rawTopEngageY, rawDefenseLineY);
+  const defenseLineY = Math.max(rawTopEngageY, rawDefenseLineY);
   const maxMortarZoneY = Math.max(topEngageY, defenseLineY - MORTAR_DEFENSE_MARGIN);
   const maxBladeZoneY = Math.max(topEngageY, defenseLineY - BLADE_DEFENSE_MARGIN);
   const maxCursorY = Math.max(topEngageY, defenseLineY - CURSOR_DEFENSE_MARGIN);

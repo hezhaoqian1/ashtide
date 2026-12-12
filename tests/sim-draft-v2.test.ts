@@ -2,10 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   ALL_CARD_BY_ID,
+  ALL_UPGRADE_CARDS,
+  BATCH3A_EXPANSION_CARDS,
+  BATCH3B_CARD_BY_ID,
+  BATCH3B_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
   type AnyUpgradeCardDef,
   type ExpansionUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
+import {
+  STATUS_SOURCE_CARD_IDS,
+  canDraftCard,
+  filterEligibleCards,
+  generateDraftOffer,
+  hasBuildBurnSource,
+  hasBuildStatusSource,
+} from '../src/data/draft.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretId, UpgradeCardDef } from '../src/data/types.ts';
 import {
@@ -17,12 +29,14 @@ import {
   createSimState,
   hashSimState,
   recordOfferedRuleCards,
+  resolveRegisteredCardPool,
   rollUpgradeChoices,
   stepSim,
   turretDefToCreateSimOptions,
   type SimState,
   type TideConfig,
 } from '../src/sim/index.ts';
+import { registerUpgradeCards } from '../src/sim/upgrades.ts';
 
 function makeQuickTideProvider(): (tide: number) => TideConfig {
   return (tide: number) => ({
@@ -660,5 +674,313 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
     expect(fullSlotHits[1]).toBeGreaterThan(0);
     expect(fullSlotHits[2]).toBeGreaterThan(0);
     expect(slot0NonExpansion).toBeGreaterThan(0);
+  });
+
+  it('10. enforces SSOT requiresStatusSource (#45 & synthetic cards) via draft.ts and sim upgrades across all 6 status families', () => {
+    const contagion = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    expect(contagion.draftPolicy.requiresStatusSource).toBe(true);
+    const syntheticStatusCard: ExpansionUpgradeCardDef = {
+      ...contagion,
+      id: 'ballistics-synthetic-status-99',
+      name: '合成异常扩音卡',
+      draftPolicy: { ...contagion.draftPolicy, minTide: 3, requiresStatusSource: true },
+    };
+    const poolWithStatus: readonly AnyUpgradeCardDef[] = [
+      ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      syntheticStatusCard,
+    ];
+
+    // A. Pure draft.ts layer: blocked on non-status turret without status cards, unlocked by explicit override, native cinderlob, or any 6-family status card
+    expect(hasBuildStatusSource('ridgebreaker', new Map(), poolWithStatus)).toBe(false);
+    expect(canDraftCard(contagion, poolWithStatus, 'ridgebreaker', 5, new Map())).toBe(false);
+    expect(canDraftCard(syntheticStatusCard, poolWithStatus, 'ridgebreaker', 5, new Map())).toBe(false);
+    expect(
+      canDraftCard(contagion, poolWithStatus, 'ridgebreaker', 5, new Map(), undefined, { hasStatusSource: true }),
+    ).toBe(true);
+    expect(
+      canDraftCard(contagion, poolWithStatus, 'cinderlob', 5, new Map(), undefined, { hasStatusSource: false }),
+    ).toBe(false);
+    expect(canDraftCard(contagion, poolWithStatus, 'cinderlob', 5, new Map())).toBe(true);
+    // Explicit { hasBurnSource: false } suppresses burn-only sources (cinderlob / #57) while preserving non-burn status sources (#11)
+    expect(
+      canDraftCard(contagion, poolWithStatus, 'cinderlob', 5, new Map(), undefined, { hasBurnSource: false }),
+    ).toBe(false);
+    expect(
+      canDraftCard(
+        contagion,
+        poolWithStatus,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-slag-mine-stake', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(false);
+    expect(
+      canDraftCard(
+        contagion,
+        poolWithStatus,
+        'cinderlob',
+        5,
+        new Map([['ballistics-gravity-tether', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(true);
+
+    for (const statusCardId of STATUS_SOURCE_CARD_IDS) {
+      const owned = new Map<string, number>([[statusCardId, 1]]);
+      expect(
+        hasBuildStatusSource('ridgebreaker', owned, poolWithStatus),
+        `status source ${statusCardId} must satisfy hasBuildStatusSource`,
+      ).toBe(true);
+      expect(
+        filterEligibleCards([contagion, syntheticStatusCard], 'ridgebreaker', 5, owned, undefined, {
+          allCards: poolWithStatus,
+        }).map((c) => c.id),
+      ).toEqual([contagion.id, syntheticStatusCard.id]);
+    }
+
+    // generateDraftOffer honors both inferred & explicit hasStatusSource
+    const blockedOffer = generateDraftOffer({
+      cards: [contagion, syntheticStatusCard],
+      turretId: 'ashrain',
+      tideNumber: 5,
+      ownedStacks: new Map(),
+      offerCount: 2,
+      rng: { next: () => 0.1 },
+      allCards: poolWithStatus,
+    });
+    expect(blockedOffer.choices).toEqual([]);
+    const overriddenOffer = generateDraftOffer({
+      cards: [contagion, syntheticStatusCard],
+      turretId: 'ashrain',
+      tideNumber: 5,
+      ownedStacks: new Map(),
+      offerCount: 2,
+      rng: { next: () => 0.1 },
+      hasStatusSource: true,
+      allCards: poolWithStatus,
+    });
+    expect(overriddenOffer.choices.map((c) => c.id).sort()).toEqual([contagion.id, syntheticStatusCard.id].sort());
+
+    // B. Sim upgrades layer: never offered on non-status ashrain across 40 seeds, immediately unlocked once any status card is owned or on cinderlob
+    const ashrainCold = createTurretSim(5201, 'ashrain', { tide: 5, upgradeCards: poolWithStatus });
+    const fullColdProbe = rollUpgradeChoices(ashrainCold, poolWithStatus.length);
+    expect(fullColdProbe.some((c) => c.id === contagion.id)).toBe(false);
+    expect(fullColdProbe.some((c) => c.id === syntheticStatusCard.id)).toBe(false);
+    expect(countEligibleUpgrades(ashrainCold, [contagion, syntheticStatusCard])).toBe(0);
+
+    for (let seed = 5210; seed < 5250; seed += 1) {
+      const s = createTurretSim(seed, 'ashrain', { tide: 5, upgradeCards: poolWithStatus });
+      const choices = rollUpgradeChoices(s, 3);
+      expect(choices.some((c) => c.id === contagion.id || c.id === syntheticStatusCard.id)).toBe(false);
+    }
+
+    const ashrainWithArc = createTurretSim(5260, 'ashrain', { tide: 5, upgradeCards: poolWithStatus });
+    expect(applyUpgradeCard(ashrainWithArc, 'ballistics-arc-conductor')).toBe(true);
+    expect(countEligibleUpgrades(ashrainWithArc, [contagion, syntheticStatusCard])).toBe(2);
+    const unlockedProbe = rollUpgradeChoices(ashrainWithArc, poolWithStatus.length);
+    expect(unlockedProbe.some((c) => c.id === contagion.id)).toBe(true);
+    expect(unlockedProbe.some((c) => c.id === syntheticStatusCard.id)).toBe(true);
+
+    const cinderNative = createTurretSim(5261, 'cinderlob', { tide: 5, upgradeCards: poolWithStatus });
+    expect(countEligibleUpgrades(cinderNative, [contagion, syntheticStatusCard])).toBe(2);
+  });
+
+  it('11. [AUD-Q2] preserves 1:1 parity with hasBuildStatusSource on subset catalog [contagion] without allCards across all STATUS_SOURCE_CARD_IDS while honoring { hasBurnSource: false }', () => {
+    const contagion = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    const subsetCatalog: readonly AnyUpgradeCardDef[] = [contagion];
+
+    for (const statusCardId of STATUS_SOURCE_CARD_IDS) {
+      const owned = new Map<string, number>([[statusCardId, 1]]);
+      expect(
+        hasBuildStatusSource('ridgebreaker', owned, subsetCatalog),
+        `hasBuildStatusSource must recognize ${statusCardId} on subset catalog [contagion]`,
+      ).toBe(true);
+      expect(
+        canDraftCard(contagion, subsetCatalog, 'ridgebreaker', 5, owned),
+        `canDraftCard must allow #45 when owning ${statusCardId} on subset catalog [contagion] without allCards`,
+      ).toBe(true);
+      expect(
+        filterEligibleCards(subsetCatalog, 'ridgebreaker', 5, owned).map((c) => c.id),
+        `filterEligibleCards must include #45 when owning ${statusCardId} on subset catalog [contagion] without allCards`,
+      ).toEqual([contagion.id]);
+    }
+
+    // Explicit { hasBurnSource: false } must STILL suppress burn-only #57 & cinderlob while allowing non-burn #11
+    expect(
+      canDraftCard(
+        contagion,
+        subsetCatalog,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-slag-mine-stake', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(false);
+    expect(
+      canDraftCard(contagion, subsetCatalog, 'cinderlob', 5, new Map(), undefined, {
+        hasBurnSource: false,
+      }),
+    ).toBe(false);
+    expect(
+      filterEligibleCards(
+        subsetCatalog,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-slag-mine-stake', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toEqual([]);
+    expect(
+      canDraftCard(
+        contagion,
+        subsetCatalog,
+        'ridgebreaker',
+        5,
+        new Map([['ballistics-gravity-tether', 1]]),
+        undefined,
+        { hasBurnSource: false },
+      ),
+    ).toBe(true);
+  });
+
+  it('12. [B7-AUD-2] recognizes canonical burn-source cards (#36/#57) in hasBuildBurnSource when catalog is omitted or subset while honoring catalog overrides', () => {
+    const fuelAir = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
+    const contagion = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    const subsetWithoutSources: readonly AnyUpgradeCardDef[] = [fuelAir, contagion];
+
+    for (const burnCardId of ['ballistics-ember-detonator', 'ballistics-slag-mine-stake'] as const) {
+      const owned = new Map<string, number>([[burnCardId, 1]]);
+      expect(
+        hasBuildBurnSource('ridgebreaker', owned),
+        `hasBuildBurnSource must recognize ${burnCardId} when catalog is omitted`,
+      ).toBe(true);
+      expect(
+        hasBuildBurnSource('ridgebreaker', owned, subsetWithoutSources),
+        `hasBuildBurnSource must recognize ${burnCardId} on subset catalog excluding ${burnCardId}`,
+      ).toBe(true);
+      expect(
+        canDraftCard(fuelAir, subsetWithoutSources, 'ridgebreaker', 5, owned),
+        `canDraftCard must unlock #37 requiresBurnSource when owning ${burnCardId} on subset catalog`,
+      ).toBe(true);
+      expect(
+        canDraftCard(contagion, subsetWithoutSources, 'ridgebreaker', 5, owned),
+        `canDraftCard must consistently unlock #45 requiresStatusSource when owning ${burnCardId} on subset catalog`,
+      ).toBe(true);
+    }
+
+    // Catalog override: if catalog explicitly contains #57 with burn effects stripped, do NOT fall back to canonical ID
+    const stake = EXPANSION_CARD_BY_ID['ballistics-slag-mine-stake']!;
+    const strippedStake: ExpansionUpgradeCardDef = {
+      ...stake,
+      ruleHook: {
+        ...stake.ruleHook,
+        effects: [],
+      },
+    };
+    const ownedStake = new Map<string, number>([['ballistics-slag-mine-stake', 1]]);
+    expect(
+      hasBuildBurnSource('ridgebreaker', ownedStake, [strippedStake, fuelAir]),
+      'explicit catalog card without burn effect must override canonical ID fallback',
+    ).toBe(false);
+    expect(
+      canDraftCard(fuelAir, [strippedStake, fuelAir], 'ridgebreaker', 5, ownedStake),
+    ).toBe(false);
+
+    // Explicit { hasBurnSource: false } still overrides canonical #57 fallback for both #37 and #45
+    expect(
+      canDraftCard(fuelAir, subsetWithoutSources, 'ridgebreaker', 5, ownedStake, undefined, {
+        hasBurnSource: false,
+      }),
+    ).toBe(false);
+    expect(
+      canDraftCard(contagion, subsetWithoutSources, 'ridgebreaker', 5, ownedStake, undefined, {
+        hasBurnSource: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('13. [R10-AUD-1] preserves Batch 3A/3B 50-card pool across structuredClone, enforces reverse conflicts on subset/default pools, and classifies Batch 3A/3B as expansion cards for dry-streak pity', () => {
+    const full50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS];
+    expect(full50.length).toBe(50);
+
+    // 1) Post-structuredClone pool reconstruction must keep all 50 cards (not truncate to 40)
+    const s50 = createTurretSim(5301, 'ridgebreaker', { tide: 5, upgradeCards: full50 });
+    const cloned50 = structuredClone(s50);
+    expect(
+      resolveRegisteredCardPool(cloned50).length,
+      '[R10-AUD-1] structuredClone of 50-card sim must reconstruct all 50 cards including Batch 3A/3B',
+    ).toBe(50);
+    expect(
+      applyUpgradeCard(cloned50, 'chassis-cryo-inversion-core'),
+      '[R10-AUD-1] cloned 50-card sim must still apply Batch 3A card from reconstructed pool',
+    ).toBe(true);
+
+    // 2) Reverse bidirectional conflict enforcement when owning Batch 3A/3B cards against base UPGRADE_CARDS pool
+    const cryoSim = createTurretSim(5302, 'ridgebreaker', { tide: 5, upgradeCards: UPGRADE_CARDS });
+    expect(applyUpgradeCard(cryoSim, 'chassis-cryo-inversion-core', BATCH3A_EXPANSION_CARDS)).toBe(true);
+    expect(
+      applyUpgradeCard(cryoSim, 'chassis-overheat-blast', UPGRADE_CARDS),
+      '[R10-AUD-1] owning #26 chassis-cryo-inversion-core must block conflicting base #04 chassis-overheat-blast even against UPGRADE_CARDS',
+    ).toBe(false);
+
+    const droneSim = createTurretSim(5303, 'ridgebreaker', { tide: 5, upgradeCards: UPGRADE_CARDS });
+    expect(applyUpgradeCard(droneSim, 'survival-weld-drone-bay', BATCH3A_EXPANSION_CARDS)).toBe(true);
+    expect(
+      applyUpgradeCard(droneSim, 'tide-split-harvest', UPGRADE_CARDS),
+      '[R10-AUD-1] owning #59 survival-weld-drone-bay must block conflicting base #19 tide-split-harvest even against UPGRADE_CARDS',
+    ).toBe(false);
+
+    const bleedSim = createTurretSim(5304, 'ridgebreaker', { tide: 5, upgradeCards: UPGRADE_CARDS });
+    expect(applyUpgradeCard(bleedSim, 'chassis-slag-bleed-cooler', BATCH3B_EXPANSION_CARDS)).toBe(true);
+    expect(
+      applyUpgradeCard(bleedSim, 'chassis-overheat-blast', UPGRADE_CARDS),
+      '[R10-AUD-1] owning #25 chassis-slag-bleed-cooler must block conflicting base #04 chassis-overheat-blast even against UPGRADE_CARDS',
+    ).toBe(false);
+
+    // 3) Batch 3A/3B cards must count as expansion cards for poolCardIds persistence & dry-streak pity
+    const basePlus3B: readonly AnyUpgradeCardDef[] = [...UPGRADE_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const s3b = createTurretSim(5305, 'ridgebreaker', { tide: 5, upgradeCards: basePlus3B });
+    expect(
+      resolveRegisteredCardPool(structuredClone(s3b)).length,
+      '[R10-AUD-1] Base+Batch3B pool must persist poolCardIds and survive structuredClone with 25 cards',
+    ).toBe(25);
+
+    const sPity = createTurretSim(5306, 'ridgebreaker', { tide: 5, upgradeCards: full50 });
+    recordOfferedRuleCards(
+      sPity,
+      [
+        { id: 'chassis-kill-vent', name: '击杀泄压', category: '炮体改造', summary: '', kind: 'rule_card' },
+        { id: 'ballistics-ricochet-edge', name: '弹跳棱边', category: '弹道附加', summary: '', kind: 'rule_card' },
+        { id: 'ballistics-shred-resonance', name: '破甲谐振', category: '弹道附加', summary: '', kind: 'rule_card' },
+      ],
+      full50,
+    );
+    expect(
+      sPity.expansionMods?.consecutiveNoExpansionDrafts,
+      '[R10-AUD-1] offering a Batch 3B card must reset consecutiveNoExpansionDrafts to 0',
+    ).toBe(0);
+  });
+
+  it('14. [R12-AUD-6] clears stale expansionMods.poolCardIds when re-registering base UPGRADE_CARDS so structuredClone never resurrects old expansion pools', () => {
+    const s = createTurretSim(5401, 'ridgebreaker', { tide: 5, upgradeCards: ALL_UPGRADE_CARDS });
+    expect(s.expansionMods?.poolCardIds?.length).toBe(ALL_UPGRADE_CARDS.length);
+
+    registerUpgradeCards(s, UPGRADE_CARDS);
+    expect(
+      s.expansionMods?.poolCardIds,
+      '[R12-AUD-6] re-registering base UPGRADE_CARDS must clear stale poolCardIds',
+    ).toEqual([]);
+
+    const cloned = structuredClone(s);
+    expect(
+      resolveRegisteredCardPool(cloned).length,
+      '[R12-AUD-6] cloned state after switching back to base pool must resolve 20 base cards (not 40)',
+    ).toBe(UPGRADE_CARDS.length);
   });
 });

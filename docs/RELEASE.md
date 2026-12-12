@@ -128,8 +128,8 @@
 --max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：3100000）
 --max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：860000）
 --max-chunk=<bytes>        覆盖单 JS 分块上限（默认：1048576 / 1024 KiB）
---max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：368640 / 360 KiB）
---max-html=<bytes>         覆盖 index.html 上限（默认：24576 / 24 KiB）
+--max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：354304 / 346 KiB）
+--max-html=<bytes>         覆盖 index.html 上限（默认：12288 / 12 KiB）
 --max-zip=<bytes>          覆盖 .zip 归档上限（默认：901120 / 880 KiB）
 --precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 2457600 / 2400 KiB）
 --json                     向 stdout 输出完整结构化 JSON 报告
@@ -211,7 +211,7 @@ release/
 | 序号 | 包内路径 | 角色与内容说明 |
 | --- | --- | --- |
 | 1 | `index.html` | 游戏 HTML5 入口；全部静态资源采用相对路径 `./assets/...` + `modulepreload`；内置零外部请求的暗灰/熔金 `#boot-loader` 即刻首屏壳（支持 `prefers-reduced-motion`、异常/15s 超时重试与 `file://` 本地打开提示）；`<head>` 注入 3 项 `<meta name="ashtide-*">` 与只读冻结的 `window.__ASHTIDE_BUILD__` |
-| 2 | `assets/`（4 个带内容哈希的 JS 分块） | Vite 8 Rolldown 四分块产出：`phaser-engine-*.js`、`game-sim-*.js`、`game-render-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎块 `< 360 KiB` 长效缓存解耦） |
+| 2 | `assets/`（4 个带内容哈希的 JS 分块） | Vite 8 Rolldown 四分块产出：`phaser-engine-*.js`、`game-sim-*.js`、`game-render-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎块 `< 346 KiB` 长效缓存解耦） |
 | 3 | `build-info.json` | `schemaVersion: 1` 的机器可读构建元数据清单，记录版本标签、`git` 完整指纹、`toolchain`（Node/Vite 版本）、`distManifestSha256`、`distTotalBytes`、`distTotalGzipBytes` 以及按码点排序的 `files[]` 逐文件字节与 SHA-256 |
 | 4 | `CHECKSUMS.sha256` | 全包完整性校验清单（标准双空格格式 `<64位小写SHA-256>  <相对路径>`），覆盖包内除自身外的全部文件 |
 | 5 | `RELEASE_NOTES.md` | 本次交付版本的中文分类变更说明、版本指纹、前端产物体积、构建清单哈希及快速试玩指引 |

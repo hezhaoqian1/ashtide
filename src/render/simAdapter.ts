@@ -546,6 +546,10 @@ function ensureKillFallbackCapacity(fb: AdapterKillFallback, id: number): void {
 
 function populateAdapterKillFallback(fb: AdapterKillFallback, simEvents: readonly SimEvent[]): void {
   fb.active = false;
+  if (fb.overflowUsed) {
+    fb.overflowAnchors.clear();
+    fb.overflowUsed = false;
+  }
   let stamped = false;
   let gen = fb.gen;
   let overflowCursor = 0;
@@ -1045,10 +1049,11 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     const teleKind = asher.telegraphKind ?? null;
     const teleTotal = asher.telegraphTotalTicks ?? 0;
     const teleLeft = asher.telegraphTicksLeft ?? 0;
-    const telegraphProgress =
-      teleKind !== null && teleTotal > 0
-        ? Math.max(0, Math.min(1, 1 - teleLeft / teleTotal))
+    const rawTele =
+      teleKind !== null && Number.isFinite(teleTotal) && teleTotal > 0 && Number.isFinite(teleLeft)
+        ? 1 - teleLeft / teleTotal
         : 0;
+    const telegraphProgress = Number.isFinite(rawTele) ? Math.max(0, Math.min(1, rawTele)) : 0;
     const telegraphDamageTaken = asher.telegraphDamageTaken ?? 0;
     const chargeInterruptThresholdRatio = asher.chargeInterruptThresholdRatio ?? 0;
     const chargeInterruptStaggerTicks = asher.chargeInterruptStaggerTicks ?? 0;
@@ -1074,7 +1079,9 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       (asher.shieldTetherReduction ?? 0) > 0 &&
       shieldTetherCount > 0;
     const tbDef =
-      asher.isBoss && asher.tidebringerId !== undefined
+      asher.isBoss &&
+      typeof asher.tidebringerId === 'string' &&
+      Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.tidebringerId)
         ? TIDEBRINGER_BY_ID[asher.tidebringerId]
         : undefined;
     const activeRuleOverride =

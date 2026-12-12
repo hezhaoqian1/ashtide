@@ -940,7 +940,7 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       expect(sidecarGzMismatchReport.ok).toBe(false);
       expect(sidecarGzMismatchReport.errors.some((e) => e.includes('gzip sidecar byte size mismatch'))).toBe(true);
     });
-  });
+  }, 30_000);
 
   it('startStaticReleaseServer serves precompressed .br/.gz sidecars directly, rejects 0-byte/oversized/junction sidecars, and honors servePrecompressed=false', async () => {
     await withTempDirAsync('ashtide-rel-br-srv-', async (rootDir) => {

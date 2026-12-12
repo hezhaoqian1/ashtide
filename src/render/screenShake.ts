@@ -102,7 +102,7 @@ export class ScreenShakeController {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
@@ -113,7 +113,9 @@ export class ScreenShakeController {
     const prevTrauma = this.currentTrauma;
     const dtSec = dt / 1000;
     const decay = this.config.decayPerSec * dtSec;
-    this.phase += dtSec * 38;
+    const nextPhase = this.phase + dtSec * 38;
+    const PHASE_WRAP = Math.PI * 200;
+    this.phase = Number.isFinite(nextPhase) ? nextPhase % PHASE_WRAP : 0.73;
     this.currentTrauma = Math.max(0, this.currentTrauma - decay);
     this.heavyTrauma = Math.max(0, Math.min(this.currentTrauma, this.heavyTrauma - decay));
     if (this.heavyTrauma <= 1e-6) {
