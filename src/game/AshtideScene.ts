@@ -211,6 +211,7 @@ import {
   TOP_HUD_EMERGENCE_SHADOW_BANDS,
   applyFillStyleCached,
   classifyHordeEntityLod,
+  collectDefenseLineThreats,
   computeBossVisualRadius,
   computeBossWalkInRenderY,
   computeDamageNumberHandoffMs,
@@ -221,9 +222,11 @@ import {
   createAshencrownLawTelegraphScratch,
   createAshencrownLawTelegraphToneScratch,
   createBulwarkAuraToneScratch,
+  createDefenseLineThreatScratch,
   createEnragedVisualToneScratch,
   createFillStyleBatchScratch,
   createHorizonHordeScratch,
+  createSwarmLodHullOutlineScratch,
   createThrottleRedlineScratch,
   createVolatileCoreToneScratch,
   drawAshWarderBulwarkField,
@@ -236,6 +239,7 @@ import {
   drawCinderBroodDetailOverlay,
   drawCinderBroodShieldHitFlash,
   drawCinderBroodShieldNonFlashCue,
+  drawDefenseLineProximityCue,
   drawDeliveryProjectile,
   drawFlareSkitterDetailOverlay,
   drawKilnRamDetailOverlay,
@@ -247,6 +251,7 @@ import {
   drawSlagAegisShieldNonFlashCue,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
+  emitSwarmLodWedgeFast,
   fillAshencrownLawTelegraph,
   fillAshencrownLawTelegraphTone,
   fillBulwarkAuraVisualTone,
@@ -270,6 +275,7 @@ import {
   resolveEarlyAshlingDebutMaskBit,
   resolveHordeHitHitstopKind,
   resolveHordeKillHitstopKind,
+  resolveSwarmLodHullOutline,
   resolveSwarmLodStyle,
   resolveThrottleRedlineState,
   shouldDrawEntityHealthBar,
@@ -299,6 +305,7 @@ import {
   type MutableEliteMarkerSpec,
   type MutableHitFlashState,
   type MutableOptionalSimThrottleFields,
+  type MutableSwarmLodHullOutline,
   type MutableThrottleRedlineState,
   type SplitPodBurst,
   type SwarmLodVisualFlags,
@@ -7340,6 +7347,7 @@ export class AshtideScene extends Phaser.Scene {
   private breachFlashCooldownMs = 0;
   private lastUpdateClockMs = -1;
   private breachFlashPeakScale = 1;
+  private readonly defenseLineThreatScratch = createDefenseLineThreatScratch();
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
   private readonly lowHpWarningScratch: MutableLowHpWarningState = createLowHpWarningScratch();
@@ -7829,6 +7837,8 @@ export class AshtideScene extends Phaser.Scene {
     hasHeatAttack: false,
     isVolatile: false,
   };
+  private readonly swarmLodOutlineScratch: MutableSwarmLodHullOutline =
+    createSwarmLodHullOutlineScratch();
   private readonly sameTickFireRays: Array<{
     x: number;
     y: number;
@@ -10706,6 +10716,7 @@ export class AshtideScene extends Phaser.Scene {
     this.handledHitAudioEventsScratch.length = 0;
     this.suppressedBossAbilityAudioEventsScratch.length = 0;
     this.breachFlashCooldownMs = preserveStrobeCooldown(this.breachFlashCooldownMs, 550);
+    this.resetDefenseLineThreatScratch();
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = preserveStrobeCooldown(
       this.redlineEnterCooldownMs,
@@ -10897,6 +10908,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearBarrageBolts();
     this.clearBossFlankCues(preserveCooldown);
     this.clearBossInterruptRecoilTrails();
+    this.resetDefenseLineThreatScratch();
   }
 
   private enterUpgradePhase(): void {
@@ -10962,6 +10974,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearMidTickDisplaced();
     this.syncDamageNumberTopBound(false, 0);
     this.breachFlashCooldownMs = preserveStrobeCooldown(this.breachFlashCooldownMs, 550);
+    this.resetDefenseLineThreatScratch();
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = preserveStrobeCooldown(
       this.redlineEnterCooldownMs,
@@ -11246,6 +11259,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearActiveBossLawSweep();
     this.clearHeatFlareHudTagHold();
     this.clearCoolantBackwashSweep();
+    this.resetDefenseLineThreatScratch();
     this.clearBossTrackingScratch();
     this.resetBossHudCache(true);
     this.sweepCalloutTimerMs = 0;
@@ -17483,6 +17497,7 @@ export class AshtideScene extends Phaser.Scene {
       this.breachFlashTotalMs = 260;
       this.breachFlashCooldownMs = 0;
       this.breachFlashPeakScale = 1;
+      this.resetDefenseLineThreatScratch();
       this.resetHeatTrendTracker();
       this.lastKnownThrottleTier = null;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
@@ -17573,6 +17588,12 @@ export class AshtideScene extends Phaser.Scene {
     a11y.flashIntensity = this.accessibility.flashIntensity;
     a11y.reducedMotion = this.isReducedMotionActive();
     resolveLowHpWarningState(input, a11y, this.lowHpWarningScratch);
+  }
+
+  private resetDefenseLineThreatScratch(): void {
+    this.defenseLineThreatScratch.count = 0;
+    this.defenseLineThreatScratch.maxUrgency = 0;
+    this.defenseLineThreatScratch.hasBossThreat = false;
   }
 
   private getEffectiveUiFlashIntensity(): number {
@@ -18246,6 +18267,7 @@ export class AshtideScene extends Phaser.Scene {
     this.breachFlashTotalMs = 260;
     this.breachFlashCooldownMs = preserveStrobeCooldown(this.breachFlashCooldownMs, 550);
     this.breachFlashPeakScale = 1;
+    this.resetDefenseLineThreatScratch();
     this.defenseHpTrailRatio =
       this.sim.maxHp > 0 ? clamp(this.sim.hp / this.sim.maxHp, 0, 1) : 1;
     this.defenseHpTrailHoldMs = 0;
@@ -30378,11 +30400,13 @@ export class AshtideScene extends Phaser.Scene {
         ? clamp(rawWorldFlashIntensity, 0, 1)
         : 0;
     const flashVisible = worldFlashIntensity > 0;
+    const worldReducedMotion = this.isReducedMotionActive();
     const renderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
     const renderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
 
     // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx)
     if (this.breachFlashMs > 0) {
+      this.resetDefenseLineThreatScratch();
       hasPriorWorldFxOverlay = true;
       const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
       // Normalize defense-line strip onset to 190ms so Flash-OFF ranged spitter onset stays >= 5.0:1 vs #bc8025 & #25282f
@@ -30437,6 +30461,35 @@ export class AshtideScene extends Phaser.Scene {
           fx.strokePath();
         }
       }
+    } else if (
+      !this.armoryOpen &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+    ) {
+      // Localized defense-line close-quarters proximity warning cue (fxGfx Layer 1, strictly before projectiles/sparks/reticle)
+      const threats = collectDefenseLineThreats(
+        this.defenseLineThreatScratch,
+        this.sim.ashers,
+        this.sim.world.roadLeft,
+        this.sim.world.roadRight,
+        TOP_ENGAGE_Y,
+        this.sim.world.defenseLineY,
+      );
+      if (threats.count > 0) {
+        hasPriorWorldFxOverlay = true;
+        drawDefenseLineProximityCue(
+          fx,
+          threats,
+          this.sim.world.roadLeft,
+          this.sim.world.roadRight,
+          TOP_ENGAGE_Y,
+          this.sim.world.defenseLineY,
+          flashVisible,
+          worldFlashIntensity,
+          worldReducedMotion ? 0 : this.visualTimeMs,
+        );
+      }
+    } else {
+      this.resetDefenseLineThreatScratch();
     }
 
     // Subtle aim sightline using interpolated turret aim angle (WCAG >= 3.0:1 vs bunker/lane & >= 3.41:1 over center stripe, [B]-monotonic, zero strokePath)
@@ -30587,7 +30640,6 @@ export class AshtideScene extends Phaser.Scene {
         reticleX = clamp(turret.x + aimDirX * projT, 0, WORLD_WIDTH);
       }
     }
-    const worldReducedMotion = this.isReducedMotionActive();
     if (
       previewDelivery !== undefined &&
       !this.armoryOpen &&
@@ -36279,6 +36331,8 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const lodVertCount = isKilnRamLod ? 6 : isMite ? 4 : 5;
+      let hullScratchReady = true;
+      let fastSwarmWedgeInner = false;
       if (isKilnRamLod) {
         // Distinct 6-vert strictly convex CW blunt square-nosed anvil wedge for #12 kiln-ram
         if (needsHullDarkBacking) {
@@ -36346,6 +36400,22 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[7] = cy;
         fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 4, hullFill, 1, bodyClip, false);
       } else {
+        const lodOutline =
+          asher.eliteAffix === undefined
+            ? resolveSwarmLodHullOutline(
+                asher,
+                lodTier,
+                hullStroke,
+                r,
+                cy,
+                this.sim.world.defenseLineY,
+                this.swarmLodOutlineScratch,
+              )
+            : null;
+        const wedgeRo = lodOutline !== null ? lodOutline.outerRadius : ro;
+        const wedgeStrokeColor = lodOutline !== null ? lodOutline.strokeColor : hullStroke;
+        const wedgeStrokeAlpha = lodOutline !== null ? lodOutline.strokeAlpha : 1;
+
         if (needsHullDarkBacking) {
           HULL_VERTS_SCRATCH[0] = cx - rb * 0.72;
           HULL_VERTS_SCRATCH[1] = cy - rb * 0.82;
@@ -36395,29 +36465,76 @@ export class AshtideScene extends Phaser.Scene {
             fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, backColor, backAlpha, bodyClip, false);
           }
         }
-        HULL_VERTS_SCRATCH[0] = cx - ro * 0.72;
-        HULL_VERTS_SCRATCH[1] = cy - ro * 0.82;
-        HULL_VERTS_SCRATCH[2] = cx + ro * 0.72;
-        HULL_VERTS_SCRATCH[3] = cy - ro * 0.82;
-        HULL_VERTS_SCRATCH[4] = cx + ro * 0.96;
-        HULL_VERTS_SCRATCH[5] = cy + ro * 0.14;
-        HULL_VERTS_SCRATCH[6] = cx;
-        HULL_VERTS_SCRATCH[7] = cy + ro * 1.14;
-        HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
-        HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
-        fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, hullStroke, 1, bodyClip, false);
+        const canFastSwarmWedge =
+          !needsHullDarkBacking &&
+          hasFastTri &&
+          Number.isFinite(cx) &&
+          Number.isFinite(cy) &&
+          Number.isFinite(bodyClip.minX) &&
+          Number.isFinite(bodyClip.maxX) &&
+          Number.isFinite(bodyClip.minY) &&
+          Number.isFinite(bodyClip.maxY) &&
+          bodyClip.minX < bodyClip.maxX &&
+          bodyClip.minY < bodyClip.maxY;
+        const fastSwarmWedgeOuter =
+          canFastSwarmWedge &&
+          Number.isFinite(wedgeRo) &&
+          wedgeRo > 0 &&
+          wedgeStrokeAlpha > 0 &&
+          cx - wedgeRo * 0.96 >= bodyClip.minX &&
+          cx + wedgeRo * 0.96 <= bodyClip.maxX &&
+          cy - wedgeRo * 0.82 >= bodyClip.minY &&
+          cy + wedgeRo * 1.14 <= bodyClip.maxY;
+        if (fastSwarmWedgeOuter) {
+          g.fillStyle(wedgeStrokeColor, wedgeStrokeAlpha);
+          emitSwarmLodWedgeFast(g, cx, cy, wedgeRo, bodyClip, hasFastTri);
+        } else {
+          HULL_VERTS_SCRATCH[0] = cx - wedgeRo * 0.72;
+          HULL_VERTS_SCRATCH[1] = cy - wedgeRo * 0.82;
+          HULL_VERTS_SCRATCH[2] = cx + wedgeRo * 0.72;
+          HULL_VERTS_SCRATCH[3] = cy - wedgeRo * 0.82;
+          HULL_VERTS_SCRATCH[4] = cx + wedgeRo * 0.96;
+          HULL_VERTS_SCRATCH[5] = cy + wedgeRo * 0.14;
+          HULL_VERTS_SCRATCH[6] = cx;
+          HULL_VERTS_SCRATCH[7] = cy + wedgeRo * 1.14;
+          HULL_VERTS_SCRATCH[8] = cx - wedgeRo * 0.96;
+          HULL_VERTS_SCRATCH[9] = cy + wedgeRo * 0.14;
+          fillStyledConvexPolyFast(
+            g,
+            HULL_VERTS_SCRATCH,
+            5,
+            wedgeStrokeColor,
+            wedgeStrokeAlpha,
+            bodyClip,
+            false,
+          );
+        }
 
-        HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
-        HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
-        HULL_VERTS_SCRATCH[2] = cx + r * 0.72;
-        HULL_VERTS_SCRATCH[3] = cy - r * 0.82;
-        HULL_VERTS_SCRATCH[4] = cx + r * 0.96;
-        HULL_VERTS_SCRATCH[5] = cy + r * 0.14;
-        HULL_VERTS_SCRATCH[6] = cx;
-        HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
-        HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
-        HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
-        fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, hullFill, 1, bodyClip, false);
+        fastSwarmWedgeInner =
+          canFastSwarmWedge &&
+          Number.isFinite(r) &&
+          r > 0 &&
+          cx - r * 0.96 >= bodyClip.minX &&
+          cx + r * 0.96 <= bodyClip.maxX &&
+          cy - r * 0.82 >= bodyClip.minY &&
+          cy + r * 1.14 <= bodyClip.maxY;
+        if (fastSwarmWedgeInner) {
+          g.fillStyle(hullFill, 1);
+          emitSwarmLodWedgeFast(g, cx, cy, r, bodyClip, hasFastTri);
+          hullScratchReady = false;
+        } else {
+          HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
+          HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
+          HULL_VERTS_SCRATCH[2] = cx + r * 0.72;
+          HULL_VERTS_SCRATCH[3] = cy - r * 0.82;
+          HULL_VERTS_SCRATCH[4] = cx + r * 0.96;
+          HULL_VERTS_SCRATCH[5] = cy + r * 0.14;
+          HULL_VERTS_SCRATCH[6] = cx;
+          HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
+          HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
+          HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
+          fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, hullFill, 1, bodyClip, false);
+        }
       }
 
       // Alive swarm-LOD eyes + dark dorsal spine + 6->12 species/state cues (pure fillRect/fillTriangle, zero strokePath)
@@ -37808,17 +37925,35 @@ export class AshtideScene extends Phaser.Scene {
         if (controlledFlash.active) {
           const whiteAlpha = clamp(controlledFlash.alpha, 0, 0.94);
           if (whiteAlpha > 0.01) {
-            fillStyledConvexPolyFast(
-              g,
-              HULL_VERTS_SCRATCH,
-              lodVertCount,
-              0xfffdf7,
-              whiteAlpha,
-              bodyClip,
-              false,
-            );
+            if (fastSwarmWedgeInner) {
+              g.fillStyle(0xfffdf7, whiteAlpha);
+              emitSwarmLodWedgeFast(g, cx, cy, r, bodyClip, hasFastTri);
+            } else {
+              fillStyledConvexPolyFast(
+                g,
+                HULL_VERTS_SCRATCH,
+                lodVertCount,
+                0xfffdf7,
+                whiteAlpha,
+                bodyClip,
+                false,
+              );
+            }
           }
           if (controlledFlash.nonFlashCueAlpha > 0.01) {
+            if (!hullScratchReady) {
+              HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
+              HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
+              HULL_VERTS_SCRATCH[2] = cx + r * 0.72;
+              HULL_VERTS_SCRATCH[3] = cy - r * 0.82;
+              HULL_VERTS_SCRATCH[4] = cx + r * 0.96;
+              HULL_VERTS_SCRATCH[5] = cy + r * 0.14;
+              HULL_VERTS_SCRATCH[6] = cx;
+              HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
+              HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
+              HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
+              hullScratchReady = true;
+            }
             const rawCueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
             const cueAlpha =
               controlledFlash.suppressedStrobe && whiteAlpha > 0.01
@@ -51937,6 +52072,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetPausedBackdropCache();
     const wasOpen = this.armoryOpen;
     this.breachFlashMs = 0;
+    this.resetDefenseLineThreatScratch();
     this.armoryOpen = true;
     this.onboardingFunnel.onArmoryOpened(this.sessionFunnelElapsedMs);
     this.armoryInputLockMs = inputLockMs;
