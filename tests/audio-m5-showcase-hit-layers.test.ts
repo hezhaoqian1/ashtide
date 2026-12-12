@@ -819,12 +819,41 @@ describe('M5.14 Armory Turret Showcase M1.2 4-Tier Impact Audio Parity & Stale-P
     expect(isMediumHitVoice(bladeOutboundMedium[0]!)).toBe(true);
     expect(isHeavyCritVoice(bladeReturnHeavyCrits[0]!)).toBe(true);
 
-    // 6. Scattergun (mawbore) synthesizes multi-pellet breach_scatter fire & tiered hits
+    // 6. Scattergun (mawbore) synthesizes multi-pellet breach_scatter fire & verified M1.2 tiered hits
     const scatterVoices = collectedByTurret.get('mawbore')!;
     expect(
       scatterVoices.some((v) => v.cue.kind === 'fire' && v.cue.delivery === 'breach_scatter' && v.played),
     ).toBe(true);
-    expect(scatterVoices.filter((v) => v.cue.kind === 'hit' && v.played).length).toBeGreaterThan(0);
+    const scatterHits = scatterVoices.filter((v) => v.cue.kind === 'hit' && v.played);
+    expect(scatterHits.length).toBeGreaterThan(0);
+    const scatterNonCritUnarmored = scatterHits.filter(
+      (v) => v.cue.kind === 'hit' && !v.cue.isCrit && !v.cue.armorMitigated && v.cue.piercedCount === 0,
+    );
+    expect(scatterNonCritUnarmored.length).toBeGreaterThan(0);
+    let verifiedScatterTier = 0;
+    for (const hit of scatterNonCritUnarmored) {
+      if (hit.cue.kind !== 'hit') continue;
+      if (hit.cue.damage >= HIT_HEAVY_DAMAGE_THRESHOLD) {
+        expect(isHeavyHitVoice(hit), `mawbore heavy pellet dmg=${hit.cue.damage}`).toBe(true);
+        verifiedScatterTier += 1;
+      } else if (hit.cue.damage < HIT_LIGHT_DAMAGE_CEILING) {
+        expect(isLightHitVoice(hit), `mawbore light pellet dmg=${hit.cue.damage}`).toBe(true);
+        verifiedScatterTier += 1;
+      } else {
+        expect(isMediumHitVoice(hit), `mawbore medium pellet dmg=${hit.cue.damage}`).toBe(true);
+        verifiedScatterTier += 1;
+      }
+    }
+    expect(verifiedScatterTier).toBeGreaterThan(0);
+    // Specifically verify mawbore produces non-medium tiered hits (light or heavy) so pre-M5.14 fallback would fail
+    expect(
+      scatterNonCritUnarmored.some(
+        (v) =>
+          v.cue.kind === 'hit' &&
+          (v.cue.damage >= HIT_HEAVY_DAMAGE_THRESHOLD || v.cue.damage < HIT_LIGHT_DAMAGE_CEILING),
+      ),
+      'mawbore exercises non-medium M1.2 damage tier in showcase',
+    ).toBe(true);
   });
 
   it('forces impactTier="light" for isBurn cues even when damage exceeds HIT_HEAVY_DAMAGE_THRESHOLD', () => {
@@ -858,6 +887,20 @@ describe('M5.14 Armory Turret Showcase M1.2 4-Tier Impact Audio Parity & Stale-P
     expect(heavyVoice.played).toBe(true);
     expect(isHeavyHitVoice(heavyVoice)).toBe(true);
     expect(isLightHitVoice(heavyVoice)).toBe(false);
+
+    // [Audit 44215f05 Finding #3 P2] isBurn: true MUST also suppress piercedCount so playHit stays on 'light' tier
+    ctx.advanceTime(0.25);
+    const piercedBurnVoice = dispatchViaPrototype({
+      kind: 'hit',
+      damage: 80,
+      isCrit: false,
+      armorMitigated: false,
+      piercedCount: 2,
+      isBurn: true,
+    });
+    expect(piercedBurnVoice.played).toBe(true);
+    expect(isLightHitVoice(piercedBurnVoice)).toBe(true);
+    expect(isHeavyHitVoice(piercedBurnVoice)).toBe(false);
   });
 
   it('reuses a single zero-GC showcaseHitAudioScratch object with zero stale-field leakage across consecutive contrasting hit cues', () => {

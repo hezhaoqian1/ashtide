@@ -78,6 +78,8 @@ import {
   BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
+  isBossLungeSurging,
   DEFAULT_AIM_ANGLE,
   DEFAULT_MAX_HP,
   DEFAULT_MAX_TIDES,
@@ -7960,6 +7962,7 @@ function computeEffectiveSnareMult(
     | 'isBoss'
     | 'selfDestructOnAttack'
     | 'y'
+    | 'surgeTicksLeft'
     | 'kbResist'
     | 'hardness'
   >,
@@ -8045,6 +8048,9 @@ function computeEffectiveSnareMult(
     const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawFilMult) * 0.5 : rawFilMult;
     const effFilMult = 1 - (1 - bossAdjusted) * (1 - 0.5 * filKbResist);
     mult = Math.min(mult, effFilMult);
+  }
+  if (isBossLungeSurging(asher)) {
+    return Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, mult);
   }
   return mult;
 }
@@ -9065,7 +9071,8 @@ function queueProjectileKnockback(
     !(rawKnockback > 0) ||
     asher.hp <= 0 ||
     isAsherProtectedFromDamage(asher, currentTick) ||
-    isHeatRangedChargingBraced(asher, defenseLineY)
+    isHeatRangedChargingBraced(asher, defenseLineY) ||
+    isBossLungeSurging(asher)
   ) {
     return;
   }
