@@ -549,6 +549,17 @@ export class WebGLTextTextureCache {
         this.entries.delete(key);
         this.entries.set(key, hit);
 
+        if (
+          source.glTexture !== null &&
+          source.glTexture !== hit.glTexture &&
+          !this.ownedTextures.has(source.glTexture)
+        ) {
+          try {
+            renderer.deleteTexture!(source.glTexture);
+          } catch {
+            // Isolate cleanup error on displaced unowned wrapper
+          }
+        }
         internal._text = nextText;
         style.color = nextColor;
         source.glTexture = hit.glTexture;
@@ -690,10 +701,10 @@ export class WebGLTextTextureCache {
       this.lastRenderedCanvasEntry = entry;
       this.attachRestoreListener(renderer);
     } else {
-      this.boundLabel = internal;
-      this.captureBoundStyleSnapshot(internal, resolution);
-      this.activeEntry = null;
-      this.lastRenderedCanvasEntry = null;
+      // producedTex is null or has null webGLTexture (e.g. mid-updateText GL failure):
+      // clear all previously cached entries (preserving producedTex on source.glTexture)
+      // so entries is never non-empty while activeEntry === null and producedTex cannot leak.
+      this.clear(true);
     }
 
     return false;

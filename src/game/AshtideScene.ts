@@ -50955,13 +50955,7 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(lit ? state.turretTierColor : unlitPipColor, 1);
       g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, 4);
     }
-    this.throttleTierTextCache.apply(
-      this.throttleTierLabel,
-      state.tierLabel,
-      typeof this.throttleTierLabel.style?.color === 'string'
-        ? this.throttleTierLabel.style.color
-        : '#e2e8f0',
-    );
+    this.throttleTierTextCache.apply(this.throttleTierLabel, state.tierLabel, '#e2e8f0');
     this.throttleTierLabel.setVisible(true);
 
     // Up '+' armored plate (disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
