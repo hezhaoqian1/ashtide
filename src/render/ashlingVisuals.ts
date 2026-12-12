@@ -125,6 +125,17 @@ export const FLARE_SKITTER_POUNCE_STEADY_HEX = FLARE_SKITTER_STEADY_HEX;
 export const FLARE_SKITTER_POUNCE_FLASH_HEX = FLARE_SKITTER_FLASH_OUTER_HEX;
 export const FLARE_SKITTER_POUNCE_BACKING_HEX = 0x0d1015;
 export const FLARE_SKITTER_POUNCE_BACKING_ALPHA = 0.84;
+export const FLARE_SKITTER_APPROACH_MIN_Y = 360;
+export const FLARE_SKITTER_APPROACH_MAX_Y = 600;
+export const FLARE_SKITTER_APPROACH_BASE_RATIO = 0.15;
+export const FLARE_SKITTER_APPROACH_PULSE_HZ = 1.6;
+export const FLARE_SKITTER_APPROACH_BACKING_HEX = 0x181014;
+export const FLARE_SKITTER_APPROACH_STEADY_LOW_HEX = FLARE_SKITTER_STEADY_HEX;
+export const FLARE_SKITTER_APPROACH_STEADY_HIGH_HEX = 0xeaa62e;
+export const FLARE_SKITTER_APPROACH_FLASH_LOW_HEX = FLARE_SKITTER_FLASH_OUTER_HEX;
+export const FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX = 0xfde047;
+const FLARE_SKITTER_APPROACH_BACKING_PAD_PX = 1.15;
+const FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE = 1.12;
 
 export const CINDER_BROOD_PULSE_HZ = 1.6;
 export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
@@ -1227,7 +1238,7 @@ export function fillClippedStyledTriangleWebGL(
   return true;
 }
 
-function fillStyledClippedRectFast(
+export function fillStyledClippedRectFast(
   g: AshlingVisualGraphicsLike,
   x: number,
   y: number,
@@ -1251,6 +1262,16 @@ function fillStyledClippedRectFast(
     return false;
   }
   if (clipBounds === undefined) {
+    const ux1 = x + w;
+    const uy1 = y + h;
+    if (
+      !Number.isFinite(ux1) ||
+      !Number.isFinite(uy1) ||
+      Math.fround(ux1) === Math.fround(x) ||
+      Math.fround(uy1) === Math.fround(y)
+    ) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1266,7 +1287,15 @@ function fillStyledClippedRectFast(
   const y1 = y + h > clipBounds.maxY ? clipBounds.maxY : y + h;
   const cw = x1 - x0;
   const ch = y1 - y0;
-  if (cw <= 0 || ch <= 0) {
+  if (
+    !(cw > 0 && ch > 0) ||
+    !Number.isFinite(cw) ||
+    !Number.isFinite(ch) ||
+    Math.fround(x1) === Math.fround(x0) ||
+    Math.fround(y1) === Math.fround(y0) ||
+    Math.fround(x0 + cw) === Math.fround(x0) ||
+    Math.fround(y0 + ch) === Math.fround(y0)
+  ) {
     return false;
   }
   if (!alreadyStyled) {
@@ -2056,14 +2085,16 @@ export function fillStyledStarPolyFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count; i += 1) {
-      const nx = verts[i * 2]!;
-      const ny = verts[i * 2 + 1]!;
-      g.fillTriangle(cx, cy, px, py, nx, ny);
-      px = nx;
-      py = ny;
+    if (!tryFillStarPolyFastBatch(g, cx, cy, verts, count)) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = verts[i * 2]!;
+        const ny = verts[i * 2 + 1]!;
+        g.fillTriangle(cx, cy, px, py, nx, ny);
+        px = nx;
+        py = ny;
+      }
+      g.fillTriangle(cx, cy, px, py, firstX, firstY);
     }
-    g.fillTriangle(cx, cy, px, py, firstX, firstY);
     return true;
   }
   if (useClip) {
@@ -3190,14 +3221,24 @@ function fillStyledDiskFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count; i += 1) {
-      const nx = cx + table[i * 2]! * r;
-      const ny = cy + table[i * 2 + 1]! * r;
-      g.fillTriangle(cx, cy, px, py, nx, ny);
-      px = nx;
-      py = ny;
+    let batched = false;
+    if (count * 2 <= CANVAS_DISK_SCRATCH.length) {
+      for (let i = 0; i < count; i += 1) {
+        CANVAS_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+        CANVAS_DISK_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+      }
+      batched = tryFillStarPolyFastBatch(g, cx, cy, CANVAS_DISK_SCRATCH, count);
     }
-    g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    if (!batched) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = cx + table[i * 2]! * r;
+        const ny = cy + table[i * 2 + 1]! * r;
+        g.fillTriangle(cx, cy, px, py, nx, ny);
+        px = nx;
+        py = ny;
+      }
+      g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    }
     return true;
   }
   if (clipBounds !== undefined) {
@@ -7668,6 +7709,297 @@ export function drawFlareSkitterDetailOverlay(
       activeColor = amberAccentColor;
       activeAlpha = pounceRingAlpha;
     }
+  }
+}
+
+export interface FlareSkitterApproachSnapshot {
+  readonly kind?: string;
+  readonly hp: number;
+  readonly y: number;
+  readonly vy?: number;
+  readonly stunTicksLeft?: number;
+  readonly isBoss?: boolean;
+  readonly isWarden?: boolean;
+  readonly archetype?: string;
+}
+
+/**
+ * Pure read-only SSOT progress ratio for `#10 flare-skitter` (and `E3 flare-skitter-surge`)
+ * mid-highway thermal fuse approach cue (`Commit 35BS`):
+ * - Active strictly inside `y ∈ [360, 600)` (`[FLARE_SKITTER_APPROACH_MIN_Y, FLARE_SKITTER_POUNCE_MIN_Y)`),
+ *   handing off cleanly to `Commit 35U` pounce visuals at `y >= 600` with zero overlap/duplication.
+ * - Fails closed on non-`flare-skitter`, Boss/Warden, non-finite/`hp <= 0`, non-finite/`y < 360 || y >= 600`,
+ *   non-finite/`vy <= 0` (when provided), or non-finite/`stunTicksLeft > 0` (when provided).
+ * - Returns a smooth monotonic ratio in `[0.15, 1]` (non-zero visible onset at `y === 360`, ramping linearly toward `1` at `y -> 600`).
+ */
+export function computeFlareSkitterApproachRatio(
+  asher: FlareSkitterApproachSnapshot,
+): number {
+  if (
+    asher.kind !== 'flare-skitter' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return 0;
+  }
+  const hp = asher.hp;
+  const y = asher.y;
+  if (
+    !Number.isFinite(hp) ||
+    hp <= 0 ||
+    !Number.isFinite(y) ||
+    y < FLARE_SKITTER_APPROACH_MIN_Y ||
+    y >= FLARE_SKITTER_APPROACH_MAX_Y
+  ) {
+    return 0;
+  }
+  const stun = asher.stunTicksLeft;
+  if (stun !== undefined && (!Number.isFinite(stun) || stun > 0)) {
+    return 0;
+  }
+  const vy = asher.vy;
+  if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
+    return 0;
+  }
+  const span = FLARE_SKITTER_APPROACH_MAX_Y - FLARE_SKITTER_APPROACH_MIN_Y;
+  const linearT = clamp01((y - FLARE_SKITTER_APPROACH_MIN_Y) / span);
+  return clamp01(
+    FLARE_SKITTER_APPROACH_BASE_RATIO + (1 - FLARE_SKITTER_APPROACH_BASE_RATIO) * linearT,
+  );
+}
+
+/**
+ * Pure read-only zero-GC SSOT helper returning the conservative outer bottom vertical offset
+ * (`bkTipY - cy`, evaluated at peak `pulseScale = 1.12` so `#36` ember orbits never jitter with pulse)
+ * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2`).
+ * Used by `computeAsherShieldOuterOffsetPx` so bottom `#36` ember diamonds keep `>= 1.5px` exact 2D SAT
+ * clearance across `r = 9..16` and `emberCharges = 1..4`.
+ * Fails closed to `0` on non-finite / `r <= 0` or explicitly provided non-finite / `approachRatio <= 0`.
+ */
+export function computeFlareSkitterApproachFuseOuterBottomOffset(
+  r: number,
+  approachRatio?: number,
+): number {
+  if (!Number.isFinite(r) || r <= 0) {
+    return 0;
+  }
+  let safeRatio = 1;
+  if (approachRatio !== undefined) {
+    if (!Number.isFinite(approachRatio) || approachRatio <= 0) {
+      return 0;
+    }
+    safeRatio = clamp01(approachRatio);
+  }
+  const ratioScale = 0.72 + 0.28 * safeRatio;
+  const fgHalfW =
+    Math.max(3.6, Math.min(6.4, r * 0.44)) * ratioScale * FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE;
+  const fgLenY =
+    Math.max(4.4, Math.min(7.6, r * 0.48)) * ratioScale * FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE;
+  const fgNotchDrop = fgLenY * 0.3;
+  const stemH = fgLenY - fgNotchDrop;
+  const lenOuter = Math.hypot(fgHalfW, fgLenY);
+  const lenInner = Math.hypot(fgHalfW, fgNotchDrop);
+  const pad = FLARE_SKITTER_APPROACH_BACKING_PAD_PX;
+  const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
+  const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
+  const prowObstacleMaxY = Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const bkTrailOffsetY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
+  const fgTipOffsetY = bkTrailOffsetY + trailDropFromBk + fgLenY;
+  return fgTipOffsetY + (pad * lenOuter) / fgHalfW;
+}
+
+/**
+ * Pure zero-GC strict 2-Pass forward thermal fuse approach chevron (`Commit 35BS`) synchronized
+ * across full-detail and `swarm_lod` for `#10 flare-skitter` & `E3 flare-skitter-surge` in `y ∈ [360, 600)`:
+ * - Anchored strictly ahead of BOTH full-detail prow pincers (`cy + 1.18r`) and `swarm_lod` wedge
+ *   backing prow (`cy + (r + 3.4) * 1.14`) with `>= 1.35px` vertical clearance (`>= 1.0px` exact 2D SAT gap
+ *   against bulbous hull, eyes, pincers, HP bar, all 4 crown modes, `E3` surge shoulder sigil, and `35BO`/`35BR`
+ *   bilateral slipstream wake across `r = 9..16`).
+ * - Pass-1 exact analytical miter-offset obsidian backing (`0x181014 @ 0.92..0.96`, 2 tris, `1.15px` uniform
+ *   perpendicular margin) strictly BEFORE Pass-2 warm amber foreground (`#D99226 -> #EAA62E` steady, warming
+ *   toward `#FBA83C -> #FDE047` with `approachRatio` & `flashIntensity`, 2 tris = 4 tris total <= 6).
+ * - Per-wing `triSurvivesClipBounds` foreground gating (`fgWingMask`, 0-alloc) ensures 0 unbacked `0x181014`
+ *   clip-edge slivers across all 5 clip directions, 0 orphan/duplicate `fillStyle`, 0 WebGL `strokePath`,
+ *   WCAG >= 5.9:1 (>= 3.05:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF, strict 8-tier
+ *   monotonicity, `1.6 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
+ */
+export function drawFlareSkitterApproachFuseOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  approachRatio: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(approachRatio) ||
+    approachRatio <= 0
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const safeRatio = clamp01(approachRatio);
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * FLARE_SKITTER_APPROACH_PULSE_HZ)
+      : 0;
+
+  const ratioScale = 0.72 + 0.28 * safeRatio;
+  const pulseScale = 1 + (FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
+  const fgHalfW = Math.max(3.6, Math.min(6.4, r * 0.44)) * ratioScale * pulseScale;
+  const fgLenY = Math.max(4.4, Math.min(7.6, r * 0.48)) * ratioScale * pulseScale;
+  const fgNotchDrop = fgLenY * 0.3;
+  const stemH = fgLenY - fgNotchDrop;
+  const lenOuter = Math.hypot(fgHalfW, fgLenY);
+  const lenInner = Math.hypot(fgHalfW, fgNotchDrop);
+
+  const pad = FLARE_SKITTER_APPROACH_BACKING_PAD_PX;
+  const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
+  const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
+
+  const prowObstacleMaxY = cy + Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const bkTrailY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
+  const fgTrailY = bkTrailY + trailDropFromBk;
+  const fgNotchY = fgTrailY + fgNotchDrop;
+  const fgTipY = fgTrailY + fgLenY;
+
+  // Per-wing exact Pass-2 foreground clip bitmask (0-alloc): emit Pass-1 backing for a wing
+  // IFF that wing's Pass-2 foreground triangle survives `clipBounds` (0 unbacked 0x181014 slivers).
+  let fgWingMask = 3;
+  if (clipBounds !== undefined) {
+    if (
+      cx + fgHalfW <= clipBounds.minX ||
+      cx - fgHalfW >= clipBounds.maxX ||
+      fgTipY <= clipBounds.minY ||
+      fgTrailY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgWingMask = 0;
+    if (triSurvivesClipBounds(cx, fgTipY, cx - fgHalfW, fgTrailY, cx, fgNotchY, clipBounds)) {
+      fgWingMask |= 1;
+    }
+    if (triSurvivesClipBounds(cx, fgTipY, cx, fgNotchY, cx + fgHalfW, fgTrailY, clipBounds)) {
+      fgWingMask |= 2;
+    }
+    if (fgWingMask === 0) {
+      return;
+    }
+  }
+
+  const bkTipY = fgTipY + (pad * lenOuter) / fgHalfW;
+  const bkNotchY = fgNotchY - (pad * lenInner) / fgHalfW;
+
+  const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
+  const steadyColor = lerpColorHex(
+    FLARE_SKITTER_APPROACH_STEADY_LOW_HEX,
+    FLARE_SKITTER_APPROACH_STEADY_HIGH_HEX,
+    safeRatio,
+  );
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          steadyColor,
+          lerpColorHex(
+            FLARE_SKITTER_APPROACH_FLASH_LOW_HEX,
+            FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX,
+            safeRatio,
+          ),
+          effFlash,
+        )
+      : steadyColor;
+  const fgAlpha = clamp(
+    0.92 + 0.02 * safeRatio + (0.035 + 0.025 * pulse01) * effFlash,
+    0.92,
+    1,
+  );
+
+  // Pass 1: Deep obsidian miter-backed chevron contour (strictly before Pass 2, lazy batched fillStyle)
+  let pass1Styled = false;
+  if ((fgWingMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        cx,
+        bkTipY,
+        cx - bkArmW,
+        bkTrailY,
+        cx,
+        bkNotchY,
+        FLARE_SKITTER_APPROACH_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+  if ((fgWingMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      cx,
+      bkTipY,
+      cx,
+      bkNotchY,
+      cx + bkArmW,
+      bkTrailY,
+      FLARE_SKITTER_APPROACH_BACKING_HEX,
+      backAlpha,
+      clipBounds,
+      pass1Styled,
+    );
+  }
+
+  // Pass 2: Warm amber -> incandescent gold forward fuse chevron core (lazy batched fillStyle)
+  let pass2Styled = false;
+  if ((fgWingMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        cx,
+        fgTipY,
+        cx - fgHalfW,
+        fgTrailY,
+        cx,
+        fgNotchY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+  }
+  if ((fgWingMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      cx,
+      fgTipY,
+      cx,
+      fgNotchY,
+      cx + fgHalfW,
+      fgTrailY,
+      fgColor,
+      fgAlpha,
+      clipBounds,
+      pass2Styled,
+    );
   }
 }
 
