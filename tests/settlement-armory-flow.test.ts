@@ -21323,12 +21323,16 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       getArmoryBonusSlotRect: (index: number) => RectLike;
       openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
       closeTurretShowcase: () => void;
-      stepTurretShowcase: (delta: -1 | 1) => void;
+      stepTurretShowcase: (delta: -1 | 1, skipSync?: boolean) => void;
       handleShowcaseLaunchAction: (fromPointerClick: boolean) => void;
       handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
       handleArmoryBonusSlotAction: (slotIndex: number) => void;
-      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
-      requestArmoryLaunch: (fromPointerClick?: boolean, bypassShowcaseAction?: boolean) => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean, allowAcknowledgeBootRecovery?: boolean) => void;
+      requestArmoryLaunch: (
+        fromPointerClick?: boolean,
+        allowAcknowledgeBootRecovery?: boolean,
+        bypassShowcaseAction?: boolean,
+      ) => void;
     };
 
     const rectMatches = (a: RectLike, b: RectLike): boolean =>
@@ -21374,7 +21378,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.getArmoryHitTargetId(0, 0, false)).toBe('launch');
       s.handleArmoryClick(0, 0, false);
       expect(syncSpy).toHaveBeenCalledTimes(1);
-      expect(launchSpy).toHaveBeenCalledWith(true);
+      expect(launchSpy).toHaveBeenCalledWith(true, expect.any(Boolean));
       expect(bonusSpy).not.toHaveBeenCalled();
       syncSpy.mockRestore();
       launchSpy.mockRestore();
@@ -21389,7 +21393,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         rectMatches(rect, armoryResumeRect) || rectMatches(rect, bonus0Rect);
       expect(s.getArmoryHitTargetId(0, 0, false)).toBe('resume');
       s.handleArmoryClick(0, 0, false);
-      expect(resumeSpy).toHaveBeenCalledWith(true);
+      expect(resumeSpy).toHaveBeenCalledWith(true, expect.any(Boolean));
       expect(bonusMidSpy).not.toHaveBeenCalled();
       resumeSpy.mockRestore();
       bonusMidSpy.mockRestore();
@@ -21406,7 +21410,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         rectMatches(rect, SHOWCASE_PREV_BTN) || rectMatches(rect, SHOWCASE_LAUNCH_BTN);
       expect(s.getArmoryHitTargetId(0, 0, false)).toBe('showcase_prev');
       s.handleArmoryClick(0, 0, false);
-      expect(stepSpy).toHaveBeenCalledWith(-1);
+      expect(stepSpy).toHaveBeenCalledWith(-1, true);
       expect(scLaunchSpy).not.toHaveBeenCalled();
 
       stepSpy.mockClear();
@@ -21414,7 +21418,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         rectMatches(rect, SHOWCASE_NEXT_BTN) || rectMatches(rect, SHOWCASE_LAUNCH_BTN);
       expect(s.getArmoryHitTargetId(0, 0, false)).toBe('showcase_next');
       s.handleArmoryClick(0, 0, false);
-      expect(stepSpy).toHaveBeenCalledWith(1);
+      expect(stepSpy).toHaveBeenCalledWith(1, true);
       expect(scLaunchSpy).not.toHaveBeenCalled();
 
       s.isPointInRect = (_px, _py, rect) =>
