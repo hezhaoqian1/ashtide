@@ -3066,14 +3066,15 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       expect(m.detailSummary).toContain('濒死有效生命');
     }
 
-    // Pure baseline 20-card (#16 + #03 without expansion barrier engine) MUST remain untouched
+    // [Core Slice K / @tide-sys R45-3] #16 + #03 counts active ventBarrierHp symmetrically toward #03 effective vitality
     const base = makeRealTurret(109903, 'ridgebreaker', 6);
     expect(applyUpgradeCard(base, 'survival-emergency-purge-shield', ALL_UPGRADE_CARDS)).toBe(true);
     expect(applyUpgradeCard(base, 'survival-redline-adrenaline', ALL_UPGRADE_CARDS)).toBe(true);
     base.hp = 1;
     base.cardMods.ventBarrierHp = 36;
     const baseRawMissing = ((base.maxHp - 1) / base.maxHp) * 10;
-    const baseExpected = 1 + baseRawMissing * base.cardMods.missingHpFireRatePer10Pct;
+    const baseEffectiveMissing = ((base.maxHp - Math.min(base.maxHp, 1 + 36)) / base.maxHp) * 10;
+    const baseExpected = 1 + baseEffectiveMissing * base.cardMods.missingHpFireRatePer10Pct;
     expect(computeCombinedCardFireRateMultExpansion(base, baseRawMissing)).toBeCloseTo(baseExpected, 4);
   });
 

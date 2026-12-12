@@ -1,4 +1,14 @@
 import type Phaser from 'phaser';
+import {
+  type CachedWebGLTextGeometry,
+  type PhaserTextInternal,
+  type WebGLRendererLike,
+  type WebGLTextureLike,
+  applyCachedEntryGeometry,
+  isDestroyedText,
+  isEligibleWebGLText,
+  syncFrameDimensionsToCanvas,
+} from './cachedWebGLText';
 import { DEFAULT_FEEL_CONFIG, MAX_DAMAGE_NUMBERS_ACTIVE, clamp01, sanitizeDtMs } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
 import { installFastWebGLGraphicsBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
@@ -93,6 +103,17 @@ function tierToIndex(tier: DamageNumberTier): TierIndex {
   return tier === 'crit' ? 2 : tier === 'armored' ? 1 : 0;
 }
 
+interface SharedDamageGlyphEntry extends CachedWebGLTextGeometry {
+  readonly key: string;
+  readonly glTexture: WebGLTextureLike;
+  readonly expectedWebGLTexture: unknown;
+  pinCount: number;
+}
+
+const MAX_SHARED_GLYPH_ENTRIES = 96;
+const MAX_RECYCLABLE_GL_TEXTURES = 16;
+const RESTORE_WEBGL_EVENT = 'restorewebgl';
+
 interface PooledMainText {
   readonly obj: Phaser.GameObjects.Text;
   readonly stylePayload: Phaser.Types.GameObjects.Text.TextStyle;
@@ -117,6 +138,10 @@ interface PooledMainText {
   reuseCount: number;
   brightBaseline: boolean;
   baselineEvaluated: boolean;
+  sharedGlyphEntry: SharedDamageGlyphEntry | null;
+  detachedFromShared: boolean;
+  styleSynced: boolean;
+  renderedInPassGen: number;
 }
 
 type CritBadgeDisplayObj = Phaser.GameObjects.Text | Phaser.GameObjects.Image;
@@ -397,6 +422,14 @@ export class PhaserDamageNumberRenderer {
   private readonly polyScratch = new Float64Array(16);
   private readonly projScratch = new Float64Array(16);
   private readonly ownedCritBadgeKeys = new Set<string>();
+  private readonly sharedGlyphEntries = new Map<string, SharedDamageGlyphEntry>();
+  private readonly ownedSharedGlyphTextures = new Set<WebGLTextureLike>();
+  private readonly freeSharedGlyphTextures: WebGLTextureLike[] = [];
+  private sharedGlyphRenderer: WebGLRendererLike | null = null;
+  private sharedGlyphResolution = 0;
+  private onSharedGlyphRestoreWebGL: (() => void) | null = null;
+  private invalidatingSharedGlyphCacheMidPass = false;
+  private inRenderPass2 = false;
   private destroyed = false;
 
   constructor(
@@ -538,6 +571,10 @@ export class PhaserDamageNumberRenderer {
       reuseCount: 0,
       brightBaseline: false,
       baselineEvaluated: false,
+      sharedGlyphEntry: null,
+      detachedFromShared: false,
+      styleSynced: true,
+      renderedInPassGen: 0,
     };
     this.mainTexts.push(slot);
     return slot;
@@ -681,6 +718,252 @@ export class PhaserDamageNumberRenderer {
     badge.appliedResolution = this.textResolution;
   }
 
+  private attachSharedGlyphRestoreListener(renderer: WebGLRendererLike): void {
+    if (this.sharedGlyphRenderer === renderer && this.onSharedGlyphRestoreWebGL !== null) {
+      return;
+    }
+    this.detachSharedGlyphRestoreListener();
+    this.sharedGlyphRenderer = renderer;
+    if (typeof renderer.on !== 'function') {
+      return;
+    }
+    const handler = (): void => {
+      this.handleSharedGlyphContextRestored();
+    };
+    this.onSharedGlyphRestoreWebGL = handler;
+    try {
+      renderer.on(RESTORE_WEBGL_EVENT, handler);
+    } catch {
+      this.onSharedGlyphRestoreWebGL = null;
+    }
+  }
+
+  private detachSharedGlyphRestoreListener(): void {
+    const renderer = this.sharedGlyphRenderer;
+    const handler = this.onSharedGlyphRestoreWebGL;
+    this.onSharedGlyphRestoreWebGL = null;
+    if (renderer && handler && typeof renderer.off === 'function') {
+      try {
+        renderer.off(RESTORE_WEBGL_EVENT, handler);
+      } catch {
+        // Isolate teardown errors
+      }
+    }
+  }
+
+  private detachSlotSharedGlyph(slot: PooledMainText): void {
+    const entry = slot.sharedGlyphEntry;
+    if (entry === null) {
+      return;
+    }
+    if (entry.pinCount > 0) {
+      entry.pinCount -= 1;
+    }
+    slot.sharedGlyphEntry = null;
+    const internal = slot.obj as unknown as PhaserTextInternal;
+    if (!isDestroyedText(internal)) {
+      const source = internal.frame?.source;
+      if (source && source.glTexture === entry.glTexture) {
+        source.glTexture = null;
+        slot.detachedFromShared = true;
+      }
+    }
+  }
+
+  private recycleOrDeleteUnsharedTexture(
+    renderer: WebGLRendererLike,
+    tex: WebGLTextureLike | null,
+  ): void {
+    if (tex === null || this.ownedSharedGlyphTextures.has(tex)) {
+      return;
+    }
+    if (
+      this.freeSharedGlyphTextures.length < MAX_RECYCLABLE_GL_TEXTURES &&
+      !this.freeSharedGlyphTextures.includes(tex)
+    ) {
+      this.freeSharedGlyphTextures.push(tex);
+      return;
+    }
+    if (typeof renderer.deleteTexture === 'function') {
+      try {
+        renderer.deleteTexture(tex);
+      } catch {
+        // Isolate texture deletion failure
+      }
+    }
+  }
+
+  private clearSharedGlyphCache(): void {
+    this.detachSharedGlyphRestoreListener();
+    for (let i = 0; i < this.mainTexts.length; i += 1) {
+      const slot = this.mainTexts[i];
+      if (slot && slot.sharedGlyphEntry !== null) {
+        this.detachSlotSharedGlyph(slot);
+      }
+    }
+    const renderer = this.sharedGlyphRenderer;
+    if (renderer && typeof renderer.deleteTexture === 'function') {
+      for (const entry of this.sharedGlyphEntries.values()) {
+        try {
+          renderer.deleteTexture(entry.glTexture);
+        } catch {
+          // Isolate texture deletion failure so remaining textures still free
+        }
+      }
+      for (let i = 0; i < this.freeSharedGlyphTextures.length; i += 1) {
+        const tex = this.freeSharedGlyphTextures[i];
+        if (tex) {
+          try {
+            renderer.deleteTexture(tex);
+          } catch {
+            // Isolate texture deletion failure
+          }
+        }
+      }
+    }
+    this.sharedGlyphEntries.clear();
+    this.ownedSharedGlyphTextures.clear();
+    this.freeSharedGlyphTextures.length = 0;
+    this.sharedGlyphRenderer = null;
+    this.sharedGlyphResolution = 0;
+  }
+
+  private validateSharedGlyphCacheBeforeRender(): void {
+    if (this.sharedGlyphEntries.size === 0 && this.freeSharedGlyphTextures.length === 0) {
+      return;
+    }
+    const renderer = this.sharedGlyphRenderer;
+    let valid =
+      renderer !== null &&
+      renderer.gl != null &&
+      renderer.contextLost !== true &&
+      (typeof renderer.gl.isContextLost !== 'function' || !renderer.gl.isContextLost()) &&
+      (this.sharedGlyphResolution === 0 || this.sharedGlyphResolution === this.textResolution);
+    if (valid) {
+      for (const entry of this.sharedGlyphEntries.values()) {
+        if (
+          entry.glTexture.webGLTexture == null ||
+          entry.glTexture.webGLTexture !== entry.expectedWebGLTexture
+        ) {
+          valid = false;
+          break;
+        }
+      }
+    }
+    if (!valid) {
+      this.clearSharedGlyphCache();
+    }
+  }
+
+  private invalidateSharedGlyphCacheMidPass(currentSlot: PooledMainText): void {
+    this.clearSharedGlyphCache();
+    if (this.invalidatingSharedGlyphCacheMidPass) {
+      // Prevent mutual recursion across mixed renderer instances: simply hide any detached visible WebGL slots.
+      for (let i = 0; i < this.mainTexts.length; i += 1) {
+        const s = this.mainTexts[i];
+        if (!s || s === currentSlot || !s.visible) {
+          continue;
+        }
+        const sInternal = s.obj as unknown as PhaserTextInternal;
+        if (isDestroyedText(sInternal)) {
+          s.visible = false;
+          continue;
+        }
+        if (sInternal.renderer?.gl != null && sInternal.frame?.source?.glTexture === null) {
+          s.obj.setVisible(false);
+          s.visible = false;
+        }
+      }
+      return;
+    }
+    this.invalidatingSharedGlyphCacheMidPass = true;
+    try {
+      for (let i = 0; i < this.mainTexts.length; i += 1) {
+        const s = this.mainTexts[i];
+        if (!s || s === currentSlot || !s.visible) {
+          continue;
+        }
+        const sInternal = s.obj as unknown as PhaserTextInternal;
+        if (isDestroyedText(sInternal)) {
+          s.visible = false;
+          continue;
+        }
+        const sSource = sInternal.frame?.source;
+        if (sInternal.renderer?.gl != null && sSource != null && sSource.glTexture === null) {
+          // Inside render() Pass 2, only eagerly repair slots already rendered in the current frame;
+          // hide upcoming Pass-2 slots (zero wasted stale upload, and safe even if Pass 2 throws early;
+          // Pass 2 will render and re-show them moments later with current-frame values).
+          if (this.inRenderPass2 && s.renderedInPassGen !== this.renderFrameGen) {
+            s.obj.setVisible(false);
+            s.visible = false;
+            continue;
+          }
+          if (s.boundItemId !== null && isEligibleWebGLText(sInternal)) {
+            try {
+              this.applyMainTextStyleFields(
+                s,
+                s.lastTier,
+                s.lastFontSizePx,
+                s.color,
+                s.strokeColor,
+                s.text,
+              );
+            } catch {
+              // Fall through to hide below if re-render failed
+            }
+          }
+          if (sInternal.frame?.source?.glTexture === null) {
+            s.obj.setVisible(false);
+            s.visible = false;
+          }
+        }
+      }
+    } finally {
+      this.invalidatingSharedGlyphCacheMidPass = false;
+    }
+  }
+
+  private handleSharedGlyphContextRestored(): void {
+    this.clearSharedGlyphCache();
+    if (this.destroyed) {
+      return;
+    }
+    for (let i = 0; i < this.mainTexts.length; i += 1) {
+      const slot = this.mainTexts[i];
+      if (!slot) {
+        continue;
+      }
+      const internal = slot.obj as unknown as PhaserTextInternal;
+      if (isDestroyedText(internal)) {
+        slot.visible = false;
+        continue;
+      }
+      if (slot.boundItemId !== null) {
+        try {
+          this.applyMainTextStyleFields(
+            slot,
+            slot.lastTier,
+            slot.lastFontSizePx,
+            slot.color,
+            slot.strokeColor,
+            slot.text,
+          );
+        } catch {
+          // Isolate restorewebgl error; hide below if slot has no valid WebGL texture
+        }
+      }
+      if (
+        slot.visible &&
+        internal.renderer?.gl != null &&
+        internal.frame?.source != null &&
+        internal.frame.source.glTexture === null
+      ) {
+        slot.obj.setVisible(false);
+        slot.visible = false;
+      }
+    }
+  }
+
   setTextResolution(resolution: number): void {
     if (this.destroyed || !Number.isFinite(resolution)) {
       return;
@@ -694,6 +977,7 @@ export class PhaserDamageNumberRenderer {
     this.metricsCacheByTier[1].clear();
     this.metricsCacheByTier[2].clear();
     this.sharedBadgeMetrics = undefined;
+    this.clearSharedGlyphCache();
     if (this.bakedBadgeTexKey !== null) {
       const prevKey = this.bakedBadgeTexKey;
       const nextBaked = ensureBakedCritBadgeTexture(this.scene, next);
@@ -718,12 +1002,46 @@ export class PhaserDamageNumberRenderer {
         }
       }
     }
-    // Lazily update only currently visible slots now; hidden slots upgrade when acquired, avoiding 128-texture stalls
+    // Lazily update only currently visible slots now; hidden slots upgrade when acquired, avoiding 128-texture stalls.
+    // Isolate per-slot errors and hide any WebGL slot left with glTexture === null so a single failure
+    // never strands a visible null-texture Text or aborts critBadges / syncCameraViewport().
     for (let i = 0; i < this.mainTexts.length; i += 1) {
       const slot = this.mainTexts[i];
-      if (slot && slot.boundItemId !== null && slot.appliedResolution !== next) {
-        syncPhaserTextResolution(slot.obj, next);
-        slot.appliedResolution = next;
+      if (!slot) {
+        continue;
+      }
+      const internal = slot.obj as unknown as PhaserTextInternal;
+      if (isDestroyedText(internal)) {
+        slot.visible = false;
+        continue;
+      }
+      if (slot.boundItemId !== null && (slot.appliedResolution !== next || slot.detachedFromShared || !slot.styleSynced)) {
+        try {
+          if (slot.detachedFromShared || !slot.styleSynced) {
+            this.applyMainTextStyleFields(
+              slot,
+              slot.lastTier,
+              slot.lastFontSizePx,
+              slot.color,
+              slot.strokeColor,
+              slot.text,
+            );
+          } else {
+            syncPhaserTextResolution(slot.obj, next);
+            slot.appliedResolution = next;
+          }
+        } catch {
+          // Isolate per-slot resize failure; hide below if WebGL texture is null
+        }
+      }
+      if (
+        slot.visible &&
+        internal.renderer?.gl != null &&
+        internal.frame?.source != null &&
+        internal.frame.source.glTexture === null
+      ) {
+        slot.obj.setVisible(false);
+        slot.visible = false;
       }
     }
     for (let i = 0; i < this.critBadges.length; i += 1) {
@@ -846,10 +1164,10 @@ export class PhaserDamageNumberRenderer {
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
           ? emptyStyleMatchIdx
-          : probationStyleMatchIdx !== -1
-            ? probationStyleMatchIdx
-            : emptyFreeIdx !== -1
-              ? emptyFreeIdx
+          : emptyFreeIdx !== -1
+            ? emptyFreeIdx
+            : probationStyleMatchIdx !== -1
+              ? probationStyleMatchIdx
               : probationFreeIdx !== -1
                 ? probationFreeIdx
                 : protectedStyleMatchIdx !== -1
@@ -890,6 +1208,11 @@ export class PhaserDamageNumberRenderer {
       if (victimIdx !== -1) {
         const victim = this.mainTexts[victimIdx];
         if (victim && victim.boundItemId !== null) {
+          this.detachSlotSharedGlyph(victim);
+          if (victim.visible) {
+            victim.obj.setVisible(false);
+            victim.visible = false;
+          }
           this.mainSlotById.delete(victim.boundItemId);
           victim.boundItemId = null;
           victim.lastAgeMs = Number.NaN;
@@ -912,18 +1235,24 @@ export class PhaserDamageNumberRenderer {
     this.touchMainSlot(chosen, exactMatchIdx !== -1 ? 'exact_reuse' : 'miss');
     this.mainSlotById.set(itemId, chosenIdx);
     if (chosen.appliedResolution !== this.textResolution) {
+      const chosenInternal = chosen.obj as unknown as PhaserTextInternal;
       const willRedraw =
+        chosen.detachedFromShared ||
+        !chosen.styleSynced ||
+        isEligibleWebGLText(chosenInternal) ||
         chosen.lastTier !== tierIdx ||
         chosen.lastFontSizePx !== fontSizePx ||
         chosen.color !== color ||
         chosen.strokeColor !== strokeColor ||
         chosen.text !== text;
       if (willRedraw) {
+        // Defer GPU upload to applyMainTextStyleFields(); leave appliedResolution unchanged so
+        // unshared overflow slots cannot mistake the un-redrawn texture for the new resolution.
         setPhaserTextResolutionFieldsOnly(chosen.obj, this.textResolution);
       } else {
         syncPhaserTextResolution(chosen.obj, this.textResolution);
+        chosen.appliedResolution = this.textResolution;
       }
-      chosen.appliedResolution = this.textResolution;
     }
     return chosen;
   }
@@ -1722,34 +2051,351 @@ export class PhaserDamageNumberRenderer {
     item: DamageNumberItem,
     fontSizePx: number,
   ): void {
-    const tierIdx = tierToIndex(item.tier);
-    const resolutionChanged = slot.appliedResolution !== this.textResolution;
-    const styleChanged =
-      slot.lastTier !== tierIdx ||
-      slot.lastFontSizePx !== fontSizePx ||
-      slot.color !== item.color ||
-      slot.strokeColor !== item.strokeColor;
-    const textChanged = slot.text !== item.text;
-    const obj = slot.obj;
+    this.applyMainTextStyleFields(
+      slot,
+      tierToIndex(item.tier),
+      fontSizePx,
+      item.color,
+      item.strokeColor,
+      item.text,
+    );
+  }
 
-    if (!resolutionChanged && !styleChanged && !textChanged) {
+  private applyMainTextStyleFields(
+    slot: PooledMainText,
+    tierIdx: TierIndex,
+    fontSizePx: number,
+    color: string,
+    strokeColor: string,
+    text: string,
+  ): void {
+    const obj = slot.obj;
+    const internal = obj as unknown as PhaserTextInternal;
+    const targetDepth = tierIdx === 2 ? 39 : 37;
+
+    if (isEligibleWebGLText(internal)) {
+      const renderer = internal.renderer!;
+      const frame = internal.frame!;
+      const source = frame.source!;
+      const style = internal.style!;
+      const resolution = this.textResolution;
+
+      if (
+        (this.sharedGlyphRenderer !== null && this.sharedGlyphRenderer !== renderer) ||
+        (this.sharedGlyphResolution !== 0 && this.sharedGlyphResolution !== resolution)
+      ) {
+        this.invalidateSharedGlyphCacheMidPass(slot);
+      }
+
+      const boundEntry = slot.sharedGlyphEntry;
+      // Zero-allocation stationary fast path (~97% of damage-number frames): check scalars BEFORE allocating cache key
+      if (
+        boundEntry !== null &&
+        slot.lastTier === tierIdx &&
+        slot.lastFontSizePx === fontSizePx &&
+        slot.color === color &&
+        slot.strokeColor === strokeColor &&
+        slot.text === text &&
+        slot.appliedResolution === resolution &&
+        style.resolution === resolution &&
+        source.glTexture === boundEntry.glTexture &&
+        boundEntry.glTexture.webGLTexture != null &&
+        boundEntry.glTexture.webGLTexture === boundEntry.expectedWebGLTexture
+      ) {
+        if (slot.depth !== targetDepth) {
+          obj.setDepth(targetDepth);
+          slot.depth = targetDepth;
+        }
+        return;
+      }
+
+      // Zero-allocation fast path for unshared overflow slots (e.g. >96 distinct pinned glyphs): avoid 60 FPS redraws
+      if (
+        boundEntry === null &&
+        !slot.detachedFromShared &&
+        slot.styleSynced &&
+        slot.appliedResolution === resolution &&
+        style.resolution === resolution &&
+        slot.lastTier === tierIdx &&
+        slot.lastFontSizePx === fontSizePx &&
+        slot.color === color &&
+        slot.strokeColor === strokeColor &&
+        slot.text === text &&
+        source.glTexture !== null &&
+        !this.ownedSharedGlyphTextures.has(source.glTexture) &&
+        source.glTexture.webGLTexture != null
+      ) {
+        if (slot.depth !== targetDepth) {
+          obj.setDepth(targetDepth);
+          slot.depth = targetDepth;
+        }
+        return;
+      }
+
+      const key = `${tierIdx}\u0000${fontSizePx}\u0000${color}\u0000${strokeColor}\u0000${text}`;
+
+      let hit = this.sharedGlyphEntries.get(key);
+      if (hit !== undefined) {
+        if (
+          hit.glTexture.webGLTexture != null &&
+          hit.glTexture.webGLTexture === hit.expectedWebGLTexture
+        ) {
+          // Promote to MRU in shared glyph LRU
+          this.sharedGlyphEntries.delete(key);
+          this.sharedGlyphEntries.set(key, hit);
+
+          if (slot.sharedGlyphEntry !== hit) {
+            this.detachSlotSharedGlyph(slot);
+          }
+          if (
+            source.glTexture !== null &&
+            source.glTexture !== hit.glTexture &&
+            !this.ownedSharedGlyphTextures.has(source.glTexture)
+          ) {
+            this.recycleOrDeleteUnsharedTexture(renderer, source.glTexture);
+          }
+          if (slot.appliedResolution !== resolution || style.resolution !== resolution) {
+            setPhaserTextResolutionFieldsOnly(obj, resolution);
+            slot.appliedResolution = resolution;
+          }
+          internal._text = text;
+          style.color = color;
+          // Bind texture + pin ownership BEFORE applyCachedEntryGeometry so any throw cannot orphan an unpinned alias
+          source.glTexture = hit.glTexture;
+          if (slot.sharedGlyphEntry !== hit) {
+            hit.pinCount += 1;
+            slot.sharedGlyphEntry = hit;
+          }
+          applyCachedEntryGeometry(internal, frame, source, hit);
+          const styleDiffers =
+            slot.lastTier !== tierIdx ||
+            slot.lastFontSizePx !== fontSizePx ||
+            slot.color !== color ||
+            slot.strokeColor !== strokeColor;
+          if (styleDiffers) {
+            slot.styleSynced = false;
+          }
+          slot.lastTier = tierIdx;
+          slot.lastFontSizePx = fontSizePx;
+          slot.color = color;
+          slot.strokeColor = strokeColor;
+          slot.text = text;
+          slot.detachedFromShared = false;
+          if (slot.depth !== targetDepth) {
+            obj.setDepth(targetDepth);
+            slot.depth = targetDepth;
+          }
+          return;
+        }
+        // Handle was invalidated mid-pass; flush stale pool and repair/hide any earlier visible slots
+        this.invalidateSharedGlyphCacheMidPass(slot);
+        hit = undefined;
+      }
+
+      // Shared WebGL glyph cache miss:
+      // Step 1: Decouple MAX_SHARED_GLYPH_ENTRIES capacity enforcement from destination texture selection
+      //         so newly allocated / recycled textures can NEVER grow sharedGlyphEntries beyond 96!
+      this.detachSlotSharedGlyph(slot);
+      let canCache = true;
+      let evictedTex: WebGLTextureLike | null = null;
+      if (this.sharedGlyphEntries.size >= MAX_SHARED_GLYPH_ENTRIES) {
+        let victimKey: string | undefined;
+        let victimEntry: SharedDamageGlyphEntry | undefined;
+        for (const [candidateKey, candidate] of this.sharedGlyphEntries) {
+          if (candidate.pinCount === 0) {
+            victimKey = candidateKey;
+            victimEntry = candidate;
+            break;
+          }
+        }
+        if (victimKey !== undefined && victimEntry !== undefined) {
+          this.sharedGlyphEntries.delete(victimKey);
+          this.ownedSharedGlyphTextures.delete(victimEntry.glTexture);
+          evictedTex = victimEntry.glTexture;
+        } else {
+          // All MAX_SHARED_GLYPH_ENTRIES cached glyphs are actively pinned: keep slot unshared
+          canCache = false;
+        }
+      }
+
+      // Step 2: Independently pick destination texture (reuse unowned slot texture, evicted texture, free list, or null)
+      let borrowedTex: WebGLTextureLike | null = null;
+      if (source.glTexture !== null && !this.ownedSharedGlyphTextures.has(source.glTexture)) {
+        // Keep slot's own unowned texture in-place; recycle/delete any evicted texture so 0 textures leak
+        if (evictedTex !== null) {
+          this.recycleOrDeleteUnsharedTexture(renderer, evictedTex);
+        }
+      } else if (evictedTex !== null) {
+        borrowedTex = evictedTex;
+        source.glTexture = evictedTex;
+      } else if (this.freeSharedGlyphTextures.length > 0) {
+        borrowedTex = this.freeSharedGlyphTextures.pop()!;
+        source.glTexture = borrowedTex;
+      } else {
+        source.glTexture = null;
+      }
+
+      const resolutionChanged =
+        slot.appliedResolution !== resolution || style.resolution !== resolution;
+      if (resolutionChanged) {
+        setPhaserTextResolutionFieldsOnly(obj, resolution);
+        slot.appliedResolution = resolution;
+      }
+
+      const styleChanged =
+        !slot.styleSynced ||
+        slot.lastTier !== tierIdx ||
+        slot.lastFontSizePx !== fontSizePx ||
+        slot.color !== color ||
+        slot.strokeColor !== strokeColor;
+
+      try {
+        let rendered = false;
+        if (styleChanged) {
+          const isCrit = tierIdx === 2;
+          const fontWeight = isCrit ? '900' : tierIdx === 0 ? '800' : '700';
+          const strokeW = isCrit ? 6 : tierIdx === 0 ? 5 : 4;
+          const stylePayload = slot.stylePayload;
+          stylePayload.fontSize = resolveFontSizeStr(fontSizePx);
+          stylePayload.fontStyle = fontWeight;
+          stylePayload.color = color;
+          stylePayload.stroke = strokeColor;
+          stylePayload.strokeThickness = strokeW;
+          stylePayload.resolution = resolution;
+          stylePayload.shadow = isCrit ? CRIT_TEXT_SHADOW : DEFAULT_TEXT_SHADOW;
+          const tierMetrics = this.metricsCacheByTier[tierIdx];
+          const cachedMetrics = tierMetrics.get(fontSizePx);
+          stylePayload.metrics = cachedMetrics;
+          if (typeof obj.style?.setStyle === 'function') {
+            const needsTextCall = internal._text !== text;
+            if (cachedMetrics === undefined && needsTextCall) {
+              (obj.style as unknown as { metrics?: unknown }).metrics = null;
+              obj.style.setStyle(stylePayload, false, false);
+            } else {
+              obj.style.setStyle(stylePayload, !needsTextCall, false);
+              if (!needsTextCall) {
+                rendered = true;
+              }
+            }
+            if (cachedMetrics === undefined) {
+              const measured = readTextMetrics(obj);
+              if (measured !== undefined && measured.fontSize > 0) {
+                this.cacheTierMetrics(tierIdx, fontSizePx, measured);
+              }
+            }
+          } else {
+            obj.setStyle(stylePayload);
+            rendered = true;
+          }
+          slot.styleSynced = true;
+          slot.lastTier = tierIdx;
+          slot.lastFontSizePx = fontSizePx;
+          slot.color = color;
+          slot.strokeColor = strokeColor;
+        }
+        if (internal._text !== text) {
+          obj.setText(text);
+          rendered = true;
+        } else if (!rendered) {
+          internal.updateText!();
+        }
+        slot.text = text;
+      } catch (err) {
+        slot.styleSynced = false;
+        slot.text = '';
+        slot.detachedFromShared = source.glTexture === null;
+        if (source.glTexture === null && slot.visible) {
+          obj.setVisible(false);
+          slot.visible = false;
+        }
+        if (borrowedTex !== null && source.glTexture !== borrowedTex) {
+          this.recycleOrDeleteUnsharedTexture(renderer, borrowedTex);
+        }
+        throw err;
+      }
+
+      // Reconcile frame/source dimensions with actual uploaded canvas (Phaser 3.90 Text.js:1309 parity)
+      syncFrameDimensionsToCanvas(internal, frame, source, resolution);
+      slot.detachedFromShared = false;
+
+      const producedTex = source.glTexture;
+      if (canCache && producedTex !== null && producedTex.webGLTexture != null) {
+        const entry: SharedDamageGlyphEntry = {
+          key,
+          glTexture: producedTex,
+          expectedWebGLTexture: producedTex.webGLTexture,
+          frameWidth: frame.width,
+          frameHeight: frame.height,
+          width: internal.width,
+          height: internal.height,
+          displayOriginX: internal.displayOriginX,
+          displayOriginY: internal.displayOriginY,
+          pinCount: 1,
+        };
+        this.sharedGlyphEntries.set(key, entry);
+        this.ownedSharedGlyphTextures.add(producedTex);
+        slot.sharedGlyphEntry = entry;
+        this.sharedGlyphResolution = resolution;
+        this.attachSharedGlyphRestoreListener(renderer);
+      }
+
+      if (slot.depth !== targetDepth) {
+        obj.setDepth(targetDepth);
+        slot.depth = targetDepth;
+      }
       return;
     }
 
-    if (!styleChanged && !textChanged) {
+    // Canvas2D / Headless / Node-mock / WebGL contextLost fallback path
+    if (
+      this.sharedGlyphEntries.size > 0 ||
+      this.freeSharedGlyphTextures.length > 0 ||
+      slot.sharedGlyphEntry !== null
+    ) {
+      this.invalidateSharedGlyphCacheMidPass(slot);
+    }
+
+    const resolutionChanged = slot.appliedResolution !== this.textResolution;
+    const styleChanged =
+      !slot.styleSynced ||
+      slot.lastTier !== tierIdx ||
+      slot.lastFontSizePx !== fontSizePx ||
+      slot.color !== color ||
+      slot.strokeColor !== strokeColor;
+    const objTextDiffers =
+      typeof internal._text === 'string' ? internal._text !== text : slot.text !== text;
+    const textChanged = slot.text !== text || objTextDiffers;
+    const needsRebindRedraw =
+      slot.detachedFromShared ||
+      (internal.renderer?.gl != null && internal.frame?.source?.glTexture === null);
+
+    if (!resolutionChanged && !styleChanged && !textChanged && !needsRebindRedraw) {
+      if (slot.depth !== targetDepth) {
+        obj.setDepth(targetDepth);
+        slot.depth = targetDepth;
+      }
+      return;
+    }
+
+    if (!styleChanged && !textChanged && !needsRebindRedraw) {
       // Exact cached text & style reused after resize: perform 1 resolution sync upload
       syncPhaserTextResolution(obj, this.textResolution);
       slot.appliedResolution = this.textResolution;
+      if (slot.depth !== targetDepth) {
+        obj.setDepth(targetDepth);
+        slot.depth = targetDepth;
+      }
       return;
     }
 
     if (resolutionChanged) {
       // Update style.resolution + frame.source.resolution directly (zero premature upload);
-      // the single GPU texture upload occurs below in setStyle(..., true) or setText(item.text).
+      // the single GPU texture upload occurs below in setStyle(..., true) or setText(text).
       setPhaserTextResolutionFieldsOnly(obj, this.textResolution);
       slot.appliedResolution = this.textResolution;
     }
 
+    let rendered = false;
     if (styleChanged) {
       const isCrit = tierIdx === 2;
       const fontWeight = isCrit ? '900' : tierIdx === 0 ? '800' : '700';
@@ -1757,8 +2403,8 @@ export class PhaserDamageNumberRenderer {
       const stylePayload = slot.stylePayload;
       stylePayload.fontSize = resolveFontSizeStr(fontSizePx);
       stylePayload.fontStyle = fontWeight;
-      stylePayload.color = item.color;
-      stylePayload.stroke = item.strokeColor;
+      stylePayload.color = color;
+      stylePayload.stroke = strokeColor;
       stylePayload.strokeThickness = strokeW;
       stylePayload.resolution = this.textResolution;
       stylePayload.shadow = isCrit ? CRIT_TEXT_SHADOW : DEFAULT_TEXT_SHADOW;
@@ -1766,14 +2412,17 @@ export class PhaserDamageNumberRenderer {
       const cachedMetrics = tierMetrics.get(fontSizePx);
       stylePayload.metrics = cachedMetrics;
       if (typeof obj.style?.setStyle === 'function') {
-        if (cachedMetrics === undefined && textChanged) {
+        if (cachedMetrics === undefined && objTextDiffers) {
           // Null style.metrics so Phaser 3.90 TextStyle.js:438 calls MeasureText(this) with
           // updateText=false (0 uploads here), deferring the single GPU upload to obj.setText().
           (obj.style as unknown as { metrics?: unknown }).metrics = null;
           obj.style.setStyle(stylePayload, false, false);
         } else {
-          const shouldUpdateText = !textChanged;
+          const shouldUpdateText = !objTextDiffers;
           obj.style.setStyle(stylePayload, shouldUpdateText, false);
+          if (shouldUpdateText) {
+            rendered = true;
+          }
         }
         if (cachedMetrics === undefined) {
           const measured = readTextMetrics(obj);
@@ -1783,19 +2432,33 @@ export class PhaserDamageNumberRenderer {
         }
       } else {
         obj.setStyle(stylePayload);
+        rendered = true;
       }
+      slot.styleSynced = true;
       slot.lastTier = tierIdx;
       slot.lastFontSizePx = fontSizePx;
-      slot.color = item.color;
-      slot.strokeColor = item.strokeColor;
+      slot.color = color;
+      slot.strokeColor = strokeColor;
     }
 
-    if (textChanged) {
-      obj.setText(item.text);
-      slot.text = item.text;
+    if (objTextDiffers) {
+      obj.setText(text);
+      slot.text = text;
+      rendered = true;
+    } else if (!rendered && (textChanged || needsRebindRedraw) && typeof internal.updateText === 'function') {
+      internal.updateText();
+      slot.text = text;
+      rendered = true;
+    } else if (slot.text !== text) {
+      slot.text = text;
     }
 
-    const targetDepth = tierIdx === 2 ? 39 : 37;
+    if (needsRebindRedraw && internal.frame?.source) {
+      syncFrameDimensionsToCanvas(internal, internal.frame, internal.frame.source, this.textResolution);
+    }
+    slot.detachedFromShared =
+      internal.renderer?.gl != null && internal.frame?.source?.glTexture === null;
+
     if (slot.depth !== targetDepth) {
       obj.setDepth(targetDepth);
       slot.depth = targetDepth;
@@ -1820,6 +2483,7 @@ export class PhaserDamageNumberRenderer {
         const slot = this.mainTexts[i];
         if (slot) {
           slot.seenGen = 0;
+          slot.renderedInPassGen = 0;
         }
       }
       for (let i = 0; i < this.critBadges.length; i += 1) {
@@ -1959,8 +2623,10 @@ export class PhaserDamageNumberRenderer {
         }
         const id = slot.boundItemId;
         if (id !== null && slot.seenGen !== frameGen) {
+          this.detachSlotSharedGlyph(slot);
           slot.boundItemId = null;
           slot.seenGen = 0;
+          slot.renderedInPassGen = 0;
           slot.pendingTier = 0;
           slot.lastAgeMs = Number.NaN;
           slot.brightBaseline = false;
@@ -1993,107 +2659,127 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
+    // Pre-validate shared WebGL glyph cache health BEFORE Pass 2 iterates items so stale handles
+    // or context loss can never invalidate already-rendered slots mid-frame.
+    this.validateSharedGlyphCacheBeforeRender();
+
     // Pass 2: render using stable id-bound slots; prioritize crit -> normal -> armored when saturated
     const tierOrder = items.length > this.capacity ? TIER_OVERFLOW_ORDER : TIER_RENDER_ORDER;
-    for (let t = 0; t < tierOrder.length; t += 1) {
-      const targetTier = tierOrder[t];
-      for (let i = 0; i < items.length; i += 1) {
-        const item = items[i];
-        if (!item || item.tier !== targetTier) {
-          continue;
-        }
+    this.inRenderPass2 = true;
+    try {
+      for (let t = 0; t < tierOrder.length; t += 1) {
+        const targetTier = tierOrder[t];
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          if (!item || item.tier !== targetTier) {
+            continue;
+          }
 
-        const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
-        const slot = this.acquireMainSlot(
-          item.id,
-          item.tier,
-          fontSizePx,
-          item.color,
-          item.strokeColor,
-          item.text,
-        );
-        if (!slot) {
-          continue;
-        }
+          const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
+          const slot = this.acquireMainSlot(
+            item.id,
+            item.tier,
+            fontSizePx,
+            item.color,
+            item.strokeColor,
+            item.text,
+          );
+          if (!slot) {
+            continue;
+          }
 
-        const cx = finiteOr(item.x, 0);
-        const cy = finiteOr(item.y, 0);
-        const scale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
-        const alpha = clamp01(finiteOr(item.alpha, 1));
-        const tiltRad = finiteOr(item.tiltRad, 0);
-        const ageMs = finiteOr(item.ageMs, 0);
-        slot.lastAgeMs = ageMs;
+          const cx = finiteOr(item.x, 0);
+          const cy = finiteOr(item.y, 0);
+          const scale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
+          const alpha = clamp01(finiteOr(item.alpha, 1));
+          const tiltRad = finiteOr(item.tiltRad, 0);
+          const ageMs = finiteOr(item.ageMs, 0);
+          slot.lastAgeMs = ageMs;
 
-        let textX = cx;
-        let textY = cy;
+          let textX = cx;
+          let textY = cy;
 
-        if (item.tier === 'armored') {
-          this.enqueueBaseArmored(item.text.length, fontSizePx, cx, cy, scale, alpha);
-          textX = cx + 4 * scale;
-        } else if (item.tier === 'normal') {
-          if (
-            !slot.baselineEvaluated &&
-            ageMs >= 0 &&
-            ageMs < 100 &&
-            clamp01(1 - ageMs / 100) * alpha > 0.01
-          ) {
-            slot.baselineEvaluated = true;
-            const isBright = this.normalBaselineBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
-            if (isBright) {
-              slot.brightBaseline = true;
-              this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
-            } else {
-              slot.brightBaseline = false;
+          if (item.tier === 'armored') {
+            this.enqueueBaseArmored(item.text.length, fontSizePx, cx, cy, scale, alpha);
+            textX = cx + 4 * scale;
+          } else if (item.tier === 'normal') {
+            if (
+              !slot.baselineEvaluated &&
+              ageMs >= 0 &&
+              ageMs < 100 &&
+              clamp01(1 - ageMs / 100) * alpha > 0.01
+            ) {
+              slot.baselineEvaluated = true;
+              const isBright = this.normalBaselineBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
+              if (isBright) {
+                slot.brightBaseline = true;
+                this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+              } else {
+                slot.brightBaseline = false;
+              }
+            }
+            if (slot.brightBaseline) {
+              this.enqueueBaseNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
+            }
+          } else {
+            const badge = this.acquireCritBadge(item.id);
+            if (badge) {
+              this.drawCritBackdrop(
+                item,
+                fontSizePx,
+                cx,
+                cy,
+                scale,
+                alpha,
+                tiltRad,
+                badge,
+                this.ptTextOut,
+                'backing',
+              );
+              this.enqueueCritOp(item, fontSizePx, cx, cy, scale, alpha, tiltRad, badge);
+              textX = this.ptTextOut.x;
+              textY = this.ptTextOut.y;
             }
           }
-          if (slot.brightBaseline) {
-            this.enqueueBaseNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
-          }
-        } else {
-          const badge = this.acquireCritBadge(item.id);
-          if (badge) {
-            this.drawCritBackdrop(
-              item,
-              fontSizePx,
-              cx,
-              cy,
-              scale,
-              alpha,
-              tiltRad,
-              badge,
-              this.ptTextOut,
-              'backing',
-            );
-            this.enqueueCritOp(item, fontSizePx, cx, cy, scale, alpha, tiltRad, badge);
-            textX = this.ptTextOut.x;
-            textY = this.ptTextOut.y;
-          }
-        }
 
-        this.applyMainTextStyle(slot, item, fontSizePx);
-        const obj = slot.obj;
-        if (slot.lastX !== textX || slot.lastY !== textY) {
-          obj.setPosition(textX, textY);
-          slot.lastX = textX;
-          slot.lastY = textY;
-        }
-        if (slot.lastRotation !== tiltRad) {
-          obj.setRotation(tiltRad);
-          slot.lastRotation = tiltRad;
-        }
-        if (slot.lastScale !== scale) {
-          obj.setScale(scale);
-          slot.lastScale = scale;
-        }
-        if (slot.lastAlpha !== alpha) {
-          obj.setAlpha(alpha);
-          slot.lastAlpha = alpha;
-        }
-        if (!slot.visible) {
-          obj.setVisible(true);
-          slot.visible = true;
+          this.applyMainTextStyle(slot, item, fontSizePx);
+          slot.renderedInPassGen = frameGen;
+          const obj = slot.obj;
+          if (slot.lastX !== textX || slot.lastY !== textY) {
+            obj.setPosition(textX, textY);
+            slot.lastX = textX;
+            slot.lastY = textY;
+          }
+          if (slot.lastRotation !== tiltRad) {
+            obj.setRotation(tiltRad);
+            slot.lastRotation = tiltRad;
+          }
+          if (slot.lastScale !== scale) {
+            obj.setScale(scale);
+            slot.lastScale = scale;
+          }
+          if (slot.lastAlpha !== alpha) {
+            obj.setAlpha(alpha);
+            slot.lastAlpha = alpha;
+          }
+          const objInternal = obj as unknown as PhaserTextInternal;
+          const missingWebGLTex =
+            objInternal.renderer?.gl != null &&
+            objInternal.frame?.source != null &&
+            objInternal.frame.source.glTexture === null;
+          if (missingWebGLTex) {
+            if (slot.visible) {
+              obj.setVisible(false);
+              slot.visible = false;
+            }
+          } else if (!slot.visible) {
+            obj.setVisible(true);
+            slot.visible = true;
+          }
         }
       }
+    } finally {
+      this.inRenderPass2 = false;
     }
 
     // Flush Pass 2 of critGfx (bright gold/orange foregrounds + critBadges) strictly after ALL Pass-1 dark backings
@@ -2223,8 +2909,10 @@ export class PhaserDamageNumberRenderer {
       if (!slot) {
         continue;
       }
+      this.detachSlotSharedGlyph(slot);
       slot.boundItemId = null;
       slot.seenGen = 0;
+      slot.renderedInPassGen = 0;
       slot.pendingTier = 0;
       slot.lastAgeMs = Number.NaN;
       slot.brightBaseline = false;
@@ -2285,6 +2973,7 @@ export class PhaserDamageNumberRenderer {
     this.metricsCacheByTier[1].clear();
     this.metricsCacheByTier[2].clear();
     this.sharedBadgeMetrics = undefined;
+    this.clearSharedGlyphCache();
     try {
       this.baseGfx?.destroy();
     } catch {

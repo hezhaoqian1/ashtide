@@ -543,7 +543,7 @@ export function drawAshlingDebutBannerPlate(
   flashIntensity: number,
   reducedMotionOrOptions: boolean | AshlingDebutDrawOptions = false,
 ): void {
-  if (!view.active || view.alpha <= 0.01) {
+  if (!view.active || !Number.isFinite(view.alpha) || view.alpha <= 0.01) {
     return;
   }
 
@@ -554,6 +554,9 @@ export function drawAshlingDebutBannerPlate(
   const boxY = reducedMotion ? view.plateY - view.slideOffsetY : view.plateY;
   const boxW = Math.max(120, safeWidth - ASHLING_DEBUT_PLATE_MARGIN_X * 2);
   const boxH = view.plateHeight;
+  if (!Number.isFinite(boxY) || !Number.isFinite(boxH) || boxH <= 0) {
+    return;
+  }
 
   const effFlash = reducedMotion ? 0 : resolveEffectiveFlash(flashVisible, flashIntensity);
   const rampT =
