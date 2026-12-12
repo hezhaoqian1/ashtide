@@ -5686,6 +5686,7 @@ function resolveChainSweepFade(sweep: ChainSweepEffect): number {
   if (
     !sweep.active ||
     !Number.isFinite(sweep.elapsedMs) ||
+    sweep.elapsedMs < 0 ||
     !Number.isFinite(sweep.lifeMs) ||
     sweep.lifeMs <= 0 ||
     !Number.isFinite(sweep.x) ||
@@ -44382,6 +44383,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Overheat radial thermal glow halo drawn on worldGfx BEHIND turret cap/vent slot so steel cap & 0x11151d slot stay crisp
     const hasOverheatRing = turret.overheated;
+    const hoistOverheatBackToFx = hasOverheatRing && (!turretFastPath || hasPriorWorldFxOverlay);
     const ohRingR = hasOverheatRing ? 40 + hotPulse * 3 : 0;
     const ohRingW = hasOverheatRing ? 2.2 + 0.3 * ohFi : 0;
     const ohBackW = hasOverheatRing ? 4.2 + 0.3 * ohFi : 0;
@@ -44396,7 +44398,7 @@ export class AshtideScene extends Phaser.Scene {
         g.fillStyle(0xef4444, (0.14 + 0.14 * hotPulse) * ohFi);
         fillPolyDisk(g, tx, ty, 46 + hotPulse * 6, 16);
       }
-      if (turretFastPath) {
+      if (!hoistOverheatBackToFx) {
         deferredOverheatBackR = ohRingR;
         deferredOverheatBackW = ohBackW;
       }
@@ -44933,9 +44935,10 @@ export class AshtideScene extends Phaser.Scene {
 
     const hasDangerCollar = redlineState.inDangerZone && redlineState.dangerBorderAlpha > 0.01;
     const hasDangerUrgentRing = hasDangerCollar && redlineState.dangerUrgentPulseAlpha > 0.01;
+    const hoistDangerBackToFx = hasDangerUrgentRing && (!turretFastPath || hasPriorWorldFxOverlay);
     const urgentR = hasDangerUrgentRing ? 39.2 + redlineState.dangerUrgency * 2.2 : 0;
     const urgentColor = turretFi > 0 ? 0xf87171 : 0xf47070;
-    if (hasDangerUrgentRing && turretFastPath) {
+    if (hasDangerUrgentRing && !hoistDangerBackToFx) {
       deferredDangerBackR = urgentR;
     }
 
@@ -44994,7 +44997,7 @@ export class AshtideScene extends Phaser.Scene {
       hasBrightAegisDischarge && !deferAegisBackingAfterMuzzle && !hasPriorTurretFxOverlay;
 
     // Pass 1 (fxGfx dark contour backings: turret rings + muzzleFlash + non-concurrent #49 aegisDischarge)
-    if (!turretFastPath && hasOverheatRing) {
+    if (hoistOverheatBackToFx) {
       drewToFx = true;
       drawPrecomputedRingFast(fx, tx, ty, ohRingR, 20, ohBackW, 0x0d1015, 0.88);
     }
@@ -45007,7 +45010,7 @@ export class AshtideScene extends Phaser.Scene {
       // Dark recessed collar bezel (0x11151d) lifts steady 0xe66a2e / 0xe05d52 danger collar to >= 4.65:1 over turret steel
       drawPrecomputedRingFast(fx, tx, ty, 26.5, 16, 4.4, 0x11151d, 0.92);
     }
-    if (!turretFastPath && hasDangerUrgentRing) {
+    if (hoistDangerBackToFx) {
       drewToFx = true;
       drawPrecomputedRingFast(fx, tx, ty, urgentR, 18, 4.2, 0x0d1015, 0.88);
     }
@@ -50169,6 +50172,7 @@ export class AshtideScene extends Phaser.Scene {
     const flashIntensity =
       flashVisible && Number.isFinite(rawFi) && rawFi > 0 ? clamp(rawFi, 0, 1) : 0;
     // 1. Rising dark soot & ember plumes behind scrap debris across all active Boss death slots
+    // (pool-level strict 2-Pass: Pass-1 ALL active dark soot puffs -> Pass-2 ALL active bright embers; zero strokePath, zero orphan fillStyle, zero GC)
     for (let slotIdx = 0; slotIdx < this.bossDeathFxSlots.length; slotIdx += 1) {
       const slot = this.bossDeathFxSlots[slotIdx]!;
       if (slotIdx > 0 && !slot.isActive()) {
@@ -50177,27 +50181,58 @@ export class AshtideScene extends Phaser.Scene {
       const smoke = slot.getActiveSmokeView();
       for (let i = 0; i < smoke.length; i += 1) {
         const puff = smoke[i];
-        if (!puff) {
+        if (!puff || !Number.isFinite(puff.alpha) || puff.alpha <= 0) {
           continue;
         }
-        g.fillStyle(puff.sootColor, puff.alpha);
-        fillPolyDisk(g, puff.x, puff.y, puff.radius, 10, WORLD_HIGHWAY_CLIP_BOUNDS);
-        if (puff.emberAlpha > 0.02) {
-          // BossDeathFx enforces monotonic 0% (0.30) < 50% (0.51) < 100% (0.68) smoke ember color & alpha directly
-          g.fillStyle(puff.emberColor, puff.emberAlpha);
-          fillPolyDisk(
-            g,
-            puff.x + puff.emberOffsetX,
-            puff.y + puff.emberOffsetY,
-            Math.max(2.2, puff.radius * 0.16),
-            6,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
+        fillStyledPolyDisk(
+          g,
+          puff.x,
+          puff.y,
+          puff.radius,
+          10,
+          puff.sootColor,
+          puff.alpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
+    }
+    for (let slotIdx = 0; slotIdx < this.bossDeathFxSlots.length; slotIdx += 1) {
+      const slot = this.bossDeathFxSlots[slotIdx]!;
+      if (slotIdx > 0 && !slot.isActive()) {
+        continue;
+      }
+      const smoke = slot.getActiveSmokeView();
+      for (let i = 0; i < smoke.length; i += 1) {
+        const puff = smoke[i];
+        if (
+          !puff ||
+          !Number.isFinite(puff.emberAlpha) ||
+          puff.emberAlpha <= 0.02 ||
+          !Number.isFinite(puff.x) ||
+          !Number.isFinite(puff.y) ||
+          !Number.isFinite(puff.emberOffsetX) ||
+          !Number.isFinite(puff.emberOffsetY) ||
+          !Number.isFinite(puff.radius)
+        ) {
+          continue;
         }
+        // BossDeathFx enforces monotonic 0% (0.30) < 50% (0.51) < 100% (0.68) smoke ember color & alpha directly
+        fillStyledPolyDisk(
+          g,
+          puff.x + puff.emberOffsetX,
+          puff.y + puff.emberOffsetY,
+          Math.max(2.2, puff.radius * 0.16),
+          6,
+          puff.emberColor,
+          puff.emberAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
       }
     }
 
     // 2. Scattered metallic scrap debris pieces bouncing & settling across the highway across all active Boss death slots
+    // (pool-level strict 2-Pass: Pass-1 ALL active 0x06080c ground shadows -> Pass-2 ALL active molten bodies & #fde047 bright rims;
+    // eliminates later ground shadows occluding earlier glowing scrap rims across single or dual Endless Boss deaths; zero strokePath, zero orphan fillStyle, zero GC)
     for (let slotIdx = 0; slotIdx < this.bossDeathFxSlots.length; slotIdx += 1) {
       const slot = this.bossDeathFxSlots[slotIdx]!;
       if (slotIdx > 0 && !slot.isActive()) {
@@ -50206,7 +50241,52 @@ export class AshtideScene extends Phaser.Scene {
       const scrap = slot.getActiveScrapView();
       for (let i = 0; i < scrap.length; i += 1) {
         const piece = scrap[i];
-        if (!piece || piece.alpha <= 0.01) {
+        if (
+          !piece ||
+          !Number.isFinite(piece.alpha) ||
+          piece.alpha <= 0.01 ||
+          !Number.isFinite(piece.x) ||
+          !Number.isFinite(piece.y) ||
+          !Number.isFinite(piece.sizeW) ||
+          !Number.isFinite(piece.sizeH)
+        ) {
+          continue;
+        }
+        const hw = piece.sizeW * 0.5;
+        const hh = piece.sizeH * 0.5;
+        // Ground shadow (offsets downward as piece bounces airborne, clipped inside highway bounds)
+        fillStyledClippedRectFast(
+          g,
+          piece.x - hw * 0.85 + 2,
+          piece.y - hh * 0.5 + 3,
+          hw * 1.7,
+          Math.max(3, hh),
+          0x06080c,
+          0.45 * piece.alpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+          false,
+        );
+      }
+    }
+    for (let slotIdx = 0; slotIdx < this.bossDeathFxSlots.length; slotIdx += 1) {
+      const slot = this.bossDeathFxSlots[slotIdx]!;
+      if (slotIdx > 0 && !slot.isActive()) {
+        continue;
+      }
+      const scrap = slot.getActiveScrapView();
+      for (let i = 0; i < scrap.length; i += 1) {
+        const piece = scrap[i];
+        if (
+          !piece ||
+          !Number.isFinite(piece.alpha) ||
+          piece.alpha <= 0.01 ||
+          !Number.isFinite(piece.x) ||
+          !Number.isFinite(piece.y) ||
+          !Number.isFinite(piece.z) ||
+          !Number.isFinite(piece.angle) ||
+          !Number.isFinite(piece.sizeW) ||
+          !Number.isFinite(piece.sizeH)
+        ) {
           continue;
         }
         const py = piece.y - piece.z;
@@ -50214,17 +50294,6 @@ export class AshtideScene extends Phaser.Scene {
         const sin = Math.sin(piece.angle);
         const hw = piece.sizeW * 0.5;
         const hh = piece.sizeH * 0.5;
-
-        // Ground shadow (offsets downward as piece bounces airborne, clipped inside highway bounds)
-        g.fillStyle(0x06080c, 0.45 * piece.alpha);
-        fillClippedRectFast(
-          g,
-          piece.x - hw * 0.85 + 2,
-          piece.y - hh * 0.5 + 3,
-          hw * 1.7,
-          Math.max(3, hh),
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
 
         const fillHex =
           piece.heatRatio > 0.02
@@ -50240,12 +50309,36 @@ export class AshtideScene extends Phaser.Scene {
             : piece.rimColor;
 
         if (piece.kind === 'gear_cog') {
-          g.fillStyle(rimHex, piece.alpha);
-          fillPolyDisk(g, piece.x, py, Math.max(4, hw + 1.4), 8, WORLD_HIGHWAY_CLIP_BOUNDS);
-          g.fillStyle(fillHex, piece.alpha);
-          fillPolyDisk(g, piece.x, py, Math.max(3, hw), 8, WORLD_HIGHWAY_CLIP_BOUNDS);
-          g.fillStyle(0x0c0e13, piece.alpha);
-          fillPolyDisk(g, piece.x, py, Math.max(1.5, hw * 0.36), 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillStyledPolyDisk(
+            g,
+            piece.x,
+            py,
+            Math.max(4, hw + 1.4),
+            8,
+            rimHex,
+            piece.alpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          fillStyledPolyDisk(
+            g,
+            piece.x,
+            py,
+            Math.max(3, hw),
+            8,
+            fillHex,
+            piece.alpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          fillStyledPolyDisk(
+            g,
+            piece.x,
+            py,
+            Math.max(1.5, hw * 0.36),
+            6,
+            0x0c0e13,
+            piece.alpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
         } else if (piece.kind === 'iron_spine') {
           // Jagged dorsal iron spine shard (triangular wedge)
           const x0 = piece.x + cos * hw;
@@ -50260,8 +50353,15 @@ export class AshtideScene extends Phaser.Scene {
           HULL_VERTS_SCRATCH[3] = y1;
           HULL_VERTS_SCRATCH[4] = x2;
           HULL_VERTS_SCRATCH[5] = y2;
-          g.fillStyle(fillHex, piece.alpha);
-          fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 3, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillStyledConvexPolyFast(
+            g,
+            HULL_VERTS_SCRATCH,
+            3,
+            fillHex,
+            piece.alpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            false,
+          );
           strokeClosedPolyFast(
             g,
             HULL_VERTS_SCRATCH,
@@ -50289,8 +50389,21 @@ export class AshtideScene extends Phaser.Scene {
           HULL_VERTS_SCRATCH[5] = y2;
           HULL_VERTS_SCRATCH[6] = x3;
           HULL_VERTS_SCRATCH[7] = y3;
-          g.fillStyle(fillHex, piece.alpha);
-          fillQuadFast(g, x0, y0, x1, y1, x2, y2, x3, y3, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillStyledQuadFast(
+            g,
+            x0,
+            y0,
+            x1,
+            y1,
+            x2,
+            y2,
+            x3,
+            y3,
+            fillHex,
+            piece.alpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+            false,
+          );
           strokeClosedPolyFast(
             g,
             HULL_VERTS_SCRATCH,
@@ -51437,7 +51550,10 @@ export class AshtideScene extends Phaser.Scene {
         this.setTextIfChanged(this.bossBarHpLabel, hpText);
       }
       const hudLabelFiStep =
-        flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
+        flashVisible &&
+        !reducedMotion &&
+        Number.isFinite(this.accessibility.flashIntensity) &&
+        flashIntensity > 0
           ? Math.round(clamp(flashIntensity, 0, 1) * 20)
           : 0;
       const hpLabelFiStep = reducedMotion ? 0 : hudLabelFiStep;
@@ -51479,7 +51595,10 @@ export class AshtideScene extends Phaser.Scene {
           this.isLaw3RedlineBrinkmanshipHot(heatRatio, activeLaw.heatThresholdRatio);
 
         const lawFi =
-          flashVisible && !reducedMotion && Number.isFinite(flashIntensity) && flashIntensity > 0
+          flashVisible &&
+          !reducedMotion &&
+          Number.isFinite(this.accessibility.flashIntensity) &&
+          flashIntensity > 0
             ? clamp(flashIntensity, 0, 1)
             : 0;
         const lawTrimHex =
@@ -51503,26 +51622,18 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(lawTrimHex, (0.12 + 0.12 * lawFi) * a);
           g.fillRect(lawX + 4, lawY + 1, lawW - 8, lawH - 2);
         }
-        // [Commit #51 / Commit #89M2 R64-#9] Zero-GC left-to-right decree transition sweep strictly inside [lawX+4, lawX+lawW-4] x [lawY+1, lawY+lawH-1] (skipped under reducedMotion)
+        // [Commit #51 / Commit #89M2 R64-#9 / R106-P1-4] Zero-GC left-to-right decree transition sweep strictly inside [lawX+4, lawX+lawW-4] x [lawY+1, lawY+lawH-1] (skipped under reducedMotion; alpha & color routed through gated lawFi)
         if (!this.armoryOpen && !reducedMotion && this.bossLawSweepMs > 0 && a > 0.01) {
           const sweepP = clamp(1 - this.bossLawSweepMs / BOSS_LAW_SWEEP_DURATION_MS, 0, 1);
           const sweepEnv = Math.sin(sweepP * Math.PI);
           if (sweepEnv > 0.004) {
             const sweepPeakAlpha = this.bossLawSweepBright
               ? law3HotActive
-                ? flashVisible
-                  ? 0.04 + 0.02 * flashIntensity
-                  : 0.04
-                : flashVisible
-                  ? 0.16 + 0.14 * flashIntensity
-                  : 0.16
+                ? 0.04 + 0.02 * lawFi
+                : 0.16 + 0.14 * lawFi
               : law3HotActive
-                ? flashVisible
-                  ? 0.03 + 0.01 * flashIntensity
-                  : 0.03
-                : flashVisible
-                  ? 0.09 + 0.03 * flashIntensity
-                  : 0.09;
+                ? 0.03 + 0.01 * lawFi
+                : 0.09 + 0.03 * lawFi;
             const sweepAlpha = sweepPeakAlpha * sweepEnv * a;
             if (sweepAlpha > 0.004) {
               const sweepInnerLeft = lawX + 4;
@@ -51544,15 +51655,15 @@ export class AshtideScene extends Phaser.Scene {
                   this.bossLawSweepLawKind === activeLawKind
                     ? lawTrimHex
                     : this.bossLawSweepLawKind === 1
-                      ? flashVisible
-                        ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
+                      ? lawFi > 0
+                        ? lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, lawFi)
                         : 0x5ea3cc
                       : this.bossLawSweepLawKind === 2
-                        ? flashVisible
-                          ? lerpColor(0xd99a24, 0xfbbf24, flashIntensity)
+                        ? lawFi > 0
+                          ? lerpColorMonotonic(0xd99a24, 0xfbbf24, lawFi)
                           : 0xd99a24
-                        : flashVisible
-                          ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
+                        : lawFi > 0
+                          ? lerpColorMonotonic(0xe8677a, 0xfb7185, lawFi)
                           : 0xe8677a;
                 g.fillStyle(sweepColor, sweepAlpha);
                 g.fillRect(sweepX0, lawY + 1, sweepW, lawH - 2);
