@@ -147,6 +147,23 @@ const BOSS_WARN_METALLIC_MIN_HZ = 440;
 const BOSS_WARN_METALLIC_FILTER_Q = 2.4;
 const BOSS_WARN_METALLIC_PAN = 0.28;
 const BOSS_WARN_METALLIC_SEMITONES = new Int8Array([24, 31, 25, 31]);
+const BOSS_DEFEAT_CADENCE_MIN_HZ = 220;
+const BOSS_DEFEAT_CADENCE_FIFTH_SEMITONES = 7;
+const BOSS_DEFEAT_CADENCE_STEP_SEC = 0.11;
+const BOSS_DEFEAT_CADENCE_MAX_GAIN = 0.055;
+const BOSS_DEFEAT_CADENCE_HIT1_DUR_SEC = 0.22;
+const BOSS_DEFEAT_CADENCE_HIT1_ATTACK_SEC = 0.012;
+const BOSS_DEFEAT_CADENCE_HIT1_SUSTAIN_SEC = 0.04;
+const BOSS_DEFEAT_CADENCE_HIT1_GAIN = 0.048;
+const BOSS_DEFEAT_CADENCE_HIT1_PAN = -0.22;
+const BOSS_DEFEAT_CADENCE_HIT2_DUR_SEC = 0.36;
+const BOSS_DEFEAT_CADENCE_HIT2_ATTACK_SEC = 0.014;
+const BOSS_DEFEAT_CADENCE_HIT2_SUSTAIN_SEC = 0.06;
+const BOSS_DEFEAT_CADENCE_HIT2_GAIN = 0.052;
+const BOSS_DEFEAT_CADENCE_HIT2_PAN = 0.24;
+const BOSS_DEFEAT_CADENCE_HIT2_FILTER_START_MULT = 1.5;
+const BOSS_DEFEAT_CADENCE_HIT2_FILTER_END_MULT = 1.05;
+const BOSS_DEFEAT_CADENCE_HIT2_FILTER_Q = 1.6;
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -1362,6 +1379,14 @@ export class ProceduralMusicEngine {
       resolvedBossForm > prevBossForm
     ) {
       this.triggerBossFormEscalationFill(resolvedBossId, resolvedBossForm, safeNow);
+    } else if (
+      prevMode === 'boss' &&
+      (mode === 'combat' || mode === 'intermission') &&
+      !wasSuspended &&
+      wasPlaying &&
+      prevBossId !== null
+    ) {
+      this.triggerBossDefeatResolutionCadence(prevBossId, safeNow);
     }
 
     const stepBossId = mode === 'boss_warning' ? bossId : resolvedBossId;
@@ -2260,6 +2285,90 @@ export class ProceduralMusicEngine {
       hit2Hz * 0.95,
       1.8,
       1,
+      hit2Pan,
+    );
+  }
+
+  private triggerBossDefeatResolutionCadence(
+    defeatedBossId: TidebringerId,
+    nowSec: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.ctx === null ||
+      this.ctx.state !== 'running' ||
+      this.musicFilter === null
+    ) {
+      return;
+    }
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    const theme = BOSS_THEMES[defeatedBossId];
+    if (theme === undefined || typeof theme.rootHz !== 'number') {
+      return;
+    }
+
+    const maxHz = getContextMaxFreqHz(this.ctx);
+    let rawHit1Hz = theme.rootHz;
+    if (Number.isFinite(rawHit1Hz) && rawHit1Hz > 0) {
+      let octaves = 0;
+      while (rawHit1Hz < BOSS_DEFEAT_CADENCE_MIN_HZ && octaves < 8) {
+        rawHit1Hz *= 2;
+        octaves += 1;
+      }
+    } else {
+      rawHit1Hz = BOSS_DEFEAT_CADENCE_MIN_HZ;
+    }
+
+    const safeNow = this.sanitizeTime(nowSec);
+    const t0 = sanitizeVoiceStartTime(safeNow + REANCHOR_LEAD_SEC);
+
+    // Hit 1: bright modal-root triangle cadence opener (strictly headroom-guarded for zero spawn theft,
+    // priority 4 so same-frame P2/P3 combat/intermission downbeats yield older boss tails instead of killing cadence).
+    const hit1Hz = safeFreqHz(rawHit1Hz, maxHz);
+    const hit1Gain = Math.min(BOSS_DEFEAT_CADENCE_MAX_GAIN, BOSS_DEFEAT_CADENCE_HIT1_GAIN);
+    const hit1Pan = hit1Hz >= STEREO_MIN_OSC_HZ ? BOSS_DEFEAT_CADENCE_HIT1_PAN : 0;
+    this.spawnToneVoice(
+      'triangle',
+      hit1Hz,
+      undefined,
+      t0,
+      BOSS_DEFEAT_CADENCE_HIT1_DUR_SEC,
+      BOSS_DEFEAT_CADENCE_HIT1_ATTACK_SEC,
+      BOSS_DEFEAT_CADENCE_HIT1_SUSTAIN_SEC,
+      hit1Gain,
+      4,
+      hit1Pan,
+    );
+
+    // Hit 2: re-check headroom strictly before spawning ascending perfect-5th resolution bloom (zero theft, priority 4)
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    const t1 = sanitizeVoiceStartTime(t0 + BOSS_DEFEAT_CADENCE_STEP_SEC);
+    const hit2Hz = safeFreqHz(semitoneHz(rawHit1Hz, BOSS_DEFEAT_CADENCE_FIFTH_SEMITONES), maxHz);
+    const hit2FilterStartHz = safeFreqHz(hit2Hz * BOSS_DEFEAT_CADENCE_HIT2_FILTER_START_MULT, maxHz);
+    const hit2FilterEndHz = safeFreqHz(hit2Hz * BOSS_DEFEAT_CADENCE_HIT2_FILTER_END_MULT, maxHz);
+    const hit2Gain = Math.min(BOSS_DEFEAT_CADENCE_MAX_GAIN, BOSS_DEFEAT_CADENCE_HIT2_GAIN);
+    const hit2Pan = hit2Hz >= STEREO_MIN_OSC_HZ ? BOSS_DEFEAT_CADENCE_HIT2_PAN : 0;
+    this.spawnFilteredToneVoice(
+      'triangle',
+      hit2Hz,
+      undefined,
+      t1,
+      BOSS_DEFEAT_CADENCE_HIT2_DUR_SEC,
+      BOSS_DEFEAT_CADENCE_HIT2_ATTACK_SEC,
+      BOSS_DEFEAT_CADENCE_HIT2_SUSTAIN_SEC,
+      hit2Gain,
+      'bandpass',
+      hit2FilterStartHz,
+      hit2FilterEndHz,
+      BOSS_DEFEAT_CADENCE_HIT2_FILTER_Q,
+      4,
       hit2Pan,
     );
   }
