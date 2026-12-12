@@ -337,6 +337,17 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedFloat(h, 0x3b87, a.shredResonanceReduction ?? 0);
     h = hashTaggedFloat(h, 0x42434531, a.barrageCoreExposureHardnessDelta ?? 0);
     h = hashTaggedFloat(h, 0x42434532, a.barrageCoreExposureShieldDrDelta ?? 0);
+    h = hashTaggedInt(h, 0x4b81, a.barricadeSlowTicksLeft ?? 0);
+    h = hashTaggedFloat(h, 0x4b82, a.barricadeSlowSpeedMult ?? 1, 1);
+    h = hashTaggedBool(h, 0x4b41, a.isVolatileAshfall === true);
+    h = hashTaggedInt(h, 0x4a81, a.filamentSlowTicksLeft ?? 0);
+    h = hashTaggedFloat(h, 0x4a82, a.filamentSlowSpeedMult ?? 1, 1);
+    if (a.filamentLastHitTick !== undefined && a.filamentLastHitTick >= 0) {
+      h = hashInt32(hashInt32(h, 0x4a83), a.filamentLastHitTick);
+    }
+    if (a.scorchBurnFromZone === false) {
+      h = hashTaggedBool(h, 0x4a84, true);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -519,6 +530,16 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(hashInt32(h, m.fuseTicksLeft), m.maxFuseTicks);
       h = hashFloat64(hashFloat64(hashFloat64(h, m.blastRadiusPx), m.damage), m.armorShred);
       h = hashInt32(h, m.createdAtTick);
+    }
+  }
+
+  const filaments = state.filaments;
+  if (Array.isArray(filaments) && filaments.length > 0) {
+    h = hashInt32(hashInt32(h, 0x4a80), filaments.length);
+    for (let i = 0; i < filaments.length; i += 1) {
+      const f = filaments[i]!;
+      h = hashFloat64(hashFloat64(hashFloat64(hashFloat64(hashInt32(h, f.id), f.x1), f.y1), f.x2), f.y2);
+      h = hashInt32(hashInt32(hashInt32(hashInt32(h, f.remainingTicks), f.maxTicks), f.pulseCooldownTicks), f.createdAtTick);
     }
   }
 
@@ -1044,6 +1065,139 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x3b24, em.hasEmergencyBulkhead === true); h = hashOptInt(h, 0x3b25, em.bulkheadInvulnDurationTicks); h = hashOptFloat(h, 0x3b26, em.bulkheadFireRateBoostMult);
     h = hashOptFloat(h, 0x3b27, em.bulkheadPostTriggerCoolMult); h = hashOptFloat(h, 0x3b2b, em.bulkheadMinHullLossRatio); h = hashTaggedBool(h, 0x3b28, em.bulkheadUsedThisTide === true); h = hashTaggedInt(h, 0x3b29, em.bulkheadInvulnTicksLeft ?? 0);
     h = hashTaggedBool(h, 0x3b2a, em.bulkheadCoolPenaltyActive === true);
+    // Batch 4B-1 staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3/4B-2 hashes)
+    if (em.hasVolatileAshfall === true) {
+      h = hashTaggedBool(h, 0x4b21, true);
+      h = hashOptInt(h, 0x4b22, em.volatileAshfallEveryNth);
+      h = hashOptFloat(h, 0x4b23, em.volatileAshfallHpMult);
+      h = hashOptFloat(h, 0x4b24, em.volatileAshfallSpeedMult);
+      h = hashOptFloat(h, 0x4b25, em.volatileAshfallSafeDistRoadUnits);
+      h = hashOptFloat(h, 0x4b26, em.volatileAshfallBlastRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b27, em.volatileAshfallBlastDamage);
+      h = hashOptFloat(h, 0x4b28, em.volatileAshfallBlastArmorShred);
+      h = hashOptFloat(h, 0x4b29, em.volatileAshfallNearTurretDamage);
+      h = hashTaggedInt(h, 0x4b2a, em.volatileAshfallSpawnCounter ?? 0);
+    }
+    if (em.hasStormPylonSurge === true) {
+      h = hashTaggedBool(h, 0x4b31, true);
+      h = hashOptInt(h, 0x4b32, em.stormPylonExtraSpittersPerTide);
+      h = hashOptInt(h, 0x4b33, em.stormPylonMinExtraTide);
+      h = hashOptFloat(h, 0x4b34, em.stormPylonSpitterRangeBonusRoadUnits);
+      h = hashOptInt(h, 0x4b35, em.stormPylonChainMaxHops);
+      h = hashOptFloat(h, 0x4b36, em.stormPylonChainDamage);
+      h = hashOptFloat(h, 0x4b37, em.stormPylonChainArmorShred);
+      h = hashOptFloat(h, 0x4b38, em.stormPylonHeatVentOnKill);
+      h = hashTaggedInt(h, 0x4b39, em.stormPylonCooldownTicks ?? 0);
+    }
+    if (em.hasThermalShieldCapacitor === true) {
+      h = hashTaggedBool(h, 0x4b42, true);
+      h = hashOptFloat(h, 0x4b43, em.thermalShieldTideStart);
+      h = hashOptInt(h, 0x4b44, em.thermalShieldIntervalTicks);
+      h = hashOptFloat(h, 0x4b45, em.thermalShieldPeriodicGrant);
+      h = hashOptFloat(h, 0x4b46, em.thermalShieldCap);
+      h = hashOptFloat(h, 0x4b47, em.thermalShieldLockCutPerShieldSec);
+      h = hashOptFloat(h, 0x4b48, em.thermalShieldCancelThreshold);
+      h = hashOptFloat(h, 0x4b49, em.thermalShieldCancelHeatRatio);
+      h = hashOptFloat(h, 0x4b4a, em.thermalShieldPassiveCoolMult);
+      h = hashTaggedInt(h, 0x4b4b, em.thermalShieldTimerTicks ?? 0);
+      h = hashOptFloat(h, 0x4b4c, em.thermalShieldMaxRegenPerTide);
+      h = hashOptFloat(h, 0x4b4d, em.thermalShieldRegenUsedInTide);
+      h = hashOptInt(h, 0x4b4e, em.thermalShieldMaxCancelsPerTide);
+      h = hashTaggedInt(h, 0x4b4f, em.thermalShieldCancelsUsedInTide ?? 0);
+      h = hashTaggedInt(h, 0x4b50, em.thermalShieldLastFireTick ?? -1);
+    }
+    // Batch 4B-2 staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3 hashes)
+    if (em.hasThermalSinkTower === true) {
+      h = hashTaggedBool(h, 0x4b01, true);
+      h = hashOptFloat(h, 0x4b02, em.thermalSinkHeatThresholdRatio);
+      h = hashOptInt(h, 0x4b03, em.thermalSinkCooldownResetTicks);
+      h = hashTaggedInt(h, 0x4b04, em.thermalSinkCooldownTicks ?? 0);
+      h = hashOptFloat(h, 0x4b05, em.thermalSinkDeployDistanceRoadUnits);
+      h = hashOptInt(h, 0x4b06, em.thermalSinkLifetimeTicks);
+      h = hashOptInt(h, 0x4b07, em.thermalSinkMaxActiveTowers);
+      h = hashOptFloat(h, 0x4b08, em.thermalSinkBonusCoolPerSecPerTower);
+      h = hashOptFloat(h, 0x4b09, em.thermalSinkAuraRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b0a, em.thermalSinkAuraDps);
+      h = hashOptFloat(h, 0x4b0b, em.thermalSinkAuraArmorShred);
+    }
+    if (em.hasGravityBarricadeRig === true) {
+      h = hashTaggedBool(h, 0x4b11, true);
+      h = hashOptFloat(h, 0x4b12, em.gravityBarricadeEnemyVitalityMult);
+      h = hashOptFloat(h, 0x4b13, em.gravityBarricadeMaxHp);
+      h = hashOptFloat(h, 0x4b14, em.gravityBarricadeRadiusPx);
+      h = hashOptFloat(h, 0x4b15, em.gravityBarricadeSlowRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b16, em.gravityBarricadeSlowSpeedMult);
+      h = hashOptFloat(h, 0x4b17, em.gravityBarricadePullSpeedPxPerSec);
+      h = hashOptFloat(h, 0x4b18, em.gravityBarricadeBlastRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b19, em.gravityBarricadeBlastDamage);
+      h = hashOptFloat(h, 0x4b1a, em.gravityBarricadeBlastArmorShred);
+      h = hashOptInt(h, 0x4b1b, em.gravityBarricadeRebuildTicks);
+      h = hashTaggedInt(h, 0x4b1c, em.gravityBarricadeLeftRebuildTicks ?? 0);
+      h = hashTaggedInt(h, 0x4b1d, em.gravityBarricadeRightRebuildTicks ?? 0);
+    }
+    // Batch 4A staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3/4B hashes)
+    if (em.hasKilnDraftBellows === true) {
+      h = hashTaggedBool(h, 0x4a11, true);
+      h = hashOptInt(h, 0x4a12, em.kilnDraftIntervalTicks);
+      h = hashOptInt(h, 0x4a13, em.kilnDraftDurationTicks);
+      h = hashOptFloat(h, 0x4a14, em.kilnDraftForcedHeatPerSec);
+      h = hashOptFloat(h, 0x4a15, em.kilnDraftEnemySpeedMult);
+      h = hashOptInt(h, 0x4a16, em.kilnDraftBurnDurationTicks);
+      h = hashOptFloat(h, 0x4a17, em.kilnDraftBurnDps);
+      h = hashOptFloat(h, 0x4a18, em.kilnDraftBurnArmorShred);
+      h = hashOptFloat(h, 0x4a19, em.kilnDraftCritMultBonus);
+      h = hashTaggedInt(h, 0x4a1a, em.kilnDraftCooldownTicks ?? 0);
+      h = hashTaggedInt(h, 0x4a1b, em.kilnDraftActiveTicks ?? 0);
+    }
+    if (em.hasRailCorridorProtocol === true) {
+      h = hashTaggedBool(h, 0x4a21, true);
+      h = hashOptFloat(h, 0x4a22, em.railCorridorLeftX);
+      h = hashOptFloat(h, 0x4a23, em.railCorridorRightX);
+      h = hashOptFloat(h, 0x4a24, em.railCorridorHalfJitterPx);
+      h = hashOptFloat(h, 0x4a25, em.railCorridorYBandPx);
+      h = hashOptFloat(h, 0x4a26, em.railCorridorMutualDr);
+      h = hashTaggedInt(h, 0x4a27, em.railCorridorSpawnParity ?? 0);
+    }
+    if (em.hasShatterBreachCharge === true) {
+      h = hashTaggedBool(h, 0x4a31, true);
+      h = hashOptFloat(h, 0x4a32, em.shatterBreachConeLengthRoadUnits);
+      h = hashOptFloat(h, 0x4a33, em.shatterBreachConeHalfAngleDeg);
+      h = hashOptFloat(h, 0x4a34, em.shatterBreachShieldDamageRatio);
+      h = hashOptFloat(h, 0x4a35, em.shatterBreachMaxDamageCap);
+      h = hashOptFloat(h, 0x4a36, em.shatterBreachArmorShred);
+      h = hashOptFloat(h, 0x4a37, em.shatterBreachKnockbackRoadUnits);
+      h = hashOptFloat(h, 0x4a38, em.shatterBreachShieldEfficiencyMult);
+    }
+    if (em.hasTwinBeamFilament === true) {
+      h = hashTaggedBool(h, 0x4a41, true);
+      h = hashOptInt(h, 0x4a42, em.filamentWindowTicks);
+      h = hashOptFloat(h, 0x4a43, em.filamentMinDistRoadUnits);
+      h = hashOptFloat(h, 0x4a44, em.filamentMaxDistRoadUnits);
+      h = hashOptInt(h, 0x4a45, em.filamentDurationTicks);
+      h = hashOptInt(h, 0x4a46, em.filamentMaxActive);
+      h = hashOptInt(h, 0x4a47, em.filamentPulseIntervalTicks);
+      h = hashOptFloat(h, 0x4a48, em.filamentPulseDamage);
+      h = hashOptFloat(h, 0x4a49, em.filamentArmorShred);
+      h = hashOptFloat(h, 0x4a4a, em.filamentSlowSpeedMult);
+      h = hashOptFloat(h, 0x4a4b, em.filamentSameSpotDamageMult);
+      h = hashTaggedFloat(h, 0x4a4c, em.filamentLastHitX ?? 0);
+      h = hashTaggedFloat(h, 0x4a4d, em.filamentLastHitY ?? 0);
+      h = hashTaggedInt(h, 0x4a4e, em.filamentLastHitTick ?? -999, -999);
+      h = hashTaggedInt(h, 0x4a4f, em.filamentLastVolleyId ?? 0);
+      h = hashTaggedBool(h, 0x4a50, em.filamentLastVolleyPenalized === true);
+      h = hashTaggedFloat(h, 0x4a58, em.filamentPrevHitX ?? 0);
+      h = hashTaggedFloat(h, 0x4a59, em.filamentPrevHitY ?? 0);
+      h = hashTaggedInt(h, 0x4a5a, em.filamentPrevHitTick ?? -999, -999);
+    }
+    if (em.hasSlagPlateConverter === true) {
+      h = hashTaggedBool(h, 0x4a51, true);
+      h = hashOptFloat(h, 0x4a52, em.slagPlateConversionMult);
+      h = hashOptFloat(h, 0x4a53, em.slagPlateBarrierCapRatio);
+      h = hashOptFloat(h, 0x4a54, em.slagPlateMaxBarrierPerTide);
+      h = hashTaggedFloat(h, 0x4a55, em.slagPlateBarrierConvertedInTide ?? 0);
+      h = hashOptFloat(h, 0x4a56, em.slagPlateShieldCoolMult);
+      h = hashOptFloat(h, 0x4a57, em.slagPlateTuningHealMult);
+    }
   }
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
   h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
