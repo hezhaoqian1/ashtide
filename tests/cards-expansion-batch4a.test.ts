@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ALL_UPGRADE_CARDS,
@@ -19,6 +21,7 @@ import {
   applyUpgradeCard,
   createSimState,
   hashSimState,
+  rollUpgradeChoices,
   stepSim,
   turretDefToCreateSimOptions,
   type Asher,
@@ -840,5 +843,172 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     const card41 = BATCH4B1_CARD_BY_ID['tide-volatile-ashfall']!;
     expect(card41.ruleHook.ruleChangeSummary).toContain('2 倍');
     expect(getCardVisualMeta(card41.id)!.detailSummary).toContain('2 倍');
+  });
+
+  it('[f284f719-R2 #1 P0] #51+#17 charges exact partial converted raw heal (not full allowedHeal) against #314 maxHealPerTide=12', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    const s = createCombatState(4401, 'ridgebreaker');
+    s.tide = 5;
+    s.maxHp = 100;
+    s.hp = 100;
+    expect(applyUpgradeCard(s, 'survival-slag-plate-converter', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s, 'tide-armor-salvage-bounty', fullPool)).toBe(true);
+    // Barrier cap = 75 (0.75 * 100), room = 0.9 -> convMult 1.8 consumes 0.5 raw heal (NOT 3.0!)
+    s.cardMods.ventBarrierMax = 75;
+    s.cardMods.ventBarrierHp = 74.1;
+    s.cardMods.salvageHullHealUsedInTide = 0;
+    s.turret.spec.damage = 60;
+    s.turret.spec.critChance = 0;
+    s.turret.spec.spreadRad = 0;
+    s.turret.spec.heatSpreadRad = 0;
+    injectAsher(s, { id: 94401, x: TURRET_X, y: 600, hp: 500, maxHp: 500, shield: 10, maxShield: 10, armor: 0, speed: 0, vy: 0 });
+    stepMany(s, 30, { aimX: TURRET_X, aimY: 600, holdFire: true });
+    expect(s.cardMods.ventBarrierHp).toBeCloseTo(75, 2);
+    expect(s.cardMods.salvageHullHealUsedInTide).toBeCloseTo(0.5, 2);
+    // Drain barrier and break 4 more shields -> remaining 11.5 raw budget yields 20.7 barrier (not truncated at 9.0 -> 16.2!)
+    s.cardMods.ventBarrierHp = 0;
+    s.ashers.length = 0;
+    for (let k = 0; k < 4; k += 1) {
+      s.ashers.length = 0;
+      injectAsher(s, { id: 94410 + k, x: TURRET_X, y: 600, hp: 500, maxHp: 500, shield: 10, maxShield: 10, armor: 0, speed: 0, vy: 0 });
+      stepMany(s, 35, { aimX: TURRET_X, aimY: 600, holdFire: true });
+    }
+    expect(s.cardMods.salvageHullHealUsedInTide).toBeCloseTo(12, 2);
+    expect(s.cardMods.ventBarrierHp).toBeCloseTo(20.7, 2);
+  });
+
+  it('[f284f719-R2 #2 P1] #60 barricade slow stays continuous across tick boundary (no 1-tick blink) and triggers #45 slag contagion', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    const s = createCombatState(4402, 'ridgebreaker');
+    s.tide = 5;
+    expect(applyUpgradeCard(s, 'tide-gravity-barricade-rig', fullPool)).toBe(true);
+    // Grant a status source (#27) so #45 is eligible, without applying any other status to the victim
+    expect(applyUpgradeCard(s, 'tide-kiln-draft-bellows', fullPool)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-slag-contagion', fullPool)).toBe(true);
+    // Place victim inside left barricade (160, 480) slow aura & a neighbor 50px away outside slow aura check via HP drop
+    const victim = injectAsher(s, { id: 94421, x: 160, y: 440, hp: 10, maxHp: 100, armor: 0, speed: 0, vy: 0 });
+    const neighbor = injectAsher(s, { id: 94422, x: 215, y: 440, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    // Step 1 idle tick so barricade field marks victim (must be >= 2 ticks so next tick's stepExpansionTickTimers leaves >= 1!)
+    stepSim(s, IDLE_INPUT);
+    expect(victim.barricadeSlowTicksLeft ?? 0).toBeGreaterThanOrEqual(2);
+    // On the very next tick, kill victim via scorch-free lethal shot in stepTurret (BEFORE stepDeployablesExpansion runs!)
+    // Use non-zero burnZone or direct shot: fire from turret at victim so stepTurret fires before stepDeployablesExpansion
+    s.turret.spec.projectileSpeed = 20_000;
+    s.turret.spec.damage = 100;
+    s.turret.spec.critChance = 0;
+    s.turret.spec.spreadRad = 0;
+    s.turret.spec.heatSpreadRad = 0;
+    let sawContagion = false;
+    for (let t = 0; t < 4; t += 1) {
+      const evs = stepSim(s, { aimX: victim.x, aimY: victim.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'slag_contagion')) sawContagion = true;
+    }
+    expect(sawContagion, '#60-slowed victim death must trigger #45 slag_contagion').toBe(true);
+    expect(neighbor.hp).toBeLessThan(500);
+    expect(neighbor.barricadeSlowTicksLeft ?? 0).toBeGreaterThan(0);
+  });
+
+  it('[f284f719-R2 #3 P1] post-#333 onboarding T3 lookup resolves Batch 4 cards & T1 demotes #54/#51 traps', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    // Part A: Player owns staged #54 as their sole rule card; rolling T3 onboarding draft against live 50-card pool (missing #54!)
+    // MUST still recognize #54 via lookupAnyKnownCardDef and include a #54 synergy or shield-archetype anchor in every seed!
+    const shieldOrSynergyIds = new Set(
+      ALL_UPGRADE_CARDS.filter((c) => {
+        const meta = getCardVisualMeta(c.id);
+        return meta?.archetype === 'shield' || (meta?.synergyPartnerIds.includes('survival-thermal-shield-capacitor') ?? false);
+      }).map((c) => c.id),
+    );
+    for (let seed = 4430; seed < 4450; seed += 1) {
+      const s = createSimState(seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+        enableUpgrades: true,
+        enableOnboardingT3Draft: true,
+        upgradeCards: ALL_UPGRADE_CARDS,
+        tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+      });
+      s.tide = 3;
+      s.phase = 'intermission';
+      expect(applyUpgradeCard(s, 'survival-thermal-shield-capacitor', fullPool)).toBe(true);
+      const choices = rollUpgradeChoices(s, 3, ALL_UPGRADE_CARDS);
+      expect(choices.length).toBe(3);
+      expect(
+        choices.some((c) => shieldOrSynergyIds.has(c.id)),
+        `seed ${seed} T3 onboarding draft for #54 must include a shield/synergy anchor, got ${choices.map((c) => c.id).join(',')}`,
+      ).toBe(true);
+    }
+
+    // Part B: T1 onboarding draft with 3 non-bucket minTide:1 safe cards + #54 MUST demote #54 to trapRemainder (0 picks when >=3 safe exist)
+    const safeMinTide1 = [
+      ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!,
+      ALL_UPGRADE_CARDS.find((c) => c.id === 'ballistics-gravity-tether')!,
+      ALL_UPGRADE_CARDS.find((c) => c.id === 'ballistics-overkill-concussion')!,
+      BATCH4B1_CARD_BY_ID['survival-thermal-shield-capacitor']!,
+    ];
+    for (let seed = 4460; seed < 4480; seed += 1) {
+      const s = createSimState(seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+        enableUpgrades: true,
+        enableOnboardingT1Draft: true,
+        upgradeCards: safeMinTide1,
+        tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+      });
+      s.tide = 1;
+      s.phase = 'intermission';
+      const choices = rollUpgradeChoices(s, 3, safeMinTide1);
+      expect(choices.map((c) => c.id)).not.toContain('survival-thermal-shield-capacitor');
+    }
+  });
+
+  it('[f284f719-R2 #4 P1] #07 hover detailSummary includes Law 3 (+50%) and docs/CARDS.md matches all 10 Batch 4 V3 oneLiners & specs', () => {
+    const meta07 = getCardVisualMeta('chassis-cold-bore-chamber')!;
+    expect(meta07.detailSummary).toContain('终烬三律 +50%');
+    expect(meta07.detailSummary.length).toBeLessThanOrEqual(165);
+
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const allB4 = [...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    for (const card of allB4) {
+      expect(doc, `docs/CARDS.md must contain exact V3 oneLiner for ${card.id}`).toContain(card.oneLiner);
+    }
+    const sec27 = doc.slice(doc.indexOf('#### #27 `tide-kiln-draft-bellows`'), doc.indexOf('### 2.2'));
+    const sec58 = doc.slice(doc.indexOf('#### #58 `chassis-thermal-sink-tower`'), doc.indexOf('#### #59'));
+    expect(sec27).not.toContain('DPS');
+    expect(sec58).not.toContain('DPS');
+  });
+
+  it('[f284f719-R2 #5 P2] #55 shoulder lead-intercept accounts for #27 kiln wind speed & #47 does not retain stale expired filamentSlowSpeedMult', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+    // Part A: #55 shoulder autocannon lead intercept with #27 wind active (+8% non-boss speed) leads further down-road
+    const mk55 = (windActive: boolean) => {
+      const s = createCombatState(4490, 'ridgebreaker');
+      s.tide = 5;
+      expect(applyUpgradeCard(s, 'chassis-shoulder-autocannon', fullPool)).toBe(true);
+      expect(applyUpgradeCard(s, 'tide-kiln-draft-bellows', fullPool)).toBe(true);
+      s.expansionMods!.shoulderAmmoCharges = 6;
+      s.expansionMods!.kilnDraftActiveTicks = windActive ? 240 : 0;
+      s.expansionMods!.kilnDraftCooldownTicks = 600;
+      injectAsher(s, { id: 94491, x: 270, y: 560, hp: 500, maxHp: 500, speed: 150, vy: 150 });
+      // Step 1 tick at throttle 0 (ceasefire/0-tier triggers shoulder autocannons!)
+      stepSim(s, { aimX: 270, aimY: 560, holdFire: false, throttleTier: 0 });
+      const proj = s.projectiles.find((p) => p.weaponId === 'shoulder_autocannon');
+      expect(proj).toBeDefined();
+      return proj!;
+    };
+    const pNoWind = mk55(false);
+    const pWithWind = mk55(true);
+    expect(pWithWind.vy).toBeGreaterThan(pNoWind.vy);
+
+    // Part B: #47 stale expired filamentSlowSpeedMult (0.25 with ticksLeft=0) MUST reset to 0.75 on fresh filament pulse
+    const s47 = createCombatState(4495, 'ridgebreaker');
+    s47.tide = 5;
+    expect(applyUpgradeCard(s47, 'chassis-twin-beam-filament', fullPool)).toBe(true);
+    const staleVictim = injectAsher(s47, { id: 94495, x: 270, y: 400, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    staleVictim.filamentSlowTicksLeft = 0;
+    staleVictim.filamentSlowSpeedMult = 0.25;
+    s47.filaments = [
+      { id: 94499, x1: 220, y1: 400, x2: 320, y2: 400, remainingTicks: 90, maxTicks: 96, pulseCooldownTicks: 1, createdAtTick: -1 },
+    ];
+    stepSim(s47, IDLE_INPUT);
+    expect(staleVictim.filamentSlowTicksLeft).toBeGreaterThan(0);
+    expect(staleVictim.filamentSlowSpeedMult).toBeCloseTo(0.75, 4);
   });
 });

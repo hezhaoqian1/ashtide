@@ -8682,10 +8682,11 @@ function handleSlagContagionOnKill(
   }
   const hasSnare = (deadAsher.snareTicksLeft ?? 0) > 0; const hasQuench = (deadAsher.quenchSlowTicksLeft ?? 0) > 0;
   const hasSlagSlow = (deadAsher.slagBleedSlowTicksLeft ?? 0) > 0; const hasFilamentSlow = (deadAsher.filamentSlowTicksLeft ?? 0) > 0;
+  const hasBarricadeSlow = (deadAsher.barricadeSlowTicksLeft ?? 0) > 0;
   const hasRupture = (deadAsher.ruptureMarkTicksLeft ?? 0) > 0;
   const inBurnZone = queryBestActiveBurnZoneAtAsher(state, deadAsher); const hasBurn = (deadAsher.scorchBurnTicksLeft ?? 0) > 0 || inBurnZone;
   const hasArc = deadArcTicks > 0; const hasEmber = deadEmberCount > 0; const hasShredDebuff = (deadAsher.shredResonanceTicksLeft ?? 0) > 0;
-  if (!hasSnare && !hasQuench && !hasSlagSlow && !hasFilamentSlow && !hasRupture && !hasBurn && !hasArc && !hasEmber && !hasShredDebuff) return;
+  if (!hasSnare && !hasQuench && !hasSlagSlow && !hasFilamentSlow && !hasBarricadeSlow && !hasRupture && !hasBurn && !hasArc && !hasEmber && !hasShredDebuff) return;
 
   const depthIdx = slagContagionChainDepth;
   const targets = contagionTargetsScratch[depthIdx]!; const distSqBuf = contagionDistSqScratch[depthIdx]!;
@@ -8708,6 +8709,8 @@ function handleSlagContagionOnKill(
   const maxFilamentSlowDur = Math.max(1, Math.trunc(em.filamentPulseIntervalTicks ?? Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE)) + 5);
   const filamentSlowDur = hasFilamentSlow ? Math.min(maxFilamentSlowDur, Math.max(1, Math.trunc(deadAsher.filamentSlowTicksLeft ?? 0))) : 0;
   const filamentSlowMult = hasFilamentSlow ? clamp(sanitizeFinite(deadAsher.filamentSlowSpeedMult ?? em.filamentSlowSpeedMult ?? TWIN_BEAM_CFG.slowSpeedMultiplier, TWIN_BEAM_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
+  const barricadeSlowDur = hasBarricadeSlow ? Math.min(30, Math.max(12, Math.trunc(deadAsher.barricadeSlowTicksLeft ?? 0))) : 0;
+  const barricadeSlowMult = hasBarricadeSlow ? clamp(sanitizeFinite(deadAsher.barricadeSlowSpeedMult ?? em.gravityBarricadeSlowSpeedMult ?? GRAVITY_BARRICADE_CFG.slowSpeedMultiplier, GRAVITY_BARRICADE_CFG.slowSpeedMultiplier, 0.05, 1), 0.05, 1) : 1;
   const maxRuptureDur = em.skewerRuptureDurationTicks > 0 ? Math.trunc(em.skewerRuptureDurationTicks) : 240;
   const ruptureDur = hasRupture ? Math.min(maxRuptureDur, Math.max(1, Math.trunc(deadAsher.ruptureMarkTicksLeft ?? 0))) : 0;
   const ruptureBonus = hasRupture ? clamp(sanitizeFinite(deadAsher.ruptureBonusRatio ?? em.skewerRuptureIncomingBonus, 0.18, 0, 10), 0, 10) : 0;
@@ -8790,6 +8793,15 @@ function handleSlagContagionOnKill(
             const curTicks = Number.isFinite(target.filamentSlowTicksLeft) && target.filamentSlowTicksLeft! > 0 ? target.filamentSlowTicksLeft! : 0;
             target.filamentSlowTicksLeft = Math.max(curTicks, appliedFilamentSlowDur);
             target.filamentSlowSpeedMult = curTicks > 0 && Number.isFinite(target.filamentSlowSpeedMult) && target.filamentSlowSpeedMult! > 0 ? Math.min(target.filamentSlowSpeedMult!, filamentSlowMult) : filamentSlowMult;
+          }
+        }
+        if (hasBarricadeSlow) {
+          const isBossTarget = target.isBoss || target.tidebringerId !== undefined;
+          const appliedBarricadeSlowDur = isBossTarget ? Math.floor(barricadeSlowDur * 0.5) : barricadeSlowDur;
+          if (appliedBarricadeSlowDur > 0) {
+            const curTicks = Number.isFinite(target.barricadeSlowTicksLeft) && target.barricadeSlowTicksLeft! > 0 ? target.barricadeSlowTicksLeft! : 0;
+            target.barricadeSlowTicksLeft = Math.max(curTicks, appliedBarricadeSlowDur);
+            target.barricadeSlowSpeedMult = curTicks > 0 && Number.isFinite(target.barricadeSlowSpeedMult) && target.barricadeSlowSpeedMult! > 0 ? Math.min(target.barricadeSlowSpeedMult!, barricadeSlowMult) : barricadeSlowMult;
           }
         }
         if (hasRupture) {
@@ -10052,7 +10064,7 @@ function applyGravityBarricadeFieldSlow(
     const reach = slowRadiusPx + a.radius;
     if (dx * dx + dy * dy <= reach * reach + 1e-9) {
       const prevTicks = a.barricadeSlowTicksLeft ?? 0;
-      a.barricadeSlowTicksLeft = Math.max(prevTicks, 1);
+      a.barricadeSlowTicksLeft = Math.max(prevTicks, 2);
       a.barricadeSlowSpeedMult =
         prevTicks > 0 && Number.isFinite(a.barricadeSlowSpeedMult)
           ? Math.min(a.barricadeSlowSpeedMult!, slowMult)
@@ -11100,9 +11112,10 @@ function stepFilamentsExpansion(
           if (!isAsherEngageable(target, state.tick)) {
             continue;
           }
-          target.filamentSlowTicksLeft = Math.max(target.filamentSlowTicksLeft ?? 0, slowDurTicks);
+          const prevFilamentTicks = target.filamentSlowTicksLeft ?? 0;
+          target.filamentSlowTicksLeft = Math.max(prevFilamentTicks, slowDurTicks);
           target.filamentSlowSpeedMult =
-            (target.filamentSlowTicksLeft ?? 0) > 0 && Number.isFinite(target.filamentSlowSpeedMult)
+            prevFilamentTicks > 0 && Number.isFinite(target.filamentSlowSpeedMult)
               ? Math.min(target.filamentSlowSpeedMult!, slowMult)
               : slowMult;
           const lastHit = target.filamentLastHitTick;

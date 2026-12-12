@@ -3581,7 +3581,7 @@ function triggerArmorBreakSalvage(
       const converted = convertHullHealToBarrierExpansion(state, allowedHeal);
       if (converted >= 0) {
         if (maxPerTide > 0 && converted > 0) {
-          cm.salvageHullHealUsedInTide = Math.round((usedInTide + allowedHeal) * 100) / 100;
+          cm.salvageHullHealUsedInTide = Math.round((usedInTide + converted) * 100) / 100;
         }
       } else {
         const prevHp = state.hp;
@@ -20867,7 +20867,10 @@ export function stepSim(
             input,
             events,
             DEFAULT_EXPANSION_CALLBACKS,
-            resolveLawNonBossSpeedMult(state),
+            resolveLawNonBossSpeedMult(state) *
+              (state.expansionMods?.hasKilnDraftBellows === true
+                ? getKilnDraftNonBossSpeedMultExpansion(state)
+                : 1),
           );
         } finally {
           releaseActiveAuraEmitters(acquiredDeployableAuras);

@@ -80,9 +80,11 @@ export const ONBOARDING_T1_TRAP_CARD_IDS: readonly string[] = Object.freeze([
   'tide-glass-bounty',
 ]);
 
-const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set(
-  ONBOARDING_T1_TRAP_CARD_IDS,
-);
+const ONBOARDING_T1_TRAP_CARD_ID_SET: ReadonlySet<string> = new Set([
+  ...ONBOARDING_T1_TRAP_CARD_IDS,
+  'survival-thermal-shield-capacitor',
+  'survival-slag-plate-converter',
+]);
 
 const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'split_projectile',
@@ -688,6 +690,15 @@ function lookupAnyKnownCardDef(cardId: string): AnyUpgradeCardDef | undefined {
       : undefined) ??
     (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
       ? BATCH3B_CARD_BY_ID[cardId]
+      : undefined) ??
+    (Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, cardId)
+      ? BATCH4B1_CARD_BY_ID[cardId]
+      : undefined) ??
+    (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, cardId)
+      ? BATCH4B2_CARD_BY_ID[cardId]
+      : undefined) ??
+    (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, cardId)
+      ? BATCH4A1_CARD_BY_ID[cardId]
       : undefined)
   );
 }

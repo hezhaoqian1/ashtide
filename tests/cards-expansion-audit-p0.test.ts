@@ -1476,9 +1476,13 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     };
     const solo43 = runShackleDps(false);
     const combo0843 = runShackleDps(true);
+    const charge08Eff = CARD_BY_ID['chassis-charge-capacitor']!.ruleHook.effects.find(
+      (e): e is Extract<typeof e, { kind: 'charge_release_cadence' }> => e.kind === 'charge_release_cadence',
+    )!;
+    const charge08DamageMult = charge08Eff.damageMultiplier;
     expect(solo43.procNorm).toBe(1);
     expect(solo43.firstDmg).toBeCloseTo(18 * 0.4, 2); // solo #43 undoes own direct tax: 7.2
-    expect(combo0843.firstDmg).toBeCloseTo(18 * 1.61 * combo0843.procNorm * 0.4, 2); // exact CD-saturation norm (~5.81 -> 1.00x neutral!)
+    expect(combo0843.firstDmg).toBeCloseTo(18 * charge08DamageMult * combo0843.procNorm * 0.4, 2); // exact CD-saturation norm (~1.00x neutral!)
     expect(combo0843.totalTransfer / solo43.totalTransfer).toBeLessThan(1.15);
   });
 
@@ -2108,10 +2112,14 @@ describe('6-Category Quality Audit (18c489d0) #4/#5/#7 & Live 16789 #43 Red-to-G
       return { procDmg, firstDmg };
     };
 
-    // 1. #43 on non-CD-saturated ashrain Tier 0 (5.785/s -> 3.587/s, >=10t/shot): MUST suffer 0% penalty (NOT crushed by 0.62x!)
+    // 1. #43 on non-CD-saturated ashrain Tier 0 (>=10t/shot): MUST suffer 0% penalty!
+    const charge08Eff2 = CARD_BY_ID['chassis-charge-capacitor']!.ruleHook.effects.find(
+      (e): e is Extract<typeof e, { kind: 'charge_release_cadence' }> => e.kind === 'charge_release_cadence',
+    )!;
+    const charge08DamageMult2 = charge08Eff2.damageMultiplier;
     const rainSolo43T0 = runProcRatio(rainOpts, 'ballistics-pain-shackle', 0, false);
     const rain0843T0 = runProcRatio(rainOpts, 'ballistics-pain-shackle', 0, true);
-    expect(rain0843T0.firstDmg / rainSolo43T0.firstDmg).toBeCloseTo(1.61, 2);
+    expect(rain0843T0.firstDmg / rainSolo43T0.firstDmg).toBeCloseTo(charge08DamageMult2, 2);
     expect(rain0843T0.procDmg / rainSolo43T0.procDmg).toBeGreaterThan(0.92);
     expect(rain0843T0.procDmg / rainSolo43T0.procDmg).toBeLessThan(1.08);
 
@@ -2183,7 +2191,7 @@ describe('6-Category Quality Audit (18c489d0) #4/#5/#7 & Live 16789 #43 Red-to-G
     const conductorEv = comboEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor')!;
     expect(relayEv).toBeDefined();
     expect(conductorEv).toBeDefined();
-    expect(conductorEv.damage).toBeCloseTo(18 * 1.61 * 0.92 * relayNorm24 * 0.5, 2);
+    expect(conductorEv.damage).toBeCloseTo(18 * charge08DamageMult2 * 0.92 * relayNorm24 * 0.5, 2);
     expect(conductorEv.damage / relayEv.damage).toBeCloseTo(0.5 / 0.5, 4);
   });
 
