@@ -3569,13 +3569,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         sAudio.soundEngine as unknown as { playUpgradeSelect(): boolean },
         'playUpgradeSelect',
       );
-      sAudio.consumeSimEvents([pickEv, startEv]);
+      sAudio.consumeSimEvents([pickEv, startEv, sibEv]);
       const secondRef = consumeAudioSpy.mock.calls[1]![0];
       expect(secondRef).toBe(firstRef);
       expect(secondRef).toBe(sAudio.filteredAudioEventsScratch);
-      // M2.4 (#332 dev-audio) plays metadata-enriched playUpgradeSelect() directly and filters both tide_start & upgrade_picked to prevent double audio
+      // M2.4 (#332 dev-audio) plays metadata-enriched playUpgradeSelect() directly and filters both tide_start & upgrade_picked,
+      // while reusing the exact same filteredAudioEventsScratch array for surviving events like sibEv.
       expect(upgradeSelectSpy).toHaveBeenCalledTimes(1);
-      expect(secondRef).toEqual([]);
+      expect(secondRef).toEqual([sibEv]);
 
       // Subsequent unfiltered batch releases stale scratch refs cleanly
       sAudio.consumeSimEvents([sibEv]);

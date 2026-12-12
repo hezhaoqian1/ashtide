@@ -486,6 +486,7 @@ import {
   computeHeatFlareVentCoolAmount,
   computeScorchHexerChargeRatio,
   computeShieldTetherReduction,
+  computeTidebringerChargeInterruptThreshold,
   createSimState,
   createStressSimState,
   getActiveTidebringerRuleOverride,
@@ -9029,7 +9030,7 @@ export class AshtideScene extends Phaser.Scene {
       isClimaxVictory:
         !isMetaDisabled &&
         this.sim.phase === 'victory' &&
-        (this.climaxVictoryTriggeredThisRun || this.sim.tide >= 20),
+        (this.climaxVictoryTriggeredThisRun || (this.sim.tide === 20 && this.sim.totalTides <= 20)),
       saveFailed,
       tideReached: finalTide,
       kills: finalKills,
@@ -24169,6 +24170,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pendingDebutFallbackKind = '';
           this.pendingEarlyDebutFallbackMask = 0;
           if (ev.tide > 1) {
+            this.climaxVictoryTriggeredThisRun = false;
             this.resetBossDeathFxState();
             this.clearBossFlankCues(true);
             this.clearBarrageBolts();
@@ -24867,15 +24869,39 @@ export class AshtideScene extends Phaser.Scene {
                 preStep !== undefined && preStep.telegraphKind !== null
                   ? preStep.telegraphKind === 'ranged_barrage'
                   : bossPhaseDef?.pressure?.kind === 'ranged_barrage';
+              const isKnownLungeInterrupt =
+                (preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
+                (preStep?.telegraphKind == null && bossPhaseDef?.pressure?.kind === 'lunge_surge') ||
+                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
               const shieldBackfired =
                 typeof ev.backfireShieldDamage === 'number' &&
                 Number.isFinite(ev.backfireShieldDamage) &&
                 ev.backfireShieldDamage > 0;
-              // [Commit #80B + Commit #84 / R72 #1 & R44 AUD8-02] Zero-sim-change discrimination for T20 P2
-              // bare-core HP backfire & T5 P1 armor-shield shatter, elevated ABOVE chargeAudioRank so T5 P1
-              // '破甲崩裂!' plays crystal 'shield_shatter' SFX and non-barrage counterplayBreak never mis-plays bare_core_backfire.
+              const hasThermalLungeVentDef =
+                (bossPhaseDef?.chargeInterrupt?.counterplayTurretHeatCool ?? 0) > 0 ||
+                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
+              const lungeThermalVent =
+                !isBarrageInterrupt &&
+                isKnownLungeInterrupt &&
+                ev.counterplayBreak === true &&
+                hasThermalLungeVentDef;
+              const lungeShieldBackfire =
+                !isBarrageInterrupt &&
+                isKnownLungeInterrupt &&
+                shieldBackfired &&
+                !lungeThermalVent;
+              const isAshencrownBareCoreLunge =
+                isKnownLungeInterrupt &&
+                (bossDef?.id ?? ev.kind) === 'tidebringer-ashencrown' &&
+                (livingBoss === null || !(livingBoss.shield > 0));
+              // [Commit #80B + Commit #84 / R72 #1 & R44 AUD8-02 + R65-#2] Zero-sim-change discrimination for
+              // T20 P2 barrage / P3 bare-core lunge HP backfire & T5 P1 armor-shield shatter, elevated ABOVE
+              // chargeAudioRank so T5 P1 '破甲崩裂!' plays crystal 'shield_shatter' SFX and Breachfang/Ironspine
+              // lunge counterplayBreak never mis-plays bare_core_backfire.
               const bareCoreBackfired =
-                isBarrageInterrupt && !shieldBackfired && ev.counterplayBreak === true;
+                (isBarrageInterrupt || isAshencrownBareCoreLunge) &&
+                !shieldBackfired &&
+                ev.counterplayBreak === true;
               const isIronspineP1Shatter =
                 !shieldBackfired &&
                 !isBarrageInterrupt &&
@@ -25060,30 +25086,23 @@ export class AshtideScene extends Phaser.Scene {
                   );
                 }
               }
-              const isKnownLungeInterrupt =
-                (preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
-                (preStep?.telegraphKind == null && bossPhaseDef?.pressure?.kind === 'lunge_surge') ||
-                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
-              const hasThermalLungeCounterplayDef =
-                (bossPhaseDef?.chargeInterrupt?.counterplayTurretHeatCool ?? 0) > 0 ||
-                (bossPhaseDef?.chargeInterrupt?.backfireShieldRatio ?? 0) > 0 ||
-                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
-              const lungeThermalCounterplay =
-                !isBarrageInterrupt &&
-                isKnownLungeInterrupt &&
-                (shieldBackfired || (ev.counterplayBreak === true && hasThermalLungeCounterplayDef));
+              if (lungeThermalVent) {
+                this.soundEngine.playHeatVent(true);
+              }
               this.showBossCounterplayCallout(
-                lungeThermalCounterplay
+                lungeThermalVent
                   ? '破锋泄热!'
-                  : shieldBackfired
-                    ? '齐射反噬!'
-                    : bareCoreAudio
-                      ? '裸核反噬!'
-                      : isBarrageInterrupt
-                        ? '齐射打断!'
-                        : isIronspineP1Shatter
-                          ? '破甲崩裂!'
-                          : '冲锋打断!',
+                  : lungeShieldBackfire
+                    ? '破锋碎盾!'
+                    : shieldBackfired
+                      ? '齐射反噬!'
+                      : bareCoreAudio
+                        ? '裸核反噬!'
+                        : isBarrageInterrupt
+                          ? '齐射打断!'
+                          : isIronspineP1Shatter
+                            ? '破甲崩裂!'
+                            : '冲锋打断!',
                 ev.x,
                 ev.y,
                 lerpCssHexColor('#e0c98a', '#fde047', 0xe0c98a, 0xfde047, bossFxFi),
@@ -25204,9 +25223,11 @@ export class AshtideScene extends Phaser.Scene {
             this.climaxVictoryOutro.update(0, climaxA11y);
             this.captureBanishedAsherPhantoms(killedEntities);
           } else {
+            this.climaxVictoryTriggeredThisRun = false;
             this.climaxVictoryOutro.reset();
             this.clearBanishedAsherPhantoms();
             this.hideClimaxBannerLabels();
+            this.resetTransientWorldFxPools(true);
           }
           const holdingClimaxOutro = this.climaxVictoryOutro.isHoldingSettlement();
           this.hordeSpecialFx.reset(true);
@@ -27333,6 +27354,16 @@ export class AshtideScene extends Phaser.Scene {
     return isBreachfang ? (wardenForm >= 3 ? 0.07 : 0.06) : 0.1;
   }
 
+  private hasExplicitBossChargeInterrupt(asher: Asher): boolean {
+    const tbId = asher.tidebringerId;
+    const tbDef =
+      tbId !== undefined && Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, tbId)
+        ? TIDEBRINGER_BY_ID[tbId]
+        : undefined;
+    const phaseIdx = Math.max(0, Math.min(2, Math.trunc(asher.formIndex || 1) - 1));
+    return tbDef?.phases[phaseIdx]?.chargeInterrupt !== undefined;
+  }
+
   private resolveBossTelegraphInterruptRatio(asher: Asher): number {
     const teleKind = asher.telegraphKind;
     if (teleKind !== 'lunge_surge' && teleKind !== 'ranged_barrage') {
@@ -27342,7 +27373,13 @@ export class AshtideScene extends Phaser.Scene {
     if (effectiveInterruptThreshold <= 0) {
       return 0;
     }
-    const thresholdHp = Math.max(1, asher.maxHp * effectiveInterruptThreshold);
+    const hasExplicitCi = this.hasExplicitBossChargeInterrupt(asher);
+    const thresholdHp = computeTidebringerChargeInterruptThreshold(
+      asher.maxHp,
+      effectiveInterruptThreshold,
+      hasExplicitCi,
+      this.sim.tide,
+    );
     const damageRatio = clamp((asher.telegraphDamageTaken ?? 0) / thresholdHp, 0, 1);
     let shieldBreakRatio = 0;
     const shieldTaken = asher.telegraphShieldDamageTaken ?? 0;
@@ -27358,14 +27395,20 @@ export class AshtideScene extends Phaser.Scene {
 
   /**
    * Shared pure check matching sim's meaningful shield-backfire threshold so HUD `[可反噬盾]`
-   * and world-space cyan interrupt arc rim stay in exact 1:1 parity ([R29-R2]).
+   * and world-space cyan interrupt arc rim stay in exact 1:1 parity ([R29-R2] + [@tide-sys R46-2]).
    */
   private isMeaningfulBarrageBackfireShield(asher: Asher): boolean {
     if (!(asher.shield > 0)) {
       return false;
     }
     const threshold = this.resolveBossEffectiveInterruptThreshold(asher);
-    const thresholdHp = Math.max(1, asher.maxHp * threshold);
+    const hasExplicitCi = this.hasExplicitBossChargeInterrupt(asher);
+    const thresholdHp = computeTidebringerChargeInterruptThreshold(
+      asher.maxHp,
+      threshold,
+      hasExplicitCi,
+      this.sim.tide,
+    );
     const minMeaningfulShield = Math.max(10, thresholdHp * 0.2);
     const shieldTaken = asher.telegraphShieldDamageTaken ?? 0;
     const safeShieldTaken = Number.isFinite(shieldTaken) && shieldTaken > 0 ? shieldTaken : 0;
@@ -37183,6 +37226,10 @@ export class AshtideScene extends Phaser.Scene {
     const bossBarState = this.bossPresentation.getState().bar;
     const bossBarHudActive =
       this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
+    const bossBarOpaque = bossBarState.visible
+      ? bossBarState.alpha >= 0.95
+      : this.bossBarBoundsApplied;
+    const bossBarClipActive = isWarden ? bossBarOpaque : bossBarHudActive;
     const debutPlateBottomY =
       this.frameAsherDebutBottomY >= 0
         ? this.frameAsherDebutBottomY
@@ -37195,17 +37242,18 @@ export class AshtideScene extends Phaser.Scene {
         : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
     const baseOverlayMinY = this.bossLawBadgeVisible
       ? 131
-      : bossBarHudActive
+      : bossBarClipActive
         ? 110
         : TOP_ENGAGE_Y;
     const debutOverlayMinY =
       debutPlateBottomY > baseOverlayMinY ? debutPlateBottomY : baseOverlayMinY;
     const onboardingOverlayMinY = onboardingBottomY > 0 ? onboardingBottomY + 2 : 0;
+    const overlayClipMinY =
+      onboardingOverlayMinY > debutOverlayMinY ? onboardingOverlayMinY : debutOverlayMinY;
     const overlayClip = this.asherOverlayClipScratch;
     overlayClip.minX = ROAD_LEFT;
     overlayClip.maxX = ROAD_RIGHT;
-    overlayClip.minY =
-      onboardingOverlayMinY > debutOverlayMinY ? onboardingOverlayMinY : debutOverlayMinY;
+    overlayClip.minY = overlayClipMinY;
     overlayClip.maxY = DEFENSE_LINE_Y;
     const bodyClip = overlayClip;
 
@@ -51337,7 +51385,7 @@ export class AshtideScene extends Phaser.Scene {
       const isClimaxVictory =
         !isMetaDisabled &&
         this.sim.phase === 'victory' &&
-        (this.climaxVictoryTriggeredThisRun || this.sim.tide >= 20);
+        (this.climaxVictoryTriggeredThisRun || (this.sim.tide === 20 && this.sim.totalTides <= 20));
       const pressedSettlementTargetId =
         isTouchMode && !isMetaDisabled && this.endCooldownMs <= 0
           ? this.touchSettlementPressedTargetId
