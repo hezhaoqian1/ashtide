@@ -38741,7 +38741,7 @@ export class AshtideScene extends Phaser.Scene {
             lodShieldBackAlpha,
             lodShieldClip,
           );
-          drawPrecomputedArcFast(
+          const drewLodShieldRim = drawPrecomputedArcFast(
             g,
             cx,
             lodShieldCy,
@@ -38752,20 +38752,20 @@ export class AshtideScene extends Phaser.Scene {
             lodShieldRimAlpha,
             lodShieldClip,
           );
-        }
-        if (isBastionEliteShieldCracking(asher)) {
-          drawBastionEliteShieldCrackOverlay(
-            g,
-            cx,
-            lodShieldCy,
-            lodShieldR,
-            r,
-            flashVisible,
-            asherFlashIntensity,
-            this.visualTimeMs,
-            lodShieldClip,
-            this.isReducedMotionActive(),
-          );
+          if (drewLodShieldRim && isBastionEliteShieldCracking(asher)) {
+            drawBastionEliteShieldCrackOverlay(
+              g,
+              cx,
+              lodShieldCy,
+              lodShieldR,
+              r,
+              flashVisible,
+              asherFlashIntensity,
+              this.visualTimeMs,
+              lodShieldClip,
+              this.isReducedMotionActive(),
+            );
+          }
         }
       }
       if (
@@ -42334,7 +42334,7 @@ export class AshtideScene extends Phaser.Scene {
             shieldClip,
           );
         }
-        drawPrecomputedArcFast(
+        const drewShieldRim = drawPrecomputedArcFast(
           g,
           cx,
           shieldCy,
@@ -42345,7 +42345,7 @@ export class AshtideScene extends Phaser.Scene {
           shieldRimAlpha,
           shieldClip,
         );
-        if (isBastionEliteShieldCracking(asher)) {
+        if (drewShieldRim && isBastionEliteShieldCracking(asher)) {
           drawBastionEliteShieldCrackOverlay(
             g,
             cx,

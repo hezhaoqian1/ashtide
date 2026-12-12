@@ -1390,6 +1390,66 @@ export function fillStyledQuadFast(
   return true;
 }
 
+function triSurvivesClipBounds(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  clipBounds: TurretClipBounds,
+): boolean {
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+  const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
+  const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
+  const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
+  const tMaxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : y1 > y2 ? y1 : y2;
+  if (tMaxX <= minX || tMinX >= maxX || tMaxY <= minY || tMinY >= maxY) {
+    return false;
+  }
+  if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    return true;
+  }
+  CANVAS_CLIP_BUF_A[0] = x0;
+  CANVAS_CLIP_BUF_A[1] = y0;
+  CANVAS_CLIP_BUF_A[2] = x1;
+  CANVAS_CLIP_BUF_A[3] = y1;
+  CANVAS_CLIP_BUF_A[4] = x2;
+  CANVAS_CLIP_BUF_A[5] = y2;
+  let count = 3;
+  let cur = CANVAS_CLIP_BUF_A;
+  let next = CANVAS_CLIP_BUF_B;
+  if (tMinX < minX) {
+    count = clipPolyMinX(cur, count, minX, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMaxX > maxX) {
+    count = clipPolyMaxX(cur, count, maxX, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMinY < minY) {
+    count = clipPolyMinY(cur, count, minY, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMaxY > maxY) {
+    count = clipPolyMaxY(cur, count, maxY, next);
+    if (count < 3) return false;
+  }
+  return count >= 3;
+}
+
 function fillStyledTriFast(
   g: AshlingVisualGraphicsLike,
   x0: number,
@@ -9033,6 +9093,70 @@ export function drawBastionEliteShieldCrackOverlay(
   const fNotchR = shieldRadius + 0.45 - pDepth * 0.2;
   const fWingR = shieldRadius + 1.5 + pDepth * 0.35;
 
+  const fgInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - fgDTheta;
+  const fgOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + fgDTheta;
+  const fApexOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fApexR;
+  const fApexY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fApexR;
+  const fNotchOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fNotchR;
+  const fNotchY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fNotchR;
+  const fWLOffX = Math.sin(fgInnerAng) * fWingR;
+  const fWLY = shieldCy + Math.cos(fgInnerAng) * fWingR;
+  const fWROffX = Math.sin(fgOuterAng) * fWingR;
+  const fWRY = shieldCy + Math.cos(fgOuterAng) * fWingR;
+
+  // [Commit 35BR / d51c763c #3] Per-side exact Pass-1 foreground clip bitmask (0-alloc):
+  // emit Pass-0 obsidian backing for side `side` IFF that side's Pass-1 foreground wedge survives `clipBounds`.
+  let fgSideMask = 3;
+  if (clipBounds !== undefined) {
+    const fgMaxSpanX = Math.max(
+      Math.abs(fApexOffX),
+      Math.abs(fNotchOffX),
+      Math.abs(fWLOffX),
+      Math.abs(fWROffX),
+    );
+    const fgMinY = Math.min(fApexY, fNotchY, fWLY, fWRY);
+    const fgMaxY = Math.max(fApexY, fNotchY, fWLY, fWRY);
+    if (
+      cx + fgMaxSpanX <= clipBounds.minX ||
+      cx - fgMaxSpanX >= clipBounds.maxX ||
+      fgMaxY <= clipBounds.minY ||
+      fgMinY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgSideMask = 0;
+    for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+      const side = sideIdx === 0 ? -1 : 1;
+      const apexX = cx + side * fApexOffX;
+      const notchX = cx + side * fNotchOffX;
+      if (
+        triSurvivesClipBounds(
+          apexX,
+          fApexY,
+          cx + side * fWLOffX,
+          fWLY,
+          notchX,
+          fNotchY,
+          clipBounds,
+        ) ||
+        triSurvivesClipBounds(
+          apexX,
+          fApexY,
+          notchX,
+          fNotchY,
+          cx + side * fWROffX,
+          fWRY,
+          clipBounds,
+        )
+      ) {
+        fgSideMask |= 1 << sideIdx;
+      }
+    }
+    if (fgSideMask === 0) {
+      return;
+    }
+  }
+
   const bApexR = Math.max(0.5, fApexR - 0.75);
   const bNotchR = fNotchR + 0.65;
   const bWingR = Math.min(shieldRadius + 2.25, fWingR + 0.65);
@@ -9043,21 +9167,6 @@ export function drawBastionEliteShieldCrackOverlay(
   const bCosIn = Math.cos(bkInnerAng);
   const bSinOut = Math.sin(bkOuterAng);
   const bCosOut = Math.cos(bkOuterAng);
-
-  if (clipBounds !== undefined) {
-    const maxSpanX = bWingR * Math.max(bSinOut, BASTION_ELITE_SHIELD_CRACK_SIN);
-    const minCrackY =
-      shieldCy + Math.min(bApexR * BASTION_ELITE_SHIELD_CRACK_COS, bWingR * bCosOut);
-    const maxCrackY = shieldCy + bWingR * bCosIn;
-    if (
-      cx + maxSpanX <= clipBounds.minX ||
-      cx - maxSpanX >= clipBounds.maxX ||
-      maxCrackY <= clipBounds.minY ||
-      minCrackY >= clipBounds.maxY
-    ) {
-      return;
-    }
-  }
 
   const backAlpha = clamp(0.96 + 0.03 * effFlash, 0.96, 0.99);
   const fgColor =
@@ -9070,7 +9179,7 @@ export function drawBastionEliteShieldCrackOverlay(
       : BASTION_ELITE_SHIELD_CRACK_STEADY_HEX;
   const fgAlpha = clamp(0.96 + (0.02 + 0.02 * pulse01) * effFlash, 0.96, 1);
 
-  // Pass-0: Deep obsidian V-notch backing (strictly before Pass-1, lazy batched fillStyle)
+  // Pass-0: Deep obsidian V-notch backing (strictly before Pass-1, lazy batched fillStyle, gated per-side on fgSideMask)
   let pass0Styled = false;
   const bApexOffX = BASTION_ELITE_SHIELD_CRACK_SIN * bApexR;
   const bApexY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * bApexR;
@@ -9081,7 +9190,11 @@ export function drawBastionEliteShieldCrackOverlay(
   const bWROffX = bSinOut * bWingR;
   const bWRY = shieldCy + bCosOut * bWingR;
 
-  for (let side = -1; side <= 1; side += 2) {
+  for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+    if ((fgSideMask & (1 << sideIdx)) === 0) {
+      continue;
+    }
+    const side = sideIdx === 0 ? -1 : 1;
     const apexX = cx + side * bApexOffX;
     const notchX = cx + side * bNotchOffX;
     if (
@@ -9121,19 +9234,12 @@ export function drawBastionEliteShieldCrackOverlay(
   }
 
   // Pass-1: Glowing fracture-amber/gold V-notch core (lazy batched fillStyle)
-  const fgInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - fgDTheta;
-  const fgOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + fgDTheta;
-  const fApexOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fApexR;
-  const fApexY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fApexR;
-  const fNotchOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fNotchR;
-  const fNotchY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fNotchR;
-  const fWLOffX = Math.sin(fgInnerAng) * fWingR;
-  const fWLY = shieldCy + Math.cos(fgInnerAng) * fWingR;
-  const fWROffX = Math.sin(fgOuterAng) * fWingR;
-  const fWRY = shieldCy + Math.cos(fgOuterAng) * fWingR;
-
   let pass1Styled = false;
-  for (let side = -1; side <= 1; side += 2) {
+  for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+    if ((fgSideMask & (1 << sideIdx)) === 0) {
+      continue;
+    }
+    const side = sideIdx === 0 ? -1 : 1;
     const apexX = cx + side * fApexOffX;
     const notchX = cx + side * fNotchOffX;
     if (
@@ -9173,7 +9279,7 @@ export function drawBastionEliteShieldCrackOverlay(
   }
 }
 
-export const SURGE_ELITE_RUSH_MIN_Y = 480;
+export const SURGE_ELITE_RUSH_MIN_Y = 74;
 export const SURGE_ELITE_RUSH_PULSE_HZ = 2.0;
 export const SURGE_ELITE_RUSH_BACKING_HEX = 0x181014;
 export const SURGE_ELITE_RUSH_STEADY_HEX = 0xfd8a9c;
@@ -9185,16 +9291,20 @@ export interface SurgeEliteRedZoneRushSnapshot {
   readonly eliteAffix?: AshlingEliteAffixId | string | null;
   readonly hp: number;
   readonly y: number;
+  readonly vy?: number;
+  readonly stunTicksLeft?: number;
   readonly isBoss?: boolean;
   readonly isWarden?: boolean;
   readonly archetype?: string;
 }
 
 /**
- * Pure read-only SSOT predicate for `surge` Elite Red-Zone breach-rush telegraph (`Commit 35BO`):
+ * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` / `35BR`):
  * returns `true` iff a living non-Boss / non-Warden unit carrying `eliteAffix === 'surge'` has
- * crossed into the critical Red Zone (`y >= SURGE_ELITE_RUSH_MIN_Y = 480`).
- * Fails closed on non-surge / missing affix, `hp <= 0`, non-finite `hp`/`y`, or Boss/Warden snapshots.
+ * entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`, matching `TOP_ENGAGE_Y`) and is
+ * actively marching downward (`vy > 0` when provided, and NOT stunned `stunTicksLeft <= 0`).
+ * Fails closed on non-surge / missing affix, `hp <= 0`, non-finite `hp`/`y`/`vy`/`stunTicksLeft`,
+ * stunned/stopped/knocked-back motion (`stunTicksLeft > 0` or `vy <= 0`), or Boss/Warden snapshots.
  */
 export function isSurgeEliteRedZoneRushing(
   asher: SurgeEliteRedZoneRushSnapshot,
@@ -9209,16 +9319,29 @@ export function isSurgeEliteRedZoneRushing(
   }
   const hp = asher.hp;
   const y = asher.y;
-  return (
-    Number.isFinite(hp) &&
-    hp > 0 &&
-    Number.isFinite(y) &&
-    y >= SURGE_ELITE_RUSH_MIN_Y
-  );
+  if (
+    !Number.isFinite(hp) ||
+    hp <= 0 ||
+    !Number.isFinite(y) ||
+    y < SURGE_ELITE_RUSH_MIN_Y
+  ) {
+    return false;
+  }
+  const stun = asher.stunTicksLeft;
+  if (stun !== undefined && (!Number.isFinite(stun) || stun > 0)) {
+    return false;
+  }
+  const vy = asher.vy;
+  if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
+    return false;
+  }
+  return true;
 }
 
+export const isSurgeEliteActivelySurging = isSurgeEliteRedZoneRushing;
+
 /**
- * Pure zero-GC 2-Pass Red-Zone breach-rush slipstream wake renderer (`Commit 35BO`) synchronized
+ * Pure zero-GC 2-Pass active-motion slipstream wake renderer (`Commit 35BO` / `35BR`) synchronized
  * across full-detail and `swarm_lod` for all 4 `surge` elites (`E3 flare-skitter-surge`,
  * `E4 ash-warder-surge`, `E7 fissure-husk-surge`, `E8 slag-carapace-surge`):
  * - Twin bilateral downward-swept trailing slipstream chevrons anchored strictly outboard of the
@@ -9227,10 +9350,11 @@ export function isSurgeEliteRedZoneRushing(
  *   `E3` flare-skitter pounce arc, overhead HP/shield bars, and Bulwark/Law-2 crowns across `r = 10..20`.
  * - Exact analytical miter-offset Pass-1 dark backing (`0x181014 @ 0.92..0.96`, 4 tris, uniform `1.15px`
  *   perpendicular margin) emitted strictly BEFORE Pass-2 rose-crimson -> rose-coral foreground
- *   (`0xfd8a9c -> 0xfecdd3`, 4 tris = 8 tris total), WCAG `>= 6.21:1` across all combat surfaces & Flash
- *   tiers (`rawL = 0.4146 <= 0.55` when Flash-OFF), calm `2.0 Hz` pulse (`|ΔL| < 0.05`) frozen at `0 Hz`
- *   under `reducedMotion || !flashEnabled || flashIntensity <= 0`, lazy clip-styled via `fillStyledTriFast`
- *   (0 `strokePath`, 0 orphan / 0 duplicate `fillStyle`, 0 heap allocations).
+ *   (`0xfd8a9c -> 0xfecdd3`, 4 tris = 8 tris total), gated per-side on exact Pass-2 foreground
+ *   `clipBounds` survival (`fgSideMask`, 0 alloc) so clipped flanks emit 0 unbacked dark slivers.
+ * - WCAG `>= 6.21:1` across all combat surfaces & Flash tiers (`rawL = 0.4146 <= 0.55` when Flash-OFF),
+ *   calm `2.0 Hz` pulse (`|ΔL| < 0.05`) frozen at `0 Hz` under `reducedMotion || !flashEnabled || flashIntensity <= 0`,
+ *   lazy clip-styled via `fillStyledTriFast` (0 `strokePath`, 0 orphan / 0 duplicate `fillStyle`, 0 heap allocations).
  */
 export function drawSurgeEliteRushWakeOverlay(
   g: AshlingVisualGraphicsLike,
@@ -9273,22 +9397,41 @@ export function drawSurgeEliteRushWakeOverlay(
   const fgTipY = fgTrailY + fgLenY;
   const fgNotchY = fgTrailY + fgNotchDrop;
 
+  // [Commit 35BR / d51c763c #3] Per-side exact Pass-2 foreground clip bitmask (0-alloc):
+  // emit Pass-1 obsidian backing for side `side` IFF that side's Pass-2 foreground chevron survives `clipBounds`.
+  let fgSideMask = 3;
+  if (clipBounds !== undefined) {
+    const fgMaxReachX = midX + fgHalfW;
+    if (
+      cx + fgMaxReachX <= clipBounds.minX ||
+      cx - fgMaxReachX >= clipBounds.maxX ||
+      fgTipY <= clipBounds.minY ||
+      fgTrailY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgSideMask = 0;
+    for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+      const side = sideIdx === 0 ? -1 : 1;
+      const mx = cx + side * midX;
+      const fInX = cx + side * (midX - fgHalfW);
+      const fOutX = cx + side * (midX + fgHalfW);
+      if (
+        triSurvivesClipBounds(mx, fgTipY, fInX, fgTrailY, mx, fgNotchY, clipBounds) ||
+        triSurvivesClipBounds(mx, fgTipY, mx, fgNotchY, fOutX, fgTrailY, clipBounds)
+      ) {
+        fgSideMask |= 1 << sideIdx;
+      }
+    }
+    if (fgSideMask === 0) {
+      return;
+    }
+  }
+
   const bkTipY = fgTipY + (SURGE_ELITE_RUSH_BACKING_PAD_PX * lenOuter) / fgHalfW;
   const bkNotchY = fgNotchY - (SURGE_ELITE_RUSH_BACKING_PAD_PX * lenInner) / fgHalfW;
   const bkTrailY =
     fgNotchY - (fgNotchDrop * bkArmW + SURGE_ELITE_RUSH_BACKING_PAD_PX * lenInner) / fgHalfW;
-
-  if (clipBounds !== undefined) {
-    const maxReachX = midX + bkArmW;
-    if (
-      cx + maxReachX <= clipBounds.minX ||
-      cx - maxReachX >= clipBounds.maxX ||
-      bkTipY <= clipBounds.minY ||
-      bkTrailY >= clipBounds.maxY
-    ) {
-      return;
-    }
-  }
 
   const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
   const fgColor =
@@ -9297,9 +9440,13 @@ export function drawSurgeEliteRushWakeOverlay(
       : SURGE_ELITE_RUSH_STEADY_HEX;
   const fgAlpha = clamp(0.94 + (0.03 + 0.03 * pulse01) * effFlash, 0.94, 1);
 
-  // Pass 1: Deep obsidian miter-backed slipstream chevron contour (strictly before Pass 2, lazy batched fillStyle)
+  // Pass 1: Deep obsidian miter-backed slipstream chevron contour (strictly before Pass 2, lazy batched fillStyle, gated per-side on fgSideMask)
   let pass1Styled = false;
-  for (let side = -1; side <= 1; side += 2) {
+  for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+    if ((fgSideMask & (1 << sideIdx)) === 0) {
+      continue;
+    }
+    const side = sideIdx === 0 ? -1 : 1;
     const mx = cx + side * midX;
     const bInX = cx + side * (midX - bkArmW);
     const bOutX = cx + side * (midX + bkArmW);
@@ -9341,7 +9488,11 @@ export function drawSurgeEliteRushWakeOverlay(
 
   // Pass 2: Rose-crimson -> rose-coral trailing slipstream chevron core (lazy batched fillStyle)
   let pass2Styled = false;
-  for (let side = -1; side <= 1; side += 2) {
+  for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+    if ((fgSideMask & (1 << sideIdx)) === 0) {
+      continue;
+    }
+    const side = sideIdx === 0 ? -1 : 1;
     const mx = cx + side * midX;
     const fInX = cx + side * (midX - fgHalfW);
     const fOutX = cx + side * (midX + fgHalfW);
