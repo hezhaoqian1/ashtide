@@ -672,6 +672,7 @@ interface SceneTestAccess {
     dismiss(): void;
   };
   audioMuted: boolean;
+  musicEnabled: boolean;
   accessibility: {
     shakeEnabled: boolean;
     shakeIntensity: number;
@@ -1819,7 +1820,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayGfx.clearCalls).toBe(steadySettlementClears);
     getStateSpy.mockRestore();
 
-    // Open Armory in touch mode (22 Ash -> 3 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
+    // Open Armory in touch mode (22 Ash -> all 4 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
     s.input.emit('pointerdown', makePointer(2, 270, 580, true, true)); // SETTLEMENT_CTA_BTN
     s.input.emit('pointerup', makePointer(2, 270, 580, true, false));
     expect(s.armoryOpen).toBe(true);
@@ -3872,6 +3873,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({
       ash: 0,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     scene.create();
@@ -3882,10 +3884,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
     expect(s.touchTracker.isTouchModeActive()).toBe(true);
 
-    // Early Run-1 defeat (+17 Ash -> 17 Ash total < 20 cheapest, affordableCount === 0)
+    // Early Run-1 Tide-2 defeat (+10 Ash -> 10 Ash total < 15 cheapest, affordableCount === 0)
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 50, score: 500 },
     ]);
     expect(s.endCooldownMs).toBe(300);
 
@@ -4654,7 +4656,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryHeaderAsh.text).toContain('150');
     expect(s.armoryTurretSlots[1]!.subText.text).toContain('已装配');
 
-    // 4. Open Settlement (0 affordable initially: 5 + 12 = 17 Ash < 20 cheapest), then external Tab B writes 180 Ash via storage event ->
+    // 4. Open Settlement (0 affordable initially: 5 + 8 = 13 Ash < 15 cheapest), then external Tab B writes 180 Ash via storage event ->
     //    live-updates Settlement milestone teaser to affordable state with zero stale cache!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Armory
     scene.getMetaStore().resetForTesting({
@@ -4665,7 +4667,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     });
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      { type: 'run_end', outcome: 'defeat', finalTide: 3, kills: 10 },
+      { type: 'run_end', outcome: 'defeat', finalTide: 2, kills: 10 },
     ]);
     s.renderOverlays();
     expect(s.settlementMilestoneLabel.text).toContain('还差');
@@ -4731,6 +4733,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const sceneSlate = new AshtideScene();
     sceneSlate.getMetaStore().resetForTesting({
       ash: 0,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     sceneSlate.create();
@@ -4743,7 +4746,8 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     s1.sim.phase = 'defeat';
     s1.consumeSimEvents([
-      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      // Tide-2 defeat (8 tide + 2 kill = 10 Ash < 15 cheapest -> hasAffordableUnlock === false)
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 50, score: 500 },
     ]);
     expect(s1.endCooldownMs).toBe(300);
 
@@ -7007,8 +7011,11 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.pendingThrottleDelta).toBe(1);
     s.pendingThrottleDelta = 0;
 
-    // 3. Bottom-bar [M] A11y pill pending tap (pid=31): colliding mouse events MUST NOT toggle mute or cancel!
+    // 3. Bottom-bar [M] A11y pill pending tap (pid=31): colliding mouse events MUST NOT toggle mute/BGM or cancel!
+    //    Releasing after >= 420ms (TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50 = 550ms) confirms M5.15 BGM long-press;
+    //    follow-up short tap (< 420ms) confirms master mute toggle (mirroring Upgrade card sub-case #1 above).
     const mutedBefore = s.audioMuted;
+    const musicBefore = s.musicEnabled;
     nowClockMs += 20;
     s.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 31));
     expect(s.touchA11yPillDownPointerId).toBe(31);
@@ -7018,6 +7025,18 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 31));
     emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 31 });
     emitWindowEvent('pointercancel', { pointerType: 'pen', pointerId: 31 });
+    expect(s.touchA11yPillDownPointerId).toBe(31);
+    expect(s.audioMuted).toBe(mutedBefore);
+    expect(s.musicEnabled).toBe(musicBefore);
+    s.input.emit('pointerup', makePointer(1, 412, 933, true, false, 31));
+    expect(s.touchA11yPillDownPointerId).toBeNull();
+    expect(s.audioMuted).toBe(mutedBefore);
+    expect(s.musicEnabled).toBe(!musicBefore);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 31));
+    nowClockMs += 50;
+    s.input.emit('pointerdown', makePointer(0, 412, 933, false, true, 31));
+    s.input.emit('pointerup', makePointer(0, 412, 933, false, false, 31));
     expect(s.touchA11yPillDownPointerId).toBe(31);
     expect(s.audioMuted).toBe(mutedBefore);
     s.input.emit('pointerup', makePointer(1, 412, 933, true, false, 31));
@@ -7809,6 +7828,120 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       winLoc.search = prevSearch;
     }
+  });
+
+  it('43. [Wave13 P1-2] Suppresses redundant Upgrade overlay redraws while confirmAlpha fades with bannerVisible=true, while preserving >0.01 threshold and standalone fade redraws', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Complete Step 2 (throttle_redline) so confirm toast is active while entering Upgrade (Step 3 pick_card bannerVisible=true)
+    s.onboardingFlow.recordRedlineEntered();
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.bannerTimerMs = 0;
+    s.accessibility.flashEnabled = false;
+
+    // Advance to the start of the fade-out tail (1100ms * 0.65 = 715ms -> confirmRemainingMs=385ms, confirmAlpha=1.0)
+    s.onboardingFlow.step(715, 'upgrade', false);
+    s.renderOverlays();
+    const viewAtFadeStart = s.onboardingFlow.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(viewAtFadeStart.confirmAlpha).toBe(1);
+    const clearsAtFadeStart = s.overlayGfx.clearCalls;
+
+    // Decay confirmAlpha smoothly from 1.0 down to ~0.044 (> 0.01) across 23 frames (368ms) with bannerVisible=true:
+    // MUST trigger ZERO redundant full-overlay redraws!
+    for (let frame = 0; frame < 23; frame += 1) {
+      s.onboardingFlow.step(16, 'upgrade', false);
+      s.renderOverlays();
+    }
+    const viewNearTailEnd = s.onboardingFlow.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(viewNearTailEnd.confirmAlpha).toBeGreaterThan(0.01);
+    expect(viewNearTailEnd.confirmAlpha).toBeLessThan(0.08);
+    expect(s.overlayGfx.clearCalls).toBe(clearsAtFadeStart);
+
+    // Step past fade completion (confirmAlpha drops to 0 <= 0.01) -> MUST redraw exactly ONCE to show Step 3/3 prompt
+    s.onboardingFlow.step(50, 'upgrade', false);
+    s.renderOverlays();
+    s.renderHud();
+    expect(s.overlayGfx.clearCalls).toBe(clearsAtFadeStart + 1);
+    expect(s.onboardingStepTagLabel.text).toBe('3/3');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // Edge case: bannerVisible=true with empty confirmText='' (so AshtideScene showingConfirm is false,
+    // while onboardingTouchRenderer.ts:158 still checks confirmAlpha > 0.01)
+    let mockedBannerVisible = true;
+    let mockedConfirmText = '';
+    let mockedConfirmAlpha = 0.5;
+    const flowWithMutableView = s.onboardingFlow as unknown as {
+      getViewState: (
+        input: unknown,
+        out?: Record<string, unknown>,
+      ) => Record<string, unknown>;
+    };
+    const viewSpy = vi.spyOn(flowWithMutableView, 'getViewState').mockImplementation((_input, out) => {
+      const target = out ?? {};
+      target.active = true;
+      target.bannerVisible = mockedBannerVisible;
+      target.step = 'pick_card';
+      target.cueTarget = mockedBannerVisible ? 'upgrade_cards' : 'none';
+      target.promptText = mockedBannerVisible ? '选一张强化卡继续' : '';
+      target.stepTag = mockedBannerVisible ? '3/3' : '';
+      target.confirmText = mockedConfirmText;
+      target.confirmAlpha = mockedConfirmAlpha;
+      target.pulseAlpha = 0;
+      target.aimGuideOffset = 0;
+      return target;
+    });
+
+    s.renderOverlays();
+    const clearsEdgeStart = s.overlayGfx.clearCalls;
+    mockedConfirmAlpha = 0.05; // still > 0.01 with bannerVisible=true -> 0 redraws
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsEdgeStart);
+
+    mockedConfirmAlpha = 0.005; // crosses <= 0.01 -> MUST redraw exactly 1 time for renderer parity!
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsEdgeStart + 1);
+
+    // Standalone confirmation toast (bannerVisible=false, confirmText non-empty) STILL animates fade-out redraws
+    mockedBannerVisible = false;
+    mockedConfirmText = '✓ 新手引导完成';
+    mockedConfirmAlpha = 1.0;
+    s.renderOverlays();
+    const clearsStandaloneStart = s.overlayGfx.clearCalls;
+    mockedConfirmAlpha = 0.5;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsStandaloneStart + 1);
+    mockedConfirmAlpha = 0.1;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsStandaloneStart + 2);
+
+    viewSpy.mockRestore();
+    s.events.emit('shutdown');
   });
 
   it('43. [Cold-Boot Road Hint Pill] Frame-0 mobile/desktop deferred Step 1 shows onboardingRoadHintLabel with zero duplicate banner, hides immediately on banner expiry / Step 1 completion / modals / veteran / dev query modes', () => {
@@ -18086,6 +18219,617 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(rs.pointerDownRight, 'desktop OOB LMB pointerdown MUST clear stale pointerDownRight').toBe(false);
     } finally {
       rs.events.emit('shutdown');
+    }
+  });
+
+  it('63. [Wave-32L] AUDIO_PILL RMB BGM toggle resets leaked manualCoolHoldMs immediately (both standalone and LMB+RMB chord keepLiveDesktopAim)', () => {
+    type AudioPillRmbAccess = SceneTestAccess & {
+      suppressRightCoolUntilRelease: boolean;
+      musicEnabled: boolean;
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        manualCoolHoldMs: number;
+      };
+    };
+
+    const makeMouseBtnPointer = (
+      x: number,
+      y: number,
+      button: 0 | 2,
+      leftDown: boolean,
+      rightDown: boolean,
+      id = 0,
+    ): PointerStub => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      event: { pointerId: id, pointerType: 'mouse' },
+      isDown: leftDown || rightDown,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+
+    const armThermalRescue = (scene: AshtideScene, s: AudioPillRmbAccess): void => {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.ashers.length = 0;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    };
+
+    const stepCoolHold = (
+      scene: AshtideScene,
+      s: AudioPillRmbAccess,
+      startMs: number,
+      dts: ReadonlyArray<number>,
+    ): number => {
+      let t = startMs;
+      for (const dt of dts) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      return t;
+    };
+
+    // 1. Standalone RMB cool hold (180ms < 250ms threshold) -> RMB click AUDIO_PILL (404, 933)
+    //    toggles BGM mute, clears pointerDownRight, AND resets manualCoolHoldMs to 0 immediately
+    //    so a subsequent 100ms Space cool hold cannot falsely trigger thermal rescue dismissal.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as AudioPillRmbAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        const musicBefore = s.musicEnabled;
+        s.input.emit('pointerdown', makeMouseBtnPointer(404, 933, 2, false, true, 0));
+        expect(s.musicEnabled, 'AUDIO_PILL RMB click MUST toggle BGM mute').toBe(!musicBefore);
+        expect(s.pointerDownRight, 'AUDIO_PILL RMB click MUST clear pointerDownRight').toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(s.pillPointerCaptured).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'AUDIO_PILL RMB click MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        // Engage Space on the same frame for only 100ms (< 250ms): MUST NOT falsely resolve rescue
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Space cool hold after AUDIO_PILL RMB click MUST keep thermal rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        // +150ms (250ms total fresh Space hold) genuinely resolves thermal rescue
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+150ms (250ms total fresh Space hold) MUST resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // 2. LMB+RMB chord (keepLiveDesktopAim === true): RMB click AUDIO_PILL (404, 933) preserves
+    //    live desktop LMB aim/firing while still clearing pointerDownRight and resetting manualCoolHoldMs to 0.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as AudioPillRmbAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        // Hold LMB on highway, then chord RMB on highway to accumulate 180ms cool hold
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 0, true, false, 0));
+        expect(s.touchTracker.isAimPointerActive()).toBe(true);
+        expect(s.pointerDownLeft).toBe(true);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, true, true, 0));
+        expect(s.touchTracker.isAimPointerActive()).toBe(true);
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.pointerDownRight).toBe(true);
+        expect(s.computeHoldFire()).toBe(false);
+
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // While LMB stays held, press RMB on AUDIO_PILL (404, 933) -> keepLiveDesktopAim === true
+        const musicBeforeChord = s.musicEnabled;
+        s.input.emit('pointerdown', makeMouseBtnPointer(404, 933, 2, true, true, 0));
+        expect(s.musicEnabled, 'chorded AUDIO_PILL RMB click MUST toggle BGM mute').toBe(
+          !musicBeforeChord,
+        );
+        expect(
+          s.touchTracker.isAimPointerActive(),
+          'chorded AUDIO_PILL RMB click MUST preserve live desktop aim pointer',
+        ).toBe(true);
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.pillPointerCaptured).toBe(false);
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(s.computeHoldFire(), 'clearing RMB cool during LMB chord unlocks live fire').toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'chorded AUDIO_PILL RMB click MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        // Engage Touch Cool Pad on the same frame for 100ms (with no intermediate pointerup):
+        // MUST NOT falsely resolve rescue (180+100 would fail), while +150ms (250ms fresh hold) resolves.
+        const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        s.input.emit('pointerdown', makePointer(91, coolX, coolY, true, true, 91));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Touch Cool Pad hold after chorded AUDIO_PILL RMB click MUST keep rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+150ms (250ms total fresh Touch Cool Pad hold) MUST resolve thermal rescue',
+        ).toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
+
+  it('64. [Audit cd9072b4 P1 & P2-1] bottom-bar chorded LMB preserves active highway RMB cooling, [M] RMB resets cool-hold, and active-aim desktop cancel clears suppressRightCoolUntilRelease', () => {
+    type Audit63Access = SceneTestAccess & {
+      activePointerIds: Set<number>;
+      pillPointerCaptured: boolean;
+      pointerDownLeft: boolean;
+      pointerDownRight: boolean;
+      suppressRightCoolUntilRelease: boolean;
+      aimX: number;
+      aimY: number;
+    };
+    const makeMouseBtnPointer = (
+      x: number,
+      y: number,
+      button: number,
+      leftDown: boolean,
+      rightDown: boolean,
+      id = 0,
+    ): PointerStub => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown: leftDown || rightDown,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+
+    // Part A (P1): Holding highway RMB + chorded LMB click on bottom-bar throttle [-] (269, 933) or gap (160, 933)
+    // MUST keep pointerDownRight=true & suppressRightCoolUntilRelease=false through LMB release & highway move
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as Audit63Access;
+    try {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.ashers.length = 0;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+
+      // Press highway RMB -> active manual cooling
+      s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+
+      // Chorded LMB click on bottom-bar throttle [-] (269, 933) while RMB remains held
+      s.input.emit('pointerdown', makeMouseBtnPointer(269, 933, 0, true, true, 0));
+      expect(
+        s.pointerDownRight,
+        'bottom-bar throttle [-] chorded LMB MUST NOT kill active highway RMB manual cooling',
+      ).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+
+      s.input.emit('pointerup', makeMouseBtnPointer(269, 933, 0, false, true, 0));
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      // Chorded LMB click on bottom-bar gap (160, 933) while RMB remains held
+      s.input.emit('pointerdown', makeMouseBtnPointer(160, 933, 0, true, true, 0));
+      expect(
+        s.pointerDownRight,
+        'bottom-bar gap chorded LMB MUST NOT kill active highway RMB manual cooling',
+      ).toBe(true);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+      s.input.emit('pointerup', makeMouseBtnPointer(160, 933, 0, false, true, 0));
+      s.input.emit('pointermove', makeMouseBtnPointer(310, 380, 2, false, true, 0));
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.aimX).toBe(310);
+      expect(s.aimY).toBe(380);
+
+      // Release RMB -> clean teardown & flush queued throttle [-] delta from Part A
+      s.input.emit('pointerup', makeMouseBtnPointer(310, 380, 2, false, false, 0));
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.suppressRightCoolUntilRelease).toBe(false);
+      scene.update(80, 30);
+      expect(s.sim.turret.throttleTier).toBe(1);
+    } finally {
+      s.events.emit('shutdown');
+    }
+
+    // Part A2 (P1 companion hygiene): RMB click on [M] pill (411, 933) immediately resets partial manualCoolHoldMs
+    const mPillScene = new AshtideScene();
+    mPillScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    mPillScene.create();
+    const ms = mPillScene as unknown as Audit63Access;
+    try {
+      ms.bannerTimerMs = 0;
+      ms.sim.phase = 'combat';
+      ms.sim.tide = 2;
+      ms.sim.ashers.length = 0;
+      ms.sim.turret.throttleTier = 2;
+      ms.sim.turret.heat = ms.sim.turret.spec.maxHeat * 0.92;
+      ms.sim.turret.overheated = false;
+      mPillScene.update(50, 50);
+      expect(ms.onboardingFlow.isThermalRescueActive()).toBe(true);
+      ms.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        ms.sim.ashers.length = 0;
+        ms.sim.turret.heat = ms.sim.turret.spec.maxHeat * 0.85;
+        ms.sim.turret.overheated = false;
+        mPillScene.update(t, dt);
+        t += dt;
+      }
+      expect(ms.onboardingFlow.isThermalRescueActive()).toBe(true);
+      expect((ms.onboardingFlow as unknown as { manualCoolHoldMs: number }).manualCoolHoldMs).toBeGreaterThanOrEqual(
+        180,
+      );
+      // Right-click [M] pill suppresses RMB cooling -> partial 180ms cool hold MUST reset immediately
+      ms.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 2, false, true, 0));
+      expect(ms.pointerDownRight).toBe(false);
+      expect(ms.suppressRightCoolUntilRelease).toBe(true);
+      expect(
+        (ms.onboardingFlow as unknown as { manualCoolHoldMs: number }).manualCoolHoldMs,
+        '[M] pill RMB suppression MUST immediately reset partial manualCoolHoldMs before pointerup',
+      ).toBe(0);
+      ms.input.emit('pointerup', makeMouseBtnPointer(411, 933, 2, false, false, 0));
+      // Re-hold highway RMB for 100ms (< 250ms): MUST stay active (not 180+100=280ms)
+      ms.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      for (const dt of [50, 50]) {
+        ms.sim.ashers.length = 0;
+        ms.sim.turret.heat = ms.sim.turret.spec.maxHeat * 0.85;
+        ms.sim.turret.overheated = false;
+        mPillScene.update(t, dt);
+        t += dt;
+      }
+      expect(ms.onboardingFlow.isThermalRescueActive()).toBe(true);
+      ms.input.emit('pointerup', makeMouseBtnPointer(270, 420, 2, false, false, 0));
+    } finally {
+      ms.events.emit('shutdown');
+    }
+
+    // Part B (P2-1): Desktop RMB on [M] pill followed by active touch aim finger, then desktop
+    // pointercancel / window.pointercancel MUST clear BOTH pointerDownRight AND suppressRightCoolUntilRelease
+    for (const cancelVia of ['phaser', 'window'] as const) {
+      const cancelScene = new AshtideScene();
+      cancelScene.create();
+      const cs = cancelScene as unknown as Audit63Access;
+      try {
+        cs.bannerTimerMs = 0;
+        cs.sim.phase = 'combat';
+        // 1. Desktop RMB on [M] pill sets suppressRightCoolUntilRelease=true & registers activePointerId=61
+        cs.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 2, false, true, 61));
+        expect(cs.suppressRightCoolUntilRelease).toBe(true);
+        // 2. Touch aim finger (id=71) becomes active while desktop pointer 61 is still down
+        cs.input.emit('pointerdown', makePointer(71, 270, 460, true, true, 71));
+        expect(cs.touchTracker.isAimPointerActive()).toBe(true);
+        expect(cs.suppressRightCoolUntilRelease).toBe(true);
+        // 3. Cancel desktop pointer 61 while touch aim stays active
+        if (cancelVia === 'phaser') {
+          cs.input.emit('pointercancel', makeMouseBtnPointer(411, 933, 2, false, false, 61));
+        } else {
+          emitWindowEvent('pointercancel', { pointerId: 61, pointerType: 'mouse' });
+        }
+        expect(cs.touchTracker.isAimPointerActive()).toBe(true);
+        expect(cs.pointerDownRight).toBe(false);
+        expect(
+          cs.suppressRightCoolUntilRelease,
+          `desktop ${cancelVia} pointercancel during active touch aim MUST clear suppressRightCoolUntilRelease`,
+        ).toBe(false);
+      } finally {
+        cs.events.emit('shutdown');
+      }
+    }
+  });
+
+  it('65. [Wave-32M] openArmory and BottomBar MMB pointerDownRight-clear reset leaked manualCoolHoldMs immediately while protecting concurrent Space/Touch Cool Pad holds', () => {
+    type Wave32MAccess = SceneTestAccess & {
+      suppressRightCoolUntilRelease: boolean;
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        manualCoolHoldMs: number;
+      };
+    };
+
+    const makeMouseBtnPointer = (
+      x: number,
+      y: number,
+      button: 0 | 1 | 2,
+      leftDown: boolean,
+      rightDown: boolean,
+      id = 0,
+    ): PointerStub => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      event: { pointerId: id, pointerType: 'mouse' },
+      isDown: leftDown || rightDown || button === 1,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+
+    const armThermalRescue = (scene: AshtideScene, s: Wave32MAccess): void => {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.ashers.length = 0;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    };
+
+    const stepCoolHold = (
+      scene: AshtideScene,
+      s: Wave32MAccess,
+      startMs: number,
+      dts: ReadonlyArray<number>,
+    ): number => {
+      let t = startMs;
+      for (const dt of dts) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      return t;
+    };
+
+    // (a) Mid-run openArmory() during active RMB 180ms cool hold resets manualCoolHoldMs to 0 immediately;
+    //     resuming combat and holding Space for 100ms MUST NOT falsely resolve Thermal Rescue,
+    //     while a fresh 250ms continuous Space hold resolves it cleanly.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        s.openArmory(0);
+        expect(s.armoryOpen).toBe(true);
+        expect(s.pointerDownRight).toBe(false);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'openArmory() MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        // Close Armory via Esc back to combat and verify 100ms Space does NOT stack leaked 180ms
+        scene.update(t, 50);
+        t += 50;
+        s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+        expect(s.armoryOpen).toBe(false);
+        expect(s.sim.phase).toBe('combat');
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBe(0);
+
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Space cool hold after closing mid-run Armory MUST keep thermal rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        // +150ms (250ms total continuous fresh Space hold >= 250ms) genuinely resolves thermal rescue
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '250ms fresh Space cool hold after closing Armory MUST resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // (b) BottomBar MMB press (button=1 while RMB stays held) triggers isInBottomBarBand pointerDownRight = false
+    //     -> MUST immediately reset manualCoolHoldMs to 0 so a 100ms Space hold cannot falsely dismiss Thermal Rescue
+    //     (chorded LMB preservation is verified independently in Test #64 Part A).
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // Press MMB in empty BottomBar band (120, 933) while rightButtonDown() === true
+        s.input.emit('pointerdown', makeMouseBtnPointer(120, 933, 1, false, true, 0));
+        expect(
+          s.pointerDownRight,
+          'BottomBar MMB while RMB held MUST clear pointerDownRight',
+        ).toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(s.pillPointerCaptured).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'BottomBar MMB clearing pointerDownRight MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Space hold after BottomBar MMB clear MUST keep thermal rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+150ms (250ms fresh Space hold) after BottomBar MMB clear MUST resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // (c1) Counterexample protection (Space): when Space is held concurrently with RMB for 180ms,
+    //      BottomBar MMB clearing pointerDownRight MUST preserve manualCoolHoldMs (resetManualCoolHoldIfReleased guard).
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // BottomBar MMB click clears pointerDownRight, but Space remains held -> MUST NOT wipe 180ms progress!
+        s.input.emit('pointerdown', makeMouseBtnPointer(120, 933, 1, false, true, 0));
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'BottomBar MMB clearing pointerDownRight while Space is held MUST preserve accumulated manualCoolHoldMs',
+        ).toBeCloseTo(180, 3);
+
+        // +70ms more continuous Space hold reaches 250ms and resolves Thermal Rescue smoothly
+        t = stepCoolHold(scene, s, t, [50, 20]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+70ms uninterrupted Space hold after BottomBar clear MUST reach 250ms and resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // (c2) Counterexample protection (Touch Cool Pad): when Touch Cool Pad holds cooling for 180ms,
+    //      a second finger touching BottomBar (120, 933) or a stray mouse press MUST NOT wipe active cool hold.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        s.input.emit('pointerdown', makePointer(91, coolX, coolY, true, true, 91));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // Finger #2 touches BottomBar band AND stray mouse clicks BottomBar while Cool Pad is held
+        s.input.emit('pointerdown', makePointer(92, 120, 933, true, true, 92));
+        s.input.emit('pointerdown', makeMouseBtnPointer(120, 933, 1, false, true, 0));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'BottomBar touch/mouse while Touch Cool Pad is held MUST preserve accumulated manualCoolHoldMs',
+        ).toBeCloseTo(180, 3);
+
+        t = stepCoolHold(scene, s, t, [50, 20]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+70ms uninterrupted Touch Cool Pad hold MUST reach 250ms and resolve thermal rescue',
+        ).toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
     }
   });
 });

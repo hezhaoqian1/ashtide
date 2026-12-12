@@ -223,19 +223,33 @@ export interface GitProvenanceMetadata {
   readonly qaHarnessDirty: boolean | null;
 }
 
+const STRIPPED_GIT_ENV_KEYS = new Set<string>([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_QUARANTINE_PATH',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+]);
+
 function runGitCapture(
   projectRoot: string,
   args: readonly string[],
   preserveLeadingWhitespace = false,
 ): string | null {
   try {
-    // [R26-2.1] Strip ambient git-hook env vars so running inside pre-commit/pre-push hooks
-    // never redirects provenance probes away from projectRoot.
-    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete cleanEnv['GIT_DIR'];
-    delete cleanEnv['GIT_WORK_TREE'];
-    delete cleanEnv['GIT_INDEX_FILE'];
-    delete cleanEnv['GIT_COMMON_DIR'];
+    // [R26-2.1][R74-3] Strip ambient git-hook/repo env vars case-insensitively so running inside
+    // pre-commit/pre-push hooks or Windows mixed-case environments never redirects provenance probes.
+    const cleanEnv: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined || STRIPPED_GIT_ENV_KEYS.has(key.toUpperCase())) {
+        continue;
+      }
+      cleanEnv[key] = value;
+    }
     const res = spawnSync('git', args, {
       cwd: projectRoot,
       env: cleanEnv,
@@ -253,10 +267,11 @@ function runGitCapture(
 }
 
 /**
- * [C3-1 / R38-4 / R38-6 / R49-7] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
+ * [C3-1 / R38-4 / R38-6 / R49-7 / R70-1] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness
  * provenance (`qaHarnessTreeHash` / `qaHarnessDirty`) in 4 git spawns (down from 9) so QA-only commits
- * never make identical `src/` builds appear to be different game commits, `tsconfig.json` changes are tracked
- * as game provenance, non-ASCII paths are unquoted via `-c core.quotepath=false`, and missing `src/` yields null.
+ * never make identical `src/` builds appear to be different game commits, `tsconfig.json` and `tools/release/`
+ * Phaser Slim runtime changes are tracked as game provenance, non-ASCII paths are unquoted via
+ * `-c core.quotepath=false`, and missing `src/` yields null.
  */
 export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   const rev = runGitCapture(projectRoot, ['rev-parse', '--short', 'HEAD']);
@@ -274,6 +289,7 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
     'package-lock.json',
     'vite.config.ts',
     'tsconfig.json',
+    'tools/release',
   ]);
   const gameEntries = new Map<string, { readonly type: string; readonly sha: string }>();
   if (gameLsTreeRaw !== null && gameLsTreeRaw.length > 0) {
@@ -302,6 +318,10 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
       if (entry && entry.type === 'blob') {
         gameHashParts.push(entry.sha.slice(0, 8));
       }
+    }
+    const releaseEntry = gameEntries.get('tools/release');
+    if (releaseEntry && releaseEntry.type === 'tree') {
+      gameHashParts.push(releaseEntry.sha.slice(0, 8));
     }
     gameTreeHash = gameHashParts.join('-');
   }
@@ -361,6 +381,7 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
       'package-lock.json',
       'vite.config.ts',
       'tsconfig.json',
+      'tools/release/',
       'tools/playtest/',
       ':(exclude)tools/playtest/screens',
     ],
@@ -394,7 +415,9 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
           normalized === 'package.json' ||
           normalized === 'package-lock.json' ||
           normalized === 'vite.config.ts' ||
-          normalized === 'tsconfig.json'
+          normalized === 'tsconfig.json' ||
+          normalized === 'tools/release' ||
+          normalized.startsWith('tools/release/')
         ) {
           gameDirty = true;
         }

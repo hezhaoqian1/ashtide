@@ -279,8 +279,8 @@ describe('[Commit #89L / R61] Endless Boss Tides (T25 / T30 / T35 / T40+) Tidebr
       const { boss } = advanceUntilBossEngaged(state);
       expect(state.tide).toBe(25);
       expect(boss.tidebringerId).toBe('tidebringer-ironspine');
-      expect(boss.maxHp).toBe(7351);
-      expect(boss.maxShield).toBe(Math.round(7351 * 0.28));
+      expect(boss.maxHp).toBe(8160);
+      expect(boss.maxShield).toBe(Math.round(8160 * 0.28));
 
       const p2Res = fireBossIntoPhase(state, boss, 2);
       expect(boss.formIndex).toBe(2);
@@ -292,7 +292,7 @@ describe('[Commit #89L / R61] Endless Boss Tides (T25 / T30 / T35 / T40+) Tidebr
       const p3Res = fireBossIntoPhase(state, boss, 3);
       expect(boss.formIndex).toBe(3);
       expect(p3Res.phaseEvents.some((e) => e.toForm === 3)).toBe(true);
-      expect(boss.maxShield).toBe(Math.round(7351 * 0.14));
+      expect(boss.maxShield).toBe(Math.round(8160 * 0.14));
       expect(boss.chargeInterruptThresholdRatio).toBe(0.06);
     }
 
@@ -308,7 +308,7 @@ describe('[Commit #89L / R61] Endless Boss Tides (T25 / T30 / T35 / T40+) Tidebr
       const { boss, events: introEvs } = advanceUntilBossEngaged(state);
       expect(state.tide).toBe(30);
       expect(boss.tidebringerId).toBe('tidebringer-veilcaster');
-      expect(boss.maxHp).toBe(11348);
+      expect(boss.maxHp).toBe(11865);
       expect(boss.activeTetherCount).toBe(2);
       expect(
         introEvs.some(
@@ -323,13 +323,13 @@ describe('[Commit #89L / R61] Endless Boss Tides (T25 / T30 / T35 / T40+) Tidebr
       const p2Res = fireBossIntoPhase(state, boss, 2);
       expect(boss.formIndex).toBe(2);
       expect(p2Res.phaseEvents.some((e) => e.toForm === 2)).toBe(true);
-      expect(boss.maxShield).toBe(Math.round(11348 * 0.1));
+      expect(boss.maxShield).toBe(Math.round(11865 * 0.1));
       expect(state.ashers.some((a) => !a.isBoss && a.kind === 'ember-spitter')).toBe(true);
 
       const p3Res = fireBossIntoPhase(state, boss, 3);
       expect(boss.formIndex).toBe(3);
       expect(p3Res.phaseEvents.some((e) => e.toForm === 3)).toBe(true);
-      expect(boss.maxShield).toBe(Math.round(11348 * 0.08));
+      expect(boss.maxShield).toBe(Math.round(11865 * 0.08));
       expect(state.ashers.some((a) => !a.isBoss && a.kind === 'cinder-dart')).toBe(true);
     }
 
@@ -345,13 +345,13 @@ describe('[Commit #89L / R61] Endless Boss Tides (T25 / T30 / T35 / T40+) Tidebr
       const { boss } = advanceUntilBossEngaged(state);
       expect(state.tide).toBe(35);
       expect(boss.tidebringerId).toBe('tidebringer-breachfang');
-      expect(boss.maxHp).toBe(16565);
+      expect(boss.maxHp).toBe(16940);
       expect(state.ashers.some((a) => !a.isBoss && a.kind === 'cinder-dart')).toBe(true);
 
       const p2Res = fireBossIntoPhase(state, boss, 2);
       expect(boss.formIndex).toBe(2);
       expect(p2Res.phaseEvents.some((e) => e.toForm === 2)).toBe(true);
-      expect(boss.maxShield).toBe(Math.round(16565 * 0.05));
+      expect(boss.maxShield).toBe(Math.round(16940 * 0.05));
       const skitters = state.ashers.filter((a) => !a.isBoss && a.kind === 'flare-skitter');
       expect(skitters.length).toBeGreaterThanOrEqual(2);
       expect(skitters[0]!.maxHp).toBe(makeDataAsherSpec('flare-skitter', getTideHpScale(35)).maxHp);
@@ -359,7 +359,7 @@ describe('[Commit #89L / R61] Endless Boss Tides (T25 / T30 / T35 / T40+) Tidebr
       const p3Res = fireBossIntoPhase(state, boss, 3);
       expect(boss.formIndex).toBe(3);
       expect(p3Res.phaseEvents.some((e) => e.toForm === 3)).toBe(true);
-      expect(boss.maxShield).toBe(Math.round(16565 * 0.08));
+      expect(boss.maxShield).toBe(Math.round(16940 * 0.08));
       expect(boss.chargeInterruptThresholdRatio).toBe(0.07);
     }
 

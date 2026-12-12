@@ -658,8 +658,9 @@ function evaluateCardEligibility(
   if (state.ownedConflictBlockedIds.has(card.id)) {
     return false;
   }
-  if (policy.conflictsWithCardIds !== undefined) {
-    for (const conflictId of policy.conflictsWithCardIds) {
+  const ownConflicts = policy.conflictsWithCardIds;
+  if (ownConflicts !== undefined) {
+    for (const conflictId of ownConflicts) {
       if (conflictId !== card.id && state.ownedIds.has(conflictId)) {
         return false;
       }

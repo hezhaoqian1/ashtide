@@ -3,6 +3,7 @@ import {
   DEFAULT_ASHER_SPEC,
   ROAD_LEFT,
   ROAD_RIGHT,
+  createDefaultExpansionCardModifiers,
   createSimState,
   hashSimState,
   stepSim,
@@ -304,5 +305,297 @@ describe('simulation determinism and state hashing', () => {
     expect(hashSimState(nanBulkhead)).not.toBe(hashSimState(posInfBulkhead));
     expect(hashSimState(posInfBulkhead)).not.toBe(hashSimState(negInfBulkhead));
     expect(hashSimState(nanBulkhead)).not.toBe(hashSimState(negInfBulkhead));
+  });
+});
+
+function makeNanFromBits(highUint32: number, lowUint32: number): number {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setUint32(0, lowUint32, true);
+  view.setUint32(4, highUint32, true);
+  return view.getFloat64(0, true);
+}
+
+describe('Wave-8 hashSimState hardening', () => {
+  it('canonicalizes distinct NaN payloads and signs to identical deterministic hashes', () => {
+    const negQuietNan = makeNanFromBits(0xfff80000, 0x00000000);
+    const payloadNan = makeNanFromBits(0x7ff80000, 0x00000001);
+    const canonicalNan = Number.NaN;
+
+    expect(Number.isNaN(negQuietNan)).toBe(true);
+    expect(Number.isNaN(payloadNan)).toBe(true);
+
+    const healthy = createSimState(301);
+    const stateNegNan = structuredClone(healthy);
+    const statePayloadNan = structuredClone(healthy);
+    const stateCanonicalNan = structuredClone(healthy);
+
+    stateNegNan.turret.heat = negQuietNan;
+    statePayloadNan.turret.heat = payloadNan;
+    stateCanonicalNan.turret.heat = canonicalNan;
+
+    const hashNeg = hashSimState(stateNegNan);
+    const hashPayload = hashSimState(statePayloadNan);
+    const hashCanonical = hashSimState(stateCanonicalNan);
+
+    expect(hashNeg).toBe(hashPayload);
+    expect(hashPayload).toBe(hashCanonical);
+    expect(hashCanonical).not.toBe(hashSimState(healthy));
+  });
+
+  it('detects NaN and unexpected negative values in conditional guards without drifting healthy states', () => {
+    const base = createSimState(302);
+    const midX = (ROAD_LEFT + ROAD_RIGHT) / 2;
+    for (let t = 0; t < 300 && (base.ashers.length === 0 || base.projectiles.length === 0); t += 1) {
+      stepSim(base, { aimX: midX, aimY: 240, holdFire: true });
+    }
+    expect(base.ashers.length).toBeGreaterThan(0);
+    expect(base.projectiles.length).toBeGreaterThan(0);
+
+    base.expansionMods ??= createDefaultExpansionCardModifiers();
+    const healthyHash = hashSimState(base);
+
+    // Explicit healthy defaults (0 / -1) must keep zero golden-hash drift
+    const healthyExplicit = structuredClone(base);
+    const emHealthy = healthyExplicit.expansionMods!;
+    emHealthy.aegisMaxShieldForgedPerTide = 0;
+    emHealthy.aegisForgedInTide = 0;
+    emHealthy.bulwarkRebuiltInTide = 0;
+    healthyExplicit.projectiles[0]!.emberPlantsCount = 0;
+    healthyExplicit.projectiles[0]!.emberVolleyId = 0;
+    healthyExplicit.ashers[0]!.lastPainShackleTransferTick = -1;
+    healthyExplicit.ashers[0]!.lastPainShackleSourceTick = -1;
+    expect(hashSimState(healthyExplicit)).toBe(healthyHash);
+
+    // Each guarded field corrupted with NaN, ±Infinity, -1, or < -1 must stay distinct from healthyHash
+    // and pairwise distinct from valid values (e.g., 0 vs NaN, NaN vs ±Infinity), while different NaN
+    // bit payloads still canonicalize to the exact same hash.
+    const negPayloadNan = makeNanFromBits(0xfff80000, 0x00000001);
+    const customPayloadNan = makeNanFromBits(0x7ff8abcd, 0x12345678);
+    expect(Number.isNaN(negPayloadNan)).toBe(true);
+    expect(Number.isNaN(customPayloadNan)).toBe(true);
+
+    const expansionGuardKeys = [
+      'aegisMaxShieldForgedPerTide',
+      'aegisForgedInTide',
+      'bulwarkRebuiltInTide',
+    ] as const;
+    for (const key of expansionGuardKeys) {
+      const seen = new Set<string>([healthyHash]);
+      for (const value of [-1, 1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const mutated = structuredClone(base);
+        mutated.expansionMods![key] = value;
+        const hash = hashSimState(mutated);
+        expect(seen.has(hash), `${key}=${String(value)} must be distinct`).toBe(false);
+        seen.add(hash);
+      }
+      const nanA = structuredClone(base);
+      const nanB = structuredClone(base);
+      nanA.expansionMods![key] = negPayloadNan;
+      nanB.expansionMods![key] = customPayloadNan;
+      expect(hashSimState(nanA), `${key} NaN payload canonicalization`).toBe(hashSimState(nanB));
+    }
+
+    const projectileGuardKeys = ['emberPlantsCount', 'emberVolleyId'] as const;
+    for (const key of projectileGuardKeys) {
+      const seen = new Set<string>([healthyHash]);
+      for (const value of [-1, 1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const mutated = structuredClone(base);
+        mutated.projectiles[0]![key] = value;
+        const hash = hashSimState(mutated);
+        expect(seen.has(hash), `${key}=${String(value)} must be distinct`).toBe(false);
+        seen.add(hash);
+      }
+      const nanA = structuredClone(base);
+      const nanB = structuredClone(base);
+      nanA.projectiles[0]![key] = negPayloadNan;
+      nanB.projectiles[0]![key] = customPayloadNan;
+      expect(hashSimState(nanA), `${key} NaN payload canonicalization`).toBe(hashSimState(nanB));
+    }
+
+    const asherGuardKeys = [
+      'lastPainShackleTransferTick',
+      'lastPainShackleSourceTick',
+    ] as const;
+    for (const key of asherGuardKeys) {
+      const seen = new Set<string>([healthyHash]);
+      for (const value of [
+        0,
+        -2,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        const mutated = structuredClone(base);
+        mutated.ashers[0]![key] = value;
+        const hash = hashSimState(mutated);
+        expect(seen.has(hash), `${key}=${String(value)} must be distinct`).toBe(false);
+        seen.add(hash);
+      }
+      const nanA = structuredClone(base);
+      const nanB = structuredClone(base);
+      nanA.ashers[0]![key] = negPayloadNan;
+      nanB.ashers[0]![key] = customPayloadNan;
+      expect(hashSimState(nanA), `${key} NaN payload canonicalization`).toBe(hashSimState(nanB));
+    }
+  });
+
+  it('handles undefined summary, ownedTuningCounts, and laneX safely with zero drift against null/empty defaults', () => {
+    const base = createSimState(303);
+    expect(base.summary).toBeNull();
+    expect(base.tideState.pendingSpawns.length).toBeGreaterThan(0);
+
+    const baseHash = hashSimState(base);
+
+    // summary: undefined must not throw and must match summary: null
+    const stateSummaryUndef = structuredClone(base);
+    Reflect.set(stateSummaryUndef, 'summary', undefined);
+    expect(() => hashSimState(stateSummaryUndef)).not.toThrow();
+    expect(hashSimState(stateSummaryUndef)).toBe(baseHash);
+
+    // ownedTuningCounts: undefined or null must not throw and must match empty {}
+    const stateTuningUndef = structuredClone(base);
+    Reflect.set(stateTuningUndef, 'ownedTuningCounts', undefined);
+    expect(() => hashSimState(stateTuningUndef)).not.toThrow();
+    expect(hashSimState(stateTuningUndef)).toBe(baseHash);
+
+    const stateTuningNull = structuredClone(base);
+    Reflect.set(stateTuningNull, 'ownedTuningCounts', null);
+    expect(() => hashSimState(stateTuningNull)).not.toThrow();
+    expect(hashSimState(stateTuningNull)).toBe(baseHash);
+
+    // expansionMods: null must not throw and must match undefined / default ExpansionCardModifiers
+    const stateExpansionNull = structuredClone(base);
+    Reflect.set(stateExpansionNull, 'expansionMods', null);
+    expect(() => hashSimState(stateExpansionNull)).not.toThrow();
+    expect(hashSimState(stateExpansionNull)).toBe(baseHash);
+    const stateExpansionUndef = structuredClone(base);
+    Reflect.set(stateExpansionUndef, 'expansionMods', undefined);
+    expect(hashSimState(stateExpansionNull)).toBe(hashSimState(stateExpansionUndef));
+
+    // ownedTuningCounts sorting remains deterministic regardless of key insertion order
+    const stateTuningOrderA = structuredClone(base);
+    stateTuningOrderA.ownedTuningCounts = { beta: 2, alpha: 1 };
+    const stateTuningOrderB = structuredClone(base);
+    stateTuningOrderB.ownedTuningCounts = { alpha: 1, beta: 2 };
+    expect(hashSimState(stateTuningOrderA)).toBe(hashSimState(stateTuningOrderB));
+    expect(hashSimState(stateTuningOrderA)).not.toBe(baseHash);
+
+    // laneX: undefined must not throw and must match laneX: null
+    const stateLaneNull = structuredClone(base);
+    stateLaneNull.tideState.pendingSpawns[0] = {
+      ...stateLaneNull.tideState.pendingSpawns[0]!,
+      laneX: null,
+    };
+    const stateLaneUndef = structuredClone(stateLaneNull);
+    const pendingClone = { ...stateLaneUndef.tideState.pendingSpawns[0]! };
+    Reflect.set(pendingClone, 'laneX', undefined);
+    stateLaneUndef.tideState.pendingSpawns[0] = pendingClone;
+    expect(() => hashSimState(stateLaneUndef)).not.toThrow();
+    expect(hashSimState(stateLaneUndef)).toBe(hashSimState(stateLaneNull));
+
+    // Optional/legacy missing arrays match empty arrays without throwing
+    const stateMissingArrays = structuredClone(base);
+    Reflect.set(stateMissingArrays, 'burnZones', undefined);
+    Reflect.set(stateMissingArrays, 'deployables', undefined);
+    Reflect.set(stateMissingArrays, 'painShackles', undefined);
+    expect(() => hashSimState(stateMissingArrays)).not.toThrow();
+    expect(hashSimState(stateMissingArrays)).toBe(baseHash);
+  });
+
+  it('distinguishes NaN and ±Infinity from 0 in uint32 fields (tick, rngState) and canonicalizes NaN payloads (Retro P2-7)', () => {
+    const base = createSimState(304);
+    expect(base.tick).toBe(0);
+
+    const negPayloadNan = makeNanFromBits(0xfff80000, 0x00000001);
+    const customPayloadNan = makeNanFromBits(0x7ff8abcd, 0x12345678);
+
+    for (const field of ['tick', 'rngState'] as const) {
+      const zeroState = structuredClone(base);
+      zeroState[field] = 0;
+      const zeroHash = hashSimState(zeroState);
+
+      const seen = new Set<string>([zeroHash]);
+      for (const value of [
+        1,
+        0xffffffff,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        const mutated = structuredClone(zeroState);
+        mutated[field] = value;
+        const hash = hashSimState(mutated);
+        expect(seen.has(hash), `${field}=${String(value)} must be distinct`).toBe(false);
+        seen.add(hash);
+      }
+
+      const nanA = structuredClone(zeroState);
+      const nanB = structuredClone(zeroState);
+      nanA[field] = negPayloadNan;
+      nanB[field] = customPayloadNan;
+      expect(hashSimState(nanA), `${field} NaN payload canonicalization`).toBe(hashSimState(nanB));
+    }
+  });
+
+  it('Wave-13 P1-3: distinguishes fractional, negative, and out-of-range finite numbers in uint32/int32 state fields without folding collisions', () => {
+    const base = createSimState(305);
+    // uint32 fields: tick & rngState
+    for (const field of ['tick', 'rngState'] as const) {
+      const zeroState = structuredClone(base);
+      zeroState[field] = 0;
+      const oneState = structuredClone(base);
+      oneState[field] = 1;
+      const maxU32State = structuredClone(base);
+      maxU32State[field] = 0xffffffff;
+
+      const seen = new Set<string>([
+        hashSimState(zeroState),
+        hashSimState(oneState),
+        hashSimState(maxU32State),
+      ]);
+      expect(seen.size).toBe(3);
+
+      // Fractional (1.5 -> would fold to 1), negative (-1 -> would fold to 0xffffffff),
+      // and >= 2^32 (0x100000000 -> would fold to 0, 0x100000001 -> would fold to 1)
+      for (const value of [1.5, -1, 0x1_0000_0000, 0x1_0000_0001]) {
+        const mutated = structuredClone(zeroState);
+        mutated[field] = value;
+        const hash = hashSimState(mutated);
+        expect(seen.has(hash), `${field}=${String(value)} must not collide with folded uint32`).toBe(
+          false,
+        );
+        seen.add(hash);
+      }
+    }
+
+    // int32 field: kills (and negative boundary -0x80000000 / 0x7fffffff)
+    const killsZero = structuredClone(base);
+    killsZero.kills = 0;
+    const killsOne = structuredClone(base);
+    killsOne.kills = 1;
+    const killsMinI32 = structuredClone(base);
+    killsMinI32.kills = -0x80000000;
+    const killsMaxI32 = structuredClone(base);
+    killsMaxI32.kills = 0x7fffffff;
+
+    const seenInt = new Set<string>([
+      hashSimState(killsZero),
+      hashSimState(killsOne),
+      hashSimState(killsMinI32),
+      hashSimState(killsMaxI32),
+    ]);
+    expect(seenInt.size).toBe(4);
+
+    // 1.5 -> would fold to 1; 0x80000000 -> would fold to -0x80000000;
+    // -0x80000001 -> would fold to 0x7fffffff; 0x100000000 -> would fold to 0
+    for (const value of [1.5, 0x80000000, -0x80000001, 0x1_0000_0000]) {
+      const mutated = structuredClone(killsZero);
+      mutated.kills = value;
+      const hash = hashSimState(mutated);
+      expect(seenInt.has(hash), `kills=${String(value)} must not collide with folded int32`).toBe(
+        false,
+      );
+      seenInt.add(hash);
+    }
   });
 });

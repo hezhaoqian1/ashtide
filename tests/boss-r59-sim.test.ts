@@ -505,14 +505,15 @@ describe('Commit #89H R2 — R59-C2-1 [P1]: Same-Tick Mid-Surge Wall Arrival Sta
     }
   });
 
-  it('(f) snared mid-surge arrival respects effective snare speed (no early snap, clean single slam on true snared arrival tick)', () => {
+  it('(f) snared mid-surge arrival respects effective snare speed with R62-C2-1 >=0.90 surge floor (no early snap, clean single slam on true snared arrival tick)', () => {
     // Ironspine P3: speed=48, mult=2.2 -> surgeVy=105.6 -> 1.76 px/tick unsnared.
-    // With snareSpeedMult=0.25 & kbResist=0.95 -> effMult = 1 - 0.75*(1 - 0.475) = 0.60625 -> 1.067 px/tick!
-    // Starting at y = DEFENSE_LINE_Y - 1.50:
-    //   - Unsnared would reach 820.26 on Tick 1;
-    //   - Snared reaches 819.567 on Tick 1 (MUST NOT snap early!), then reaches 820.634 on Tick 2!
+    // With R62-C2-1 BOSS_SURGE_SNARE_FLOOR_MULT=0.90 during active body ticks (nextSurge > 0):
+    //   snareSpeedMult=0.25 & kbResist=0.95 -> raw effMult=0.60625 floored to 0.90 -> 1.584 px/tick!
+    // Starting at y = DEFENSE_LINE_Y - 1.65:
+    //   - Unsnared would reach 820.11 on Tick 1;
+    //   - Floored snared reaches 819.934 on Tick 1 (MUST NOT snap early!), then crosses 820 on Tick 2!
     const { state, boss } = setupBossPhaseState(5, 3, 59600);
-    boss.y = DEFENSE_LINE_Y - 1.5;
+    boss.y = DEFENSE_LINE_Y - 1.65;
     boss.surgeTicksLeft = 30;
     boss.kbResist = 0.95;
     boss.pressureCooldownTicks = 0;
@@ -521,10 +522,10 @@ describe('Commit #89H R2 — R59-C2-1 [P1]: Same-Tick Mid-Surge Wall Arrival Sta
     boss.snareSpeedMult = 0.25;
     const hpStart = state.hp;
 
-    // Tick 1: snared step is ~1.067px (< 1.50px) -> must stay mid-surge, no early snap, no hit
+    // Tick 1: floored snared step is 1.584px (< 1.65px) -> must stay mid-surge, no early snap, no hit
     const evs1 = stepSim(state, IDLE_INPUT);
     expect(boss.y).toBeLessThan(DEFENSE_LINE_Y);
-    expect(boss.y).toBeCloseTo(DEFENSE_LINE_Y - 1.5 + 1.76 * (1 - 0.75 * (1 - 0.5 * 0.95)), 4);
+    expect(boss.y).toBeCloseTo(DEFENSE_LINE_Y - 1.65 + 1.76 * 0.9, 4);
     expect(boss.surgeTicksLeft).toBe(29);
     expect(boss.kbResist).toBeCloseTo(0.95, 6);
     expect(evs1.filter((e) => e.type === 'turret_hit' && e.targetId === boss.id).length).toBe(0);
@@ -545,7 +546,7 @@ describe('Commit #89H R2 — R59-C2-1 [P1]: Same-Tick Mid-Surge Wall Arrival Sta
     // Also verify quenchSlow & slagBleedSlow slow timers match engine.ts (no early snap on Tick 1, clean slam on Tick 2)
     for (const slowMode of ['quench', 'slag'] as const) {
       const { state: sSlow, boss: bSlow } = setupBossPhaseState(5, 3, slowMode === 'quench' ? 59601 : 59602);
-      bSlow.y = DEFENSE_LINE_Y - 1.5;
+      bSlow.y = DEFENSE_LINE_Y - 1.65;
       bSlow.surgeTicksLeft = 30;
       bSlow.kbResist = 0.95;
       bSlow.pressureCooldownTicks = 0;
@@ -673,5 +674,53 @@ describe('Commit #89H R2 — R59-C2-1 [P1]: Same-Tick Mid-Surge Wall Arrival Sta
     expect(boss.kbResist).toBeCloseTo(p3.knockbackResist, 6);
     expect(boss.y).toBeLessThan(DEFENSE_LINE_Y - 0.01);
     expect(boss.y).toBeCloseTo(startY + phaseStep, 5);
+  });
+
+  it('(i) [R33 Audit P1-3] computeBossEffectiveSnareMult honors Batch 4 #60 barricadeSlow and #47 filamentSlow so slowed surging Boss short of wall does NOT falsely teleport & melee-slam', () => {
+    for (const [idx, kind] of (['barricade', 'filament'] as const).entries()) {
+      const { state, boss } = setupBossPhaseState(5, 3, 59911 + idx);
+      const p3 = TIDEBRINGER_BY_ID['tidebringer-ironspine'].phases[2]!;
+      expect(p3.pressure?.kind).toBe('lunge_surge');
+      const pressure = p3.pressure!;
+      if (pressure.kind !== 'lunge_surge') {
+        throw new Error('Expected lunge_surge');
+      }
+      const rawSlowMult = 0.35;
+      const bossAdjusted = 1 - (1 - rawSlowMult) * 0.5;
+      const effSlowMult = Math.max(
+        0.9,
+        1 - (1 - bossAdjusted) * (1 - 0.5 * pressure.surgeKnockbackResist),
+      );
+      const surgeVy = p3.speed * pressure.speedMultiplier;
+      const unSlowedStep = surgeVy / 60;
+      const slowedStep = (surgeVy * effSlowMult) / 60;
+      expect(unSlowedStep - slowedStep).toBeGreaterThan(0.05);
+
+      const startY = DEFENSE_LINE_Y - (slowedStep + unSlowedStep) * 0.5;
+      boss.y = startY;
+      boss.surgeTicksLeft = 5;
+      boss.kbResist = pressure.surgeKnockbackResist;
+      if (kind === 'barricade') {
+        boss.barricadeSlowTicksLeft = 30;
+        boss.barricadeSlowSpeedMult = rawSlowMult;
+      } else {
+        boss.filamentSlowTicksLeft = 30;
+        boss.filamentSlowSpeedMult = rawSlowMult;
+      }
+      boss.pressureCooldownTicks = 0;
+      boss.meleeAttackCooldownTicks = 0;
+      const hpStart = state.hp;
+
+      const evs = stepSim(state, IDLE_INPUT);
+      const meleeHits = evs.filter(
+        (e): e is TurretHitEvent =>
+          e.type === 'turret_hit' && e.targetId === boss.id && e.attackKind === 'melee',
+      );
+      expect(meleeHits.length, `${kind}-slowed surging Boss short of wall must NOT falsely melee-slam`).toBe(0);
+      expect(state.hp).toBe(hpStart);
+      expect(boss.surgeTicksLeft).toBe(4);
+      expect(boss.y).toBeLessThan(DEFENSE_LINE_Y - 0.01);
+      expect(boss.y).toBeCloseTo(startY + slowedStep, 5);
+    }
   });
 });
