@@ -674,4 +674,49 @@ describe('Commit #89H R2 — R59-C2-1 [P1]: Same-Tick Mid-Surge Wall Arrival Sta
     expect(boss.y).toBeLessThan(DEFENSE_LINE_Y - 0.01);
     expect(boss.y).toBeCloseTo(startY + phaseStep, 5);
   });
+
+  it('(i) [R33 Audit P1-3] computeBossEffectiveSnareMult honors Batch 4 #60 barricadeSlow and #47 filamentSlow so slowed surging Boss short of wall does NOT falsely teleport & melee-slam', () => {
+    for (const [idx, kind] of (['barricade', 'filament'] as const).entries()) {
+      const { state, boss } = setupBossPhaseState(5, 3, 59911 + idx);
+      const p3 = TIDEBRINGER_BY_ID['tidebringer-ironspine'].phases[2]!;
+      expect(p3.pressure?.kind).toBe('lunge_surge');
+      const pressure = p3.pressure!;
+      if (pressure.kind !== 'lunge_surge') {
+        throw new Error('Expected lunge_surge');
+      }
+      const rawSlowMult = 0.35;
+      const bossAdjusted = 1 - (1 - rawSlowMult) * 0.5;
+      const effSlowMult = 1 - (1 - bossAdjusted) * (1 - 0.5 * pressure.surgeKnockbackResist);
+      const surgeVy = p3.speed * pressure.speedMultiplier;
+      const unSlowedStep = surgeVy / 60;
+      const slowedStep = (surgeVy * effSlowMult) / 60;
+      expect(unSlowedStep - slowedStep).toBeGreaterThan(0.05);
+
+      const startY = DEFENSE_LINE_Y - (slowedStep + unSlowedStep) * 0.5;
+      boss.y = startY;
+      boss.surgeTicksLeft = 5;
+      boss.kbResist = pressure.surgeKnockbackResist;
+      if (kind === 'barricade') {
+        boss.barricadeSlowTicksLeft = 30;
+        boss.barricadeSlowSpeedMult = rawSlowMult;
+      } else {
+        boss.filamentSlowTicksLeft = 30;
+        boss.filamentSlowSpeedMult = rawSlowMult;
+      }
+      boss.pressureCooldownTicks = 0;
+      boss.meleeAttackCooldownTicks = 0;
+      const hpStart = state.hp;
+
+      const evs = stepSim(state, IDLE_INPUT);
+      const meleeHits = evs.filter(
+        (e): e is TurretHitEvent =>
+          e.type === 'turret_hit' && e.targetId === boss.id && e.attackKind === 'melee',
+      );
+      expect(meleeHits.length, `${kind}-slowed surging Boss short of wall must NOT falsely melee-slam`).toBe(0);
+      expect(state.hp).toBe(hpStart);
+      expect(boss.surgeTicksLeft).toBe(4);
+      expect(boss.y).toBeLessThan(DEFENSE_LINE_Y - 0.01);
+      expect(boss.y).toBeCloseTo(startY + slowedStep, 5);
+    }
+  });
 });

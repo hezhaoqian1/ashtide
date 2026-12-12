@@ -5205,12 +5205,16 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().throttledCount).toBe(throttledBefore);
 
     mockCtx.advanceTime(0.5);
+    const nodesBeforeProtoPhase = mockCtx.totalVoiceNodeCount();
+    const throttledBeforeProtoPhase = engine.getTelemetry().throttledCount;
     expect(
       engine.playBossAbility(
         'heat_flare',
         'toString' as Parameters<ProceduralSoundEngine['playBossAbility']>[1],
       ),
-    ).toBe(true);
+    ).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesBeforeProtoPhase);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBeforeProtoPhase);
 
     mockCtx.advanceTime(0.5);
     expect(engine.playBossAbility('heat_flare', 'trigger')).toBe(true);

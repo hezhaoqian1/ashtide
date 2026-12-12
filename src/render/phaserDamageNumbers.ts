@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 import { DEFAULT_FEEL_CONFIG, MAX_DAMAGE_NUMBERS_ACTIVE, clamp01, sanitizeDtMs } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
-import { installFastWebGLGraphicsBatch } from './fastGraphicsBatch';
+import { installFastWebGLGraphicsBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 import { PALETTE } from './palette';
 
 // Phaser 3.90 CONST.WEBGL === 2 (verified against node_modules/phaser/src/const.js).
@@ -311,8 +311,10 @@ function fillThickSegment(
     const nx = -dy * invLen;
     const ny = dx * invLen;
     g.fillStyle(color, alpha);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    if (!tryFillQuadFastBatch(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny)) {
+      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    }
     return;
   }
   g.lineStyle(width, color, alpha);
@@ -839,19 +841,20 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    const styleMatchIdx =
-      probationStyleMatchIdx !== -1 ? probationStyleMatchIdx : protectedStyleMatchIdx;
-    const anyFreeIdx = probationFreeIdx !== -1 ? probationFreeIdx : protectedFreeIdx;
     let chosenIdx =
       exactMatchIdx !== -1
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
           ? emptyStyleMatchIdx
-          : styleMatchIdx !== -1
-            ? styleMatchIdx
+          : probationStyleMatchIdx !== -1
+            ? probationStyleMatchIdx
             : emptyFreeIdx !== -1
               ? emptyFreeIdx
-              : anyFreeIdx;
+              : probationFreeIdx !== -1
+                ? probationFreeIdx
+                : protectedStyleMatchIdx !== -1
+                  ? protectedStyleMatchIdx
+                  : protectedFreeIdx;
     if (chosenIdx === -1 && this.mainTexts.length < this.capacity) {
       if (this.allocateMainSlot() !== null) {
         chosenIdx = this.mainTexts.length - 1;

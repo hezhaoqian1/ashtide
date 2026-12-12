@@ -18088,4 +18088,187 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       rs.events.emit('shutdown');
     }
   });
+
+  it('63. [Wave-32L] AUDIO_PILL RMB BGM toggle resets leaked manualCoolHoldMs immediately (both standalone and LMB+RMB chord keepLiveDesktopAim)', () => {
+    type AudioPillRmbAccess = SceneTestAccess & {
+      suppressRightCoolUntilRelease: boolean;
+      musicEnabled: boolean;
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        manualCoolHoldMs: number;
+      };
+    };
+
+    const makeMouseBtnPointer = (
+      x: number,
+      y: number,
+      button: 0 | 2,
+      leftDown: boolean,
+      rightDown: boolean,
+      id = 0,
+    ): PointerStub => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      event: { pointerId: id, pointerType: 'mouse' },
+      isDown: leftDown || rightDown,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+
+    const armThermalRescue = (scene: AshtideScene, s: AudioPillRmbAccess): void => {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.ashers.length = 0;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    };
+
+    const stepCoolHold = (
+      scene: AshtideScene,
+      s: AudioPillRmbAccess,
+      startMs: number,
+      dts: ReadonlyArray<number>,
+    ): number => {
+      let t = startMs;
+      for (const dt of dts) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      return t;
+    };
+
+    // 1. Standalone RMB cool hold (180ms < 250ms threshold) -> RMB click AUDIO_PILL (404, 933)
+    //    toggles BGM mute, clears pointerDownRight, AND resets manualCoolHoldMs to 0 immediately
+    //    so a subsequent 100ms Space cool hold cannot falsely trigger thermal rescue dismissal.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as AudioPillRmbAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        const musicBefore = s.musicEnabled;
+        s.input.emit('pointerdown', makeMouseBtnPointer(404, 933, 2, false, true, 0));
+        expect(s.musicEnabled, 'AUDIO_PILL RMB click MUST toggle BGM mute').toBe(!musicBefore);
+        expect(s.pointerDownRight, 'AUDIO_PILL RMB click MUST clear pointerDownRight').toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(s.pillPointerCaptured).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'AUDIO_PILL RMB click MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        // Engage Space on the same frame for only 100ms (< 250ms): MUST NOT falsely resolve rescue
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Space cool hold after AUDIO_PILL RMB click MUST keep thermal rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        // +150ms (250ms total fresh Space hold) genuinely resolves thermal rescue
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+150ms (250ms total fresh Space hold) MUST resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // 2. LMB+RMB chord (keepLiveDesktopAim === true): RMB click AUDIO_PILL (404, 933) preserves
+    //    live desktop LMB aim/firing while still clearing pointerDownRight and resetting manualCoolHoldMs to 0.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as AudioPillRmbAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        // Hold LMB on highway, then chord RMB on highway to accumulate 180ms cool hold
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 0, true, false, 0));
+        expect(s.touchTracker.isAimPointerActive()).toBe(true);
+        expect(s.pointerDownLeft).toBe(true);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, true, true, 0));
+        expect(s.touchTracker.isAimPointerActive()).toBe(true);
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.pointerDownRight).toBe(true);
+        expect(s.computeHoldFire()).toBe(false);
+
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // While LMB stays held, press RMB on AUDIO_PILL (404, 933) -> keepLiveDesktopAim === true
+        const musicBeforeChord = s.musicEnabled;
+        s.input.emit('pointerdown', makeMouseBtnPointer(404, 933, 2, true, true, 0));
+        expect(s.musicEnabled, 'chorded AUDIO_PILL RMB click MUST toggle BGM mute').toBe(
+          !musicBeforeChord,
+        );
+        expect(
+          s.touchTracker.isAimPointerActive(),
+          'chorded AUDIO_PILL RMB click MUST preserve live desktop aim pointer',
+        ).toBe(true);
+        expect(s.pointerDownLeft).toBe(true);
+        expect(s.pillPointerCaptured).toBe(false);
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(s.computeHoldFire(), 'clearing RMB cool during LMB chord unlocks live fire').toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'chorded AUDIO_PILL RMB click MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        // Engage Touch Cool Pad on the same frame for 100ms (with no intermediate pointerup):
+        // MUST NOT falsely resolve rescue (180+100 would fail), while +150ms (250ms fresh hold) resolves.
+        const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        s.input.emit('pointerdown', makePointer(91, coolX, coolY, true, true, 91));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Touch Cool Pad hold after chorded AUDIO_PILL RMB click MUST keep rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+150ms (250ms total fresh Touch Cool Pad hold) MUST resolve thermal rescue',
+        ).toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
 });

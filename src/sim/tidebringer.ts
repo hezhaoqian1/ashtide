@@ -283,6 +283,10 @@ function computeBossEffectiveSnareMult(
     | 'quenchSlowSpeedMult'
     | 'slagBleedSlowTicksLeft'
     | 'slagBleedSlowSpeedMult'
+    | 'barricadeSlowTicksLeft'
+    | 'barricadeSlowSpeedMult'
+    | 'filamentSlowTicksLeft'
+    | 'filamentSlowSpeedMult'
     | 'hardness'
   >,
   kbResistRaw: number,
@@ -328,6 +332,32 @@ function computeBossEffectiveSnareMult(
       clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5,
     );
     mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
+  }
+  const barricadeTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.barricadeSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (barricadeTicks > 0) {
+    const rawBarMult = clamp(
+      sanitizeFinite(asher.barricadeSlowSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    const bossAdjusted = 1 - (1 - rawBarMult) * 0.5;
+    mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
+  }
+  const filamentTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.filamentSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (filamentTicks > 0) {
+    const rawFilMult = clamp(
+      sanitizeFinite(asher.filamentSlowSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    const bossAdjusted = 1 - (1 - rawFilMult) * 0.5;
+    mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
   }
   return mult;
 }
