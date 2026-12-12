@@ -20952,4 +20952,22 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.localStorage = prevStorage;
     }
   });
+
+  it('[Audit cd9072b4 P2-2] buildSettlementRunRecap resolves staged Batch 4 rule cards cleanly while ignoring prototype keys', () => {
+    const recap = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      appliedCardIds: [
+        'tide-kiln-draft-bellows',
+        'ballistics-shatter-breach-charge',
+        '__proto__',
+        'constructor',
+      ],
+      ownedTuningCounts: {},
+    });
+    expect(recap.buildLineText).toContain('灰窑鼓风潮');
+    expect(recap.buildLineText).toContain('破盾定向装药');
+    expect(recap.buildLineText).not.toContain('__proto__');
+    expect(recap.buildLineText).not.toContain('constructor');
+  });
 });
