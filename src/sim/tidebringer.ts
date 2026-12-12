@@ -73,6 +73,7 @@ export interface TidebringerAbilityCallbacks {
     events: SimEvent[],
     projectileCount?: number,
   ) => void;
+  readonly onBossShieldBroken?: (state: SimState, boss: Asher, events: SimEvent[]) => void;
   readonly summonHelpers: TidebringerSummonHelpers;
 }
 
@@ -96,6 +97,54 @@ export const HEAT_FLARE_VENT_MIN_COOL = 8;
 export const HEAT_FLARE_CEASE_FIRE_TICKS = 7;
 export const HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS = 78;
 export const HEAT_FLARE_VENT_BACKWASH_SNARE_MULT = 0.58;
+export const ASHENCROWN_P1_EXHAUSTED_ADVANCE_SPEED_ROAD = 16;
+export const ASHENCROWN_HEAT_FLARE_VENT_BACKFIRE_RATIO = 0.08;
+export const ASHENCROWN_HEAT_FLARE_VENT_PUSHBACK_ROAD_UNITS = 48;
+export const ASHENCROWN_P2_ESCORT_KILL_BACKFIRE_RATIO = 0.12;
+export const ASHENCROWN_P2_SWARM_ESCORT_KILL_BACKFIRE_RATIO = 0.05;
+export const ASHENCROWN_P2_SWARM_SURGE_DELAY_TICKS = 60;
+export const ASHENCROWN_P2_SWARM_SURGE_COUNT = 2;
+export const ASHENCROWN_P2_SWARM_SURGE_FLANK_OFFSET = 92;
+export const ASHENCROWN_P3_ESCORT_KILL_BACKFIRE_RATIO = 0.07;
+export const ASHENCROWN_LUNGE_INTERRUPT_SHIELD_BACKFIRE_RATIO = 0.6;
+export const ASHENCROWN_LUNGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO = 0.14;
+export const ENDLESS_CHARGE_INTERRUPT_HP_CAP = 7200;
+export const ENDLESS_CHARGE_INTERRUPT_DAMAGE_CAP = 400;
+
+/**
+ * [@tide-sys R46-2] Computes the effective charge-interrupt damage threshold for a Tidebringer.
+ * For `tide <= 20`, preserves the exact un-capped `maxHp * ratio` contract (0 golden-hash drift).
+ * For Endless tides (`tide > 20`), anchors `maxHp` at T20 Ashencrown's `7200` HP and caps the
+ * window threshold at `<= 400` so maxed T20-capped player DPS can still break T25/T35/T45+ Boss
+ * telegraphs (including T35 Breachfang P3 `#90A` thermal-duel lunges).
+ */
+export function computeTidebringerChargeInterruptThreshold(
+  maxHp: number,
+  thresholdRatio: number,
+  hasExplicitChargeInterrupt: boolean,
+  tideNumber?: number,
+): number {
+  const safeMaxHp = sanitizeFinite(maxHp, 1, 1);
+  const safeRatio = clamp(sanitizeFinite(thresholdRatio, 0.1, 0, 0.35), 0, 0.35);
+  const isEndless =
+    tideNumber !== undefined && Number.isFinite(tideNumber) && Math.trunc(tideNumber) > 20;
+  const effectiveMaxHp = isEndless
+    ? Math.min(safeMaxHp, ENDLESS_CHARGE_INTERRUPT_HP_CAP)
+    : safeMaxHp;
+  const raw = hasExplicitChargeInterrupt
+    ? Math.max(1, Math.ceil(effectiveMaxHp * safeRatio - 1e-9))
+    : Math.max(1, Math.round(effectiveMaxHp * safeRatio));
+  return isEndless ? Math.min(raw, ENDLESS_CHARGE_INTERRUPT_DAMAGE_CAP) : raw;
+}
+
+const ASHENCROWN_P2_SWARM_SURGE_SUMMON: TidebringerSummonDef = {
+  ashlingId: 'fissure-husk',
+  onEnterCount: 0,
+  periodicCount: ASHENCROWN_P2_SWARM_SURGE_COUNT,
+  intervalSec: 11.5,
+  maxTotalSummons: ASHENCROWN_P2_SWARM_SURGE_COUNT,
+  flankOffset: ASHENCROWN_P2_SWARM_SURGE_FLANK_OFFSET,
+};
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 
@@ -292,7 +341,8 @@ function isBarrageBareCoreBackfireBoss(
 ): boolean {
   return (
     isBarrageCoreExposureBoss(asher) ||
-    (asher.tidebringerId === 'tidebringer-veilcaster' && asher.formIndex === 2)
+    (asher.tidebringerId === 'tidebringer-veilcaster' &&
+      (asher.formIndex === 2 || asher.formIndex === 3))
   );
 }
 
@@ -614,7 +664,7 @@ function wasEscortKilledByPlayerThisTick(
 
 export function notifySummonedEscortKilled(
   state: SimState,
-  deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'> & Partial<Pick<Asher, 'id'>>,
+  deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'> & Partial<Pick<Asher, 'id' | 'kind'>>,
   events: SimEvent[],
   onBossShieldBroken?: (state: SimState, boss: Asher, events: SimEvent[]) => void,
 ): void {
@@ -756,6 +806,57 @@ export function notifySummonedEscortKilled(
         counterplayBreak: isPlayerTetherCounterplay,
       });
       if (shieldBrokenByBackfire) {
+        onBossShieldBroken?.(state, boss, events);
+      }
+    } else if (
+      tetherDr <= 0 &&
+      isBarrageCoreExposureBoss(boss) &&
+      (boss.formIndex === 2 || boss.formIndex === 3) &&
+      !isBossEntering(boss) &&
+      !isBossPendingPhase1ArrivalSync(boss) &&
+      (boss.phaseTransitionTicks ?? 0) <= 0 &&
+      Number.isFinite(boss.maxHp) &&
+      boss.maxHp > 0 &&
+      wasEscortKilledByPlayerThisTick(events, state.tick, deadEscort.id)
+    ) {
+      const safeMaxHp = sanitizeFinite(boss.maxHp, 1, 1);
+      const escortBacklashRatio =
+        boss.formIndex === 2
+          ? deadEscort.kind === 'fissure-husk'
+            ? ASHENCROWN_P2_SWARM_ESCORT_KILL_BACKFIRE_RATIO
+            : ASHENCROWN_P2_ESCORT_KILL_BACKFIRE_RATIO
+          : ASHENCROWN_P3_ESCORT_KILL_BACKFIRE_RATIO;
+      let backlashBudget = Math.round(safeMaxHp * escortBacklashRatio);
+      let shieldBrokenByBacklash = false;
+      if (backlashBudget > 0 && Number.isFinite(boss.shield) && boss.shield > 0) {
+        const shieldBefore = boss.shield;
+        const shieldDrain = Math.min(shieldBefore, backlashBudget);
+        boss.shield = Math.max(0, shieldBefore - shieldDrain);
+        backlashBudget -= shieldDrain;
+        shieldBrokenByBacklash = shieldBefore > 0 && boss.shield <= 0;
+      }
+      if (backlashBudget > 0 && Number.isFinite(boss.hp)) {
+        const bossDef =
+          boss.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[boss.tidebringerId] : undefined;
+        const nextPhase =
+          bossDef !== undefined && boss.formIndex === 2 ? bossDef.phases[2] : undefined;
+        const minHpFloor =
+          nextPhase !== undefined
+            ? Math.max(
+                1,
+                Math.ceil(
+                  safeMaxHp * clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
+                ) + 1,
+              )
+            : 1;
+        if (boss.hp > minHpFloor) {
+          boss.hp = Math.max(minHpFloor, boss.hp - backlashBudget);
+        }
+      }
+      if (shieldBrokenByBacklash) {
+        if (boss.telegraphKind === 'ranged_barrage') {
+          restoreTidebringerPhaseDefenseStats(boss);
+        }
         onBossShieldBroken?.(state, boss, events);
       }
     }
@@ -1771,10 +1872,12 @@ export function maybeTriggerTidebringerChargeInterrupt(
     sanitizeFinite(asher.telegraphShieldDamageTaken ?? 0, 0, 0, 1_000_000_000) + shieldDealt;
   asher.telegraphShieldDamageTaken = accumulatedShieldDmg;
   const safeMaxHp = sanitizeFinite(asher.maxHp, 1, 1);
-  const damageThreshold =
-    phaseCi !== undefined
-      ? Math.max(1, Math.ceil(safeMaxHp * thresholdRatio - 1e-9))
-      : Math.max(1, Math.round(safeMaxHp * thresholdRatio));
+  const damageThreshold = computeTidebringerChargeInterruptThreshold(
+    safeMaxHp,
+    thresholdRatio,
+    phaseCi !== undefined,
+    state.tide,
+  );
   const minMeaningfulShield = Math.max(10, damageThreshold * 0.2);
   const meaningfulShieldBreak =
     shieldShattered && accumulatedShieldDmg >= minMeaningfulShield;
@@ -1876,6 +1979,54 @@ export function maybeTriggerTidebringerChargeInterrupt(
       asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
       actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
       shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
+    }
+  } else if (interruptedKind === 'lunge_surge' && isBarrageCoreExposureBoss(asher)) {
+    if (
+      Number.isFinite(asher.shield) &&
+      asher.shield > 0 &&
+      Number.isFinite(asher.maxShield) &&
+      asher.maxShield > 0
+    ) {
+      const backfireShield = Math.round(
+        sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) *
+          ASHENCROWN_LUNGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+      );
+      if (backfireShield > 0) {
+        const shieldBeforeBackfire = asher.shield;
+        asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+        actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+        shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
+      }
+    } else if (
+      Number.isFinite(prevShield) &&
+      Number.isFinite(asher.shield) &&
+      asher.shield <= 0 &&
+      !meaningfulShieldBreak
+    ) {
+      const rawBackfireHp = Math.round(
+        safeMaxHp * ASHENCROWN_LUNGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+      );
+      if (rawBackfireHp > 0) {
+        const nextPhase =
+          def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length
+            ? def.phases[asher.formIndex]
+            : undefined;
+        const minHpFloor =
+          nextPhase !== undefined
+            ? Math.max(
+                1,
+                Math.ceil(
+                  safeMaxHp * clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
+                ) + 1,
+              )
+            : 1;
+        const hpBeforeBackfire = asher.hp;
+        if (Number.isFinite(hpBeforeBackfire) && hpBeforeBackfire > minHpFloor) {
+          const nextHp = Math.max(minHpFloor, hpBeforeBackfire - rawBackfireHp);
+          asher.hp = nextHp;
+          actualBackfireHpDamage = hpBeforeBackfire - nextHp;
+        }
+      }
     }
   }
 
@@ -2224,6 +2375,33 @@ export function stepTidebringerAbilities(
           } else {
             asher.summonCooldownTicks = 0;
           }
+        } else if (
+          isBarrageCoreExposureBoss(asher) &&
+          asher.formIndex === 2 &&
+          resolvedSummon.ashlingId === 'ash-warder'
+        ) {
+          // [R62-C5-1] 1.0s into each P2 summon cycle (after #9 ash-warder deploys), surge twin
+          // fissure-husk splitters (bulwarkAura === undefined) onto clear flanks so Law 2's +15%
+          // speed & 15% DR AND #9 ash-warder's 32% Bulwark aura genuinely synergize even on an
+          // empty road after native T20 tide spawns finish — while keeping P2 entry bit-identical.
+          const fullSummonTicks = Math.max(1, Math.round(resolvedSummon.intervalSec * TICK_RATE));
+          const swarmSurgeTick = fullSummonTicks - ASHENCROWN_P2_SWARM_SURGE_DELAY_TICKS;
+          if (swarmSurgeTick > 0 && nextSummonCd === swarmSurgeTick) {
+            const savedCount = asher.summonedInPhaseCount ?? 0;
+            asher.summonedInPhaseCount = 0;
+            try {
+              spawnTidebringerSummons(
+                state,
+                asher,
+                ASHENCROWN_P2_SWARM_SURGE_SUMMON,
+                ASHENCROWN_P2_SWARM_SURGE_COUNT,
+                events,
+                callbacks.summonHelpers,
+              );
+            } finally {
+              asher.summonedInPhaseCount = savedCount;
+            }
+          }
         }
       }
 
@@ -2241,6 +2419,14 @@ export function stepTidebringerAbilities(
           : !hasLivingSummonedEscort(state.ashers, asher.id))
       ) {
         asher.stopRange = 0;
+        if (isBarrageCoreExposureBoss(asher)) {
+          const siegeSpeed = Number(
+            (ASHENCROWN_P1_EXHAUSTED_ADVANCE_SPEED_ROAD * ROAD_TO_WORLD_SCALE).toFixed(4),
+          );
+          if (Number.isFinite(asher.speed) && asher.speed > siegeSpeed) {
+            asher.speed = siegeSpeed;
+          }
+        }
       }
 
       // Brief stagger pause on the exact tick a charge_interrupt fires (no invulnerability)
@@ -2278,6 +2464,49 @@ export function stepTidebringerAbilities(
               turret.heat = Math.max(0, currentHeat - ventCool);
               syncTurretRedlineZoneAfterVent(state);
               applyHeatFlareVentBackwashSnare(state.ashers, state.tick);
+              let shieldBrokenByBackfire = false;
+              if (isBarrageCoreExposureBoss(asher) && Number.isFinite(asher.maxHp) && asher.maxHp > 0) {
+                const safeMaxHp = sanitizeFinite(asher.maxHp, 1, 1);
+                let backfireBudget = Math.round(safeMaxHp * ASHENCROWN_HEAT_FLARE_VENT_BACKFIRE_RATIO);
+                if (backfireBudget > 0 && Number.isFinite(asher.shield) && asher.shield > 0) {
+                  const shieldBefore = asher.shield;
+                  const shieldDrain = Math.min(shieldBefore, backfireBudget);
+                  asher.shield = Math.max(0, shieldBefore - shieldDrain);
+                  backfireBudget -= shieldDrain;
+                  shieldBrokenByBackfire = shieldBefore > 0 && asher.shield <= 0;
+                }
+                if (backfireBudget > 0 && Number.isFinite(asher.hp)) {
+                  const nextPhase =
+                    def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length
+                      ? def.phases[asher.formIndex]
+                      : undefined;
+                  const minHpFloor =
+                    nextPhase !== undefined
+                      ? Math.max(
+                          1,
+                          Math.ceil(
+                            safeMaxHp *
+                              clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
+                          ) + 1,
+                        )
+                      : 1;
+                  if (asher.hp > minHpFloor) {
+                    asher.hp = Math.max(minHpFloor, asher.hp - backfireBudget);
+                  }
+                }
+                if ((asher.stopRange ?? 0) <= 0 && Number.isFinite(asher.y)) {
+                  const prevY = asher.y;
+                  const pushPx = ASHENCROWN_HEAT_FLARE_VENT_PUSHBACK_ROAD_UNITS * ROAD_TO_WORLD_SCALE;
+                  const bossHudBottom = hasTidebringerRuleOverride(asher) ? 140 : 118;
+                  const safeRadius = sanitizeFinite(asher.radius, 0, 0, 200);
+                  const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + safeRadius);
+                  const floorY = Math.min(prevY, minBossY);
+                  asher.y = Math.max(floorY, prevY - pushPx);
+                  if (asher.y < prevY - 1e-6) {
+                    clearOverlappedAshersAfterBossRecoil(state, asher, callbacks.summonHelpers);
+                  }
+                }
+              }
               events.push({
                 type: 'boss_ability',
                 tick: state.tick,
@@ -2290,6 +2519,9 @@ export function stepTidebringerAbilities(
                 value: 0,
                 counterplayBreak: true,
               });
+              if (shieldBrokenByBackfire) {
+                callbacks.onBossShieldBroken?.(state, asher, events);
+              }
             } else {
               events.push({
                 type: 'boss_ability',
