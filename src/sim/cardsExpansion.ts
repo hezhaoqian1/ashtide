@@ -2372,7 +2372,12 @@ export function applyExpansionCardEffect(
       const prevMaxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 1, 1_000_000);
       const maxHeatMult = round4(clamp(sanitizeFinite(effect.maxHeatMultiplier, THERMAL_SINK_CFG.maxHeatMultiplier, 0.1, 10), 0.1, 10));
       const nextMaxHeat = Math.max(1, round4(prevMaxHeat * maxHeatMult));
-      state.turret.spec = { ...spec, maxHeat: nextMaxHeat };
+      const prevOverheatCool = sanitizeFinite(spec.overheatCoolRate, DEFAULT_TURRET_SPEC.overheatCoolRate, 0, 1_000_000);
+      const nextOverheatCool =
+        prevMaxHeat > 0
+          ? round4(Math.min(1_000_000, prevOverheatCool * (nextMaxHeat / prevMaxHeat)))
+          : prevOverheatCool;
+      state.turret.spec = { ...spec, maxHeat: nextMaxHeat, overheatCoolRate: nextOverheatCool };
       if (state.turret.heat > nextMaxHeat) {
         state.turret.heat = nextMaxHeat;
       }
@@ -3359,8 +3364,32 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
   const bulkheadMult = em.hasEmergencyBulkhead === true && em.bulkheadCoolPenaltyActive === true
     ? clamp(sanitizeFinite(em.bulkheadPostTriggerCoolMult ?? BULKHEAD_CFG.postTriggerCoolMultiplier, BULKHEAD_CFG.postTriggerCoolMultiplier, 0.05, 10), 0.05, 10)
     : 1;
+  const maxHeat = sanitizeFinite(
+    state.turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const heatRatio =
+    maxHeat > 0 ? clamp(sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat, 0, 1) : 0;
+  let inCryoRedline = false;
+  if (em.hasCryoInversion === true && maxHeat > 0) {
+    const cryoMin = clamp(
+      sanitizeFinite(state.turret.redlineMinRatio, CRYO_CFG.lowRedlineMinRatio, 0, 1),
+      0,
+      1,
+    );
+    const cryoMax = clamp(
+      sanitizeFinite(state.turret.redlineMaxRatio, CRYO_CFG.lowRedlineMaxRatio, cryoMin, 1),
+      cryoMin,
+      1,
+    );
+    inCryoRedline = heatRatio >= cryoMin - 1e-9 && heatRatio <= cryoMax + 1e-9;
+  }
   const slagPlateCoolMult =
-    em.hasSlagPlateConverter === true && sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000_000) > 0
+    em.hasSlagPlateConverter === true &&
+    !inCryoRedline &&
+    sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000_000) > 0
       ? clamp(sanitizeFinite(em.slagPlateShieldCoolMult ?? SLAG_PLATE_CFG.shieldedCoolMultiplier, SLAG_PLATE_CFG.shieldedCoolMultiplier, 0.1, 5), 0.1, 5)
       : 1;
   const baseMult = slagBleedMult * bulkheadMult * slagPlateCoolMult;
@@ -3371,20 +3400,9 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
   if (!(tuningCoolBonus > 0) && !(baseMult > 1)) {
     return baseMult;
   }
-  const maxHeat = sanitizeFinite(
-    state.turret.spec.maxHeat,
-    DEFAULT_TURRET_SPEC.maxHeat,
-    0,
-    1_000_000,
-  );
   if (!(maxHeat > 0)) {
     return baseMult;
   }
-  const heatRatio = clamp(
-    sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat,
-    0,
-    1,
-  );
   const redlineMinRatio = clamp(
     sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
     0,
