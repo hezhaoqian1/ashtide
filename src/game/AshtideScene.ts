@@ -8348,11 +8348,6 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (this.armoryOpen) {
         this.resetPausedBackdropCache();
-        if (this.armoryNotice.startsWith('灰烬不足')) {
-          this.armoryNotice = '';
-          this.clearArmoryLockedPulse();
-          this.resetArmoryOverlayCache();
-        }
       }
       const lastSaveOk = store.getLastSaveResult().ok;
       if (lastSaveOk && this.armoryNotice.endsWith(ARMORY_SAVE_FAIL_SUFFIX)) {
@@ -12304,6 +12299,10 @@ export class AshtideScene extends Phaser.Scene {
             return;
           }
           this.soundEngine.unlock();
+          if (this.turretShowcase.isOpen()) {
+            this.handleShowcaseLaunchAction(false);
+            return;
+          }
           const allowAcknowledgeBootRecovery = this.prepareArmoryActionSync();
           this.requestArmoryLaunch(false, allowAcknowledgeBootRecovery);
           return;
@@ -12841,9 +12840,13 @@ export class AshtideScene extends Phaser.Scene {
           this.heldDesktopAimPointerId = null;
         }
         if (!wasTouch && !this.touchTracker.isTouchModeActive()) {
-          this.aimX = lx;
-          this.aimY = ly;
-          this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
+          if (Number.isFinite(lx) && Number.isFinite(ly)) {
+            this.aimX = lx;
+            this.aimY = ly;
+            this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
+          } else {
+            this.hoveredUpgradeIndex = -1;
+          }
         } else {
           this.hoveredUpgradeIndex = -1;
           if (wasTouch && this.touchUpgradeDownPointerId === pointerId) {
@@ -13060,7 +13063,9 @@ export class AshtideScene extends Phaser.Scene {
         !wasTouch &&
         !this.touchTracker.isTouchModeActive() &&
         !this.touchTracker.isAimPointerActive() &&
-        !this.pillPointerCaptured
+        !this.pillPointerCaptured &&
+        Number.isFinite(lx) &&
+        Number.isFinite(ly)
       ) {
         this.aimX = lx;
         this.aimY = ly;
@@ -46818,10 +46823,11 @@ export class AshtideScene extends Phaser.Scene {
       damageBonusRatio,
       coolRateBonusRatio,
     });
+    this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
   }
 
-  private stepTurretShowcase(delta: -1 | 1): void {
+  private stepTurretShowcase(delta: -1 | 1, skipSync = false): void {
     if (!this.armoryOpen || !this.turretShowcase.isOpen()) {
       return;
     }
@@ -46829,7 +46835,9 @@ export class AshtideScene extends Phaser.Scene {
     if (len <= 0) {
       return;
     }
-    this.getMetaStore().syncFromStorage();
+    if (!skipSync) {
+      this.prepareArmoryActionSync();
+    }
     const currentId =
       this.turretShowcase.fillRenderState(this.showcaseRenderScratch).turretDef?.id ??
       this.getSelectedArmoryTurretId();
@@ -46905,7 +46913,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private handleShowcaseLaunchAction(
     fromPointerClick: boolean,
-    allowAcknowledgeBootRecovery = true,
+    allowAcknowledgeBootRecovery?: boolean,
   ): void {
     if (!this.armoryOpen || !this.turretShowcase.isOpen()) {
       return;
@@ -46930,7 +46938,11 @@ export class AshtideScene extends Phaser.Scene {
           ).actionKind;
 
     const store = this.getMetaStore();
-    store.syncFromStorage();
+    const syncedAllowAck = this.prepareArmoryActionSync();
+    const effectiveAllowAck =
+      allowAcknowledgeBootRecovery !== undefined
+        ? allowAcknowledgeBootRecovery && syncedAllowAck
+        : syncedAllowAck;
     const actionState = this.getShowcaseActionState(
       turretId,
       renderState.mode,
@@ -46963,7 +46975,7 @@ export class AshtideScene extends Phaser.Scene {
 
     switch (actionState.actionKind) {
       case 'launch': {
-        this.requestArmoryLaunch(fromPointerClick, allowAcknowledgeBootRecovery, true);
+        this.requestArmoryLaunch(fromPointerClick, effectiveAllowAck, true);
         return;
       }
       case 'equip_and_launch': {
@@ -46989,7 +47001,7 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         if (activeMidRunProgress && !this.armoryMidRunRestartArmed) {
-          this.requestArmoryLaunch(fromPointerClick, allowAcknowledgeBootRecovery, true);
+          this.requestArmoryLaunch(fromPointerClick, effectiveAllowAck, true);
           return;
         }
         if (this.isMetaPersistenceDisabled()) {
@@ -47023,7 +47035,7 @@ export class AshtideScene extends Phaser.Scene {
           this.resetPausedBackdropCache();
           this.appendSaveFailureNoticeIfNeeded();
         }
-        this.requestArmoryLaunch(fromPointerClick, allowAcknowledgeBootRecovery, true);
+        this.requestArmoryLaunch(fromPointerClick, effectiveAllowAck, true);
         return;
       }
       case 'unlock': {
@@ -47530,6 +47542,8 @@ export class AshtideScene extends Phaser.Scene {
       !this.isMetaPersistenceDisabled() &&
       (entry.unlocked || entry.canAfford)
     ) {
+      this.clearArmoryLockedPulse();
+      this.armoryInsufficientAshTarget = null;
       this.resetArmoryOverlayCache();
       this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
       if (fromPointer) {
@@ -48047,8 +48061,7 @@ export class AshtideScene extends Phaser.Scene {
   private handleArmoryClick(px: number, py: number, isTouch = false): void {
     const showcaseLaunchHitRect = isTouch ? TOUCH_SHOWCASE_LAUNCH_HIT_RECT : SHOWCASE_LAUNCH_BTN;
     if (this.turretShowcase.isOpen() && this.isPointInRect(px, py, showcaseLaunchHitRect)) {
-      const allowAcknowledgeBootRecovery = this.prepareArmoryActionSync();
-      this.handleShowcaseLaunchAction(true, allowAcknowledgeBootRecovery);
+      this.handleShowcaseLaunchAction(true);
       return;
     }
     if (!this.turretShowcase.isOpen()) {
@@ -48077,12 +48090,12 @@ export class AshtideScene extends Phaser.Scene {
     if (this.turretShowcase.isOpen()) {
       const prevHitRect = isTouch ? TOUCH_SHOWCASE_PREV_HIT_RECT : SHOWCASE_PREV_BTN;
       if (this.isPointInRect(px, py, prevHitRect)) {
-        this.stepTurretShowcase(-1);
+        this.stepTurretShowcase(-1, true);
         return;
       }
       const nextHitRect = isTouch ? TOUCH_SHOWCASE_NEXT_HIT_RECT : SHOWCASE_NEXT_BTN;
       if (this.isPointInRect(px, py, nextHitRect)) {
-        this.stepTurretShowcase(1);
+        this.stepTurretShowcase(1, true);
         return;
       }
       const closeHitRect = isTouch ? TOUCH_SHOWCASE_CLOSE_HIT_RECT : SHOWCASE_CLOSE_BTN;

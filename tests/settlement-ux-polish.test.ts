@@ -5245,4 +5245,224 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     clearSpy.mockRestore();
     s.events.emit('shutdown');
   });
+
+  it('28a. [Retro Audit Defect 2] Preserves Armory insufficient-ash notice and locked pulse when cross-tab sync drops Ash without resolving target, and clears both on handleArmoryTurretAction cross-tab early return', () => {
+    type Defect2Access = U1bSceneAccess & {
+      getArmoryCardSlotRect: (i: number) => { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+      armoryInsufficientAshTarget: { readonly kind: string; readonly id: string; readonly level?: number } | null;
+      armoryLockedPulseMs: number;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+    };
+
+    const backing = createMemoryStorage();
+    const base = migrateAndSanitizeMetaSave({ ash: 70, totalAshEarned: 70 });
+    saveMetaSave(backing, base);
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as Defect2Access;
+    const store = scene.getMetaStore();
+    s.openArmory(0);
+    s.renderOverlays();
+
+    const unlockableCards = store.getCatalogSnapshot().cards.filter((c) => !c.starter);
+    const card0 = unlockableCards[0]!;
+    const card1 = unlockableCards.find((c, idx) => idx > 0 && c.cost > 70) ?? unlockableCards[1]!;
+    const card1Idx = unlockableCards.indexOf(card1);
+    const card1Rect = s.getArmoryCardSlotRect(card1Idx);
+
+    // Click unaffordable card1 -> sets '灰烬不足' notice, locked pulse, and armoryInsufficientAshTarget
+    s.handleArmoryClick(card1Rect.x + card1Rect.w / 2, card1Rect.y + card1Rect.h / 2, false);
+    expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+    expect(s.armoryLockedPulseMs).toBeGreaterThan(0);
+    expect(s.armoryInsufficientAshTarget).toEqual({ kind: 'card', id: card1.id });
+
+    // Another tab spends 65 Ash unlocking card0 (Ash drops 70 -> 5, card1 still unaffordable)
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ...base,
+        ash: 5,
+        totalAshEarned: 70,
+        unlockedCardIds: [...base.unlockedCardIds, card0.id],
+      }),
+    );
+    store.syncFromStorage();
+
+    // Notice, locked pulse, and target MUST all survive intact (not wiped by duplicate unconditional block!)
+    expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+    expect(s.armoryLockedPulseMs).toBeGreaterThan(0);
+    expect(s.armoryInsufficientAshTarget).toEqual({ kind: 'card', id: card1.id });
+
+    // Now test handleArmoryTurretAction cross-tab early return clears both locked pulse & armoryInsufficientAshTarget
+    // Re-arm locked pulse on card1 at 5 Ash, then Tab B unlocks ridgebreaker while ash stays 5
+    s.handleArmoryClick(card1Rect.x + card1Rect.w / 2, card1Rect.y + card1Rect.h / 2, false);
+    expect(s.armoryLockedPulseMs).toBeGreaterThan(0);
+    expect(s.armoryInsufficientAshTarget).toEqual({ kind: 'card', id: card1.id });
+
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ...base,
+        ash: 5,
+        totalAshEarned: 70,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        unlockedCardIds: [...base.unlockedCardIds, card0.id],
+      }),
+    );
+    // Keyboard turret slot 1 action hits cross-tab early return (preSyncLockedUnaffordable && entry.unlocked)
+    s.handleArmoryTurretAction(1, false);
+    expect(s.armoryNotice).toContain('存档已同步');
+    expect(s.armoryLockedPulseMs).toBe(0);
+    expect(s.armoryInsufficientAshTarget).toBeNull();
+
+    s.events.emit('shutdown');
+  });
+
+  it('28b. [Retro Audit Defect 3] Deduplicates Showcase launch/step syncFromStorage(), preserves Cross-Tab Race Guard #1 when cache is unprimed, and clears stale cache after local Showcase unlock', () => {
+    type Defect3Access = U1bSceneAccess & {
+      armoryInputLockMs: number;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      turretShowcase: { isOpen: () => boolean };
+    };
+
+    const SHOWCASE_LAUNCH_CENTER = {
+      x: SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w / 2,
+      y: SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h / 2,
+    };
+    const SHOWCASE_NEXT_CENTER = {
+      x: 454 + 20, // SHOWCASE_NEXT_BTN center (x=454, y=150, w=40, h=28)
+      y: 150 + 14,
+    };
+
+    // (i) Unprimed cachedShowcaseActionState (no renderOverlays after openTurretShowcase):
+    // Tab B adds 200 Ash -> clicking Showcase Launch runs syncFromStorage() ONCE & Guard #1 blocks silent 80 Ash spend!
+    {
+      const backing = createMemoryStorage();
+      const base = migrateAndSanitizeMetaSave({ ash: 0, totalAshEarned: 0 });
+      saveMetaSave(backing, base);
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Defect3Access;
+      const store = scene.getMetaStore();
+      s.sim.phase = 'defeat';
+      s.openArmory(0);
+      // Open Showcase directly on locked ridgebreaker WITHOUT calling renderOverlays() (cache is null)
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      expect(s.turretShowcase.isOpen()).toBe(true);
+
+      // Tab B earns 200 Ash
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 200, totalAshEarned: 200 }));
+
+      const syncSpy = vi.spyOn(store, 'syncFromStorage');
+      const purchaseSpy = vi.spyOn(store, 'purchaseTurret');
+      s.handleArmoryClick(SHOWCASE_LAUNCH_CENTER.x, SHOWCASE_LAUNCH_CENTER.y, false);
+
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(purchaseSpy).not.toHaveBeenCalled();
+      expect(store.getState().unlockedTurretIds).not.toContain('ridgebreaker');
+      expect(store.getState().ash).toBe(200);
+
+      // Also verify clicking Showcase Next '>' calls syncFromStorage() exact 1 time (not 2)
+      syncSpy.mockClear();
+      s.armoryInputLockMs = 0;
+      s.handleArmoryClick(SHOWCASE_NEXT_CENTER.x, SHOWCASE_NEXT_CENTER.y, false);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+
+      syncSpy.mockRestore();
+      purchaseSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // (ii) Local unlock inside Showcase clears stale 'unlock' cache so immediate Launch launches instead of false-firing Guard #2
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Defect3Access;
+      const store = scene.getMetaStore();
+      s.sim.phase = 'defeat';
+      s.openArmory(0);
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      // Prime cachedShowcaseActionState to actionKind === 'unlock'
+      s.renderOverlays();
+
+      // First click unlocks ridgebreaker and stays in Showcase ('unlock' mode)
+      s.handleArmoryClick(SHOWCASE_LAUNCH_CENTER.x, SHOWCASE_LAUNCH_CENTER.y, false);
+      expect(store.getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(s.turretShowcase.isOpen()).toBe(true);
+
+      // Immediately click Launch BEFORE next renderOverlays() -> MUST close Showcase & launch (NOT false-fire Guard #2!)
+      s.armoryInputLockMs = 0;
+      s.handleArmoryClick(SHOWCASE_LAUNCH_CENTER.x, SHOWCASE_LAUNCH_CENTER.y, false);
+      expect(s.turretShowcase.isOpen()).toBe(false);
+      expect(s.armoryOpen).toBe(false);
+      expect(s.sim.phase).toBe('combat');
+
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('28c. [Retro Audit Defect 5] Desktop pointermove ignores non-finite NaN/Infinity coordinates in combat and upgrade phases without poisoning aimX/aimY', () => {
+    type AimMoveAccess = U1bSceneAccess & {
+      aimX: number;
+      aimY: number;
+      hoveredUpgradeIndex: number;
+      input: { emit: (event: string, ...args: unknown[]) => void };
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as AimMoveAccess;
+
+    const makeDesktopMove = (x: number, y: number) => ({
+      id: 0,
+      pointerId: 0,
+      x,
+      y,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+      event: { pointerType: 'mouse' },
+    });
+
+    // Establish valid finite combat aim
+    s.sim.phase = 'combat';
+    s.input.emit('pointermove', makeDesktopMove(240, 360));
+    expect(Number.isFinite(s.aimX)).toBe(true);
+    expect(Number.isFinite(s.aimY)).toBe(true);
+    const validCombatAimX = s.aimX;
+    const validCombatAimY = s.aimY;
+
+    // Emit NaN and Infinity pointermove in combat -> aimX/aimY MUST remain finite and unchanged
+    s.input.emit('pointermove', makeDesktopMove(Number.NaN, Number.NaN));
+    expect(s.aimX).toBe(validCombatAimX);
+    expect(s.aimY).toBe(validCombatAimY);
+    s.input.emit('pointermove', makeDesktopMove(Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY));
+    expect(s.aimX).toBe(validCombatAimX);
+    expect(s.aimY).toBe(validCombatAimY);
+
+    // Emit NaN and Infinity pointermove in upgrade phase -> aimX/aimY MUST remain finite and unchanged
+    s.sim.phase = 'upgrade';
+    s.hoveredUpgradeIndex = 1;
+    s.input.emit('pointermove', makeDesktopMove(Number.NaN, 300));
+    expect(s.aimX).toBe(validCombatAimX);
+    expect(s.aimY).toBe(validCombatAimY);
+    expect(s.hoveredUpgradeIndex).toBe(-1);
+    s.hoveredUpgradeIndex = 1;
+    s.input.emit('pointermove', makeDesktopMove(200, Number.POSITIVE_INFINITY));
+    expect(s.aimX).toBe(validCombatAimX);
+    expect(s.aimY).toBe(validCombatAimY);
+    expect(s.hoveredUpgradeIndex).toBe(-1);
+
+    s.events.emit('shutdown');
+  });
 });

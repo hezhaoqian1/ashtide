@@ -3859,4 +3859,114 @@ describe('Wave-20 Deep Retro Audit Fixes (#1, #5, #6)', () => {
     expect(arrayMilestones.bonusLevelsEarned).toBe(0);
     expect(arrayMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
   });
+
+  it('4. [Retro Audit Defect 1] fails closed without throwing canonical_stringify_budget_exceeded on oversized future envelope extra keys during load/save/archive checks', () => {
+    const base = createDefaultMetaSaveData();
+    const v2Data = migrateAndSanitizeMetaSave({ ...base, ash: 120, totalAshEarned: 120 });
+    const v3Payload = { ...base, schemaVersion: 3, ash: 10, totalAshEarned: 10 };
+    const v3Checksum = computeMetaChecksum(v3Payload);
+    const oversizedFutureBak = JSON.stringify({
+      v: 3,
+      checksum: v3Checksum,
+      payload: v3Payload,
+      ext: new Array(100_001).fill(0),
+    });
+    const smallFutureArchive = JSON.stringify({
+      v: 3,
+      checksum: v3Checksum,
+      payload: v3Payload,
+      ext: [],
+    });
+
+    const storage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify(createMetaSaveEnvelope(v2Data)),
+      [META_SAVE_BACKUP_KEY]: oversizedFutureBak,
+      [META_SAVE_FUTURE_BACKUP_KEY]: smallFutureArchive,
+    });
+
+    expect(() => loadMetaSave(storage)).not.toThrow();
+    const loaded = loadMetaSave(storage);
+    expect(loaded.status).toBe('ok');
+    expect(loaded.data.ash).toBe(120);
+    // Conservative fail-closed: future_archive_conflict preserved, oversized backup NOT clobbered
+    expect(loaded.persistResult?.ok).toBe(false);
+    expect(loaded.persistResult?.error).toBe('future_archive_conflict');
+    expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(oversizedFutureBak);
+
+    expect(() => saveMetaSave(storage, { ...v2Data, ash: 150, totalAshEarned: 150 })).not.toThrow();
+    expect(() => new MetaProgressionStore(storage)).not.toThrow();
+  });
+
+  it('5. [Retro Audit Defect 4] retryPrimaryHeal() and retryBackupMirror() notify subscribers and bump revision when external sync yields loadStatusChanged === true with unchanged state', () => {
+    // (a) retryPrimaryHeal() path: healthy store -> both slots corrupted -> sync arms pendingPrimaryHeal ->
+    // disk changes to corrupt primary + valid .bak matching exact local state -> retryBackupMirror() (routes to retryPrimaryHeal)
+    {
+      const base = migrateAndSanitizeMetaSave({ ash: 180, totalAshEarned: 180 });
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, base);
+      const store = new MetaProgressionStore(backing);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      // Corrupt both keys & sync -> arms pendingPrimaryHeal while keeping lastSaveResult.ok === true
+      backing.setItem(META_SAVE_KEY, '{bad1');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{bad1');
+      store.syncFromStorage();
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      // Disk now becomes corrupt primary + valid .bak with exact same state
+      backing.setItem(META_SAVE_KEY, '{bad2');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(base)));
+
+      let notifications = 0;
+      const unsub = store.subscribe(() => {
+        notifications += 1;
+      });
+      const revBefore = store.getRevision();
+      try {
+        store.retryBackupMirror();
+        expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+        expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+        expect(store.getRevision()).toBeGreaterThan(revBefore);
+        expect(notifications).toBeGreaterThanOrEqual(1);
+      } finally {
+        unsub();
+      }
+    }
+
+    // (b) retryBackupMirror() direct path: healthy store -> another tab writes valid primary + missing .bak ->
+    // sync arms pendingBackupMirrorRaw with ok: true -> disk changes to corrupt primary + valid .bak matching local state ->
+    // retryBackupMirror() MUST fire subscriber on loadStatusChanged === true!
+    {
+      const base = migrateAndSanitizeMetaSave({ ash: 210, totalAshEarned: 210 });
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, base);
+      const store = new MetaProgressionStore(backing);
+
+      const updated = migrateAndSanitizeMetaSave({ ash: 240, totalAshEarned: 240 });
+      backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(updated)));
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      backing.setItem(META_SAVE_KEY, '{bad_after_mirror_armed');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(updated)));
+
+      let notifications = 0;
+      const unsub = store.subscribe(() => {
+        notifications += 1;
+      });
+      const revBefore = store.getRevision();
+      try {
+        store.retryBackupMirror();
+        expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+        expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+        expect(store.getRevision()).toBeGreaterThan(revBefore);
+        expect(notifications).toBeGreaterThanOrEqual(1);
+      } finally {
+        unsub();
+      }
+    }
+  });
 });

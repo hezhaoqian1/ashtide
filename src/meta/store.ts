@@ -492,6 +492,7 @@ export class MetaProgressionStore {
       return { healed: false, statusChanged: false };
     }
 
+    const prevLoadStatus = this.loadStatus;
     const prevLastSaveOk = this.lastSaveResult.ok;
     const prevPrimarySaved = this.lastSaveResult.primarySaved;
     const prevBackupSaved = this.lastSaveResult.backupSaved;
@@ -514,6 +515,7 @@ export class MetaProgressionStore {
       );
     }
     const statusChanged =
+      prevLoadStatus !== this.loadStatus ||
       prevLastSaveOk !== this.lastSaveResult.ok ||
       (!this.lastSaveResult.ok &&
         (prevPrimarySaved !== this.lastSaveResult.primarySaved ||
@@ -573,6 +575,7 @@ export class MetaProgressionStore {
       if (
         sync.synced ||
         sync.saveStatusChanged === true ||
+        sync.loadStatusChanged === true ||
         flushedStatusChanged ||
         healStatusChanged ||
         followUpStatusChanged
@@ -670,6 +673,7 @@ export class MetaProgressionStore {
       if (
         sync.synced ||
         sync.saveStatusChanged === true ||
+        sync.loadStatusChanged === true ||
         flushedStatusChanged ||
         healStatusChanged ||
         followUpStatusChanged

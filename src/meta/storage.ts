@@ -1468,6 +1468,14 @@ function isNonNegativeFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+function safeCanonicalEqual(a: unknown, b: unknown): boolean {
+  try {
+    return canonicalStringify(a) === canonicalStringify(b);
+  } catch {
+    return false;
+  }
+}
+
 function isFutureValueSubsumed(backupValue: unknown, archiveValue: unknown): boolean {
   if (isJsonPrimitive(backupValue)) {
     return Object.is(backupValue, archiveValue);
@@ -1492,7 +1500,7 @@ function isFutureValueSubsumed(backupValue: unknown, archiveValue: unknown): boo
       }
     }
     if (!allPrimitives) {
-      return canonicalStringify(backupValue) === canonicalStringify(archiveValue);
+      return safeCanonicalEqual(backupValue, archiveValue);
     }
     if (backupValue.length > archiveValue.length) {
       return false;
@@ -1515,10 +1523,7 @@ function isFutureValueSubsumed(backupValue: unknown, archiveValue: unknown): boo
     return true;
   }
   if (isPlainObject(backupValue)) {
-    return (
-      isPlainObject(archiveValue) &&
-      canonicalStringify(backupValue) === canonicalStringify(archiveValue)
-    );
+    return isPlainObject(archiveValue) && safeCanonicalEqual(backupValue, archiveValue);
   }
   return false;
 }
@@ -1571,7 +1576,7 @@ function isEqualPrecedenceFutureBackupSubsumedByArchive(
   }
 
   // Exact duplicate save serialized with different whitespace or JSON key ordering.
-  if (canonicalStringify(parsedBackup.value) === canonicalStringify(parsedArchive.value)) {
+  if (safeCanonicalEqual(parsedBackup.value, parsedArchive.value)) {
     return true;
   }
 
