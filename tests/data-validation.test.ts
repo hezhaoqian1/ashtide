@@ -4696,7 +4696,7 @@ describe('Ashtide game data validation', () => {
     expect(Date.now() - t0, '[R41-D1] extreme fireRate=1e15 must terminate in < 1000ms').toBeLessThan(1000);
     expect(extremeRes.ok).toBe(false);
 
-    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..16 curve
+    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..22 curve
     for (const badMinVent of [Number.NaN, -5, 40]) {
       const badRes = validateGameData(
         withMutatedExpansion('chassis-quench-discharge', (c) => ({
@@ -4729,6 +4729,12 @@ describe('Ashtide game data validation', () => {
       expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
     });
     expect(liveFullRes.errors).toEqual([]);
+    expect(
+      liveFullRes.warnings.some(
+        (w) => w.includes('chassis-quench-discharge') && w.includes('constant-folds'),
+      ),
+      '[R41-D3] live #23 dynamic 10..22 vent curve must NOT emit false constant-fold warning',
+    ).toBe(false);
     const liveQuenchEff = EXPANSION_UPGRADE_CARDS.find((c) => c.id === 'chassis-quench-discharge')!.ruleHook.effects[0]!;
     expect(liveQuenchEff).toMatchObject({
       kind: 'quench_discharge_cone',
