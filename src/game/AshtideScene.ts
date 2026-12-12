@@ -15785,7 +15785,7 @@ export class AshtideScene extends Phaser.Scene {
         const keepLiveDesktopAim =
           !wasTouch && this.touchTracker.isAimPointerActive() && pointer.leftButtonDown();
         if (!keepLiveDesktopAim) {
-          this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch: false, role: 'ui', nowMs });
+          captureUiPointerDown(pointerId, lx, ly, false, nowMs);
         }
         this.toggleMusicMute();
         this.suppressRightCoolUntilRelease = true;
@@ -15796,6 +15796,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
         }
+        this.resetManualCoolHoldIfReleased();
         return;
       }
       this.unlockAudioIfUnmuted();
