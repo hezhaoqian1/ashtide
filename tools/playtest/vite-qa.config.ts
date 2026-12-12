@@ -1,9 +1,13 @@
 /// <reference path="./node-env.d.ts" />
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { UserConfig } from 'vite';
-import { CONFIG_ROOT, createAshtideViteConfig } from '../../vite.config.ts';
-import { resolveBuildIdentity } from '../release/version.ts';
+import { createAshtideViteConfig } from '../../vite.config.ts';
+import {
+  readEnvCaseAware,
+  resolveBuildIdentity,
+  type BuildIdentity,
+} from '../release/version.ts';
 
 export interface ViteQaServerOptions {
   readonly host: string;
@@ -21,11 +25,60 @@ export interface ViteQaConfig extends Omit<UserConfig, 'root' | 'server' | 'prev
 export const QA_ROOT_HEADER = 'X-Ashtide-Qa-Root';
 export const QA_INSTANCE_HEADER = 'X-Ashtide-Qa-Instance';
 
+const FALLBACK_QA_BUILD_IDENTITY: BuildIdentity = Object.freeze({
+  packageVersion: '0.0.0',
+  versionTag: 'v0.0.0+nogit',
+  artifactSlug: 'ashtide-v0.0.0-nogit',
+  buildEpochSec: 0,
+  buildDateIso: '1970-01-01T00:00:00.000Z',
+  sourceDateEpochUsed: false,
+  releaseTagUsed: false,
+  git: Object.freeze({
+    available: false,
+    commitSha: 'unknown',
+    shortSha: 'nogit',
+    commitEpochSec: 0,
+    commitDateIso: '1970-01-01T00:00:00.000Z',
+    branch: 'detached',
+    dirty: false,
+    commitCount: 0,
+  }),
+});
+
+const MAX_IDENTITY_CACHE_ENTRIES = 16;
+const buildIdentityCache = new Map<string, BuildIdentity>();
+
+function resolveQaBuildIdentity(qaRoot: string): BuildIdentity {
+  try {
+    if (!existsSync(join(qaRoot, 'package.json'))) {
+      return FALLBACK_QA_BUILD_IDENTITY;
+    }
+    const sourceDateEpoch = readEnvCaseAware(process.env, 'SOURCE_DATE_EPOCH') ?? '';
+    const releaseTag = readEnvCaseAware(process.env, 'ASHTIDE_RELEASE_TAG') ?? '';
+    const cacheKey = `${qaRoot}\0${sourceDateEpoch}\0${releaseTag}`;
+    const cached = buildIdentityCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const identity = resolveBuildIdentity(qaRoot);
+    if (buildIdentityCache.size >= MAX_IDENTITY_CACHE_ENTRIES) {
+      buildIdentityCache.clear();
+    }
+    buildIdentityCache.set(cacheKey, identity);
+    return identity;
+  } catch {
+    return FALLBACK_QA_BUILD_IDENTITY;
+  }
+}
+
 /**
- * Pure factory for QA Vite config. Composes `createAshtideViteConfig` so QA dev/preview
- * servers share production Phaser-slim defines, alias, internal slimming plugins,
- * optimizeDeps, and build config while using QA-namespaced `ASHTIDE_QA_PORT`,
- * `ASHTIDE_QA_ROOT`, and optional `ASHTIDE_QA_INSTANCE` for isolated COOP/COEP ownership.
+ * Pure factory for QA Vite config. Composes root `createAshtideViteConfig` (preserving
+ * `phaser-slim` alias, `PHASER_SLIM_DEFINES`, `optimizeDeps.rolldownOptions`, plugins,
+ * and build config) while setting `root: qaRoot` and overriding `server`/`preview` with
+ * QA-namespaced `ASHTIDE_QA_PORT`, `ASHTIDE_QA_ROOT`, and optional `ASHTIDE_QA_INSTANCE`
+ * so ambient `PORT` env vars cannot hijack port 16786 and `probeAshtideHttp` can verify
+ * COOP/COEP isolation, exact worktree identity, and per-spawn server instance ownership
+ * before claiming or reusing an existing server.
  */
 export function createViteQaConfig(
   rawPort: string | undefined = process.env['ASHTIDE_QA_PORT'],
@@ -42,12 +95,6 @@ export function createViteQaConfig(
   const qaRoot = resolve(trimmedRoot.length > 0 ? trimmedRoot : process.cwd());
   const trimmedInstance = typeof rawInstance === 'string' ? rawInstance.trim() : '';
 
-  const identityRoot = existsSync(resolve(qaRoot, 'package.json')) ? qaRoot : CONFIG_ROOT;
-  const prodBase = createAshtideViteConfig({
-    projectRoot: qaRoot,
-    identity: resolveBuildIdentity(identityRoot),
-  });
-
   const qaHeaders: Readonly<Record<string, string>> = {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'require-corp',
@@ -55,8 +102,13 @@ export function createViteQaConfig(
     ...(trimmedInstance.length > 0 ? { [QA_INSTANCE_HEADER]: trimmedInstance } : {}),
   };
 
+  const baseConfig = createAshtideViteConfig({
+    projectRoot: qaRoot,
+    identity: resolveQaBuildIdentity(qaRoot),
+  });
+
   return {
-    ...prodBase,
+    ...baseConfig,
     root: qaRoot,
     server: {
       host: '127.0.0.1',
@@ -73,6 +125,6 @@ export function createViteQaConfig(
   };
 }
 
-const viteQaConfig: ViteQaConfig = createViteQaConfig();
-
-export default viteQaConfig;
+export default function viteQaConfig(): ViteQaConfig {
+  return createViteQaConfig();
+}
