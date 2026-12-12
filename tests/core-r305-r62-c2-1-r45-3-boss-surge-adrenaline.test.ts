@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   DEFAULT_TURRET_SPEC,
   DEFAULT_WORLD_BOUNDS,
+  DEFENSE_LINE_Y,
   FIXED_DT,
 } from '../src/sim/constants.ts';
-import {
-  createSimState,
-  stepSim,
-} from '../src/sim/engine.ts';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
+import { createSimState, stepSim } from '../src/sim/engine.ts';
 import {
   computeEffectiveMissingTenPctForAdrenaline,
   computeSurvivalFireRateMultExpansion,
@@ -258,5 +258,100 @@ describe('Core Slice K: @tide-boss R62-C2-1 (Boss surge momentum) & @tide-sys R4
     expect(s16WithBarrier.turret.heat).toBeCloseTo(s49WithBarrier.turret.heat, 5);
     expect(s16WithBarrier.turret.fireCooldown).toBeGreaterThan(s16EmptyBarrier.turret.fireCooldown);
     expect(s16WithBarrier.turret.heat).toBeLessThan(s16EmptyBarrier.turret.heat);
+  });
+
+  it('[R62-C2-1 R2] live Tidebringer lunge_surge wall-arrival prediction matches engine.ts 1:1 on both floored body ticks (>=0.90) and unfloored final tick', () => {
+    const p3 = TIDEBRINGER_BY_ID['tidebringer-ironspine'].phases[2]!;
+    const pressure = p3.pressure!;
+    if (pressure.kind !== 'lunge_surge') {
+      throw new Error('Expected lunge_surge');
+    }
+    const surgeVy = p3.speed * pressure.speedMultiplier;
+    const bodyStep = surgeVy * BOSS_SURGE_SNARE_FLOOR_MULT * FIXED_DT;
+    const rawUnflooredBodyStep =
+      surgeVy * (1 - (1 - 0.25) * (1 - 0.5 * pressure.surgeKnockbackResist)) * FIXED_DT;
+    expect(bodyStep).toBeGreaterThan(rawUnflooredBodyStep + 0.4);
+
+    // 1. Body tick (surgeTicksLeft=10 -> nextSurge=9 > 0) placed strictly between rawUnflooredBodyStep and bodyStep:
+    //    MUST detect same-tick wall arrival cleanly because real movement is floored at BOSS_SURGE_SNARE_FLOOR_MULT (0.90)
+    const sBody = createSimState(622101, {
+      turretSpec: DEFAULT_TURRET_SPEC,
+      maxHp: 200,
+      enableUpgrades: false,
+      tideProvider: EMPTY_TIDE_PROVIDER,
+    });
+    keepCombatOpen(sBody);
+    sBody.tide = 5;
+    const bBody = makeBossAsher({
+      id: 6221,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      tidebringerId: 'tidebringer-ironspine',
+      formIndex: 3,
+      speed: p3.speed,
+      vy: surgeVy,
+      y: DEFENSE_LINE_Y - (rawUnflooredBodyStep + bodyStep) * 0.5,
+      hp: 200,
+      maxHp: 1000,
+      shield: 0,
+      maxShield: 0,
+      kbResist: pressure.surgeKnockbackResist,
+      surgeTicksLeft: 10,
+      snareTicksLeft: 30,
+      snareSpeedMult: 0.25,
+      pressureCooldownTicks: 0,
+      meleeAttackCooldownTicks: 80,
+      contactDamage: 25,
+    });
+    sBody.ashers.push(bBody);
+    const evBody = stepSim(sBody, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 0 });
+    expect(bBody.y).toBe(DEFENSE_LINE_Y);
+    expect(bBody.surgeTicksLeft).toBe(0);
+    expect(bBody.kbResist).toBeCloseTo(p3.knockbackResist, 6);
+    expect(evBody.filter((e) => e.type === 'turret_hit' && e.attackKind === 'melee').length).toBe(1);
+
+    // 2. Final tick (surgeTicksLeft=1 -> nextSurge=0): unfloored restored phase.knockbackResist stays short of wall
+    const finalPhaseStep =
+      surgeVy * (1 - (1 - 0.25) * (1 - 0.5 * p3.knockbackResist)) * FIXED_DT;
+    expect(bodyStep).toBeGreaterThan(finalPhaseStep + 0.4);
+    const sFinal = createSimState(622102, {
+      turretSpec: DEFAULT_TURRET_SPEC,
+      maxHp: 200,
+      enableUpgrades: false,
+      tideProvider: EMPTY_TIDE_PROVIDER,
+    });
+    keepCombatOpen(sFinal);
+    sFinal.tide = 5;
+    const startFinalY = DEFENSE_LINE_Y - (finalPhaseStep + bodyStep) * 0.5;
+    const bFinal = makeBossAsher({
+      id: 6222,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      tidebringerId: 'tidebringer-ironspine',
+      formIndex: 3,
+      speed: p3.speed,
+      vy: surgeVy,
+      y: startFinalY,
+      hp: 200,
+      maxHp: 1000,
+      shield: 0,
+      maxShield: 0,
+      kbResist: pressure.surgeKnockbackResist,
+      surgeTicksLeft: 1,
+      snareTicksLeft: 30,
+      snareSpeedMult: 0.25,
+      pressureCooldownTicks: 0,
+      meleeAttackCooldownTicks: 0,
+      contactDamage: 25,
+    });
+    sFinal.ashers.push(bFinal);
+    const evFinal = stepSim(sFinal, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 0 });
+    expect(bFinal.surgeTicksLeft).toBe(0);
+    expect(bFinal.kbResist).toBeCloseTo(p3.knockbackResist, 6);
+    expect(bFinal.y).toBeLessThan(DEFENSE_LINE_Y - 0.01);
+    expect(bFinal.y).toBeCloseTo(startFinalY + finalPhaseStep, 5);
+    expect(evFinal.filter((e) => e.type === 'turret_hit' && e.attackKind === 'melee').length).toBe(0);
   });
 });

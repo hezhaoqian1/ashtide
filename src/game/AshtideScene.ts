@@ -467,6 +467,7 @@ import {
   AIM_Y_MIN_OFFSET,
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   BARRAGE_CORE_EXPOSED_HARDNESS,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   DEFAULT_INTERRUPT_STAGGER_TICKS,
   DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
@@ -4181,9 +4182,20 @@ export function computeBossLungeSnareMult(
   const rawSlagMult = asher.slagBleedSlowSpeedMult ?? 1;
   const safeSlagMult = Number.isFinite(rawSlagMult) ? clamp(rawSlagMult, 0.01, 1) : 1;
 
-  const multSnare = snareTicks > 0 ? 1 - (1 - safeSnareMult) * (1 - 0.5 * kbResist) : 1;
-  const multQuench = quenchTicks > 0 ? 1 - (1 - safeQuenchMult) * (1 - 0.5 * kbResist) : 1;
-  const multSlag = slagTicks > 0 ? 1 - (1 - safeSlagMult) * (1 - 0.5 * heavyResist) : 1;
+  // [Core Slice K / R62-C2-1] Active surge body ticks (surgeTicksLeft > 0) floor slow multipliers at BOSS_SURGE_SNARE_FLOOR_MULT (0.90),
+  // matching engine.ts computeEffectiveSnareMult & tidebringer.ts computeBossEffectiveSnareMult, while final tick restores unfloored phase.knockbackResist.
+  const multSnare =
+    snareTicks > 0
+      ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - safeSnareMult) * (1 - 0.5 * kbResist))
+      : 1;
+  const multQuench =
+    quenchTicks > 0
+      ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - safeQuenchMult) * (1 - 0.5 * kbResist))
+      : 1;
+  const multSlag =
+    slagTicks > 0
+      ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, 1 - (1 - safeSlagMult) * (1 - 0.5 * heavyResist))
+      : 1;
 
   if (
     telegraphTicksLeft !== undefined &&
