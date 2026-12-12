@@ -1065,10 +1065,13 @@ function buildSimDraftContext(
     em?.hasShredResonance === true ||
     em?.hasKilnDraftBellows === true ||
     em?.hasTwinBeamFilament === true ||
+    em?.hasGravityBarricadeRig === true ||
     ownedCardIds.has('tide-kiln-draft-bellows') ||
     ownedCardIds.has('chassis-twin-beam-filament') ||
+    ownedCardIds.has('tide-gravity-barricade-rig') ||
     (ownedStacks.get('tide-kiln-draft-bellows') ?? 0) > 0 ||
     (ownedStacks.get('chassis-twin-beam-filament') ?? 0) > 0 ||
+    (ownedStacks.get('tide-gravity-barricade-rig') ?? 0) > 0 ||
     hasBuildStatusSource(turretId, ownedStacks, catalog, ownedCardIds);
 
   return {
