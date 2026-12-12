@@ -7908,6 +7908,7 @@ export class AshtideScene extends Phaser.Scene {
   private aegisDeflectedBoltActiveCount = 0;
   private aegisDeflectedBoltBrightCooldownMs = 0;
   private externalAegisDeflectedBoltBrightLockMs = 0;
+  private bossExternalAegisImpactLockMs = 0;
   private aegisDeflectedBoltClockMs = 0;
   private readonly aegisDeflectedBoltOnsetTimesMs = new Float64Array(3).fill(-10000);
   private aegisDeflectedBoltOnsetCursor = 0;
@@ -11158,9 +11159,14 @@ export class AshtideScene extends Phaser.Scene {
         this.externalAegisDeflectedBoltBrightLockMs,
         AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
       );
+      this.bossExternalAegisImpactLockMs = preserveStrobeCooldown(
+        this.bossExternalAegisImpactLockMs,
+        AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+      );
     } else {
       this.aegisDeflectedBoltBrightCooldownMs = 0;
       this.externalAegisDeflectedBoltBrightLockMs = 0;
+      this.bossExternalAegisImpactLockMs = 0;
       this.aegisDeflectedBoltClockMs = 0;
       this.aegisDeflectedBoltOnsetTimesMs.fill(-10000);
       this.aegisDeflectedBoltOnsetCursor = 0;
@@ -12438,7 +12444,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private notifyCrossPoolBrightBurstOpened(
-    origin: 'shatter' | 'collapse' | 'horde' | 'boss',
+    origin: 'shatter' | 'collapse' | 'horde' | 'boss' | 'aegis',
     deferHordeBrightNotify = false,
     isDelayedSpitImpact = false,
   ): void {
@@ -12459,6 +12465,15 @@ export class AshtideScene extends Phaser.Scene {
         this.coolantBackwashSweepBrightCooldownMs,
       );
       this.bossLawSweepBrightCooldownMs = raiseBrightCooldownMs(this.bossLawSweepBrightCooldownMs);
+    }
+    if (origin === 'boss') {
+      this.aegisDeflectedBoltBrightCooldownMs = raiseBrightCooldownMs(
+        this.aegisDeflectedBoltBrightCooldownMs,
+      );
+      this.bossExternalAegisImpactLockMs = raiseBrightCooldownMs(
+        this.bossExternalAegisImpactLockMs,
+      );
+    } else if (origin !== 'aegis') {
       if (
         !isDelayedSpitImpact ||
         !Number.isFinite(this.aegisDeflectedBoltBrightCooldownMs) ||
@@ -28958,6 +28973,15 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
       if (
+        this.bossExternalAegisImpactLockMs > 0 &&
+        Number.isFinite(this.bossExternalAegisImpactLockMs)
+      ) {
+        this.bossExternalAegisImpactLockMs = Math.max(
+          0,
+          this.bossExternalAegisImpactLockMs - poolStrobeDecayMs,
+        );
+      }
+      if (
         this.bossLawSweepBrightCooldownMs > 0 &&
         Number.isFinite(this.bossLawSweepBrightCooldownMs)
       ) {
@@ -28984,6 +29008,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (!Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)) {
       this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+    }
+    if (!Number.isFinite(this.bossExternalAegisImpactLockMs)) {
+      this.bossExternalAegisImpactLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
     }
     if (!Number.isFinite(this.bossLawSweepBrightCooldownMs)) {
       this.bossLawSweepBrightCooldownMs = BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS;
@@ -47583,9 +47610,14 @@ export class AshtideScene extends Phaser.Scene {
         this.externalAegisDeflectedBoltBrightLockMs,
         AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
       );
+      this.bossExternalAegisImpactLockMs = preserveStrobeCooldown(
+        this.bossExternalAegisImpactLockMs,
+        AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+      );
     } else {
       this.aegisDeflectedBoltBrightCooldownMs = 0;
       this.externalAegisDeflectedBoltBrightLockMs = 0;
+      this.bossExternalAegisImpactLockMs = 0;
       this.aegisDeflectedBoltClockMs = 0;
       this.aegisDeflectedBoltOnsetTimesMs.fill(-10000);
       this.aegisDeflectedBoltOnsetCursor = 0;
@@ -47593,14 +47625,39 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private tryConsumeAegisDeflectedBoltBrightOnset(): boolean {
+    const onsets = this.aegisDeflectedBoltOnsetTimesMs;
     const nowMs = this.aegisDeflectedBoltClockMs;
-    const oldestMs = this.aegisDeflectedBoltOnsetTimesMs[this.aegisDeflectedBoltOnsetCursor]!;
+    if (!Number.isFinite(nowMs)) {
+      this.aegisDeflectedBoltClockMs = 0;
+      for (let i = 0; i < onsets.length; i += 1) {
+        if (!Number.isFinite(onsets[i]!)) {
+          onsets[i] = 0;
+        }
+      }
+      return false;
+    }
+    let hadNonFiniteSlot = false;
+    for (let i = 0; i < onsets.length; i += 1) {
+      if (!Number.isFinite(onsets[i]!)) {
+        onsets[i] = nowMs;
+        hadNonFiniteSlot = true;
+      }
+    }
+    if (hadNonFiniteSlot) {
+      return false;
+    }
+    const cursor = this.aegisDeflectedBoltOnsetCursor;
+    if (!Number.isInteger(cursor) || cursor < 0 || cursor >= onsets.length) {
+      this.aegisDeflectedBoltOnsetCursor = 0;
+      onsets.fill(nowMs);
+      return false;
+    }
+    const oldestMs = onsets[cursor]!;
     if (nowMs - oldestMs <= AEGIS_DEFLECTED_BOLT_WINDOW_MS + 1e-6) {
       return false;
     }
-    this.aegisDeflectedBoltOnsetTimesMs[this.aegisDeflectedBoltOnsetCursor] = nowMs;
-    this.aegisDeflectedBoltOnsetCursor =
-      (this.aegisDeflectedBoltOnsetCursor + 1) % this.aegisDeflectedBoltOnsetTimesMs.length;
+    onsets[cursor] = nowMs;
+    this.aegisDeflectedBoltOnsetCursor = (cursor + 1) % onsets.length;
     return true;
   }
 
@@ -47630,7 +47687,7 @@ export class AshtideScene extends Phaser.Scene {
       this.tryConsumeAegisDeflectedBoltBrightOnset();
     if (bright) {
       this.aegisDeflectedBoltBrightCooldownMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
-      this.notifyCrossPoolBrightBurstOpened('boss');
+      this.notifyCrossPoolBrightBurstOpened('aegis');
     } else {
       if (!Number.isFinite(this.aegisDeflectedBoltBrightCooldownMs)) {
         this.aegisDeflectedBoltBrightCooldownMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
@@ -47726,16 +47783,23 @@ export class AshtideScene extends Phaser.Scene {
           slot.elapsedMs >= AEGIS_DEFLECTED_BOLT_IMPACT_START_MS
         ) {
           slot.impactBrightEvaluated = true;
+          const externalLockValid = Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs);
+          const bossImpactLockValid = Number.isFinite(this.bossExternalAegisImpactLockMs);
           const canOpenImpactBright =
-            Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs) &&
-            this.externalAegisDeflectedBoltBrightLockMs <= 0;
-          if (!Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)) {
+            externalLockValid &&
+            this.externalAegisDeflectedBoltBrightLockMs <= 0 &&
+            bossImpactLockValid &&
+            this.bossExternalAegisImpactLockMs <= 0;
+          if (!externalLockValid) {
             this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          }
+          if (!bossImpactLockValid) {
+            this.bossExternalAegisImpactLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
           }
           slot.impactBright =
             canOpenImpactBright && this.tryConsumeAegisDeflectedBoltBrightOnset();
           if (slot.impactBright) {
-            this.notifyCrossPoolBrightBurstOpened('boss');
+            this.notifyCrossPoolBrightBurstOpened('aegis');
           }
         }
         activeCount += 1;
@@ -47870,16 +47934,23 @@ export class AshtideScene extends Phaser.Scene {
       if (elapsed >= impactStartMs) {
         if (!bolt.impactBrightEvaluated) {
           bolt.impactBrightEvaluated = true;
+          const externalLockValid = Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs);
+          const bossImpactLockValid = Number.isFinite(this.bossExternalAegisImpactLockMs);
           const canOpenImpactBright =
-            Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs) &&
-            this.externalAegisDeflectedBoltBrightLockMs <= 0;
-          if (!Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)) {
+            externalLockValid &&
+            this.externalAegisDeflectedBoltBrightLockMs <= 0 &&
+            bossImpactLockValid &&
+            this.bossExternalAegisImpactLockMs <= 0;
+          if (!externalLockValid) {
             this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          }
+          if (!bossImpactLockValid) {
+            this.bossExternalAegisImpactLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
           }
           bolt.impactBright =
             canOpenImpactBright && this.tryConsumeAegisDeflectedBoltBrightOnset();
           if (bolt.impactBright) {
-            this.notifyCrossPoolBrightBurstOpened('boss');
+            this.notifyCrossPoolBrightBurstOpened('aegis');
           }
         }
         const impactSpan = Math.max(1, bolt.durationMs - impactStartMs);
