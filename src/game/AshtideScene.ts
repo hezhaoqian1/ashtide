@@ -228,6 +228,7 @@ import {
   createHorizonHordeScratch,
   createSwarmLodHullOutlineScratch,
   createThrottleRedlineScratch,
+  createTurretMuzzleFlashScratch,
   createVolatileCoreToneScratch,
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
@@ -251,6 +252,7 @@ import {
   drawSlagAegisShieldNonFlashCue,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
+  drawTurretMuzzleFlash,
   emitSwarmLodWedgeFast,
   fillAshencrownLawTelegraph,
   fillAshencrownLawTelegraphTone,
@@ -2726,112 +2728,6 @@ function fillQuadFast(
   g.lineTo(x1, y1);
   g.lineTo(x2, y2);
   g.lineTo(x3, y3);
-  g.closePath();
-  g.fillPath();
-}
-
-const MUZZLE_MORPH_DIAG = Math.SQRT1_2;
-
-function fillMuzzleMorphPlume(
-  g: Phaser.GameObjects.Graphics,
-  mx: number,
-  my: number,
-  mCos: number,
-  mSin: number,
-  mPerpX: number,
-  mPerpY: number,
-  emberRadius: number,
-  tipLen: number,
-  sideW: number,
-  rearLen: number,
-  fi: number,
-): void {
-  if (fi >= 1) {
-    fillQuadFast(
-      g,
-      mx + mCos * tipLen,
-      my + mSin * tipLen,
-      mx + mPerpX * sideW,
-      my + mPerpY * sideW,
-      mx - mCos * rearLen,
-      my - mSin * rearLen,
-      mx - mPerpX * sideW,
-      my - mPerpY * sideW,
-    );
-    return;
-  }
-  const cx = mx + mCos * 5;
-  const cy = my + mSin * 5;
-  const d = emberRadius * MUZZLE_MORPH_DIAG;
-  const c0x = cx + mCos * emberRadius;
-  const c0y = cy + mSin * emberRadius;
-  const c1x = cx + mCos * d + mPerpX * d;
-  const c1y = cy + mSin * d + mPerpY * d;
-  const c2x = cx + mPerpX * emberRadius;
-  const c2y = cy + mPerpY * emberRadius;
-  const c3x = cx - mCos * d + mPerpX * d;
-  const c3y = cy - mSin * d + mPerpY * d;
-  const c4x = cx - mCos * emberRadius;
-  const c4y = cy - mSin * emberRadius;
-  const c5x = cx - mCos * d - mPerpX * d;
-  const c5y = cy - mSin * d - mPerpY * d;
-  const c6x = cx - mPerpX * emberRadius;
-  const c6y = cy - mPerpY * emberRadius;
-  const c7x = cx + mCos * d - mPerpX * d;
-  const c7y = cy + mSin * d - mPerpY * d;
-
-  const q0x = mx + mCos * tipLen;
-  const q0y = my + mSin * tipLen;
-  const q2x = mx + mPerpX * sideW;
-  const q2y = my + mPerpY * sideW;
-  const q4x = mx - mCos * rearLen;
-  const q4y = my - mSin * rearLen;
-  const q6x = mx - mPerpX * sideW;
-  const q6y = my - mPerpY * sideW;
-  const q1x = (q0x + q2x) * 0.5;
-  const q1y = (q0y + q2y) * 0.5;
-  const q3x = (q2x + q4x) * 0.5;
-  const q3y = (q2y + q4y) * 0.5;
-  const q5x = (q4x + q6x) * 0.5;
-  const q5y = (q4y + q6y) * 0.5;
-  const q7x = (q6x + q0x) * 0.5;
-  const q7y = (q6y + q0y) * 0.5;
-
-  const v0x = c0x + (q0x - c0x) * fi;
-  const v0y = c0y + (q0y - c0y) * fi;
-  const v1x = c1x + (q1x - c1x) * fi;
-  const v1y = c1y + (q1y - c1y) * fi;
-  const v2x = c2x + (q2x - c2x) * fi;
-  const v2y = c2y + (q2y - c2y) * fi;
-  const v3x = c3x + (q3x - c3x) * fi;
-  const v3y = c3y + (q3y - c3y) * fi;
-  const v4x = c4x + (q4x - c4x) * fi;
-  const v4y = c4y + (q4y - c4y) * fi;
-  const v5x = c5x + (q5x - c5x) * fi;
-  const v5y = c5y + (q5y - c5y) * fi;
-  const v6x = c6x + (q6x - c6x) * fi;
-  const v6y = c6y + (q6y - c6y) * fi;
-  const v7x = c7x + (q7x - c7x) * fi;
-  const v7y = c7y + (q7y - c7y) * fi;
-
-  if (typeof g.fillTriangle === 'function') {
-    g.fillTriangle(v0x, v0y, v1x, v1y, v2x, v2y);
-    g.fillTriangle(v0x, v0y, v2x, v2y, v3x, v3y);
-    g.fillTriangle(v0x, v0y, v3x, v3y, v4x, v4y);
-    g.fillTriangle(v0x, v0y, v4x, v4y, v5x, v5y);
-    g.fillTriangle(v0x, v0y, v5x, v5y, v6x, v6y);
-    g.fillTriangle(v0x, v0y, v6x, v6y, v7x, v7y);
-    return;
-  }
-  g.beginPath();
-  g.moveTo(v0x, v0y);
-  g.lineTo(v1x, v1y);
-  g.lineTo(v2x, v2y);
-  g.lineTo(v3x, v3y);
-  g.lineTo(v4x, v4y);
-  g.lineTo(v5x, v5y);
-  g.lineTo(v6x, v6y);
-  g.lineTo(v7x, v7y);
   g.closePath();
   g.fillPath();
 }
@@ -7242,6 +7138,7 @@ export class AshtideScene extends Phaser.Scene {
     inRedline: false,
     bright: true,
   };
+  private readonly turretMuzzleFlashScratch = createTurretMuzzleFlashScratch();
 
   private hpTrailMap = new Map<number, HpTrailEntry>();
   private readonly hpTrailPool: HpTrailEntry[] = [];
@@ -42264,23 +42161,20 @@ export class AshtideScene extends Phaser.Scene {
       deferredDangerBackR = urgentR;
     }
 
-    const hasMuzzleFlash = this.muzzleFlash.remainingMs > 0;
+    const hasMuzzleFlash =
+      this.muzzleFlash.remainingMs > 0 &&
+      Number.isFinite(this.muzzleFlash.remainingMs) &&
+      Number.isFinite(this.muzzleFlash.totalMs) &&
+      this.muzzleFlash.totalMs > 0;
     const hasBrightMuzzleFlash = hasMuzzleFlash && this.muzzleFlash.bright;
     const muzzleT = hasMuzzleFlash
-      ? this.muzzleFlash.remainingMs / this.muzzleFlash.totalMs
+      ? clamp(this.muzzleFlash.remainingMs / this.muzzleFlash.totalMs, 0, 1)
       : 0;
     const muzzleX = this.muzzleFlash.x;
     const muzzleY = this.muzzleFlash.y;
-    const muzzleCos = hasMuzzleFlash ? Math.cos(this.muzzleFlash.angle) : 0;
-    const muzzleSin = hasMuzzleFlash ? Math.sin(this.muzzleFlash.angle) : 0;
-    const muzzlePerpX = -muzzleSin;
-    const muzzlePerpY = muzzleCos;
     const muzzleTierScale =
       turretFeel.recoilTier === 'heavy' ? 1.24 : turretFeel.recoilTier === 'medium' ? 1.08 : 1;
     const muzzleRlScale = (this.muzzleFlash.inRedline ? 1.32 : 1) * muzzleTierScale;
-    const muzzleEmberRadius = hasMuzzleFlash ? (4 * muzzleT + 2) * muzzleRlScale : 0;
-    const muzzleTipLen = hasBrightMuzzleFlash ? (18 * muzzleT + 8) * muzzleRlScale : 0;
-    const muzzleSideW = hasBrightMuzzleFlash ? (8 * muzzleT + 3) * muzzleRlScale : 0;
     const muzzleFi = turretFlashScale;
     const muzzleMonoT = hasBrightMuzzleFlash
       ? this.muzzleFlash.inRedline
@@ -42341,22 +42235,29 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (hasBrightMuzzleFlash) {
       drewToFx = true;
-      // Subtle dark backing smoothly interpolated 0.88 (0%) -> 0.90 (100%) with +2px pad across all tiers
-      fx.fillStyle(0x0d1015, (0.88 + 0.02 * muzzleMonoT) * muzzleT);
-      fillMuzzleMorphPlume(
-        fx,
-        muzzleX,
-        muzzleY,
-        muzzleCos,
-        muzzleSin,
-        muzzlePerpX,
-        muzzlePerpY,
-        muzzleEmberRadius + 2,
-        muzzleTipLen + 2,
-        muzzleSideW + 2,
-        6,
-        muzzleFi,
-      );
+      // Plan-A Pass-1 dark contour backing for the equipped turret's bespoke 6-delivery muzzle silhouette
+      // (smoothly interpolated 0.88 (0%) -> 0.90 (100%) with +2px pad across all tiers, zero GC)
+      const mf = this.turretMuzzleFlashScratch;
+      mf.x = muzzleX;
+      mf.y = muzzleY;
+      mf.angle = this.muzzleFlash.angle;
+      mf.progress = muzzleT;
+      mf.scale = muzzleRlScale;
+      mf.delivery = turretDelivery;
+      mf.inRedline = this.muzzleFlash.inRedline;
+      mf.flashVisible = flashVisible;
+      mf.flashIntensity = muzzleFi;
+      mf.bright = true;
+      mf.clipBounds = WORLD_PROJECTILE_CLIP_BOUNDS;
+      mf.passMode = 'backing';
+      mf.backingPadPx = 2;
+      mf.backingColor = 0x0d1015;
+      mf.backingAlpha = (0.88 + 0.02 * muzzleMonoT) * muzzleT;
+      mf.outerColorOverride = undefined;
+      mf.outerAlphaOverride = undefined;
+      mf.coreAlphaOverride = undefined;
+      mf.smoothMorph = true;
+      drawTurretMuzzleFlash(fx, mf);
     }
     if (hoistAegisBackingToFxPass1) {
       drewToFx = true;
@@ -42732,47 +42633,46 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
-    // Muzzle flash star Pass-2 foreground (dark backing hoisted to unified fxGfx Pass-1; smooth 0%->100% ember-to-star morph; throttled !bright capped at 0.14)
+    // Bespoke 6-turret muzzle flash Pass-2 foreground (Plan-A dark backing hoisted to unified fxGfx Pass-1;
+    // smooth 0%->100% morph with exact R83 101-step monotonicity; throttled !bright unbacked & capped at 0.14)
     if (hasMuzzleFlash) {
       drewToFx = true;
+      const mf = this.turretMuzzleFlashScratch;
+      mf.x = muzzleX;
+      mf.y = muzzleY;
+      mf.angle = this.muzzleFlash.angle;
+      mf.progress = muzzleT;
+      mf.scale = muzzleRlScale;
+      mf.delivery = turretDelivery;
+      mf.inRedline = this.muzzleFlash.inRedline;
+      mf.flashVisible = flashVisible;
+      mf.flashIntensity = muzzleFi;
+      mf.bright = hasBrightMuzzleFlash;
+      mf.clipBounds = WORLD_PROJECTILE_CLIP_BOUNDS;
+      mf.passMode = 'foreground';
+      mf.backingPadPx = undefined;
+      mf.backingColor = undefined;
+      mf.backingAlpha = undefined;
+      mf.smoothMorph = true;
       if (hasBrightMuzzleFlash) {
-        // Smooth outer plume from 0% ember (0xd99226@0.76 / redline 0xe87a38@0.82) -> 100% star (0xf59e0b@0.96 / 0xff8c3a@0.96)
-        const outerColor = this.muzzleFlash.inRedline
+        // Smooth outer plume from 0% ember (0xd99226@0.76 / redline 0xe87a38@0.82) -> 100% flash (0xf59e0b@0.96 / 0xff8c3a@0.96)
+        mf.outerColorOverride = this.muzzleFlash.inRedline
           ? muzzleFi > 0
             ? lerpColor(0xe87a38, 0xff8c3a, muzzleFi)
             : 0xe87a38
           : muzzleFi > 0
             ? lerpColorMonotonic(0xd99226, 0xf59e0b, muzzleFi)
             : 0xd99226;
-        const outerAlpha =
+        mf.outerAlphaOverride =
           (this.muzzleFlash.inRedline ? 0.82 + 0.14 * muzzleFi : 0.76 + 0.2 * muzzleMonoT) * muzzleT;
-        fx.fillStyle(outerColor, outerAlpha);
-        fillMuzzleMorphPlume(
-          fx,
-          muzzleX,
-          muzzleY,
-          muzzleCos,
-          muzzleSin,
-          muzzlePerpX,
-          muzzlePerpY,
-          muzzleEmberRadius,
-          muzzleTipLen,
-          muzzleSideW,
-          4,
-          muzzleFi,
-        );
-
-        // Pure-white / redline-gold core scales continuously from 0 -> 0.96 * t by fi (eliminates 0%->1% hard jump)
-        if (muzzleFi > 0) {
-          fx.fillStyle(this.muzzleFlash.inRedline ? 0xfde047 : 0xffffff, 0.96 * muzzleFi * muzzleT);
-          fillPolyDisk(fx, muzzleX + muzzleCos * 4, muzzleY + muzzleSin * 4, (5 * muzzleT + 2) * muzzleRlScale, 12);
-        }
+        mf.coreAlphaOverride = muzzleFi > 0 ? 0.96 * muzzleFi * muzzleT : 0;
       } else {
-        // Cooldown-throttled rapid repeat (!bright): unbacked & capped at 0.14 (aligned with all throttled FX pools)
-        const emberAlpha = 0.14 * muzzleT;
-        fx.fillStyle(this.muzzleFlash.inRedline ? 0xe87a38 : 0xd99226, emberAlpha);
-        fillPolyDisk(fx, muzzleX + muzzleCos * 5, muzzleY + muzzleSin * 5, muzzleEmberRadius, 10);
+        // Cooldown-throttled rapid repeat (!bright): strictly unbacked, disjoint bespoke silhouette capped at 0.14
+        mf.outerColorOverride = this.muzzleFlash.inRedline ? 0xe87a38 : 0xd99226;
+        mf.outerAlphaOverride = 0.14 * muzzleT;
+        mf.coreAlphaOverride = 0;
       }
+      drawTurretMuzzleFlash(fx, mf);
     }
 
     // #49 蓄盾重轰 empowered shield_discharge shock ring around turret chassis & muzzle (<= 2.94 Hz bright gate, Flash-OFF monotonic >= 3.0:1, throttled single-ring ΔL < 0.09, zero arc/fillPath)
