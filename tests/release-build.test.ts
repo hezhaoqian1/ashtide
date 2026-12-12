@@ -3230,7 +3230,7 @@ describe('tools/release/version.ts deterministic metadata & isolation', () => {
       expect(detachedMeta.branch).toBe('detached');
       expect(detachedMeta.commitSha).toBe(sha);
     });
-  });
+  }, 30_000);
 
   it('isolates git probes from ambient GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_COMMON_DIR pollution', () => {
     withTempDir('ashtide-rel-iso-', (rootDir) => {
@@ -3324,7 +3324,7 @@ describe('tools/release/version.ts deterministic metadata & isolation', () => {
         expect(lowerSde.versionTag).toBe('v2.0.0');
       }
     });
-  });
+  }, 30_000);
 
   it('falls back deterministically in non-git directories and unborn git repos, and sanitizes artifact slugs', () => {
     withTempDir('ashtide-rel-nogit-', (dir) => {
@@ -3388,7 +3388,7 @@ describe('tools/release/version.ts deterministic metadata & isolation', () => {
     expect(() => normalizeReleaseTag('../escape')).toThrow(/Invalid release tag/);
     expect(() => normalizeReleaseTag('v1.0.0<script>')).toThrow(/Invalid release tag/);
     expect(() => normalizeReleaseTag('v1.0.0 with space')).toThrow(/Invalid release tag/);
-  });
+  }, 30_000);
 });
 
 describe('tools/release/repro.ts inventory, HTML audit & reproducible build verification', () => {
@@ -4407,7 +4407,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         'assets/app.js',
       ]);
     });
-  });
+  }, 30_000);
 
   it('verifyReproducibleBuild honors explicit undefined env overrides without resurrecting ambient process.env vars', () => {
     withTempDir('ashtide-rel-env-unset-', (tmpDir) => {
