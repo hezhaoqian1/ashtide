@@ -20,6 +20,7 @@ import {
   RICOCHET_SEARCH_SCALE,
   ROAD_TO_WORLD_SCALE,
 } from '../src/sim/constants.ts';
+import { runBossBenchmark } from '../tools/balance/boss-bench.ts';
 import { runDraftAudit } from '../tools/balance/draft-audit.ts';
 import { runPairMatrix } from '../tools/balance/pair-matrix.ts';
 import { createRng, hashString } from '../tools/balance/rng.ts';
@@ -10603,6 +10604,111 @@ describe('Headless balance simulator', () => {
         coldFrac,
         '[#304 Core Slice J] ace AI holding #07 under Law 3 must stay in cold-bore cycling (>= 80% cold shots, not abandoning to Redline)',
       ).toBeGreaterThanOrEqual(0.8);
+    });
+
+    it('[Commit 6D / R47-SYS-2 + R47-5] sim.ts honors optional #07 coldShieldDamageMultiplier (shield-only boost) & boss-bench resolves Endless T25 Tidebringer', () => {
+      // A. [R47-SYS-2] Optional coldShieldDamageMultiplier boosts cold-window shield damage without inflating unshielded HP damage
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+      const probeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 2.0,
+          heatPerShot: 5,
+          coolPerSec: 30,
+          critChance: 0,
+          armorShred: 1.0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      // Shielded target (shield=200, DR=0, hp=1):
+      // Base cold shot = 149 dmg -> needs 2 shots to break 200 shield.
+      // With coldShieldDamageMultiplier=1.40 -> shield dmg = 149 * 1.40 = 208.6 > 200 -> breaks shield + kills 1-HP mob in 1 shot!
+      const shieldMob: AshlingDef = {
+        ...carapaceBase,
+        hp: 1,
+        shield: 200,
+        shieldDamageReduction: 0,
+        speed: 10,
+        contactDamage: 0,
+      };
+      // Unshielded target (shield=0, hp=200): even with coldShieldDamageMultiplier=1.40, raw HP dmg stays 149 -> still needs 2 shots!
+      const hpMob: AshlingDef = {
+        ...carapaceBase,
+        hp: 200,
+        shield: 0,
+        shieldDamageReduction: 0,
+        speed: 10,
+        contactDamage: 0,
+      };
+      const boostedColdCard: UpgradeCardDef = {
+        ...coldBoreCard,
+        ruleHook: {
+          ...coldBoreCard.ruleHook,
+          effects: coldBoreCard.ruleHook.effects.map((e) =>
+            e.kind === 'cold_bore_burst' ? { ...e, coldShieldDamageMultiplier: 1.4 } : e,
+          ),
+        },
+      };
+      const runShieldProbe = (mob: AshlingDef, card: UpgradeCardDef) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashrain' ? probeTurret : t)),
+            cards: UPGRADE_CARDS.map((c) => (c.id === coldBoreCard.id ? card : c)),
+            ashlings: ASHLINGS.map((a) => (a.id === 'slag-carapace' ? mob : a)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·冷膛破盾乘数验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: [coldBoreCard.id],
+          enableDraft: false,
+        });
+      const baseShieldRun = runShieldProbe(shieldMob, coldBoreCard);
+      const boostShieldRun = runShieldProbe(shieldMob, boostedColdCard);
+      const boostHpRun = runShieldProbe(hpMob, boostedColdCard);
+      expect(baseShieldRun.telemetry.shotsFired).toBe(2);
+      expect(
+        boostShieldRun.telemetry.shotsFired,
+        '[R47-SYS-2] coldShieldDamageMultiplier=1.40 must shatter 200 shield + kill 1-HP mob in 1 shot (149*1.4=208.6 > 200)',
+      ).toBe(1);
+      expect(
+        boostHpRun.telemetry.shotsFired,
+        '[R47-SYS-2] coldShieldDamageMultiplier must NOT inflate unshielded HP damage (149 < 200 -> still 2 shots)',
+      ).toBe(2);
+
+      // B. [R47-5] boss-bench resolves Endless T25 Tidebringer via resolveTidebringerForTide (canonical, not fallback warden)
+      const endlessReport = runBossBenchmark({
+        tides: [25],
+        runs: 1,
+        seed: 20261129,
+        turret: 'ashrain',
+        mode: 'scaled',
+        maxTicks: 10,
+      });
+      expect(endlessReport.byTide[0]!.bossId).toBe('tidebringer-ironspine');
+      expect(
+        endlessReport.byTide[0]!.isCanonicalTidebringer,
+        '[R47-5] Endless Tide 25 must resolve canonical tidebringer-ironspine via resolveTidebringerForTide',
+      ).toBe(true);
     });
   });
 });

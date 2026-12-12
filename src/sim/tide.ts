@@ -29,7 +29,15 @@ import type {
   TidebringerPhaseDef,
   TidebringerSummonDef,
 } from '../data/types.ts';
-import { onBeginTideExpansion } from './cardsExpansion.ts';
+import {
+  applyVolatileAshfallOnSpawnExpansion,
+  computeStormPylonSpitterStopRangeExpansion,
+  convertHullHealToBarrierExpansion,
+  getExpansionEnemyVitalityMult,
+  getExpansionExtraSpittersForTide,
+  onBeginTideExpansion,
+  resolveRailCorridorSpawnXExpansion,
+} from './cardsExpansion.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -1648,11 +1656,14 @@ export function spawnAsherFromSpec(
   useEntryGridFallback = false,
   forceTimeoutSpread = false,
   avoidCorridorOverride?: boolean,
+  isOffspringSpawn = false,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
   const baseMaxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
-  const hpMult = sanitizeFinite(state.cardMods.enemyHpMultiplier, 1, 0.01, 100);
+  const baseHpMult = sanitizeFinite(state.cardMods.enemyHpMultiplier, 1, 0.01, 100);
+  const expVitMult = getExpansionEnemyVitalityMult(state);
+  const hpMult = expVitMult === 1 ? baseHpMult : Math.round(baseHpMult * expVitMult * 10_000) / 10_000;
   const maxHp =
     hpMult === 1 ? baseMaxHp : Math.max(1, Math.round(baseMaxHp * hpMult));
   const maxShield =
@@ -1915,6 +1926,10 @@ export function spawnAsherFromSpec(
     }
   }
 
+  if (!isBoss && overrideY === undefined && state.expansionMods?.hasRailCorridorProtocol === true) {
+    x = resolveRailCorridorSpawnXExpansion(state, x, laneX, rawMinX, rawMaxX, centerX, y, radius);
+  }
+
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
@@ -2064,7 +2079,11 @@ export function spawnAsherFromSpec(
       asher.shieldBlocksPierce = true;
     }
     if (spec.stopRange !== undefined && spec.stopRange > 0) {
-      asher.stopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
+      const baseStopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
+      asher.stopRange =
+        asher.archetype === 'spitter'
+          ? computeStormPylonSpitterStopRangeExpansion(state, baseStopRange, radius)
+          : baseStopRange;
     }
     if (spec.shieldDamageReduction !== undefined && spec.shieldDamageReduction > 0) {
       asher.shieldDamageReduction = clamp(
@@ -2160,6 +2179,7 @@ export function spawnAsherFromSpec(
     }
   }
 
+  applyVolatileAshfallOnSpawnExpansion(state, asher, isOffspringSpawn);
   state.ashers.push(asher);
 
   if (isBoss) {
@@ -2193,12 +2213,14 @@ export function beginTide(
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
   const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
-  // Base #16 and expansion #49/#50/#59 preserve cross-tide barrier clamped to ventBarrierMax
+  // Base #16 and expansion #49/#50/#51/#54/#59 preserve cross-tide barrier clamped to ventBarrierMax
   const preservesCrossTideBarrier =
     cm.hasManualVentBarrier ||
     state.expansionMods?.hasAegisDischarge === true ||
     state.expansionMods?.hasBulwarkSlam === true ||
-    state.expansionMods?.hasWeldDroneBay === true;
+    state.expansionMods?.hasWeldDroneBay === true ||
+    state.expansionMods?.hasSlagPlateConverter === true ||
+    state.expansionMods?.hasThermalShieldCapacitor === true;
   cm.ventBarrierHp =
     preservesCrossTideBarrier && maxVentBar > 0
       ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
@@ -2225,9 +2247,11 @@ export function beginTide(
   const armoredMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
   const extraSplitters = Math.trunc(sanitizeFinite(cm.splitterExtraPerTide, 0, 0, 100));
   const splitterMinTide = Math.trunc(sanitizeFinite(cm.splitterMinExtraTide, 0, 0, 1_000));
+  const extraSpitters = getExpansionExtraSpittersForTide(state);
   const addArmored = extraArmored > 0 && armoredMinTide > 0 && state.tide >= armoredMinTide;
   const addSplitters = extraSplitters > 0 && splitterMinTide > 0 && state.tide >= splitterMinTide;
-  if (addArmored || addSplitters) {
+  const addSpitters = extraSpitters > 0;
+  if (addArmored || addSplitters || addSpitters) {
     const hpScale = getTideHpScale(state.tide);
     const combined: Array<{
       readonly spawnAtTick: number;
@@ -2265,6 +2289,18 @@ export function beginTide(
           spawnAtTick: Math.max(0, Math.round((2.0 + m * 5.5) * TICK_RATE)),
           order,
           spec: splitterSpec,
+          laneX: null,
+        });
+        order += 1;
+      }
+    }
+    if (addSpitters) {
+      const spitterSpec = makeDataAsherSpec('ember-spitter', hpScale);
+      for (let m = 0; m < extraSpitters; m += 1) {
+        combined.push({
+          spawnAtTick: Math.max(0, Math.round((2.5 + m * 6.0) * TICK_RATE)),
+          order,
+          spec: spitterSpec,
           laneX: null,
         });
         order += 1;
@@ -2786,7 +2822,9 @@ export function stepTideSpawner(
       const repairMult = sanitizeFinite(state.cardMods.tideRepairMultiplier, 1, 0, 100);
       const totalRepair = Math.round((DEFAULT_TIDE_CLEAR_REPAIR + clearHeal) * repairMult);
       if (totalRepair > 0 && state.hp > 0) {
-        state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
+        if (convertHullHealToBarrierExpansion(state, totalRepair) < 0) {
+          state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
+        }
       }
 
       const cm = state.cardMods;

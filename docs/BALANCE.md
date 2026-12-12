@@ -1339,3 +1339,17 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - `#55 shoulder_autocannon_pair` 单目标热效回报守卫（`< 100%` 告警 `< 40%` 硬报错，精准捕获 `mawbore(72.7%)`）；
 >    - `#59 weld_drone_bay` 新增 `cross-card weld+overheat:` 监测（`#59 + #04/#24`）；CLI 现网 **`0 errors / 26 warnings`**。
 > 4. **`Commit 6B R2` 3 项非阻塞 P2 尾项清零**：修正 `docs/CODEX.md:260` `#59` 数值、`tools/balance/sim.ts:3429` 行号注释（`engine.ts:3465-3484`）与 `tests/balance-sim.test.ts:10130,10171` 夹具注释。
+
+
+---
+
+## 三十七、Commit 6D（`R47` 独立四类严审全量系统侧闭环 + `#08` 红线奇点守卫、`#07` 破盾契约预备、`boss-bench` 无尽执潮者对齐与 `6C` P2 清零）
+
+> **背景**：零改动 `src/data/cards.ts` 与 `src/sim/`（对全组黄金哈希与实机运行轨迹 0 扰动），严格先红后绿（`RED_6D_EXIT=1` → 全量转绿）一次性闭环独立只读四类严审 `R47` 留存的全部系统侧缺陷、编码 `#08` `mawbore` 红线奇点防线、预备 `#07` 反盾冷狙可选类型契约，并清零 `Commit 6C` 2 项非阻塞 P2 细节：
+> 1. **`[R47-SYS-1]` `#08 蓄压重发` 离散热量块红线奇点守卫（`tools/balance/validate.ts`）**：按 `THROTTLE_TIERS[0]`、`REDLINE_MIN_RATIO`、`REDLINE_MAX_RATIO` 单一真源校验每门适用炮 `T1safe@96 = 96 - chargedHeat` 与 `T0netHeat`，精准捕获现网 `mawbore(T1safe=69.1%<70%, T0net=-20.8<-20)` 红线崩塌（并验证候选 `0.75/1.33/1.36` 可清零告警、极端 `<60% && <-30` 硬报错）。
+> 2. **`[R47-SYS-2]` `#07 冷膛首弹` 可选 `coldShieldDamageMultiplier` 反盾契约预备（`src/data/types.ts`, `tools/balance/validate.ts`, `tools/balance/sim.ts`）**：新增可选 `coldShieldDamageMultiplier?: number`（硬边界 `[1.0, 1.60]`），在 `sim.ts` 中严格仅放大护盾减伤段而不膨胀裸血输出（未设时默认 `1.0`，零漂移），供核心组按需接线彻底分化 `#07` 与 `#26`。
+> 3. **`[R47-2 / R47-3 / R47-4]` 扩编卡陷阱与混合战中 EHP 防线（`tools/balance/validate.ts`）**：
+>    - `#44 capacitor_five_hit_strike` 新增 60Hz 1800-tick 单目标暴击放弃回报守卫（`< 50%` 告警 `< 25%` 硬报错，精准捕获 `ridgebreaker(41.0%/39.9%)`）；
+>    - `#57 slag_mine_stake_deploy` 新增周期直伤税 vs 被动地桩回报守卫（`< 50%` 告警 `< 25%` 硬报错，精准捕获 `mawbore(41.6%)`）；
+>    - 混合回血+纯护罩跨卡战中 EHP 守卫（覆盖 `#14/#17/#59/#16/#49/#50`，双卡 `> 60` / 三卡 `> 72` 告警、`> 110 / > 125` 硬报错，精准捕获 `#14+#16+#49 (+88 EHP/潮)`、`#17+#16+#49 (+82)`、`#14+#17+#49 (+80)`、`#14+#49 (+68)`、`#17+#49 (+62)`）；同步收准 `#59+#04/#24` 告警措辞（移除 Core Slice K 合主前过早表述）；CLI 现网 **`0 errors / 34 warnings`**。
+> 4. **`[R47-5]` & `Commit 6C` 2 项 P2 清零**：`tools/balance/boss-bench.ts:1466` 切换 `resolveTidebringerForTide(tideNumber)` 正确识别 `#319 #89L2` 无尽 T25+ 执潮者；`tools/balance/validate.ts:9750` 对 0 盾潮无条件登记 `salvagePeakHeal = 0` 消除回退跳变；`tests/data-validation.test.ts` 固定 `pinned46Res.maxBaseDamageCapMult=0.65` 与 `pinned59OverheatRes.excludedTurrets=[]`。

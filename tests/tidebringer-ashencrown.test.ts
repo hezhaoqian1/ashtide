@@ -4281,7 +4281,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(p3.chargeInterrupt?.damageThresholdRatio).toBe(0.045);
 
     // Real 60Hz cinderlob (0.50s fuse = 30 ticks, zero crit, zero spread) fighting Ashencrown P3 in Redline + Law 3:
-    // Shot 1 fires at tick 0 -> detonates at tick 30 inside the 60-tick telegraph window, registering interrupt damage.
+    // Shot 1 fires at tick 0 -> detonates at tick 30 inside the 75-tick telegraph window, registering interrupt damage.
     const cinderDef = TURRET_BY_ID.cinderlob;
     const baseCinderSpec = turretDefToSimSpec(cinderDef);
     const state = createSimState(20261210, {
@@ -4346,7 +4346,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.turret.fireCooldown = 0;
     state.burnZones = [];
 
-    // Trigger P3 lunge_surge telegraph (1.25s = 75 ticks after #90B-R62 R2)
+    // Trigger P3 lunge_surge telegraph (1.25s = 75 ticks per #90B-R62 R2)
     stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
     expect(boss.telegraphKind).toBe('lunge_surge');
     expect(boss.telegraphTotalTicks).toBe(75);

@@ -8051,7 +8051,9 @@ export class ProceduralSoundEngine {
       return 0;
     }
     const before = this.activeVoiceHandles.length + this.fadingVoiceHandles.length;
-    this.pruneExpiredVoices(this.getSafeCurrentTime());
+    const nowSec = this.getSafeCurrentTime();
+    this.syncAudioClock(nowSec);
+    this.pruneExpiredVoices(nowSec);
     const after = this.activeVoiceHandles.length + this.fadingVoiceHandles.length;
     return Math.max(0, before - after);
   }
@@ -8089,6 +8091,10 @@ export class ProceduralSoundEngine {
       return;
     }
     this.lastPlayedMs.clear();
+    this.lastBunkerAlertTier = 0;
+    this.nextVoicePan = 0;
+    this.musicHeavyDuckUntilSec = 0;
+    this.musicHeavyDuckRawUntilSec = 0;
     this.stopAllVoices();
     this.lastPlayedMs.clear();
   }

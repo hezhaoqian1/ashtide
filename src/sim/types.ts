@@ -317,10 +317,17 @@ export interface Asher {
   scorchBurnTicksLeft?: number;
   scorchBurnDps?: number;
   scorchBurnArmorShred?: number;
+  scorchBurnFromZone?: boolean;
   shredResonanceTicksLeft?: number;
   shredResonanceReduction?: number;
   barrageCoreExposureHardnessDelta?: number;
   barrageCoreExposureShieldDrDelta?: number;
+  barricadeSlowTicksLeft?: number;
+  barricadeSlowSpeedMult?: number;
+  isVolatileAshfall?: boolean;
+  filamentSlowTicksLeft?: number;
+  filamentSlowSpeedMult?: number;
+  filamentLastHitTick?: number;
 }
 
 export interface Projectile {
@@ -431,7 +438,7 @@ export type DeployableKind =
   | 'shoulder_autocannon'
   | 'arc_pylon'
   | 'slag_mine_stake'
-  | 'thermal_sink'
+  | 'thermal_sink_tower'
   | 'weld_drone'
   | 'gravity_barricade';
 
@@ -484,6 +491,18 @@ export interface VacuumSlipstreamLane {
 export interface CinderletMine {
   readonly id: number; x: number; y: number; fuseTicksLeft: number; readonly maxFuseTicks: number;
   readonly blastRadiusPx: number; readonly damage: number; readonly armorShred: number; readonly createdAtTick: number;
+}
+
+export interface ElectricFilament {
+  readonly id: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  remainingTicks: number;
+  readonly maxTicks: number;
+  pulseCooldownTicks: number;
+  readonly createdAtTick: number;
 }
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
@@ -871,6 +890,63 @@ export interface ExpansionCardModifiers {
   hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
   bulkheadPostTriggerCoolMult?: number; bulkheadMinHullLossRatio?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
   bulkheadCoolPenaltyActive?: boolean;
+  // Batch 4B-1 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
+  hasVolatileAshfall?: boolean; volatileAshfallEveryNth?: number;
+  volatileAshfallHpMult?: number; volatileAshfallSpeedMult?: number;
+  volatileAshfallSafeDistRoadUnits?: number; volatileAshfallBlastRadiusRoadUnits?: number;
+  volatileAshfallBlastDamage?: number; volatileAshfallBlastArmorShred?: number;
+  volatileAshfallNearTurretDamage?: number; volatileAshfallSpawnCounter?: number;
+  hasStormPylonSurge?: boolean; stormPylonExtraSpittersPerTide?: number;
+  stormPylonMinExtraTide?: number; stormPylonSpitterRangeBonusRoadUnits?: number;
+  stormPylonChainMaxHops?: number; stormPylonChainDamage?: number;
+  stormPylonChainArmorShred?: number; stormPylonHeatVentOnKill?: number;
+  stormPylonCooldownTicks?: number;
+  hasThermalShieldCapacitor?: boolean; thermalShieldTideStart?: number;
+  thermalShieldIntervalTicks?: number; thermalShieldPeriodicGrant?: number;
+  thermalShieldCap?: number; thermalShieldLockCutPerShieldSec?: number;
+  thermalShieldCancelThreshold?: number; thermalShieldCancelHeatRatio?: number;
+  thermalShieldPassiveCoolMult?: number; thermalShieldTimerTicks?: number;
+  thermalShieldMaxRegenPerTide?: number; thermalShieldRegenUsedInTide?: number;
+  thermalShieldMaxCancelsPerTide?: number; thermalShieldCancelsUsedInTide?: number;
+  thermalShieldLastFireTick?: number;
+  // Batch 4B-2 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
+  hasThermalSinkTower?: boolean; thermalSinkHeatThresholdRatio?: number;
+  thermalSinkCooldownResetTicks?: number; thermalSinkCooldownTicks?: number;
+  thermalSinkDeployDistanceRoadUnits?: number; thermalSinkLifetimeTicks?: number;
+  thermalSinkMaxActiveTowers?: number; thermalSinkBonusCoolPerSecPerTower?: number;
+  thermalSinkAuraRadiusRoadUnits?: number; thermalSinkAuraDps?: number; thermalSinkAuraArmorShred?: number;
+  hasGravityBarricadeRig?: boolean; gravityBarricadeEnemyVitalityMult?: number;
+  gravityBarricadeMaxHp?: number; gravityBarricadeRadiusPx?: number;
+  gravityBarricadeSlowRadiusRoadUnits?: number; gravityBarricadeSlowSpeedMult?: number;
+  gravityBarricadePullSpeedPxPerSec?: number; gravityBarricadeBlastRadiusRoadUnits?: number;
+  gravityBarricadeBlastDamage?: number; gravityBarricadeBlastArmorShred?: number;
+  gravityBarricadeRebuildTicks?: number; gravityBarricadeLeftRebuildTicks?: number;
+  gravityBarricadeRightRebuildTicks?: number;
+  // Batch 4A staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3/4B hashes)
+  hasKilnDraftBellows?: boolean; kilnDraftIntervalTicks?: number; kilnDraftDurationTicks?: number;
+  kilnDraftForcedHeatPerSec?: number; kilnDraftEnemySpeedMult?: number;
+  kilnDraftBurnDurationTicks?: number; kilnDraftBurnDps?: number; kilnDraftBurnArmorShred?: number;
+  kilnDraftCritMultBonus?: number; kilnDraftCooldownTicks?: number; kilnDraftActiveTicks?: number;
+  hasRailCorridorProtocol?: boolean; railCorridorLeftX?: number; railCorridorRightX?: number;
+  railCorridorHalfJitterPx?: number; railCorridorYBandPx?: number;
+  railCorridorMutualDr?: number; railCorridorSpawnParity?: number;
+  hasShatterBreachCharge?: boolean; shatterBreachConeLengthRoadUnits?: number;
+  shatterBreachConeHalfAngleDeg?: number; shatterBreachShieldDamageRatio?: number;
+  shatterBreachMaxDamageCap?: number; shatterBreachArmorShred?: number;
+  shatterBreachKnockbackRoadUnits?: number; shatterBreachShieldEfficiencyMult?: number;
+  hasTwinBeamFilament?: boolean; filamentWindowTicks?: number;
+  filamentMinDistRoadUnits?: number; filamentMaxDistRoadUnits?: number;
+  filamentDurationTicks?: number; filamentMaxActive?: number;
+  filamentPulseIntervalTicks?: number; filamentPulseDamage?: number;
+  filamentArmorShred?: number; filamentSlowSpeedMult?: number;
+  filamentSameSpotDamageMult?: number;
+  filamentLastHitX?: number; filamentLastHitY?: number;
+  filamentLastHitTick?: number; filamentLastVolleyId?: number; filamentLastVolleyPenalized?: boolean;
+  filamentPrevHitX?: number; filamentPrevHitY?: number; filamentPrevHitTick?: number;
+  hasSlagPlateConverter?: boolean; slagPlateConversionMult?: number;
+  slagPlateBarrierCapRatio?: number; slagPlateMaxBarrierPerTide?: number;
+  slagPlateBarrierConvertedInTide?: number; slagPlateShieldCoolMult?: number;
+  slagPlateTuningHealMult?: number;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
@@ -1122,7 +1198,7 @@ export interface ArcChainEvent {
   readonly toY: number;
   readonly damage: number;
   readonly viaPylon: boolean;
-  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor' | 'shred_resonance';
+  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor' | 'shred_resonance' | 'storm_pylon';
   readonly shredRatio?: number;
 }
 
@@ -1231,6 +1307,43 @@ export interface EmergencyBulkheadEvent {
   readonly remainingHp: number;
 }
 
+export interface GravityBarricadeBlastEvent {
+  readonly type: 'gravity_barricade_blast'; readonly tick: number; readonly deployableId: number;
+  readonly side: -1 | 1; readonly x: number; readonly y: number; readonly radiusPx: number;
+  readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface VolatileAshfallBlastEvent {
+  readonly type: 'volatile_ashfall_blast'; readonly tick: number; readonly targetId: number;
+  readonly x: number; readonly y: number; readonly radiusPx: number;
+  readonly damage: number; readonly hitCount: number; readonly hitTurret: boolean;
+  readonly eventSpan?: number;
+}
+
+export interface ThermalShieldCapacitorEvent {
+  readonly type: 'thermal_shield_capacitor'; readonly tick: number;
+  readonly barrierConsumed: number; readonly cancelledOverheat: boolean;
+  readonly lockCutSec: number; readonly resultingHeat: number;
+}
+
+export interface KilnDraftWindEvent {
+  readonly type: 'kiln_draft_wind'; readonly tick: number;
+  readonly active: boolean; readonly durationTicks: number;
+}
+
+export interface ShatterBreachConeEvent {
+  readonly type: 'shatter_breach_cone'; readonly tick: number;
+  readonly targetId: number; readonly x: number; readonly y: number;
+  readonly dirAngle: number; readonly lengthPx: number; readonly halfAngleRad: number;
+  readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface FilamentSpawnEvent {
+  readonly type: 'filament_spawn'; readonly tick: number;
+  readonly filamentId: number; readonly x1: number; readonly y1: number;
+  readonly x2: number; readonly y2: number; readonly durationTicks: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -1266,7 +1379,13 @@ export type SimEvent =
   | CinderletDetonateEvent
   | TrenchSpikeEvent
   | SlagContagionEvent
-  | EmergencyBulkheadEvent;
+  | EmergencyBulkheadEvent
+  | GravityBarricadeBlastEvent
+  | VolatileAshfallBlastEvent
+  | ThermalShieldCapacitorEvent
+  | KilnDraftWindEvent
+  | ShatterBreachConeEvent
+  | FilamentSpawnEvent;
 
 export interface SimState {
   seed: number;
@@ -1292,6 +1411,7 @@ export interface SimState {
   painShackles?: PainShackleLink[];
   vacuumLanes?: VacuumSlipstreamLane[];
   cinderlets?: CinderletMine[];
+  filaments?: ElectricFilament[];
   enableUpgrades: boolean;
   enableOnboardingT1Draft?: boolean;
   enableOnboardingT3Draft?: boolean;
