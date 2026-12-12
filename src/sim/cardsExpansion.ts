@@ -5937,7 +5937,8 @@ export function onBarrierAbsorbedExpansion(
   const scale = clamp(cycleAbsorbed / threshold, 0, 1);
   const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 40, 40, 0, 1_000_000);
   const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed ?? 1.2, 1.2, 0, 100);
-  const slamDamage = baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed;
+  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+  const slamDamage = (baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed) * tuningMult;
   const armorShred = clamp(sanitizeFinite(em.bulwarkArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
   const snareKbMult =
     sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) *

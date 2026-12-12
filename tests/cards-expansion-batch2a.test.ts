@@ -2190,4 +2190,46 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     onBeginTideExpansion(sim, []);
     expect(sim.cardMods.ventBarrierHp).toBe(24);
   });
+
+  it('[B4-PreFlipTune] #50 bulwark-slam scales slam damage by (1 + tuningDamageBonus) while keeping 0-tuning exact', () => {
+    const runSlam = (tuningBonus: number) => {
+      const sim = createSimState(95250, {
+        maxHp: 200,
+        enableUpgrades: false,
+        tideProvider: makeEmptyTideProvider(),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(sim);
+      sim.tide = 3;
+      expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
+      sim.cardMods.tuningDamageBonus = tuningBonus;
+      sim.cardMods.ventBarrierHp = 36;
+      sim.expansionMods!.bulwarkAbsorbedAccum = 0;
+      sim.expansionMods!.bulwarkCooldownTicks = 0;
+      const victim = makeTestAsher({ id: 95251, x: TURRET_X, y: 700, hp: 500, maxHp: 500, armor: 0, kbResist: 0 });
+      const breacher = makeTestAsher({
+        id: 95252,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y - 1,
+        vy: 120,
+        speed: 120,
+        contactDamage: 14,
+      });
+      sim.ashers.push(victim, breacher);
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      const slam = evs.find((e): e is BulwarkSlamEvent => e.type === 'bulwark_slam');
+      expect(slam).toBeDefined();
+      return { slamDamage: slam!.damage, hpLost: 500 - victim.hp };
+    };
+
+    const baseExpected = 40 + 14 * 1.2; // 56.8
+    const zeroTuning = runSlam(0);
+    expect(zeroTuning.slamDamage).toBeCloseTo(baseExpected, 4);
+    expect(zeroTuning.hpLost).toBeCloseTo(baseExpected, 4);
+
+    // +50% barrel rifling tuningDamageBonus MUST scale #50 slam damage by 1.50x (56.8 * 1.5 = 85.2)
+    const tuned = runSlam(0.5);
+    expect(tuned.slamDamage).toBeCloseTo(baseExpected * 1.5, 2);
+    expect(tuned.hpLost).toBeCloseTo(baseExpected * 1.5, 2);
+  });
 });

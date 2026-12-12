@@ -161,52 +161,52 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(a.expansionMods).toBeUndefined();
   });
 
-  it('#27 灰窑鼓风潮: triggers 5.0s kiln wind after 10.0s, injects +6.0/s ambient heat alongside passive cooling, boosts non-Boss speed 1.08x, applies scorch burn & +0.55 crit mult', () => {
+  it('#27 灰窑鼓风潮: triggers 5.5s kiln wind after 9.0s, injects +3.5/s ambient heat alongside passive cooling, boosts non-Boss speed 1.05x, applies scorch burn & +0.90 crit mult', () => {
     const state = createCombatState(4027, 'ridgebreaker');
     expect(applyUpgradeCard(state, 'tide-kiln-draft-bellows', BATCH4A1_EXPANSION_CARDS)).toBe(true);
     const em = state.expansionMods!;
     expect(em.hasKilnDraftBellows).toBe(true);
-    expect(em.kilnDraftCooldownTicks).toBe(600);
+    expect(em.kilnDraftCooldownTicks).toBe(540);
     expect(em.kilnDraftActiveTicks).toBe(0);
 
-    // Run 599 calm ticks: wind not active yet
-    stepMany(state, 599);
+    // Run 539 calm ticks: wind not active yet
+    stepMany(state, 539);
     expect(em.kilnDraftActiveTicks).toBe(0);
     expect(state.turret.heat).toBe(0);
 
-    // Tick 600 activates kiln wind (300 ticks = 5.00s)
+    // Tick 540 activates kiln wind (330 ticks = 5.50s)
     const startEvs = stepSim(state, IDLE_INPUT);
-    expect(startEvs.some((e) => e.type === 'kiln_draft_wind' && e.active === true && e.durationTicks === 300)).toBe(true);
-    expect(em.kilnDraftActiveTicks).toBe(300);
+    expect(startEvs.some((e) => e.type === 'kiln_draft_wind' && e.active === true && e.durationTicks === 330)).toBe(true);
+    expect(em.kilnDraftActiveTicks).toBe(330);
 
-    // Place a non-Boss crawler and a Boss to verify 1.08x speed ONLY affects non-Boss
+    // Place a non-Boss crawler and a Boss to verify 1.05x speed ONLY affects non-Boss
     const crawler = injectAsher(state, { x: 180, y: 200, speed: 60, vy: 60, hp: 500, maxHp: 500 });
     const boss = injectAsher(state, { x: 360, y: 200, speed: 60, vy: 60, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true });
     const crawlerY0 = crawler.y;
     const bossY0 = boss.y;
 
-    // Idle at 0 heat during kiln wind stays at 0 (no phantom 0.1 heat floor when coolRate > 6.0)
+    // Idle at 0 heat during kiln wind stays at 0 (no phantom 0.1 heat floor when coolRate > 3.5)
     stepMany(state, 30);
     expect(state.turret.heat).toBe(0);
 
-    // At 50 heat idle during kiln wind, +6.0/s ambient heat offsets passive cooling cleanly over 60 ticks (1.0s)
+    // At 50 heat idle during kiln wind, +3.5/s ambient heat offsets passive cooling cleanly over 60 ticks (1.0s)
     const coolRate = state.turret.spec.coolRate;
     state.turret.heat = 50;
     stepMany(state, 60);
-    expect(state.turret.heat).toBeCloseTo(50 - (coolRate - 6.0), 4);
+    expect(state.turret.heat).toBeCloseTo(50 - (coolRate - 3.5), 4);
 
-    // With suppressed cooling (coolRate=2 < 6.0), ambient wind actively raises heat at +4.0/s
+    // With suppressed cooling (coolRate=2 < 3.5), ambient wind actively raises heat at +1.5/s
     const savedCoolRate = state.turret.spec.coolRate;
     state.turret.spec = { ...state.turret.spec, coolRate: 2 };
     const heatBeforeSuppressed = state.turret.heat;
     stepMany(state, 30);
-    expect(state.turret.heat - heatBeforeSuppressed).toBeCloseTo(2.0, 4);
+    expect(state.turret.heat - heatBeforeSuppressed).toBeCloseTo(0.75, 4);
     state.turret.spec = { ...state.turret.spec, coolRate: savedCoolRate };
 
-    expect(crawler.y - crawlerY0).toBeCloseTo(120 * (60 * 1.08) / 60, 2);
+    expect(crawler.y - crawlerY0).toBeCloseTo(120 * (60 * 1.05) / 60, 2);
     expect(boss.y - bossY0).toBeCloseTo(120 * 60 / 60, 2);
 
-    // Fire during active kiln wind at hitTarget -> applies 2.50s 34 dps scorch burn & +0.55 crit mult
+    // Fire during active kiln wind at hitTarget -> applies 3.00s 42 dps (50% shred) scorch burn & +0.90 crit mult
     const hitTarget = injectAsher(state, { x: 270, y: 360, speed: 0, vy: 0, hp: 600, maxHp: 600, armor: 0 });
     state.turret.spec = { ...state.turret.spec, critChance: 1.0, critMultiplier: 1.5, damage: 20, spreadRad: 0 };
     let sawCritDmg = 0;
@@ -219,19 +219,20 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       }
       if (sawCritDmg > 0) break;
     }
-    // Base critMultiplier 1.5 + #27 0.55 = 2.05x -> 20 * 2.05 = 41 damage!
-    expect(sawCritDmg).toBeCloseTo(41, 1);
-    expect(hitTarget.scorchBurnTicksLeft ?? 0).toBeGreaterThan(130);
-    expect(hitTarget.scorchBurnDps).toBeCloseTo(34, 2);
+    // Base critMultiplier 1.5 + #27 0.90 = 2.40x -> 20 * 2.40 = 48 damage!
+    expect(sawCritDmg).toBeCloseTo(48, 1);
+    expect(hitTarget.scorchBurnTicksLeft ?? 0).toBeGreaterThan(160);
+    expect(hitTarget.scorchBurnDps).toBeCloseTo(42, 2);
+    expect(hitTarget.scorchBurnArmorShred).toBeCloseTo(0.5, 4);
 
     // Verify scorch burn ticks down HP even WITHOUT #45 slag-contagion owned
     const hpAfterHit = hitTarget.hp;
     stepMany(state, 60);
-    expect(hitTarget.hp).toBeLessThan(hpAfterHit - 28);
+    expect(hitTarget.hp).toBeLessThan(hpAfterHit - 36);
 
     // Finish remaining wind ticks and verify wind turns off cleanly
     let sawEnd = false;
-    for (let t = 0; t < 150; t += 1) {
+    for (let t = 0; t < 200; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
       if (evs.some((e) => e.type === 'kiln_draft_wind' && e.active === false)) {
         sawEnd = true;
@@ -240,7 +241,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     }
     expect(sawEnd).toBe(true);
     expect(em.kilnDraftActiveTicks).toBe(0);
-    expect(em.kilnDraftCooldownTicks).toBe(600);
+    expect(em.kilnDraftCooldownTicks).toBe(540);
   });
 
   it('#34 铁轨双渠令: compresses non-Boss spawns onto left/right rails (175±12 / 365±12) and applies 12% mutual DR only when opposite rail has live peer within 48u (36px)', () => {
@@ -778,10 +779,10 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     const expectedShrap = 400 * shrapState.cardMods.corpseShrapnelMaxHpRatio;
     expect(300 - nearbyShield.shield).toBeCloseTo(expectedShrap, 1);
 
-    // 3. #54 copy documents conflict with #51 熔壳铸盾炉, and #27 copy clarifies 10.0s interval
+    // 3. #54 copy documents conflict with #51 熔壳铸盾炉, and #27 copy clarifies 9.0s interval
     const card27 = BATCH4A1_CARD_BY_ID['tide-kiln-draft-bellows']!;
-    expect(card27.ruleHook.ruleChangeSummary).toContain('间隔 10.0 秒');
-    expect(getCardVisualMeta(card27.id)!.detailSummary).toContain('间隔 10 秒');
+    expect(card27.ruleHook.ruleChangeSummary).toContain('间隔 9.0 秒');
+    expect(getCardVisualMeta(card27.id)!.detailSummary).toContain('间隔 9 秒');
     expect(getCardVisualMeta('survival-thermal-shield-capacitor')!.detailSummary).toContain('熔壳铸盾炉');
   });
 
@@ -1065,14 +1066,14 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     stepSim(s27, IDLE_INPUT);
     expect(Number.isFinite(s27.expansionMods!.kilnDraftCooldownTicks)).toBe(true);
     expect(s27.expansionMods!.kilnDraftCooldownTicks!).toBeLessThan(60 * 60);
-    // NaN durationTicks at cooldown=1 must fall back to finite 300 ticks (no NaN spam)
+    // NaN durationTicks at cooldown=1 must fall back to finite 330 ticks (5.5s, no NaN spam)
     s27.expansionMods!.kilnDraftActiveTicks = 0;
     s27.expansionMods!.kilnDraftCooldownTicks = 1;
     s27.expansionMods!.kilnDraftDurationTicks = Number.NaN;
     const windEvs = stepSim(s27, IDLE_INPUT).filter((e) => e.type === 'kiln_draft_wind');
     expect(windEvs.length).toBe(1);
     expect(Number.isFinite(s27.expansionMods!.kilnDraftActiveTicks)).toBe(true);
-    expect(s27.expansionMods!.kilnDraftActiveTicks!).toBe(300);
+    expect(s27.expansionMods!.kilnDraftActiveTicks!).toBe(330);
 
     // 2) [P1-2] #47 twin_beam_filament: NaN/+Infinity filaments expire (not immortal), NaN window fails closed, NaN/Inf slow recovers
     const s47 = createCombatState(47002, 'ridgebreaker');
@@ -1609,6 +1610,75 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     const baseDmg = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance).turretSpec.damage;
     expect(peakHitDmg).toBeGreaterThan(baseDmg * 6.5);
     // Strict anti-nuke guardrail: total crit damage with #27 MUST stay <= 8.0x uninflated base damage (pre-fix leaks to 8.45x!)
+    expect(peakHitDmg).toBeLessThanOrEqual(baseDmg * 8.0 + 1e-6);
+  });
+
+  it('[B4-PreFlipTune] #27 tuned +0.90 critMultiplierBonus still strictly obeys <=8.0x anti-nuke guardrail on ashlance+#09+#12+#27', () => {
+    const card27 = BATCH4A1_CARD_BY_ID['tide-kiln-draft-bellows']!;
+    const eff27 = card27.ruleHook.effects[0]!;
+    expect(eff27.kind).toBe('kiln_draft_bellows_tide');
+    if (eff27.kind === 'kiln_draft_bellows_tide') {
+      expect(eff27.critMultiplierBonus).toBeCloseTo(0.90, 6);
+    }
+    const full60 = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+    ];
+    const sim = createSimState(279001, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+      upgradeCards: full60,
+      tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+    });
+    sim.tide = 5;
+    expect(applyUpgradeCard(sim, 'chassis-alternating-barrels', full60)).toBe(true);
+    expect(applyUpgradeCard(sim, 'ballistics-sniper-horizon', full60)).toBe(true);
+    expect(applyUpgradeCard(sim, 'tide-kiln-draft-bellows', full60)).toBe(true);
+    sim.turret.spec = { ...sim.turret.spec, critChance: 1.0, spreadRad: 0, heatSpreadRad: 0 };
+    sim.expansionMods!.kilnDraftActiveTicks = 330;
+    expect(getKilnDraftCritMultBonusExpansion(sim)).toBeCloseTo(0.90, 6);
+    sim.turret.heat = sim.turret.spec.maxHeat * 0.89;
+    sim.turret.shotsFired = 1;
+    sim.phase = 'combat';
+    sim.tideState.totalToSpawn = 999;
+    sim.tideState.pendingSpawns = [
+      { spawnAtTick: 999_999, spec: { ...DEFAULT_ASHER_SPEC, maxHp: 100, speed: 0 }, laneX: TURRET_X },
+    ];
+    sim.ashers = [1, 2, 3, 4, 5].map((id, i) => ({
+      id: 27900 + id,
+      kind: 'ash-dragger',
+      name: '痂灰蠕者',
+      archetype: 'crawler',
+      x: TURRET_X,
+      y: 580 - i * 110,
+      vx: 0,
+      vy: 0,
+      radius: 16,
+      hp: 50000,
+      maxHp: 50000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 10,
+      reward: 10,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    }));
+    let peakHitDmg = 0;
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(sim, { aimX: TURRET_X, aimY: 120, holdFire: t === 0, throttleTier: 3 });
+      for (const e of evs) {
+        if (e.type === 'hit' && e.damage > peakHitDmg) {
+          peakHitDmg = e.damage;
+        }
+      }
+    }
+    const baseDmg = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance).turretSpec.damage;
+    expect(peakHitDmg).toBeGreaterThan(baseDmg * 7.0);
     expect(peakHitDmg).toBeLessThanOrEqual(baseDmg * 8.0 + 1e-6);
   });
 });
