@@ -26325,7 +26325,10 @@ export class AshtideScene extends Phaser.Scene {
                       true,
                       backwashBurstBright,
                       s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
+                      3,
+                      backwashActiveCombat,
                     );
+                    backwashActiveCombat += this.lastSpawnCombatDelta;
                   }
                   if (effectiveBackfireShield > 0) {
                     this.setSpatialPanAtX(ev.x);
@@ -28405,6 +28408,7 @@ export class AshtideScene extends Phaser.Scene {
       0x7dd3fc,
       true,
     );
+    let backlashActiveCombat = this.countActiveCombatParticles();
     for (let s = 0; s < 6; s += 1) {
       const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
       const spd = 115 + this.nextVisualRand() * 125;
@@ -28420,7 +28424,10 @@ export class AshtideScene extends Phaser.Scene {
         true,
         backlashBright,
         s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
+        3,
+        backlashActiveCombat,
       );
+      backlashActiveCombat += this.lastSpawnCombatDelta;
     }
     this.considerCustomShake(2.0, Math.PI / 2, 100);
     if (backlashShieldDrop > 0) {
