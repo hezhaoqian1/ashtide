@@ -33981,7 +33981,10 @@ export class AshtideScene extends Phaser.Scene {
           if (!(backAlpha > 0)) {
             continue;
           }
-          const outerWidth = sweep.tier === 'collapse' ? 3.2 : 2.2;
+          const outerWidth = resolveTransientFxStrokeWidth(
+            sweep.tier === 'collapse' ? 3.2 : 2.2,
+            fxCongestion.strokeWidthScale,
+          );
           if (chainSweepFastPath) {
             let styled = false;
             for (let p = 1; p < sweep.pointCount; p += 1) {
