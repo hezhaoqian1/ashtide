@@ -590,7 +590,8 @@ describe('Commit #89M1-CriticalBossGuards', () => {
   it('4. [R64-#2] prevents Endless T25/T30/T35 Climax Victory Outro misfire while preserving standard T20 & Endless T40 Ashencrown climax', () => {
     const { scene, s } = createTestScene();
     try {
-      // Simulate killing Ashencrown on Endless T20 (totalTides = 40), then entering T21
+      // Simulate killing Ashencrown on non-final Endless T20 (totalTides = 40):
+      // [R67 #1] Must NOT latch climaxVictoryTriggeredThisRun on non-final Endless Boss kills!
       s.sim.totalTides = 40;
       s.sim.tide = 20;
       s.sim.phase = 'combat';
@@ -611,9 +612,14 @@ describe('Commit #89M1-CriticalBossGuards', () => {
           reward: 220,
         },
       ]);
-      expect(s.climaxVictoryTriggeredThisRun).toBe(true);
+      expect(s.climaxVictoryTriggeredThisRun).toBe(false);
 
-      // Advancing to T21 via tide_start MUST clear climaxVictoryTriggeredThisRun
+      // Even if manually latched, non-final tide_clear AND next-tide tide_start MUST clear climaxVictoryTriggeredThisRun
+      s.climaxVictoryTriggeredThisRun = true;
+      s.consumeSimEvents([{ type: 'tide_clear', tick: 6050, tide: 20 }]);
+      expect(s.climaxVictoryTriggeredThisRun).toBe(false);
+
+      s.climaxVictoryTriggeredThisRun = true;
       s.sim.tide = 21;
       s.consumeSimEvents([{ type: 'tide_start', tick: 6100, tide: 21, totalTides: 40, isBossTide: false }]);
       expect(s.climaxVictoryTriggeredThisRun).toBe(false);

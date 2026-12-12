@@ -153,6 +153,37 @@ export const CINDER_BROOD_POD_CORE_STEADY_HEX = 0xead87a;
 export const CINDER_BROOD_POD_CORE_FLASH_HEX = 0xfef9c3;
 export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
 export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
+export const CINDER_BROOD_PRESPLIT_HP_RATIO = 0.35;
+export const CINDER_BROOD_PRESPLIT_PULSE_HZ = 1.7;
+export const CINDER_BROOD_PRESPLIT_BACKING_HEX = 0x181014;
+export const CINDER_BROOD_PRESPLIT_STEADY_HEX = 0xe58a35;
+export const CINDER_BROOD_PRESPLIT_FLASH_HEX = 0xfdba74;
+const CINDER_BROOD_PRESPLIT_BACKING_PAD_PX = 1.15;
+const CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE = 1.08;
+// Exact analytical unit-pad outward miter offsets for right-side pre-split sac rupture cusp
+// (V0=(+0.22,0), V1=(-0.12,-0.20), V2=(-0.10,+0.20) in units of r*pulseScale; left mirrors X)
+const CINDER_BROOD_PRESPLIT_MITER = (() => {
+  const l10 = Math.hypot(0.34, 0.2);
+  const n10x = 0.2 / l10;
+  const n10y = -0.34 / l10;
+  const l02 = Math.hypot(0.32, 0.2);
+  const n02x = 0.2 / l02;
+  const n02y = 0.32 / l02;
+  const l21 = Math.hypot(0.02, 0.4);
+  const n21x = -0.4 / l21;
+  const n21y = 0.02 / l21;
+  const d0 = 1 + n10x * n02x + n10y * n02y;
+  const d1 = 1 + n21x * n10x + n21y * n10y;
+  const d2 = 1 + n02x * n21x + n02y * n21y;
+  return new Float64Array([
+    (n10x + n02x) / d0,
+    (n10y + n02y) / d0,
+    (n21x + n10x) / d1,
+    (n21y + n10y) / d1,
+    (n02x + n21x) / d2,
+    (n02y + n21y) / d2,
+  ]);
+})();
 
 export const KILN_RAM_ENRAGE_PULSE_HZ = 1.8;
 export const KILN_RAM_PRE_ENRAGE_UPPER_RATIO = 0.65;
@@ -8664,6 +8695,247 @@ export function drawCinderBroodDetailOverlay(
   );
 }
 
+export interface CinderBroodPreSplitSnapshot {
+  readonly kind?: string;
+  readonly eliteAffix?: AshlingEliteAffixId | string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly isBoss?: boolean;
+  readonly isWarden?: boolean;
+  readonly archetype?: string;
+}
+
+/**
+ * Pure read-only SSOT predicate for base `#11 cinder-brood` pre-split sac rupture cue (`Commit 35BY`):
+ * - Active strictly on alive non-Boss / non-Warden `#11 cinder-brood` units WITHOUT `eliteAffix === 'fission'`
+ *   once HP drops to `0 < hp / maxHp <= 0.35` (`CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9`).
+ * - Strictly mutually exclusive with `E1 fission`'s purple/cream wing-fissure telegraph (`Commit 35BJ`)
+ *   so players never confuse regular 2-dart brood splits with E1 fission splits.
+ * - Fails closed on any non-finite, missing, zero/negative `hp` or `maxHp`, other species, `fission` affix,
+ *   or Boss/Warden snapshot.
+ */
+export function isCinderBroodPreSplitActive(
+  asher: CinderBroodPreSplitSnapshot,
+): boolean {
+  if (
+    asher.kind !== 'cinder-brood' ||
+    asher.eliteAffix === 'fission' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const hp = asher.hp;
+  const maxHp = asher.maxHp;
+  if (
+    hp === undefined ||
+    maxHp === undefined ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    maxHp <= 0 ||
+    hp <= 0
+  ) {
+    return false;
+  }
+  return hp / maxHp <= CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9;
+}
+
+/**
+ * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY`) shared across
+ * full-detail and `swarm_lod` for non-fission `#11 cinder-brood` at `hp / maxHp <= 0.35`:
+ * - Twin symmetric outward-pointing rupture cusps anchored on the upper-outer twin brood sac shoulders
+ *   strictly inside the existing hull envelope (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
+ *   obsidian backing tris strictly BEFORE 2 Pass-2 warm molten-amber `#E58A35 -> #FDBA74` foreground tris).
+ * - Exact per-side `triSurvivesClipBounds` foreground bitmask (`fgSideMask`, 0-alloc) eliminates unbacked
+ *   `0x181014` clip-edge slivers across all 5 clip directions + diagonal corners, 0 orphan/duplicate `fillStyle`,
+ *   0 WebGL `strokePath`, WCAG >= 5.69:1 (>= 3.05:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
+ *   strict 8-tier monotonicity, `1.7 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
+ * - Maintains `>= 1.0px` exact 2D SAT clearance across `r = 14..22` against eyes (full-detail & `swarm_lod`),
+ *   overhead & flipped HP/shield bars, prow shield / shield pip / front shield arc, all 4 crown modes,
+ *   `#36` ember charge orbits, `#28`/`#42` expansion markers, and elite affix shoulder sigils.
+ */
+export function drawCinderBroodPreSplitOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * CINDER_BROOD_PRESPLIT_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + (CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
+  const s = r * pulseScale;
+
+  const anchorOffX = r * 0.56;
+  const anchorY = cy - r * 0.28;
+  const fgTipOffX = anchorOffX + s * 0.22;
+  const fgTopOffX = anchorOffX - s * 0.12;
+  const fgBotOffX = anchorOffX - s * 0.1;
+  const fgTipY = anchorY;
+  const fgTopY = anchorY - s * 0.2;
+  const fgBotY = anchorY + s * 0.2;
+
+  const fgLeftTipX = cx - fgTipOffX;
+  const fgRightTipX = cx + fgTipOffX;
+  const fgLeftTopX = cx - fgTopOffX;
+  const fgRightTopX = cx + fgTopOffX;
+  const fgLeftBotX = cx - fgBotOffX;
+  const fgRightBotX = cx + fgBotOffX;
+
+  // Per-side exact Pass-2 foreground clip bitmask (0-alloc): emit Pass-1 backing for a side
+  // IFF that side's Pass-2 foreground triangle survives `clipBounds` (0 unbacked 0x181014 slivers).
+  let fgSideMask = 3;
+  if (clipBounds !== undefined) {
+    if (
+      fgRightTipX <= clipBounds.minX ||
+      fgLeftTipX >= clipBounds.maxX ||
+      fgBotY <= clipBounds.minY ||
+      fgTopY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgSideMask = 0;
+    if (
+      triSurvivesClipBounds(
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 1;
+    }
+    if (
+      triSurvivesClipBounds(
+        fgRightTipX,
+        fgTipY,
+        fgRightBotX,
+        fgBotY,
+        fgRightTopX,
+        fgTopY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 2;
+    }
+    if (fgSideMask === 0) {
+      return;
+    }
+  }
+
+  const pad = CINDER_BROOD_PRESPLIT_BACKING_PAD_PX;
+  const m0x = CINDER_BROOD_PRESPLIT_MITER[0]! * pad;
+  const m0y = CINDER_BROOD_PRESPLIT_MITER[1]! * pad;
+  const m1x = CINDER_BROOD_PRESPLIT_MITER[2]! * pad;
+  const m1y = CINDER_BROOD_PRESPLIT_MITER[3]! * pad;
+  const m2x = CINDER_BROOD_PRESPLIT_MITER[4]! * pad;
+  const m2y = CINDER_BROOD_PRESPLIT_MITER[5]! * pad;
+
+  const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          CINDER_BROOD_PRESPLIT_STEADY_HEX,
+          CINDER_BROOD_PRESPLIT_FLASH_HEX,
+          effFlash,
+        )
+      : CINDER_BROOD_PRESPLIT_STEADY_HEX;
+  const fgAlpha = clamp(0.93 + (0.05 + 0.02 * pulse01) * effFlash, 0.93, 1);
+
+  // Pass 1: Deep obsidian analytical miter-backed contour (strictly before Pass 2, lazy batched fillStyle)
+  let pass1Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX - m0x,
+        fgTipY + m0y,
+        fgLeftTopX - m1x,
+        fgTopY + m1y,
+        fgLeftBotX - m2x,
+        fgBotY + m2y,
+        CINDER_BROOD_PRESPLIT_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX + m0x,
+      fgTipY + m0y,
+      fgRightBotX + m2x,
+      fgBotY + m2y,
+      fgRightTopX + m1x,
+      fgTopY + m1y,
+      CINDER_BROOD_PRESPLIT_BACKING_HEX,
+      backAlpha,
+      clipBounds,
+      pass1Styled,
+    );
+  }
+
+  // Pass 2: Warm molten-amber -> incandescent gold twin sac rupture cusps (lazy batched fillStyle)
+  let pass2Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX,
+      fgTipY,
+      fgRightBotX,
+      fgBotY,
+      fgRightTopX,
+      fgTopY,
+      fgColor,
+      fgAlpha,
+      clipBounds,
+      pass2Styled,
+    );
+  }
+}
+
 /**
  * Draws a zero-GC clipped white hit-flash overlay (0xfffdf7) across `#11 cinder-brood`'s
  * protruding 4-segment front metallic-violet carapace shield plate (`CINDER_BROOD_PROW_POS_5`)
@@ -9921,6 +10193,18 @@ export const SURGE_ELITE_RUSH_STEADY_HEX = 0xfd8a9c;
 export const SURGE_ELITE_RUSH_FLASH_HEX = 0xfecdd3;
 
 const SURGE_ELITE_RUSH_BACKING_PAD_PX = 1.15;
+const SURGE_ELITE_AFFIX_SPEED_MULT = ASHLING_ELITE_AFFIX_BY_ID.surge.speedMultiplier ?? 1.22;
+const SURGE_ELITE_AFFIX_KB_RESIST_FLOOR = ASHLING_ELITE_AFFIX_BY_ID.surge.kbResistFloor ?? 0.35;
+const SURGE_ELITE_POUNCE_MIN_Y = 600;
+const SURGE_ELITE_POUNCE_KB_RESIST_FLOOR = 0.6;
+const SURGE_ELITE_RUSH_MIN_ADVANCE_DY = 1e-6;
+const SURGE_ELITE_RUSH_SLOW_EPS = 1e-9;
+
+/**
+ * Minimum effective soft-control speed multiplier (`1 / 1.22`) required for a `surge` elite
+ * (`+22%` haste) to keep net speed strictly above `1.0×` baseline non-elite speed (`275c828a #4`).
+ */
+export const SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT = 1 / SURGE_ELITE_AFFIX_SPEED_MULT;
 
 export interface SurgeEliteRedZoneRushSnapshot {
   readonly eliteAffix?: AshlingEliteAffixId | string | null;
@@ -9931,18 +10215,128 @@ export interface SurgeEliteRedZoneRushSnapshot {
   readonly isBoss?: boolean;
   readonly isWarden?: boolean;
   readonly archetype?: string;
+  readonly kbResist?: number;
+  readonly hardness?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly snareTicksLeft?: number;
+  readonly snareSpeedMult?: number;
+  readonly quenchSlowTicksLeft?: number;
+  readonly quenchSlowSpeedMult?: number;
+  readonly slagBleedSlowTicksLeft?: number;
+  readonly slagBleedSlowSpeedMult?: number;
+  readonly barricadeSlowTicksLeft?: number;
+  readonly barricadeSlowSpeedMult?: number;
+  readonly filamentSlowTicksLeft?: number;
+  readonly filamentSlowSpeedMult?: number;
 }
 
 /**
- * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` / `35BR`):
- * returns `true` iff a living non-Boss / non-Warden unit carrying `eliteAffix === 'surge'` has
- * entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`, matching `TOP_ENGAGE_Y`) and is
- * actively marching downward (`vy > 0` when provided, and NOT stunned `stunTicksLeft <= 0`).
- * Fails closed on non-surge / missing affix, `hp <= 0`, non-finite `hp`/`y`/`vy`/`stunTicksLeft`,
- * stunned/stopped/knocked-back motion (`stunTicksLeft > 0` or `vy <= 0`), or Boss/Warden snapshots.
+ * Pure zero-GC read-only mirror of sim `computeEffectiveSnareMult` (`src/sim/engine.ts:7940-8043`)
+ * across all 5 non-Boss soft-control channels (`snare`, `quenchSlow`, `slagBleedSlow`,
+ * `barricadeSlow`, `filamentSlow`). Returns `Number.NaN` (fail-closed) if any provided slow or
+ * resist field is non-finite.
+ */
+export function computeSurgeEliteEffectiveSlowMult(
+  asher: SurgeEliteRedZoneRushSnapshot,
+): number {
+  const rawSnareTicks = asher.snareTicksLeft;
+  const rawQuenchTicks = asher.quenchSlowTicksLeft;
+  const rawSlagTicks = asher.slagBleedSlowTicksLeft;
+  const rawBarricadeTicks = asher.barricadeSlowTicksLeft;
+  const rawFilamentTicks = asher.filamentSlowTicksLeft;
+  const rawSnareMult = asher.snareSpeedMult;
+  const rawQuenchMult = asher.quenchSlowSpeedMult;
+  const rawSlagMult = asher.slagBleedSlowSpeedMult;
+  const rawBarricadeMult = asher.barricadeSlowSpeedMult;
+  const rawFilamentMult = asher.filamentSlowSpeedMult;
+  const rawKbResist = asher.kbResist;
+  const rawHardness = asher.hardness;
+
+  if (
+    (rawSnareTicks !== undefined && !Number.isFinite(rawSnareTicks)) ||
+    (rawQuenchTicks !== undefined && !Number.isFinite(rawQuenchTicks)) ||
+    (rawSlagTicks !== undefined && !Number.isFinite(rawSlagTicks)) ||
+    (rawBarricadeTicks !== undefined && !Number.isFinite(rawBarricadeTicks)) ||
+    (rawFilamentTicks !== undefined && !Number.isFinite(rawFilamentTicks)) ||
+    (rawSnareMult !== undefined && !Number.isFinite(rawSnareMult)) ||
+    (rawQuenchMult !== undefined && !Number.isFinite(rawQuenchMult)) ||
+    (rawSlagMult !== undefined && !Number.isFinite(rawSlagMult)) ||
+    (rawBarricadeMult !== undefined && !Number.isFinite(rawBarricadeMult)) ||
+    (rawFilamentMult !== undefined && !Number.isFinite(rawFilamentMult)) ||
+    (rawKbResist !== undefined && !Number.isFinite(rawKbResist)) ||
+    (rawHardness !== undefined && !Number.isFinite(rawHardness))
+  ) {
+    return Number.NaN;
+  }
+
+  const snareTicks = rawSnareTicks !== undefined && rawSnareTicks > 0 ? Math.trunc(rawSnareTicks) : 0;
+  const quenchTicks =
+    rawQuenchTicks !== undefined && rawQuenchTicks > 0 ? Math.trunc(rawQuenchTicks) : 0;
+  const slagTicks = rawSlagTicks !== undefined && rawSlagTicks > 0 ? Math.trunc(rawSlagTicks) : 0;
+  const barricadeTicks =
+    rawBarricadeTicks !== undefined && rawBarricadeTicks > 0 ? Math.trunc(rawBarricadeTicks) : 0;
+  const filamentTicks =
+    rawFilamentTicks !== undefined && rawFilamentTicks > 0 ? Math.trunc(rawFilamentTicks) : 0;
+
+  if (
+    snareTicks <= 0 &&
+    quenchTicks <= 0 &&
+    slagTicks <= 0 &&
+    barricadeTicks <= 0 &&
+    filamentTicks <= 0
+  ) {
+    return 1;
+  }
+
+  const baseKbResist =
+    rawKbResist !== undefined ? clamp(rawKbResist, 0, 1) : SURGE_ELITE_AFFIX_KB_RESIST_FLOOR;
+  const kbResist =
+    asher.isBoss !== true &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= SURGE_ELITE_POUNCE_MIN_Y
+      ? Math.max(baseKbResist, SURGE_ELITE_POUNCE_KB_RESIST_FLOOR)
+      : baseKbResist;
+
+  let mult = 1;
+  if (snareTicks > 0) {
+    const safeSnare = clamp(rawSnareMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeSnare) * (1 - 0.5 * kbResist));
+  }
+  if (quenchTicks > 0) {
+    const safeQuench = clamp(rawQuenchMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeQuench) * (1 - 0.5 * kbResist));
+  }
+  if (slagTicks > 0) {
+    const safeSlag = clamp(rawSlagMult ?? 1, 0.01, 1);
+    const safeHardness = rawHardness !== undefined ? clamp(rawHardness, 0, 1) : 0;
+    const heavyResist = Math.max(kbResist, safeHardness * 0.5);
+    mult = Math.min(mult, 1 - (1 - safeSlag) * (1 - 0.5 * heavyResist));
+  }
+  if (barricadeTicks > 0) {
+    const safeBar = clamp(rawBarricadeMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeBar) * (1 - 0.5 * kbResist));
+  }
+  if (filamentTicks > 0) {
+    const safeFil = clamp(rawFilamentMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeFil) * (1 - 0.5 * kbResist));
+  }
+  return mult;
+}
+
+/**
+ * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` /
+ * `35BR` / `35BX`): returns `true` iff a living non-Boss / non-Warden unit carrying
+ * `eliteAffix === 'surge'` has entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`,
+ * matching `TOP_ENGAGE_Y`), is unstunned (`stunTicksLeft <= 0`), is actively advancing downward
+ * (`y - prevY > 1e-6` when previous tick `prevY` is supplied, falling back to `vy > 0` when omitted;
+ * closes `@tide-core R121b-2` knockback/stall wake leak), and retains strictly `> 1.0×` baseline
+ * non-elite speed after all 5 sim soft-control slow channels (`effectiveSlowMult > 1 / 1.22`;
+ * closes `275c828a #4`). Fails closed on any invalid or non-finite field.
  */
 export function isSurgeEliteRedZoneRushing(
   asher: SurgeEliteRedZoneRushSnapshot,
+  prevY?: number,
 ): boolean {
   if (
     asher.eliteAffix !== 'surge' ||
@@ -9968,6 +10362,19 @@ export function isSurgeEliteRedZoneRushing(
   }
   const vy = asher.vy;
   if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
+    return false;
+  }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > SURGE_ELITE_RUSH_MIN_ADVANCE_DY))
+  ) {
+    return false;
+  }
+  const effectiveSlowMult = computeSurgeEliteEffectiveSlowMult(asher);
+  if (
+    !Number.isFinite(effectiveSlowMult) ||
+    !(effectiveSlowMult > SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT + SURGE_ELITE_RUSH_SLOW_EPS)
+  ) {
     return false;
   }
   return true;
