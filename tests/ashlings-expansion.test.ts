@@ -93308,4 +93308,582 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('124. Commit 35BU-P0AegisBossStrobeInterlockAndNanGuard — Close 275c828a #1 (Boss ↔ Aegis Bidirectional 340ms Interlock via Independent \'aegis\' Channel & bossExternalAegisImpactLockMs + tryConsumeAegisDeflectedBoltBrightOnset Non-Finite Fail-Closed Self-Heal)', () => {
+    type Scene35BUProbe = Omit<SceneProbe, 'aegisDeflectedBolts' | 'hordeSpecialFx'> & {
+      sceneBrightOpenedThisFrame: boolean;
+      bossFlankCueBrightCooldownMs: number;
+      bossFlankCueBrightBurstTick: number;
+      bossFlankCueBrightBurstState: boolean;
+      coolantBackwashSweepBrightCooldownMs: number;
+      coolantBackwashSweepBright: boolean;
+      bossLawSweepBrightCooldownMs: number;
+      bossLawSweepBright: boolean;
+      aegisDeflectedBoltBrightCooldownMs: number;
+      externalAegisDeflectedBoltBrightLockMs: number;
+      bossExternalAegisImpactLockMs: number;
+      aegisDeflectedBoltClockMs: number;
+      aegisDeflectedBoltOnsetTimesMs: Float64Array;
+      aegisDeflectedBoltOnsetCursor: number;
+      aegisDeflectedBoltActiveCount: number;
+      hitImpactRingBrightCooldownMs: number;
+      sparkBrightCooldownMs: number;
+      aegisDeflectedBolts: Array<{
+        active: boolean;
+        bright: boolean;
+        elapsedMs: number;
+        durationMs: number;
+        impactBrightEvaluated: boolean;
+        impactBright: boolean;
+      }>;
+      acquireBossFlankCueBright: (tick: number) => boolean;
+      tryConsumeAegisDeflectedBoltBrightOnset: () => boolean;
+      spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+      updateAegisDeflectedBolts: (dtMs: number, advanceClock?: boolean) => void;
+      drawAegisDeflectedBolts: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+      resetAegisDeflectedBolts: (preserveCooldown?: boolean) => void;
+      resetTransientWorldFxPools: (preserveCooldown?: boolean) => void;
+      enterUpgradePhase: () => void;
+      freezeEndPhaseVisuals: (phase: 'victory' | 'defeat') => void;
+      startNewRun: (seed?: number) => void;
+      consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+      updateVisualEffects: (
+        rawDtMs: number,
+        effDtMs?: number,
+        frozenDtMs?: number,
+        strobeCooldownDtMs?: number,
+        strictStrobeDtMs?: number,
+      ) => void;
+      hordeSpecialFx: SceneProbe['hordeSpecialFx'] & {
+        hasActiveBrightCooldown: () => boolean;
+      };
+    };
+
+    const mount35BUScene = (): Scene35BUProbe => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BUProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+      s.sim.phase = 'combat';
+      s.sim.tide = 20;
+      s.sim.tick = 600;
+      s.sim.ashers = [];
+      s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+      return s;
+    };
+
+    const resetAll35BU = (s: Scene35BUProbe): void => {
+      s.ashlingShatterPool.reset();
+      s.ashlingAuraCollapsePool.reset();
+      s.hordeSpecialFx.reset();
+      s.bossFlankCueBrightCooldownMs = 0;
+      s.bossFlankCueBrightBurstTick = -1;
+      s.bossFlankCueBrightBurstState = false;
+      s.coolantBackwashSweepBrightCooldownMs = 0;
+      s.coolantBackwashSweepBright = false;
+      s.bossLawSweepBrightCooldownMs = 0;
+      s.bossLawSweepBright = false;
+      s.aegisDeflectedBoltBrightCooldownMs = 0;
+      s.externalAegisDeflectedBoltBrightLockMs = 0;
+      s.bossExternalAegisImpactLockMs = 0;
+      s.resetAegisDeflectedBolts(false);
+      s.hitImpactRingBrightCooldownMs = 340;
+      s.sparkBrightCooldownMs = 340;
+      s.sceneBrightOpenedThisFrame = false;
+    };
+
+    it('124.1 [275c828a #1 · P0]: bidirectional 340ms Boss ↔ Aegis strobe interlock (Boss law/flank/backwash locks new Aegis launch via aegisDeflectedBoltBrightCooldownMs & in-flight delayed impactBright via bossExternalAegisImpactLockMs without touching externalAegisDeflectedBoltBrightLockMs; Aegis launch & delayed impactBright lock all 3 Boss bright channels >= 340ms; bossExternalAegisImpactLockMs decay/preservation/self-heal)', () => {
+      const s = mount35BUScene();
+      try {
+        const bossTriggers: ReadonlyArray<readonly [string, (seq: number) => void]> = [
+          [
+            'bossLawSweep',
+            (seq) => {
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 610 + seq,
+                  targetId: 12401,
+                  kind: 'tidebringer-ashencrown',
+                  abilityKind: 'rule_override',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 2,
+                },
+              ]);
+              expect(s.bossLawSweepBright, 'bossLawSweep opened bright').toBe(true);
+            },
+          ],
+          [
+            'bossFlankCue',
+            (seq) => {
+              expect(s.acquireBossFlankCueBright(630 + seq), 'bossFlankCue opened bright').toBe(true);
+            },
+          ],
+          [
+            'coolantBackwashSweep',
+            (seq) => {
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 650 + seq,
+                  targetId: 12402,
+                  kind: 'tidebringer-ironspine',
+                  abilityKind: 'heat_flare',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 0,
+                  counterplayBreak: true,
+                },
+              ]);
+              expect(s.coolantBackwashSweepBright, 'coolantBackwashSweep opened bright').toBe(true);
+            },
+          ],
+        ];
+
+        // --- Part A1: Boss (law / flank / backwash) at t=0 blocks new Aegis launch at t=16.7ms (<340ms) without touching externalAegisDeflectedBoltBrightLockMs (core-r73 compat) ---
+        for (let bi = 0; bi < bossTriggers.length; bi += 1) {
+          const [bossLabel, fireBoss] = bossTriggers[bi]!;
+          resetAll35BU(s);
+          fireBoss(bi);
+
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `${bossLabel} -> raises aegisDeflectedBoltBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.bossExternalAegisImpactLockMs,
+            `${bossLabel} -> raises bossExternalAegisImpactLockMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.externalAegisDeflectedBoltBrightLockMs,
+            `${bossLabel} -> preserves externalAegisDeflectedBoltBrightLockMs === 0 (core-r73 Step 6 compat)`,
+          ).toBe(0);
+
+          // Advance 16.7ms (< 340ms) -> new Aegis bolt MUST be throttled (bright === false)
+          s.updateVisualEffects(16.7, 16.7, 0, 16.7, 16.7);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          const throttledBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          expect(
+            throttledBolt.bright,
+            `${bossLabel} @ t=16.7ms blocks bright Aegis launch`,
+          ).toBe(false);
+
+          // Preserves > 340ms values when Boss opens bright again
+          resetAll35BU(s);
+          s.aegisDeflectedBoltBrightCooldownMs = 480;
+          s.bossExternalAegisImpactLockMs = 480;
+          fireBoss(100 + bi);
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `${bossLabel} preserves >340ms aegisDeflectedBoltBrightCooldownMs`,
+          ).toBe(480);
+          expect(
+            s.bossExternalAegisImpactLockMs,
+            `${bossLabel} preserves >340ms bossExternalAegisImpactLockMs`,
+          ).toBe(480);
+
+          // Draining past 480ms cleanly re-arms bright Aegis launch
+          s.updateVisualEffects(490, 490, 0, 490, 490);
+          expect(s.aegisDeflectedBoltBrightCooldownMs).toBe(0);
+          expect(s.bossExternalAegisImpactLockMs).toBe(0);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          expect(
+            s.aegisDeflectedBolts.find((b) => b.active)?.bright,
+            `${bossLabel} re-arms bright Aegis launch after cooldown drains`,
+          ).toBe(true);
+        }
+
+        // --- Part A2: Boss bright burst while an Aegis bolt is ALREADY in flight blocks delayed impactBright at t=188ms across BOTH updateAegisDeflectedBolts & drawAegisDeflectedBolts without burning onset slots ---
+        for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+          for (let bi = 0; bi < bossTriggers.length; bi += 1) {
+            const [bossLabel, fireBoss] = bossTriggers[bi]!;
+            resetAll35BU(s);
+            expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+            const inFlightBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            expect(inFlightBolt.bright).toBe(true);
+            expect(inFlightBolt.impactBrightEvaluated).toBe(false);
+
+            // Advance 80ms (< 171ms impact threshold), clear Boss cooldowns to simulate a Boss flash occurring mid-flight
+            s.updateVisualEffects(80, 80, 0, 80, 80);
+            s.bossFlankCueBrightCooldownMs = 0;
+            s.bossFlankCueBrightBurstTick = -1;
+            s.coolantBackwashSweepBrightCooldownMs = 0;
+            s.bossLawSweepBrightCooldownMs = 0;
+            fireBoss(200 + bi);
+            expect(
+              s.bossExternalAegisImpactLockMs,
+              `${impactPath} / ${bossLabel}: raised bossExternalAegisImpactLockMs >= 340`,
+            ).toBeGreaterThanOrEqual(340);
+
+            const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+            const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+            s.sceneBrightOpenedThisFrame = false;
+
+            // Advance 108ms -> bolt reaches elapsedMs = 188ms >= 171ms while Boss impact lock is STILL active (232ms remaining!)
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateVisualEffects(108, 108, 0, 108, 108);
+            } else {
+              inFlightBolt.elapsedMs = 188;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(
+              inFlightBolt.impactBrightEvaluated,
+              `${impactPath} / ${bossLabel}: evaluates impactBright at t=188ms`,
+            ).toBe(true);
+            expect(
+              inFlightBolt.impactBright,
+              `${impactPath} / ${bossLabel}: blocks delayed impactBright within 340ms of Boss flash`,
+            ).toBe(false);
+            expect(
+              s.aegisDeflectedBoltOnsetCursor,
+              `${impactPath} / ${bossLabel}: blocked impactBright does NOT advance onset cursor`,
+            ).toBe(cursorBefore);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+              `${impactPath} / ${bossLabel}: blocked impactBright does NOT burn onset ring slot`,
+            ).toEqual(onsetsBefore);
+            expect(
+              s.sceneBrightOpenedThisFrame,
+              `${impactPath} / ${bossLabel}: blocked impactBright does NOT set sceneBrightOpenedThisFrame`,
+            ).toBe(false);
+
+            if (impactPath === 'drawAegisDeflectedBolts') {
+              const brightCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => (t.color === 0x7dd3fc || t.color === 0x67b8de) && t.alpha > 0.2,
+              );
+              const mutedCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => t.color === 0x67b8de && t.alpha <= 0.1401,
+              );
+              expect(
+                brightCyanImpactTris.length,
+                `${bossLabel} drawAegisDeflectedBolts emits 0 bright cyan impact tris`,
+              ).toBe(0);
+              expect(
+                mutedCyanImpactTris.length,
+                `${bossLabel} drawAegisDeflectedBolts emits calm muted <= 0.14 impact ring`,
+              ).toBeGreaterThan(0);
+            }
+          }
+        }
+
+        // --- Part B1: Reverse direction — Aegis launch locks ALL 3 Boss bright channels >= 340ms (plus Ashling/Horde) while still preserving single-bolt self impactBright ---
+        resetAll35BU(s);
+        s.bossLawSweepBrightCooldownMs = 460; // >340ms must be preserved
+        expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+        const aegisLaunchBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+        expect(aegisLaunchBolt.bright).toBe(true);
+        expect(s.sceneBrightOpenedThisFrame).toBe(true);
+        expect(
+          s.bossFlankCueBrightCooldownMs,
+          'Aegis launch -> bossFlankCueBrightCooldownMs >= 340',
+        ).toBeGreaterThanOrEqual(340);
+        expect(
+          s.coolantBackwashSweepBrightCooldownMs,
+          'Aegis launch -> coolantBackwashSweepBrightCooldownMs >= 340',
+        ).toBeGreaterThanOrEqual(340);
+        expect(
+          s.bossLawSweepBrightCooldownMs,
+          'Aegis launch -> preserves >340ms bossLawSweepBrightCooldownMs (460)',
+        ).toBe(460);
+        expect(s.ashlingShatterPool.getBrightCooldownRemainingMs()).toBeGreaterThanOrEqual(340);
+        expect(s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs()).toBeGreaterThanOrEqual(340);
+        expect(s.hordeSpecialFx.hasActiveBrightCooldown()).toBe(true);
+        expect(
+          s.externalAegisDeflectedBoltBrightLockMs,
+          'Aegis launch does NOT self-lock externalAegisDeflectedBoltBrightLockMs',
+        ).toBe(0);
+        expect(
+          s.bossExternalAegisImpactLockMs,
+          'Aegis launch does NOT self-lock bossExternalAegisImpactLockMs',
+        ).toBe(0);
+
+        // All 3 Boss channels must be throttled immediately after Aegis launch
+        expect(s.acquireBossFlankCueBright(710), 'Aegis launch throttles bossFlankCue').toBe(false);
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 711,
+            targetId: 12410,
+            kind: 'tidebringer-ironspine',
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            x: 270,
+            y: 260,
+            value: 0,
+            counterplayBreak: true,
+          },
+          {
+            type: 'boss_ability',
+            tick: 711,
+            targetId: 12411,
+            kind: 'tidebringer-ashencrown',
+            abilityKind: 'rule_override',
+            phase: 'trigger',
+            x: 270,
+            y: 260,
+            value: 1,
+          },
+        ]);
+        expect(s.coolantBackwashSweepBright, 'Aegis launch throttles coolantBackwashSweep').toBe(
+          false,
+        );
+        expect(s.bossLawSweepBright, 'Aegis launch throttles bossLawSweep').toBe(false);
+
+        // Single Aegis bolt still triggers its own delayed impactBright cleanly at t=180ms
+        s.updateVisualEffects(180, 180, 0, 180, 180);
+        expect(aegisLaunchBolt.impactBrightEvaluated).toBe(true);
+        expect(
+          aegisLaunchBolt.impactBright,
+          'isolated single Aegis bolt preserves its own delayed impactBright',
+        ).toBe(true);
+
+        // --- Part B2: Delayed Aegis impactBright (updateAegisDeflectedBolts & drawAegisDeflectedBolts) re-locks ALL 3 Boss channels >= 340ms ---
+        for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+          resetAll35BU(s);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          expect(bolt.bright).toBe(true);
+          // Zero all 3 Boss cooldowns & pools to isolate delayed impactBright notification
+          s.bossFlankCueBrightCooldownMs = 0;
+          s.bossFlankCueBrightBurstTick = -1;
+          s.coolantBackwashSweepBrightCooldownMs = 0;
+          s.bossLawSweepBrightCooldownMs = 0;
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.sceneBrightOpenedThisFrame = false;
+
+          if (impactPath === 'updateAegisDeflectedBolts') {
+            s.updateAegisDeflectedBolts(180, true);
+          } else {
+            bolt.elapsedMs = 180;
+            s.fxGfx.clear();
+            s.drawAegisDeflectedBolts(s.fxGfx, true);
+          }
+
+          expect(bolt.impactBrightEvaluated, `${impactPath}: impactBrightEvaluated`).toBe(true);
+          expect(bolt.impactBright, `${impactPath}: delayed impactBright opened`).toBe(true);
+          expect(
+            s.bossFlankCueBrightCooldownMs,
+            `${impactPath}: delayed impactBright -> bossFlankCueBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.coolantBackwashSweepBrightCooldownMs,
+            `${impactPath}: delayed impactBright -> coolantBackwashSweepBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.bossLawSweepBrightCooldownMs,
+            `${impactPath}: delayed impactBright -> bossLawSweepBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(s.sceneBrightOpenedThisFrame).toBe(true);
+          expect(
+            s.acquireBossFlankCueBright(750),
+            `${impactPath}: delayed impactBright throttles bossFlankCue`,
+          ).toBe(false);
+        }
+
+        // --- Part C: bossExternalAegisImpactLockMs hitstop freeze, decay, live transition preservation, reset/shutdown zeroing & non-finite fail-closed self-heal ---
+        resetAll35BU(s);
+        s.bossExternalAegisImpactLockMs = 340;
+        // Hitstop freeze (effDtMs=0, poolStrobeDecayMs=0) holds lock steady
+        s.updateVisualEffects(100, 0, 100, 100, 0);
+        expect(
+          s.bossExternalAegisImpactLockMs,
+          'hitstop freezes bossExternalAegisImpactLockMs',
+        ).toBe(340);
+        // Combat decay drains lock in lockstep
+        s.updateVisualEffects(100, 100, 0, 100, 100);
+        expect(
+          s.bossExternalAegisImpactLockMs,
+          'combat updateVisualEffects decays bossExternalAegisImpactLockMs 340 -> 240',
+        ).toBe(240);
+
+        // Live transitions preserve active bossExternalAegisImpactLockMs; direct resets & shutdown zero it
+        s.bossExternalAegisImpactLockMs = 210;
+        s.enterUpgradePhase();
+        expect(s.bossExternalAegisImpactLockMs, 'enterUpgradePhase preserves bossExternalAegisImpactLockMs').toBe(210);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.freezeEndPhaseVisuals('victory');
+        expect(s.bossExternalAegisImpactLockMs, 'freezeEndPhaseVisuals preserves bossExternalAegisImpactLockMs').toBe(210);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.startNewRun(12401);
+        expect(s.bossExternalAegisImpactLockMs, 'startNewRun preserves bossExternalAegisImpactLockMs').toBe(210);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.resetTransientWorldFxPools(false);
+        expect(s.bossExternalAegisImpactLockMs, 'resetTransientWorldFxPools(false) clears bossExternalAegisImpactLockMs').toBe(0);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.resetAegisDeflectedBolts(false);
+        expect(s.bossExternalAegisImpactLockMs, 'resetAegisDeflectedBolts(false) clears bossExternalAegisImpactLockMs').toBe(0);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.events.emit('shutdown');
+        expect(s.bossExternalAegisImpactLockMs, 'shutdown clears bossExternalAegisImpactLockMs').toBe(0);
+
+        // Non-finite (NaN / -Infinity / +Infinity) bossExternalAegisImpactLockMs fails closed & self-heals to 340ms
+        for (const badVal of [Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY] as const) {
+          for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+            resetAll35BU(s);
+            expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+            const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            s.bossExternalAegisImpactLockMs = badVal;
+            const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+            const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateAegisDeflectedBolts(180, true);
+            } else {
+              bolt.elapsedMs = 180;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(bolt.impactBrightEvaluated).toBe(true);
+            expect(
+              bolt.impactBright,
+              `${impactPath} non-finite bossExternalAegisImpactLockMs (${badVal}) fails closed`,
+            ).toBe(false);
+            expect(
+              s.bossExternalAegisImpactLockMs,
+              `${impactPath} self-heals non-finite bossExternalAegisImpactLockMs (${badVal}) -> 340`,
+            ).toBe(340);
+            expect(s.aegisDeflectedBoltOnsetCursor).toBe(cursorBefore);
+            expect(Array.from(s.aegisDeflectedBoltOnsetTimesMs)).toEqual(onsetsBefore);
+          }
+
+          // Direct updateVisualEffects hitstop self-heal (effDtMs=0, strictStrobeDtMs=0)
+          resetAll35BU(s);
+          s.bossExternalAegisImpactLockMs = badVal;
+          s.updateVisualEffects(16, 0, 16, 0, 0);
+          expect(
+            s.bossExternalAegisImpactLockMs,
+            `updateVisualEffects self-heals non-finite bossExternalAegisImpactLockMs (${badVal}) -> 340`,
+          ).toBe(340);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('124.2 [275c828a #1 · P1]: tryConsumeAegisDeflectedBoltBrightOnset strictly fails closed and self-heals on non-finite aegisDeflectedBoltClockMs (NaN / +Infinity / -Infinity) and non-finite ring slots without polluting ring buffer, then preserves <= 3/1000ms budget on recovery', () => {
+      const s = mount35BUScene();
+      try {
+        // --- Part A: Non-finite aegisDeflectedBoltClockMs (NaN / +Infinity / -Infinity) ---
+        for (const badClock of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+          resetAll35BU(s);
+          const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+          const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+          s.aegisDeflectedBoltClockMs = badClock;
+
+          expect(
+            s.tryConsumeAegisDeflectedBoltBrightOnset(),
+            `non-finite clock (${badClock}) fails closed`,
+          ).toBe(false);
+          expect(
+            s.aegisDeflectedBoltClockMs,
+            `non-finite clock (${badClock}) self-heals to 0`,
+          ).toBe(0);
+          expect(
+            Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+            `non-finite clock (${badClock}) writes ZERO non-finite values into onset ring`,
+          ).toEqual(onsetsBefore);
+          expect(
+            s.aegisDeflectedBoltOnsetCursor,
+            `non-finite clock (${badClock}) does NOT advance cursor`,
+          ).toBe(cursorBefore);
+
+          // spawnAegisDeflectedBolt with corrupted clock spawns throttled (!bright) and self-heals clock
+          resetAll35BU(s);
+          s.aegisDeflectedBoltClockMs = badClock;
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          expect(
+            s.aegisDeflectedBolts.find((b) => b.active)?.bright,
+            `spawnAegisDeflectedBolt with clock=${badClock} fails closed (!bright)`,
+          ).toBe(false);
+          expect(s.aegisDeflectedBoltClockMs).toBe(0);
+          expect(
+            Array.from(s.aegisDeflectedBoltOnsetTimesMs).every((v) => Number.isFinite(v)),
+            `onset ring stays 100% finite after spawnAegisDeflectedBolt with clock=${badClock}`,
+          ).toBe(true);
+
+          // Delayed impactBright across updateAegisDeflectedBolts & drawAegisDeflectedBolts with corrupted clock fails closed
+          for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+            resetAll35BU(s);
+            expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+            const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            expect(bolt.bright).toBe(true);
+            s.aegisDeflectedBoltClockMs = badClock;
+
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateAegisDeflectedBolts(180, true);
+            } else {
+              bolt.elapsedMs = 180;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(bolt.impactBrightEvaluated).toBe(true);
+            expect(
+              bolt.impactBright,
+              `${impactPath} with clock=${badClock} fails closed (impactBright === false)`,
+            ).toBe(false);
+            expect(s.aegisDeflectedBoltClockMs).toBe(0);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs).every((v) => Number.isFinite(v)),
+              `${impactPath} onset ring stays 100% finite after clock=${badClock}`,
+            ).toBe(true);
+          }
+        }
+
+        // --- Part B: Non-finite ring slot injection (NaN / +Infinity / -Infinity) at EVERY slot index (cursor slot & non-cursor slots) ---
+        for (const badSlot of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+          for (const slotIdx of [0, 1, 2] as const) {
+            resetAll35BU(s);
+            s.aegisDeflectedBoltClockMs = 500;
+            s.aegisDeflectedBoltOnsetCursor = 0;
+            s.aegisDeflectedBoltOnsetTimesMs[slotIdx] = badSlot;
+
+            expect(
+              s.tryConsumeAegisDeflectedBoltBrightOnset(),
+              `corrupted ring slot[${slotIdx}]=${badSlot} strictly fails closed`,
+            ).toBe(false);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs).every((v) => Number.isFinite(v)),
+              `corrupted ring slot[${slotIdx}]=${badSlot} sanitized to finite values`,
+            ).toBe(true);
+            expect(
+              s.aegisDeflectedBoltOnsetTimesMs[slotIdx],
+              `corrupted ring slot[${slotIdx}]=${badSlot} sanitized to fail-closed nowMs=500`,
+            ).toBe(500);
+
+            // While within 1000ms of sanitized slot at cursor=0 (slotIdx===0), stays blocked
+            if (slotIdx === 0) {
+              s.aegisDeflectedBoltClockMs = 1200; // 700ms <= 1000ms
+              expect(
+                s.tryConsumeAegisDeflectedBoltBrightOnset(),
+                `sanitized cursor slot blocks within 1000ms window`,
+              ).toBe(false);
+            }
+
+            // Advance past 1000ms recovery window -> normal <= 3 onsets / 1000ms budget holds strictly
+            s.aegisDeflectedBoltClockMs = 1510;
+            expect(s.tryConsumeAegisDeflectedBoltBrightOnset(), 'recovery onset #1').toBe(true);
+            expect(s.tryConsumeAegisDeflectedBoltBrightOnset(), 'recovery onset #2').toBe(true);
+            expect(s.tryConsumeAegisDeflectedBoltBrightOnset(), 'recovery onset #3').toBe(true);
+            expect(
+              s.tryConsumeAegisDeflectedBoltBrightOnset(),
+              'recovery onset #4 strictly blocked (<= 3 / 1000ms)',
+            ).toBe(false);
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
