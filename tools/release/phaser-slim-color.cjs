@@ -191,8 +191,8 @@ Object.defineProperties(Color.prototype, {
         get: function () { return this.r; },
         set: function (value)
         {
-            value = Math.min(Math.floor(Math.abs(value)), 255);
-            this.r = value;
+            value = Math.floor(Math.abs(value));
+            this.r = Math.min(value, 255);
             this.gl[0] = value / 255;
             this.update();
         }
@@ -202,8 +202,8 @@ Object.defineProperties(Color.prototype, {
         get: function () { return this.g; },
         set: function (value)
         {
-            value = Math.min(Math.floor(Math.abs(value)), 255);
-            this.g = value;
+            value = Math.floor(Math.abs(value));
+            this.g = Math.min(value, 255);
             this.gl[1] = value / 255;
             this.update();
         }
@@ -213,8 +213,8 @@ Object.defineProperties(Color.prototype, {
         get: function () { return this.b; },
         set: function (value)
         {
-            value = Math.min(Math.floor(Math.abs(value)), 255);
-            this.b = value;
+            value = Math.floor(Math.abs(value));
+            this.b = Math.min(value, 255);
             this.gl[2] = value / 255;
             this.update();
         }
@@ -224,8 +224,8 @@ Object.defineProperties(Color.prototype, {
         get: function () { return this.a; },
         set: function (value)
         {
-            value = Math.min(Math.floor(Math.abs(value)), 255);
-            this.a = value;
+            value = Math.floor(Math.abs(value));
+            this.a = Math.min(value, 255);
             this.gl[3] = value / 255;
             this.update();
         }

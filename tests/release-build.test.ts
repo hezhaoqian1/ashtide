@@ -17,6 +17,7 @@ import { createContext, runInContext } from 'node:vm';
 import { build as viteBuild, createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { minifyInlineClassicScriptsInHtml } from '../tools/release/html-minify.ts';
+import { decodeBasicHtmlEntities } from '../tools/release/html-scanner.ts';
 import {
   auditBuiltHtml,
   buildGzipCacheFromInventory,
@@ -2244,8 +2245,17 @@ describe('vite.config.ts build hardening & determinism', () => {
     c.setGLTo(0.5, 1.5, -0.25, 0.5);
     expect([c.r, c.g, c.b, c.a]).toEqual([127, 255, 63, 127]);
     expect([c.redGL, c.greenGL, c.blueGL, c.alphaGL]).toEqual([0.5, 1, 0.25, 0.5]);
-    c.red = 400;
-    expect([c.r, c.redGL]).toEqual([255, 1]);
+    // [Audit R89 P3 #1] Out-of-range red/green/blue/alpha setters match stock Phaser 3.90 Color.js:
+    // channel byte is clamped to 255, while gl[i] = Math.floor(Math.abs(value)) / 255 (unclamped).
+    c.red = 510;
+    expect([c.r, c.redGL]).toEqual([255, 2]);
+    c.green = 510;
+    expect([c.g, c.greenGL]).toEqual([255, 2]);
+    c.blue = 510;
+    expect([c.b, c.blueGL]).toEqual([255, 2]);
+    c.alpha = 510;
+    expect([c.a, c.alphaGL]).toEqual([255, 2]);
+    c.alpha = 127;
     c.setFromRGB({ r: 10, g: 20, b: 30 });
     expect([c.r, c.g, c.b, c.a]).toEqual([10, 20, 30, 127]);
     c.setFromRGB({ r: 1, g: 2, b: 3, a: 64 });
@@ -2446,6 +2456,27 @@ describe('vite.config.ts build hardening & determinism', () => {
       '<script type="&#160;">{{not-js-nbsp-block}}</script>',
       '<script type="&#11;text/javascript">{{not-js-vt-block}}</script>',
       '<script type=" ">{{not-js-ascii-ws-block}}</script>',
+      '<script language="glsl">void main() { gl_FragColor = vec4(1.0); }</script>',
+      '<script language="vbscript">Dim x : x = 1</script>',
+      '<script language="text/javascript">{{not-js-lang-mime}}</script>',
+      '<script language="  javascript">{{not-js-lang-leading-ws}}</script>',
+      '<script language="javascript  ">',
+      '  var langOkVal = 5 + 6;',
+      '  window.__BOOT_LANG_OK__ = langOkVal;',
+      '</script>',
+      '<script type="" language="glsl">',
+      '  var emptyTypeWinsVal = 7 + 8;',
+      '  window.__BOOT_EMPTY_TYPE_WINS__ = emptyTypeWinsVal;',
+      '</script>',
+      '<script language="">',
+      '  var emptyLangVal = 9 + 1;',
+      '  window.__BOOT_EMPTY_LANG__ = emptyLangVal;',
+      '</script>',
+      '<select><svg><script>',
+      '  var selectScriptVal = 1 + 2;',
+      '  window.__BOOT_SELECT_SCRIPT__ = selectScriptVal;',
+      '</script></svg></select>',
+      '<a><svg><foreignObject><a></a></foreignObject></svg><svg><g></a><script>var keepAfterEvictedA = 1 + 2;</script></svg>',
       '</body></html>',
     ].join('\n');
 
@@ -2468,15 +2499,24 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(minified).toContain('<script type="&#11;text/javascript">{{not-js-vt-block}}</script>');
     // [Audit R88 P2 #7] WHATWG §4.12.1.1: non-empty whitespace-only type=" " is an inert data block
     expect(minified).toContain('<script type=" ">{{not-js-ascii-ws-block}}</script>');
+    // [Audit R89 P1 #2] WHATWG §4.12.1.1: non-JS language attributes remain inert and MUST NOT crash OXC
+    expect(minified).toContain('<script language="glsl">void main() { gl_FragColor = vec4(1.0); }</script>');
+    expect(minified).toContain('<script language="vbscript">Dim x : x = 1</script>');
+    expect(minified).toContain('<script language="text/javascript">{{not-js-lang-mime}}</script>');
+    expect(minified).toContain('<script language="  javascript">{{not-js-lang-leading-ws}}</script>');
+    // [Audit R89 P2 #4] Inner <a> inside <foreignObject> evicts outer <a>; </a> inside <svg><g> stays foreign
+    expect(minified).toContain('<script>var keepAfterEvictedA = 1 + 2;</script></svg>');
 
     // Minified classic scripts (outside comments/raw-text elements) must still execute identically
     const ctx: Record<string, unknown> = {};
     ctx.window = ctx;
     const afterTextarea = minified.slice(minified.indexOf('</textarea>') + '</textarea>'.length);
     const execMatches = [
-      ...afterTextarea.matchAll(/<script(?:\s+type="text(?:\/|&#47;)javascript")?>([\s\S]*?)<\/script>/g),
-    ];
-    expect(execMatches).toHaveLength(3);
+      ...afterTextarea.matchAll(
+        /<script(?:\s+(?:type="(?:text(?:\/|&#47;)javascript|)"|language="(?:javascript  |)"|language="glsl"))*>([\s\S]*?)<\/script>/g,
+      ),
+    ].filter((m) => !m[0].includes('keepAfterEvictedA') && !m[0].includes('void main'));
+    expect(execMatches).toHaveLength(7);
     for (const m of execMatches) {
       expect(m[1]!).not.toContain('\n');
       runInContext(m[1]!, createContext(ctx));
@@ -2484,6 +2524,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(ctx.__BOOT_SUM__).toBe(30);
     expect(ctx.__BOOT_MSG__).toBe('hello');
     expect(ctx.__BOOT_DECODED_TYPE__).toBe(42);
+    expect(ctx.__BOOT_LANG_OK__).toBe(11);
+    expect(ctx.__BOOT_EMPTY_TYPE_WINS__).toBe(15);
+    expect(ctx.__BOOT_EMPTY_LANG__).toBe(10);
+    expect(ctx.__BOOT_SELECT_SCRIPT__).toBe(3);
 
     // [Audit R55 P1 #1] HTML5 script data escaped / double-escaped states (<!-- <script> ... </script> -->)
     const doubleEscapedCommentHtml = [
@@ -4572,6 +4616,85 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
           '<div><form></div><svg><foreignObject><p><form></form></foreignObject><script><![CDATA[ </script><script src="/assets/r88-stale-form-ptr.js"></script> ]]></script></svg>',
           '/assets/r88-stale-form-ptr.js',
         ],
+        // [Audit R89 P1 #1] WHATWG §13.2.6.4.16/17 ("in select" / "in select in table"): disallowed start/end tags ignored
+        [
+          'r89-p1-select-ignores-style',
+          '<select><style><script src="/assets/r89-select-style.js"></script></style></select>',
+          '/assets/r89-select-style.js',
+        ],
+        [
+          'r89-p1-select-ignores-plaintext',
+          '<select><plaintext><script src="/assets/r89-select-plaintext.js"></script></select>',
+          '/assets/r89-select-plaintext.js',
+        ],
+        [
+          'r89-p1-select-ignores-xmp',
+          '<select><xmp><script src="/assets/r89-select-xmp.js"></script></xmp></select>',
+          '/assets/r89-select-xmp.js',
+        ],
+        [
+          'r89-p1-select-ignores-div-end-tag',
+          '<div><select></div><style><script src="/assets/r89-select-div-end.js"></script></style></select>',
+          '/assets/r89-select-div-end.js',
+        ],
+        [
+          'r89-p1-select-in-table-tr-breakout',
+          '<table><tr><td><select><tr><td><script src="/assets/r89-select-table-breakout.js"></script></td></tr></table>',
+          '/assets/r89-select-table-breakout.js',
+        ],
+        // [Audit R89 P1 #3] CSS Syntax Level 3 tokenizer: zero-ws @import, escaped quotes & hex escapes
+        [
+          'r89-p1-css-zero-ws-import-dq',
+          '<style>@import"/assets/r89-zero-ws-dq.css";</style>',
+          '/assets/r89-zero-ws-dq.css',
+        ],
+        [
+          'r89-p1-css-zero-ws-import-sq',
+          "<style>@import'/src/r89-zero-ws-sq.css';</style>",
+          '/src/r89-zero-ws-sq.css',
+        ],
+        [
+          'r89-p1-css-escaped-quote-url',
+          '<style>body{background:url("/assets/a\\"b.png")}</style>',
+          '/assets/a"b.png',
+        ],
+        [
+          'r89-p1-css-escaped-quote-inline-style',
+          `<div style="background:url('/assets/a\\'b.png')"></div>`,
+          "/assets/a'b.png",
+        ],
+        [
+          'r89-p1-css-escaped-quote-import',
+          '<style>@import "/assets/a\\"b.css";</style>',
+          '/assets/a"b.css',
+        ],
+        [
+          'r89-p1-css-hex-escape-import-and-url',
+          '<style>@\\69mport "/assets/r89-esc-import.css";</style>',
+          '/assets/r89-esc-import.css',
+        ],
+        [
+          'r89-p1-css-hex-escape-slash-url',
+          '<style>.a{background:url("\\2f assets/r89-esc-slash.png")}</style>',
+          '/assets/r89-esc-slash.png',
+        ],
+        [
+          'r89-re-css-bad-url-escaped-rparen',
+          '<style>.a{background:url(bad \\) ");}.b{background:url(/assets/r89-bad-url-bypass.png);}</style>',
+          '/assets/r89-bad-url-bypass.png',
+        ],
+        // [Audit R89 P2 #4] Foreign integration point MUST NOT insert AFE null marker (inner <a> evicts outer <a>)
+        [
+          'r89-p2-fo-no-afe-marker-evicts-outer-a',
+          '<a><svg><foreignObject><a></a></foreignObject></svg><svg><g></a><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r89-fo-afe-a.js");</script></svg>',
+          '/assets/r89-fo-afe-a.js',
+        ],
+        // [Audit R89 P3 #2] Entity-decoded rel attribute on empty-href <link>
+        [
+          'r89-p3-link-encoded-rel-empty-href',
+          '<link rel="&#115;tylesheet" href="">',
+          'Empty href attribute on <link',
+        ],
         // [Audit R86 P1 #4] SVG xlink:href, <object data>, and inline style="...url(...)..."
         [
           'r86-svg-script-xlink-href',
@@ -4898,6 +5021,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
           'inert-template-meta-spoof',
           '<!doctype html><html><head><template><meta name="ashtide-version" content="v0.1.0+00d4db5" /></template></head><body><script type="module" src="./assets/index-abc.js"></script></body></html>',
         ],
+        [
+          'select-ignored-meta-spoof',
+          '<!doctype html><html><head></head><body><select><meta name="ashtide-version" content="v0.1.0+00d4db5" /></select><script type="module" src="./assets/index-abc.js"></script></body></html>',
+        ],
       ] as const) {
         writeFileSync(join(distDir, 'index.html'), spoofHtml, 'utf8');
         const spoofMeta = extractBuiltHtmlMetaTags(distDir);
@@ -4917,12 +5044,32 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
           '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
           '</head><body>',
           '<svg><script/><style/><style>.ok { fill: #fff; }</style><script><![CDATA[ var safe = 1; import(&quot;/assets/r74-cdata-not-decoded.js&quot;); ]]></script><script>var huge = "&#999999999999999;&#x110000;&#0;";</script></svg>',
+          // [Audit R89 P1 #3C & P2 #5] CSS string literals containing url(...) / @import must NOT false-positive,
+          // and non-ASCII HTML5 named entities starting with lt/gt in foreign style/script must NOT corrupt into < / >
+          '<style>.tip::after{content:"url(/assets/preview.png)";}.tip2::after{content:\'@import "/assets/x.css"\';}#url("/assets/hash-not-url.png"){color:red}.bad{background:url(bad \\) url(/assets/unused.png));}</style>',
+          '<svg><style>.op::after{content:"&ltimes; &gtcir;"}</style></svg>',
           '<script type="module" src="./assets/index-abc.js"></script>',
           '</body></html>',
         ].join('\n'),
         'utf8',
       );
       expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      // [Audit R89 P2 #5] Direct entity-decoding check: valid non-ASCII lt*/gt* WHATWG named refs MUST NOT corrupt
+      expect(decodeBasicHtmlEntities('&ltimes;', false)).toBe('\u22C9');
+      expect(decodeBasicHtmlEntities('&ltdot;', false)).toBe('\u22D6');
+      expect(decodeBasicHtmlEntities('&ltri;', false)).toBe('\u25C3');
+      expect(decodeBasicHtmlEntities('&ltrif;', false)).toBe('\u25C2');
+      expect(decodeBasicHtmlEntities('&ltcir;', false)).toBe('\u2A79');
+      expect(decodeBasicHtmlEntities('&gtcir;', false)).toBe('\u2A7A');
+      expect(decodeBasicHtmlEntities('&gtdot;', false)).toBe('\u22D7');
+      expect(decodeBasicHtmlEntities('&gtrdot;', false)).toBe('\u22D7');
+      expect(decodeBasicHtmlEntities('&gtreqless;', false)).toBe('\u22DB');
+      expect(decodeBasicHtmlEntities('&gtquest;', false)).toBe('\u2A7C');
+      expect(decodeBasicHtmlEntities('&ltfoo;', false)).toBe('<foo;');
+      expect(decodeBasicHtmlEntities('&ltfoo;', true)).toBe('&ltfoo;');
+      expect(decodeBasicHtmlEntities('&ltimes', false)).toBe('<imes');
+      expect(decodeBasicHtmlEntities('&ltimes', true)).toBe('&ltimes');
 
       // [Audit R88 Re-Audit P1 #1] Linear-time guard: removeNonTemplateFormNode stops at AFE null markers (no O(N^2))
       const quadraticFormProbeHtml = [
