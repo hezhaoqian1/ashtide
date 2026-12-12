@@ -100,6 +100,8 @@ const SHOWCASE_LANE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
   minY: LANE_TOP,
   maxY: LANE_BOTTOM,
 });
+const SHOWCASE_BAR_TROUGH_FRAME_HEX = 0x708096;
+const SHOWCASE_BAR_TROUGH_FRAME_ALPHA = 0.95;
 
 function buildUnitCircleTable(segments: number): Float32Array {
   const count = Math.max(3, Math.trunc(segments));
@@ -618,6 +620,36 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
         }
         fillPolyDisk(g, dx, dy, r * 0.94, UNIT_CIRCLE_8);
       }
+    }
+  }
+
+  // Single-batch Pass-2 1px steel-gray trough frame (>= 3.4:1 vs asphalt, >= 4.2:1 vs 0x0f131a trough, >= 3.2:1 below HP fill).
+  g.fillStyle(SHOWCASE_BAR_TROUGH_FRAME_HEX, SHOWCASE_BAR_TROUGH_FRAME_ALPHA);
+  for (let i = 0; i < count; i += 1) {
+    const d = dummies[i]!;
+    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const r = clamp(d.radius, 4, 36);
+    const margin = r + 6;
+    const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
+    const dy = clamp(d.y, LANE_TOP + margin, LANE_BOTTOM - margin);
+    const shieldRatio = clamp01(finiteOr(d.shieldRatio, 0));
+    const barW = clamp(r * 2.1, 24, SHOWCASE_LANE_RECT.w - 10);
+    const barX = clamp(dx - barW * 0.5, LANE_LEFT + 5, LANE_RIGHT - 5 - barW);
+    const hpBarY = clamp(dy - r - (shieldRatio > 0 ? 11 : 9), LANE_TOP + (shieldRatio > 0 ? 8 : 3), LANE_BOTTOM - 7);
+    const frameX = barX - 1;
+    const frameW = barW + 2;
+    const hpFrameY = hpBarY - 1;
+    g.fillRect(frameX, hpFrameY, frameW, 1);
+    g.fillRect(frameX, hpFrameY + 5, frameW, 1);
+    g.fillRect(frameX, hpBarY, 1, 4);
+    g.fillRect(barX + barW, hpBarY, 1, 4);
+    if (shieldRatio > 0) {
+      const shieldY = Math.max(LANE_TOP + 3, hpBarY - 5);
+      const shieldFrameY = shieldY - 1;
+      g.fillRect(frameX, shieldFrameY, frameW, 1);
+      g.fillRect(frameX, shieldFrameY + 3, frameW, 1);
+      g.fillRect(frameX, shieldY, 1, 2);
+      g.fillRect(barX + barW, shieldY, 1, 2);
     }
   }
 
