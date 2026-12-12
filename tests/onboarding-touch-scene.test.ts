@@ -18464,4 +18464,255 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       }
     }
   });
+
+  it('65. [Wave-32M] openArmory and BottomBar MMB pointerDownRight-clear reset leaked manualCoolHoldMs immediately while protecting concurrent Space/Touch Cool Pad holds', () => {
+    type Wave32MAccess = SceneTestAccess & {
+      suppressRightCoolUntilRelease: boolean;
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        manualCoolHoldMs: number;
+      };
+    };
+
+    const makeMouseBtnPointer = (
+      x: number,
+      y: number,
+      button: 0 | 1 | 2,
+      leftDown: boolean,
+      rightDown: boolean,
+      id = 0,
+    ): PointerStub => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      event: { pointerId: id, pointerType: 'mouse' },
+      isDown: leftDown || rightDown || button === 1,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+
+    const armThermalRescue = (scene: AshtideScene, s: Wave32MAccess): void => {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.ashers.length = 0;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    };
+
+    const stepCoolHold = (
+      scene: AshtideScene,
+      s: Wave32MAccess,
+      startMs: number,
+      dts: ReadonlyArray<number>,
+    ): number => {
+      let t = startMs;
+      for (const dt of dts) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      return t;
+    };
+
+    // (a) Mid-run openArmory() during active RMB 180ms cool hold resets manualCoolHoldMs to 0 immediately;
+    //     resuming combat and holding Space for 100ms MUST NOT falsely resolve Thermal Rescue,
+    //     while a fresh 250ms continuous Space hold resolves it cleanly.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        s.openArmory(0);
+        expect(s.armoryOpen).toBe(true);
+        expect(s.pointerDownRight).toBe(false);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'openArmory() MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        // Close Armory via Esc back to combat and verify 100ms Space does NOT stack leaked 180ms
+        scene.update(t, 50);
+        t += 50;
+        s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+        expect(s.armoryOpen).toBe(false);
+        expect(s.sim.phase).toBe('combat');
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBe(0);
+
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Space cool hold after closing mid-run Armory MUST keep thermal rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        // +150ms (250ms total continuous fresh Space hold >= 250ms) genuinely resolves thermal rescue
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '250ms fresh Space cool hold after closing Armory MUST resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // (b) BottomBar MMB press (button=1 while RMB stays held) triggers isInBottomBarBand pointerDownRight = false
+    //     -> MUST immediately reset manualCoolHoldMs to 0 so a 100ms Space hold cannot falsely dismiss Thermal Rescue
+    //     (chorded LMB preservation is verified independently in Test #64 Part A).
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // Press MMB in empty BottomBar band (120, 933) while rightButtonDown() === true
+        s.input.emit('pointerdown', makeMouseBtnPointer(120, 933, 1, false, true, 0));
+        expect(
+          s.pointerDownRight,
+          'BottomBar MMB while RMB held MUST clear pointerDownRight',
+        ).toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(s.pillPointerCaptured).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'BottomBar MMB clearing pointerDownRight MUST immediately reset manualCoolHoldMs to 0',
+        ).toBe(0);
+
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        t = stepCoolHold(scene, s, t, [50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '100ms Space hold after BottomBar MMB clear MUST keep thermal rescue active',
+        ).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(100, 3);
+
+        t = stepCoolHold(scene, s, t, [50, 50, 50]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+150ms (250ms fresh Space hold) after BottomBar MMB clear MUST resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // (c1) Counterexample protection (Space): when Space is held concurrently with RMB for 180ms,
+    //      BottomBar MMB clearing pointerDownRight MUST preserve manualCoolHoldMs (resetManualCoolHoldIfReleased guard).
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        const spaceKey = s.keysByCode.get(32);
+        expect(spaceKey).toBeDefined();
+        spaceKey!.isDown = true;
+        s.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+        expect(s.pointerDownRight).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // BottomBar MMB click clears pointerDownRight, but Space remains held -> MUST NOT wipe 180ms progress!
+        s.input.emit('pointerdown', makeMouseBtnPointer(120, 933, 1, false, true, 0));
+        expect(s.pointerDownRight).toBe(false);
+        expect(s.suppressRightCoolUntilRelease).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'BottomBar MMB clearing pointerDownRight while Space is held MUST preserve accumulated manualCoolHoldMs',
+        ).toBeCloseTo(180, 3);
+
+        // +70ms more continuous Space hold reaches 250ms and resolves Thermal Rescue smoothly
+        t = stepCoolHold(scene, s, t, [50, 20]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+70ms uninterrupted Space hold after BottomBar clear MUST reach 250ms and resolve thermal rescue',
+        ).toBe(false);
+        spaceKey!.isDown = false;
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // (c2) Counterexample protection (Touch Cool Pad): when Touch Cool Pad holds cooling for 180ms,
+    //      a second finger touching BottomBar (120, 933) or a stray mouse press MUST NOT wipe active cool hold.
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32MAccess;
+      try {
+        armThermalRescue(scene, s);
+
+        const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        s.input.emit('pointerdown', makePointer(91, coolX, coolY, true, true, 91));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        let t = stepCoolHold(scene, s, 100, [50, 50, 50, 30]);
+        expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+        expect(s.onboardingFlow.manualCoolHoldMs).toBeCloseTo(180, 3);
+
+        // Finger #2 touches BottomBar band AND stray mouse clicks BottomBar while Cool Pad is held
+        s.input.emit('pointerdown', makePointer(92, 120, 933, true, true, 92));
+        s.input.emit('pointerdown', makeMouseBtnPointer(120, 933, 1, false, true, 0));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        expect(
+          s.onboardingFlow.manualCoolHoldMs,
+          'BottomBar touch/mouse while Touch Cool Pad is held MUST preserve accumulated manualCoolHoldMs',
+        ).toBeCloseTo(180, 3);
+
+        t = stepCoolHold(scene, s, t, [50, 20]);
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          '+70ms uninterrupted Touch Cool Pad hold MUST reach 250ms and resolve thermal rescue',
+        ).toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
 });
