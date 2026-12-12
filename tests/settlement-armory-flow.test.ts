@@ -3,6 +3,9 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
+  BATCH4A1_CARD_BY_ID,
+  BATCH4B1_CARD_BY_ID,
+  BATCH4B2_CARD_BY_ID,
   CARD_VISUAL_META_BY_ID,
   getCardVisualMeta,
   type CardVisualMeta,
@@ -20969,5 +20972,97 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(recap.buildLineText).toContain('破盾定向装药');
     expect(recap.buildLineText).not.toContain('__proto__');
     expect(recap.buildLineText).not.toContain('constructor');
+  });
+
+  it('83. [Wave-31U] buildSettlementRunRecap recognizes Batch 4A1/4B1/4B2 canonical cards with exact totalCardCount, Chinese names, ×2 stacking, and prototype-key rejection', () => {
+    // 1. Victory loadout recap combining all 3 Batch 4 batches + ×2 stack + prototype/unknown noise
+    const mixedBatch4 = buildSettlementRunRecap({
+      outcome: 'victory',
+      turretId: 'ashrain',
+      appliedCardIds: [
+        'tide-kiln-draft-bellows',
+        'toString',
+        'tide-volatile-ashfall',
+        '__proto__',
+        'chassis-thermal-sink-tower',
+        'constructor',
+        'fake-unknown-card',
+        'tide-kiln-draft-bellows',
+      ],
+    });
+    expect(mixedBatch4.visible).toBe(true);
+    expect(mixedBatch4.headlineTone).toBe('loadout');
+    expect(mixedBatch4.headlineText).toBe('出战：骤雨 · 规则卡 4 张');
+    expect(mixedBatch4.buildLineText).toBe('构筑：灰窑鼓风潮×2 · 硝灰爆燃潮 · 散热导炉桩');
+    expect(estimateCjk12PxWidth(mixedBatch4.headlineText)).toBeLessThanOrEqual(424);
+    expect(estimateCjk11PxWidth(mixedBatch4.buildLineText)).toBeLessThanOrEqual(424);
+
+    // 2. Defeat recap with ×2 stacked Batch 4 cards from BATCH4A1 & BATCH4B2
+    const defeatBatch4 = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ridgebreaker',
+      appliedCardIds: [
+        'chassis-twin-beam-filament',
+        'survival-slag-plate-converter',
+        'tide-gravity-barricade-rig',
+        'chassis-twin-beam-filament',
+        'hasOwnProperty',
+      ],
+      fatalCause: { enemyKind: 'cinder-dart', attackKind: 'breach' },
+    });
+    expect(defeatBatch4.headlineTone).toBe('defeat_cause');
+    expect(defeatBatch4.buildLineText).toBe('构筑（断脊）：跨发弧丝×2 · 熔壳铸盾炉 · 磁阻路障桩');
+    expect(estimateCjk11PxWidth(defeatBatch4.buildLineText)).toBeLessThanOrEqual(424);
+
+    // 3. Exhaustive sweep across all 10 Batch 4 cards (5 + 3 + 2): none silently dropped
+    const allBatch4Entries = [
+      ...Object.values(BATCH4A1_CARD_BY_ID),
+      ...Object.values(BATCH4B1_CARD_BY_ID),
+      ...Object.values(BATCH4B2_CARD_BY_ID),
+    ];
+    expect(allBatch4Entries.length).toBe(10);
+    for (const card of allBatch4Entries) {
+      const single = buildSettlementRunRecap({
+        outcome: 'victory',
+        turretId: 'ashrain',
+        appliedCardIds: [card.id],
+      });
+      expect(single.headlineText, `${card.id} totalCardCount`).toBe('出战：骤雨 · 规则卡 1 张');
+      expect(single.buildLineText, `${card.id} Chinese name`).toBe(`构筑：${card.name}`);
+    }
+
+    // 4. Prototype-pollution & unknown keys only -> 0 cards counted
+    const protoOnly = buildSettlementRunRecap({
+      outcome: 'victory',
+      turretId: 'ashrain',
+      appliedCardIds: ['toString', '__proto__', 'constructor', 'valueOf', 'fake-unknown-card'],
+    });
+    expect(protoOnly.headlineText).toBe('出战：骤雨 · 规则卡 0 张');
+    expect(protoOnly.buildLineText).toBe('出战：骤雨 · 尚无局内规则卡');
+
+    // 5. All 10 Batch 4 cards under default maxWidthPx (424px) -> totalCardCount === 10, compact `+N` packing, width <= 424
+    const allTenBatch4Ids = allBatch4Entries.map((card) => card.id);
+    const packedAllTenBatch4 = buildSettlementRunRecap({
+      outcome: 'victory',
+      turretId: 'ashrain',
+      appliedCardIds: allTenBatch4Ids,
+    });
+    expect(packedAllTenBatch4.visible).toBe(true);
+    expect(packedAllTenBatch4.headlineTone).toBe('loadout');
+    expect(packedAllTenBatch4.headlineText).toBe('出战：骤雨 · 规则卡 10 张');
+    expect(packedAllTenBatch4.buildLineText).toContain(' +');
+    expect(estimateCjk12PxWidth(packedAllTenBatch4.headlineText)).toBeLessThanOrEqual(424);
+    expect(estimateCjk11PxWidth(packedAllTenBatch4.buildLineText)).toBeLessThanOrEqual(424);
+
+    // 6. Extreme narrow maxWidthPx (80px) -> ellipsis truncation within 80px budget
+    const narrowBatch4 = buildSettlementRunRecap({
+      outcome: 'victory',
+      turretId: 'ashrain',
+      appliedCardIds: allTenBatch4Ids,
+      maxWidthPx: 80,
+    });
+    expect(narrowBatch4.visible).toBe(true);
+    expect(narrowBatch4.buildLineText.endsWith('…')).toBe(true);
+    expect(estimateCjk11PxWidth(narrowBatch4.buildLineText)).toBeLessThanOrEqual(80);
   });
 });
