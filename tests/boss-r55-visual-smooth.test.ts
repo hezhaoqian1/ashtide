@@ -794,13 +794,16 @@ describe('Commit #88E [R55-C3-4 · P2] Boss world/HUD visual smoothness & reduce
       s.drawBossGroundLayer(s.worldGfx, auraBoss, 270, 300, fi > 0 || Number.isNaN(fi));
       expect(s.worldGfx.strokePathCount).toBe(0);
 
-      // Layout: 22 disc tris (0x38bdf8) -> 48 backing ring tris (0x0d1015@0.84) -> 48 fg ring tris -> 8 tick backing tris -> 4 tick rects
+      // Strict 2-Pass layout ('backing' -> 'core'):
+      // 22 disc tris (0x38bdf8) -> 48 backing ring tris (0x0d1015@0.84) -> 8 tick backing tris (0x0d1015) -> 48 fg ring tris -> 4 tick rects
       const discTri = s.worldGfx.ops[0]!;
       const ringBackTri = s.worldGfx.ops[22]!;
-      const ringFgTri = s.worldGfx.ops[70]!;
+      const tickBackTri = s.worldGfx.ops[70]!;
+      const ringFgTri = s.worldGfx.ops[78]!;
       const tickRect = s.worldGfx.ops.find((o) => o.op === 'rect')!;
       expect(discTri.color).toBe(0x38bdf8);
       expect(ringBackTri.color).toBe(0x0d1015);
+      expect(tickBackTri.color).toBe(0x0d1015);
       expect(ringFgTri.op).toBe('tri');
       expect(tickRect).toBeDefined();
       return {
@@ -922,9 +925,10 @@ describe('Commit #88E [R55-C3-4 · P2] Boss world/HUD visual smoothness & reduce
       s.worldGfx.clear();
       s.drawTetherAnchorHalo(s.worldGfx, escort, escort.x, escort.y, fi > 0 || Number.isNaN(fi));
       expect(s.worldGfx.strokePathCount).toBe(0);
-      // 32 backing tris (0x0d1015@0.88) followed by 32 fg halo tris
-      const fgTri = s.worldGfx.ops[32]!;
+      // Strict 2-Pass [R67 #4A]: 32 ring backing tris (0x0d1015@0.88) + 2 diamond backing tris (0x0b1220@0.92) -> 32 fg halo tris + 2 fg diamond tris
       expect(s.worldGfx.ops[0]!.color).toBe(BOSS_RING_BACKING_COLOR);
+      expect(s.worldGfx.ops[32]!.color).toBe(0x0b1220);
+      const fgTri = s.worldGfx.ops[34]!;
       expect(fgTri.op).toBe('tri');
       return { color: fgTri.color, alpha: fgTri.alpha };
     };
@@ -959,11 +963,15 @@ describe('Commit #88E [R55-C3-4 · P2] Boss world/HUD visual smoothness & reduce
       s.worldGfx.clear();
       s.drawBossGroundLayer(s.worldGfx, boss, boss.x, boss.y, fi > 0 || Number.isNaN(fi));
       expect(s.worldGfx.strokePathCount).toBe(0);
-      // Layout with escortAuraRadius=0:
-      // [0..1] backing rail (0x0b1622@0.9), [2..3] fg beam, [4..9] 3 traveling node quads (2 tris each)
+      // Strict 2-Pass layout with escortAuraRadius=0 ('backing' -> 'core'):
+      // [0..1] backing rail (0x0b1622@0.9), [2..3] midpoint diamond dark backing (0x0b1220),
+      // [4..19] wing emitter dark ring (0x0d1015, 8-seg = 16 tris),
+      // [20..21] fg beam, [22..27] 3 traveling node fg quads (2 tris each)
       expect(s.worldGfx.ops[0]!.color).toBe(0x0b1622);
-      const beamTri = s.worldGfx.ops[2]!;
-      const nodeTri = s.worldGfx.ops[4]!;
+      expect(s.worldGfx.ops[2]!.color).toBe(0x0b1220);
+      expect(s.worldGfx.ops[4]!.color).toBe(0x0d1015);
+      const beamTri = s.worldGfx.ops[20]!;
+      const nodeTri = s.worldGfx.ops[22]!;
       return {
         beamColor: beamTri.color,
         beamAlpha: beamTri.alpha,
