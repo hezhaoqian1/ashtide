@@ -1320,6 +1320,36 @@ export function validateCoreSingleRunProvenance(
           `${label}: screenshots[${si}].phase=${formatSafeValue(readOwnField(shot, 'phase'))} (must be valid PlaytestSimPhase: combat|intermission|upgrade|boss_intro|victory|defeat)`,
         );
         entryBad = true;
+      } else if (
+        (ownOutcome === 'victory' && shotPhase === 'defeat') ||
+        (ownOutcome === 'defeat' && shotPhase === 'victory') ||
+        ((ownOutcome === 'timeout' || ownOutcome === 'stress_complete') &&
+          (shotPhase === 'victory' || shotPhase === 'defeat'))
+      ) {
+        issues.push(
+          `${label}: screenshots[${si}] ("${shotKey ?? `#${si}`}").phase="${shotPhase}" is incompatible with gameplay.outcome=${ownOutcome}`,
+        );
+        entryBad = true;
+      } else if (shotKey === 'final') {
+        const expectedFinalPhase =
+          ownOutcome === 'victory'
+            ? 'victory'
+            : ownOutcome === 'defeat'
+              ? 'defeat'
+              : ownOutcome === 'stress_complete'
+                ? 'combat'
+                : null;
+        if (expectedFinalPhase !== null && shotPhase !== expectedFinalPhase) {
+          issues.push(
+            `${label}: screenshots[${si}] ("final").phase="${shotPhase}" must be "${expectedFinalPhase}" for gameplay.outcome=${ownOutcome}`,
+          );
+          entryBad = true;
+        }
+      } else if (shotKey !== null && (shotPhase === 'victory' || shotPhase === 'defeat')) {
+        issues.push(
+          `${label}: screenshots[${si}] ("${shotKey}").phase="${shotPhase}" is a terminal phase and is only valid on key="final"`,
+        );
+        entryBad = true;
       }
       const shotBytes = readOwnField(shot, 'bytes');
       if (typeof shotBytes !== 'number' || !Number.isSafeInteger(shotBytes)) {
@@ -1344,6 +1374,15 @@ export function validateCoreSingleRunProvenance(
           `${label}: screenshots[${si}].frame=${shotFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
         );
         entryBad = true;
+      } else if (
+        shotKey === 'final' &&
+        validGameplayRenderedFrames &&
+        shotFrame !== rawGameplayRenderedFrames
+      ) {
+        issues.push(
+          `${label}: screenshots[${si}] ("final").frame=${shotFrame} mismatches gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
+        );
+        entryBad = true;
       }
       const shotTick = readOwnField(shot, 'tick');
       if (typeof shotTick !== 'number' || !Number.isSafeInteger(shotTick) || shotTick < 0) {
@@ -1354,6 +1393,11 @@ export function validateCoreSingleRunProvenance(
       } else if (validFinalTick && shotTick > ownFinalTick) {
         issues.push(
           `${label}: screenshots[${si}].tick=${shotTick} exceeds gameplay.finalTick=${ownFinalTick}`,
+        );
+        entryBad = true;
+      } else if (shotKey === 'final' && validFinalTick && shotTick !== ownFinalTick) {
+        issues.push(
+          `${label}: screenshots[${si}] ("final").tick=${shotTick} mismatches gameplay.finalTick=${ownFinalTick}`,
         );
         entryBad = true;
       }
@@ -1371,6 +1415,11 @@ export function validateCoreSingleRunProvenance(
       } else if (validEffectiveStartTide && shotTide < rawEffectiveStartTide) {
         issues.push(
           `${label}: screenshots[${si}].tide=${shotTide} is below effective startTide=${rawEffectiveStartTide}`,
+        );
+        entryBad = true;
+      } else if (shotKey === 'final' && validFinalTide && shotTide !== ownFinalTide) {
+        issues.push(
+          `${label}: screenshots[${si}] ("final").tide=${shotTide} mismatches gameplay.finalTide=${ownFinalTide}`,
         );
         entryBad = true;
       }
@@ -2181,23 +2230,284 @@ export function validateCoreSingleRunProvenance(
     }
   }
 
+  // [R70-4] Full own-property validation on gameplay.tideTimeline (dense array, plain objects,
+  // strictly ascending tide in [effectiveMinTide, finalTide], hpStart/hpEnd/hpLost >= 0 with
+  // hpLost >= hpStart - hpEnd - 0.02, overheatsInTide sum === gameplay.overheatCount,
+  // combatFrames sum === gameplay.combatFrames, peakConcurrent domain/zero-combat binding,
+  // and perfByTide active membership/combatFrames/peakConcurrent parity).
   let activeTimelineTides = 0;
   const ownTideTimeline = readOwnField(g, 'tideTimeline');
-  if (Array.isArray(ownTideTimeline)) {
-    const maxTimelineScan = Math.min(ownTideTimeline.length, MAX_ENDLESS_TIDE_CAP);
-    for (let i = 0; i < maxTimelineScan; i += 1) {
-      if (
-        !Object.prototype.hasOwnProperty.call(ownTideTimeline, i) ||
-        !isPlainObject(ownTideTimeline[i])
-      ) {
-        break;
+  const ownOverheatCountForTl = readOwnField(g, 'overheatCount');
+  const validOverheatCountForTl = isValidNonNegativeInt(ownOverheatCountForTl);
+  const effectiveMinTimelineTide = validEffectiveStartTide ? rawEffectiveStartTide : 1;
+  const perfByTidePlainForTl = isPlainObject(rawPerfByTide);
+  const enforcePerfByTideForTl = options?.enforcePerfByTideSum !== false;
+  if (!Array.isArray(ownTideTimeline)) {
+    issues.push(
+      `${label}: gameplay.tideTimeline must be an array (got ${formatSafeValue(ownTideTimeline)})`,
+    );
+  } else if (ownTideTimeline.length > MAX_ENDLESS_TIDE_CAP) {
+    issues.push(
+      `${label}: gameplay.tideTimeline.length=${ownTideTimeline.length} exceeds max ${MAX_ENDLESS_TIDE_CAP}`,
+    );
+  } else {
+    const maxTimelineErrorEntries = 8;
+    let badTimelineEntryCount = 0;
+    let prevTimelineTide: number | null = null;
+    let sumTimelineOverheats = 0;
+    let sumTimelineCombatFrames = 0;
+    let allTimelineStructValid = true;
+    let allTimelineOverheatsValid = true;
+    let allTimelineCombatFramesValid = true;
+    const timelineCombatByTide = new Map<string, number>();
+
+    for (let i = 0; i < ownTideTimeline.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(ownTideTimeline, i)) {
+        if (badTimelineEntryCount < maxTimelineErrorEntries) {
+          issues.push(`${label}: gameplay.tideTimeline[${i}] is a sparse hole`);
+          badTimelineEntryCount += 1;
+        }
+        allTimelineStructValid = false;
+        allTimelineOverheatsValid = false;
+        allTimelineCombatFramesValid = false;
+        continue;
       }
-      const entry = ownTideTimeline[i] as Readonly<Record<string, unknown>>;
-      const entryCf = Object.prototype.hasOwnProperty.call(entry, 'combatFrames')
-        ? entry['combatFrames']
-        : undefined;
-      if (isValidNonNegativeInt(entryCf) && entryCf > 0) {
-        activeTimelineTides += 1;
+      const entry: unknown = ownTideTimeline[i];
+      if (!isPlainObject(entry)) {
+        if (badTimelineEntryCount < maxTimelineErrorEntries) {
+          issues.push(
+            `${label}: gameplay.tideTimeline[${i}] must be a plain object (got ${formatSafeValue(entry)})`,
+          );
+          badTimelineEntryCount += 1;
+        }
+        allTimelineStructValid = false;
+        allTimelineOverheatsValid = false;
+        allTimelineCombatFramesValid = false;
+        continue;
+      }
+      const pushEntryIssue = (msg: string): void => {
+        if (badTimelineEntryCount < maxTimelineErrorEntries) {
+          issues.push(msg);
+        }
+      };
+      let entryBad = false;
+
+      const entryTide = readOwnField(entry, 'tide');
+      let entryTideValid = false;
+      if (typeof entryTide !== 'number' || !Number.isSafeInteger(entryTide) || entryTide < 1) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].tide=${formatSafeValue(entryTide)} (must be finite positive safe integer)`,
+        );
+        entryBad = true;
+      } else {
+        let tideInOrderAndRange = true;
+        if (prevTimelineTide !== null && entryTide <= prevTimelineTide) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].tide=${entryTide} must be strictly ascending after tide=${prevTimelineTide}`,
+          );
+          entryBad = true;
+          tideInOrderAndRange = false;
+        } else {
+          prevTimelineTide = entryTide;
+        }
+        if (entryTide < effectiveMinTimelineTide) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].tide=${entryTide} is below effective min tide=${effectiveMinTimelineTide}`,
+          );
+          entryBad = true;
+          tideInOrderAndRange = false;
+        } else if (validFinalTide && entryTide > ownFinalTide) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].tide=${entryTide} exceeds gameplay.finalTide=${ownFinalTide}`,
+          );
+          entryBad = true;
+          tideInOrderAndRange = false;
+        }
+        entryTideValid = tideInOrderAndRange;
+      }
+
+      const entryHpStart = readOwnField(entry, 'hpStart');
+      const entryHpEnd = readOwnField(entry, 'hpEnd');
+      const entryHpLost = readOwnField(entry, 'hpLost');
+      const validHpStart =
+        typeof entryHpStart === 'number' && Number.isFinite(entryHpStart) && entryHpStart >= 0;
+      const validHpEnd =
+        typeof entryHpEnd === 'number' && Number.isFinite(entryHpEnd) && entryHpEnd >= 0;
+      const validHpLost =
+        typeof entryHpLost === 'number' && Number.isFinite(entryHpLost) && entryHpLost >= 0;
+      if (!validHpStart) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].hpStart=${formatSafeValue(entryHpStart)} (must be finite number >= 0)`,
+        );
+        entryBad = true;
+      }
+      if (!validHpEnd) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].hpEnd=${formatSafeValue(entryHpEnd)} (must be finite number >= 0)`,
+        );
+        entryBad = true;
+      }
+      if (!validHpLost) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].hpLost=${formatSafeValue(entryHpLost)} (must be finite number >= 0)`,
+        );
+        entryBad = true;
+      }
+      if (validHpStart && validHpEnd && validHpLost) {
+        const netHpDrop = entryHpStart - entryHpEnd;
+        if (!Number.isFinite(netHpDrop) || roundMetric(netHpDrop - entryHpLost, 6) > 0.02) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].hpLost=${entryHpLost} is below hpStart(${entryHpStart}) - hpEnd(${entryHpEnd}) = ${roundMetric(netHpDrop, 4)} (tol=0.02)`,
+          );
+          entryBad = true;
+        }
+      }
+
+      const entryOverheats = readOwnField(entry, 'overheatsInTide');
+      if (
+        typeof entryOverheats !== 'number' ||
+        !Number.isSafeInteger(entryOverheats) ||
+        entryOverheats < 0
+      ) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].overheatsInTide=${formatSafeValue(entryOverheats)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+        allTimelineOverheatsValid = false;
+      } else {
+        sumTimelineOverheats += entryOverheats;
+      }
+
+      const entryCombatFrames = readOwnField(entry, 'combatFrames');
+      let validEntryCombatFrames: number | null = null;
+      if (
+        typeof entryCombatFrames !== 'number' ||
+        !Number.isSafeInteger(entryCombatFrames) ||
+        entryCombatFrames < 0
+      ) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].combatFrames=${formatSafeValue(entryCombatFrames)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+        allTimelineCombatFramesValid = false;
+      } else {
+        validEntryCombatFrames = entryCombatFrames;
+        sumTimelineCombatFrames += entryCombatFrames;
+      }
+
+      const entryPeak = readOwnField(entry, 'peakConcurrent');
+      const validEntryPeak =
+        typeof entryPeak === 'number' && Number.isSafeInteger(entryPeak) && entryPeak >= 0;
+      if (!validEntryPeak) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].peakConcurrent=${formatSafeValue(entryPeak)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+      } else if (validEntryCombatFrames === 0 && entryPeak !== 0) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].peakConcurrent=${entryPeak} (must be 0 when combatFrames=0)`,
+        );
+        entryBad = true;
+      }
+
+      if (entryTideValid && validEntryCombatFrames !== null) {
+        const tideKey = String(entryTide);
+        timelineCombatByTide.set(tideKey, validEntryCombatFrames);
+        if (validEntryCombatFrames > 0) {
+          activeTimelineTides += 1;
+          if (enforcePerfByTideForTl && perfByTidePlainForTl) {
+            if (!Object.prototype.hasOwnProperty.call(rawPerfByTide, tideKey)) {
+              pushEntryIssue(
+                `${label}: gameplay.tideTimeline[${i}] (tide=${entryTide}, combatFrames=${validEntryCombatFrames}) has no matching own tide entry in performance.perfByTide`,
+              );
+              entryBad = true;
+            } else {
+              const slice: unknown = rawPerfByTide[tideKey];
+              if (isPlainObject(slice)) {
+                const sliceCf = readOwnField(slice, 'combatFrames');
+                if (isValidNonNegativeInt(sliceCf) && sliceCf !== validEntryCombatFrames) {
+                  pushEntryIssue(
+                    `${label}: gameplay.tideTimeline[${i}] (tide=${entryTide}).combatFrames=${validEntryCombatFrames} mismatches performance.perfByTide[${tideKey}].combatFrames=${sliceCf}`,
+                  );
+                  entryBad = true;
+                }
+                const slicePeak = readOwnField(slice, 'peakConcurrent');
+                if (isValidNonNegativeInt(slicePeak) && validEntryPeak && entryPeak !== slicePeak) {
+                  pushEntryIssue(
+                    `${label}: gameplay.tideTimeline[${i}] (tide=${entryTide}).peakConcurrent=${entryPeak} mismatches performance.perfByTide[${tideKey}].peakConcurrent=${slicePeak}`,
+                  );
+                  entryBad = true;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (entryBad) {
+        badTimelineEntryCount += 1;
+      }
+    }
+
+    if (ownTideTimeline.length === 0) {
+      if (validCombatFrames && ownCombatFrames > 0) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.combatFrames=${ownCombatFrames}`,
+        );
+      }
+      if (validOverheatCountForTl && ownOverheatCountForTl > 0) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.overheatCount=${ownOverheatCountForTl}`,
+        );
+      }
+    } else {
+      if (validGameplayMeasuredFrames && rawGameplayMeasuredFrames === 0) {
+        issues.push(
+          `${label}: gameplay.tideTimeline.length=${ownTideTimeline.length} must be 0 when gameplay.measuredFrames=0`,
+        );
+      }
+      if (
+        allTimelineOverheatsValid &&
+        validOverheatCountForTl &&
+        (!Number.isSafeInteger(sumTimelineOverheats) || sumTimelineOverheats !== ownOverheatCountForTl)
+      ) {
+        issues.push(
+          `${label}: gameplay.tideTimeline overheatsInTide sum=${sumTimelineOverheats} mismatches gameplay.overheatCount=${ownOverheatCountForTl}`,
+        );
+      }
+      if (
+        allTimelineCombatFramesValid &&
+        validCombatFrames &&
+        (!Number.isSafeInteger(sumTimelineCombatFrames) || sumTimelineCombatFrames !== ownCombatFrames)
+      ) {
+        issues.push(
+          `${label}: gameplay.tideTimeline combatFrames sum=${sumTimelineCombatFrames} mismatches gameplay.combatFrames=${ownCombatFrames}`,
+        );
+      }
+    }
+
+    if (allTimelineStructValid && enforcePerfByTideForTl && perfByTidePlainForTl) {
+      const perfKeys = Object.keys(rawPerfByTide);
+      let badReverseCount = 0;
+      for (let pi = 0; pi < perfKeys.length && badReverseCount < maxTimelineErrorEntries; pi += 1) {
+        const tideKey = perfKeys[pi]!;
+        if (!/^[1-9]\d*$/.test(tideKey)) {
+          continue;
+        }
+        const slice: unknown = rawPerfByTide[tideKey];
+        if (!isPlainObject(slice)) {
+          continue;
+        }
+        const sliceCf = readOwnField(slice, 'combatFrames');
+        if (isValidNonNegativeInt(sliceCf) && sliceCf > 0) {
+          const tlCf = timelineCombatByTide.get(tideKey);
+          if (tlCf === undefined || tlCf === 0) {
+            issues.push(
+              `${label}: performance.perfByTide[${tideKey}] (combatFrames=${sliceCf}) has no matching active combat entry in gameplay.tideTimeline`,
+            );
+            badReverseCount += 1;
+          }
+        }
       }
     }
   }

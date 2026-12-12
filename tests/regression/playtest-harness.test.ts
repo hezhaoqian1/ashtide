@@ -200,6 +200,13 @@ function makeSampleRunReport(overrides?: {
   const derivedThrottleTierFrames: readonly [number, number, number, number] =
     overrides?.gameplay?.throttleTierFrames ??
     (combatFrames === 28000 ? [4000, 18000, 5000, 1000] : [0, combatFrames, 0, 0]);
+  const defaultStartTide =
+    typeof overrides?.gameplay?.startTide === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.startTide) &&
+    overrides.gameplay.startTide >= 2
+      ? overrides.gameplay.startTide
+      : 1;
+  const defaultOverheatCount = overrides?.gameplay?.overheatCount ?? 0;
   const hitstopFrozenFrames = 0;
   const gameplay: PlaytestRunReport['gameplay'] = {
     outcome: 'victory',
@@ -237,24 +244,27 @@ function makeSampleRunReport(overrides?: {
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],
-    peakConcurrentByTide: { '1': 12 },
-    tideTimeline: [
-      {
-        tide: 1,
-        startTick: 1,
-        endTick: 1200,
-        hpStart: 126,
-        hpEnd: 126,
-        hpLost: 0,
-        killsInTide: 18,
-        overheatsInTide: 0,
-        peakConcurrent: 12,
-        combatFrames: 1100,
-        redlineFrames: 825,
-        overheatedFrames: 0,
-        throttleTierFrames: [100, 700, 200, 100],
-      },
-    ],
+    peakConcurrentByTide: combatFrames > 0 ? { [String(defaultStartTide)]: 12 } : {},
+    tideTimeline:
+      combatFrames > 0
+        ? [
+            {
+              tide: defaultStartTide,
+              startTick: 1,
+              endTick: 1200,
+              hpStart: 126,
+              hpEnd: 126,
+              hpLost: 0,
+              killsInTide: 18,
+              overheatsInTide: defaultOverheatCount,
+              peakConcurrent: 12,
+              combatFrames,
+              redlineFrames: derivedRedlineFrames,
+              overheatedFrames: 0,
+              throttleTierFrames: derivedThrottleTierFrames,
+            },
+          ]
+        : [],
     bossEncountered: true,
     bossDisplayName: '铁脊执潮者',
     bossEncounters: [
@@ -358,15 +368,20 @@ function makeSampleRunReport(overrides?: {
       combatRafDtMs: makeFrameStats(Math.max(0, gameplay.combatFrames - 1)),
       combatFrameWorkMs: makeFrameStats(gameplay.combatFrames),
       simActiveCombatFrameWorkMs: makeFrameStats(Math.max(0, gameplay.combatFrames - hitstopFrozenFrames)),
-      perfByTide: {
-        '1': {
-          combatFrames: gameplay.combatFrames,
-          frameWorkMs: makeFrameStats(gameplay.combatFrames),
-          simActiveCombatFrames: Math.max(0, gameplay.combatFrames - hitstopFrozenFrames),
-          simActiveFrameWorkMs: makeFrameStats(Math.max(0, gameplay.combatFrames - hitstopFrozenFrames)),
-          peakConcurrent: 12,
-        },
-      },
+      perfByTide:
+        gameplay.combatFrames > 0
+          ? {
+              [String(effectiveShotStartTide)]: {
+                combatFrames: gameplay.combatFrames,
+                frameWorkMs: makeFrameStats(gameplay.combatFrames),
+                simActiveCombatFrames: Math.max(0, gameplay.combatFrames - hitstopFrozenFrames),
+                simActiveFrameWorkMs: makeFrameStats(
+                  Math.max(0, gameplay.combatFrames - hitstopFrozenFrames),
+                ),
+                peakConcurrent: 12,
+              },
+            }
+          : {},
       longTaskCount: 0,
       maxLongTaskMs: 0,
       bootLongTaskCount: 0,
