@@ -694,7 +694,7 @@ export class ArmorDeflectFxPool {
     }
   }
 
-  public clear(): void {
+  public reset(preserveBrightCooldown = false): void {
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
@@ -704,7 +704,16 @@ export class ArmorDeflectFxPool {
     }
     this.count = 0;
     this.nextSeq = 1;
-    this.brightCooldownMs = 0;
+    this.brightCooldownMs =
+      preserveBrightCooldown === true &&
+      Number.isFinite(this.brightCooldownMs) &&
+      this.brightCooldownMs > 0
+        ? Math.min(this.brightCooldownMs, ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS)
+        : 0;
+  }
+
+  public clear(): void {
+    this.reset(false);
   }
 
   public isActive(): boolean {

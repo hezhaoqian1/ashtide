@@ -274,7 +274,8 @@ function resolveEffectiveFlash(
 ): number {
   if (
     !accessibility ||
-    !accessibility.flashEnabled ||
+    typeof accessibility !== 'object' ||
+    accessibility.flashEnabled !== true ||
     !Number.isFinite(accessibility.flashIntensity) ||
     accessibility.flashIntensity <= 0 ||
     accessibility.flashIntensity > MAX_SAFE_KNOCKBACK_COORD_ABS
@@ -307,6 +308,16 @@ function isFastWebGLGraphics(
   g: AshlingVisualGraphicsLike,
 ): g is AshlingVisualGraphicsLike & GraphicsLike {
   return typeof g.fillTriangle === 'function';
+}
+
+function isCanvas2DPathGraphics(g: AshlingVisualGraphicsLike): boolean {
+  return (
+    typeof g.beginPath === 'function' &&
+    typeof g.moveTo === 'function' &&
+    typeof g.lineTo === 'function' &&
+    typeof g.closePath === 'function' &&
+    typeof g.fillPath === 'function'
+  );
 }
 
 function isSafeClipVertexCoord(v: number): boolean {
@@ -431,7 +442,7 @@ function fillClippedScratchPoly(
     return;
   }
 
-  if (!fastWebGL && typeof g.fillPath !== 'function') {
+  if (!fastWebGL && !isCanvas2DPathGraphics(g)) {
     return;
   }
 
@@ -461,7 +472,7 @@ function fillClippedScratchPoly(
   for (let i = 1; i < count; i += 1) {
     g.lineTo(CLIP_BUF_A[i * 2]!, CLIP_BUF_A[i * 2 + 1]!);
   }
-  g.closePath?.();
+  g.closePath!();
   g.fillPath!();
 }
 
@@ -627,6 +638,8 @@ export class KnockbackAfterimagePool {
 
   public recordKnockback(params: KnockbackAfterimageParams): boolean {
     if (
+      !params ||
+      typeof params !== 'object' ||
       !Number.isFinite(params.fromX) ||
       !Number.isFinite(params.fromY) ||
       !Number.isFinite(params.toX) ||
@@ -816,7 +829,14 @@ export class KnockbackAfterimagePool {
     clipBounds: TurretClipBounds,
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
   ): void {
-    if (!g || !clipBounds || this.count === 0 || !isValidClipBounds(clipBounds)) {
+    if (
+      !g ||
+      typeof g !== 'object' ||
+      typeof g.fillStyle !== 'function' ||
+      !clipBounds ||
+      this.count === 0 ||
+      !isValidClipBounds(clipBounds)
+    ) {
       return;
     }
 
@@ -825,7 +845,7 @@ export class KnockbackAfterimagePool {
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
     const fastWebGL = isFastWebGLGraphics(g);
-    if (!fastWebGL && typeof g.fillPath !== 'function') {
+    if (!fastWebGL && !isCanvas2DPathGraphics(g)) {
       return;
     }
     const globalFlashT = resolveEffectiveFlash(accessibility);
@@ -975,7 +995,7 @@ export class KnockbackAfterimagePool {
     }
   }
 
-  public reset(): void {
+  public reset(preserveBrightCooldown = false): void {
     for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
@@ -985,9 +1005,18 @@ export class KnockbackAfterimagePool {
     }
     this.count = 0;
     this.nextSeq = 1;
-    this.brightCooldownMs = 0;
+    this.brightCooldownMs =
+      preserveBrightCooldown === true &&
+      Number.isFinite(this.brightCooldownMs) &&
+      this.brightCooldownMs > 0
+        ? Math.min(this.brightCooldownMs, KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS)
+        : 0;
     this.brightBurstTick = -1;
     this.brightBurstState = false;
+  }
+
+  public clear(): void {
+    this.reset(false);
   }
 
   public get activeCount(): number {

@@ -1,4 +1,10 @@
-import { DEFAULT_FEEL_CONFIG, clamp, clamp01, normalizeFeelConfig, sanitizeDtMs } from './config';
+import {
+  DEFAULT_FEEL_CONFIG,
+  clamp,
+  clamp01,
+  normalizeFeelConfig,
+  sanitizeCooldownDtMs,
+} from './config';
 import type { ParticleBudgetConfig } from './config';
 import { PALETTE } from './palette';
 
@@ -265,7 +271,7 @@ export class ParticleBudgetPool {
   }
 
   emitMuzzleFlash(x: number, y: number, angle: number, isHeavy = false): void {
-    if (!isSafeParticleCoord(x) || !isSafeParticleCoord(y) || !Number.isFinite(angle)) {
+    if (!isSafeParticleCoord(x) || !isSafeParticleCoord(y) || !isSafeParticleCoord(angle)) {
       return;
     }
 
@@ -317,12 +323,16 @@ export class ParticleBudgetPool {
     angle: number,
     options: HitSparkOptions = EMPTY_HIT_SPARK_OPTIONS,
   ): void {
-    if (!isSafeParticleCoord(x) || !isSafeParticleCoord(y) || !Number.isFinite(angle)) {
+    if (!isSafeParticleCoord(x) || !isSafeParticleCoord(y) || !isSafeParticleCoord(angle)) {
       return;
     }
 
-    const isCrit = options.isCrit === true;
-    const armorMitigated = options.armorMitigated === true;
+    const safeOptions =
+      options !== null && options !== undefined && typeof options === 'object'
+        ? options
+        : EMPTY_HIT_SPARK_OPTIONS;
+    const isCrit = safeOptions.isCrit === true;
+    const armorMitigated = safeOptions.armorMitigated === true;
     const count = isCrit
       ? this.config.hitSparksCrit
       : armorMitigated
@@ -384,8 +394,12 @@ export class ParticleBudgetPool {
     }
     const rawRadius = Number.isFinite(radius) && radius > 0 ? radius : 16;
     const safeRadius = clamp(rawRadius, MIN_SAFE_PARTICLE_RADIUS, MAX_SAFE_PARTICLE_RADIUS);
-    const safeAngle = Number.isFinite(angle) ? angle : 0;
-    const isBoss = options?.isBoss === true;
+    const safeAngle = isSafeParticleCoord(angle) ? angle : 0;
+    const safeOptions =
+      options !== null && options !== undefined && typeof options === 'object'
+        ? options
+        : EMPTY_KILL_BURST_OPTIONS;
+    const isBoss = safeOptions.isBoss === true;
 
     const ringSlot = this.acquireSlot(4);
     if (ringSlot !== null) {
@@ -404,7 +418,7 @@ export class ParticleBudgetPool {
     const shardCount = isBoss
       ? this.config.killShardsBossCount
       : this.config.killShardsCount;
-    const shardColor = options.color ?? PALETTE.feedback.shellShardFill;
+    const shardColor = safeOptions.color ?? PALETTE.feedback.shellShardFill;
     const invCount = (Math.PI * 2) / Math.max(1, shardCount);
     const baseSpeed = isBoss ? 195 : 150;
     const baseSize = isBoss ? 7.5 : 5.5;
@@ -476,7 +490,7 @@ export class ParticleBudgetPool {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt === 0 || this.activeCount === 0) {
       return;
     }

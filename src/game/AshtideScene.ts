@@ -8382,12 +8382,13 @@ export class AshtideScene extends Phaser.Scene {
             const rm = this.isReducedMotionActive();
             this.ashlingDebutBanner.setReducedMotion(rm);
             this.bossPresentation?.syncAccessibility(this.syncBossA11yScratch());
+            const safeA11y = this.getSafeAccessibility();
             if (this.climaxVictoryOutro.getSnapshot().active) {
               this.climaxVictoryOutro.update(
                 0,
                 this.syncClimaxFlashA11yScratch(
-                  this.accessibility.flashEnabled,
-                  this.accessibility.flashIntensity,
+                  safeA11y.flashEnabled,
+                  safeA11y.flashIntensity,
                 ),
               );
             }
@@ -8838,16 +8839,8 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const backdropFlash = this.getEffectiveUiFlashIntensity();
-      const backdropRawFlash =
-        this.accessibility.flashEnabled && Number.isFinite(this.accessibility.flashIntensity)
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
-      const backdropShake =
-        this.accessibility.shakeEnabled &&
-        !this.isReducedMotionActive() &&
-        Number.isFinite(this.accessibility.shakeIntensity)
-          ? clamp(this.accessibility.shakeIntensity, 0, 1)
-          : 0;
+      const backdropRawFlash = this.resolveSafeFlashIntensity();
+      const backdropShake = this.isReducedMotionActive() ? 0 : this.resolveSafeShakeIntensity();
       const backdropA11yPillsKey = this.computeAccessibilityPillsKey();
       if (
         this.lastPausedBackdropMode !== 1 ||
@@ -9473,16 +9466,8 @@ export class AshtideScene extends Phaser.Scene {
       this.defenseHpTrailRatio <= targetHpRatio + 1e-3;
     if (isSteadyPostRollSettlement) {
       const backdropFlash = this.getEffectiveUiFlashIntensity();
-      const backdropRawFlash =
-        this.accessibility.flashEnabled && Number.isFinite(this.accessibility.flashIntensity)
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
-      const backdropShake =
-        this.accessibility.shakeEnabled &&
-        !this.isReducedMotionActive() &&
-        Number.isFinite(this.accessibility.shakeIntensity)
-          ? clamp(this.accessibility.shakeIntensity, 0, 1)
-          : 0;
+      const backdropRawFlash = this.resolveSafeFlashIntensity();
+      const backdropShake = this.isReducedMotionActive() ? 0 : this.resolveSafeShakeIntensity();
       const backdropA11yPillsKey = this.computeAccessibilityPillsKey();
       if (
         this.lastPausedBackdropMode !== 2 ||
@@ -9610,8 +9595,8 @@ export class AshtideScene extends Phaser.Scene {
     this.killClusterer.reset();
     this.ashlingShatterPool.reset(true);
     this.ashlingAuraCollapsePool.reset(true);
-    this.armorDeflectFxPool.clear();
-    this.resetKnockbackFeedbackState();
+    this.armorDeflectFxPool.reset(true);
+    this.resetKnockbackFeedbackState(true);
     this.resetAegisDeflectedBolts(true);
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
@@ -9824,8 +9809,8 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.ashlingShatterPool.reset(true);
     this.ashlingAuraCollapsePool.reset(true);
-    this.armorDeflectFxPool.clear();
-    this.resetKnockbackFeedbackState();
+    this.armorDeflectFxPool.reset(true);
+    this.resetKnockbackFeedbackState(true);
     this.resetAegisDeflectedBolts(true);
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
@@ -9938,6 +9923,8 @@ export class AshtideScene extends Phaser.Scene {
     this.clearCoolantBackwashSweep();
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
+    this.armorDeflectFxPool.reset(true);
+    this.resetKnockbackFeedbackState(true);
     this.clearBossTrackingScratch();
     this.resetBossHudCache(true);
     this.sweepCalloutTimerMs = 0;
@@ -10830,8 +10817,8 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private resetKnockbackFeedbackState(): void {
-    this.knockbackAfterimages.reset();
+  private resetKnockbackFeedbackState(preserveBrightCooldown = false): void {
+    this.knockbackAfterimages.reset(preserveBrightCooldown);
     this.hitRecoilController.reset();
     this.tickHitKnockbackMeta.clear();
     this.tickKnockbackAoECount = 0;
@@ -11758,10 +11745,10 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private formatAccessibilityLevel(enabled: boolean, intensity: number): string {
-    if (!enabled || intensity <= 0) {
+    if (enabled !== true || !Number.isFinite(intensity) || intensity <= 0 || intensity > 1e6) {
       return '关';
     }
-    return `${Math.round(intensity * 100)}%`;
+    return `${Math.round(clamp(intensity, 0, 1) * 100)}%`;
   }
 
   private syncA11yToastPosition(): void {
@@ -11817,8 +11804,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private syncAccessibilityKeyColors(): void {
-    const shakeActive = this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0;
-    const flashActive = this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+    const safeA11y = this.getSafeAccessibility();
+    const shakeActive = safeA11y.shakeEnabled && safeA11y.shakeIntensity > 0;
+    const flashActive = safeA11y.flashEnabled && safeA11y.flashIntensity > 0;
     const showDesktopKeys = !this.touchTracker.isTouchModeActive();
     if (this.audioKeyLabel) {
       this.setColorIfChanged(this.audioKeyLabel, this.audioMuted ? '#8490a3' : '#9fb0c2');
@@ -11845,14 +11833,28 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private cycleShakeAccessibility(): void {
-    if (this.accessibility.shakeEnabled && this.accessibility.shakeIntensity >= 0.75) {
-      this.accessibility = { ...this.accessibility, shakeEnabled: true, shakeIntensity: 0.5 };
-    } else if (this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0) {
-      this.accessibility = { ...this.accessibility, shakeEnabled: false, shakeIntensity: 0 };
+    const cur = this.getSafeAccessibility();
+    const baseA11y: AccessibilitySettings = {
+      shakeEnabled: cur.shakeEnabled,
+      shakeIntensity: cur.shakeIntensity,
+      flashEnabled: cur.flashEnabled,
+      flashIntensity: cur.flashIntensity,
+      ...(typeof (this.accessibility as { readonly reducedMotion?: unknown } | null)?.reducedMotion ===
+      'boolean'
+        ? {
+            reducedMotion: (this.accessibility as { readonly reducedMotion?: boolean })
+              .reducedMotion,
+          }
+        : {}),
+    };
+    if (cur.shakeEnabled && cur.shakeIntensity >= 0.75) {
+      this.accessibility = { ...baseA11y, shakeEnabled: true, shakeIntensity: 0.5 };
+    } else if (cur.shakeEnabled && cur.shakeIntensity > 0) {
+      this.accessibility = { ...baseA11y, shakeEnabled: false, shakeIntensity: 0 };
       this.cameraShake.reset();
       this.cameras.main.setScroll(0, 0);
     } else {
-      this.accessibility = { ...this.accessibility, shakeEnabled: true, shakeIntensity: 1 };
+      this.accessibility = { ...baseA11y, shakeEnabled: true, shakeIntensity: 1 };
     }
     this.syncAccessibilityKeyColors();
     this.showA11yToast(
@@ -11861,23 +11863,38 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private cycleFlashAccessibility(): void {
-    if (this.accessibility.flashEnabled && this.accessibility.flashIntensity >= 0.75) {
-      this.accessibility = { ...this.accessibility, flashEnabled: true, flashIntensity: 0.5 };
-    } else if (this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0) {
-      this.accessibility = { ...this.accessibility, flashEnabled: false, flashIntensity: 0 };
+    const cur = this.getSafeAccessibility();
+    const baseA11y: AccessibilitySettings = {
+      shakeEnabled: cur.shakeEnabled,
+      shakeIntensity: cur.shakeIntensity,
+      flashEnabled: cur.flashEnabled,
+      flashIntensity: cur.flashIntensity,
+      ...(typeof (this.accessibility as { readonly reducedMotion?: unknown } | null)?.reducedMotion ===
+      'boolean'
+        ? {
+            reducedMotion: (this.accessibility as { readonly reducedMotion?: boolean })
+              .reducedMotion,
+          }
+        : {}),
+    };
+    if (cur.flashEnabled && cur.flashIntensity >= 0.75) {
+      this.accessibility = { ...baseA11y, flashEnabled: true, flashIntensity: 0.5 };
+    } else if (cur.flashEnabled && cur.flashIntensity > 0) {
+      this.accessibility = { ...baseA11y, flashEnabled: false, flashIntensity: 0 };
     } else {
-      this.accessibility = { ...this.accessibility, flashEnabled: true, flashIntensity: 1 };
+      this.accessibility = { ...baseA11y, flashEnabled: true, flashIntensity: 1 };
     }
-    this.hordeSpecialFx.syncAccessibility(this.accessibility);
+    const safeA11y = this.getSafeAccessibility();
+    this.hordeSpecialFx.syncAccessibility(safeA11y);
     if (this.bossDeathFx.isActive()) {
-      this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
+      this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(safeA11y);
     }
     this.bossPresentation.syncAccessibility(this.syncBossA11yScratch());
     this.climaxVictoryOutro.update(
       0,
       this.syncClimaxFlashA11yScratch(
-        this.accessibility.flashEnabled,
-        this.accessibility.flashIntensity,
+        safeA11y.flashEnabled,
+        safeA11y.flashIntensity,
       ),
     );
     if (
@@ -11886,11 +11903,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sweepCalloutBossKind !== null &&
       this.sweepCalloutLabel?.visible
     ) {
-      const flashNow =
-        this.accessibility.flashEnabled &&
-        Number.isFinite(this.accessibility.flashIntensity) &&
-        this.accessibility.flashIntensity > 0;
-      const flashFiNow = flashNow ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+      const flashFiNow = safeA11y.flashEnabled ? safeA11y.flashIntensity : 0;
       const ventFiNow =
         this.sweepCalloutBossKind === 'vent' && this.isReducedMotionActive() ? 0 : flashFiNow;
       const syncedColor =
@@ -15307,22 +15320,19 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private syncBossA11yScratch(): BossFlashAccessibility {
+    const safeA11y = this.getSafeAccessibility();
     const scratch = this.bossA11yScratch;
-    scratch.flashEnabled = this.accessibility.flashEnabled;
-    scratch.flashIntensity = this.accessibility.flashIntensity;
-    scratch.reducedMotion = this.isReducedMotionActive();
+    scratch.flashEnabled = safeA11y.flashEnabled;
+    scratch.flashIntensity = safeA11y.flashIntensity;
+    scratch.reducedMotion = safeA11y.reducedMotion === true;
     return scratch;
   }
 
   private getEffectiveUiFlashIntensity(): number {
-    if (
-      this.isReducedMotionActive() ||
-      !this.accessibility.flashEnabled ||
-      !Number.isFinite(this.accessibility.flashIntensity)
-    ) {
+    if (this.isReducedMotionActive()) {
       return 0;
     }
-    return clamp(this.accessibility.flashIntensity, 0, 1);
+    return this.resolveSafeFlashIntensity();
   }
 
   private getEffectiveArmoryFlashIntensity(): number {
@@ -15671,12 +15681,13 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resetClimaxVictoryOutroState(): void {
+    const safeA11y = this.getSafeAccessibility();
     this.climaxVictoryOutro.reset();
     this.climaxVictoryOutro.update(
       0,
       this.syncClimaxFlashA11yScratch(
-        this.accessibility.flashEnabled,
-        this.accessibility.flashIntensity,
+        safeA11y.flashEnabled,
+        safeA11y.flashIntensity,
       ),
     );
     this.climaxVictoryTriggeredThisRun = false;
@@ -16040,8 +16051,8 @@ export class AshtideScene extends Phaser.Scene {
     this.turretTagLabel?.setVisible(false);
     this.ashlingShatterPool.reset(true);
     this.ashlingAuraCollapsePool.reset(true);
-    this.armorDeflectFxPool.clear();
-    this.resetKnockbackFeedbackState();
+    this.armorDeflectFxPool.reset(true);
+    this.resetKnockbackFeedbackState(true);
     this.resetAegisDeflectedBolts(true);
     this.ashlingDebutBanner.reset();
     this.ashlingDebutBanner.setReducedMotion(this.isReducedMotionActive());
@@ -19773,12 +19784,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const activeHitstopMs = this.hitstopController.remainingMs;
-    const flashVisible =
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    const bossFxFi =
-      flashVisible && Number.isFinite(this.accessibility.flashIntensity)
-        ? clamp(this.accessibility.flashIntensity, 0, 1)
-        : 0;
+    const safeConsumeA11y = this.getSafeAccessibility();
+    const flashVisible = safeConsumeA11y.flashEnabled && safeConsumeA11y.flashIntensity > 0;
+    const bossFxFi = flashVisible ? safeConsumeA11y.flashIntensity : 0;
 
     // Lazy preStepProjById & aliveIdScratch: populated on demand inside resolveHitProjectileRedline
     // so 0-hit / fire-only ticks incur zero Map/Set churn.
@@ -21961,9 +21969,10 @@ export class AshtideScene extends Phaser.Scene {
             this.climaxVictoryTriggeredThisRun &&
             this.stressTargetCount === 0;
           if (startClimaxOutro) {
+            const safeA11y = this.getSafeAccessibility();
             const climaxA11y = this.syncClimaxFlashA11yScratch(
-              this.accessibility.flashEnabled,
-              this.accessibility.flashIntensity,
+              safeA11y.flashEnabled,
+              safeA11y.flashIntensity,
             );
             this.climaxVictoryOutro.start(true, climaxA11y);
             this.climaxVictoryOutro.update(0, climaxA11y);
@@ -21980,9 +21989,9 @@ export class AshtideScene extends Phaser.Scene {
           this.killClusterer.reset();
           this.ashlingShatterPool.reset(true);
           this.ashlingAuraCollapsePool.reset(true);
-          this.armorDeflectFxPool.clear();
+          this.armorDeflectFxPool.reset(true);
           this.overheatRecoveryFx.reset(true);
-          this.resetKnockbackFeedbackState();
+          this.resetKnockbackFeedbackState(true);
           this.clearBossFlankCues(true);
           this.clearBarrageBolts();
           this.clearBossInterruptRecoilTrails();
@@ -22288,11 +22297,11 @@ export class AshtideScene extends Phaser.Scene {
         // Flush immediately for boss kills, mass collapse (>=8 kills), or isolated single kills;
         // multi-tick piercing chains (2-7 kills) coalesce smoothly across the 55ms merge window.
         if (hasBossKill || this.killClusterer.pendingCount >= 8 || this.killClusterer.pendingCount === 1) {
-          this.clusterA11yScratch.shakeEnabled = this.accessibility.shakeEnabled;
-          this.clusterA11yScratch.shakeIntensity = this.accessibility.shakeEnabled ? 1 : 0;
-          this.clusterA11yScratch.flashEnabled = this.accessibility.flashEnabled;
+          this.clusterA11yScratch.shakeEnabled = safeConsumeA11y.shakeEnabled;
+          this.clusterA11yScratch.shakeIntensity = safeConsumeA11y.shakeEnabled ? 1 : 0;
+          this.clusterA11yScratch.flashEnabled = safeConsumeA11y.flashEnabled;
           this.clusterA11yScratch.flashIntensity = flashVisible
-            ? clamp(this.accessibility.flashIntensity, 0, 1)
+            ? safeConsumeA11y.flashIntensity
             : 0;
           const clusters = this.killClusterer.flushNow(this.clusterA11yScratch);
           this.dispatchKillClusters(clusters, flashVisible, hasRunEnd, true);
@@ -22787,10 +22796,7 @@ export class AshtideScene extends Phaser.Scene {
       let snappedCount = 0;
       let lastSnapX = boss.x;
       let lastSnapY = boss.y;
-      const snapFxFi =
-        flashVisible && Number.isFinite(this.accessibility.flashIntensity)
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
+      const snapFxFi = flashVisible ? this.resolveSafeFlashIntensity() : 0;
       const shatterColor = lerpColor(0x5ea3cc, 0x7dd3fc, snapFxFi);
       const shatterAltColor = lerpColor(0x5ea3cc, 0x38bdf8, snapFxFi);
       for (let ei = 0; ei < events.length; ei += 1) {
@@ -25593,14 +25599,12 @@ export class AshtideScene extends Phaser.Scene {
         this.killClusterer.pendingCount > 0 &&
         (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
       ) {
-        const flashVisibleNow =
-          this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-        this.clusterA11yScratch.shakeEnabled = this.accessibility.shakeEnabled;
-        this.clusterA11yScratch.shakeIntensity = this.accessibility.shakeEnabled ? 1 : 0;
-        this.clusterA11yScratch.flashEnabled = this.accessibility.flashEnabled;
-        this.clusterA11yScratch.flashIntensity = flashVisibleNow
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
+        const safeA11y = this.getSafeAccessibility();
+        const flashVisibleNow = safeA11y.flashEnabled && safeA11y.flashIntensity > 0;
+        this.clusterA11yScratch.shakeEnabled = safeA11y.shakeEnabled;
+        this.clusterA11yScratch.shakeIntensity = safeA11y.shakeEnabled ? 1 : 0;
+        this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
+        this.clusterA11yScratch.flashIntensity = flashVisibleNow ? safeA11y.flashIntensity : 0;
         const flushedClusters = this.killClusterer.flushReady(effDtMs, this.clusterA11yScratch);
         if (flushedClusters.length > 0) {
           this.dispatchKillClusters(flushedClusters, flashVisibleNow, false);
@@ -25610,11 +25614,12 @@ export class AshtideScene extends Phaser.Scene {
       // Advance Tide 20 Grand Climax 3-act victory outro timeline (clamped by safeStrobeDtMs so hitches/strobe-freeze never skip Acts 1-2)
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.getSnapshot().active) {
         const wasHoldingOutro = this.climaxVictoryOutro.isHoldingSettlement();
+        const safeA11y = this.getSafeAccessibility();
         this.climaxVictoryOutro.update(
           Math.min(rawDtMs, safeStrobeDtMs),
           this.syncClimaxFlashA11yScratch(
-            this.accessibility.flashEnabled,
-            this.accessibility.flashIntensity,
+            safeA11y.flashEnabled,
+            safeA11y.flashIntensity,
           ),
         );
         if (wasHoldingOutro && !this.climaxVictoryOutro.isHoldingSettlement()) {
@@ -25662,10 +25667,11 @@ export class AshtideScene extends Phaser.Scene {
         this.bossDeathFx.isActive()
       ) {
         // Keep applyCameraShake as the single authority for accessibility.shakeIntensity (no 0.25x double scaling)
-        this.clusterA11yScratch.shakeEnabled = this.accessibility.shakeEnabled;
-        this.clusterA11yScratch.shakeIntensity = this.accessibility.shakeEnabled ? 1 : 0;
-        this.clusterA11yScratch.flashEnabled = this.accessibility.flashEnabled;
-        this.clusterA11yScratch.flashIntensity = this.accessibility.flashIntensity;
+        const safeA11y = this.getSafeAccessibility();
+        this.clusterA11yScratch.shakeEnabled = safeA11y.shakeEnabled;
+        this.clusterA11yScratch.shakeIntensity = safeA11y.shakeEnabled ? 1 : 0;
+        this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
+        this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
         const deathFb = this.bossDeathFx.update(controllerStrobeDtMs, this.clusterA11yScratch);
         this.lastBossDeathFeedback = deathFb;
         if (deathFb.secondaryBlastTriggered && deathFb.shakeMagnitude > 0) {
@@ -25676,10 +25682,11 @@ export class AshtideScene extends Phaser.Scene {
         this.bossDeathFx.isActive()
       ) {
         // Keep non-climax victory detonation & bouncing scrap animating smoothly behind victory modal without shake
+        const safeA11y = this.getSafeAccessibility();
         this.clusterA11yScratch.shakeEnabled = false;
         this.clusterA11yScratch.shakeIntensity = 0;
-        this.clusterA11yScratch.flashEnabled = this.accessibility.flashEnabled;
-        this.clusterA11yScratch.flashIntensity = this.accessibility.flashIntensity;
+        this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
+        this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
         this.lastBossDeathFeedback = this.bossDeathFx.update(
           controllerStrobeDtMs,
           this.clusterA11yScratch,
@@ -25691,11 +25698,12 @@ export class AshtideScene extends Phaser.Scene {
       // Advance climax outro timeline even during 145ms hitstop freeze (effDtMs === 0), clamped by safeStrobeDtMs
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.getSnapshot().active) {
         const wasHoldingOutro = this.climaxVictoryOutro.isHoldingSettlement();
+        const safeA11y = this.getSafeAccessibility();
         this.climaxVictoryOutro.update(
           Math.min(rawDtMs, safeStrobeDtMs),
           this.syncClimaxFlashA11yScratch(
-            this.accessibility.flashEnabled,
-            this.accessibility.flashIntensity,
+            safeA11y.flashEnabled,
+            safeA11y.flashIntensity,
           ),
         );
         if (wasHoldingOutro && !this.climaxVictoryOutro.isHoldingSettlement()) {
@@ -25711,16 +25719,17 @@ export class AshtideScene extends Phaser.Scene {
         this.bossDeathFx.isActive()
       ) {
         // Keep active BossDeathFx visuals synced with [B] Flash-OFF toggles during 115ms/145ms boss_kill hitstop (effDtMs === 0)
-        this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
+        this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.getSafeAccessibility());
       } else if (
         this.sim.phase === 'victory' &&
         this.bossDeathFx.isActive()
       ) {
         // Advance non-climax BossDeathFx smoothly using wall-capped rawDtMs even if effDtMs === 0 while victory modal is paused
+        const safeA11y = this.getSafeAccessibility();
         this.clusterA11yScratch.shakeEnabled = false;
         this.clusterA11yScratch.shakeIntensity = 0;
-        this.clusterA11yScratch.flashEnabled = this.accessibility.flashEnabled;
-        this.clusterA11yScratch.flashIntensity = this.accessibility.flashIntensity;
+        this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
+        this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
         this.lastBossDeathFeedback = this.bossDeathFx.update(
           Math.min(rawDtMs, safeStrobeDtMs),
           this.clusterA11yScratch,
@@ -28437,7 +28446,7 @@ export class AshtideScene extends Phaser.Scene {
       this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
       this.asherMarkerOptScratch.clipBounds = this.asherMarkerClipScratch;
       // Pass 1.5 (Knockback Afterimages & Asphalt Skid Streaks): behind live ashers & Bosses, strictly clipped to highway + below Boss HUD, zero strokePath
-      if (this.knockbackAfterimages.activeCount > 0) {
+      if (!this.armoryOpen && this.knockbackAfterimages.activeCount > 0) {
         this.knockbackAfterimages.render(g, this.asherMarkerClipScratch, this.getSafeAccessibility());
       }
       this.tetheredEscortScratch.length = 0;
@@ -30174,7 +30183,7 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
     }
-    if (this.armorDeflectFxPool.isActive()) {
+    if (!this.armoryOpen && this.armorDeflectFxPool.isActive()) {
       hasPriorWorldFxOverlay = true;
       const armorDeflectClip = this.armorDeflectClipScratch;
       const deflectBossBarVisible = this.bossBarBoundsApplied || bossBarActive;
@@ -31280,12 +31289,13 @@ export class AshtideScene extends Phaser.Scene {
             debutBottom > 0 ||
             bossWarnVisible)
         ) {
+          const safeOnboardingA11y = this.getSafeAccessibility();
           const viewIn = this.onboardingViewInputScratch;
           viewIn.phase = this.sim.phase;
           viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
           viewIn.visualTimeMs = this.visualTimeMs;
-          viewIn.flashEnabled = this.accessibility.flashEnabled;
-          viewIn.flashIntensity = this.accessibility.flashIntensity;
+          viewIn.flashEnabled = safeOnboardingA11y.flashEnabled;
+          viewIn.flashIntensity = safeOnboardingA11y.flashIntensity;
           viewIn.reducedMotion = worldReducedMotion;
           const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
           roadHintVisibleNow = view.active && view.cueTarget === 'road_aim';
@@ -32349,11 +32359,7 @@ export class AshtideScene extends Phaser.Scene {
           : TOP_ENGAGE_Y;
       auraClip.maxY = DEFENSE_LINE_Y;
 
-      const rawAuraFlash = this.accessibility.flashIntensity;
-      const auraFlashIntensity =
-        flashVisible && Number.isFinite(rawAuraFlash) && rawAuraFlash > 0
-          ? clamp(rawAuraFlash, 0, 1)
-          : 0;
+      const auraFlashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
       g.fillStyle(0x38bdf8, 0.04 + 0.02 * auraFlashIntensity);
       fillPolyDisk(g, cx, cy, auraRadius, 24, auraClip);
       // [R49-X3] Dark 0x0d1015 backing ring lifts Flash-OFF 0x5cc2e2 @ 0.86 to >= 3.05:1 over 2x Warder ON & #bc8025 burn zone (zero strokePath, zero GC)
@@ -32731,12 +32737,7 @@ export class AshtideScene extends Phaser.Scene {
       const terminusFrontY = Math.min(lungeClip.maxY, terminusCenterY + bossPhysRadius);
 
       if (terminusFrontY > lungeClip.minY + 1) {
-        const lungeFi =
-          flashVisible &&
-          Number.isFinite(this.accessibility.flashIntensity) &&
-          this.accessibility.flashIntensity > 0
-            ? clamp(this.accessibility.flashIntensity, 0, 1)
-            : 0;
+        const lungeFi = flashVisible ? this.resolveSafeFlashIntensity() : 0;
         const teleProgress = clamp(1 - (asher.telegraphTicksLeft ?? 0) / lungeTeleTotal, 0, 1);
         const laneHalfW = Math.max(bossPhysRadius, r * 0.92);
         const laneLeft = clamp(cx - laneHalfW, roadMinX + 2, roadMaxX - 18);
@@ -34687,12 +34688,7 @@ export class AshtideScene extends Phaser.Scene {
     // Active Phase 3 lunge_surge speed streaks behind hull ([R70-F3 #3] Pass-1 0x0d1015@0.85 dark backing + monotonic 8-tier WCAG >= 3.0:1 over #bc8025/#FFFDF7; zero strokePath on WebGL)
     const surgeActive = isWarden && (asher.surgeTicksLeft ?? 0) > 0 && asher.vy > 0;
     if (surgeActive) {
-      const surgeFi =
-        flashVisible &&
-        Number.isFinite(this.accessibility.flashIntensity) &&
-        this.accessibility.flashIntensity > 0
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
+      const surgeFi = flashVisible ? this.resolveSafeFlashIntensity() : 0;
       // [R44-J5 Boss 侧] CR >= 3.28:1 (outer) / >= 3.64:1 (inner) across road, 2x Bulwark cyan/gold & #685434 stripe,
       // lifted >= 4.75:1 over #bc8025 burn & #FFFDF7 flash via Pass-1 0x0d1015@0.85 dark backing.
       const outerAlphaT = resolveMonotonicAlphaT(0xf4ad48, 0xfbbf24, surgeFi);
@@ -39656,10 +39652,7 @@ export class AshtideScene extends Phaser.Scene {
     // Viewport-locked defense breach edge frame (smooth 0%..100% width/alpha, disjoint inner rim, light-hit <= 0.45, WCAG >= 3.0:1 vs #181a1f)
     if (!this.armoryOpen && this.breachFlashMs > 0) {
       const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
-      const flashScale =
-        this.accessibility.flashEnabled && Number.isFinite(this.accessibility.flashIntensity)
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
+      const flashScale = this.resolveSafeFlashIntensity();
       const peakScale = clamp(this.breachFlashPeakScale, 0, 1);
       const outerW = 2.5 + (6 - 2.5) * flashScale;
       const outerBase = peakScale >= 1 ? 0.64 : Math.min(0.45, 0.64 * peakScale);
@@ -39701,12 +39694,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.turret.overheated &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
-      const ohFi =
-        this.accessibility.flashEnabled &&
-        Number.isFinite(this.accessibility.flashIntensity) &&
-        this.accessibility.flashIntensity > 0
-          ? clamp(this.accessibility.flashIntensity, 0, 1)
-          : 0;
+      const ohFi = this.resolveSafeFlashIntensity();
       const bossWarnOwnsPerimeter = this.bossPresentation.getState().warning.warningActive;
       const pulse =
         ohFi > 0 && !hudReducedMotion
@@ -40027,12 +40015,7 @@ export class AshtideScene extends Phaser.Scene {
     const rlWidth = Math.max(2, rlMaxX - rlMinX);
 
     const hasCryoHudCue = this.sim.expansionMods?.hasCryoInversion === true;
-    const cryoFlashFi =
-      this.accessibility.flashEnabled &&
-      this.accessibility.flashIntensity > 0 &&
-      !hudReducedMotion
-        ? clamp(this.accessibility.flashIntensity, 0, 1)
-        : 0;
+    const cryoFlashFi = hudReducedMotion ? 0 : this.resolveSafeFlashIntensity();
     const cryoBracketColor = redlineState.inRedlineZone
       ? lerpColorMonotonic(0x5ec6f2, 0x9be6ff, cryoFlashFi)
       : 0x5ec6f2;
@@ -40603,11 +40586,12 @@ export class AshtideScene extends Phaser.Scene {
     }
     const viewIn = this.onboardingViewInputScratch;
     viewIn.phase = phase;
+    const safeOnboardingA11y = this.getSafeAccessibility();
     viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
     viewIn.visualTimeMs = this.visualTimeMs;
-    viewIn.flashEnabled = this.accessibility.flashEnabled;
-    viewIn.flashIntensity = this.accessibility.flashIntensity;
-    viewIn.reducedMotion = this.isReducedMotionActive();
+    viewIn.flashEnabled = safeOnboardingA11y.flashEnabled;
+    viewIn.flashIntensity = safeOnboardingA11y.flashIntensity;
+    viewIn.reducedMotion = safeOnboardingA11y.reducedMotion === true;
     const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
     const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
     const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
@@ -41070,7 +41054,7 @@ export class AshtideScene extends Phaser.Scene {
     projHudClip.minY = ashlingHudClip.minY;
     projHudClip.maxY = WORLD_PROJECTILE_CLIP_BOUNDS.maxY;
     const slots = this.aegisDeflectedBolts;
-    const effFlash = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const effFlash = flashVisible ? this.resolveSafeFlashIntensity() : 0;
     const envelopeExp = effFlash > 0 ? 1.15 : 1.35;
     const boltColor = effFlash > 0 ? lerpColor(0xd99226, 0xfb923c, effFlash) : 0xd99226;
     const aegisRingColor = effFlash > 0 ? lerpColor(0x67b8de, 0x7dd3fc, effFlash) : 0x67b8de;
@@ -41375,11 +41359,7 @@ export class AshtideScene extends Phaser.Scene {
     projHudClip.maxX = WORLD_PROJECTILE_CLIP_BOUNDS.maxX;
     projHudClip.minY = ashlingHudClip.minY;
     projHudClip.maxY = WORLD_PROJECTILE_CLIP_BOUNDS.maxY;
-    const rawFlashIntensity = this.accessibility.flashIntensity;
-    const effFlash =
-      flashVisible && Number.isFinite(rawFlashIntensity) && rawFlashIntensity > 0
-        ? clamp(rawFlashIntensity, 0, 1)
-        : 0;
+    const effFlash = flashVisible ? this.resolveSafeFlashIntensity() : 0;
     // Unified cross-pool WCAG 2.1 SC 2.3.1 !bright anti-strobe budget across all 4 horde FX pools
     // (spits, splits, volatile detonations, enrage ignitions) so any 1..48-slot same- or cross-pool
     // overlap remains strictly below |ΔL| <= 0.085 < 0.10 across all 11 surfaces & 6 flash levels.
@@ -43051,13 +43031,14 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       return 0;
     }
+    const safeOnboardingA11y = this.getSafeAccessibility();
     const viewIn = this.onboardingViewInputScratch;
     viewIn.phase = phase;
     viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
     viewIn.visualTimeMs = this.visualTimeMs;
-    viewIn.flashEnabled = this.accessibility.flashEnabled;
-    viewIn.flashIntensity = this.accessibility.flashIntensity;
-    viewIn.reducedMotion = this.isReducedMotionActive();
+    viewIn.flashEnabled = safeOnboardingA11y.flashEnabled;
+    viewIn.flashIntensity = safeOnboardingA11y.flashIntensity;
+    viewIn.reducedMotion = safeOnboardingA11y.reducedMotion === true;
     const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
     const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
     const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
@@ -43196,9 +43177,8 @@ export class AshtideScene extends Phaser.Scene {
       this.bossPhaseSubLabel?.setVisible(false);
     }
 
-    const flashVisible =
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const flashIntensity = this.resolveSafeFlashIntensity();
+    const flashVisible = flashIntensity > 0;
     drawAshlingDebutBannerPlate(
       g,
       view,
@@ -43788,7 +43768,7 @@ export class AshtideScene extends Phaser.Scene {
     g: Phaser.GameObjects.Graphics,
     flashVisible: boolean,
   ): void {
-    const flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
+    const flashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
     // 1. Rising dark soot & ember plumes behind scrap debris
     const smoke = this.bossDeathFx.getActiveSmokeView();
     for (let i = 0; i < smoke.length; i += 1) {
@@ -43941,7 +43921,7 @@ export class AshtideScene extends Phaser.Scene {
     fx: Phaser.GameObjects.Graphics,
     flashVisible: boolean,
   ): void {
-    const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const flashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
     const outerColor = flashVisible ? lerpColor(0xd99226, 0xfbbf24, flashIntensity) : 0xd99226;
     const coreColor = flashVisible ? lerpColor(0xd99226, 0xfde047, flashIntensity) : 0xd99226;
     for (let i = 0; i < this.banishedAsherPhantoms.length; i += 1) {
@@ -44001,7 +43981,7 @@ export class AshtideScene extends Phaser.Scene {
     fx: Phaser.GameObjects.Graphics,
     flashVisible: boolean,
   ): void {
-    const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const flashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
     // WCAG 2.1 SC 2.3.1 + 1.4.11 ([AUDIT-01]): keep total composite flash strictly <= 0.62 while
     // reserving central 0xfef08a coreGlow budget so L(0% OFF) < L(1%) < L(5%) < L(25%) < L(50%) < L(100%)
     // with CR >= 3.73:1 across the entire Flash-ON continuum (zero low-intensity inversion).
@@ -44357,9 +44337,8 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.syncDamageNumberTopBound(barVisible, warningPlateBottomY, activeLaw !== null);
-    const flashVisible =
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const flashIntensity = this.resolveSafeFlashIntensity();
+    const flashVisible = flashIntensity > 0;
     const hudFastPath = typeof g.fillTriangle === 'function';
 
     // 1. Pre-arrival pulsing crimson screen-edge vignette (< 2 Hz WCAG safe; steady 0xd97706 border when flash off or reducedMotion)
@@ -44614,7 +44593,7 @@ export class AshtideScene extends Phaser.Scene {
       const lawTeleTone = this.bossLawTelegraphToneScratch;
       if (lawTelegraph.active && lawTelegraph.imminentLawKind !== null) {
         const toneOpts = this.bossLawTelegraphToneOptsScratch;
-        toneOpts.flashEnabled = this.accessibility.flashEnabled;
+        toneOpts.flashEnabled = flashVisible;
         toneOpts.flashIntensity = flashIntensity;
         toneOpts.reducedMotion = this.isReducedMotionActive();
         toneOpts.highContrast = false;
@@ -45231,22 +45210,23 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resolveAccessibilityTier(enabled: boolean, intensity: number): 0 | 1 | 2 {
-    if (!enabled || intensity <= 0) {
+    if (enabled !== true || !Number.isFinite(intensity) || intensity <= 0 || intensity > 1e6) {
       return 0;
     }
-    return intensity >= 0.75 ? 2 : 1;
+    return clamp(intensity, 0, 1) >= 0.75 ? 2 : 1;
   }
 
   private computeAccessibilityPillsKey(): number {
     const touchBit = this.touchTracker.isTouchModeActive() ? 1 : 0;
     const audioMuted = this.audioMuted ? 1 : 0;
+    const safeA11y = this.getSafeAccessibility();
     const shakeTier = this.resolveAccessibilityTier(
-      this.accessibility.shakeEnabled,
-      this.accessibility.shakeIntensity,
+      safeA11y.shakeEnabled,
+      safeA11y.shakeIntensity,
     );
     const flashTier = this.resolveAccessibilityTier(
-      this.accessibility.flashEnabled,
-      this.accessibility.flashIntensity,
+      safeA11y.flashEnabled,
+      safeA11y.flashIntensity,
     );
     return (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
   }
@@ -45268,13 +45248,14 @@ export class AshtideScene extends Phaser.Scene {
   private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
     const isTouchMode = this.touchTracker.isTouchModeActive();
     const audioMuted = this.audioMuted;
+    const safeA11y = this.getSafeAccessibility();
     const shakeTier = this.resolveAccessibilityTier(
-      this.accessibility.shakeEnabled,
-      this.accessibility.shakeIntensity,
+      safeA11y.shakeEnabled,
+      safeA11y.shakeIntensity,
     );
     const flashTier = this.resolveAccessibilityTier(
-      this.accessibility.flashEnabled,
-      this.accessibility.flashIntensity,
+      safeA11y.flashEnabled,
+      safeA11y.flashIntensity,
     );
 
     // 0. Audio icon pill [M] (low-poly rounded rect + polygon arcs — zero expensive Phaser arc calls)
@@ -47434,6 +47415,8 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
+    this.armorDeflectFxPool.reset(true);
+    this.resetKnockbackFeedbackState(true);
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
     this.reticleHitConfirmMs = 0;
@@ -47828,6 +47811,8 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
+    this.armorDeflectFxPool.reset(true);
+    this.resetKnockbackFeedbackState(true);
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
     this.reticleHitConfirmMs = 0;

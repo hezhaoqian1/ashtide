@@ -184,7 +184,8 @@ export function resolveSafeFlash(
   if (
     accessibility === null ||
     accessibility === undefined ||
-    !accessibility.flashEnabled ||
+    typeof accessibility !== 'object' ||
+    accessibility.flashEnabled !== true ||
     !Number.isFinite(accessibility.flashIntensity) ||
     accessibility.flashIntensity <= 0 ||
     accessibility.flashIntensity > MAX_SAFE_COORD_ABS
@@ -385,6 +386,16 @@ function isFastWebGLGraphics(
   return typeof g.fillTriangle === 'function';
 }
 
+function isCanvas2DPathGraphics(g: AshlingVisualGraphicsLike): boolean {
+  return (
+    typeof g.beginPath === 'function' &&
+    typeof g.moveTo === 'function' &&
+    typeof g.lineTo === 'function' &&
+    typeof g.closePath === 'function' &&
+    typeof g.fillPath === 'function'
+  );
+}
+
 function isSafeClipVertexCoord(v: number): boolean {
   return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_CLIP_VERTEX_ABS;
 }
@@ -507,7 +518,7 @@ function fillClippedScratchPoly(
     return;
   }
 
-  if (!fastWebGL && typeof g.fillPath !== 'function') {
+  if (!fastWebGL && !isCanvas2DPathGraphics(g)) {
     return;
   }
 
@@ -537,7 +548,7 @@ function fillClippedScratchPoly(
   for (let i = 1; i < count; i += 1) {
     g.lineTo(CLIP_BUF_A[i * 2]!, CLIP_BUF_A[i * 2 + 1]!);
   }
-  g.closePath?.();
+  g.closePath!();
   g.fillPath!();
 }
 
@@ -723,6 +734,8 @@ export function drawVolatileBreachTelegraph(
 ): void {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     state === null ||
     state === undefined ||
     !state.active ||
@@ -765,15 +778,20 @@ export function drawVolatileBreachTelegraph(
   }
 
   const fastWebGL = isFastWebGLGraphics(g);
-  if (!fastWebGL && typeof g.fillPath !== 'function') {
+  if (!fastWebGL && !isCanvas2DPathGraphics(g)) {
     return;
   }
   const flashT = resolveSafeFlash(accessibility);
+  const reducedMotion =
+    accessibility !== null &&
+    accessibility !== undefined &&
+    typeof accessibility === 'object' &&
+    accessibility.reducedMotion === true;
   const hasValidTime = Number.isFinite(visualTimeMs) && Math.abs(visualTimeMs) <= MAX_SAFE_TIME_MS;
   const safeTimeSec = hasValidTime ? (visualTimeMs * 0.001) % 600 : 0;
-  // Strictly < 2.0 Hz (1.6 Hz) pulse when Flash-ON; completely steady (0) when Flash-OFF or invalid time
+  // Strictly < 2.0 Hz (1.6 Hz) pulse when Flash-ON; completely steady (0) when Flash-OFF, reducedMotion, or invalid time
   const pulse01 =
-    flashT > 0 && hasValidTime
+    flashT > 0 && hasValidTime && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * VOLATILE_TELEGRAPH_PULSE_HZ)
       : 0;
 
@@ -950,7 +968,7 @@ export function drawVolatileBreachTelegraph(
     const ringBackHalfW = ringHalfW + 1.05;
 
     const arrowPulse = 1 + 0.08 * flashT * pulse01;
-    const pulseSlideY = flashT > 0 ? pulse01 * r * 0.14 * flashT : 0;
+    const pulseSlideY = flashT > 0 && !reducedMotion ? pulse01 * r * 0.14 * flashT : 0;
     const baseY1 = cy + r * 0.88 + pulseSlideY;
     const len1 = clamp(r * 0.34, 4.0, 8.5);
     const halfW1 = clamp(r * lerp(0.3, 0.38, immT), 3.6, 10.0) * arrowPulse;

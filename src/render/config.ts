@@ -264,7 +264,7 @@ function positiveIntOr(value: number | undefined, fallback: number, min = 1): nu
 const MAX_SAFE_INTENSITY = 1e6;
 
 export function resolveSafeIntensity01(enabled: boolean, raw: number): number {
-  return !enabled || !Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_INTENSITY
+  return enabled !== true || !Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_INTENSITY
     ? 0
     : clamp01(raw);
 }

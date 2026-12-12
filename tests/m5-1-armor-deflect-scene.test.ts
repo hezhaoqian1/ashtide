@@ -452,7 +452,14 @@ interface ArmorDeflectSceneAccess {
   worldGfx: unknown;
   fxGfx: unknown;
   hudGfx: unknown;
-  accessibility: AccessibilitySettings;
+  accessibility: AccessibilitySettings | null;
+  armoryOpen: boolean;
+  climaxVictoryTriggeredThisRun: boolean;
+  openArmory: () => void;
+  enterBossIntroPhase: () => void;
+  resetClimaxVictoryOutroState: () => void;
+  cycleFlashAccessibility: () => void;
+  cycleShakeAccessibility: () => void;
   armorDeflectFxPool: ArmorDeflectFxPool;
   armorDeflectInputScratch: Record<string, unknown>;
   bossBarBoundsApplied: boolean;
@@ -1148,24 +1155,30 @@ describe('[M5-1] Armor Deflect Ricochet & Glance Scene Integration', () => {
       );
     };
 
-    // Reset hook 1: enterUpgradePhase()
+    // Reset hook 1: enterUpgradePhase() clears active cues while preserving 340ms WCAG cooldown
     seedActiveCue();
     s.enterUpgradePhase();
     expect(s.armorDeflectFxPool.isActive(), 'enterUpgradePhase clears pool').toBe(false);
-    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(0);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(
+      ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS,
+    );
 
-    // Reset hook 2: freezeEndPhaseVisuals('victory') & ('defeat')
+    // Reset hook 2: freezeEndPhaseVisuals('victory') & ('defeat') preserve 340ms WCAG cooldown
     seedActiveCue();
     s.freezeEndPhaseVisuals('victory');
     expect(s.armorDeflectFxPool.isActive(), 'freezeEndPhaseVisuals(victory) clears pool').toBe(false);
-    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(0);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(
+      ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS,
+    );
 
     seedActiveCue();
     s.freezeEndPhaseVisuals('defeat');
     expect(s.armorDeflectFxPool.isActive(), 'freezeEndPhaseVisuals(defeat) clears pool').toBe(false);
-    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(0);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(
+      ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS,
+    );
 
-    // Reset hook 3: consumeSimEvents run_end
+    // Reset hook 3: consumeSimEvents run_end preserves 340ms WCAG cooldown
     seedActiveCue();
     s.consumeSimEvents([
       {
@@ -1178,19 +1191,99 @@ describe('[M5-1] Armor Deflect Ricochet & Glance Scene Integration', () => {
       },
     ]);
     expect(s.armorDeflectFxPool.isActive(), 'run_end event clears pool').toBe(false);
-    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(0);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(
+      ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS,
+    );
 
-    // Reset hook 4: startNewRun()
+    // Reset hook 4: startNewRun() preserves 340ms WCAG cooldown across rapid restarts
     seedActiveCue();
     s.startNewRun(0x51a1);
     expect(s.armorDeflectFxPool.isActive(), 'startNewRun clears pool').toBe(false);
-    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(0);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(
+      ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS,
+    );
 
-    // Reset hook 5: shutdown lifecycle event
+    // Reset hook 5: openArmory() & enterBossIntroPhase() clear cues & preserve 340ms WCAG cooldown
+    seedActiveCue();
+    s.openArmory();
+    expect(s.armorDeflectFxPool.isActive(), 'openArmory clears pool').toBe(false);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(
+      ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS,
+    );
+    s.armoryOpen = false;
+
+    seedActiveCue();
+    s.enterBossIntroPhase();
+    expect(s.armorDeflectFxPool.isActive(), 'enterBossIntroPhase clears pool').toBe(false);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(
+      ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS,
+    );
+
+    // Render gate: armoryOpen suppresses armorDeflectFxPool even if a cue is active
+    seedActiveCue();
+    s.armoryOpen = true;
+    const fxGfx = s.fxGfx as RecordingCanvas2DGraphics;
+    fxGfx.clear();
+    s.renderWorld(1);
+    const steelDrawsWhileArmoryOpen = fxGfx.fillPolys.filter(
+      (p) =>
+        p.color === ARMOR_DEFLECT_STEEL_STEADY_HEX ||
+        p.color === ARMOR_DEFLECT_STEEL_FLASH_HEX ||
+        p.color === ARMOR_DEFLECT_CRIT_CORE_STEADY_HEX ||
+        p.color === ARMOR_DEFLECT_CRIT_CORE_FLASH_HEX,
+    );
+    expect(steelDrawsWhileArmoryOpen.length).toBe(0);
+    s.armoryOpen = false;
+
+    // Reset hook 6: shutdown lifecycle event performs full reset including cooldown
     seedActiveCue();
     s.events.emit('shutdown');
     expect(s.armorDeflectFxPool.isActive(), 'shutdown clears pool').toBe(false);
     expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(0);
+  });
+
+  it('7. [Audit R2 P1 #6] tolerates null/malformed scene accessibility in resetClimaxVictoryOutroState, updateVisualEffects, and run_end without throwing', () => {
+    const { s } = createHarness();
+    s.sim.phase = 'combat';
+    s.accessibility = null;
+    expect(() => s.resetClimaxVictoryOutroState()).not.toThrow();
+    expect(() => s.updateVisualEffects(16, 16, 100)).not.toThrow();
+    expect(() =>
+      s.consumeSimEvents([
+        {
+          type: 'run_end',
+          tick: 200,
+          outcome: 'victory',
+          finalTide: 20,
+          kills: 100,
+          score: 50000,
+        },
+      ]),
+    ).not.toThrow();
+    s.climaxVictoryTriggeredThisRun = true;
+    expect(() =>
+      s.consumeSimEvents([
+        {
+          type: 'run_end',
+          tick: 201,
+          outcome: 'victory',
+          finalTide: 20,
+          kills: 100,
+          score: 50000,
+        },
+      ]),
+    ).not.toThrow();
+
+    // Audit R2 P1 #2: null accessibility must not crash cycling controls or Armory update() backdrop
+    s.accessibility = null;
+    s.armoryOpen = true;
+    expect(() => s.update(100, 16)).not.toThrow();
+    s.armoryOpen = false;
+    s.accessibility = null;
+    expect(() => s.cycleFlashAccessibility()).not.toThrow();
+    s.accessibility = null;
+    expect(() => s.cycleShakeAccessibility()).not.toThrow();
+    s.events.emit('shutdown');
   });
 
   it('6. [Audit R15-3] triggers ArmorDeflectFxPool even when 8 unarmored hits precede armored hits in the same tick, while capping armored triggers independently at 7 per tick', () => {

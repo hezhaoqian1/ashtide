@@ -395,6 +395,9 @@ interface SceneAccess {
   detectKnockbackAfterimages: () => void;
   seedHpTrails: () => void;
   enterUpgradePhase: () => void;
+  openArmory: () => void;
+  enterBossIntroPhase: () => void;
+  armoryOpen: boolean;
   startNewRun: (seed?: number) => void;
   updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
   renderWorld: (alpha: number) => void;
@@ -1097,7 +1100,8 @@ describe('[M1-1] AshtideScene knockback afterimage & hit-recoil integration', ()
     expect(s.recoilPosScratch.squashX).toBe(1);
     expect(s.recoilPosScratch.squashY).toBe(1);
 
-    // Lifecycle cleanup on enterUpgradePhase and startNewRun
+    // Lifecycle cleanup on enterUpgradePhase, openArmory, enterBossIntroPhase, and startNewRun
+    // must clear active cues while preserving 340ms WCAG bright cooldown
     s.knockbackAfterimages.recordKnockback({
       fromX: 270,
       fromY: 420,
@@ -1108,10 +1112,12 @@ describe('[M1-1] AshtideScene knockback afterimage & hit-recoil integration', ()
     });
     expect(s.knockbackAfterimages.activeCount).toBe(1);
     expect(s.hitRecoilController.activeCount).toBe(1);
+    expect(s.knockbackAfterimages.brightCooldownRemainingMs).toBeGreaterThan(0);
 
     s.enterUpgradePhase();
     expect(s.knockbackAfterimages.activeCount).toBe(0);
     expect(s.hitRecoilController.activeCount).toBe(0);
+    expect(s.knockbackAfterimages.brightCooldownRemainingMs).toBeGreaterThan(0);
 
     s.hitRecoilController.trigger(940, -Math.PI / 2, 0, false, false);
     s.knockbackAfterimages.recordKnockback({
@@ -1122,9 +1128,55 @@ describe('[M1-1] AshtideScene knockback afterimage & hit-recoil integration', ()
       radius: 17,
       tick: 2,
     });
+    s.openArmory();
+    expect(s.knockbackAfterimages.activeCount).toBe(0);
+    expect(s.hitRecoilController.activeCount).toBe(0);
+    expect(s.knockbackAfterimages.brightCooldownRemainingMs).toBeGreaterThan(0);
+    s.armoryOpen = false;
+
+    s.hitRecoilController.trigger(940, -Math.PI / 2, 0, false, false);
+    s.knockbackAfterimages.recordKnockback({
+      fromX: 270,
+      fromY: 420,
+      toX: 270,
+      toY: 380,
+      radius: 17,
+      tick: 3,
+    });
+    s.enterBossIntroPhase();
+    expect(s.knockbackAfterimages.activeCount).toBe(0);
+    expect(s.hitRecoilController.activeCount).toBe(0);
+    expect(s.knockbackAfterimages.brightCooldownRemainingMs).toBeGreaterThan(0);
+
+    s.hitRecoilController.trigger(940, -Math.PI / 2, 0, false, false);
+    s.knockbackAfterimages.recordKnockback({
+      fromX: 270,
+      fromY: 420,
+      toX: 270,
+      toY: 380,
+      radius: 17,
+      tick: 4,
+    });
     s.startNewRun(20261129);
     expect(s.knockbackAfterimages.activeCount).toBe(0);
     expect(s.hitRecoilController.activeCount).toBe(0);
+    expect(s.knockbackAfterimages.brightCooldownRemainingMs).toBeGreaterThan(0);
+
+    // Render gate: armoryOpen suppresses knockbackAfterimages even if a cue is active
+    s.knockbackAfterimages.recordKnockback({
+      fromX: 270,
+      fromY: 420,
+      toX: 270,
+      toY: 360,
+      radius: 17,
+      tick: 5,
+    });
+    s.armoryOpen = true;
+    const renderSpy = vi.spyOn(s.knockbackAfterimages, 'render');
+    s.renderWorld(1);
+    expect(renderSpy).not.toHaveBeenCalled();
+    renderSpy.mockRestore();
+    s.armoryOpen = false;
   });
 
   it('drives real stepSim Ridgebreaker knockback into KnockbackAfterimagePool, HitRecoilController, and clipped WebGL rendering (P1)', () => {

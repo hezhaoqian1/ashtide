@@ -411,7 +411,8 @@ function hasFlashAccessibilityField(
   return (
     accessibility !== undefined &&
     accessibility !== null &&
-    (typeof accessibility.flashEnabled === 'boolean' || accessibility.flashIntensity !== undefined)
+    typeof accessibility === 'object' &&
+    (accessibility.flashEnabled !== undefined || accessibility.flashIntensity !== undefined)
   );
 }
 
@@ -419,11 +420,11 @@ function resolveMergedFlashEnabled(
   baseEnabled: boolean,
   accessibility?: Partial<ClimaxFlashAccessibility> | null,
 ): boolean {
-  if (accessibility === null) {
+  if (accessibility === null || (accessibility !== undefined && typeof accessibility !== 'object')) {
     return false;
   }
-  if (accessibility !== undefined && typeof accessibility.flashEnabled === 'boolean') {
-    return accessibility.flashEnabled;
+  if (accessibility !== undefined && accessibility.flashEnabled !== undefined) {
+    return accessibility.flashEnabled === true;
   }
   return baseEnabled;
 }
@@ -432,7 +433,7 @@ function resolveMergedFlashIntensity(
   baseIntensity: number,
   accessibility?: Partial<ClimaxFlashAccessibility> | null,
 ): number {
-  if (accessibility === null) {
+  if (accessibility === null || (accessibility !== undefined && typeof accessibility !== 'object')) {
     return 0;
   }
   if (accessibility !== undefined && accessibility.flashIntensity !== undefined) {
@@ -445,7 +446,10 @@ function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility> | 
   if (accessibility === undefined) {
     return 1;
   }
-  if (accessibility === null || accessibility.flashEnabled === false) {
+  if (accessibility === null || typeof accessibility !== 'object') {
+    return 0;
+  }
+  if (accessibility.flashEnabled !== undefined && accessibility.flashEnabled !== true) {
     return 0;
   }
   return resolveSafeFlashIntensity(accessibility.flashIntensity);
@@ -455,21 +459,32 @@ function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput | null): number
   if (input === undefined) {
     return 1;
   }
-  if (input === null) {
+  if (input === null || typeof input !== 'object') {
     return 0;
   }
-  const hasExplicitEnabled = typeof input.flashEnabled === 'boolean';
+  const hasExplicitEnabled = input.flashEnabled !== undefined;
   const hasExplicitIntensity = input.flashIntensity !== undefined;
   if (hasExplicitEnabled || hasExplicitIntensity) {
-    const enabled = hasExplicitEnabled
-      ? input.flashEnabled
-      : input.accessibility !== null && input.accessibility?.flashEnabled !== false;
+    let enabled: boolean;
+    if (hasExplicitEnabled) {
+      enabled = input.flashEnabled === true;
+    } else if (input.accessibility === undefined) {
+      enabled = true;
+    } else if (input.accessibility === null || typeof input.accessibility !== 'object') {
+      enabled = false;
+    } else if (input.accessibility.flashEnabled !== undefined) {
+      enabled = input.accessibility.flashEnabled === true;
+    } else {
+      enabled = true;
+    }
     if (!enabled) {
       return 0;
     }
     const rawIntensity = hasExplicitIntensity
       ? input.flashIntensity
-      : input.accessibility?.flashIntensity;
+      : input.accessibility !== null && typeof input.accessibility === 'object'
+        ? input.accessibility.flashIntensity
+        : undefined;
     return resolveSafeFlashIntensity(rawIntensity);
   }
   return resolveFlashFactor(input.accessibility);
@@ -834,7 +849,10 @@ export class ClimaxVictoryOutroController {
   ): ClimaxVictoryOutroSnapshot {
     this.active = true;
     this.isClimax = Boolean(isClimax);
-    if (accessibility === null) {
+    if (
+      accessibility === null ||
+      (accessibility !== undefined && typeof accessibility !== 'object')
+    ) {
       this.lastFlashEnabled = false;
       this.lastFlashIntensity = 0;
       this.lastFlashFactor = 0;
@@ -843,7 +861,12 @@ export class ClimaxVictoryOutroController {
       this.lastFlashIntensity = resolveMergedFlashIntensity(this.lastFlashIntensity, accessibility);
       this.lastFlashFactor = this.lastFlashEnabled ? this.lastFlashIntensity : 0;
     }
-    if (accessibility != null && typeof accessibility.reducedMotion === 'boolean') {
+    if (
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      typeof accessibility.reducedMotion === 'boolean'
+    ) {
       this.lastReducedMotion = accessibility.reducedMotion;
     }
     if (this.isClimax) {
@@ -864,7 +887,10 @@ export class ClimaxVictoryOutroController {
     dtMs: number,
     accessibility?: Partial<ClimaxFlashAccessibility>,
   ): ClimaxVictoryOutroSnapshot {
-    if (accessibility === null) {
+    if (
+      accessibility === null ||
+      (accessibility !== undefined && typeof accessibility !== 'object')
+    ) {
       this.lastFlashEnabled = false;
       this.lastFlashIntensity = 0;
       this.lastFlashFactor = 0;
@@ -875,7 +901,10 @@ export class ClimaxVictoryOutroController {
     }
     const flash = this.lastFlashFactor;
     const reducedMotion =
-      accessibility != null && typeof accessibility.reducedMotion === 'boolean'
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      typeof accessibility.reducedMotion === 'boolean'
         ? accessibility.reducedMotion
         : this.lastReducedMotion;
     this.lastReducedMotion = reducedMotion;
@@ -1217,9 +1246,14 @@ export function drawClimaxTideRecede(
     return;
   }
 
-  const hasFlashOverride = accessibility === null || hasFlashAccessibilityField(accessibility);
+  const hasInvalidA11yOverride =
+    accessibility === null || (accessibility !== undefined && typeof accessibility !== 'object');
+  const hasFlashOverride = hasInvalidA11yOverride || hasFlashAccessibilityField(accessibility);
   const hasReducedMotionOverride =
-    accessibility != null && typeof accessibility.reducedMotion === 'boolean';
+    accessibility !== null &&
+    accessibility !== undefined &&
+    typeof accessibility === 'object' &&
+    typeof accessibility.reducedMotion === 'boolean';
   const baseFlash = resolveSafeFlashIntensity(snapshot.flashFactor);
   const baseFlashEnabled =
     typeof snapshot.flashEnabled === 'boolean' ? snapshot.flashEnabled : baseFlash > 0;

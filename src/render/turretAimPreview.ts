@@ -139,7 +139,7 @@ function finitePositiveRangeOr(value: number, fallback: number): number {
 
 function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
   if (
-    !flashVisible ||
+    flashVisible !== true ||
     !Number.isFinite(flashIntensity) ||
     flashIntensity <= 0 ||
     flashIntensity > MAX_SAFE_FLASH_INTENSITY
@@ -251,15 +251,18 @@ function flushLazyFillStyle(g: GraphicsLike): void {
 }
 
 function polygonArea2XY(xs: Float64Array, ys: Float64Array, count: number): number {
+  if (count < 3) {
+    return 0;
+  }
+  const x0 = xs[0]!;
+  const y0 = ys[0]!;
   let area2 = 0;
-  let px = xs[count - 1]!;
-  let py = ys[count - 1]!;
-  for (let i = 0; i < count; i += 1) {
-    const cx = xs[i]!;
-    const cy = ys[i]!;
-    area2 += px * cy - cx * py;
-    px = cx;
-    py = cy;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = xs[i]! - x0;
+    const ay = ys[i]! - y0;
+    const bx = xs[i + 1]! - x0;
+    const by = ys[i + 1]! - y0;
+    area2 += ax * by - ay * bx;
   }
   return area2;
 }
@@ -2464,7 +2467,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
       : 0;
   const heatSpreadRad = clamp(finiteOr(input.heatSpreadRad, 0), 0, Math.PI * 0.45);
   const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
-  const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
+  const effFlash = effectiveFlash(input.flashVisible === true, input.flashIntensity);
   const safeTimeMs =
     Number.isFinite(input.timeMs) && Math.abs(input.timeMs) <= MAX_SAFE_TIME_MS ? input.timeMs : 0;
   const timeSec = (safeTimeMs * 0.001) % 600;

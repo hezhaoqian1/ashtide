@@ -254,7 +254,8 @@ function resolveEffectiveFlash(accessibility: AccessibilitySettings | null | und
   if (
     accessibility === null ||
     accessibility === undefined ||
-    !accessibility.flashEnabled ||
+    typeof accessibility !== 'object' ||
+    accessibility.flashEnabled !== true ||
     !Number.isFinite(accessibility.flashIntensity) ||
     accessibility.flashIntensity <= 0 ||
     accessibility.flashIntensity > MAX_SAFE_COORD_ABS
@@ -285,6 +286,16 @@ function isFastWebGLGraphics(
   g: AshlingVisualGraphicsLike,
 ): g is AshlingVisualGraphicsLike & GraphicsLike {
   return typeof g.fillTriangle === 'function';
+}
+
+function isCanvas2DPathGraphics(g: AshlingVisualGraphicsLike): boolean {
+  return (
+    typeof g.beginPath === 'function' &&
+    typeof g.moveTo === 'function' &&
+    typeof g.lineTo === 'function' &&
+    typeof g.closePath === 'function' &&
+    typeof g.fillPath === 'function'
+  );
 }
 
 function isSafeClipVertexCoord(v: number): boolean {
@@ -409,7 +420,7 @@ function fillClippedScratchPoly(
     return;
   }
 
-  if (!fastWebGL && typeof g.fillPath !== 'function') {
+  if (!fastWebGL && !isCanvas2DPathGraphics(g)) {
     return;
   }
 
@@ -439,7 +450,7 @@ function fillClippedScratchPoly(
   for (let i = 1; i < count; i += 1) {
     g.lineTo(CLIP_BUF_A[i * 2]!, CLIP_BUF_A[i * 2 + 1]!);
   }
-  g.closePath?.();
+  g.closePath!();
   g.fillPath!();
 }
 
@@ -539,6 +550,8 @@ export function drawEmberSpitterTelegraph(
 ): void {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     telegraph === null ||
     telegraph === undefined ||
     !telegraph.active ||
@@ -574,17 +587,24 @@ export function drawEmberSpitterTelegraph(
   }
 
   const fastWebGL = isFastWebGLGraphics(g);
-  if (!fastWebGL && typeof g.fillPath !== 'function') {
+  if (!fastWebGL && !isCanvas2DPathGraphics(g)) {
     return;
   }
   const flashT = resolveEffectiveFlash(accessibility);
+  const reducedMotion =
+    accessibility !== null &&
+    accessibility !== undefined &&
+    typeof accessibility === 'object' &&
+    accessibility.reducedMotion === true;
   const safeTimeSec =
     Number.isFinite(visualTimeMs) && Math.abs(visualTimeMs) <= 1e12
       ? (visualTimeMs * 0.001) % 600
       : 0;
-  // Smooth 1.5 Hz (< 2.0 Hz WCAG safe) breathing factor in [0, 1]; strictly 0 (steady geometry) when Flash-OFF
+  // Smooth 1.5 Hz (< 2.0 Hz WCAG safe) breathing factor in [0, 1]; strictly 0 (steady geometry) when Flash-OFF or reducedMotion
   const pulse01 =
-    flashT > 0 ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * EMBER_SPITTER_PULSE_HZ) : 0;
+    flashT > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * EMBER_SPITTER_PULSE_HZ)
+      : 0;
   // Modulate sac swell proportionally by flashT (steady geometry at 0 and smooth ramp 0 -> 1)
   const sacPulseScale = 1 + pulse01 * flashT * (0.06 + 0.06 * charge);
 
