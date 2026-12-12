@@ -7346,6 +7346,7 @@ export class AshtideScene extends Phaser.Scene {
   private touchA11yPillDownIndex: 0 | 1 | 2 | null = null;
   private touchA11yPillDownMs = 0;
   private touchA11yPillLongPressTriggered = false;
+  private desktopAudioPillDownPointerId: number | null = null;
   private touchThrottleDownX = 0;
   private touchThrottleDownY = 0;
   private touchThrottleDownPointerId: number | null = null;
@@ -10155,6 +10156,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bindInput();
       this.touchTracker.resetAllPointers();
       this.clearPendingTouchModalTaps();
+      this.desktopAudioPillDownPointerId = null;
       const isMetaDisabled = this.isMetaPersistenceDisabled();
       store.syncFromStorage();
       const metaInitState = store.getState();
@@ -14499,6 +14501,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
     this.heldDesktopAimPointerId = null;
+    this.desktopAudioPillDownPointerId = null;
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
     this.suppressRightCoolUntilRelease = false;
@@ -14680,8 +14683,22 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private unlockAudioIfUnmuted(): void {
-    if (!this.audioMuted) {
+    if (!this.audioMuted && !this.soundEngineDisposed) {
       this.soundEngine.unlock();
+    }
+  }
+
+  private tryUnlockAudioOnPointerRelease(wasCanceled: boolean, wasSuppressed: boolean): void {
+    if (
+      !wasCanceled &&
+      !wasSuppressed &&
+      !this.audioMuted &&
+      !this.soundEngineDisposed &&
+      !this.windowBlurred &&
+      !(typeof document !== 'undefined' && document.hidden) &&
+      this.soundEngine.isAudioUnlocked?.() !== true
+    ) {
+      this.unlockAudioIfUnmuted();
     }
   }
 
@@ -15829,6 +15846,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.heldDesktopAimPointerId === pointerId) {
         this.heldDesktopAimPointerId = null;
       }
+      if (this.desktopAudioPillDownPointerId === pointerId) {
+        this.desktopAudioPillDownPointerId = null;
+      }
       this.pointerDownRight = false;
       this.suppressRightCoolUntilRelease = false;
       this.resetManualCoolHoldIfReleased();
@@ -16512,6 +16532,9 @@ export class AshtideScene extends Phaser.Scene {
           if (this.heldDesktopAimPointerId === pointerId) {
             this.heldDesktopAimPointerId = null;
           }
+          if (this.desktopAudioPillDownPointerId === pointerId) {
+            this.desktopAudioPillDownPointerId = null;
+          }
           clearCaptureAndSuppressionIfIdle();
         }
         if (!wasTouch) {
@@ -16532,6 +16555,9 @@ export class AshtideScene extends Phaser.Scene {
         releaseDroppedTouchPointer(pointer, pointerId, nowMs);
       } else if (!isDown) {
         this.activePointerIds.delete(pointerId);
+        if (this.desktopAudioPillDownPointerId === pointerId) {
+          this.desktopAudioPillDownPointerId = null;
+        }
         clearCaptureAndSuppressionIfIdle();
       }
 
@@ -16613,6 +16639,9 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (this.touchA11yPillDownPointerId === pointerId) {
         this.clearPendingTouchA11yPillTap();
+      }
+      if (this.desktopAudioPillDownPointerId === pointerId) {
+        this.desktopAudioPillDownPointerId = null;
       }
       if (this.touchThrottleDownPointerId === pointerId) {
         this.clearPendingTouchThrottleTap();
@@ -16740,6 +16769,9 @@ export class AshtideScene extends Phaser.Scene {
               this.touchA11yPillLongPressTriggered = false;
             }
           } else {
+            if (a11yPillIdx === 0) {
+              this.desktopAudioPillDownPointerId = pointerId;
+            }
             this.activateAccessibilityPill(a11yPillIdx);
           }
           if (!this.touchTracker.isAimPointerActive()) {
@@ -16760,6 +16792,7 @@ export class AshtideScene extends Phaser.Scene {
         if (!keepLiveDesktopAim) {
           captureUiPointerDown(pointerId, lx, ly, false, nowMs);
         }
+        this.desktopAudioPillDownPointerId = pointerId;
         this.toggleMusicMute();
         this.suppressRightCoolUntilRelease = true;
         this.pointerDownRight = false;
@@ -17302,6 +17335,22 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
 
+      let skipReleaseAudioUnlock = false;
+      if (
+        this.desktopAudioPillDownPointerId !== null &&
+        this.desktopAudioPillDownPointerId === pointerId
+      ) {
+        this.desktopAudioPillDownPointerId = null;
+        skipReleaseAudioUnlock = true;
+      }
+      const isPendingTouchA11yPillRelease =
+        this.touchA11yPillDownPointerId !== null &&
+        this.touchA11yPillDownPointerId === pointerId;
+      if (!skipReleaseAudioUnlock && !isPendingTouchA11yPillRelease) {
+        this.tryUnlockAudioOnPointerRelease(wasCanceled, wasSuppressed);
+        skipReleaseAudioUnlock = true;
+      }
+
       if (
         this.touchUpgradeDownPointerId !== null &&
         this.touchUpgradeDownPointerId === pointerId
@@ -17507,10 +17556,19 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           if (downIdx === 0 && nowMs - downMs >= TOUCH_AUDIO_PILL_LONG_PRESS_MS) {
             this.toggleMusicMute();
+            if (this.musicEnabled && this.musicVolume > 0 && !this.audioMuted) {
+              skipReleaseAudioUnlock = true;
+            }
           } else {
             this.activateAccessibilityPill(downIdx);
+            if (downIdx === 0) {
+              skipReleaseAudioUnlock = true;
+            }
           }
         }
+      }
+      if (!skipReleaseAudioUnlock) {
+        this.tryUnlockAudioOnPointerRelease(wasCanceled, wasSuppressed);
       }
 
       if (
@@ -17674,6 +17732,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchA11yPillDownPointerId === pointerId) {
         this.clearPendingTouchA11yPillTap();
       }
+      if (this.desktopAudioPillDownPointerId === pointerId) {
+        this.desktopAudioPillDownPointerId = null;
+      }
       if (this.touchThrottleDownPointerId === pointerId) {
         this.clearPendingTouchThrottleTap();
       }
@@ -17719,6 +17780,7 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressLeftFireUntilRelease = false;
       this.suppressRightCoolUntilRelease = false;
       this.clearPendingTouchModalTaps();
+      this.desktopAudioPillDownPointerId = null;
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.orphanLiveTouchIdsScratch.clear();
@@ -17742,6 +17804,7 @@ export class AshtideScene extends Phaser.Scene {
       const nowMs = this.getMonotonicNowMs();
       this.audioPillHovered = false;
       this.syncAudioPillHoverHint();
+      this.desktopAudioPillDownPointerId = null;
       this.pointerDownRight = false;
       this.suppressRightCoolUntilRelease = false;
       for (const id of this.activePointerIds) {
@@ -17952,6 +18015,7 @@ export class AshtideScene extends Phaser.Scene {
           (pType === 'mouse' || pType === 'pen') &&
           !this.activePointerIds.has(rawId) &&
           this.heldDesktopAimPointerId !== rawId &&
+          this.desktopAudioPillDownPointerId !== rawId &&
           !isTouchOwnedPointerId(rawId) &&
           !this.touchTracker.isPointerSuppressed(rawId) &&
           !this.touchTracker.isUiPointerCaptured(rawId) &&
@@ -17968,6 +18032,7 @@ export class AshtideScene extends Phaser.Scene {
         const wasKnownActive = this.activePointerIds.delete(rawId);
         const wasTouchOwned = isTouchOwnedPointerId(rawId);
         const matchedHeldDesktopAim = this.heldDesktopAimPointerId === rawId;
+        const matchedDesktopAudioPill = this.desktopAudioPillDownPointerId === rawId;
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
         const matchedShowcaseAim = this.touchShowcaseAimPointerId === rawId;
@@ -17987,6 +18052,9 @@ export class AshtideScene extends Phaser.Scene {
 
         if (matchedHeldDesktopAim) {
           this.heldDesktopAimPointerId = null;
+        }
+        if (matchedDesktopAudioPill) {
+          this.desktopAudioPillDownPointerId = null;
         }
         if (matchedUpgrade) {
           if (
@@ -18033,6 +18101,7 @@ export class AshtideScene extends Phaser.Scene {
 
         if (
           matchedHeldDesktopAim ||
+          matchedDesktopAudioPill ||
           matchedUpgrade ||
           matchedArmory ||
           matchedShowcaseAim ||
@@ -18564,6 +18633,7 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressRightCoolUntilRelease = false;
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
+      this.desktopAudioPillDownPointerId = null;
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
       this.orphanLiveTouchIdsScratch.clear();
@@ -19926,6 +19996,7 @@ export class AshtideScene extends Phaser.Scene {
     this.preUpgradeAimY = 300;
     this.hasPreUpgradeAim = false;
     this.heldDesktopAimPointerId = null;
+    this.desktopAudioPillDownPointerId = null;
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
