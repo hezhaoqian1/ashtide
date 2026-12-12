@@ -8,6 +8,7 @@ import {
   type HitFlashController,
 } from '../src/render/index.ts';
 import {
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   DEFENSE_LINE_Y,
   TICK_RATE,
   TURRET_X,
@@ -558,8 +559,8 @@ afterEach(() => {
 
 describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravity Barricade & #47 Electric Filament with exact Boss 50% attenuation & piecewise parity', () => {
   it('applies exact Boss 50% attenuation + kbResist formula for #60 barricade & #47 filament in constant-mult and 5-channel piecewise modes (with & without finalTickKbResist)', () => {
-    // Constant-mult mode: #60 Gravity Barricade
-    const barMult = computeBossLungeSnareMult(
+    // Constant-mult mode: #60 Gravity Barricade (floors at BOSS_SURGE_SNARE_FLOOR_MULT=0.90 & exact above floor)
+    const barFlooredMult = computeBossLungeSnareMult(
       {
         barricadeSlowTicksLeft: 45,
         barricadeSlowSpeedMult: 0.5,
@@ -567,11 +568,22 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
       },
       0.4,
     );
-    // bossAdj = 1 - (1 - 0.5)*0.5 = 0.75; eff = 1 - (1 - 0.75)*(1 - 0.5*0.4) = 1 - 0.25*0.8 = 0.80
-    expect(barMult).toBeCloseTo(0.8, 10);
+    // bossAdj = 1 - (1 - 0.5)*0.5 = 0.75; eff = 0.80 -> floored at BOSS_SURGE_SNARE_FLOOR_MULT (0.90)
+    expect(barFlooredMult).toBeCloseTo(BOSS_SURGE_SNARE_FLOOR_MULT, 10);
 
-    // Constant-mult mode: #47 Electric Filament
-    const filMult = computeBossLungeSnareMult(
+    const barAboveFloorMult = computeBossLungeSnareMult(
+      {
+        barricadeSlowTicksLeft: 45,
+        barricadeSlowSpeedMult: 0.72,
+        kbResist: 0.6,
+      },
+      0.6,
+    );
+    // bossAdj = 1 - (1 - 0.72)*0.5 = 0.86; eff = 1 - 0.14*(1 - 0.5*0.6) = 0.902 > 0.90
+    expect(barAboveFloorMult).toBeCloseTo(0.902, 10);
+
+    // Constant-mult mode: #47 Electric Filament (floors at BOSS_SURGE_SNARE_FLOOR_MULT=0.90 & exact above floor)
+    const filFlooredMult = computeBossLungeSnareMult(
       {
         filamentSlowTicksLeft: 45,
         filamentSlowSpeedMult: 0.6,
@@ -579,8 +591,19 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
       },
       0.6,
     );
-    // bossAdj = 1 - (1 - 0.6)*0.5 = 0.80; eff = 1 - (1 - 0.80)*(1 - 0.5*0.6) = 1 - 0.20*0.7 = 0.86
-    expect(filMult).toBeCloseTo(0.86, 10);
+    // bossAdj = 1 - (1 - 0.6)*0.5 = 0.80; eff = 0.86 -> floored at BOSS_SURGE_SNARE_FLOOR_MULT (0.90)
+    expect(filFlooredMult).toBeCloseTo(BOSS_SURGE_SNARE_FLOOR_MULT, 10);
+
+    const filAboveFloorMult = computeBossLungeSnareMult(
+      {
+        filamentSlowTicksLeft: 45,
+        filamentSlowSpeedMult: 0.75,
+        kbResist: 0.6,
+      },
+      0.6,
+    );
+    // bossAdj = 1 - (1 - 0.75)*0.5 = 0.875; eff = 1 - 0.125*(1 - 0.5*0.6) = 0.9125 > 0.90
+    expect(filAboveFloorMult).toBeCloseTo(0.9125, 10);
 
     // Non-finite / expired inputs fail-closed to 1
     expect(
@@ -648,7 +671,8 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
           const bossAdj = 1 - (1 - asher.filamentSlowSpeedMult) * 0.5;
           m = Math.min(m, 1 - (1 - bossAdj) * (1 - 0.5 * kb));
         }
-        sum += m;
+        const isFinalUnflooredTick = useFinalKb && t === surgeTicks - 1;
+        sum += isFinalUnflooredTick ? m : Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, m);
       }
       return sum / surgeTicks;
     };
@@ -684,8 +708,8 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
       const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
       const fullUnsnaredDist = phase.speed * pressure.speedMultiplier * pressure.durationSec;
       // Place Boss so unsnared surge WOULD breach defenseLineY (isWallDanger=true),
-      // while #60/#47 slow keeps actual terminus safely above defenseLineY (isWallDanger=false).
-      const startY = DEFENSE_LINE_Y - fullUnsnaredDist + 4;
+      // while #60/#47 slow (respecting #390 BOSS_SURGE_SNARE_FLOOR_MULT=0.90) keeps actual terminus safely above defenseLineY (isWallDanger=false).
+      const startY = DEFENSE_LINE_Y - fullUnsnaredDist + 2;
 
       const state = createSimState(6801);
       getOrCreateExpansionMods(state);

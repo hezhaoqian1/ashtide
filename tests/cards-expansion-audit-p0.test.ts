@@ -600,9 +600,10 @@ describe('Live Audit (8b67b720) LIVE-1..LIVE-4 Red-to-Green Fix Suite', () => {
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.mortarBlastRadiusMultiplier).toBe(0.95);
       expect(eff37.remainingBurnDamageRatio).toBe(3.0);
-      expect(eff37.flatBonusDamage).toBe(62);
+      expect(eff37.flatBonusDamage).toBe(73);
+      expect(eff37.armorShred).toBe(0.6);
     }
-    expect(getCardVisualMeta('ballistics-scorch-fuel-air')!.detailSummary).toContain('伤限 95–175');
+    expect(getCardVisualMeta('ballistics-scorch-fuel-air')!.detailSummary).toContain('伤限 95–200');
 
     // 2. #55 shoulder-autocannon
     const eff55 = EXPANSION_CARD_BY_ID['chassis-shoulder-autocannon']!.ruleHook.effects[0]!;
@@ -3468,8 +3469,8 @@ describe('Strict 6-Cat Audit (7e5e8190 · a50952f Post-4J) F1–F9 Red-to-Green 
     expect(eff37.kind).toBe('scorch_fuel_air_blast');
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.remainingBurnDamageRatio).toBe(3.0);
-      expect(eff37.flatBonusDamage).toBe(62);
-      expect(eff37.minDamageCap).toBe(175);
+      expect(eff37.flatBonusDamage).toBe(73);
+      expect(eff37.minDamageCap).toBe(200);
       expect(eff37.heatPerShotMultiplier).toBe(1.08);
     }
     const probeFuelAir = (tuningBonus: number): number => {
@@ -4208,7 +4209,7 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     const hit1 = evs.find((e) => e.type === 'hit' && e.targetId === 97012);
     const hit2 = evs.find((e) => e.type === 'hit' && e.targetId === 97013);
     expect(hit1 && hit1.type === 'hit' ? hit1.damage : 0, 'unpierced hit #1 on non-Boss stays 1.0x (100)').toBeCloseTo(100, 1);
-    expect(hit2 && hit2.type === 'hit' ? hit2.damage : 0, 'pierced hit #2 inside vacuum lane gets +16% (116)').toBeCloseTo(116, 1);
+    expect(hit2 && hit2.type === 'hit' ? hit2.damage : 0, 'pierced hit #2 inside vacuum lane gets +24% (124)').toBeCloseTo(124, 1);
   });
 
   it('[SPOT-02 | P1] #49 aegis-discharge lowers shieldCostPerTrigger 6->4 (3 start bursts & 1:1 slow-turret forge cycle, keeping 0.40s R41-A4 parity), eases taxes to 0.95/1.16, and removes #23 anti-synergy partner', () => {
@@ -4253,7 +4254,7 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     const eff37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!.ruleHook.effects[0]!;
     expect(eff37.kind).toBe('scorch_fuel_air_blast');
     if (eff37.kind === 'scorch_fuel_air_blast') {
-      expect(eff37.flatBonusDamage).toBe(62);
+      expect(eff37.flatBonusDamage).toBe(73);
       expect(eff37.remainingBurnDamageRatio).toBe(3.0);
       expect(eff37.heatPerShotMultiplier).toBe(1.08);
     }
@@ -4809,10 +4810,10 @@ describe('Post-19afadb 6-Cat Audit (b60a1f9a) P1-1..6 Red-to-Green Suite', () =>
     expect(eff37.kind).toBe('scorch_fuel_air_blast');
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.remainingBurnDamageRatio).toBeCloseTo(3.0, 6);
-      expect(eff37.flatBonusDamage).toBe(62);
+      expect(eff37.flatBonusDamage).toBe(73);
       expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
       expect(eff37.mortarBlastRadiusMultiplier).toBeCloseTo(0.95, 6);
-      expect(eff37.minDamageCap).toBe(175);
+      expect(eff37.minDamageCap).toBe(200);
     }
 
     // 1. Cinderlob Shot 2 detonating a 0.86s-aged native burn zone (53/105 ticks left, 14 DPS):
@@ -4946,8 +4947,8 @@ describe('Post-19afadb 6-Cat Audit (b60a1f9a) P1-1..6 Red-to-Green Suite', () =>
         .find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
       return fa.damage;
     };
-    expect(runFuelAir(false)).toBeCloseTo(175, 1);
-    expect(runFuelAir(true), '#37 + #01 cap must stay 175 (not 95)').toBeCloseTo(175, 1);
+    expect(runFuelAir(false)).toBeCloseTo(200, 1);
+    expect(runFuelAir(true), '#37 + #01 cap must stay 200 (not 95)').toBeCloseTo(200, 1);
 
     // 4. #42 arc-conductor: single-beam trigger normalizes 0.42x split -> ~45 (matching solo 45, NOT 18.9)!
     const runArc42 = (withSplit: boolean): number => {
@@ -5509,8 +5510,8 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     expect(eff37.kind).toBe('scorch_fuel_air_blast');
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.remainingBurnDamageRatio).toBeCloseTo(3.0, 6);
-      expect(eff37.flatBonusDamage).toBe(62);
-      expect(eff37.minDamageCap).toBe(175);
+      expect(eff37.flatBonusDamage).toBe(73);
+      expect(eff37.minDamageCap).toBe(200);
       // Cross-team lock preserved
       expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
       expect(eff37.mortarBlastRadiusMultiplier).toBeCloseTo(0.95, 6);
@@ -5550,7 +5551,7 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     capSim.burnZones = [{ id: 5950629, x: TURRET_X, y: 550, radius: 55, dps: 200, remainingTicks: 300, maxTicks: 300, createdAtTick: -30 }];
     const capFa = stepAndCollect(capSim, 25, (t) => ({ aimX: TURRET_X, aimY: 550, holdFire: t === 0 }))
       .find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!;
-    expect(capFa.damage).toBeCloseTo(175, 1);
+    expect(capFa.damage).toBeCloseTo(200, 1);
 
     // 3. [SPOT-03] Dying 1-2t #36 burn puddle still stays <= 2.0 AoE
     const dSim = createSimState(595063, {
@@ -5575,10 +5576,10 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     expect(card37.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
     expect(/\d/.test(meta37.cardSummary)).toBe(false);
     expect(meta37.detailSummary).toContain('300%');
-    expect(meta37.detailSummary).toContain('附 62 伤');
-    expect(meta37.detailSummary).toContain('伤限 95–175');
+    expect(meta37.detailSummary).toContain('附 73 伤');
+    expect(meta37.detailSummary).toContain('伤限 95–200');
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
-    expect(doc).toMatch(/#### #37 `ballistics-scorch-fuel-air`[\s\S]{0,650}3\.00[\s\S]{0,120}62[\s\S]{0,120}175/);
+    expect(doc).toMatch(/#### #37 `ballistics-scorch-fuel-air`[\s\S]{0,650}3\.00[\s\S]{0,120}73[\s\S]{0,120}200/);
   });
 
   it('[P1-7 · Cat 5+3] #24 furnace-overpressure opens minTide=1, widens blast=155u & idleReset=2.0s, and scales overheat lockout reduction from >=2 stacks (20%/25%/30%)', () => {
@@ -6062,8 +6063,10 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     expect(eff37.kind).toBe('scorch_fuel_air_blast');
     if (eff37.kind === 'scorch_fuel_air_blast') {
       expect(eff37.remainingBurnDamageRatio).toBeCloseTo(3.0, 6);
-      expect(eff37.flatBonusDamage).toBe(62);
-      expect(eff37.minDamageCap).toBe(175);
+      expect(eff37.flatBonusDamage).toBe(73);
+      expect(eff37.minDamageCap).toBe(200);
+      expect(eff37.maxBaseDamageCapMult).toBeCloseTo(2.4, 6);
+      expect(eff37.armorShred).toBeCloseTo(0.6, 6);
       expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
       expect(eff37.mortarBlastRadiusMultiplier).toBeCloseTo(0.95, 6);
     }
@@ -6096,15 +6099,16 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     expect(applyUpgradeCard(capSim, 'ballistics-scorch-fuel-air')).toBe(true);
     capSim.ashers = [makeTestAsher({ id: 637031, x: TURRET_X, y: 550, hp: 5000, maxHp: 5000, radius: 18 })];
     capSim.burnZones = [{ id: 637039, x: TURRET_X, y: 550, radius: 55, dps: 200, remainingTicks: 300, maxTicks: 300, createdAtTick: -30 }];
-    expect(stepAndCollect(capSim, 25, (t) => ({ aimX: TURRET_X, aimY: 550, holdFire: t === 0 })).find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!.damage).toBeCloseTo(175, 1);
+    expect(stepAndCollect(capSim, 25, (t) => ({ aimX: TURRET_X, aimY: 550, holdFire: t === 0 })).find((e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast')!.damage).toBeCloseTo(200, 1);
 
     expect(readSimBot()).toMatch(/bestSpitter === null[\s\S]{0,180}findArmedBurnZoneTarget/);
     const meta37 = getCardVisualMeta('ballistics-scorch-fuel-air')!;
     expect(meta37.detailSummary).toContain('300%');
-    expect(meta37.detailSummary).toContain('62');
-    expect(meta37.detailSummary).toContain('175');
+    expect(meta37.detailSummary).toContain('73');
+    expect(meta37.detailSummary).toContain('200');
+    expect(meta37.detailSummary).toContain('60%');
     expect(meta37.detailSummary.length).toBeLessThanOrEqual(160);
-    expect(readDoc()).toMatch(/#### #37 `ballistics-scorch-fuel-air`[\s\S]{0,700}3\.00[\s\S]{0,120}62[\s\S]{0,120}175/);
+    expect(readDoc()).toMatch(/#### #37 `ballistics-scorch-fuel-air`[\s\S]{0,700}3\.00[\s\S]{0,120}73[\s\S]{0,120}200/);
   });
 
   it('[Q3 · P1-5 / P2-13] #31 casing-bypass becomes a Tier 0/1 (1.00x unshielded) vs Tier 2/3 or pierced (0.90x unshielded, 62% bypass + 25% shred) stance switch, and sim bot splits at >= 0.49', () => {

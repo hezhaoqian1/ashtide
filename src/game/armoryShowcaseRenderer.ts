@@ -6,8 +6,9 @@ import {
 } from '../render/turretVisuals.ts';
 import type { SettlementRecapHeadlineTone } from './settlementFlow.ts';
 import {
-  SHOWCASE_CLOSE_BTN, SHOWCASE_LANE_RECT, SHOWCASE_LAUNCH_BTN, SHOWCASE_MODAL_RECT,
-  SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, type TurretShowcaseRenderState,
+  SHOWCASE_AIM_MAX_ANGLE, SHOWCASE_AIM_MIN_ANGLE, SHOWCASE_CLOSE_BTN, SHOWCASE_LANE_RECT,
+  SHOWCASE_LAUNCH_BTN, SHOWCASE_MODAL_RECT, SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y,
+  type TurretShowcaseRenderState,
 } from './turretShowcase.ts';
 
 export interface Rect { readonly x: number; readonly y: number; readonly w: number; readonly h: number; }
@@ -94,11 +95,16 @@ const LANE_LEFT = SHOWCASE_LANE_RECT.x;
 const LANE_RIGHT = LANE_LEFT + SHOWCASE_LANE_RECT.w;
 const LANE_TOP = SHOWCASE_LANE_RECT.y;
 const LANE_BOTTOM = LANE_TOP + SHOWCASE_LANE_RECT.h;
+const LANE_INNER_INSET = 2;
+const LANE_INNER_LEFT = LANE_LEFT + LANE_INNER_INSET;
+const LANE_INNER_RIGHT = LANE_RIGHT - LANE_INNER_INSET;
+const LANE_INNER_TOP = LANE_TOP + LANE_INNER_INSET;
+const LANE_INNER_BOTTOM = LANE_BOTTOM - LANE_INNER_INSET;
 const SHOWCASE_LANE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
-  minX: LANE_LEFT,
-  maxX: LANE_RIGHT,
-  minY: LANE_TOP,
-  maxY: LANE_BOTTOM,
+  minX: LANE_INNER_LEFT,
+  maxX: LANE_INNER_RIGHT,
+  minY: LANE_INNER_TOP,
+  maxY: LANE_INNER_BOTTOM,
 });
 const SHOWCASE_BAR_TROUGH_FRAME_HEX = 0x708096;
 const SHOWCASE_BAR_TROUGH_FRAME_ALPHA = 0.95;
@@ -142,10 +148,6 @@ const effectiveFlash = (enabled: boolean, intensity: number): number => {
 const sanitizeColor = (color: number, fallback: number): number =>
   Number.isFinite(color) && color >= 0 && color <= 0xffffff ? (Math.trunc(color) >>> 0) : fallback;
 const hasOwn = (obj: object, key: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(obj, key);
-const isMortarWeaponId = (weaponId: string): boolean => {
-  const w = weaponId.trim().toLowerCase();
-  return w === 'cinderlob' || w === 'incendiary_mortar' || w === 'delayed_mortar';
-};
 
 const MUZZLE_TIP_OFFSET: Readonly<Record<TurretDelivery, number>> = Object.freeze({
   rapid_stream: 37.5, pierce_slug: 48.5, breach_scatter: 33,
@@ -230,14 +232,35 @@ export function drawRectBorderFast(
   ) {
     return;
   }
-  const t = Math.min(thickness, w * 0.5, h * 0.5);
+  const nx = x === 0 ? 0 : x;
+  const ny = y === 0 ? 0 : y;
+  const nw = w === 0 ? 0 : w;
+  const nh = h === 0 ? 0 : h;
+  const right = nx + nw;
+  const bottom = ny + nh;
+  if (!Number.isFinite(right) || !Number.isFinite(bottom)) {
+    return;
+  }
+  const t = Math.min(thickness, nw * 0.5, nh * 0.5);
+  if (!(t > 0)) {
+    return;
+  }
+  const rawBottomY = bottom - t;
+  const rawInnerY = ny + t;
+  const rawRightX = right - t;
+  if (!Number.isFinite(rawBottomY) || !Number.isFinite(rawInnerY) || !Number.isFinite(rawRightX)) {
+    return;
+  }
+  const bottomY = rawBottomY === 0 ? 0 : rawBottomY;
+  const innerY = rawInnerY === 0 ? 0 : rawInnerY;
+  const rightX = rawRightX === 0 ? 0 : rawRightX;
   g.fillStyle(Math.trunc(color) >>> 0, clamp01(alpha));
-  g.fillRect(x, y, w, t);
-  g.fillRect(x, y + h - t, w, t);
-  const innerH = h - t * 2;
+  g.fillRect(nx, ny, nw, t);
+  g.fillRect(nx, bottomY, nw, t);
+  const innerH = nh - t * 2;
   if (innerH > 0) {
-    g.fillRect(x, y + t, t, innerH);
-    g.fillRect(x + w - t, y + t, t, innerH);
+    g.fillRect(nx, innerY, t, innerH);
+    g.fillRect(rightX, innerY, t, innerH);
   }
 }
 
@@ -420,7 +443,8 @@ export function drawArmoryUnlockPulse(
   if (
     !Number.isFinite(progress01) || progress01 < 0 || progress01 >= 1 ||
     !Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.w) || !Number.isFinite(rect.h) ||
-    !(rect.w > 0) || !(rect.h > 0)
+    !Number.isFinite(rect.x + rect.w) || !Number.isFinite(rect.y + rect.h) ||
+    !(rect.w > 0) || !(rect.h > 0) || !(rect.w * 0.5 > 0) || !(rect.h * 0.5 > 0)
   ) {
     return;
   }
@@ -435,10 +459,19 @@ export function drawArmoryUnlockPulse(
     const pad = 1.5 + progress01 * 5;
     const haloAlpha = clamp(0.45 * effFlash * fade * fade, 0, 0.65);
     if (haloAlpha > 0.01) {
-      drawRectBorderFast(
-        g, rect.x - pad, rect.y - pad, rect.w + pad * 2, rect.h + pad * 2, 1.5,
-        lerpColorHex(c.unlockPulseSteady, c.unlockPulseHalo, effFlash), haloAlpha,
-      );
+      const hx = rect.x - pad;
+      const hy = rect.y - pad;
+      const hw = rect.w + pad * 2;
+      const hh = rect.h + pad * 2;
+      if (
+        Number.isFinite(hx) && Number.isFinite(hy) && Number.isFinite(hw) && Number.isFinite(hh) &&
+        Number.isFinite(hx + hw) && Number.isFinite(hy + hh)
+      ) {
+        drawRectBorderFast(
+          g, hx, hy, hw, hh, 1.5,
+          lerpColorHex(c.unlockPulseSteady, c.unlockPulseHalo, effFlash), haloAlpha,
+        );
+      }
     }
   }
 }
@@ -478,8 +511,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
   // strictly before ANY Pass-2 bright body/arc/hit-flash/bar-fill (0 darkAfterBright, 0 GC, 0 orphan/dup fillStyle).
   let hasAlive = false;
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
     const margin = r + 6;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
@@ -494,8 +527,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
 
   g.fillStyle(0x0b0e14, 1);
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
     const margin = r + 6;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
@@ -505,8 +538,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
 
   let anyShield = false;
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const shieldRatio = clamp01(finiteOr(d.shieldRatio, 0));
     if (!(shieldRatio > 0)) continue;
     const r = clamp(d.radius, 4, 36);
@@ -523,8 +556,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
 
   g.fillStyle(0x0f131a, 0.95);
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
     const margin = r + 6;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
@@ -539,8 +572,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
   if (anyShield) {
     g.fillStyle(0x0f131a, 0.92);
     for (let i = 0; i < count; i += 1) {
-      const d = dummies[i]!;
-      if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+      const d = dummies[i];
+      if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
       const shieldRatio = clamp01(finiteOr(d.shieldRatio, 0));
       if (!(shieldRatio > 0)) continue;
       const r = clamp(d.radius, 4, 36);
@@ -557,8 +590,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
 
   // Pass 2: ALL bright dummy hulls, inner plates, center pips, cyan shield arcs, hit-flash rims/disks, and bar bright fills.
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
     const margin = r + 6;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
@@ -575,8 +608,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
   if (anyShield) {
     g.fillStyle(0x7dd3fc, 0.92);
     for (let i = 0; i < count; i += 1) {
-      const d = dummies[i]!;
-      if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+      const d = dummies[i];
+      if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
       const shieldRatio = clamp01(finiteOr(d.shieldRatio, 0));
       if (!(shieldRatio > 0)) continue;
       const r = clamp(d.radius, 4, 36);
@@ -590,8 +623,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
   let lastHitColor = -1;
   let lastHitAlpha = -1;
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const hitAlpha = clamp01(finiteOr(d.flashAlpha, 0));
     if (!(hitAlpha > 0.01)) continue;
     const r = clamp(d.radius, 4, 36);
@@ -626,8 +659,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
   // Single-batch Pass-2 1px steel-gray trough frame (>= 3.4:1 vs asphalt, >= 4.2:1 vs 0x0f131a trough, >= 3.2:1 below HP fill).
   g.fillStyle(SHOWCASE_BAR_TROUGH_FRAME_HEX, SHOWCASE_BAR_TROUGH_FRAME_ALPHA);
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
     const margin = r + 6;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
@@ -655,8 +688,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
 
   let hpStyled = false;
   for (let i = 0; i < count; i += 1) {
-    const d = dummies[i]!;
-    if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+    const d = dummies[i];
+    if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const hpRatio = clamp01(finiteOr(d.hpRatio, 0));
     if (!(hpRatio > 0)) continue;
     const r = clamp(d.radius, 4, 36);
@@ -677,8 +710,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
   if (anyShield) {
     g.fillStyle(0x7dd3fc, 0.96);
     for (let i = 0; i < count; i += 1) {
-      const d = dummies[i]!;
-      if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
+      const d = dummies[i];
+      if (!d || !d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
       const shieldRatio = clamp01(finiteOr(d.shieldRatio, 0));
       if (!(shieldRatio > 0)) continue;
       const r = clamp(d.radius, 4, 36);
@@ -701,7 +734,7 @@ function drawShowcaseTurretAndMuzzle(
   if (def === null) return;
   const heat = clamp01(finiteOr(state.heatRatio, 0));
   const inRedline = heat >= 0.7;
-  const safeAimAngle = finiteOr(state.aimAngle, -Math.PI * 0.5);
+  const safeAimAngle = clamp(finiteOr(state.aimAngle, -Math.PI * 0.5), SHOWCASE_AIM_MIN_ANGLE, SHOWCASE_AIM_MAX_ANGLE);
   const safeRecoil = clamp(finiteOr(state.recoilPx, 0), 0, 18);
 
   g.fillStyle(0x0b0e14, 1);
@@ -867,7 +900,8 @@ function drawShowcaseRosterStrip(
   }
 }
 
-function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot): boolean {
+function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot | null | undefined): proj is DeliveryProjectileSnapshot {
+  if (!proj) return false;
   if (
     !Number.isFinite(proj.x) || !Number.isFinite(proj.y) ||
     !Number.isFinite(proj.vx) || !Number.isFinite(proj.vy) ||
@@ -879,35 +913,27 @@ function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot): boole
     (proj.targetY !== undefined && (!Number.isFinite(proj.targetY) || proj.targetY < LANE_TOP || proj.targetY > LANE_BOTTOM)) ||
     (proj.blastRadius !== undefined && (!Number.isFinite(proj.blastRadius) || !(proj.blastRadius > 0) || proj.blastRadius > 160))
   ) return false;
-  const isMortar =
-    proj.delivery === 'delayed_mortar' ||
-    (proj.delivery === undefined && proj.weaponId !== undefined && isMortarWeaponId(proj.weaponId));
-  if (isMortar) {
-    const tx = proj.targetX ?? proj.x;
-    const ty = proj.targetY ?? proj.y;
-    const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
-    if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) return false;
-  }
   return true;
 }
 
 function drawShowcaseBurnZone(
   g: GraphicsLike,
-  zone: BurnZoneSnapshot,
+  zone: BurnZoneSnapshot | null | undefined,
   flashVisible: boolean,
   effFlash: number,
   elapsedMs: number,
   reducedMotion: boolean,
   passMode: BurnZonePassMode,
 ): void {
+  if (!zone) return;
   if (
     !Number.isFinite(zone.x) || !Number.isFinite(zone.y) ||
     !Number.isFinite(zone.radius) || !(zone.radius > 0) ||
     !Number.isFinite(zone.remainingTicks) || !(zone.remainingTicks > 0) ||
     !Number.isFinite(zone.maxTicks) || !(zone.maxTicks > 0)
   ) return;
-  if (zone.x <= LANE_LEFT + 2 || zone.x >= LANE_RIGHT - 2 || zone.y <= LANE_TOP + 2 || zone.y >= LANE_BOTTOM - 2) return;
-  const maxR = Math.min(zone.x - LANE_LEFT, LANE_RIGHT - zone.x, zone.y - LANE_TOP, LANE_BOTTOM - zone.y) - 2;
+  if (zone.x <= LANE_INNER_LEFT || zone.x >= LANE_INNER_RIGHT || zone.y <= LANE_INNER_TOP || zone.y >= LANE_INNER_BOTTOM) return;
+  const maxR = Math.min(zone.x - LANE_INNER_LEFT, LANE_INNER_RIGHT - zone.x, zone.y - LANE_INNER_TOP, LANE_INNER_BOTTOM - zone.y);
   if (!(maxR > 1)) return;
   if (zone.radius > maxR) {
     clampedBurnZoneScratch.x = zone.x;
@@ -988,38 +1014,38 @@ export function drawTurretShowcaseModal(
   }
   const burnZoneCount = state.burnZones.length;
   if (burnZoneCount === 1) {
-    drawShowcaseBurnZone(g, state.burnZones[0]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'both');
+    drawShowcaseBurnZone(g, state.burnZones[0], flashVisible, effFlash, elapsedMs, reducedMotion, 'both');
   } else if (burnZoneCount > 1) {
     for (let i = 0; i < burnZoneCount; i += 1) {
-      drawShowcaseBurnZone(g, state.burnZones[i]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'backing');
+      drawShowcaseBurnZone(g, state.burnZones[i], flashVisible, effFlash, elapsedMs, reducedMotion, 'backing');
     }
     for (let i = 0; i < burnZoneCount; i += 1) {
-      drawShowcaseBurnZone(g, state.burnZones[i]!, flashVisible, effFlash, elapsedMs, reducedMotion, 'foreground');
+      drawShowcaseBurnZone(g, state.burnZones[i], flashVisible, effFlash, elapsedMs, reducedMotion, 'foreground');
     }
   }
   drawShowcaseDummies(g, state, effFlash);
   drawShowcaseTurretAndMuzzle(g, state, flashVisible, effFlash);
   const projCount = state.projectiles.length;
   if (projCount === 1) {
-    const proj = state.projectiles[0]!;
+    const proj = state.projectiles[0];
     if (isRenderableShowcaseProjectile(proj)) {
       drawDeliveryProjectile(
-        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'both',
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion, 'both',
       );
     }
   } else if (projCount > 1) {
     for (let i = 0; i < projCount; i += 1) {
-      const proj = state.projectiles[i]!;
+      const proj = state.projectiles[i];
       if (!isRenderableShowcaseProjectile(proj)) continue;
       drawDeliveryProjectile(
-        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'backing',
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion, 'backing',
       );
     }
     for (let i = 0; i < projCount; i += 1) {
-      const proj = state.projectiles[i]!;
+      const proj = state.projectiles[i];
       if (!isRenderableShowcaseProjectile(proj)) continue;
       drawDeliveryProjectile(
-        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'foreground',
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion, 'foreground',
       );
     }
   }
@@ -1029,11 +1055,12 @@ export function drawTurretShowcaseModal(
   let lastFxColor = -1;
   let lastFxAlpha = -1;
   for (let i = 0; i < state.rings.length; i += 1) {
-    const ring = state.rings[i]!;
+    const ring = state.rings[i];
+    if (!ring) continue;
     if (!Number.isFinite(ring.x) || !Number.isFinite(ring.y)) continue;
-    if (ring.x <= LANE_LEFT + 2 || ring.x >= LANE_RIGHT - 2 || ring.y <= LANE_TOP + 2 || ring.y >= LANE_BOTTOM - 2) continue;
+    if (ring.x <= LANE_INNER_LEFT || ring.x >= LANE_INNER_RIGHT || ring.y <= LANE_INNER_TOP || ring.y >= LANE_INNER_BOTTOM) continue;
     const lw = clamp(finiteOr(ring.lineWidth, 2), 1, 8);
-    const maxR = Math.min(ring.x - LANE_LEFT, LANE_RIGHT - ring.x, ring.y - LANE_TOP, LANE_BOTTOM - ring.y) - lw * 0.5;
+    const maxR = Math.min(ring.x - LANE_INNER_LEFT, LANE_INNER_RIGHT - ring.x, ring.y - LANE_INNER_TOP, LANE_INNER_BOTTOM - ring.y) - lw * 0.5;
     const rr = Math.min(finiteOr(ring.radius, 0), maxR);
     const ra = clamp01(finiteOr(ring.alpha, 0)) * ringScale;
     if (!(rr > 0.5) || !(ra > 0.01)) continue;
@@ -1047,11 +1074,12 @@ export function drawTurretShowcaseModal(
   }
   const sparkScale = lerp(0.45, 1.0, effFlash);
   for (let i = 0; i < state.sparks.length; i += 1) {
-    const spark = state.sparks[i]!;
+    const spark = state.sparks[i];
+    if (!spark) continue;
     if (!Number.isFinite(spark.x) || !Number.isFinite(spark.y) || !Number.isFinite(spark.size) || !(spark.size > 0)) continue;
     const sz = clamp(spark.size, 0.5, 16);
     const half = sz * 0.5;
-    if (spark.x - half < LANE_LEFT || spark.x + half > LANE_RIGHT || spark.y - half < LANE_TOP || spark.y + half > LANE_BOTTOM) continue;
+    if (spark.x - half < LANE_INNER_LEFT || spark.x + half > LANE_INNER_RIGHT || spark.y - half < LANE_INNER_TOP || spark.y + half > LANE_INNER_BOTTOM) continue;
     const sa = clamp01(finiteOr(spark.alpha, 0)) * sparkScale;
     if (!(sa > 0.01)) continue;
     const sparkColor = sanitizeColor(spark.color, c.modalBorderUnlock);
@@ -1066,8 +1094,10 @@ export function drawTurretShowcaseModal(
   // 9. 4 normalized stat bars in 2x2 SHOWCASE_STAT_BAR_AREA
   const barCount = Math.min(4, state.statBars.length);
   for (let i = 0; i < barCount; i += 1) {
+    const bar = state.statBars[i];
+    if (!bar) continue;
     const cell = getShowcaseStatBarRect(i);
-    const ratio = clamp01(finiteOr(state.statBars[i]!.ratio, 0));
+    const ratio = clamp01(finiteOr(bar.ratio, 0));
     fillBoxWithBorder(g, cell, c.statCellBg, 0.96, 1, c.statBorder, 1);
     g.fillStyle(c.statTrough, 1);
     g.fillRect(cell.barX, cell.barY, cell.barW, cell.barH);

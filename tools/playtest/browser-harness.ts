@@ -9,6 +9,7 @@ import {
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
+import { TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import {
   DEFENSE_LINE_Y,
@@ -33,7 +34,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const adr = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')?.ruleHook.effects.find(
     (e) => e.kind === 'missing_hp_overdrive',
   );
-  const cap = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
+  const cap = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
     (e) => e.kind === 'charge_release_cadence',
   );
   const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')?.ruleHook.effects.find(
@@ -92,6 +93,26 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
     (e) => e.kind === 'casing_bypass_core',
   );
+  const casingBypassRaw:
+    | { readonly kind: 'casing_bypass_core'; readonly heatPerShotMultiplier?: number }
+    | undefined = casingBypass?.kind === 'casing_bypass_core' ? casingBypass : undefined;
+  const turretIdsSorted = Object.keys(TURRET_BY_ID).sort();
+  const turretBaseHeatPerShot: Record<string, number> = {};
+  const turretBaseFireRate: Record<string, number> = {};
+  const turretBaseCoolRate: Record<string, number> = {};
+  for (let i = 0; i < turretIdsSorted.length; i += 1) {
+    const tid = turretIdsSorted[i] as TurretId | undefined;
+    if (!tid) {
+      continue;
+    }
+    const turret = TURRET_BY_ID[tid];
+    if (!turret) {
+      continue;
+    }
+    turretBaseHeatPerShot[tid] = turret.stats.heatPerShot;
+    turretBaseFireRate[tid] = turret.stats.fireRate;
+    turretBaseCoolRate[tid] = turret.stats.coolPerSec;
+  }
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
   const fullCardCatalog = Array.from(
@@ -197,6 +218,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         : 1.25,
     casingBypassShieldRatio:
       casingBypass?.kind === 'casing_bypass_core' ? casingBypass.shieldBypassRatio : 0.48,
+    casingBypassHeatMult:
+      typeof casingBypassRaw?.heatPerShotMultiplier === 'number' &&
+      Number.isFinite(casingBypassRaw.heatPerShotMultiplier) &&
+      casingBypassRaw.heatPerShotMultiplier > 0
+        ? casingBypassRaw.heatPerShotMultiplier
+        : 1,
     scorchWakeSpeedMult:
       typeof scorchWakeAffix.speedMultiplier === 'number' ? scorchWakeAffix.speedMultiplier : 1.12,
     scorchWakeBreachHeat:
@@ -223,6 +250,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       armorSalvage.maxHealPerTide > 0
         ? armorSalvage.maxHealPerTide
         : 12,
+    turretBaseHeatPerShot,
+    turretBaseFireRate,
+    turretBaseCoolRate,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
@@ -2335,16 +2365,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           endPhaseEnteredWallMs = tBefore;
         }
       }
-      // [R29-D3-1/R29-R2-P1-2/R64-7] Snapshot pre-settlement combat heap once at the frozen pre-end frame
+      // [R29-D3-1/R29-R2-P1-2/R64-7/R73-4] Snapshot pre-settlement combat heap once at the frozen pre-end frame
       // (clamped to <= renderedFrames even if defeat occurs before warmupFrames completes).
       // When warmup-complete already fired and measuredFrames===0 (e.g. warmupFrames===0 frame-1 defeat
       // or first post-warmup frame defeat), advance to renderedFrames (> cfg.warmupFrames) so
       // end-phase-enter carries a distinct monotonic frame > warmup-complete's start baseline.
+      // Gate performance.memory recording on !isWarmupFrame && measuredFrames > 0 so warmup and
+      // zero-measured-frame defeats never leak pre-measured heap into heapTimeline/heapSamplesMb/heapPeakMb.
       endPhaseFrozenFrame =
         warmupPausedDone && measuredFrames === 0 && renderedFrames > cfg.warmupFrames
           ? renderedFrames
           : Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
-      if (preFrameHeapMb !== null) {
+      if (!isWarmupFrame && measuredFrames > 0 && preFrameHeapMb !== null) {
         recordHeapSampleAt(endPhaseFrozenFrame, preFrameHeapMb);
       }
     }
@@ -2500,6 +2532,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       ) {
         steadyBaselinePausedDone = true;
         pausedForScreenshot = 'steady-baseline';
+        cancelScheduledNativeRaf();
         const pauseNow = realPerfNow();
         steadyBaselinePauseStartMs = pauseNow;
         screenshotPauseWindows.push({ start: pauseNow, end: null });
@@ -2550,7 +2583,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
   window.__playtestResume = function playtestResume() {
     const wasFinished = finished;
-    const isSteadyBaselineResume = pausedForScreenshot === 'steady-baseline';
     const last = lastTelemetry;
     const resumeNow = realPerfNow();
     if (pausedForScreenshot === 'warmup-complete') {
@@ -2573,28 +2605,17 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       screenshotPauseStartMs = null;
     }
-    let hostGcPauseDeltaMs = 0;
     if (!wasFinished && steadyBaselinePauseStartMs !== null) {
       if (measuredStartWallMs !== null) {
-        hostGcPauseDeltaMs = Math.max(0, resumeNow - steadyBaselinePauseStartMs);
-        totalHostGcPauseMs += hostGcPauseDeltaMs;
+        totalHostGcPauseMs += Math.max(0, resumeNow - steadyBaselinePauseStartMs);
       }
       steadyBaselinePauseStartMs = null;
     }
-    // [R68-1] Excise host GC pause duration from prevRealRafMs & prevCombatEndWallMs rather than
-    // dropping an inter-frame sample so rafDtMs.count stays === measuredFrames - 1 when
-    // screenshotsEnabled=false while eliminating GC pause time from rafDtMs & combatWallDurationMs.
-    if (isSteadyBaselineResume && !wasFinished) {
-      if (prevRealRafMs !== null) {
-        prevRealRafMs += hostGcPauseDeltaMs;
-      }
-      if (prevCombatEndWallMs !== null) {
-        prevCombatEndWallMs += hostGcPauseDeltaMs;
-      }
-    } else {
-      prevRealRafMs = null;
-      prevCombatEndWallMs = null;
-    }
+    // [R71-3] Always reset prevRealRafMs & prevCombatEndWallMs across every pause boundary
+    // (including steady-baseline host GC) so post-resume timer/vsync jitter never distorts
+    // rafDtMs/combatRafDtMs min/max or leaks resume latency into combatWallDurationMs.
+    prevRealRafMs = null;
+    prevCombatEndWallMs = null;
     if (wasFinished) {
       pausedForScreenshot = 'done';
       cancelScheduledNativeRaf();

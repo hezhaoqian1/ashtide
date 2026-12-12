@@ -17,6 +17,7 @@ import { createContext, runInContext } from 'node:vm';
 import { build as viteBuild, createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { minifyInlineClassicScriptsInHtml } from '../tools/release/html-minify.ts';
+import { decodeBasicHtmlEntities } from '../tools/release/html-scanner.ts';
 import {
   auditBuiltHtml,
   buildGzipCacheFromInventory,
@@ -293,15 +294,31 @@ describe('vite.config.ts build hardening & determinism', () => {
       codeSplitting && !Array.isArray(codeSplitting) && typeof codeSplitting.codeSplitting === 'object'
         ? codeSplitting.codeSplitting.groups
         : undefined;
-    expect(groups?.map((g) => g.name)).toEqual(['phaser-engine', 'game-sim', 'game-render']);
+    expect(groups?.map((g) => g.name)).toEqual([
+      'phaser-engine',
+      'game-audio',
+      'game-data',
+      'game-sim',
+      'game-render',
+      'game-ui',
+    ]);
     const phaserGroup = groups?.[0];
-    const simGroup = groups?.[1];
-    const renderGroup = groups?.[2];
-    expect((phaserGroup?.priority ?? 0) > (simGroup?.priority ?? 0)).toBe(true);
+    const audioGroup = groups?.[1];
+    const dataGroup = groups?.[2];
+    const simGroup = groups?.[3];
+    const renderGroup = groups?.[4];
+    const uiGroup = groups?.[5];
+    expect((phaserGroup?.priority ?? 0) > (audioGroup?.priority ?? 0)).toBe(true);
+    expect((audioGroup?.priority ?? 0) > (dataGroup?.priority ?? 0)).toBe(true);
+    expect((dataGroup?.priority ?? 0) > (simGroup?.priority ?? 0)).toBe(true);
     expect((simGroup?.priority ?? 0) > (renderGroup?.priority ?? 0)).toBe(true);
+    expect((renderGroup?.priority ?? 0) > (uiGroup?.priority ?? 0)).toBe(true);
     expect(phaserGroup?.test instanceof RegExp).toBe(true);
+    expect(audioGroup?.test instanceof RegExp).toBe(true);
+    expect(dataGroup?.test instanceof RegExp).toBe(true);
     expect(simGroup?.test instanceof RegExp).toBe(true);
     expect(renderGroup?.test instanceof RegExp).toBe(true);
+    expect(uiGroup?.test instanceof RegExp).toBe(true);
     if (phaserGroup?.test instanceof RegExp) {
       expect(phaserGroup.test.test('/repo/node_modules/phaser/src/core/Game.js')).toBe(true);
       expect(phaserGroup.test.test('D:\\repo\\node_modules\\eventemitter3\\index.js')).toBe(true);
@@ -332,17 +349,35 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(phaserGroup.test.test('/repo/tools/release/other.js')).toBe(false);
       expect(phaserGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
     }
+    if (audioGroup?.test instanceof RegExp) {
+      expect(audioGroup.test.test('/repo/src/audio/soundEngine.ts')).toBe(true);
+      expect(audioGroup.test.test('D:\\repo\\src\\audio\\musicEngine.ts')).toBe(true);
+      expect(audioGroup.test.test('/repo/src/sim/engine.ts')).toBe(false);
+    }
+    if (dataGroup?.test instanceof RegExp) {
+      expect(dataGroup.test.test('D:\\repo\\src\\data\\cardsExpansion.ts')).toBe(true);
+      expect(dataGroup.test.test('/repo/src/data/enemies.ts')).toBe(true);
+      expect(dataGroup.test.test('/repo/src/sim/engine.ts')).toBe(false);
+    }
     if (simGroup?.test instanceof RegExp) {
       expect(simGroup.test.test('/repo/src/sim/engine.ts')).toBe(true);
-      expect(simGroup.test.test('D:\\repo\\src\\data\\cardsExpansion.ts')).toBe(true);
-      expect(simGroup.test.test('/repo/src/audio/soundEngine.ts')).toBe(true);
       expect(simGroup.test.test('/repo/src/meta/store.ts')).toBe(true);
+      expect(simGroup.test.test('D:\\repo\\src\\data\\cardsExpansion.ts')).toBe(false);
+      expect(simGroup.test.test('/repo/src/audio/soundEngine.ts')).toBe(false);
       expect(simGroup.test.test('/repo/src/render/damageNumbers.ts')).toBe(false);
     }
     if (renderGroup?.test instanceof RegExp) {
       expect(renderGroup.test.test('/repo/src/render/damageNumbers.ts')).toBe(true);
       expect(renderGroup.test.test('D:\\repo\\src\\render\\bossDeathFx.ts')).toBe(true);
       expect(renderGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
+    }
+    if (uiGroup?.test instanceof RegExp) {
+      expect(uiGroup.test.test('/repo/src/game/hudOverlay.ts')).toBe(true);
+      expect(uiGroup.test.test('D:\\repo\\src\\game\\AshtideSceneHelper.ts')).toBe(true);
+      expect(uiGroup.test.test('/repo/src/game/sub/panel.ts')).toBe(true);
+      expect(uiGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
+      expect(uiGroup.test.test('D:\\repo\\src\\game\\AshtideScene.ts?import')).toBe(false);
+      expect(uiGroup.test.test('/repo/src/main.ts')).toBe(false);
     }
 
     const tags1 = invokeMetaPluginTags(cfg1.plugins);
@@ -1026,6 +1061,19 @@ describe('vite.config.ts build hardening & determinism', () => {
       await invokeResolve(
         './other-helper.cjs',
         resolve(customRoot, 'tools/release/phaser-slim-value-to-color.cjs'),
+      ),
+    ).toBeNull();
+    // [Audit R87 P2 #8] Bare 'phaser/src/...' specifiers MUST be intercepted even when imported outside node_modules/phaser/src/
+    expect(
+      await invokeResolve(
+        'phaser/src/display/color/Color.js',
+        resolve(customRoot, 'tools/release/phaser-slim.js'),
+      ),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-color.cjs'));
+    expect(
+      await invokeResolve(
+        'phaser/src/geom/rectangle/Contains.js',
+        resolve(customRoot, 'tools/release/phaser-slim.js'),
       ),
     ).toBeNull();
     // [Audit R84 P1 #2] Relative index imports ('./index', './', '../') inside intercepted dirs MUST be caught
@@ -2231,8 +2279,17 @@ describe('vite.config.ts build hardening & determinism', () => {
     c.setGLTo(0.5, 1.5, -0.25, 0.5);
     expect([c.r, c.g, c.b, c.a]).toEqual([127, 255, 63, 127]);
     expect([c.redGL, c.greenGL, c.blueGL, c.alphaGL]).toEqual([0.5, 1, 0.25, 0.5]);
-    c.red = 400;
-    expect([c.r, c.redGL]).toEqual([255, 1]);
+    // [Audit R89 P3 #1] Out-of-range red/green/blue/alpha setters match stock Phaser 3.90 Color.js:
+    // channel byte is clamped to 255, while gl[i] = Math.floor(Math.abs(value)) / 255 (unclamped).
+    c.red = 510;
+    expect([c.r, c.redGL]).toEqual([255, 2]);
+    c.green = 510;
+    expect([c.g, c.greenGL]).toEqual([255, 2]);
+    c.blue = 510;
+    expect([c.b, c.blueGL]).toEqual([255, 2]);
+    c.alpha = 510;
+    expect([c.a, c.alphaGL]).toEqual([255, 2]);
+    c.alpha = 127;
     c.setFromRGB({ r: 10, g: 20, b: 30 });
     expect([c.r, c.g, c.b, c.a]).toEqual([10, 20, 30, 127]);
     c.setFromRGB({ r: 1, g: 2, b: 3, a: 64 });
@@ -2420,10 +2477,40 @@ describe('vite.config.ts build hardening & determinism', () => {
       '    window.__BOOT_SUM__ = firstValue + secondValue;',
       '  })();',
       '</script>',
-      '<script type="text/javascript; charset=utf-8">',
+      '<script type="text/javascript">',
       '  var greetingMessage = "hello";',
       '  window.__BOOT_MSG__ = greetingMessage;',
       '</script>',
+      '<script type="text&#47;javascript">',
+      '  var decodedTypeVal = 20 + 22;',
+      '  window.__BOOT_DECODED_TYPE__ = decodedTypeVal;',
+      '</script>',
+      '<script type="text/javascript; template=1">{{not-js-data-block}}</script>',
+      '<script type="text/javascript; charset=utf-8">{{not-js-param-block}}</script>',
+      '<script type="&#160;">{{not-js-nbsp-block}}</script>',
+      '<script type="&#11;text/javascript">{{not-js-vt-block}}</script>',
+      '<script type=" ">{{not-js-ascii-ws-block}}</script>',
+      '<script language="glsl">void main() { gl_FragColor = vec4(1.0); }</script>',
+      '<script language="vbscript">Dim x : x = 1</script>',
+      '<script language="text/javascript">{{not-js-lang-mime}}</script>',
+      '<script language="  javascript">{{not-js-lang-leading-ws}}</script>',
+      '<script language="javascript  ">',
+      '  var langOkVal = 5 + 6;',
+      '  window.__BOOT_LANG_OK__ = langOkVal;',
+      '</script>',
+      '<script type="" language="glsl">',
+      '  var emptyTypeWinsVal = 7 + 8;',
+      '  window.__BOOT_EMPTY_TYPE_WINS__ = emptyTypeWinsVal;',
+      '</script>',
+      '<script language="">',
+      '  var emptyLangVal = 9 + 1;',
+      '  window.__BOOT_EMPTY_LANG__ = emptyLangVal;',
+      '</script>',
+      '<select><svg><script>',
+      '  var selectScriptVal = 1 + 2;',
+      '  window.__BOOT_SELECT_SCRIPT__ = selectScriptVal;',
+      '</script></svg></select>',
+      '<a><svg><foreignObject><a></a></foreignObject></svg><svg><g></a><script>var keepAfterEvictedA = 1 + 2;</script></svg>',
       '</body></html>',
     ].join('\n');
 
@@ -2438,18 +2525,43 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(minified).toContain('/* <script>const insideStyle = 1;</script> */');
     expect(minified).toContain('<title><script>const insideTitle = 1;</script></title>');
     expect(minified).toContain('<textarea><script>const insideTextarea = 1;</script></textarea>');
+    // [Audit R86 P2 #8] WHATWG §4.12.1.1: MIME parameters make <script type="...; ..."> a non-executable data block
+    expect(minified).toContain('<script type="text/javascript; template=1">{{not-js-data-block}}</script>');
+    expect(minified).toContain('<script type="text/javascript; charset=utf-8">{{not-js-param-block}}</script>');
+    // [Audit R87 P2 #7] WHATWG §4.12.1.1 strips ONLY ASCII whitespace, NOT NBSP (U+00A0) or VT (U+000B)
+    expect(minified).toContain('<script type="&#160;">{{not-js-nbsp-block}}</script>');
+    expect(minified).toContain('<script type="&#11;text/javascript">{{not-js-vt-block}}</script>');
+    // [Audit R88 P2 #7] WHATWG §4.12.1.1: non-empty whitespace-only type=" " is an inert data block
+    expect(minified).toContain('<script type=" ">{{not-js-ascii-ws-block}}</script>');
+    // [Audit R89 P1 #2] WHATWG §4.12.1.1: non-JS language attributes remain inert and MUST NOT crash OXC
+    expect(minified).toContain('<script language="glsl">void main() { gl_FragColor = vec4(1.0); }</script>');
+    expect(minified).toContain('<script language="vbscript">Dim x : x = 1</script>');
+    expect(minified).toContain('<script language="text/javascript">{{not-js-lang-mime}}</script>');
+    expect(minified).toContain('<script language="  javascript">{{not-js-lang-leading-ws}}</script>');
+    // [Audit R89 P2 #4] Inner <a> inside <foreignObject> evicts outer <a>; </a> inside <svg><g> stays foreign
+    expect(minified).toContain('<script>var keepAfterEvictedA = 1 + 2;</script></svg>');
 
     // Minified classic scripts (outside comments/raw-text elements) must still execute identically
     const ctx: Record<string, unknown> = {};
     ctx.window = ctx;
     const afterTextarea = minified.slice(minified.indexOf('</textarea>') + '</textarea>'.length);
-    const execMatches = [...afterTextarea.matchAll(/<script(?:\s+type="text\/javascript[^"]*")?>([\s\S]*?)<\/script>/g)];
-    expect(execMatches).toHaveLength(2);
+    const execMatches = [
+      ...afterTextarea.matchAll(
+        /<script(?:\s+(?:type="(?:text(?:\/|&#47;)javascript|)"|language="(?:javascript  |)"|language="glsl"))*>([\s\S]*?)<\/script>/g,
+      ),
+    ].filter((m) => !m[0].includes('keepAfterEvictedA') && !m[0].includes('void main'));
+    expect(execMatches).toHaveLength(7);
     for (const m of execMatches) {
+      expect(m[1]!).not.toContain('\n');
       runInContext(m[1]!, createContext(ctx));
     }
     expect(ctx.__BOOT_SUM__).toBe(30);
     expect(ctx.__BOOT_MSG__).toBe('hello');
+    expect(ctx.__BOOT_DECODED_TYPE__).toBe(42);
+    expect(ctx.__BOOT_LANG_OK__).toBe(11);
+    expect(ctx.__BOOT_EMPTY_TYPE_WINS__).toBe(15);
+    expect(ctx.__BOOT_EMPTY_LANG__).toBe(10);
+    expect(ctx.__BOOT_SELECT_SCRIPT__).toBe(3);
 
     // [Audit R55 P1 #1] HTML5 script data escaped / double-escaped states (<!-- <script> ... </script> -->)
     const doubleEscapedCommentHtml = [
@@ -2687,6 +2799,127 @@ describe('vite.config.ts build hardening & determinism', () => {
     ]) {
       expect(minifyInlineClassicScriptsInHtml(unclosedEofHtml)).toBe(unclosedEofHtml);
     }
+
+    // [Audit R73 P1-1 & P2-1] WHATWG HTML5 §13.2.6.5 breakout start tags (<div>, <font color>) exit foreign content
+    // (while <font> without color/face/size stays foreign), and <math><mi><mglyph></math> unwinds back to HTML mode
+    // while <svg><foreignObject><div><math></svg></div></foreignObject> preserves the outer <svg> barrier.
+    const r73ForeignUnwindHtml = [
+      '<svg><font><script>if (fA &lt; fB) { keepPlainFont(); }</script></font></svg>',
+      '<svg><foreignObject><div><math></svg></div></foreignObject><script>if (barA &lt; barB) { keepBarrier(); }</script></svg>',
+      '<math><mi><mglyph></math>',
+      '<script>',
+      '  var afterMglyphClose = 6 + 7;',
+      '  window.__AFTER_MGLYPH__ = afterMglyphClose;',
+      '</script>',
+    ].join('\n');
+    const minR73 = minifyInlineClassicScriptsInHtml(r73ForeignUnwindHtml);
+    expect(minR73).toContain('<script>if (fA &lt; fB) { keepPlainFont(); }</script>');
+    expect(minR73).toContain('<script>if (barA &lt; barB) { keepBarrier(); }</script>');
+    const afterMglyphMatch = /<\/math>\s*<script>([\s\S]*?)<\/script>$/.exec(minR73);
+    expect(afterMglyphMatch).not.toBeNull();
+    expect(afterMglyphMatch![1]!).not.toContain('\n');
+    const mglyphCtx: Record<string, unknown> = {};
+    mglyphCtx.window = mglyphCtx;
+    runInContext(afterMglyphMatch![1]!, createContext(mglyphCtx));
+    expect(mglyphCtx.__AFTER_MGLYPH__).toBe(13);
+
+    const svgBreakoutMinifyHtml = [
+      '<svg><div><script>',
+      '  var afterSvgDivBreakout = 10 + 11;',
+      '  window.__SVG_BREAKOUT__ = afterSvgDivBreakout;',
+      '</script></div>',
+    ].join('\n');
+    const minSvgBreakout = minifyInlineClassicScriptsInHtml(svgBreakoutMinifyHtml);
+    const svgBreakoutMatch = /<script>([\s\S]*?)<\/script>/.exec(minSvgBreakout);
+    expect(svgBreakoutMatch).not.toBeNull();
+    expect(svgBreakoutMatch![1]!).not.toContain('\n');
+    const svgBreakoutCtx: Record<string, unknown> = {};
+    svgBreakoutCtx.window = svgBreakoutCtx;
+    runInContext(svgBreakoutMatch![1]!, createContext(svgBreakoutCtx));
+    expect(svgBreakoutCtx.__SVG_BREAKOUT__).toBe(21);
+
+    // [Audit R74 P1-2, P1-3 & P2-2] Non-vacuous breakout (<font color|face|size>, </p>, </br>) and
+    // integration-point unwinding (<math><mi></math>, <svg><title|desc|foreignObject></svg>,
+    // <math><annotation-xml encoding="text/html"></math>, closed <div></div>, void <br>) vs barriers
+    for (const [label, prefix] of [
+      ['font-color', '<svg><font color="red">'],
+      ['font-face', '<svg><font face="sans">'],
+      ['font-size', '<svg><font size="3">'],
+      ['close-p', '<svg></p>'],
+      ['close-br', '<svg></br>'],
+      ['math-mi-end', '<math><mi></math>'],
+      ['svg-title-end', '<svg><title></svg>'],
+      ['svg-desc-end', '<svg><desc></svg>'],
+      ['svg-fo-end', '<svg><foreignObject></svg>'],
+      ['math-ann-end', '<math><annotation-xml encoding="text/html"></math>'],
+      ['fo-closed-div', '<svg><foreignObject><div></div><math></svg>'],
+      ['fo-void-br', '<svg><foreignObject><br><math></svg>'],
+    ] as const) {
+      const htmlCase = `${prefix}<script>\n  var r74Val = 20 + 22;\n  window.__R74_OK__ = r74Val;\n</script>`;
+      const outCase = minifyInlineClassicScriptsInHtml(htmlCase);
+      const scriptMatch = /<script>([\s\S]*?)<\/script>$/.exec(outCase);
+      expect(scriptMatch, `${label}: expected minified script`).not.toBeNull();
+      expect(scriptMatch![1]!, `${label}: script was not minified at depth 0`).not.toContain('\n');
+      const ctx: Record<string, unknown> = {};
+      ctx.window = ctx;
+      runInContext(scriptMatch![1]!, createContext(ctx));
+      expect(ctx.__R74_OK__, `${label}: executed result mismatch`).toBe(42);
+    }
+
+    // Breakout inside <svg><foreignObject><svg><div> stops at foreignObject (depth 2, not depth 0),
+    // non-void <div/> in HTML integration mode remains open so outer </svg> does not unwind,
+    // and integration-point scope barrier (<desc>) blocks </div> delegation so </svg> stays inside <svg>.
+    const innerForeignBreakoutHtml =
+      '<svg><foreignObject><svg><div><script>\n  var stayAtDepth2 = 1 + 2;\n</script></div></foreignObject></svg>';
+    expect(minifyInlineClassicScriptsInHtml(innerForeignBreakoutHtml)).toBe(innerForeignBreakoutHtml);
+    const nonVoidSelfClosingDivBarrierHtml =
+      '<svg><foreignObject><div/><math></svg><script>if (x &lt; y) { keepNonVoidBarrier(); }</script></svg>';
+    expect(minifyInlineClassicScriptsInHtml(nonVoidSelfClosingDivBarrierHtml)).toBe(
+      nonVoidSelfClosingDivBarrierHtml,
+    );
+    const descScopeBarrierMinifyHtml =
+      '<svg><foreignObject><div><svg><desc></div></svg><script>\n  var stayBehindDesc = 1 + 2;\n</script></svg>';
+    expect(minifyInlineClassicScriptsInHtml(descScopeBarrierMinifyHtml)).toBe(
+      descScopeBarrierMinifyHtml,
+    );
+
+    // [Audit R86 P1 #1] WHATWG §13.2.6.5: </p> and </br> in foreign content stop at integration points
+    // (never over-popping enclosing <svg>/<math>), while non-integration foreign nodes DO break out to depth 0.
+    for (const [label, htmlCase] of [
+      ['fo-bare-close-p', '<svg><foreignObject></p></foreignObject><script>if (a &lt; b) { keepFo(); }</script></svg>'],
+      ['fo-inner-svg-close-p', '<svg><foreignObject><svg></p></foreignObject><script>if (a &lt; b) { keepInnerSvg(); }</script></svg>'],
+      ['svg-title-close-p', '<svg><title></p></title><script>if (a &lt; b) { keepTitle(); }</script></svg>'],
+      ['svg-desc-close-br', '<svg><desc></br></desc><script>if (a &lt; b) { keepDesc(); }</script></svg>'],
+      ['math-mi-close-p', '<math><mi></p></mi><script>if (a &lt; b) { keepMi(); }</script></math>'],
+    ] as const) {
+      expect(minifyInlineClassicScriptsInHtml(htmlCase), `${label}: must stay foreign & preserve &lt;`).toBe(htmlCase);
+    }
+    const nonIpBreakoutHtml =
+      '<svg><g></p></g><script>\n  var r86NonIpVal = 30 + 12;\n  window.__R86_NON_IP__ = r86NonIpVal;\n</script>';
+    const minNonIp = minifyInlineClassicScriptsInHtml(nonIpBreakoutHtml);
+    const nonIpMatch = /<script>([\s\S]*?)<\/script>$/.exec(minNonIp);
+    expect(nonIpMatch).not.toBeNull();
+    expect(nonIpMatch![1]!).not.toContain('\n');
+    const nonIpCtx: Record<string, unknown> = {};
+    nonIpCtx.window = nonIpCtx;
+    runInContext(nonIpMatch![1]!, createContext(nonIpCtx));
+    expect(nonIpCtx.__R86_NON_IP__).toBe(42);
+
+    // [Audit R87 P0 #1] Top-level HTML <div><svg></div> MUST unwind <svg> back to foreignDepth 0
+    const topDivUnwindSvgHtml =
+      '<div><svg></div><script>\n  var p0TopDivVal = 20 + 22;\n  window.__P0_TOP_DIV__ = p0TopDivVal;\n</script>';
+    const minTopDivUnwind = minifyInlineClassicScriptsInHtml(topDivUnwindSvgHtml);
+    const topDivMatch = /<script>([\s\S]*?)<\/script>$/.exec(minTopDivUnwind);
+    expect(topDivMatch).not.toBeNull();
+    expect(topDivMatch![1]!).not.toContain('\n');
+    const topDivCtx: Record<string, unknown> = {};
+    topDivCtx.window = topDivCtx;
+    runInContext(topDivMatch![1]!, createContext(topDivCtx));
+    expect(topDivCtx.__P0_TOP_DIV__).toBe(42);
+
+    // [Audit R88 P1 #1] </form> outside <template> removes ONLY <form> without unwinding <svg>
+    const formKeepSvgHtml = '<form><svg></form><script>if (a &lt; b) { ok(); }</script></svg>';
+    expect(minifyInlineClassicScriptsInHtml(formKeepSvgHtml)).toBe(formKeepSvgHtml);
 
     // [Audit R57 P1-1] Classic-script grammar (module: false) preserves top-level var/function globals
     const classicGlobalsHtml = [
@@ -4054,14 +4287,14 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         }).some((e) => e.includes('Conflicting duplicate')),
       ).toBe(true);
 
-      // 9m. [Audit R65 P1/P2] Bare quotes in end tags (</div '>, </script ">, </title '>), leading '='
-      //     attribute names (<div ==">">), foreign <meta> isolation, <svg><script/>/<math><title/>, and
-      //     unclosed <script> at EOF must never blind auditBuiltHtml or extractBuiltHtmlMetaTags
+      // 9m. [Audit R65 P1/P2 & R73] Bare quotes in end tags (</div '>, </script ">, </title '>), leading '='
+      //     attribute names (<div ==">">), <svg><script/>/<math><title/>, and unclosed <script> at EOF must
+      //     never blind auditBuiltHtml or extractBuiltHtmlMetaTags
       writeFileSync(
         join(distDir, 'index.html'),
         [
           '<!doctype html><html><head>',
-          '<svg><meta name="ashtide-version" content="v9.9.9-svg-only" /><script/></svg>',
+          '<svg><script/><style/></svg>',
           '<math><title/></math>',
           '</head><body>',
           '<div></div \'><div =="><script src=\'/assets/inside-eq-attr.js\'></script>"><div =src="/assets/not-a-src.js"></div><script type="module" src="/assets/after-bare-div.js"></script>',
@@ -4097,6 +4330,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         expect(extractBuiltHtmlMetaTags(distDir).version).toBeUndefined();
       }
 
+      // 9n. [Audit R73 & R74 P1-1..P2-2] Foreign-content inline <script>/<style> (incl. nested/cross-nested,
+      //     child/unmatched tags, bare '<', CDATA vs entities, &apos;/numeric refs) + non-vacuous breakout &
+      //     integration-point unwinding tests (using HTML-vs-foreign differentiating `<script>var s="<!--";</script>`)
       writeFileSync(
         join(distDir, 'index.html'),
         [
@@ -4105,14 +4341,60 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
           '<meta name="ashtide-commit" content="00d4db5" />',
           '<meta name="ashtide-build-epoch" content="2026-12-07T00:00:00.000Z" />',
           '</head><body>',
-          '<svg><meta name="ashtide-version" content="v9.9.9-svg-spoof" /><script/></svg>',
-          '<math><title/></math>',
-          '<meta name="ashtide-version" content="v8.8.8-conflict" />',
+          '<svg><meta name="ashtide-version" content="v9.9.9-svg-breakout-conflict" />',
+          '<svg><style>@import "/assets/svg-inline-leak.css"; rect{background:url("/assets/svg-inline-bg.png")}</style><script>import("/assets/svg-inline-leak.js");</script><script><![CDATA[ import("/assets/svg-cdata-leak.js"); ]]></script><script>import(&quot;/assets/svg-entity-leak.js&quot;);</script></svg>',
+          '<svg><script><desc>x</desc>import("/assets/r74-after-desc.js");</script></svg>',
+          '<svg><script><svg></svg>import("/assets/r74-after-inner-svg.js");</script></svg>',
+          '<svg><style><desc>x</desc>@import "/assets/r74-after-desc.css";</style></svg>',
+          '<svg><style><script>import("/assets/r74-script-in-style.js");</script>@import "/assets/r74-outer-style.css";</style></svg>',
+          '<svg><script><style>@import "/assets/r74-style-in-script.css";</style>import("/assets/r74-outer-script.js");</script></svg>',
+          '<svg><script><script>var a=1;</script>import("/assets/r74-after-nested-script.js");</script></svg>',
+          '<svg><script>import(<g/>"/assets/r74-child-tag-split.js");</script></svg>',
+          '<svg><script>import(</g>"/assets/r74-unmatched-close-split.js");</script></svg>',
+          '<svg><style>body{background:url(<g/>"/assets/r74-style-tag-split.png")}</style></svg>',
+          '<svg><script>var x = 1 < 2; import("/assets/r74-bare-lt.js");</script></svg>',
+          '<svg><script>import(&apos;/assets/r74-apos.js&apos;);</script></svg>',
+          '<svg><script>import(&#34;/assets/r74-dec.js&#34;);</script></svg>',
+          '<svg><script>import("&#47;assets/r74-slash.js");</script></svg>',
+          '<svg><style>@import &#x22;/assets/r74-hex.css&#x22;;</style></svg>',
+          '<svg><script><![CDATA[ import( ]]>&quot;/assets/r74-mixed-cdata.js&quot;);</script></svg>',
+          '<svg><foreignObject><div><svg><script>import("/assets/r74-div-closes-inner-svg-script.js");</div></foreignObject></svg>',
           '<script type="module" src="./assets/index-abc.js"></script>',
           '</body></html>',
         ].join('\n'),
         'utf8',
       );
+      const r73AuditErrors = auditBuiltHtml(distDir);
+      for (const expectedLeak of [
+        '/assets/svg-inline-leak.css',
+        '/assets/svg-inline-bg.png',
+        '/assets/svg-inline-leak.js',
+        '/assets/svg-cdata-leak.js',
+        '/assets/svg-entity-leak.js',
+        '/assets/r74-after-desc.js',
+        '/assets/r74-after-inner-svg.js',
+        '/assets/r74-after-desc.css',
+        '/assets/r74-script-in-style.js',
+        '/assets/r74-outer-style.css',
+        '/assets/r74-style-in-script.css',
+        '/assets/r74-outer-script.js',
+        '/assets/r74-after-nested-script.js',
+        '/assets/r74-child-tag-split.js',
+        '/assets/r74-unmatched-close-split.js',
+        '/assets/r74-style-tag-split.png',
+        '/assets/r74-bare-lt.js',
+        '/assets/r74-apos.js',
+        '/assets/r74-dec.js',
+        '/assets/r74-slash.js',
+        '/assets/r74-hex.css',
+        '/assets/r74-mixed-cdata.js',
+        '/assets/r74-div-closes-inner-svg-script.js',
+      ]) {
+        expect(
+          r73AuditErrors.some((e) => e.includes(expectedLeak)),
+          `expected auditBuiltHtml to detect ${expectedLeak}`,
+        ).toBe(true);
+      }
       expect(
         validateHtmlIdentityMeta(distDir, {
           versionTag: 'v0.1.0+00d4db5',
@@ -4120,6 +4402,720 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
           buildDateIso: '2026-12-07T00:00:00.000Z',
         }).some((e) => e.includes('Conflicting duplicate')),
       ).toBe(true);
+
+      // Isolated HTML-vs-foreign differentiating breakout & unwinding probes:
+      // In foreign mode `<script>var s = "<!--";</script>` starts an HTML comment that swallows the
+      // following `<script src="/assets/...">` to EOF; only proper HTML breakout/unwinding detects it.
+      for (const [probeName, bodySnippet, expectedLeak] of [
+        [
+          'svg-div-breakout',
+          '<svg><div><script>var s = "<!--";</script><script src="/assets/r74-svg-div.js"></script>',
+          '/assets/r74-svg-div.js',
+        ],
+        [
+          'svg-font-color-breakout',
+          '<svg><font color="red"><script>var s = "<!--";</script><script src="/assets/r74-svg-font-color.js"></script>',
+          '/assets/r74-svg-font-color.js',
+        ],
+        [
+          'svg-font-face-breakout',
+          '<svg><font face="sans"><script>var s = "<!--";</script><script src="/assets/r74-svg-font-face.js"></script>',
+          '/assets/r74-svg-font-face.js',
+        ],
+        [
+          'svg-font-size-breakout',
+          '<svg><font size="3"><script>var s = "<!--";</script><script src="/assets/r74-svg-font-size.js"></script>',
+          '/assets/r74-svg-font-size.js',
+        ],
+        [
+          'svg-close-p-breakout',
+          '<svg></p><script>var s = "<!--";</script><script src="/assets/r74-svg-close-p.js"></script>',
+          '/assets/r74-svg-close-p.js',
+        ],
+        [
+          'svg-close-br-breakout',
+          '<svg></br><script>var s = "<!--";</script><script src="/assets/r74-svg-close-br.js"></script>',
+          '/assets/r74-svg-close-br.js',
+        ],
+        [
+          'math-mi-mglyph-end',
+          '<math><mi><mglyph></math><script>var s = "<!--";</script><script src="/assets/r74-after-mglyph.js"></script>',
+          '/assets/r74-after-mglyph.js',
+        ],
+        [
+          'math-mi-direct-end',
+          '<math><mi></math><mglyph><script>var s = "<!--";</script><script src="/assets/r74-after-math-mi.js"></script>',
+          '/assets/r74-after-math-mi.js',
+        ],
+        [
+          'svg-title-direct-end',
+          '<svg><title></svg></title><script>var s = "<!--";</script><script src="/assets/r74-after-svg-title.js"></script>',
+          '/assets/r74-after-svg-title.js',
+        ],
+        [
+          'svg-desc-direct-end',
+          '<svg><desc></svg></desc><script>var s = "<!--";</script><script src="/assets/r74-after-svg-desc.js"></script>',
+          '/assets/r74-after-svg-desc.js',
+        ],
+        [
+          'svg-fo-direct-end',
+          '<svg><foreignObject></svg></foreignObject><script>var s = "<!--";</script><script src="/assets/r74-after-svg-fo.js"></script>',
+          '/assets/r74-after-svg-fo.js',
+        ],
+        [
+          'math-ann-direct-end',
+          '<math><annotation-xml encoding="text/html"></math><mglyph><script>var s = "<!--";</script><script src="/assets/r74-after-math-ann.js"></script>',
+          '/assets/r74-after-math-ann.js',
+        ],
+        [
+          'fo-closed-div-end',
+          '<svg><foreignObject><div></div><math></svg><script>var s = "<!--";</script><script src="/assets/r74-after-closed-div.js"></script>',
+          '/assets/r74-after-closed-div.js',
+        ],
+        [
+          'fo-void-br-end',
+          '<svg><foreignObject><br><math></svg><script>var s = "<!--";</script><script src="/assets/r74-after-void-br.js"></script>',
+          '/assets/r74-after-void-br.js',
+        ],
+        [
+          'fo-p-breakout-reprocess-end',
+          '<svg><foreignObject><p><svg></p><math></svg><script>var s = "<!--";</script><script src="/assets/r74-after-fo-p-breakout.js"></script>',
+          '/assets/r74-after-fo-p-breakout.js',
+        ],
+        // [Audit R86 P1 #1] WHATWG §13.2.6.5: </p> and </br> stop at integration points (staying foreign),
+        // while non-integration foreign nodes break out to HTML mode
+        [
+          'r86-fo-bare-close-p-stays-foreign',
+          '<svg><foreignObject></p></foreignObject><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r86-fo-close-p.js");</script></svg>',
+          '/assets/r86-fo-close-p.js',
+        ],
+        [
+          'r86-fo-inner-svg-close-p-stays-foreign',
+          '<svg><foreignObject><svg></p></foreignObject><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r86-fo-inner-svg-close-p.js");</script></svg>',
+          '/assets/r86-fo-inner-svg-close-p.js',
+        ],
+        [
+          'r86-svg-title-close-p-stays-foreign',
+          '<svg><title></p></title><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r86-title-close-p.js");</script></svg>',
+          '/assets/r86-title-close-p.js',
+        ],
+        [
+          'r86-svg-desc-close-br-stays-foreign',
+          '<svg><desc></br></desc><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r86-desc-close-br.js");</script></svg>',
+          '/assets/r86-desc-close-br.js',
+        ],
+        [
+          'r86-non-ip-close-p-breaks-out',
+          '<svg><g></p></g><script>var s = "<!--";</script><script src="/assets/r86-non-ip-close-p.js"></script>',
+          '/assets/r86-non-ip-close-p.js',
+        ],
+        // [Audit R86 P1 #2] CDATA directly inside foreign integration points (ns !== 'html')
+        [
+          'r86-cdata-on-integration-point',
+          '<svg><foreignObject><![CDATA[ > <plaintext> ]]></foreignObject></svg><script src="/assets/r86-cdata-fo-bypass.js"></script>',
+          '/assets/r86-cdata-fo-bypass.js',
+        ],
+        // [Audit R86 P1 #3] Adoption Agency Algorithm preserves intervening formatting elements before furthestBlock & handles >3 limit
+        [
+          'r86-aaa-intervening-formatting',
+          '<svg><foreignObject><b><i><div></b></div><math></svg><plaintext></math><script src="/assets/r86-aaa-bypass.js"></script>',
+          '/assets/r86-aaa-bypass.js',
+        ],
+        [
+          'r86-aaa-inner-limit-removal',
+          '<svg><foreignObject><b><u><i><em><s><div></b></div></s></em></i><math></svg><script>var s = "<!--";</script><script src="/assets/r86-aaa-limit-real.js"></script>',
+          '/assets/r86-aaa-limit-real.js',
+        ],
+        // [Audit R87 P0 #1] Top-level <div><svg></div> unwinds <svg> back to HTML mode
+        [
+          'r87-p0-top-div-unwinds-svg',
+          '<div><svg></div><script><![CDATA[ </script><script src="/assets/p0-top-div-bypass.js"></script> ]]></script></svg>',
+          '/assets/p0-top-div-bypass.js',
+        ],
+        // [Audit R87 P1 #2] Table-clearing helpers pop foreign nodes too until HTML table/tbody/tr
+        [
+          'r87-p1-table-clear-across-foreign',
+          '<svg><foreignObject><table><tr><td><svg><foreignObject><tr></tr></foreignObject><script><![CDATA[ </script><script src="/assets/p1-table-clear-bypass.js"></script> ]]></script></svg>',
+          '/assets/p1-table-clear-bypass.js',
+        ],
+        // [Audit R87 P1 #3] AFE reconstruction on character tokens & void HTML elements (<br>)
+        [
+          'r87-p1-afe-reconstruct-on-text',
+          '<svg><foreignObject><p><b></p>x</foreignObject><script><![CDATA[ </script><script src="/assets/p1-afe-text-bypass.js"></script> ]]></script></svg>',
+          '/assets/p1-afe-text-bypass.js',
+        ],
+        [
+          'r87-p1-afe-reconstruct-on-void-br',
+          '<svg><foreignObject><p><b></p><br></foreignObject><script><![CDATA[ </script><script src="/assets/p1-afe-br-bypass.js"></script> ]]></script></svg>',
+          '/assets/p1-afe-br-bypass.js',
+        ],
+        // [Audit R87 P1 #4] Table <col> and <colgroup> auto-closing
+        [
+          'r87-p1-table-col-closes-cell',
+          '<svg><foreignObject><table><tr><td><col><svg></td><script><![CDATA[ var s = "</script>"; ]]>import("/assets/p1-col-bypass.js");</script></svg>',
+          '/assets/p1-col-bypass.js',
+        ],
+        [
+          'r87-p1-table-colgroup-closed-by-svg',
+          '<svg><foreignObject><table><colgroup><svg></colgroup><script><![CDATA[ var s = "</script>"; ]]>import("/assets/p1-colgroup-bypass.js");</script></svg>',
+          '/assets/p1-colgroup-bypass.js',
+        ],
+        // [Audit R87 P1 #5] Nested <form> inside <template> is permitted and pushed onto open stack
+        [
+          'r87-p1-nested-form-inside-template',
+          '<svg><foreignObject><template><form><form><svg></form><svg></form><script><![CDATA[ </script></template><script src="/assets/p1-form-template-bypass.js"></script> ]]></script></foreignObject></svg>',
+          '/assets/p1-form-template-bypass.js',
+        ],
+        // [Audit R87 P2 #9] CSS-string-aware comment stripping in <style> and inline style="..."
+        [
+          'r87-p2-css-string-comment-style-tag',
+          '<style>.a{content:"/*"} .b{background:url("/assets/p2-css-string-bypass.png")} .c{content:"*/"}</style>',
+          '/assets/p2-css-string-bypass.png',
+        ],
+        [
+          'r87-p2-css-string-comment-inline-attr',
+          '<div style="content:\'/*\';background:url(\'/assets/p2-inline-css-string-bypass.png\');content:\'*/\'"></div>',
+          '/assets/p2-inline-css-string-bypass.png',
+        ],
+        // [Audit R88 P1 #1] </form> outside <template> removes only <form>, preserving <div>/<svg> children
+        [
+          'r88-p1-close-form-preserves-div',
+          '<form><div></form><svg></div><script><![CDATA[ </script><script src="/assets/r88-form-div-bypass.js"></script> ]]></script></svg>',
+          '/assets/r88-form-div-bypass.js',
+        ],
+        [
+          'r88-p1-close-form-preserves-svg',
+          '<form><svg></form><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r88-form-svg-bypass.js");</script></svg>',
+          '/assets/r88-form-svg-bypass.js',
+        ],
+        // [Audit R88 P1 #2] <keygen> and HTML <image> reconstruct AFE
+        [
+          'r88-p1-afe-reconstruct-keygen',
+          '<svg><foreignObject><p><b></p><keygen></foreignObject><script><![CDATA[ </script><script src="/assets/r88-afe-keygen.js"></script> ]]></script></svg>',
+          '/assets/r88-afe-keygen.js',
+        ],
+        [
+          'r88-p1-afe-reconstruct-html-image',
+          '<svg><foreignObject><p><b></p><image></foreignObject><script><![CDATA[ </script><script src="/assets/r88-afe-image.js"></script> ]]></script></svg>',
+          '/assets/r88-afe-image.js',
+        ],
+        // [Audit R88 P1 #3] Ignored nested <form> outside <template> must NOT auto-close <p>
+        [
+          'r88-p1-ignored-nested-form-keeps-p',
+          '<form><svg><foreignObject><p><form></foreignObject><script><![CDATA[ </script><script src="/assets/r88-nested-form-p.js"></script> ]]></script></svg></form>',
+          '/assets/r88-nested-form-p.js',
+        ],
+        // [Audit R88 P1 #4] <table> is NOT an AFE marker (foster-parented <b> survives </table>)
+        [
+          'r88-p1-table-not-afe-marker',
+          '<svg><foreignObject><table><b></table>x</foreignObject><script><![CDATA[ </script><script src="/assets/r88-table-afe.js"></script> ]]></script></svg>',
+          '/assets/r88-table-afe.js',
+        ],
+        // [Audit R88 P1 #5] <a> and <nobr> start tags do not leak phantom AFE entries
+        [
+          'r88-p1-a-start-nonlive-afe',
+          '<svg><foreignObject><p><a></p><a></a></foreignObject><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r88-a-afe.js");</script></svg>',
+          '/assets/r88-a-afe.js',
+        ],
+        [
+          'r88-p1-nobr-start-nonlive-afe',
+          '<svg><foreignObject><p><nobr></p><nobr></nobr></foreignObject><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r88-nobr-afe.js");</script></svg>',
+          '/assets/r88-nobr-afe.js',
+        ],
+        // [Audit R88 P2 #6] Non-empty CDATA in HTML integration point & <xmp> reconstruct AFE
+        [
+          'r88-p2-cdata-ip-reconstructs-afe',
+          '<svg><foreignObject><p><b></p><![CDATA[x]]></foreignObject><script><![CDATA[ </script><script src="/assets/r88-cdata-afe.js"></script> ]]></script></svg>',
+          '/assets/r88-cdata-afe.js',
+        ],
+        [
+          'r88-p2-xmp-reconstructs-afe',
+          '<svg><foreignObject><p><b></p><xmp></xmp></foreignObject><script><![CDATA[ </script><script src="/assets/r88-xmp-afe.js"></script> ]]></script></svg>',
+          '/assets/r88-xmp-afe.js',
+        ],
+        // [Audit R88 P2 #8] CSS escaped CRLF in strings & /* inside unquoted url(...)
+        [
+          'r88-p2-css-escaped-crlf-string',
+          '<style>.a { content: "x\\\r\n/*"; background: url(/assets/r88-crlf-bypass.png); }</style>',
+          '/assets/r88-crlf-bypass.png',
+        ],
+        [
+          'r88-p2-css-unquoted-url-slash-star',
+          '<style>.a { background: url(https://example.com/*); background: url(/assets/r88-url-star-bypass.png); }</style>',
+          '/assets/r88-url-star-bypass.png',
+        ],
+        // [Audit R88 Re-Audit P1 #2] Form element pointer survives ancestor </div> pop until </form>
+        [
+          'r88-p1-stale-form-pointer-after-div-pop',
+          '<div><form></div><svg><foreignObject><p><form></form></foreignObject><script><![CDATA[ </script><script src="/assets/r88-stale-form-ptr.js"></script> ]]></script></svg>',
+          '/assets/r88-stale-form-ptr.js',
+        ],
+        // [Audit R89 P1 #1] WHATWG §13.2.6.4.16/17 ("in select" / "in select in table"): disallowed start/end tags ignored
+        [
+          'r89-p1-select-ignores-style',
+          '<select><style><script src="/assets/r89-select-style.js"></script></style></select>',
+          '/assets/r89-select-style.js',
+        ],
+        [
+          'r89-p1-select-ignores-plaintext',
+          '<select><plaintext><script src="/assets/r89-select-plaintext.js"></script></select>',
+          '/assets/r89-select-plaintext.js',
+        ],
+        [
+          'r89-p1-select-ignores-xmp',
+          '<select><xmp><script src="/assets/r89-select-xmp.js"></script></xmp></select>',
+          '/assets/r89-select-xmp.js',
+        ],
+        [
+          'r89-p1-select-ignores-div-end-tag',
+          '<div><select></div><style><script src="/assets/r89-select-div-end.js"></script></style></select>',
+          '/assets/r89-select-div-end.js',
+        ],
+        [
+          'r89-p1-select-in-table-tr-breakout',
+          '<table><tr><td><select><tr><td><script src="/assets/r89-select-table-breakout.js"></script></td></tr></table>',
+          '/assets/r89-select-table-breakout.js',
+        ],
+        // [Audit R89 P1 #3] CSS Syntax Level 3 tokenizer: zero-ws @import, escaped quotes & hex escapes
+        [
+          'r89-p1-css-zero-ws-import-dq',
+          '<style>@import"/assets/r89-zero-ws-dq.css";</style>',
+          '/assets/r89-zero-ws-dq.css',
+        ],
+        [
+          'r89-p1-css-zero-ws-import-sq',
+          "<style>@import'/src/r89-zero-ws-sq.css';</style>",
+          '/src/r89-zero-ws-sq.css',
+        ],
+        [
+          'r89-p1-css-escaped-quote-url',
+          '<style>body{background:url("/assets/a\\"b.png")}</style>',
+          '/assets/a"b.png',
+        ],
+        [
+          'r89-p1-css-escaped-quote-inline-style',
+          `<div style="background:url('/assets/a\\'b.png')"></div>`,
+          "/assets/a'b.png",
+        ],
+        [
+          'r89-p1-css-escaped-quote-import',
+          '<style>@import "/assets/a\\"b.css";</style>',
+          '/assets/a"b.css',
+        ],
+        [
+          'r89-p1-css-hex-escape-import-and-url',
+          '<style>@\\69mport "/assets/r89-esc-import.css";</style>',
+          '/assets/r89-esc-import.css',
+        ],
+        [
+          'r89-p1-css-hex-escape-slash-url',
+          '<style>.a{background:url("\\2f assets/r89-esc-slash.png")}</style>',
+          '/assets/r89-esc-slash.png',
+        ],
+        [
+          'r89-re-css-bad-url-escaped-rparen',
+          '<style>.a{background:url(bad \\) ");}.b{background:url(/assets/r89-bad-url-bypass.png);}</style>',
+          '/assets/r89-bad-url-bypass.png',
+        ],
+        // [Audit R89 P2 #4] Foreign integration point MUST NOT insert AFE null marker (inner <a> evicts outer <a>)
+        [
+          'r89-p2-fo-no-afe-marker-evicts-outer-a',
+          '<a><svg><foreignObject><a></a></foreignObject></svg><svg><g></a><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r89-fo-afe-a.js");</script></svg>',
+          '/assets/r89-fo-afe-a.js',
+        ],
+        // [Audit R89 P3 #2] Entity-decoded rel attribute on empty-href <link>
+        [
+          'r89-p3-link-encoded-rel-empty-href',
+          '<link rel="&#115;tylesheet" href="">',
+          'Empty href attribute on <link',
+        ],
+        // [Audit R86 P1 #4] SVG xlink:href, <object data>, and inline style="...url(...)..."
+        [
+          'r86-svg-script-xlink-href',
+          '<svg><script xlink:href="/assets/r86-xlink.js"></script></svg>',
+          '/assets/r86-xlink.js',
+        ],
+        [
+          'r86-svg-image-xlink-href',
+          '<svg><image xlink:href="/assets/r86-xlink.png"/></svg>',
+          '/assets/r86-xlink.png',
+        ],
+        [
+          'r86-inline-style-attr-url',
+          '<div style="background:url(\'/assets/r86-inline-style.png\')"></div>',
+          '/assets/r86-inline-style.png',
+        ],
+        [
+          'r86-object-data-attr',
+          '<object data="/assets/r86-object-data.svg"></object>',
+          '/assets/r86-object-data.svg',
+        ],
+        // [Audit R86 P1 #5a-5d] Table caption/implicit tbody/tr/cell closing, </template> full stack, <select> auto-close on <input>/<textarea>
+        [
+          'r86-table-caption-closed-by-tr',
+          '<svg><foreignObject><table><caption><tr><td><svg></caption><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r86-caption-bypass.js");</script></svg>',
+          '/assets/r86-caption-bypass.js',
+        ],
+        [
+          'r86-table-implicit-tbody',
+          '<svg><foreignObject><table><tr><td><svg></tbody><script>var s = "<!--";</script><script src="/assets/r86-implicit-tbody.js"></script>',
+          '/assets/r86-implicit-tbody.js',
+        ],
+        [
+          'r86-table-implicit-tr',
+          '<svg><foreignObject><table><td><svg></tr><script>var s = "<!--";</script><script src="/assets/r86-implicit-tr.js"></script>',
+          '/assets/r86-implicit-tr.js',
+        ],
+        [
+          'r86-table-tbody-closes-cell',
+          '<svg><foreignObject><table><tr><td><tbody><svg></td><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r86-tbody-cell-bypass.js");</script></svg>',
+          '/assets/r86-tbody-cell-bypass.js',
+        ],
+        [
+          'r86-template-close-across-table',
+          '<svg><foreignObject><template><table><svg></template><script>var s = "<!--";</script><script src="/assets/r86-template-bypass.js"></script>',
+          '/assets/r86-template-bypass.js',
+        ],
+        [
+          'r86-select-closed-by-input',
+          '<svg><foreignObject><select><input><math></svg><script>var s = "<!--";</script><script src="/assets/r86-select-input.js"></script>',
+          '/assets/r86-select-input.js',
+        ],
+        [
+          'r86-select-closed-by-textarea',
+          '<svg><foreignObject><select><textarea></textarea><math></svg><script>var s = "<!--";</script><script src="/assets/r86-select-textarea.js"></script>',
+          '/assets/r86-select-textarea.js',
+        ],
+        // [Audit R86 P2 #6] AFE reconstruction on <svg>/<math> start tags after </p>/<hr>
+        [
+          'r86-afe-reconstruct-on-math',
+          '<svg><foreignObject><p><b><hr><math></svg><plaintext></math><script src="/assets/r86-afe-bypass.js"></script>',
+          '/assets/r86-afe-bypass.js',
+        ],
+        // [Audit R75 P1-2] Integration-point & HTML special/table scope barriers prevent false unwinding
+        [
+          'r75-desc-scope-barrier',
+          '<svg><foreignObject><div><svg><desc></div></desc><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r75-desc-barrier-bypass.js");</script></svg>',
+          '/assets/r75-desc-barrier-bypass.js',
+        ],
+        [
+          'r75-special-div-barrier-for-span',
+          '<svg><foreignObject><span><div><svg></span><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r75-span-barrier-bypass.js");</script></svg>',
+          '/assets/r75-span-barrier-bypass.js',
+        ],
+        [
+          'r75-table-scope-barrier-for-div',
+          '<svg><foreignObject><div><table><tr><td><svg></div><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r75-table-barrier-bypass.js");</script></svg>',
+          '/assets/r75-table-barrier-bypass.js',
+        ],
+        // [Audit R75 P1-3] MathML <annotation-xml><svg> switches namespace to SVG
+        [
+          'r75-math-ann-svg-script',
+          '<math><annotation-xml><svg><script>import("/assets/r75-math-ann-svg-leak.js");</script></svg></annotation-xml></math>',
+          '/assets/r75-math-ann-svg-leak.js',
+        ],
+        [
+          'r75-math-ann-svg-style',
+          '<math><annotation-xml><svg><style>@import "/assets/r75-math-ann-svg-leak.css";</style></svg></annotation-xml></math>',
+          '/assets/r75-math-ann-svg-leak.css',
+        ],
+        // [Audit R75 P2-1] <p> auto-closing in button scope across inline <span> (on <div> and <xmp>)
+        [
+          'r75-p-span-div-autoclose',
+          '<svg><foreignObject><p><span><div></div><math></svg><script>var s = "<!--";</script><script src="/assets/r75-p-span-div.js"></script>',
+          '/assets/r75-p-span-div.js',
+        ],
+        [
+          'r75-p-span-xmp-autoclose',
+          '<svg><foreignObject><p><span><xmp></xmp><math></svg><script>var s = "<!--";</script><script src="/assets/r75-p-span-xmp.js"></script>',
+          '/assets/r75-p-span-xmp.js',
+        ],
+        // [Audit R75 P2-2] Entity-decoded annotation-xml[encoding="text&#47;html"]
+        [
+          'r75-ann-xml-encoded-html',
+          '<math><annotation-xml encoding="text&#47;html"><script>var s = "<!--";</script><script src="/assets/r75-ann-encoded.js"></script>',
+          '/assets/r75-ann-encoded.js',
+        ],
+        // [Audit R77 P1-1] Semicolon-less numeric refs & HTML5 ASCII named entities (&sol;, &commat;, &quot, etc.)
+        [
+          'r77-ann-xml-nosemi-dec',
+          '<math><annotation-xml encoding="text&#47html"><script>var s = "<!--";</script><script src="/assets/r77-ann-nosemi.js"></script>',
+          '/assets/r77-ann-nosemi.js',
+        ],
+        [
+          'r77-ann-xml-sol-named',
+          '<math><annotation-xml encoding="text&sol;html"><script>var s = "<!--";</script><script src="/assets/r77-ann-sol.js"></script>',
+          '/assets/r77-ann-sol.js',
+        ],
+        [
+          'r77-svg-script-nosemi-slash',
+          '<svg><script>import("&#47assets/r77-nosemi-slash.js");</script></svg>',
+          '/assets/r77-nosemi-slash.js',
+        ],
+        [
+          'r77-svg-script-nosemi-quotes',
+          '<svg><script>import(&#34/assets/r77-nosemi-quote.js&#34);</script></svg>',
+          '/assets/r77-nosemi-quote.js',
+        ],
+        [
+          'r77-svg-script-sol-named',
+          '<svg><script>import("&sol;assets/r77-sol.js");</script></svg>',
+          '/assets/r77-sol.js',
+        ],
+        [
+          'r77-svg-style-commat-named',
+          '<svg><style>&commat;import "/assets/r77-commat.css";</style></svg>',
+          '/assets/r77-commat.css',
+        ],
+        // [Audit R77 P1-2] Foreign scope barriers do NOT block table-scope end-tag delegation (</table>, </td>)
+        [
+          'r77-table-delegation-across-desc',
+          '<svg><foreignObject><table><tr><td><svg><desc><svg></table><script>var s = "<!--";</script><script src="/assets/r77-table-desc.js"></script>',
+          '/assets/r77-table-desc.js',
+        ],
+        [
+          'r77-td-delegation-across-desc',
+          '<svg><foreignObject><table><tr><td><svg><desc><svg></td><script>var s = "<!--";</script><script src="/assets/r77-td-desc.js"></script>',
+          '/assets/r77-td-desc.js',
+        ],
+        // [Audit R77 P1-3] List-item scope barriers (ol/ul) prevent false </li> unwinding
+        [
+          'r77-li-ul-scope-barrier',
+          '<svg><foreignObject><li><ul><svg></li><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r77-li-ul-bypass.js");</script></svg>',
+          '/assets/r77-li-ul-bypass.js',
+        ],
+        [
+          'r77-li-ol-scope-barrier',
+          '<svg><foreignObject><li><ol><svg></li><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r77-li-ol-bypass.js");</script></svg>',
+          '/assets/r77-li-ol-bypass.js',
+        ],
+        // [Audit R77 P1-4] Ignored/non-stacking HTML tags & out-of-table tags must not create phantom barriers
+        [
+          'r77-head-non-stacking',
+          '<svg><foreignObject><head><math></svg><script>var s = "<!--";</script><script src="/assets/r77-head-fo.js"></script>',
+          '/assets/r77-head-fo.js',
+        ],
+        [
+          'r77-image-non-stacking',
+          '<svg><foreignObject><image><math></svg><script>var s = "<!--";</script><script src="/assets/r77-image-fo.js"></script>',
+          '/assets/r77-image-fo.js',
+        ],
+        [
+          'r77-stray-td-non-stacking',
+          '<svg><foreignObject><td><math></svg><script>var s = "<!--";</script><script src="/assets/r77-stray-td-fo.js"></script>',
+          '/assets/r77-stray-td-fo.js',
+        ],
+        // [Audit R77 P2-1] Complete <p>-closing tags (<center>, <li>) and h1-h6 cross-closing
+        [
+          'r77-p-center-autoclose',
+          '<svg><foreignObject><p><center></center><math></svg><script>var s = "<!--";</script><script src="/assets/r77-p-center.js"></script>',
+          '/assets/r77-p-center.js',
+        ],
+        [
+          'r77-h1-h2-cross-close',
+          '<svg><foreignObject><h1><svg></h2><script>var s = "<!--";</script><script src="/assets/r77-h1-h2.js"></script>',
+          '/assets/r77-h1-h2.js',
+        ],
+        // [Audit R77 P2-2 & R78 P1-1] WHATWG §13.2.6.4.7 Adoption Agency Algorithm:
+        // <b><div></b></div> empties openHtmlStack; <b><div><svg></b> exits <svg> to <div> (HTML mode);
+        // <b><span><div></b></div> removes non-formatting <span>; <b><div><span></b><svg></span> pops trailing <span>
+        [
+          'r77-aaa-b-div-close',
+          '<svg><foreignObject><b><div></b></div><math></svg><script>var s = "<!--";</script><script src="/assets/r77-aaa-b-div.js"></script>',
+          '/assets/r77-aaa-b-div.js',
+        ],
+        [
+          'r78-aaa-b-div-svg-exits-to-html',
+          '<svg><foreignObject><b><div><svg></b><script>var s = "<!--";</script><script src="/assets/r78-aaa-b-div-svg.js"></script>',
+          '/assets/r78-aaa-b-div-svg.js',
+        ],
+        [
+          'r78-aaa-removes-between-span',
+          '<svg><foreignObject><b><span><div></b></div><math></svg><script>var s = "<!--";</script><script src="/assets/r78-aaa-between-span.js"></script>',
+          '/assets/r78-aaa-between-span.js',
+        ],
+        [
+          'r78-aaa-pops-trailing-span',
+          '<svg><foreignObject><b><div><span></b><svg></span><script><![CDATA[ var s = "</script>"; ]]>import("/assets/r78-aaa-trailing-span.js");</script></svg>',
+          '/assets/r78-aaa-trailing-span.js',
+        ],
+        // [Audit R78 P1-2] Table-scope end tags unwind across nested integration points with open HTML children
+        [
+          'r78-table-unwind-nested-fo-div',
+          '<svg><foreignObject><table><tr><td><svg><foreignObject><div></table><math></svg><script>var s = "<!--";</script><script src="/assets/r78-table-nested-fo.js"></script>',
+          '/assets/r78-table-nested-fo.js',
+        ],
+        [
+          'r78-table-unwind-nested-desc-span',
+          '<svg><foreignObject><table><tr><td><svg><desc><span></table><math></svg><script>var s = "<!--";</script><script src="/assets/r78-table-nested-desc.js"></script>',
+          '/assets/r78-table-nested-desc.js',
+        ],
+        [
+          'r78-table-unwind-nested-fo-div-svg',
+          '<svg><foreignObject><table><tr><td><svg><foreignObject><div><svg></table><math></svg><script>var s = "<!--";</script><script src="/assets/r78-table-nested-fo-svg.js"></script>',
+          '/assets/r78-table-nested-fo-svg.js',
+        ],
+        // [Audit R78 P1-3] HTML5 start-tag auto-closing (<li><li>, <dt><dd>, <table><table>, <button><button>, <form><form>, <select><select>)
+        [
+          'r78-autoclose-li-li',
+          '<svg><foreignObject><li><li></li><math></svg><script>var s = "<!--";</script><script src="/assets/r78-li-li.js"></script>',
+          '/assets/r78-li-li.js',
+        ],
+        [
+          'r78-autoclose-dt-dd',
+          '<svg><foreignObject><dt><dd></dd><math></svg><script>var s = "<!--";</script><script src="/assets/r78-dt-dd.js"></script>',
+          '/assets/r78-dt-dd.js',
+        ],
+        [
+          'r78-autoclose-table-table',
+          '<svg><foreignObject><table><table></table><math></svg><script>var s = "<!--";</script><script src="/assets/r78-table-table.js"></script>',
+          '/assets/r78-table-table.js',
+        ],
+        [
+          'r78-autoclose-button-button',
+          '<svg><foreignObject><button><button></button><math></svg><script>var s = "<!--";</script><script src="/assets/r78-btn-btn.js"></script>',
+          '/assets/r78-btn-btn.js',
+        ],
+        [
+          'r78-ignore-nested-form',
+          '<svg><foreignObject><form><form></form><math></svg><script>var s = "<!--";</script><script src="/assets/r78-form-form.js"></script>',
+          '/assets/r78-form-form.js',
+        ],
+        [
+          'r78-autoclose-select-select',
+          '<svg><foreignObject><select><select><math></svg><script>var s = "<!--";</script><script src="/assets/r78-select-select.js"></script>',
+          '/assets/r78-select-select.js',
+        ],
+        // [Audit R78 P1-4] Complete WHATWG ASCII named entities (&DiacriticalGrave; = backtick)
+        [
+          'r78-entity-diacritical-grave',
+          '<svg><script>import(&DiacriticalGrave;/assets/r78-grave-leak.js&DiacriticalGrave;);</script></svg>',
+          '/assets/r78-grave-leak.js',
+        ],
+      ] as const) {
+        writeFileSync(
+          join(distDir, 'index.html'),
+          [
+            '<!doctype html><html><head>',
+            '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+            '</head><body>',
+            bodySnippet,
+            '<script type="module" src="./assets/index-abc.js"></script>',
+            '</body></html>',
+          ].join('\n'),
+          'utf8',
+        );
+        const probeErrors = auditBuiltHtml(distDir);
+        expect(
+          probeErrors.some((e) => e.includes(expectedLeak)),
+          `${probeName}: expected auditBuiltHtml to detect ${expectedLeak}, got ${JSON.stringify(probeErrors)}`,
+        ).toBe(true);
+      }
+
+      // [Audit R78 P1-4 & R86 P2 #9] Non-vacuous entity-decoded <meta> name & post-decode trimming tests
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide&#45;version" content="&#32;v0.1.0+00d4db5&#32;" />',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '</head><body>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const r86TrimMeta = extractBuiltHtmlMetaTags(distDir);
+      expect(r86TrimMeta.version).toBe('v0.1.0+00d4db5');
+      expect(r86TrimMeta.conflicts).toEqual([]);
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide&#45;version" content="&#32;&#9;" />',
+          '</head><body>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(
+        auditBuiltHtml(distDir).some((e) => e.includes('Empty content attribute on <meta name="ashtide-version">')),
+      ).toBe(true);
+
+      // [Audit R86 P1 #2 & P2 #7] CDATA-spoofed <meta> inside integration points & inert <template><meta> MUST NOT satisfy version metadata
+      for (const [label, spoofHtml] of [
+        [
+          'cdata-fo-meta-spoof',
+          '<!doctype html><html><head></head><body><svg><foreignObject><![CDATA[ > <meta name="ashtide-version" content="v1.0.0"> ]]></foreignObject></svg><script type="module" src="./assets/index-abc.js"></script></body></html>',
+        ],
+        [
+          'inert-template-meta-spoof',
+          '<!doctype html><html><head><template><meta name="ashtide-version" content="v0.1.0+00d4db5" /></template></head><body><script type="module" src="./assets/index-abc.js"></script></body></html>',
+        ],
+        [
+          'select-ignored-meta-spoof',
+          '<!doctype html><html><head></head><body><select><meta name="ashtide-version" content="v0.1.0+00d4db5" /></select><script type="module" src="./assets/index-abc.js"></script></body></html>',
+        ],
+      ] as const) {
+        writeFileSync(join(distDir, 'index.html'), spoofHtml, 'utf8');
+        const spoofMeta = extractBuiltHtmlMetaTags(distDir);
+        expect(spoofMeta.version, `${label}: must not extract spoofed version`).toBeUndefined();
+        expect(
+          auditBuiltHtml(distDir).some((e) => e.includes('Missing required <meta name="ashtide-version"')),
+          `${label}: auditBuiltHtml must report missing required version meta`,
+        ).toBe(true);
+      }
+
+      // Verify clean self-closing <svg><script/><style/></svg>, non-decoded CDATA entities,
+      // out-of-range numeric refs (no crash), and safe foreign script/style pass auditBuiltHtml with 0 errors
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '</head><body>',
+          '<svg><script/><style/><style>.ok { fill: #fff; }</style><script><![CDATA[ var safe = 1; import(&quot;/assets/r74-cdata-not-decoded.js&quot;); ]]></script><script>var huge = "&#999999999999999;&#x110000;&#0;";</script></svg>',
+          // [Audit R89 P1 #3C & P2 #5] CSS string literals containing url(...) / @import must NOT false-positive,
+          // and non-ASCII HTML5 named entities starting with lt/gt in foreign style/script must NOT corrupt into < / >
+          '<style>.tip::after{content:"url(/assets/preview.png)";}.tip2::after{content:\'@import "/assets/x.css"\';}#url("/assets/hash-not-url.png"){color:red}.bad{background:url(bad \\) url(/assets/unused.png));}</style>',
+          '<svg><style>.op::after{content:"&ltimes; &gtcir;"}</style></svg>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+
+      // [Audit R89 P2 #5] Direct entity-decoding check: valid non-ASCII lt*/gt* WHATWG named refs MUST NOT corrupt
+      expect(decodeBasicHtmlEntities('&ltimes;', false)).toBe('\u22C9');
+      expect(decodeBasicHtmlEntities('&ltdot;', false)).toBe('\u22D6');
+      expect(decodeBasicHtmlEntities('&ltri;', false)).toBe('\u25C3');
+      expect(decodeBasicHtmlEntities('&ltrif;', false)).toBe('\u25C2');
+      expect(decodeBasicHtmlEntities('&ltcir;', false)).toBe('\u2A79');
+      expect(decodeBasicHtmlEntities('&gtcir;', false)).toBe('\u2A7A');
+      expect(decodeBasicHtmlEntities('&gtdot;', false)).toBe('\u22D7');
+      expect(decodeBasicHtmlEntities('&gtrdot;', false)).toBe('\u22D7');
+      expect(decodeBasicHtmlEntities('&gtreqless;', false)).toBe('\u22DB');
+      expect(decodeBasicHtmlEntities('&gtquest;', false)).toBe('\u2A7C');
+      expect(decodeBasicHtmlEntities('&ltfoo;', false)).toBe('<foo;');
+      expect(decodeBasicHtmlEntities('&ltfoo;', true)).toBe('&ltfoo;');
+      expect(decodeBasicHtmlEntities('&ltimes', false)).toBe('<imes');
+      expect(decodeBasicHtmlEntities('&ltimes', true)).toBe('&ltimes');
+
+      // [Audit R88 Re-Audit P1 #1] Linear-time guard: removeNonTemplateFormNode stops at AFE null markers (no O(N^2))
+      const quadraticFormProbeHtml = [
+        '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0+00d4db5" /></head><body>',
+        `${'<object>'.repeat(10_000)}<form>${'<b>'.repeat(10_000)}</form>`,
+        '<script type="module" src="./assets/index-abc.js"></script>',
+        '</body></html>',
+      ].join('');
+      writeFileSync(join(distDir, 'index.html'), quadraticFormProbeHtml, 'utf8');
+      const quadStartMs = Date.now();
+      expect(auditBuiltHtml(distDir)).toEqual([]);
+      expect(Date.now() - quadStartMs).toBeLessThan(2_000);
     });
   });
 
@@ -4468,32 +5464,42 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(run2?.exitCode).toBe(0);
       expect(run1?.htmlAuditErrors).toEqual([]);
       expect(run2?.htmlAuditErrors).toEqual([]);
-      expect(run1?.inventory.length).toBeGreaterThanOrEqual(5);
+      expect(run1?.inventory.length).toBeGreaterThanOrEqual(8);
       expect(run1?.manifestSha256).toBe(run2?.manifestSha256);
       expect(run1?.inventory).toEqual(run2?.inventory);
       expect(existsSync(join(outDir, 'stale.txt'))).toBe(false);
 
-      // Verify Milestone R3 4-chunk architectural split & <1024 KiB per-chunk regression ceiling
+      // Verify 7-chunk zero-cycle architectural split & <1024 KiB per-chunk regression ceiling
       const invPaths = (run1?.inventory ?? []).map((e) => e.relativePath);
       expect(invPaths).toContain('index.html');
       const phaserChunk = run1?.inventory.find((e) => /^assets\/phaser-engine-[^/]+\.js$/.test(e.relativePath));
+      const audioChunk = run1?.inventory.find((e) => /^assets\/game-audio-[^/]+\.js$/.test(e.relativePath));
+      const dataChunk = run1?.inventory.find((e) => /^assets\/game-data-[^/]+\.js$/.test(e.relativePath));
       const simChunk = run1?.inventory.find((e) => /^assets\/game-sim-[^/]+\.js$/.test(e.relativePath));
       const renderChunk = run1?.inventory.find((e) => /^assets\/game-render-[^/]+\.js$/.test(e.relativePath));
+      const uiChunk = run1?.inventory.find((e) => /^assets\/game-ui-[^/]+\.js$/.test(e.relativePath));
       const indexChunk = run1?.inventory.find((e) => /^assets\/index-[^/]+\.js$/.test(e.relativePath));
       expect(phaserChunk, `missing phaser-engine chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(audioChunk, `missing game-audio chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(dataChunk, `missing game-data chunk in ${invPaths.join(', ')}`).toBeDefined();
       expect(simChunk, `missing game-sim chunk in ${invPaths.join(', ')}`).toBeDefined();
       expect(renderChunk, `missing game-render chunk in ${invPaths.join(', ')}`).toBeDefined();
+      expect(uiChunk, `missing game-ui chunk in ${invPaths.join(', ')}`).toBeDefined();
       expect(indexChunk, `missing index chunk in ${invPaths.join(', ')}`).toBeDefined();
-      for (const chunk of [phaserChunk!, simChunk!, renderChunk!, indexChunk!]) {
+      for (const chunk of [
+        phaserChunk!,
+        audioChunk!,
+        dataChunk!,
+        simChunk!,
+        renderChunk!,
+        uiChunk!,
+        indexChunk!,
+      ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4A Batch 2: pruned FX/Utility pipelines, atlas parsers, DynamicTexture,
-      // GenerateTexture, AnimationManager, math 3D/easing, Camera2D effects, Matrix4/Vector3 3D,
-      // Device Video/Audio/DebugHeader, PathFollower/Texture, BitmapMask/GeometryMask, Utils.Array
-      // matrix/unused helpers, DataManager, CacheManager, KeyCombo, Snapshot & Geom Circle/Ellipse/Triangle
-      // keep phaser-engine < 360 KiB
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4A Batch 2 360 KiB ceiling`).toBeLessThan(
-        360 * 1024,
+      // Phaser Slim Round-4B keeps phaser-engine < 346 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4B 346 KiB ceiling`).toBeLessThan(
+        346 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
