@@ -3491,6 +3491,357 @@ function estimateHudLabelWidthPx(text: string, fontSizePx: number): number {
   return units * fontSizePx;
 }
 
+const ARC_CLIP_BUF_A = new Float64Array(16);
+const ARC_CLIP_BUF_B = new Float64Array(16);
+
+function arcClipClampBetween(value: number, a: number, b: number): number {
+  return a <= b ? clamp(value, a, b) : clamp(value, b, a);
+}
+
+function arcClipSafeEdgeT(bound: number, p: number, c: number): number {
+  const denom = c - p;
+  if (Number.isFinite(denom)) {
+    const num = bound - p;
+    if (Number.isFinite(num)) {
+      return clamp(num / denom, 0, 1);
+    }
+    return clamp((bound * 0.5 - p * 0.5) / (denom * 0.5), 0, 1);
+  }
+  return clamp((bound * 0.5 - p * 0.5) / (c * 0.5 - p * 0.5), 0, 1);
+}
+
+function arcClipSafeEdgeLerp(p: number, c: number, t: number): number {
+  const diff = c - p;
+  const v = Number.isFinite(diff) ? p + diff * t : p * (1 - t) + c * t;
+  return arcClipClampBetween(v, p, c);
+}
+
+function arcClipPolyMinX(
+  inBuf: Float64Array,
+  inCount: number,
+  boundX: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = px >= boundX;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cx >= boundX;
+    if (cIn) {
+      if (!pIn && cx > boundX) {
+        const t = arcClipSafeEdgeT(boundX, px, cx);
+        outBuf[outCount * 2] = boundX;
+        outBuf[outCount * 2 + 1] = arcClipSafeEdgeLerp(py, cy, t);
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && px > boundX) {
+      const t = arcClipSafeEdgeT(boundX, px, cx);
+      outBuf[outCount * 2] = boundX;
+      outBuf[outCount * 2 + 1] = arcClipSafeEdgeLerp(py, cy, t);
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function arcClipPolyMaxX(
+  inBuf: Float64Array,
+  inCount: number,
+  boundX: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = px <= boundX;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cx <= boundX;
+    if (cIn) {
+      if (!pIn && cx < boundX) {
+        const t = arcClipSafeEdgeT(boundX, px, cx);
+        outBuf[outCount * 2] = boundX;
+        outBuf[outCount * 2 + 1] = arcClipSafeEdgeLerp(py, cy, t);
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && px < boundX) {
+      const t = arcClipSafeEdgeT(boundX, px, cx);
+      outBuf[outCount * 2] = boundX;
+      outBuf[outCount * 2 + 1] = arcClipSafeEdgeLerp(py, cy, t);
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function arcClipPolyMinY(
+  inBuf: Float64Array,
+  inCount: number,
+  boundY: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = py >= boundY;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cy >= boundY;
+    if (cIn) {
+      if (!pIn && cy > boundY) {
+        const t = arcClipSafeEdgeT(boundY, py, cy);
+        outBuf[outCount * 2] = arcClipSafeEdgeLerp(px, cx, t);
+        outBuf[outCount * 2 + 1] = boundY;
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && py > boundY) {
+      const t = arcClipSafeEdgeT(boundY, py, cy);
+      outBuf[outCount * 2] = arcClipSafeEdgeLerp(px, cx, t);
+      outBuf[outCount * 2 + 1] = boundY;
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function arcClipPolyMaxY(
+  inBuf: Float64Array,
+  inCount: number,
+  boundY: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = py <= boundY;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cy <= boundY;
+    if (cIn) {
+      if (!pIn && cy < boundY) {
+        const t = arcClipSafeEdgeT(boundY, py, cy);
+        outBuf[outCount * 2] = arcClipSafeEdgeLerp(px, cx, t);
+        outBuf[outCount * 2 + 1] = boundY;
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && py < boundY) {
+      const t = arcClipSafeEdgeT(boundY, py, cy);
+      outBuf[outCount * 2] = arcClipSafeEdgeLerp(px, cx, t);
+      outBuf[outCount * 2 + 1] = boundY;
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function arcTriSurvivesClipBounds(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return false;
+  }
+  const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
+  const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
+  const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
+  const tMaxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : y1 > y2 ? y1 : y2;
+  if (tMaxX <= minX || tMinX >= maxX || tMaxY <= minY || tMinY >= maxY) {
+    return false;
+  }
+  if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    return true;
+  }
+  ARC_CLIP_BUF_A[0] = x0;
+  ARC_CLIP_BUF_A[1] = y0;
+  ARC_CLIP_BUF_A[2] = x1;
+  ARC_CLIP_BUF_A[3] = y1;
+  ARC_CLIP_BUF_A[4] = x2;
+  ARC_CLIP_BUF_A[5] = y2;
+  let count = 3;
+  let cur = ARC_CLIP_BUF_A;
+  let next = ARC_CLIP_BUF_B;
+  if (tMinX < minX) {
+    count = arcClipPolyMinX(cur, count, minX, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMaxX > maxX) {
+    count = arcClipPolyMaxX(cur, count, maxX, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMinY < minY) {
+    count = arcClipPolyMinY(cur, count, minY, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMaxY > maxY) {
+    count = arcClipPolyMaxY(cur, count, maxY, next);
+    if (count < 3) return false;
+  }
+  return count >= 3;
+}
+
+/**
+ * Zero-GC exact clip-survival predicate matching `drawPrecomputedArcFast`'s vertex expansion
+ * (`innerR = Math.max(0.5, radius - halfW)`, `outerR = radius + halfW`) and 2-triangle quad split
+ * using private module buffers (`ARC_CLIP_BUF_A`/`B`, never aliased with `CANVAS_CLIP_BUF_A`/`B`).
+ */
+export function arcSurvivesClipBounds(
+  cx: number,
+  cy: number,
+  radius: number,
+  unitTable: Float32Array,
+  lineWidth: number,
+  clipBounds?: TurretClipBounds,
+): boolean {
+  const pts = unitTable.length >> 1;
+  if (
+    pts < 2 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(radius) ||
+    radius <= 0 ||
+    !Number.isFinite(lineWidth) ||
+    lineWidth <= 0
+  ) {
+    return false;
+  }
+  if (clipBounds === undefined) {
+    return true;
+  }
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+  if (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    !(minX < maxX) ||
+    !(minY < maxY)
+  ) {
+    return false;
+  }
+  const halfW = lineWidth * 0.5;
+  const innerR = Math.max(0.5, radius - halfW);
+  const outerR = radius + halfW;
+  const boundR = Math.max(innerR, outerR);
+  if (
+    cx + boundR <= minX ||
+    cx - boundR >= maxX ||
+    cy + boundR <= minY ||
+    cy - boundR >= maxY
+  ) {
+    return false;
+  }
+  if (
+    cx - boundR >= minX &&
+    cx + boundR <= maxX &&
+    cy - boundR >= minY &&
+    cy + boundR <= maxY
+  ) {
+    return true;
+  }
+  let prevInX = cx + unitTable[0]! * innerR;
+  let prevInY = cy + unitTable[1]! * innerR;
+  let prevOutX = cx + unitTable[0]! * outerR;
+  let prevOutY = cy + unitTable[1]! * outerR;
+  for (let i = 1; i < pts; i += 1) {
+    const ux = unitTable[i * 2]!;
+    const uy = unitTable[i * 2 + 1]!;
+    const inX = cx + ux * innerR;
+    const inY = cy + uy * innerR;
+    const outX = cx + ux * outerR;
+    const outY = cy + uy * outerR;
+    if (
+      arcTriSurvivesClipBounds(
+        prevInX,
+        prevInY,
+        prevOutX,
+        prevOutY,
+        outX,
+        outY,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      ) ||
+      arcTriSurvivesClipBounds(
+        prevInX,
+        prevInY,
+        outX,
+        outY,
+        inX,
+        inY,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      )
+    ) {
+      return true;
+    }
+    prevInX = inX;
+    prevInY = inY;
+    prevOutX = outX;
+    prevOutY = outY;
+  }
+  return false;
+}
+
 export function drawPrecomputedArcFast(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -3999,8 +4350,10 @@ export function drawPrecomputedRingFast(
       prevOutX = outX;
       prevOutY = outY;
     }
-    g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
-    g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+    if (!tryFillQuadFastBatch(g, prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY, firstInX, firstInY)) {
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
+      g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+    }
     return true;
   }
   if (useClip || (forceFilledCanvas2D && clipBounds !== undefined)) {
@@ -41157,20 +41510,20 @@ export class AshtideScene extends Phaser.Scene {
           ? r + 5.5
           : computeNonBossShieldArcRadius(asher.kind, r);
         const lodShieldClip = lodHeavyFrontShield ? bodyClip : overlayClip;
-        // [Commit 35BN / 8564ed4c #5] Compact 2-Pass front Bastion shield arc anchor in swarm_lod
-        // (Pass-0 dark 0x0d1015 backing strictly before Pass-1 cyan/teal rim) so Bastion shields
-        // and <=30% fracture V-notches sit physically anchored on a visible shield arc.
-        // Gate Pass-0 backing on foreground rim AABB visibility to prevent unbacked dark edge slivers.
-        const rimOuterR = lodShieldR + 1.1;
-        const rimInnerR = Math.max(0.5, lodShieldR - 1.1);
-        const rimHalfX = rimOuterR * 0.809017;
-        const rimMinY = lodShieldCy + rimInnerR * 0.587785;
-        const rimMaxY = lodShieldCy + rimOuterR;
+        // [Commit 35BN / 8564ed4c #5, Commit 35BW / 275c828a #3] Compact 2-Pass front Bastion shield arc
+        // anchor in swarm_lod (Pass-0 dark 0x0d1015 backing strictly before Pass-1 cyan/teal rim) so Bastion
+        // shields and <=30% fracture V-notches sit physically anchored on a visible shield arc.
+        // Gate Pass-0 backing on exact foreground rim survival via arcSurvivesClipBounds (zero corner-AABB slivers).
+        const lodShieldRimWidth = 2.2;
         if (
-          cx + rimHalfX > lodShieldClip.minX &&
-          cx - rimHalfX < lodShieldClip.maxX &&
-          rimMaxY > lodShieldClip.minY &&
-          rimMinY < lodShieldClip.maxY
+          arcSurvivesClipBounds(
+            cx,
+            lodShieldCy,
+            lodShieldR,
+            SHIELD_ARC_UNIT_6,
+            lodShieldRimWidth,
+            lodShieldClip,
+          )
         ) {
           const lodShieldRimColor = isAshWarderLod
             ? qWarderFlash > 0
@@ -41201,7 +41554,7 @@ export class AshtideScene extends Phaser.Scene {
             lodShieldCy,
             lodShieldR,
             SHIELD_ARC_UNIT_6,
-            2.2,
+            lodShieldRimWidth,
             lodShieldRimColor,
             lodShieldRimAlpha,
             lodShieldClip,
@@ -45193,38 +45546,52 @@ export class AshtideScene extends Phaser.Scene {
             ? lerpColor(0xd99226, 0xfde68a, asherFlashIntensity)
             : 0xd99226;
         const heavyStudAlpha = 0.9 + 0.06 * asherFlashIntensity;
-        drawPrecomputedArcFast(g, cx, slabCy, slabR, TOWER_SHIELD_ARC_UNIT_8, 7.2, 0x1e293b, 0.96, bodyClip);
-        drawPrecomputedArcFast(g, cx, slabCy, slabR - 0.5, TOWER_SHIELD_ARC_UNIT_8, 3.6, 0x475569, 0.95, bodyClip);
-        drawPrecomputedArcFast(g, cx, slabCy, slabR + 2.7, TOWER_SHIELD_ARC_UNIT_8, 2.4, heavyEdgeColor, heavyEdgeAlpha, bodyClip);
-        const studY = slabCy + slabR;
-        fillStyledQuadFast(
-          g,
-          cx,
-          studY - 3.2,
-          cx + 3.2,
-          studY,
-          cx,
-          studY + 3.2,
-          cx - 3.2,
-          studY,
-          heavyStudColor,
-          heavyStudAlpha,
-          bodyClip,
-          false,
-        );
-        if (isBastionEliteShieldCracking(asher)) {
-          drawBastionEliteShieldCrackOverlay(
+        // [Commit 35BW / 275c828a #3] Gate dark slab & steel plate arcs on exact foreground edge survival
+        // and gate Bastion fracture cracks on drewHeavyEdge (zero unbacked dark slivers or orphan cracks).
+        if (arcSurvivesClipBounds(cx, slabCy, slabR + 2.7, TOWER_SHIELD_ARC_UNIT_8, 2.4, bodyClip)) {
+          drawPrecomputedArcFast(g, cx, slabCy, slabR, TOWER_SHIELD_ARC_UNIT_8, 7.2, 0x1e293b, 0.96, bodyClip);
+          drawPrecomputedArcFast(g, cx, slabCy, slabR - 0.5, TOWER_SHIELD_ARC_UNIT_8, 3.6, 0x475569, 0.95, bodyClip);
+          const drewHeavyEdge = drawPrecomputedArcFast(
             g,
             cx,
             slabCy,
-            slabR,
-            r,
-            flashVisible,
-            asherFlashIntensity,
-            this.visualTimeMs,
+            slabR + 2.7,
+            TOWER_SHIELD_ARC_UNIT_8,
+            2.4,
+            heavyEdgeColor,
+            heavyEdgeAlpha,
             bodyClip,
-            this.isReducedMotionActive(),
           );
+          const studY = slabCy + slabR;
+          fillStyledQuadFast(
+            g,
+            cx,
+            studY - 3.2,
+            cx + 3.2,
+            studY,
+            cx,
+            studY + 3.2,
+            cx - 3.2,
+            studY,
+            heavyStudColor,
+            heavyStudAlpha,
+            bodyClip,
+            false,
+          );
+          if (drewHeavyEdge && isBastionEliteShieldCracking(asher)) {
+            drawBastionEliteShieldCrackOverlay(
+              g,
+              cx,
+              slabCy,
+              slabR,
+              r,
+              flashVisible,
+              asherFlashIntensity,
+              this.visualTimeMs,
+              bodyClip,
+              this.isReducedMotionActive(),
+            );
+          }
         }
       } else {
         const shieldRadius = isWarden ? r + 7 : computeNonBossShieldArcRadius(asher.kind, r);
@@ -45268,7 +45635,20 @@ export class AshtideScene extends Phaser.Scene {
             BOSS_HIGH_CONTRAST_BACKING_ALPHA,
             shieldClip,
           );
-        } else {
+          drawPrecomputedArcFast(
+            g,
+            cx,
+            shieldCy,
+            shieldRadius,
+            arcTable,
+            2.4,
+            shieldRimColor,
+            shieldRimAlpha,
+            shieldClip,
+          );
+        } else if (arcSurvivesClipBounds(cx, shieldCy, shieldRadius, arcTable, 2.4, shieldClip)) {
+          // [Commit 35BW / 275c828a #3] Gate Pass-1 4.6px 0x0d1015 dark backing on exact 2.4px foreground rim
+          // survival so all 4 clip edges emit 0 unbacked 1.1px obsidian slivers and 0 orphan dark fillStyle.
           drawPrecomputedArcFast(
             g,
             cx,
@@ -45280,31 +45660,31 @@ export class AshtideScene extends Phaser.Scene {
             0.78 + 0.04 * (isAshWarder ? qWarderFlash : asherFlashIntensity),
             shieldClip,
           );
-        }
-        const drewShieldRim = drawPrecomputedArcFast(
-          g,
-          cx,
-          shieldCy,
-          shieldRadius,
-          arcTable,
-          2.4,
-          shieldRimColor,
-          shieldRimAlpha,
-          shieldClip,
-        );
-        if (drewShieldRim && isBastionEliteShieldCracking(asher)) {
-          drawBastionEliteShieldCrackOverlay(
+          const drewShieldRim = drawPrecomputedArcFast(
             g,
             cx,
             shieldCy,
             shieldRadius,
-            r,
-            flashVisible,
-            asherFlashIntensity,
-            this.visualTimeMs,
+            arcTable,
+            2.4,
+            shieldRimColor,
+            shieldRimAlpha,
             shieldClip,
-            this.isReducedMotionActive(),
           );
+          if (drewShieldRim && isBastionEliteShieldCracking(asher)) {
+            drawBastionEliteShieldCrackOverlay(
+              g,
+              cx,
+              shieldCy,
+              shieldRadius,
+              r,
+              flashVisible,
+              asherFlashIntensity,
+              this.visualTimeMs,
+              shieldClip,
+              this.isReducedMotionActive(),
+            );
+          }
         }
       }
     }
