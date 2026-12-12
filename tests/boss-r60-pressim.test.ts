@@ -555,7 +555,9 @@ describe('Commit #89K-R60-PresSim: Boss Presentation & Sim Quality Fixes (Zero G
       expect((shEvs[0] as BossAbilityEvent).backfireShieldDamage).toBe(Math.round(114 * 0.3));
       expect((shEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
 
-      // 2. Meaningful same-hit shield break (prevShield = 30 >= minMeaningfulShield=10 -> shield=0) -> 0 bare-core HP backfire
+      // 2. [FiveClassAudit_R66 Finding #3] Meaningful same-hit shield break at full threshold (60 >= 46):
+      //    prevShield = 30 < targetShieldBackfire = 34 spills proportionally (Math.round(1140 * 0.035 * (34-30)/34) = 5 HP),
+      //    while prevShield >= 34 (34 -> 0) deals 0 bare-core HP backfire
       shBoss.hp = 640;
       shBoss.shield = 0;
       shBoss.telegraphKind = 'ranged_barrage';
@@ -564,10 +566,22 @@ describe('Commit #89K-R60-PresSim: Boss Presentation & Sim Quality Fixes (Zero G
       shBoss.telegraphShieldDamageTaken = 0;
       const breakEvs: SimEvent[] = [];
       expect(maybeTriggerTidebringerChargeInterrupt(shState, shBoss, 30, 60, breakEvs)).toBe(true);
-      expect(shBoss.hp).toBe(640);
-      expect((breakEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+      expect(shBoss.hp).toBe(635);
+      expect((breakEvs[0] as BossAbilityEvent).counterplayBreak).toBe(true);
 
-      // 3. Sub-meaningful residual shield sliver (prevShield = 4 < 10 -> shield=0) at full 4% threshold -> triggers 40 HP backfire!
+      shBoss.hp = 640;
+      shBoss.shield = 0;
+      shBoss.telegraphKind = 'ranged_barrage';
+      shBoss.telegraphTicksLeft = 40;
+      shBoss.telegraphDamageTaken = 0;
+      shBoss.telegraphShieldDamageTaken = 0;
+      const fullBreakEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(shState, shBoss, 34, 60, fullBreakEvs)).toBe(true);
+      expect(shBoss.hp).toBe(640);
+      expect((fullBreakEvs[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      // 3. Residual shield sliver (prevShield = 4 -> shield=0) at full 4% threshold -> smooth proportional spillover:
+      //    Math.round(1140 * 0.035 * (34 - 4) / 34) = 35 HP (continuous across minMeaningfulShield boundary, 0 cliff!)
       shBoss.hp = 640;
       shBoss.shield = 0;
       shBoss.telegraphKind = 'ranged_barrage';
@@ -576,7 +590,7 @@ describe('Commit #89K-R60-PresSim: Boss Presentation & Sim Quality Fixes (Zero G
       shBoss.telegraphShieldDamageTaken = 0;
       const sliverEvs: SimEvent[] = [];
       expect(maybeTriggerTidebringerChargeInterrupt(shState, shBoss, 4, 60, sliverEvs)).toBe(true);
-      expect(shBoss.hp).toBe(600);
+      expect(shBoss.hp).toBe(605);
       expect((sliverEvs[0] as BossAbilityEvent).counterplayBreak).toBe(true);
 
       // 4. NaN prevShield / NaN shield fail-closed -> 0 bare-core HP backfire

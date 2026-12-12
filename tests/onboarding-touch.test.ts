@@ -2047,6 +2047,79 @@ describe('OnboardingFlowController', () => {
     expect(outOfRangeCtrl.isThermalRescueActive()).toBe(false);
     expect(outOfRangeCtrl.recordManualCoolHold(80, 0.9, false, 'combat')).toBe(false);
   });
+
+  it('[Audit 88df49f9 P1] expired near_overheat banner still triggers overheat_lock rescue in the same hot episode while budget remains without double-triggering overheat_lock', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    // Complete Tide 1 onboarding & expire '✓ 上手完成' toast while preserving startedAsNewPlayer=true
+    ctrl.recordCardPicked();
+    ctrl.step(1300, 'combat', false);
+
+    // 1. Trigger near_overheat on Tide 2 (trigger 1/2)
+    expect(ctrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+
+    // 2. Let near_overheat expire after full 7500ms while heat stays in [0.70, 0.98] (episode still active)
+    ctrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS, 'combat', false);
+    expect(ctrl.isThermalRescueActive()).toBe(false);
+    // Still near_overheat (not locked) in same hot episode MUST stay suppressed (no near_overheat spam)
+    expect(ctrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(false);
+
+    // 3. Immediately entering actual overheat lockout MUST still fire overheat_lock rescue (budget 2/2)
+    expect(ctrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true);
+    expect(ctrl.isThermalRescueActive()).toBe(true);
+    const lockView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 100,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(lockView.promptText).toContain('过热锁死');
+
+    // 4. After overheat_lock itself expires in the same episode, it MUST NOT re-trigger even on fresh ctrl with remaining budget
+    const lockOnceCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    lockOnceCtrl.recordCardPicked();
+    lockOnceCtrl.step(1300, 'combat', false);
+    expect(lockOnceCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true); // trigger 1/2 (overheat_lock)
+    lockOnceCtrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS, 'combat', false);
+    expect(lockOnceCtrl.isThermalRescueActive()).toBe(false);
+    // Same continuous overheat episode (heat never dropped < 0.70) MUST NOT spam overheat_lock again
+    expect(lockOnceCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+
+    // 5. Escalation path (near_overheat -> overheat_lock BEFORE expiry) ALSO marks lock shown in episode
+    const escalateCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    escalateCtrl.recordCardPicked();
+    escalateCtrl.step(1300, 'combat', false);
+    expect(escalateCtrl.recordThermalState(2, 0.9, false, 2, 'combat')).toBe(true); // trigger 1/2
+    expect(escalateCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false); // in-place escalation
+    escalateCtrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS, 'combat', false);
+    expect(escalateCtrl.isThermalRescueActive()).toBe(false);
+    expect(escalateCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(false);
+    // Cooling below 0.70 resets episode cleanly so a brand-new overheat later uses trigger 2/2
+    expect(escalateCtrl.recordThermalState(2, 0.5, false, 2, 'combat')).toBe(false);
+    expect(escalateCtrl.recordThermalState(2, 1.0, true, 2, 'combat')).toBe(true);
+  });
 });
 
 describe('TouchControls & TouchInputTracker', () => {

@@ -1091,7 +1091,7 @@ function findFurnaceArmedClusterTarget(state: SimState): Asher | null {
   if (em?.hasFurnaceOverpressure !== true || em.furnaceOverpressureArmed !== true) {
     return null;
   }
-  const blastR = (em.furnaceBlastRadiusRoadUnits ?? 155) * ROAD_TO_WORLD_SCALE;
+  const blastR = (em.furnaceBlastRadiusRoadUnits ?? 225) * ROAD_TO_WORLD_SCALE;
   let best: Asher | null = null;
   let bestWeight = 0;
   for (let i = 0; i < state.ashers.length; i += 1) {
@@ -1902,10 +1902,12 @@ function selectPrimaryTarget(
     };
   }
 
-  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #24 furnace armed cluster, #30 vacuum lane, #44 capacitor weave, #28 skewer)
+  // [Q10O] Priority 4a: #37 Scorch Fuel-Air — actively detonate armed burn zones without blocking on distant sprinters (y < 600);
+  // strictly scoped to hasScorchFuelAir so all other cards retain zero bot-policy drift.
   if (
+    em?.hasScorchFuelAir === true &&
     bestSpitter === null &&
-    bestSprinter === null &&
+    (bestSprinter === null || bestSprinter.y < 600) &&
     (closestThreat === null || closestThreat.y < 600)
   ) {
     const fuelAirTarget = findArmedBurnZoneTarget(state);
@@ -1917,7 +1919,14 @@ function selectPrimaryTarget(
         blockDeployableOverride: false,
       };
     }
+  }
 
+  // Priority 4: High-impact card tactical targets (#43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #24 furnace armed cluster, #30 vacuum lane, #44 capacitor weave, #28 skewer)
+  if (
+    bestSpitter === null &&
+    bestSprinter === null &&
+    (closestThreat === null || closestThreat.y < 600)
+  ) {
     const shackleTarget = findPainShackleTarget(state);
     if (shackleTarget !== null) {
       return {
@@ -2172,6 +2181,28 @@ function getVentBarrierArmPct(state: SimState): number {
   return 46;
 }
 
+function computeExpectedQuenchVent(
+  heat: number,
+  maxHeat: number,
+  em: SimState['expansionMods'],
+): number {
+  const safeQuenchMax =
+    typeof em?.quenchMaxVentHeat === 'number' && Number.isFinite(em.quenchMaxVentHeat)
+      ? Math.max(0, em.quenchMaxVentHeat)
+      : QUENCH_DEFAULT_MAX_VENT_HEAT;
+  const safeQuenchMin =
+    typeof em?.quenchMinVentHeat === 'number' && Number.isFinite(em.quenchMinVentHeat)
+      ? Math.max(0, em.quenchMinVentHeat)
+      : 10;
+  return Math.min(
+    heat,
+    Math.min(
+      safeQuenchMax,
+      Math.max(safeQuenchMin, Math.max(0, heat - maxHeat * 0.45) * 0.72),
+    ),
+  );
+}
+
 function predictNextShotHeat(
   state: SimState,
   tier: ThrottleTier,
@@ -2326,7 +2357,10 @@ export function chooseExpansionBotInput(
   const hasEmergencyBulkhead = em?.hasEmergencyBulkhead === true;
   const hasWeldDroneBay = em?.hasWeldDroneBay === true;
   const bulkheadInvulnActive =
-    hasEmergencyBulkhead && (em?.bulkheadInvulnTicksLeft ?? 0) > 0;
+    hasEmergencyBulkhead &&
+    typeof em?.bulkheadInvulnTicksLeft === 'number' &&
+    Number.isFinite(em.bulkheadInvulnTicksLeft) &&
+    em.bulkheadInvulnTicksLeft > 0;
   const slagBandDepthPx = hasSlagBleed
     ? (em?.slagBleedBandDepthRoadUnits ?? 280) * ROAD_TO_WORLD_SCALE
     : SLAG_BLEED_DEFAULT_DEPTH_PX;
@@ -3019,56 +3053,55 @@ export function chooseExpansionBotInput(
             ? 0.92
             : 0.96;
     const hardLimitHeat = maxHeat * hardLimitRatio;
-    const safeQuenchMax =
-      typeof em?.quenchMaxVentHeat === 'number' && Number.isFinite(em.quenchMaxVentHeat)
-        ? Math.max(0, em.quenchMaxVentHeat)
-        : QUENCH_DEFAULT_MAX_VENT_HEAT;
-    const safeQuenchMin =
-      typeof em?.quenchMinVentHeat === 'number' && Number.isFinite(em.quenchMinVentHeat)
-        ? Math.max(0, em.quenchMinVentHeat)
-        : 10;
-    const expectedQuenchVent = willTriggerQuench
-      ? Math.min(
-          heat,
-          Math.min(
-            safeQuenchMax,
-            Math.max(safeQuenchMin, Math.max(0, heat - maxHeat * 0.45) * 0.72),
-          ),
-        )
+    const protectVentFromQuench = quenchReady && ventBarrierPending && !hasUrgent;
+    let expectedQuenchVent = willTriggerQuench
+      ? computeExpectedQuenchVent(heat, maxHeat, em)
       : 0;
-    const effectiveHeat = Math.max(0, heat - expectedQuenchVent);
+    let effectiveHeat = Math.max(0, heat - expectedQuenchVent);
 
     let predicted = predictNextShotHeat(state, tier, willTriggerGearshiftSurge);
     while (tier > 0 && !(effectiveHeat + predicted < hardLimitHeat)) {
       const lower = (tier - 1) as ThrottleTier;
+      if (lower === 0 && protectVentFromQuench) {
+        break;
+      }
       const lowerTriggersSurge =
         hasGearshift &&
         (em?.gearshiftCooldownTicks ?? 0) <= 0 &&
         lower !== turret.throttleTier;
       tier = lower;
       willTriggerGearshiftSurge = lowerTriggersSurge;
+      if (tier === 0 && quenchReady && !willTriggerQuench) {
+        willTriggerQuench = true;
+        expectedQuenchVent = computeExpectedQuenchVent(heat, maxHeat, em);
+        effectiveHeat = Math.max(0, heat - expectedQuenchVent);
+      }
       predicted = predictNextShotHeat(state, tier, willTriggerGearshiftSurge);
     }
 
+    const releaseTier: ThrottleTier = protectVentFromQuench ? passiveCoolTierForVent : 0;
     if (hasRedlineGov && !(effectiveHeat + predicted < hardLimitHeat)) {
       holdFire = false;
-      tier = 0;
+      tier = releaseTier;
     } else if (hasWeldDroneBay && effectiveHeat + predicted >= maxHeat * 0.95) {
       holdFire = false;
-      tier = 0;
+      tier = releaseTier;
     } else if (hasSlagBleed && !bulkheadInvulnActive && !slagLethalBreach && effectiveHeat + predicted >= maxHeat * 0.96) {
       holdFire = false;
-      tier = 0;
+      tier = releaseTier;
     } else if (
       (hasShoulder || (hasEmber && (em?.globalEmberChargeCount ?? 0) > 0)) &&
       !(effectiveHeat + predicted < maxHeat * 0.98)
     ) {
       // #55 stops unloading and #36 only triggers weak 0.50x no-burn overload during overheat: release fire before crossing 100% heat
       holdFire = false;
-      tier = 0;
+      tier = releaseTier;
     } else if (bossHeatFlare && hasRedlineGov && heatRatio >= 0.74 && !willTriggerQuench) {
       holdFire = false;
-      tier = 0;
+      tier = releaseTier;
+    } else if (protectVentFromQuench && !(effectiveHeat + predicted < hardLimitHeat)) {
+      holdFire = false;
+      tier = releaseTier;
     }
   }
 

@@ -7,7 +7,11 @@ import {
   tryFillQuadFastBatch,
   tryFillStarPolyFastBatch,
 } from '../src/render/fastGraphicsBatch.ts';
-import { fillStyledConvexPolyFast, fillStyledQuadFast } from '../src/render/ashlingVisuals.ts';
+import {
+  fillStarPolyFast,
+  fillStyledConvexPolyFast,
+  fillStyledQuadFast,
+} from '../src/render/ashlingVisuals.ts';
 import type { TurretClipBounds } from '../src/render/turretVisuals.ts';
 
 interface CapturedVertexBuffer {
@@ -16,16 +20,20 @@ interface CapturedVertexBuffer {
   vertexCount: number;
 }
 
-function createWebGLFastHarness(camMatrix?: {
-  a: number;
-  b: number;
-  c: number;
-  d: number;
-  e: number;
-  f: number;
-}) {
+function createWebGLFastHarness(
+  camMatrix?: {
+    a: number;
+    b: number;
+    c: number;
+    d: number;
+    e: number;
+    f: number;
+  },
+  opts?: { vertexCapacity?: number; textureUnit?: number },
+) {
   const mat = camMatrix ?? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-  const vertexCapacity = 6000;
+  const vertexCapacity = opts?.vertexCapacity ?? 6000;
+  const textureUnit = opts?.textureUnit ?? 0;
   const buf = new ArrayBuffer(vertexCapacity * 28);
   const f32 = new Float32Array(buf);
   const u32 = new Uint32Array(buf);
@@ -55,7 +63,8 @@ function createWebGLFastHarness(camMatrix?: {
     },
     setTexture2D() {
       pipeline.currentBatch = { start: pipeline.vertexCount, count: 0 };
-      return 0;
+      pipeline.currentUnit = textureUnit;
+      return textureUnit;
     },
     flush() {
       if (pipeline.vertexCount > 0) {
@@ -162,7 +171,37 @@ function createWebGLFastHarness(camMatrix?: {
     return flushedChunks[0]!;
   };
 
-  return { gfx, pipeline, renderer, camera, renderAndSnapshot };
+  const renderAndCollectAll = (): CapturedVertexBuffer & { chunkCount: number } => {
+    flushedChunks.length = 0;
+    pipeline.vertexCount = 0;
+    pipeline.currentBatch = null;
+    (gfx.renderWebGL as unknown as (r: unknown, s: unknown, c: unknown) => void)(
+      renderer,
+      gfx,
+      camera,
+    );
+    pipeline.flush();
+    let totalVerts = 0;
+    for (const c of flushedChunks) {
+      totalVerts += c.vertexCount;
+    }
+    const mergedF32 = new Float32Array(totalVerts * 7);
+    const mergedU32 = new Uint32Array(totalVerts * 7);
+    let offset = 0;
+    for (const c of flushedChunks) {
+      mergedF32.set(c.f32, offset);
+      mergedU32.set(c.u32, offset);
+      offset += c.vertexCount * 7;
+    }
+    return {
+      f32: mergedF32,
+      u32: mergedU32,
+      vertexCount: totalVerts,
+      chunkCount: flushedChunks.length,
+    };
+  };
+
+  return { gfx, pipeline, renderer, camera, renderAndSnapshot, renderAndCollectAll };
 }
 
 describe('Commit C3: FastGraphicsBatch direct poly/quad/star emitters & pure-triangle emit paths', () => {
@@ -249,6 +288,24 @@ describe('Commit C3: FastGraphicsBatch direct poly/quad/star emitters & pure-tri
     expect(tryFillConvexPolyFanFastBatch(h.gfx, new Float64Array([0, 0, 1, 1]), 2)).toBe(false);
     expect(tryFillConvexPolyFanFastBatch(h.gfx, quadVerts, 5)).toBe(false);
     expect(tryFillStarPolyFastBatch(h.gfx, Number.POSITIVE_INFINITY, 20, quadVerts, 4)).toBe(false);
+    // Late-index NaN / Infinity / > 65536 vertex checks
+    expect(tryFillQuadFastBatch(h.gfx, 10, 10, 30, 10, 30, Number.NaN, 10, 30)).toBe(false);
+    expect(
+      tryFillConvexPolyFanFastBatch(
+        h.gfx,
+        new Float64Array([10, 10, 30, 10, 30, 30, 10, Number.POSITIVE_INFINITY]),
+        4,
+      ),
+    ).toBe(false);
+    expect(
+      tryFillStarPolyFastBatch(
+        h.gfx,
+        20,
+        20,
+        new Float64Array([10, 10, 30, 10, 70000, 30, 10, 30]),
+        4,
+      ),
+    ).toBe(false);
     expect(getFastWebGLGraphicsBatchStats(h.gfx)?.triCount).toBe(0);
 
     // 3. Spied gfx.fillTriangle MUST cause direct fast batch to return false so callers invoke the spy!
@@ -260,9 +317,39 @@ describe('Commit C3: FastGraphicsBatch direct poly/quad/star emitters & pure-tri
     spy.mockRestore();
     h.gfx.fillTriangle = origTri;
 
-    // 4. After restoring fillTriangle, fast batch works again and preDestroy disables it cleanly
+    // 3b. Active path (beginPath -> canFastWrite=false) MUST block all 3 direct emitters until path ends
+    h.gfx.beginPath();
+    expect(tryFillConvexPolyFanFastBatch(h.gfx, quadVerts, 4)).toBe(false);
+    expect(tryFillQuadFastBatch(h.gfx, 10, 10, 30, 10, 30, 30, 10, 30)).toBe(false);
+    expect(tryFillStarPolyFastBatch(h.gfx, 20, 20, quadVerts, 4)).toBe(false);
+    h.gfx.clear();
+    h.gfx.fillStyle(0xffffff, 1);
+
+    // 4. After restoring fillTriangle, fast batch works again; verify run-shrink hysteresis (120 low-usage clears)
+    //    preserves runHasRect alignment for mixed rect+tri runs, then preDestroy disables cleanly
     expect(tryFillConvexPolyFanFastBatch(h.gfx, quadVerts, 4)).toBe(true);
     expect(getFastWebGLGraphicsBatchStats(h.gfx)?.triCount).toBe(2);
+
+    // Trigger runCapacity > SHRINK_HIGH_WATERMARK_RUNS (4096) then 120 low-usage clears to fire shrink hysteresis
+    for (let i = 0; i < 4200; i += 1) {
+      h.gfx.fillStyle((i & 0xffffff) + 1, 1);
+      h.gfx.fillRect(10, 10, 4, 4);
+    }
+    expect(getFastWebGLGraphicsBatchStats(h.gfx)!.runCapacity).toBeGreaterThan(4096);
+    for (let f = 0; f < 121; f += 1) {
+      h.gfx.clear();
+    }
+    expect(getFastWebGLGraphicsBatchStats(h.gfx)!.runCapacity).toBe(1024);
+    // Verify post-shrink mixed rect + tri run renders exact TRI_KIND_RECT_TAIL UVs without throwing
+    h.gfx.fillStyle(0x38bdf8, 1);
+    h.gfx.fillRect(20, 30, 40, 20);
+    expect(tryFillQuadFastBatch(h.gfx, 100, 100, 120, 100, 120, 120, 100, 120)).toBe(true);
+    const postShrinkSnap = h.renderAndSnapshot();
+    expect(postShrinkSnap.vertexCount).toBe(12); // 2 rect tris + 2 quad tris = 4 tris = 12 verts
+    // Rect tail (tri index 1, vertex 4 -> slot 4*7+2 = u1, vertex 5 -> slot 5*7+3 = v2) has rect-tail UV (1, 0)
+    expect(postShrinkSnap.f32[4 * 7 + 2]).toBe(1);
+    expect(postShrinkSnap.f32[5 * 7 + 3]).toBe(0);
+
     h.gfx.preDestroy();
     expect(tryFillConvexPolyFanFastBatch(h.gfx, quadVerts, 4)).toBe(false);
     expect(tryFillQuadFastBatch(h.gfx, 10, 10, 30, 10, 30, 30, 10, 30)).toBe(false);
@@ -307,6 +394,86 @@ describe('Commit C3: FastGraphicsBatch direct poly/quad/star emitters & pure-tri
     for (let v = 0; v < snap.vertexCount; v += 1) {
       const y = snap.f32[v * 7 + 1]!;
       expect(y).toBeGreaterThanOrEqual(bounds.minY - 1e-4);
+    }
+
+    // 5. fillStarPolyFast unclipped direct fast-batch emission (8-vert star -> 8 tris in 1 run, bit-identical to fillTriangle)
+    const starVerts = new Float64Array([
+      200, 190, 206, 202, 218, 206, 207, 213, 210, 226, 200, 218, 190, 226, 193, 213,
+    ]);
+    const refStar = createWebGLFastHarness();
+    const fastStar = createWebGLFastHarness();
+    refStar.gfx.fillStyle(0xfde047, 0.9);
+    for (let i = 0; i < 8; i += 1) {
+      const next = (i + 1) % 8;
+      refStar.gfx.fillTriangle(
+        200,
+        210,
+        starVerts[i * 2]!,
+        starVerts[i * 2 + 1]!,
+        starVerts[next * 2]!,
+        starVerts[next * 2 + 1]!,
+      );
+    }
+    fastStar.gfx.fillStyle(0xfde047, 0.9);
+    fillStarPolyFast(fastStar.gfx as unknown as Phaser.GameObjects.Graphics, 200, 210, starVerts, 8);
+    expect(getFastWebGLGraphicsBatchStats(fastStar.gfx)?.triCount).toBe(8);
+    expect(Array.from(fastStar.renderAndSnapshot().u32)).toEqual(
+      Array.from(refStar.renderAndSnapshot().u32),
+    );
+  });
+
+  it('[Audit b934d508 · P2 #3] splits multi-chunk pipeline.flush() and propagates non-zero textureUnit identically across pure-triangle and mixed rect+tri loops', () => {
+    const matrices = [
+      { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, // identity
+      { a: 1.5, b: 0, c: 0, d: 1.5, e: 12, f: -8 }, // scale + translate
+      { a: 0.8, b: 0.6, c: -0.6, d: 0.8, e: 25, f: 15 }, // rotated
+    ];
+    const hexVerts = new Float64Array([100, 100, 130, 95, 150, 115, 140, 140, 110, 142, 92, 120]);
+    for (const mat of matrices) {
+      // Tiny vertexCapacity=18 (6 tris per flush!) and non-zero textureUnit=3
+      const refH = createWebGLFastHarness(mat, { vertexCapacity: 18, textureUnit: 3 });
+      const fastH = createWebGLFastHarness(mat, { vertexCapacity: 18, textureUnit: 3 });
+
+      // Pure-triangle run (12 tris -> forces 2+ flushes)
+      refH.gfx.fillStyle(0x38bdf8, 0.9);
+      fastH.gfx.fillStyle(0x38bdf8, 0.9);
+      for (let r = 0; r < 3; r += 1) {
+        for (let i = 1; i < 5; i += 1) {
+          refH.gfx.fillTriangle(
+            hexVerts[0]!,
+            hexVerts[1]!,
+            hexVerts[i * 2]!,
+            hexVerts[i * 2 + 1]!,
+            hexVerts[(i + 1) * 2]!,
+            hexVerts[(i + 1) * 2 + 1]!,
+          );
+        }
+        expect(tryFillConvexPolyFanFastBatch(fastH.gfx, hexVerts, 6)).toBe(true);
+      }
+
+      // Mixed rect + tri run (10 tris -> forces multiple flushes across mixed loop)
+      refH.gfx.fillStyle(0xfbbf24, 0.85);
+      fastH.gfx.fillStyle(0xfbbf24, 0.85);
+      for (let r = 0; r < 2; r += 1) {
+        refH.gfx.fillRect(20 + r * 30, 40, 18, 12);
+        fastH.gfx.fillRect(20 + r * 30, 40, 18, 12);
+        refH.gfx.fillTriangle(60, 60, 80, 60, 80, 80);
+        refH.gfx.fillTriangle(60, 60, 80, 80, 60, 80);
+        expect(tryFillQuadFastBatch(fastH.gfx, 60, 60, 80, 60, 80, 80, 60, 80)).toBe(true);
+      }
+
+      const refSnap = refH.renderAndCollectAll();
+      const fastSnap = fastH.renderAndCollectAll();
+      expect(fastSnap.chunkCount).toBeGreaterThanOrEqual(3);
+      expect(fastSnap.chunkCount).toBe(refSnap.chunkCount);
+      expect(fastSnap.vertexCount).toBe(refSnap.vertexCount);
+      expect(fastSnap.vertexCount).toBe(60); // (12 + 8) tris * 3 verts = 60 verts
+      expect(Array.from(fastSnap.u32)).toEqual(Array.from(refSnap.u32));
+      expect(Array.from(fastSnap.f32)).toEqual(Array.from(refSnap.f32));
+      // Verify every vertex carried non-zero textureUnit === 3 (slot 4 in 7-float vertex)
+      for (let v = 0; v < fastSnap.vertexCount; v += 1) {
+        expect(fastSnap.f32[v * 7 + 4]).toBe(3);
+      }
     }
   });
 });

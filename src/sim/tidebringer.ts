@@ -10,6 +10,7 @@ import { clampRangedReentryCooldown } from './ashlings.ts';
 import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   MIN_BOSS_ENTRANCE_SPEED,
@@ -285,9 +286,14 @@ function computeBossEffectiveSnareMult(
     | 'quenchSlowSpeedMult'
     | 'slagBleedSlowTicksLeft'
     | 'slagBleedSlowSpeedMult'
+    | 'barricadeSlowTicksLeft'
+    | 'barricadeSlowSpeedMult'
+    | 'filamentSlowTicksLeft'
+    | 'filamentSlowSpeedMult'
     | 'hardness'
   >,
   kbResistRaw: number,
+  applySurgeFloor = false,
 ): number {
   const kbResist = clamp(sanitizeFinite(kbResistRaw, 0, 0, 1), 0, 1);
   let mult = 1;
@@ -331,7 +337,33 @@ function computeBossEffectiveSnareMult(
     );
     mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
   }
-  return mult;
+  const barricadeTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.barricadeSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (barricadeTicks > 0) {
+    const rawBarMult = clamp(
+      sanitizeFinite(asher.barricadeSlowSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    const bossAdjusted = 1 - (1 - rawBarMult) * 0.5;
+    mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
+  }
+  const filamentTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.filamentSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (filamentTicks > 0) {
+    const rawFilMult = clamp(
+      sanitizeFinite(asher.filamentSlowSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    const bossAdjusted = 1 - (1 - rawFilMult) * 0.5;
+    mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
+  }
+  return applySurgeFloor ? Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, mult) : mult;
 }
 
 function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean {
@@ -829,17 +861,19 @@ export function notifySummonedEscortKilled(
             : ASHENCROWN_P2_ESCORT_KILL_BACKFIRE_RATIO
           : ASHENCROWN_P3_ESCORT_KILL_BACKFIRE_RATIO;
       let backlashBudget = Math.round(safeMaxHp * escortBacklashRatio);
+      let actualShieldDrain = 0;
+      let actualHpDrain = 0;
       let shieldBrokenByBacklash = false;
       if (backlashBudget > 0 && Number.isFinite(boss.shield) && boss.shield > 0) {
         const shieldBefore = boss.shield;
         const shieldDrain = Math.min(shieldBefore, backlashBudget);
         boss.shield = Math.max(0, shieldBefore - shieldDrain);
-        backlashBudget -= shieldDrain;
+        actualShieldDrain = Math.max(0, shieldBefore - boss.shield);
+        backlashBudget -= actualShieldDrain;
         shieldBrokenByBacklash = shieldBefore > 0 && boss.shield <= 0;
       }
       if (backlashBudget > 0 && Number.isFinite(boss.hp)) {
-        const bossDef =
-          boss.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[boss.tidebringerId] : undefined;
+        const bossDef = resolveTidebringerDef(boss.tidebringerId);
         const nextPhase =
           bossDef !== undefined && boss.formIndex === 2 ? bossDef.phases[2] : undefined;
         const minHpFloor =
@@ -852,8 +886,13 @@ export function notifySummonedEscortKilled(
               )
             : 1;
         if (boss.hp > minHpFloor) {
-          boss.hp = Math.max(minHpFloor, boss.hp - backlashBudget);
+          const hpBefore = boss.hp;
+          boss.hp = Math.max(minHpFloor, hpBefore - backlashBudget);
+          actualHpDrain = Math.max(0, hpBefore - boss.hp);
         }
+      }
+      if (actualShieldDrain + actualHpDrain > 0) {
+        boss.hitFlashMs = Math.max(sanitizeFinite(boss.hitFlashMs, 0, 0, 1000), 90);
       }
       if (shieldBrokenByBacklash) {
         if (boss.telegraphKind === 'ranged_barrage') {
@@ -878,6 +917,7 @@ export function notifyTidebringerKilled(state: SimState, deadBoss: Asher): void 
   deadBoss.telegraphShieldDamageTaken = 0;
   deadBoss.chargeInterruptStaggerTicks = 0;
   deadBoss.surgeTicksLeft = 0;
+  deadBoss.summonCooldownTicks = 0;
   deadBoss.activeTetherCount = 0;
   if (wasBarrageTelegraph) {
     restoreTidebringerPhaseDefenseStats(deadBoss);
@@ -1907,58 +1947,67 @@ export function maybeTriggerTidebringerChargeInterrupt(
   }
 
   // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter),
-  // or — for an unshielded / sub-meaningful-sliver T20 Ashencrown or T10 Veilcaster P2 core interrupted at full damageThreshold —
-  // inflicts a phase-gated 3.5% maxHp overload backfire.
-  // Interrupting a lunge_surge with configured backfireShieldRatio shatters that fraction of Boss maxShield.
+  // with continuous proportional spillover into phase-gated 3.5% maxHp overload backfire for T20 Ashencrown / T10 Veilcaster P2/P3
+  // whenever remaining shield is exhausted (< targetShieldBackfire) or shattered at full damageThreshold.
+  // Interrupting a lunge_surge with configured backfireShieldRatio shatters that fraction of Boss maxShield;
+  // T20 Ashencrown P3 lunge_surge applies 60% maxShield shatter with continuous proportional spillover into 14% maxHp overload.
   let actualBackfireShieldDamage = 0;
   let actualBackfireHpDamage = 0;
   let shieldBrokenByBackfire = false;
   if (interruptedKind === 'ranged_barrage') {
+    const safeMaxShield =
+      Number.isFinite(asher.maxShield) && asher.maxShield > 0
+        ? sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000)
+        : 0;
+    const targetShieldBackfire = Math.round(
+      safeMaxShield * BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+    );
+    if (Number.isFinite(asher.shield) && asher.shield > 0 && targetShieldBackfire > 0) {
+      const shieldBeforeBackfire = asher.shield;
+      const drain = Math.min(shieldBeforeBackfire, targetShieldBackfire);
+      asher.shield = Math.max(0, shieldBeforeBackfire - drain);
+      actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+      shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
+    }
     if (
-      Number.isFinite(asher.shield) &&
-      asher.shield > 0 &&
-      Number.isFinite(asher.maxShield) &&
-      asher.maxShield > 0
-    ) {
-      const backfireShield = Math.round(
-        sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) *
-          BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
-      );
-      if (backfireShield > 0) {
-        const shieldBeforeBackfire = asher.shield;
-        asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
-        actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
-        shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
-      }
-    } else if (
       isBarrageBareCoreBackfireBoss(asher) &&
       Number.isFinite(prevShield) &&
       Number.isFinite(asher.shield) &&
       asher.shield <= 0 &&
-      !meaningfulShieldBreak
+      (!meaningfulShieldBreak || accumulatedDmg >= damageThreshold)
     ) {
-      const rawBackfireHp = Math.round(
-        safeMaxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+      // Total telegraph shield consumed (direct hits + backfire) guarantees continuity across
+      // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak.
+      const shieldUsed = Math.min(
+        targetShieldBackfire,
+        accumulatedShieldDmg + actualBackfireShieldDamage,
       );
-      if (rawBackfireHp > 0) {
-        const nextPhase =
-          def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length
-            ? def.phases[asher.formIndex]
-            : undefined;
-        const minHpFloor =
-          nextPhase !== undefined
-            ? Math.max(
-                1,
-                Math.ceil(
-                  safeMaxHp * clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
-                ) + 1,
-              )
-            : 1;
-        const hpBeforeBackfire = asher.hp;
-        if (Number.isFinite(hpBeforeBackfire) && hpBeforeBackfire > minHpFloor) {
-          const nextHp = Math.max(minHpFloor, hpBeforeBackfire - rawBackfireHp);
-          asher.hp = nextHp;
-          actualBackfireHpDamage = hpBeforeBackfire - nextHp;
+      const leftoverFrac =
+        targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1;
+      if (leftoverFrac > 0) {
+        const rawBackfireHp = Math.round(
+          safeMaxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO * leftoverFrac,
+        );
+        if (rawBackfireHp > 0) {
+          const nextPhase =
+            def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length
+              ? def.phases[asher.formIndex]
+              : undefined;
+          const minHpFloor =
+            nextPhase !== undefined
+              ? Math.max(
+                  1,
+                  Math.ceil(
+                    safeMaxHp * clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
+                  ) + 1,
+                )
+              : 1;
+          const hpBeforeBackfire = asher.hp;
+          if (Number.isFinite(hpBeforeBackfire) && hpBeforeBackfire > minHpFloor) {
+            const nextHp = Math.max(minHpFloor, hpBeforeBackfire - rawBackfireHp);
+            asher.hp = nextHp;
+            actualBackfireHpDamage = hpBeforeBackfire - nextHp;
+          }
         }
       }
     }
@@ -1983,50 +2032,58 @@ export function maybeTriggerTidebringerChargeInterrupt(
       shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
     }
   } else if (interruptedKind === 'lunge_surge' && isBarrageCoreExposureBoss(asher)) {
+    const safeMaxShield =
+      Number.isFinite(asher.maxShield) && asher.maxShield > 0
+        ? sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000)
+        : 0;
+    const targetShieldBackfire = Math.round(
+      safeMaxShield * ASHENCROWN_LUNGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+    );
+    if (Number.isFinite(asher.shield) && asher.shield > 0 && targetShieldBackfire > 0) {
+      const shieldBeforeBackfire = asher.shield;
+      const drain = Math.min(shieldBeforeBackfire, targetShieldBackfire);
+      asher.shield = Math.max(0, shieldBeforeBackfire - drain);
+      actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+      shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
+    }
     if (
-      Number.isFinite(asher.shield) &&
-      asher.shield > 0 &&
-      Number.isFinite(asher.maxShield) &&
-      asher.maxShield > 0
-    ) {
-      const backfireShield = Math.round(
-        sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) *
-          ASHENCROWN_LUNGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
-      );
-      if (backfireShield > 0) {
-        const shieldBeforeBackfire = asher.shield;
-        asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
-        actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
-        shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
-      }
-    } else if (
       Number.isFinite(prevShield) &&
       Number.isFinite(asher.shield) &&
       asher.shield <= 0 &&
-      !meaningfulShieldBreak
+      (!meaningfulShieldBreak || accumulatedDmg >= damageThreshold)
     ) {
-      const rawBackfireHp = Math.round(
-        safeMaxHp * ASHENCROWN_LUNGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+      // Total telegraph shield consumed (direct hits + backfire) guarantees continuity across
+      // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak.
+      const shieldUsed = Math.min(
+        targetShieldBackfire,
+        accumulatedShieldDmg + actualBackfireShieldDamage,
       );
-      if (rawBackfireHp > 0) {
-        const nextPhase =
-          def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length
-            ? def.phases[asher.formIndex]
-            : undefined;
-        const minHpFloor =
-          nextPhase !== undefined
-            ? Math.max(
-                1,
-                Math.ceil(
-                  safeMaxHp * clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
-                ) + 1,
-              )
-            : 1;
-        const hpBeforeBackfire = asher.hp;
-        if (Number.isFinite(hpBeforeBackfire) && hpBeforeBackfire > minHpFloor) {
-          const nextHp = Math.max(minHpFloor, hpBeforeBackfire - rawBackfireHp);
-          asher.hp = nextHp;
-          actualBackfireHpDamage = hpBeforeBackfire - nextHp;
+      const leftoverFrac =
+        targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1;
+      if (leftoverFrac > 0) {
+        const rawBackfireHp = Math.round(
+          safeMaxHp * ASHENCROWN_LUNGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO * leftoverFrac,
+        );
+        if (rawBackfireHp > 0) {
+          const nextPhase =
+            def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length
+              ? def.phases[asher.formIndex]
+              : undefined;
+          const minHpFloor =
+            nextPhase !== undefined
+              ? Math.max(
+                  1,
+                  Math.ceil(
+                    safeMaxHp * clamp(sanitizeFinite(nextPhase.hpThresholdRatio, 0, 0, 1), 0, 1),
+                  ) + 1,
+                )
+              : 1;
+          const hpBeforeBackfire = asher.hp;
+          if (Number.isFinite(hpBeforeBackfire) && hpBeforeBackfire > minHpFloor) {
+            const nextHp = Math.max(minHpFloor, hpBeforeBackfire - rawBackfireHp);
+            asher.hp = nextHp;
+            actualBackfireHpDamage = hpBeforeBackfire - nextHp;
+          }
         }
       }
     }
@@ -2362,7 +2419,7 @@ export function stepTidebringerAbilities(
         const nextSummonCd = decrementBossTicks(asher.summonCooldownTicks);
         asher.summonCooldownTicks = nextSummonCd;
         if (nextSummonCd <= 0) {
-          spawnTidebringerSummons(
+          const spawned = spawnTidebringerSummons(
             state,
             asher,
             resolvedSummon,
@@ -2375,6 +2432,15 @@ export function stepTidebringerAbilities(
               1,
               Math.round(resolvedSummon.intervalSec * TICK_RATE),
             );
+          } else if (
+            spawned > 0 &&
+            isBarrageCoreExposureBoss(asher) &&
+            asher.formIndex === 2 &&
+            resolvedSummon.ashlingId === 'ash-warder'
+          ) {
+            // [R65-#4] Arm the final 1.0s (60-tick) twin fissure-husk Law-2 swarm surge
+            // after the 4th ash-warder deploys so all 4 warder deployments receive their surge.
+            asher.summonCooldownTicks = ASHENCROWN_P2_SWARM_SURGE_DELAY_TICKS;
           } else {
             asher.summonCooldownTicks = 0;
           }
@@ -2404,6 +2470,35 @@ export function stepTidebringerAbilities(
             } finally {
               asher.summonedInPhaseCount = savedCount;
             }
+          }
+        }
+      } else if (
+        isBarrageCoreExposureBoss(asher) &&
+        asher.formIndex === 2 &&
+        resolvedSummon !== undefined &&
+        resolvedSummon.ashlingId === 'ash-warder' &&
+        asher.summonCooldownTicks !== undefined &&
+        Number.isFinite(asher.summonCooldownTicks) &&
+        asher.summonCooldownTicks > 0
+      ) {
+        // [R65-#4] Complete the final 4th ash-warder's 1.0s-later twin fissure-husk Law-2 surge
+        // ONCE and leave summonCooldownTicks === 0 so it never loops.
+        const nextFinalSurgeCd = decrementBossTicks(asher.summonCooldownTicks);
+        asher.summonCooldownTicks = nextFinalSurgeCd;
+        if (nextFinalSurgeCd <= 0) {
+          const savedCount = asher.summonedInPhaseCount ?? 0;
+          asher.summonedInPhaseCount = 0;
+          try {
+            spawnTidebringerSummons(
+              state,
+              asher,
+              ASHENCROWN_P2_SWARM_SURGE_SUMMON,
+              ASHENCROWN_P2_SWARM_SURGE_COUNT,
+              events,
+              callbacks.summonHelpers,
+            );
+          } finally {
+            asher.summonedInPhaseCount = savedCount;
           }
         }
       }
@@ -2468,6 +2563,8 @@ export function stepTidebringerAbilities(
               syncTurretRedlineZoneAfterVent(state);
               applyHeatFlareVentBackwashSnare(state.ashers, state.tick);
               let shieldBrokenByBackfire = false;
+              let actualShieldDrain = 0;
+              let actualHpDrain = 0;
               if (isBarrageCoreExposureBoss(asher) && Number.isFinite(asher.maxHp) && asher.maxHp > 0) {
                 const safeMaxHp = sanitizeFinite(asher.maxHp, 1, 1);
                 let backfireBudget = Math.round(safeMaxHp * ASHENCROWN_HEAT_FLARE_VENT_BACKFIRE_RATIO);
@@ -2475,7 +2572,8 @@ export function stepTidebringerAbilities(
                   const shieldBefore = asher.shield;
                   const shieldDrain = Math.min(shieldBefore, backfireBudget);
                   asher.shield = Math.max(0, shieldBefore - shieldDrain);
-                  backfireBudget -= shieldDrain;
+                  actualShieldDrain = Math.max(0, shieldBefore - asher.shield);
+                  backfireBudget -= actualShieldDrain;
                   shieldBrokenByBackfire = shieldBefore > 0 && asher.shield <= 0;
                 }
                 if (backfireBudget > 0 && Number.isFinite(asher.hp)) {
@@ -2494,8 +2592,13 @@ export function stepTidebringerAbilities(
                         )
                       : 1;
                   if (asher.hp > minHpFloor) {
-                    asher.hp = Math.max(minHpFloor, asher.hp - backfireBudget);
+                    const hpBefore = asher.hp;
+                    asher.hp = Math.max(minHpFloor, hpBefore - backfireBudget);
+                    actualHpDrain = Math.max(0, hpBefore - asher.hp);
                   }
+                }
+                if (actualShieldDrain + actualHpDrain > 0) {
+                  asher.hitFlashMs = Math.max(sanitizeFinite(asher.hitFlashMs, 0, 0, 1000), 100);
                 }
                 if ((asher.stopRange ?? 0) <= 0 && Number.isFinite(asher.y)) {
                   const prevY = asher.y;
@@ -2510,6 +2613,7 @@ export function stepTidebringerAbilities(
                   }
                 }
               }
+              const roundedBackfireShield = Math.round(actualShieldDrain);
               events.push({
                 type: 'boss_ability',
                 tick: state.tick,
@@ -2520,6 +2624,7 @@ export function stepTidebringerAbilities(
                 x: asher.x,
                 y: asher.y,
                 value: 0,
+                ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
                 counterplayBreak: true,
               });
               if (shieldBrokenByBackfire) {
@@ -2585,7 +2690,8 @@ export function stepTidebringerAbilities(
           const stepKbResist =
             nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
           const predictedNextY =
-            asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
+            asher.y +
+            surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist, nextSurge > 0) * FIXED_DT;
           const willReachWallThisTick =
             canReachWallLunge &&
             Number.isFinite(predictedNextY) &&
@@ -2653,7 +2759,10 @@ export function stepTidebringerAbilities(
             const stepKbResist =
               nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
             const predictedNextY =
-              asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
+              asher.y +
+              surgeVy *
+                computeBossEffectiveSnareMult(asher, stepKbResist, nextSurge > 0) *
+                FIXED_DT;
             const willReachWallThisTick =
               canReachWallLunge &&
               Number.isFinite(predictedNextY) &&

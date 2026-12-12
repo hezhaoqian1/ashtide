@@ -2,6 +2,9 @@ import {
   ALL_CARD_BY_ID,
   BATCH3A_CARD_BY_ID,
   BATCH3B_CARD_BY_ID,
+  BATCH4A1_CARD_BY_ID,
+  BATCH4B1_CARD_BY_ID,
+  BATCH4B2_CARD_BY_ID,
 } from '../data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
@@ -155,7 +158,10 @@ export function isValidMetaCardId(id: unknown): id is string {
     typeof id === 'string' &&
     (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id) ||
       Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id) ||
-      Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id))
+      Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id) ||
+      Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, id) ||
+      Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, id) ||
+      Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, id))
   );
 }
 

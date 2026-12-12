@@ -2,6 +2,9 @@ import {
   ALL_CARD_BY_ID,
   BATCH3A_CARD_BY_ID,
   BATCH3B_CARD_BY_ID,
+  BATCH4A1_CARD_BY_ID,
+  BATCH4B1_CARD_BY_ID,
+  BATCH4B2_CARD_BY_ID,
 } from '../data/cardsExpansion.ts';
 import { TURRET_IDS, type TurretId } from '../data/types.ts';
 import {
@@ -14,6 +17,7 @@ import {
   STARTER_TURRET_ID,
   STARTER_TURRET_IDS,
   forEachSafeArrayElement,
+  isValidMetaCardId,
   isValidTurretId,
 } from './catalog.ts';
 import {
@@ -67,11 +71,7 @@ function recordVerifiedCurrentSchemaRaw(raw: string | null): void {
 }
 
 function isKnownCanonicalCardId(id: string): boolean {
-  return (
-    Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id) ||
-    Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id) ||
-    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
-  );
+  return isValidMetaCardId(id);
 }
 const STARTER_TURRET_ID_SET: ReadonlySet<TurretId> = new Set(STARTER_TURRET_IDS);
 const STARTER_CARD_ID_SET: ReadonlySet<string> = new Set(STARTER_CARD_IDS);
@@ -80,6 +80,9 @@ const NON_META_CANONICAL_CARD_COUNT = [
     ...Object.keys(ALL_CARD_BY_ID),
     ...Object.keys(BATCH3A_CARD_BY_ID),
     ...Object.keys(BATCH3B_CARD_BY_ID),
+    ...Object.keys(BATCH4A1_CARD_BY_ID),
+    ...Object.keys(BATCH4B1_CARD_BY_ID),
+    ...Object.keys(BATCH4B2_CARD_BY_ID),
   ]),
 ].filter((id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)).length;
 
@@ -2903,7 +2906,12 @@ function salvageCorruptedMetaSavePairParsed(
         primaryStrictlyStale ||
         (primaryCandidate.data.ash === 0 &&
           !primaryHasProgress &&
-          backupCandidate.data.ash > 0));
+          backupCandidate.data.ash > 0) ||
+        (merged.ash < backupCandidate.data.ash &&
+          !primaryCandidate.hasCorruptTurretField &&
+          !primaryCandidate.hasCorruptBonusField &&
+          !primaryCandidate.hasCorruptCardField &&
+          !hasStrictlyNewerMetaPurchase(backupCandidate.data, primaryCandidate.data)));
     const nextAsh = shouldTakeBackupAsh ? backupCandidate.data.ash : merged.ash;
     const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
     const primarySelected =

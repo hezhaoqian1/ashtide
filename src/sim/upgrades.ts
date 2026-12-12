@@ -2,17 +2,13 @@ import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
   ALL_CARD_BY_ID,
   ALL_UPGRADE_CARDS,
-  BATCH3A_CARD_BY_ID,
   BATCH3A_EXPANSION_CARDS,
-  BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
-  BATCH4A1_CARD_BY_ID,
   BATCH4A1_EXPANSION_CARDS,
-  BATCH4B1_CARD_BY_ID,
   BATCH4B1_EXPANSION_CARDS,
-  BATCH4B2_CARD_BY_ID,
   BATCH4B2_EXPANSION_CARDS,
   EXPANSION_UPGRADE_CARDS,
+  getAnyKnownCardDef,
   getCardVisualMeta,
   type AnyUpgradeCardDef,
   type ExpansionCardEffect,
@@ -62,6 +58,7 @@ export {
   EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getActiveSynergyPartners,
+  getAnyKnownCardDef,
   getCardVisualMeta,
 } from '../data/cardsExpansion.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
@@ -871,25 +868,7 @@ export function registerFieldTunings(
 }
 
 function lookupKnownCardById(id: string): AnyUpgradeCardDef | undefined {
-  if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)) {
-    return ALL_CARD_BY_ID[id];
-  }
-  if (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id)) {
-    return BATCH3A_CARD_BY_ID[id];
-  }
-  if (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)) {
-    return BATCH3B_CARD_BY_ID[id];
-  }
-  if (Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, id)) {
-    return BATCH4B1_CARD_BY_ID[id];
-  }
-  if (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, id)) {
-    return BATCH4B2_CARD_BY_ID[id];
-  }
-  if (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, id)) {
-    return BATCH4A1_CARD_BY_ID[id];
-  }
-  return undefined;
+  return getAnyKnownCardDef(id);
 }
 
 export function resolveRegisteredCardPool(
@@ -1218,26 +1197,7 @@ function resolveCardArchetype(card: AnyUpgradeCardDef): string | undefined {
 }
 
 function lookupAnyKnownCardDef(cardId: string): AnyUpgradeCardDef | undefined {
-  return (
-    (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, cardId)
-      ? ALL_CARD_BY_ID[cardId]
-      : undefined) ??
-    (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId)
-      ? BATCH3A_CARD_BY_ID[cardId]
-      : undefined) ??
-    (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
-      ? BATCH3B_CARD_BY_ID[cardId]
-      : undefined) ??
-    (Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, cardId)
-      ? BATCH4B1_CARD_BY_ID[cardId]
-      : undefined) ??
-    (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, cardId)
-      ? BATCH4B2_CARD_BY_ID[cardId]
-      : undefined) ??
-    (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, cardId)
-      ? BATCH4A1_CARD_BY_ID[cardId]
-      : undefined)
-  );
+  return getAnyKnownCardDef(cardId);
 }
 
 function getSingleAppliedRuleCardId(

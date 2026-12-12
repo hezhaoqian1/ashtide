@@ -175,6 +175,8 @@ import {
   fillClippedQuadCanvas2D,
   fillClippedStyledQuadCanvas2D,
   fillClippedTriangleCanvas2D,
+  fillStyledClippedRectFast,
+  fillStyledStarPolyFast,
   fillThickLineFast as fillAshlingThickLineFast,
   isAshWarderCriticalAuraUnstable,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
@@ -221,8 +223,25 @@ import {
   SURGE_ELITE_RUSH_STEADY_HEX,
   SURGE_ELITE_RUSH_FLASH_HEX,
   isSurgeEliteRedZoneRushing,
+  isSurgeEliteActivelySurging,
   drawSurgeEliteRushWakeOverlay,
+  FLARE_SKITTER_APPROACH_MIN_Y,
+  FLARE_SKITTER_APPROACH_MAX_Y,
+  FLARE_SKITTER_APPROACH_BASE_RATIO,
+  FLARE_SKITTER_APPROACH_PULSE_HZ,
+  FLARE_SKITTER_APPROACH_BACKING_HEX,
+  FLARE_SKITTER_APPROACH_STEADY_LOW_HEX,
+  FLARE_SKITTER_APPROACH_STEADY_HIGH_HEX,
+  FLARE_SKITTER_APPROACH_FLASH_LOW_HEX,
+  FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX,
+  computeFlareSkitterApproachRatio,
+  computeFlareSkitterApproachFuseOuterBottomOffset,
+  drawFlareSkitterApproachFuseOverlay,
 } from '../src/render/ashlingVisuals.ts';
+import {
+  getFastWebGLGraphicsBatchStats,
+  installFastWebGLGraphicsBatch,
+} from '../src/render/fastGraphicsBatch.ts';
 import {
   BULWARK_AURA_PULSE_HZ,
   SPLIT_POD_LIFE_MS,
@@ -51809,7 +51828,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           totalTides: 20,
         });
         if (mode === 'FF') {
-          fastForwardSimToTide(st, tide);
+          // Decouple midgame STK check from random core rule card drafting (use field tunings only)
+          fastForwardSimToTide(st, tide, { upgradeCards: [] });
         }
         const dmgMult = mode === '1.25x' ? 1.25 : 1.0;
         st.turret.spec = {
@@ -52658,7 +52678,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         };
         const st = createSimState(202, opts);
         st.hp = 1_000_000;
-        fastForwardSimToTide(st, tide);
+        // Decouple #30 vacuum-lane test from random core rule cards (e.g. #19 extraSplitters) while keeping field tunings
+        fastForwardSimToTide(st, tide, { upgradeCards: [] });
         st.turret.spec = { ...st.turret.spec, damage: 1 };
         expect(applyUpgradeCard(st, 'ballistics-vacuum-slipstream', ALL_CARDS_62)).toBe(true);
         const prevY = new Map<number, number>();
@@ -66104,10 +66125,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             }
           }
         }
-        // Non-pouncing #10 (y=500 < 600) & non-#10 cinder-dart (y=650) stay bit-identical at baseOrbitR = r + 15.5
+        // Non-pouncing, non-approaching #10 (y=200 < FLARE_SKITTER_APPROACH_MIN_Y=360) & non-#10 cinder-dart (y=650) stay bit-identical at baseOrbitR = r + 15.5
         s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
         for (const [unit, cy] of [
-          [mkSkitter83(500, { radius: 11, emberChargeCount: 4 }), 500],
+          [mkSkitter83(200, { radius: 11, emberChargeCount: 4 }), 200],
           [{ ...mkSkitter83(650), id: 83002, kind: 'cinder-dart', selfDestructOnAttack: false, emberChargeCount: 4 } as Asher, 650],
         ] as const) {
           s.sim.ashers = [unit];
@@ -82368,9 +82389,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             }
 
             // Mid-road unclipped baseline triangle counts stay exact
-            if (label === '#8 charging mid (270,415)' || label === '#10 mid (270,360)') {
+            if (label === '#8 charging mid (270,415)') {
               // 9 hull tris (3 * 3) + 4 diamond tris (2 outer + 2 inner) = 13 tris
               expect(wgl.triangles, `WGL ${label} f=${fInt}: exact 13 tris`).toHaveLength(13);
+            } else if (label === '#10 mid (270,360)') {
+              // [Commit 35BS] 9 hull tris + 4 dorsal diamond tris + 4 mid-highway approach fuse tris (y=360 >= FLARE_SKITTER_APPROACH_MIN_Y) = 17 tris
+              expect(wgl.triangles, `WGL ${label} f=${fInt}: exact 17 tris (13 base + 4 35BS fuse)`).toHaveLength(17);
             } else if (label === '#7 shielded mid (270,360)' || label === '#8 idle mid (270,360)') {
               expect(wgl.triangles, `WGL ${label} f=${fInt}: exact 9 hull tris`).toHaveLength(9);
             }
@@ -84900,11 +84924,23 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(imminentTriCount - wgl.triangles.length, `${species} ${lod} exact +8 tri delta vs 41% calm`).toBe(8);
 
             // Shielded fission, non-fission surge, and base unit -> 0 imminent-split tris
+            // (Note: Commit 35BR active-motion surge at y=360 honestly emits its own vertical surge wake backing 0x181014 with x0===x2,
+            //  never horizontal fission wing-fissure backing y0===y2 or pale-gold fission foreground!)
             for (const negUnit of [shieldedUnit, nonFissionUnit, baseUnit]) {
               wgl.clear();
               s.sim.ashers = [negUnit];
               s.drawAsher(wgl as unknown as RecordingWebGLGraphics, negUnit, 270, 360, activeCount, lod);
-              expect(wgl.triangles.some((t) => t.color === FISSION_IMMINENT_SPLIT_BACKING_HEX)).toBe(false);
+              if (negUnit.eliteAffix === 'surge') {
+                expect(
+                  wgl.triangles.some(
+                    (t) =>
+                      t.color === FISSION_IMMINENT_SPLIT_BACKING_HEX &&
+                      Math.abs(t.y0 - t.y2) < 1e-6,
+                  ),
+                ).toBe(false);
+              } else {
+                expect(wgl.triangles.some((t) => t.color === FISSION_IMMINENT_SPLIT_BACKING_HEX)).toBe(false);
+              }
               expect(wgl.triangles.some((t) => t.color === FISSION_IMMINENT_SPLIT_FLASH_HEX)).toBe(false);
             }
           }
@@ -88207,11 +88243,24 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(crackingTriCount - wgl.triangles.length, `${species} ${lod} exact +8 tri delta vs calm 31%`).toBe(8);
 
             // Broken shield & non-bastion shielded units emit 0 Bastion crack tris
+            // (Note: Commit 35BR active-motion surge at y=360 honestly emits its own rear surge wake backing 0x181014 at y < 360,
+            //  never front-arc Bastion fracture backing at y > 360 or fracture-gold foreground!)
             for (const negUnit of [brokenShieldUnit, nonBastionUnit]) {
               wgl.clear();
               s.sim.ashers = [negUnit];
               s.drawAsher(wgl as unknown as RecordingWebGLGraphics, negUnit, 270, 360, activeCount, lod);
-              expect(wgl.triangles.some((t) => t.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX)).toBe(false);
+              if (negUnit.eliteAffix === 'surge') {
+                expect(
+                  wgl.triangles.some(
+                    (t) =>
+                      t.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX &&
+                      Math.min(t.y0, t.y1, t.y2) > 360,
+                  ),
+                ).toBe(false);
+              } else {
+                expect(wgl.triangles.some((t) => t.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX)).toBe(false);
+              }
+              expect(wgl.triangles.some((t) => t.color === BASTION_ELITE_SHIELD_CRACK_FLASH_HEX)).toBe(false);
             }
           }
         }
@@ -89018,7 +89067,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
     });
   });
 
-  describe('119. Commit 35BO-SurgeEliteRedZoneSprintTelegraph — Surge Elite Red-Zone (y >= 480) Twin Bilateral Slipstream Wake Telegraph (Full-Detail + swarm_lod Parity)', () => {
+  describe('119. Commit 35BO/35BR-SurgeEliteActiveSlipstreamWake — Surge Elite Honest Active-Motion (y >= 74, vy > 0, unstunned) Twin Bilateral Slipstream Wake Telegraph (Full-Detail + swarm_lod Parity)', () => {
     interface StyleEntry119 {
       color: number;
       alpha: number;
@@ -89385,7 +89434,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
     };
 
     it('119.1: isSurgeEliteRedZoneRushing fail-closed matrix + drawSurgeEliteRushWakeOverlay <=8 tris, strict 2-Pass (0 darkAfterBright), >=1.0px 0-SAT clearance across r=10/11/14/15/20 vs surge sigil/hulls/wings/E3 pounce arc/bars/crowns, WCAG >=5.5:1, Flash-OFF rawL<=0.55, 0Hz RM/Flash-OFF, partial & diagonal corner-graze clip hygiene', () => {
-      expect(SURGE_ELITE_RUSH_MIN_Y).toBe(480);
+      expect(SURGE_ELITE_RUSH_MIN_Y).toBe(TOP_ENGAGE_Y);
       expect(SURGE_ELITE_RUSH_PULSE_HZ).toBe(2.0);
       expect(SURGE_ELITE_RUSH_PULSE_HZ).toBeLessThanOrEqual(2.2);
       expect(SURGE_ELITE_RUSH_BACKING_HEX).toBe(0x181014);
@@ -89398,11 +89447,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         'Steady WCAG CR vs 0x181014 >= 5.5:1',
       ).toBeGreaterThanOrEqual(5.5);
 
-      // A. Fail-closed predicate boundary matrix
-      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 479.9 })).toBe(false);
-      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 480 })).toBe(true);
-      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 0.01, y: 520 })).toBe(true);
-      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 640 })).toBe(true);
+      // A. Fail-closed predicate boundary matrix (honest active-motion contract: y >= TOP_ENGAGE_Y=74, vy > 0, stunTicksLeft <= 0)
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 73.9 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 74 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 260, vy: 50, stunTicksLeft: 0 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 0.01, y: 520, vy: 50, stunTicksLeft: 0 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 640, vy: 50, stunTicksLeft: 0 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 520, vy: 0, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 520, vy: -30, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 520, vy: 50, stunTicksLeft: 10 })).toBe(false);
       expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 0, y: 520 })).toBe(false);
       expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: -5, y: 520 })).toBe(false);
       expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: Number.NaN, y: 520 })).toBe(false);
@@ -89423,8 +89476,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
 
       for (const species of ['flare-skitter', 'ash-warder', 'fissure-husk', 'slag-carapace'] as const) {
         const spec = applyEliteAffixToSpec(makeDataAsherSpec(species, 1), 'surge', 14);
-        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 480 })).toBe(true);
-        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 479.9 })).toBe(false);
+        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 74, vy: spec.speed, stunTicksLeft: 0 })).toBe(true);
+        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 73.9, vy: spec.speed, stunTicksLeft: 0 })).toBe(false);
+        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 260, vy: 0, stunTicksLeft: 0 })).toBe(false);
+        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 260, vy: spec.speed, stunTicksLeft: 6 })).toBe(false);
         expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: 0, y: 520 })).toBe(false);
       }
 
@@ -89870,7 +89925,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(c2d.styles).toHaveLength(0);
     });
 
-    it('119.2: AshtideScene.ts full-detail & swarm_lod live parity for E3 flare-skitter-surge, E4 ash-warder-surge, E7 fissure-husk-surge & E8 slag-carapace-surge (y=520 emits +8 wake tris; y=420 / hp=0 / non-surge / Boss emit 0; 0Hz RM & Flash-OFF; partial clip 0 orphan/dup fillStyle)', () => {
+    it('119.2: AshtideScene.ts full-detail & swarm_lod live parity for E3 flare-skitter-surge, E4 ash-warder-surge, E7 fissure-husk-surge & E8 slag-carapace-surge (active vy>0 at y=420 & y=520 emits +8 wake tris; halted vy=0 / stunned / hp=0 / non-surge / Boss emit 0; 0Hz RM & Flash-OFF; partial clip 0 orphan/dup fillStyle)', () => {
       const scene = new AshtideScene();
       scene.create();
       const s = scene as unknown as SceneProbe & {
@@ -89946,7 +90001,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           for (const lod of ['elite', 'swarm_lod'] as const) {
             const activeCount = lod === 'swarm_lod' ? 140 : 12;
             const rushingUnit = makeSurgeUnit119(species, 'surge', { y: 520 });
-            const calmUnit = makeSurgeUnit119(species, 'surge', { y: 420 });
+            const midRoadUnit = makeSurgeUnit119(species, 'surge', { y: 420 });
+            const haltedUnit = makeSurgeUnit119(species, 'surge', { y: 520, vy: 0 });
+            const stunnedUnit = makeSurgeUnit119(species, 'surge', { y: 520, stunTicksLeft: 12 });
             const deadUnit = makeSurgeUnit119(species, 'surge', { y: 520, hp: 0 });
             const nonSurgeUnit = makeSurgeUnit119(species, 'scorch-wake', { y: 520 });
 
@@ -89963,7 +90020,16 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(findOrphans119(c2d.styles), `${species} ${lod} C2D 0 orphan`).toEqual([]);
             expect(findConsecutiveDups119(c2d.styles), `${species} ${lod} C2D 0 dup`).toEqual([]);
 
-            const bkTris = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+            // [Commit 35BS] #10 flare-skitter at y in [360, 600) also emits its own centered prow fuse backing 0x181014
+            // strictly at |x - cx| < r * 1.2 (y > cy + r), whereas 35BO/35BR surge wake sits strictly outboard at |x - cx| > r * 1.4.
+            const isOutboardWakeBkTri119 = (t: Tri119, r: number): boolean =>
+              t.color === SURGE_ELITE_RUSH_BACKING_HEX &&
+              Math.abs((t.x0 + t.x1 + t.x2) / 3 - 270) > r * 1.4;
+            const isOutboardWakeBkPoly119 = (p: Poly119, r: number): boolean =>
+              p.color === SURGE_ELITE_RUSH_BACKING_HEX &&
+              Math.abs(p.pts.reduce((acc, pt) => acc + pt[0], 0) / p.pts.length - 270) > r * 1.4;
+
+            const bkTris = wgl.triangles.filter((t) => isOutboardWakeBkTri119(t, rushingUnit.radius));
             const fgTris = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
             expect(bkTris, `${species} ${lod} emits 4 obsidian wake backing tris`).toHaveLength(4);
             expect(fgTris, `${species} ${lod} emits 4 rose-coral wake fg tris`).toHaveLength(4);
@@ -89972,28 +90038,39 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
               `${species} ${lod} Pass-1 backing strictly before Pass-2 fg`,
             ).toBeLessThan(Math.min(...fgTris.map((t) => t.order)));
 
-            const bkPolys = c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX);
+            const bkPolys = c2d.polys.filter((p) => isOutboardWakeBkPoly119(p, rushingUnit.radius));
             const fgPolys = c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX);
             expect(bkPolys, `${species} ${lod} C2D emits 4 backing polys`).toHaveLength(4);
             expect(fgPolys, `${species} ${lod} C2D emits 4 fg polys`).toHaveLength(4);
             expect(Math.max(...bkPolys.map((p) => p.order))).toBeLessThan(Math.min(...fgPolys.map((p) => p.order)));
 
-            // Calm y=420 (< 480) emits 0 wake tris and exact -8 tri delta vs y=520
+            // Active mid-road y=420 (vy > 0) emits the exact same 4+4=8 wake tris (no false y=480 cliff!)
             const rushingTriCount = wgl.triangles.length;
             wgl.clear();
-            s.sim.ashers = [calmUnit];
-            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, calmUnit, 270, 420, activeCount, lod);
-            expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX)).toBe(false);
-            expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toBe(false);
-            expect(rushingTriCount - wgl.triangles.length, `${species} ${lod} exact +8 tri delta y=520 vs y=420`).toBe(8);
+            s.sim.ashers = [midRoadUnit];
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midRoadUnit, 270, 420, activeCount, lod);
+            expect(wgl.triangles.filter((t) => isOutboardWakeBkTri119(t, midRoadUnit.radius))).toHaveLength(4);
+            expect(wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toHaveLength(4);
 
-            // Dead (hp=0), non-surge & Boss snapshots at y=520 emit 0 wake tris
+            // Halted vy=0 at y=520 emits 0 wake tris and exact -(8 wake [+4 35BS fuse for #10]) tri delta vs active rushingUnit
+            wgl.clear();
+            s.sim.ashers = [haltedUnit];
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, haltedUnit, 270, 520, activeCount, lod);
+            expect(wgl.triangles.some((t) => isOutboardWakeBkTri119(t, haltedUnit.radius))).toBe(false);
+            expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toBe(false);
+            const expectedActiveMotionDelta = species === 'flare-skitter' ? 12 : 8;
+            expect(
+              rushingTriCount - wgl.triangles.length,
+              `${species} ${lod} exact +${expectedActiveMotionDelta} tri delta active vs vy=0`,
+            ).toBe(expectedActiveMotionDelta);
+
+            // Stunned, Dead (hp=0), non-surge & Boss snapshots at y=520 emit 0 wake tris
             const bossSurgeUnit = makeSurgeUnit119(species, 'surge', { y: 520, isBoss: true });
-            for (const negUnit of [deadUnit, nonSurgeUnit, bossSurgeUnit]) {
+            for (const negUnit of [stunnedUnit, deadUnit, nonSurgeUnit, bossSurgeUnit]) {
               wgl.clear();
               s.sim.ashers = [negUnit];
               s.drawAsher(wgl as unknown as RecordingWebGLGraphics, negUnit, 270, 520, activeCount, lod);
-              expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX)).toBe(false);
+              expect(wgl.triangles.some((t) => isOutboardWakeBkTri119(t, negUnit.radius))).toBe(false);
               expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toBe(false);
             }
           }
@@ -90014,6 +90091,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           }));
         };
         const e3Rush = makeSurgeUnit119('flare-skitter', 'surge', { y: 520 });
+        const isE3OutboardWakeBk119 = (t: Tri119): boolean =>
+          t.color === SURGE_ELITE_RUSH_BACKING_HEX &&
+          Math.abs((t.x0 + t.x1 + t.x2) / 3 - 270) > e3Rush.radius * 1.4;
         s.sim.ashers = [e3Rush];
         for (const lod of ['elite', 'swarm_lod'] as const) {
           const activeCount = lod === 'swarm_lod' ? 140 : 12;
@@ -90021,7 +90101,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           s.visualTimeMs = 0;
           wgl.clear();
           s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
-          const offBk0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+          const offBk0 = wgl.triangles.filter(isE3OutboardWakeBk119);
           const offFg0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_STEADY_HEX);
           expect(offBk0).toHaveLength(4);
           expect(offFg0).toHaveLength(4);
@@ -90029,7 +90109,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             s.visualTimeMs = tMs;
             wgl.clear();
             s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
-            const curBk = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+            const curBk = wgl.triangles.filter(isE3OutboardWakeBk119);
             const curFg = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_STEADY_HEX);
             if (lod === 'swarm_lod') {
               expect(curBk).toEqual(offBk0);
@@ -90045,7 +90125,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           s.visualTimeMs = 0;
           wgl.clear();
           s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
-          const rmBk0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+          const rmBk0 = wgl.triangles.filter(isE3OutboardWakeBk119);
           const rmFg0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
           expect(rmBk0).toHaveLength(4);
           expect(rmFg0).toHaveLength(4);
@@ -90053,7 +90133,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             s.visualTimeMs = tMs;
             wgl.clear();
             s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
-            expect(wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX)).toEqual(rmBk0);
+            expect(wgl.triangles.filter(isE3OutboardWakeBk119)).toEqual(rmBk0);
             expect(wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toEqual(rmFg0);
           }
         }
@@ -90927,6 +91007,4908 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
               'rim-graze sliver-band emits 0 unbacked dark arc backing tris',
             ).toHaveLength(0);
           }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('121. Commit 35BQ-Audit27HudClipAndStrobeInterlock — Close d51c763c #1 (resolveAshlingHudClip Onboarding Clip + O(1) Frame Cache) & #2 (Delayed aegisDeflectedBolt impactBright External Lock + damageNumberRenderer Parity)', () => {
+    type Scene35BQProbe = Omit<SceneProbe, 'aegisDeflectedBolts' | 'hordeSpecialFx'> & {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      bannerTimerMs: number;
+      onboardingFlow: OnboardingFlowController;
+      sceneBrightOpenedThisFrame: boolean;
+      aegisDeflectedBoltBrightCooldownMs: number;
+      externalAegisDeflectedBoltBrightLockMs: number;
+      aegisDeflectedBoltActiveCount: number;
+      aegisDeflectedBoltOnsetTimesMs: Float64Array;
+      aegisDeflectedBoltOnsetCursor: number;
+      aegisDeflectedBolts: Array<{
+        active: boolean;
+        bright: boolean;
+        elapsedMs: number;
+        durationMs: number;
+        impactBrightEvaluated: boolean;
+        impactBright: boolean;
+      }>;
+      frameAsherDebutBottomY: number;
+      frameAsherOnboardingBottomY: number;
+      frameDamageNumberStrobeDtMs: number;
+      damageNumberPool: {
+        clear: () => void;
+        spawn: (opts: {
+          x: number;
+          y: number;
+          damage: number;
+          isCrit: boolean;
+          armorMitigated: boolean;
+          targetId: string;
+        }) => void;
+      };
+      damageNumberRenderer: {
+        clear: () => void;
+        openedBrightBurstThisFrame: boolean;
+      };
+      resolveAshlingHudClip: () => { minX: number; maxX: number; minY: number; maxY: number };
+      getCombatOnboardingBannerBottomY: (bossBarVisible: boolean) => number;
+      getAshlingDebutPlateBottomY: () => number;
+      spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+      updateAegisDeflectedBolts: (dtMs: number, advanceClock?: boolean) => void;
+      drawAegisDeflectedBolts: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+      drawHordeSpecialFx: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+      resetAegisDeflectedBolts: (preserveCooldown?: boolean) => void;
+      updateVisualEffects: (
+        rawDtMs: number,
+        effDtMs?: number,
+        frozenDtMs?: number,
+        strobeCooldownDtMs?: number,
+        strictStrobeDtMs?: number,
+      ) => void;
+      hordeSpecialFx: Omit<SceneProbe['hordeSpecialFx'], 'getActiveSpitsView'> & {
+        hasActiveBrightCooldown: () => boolean;
+        getActiveSpitsView: () => ReadonlyArray<{
+          readonly bright: boolean;
+          readonly impactBright: boolean;
+        }>;
+      };
+      renderInterp: {
+        snap: (sim: SimState) => void;
+      };
+    };
+
+    const makeUnit121 = (
+      overrides: Partial<Asher> & Pick<Asher, 'id' | 'kind' | 'archetype' | 'radius'>,
+    ): Asher => ({
+      name: overrides.kind,
+      x: 270,
+      y: 220,
+      vx: 0,
+      vy: 30,
+      hp: 80,
+      maxHp: 120,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.6,
+      speed: 30,
+      contactDamage: 12,
+      reward: 16,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    it('121.1 [d51c763c #1 · P1]: active combat onboarding banner elevates resolveAshlingHudClip().minY >= obBottom + 2 across normal/Boss-bar/Law-badge modes, clips #9 Bulwark field, #8 sightline, ashlingShatterPool, ashlingAuraCollapsePool, drawAegisDeflectedBolts & drawHordeSpecialFx strictly >= obBottom + 2 (0 vertices above banner), and caches O(1) (=== 1 call) across 120 ashers + FX pools with finally reset to -1', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BQProbe;
+      const origOnboardingFlow = s.onboardingFlow;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 1;
+        s.sim.tick = 120;
+        s.sim.turret.overheated = false;
+        s.bannerTimerMs = 0;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        // Activate Combat Onboarding Banner (Step 1 active prompt)
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: false,
+        });
+        s.onboardingFlow.step(16, 'combat', false);
+
+        // 1. Direct resolveAshlingHudClip() across normal, Boss-bar, and Boss-Law-badge modes
+        const hudModes: ReadonlyArray<{
+          label: string;
+          bossBar: boolean;
+          lawBadge: boolean;
+          baseMinY: number;
+        }> = [
+          { label: 'normal', bossBar: false, lawBadge: false, baseMinY: TOP_ENGAGE_Y },
+          { label: 'boss-bar', bossBar: true, lawBadge: false, baseMinY: 110 },
+          { label: 'boss-law-badge', bossBar: true, lawBadge: true, baseMinY: 131 },
+        ];
+
+        for (const mode of hudModes) {
+          s.bossBarBoundsApplied = mode.bossBar;
+          s.bossLawBadgeVisible = mode.lawBadge;
+          const obBottom = s.getCombatOnboardingBannerBottomY(mode.bossBar);
+          expect(obBottom, `${mode.label} onboarding bottom > baseMinY`).toBeGreaterThan(
+            mode.baseMinY,
+          );
+          const expectedMinY = Math.max(mode.baseMinY, obBottom + 2);
+          const clip = s.resolveAshlingHudClip();
+          expect(
+            clip.minY,
+            `${mode.label} resolveAshlingHudClip().minY === ${expectedMinY} (obBottom=${obBottom})`,
+          ).toBe(expectedMinY);
+
+          // 2. Render ALL 6 resolveAshlingHudClip() consumers straddling expectedMinY:
+          //    #9 Bulwark field, #8 charging sightline, ashlingShatterPool, ashlingAuraCollapsePool,
+          //    drawAegisDeflectedBolts, and drawHordeSpecialFx (volatile + spit)
+          const topWarder = makeUnit121({
+            id: 12101,
+            kind: 'ash-warder',
+            archetype: 'armored',
+            radius: 20,
+            x: 240,
+            y: expectedMinY + 6,
+            hp: 120,
+            maxHp: 120,
+            shield: 48,
+            maxShield: 48,
+            bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+          });
+          const topHexer = makeUnit121({
+            id: 12102,
+            kind: 'scorch-hexer',
+            archetype: 'spitter',
+            radius: 14,
+            x: 300,
+            y: expectedMinY - 16,
+            hp: 80,
+            maxHp: 80,
+            stopRange: 760,
+            rangedCooldownTicks: 5,
+            turretHeatOnHit: 10,
+          });
+          s.sim.ashers = [topWarder, topHexer];
+          s.renderInterp.snap(s.sim);
+
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.resetAegisDeflectedBolts(false);
+          s.aegisDeflectedBoltBrightCooldownMs = 0;
+          s.externalAegisDeflectedBoltBrightLockMs = 0;
+
+          s.ashlingShatterPool.triggerShieldShatter(270, expectedMinY + 2, 20, 'aegis');
+          s.ashlingAuraCollapsePool.triggerAuraCollapse(240, expectedMinY + 4, 101.25);
+          s.hordeSpecialFx.triggerVolatileDetonation(
+            270,
+            expectedMinY + 2,
+            16,
+            s.accessibility,
+            12,
+          );
+          s.hordeSpecialFx.triggerSpitterAttack(
+            300,
+            expectedMinY + 2,
+            300,
+            expectedMinY + 6,
+            s.accessibility,
+            'acid',
+          );
+          expect(
+            s.spawnAegisDeflectedBolt(250, expectedMinY + 2, 290, expectedMinY + 4),
+            `${mode.label} spawns deflected bolt`,
+          ).toBe(true);
+          const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          bolt.elapsedMs = 185;
+          bolt.impactBrightEvaluated = true;
+          bolt.impactBright = true;
+
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.renderWorld(1);
+
+          expect(s.worldGfx.strokePathCount, `${mode.label} worldGfx 0 strokePath`).toBe(0);
+          expect(s.fxGfx.strokePathCount, `${mode.label} fxGfx 0 strokePath`).toBe(0);
+          expect(s.frameAsherDebutBottomY, `${mode.label} resets frameAsherDebutBottomY`).toBe(-1);
+          expect(
+            s.frameAsherOnboardingBottomY,
+            `${mode.label} resets frameAsherOnboardingBottomY`,
+          ).toBe(-1);
+
+          // #9 Bulwark field + #8 charging sightline vertices on worldGfx strictly >= expectedMinY
+          const bulwarkTris = s.worldGfx.triangles.filter(
+            (t) =>
+              t.color === 0x2dd4bf ||
+              t.color === 0x38a89d ||
+              t.color === 0xccfbf1 ||
+              t.color === 0x74cfc4,
+          );
+          expect(bulwarkTris.length, `${mode.label} emits #9 Bulwark field tris`).toBeGreaterThan(
+            10,
+          );
+          for (const tri of bulwarkTris) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} #9 Bulwark field vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+          const sightlineTris = s.worldGfx.triangles.filter((t) => {
+            const r = (t.color >> 16) & 0xff;
+            const g = (t.color >> 8) & 0xff;
+            const b = t.color & 0xff;
+            return r >= 0xe0 && g >= 0x68 && g <= 0xc0 && b >= 0x48 && b <= 0xb0;
+          });
+          expect(
+            sightlineTris.length,
+            `${mode.label} emits #8 charging sightline tris`,
+          ).toBeGreaterThan(0);
+          for (const tri of sightlineTris) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} #8 sightline vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+
+          // All fxGfx triangles & rects (shatter, collapse, hordeSpecialFx, aegisDeflectedBolts) strictly >= expectedMinY
+          expect(s.fxGfx.triangles.length, `${mode.label} emits fxGfx tris`).toBeGreaterThan(20);
+          for (const tri of s.fxGfx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} fxGfx tri vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+          for (const rc of s.fxGfx.rects) {
+            expect(
+              rc.y,
+              `${mode.label} fxGfx rect y=${rc.y} >= ${expectedMinY}`,
+            ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+          }
+
+          // Direct isolated calls outside renderWorld (frame cache === -1): drawAegisDeflectedBolts & drawHordeSpecialFx
+          const isoFx = new RecordingWebGLGraphics();
+          s.drawAegisDeflectedBolts(isoFx, true);
+          expect(
+            isoFx.triangles.length,
+            `${mode.label} direct drawAegisDeflectedBolts emits tris`,
+          ).toBeGreaterThan(10);
+          for (const tri of isoFx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} direct drawAegisDeflectedBolts vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+          isoFx.clear();
+          s.drawHordeSpecialFx(isoFx, true);
+          expect(
+            isoFx.triangles.length,
+            `${mode.label} direct drawHordeSpecialFx emits tris`,
+          ).toBeGreaterThan(10);
+          for (const tri of isoFx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `${mode.label} direct drawHordeSpecialFx vy=${vy} >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+        }
+
+        // 3. O(1) frame-cache check: 120 diverse ashers + #9 Bulwark + #8 sightline + all 4 FX pools
+        //    must call getCombatOnboardingBannerBottomY strictly === 1 time in renderWorld() and reset caches to -1!
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        const obNormal = s.getCombatOnboardingBannerBottomY(false);
+        const swarm120: Asher[] = [];
+        const kinds121 = [
+          ['ash-warder', 'armored', 20],
+          ['scorch-hexer', 'spitter', 14],
+          ['slag-aegis', 'armored', 20],
+          ['kiln-ram', 'crawler', 18],
+          ['cinder-brood', 'splitter', 16],
+          ['ash-crawler', 'crawler', 12],
+        ] as const;
+        for (let i = 0; i < 120; i += 1) {
+          const [kind, archetype, radius] = kinds121[i % kinds121.length]!;
+          swarm120.push(
+            makeUnit121({
+              id: 12200 + i,
+              kind,
+              archetype,
+              radius,
+              x: ROAD_LEFT + 30 + ((i * 37) % Math.max(40, Math.floor(ROAD_RIGHT - ROAD_LEFT - 60))),
+              y: obNormal + 12 + (i % 18) * 28,
+              hp: kind === 'kiln-ram' ? 90 : 80,
+              maxHp: kind === 'kiln-ram' ? 260 : 120,
+              shield: kind === 'slag-aegis' || kind === 'ash-warder' ? 40 : 0,
+              maxShield: kind === 'slag-aegis' || kind === 'ash-warder' ? 80 : 0,
+              bulwarkAura:
+                kind === 'ash-warder' ? { radius: 101.25, damageReduction: 0.32 } : undefined,
+              stopRange: kind === 'scorch-hexer' ? 760 : undefined,
+              rangedCooldownTicks: kind === 'scorch-hexer' ? 18 : undefined,
+              turretHeatOnHit: kind === 'scorch-hexer' ? 10 : undefined,
+              enraged: kind === 'kiln-ram' ? true : undefined,
+              eliteAffix: i % 4 === 0 ? 'bastion' : undefined,
+            }),
+          );
+        }
+        s.sim.ashers = swarm120;
+        s.renderInterp.snap(s.sim);
+        s.ashlingShatterPool.triggerShieldShatter(270, obNormal + 12, 20, 'aegis');
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(240, obNormal + 16, 101.25);
+        s.hordeSpecialFx.triggerVolatileDetonation(270, obNormal + 14, 16, s.accessibility, 12);
+        s.spawnAegisDeflectedBolt(250, obNormal + 14, 290, obNormal + 18);
+
+        const obSpy = vi.spyOn(s, 'getCombatOnboardingBannerBottomY');
+        const debutSpy = vi.spyOn(s, 'getAshlingDebutPlateBottomY');
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+
+        expect(
+          obSpy.mock.calls.length,
+          `renderWorld(120 ashers + ground/FX pools) must call getCombatOnboardingBannerBottomY strictly 1 time, got ${obSpy.mock.calls.length}`,
+        ).toBe(1);
+        expect(
+          debutSpy.mock.calls.length,
+          `renderWorld(120 ashers + ground/FX pools) getAshlingDebutPlateBottomY O(1) (<= 4), got ${debutSpy.mock.calls.length}`,
+        ).toBeLessThanOrEqual(4);
+        expect(s.frameAsherDebutBottomY).toBe(-1);
+        expect(s.frameAsherOnboardingBottomY).toBe(-1);
+        obSpy.mockRestore();
+        debutSpy.mockRestore();
+
+        // 4. Disabling onboarding immediately restores live resolveAshlingHudClip().minY === 74 / 110 / 131
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: true,
+        });
+        expect(s.resolveAshlingHudClip().minY).toBe(TOP_ENGAGE_Y);
+        s.bossBarBoundsApplied = true;
+        s.bossLawBadgeVisible = false;
+        expect(s.resolveAshlingHudClip().minY).toBe(110);
+        s.bossLawBadgeVisible = true;
+        expect(s.resolveAshlingHudClip().minY).toBe(131);
+      } finally {
+        s.onboardingFlow = origOnboardingFlow;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('121.2 [d51c763c #2 · P1]: externalAegisDeflectedBoltBrightLockMs (finite 340ms OR non-finite NaN/-Infinity/+Infinity) blocks delayed aegisDeflectedBolt impactBright across BOTH updateAegisDeflectedBolts (incl. same-frame Horde spit impact) and drawAegisDeflectedBolts without burning onset slots, self-heals non-finite to 340ms, and damageNumberRenderer.openedBrightBurstThisFrame raises externalAegisDeflectedBoltBrightLockMs >= 340', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BQProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 20;
+        s.sim.tick = 500;
+        s.sim.ashers = [];
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        const resetStrobe121 = (): void => {
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.damageNumberRenderer.clear();
+          s.damageNumberPool.clear();
+          s.aegisDeflectedBoltBrightCooldownMs = 0;
+          s.externalAegisDeflectedBoltBrightLockMs = 0;
+          s.resetAegisDeflectedBolts(false);
+          s.sceneBrightOpenedThisFrame = false;
+        };
+
+        // Part A: Same-frame delayed Horde spit impact + delayed Aegis deflected bolt impact (both cross 171ms in same updateVisualEffects frame)
+        resetStrobe121();
+        expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+        const sameFrameBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+        expect(sameFrameBolt.bright).toBe(true);
+        // Reset hordeSpecialFx so spit also opens bright at t=0 and reaches 171ms impact on the exact same 176ms frame as sameFrameBolt
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerSpitterAttack(270, 400, 270, DEFENSE_LINE_Y, s.accessibility, 'acid');
+        const activeSpit = s.hordeSpecialFx.getActiveSpitsView()[0]!;
+        expect(activeSpit.bright).toBe(true);
+        expect(activeSpit.impactBright).toBe(false);
+
+        // Advance 10 * 16ms = 160ms (< 171ms for both spit and Aegis bolt)
+        for (let k = 0; k < 10; k += 1) {
+          s.updateVisualEffects(16, 16, 0, 16, 16);
+        }
+        expect(sameFrameBolt.impactBrightEvaluated, 'pre-impact Aegis bolt not yet evaluated').toBe(
+          false,
+        );
+        expect(activeSpit.impactBright, 'pre-impact spit not yet impacted').toBe(false);
+        const cursorBeforeSameFrame = s.aegisDeflectedBoltOnsetCursor;
+        const onsetsBeforeSameFrame = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+
+        // Frame 11 (+16ms -> 176ms >= 171ms): Horde spit opens impactBright first -> locks externalAegisDeflectedBoltBrightLockMs=340 -> Aegis impact MUST be blocked!
+        s.updateVisualEffects(16, 16, 0, 16, 16);
+        expect(
+          s.hordeSpecialFx.getActiveSpitsView()[0]?.impactBright,
+          'same-frame Horde spit opened impactBright',
+        ).toBe(true);
+        expect(
+          s.externalAegisDeflectedBoltBrightLockMs,
+          'Horde delayed spit impact raised externalAegisDeflectedBoltBrightLockMs >= 340',
+        ).toBeGreaterThanOrEqual(340);
+        expect(sameFrameBolt.impactBrightEvaluated).toBe(true);
+        expect(
+          sameFrameBolt.impactBright,
+          '0ms double-bright blocked: Aegis impactBright MUST be false on same-frame Horde spit impact',
+        ).toBe(false);
+        expect(
+          s.aegisDeflectedBoltOnsetCursor,
+          'blocked Aegis impact does NOT advance onset cursor',
+        ).toBe(cursorBeforeSameFrame);
+        expect(
+          Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+          'blocked Aegis impact does NOT overwrite onset ring buffer',
+        ).toEqual(onsetsBeforeSameFrame);
+
+        // Part B: Direct updateAegisDeflectedBolts & drawAegisDeflectedBolts across 340ms AND non-finite (NaN, -Infinity, +Infinity)
+        const lockValues: ReadonlyArray<readonly [string, number]> = [
+          ['finite 340ms', 340],
+          ['NaN', Number.NaN],
+          ['-Infinity', Number.NEGATIVE_INFINITY],
+          ['+Infinity', Number.POSITIVE_INFINITY],
+        ];
+        for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+          for (const [label, lockVal] of lockValues) {
+            resetStrobe121();
+            expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+            const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            expect(bolt.bright).toBe(true);
+            expect(bolt.impactBrightEvaluated).toBe(false);
+
+            s.ashlingShatterPool.reset();
+            s.ashlingAuraCollapsePool.reset();
+            s.hordeSpecialFx.reset();
+            s.sceneBrightOpenedThisFrame = false;
+            s.externalAegisDeflectedBoltBrightLockMs = lockVal;
+
+            const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+            const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateAegisDeflectedBolts(180, true);
+            } else {
+              bolt.elapsedMs = 180;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(
+              bolt.impactBrightEvaluated,
+              `${impactPath} (${label}): marks impactBrightEvaluated`,
+            ).toBe(true);
+            expect(
+              bolt.impactBright,
+              `${impactPath} (${label}): forces impactBright === false`,
+            ).toBe(false);
+            expect(
+              s.externalAegisDeflectedBoltBrightLockMs,
+              `${impactPath} (${label}): preserves finite 340 / self-heals non-finite -> 340`,
+            ).toBe(340);
+            expect(
+              s.aegisDeflectedBoltOnsetCursor,
+              `${impactPath} (${label}): does NOT burn onset cursor`,
+            ).toBe(cursorBefore);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+              `${impactPath} (${label}): does NOT burn onset slot`,
+            ).toEqual(onsetsBefore);
+            expect(
+              s.sceneBrightOpenedThisFrame,
+              `${impactPath} (${label}): does NOT notify cross-pool when blocked`,
+            ).toBe(false);
+            expect(
+              s.ashlingShatterPool.getBrightCooldownRemainingMs(),
+              `${impactPath} (${label}): does NOT lock shatter pool when blocked`,
+            ).toBe(0);
+
+            if (impactPath === 'drawAegisDeflectedBolts') {
+              // Blocked impact renders calm muted <= 0.14 cyan ring and ZERO 0x0d1015 impact ring backing
+              const mutedCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => t.color === 0x67b8de && t.alpha <= 0.1401,
+              );
+              const brightCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => (t.color === 0x7dd3fc || t.color === 0x67b8de) && t.alpha > 0.2,
+              );
+              expect(
+                mutedCyanImpactTris.length,
+                `${impactPath} (${label}): emits calm muted impact ring`,
+              ).toBeGreaterThan(0);
+              expect(
+                brightCyanImpactTris.length,
+                `${impactPath} (${label}): emits 0 bright impact ring tris`,
+              ).toBe(0);
+            }
+          }
+        }
+
+        // Part C: damageNumberRenderer.openedBrightBurstThisFrame raises externalAegisDeflectedBoltBrightLockMs >= 340
+        //         (from 0 -> 340, preserving > 340 like 480, and self-healing NaN / -Infinity -> 340),
+        //         and immediately blocks a pending bright Aegis bolt's delayed impactBright!
+        const dnLockCases: ReadonlyArray<readonly [string, number, number]> = [
+          ['from 0 -> 340', 0, 340],
+          ['preserves > 340 (480)', 480, 480],
+          ['self-heals NaN -> 340', Number.NaN, 340],
+          ['self-heals -Infinity -> 340', Number.NEGATIVE_INFINITY, 340],
+        ];
+        for (let ci = 0; ci < dnLockCases.length; ci += 1) {
+          const [label, initLock, expectedLock] = dnLockCases[ci]!;
+          resetStrobe121();
+          expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+          const pendingBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          expect(pendingBolt.bright).toBe(true);
+          pendingBolt.elapsedMs = 150;
+          s.sceneBrightOpenedThisFrame = false;
+          s.aegisDeflectedBoltBrightCooldownMs = 0;
+          s.externalAegisDeflectedBoltBrightLockMs = initLock;
+
+          s.damageNumberPool.spawn({
+            x: 270,
+            y: 340,
+            damage: 320,
+            isCrit: true,
+            armorMitigated: false,
+            targetId: `c35bq-dn-${ci}`,
+          });
+          s.frameDamageNumberStrobeDtMs = 16;
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.renderWorld(1);
+
+          expect(
+            s.damageNumberRenderer.openedBrightBurstThisFrame,
+            `DN burst (${label}): openedBrightBurstThisFrame === true`,
+          ).toBe(true);
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `DN burst (${label}): raises aegisDeflectedBoltBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.externalAegisDeflectedBoltBrightLockMs,
+            `DN burst (${label}): sets externalAegisDeflectedBoltBrightLockMs === ${expectedLock}`,
+          ).toBe(expectedLock);
+
+          // Pending bright Aegis bolt crossing impactStartMs immediately after DN burst MUST have impactBright === false!
+          s.updateAegisDeflectedBolts(30, true);
+          expect(pendingBolt.impactBrightEvaluated).toBe(true);
+          expect(
+            pendingBolt.impactBright,
+            `DN burst (${label}): blocks immediate delayed Aegis impactBright`,
+          ).toBe(false);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('122. Commit 35BR-Audit27ClipSliverAndHonestSurgeWake — Close d51c763c #3 (0 Unbacked Obsidian Clip-Edge Slivers in Rush Wake & Bastion Crack) & #4 (Honest Active-Motion Surge Slipstream Wake)', () => {
+    interface StyleEntry122 {
+      color: number;
+      alpha: number;
+      draws: number;
+    }
+    interface Tri122 {
+      order: number;
+      color: number;
+      alpha: number;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }
+    interface Poly122 {
+      order: number;
+      color: number;
+      alpha: number;
+      pts: Array<[number, number]>;
+    }
+
+    class TrackerWebGL122 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry122[] = [];
+      public readonly triangles: Tri122[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(_x: number, _y: number, _w: number, _h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      public lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+      }
+    }
+
+    class TrackerCanvas2D122 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry122[] = [];
+      public readonly polys: Poly122[] = [];
+      private currentPath: Array<[number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillRect(_x: number, _y: number, _w: number, _h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const findOrphans122 = (styles: readonly StyleEntry122[]): StyleEntry122[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findDups122 = (styles: readonly StyleEntry122[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const triCentX122 = (t: Tri122): number => (t.x0 + t.x1 + t.x2) / 3;
+    const polyCentX122 = (p: Poly122): number =>
+      p.pts.reduce((acc, pt) => acc + pt[0], 0) / Math.max(1, p.pts.length);
+
+    it('122.1 [d51c763c #3 · P1]: zero unbacked dark 0x181014 clip-edge slivers in drawSurgeEliteRushWakeOverlay (E8 r=20 cx=93.5/446.5, E3 r=11 cx=78.5/461.5, E7 r=15 cx=85.5/454.5, vertical top/bottom graze) & drawBastionEliteShieldCrackOverlay + AshtideScene swarm_lod (E11 r=12 cy=55.5/54.5 minY=74 & Boss HUD minY=110), WebGL & Canvas2D parity, 0 orphan/dup fillStyle', () => {
+      const wgl = new TrackerWebGL122();
+      const c2d = new TrackerCanvas2D122();
+      const ROAD_CLIP_122 = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      const surgePeakMs = (1000 / SURGE_ELITE_RUSH_PULSE_HZ) * 0.25;
+      const crackPeakMs = (1000 / BASTION_ELITE_SHIELD_CRACK_PULSE_HZ) * 0.25;
+
+      // A. drawSurgeEliteRushWakeOverlay: legal in-lane road-edge positions where one side's foreground chevron
+      //    clips completely outside ROAD_LEFT / ROAD_RIGHT while Pass-1 backing extends inside the lane ->
+      //    clipped side MUST emit 0 dark 0x181014 tris, while surviving opposite side emits full 2-Pass (2 dark + 2 fg)!
+      const surgeEdgeCases: ReadonlyArray<{
+        label: string;
+        r: number;
+        cx: number;
+        culledSide: 'left' | 'right';
+      }> = [
+        { label: 'E8 r=20 left lane cx=93.5', r: 20, cx: 93.5, culledSide: 'left' },
+        { label: 'E8 r=20 right lane cx=446.5', r: 20, cx: 446.5, culledSide: 'right' },
+        { label: 'E3 r=11 left lane cx=78.5', r: 11, cx: 78.5, culledSide: 'left' },
+        { label: 'E3 r=11 right lane cx=461.5', r: 11, cx: 461.5, culledSide: 'right' },
+        { label: 'E7 r=15 left lane cx=85.5', r: 15, cx: 85.5, culledSide: 'left' },
+        { label: 'E7 r=15 right lane cx=454.5', r: 15, cx: 454.5, culledSide: 'right' },
+      ];
+
+      for (const tc of surgeEdgeCases) {
+        for (const [fLabel, fOn, fInt, tMs, expectedFgHex] of [
+          ['Flash=1 peak', true, 1.0, surgePeakMs, SURGE_ELITE_RUSH_FLASH_HEX],
+          ['Flash=OFF steady', false, 0.0, 0, SURGE_ELITE_RUSH_STEADY_HEX],
+        ] as const) {
+          wgl.clear();
+          c2d.clear();
+          drawSurgeEliteRushWakeOverlay(wgl, tc.cx, 320, tc.r, fOn, fInt, tMs, ROAD_CLIP_122, false);
+          drawSurgeEliteRushWakeOverlay(c2d, tc.cx, 320, tc.r, fOn, fInt, tMs, ROAD_CLIP_122, false);
+
+          expect(wgl.strokePathCount, `WGL ${tc.label} ${fLabel}: 0 strokePath`).toBe(0);
+          expect(c2d.strokePathCount, `C2D ${tc.label} ${fLabel}: 0 strokePath`).toBe(0);
+          expect(findOrphans122(wgl.styles), `WGL ${tc.label} ${fLabel}: 0 orphan`).toEqual([]);
+          expect(findDups122(wgl.styles), `WGL ${tc.label} ${fLabel}: 0 dup`).toEqual([]);
+          expect(findOrphans122(c2d.styles), `C2D ${tc.label} ${fLabel}: 0 orphan`).toEqual([]);
+          expect(findDups122(c2d.styles), `C2D ${tc.label} ${fLabel}: 0 dup`).toEqual([]);
+
+          const wglBk = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+          const wglFg = wgl.triangles.filter((t) => t.color === expectedFgHex);
+          const c2dBk = c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX);
+          const c2dFg = c2d.polys.filter((p) => p.color === expectedFgHex);
+
+          const onCulledSide = (x: number): boolean =>
+            tc.culledSide === 'left' ? x < tc.cx : x > tc.cx;
+          const onSurvivingSide = (x: number): boolean =>
+            tc.culledSide === 'left' ? x > tc.cx : x < tc.cx;
+
+          expect(
+            wglFg.filter((t) => onCulledSide(triCentX122(t))),
+            `WGL ${tc.label} ${fLabel}: culled side fg === 0`,
+          ).toHaveLength(0);
+          expect(
+            wglBk.filter((t) => onCulledSide(triCentX122(t))),
+            `WGL ${tc.label} ${fLabel}: culled side MUST emit 0 unbacked dark 0x181014 slivers`,
+          ).toHaveLength(0);
+          expect(
+            c2dFg.filter((p) => onCulledSide(polyCentX122(p))),
+            `C2D ${tc.label} ${fLabel}: culled side fg === 0`,
+          ).toHaveLength(0);
+          expect(
+            c2dBk.filter((p) => onCulledSide(polyCentX122(p))),
+            `C2D ${tc.label} ${fLabel}: culled side MUST emit 0 unbacked dark 0x181014 slivers`,
+          ).toHaveLength(0);
+
+          // Surviving opposite side still renders full 2-Pass (2 backing tris before 2 fg tris)
+          const survWglBk = wglBk.filter((t) => onSurvivingSide(triCentX122(t)));
+          const survWglFg = wglFg.filter((t) => onSurvivingSide(triCentX122(t)));
+          const survC2dBk = c2dBk.filter((p) => onSurvivingSide(polyCentX122(p)));
+          const survC2dFg = c2dFg.filter((p) => onSurvivingSide(polyCentX122(p)));
+          expect(survWglBk, `WGL ${tc.label} ${fLabel}: surviving side has 2 backing tris`).toHaveLength(2);
+          expect(survWglFg, `WGL ${tc.label} ${fLabel}: surviving side has 2 fg tris`).toHaveLength(2);
+          expect(survC2dBk, `C2D ${tc.label} ${fLabel}: surviving side has 2 backing polys`).toHaveLength(2);
+          expect(survC2dFg, `C2D ${tc.label} ${fLabel}: surviving side has 2 fg polys`).toHaveLength(2);
+          expect(Math.max(...survWglBk.map((t) => t.order))).toBeLessThan(
+            Math.min(...survWglFg.map((t) => t.order)),
+          );
+          expect(Math.max(...survC2dBk.map((p) => p.order))).toBeLessThan(
+            Math.min(...survC2dFg.map((p) => p.order)),
+          );
+        }
+      }
+
+      // B. drawSurgeEliteRushWakeOverlay: vertical top & bottom backing-only graze clips ->
+      //    0 dark tris, 0 fg tris, 0 fillStyle on both WebGL & Canvas2D; partial vertical fg clip -> both Pass-1 & Pass-2 survive!
+      wgl.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 320, 20, true, 1.0, surgePeakMs, ROAD_CLIP_122, false);
+      const refBk = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+      const refFg = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
+      const fgMinY = Math.min(...refFg.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const fgMaxY = Math.max(...refFg.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const bkMinY = Math.min(...refBk.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const bkMaxY = Math.max(...refBk.flatMap((t) => [t.y0, t.y1, t.y2]));
+      expect(bkMinY).toBeLessThan(fgMinY);
+      expect(bkMaxY).toBeGreaterThan(fgMaxY);
+
+      const vertBackingOnlyClips: ReadonlyArray<
+        readonly [string, { minX: number; maxX: number; minY: number; maxY: number }]
+      > = [
+        [
+          'top-HUD minY in (fgMaxY, bkMaxY) bottom-tip backing sliver',
+          { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: (fgMaxY + bkMaxY) * 0.5, maxY: DEFENSE_LINE_Y },
+        ],
+        [
+          'bottom-line maxY in (bkMinY, fgMinY) top-wing backing sliver',
+          { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: (bkMinY + fgMinY) * 0.5 },
+        ],
+      ];
+      for (const [label, clip] of vertBackingOnlyClips) {
+        wgl.clear();
+        c2d.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, 270, 320, 20, true, 1.0, surgePeakMs, clip, false);
+        drawSurgeEliteRushWakeOverlay(c2d, 270, 320, 20, true, 1.0, surgePeakMs, clip, false);
+        expect(wgl.triangles, `WGL ${label}: 0 tris`).toHaveLength(0);
+        expect(wgl.styles, `WGL ${label}: 0 fillStyle`).toHaveLength(0);
+        expect(c2d.polys, `C2D ${label}: 0 polys`).toHaveLength(0);
+        expect(c2d.styles, `C2D ${label}: 0 fillStyle`).toHaveLength(0);
+      }
+
+      // Partially visible foreground (sliced horizontally through mid-chevron) still renders clean 2-Pass
+      const partialSurgeClip = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: (fgMinY + fgMaxY) * 0.5,
+        maxY: DEFENSE_LINE_Y,
+      };
+      wgl.clear();
+      c2d.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 320, 20, true, 1.0, surgePeakMs, partialSurgeClip, false);
+      drawSurgeEliteRushWakeOverlay(c2d, 270, 320, 20, true, 1.0, surgePeakMs, partialSurgeClip, false);
+      const partBkW = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+      const partFgW = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
+      expect(partBkW.length).toBeGreaterThan(0);
+      expect(partFgW.length).toBeGreaterThan(0);
+      expect(Math.max(...partBkW.map((t) => t.order))).toBeLessThan(Math.min(...partFgW.map((t) => t.order)));
+      expect(c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX).length).toBeGreaterThan(0);
+      expect(c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX).length).toBeGreaterThan(0);
+      expect(findOrphans122(wgl.styles)).toEqual([]);
+      expect(findDups122(wgl.styles)).toEqual([]);
+      expect(findOrphans122(c2d.styles)).toEqual([]);
+      expect(findDups122(c2d.styles)).toEqual([]);
+
+      // C. drawBastionEliteShieldCrackOverlay direct per-side & vertical backing-only sliver suppression
+      wgl.clear();
+      drawBastionEliteShieldCrackOverlay(wgl, 270, 300, 17, 12, true, 1.0, crackPeakMs, ROAD_CLIP_122, false);
+      const crkRefBk = wgl.triangles.filter((t) => t.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX);
+      const crkRefFg = wgl.triangles.filter((t) => t.color === BASTION_ELITE_SHIELD_CRACK_FLASH_HEX);
+      const crkFgRightMinX = Math.min(
+        ...crkRefFg.filter((t) => triCentX122(t) > 270).flatMap((t) => [t.x0, t.x1, t.x2]),
+      );
+      const crkBkRightMinX = Math.min(
+        ...crkRefBk.filter((t) => triCentX122(t) > 270).flatMap((t) => [t.x0, t.x1, t.x2]),
+      );
+      const crkFgMaxY = Math.max(...crkRefFg.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const crkBkMaxY = Math.max(...crkRefBk.flatMap((t) => [t.y0, t.y1, t.y2]));
+      expect(crkBkRightMinX).toBeLessThan(crkFgRightMinX);
+      expect(crkBkMaxY).toBeGreaterThan(crkFgMaxY);
+
+      // Clip maxX right inside (crkBkRightMinX, crkFgRightMinX): right side fg clips to 0 -> right side MUST emit 0 dark tris,
+      // while left side remains fully rendered (2 dark + 2 fg)!
+      const crackOneSideClip = {
+        minX: ROAD_LEFT,
+        maxX: (crkBkRightMinX + crkFgRightMinX) * 0.5,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      wgl.clear();
+      c2d.clear();
+      drawBastionEliteShieldCrackOverlay(wgl, 270, 300, 17, 12, true, 1.0, crackPeakMs, crackOneSideClip, false);
+      drawBastionEliteShieldCrackOverlay(c2d, 270, 300, 17, 12, true, 1.0, crackPeakMs, crackOneSideClip, false);
+      expect(
+        wgl.triangles.filter((t) => t.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX && triCentX122(t) > 270),
+        'WGL Bastion crack clipped right side emits 0 unbacked dark tris',
+      ).toHaveLength(0);
+      expect(
+        c2d.polys.filter((p) => p.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX && polyCentX122(p) > 270),
+        'C2D Bastion crack clipped right side emits 0 unbacked dark polys',
+      ).toHaveLength(0);
+      expect(
+        wgl.triangles.filter((t) => t.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX && triCentX122(t) < 270),
+        'WGL Bastion crack surviving left side emits 2 backing tris',
+      ).toHaveLength(2);
+      expect(
+        wgl.triangles.filter((t) => t.color === BASTION_ELITE_SHIELD_CRACK_FLASH_HEX && triCentX122(t) < 270),
+        'WGL Bastion crack surviving left side emits 2 fg tris',
+      ).toHaveLength(2);
+      expect(findOrphans122(wgl.styles)).toEqual([]);
+      expect(findDups122(wgl.styles)).toEqual([]);
+      expect(findOrphans122(c2d.styles)).toEqual([]);
+      expect(findDups122(c2d.styles)).toEqual([]);
+
+      // Clip minY inside (crkFgMaxY, crkBkMaxY): BOTH sides fg clip to 0 -> 0 tris & 0 fillStyle!
+      const crackVertSliverClip = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: (crkFgMaxY + crkBkMaxY) * 0.5,
+        maxY: DEFENSE_LINE_Y,
+      };
+      wgl.clear();
+      c2d.clear();
+      drawBastionEliteShieldCrackOverlay(wgl, 270, 300, 17, 12, true, 1.0, crackPeakMs, crackVertSliverClip, false);
+      drawBastionEliteShieldCrackOverlay(c2d, 270, 300, 17, 12, true, 1.0, crackPeakMs, crackVertSliverClip, false);
+      expect(wgl.triangles, 'WGL vertical crack backing-only sliver emits 0 tris').toHaveLength(0);
+      expect(wgl.styles, 'WGL vertical crack backing-only sliver emits 0 fillStyle').toHaveLength(0);
+      expect(c2d.polys, 'C2D vertical crack backing-only sliver emits 0 polys').toHaveLength(0);
+      expect(c2d.styles, 'C2D vertical crack backing-only sliver emits 0 fillStyle').toHaveLength(0);
+
+      // D. AshtideScene swarm_lod Bastion shield crack clip hygiene:
+      //    E11 r=12 at cy=55.5 & cy=54.5 (minY=74) and Boss HUD minY=110 (E11 cy=90.5/91.5 & E6 cy=84.8/85.5) ->
+      //    NEVER emit floating unbacked 0x181014 crack slivers when shield rim or crack foreground is clipped!
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+        prefersReducedMotion: boolean;
+        visualTimeMs: number;
+      };
+      const makeBastion122 = (
+        species: 'ash-dragger' | 'scorch-hexer',
+        x: number,
+        y: number,
+      ): Asher => {
+        const spec = applyEliteAffixToSpec(makeDataAsherSpec(species, 1), 'bastion', 14);
+        return {
+          id: 122100,
+          kind: species,
+          archetype: spec.archetype,
+          name: spec.name,
+          x,
+          y,
+          vx: 0,
+          vy: spec.speed,
+          speed: spec.speed,
+          radius: spec.radius,
+          hp: spec.maxHp,
+          maxHp: spec.maxHp,
+          armor: spec.armor,
+          shield: 15,
+          maxShield: 60,
+          hardness: spec.hardness ?? 0.2,
+          kbResist: spec.kbResist ?? 0.1,
+          contactDamage: spec.contactDamage,
+          reward: spec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          eliteAffix: 'bastion',
+        };
+      };
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+
+        const swarmCrackCases: ReadonlyArray<{
+          label: string;
+          species: 'ash-dragger' | 'scorch-hexer';
+          cy: number;
+          bossBar: boolean;
+          flashOn: boolean;
+          flashInt: number;
+          timeMs: number;
+          expectZeroRim: boolean;
+        }> = [
+          // E11 r=12, minY=74: at cy=55.5 Flash-OFF, rimMaxY=74.56 (rim barely visible) while crack fgMaxY=73.94 <= 74 & bkMaxY=74.97 > 74!
+          {
+            label: 'E11 r=12 cy=55.5 minY=74 steady (crack fg clipped, bk would sliver)',
+            species: 'ash-dragger',
+            cy: 55.5,
+            bossBar: false,
+            flashOn: false,
+            flashInt: 0,
+            timeMs: 0,
+            expectZeroRim: false,
+          },
+          // E11 r=12, minY=74: at cy=54.5 peak, rimMaxY=73.56 <= 74 (rim hidden!) while crack bkMaxY=74.14 > 74!
+          {
+            label: 'E11 r=12 cy=54.5 minY=74 peak (rim hidden, crack must be skipped)',
+            species: 'ash-dragger',
+            cy: 54.5,
+            bossBar: false,
+            flashOn: true,
+            flashInt: 1.0,
+            timeMs: crackPeakMs,
+            expectZeroRim: true,
+          },
+          // Boss HUD minY=110: E11 r=12 at cy=90.5 peak (rimMaxY=109.56 <= 110 hidden, crack bkMaxY=110.14 > 110!)
+          {
+            label: 'E11 r=12 cy=90.5 BossHUD minY=110 peak (rim hidden, crack must be skipped)',
+            species: 'ash-dragger',
+            cy: 90.5,
+            bossBar: true,
+            flashOn: true,
+            flashInt: 1.0,
+            timeMs: crackPeakMs,
+            expectZeroRim: true,
+          },
+          // Boss HUD minY=110: E11 r=12 at cy=91.5 steady (rim visible, crack fgMaxY=109.94 <= 110, bkMaxY=110.97 > 110!)
+          {
+            label: 'E11 r=12 cy=91.5 BossHUD minY=110 steady (crack fg clipped, bk would sliver)',
+            species: 'ash-dragger',
+            cy: 91.5,
+            bossBar: true,
+            flashOn: false,
+            flashInt: 0,
+            timeMs: 0,
+            expectZeroRim: false,
+          },
+          // Boss HUD minY=110: E6 r=14 at cy=84.8 peak (rimMaxY=109.92 <= 110 hidden, crack bkMaxY=110.06 > 110!)
+          {
+            label: 'E6 r=14 cy=84.8 BossHUD minY=110 peak (rim hidden, crack must be skipped)',
+            species: 'scorch-hexer',
+            cy: 84.8,
+            bossBar: true,
+            flashOn: true,
+            flashInt: 1.0,
+            timeMs: crackPeakMs,
+            expectZeroRim: true,
+          },
+        ];
+
+        for (const tc of swarmCrackCases) {
+          s.bossBarBoundsApplied = tc.bossBar;
+          s.bossLawBadgeVisible = false;
+          s.visualTimeMs = tc.timeMs;
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: tc.flashOn,
+            flashIntensity: tc.flashInt,
+            reducedMotion: false,
+          } as SceneProbe['accessibility'];
+
+          const u = makeBastion122(tc.species, 270, tc.cy);
+          s.sim.ashers = [u];
+          wgl.clear();
+          c2d.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, u, 270, tc.cy, 140, 'swarm_lod');
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, u, 270, tc.cy, 140, 'swarm_lod');
+
+          expect(wgl.strokePathCount, `WGL ${tc.label}: 0 strokePath`).toBe(0);
+          expect(c2d.strokePathCount, `C2D ${tc.label}: 0 strokePath`).toBe(0);
+          expect(findOrphans122(wgl.styles), `WGL ${tc.label}: 0 orphan`).toEqual([]);
+          expect(findDups122(wgl.styles), `WGL ${tc.label}: 0 dup`).toEqual([]);
+          expect(findOrphans122(c2d.styles), `C2D ${tc.label}: 0 orphan`).toEqual([]);
+          expect(findDups122(c2d.styles), `C2D ${tc.label}: 0 dup`).toEqual([]);
+
+          const wglCrackBk = wgl.triangles.filter((t) => t.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX);
+          const wglCrackFg = wgl.triangles.filter(
+            (t) =>
+              t.color === BASTION_ELITE_SHIELD_CRACK_FLASH_HEX ||
+              t.color === BASTION_ELITE_SHIELD_CRACK_STEADY_HEX,
+          );
+          const c2dCrackBk = c2d.polys.filter((p) => p.color === BASTION_ELITE_SHIELD_CRACK_BACKING_HEX);
+          const c2dCrackFg = c2d.polys.filter(
+            (p) =>
+              p.color === BASTION_ELITE_SHIELD_CRACK_FLASH_HEX ||
+              p.color === BASTION_ELITE_SHIELD_CRACK_STEADY_HEX,
+          );
+          expect(wglCrackFg, `WGL ${tc.label}: 0 crack fg tris`).toHaveLength(0);
+          expect(wglCrackBk, `WGL ${tc.label}: 0 unbacked dark 0x181014 crack tris`).toHaveLength(0);
+          expect(c2dCrackFg, `C2D ${tc.label}: 0 crack fg polys`).toHaveLength(0);
+          expect(c2dCrackBk, `C2D ${tc.label}: 0 unbacked dark 0x181014 crack polys`).toHaveLength(0);
+
+          if (tc.expectZeroRim) {
+            const rimHex = tc.flashOn ? 0x7dd3fc : 0x5ea3cc;
+            expect(
+              wgl.triangles.filter((t) => t.color === rimHex),
+              `WGL ${tc.label}: hidden rim emits 0 rim tris`,
+            ).toHaveLength(0);
+          }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('122.2 [d51c763c #4 · P1]: honest simulation-backed isSurgeEliteRedZoneRushing (SURGE_ELITE_RUSH_MIN_Y === TOP_ENGAGE_Y = 74, no false y=480 cliff) & AshtideScene live parity across full-detail & swarm_lod (y=260 & y=520 uniform wake when vy>0 & unstunned; 0 wake tris when stunned / vy<=0 / non-finite / y<74 / hp<=0)', () => {
+      expect(SURGE_ELITE_RUSH_MIN_Y).toBe(TOP_ENGAGE_Y);
+      expect(SURGE_ELITE_RUSH_MIN_Y).toBe(74);
+      expect(isSurgeEliteActivelySurging).toBe(isSurgeEliteRedZoneRushing);
+
+      // A. Pure predicate matrix: honest motion-backed contract
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 73.9, vy: 55, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 74, vy: 55, stunTicksLeft: 0 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 260, vy: 55, stunTicksLeft: 0 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 479.9, vy: 55, stunTicksLeft: 0 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, vy: 55, stunTicksLeft: 0 })).toBe(true);
+      // Backward-compatible optional vy/stunTicksLeft omitted when y >= 74
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 260 })).toBe(true);
+
+      // Stunned / stopped / knocked-back / non-finite / above highway / dead -> strictly false!
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 260, vy: 55, stunTicksLeft: 18 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, vy: 55, stunTicksLeft: 1 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 260, vy: 55, stunTicksLeft: Number.NaN })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 260, vy: 55, stunTicksLeft: Number.POSITIVE_INFINITY })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 260, vy: 55, stunTicksLeft: Number.NEGATIVE_INFINITY })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 260, vy: 0, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, vy: -40, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, vy: Number.NaN, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, vy: Number.POSITIVE_INFINITY, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, vy: Number.NEGATIVE_INFINITY, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 60, vy: 55, stunTicksLeft: 0 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 0, y: 260, vy: 55, stunTicksLeft: 0 })).toBe(false);
+
+      // B. AshtideScene live parity across full-detail ('elite') & 'swarm_lod' on WebGL & Canvas2D
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+        prefersReducedMotion: boolean;
+        visualTimeMs: number;
+      };
+      const makeSurge122 = (
+        species: 'flare-skitter' | 'ash-warder' | 'fissure-husk' | 'slag-carapace',
+        overrides: Partial<Asher> = {},
+      ): Asher => {
+        const spec = applyEliteAffixToSpec(makeDataAsherSpec(species, 1), 'surge', 14);
+        return {
+          id: 122200,
+          kind: species,
+          archetype: spec.archetype,
+          name: spec.name,
+          x: 270,
+          y: 260,
+          vx: 0,
+          vy: spec.speed,
+          speed: spec.speed,
+          radius: spec.radius,
+          hp: spec.maxHp,
+          maxHp: spec.maxHp,
+          armor: spec.armor,
+          shield: spec.maxShield,
+          maxShield: spec.maxShield,
+          hardness: spec.hardness ?? 0.2,
+          kbResist: spec.kbResist ?? 0.1,
+          contactDamage: spec.contactDamage,
+          reward: spec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          eliteAffix: 'surge',
+          stunTicksLeft: 0,
+          ...overrides,
+        };
+      };
+
+      const wgl = new TrackerWebGL122();
+      const c2d = new TrackerCanvas2D122();
+      const surgePeakMs = (1000 / SURGE_ELITE_RUSH_PULSE_HZ) * 0.25;
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = surgePeakMs;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        for (const species of ['flare-skitter', 'ash-warder', 'fissure-husk', 'slag-carapace'] as const) {
+          for (const lod of ['elite', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 12;
+
+            // Uniform wake across mid-highway (y=260) AND lower road (y=520) — zero false y=480 cliff!
+            for (const testY of [260, 520]) {
+              const moving = makeSurge122(species, { y: testY, stunTicksLeft: 0 });
+              s.sim.ashers = [moving];
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, moving, 270, testY, activeCount, lod);
+              s.drawAsher(c2d as unknown as RecordingWebGLGraphics, moving, 270, testY, activeCount, lod);
+
+              // [Commit 35BS] Scope surge wake backing 0x181014 to outboard wake corridor |x - cx| > r * 1.4
+              // so #10 flare-skitter's centered prow approach fuse backing at y=520 is cleanly distinguished.
+              const bkW = wgl.triangles.filter(
+                (t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX && Math.abs(triCentX122(t) - 270) > moving.radius * 1.4,
+              );
+              const fgW = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
+              const bkC = c2d.polys.filter(
+                (p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX && Math.abs(polyCentX122(p) - 270) > moving.radius * 1.4,
+              );
+              const fgC = c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX);
+              expect(bkW, `${species} ${lod} y=${testY} WGL emits 4 wake backing tris`).toHaveLength(4);
+              expect(fgW, `${species} ${lod} y=${testY} WGL emits 4 wake fg tris`).toHaveLength(4);
+              expect(bkC, `${species} ${lod} y=${testY} C2D emits 4 wake backing polys`).toHaveLength(4);
+              expect(fgC, `${species} ${lod} y=${testY} C2D emits 4 wake fg polys`).toHaveLength(4);
+              expect(findOrphans122(wgl.styles), `${species} ${lod} y=${testY} WGL 0 orphan`).toEqual([]);
+              expect(findDups122(wgl.styles), `${species} ${lod} y=${testY} WGL 0 dup`).toEqual([]);
+              expect(findOrphans122(c2d.styles), `${species} ${lod} y=${testY} C2D 0 orphan`).toEqual([]);
+              expect(findDups122(c2d.styles), `${species} ${lod} y=${testY} C2D 0 dup`).toEqual([]);
+            }
+
+            // Extinguished immediately (0 wake tris) when stunned, stopped, knocked-back, non-finite, above highway, or dead
+            const extinguishedCases: ReadonlyArray<readonly [string, Partial<Asher>, number]> = [
+              ['stunned stunTicksLeft=18', { y: 520, stunTicksLeft: 18 }, 520],
+              ['stopped vy=0', { y: 520, vy: 0, stunTicksLeft: 0 }, 520],
+              ['knocked-back vy=-40', { y: 520, vy: -40, stunTicksLeft: 0 }, 520],
+              ['non-finite vy=NaN', { y: 520, vy: Number.NaN, stunTicksLeft: 0 }, 520],
+              ['non-finite stunTicksLeft=NaN', { y: 520, stunTicksLeft: Number.NaN }, 520],
+              ['above highway y=60', { y: 60, stunTicksLeft: 0 }, 60],
+              ['dead hp=0', { y: 260, hp: 0, stunTicksLeft: 0 }, 260],
+            ];
+            for (const [label, ov, drawY] of extinguishedCases) {
+              const halted = makeSurge122(species, ov);
+              s.sim.ashers = [halted];
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, halted, 270, drawY, activeCount, lod);
+              s.drawAsher(c2d as unknown as RecordingWebGLGraphics, halted, 270, drawY, activeCount, lod);
+
+              expect(
+                wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX),
+                `${species} ${lod} ${label}: WGL 0 wake backing tris`,
+              ).toHaveLength(0);
+              expect(
+                wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX),
+                `${species} ${lod} ${label}: WGL 0 wake fg tris`,
+              ).toHaveLength(0);
+              expect(
+                c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX),
+                `${species} ${lod} ${label}: C2D 0 wake backing polys`,
+              ).toHaveLength(0);
+              expect(
+                c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX),
+                `${species} ${lod} ${label}: C2D 0 wake fg polys`,
+              ).toHaveLength(0);
+            }
+          }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('120. Commit 35BP-Audit26FullDetailOrphansAndHpBarFastBatch — Close 47a88261 #1 (Zero Clipped Orphan fillStyle in Full-Detail drawAsher via fillStyledStarPolyFast & Lazy #1..#6/#8 Helpers) & #3 (Non-Boss HP Bar overlayClip Parity + #321 FastGraphicsBatch Sub-ULP SEG_LEGACY Guard)', () => {
+    interface StyleEvent120 {
+      readonly color: number;
+      readonly alpha: number;
+      draws: number;
+    }
+    interface Tri120 {
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly color: number;
+      readonly alpha: number;
+    }
+    interface Rect120 {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+      readonly color: number;
+      readonly alpha: number;
+    }
+    interface Poly120 {
+      readonly pts: ReadonlyArray<readonly [number, number]>;
+      readonly color: number;
+      readonly alpha: number;
+    }
+
+    class StyleTrackerWebGL120 implements AshlingVisualGraphicsLike {
+      public styles: StyleEvent120[] = [];
+      public triangles: Tri120[] = [];
+      public rects: Rect120[] = [];
+      public strokePathCount = 0;
+      public strokeRectCount = 0;
+      private curColor = -1;
+      private curAlpha = -1;
+
+      public clear(): this {
+        this.styles = [];
+        this.triangles = [];
+        this.rects = [];
+        this.strokePathCount = 0;
+        this.strokeRectCount = 0;
+        this.curColor = -1;
+        this.curAlpha = -1;
+        return this;
+      }
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.curColor = color;
+        this.curAlpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+
+      public lineStyle(): this {
+        return this;
+      }
+
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.rects.push({ x, y, w, h, color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public strokeRect(): this {
+        this.strokeRectCount += 1;
+        return this;
+      }
+
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.triangles.push({ x0, y0, x1, y1, x2, y2, color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    class StyleTrackerCanvas2D120 implements AshlingVisualGraphicsLike {
+      public styles: StyleEvent120[] = [];
+      public polys: Poly120[] = [];
+      public rects: Rect120[] = [];
+      public strokeRects: Array<{
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+        readonly color: number;
+        readonly alpha: number;
+      }> = [];
+      public strokePathCount = 0;
+      public strokeRectCount = 0;
+      private curColor = -1;
+      private curAlpha = -1;
+      private curLineColor = -1;
+      private curLineAlpha = -1;
+      private curPts: Array<readonly [number, number]> = [];
+
+      public clear(): this {
+        this.styles = [];
+        this.polys = [];
+        this.rects = [];
+        this.strokeRects = [];
+        this.strokePathCount = 0;
+        this.strokeRectCount = 0;
+        this.curColor = -1;
+        this.curAlpha = -1;
+        this.curLineColor = -1;
+        this.curLineAlpha = -1;
+        this.curPts = [];
+        return this;
+      }
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.curColor = color;
+        this.curAlpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+
+      public lineStyle(_w = 1, color = -1, alpha = 1): this {
+        this.curLineColor = color;
+        this.curLineAlpha = alpha;
+        return this;
+      }
+
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.rects.push({ x, y, w, h, color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public strokeRect(x = 0, y = 0, w = 0, h = 0): this {
+        this.strokeRectCount += 1;
+        this.strokeRects.push({ x, y, w, h, color: this.curLineColor, alpha: this.curLineAlpha });
+        return this;
+      }
+
+      public beginPath(): this {
+        this.curPts = [];
+        return this;
+      }
+
+      public moveTo(x: number, y: number): this {
+        this.curPts.push([x, y]);
+        return this;
+      }
+
+      public lineTo(x: number, y: number): this {
+        this.curPts.push([x, y]);
+        return this;
+      }
+
+      public closePath(): this {
+        return this;
+      }
+
+      public fillPath(): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.polys.push({ pts: [...this.curPts], color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    const findOrphans120 = (styles: readonly StyleEvent120[]): StyleEvent120[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findConsecutiveDups120 = (
+      styles: readonly StyleEvent120[],
+    ): Array<{ idx: number; color: number; alpha: number }> => {
+      const dups: Array<{ idx: number; color: number; alpha: number }> = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push({ idx: i, color: cur.color, alpha: cur.alpha });
+        }
+      }
+      return dups;
+    };
+
+    const assertAllVertsInsideClip120 = (
+      wgl: StyleTrackerWebGL120,
+      c2d: StyleTrackerCanvas2D120,
+      clip: { minX: number; maxX: number; minY: number; maxY: number },
+      tag: string,
+    ): void => {
+      for (const t of wgl.triangles) {
+        for (const vx of [t.x0, t.x1, t.x2]) {
+          expect(vx, `${tag} WGL tri x=${vx} >= minX=${clip.minX}`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} WGL tri x=${vx} <= maxX=${clip.maxX}`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        }
+        for (const vy of [t.y0, t.y1, t.y2]) {
+          expect(vy, `${tag} WGL tri y=${vy} >= minY=${clip.minY}`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} WGL tri y=${vy} <= maxY=${clip.maxY}`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+      for (const rc of wgl.rects) {
+        expect(rc.x, `${tag} WGL rect x >= minX`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+        expect(rc.x + rc.w, `${tag} WGL rect x+w <= maxX`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        expect(rc.y, `${tag} WGL rect y >= minY`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+        expect(rc.y + rc.h, `${tag} WGL rect y+h <= maxY`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+      }
+      for (const p of c2d.polys) {
+        for (const [vx, vy] of p.pts) {
+          expect(vx, `${tag} C2D poly x=${vx} >= minX=${clip.minX}`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} C2D poly x=${vx} <= maxX=${clip.maxX}`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+          expect(vy, `${tag} C2D poly y=${vy} >= minY=${clip.minY}`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} C2D poly y=${vy} <= maxY=${clip.maxY}`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+      for (const rc of c2d.rects) {
+        expect(rc.x, `${tag} C2D rect x >= minX`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+        expect(rc.x + rc.w, `${tag} C2D rect x+w <= maxX`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        expect(rc.y, `${tag} C2D rect y >= minY`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+        expect(rc.y + rc.h, `${tag} C2D rect y+h <= maxY`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+      }
+      for (const sr of c2d.strokeRects) {
+        expect(sr.x, `${tag} C2D strokeRect x >= minX`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+        expect(sr.x + sr.w, `${tag} C2D strokeRect x+w <= maxX`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        expect(sr.y, `${tag} C2D strokeRect y >= minY`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+        expect(sr.y + sr.h, `${tag} C2D strokeRect y+h <= maxY`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+      }
+    };
+
+    type Scene120Probe = Omit<SceneProbe, 'drawAsher' | 'hitFlashController'> & {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      activeLaw2TempoSurge: boolean;
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+      hpTrailMap: Map<number, { ratio: number; holdMs: number }>;
+      hitFlashController: {
+        trigger: (targetId: string, hardness: number, isHardHit: boolean) => number;
+        clearTarget: (targetId: string) => void;
+        reset: () => void;
+        update: (dtMs: number) => void;
+      };
+      drawAsher(
+        g: unknown,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: 'swarm_lod' | 'standard' | 'elite',
+        skipGroundAura?: boolean,
+      ): void;
+    };
+
+    const makeUnit120 = (
+      species:
+        | 'scorch-hexer'
+        | 'ash-dragger'
+        | 'ash-mite'
+        | 'ember-spitter'
+        | 'cinder-dart'
+        | 'fissure-husk'
+        | 'slag-aegis'
+        | 'ash-warder'
+        | 'cinder-brood'
+        | 'kiln-ram',
+      overrides: Partial<Asher> = {},
+    ): Asher => {
+      const spec = makeDataAsherSpec(species, 1);
+      return {
+        id: 120001,
+        kind: species,
+        archetype: spec.archetype,
+        name: spec.name,
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: spec.speed,
+        speed: spec.speed,
+        radius: spec.radius,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        armor: spec.armor,
+        shield: spec.maxShield,
+        maxShield: spec.maxShield,
+        hardness: spec.hardness ?? 0.2,
+        kbResist: spec.kbResist ?? 0.1,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        formIndex: 0,
+        hitFlashMs: 0,
+        isBoss: false,
+        splitCount: spec.splitCount,
+        enrage: spec.enrage,
+        ...overrides,
+      };
+    };
+
+    it('120.1 [47a88261 #1 · P1]: Clipped full-detail drawAsher at y=85 (Boss bar minY=110, Law badge minY=131) & diagonal corner-graze clips emits 0 orphan fillStyle, 0 consecutive dup fillStyle, 0 strokePath, 0 vertices outside bodyClip across #8 scorch-hexer & #1/#2/#4/#5/#6 (normal + hit-flash) on BOTH WebGL and Canvas2D while preserving unclipped geometry', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene120Probe;
+      const wgl = new StyleTrackerWebGL120();
+      const c2d = new StyleTrackerCanvas2D120();
+
+      // Part 0: Direct fillStyledStarPolyFast vs fillStarPolyFast bit-identical unclipped parity (WebGL & Canvas2D),
+      // lazy alreadyStyled batching, return value contract, NaN/degenerate guards, and diagonal corner-graze 0-orphan clip
+      {
+        const starVerts = new Float64Array(22);
+        const starCount = writeExpansionAshlingHullVerts(
+          { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+          270,
+          360,
+          14,
+          0,
+          starVerts,
+        );
+        expect(starCount).toBe(11);
+        const hwClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+
+        const refWgl = new StyleTrackerWebGL120();
+        const styledWgl = new StyleTrackerWebGL120();
+        refWgl.fillStyle(0xd99226, 0.9);
+        fillStarPolyFast(refWgl, 270, 360, starVerts, starCount, hwClip);
+        expect(
+          fillStyledStarPolyFast(styledWgl, 270, 360, starVerts, starCount, 0xd99226, 0.9, hwClip, false),
+          'fillStyledStarPolyFast unclipped WGL returns true',
+        ).toBe(true);
+        expect(styledWgl.triangles, 'fillStyledStarPolyFast WGL unclipped bit-identical to fillStarPolyFast').toEqual(
+          refWgl.triangles,
+        );
+        expect(styledWgl.styles).toHaveLength(1);
+        // alreadyStyled=true emits 0 additional fillStyle calls
+        expect(
+          fillStyledStarPolyFast(styledWgl, 270, 360, starVerts, starCount, 0xd99226, 0.9, hwClip, true),
+        ).toBe(true);
+        expect(styledWgl.styles).toHaveLength(1);
+
+        const refC2d = new StyleTrackerCanvas2D120();
+        const styledC2d = new StyleTrackerCanvas2D120();
+        refC2d.fillStyle(0xd99226, 0.9);
+        fillStarPolyFast(refC2d, 270, 360, starVerts, starCount, hwClip);
+        expect(
+          fillStyledStarPolyFast(styledC2d, 270, 360, starVerts, starCount, 0xd99226, 0.9, hwClip, false),
+          'fillStyledStarPolyFast unclipped C2D returns true',
+        ).toBe(true);
+        expect(styledC2d.polys, 'fillStyledStarPolyFast C2D unclipped bit-identical to fillStarPolyFast').toEqual(
+          refC2d.polys,
+        );
+        expect(styledC2d.styles).toHaveLength(1);
+
+        // Diagonal corner-graze miss (AABB overlaps clip corner, every triangle clips empty) -> returns false & 0 fillStyle
+        const cornerClip = { minX: 270 + 14 * 0.6, maxX: 270 + 14 * 1.2, minY: 360 + 14 * 1.12, maxY: 360 + 14 * 1.6 };
+        styledWgl.clear();
+        styledC2d.clear();
+        expect(
+          fillStyledStarPolyFast(styledWgl, 270, 360, starVerts, starCount, 0xd99226, 0.9, cornerClip, false),
+          'WGL diagonal corner-graze miss returns false',
+        ).toBe(false);
+        expect(
+          fillStyledStarPolyFast(styledC2d, 270, 360, starVerts, starCount, 0xd99226, 0.9, cornerClip, false),
+          'C2D diagonal corner-graze miss returns false',
+        ).toBe(false);
+        expect(styledWgl.styles, 'WGL diagonal corner-graze miss emits 0 fillStyle').toEqual([]);
+        expect(styledC2d.styles, 'C2D diagonal corner-graze miss emits 0 fillStyle').toEqual([]);
+
+        // Degenerate / NaN / alpha <= 0 / invalid clipBounds guards
+        expect(fillStyledStarPolyFast(styledWgl, Number.NaN, 360, starVerts, 11, 0xd99226, 1, hwClip, false)).toBe(false);
+        expect(fillStyledStarPolyFast(styledWgl, 270, 360, starVerts, 11, 0xd99226, 0, hwClip, false)).toBe(false);
+        expect(fillStyledStarPolyFast(styledWgl, 270, 360, starVerts, 2, 0xd99226, 1, hwClip, false)).toBe(false);
+        expect(
+          fillStyledStarPolyFast(styledWgl, 270, 360, starVerts, 11, 0xd99226, 1, { minX: 490, maxX: 50, minY: 74, maxY: 820 }, false),
+        ).toBe(false);
+        expect(styledWgl.styles).toEqual([]);
+      }
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 250;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const speciesMatrix: ReadonlyArray<{
+          readonly label: string;
+          readonly species:
+            | 'scorch-hexer'
+            | 'ash-dragger'
+            | 'ash-mite'
+            | 'ember-spitter'
+            | 'cinder-dart'
+            | 'fissure-husk';
+          readonly overrides?: Partial<Asher>;
+          readonly expectedHullTris: number;
+        }> = [
+          { label: '#8 scorch-hexer (E6)', species: 'scorch-hexer', expectedHullTris: 11 },
+          { label: '#1 ash-dragger (E11)', species: 'ash-dragger', expectedHullTris: 9 },
+          { label: '#2 ash-mite (E12)', species: 'ash-mite', expectedHullTris: 8 },
+          { label: '#4 ember-spitter (E10)', species: 'ember-spitter', expectedHullTris: 9 },
+          {
+            label: '#4 heat-spitter variant',
+            species: 'ember-spitter',
+            overrides: { turretHeatOnHit: 8 },
+            expectedHullTris: 9,
+          },
+          { label: '#5 cinder-dart (E9)', species: 'cinder-dart', expectedHullTris: 8 },
+          {
+            label: '#5 volatile sprinter',
+            species: 'cinder-dart',
+            overrides: { selfDestructOnAttack: true },
+            expectedHullTris: 8,
+          },
+          { label: '#6 fissure-husk (E7, 3-pod)', species: 'fissure-husk', overrides: { splitCount: 3 }, expectedHullTris: 9 },
+          { label: '#6 fissure-husk (E7, 2-pod)', species: 'fissure-husk', overrides: { splitCount: 2 }, expectedHullTris: 9 },
+        ];
+
+        const clipMatrix: ReadonlyArray<{
+          readonly label: string;
+          readonly cx: number;
+          readonly cy: number;
+          readonly bossBar: boolean;
+          readonly lawVis: boolean;
+          readonly expectedMinY: number;
+        }> = [
+          { label: 'y=85 BossBar minY=110', cx: 270, cy: 85, bossBar: true, lawVis: false, expectedMinY: 110 },
+          { label: 'y=85 LawBadge minY=131', cx: 270, cy: 85, bossBar: true, lawVis: true, expectedMinY: 131 },
+          { label: 'y=96 partial top straddle minY=110', cx: 270, cy: 96, bossBar: true, lawVis: false, expectedMinY: 110 },
+          { label: 'top-left diagonal corner-graze', cx: ROAD_LEFT - 4, cy: 104, bossBar: true, lawVis: false, expectedMinY: 110 },
+          { label: 'top-right diagonal corner-graze', cx: ROAD_RIGHT + 4, cy: 104, bossBar: true, lawVis: false, expectedMinY: 110 },
+          { label: 'bottom-right diagonal corner-graze', cx: ROAD_RIGHT + 4, cy: DEFENSE_LINE_Y + 4, bossBar: false, lawVis: false, expectedMinY: TOP_ENGAGE_Y },
+        ];
+
+        for (let si = 0; si < speciesMatrix.length; si += 1) {
+          const entry = speciesMatrix[si]!;
+          for (const hitFlash of [false, true] as const) {
+            for (const clipCase of clipMatrix) {
+              const unit = makeUnit120(entry.species, {
+                id: 120100 + si,
+                x: clipCase.cx,
+                y: clipCase.cy,
+                hp: 40,
+                maxHp: 100,
+                ...(entry.overrides ?? {}),
+              });
+              s.bossBarBoundsApplied = clipCase.bossBar;
+              s.bossLawBadgeVisible = clipCase.lawVis;
+              s.sim.ashers = [unit];
+              s.hitFlashController.reset();
+              if (hitFlash) {
+                const key = s.getEntityIdKey(unit.id);
+                const dur = s.hitFlashController.trigger(key, 0.95, true);
+                s.hitFlashController.update(Math.max(1, Math.round(dur * 0.05)));
+              }
+
+              const tag = `${entry.label} flash=${hitFlash} ${clipCase.label}`;
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl, unit, clipCase.cx, clipCase.cy, 8, 'standard');
+              s.drawAsher(c2d, unit, clipCase.cx, clipCase.cy, 8, 'standard');
+
+              expect(wgl.strokePathCount, `WGL ${tag}: 0 strokePath`).toBe(0);
+              expect(c2d.strokePathCount, `C2D ${tag}: 0 strokePath`).toBe(0);
+              expect(wgl.strokeRectCount, `WGL ${tag}: 0 strokeRect`).toBe(0);
+              expect(findOrphans120(wgl.styles), `WGL ${tag}: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups120(wgl.styles), `WGL ${tag}: 0 dup fillStyle`).toEqual([]);
+              expect(findOrphans120(c2d.styles), `C2D ${tag}: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups120(c2d.styles), `C2D ${tag}: 0 dup fillStyle`).toEqual([]);
+              assertAllVertsInsideClip120(
+                wgl,
+                c2d,
+                { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: clipCase.expectedMinY, maxY: DEFENSE_LINE_Y },
+                tag,
+              );
+            }
+          }
+
+          // Unclipped full-detail sanity + exact star-hull triangle count preservation
+          const unclippedUnit = makeUnit120(entry.species, {
+            id: 120200 + si,
+            x: 270,
+            y: 360,
+            hp: 40,
+            maxHp: 100,
+            ...(entry.overrides ?? {}),
+          });
+          s.bossBarBoundsApplied = false;
+          s.bossLawBadgeVisible = false;
+          s.sim.ashers = [unclippedUnit];
+          s.hitFlashController.reset();
+          const uKey = s.getEntityIdKey(unclippedUnit.id);
+          const uDur = s.hitFlashController.trigger(uKey, 0.95, true);
+          s.hitFlashController.update(Math.max(1, Math.round(uDur * 0.05)));
+
+          wgl.clear();
+          c2d.clear();
+          s.drawAsher(wgl, unclippedUnit, 270, 360, 8, 'standard');
+          s.drawAsher(c2d, unclippedUnit, 270, 360, 8, 'standard');
+          expect(wgl.strokePathCount, `unclipped WGL ${entry.label}: 0 strokePath`).toBe(0);
+          expect(wgl.strokeRectCount, `unclipped WGL ${entry.label}: 0 strokeRect`).toBe(0);
+          expect(findOrphans120(wgl.styles), `unclipped WGL ${entry.label}: 0 orphan`).toEqual([]);
+          expect(findConsecutiveDups120(wgl.styles), `unclipped WGL ${entry.label}: 0 dup`).toEqual([]);
+          expect(findOrphans120(c2d.styles), `unclipped C2D ${entry.label}: 0 orphan`).toEqual([]);
+          expect(findConsecutiveDups120(c2d.styles), `unclipped C2D ${entry.label}: 0 dup`).toEqual([]);
+          const flashTris = wgl.triangles.filter((t) => t.color === 0xfffdf7);
+          expect(
+            flashTris.length,
+            `unclipped ${entry.label} star-hull hit-flash emits exact ${entry.expectedHullTris} tris`,
+          ).toBe(entry.expectedHullTris);
+        }
+
+        // Part B [35BP-R2 P2]: Flash-OFF (flashEnabled: false) non-flash cue alreadyStyled chaining & strict 2-Pass Z-order
+        // across #8 scorch-hexer, #1..#6, shielded #7 slag-aegis, and shielded #11 cinder-brood (standard + swarm_lod,
+        // clipped / diagonal corner-graze / unclipped) on BOTH WebGL and Canvas2D.
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: false,
+          flashIntensity: 0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const flashOffMatrix: ReadonlyArray<{
+          readonly label: string;
+          readonly species:
+            | 'scorch-hexer'
+            | 'ash-dragger'
+            | 'ash-mite'
+            | 'ember-spitter'
+            | 'cinder-dart'
+            | 'fissure-husk'
+            | 'slag-aegis'
+            | 'cinder-brood';
+          readonly overrides?: Partial<Asher>;
+        }> = [
+          { label: '#8 scorch-hexer', species: 'scorch-hexer' },
+          { label: '#1 ash-dragger', species: 'ash-dragger' },
+          { label: '#2 ash-mite', species: 'ash-mite' },
+          { label: '#4 ember-spitter', species: 'ember-spitter' },
+          { label: '#5 cinder-dart', species: 'cinder-dart' },
+          { label: '#6 fissure-husk', species: 'fissure-husk' },
+          { label: '#7 slag-aegis (shielded)', species: 'slag-aegis', overrides: { shield: 120, maxShield: 155 } },
+          { label: '#11 cinder-brood (shielded)', species: 'cinder-brood', overrides: { shield: 60, maxShield: 80 } },
+        ];
+
+        for (let fi = 0; fi < flashOffMatrix.length; fi += 1) {
+          const entry = flashOffMatrix[fi]!;
+          for (const lod of ['standard', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 8;
+            // Clipped & diagonal corner-graze Flash-OFF non-flash cues -> 0 orphan, 0 dup, 0 strokePath on BOTH WGL & C2D
+            for (const clipCase of clipMatrix) {
+              const unit = makeUnit120(entry.species, {
+                id: 120500 + fi,
+                x: clipCase.cx,
+                y: clipCase.cy,
+                hp: 40,
+                maxHp: 100,
+                ...(entry.overrides ?? {}),
+              });
+              s.bossBarBoundsApplied = clipCase.bossBar;
+              s.bossLawBadgeVisible = clipCase.lawVis;
+              s.sim.ashers = [unit];
+              s.hitFlashController.reset();
+              const key = s.getEntityIdKey(unit.id);
+              const dur = s.hitFlashController.trigger(key, 0.95, true);
+              s.hitFlashController.update(Math.max(1, Math.round(dur * 0.05)));
+
+              const tag = `FlashOFF ${lod} ${entry.label} ${clipCase.label}`;
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl, unit, clipCase.cx, clipCase.cy, activeCount, lod);
+              s.drawAsher(c2d, unit, clipCase.cx, clipCase.cy, activeCount, lod);
+
+              expect(wgl.strokePathCount, `WGL ${tag}: 0 strokePath`).toBe(0);
+              expect(c2d.strokePathCount, `C2D ${tag}: 0 strokePath`).toBe(0);
+              expect(wgl.strokeRectCount, `WGL ${tag}: 0 strokeRect`).toBe(0);
+              expect(findOrphans120(wgl.styles), `WGL ${tag}: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups120(wgl.styles), `WGL ${tag}: 0 dup fillStyle`).toEqual([]);
+              expect(findOrphans120(c2d.styles), `C2D ${tag}: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups120(c2d.styles), `C2D ${tag}: 0 dup fillStyle`).toEqual([]);
+              assertAllVertsInsideClip120(
+                wgl,
+                c2d,
+                { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: clipCase.expectedMinY, maxY: DEFENSE_LINE_Y },
+                tag,
+              );
+            }
+
+            // Strict 2-Pass Z-order on Flash-OFF non-flash cues (unclipped y=360 & partial top straddle y=106, minY=110)
+            for (const zCase of [
+              { label: 'unclipped', cy: 360, bossBar: false },
+              { label: 'partial-clip y=106', cy: 106, bossBar: true },
+            ] as const) {
+              const unit = makeUnit120(entry.species, {
+                id: 120600 + fi,
+                x: 270,
+                y: zCase.cy,
+                hp: 40,
+                maxHp: 100,
+                ...(entry.overrides ?? {}),
+              });
+              s.bossBarBoundsApplied = zCase.bossBar;
+              s.bossLawBadgeVisible = false;
+              s.sim.ashers = [unit];
+
+              s.hitFlashController.reset();
+              wgl.clear();
+              s.drawAsher(wgl, unit, 270, zCase.cy, activeCount, lod);
+              const baseTriCount = wgl.triangles.length;
+
+              const key = s.getEntityIdKey(unit.id);
+              const dur = s.hitFlashController.trigger(key, 0.95, true);
+              s.hitFlashController.update(Math.max(1, Math.round(dur * 0.05)));
+
+              const zTag = `FlashOFF-2Pass ${lod} ${entry.label} ${zCase.label}`;
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl, unit, 270, zCase.cy, activeCount, lod);
+              s.drawAsher(c2d, unit, 270, zCase.cy, activeCount, lod);
+
+              expect(wgl.strokePathCount, `WGL ${zTag}: 0 strokePath`).toBe(0);
+              if (zCase.bossBar) {
+                expect(c2d.strokePathCount, `C2D clipped ${zTag}: 0 strokePath`).toBe(0);
+              } else {
+                // Unclipped Canvas2D preserves audit-r6 / audit-r9 lineStyle+strokePath fast path
+                expect(c2d.strokePathCount, `C2D unclipped ${zTag}: preserves strokePath`).toBeGreaterThan(0);
+              }
+              expect(findOrphans120(wgl.styles), `WGL ${zTag}: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups120(wgl.styles), `WGL ${zTag}: 0 dup fillStyle`).toEqual([]);
+              expect(findOrphans120(c2d.styles), `C2D ${zTag}: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups120(c2d.styles), `C2D ${zTag}: 0 dup fillStyle`).toEqual([]);
+
+              const cueTris = wgl.triangles.slice(baseTriCount);
+              expect(cueTris.length, `${zTag}: non-flash cue triangles emitted`).toBeGreaterThan(0);
+              let maxBackIdx = -1;
+              let minFgIdx = Number.POSITIVE_INFINITY;
+              for (let ti = 0; ti < cueTris.length; ti += 1) {
+                const tri = cueTris[ti]!;
+                if (tri.color === 0x0d1015) {
+                  maxBackIdx = ti;
+                } else {
+                  if (ti < minFgIdx) minFgIdx = ti;
+                  expect(
+                    tri.color === 0x9fd4e8 || tri.color === SLAG_AEGIS_NON_FLASH_CUE_HEX,
+                    `${zTag}: cue foreground color 0x${tri.color.toString(16)}`,
+                  ).toBe(true);
+                }
+              }
+              expect(maxBackIdx, `${zTag}: Pass-1 dark backings present`).toBeGreaterThanOrEqual(0);
+              expect(minFgIdx, `${zTag}: Pass-2 bright foregrounds present`).toBeLessThan(cueTris.length);
+              expect(
+                maxBackIdx,
+                `${zTag}: strict 2-Pass Z-order (maxBackIdx=${maxBackIdx} < minFgIdx=${minFgIdx})`,
+              ).toBeLessThan(minFgIdx);
+            }
+          }
+        }
+      } finally {
+        s.hitFlashController.reset();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('120.2 [47a88261 #3 · P2]: swarm_lod & full-detail non-Boss HP bars clip strictly inside overlayClip (incl. 1.5px rim at TOP_ENGAGE/minY=110/131 & DEFENSE_LINE_Y) with 0 orphan fillStyle, AND real installFastWebGLGraphicsBatch emits 0 SEG_LEGACY segments for fractional hp=1e-7 & shield=1e-7', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene120Probe;
+      const wgl = new StyleTrackerWebGL120();
+      const c2d = new StyleTrackerCanvas2D120();
+
+      const createFastBatchMockGfx = () => {
+        const gfx = {
+          commandBuffer: [6, 1, 0, 0, 7, 0, 0] as Array<number | boolean>,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scrollFactorX: 1,
+          scrollFactorY: 1,
+          alpha: 1,
+          pipeline: {},
+          hasPostPipeline: false,
+          defaultFillColor: -1,
+          defaultFillAlpha: 1,
+          defaultStrokeWidth: 1,
+          defaultStrokeColor: -1,
+          defaultStrokeAlpha: 1,
+          _lineWidth: 1,
+          clear() {
+            this.commandBuffer.length = 0;
+            return this;
+          },
+          fillStyle(color: number, alpha = 1) {
+            this.commandBuffer.push(7, color, alpha);
+            return this;
+          },
+          lineStyle(lineWidth: number, color: number, alpha = 1) {
+            this.commandBuffer.push(6, lineWidth, color, alpha);
+            this._lineWidth = lineWidth;
+            return this;
+          },
+          fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+            this.commandBuffer.push(10, x0, y0, x1, y1, x2, y2);
+            return this;
+          },
+          fillRect(x: number, y: number, w: number, h: number) {
+            this.commandBuffer.push(3, x, y, w, h);
+            return this;
+          },
+          beginPath() {
+            this.commandBuffer.push(1);
+            return this;
+          },
+          moveTo(x: number, y: number) {
+            this.commandBuffer.push(5, x, y);
+            return this;
+          },
+          lineTo(x: number, y: number) {
+            this.commandBuffer.push(4, x, y);
+            return this;
+          },
+          closePath() {
+            this.commandBuffer.push(2);
+            return this;
+          },
+          fillPath() {
+            this.commandBuffer.push(8);
+            return this;
+          },
+          strokePath() {
+            this.commandBuffer.push(9);
+            return this;
+          },
+          renderWebGL() {},
+          renderCanvas() {},
+          preDestroy() {
+            this.commandBuffer = [];
+          },
+        };
+        expect(installFastWebGLGraphicsBatch(gfx as unknown as Parameters<typeof installFastWebGLGraphicsBatch>[0])).toBe(true);
+        return gfx;
+      };
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 200;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        // Part A: Non-Boss HP bar strict overlayClip (rim, trough, trail, HP fill, enrage notch) across top & bottom boundaries in BOTH swarm_lod and full-detail
+        const hpClipCases: ReadonlyArray<{
+          readonly label: string;
+          readonly species: 'ash-dragger' | 'kiln-ram' | 'slag-aegis';
+          readonly cy: number;
+          readonly bossBar: boolean;
+          readonly lawVis: boolean;
+          readonly expectedMinY: number;
+          readonly barCrossesClip: boolean;
+        }> = [
+          // Unshielded overhead bar at y=100 (r=12 -> barY=73, rim top=71.5 < TOP_ENGAGE_Y=74 -> clipped filled rim, 0 strokeRect!)
+          { label: 'overhead rim grazes TOP_ENGAGE_Y=74', species: 'ash-dragger', cy: 100, bossBar: false, lawVis: false, expectedMinY: TOP_ENGAGE_Y, barCrossesClip: true },
+          // Boss bar active (minY=110) & Law badge active (minY=131) flipped-below unclipped bar (strictly inside overlayClip, C2D keeps WCAG strokeRect!)
+          { label: 'BossBar minY=110 flipped rim', species: 'kiln-ram', cy: 112, bossBar: true, lawVis: false, expectedMinY: 110, barCrossesClip: false },
+          { label: 'LawBadge minY=131 flipped rim (shielded)', species: 'slag-aegis', cy: 116, bossBar: true, lawVis: true, expectedMinY: 131, barCrossesClip: false },
+          { label: 'LawBadge minY=131 flipped rim (swarm_lod >= 150)', species: 'kiln-ram', cy: 155, bossBar: true, lawVis: true, expectedMinY: 131, barCrossesClip: false },
+          // Near DEFENSE_LINE_Y=820: partial clip of bar rim/trough/fill/notch & full clip past 820 (0 strokeRect on BOTH WGL & C2D!)
+          { label: 'bottom partial clip DEFENSE_LINE_Y=820', species: 'kiln-ram', cy: 848, bossBar: false, lawVis: false, expectedMinY: TOP_ENGAGE_Y, barCrossesClip: true },
+          { label: 'bottom rim-only sliver DEFENSE_LINE_Y=820', species: 'ash-dragger', cy: 848, bossBar: false, lawVis: false, expectedMinY: TOP_ENGAGE_Y, barCrossesClip: true },
+          { label: 'bottom fully clipped past DEFENSE_LINE_Y=820', species: 'kiln-ram', cy: 862, bossBar: false, lawVis: false, expectedMinY: TOP_ENGAGE_Y, barCrossesClip: true },
+        ];
+
+        for (const lod of ['swarm_lod', 'standard'] as const) {
+          const activeCount = lod === 'swarm_lod' ? 140 : 8;
+          for (let ci = 0; ci < hpClipCases.length; ci += 1) {
+            const tc = hpClipCases[ci]!;
+            const unit = makeUnit120(tc.species, {
+              id: 120300 + ci,
+              x: 270,
+              y: tc.cy,
+              hp: 40,
+              maxHp: 100,
+              shield: tc.species === 'slag-aegis' ? 50 : 0,
+              maxShield: tc.species === 'slag-aegis' ? 100 : 0,
+            });
+            s.bossBarBoundsApplied = tc.bossBar;
+            s.bossLawBadgeVisible = tc.lawVis;
+            s.sim.ashers = [unit];
+            s.hpTrailMap.set(unit.id, { ratio: 0.75, holdMs: 120 });
+
+            const tag = `${lod} ${tc.species} ${tc.label}`;
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl, unit, 270, tc.cy, activeCount, lod);
+            s.drawAsher(c2d, unit, 270, tc.cy, activeCount, lod);
+
+            expect(wgl.strokePathCount, `WGL ${tag}: 0 strokePath`).toBe(0);
+            expect(c2d.strokePathCount, `C2D ${tag}: 0 strokePath`).toBe(0);
+            expect(wgl.strokeRectCount, `WGL ${tag}: 0 strokeRect`).toBe(0);
+            const expectsBarShown = shouldDrawEntityHealthBar(unit, lod, activeCount);
+            if (tc.barCrossesClip || !expectsBarShown) {
+              expect(c2d.strokeRectCount, `C2D clipped/hidden ${tag}: 0 strokeRect`).toBe(0);
+            } else {
+              // Unclipped Canvas2D non-Boss HP bar preserves audit-r8/r9 WCAG outer strokeRect strictly inside overlayClip
+              expect(c2d.strokeRectCount, `C2D unclipped ${tag}: preserves 1 strokeRect`).toBe(1);
+            }
+            expect(findOrphans120(wgl.styles), `WGL ${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups120(wgl.styles), `WGL ${tag}: 0 dup fillStyle`).toEqual([]);
+            expect(findOrphans120(c2d.styles), `C2D ${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups120(c2d.styles), `C2D ${tag}: 0 dup fillStyle`).toEqual([]);
+            assertAllVertsInsideClip120(
+              wgl,
+              c2d,
+              { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: tc.expectedMinY, maxY: DEFENSE_LINE_Y },
+              tag,
+            );
+            s.hpTrailMap.delete(unit.id);
+          }
+        }
+
+        // Part A2 [35BP-R2]: Unclipped Canvas2D HP bar border parity (Flash-OFF 0x94a3b8@0.9 & Flash-ON 0xcbd5e1@1) in BOTH standard & swarm_lod
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        for (const [flashEnabled, flashIntensity, expectedColor, expectedAlpha] of [
+          [false, 0, 0x94a3b8, 0.9],
+          [true, 1.0, 0xcbd5e1, 1.0],
+        ] as const) {
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled,
+            flashIntensity,
+            reducedMotion: false,
+          } as SceneProbe['accessibility'];
+          for (const lod of ['standard', 'swarm_lod'] as const) {
+            const u = makeUnit120('ash-dragger', { id: 120390, x: 270, y: 360, hp: 50, maxHp: 100 });
+            s.sim.ashers = [u];
+            c2d.clear();
+            wgl.clear();
+            const cnt = lod === 'swarm_lod' ? 140 : 8;
+            s.drawAsher(wgl, u, 270, 360, cnt, lod);
+            s.drawAsher(c2d, u, 270, 360, cnt, lod);
+            expect(wgl.strokeRectCount, `unclipped WGL ${lod} f=${flashIntensity}: 0 strokeRect`).toBe(0);
+            expect(c2d.strokeRects, `unclipped C2D ${lod} f=${flashIntensity}: 1 strokeRect`).toHaveLength(1);
+            expect(c2d.strokeRects[0]!.color).toBe(expectedColor);
+            expect(c2d.strokeRects[0]!.alpha).toBeCloseTo(expectedAlpha, 6);
+          }
+        }
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        // Part B: Real installFastWebGLGraphicsBatch with fractional hp=1e-7 (hpRatio=1e-9) & shield=1e-7 -> 0 SEG_LEGACY (pure SEG_FAST!)
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        const fastGfx = createFastBatchMockGfx();
+        const fastSpecies: ReadonlyArray<'slag-aegis' | 'ash-warder' | 'cinder-brood' | 'kiln-ram' | 'ash-dragger'> = [
+          'slag-aegis',
+          'ash-warder',
+          'cinder-brood',
+          'kiln-ram',
+          'ash-dragger',
+        ];
+        for (const lod of ['swarm_lod', 'standard'] as const) {
+          const activeCount = lod === 'swarm_lod' ? 140 : 8;
+          for (let fi = 0; fi < fastSpecies.length; fi += 1) {
+            const kind = fastSpecies[fi]!;
+            const sliverUnit = makeUnit120(kind, {
+              id: 120400 + fi,
+              x: 270,
+              y: 360,
+              hp: 1e-7,
+              maxHp: 100,
+              shield: kind === 'ash-dragger' || kind === 'kiln-ram' ? 0 : 1e-7,
+              maxShield: kind === 'ash-dragger' || kind === 'kiln-ram' ? 0 : 100,
+            });
+            s.sim.ashers = [sliverUnit];
+            s.hpTrailMap.set(sliverUnit.id, { ratio: 0.005, holdMs: 120 });
+
+            fastGfx.clear();
+            s.drawAsher(fastGfx, sliverUnit, 270, 360, activeCount, lod);
+            const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+            expect(stats, `${lod} ${kind} FastBatch stats present`).not.toBeNull();
+            expect(stats!.hasFastSeg, `${lod} ${kind} emits SEG_FAST`).toBe(true);
+            expect(stats!.hasLegacySeg, `${lod} ${kind} hp=1e-7/shield=1e-7 emits 0 SEG_LEGACY`).toBe(false);
+            expect(stats!.legacyCmdCount, `${lod} ${kind} 0 legacy commands`).toBe(0);
+            expect(stats!.triCount, `${lod} ${kind} emits batched triangles`).toBeGreaterThan(0);
+
+            // Verify visible sliver width is clamped to >= 0.5px (and <= barW/shW)
+            wgl.clear();
+            s.drawAsher(wgl, sliverUnit, 270, 360, activeCount, lod);
+            const hpSliver = wgl.rects.find((rc) => rc.color === 0xfacc15);
+            expect(hpSliver, `${lod} ${kind} renders visible yellow HP sliver`).toBeDefined();
+            expect(hpSliver!.w, `${lod} ${kind} HP sliver width >= 0.5px`).toBeGreaterThanOrEqual(0.5);
+            expect(
+              Math.fround(hpSliver!.x + hpSliver!.w) !== Math.fround(hpSliver!.x),
+              `${lod} ${kind} HP sliver clears float32 ULP`,
+            ).toBe(true);
+
+            if (sliverUnit.maxShield > 0) {
+              const shSliver = wgl.rects.find(
+                (rc) => rc.color === 0x1d78a8 || rc.color === 0x158075 || rc.color === 0x9c48c4,
+              );
+              expect(shSliver, `${lod} ${kind} renders visible shield sliver`).toBeDefined();
+              expect(shSliver!.w, `${lod} ${kind} shield sliver width >= 0.5px`).toBeGreaterThanOrEqual(0.5);
+              expect(
+                Math.fround(shSliver!.x + shSliver!.w) !== Math.fround(shSliver!.x),
+                `${lod} ${kind} shield sliver clears float32 ULP`,
+              ).toBe(true);
+            }
+            s.hpTrailMap.delete(sliverUnit.id);
+          }
+        }
+      } finally {
+        s.hpTrailMap.clear();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('124. Commit 35BU-P0AegisBossStrobeInterlockAndNanGuard — Close 275c828a #1 (Boss ↔ Aegis Bidirectional 340ms Interlock via Independent \'aegis\' Channel & bossExternalAegisImpactLockMs + tryConsumeAegisDeflectedBoltBrightOnset Non-Finite Fail-Closed Self-Heal)', () => {
+    type Scene35BUProbe = Omit<SceneProbe, 'aegisDeflectedBolts' | 'hordeSpecialFx'> & {
+      sceneBrightOpenedThisFrame: boolean;
+      bossFlankCueBrightCooldownMs: number;
+      bossFlankCueBrightBurstTick: number;
+      bossFlankCueBrightBurstState: boolean;
+      coolantBackwashSweepBrightCooldownMs: number;
+      coolantBackwashSweepBright: boolean;
+      bossLawSweepBrightCooldownMs: number;
+      bossLawSweepBright: boolean;
+      aegisDeflectedBoltBrightCooldownMs: number;
+      externalAegisDeflectedBoltBrightLockMs: number;
+      bossExternalAegisImpactLockMs: number;
+      aegisDeflectedBoltClockMs: number;
+      aegisDeflectedBoltOnsetTimesMs: Float64Array;
+      aegisDeflectedBoltOnsetCursor: number;
+      aegisDeflectedBoltActiveCount: number;
+      hitImpactRingBrightCooldownMs: number;
+      sparkBrightCooldownMs: number;
+      aegisDeflectedBolts: Array<{
+        active: boolean;
+        bright: boolean;
+        elapsedMs: number;
+        durationMs: number;
+        impactBrightEvaluated: boolean;
+        impactBright: boolean;
+      }>;
+      acquireBossFlankCueBright: (tick: number) => boolean;
+      tryConsumeAegisDeflectedBoltBrightOnset: () => boolean;
+      spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+      updateAegisDeflectedBolts: (dtMs: number, advanceClock?: boolean) => void;
+      drawAegisDeflectedBolts: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+      resetAegisDeflectedBolts: (preserveCooldown?: boolean) => void;
+      resetTransientWorldFxPools: (preserveCooldown?: boolean) => void;
+      enterUpgradePhase: () => void;
+      freezeEndPhaseVisuals: (phase: 'victory' | 'defeat') => void;
+      startNewRun: (seed?: number) => void;
+      consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+      updateVisualEffects: (
+        rawDtMs: number,
+        effDtMs?: number,
+        frozenDtMs?: number,
+        strobeCooldownDtMs?: number,
+        strictStrobeDtMs?: number,
+      ) => void;
+      hordeSpecialFx: SceneProbe['hordeSpecialFx'] & {
+        hasActiveBrightCooldown: () => boolean;
+      };
+    };
+
+    const mount35BUScene = (): Scene35BUProbe => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BUProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+      s.sim.phase = 'combat';
+      s.sim.tide = 20;
+      s.sim.tick = 600;
+      s.sim.ashers = [];
+      s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+      return s;
+    };
+
+    const resetAll35BU = (s: Scene35BUProbe): void => {
+      s.ashlingShatterPool.reset();
+      s.ashlingAuraCollapsePool.reset();
+      s.hordeSpecialFx.reset();
+      s.bossFlankCueBrightCooldownMs = 0;
+      s.bossFlankCueBrightBurstTick = -1;
+      s.bossFlankCueBrightBurstState = false;
+      s.coolantBackwashSweepBrightCooldownMs = 0;
+      s.coolantBackwashSweepBright = false;
+      s.bossLawSweepBrightCooldownMs = 0;
+      s.bossLawSweepBright = false;
+      s.aegisDeflectedBoltBrightCooldownMs = 0;
+      s.externalAegisDeflectedBoltBrightLockMs = 0;
+      s.bossExternalAegisImpactLockMs = 0;
+      s.resetAegisDeflectedBolts(false);
+      s.hitImpactRingBrightCooldownMs = 340;
+      s.sparkBrightCooldownMs = 340;
+      s.sceneBrightOpenedThisFrame = false;
+    };
+
+    it('124.1 [275c828a #1 · P0]: bidirectional 340ms Boss ↔ Aegis strobe interlock (Boss law/flank/backwash locks new Aegis launch via aegisDeflectedBoltBrightCooldownMs & in-flight delayed impactBright via bossExternalAegisImpactLockMs without touching externalAegisDeflectedBoltBrightLockMs; Aegis launch & delayed impactBright lock all 3 Boss bright channels >= 340ms; bossExternalAegisImpactLockMs decay/preservation/self-heal)', () => {
+      const s = mount35BUScene();
+      try {
+        const bossTriggers: ReadonlyArray<readonly [string, (seq: number) => void]> = [
+          [
+            'bossLawSweep',
+            (seq) => {
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 610 + seq,
+                  targetId: 12401,
+                  kind: 'tidebringer-ashencrown',
+                  abilityKind: 'rule_override',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 2,
+                },
+              ]);
+              expect(s.bossLawSweepBright, 'bossLawSweep opened bright').toBe(true);
+            },
+          ],
+          [
+            'bossFlankCue',
+            (seq) => {
+              expect(s.acquireBossFlankCueBright(630 + seq), 'bossFlankCue opened bright').toBe(true);
+            },
+          ],
+          [
+            'coolantBackwashSweep',
+            (seq) => {
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 650 + seq,
+                  targetId: 12402,
+                  kind: 'tidebringer-ironspine',
+                  abilityKind: 'heat_flare',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 0,
+                  counterplayBreak: true,
+                },
+              ]);
+              expect(s.coolantBackwashSweepBright, 'coolantBackwashSweep opened bright').toBe(true);
+            },
+          ],
+        ];
+
+        // --- Part A1: Boss (law / flank / backwash) at t=0 blocks new Aegis launch at t=16.7ms (<340ms) without touching externalAegisDeflectedBoltBrightLockMs (core-r73 compat) ---
+        for (let bi = 0; bi < bossTriggers.length; bi += 1) {
+          const [bossLabel, fireBoss] = bossTriggers[bi]!;
+          resetAll35BU(s);
+          fireBoss(bi);
+
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `${bossLabel} -> raises aegisDeflectedBoltBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.bossExternalAegisImpactLockMs,
+            `${bossLabel} -> raises bossExternalAegisImpactLockMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.externalAegisDeflectedBoltBrightLockMs,
+            `${bossLabel} -> preserves externalAegisDeflectedBoltBrightLockMs === 0 (core-r73 Step 6 compat)`,
+          ).toBe(0);
+
+          // Advance 16.7ms (< 340ms) -> new Aegis bolt MUST be throttled (bright === false)
+          s.updateVisualEffects(16.7, 16.7, 0, 16.7, 16.7);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          const throttledBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          expect(
+            throttledBolt.bright,
+            `${bossLabel} @ t=16.7ms blocks bright Aegis launch`,
+          ).toBe(false);
+
+          // Preserves > 340ms values when Boss opens bright again
+          resetAll35BU(s);
+          s.aegisDeflectedBoltBrightCooldownMs = 480;
+          s.bossExternalAegisImpactLockMs = 480;
+          fireBoss(100 + bi);
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `${bossLabel} preserves >340ms aegisDeflectedBoltBrightCooldownMs`,
+          ).toBe(480);
+          expect(
+            s.bossExternalAegisImpactLockMs,
+            `${bossLabel} preserves >340ms bossExternalAegisImpactLockMs`,
+          ).toBe(480);
+
+          // Draining past 480ms cleanly re-arms bright Aegis launch
+          s.updateVisualEffects(490, 490, 0, 490, 490);
+          expect(s.aegisDeflectedBoltBrightCooldownMs).toBe(0);
+          expect(s.bossExternalAegisImpactLockMs).toBe(0);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          expect(
+            s.aegisDeflectedBolts.find((b) => b.active)?.bright,
+            `${bossLabel} re-arms bright Aegis launch after cooldown drains`,
+          ).toBe(true);
+        }
+
+        // --- Part A2: Boss bright burst while an Aegis bolt is ALREADY in flight blocks delayed impactBright at t=188ms across BOTH updateAegisDeflectedBolts & drawAegisDeflectedBolts without burning onset slots ---
+        for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+          for (let bi = 0; bi < bossTriggers.length; bi += 1) {
+            const [bossLabel, fireBoss] = bossTriggers[bi]!;
+            resetAll35BU(s);
+            expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+            const inFlightBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            expect(inFlightBolt.bright).toBe(true);
+            expect(inFlightBolt.impactBrightEvaluated).toBe(false);
+
+            // Advance 80ms (< 171ms impact threshold), clear Boss cooldowns to simulate a Boss flash occurring mid-flight
+            s.updateVisualEffects(80, 80, 0, 80, 80);
+            s.bossFlankCueBrightCooldownMs = 0;
+            s.bossFlankCueBrightBurstTick = -1;
+            s.coolantBackwashSweepBrightCooldownMs = 0;
+            s.bossLawSweepBrightCooldownMs = 0;
+            fireBoss(200 + bi);
+            expect(
+              s.bossExternalAegisImpactLockMs,
+              `${impactPath} / ${bossLabel}: raised bossExternalAegisImpactLockMs >= 340`,
+            ).toBeGreaterThanOrEqual(340);
+
+            const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+            const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+            s.sceneBrightOpenedThisFrame = false;
+
+            // Advance 108ms -> bolt reaches elapsedMs = 188ms >= 171ms while Boss impact lock is STILL active (232ms remaining!)
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateVisualEffects(108, 108, 0, 108, 108);
+            } else {
+              inFlightBolt.elapsedMs = 188;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(
+              inFlightBolt.impactBrightEvaluated,
+              `${impactPath} / ${bossLabel}: evaluates impactBright at t=188ms`,
+            ).toBe(true);
+            expect(
+              inFlightBolt.impactBright,
+              `${impactPath} / ${bossLabel}: blocks delayed impactBright within 340ms of Boss flash`,
+            ).toBe(false);
+            expect(
+              s.aegisDeflectedBoltOnsetCursor,
+              `${impactPath} / ${bossLabel}: blocked impactBright does NOT advance onset cursor`,
+            ).toBe(cursorBefore);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+              `${impactPath} / ${bossLabel}: blocked impactBright does NOT burn onset ring slot`,
+            ).toEqual(onsetsBefore);
+            expect(
+              s.sceneBrightOpenedThisFrame,
+              `${impactPath} / ${bossLabel}: blocked impactBright does NOT set sceneBrightOpenedThisFrame`,
+            ).toBe(false);
+
+            if (impactPath === 'drawAegisDeflectedBolts') {
+              const brightCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => (t.color === 0x7dd3fc || t.color === 0x67b8de) && t.alpha > 0.2,
+              );
+              const mutedCyanImpactTris = s.fxGfx.triangles.filter(
+                (t) => t.color === 0x67b8de && t.alpha <= 0.1401,
+              );
+              expect(
+                brightCyanImpactTris.length,
+                `${bossLabel} drawAegisDeflectedBolts emits 0 bright cyan impact tris`,
+              ).toBe(0);
+              expect(
+                mutedCyanImpactTris.length,
+                `${bossLabel} drawAegisDeflectedBolts emits calm muted <= 0.14 impact ring`,
+              ).toBeGreaterThan(0);
+            }
+          }
+        }
+
+        // --- Part B1: Reverse direction — Aegis launch locks ALL 3 Boss bright channels >= 340ms (plus Ashling/Horde) while still preserving single-bolt self impactBright ---
+        resetAll35BU(s);
+        s.bossLawSweepBrightCooldownMs = 460; // >340ms must be preserved
+        expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+        const aegisLaunchBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+        expect(aegisLaunchBolt.bright).toBe(true);
+        expect(s.sceneBrightOpenedThisFrame).toBe(true);
+        expect(
+          s.bossFlankCueBrightCooldownMs,
+          'Aegis launch -> bossFlankCueBrightCooldownMs >= 340',
+        ).toBeGreaterThanOrEqual(340);
+        expect(
+          s.coolantBackwashSweepBrightCooldownMs,
+          'Aegis launch -> coolantBackwashSweepBrightCooldownMs >= 340',
+        ).toBeGreaterThanOrEqual(340);
+        expect(
+          s.bossLawSweepBrightCooldownMs,
+          'Aegis launch -> preserves >340ms bossLawSweepBrightCooldownMs (460)',
+        ).toBe(460);
+        expect(s.ashlingShatterPool.getBrightCooldownRemainingMs()).toBeGreaterThanOrEqual(340);
+        expect(s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs()).toBeGreaterThanOrEqual(340);
+        expect(s.hordeSpecialFx.hasActiveBrightCooldown()).toBe(true);
+        expect(
+          s.externalAegisDeflectedBoltBrightLockMs,
+          'Aegis launch does NOT self-lock externalAegisDeflectedBoltBrightLockMs',
+        ).toBe(0);
+        expect(
+          s.bossExternalAegisImpactLockMs,
+          'Aegis launch does NOT self-lock bossExternalAegisImpactLockMs',
+        ).toBe(0);
+
+        // All 3 Boss channels must be throttled immediately after Aegis launch
+        expect(s.acquireBossFlankCueBright(710), 'Aegis launch throttles bossFlankCue').toBe(false);
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 711,
+            targetId: 12410,
+            kind: 'tidebringer-ironspine',
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            x: 270,
+            y: 260,
+            value: 0,
+            counterplayBreak: true,
+          },
+          {
+            type: 'boss_ability',
+            tick: 711,
+            targetId: 12411,
+            kind: 'tidebringer-ashencrown',
+            abilityKind: 'rule_override',
+            phase: 'trigger',
+            x: 270,
+            y: 260,
+            value: 1,
+          },
+        ]);
+        expect(s.coolantBackwashSweepBright, 'Aegis launch throttles coolantBackwashSweep').toBe(
+          false,
+        );
+        expect(s.bossLawSweepBright, 'Aegis launch throttles bossLawSweep').toBe(false);
+
+        // Single Aegis bolt still triggers its own delayed impactBright cleanly at t=180ms
+        s.updateVisualEffects(180, 180, 0, 180, 180);
+        expect(aegisLaunchBolt.impactBrightEvaluated).toBe(true);
+        expect(
+          aegisLaunchBolt.impactBright,
+          'isolated single Aegis bolt preserves its own delayed impactBright',
+        ).toBe(true);
+
+        // --- Part B2: Delayed Aegis impactBright (updateAegisDeflectedBolts & drawAegisDeflectedBolts) re-locks ALL 3 Boss channels >= 340ms ---
+        for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+          resetAll35BU(s);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          expect(bolt.bright).toBe(true);
+          // Zero all 3 Boss cooldowns & pools to isolate delayed impactBright notification
+          s.bossFlankCueBrightCooldownMs = 0;
+          s.bossFlankCueBrightBurstTick = -1;
+          s.coolantBackwashSweepBrightCooldownMs = 0;
+          s.bossLawSweepBrightCooldownMs = 0;
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.sceneBrightOpenedThisFrame = false;
+
+          if (impactPath === 'updateAegisDeflectedBolts') {
+            s.updateAegisDeflectedBolts(180, true);
+          } else {
+            bolt.elapsedMs = 180;
+            s.fxGfx.clear();
+            s.drawAegisDeflectedBolts(s.fxGfx, true);
+          }
+
+          expect(bolt.impactBrightEvaluated, `${impactPath}: impactBrightEvaluated`).toBe(true);
+          expect(bolt.impactBright, `${impactPath}: delayed impactBright opened`).toBe(true);
+          expect(
+            s.bossFlankCueBrightCooldownMs,
+            `${impactPath}: delayed impactBright -> bossFlankCueBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.coolantBackwashSweepBrightCooldownMs,
+            `${impactPath}: delayed impactBright -> coolantBackwashSweepBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.bossLawSweepBrightCooldownMs,
+            `${impactPath}: delayed impactBright -> bossLawSweepBrightCooldownMs >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(s.sceneBrightOpenedThisFrame).toBe(true);
+          expect(
+            s.acquireBossFlankCueBright(750),
+            `${impactPath}: delayed impactBright throttles bossFlankCue`,
+          ).toBe(false);
+        }
+
+        // --- Part C: bossExternalAegisImpactLockMs hitstop freeze, decay, live transition preservation, reset/shutdown zeroing & non-finite fail-closed self-heal ---
+        resetAll35BU(s);
+        s.bossExternalAegisImpactLockMs = 340;
+        // Hitstop freeze (effDtMs=0, poolStrobeDecayMs=0) holds lock steady
+        s.updateVisualEffects(100, 0, 100, 100, 0);
+        expect(
+          s.bossExternalAegisImpactLockMs,
+          'hitstop freezes bossExternalAegisImpactLockMs',
+        ).toBe(340);
+        // Combat decay drains lock in lockstep
+        s.updateVisualEffects(100, 100, 0, 100, 100);
+        expect(
+          s.bossExternalAegisImpactLockMs,
+          'combat updateVisualEffects decays bossExternalAegisImpactLockMs 340 -> 240',
+        ).toBe(240);
+
+        // Live transitions preserve active bossExternalAegisImpactLockMs; direct resets & shutdown zero it
+        s.bossExternalAegisImpactLockMs = 210;
+        s.enterUpgradePhase();
+        expect(s.bossExternalAegisImpactLockMs, 'enterUpgradePhase preserves bossExternalAegisImpactLockMs').toBe(210);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.freezeEndPhaseVisuals('victory');
+        expect(s.bossExternalAegisImpactLockMs, 'freezeEndPhaseVisuals preserves bossExternalAegisImpactLockMs').toBe(210);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.startNewRun(12401);
+        expect(s.bossExternalAegisImpactLockMs, 'startNewRun preserves bossExternalAegisImpactLockMs').toBe(210);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.resetTransientWorldFxPools(false);
+        expect(s.bossExternalAegisImpactLockMs, 'resetTransientWorldFxPools(false) clears bossExternalAegisImpactLockMs').toBe(0);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.resetAegisDeflectedBolts(false);
+        expect(s.bossExternalAegisImpactLockMs, 'resetAegisDeflectedBolts(false) clears bossExternalAegisImpactLockMs').toBe(0);
+        s.bossExternalAegisImpactLockMs = 210;
+        s.events.emit('shutdown');
+        expect(s.bossExternalAegisImpactLockMs, 'shutdown clears bossExternalAegisImpactLockMs').toBe(0);
+
+        // Non-finite (NaN / -Infinity / +Infinity) bossExternalAegisImpactLockMs fails closed & self-heals to 340ms
+        for (const badVal of [Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY] as const) {
+          for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+            resetAll35BU(s);
+            expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+            const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            s.bossExternalAegisImpactLockMs = badVal;
+            const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+            const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateAegisDeflectedBolts(180, true);
+            } else {
+              bolt.elapsedMs = 180;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(bolt.impactBrightEvaluated).toBe(true);
+            expect(
+              bolt.impactBright,
+              `${impactPath} non-finite bossExternalAegisImpactLockMs (${badVal}) fails closed`,
+            ).toBe(false);
+            expect(
+              s.bossExternalAegisImpactLockMs,
+              `${impactPath} self-heals non-finite bossExternalAegisImpactLockMs (${badVal}) -> 340`,
+            ).toBe(340);
+            expect(s.aegisDeflectedBoltOnsetCursor).toBe(cursorBefore);
+            expect(Array.from(s.aegisDeflectedBoltOnsetTimesMs)).toEqual(onsetsBefore);
+          }
+
+          // Direct updateVisualEffects hitstop self-heal (effDtMs=0, strictStrobeDtMs=0)
+          resetAll35BU(s);
+          s.bossExternalAegisImpactLockMs = badVal;
+          s.updateVisualEffects(16, 0, 16, 0, 0);
+          expect(
+            s.bossExternalAegisImpactLockMs,
+            `updateVisualEffects self-heals non-finite bossExternalAegisImpactLockMs (${badVal}) -> 340`,
+          ).toBe(340);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('124.2 [275c828a #1 · P1]: tryConsumeAegisDeflectedBoltBrightOnset strictly fails closed and self-heals on non-finite aegisDeflectedBoltClockMs (NaN / +Infinity / -Infinity) and non-finite ring slots without polluting ring buffer, then preserves <= 3/1000ms budget on recovery', () => {
+      const s = mount35BUScene();
+      try {
+        // --- Part A: Non-finite aegisDeflectedBoltClockMs (NaN / +Infinity / -Infinity) ---
+        for (const badClock of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+          resetAll35BU(s);
+          const onsetsBefore = Array.from(s.aegisDeflectedBoltOnsetTimesMs);
+          const cursorBefore = s.aegisDeflectedBoltOnsetCursor;
+          s.aegisDeflectedBoltClockMs = badClock;
+
+          expect(
+            s.tryConsumeAegisDeflectedBoltBrightOnset(),
+            `non-finite clock (${badClock}) fails closed`,
+          ).toBe(false);
+          expect(
+            s.aegisDeflectedBoltClockMs,
+            `non-finite clock (${badClock}) self-heals to 0`,
+          ).toBe(0);
+          expect(
+            Array.from(s.aegisDeflectedBoltOnsetTimesMs),
+            `non-finite clock (${badClock}) writes ZERO non-finite values into onset ring`,
+          ).toEqual(onsetsBefore);
+          expect(
+            s.aegisDeflectedBoltOnsetCursor,
+            `non-finite clock (${badClock}) does NOT advance cursor`,
+          ).toBe(cursorBefore);
+
+          // spawnAegisDeflectedBolt with corrupted clock spawns throttled (!bright) and self-heals clock
+          resetAll35BU(s);
+          s.aegisDeflectedBoltClockMs = badClock;
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          expect(
+            s.aegisDeflectedBolts.find((b) => b.active)?.bright,
+            `spawnAegisDeflectedBolt with clock=${badClock} fails closed (!bright)`,
+          ).toBe(false);
+          expect(s.aegisDeflectedBoltClockMs).toBe(0);
+          expect(
+            Array.from(s.aegisDeflectedBoltOnsetTimesMs).every((v) => Number.isFinite(v)),
+            `onset ring stays 100% finite after spawnAegisDeflectedBolt with clock=${badClock}`,
+          ).toBe(true);
+
+          // Delayed impactBright across updateAegisDeflectedBolts & drawAegisDeflectedBolts with corrupted clock fails closed
+          for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+            resetAll35BU(s);
+            expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+            const bolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+            expect(bolt.bright).toBe(true);
+            s.aegisDeflectedBoltClockMs = badClock;
+
+            if (impactPath === 'updateAegisDeflectedBolts') {
+              s.updateAegisDeflectedBolts(180, true);
+            } else {
+              bolt.elapsedMs = 180;
+              s.fxGfx.clear();
+              s.drawAegisDeflectedBolts(s.fxGfx, true);
+            }
+
+            expect(bolt.impactBrightEvaluated).toBe(true);
+            expect(
+              bolt.impactBright,
+              `${impactPath} with clock=${badClock} fails closed (impactBright === false)`,
+            ).toBe(false);
+            expect(s.aegisDeflectedBoltClockMs).toBe(0);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs).every((v) => Number.isFinite(v)),
+              `${impactPath} onset ring stays 100% finite after clock=${badClock}`,
+            ).toBe(true);
+          }
+        }
+
+        // --- Part B: Non-finite ring slot injection (NaN / +Infinity / -Infinity) at EVERY slot index (cursor slot & non-cursor slots) ---
+        for (const badSlot of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+          for (const slotIdx of [0, 1, 2] as const) {
+            resetAll35BU(s);
+            s.aegisDeflectedBoltClockMs = 500;
+            s.aegisDeflectedBoltOnsetCursor = 0;
+            s.aegisDeflectedBoltOnsetTimesMs[slotIdx] = badSlot;
+
+            expect(
+              s.tryConsumeAegisDeflectedBoltBrightOnset(),
+              `corrupted ring slot[${slotIdx}]=${badSlot} strictly fails closed`,
+            ).toBe(false);
+            expect(
+              Array.from(s.aegisDeflectedBoltOnsetTimesMs).every((v) => Number.isFinite(v)),
+              `corrupted ring slot[${slotIdx}]=${badSlot} sanitized to finite values`,
+            ).toBe(true);
+            expect(
+              s.aegisDeflectedBoltOnsetTimesMs[slotIdx],
+              `corrupted ring slot[${slotIdx}]=${badSlot} sanitized to fail-closed nowMs=500`,
+            ).toBe(500);
+
+            // While within 1000ms of sanitized slot at cursor=0 (slotIdx===0), stays blocked
+            if (slotIdx === 0) {
+              s.aegisDeflectedBoltClockMs = 1200; // 700ms <= 1000ms
+              expect(
+                s.tryConsumeAegisDeflectedBoltBrightOnset(),
+                `sanitized cursor slot blocks within 1000ms window`,
+              ).toBe(false);
+            }
+
+            // Advance past 1000ms recovery window -> normal <= 3 onsets / 1000ms budget holds strictly
+            s.aegisDeflectedBoltClockMs = 1510;
+            expect(s.tryConsumeAegisDeflectedBoltBrightOnset(), 'recovery onset #1').toBe(true);
+            expect(s.tryConsumeAegisDeflectedBoltBrightOnset(), 'recovery onset #2').toBe(true);
+            expect(s.tryConsumeAegisDeflectedBoltBrightOnset(), 'recovery onset #3').toBe(true);
+            expect(
+              s.tryConsumeAegisDeflectedBoltBrightOnset(),
+              'recovery onset #4 strictly blocked (<= 3 / 1000ms)',
+            ).toBe(false);
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('125. Commit 35BV-Audit28SubUlpSegLegacyAndStarPolyFastBatch — Close 275c828a #2 (Sub-ULP SEG_LEGACY & Orphan fillStyle Guard + fillStyledStarPolyFast #361 Direct Batch Wiring)', () => {
+    interface StyleEvent125 {
+      readonly color: number;
+      readonly alpha: number;
+      draws: number;
+    }
+    interface Tri125 {
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly color: number;
+      readonly alpha: number;
+    }
+    interface Rect125 {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+      readonly color: number;
+      readonly alpha: number;
+    }
+
+    class StyleTrackerWebGL125 implements AshlingVisualGraphicsLike {
+      public styles: StyleEvent125[] = [];
+      public triangles: Tri125[] = [];
+      public rects: Rect125[] = [];
+      public strokePathCount = 0;
+      private curColor = -1;
+      private curAlpha = -1;
+
+      public clear(): this {
+        this.styles = [];
+        this.triangles = [];
+        this.rects = [];
+        this.strokePathCount = 0;
+        this.curColor = -1;
+        this.curAlpha = -1;
+        return this;
+      }
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.curColor = color;
+        this.curAlpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+
+      public lineStyle(): this {
+        return this;
+      }
+
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.rects.push({ x, y, w, h, color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public strokeRect(): this {
+        return this;
+      }
+
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        if (this.styles.length > 0) {
+          this.styles[this.styles.length - 1]!.draws += 1;
+        }
+        this.triangles.push({ x0, y0, x1, y1, x2, y2, color: this.curColor, alpha: this.curAlpha });
+        return this;
+      }
+
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    const findOrphans125 = (styles: readonly StyleEvent125[]): StyleEvent125[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findConsecutiveDups125 = (
+      styles: readonly StyleEvent125[],
+    ): Array<{ idx: number; color: number; alpha: number }> => {
+      const dups: Array<{ idx: number; color: number; alpha: number }> = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push({ idx: i, color: cur.color, alpha: cur.alpha });
+        }
+      }
+      return dups;
+    };
+
+    type Scene125Probe = Omit<SceneProbe, 'drawAsher'> & {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      activeLaw2TempoSurge: boolean;
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+      drawAsher(
+        g: unknown,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: 'swarm_lod' | 'standard' | 'elite',
+        skipGroundAura?: boolean,
+      ): void;
+    };
+
+    type Species125 =
+      | 'ash-dragger'
+      | 'cinder-dart'
+      | 'slag-carapace'
+      | 'fissure-husk'
+      | 'ember-spitter'
+      | 'ash-mite'
+      | 'slag-aegis'
+      | 'scorch-hexer'
+      | 'ash-warder'
+      | 'flare-skitter'
+      | 'cinder-brood'
+      | 'kiln-ram';
+
+    const makeUnit125 = (species: Species125, overrides: Partial<Asher> = {}): Asher => {
+      const spec = makeDataAsherSpec(species, 1);
+      return {
+        id: 125001,
+        kind: species,
+        archetype: spec.archetype,
+        name: spec.name,
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: spec.speed,
+        speed: spec.speed,
+        radius: spec.radius,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        armor: spec.armor,
+        shield: spec.maxShield,
+        maxShield: spec.maxShield,
+        hardness: spec.hardness ?? 0.2,
+        kbResist: spec.kbResist ?? 0.1,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        formIndex: 0,
+        hitFlashMs: 0,
+        isBoss: false,
+        splitCount: spec.splitCount,
+        enrage: spec.enrage,
+        ...overrides,
+      };
+    };
+
+    const createFastBatchMockGfx125 = () => {
+      const gfx = {
+        commandBuffer: [6, 1, 0, 0, 7, 0, 0] as Array<number | boolean>,
+        x: 0,
+        y: 0,
+        rotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+        scrollFactorX: 1,
+        scrollFactorY: 1,
+        alpha: 1,
+        pipeline: {},
+        hasPostPipeline: false,
+        defaultFillColor: -1,
+        defaultFillAlpha: 1,
+        defaultStrokeWidth: 1,
+        defaultStrokeColor: -1,
+        defaultStrokeAlpha: 1,
+        _lineWidth: 1,
+        clear() {
+          this.commandBuffer.length = 0;
+          return this;
+        },
+        fillStyle(color: number, alpha = 1) {
+          this.commandBuffer.push(7, color, alpha);
+          return this;
+        },
+        lineStyle(lineWidth: number, color: number, alpha = 1) {
+          this.commandBuffer.push(6, lineWidth, color, alpha);
+          this._lineWidth = lineWidth;
+          return this;
+        },
+        fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+          this.commandBuffer.push(10, x0, y0, x1, y1, x2, y2);
+          return this;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          this.commandBuffer.push(3, x, y, w, h);
+          return this;
+        },
+        beginPath() {
+          this.commandBuffer.push(1);
+          return this;
+        },
+        moveTo(x: number, y: number) {
+          this.commandBuffer.push(5, x, y);
+          return this;
+        },
+        lineTo(x: number, y: number) {
+          this.commandBuffer.push(4, x, y);
+          return this;
+        },
+        closePath() {
+          this.commandBuffer.push(2);
+          return this;
+        },
+        fillPath() {
+          this.commandBuffer.push(8);
+          return this;
+        },
+        strokePath() {
+          this.commandBuffer.push(9);
+          return this;
+        },
+        renderWebGL() {},
+        renderCanvas() {},
+        preDestroy() {
+          this.commandBuffer = [];
+        },
+      };
+      expect(
+        installFastWebGLGraphicsBatch(
+          gfx as unknown as Parameters<typeof installFastWebGLGraphicsBatch>[0],
+        ),
+      ).toBe(true);
+      return gfx;
+    };
+
+    it('125.1 [275c828a #2 · P1]: sub-ULP graze at DEFENSE_LINE_Y=820 (1e-5) & TOP_ENGAGE_Y=74 (1e-6) across #7..#12 full-detail & swarm_lod emits hasLegacySeg===false (0 legacy commands), 0 orphan fillStyle, 0 consecutive dup fillStyle, 0 strokePath, while preserving unclipped geometry', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene125Probe;
+      const fastGfx = createFastBatchMockGfx125();
+      const tracker = new StyleTrackerWebGL125();
+      const highwayClip125 = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+
+      // Direct fillStyledClippedRectFast sub-ULP unit assertions (clipped at 820 & 74 + unclipped + normal parity)
+      fastGfx.clear();
+      tracker.clear();
+      expect(
+        fillStyledClippedRectFast(
+          fastGfx as unknown as AshlingVisualGraphicsLike,
+          260,
+          DEFENSE_LINE_Y - 1e-5,
+          10,
+          4,
+          0xfacc15,
+          1,
+          highwayClip125,
+          false,
+        ),
+        'direct clipped sub-ULP at DEFENSE_LINE_Y=820 returns false',
+      ).toBe(false);
+      expect(
+        fillStyledClippedRectFast(
+          fastGfx as unknown as AshlingVisualGraphicsLike,
+          260,
+          TOP_ENGAGE_Y - 4 + 1e-6,
+          10,
+          4,
+          0xfacc15,
+          1,
+          highwayClip125,
+          false,
+        ),
+        'direct clipped sub-ULP at TOP_ENGAGE_Y=74 returns false',
+      ).toBe(false);
+      expect(
+        fillStyledClippedRectFast(
+          fastGfx as unknown as AshlingVisualGraphicsLike,
+          260,
+          DEFENSE_LINE_Y,
+          10,
+          1e-5,
+          0xfacc15,
+          1,
+          undefined,
+          false,
+        ),
+        'direct unclipped sub-ULP returns false',
+      ).toBe(false);
+      const directSubUlpStats = getFastWebGLGraphicsBatchStats(fastGfx);
+      expect(directSubUlpStats!.hasLegacySeg).toBe(false);
+      expect(directSubUlpStats!.legacyCmdCount).toBe(0);
+      expect(directSubUlpStats!.triCount).toBe(0);
+
+      expect(
+        fillStyledClippedRectFast(tracker, 260, DEFENSE_LINE_Y - 1e-5, 10, 4, 0xfacc15, 1, highwayClip125, false),
+      ).toBe(false);
+      expect(
+        fillStyledClippedRectFast(tracker, 260, TOP_ENGAGE_Y - 4 + 1e-6, 10, 4, 0xfacc15, 1, highwayClip125, false),
+      ).toBe(false);
+      expect(tracker.styles).toHaveLength(0);
+      expect(tracker.rects).toHaveLength(0);
+
+      // Normal unclipped rect preserves exact geometry
+      expect(
+        fillStyledClippedRectFast(tracker, 260, 360, 12, 6, 0x38bdf8, 0.9, undefined, false),
+      ).toBe(true);
+      expect(tracker.rects).toEqual([{ x: 260, y: 360, w: 12, h: 6, color: 0x38bdf8, alpha: 0.9 }]);
+      expect(findOrphans125(tracker.styles)).toEqual([]);
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 240;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const expansionSpecies: ReadonlyArray<{
+          readonly kind:
+            | 'slag-aegis'
+            | 'scorch-hexer'
+            | 'ash-warder'
+            | 'flare-skitter'
+            | 'cinder-brood'
+            | 'kiln-ram';
+          readonly overrides: Partial<Asher>;
+          readonly fullDetailGrazeYs: ReadonlyArray<{ readonly label: string; readonly cy: number }>;
+          readonly swarmLodGrazeYs: ReadonlyArray<{ readonly label: string; readonly cy: number }>;
+        }> = [
+          {
+            kind: 'slag-aegis',
+            overrides: { shield: 20, maxShield: 100 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'visor graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.28 },
+              { label: 'stripe graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 + 16 * 0.1 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 16 * 0.54 },
+              { label: 'heavyEdge graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.96 },
+              { label: 'eyes graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.2 },
+            ],
+          },
+          {
+            kind: 'scorch-hexer',
+            overrides: { shield: 30, maxShield: 30 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'visor graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 14 * 0.36 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'sac graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 14 * 0.32 },
+              { label: 'spine graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 + 14 * 0.54 - 14 * 0.68 },
+            ],
+          },
+          {
+            kind: 'ash-warder',
+            overrides: { hp: 30, maxHp: 100 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'visor graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.32 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 16 * 0.54 },
+              { label: 'eyes graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 16 * 0.2 },
+            ],
+          },
+          {
+            kind: 'flare-skitter',
+            overrides: { selfDestructOnAttack: true },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              {
+                label: 'eye graze DEFENSE_LINE_Y',
+                cy: DEFENSE_LINE_Y - 1e-5 - (12 * 0.48 - Math.max(2.4, 12 * 0.22) * 0.5),
+              },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 12 * 0.54 },
+              { label: 'eyes graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 12 * 0.2 },
+            ],
+          },
+          {
+            kind: 'cinder-brood',
+            overrides: { shield: 40, maxShield: 80 },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'ridge graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.72 },
+              { label: 'ridge graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 - 18 * 0.46 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'shieldBar graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 18 * 0.78 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.54 },
+            ],
+          },
+          {
+            kind: 'kiln-ram',
+            overrides: { hp: 40, maxHp: 100, enraged: true },
+            fullDetailGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'furnace graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.54 },
+              { label: 'furnace graze TOP_ENGAGE_Y', cy: TOP_ENGAGE_Y + 1e-6 - 18 * 0.38 },
+            ],
+            swarmLodGrazeYs: [
+              { label: 'direct DEFENSE_LINE_Y-1e-5', cy: DEFENSE_LINE_Y - 1e-5 },
+              { label: 'direct TOP_ENGAGE_Y+1e-6', cy: TOP_ENGAGE_Y + 1e-6 },
+              { label: 'prowBevel graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 - 18 * 0.88 },
+              { label: 'grate graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.42 },
+              { label: 'spine graze DEFENSE_LINE_Y', cy: DEFENSE_LINE_Y - 1e-5 + 18 * 0.54 },
+            ],
+          },
+        ];
+
+        for (let si = 0; si < expansionSpecies.length; si += 1) {
+          const entry = expansionSpecies[si]!;
+          const baseUnit = makeUnit125(entry.kind, {
+            id: 125100 + si,
+            x: 270,
+            y: 360,
+            ...entry.overrides,
+          });
+          // Keep unit radius matching the graze formulas
+          const r = baseUnit.radius;
+          const fullCases = [
+            ...entry.fullDetailGrazeYs,
+            { label: 'actual-r eyes/body bottom graze', cy: DEFENSE_LINE_Y - 1e-5 - r * 0.28 },
+          ];
+          const lodCases = [
+            ...entry.swarmLodGrazeYs,
+            { label: 'actual-r lod spine top graze', cy: DEFENSE_LINE_Y - 1e-5 + r * 0.54 },
+            { label: 'actual-r lod eyes top graze', cy: DEFENSE_LINE_Y - 1e-5 - r * 0.2 },
+            {
+              label: 'actual-r lod spine bottom graze TOP',
+              cy: TOP_ENGAGE_Y + 1e-6 + r * 0.54 - Math.max(4, r * 0.68),
+            },
+          ];
+
+          for (const tc of fullCases) {
+            const unit = { ...baseUnit, y: tc.cy };
+            s.sim.ashers = [unit];
+            const tag = `full-detail ${entry.kind} (${tc.label})`;
+            fastGfx.clear();
+            s.drawAsher(fastGfx, unit, 270, tc.cy, 8, 'standard');
+            const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+            expect(stats, `${tag}: FastBatch stats present`).not.toBeNull();
+            expect(stats!.hasLegacySeg, `${tag}: hasLegacySeg === false`).toBe(false);
+            expect(stats!.legacyCmdCount, `${tag}: 0 legacy commands`).toBe(0);
+
+            tracker.clear();
+            s.drawAsher(tracker, unit, 270, tc.cy, 8, 'standard');
+            expect(tracker.strokePathCount, `${tag}: 0 strokePath`).toBe(0);
+            expect(findOrphans125(tracker.styles), `${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups125(tracker.styles), `${tag}: 0 consecutive dup fillStyle`).toEqual([]);
+          }
+
+          for (const tc of lodCases) {
+            const unit = { ...baseUnit, y: tc.cy };
+            s.sim.ashers = [unit];
+            const tag = `swarm_lod ${entry.kind} (${tc.label})`;
+            fastGfx.clear();
+            s.drawAsher(fastGfx, unit, 270, tc.cy, 140, 'swarm_lod');
+            const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+            expect(stats, `${tag}: FastBatch stats present`).not.toBeNull();
+            expect(stats!.hasLegacySeg, `${tag}: hasLegacySeg === false`).toBe(false);
+            expect(stats!.legacyCmdCount, `${tag}: 0 legacy commands`).toBe(0);
+
+            tracker.clear();
+            s.drawAsher(tracker, unit, 270, tc.cy, 140, 'swarm_lod');
+            expect(tracker.strokePathCount, `${tag}: 0 strokePath`).toBe(0);
+            expect(findOrphans125(tracker.styles), `${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups125(tracker.styles), `${tag}: 0 consecutive dup fillStyle`).toEqual([]);
+          }
+
+          // (b) Unclipped normal interior geometry stays intact (nonzero rects + tris, 0 SEG_LEGACY, 0 orphans/dups)
+          const interiorUnit = { ...baseUnit, y: 360 };
+          s.sim.ashers = [interiorUnit];
+          for (const lod of ['standard', 'swarm_lod'] as const) {
+            const cnt = lod === 'swarm_lod' ? 140 : 8;
+            const tag = `unclipped ${lod} ${entry.kind}`;
+            fastGfx.clear();
+            s.drawAsher(fastGfx, interiorUnit, 270, 360, cnt, lod);
+            const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+            expect(stats!.hasFastSeg, `${tag}: hasFastSeg === true`).toBe(true);
+            expect(stats!.hasLegacySeg, `${tag}: hasLegacySeg === false`).toBe(false);
+            expect(stats!.triCount, `${tag}: emits interior batched tris`).toBeGreaterThan(0);
+
+            tracker.clear();
+            s.drawAsher(tracker, interiorUnit, 270, 360, cnt, lod);
+            expect(tracker.rects.length, `${tag}: preserves interior rects`).toBeGreaterThan(0);
+            expect(tracker.triangles.length, `${tag}: preserves interior tris`).toBeGreaterThan(0);
+            expect(tracker.strokePathCount, `${tag}: 0 strokePath`).toBe(0);
+            expect(findOrphans125(tracker.styles), `${tag}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups125(tracker.styles), `${tag}: 0 consecutive dup fillStyle`).toEqual([]);
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('125.2 [275c828a #2 · P1]: fillStyledStarPolyFast routes interior polygons (clipBounds=undefined & strictly inside clipBounds) directly through tryFillStarPolyFastBatch (0 fillTriangle wrapper fallback calls, exact triCount===count, 0 SEG_LEGACY), AND full-detail drawAsher for #8 scorch-hexer & #1..#6 hits 0 fillTriangle fallback calls + 0 orphan fillStyle', () => {
+      const fastGfx = createFastBatchMockGfx125();
+      const installedFillTri = fastGfx.fillTriangle;
+      let fillTriangleFallbackCalls = 0;
+      const fallbackCallers: string[] = [];
+      const sourceLineCache = new Map<string, readonly string[]>();
+      const isNonInvocationFillTriRead = (callerLine: string): boolean => {
+        if (
+          callerLine.includes('isFastTriangleGraphics') ||
+          callerLine.includes('resolveDirectFastBatchState')
+        ) {
+          return true;
+        }
+        const locMatch = /\(?([A-Za-z]:[^():]+|\/[^():]+):(\d+):(\d+)\)?$/.exec(callerLine);
+        if (locMatch === null) {
+          return false;
+        }
+        const filePath = locMatch[1]!;
+        const lineNo = Number(locMatch[2]);
+        let lines = sourceLineCache.get(filePath);
+        if (lines === undefined) {
+          try {
+            lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+          } catch {
+            lines = [];
+          }
+          sourceLineCache.set(filePath, lines);
+        }
+        const srcLine = lines[lineNo - 1] ?? '';
+        return /typeof\s+[A-Za-z0-9_.]+\.fillTriangle\b/.test(srcLine) && !/\.fillTriangle\s*\(/.test(srcLine);
+      };
+
+      // Non-mutating property getter spy that preserves strict reference identity
+      // (candidate.fillTriangle === state.fillTriangleFn) so tryFillStarPolyFastBatch remains active,
+      // while counting every g.fillTriangle(...) invocation outside typeof/identity checks.
+      Object.defineProperty(fastGfx, 'fillTriangle', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          const stack = new Error().stack ?? '';
+          const callerLine = stack.split('\n')[2]?.trim() ?? 'unknown';
+          if (!isNonInvocationFillTriRead(callerLine)) {
+            fillTriangleFallbackCalls += 1;
+            if (fallbackCallers.length < 8) {
+              fallbackCallers.push(callerLine);
+            }
+          }
+          return installedFillTri;
+        },
+        set(next: typeof installedFillTri) {
+          Object.defineProperty(fastGfx, 'fillTriangle', {
+            configurable: true,
+            enumerable: true,
+            writable: true,
+            value: next,
+          });
+        },
+      });
+
+      const makeStarRing = (cx: number, cy: number, rOuter: number, rInner: number, count: number): Float64Array => {
+        const verts = new Float64Array(count * 2);
+        for (let i = 0; i < count; i += 1) {
+          const ang = (i / count) * Math.PI * 2;
+          const rad = i % 2 === 0 ? rOuter : rInner;
+          verts[i * 2] = cx + Math.cos(ang) * rad;
+          verts[i * 2 + 1] = cy + Math.sin(ang) * rad;
+        }
+        return verts;
+      };
+
+      const highwayClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+
+      // Part A: Direct fillStyledStarPolyFast on unclipped & strictly-interior clipped star polygons
+      for (const count of [6, 8, 12] as const) {
+        const starVerts = makeStarRing(270, 360, 20, 11, count);
+        for (const [label, clip] of [
+          ['clipBounds=undefined', undefined],
+          ['strictly inside clipBounds', highwayClip],
+        ] as const) {
+          fastGfx.clear();
+          fillTriangleFallbackCalls = 0;
+          fallbackCallers.length = 0;
+          const drew = fillStyledStarPolyFast(
+            fastGfx as unknown as AshlingVisualGraphicsLike,
+            270,
+            360,
+            starVerts,
+            count,
+            0xef4444,
+            0.95,
+            clip,
+            false,
+          );
+          expect(drew, `star count=${count} ${label}: returns true`).toBe(true);
+          expect(
+            fillTriangleFallbackCalls,
+            `star count=${count} ${label}: 0 fillTriangle fallback calls (callers: ${fallbackCallers.join('; ')})`,
+          ).toBe(0);
+          const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+          expect(stats, `star count=${count} ${label}: stats present`).not.toBeNull();
+          expect(stats!.triCount, `star count=${count} ${label}: exact triCount === ${count}`).toBe(count);
+          expect(stats!.hasFastSeg, `star count=${count} ${label}: hasFastSeg === true`).toBe(true);
+          expect(stats!.hasLegacySeg, `star count=${count} ${label}: hasLegacySeg === false`).toBe(false);
+          expect(stats!.legacyCmdCount, `star count=${count} ${label}: 0 legacy commands`).toBe(0);
+        }
+      }
+
+      // Part B: Real drawAsher full-detail rendering of #8 scorch-hexer & #1..#6 (0 fillTriangle fallback, 0 SEG_LEGACY, 0 orphan fillStyle)
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene125Probe;
+      const tracker = new StyleTrackerWebGL125();
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 240;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const targetSpecies: ReadonlyArray<Species125> = [
+          'scorch-hexer',
+          'ash-dragger',
+          'cinder-dart',
+          'slag-carapace',
+          'fissure-husk',
+          'ember-spitter',
+          'ash-mite',
+        ];
+        for (let i = 0; i < targetSpecies.length; i += 1) {
+          const kind = targetSpecies[i]!;
+          const unit = makeUnit125(kind, { id: 125200 + i, x: 270, y: 360 });
+          s.sim.ashers = [unit];
+
+          fastGfx.clear();
+          fillTriangleFallbackCalls = 0;
+          fallbackCallers.length = 0;
+          s.drawAsher(fastGfx, unit, 270, 360, 8, 'standard');
+          const stats = getFastWebGLGraphicsBatchStats(fastGfx);
+          expect(stats, `drawAsher full-detail ${kind}: stats present`).not.toBeNull();
+          expect(stats!.hasFastSeg, `drawAsher full-detail ${kind}: hasFastSeg === true`).toBe(true);
+          expect(stats!.hasLegacySeg, `drawAsher full-detail ${kind}: hasLegacySeg === false`).toBe(false);
+          expect(stats!.legacyCmdCount, `drawAsher full-detail ${kind}: 0 legacy commands`).toBe(0);
+          expect(stats!.triCount, `drawAsher full-detail ${kind}: emits batched tris`).toBeGreaterThan(0);
+          expect(
+            fillTriangleFallbackCalls,
+            `drawAsher full-detail ${kind}: 0 fillTriangle fallback calls (callers: ${fallbackCallers.join('; ')})`,
+          ).toBe(0);
+
+          tracker.clear();
+          s.drawAsher(tracker, unit, 270, 360, 8, 'standard');
+          expect(tracker.strokePathCount, `drawAsher full-detail ${kind}: 0 strokePath`).toBe(0);
+          expect(findOrphans125(tracker.styles), `drawAsher full-detail ${kind}: 0 orphan fillStyle`).toEqual([]);
+          expect(
+            findConsecutiveDups125(tracker.styles),
+            `drawAsher full-detail ${kind}: 0 consecutive dup fillStyle`,
+          ).toEqual([]);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // Part C: Explicit spied fillTriangle wrapper cleanly triggers fallback loop (safety guard parity)
+      const fallbackGfx = createFastBatchMockGfx125();
+      const triSpy = vi.spyOn(fallbackGfx, 'fillTriangle');
+      const octVerts = makeStarRing(270, 360, 18, 10, 8);
+      expect(
+        fillStyledStarPolyFast(
+          fallbackGfx as unknown as AshlingVisualGraphicsLike,
+          270,
+          360,
+          octVerts,
+          8,
+          0x38bdf8,
+          0.9,
+          highwayClip,
+          false,
+        ),
+      ).toBe(true);
+      expect(triSpy).toHaveBeenCalledTimes(8);
+      const fallbackStats = getFastWebGLGraphicsBatchStats(fallbackGfx);
+      expect(fallbackStats!.triCount).toBe(8);
+      expect(fallbackStats!.hasLegacySeg).toBe(false);
+      triSpy.mockRestore();
+    });
+  });
+
+  describe('123. Commit 35BS-FlareSkitterMidHighwayFuseApproachCue — #10 Flare-Skitter Mid-Highway (y in [360, 600)) Forward Thermal Fuse Approach Cue (Full-Detail + swarm_lod Parity)', () => {
+    interface StyleEntry123 {
+      color: number;
+      alpha: number;
+      draws: number;
+    }
+    interface Tri123 {
+      order: number;
+      color: number;
+      alpha: number;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }
+    interface Rect123 {
+      order: number;
+      color: number;
+      alpha: number;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }
+    interface Poly123 {
+      order: number;
+      color: number;
+      alpha: number;
+      pts: Array<[number, number]>;
+    }
+
+    class TrackerWebGL123 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry123[] = [];
+      public readonly triangles: Tri123[] = [];
+      public readonly rects: Rect123[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      public lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class TrackerCanvas2D123 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry123[] = [];
+      public readonly polys: Poly123[] = [];
+      public readonly rects: Rect123[] = [];
+      private currentPath: Array<[number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    type Pt2_123 = readonly [number, number];
+    type Rgb3_123 = readonly [number, number, number];
+
+    const findOrphans123 = (styles: readonly StyleEntry123[]): StyleEntry123[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findDups123 = (styles: readonly StyleEntry123[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const hexToRgb123 = (hex: number): Rgb3_123 => [
+      (hex >>> 16) & 0xff,
+      (hex >>> 8) & 0xff,
+      hex & 0xff,
+    ];
+    const rgbLum123 = (rgb: Rgb3_123): number =>
+      0.2126 * srgbToLinear(rgb[0]) +
+      0.7152 * srgbToLinear(rgb[1]) +
+      0.0722 * srgbToLinear(rgb[2]);
+    const blendFloat123 = (fgHex: number, alpha: number, bg: Rgb3_123): Rgb3_123 => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const [fr, fg, fb] = hexToRgb123(fgHex);
+      return [
+        fr * a + bg[0] * (1 - a),
+        fg * a + bg[1] * (1 - a),
+        fb * a + bg[2] * (1 - a),
+      ];
+    };
+    const blend8Bit123 = (fgHex: number, alpha: number, bg: Rgb3_123): Rgb3_123 => {
+      const f = blendFloat123(fgHex, alpha, bg);
+      return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
+    };
+    const crRgb123 = (a: Rgb3_123, b: Rgb3_123): number => {
+      const l1 = rgbLum123(a);
+      const l2 = rgbLum123(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const ptSegDist123 = (p: Pt2_123, a: Pt2_123, b: Pt2_123): number => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const l2 = dx * dx + dy * dy;
+      if (l2 < 1e-12) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+      return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+    };
+
+    const satOverlap123 = (polyA: readonly Pt2_123[], polyB: readonly Pt2_123[]): boolean => {
+      for (const poly of [polyA, polyB]) {
+        for (let i = 0; i < poly.length; i += 1) {
+          const a = poly[i]!;
+          const b = poly[(i + 1) % poly.length]!;
+          const nx = -(b[1] - a[1]);
+          const ny = b[0] - a[0];
+          if (nx * nx + ny * ny < 1e-12) continue;
+          let minA = Number.POSITIVE_INFINITY;
+          let maxA = Number.NEGATIVE_INFINITY;
+          for (const v of polyA) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minA) minA = d;
+            if (d > maxA) maxA = d;
+          }
+          let minB = Number.POSITIVE_INFINITY;
+          let maxB = Number.NEGATIVE_INFINITY;
+          for (const v of polyB) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minB) minB = d;
+            if (d > maxB) maxB = d;
+          }
+          if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    const polyDist123 = (polyA: readonly Pt2_123[], polyB: readonly Pt2_123[]): number => {
+      if (satOverlap123(polyA, polyB)) return 0;
+      let minD = Number.POSITIVE_INFINITY;
+      for (const p of polyA) {
+        for (let i = 0; i < polyB.length; i += 1) {
+          minD = Math.min(minD, ptSegDist123(p, polyB[i]!, polyB[(i + 1) % polyB.length]!));
+        }
+      }
+      for (const p of polyB) {
+        for (let i = 0; i < polyA.length; i += 1) {
+          minD = Math.min(minD, ptSegDist123(p, polyA[i]!, polyA[(i + 1) % polyA.length]!));
+        }
+      }
+      return minD;
+    };
+
+    const rectPoly123 = (x: number, y: number, w: number, h: number): Pt2_123[] => [
+      [x, y],
+      [x + w, y],
+      [x + w, y + h],
+      [x, y + h],
+    ];
+
+    const segQuad123 = (x0: number, y0: number, x1: number, y1: number, w: number): Pt2_123[] => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      const nx = (-dy / len) * (w * 0.5);
+      const ny = (dx / len) * (w * 0.5);
+      return [
+        [x0 + nx, y0 + ny],
+        [x1 + nx, y1 + ny],
+        [x1 - nx, y1 - ny],
+        [x0 - nx, y0 - ny],
+      ];
+    };
+
+    const countDarkAfterBright123 = (
+      items: ReadonlyArray<{ order: number; color: number }>,
+      darkHex: number,
+    ): number => {
+      let seenBright = false;
+      let violations = 0;
+      for (const it of items) {
+        if (it.color === darkHex) {
+          if (seenBright) violations += 1;
+        } else {
+          seenBright = true;
+        }
+      }
+      return violations;
+    };
+
+    const assertClippedInBounds123 = (
+      wgl: TrackerWebGL123,
+      c2d: TrackerCanvas2D123,
+      clip: { minX: number; maxX: number; minY: number; maxY: number },
+      tag: string,
+    ): void => {
+      for (const t of wgl.triangles) {
+        for (const vx of [t.x0, t.x1, t.x2]) {
+          expect(vx, `${tag} WGL tri x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} WGL tri x`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        }
+        for (const vy of [t.y0, t.y1, t.y2]) {
+          expect(vy, `${tag} WGL tri y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} WGL tri y`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+      for (const p of c2d.polys) {
+        for (const [vx, vy] of p.pts) {
+          expect(vx, `${tag} C2D poly x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} C2D poly x`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+          expect(vy, `${tag} C2D poly y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} C2D poly y`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+    };
+
+    it('123.1: computeFlareSkitterApproachRatio fail-closed boundary matrix + drawFlareSkitterApproachFuseOverlay strict 2-Pass (<=6 tris), WCAG >=3.05:1 across 5 surfaces x 8 Flash tiers (rawL<=0.55 Flash-OFF, 0Hz RM/Flash-OFF, 8-tier monotonic), 5-direction clip sliver zero-artifact & exact 2D SAT >=1.0px clearance across r=9..16 incl. E3 surge + 35BR wake', () => {
+      expect(FLARE_SKITTER_APPROACH_MIN_Y).toBe(360);
+      expect(FLARE_SKITTER_APPROACH_MAX_Y).toBe(600);
+      expect(FLARE_SKITTER_APPROACH_BASE_RATIO).toBeGreaterThan(0);
+      expect(FLARE_SKITTER_APPROACH_BASE_RATIO).toBeLessThan(0.5);
+      expect(FLARE_SKITTER_APPROACH_PULSE_HZ).toBeGreaterThan(0);
+      expect(FLARE_SKITTER_APPROACH_PULSE_HZ).toBeLessThan(2.0);
+      expect(FLARE_SKITTER_APPROACH_BACKING_HEX).toBe(0x181014);
+      expect(FLARE_SKITTER_APPROACH_STEADY_LOW_HEX).toBe(0xd99226);
+      expect(rgbLum123(hexToRgb123(FLARE_SKITTER_APPROACH_STEADY_LOW_HEX))).toBeLessThanOrEqual(0.55);
+      expect(rgbLum123(hexToRgb123(FLARE_SKITTER_APPROACH_STEADY_HIGH_HEX))).toBeLessThanOrEqual(0.55);
+      expect(rgbLum123(hexToRgb123(FLARE_SKITTER_APPROACH_FLASH_LOW_HEX))).toBeGreaterThan(
+        rgbLum123(hexToRgb123(FLARE_SKITTER_APPROACH_STEADY_LOW_HEX)),
+      );
+      expect(rgbLum123(hexToRgb123(FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX))).toBeGreaterThan(
+        rgbLum123(hexToRgb123(FLARE_SKITTER_APPROACH_FLASH_LOW_HEX)),
+      );
+
+      // A. Fail-closed boundary matrix for computeFlareSkitterApproachRatio
+      expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 359.9, vy: 80, stunTicksLeft: 0 })).toBe(0);
+      const r360 = computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 360, vy: 80, stunTicksLeft: 0 });
+      const r480 = computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 480, vy: 80, stunTicksLeft: 0 });
+      const r599_9 = computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 599.9, vy: 80, stunTicksLeft: 0 });
+      expect(r360).toBeCloseTo(FLARE_SKITTER_APPROACH_BASE_RATIO, 6);
+      expect(r360).toBeGreaterThan(0);
+      expect(r480).toBeGreaterThan(r360);
+      expect(r599_9).toBeGreaterThan(r480);
+      expect(r599_9).toBeLessThanOrEqual(1);
+      expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 600, vy: 80, stunTicksLeft: 0 })).toBe(0);
+      expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 620, vy: 80, stunTicksLeft: 0 })).toBe(0);
+      // Optional vy / stunTicksLeft omitted
+      expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 0.01, y: 480 })).toBeCloseTo(r480, 6);
+      // Smooth monotonic ramp across [360, 600)
+      const rampYs = [360, 390, 420, 480, 540, 580, 599.9];
+      for (let i = 1; i < rampYs.length; i += 1) {
+        const prev = computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: rampYs[i - 1]!, vy: 80, stunTicksLeft: 0 });
+        const cur = computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: rampYs[i]!, vy: 80, stunTicksLeft: 0 });
+        expect(cur, `monotonic y=${rampYs[i]} > ${rampYs[i - 1]}`).toBeGreaterThan(prev);
+      }
+      // Non-finite y, bad vy, stunned, dead, non-#10, Boss/Warden -> strictly 0
+      for (const badY of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: badY, vy: 80, stunTicksLeft: 0 })).toBe(0);
+      }
+      for (const badVy of [0, -0.01, -40, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 480, vy: badVy, stunTicksLeft: 0 })).toBe(0);
+      }
+      for (const badStun of [0.1, 1, 18, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 480, vy: 80, stunTicksLeft: badStun })).toBe(0);
+      }
+      for (const badHp of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: badHp, y: 480, vy: 80, stunTicksLeft: 0 })).toBe(0);
+      }
+      for (const otherKind of ['cinder-dart', 'scorch-hexer', 'ash-warder', 'slag-aegis', 'cinder-brood', 'kiln-ram', '', undefined] as const) {
+        expect(computeFlareSkitterApproachRatio({ kind: otherKind, hp: 26, y: 480, vy: 80, stunTicksLeft: 0 })).toBe(0);
+      }
+      expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 480, vy: 80, isBoss: true })).toBe(0);
+      expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 480, vy: 80, isWarden: true })).toBe(0);
+      expect(computeFlareSkitterApproachRatio({ kind: 'flare-skitter', hp: 26, y: 480, vy: 80, archetype: 'warden' })).toBe(0);
+
+      // B. Invalid input guards -> 0 tris, 0 fillStyle, 0 strokePath
+      const wgl = new TrackerWebGL123();
+      const c2d = new TrackerCanvas2D123();
+      const ROAD_CLIP_123 = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+      drawFlareSkitterApproachFuseOverlay(wgl, Number.NaN, 480, 11, 0.5, true, 1, 0, ROAD_CLIP_123);
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, Number.POSITIVE_INFINITY, 11, 0.5, true, 1, 0, ROAD_CLIP_123);
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 0, 0.5, true, 1, 0, ROAD_CLIP_123);
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, -11, 0.5, true, 1, 0, ROAD_CLIP_123);
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, 0, true, 1, 0, ROAD_CLIP_123);
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, -0.2, true, 1, 0, ROAD_CLIP_123);
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, Number.NaN, true, 1, 0, ROAD_CLIP_123);
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, 0.5, true, 1, 0, { minX: 300, maxX: 200, minY: 100, maxY: 640 });
+      expect(wgl.triangles).toHaveLength(0);
+      expect(wgl.styles).toHaveLength(0);
+      expect(wgl.strokePathCount).toBe(0);
+
+      // C. Triangle budget (<= 6, exact 4), strict 2-Pass Z-order (0 darkAfterBright), <= 2 fillStyle, 0 strokePath
+      const periodMs = 1000 / FLARE_SKITTER_APPROACH_PULSE_HZ;
+      const peakMs = periodMs * 0.25;
+      const troughMs = periodMs * 0.75;
+
+      wgl.clear();
+      c2d.clear();
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, true, 1, peakMs, ROAD_CLIP_123, false);
+      drawFlareSkitterApproachFuseOverlay(c2d, 270, 480, 11, r480, true, 1, peakMs, ROAD_CLIP_123, false);
+      expect(wgl.strokePathCount).toBe(0);
+      expect(c2d.strokePathCount).toBe(0);
+      expect(wgl.triangles.length, 'approach fuse tri budget <= 6').toBeLessThanOrEqual(6);
+      expect(wgl.triangles.length).toBe(4);
+      expect(c2d.polys.length).toBe(4);
+      expect(wgl.styles.length).toBe(2);
+      expect(c2d.styles.length).toBe(2);
+      expect(findOrphans123(wgl.styles)).toEqual([]);
+      expect(findDups123(wgl.styles)).toEqual([]);
+      expect(findOrphans123(c2d.styles)).toEqual([]);
+      expect(findDups123(c2d.styles)).toEqual([]);
+      expect(countDarkAfterBright123(wgl.triangles, FLARE_SKITTER_APPROACH_BACKING_HEX)).toBe(0);
+      expect(countDarkAfterBright123(c2d.polys, FLARE_SKITTER_APPROACH_BACKING_HEX)).toBe(0);
+      const pass1Tris = wgl.triangles.filter((t) => t.color === FLARE_SKITTER_APPROACH_BACKING_HEX);
+      const pass2Tris = wgl.triangles.filter((t) => t.color !== FLARE_SKITTER_APPROACH_BACKING_HEX);
+      expect(pass1Tris).toHaveLength(2);
+      expect(pass2Tris).toHaveLength(2);
+      expect(Math.max(...pass1Tris.map((t) => t.order))).toBeLessThan(Math.min(...pass2Tris.map((t) => t.order)));
+
+      // D. WCAG >= 3.05:1 across all 5 road surfaces x 8 Flash tiers (float & 8-bit) x 3 approachRatios,
+      //    strict 8-tier monotonicity (trough & peak), Flash-OFF rawL <= 0.55, anti-strobe |ΔL| <= 0.04,
+      //    and smooth warm-up as approachRatio climbs 0.15 -> 0.575 -> 1.0
+      const warder2x = blendFloat123(
+        ASH_WARDER_FLASH_TEAL_HEX,
+        ASH_WARDER_AURA_MAX_FILL_ALPHA,
+        blendFloat123(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, hexToRgb123(0x333845)),
+      );
+      const SURFACES_123: ReadonlyArray<readonly [string, Rgb3_123]> = [
+        ['#25282f(asphalt)', hexToRgb123(0x25282f)],
+        ['#333845(laneLine)', hexToRgb123(0x333845)],
+        ['#464b56(curb)', hexToRgb123(0x464b56)],
+        ['2xWarderON', warder2x],
+        ['#bc8025(stripe)', hexToRgb123(0xbc8025)],
+      ];
+      const FLASH_TIERS_123: ReadonlyArray<readonly [boolean, number]> = [
+        [false, 0],
+        [true, 0.01],
+        [true, 0.05],
+        [true, 0.1],
+        [true, 0.25],
+        [true, 0.5],
+        [true, 0.75],
+        [true, 1.0],
+      ];
+
+      let minWcagFloat = Number.POSITIVE_INFINITY;
+      let minWcag8Bit = Number.POSITIVE_INFINITY;
+      for (const ratio of [r360, r480, 1.0] as const) {
+        for (const sampleMs of [troughMs, peakMs] as const) {
+          const prevLumBySurf = new Map<string, number>();
+          for (const [fOn, fInt] of FLASH_TIERS_123) {
+            wgl.clear();
+            drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, ratio, fOn, fInt, sampleMs, ROAD_CLIP_123, false);
+            const bk = wgl.triangles[0]!;
+            const fg = wgl.triangles[2]!;
+            expect(bk.color).toBe(FLARE_SKITTER_APPROACH_BACKING_HEX);
+            if (!fOn) {
+              expect(rgbLum123(hexToRgb123(fg.color)), `Flash-OFF rawL <= 0.55 @ratio=${ratio}`).toBeLessThanOrEqual(0.55);
+            }
+            for (const [sName, bgRgb] of SURFACES_123) {
+              const bkF = blendFloat123(bk.color, bk.alpha, bgRgb);
+              const fgF = blendFloat123(fg.color, fg.alpha, bkF);
+              const crF = crRgb123(fgF, bkF);
+              const bk8 = blend8Bit123(bk.color, bk.alpha, bgRgb);
+              const fg8 = blend8Bit123(fg.color, fg.alpha, bk8);
+              const cr8 = crRgb123(fg8, bk8);
+              minWcagFloat = Math.min(minWcagFloat, crF);
+              minWcag8Bit = Math.min(minWcag8Bit, cr8);
+              expect(crF, `float WCAG CR over ${sName} @ratio=${ratio} f=${fOn ? fInt : 0}`).toBeGreaterThanOrEqual(3.05);
+              expect(cr8, `8-bit WCAG CR over ${sName} @ratio=${ratio} f=${fOn ? fInt : 0}`).toBeGreaterThanOrEqual(3.05);
+              const lumF = rgbLum123(fgF);
+              const prev = prevLumBySurf.get(sName);
+              if (prev !== undefined) {
+                expect(lumF, `strict 8-tier monotonic over ${sName} @ratio=${ratio} f=${fInt}`).toBeGreaterThan(prev);
+              }
+              prevLumBySurf.set(sName, lumF);
+            }
+          }
+        }
+        // Anti-strobe |ΔL| <= 0.04 at Flash=100%
+        wgl.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, ratio, true, 1, troughMs, ROAD_CLIP_123, false);
+        const bkT = wgl.triangles[0]!;
+        const fgT = wgl.triangles[2]!;
+        wgl.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, ratio, true, 1, peakMs, ROAD_CLIP_123, false);
+        const bkP = wgl.triangles[0]!;
+        const fgP = wgl.triangles[2]!;
+        for (const [sName, bgRgb] of SURFACES_123) {
+          const lT = rgbLum123(blendFloat123(fgT.color, fgT.alpha, blendFloat123(bkT.color, bkT.alpha, bgRgb)));
+          const lP = rgbLum123(blendFloat123(fgP.color, fgP.alpha, blendFloat123(bkP.color, bkP.alpha, bgRgb)));
+          expect(Math.abs(lP - lT), `anti-strobe |ΔL| <= 0.04 over ${sName} @ratio=${ratio}`).toBeLessThanOrEqual(0.04);
+        }
+      }
+      expect(minWcagFloat).toBeGreaterThanOrEqual(3.05);
+      expect(minWcag8Bit).toBeGreaterThanOrEqual(3.05);
+
+      // Smooth warm-up across approachRatio (both Flash-OFF & Flash-ON)
+      const triArea123 = (t: Tri123): number =>
+        Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0)) * 0.5;
+      for (const [fOn, fInt] of [[false, 0], [true, 1.0]] as const) {
+        let prevLum = -1;
+        let prevArea = -1;
+        for (const ratio of [r360, r480, r599_9] as const) {
+          wgl.clear();
+          drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, ratio, fOn, fInt, peakMs, ROAD_CLIP_123, false);
+          const fgTris = wgl.triangles.slice(2);
+          const fgLum = rgbLum123(hexToRgb123(fgTris[0]!.color));
+          const fgArea = fgTris.reduce((acc, t) => acc + triArea123(t), 0);
+          if (prevLum >= 0) {
+            expect(fgLum, `warm-up lum grows with ratio=${ratio} f=${fInt}`).toBeGreaterThan(prevLum);
+            expect(fgArea, `chevron area grows with ratio=${ratio} f=${fInt}`).toBeGreaterThan(prevArea);
+          }
+          prevLum = fgLum;
+          prevArea = fgArea;
+        }
+      }
+
+      // E. 0Hz time-invariance under Flash-OFF, flashIntensity=0 & reducedMotion=true + 8-phase monotonic pulse when Flash-ON
+      const eightPhasesMs = Array.from({ length: 8 }, (_, k) => (k * periodMs) / 8);
+      wgl.clear();
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, false, 0, 0, ROAD_CLIP_123, false);
+      const flashOffRef = structuredClone(wgl.triangles);
+      wgl.clear();
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, true, 0, 0, ROAD_CLIP_123, false);
+      expect(wgl.triangles).toEqual(flashOffRef);
+      wgl.clear();
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, true, 1, 0, ROAD_CLIP_123, true);
+      const reducedMotionRef = structuredClone(wgl.triangles);
+      expect(reducedMotionRef[2]!.color).toBeGreaterThan(flashOffRef[2]!.color);
+
+      const pulseSamples: Array<{ pulse01: number; fgArea: number; alpha: number }> = [];
+      for (const tMs of eightPhasesMs) {
+        wgl.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, false, 0, tMs, ROAD_CLIP_123, false);
+        expect(wgl.triangles, `Flash-OFF 0Hz @t=${tMs}`).toEqual(flashOffRef);
+
+        wgl.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, true, 0, tMs, ROAD_CLIP_123, false);
+        expect(wgl.triangles, `flashIntensity=0 0Hz @t=${tMs}`).toEqual(flashOffRef);
+
+        wgl.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, true, 1, tMs, ROAD_CLIP_123, true);
+        expect(wgl.triangles, `reducedMotion 0Hz @t=${tMs}`).toEqual(reducedMotionRef);
+
+        wgl.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, r480, true, 1, tMs, ROAD_CLIP_123, false);
+        const fgT = wgl.triangles.slice(2);
+        const fgArea = fgT.reduce((acc, t) => acc + triArea123(t), 0);
+        const p01 = 0.5 + 0.5 * Math.sin(tMs * 0.001 * Math.PI * 2 * FLARE_SKITTER_APPROACH_PULSE_HZ);
+        pulseSamples.push({ pulse01: p01, fgArea, alpha: fgT[0]!.alpha });
+      }
+      const sortedSamples = [...pulseSamples].sort((a, b) => a.pulse01 - b.pulse01);
+      for (let i = 1; i < sortedSamples.length; i += 1) {
+        expect(sortedSamples[i]!.fgArea).toBeGreaterThanOrEqual(sortedSamples[i - 1]!.fgArea - 1e-9);
+        expect(sortedSamples[i]!.alpha).toBeGreaterThanOrEqual(sortedSamples[i - 1]!.alpha - 1e-9);
+      }
+      expect(sortedSamples[sortedSamples.length - 1]!.fgArea).toBeGreaterThan(sortedSamples[0]!.fgArea * 1.15);
+
+      // F. Exact 5-direction clip hygiene (left, right, top, bottom, diagonal corner/notch graze) ->
+      //    0 unbacked 0x181014 dark slivers, 0 orphan/dup fillStyle, 0 strokePath, all vertices inside clipBounds
+      wgl.clear();
+      drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, 1.0, true, 1, peakMs, ROAD_CLIP_123, false);
+      const refBk = wgl.triangles.filter((t) => t.color === FLARE_SKITTER_APPROACH_BACKING_HEX);
+      const refFg = wgl.triangles.filter((t) => t.color !== FLARE_SKITTER_APPROACH_BACKING_HEX);
+      const fgMinX = Math.min(...refFg.flatMap((t) => [t.x0, t.x1, t.x2]));
+      const fgMaxX = Math.max(...refFg.flatMap((t) => [t.x0, t.x1, t.x2]));
+      const fgMinY = Math.min(...refFg.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const fgMaxY = Math.max(...refFg.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const bkMinX = Math.min(...refBk.flatMap((t) => [t.x0, t.x1, t.x2]));
+      const bkMaxX = Math.max(...refBk.flatMap((t) => [t.x0, t.x1, t.x2]));
+      const bkMinY = Math.min(...refBk.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const bkMaxY = Math.max(...refBk.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const fgNotchY = refFg[0]!.y2;
+      const bkNotchY = refBk[0]!.y2;
+      expect(bkMinX).toBeLessThan(fgMinX);
+      expect(bkMaxX).toBeGreaterThan(fgMaxX);
+      expect(bkMinY).toBeLessThan(fgMinY);
+      expect(bkMaxY).toBeGreaterThan(fgMaxY);
+      expect(bkNotchY).toBeLessThan(fgNotchY);
+
+      // 5 backing-only sliver directions MUST emit exact 0 tris & 0 fillStyle on BOTH WebGL & Canvas2D
+      const sliverMissClips: ReadonlyArray<readonly [string, { minX: number; maxX: number; minY: number; maxY: number }]> = [
+        ['left-edge backing sliver', { minX: ROAD_LEFT, maxX: (bkMinX + fgMinX) * 0.5, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['right-edge backing sliver', { minX: (fgMaxX + bkMaxX) * 0.5, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['top-edge backing sliver', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: (bkMinY + fgMinY) * 0.5 }],
+        ['bottom-edge backing sliver', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: (fgMaxY + bkMaxY) * 0.5, maxY: DEFENSE_LINE_Y }],
+        ['diagonal bottom-right corner backing graze', { minX: fgMaxX - 0.8, maxX: bkMaxX + 2, minY: fgMaxY - 0.8, maxY: bkMaxY + 2 }],
+        ['diagonal top-center notch backing graze', { minX: 270 - 0.4, maxX: 270 + 0.4, minY: bkNotchY - 0.2, maxY: (bkNotchY + fgNotchY) * 0.5 }],
+      ];
+      for (const [label, clip] of sliverMissClips) {
+        wgl.clear();
+        c2d.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, 1.0, true, 1, peakMs, clip, false);
+        drawFlareSkitterApproachFuseOverlay(c2d, 270, 480, 11, 1.0, true, 1, peakMs, clip, false);
+        expect(wgl.triangles, `WGL ${label}: 0 unbacked dark tris`).toHaveLength(0);
+        expect(wgl.styles, `WGL ${label}: 0 fillStyle`).toHaveLength(0);
+        expect(c2d.polys, `C2D ${label}: 0 unbacked dark polys`).toHaveLength(0);
+        expect(c2d.styles, `C2D ${label}: 0 fillStyle`).toHaveLength(0);
+        expect(wgl.strokePathCount).toBe(0);
+        expect(c2d.strokePathCount).toBe(0);
+      }
+
+      // Partial visible clips (left/right/top/bottom slices) emit valid 2-Pass strictly inside clipBounds
+      const partialClips: ReadonlyArray<readonly [string, { minX: number; maxX: number; minY: number; maxY: number }]> = [
+        ['left-half clip', { minX: ROAD_LEFT, maxX: 270 - 0.5, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['right-half clip', { minX: 270 + 0.5, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['top-half clip', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: (fgMinY + fgMaxY) * 0.5, maxY: DEFENSE_LINE_Y }],
+        ['bottom-half clip', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: (fgMinY + fgMaxY) * 0.5 }],
+      ];
+      for (const [label, clip] of partialClips) {
+        wgl.clear();
+        c2d.clear();
+        drawFlareSkitterApproachFuseOverlay(wgl, 270, 480, 11, 1.0, true, 1, peakMs, clip, false);
+        drawFlareSkitterApproachFuseOverlay(c2d, 270, 480, 11, 1.0, true, 1, peakMs, clip, false);
+        expect(wgl.strokePathCount).toBe(0);
+        expect(c2d.strokePathCount).toBe(0);
+        expect(findOrphans123(wgl.styles), `WGL ${label}: 0 orphan`).toEqual([]);
+        expect(findDups123(wgl.styles), `WGL ${label}: 0 dup`).toEqual([]);
+        expect(findOrphans123(c2d.styles), `C2D ${label}: 0 orphan`).toEqual([]);
+        expect(findDups123(c2d.styles), `C2D ${label}: 0 dup`).toEqual([]);
+        expect(countDarkAfterBright123(wgl.triangles, FLARE_SKITTER_APPROACH_BACKING_HEX)).toBe(0);
+        expect(countDarkAfterBright123(c2d.polys, FLARE_SKITTER_APPROACH_BACKING_HEX)).toBe(0);
+        expect(wgl.triangles.filter((t) => t.color !== FLARE_SKITTER_APPROACH_BACKING_HEX).length).toBeGreaterThan(0);
+        expect(c2d.polys.filter((p) => p.color !== FLARE_SKITTER_APPROACH_BACKING_HEX).length).toBeGreaterThan(0);
+        assertClippedInBounds123(wgl, c2d, clip, label);
+      }
+
+      // G. Exact 2D SAT 0-overlap AND >= 1.0px Euclidean clearance across r = 9..16 (incl. E3 surge + 35BR wake!)
+      const cx = 270;
+      const cy = 480;
+      const surgePeakMs = (1000 / SURGE_ELITE_RUSH_PULSE_HZ) * 0.25;
+      let minSatGap = Number.POSITIVE_INFINITY;
+      let minBackingMargin = Number.POSITIVE_INFINITY;
+      for (const r of [9, 10, 11, 12, 14, 16] as const) {
+        const obs: Array<readonly [string, Pt2_123[]]> = [];
+
+        // 1. #10 full-detail bulbous hull dark backing (r + 3.0, both stride sways)
+        const rFs = r + 3.0;
+        for (const sway of [-rFs * 0.08, rFs * 0.08]) {
+          obs.push([
+            'FLARE_SKITTER_HULL_BK',
+            [
+              [cx - rFs * 0.34, cy - rFs * 0.92],
+              [cx + rFs * 0.34, cy - rFs * 0.92],
+              [cx + rFs * 1.08, cy - rFs * 0.44 + sway],
+              [cx + rFs * 1.18, cy + rFs * 0.2 + sway],
+              [cx + rFs * 0.56, cy + rFs * 0.86],
+              [cx - rFs * 0.56, cy + rFs * 0.86],
+              [cx - rFs * 1.18, cy + rFs * 0.2 - sway],
+              [cx - rFs * 1.08, cy - rFs * 0.44 - sway],
+            ],
+          ]);
+        }
+
+        // 2. #10 live drawFlareSkitterDetailOverlay (nearDetonation=false: brackets, rear vent, forward pincers, eyes, dorsal sac)
+        wgl.clear();
+        drawFlareSkitterDetailOverlay(wgl, cx, cy, r, true, 1, peakMs, ROAD_CLIP_123, false, false, false, false);
+        for (let di = 0; di < wgl.triangles.length; di += 1) {
+          const dt = wgl.triangles[di]!;
+          obs.push([`DETAIL_TRI_${di}`, [[dt.x0, dt.y0], [dt.x1, dt.y1], [dt.x2, dt.y2]]]);
+        }
+        for (let ri = 0; ri < wgl.rects.length; ri += 1) {
+          const rc = wgl.rects[ri]!;
+          obs.push([`DETAIL_RECT_${ri}`, rectPoly123(rc.x, rc.y, rc.w, rc.h)]);
+        }
+
+        // 3. swarm_lod 5-vert wedge dark backing (rb = r + 3.4)
+        const rb = r + 3.4;
+        obs.push([
+          'SWARM_LOD_HULL_BK',
+          [
+            [cx - rb * 0.72, cy - rb * 0.82],
+            [cx + rb * 0.72, cy - rb * 0.82],
+            [cx + rb * 0.96, cy + rb * 0.14],
+            [cx, cy + rb * 1.14],
+            [cx - rb * 0.96, cy + rb * 0.14],
+          ],
+        ]);
+
+        // 4. Overhead HP bar + all 4 crown modes
+        const barW = Math.max(36, r * 2.25);
+        obs.push(['OVERHEAD_HP_BAR', rectPoly123(cx - barW / 2 - 2.5, cy - r - 16.5, barW + 5, 9.0)]);
+        obs.push(['CROWNS_BAND', rectPoly123(cx - r * 1.1 - 1, cy - r - 7.5, r * 2.2 + 2, 6.0)]);
+        for (let i = 0; i < 6; i += 1) {
+          const a0 = -0.82 * Math.PI + (0.64 * Math.PI * i) / 6;
+          const a1 = -0.82 * Math.PI + (0.64 * Math.PI * (i + 1)) / 6;
+          obs.push([
+            'CROWN_ARC',
+            segQuad123(
+              cx + Math.cos(a0) * (r + 3.1),
+              cy + Math.sin(a0) * (r + 3.1),
+              cx + Math.cos(a1) * (r + 3.1),
+              cy + Math.sin(a1) * (r + 3.1),
+              2.6,
+            ),
+          ]);
+        }
+
+        // 5. E3 surge shoulder sigil (live triangles)
+        wgl.clear();
+        drawAshlingEliteAffixSigil(wgl, cx, cy, r, 'surge', true, 1, peakMs, ROAD_CLIP_123, false, false);
+        for (let si = 0; si < wgl.triangles.length; si += 1) {
+          const st = wgl.triangles[si]!;
+          obs.push([`E3_SURGE_SIGIL_${si}`, [[st.x0, st.y0], [st.x1, st.y1], [st.x2, st.y2]]]);
+        }
+
+        // 6. 35BO/35BR bilateral slipstream wake (live triangles on same screen!)
+        wgl.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, cx, cy, r, true, 1, surgePeakMs, ROAD_CLIP_123, false);
+        for (let wi = 0; wi < wgl.triangles.length; wi += 1) {
+          const wt = wgl.triangles[wi]!;
+          obs.push([`SURGE_WAKE_35BR_${wi}`, [[wt.x0, wt.y0], [wt.x1, wt.y1], [wt.x2, wt.y2]]]);
+        }
+
+        for (const ratio of [r360, r480, 1.0] as const) {
+          for (const tMs of [troughMs, peakMs] as const) {
+            wgl.clear();
+            drawFlareSkitterApproachFuseOverlay(wgl, cx, cy, r, ratio, true, 1, tMs, ROAD_CLIP_123, false);
+            expect(wgl.triangles).toHaveLength(4);
+            for (const tri of wgl.triangles) {
+              const triPoly: Pt2_123[] = [[tri.x0, tri.y0], [tri.x1, tri.y1], [tri.x2, tri.y2]];
+              for (const [obsName, obsPoly] of obs) {
+                expect(satOverlap123(triPoly, obsPoly), `0-SAT r=${r} ratio=${ratio} vs ${obsName}`).toBe(false);
+                const d = polyDist123(triPoly, obsPoly);
+                minSatGap = Math.min(minSatGap, d);
+                expect(d, `>=1.0px SAT gap r=${r} ratio=${ratio} vs ${obsName}`).toBeGreaterThanOrEqual(1.0);
+              }
+            }
+            // Verify >= 1.0px perpendicular dark backing margin around foreground chevron
+            const bkL = wgl.triangles[0]!;
+            const bkR = wgl.triangles[1]!;
+            const fgL = wgl.triangles[2]!;
+            const fgR = wgl.triangles[3]!;
+            const bkEdges: ReadonlyArray<readonly [Pt2_123, Pt2_123]> = [
+              [[bkL.x0, bkL.y0], [bkL.x1, bkL.y1]],
+              [[bkL.x1, bkL.y1], [bkL.x2, bkL.y2]],
+              [[bkR.x1, bkR.y1], [bkR.x2, bkR.y2]],
+              [[bkR.x2, bkR.y2], [bkR.x0, bkR.y0]],
+            ];
+            const fgVerts: readonly Pt2_123[] = [
+              [fgL.x0, fgL.y0],
+              [fgL.x1, fgL.y1],
+              [fgL.x2, fgL.y2],
+              [fgR.x2, fgR.y2],
+            ];
+            for (const fv of fgVerts) {
+              for (const [ea, eb] of bkEdges) {
+                const margin = ptSegDist123(fv, ea, eb);
+                minBackingMargin = Math.min(minBackingMargin, margin);
+                expect(margin, `>=1.0px dark backing margin r=${r} ratio=${ratio}`).toBeGreaterThanOrEqual(1.0);
+              }
+            }
+          }
+        }
+      }
+      expect(minSatGap).toBeGreaterThanOrEqual(1.0);
+      expect(minBackingMargin).toBeGreaterThanOrEqual(1.0);
+
+      // H. [Commit 35BS-R2] computeFlareSkitterApproachFuseOuterBottomOffset SSOT fail-closed & peak bkTipY parity
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(0)).toBe(0);
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(-11)).toBe(0);
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(Number.NaN)).toBe(0);
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(Number.POSITIVE_INFINITY)).toBe(0);
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(11, 0)).toBe(0);
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(11, -0.5)).toBe(0);
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(11, Number.NaN)).toBe(0);
+      expect(computeFlareSkitterApproachFuseOuterBottomOffset(11, Number.POSITIVE_INFINITY)).toBe(0);
+      for (const r of [9, 10, 11, 12, 14, 16] as const) {
+        const defaultOuter = computeFlareSkitterApproachFuseOuterBottomOffset(r);
+        const maxRatioOuter = computeFlareSkitterApproachFuseOuterBottomOffset(r, 1);
+        expect(defaultOuter, `r=${r} omitted approachRatio equals conservative ratio=1 bound`).toBeCloseTo(maxRatioOuter, 9);
+        for (const ratio of [r360, r480, 1.0] as const) {
+          wgl.clear();
+          drawFlareSkitterApproachFuseOverlay(wgl, cx, cy, r, ratio, true, 1, peakMs, ROAD_CLIP_123, false);
+          const actualBkMaxOffset = Math.max(...wgl.triangles.flatMap((t) => [t.y0, t.y1, t.y2])) - cy;
+          const ssotOuter = computeFlareSkitterApproachFuseOuterBottomOffset(r, ratio);
+          expect(ssotOuter, `r=${r} ratio=${ratio} SSOT outer bottom offset matches peak bkTipY-cy`).toBeCloseTo(actualBkMaxOffset, 6);
+          expect(defaultOuter).toBeGreaterThanOrEqual(ssotOuter - 1e-9);
+        }
+      }
+    });
+
+    it('123.2: AshtideScene.drawAsher full-detail & swarm_lod live parity (WebGL & Canvas2D) for base #10 & E3 surge: lights up at y=480 vy>0, 0 approach tris at y=350 / y=620 / stunned / vy<=0 / dead / Boss / non-#10, preserves 35U pounce cue at y=620, 0Hz RM/Flash-OFF, and edge-clip hygiene', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+        prefersReducedMotion: boolean;
+        visualTimeMs: number;
+      };
+
+      const makeSkitter123 = (
+        affix: 'surge' | undefined,
+        overrides: Partial<Asher> = {},
+      ): Asher => {
+        const baseSpec = makeDataAsherSpec('flare-skitter', 1);
+        const spec = affix !== undefined ? applyEliteAffixToSpec(baseSpec, affix, 11) : baseSpec;
+        return {
+          id: 123200,
+          kind: 'flare-skitter',
+          archetype: spec.archetype,
+          name: spec.name,
+          x: 270,
+          y: 480,
+          vx: 0,
+          vy: spec.speed,
+          speed: spec.speed,
+          radius: spec.radius,
+          hp: spec.maxHp,
+          maxHp: spec.maxHp,
+          armor: spec.armor,
+          shield: 0,
+          maxShield: 0,
+          hardness: spec.hardness ?? 0.12,
+          kbResist: spec.kbResist ?? 0.1,
+          contactDamage: spec.contactDamage,
+          reward: spec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          eliteAffix: spec.eliteAffix,
+          selfDestructOnAttack: true,
+          stunTicksLeft: 0,
+          ...overrides,
+        };
+      };
+
+      const wgl = new TrackerWebGL123();
+      const c2d = new TrackerCanvas2D123();
+      const periodMs = 1000 / FLARE_SKITTER_APPROACH_PULSE_HZ;
+      const peakMs = periodMs * 0.25;
+
+      // Helper to identify approach fuse triangles located strictly ahead of prow (y > cy + r)
+      const isProwFuseBkTri = (t: Tri123, cy: number, r: number): boolean =>
+        t.color === FLARE_SKITTER_APPROACH_BACKING_HEX && Math.min(t.y0, t.y1, t.y2) > cy + r;
+      const isProwFuseFgTri = (t: Tri123, cy: number, r: number): boolean =>
+        t.color !== FLARE_SKITTER_APPROACH_BACKING_HEX &&
+        Math.min(t.y0, t.y1, t.y2) > cy + r * 1.25 &&
+        Math.abs((t.x0 + t.x1 + t.x2) / 3 - 270) < r * 1.2;
+      const isProwFuseBkPoly = (p: Poly123, cy: number, r: number): boolean =>
+        p.color === FLARE_SKITTER_APPROACH_BACKING_HEX && Math.min(...p.pts.map((pt) => pt[1])) > cy + r;
+      const isProwFuseFgPoly = (p: Poly123, cy: number, r: number): boolean =>
+        p.color !== FLARE_SKITTER_APPROACH_BACKING_HEX &&
+        Math.min(...p.pts.map((pt) => pt[1])) > cy + r * 1.25 &&
+        Math.abs(p.pts.reduce((acc, pt) => acc + pt[0], 0) / p.pts.length - 270) < r * 1.2;
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = peakMs;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        for (const affix of [undefined, 'surge'] as const) {
+          for (const lod of [affix === 'surge' ? 'elite' : 'standard', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 8;
+
+            // 1. Active mid-highway y=480 vy>0 -> emits exact 2 backing + 2 amber fg prow fuse tris on WebGL & Canvas2D
+            const activeU = makeSkitter123(affix, { y: 480 });
+            s.sim.ashers = [activeU];
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, activeU, 270, 480, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, activeU, 270, 480, activeCount, lod);
+
+            expect(wgl.strokePathCount, `affix=${String(affix)} ${lod} WGL 0 strokePath`).toBe(0);
+            expect(c2d.strokePathCount, `affix=${String(affix)} ${lod} C2D 0 strokePath`).toBe(0);
+            expect(findOrphans123(wgl.styles), `affix=${String(affix)} ${lod} WGL 0 orphan`).toEqual([]);
+            expect(findDups123(wgl.styles), `affix=${String(affix)} ${lod} WGL 0 dup`).toEqual([]);
+            expect(findOrphans123(c2d.styles), `affix=${String(affix)} ${lod} C2D 0 orphan`).toEqual([]);
+            expect(findDups123(c2d.styles), `affix=${String(affix)} ${lod} C2D 0 dup`).toEqual([]);
+
+            const bkW = wgl.triangles.filter((t) => isProwFuseBkTri(t, 480, activeU.radius));
+            const fgW = wgl.triangles.filter((t) => isProwFuseFgTri(t, 480, activeU.radius));
+            const bkC = c2d.polys.filter((p) => isProwFuseBkPoly(p, 480, activeU.radius));
+            const fgC = c2d.polys.filter((p) => isProwFuseFgPoly(p, 480, activeU.radius));
+            expect(bkW, `affix=${String(affix)} ${lod} WGL 2 fuse backing tris`).toHaveLength(2);
+            expect(fgW, `affix=${String(affix)} ${lod} WGL 2 fuse fg tris`).toHaveLength(2);
+            expect(bkC, `affix=${String(affix)} ${lod} C2D 2 fuse backing polys`).toHaveLength(2);
+            expect(fgC, `affix=${String(affix)} ${lod} C2D 2 fuse fg polys`).toHaveLength(2);
+            expect(Math.max(...bkW.map((t) => t.order))).toBeLessThan(Math.min(...fgW.map((t) => t.order)));
+            expect(Math.max(...bkC.map((p) => p.order))).toBeLessThan(Math.min(...fgC.map((p) => p.order)));
+
+            // If E3 surge: 35BR wake ALSO coexists cleanly with exact 4+4 outboard wake tris
+            if (affix === 'surge') {
+              const wakeBkW = wgl.triangles.filter(
+                (t) =>
+                  t.color === SURGE_ELITE_RUSH_BACKING_HEX &&
+                  Math.abs((t.x0 + t.x1 + t.x2) / 3 - 270) > activeU.radius * 1.4,
+              );
+              const wakeFgW = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
+              expect(wakeBkW).toHaveLength(4);
+              expect(wakeFgW).toHaveLength(4);
+            }
+
+            // Exact +4 tri delta vs y=350 (above approach band) for base #10 (and vs stunned/vy=0 for base #10)
+            const activeTriCount = wgl.triangles.length;
+            const aboveU = makeSkitter123(affix, { y: 350 });
+            s.sim.ashers = [aboveU];
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, aboveU, 270, 350, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, aboveU, 270, 350, activeCount, lod);
+            expect(wgl.triangles.filter((t) => isProwFuseBkTri(t, 350, aboveU.radius))).toHaveLength(0);
+            expect(c2d.polys.filter((p) => isProwFuseBkPoly(p, 350, aboveU.radius))).toHaveLength(0);
+            expect(activeTriCount - wgl.triangles.length, `affix=${String(affix)} ${lod} exact +4 tri delta y=480 vs y=350`).toBe(4);
+
+            // 2. Stunned, vy=0, vy<0, dead, Boss -> 0 approach fuse tris!
+            const negCases: ReadonlyArray<readonly [string, Partial<Asher>, number]> = [
+              ['stunned stunTicksLeft=12', { y: 480, stunTicksLeft: 12 }, 480],
+              ['stopped vy=0', { y: 480, vy: 0, stunTicksLeft: 0 }, 480],
+              ['knocked-back vy=-30', { y: 480, vy: -30, stunTicksLeft: 0 }, 480],
+              ['dead hp=0', { y: 480, hp: 0 }, 480],
+              ['Boss snapshot', { y: 480, isBoss: true }, 480],
+            ];
+            for (const [label, ov, dy] of negCases) {
+              const negU = makeSkitter123(affix, ov);
+              s.sim.ashers = [negU];
+              wgl.clear();
+              c2d.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, negU, 270, dy, activeCount, lod);
+              s.drawAsher(c2d as unknown as RecordingWebGLGraphics, negU, 270, dy, activeCount, lod);
+              expect(
+                wgl.triangles.filter((t) => isProwFuseBkTri(t, dy, negU.radius)),
+                `affix=${String(affix)} ${lod} ${label} WGL 0 approach backing tris`,
+              ).toHaveLength(0);
+              expect(
+                c2d.polys.filter((p) => isProwFuseBkPoly(p, dy, negU.radius)),
+                `affix=${String(affix)} ${lod} ${label} C2D 0 approach backing polys`,
+              ).toHaveLength(0);
+            }
+
+            // 3. y=620 (>= FLARE_SKITTER_POUNCE_MIN_Y): 0 mid-highway approach tris AND original 35U pounce cue intact!
+            const pounceU = makeSkitter123(affix, { y: 620 });
+            s.sim.ashers = [pounceU];
+            wgl.clear();
+            c2d.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, pounceU, 270, 620, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, pounceU, 270, 620, activeCount, lod);
+            expect(wgl.triangles.filter((t) => isProwFuseBkTri(t, 620, pounceU.radius))).toHaveLength(0);
+            expect(c2d.polys.filter((p) => isProwFuseBkPoly(p, 620, pounceU.radius))).toHaveLength(0);
+            if (lod === 'swarm_lod') {
+              // Original 35U swarm_lod pounce bar (0x0d1015@0.84 rect below prow) intact
+              expect(
+                wgl.rects.some((rc) => rc.color === 0x0d1015 && rc.y > 620 + pounceU.radius),
+                `affix=${String(affix)} swarm_lod y=620 preserves 35U pounce bar`,
+              ).toBe(true);
+            } else {
+              // Original 35U full-detail outer pounce warning arc (0x0d1015@0.84 lower-prow arc tris) intact
+              expect(
+                wgl.triangles.filter((t) => t.color === 0x0d1015 && Math.min(t.y0, t.y1, t.y2) > 620).length,
+                `affix=${String(affix)} full-detail y=620 preserves 35U pounce arc`,
+              ).toBeGreaterThan(0);
+            }
+          }
+        }
+
+        // 4. Non-#10 species (cinder-dart at y=480 vy>0) emits 0 mid-highway approach fuse tris in both standard & swarm_lod
+        const dartSpec = makeDataAsherSpec('cinder-dart', 1);
+        const dart480: Asher = {
+          id: 123299,
+          kind: 'cinder-dart',
+          archetype: dartSpec.archetype,
+          name: dartSpec.name,
+          x: 270,
+          y: 480,
+          vx: 0,
+          vy: dartSpec.speed,
+          speed: dartSpec.speed,
+          radius: dartSpec.radius,
+          hp: dartSpec.maxHp,
+          maxHp: dartSpec.maxHp,
+          armor: dartSpec.armor,
+          shield: 0,
+          maxShield: 0,
+          hardness: dartSpec.hardness ?? 0.1,
+          kbResist: dartSpec.kbResist ?? 0,
+          contactDamage: dartSpec.contactDamage,
+          reward: dartSpec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          stunTicksLeft: 0,
+        };
+        s.sim.ashers = [dart480];
+        for (const lod of ['standard', 'swarm_lod'] as const) {
+          const cnt = lod === 'swarm_lod' ? 140 : 8;
+          wgl.clear();
+          c2d.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, dart480, 270, 480, cnt, lod);
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, dart480, 270, 480, cnt, lod);
+          expect(wgl.triangles.filter((t) => isProwFuseBkTri(t, 480, dart480.radius))).toHaveLength(0);
+          expect(c2d.polys.filter((p) => isProwFuseBkPoly(p, 480, dart480.radius))).toHaveLength(0);
+        }
+
+        // 5. 0Hz freeze under Flash-OFF and reducedMotion=true in BOTH full-detail & swarm_lod
+        const sk480 = makeSkitter123(undefined, { y: 480 });
+        s.sim.ashers = [sk480];
+        for (const lod of ['standard', 'swarm_lod'] as const) {
+          const cnt = lod === 'swarm_lod' ? 140 : 8;
+          s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, sk480, 270, 480, cnt, lod);
+          const offBk0 = wgl.triangles.filter((t) => isProwFuseBkTri(t, 480, sk480.radius));
+          const offFg0 = wgl.triangles.filter((t) => isProwFuseFgTri(t, 480, sk480.radius));
+          expect(offBk0).toHaveLength(2);
+          expect(offFg0).toHaveLength(2);
+          for (const tMs of [peakMs, periodMs * 0.5, periodMs * 0.75]) {
+            s.visualTimeMs = tMs;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, sk480, 270, 480, cnt, lod);
+            const curBk = wgl.triangles.filter((t) => isProwFuseBkTri(t, 480, sk480.radius));
+            const curFg = wgl.triangles.filter((t) => isProwFuseFgTri(t, 480, sk480.radius));
+            expect(curBk.map((t) => [t.color, t.alpha, t.y0, t.y1, t.y2])).toEqual(
+              offBk0.map((t) => [t.color, t.alpha, t.y0, t.y1, t.y2]),
+            );
+            expect(curFg.map((t) => [t.color, t.alpha, t.y0, t.y1, t.y2])).toEqual(
+              offFg0.map((t) => [t.color, t.alpha, t.y0, t.y1, t.y2]),
+            );
+          }
+
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: true } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, sk480, 270, 480, cnt, lod);
+          const rmBk0 = wgl.triangles.filter((t) => isProwFuseBkTri(t, 480, sk480.radius));
+          const rmFg0 = wgl.triangles.filter((t) => isProwFuseFgTri(t, 480, sk480.radius));
+          expect(rmBk0).toHaveLength(2);
+          expect(rmFg0).toHaveLength(2);
+          for (const tMs of [peakMs, periodMs * 0.5, periodMs * 0.75]) {
+            s.visualTimeMs = tMs;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, sk480, 270, 480, cnt, lod);
+            expect(wgl.triangles.filter((t) => isProwFuseBkTri(t, 480, sk480.radius))).toEqual(rmBk0);
+            expect(wgl.triangles.filter((t) => isProwFuseFgTri(t, 480, sk480.radius))).toEqual(rmFg0);
+          }
+        }
+
+        // 5. Partial road-edge clips in live drawAsher -> 0 orphan/dup fillStyle, 0 strokePath
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = peakMs;
+        for (const [edgeLabel, ex, ey, lod] of [
+          ['left-edge standard', ROAD_LEFT + 3, 480, 'standard'],
+          ['right-edge swarm_lod', ROAD_RIGHT - 3, 480, 'swarm_lod'],
+          ['left-edge E3 elite', ROAD_LEFT + 5, 520, 'elite'],
+        ] as const) {
+          const eu = makeSkitter123(lod === 'elite' ? 'surge' : undefined, { x: ex, y: ey });
+          s.sim.ashers = [eu];
+          const cnt = lod === 'swarm_lod' ? 140 : 8;
+          wgl.clear();
+          c2d.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, eu, ex, ey, cnt, lod);
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, eu, ex, ey, cnt, lod);
+          expect(wgl.strokePathCount, `WGL ${edgeLabel}: 0 strokePath`).toBe(0);
+          expect(c2d.strokePathCount, `C2D ${edgeLabel}: 0 strokePath`).toBe(0);
+          expect(findOrphans123(wgl.styles), `WGL ${edgeLabel}: 0 orphan`).toEqual([]);
+          expect(findDups123(wgl.styles), `WGL ${edgeLabel}: 0 dup`).toEqual([]);
+          expect(findOrphans123(c2d.styles), `C2D ${edgeLabel}: 0 orphan`).toEqual([]);
+          expect(findDups123(c2d.styles), `C2D ${edgeLabel}: 0 dup`).toEqual([]);
+        }
+
+        // 6. [Commit 35BS-R2] Live AshtideScene.renderWorld #36 延时灰雷 (emberCharges = 1, 2, 3, 4) vs 35BS prow fuse:
+        //    computeAsherShieldOuterOffsetPx -> drawAsherExpansionMarkers pushes bottom ember orbit outward so ALL
+        //    ember diamonds clear 35BS backing & fg by >= 1.5px (0 SAT overlap) across r=9..16 x y in [360, 600) x Flash-OFF/100%,
+        //    while y < 360 / stunned / vy <= 0 keep exact baseOrbitR = r + 15.5 (0 false pushout) and y >= 600 preserves 35U!
+        const fxEmberWgl = new TrackerWebGL123();
+        const prevWorldGfx = s.worldGfx;
+        const prevFxGfx = s.fxGfx;
+        s.worldGfx = wgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = fxEmberWgl as unknown as RecordingWebGLGraphics;
+        s.sim.projectiles = [];
+        const isEmberMarkerTri = (t: Tri123, ty: number): boolean =>
+          (t.color === 0x2a1618 ||
+            t.color === 0xdc5d64 ||
+            t.color === 0xf79ca2 ||
+            t.color === 0xe66860 ||
+            t.color === 0xffb8ae) &&
+          Math.hypot(t.x0 - 270, t.y0 - ty) < 95;
+        try {
+          let minEmberSatGap = Number.POSITIVE_INFINITY;
+          for (const r of [9, 10, 11, 12, 14, 16] as const) {
+            for (const testY of [360, 480, 580] as const) {
+              for (const emberCharges of [1, 2, 3, 4] as const) {
+                for (const [fOn, fInt] of [[false, 0], [true, 1.0]] as const) {
+                  s.accessibility = {
+                    ...s.accessibility,
+                    flashEnabled: fOn,
+                    flashIntensity: fInt,
+                    reducedMotion: false,
+                  } as SceneProbe['accessibility'];
+                  s.visualTimeMs = peakMs;
+                  const emberSkitter = makeSkitter123(undefined, {
+                    id: 123600,
+                    radius: r,
+                    y: testY,
+                    emberChargeCount: emberCharges,
+                  });
+                  s.sim.ashers = [emberSkitter];
+                  wgl.clear();
+                  fxEmberWgl.clear();
+                  s.renderWorld(1);
+
+                  const emberTris = fxEmberWgl.triangles.filter((t) => isEmberMarkerTri(t, testY));
+                  expect(
+                    emberTris.length,
+                    `#36 ember tris r=${r} y=${testY} ch=${emberCharges} f=${fInt}`,
+                  ).toBe(emberCharges * 4);
+
+                  // Extract live 35BS prow fuse triangles emitted for this skitter
+                  wgl.clear();
+                  s.drawAsher(wgl as unknown as RecordingWebGLGraphics, emberSkitter, 270, testY, 1, 'standard');
+                  const fuseTris = [
+                    ...wgl.triangles.filter((t) => isProwFuseBkTri(t, testY, r)),
+                    ...wgl.triangles.filter((t) => isProwFuseFgTri(t, testY, r)),
+                  ];
+                  expect(fuseTris, `35BS live fuse tris r=${r} y=${testY}`).toHaveLength(4);
+
+                  for (const ft of fuseTris) {
+                    const fPoly: Pt2_123[] = [[ft.x0, ft.y0], [ft.x1, ft.y1], [ft.x2, ft.y2]];
+                    for (const et of emberTris) {
+                      const ePoly: Pt2_123[] = [[et.x0, et.y0], [et.x1, et.y1], [et.x2, et.y2]];
+                      expect(
+                        satOverlap123(fPoly, ePoly),
+                        `0-SAT #36 vs 35BS r=${r} y=${testY} ch=${emberCharges} f=${fInt}`,
+                      ).toBe(false);
+                      const gap = polyDist123(fPoly, ePoly);
+                      minEmberSatGap = Math.min(minEmberSatGap, gap);
+                      expect(
+                        gap,
+                        `>=1.5px SAT gap #36 vs 35BS r=${r} y=${testY} ch=${emberCharges} f=${fInt}`,
+                      ).toBeGreaterThanOrEqual(1.5 - 1e-6);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          expect(minEmberSatGap).toBeGreaterThanOrEqual(1.5 - 1e-6);
+
+          // Non-approaching states (y=350 < 360, stunned, vy=0, vy=-30) on unshielded #10 must keep exact baseOrbitR = r + 15.5 (0 false pushout!)
+          s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+          for (const [label, ov, dy] of [
+            ['y=350 < 360', { y: 350, emberChargeCount: 1 }, 350],
+            ['stunned at y=480', { y: 480, stunTicksLeft: 12, emberChargeCount: 1 }, 480],
+            ['vy=0 at y=480', { y: 480, vy: 0, emberChargeCount: 1 }, 480],
+            ['vy=-30 at y=480', { y: 480, vy: -30, emberChargeCount: 1 }, 480],
+          ] as const) {
+            const u = makeSkitter123(undefined, { id: 123700, radius: 11, ...ov });
+            s.sim.ashers = [u];
+            fxEmberWgl.clear();
+            s.renderWorld(1);
+            const emberTris = fxEmberWgl.triangles.filter((t) => isEmberMarkerTri(t, dy));
+            expect(emberTris, `${label}: 4 tris for 1 ember diamond`).toHaveLength(4);
+            const maxYOffset = Math.max(...emberTris.flatMap((t) => [t.y0, t.y1, t.y2])) - dy;
+            // baseOrbitR (11 + 15.5 = 26.5) + outerR (3.5) = 30.0 exact!
+            expect(maxYOffset, `${label}: exact baseOrbitR=26.5 + outerR=3.5 (0 false pushout)`).toBeCloseTo(30.0, 5);
+          }
+
+          // y=620 (>= 600) preserves exact 35U pounce outer offset without degradation
+          const pounceEmber = makeSkitter123(undefined, { id: 123750, radius: 11, y: 620, emberChargeCount: 1 });
+          s.sim.ashers = [pounceEmber];
+          fxEmberWgl.clear();
+          s.renderWorld(1);
+          const pounceEmberTris = fxEmberWgl.triangles.filter((t) => isEmberMarkerTri(t, 620));
+          expect(pounceEmberTris).toHaveLength(4);
+          const expected35UOrbit = Math.max(11 + 15.5, computeFlareSkitterPounceArcOuterRadius(11, false) + 3.5 + 1.5);
+          const actual35UMaxYOffset = Math.max(...pounceEmberTris.flatMap((t) => [t.y0, t.y1, t.y2])) - 620;
+          expect(actual35UMaxYOffset, 'y=620 keeps exact 35U orbit + outerR').toBeCloseTo(expected35UOrbit + 3.5, 5);
+        } finally {
+          s.worldGfx = prevWorldGfx;
+          s.fxGfx = prevFxGfx;
         }
       } finally {
         s.bossBarBoundsApplied = false;
