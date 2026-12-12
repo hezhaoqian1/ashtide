@@ -14865,6 +14865,7 @@ export class AshtideScene extends Phaser.Scene {
         this.heldDesktopAimPointerId = null;
       }
       this.pointerDownRight = false;
+      this.suppressRightCoolUntilRelease = false;
       this.resetManualCoolHoldIfReleased();
       clearCaptureAndSuppressionIfIdle();
     };
@@ -15631,6 +15632,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchUpgradeLongPressTriggered = false;
         if (!pointer.rightButtonDown() && pointer.button !== 2) {
           this.pointerDownRight = false;
+          this.suppressRightCoolUntilRelease = false;
           this.resetManualCoolHoldIfReleased();
         }
       }

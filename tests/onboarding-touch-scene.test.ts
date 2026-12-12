@@ -17952,23 +17952,21 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(ds.aimX).toBe(310);
       expect(ds.aimY).toBe(360);
 
-      // 4. Chorded desktop LMB+RMB on same pointerId=0: releasing LMB off a pill while RMB remains held
-      //    MUST still clear pillPointerCaptured & suppressLeftFireUntilRelease and keep aim/RMB responsive!
+      // 4a. Chorded desktop LMB+RMB on same pointerId=0 (Top HUD UI capture): releasing LMB while RMB remains held
+      //     MUST still clear pillPointerCaptured & suppressLeftFireUntilRelease and keep aim/RMB responsive!
       ds.sim.turret.heat = 55;
       ds.input.emit('pointerdown', makeMouseBtnPointer(270, 400, 2, false, true, 0));
       expect(ds.pointerDownRight).toBe(true);
       expect(ds.activePointerIds.has(0)).toBe(true);
 
-      const mutedBefore = ds.audioMuted;
-      ds.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 0, true, true, 0));
+      ds.input.emit('pointerdown', makeMouseBtnPointer(200, 20, 0, true, true, 0));
       ds.suppressLeftFireUntilRelease = true;
-      expect(ds.audioMuted).toBe(!mutedBefore);
       expect(ds.pillPointerCaptured).toBe(true);
       expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(true);
       expect(ds.pointerDownRight).toBe(true);
 
       // Lift LMB while RMB stays held -> pointerId=0 stays in activePointerIds (size === 1)
-      ds.input.emit('pointerup', makeMouseBtnPointer(411, 933, 0, false, true, 0));
+      ds.input.emit('pointerup', makeMouseBtnPointer(200, 20, 0, false, true, 0));
       expect(ds.activePointerIds.size).toBe(1);
       expect(ds.activePointerIds.has(0)).toBe(true);
       expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(false);
@@ -17976,11 +17974,11 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(ds.pointerDownLeft).toBe(false);
       expect(
         ds.pillPointerCaptured,
-        'releasing chorded LMB off pill while RMB stays held MUST clear pillPointerCaptured so aim never jams',
+        'releasing chorded LMB off Top HUD while RMB stays held MUST clear pillPointerCaptured so aim never jams',
       ).toBe(false);
       expect(
         ds.suppressLeftFireUntilRelease,
-        'releasing chorded LMB off pill while RMB stays held MUST clear suppressLeftFireUntilRelease',
+        'releasing chorded LMB off Top HUD while RMB stays held MUST clear suppressLeftFireUntilRelease',
       ).toBe(false);
 
       // Dragging mouse while RMB stays held smoothly updates aim
@@ -17989,8 +17987,29 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(ds.aimY).toBe(315);
       expect(ds.pointerDownRight).toBe(true);
 
-      // Release RMB -> clean teardown
-      ds.input.emit('pointerup', makeMouseBtnPointer(345, 315, 2, false, false, 0));
+      // 4b. Chorded desktop LMB+RMB on [M] pill (411, 933) follows main's #337 suppressRightCoolUntilRelease
+      //     while still clearing pillPointerCaptured & suppressLeftFireUntilRelease on LMB release
+      const mutedBefore = ds.audioMuted;
+      ds.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 0, true, true, 0));
+      ds.suppressLeftFireUntilRelease = true;
+      expect(ds.audioMuted).toBe(!mutedBefore);
+      expect(ds.pillPointerCaptured).toBe(true);
+      expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(true);
+      expect(ds.pointerDownRight).toBe(false);
+
+      ds.input.emit('pointerup', makeMouseBtnPointer(411, 933, 0, false, true, 0));
+      expect(ds.activePointerIds.size).toBe(1);
+      expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(false);
+      expect(ds.pillPointerCaptured).toBe(false);
+      expect(ds.suppressLeftFireUntilRelease).toBe(false);
+      expect(ds.pointerDownRight).toBe(false);
+      ds.input.emit('pointermove', makeMouseBtnPointer(360, 330, 2, false, true, 0));
+      expect(ds.aimX).toBe(360);
+      expect(ds.aimY).toBe(330);
+      expect(ds.pointerDownRight).toBe(false);
+
+      // Release RMB -> clean teardown & clears suppressRightCoolUntilRelease
+      ds.input.emit('pointerup', makeMouseBtnPointer(360, 330, 2, false, false, 0));
       expect(ds.pointerDownRight).toBe(false);
       expect(ds.activePointerIds.size).toBe(0);
     } finally {
