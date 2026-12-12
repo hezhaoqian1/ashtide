@@ -9342,8 +9342,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6C] Live 50-card (no-meta) warning count stays <= 26 (2 core [#04 + #14+#17] + 24 expansion/cross-card monitors) + #53+#03 uncapped runaway guard intact
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(26);
+    // 3. [R31A-3 / R35 / Commit 5U–6D] Live 50-card (no-meta) warning count stays <= 34 (3 core [#04 + #08 + #14+#17] + 31 expansion/cross-card monitors) + #53+#03 uncapped runaway guard intact
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(34);
     const runaway53 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -9526,7 +9526,11 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card cryo+kill-vent:') &&
         !w.includes('cross-card combat hull-heal:') &&
         !w.includes('cross-card combat hull-heal (triple):') &&
+        !w.includes('cross-card combat EHP') &&
         !w.includes('cross-card weld+overheat:') &&
+        !w.includes('[charge_release_cadence]:') &&
+        !w.includes('[capacitor_five_hit_strike]:') &&
+        !w.includes('[slag_mine_stake_deploy]:') &&
         !w.includes('[ember_detonator_charges]:') &&
         !w.includes('[cluster_cinderlets_on_crit]:') &&
         !w.includes('[shoulder_autocannon_pair]:') &&
@@ -9828,7 +9832,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(26);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(34);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10083,7 +10087,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(26);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(34);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -11674,7 +11678,11 @@ describe('Ashtide game data validation', () => {
     });
     // [Commit 6C / R44-1] Stripping maxHealPerTide on #17 pushes #14+#17 (+81) and #14+#17+#59 (+87) past hard hull-heal ceilings;
     // verify zero unrelated schema errors while R42-BAL-1 still emits the +63 HP Tide 20 monitor warning.
-    expect(uncapped17Res.errors.filter((e) => !e.includes('cross-card combat hull-heal'))).toEqual([]);
+    expect(
+      uncapped17Res.errors.filter(
+        (e) => !e.includes('cross-card combat hull-heal') && !e.includes('cross-card combat EHP'),
+      ),
+    ).toEqual([]);
     const salvage17Warn = uncapped17Res.warnings.find(
       (w) => w.includes('tide-armor-salvage-bounty') && w.includes('armor_break_salvage_surge') && w.includes('maxHealPerTide'),
     );
@@ -12501,6 +12509,7 @@ describe('Ashtide game data validation', () => {
                         shredPerArc: 0.2,
                         maxArcs: 3,
                         arcDamageRatio: 0.32,
+                        maxBaseDamageCapMult: 0.65,
                         cooldownSec: 0.15,
                       }
                     : e,
@@ -12649,6 +12658,7 @@ describe('Ashtide game data validation', () => {
               ...c,
               draftPolicy: {
                 ...c.draftPolicy,
+                excludedTurrets: [],
                 conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
                   (id) => id !== 'chassis-overheat-blast' && id !== 'chassis-furnace-overpressure',
                 ),
@@ -12733,5 +12743,487 @@ describe('Ashtide game data validation', () => {
     expect(codex, '[R46-5] CODEX.md must reflect post-Q10M #59=6 (#17+#59 = 18 <= 24)').toContain(
       '#17+#59 = 18 <= 24',
     );
+  });
+
+  it('[Commit 6D / R47-SYS-1/2 + R47-2/3/4 + 6C-P2] guards #08 Redline singularity, #07 coldShieldDamageMultiplier, #44/#57 traps, hybrid combat EHP & 0-shield tide continuity', () => {
+    // 1. [R47-SYS-1] #08 charge_release_cadence discrete heat-chunk Redline-singularity guard
+    const pinned08Excl = ['cinderlob', 'ridgebreaker', 'ashlance', 'tidereel'] as const;
+    const pinned08SingularityRes = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-charge-capacitor'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: [...pinned08Excl] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'charge_release_cadence'
+                    ? { ...e, fireRateMultiplier: 0.62, damageMultiplier: 1.61, heatPerShotMultiplier: 1.66 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      pinned08SingularityRes.warnings.some(
+        (w) => w.includes('[charge_release_cadence]:') && w.includes('Redline singularity') && w.includes('mawbore('),
+      ),
+      '[R47-SYS-1] #08 at 0.62/1.61/1.66 must warn on mawbore Redline singularity (T1safe<70% & T0net<-20)',
+    ).toBe(true);
+    const fixed08Res = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-charge-capacitor'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: [...pinned08Excl] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'charge_release_cadence'
+                    ? { ...e, fireRateMultiplier: 0.75, damageMultiplier: 1.33, heatPerShotMultiplier: 1.36 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(fixed08Res.errors).toEqual([]);
+    expect(
+      fixed08Res.warnings.some(
+        (w) => w.includes('[charge_release_cadence]:') && w.includes('Redline singularity'),
+      ),
+      '[R47-SYS-1] #08 at 0.75/1.33/1.36 must clear mawbore Redline singularity cleanly',
+    ).toBe(false);
+    const extreme08Res = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-charge-capacitor'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: [...pinned08Excl] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'charge_release_cadence'
+                    ? { ...e, fireRateMultiplier: 0.4, damageMultiplier: 1.9, heatPerShotMultiplier: 2.3 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      extreme08Res.errors.some(
+        (e) => e.includes('[charge_release_cadence]:') && e.includes('Redline singularity') && e.includes('mawbore'),
+      ),
+      '[R47-SYS-1] extreme #08 (T1safe<60% & T0net<-30) must hard-error',
+    ).toBe(true);
+
+    // 2. [R47-SYS-2] Optional #07 cold_bore_burst.coldShieldDamageMultiplier in [1.0, 1.60]
+    const validColdShieldRes = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-cold-bore-chamber'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'cold_bore_burst' ? { ...e, coldShieldDamageMultiplier: 1.35 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(validColdShieldRes.errors).toEqual([]);
+    for (const badShieldMult of [0.9, 1.75, Number.NaN] as const) {
+      const badColdShieldRes = validateGameData({
+        ...cloneBundle(),
+        cards: UPGRADE_CARDS.map((c) =>
+          c.id === 'chassis-cold-bore-chamber'
+            ? {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'cold_bore_burst'
+                      ? { ...e, coldShieldDamageMultiplier: badShieldMult }
+                      : e,
+                  ),
+                },
+              }
+            : c,
+        ),
+      });
+      expect(
+        badColdShieldRes.errors.some((e) => e.includes('coldShieldDamageMultiplier')),
+        `[R47-SYS-2] coldShieldDamageMultiplier=${String(badShieldMult)} outside [1.0, 1.60] must hard-error`,
+      ).toBe(true);
+    }
+
+    // 3. [R47-2] #44 capacitor_five_hit_strike 60Hz per-turret crit-forfeiture payback guard
+    const pinned44Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-capacitor-strike'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob', 'mawbore'] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'capacitor_five_hit_strike'
+                    ? {
+                        ...e,
+                        hitsRequired: 5,
+                        cooldownSec: 0.85,
+                        baseDamage: 8,
+                        baseDamageScale: 0.22,
+                        critConversionScale: 1.45,
+                        damageCap: 120,
+                      }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      pinned44Res.warnings.some(
+        (w) => w.includes('[capacitor_five_hit_strike]:') && w.includes('ridgebreaker('),
+      ),
+      '[R47-2] pinned #44 must warn on ridgebreaker 60Hz single-target crit-forfeiture payback < 50%',
+    ).toBe(true);
+    const extreme44Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-capacitor-strike'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob', 'mawbore'] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'capacitor_five_hit_strike'
+                    ? {
+                        ...e,
+                        hitsRequired: 6,
+                        cooldownSec: 1.0,
+                        baseDamage: 4,
+                        baseDamageScale: 0.08,
+                        critConversionScale: 1.0,
+                        damageCap: 15,
+                      }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      extreme44Res.errors.some((e) => e.includes('[capacitor_five_hit_strike]:') && e.includes('ridgebreaker')),
+      '[R47-2] extreme #44 with single-target payback < 25% must hard-error',
+    ).toBe(true);
+
+    // 4. [R47-3] #57 slag_mine_stake_deploy cycle-tax vs proximity payback guard
+    const pinned57Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-slag-mine-stake'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob'] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'slag_mine_stake_deploy'
+                    ? { ...e, spawnIntervalSec: 3.5, proximityDamage: 28, directDamageMultiplier: 0.96 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      pinned57Res.warnings.some(
+        (w) => w.includes('[slag_mine_stake_deploy]:') && w.includes('mawbore(41.6%)'),
+      ),
+      '[R47-3] pinned #57 must warn on mawbore cycle-tax passive payback (41.6% < 50%)',
+    ).toBe(true);
+    const extreme57Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-slag-mine-stake'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: ['cinderlob'] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'slag_mine_stake_deploy'
+                    ? { ...e, spawnIntervalSec: 4.0, proximityDamage: 15, directDamageMultiplier: 0.92 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      extreme57Res.errors.some((e) => e.includes('[slag_mine_stake_deploy]:') && e.includes('mawbore')),
+      '[R47-3] extreme #57 with passive payback < 25% must hard-error',
+    ).toBe(true);
+
+    // 5. [R47-4] Hybrid combat EHP guard across heal (#14/#17/#59) + pure barrier (#16/#49/#50) + tightened #59+overheat copy
+    const pinnedHybridEhpRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      cards: UPGRADE_CARDS.map((c) => {
+        if (c.id === 'survival-recoil-bulwark') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'hold_fire_field_repair' ? { ...e, maxRepairPerTide: 18 } : e,
+              ),
+            },
+          };
+        }
+        if (c.id === 'survival-emergency-purge-shield') {
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, excludedTurrets: [] },
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'manual_vent_barrier' ? { ...e, barrierGrant: 20, maxGrantsPerTide: 1 } : e,
+              ),
+            },
+          };
+        }
+        if (c.id === 'tide-armor-salvage-bounty') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'armor_break_salvage_surge' ? { ...e, maxHealPerTide: 12 } : e,
+              ),
+            },
+          };
+        }
+        return c;
+      }),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-aegis-discharge'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                excludedTurrets: [],
+                conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                  (id) =>
+                    id !== 'survival-recoil-bulwark' &&
+                    id !== 'tide-armor-salvage-bounty' &&
+                    id !== 'survival-emergency-purge-shield',
+                ),
+              },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'aegis_shield_discharge'
+                    ? { ...e, tideStartShield: 14, maxShieldForgedPerTide: 36 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(pinnedHybridEhpRes.errors).toEqual([]);
+    expect(
+      pinnedHybridEhpRes.warnings.some(
+        (w) =>
+          w.includes('cross-card combat EHP (triple):') &&
+          w.includes('survival-recoil-bulwark') &&
+          w.includes('tide-armor-salvage-bounty') &&
+          w.includes('survival-aegis-discharge') &&
+          w.includes('+80 combat EHP/tide'),
+      ),
+      '[R47-4] co-draftable #14 (18) + #17 (12) + #49 (50 barrier) = +80 combat EHP/tide must emit hybrid triple warning',
+    ).toBe(true);
+    expect(
+      pinnedHybridEhpRes.warnings.some(
+        (w) =>
+          w.includes('cross-card combat EHP (triple):') &&
+          w.includes('survival-recoil-bulwark') &&
+          w.includes('survival-emergency-purge-shield') &&
+          w.includes('survival-aegis-discharge') &&
+          w.includes('+88 combat EHP/tide'),
+      ),
+      '[R47-4 / 6D-R2] co-draftable #14 (18) + #16 (20 manual_vent_barrier) + #49 (50 barrier) = +88 combat EHP/tide must emit hybrid triple warning',
+    ).toBe(true);
+    expect(
+      pinnedHybridEhpRes.warnings.some(
+        (w) =>
+          w.includes('cross-card combat EHP (triple):') &&
+          w.includes('tide-armor-salvage-bounty') &&
+          w.includes('survival-emergency-purge-shield') &&
+          w.includes('survival-aegis-discharge') &&
+          w.includes('+82 combat EHP/tide'),
+      ),
+      '[R47-4 / 6D-R2] co-draftable #17 (12) + #16 (20 manual_vent_barrier) + #49 (50 barrier) = +82 combat EHP/tide must emit hybrid triple warning',
+    ).toBe(true);
+    const extremeHybridEhpRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      cards: UPGRADE_CARDS.map((c) => {
+        if (c.id === 'survival-recoil-bulwark') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'hold_fire_field_repair' ? { ...e, maxRepairPerTide: 26 } : e,
+              ),
+            },
+          };
+        }
+        if (c.id === 'survival-emergency-purge-shield') {
+          return {
+            ...c,
+            draftPolicy: { ...c.draftPolicy, excludedTurrets: [] },
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'manual_vent_barrier' ? { ...e, barrierGrant: 25, maxGrantsPerTide: 1 } : e,
+              ),
+            },
+          };
+        }
+        return c;
+      }),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-aegis-discharge'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                excludedTurrets: [],
+                conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                  (id) => id !== 'survival-recoil-bulwark' && id !== 'survival-emergency-purge-shield',
+                ),
+              },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'aegis_shield_discharge'
+                    ? { ...e, tideStartShield: 20, maxShieldForgedPerTide: 70 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      extremeHybridEhpRes.errors.some(
+        (e) =>
+          e.includes('cross-card combat EHP:') &&
+          e.includes('survival-recoil-bulwark') &&
+          e.includes('survival-aegis-discharge') &&
+          e.includes('+116 combat EHP/tide'),
+      ),
+      '[R47-4 / 6D-R2] hybrid combat EHP pair > 110 (+116) must hard-error',
+    ).toBe(true);
+    expect(
+      extremeHybridEhpRes.errors.some(
+        (e) =>
+          e.includes('cross-card combat EHP (triple):') &&
+          e.includes('survival-recoil-bulwark') &&
+          e.includes('survival-emergency-purge-shield') &&
+          e.includes('survival-aegis-discharge') &&
+          e.includes('+141 combat EHP/tide'),
+      ),
+      '[R47-4 / 6D-R2] hybrid combat EHP triple > 125 (+141 with #16 barrierGrant) must hard-error',
+    ).toBe(true);
+    expect(
+      pinnedHybridEhpRes.warnings.some(
+        (w) => w.includes('cross-card weld+overheat:') && w.includes('uniform overheat barrier wipe'),
+      ),
+      '[R47-4] weld+overheat warning copy must not falsely claim live uniform overheat barrier wipe before Core Slice K',
+    ).toBe(false);
+
+    // 6. [Commit 6C P2-1] Non-empty bundle.tides with 0 shielded enemies must record salvagePeakHeal=0 (not fall back to empty-tide cap=12)
+    const zeroShieldTideRes = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) => {
+        if (c.id === 'survival-recoil-bulwark') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'hold_fire_field_repair' ? { ...e, maxRepairPerTide: 18 } : e,
+              ),
+            },
+          };
+        }
+        if (c.id === 'tide-armor-salvage-bounty') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'armor_break_salvage_surge'
+                  ? { ...e, extraArmoredPerTide: 0, maxHealPerTide: 12 }
+                  : e,
+              ),
+            },
+          };
+        }
+        return c;
+      }),
+      tides: [
+        {
+          tideNumber: 1,
+          label: '第1潮·无盾验真',
+          phase: 'onboarding' as const,
+          isEliteTide: false,
+          hpScale: 1,
+          groups: [{ ashlingId: 'ash-dragger', count: 5, startDelaySec: 0, intervalSec: 1 }],
+        },
+      ],
+      tidebringers: [],
+    });
+    expect(
+      zeroShieldTideRes.warnings.some(
+        (w) =>
+          w.includes('cross-card combat hull-heal:') &&
+          w.includes('survival-recoil-bulwark') &&
+          w.includes('tide-armor-salvage-bounty'),
+      ),
+      '[Commit 6C P2-1] non-empty tides with 0 shielded enemies must compute salvagePeakHeal=0, not fall back to maxHealPerTide=12',
+    ).toBe(false);
   });
 });
