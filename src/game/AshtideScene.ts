@@ -16084,6 +16084,7 @@ export class AshtideScene extends Phaser.Scene {
           if (!wasTouch && pointer.rightButtonDown()) {
             this.suppressRightCoolUntilRelease = true;
             this.pointerDownRight = false;
+            this.resetManualCoolHoldIfReleased();
           }
         }
         return;
