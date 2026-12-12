@@ -10,6 +10,11 @@ import {
 } from '../data/ashlingsExpansion.ts';
 import { clamp, clamp01, sanitizeDtMs } from './config';
 import {
+  tryFillConvexPolyFanFastBatch,
+  tryFillQuadFastBatch,
+  tryFillStarPolyFastBatch,
+} from './fastGraphicsBatch';
+import {
   VOLATILE_CORE_PULSE_HZ,
   createVolatileCoreToneScratch,
   fillVolatileCoreVisualTone,
@@ -1305,6 +1310,45 @@ export function fillStyledQuadFast(
   }
   if (isFastTriangleGraphics(g)) {
     if (clipBounds !== undefined) {
+      let qMinX = x0;
+      let qMaxX = x0;
+      if (x1 < qMinX) qMinX = x1;
+      else if (x1 > qMaxX) qMaxX = x1;
+      if (x2 < qMinX) qMinX = x2;
+      else if (x2 > qMaxX) qMaxX = x2;
+      if (x3 < qMinX) qMinX = x3;
+      else if (x3 > qMaxX) qMaxX = x3;
+      let qMinY = y0;
+      let qMaxY = y0;
+      if (y1 < qMinY) qMinY = y1;
+      else if (y1 > qMaxY) qMaxY = y1;
+      if (y2 < qMinY) qMinY = y2;
+      else if (y2 > qMaxY) qMaxY = y2;
+      if (y3 < qMinY) qMinY = y3;
+      else if (y3 > qMaxY) qMaxY = y3;
+      if (
+        qMaxX <= clipBounds.minX ||
+        qMinX >= clipBounds.maxX ||
+        qMaxY <= clipBounds.minY ||
+        qMinY >= clipBounds.maxY
+      ) {
+        return false;
+      }
+      if (
+        qMinX > clipBounds.minX &&
+        qMaxX < clipBounds.maxX &&
+        qMinY > clipBounds.minY &&
+        qMaxY < clipBounds.maxY
+      ) {
+        if (!alreadyStyled) {
+          g.fillStyle(color, alpha);
+        }
+        if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+          g.fillTriangle(x0, y0, x1, y1, x2, y2);
+          g.fillTriangle(x0, y0, x2, y2, x3, y3);
+        }
+        return true;
+      }
       let styled = alreadyStyled;
       let drewAny = false;
       if (
@@ -1353,8 +1397,10 @@ export function fillStyledQuadFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    }
     return true;
   }
   if (clipBounds !== undefined) {
@@ -1494,15 +1540,53 @@ export function fillStyledConvexPolyFast(
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
     return false;
   }
-  for (let i = 0; i < count; i += 1) {
-    if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+  const x0 = verts[0]!;
+  const y0 = verts[1]!;
+  if (!Number.isFinite(x0) || !Number.isFinite(y0)) {
+    return false;
+  }
+  let pMinX = x0;
+  let pMaxX = x0;
+  let pMinY = y0;
+  let pMaxY = y0;
+  for (let i = 1; i < count; i += 1) {
+    const vx = verts[i * 2]!;
+    const vy = verts[i * 2 + 1]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
       return false;
     }
+    if (vx < pMinX) pMinX = vx;
+    else if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    else if (vy > pMaxY) pMaxY = vy;
   }
   if (isFastTriangleGraphics(g)) {
-    const x0 = verts[0]!;
-    const y0 = verts[1]!;
     if (clipBounds !== undefined) {
+      const minX = clipBounds.minX;
+      const maxX = clipBounds.maxX;
+      const minY = clipBounds.minY;
+      const maxY = clipBounds.maxY;
+      if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+        return false;
+      }
+      if (pMinX > minX && pMaxX < maxX && pMinY > minY && pMaxY < maxY) {
+        if (!alreadyStyled) {
+          g.fillStyle(color, alpha);
+        }
+        if (!tryFillConvexPolyFanFastBatch(g, verts, count)) {
+          for (let i = 1; i < count - 1; i += 1) {
+            g.fillTriangle(
+              x0,
+              y0,
+              verts[i * 2]!,
+              verts[i * 2 + 1]!,
+              verts[(i + 1) * 2]!,
+              verts[(i + 1) * 2 + 1]!,
+            );
+          }
+        }
+        return true;
+      }
       let styled = alreadyStyled;
       let drewAny = false;
       for (let i = 1; i < count - 1; i += 1) {
@@ -1515,10 +1599,10 @@ export function fillStyledConvexPolyFast(
             verts[i * 2 + 1]!,
             verts[(i + 1) * 2]!,
             verts[(i + 1) * 2 + 1]!,
-            clipBounds.minX,
-            clipBounds.maxX,
-            clipBounds.minY,
-            clipBounds.maxY,
+            minX,
+            maxX,
+            minY,
+            maxY,
             color,
             alpha,
             styled,
@@ -1533,15 +1617,17 @@ export function fillStyledConvexPolyFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count - 1; i += 1) {
-      g.fillTriangle(
-        x0,
-        y0,
-        verts[i * 2]!,
-        verts[i * 2 + 1]!,
-        verts[(i + 1) * 2]!,
-        verts[(i + 1) * 2 + 1]!,
-      );
+    if (!tryFillConvexPolyFanFastBatch(g, verts, count)) {
+      for (let i = 1; i < count - 1; i += 1) {
+        g.fillTriangle(
+          x0,
+          y0,
+          verts[i * 2]!,
+          verts[i * 2 + 1]!,
+          verts[(i + 1) * 2]!,
+          verts[(i + 1) * 2 + 1]!,
+        );
+      }
     }
     return true;
   }
@@ -1550,18 +1636,6 @@ export function fillStyledConvexPolyFast(
     const maxX = clipBounds.maxX;
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
-    let pMinX = verts[0]!;
-    let pMaxX = pMinX;
-    let pMinY = verts[1]!;
-    let pMaxY = pMinY;
-    for (let i = 1; i < count; i += 1) {
-      const vx = verts[i * 2]!;
-      const vy = verts[i * 2 + 1]!;
-      if (vx < pMinX) pMinX = vx;
-      else if (vx > pMaxX) pMaxX = vx;
-      if (vy < pMinY) pMinY = vy;
-      else if (vy > pMaxY) pMaxY = vy;
-    }
     if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
       return false;
     }
@@ -1726,6 +1800,9 @@ export function fillStarPolyFast(
         py = ny;
       }
       fillClippedTriangle(g, cx, cy, px, py, firstX, firstY, minX, maxX, minY, maxY);
+      return;
+    }
+    if (tryFillStarPolyFastBatch(g, cx, cy, verts, count)) {
       return;
     }
     for (let i = 1; i < count; i += 1) {
