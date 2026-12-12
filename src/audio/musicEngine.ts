@@ -137,6 +137,16 @@ const BUNKER_CRITICAL_MAX_BPM = 180;
 const BUNKER_HEARTBEAT_MAX_GAIN = 0.045;
 const BOSS_FORM_FILL_MAX_GAIN = 0.064;
 const BOSS_FORM_FILL_STEP_SEC = 0.075;
+const BOSS_WARN_SWELL_MIN_PROGRESS = 0.2;
+const BOSS_WARN_SWELL_MAX_GAIN = 0.042;
+const BOSS_WARN_SWELL_FILTER_Q = 2.6;
+const BOSS_WARN_SWELL_PAN = 0.26;
+const BOSS_WARN_METALLIC_MIN_PROGRESS = 0.78;
+const BOSS_WARN_METALLIC_MAX_GAIN = 0.038;
+const BOSS_WARN_METALLIC_MIN_HZ = 440;
+const BOSS_WARN_METALLIC_FILTER_Q = 2.4;
+const BOSS_WARN_METALLIC_PAN = 0.28;
+const BOSS_WARN_METALLIC_SEMITONES = new Int8Array([24, 31, 25, 31]);
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -1925,32 +1935,151 @@ export class ProceduralMusicEngine {
     progress: number,
     bossId: TidebringerId | null,
   ): void {
+    const safeProgress = clamp01(progress);
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
     const rootHz = resolveApproachingBossRootHz(tide, bossId);
     const semi = BOSS_WARN_EIGHTHS[step] ?? REST;
     if (semi !== REST) {
       const hz = semitoneHz(rootHz, semi);
-      const gain = 0.08 + progress * 0.04;
-      this.spawnToneVoice('sawtooth', hz, undefined, time, stepDur * 1.45, 0.008, 0.03, gain, 4);
+      const gain = 0.08 + safeProgress * 0.04;
+      this.spawnToneVoice('sawtooth', hz, undefined, time, safeStepDur * 1.45, 0.008, 0.03, gain, 4);
       this.spawnToneVoice(
         'triangle',
         hz * 2,
         undefined,
         time,
-        stepDur * 0.85,
+        safeStepDur * 0.85,
         0.004,
         0.01,
-        0.04 + progress * 0.025,
+        0.04 + safeProgress * 0.025,
         3,
       );
     }
 
-    if (progress >= 0.65) {
+    if (safeProgress >= 0.65) {
       const urgentSemi = BOSS_WARN_URGENT_SUB[step] ?? REST;
       if (urgentSemi !== REST) {
         const urgentHz = semitoneHz(rootHz, urgentSemi);
-        this.spawnToneVoice('square', urgentHz, undefined, time, stepDur * 0.55, 0.003, 0, 0.042, 2);
+        this.spawnToneVoice('square', urgentHz, undefined, time, safeStepDur * 0.55, 0.003, 0, 0.042, 2);
       }
     }
+
+    // Layer A: Rising bandpass pink-noise tension swell on half-bar downbeats (priority 1, zero-preemption)
+    if (safeProgress >= BOSS_WARN_SWELL_MIN_PROGRESS && (step === 0 || step === 8)) {
+      this.spawnBossWarningTensionSwell(step, time, safeStepDur, safeProgress);
+    }
+
+    // Layer B: Imminent-impact offbeat metallic tension pulse locked to approaching boss root (priority 1, zero-preemption)
+    if (
+      safeProgress >= BOSS_WARN_METALLIC_MIN_PROGRESS &&
+      (step === 2 || step === 6 || step === 10 || step === 14)
+    ) {
+      this.spawnBossWarningMetallicPulse(rootHz, step, time, safeStepDur, safeProgress);
+    }
+  }
+
+  private spawnBossWarningTensionSwell(
+    step: number,
+    time: number,
+    stepDur: number,
+    progress: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.activeVoices.length >= MAX_MUSIC_VOICES
+    ) {
+      return;
+    }
+    if (step !== 0 && step !== 8) {
+      return;
+    }
+    const safeProgress = clamp01(progress);
+    if (safeProgress < BOSS_WARN_SWELL_MIN_PROGRESS) {
+      return;
+    }
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
+    const startHz = 380 + safeProgress * 760;
+    const endHz = 560 + safeProgress * 1080;
+    const durationSec = clampFinite(safeStepDur * 6.5, 0.08, 1.6, 0.72);
+    const attackSec = clampFinite(safeStepDur * 2.2, 0.02, 0.3, 0.22);
+    const peakGain = Math.min(BOSS_WARN_SWELL_MAX_GAIN, 0.014 + safeProgress * 0.026);
+    const swellPan = step === 0 ? -BOSS_WARN_SWELL_PAN : BOSS_WARN_SWELL_PAN;
+    this.spawnNoiseVoice(
+      'pink',
+      time,
+      durationSec,
+      attackSec,
+      peakGain,
+      'bandpass',
+      startHz,
+      endHz,
+      BOSS_WARN_SWELL_FILTER_Q,
+      1,
+      swellPan,
+    );
+  }
+
+  private spawnBossWarningMetallicPulse(
+    rootHz: number,
+    step: number,
+    time: number,
+    stepDur: number,
+    progress: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.activeVoices.length >= MAX_MUSIC_VOICES
+    ) {
+      return;
+    }
+    if (step !== 2 && step !== 6 && step !== 10 && step !== 14) {
+      return;
+    }
+    const safeProgress = clamp01(progress);
+    if (safeProgress < BOSS_WARN_METALLIC_MIN_PROGRESS) {
+      return;
+    }
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
+    const slotIdx = (step >> 2) & 3;
+    const semi = BOSS_WARN_METALLIC_SEMITONES[slotIdx] ?? 24;
+    const validRoot = clampFinite(rootHz, MIN_FREQ_HZ, MAX_AUDIO_FREQ_HZ, 55.0);
+    let pulseHz = semitoneHz(validRoot, semi);
+    if (Number.isFinite(pulseHz) && pulseHz > 0) {
+      while (pulseHz < BOSS_WARN_METALLIC_MIN_HZ) {
+        pulseHz *= 2;
+      }
+    } else {
+      pulseHz = BOSS_WARN_METALLIC_MIN_HZ;
+    }
+
+    const urgencyRatio = clamp01(
+      (safeProgress - BOSS_WARN_METALLIC_MIN_PROGRESS) / (1 - BOSS_WARN_METALLIC_MIN_PROGRESS),
+    );
+    const peakGain = Math.min(BOSS_WARN_METALLIC_MAX_GAIN, 0.018 + urgencyRatio * 0.018);
+    const durationSec = clampFinite(safeStepDur * 0.42, 0.032, 0.25, 0.044);
+    const pulsePan = step === 2 || step === 10 ? -BOSS_WARN_METALLIC_PAN : BOSS_WARN_METALLIC_PAN;
+    this.spawnFilteredToneVoice(
+      'sawtooth',
+      pulseHz,
+      undefined,
+      time,
+      durationSec,
+      0.003,
+      0.008,
+      peakGain,
+      'bandpass',
+      pulseHz * 1.45,
+      pulseHz * 1.05,
+      BOSS_WARN_METALLIC_FILTER_Q,
+      1,
+      pulsePan,
+    );
   }
 
   private scheduleBossStep(
