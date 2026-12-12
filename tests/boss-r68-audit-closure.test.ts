@@ -604,8 +604,8 @@ afterEach(() => {
 
 describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravity Barricade & #47 Electric Filament with exact Boss 50% attenuation & piecewise parity', () => {
   it('applies exact Boss 50% attenuation + kbResist formula for #60 barricade & #47 filament in constant-mult and 5-channel piecewise modes (with & without finalTickKbResist)', () => {
-    // Constant-mult mode: #60 Gravity Barricade (floors at BOSS_SURGE_SNARE_FLOOR_MULT=0.90 & exact above floor)
-    const barFlooredMult = computeBossLungeSnareMult(
+    // Constant-mult mode: #60 Gravity Barricade (floored at BOSS_SURGE_SNARE_FLOOR_MULT during surge body)
+    const barMultFloored = computeBossLungeSnareMult(
       {
         barricadeSlowTicksLeft: 45,
         barricadeSlowSpeedMult: 0.5,
@@ -613,22 +613,23 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
       },
       0.4,
     );
-    // bossAdj = 1 - (1 - 0.5)*0.5 = 0.75; eff = 0.80 -> floored at BOSS_SURGE_SNARE_FLOOR_MULT (0.90)
-    expect(barFlooredMult).toBeCloseTo(BOSS_SURGE_SNARE_FLOOR_MULT, 10);
+    // bossAdj = 1 - (1 - 0.5)*0.5 = 0.75; raw eff = 1 - 0.25*0.8 = 0.80 -> floored at 0.90
+    expect(barMultFloored).toBeCloseTo(BOSS_SURGE_SNARE_FLOOR_MULT, 10);
 
-    const barAboveFloorMult = computeBossLungeSnareMult(
+    // Above-floor #60 verifies exact Boss 50% attenuation + kbResist formula
+    const barMultAboveFloor = computeBossLungeSnareMult(
       {
         barricadeSlowTicksLeft: 45,
-        barricadeSlowSpeedMult: 0.72,
-        kbResist: 0.6,
+        barricadeSlowSpeedMult: 0.8,
+        kbResist: 0.4,
       },
-      0.6,
+      0.4,
     );
-    // bossAdj = 1 - (1 - 0.72)*0.5 = 0.86; eff = 1 - 0.14*(1 - 0.5*0.6) = 0.902 > 0.90
-    expect(barAboveFloorMult).toBeCloseTo(0.902, 10);
+    // bossAdj = 1 - (1 - 0.8)*0.5 = 0.90; eff = 1 - (1 - 0.90)*(1 - 0.5*0.4) = 1 - 0.10*0.8 = 0.92
+    expect(barMultAboveFloor).toBeCloseTo(0.92, 10);
 
-    // Constant-mult mode: #47 Electric Filament (floors at BOSS_SURGE_SNARE_FLOOR_MULT=0.90 & exact above floor)
-    const filFlooredMult = computeBossLungeSnareMult(
+    // Constant-mult mode: #47 Electric Filament (floored at 0.90 & unfloored above 0.90)
+    const filMultFloored = computeBossLungeSnareMult(
       {
         filamentSlowTicksLeft: 45,
         filamentSlowSpeedMult: 0.6,
@@ -636,19 +637,19 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
       },
       0.6,
     );
-    // bossAdj = 1 - (1 - 0.6)*0.5 = 0.80; eff = 0.86 -> floored at BOSS_SURGE_SNARE_FLOOR_MULT (0.90)
-    expect(filFlooredMult).toBeCloseTo(BOSS_SURGE_SNARE_FLOOR_MULT, 10);
+    // bossAdj = 1 - (1 - 0.6)*0.5 = 0.80; raw eff = 1 - 0.20*0.7 = 0.86 -> floored at 0.90
+    expect(filMultFloored).toBeCloseTo(BOSS_SURGE_SNARE_FLOOR_MULT, 10);
 
-    const filAboveFloorMult = computeBossLungeSnareMult(
+    const filMultAboveFloor = computeBossLungeSnareMult(
       {
         filamentSlowTicksLeft: 45,
-        filamentSlowSpeedMult: 0.75,
+        filamentSlowSpeedMult: 0.8,
         kbResist: 0.6,
       },
       0.6,
     );
-    // bossAdj = 1 - (1 - 0.75)*0.5 = 0.875; eff = 1 - 0.125*(1 - 0.5*0.6) = 0.9125 > 0.90
-    expect(filAboveFloorMult).toBeCloseTo(0.9125, 10);
+    // bossAdj = 1 - (1 - 0.8)*0.5 = 0.90; eff = 1 - (1 - 0.90)*(1 - 0.5*0.6) = 1 - 0.10*0.7 = 0.93
+    expect(filMultAboveFloor).toBeCloseTo(0.93, 10);
 
     // Non-finite / expired inputs fail-closed to 1
     expect(
@@ -696,25 +697,27 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
       const stationary = teleTicks - 1;
       let sum = 0;
       for (let t = 0; t < surgeTicks; t += 1) {
-        const kb = useFinalKb && t === surgeTicks - 1 ? finalKb : surgeKb;
+        const isFinalUnfloored = useFinalKb && t === surgeTicks - 1;
+        const kb = isFinalUnfloored ? finalKb : surgeKb;
         const heavy = Math.max(kb, hardness * 0.5);
+        const floor = isFinalUnfloored ? 0 : BOSS_SURGE_SNARE_FLOOR_MULT;
         let m = 1;
         if (t < asher.snareTicksLeft - stationary) {
-          m = Math.min(m, 1 - (1 - asher.snareSpeedMult) * (1 - 0.5 * kb));
+          m = Math.min(m, Math.max(floor, 1 - (1 - asher.snareSpeedMult) * (1 - 0.5 * kb)));
         }
         if (t < asher.quenchSlowTicksLeft - (stationary + 1)) {
-          m = Math.min(m, 1 - (1 - asher.quenchSlowSpeedMult) * (1 - 0.5 * kb));
+          m = Math.min(m, Math.max(floor, 1 - (1 - asher.quenchSlowSpeedMult) * (1 - 0.5 * kb)));
         }
         if (t < asher.slagBleedSlowTicksLeft - (stationary + 1)) {
-          m = Math.min(m, 1 - (1 - asher.slagBleedSlowSpeedMult) * (1 - 0.5 * heavy));
+          m = Math.min(m, Math.max(floor, 1 - (1 - asher.slagBleedSlowSpeedMult) * (1 - 0.5 * heavy)));
         }
         if (t < asher.barricadeSlowTicksLeft - (stationary + 1)) {
           const bossAdj = 1 - (1 - asher.barricadeSlowSpeedMult) * 0.5;
-          m = Math.min(m, 1 - (1 - bossAdj) * (1 - 0.5 * kb));
+          m = Math.min(m, Math.max(floor, 1 - (1 - bossAdj) * (1 - 0.5 * kb)));
         }
         if (t < asher.filamentSlowTicksLeft - (stationary + 1)) {
           const bossAdj = 1 - (1 - asher.filamentSlowSpeedMult) * 0.5;
-          m = Math.min(m, 1 - (1 - bossAdj) * (1 - 0.5 * kb));
+          m = Math.min(m, Math.max(floor, 1 - (1 - bossAdj) * (1 - 0.5 * kb)));
         }
         const isFinalUnflooredTick = useFinalKb && t === surgeTicks - 1;
         sum += isFinalUnflooredTick ? m : Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, m);
@@ -753,7 +756,8 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
       const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
       const fullUnsnaredDist = phase.speed * pressure.speedMultiplier * pressure.durationSec;
       // Place Boss so unsnared surge WOULD breach defenseLineY (isWallDanger=true),
-      // while #60/#47 slow (respecting #390 BOSS_SURGE_SNARE_FLOOR_MULT=0.90) keeps actual terminus safely above defenseLineY (isWallDanger=false).
+      // while #60/#47 slow (respecting #390 BOSS_SURGE_SNARE_FLOOR_MULT=0.90 on surge body ticks)
+      // keeps actual terminus safely above defenseLineY (isWallDanger=false).
       const startY = DEFENSE_LINE_Y - fullUnsnaredDist + 2;
 
       const state = createSimState(6801);

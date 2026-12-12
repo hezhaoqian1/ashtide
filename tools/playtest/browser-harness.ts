@@ -1493,6 +1493,45 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
+    // [R74-7] Desktop-only empty-road fire discipline: Mobile lifts TOUCH_AIM_ID=1 when
+    // !aimDecision.hasEngageable, whereas Desktop hands-free auto-fire can still fire into
+    // empty air unless RMB is held during spawn gaps / tide start / invulnerable Boss walk-in.
+    let desktopEmptyRoadHold = false;
+    if (
+      cfg.policy === 'tactical' &&
+      !aimDecision.hasEngageable &&
+      !inEndPhase &&
+      !(t.turret && t.turret.overheated)
+    ) {
+      const heatRatio =
+        t.turret &&
+        typeof t.turret.heat === 'number' &&
+        Number.isFinite(t.turret.heat) &&
+        typeof t.turret.maxHeat === 'number' &&
+        Number.isFinite(t.turret.maxHeat) &&
+        t.turret.maxHeat > 0
+          ? t.turret.heat / t.turret.maxHeat
+          : 0;
+      if (heatRatio >= 0.68) {
+        desktopEmptyRoadHold = true;
+      } else {
+        for (let i = 0; i < appliedCardIds.length; i += 1) {
+          const cid = appliedCardIds[i];
+          if (
+            cid === 'chassis-cold-bore-chamber' ||
+            cid === 'chassis-cryo-inversion-core' ||
+            cid === 'chassis-gearshift-surge' ||
+            cid === 'survival-aegis-discharge' ||
+            cid === 'chassis-slag-bleed-cooler'
+          ) {
+            desktopEmptyRoadHold = true;
+            break;
+          }
+        }
+      }
+    }
+    const desktopWantHoldFire = wantHoldFire || desktopEmptyRoadHold;
+
     if (canvas && isValidCanvasRect(rect)) {
       const clientX = rect.left + (aimDecision.aimX / WORLD_WIDTH) * rect.width;
       const clientY = rect.top + (aimDecision.aimY / WORLD_HEIGHT) * rect.height;
@@ -1501,10 +1540,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
       dispatchMouse(canvas, 'mousemove', clientX, clientY, 0, rightMouseHeld ? 2 : 0);
 
-      if (wantHoldFire && !rightMouseHeld) {
+      if (desktopWantHoldFire && !rightMouseHeld) {
         dispatchMouse(canvas, 'mousedown', clientX, clientY, 2, 2);
         rightMouseHeld = true;
-      } else if (!wantHoldFire && rightMouseHeld) {
+      } else if (!desktopWantHoldFire && rightMouseHeld) {
         dispatchMouse(canvas, 'mouseup', clientX, clientY, 2, 0);
         rightMouseHeld = false;
       }
@@ -2086,6 +2125,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     ) {
       warmupPausedDone = true;
       pausedForScreenshot = 'warmup-complete';
+      cancelScheduledNativeRaf();
       const pauseNow = realPerfNow();
       screenshotPauseStartMs = pauseNow;
       screenshotPauseWindows.push({ start: pauseNow, end: null });
@@ -2552,6 +2592,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (inEndPhase && !endPhaseHeapPausedDone && !finished && pausedForScreenshot === null) {
       endPhaseHeapPausedDone = true;
       pausedForScreenshot = 'end-phase-enter';
+      cancelScheduledNativeRaf();
       const pauseNow = realPerfNow();
       screenshotPauseWindows.push({ start: pauseNow, end: null });
       notifyHost({

@@ -4646,7 +4646,7 @@ export function computeBossLungeSnareMult(
   const safeFilMult = Number.isFinite(rawFilMult) ? clamp(rawFilMult, 0.01, 1) : 1;
   const bossAdjFil = 1 - (1 - safeFilMult) * 0.5;
 
-  // [Core Slice K / R62-C2-1 + R68 #1 / R122-1] Active surge body ticks (surgeTicksLeft > 0) floor all 5 slow
+  // [Core Slice K / R62-C2-1 + #89R68 R122-1] Active surge body ticks (surgeTicksLeft > 0) floor all 5 slow
   // channels at BOSS_SURGE_SNARE_FLOOR_MULT (0.90), matching engine.ts computeEffectiveSnareMult &
   // tidebringer.ts computeBossEffectiveSnareMult, while final tick restores unfloored phase.knockbackResist.
   const multSnare =
@@ -26316,7 +26316,6 @@ export class AshtideScene extends Phaser.Scene {
                     0xfbbf24,
                     true,
                   );
-                  let furnaceBackfireActiveCombat = this.countActiveCombatParticles();
                   for (let s = 0; s < 6; s += 1) {
                     const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
                     const spd = 120 + this.nextVisualRand() * 125;
@@ -26333,9 +26332,9 @@ export class AshtideScene extends Phaser.Scene {
                       backwashBurstBright,
                       s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
                       3,
-                      furnaceBackfireActiveCombat,
+                      backwashActiveCombat,
                     );
-                    furnaceBackfireActiveCombat += this.lastSpawnCombatDelta;
+                    backwashActiveCombat += this.lastSpawnCombatDelta;
                   }
                   if (effectiveBackfireShield > 0) {
                     this.setSpatialPanAtX(ev.x);
@@ -28415,7 +28414,7 @@ export class AshtideScene extends Phaser.Scene {
       0x7dd3fc,
       true,
     );
-    let escortBacklashActiveCombat = this.countActiveCombatParticles();
+    let backlashActiveCombat = this.countActiveCombatParticles();
     for (let s = 0; s < 6; s += 1) {
       const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
       const spd = 115 + this.nextVisualRand() * 125;
@@ -28432,9 +28431,9 @@ export class AshtideScene extends Phaser.Scene {
         backlashBright,
         s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
         3,
-        escortBacklashActiveCombat,
+        backlashActiveCombat,
       );
-      escortBacklashActiveCombat += this.lastSpawnCombatDelta;
+      backlashActiveCombat += this.lastSpawnCombatDelta;
     }
     this.considerCustomShake(2.0, Math.PI / 2, 100);
     if (backlashShieldDrop > 0) {
