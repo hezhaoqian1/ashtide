@@ -50713,10 +50713,18 @@ export class AshtideScene extends Phaser.Scene {
       return 0;
     }
     const view = this.ashlingDebutBanner.getViewState();
-    if (view.alpha <= 0.01) {
+    const reducedMotion = this.isReducedMotionActive();
+    const boxY = reducedMotion ? view.plateY - view.slideOffsetY : view.plateY;
+    if (
+      !Number.isFinite(view.alpha) ||
+      view.alpha <= 0.01 ||
+      !Number.isFinite(boxY) ||
+      !Number.isFinite(view.plateHeight) ||
+      view.plateHeight <= 0
+    ) {
       return 0;
     }
-    return Math.max(120, Math.ceil(view.plateY + view.plateHeight));
+    return Math.max(120, Math.ceil(boxY + view.plateHeight));
   }
 
   private hideAshlingDebutLabels(): void {
@@ -50754,7 +50762,16 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const view = this.ashlingDebutBanner.getViewState();
-    if (!view.active || view.alpha <= 0.01) {
+    const reducedMotion = this.isReducedMotionActive();
+    const boxY = reducedMotion ? view.plateY - view.slideOffsetY : view.plateY;
+    const viewRenderable =
+      view.active &&
+      Number.isFinite(view.alpha) &&
+      view.alpha > 0.01 &&
+      Number.isFinite(boxY) &&
+      Number.isFinite(view.plateHeight) &&
+      view.plateHeight > 0;
+    if (!viewRenderable) {
       this.hideAshlingDebutLabels();
       if (this.bannerSuppressedByDebut) {
         if (this.bannerTimerMs > 0) {
@@ -50782,16 +50799,17 @@ export class AshtideScene extends Phaser.Scene {
       WORLD_WIDTH,
       flashVisible,
       flashIntensity,
-      this.isReducedMotionActive(),
+      reducedMotion,
     );
 
     if (this.ashlingDebutTitleLabel && this.ashlingDebutCueLabel) {
+      const clampedAlpha = clamp(view.alpha, 0, 1);
       this.setTextIfChanged(this.ashlingDebutTitleLabel, view.title);
       this.setTextIfChanged(this.ashlingDebutCueLabel, view.cue);
-      this.ashlingDebutTitleLabel.setPosition(70, view.plateY + 14);
-      this.ashlingDebutCueLabel.setPosition(70, view.plateY + 33);
-      this.ashlingDebutTitleLabel.setAlpha(view.alpha);
-      this.ashlingDebutCueLabel.setAlpha(view.alpha);
+      this.ashlingDebutTitleLabel.setPosition(70, boxY + 14);
+      this.ashlingDebutCueLabel.setPosition(70, boxY + 33);
+      this.ashlingDebutTitleLabel.setAlpha(clampedAlpha);
+      this.ashlingDebutCueLabel.setAlpha(clampedAlpha);
       this.ashlingDebutTitleLabel.setVisible(true);
       this.ashlingDebutCueLabel.setVisible(true);
     }
