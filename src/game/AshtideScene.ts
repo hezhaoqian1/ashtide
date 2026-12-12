@@ -333,11 +333,14 @@ import {
   SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ,
   SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
   computeFlareSkitterPounceArcOuterRadius,
+  computeFlareSkitterApproachFuseOuterBottomOffset,
+  computeFlareSkitterApproachRatio,
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
   computeScorchHexerSightPipGeometry,
   computeScorchHexerUnshieldedBelowBarOffset,
   drawBastionEliteShieldCrackOverlay,
+  drawFlareSkitterApproachFuseOverlay,
   drawSurgeEliteRushWakeOverlay,
   fillClippedStyledTriangleWebGL,
   fillStyledConvexPolyFast,
@@ -1865,8 +1868,14 @@ function computeAsherShieldOuterOffsetPx(asher: Asher, r: number): number {
   const pounceOuterOffset = isFlareSkitterPounceActive(asher)
     ? computeFlareSkitterPounceArcOuterRadius(r, hasShield)
     : 0;
+  const approachRatio = computeFlareSkitterApproachRatio(asher);
+  const approachFuseOuterOffset =
+    approachRatio > 0
+      ? computeFlareSkitterApproachFuseOuterBottomOffset(r, approachRatio)
+      : 0;
+  const flareOuterOffset = Math.max(pounceOuterOffset, approachFuseOuterOffset);
   if (!hasShield) {
-    return pounceOuterOffset;
+    return flareOuterOffset;
   }
   let shieldOuterOffset: number;
   if (asher.kind === 'slag-aegis') {
@@ -1885,7 +1894,7 @@ function computeAsherShieldOuterOffsetPx(asher: Asher, r: number): number {
     // Non-boss front shield arc (E6 scorch-hexer-bastion, #3 slag-carapace, #9 ash-warder, #12 kiln-ram, etc.)
     shieldOuterOffset = r * 0.08 + computeNonBossShieldArcRadius(asher.kind, r) + 2.3;
   }
-  return Math.max(shieldOuterOffset, pounceOuterOffset);
+  return Math.max(shieldOuterOffset, flareOuterOffset);
 }
 
 function lerpColor(c1: number, c2: number, t: number): number {
@@ -40216,6 +40225,23 @@ export class AshtideScene extends Phaser.Scene {
           this.isReducedMotionActive(),
         );
       }
+      if (!isWarden && isFlareSkitterLod) {
+        const approachRatio = computeFlareSkitterApproachRatio(asher);
+        if (approachRatio > 0) {
+          drawFlareSkitterApproachFuseOverlay(
+            g,
+            cx,
+            cy,
+            r,
+            approachRatio,
+            flashVisible,
+            asherFlashIntensity,
+            this.visualTimeMs,
+            bodyClip,
+            this.isReducedMotionActive(),
+          );
+        }
+      }
       if (!isWarden && isSurgeEliteRedZoneRushing(asher)) {
         const surgeClip = this.eliteAffixClipScratch;
         surgeClip.minX = overlayClip.minX;
@@ -43215,6 +43241,21 @@ export class AshtideScene extends Phaser.Scene {
         asher.shield > 0,
         this.isReducedMotionActive(),
       );
+      const approachRatio = computeFlareSkitterApproachRatio(asher);
+      if (approachRatio > 0) {
+        drawFlareSkitterApproachFuseOverlay(
+          g,
+          cx,
+          cy,
+          r,
+          approachRatio,
+          flashVisible,
+          asherFlashIntensity,
+          this.visualTimeMs,
+          bodyClip,
+          this.isReducedMotionActive(),
+        );
+      }
     } else if (isSprinter) {
       // Swept inner fuselage diamond (2 triangles, zero earcut, lazy clip-guarded fillStyle)
       fillStyledQuadFast(
