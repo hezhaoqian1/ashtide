@@ -236,6 +236,8 @@ export type CardEffect =
       readonly coldThreshold: number;
       /** Damage multiplier when firing below coldThreshold (> 1). */
       readonly coldDamageMultiplier: number;
+      /** Optional shield-only damage multiplier when firing below coldThreshold (in [1.0, 1.60], default 1.0). */
+      readonly coldShieldDamageMultiplier?: number;
       /** Bonus armor shred added when firing below coldThreshold. */
       readonly coldArmorShredBonus: number;
       /** Heat threshold above which shots suffer the hot-barrel penalty. */

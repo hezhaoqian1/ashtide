@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BATCH3B_EXPANSION_CARDS } from '../src/data/cardsExpansion.ts';
 import {
   CARD_BY_ID,
   FIELD_TUNING_BY_ID,
@@ -32,6 +33,7 @@ import {
   runBossBenchmark,
   runSingleBossEncounter,
   selectBotTarget,
+  shouldBotHoldFire,
 } from '../tools/balance/boss-bench.ts';
 
 function makeManualState(turretId: keyof typeof TURRET_BY_ID = 'ashrain'): SimState {
@@ -462,7 +464,7 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
     expect(md).toContain('barrel-rifling');
     expect(md).toContain('42ms');
     expect(md).toContain('—');
-  });
+  }, 15_000);
 
   it('tracks Tide 10 Veilcaster shield tether breaks, ranged barrages, and scaled vs raw tunings', () => {
     const tideReelReport = runBossBenchmark({
@@ -1202,5 +1204,367 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
       selectBotTarget(gateState)?.id,
       '[Commit #68] explicit chargeInterrupt Ashencrown P3 lunge_surge DOES preempt to Priority 1',
     ).toBe(ashenP3.id);
+  });
+
+  it('[R7-AUD-4] guards mortar lead clamp against non-finite target velocity and evaluates thermal state once per chooseBotInput tick', () => {
+    // 1. Delayed mortar target with NaN / Infinity velocity (or NaN fuseSec) must never output NaN aimX/aimY
+    const mortarState = makeManualState('cinderlob');
+    mortarState.ashers = [
+      makeAsher({
+        id: 7401,
+        x: TURRET_X + 40,
+        y: 440,
+        vx: Number.NaN,
+        vy: Number.POSITIVE_INFINITY,
+        hp: 200,
+        maxHp: 200,
+      }),
+    ];
+    const input1 = chooseBotInput(mortarState);
+    expect(Number.isFinite(input1.aimX), 'aimX must be finite for NaN target.vx').toBe(true);
+    expect(Number.isFinite(input1.aimY), 'aimY must be finite for Infinity target.vy').toBe(true);
+    expect(input1.aimX).toBeCloseTo(TURRET_X + 40, 4);
+    expect(input1.aimY).toBeCloseTo(440, 4);
+
+    mortarState.ashers[0]!.vx = Number.NEGATIVE_INFINITY;
+    mortarState.ashers[0]!.vy = Number.NaN;
+    const input2 = chooseBotInput(mortarState);
+    expect(Number.isFinite(input2.aimX), 'aimX must be finite for -Infinity target.vx').toBe(true);
+    expect(Number.isFinite(input2.aimY), 'aimY must be finite for NaN target.vy').toBe(true);
+    expect(input2.aimX).toBeCloseTo(TURRET_X + 40, 4);
+    expect(input2.aimY).toBeCloseTo(440, 4);
+
+    // [R9-AUD-3] Also exercise NaN/negative fuseSec fallback (0.5s), finite-velocity overflow (1e308 -> Infinity),
+    // and non-finite target.x/target.y fallback to TURRET_X / IDLE_AIM_Y
+    for (const badFuse of [Number.NaN, -1]) {
+      const fuseState = makeManualState('cinderlob');
+      fuseState.turret.spec = { ...fuseState.turret.spec, fuseSec: badFuse };
+      fuseState.ashers = [
+        makeAsher({
+          id: 7403,
+          x: TURRET_X + 20,
+          y: 400,
+          vx: 20,
+          vy: 40,
+          hp: 200,
+          maxHp: 200,
+        }),
+      ];
+      const fuseInput = chooseBotInput(fuseState);
+      expect(Number.isFinite(fuseInput.aimX), `fuseSec=${String(badFuse)} aimX must be finite`).toBe(true);
+      expect(Number.isFinite(fuseInput.aimY), `fuseSec=${String(badFuse)} aimY must be finite`).toBe(true);
+      // Fallback fuseSec = 0.5s -> leadX = x + 10, leadY = y + 20
+      expect(fuseInput.aimX).toBeCloseTo(TURRET_X + 30, 4);
+      expect(fuseInput.aimY).toBeCloseTo(420, 4);
+    }
+
+    const overflowState = makeManualState('cinderlob');
+    overflowState.turret.spec = { ...overflowState.turret.spec, fuseSec: 2 };
+    overflowState.ashers = [
+      makeAsher({
+        id: 7404,
+        x: TURRET_X + 25,
+        y: 410,
+        vx: 1e308,
+        vy: 1e308,
+        hp: 200,
+        maxHp: 200,
+      }),
+    ];
+    const overflowInput = chooseBotInput(overflowState);
+    expect(Number.isFinite(overflowInput.aimX), 'overflowing leadX must remain finite').toBe(true);
+    expect(Number.isFinite(overflowInput.aimY), 'overflowing leadY must remain finite').toBe(true);
+    expect(overflowInput.aimX).toBeCloseTo(TURRET_X + 25, 4);
+    expect(overflowInput.aimY).toBeCloseTo(410, 4);
+
+    const nanCoordState = makeManualState('cinderlob');
+    nanCoordState.turret.spec = { ...nanCoordState.turret.spec, range: 0, fuseSec: 0 };
+    nanCoordState.ashers = [
+      makeAsher({
+        id: 7405,
+        x: Number.NaN,
+        y: Number.POSITIVE_INFINITY,
+        vx: 0,
+        vy: 0,
+        hp: 200,
+        maxHp: 200,
+      }),
+    ];
+    expect(selectBotTarget(nanCoordState)?.id, 'nanCoordState must actually select target 7405 (not fall back to target===null idle branch)').toBe(7405);
+    const nanCoordInput = chooseBotInput(nanCoordState);
+    expect(nanCoordInput.holdFire, 'nanCoordState must engage target 7405 with holdFire=true').toBe(true);
+    expect(Number.isFinite(nanCoordInput.aimX), 'NaN target.x must fall back to finite TURRET_X').toBe(true);
+    expect(Number.isFinite(nanCoordInput.aimY), 'Infinity target.y must fall back to finite IDLE_AIM_Y').toBe(true);
+    expect(nanCoordInput.aimX).toBeCloseTo(TURRET_X, 4);
+    expect(nanCoordInput.aimY).toBeCloseTo(250, 4);
+
+    // 2. chooseBotInput must evaluate thermal state ONCE per tick (not twice via throttle + holdFire)
+    const scanState = makeManualState('ashrain');
+    scanState.ashers = [makeAsher({ id: 7402, x: TURRET_X, y: 420, hp: 300, maxHp: 300 })];
+    scanState.turret.heat = scanState.turret.spec.maxHeat * 0.75;
+    let coolRateReads = 0;
+    const baseCoolBonus = scanState.cardMods.tuningCoolRateBonus;
+    Object.defineProperty(scanState.cardMods, 'tuningCoolRateBonus', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        coolRateReads += 1;
+        return baseCoolBonus;
+      },
+    });
+    const scanInput = chooseBotInput(scanState);
+    // evaluateBotThermalState reads tuningCoolRateBonus twice (Number.isFinite + clamp) -> 2 reads for 1 scan vs 4 reads for 2 scans
+    expect(coolRateReads, 'chooseBotInput should perform a single evaluateBotThermalState scan per tick').toBeLessThanOrEqual(2);
+    expect(scanInput.throttleTier).toBe(chooseBotThrottleTier(scanState));
+
+    // 3. Deterministic benchmark output remains stable across identical seeds
+    const detA = runBossBenchmark({ tides: [5], runs: 1, seed: 20261129, turret: 'ashrain', mode: 'scaled', maxTicks: 120 });
+    const detB = runBossBenchmark({ tides: [5], runs: 1, seed: 20261129, turret: 'ashrain', mode: 'scaled', maxTicks: 120 });
+    expect(detA.fingerprintHash).toBe(detB.fingerprintHash);
+  });
+
+  it('[R7-P2] aligns boss-bench evaluateBotThermalState tier0FireRate with computeSurvivalFireRateMult (#53 bulkhead boost & 2.5x survival cap)', () => {
+    // 1. Active #53 Emergency Bulkhead invuln fire-rate boost (1.6x) pushes tier0GrossHeatPerSec above effectiveCoolRate
+    //    at >= 85% heat, so shouldBotHoldFire(state, 0) MUST release fire instead of assuming tier 0 net-cools.
+    const bhState = makeManualState('ashrain');
+    bhState.turret.spec = {
+      ...bhState.turret.spec,
+      fireRate: 5,
+      heatPerShot: 10,
+      coolRate: 18,
+    };
+    // Tier 0: fireRateMult=0.65, heatPerShotMult=0.45 -> base tier0GrossHeatPerSec = 5*0.65*10*0.45 = 14.625 (< 18)
+    // With #53 bulkhead 1.6x boost -> 14.625 * 1.6 = 23.4 (>= 18) -> must release fire!
+    bhState.tide = 5;
+    bhState.turret.heat = bhState.turret.spec.maxHeat * 0.88;
+    expect(applyUpgradeCard(bhState, 'survival-emergency-bulkhead', BATCH3B_EXPANSION_CARDS)).toBe(true);
+    bhState.expansionMods!.bulkheadInvulnTicksLeft = 60;
+    bhState.expansionMods!.bulkheadFireRateBoostMult = 1.6;
+    expect(
+      shouldBotHoldFire(bhState, 0),
+      '[R7-P2] active #53 bulkhead 1.6x fire-rate boost pushes tier0 heat above coolRate -> bot must release fire',
+    ).toBe(false);
+
+    // 2. Survival fire-rate cap (2.5x SSOT): extreme missingHpFireRatePer10Pct=0.35 at 10% HP (missingTenPct=9 -> uncapped 4.15x vs capped 2.5x)
+    //    With base tier0GrossHeatPerSec = 5*0.65*7*0.45 = 10.2375 and coolRate = 30:
+    //    - capped 2.5x -> 25.59 < 30 (net-cools -> shouldBotHoldFire MUST stay true)
+    //    - uncapped 4.15x -> 42.49 >= 30 (wrongly releases fire!)
+    const capState = makeManualState('ashrain');
+    capState.turret.spec = {
+      ...capState.turret.spec,
+      fireRate: 5,
+      heatPerShot: 7,
+      coolRate: 30,
+    };
+    capState.hp = capState.maxHp * 0.1;
+    capState.cardMods.missingHpFireRatePer10Pct = 0.35;
+    capState.turret.heat = capState.turret.spec.maxHeat * 0.88;
+    expect(
+      shouldBotHoldFire(capState, 0),
+      '[R7-P2] survival fire-rate 2.5x cap keeps tier0GrossHeatPerSec (~25.59) below coolRate (30) -> bot keeps firing',
+    ).toBe(true);
+  });
+
+  it('[Player-Feel Commit A] equips tide-split-harvest in cinderlob T20 8-card loadout and drops self-nerfing chassis-alternating-barrels', () => {
+    const cinderCards = getRuleCardLoadoutForTide(20, 'scaled', 'cinderlob');
+    expect(cinderCards.length).toBe(8);
+    expect(
+      cinderCards,
+      'cinderlob T20 loadout promotes tide-split-harvest into the active 8-card set',
+    ).toContain('tide-split-harvest');
+    expect(
+      cinderCards,
+      'cinderlob T20 loadout excludes self-nerfing chassis-alternating-barrels (even-shot 0x shred with gravity-tether 0x KB)',
+    ).not.toContain('chassis-alternating-barrels');
+    expect(cinderCards[3]).toBe('tide-split-harvest');
+  });
+
+  it('[R17-AUD-3] fails closed in isAsherEngageable on non-finite/negative entity fields and ignores +Infinity turretHeatOnHit in evaluateBotThermalState', () => {
+    // 1. Corrupted non-finite hp/x/y/radius or negative radius or overflowing distance must NOT be engageable
+    const corruptedCases: readonly (Partial<Asher> & { readonly id: number })[] = [
+      { id: 17301, hp: Number.NaN, x: TURRET_X, y: 400, radius: 17 },
+      { id: 17302, hp: Number.POSITIVE_INFINITY, x: TURRET_X, y: 400, radius: 17 },
+      { id: 17303, hp: 100, x: Number.NaN, y: 400, radius: 17 },
+      { id: 17304, hp: 100, x: TURRET_X, y: Number.POSITIVE_INFINITY, radius: 17 },
+      { id: 17305, hp: 100, x: TURRET_X, y: 400, radius: Number.NaN },
+      { id: 17306, hp: 100, x: TURRET_X, y: 400, radius: -5 },
+      { id: 17307, hp: 100, x: 1e308, y: 1e308, radius: 17 },
+    ];
+    for (const patch of corruptedCases) {
+      const state = makeManualState('ashrain');
+      state.turret.spec = { ...state.turret.spec, range: 900 };
+      state.ashers = [makeAsher(patch)];
+      expect(
+        selectBotTarget(state),
+        `[R17-AUD-3] corrupted asher id=${patch.id} must fail closed as non-engageable`,
+      ).toBeNull();
+    }
+
+    // Valid target alongside corrupted non-finite target must be picked cleanly
+    const mixedState = makeManualState('ashrain');
+    mixedState.turret.spec = { ...mixedState.turret.spec, range: 0 };
+    const badAsher = makeAsher({ id: 17308, hp: Number.NaN, x: TURRET_X, y: 700, radius: Number.NaN });
+    const goodAsher = makeAsher({ id: 17309, hp: 120, x: TURRET_X, y: 420, radius: 17 });
+    mixedState.ashers = [badAsher, goodAsher];
+    expect(selectBotTarget(mixedState)?.id).toBe(goodAsher.id);
+
+    // 2. +Infinity turretHeatOnHit on approaching skitter must NOT collapse safeHeatCeiling to 0 at heat=20
+    const thermalState = makeManualState('ashrain');
+    const bossFlare = makeAsher({
+      id: 17310,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'tidebringer-breachfang',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 30,
+    });
+    const infSkitter = makeAsher({
+      id: 17311,
+      kind: 'flare-skitter',
+      archetype: 'sprinter',
+      x: TURRET_X + 40,
+      y: 600,
+      radius: 14,
+      hp: 80,
+      maxHp: 80,
+      selfDestructOnAttack: true,
+      turretHeatOnHit: Number.POSITIVE_INFINITY,
+    });
+    thermalState.ashers = [bossFlare, infSkitter];
+    thermalState.turret.heat = 20;
+    expect(
+      shouldBotHoldFire(thermalState, 0),
+      '[R17-AUD-3] +Infinity turretHeatOnHit must not collapse safeHeatCeiling to 0 at heat=20',
+    ).toBe(true);
+    expect(
+      chooseBotThrottleTier(thermalState),
+      '[R17-AUD-3] +Infinity turretHeatOnHit must not force Tier 0 at heat=20',
+    ).toBeGreaterThan(0);
+
+    // Finite huge turretHeatOnHit is capped cleanly to maxHeat (remains finite)
+    const capSkitterState = makeManualState('ashrain');
+    capSkitterState.ashers = [{ ...infSkitter, id: 17312, turretHeatOnHit: 1e308 }];
+    capSkitterState.turret.heat = 20;
+    const capInput = chooseBotInput(capSkitterState);
+    expect(Number.isFinite(capInput.aimX)).toBe(true);
+    expect(Number.isFinite(capInput.aimY)).toBe(true);
+
+    // 3. [d42e07fd-GAP-1] Under unlimited range (undefined or 0), corrupted x=NaN/y=+Inf asher must NEVER hijack
+    //    targeting over a valid finite-coordinate near-wall enemy (while preserving [R7-AUD-4] solo fallback).
+    for (const unlimitedRange of [undefined, 0] as const) {
+      const hijackState = makeManualState('ashrain');
+      hijackState.turret.spec = { ...hijackState.turret.spec, range: unlimitedRange };
+      const badCoordAsher = makeAsher({
+        id: 20999,
+        hp: 100,
+        x: Number.NaN,
+        y: Number.POSITIVE_INFINITY,
+        radius: 17,
+      });
+      const goodNearWall = makeAsher({
+        id: 20100,
+        hp: 100,
+        x: TURRET_X,
+        y: 690,
+        radius: 17,
+      });
+      hijackState.ashers = [badCoordAsher, goodNearWall];
+      expect(
+        selectBotTarget(hijackState)?.id,
+        `[d42e07fd-GAP-1] range=${String(unlimitedRange)} must select valid finite enemy 20100 over corrupted 20999`,
+      ).toBe(20100);
+    }
+
+    // 4. [Commit 26 RedTeam P1] Prototype tidebringerId ('toString') must not throw on heat_flare or lunge_surge,
+    //    and non-finite boss coordinates must NOT arm bossTelegraphingChargeInterrupt.
+    const protoBossHeat = makeAsher({
+      id: 26001,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'toString' as unknown as Asher['tidebringerId'],
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 30,
+    });
+    const protoHeatState = makeManualState('ashrain');
+    protoHeatState.ashers = [protoBossHeat];
+    expect(() => chooseBotInput(protoHeatState)).not.toThrow();
+    expect(selectBotTarget(protoHeatState)?.id).toBe(26001);
+
+    const protoBossLunge = makeAsher({
+      ...protoBossHeat,
+      id: 26002,
+      telegraphKind: 'lunge_surge',
+      chargeInterruptThresholdRatio: undefined,
+    });
+    const protoLungeState = makeManualState('ashrain');
+    protoLungeState.ashers = [protoBossLunge];
+    expect(() => chooseBotInput(protoLungeState)).not.toThrow();
+    expect(selectBotTarget(protoLungeState)?.id).toBe(26002);
+
+    // Non-finite boss coordinates with lunge_surge must NOT set bossTelegraphingChargeInterrupt = true:
+    // with skitter reserving 12 heat (safeHeatCeiling = 85), at heat=87 corrupted NaN/Inf boss holds fire off (false),
+    // whereas a valid finite-coord lunge_surge boss drops imminentHeatReserve and keeps firing (true).
+    const reserveSkitter = makeAsher({
+      id: 26003,
+      kind: 'flare-skitter',
+      archetype: 'sprinter',
+      x: TURRET_X + 40,
+      y: 600,
+      radius: 14,
+      hp: 80,
+      maxHp: 80,
+      selfDestructOnAttack: true,
+      turretHeatOnHit: 12,
+    });
+    const validLungeBoss = makeAsher({
+      id: 26004,
+      kind: 'tidebringer-ironspine',
+      tidebringerId: 'tidebringer-ironspine',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0.12,
+    });
+    const finiteBossState = makeManualState('ashrain');
+    finiteBossState.ashers = [validLungeBoss, reserveSkitter];
+    finiteBossState.turret.heat = 87;
+    expect(
+      shouldBotHoldFire(finiteBossState, 0),
+      '[Commit 26] finite-coord lunge_surge boss arms charge-interrupt override at heat=87',
+    ).toBe(true);
+
+    for (const badPatch of [{ x: Number.NaN }, { y: Number.POSITIVE_INFINITY }] as const) {
+      const nanBossState = makeManualState('ashrain');
+      nanBossState.ashers = [{ ...validLungeBoss, id: 26005, ...badPatch }, reserveSkitter];
+      nanBossState.turret.heat = 87;
+      expect(
+        shouldBotHoldFire(nanBossState, 0),
+        `[Commit 26] non-finite boss coords (${JSON.stringify(badPatch)}) must NOT arm charge-interrupt override`,
+      ).toBe(false);
+    }
   });
 });

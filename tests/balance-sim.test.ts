@@ -20,6 +20,7 @@ import {
   RICOCHET_SEARCH_SCALE,
   ROAD_TO_WORLD_SCALE,
 } from '../src/sim/constants.ts';
+import { runBossBenchmark } from '../tools/balance/boss-bench.ts';
 import { runDraftAudit } from '../tools/balance/draft-audit.ts';
 import { runPairMatrix } from '../tools/balance/pair-matrix.ts';
 import { createRng, hashString } from '../tools/balance/rng.ts';
@@ -8082,6 +8083,151 @@ describe('Headless balance simulator', () => {
         `[R26-D4] tactical max pickRateWhenOffered (${maxTacCard.cardId}=${(maxTacCard.pickRateWhenOffered * 100).toFixed(2)}%) must be <= 74%`,
       ).toBeLessThanOrEqual(0.74);
     }, 30_000);
+
+    it('[R14-AUD-5] runPairMatrix validates finite baseSeed, skips conflictsWithCardIds pairs, and computes apples-to-apples shared-turret synergyLift/tideSynergyLift', () => {
+      const cardA = findCardByEffectKind('split_projectile'); // ballistics-trifurcate-prism (eligible: ashlance, ridgebreaker)
+      const cardB = findCardByEffectKind('kill_heat_vent'); // chassis-kill-vent
+      const cardGlass = findCardByEffectKind('mutual_fragility_pact'); // tide-glass-bounty (excludes: ridgebreaker)
+
+      // 1) Non-finite baseSeed throws RangeError
+      expect(() =>
+        runPairMatrix({
+          data: { ...DATA, cards: [cardA, cardB] },
+          runsPerCell: 2,
+          baseSeed: Number.NaN,
+          profile: 'tactical',
+        }),
+      ).toThrow(RangeError);
+
+      // 2) conflictsWithCardIds excludes conflicting pair even with distinct exclusiveGroup
+      const conflictingA: UpgradeCardDef = {
+        ...cardA,
+        draftPolicy: {
+          ...cardA.draftPolicy,
+          exclusiveGroup: 'group_alpha',
+          conflictsWithCardIds: [cardB.id],
+        },
+      };
+      const conflictReport = runPairMatrix({
+        data: { ...DATA, cards: [conflictingA, cardB] },
+        runsPerCell: 2,
+        baseSeed: 20261129,
+        profile: 'tactical',
+      });
+      expect(
+        conflictReport.pairs.length,
+        '[R14-AUD-5] runPairMatrix must skip pairs declared incompatible via conflictsWithCardIds',
+      ).toBe(0);
+
+      // 3) Asymmetric turret eligibility: overheat-blast (excludes cinderlob, mawbore) + glass-bounty (excludes ridgebreaker)
+      //    share only [ashrain, ashlance, tidereel] -> synergyLift & tideSynergyLift must compare against each single's shared cells, NOT wider turret averages!
+      const cardOverheat = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!;
+      const asymReport = runPairMatrix({
+        data: { ...DATA, cards: [cardOverheat, cardGlass] },
+        runsPerCell: 4,
+        baseSeed: 20261129,
+        profile: 'tactical',
+      });
+      expect(asymReport.pairs.length).toBe(1);
+      const pairRow = asymReport.pairs[0]!;
+      const singleA = asymReport.singles.find((s) => s.cardIds[0] === cardOverheat.id)!;
+      const singleGlass = asymReport.singles.find((s) => s.cardIds[0] === cardGlass.id)!;
+      const sharedIds = pairRow.byTurret.filter((c) => !c.excluded).map((c) => c.turretId);
+      expect(sharedIds.length).toBeGreaterThan(0);
+      expect(sharedIds.length).toBeLessThan(DATA.turrets.length);
+      const meanOnShared = (row: typeof singleA, field: 'winRate' | 'avgTideReached'): number => {
+        let sum = 0;
+        for (const tid of sharedIds) {
+          sum += row.byTurret.find((c) => c.turretId === tid)![field];
+        }
+        return sum / sharedIds.length;
+      };
+      const expectedWrLift =
+        pairRow.meanWinRate - Math.max(meanOnShared(singleA, 'winRate'), meanOnShared(singleGlass, 'winRate'));
+      const expectedTideLift =
+        pairRow.meanAvgTide -
+        Math.max(meanOnShared(singleA, 'avgTideReached'), meanOnShared(singleGlass, 'avgTideReached'));
+      const naiveTideLift = pairRow.meanAvgTide - Math.max(singleA.meanAvgTide, singleGlass.meanAvgTide);
+      expect(
+        Math.abs(expectedTideLift - naiveTideLift),
+        '[R14-AUD-5] non-vacuous check: shared-turret baseline must actually differ from naive all-turret single mean',
+      ).toBeGreaterThan(1e-6);
+      expect(
+        pairRow.synergyLift,
+        '[R14-AUD-5] synergyLift must compare pair against best single on shared eligible turrets only',
+      ).toBeCloseTo(expectedWrLift, 6);
+      expect(
+        pairRow.tideSynergyLift,
+        '[R14-AUD-5] tideSynergyLift must compare pair against best single on shared eligible turrets only',
+      ).toBeCloseTo(expectedTideLift, 6);
+    });
+
+    it('[R17-AUD-5] validates runBatch baseSeed, simulateRun maxDrafts/maxRuleCardDrafts, and overflow-free wide-span rng.range/rng.int', () => {
+      // 1. runBatch throws RangeError on non-finite baseSeed
+      for (const badSeed of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        expect(() =>
+          runBatch({
+            data: DATA,
+            runs: 1,
+            baseSeed: badSeed,
+            profile: 'tactical',
+            turretFilter: 'ashrain',
+          }),
+        ).toThrow(RangeError);
+      }
+
+      // 2. simulateRun rejects NaN or negative maxDrafts / maxRuleCardDrafts while accepting undefined, >= 0, and +Infinity
+      const oneTideData: GameDataBundle = { ...DATA, tides: [TIDES[0]!] };
+      for (const badLimit of [Number.NaN, -1, Number.NEGATIVE_INFINITY]) {
+        expect(() =>
+          simulateRun({
+            data: oneTideData,
+            turretId: 'ashrain',
+            seed: 1705,
+            maxDrafts: badLimit,
+          }),
+        ).toThrow(RangeError);
+        expect(() =>
+          simulateRun({
+            data: oneTideData,
+            turretId: 'ashrain',
+            seed: 1705,
+            maxRuleCardDrafts: badLimit,
+          }),
+        ).toThrow(RangeError);
+      }
+      for (const validLimit of [undefined, 0, 2, Number.POSITIVE_INFINITY]) {
+        const res = simulateRun({
+          data: oneTideData,
+          turretId: 'ashrain',
+          seed: 1705,
+          maxDrafts: validLimit,
+          maxRuleCardDrafts: validLimit,
+        });
+        expect(res.tideReached).toBeGreaterThanOrEqual(1);
+      }
+
+      // 3. Wide finite spans [-1e308, 1e308] in rng.range and rng.int stay finite and in-bounds
+      const rng = createRng(20261705);
+      for (let i = 0; i < 50; i += 1) {
+        const r = rng.range(-1e308, 1e308);
+        expect(Number.isFinite(r), '[R17-AUD-5] rng.range(-1e308, 1e308) must be finite').toBe(true);
+        expect(r).toBeGreaterThanOrEqual(-1e308);
+        expect(r).toBeLessThan(1e308);
+
+        const n = rng.int(-1e308, 1e308);
+        expect(Number.isFinite(n), '[R17-AUD-5] rng.int(-1e308, 1e308) must be finite').toBe(true);
+        expect(Number.isInteger(n), '[R17-AUD-5] rng.int(-1e308, 1e308) must be an integer').toBe(true);
+        expect(n).toBeGreaterThanOrEqual(-1e308);
+        expect(n).toBeLessThanOrEqual(1e308);
+      }
+
+      // Normal-span RNG draws stay bit-exact
+      const normalA = createRng(20261129);
+      const normalB = createRng(20261129);
+      expect(normalA.range(10, 20)).toBe(normalB.range(10, 20));
+      expect(normalA.int(-50, 50)).toBe(normalB.int(-50, 50));
+    });
   });
 
   describe('[Commit 5K / R28-D6] Live Boss #78C/#79B counterplay parity in headless sim', () => {
@@ -9652,6 +9798,917 @@ describe('Headless balance simulator', () => {
         '[#89A] after telegraph completes, stopRange=0 boss must walk to x=0 and switch to pure melee without firing wall-parked barrages',
       ).toBeLessThan(200);
       expect(res.tideStats[0]!.durationSec).toBeGreaterThan(20);
+    });
+  });
+
+  describe('[Commit 6B / #288 Slice H, #289 #90A, R42-SIM-2, R42-SIM-4] sim.ts parity for #17 maxHealPerTide, Breachfang P3 #90A, #89F/#89H lunge/standoff & geometry', () => {
+    it('[#288 Core Slice H] enforces #17 armor_break_salvage_surge maxHealPerTide realized per-tide heal budget and resets each tide', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const salvageCard = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!;
+      const cappedSalvage: UpgradeCardDef = {
+        ...salvageCard,
+        ruleHook: {
+          ...salvageCard.ruleHook,
+          effects: salvageCard.ruleHook.effects.map((e) =>
+            e.kind === 'armor_break_salvage_surge'
+              ? { ...e, extraArmoredPerTide: 0, hullHealOnBreak: 3, maxHealPerTide: 7, nearbyShieldStripRatio: 0 }
+              : e,
+          ),
+        },
+      };
+      // Spawn 1 shielded carapace at t=0.05s while turret is still at 100/100 HP (must consume 0 realized budget!),
+      // then nibbler hits turret ONCE at t=0.50s (100->80 HP) and dies at t=0.60s; then 4 carapaces break at t=3.0s
+      // (4 * 3 = 12 raw heal capped at +7 on Tide 1; budget resets on Tide 2 -> total hullRepaired === 14, NOT 24 and NOT 8!).
+      const testTurret: TurretDef = {
+        ...ashBase,
+        stats: { ...ashBase.stats, damage: 200, fireRate: 5, heatPerShot: 0, critChance: 0, knockback: 0, range: 1200 },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const fastNibbler: AshlingDef = {
+        ...dartBase,
+        hp: 450,
+        speed: 30000,
+        attackRange: 950,
+        contactDamage: 20,
+        attackCooldownSec: 0.5,
+      };
+      const thinShieldMob: AshlingDef = { ...carapaceBase, hp: 5, shield: 10, shieldDamageReduction: 0, speed: 50, contactDamage: 0 };
+      const mkTide = (n: number) => ({
+        tideNumber: n,
+        label: `第${n}潮·破甲回血上限验真`,
+        phase: 'onboarding' as const,
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [
+          { ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 },
+          { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0.5, intervalSec: 1 },
+          { ashlingId: 'slag-carapace', count: 4, startDelaySec: 3.0, intervalSec: 0.4 },
+        ],
+      });
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? testTurret : t)),
+          cards: UPGRADE_CARDS.map((c) => (c.id === salvageCard.id ? cappedSalvage : c)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'cinder-dart' ? fastNibbler : a.id === 'slag-carapace' ? thinShieldMob : a,
+          ),
+          tides: [mkTide(1), mkTide(2)],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [salvageCard.id],
+        enableDraft: false,
+      });
+      expect(res.won).toBe(true);
+      expect(
+        res.telemetry.hullRepaired,
+        '[#288 Core Slice H] 4 shield breaks/tide * 3 raw heal across 2 tides must be capped at 7+7=14 (not uncapped 24)',
+      ).toBeCloseTo(14, 5);
+    });
+
+    it('[#289 Boss #90A] mirrors Breachfang P3 launchTurretHeatAdd (+heat on lunge launch) and chargeInterrupt counterplayTurretHeatCool + backfireShieldRatio', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const breachfang = TIDEBRINGERS.find((b) => b.id === 'tidebringer-breachfang')!;
+
+      // A. Uninterrupted lunge_surge with launchTurretHeatAdd=40 pushes 70-heat single-shot turret over 100 -> overheats >= 1!
+      const heatProbeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 0.001,
+          fireRate: 0.01, // fires once at t=0 (heat=70), then fireCooldown=100s so ONLY launchTurretHeatAdd can overheat it
+          heatPerShot: 70,
+          coolPerSec: 0.01,
+          overheatLockSec: 1.0,
+          critChance: 0,
+          knockback: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const launchHeatBoss: TidebringerDef = {
+        ...breachfang,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 50000,
+        contactDamage: 500,
+        attackCooldownSec: 50,
+        phases: [
+          {
+            ...breachfang.phases[2]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            speed: 10,
+            stopRange: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'lunge_surge',
+              intervalSec: 1.0,
+              telegraphSec: 0.2,
+              durationSec: 0.5,
+              speedMultiplier: 1.5,
+              surgeKnockbackResist: 0.95,
+              launchTurretHeatAdd: 40,
+            },
+          },
+          { ...breachfang.phases[2]!, phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined },
+          { ...breachfang.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined },
+        ] as const,
+      };
+      const launchRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? heatProbeTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·90A冲锋启动加温验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [launchHeatBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      // With fireRate=0.01, turret only fires once (heat=70, overheats=0 without launchTurretHeatAdd);
+      // launchTurretHeatAdd=40 pushes 70+40=110 >= 100 -> overheats >= 1!
+      expect(
+        launchRes.telemetry.overheats,
+        '[#289 #90A] uninterrupted lunge_surge launchTurretHeatAdd=40 must push 70-heat single-shot turret into overheat',
+      ).toBeGreaterThanOrEqual(1);
+
+      // B. Interrupted lunge_surge with backfireShieldRatio=0.50 shatters 50% maxShield so fewer shots kill Boss
+      const runInterruptShield = (backfireShieldRatio: number) => {
+        const intTurret: TurretDef = {
+          ...ashBase,
+          stats: {
+            ...ashBase.stats,
+            damage: 100,
+            fireRate: 2.0,
+            heatPerShot: 10,
+            coolPerSec: 30,
+            critChance: 0,
+            knockback: 0,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            range: 1200,
+          },
+          hull: { maxHp: 500, tideClearRepair: 0 },
+        };
+        const shieldBoss: TidebringerDef = {
+          ...breachfang,
+          tideNumber: 1,
+          spawnDelaySec: 0,
+          baseHp: 2000,
+          contactDamage: 0,
+          phases: [
+            {
+              ...breachfang.phases[2]!,
+              phaseIndex: 1,
+              hpThresholdRatio: 1.0,
+              transitionStaggerSec: 0,
+              speed: 5,
+              stopRange: 0,
+              shieldGrantRatio: 0.5, // 1000 shield
+              shieldDamageReduction: 0,
+              armorHardness: 0,
+              summon: undefined,
+              pressure: {
+                kind: 'lunge_surge',
+                intervalSec: 0.1,
+                telegraphSec: 1.0,
+                durationSec: 0.5,
+                speedMultiplier: 1.5,
+                surgeKnockbackResist: 0.95,
+              },
+              chargeInterrupt: {
+                damageThresholdRatio: 0.05, // 100 dmg = 1 shot interrupts!
+                staggerSec: 0.5,
+                pushbackRoadUnits: 0,
+                ...(backfireShieldRatio > 0 ? { backfireShieldRatio } : {}),
+                counterplayTurretHeatCool: 7,
+              },
+            },
+            { ...breachfang.phases[2]!, phaseIndex: 2, hpThresholdRatio: 0.1, shieldGrantRatio: 0, armorHardness: 0, summon: undefined, pressure: undefined },
+            { ...breachfang.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.05, shieldGrantRatio: 0, armorHardness: 0, summon: undefined, pressure: undefined },
+          ] as const,
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashrain' ? intTurret : t)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·90A破锋反盾验真',
+                phase: 'onboarding' as const,
+                isEliteTide: true,
+                hpScale: 1,
+                groups: [],
+              },
+            ],
+            tidebringers: [shieldBoss],
+          },
+          turretId: 'ashrain',
+          seed: 1,
+          profile: 'ace',
+          enableDraft: false,
+        });
+      };
+      const noBackfire = runInterruptShield(0);
+      const withBackfire = runInterruptShield(0.5);
+      expect(withBackfire.won).toBe(true);
+      expect(
+        noBackfire.telemetry.shotsFired - withBackfire.telemetry.shotsFired,
+        '[#289 #90A] backfireShieldRatio=0.50 on 1000-shield Boss must save >= 4 shots (500 shield shattered)',
+      ).toBeGreaterThanOrEqual(4);
+
+      // C. Interrupted lunge_surge with counterplayTurretHeatCool=40 cools heat before next shot, preventing novice overheat!
+      const runInterruptCool = (coolAmount: number) => {
+        const coolTurret: TurretDef = {
+          ...ashBase,
+          stats: {
+            ...ashBase.stats,
+            damage: 1000,
+            fireRate: 2.0,
+            heatPerShot: 30,
+            coolPerSec: 0.01,
+            overheatLockSec: 3.0,
+            critChance: 0,
+            knockback: 0,
+            spreadDeg: 0,
+            heatSpreadDeg: 0,
+            range: 1200,
+          },
+          hull: { maxHp: 500, tideClearRepair: 0 },
+        };
+        const coolBoss: TidebringerDef = {
+          ...breachfang,
+          tideNumber: 1,
+          spawnDelaySec: 0,
+          baseHp: 2200, // 5 shots across 3 phases: shot 2 stays in P1 (1200->200) & interrupts lunge; noCool hits 90+16.8=106.8 OVERHEAT on shot 4; withCool(40) finishes at 96.8 < 100!
+          contactDamage: 0,
+          phases: [
+            {
+              ...breachfang.phases[2]!,
+              phaseIndex: 1,
+              hpThresholdRatio: 1.0,
+              transitionStaggerSec: 0,
+              speed: 5,
+              stopRange: 0,
+              shieldGrantRatio: 0,
+              shieldDamageReduction: 0,
+              armorHardness: 0,
+              summon: undefined,
+              pressure: {
+                kind: 'lunge_surge',
+                intervalSec: 0.4, // 0.4 * 0.35 = 0.14s -> telegraph starts AFTER shot 1 (t=0.05), so shot 2 (t=0.55, heat=60) interrupts and cools full -40 -> 20!
+                telegraphSec: 1.0,
+                durationSec: 0.5,
+                speedMultiplier: 1.5,
+                surgeKnockbackResist: 0.95,
+              },
+              chargeInterrupt: {
+                damageThresholdRatio: 0.1, // 220 dmg -> shot 2 interrupts while still in P1!
+                staggerSec: 0.5,
+                pushbackRoadUnits: 0,
+                ...(coolAmount > 0 ? { counterplayTurretHeatCool: coolAmount } : {}),
+              },
+            },
+            { ...breachfang.phases[2]!, phaseIndex: 2, hpThresholdRatio: 0.02, transitionStaggerSec: 0, shieldGrantRatio: 0, armorHardness: 0, summon: undefined, pressure: undefined },
+            { ...breachfang.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.01, transitionStaggerSec: 0, shieldGrantRatio: 0, armorHardness: 0, summon: undefined, pressure: undefined },
+          ] as const,
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashrain' ? coolTurret : t)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·90A破锋泄热验真',
+                phase: 'onboarding' as const,
+                isEliteTide: true,
+                hpScale: 1,
+                groups: [],
+              },
+            ],
+            tidebringers: [coolBoss],
+          },
+          turretId: 'ashrain',
+          seed: 1,
+          profile: 'novice',
+          enableDraft: false,
+        });
+      };
+      const noCool = runInterruptCool(0);
+      const withCool = runInterruptCool(40);
+      expect(noCool.telemetry.overheats).toBeGreaterThanOrEqual(1);
+      expect(
+        withCool.telemetry.overheats,
+        '[#289 #90A] counterplayTurretHeatCool=40 on lunge interrupt must prevent overheat across the 4-shot kill',
+      ).toBe(0);
+    });
+
+    it('[R42-SIM-2 / #89F+#89H] wall-pinned lunge_surge Boss holds melee during brace telegraph and slams wall on completion instead of dead cooldown', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const breachfang = TIDEBRINGERS.find((b) => b.id === 'tidebringer-breachfang')!;
+      const pacifistTurret: TurretDef = {
+        ...ashBase,
+        stats: { ...ashBase.stats, damage: 0.001, fireRate: 0.001, heatPerShot: 0, critChance: 0, knockback: 0 },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const wallLungeBoss: TidebringerDef = {
+        ...breachfang,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 50000,
+        contactDamage: 30,
+        attackCooldownSec: 100,
+        phases: [
+          {
+            ...breachfang.phases[0]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            speed: 750,
+            stopRange: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'lunge_surge',
+              intervalSec: 1.5,
+              telegraphSec: 0.5,
+              durationSec: 1.0,
+              speedMultiplier: 2.0,
+              surgeKnockbackResist: 0.95,
+            },
+          },
+          { ...breachfang.phases[2]!, phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined },
+          { ...breachfang.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined },
+        ] as const,
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? pacifistTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·89F贴墙冲锋撞壁验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [wallLungeBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(res.won).toBe(false);
+      expect(res.tideStats[0]!.durationSec).toBeLessThan(15);
+
+      // B. [Commit 6B R2 P1] Near-wall lunge_surge telegraph completion (knocked back ~3u into (0, surgeStepDist] after melee hit)
+      // must NOT swallow the wall-ram slam for a full attackCooldownSec=100s.
+      const knockTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 0.001,
+          fireRate: 2.0,
+          heatPerShot: 0,
+          critChance: 0,
+          knockback: 25, // pushes kbResist=0.86 Boss by 3.5u inside (0, surgeStepDist=100u]
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 80, tideClearRepair: 0 },
+      };
+      const nearWallLungeBoss: TidebringerDef = {
+        ...wallLungeBoss,
+        phases: [
+          {
+            ...wallLungeBoss.phases[0]!,
+            knockbackResist: 0.86,
+          },
+          wallLungeBoss.phases[1]!,
+          wallLungeBoss.phases[2]!,
+        ] as const,
+      };
+      const nearWallRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? knockTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·近墙冲锋禁吞撞壁验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [nearWallLungeBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(nearWallRes.won).toBe(false);
+      expect(
+        nearWallRes.tideStats[0]!.durationSec,
+        '[Commit 6B R2 P1] near-wall lunge_surge completion within surgeStepDist must slam immediately instead of swallowing for 100s',
+      ).toBeLessThan(12);
+
+      // C. [Commit 6B R2 P1 + #298 R61-C2-1] When a near-wall (0 < x <= surgeStepDist) lunge_surge telegraph finishes
+      // and launchTurretHeatAdd trips #04 overheat_blast knocking Boss off wall:
+      // 1) launchWillReachWall must clear tbSurgeTimer & restore phase kbResist=0 (NOT surgeKnockbackResist=0.95!), so #04 blasts Boss 260u away;
+      // 2) R61-C2-1 must reset armed DT slam cd to attackCooldownSec*0.5 so Boss does not instant-slam upon walking back.
+      const blastCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!;
+      const r61Turret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 0.001,
+          fireRate: 0.095, // fires at t=0 (heat=35) and t=10.55s (heat=70, pushes kbResist=0 Boss from x=0 to x=8u during telegraph!)
+          heatPerShot: 35,
+          coolPerSec: 0.01,
+          overheatLockSec: 10.0,
+          critChance: 0,
+          knockback: 8, // 8u <= surgeStepDist=10u so launchWillReachWall===true while isWallBoss===false!
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 35, tideClearRepair: 0 },
+      };
+      const r61Boss: TidebringerDef = {
+        ...breachfang,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 50000,
+        contactDamage: 40,
+        attackCooldownSec: 100,
+        phases: [
+          {
+            ...breachfang.phases[2]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            speed: 75, // 100 road-u/s -> reaches wall at t=10.0s with initial attackTimer=50s (no pre-launch melee)
+            stopRange: 0,
+            knockbackResist: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'lunge_surge',
+              intervalSec: 30, // 30 * 0.35 opening lead = 10.5s telegraph start at x=0 -> launches at t=11.0s!
+              telegraphSec: 0.5,
+              durationSec: 1.0,
+              speedMultiplier: 2.0, // surgeStepDist = 100 * 2.0 * 0.05 = 10u >= 8u!
+              surgeKnockbackResist: 0.95,
+              launchTurretHeatAdd: 40, // 70+40=110 -> triggers #04 overheat_blast KB knocking Boss off wall!
+            },
+          },
+          { ...breachfang.phases[2]!, phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined },
+          { ...breachfang.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined },
+        ] as const,
+      };
+      const r61Res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? r61Turret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R61-C2-1近墙过热击退重设冷却验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [r61Boss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: [blastCard.id],
+        enableDraft: false,
+      });
+      expect(r61Res.telemetry.shockwaveHits).toBeGreaterThanOrEqual(1);
+      // Without P1 launchWillReachWall + R61-C2-1 reset, Boss stays in surge (kbResist=0.95) and slams 35-HP turret dead at ~11.1s;
+      // with both fixes, #04 blasts Boss 260u away against phase kbResist=0 and resets cd=50s -> survives > 30s!
+      expect(
+        r61Res.tideStats[0]!.durationSec,
+        '[Commit 6B R2 P1 + #298 R61-C2-1] near-wall lunge launch tripping #04 must restore phase kbResist & clear armed DT cd (survive > 30s)',
+      ).toBeGreaterThan(30);
+    });
+
+    it('[R42-SIM-4] #06 tide-blood-surge does not compress Boss spawnDelaySec & #04 overheat_blast includes enemy body radius', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const ironspine = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ironspine')!;
+      const fastTurret: TurretDef = {
+        ...ashBase,
+        stats: { ...ashBase.stats, damage: 10000, fireRate: 5, heatPerShot: 0, critChance: 0, range: 1200 },
+        hull: { maxHp: 100, tideClearRepair: 0 },
+      };
+      const delayedBoss: TidebringerDef = {
+        ...ironspine,
+        tideNumber: 1,
+        spawnDelaySec: 10.0,
+        baseHp: 100,
+        phases: [
+          { ...ironspine.phases[0]!, hpThresholdRatio: 1.0, transitionStaggerSec: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...ironspine.phases[1]!, hpThresholdRatio: 0.5, transitionStaggerSec: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...ironspine.phases[2]!, hpThresholdRatio: 0.2, transitionStaggerSec: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+        ] as const,
+      };
+      const wagerRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? fastTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·催潮赌注禁压缩执潮者延迟',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [delayedBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: ['tide-blood-surge'],
+        enableDraft: false,
+      });
+      expect(wagerRes.tideStats[0]!.durationSec).toBeGreaterThanOrEqual(10.0);
+
+      // B. #04 overheat_blast includes enemy world body radius / 0.75 (slag-carapace worldRadius=20px -> +26.67u reach)
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const blastCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!;
+      const blastEffect = blastCard.ruleHook.effects.find((e) => e.kind === 'overheat_blast')!;
+      const blastRadius = blastEffect.kind === 'overheat_blast' ? blastEffect.radius : 260;
+      // Enemy stops at attackRange = blastRadius + 14 (outside center-only blastRadius, INSIDE blastRadius + 20/0.75 = +26.67!)
+      const edgeCarapace: AshlingDef = {
+        ...carapaceBase,
+        hp: 5000,
+        shield: 0,
+        speed: 30000,
+        attackRange: blastRadius + 14,
+        contactDamage: 0,
+        attackCooldownSec: 100,
+      };
+      const overheatTurret: TurretDef = {
+        ...ashBase,
+        stats: { ...ashBase.stats, damage: 0.001, fireRate: 1.0, heatPerShot: 105, coolPerSec: 10, overheatLockSec: 2.0, critChance: 0, knockback: 0, range: 1200 },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const blastRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? overheatTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'slag-carapace' ? edgeCarapace : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·熔芯体半径验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: [blastCard.id],
+        enableDraft: false,
+      });
+      expect(
+        blastRes.telemetry.shockwaveHits,
+        '[R42-SIM-4] #04 overheat_blast must include slag-carapace body radius (20px/0.75=26.67u) to hit enemy at blastRadius+14',
+      ).toBeGreaterThanOrEqual(1);
+
+      // C. [R42-SIM-4] escort_bulwark aura uses 2D world-px distance (dx*0.75, dy*2.0 <= auraRadius*0.75):
+      // Escort at (dx=0, dy=-60) with auraRadius=100 is 120px > 75px (OUTSIDE aura -> 0% DR -> 1-shot kill before attacking!),
+      // whereas 1D/unscaled road distance hypot(0, 60)=60 <= 100 would falsely grant 90% DR.
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const bulwarkTurret: TurretDef = {
+        ...ashBase,
+        stats: { ...ashBase.stats, damage: 60, fireRate: 5, heatPerShot: 0, critChance: 0, knockback: 0, spreadDeg: 0, heatSpreadDeg: 0, range: 1200 },
+        hull: { maxHp: 50, tideClearRepair: 0 },
+      };
+      const bulwarkEscort: AshlingDef = {
+        ...draggerBase,
+        hp: 50,
+        shield: 0,
+        speed: 0,
+        contactDamage: 100,
+        attackRange: 1050,
+        attackCooldownSec: 0.3,
+      };
+      const bulwarkBoss: TidebringerDef = {
+        ...ironspine,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 50000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ironspine.phases[0]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            speed: 0,
+            stopRange: 1000,
+            shieldGrantRatio: 0,
+            summon: {
+              ashlingId: 'ash-dragger',
+              onEnterCount: 1,
+              periodicCount: 0,
+              intervalSec: 99,
+              maxTotalSummons: 1,
+              flankOffset: 60, // y=-60 -> 120 world px > 75px auraRadius*0.75!
+            },
+            pressure: {
+              kind: 'escort_bulwark',
+              auraRadius: 100,
+              escortDamageReduction: 0.9,
+            },
+          },
+          { ...ironspine.phases[1]!, phaseIndex: 2, hpThresholdRatio: 0.5, summon: undefined, pressure: undefined },
+          { ...ironspine.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, summon: undefined, pressure: undefined },
+        ] as const,
+      };
+      const bulwarkRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? bulwarkTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? bulwarkEscort : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·护幕光环2D像素距验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [bulwarkBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      expect(
+        bulwarkRes.telemetry.hullDamageTaken,
+        '[R42-SIM-4] escort at dy=60 (120 world px > 75px aura) must take full 60 dmg (1-shot before attacking -> 0 hull dmg)',
+      ).toBe(0);
+    });
+
+    it('[Commit 6C / #304 Core Slice J / R46-1] #07 cold_bore_burst qualifies for T20 P3 redline_brinkmanship (+50%) at <= coldThreshold and stays in cold-bore mode', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+      // Shot 1..5 at cold heat (<=28%): 100 * 1.49 (cold) * 1.50 (Law 3) = 223.5 dmg/shot!
+      // With 1000 HP and phase clamps at 780 (0.78) & 560 (0.56):
+      //   WITH #304 Law 3: Shot 1 -> 780 (P2), Shot 2 -> 560 (P3), Shot 3 -> 336.5, Shot 4 -> 113, Shot 5 -> 0 (5 shots!)
+      //   WITHOUT #304 Law 3 (149/shot): Shot 1 -> 851, Shot 2 -> 780 (P2), Shot 3 -> 631, Shot 4 -> 560 (P3), Shot 5..8 -> 0 (8 shots!)
+      const probeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 2.0,
+          heatPerShot: 5,
+          coolPerSec: 25,
+          critChance: 0,
+          armorShred: 1.0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const law3Boss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 1000,
+        contactDamage: 1,
+        attackCooldownSec: 50,
+        phases: [
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+          },
+          { ...ashencrown.phases[2]!, phaseIndex: 2, hpThresholdRatio: 0.78, transitionStaggerSec: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...ashencrown.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.56, transitionStaggerSec: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+        ] as const,
+      };
+      const oneShotRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? probeTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·冷膛首弹三律低温触发验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [law3Boss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [coldBoreCard.id],
+        enableDraft: false,
+      });
+      expect(oneShotRes.won).toBe(true);
+      expect(
+        oneShotRes.telemetry.shotsFired,
+        '[#304 Core Slice J] #07 cold shots under Law 3 must deal 100*1.49*1.50=223.5 (5 shots across 1.0/0.78/0.56 clamps, not 8)',
+      ).toBe(5);
+      expect(oneShotRes.telemetry.coldBoreShots).toBe(5);
+
+      // B. Sustained fight under Law 3: ace AI must stay in cold-bore cycling instead of climbing to Redline (which eats 0.73x penalty)
+      const longBoss: TidebringerDef = {
+        ...law3Boss,
+        baseHp: 3000,
+      };
+      const sustainTurret: TurretDef = {
+        ...probeTurret,
+        stats: { ...probeTurret.stats, damage: 100, fireRate: 2.0, heatPerShot: 14, coolPerSec: 25 },
+      };
+      const sustainRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? sustainTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·冷膛首弹三律保冷循环验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [longBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [coldBoreCard.id],
+        enableDraft: false,
+      });
+      expect(sustainRes.won).toBe(true);
+      const coldFrac = sustainRes.telemetry.coldBoreShots / Math.max(1, sustainRes.telemetry.shotsFired);
+      expect(
+        coldFrac,
+        '[#304 Core Slice J] ace AI holding #07 under Law 3 must stay in cold-bore cycling (>= 80% cold shots, not abandoning to Redline)',
+      ).toBeGreaterThanOrEqual(0.8);
+    });
+
+    it('[Commit 6D / R47-SYS-2 + R47-5] sim.ts honors optional #07 coldShieldDamageMultiplier (shield-only boost) & boss-bench resolves Endless T25 Tidebringer', () => {
+      // A. [R47-SYS-2] Optional coldShieldDamageMultiplier boosts cold-window shield damage without inflating unshielded HP damage
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+      const probeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 2.0,
+          heatPerShot: 5,
+          coolPerSec: 30,
+          critChance: 0,
+          armorShred: 1.0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      // Shielded target (shield=200, DR=0, hp=1):
+      // Base cold shot = 149 dmg -> needs 2 shots to break 200 shield.
+      // With coldShieldDamageMultiplier=1.40 -> shield dmg = 149 * 1.40 = 208.6 > 200 -> breaks shield + kills 1-HP mob in 1 shot!
+      const shieldMob: AshlingDef = {
+        ...carapaceBase,
+        hp: 1,
+        shield: 200,
+        shieldDamageReduction: 0,
+        speed: 10,
+        contactDamage: 0,
+      };
+      // Unshielded target (shield=0, hp=200): even with coldShieldDamageMultiplier=1.40, raw HP dmg stays 149 -> still needs 2 shots!
+      const hpMob: AshlingDef = {
+        ...carapaceBase,
+        hp: 200,
+        shield: 0,
+        shieldDamageReduction: 0,
+        speed: 10,
+        contactDamage: 0,
+      };
+      const boostedColdCard: UpgradeCardDef = {
+        ...coldBoreCard,
+        ruleHook: {
+          ...coldBoreCard.ruleHook,
+          effects: coldBoreCard.ruleHook.effects.map((e) =>
+            e.kind === 'cold_bore_burst' ? { ...e, coldShieldDamageMultiplier: 1.4 } : e,
+          ),
+        },
+      };
+      const runShieldProbe = (mob: AshlingDef, card: UpgradeCardDef) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashrain' ? probeTurret : t)),
+            cards: UPGRADE_CARDS.map((c) => (c.id === coldBoreCard.id ? card : c)),
+            ashlings: ASHLINGS.map((a) => (a.id === 'slag-carapace' ? mob : a)),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·冷膛破盾乘数验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: [coldBoreCard.id],
+          enableDraft: false,
+        });
+      const baseShieldRun = runShieldProbe(shieldMob, coldBoreCard);
+      const boostShieldRun = runShieldProbe(shieldMob, boostedColdCard);
+      const boostHpRun = runShieldProbe(hpMob, boostedColdCard);
+      expect(baseShieldRun.telemetry.shotsFired).toBe(2);
+      expect(
+        boostShieldRun.telemetry.shotsFired,
+        '[R47-SYS-2] coldShieldDamageMultiplier=1.40 must shatter 200 shield + kill 1-HP mob in 1 shot (149*1.4=208.6 > 200)',
+      ).toBe(1);
+      expect(
+        boostHpRun.telemetry.shotsFired,
+        '[R47-SYS-2] coldShieldDamageMultiplier must NOT inflate unshielded HP damage (149 < 200 -> still 2 shots)',
+      ).toBe(2);
+
+      // B. [R47-5] boss-bench resolves Endless T25 Tidebringer via resolveTidebringerForTide (canonical, not fallback warden)
+      const endlessReport = runBossBenchmark({
+        tides: [25],
+        runs: 1,
+        seed: 20261129,
+        turret: 'ashrain',
+        mode: 'scaled',
+        maxTicks: 10,
+      });
+      expect(endlessReport.byTide[0]!.bossId).toBe('tidebringer-ironspine');
+      expect(
+        endlessReport.byTide[0]!.isCanonicalTidebringer,
+        '[R47-5] Endless Tide 25 must resolve canonical tidebringer-ironspine via resolveTidebringerForTide',
+      ).toBe(true);
     });
   });
 });

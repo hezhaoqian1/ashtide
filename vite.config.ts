@@ -1,20 +1,527 @@
-import { defineConfig } from 'vite';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defineConfig, type HtmlTagDescriptor, type Plugin, type UserConfig } from 'vite';
+import { minifyInlineClassicScriptsInHtml } from './tools/release/html-minify.ts';
+import {
+  readEnvCaseAware,
+  resolveBuildIdentity,
+  type BuildIdentity,
+} from './tools/release/version.ts';
 
-const parsedPort = Number(process.env.PORT ?? 16782);
-const port =
-  Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
-    ? parsedPort
-    : 16782;
+export const DEFAULT_SERVER_PORT = 16782;
+export const DEFAULT_BASE_PATH = './';
+export const DEFAULT_PHASER_MODE = 'slim' as const;
+export type PhaserBuildMode = 'slim' | 'full';
+export const CONFIG_ROOT = dirname(fileURLToPath(import.meta.url));
+export const PHASER_SLIM_ENTRY = resolve(CONFIG_ROOT, 'tools/release/phaser-slim.js');
+export const PHASER_SLIM_PIPELINE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-pipeline-manager.cjs',
+);
+export const PHASER_SLIM_FX_STUB = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-fx-stub.cjs',
+);
+export const PHASER_SLIM_TEXTURE_PARSERS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-texture-parsers.cjs',
+);
+export const PHASER_SLIM_DYNAMIC_TEXTURE_STUB = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-dynamic-texture-stub.cjs',
+);
+export const PHASER_SLIM_GENERATE_TEXTURE_STUB = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-generate-texture-stub.cjs',
+);
+export const PHASER_SLIM_ANIMATION_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-animation-manager.cjs',
+);
+export const PHASER_SLIM_MATH = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-math.cjs',
+);
+export const PHASER_SLIM_CAMERA_EFFECTS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-camera-effects.cjs',
+);
+export const PHASER_SLIM_MATRIX4 = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-matrix4.cjs',
+);
+export const PHASER_SLIM_DEVICE_VIDEO = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-device-video.cjs',
+);
+export const PHASER_SLIM_DEVICE_AUDIO = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-device-audio.cjs',
+);
+export const PHASER_SLIM_DEBUG_HEADER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-debug-header.cjs',
+);
+export const PHASER_SLIM_COMPONENTS_INDEX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-components-index.cjs',
+);
+export const PHASER_SLIM_MASK = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-mask.cjs',
+);
+export const PHASER_SLIM_ARRAY_UTILS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-array-utils.cjs',
+);
+export const PHASER_SLIM_DATA_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-data-manager.cjs',
+);
+export const PHASER_SLIM_CACHE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-cache-manager.cjs',
+);
+export const PHASER_SLIM_KEY_COMBO = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-key-combo.cjs',
+);
+export const PHASER_SLIM_SNAPSHOT_STUB = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-snapshot-stub.cjs',
+);
+export const PHASER_SLIM_GEOM_CIRCLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-geom-circle.cjs',
+);
+export const PHASER_SLIM_GEOM_ELLIPSE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-geom-ellipse.cjs',
+);
+export const PHASER_SLIM_GEOM_TRIANGLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-geom-triangle.cjs',
+);
+export const PHASER_SLIM_GEOM_RECTANGLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-geom-rectangle.cjs',
+);
+export const PHASER_SLIM_COLOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-color.cjs',
+);
+export const PHASER_SLIM_VALUE_TO_COLOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-value-to-color.cjs',
+);
+export const PHASER_SLIM_POST_PIPELINE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-post-pipeline.cjs',
+);
+export const PHASER_SLIM_MAP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-map.cjs',
+);
+const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
+const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
-export default defineConfig({
-  server: {
-    host: '127.0.0.1',
-    port,
-    strictPort: true,
-  },
-  preview: {
-    host: '127.0.0.1',
-    port,
-    strictPort: true,
-  },
+export const PHASER_SLIM_DEFINES: Readonly<Record<string, string>> = Object.freeze({
+  'typeof CANVAS_RENDERER': 'true',
+  'typeof WEBGL_RENDERER': 'true',
+  'typeof WEBGL_DEBUG': 'false',
+  'typeof EXPERIMENTAL': 'false',
+  'typeof PLUGIN_3D': 'false',
+  'typeof PLUGIN_CAMERA3D': 'false',
+  'typeof PLUGIN_FBINSTANT': 'false',
+  'typeof FEATURE_SOUND': 'false',
 });
+
+export interface CreateAshtideViteConfigOptions {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly projectRoot?: string;
+  readonly identity?: BuildIdentity;
+}
+
+export function resolveServerPort(rawPort: string | number | undefined): number {
+  if (typeof rawPort === 'number') {
+    return Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535
+      ? rawPort
+      : DEFAULT_SERVER_PORT;
+  }
+  if (typeof rawPort !== 'string') {
+    return DEFAULT_SERVER_PORT;
+  }
+  const trimmed = rawPort.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return DEFAULT_SERVER_PORT;
+  }
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535
+    ? parsed
+    : DEFAULT_SERVER_PORT;
+}
+
+export function resolveBasePath(rawBase: string | undefined): string {
+  if (typeof rawBase !== 'string') {
+    return DEFAULT_BASE_PATH;
+  }
+  const trimmed = rawBase.trim();
+  if (trimmed.length === 0) {
+    return DEFAULT_BASE_PATH;
+  }
+  if (UNSAFE_BASE_PATH_REGEX.test(trimmed)) {
+    throw new Error(
+      `Invalid ASHTIDE_BASE "${rawBase}": must not contain quotes, angle brackets, backslashes, or control characters`,
+    );
+  }
+  return trimmed;
+}
+
+export function resolvePhaserMode(rawMode: string | undefined): PhaserBuildMode {
+  if (typeof rawMode !== 'string') {
+    return DEFAULT_PHASER_MODE;
+  }
+  const normalized = rawMode.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return DEFAULT_PHASER_MODE;
+  }
+  if (normalized === 'slim' || normalized === 'full') {
+    return normalized;
+  }
+  throw new Error(
+    `Invalid ASHTIDE_PHASER_MODE "${rawMode}": expected "slim" or "full"`,
+  );
+}
+
+function escapeHtmlAttrValue(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export interface AshtideRuntimeBuildInfo {
+  readonly version: string;
+  readonly packageVersion: string;
+  readonly commit: string;
+  readonly shortCommit: string;
+  readonly branch: string;
+  readonly dirty: boolean;
+  readonly buildEpoch: string;
+}
+
+export function createBuildMetaTags(identity: BuildIdentity): HtmlTagDescriptor[] {
+  return [
+    {
+      tag: 'meta',
+      attrs: { name: 'ashtide-version', content: escapeHtmlAttrValue(identity.versionTag) },
+      injectTo: 'head',
+    },
+    {
+      tag: 'meta',
+      attrs: { name: 'ashtide-commit', content: escapeHtmlAttrValue(identity.git.shortSha) },
+      injectTo: 'head',
+    },
+    {
+      tag: 'meta',
+      attrs: { name: 'ashtide-build-epoch', content: escapeHtmlAttrValue(identity.buildDateIso) },
+      injectTo: 'head',
+    },
+  ];
+}
+
+function serializeSafeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function createRuntimeBuildInfo(identity: BuildIdentity): AshtideRuntimeBuildInfo {
+  return {
+    version: identity.versionTag,
+    packageVersion: identity.packageVersion,
+    commit: identity.git.commitSha,
+    shortCommit: identity.git.shortSha,
+    branch: identity.git.branch,
+    dirty: identity.git.dirty,
+    buildEpoch: identity.buildDateIso,
+  };
+}
+
+export function createBuildRuntimeScriptTag(identity: BuildIdentity): HtmlTagDescriptor {
+  const payload = serializeSafeInlineJson(createRuntimeBuildInfo(identity));
+  return {
+    tag: 'script',
+    children: `Object.defineProperty(window,"__ASHTIDE_BUILD__",{value:Object.freeze(${payload}),writable:false,configurable:false,enumerable:true});`,
+    injectTo: 'head',
+  };
+}
+
+export function createBuildMetaPlugin(identity: BuildIdentity): Plugin {
+  return {
+    name: 'ashtide-build-meta',
+    transformIndexHtml(): HtmlTagDescriptor[] {
+      return [...createBuildMetaTags(identity), createBuildRuntimeScriptTag(identity)];
+    },
+  };
+}
+
+export function createHtmlInlineScriptMinifyPlugin(): Plugin {
+  return {
+    name: 'ashtide-html-inline-minify',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html: string): string {
+        return minifyInlineClassicScriptsInHtml(html);
+      },
+    },
+  };
+}
+
+function normalizePosixModulePath(rawPath: string): string {
+  return rawPath.replace(/\\/g, '/').split('?', 1)[0] ?? '';
+}
+
+function normalizePosixSubpath(rawPath: string): string {
+  const parts = rawPath.split('/');
+  const stack: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const seg = parts[i]!;
+    if (seg === '' || seg === '.') {
+      continue;
+    }
+    if (seg === '..') {
+      if (stack.length === 0 || stack[stack.length - 1] === '..') {
+        stack.push('..');
+      } else {
+        stack.pop();
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+  return stack.join('/');
+}
+
+function getPosixDirname(subpath: string): string {
+  const lastSlash = subpath.lastIndexOf('/');
+  return lastSlash < 0 ? '' : subpath.slice(0, lastSlash);
+}
+
+export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROOT): Plugin {
+  const resolveSlimTarget = (relPath: string): string =>
+    normalizePosixModulePath(resolve(projectRoot, relPath));
+  const slimToolsDirPrefix = `${normalizePosixModulePath(resolve(projectRoot, 'tools/release'))}/`;
+  const slimToolsDirPrefixLower = slimToolsDirPrefix.toLowerCase();
+  const isWin32 = process.platform === 'win32';
+  const SLIM_RELATIVE_CJS_RE = /^\.\/phaser-slim-[a-z0-9-]+\.cjs$/;
+
+  const slimPipelineManager = resolveSlimTarget('tools/release/phaser-slim-pipeline-manager.cjs');
+  const slimFxStub = resolveSlimTarget('tools/release/phaser-slim-fx-stub.cjs');
+  const slimTextureParsers = resolveSlimTarget('tools/release/phaser-slim-texture-parsers.cjs');
+  const slimDynamicTextureStub = resolveSlimTarget('tools/release/phaser-slim-dynamic-texture-stub.cjs');
+  const slimGenerateTextureStub = resolveSlimTarget('tools/release/phaser-slim-generate-texture-stub.cjs');
+  const slimAnimationManager = resolveSlimTarget('tools/release/phaser-slim-animation-manager.cjs');
+  const slimMath = resolveSlimTarget('tools/release/phaser-slim-math.cjs');
+  const slimCameraEffects = resolveSlimTarget('tools/release/phaser-slim-camera-effects.cjs');
+  const slimMatrix4 = resolveSlimTarget('tools/release/phaser-slim-matrix4.cjs');
+  const slimDeviceVideo = resolveSlimTarget('tools/release/phaser-slim-device-video.cjs');
+  const slimDeviceAudio = resolveSlimTarget('tools/release/phaser-slim-device-audio.cjs');
+  const slimDebugHeader = resolveSlimTarget('tools/release/phaser-slim-debug-header.cjs');
+  const slimComponentsIndex = resolveSlimTarget('tools/release/phaser-slim-components-index.cjs');
+  const slimMask = resolveSlimTarget('tools/release/phaser-slim-mask.cjs');
+  const slimArrayUtils = resolveSlimTarget('tools/release/phaser-slim-array-utils.cjs');
+  const slimDataManager = resolveSlimTarget('tools/release/phaser-slim-data-manager.cjs');
+  const slimCacheManager = resolveSlimTarget('tools/release/phaser-slim-cache-manager.cjs');
+  const slimKeyCombo = resolveSlimTarget('tools/release/phaser-slim-key-combo.cjs');
+  const slimSnapshotStub = resolveSlimTarget('tools/release/phaser-slim-snapshot-stub.cjs');
+  const slimGeomCircle = resolveSlimTarget('tools/release/phaser-slim-geom-circle.cjs');
+  const slimGeomEllipse = resolveSlimTarget('tools/release/phaser-slim-geom-ellipse.cjs');
+  const slimGeomTriangle = resolveSlimTarget('tools/release/phaser-slim-geom-triangle.cjs');
+  const slimGeomRectangle = resolveSlimTarget('tools/release/phaser-slim-geom-rectangle.cjs');
+  const slimColor = resolveSlimTarget('tools/release/phaser-slim-color.cjs');
+  const slimValueToColor = resolveSlimTarget('tools/release/phaser-slim-value-to-color.cjs');
+  const slimPostPipeline = resolveSlimTarget('tools/release/phaser-slim-post-pipeline.cjs');
+  const slimMap = resolveSlimTarget('tools/release/phaser-slim-map.cjs');
+
+  const slimTargetMap = new Map<string, string>([
+    ['renderer/webgl/PipelineManager.js', slimPipelineManager],
+    ['gameobjects/components/FX.js', slimFxStub],
+    ['textures/parsers/index.js', slimTextureParsers],
+    ['textures/DynamicTexture.js', slimDynamicTextureStub],
+    ['create/GenerateTexture.js', slimGenerateTextureStub],
+    ['animations/AnimationManager.js', slimAnimationManager],
+    ['math/index.js', slimMath],
+    ['cameras/2d/effects/index.js', slimCameraEffects],
+    ['math/Matrix4.js', slimMatrix4],
+    ['device/Video.js', slimDeviceVideo],
+    ['device/Audio.js', slimDeviceAudio],
+    ['core/DebugHeader.js', slimDebugHeader],
+    ['gameobjects/components/index.js', slimComponentsIndex],
+    ['gameobjects/components/Mask.js', slimMask],
+    ['utils/array/index.js', slimArrayUtils],
+    ['data/DataManager.js', slimDataManager],
+    ['cache/CacheManager.js', slimCacheManager],
+    ['input/keyboard/combo/KeyCombo.js', slimKeyCombo],
+    ['renderer/snapshot/WebGLSnapshot.js', slimSnapshotStub],
+    ['renderer/snapshot/CanvasSnapshot.js', slimSnapshotStub],
+    ['geom/circle/Circle.js', slimGeomCircle],
+    ['geom/circle/Contains.js', slimGeomCircle],
+    ['geom/ellipse/Ellipse.js', slimGeomEllipse],
+    ['geom/ellipse/Contains.js', slimGeomEllipse],
+    ['geom/triangle/Triangle.js', slimGeomTriangle],
+    ['geom/triangle/Contains.js', slimGeomTriangle],
+    ['geom/rectangle/Rectangle.js', slimGeomRectangle],
+    ['display/color/Color.js', slimColor],
+    ['display/color/ValueToColor.js', slimValueToColor],
+    ['gameobjects/components/PostPipeline.js', slimPostPipeline],
+    ['structs/Map.js', slimMap],
+  ]);
+
+  function lookupSlimTarget(rawSubpath: string): string | null {
+    const normalized = normalizePosixSubpath(rawSubpath);
+    if (normalized === '..' || normalized.startsWith('../')) {
+      return null;
+    }
+    return (
+      slimTargetMap.get(normalized) ??
+      slimTargetMap.get(`${normalized}.js`) ??
+      slimTargetMap.get(normalized ? `${normalized}/index.js` : 'index.js') ??
+      null
+    );
+  }
+
+  return {
+    name: 'ashtide-phaser-slim-internals',
+    enforce: 'pre',
+    async resolveId(source, importer) {
+      if (!importer) {
+        return null;
+      }
+      const normalizedImporter = normalizePosixModulePath(importer);
+      const normalizedSource = normalizePosixModulePath(source);
+      // Keep slim-to-slim relative requires (e.g. ./phaser-slim-color.cjs) in exact POSIX ID parity
+      // across both production `vite build` and Windows dev `optimizeDeps` Rolldown passes.
+      const inSlimToolsDir = isWin32
+        ? normalizedImporter.toLowerCase().startsWith(slimToolsDirPrefixLower)
+        : normalizedImporter.startsWith(slimToolsDirPrefix);
+      if (inSlimToolsDir && SLIM_RELATIVE_CJS_RE.test(normalizedSource)) {
+        return resolveSlimTarget(`tools/release/${normalizedSource.slice(2)}`);
+      }
+      const markerIdx = normalizedImporter.lastIndexOf(PHASER_SRC_MARKER);
+      if (markerIdx < 0) {
+        return null;
+      }
+      if (normalizedSource.startsWith('.')) {
+        const importerSubpath = normalizedImporter.slice(markerIdx + PHASER_SRC_MARKER.length);
+        const importerDir = getPosixDirname(importerSubpath);
+        const joined = importerDir ? `${importerDir}/${normalizedSource}` : normalizedSource;
+        return lookupSlimTarget(joined);
+      }
+      if (normalizedSource.startsWith('phaser/src/')) {
+        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
+      }
+      return null;
+    },
+  };
+}
+
+export function createAshtideViteConfig(
+  options: CreateAshtideViteConfigOptions = {},
+): UserConfig {
+  const env = options.env ?? process.env;
+  const projectRoot = options.projectRoot ?? CONFIG_ROOT;
+  const base = resolveBasePath(readEnvCaseAware(env, 'ASHTIDE_BASE'));
+  const port = resolveServerPort(readEnvCaseAware(env, 'PORT'));
+  const phaserMode = resolvePhaserMode(readEnvCaseAware(env, 'ASHTIDE_PHASER_MODE'));
+  const identity = options.identity ?? resolveBuildIdentity(projectRoot, { env });
+
+  const slimEntry = resolve(projectRoot, 'tools/release/phaser-slim.js');
+  const slimConfig: Pick<UserConfig, 'resolve' | 'define' | 'optimizeDeps'> =
+    phaserMode === 'slim'
+      ? {
+          resolve: {
+            alias: [{ find: /^phaser$/, replacement: slimEntry }],
+          },
+          define: { ...PHASER_SLIM_DEFINES },
+          optimizeDeps: {
+            rolldownOptions: {
+              plugins: [createPhaserSlimInternalsPlugin(projectRoot)],
+              transform: {
+                define: { ...PHASER_SLIM_DEFINES },
+              },
+            },
+          },
+        }
+      : {};
+  const plugins: Plugin[] =
+    phaserMode === 'slim'
+      ? [
+          createBuildMetaPlugin(identity),
+          createHtmlInlineScriptMinifyPlugin(),
+          createPhaserSlimInternalsPlugin(projectRoot),
+        ]
+      : [createBuildMetaPlugin(identity), createHtmlInlineScriptMinifyPlugin()];
+
+  return {
+    base,
+    ...slimConfig,
+    plugins,
+    build: {
+      outDir: 'dist',
+      target: 'es2022',
+      sourcemap: false,
+      assetsInlineLimit: 0,
+      reportCompressedSize: true,
+      // Slim Phaser Round-4A Batch 2 (WebGL+Canvas2D; unused FX/Utility pipelines, atlas parsers,
+      // DynamicTexture, GenerateTexture, AnimationManager, math 3D/easing, Camera2D effects,
+      // Matrix4/Vector3 3D, Device Video/Audio/DebugHeader, PathFollower/Texture, Mask,
+      // Utils.Array matrix/unused helpers, DataManager, CacheManager, KeyCombo, Snapshot &
+      // Geom Circle/Ellipse/Triangle pruned) is ~355 kB while main game chunks (AshtideScene
+      // ~846 kB, game-sim ~781 kB) sit well below 1024 kB; 1024 kB keeps zero warnings on healthy
+      // 4-chunk builds while still warning if full stock Phaser (~1.19 MB) or collapsed chunks leak back.
+      chunkSizeWarningLimit: 1024,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'phaser-engine',
+                test: /[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim(?:-[a-z0-9-]+)?\.(?:js|cjs)(?:$|\?))/,
+                priority: 30,
+              },
+              {
+                name: 'game-sim',
+                test: /[\\/]src[\\/](?:sim|data|meta|audio)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'game-render',
+                test: /[\\/]src[\\/]render[\\/]/,
+                priority: 10,
+              },
+            ],
+          },
+        },
+      },
+    },
+    server: {
+      host: '127.0.0.1',
+      port,
+      strictPort: true,
+    },
+    preview: {
+      host: '127.0.0.1',
+      port,
+      strictPort: true,
+    },
+  };
+}
+
+export default defineConfig(() => createAshtideViteConfig());

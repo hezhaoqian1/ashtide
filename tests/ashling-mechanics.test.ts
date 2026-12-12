@@ -25,6 +25,17 @@ import {
   type TurretHitEvent,
   type TurretSpec,
 } from '../src/sim/index.ts';
+import {
+  applyEliteAffixToSpec,
+  computeAshlingEffectiveHardness,
+  computeScorchHexerChargeRatio,
+  isHeatRangedChargingBraced,
+} from '../src/sim/ashlings.ts';
+import {
+  hasTidebringerRuleOverride,
+  resolveTidebringerPhaseSummon,
+  spawnAsherFromSpec,
+} from '../src/sim/tide.ts';
 
 const SLAG_AEGIS_DEF: SimAshlingDef = {
   id: 'slag-aegis',
@@ -638,5 +649,264 @@ describe('Mainline 1: 6->12 Ashling core sim mechanics', () => {
     expect(hashSimState(probe)).not.toBe(baseHash);
     target.enrage = prevEnrage;
     expect(hashSimState(probe)).toBe(baseHash);
+  });
+
+  it('[R16-AUD-2] computeAshlingEffectiveHardness sanitizes non-finite armor/shield and clamps base callback output to [0, 1]', () => {
+    const realisticComputeBaseHardness = (armor: number, shield: number): number => {
+      const armorH = armor > 0 ? armor / (armor + 40) : 0;
+      const shieldH = shield > 0 ? 0.5 : 0;
+      return 1 - (1 - armorH) * (1 - shieldH);
+    };
+
+    // Infinity armor on shield-broken slag-aegis must NOT yield NaN or overwrite unshieldedHardness=0.15 to 1.0
+    const brokenAegisInfArmor = computeAshlingEffectiveHardness(
+      {
+        kind: 'slag-aegis',
+        tidebringerId: undefined,
+        hardness: 0.95,
+        baseHardness: 0.95,
+        unshieldedHardness: 0.15,
+        armor: Number.POSITIVE_INFINITY,
+        shield: 0,
+        maxShield: 190,
+      },
+      realisticComputeBaseHardness,
+    );
+    expect(Number.isFinite(brokenAegisInfArmor)).toBe(true);
+    expect(brokenAegisInfArmor).toBeCloseTo(0.15, 6);
+
+    // Infinity armor / NaN shield on standard unit with baseHardness=0.6 must NOT yield NaN
+    const infArmorStandard = computeAshlingEffectiveHardness(
+      {
+        kind: 'ash-dragger',
+        tidebringerId: undefined,
+        hardness: 0.6,
+        baseHardness: 0.6,
+        unshieldedHardness: undefined,
+        armor: Number.POSITIVE_INFINITY,
+        shield: Number.POSITIVE_INFINITY,
+        maxShield: 0,
+      },
+      realisticComputeBaseHardness,
+    );
+    expect(Number.isFinite(infArmorStandard)).toBe(true);
+    expect(infArmorStandard).toBeCloseTo(0.45, 6);
+
+    // NaN / out-of-range outputs from computeBaseHardness are clamped to [0, 1] on both return paths
+    const nanOnUnshielded = computeAshlingEffectiveHardness(
+      {
+        kind: 'slag-aegis',
+        tidebringerId: undefined,
+        hardness: 0.95,
+        baseHardness: 0.95,
+        unshieldedHardness: 0.15,
+        armor: 10,
+        shield: 0,
+        maxShield: 190,
+      },
+      () => Number.NaN,
+    );
+    expect(nanOnUnshielded).toBeCloseTo(0.15, 6);
+
+    const overOneOnMain = computeAshlingEffectiveHardness(
+      {
+        kind: 'ash-dragger',
+        tidebringerId: undefined,
+        hardness: 0.2,
+        baseHardness: undefined,
+        unshieldedHardness: undefined,
+        armor: 10,
+        shield: 0,
+        maxShield: 0,
+      },
+      () => 4.2,
+    );
+    expect(overOneOnMain).toBe(1);
+
+    const negOnMain = computeAshlingEffectiveHardness(
+      {
+        kind: 'ash-dragger',
+        tidebringerId: undefined,
+        hardness: 0.2,
+        baseHardness: undefined,
+        unshieldedHardness: undefined,
+        armor: -5,
+        shield: -10,
+        maxShield: 0,
+      },
+      () => -0.5,
+    );
+    expect(negOnMain).toBe(0);
+  });
+
+  it('[R16-AUD-3] applyEliteAffixToSpec sanitizes optional numeric fields and isHeatRangedChargingBraced rejects dead/non-finite hp', () => {
+    // 1. applyEliteAffixToSpec must NOT leak NaN / Infinity / negative optional numeric fields
+    const corruptedSpec: AsherSpec = {
+      ...makeAsherSpecFromDef(SLAG_AEGIS_DEF),
+      formIndex: Number.NaN,
+      stopRange: Number.POSITIVE_INFINITY,
+      escortAuraRadius: Number.NaN,
+      escortDamageReduction: Number.NEGATIVE_INFINITY,
+      shieldTetherReduction: Number.POSITIVE_INFINITY,
+      shieldTetherMaxLinks: -3,
+      chargeInterruptThresholdRatio: Number.NaN,
+      splitIntoId: 'cinder-dart',
+      splitCount: Number.NaN,
+      attackCooldownSec: -2,
+      turretHeatOnHit: Number.POSITIVE_INFINITY,
+      bulwarkAura: { radius: Number.NaN, damageReduction: Number.POSITIVE_INFINITY },
+      enrage: { hpThresholdRatio: -0.5, speedMultiplier: Number.NaN },
+    };
+
+    const sanitized = applyEliteAffixToSpec(corruptedSpec, 'bastion', 11);
+    expect(sanitized.eliteAffix).toBe('bastion');
+    expect(sanitized.formIndex).toBeUndefined();
+    expect(sanitized.stopRange).toBeUndefined();
+    expect(sanitized.escortAuraRadius).toBeUndefined();
+    expect(sanitized.escortDamageReduction).toBeUndefined();
+    expect(sanitized.shieldTetherReduction).toBeUndefined();
+    expect(sanitized.shieldTetherMaxLinks).toBeUndefined();
+    expect(sanitized.chargeInterruptThresholdRatio).toBeUndefined();
+    expect(sanitized.splitCount).toBeUndefined();
+    expect(sanitized.attackCooldownSec).toBeUndefined();
+    expect(sanitized.turretHeatOnHit).toBeUndefined();
+    expect(sanitized.bulwarkAura).toBeUndefined();
+    expect(sanitized.enrage).toBeUndefined();
+
+    // Valid optional numeric fields remain preserved cleanly
+    const validHexer = applyEliteAffixToSpec(makeAsherSpecFromDef(SCORCH_HEXER_DEF), 'surge', 11);
+    expect(validHexer.stopRange).toBeCloseTo(540 * ROAD_TO_WORLD_SCALE, 4);
+    expect(validHexer.attackCooldownSec).toBe(2.65);
+    expect(validHexer.turretHeatOnHit).toBe(9);
+
+    const validWarder = applyEliteAffixToSpec(makeAsherSpecFromDef(ASH_WARDER_DEF), 'bastion', 11);
+    expect(validWarder.bulwarkAura).toEqual({
+      radius: Number((135 * ROAD_TO_WORLD_SCALE).toFixed(4)),
+      damageReduction: 0.32,
+    });
+
+    const validRam = applyEliteAffixToSpec(makeAsherSpecFromDef(KILN_RAM_DEF), 'fission', 11);
+    expect(validRam.enrage).toEqual({ hpThresholdRatio: 0.5, speedMultiplier: 2.2 });
+
+    const validBrood = applyEliteAffixToSpec(makeAsherSpecFromDef(CINDER_BROOD_DEF), 'surge', 11);
+    expect(validBrood.splitCount).toBe(2);
+
+    // 2. isHeatRangedChargingBraced must reject dead (hp <= 0) or non-finite hp like computeScorchHexerChargeRatio
+    const chargingHexer = {
+      isBoss: false,
+      turretHeatOnHit: 9,
+      stopRange: 340,
+      rangedAttackIntervalTicks: 159,
+      rangedCooldownTicks: 15,
+      stunTicksLeft: 0,
+      y: DEFENSE_LINE_Y - 340,
+    };
+    expect(isHeatRangedChargingBraced(chargingHexer, DEFENSE_LINE_Y)).toBe(true);
+    expect(isHeatRangedChargingBraced({ ...chargingHexer, hp: 42 }, DEFENSE_LINE_Y)).toBe(true);
+    expect(isHeatRangedChargingBraced({ ...chargingHexer, hp: 0 }, DEFENSE_LINE_Y)).toBe(false);
+    expect(isHeatRangedChargingBraced({ ...chargingHexer, hp: -10 }, DEFENSE_LINE_Y)).toBe(false);
+    expect(isHeatRangedChargingBraced({ ...chargingHexer, hp: Number.NaN }, DEFENSE_LINE_Y)).toBe(false);
+    expect(
+      isHeatRangedChargingBraced({ ...chargingHexer, hp: Number.POSITIVE_INFINITY }, DEFENSE_LINE_Y),
+    ).toBe(false);
+  });
+
+  it('[R19-AUD-4] makeAsherSpecFromDef sanitizes non-finite core stats and drops non-finite bulwarkAura/enrage', () => {
+    const corruptedDef: SimAshlingDef = {
+      id: 'corrupted-ashling',
+      name: 'Corrupted',
+      archetype: 'crawler',
+      hp: Number.NaN,
+      shield: Number.POSITIVE_INFINITY,
+      speed: Number.NaN,
+      threatWeight: Number.NaN,
+      attackRange: Number.POSITIVE_INFINITY,
+      attackCooldownSec: Number.POSITIVE_INFINITY,
+      contactDamage: Number.NaN,
+      armorHardness: Number.NaN,
+      shieldDamageReduction: Number.POSITIVE_INFINITY,
+      knockbackResist: Number.NaN,
+      splitIntoId: 'ash-mite',
+      splitCount: Number.POSITIVE_INFINITY,
+      bulwarkAura: { radius: Number.POSITIVE_INFINITY, damageReduction: 0.4 },
+      enrage: { hpThresholdRatio: Number.POSITIVE_INFINITY, speedMultiplier: 1.5 },
+    };
+    const spec = makeAsherSpecFromDef(corruptedDef);
+    expect(Number.isFinite(spec.maxHp) && spec.maxHp >= 1).toBe(true);
+    expect(Number.isFinite(spec.maxShield) && spec.maxShield >= 0).toBe(true);
+    expect(Number.isFinite(spec.speed) && spec.speed >= 0).toBe(true);
+    expect(Number.isFinite(spec.reward) && spec.reward >= 3).toBe(true);
+    expect(Number.isFinite(spec.stopRange) && (spec.stopRange ?? 0) >= 0).toBe(true);
+    expect(Number.isFinite(spec.contactDamage) && spec.contactDamage >= 0).toBe(true);
+    expect(typeof spec.hardness === 'number' && Number.isFinite(spec.hardness) && spec.hardness >= 0 && spec.hardness <= 1).toBe(true);
+    expect(
+      typeof spec.shieldDamageReduction === 'number' &&
+        Number.isFinite(spec.shieldDamageReduction) &&
+        spec.shieldDamageReduction >= 0 &&
+        spec.shieldDamageReduction <= 1,
+    ).toBe(true);
+    expect(typeof spec.kbResist === 'number' && Number.isFinite(spec.kbResist) && spec.kbResist >= 0 && spec.kbResist <= 1).toBe(true);
+    expect(spec.attackCooldownSec).toBeUndefined();
+    expect(spec.splitCount).toBeUndefined();
+    expect(spec.bulwarkAura).toBeUndefined();
+    expect(spec.enrage).toBeUndefined();
+
+    // Ensure finite positive attackRange still rejects non-finite attackCooldownSec (not shadowed by stopRange === 0)
+    const rangedBadCd = makeAsherSpecFromDef({
+      ...corruptedDef,
+      attackRange: 540,
+      attackCooldownSec: Number.POSITIVE_INFINITY,
+    });
+    expect(rangedBadCd.stopRange).toBeGreaterThan(0);
+    expect(rangedBadCd.attackCooldownSec).toBeUndefined();
+  });
+
+  it('[R24-AUD-1 / R24-AUD-6] guards prototype tidebringerId in tide.ts and non-finite turretHeatOnHit in computeScorchHexerChargeRatio', () => {
+    const protoId = 'toString' as unknown as Asher['tidebringerId'];
+    expect(() =>
+      hasTidebringerRuleOverride({ isBoss: true, tidebringerId: protoId, formIndex: 1 }),
+    ).not.toThrow();
+    expect(
+      hasTidebringerRuleOverride({ isBoss: true, tidebringerId: protoId, formIndex: 1 }),
+    ).toBe(false);
+
+    const customSummon = {
+      ashlingId: 'ash-mite',
+      onEnterCount: 2,
+      periodicCount: 1,
+      intervalSec: 8,
+      maxTotalSummons: 6,
+      flankOffset: 40,
+    };
+    expect(() =>
+      resolveTidebringerPhaseSummon(protoId, { phaseIndex: 1, summon: customSummon }),
+    ).not.toThrow();
+    expect(
+      resolveTidebringerPhaseSummon(protoId, { phaseIndex: 1, summon: customSummon }),
+    ).toBe(customSummon);
+
+    const sim = createSimState(24001);
+    const protoBossSpec: AsherSpec = {
+      ...DEFAULT_ASHER_SPEC,
+      id: 'tidebringer-ironspine',
+      isBoss: true,
+      tidebringerId: protoId,
+    };
+    expect(() => spawnAsherFromSpec(sim, protoBossSpec, TURRET_X, [])).not.toThrow();
+
+    // [R24-AUD-6] Non-finite turretHeatOnHit (+Infinity) must NOT treat a generic spitter as a heat spitter
+    const infHeatSpitter = {
+      kind: 'ember-spitter',
+      archetype: 'spitter' as const,
+      isBoss: false,
+      turretHeatOnHit: Number.POSITIVE_INFINITY,
+      stopRange: 200,
+      rangedCooldownTicks: 10,
+      rangedAttackIntervalTicks: 60,
+      y: DEFENSE_LINE_Y - 190,
+      hp: 80,
+    };
+    expect(isHeatRangedChargingBraced(infHeatSpitter, DEFENSE_LINE_Y)).toBe(false);
+    expect(computeScorchHexerChargeRatio(infHeatSpitter, DEFENSE_LINE_Y)).toBe(0);
   });
 });

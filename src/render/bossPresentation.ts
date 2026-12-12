@@ -804,9 +804,13 @@ function resolveAshencrownLawTextColorCss(
   lawKind: AshencrownLawKind,
   flashIntensity: number,
 ): string {
-  const ramp = ASHENCROWN_LAW_TEXT_RAMP_BY_KIND[lawKind];
+  const safeKind: AshencrownLawKind =
+    typeof lawKind === 'string' && Object.prototype.hasOwnProperty.call(ASHENCROWN_LAW_PALETTE, lawKind)
+      ? lawKind
+      : 'thermal_suppression';
+  const ramp = ASHENCROWN_LAW_TEXT_RAMP_BY_KIND[safeKind];
   const idx = Math.round(clamp01(flashIntensity) * ASHENCROWN_LAW_TEXT_RAMP_STEPS);
-  return ramp[idx] ?? ASHENCROWN_LAW_PALETTE[lawKind].steadyTextCss;
+  return ramp[idx] ?? ASHENCROWN_LAW_PALETTE[safeKind].steadyTextCss;
 }
 
 export function createAshencrownLawTelegraphScratch(): AshencrownLawTelegraphState {
@@ -1002,7 +1006,11 @@ export function fillAshencrownLawTelegraphTone(
   visualTimeMs: number,
   options: AshencrownLawTelegraphToneOptions,
 ): AshencrownLawTelegraphTone {
-  const pal = ASHENCROWN_LAW_PALETTE[lawKind];
+  const pal =
+    typeof lawKind === 'string' &&
+    Object.prototype.hasOwnProperty.call(ASHENCROWN_LAW_PALETTE, lawKind)
+      ? ASHENCROWN_LAW_PALETTE[lawKind]
+      : ASHENCROWN_LAW_PALETTE.thermal_suppression;
   const safeIntensity = clamp01(sanitizeFinite(options.flashIntensity, 1));
   const flashVisible = options.flashEnabled && safeIntensity > 0;
   const highContrast = options.highContrast === true;
@@ -1032,8 +1040,10 @@ export function fillAshencrownLawTelegraphTone(
     return out;
   }
 
-  const safeTimeSec = sanitizeFinite(visualTimeMs, 0) * 0.001;
-  const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ * safeTimeSec);
+  const safeTimeMs = sanitizeFinite(visualTimeMs, 0);
+  const pulsePeriodMs = 1000 / ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ;
+  const wrappedSec = (safeTimeMs % pulsePeriodMs) * 0.001;
+  const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ * wrappedSec);
   const urgencyLift = 0.65 + 0.35 * pulse01 * (0.7 + 0.3 * safeUrgency);
   out.isSteady = false;
   out.pulse01 = pulse01;
@@ -1048,6 +1058,9 @@ function sanitizeFinite(value: number | undefined, fallback: number): number {
 }
 
 function fract(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
   return value - Math.floor(value);
 }
 
@@ -1416,9 +1429,10 @@ export function computePartingVisualOffsetX(
     return 0;
   }
 
-  const safeX = sanitizeFinite(asherX, (left + right) * 0.5);
+  const roadMidX = left * 0.5 + right * 0.5;
+  const safeX = sanitizeFinite(asherX, roadMidX);
   const safeY = sanitizeFinite(asherY, 200);
-  const safeCorridorX = sanitizeFinite(corridorLaneX, (left + right) * 0.5);
+  const safeCorridorX = sanitizeFinite(corridorLaneX, roadMidX);
 
   // Grunts in the upper/mid arrival highway part cleanly; units right at the defense wall relax naturally.
   let yWeight = 1;
@@ -1489,7 +1503,7 @@ function findIncomingBossPendingSpawn(
       continue;
     }
     const delta = entry.spawnAtTick - tideTick;
-    if (delta > 0 && delta < bestDelta) {
+    if (delta >= 0 && delta < bestDelta) {
       best = entry;
       bestDelta = delta;
     }
@@ -1767,6 +1781,7 @@ export class BossPresentationController {
     this.lastReducedMotion = reducedMotion;
 
     const warning = this.warningState;
+    const effectiveFi = effectiveFlashVisible ? flashIntensity : 0;
     if (warning.warningActive) {
       const walkInTaper =
         warning.warningProgress >= 1
@@ -1774,7 +1789,8 @@ export class BossPresentationController {
             ? 1
             : clamp01((1 - this.walkInState.entryProgress) / 0.35)
           : 1;
-      const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
+      const pulsePeriodMs = 1000 / WARNING_PULSE_HZ;
+      const pulseTimeSec = ((this.lastVisualTimeMs ?? this.warningTimeMs) % pulsePeriodMs) * 0.001;
       this.applyWarningFlashOutputs(
         walkInTaper,
         flashVisible,
@@ -1786,6 +1802,8 @@ export class BossPresentationController {
         warning.chevronPhase = 0;
         warning.bannerSlideOffsetY = 0;
       }
+    } else {
+      this.applyHiddenWarningAccessibility(effectiveFlashVisible, effectiveFi);
     }
 
     const bar = this.barState;
@@ -1794,10 +1812,14 @@ export class BossPresentationController {
       bar.formLabel = getBossFormLabel(this.lastBossFormIndex, this.lastBossTidebringerId);
       bar.profile = this.resolveBarProfile(
         this.lastBossFormIndex,
-        effectiveFlashVisible ? flashIntensity : 0,
+        effectiveFi,
         this.lastBossTidebringerId,
       );
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
+    } else {
+      const hiddenTbId = this.lastBossTidebringerId ?? this.cachedTidebringerId;
+      bar.profile = this.resolveBarProfile(bar.formIndex, effectiveFi, hiddenTbId);
+      bar.phaseFlashIsSteady = !effectiveFlashVisible;
     }
 
     return this.state;
@@ -1987,7 +2009,7 @@ export class BossPresentationController {
     const rawRoadRight = sanitizeFinite(input.roadRight, DEFAULT_BOSS_ROAD_RIGHT);
     const roadLeft = rawRoadRight > rawRoadLeft ? rawRoadLeft : DEFAULT_BOSS_ROAD_LEFT;
     const roadRight = rawRoadRight > rawRoadLeft ? rawRoadRight : DEFAULT_BOSS_ROAD_RIGHT;
-    const roadCenterX = (roadLeft + roadRight) * 0.5;
+    const roadCenterX = roadLeft * 0.5 + roadRight * 0.5;
 
     // Detect tide changes or run restarts (tideTick rewound) and reset per-tide latches cleanly.
     if (
@@ -1999,23 +2021,25 @@ export class BossPresentationController {
     this.lastTide = safeTide;
     this.lastTideTick = safeTideTick;
 
-    // Resolve deterministic step delta & clock.
+    // Resolve deterministic step delta & clock (capped <= 60_000ms per update so huge jumps never overflow accumulators).
+    const MAX_BOSS_STEP_DT_MS = 60_000;
     const hasVisualTime = input.visualTimeMs !== undefined && Number.isFinite(input.visualTimeMs);
     let effectiveDtMs: number;
     if (dtMs !== undefined) {
-      effectiveDtMs = sanitizeDtMs(dtMs);
+      effectiveDtMs = Math.min(MAX_BOSS_STEP_DT_MS, sanitizeDtMs(dtMs));
     } else if (input.dtMs !== undefined) {
-      effectiveDtMs = sanitizeDtMs(input.dtMs);
+      effectiveDtMs = Math.min(MAX_BOSS_STEP_DT_MS, sanitizeDtMs(input.dtMs));
     } else if (hasVisualTime) {
-      effectiveDtMs =
+      const rawDelta =
         this.lastVisualTimeMs !== null
-          ? Math.max(0, (input.visualTimeMs as number) - this.lastVisualTimeMs)
+          ? (input.visualTimeMs as number) - this.lastVisualTimeMs
           : BOSS_FIXED_DT_MS;
+      effectiveDtMs = rawDelta > 0 ? Math.min(MAX_BOSS_STEP_DT_MS, rawDelta) : 0;
     } else {
       effectiveDtMs = BOSS_FIXED_DT_MS;
     }
     this.lastVisualTimeMs = hasVisualTime ? (input.visualTimeMs as number) : null;
-    this.elapsedMs += effectiveDtMs;
+    this.elapsedMs = Math.min(1e12, this.elapsedMs + effectiveDtMs);
 
     const flashEnabled = accessibility?.flashEnabled ?? input.flashEnabled ?? true;
     const flashIntensity = clamp01(
@@ -2182,12 +2206,12 @@ export class BossPresentationController {
         this.warningElapsedMs = 0;
         this.warningTimeMs = 0;
       } else {
-        this.warningTimeMs += effectiveDtMs;
+        this.warningTimeMs = Math.min(1e12, this.warningTimeMs + effectiveDtMs);
         if (isNewPendingBoss) {
           this.warningElapsedMs = 0;
         }
       }
-      this.warningElapsedMs += effectiveDtMs;
+      this.warningElapsedMs = Math.min(1e12, this.warningElapsedMs + effectiveDtMs);
       this.wasWarningActive = true;
       if (nextPendingSpawnTick !== null) {
         this.activeWarningPendingSpawnTick = nextPendingSpawnTick;
@@ -2264,7 +2288,7 @@ export class BossPresentationController {
 
       let activeLeadTicks = WARNING_LEAD_TICKS;
       if (pendingWarning) {
-        ticksUntilSpawn = Math.max(1, incomingPending.spawnAtTick - safeTideTick);
+        ticksUntilSpawn = Math.max(0, incomingPending.spawnAtTick - safeTideTick);
         // [R49-C2-2 / R57-C1-1] Honor pure-data SSOT warningLeadTicks (T5/T10/T15=120, T20=90)
         // in strict lockstep with src/sim/tide.ts, and clamp denominator to spawnAtTick for short-lead Bosses.
         const resolvedLeadTicks = getBossWarningLeadTicks(
@@ -2309,9 +2333,9 @@ export class BossPresentationController {
 
       // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), ramping continuously from
       // steady 0.55 amber-crimson (0%) to full pulsing red (100%) with zero 0% -> 1% cliff.
-      const pulseTimeSec = hasVisualTime
-        ? (input.visualTimeMs as number) * 0.001
-        : this.warningTimeMs * 0.001;
+      const pulsePeriodMs = 1000 / WARNING_PULSE_HZ;
+      const rawPulseMs = hasVisualTime ? (input.visualTimeMs as number) : this.warningTimeMs;
+      const pulseTimeSec = (rawPulseMs % pulsePeriodMs) * 0.001;
 
       warning.warningActive = true;
       warning.warningProgress = warningProgress;
@@ -2329,13 +2353,11 @@ export class BossPresentationController {
       warning.bannerSlideOffsetY = bannerSlideOffsetY;
       warning.corridorLaneX = corridorLaneX;
       warning.corridorAlpha = corridorAlpha;
+      const chevronPeriodMs = 1000 / WARNING_CHEVRON_SCROLL_SPEED;
+      const rawChevronMs = hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs;
       warning.chevronPhase = reducedMotion
         ? 0
-        : fract(
-            (hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs) *
-              0.001 *
-              WARNING_CHEVRON_SCROLL_SPEED,
-          );
+        : fract(((rawChevronMs % chevronPeriodMs) * 0.001) * WARNING_CHEVRON_SCROLL_SPEED);
       warning.ticksUntilSpawn = ticksUntilSpawn;
     } else {
       this.wasWarningActive = false;
@@ -2838,20 +2860,44 @@ export class BossPresentationController {
     this.resetBarOutputs();
   }
 
+  private applyHiddenWarningAccessibility(
+    effectiveFlashVisible: boolean,
+    effectiveFi: number,
+  ): void {
+    const warning = this.warningState;
+    if (!effectiveFlashVisible) {
+      warning.edgeIsSteady = true;
+      warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
+      warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
+      return;
+    }
+    const fi = clamp01(effectiveFi);
+    warning.edgeIsSteady = false;
+    warning.edgeColor =
+      fi >= 1
+        ? WARNING_EDGE_FLASH_COLOR
+        : lerpHexRgbMonotonic(WARNING_EDGE_STEADY_COLOR, WARNING_EDGE_FLASH_COLOR, fi);
+    warning.corridorColor =
+      fi >= 1
+        ? WARNING_CORRIDOR_FLASH_COLOR
+        : lerpHexRgbMonotonic(WARNING_CORRIDOR_STEADY_COLOR, WARNING_CORRIDOR_FLASH_COLOR, fi);
+  }
+
   private resetWarningOutputs(corridorLaneX: number): void {
     const warning = this.warningState;
+    const effectiveFlashVisible =
+      this.lastFlashEnabled && this.lastFlashIntensity > 0 && !this.lastReducedMotion;
+    const effectiveFi = effectiveFlashVisible ? clamp01(this.lastFlashIntensity) : 0;
     warning.warningActive = false;
     warning.warningProgress = 0;
     warning.warningIntensity = 0;
     warning.edgePulseAlpha = 0;
-    warning.edgeColor = WARNING_EDGE_FLASH_COLOR;
-    warning.edgeIsSteady = false;
+    this.applyHiddenWarningAccessibility(effectiveFlashVisible, effectiveFi);
     warning.bannerAlpha = 0;
     warning.bannerSlideOffsetY = -WARNING_BANNER_SLIDE_PX;
     warning.justTriggeredWarningHorn = false;
     warning.corridorLaneX = corridorLaneX;
     warning.corridorAlpha = 0;
-    warning.corridorColor = WARNING_CORRIDOR_FLASH_COLOR;
     warning.ticksUntilSpawn = 0;
   }
 
@@ -2867,11 +2913,14 @@ export class BossPresentationController {
 
   private resetBarOutputs(): void {
     const bar = this.barState;
+    const effectiveFlashVisible =
+      this.lastFlashEnabled && this.lastFlashIntensity > 0 && !this.lastReducedMotion;
+    const effectiveFi = effectiveFlashVisible ? clamp01(this.lastFlashIntensity) : 0;
     bar.visible = false;
     bar.alpha = 0;
     bar.formIndex = 1;
     bar.formLabel = FORM_PROFILES_FLASH[1].phaseBanner;
-    bar.profile = FORM_PROFILES_FLASH[1];
+    bar.profile = this.resolveBarProfile(1, effectiveFi, undefined);
     bar.hpRatio = 0;
     bar.hpTrailRatio = 0;
     bar.shieldRatio = 0;
@@ -2881,7 +2930,7 @@ export class BossPresentationController {
     bar.shieldMax = 0;
     bar.notches = EMPTY_NOTCHES;
     bar.phaseFlashAlpha = 0;
-    bar.phaseFlashIsSteady = false;
+    bar.phaseFlashIsSteady = !effectiveFlashVisible;
     bar.phaseBarFlashT = 0;
     bar.phaseCalloutText = '';
     bar.phaseCalloutAlpha = 0;

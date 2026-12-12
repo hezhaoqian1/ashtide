@@ -99,6 +99,9 @@ const POPUP_CANDIDATE_OFFSETS: readonly number[] = Object.freeze([
 
 const MAX_STEP_DT_MS = 50;
 const MAX_CACHED_DUMMY_BARS = 4;
+const MAX_CACHED_DUMMY_OBSTACLES = MAX_CACHED_DUMMY_BARS * 2;
+const POPUP_FADE_HOLD_RATIO = 0.72;
+const POPUP_FADE_TAIL_SPAN = 1 - POPUP_FADE_HOLD_RATIO;
 const MAX_PROJECTILES = 48;
 const MAX_BURN_ZONES = 4;
 const MAX_RINGS = 16;
@@ -421,14 +424,14 @@ const DUMMY_FORMATIONS: Readonly<Record<TurretDelivery, readonly DummyBlueprint[
       { x: cx + 94, y: 338, maxHp: 120 },
     ],
     breach_scatter: [
-      { x: cx - 42, y: 368, maxHp: 210 },
-      { x: cx - 10, y: 344, maxHp: 220 },
-      { x: cx + 16, y: 346, maxHp: 220 },
-      { x: cx + 48, y: 370, maxHp: 210 },
+      { x: cx - 64, y: 368, maxHp: 210 },
+      { x: cx - 22, y: 344, maxHp: 220 },
+      { x: cx + 22, y: 346, maxHp: 220 },
+      { x: cx + 64, y: 370, maxHp: 210 },
     ],
     delayed_mortar: [
-      { x: cx - 26, y: 320, maxHp: 115 },
-      { x: cx + 24, y: 316, maxHp: 115 },
+      { x: cx - 26, y: 304, maxHp: 115 },
+      { x: cx + 24, y: 300, maxHp: 115 },
       { x: cx - 16, y: 352, maxHp: 115 },
       { x: cx + 22, y: 348, maxHp: 115 },
     ],
@@ -796,7 +799,7 @@ function writeSparkView(dst: MutableView<ShowcaseSparkView>, s: ShowcaseSpark): 
 function writeHitPopupView(dst: MutableView<ShowcaseHitPopupView>, h: ShowcaseHitPopup): void {
   const t = clamp01(h.ageMs / h.durationMs);
   dst.x = h.x; dst.y = h.y; dst.text = h.text; dst.value = h.value;
-  dst.alpha = t < 0.45 ? 1 : clamp01(1 - (t - 0.45) / 0.55);
+  dst.alpha = t <= POPUP_FADE_HOLD_RATIO ? 1 : clamp01(1 - (t - POPUP_FADE_HOLD_RATIO) / POPUP_FADE_TAIL_SPAN);
   dst.color = h.color; dst.isCrit = h.isCrit; dst.isBurn = h.isBurn;
 }
 
@@ -886,6 +889,7 @@ export class TurretShowcaseController {
   private muzzleBrightCooldownMs = 0;
   private hitBrightCooldownFloorMs = 0;
   private hitBrightBurstThisStep = false;
+  private knockedDummyThisStep = false;
   private brightClockMs = 0;
   private readonly brightOnsetTimesMs = new Float64Array(SHOWCASE_MAX_BRIGHT_PER_SPAN).fill(
     SHOWCASE_BRIGHT_ONSET_INIT_MS,
@@ -910,7 +914,7 @@ export class TurretShowcaseController {
   private readonly sparkFreePool: ShowcaseSpark[] = prefillPool(MAX_SPARKS, createInternalSparkSlot);
   private readonly hitPopups: ShowcaseHitPopup[] = [];
   private readonly hitPopupFreePool: ShowcaseHitPopup[] = prefillPool(SHOWCASE_MAX_HIT_POPUPS, createInternalHitPopupSlot);
-  private readonly liveDummyBarBounds = new Float64Array(MAX_CACHED_DUMMY_BARS * 4);
+  private readonly liveDummyBarBounds = new Float64Array(MAX_CACHED_DUMMY_OBSTACLES * 4);
   private liveBarCount = 0;
   private readonly segmentHitsScratch: SegmentHitSlot[] = [];
   private readonly segmentHitPool: SegmentHitSlot[] = prefillPool(4, createSegmentHitSlot);
@@ -943,6 +947,7 @@ export class TurretShowcaseController {
     this.recoilPx = this.heatRatio = this.muzzleFlashAlpha = this.elapsedMs = this.burnTickAccumMs = 0;
     this.venting = false;
     this.hitBrightBurstThisStep = false;
+    this.knockedDummyThisStep = false;
     this.fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
     this.shotSequence = 0;
     this.sparkSeed = 1;
@@ -1131,6 +1136,7 @@ export class TurretShowcaseController {
     outCues.length = 0;
     this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
     this.hitBrightBurstThisStep = false;
+    this.knockedDummyThisStep = false;
     if (!Number.isFinite(dtMs) || dtMs <= 0) {
       return outCues;
     }
@@ -1160,6 +1166,9 @@ export class TurretShowcaseController {
     this.stepDummies(clampedDtMs, dtSec);
     this.stepBurnZones(clampedDtMs, outCues);
     this.stepProjectiles(clampedDtMs, dtSec, outCues);
+    if (this.knockedDummyThisStep && this.hitPopups.length > 0) {
+      this.reconcileFreshHitPopups();
+    }
     this.stepAim(def, clampedDtMs, dtSec);
 
     if (this.venting) {
@@ -1517,6 +1526,7 @@ export class TurretShowcaseController {
           dummy.y = dummy.anchorY;
           dummy.flashAlpha = SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA;
           clampDummyPosition(dummy);
+          this.knockedDummyThisStep = true;
         }
         continue;
       }
@@ -1869,6 +1879,7 @@ export class TurretShowcaseController {
       dummy.x += dirX * knockbackPx;
       dummy.y += dirY * knockbackPx;
       clampDummyPosition(dummy);
+      this.knockedDummyThisStep = true;
     }
 
     const sparkColor = isBurn
@@ -1901,7 +1912,9 @@ export class TurretShowcaseController {
       const barX = clamp(barDx - barW * 0.5, LANE_LEFT + 5, LANE_RIGHT - 5 - barW);
       const barCenterX = barX + barW * 0.5;
       const popupHalfW = (popupText.length * 4.2 + 3.5) * (isCrit ? 1.15 : 1);
-      const lateralOffset = barW * 0.5 + 1 + popupHalfW + 3;
+      const barHalfClear = barW * 0.5 + 1;
+      const bodyHalfClear = barR + 2;
+      const lateralOffset = (bodyHalfClear > barHalfClear ? bodyHalfClear : barHalfClear) + popupHalfW + 3;
       const rightX = barCenterX + lateralOffset;
       const leftX = barCenterX - lateralOffset;
       spawnPopupX = (this.sparkSeed & 1) === 0
@@ -2043,6 +2056,12 @@ export class TurretShowcaseController {
       bounds[write + 2] = barTop - popupHalfH;
       bounds[write + 3] = botHpBarY + 5 + popupHalfH + maxRisePx;
       write += 4;
+      const bodyPad = r + 2;
+      bounds[write] = leftDx - bodyPad - popupHalfW;
+      bounds[write + 1] = rightDx + bodyPad + popupHalfW;
+      bounds[write + 2] = topDy - bodyPad - popupHalfH;
+      bounds[write + 3] = botDy + bodyPad + popupHalfH + maxRisePx;
+      write += 4;
     }
     this.liveBarCount = write >> 2;
   }
@@ -2063,39 +2082,31 @@ export class TurretShowcaseController {
     return false;
   }
 
-  private pushHitPopup(
-    x: number, y: number, text: string, value: number, color: number, isCrit: boolean, isBurn: boolean,
+  private resolveHitPopupPosition(
+    slot: ShowcaseHitPopup,
+    baseX: number,
+    baseY: number,
+    xSign: 1 | -1,
+    candSepTerm: number,
+    skipIdx: number,
+    popupHalfW: number,
   ): void {
-    const full = this.hitPopups.length >= SHOWCASE_MAX_HIT_POPUPS;
-    const evictIdx = full ? findMostExpiredSlotIndex(this.hitPopups) : -1;
-    const baseX = clamp(x, POPUP_MIN_X, POPUP_MAX_X);
-    const baseY = clamp(y, POPUP_MIN_SPAWN_Y, POPUP_MAX_SPAWN_Y);
-    const spawnOrder = ++this.spawnSeq;
-    const xSign = (spawnOrder & 1) === 0 ? 1 : -1;
-    const textLen = text.length;
-    const scale = isCrit ? 1.15 : 1;
-    const popupHalfW = (textLen * 4.2 + 3.5) * scale + 0.5;
-    const popupHalfH = 9.5 * scale + 0.5;
-    const sepHalfTerm = textLen * 5 + (isCrit ? 3 : 0);
-    const candSepTerm = sepHalfTerm + 8;
-
-    const durationMs = isBurn ? 420 : 520;
-    const maxRisePx = Math.ceil(28 * (durationMs * 0.001));
-    this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, maxRisePx);
-
-    let resolvedX = baseX;
+    const safeHalfW = popupHalfW > 22 ? popupHalfW : 22;
+    const minX = LANE_LEFT + safeHalfW;
+    const maxX = LANE_RIGHT - safeHalfW;
+    let resolvedX = baseX < minX ? minX : baseX > maxX ? maxX : baseX;
     let resolvedY = baseY;
     let placed = false;
 
     for (let i = 0; i < POPUP_CANDIDATE_OFFSETS.length; i += 2) {
       const rawX = baseX + POPUP_CANDIDATE_OFFSETS[i]! * xSign;
-      const candX = rawX < POPUP_MIN_X ? POPUP_MIN_X : rawX > POPUP_MAX_X ? POPUP_MAX_X : rawX;
+      const candX = rawX < minX ? minX : rawX > maxX ? maxX : rawX;
       const rawY = baseY + POPUP_CANDIDATE_OFFSETS[i + 1]!;
       const candY = rawY < POPUP_MIN_SPAWN_Y ? POPUP_MIN_SPAWN_Y : rawY > POPUP_MAX_SPAWN_Y ? POPUP_MAX_SPAWN_Y : rawY;
       if (this.hasLiveDummyBarOverlap(candX, candY)) {
         continue;
       }
-      if (!this.hasHitPopupOverlap(candX, candY, candSepTerm, evictIdx)) {
+      if (!this.hasHitPopupOverlap(candX, candY, candSepTerm, skipIdx)) {
         resolvedX = candX;
         resolvedY = candY;
         placed = true;
@@ -2105,11 +2116,11 @@ export class TurretShowcaseController {
 
     if (!placed) {
       outer: for (let gy = POPUP_MIN_SPAWN_Y; gy <= POPUP_MAX_SPAWN_Y; gy += POPUP_GRID_STEP_Y) {
-        for (let gx = POPUP_MIN_X; gx <= POPUP_MAX_X; gx += POPUP_GRID_STEP_X) {
+        for (let gx = minX; gx <= maxX; gx += POPUP_GRID_STEP_X) {
           if (this.hasLiveDummyBarOverlap(gx, gy)) {
             continue;
           }
-          if (!this.hasHitPopupOverlap(gx, gy, candSepTerm, evictIdx)) {
+          if (!this.hasHitPopupOverlap(gx, gy, candSepTerm, skipIdx)) {
             resolvedX = gx;
             resolvedY = gy;
             placed = true;
@@ -2121,8 +2132,8 @@ export class TurretShowcaseController {
 
     if (!placed) {
       outerFallback: for (let gy = POPUP_MIN_SPAWN_Y; gy <= POPUP_MAX_SPAWN_Y; gy += POPUP_GRID_STEP_Y) {
-        for (let gx = POPUP_MIN_X; gx <= POPUP_MAX_X; gx += POPUP_GRID_STEP_X) {
-          if (!this.hasHitPopupOverlap(gx, gy, candSepTerm, evictIdx)) {
+        for (let gx = minX; gx <= maxX; gx += POPUP_GRID_STEP_X) {
+          if (!this.hasHitPopupOverlap(gx, gy, candSepTerm, skipIdx)) {
             resolvedX = gx;
             resolvedY = gy;
             break outerFallback;
@@ -2131,16 +2142,64 @@ export class TurretShowcaseController {
       }
     }
 
+    slot.x = resolvedX;
+    slot.y = resolvedY;
+  }
+
+  private reconcileFreshHitPopups(): void {
+    const popups = this.hitPopups;
+    const len = popups.length;
+    for (let i = 0; i < len; i += 1) {
+      const h = popups[i]!;
+      const scale = h.isCrit ? 1.15 : 1;
+      const popupHalfW = (h.text.length * 4.2 + 3.5) * scale + 0.5;
+      const popupHalfH = 9.5 * scale + 0.5;
+      const remRisePx = Math.ceil(28 * Math.max(0, h.durationMs - h.ageMs) * 0.001);
+      this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, remRisePx);
+      if (!this.hasLiveDummyBarOverlap(h.x, h.y)) continue;
+      const fullRisePx = Math.ceil(28 * h.durationMs * 0.001);
+      if (fullRisePx > remRisePx) {
+        this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, fullRisePx);
+      }
+      const xSign: 1 | -1 = (h.spawnOrder & 1) === 0 ? 1 : -1;
+      this.resolveHitPopupPosition(h, h.x, h.y, xSign, h.sepHalfTerm + 8, i, popupHalfW);
+    }
+  }
+
+  private pushHitPopup(
+    x: number, y: number, text: string, value: number, color: number, isCrit: boolean, isBurn: boolean,
+  ): void {
+    const full = this.hitPopups.length >= SHOWCASE_MAX_HIT_POPUPS;
+    const evictIdx = full ? findMostExpiredSlotIndex(this.hitPopups) : -1;
+    const baseX = clamp(x, POPUP_MIN_X, POPUP_MAX_X);
+    const baseY = clamp(y, POPUP_MIN_SPAWN_Y, POPUP_MAX_SPAWN_Y);
+    const spawnOrder = ++this.spawnSeq;
+    const xSign: 1 | -1 = (spawnOrder & 1) === 0 ? 1 : -1;
+    const textLen = text.length;
+    const scale = isCrit ? 1.15 : 1;
+    const popupHalfW = (textLen * 4.2 + 3.5) * scale + 0.5;
+    const popupHalfH = 9.5 * scale + 0.5;
+    const sepHalfTerm = textLen * 5 + (isCrit ? 3 : 0);
+    const candSepTerm = sepHalfTerm + 8;
+
+    const durationMs = isBurn ? 420 : 520;
+    const maxRisePx = Math.ceil(28 * (durationMs * 0.001));
+    this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, maxRisePx);
+
     let slot: ShowcaseHitPopup;
+    let skipIdx: number;
     if (full) {
       slot = this.hitPopups[evictIdx]!;
+      skipIdx = evictIdx;
     } else {
       slot = this.hitPopupFreePool.pop() ?? createInternalHitPopupSlot();
+      skipIdx = this.hitPopups.length;
       this.hitPopups.push(slot);
     }
-    slot.x = resolvedX; slot.y = resolvedY; slot.text = text; slot.sepHalfTerm = sepHalfTerm; slot.value = value;
+    slot.text = text; slot.sepHalfTerm = sepHalfTerm; slot.value = value;
     slot.color = color; slot.isCrit = isCrit; slot.isBurn = isBurn;
     slot.ageMs = 0; slot.durationMs = durationMs; slot.spawnOrder = spawnOrder;
+    this.resolveHitPopupPosition(slot, baseX, baseY, xSign, candSepTerm, skipIdx, popupHalfW);
   }
 
   private stepRings(dtMs: number): void {

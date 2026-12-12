@@ -4278,6 +4278,129 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         expect(omittedEv.counterplayBreak).toBeUndefined();
       }
     });
+
+    it('[R18-AUD-1] ignores Object.prototype keys in tidebringer visual/notch/label dictionaries', () => {
+      for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+        const flashProfile = getBossFormVisualProfile(1, true, protoKey);
+        const steadyProfile = getBossFormVisualProfile(2, false, protoKey);
+        expect(flashProfile, `${protoKey} flash profile must be defined`).toBeDefined();
+        expect(Number.isFinite(flashProfile.barFill)).toBe(true);
+        expect(steadyProfile, `${protoKey} steady profile must be defined`).toBeDefined();
+        expect(Number.isFinite(steadyProfile.barFill)).toBe(true);
+
+        const notches = getBossPhaseNotches(protoKey);
+        expect(Array.isArray(notches), `${protoKey} notches must be an array`).toBe(true);
+        expect(notches).toEqual([]);
+
+        const ctrl = new BossPresentationController();
+        const st = ctrl.update(
+          makeInput({
+            tide: 5,
+            tideTick: 120,
+            activeBoss: makeIronspineBoss({ tidebringerId: protoKey, formIndex: 1 }),
+          }),
+          BOSS_FIXED_DT_MS,
+        );
+        expect(typeof st.bar.formLabel).toBe('string');
+        expect(st.bar.formLabel.length).toBeGreaterThan(0);
+      }
+    });
+
+    it('[R25-AUD-1 / R25-AUD-2] guards prototype lawKind palette lookup, extreme road midpoints, and huge dtMs/visualTimeMs without NaN/Infinity', () => {
+      // [R25-AUD-1] Prototype lawKind must NOT throw or leak undefined palette fields
+      const tone = createAshencrownLawTelegraphToneScratch();
+      expect(() =>
+        fillAshencrownLawTelegraphTone(
+          tone,
+          'toString' as unknown as Parameters<typeof fillAshencrownLawTelegraphTone>[1],
+          0.9,
+          1200,
+          { flashEnabled: true, flashIntensity: 1, highContrast: false, reducedMotion: false },
+        ),
+      ).not.toThrow();
+      expect(Number.isFinite(tone.accentColor)).toBe(true);
+      expect(Number.isFinite(tone.accentAlpha)).toBe(true);
+      expect(typeof tone.textColorCss).toBe('string');
+      expect(tone.textColorCss.length).toBeGreaterThan(0);
+
+      // Extreme visualTimeMs must also keep pulse01 & accentAlpha finite
+      fillAshencrownLawTelegraphTone(tone, 'thermal_suppression', 0.9, 1e308, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        highContrast: false,
+        reducedMotion: false,
+      });
+      expect(Number.isFinite(tone.pulse01)).toBe(true);
+      expect(Number.isFinite(tone.accentAlpha)).toBe(true);
+
+      // [R25-AUD-2a] computePartingVisualOffsetX with huge same-sign road bounds (1e308..1.5e308) must not overflow midpoint
+      const offsetHuge = computePartingVisualOffsetX(
+        Number.NaN,
+        200,
+        false,
+        Number.NaN,
+        1,
+        1e308,
+        1.5e308,
+      );
+      expect(Number.isFinite(offsetHuge)).toBe(true);
+
+      // [R25-AUD-2b] BossPresentationController.update with huge road, dtMs=1e308, and visualTimeMs jump -1e308 -> +1e308 stays finite
+      const ctrl = new BossPresentationController();
+      const pending = [
+        {
+          spawnAtTick: 180,
+          laneX: null,
+          spec: {
+            kind: 'tidebringer-ashencrown',
+            name: '灰冠王',
+            isBoss: true,
+            tidebringerId: 'tidebringer-ashencrown' as const,
+          },
+        },
+      ];
+      ctrl.update(
+        makeInput({
+          tide: 20,
+          tideTick: 120,
+          roadLeft: 1e308,
+          roadRight: 1.5e308,
+          pendingSpawns: pending,
+          visualTimeMs: -1e308,
+        }),
+      );
+      const stJump = ctrl.update(
+        makeInput({
+          tide: 20,
+          tideTick: 121,
+          roadLeft: 1e308,
+          roadRight: 1.5e308,
+          pendingSpawns: pending,
+          visualTimeMs: 1e308,
+        }),
+      );
+      expect(Number.isFinite(stJump.warning.corridorLaneX)).toBe(true);
+      expect(Number.isFinite(stJump.warning.edgePulseAlpha)).toBe(true);
+      expect(Number.isFinite(stJump.warning.chevronPhase)).toBe(true);
+      expect(Number.isFinite(stJump.warning.bannerAlpha)).toBe(true);
+      const pulseBeforeSync = stJump.warning.edgePulseAlpha;
+      const stSynced = ctrl.syncAccessibility({ flashEnabled: true, flashIntensity: 1 });
+      expect(Number.isFinite(stSynced.warning.edgePulseAlpha)).toBe(true);
+      expect(stSynced.warning.edgePulseAlpha).toBeCloseTo(pulseBeforeSync, 10);
+
+      const ctrlDt = new BossPresentationController();
+      ctrlDt.update(
+        makeInput({ tide: 20, tideTick: 120, pendingSpawns: pending }),
+        1e308,
+      );
+      const stDt = ctrlDt.update(
+        makeInput({ tide: 20, tideTick: 121, pendingSpawns: pending }),
+        1e308,
+      );
+      expect(Number.isFinite(stDt.warning.edgePulseAlpha)).toBe(true);
+      expect(Number.isFinite(stDt.warning.chevronPhase)).toBe(true);
+      expect(Number.isFinite(stDt.warning.bannerAlpha)).toBe(true);
+    });
   });
 
   describe('Commit #85G: @tide-core R94-1 reducedMotion & R94-2 monotonic warning colors', () => {

@@ -10,6 +10,11 @@ import {
 } from '../data/ashlingsExpansion.ts';
 import { clamp, clamp01, sanitizeDtMs } from './config';
 import {
+  tryFillConvexPolyFanFastBatch,
+  tryFillQuadFastBatch,
+  tryFillStarPolyFastBatch,
+} from './fastGraphicsBatch';
+import {
   VOLATILE_CORE_PULSE_HZ,
   createVolatileCoreToneScratch,
   fillVolatileCoreVisualTone,
@@ -456,6 +461,24 @@ function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
 }
 
+function safeEdgeT(bound: number, p: number, c: number): number {
+  const denom = c - p;
+  if (Number.isFinite(denom)) {
+    const num = bound - p;
+    if (Number.isFinite(num)) {
+      return clamp01(num / denom);
+    }
+    return clamp01((bound * 0.5 - p * 0.5) / (denom * 0.5));
+  }
+  return clamp01((bound * 0.5 - p * 0.5) / (c * 0.5 - p * 0.5));
+}
+
+function safeEdgeLerp(p: number, c: number, t: number): number {
+  const diff = c - p;
+  const v = Number.isFinite(diff) ? p + diff * t : p * (1 - t) + c * t;
+  return clampBetween(v, p, c);
+}
+
 function clipPolyMinX(
   inBuf: Float64Array,
   inCount: number,
@@ -472,18 +495,18 @@ function clipPolyMinX(
     const cIn = cx >= boundX;
     if (cIn) {
       if (!pIn && cx > boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
+        const t = safeEdgeT(boundX, px, cx);
         outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+        outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
         outCount += 1;
       }
       outBuf[outCount * 2] = cx;
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && px > boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
+      const t = safeEdgeT(boundX, px, cx);
       outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
       outCount += 1;
     }
     px = cx;
@@ -509,18 +532,18 @@ function clipPolyMaxX(
     const cIn = cx <= boundX;
     if (cIn) {
       if (!pIn && cx < boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
+        const t = safeEdgeT(boundX, px, cx);
         outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+        outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
         outCount += 1;
       }
       outBuf[outCount * 2] = cx;
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && px < boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
+      const t = safeEdgeT(boundX, px, cx);
       outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
       outCount += 1;
     }
     px = cx;
@@ -546,8 +569,8 @@ function clipPolyMinY(
     const cIn = cy >= boundY;
     if (cIn) {
       if (!pIn && cy > boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+        const t = safeEdgeT(boundY, py, cy);
+        outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
         outBuf[outCount * 2 + 1] = boundY;
         outCount += 1;
       }
@@ -555,8 +578,8 @@ function clipPolyMinY(
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && py > boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+      const t = safeEdgeT(boundY, py, cy);
+      outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
       outBuf[outCount * 2 + 1] = boundY;
       outCount += 1;
     }
@@ -583,8 +606,8 @@ function clipPolyMaxY(
     const cIn = cy <= boundY;
     if (cIn) {
       if (!pIn && cy < boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+        const t = safeEdgeT(boundY, py, cy);
+        outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
         outBuf[outCount * 2 + 1] = boundY;
         outCount += 1;
       }
@@ -592,8 +615,8 @@ function clipPolyMaxY(
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && py < boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+      const t = safeEdgeT(boundY, py, cy);
+      outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
       outBuf[outCount * 2 + 1] = boundY;
       outCount += 1;
     }
@@ -1287,6 +1310,45 @@ export function fillStyledQuadFast(
   }
   if (isFastTriangleGraphics(g)) {
     if (clipBounds !== undefined) {
+      let qMinX = x0;
+      let qMaxX = x0;
+      if (x1 < qMinX) qMinX = x1;
+      else if (x1 > qMaxX) qMaxX = x1;
+      if (x2 < qMinX) qMinX = x2;
+      else if (x2 > qMaxX) qMaxX = x2;
+      if (x3 < qMinX) qMinX = x3;
+      else if (x3 > qMaxX) qMaxX = x3;
+      let qMinY = y0;
+      let qMaxY = y0;
+      if (y1 < qMinY) qMinY = y1;
+      else if (y1 > qMaxY) qMaxY = y1;
+      if (y2 < qMinY) qMinY = y2;
+      else if (y2 > qMaxY) qMaxY = y2;
+      if (y3 < qMinY) qMinY = y3;
+      else if (y3 > qMaxY) qMaxY = y3;
+      if (
+        qMaxX <= clipBounds.minX ||
+        qMinX >= clipBounds.maxX ||
+        qMaxY <= clipBounds.minY ||
+        qMinY >= clipBounds.maxY
+      ) {
+        return false;
+      }
+      if (
+        qMinX > clipBounds.minX &&
+        qMaxX < clipBounds.maxX &&
+        qMinY > clipBounds.minY &&
+        qMaxY < clipBounds.maxY
+      ) {
+        if (!alreadyStyled) {
+          g.fillStyle(color, alpha);
+        }
+        if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+          g.fillTriangle(x0, y0, x1, y1, x2, y2);
+          g.fillTriangle(x0, y0, x2, y2, x3, y3);
+        }
+        return true;
+      }
       let styled = alreadyStyled;
       let drewAny = false;
       if (
@@ -1335,8 +1397,10 @@ export function fillStyledQuadFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    }
     return true;
   }
   if (clipBounds !== undefined) {
@@ -1476,15 +1540,53 @@ export function fillStyledConvexPolyFast(
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
     return false;
   }
-  for (let i = 0; i < count; i += 1) {
-    if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+  const x0 = verts[0]!;
+  const y0 = verts[1]!;
+  if (!Number.isFinite(x0) || !Number.isFinite(y0)) {
+    return false;
+  }
+  let pMinX = x0;
+  let pMaxX = x0;
+  let pMinY = y0;
+  let pMaxY = y0;
+  for (let i = 1; i < count; i += 1) {
+    const vx = verts[i * 2]!;
+    const vy = verts[i * 2 + 1]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
       return false;
     }
+    if (vx < pMinX) pMinX = vx;
+    else if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    else if (vy > pMaxY) pMaxY = vy;
   }
   if (isFastTriangleGraphics(g)) {
-    const x0 = verts[0]!;
-    const y0 = verts[1]!;
     if (clipBounds !== undefined) {
+      const minX = clipBounds.minX;
+      const maxX = clipBounds.maxX;
+      const minY = clipBounds.minY;
+      const maxY = clipBounds.maxY;
+      if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+        return false;
+      }
+      if (pMinX > minX && pMaxX < maxX && pMinY > minY && pMaxY < maxY) {
+        if (!alreadyStyled) {
+          g.fillStyle(color, alpha);
+        }
+        if (!tryFillConvexPolyFanFastBatch(g, verts, count)) {
+          for (let i = 1; i < count - 1; i += 1) {
+            g.fillTriangle(
+              x0,
+              y0,
+              verts[i * 2]!,
+              verts[i * 2 + 1]!,
+              verts[(i + 1) * 2]!,
+              verts[(i + 1) * 2 + 1]!,
+            );
+          }
+        }
+        return true;
+      }
       let styled = alreadyStyled;
       let drewAny = false;
       for (let i = 1; i < count - 1; i += 1) {
@@ -1497,10 +1599,10 @@ export function fillStyledConvexPolyFast(
             verts[i * 2 + 1]!,
             verts[(i + 1) * 2]!,
             verts[(i + 1) * 2 + 1]!,
-            clipBounds.minX,
-            clipBounds.maxX,
-            clipBounds.minY,
-            clipBounds.maxY,
+            minX,
+            maxX,
+            minY,
+            maxY,
             color,
             alpha,
             styled,
@@ -1515,15 +1617,17 @@ export function fillStyledConvexPolyFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count - 1; i += 1) {
-      g.fillTriangle(
-        x0,
-        y0,
-        verts[i * 2]!,
-        verts[i * 2 + 1]!,
-        verts[(i + 1) * 2]!,
-        verts[(i + 1) * 2 + 1]!,
-      );
+    if (!tryFillConvexPolyFanFastBatch(g, verts, count)) {
+      for (let i = 1; i < count - 1; i += 1) {
+        g.fillTriangle(
+          x0,
+          y0,
+          verts[i * 2]!,
+          verts[i * 2 + 1]!,
+          verts[(i + 1) * 2]!,
+          verts[(i + 1) * 2 + 1]!,
+        );
+      }
     }
     return true;
   }
@@ -1532,18 +1636,6 @@ export function fillStyledConvexPolyFast(
     const maxX = clipBounds.maxX;
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
-    let pMinX = verts[0]!;
-    let pMaxX = pMinX;
-    let pMinY = verts[1]!;
-    let pMaxY = pMinY;
-    for (let i = 1; i < count; i += 1) {
-      const vx = verts[i * 2]!;
-      const vy = verts[i * 2 + 1]!;
-      if (vx < pMinX) pMinX = vx;
-      else if (vx > pMaxX) pMaxX = vx;
-      if (vy < pMinY) pMinY = vy;
-      else if (vy > pMaxY) pMaxY = vy;
-    }
     if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
       return false;
     }
@@ -1710,6 +1802,9 @@ export function fillStarPolyFast(
       fillClippedTriangle(g, cx, cy, px, py, firstX, firstY, minX, maxX, minY, maxY);
       return;
     }
+    if (tryFillStarPolyFastBatch(g, cx, cy, verts, count)) {
+      return;
+    }
     for (let i = 1; i < count; i += 1) {
       const nx = verts[i * 2]!;
       const ny = verts[i * 2 + 1]!;
@@ -1803,24 +1898,57 @@ export function fillThickLineFast(
   }
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-9)) {
+  const len = Math.hypot(dx, dy);
+  let nx: number;
+  let ny: number;
+  if (Number.isFinite(len) && len > 3.1622776601683795e-5) {
+    const invLen = (width * 0.5) / len;
+    nx = -dy * invLen;
+    ny = dx * invLen;
+  } else if (!Number.isFinite(len)) {
+    const halfDx = x1 * 0.5 - x0 * 0.5;
+    const halfDy = y1 * 0.5 - y0 * 0.5;
+    const halfLen = Math.hypot(halfDx, halfDy);
+    if (!Number.isFinite(halfLen) || !(halfLen > 0)) {
+      return false;
+    }
+    const invHalfLen = (width * 0.5) / halfLen;
+    nx = -halfDy * invHalfLen;
+    ny = halfDx * invHalfLen;
+  } else {
     return false;
   }
   if (isFastTriangleGraphics(g)) {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
+    const ax = x0 + nx;
+    const ay = y0 + ny;
+    const bx = x1 + nx;
+    const by = y1 + ny;
+    const cx = x1 - nx;
+    const cy = y1 - ny;
+    const ex = x0 - nx;
+    const ey = y0 - ny;
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(ex) ||
+      !Number.isFinite(ey)
+    ) {
+      return false;
+    }
     return fillStyledQuadFast(
       g,
-      x0 + nx,
-      y0 + ny,
-      x1 + nx,
-      y1 + ny,
-      x1 - nx,
-      y1 - ny,
-      x0 - nx,
-      y0 - ny,
+      ax,
+      ay,
+      bx,
+      by,
+      cx,
+      cy,
+      ex,
+      ey,
       color,
       alpha,
       clipBounds,
@@ -1828,19 +1956,36 @@ export function fillThickLineFast(
     );
   }
   if (clipBounds !== undefined) {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
+    const ax = x0 + nx;
+    const ay = y0 + ny;
+    const bx = x1 + nx;
+    const by = y1 + ny;
+    const cx = x1 - nx;
+    const cy = y1 - ny;
+    const ex = x0 - nx;
+    const ey = y0 - ny;
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(ex) ||
+      !Number.isFinite(ey)
+    ) {
+      return false;
+    }
     return fillClippedStyledQuadCanvas2D(
       g,
-      x0 + nx,
-      y0 + ny,
-      x1 + nx,
-      y1 + ny,
-      x1 - nx,
-      y1 - ny,
-      x0 - nx,
-      y0 - ny,
+      ax,
+      ay,
+      bx,
+      by,
+      cx,
+      cy,
+      ex,
+      ey,
       clipBounds.minX,
       clipBounds.maxX,
       clipBounds.minY,
@@ -1870,6 +2015,7 @@ function drawBarricadeStripFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  alreadyStyled = false,
 ): boolean {
   const pts = posTable.length >> 1;
   if (
@@ -1970,7 +2116,8 @@ function drawBarricadeStripFast(
     let prevOutX = x0 + nx0 * outerOffsetPx;
     let prevOutY = y0 + ny0 * outerOffsetPx;
     if (useClip) {
-      let styled = false;
+      let styled = alreadyStyled;
+      let drewAny = false;
       for (let i = 1; i < pts; i += 1) {
         const px = cx + posTable[i * 2]! * r;
         const py = cy + posTable[i * 2 + 1]! * r;
@@ -1999,6 +2146,7 @@ function drawBarricadeStripFast(
           )
         ) {
           styled = true;
+          drewAny = true;
         }
         if (
           fillClippedStyledTriangleWebGL(
@@ -2019,15 +2167,18 @@ function drawBarricadeStripFast(
           )
         ) {
           styled = true;
+          drewAny = true;
         }
         prevInX = inX;
         prevInY = inY;
         prevOutX = outX;
         prevOutY = outY;
       }
-      return styled;
+      return drewAny;
     }
-    g.fillStyle(color, alpha);
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
     for (let i = 1; i < pts; i += 1) {
       const px = cx + posTable[i * 2]! * r;
       const py = cy + posTable[i * 2 + 1]! * r;
@@ -2099,7 +2250,8 @@ function drawBarricadeStripFast(
     let prevInY = y0 + ny0 * innerOffsetPx;
     let prevOutX = x0 + nx0 * outerOffsetPx;
     let prevOutY = y0 + ny0 * outerOffsetPx;
-    let styled = false;
+    let styled = alreadyStyled;
+    let drewAny = false;
     for (let i = 1; i < pts; i += 1) {
       const px = cx + posTable[i * 2]! * r;
       const py = cy + posTable[i * 2 + 1]! * r;
@@ -2130,13 +2282,14 @@ function drawBarricadeStripFast(
         )
       ) {
         styled = true;
+        drewAny = true;
       }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
       prevOutY = outY;
     }
-    return styled;
+    return drewAny;
   }
   const midOff = (innerOffsetPx + outerOffsetPx) * 0.5;
   const width = Math.max(1, Math.abs(outerOffsetPx - innerOffsetPx));
@@ -2903,16 +3056,13 @@ export function writeExpansionAshlingHullVerts(
   stride: number,
   out: Float64Array,
 ): number {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return 0;
+  }
   const safeStride = Number.isFinite(stride) ? stride : 0;
 
   if (asher.kind === 'kiln-ram') {
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(r) ||
-      r <= 0 ||
-      out.length < 16
-    ) {
+    if (out.length < 16) {
       return 0;
     }
     // Kiln-Ram (#12): 8-vert strictly convex CW blunt anvil battering-ram hull (KILN_RAM_HULL_UNIT_8)
@@ -2938,13 +3088,7 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'cinder-brood') {
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(r) ||
-      r <= 0 ||
-      out.length < 16
-    ) {
+    if (out.length < 16) {
       return 0;
     }
     // Cinder-Brood (#11): broad 8-vert strictly convex CW twin-incubator heavy brood hull (2.48r x 1.84r)
@@ -2969,13 +3113,7 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'flare-skitter') {
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(r) ||
-      r <= 0 ||
-      out.length < 16
-    ) {
+    if (out.length < 16) {
       return 0;
     }
     // Flare-Skitter (#10): wide 8-vert strictly convex CW bulbous powder-sac beetle silhouette (2.36r x 1.78r)
@@ -3000,7 +3138,7 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'ash-warder') {
-    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    if (out.length < 16) {
       return 0;
     }
     // Ash-Warder (#9): tall faceted 8-vert strictly convex CW diamond beacon-altar monolith (1.88r x 2.06r)
@@ -3025,6 +3163,9 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'scorch-hexer') {
+    if (out.length < 22) {
+      return 0;
+    }
     // Scorch-Hexer: narrow elongated triple-prong tuning-fork silhouette (1.44r x 2.16r, 11 star-CW verts)
     out[0] = cx - r * 0.5;
     out[1] = cy - r * 0.96;
@@ -3056,6 +3197,9 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.shield > 0) {
+    if (out.length < 12) {
+      return 0;
+    }
     // Shielded Slag-Aegis: broad flat-prow hexagonal bastion chassis (width = 2.40r, 6 strictly convex clockwise verts)
     out[0] = cx - r * 0.92;
     out[1] = cy - r * 0.86;
@@ -3070,6 +3214,10 @@ export function writeExpansionAshlingHullVerts(
     out[10] = cx - r * 1.2;
     out[11] = cy - r * 0.16 - safeStride * 0.18;
     return 6;
+  }
+
+  if (out.length < 16) {
+    return 0;
   }
 
   // Unshielded Slag-Aegis: dramatically contracted fragile inner endoskeleton (8 convex verts)
@@ -3746,7 +3894,8 @@ export function drawSlagAegisShieldHitFlash(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -3755,12 +3904,12 @@ export function drawSlagAegisShieldHitFlash(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
-  drawBarricadeStripFast(
+  return drawBarricadeStripFast(
     g,
     cx,
     cy,
@@ -3772,6 +3921,7 @@ export function drawSlagAegisShieldHitFlash(
     0xfffdf7,
     clamp01(alpha),
     clipBounds,
+    alreadyStyled,
   );
 }
 
@@ -7426,11 +7576,10 @@ export function drawCinderBroodDetailOverlay(
     asher.maxHp !== undefined && Number.isFinite(asher.maxHp) && asher.maxHp > 0
       ? asher.maxHp
       : 0;
-  const hpRatio =
-    maxHpSafe > 0 && asher.hp !== undefined && Number.isFinite(asher.hp)
-      ? clamp01(asher.hp / maxHpSafe)
-      : 1;
-  const imminentRupture = !hasShield && maxHpSafe > 0 && hpRatio <= 0.45;
+  const hpAlive =
+    asher.hp !== undefined && Number.isFinite(asher.hp) && asher.hp > 0;
+  const hpRatio = maxHpSafe > 0 && hpAlive ? clamp01(asher.hp! / maxHpSafe) : 1;
+  const imminentRupture = !hasShield && maxHpSafe > 0 && hpAlive && hpRatio <= 0.45;
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const qBroodFlash = quantizeAshWarderFlash(effFlash);
@@ -7922,7 +8071,8 @@ export function drawCinderBroodShieldHitFlash(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -7931,12 +8081,12 @@ export function drawCinderBroodShieldHitFlash(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
-  drawBarricadeStripFast(
+  return drawBarricadeStripFast(
     g,
     cx,
     cy,
@@ -7948,6 +8098,7 @@ export function drawCinderBroodShieldHitFlash(
     0xfffdf7,
     clamp01(alpha),
     clipBounds,
+    alreadyStyled,
   );
 }
 
@@ -8012,10 +8163,12 @@ export function drawCinderBroodShieldNonFlashCue(
 }
 
 /**
- * Pure read-only enraged visual state predicate for `#12 kiln-ram`, matching
- * `drawKilnRamDetailOverlay`'s fallback when `enraged` is omitted (`undefined`)
- * on a half-HP snapshot (`hp <= maxHp * 0.5`). Explicit `enraged: false` stays
- * calm; non-`kiln-ram` snapshots return `false`.
+ * Pure read-only enraged visual state predicate for `#12 kiln-ram`, shared across
+ * `drawKilnRamDetailOverlay`, `AshtideScene`, `CanvasRenderer`, and `simAdapter`.
+ * Explicit `enraged: true` returns `true` (preserving bare/explicit snapshots);
+ * explicit `enraged: false` stays calm; when `enraged` is omitted (`undefined`),
+ * falls back to alive half-HP (`0 < hp <= maxHp * 0.5`) so dead (`hp <= 0`) or
+ * non-finite snapshots fail closed to `false`. Non-`kiln-ram` snapshots return `false`.
  */
 export function isKilnRamVisualEnraged(
   asher: Pick<AshlingVisualSnapshot, 'kind' | 'enraged' | 'hp' | 'maxHp'>,
@@ -8031,6 +8184,7 @@ export function isKilnRamVisualEnraged(
       Number.isFinite(asher.hp) &&
       Number.isFinite(asher.maxHp) &&
       asher.maxHp > 0 &&
+      asher.hp > 0 &&
       asher.hp <= asher.maxHp * 0.5)
   );
 }
@@ -8120,15 +8274,7 @@ export function drawKilnRamDetailOverlay(
 
   const safeStride = Number.isFinite(stride) ? stride : 0;
   const cheekSway = clamp(safeStride * 0.08, -r * 0.08, r * 0.08) * 0.5;
-  const isEnraged =
-    asher.enraged === true ||
-    (asher.enraged === undefined &&
-      asher.hp !== undefined &&
-      asher.maxHp !== undefined &&
-      Number.isFinite(asher.hp) &&
-      Number.isFinite(asher.maxHp) &&
-      asher.maxHp > 0 &&
-      asher.hp <= asher.maxHp * 0.5);
+  const isEnraged = isKilnRamVisualEnraged(asher);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const preEnrage = isEnraged ? 0 : computeKilnRamPreEnrageRatio(asher);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
@@ -8844,6 +8990,471 @@ export function drawFissionEliteImminentSplitTelegraph(
       )
     ) {
       pass1Styled = true;
+    }
+  }
+}
+
+export const BASTION_ELITE_SHIELD_CRACK_RATIO = 0.3;
+export const BASTION_ELITE_SHIELD_CRACK_PULSE_HZ = 1.8;
+export const BASTION_ELITE_SHIELD_CRACK_BACKING_HEX = 0x181014;
+export const BASTION_ELITE_SHIELD_CRACK_STEADY_HEX = SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX;
+export const BASTION_ELITE_SHIELD_CRACK_FLASH_HEX = SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX;
+
+const BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD = (28 * Math.PI) / 180;
+const BASTION_ELITE_SHIELD_CRACK_SIN = Math.sin(BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD);
+const BASTION_ELITE_SHIELD_CRACK_COS = Math.cos(BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD);
+
+export interface BastionEliteShieldCrackSnapshot {
+  readonly kind?: string;
+  readonly eliteAffix?: AshlingEliteAffixId | string;
+  readonly shield: number;
+  readonly maxShield: number;
+  readonly hp?: number;
+  readonly isBoss?: boolean;
+  readonly archetype?: string;
+  readonly isWarden?: boolean;
+}
+
+/**
+ * Pure read-only SSOT predicate for non-`#7` Bastion Elite low-shield fracture telegraph
+ * (`Commit 35BL`): returns `true` iff a living non-Boss / non-Warden unit carrying
+ * `eliteAffix === 'bastion'` (excluding `#7 slag-aegis`, which renders dedicated barricade
+ * fractures via `isSlagAegisShieldCracking`) has `maxShield > 0 && 0 < shield <= maxShield * 0.30`.
+ * Fails closed on missing/non-finite `shield`/`maxShield`/`hp`, `hp <= 0`, `shield <= 0`,
+ * `maxShield <= 0`, non-bastion, `#7 slag-aegis`, or Boss/Warden snapshots.
+ */
+export function isBastionEliteShieldCracking(
+  asher: BastionEliteShieldCrackSnapshot,
+): boolean {
+  if (
+    asher.eliteAffix !== 'bastion' ||
+    asher.kind === 'slag-aegis' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const shield = asher.shield;
+  const maxShield = asher.maxShield;
+  const hp = asher.hp;
+  if (
+    hp === undefined ||
+    !Number.isFinite(hp) ||
+    hp <= 0 ||
+    !Number.isFinite(shield) ||
+    !Number.isFinite(maxShield) ||
+    maxShield <= 0 ||
+    shield <= 0
+  ) {
+    return false;
+  }
+  return shield <= maxShield * BASTION_ELITE_SHIELD_CRACK_RATIO;
+}
+
+/**
+ * Pure zero-GC 2-Pass low-shield Bastion stress-fracture telegraph (`Commit 35BL`) synchronized
+ * across full-detail and `swarm_lod` for non-`#7` `bastion` elites (`E6 scorch-hexer-bastion`,
+ * `E11/E8 ash-dragger-bastion`, etc.):
+ * - Twin symmetric angular inward-biting fracture V-notches anchored on the front Bastion shield
+ *   arc at `±28°` from `+Y` prow, staying strictly inside the `[shieldRadius - 2.3, shieldRadius + 2.3]`
+ *   envelope so `E6 botClear = 29` is 100% preserved with 0.00px 2D SAT overlap against hulls,
+ *   prongs, sight-pip, eyes, crowns, and HP/shield bars across `r = 10..20`.
+ * - Pass-0 (`0x181014` deep obsidian backing, 4 tris) strictly before Pass-1 (`0xd99226 -> 0xfde68a`
+ *   fracture-amber/gold core matching `#7`, 4 tris = 8 tris total <= 10), WCAG `>= 6.0:1` across all
+ *   combat surfaces & Flash tiers, monotonic `1.8 Hz` (`<= 2.2 Hz`) non-negative `0.5 + 0.5*sin`
+ *   pulse, `0 Hz` freeze under `reducedMotion || !flashEnabled || flashIntensity <= 0`, smooth
+ *   `0% -> 1%` Flash ramp, lazy clip-styled via `fillStyledTriFast` (0 `strokePath`, 0 orphan / 0 dup `fillStyle`).
+ */
+export function drawBastionEliteShieldCrackOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  shieldCy: number,
+  shieldRadius: number,
+  r: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(shieldCy) ||
+    !Number.isFinite(shieldRadius) ||
+    shieldRadius <= 0 ||
+    !Number.isFinite(r) ||
+    r <= 0
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * BASTION_ELITE_SHIELD_CRACK_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.14 * pulse01 * effFlash;
+  const pDepth = 0.2 * pulse01 * effFlash;
+
+  const fgHalfArc = Math.max(2.6, Math.min(4.0, r * 0.22)) * pulseScale;
+  const bkHalfArc = fgHalfArc + 1.25;
+  const fgDTheta = fgHalfArc / shieldRadius;
+  const bkDTheta = bkHalfArc / shieldRadius;
+
+  const fApexR = Math.max(0.5, shieldRadius - 0.45 - pDepth * 0.5);
+  const fNotchR = shieldRadius + 0.45 - pDepth * 0.2;
+  const fWingR = shieldRadius + 1.5 + pDepth * 0.35;
+
+  const bApexR = Math.max(0.5, fApexR - 0.75);
+  const bNotchR = fNotchR + 0.65;
+  const bWingR = Math.min(shieldRadius + 2.25, fWingR + 0.65);
+
+  const bkInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - bkDTheta;
+  const bkOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + bkDTheta;
+  const bSinIn = Math.sin(bkInnerAng);
+  const bCosIn = Math.cos(bkInnerAng);
+  const bSinOut = Math.sin(bkOuterAng);
+  const bCosOut = Math.cos(bkOuterAng);
+
+  if (clipBounds !== undefined) {
+    const maxSpanX = bWingR * Math.max(bSinOut, BASTION_ELITE_SHIELD_CRACK_SIN);
+    const minCrackY =
+      shieldCy + Math.min(bApexR * BASTION_ELITE_SHIELD_CRACK_COS, bWingR * bCosOut);
+    const maxCrackY = shieldCy + bWingR * bCosIn;
+    if (
+      cx + maxSpanX <= clipBounds.minX ||
+      cx - maxSpanX >= clipBounds.maxX ||
+      maxCrackY <= clipBounds.minY ||
+      minCrackY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const backAlpha = clamp(0.96 + 0.03 * effFlash, 0.96, 0.99);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          BASTION_ELITE_SHIELD_CRACK_STEADY_HEX,
+          BASTION_ELITE_SHIELD_CRACK_FLASH_HEX,
+          effFlash,
+        )
+      : BASTION_ELITE_SHIELD_CRACK_STEADY_HEX;
+  const fgAlpha = clamp(0.96 + (0.02 + 0.02 * pulse01) * effFlash, 0.96, 1);
+
+  // Pass-0: Deep obsidian V-notch backing (strictly before Pass-1, lazy batched fillStyle)
+  let pass0Styled = false;
+  const bApexOffX = BASTION_ELITE_SHIELD_CRACK_SIN * bApexR;
+  const bApexY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * bApexR;
+  const bNotchOffX = BASTION_ELITE_SHIELD_CRACK_SIN * bNotchR;
+  const bNotchY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * bNotchR;
+  const bWLOffX = bSinIn * bWingR;
+  const bWLY = shieldCy + bCosIn * bWingR;
+  const bWROffX = bSinOut * bWingR;
+  const bWRY = shieldCy + bCosOut * bWingR;
+
+  for (let side = -1; side <= 1; side += 2) {
+    const apexX = cx + side * bApexOffX;
+    const notchX = cx + side * bNotchOffX;
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        bApexY,
+        cx + side * bWLOffX,
+        bWLY,
+        notchX,
+        bNotchY,
+        BASTION_ELITE_SHIELD_CRACK_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass0Styled,
+      )
+    ) {
+      pass0Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        bApexY,
+        notchX,
+        bNotchY,
+        cx + side * bWROffX,
+        bWRY,
+        BASTION_ELITE_SHIELD_CRACK_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass0Styled,
+      )
+    ) {
+      pass0Styled = true;
+    }
+  }
+
+  // Pass-1: Glowing fracture-amber/gold V-notch core (lazy batched fillStyle)
+  const fgInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - fgDTheta;
+  const fgOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + fgDTheta;
+  const fApexOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fApexR;
+  const fApexY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fApexR;
+  const fNotchOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fNotchR;
+  const fNotchY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fNotchR;
+  const fWLOffX = Math.sin(fgInnerAng) * fWingR;
+  const fWLY = shieldCy + Math.cos(fgInnerAng) * fWingR;
+  const fWROffX = Math.sin(fgOuterAng) * fWingR;
+  const fWRY = shieldCy + Math.cos(fgOuterAng) * fWingR;
+
+  let pass1Styled = false;
+  for (let side = -1; side <= 1; side += 2) {
+    const apexX = cx + side * fApexOffX;
+    const notchX = cx + side * fNotchOffX;
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        fApexY,
+        cx + side * fWLOffX,
+        fWLY,
+        notchX,
+        fNotchY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        fApexY,
+        notchX,
+        fNotchY,
+        cx + side * fWROffX,
+        fWRY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+}
+
+export const SURGE_ELITE_RUSH_MIN_Y = 480;
+export const SURGE_ELITE_RUSH_PULSE_HZ = 2.0;
+export const SURGE_ELITE_RUSH_BACKING_HEX = 0x181014;
+export const SURGE_ELITE_RUSH_STEADY_HEX = 0xfd8a9c;
+export const SURGE_ELITE_RUSH_FLASH_HEX = 0xfecdd3;
+
+const SURGE_ELITE_RUSH_BACKING_PAD_PX = 1.15;
+
+export interface SurgeEliteRedZoneRushSnapshot {
+  readonly eliteAffix?: AshlingEliteAffixId | string | null;
+  readonly hp: number;
+  readonly y: number;
+  readonly isBoss?: boolean;
+  readonly isWarden?: boolean;
+  readonly archetype?: string;
+}
+
+/**
+ * Pure read-only SSOT predicate for `surge` Elite Red-Zone breach-rush telegraph (`Commit 35BO`):
+ * returns `true` iff a living non-Boss / non-Warden unit carrying `eliteAffix === 'surge'` has
+ * crossed into the critical Red Zone (`y >= SURGE_ELITE_RUSH_MIN_Y = 480`).
+ * Fails closed on non-surge / missing affix, `hp <= 0`, non-finite `hp`/`y`, or Boss/Warden snapshots.
+ */
+export function isSurgeEliteRedZoneRushing(
+  asher: SurgeEliteRedZoneRushSnapshot,
+): boolean {
+  if (
+    asher.eliteAffix !== 'surge' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const hp = asher.hp;
+  const y = asher.y;
+  return (
+    Number.isFinite(hp) &&
+    hp > 0 &&
+    Number.isFinite(y) &&
+    y >= SURGE_ELITE_RUSH_MIN_Y
+  );
+}
+
+/**
+ * Pure zero-GC 2-Pass Red-Zone breach-rush slipstream wake renderer (`Commit 35BO`) synchronized
+ * across full-detail and `swarm_lod` for all 4 `surge` elites (`E3 flare-skitter-surge`,
+ * `E4 ash-warder-surge`, `E7 fissure-husk-surge`, `E8 slag-carapace-surge`):
+ * - Twin bilateral downward-swept trailing slipstream chevrons anchored strictly outboard of the
+ *   `surge` outer-shoulder sigil (including its dark backing cap) in an exact 0-SAT corridor with
+ *   `>= 1.0px` Euclidean clearance from the `surge` sigil, all 4 species' hulls/wings/armor pads,
+ *   `E3` flare-skitter pounce arc, overhead HP/shield bars, and Bulwark/Law-2 crowns across `r = 10..20`.
+ * - Exact analytical miter-offset Pass-1 dark backing (`0x181014 @ 0.92..0.96`, 4 tris, uniform `1.15px`
+ *   perpendicular margin) emitted strictly BEFORE Pass-2 rose-crimson -> rose-coral foreground
+ *   (`0xfd8a9c -> 0xfecdd3`, 4 tris = 8 tris total), WCAG `>= 6.21:1` across all combat surfaces & Flash
+ *   tiers (`rawL = 0.4146 <= 0.55` when Flash-OFF), calm `2.0 Hz` pulse (`|ΔL| < 0.05`) frozen at `0 Hz`
+ *   under `reducedMotion || !flashEnabled || flashIntensity <= 0`, lazy clip-styled via `fillStyledTriFast`
+ *   (0 `strokePath`, 0 orphan / 0 duplicate `fillStyle`, 0 heap allocations).
+ */
+export function drawSurgeEliteRushWakeOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * SURGE_ELITE_RUSH_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.14 * pulse01 * effFlash;
+
+  const fgHalfW = Math.max(2.6, Math.min(4.6, r * 0.24)) * pulseScale;
+  const fgLenY = Math.max(5.2, Math.min(8.8, r * 0.45)) * pulseScale;
+  const fgNotchDrop = fgLenY * 0.36;
+  const stemH = fgLenY - fgNotchDrop;
+  const lenOuter = Math.hypot(fgHalfW, fgLenY);
+  const lenInner = Math.hypot(fgHalfW, fgNotchDrop);
+
+  const bkArmW = fgHalfW + (SURGE_ELITE_RUSH_BACKING_PAD_PX * (lenOuter + lenInner)) / stemH;
+  const bkInnerX = r * 1.68 + 8.6 + 0.6 * pulse01 * effFlash;
+  const midX = bkInnerX + bkArmW;
+
+  const fgTrailY = cy - r * 1.02 - 0.8 - 0.5 * pulse01 * effFlash;
+  const fgTipY = fgTrailY + fgLenY;
+  const fgNotchY = fgTrailY + fgNotchDrop;
+
+  const bkTipY = fgTipY + (SURGE_ELITE_RUSH_BACKING_PAD_PX * lenOuter) / fgHalfW;
+  const bkNotchY = fgNotchY - (SURGE_ELITE_RUSH_BACKING_PAD_PX * lenInner) / fgHalfW;
+  const bkTrailY =
+    fgNotchY - (fgNotchDrop * bkArmW + SURGE_ELITE_RUSH_BACKING_PAD_PX * lenInner) / fgHalfW;
+
+  if (clipBounds !== undefined) {
+    const maxReachX = midX + bkArmW;
+    if (
+      cx + maxReachX <= clipBounds.minX ||
+      cx - maxReachX >= clipBounds.maxX ||
+      bkTipY <= clipBounds.minY ||
+      bkTrailY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(SURGE_ELITE_RUSH_STEADY_HEX, SURGE_ELITE_RUSH_FLASH_HEX, effFlash)
+      : SURGE_ELITE_RUSH_STEADY_HEX;
+  const fgAlpha = clamp(0.94 + (0.03 + 0.03 * pulse01) * effFlash, 0.94, 1);
+
+  // Pass 1: Deep obsidian miter-backed slipstream chevron contour (strictly before Pass 2, lazy batched fillStyle)
+  let pass1Styled = false;
+  for (let side = -1; side <= 1; side += 2) {
+    const mx = cx + side * midX;
+    const bInX = cx + side * (midX - bkArmW);
+    const bOutX = cx + side * (midX + bkArmW);
+    if (
+      fillStyledTriFast(
+        g,
+        mx,
+        bkTipY,
+        bInX,
+        bkTrailY,
+        mx,
+        bkNotchY,
+        SURGE_ELITE_RUSH_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        mx,
+        bkTipY,
+        mx,
+        bkNotchY,
+        bOutX,
+        bkTrailY,
+        SURGE_ELITE_RUSH_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+
+  // Pass 2: Rose-crimson -> rose-coral trailing slipstream chevron core (lazy batched fillStyle)
+  let pass2Styled = false;
+  for (let side = -1; side <= 1; side += 2) {
+    const mx = cx + side * midX;
+    const fInX = cx + side * (midX - fgHalfW);
+    const fOutX = cx + side * (midX + fgHalfW);
+    if (
+      fillStyledTriFast(
+        g,
+        mx,
+        fgTipY,
+        fInX,
+        fgTrailY,
+        mx,
+        fgNotchY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        mx,
+        fgTipY,
+        mx,
+        fgNotchY,
+        fOutX,
+        fgTrailY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
     }
   }
 }
