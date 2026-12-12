@@ -1091,7 +1091,7 @@ function findFurnaceArmedClusterTarget(state: SimState): Asher | null {
   if (em?.hasFurnaceOverpressure !== true || em.furnaceOverpressureArmed !== true) {
     return null;
   }
-  const blastR = (em.furnaceBlastRadiusRoadUnits ?? 155) * ROAD_TO_WORLD_SCALE;
+  const blastR = (em.furnaceBlastRadiusRoadUnits ?? 225) * ROAD_TO_WORLD_SCALE;
   let best: Asher | null = null;
   let bestWeight = 0;
   for (let i = 0; i < state.ashers.length; i += 1) {
