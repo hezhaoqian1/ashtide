@@ -13071,14 +13071,33 @@ describe('Playtest Harness Regression Suite', () => {
             hp: 100,
             maxHp: 100,
             hasEngageable: true,
+            ashers: [ashenP3Lunge],
+            turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          bot.createControllerState(),
+          ['chassis-cold-bore-chamber'],
+        ).holdFire,
+        '[R69-3 / R75-1] Ashencrown P3 lunge_surge at heat=55 (>=50% Law 3 hot zone) still overrides #07 holdFire',
+      ).toBe(false);
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 515,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
             ashers: [ashenP3Wall],
             turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
           },
           bot.createControllerState(),
           ['chassis-cold-bore-chamber'],
         ).holdFire,
-        '[R69-3] Ashencrown P3 wall-breach at heat=55 (>=50% Law 3 hot zone) still overrides #07 holdFire',
-      ).toBe(false);
+        '[R75-1] wall-parked Ashencrown P3 alone (no lunge_surge / no non-boss breacher) at heat=55 must holdFire to cool out of 0.73x hot-bore',
+      ).toBe(true);
     });
 
     it('[R39-4] scores post-Commit-4G tuning-cooling-fins (+1.7%/+4) above barrel-rifling on heavy-heat turrets', () => {
@@ -34150,6 +34169,617 @@ describe('Playtest Harness Regression Suite', () => {
           ['chassis-cold-bore-chamber'],
         ).action,
       ).toBe('up');
+
+      // [R75-1] Blank-VM zero-closure parity: wall-parked Ashencrown P3 alone at heat=55 cools back to cold-bore
+      // (T1 downshifts + holdFire, T0 stays T0 + holdFire, hitstop holds fire), while real P3 crises at heat=55 fire immediately.
+      const vmP3WallOnly = makeAsher({
+        id: 9696,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const vmP3WallT1Dec = vmLive.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 705,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [vmP3WallOnly],
+          turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        vmLive.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(vmP3WallT1Dec.action).toBe('down');
+      expect(vmP3WallT1Dec.holdFire).toBe(true);
+
+      const vmP3WallT0Dec = vmLive.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 706,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [vmP3WallOnly],
+          turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        vmLive.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(vmP3WallT0Dec.action).toBe('none');
+      expect(vmP3WallT0Dec.holdFire).toBe(true);
+
+      const vmP3WallHsDec = vmLive.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 707,
+          tide: 20,
+          hitstopMs: 40,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [vmP3WallOnly],
+          turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        vmLive.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(vmP3WallHsDec.action).toBe('none');
+      expect(vmP3WallHsDec.holdFire).toBe(true);
+
+      const vmP3HotBreachDec = vmLive.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 708,
+          tide: 20,
+          hitstopMs: 0,
+          hp: 116,
+          maxHp: 116,
+          hasEngageable: true,
+          ashers: [
+            vmP3WallOnly,
+            makeAsher({ id: 9697, kind: 'ash-dragger', simX: TURRET_X, simY: 750 }),
+          ],
+          turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        vmLive.createControllerState(),
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(vmP3HotBreachDec.holdFire).toBe(false);
+      expect(vmP3HotBreachDec.action).not.toBe('down');
+    });
+
+    it('[R75-1] prevents #07 hot-bore lock vs wall-parked Ashencrown P3 at heat>=50% (active & hitstop) while preserving real P3 crises & non-P3 wall-breach fire', () => {
+      const ashenP3Wall = makeAsher({
+        id: 9751,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const ashenP3WallLunge = makeAsher({
+        id: 9752,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 3,
+        simX: TURRET_X,
+        simY: 750,
+        telegraphKind: 'lunge_surge',
+      });
+      const nonBossDragger = makeAsher({
+        id: 9753,
+        kind: 'ash-dragger',
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const nonBossSkitter = makeAsher({
+        id: 9754,
+        kind: 'flare-skitter',
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const ashenP2Wall = makeAsher({
+        id: 9755,
+        kind: 'tidebringer-ashencrown',
+        isBoss: true,
+        formIndex: 2,
+        simX: TURRET_X,
+        simY: 750,
+      });
+      const breachfangWall = makeAsher({
+        id: 9756,
+        kind: 'tidebringer-breachfang',
+        isBoss: true,
+        formIndex: 2,
+        simX: TURRET_X,
+        simY: 750,
+      });
+
+      // (a) Wall-parked Ashencrown P3 alone (simY=750, telegraphKind=null, no non-boss breachers) at heat=55:
+      //     MUST downshift T1->T0 + holdFire, stay T0 + holdFire, and holdFire during hitstopMs=40 across tidereel/ashrain/ridgebreaker.
+      for (const turretId of ['tidereel', 'ashrain', 'ridgebreaker'] as const) {
+        const t1Ctrl = bot.createControllerState();
+        t1Ctrl.lastObservedTier = 1;
+        t1Ctrl.lastHeatRatio = 0.55;
+        const t1Dec = bot.decideThrottleAction(
+          'tactical',
+          turretId,
+          {
+            tick: 720,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [ashenP3Wall],
+            turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+          },
+          t1Ctrl,
+          ['chassis-cold-bore-chamber'],
+        );
+        expect(
+          t1Dec.action,
+          `[R75-1] ${turretId}+#07 T1 heat=55 vs wall-parked Ashencrown P3 alone must downshift T1->T0`,
+        ).toBe('down');
+        expect(
+          t1Dec.holdFire,
+          `[R75-1] ${turretId}+#07 T1 heat=55 vs wall-parked Ashencrown P3 alone must holdFire`,
+        ).toBe(true);
+        expect(t1Ctrl.lastThrottleHoldReason).toBe('cold_bore');
+
+        const t0Ctrl = bot.createControllerState();
+        t0Ctrl.lastObservedTier = 0;
+        t0Ctrl.lastHeatRatio = 0.55;
+        const t0Dec = bot.decideThrottleAction(
+          'tactical',
+          turretId,
+          {
+            tick: 721,
+            tide: 20,
+            hitstopMs: 0,
+            hp: 116,
+            maxHp: 116,
+            hasEngageable: true,
+            ashers: [ashenP3Wall],
+            turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          t0Ctrl,
+          ['chassis-cold-bore-chamber'],
+        );
+        expect(
+          t0Dec.action,
+          `[R75-1] ${turretId}+#07 T0 heat=55 vs wall-parked Ashencrown P3 alone must NOT upshift T0->T1`,
+        ).toBe('none');
+        expect(
+          t0Dec.holdFire,
+          `[R75-1] ${turretId}+#07 T0 heat=55 vs wall-parked Ashencrown P3 alone must holdFire`,
+        ).toBe(true);
+        expect(t0Ctrl.lastThrottleHoldReason).toBe('cold_bore');
+
+        for (const hsTier of [0, 1] as const) {
+          const hsCtrl = bot.createControllerState();
+          hsCtrl.lastObservedTier = hsTier;
+          hsCtrl.lastHeatRatio = 0.55;
+          const hsDec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: 722,
+              tide: 20,
+              hitstopMs: 40,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: [ashenP3Wall],
+              turret: {
+                heat: 55,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: hsTier,
+                inRedlineZone: false,
+              },
+            },
+            hsCtrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            hsDec.action,
+            `[R75-1] ${turretId}+#07 T${hsTier} heat=55 hitstopMs=40 vs wall-parked Ashencrown P3 must emit action='none'`,
+          ).toBe('none');
+          expect(
+            hsDec.holdFire,
+            `[R75-1] ${turretId}+#07 T${hsTier} heat=55 hitstopMs=40 vs wall-parked Ashencrown P3 must holdFire=true`,
+          ).toBe(true);
+          expect(hsCtrl.lastThrottleHoldReason).toBe('cold_bore');
+        }
+      }
+
+      // (b) Positive crisis preservation at heat=55 on Ashencrown P3:
+      //     lunge_surge OR non-boss breacher (ash-dragger / flare-skitter at simY=750) MUST fire immediately in T1
+      //     (active & hitstop, no T1->T0 downshift) and upshift T0->T1 without cold_bore lock.
+      for (const turretId of ['tidereel', 'ashrain', 'ridgebreaker'] as const) {
+        for (const [label, ashers, hasContactHeat] of [
+          ['P3 wall-parked lunge_surge', [ashenP3WallLunge], false],
+          ['P3 + ash-dragger simY=750', [ashenP3Wall, nonBossDragger], false],
+          ['P3 + flare-skitter simY=750', [ashenP3Wall, nonBossSkitter], true],
+        ] as const) {
+          for (const hitstopMs of [0, 40] as const) {
+            const crisisT1Ctrl = bot.createControllerState();
+            crisisT1Ctrl.lastObservedTier = 1;
+            crisisT1Ctrl.lastHeatRatio = 0.55;
+            const crisisT1Dec = bot.decideThrottleAction(
+              'tactical',
+              turretId,
+              {
+                tick: 730,
+                tide: 20,
+                hitstopMs,
+                hp: 116,
+                maxHp: 116,
+                hasEngageable: true,
+                ashers,
+                turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+              },
+              crisisT1Ctrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            expect(
+              crisisT1Dec.holdFire,
+              `[R75-1] ${turretId}+#07 T1 heat=55 (${label}, hitstopMs=${hitstopMs}) must fire immediately`,
+            ).toBe(false);
+            expect(
+              crisisT1Dec.action,
+              `[R75-1] ${turretId}+#07 T1 heat=55 (${label}, hitstopMs=${hitstopMs}) must not downshift T1->T0`,
+            ).not.toBe('down');
+          }
+
+          const crisisT0Ctrl = bot.createControllerState();
+          crisisT0Ctrl.lastObservedTier = 0;
+          crisisT0Ctrl.lastHeatRatio = 0.55;
+          const crisisT0Dec = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: 731,
+              tide: 20,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers,
+              turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+            },
+            crisisT0Ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            crisisT0Dec.action,
+            `[R75-1] ${turretId}+#07 T0 heat=55 (${label}) must upshift T0->T1`,
+          ).toBe('up');
+          if (!hasContactHeat || turretId === 'ashrain') {
+            expect(
+              crisisT0Dec.holdFire,
+              `[R75-1] ${turretId}+#07 T0 heat=55 (${label}) must fire immediately`,
+            ).toBe(false);
+          } else {
+            // Heavy-heat tidereel/ridgebreaker upshifting T0->T1 against flare-skitter (+10 contact heat)
+            // may emit a 1-tick upshift-surcharge safety hold ('other'), never a cold_bore hold.
+            expect(
+              crisisT0Ctrl.lastThrottleHoldReason,
+              `[R75-1] ${turretId}+#07 T0 heat=55 (${label}) must never hold for cold_bore`,
+            ).not.toBe('cold_bore');
+          }
+        }
+      }
+
+      // (c) Immediate cold_bore RMB dwell bypass at heat=55: entering cold_bore hold vs wall-parked P3 alone
+      //     and having a non-boss breacher arrive 2 ticks later (< 4t dwell) releases holdFire immediately (active & hitstop).
+      for (const [label, tier, breacher] of [
+        ['T0 + ash-dragger simY=750', 0, nonBossDragger],
+        ['T1 + flare-skitter simY=750', 1, nonBossSkitter],
+      ] as const) {
+        for (const hitstopMs of [0, 40] as const) {
+          const dwellCtrl = bot.createControllerState();
+          dwellCtrl.lastObservedTier = tier;
+          dwellCtrl.lastHeatRatio = 0.55;
+          if (tier === 1) {
+            // Pre-block downshift dwell on tick 740 so enterDec enters cold_bore hold while staying in T1.
+            dwellCtrl.lastShiftAction = 'up';
+            dwellCtrl.lastThrottleTick = 735;
+          }
+          const enterDec = bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: 740,
+              tide: 20,
+              hitstopMs: 0,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: [ashenP3Wall],
+              turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: tier, inRedlineZone: false },
+            },
+            dwellCtrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(enterDec.holdFire, `[R75-1] ${label} setup must enter cold_bore hold`).toBe(true);
+          expect(dwellCtrl.lastThrottleHoldReason).toBe('cold_bore');
+
+          const releaseDec = bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: 742,
+              tide: 20,
+              hitstopMs,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: [ashenP3Wall, breacher],
+              turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: tier, inRedlineZone: false },
+            },
+            dwellCtrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            releaseDec.holdFire,
+            `[R75-1] ${label} arriving 2t into heat=55 cold_bore hold (hitstopMs=${hitstopMs}) must bypass RMB dwell`,
+          ).toBe(false);
+        }
+      }
+
+      // (d) Non-P3 preservation: Ashencrown P2 & Breachfang at simY=750, heat=55 still count as wall-breach crisis (holdFire=false).
+      for (const [label, bossAsher, tide] of [
+        ['Ashencrown P2 simY=750', ashenP2Wall, 20],
+        ['Breachfang P2 simY=750', breachfangWall, 15],
+      ] as const) {
+        for (const hitstopMs of [0, 40] as const) {
+          const nonP3Ctrl = bot.createControllerState();
+          nonP3Ctrl.lastObservedTier = 1;
+          nonP3Ctrl.lastHeatRatio = 0.55;
+          const nonP3Dec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 750,
+              tide,
+              hitstopMs,
+              hp: 116,
+              maxHp: 116,
+              hasEngageable: true,
+              ashers: [bossAsher],
+              turret: { heat: 55, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+            },
+            nonP3Ctrl,
+            ['chassis-cold-bore-chamber'],
+          );
+          expect(
+            nonP3Dec.holdFire,
+            `[R75-1] ${label} at heat=55 (hitstopMs=${hitstopMs}) must preserve non-P3 wall-breach crisis fire`,
+          ).toBe(false);
+          expect(
+            nonP3Dec.action,
+            `[R75-1] ${label} at heat=55 (hitstopMs=${hitstopMs}) must not downshift T1->T0`,
+          ).not.toBe('down');
+        }
+      }
+    });
+
+    it('[R75-1] 60Hz 1-tick-lag stepSim proves #07 escapes post-lunge heat=55% hot-bore lock vs wall-parked Ashencrown P3, cools <=28%, and strictly out-DPS hot-bore lock with 0 overheats', () => {
+      const ashencrownDef = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const phase3 = ashencrownDef.phases.find((p) => p.phaseIndex === 3)!;
+      expect(phase3.stopRange).toBe(0);
+      expect(phase3.ruleOverride?.kind).toBe('redline_brinkmanship');
+      const coldRatioLimit = liveConsts.coldBoreColdThreshold / 100;
+
+      const runWallParkedHotStartTrial = (
+        turretId: 'tidereel' | 'ashrain',
+        mode: 'bot' | 'hot_bore_lock',
+      ) => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261216, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 10,
+        });
+        sim.tide = 20;
+        expect(applyUpgradeCard(sim, 'chassis-cold-bore-chamber')).toBe(true);
+        // Post-lunge_surge hot-bore state: heat=55% in Tier 1, Ashencrown P3 parked at simY=750, no telegraph, no non-boss breachers.
+        sim.turret.heat = 55;
+        sim.turret.throttleTier = 1;
+
+        const boss = spawnAsherFromSpec(
+          sim,
+          {
+            id: ashencrownDef.id,
+            name: ashencrownDef.name,
+            archetype: 'armored',
+            maxHp: 500_000,
+            maxShield: 0,
+            armor: 0,
+            speed: 0,
+            radius: ashencrownDef.bodyRadius,
+            contactDamage: 0,
+            reward: 0,
+            kbResist: 1,
+          },
+          TURRET_X,
+          [],
+          750,
+        );
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-ashencrown';
+        boss.formIndex = 3;
+        boss.entranceComplete = true;
+        boss.hardness = phase3.armorHardness;
+        boss.baseHardness = phase3.armorHardness;
+        boss.summonedInPhaseCount = 10;
+        boss.pressureCooldownTicks = 1200;
+        expect(getActiveTidebringerRuleOverride(sim)?.kind).toBe('redline_brinkmanship');
+
+        const ctrl = bot.createControllerState();
+        let pendingAction: 'up' | 'down' | 'none' = 'none';
+        let overheats = 0;
+        let prevOverheated = false;
+        let totalDamage = 0;
+        let totalShots = 0;
+        let coldShotTicks = 0;
+        let coldLaw3Shots = 0;
+        let hotBoreShots = 0;
+        let minHeatRatio = sim.turret.heat / sim.turret.spec.maxHeat;
+
+        for (let i = 0; i < 600; i += 1) {
+          boss.x = TURRET_X;
+          boss.y = 750;
+          boss.telegraphKind = null;
+          boss.telegraphTicksLeft = 0;
+          boss.hp = 500_000;
+
+          let holdFire = false;
+          let tierToApply: 0 | 1 | 2 | 3 = sim.turret.throttleTier as 0 | 1 | 2 | 3;
+          if (mode === 'bot') {
+            const dec = bot.decideThrottleAction(
+              'tactical',
+              turretId,
+              {
+                tick: sim.tick,
+                tide: 20,
+                hitstopMs: 0,
+                hp: sim.hp,
+                maxHp: sim.maxHp,
+                hasEngageable: true,
+                ashers: [
+                  makeAsher({
+                    id: boss.id,
+                    kind: 'tidebringer-ashencrown',
+                    name: boss.name,
+                    isBoss: true,
+                    formIndex: 3,
+                    simX: boss.x,
+                    simY: boss.y,
+                    hp: boss.hp,
+                    maxHp: boss.maxHp,
+                    telegraphKind: null,
+                  }),
+                ],
+                turret: {
+                  heat: sim.turret.heat,
+                  maxHeat: sim.turret.spec.maxHeat,
+                  overheated: sim.turret.overheated,
+                  throttleTier: sim.turret.throttleTier,
+                  inRedlineZone:
+                    !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+                  shotsFired: sim.turret.shotsFired,
+                },
+              },
+              ctrl,
+              ['chassis-cold-bore-chamber'],
+            );
+            holdFire = dec.holdFire;
+            tierToApply = (
+              pendingAction === 'up'
+                ? Math.min(3, sim.turret.throttleTier + 1)
+                : pendingAction === 'down'
+                  ? Math.max(0, sim.turret.throttleTier - 1)
+                  : sim.turret.throttleTier
+            ) as 0 | 1 | 2 | 3;
+            pendingAction = dec.action;
+          } else {
+            // Pre-R75-1 hot-bore lock baseline: parked P3 Boss falsely triggers wall-breach crisis bypass >=50%,
+            // oscillating T1/T0 near Redline ceiling (0 overheats, 0 cold-bore shots) firing 0.73x hot-bore shots.
+            const hr = sim.turret.heat / sim.turret.spec.maxHeat;
+            tierToApply = hr >= 0.74 ? 0 : 1;
+            holdFire = hr >= 0.8;
+          }
+
+          const heatBefore = sim.turret.heat;
+          const shotsBefore = sim.turret.shotsFired;
+          const nextEntityIdBefore = sim.nextEntityId;
+          stepSim(sim, {
+            aimX: TURRET_X,
+            aimY: boss.y,
+            holdFire: !holdFire,
+            throttleTier: tierToApply,
+          });
+          totalDamage += 500_000 - boss.hp;
+          const hrAfter = sim.turret.heat / sim.turret.spec.maxHeat;
+          if (hrAfter < minHeatRatio) {
+            minHeatRatio = hrAfter;
+          }
+          if (sim.turret.shotsFired > shotsBefore) {
+            totalShots += 1;
+            const hrBefore = heatBefore / sim.turret.spec.maxHeat;
+            const spawnedProj = sim.projectiles.find((p) => p.id >= nextEntityIdBefore);
+            if (hrBefore <= coldRatioLimit + 1e-6) {
+              coldShotTicks += 1;
+              if (spawnedProj?.inLaw3Hot) {
+                coldLaw3Shots += 1;
+              }
+            } else if (hrBefore >= 0.5 - 1e-6) {
+              hotBoreShots += 1;
+            }
+          }
+          if (!prevOverheated && sim.turret.overheated) overheats += 1;
+          prevOverheated = sim.turret.overheated;
+        }
+        return {
+          overheats,
+          totalDamage,
+          totalShots,
+          coldShotTicks,
+          coldLaw3Shots,
+          hotBoreShots,
+          minHeatRatio,
+        };
+      };
+
+      for (const turretId of ['tidereel', 'ashrain'] as const) {
+        const botRes = runWallParkedHotStartTrial(turretId, 'bot');
+        const hotLockRes = runWallParkedHotStartTrial(turretId, 'hot_bore_lock');
+
+        expect(botRes.overheats, `[R75-1] ${turretId}+#07 must have 0 overheats`).toBe(0);
+        expect(
+          botRes.minHeatRatio,
+          `[R75-1] ${turretId}+#07 starting at heat=55% vs wall-parked P3 must cool into <=28% cold-bore zone (minHeatRatio=${(botRes.minHeatRatio * 100).toFixed(1)}%)`,
+        ).toBeLessThanOrEqual(coldRatioLimit);
+        expect(
+          botRes.coldShotTicks,
+          `[R75-1] ${turretId}+#07 must fire real cold-bore shots after cooling from heat=55% (got ${botRes.coldShotTicks}/${botRes.totalShots})`,
+        ).toBeGreaterThanOrEqual(8);
+        expect(
+          botRes.coldLaw3Shots,
+          `[R75-1] ${turretId}+#07 cold-bore shots must earn Law 3 +50% bonus`,
+        ).toBe(botRes.coldShotTicks);
+        expect(
+          botRes.hotBoreShots,
+          `[R75-1] ${turretId}+#07 must not fire hot-bore (>=50%) lock shots after cooling starts (got ${botRes.hotBoreShots})`,
+        ).toBe(0);
+        expect(
+          hotLockRes.overheats,
+          `[R75-1] ${turretId} hot-bore lock baseline must stay 0-overheat for fair DPS comparison`,
+        ).toBe(0);
+        expect(
+          hotLockRes.coldShotTicks,
+          `[R75-1] ${turretId} hot-bore lock baseline must stay trapped with 0 cold-bore shots`,
+        ).toBe(0);
+        expect(
+          botRes.totalDamage,
+          `[R75-1] ${turretId}+#07 cold-bore recovery damage (${botRes.totalDamage.toFixed(1)}) must strictly exceed hot-bore lock baseline (${hotLockRes.totalDamage.toFixed(1)})`,
+        ).toBeGreaterThan(hotLockRes.totalDamage);
+      }
     });
   });
 
