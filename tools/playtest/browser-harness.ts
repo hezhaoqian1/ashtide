@@ -2335,16 +2335,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           endPhaseEnteredWallMs = tBefore;
         }
       }
-      // [R29-D3-1/R29-R2-P1-2/R64-7] Snapshot pre-settlement combat heap once at the frozen pre-end frame
+      // [R29-D3-1/R29-R2-P1-2/R64-7/R73-4] Snapshot pre-settlement combat heap once at the frozen pre-end frame
       // (clamped to <= renderedFrames even if defeat occurs before warmupFrames completes).
       // When warmup-complete already fired and measuredFrames===0 (e.g. warmupFrames===0 frame-1 defeat
       // or first post-warmup frame defeat), advance to renderedFrames (> cfg.warmupFrames) so
       // end-phase-enter carries a distinct monotonic frame > warmup-complete's start baseline.
+      // Gate performance.memory recording on !isWarmupFrame && measuredFrames > 0 so warmup and
+      // zero-measured-frame defeats never leak pre-measured heap into heapTimeline/heapSamplesMb/heapPeakMb.
       endPhaseFrozenFrame =
         warmupPausedDone && measuredFrames === 0 && renderedFrames > cfg.warmupFrames
           ? renderedFrames
           : Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
-      if (preFrameHeapMb !== null) {
+      if (!isWarmupFrame && measuredFrames > 0 && preFrameHeapMb !== null) {
         recordHeapSampleAt(endPhaseFrozenFrame, preFrameHeapMb);
       }
     }
