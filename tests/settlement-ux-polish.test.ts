@@ -4741,4 +4741,178 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
 
     s.events.emit('shutdown');
   });
+
+  it('25. [Wave-18 P1-3] T20 Climax Act 3 active: true -> false triggers exact 1 full-alpha renderEndOverlay redraw across fastCompleteMatch, fastRollMatch, and slow endKey paths with 0 steady-state redraws afterward', () => {
+    type ClimaxAct3SceneAccess = U1bSceneAccess & {
+      accessibility: { flashEnabled: boolean; flashIntensity: number };
+      overlayGfx: { clear: () => unknown };
+      overlayTitle: { alpha: number; visible: boolean; text: string };
+      settlementClimaxSubtitleLabel: { alpha: number; visible: boolean; text: string };
+      overlayStats: { alpha: number; visible: boolean; text: string };
+      settlementCtaLabel: { alpha: number; visible: boolean; text: string };
+      overlayHint: { alpha: number; visible: boolean; text: string };
+      climaxVictoryOutro: {
+        update: (dtMs: number, a11y: { flashEnabled: boolean; flashIntensity: number }) => {
+          active: boolean;
+          isClimax: boolean;
+          act: string;
+          settlementBackdropAlpha: number;
+        };
+        getSnapshot: () => {
+          active: boolean;
+          isClimax: boolean;
+          act: string;
+          settlementBackdropAlpha: number;
+        };
+        reset: () => void;
+      };
+      renderEndOverlay: (...args: unknown[]) => void;
+    };
+
+    const runTransitionCase = (mode: 'fastComplete' | 'fastRoll' | 'slowEndKey'): void => {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 10 });
+      scene.create();
+      const s = scene as unknown as ClimaxAct3SceneAccess;
+
+      s.sim.tide = 20;
+      s.sim.phase = 'victory';
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1500,
+          targetId: 9101,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 350,
+          radius: 51,
+          angle: -Math.PI / 2,
+          overkillDamage: 20,
+          isCrit: true,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+        {
+          type: 'run_end',
+          tick: 1500,
+          outcome: 'victory',
+          finalTide: 20,
+          kills: 180,
+          score: 12000,
+        },
+      ]);
+
+      // Advance into early Act 3 (elapsedMs = 3580ms -> settlementElapsedMs = 80ms < 220ms -> translucent fadeAlpha < 1)
+      const act3Snap = s.climaxVictoryOutro.update(3580, s.accessibility);
+      expect(act3Snap.active).toBe(true);
+      expect(act3Snap.isClimax).toBe(true);
+      expect(act3Snap.act).toBe('settlement');
+      expect(act3Snap.settlementBackdropAlpha).toBeGreaterThan(0.1);
+      expect(act3Snap.settlementBackdropAlpha).toBeLessThan(0.8);
+
+      s.settlementRollMs = mode === 'fastRoll' ? 120 : SETTLEMENT_ROLL_DURATION_MS;
+      s.renderOverlays();
+      expect(s.overlayTitle.alpha).toBeCloseTo(act3Snap.settlementBackdropAlpha, 4);
+      expect(s.overlayTitle.alpha).toBeLessThan(0.8);
+
+      const renderEndSpy = vi.spyOn(s, 'renderEndOverlay');
+      const clearSpy = vi.spyOn(s.overlayGfx, 'clear');
+
+      // Breathing frame while Act 3 is active MUST keep redrawing
+      s.renderOverlays();
+      expect(renderEndSpy, `${mode}: active Act 3 frame redraws`).toHaveBeenCalledTimes(1);
+      expect(clearSpy, `${mode}: active Act 3 frame clears overlay`).toHaveBeenCalledTimes(1);
+
+      renderEndSpy.mockClear();
+      clearSpy.mockClear();
+
+      // Transition Act 3 active: true -> false
+      s.climaxVictoryOutro.reset();
+      expect(s.climaxVictoryOutro.getSnapshot().active).toBe(false);
+      if (mode === 'slowEndKey') {
+        s.metaStoreRevision += 1;
+      }
+
+      // Transition frame MUST execute exact 1 full-alpha renderEndOverlay() to clear Act 3 translucent residual
+      s.renderOverlays();
+      expect(renderEndSpy, `${mode}: Act 3 true->false transition triggers exact 1 redraw`).toHaveBeenCalledTimes(1);
+      expect(clearSpy, `${mode}: Act 3 true->false transition clears overlay once`).toHaveBeenCalledTimes(1);
+      expect(s.overlayTitle.alpha, `${mode}: overlayTitle restored to alpha 1`).toBe(1);
+      expect(s.settlementClimaxSubtitleLabel.alpha, `${mode}: climaxSubtitle restored to alpha 1`).toBe(1);
+      expect(s.overlayStats.alpha, `${mode}: overlayStats restored to alpha 1`).toBe(1);
+      expect(s.settlementCtaLabel.alpha, `${mode}: settlementCtaLabel restored to alpha 1`).toBe(1);
+      expect(s.overlayHint.alpha, `${mode}: overlayHint restored to alpha 1`).toBe(1);
+
+      // Subsequent steady-state frames (active === false) MUST perform 0 redraws
+      for (let i = 0; i < 6; i += 1) {
+        s.renderOverlays();
+      }
+      expect(renderEndSpy, `${mode}: steady-state after Act 3 end performs 0 redraws`).toHaveBeenCalledTimes(1);
+      expect(clearSpy, `${mode}: steady-state after Act 3 end performs 0 clears`).toHaveBeenCalledTimes(1);
+
+      renderEndSpy.mockRestore();
+      clearSpy.mockRestore();
+      s.events.emit('shutdown');
+    };
+
+    runTransitionCase('fastComplete');
+    runTransitionCase('fastRoll');
+    runTransitionCase('slowEndKey');
+  });
+
+  it('26. [Wave-18 P2-2 (a)] caches Armory MetaCatalogSnapshot across 420ms 60Hz unlock pulse frames (exact 1 getCatalogSnapshot call) and refreshes immediately when metaStoreRevision bumps', () => {
+    type PulseCacheSceneAccess = U1bSceneAccess & {
+      armoryUnlockPulseMs: number;
+      armoryUnlockPulseRect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number } | null;
+      overlayGfx: { clear: () => unknown };
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 100 });
+    scene.create();
+    const s = scene as unknown as PulseCacheSceneAccess;
+    const store = scene.getMetaStore();
+
+    s.openArmory(0);
+    s.renderOverlays();
+
+    // Purchase bonus Lv.1 to start the 420ms unlock pulse
+    const hullBonus = store.getCatalogSnapshot().bonuses[0]!;
+    s.handleArmoryBonusAction(hullBonus, 0);
+    expect(s.armoryUnlockPulseMs).toBe(420);
+    expect(s.armoryUnlockPulseRect).not.toBeNull();
+
+    const revisionDuringPulse = s.metaStoreRevision;
+    const snapSpy = vi.spyOn(store, 'getCatalogSnapshot');
+    const clearSpy = vi.spyOn(s.overlayGfx, 'clear');
+
+    // Drive full 420ms pulse + final pulse-clear frame at 60Hz (~30 frames)
+    for (let f = 0; f < 30; f += 1) {
+      scene.update(1000 + f * 16.67, 16.67);
+    }
+
+    expect(s.metaStoreRevision).toBe(revisionDuringPulse);
+    expect(s.armoryUnlockPulseMs).toBe(0);
+    expect(s.armoryUnlockPulseRect).toBeNull();
+    expect(clearSpy.mock.calls.length).toBeGreaterThanOrEqual(20);
+    expect(snapSpy).toHaveBeenCalledTimes(1);
+
+    // Mutate store -> metaStoreRevision bumps -> next render refreshes snapshot immediately
+    store.resetForTesting({ ash: 250 });
+    expect(s.metaStoreRevision).toBeGreaterThan(revisionDuringPulse);
+    snapSpy.mockClear();
+    s.renderOverlays();
+    expect(snapSpy).toHaveBeenCalledTimes(1);
+    expect(s.armoryHeaderAsh.text).toContain('灰烬 250');
+
+    // Further redraw with same revision (e.g. notice change without store mutation) reuses cached snapshot
+    s.armoryNotice = '仅文案刷新验证缓存命中';
+    s.renderOverlays();
+    expect(snapSpy).toHaveBeenCalledTimes(1);
+
+    snapSpy.mockRestore();
+    clearSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
 });

@@ -19,6 +19,7 @@ import {
   type MetaBonusCatalogEntry,
   type MetaBonusId,
   type MetaCardCatalogEntry,
+  type MetaCatalogSnapshot,
   type MetaLoadStatus,
   type MetaSaveData,
   type MetaTurretCatalogEntry,
@@ -6447,6 +6448,10 @@ export class AshtideScene extends Phaser.Scene {
   private cachedMetaSaveFailedRevision = -1;
   private cachedMetaFutureVersionConflict = false;
   private cachedMetaFutureVersionConflictRevision = -1;
+  private cachedArmoryCatalogSnapshot: MetaCatalogSnapshot | null = null;
+  private cachedArmoryCatalogSnapshotRevision = -1;
+  private cachedArmoryCatalogSnapshotStoreRevision = -1;
+  private cachedArmoryCatalogSnapshotStore: MetaProgressionStore | null = null;
   private latchedBootSaveStatus: MetaLoadStatus | null = null;
   private latchedBootSaveStatusSeq = 0;
   private lastAcknowledgedRecoverySeq = 0;
@@ -6565,6 +6570,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastSettlementFutureVersionConflict: boolean | null = null;
   private lastSettlementTouchMode: boolean | null = null;
   private lastSettlementClimaxVictory: boolean | null = null;
+  private lastSettlementClimaxAct3Active: boolean | null = null;
   private lastSettlementPressedTargetId: 'cta' | 'restart' | null = null;
   private lastSettlementViewRef: RunSettlementViewState | null = null;
   private lastSettlementStatsViewRef: RunSettlementViewState | null = null;
@@ -8237,6 +8243,10 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedMetaSaveFailedRevision = -1;
     this.cachedMetaFutureVersionConflict = false;
     this.cachedMetaFutureVersionConflictRevision = -1;
+    this.cachedArmoryCatalogSnapshot = null;
+    this.cachedArmoryCatalogSnapshotRevision = -1;
+    this.cachedArmoryCatalogSnapshotStoreRevision = -1;
+    this.cachedArmoryCatalogSnapshotStore = null;
     this.lastObservedMetaAsh = store.getState().ash;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
@@ -14762,6 +14772,10 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedMetaSaveFailedRevision = -1;
       this.cachedMetaFutureVersionConflict = false;
       this.cachedMetaFutureVersionConflictRevision = -1;
+      this.cachedArmoryCatalogSnapshot = null;
+      this.cachedArmoryCatalogSnapshotRevision = -1;
+      this.cachedArmoryCatalogSnapshotStoreRevision = -1;
+      this.cachedArmoryCatalogSnapshotStore = null;
       this.latchedBootSaveStatus = null;
       this.latchedBootSaveStatusSeq = 0;
       this.lastAcknowledgedRecoverySeq = 0;
@@ -15557,6 +15571,10 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedMetaSaveFailedRevision = -1;
     this.cachedMetaFutureVersionConflict = false;
     this.cachedMetaFutureVersionConflictRevision = -1;
+    this.cachedArmoryCatalogSnapshot = null;
+    this.cachedArmoryCatalogSnapshotRevision = -1;
+    this.cachedArmoryCatalogSnapshotStoreRevision = -1;
+    this.cachedArmoryCatalogSnapshotStore = null;
     this.activeRunLoadoutSignature =
       isStressMode || this.isDevJumpMode() ? '' : this.computeCurrentLoadoutSignature();
     let launchedTurretId: TurretId = 'ashrain';
@@ -44830,6 +44848,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementFutureVersionConflict = null;
     this.lastSettlementTouchMode = null;
     this.lastSettlementClimaxVictory = null;
+    this.lastSettlementClimaxAct3Active = null;
     this.lastSettlementPressedTargetId = null;
     this.lastSettlementViewRef = null;
     this.lastSettlementStatsViewRef = null;
@@ -44852,7 +44871,8 @@ export class AshtideScene extends Phaser.Scene {
     if (
       this.lastSettlementPhase !== '' ||
       this.lastEndOverlayKey !== '' ||
-      this.lastSettlementOverlayDrawnComplete
+      this.lastSettlementOverlayDrawnComplete ||
+      this.lastSettlementClimaxAct3Active !== null
     ) {
       this.resetSettlementOverlayCache();
     }
@@ -44868,6 +44888,7 @@ export class AshtideScene extends Phaser.Scene {
     futureVersionConflict: boolean,
     isTouchMode: boolean,
     isClimaxVictory: boolean,
+    isClimaxAct3Active: boolean,
     pressedTargetId: 'cta' | 'restart' | null,
   ): void {
     const roll = view.roll;
@@ -44888,6 +44909,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementFutureVersionConflict = futureVersionConflict;
     this.lastSettlementTouchMode = isTouchMode;
     this.lastSettlementClimaxVictory = isClimaxVictory;
+    this.lastSettlementClimaxAct3Active = isClimaxAct3Active;
     this.lastSettlementPressedTargetId = pressedTargetId;
     this.lastSettlementViewRef = view;
     this.lastSettlementOverlayDrawnComplete = roll.complete;
@@ -44959,6 +44981,10 @@ export class AshtideScene extends Phaser.Scene {
     this.lastArmoryOverlayTouchMode = null;
     this.lastArmoryOverlayPressedTargetId = null;
     this.lastArmoryOverlayReadOnly = null;
+    this.cachedArmoryCatalogSnapshot = null;
+    this.cachedArmoryCatalogSnapshotRevision = -1;
+    this.cachedArmoryCatalogSnapshotStoreRevision = -1;
+    this.cachedArmoryCatalogSnapshotStore = null;
   }
 
   private syncMetaSaveResultCache(): void {
@@ -45361,7 +45387,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementScore === score &&
         this.lastSettlementElapsedTenths === elapsedTenths;
       if (fastCompleteMatch) {
-        if (isClimaxAct3Active) {
+        if (isClimaxAct3Active || this.lastSettlementClimaxAct3Active !== isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
             this.renderEndOverlay(
@@ -45371,6 +45397,7 @@ export class AshtideScene extends Phaser.Scene {
               pressedSettlementTargetId,
               futureVersionConflict,
             );
+            this.lastSettlementClimaxAct3Active = isClimaxAct3Active;
             return;
           }
         } else {
@@ -45411,7 +45438,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementScore === score &&
         this.lastSettlementElapsedTenths === elapsedTenths;
       if (fastRollMatch) {
-        if (isClimaxAct3Active) {
+        if (isClimaxAct3Active || this.lastSettlementClimaxAct3Active !== isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
             this.renderEndOverlay(
@@ -45421,6 +45448,7 @@ export class AshtideScene extends Phaser.Scene {
               pressedSettlementTargetId,
               futureVersionConflict,
             );
+            this.lastSettlementClimaxAct3Active = isClimaxAct3Active;
             return;
           }
         } else {
@@ -45458,7 +45486,12 @@ export class AshtideScene extends Phaser.Scene {
       const hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0 ? 1 : 0;
       const progressPct = Math.round(view.unlockProgressRatio * 100);
       const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${futureVersionConflict ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}|${view.recap?.visible ? 1 : 0}|${view.recap?.headlineTone ?? ''}|${view.recap?.headlineText ?? ''}|${view.recap?.buildLineText ?? ''}`;
-      if (!isClimaxAct3Active && this.lastOverlayHadGraphics && endKey === this.lastEndOverlayKey) {
+      if (
+        !isClimaxAct3Active &&
+        this.lastSettlementClimaxAct3Active === isClimaxAct3Active &&
+        this.lastOverlayHadGraphics &&
+        endKey === this.lastEndOverlayKey
+      ) {
         this.syncSettlementOverlayCache(
           isMetaDisabled,
           flashKey,
@@ -45469,6 +45502,7 @@ export class AshtideScene extends Phaser.Scene {
           futureVersionConflict,
           isTouchMode,
           isClimaxVictory,
+          isClimaxAct3Active,
           pressedSettlementTargetId,
         );
         return;
@@ -45493,6 +45527,7 @@ export class AshtideScene extends Phaser.Scene {
         futureVersionConflict,
         isTouchMode,
         isClimaxVictory,
+        isClimaxAct3Active,
         pressedSettlementTargetId,
       );
       return;
@@ -48483,6 +48518,25 @@ export class AshtideScene extends Phaser.Scene {
     return false;
   }
 
+  private getCachedArmoryCatalogSnapshot(store: MetaProgressionStore): MetaCatalogSnapshot {
+    const storeRev = store.getRevision();
+    if (
+      this.cachedArmoryCatalogSnapshot !== null &&
+      this.cachedArmoryCatalogSnapshotStore === store &&
+      this.cachedArmoryCatalogSnapshotRevision === this.metaStoreRevision &&
+      this.cachedArmoryCatalogSnapshotStoreRevision === storeRev &&
+      this.cachedArmoryCatalogSnapshot.loadStatus === store.getLoadStatus()
+    ) {
+      return this.cachedArmoryCatalogSnapshot;
+    }
+    const snapshot = store.getCatalogSnapshot();
+    this.cachedArmoryCatalogSnapshot = snapshot;
+    this.cachedArmoryCatalogSnapshotStore = store;
+    this.cachedArmoryCatalogSnapshotRevision = this.metaStoreRevision;
+    this.cachedArmoryCatalogSnapshotStoreRevision = storeRev;
+    return snapshot;
+  }
+
   private renderArmoryOverlay(g: Phaser.GameObjects.Graphics): void {
     // Pure zero-earcut fillRect + drawRectTrimFast industrial Armory panel
     const isFromEndScreen =
@@ -48506,7 +48560,7 @@ export class AshtideScene extends Phaser.Scene {
     );
 
     const store = this.getMetaStore();
-    const snapshot = store.getCatalogSnapshot();
+    const snapshot = this.getCachedArmoryCatalogSnapshot(store);
     const saveFailed = this.isMetaSaveFailed();
     const futureVersionConflict = this.isMetaFutureVersionConflict();
     const headerStatus = formatArmoryHeaderStatus(snapshot.loadStatus, {
