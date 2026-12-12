@@ -2380,6 +2380,26 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
         expect(op.minY).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
         expect(op.maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
       }
+
+      // [R3 Audit Part B #3 (P2)]: resolveSwarmLodHullOutline enforces its own non-declutter invariant for eliteAffix units
+      const affixedCrawlerOutline = resolveSwarmLodHullOutline(
+        {
+          archetype: 'crawler',
+          kind: 'ash-dragger',
+          isBoss: false,
+          y: 140,
+          radius: 14,
+          eliteAffix: 'scorch-wake',
+        },
+        'swarm_lod',
+        0xa9aeb5,
+        14,
+        140,
+        DEFENSE_LINE_Y,
+      );
+      expect(affixedCrawlerOutline.isDecluttered).toBe(false);
+      expect(affixedCrawlerOutline.outerRadius).toBeCloseTo(15.8, 5);
+      expect(affixedCrawlerOutline.strokeColor).toBe(0xa9aeb5);
     } finally {
       s.events.emit('shutdown');
     }

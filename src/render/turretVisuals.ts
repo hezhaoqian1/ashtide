@@ -3262,6 +3262,11 @@ export function drawTurretMuzzleFlash(
       : 2
     : 0;
   const emitCore = !isBackingPass && isBrightFlash;
+  const backingCoreEnabled =
+    isBackingPass &&
+    isBrightFlash &&
+    (options.coreAlphaOverride === undefined ||
+      (Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0));
   let coreAlpha = 0;
   if (emitCore) {
     if (options.coreAlphaOverride !== undefined) {
@@ -3594,7 +3599,7 @@ export function drawTurretMuzzleFlash(
         sideShHalfW + pad,
       );
 
-      if (isBackingPass && isBrightFlash) {
+      if (backingCoreEnabled) {
         // Back the bright breech core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
         if (intensity < 1) {
           fx.fillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
@@ -3806,7 +3811,7 @@ export function drawTurretMuzzleFlash(
       emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_OUTER_LUT, pad);
       emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_HALO_OUTER_LUT, pad);
 
-      if (isBackingPass && isBrightFlash) {
+      if (backingCoreEnabled) {
         // Back the bright bore core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
         if (intensity < 1) {
           fx.fillStyle(resolvedBackColor, resolvedBackAlpha * intensity);

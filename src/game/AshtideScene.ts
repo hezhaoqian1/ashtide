@@ -21494,7 +21494,7 @@ export class AshtideScene extends Phaser.Scene {
           r.elapsedMs < 0 ||
           r.elapsedMs >= r.lifeMs
         ) {
-          // Reclaim expired / NaN-corrupted zombie throttled ring immediately so it never poisons eviction or inflates the cap
+          // Reclaim expired / NaN-corrupted stale throttled ring immediately so it never poisons eviction or inflates the cap
           r.active = false;
           continue;
         }
@@ -21544,7 +21544,14 @@ export class AshtideScene extends Phaser.Scene {
       for (let step = 0; step < len; step += 1) {
         const idx = (baseCursor + step) % len;
         const r = this.impactRings[idx]!;
-        if (!r.active) {
+        if (
+          !r.active ||
+          !Number.isFinite(r.lifeMs) ||
+          !(r.lifeMs > 0) ||
+          !Number.isFinite(r.elapsedMs) ||
+          r.elapsedMs < 0 ||
+          r.elapsedMs >= r.lifeMs
+        ) {
           target = r;
           this.impactRingCursor = (idx + 1) % len;
           break;
@@ -21552,39 +21559,53 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     if (target === null) {
-      // Pool physically full: evict oldest active routine (!highPriority) ring first so Boss/highPriority cues are never overwritten by routine spam
+      // Pool physically full with live rings: evict oldest routine (!highPriority) first, or oldest highPriority if incoming is highPriority
       let oldestRoutine: ImpactRing | null = null;
       let oldestRoutineIdx = -1;
-      let highestProgress = Number.NEGATIVE_INFINITY;
-      let lowestSeq = Number.POSITIVE_INFINITY;
+      let highestRoutineProgress = Number.NEGATIVE_INFINITY;
+      let lowestRoutineSeq = Number.POSITIVE_INFINITY;
+      let oldestHighPriority: ImpactRing | null = null;
+      let oldestHighPriorityIdx = -1;
+      let highestHpProgress = Number.NEGATIVE_INFINITY;
+      let lowestHpSeq = Number.POSITIVE_INFINITY;
       for (let step = 0; step < len; step += 1) {
         const idx = (baseCursor + step) % len;
         const r = this.impactRings[idx]!;
-        if (r.highPriority === true) {
-          continue;
-        }
         const progress =
           !Number.isFinite(r.lifeMs) || r.lifeMs <= 0 || !Number.isFinite(r.elapsedMs)
             ? Number.POSITIVE_INFINITY
             : Math.max(0, r.elapsedMs) / r.lifeMs;
         const seq = Number.isFinite(r.spawnSeq) ? r.spawnSeq : 0;
+        if (r.highPriority === true) {
+          if (
+            oldestHighPriority === null ||
+            progress > highestHpProgress ||
+            (progress === highestHpProgress && seq < lowestHpSeq)
+          ) {
+            oldestHighPriority = r;
+            oldestHighPriorityIdx = idx;
+            highestHpProgress = progress;
+            lowestHpSeq = seq;
+          }
+          continue;
+        }
         if (
           oldestRoutine === null ||
-          progress > highestProgress ||
-          (progress === highestProgress && seq < lowestSeq)
+          progress > highestRoutineProgress ||
+          (progress === highestRoutineProgress && seq < lowestRoutineSeq)
         ) {
           oldestRoutine = r;
           oldestRoutineIdx = idx;
-          highestProgress = progress;
-          lowestSeq = seq;
+          highestRoutineProgress = progress;
+          lowestRoutineSeq = seq;
         }
       }
       if (oldestRoutine !== null) {
         target = oldestRoutine;
         this.impactRingCursor = (oldestRoutineIdx + 1) % len;
-      } else if (highPriority) {
-        target = this.impactRings[baseCursor]!;
-        this.impactRingCursor = (baseCursor + 1) % len;
+      } else if (highPriority && oldestHighPriority !== null) {
+        target = oldestHighPriority;
+        this.impactRingCursor = (oldestHighPriorityIdx + 1) % len;
       } else {
         return;
       }
@@ -24582,6 +24603,7 @@ export class AshtideScene extends Phaser.Scene {
                 0,
                 true,
               );
+              let bossMeleeActiveCombat = this.countActiveCombatParticles();
               for (let i = 0; i < 10; i += 1) {
                 const ang = -Math.PI + (i / 9) * Math.PI + (this.nextVisualRand() - 0.5) * 0.16;
                 const spd = 110 + this.nextVisualRand() * 140;
@@ -24598,7 +24620,9 @@ export class AshtideScene extends Phaser.Scene {
                   true,
                   0,
                   3,
+                  bossMeleeActiveCombat,
                 );
+                bossMeleeActiveCombat += this.lastSpawnCombatDelta;
               }
             } else {
               // Boss ranged_barrage impact along defenseLineY (never triggers spitter acid FX/SFX)
@@ -24622,6 +24646,7 @@ export class AshtideScene extends Phaser.Scene {
               );
               const impactSpanX = barrageCount > 3 ? 52 : 36;
               const sparksPerImpact = barrageCount >= 5 ? 3 : 4;
+              let barrageHitActiveCombat = this.countActiveCombatParticles();
               for (let idx = 0; idx < barrageCount; idx += 1) {
                 const lane = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
                 const bx = clamp(hitX + lane * impactSpanX, roadMinX, roadMaxX);
@@ -24658,7 +24683,9 @@ export class AshtideScene extends Phaser.Scene {
                     true,
                     0,
                     3,
+                    barrageHitActiveCombat,
                   );
+                  barrageHitActiveCombat += this.lastSpawnCombatDelta;
                 }
               }
             }
@@ -25073,6 +25100,7 @@ export class AshtideScene extends Phaser.Scene {
                   0xbae6fd,
                   true,
                 );
+                let backwashActiveCombat = this.countActiveCombatParticles();
                 for (let s = 0; s < 8; s += 1) {
                   const ang =
                     -Math.PI * 0.84 +
@@ -25092,7 +25120,9 @@ export class AshtideScene extends Phaser.Scene {
                     backwashBurstBright,
                     s % 2 === 0 ? 0x7dd3fc : 0xbae6fd,
                     3,
+                    backwashActiveCombat,
                   );
+                  backwashActiveCombat += this.lastSpawnCombatDelta;
                 }
                 this.suppressedBossAbilityAudioEventsScratch.push(ev);
                 this.soundEngine.playBossHeatFlareDeflect();
@@ -25187,6 +25217,7 @@ export class AshtideScene extends Phaser.Scene {
                     0x7dd3fc,
                     true,
                   );
+                  let reliefVentActiveCombat = this.countActiveCombatParticles();
                   for (let s = 0; s < 6; s += 1) {
                     const ang =
                       -Math.PI * 0.82 +
@@ -25206,7 +25237,9 @@ export class AshtideScene extends Phaser.Scene {
                       true,
                       0x7dd3fc,
                       3,
+                      reliefVentActiveCombat,
                     );
+                    reliefVentActiveCombat += this.lastSpawnCombatDelta;
                   }
                   this.soundEngine.playHeatVent(false);
                 }
@@ -25361,6 +25394,7 @@ export class AshtideScene extends Phaser.Scene {
                   const shatterColor = lerpColor(0x5ea3cc, 0x7dd3fc, bossFxFi);
                   const shatterAltColor = lerpColor(0x5ea3cc, 0x38bdf8, bossFxFi);
                   this.spawnImpactRing(ev.x, ev.y, 26, 98, shatterColor, 260, 0.9, true, 0x7dd3fc, true);
+                  let tetherBreakActiveCombat = this.countActiveCombatParticles();
                   for (let s = 0; s < 10; s += 1) {
                     const ang = (s / 10) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.2;
                     const spd = 110 + this.nextVisualRand() * 140;
@@ -25377,7 +25411,9 @@ export class AshtideScene extends Phaser.Scene {
                       true,
                       0x7dd3fc,
                       3,
+                      tetherBreakActiveCombat,
                     );
+                    tetherBreakActiveCombat += this.lastSpawnCombatDelta;
                   }
                   const tetherShieldBackfired =
                     typeof ev.backfireShieldDamage === 'number' &&
@@ -25425,6 +25461,7 @@ export class AshtideScene extends Phaser.Scene {
               const isWallPinnedBarrage = ev.y >= barrageWallY - bossR * 0.8;
               const pinnedBoltY = Math.max(barrageMinY, Math.min(ev.y - bossR * 0.55, barrageWallY - 44));
               const sparksPerMuzzle = barrageCount >= 5 ? 2 : 3;
+              let barrageMuzzleActiveCombat = this.countActiveCombatParticles();
               for (let idx = 0; idx < barrageCount; idx += 1) {
                 const m = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
                 const mx = isWallPinnedBarrage
@@ -25461,7 +25498,9 @@ export class AshtideScene extends Phaser.Scene {
                     true,
                     0xd99226,
                     3,
+                    barrageMuzzleActiveCombat,
                   );
+                  barrageMuzzleActiveCombat += this.lastSpawnCombatDelta;
                 }
               }
             } else if (ev.abilityKind === 'charge_interrupt') {
@@ -25495,6 +25534,7 @@ export class AshtideScene extends Phaser.Scene {
                 0xfbbf24,
                 true,
               );
+              let chargeIntActiveCombat = this.countActiveCombatParticles();
               for (let s = 0; s < 10; s += 1) {
                 const ang = (s / 10) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.2;
                 const spd = 115 + this.nextVisualRand() * 145;
@@ -25511,7 +25551,9 @@ export class AshtideScene extends Phaser.Scene {
                   true,
                   s % 2 === 0 ? 0x7dd3fc : 0xd99226,
                   3,
+                  chargeIntActiveCombat,
                 );
+                chargeIntActiveCombat += this.lastSpawnCombatDelta;
               }
               const livingBoss = this.findAsherById(ev.targetId);
               const preStep = this.preStepAsherById.get(ev.targetId);
@@ -25657,7 +25699,9 @@ export class AshtideScene extends Phaser.Scene {
                     true,
                     s % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
                     3,
+                    chargeIntActiveCombat,
                   );
+                  chargeIntActiveCombat += this.lastSpawnCombatDelta;
                 }
               }
               const pushbackPx =
@@ -25712,7 +25756,9 @@ export class AshtideScene extends Phaser.Scene {
                     true,
                     d % 2 === 0 ? 0x7dd3fc : 0xfbbf24,
                     3,
+                    chargeIntActiveCombat,
                   );
+                  chargeIntActiveCombat += this.lastSpawnCombatDelta;
                 }
               } else if (
                 !shieldBackfired &&
@@ -25752,7 +25798,9 @@ export class AshtideScene extends Phaser.Scene {
                     true,
                     s % 2 === 0 ? 0xd99226 : 0x7dd3fc,
                     3,
+                    chargeIntActiveCombat,
                   );
+                  chargeIntActiveCombat += this.lastSpawnCombatDelta;
                 }
               }
               if (lungeThermalVent) {
@@ -26857,6 +26905,7 @@ export class AshtideScene extends Phaser.Scene {
           0x7dd3fc,
           true,
         );
+        let snapActiveCombat = this.countActiveCombatParticles();
         for (let s = 0; s < 6; s += 1) {
           const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
           const spd = 90 + this.nextVisualRand() * 120;
@@ -26873,7 +26922,9 @@ export class AshtideScene extends Phaser.Scene {
             true,
             0x7dd3fc,
             3,
+            snapActiveCombat,
           );
+          snapActiveCombat += this.lastSpawnCombatDelta;
         }
       }
       if (snappedCount > 0 && nextCount > 0) {
