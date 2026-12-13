@@ -391,7 +391,6 @@ var WebGLRenderer = new Class({
 
         this.width = width;
         this.height = height;
-        this.isBooted = true;
 
         var config = game.config;
 
@@ -409,6 +408,7 @@ var WebGLRenderer = new Class({
         game.scale.on(ScaleEvents.RESIZE, this.onResize, this);
 
         this.resize(width, height);
+        this.isBooted = true;
     },
 
     setExtensions: function ()

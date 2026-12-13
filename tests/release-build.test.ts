@@ -1687,9 +1687,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((pm.get as (k: string) => unknown)('MultiPipeline')).toBeUndefined();
     expect((pm.setMulti as () => unknown)()).toBeUndefined();
 
-    // [Audit R118 #3] add('MobilePipeline', custom) on fresh desktop PM must populate MOBILE_PIPELINE
+    // [Audit R118 #3 + R143 #3] After remove('MobilePipeline', false), add('MobilePipeline', custom) on desktop PM must populate MOBILE_PIPELINE (stock Phaser 3.90 semantics)
     const customAddPm = new SlimPipelineManager(mockRenderer);
     (customAddPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(undefined, 'MultiPipeline', false);
+    (customAddPm.remove as (k: string, removeClass?: boolean) => void)('MobilePipeline', false);
     const customMobileInst = new (makeMockPipelineClass('custom-mobile', true))();
     (customAddPm.add as (n: string, p: unknown) => unknown)('MobilePipeline', customMobileInst);
     expect(customAddPm.MOBILE_PIPELINE).toBe(customMobileInst);
@@ -2028,6 +2029,43 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((probeThrowPm.postPipelineClasses as { has: (k: string) => boolean }).has('ThrowingProbeFX')).toBe(true);
     expect((probeThrowPm.MULTI_PIPELINE as Record<string, unknown>).kind).toBe('multi');
     (probeThrowPm.destroy as () => void)();
+
+    // [Audit R143 #3] Post-boot add() colliding with an unmaterialized lazy built-in MUST warn and preserve the built-in (stock Phaser 3.90 parity), while post-remove() re-add still works!
+    const lazyAddPm = new SlimPipelineManager(mockRenderer);
+    (lazyAddPm.boot as (cfg?: unknown, def?: string, autoMobile?: boolean) => void)(
+      undefined,
+      'MultiPipeline',
+      true,
+    );
+    expect((lazyAddPm.has as (k: string) => boolean)('MobilePipeline')).toBe(true);
+    const warnMessages: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnMessages.push(args.map((a) => String(a)).join(' '));
+    };
+    try {
+      const fakeCustomMobile = {
+        kind: 'fake-custom-mobile',
+        hasBooted: true,
+        isPreFX: false,
+        isPostFX: false,
+        boot: () => undefined,
+        resize: () => undefined,
+        destroy: () => undefined,
+      };
+      (lazyAddPm.add as (n: string, p: unknown) => unknown)('MobilePipeline', fakeCustomMobile);
+      expect(warnMessages).toContain('Pipeline exists: MobilePipeline');
+      expect(((lazyAddPm.get as (n: string) => Record<string, unknown>)('MobilePipeline')).kind).toBe('mobile');
+      expect((lazyAddPm.MOBILE_PIPELINE as Record<string, unknown>).kind).toBe('mobile');
+      // After remove(), adding a replacement with the same name MUST succeed
+      (lazyAddPm.remove as (n: string) => void)('MobilePipeline');
+      expect((lazyAddPm.has as (k: string) => boolean)('MobilePipeline')).toBe(false);
+      (lazyAddPm.add as (n: string, p: unknown) => unknown)('MobilePipeline', fakeCustomMobile);
+      expect((lazyAddPm.get as (n: string) => unknown)('MobilePipeline')).toBe(fakeCustomMobile);
+    } finally {
+      console.warn = origWarn;
+    }
+    (lazyAddPm.destroy as () => void)();
 
     // destroy() must clean up and remain safely idempotent if called twice
     (pm.destroy as () => void)();
@@ -7925,6 +7963,32 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() => (glr.preRenderCamera as (c: unknown) => void)(mobileCam)).toThrow('original-drawfill-after-destroy');
     expect((glr.scissorStack as unknown[]).length).toBe(scissorDepthBeforeGlNull);
     glr.gl = origGl;
+
+    // [Audit R143 #5] WebGLRenderer.boot() MUST NOT mark isBooted=true before pipelineManager.boot() succeeds (so failed boot does not block retry or leave inconsistent isBooted state)
+    const origIsBooted = glr.isBooted;
+    const origBlankTex = glr.blankTexture;
+    let retryBootCount = 0;
+    glr.isBooted = false;
+    glr.blankTexture = null;
+    glr.pipelines = {
+      boot: () => {
+        retryBootCount += 1;
+        if (retryBootCount === 1) {
+          throw new Error('pipeline-boot-fail-r143');
+        }
+      },
+      resize: () => undefined,
+    };
+    expect(() => (glr.boot as () => void)()).toThrow('pipeline-boot-fail-r143');
+    expect(glr.isBooted).toBe(false);
+    expect(glr.blankTexture).toBeNull();
+    // Retry now runs instead of short-circuiting on a stale isBooted=true
+    expect(() => (glr.boot as () => void)()).not.toThrow();
+    expect(retryBootCount).toBe(2);
+    expect(glr.isBooted).toBe(true);
+    glr.isBooted = origIsBooted;
+    glr.blankTexture = origBlankTex;
+    glr.pipelines = origPipelines;
 
     // Boundary safety: if pipelines.default lacks drawFillRect AND setMulti() returns undefined (removed MultiPipeline), camera pre/postRender must NOT throw TypeError
     glr.pipelines = {
