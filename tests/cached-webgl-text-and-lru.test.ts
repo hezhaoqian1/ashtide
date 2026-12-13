@@ -926,8 +926,10 @@ describe('Commit C2: WebGLTextTextureCache, atomic text+color update, and Damage
       cache.clear();
     }
 
-    // 4. [Audit a9af5c96 · P1 #2] When canvasToTexture returns a WebGLTextureWrapper with webGLTexture === null
-    //    (e.g. mid-updateText GL failure), cache MUST NOT retain stale entries that later overwrite the unowned wrapper!
+    // 4. [Audit a9af5c96 · P1 #2 + Audit 7a7426b9 · P1 #1] When canvasToTexture returns a WebGLTextureWrapper
+    //    with webGLTexture === null (e.g. mid-updateText GL failure), cache MUST clear stale entries AND
+    //    on the next healthy apply() MUST delete the dead null-handle wrapper and allocate a fresh live wrapper
+    //    (in Phaser 3.90, WebGLTextureWrapper.update() never recreates a null webGLTexture!).
     {
       const fake = createFakePhaserWebGLText({ resolution: 2 });
       const cache = new WebGLTextTextureCache(4);
@@ -939,16 +941,42 @@ describe('Commit C2: WebGLTextTextureCache, atomic text+color update, and Damage
       expect(cache.apply(fake.label, 'C', '#ff0000')).toBe(false);
       const unownedWrapperC = fake.raw.frame.glTexture!;
       expect(unownedWrapperC).not.toBeNull();
+      expect(unownedWrapperC.webGLTexture).toBeNull();
       expect(cache.size).toBe(0);
 
-      // Subsequent apply('A') MUST reuse unownedWrapperC (NOT leak it by silently overwriting with stale texA!)
+      // Next healthy apply('A') MUST delete dead unownedWrapperC, allocate a fresh live wrapper, and cache it!
       expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(false);
+      expect(fake.deletedTextures.filter((d) => d === unownedWrapperC).length).toBe(1);
+      const recoveredTexA = fake.raw.frame.glTexture!;
+      expect(recoveredTexA).not.toBeNull();
+      expect(recoveredTexA).not.toBe(unownedWrapperC);
+      expect(recoveredTexA.webGLTexture).not.toBeNull();
+      expect(cache.size).toBe(1);
+
+      // Repeated apply('A') MUST now hit cache with 0 extra uploads
+      const updatesBeforeHit = fake.getUpdateTextCalls();
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(true);
+      expect(fake.getUpdateTextCalls()).toBe(updatesBeforeHit);
+
+      // Throw-rollback safety when recovering from a dead null-handle unowned wrapper:
+      // must NOT re-attach the already-deleted wrapper or double-delete on destroy()!
+      fake.setNullHandleNextUpload(true);
+      expect(cache.apply(fake.label, 'D', '#ff0000')).toBe(false);
+      const deadWrapperD = fake.raw.frame.glTexture!;
+      expect(deadWrapperD.webGLTexture).toBeNull();
+      expect(fake.deletedTextures.filter((w) => w === deadWrapperD).length).toBe(0);
+      fake.setThrowOnSetText(true);
+      expect(() => cache.apply(fake.label, 'E', '#ffffff')).toThrow('simulated Text.setText failure');
+      fake.setThrowOnSetText(false);
+      expect(fake.deletedTextures.filter((w) => w === deadWrapperD).length).toBe(1);
+      expect(fake.raw.frame.glTexture).toBeNull();
+
       cache.clear();
       fake.raw.destroy();
-      // Every created wrapper must have been destroyed (note: wrapper with null webGLTexture must be passed to deleteTexture!)
-      const deletedSet = new Set(fake.deletedTextures);
+      // Every created wrapper must have been deleted exactly once (0 leaks, 0 double-deletes)
       for (const w of fake.createdTextures) {
-        expect(w.destroyed || deletedSet.has(w), `wrapper #${w.id} leaked without deleteTexture`).toBe(true);
+        const deletesForW = fake.deletedTextures.filter((d) => d === w).length;
+        expect(deletesForW, `wrapper #${w.id} expected 1 deleteTexture call, got ${deletesForW}`).toBe(1);
       }
     }
   });
