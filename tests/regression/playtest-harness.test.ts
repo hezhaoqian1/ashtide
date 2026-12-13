@@ -366,6 +366,7 @@ function makeSampleRunReport(overrides?: {
       gameDirty: false,
       qaHarnessTreeHash: '9876543210ab',
       qaHarnessDirty: false,
+      phaserMode: 'slim',
       unlockAllCards: false,
       startTide: null,
       screenshotsEnabled: true,
