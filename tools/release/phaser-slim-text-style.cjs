@@ -157,11 +157,13 @@ function unsupportedSlimTextStyle (featureName)
     );
 }
 
+var UNSET = {};
+
 function getStyleValue (source, key, defaultValue)
 {
     var value = GetValue(source, key, null);
 
-    if (value === null)
+    if (value === null || value === undefined)
     {
         return defaultValue;
     }
@@ -226,6 +228,10 @@ var TextStyle = new Class({
                 {
                     nextValues[i] = GetValue(style, PROP_PATHS[i], fallback);
                 }
+                else if (i === IDX_WW_WIDTH && GetValue(style, PROP_PATHS[i], UNSET) === null)
+                {
+                    nextValues[i] = null;
+                }
                 else if (i === IDX_FONT_SIZE && style && typeof style.fontSize === 'number')
                 {
                     nextValues[i] = style.fontSize.toString() + 'px';
@@ -235,6 +241,8 @@ var TextStyle = new Class({
                     nextValues[i] = getStyleValue(style, PROP_PATHS[i], fallback);
                 }
             }
+
+            var fill = getStyleValue(style, 'fill', UNSET);
 
             if (nextValues[IDX_RTL])
             {
@@ -255,6 +263,11 @@ var TextStyle = new Class({
             {
                 this[PROP_KEYS[j]] = nextValues[j];
             }
+
+            if (fill !== UNSET && fill !== null)
+            {
+                this.color = fill;
+            }
         }
         finally
         {
@@ -270,13 +283,6 @@ var TextStyle = new Class({
         }
 
         this._font = [ this.fontStyle, this.fontSize, this.fontFamily ].join(' ').trim();
-
-        var fill = GetValue(style, 'fill', null);
-
-        if (fill !== null)
-        {
-            this.color = fill;
-        }
 
         var metrics = GetValue(style, 'metrics', false);
 
@@ -381,7 +387,7 @@ var TextStyle = new Class({
 
     setResolution: function (value)
     {
-        this.resolution = value;
+        this.resolution = (typeof value === 'number' && value > 0 && isFinite(value)) ? value : 1;
 
         return this.update(false);
     },

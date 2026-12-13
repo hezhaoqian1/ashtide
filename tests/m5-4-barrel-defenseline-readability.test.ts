@@ -674,7 +674,7 @@ describe('M5-4 Part 1: Mortar & Starter Autocannon Barrel Heading/Recoil Readabi
         drawTurretBarrelProfile(g, cx, cy, angle, recoil, 'delayed_mortar', 0.8, true, false, 0, false);
         expect(g.strokePathCalls).toBe(0);
 
-        // Stay cleanly inside existing mortar footprint: axial <= s + 29.5, |lat| <= 14.25
+        // Stay cleanly inside mortar footprint: axial <= s + 33.8 (M5-6 r=34 heat-arc clearance), |lat| <= 14.25
         let maxAx = -Infinity;
         let maxAbsLat = 0;
         for (const t of g.triangles) {
@@ -682,7 +682,7 @@ describe('M5-4 Part 1: Mortar & Starter Autocannon Barrel Heading/Recoil Readabi
           if (b.maxAx > maxAx) maxAx = b.maxAx;
           maxAbsLat = Math.max(maxAbsLat, Math.abs(b.minLat), Math.abs(b.maxLat));
         }
-        expect(maxAx).toBeLessThanOrEqual(s + 29.5 + 1e-6);
+        expect(maxAx).toBeLessThanOrEqual(s + 33.8 + 1e-6);
         expect(maxAbsLat).toBeLessThanOrEqual(14.25 + 1e-6);
 
         // Identify flared steel-amber mouth lip (2 tris) and forward aiming sight fin blade (2 tris)

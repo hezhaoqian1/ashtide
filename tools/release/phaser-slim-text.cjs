@@ -129,7 +129,7 @@ var Text = new Class({
         this.lineSpacing = 0;
         this.letterSpacing = 0;
 
-        if (this.style.resolution === 0)
+        if (!(this.style.resolution > 0) || !isFinite(this.style.resolution))
         {
             this.style.resolution = 1;
         }
@@ -158,17 +158,17 @@ var Text = new Class({
             this.canvas.dir = 'ltr';
             this.context.direction = 'ltr';
 
-            this.setText(text);
-
             if (style && style.padding)
             {
-                this.setPadding(style.padding);
+                this._applyPadding(style.padding);
             }
 
             if (style && style.lineSpacing)
             {
-                this.setLineSpacing(style.lineSpacing);
+                this.lineSpacing = style.lineSpacing;
             }
+
+            this.setText(text);
         }
         catch (err)
         {
@@ -263,7 +263,7 @@ var Text = new Class({
         return this.updateText();
     },
 
-    setPadding: function (left, top, right, bottom)
+    _applyPadding: function (left, top, right, bottom)
     {
         if (typeof left === 'object')
         {
@@ -302,10 +302,15 @@ var Text = new Class({
             if (bottom === undefined) { bottom = top; }
         }
 
-        this.padding.left = left;
-        this.padding.top = top;
-        this.padding.right = right;
-        this.padding.bottom = bottom;
+        this.padding.left = (typeof left === 'number' && isFinite(left)) ? left : 0;
+        this.padding.top = (typeof top === 'number' && isFinite(top)) ? top : 0;
+        this.padding.right = (typeof right === 'number' && isFinite(right)) ? right : 0;
+        this.padding.bottom = (typeof bottom === 'number' && isFinite(bottom)) ? bottom : 0;
+    },
+
+    setPadding: function (left, top, right, bottom)
+    {
+        this._applyPadding(left, top, right, bottom);
 
         return this.updateText();
     },
@@ -338,6 +343,18 @@ var Text = new Class({
         }
 
         var resolution = style.resolution;
+
+        if (!(resolution > 0) || !isFinite(resolution))
+        {
+            resolution = 1;
+            style.resolution = 1;
+        }
+
+        if (this.frame && this.frame.source)
+        {
+            this.frame.source.resolution = resolution;
+        }
+
         var size = style.metrics;
 
         style.syncFont(canvas, context);
@@ -384,11 +401,18 @@ var Text = new Class({
 
         this.updateDisplayOrigin();
 
-        w *= resolution;
-        h *= resolution;
+        w = Math.ceil(w * resolution);
+        h = Math.ceil(h * resolution);
 
-        w = Math.max(w, 1);
-        h = Math.max(h, 1);
+        if (!(w >= 1) || !isFinite(w))
+        {
+            w = 1;
+        }
+
+        if (!(h >= 1) || !isFinite(h))
+        {
+            h = 1;
+        }
 
         if (canvas.width !== w || canvas.height !== h)
         {
