@@ -53,6 +53,7 @@ export const DEFAULT_NORMAL_WARMUP_FRAMES = 0;
 export const DEFAULT_STRESS_WARMUP_FRAMES = 120;
 export const DEFAULT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
+export const DEFAULT_BOOT_PROBE_TIMEOUT_MS = 3_000;
 const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
 
 function sanitizeRunTimeoutMs(ms: unknown, fallbackMs: number): number {
@@ -1241,11 +1242,112 @@ export interface BootNetworkFailure {
   readonly type?: string;
 }
 
+export interface BootTimeoutMessageOptions {
+  readonly consoleErrorSamples?: readonly PlaytestConsoleError[];
+  readonly probeError?: string | null;
+}
+
+export const BOOT_TIMEOUT_PROBE_EXPRESSION = `(() => {
+  let hasTelemetry = false;
+  try { hasTelemetry = typeof window.__ashtideTelemetry === "function"; } catch {}
+  let frames = 0;
+  try {
+    if (typeof window.__playtestGetResult === "function") {
+      const res = window.__playtestGetResult();
+      if (res && typeof res.renderedFrames === "number" && Number.isFinite(res.renderedFrames)) {
+        frames = res.renderedFrames;
+      }
+    }
+  } catch {}
+  let href = "";
+  try { href = String(window.location && window.location.href ? window.location.href : ""); } catch {}
+  let readyState = "";
+  try { readyState = String(document && document.readyState ? document.readyState : ""); } catch {}
+  return { hasTelemetry, frames, href, readyState };
+})()`;
+
+const MAX_DIAGNOSTIC_SAMPLE_CHARS = 160;
+const MAX_CONSOLE_ERROR_SAMPLES = 2;
+
+function sanitizeDiagnosticSnippet(raw: string, maxChars = MAX_DIAGNOSTIC_SAMPLE_CHARS): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxChars) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
+function formatSafeErrorSnippet(err: unknown): string {
+  try {
+    if (err instanceof Error) {
+      const msg: unknown = err.message;
+      const formatted = typeof msg === 'string' ? msg : String(msg);
+      if (formatted.trim().length > 0) {
+        return formatted;
+      }
+      const fallback = String(err);
+      return fallback.trim().length > 0 ? fallback : '<unformattable error>';
+    }
+    const formatted = String(err);
+    return formatted.trim().length > 0 ? formatted : '<unformattable error>';
+  } catch {
+    return '<unformattable error>';
+  }
+}
+
+function formatBootDiagnosticParts(
+  networkFailures: readonly BootNetworkFailure[],
+  consoleErrorSamples?: readonly PlaytestConsoleError[],
+): string[] {
+  const parts: string[] = [];
+  if (networkFailures.length > 0) {
+    const sample = networkFailures
+      .slice(0, 3)
+      .map((f) => `${f.type ? `${f.type}:` : ''}${f.url}(${f.errorText})`)
+      .join('; ');
+    parts.push(`networkFailed=${networkFailures.length}[${sample}]`);
+  }
+  if (consoleErrorSamples !== undefined && consoleErrorSamples.length > 0) {
+    const rendered: string[] = [];
+    for (let i = 0; i < consoleErrorSamples.length && rendered.length < MAX_CONSOLE_ERROR_SAMPLES; i += 1) {
+      const entry = consoleErrorSamples[i];
+      if (!entry) {
+        continue;
+      }
+      let rawText: unknown;
+      try {
+        rawText = entry.text;
+      } catch {
+        rawText = '<unformattable error>';
+      }
+      const snippet = sanitizeDiagnosticSnippet(
+        typeof rawText === 'string' ? rawText : formatSafeErrorSnippet(rawText),
+      );
+      if (snippet.length > 0) {
+        let rawSource: unknown;
+        try {
+          rawSource = entry.source;
+        } catch {
+          rawSource = '';
+        }
+        const prefix =
+          typeof rawSource === 'string' && rawSource.length > 0 ? `${rawSource}:` : '';
+        rendered.push(`${prefix}${snippet}`);
+      }
+    }
+    if (rendered.length > 0) {
+      parts.push(`consoleSample=[${rendered.join('; ')}]`);
+    }
+  }
+  return parts;
+}
+
 export function formatBootTimeoutMessage(
   timeoutMs: number,
   probe: BootTimeoutProbe | null,
   consoleErrorCount: number,
   networkFailures: readonly BootNetworkFailure[],
+  options?: BootTimeoutMessageOptions,
 ): string {
   const parts = [
     `hasTelemetry=${String(probe?.hasTelemetry)}`,
@@ -1257,14 +1359,93 @@ export function formatBootTimeoutMessage(
   if (probe?.bindingSilent === true) {
     parts.push('bindingSilent=true');
   }
-  if (networkFailures.length > 0) {
-    const sample = networkFailures
-      .slice(0, 3)
-      .map((f) => `${f.type ? `${f.type}:` : ''}${f.url}(${f.errorText})`)
-      .join('; ');
-    parts.push(`networkFailed=${networkFailures.length}[${sample}]`);
+  parts.push(...formatBootDiagnosticParts(networkFailures, options?.consoleErrorSamples));
+  if (typeof options?.probeError === 'string') {
+    const sanitizedProbeErr = sanitizeDiagnosticSnippet(options.probeError);
+    if (sanitizedProbeErr.length > 0) {
+      parts.push(`probeError=${sanitizedProbeErr}`);
+    }
   }
   return `Game failed to boot or render within ${timeoutMs}ms (${parts.join(', ')})`;
+}
+
+export interface ResolveBootTimeoutErrorParams {
+  readonly timeoutMs: number;
+  readonly probeTimeoutMs?: number;
+  readonly evaluateProbe: (
+    expression: string,
+    awaitPromise: boolean,
+    timeoutMs: number,
+  ) => Promise<BootTimeoutProbe | null | undefined>;
+  readonly consoleErrors: readonly PlaytestConsoleError[];
+  readonly bootNetworkFailures: readonly BootNetworkFailure[];
+}
+
+export async function resolveBootTimeoutError(
+  params: ResolveBootTimeoutErrorParams,
+): Promise<Error> {
+  const probeTimeoutMs = sanitizeRunTimeoutMs(
+    params.probeTimeoutMs,
+    DEFAULT_BOOT_PROBE_TIMEOUT_MS,
+  );
+  try {
+    const probe = await params.evaluateProbe(
+      BOOT_TIMEOUT_PROBE_EXPRESSION,
+      false,
+      probeTimeoutMs,
+    );
+    const normalizedProbe = probe ?? null;
+    const bindingSilent = Boolean(
+      normalizedProbe && normalizedProbe.hasTelemetry && normalizedProbe.frames > 0,
+    );
+    return new Error(
+      formatBootTimeoutMessage(
+        params.timeoutMs,
+        normalizedProbe
+          ? { ...normalizedProbe, ...(bindingSilent ? { bindingSilent: true } : {}) }
+          : null,
+        params.consoleErrors.length,
+        params.bootNetworkFailures,
+        { consoleErrorSamples: params.consoleErrors },
+      ),
+    );
+  } catch (err: unknown) {
+    const probeError = formatSafeErrorSnippet(err);
+    return new Error(
+      formatBootTimeoutMessage(
+        params.timeoutMs,
+        null,
+        params.consoleErrors.length,
+        params.bootNetworkFailures,
+        {
+          consoleErrorSamples: params.consoleErrors,
+          probeError,
+        },
+      ),
+    );
+  }
+}
+
+export interface FormatRunTimeoutMessageParams {
+  readonly timeoutMs: number;
+  readonly turret: string;
+  readonly seed: number;
+  readonly receivedAnyActivity: boolean;
+  readonly consoleErrors: readonly PlaytestConsoleError[];
+  readonly bootNetworkFailures: readonly BootNetworkFailure[];
+}
+
+export function formatRunTimeoutMessage(params: FormatRunTimeoutMessageParams): string {
+  const baseHeader = `Playtest run timed out after ${params.timeoutMs}ms (${params.turret}, seed ${params.seed}`;
+  if (params.receivedAnyActivity) {
+    return `${baseHeader})`;
+  }
+  const diagParts = [
+    'noBootActivity=true',
+    `errors=${params.consoleErrors.length}`,
+    ...formatBootDiagnosticParts(params.bootNetworkFailures, params.consoleErrors),
+  ];
+  return `${baseHeader}; ${diagParts.join(', ')})`;
 }
 
 async function executeIsolatedChromeRun(
@@ -1495,32 +1676,37 @@ async function executeIsolatedChromeRun(
       const overallTimer = setTimeout(() => {
         finishErr(
           new Error(
-            `Playtest run timed out after ${runTimeoutMs}ms (${options.turret}, seed ${options.seed})`,
+            formatRunTimeoutMessage({
+              timeoutMs: runTimeoutMs,
+              turret: options.turret,
+              seed: options.seed,
+              receivedAnyActivity,
+              consoleErrors,
+              bootNetworkFailures,
+            }),
           ),
         );
       }, runTimeoutMs);
 
       const bootTimer = setTimeout(() => {
         if (!receivedAnyActivity && !settled) {
-          void cdp
-            .evaluate<BootTimeoutProbe>(
-              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0, href: String(window.location && window.location.href ? window.location.href : ""), readyState: String(document && document.readyState ? document.readyState : "") })',
-            )
-            .then((probe) => {
-              const bindingSilent = Boolean(probe && probe.hasTelemetry && probe.frames > 0);
-              finishErr(
-                new Error(
-                  formatBootTimeoutMessage(
-                    DEFAULT_BOOT_TIMEOUT_MS,
-                    probe ? { ...probe, ...(bindingSilent ? { bindingSilent: true } : {}) } : null,
-                    consoleErrors.length,
-                    bootNetworkFailures,
-                  ),
-                ),
-              );
+          void resolveBootTimeoutError({
+            timeoutMs: DEFAULT_BOOT_TIMEOUT_MS,
+            probeTimeoutMs: DEFAULT_BOOT_PROBE_TIMEOUT_MS,
+            evaluateProbe: (expr, awaitPromise, probeMs) =>
+              cdp.evaluate<BootTimeoutProbe>(expr, awaitPromise, probeMs),
+            consoleErrors,
+            bootNetworkFailures,
+          })
+            .then((bootErr) => {
+              finishErr(bootErr);
             })
-            .catch((err) => {
-              finishErr(err instanceof Error ? err : new Error(String(err)));
+            .catch((fallbackErr: unknown) => {
+              finishErr(
+                fallbackErr instanceof Error
+                  ? fallbackErr
+                  : new Error(formatSafeErrorSnippet(fallbackErr)),
+              );
             });
         }
       }, DEFAULT_BOOT_TIMEOUT_MS);

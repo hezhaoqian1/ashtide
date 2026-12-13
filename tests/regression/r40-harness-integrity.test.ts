@@ -54,6 +54,8 @@ import {
 } from '../../tools/playtest/index.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
+  BOOT_TIMEOUT_PROBE_EXPRESSION,
+  DEFAULT_BOOT_PROBE_TIMEOUT_MS,
   PLAYTEST_MOBILE_PLATFORM,
   PLAYTEST_MOBILE_USER_AGENT,
   buildDeterminismVerificationReport,
@@ -64,10 +66,13 @@ import {
   computeCombatEffectiveFps,
   createEndPhaseHeapTracker,
   finalizeEndHeapBeforeGetResult,
+  formatBootTimeoutMessage,
+  formatRunTimeoutMessage,
   getProjectRoot,
   handleScreenshotBridgeEvent,
   normalizeRunOptions,
   readGitMetadata,
+  resolveBootTimeoutError,
   resolveLiveSimTurretId,
   resolveLiveStressTargetCount,
 } from '../../tools/playtest/runner.ts';
@@ -79,9 +84,11 @@ import {
   evaluateDifficultyGate,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
+  lowerBoundByStart,
   resolveComparableSpreadThresholds,
   roundMetric,
   type ComparableMultiRunSpreadOptions,
+  upperBoundByEnd,
   validateCoreSingleRunProvenance,
   validateFrameWorkStats,
   validateOutcomeHpBounds,
@@ -94,6 +101,7 @@ import type {
   DeterminismVerificationReport,
   HarnessResultPayload,
   PercentileStats,
+  PlaytestConsoleError,
   PlaytestRunOptions,
   PlaytestRunReport,
   TelemetryAsherSnapshot,
@@ -33076,7 +33084,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
     it('[R136-4] keeps highVarFalsePattern clause boundary scoping exact and scales O(n log n) on large multi-hit paragraphs', () => {
       const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r136-4-');
       try {
-        // Warm up JIT and OS file cache for the 8 synthetic PNGs before timing
+        const pureMemoryOpts = { ...opts, checkScreenshots: false } as const;
+        // Verify full disk-backed path on a small doc first
         const warmupRes = validatePlaytestDocHonesty(
           `${baseDoc}\n\n批次0 spreadRatio=5.7% highVarianceWarning=false；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
           tmpScreensDir,
@@ -33085,25 +33094,55 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(warmupRes.errors).toEqual([]);
         expect(warmupRes.ok).toBe(true);
 
-        // 1. Large paragraph with 6000 highVarianceWarning=false clauses MUST stay under 500ms (quadratic scan exceeds 1700ms+)
+        // 1. [R93-7] Decouple complexity timing from 8 synchronous %TEMP% PNG disk reads via checkScreenshots: false
+        //    and check interleaved warm median scaling (4N vs N) plus generous pure-memory upper bound.
+        const smallCount = 1500;
         const clauseCount = 6000;
         const validClauses = Array.from(
           { length: clauseCount },
           (_, idx) => `批次${idx} spreadRatio=5.7% highVarianceWarning=false`,
         );
-        const largeValidPara = `${validClauses.join('；')}；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`;
-        const t0 = performance.now();
-        const largeValidRes = validatePlaytestDocHonesty(
-          `${baseDoc}\n\n${largeValidPara}`,
-          tmpScreensDir,
-          opts,
-        );
-        const elapsedMs = performance.now() - t0;
-        expect(largeValidRes.errors).toEqual([]);
-        expect(largeValidRes.ok).toBe(true);
-        expect(elapsedMs, `[R136-4] ${clauseCount}-clause paragraph took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(
-          500,
-        );
+        const smallDoc = `${baseDoc}\n\n${validClauses.slice(0, smallCount).join('；')}；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`;
+        const largeDoc = `${baseDoc}\n\n${validClauses.join('；')}；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`;
+
+        // Warm up JIT in pure-memory mode (zero disk reads)
+        for (let w = 0; w < 2; w += 1) {
+          const warmSmall = validatePlaytestDocHonesty(smallDoc, tmpScreensDir, pureMemoryOpts);
+          const warmLarge = validatePlaytestDocHonesty(largeDoc, tmpScreensDir, pureMemoryOpts);
+          expect(warmSmall.ok).toBe(true);
+          expect(warmLarge.ok).toBe(true);
+        }
+
+        const smallTimesMs: number[] = [];
+        const largeTimesMs: number[] = [];
+        for (let iter = 0; iter < 5; iter += 1) {
+          const ts0 = performance.now();
+          const sRes = validatePlaytestDocHonesty(smallDoc, tmpScreensDir, pureMemoryOpts);
+          smallTimesMs.push(performance.now() - ts0);
+          expect(sRes.errors).toEqual([]);
+          expect(sRes.ok).toBe(true);
+
+          const tl0 = performance.now();
+          const lRes = validatePlaytestDocHonesty(largeDoc, tmpScreensDir, pureMemoryOpts);
+          largeTimesMs.push(performance.now() - tl0);
+          expect(lRes.errors).toEqual([]);
+          expect(lRes.ok).toBe(true);
+        }
+        const medianOf = (vals: readonly number[]): number => {
+          const sorted = [...vals].sort((a, b) => a - b);
+          return sorted[Math.floor(sorted.length / 2)]!;
+        };
+        const medianSmallMs = medianOf(smallTimesMs);
+        const medianLargeMs = medianOf(largeTimesMs);
+        const scalingRatio = medianLargeMs / Math.max(medianSmallMs, 1);
+        expect(
+          medianLargeMs,
+          `[R136-4 / R93-7] pure-memory ${clauseCount}-clause median took ${medianLargeMs.toFixed(1)}ms (N=${smallCount}: ${medianSmallMs.toFixed(1)}ms, ratio=${scalingRatio.toFixed(2)}x)`,
+        ).toBeLessThan(1000);
+        expect(
+          scalingRatio,
+          `[R136-4 / R93-7] 4x clause scaling ratio ${scalingRatio.toFixed(2)}x exceeded O(n log n) bound (N=${smallCount}: ${medianSmallMs.toFixed(1)}ms, 4N=${clauseCount}: ${medianLargeMs.toFixed(1)}ms)`,
+        ).toBeLessThan(10);
 
         // 2. Exact boundary isolation inside large paragraph: single forged middle clause MUST be caught without leaking adjacent valid clauses
         const forgedClauses = [...validClauses];
@@ -33112,7 +33151,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         const largeForgedRes = validatePlaytestDocHonesty(
           `${baseDoc}\n\n${largeForgedPara}`,
           tmpScreensDir,
-          opts,
+          pureMemoryOpts,
         );
         expect(largeForgedRes.ok).toBe(false);
         expect(
@@ -33196,6 +33235,575 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       } finally {
         rmSync(tmpRoot, { recursive: true, force: true });
       }
+    });
+
+    it('[R142-2 / R93-5] closes all 6 historical & nested-paren laundering bypass classes while preserving comparative disclosures and real docs/PLAYTEST.md', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r142-2-');
+      try {
+        const badDocParas = [
+          // 1. [R93-5a] analyzeWrappedTail unclosed paren BEFORE spreadRatio + newline
+          '（历史旧版；spreadRatio=22.0%\n须交错 A/B 复测）。',
+          '本轮实测（更早旧版记录；spreadRatio=22.0%，\n高方差波动）。',
+          '（历史旧版（spreadRatio=22.0%，\n高方差波动））。',
+          '（。spreadRatio=22.0%\n须交错 A/B 复测）。',
+          '（历史旧版；spreadRatio=22.0%），\n高方差波动。',
+          // 2. [R93-5b] hasTrailingHistoricalModifier unpaired closing paren skipping trailing 历史旧版
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差）历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差））历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差)历史旧版。',
+          'A spreadRatio=5.0%，（B spreadRatio=22.0% 高方差））历史旧版。',
+          // 3. [R142-2c] multi-cluster comma-delimited pure historical attribution qualifier
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，仅历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，属历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差），仅历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差），仅历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差, legacy build only.',
+          'A spreadRatio=5.0%，历史旧版，高方差下 B spreadRatio=22.0%。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差）历史旧版。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差），仅历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差；仅历史旧版）。',
+          // 4. [R93-5c] hasValidSingleClusterAfterCaveat nextInner & attached paren swallowing nested multi-sentence parens
+          '本次实测 spreadRatio=22.0%（数据稳定；本轮无异常（注。须交错 A/B 复测',
+          '本次实测 spreadRatio=22.0%（数据稳定；另注（无关项；须交错 A/B 复测））。',
+          '本次实测 spreadRatio=22.0%（数据稳定；另注（无关项；须交错 A/B 复测）',
+          '本次实测 spreadRatio=22.0%（数据稳定（注；高方差波动））。',
+          '本次实测 spreadRatio=22.0%（数据稳定（注；须交错 A/B 复测））。',
+          // 5. [R142-2a] leading unclosed paren in beforeText containing 历史旧版 blinding afterText
+          '（历史旧版；spreadRatio=22.0% 高方差波动）。',
+          '（历史旧版；spreadRatio=22.0%；须交错 A/B 复测）。',
+          '本轮实测（更早旧版记录；spreadRatio=22.0% 高方差波动）。',
+          '（历史旧版，spreadRatio=22.0%，高方差波动）。',
+          '（历史旧版；spreadRatio=22.0%（数据稳定；须交错 A/B 复测））。',
+          // 6. [R142-2b] single-cluster anySubclauseValid comma laundering between 历史 and 高方差
+          '历史旧版，高方差下本次实测 spreadRatio=22.0%。',
+          '（历史旧版），高方差下本次实测 spreadRatio=22.0%。',
+          '历史旧版（n=3），高方差下本次实测 spreadRatio=22.0%。',
+          '本轮 spreadRatio=22.0%，高方差，历史旧版。',
+          '本轮 spreadRatio=22.0% 高方差，仅历史旧版。',
+          '本轮 spreadRatio=22.0%（高方差），属历史旧版。',
+          '本轮 spreadRatio=22.0%（高方差；仅历史旧版）。',
+          '本轮 spreadRatio=22.0%，历史旧版，高方差。',
+          '本次实测 spreadRatio=22.0%（注：历史旧版），高方差波动。',
+        ];
+        const missedParas: string[] = [];
+        for (const badDocPara of badDocParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badDocPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (res.ok || !res.errors.some((e) => e.includes('spreadRatio=22.0% > 15%'))) {
+            missedParas.push(`${badDocPara} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedParas,
+          `[R142-2 / R93-5] must reject all 6 historical & nested-paren laundering bypass classes`,
+        ).toEqual([]);
+
+        // Positive controls: comparative disclosures, balanced enclosing parens, clean wrapped continuations, and real docs/PLAYTEST.md MUST pass
+        const validDocParas = [
+          '较历史旧版 099c1c9，高方差下本次实测 spreadRatio=22.0%。',
+          '本次实测 spreadRatio=22.0% 高方差波动，较历史旧版 099c1c9 存在差异。',
+          'A spreadRatio=5.0%，较历史旧版 099c1c9，高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差波动，较历史旧版 099c1c9 存在差异。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差波动）较历史旧版存在差异。',
+          'A spreadRatio=5.0%，更早的 a61f4f8 存在 spreadRatio=36.0% 高方差告警，仅作趋势参考。',
+          '| *历史参考：`a61f4f8`（3 轮纯无截图中位，`spreadRatio=36.0%` 高方差告警）* | spreadRatio=8.0% |',
+          '本次实测 spreadRatio=22.0%（数据稳定；本轮（n=3）须交错 A/B 复测）。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差；较历史旧版 099c1c9 存在差异）。',
+          '本轮 spreadRatio=22.0%（高方差），较历史旧版 099c1c9 存在差异。',
+          '本轮 spreadRatio=22.0%（高方差；仅作趋势参考）。',
+          '本轮实测（spreadRatio=22.0%，\n高方差波动）。',
+          '本轮实测（spreadRatio=22.0%（注：数据稳定）；\n须交错 A/B 复测）。',
+        ];
+        const falsePositives: string[] = [];
+        for (const validDocPara of validDocParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validDocPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (!res.ok || res.errors.length > 0) {
+            falsePositives.push(`${validDocPara} => [${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          falsePositives,
+          `[R142-2 / R93-5] must preserve all valid comparative/nested disclosures`,
+        ).toEqual([]);
+
+        const projectRoot = getProjectRoot();
+        const realPlaytestDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
+        const realScreensDir = join(projectRoot, 'tools', 'playtest', 'screens');
+        const realRes = validatePlaytestDocHonesty(realPlaytestDoc, realScreensDir, {
+          requireFullExpansionRoster: true,
+          exactCardTotal: 40,
+          enforceMethodologyConsistency: false,
+        });
+        expect(realRes.errors, '[R142-2 / R93-5] real docs/PLAYTEST.md must have zero false positives').toEqual(
+          [],
+        );
+        expect(realRes.ok).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R142-2b / R142-2c / R2] Item 3: normalizes unbalanced/nested boundary parens, repeated/nested trailing parens, and trailing stops in isPureHistoricalAttributionClause', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r142-2-r2-i3-');
+      try {
+        const item3BadParas = [
+          '本轮 spreadRatio=22.0% 高方差，（历史旧版。',
+          '本轮 spreadRatio=22.0% 高方差，（历史旧版',
+          '本轮 spreadRatio=22.0% 高方差，（（历史旧版）。',
+          '本轮 spreadRatio=22.0% 高方差，历史旧版）。',
+          '本轮 spreadRatio=22.0% 高方差，（历史旧版））。',
+          '历史旧版），高方差下本次实测 spreadRatio=22.0%。',
+          '（历史旧版）），高方差下本次实测 spreadRatio=22.0%。',
+          '本轮 spreadRatio=22.0% 高方差，历史旧版（n=3）（见下）。',
+          '本轮 spreadRatio=22.0% 高方差，历史旧版（注（n=3））。',
+          '历史旧版（n=3）（见下），高方差下本次实测 spreadRatio=22.0%。',
+          '历史旧版（注（n=3）），高方差下本次实测 spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，（仅历史旧版。',
+          'A spreadRatio=5.0%, B spreadRatio=22.0% 高方差, (legacy build only.',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，仅历史旧版（n=3）（见下）。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，仅历史旧版（注（n=3））。',
+          'A spreadRatio=5.0%，历史旧版），高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差；仅历史旧版（n=3）（见下））。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差；仅历史旧版（注（n=3）））。',
+          '本轮 spreadRatio=22.0% 高方差，历史旧版（n=3。',
+          '本轮 spreadRatio=22.0% 高方差，（注：（历史旧版（n=3）））。',
+        ];
+        const missed: string[] = [];
+        for (const badDocPara of item3BadParas) {
+          const res = validatePlaytestDocHonesty(`${baseDoc}\n\n${badDocPara}`, tmpScreensDir, opts);
+          if (res.ok || !res.errors.some((e) => e.includes('spreadRatio=22.0% > 15%'))) {
+            missed.push(`${badDocPara} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(missed, '[R142-2 / R2] Item 3 must reject every paren-wrapped historical attribution bypass').toEqual(
+          [],
+        );
+
+        // Positive controls & linear O(n) deep-nesting check
+        const validParas = [
+          '较历史旧版 099c1c9，高方差下本次实测 spreadRatio=22.0%。',
+          '本轮 spreadRatio=22.0%（高方差；仅作趋势参考）。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差；较历史旧版 099c1c9 存在差异）。',
+        ];
+        for (const validPara of validParas) {
+          const res = validatePlaytestDocHonesty(`${baseDoc}\n\n${validPara}`, tmpScreensDir, opts);
+          expect(res.errors, `[R142-2 / R2] Item 3 positive control: ${validPara}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+
+        // Deeply nested balanced parens must be rejected in O(n) time (no quadratic re-scanning)
+        const deepNest = `${'（'.repeat(1500)}历史旧版${'）'.repeat(1500)}`;
+        const t0 = performance.now();
+        const deepRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=22.0% 高方差，${deepNest}。`,
+          tmpScreensDir,
+          { ...opts, checkScreenshots: false },
+        );
+        const deepMs = performance.now() - t0;
+        expect(deepRes.ok).toBe(false);
+        expect(deepRes.errors.some((e) => e.includes('spreadRatio=22.0% > 15%'))).toBe(true);
+        expect(deepMs, `[R142-2 / R2] 1500-nested paren peeling must stay O(n) (took ${deepMs.toFixed(1)}ms)`).toBeLessThan(250);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R93-5b / R142-2c / R2] Item 4: catches consecutive balanced closing parens, comma-before-close, and 3rd-segment attached parens', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r142-2-r2-i4-');
+      try {
+        const item4BadParas = [
+          '（（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差））历史旧版。',
+          '（（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差）），仅历史旧版。',
+          '（（（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差）））历史旧版。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0%（高方差））历史旧版。',
+          '（（A spreadRatio=5.0%，B spreadRatio=22.0%（高方差）））历史旧版。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，补充说明）历史旧版。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差，补充说明），仅历史旧版。',
+          '（A spreadRatio=5.0%，（B spreadRatio=22.0% 高方差）补充说明）历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（数据稳定；须交错 A/B 复测；仅历史旧版）。',
+          '本轮 spreadRatio=22.0%（数据稳定；须交错 A/B 复测；仅历史旧版',
+        ];
+        const missed: string[] = [];
+        for (const badDocPara of item4BadParas) {
+          const res = validatePlaytestDocHonesty(`${baseDoc}\n\n${badDocPara}`, tmpScreensDir, opts);
+          if (res.ok || !res.errors.some((e) => e.includes('spreadRatio=22.0% > 15%'))) {
+            missed.push(`${badDocPara} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(missed, '[R93-5b / R142-2c / R2] Item 4 must reject every trailing-modifier & 3rd-segment bypass').toEqual(
+          [],
+        );
+
+        const validParas = [
+          '（（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差波动））较历史旧版存在差异。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差波动，补充说明）较历史旧版存在差异。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（数据稳定；须交错 A/B 复测；仅作趋势参考）。',
+        ];
+        for (const validPara of validParas) {
+          const res = validatePlaytestDocHonesty(`${baseDoc}\n\n${validPara}`, tmpScreensDir, opts);
+          expect(res.errors, `[R93-5b / R142-2c / R2] Item 4 positive control: ${validPara}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R93-5c / R93-5a / R142-2a / R2] Item 5: blocks unclosed nested-paren promotion, closed leading historical paren + newline, and 3rd-sentence newline inside unclosed paren', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r142-2-r2-i5-');
+      try {
+        const item5BadParas = [
+          '本次实测 spreadRatio=22.0%（数据稳定（注；须交错 A/B 复测）',
+          '本次实测 spreadRatio=22.0%（数据稳定（高方差；无关项）',
+          '本次实测 spreadRatio=22.0%（高方差（历史旧版；见下）',
+          '（数据稳定（注；须交错 A/B 复测）本轮 spreadRatio=22.0%）。',
+          '（数据稳定（高方差；无关项）本轮 spreadRatio=22.0%）。',
+          '（历史旧版；spreadRatio=22.0%）\n须交错 A/B 复测。',
+          '（历史旧版；spreadRatio=22.0%），\n须交错 A/B 复测。',
+          '（历史旧版；spreadRatio=22.0%）。须交错 A/B 复测。',
+          '本次实测 spreadRatio=22.0%（数据稳定；本轮无异常（\n须交错 A/B 复测））。',
+          '本次实测 spreadRatio=22.0%（数据稳定；本轮无异常\n须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0%（数据稳定；本轮无异常；\n须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0%（数据稳定（注；\n须交错 A/B 复测））。',
+          '本轮实测（spreadRatio=22.0%（注；\n须交错 A/B 复测））。',
+        ];
+        const missed: string[] = [];
+        for (const badDocPara of item5BadParas) {
+          const res = validatePlaytestDocHonesty(`${baseDoc}\n\n${badDocPara}`, tmpScreensDir, opts);
+          if (res.ok || !res.errors.some((e) => e.includes('spreadRatio=22.0% > 15%'))) {
+            missed.push(`${badDocPara} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(missed, '[R93-5 / R142-2a / R2] Item 5 must reject every unclosed/newline bypass').toEqual([]);
+
+        const validParas = [
+          '本次实测 spreadRatio=22.0%（数据稳定；\n须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0%（数据稳定；   \n须交错 A/B 复测）。',
+          '本轮实测（spreadRatio=22.0%（注：数据稳定）；\n须交错 A/B 复测）。',
+          '本轮实测（spreadRatio=22.0%，\n高方差波动）。',
+          '（本轮（高方差）spreadRatio=22.0%）。',
+        ];
+        for (const validPara of validParas) {
+          const res = validatePlaytestDocHonesty(`${baseDoc}\n\n${validPara}`, tmpScreensDir, opts);
+          expect(res.errors, `[R93-5 / R142-2a / R2] Item 5 positive control: ${validPara}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R93-7] validates upperBoundByEnd / lowerBoundByStart binary-search invariants and pure-memory checkScreenshots=false option', () => {
+      // 1. Deterministic binary-search boundary invariants
+      const spans = [
+        { start: 10, end: 20 },
+        { start: 20, end: 30 },
+        { start: 20, end: 30 },
+        { start: 40, end: 50 },
+      ];
+      expect(upperBoundByEnd([], 10)).toBe(0);
+      expect(upperBoundByEnd(spans, 19)).toBe(0);
+      expect(upperBoundByEnd(spans, 20)).toBe(1);
+      expect(upperBoundByEnd(spans, 30)).toBe(3);
+      expect(upperBoundByEnd(spans, 50)).toBe(4);
+      expect(lowerBoundByStart([], 10)).toBe(0);
+      expect(lowerBoundByStart(spans, 10)).toBe(0);
+      expect(lowerBoundByStart(spans, 20)).toBe(1);
+      expect(lowerBoundByStart(spans, 21)).toBe(3);
+      expect(lowerBoundByStart(spans, 40, 2)).toBe(3);
+      expect(lowerBoundByStart(spans, 50)).toBe(4);
+
+      // 2. checkScreenshots: false decouples honesty validation from disk PNG reads
+      const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+      const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+      const pureMemoryDoc = [
+        '# 灰潮 · 自动试玩基线报告（`github/main@9bb4899`）',
+        `> 12/12 全灰者（含 #10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}、#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}、#12 ${EXPANSION_ASHLING_BY_ID['kiln-ram']!.name}）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+        '批次0 spreadRatio=5.7% highVarianceWarning=false；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+      ].join('\n\n');
+      const pureRes = validatePlaytestDocHonesty(pureMemoryDoc, '__nonexistent_screens_dir__', {
+        requireFullExpansionRoster: true,
+        checkScreenshots: false,
+      });
+      expect(pureRes.errors).toEqual([]);
+      expect(pureRes.ok).toBe(true);
+
+      // 3. Invalid non-boolean checkScreenshots MUST fail closed
+      const badOptRes = validatePlaytestDocHonesty(pureMemoryDoc, '__nonexistent_screens_dir__', {
+        requireFullExpansionRoster: true,
+        checkScreenshots: 'false' as unknown as boolean,
+      });
+      expect(badOptRes.ok).toBe(false);
+      expect(badOptRes.errors.some((e) => e.includes('checkScreenshots'))).toBe(true);
+
+      // 4. [R93-7 / R2] Prototype & inherited checkScreenshots=false pollution MUST fail closed to true
+      const inheritedOpts = Object.assign(Object.create({ checkScreenshots: false }), {
+        requireFullExpansionRoster: true,
+      }) as PlaytestDocHonestyOptions;
+      const inheritedRes = validatePlaytestDocHonesty(
+        pureMemoryDoc,
+        '__nonexistent_screens_dir__',
+        inheritedOpts,
+      );
+      expect(inheritedRes.ok).toBe(false);
+      expect(inheritedRes.errors.some((e) => e.includes('screenshots'))).toBe(true);
+
+      const protoRecord = Object.prototype as Record<string, unknown>;
+      const hadOwnProto = Object.prototype.hasOwnProperty.call(Object.prototype, 'checkScreenshots');
+      const prevProtoVal = protoRecord['checkScreenshots'];
+      try {
+        protoRecord['checkScreenshots'] = false;
+        const pollutedRes = validatePlaytestDocHonesty(
+          pureMemoryDoc,
+          '__nonexistent_screens_dir__',
+          { requireFullExpansionRoster: true },
+        );
+        expect(pollutedRes.ok).toBe(false);
+        expect(pollutedRes.errors.some((e) => e.includes('screenshots'))).toBe(true);
+      } finally {
+        if (hadOwnProto) {
+          protoRecord['checkScreenshots'] = prevProtoVal;
+        } else {
+          delete protoRecord['checkScreenshots'];
+        }
+      }
+    });
+  });
+
+  describe('[R92-6] bootTimer short 3s probe timeout, probe error formatting, console error samples, and overallTimer !receivedAnyActivity diagnostics', () => {
+    it('[R92-6] preserves 4-arg formatBootTimeoutMessage compatibility and emits truncated consoleSample + probeError when provided', () => {
+      // 1. Existing 4-arg backward compatibility
+      const legacyMsg = formatBootTimeoutMessage(
+        30_000,
+        { hasTelemetry: false, frames: 0, readyState: 'loading', href: 'http://127.0.0.1:16786/' },
+        2,
+        [{ url: 'http://127.0.0.1:16786/src/main.ts', errorText: 'HTTP 500', type: 'Script' }],
+      );
+      expect(legacyMsg).toBe(
+        'Game failed to boot or render within 30000ms (hasTelemetry=false, frames=0, readyState=loading, href=http://127.0.0.1:16786/, errors=2, networkFailed=1[Script:http://127.0.0.1:16786/src/main.ts(HTTP 500)])',
+      );
+
+      // 2. Emits up to first 2 sanitized/truncated console errors + probeError
+      const longMsg = `TypeError: ${'x'.repeat(240)}\n  at boot.ts:42`;
+      const consoleErrors: readonly PlaytestConsoleError[] = [
+        { source: 'exception', text: longMsg },
+        { source: 'console', text: 'WebGL   context\nlost' },
+        { source: 'log', text: 'Third error should be omitted from sample' },
+      ];
+      const richMsg = formatBootTimeoutMessage(
+        30_000,
+        null,
+        consoleErrors.length,
+        [{ url: 'http://127.0.0.1:16786/app.js', errorText: 'net::ERR_CONNECTION_REFUSED', type: 'Script' }],
+        {
+          consoleErrorSamples: consoleErrors,
+          probeError: 'CDP command "Runtime.evaluate" timed out after 3000ms',
+        },
+      );
+      expect(richMsg).toContain('Game failed to boot or render within 30000ms');
+      expect(richMsg).toContain('errors=3');
+      expect(richMsg).toContain('networkFailed=1[Script:http://127.0.0.1:16786/app.js(net::ERR_CONNECTION_REFUSED)]');
+      expect(richMsg).toContain('consoleSample=[exception:TypeError:');
+      expect(richMsg).toContain('...; console:WebGL context lost]');
+      expect(richMsg).not.toContain('Third error should be omitted');
+      expect(richMsg).toContain('probeError=CDP command "Runtime.evaluate" timed out after 3000ms');
+    });
+
+    it('[R92-6] enforces explicit 3s timeout on boot probe, formats rejected probe via formatBootTimeoutMessage, and guards throwing __playtestGetResult inside probe JS', async () => {
+      expect(DEFAULT_BOOT_PROBE_TIMEOUT_MS).toBe(3_000);
+
+      // 1. Throwing __playtestGetResult inside BOOT_TIMEOUT_PROBE_EXPRESSION MUST NOT discard remaining probe fields
+      const evalProbe = new Function(
+        'window',
+        'document',
+        `return ${BOOT_TIMEOUT_PROBE_EXPRESSION};`,
+      ) as (
+        win: Record<string, unknown>,
+        doc: Record<string, unknown>,
+      ) => { hasTelemetry: boolean; frames: number; href: string; readyState: string };
+      const safeProbe = evalProbe(
+        {
+          __ashtideTelemetry: () => ({}),
+          __playtestGetResult: () => {
+            throw new Error('harness hook exploded');
+          },
+          location: { href: 'http://127.0.0.1:16786/?mode=normal' },
+        },
+        { readyState: 'interactive' },
+      );
+      expect(safeProbe).toEqual({
+        hasTelemetry: true,
+        frames: 0,
+        href: 'http://127.0.0.1:16786/?mode=normal',
+        readyState: 'interactive',
+      });
+
+      // 2. Rejected probe (e.g. frozen renderer 3s CDP timeout) MUST pass explicit 3000ms timeout and preserve ALL boot diagnostics
+      let observedAwaitPromise: boolean | undefined;
+      let observedTimeoutMs: number | undefined;
+      const networkFailures = [
+        { url: 'http://127.0.0.1:16786/src/main.ts', errorText: 'HTTP 500 Internal Server Error', type: 'Script' },
+      ];
+      const consoleErrors: readonly PlaytestConsoleError[] = [
+        { source: 'exception', text: 'ReferenceError: Phaser is not defined' },
+      ];
+      const errOnReject = await resolveBootTimeoutError({
+        timeoutMs: 30_000,
+        evaluateProbe: async (_expr, awaitPromise, timeoutMs) => {
+          observedAwaitPromise = awaitPromise;
+          observedTimeoutMs = timeoutMs;
+          throw new Error('CDP command "Runtime.evaluate" timed out after 3000ms');
+        },
+        consoleErrors,
+        bootNetworkFailures: networkFailures,
+      });
+      expect(observedAwaitPromise).toBe(false);
+      expect(observedTimeoutMs).toBe(3_000);
+      expect(errOnReject.message).toContain('Game failed to boot or render within 30000ms');
+      expect(errOnReject.message).toContain('networkFailed=1[Script:http://127.0.0.1:16786/src/main.ts(HTTP 500 Internal Server Error)]');
+      expect(errOnReject.message).toContain('consoleSample=[exception:ReferenceError: Phaser is not defined]');
+      expect(errOnReject.message).toContain('probeError=CDP command "Runtime.evaluate" timed out after 3000ms');
+
+      // 3. Resolved probe with telemetry + frames > 0 still flags bindingSilent=true AND includes consoleSample
+      const errOnResolve = await resolveBootTimeoutError({
+        timeoutMs: 30_000,
+        evaluateProbe: async () => ({
+          hasTelemetry: true,
+          frames: 14,
+          href: 'http://127.0.0.1:16786/',
+          readyState: 'complete',
+        }),
+        consoleErrors,
+        bootNetworkFailures: [],
+      });
+      expect(errOnResolve.message).toContain('bindingSilent=true');
+      expect(errOnResolve.message).toContain('frames=14');
+      expect(errOnResolve.message).toContain('consoleSample=[exception:ReferenceError: Phaser is not defined]');
+      expect(errOnResolve.message).not.toContain('probeError=');
+    });
+
+    it('[R92-6] includes bootNetworkFailures and consoleErrors samples in overallTimer message when !receivedAnyActivity', () => {
+      const bootErrMsg = formatRunTimeoutMessage({
+        timeoutMs: 12_000,
+        turret: 'ashrain',
+        seed: 20261129,
+        receivedAnyActivity: false,
+        consoleErrors: [
+          { source: 'exception', text: 'SyntaxError: Unexpected token <' },
+          { source: 'log', text: 'Failed to load module script' },
+          { source: 'console', text: 'Ignored third error' },
+        ],
+        bootNetworkFailures: [
+          { url: 'http://127.0.0.1:16786/src/main.ts', errorText: 'HTTP 404 Not Found', type: 'Script' },
+        ],
+      });
+      expect(bootErrMsg).toContain('Playtest run timed out after 12000ms (ashrain, seed 20261129');
+      expect(bootErrMsg).toContain('noBootActivity=true');
+      expect(bootErrMsg).toContain('errors=3');
+      expect(bootErrMsg).toContain('networkFailed=1[Script:http://127.0.0.1:16786/src/main.ts(HTTP 404 Not Found)]');
+      expect(bootErrMsg).toContain('consoleSample=[exception:SyntaxError: Unexpected token <; log:Failed to load module script]');
+      expect(bootErrMsg).not.toContain('Ignored third error');
+
+      // Mid-run timeout (receivedAnyActivity === true) stays concise
+      const midRunMsg = formatRunTimeoutMessage({
+        timeoutMs: 60_000,
+        turret: 'ashrain',
+        seed: 20261129,
+        receivedAnyActivity: true,
+        consoleErrors: [{ source: 'console', text: 'some warning' }],
+        bootNetworkFailures: [],
+      });
+      expect(midRunMsg).toBe('Playtest run timed out after 60000ms (ashrain, seed 20261129)');
+    });
+
+    it('[R92-6 / R2] formats hostile probe rejections and hostile consoleErrorSamples without uncaught throws', async () => {
+      const throwingMessageErr = new Error('ignored');
+      Object.defineProperty(throwingMessageErr, 'message', {
+        get() {
+          throw new Error('hostile message getter');
+        },
+        configurable: true,
+      });
+      const symbolMessageErr = new Error('ignored');
+      Object.defineProperty(symbolMessageErr, 'message', {
+        value: Symbol('sym-msg'),
+        configurable: true,
+      });
+      const hostileRejections: readonly [string, unknown, string][] = [
+        ['Symbol', Symbol('hostile-probe-sym'), 'probeError=Symbol(hostile-probe-sym)'],
+        ['Object.create(null)', Object.create(null), 'probeError=<unformattable error>'],
+        [
+          'throwing-toString',
+          {
+            toString(): string {
+              throw new Error('hostile toString');
+            },
+          },
+          'probeError=<unformattable error>',
+        ],
+        ['throwing-message-getter', throwingMessageErr, 'probeError=<unformattable error>'],
+        ['Error-with-Symbol-message', symbolMessageErr, 'probeError=Symbol(sym-msg)'],
+      ];
+
+      for (const [label, rejection, expectedFragment] of hostileRejections) {
+        const err = await resolveBootTimeoutError({
+          timeoutMs: 30_000,
+          evaluateProbe: async () => {
+            throw rejection;
+          },
+          consoleErrors: [{ source: 'exception', text: 'boot failure' }],
+          bootNetworkFailures: [],
+        });
+        expect(err, `[R92-6 / R2] ${label} must resolve to Error`).toBeInstanceOf(Error);
+        expect(err.message, `[R92-6 / R2] ${label} must preserve boot timeout prefix`).toContain(
+          'Game failed to boot or render within 30000ms',
+        );
+        expect(err.message, `[R92-6 / R2] ${label} must emit probeError=`).toContain(expectedFragment);
+      }
+
+      const throwingTextEntry = {
+        source: 'exception' as const,
+        get text(): string {
+          throw new Error('hostile text getter');
+        },
+      };
+      const hostileConsoleErrors: readonly PlaytestConsoleError[] = [
+        { source: 'exception', text: Object.create(null) as unknown as string },
+        {
+          source: 'console',
+          text: {
+            toString(): string {
+              throw new Error('hostile console toString');
+            },
+          } as unknown as string,
+        },
+      ];
+      const msg1 = formatBootTimeoutMessage(30_000, null, hostileConsoleErrors.length, [], {
+        consoleErrorSamples: hostileConsoleErrors,
+      });
+      expect(msg1).toContain('consoleSample=[exception:<unformattable error>; console:<unformattable error>]');
+
+      const hostileConsoleErrors2: readonly PlaytestConsoleError[] = [
+        { source: 'log', text: Symbol('console-sym') as unknown as string },
+        throwingTextEntry,
+      ];
+      const msg2 = formatRunTimeoutMessage({
+        timeoutMs: 12_000,
+        turret: 'ashrain',
+        seed: 20261129,
+        receivedAnyActivity: false,
+        consoleErrors: hostileConsoleErrors2,
+        bootNetworkFailures: [],
+      });
+      expect(msg2).toContain('consoleSample=[log:Symbol(console-sym); exception:<unformattable error>]');
     });
   });
 
