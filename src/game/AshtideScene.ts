@@ -57527,6 +57527,7 @@ export class AshtideScene extends Phaser.Scene {
         this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
         this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
         this.resetArmoryOverlayCache();
+        this.soundEngine.playArmoryAction('reject');
         return;
       }
       const isMidRun = this.canResumeMidRunFromArmory();
@@ -57553,6 +57554,7 @@ export class AshtideScene extends Phaser.Scene {
             label: `${def.name} · ${def.subtitle}`,
             shortLabel: def.name,
           });
+          this.soundEngine.playArmoryAction('equip');
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
               ? `${def.name} 已解锁并装配 · 新装备/改装将于下局生效`
@@ -57642,6 +57644,7 @@ export class AshtideScene extends Phaser.Scene {
           this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
           this.showcaseInsufficientHintText = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
           this.resetArmoryOverlayCache();
+          this.soundEngine.playArmoryAction('reject');
           return;
         }
         if (!this.isMetaPersistenceDisabled() && this.isMetaFutureVersionConflict()) {
@@ -57653,6 +57656,7 @@ export class AshtideScene extends Phaser.Scene {
           this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
           this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
           this.resetArmoryOverlayCache();
+          this.soundEngine.playArmoryAction('reject');
           return;
         }
         if (activeMidRunProgress && !this.armoryMidRunRestartArmed) {
@@ -57698,6 +57702,7 @@ export class AshtideScene extends Phaser.Scene {
         if (this.isMetaPersistenceDisabled()) {
           this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
           this.resetArmoryOverlayCache();
+          this.soundEngine.playArmoryAction('reject');
           return;
         }
         if (this.isMetaFutureVersionConflict()) {
@@ -57706,6 +57711,7 @@ export class AshtideScene extends Phaser.Scene {
           this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
           this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
           this.resetArmoryOverlayCache();
+          this.soundEngine.playArmoryAction('reject');
           return;
         }
         const res = store.purchaseTurret(turretId);
@@ -58292,6 +58298,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryInsufficientAshTarget = null;
         this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
         this.resetArmoryOverlayCache();
+        this.soundEngine.playArmoryAction('reject');
         return;
       }
       const res = store.selectTurret(entry.id);
@@ -58328,6 +58335,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = store.purchaseTurret(entry.id);
@@ -58386,6 +58394,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryInsufficientAshTarget = null;
         this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
         this.resetArmoryOverlayCache();
+        this.soundEngine.playArmoryAction('reject');
         return;
       } else {
         const selectRes = store.selectTurret(entry.id);
@@ -58504,6 +58513,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = store.purchaseCard(liveEntry.id);
@@ -58654,6 +58664,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryInsufficientAshTarget = null;
       this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
