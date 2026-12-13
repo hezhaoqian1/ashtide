@@ -85,6 +85,18 @@ function destroyWrappers (list)
     list.length = 0;
 }
 
+function acquireCameraFillPipeline (pipelines)
+{
+    var def = pipelines.default;
+
+    if (def && typeof def.drawFillRect === 'function')
+    {
+        return pipelines.set(def);
+    }
+
+    return pipelines.setMulti();
+}
+
 function restoreTopScissorNoFlush (renderer)
 {
     var prevLost = renderer.contextLost;
@@ -893,13 +905,16 @@ var WebGLRenderer = new Class({
 
             if (color.alphaGL > 0)
             {
-                var pipeline = this.pipelines.setMulti();
+                var pipeline = acquireCameraFillPipeline(this.pipelines);
 
-                pipeline.drawFillRect(
-                    cx, cy, cw, ch,
-                    Utils.getTintFromFloats(color.blueGL, color.greenGL, color.redGL, 1),
-                    color.alphaGL
-                );
+                if (pipeline)
+                {
+                    pipeline.drawFillRect(
+                        cx, cy, cw, ch,
+                        Utils.getTintFromFloats(color.blueGL, color.greenGL, color.redGL, 1),
+                        color.alphaGL
+                    );
+                }
             }
         }
         catch (err)
@@ -924,10 +939,13 @@ var WebGLRenderer = new Class({
 
             if (flashEffect.isRunning || (fadeEffect.isRunning || fadeEffect.isComplete))
             {
-                var pipeline = this.pipelines.setMulti();
+                var pipeline = acquireCameraFillPipeline(this.pipelines);
 
-                flashEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
-                fadeEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
+                if (pipeline)
+                {
+                    flashEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
+                    fadeEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
+                }
             }
 
             camera.dirty = false;

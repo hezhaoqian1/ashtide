@@ -9354,8 +9354,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6O] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+4 R64-2/4/5 monitors minus -1 closed R63-3 deployable-cap via #569 Core Slice V on 50-card pool: 43 -> 46)
-    const warnCeiling5M = allExpansion30.length > 30 ? 92 : 52;
+    // 3. [R31A-3 / R35 / Commit 5U–6P] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+4 R66-2/3/5 monitors on 50-card pool: 46 -> 50)
+    const warnCeiling5M = allExpansion30.length > 30 ? 98 : 54;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9564,6 +9564,11 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card zero-kb+knockback-payoff:') &&
         !w.includes('cross-card trench-baffle+barrier:') &&
         !w.includes('cross-card ricochet+raw-hit-trigger:') &&
+        !w.includes('cross-card cold-bore+quench-discharge:') &&
+        !w.includes('cross-card bulwark-autovent+hold-fire:') &&
+        !w.includes('[kinetic_bulwark_slam]: copy implies opt-in') &&
+        !w.includes('cross-card split-harvest+cinderlets:') &&
+        !w.includes('detailSummary omits ruleChangeSummary mechanic tokens') &&
         !w.includes('[guardrail_bankshot_ricochet]: break-even bank rate') &&
         !w.includes('cross-card gravity-barricade+rail-corridor:') &&
         !w.includes('silently nullifies bonus crit from co-draftable') &&
@@ -9865,8 +9870,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6O] +4 real R64-2/4/5 monitors minus -1 closed R63-3 deployable-cap (#569 Core Slice V) on 50-card live pool (43 -> 46)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 92 : 52);
+    // [Commit 6P] +4 real R66-2/3/5 monitors (#07+#23, #50 autovent/copy, #19+#39) on 50-card live pool (46 -> 50)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 98 : 54);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10121,8 +10126,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6O] +4 real R64-2/4/5 monitors minus -1 closed R63-3 deployable-cap (#569 Core Slice V) on 50-card live pool (43 -> 46)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 92 : 52);
+    // [Commit 6P] +4 real R66-2/3/5 monitors (#07+#23, #50 autovent/copy, #19+#39) on 50-card live pool (46 -> 50)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 98 : 54);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -15753,12 +15758,12 @@ describe('Ashtide game data validation', () => {
         (w) =>
           w.includes('cross-card trench-baffle+barrier:') &&
           w.includes('survival-trench-baffle') &&
-          w.includes('engine.ts:20490 vs 20548') &&
+          w.includes('engine.ts:20497 vs 20556') &&
           w.includes('survival-slag-plate-converter') &&
           w.includes('survival-thermal-shield-capacitor') &&
           w.includes('survival-weld-drone-bay'),
       ),
-      '[R64-4] live #52 must emit trench-baffle+barrier asymmetry warning citing live engine.ts:20490 vs 20548 and #51/#54/#59',
+      '[R64-4] live #52 must emit trench-baffle+barrier asymmetry warning citing post-Slice-W engine.ts:20497 vs 20556 and #51/#54/#59',
     ).toBe(true);
     const conflicted52 = validateGameData({
       ...cloneBundle(),
@@ -15880,5 +15885,200 @@ describe('Ashtide game data validation', () => {
       nullMapMeta54.errors.length,
       '[6O R1-P1-1] null cardVisualMeta map must return structured validation error without throwing',
     ).toBeGreaterThan(0);
+  });
+
+  it('[Commit 6P / R66-1..5] guards #51+#14 full-HP dead synergy, #07+#23 Tier-0 DPS trap, #50 0.35s auto-vent collision & opt-in copy, #58/#60 hover token parity, and #19+#39 crit-cap nullification', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (
+      id: string,
+      patch: (c: StagedCard) => StagedCard,
+    ): readonly StagedCard[] => stagedBundle.expansionCards.map((c) => (c.id === id ? patch(c) : c));
+
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R66-1] #51 slag_plate_converter recommends #14 survival-recoil-bulwark without disclosing hp < maxHp gate (engine.ts:8349)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('expansionCard[survival-slag-plate-converter][slag_plate_converter]:') &&
+          w.includes('survival-recoil-bulwark') &&
+          w.includes('hp<maxHp'),
+      ),
+      '[R66-1] live #51 listing #14 in synergyPartnerIds without hp<maxHp disclosure must warn',
+    ).toBe(true);
+    const fixed51Meta = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'survival-slag-plate-converter': {
+          ...stagedBundle.cardVisualMeta['survival-slag-plate-converter']!,
+          synergyPartnerIds: stagedBundle.cardVisualMeta['survival-slag-plate-converter']!.synergyPartnerIds.filter(
+            (pid) => pid !== 'survival-recoil-bulwark',
+          ),
+        },
+      },
+    });
+    expect(
+      fixed51Meta.warnings.some((w) => w.includes('[slag_plate_converter]:') && w.includes('hp<maxHp')),
+      '[R66-1] removing #14 from #51 synergyPartnerIds must clear full-HP dead-synergy warning',
+    ).toBe(false);
+
+    // 2. [R66-2] #07 cold_bore_burst (hot>48%) + #23 quench_discharge_cone (minHeat>=60%, T0=0.55x < 0.65x) un-triggerable -15.4% Tier-0 DPS trap
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card cold-bore+quench-discharge:') &&
+          w.includes('chassis-cold-bore-chamber') &&
+          w.includes('chassis-quench-discharge'),
+      ),
+      '[R66-2] live co-draftable #07 + #23 must emit cold-bore+quench-discharge Tier-0 DPS trap warning',
+    ).toBe(true);
+    const conflicted07x23 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('chassis-quench-discharge', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-cold-bore-chamber'],
+        },
+      })),
+    });
+    expect(
+      conflicted07x23.warnings.some((w) => w.includes('cross-card cold-bore+quench-discharge:')),
+      '[R66-2] conflicting #23 with #07 must clear cold-bore+quench-discharge warning',
+    ).toBe(false);
+
+    // 3. [R66-3] #50 kinetic_bulwark_slam 0.35s unconditional auto-vent colliding with #16/#14/#36 + opt-in "可耗" copy mismatch
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card bulwark-autovent+hold-fire:') &&
+          w.includes('survival-kinetic-bulwark-slam') &&
+          w.includes('survival-emergency-purge-shield') &&
+          w.includes('survival-recoil-bulwark') &&
+          w.includes('ballistics-ember-detonator'),
+      ),
+      '[R66-3] live #50 (0.35s auto-vent) must warn on hold-fire collision with #16/#14/#36',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('expansionCard[survival-kinetic-bulwark-slam][kinetic_bulwark_slam]:') &&
+          w.includes('copy implies opt-in'),
+      ),
+      '[R66-3] live #50 copy ("可耗10盾") must emit opt-in wording mismatch warning',
+    ).toBe(true);
+    const fixed50 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('survival-kinetic-bulwark-slam', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [
+            ...(c.draftPolicy.conflictsWithCardIds ?? []),
+            'survival-emergency-purge-shield',
+            'survival-recoil-bulwark',
+            'ballistics-ember-detonator',
+          ],
+        },
+        ruleHook: {
+          ...c.ruleHook,
+          ruleChangeSummary: c.ruleHook.ruleChangeSummary.replace('可耗', '自动耗'),
+        },
+      }) as StagedCard),
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'survival-kinetic-bulwark-slam': {
+          ...stagedBundle.cardVisualMeta['survival-kinetic-bulwark-slam']!,
+          detailSummary: stagedBundle.cardVisualMeta['survival-kinetic-bulwark-slam']!.detailSummary.replace('可耗', '自动耗'),
+        },
+      },
+    });
+    expect(
+      fixed50.warnings.some(
+        (w) =>
+          w.includes('cross-card bulwark-autovent+hold-fire:') ||
+          w.includes('[kinetic_bulwark_slam]: copy implies opt-in'),
+      ),
+      '[R66-3] resolving #50 hold-fire collisions and updating copy to 自动耗 must clear both #50 warnings',
+    ).toBe(false);
+
+    // 4. [R66-4] Hover detailSummary token parity vs ruleChangeSummary for 冷却惩罚 & 吃整备 (#58 missing both, #60 missing 吃整备)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta[chassis-thermal-sink-tower]: detailSummary omits ruleChangeSummary mechanic tokens') &&
+          w.includes('冷却惩罚') &&
+          w.includes('吃整备'),
+      ),
+      '[R66-4] live #58 detailSummary omitting 冷却惩罚 & 吃整备 must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta[tide-gravity-barricade-rig]: detailSummary omits ruleChangeSummary mechanic tokens') &&
+          w.includes('吃整备'),
+      ),
+      '[R66-4] live #60 detailSummary omitting 吃整备 must warn',
+    ).toBe(true);
+    const fixed58x60Meta = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'chassis-thermal-sink-tower': {
+          ...stagedBundle.cardVisualMeta['chassis-thermal-sink-tower']!,
+          detailSummary: `${stagedBundle.cardVisualMeta['chassis-thermal-sink-tower']!.detailSummary}（含冷却惩罚、吃整备）`,
+        },
+        'tide-gravity-barricade-rig': {
+          ...stagedBundle.cardVisualMeta['tide-gravity-barricade-rig']!,
+          detailSummary: `${stagedBundle.cardVisualMeta['tide-gravity-barricade-rig']!.detailSummary}（吃整备）`,
+        },
+      },
+    });
+    expect(
+      fixed58x60Meta.warnings.some((w) => w.includes('detailSummary omits ruleChangeSummary mechanic tokens')),
+      '[R66-4] adding missing 冷却惩罚/吃整备 tokens to #58/#60 detailSummary must clear token-parity warnings',
+    ).toBe(false);
+
+    // 5. [R66-5] #19 splitter_frenzy_harvest (+36% critMult ramp) + #39 cluster_cinderlets_on_crit (1.28x crit cap) 100% ramp nullification
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card split-harvest+cinderlets:') &&
+          w.includes('tide-split-harvest') &&
+          w.includes('ballistics-cluster-cinderlets'),
+      ),
+      '[R66-5] live co-draftable #19 + #39 (cap 1.28x < all shared turret critMult) must warn',
+    ).toBe(true);
+    const conflicted19x39 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('ballistics-cluster-cinderlets', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'tide-split-harvest'],
+        },
+      })),
+    });
+    expect(
+      conflicted19x39.warnings.some((w) => w.includes('cross-card split-harvest+cinderlets:')),
+      '[R66-5] conflicting #39 with #19 must clear split-harvest+cinderlets warning',
+    ).toBe(false);
   });
 });
