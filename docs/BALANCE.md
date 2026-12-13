@@ -1619,4 +1619,21 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > > 3. **360 局 CLI 技能梯度（20 卡核心池 `CORE20` 逐位零漂移，`tools/balance/sim.ts` 与数值表零改动）**：
 > >    - `novice`: **`20.3%`**（`d0f08573`）< `tactical`: **`54.4%`**（`1d7a70c9`）< `ace`: **`85.0%`**（`34394e1c`）。
 >
+> ---
+>
+> ## 五十二、Commit 6S（同步 `#594 Core Slice X` `#50` 智能让行校验器对齐 + `Commit 6R` 2 项 `P2` 收口 + `SEED=20261215` 后半批 10 张核心卡 `tactical` 消融补齐）
+>
+> > **背景**：核心组于 `#594 Core Slice X`（`github/main@35edac67`）合主闭环我方 `R66-3 [P1]`，在 `src/sim/cardsExpansion.ts:6104-6272` 为 `#50 破罩反震壁` 的 `0.35s` 停火自动震退接入对 `#16 应急泄压罩` 与 `#36 埋信引燃栓` 的零 GC 智能让行；同时 `Commit 6R`（已秒合 `#598 0877b8c3`）首轮复审留下 2 项非阻塞 `P2` 打磨建议。本提交严格先红后绿（`RED_6S_EXIT=1` → `90/90 PASS`），不改 `src/` 与 `tools/balance/sim.ts`，精准同步：
+> > 1. **同步 `#594 Core Slice X`（`tools/balance/validate.ts:10493-10537`, `tests/data-validation.test.ts:16017-16073`）**：
+> >    - 将 `cross-card bulwark-autovent+hold-fire:` 碰撞监测从 `[#16, #14, #36]` 收窄为仅保留尚未让行的 `#14 hold_fire_field_repair`（`0.50s > 0.35s`），并同步实机函数行号 `cardsExpansion.ts:6102 → 6205`（保留 `"可耗"` 文案失配监测）；60 卡全量 CLI 维持 **`0 errors / 96 warnings`**（0 过期假阳性）。
+> > 2. **收口 `Commit 6R` 2 项 `P2` 打磨（`docs/CODEX.md:4`, `tests/data-validation.test.ts:16492-16523`）**：
+> >    - 为 `docs/CODEX.md:4` 的 `--seed=20261210` 补明 `50 卡` 池归属（`d004933f` 槽偏 `1.07×`），防与 `STAGED60`（`2aa09d77`）混淆；
+> >    - 在 `Commit 6R` 恶意 RNG 循环中补齐 **零同轮双向冲突** 与 **精确 `5` 次 RNG 消耗/轮** 硬断言。
+> > 3. **新鲜种子 `SEED=20261215` 后半批 10 张核心卡 `tactical` 消融（补齐 20/20 核心卡 `tactical` + `ace` 双维全覆盖，`N=16/炮`）**：
+> >    - 正向 4 张：`#10 碎壳殉爆 (+10.0pp / ashrain +31.3pp)`、`#04 熔芯泄爆 (+7.8pp / Solo +25.0pp，单炮观察点 tidereel +56.3pp / Solo +100.0pp 因 1.5s 短锁)`、`#05 路障跳弹 (+6.3pp / dT +1.31T / mawbore +25.0pp)`、`#08 蓄压重发 (+3.1pp / ashrain +12.5pp)`；
+> >    - 高手向/窄炮分化 4 张：`#17 破甲熔炉 (-5.2pp / ashrain +6.3pp)`、`#20 薄壳死斗 (-8.8pp / ashrain +6.3pp)`、`#03 濒死狂振 (-10.0pp / ashlance +6.3pp)`、`#14 静默自修 (-11.5pp / tidereel +18.8pp)`；
+> >    - `tactical` 中手偏弱 2 张（0 正炮，但 `ace` 为正）：`#02 杀烬急冷 (-10.4pp / dT +0.50T / best 0.0pp)`、`#15 受创反倾 (-14.1pp / dT +0.70T / best 0.0pp)`。
+> > 4. **360 局 CLI 技能梯度（零漂移）**：`novice 20.3% (d0f08573) < tactical 54.4% (1d7a70c9) < ace 85.0% (34394e1c)`。
+>
+>
 
