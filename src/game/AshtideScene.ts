@@ -57280,9 +57280,13 @@ export class AshtideScene extends Phaser.Scene {
           ? lerpHexColor(bar.profile.barFill, 0xfef08a, bar.phaseBarFlashT * 0.85)
           : bar.profile.barFill;
 
-      // Armored steel panel backdrop + form-colored rim (zero-strokePath rect trim)
-      g.fillStyle(0x0b0e14, 0.96 * a);
+      // Armored steel panel backdrop + recessed header strip + bottom separation rim + form-colored trim (zero-strokePath rect trim)
+      g.fillStyle(0x0b0e14, a);
       g.fillRect(panelX, panelY, panelW, panelH);
+      g.fillStyle(0x151b26, 0.9 * a);
+      g.fillRect(panelX + 4, panelY + 2, panelW - 8, 19);
+      g.fillStyle(0x06080c, a);
+      g.fillRect(panelX, panelY + panelH - 2, panelW, 2);
       g.fillStyle(trimHex, 0.95 * a);
       g.fillRect(panelX, panelY, 4, panelH);
       g.fillRect(panelX + panelW - 4, panelY, 4, panelH);
