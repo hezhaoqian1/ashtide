@@ -450,10 +450,20 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
         false,
       ).muzzleTailClampDist,
     ).toBeUndefined();
+    // [M5-9A] pierce_slug is also clamped clear of the r=44 twin-rail crown (55 - 44 = 11), while delayed_mortar stays unclamped
     expect(
       fillScratch.call(
         fakeScene,
         { vx: 0, vy: -20, radius: 5, delivery: 'pierce_slug', weaponId: 'ridgebreaker', isCrit: false, piercedCount: 0, bouncedCount: 0 },
+        270,
+        820 - 55,
+        false,
+      ).muzzleTailClampDist,
+    ).toBe(11);
+    expect(
+      fillScratch.call(
+        fakeScene,
+        { vx: 0, vy: -20, radius: 5, delivery: 'delayed_mortar', weaponId: 'cinderlob', isCrit: false, piercedCount: 0, bouncedCount: 0 },
         270,
         820 - 55,
         false,

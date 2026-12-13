@@ -24781,13 +24781,16 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
-    // [M5-8A] Clamp emerging main-turret escalating_lance rear tails clear of the r=49 spearhead ferrule
-    // so launch frames never bury the M5-7A obsidian/steel barrel or 3 capacitor rings (zero sim edits, zero GC).
+    // [M5-8A + M5-9A] Clamp emerging main-turret rear tails clear of rendered barrel mouths
+    // (escalating_lance r=49 ferrule, pierce_slug r=44 twin-rail crown, rapid_stream r=36 rotary lip)
+    // so launch frames never bury the unified obsidian/steel barrels (zero sim edits, zero GC).
     let muzzleTailClampDist: number | undefined = undefined;
     if (
-      p.delivery === 'escalating_lance' &&
       p.isDeployableShot !== true &&
-      p.bouncedCount === 0
+      p.bouncedCount === 0 &&
+      (p.delivery === 'escalating_lance' ||
+        p.delivery === 'pierce_slug' ||
+        p.delivery === 'rapid_stream')
     ) {
       const turret = this.sim?.turret;
       if (
@@ -24815,8 +24818,13 @@ export class AshtideScene extends Phaser.Scene {
           const ry = py - turret.y;
           const fwd = rx * dx + ry * dy;
           const lat = Math.abs(rx * -dy + ry * dx);
-          if (fwd > 0 && fwd < 115 && lat <= 24) {
-            muzzleTailClampDist = Math.max(4, fwd - 49);
+          const maxFwd =
+            p.delivery === 'pierce_slug' ? 128 : p.delivery === 'escalating_lance' ? 115 : 82;
+          const maxLat = p.delivery === 'rapid_stream' ? 22 : 24;
+          const muzzleMouthR =
+            p.delivery === 'escalating_lance' ? 49 : p.delivery === 'pierce_slug' ? 44 : 36;
+          if (fwd > 0 && fwd < maxFwd && lat <= maxLat) {
+            muzzleTailClampDist = Math.max(4, fwd - muzzleMouthR);
           }
         }
       }
@@ -37985,11 +37993,19 @@ export class AshtideScene extends Phaser.Scene {
           resetFillStyleBatch(batch);
           continue;
         }
-        const speed = Math.hypot(p.vx, p.vy) || 1;
-        const nx = p.vx / speed;
-        const ny = p.vy / speed;
+        const speed = Math.hypot(p.vx, p.vy);
+        let nx = 0;
+        let ny = -1;
+        if (Number.isFinite(speed) && speed > 1e-4) {
+          nx = p.vx / speed;
+          ny = p.vy / speed;
+        } else if (Number.isFinite(p.vx) && Number.isFinite(p.vy) && (p.vx !== 0 || p.vy !== 0)) {
+          const ang = Math.atan2(p.vy, p.vx);
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+        }
         const isBounced = p.bouncedCount > 0;
-        const tailLen = isDeployableShot
+        const fullTailLen = isDeployableShot
           ? 20
           : isRedlineShot
             ? p.isCrit
@@ -38002,6 +38018,27 @@ export class AshtideScene extends Phaser.Scene {
               : isBounced
                 ? 28
                 : 22;
+        // [M5-9A] Clamp emerging main-turret rapid_stream tracer tails clear of the r=36 rotary muzzle crown
+        // so high-RPM ashrain fire never slashes backward over the M5-5 steel barrels or turret hub.
+        let tailLen = fullTailLen;
+        if (!isDeployableShot && !isBounced) {
+          const turret = this.sim?.turret;
+          if (
+            turret !== undefined &&
+            Number.isFinite(px) &&
+            Number.isFinite(py) &&
+            Number.isFinite(turret.x) &&
+            Number.isFinite(turret.y)
+          ) {
+            const rx = px - turret.x;
+            const ry = py - turret.y;
+            const fwd = rx * nx + ry * ny;
+            const lat = Math.abs(rx * -ny + ry * nx);
+            if (fwd > 0 && fwd < 82 && lat <= 22) {
+              tailLen = Math.min(fullTailLen, Math.max(4, fwd - 36));
+            }
+          }
+        }
         const tailX = px - nx * tailLen;
         const tailY = py - ny * tailLen;
         const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
@@ -38042,8 +38079,9 @@ export class AshtideScene extends Phaser.Scene {
         this.rapidProjHeadX[idx] = headX;
         this.rapidProjHeadY[idx] = headY;
         const coreTailFactor = isRedlineShot ? 0.65 : 0.55;
-        this.rapidProjCoreTailX[idx] = px - nx * (tailLen * coreTailFactor);
-        this.rapidProjCoreTailY[idx] = py - ny * (tailLen * coreTailFactor);
+        const coreTailLen = Math.min(fullTailLen * coreTailFactor, tailLen);
+        this.rapidProjCoreTailX[idx] = px - nx * coreTailLen;
+        this.rapidProjCoreTailY[idx] = py - ny * coreTailLen;
         this.rapidProjOuterW[idx] = outerWidth;
         this.rapidProjOuterColor[idx] = isDeployableShot
           ? deployOuterColor
