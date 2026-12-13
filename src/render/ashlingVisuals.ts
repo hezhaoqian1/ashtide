@@ -5193,8 +5193,13 @@ export class AshlingShieldShatterPool {
     const drawCore = passMode !== 'backing';
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
     const qWarderFlash = quantizeAshWarderFlash(effFlash);
+    const qWarderLowAlphaFlash = quantizeAshWarderLowAlphaFlash(effFlash);
     const ringPeakAlpha = 0.88 + 0.1 * qWarderFlash;
     const edgePeakAlpha = 0.88 + 0.08 * qWarderFlash;
+    // [R125-1] Late-fade (fade < 0.45) aegis bright ring & shard bevel quantize to 4 macro steps
+    // (0/25/50/75/100%) with 0.88+0.08*q so low-alpha tail over #bc8025 (direct & Pass-0 backed)
+    // has 0 float & 0 8-bit inversions while preserving high-fade 6-level fidelity & warder/brood.
+    const aegisLowFadePeakAlpha = 0.88 + 0.08 * qWarderLowAlphaFlash;
     const warderRingPeakAlpha = ringPeakAlpha;
     const warderEdgePeakAlpha = edgePeakAlpha;
 
@@ -5207,10 +5212,10 @@ export class AshlingShieldShatterPool {
         if (!slot.active || !slot.bright) {
           continue;
         }
+        const isBrood = slot.variant === 'brood';
         const isWarder = slot.variant === 'warder';
         const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
         const shardFade = Math.pow(1 - lifeT, 1.15);
-        const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
 
         // 1a. [R84-F5] Pass-0 (bright-only): 0x0d1015 dark contour backing behind shield-shatter impact ring (<= 240ms)
         let ringBackAlpha = 0;
@@ -5218,6 +5223,11 @@ export class AshlingShieldShatterPool {
         if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
           const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
           const ringFade = Math.pow(1 - ringT, 1.15);
+          const slotRingPeakAlpha = isWarder
+            ? warderRingPeakAlpha
+            : isBrood || ringFade >= 0.45
+              ? ringPeakAlpha
+              : aegisLowFadePeakAlpha;
           const ringAlpha = slotRingPeakAlpha * ringFade;
           if (ringAlpha > 0.02) {
             const ringWidth = 2.6 - 0.8 * ringT;
@@ -5284,7 +5294,6 @@ export class AshlingShieldShatterPool {
       return;
     }
 
-    const qWarderLowAlphaFlash = quantizeAshWarderLowAlphaFlash(effFlash);
     const aegisEdgeColor =
       qWarderFlash > 0
         ? lerpColorHex(
@@ -5442,9 +5451,18 @@ export class AshlingShieldShatterPool {
         continue;
       }
 
-      const edgeColor = isBrood ? broodEdgeColor : isWarder ? warderEdgeColor : aegisEdgeColor;
-      const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
-      const slotEdgePeakAlpha = isWarder ? warderEdgePeakAlpha : edgePeakAlpha;
+      const shardEdgeColor = isBrood
+        ? broodEdgeColor
+        : isWarder
+          ? warderEdgeColor
+          : shardFade >= 0.45
+            ? aegisEdgeColor
+            : aegisThrottledColor;
+      const slotEdgePeakAlpha = isWarder
+        ? warderEdgePeakAlpha
+        : isBrood || shardFade >= 0.45
+          ? edgePeakAlpha
+          : aegisLowFadePeakAlpha;
       const darkPlateColor = isBrood
         ? CINDER_BROOD_SHIELD_BACK_HEX
         : isWarder
@@ -5459,12 +5477,26 @@ export class AshlingShieldShatterPool {
       // 2. Pass-1 foreground: crisp shield-shatter impact ring (drawn strictly AFTER all pool Pass-0 0x0d1015 dark backings)
       let brightRingStyled = false;
       let brightRingAlpha = 0;
+      let brightRingColor = -1;
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
         const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
         const ringFade = Math.pow(1 - ringT, 1.15);
+        const ringEdgeColor = isBrood
+          ? broodEdgeColor
+          : isWarder
+            ? warderEdgeColor
+            : ringFade >= 0.45
+              ? aegisEdgeColor
+              : aegisThrottledColor;
+        const slotRingPeakAlpha = isWarder
+          ? warderRingPeakAlpha
+          : isBrood || ringFade >= 0.45
+            ? ringPeakAlpha
+            : aegisLowFadePeakAlpha;
         const ringAlpha = slotRingPeakAlpha * ringFade;
         if (ringAlpha > 0.02) {
           brightRingAlpha = ringAlpha;
+          brightRingColor = ringEdgeColor;
           brightRingStyled = drawRingFast(
             g,
             slot.x,
@@ -5472,7 +5504,7 @@ export class AshlingShieldShatterPool {
             slot.ringRadius,
             SHATTER_RING_UNIT_16,
             2.6 - 0.8 * ringT,
-            edgeColor,
+            ringEdgeColor,
             ringAlpha,
             clipBounds,
           );
@@ -5560,6 +5592,7 @@ export class AshlingShieldShatterPool {
         !darkPlateStyled &&
         !midPlateStyled &&
         brightRingStyled &&
+        brightRingColor === shardEdgeColor &&
         Math.abs(brightRingAlpha - edgeAlpha) <= 1e-9;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
@@ -5581,7 +5614,7 @@ export class AshlingShieldShatterPool {
             shard.y + ty * hl + sin * rimOuter,
             shard.x - tx * hl + cos * rimOuter,
             shard.y - ty * hl + sin * rimOuter,
-            edgeColor,
+            shardEdgeColor,
             edgeAlpha,
             clipBounds,
             edgeStyled,
