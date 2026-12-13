@@ -4988,7 +4988,7 @@ describe('Ashtide game data validation', () => {
     const shrapCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-shrapnel-deathburst')!;
     expect(shrapCard.ruleHook.ruleChangeSummary, '[SYS-11] shrapnel copy must note body-radius addition').toContain('体型半径');
     const lob = TURRETS.find((t) => t.id === 'cinderlob')!;
-    expect(lob.strengths[0], '[SYS-12] cinderlob strength must use 70px matching weakness').toContain('70px');
+    expect(lob.strengths[0], '[SYS-12 -> Commit 6H] cinderlob strength must use 67px matching weakness').toContain('67px');
     const reel = TURRETS.find((t) => t.id === 'tidereel')!;
     expect(reel.strengths[1], '[SYS-12] tidereel strength must distinguish 14.3px cut vs 26px hover').toContain('14.3px');
   });
@@ -5210,9 +5210,9 @@ describe('Ashtide game data validation', () => {
       '[H6] must reject kill-vent maxHeatRefundPerSec=10.6 exceeding tidereel Tier-1 gross fire heat',
     ).toBe(true);
 
-    // 7. [R16-P2] CODEX cinderlob 3-field spec cell parity
+    // 7. [R16-P2 -> Commit 6H] CODEX cinderlob 3-field spec cell parity
     const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codex, '[R16-P2] CODEX cinderlob table row must keep 3rd slash field `0`').toContain('**`0.50s`** / **`70px`** / `0`');
+    expect(codex, '[R16-P2 -> Commit 6H] CODEX cinderlob table row must keep 3rd slash field `0`').toContain('**`0.50s`** / **`67px`** / `0`');
   });
 
   it('[R17-Audit & Commit 4I] closes cold-bore Redline/tuning-spike/split bypasses, R17 card rebalances, copy parity, and Boss/Batch2B validator hooks', () => {
@@ -6497,8 +6497,8 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      legacyOverTunedFins.errors.some((e) => e.includes('tuning-cooling-fins') && e.includes('cinderlob') && e.includes('> 38s')),
-      '[R19-A1 / R30-A4] legacy 0.017/+4 5x cooling-fins hard-errors for cinderlob Tier-1 sustain (>38s)',
+      legacyOverTunedFins.errors.some((e) => e.includes('tuning-cooling-fins') && e.includes('mawbore') && e.includes('> 38s')),
+      '[R19-A1 / R30-A4 -> Commit 6H] legacy 0.017/+4 5x cooling-fins hard-errors for mawbore/tidereel Tier-1 sustain (>38s)',
     ).toBe(true);
     const legacy48BarrierRes = validateGameData({
       ...cloneBundle(),
@@ -11472,7 +11472,7 @@ describe('Ashtide game data validation', () => {
         w.includes('chassis-kill-vent'),
     );
     expect(gearKvWarn, '[R41-T3] live #21+#02 must warn on >38s/Inf Tier-1 sustain').toBeDefined();
-    expect(gearKvWarn).toContain('cinderlob(0-tun=Inf');
+    expect(gearKvWarn).toContain('cinderlob(0-tun=Inf,pooled=Inf)');
     expect(gearKvWarn).toContain('mawbore(0-tun=Inf');
     expect(gearKvWarn).toContain('tidereel(0-tun=Inf');
 
@@ -13302,7 +13302,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(staged60Validation.errors).toEqual([]);
-    // #54 thermal_shield_capacitor (30+30=60 barrier) must enter hybrid combat-EHP monitor with #14/#17 and flag unreachable 2nd cancel [R50-7]
+    // #54 thermal_shield_capacitor (30+30=60 barrier) enters hybrid combat-EHP monitor with #14/#17;
+    // post-#481 threshold-only buyout (60 + 30 = 90 >= 2*40) clears live false positive while still flagging unreachable maxOverheatCancelsPerTide=3 (90 < 120)
     expect(
       staged60Validation.warnings.some(
         (w) =>
@@ -13316,8 +13317,8 @@ describe('Ashtide game data validation', () => {
       staged60Validation.warnings.some(
         (w) => w.includes('[thermal_shield_capacitor]:') && w.includes('unreachable'),
       ),
-      '[R50-7] #54 maxOverheatCancelsPerTide=2 with regen 30 < threshold 40 must emit unreachable warning',
-    ).toBe(true);
+      '[Commit 6H / #481] live #54 (60 cap + 30 regen = 90 >= 2*40 threshold-only spend) must NOT emit stale unreachable warning',
+    ).toBe(false);
     // [R50-3] #51 slag_plate_converter Tier-1 sustain, #51+#58/#21 infinite sustain, and un-wiped cross-tide barrier monitors
     expect(
       staged60Validation.warnings.some(
@@ -13339,7 +13340,7 @@ describe('Ashtide game data validation', () => {
       ),
       '[R50-3] #51 un-wiped cross-tide barrier ceiling > 50% maxHp / 36 per-tide must emit warning',
     ).toBe(true);
-    // [R50-4] #60 + #34 geometric mutual-downside erasure monitor
+    // [R50-4 -> Commit 6H / #481] live #60 + #34 (175/365 ± 12 outside wing-chew inner chute 188..352) clears false positive
     expect(
       staged60Validation.warnings.some(
         (w) =>
@@ -13347,8 +13348,8 @@ describe('Ashtide game data validation', () => {
           w.includes('tide-gravity-barricade-rig') &&
           w.includes('tide-rail-corridor-protocol'),
       ),
-      '[R50-4] co-draftable #60 + #34 must emit geometric mutual-downside erasure warning',
-    ).toBe(true);
+      '[Commit 6H / #481] live #60 + #34 with outer wing-chew parity (175+12=187<=188, 365-12=353>=352) must NOT emit stale warning',
+    ).toBe(false);
 
     // 60-card draft audit via resolveAuditCliPoolCards('staged60', ...) passes with 0 dead burn/status/conflict offers
     const auditPool60 = draftAuditMod.resolveAuditCliPoolCards('staged60', cardsExpMod);
@@ -13847,7 +13848,7 @@ describe('Ashtide game data validation', () => {
       '[R53-3] Q10P maxStartingPierceLeft=2 truncating ashlance 6->3 hits (-50%) must emit ramp-truncation warning',
     ).toBe(true);
 
-    // 4. [R53-3] #47 twin_beam_filament Tier-0 reachability monitor catches cinderlob (1.44s > 1.20s)
+    // 4. [R53-3] #47 twin_beam_filament Tier-0 reachability monitor catches cinderlob (1.33s > 1.20s @ THROTTLE_TIERS[0]=0.65)
     expect(
       live60Res.warnings.some(
         (w) =>
@@ -13855,7 +13856,7 @@ describe('Ashtide game data validation', () => {
           w.includes('Tier-0') &&
           w.includes('cinderlob('),
       ),
-      '[R53-3] #47 windowSec=1.20s must warn that cinderlob Tier-0 shot period (1.44s) exceeds windowSec',
+      '[R53-3] #47 windowSec=1.20s must warn that cinderlob Tier-0 shot period (1.33s) exceeds windowSec',
     ).toBe(true);
 
     // 5. [R53-5] #31 casing_bypass_core validates optional heatPerShotMultiplier in [1.0, 1.35]
@@ -13965,5 +13966,159 @@ describe('Ashtide game data validation', () => {
       ),
       '[R54-5] #31 heatPerShotMultiplier=1.15 must be aggregated into #04 overheat-cycle checks',
     ).toBe(true);
+  });
+
+  it('[Commit 6H / R55-1,4,5,6 + R56-4,5 + #481 Sync] cures cinderlob T1-T9 hollow curve, rescues #13/#19/cooling-fins, aligns #54/#60+#34, and closes #08+#58/#24+#58/#27 guards', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+    });
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R55-1] cinderlob calibrated to 90 dmg / 67px blast / 22.5 heat / 20.9 cool / 8.4s lock (preserves fuseSec=0.50, lock>=sprinterTraverseSec 8.06s, core-r72 gross < 1.25*cool & playtest-harness #26/#37 contracts)
+    const lob = TURRETS.find((t) => t.id === 'cinderlob')!;
+    expect(lob.stats.damage).toBe(90);
+    expect(lob.stats.blastRadius).toBe(67);
+    expect(lob.stats.heatPerShot).toBe(22.5);
+    expect(lob.stats.coolPerSec).toBe(20.9);
+    expect(lob.stats.overheatLockSec).toBe(8.4);
+    expect(lob.stats.fuseSec).toBe(0.5);
+    expect(lob.stats.fireRate * lob.stats.heatPerShot).toBeLessThan(1.25 * lob.stats.coolPerSec);
+    expect(lob.strengths[0]).toContain('67px');
+    expect(lob.strengths[0]).toContain('90');
+    expect(lob.weaknesses[1]).toContain('22.5');
+    expect(lob.weaknesses[1]).toContain('20.9');
+    expect(lob.weaknesses[1]).toContain('8.40');
+
+    // 2. [R55-5 & R55-6] #13 ablative-plates (0.90 / 7.8s > 7.7s T20 barrage) & #19 split-harvest (0.015 / 0.030 / 12 -> full R13 0.18/0.36 ceiling, preserves rule-cards-batch2 12-stack contract) rescued with 1:1 copy sync
+    const aegis13 = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+    const aegis13Eff = aegis13.ruleHook.effects[0]!;
+    expect(aegis13Eff.kind).toBe('regenerating_aegis_plate');
+    if (aegis13Eff.kind === 'regenerating_aegis_plate') {
+      expect(aegis13Eff.maxHpMultiplier).toBeCloseTo(0.9, 6);
+      expect(aegis13Eff.rechargeSec).toBeCloseTo(7.8, 6);
+    }
+    expect(aegis13.ruleHook.ruleChangeSummary).toContain('7.8');
+    expect(aegis13.ruleHook.ruleChangeSummary).toContain('90%');
+
+    const split19 = UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!;
+    const split19Eff = split19.ruleHook.effects[0]!;
+    expect(split19Eff.kind).toBe('splitter_frenzy_harvest');
+    if (split19Eff.kind === 'splitter_frenzy_harvest') {
+      expect(split19Eff.critChancePerOffspringKill).toBeCloseTo(0.015, 6);
+      expect(split19Eff.critMultPerOffspringKill).toBeCloseTo(0.03, 6);
+      expect(split19Eff.maxStacksPerTide).toBe(12);
+    }
+    expect(split19.ruleHook.ruleChangeSummary).toContain('+1.5%');
+    expect(split19.ruleHook.ruleChangeSummary).toContain('+3.0%');
+    expect(split19.ruleHook.ruleChangeSummary).toContain('12 层');
+
+    // 3. [R56-4] tuning-cooling-fins stays at mathematical 98.2% ceiling (+0.7%/+2, tidereel 37.3s<=38s) & sim.ts:1724 AI score calibrated below rifling/feed-servo
+    const fins = FIELD_TUNINGS.find((t) => t.id === 'tuning-cooling-fins')!;
+    expect(fins.effect.kind).toBe('cooling_capacity');
+    if (fins.effect.kind === 'cooling_capacity') {
+      expect(fins.effect.coolRateBonusRatio).toBeCloseTo(0.007, 6);
+      expect(fins.effect.heatCapacityBonus).toBe(2);
+    }
+    expect(fins.summary).toContain('+0.7%');
+    expect(fins.summary).toContain('+2');
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    expect(simSrc).toContain('turret.stats.heatPerShot >= 18 || turret.delivery === \'rapid_stream\' ? 0.5 : 0.46');
+
+    // 4. [#481 Sync] #54 threshold-only cancel reachability still catches maxOverheatCancelsPerTide=3 (60+30=90 < 120),
+    // and #60+#34 still catches rails shifted inside wing-chew inner chute (195/345)
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCardEffect = (
+      cardId: string,
+      patch: Record<string, unknown>,
+    ): readonly StagedCard[] =>
+      stagedBundle.expansionCards.map((c) =>
+        c.id === cardId
+          ? ({
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) => ({ ...e, ...patch })),
+              },
+            } as unknown as StagedCard)
+          : c,
+      );
+    const unreach54 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCardEffect('survival-thermal-shield-capacitor', {
+        maxOverheatCancelsPerTide: 3,
+      }),
+    });
+    expect(
+      unreach54.warnings.some((w) => w.includes('[thermal_shield_capacitor]:') && w.includes('unreachable')),
+      '[#481 Sync] #54 maxOverheatCancelsPerTide=3 (60+30=90 < 120) must still emit unreachable warning',
+    ).toBe(true);
+
+    const innerChute34 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCardEffect('tide-rail-corridor-protocol', {
+        leftRailX: 195,
+        rightRailX: 345,
+      }),
+    });
+    expect(
+      innerChute34.warnings.some((w) => w.includes('cross-card gravity-barricade+rail-corridor:')),
+      '[#481 Sync] #34 rails shifted inside center chute (195/345 inside 188..352) must emit #60+#34 warning',
+    ).toBe(true);
+
+    // 5. [R56-5A & R56-5B] #58 thermal_sink_tower_deploy (maxHeatMultiplier=0.85) wired into #08 Redline singularity & #24 overheat-cycle
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card charge+max-heat:') &&
+          w.includes('chassis-charge-capacitor') &&
+          w.includes('chassis-thermal-sink-tower') &&
+          w.includes('mawbore('),
+      ),
+      '[R56-5A] co-draftable #08 + #58 (maxHeat=85) must flag revived mawbore Redline singularity (T1safe=68.9%<70%)',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card furnace overheat-cycle:') &&
+          w.includes('chassis-thermal-sink-tower('),
+      ),
+      '[R56-5B] co-draftable #24 + #58 (maxHeat=85) must be aggregated into #24 60Hz overheat-cycle checks (ashlance 75.40 > 72)',
+    ).toBe(true);
+
+    // 6. [R55-4] #27 kiln_draft_bellows_tide flat burn ratio (>5.0x base/far single-pellet dmg) & #27+#39 crit-cap clash monitors
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('[kiln_draft_bellows_tide]:') &&
+          w.includes('flat burn payload') &&
+          w.includes('ashrain(') &&
+          w.includes('mawbore('),
+      ),
+      '[R55-4] #27 flat 42x3.0=126 burn must warn >5.0x single-pellet ratio on ashrain & far-range mawbore',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card kiln-draft+cinderlets:') &&
+          w.includes('tide-kiln-draft-bellows') &&
+          w.includes('ballistics-cluster-cinderlets'),
+      ),
+      '[R55-4] co-draftable #27 (+0.90 critMult) + #39 (1.28x critCap) must emit crit-cap nullification warning',
+    ).toBe(true);
+
+    // 7. [R56-5C / 6G P2] CODEX & BALANCE reflect exact -18.0 T0net & Commit 6H cinderlob/card/tuning copy
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).toContain('-18.0 > -20');
+    expect(codex).not.toContain('-16.1');
+    expect(codex).toContain('`7.8s`');
+    expect(codex).toContain('+3.0%');
+    expect(codex).toContain('+36%');
   });
 });
