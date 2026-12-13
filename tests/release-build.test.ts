@@ -2067,6 +2067,118 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
     (lazyAddPm.destroy as () => void)();
 
+    // [Audit R145 #2] destroy() MUST clear live/lazy state BEFORE teardown callbacks, survive flush()/element destroy() throws without leaking remaining pipelines or manager refs, and rethrow the first error
+    const teardownPm = new SlimPipelineManager(mockRenderer);
+    (teardownPm.boot as (cfg?: unknown, def?: string, autoMobile?: boolean) => void)(
+      undefined,
+      'MultiPipeline',
+      true,
+    );
+    let sawHasMobileDuringTeardown: boolean | null = null;
+    let sawMultiDuringTeardown: unknown = 'unset';
+    let pipeBDestroyed = false;
+    let postPDestroyed = false;
+    (teardownPm.add as (n: string, p: unknown) => unknown)('PipeA', {
+      hasBooted: true,
+      isPreFX: false,
+      isPostFX: false,
+      boot: () => undefined,
+      resize: () => undefined,
+      destroy: () => {
+        sawHasMobileDuringTeardown = (teardownPm.has as (k: string) => boolean)('MobilePipeline');
+        sawMultiDuringTeardown = teardownPm.MULTI_PIPELINE;
+        throw new Error('pipe-a-teardown-boom');
+      },
+    });
+    (teardownPm.add as (n: string, p: unknown) => unknown)('PipeB', {
+      hasBooted: true,
+      isPreFX: false,
+      isPostFX: false,
+      boot: () => undefined,
+      resize: () => undefined,
+      destroy: () => {
+        pipeBDestroyed = true;
+      },
+    });
+    (teardownPm.postPipelineInstances as unknown[]).push({
+      destroy: () => {
+        postPDestroyed = true;
+      },
+    });
+    expect(() => (teardownPm.destroy as () => void)()).toThrow('pipe-a-teardown-boom');
+    expect(sawHasMobileDuringTeardown).toBe(false);
+    expect(sawMultiDuringTeardown).toBeNull();
+    expect(pipeBDestroyed).toBe(true);
+    expect(postPDestroyed).toBe(true);
+    expect(teardownPm._booted).toBe(false);
+    expect(teardownPm.pipelines).toBeNull();
+    expect(teardownPm.renderer).toBeNull();
+    expect(teardownPm.game).toBeNull();
+    expect(teardownPm.default).toBeNull();
+    expect(teardownPm.current).toBeNull();
+    expect(teardownPm.MULTI_PIPELINE).toBeNull();
+    expect(() => (teardownPm.destroy as () => void)()).not.toThrow();
+
+    // flush() throwing inside destroy() MUST still destroy all pipelines and null manager refs
+    const flushFailPm = new SlimPipelineManager(mockRenderer);
+    (flushFailPm.boot as (cfg?: unknown, def?: string, autoMobile?: boolean) => void)(
+      undefined,
+      'MultiPipeline',
+      false,
+    );
+    let flushFailPipeDestroyed = false;
+    const throwingCurrentPipe = {
+      hasBooted: true,
+      isPreFX: false,
+      isPostFX: false,
+      boot: () => undefined,
+      resize: () => undefined,
+      flush: () => {
+        throw new Error('flush-on-destroy-boom');
+      },
+      destroy: () => {
+        flushFailPipeDestroyed = true;
+      },
+    };
+    (flushFailPm.add as (n: string, p: unknown) => unknown)('FlushFailPipe', throwingCurrentPipe);
+    flushFailPm.current = throwingCurrentPipe;
+    expect(() => (flushFailPm.destroy as () => void)()).toThrow('flush-on-destroy-boom');
+    expect(flushFailPipeDestroyed).toBe(true);
+    expect(flushFailPm.pipelines).toBeNull();
+    expect(flushFailPm.renderer).toBeNull();
+
+    // [Audit R145 #3] Explicit MULTI_PIPELINE / MOBILE_PIPELINE property setters MUST NOT resurrect lazy built-ins after = null nor get clobbered by read-only get()
+    deviceState.os.desktop = false;
+    const setterMobilePm = new SlimPipelineManager(mockRenderer);
+    (setterMobilePm.boot as (cfg?: unknown, def?: string, autoMobile?: boolean) => void)(
+      undefined,
+      undefined,
+      true,
+    );
+    setterMobilePm.MULTI_PIPELINE = null;
+    expect(setterMobilePm.MULTI_PIPELINE).toBeNull();
+    expect((setterMobilePm.pipelines as { has: (k: string) => boolean }).has('MultiPipeline')).toBe(false);
+    (setterMobilePm.destroy as () => void)();
+    deviceState.os.desktop = true;
+
+    const setterDesktopPm = new SlimPipelineManager(mockRenderer);
+    (setterDesktopPm.boot as (cfg?: unknown, def?: string, autoMobile?: boolean) => void)(
+      undefined,
+      'MultiPipeline',
+      false,
+    );
+    const explicitCustomMobile = { name: 'ExplicitCustomMobile' };
+    setterDesktopPm.MOBILE_PIPELINE = explicitCustomMobile;
+    const fetchedBuiltInMobile = (setterDesktopPm.get as (k: string) => Record<string, unknown>)('MobilePipeline');
+    expect(fetchedBuiltInMobile.kind).toBe('mobile');
+    expect(setterDesktopPm.MOBILE_PIPELINE).toBe(explicitCustomMobile);
+    // remove('MobilePipeline') resets explicit override so re-add populates MOBILE_PIPELINE
+    (setterDesktopPm.remove as (k: string, removeClass?: boolean) => void)('MobilePipeline', false);
+    const reAddedMobile = new (makeMockPipelineClass('readded-mobile', true))();
+    (setterDesktopPm.add as (n: string, p: unknown) => unknown)('MobilePipeline', reAddedMobile);
+    expect(setterDesktopPm.MOBILE_PIPELINE).toBe(reAddedMobile);
+    (setterDesktopPm.destroy as () => void)();
+
     // destroy() must clean up and remain safely idempotent if called twice
     (pm.destroy as () => void)();
     expect(pm.renderer).toBeNull();

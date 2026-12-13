@@ -65,6 +65,7 @@ import {
   resolveStaticRequestFile,
   runVerifyCli,
   startStaticReleaseServer,
+  statOptionalZipSidecar,
   verifyReleaseArtifact,
   WEBGL_TELEMETRY_PRELOAD_SCRIPT,
   type ReleaseVerificationReport,
@@ -2386,6 +2387,13 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     expect(() =>
       parseReleaseCliArgs(['--smoke', '--skip-mobile', '--max-mobile-webgl-programs=1']),
     ).toThrow(/Cannot combine --skip-mobile with --max-mobile-webgl-programs/i);
+    // [Audit R145 #1] Fail-closed when --max-mobile-webgl-programs or --skip-mobile is passed without --smoke
+    expect(() => parseReleaseCliArgs(['--max-mobile-webgl-programs=0'])).toThrow(
+      /Cannot use --max-mobile-webgl-programs without --smoke/i,
+    );
+    expect(() => parseReleaseCliArgs(['--skip-mobile'])).toThrow(
+      /Cannot use --skip-mobile without --smoke/i,
+    );
     expect(() => parseReleaseCliArgs(['--smoke', '--max-mobile-webgl-programs=-1'])).toThrow(
       /Invalid --max-mobile-webgl-programs/i,
     );
@@ -2408,6 +2416,77 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         maxMobileWebglPrograms: -1,
       }),
     ).rejects.toThrow(/Invalid maxMobileWebglPrograms/i);
+    await expect(
+      runReleasePipeline(process.cwd(), {
+        ...parseReleaseCliArgs(['--skip-checks', '--no-repro']),
+        maxMobileWebglPrograms: 0,
+      }),
+    ).rejects.toThrow(/Cannot use --max-mobile-webgl-programs without --smoke/i);
+    await expect(
+      runReleasePipeline(process.cwd(), {
+        ...parseReleaseCliArgs(['--skip-checks', '--no-repro']),
+        skipMobile: true,
+      }),
+    ).rejects.toThrow(/Cannot use --skip-mobile without --smoke/i);
+
+    // [Audit R145 #4] resolveStaticRequestFile rejects Windows NTFS ADS colons (:) and control chars with 403
+    await withTempDirAsync('ashtide-rel-ads-guard-', async (dir) => {
+      writeFileSync(join(dir, 'index.html'), '<!doctype html>', 'utf8');
+      expect(resolveStaticRequestFile(dir, '/index.html::$DATA', '/ashtide-playtest/')).toEqual({
+        status: 403,
+      });
+      expect(resolveStaticRequestFile(dir, '/index.html:Zone.Identifier', '/ashtide-playtest/')).toEqual({
+        status: 403,
+      });
+      expect(
+        resolveStaticRequestFile(dir, '/ashtide-playtest/index.html%3A%3A$DATA', '/ashtide-playtest/'),
+      ).toEqual({
+        status: 403,
+      });
+      expect(resolveStaticRequestFile(dir, '/index.html%0a', '/ashtide-playtest/')).toEqual({
+        status: 403,
+      });
+    });
+
+    // [Audit R145 #5] ZIP .sha256 sidecar lstat treats ONLY ENOENT as absent and fails closed on EACCES/ELOOP/etc.,
+    // and runVerifyCli --json catches discovery errors cleanly as structured JSON with exit code 1
+    expect(
+      statOptionalZipSidecar('fake.zip.sha256', () => {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }),
+    ).toEqual({ kind: 'missing' });
+    expect(
+      statOptionalZipSidecar('fake.zip.sha256', () => {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }),
+    ).toEqual({
+      kind: 'error',
+      message: 'Failed to stat ZIP sidecar checksum fake.zip.sha256: permission denied',
+    });
+    expect(
+      statOptionalZipSidecar('fake.zip.sha256', () => {
+        throw Object.assign(new Error('symlink loop'), { code: 'ELOOP' });
+      }),
+    ).toEqual({
+      kind: 'error',
+      message: 'Failed to stat ZIP sidecar checksum fake.zip.sha256: symlink loop',
+    });
+    {
+      const logs: string[] = [];
+      const origLog = console.log;
+      console.log = (...args: unknown[]) => {
+        logs.push(args.map((a) => String(a)).join(' '));
+      };
+      try {
+        const code = await runVerifyCli(['--json'], 'bad\0root');
+        expect(code).toBe(1);
+      } finally {
+        console.log = origLog;
+      }
+      const parsed = JSON.parse(logs.join('\n')) as { ok: boolean; errors: string[] };
+      expect(parsed.ok).toBe(false);
+      expect(parsed.errors.length).toBeGreaterThan(0);
+    }
     expect(
       evaluateVerifyWebglProgramBudget({
         label: 'mobile-subpath',

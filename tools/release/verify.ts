@@ -602,7 +602,12 @@ export function resolveStaticRequestFile(
     return { status: 400 };
   }
 
-  if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+  if (
+    decodedPath.includes('\0') ||
+    decodedPath.includes('\\') ||
+    decodedPath.includes(':') ||
+    /[\x00-\x1f\x7f]/.test(decodedPath)
+  ) {
     return { status: 403 };
   }
 
@@ -2352,6 +2357,29 @@ function validateBuildInfoAgainstDir(
   return structuralValid ? (parsed as unknown as BuildInfoDocument) : null;
 }
 
+export type OptionalZipSidecarStatResult =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'present'; readonly stat: ReturnType<typeof lstatSync> }
+  | { readonly kind: 'error'; readonly message: string };
+
+export function statOptionalZipSidecar(
+  sidecarPath: string,
+  statFn: (path: string) => ReturnType<typeof lstatSync> = lstatSync,
+): OptionalZipSidecarStatResult {
+  try {
+    return { kind: 'present', stat: statFn(sidecarPath) };
+  } catch (err) {
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code === 'ENOENT') {
+      return { kind: 'missing' };
+    }
+    return {
+      kind: 'error',
+      message: `Failed to stat ZIP sidecar checksum ${sidecarPath}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 export async function verifyReleaseArtifact(
   options: VerifyReleaseArtifactOptions,
 ): Promise<ReleaseVerificationReport> {
@@ -2429,13 +2457,12 @@ export async function verifyReleaseArtifact(
 
         if (zipData !== null) {
           const sidecarPath = `${sourcePath}.sha256`;
-          let sidecarStat: ReturnType<typeof lstatSync> | null = null;
-          try {
-            sidecarStat = lstatSync(sidecarPath);
-          } catch {
-            sidecarStat = null;
-          }
-          if (sidecarStat !== null) {
+          const sidecarProbe = statOptionalZipSidecar(sidecarPath);
+          if (sidecarProbe.kind === 'error') {
+            zipSha256Verified = false;
+            errors.push(sidecarProbe.message);
+          } else if (sidecarProbe.kind === 'present') {
+            const sidecarStat = sidecarProbe.stat;
             if (sidecarStat.isSymbolicLink() || !sidecarStat.isFile()) {
               zipSha256Verified = false;
               errors.push(`Refusing symlink or non-regular ZIP sidecar checksum: ${sidecarPath}`);
@@ -2659,7 +2686,17 @@ export async function verifyReleaseArtifact(
 
 export function findLatestReleaseZip(releaseDir: string): string | null {
   const resolved = resolve(releaseDir);
-  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+  let dirStat: ReturnType<typeof statSync>;
+  try {
+    dirStat = statSync(resolved);
+  } catch (err) {
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
+    throw err;
+  }
+  if (!dirStat.isDirectory()) {
     return null;
   }
   const zips = readdirSync(resolved)
@@ -2878,7 +2915,17 @@ export async function runVerifyCli(
   const resolvedRoot = resolve(projectRoot);
   let resolvedZipPath = args.zipPath;
   if (resolvedZipPath === undefined && args.dirPath === undefined) {
-    const discovered = findLatestReleaseZip(join(resolvedRoot, 'release'));
+    let discovered: string | null;
+    try {
+      discovered = findLatestReleaseZip(join(resolvedRoot, 'release'));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (args.json) {
+        console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+        return 1;
+      }
+      throw err;
+    }
     if (discovered === null) {
       const message = `No playable .zip archive found in ${join(resolvedRoot, 'release')}. Run "npm run release" first or pass --zip=<path>.`;
       if (args.json) {
@@ -2943,12 +2990,18 @@ function isExecutedDirectly(metaUrl: string): boolean {
 }
 
 if (isExecutedDirectly(import.meta.url)) {
-  runVerifyCli(process.argv.slice(2))
+  const cliArgv = process.argv.slice(2);
+  runVerifyCli(cliArgv)
     .then((code) => {
       process.exitCode = code;
     })
     .catch((err) => {
-      console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      if (cliArgv.includes('--json')) {
+        console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      } else {
+        console.error(err instanceof Error ? (err.stack ?? message) : message);
+      }
       process.exitCode = 1;
     });
 }

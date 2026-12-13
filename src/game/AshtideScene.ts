@@ -3726,11 +3726,12 @@ export function fillMiteredChevronFast(
   alpha: number,
   skipFillStyle = false,
 ): void {
+  const skipStyle = skipFillStyle === true;
   if (
     !g ||
     typeof g !== 'object' ||
     typeof g.fillTriangle !== 'function' ||
-    (!skipFillStyle && typeof g.fillStyle !== 'function') ||
+    (!skipStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cx) ||
     Math.abs(cx) > 1e6 ||
     !Number.isFinite(apexY) ||
@@ -3743,7 +3744,7 @@ export function fillMiteredChevronFast(
     !Number.isFinite(thickness) ||
     thickness <= 0 ||
     thickness > 1e4 ||
-    (!skipFillStyle && !Number.isFinite(color)) ||
+    (!skipStyle && !Number.isFinite(color)) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3799,7 +3800,7 @@ export function fillMiteredChevronFast(
     return;
   }
 
-  if (!skipFillStyle) {
+  if (!skipStyle) {
     g.fillStyle(color, alpha);
   }
   // Left mitered arm (strictly x <= cx): 2 disjoint triangles meeting along (leftOuter -> apexInner)
@@ -3831,11 +3832,12 @@ export function fillMiteredHorizontalChevronFast(
   alpha: number,
   skipFillStyle = false,
 ): void {
+  const skipStyle = skipFillStyle === true;
   if (
     !g ||
     typeof g !== 'object' ||
     typeof g.fillTriangle !== 'function' ||
-    (!skipFillStyle && typeof g.fillStyle !== 'function') ||
+    (!skipStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cy) ||
     Math.abs(cy) > 1e6 ||
     !Number.isFinite(apexX) ||
@@ -3848,7 +3850,7 @@ export function fillMiteredHorizontalChevronFast(
     !Number.isFinite(thickness) ||
     thickness <= 0 ||
     thickness > 1e4 ||
-    (!skipFillStyle && !Number.isFinite(color)) ||
+    (!skipStyle && !Number.isFinite(color)) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3904,7 +3906,7 @@ export function fillMiteredHorizontalChevronFast(
     return;
   }
 
-  if (!skipFillStyle) {
+  if (!skipStyle) {
     g.fillStyle(color, alpha);
   }
   // Top mitered arm (strictly y <= cy): 2 disjoint triangles meeting along (topOuter -> apexInner)
@@ -6657,11 +6659,13 @@ export function strokeClosedPolyFast(
       pMinY - halfW < minY ||
       pMaxY + halfW > maxY;
   }
+  const isForceFilledC2D = forceFilledCanvas2D === true;
+  const isAlreadyStyled = alreadyStyled === true;
   if (typeof g.fillTriangle === 'function') {
-    if (!alreadyStyled && typeof g.fillStyle !== 'function') {
+    if (!isAlreadyStyled && typeof g.fillStyle !== 'function') {
       return false;
     }
-    let styled = alreadyStyled;
+    let styled = isAlreadyStyled;
     let drewAny = false;
     for (let i = 0; i < vCount; i += 1) {
       const next = i + 1 < vCount ? i + 1 : 0;
@@ -6734,8 +6738,8 @@ export function strokeClosedPolyFast(
     }
     return drewAny;
   }
-  if (useClip || (forceFilledCanvas2D && clipBounds != null)) {
-    let styled = alreadyStyled;
+  if (useClip || (isForceFilledC2D && clipBounds != null)) {
+    let styled = isAlreadyStyled;
     let drewAny = false;
     for (let i = 0; i < vCount; i += 1) {
       const next = i + 1 < vCount ? i + 1 : 0;
@@ -9046,11 +9050,13 @@ export class AshtideScene extends Phaser.Scene {
     shakeIntensity: number;
     flashEnabled: boolean;
     flashIntensity: number;
+    reducedMotion: boolean;
   } = {
     shakeEnabled: true,
     shakeIntensity: 1,
     flashEnabled: true,
     flashIntensity: 1,
+    reducedMotion: false,
   };
   private readonly bossDeathA11yScratch: {
     shakeEnabled: boolean;
@@ -20761,9 +20767,10 @@ export class AshtideScene extends Phaser.Scene {
       case 'delayed_mortar':
         return 36.7;
       case 'returning_blade':
+        return 40.2;
       case 'rapid_stream':
       default:
-        return TURRET_MUZZLE_LENGTH;
+        return 38.8;
     }
   }
 
@@ -24275,17 +24282,29 @@ export class AshtideScene extends Phaser.Scene {
     }
     let chosen: BlastBandEffect | null = null;
     let oldest = this.blastBands[0]!;
+    let recentBrightCount = 0;
+    let firstRecentBright: BlastBandEffect | null = null;
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
       if (!band.active) {
-        chosen = band;
-        break;
+        if (chosen === null) {
+          chosen = band;
+        }
+        continue;
       }
       if (band.elapsedMs > oldest.elapsedMs) {
         oldest = band;
       }
+      if (band.bright !== false && Number.isFinite(band.elapsedMs) && band.elapsedMs < 340) {
+        recentBrightCount += 1;
+        if (firstRecentBright === null) {
+          firstRecentBright = band;
+        }
+      }
     }
     const target = chosen ?? oldest;
+    const hasOtherRecentBright =
+      recentBrightCount > 1 || (recentBrightCount === 1 && firstRecentBright !== target);
     target.active = true;
     target.leftX = leftX;
     target.rightX = rightX;
@@ -24293,7 +24312,7 @@ export class AshtideScene extends Phaser.Scene {
     target.endY = endY;
     target.elapsedMs = 0;
     target.lifeMs = lifeMs;
-    target.bright = bright;
+    target.bright = bright === true && !hasOtherRecentBright;
   }
 
   private isSceneBrightLocked(safeTick: number): boolean {
@@ -30332,6 +30351,7 @@ export class AshtideScene extends Phaser.Scene {
           this.clusterA11yScratch.flashIntensity = flashVisible
             ? safeConsumeA11y.flashIntensity
             : 0;
+          this.clusterA11yScratch.reducedMotion = safeConsumeA11y.reducedMotion === true;
           const clusters = this.killClusterer.flushNow(this.clusterA11yScratch);
           this.dispatchKillClusters(clusters, flashVisible, hasRunEnd, true);
         }
@@ -34254,6 +34274,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = safeA11y.shakeEnabled ? 1 : 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = flashVisibleNow ? safeA11y.flashIntensity : 0;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         const flushedClusters = this.killClusterer.flushReady(effDtMs, this.clusterA11yScratch);
         if (flushedClusters.length > 0) {
           this.dispatchKillClusters(flushedClusters, flashVisibleNow, false);
@@ -34321,6 +34342,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = safeA11y.shakeEnabled ? 1 : 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         this.updateActiveBossDeathFx(controllerStrobeDtMs, this.clusterA11yScratch, true);
       } else if (
         this.sim.phase === 'victory' &&
@@ -34332,6 +34354,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         this.updateActiveBossDeathFx(controllerStrobeDtMs, this.clusterA11yScratch, false);
       } else {
         this.lastBossDeathFeedback = null;
@@ -34373,6 +34396,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         this.updateActiveBossDeathFx(
           Math.min(rawDtMs, safeStrobeDtMs),
           this.clusterA11yScratch,
@@ -45360,6 +45384,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const lodBulwarkSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
       if (lodBulwarkSource !== 0) {
+        const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
         const bTone = this.bulwarkToneScratch;
         // [AUD2-C2-03] Anchor swarm_lod top indicators off actual outermost hull top (including dark backing rb & #12 0.86 factor)
         const outerTopY = cy - (needsHullDarkBacking ? rb : ro) * (isKilnRamLod ? 0.86 : 0.82);
@@ -45390,7 +45415,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               0x0d1015,
               0.59,
-              overlayClip,
+              crownClip,
               pipBackStyled,
             ) || pipBackStyled;
           pipBackStyled =
@@ -45406,7 +45431,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               0x0d1015,
               0.59,
-              overlayClip,
+              crownClip,
               pipBackStyled,
             ) || pipBackStyled;
           fillStyledQuadFast(
@@ -45421,7 +45446,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             pipBackStyled,
           );
           let pipFgStyled = false;
@@ -45438,7 +45463,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               crestColor,
               crestAlpha,
-              overlayClip,
+              crownClip,
               pipFgStyled,
             ) || pipFgStyled;
           pipFgStyled =
@@ -45454,7 +45479,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               crestColor,
               crestAlpha,
-              overlayClip,
+              crownClip,
               pipFgStyled,
             ) || pipFgStyled;
           fillStyledQuadFast(
@@ -45469,7 +45494,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             crestColor,
             crestAlpha,
-            overlayClip,
+            crownClip,
             pipFgStyled,
           );
         } else {
@@ -45488,7 +45513,7 @@ export class AshtideScene extends Phaser.Scene {
               3.8,
               0x0d1015,
               0.59,
-              overlayClip,
+              crownClip,
               chevBackStyled,
             ) || chevBackStyled;
           fillThickLineFast(
@@ -45500,7 +45525,7 @@ export class AshtideScene extends Phaser.Scene {
             3.8,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             chevBackStyled,
           );
           let chevFgStyled = false;
@@ -45514,7 +45539,7 @@ export class AshtideScene extends Phaser.Scene {
               1.8,
               chevColor,
               chevAlpha,
-              overlayClip,
+              crownClip,
               chevFgStyled,
             ) || chevFgStyled;
           fillThickLineFast(
@@ -45526,11 +45551,12 @@ export class AshtideScene extends Phaser.Scene {
             1.8,
             chevColor,
             chevAlpha,
-            overlayClip,
+            crownClip,
             chevFgStyled,
           );
         }
       } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
+        const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
         const lawColor = flashVisible
           ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
           : 0xf2a824;
@@ -45542,14 +45568,14 @@ export class AshtideScene extends Phaser.Scene {
         const baseY = apexY + 1.55;
         let lawBackStyled = false;
         lawBackStyled =
-          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled) ||
+          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, crownClip, lawBackStyled) ||
           lawBackStyled;
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, crownClip, lawBackStyled);
         let lawFgStyled = false;
         lawFgStyled =
-          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled) ||
+          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, crownClip, lawFgStyled) ||
           lawFgStyled;
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, crownClip, lawFgStyled);
       }
 
       if (!isWarden && asher.isVolatileAshfall === true) {
@@ -46093,23 +46119,33 @@ export class AshtideScene extends Phaser.Scene {
         0.98,
       );
       const wakeHasShield = asher.maxShield > 0 && asher.shield > 0;
+      const wakeBaseMinY = bodyClip.minY < overlayClip.minY ? bodyClip.minY : overlayClip.minY;
       const effectiveWakeMinY =
         onboardingBottomY > 0
-          ? Math.max(overlayClip.minY, onboardingBottomY + 2)
-          : overlayClip.minY;
+          ? Math.max(wakeBaseMinY, onboardingBottomY + 2)
+          : wakeBaseMinY;
       const wakeClip =
-        bossBarHudActive || this.bossLawBadgeVisible || onboardingBottomY > 0
+        bossBarHudActive ||
+        this.bossLawBadgeVisible ||
+        onboardingBottomY > 0 ||
+        wakeBaseMinY < overlayClip.minY
           ? this.enrageWakeClipScratch
           : overlayClip;
       if (wakeClip !== overlayClip) {
         wakeClip.minX = overlayClip.minX;
         wakeClip.maxX = overlayClip.maxX;
         wakeClip.minY = Math.max(
-          this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : overlayClip.minY,
+          this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : wakeBaseMinY,
           effectiveWakeMinY,
         );
         wakeClip.maxY = overlayClip.maxY;
       }
+      const wakeBarMinY = Math.max(
+        this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : overlayClip.minY,
+        onboardingBottomY > 0
+          ? Math.max(overlayClip.minY, onboardingBottomY + 2)
+          : overlayClip.minY,
+      );
       const wakeBarSafeTopY = Math.max(
         this.computeNonBossBarSafeTopY(
           bossBarHudActive,
@@ -46119,7 +46155,7 @@ export class AshtideScene extends Phaser.Scene {
           onboardingBottomY,
           debutPlateBottomY,
         ),
-        wakeClip.minY + 16,
+        wakeBarMinY + 16,
       );
       const wakeIsHeavyFrontShield =
         !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
@@ -49676,6 +49712,7 @@ export class AshtideScene extends Phaser.Scene {
     // - Boss escort_bulwark (source === 1): sky-blue crown arc (12 tris) + sky-blue chevron (4 tris) = 16 tris
     // - #9 ash-warder (source === 2): emerald-teal crown arc (12 tris) + central diamond crest pip (2 tris) + twin flanking wing pips (4 tris) = 18 tris
     if (bulwarkProtectionSource !== 0) {
+      const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
       const bTone = this.bulwarkToneScratch;
       const isWarderSource = bulwarkProtectionSource === 2;
       const rimColor = isWarderSource
@@ -49696,7 +49733,7 @@ export class AshtideScene extends Phaser.Scene {
         2.6,
         0x0d1015,
         0.59,
-        overlayClip,
+        crownClip,
       );
       if (isWarderSource) {
         // [AUD2-C2-02] Triad pips strictly in [cy - r - 6.98, cy - r - 4.44]: >= 0.52px below HP rim (7.50), 0 overlap vs crown backing (4.40) & fg (3.85)
@@ -49719,7 +49756,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             crownBackStyled,
           ) || crownBackStyled;
         crownBackStyled =
@@ -49735,7 +49772,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             crownBackStyled,
           ) || crownBackStyled;
         fillStyledQuadFast(
@@ -49750,7 +49787,7 @@ export class AshtideScene extends Phaser.Scene {
           pipCy,
           0x0d1015,
           0.59,
-          overlayClip,
+          crownClip,
           crownBackStyled,
         );
         let crownFgStyled = drawPrecomputedArcFast(
@@ -49762,7 +49799,7 @@ export class AshtideScene extends Phaser.Scene {
           1.5,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
         );
         crownFgStyled =
           fillStyledQuadFast(
@@ -49777,7 +49814,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             rimColor,
             rimAlpha,
-            overlayClip,
+            crownClip,
             crownFgStyled,
           ) || crownFgStyled;
         crownFgStyled =
@@ -49793,7 +49830,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             rimColor,
             rimAlpha,
-            overlayClip,
+            crownClip,
             crownFgStyled,
           ) || crownFgStyled;
         fillStyledQuadFast(
@@ -49808,7 +49845,7 @@ export class AshtideScene extends Phaser.Scene {
           pipCy,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
           crownFgStyled,
         );
       } else {
@@ -49826,7 +49863,7 @@ export class AshtideScene extends Phaser.Scene {
             2.6,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             crownBackStyled,
           ) || crownBackStyled;
         fillThickLineFast(
@@ -49838,7 +49875,7 @@ export class AshtideScene extends Phaser.Scene {
           2.6,
           0x0d1015,
           0.59,
-          overlayClip,
+          crownClip,
           crownBackStyled,
         );
         let crownFgStyled = drawPrecomputedArcFast(
@@ -49850,7 +49887,7 @@ export class AshtideScene extends Phaser.Scene {
           1.5,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
         );
         crownFgStyled =
           fillThickLineFast(
@@ -49862,7 +49899,7 @@ export class AshtideScene extends Phaser.Scene {
             1.3,
             rimColor,
             rimAlpha,
-            overlayClip,
+            crownClip,
             crownFgStyled,
           ) || crownFgStyled;
         fillThickLineFast(
@@ -49874,11 +49911,12 @@ export class AshtideScene extends Phaser.Scene {
           1.3,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
           crownFgStyled,
         );
       }
     } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
+      const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
       const lawColor = flashVisible
         ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
         : 0xf2a824;
@@ -49897,7 +49935,7 @@ export class AshtideScene extends Phaser.Scene {
         2.6,
         0x0d1015,
         0.59,
-        overlayClip,
+        crownClip,
       );
       lawBackStyled =
         fillThickLineFast(
@@ -49909,7 +49947,7 @@ export class AshtideScene extends Phaser.Scene {
           2.8,
           0x0d1015,
           0.59,
-          overlayClip,
+          crownClip,
           lawBackStyled,
         ) || lawBackStyled;
       fillThickLineFast(
@@ -49921,7 +49959,7 @@ export class AshtideScene extends Phaser.Scene {
         2.8,
         0x0d1015,
         0.59,
-        overlayClip,
+        crownClip,
         lawBackStyled,
       );
       let lawFgStyled = drawPrecomputedArcFast(
@@ -49933,7 +49971,7 @@ export class AshtideScene extends Phaser.Scene {
         1.5,
         lawColor,
         lawAlpha,
-        overlayClip,
+        crownClip,
       );
       lawFgStyled =
         fillThickLineFast(
@@ -49945,7 +49983,7 @@ export class AshtideScene extends Phaser.Scene {
           1.3,
           lawColor,
           lawAlpha,
-          overlayClip,
+          crownClip,
           lawFgStyled,
         ) || lawFgStyled;
       fillThickLineFast(
@@ -49957,7 +49995,7 @@ export class AshtideScene extends Phaser.Scene {
         1.3,
         lawColor,
         lawAlpha,
-        overlayClip,
+        crownClip,
         lawFgStyled,
       );
     }
