@@ -5383,7 +5383,7 @@ function drawDamageNumbers(
       const gleamAlpha = CRIT_BACKING_ALPHA * drawAlpha;
       const tabLeft = -halfW + 3;
       const tabRight = -halfW + 39;
-      const tabTop = -halfH - 11;
+      const tabTop = -halfH - 13;
       const tabBottom = -halfH + 1.5;
 
       // Pass 1: ALL dark plates & #0E1116 backings strictly BEFORE #FFE066 gold border & bright foregrounds
@@ -5476,7 +5476,7 @@ function drawDamageNumbers(
       // 11px dark #120D0A '暴击' badge text (-> 6.73:1 WCAG AA)
       ctx.font = CRIT_BADGE_FONT;
       const badgeMidX = (tabLeft + tabRight) * 0.5;
-      const badgeMidY = (tabTop + tabBottom) * 0.5 + 0.5;
+      const badgeMidY = (tabTop + tabBottom) * 0.5 + 0.4;
       ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
       ctx.fillText('暴击', badgeMidX, badgeMidY);
 

@@ -1289,6 +1289,62 @@ function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
   );
 }
 
+function validateGameplayRenderedFramesBounds(
+  mode: unknown,
+  outcome: unknown,
+  renderedFrames: unknown,
+  warmupFrames: unknown,
+  measuredFrames: unknown,
+  label: string,
+): string[] {
+  const issues: string[] = [];
+  if (!isValidNonNegativeInt(renderedFrames)) {
+    issues.push(
+      `${label}: gameplay.renderedFrames=${formatSafeValue(renderedFrames)} (must be finite non-negative integer)`,
+    );
+    return issues;
+  }
+  if (!isValidNonNegativeInt(warmupFrames) || !isValidNonNegativeInt(measuredFrames)) {
+    return issues;
+  }
+  const expectedRenderedFrames = warmupFrames + measuredFrames;
+  if (!Number.isSafeInteger(renderedFrames) || !Number.isSafeInteger(expectedRenderedFrames)) {
+    issues.push(
+      `${label}: gameplay.renderedFrames=${renderedFrames} or warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) exceeds safe integer range`,
+    );
+  } else if (renderedFrames < expectedRenderedFrames) {
+    issues.push(
+      `${label}: gameplay.renderedFrames=${renderedFrames} is below warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames}`,
+    );
+  } else {
+    const renderedDelta = renderedFrames - expectedRenderedFrames;
+    if (mode === 'stress' || outcome === 'stress_complete' || outcome === 'timeout') {
+      if (renderedDelta !== 0) {
+        issues.push(
+          `${label}: gameplay.renderedFrames=${renderedFrames} mismatches warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} must be 0 for mode=${formatSafeValue(mode)}, outcome=${formatSafeValue(outcome)})`,
+        );
+      }
+    } else if (mode === 'normal' && outcome === 'victory') {
+      if (renderedDelta > 320) {
+        issues.push(
+          `${label}: gameplay.renderedFrames=${renderedFrames} exceeds warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 320 end-phase settlement frames for mode=normal, outcome=victory)`,
+        );
+      }
+    } else if (mode === 'normal' && outcome === 'defeat') {
+      if (renderedDelta > 60) {
+        issues.push(
+          `${label}: gameplay.renderedFrames=${renderedFrames} exceeds warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 60 end-phase settlement frames for mode=normal, outcome=defeat)`,
+        );
+      }
+    } else if (renderedDelta !== 0) {
+      issues.push(
+        `${label}: gameplay.renderedFrames=${renderedFrames} mismatches warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} requires own mode=normal and outcome=victory|defeat)`,
+      );
+    }
+  }
+  return issues;
+}
+
 /**
  * [R50-4 / R51-8 / R52-4 / R52-10] Shared single-run mode, `noHitstop`, `ticksPerFrame`,
  * `policy` triple-sync, `warmupFrames` sync, outcome, terminal `combatFrames > 0`,
@@ -1760,54 +1816,16 @@ export function validateCoreSingleRunProvenance(
       `${label}: measuredFrames desynced gameplay=${rawGameplayMeasuredFrames} performance=${rawPerfMeasuredFrames}`,
     );
   }
-  if (!validGameplayRenderedFrames) {
-    issues.push(
-      `${label}: gameplay.renderedFrames=${formatSafeValue(rawGameplayRenderedFrames)} (must be finite non-negative integer)`,
-    );
-  } else if (validGameplayWarmupFrames && validGameplayMeasuredFrames) {
-    const expectedRenderedFrames = rawGameplayWarmupFrames + rawGameplayMeasuredFrames;
-    if (
-      !Number.isSafeInteger(rawGameplayRenderedFrames) ||
-      !Number.isSafeInteger(expectedRenderedFrames)
-    ) {
-      issues.push(
-        `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} or warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) exceeds safe integer range`,
-      );
-    } else if (rawGameplayRenderedFrames < expectedRenderedFrames) {
-      issues.push(
-        `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} is below warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames}`,
-      );
-    } else {
-      const renderedDelta = rawGameplayRenderedFrames - expectedRenderedFrames;
-      if (
-        ownMode === 'stress' ||
-        ownOutcome === 'stress_complete' ||
-        ownOutcome === 'timeout'
-      ) {
-        if (renderedDelta !== 0) {
-          issues.push(
-            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} must be 0 for mode=${formatSafeValue(ownMode)}, outcome=${formatSafeValue(ownOutcome)})`,
-          );
-        }
-      } else if (ownMode === 'normal' && ownOutcome === 'victory') {
-        if (renderedDelta > 320) {
-          issues.push(
-            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 320 end-phase settlement frames for mode=normal, outcome=victory)`,
-          );
-        }
-      } else if (ownMode === 'normal' && ownOutcome === 'defeat') {
-        if (renderedDelta > 60) {
-          issues.push(
-            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 60 end-phase settlement frames for mode=normal, outcome=defeat)`,
-          );
-        }
-      } else if (renderedDelta !== 0) {
-        issues.push(
-          `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} requires own mode=normal and outcome=victory|defeat)`,
-        );
-      }
-    }
-  }
+  issues.push(
+    ...validateGameplayRenderedFramesBounds(
+      ownMode,
+      ownOutcome,
+      rawGameplayRenderedFrames,
+      rawGameplayWarmupFrames,
+      rawGameplayMeasuredFrames,
+      label,
+    ),
+  );
 
   const hitstopFrozen = readOwnField(p, 'hitstopFrozenFrames');
   if (ownNoHitstop === true && isValidNonNegativeInt(hitstopFrozen) && hitstopFrozen !== 0) {
@@ -6490,10 +6508,8 @@ export function compareDeterminism(
     v === null || (typeof v === 'string' && v.trim().length > 0);
   const isNullableString = (v: unknown): boolean => v === null || typeof v === 'string';
   const isNullableFiniteNumber = (v: unknown): boolean => v === null || isFiniteNumber(v);
-  const isNullableNonNegNumber = (v: unknown): boolean =>
-    v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
-  const isNullablePosNumber = (v: unknown): boolean =>
-    v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const isNonNegNumber = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0;
   const isNullableNonNegInt = (v: unknown): boolean => v === null || isValidNonNegativeInt(v);
   const isNullableJumpStartTide = (v: unknown): boolean =>
     v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 2 && v <= 20);
@@ -6760,9 +6776,9 @@ export function compareDeterminism(
       left: g1Obj,
       right: g2Obj,
       key: 'finalHp',
-      isValid: isNullableNonNegNumber,
+      isValid: isNonNegNumber,
     },
-    { field: 'maxHp', left: g1Obj, right: g2Obj, key: 'maxHp', isValid: isNullablePosNumber },
+    { field: 'maxHp', left: g1Obj, right: g2Obj, key: 'maxHp', isValid: isPosFinite },
     {
       field: 'lastRunAshEarned',
       left: g1Obj,
@@ -7252,6 +7268,31 @@ export function compareDeterminism(
     });
   }
 
+  // [R85-2] Validate environment.timerResolutionMs against crossOriginIsolated on both runs (fail-closed on paired invalid/missing)
+  const leftHasTimerRes = hasOwnField(e1Obj, 'timerResolutionMs');
+  const rightHasTimerRes = hasOwnField(e2Obj, 'timerResolutionMs');
+  const e1CoiOwn = readOwnField(e1Obj, 'crossOriginIsolated');
+  const e2CoiOwn = readOwnField(e2Obj, 'crossOriginIsolated');
+  const rawTimer1 = leftHasTimerRes ? readOwnField(e1Obj, 'timerResolutionMs') : undefined;
+  const rawTimer2 = rightHasTimerRes ? readOwnField(e2Obj, 'timerResolutionMs') : undefined;
+  const timer1Valid = leftHasTimerRes && isValidTimerResolutionMs(e1CoiOwn, rawTimer1);
+  const timer2Valid = rightHasTimerRes && isValidTimerResolutionMs(e2CoiOwn, rawTimer2);
+  if (!timer1Valid || !timer2Valid) {
+    mismatches.push({
+      field: 'environment.timerResolutionMs',
+      run1: timer1Valid
+        ? rawTimer1
+        : leftHasTimerRes
+          ? `<invalid-for-coi-${formatSafeValue(e1CoiOwn)}:${formatSafeValue(rawTimer1)}>`
+          : '<missing>',
+      run2: timer2Valid
+        ? rawTimer2
+        : rightHasTimerRes
+          ? `<invalid-for-coi-${formatSafeValue(e2CoiOwn)}:${formatSafeValue(rawTimer2)}>`
+          : '<missing>',
+    });
+  }
+
   const leftHasChromeFlags = hasOwnField(e1Obj, 'chromeFlags');
   const rightHasChromeFlags = hasOwnField(e2Obj, 'chromeFlags');
   const rawFlags1 = leftHasChromeFlags
@@ -7685,6 +7726,152 @@ export function compareDeterminism(
   checkOwnNestedField<PlaytestGameplayMetrics['deathContext']>('deathContext', (a, b) =>
     compareDeathContext(a, b),
   );
+
+  // [R85-1] Paired core gameplay validity: HP/outcome bounds, frame ledger, throttle/redline/overheat, boss & deathContext consistency
+  const r1HpIssues = validateOutcomeHpBounds(run1, 'run1', { enforceDefeatZeroHp: true });
+  const r2HpIssues = validateOutcomeHpBounds(run2, 'run2', { enforceDefeatZeroHp: true });
+  if (r1HpIssues.length > 0 || r2HpIssues.length > 0) {
+    mismatches.push({
+      field: 'outcomeHpBounds',
+      run1: r1HpIssues.length > 0 ? r1HpIssues : null,
+      run2: r2HpIssues.length > 0 ? r2HpIssues : null,
+    });
+  }
+
+  const g1WarmupOwn = readOwnField(g1Obj, 'warmupFrames');
+  const g2WarmupOwn = readOwnField(g2Obj, 'warmupFrames');
+  const r1RenderedIssues = validateGameplayRenderedFramesBounds(
+    r1ModeOwn,
+    g1OutcomeOwn,
+    g1RenderedFramesOwn,
+    g1WarmupOwn,
+    g1MeasuredOwn,
+    'run1',
+  );
+  const r2RenderedIssues = validateGameplayRenderedFramesBounds(
+    r2ModeOwn,
+    g2OutcomeOwn,
+    g2RenderedFramesOwn,
+    g2WarmupOwn,
+    g2MeasuredOwn,
+    'run2',
+  );
+  if (
+    (r1RenderedIssues.length > 0 || r2RenderedIssues.length > 0) &&
+    !mismatches.some((m) => m.field === 'renderedFrames')
+  ) {
+    mismatches.push({
+      field: 'renderedFrames',
+      run1: r1RenderedIssues.length > 0 ? r1RenderedIssues : g1RenderedFramesOwn,
+      run2: r2RenderedIssues.length > 0 ? r2RenderedIssues : g2RenderedFramesOwn,
+    });
+  }
+
+  const g1CombatFramesOwn = readOwnField(g1Obj, 'combatFrames');
+  const g2CombatFramesOwn = readOwnField(g2Obj, 'combatFrames');
+  const r1CombatExceedsMeasured =
+    isValidNonNegativeInt(g1CombatFramesOwn) &&
+    isValidNonNegativeInt(g1MeasuredOwn) &&
+    g1CombatFramesOwn > g1MeasuredOwn;
+  const r2CombatExceedsMeasured =
+    isValidNonNegativeInt(g2CombatFramesOwn) &&
+    isValidNonNegativeInt(g2MeasuredOwn) &&
+    g2CombatFramesOwn > g2MeasuredOwn;
+  const r1TerminalZeroCombat =
+    (g1OutcomeOwn === 'victory' ||
+      g1OutcomeOwn === 'defeat' ||
+      g1OutcomeOwn === 'stress_complete') &&
+    isValidNonNegativeInt(g1CombatFramesOwn) &&
+    g1CombatFramesOwn === 0;
+  const r2TerminalZeroCombat =
+    (g2OutcomeOwn === 'victory' ||
+      g2OutcomeOwn === 'defeat' ||
+      g2OutcomeOwn === 'stress_complete') &&
+    isValidNonNegativeInt(g2CombatFramesOwn) &&
+    g2CombatFramesOwn === 0;
+  if (
+    (r1CombatExceedsMeasured ||
+      r2CombatExceedsMeasured ||
+      r1TerminalZeroCombat ||
+      r2TerminalZeroCombat) &&
+    !mismatches.some((m) => m.field === 'combatFrames')
+  ) {
+    mismatches.push({
+      field: 'combatFrames',
+      run1: r1CombatExceedsMeasured
+        ? `<exceeds-measuredFrames:${g1CombatFramesOwn}>${g1MeasuredOwn}>`
+        : r1TerminalZeroCombat
+          ? `<zero-for-${String(g1OutcomeOwn)}>`
+          : g1CombatFramesOwn,
+      run2: r2CombatExceedsMeasured
+        ? `<exceeds-measuredFrames:${g2CombatFramesOwn}>${g2MeasuredOwn}>`
+        : r2TerminalZeroCombat
+          ? `<zero-for-${String(g2OutcomeOwn)}>`
+          : g2CombatFramesOwn,
+    });
+  }
+
+  const r1ThrottleIssues = validateThrottleAndRedlineConsistency(run1, 'run1');
+  const r2ThrottleIssues = validateThrottleAndRedlineConsistency(run2, 'run2');
+  if (r1ThrottleIssues.length > 0 || r2ThrottleIssues.length > 0) {
+    mismatches.push({
+      field: 'throttleAndRedlineConsistency',
+      run1: r1ThrottleIssues.length > 0 ? r1ThrottleIssues : null,
+      run2: r2ThrottleIssues.length > 0 ? r2ThrottleIssues : null,
+    });
+  }
+
+  const g1BossEncounteredOwn = readOwnField(g1Obj, 'bossEncountered');
+  const g2BossEncounteredOwn = readOwnField(g2Obj, 'bossEncountered');
+  const g1BossEncountersOwn = readOwnField(g1Obj, 'bossEncounters');
+  const g2BossEncountersOwn = readOwnField(g2Obj, 'bossEncounters');
+  const r1BossDesync =
+    typeof g1BossEncounteredOwn === 'boolean' &&
+    Array.isArray(g1BossEncountersOwn) &&
+    g1BossEncounteredOwn !== (g1BossEncountersOwn.length > 0);
+  const r2BossDesync =
+    typeof g2BossEncounteredOwn === 'boolean' &&
+    Array.isArray(g2BossEncountersOwn) &&
+    g2BossEncounteredOwn !== (g2BossEncountersOwn.length > 0);
+  if (
+    (r1BossDesync || r2BossDesync) &&
+    !mismatches.some((m) => m.field === 'bossEncountered')
+  ) {
+    mismatches.push({
+      field: 'bossEncountered',
+      run1: r1BossDesync
+        ? `<mismatches-bossEncounters.length:${String(g1BossEncounteredOwn)}/${(g1BossEncountersOwn as readonly unknown[]).length}>`
+        : g1BossEncounteredOwn,
+      run2: r2BossDesync
+        ? `<mismatches-bossEncounters.length:${String(g2BossEncounteredOwn)}/${(g2BossEncountersOwn as readonly unknown[]).length}>`
+        : g2BossEncounteredOwn,
+    });
+  }
+
+  const g1DeathCtxOwn = readOwnField(g1Obj, 'deathContext');
+  const g2DeathCtxOwn = readOwnField(g2Obj, 'deathContext');
+  const r1BadDeathCtxOutcome =
+    (g1OutcomeOwn === 'victory' ||
+      g1OutcomeOwn === 'stress_complete' ||
+      g1OutcomeOwn === 'timeout') &&
+    g1DeathCtxOwn !== null &&
+    g1DeathCtxOwn !== undefined;
+  const r2BadDeathCtxOutcome =
+    (g2OutcomeOwn === 'victory' ||
+      g2OutcomeOwn === 'stress_complete' ||
+      g2OutcomeOwn === 'timeout') &&
+    g2DeathCtxOwn !== null &&
+    g2DeathCtxOwn !== undefined;
+  if (
+    (r1BadDeathCtxOutcome || r2BadDeathCtxOutcome) &&
+    !mismatches.some((m) => m.field === 'deathContext' || m.field.startsWith('deathContext.'))
+  ) {
+    mismatches.push({
+      field: 'deathContext',
+      run1: r1BadDeathCtxOutcome ? `<disallowed-for-${String(g1OutcomeOwn)}>` : g1DeathCtxOwn,
+      run2: r2BadDeathCtxOutcome ? `<disallowed-for-${String(g2OutcomeOwn)}>` : g2DeathCtxOwn,
+    });
+  }
 
   return mismatches;
 }
@@ -8489,6 +8676,149 @@ function splitHonestyScopeUnits(markdown: string): string[] {
   return units;
 }
 
+function extractAttachedParen(text: string, start: number, limit: number): string {
+  let i = start;
+  while (i < limit && (text[i] === ' ' || text[i] === '\t' || text[i] === '\u00a0')) {
+    i += 1;
+  }
+  if (i >= limit || (text[i] !== '(' && text[i] !== '（')) {
+    return '';
+  }
+  const openStart = i;
+  let depth = 0;
+  while (i < limit) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '|') {
+      return '';
+    }
+    if (ch === '(' || ch === '（') {
+      depth += 1;
+    } else if (ch === ')' || ch === '）') {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(openStart, i + 1);
+      }
+    }
+    i += 1;
+  }
+  return '';
+}
+
+const METRIC_PREFIX_CHAR_PATTERN =
+  /[A-Za-z0-9_./\\:@$#+~&%^=<>\u00ad\u200b-\u200d\u2010-\u2013\u2060\u2212\ufeff\uff05\uff06\uff0d\uff0e\uff0f\uff1c\uff1d\uff1e-]/;
+
+function stripMarkdownBlockquotePrefixes(text: string): string {
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    let pos = 0;
+    while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t')) {
+      pos += 1;
+    }
+    if (pos < line.length && line[pos] === '>') {
+      pos += 1;
+      while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t' || line[pos] === '>')) {
+        pos += 1;
+      }
+      lines[i] = line.slice(pos);
+    }
+  }
+  return lines.join('\n');
+}
+
+function extractPrecedingMetricToken(
+  text: string,
+  matchIndex: number,
+  matchLength: number,
+  minPrefixStart: number,
+): {
+  readonly start: number;
+  readonly end: number;
+  readonly prefix: string;
+  readonly raw: string;
+} {
+  let prefixStart = matchIndex;
+  while (prefixStart > minPrefixStart && METRIC_PREFIX_CHAR_PATTERN.test(text[prefixStart - 1]!)) {
+    prefixStart -= 1;
+  }
+  const end = matchIndex + matchLength;
+  const gluedToPrevious =
+    prefixStart === minPrefixStart &&
+    minPrefixStart > 0 &&
+    METRIC_PREFIX_CHAR_PATTERN.test(text[minPrefixStart - 1]!);
+  let prefix = text.slice(prefixStart, matchIndex);
+  let raw = text.slice(prefixStart, end);
+  if (gluedToPrevious && /^[A-Za-z0-9]*$/.test(prefix)) {
+    const glueChar = text[minPrefixStart - 1]!;
+    prefix = `${glueChar}${prefix}`;
+    raw = `${glueChar}${raw}`;
+  }
+  return {
+    start: prefixStart,
+    end,
+    prefix,
+    raw,
+  };
+}
+
+function splitTopLevelParenSegments(inner: string): string[] {
+  const segs: string[] = [];
+  let depth = 0;
+  let segStart = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!;
+    if (ch === '(' || ch === '（') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')' || ch === '）') {
+      if (depth > 0) {
+        depth -= 1;
+      }
+      continue;
+    }
+    if (depth !== 0) {
+      continue;
+    }
+    let isDelim =
+      ch === '。' ||
+      ch === '；' ||
+      ch === ';' ||
+      ch === '！' ||
+      ch === '!' ||
+      ch === '？' ||
+      ch === '?' ||
+      ch === '\n' ||
+      ch === '|';
+    if (!isDelim && ch === '.') {
+      const nextCh = i + 1 < inner.length ? inner[i + 1]! : '';
+      if (nextCh === '' || /\s/.test(nextCh)) {
+        let isNumberedListDot = false;
+        if (i > 0 && inner[i - 1]! >= '0' && inner[i - 1]! <= '9') {
+          let j = i - 1;
+          while (j >= 0 && inner[j]! >= '0' && inner[j]! <= '9') {
+            j -= 1;
+          }
+          while (j >= 0 && (inner[j] === ' ' || inner[j] === '\t' || inner[j] === '\u00a0')) {
+            j -= 1;
+          }
+          if (j < 0 || inner[j] === '\n') {
+            isNumberedListDot = true;
+          }
+        }
+        isDelim = !isNumberedListDot;
+      }
+    }
+    if (isDelim) {
+      segs.push(inner.slice(segStart, i));
+      segStart = i + 1;
+    }
+  }
+  segs.push(inner.slice(segStart));
+  return segs;
+}
+
 /**
  * [R41-A5 / R42-6b / R44-5 / R46-A / R47-C4 / R48-B2 / R52-9] Validates `docs/PLAYTEST.md`
  * honesty & provenance invariants: canonical ashling/elite naming (banning legacy names),
@@ -8958,10 +9288,20 @@ export function validatePlaytestDocHonesty(
     }
   }
 
-  for (const nonFiniteMatch of plainMarkdown.matchAll(
-    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)spreadRatio\s*[:=：＝≈~～为]\s*[-+]?(?:Infinity|NaN)\b/gi,
-  )) {
-    errors.push(`Non-finite spreadRatio citation is forbidden in report: "${nonFiniteMatch[0]}"`);
+  const plainMarkdownForNonFinite = stripInlineMarkdownFormatting(
+    stripMarkdownBlockquotePrefixes(markdown),
+  );
+  const nonFiniteSpreadPattern = /spreadRatio\s*[:=：＝≈~～为]\s*[-+]?(?:Infinity|NaN)\b/gi;
+  let prevNonFiniteEnd = 0;
+  for (const nonFiniteMatch of plainMarkdownForNonFinite.matchAll(nonFiniteSpreadPattern)) {
+    const token = extractPrecedingMetricToken(
+      plainMarkdownForNonFinite,
+      nonFiniteMatch.index ?? 0,
+      nonFiniteMatch[0].length,
+      prevNonFiniteEnd,
+    );
+    prevNonFiniteEnd = token.end;
+    errors.push(`Non-finite spreadRatio citation is forbidden in report: "${token.raw}"`);
   }
 
   const p50ThresholdPct = DEFAULT_P50_WARN_THRESHOLD_RATIO * 100;
@@ -8979,20 +9319,25 @@ export function validatePlaytestDocHonesty(
     'simactivep99',
   ]);
   const spreadPattern =
-    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
+    /spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
   const negatedCaveatPattern =
     /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经|可|可以|被|已被|无需|无须|不必|不用)[^。；;！？!?\n|]{0,20}?(?:消除|解除|忽略|排除|解决)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)|\bno\s+(?:interleaved\s+)?A\/B\b|\bignore[ds]?\s+high\s+variance\b/i;
   const positiveProofClaimPattern =
     /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确证|确认|证实|验证|表明|说明|印证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确证|确认|证实|验证|表明|说明|印证)(?!了)|(?<!不)可证)[^。；;！？!?\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确认|证实|验证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确认|证实|验证)(?!了))[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;！？!?\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:优化|性能提升|帧耗(?:降低|下降|改善|回退|退化)|提速|降耗|改善|提升|收益|回退|退化|加速)[^。；;！？!?\n|]{0,24}?(?<!未能|未曾|尚未|并未|未|不[能可会应]|无法|难以|非|并非|无|尚)(?:已(?:经)?(?:获|被|得到|得以)?|获(?:得)?|被|得到|得以|确已|均已)[^。；;！？!?\n|，,未不无非尚难]{0,4}(?:证明|确证|确认|证实|验证|印证)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+|can't\s+|never\s+|doesn't\s+|don't\s+|didn't\s+|to\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;!?\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b|\b(?:optimization|improvement|speedup|gain|regression)\b[^.;!?\n|]{0,30}?\b(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?<!\bnot\s+|\bnot\s+been\s+|\bnot\s+yet\s+|\bnot\s+yet\s+been\s+|\bnever\s+|\bnever\s+been\s+|\bno\s+|n't\s+|n't\s+been\s+|\bcannot\s+be\s+|\bcan't\s+be\s+|\bto\s+be\s+|\bmust\s+be\s+|\bshould\s+be\s+|\bneeds?\s+to\s+be\s+)(?:proven|proved|confirmed|verified|demonstrated)\b/i;
-  const highVarFalsePattern =
-    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)highVarianceWarning\s*[:=：＝]\s*false\b/gi;
+  const highVarFalsePattern = /highVarianceWarning\s*[:=：＝]\s*false\b/gi;
   const sameRunGapToken =
-    '(?:(?:p50|tail|simActive(?:P95|P99)?|p95|p99)?highVarianceWarning[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:true|false|n\\/a)|issues[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:\\d+|n\\/a))';
+    '(?:(?:p50|tail|simActive(?:P50|P95|P99)?|p95|p99)?highVarianceWarning[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:true|false|n\\/a)|issues[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:\\d+|n\\/a))';
   const sameRunMetricGapPattern = new RegExp(
     `^[ \\t\\u00a0,，、/]*(?:${sameRunGapToken}(?:[ \\t\\u00a0,，、/]+|$))*$`,
     'i',
   );
+  const trailingSameRunGapPattern = new RegExp(
+    `^(?:[ \\t\\u00a0]+${sameRunGapToken})*[ \\t\\u00a0]*$`,
+    'i',
+  );
   const positiveCaveatPattern = /(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证)|高方差)/i;
+  const prescriptiveAbDisclaimerPattern =
+    /(?:(?:须|需|应|必须|需要|请)[^。；;！？!?\n|]{0,20}?(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证))|\b(?:must|requires?|needs?)\s+(?:an?\s+)?interleaved\s+A\/B\b)/i;
   const multiClauseDelimPattern = /(?:——|[。；;！？!?，,、：:\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
   const hwClauseDelimPattern = /(?:[。；;！？!?\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
   const sentenceDelimPattern = /(?:[。；;！？!?\n|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
@@ -9049,7 +9394,9 @@ export function validatePlaytestDocHonesty(
   }
 
   for (let p = 0; p < scopeUnits.length; p += 1) {
-    const plainPara = stripInlineMarkdownFormatting(scopeUnits[p]!).replace(/\r\n/g, '\n');
+    const plainPara = stripInlineMarkdownFormatting(
+      stripMarkdownBlockquotePrefixes(scopeUnits[p]!),
+    );
     const hasPipe = plainPara.includes('|');
     const segments: SentenceSegment[] = [];
     let segStart = 0;
@@ -9098,17 +9445,25 @@ export function validatePlaytestDocHonesty(
     }
 
     const paraCitations: ParsedSpreadCitation[] = [];
+    let prevSpreadEnd = 0;
     for (const match of plainPara.matchAll(spreadPattern)) {
-      const rawVal = Number(match[2]);
+      const token = extractPrecedingMetricToken(
+        plainPara,
+        match.index ?? 0,
+        match[0].length,
+        prevSpreadEnd,
+      );
+      prevSpreadEnd = token.end;
+      const rawVal = Number(match[1]);
       if (!Number.isFinite(rawVal)) {
-        errors.push(`Non-finite spreadRatio citation is forbidden in report: "${match[0]}"`);
+        errors.push(`Non-finite spreadRatio citation is forbidden in report: "${token.raw}"`);
         continue;
       }
       if (rawVal < 0) {
-        errors.push(`Invalid negative spreadRatio citation is forbidden in report: "${match[0]}"`);
+        errors.push(`Invalid negative spreadRatio citation is forbidden in report: "${token.raw}"`);
         continue;
       }
-      const rawPrefix = (match[1] ?? '').toLowerCase();
+      const rawPrefix = token.prefix.toLowerCase();
       let kind: SpreadCitationKind;
       let thresholdPct: number;
       if (rawPrefix === 'p95' || rawPrefix === 'simactivep95') {
@@ -9121,18 +9476,18 @@ export function validatePlaytestDocHonesty(
         kind = 'p50';
         thresholdPct = p50ThresholdPct;
       }
-      const pct = match[3] !== undefined ? rawVal : rawVal * 100;
+      const pct = match[2] !== undefined ? rawVal : rawVal * 100;
       if (!Number.isFinite(pct)) {
-        errors.push(`Non-finite spreadRatio citation is forbidden in report: "${match[0]}"`);
+        errors.push(`Non-finite spreadRatio citation is forbidden in report: "${token.raw}"`);
         continue;
       }
-      const start = match.index ?? 0;
-      const end = start + match[0].length;
+      const start = token.start;
+      const end = token.end;
       const isHighVariance = pct > thresholdPct;
       paraCitations.push({
         start,
         end,
-        raw: match[0],
+        raw: token.raw,
         pct,
         kind,
         rawPrefix,
@@ -9153,10 +9508,18 @@ export function validatePlaytestDocHonesty(
       continue;
     }
 
+    let prevHwEnd = 0;
     for (const hwMatch of plainPara.matchAll(highVarFalsePattern)) {
-      const hwPrefix = (hwMatch[1] ?? '').toLowerCase();
-      const hwStart = hwMatch.index ?? 0;
-      const hwEnd = hwStart + hwMatch[0].length;
+      const token = extractPrecedingMetricToken(
+        plainPara,
+        hwMatch.index ?? 0,
+        hwMatch[0].length,
+        prevHwEnd,
+      );
+      prevHwEnd = token.end;
+      const hwPrefix = token.prefix.toLowerCase();
+      const hwStart = token.start;
+      const hwEnd = token.end;
       let clauseStart = 0;
       let clauseEnd = plainPara.length;
       for (const dm of plainPara.matchAll(hwClauseDelimPattern)) {
@@ -9210,6 +9573,12 @@ export function validatePlaytestDocHonesty(
           .filter((c) => c.kind === 'p50')
           .every((c) => !c.isHighVariance);
         scopeDesc = `<=${p50ThresholdPct}% p50/simActive spreadRatio`;
+      } else if (hwPrefix === 'simactivep50') {
+        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep50');
+        extraScopeOk = clauseCitations
+          .filter((c) => c.rawPrefix === 'simactive')
+          .every((c) => !c.isHighVariance);
+        scopeDesc = `<=${p50ThresholdPct}% simActiveP50 spreadRatio`;
       } else if (hwPrefix === 'simactive') {
         scopedCitations = clauseCitations.filter(
           (c) => c.rawPrefix === 'simactive' || c.rawPrefix === 'simactivep50',
@@ -9229,7 +9598,7 @@ export function validatePlaytestDocHonesty(
         );
       if (!pairedWithLocalLowSpread) {
         errors.push(
-          `High-variance paragraph cannot declare "${hwMatch[0]}" outside an explicit local ${scopeDesc} clause`,
+          `High-variance paragraph cannot declare "${token.raw}" outside an explicit local ${scopeDesc} clause`,
         );
       }
     }
@@ -9259,7 +9628,176 @@ export function validatePlaytestDocHonesty(
       }
     }
 
+    const isValidAttachedParenCaveat = (paren: string): boolean => {
+      if (paren.length < 2 || /spreadRatio\s*[:=：＝≈~～为]/i.test(paren)) {
+        return false;
+      }
+      const inner = paren.slice(1, -1);
+      if (negatedCaveatPattern.test(inner)) {
+        return false;
+      }
+      const topSegs = splitTopLevelParenSegments(inner);
+      const firstSeg = (topSegs[0] ?? '').trim();
+      if (firstSeg.length === 0 || historicalRefPattern.test(firstSeg)) {
+        return false;
+      }
+      if (positiveCaveatPattern.test(firstSeg)) {
+        return true;
+      }
+      for (let si = 1; si < topSegs.length; si += 1) {
+        const nextSeg = topSegs[si]!.trim();
+        if (nextSeg.length === 0) {
+          continue;
+        }
+        return (
+          prescriptiveAbDisclaimerPattern.test(nextSeg) &&
+          !historicalRefPattern.test(nextSeg)
+        );
+      }
+      return false;
+    };
+
+    const evaluateSingleClusterCaveat = (
+      cluster: SpreadCitationCluster,
+      boundEnd: number,
+    ): boolean => {
+      let lo = 0;
+      let hi = segments.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (segments[mid]!.end <= cluster.start) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      const overlappingIdxs: number[] = [];
+      for (let si = lo; si < segments.length && segments[si]!.start < cluster.end; si += 1) {
+        if (segments[si]!.end > cluster.start) {
+          overlappingIdxs.push(si);
+        }
+      }
+      if (overlappingIdxs.length === 0) {
+        return false;
+      }
+      const curSentence = overlappingIdxs.map((si) => segments[si]!.text).join(' ');
+      const lastCurSegIdx = overlappingIdxs[overlappingIdxs.length - 1]!;
+      const lastCurSeg = segments[lastCurSegIdx]!;
+      if (positiveCaveatPattern.test(curSentence)) {
+        return true;
+      }
+      if (lastCurSeg.endDelim === '|') {
+        return false;
+      }
+      let nextSegIdx = lastCurSegIdx + 1;
+      while (
+        nextSegIdx < segments.length &&
+        segments[nextSegIdx]!.end <= boundEnd &&
+        segments[nextSegIdx]!.text.trim().length === 0
+      ) {
+        if (segments[nextSegIdx]!.endDelim === '|') {
+          return false;
+        }
+        nextSegIdx += 1;
+      }
+      if (nextSegIdx >= segments.length || segments[nextSegIdx]!.end > boundEnd) {
+        return false;
+      }
+      const nextSentence = segments[nextSegIdx]!.text;
+      const mentionsHistorical = historicalRefPattern.test(nextSentence);
+      const isWrappedContinuation =
+        lastCurSeg.endDelim === '\n' &&
+        nextSegIdx === lastCurSegIdx + 1 &&
+        /[，,、：:（(]\s*$/.test(lastCurSeg.text) &&
+        !mentionsHistorical;
+      const isPrescriptiveAbDisclaimer =
+        prescriptiveAbDisclaimerPattern.test(nextSentence) && !mentionsHistorical;
+      return (
+        (isWrappedContinuation && positiveCaveatPattern.test(nextSentence)) ||
+        isPrescriptiveAbDisclaimer
+      );
+    };
+
     const hasMultipleClusters = clusters.length > 1;
+    let multiClauseDelims: Array<{ readonly start: number; readonly end: number }> | null = null;
+    const evaluateMultiClusterCaveat = (
+      boundStart: number,
+      boundEnd: number,
+      cluster: SpreadCitationCluster,
+      prevCluster: SpreadCitationCluster | null,
+      nextCluster: SpreadCitationCluster | null,
+    ): boolean => {
+      if (multiClauseDelims === null) {
+        multiClauseDelims = [];
+        for (const dm of plainPara.matchAll(multiClauseDelimPattern)) {
+          const dStart = dm.index ?? 0;
+          multiClauseDelims.push({ start: dStart, end: dStart + dm[0].length });
+        }
+      }
+      const beforeLimit = Math.max(boundStart, cluster.start - 120);
+      const afterLimit = Math.min(boundEnd, cluster.end + 120);
+      let atomStart = beforeLimit;
+      let atomEnd = afterLimit;
+
+      let lo = 0;
+      let hi = multiClauseDelims.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (multiClauseDelims[mid]!.end <= cluster.start) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      if (lo > 0 && multiClauseDelims[lo - 1]!.end > atomStart) {
+        atomStart = multiClauseDelims[lo - 1]!.end;
+      }
+
+      lo = 0;
+      hi = multiClauseDelims.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (multiClauseDelims[mid]!.start < cluster.end) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      if (lo < multiClauseDelims.length && multiClauseDelims[lo]!.start < atomEnd) {
+        atomEnd = multiClauseDelims[lo]!.start;
+      }
+
+      const beforeAtom =
+        prevCluster !== null && prevCluster.end > atomStart
+          ? ''
+          : plainPara.slice(atomStart, cluster.start);
+
+      const rawAfterAtom =
+        nextCluster !== null && nextCluster.start < atomEnd
+          ? ''
+          : plainPara.slice(cluster.end, atomEnd);
+
+      if (positiveCaveatPattern.test(`${beforeAtom} ${rawAfterAtom}`)) {
+        return true;
+      }
+
+      if (
+        (nextCluster === null || nextCluster.start >= atomEnd) &&
+        trailingSameRunGapPattern.test(rawAfterAtom)
+      ) {
+        const parenLimit = Math.min(
+          boundEnd,
+          atomEnd + 120,
+          nextCluster !== null ? nextCluster.start : boundEnd,
+        );
+        const candidateParen = extractAttachedParen(plainPara, atomEnd, parenLimit);
+        if (isValidAttachedParenCaveat(candidateParen)) {
+          return true;
+        }
+      }
+
+      return false;
+    };
 
     for (let idx = 0; idx < paraCitations.length; idx += 1) {
       const c = paraCitations[idx]!;
@@ -9269,81 +9807,42 @@ export function validatePlaytestDocHonesty(
       const clusterIdx = clusterIdxByCitation[idx]!;
       const cluster = clusters[clusterIdx]!;
       let hasPositiveCaveat: boolean;
-      if (hasMultipleClusters) {
-        const beforeLimit = Math.max(0, cluster.start - 120);
-        const afterLimit = Math.min(plainPara.length, cluster.end + 120);
-        let atomStart = beforeLimit;
-        let atomEnd = afterLimit;
-        for (const dm of plainPara.matchAll(multiClauseDelimPattern)) {
-          const dStart = dm.index ?? 0;
-          const dEnd = dStart + dm[0].length;
-          if (dEnd <= cluster.start && dEnd > atomStart) {
-            atomStart = dEnd;
-          } else if (dStart >= cluster.end && dStart < atomEnd) {
-            atomEnd = dStart;
-            break;
-          }
-        }
-        const prevCluster = clusterIdx > 0 ? clusters[clusterIdx - 1]! : null;
-        const beforeAtom =
-          prevCluster !== null && prevCluster.end > atomStart
-            ? ''
-            : plainPara.slice(atomStart, cluster.start);
-
-        const nextCluster = clusterIdx + 1 < clusters.length ? clusters[clusterIdx + 1]! : null;
-        const afterAtom =
-          nextCluster !== null && nextCluster.start < atomEnd
-            ? ''
-            : plainPara.slice(cluster.end, atomEnd);
-
-        hasPositiveCaveat = positiveCaveatPattern.test(`${beforeAtom} ${afterAtom}`);
-      } else if (hasPipe) {
+      if (hasPipe) {
         const pipeBefore = plainPara.lastIndexOf('|', cluster.start);
         const cellStart = pipeBefore === -1 ? 0 : pipeBefore + 1;
         const pipeAfter = plainPara.indexOf('|', cluster.end);
         const cellEnd = pipeAfter === -1 ? plainPara.length : pipeAfter;
-        hasPositiveCaveat = positiveCaveatPattern.test(plainPara.slice(cellStart, cellEnd));
-      } else {
-        const overlappingIdxs: number[] = [];
-        for (let si = 0; si < segments.length; si += 1) {
-          const seg = segments[si]!;
-          if (seg.end > cluster.start && seg.start < cluster.end) {
-            overlappingIdxs.push(si);
-          }
-        }
-        if (overlappingIdxs.length === 0) {
-          hasPositiveCaveat = false;
+        const prevClusterInCell =
+          clusterIdx > 0 && clusters[clusterIdx - 1]!.start >= cellStart
+            ? clusters[clusterIdx - 1]!
+            : null;
+        const nextClusterInCell =
+          clusterIdx + 1 < clusters.length && clusters[clusterIdx + 1]!.end <= cellEnd
+            ? clusters[clusterIdx + 1]!
+            : null;
+        if (prevClusterInCell !== null || nextClusterInCell !== null) {
+          hasPositiveCaveat = evaluateMultiClusterCaveat(
+            cellStart,
+            cellEnd,
+            cluster,
+            prevClusterInCell,
+            nextClusterInCell,
+          );
         } else {
-          const curSentence = overlappingIdxs.map((si) => segments[si]!.text).join(' ');
-          const lastCurSegIdx = overlappingIdxs[overlappingIdxs.length - 1]!;
-          const lastCurSeg = segments[lastCurSegIdx]!;
-          hasPositiveCaveat = positiveCaveatPattern.test(curSentence);
-          if (!hasPositiveCaveat) {
-            let nextSegIdx = lastCurSegIdx + 1;
-            while (nextSegIdx < segments.length && segments[nextSegIdx]!.text.trim().length === 0) {
-              nextSegIdx += 1;
-            }
-            if (nextSegIdx < segments.length) {
-              const nextSentence = segments[nextSegIdx]!.text;
-              const mentionsHistorical = historicalRefPattern.test(nextSentence);
-              const isWrappedContinuation =
-                lastCurSeg.endDelim === '\n' &&
-                nextSegIdx === lastCurSegIdx + 1 &&
-                /[，,、：:（(]\s*$/.test(lastCurSeg.text) &&
-                !mentionsHistorical;
-              const isPrescriptiveAbDisclaimer =
-                /(?:(?:须|需|应|必须|需要|请)[^。；;！？!?\n|]{0,20}?(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证))|\b(?:must|requires?|needs?)\s+(?:an?\s+)?interleaved\s+A\/B\b)/i.test(
-                  nextSentence,
-                ) && !mentionsHistorical;
-              if (
-                (isWrappedContinuation && positiveCaveatPattern.test(nextSentence)) ||
-                isPrescriptiveAbDisclaimer
-              ) {
-                hasPositiveCaveat = true;
-              }
-            }
-          }
+          hasPositiveCaveat = evaluateSingleClusterCaveat(cluster, cellEnd);
         }
+      } else if (hasMultipleClusters) {
+        const prevCluster = clusterIdx > 0 ? clusters[clusterIdx - 1]! : null;
+        const nextCluster = clusterIdx + 1 < clusters.length ? clusters[clusterIdx + 1]! : null;
+        hasPositiveCaveat = evaluateMultiClusterCaveat(
+          0,
+          plainPara.length,
+          cluster,
+          prevCluster,
+          nextCluster,
+        );
+      } else {
+        hasPositiveCaveat = evaluateSingleClusterCaveat(cluster, plainPara.length);
       }
 
       const hasMixedLowAndHighForCur =

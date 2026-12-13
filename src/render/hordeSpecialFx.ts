@@ -685,7 +685,12 @@ function isSafeHordeRadius(v: number): boolean {
 }
 
 function resolveFlashIntensity(accessibility: AccessibilitySettings | null | undefined): number {
-  if (!accessibility || !accessibility.flashEnabled) {
+  if (
+    !accessibility ||
+    typeof accessibility !== 'object' ||
+    accessibility.flashEnabled !== true ||
+    accessibility.reducedMotion === true
+  ) {
     return 0;
   }
   const raw = accessibility.flashIntensity;
@@ -695,12 +700,12 @@ function resolveFlashIntensity(accessibility: AccessibilitySettings | null | und
   if (!Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_HORDE_COORD_ABS) {
     return 0;
   }
-  return Number.isFinite(raw) ? clamp01(raw) : 0;
+  return clamp01(raw);
 }
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
   if (
-    !flashVisible ||
+    flashVisible !== true ||
     !Number.isFinite(flashIntensity) ||
     flashIntensity <= 0 ||
     flashIntensity > MAX_SAFE_HORDE_COORD_ABS
@@ -811,6 +816,7 @@ function syncEnrageFlashRamp(effFlash: number): number {
 }
 
 const ACID_SPIT_RAMP_STEPS = 24;
+const BULWARK_RIM_RAMP_STEPS = 20;
 
 /**
  * Synchronized monotonic 24-step flash ramp for acid spit bolts (`0 -> 0`, `1 -> 1`):
@@ -833,6 +839,20 @@ function syncAcidFlashRamp(effFlash: number): number {
   return (
     Math.min(ACID_SPIT_RAMP_STEPS - 1, Math.floor(k * ACID_SPIT_RAMP_STEPS + 1e-12)) /
     ACID_SPIT_RAMP_STEPS
+  );
+}
+
+function syncBulwarkRimRamp(effFlash: number): number {
+  const k = clamp01(effFlash);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return (
+    Math.min(BULWARK_RIM_RAMP_STEPS - 1, Math.floor(k * BULWARK_RIM_RAMP_STEPS + 1e-12)) /
+    BULWARK_RIM_RAMP_STEPS
   );
 }
 
@@ -973,11 +993,12 @@ export function fillBulwarkAuraVisualTone(
   timeMs: number,
 ): BulwarkAuraTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const rimRamp = syncBulwarkRimRamp(effFlash);
   const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BULWARK_AURA_PULSE_HZ) : 0;
 
-  out.rimColor = lerpColorHex(BULWARK_RIM_STEADY_COLOR, BULWARK_RIM_FLASH_COLOR, effFlash);
-  out.rimAlpha = clamp(0.76 + (0.04 + 0.14 * pulse01) * effFlash, 0, 0.94);
+  out.rimColor = lerpColorHex(BULWARK_RIM_STEADY_COLOR, BULWARK_RIM_FLASH_COLOR, rimRamp);
+  out.rimAlpha = clamp(0.76 + (0.04 + 0.14 * pulse01) * rimRamp, 0, 0.94);
   out.fillColor = lerpColorHex(BULWARK_FILL_STEADY_COLOR, BULWARK_FILL_FLASH_COLOR, effFlash);
   out.fillAlpha = clamp(
     0.06 + (0.04 + 0.04 * pulse01) * effFlash,
@@ -1077,7 +1098,9 @@ export function fillEnragedVisualTone(
 export class HordeSpecialFxController {
   private clockMs = 0;
   private globalBrightCooldownMs = 0;
+  private externalBrightCooldownMs = 0;
   private globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+  private lastRecordedOnsetClockMs = Number.NEGATIVE_INFINITY;
   private readonly brightOnsetTimesMs = new Float64Array(3);
 
   private readonly spitSlots: MutableAcidSpitBolt[];
@@ -1172,6 +1195,7 @@ export class HordeSpecialFxController {
       }
     }
     times[oldestIdx] = this.clockMs;
+    this.lastRecordedOnsetClockMs = this.clockMs;
   }
 
   private consumeBrightBurst(poolCooldownMs: number): boolean {
@@ -1392,12 +1416,16 @@ export class HordeSpecialFxController {
     if (!Number.isFinite(this.clockMs + dt)) {
       this.clockMs = 0;
       this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+      this.lastRecordedOnsetClockMs = Number.NEGATIVE_INFINITY;
       this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
     } else {
       this.clockMs += dt;
     }
     if (this.globalBrightCooldownMs > 0) {
       this.globalBrightCooldownMs = Math.max(0, this.globalBrightCooldownMs - dt);
+    }
+    if (this.externalBrightCooldownMs > 0) {
+      this.externalBrightCooldownMs = Math.max(0, this.externalBrightCooldownMs - dt);
     }
     if (this.spitBrightCdMs > 0) {
       this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
@@ -1457,7 +1485,12 @@ export class HordeSpecialFxController {
           clamp01(meta.elapsedMs / ACID_SPIT_TRAVEL_MS) >= ACID_SPIT_IMPACT_TRIGGER_PROGRESS
         ) {
           meta.impactBrightEvaluated = true;
-          if (meta.spawnSeq === this.nextSpitSeq && this.canOpenBrightOnset(2)) {
+          if (
+            Number.isFinite(this.externalBrightCooldownMs) &&
+            this.externalBrightCooldownMs <= 0 &&
+            meta.spawnSeq === this.nextSpitSeq &&
+            this.canOpenBrightOnset(2)
+          ) {
             meta.impactBright = true;
             slot.impactBright = true;
             this.recordBrightOnset();
@@ -1635,6 +1668,7 @@ export class HordeSpecialFxController {
   hasActiveBrightCooldown(): boolean {
     return (
       this.globalBrightCooldownMs > 0 ||
+      this.externalBrightCooldownMs > 0 ||
       this.spitBrightCdMs > 0 ||
       this.splitBrightCdMs > 0 ||
       this.volatileBrightCdMs > 0 ||
@@ -1644,10 +1678,10 @@ export class HordeSpecialFxController {
   }
 
   /**
-   * [R76-D2] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
-   * monotonically raises the horde-wide bright refractory cooldown (clamped to `[0, 340]ms`,
-   * recovering non-finite existing cooldown fail-closed, ignoring non-finite or `<= 0` inputs,
-   * zero heap allocations).
+   * [R76-D2 / R117-1] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
+   * monotonically raises the horde-wide and external bright refractory cooldowns (clamped to
+   * `[0, 340]ms`, recovering non-finite cooldowns fail-closed, ignoring non-finite or `<= 0`
+   * inputs, recording distinct-timestamp onsets for the 1000ms <=3Hz window, zero heap allocations).
    */
   notifyExternalBrightBurst(cooldownMs = HORDE_BRIGHT_COOLDOWN_MS): void {
     if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
@@ -1659,8 +1693,13 @@ export class HordeSpecialFxController {
     if (!hadActiveCooldown || clamped > this.globalBrightCooldownMs) {
       this.globalBrightCooldownMs = clamped;
     }
+    const hadExtCooldown =
+      Number.isFinite(this.externalBrightCooldownMs) && this.externalBrightCooldownMs > 0;
+    if (!hadExtCooldown || clamped > this.externalBrightCooldownMs) {
+      this.externalBrightCooldownMs = clamped;
+    }
     this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
-    if (!hadActiveCooldown) {
+    if (!hadActiveCooldown || this.clockMs > this.lastRecordedOnsetClockMs) {
       this.recordBrightOnset();
     }
   }
@@ -1772,12 +1811,18 @@ export class HordeSpecialFxController {
         Number.isFinite(this.globalBrightCooldownMs) && this.globalBrightCooldownMs > 0
           ? Math.min(this.globalBrightCooldownMs, HORDE_BRIGHT_COOLDOWN_MS)
           : 0;
+      this.externalBrightCooldownMs =
+        Number.isFinite(this.externalBrightCooldownMs) && this.externalBrightCooldownMs > 0
+          ? Math.min(this.externalBrightCooldownMs, HORDE_BRIGHT_COOLDOWN_MS)
+          : 0;
       this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
     } else {
       this.enrageBrightCdMs = 0;
       this.clockMs = 0;
       this.globalBrightCooldownMs = 0;
+      this.externalBrightCooldownMs = 0;
       this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+      this.lastRecordedOnsetClockMs = Number.NEGATIVE_INFINITY;
       this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
     }
   }

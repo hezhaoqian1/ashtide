@@ -163,6 +163,13 @@ export interface BotCardConstants {
   readonly volatileAshfallSpeedMult?: number;
   readonly stormPylonSpitterRangeBonusRoadUnits?: number;
   readonly cinderlobBlastRadius?: number;
+  readonly shoulderAutocannonFireRateMult?: number;
+  readonly shoulderAutocannonHeatMult?: number;
+  readonly thermalSinkMaxHeatMultiplier?: number;
+  readonly filamentMinDistRoadUnits?: number;
+  readonly filamentMaxDistRoadUnits?: number;
+  readonly filamentWindowSec?: number;
+  readonly filamentCorridorBasePx?: number;
   readonly turretBaseHeatPerShot?: Readonly<Record<string, number>>;
   readonly turretBaseFireRate?: Readonly<Record<string, number>>;
   readonly turretBaseCoolRate?: Readonly<Record<string, number>>;
@@ -291,6 +298,7 @@ export interface BotPolicyRuntime {
     turretId: string,
     appliedCardIds: readonly string[],
     inRedline?: boolean,
+    shotsFired?: number,
   ): number;
   decideAim(
     policy: BotPolicyName,
@@ -879,9 +887,58 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     cardConstants.cinderlobBlastRadius > 0
       ? Math.min(400, Math.max(10, cardConstants.cinderlobBlastRadius))
       : 67;
-  // [R81-5] #47 chassis-twin-beam-filament geometry constants (40u..220u * 0.75 = 30px..165px)
-  const FILAMENT_SAFE_MIN_DIST_PX = 40 * 0.75 + 4;
-  const FILAMENT_SAFE_MAX_DIST_PX = 220 * 0.75 - 5;
+  // [R86-1] #55 shoulder-autocannon & #58 thermal-sink-tower dynamic SSOT constants (0.94x FR, 1.08x heat, 0.85x maxHeat)
+  const SHOULDER_AUTOCANNON_FR_MULT =
+    typeof cardConstants?.shoulderAutocannonFireRateMult === 'number' &&
+    Number.isFinite(cardConstants.shoulderAutocannonFireRateMult) &&
+    cardConstants.shoulderAutocannonFireRateMult > 0
+      ? Math.min(5, Math.max(0.1, cardConstants.shoulderAutocannonFireRateMult))
+      : 0.94;
+  const SHOULDER_AUTOCANNON_HEAT_MULT =
+    typeof cardConstants?.shoulderAutocannonHeatMult === 'number' &&
+    Number.isFinite(cardConstants.shoulderAutocannonHeatMult) &&
+    cardConstants.shoulderAutocannonHeatMult > 0
+      ? Math.min(5, Math.max(0.1, cardConstants.shoulderAutocannonHeatMult))
+      : 1.08;
+  const THERMAL_SINK_MAX_HEAT_MULT =
+    typeof cardConstants?.thermalSinkMaxHeatMultiplier === 'number' &&
+    Number.isFinite(cardConstants.thermalSinkMaxHeatMultiplier) &&
+    cardConstants.thermalSinkMaxHeatMultiplier > 0
+      ? Math.min(5, Math.max(0.1, cardConstants.thermalSinkMaxHeatMultiplier))
+      : 0.85;
+  // [R81-5 / R84-4] #47 chassis-twin-beam-filament dynamic SSOT geometry & window constants
+  // (40u..220u * 0.75 = 30px..165px, 1.2s window, tidereel outbound blade base radius = 14.3px)
+  const FILAMENT_MIN_DIST_ROAD_UNITS =
+    typeof cardConstants?.filamentMinDistRoadUnits === 'number' &&
+    Number.isFinite(cardConstants.filamentMinDistRoadUnits) &&
+    cardConstants.filamentMinDistRoadUnits > 0
+      ? Math.min(5000, Math.max(1, cardConstants.filamentMinDistRoadUnits))
+      : 40;
+  const FILAMENT_MAX_DIST_ROAD_UNITS = Math.max(
+    FILAMENT_MIN_DIST_ROAD_UNITS,
+    typeof cardConstants?.filamentMaxDistRoadUnits === 'number' &&
+      Number.isFinite(cardConstants.filamentMaxDistRoadUnits) &&
+      cardConstants.filamentMaxDistRoadUnits > 0
+      ? Math.min(10000, Math.max(1, cardConstants.filamentMaxDistRoadUnits))
+      : 220,
+  );
+  const FILAMENT_WINDOW_SEC =
+    typeof cardConstants?.filamentWindowSec === 'number' &&
+    Number.isFinite(cardConstants.filamentWindowSec) &&
+    cardConstants.filamentWindowSec > 0
+      ? Math.min(60, Math.max(0.1, cardConstants.filamentWindowSec))
+      : 1.2;
+  const FILAMENT_CORRIDOR_BASE_PX =
+    typeof cardConstants?.filamentCorridorBasePx === 'number' &&
+    Number.isFinite(cardConstants.filamentCorridorBasePx) &&
+    cardConstants.filamentCorridorBasePx > 0
+      ? Math.min(100, Math.max(1, cardConstants.filamentCorridorBasePx))
+      : 14.3;
+  const FILAMENT_SAFE_MIN_DIST_PX = FILAMENT_MIN_DIST_ROAD_UNITS * 0.75 + 4;
+  const FILAMENT_SAFE_MAX_DIST_PX = Math.max(
+    FILAMENT_SAFE_MIN_DIST_PX,
+    FILAMENT_MAX_DIST_ROAD_UNITS * 0.75 - 5,
+  );
   // [R47-A / R49-2 / R51-1 / R54-2 / Q9 / Batch4] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
   // synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A/3B + BATCH4B1/4B2/4A1 (60 cards).
   const DEFAULT_CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
@@ -1988,9 +2045,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (hasCard(appliedCardIds, 'chassis-choke-bore-sabot')) {
       fireRate *= CHOKE_BORE_FR_MULT;
     }
-    // [R30-2] #55 shoulder-autocannon applies 0.94x main turret fire rate (a17258d)
+    // [R30-2 / R86-1] #55 shoulder-autocannon applies dynamic SSOT main turret fire rate (live 0.94x)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
-      fireRate *= 0.94;
+      fireRate *= SHOULDER_AUTOCANNON_FR_MULT;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
@@ -2062,9 +2119,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (hasCard(appliedCardIds, 'chassis-overheat-blast')) {
       heatPerShot *= 1.04;
     }
-    // [R30-2] #55 shoulder-autocannon applies 1.08x main turret heat per shot (546bbb8)
+    // [R30-2 / R86-1] #55 shoulder-autocannon applies dynamic SSOT main turret heat per shot (live 1.08x)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
-      heatPerShot *= 1.08;
+      heatPerShot *= SHOULDER_AUTOCANNON_HEAT_MULT;
     }
     // [B2A-1] #37 scorch-fuel-air applies permanent shot heat multiplier (live SSOT: 1.08x on main@c9199c9)
     if (hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')) {
@@ -2927,6 +2984,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     turretId: string,
     appliedCardIds: readonly string[],
     inRedline = false,
+    shotsFired?: number,
   ): number {
     // [R80-1 / R79-1] Delayed mortar (cinderlob) hardcodes pierceLeft = 0 (1 total hit) in src/sim/engine.ts:7582,7664,
     // ignoring #08/#32/#01 specPierce and #22/#33 extraPierce.
@@ -2938,10 +2996,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const hasTrifurcate = hasCard(appliedCardIds, 'ballistics-trifurcate-prism');
     const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
-    // [R30-4 / R49-3 / R59-1 / R64-3 / R79-1 / R80-1] Exact parity with src/sim/turretAdapter.ts:255
-    // (specPierce = stats.pierce - 1) and src/sim/engine.ts:7782-7799, 7877-7892:
+    // [R30-4 / R49-3 / R59-1 / R64-3 / R79-1 / R80-1 / R83-5] Exact parity with src/sim/turretAdapter.ts:255
+    // (specPierce = stats.pierce - 1), src/sim/cardsExpansion.ts:3765-3770 (ashrain rapid_stream grants #22
+    // +1 pierce ONLY on even shotsFired: `(Math.trunc(shotsFired) & 1) === 0`), and src/sim/engine.ts:7782-7799:
     // permanent specPierce modifiers (#08/#32/#01), then #33 cappedBase vs terminalMaxStartingPierceLeft
-    // plus non-#33 per-shot extraPierce (#22 in Redline +1), converted to total hits (pierceLeft + 1).
+    // plus non-#33 per-shot extraPierce, converted to total hits (pierceLeft + 1).
     const baseSpecPierce =
       turretId === 'ashrain' || turretId === 'mawbore'
         ? 1
@@ -2955,7 +3014,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         (hasChokeBore ? CHOKE_BORE_PIERCE_BONUS : 0) -
         (hasTrifurcate ? 1 : 0),
     );
-    const redlinePierceBonus = hasRedlineGov && inRedline ? 1 : 0;
+    const hasValidShotsFired =
+      typeof shotsFired === 'number' && Number.isFinite(shotsFired) && shotsFired >= 0;
+    const redlinePierceBonus =
+      hasRedlineGov &&
+      inRedline &&
+      (turretId !== 'ashrain' || (hasValidShotsFired && (Math.trunc(shotsFired) & 1) === 0))
+        ? 1
+        : 0;
     const termDelta = hasTerminalExecution ? TERMINAL_INITIAL_PIERCE_DELTA : 0;
     const extraPierce = termDelta + redlinePierceBonus;
     const pierceLeft = hasTerminalExecution
@@ -2976,6 +3042,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
     inRedline = false,
+    shotsFired?: number,
   ): BotAimDecision {
     const isLance = turretId === 'ashlance';
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -2998,7 +3065,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
       }
     }
-    const maxHitsPerRay = computePiercingRayCap(turretId, appliedCardIds, inRedline);
+    const hasValidShotsFired =
+      typeof shotsFired === 'number' && Number.isFinite(shotsFired) && shotsFired >= 0;
+    const maxHitsPerRay = computePiercingRayCap(turretId, appliedCardIds, inRedline, shotsFired);
+    // [R83-5] When ashrain+#22 shot parity is unknown (e.g. live Chrome without shotsFired),
+    // discount the even-only bonus hit to its 50% expected value instead of assuming 100% pierce.
+    const hasHalfChanceRedlineExtraHit =
+      turretId === 'ashrain' && hasRedlineGov && inRedline && !hasValidShotsFired;
     const fanHalfAngleRad = (11.5 * Math.PI) / 180;
     const fanCos = Math.cos(fanHalfAngleRad);
     const fanSin = Math.sin(fanHalfAngleRad);
@@ -3023,7 +3096,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       aligned.sort((x, y) => x.along - y.along);
 
       let rayScore = 0;
-      const maxHits = Math.min(maxHitsPerRay, aligned.length);
+      const maxHits = Math.min(
+        maxHitsPerRay + (hasHalfChanceRedlineExtraHit ? 1 : 0),
+        aligned.length,
+      );
       for (let k = 0; k < maxHits; k += 1) {
         const b = aligned[k]!.asher;
         const rampMult = isLance
@@ -3128,7 +3204,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             w += aligned.length > maxHitsPerRay ? 1.4 : 0.45;
           }
         }
-        rayScore += w;
+        rayScore += hasHalfChanceRedlineExtraHit && k === maxHitsPerRay ? w * 0.5 : w;
         // [R29-D1-3] Shielded slag-aegis (shieldBlocksPierce) intercepts linear piercing rays
         if (blocksLinePierce(b)) {
           break;
@@ -3407,6 +3483,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
     inRedline: boolean,
+    shotsFired?: number,
   ): boolean {
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
     const hasChargeCapacitor = hasCard(appliedCardIds, 'chassis-charge-capacitor');
@@ -3451,7 +3528,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         hasFarSniperTarget = true;
       }
     }
-    const maxHitsPerRay = computePiercingRayCap('ashrain', appliedCardIds, inRedline);
+    const maxHitsPerRay = computePiercingRayCap('ashrain', appliedCardIds, inRedline, shotsFired);
     if (maxHitsPerRay < 2) {
       return false;
     }
@@ -3543,7 +3620,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       const perp = Math.abs(vx * dy - vy * dx);
       const safeRadius = Number.isFinite(b.radius) ? clamp(b.radius, 0, 200) : 16;
-      const hitCorridor = turretId === 'tidereel' ? 28 : safeRadius + 12;
+      // [R84-4] Align tidereel outbound blade corridor with live engine.ts:7789-7792 (bladeRadius + target.radius)
+      const hitCorridor =
+        turretId === 'tidereel' ? FILAMENT_CORRIDOR_BASE_PX + safeRadius : safeRadius + 12;
       if (perp <= hitCorridor && along < bestAlong) {
         bestAlong = along;
         bestHit = b;
@@ -3662,7 +3741,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
     }
 
-    const expiryTicks = turretId === 'cinderlob' ? 105 : 86;
+    const filamentWindowTicks = Math.max(1, Math.round(FILAMENT_WINDOW_SEC * 60));
+    const expiryTicks =
+      filamentWindowTicks +
+      (turretId === 'cinderlob'
+        ? Math.round(resolveCinderlobFuseSec(appliedCardIds) * 60) + 3
+        : 14);
     const idleWithinWindow =
       typeof idleTicksSinceShot !== 'number' ||
       !Number.isFinite(idleTicksSinceShot) ||
@@ -3941,11 +4025,29 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'ashlance':
         baseDecision = decidePiercingRayAim(turretId, engageable, appliedCardIds, Boolean(inRedline));
         break;
-      case 'ashrain':
-        baseDecision = shouldUseAshrainPiercingRayAim(engageable, appliedCardIds, Boolean(inRedline))
-          ? decidePiercingRayAim(turretId, engageable, appliedCardIds, Boolean(inRedline))
+      case 'ashrain': {
+        const knownShotsFired =
+          controller !== undefined &&
+          Number.isFinite(controller.lastShotsFired) &&
+          controller.lastShotsFired >= 0
+            ? Math.trunc(controller.lastShotsFired)
+            : undefined;
+        baseDecision = shouldUseAshrainPiercingRayAim(
+          engageable,
+          appliedCardIds,
+          Boolean(inRedline),
+          knownShotsFired,
+        )
+          ? decidePiercingRayAim(
+              turretId,
+              engageable,
+              appliedCardIds,
+              Boolean(inRedline),
+              knownShotsFired,
+            )
           : decideAshrainAim(engageable, appliedCardIds);
         break;
+      }
       default:
         baseDecision = decideAshrainAim(engageable, appliedCardIds);
         break;
@@ -7523,17 +7625,62 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           ? 22
           : 0;
 
-    switch (id) {
-      case 'chassis-kill-vent': {
-        const base =
-          turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 94 : 86;
-        // [R28-D1.4 / R35-6 / R44-2 / R46-6] Monotonic worst-conflict penalty across cold-bore (-45) and symmetric ashlance #30 guard (34)
-        const coldScore = ownsColdBore ? base - 45 : base;
-        if (turretId === 'ashlance' && ownsVacuumSlipstream) {
-          return Math.min(34, coldScore);
+    // [R86-1] Bidirectional #58 / discrete-heat-block Redline singularity guard:
+    // evaluate real T1 Redline resume ceiling (`computeSafeCeiling(T1) - tier1BaseMargin`) with live SSOT
+    // maxHeat (100 + 2*coolingFins, scaled by THERMAL_SINK_MAX_HEAT_MULT when #58 is present). Any rule card
+    // that shrinks maxHeat or raises shot heat/cap pressure enough to drive T1 Redline ceiling < 0.70
+    // (e.g. cinderlob #58 <-> #55/#37) is capped strictly below 40 so tunings & non-singularity cards win.
+    const estimateCandidateMaxHeat = (cards: readonly string[]): number => {
+      const baseMaxHeat = 100 + countCard(cards, 'tuning-cooling-fins') * 2;
+      return hasCard(cards, 'chassis-thermal-sink-tower')
+        ? baseMaxHeat * THERMAL_SINK_MAX_HEAT_MULT
+        : baseMaxHeat;
+    };
+    const computeCandidateT1RedlineCeiling = (cards: readonly string[]): number => {
+      const candMaxHeat = estimateCandidateMaxHeat(cards);
+      const candSafeCeiling = computeSafeCeiling(
+        turretId,
+        1,
+        candMaxHeat,
+        cards,
+        100,
+        100,
+        false,
+        0,
+        0,
+        0.72,
+        1.0,
+      );
+      const tier1BaseMargin = hasCard(cards, 'chassis-redline-governor') ? 0.006 : 0.016;
+      return candSafeCeiling - tier1BaseMargin;
+    };
+    const ownedT1RedlineCeiling = computeCandidateT1RedlineCeiling(owned);
+    const candT1RedlineCeiling = computeCandidateT1RedlineCeiling(owned.concat(id));
+    const triggersRedlineSingularity =
+      !ownsCryoInversion &&
+      id !== 'chassis-cryo-inversion-core' &&
+      candT1RedlineCeiling < 0.7 - 1e-9 &&
+      candT1RedlineCeiling < ownedT1RedlineCeiling - 1e-6;
+
+    const rawRuleScore = ((): number => {
+      switch (id) {
+        case 'chassis-kill-vent': {
+          // [R83-5] Commit 6H calibration: slow-cadence cinderlob (1.16/s, 8.4s overheat lock) pays a steep
+          // permanent 0.66x passive-cool tax during low-kill / solo-Boss phases; keep in 42..52 (48) so core
+          // damage/cooling/cadence tunings outrank it while fast-cadence turrets retain 94 / 86.
+          const base =
+            turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel'
+              ? 94
+              : turretId === 'cinderlob'
+                ? 48
+                : 86;
+          // [R28-D1.4 / R35-6 / R44-2 / R46-6] Monotonic worst-conflict penalty across cold-bore (-45) and symmetric ashlance #30 guard (34)
+          const coldScore = ownsColdBore ? Math.max(8, base - 45) : base;
+          if (turretId === 'ashlance' && ownsVacuumSlipstream) {
+            return Math.min(34, coldScore);
+          }
+          return coldScore;
         }
-        return coldScore;
-      }
       case 'ballistics-trifurcate-prism': {
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
         return ownsSniperHorizon ? base - 25 : base;
@@ -7630,9 +7777,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // [R46-C / R47-D] Turret exclusions & #22 redline-governor conflict return 5 via CARD_EXCLUDED_TURRETS / CARD_CONFLICTS above
         return ownsKillVent ? 2 : 8;
       // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3 / R47-D)
-      case 'chassis-redline-governor':
-        // [R51-2] Q5 Redline cruise (+1 pierce/+15% blast, +4% shred, 0.88x redline heat, 0.70x sub-Redline, ashrain halved);
+      case 'chassis-redline-governor': {
+        // [R51-2 / R86-1] Q5 Redline cruise (+1 pierce/+15% blast, +4% shred, 0.88x redline heat, 0.70x sub-Redline, ashrain halved);
         // #07 cold-bore conflict & turret exclusions return 5 above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
+        // #532 R58-SYS-2 synergy: full #54 shield cancels #22 90% forced lock and resets heat to 55% on fast turrets.
         if (ownsQuench) {
           return 18;
         }
@@ -7642,7 +7790,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (turretId === 'ashlance' && ownsVacuumSlipstream) {
           return 34;
         }
-        return turretId === 'ashrain' ? 78 : 86;
+        const baseGov = turretId === 'ashrain' ? 78 : 86;
+        const shieldSynergy =
+          ownsThermalShieldCapacitor &&
+          (turretId === 'ashrain' || turretId === 'ashlance' || turretId === 'tidereel')
+            ? 6
+            : 0;
+        return baseGov + shieldSynergy;
+      }
       case 'chassis-gearshift-surge':
         return 78;
       case 'ballistics-skewer-rupture':
@@ -7693,7 +7848,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return base - directTaxPenalty;
       }
       case 'ballistics-scorch-fuel-air':
-        // [R34-1E / R44-3] Non-cinderlob turrets only unlock #37 via #36 (30t pause) or #57 (passive stakes without aim telemetry)
+        // [R34-1E / R44-3 / R86-1] Non-cinderlob turrets only unlock #37 via #36 (30t pause) or #57 (passive stakes without aim telemetry)
         return turretId === 'cinderlob' ? 88 : 12;
       case 'ballistics-pain-shackle':
         // [b8aa912 / R42-3 / R44-2 / R47-D] Turret exclusions enforced via CARD_EXCLUDED_TURRETS above; avoid stacking 1.12x heat onto #30 on ashlance
@@ -7902,15 +8057,22 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       case 'survival-thermal-shield-capacitor': {
         // Hard conflicts (#04/#16/#24/#26/#49/#50/#51/#59) enforced via CARD_CONFLICTS above; 30 tide-start shield + periodic recharge, 0.82x cooling
+        // [R86-1 / #532 R58-SYS-2] Moderate synergy bonus on fast turrets eligible for #22 redline-governor (full shield cancels 90% lock -> 55% heat)
         let score = hpRatio < 0.75 ? 78 : 66;
         if (turretId === 'ashrain' || turretId === 'ashlance') score += 4;
+        if (
+          ownsRedlineGov &&
+          (turretId === 'ashrain' || turretId === 'ashlance' || turretId === 'tidereel')
+        ) {
+          score += 10;
+        }
         if (ownsGearshiftSurge || ownsTrenchBaffle || hasCard(owned, 'survival-ablative-plates')) {
           score += 4;
         }
         if (ownsKillVent) score -= 14;
         if (ownsKilnDraftBellows) score -= 16;
         if (ownsColdBore) score -= 12;
-        return Math.max(20, score);
+        return Math.max(20, Math.min(92, score));
       }
       case 'chassis-thermal-sink-tower': {
         // Hard conflicts (#26/#04) enforced via CARD_CONFLICTS above; -15% maxHeat, deploys sink tower at >=72% heat (+1.2/+0.6 cool/s + burn aura)
@@ -8041,7 +8203,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       default:
         return 50;
-    }
+      }
+    })();
+    return triggersRedlineSingularity ? Math.min(rawRuleScore, 26) : rawRuleScore;
   }
 
   function selectUpgradeChoiceIndex(
@@ -8153,6 +8317,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       volatileAshfallSpeedMult: VOLATILE_ASHFALL_SPEED_MULT,
       stormPylonSpitterRangeBonusRoadUnits: STORM_PYLON_SPITTER_RANGE_BONUS_ROAD_UNITS,
       cinderlobBlastRadius: CINDERLOB_BLAST_RADIUS,
+      shoulderAutocannonFireRateMult: SHOULDER_AUTOCANNON_FR_MULT,
+      shoulderAutocannonHeatMult: SHOULDER_AUTOCANNON_HEAT_MULT,
+      thermalSinkMaxHeatMultiplier: THERMAL_SINK_MAX_HEAT_MULT,
+      filamentMinDistRoadUnits: FILAMENT_MIN_DIST_ROAD_UNITS,
+      filamentMaxDistRoadUnits: FILAMENT_MAX_DIST_ROAD_UNITS,
+      filamentWindowSec: FILAMENT_WINDOW_SEC,
+      filamentCorridorBasePx: FILAMENT_CORRIDOR_BASE_PX,
       turretBaseHeatPerShot: BASE_HEAT_PER_SHOT,
       turretBaseFireRate: BASE_FIRE_RATE,
       turretBaseCoolRate: BASE_COOL_RATE,
