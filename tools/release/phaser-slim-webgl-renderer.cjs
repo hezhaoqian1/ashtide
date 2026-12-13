@@ -1181,7 +1181,10 @@ var WebGLRenderer = new Class({
             return this.createTexture2D(0, minFilter, magFilter, wrapping, wrapping, gl.RGBA, srcCanvas, width, height, true, false, flipY);
         }
 
-        dstTexture.update(srcCanvas, width, height, flipY, wrapping, wrapping, minFilter, magFilter, dstTexture.format);
+        if (width > 0 && height > 0)
+        {
+            dstTexture.update(srcCanvas, width, height, flipY, wrapping, wrapping, minFilter, magFilter, dstTexture.format);
+        }
 
         return dstTexture;
     },
