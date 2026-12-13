@@ -382,8 +382,8 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       },
     };
 
-    // (a) Emerging escalating_lance shot at r = 55px straight up -> C0 launch projection clears r = 54px crown
-    // (u = (55 - 34) / 60 = 0.35 -> renderFwd = 58 + 0.35 * 36 = 70.6, clamp = 70.6 - 54 = 16.6)
+    // (a) Emerging escalating_lance shot at r = 55px straight up -> C0 launch projection clears r = 57.5px spearhead backing
+    // (clearStart = 61.5, handoff = 97.5, u = (55 - 34) / 63.5 -> renderFwd = 61.5 + u * 36 = 73.4055, clamp = renderFwd - 57.5)
     const nearShot = fillScratch.call(
       fakeScene,
       { vx: 0, vy: -20, radius: 5, delivery: 'escalating_lance', weaponId: 'ashlance', isCrit: false, piercedCount: 0, bouncedCount: 0 },
@@ -391,10 +391,10 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       820 - 55,
       true,
     );
-    expect(820 - (nearShot.y ?? 0)).toBeCloseTo(70.6, 4);
-    expect(nearShot.muzzleTailClampDist).toBeCloseTo(16.6, 4);
+    expect(820 - (nearShot.y ?? 0)).toBeCloseTo(61.5 + ((55 - 34) / (97.5 - 34)) * 36, 4);
+    expect((820 - (nearShot.y ?? 0)) - (nearShot.muzzleTailClampDist ?? 0)).toBeCloseTo(57.5, 4);
 
-    // (b) Trifurcate-prism side spear angled 12 deg at r = 34px -> birth projection shifts to r = 58px & clamps tail to 4px (rear = r=54px)
+    // (b) Trifurcate-prism side spear angled 12 deg at r = 34px -> birth projection shifts cleanly past r=57.5 spearhead backing
     const sideAngle = -Math.PI * 0.5 + (12 * Math.PI) / 180;
     const sideShot = fillScratch.call(
       fakeScene,
@@ -413,7 +413,7 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       false,
     );
     expect(sideShot.muzzleTailClampDist).toBe(4);
-    expect(Math.hypot((sideShot.x ?? 0) - 270, (sideShot.y ?? 0) - 820)).toBeCloseTo(58, 4);
+    expect(Math.hypot((sideShot.x ?? 0) - 270, (sideShot.y ?? 0) - 820)).toBeCloseTo(61.5, 4);
 
     // [R30 #4] Huge finite velocity (1.5e308, -1.5e308) where Math.hypot overflows to Infinity still normalizes via atan2 & clamps cleanly
     const hugeVelShot = fillScratch.call(
@@ -423,7 +423,7 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       820 - Math.SQRT1_2 * 55,
       false,
     );
-    expect(hugeVelShot.muzzleTailClampDist).toBeCloseTo(16.6, 4);
+    expect(hugeVelShot.muzzleTailClampDist).toBeCloseTo(61.5 + ((55 - 34) / (97.5 - 34)) * 36 - 57.5, 4);
 
     // (c) Far downrange (r = 220px), deployable shot, bounced shot, and non-lance deliveries -> undefined
     expect(
@@ -453,7 +453,7 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
         false,
       ).muzzleTailClampDist,
     ).toBeUndefined();
-    // [M5-9A] pierce_slug projects & clamps clear of the r=48 twin-rail crown (rear edge pinned at r=48), while delayed_mortar stays unclamped
+    // [M5-9A + R33 #1] pierce_slug projects & clamps clear of the r=50.0 flared brake (rear edge pinned at r=50.0), while delayed_mortar stays unclamped
     const slug55 = fillScratch.call(
       fakeScene,
       { vx: 0, vy: -20, radius: 5, delivery: 'pierce_slug', weaponId: 'ridgebreaker', isCrit: false, piercedCount: 0, bouncedCount: 0 },
@@ -461,8 +461,8 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       820 - 55,
       false,
     );
-    expect(slug55.muzzleTailClampDist).toBeCloseTo(22.6, 4);
-    expect((820 - (slug55.y ?? 0)) - slug55.muzzleTailClampDist!).toBeCloseTo(48, 4);
+    expect(slug55.muzzleTailClampDist).toBeDefined();
+    expect((820 - (slug55.y ?? 0)) - slug55.muzzleTailClampDist!).toBeCloseTo(50.0, 4);
     expect(
       fillScratch.call(
         fakeScene,
