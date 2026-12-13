@@ -6604,12 +6604,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           effect.maxOverheatCancelsPerTide >= 2 &&
           effect.maxBarrierRegenPerTide !== undefined &&
           isFiniteNum(effect.maxBarrierRegenPerTide) &&
+          isFiniteNum(effect.shieldCap) &&
           isFiniteNum(effect.cancelOverheatThreshold) &&
-          effect.maxBarrierRegenPerTide < effect.cancelOverheatThreshold - 1e-9
+          effect.shieldCap + effect.maxBarrierRegenPerTide <
+            effect.maxOverheatCancelsPerTide * effect.cancelOverheatThreshold - 1e-9
         ) {
-          // [Commit 6E / R50-7] Full-barrier consume leaves 0 barrier; if maxBarrierRegenPerTide < cancelOverheatThreshold, cancel #2 is mathematically unreachable
+          // [Commit 6E / R50-7 -> Commit 6H / #481 Sync] Live threshold-only buyout preserves excess barrier (available - threshold);
+          // flag when full-cap + full-tide regen still cannot reach maxOverheatCancelsPerTide * cancelOverheatThreshold
           warnings.push(
-            `${cardContext}[thermal_shield_capacitor]: maxOverheatCancelsPerTide=${effect.maxOverheatCancelsPerTide} is unreachable under full-barrier consume (0 + maxBarrierRegenPerTide ${effect.maxBarrierRegenPerTide} < cancelOverheatThreshold ${effect.cancelOverheatThreshold})`,
+            `${cardContext}[thermal_shield_capacitor]: maxOverheatCancelsPerTide=${effect.maxOverheatCancelsPerTide} is unreachable under threshold-only spend (shieldCap ${effect.shieldCap} + maxBarrierRegenPerTide ${effect.maxBarrierRegenPerTide} < ${effect.maxOverheatCancelsPerTide} * ${effect.cancelOverheatThreshold})`,
           );
         }
         if (!isNonEmptyString(cardPolicy.exclusiveGroup)) {
@@ -6835,6 +6838,25 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             `${cardContext}[kiln_draft_bellows_tide]: must NOT be in BURN_SOURCE_EFFECT_KINDS (wind burn does not spawn ground burn zones for #37)`,
           );
         }
+        // [Commit 6H / R55-4] Flat wind-burn payload vs single-pellet base/far damage ratio monitor
+        if (isFiniteNum(effect.burnDps) && effect.burnDps > 0 && isFiniteNum(effect.burnDurationSec) && effect.burnDurationSec > 0) {
+          const totalFlatBurn = effect.burnDps * effect.burnDurationSec;
+          const highRatioTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (excludedSet.has(t.id) || !isFiniteNum(t.stats.damage) || t.stats.damage <= 0) continue;
+            const farMult = isFiniteNum(t.stats.farRangeDamageMult) && t.stats.farRangeDamageMult > 0 ? t.stats.farRangeDamageMult : 1;
+            const minSingleHitDmg = t.stats.damage * Math.min(1, farMult);
+            const ratio = totalFlatBurn / minSingleHitDmg;
+            if (ratio > 5.0 + 1e-9) {
+              highRatioTurrets.push(`${t.id}(${ratio.toFixed(1)}x)`);
+            }
+          }
+          if (highRatioTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[kiln_draft_bellows_tide]: flat burn payload (${totalFlatBurn.toFixed(0)} dmg) exceeds 5.0x single-pellet hit damage on [${highRatioTurrets.join(', ')}]`,
+            );
+          }
+        }
         return { hasDownside: validHeat && validSpeed };
       }
 
@@ -6987,7 +7009,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 `${cardContext}[twin_beam_filament]: eligible turret "${t.id}" Tier-1 shot period (${(1 / t.stats.fireRate).toFixed(2)}s) exceeds windowSec (${effect.windowSec}s)`,
               );
             } else {
-              // [Commit 6G / R53-3] Monitor Tier-0 throttle cadence reachability (e.g. cinderlob 1/(1.16*0.60)=1.44s > 1.20s)
+              // [Commit 6G / R53-3] Monitor Tier-0 throttle cadence reachability (e.g. cinderlob 1/(1.16*0.65)=1.33s > 1.20s)
               const tier0Fr = t.stats.fireRate * THROTTLE_TIERS[0].fireRateMult;
               if (tier0Fr > 0 && 1 / tier0Fr > effect.windowSec + 1e-9) {
                 warnings.push(
@@ -8031,6 +8053,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             readonly frMult: number;
             readonly heatMult: number;
             readonly coolMult: number;
+            readonly maxHeatMult: number;
             readonly lockCutMult: number;
             readonly conditional: boolean;
           }
@@ -8040,6 +8063,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             let frMult = 1;
             let heatMult = 1;
             let coolMult = 1;
+            let maxHeatMult = 1;
             let condFrMult = 1;
             let condHeatMult = 1;
             let condCoolMult = 1;
@@ -8057,6 +8081,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               ) {
                 const hm = Number(rec.heatPerShotMultiplier);
                 if (isFiniteNum(hm) && hm > 1 + 1e-9) heatMult *= hm;
+              } else if (k === 'thermal_sink_tower_deploy') {
+                // [Commit 6H / R56-5B] Include #58 maxHeatMultiplier (<1) in #24 60Hz overheat-cycle scaling
+                const mhm = Number(rec.maxHeatMultiplier);
+                if (isFiniteNum(mhm) && mhm > 0 && mhm < 1 - 1e-9) maxHeatMult *= mhm;
               } else if (k === 'pain_shackle_link') {
                 const hm = Number(rec.activeHeatMultiplier);
                 if (isFiniteNum(hm) && hm > 1 + 1e-9) heatMult *= hm;
@@ -8105,7 +8133,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               }
             }
             const partnerExcl = new Set<string>(partner.draftPolicy.excludedTurrets ?? []);
-            if (heatMult > 1 + 1e-9 || coolMult < 1 - 1e-9) {
+            if (heatMult > 1 + 1e-9 || coolMult < 1 - 1e-9 || maxHeatMult < 1 - 1e-9) {
               taxPartners.push({
                 id: partner.id,
                 label: partner.id,
@@ -8113,6 +8141,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 frMult,
                 heatMult,
                 coolMult,
+                maxHeatMult,
                 lockCutMult: 1,
                 conditional: false,
               });
@@ -8125,6 +8154,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 frMult: frMult * condFrMult,
                 heatMult: heatMult * condHeatMult,
                 coolMult: condCoolMult,
+                maxHeatMult,
                 lockCutMult: condLockCutMult,
                 conditional: true,
               });
@@ -8152,23 +8182,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const tCondErrPartners: string[] = [];
             for (const pt of taxPartners) {
               if (pt.excl.has(t.id)) continue;
+              const effMaxHeat = HEAT_MAX * pt.maxHeatMult;
               const sh = t.stats.heatPerShot * pt.heatMult * THROTTLE_TIERS[3].heatPerShotMult;
               const iv = 1 / (t.stats.fireRate * pt.frMult * THROTTLE_TIERS[3].fireRateMult);
               const coolPerTick = t.stats.coolPerSec * pt.coolMult * dt;
-              let h = HEAT_MAX * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
+              let h = effMaxHeat * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
               let cd = iv;
               let spent = 0;
               let ticks = 0;
-              while (h < HEAT_MAX - 1e-9 && ticks < 60 * 60) {
+              while (h < effMaxHeat - 1e-9 && ticks < 60 * 60) {
                 if (cd > 0) cd -= dt;
                 let s = 0;
-                while (cd <= 1e-9 && h < HEAT_MAX - 1e-9 && s < 8) {
+                while (cd <= 1e-9 && h < effMaxHeat - 1e-9 && s < 8) {
                   h += sh;
                   spent += sh;
                   cd += iv;
                   s += 1;
                 }
-                if (h < HEAT_MAX - 1e-9 && coolPerTick > 0) {
+                if (h < effMaxHeat - 1e-9 && coolPerTick > 0) {
                   h = Math.max(0, h - coolPerTick);
                 }
                 ticks += 1;
@@ -8885,8 +8916,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
 
-      // [Commit 6E / R50-4] Cross-card #60 gravity_barricade_rig + #34 rail_corridor_protocol_tide geometric mutual-downside erasure monitor
+      // [Commit 6E / R50-4 -> Commit 6H / #481 Sync] Cross-card #60 gravity_barricade_rig + #34 rail_corridor_protocol_tide geometric monitor
+      // Live src/sim/cardsExpansion.ts:10975 funnels outer wings (<= 160+(rad+10) / >= 380-(rad+10)) directly into barricades;
+      // warn only when #34 rails (incl. halfJitterPx) spill inside the inner center chute.
       if (eff.kind === 'gravity_barricade_rig') {
+        const rawBarricadeRadius = Number(eff.barricadeRadiusPx);
+        const barricadeRadius = isFiniteNum(rawBarricadeRadius) && rawBarricadeRadius > 0 ? rawBarricadeRadius : 18;
+        const leftWingEdge = 160 + barricadeRadius + 10;
+        const rightWingEdge = 380 - (barricadeRadius + 10);
         for (const other of allCardsWithEffects) {
           if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
           const railEff = other.effects.find(
@@ -8895,9 +8932,67 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (railEff !== undefined) {
             const leftX = Number(railEff.leftRailX);
             const rightX = Number(railEff.rightRailX);
-            if (isFiniteNum(leftX) && isFiniteNum(rightX) && leftX >= 160 - 1e-9 && rightX <= 380 + 1e-9) {
+            const rawJitter = Number(railEff.halfJitterPx);
+            const halfJitter = isFiniteNum(rawJitter) && rawJitter > 0 ? rawJitter : 0;
+            if (isFiniteNum(leftX) && isFiniteNum(rightX) && (leftX + halfJitter > leftWingEdge + 1e-9 || rightX - halfJitter < rightWingEdge - 1e-9)) {
               warnings.push(
-                `cross-card gravity-barricade+rail-corridor: ${expCard.id} + ${other.id} pulls both rails inward toward centerX=270, nullifying barricade chew and #34 mutual-DR`,
+                `cross-card gravity-barricade+rail-corridor: ${expCard.id} + ${other.id} places rails inside inner center chute (${leftWingEdge.toFixed(0)}..${rightWingEdge.toFixed(0)}), pulling enemies toward centerX=270 and nullifying barricade chew / #34 mutual-DR`,
+              );
+            }
+          }
+        }
+      }
+
+      // [Commit 6H / R56-5A] Cross-card #08 charge_release_cadence + #58 thermal_sink_tower_deploy (maxHeatMultiplier < 1) Redline singularity monitor
+      if (eff.kind === 'thermal_sink_tower_deploy' && isFiniteNum(eff.maxHeatMultiplier) && eff.maxHeatMultiplier > 0 && eff.maxHeatMultiplier < 1 - 1e-9) {
+        const effMaxHeat = HEAT_MAX * eff.maxHeatMultiplier;
+        const redlineMinPct = REDLINE_MIN_RATIO * 100;
+        const redlineWidthPct = (REDLINE_MAX_RATIO - REDLINE_MIN_RATIO) * 100;
+        for (const other of allCardsWithEffects) {
+          if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
+          const chargeEff = other.effects.find(
+            (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'charge_release_cadence',
+          ) as Record<string, unknown> | undefined;
+          if (chargeEff === undefined) continue;
+          const frMult = Number(chargeEff.fireRateMultiplier);
+          const heatMult = Number(chargeEff.heatPerShotMultiplier);
+          if (!isFiniteNum(frMult) || frMult <= 0 || !isFiniteNum(heatMult) || heatMult <= 0) continue;
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          const revivedTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (expExcl.has(t.id) || otherExcl.has(t.id)) continue;
+            if (!isFiniteNum(t.stats.fireRate) || t.stats.fireRate <= 0 || !isFiniteNum(t.stats.heatPerShot) || t.stats.heatPerShot <= 0 || !isFiniteNum(t.stats.coolPerSec) || t.stats.coolPerSec <= 0) {
+              continue;
+            }
+            const chargedHeat = t.stats.heatPerShot * heatMult;
+            const chargedFr = t.stats.fireRate * frMult;
+            const t1SafePct = ((0.96 * effMaxHeat - chargedHeat) / effMaxHeat) * 100;
+            const t0ReloadSec = 1 / (chargedFr * THROTTLE_TIERS[0].fireRateMult);
+            const t0NetPct = ((chargedHeat * THROTTLE_TIERS[0].heatPerShotMult - t.stats.coolPerSec * t0ReloadSec) / effMaxHeat) * 100;
+            if (t1SafePct < redlineMinPct - 1e-9 && t0NetPct < -redlineWidthPct - 1e-9) {
+              revivedTurrets.push(`${t.id}(T1safe=${t1SafePct.toFixed(1)}%<${redlineMinPct.toFixed(0)}%, T0net=${t0NetPct.toFixed(1)}%<-${redlineWidthPct.toFixed(0)}%)`);
+            }
+          }
+          if (revivedTurrets.length > 0) {
+            warnings.push(
+              `cross-card charge+max-heat: ${other.id} + ${expCard.id} (maxHeat=${effMaxHeat.toFixed(0)}) revives discrete heat-chunk Redline singularity on [${revivedTurrets.join(', ')}]`,
+            );
+          }
+        }
+      }
+
+      // [Commit 6H / R55-4] Cross-card #27 kiln_draft_bellows_tide (+critMultiplierBonus) + #39 cluster_cinderlets_on_crit (critMultiplierCap) nullification monitor
+      if (eff.kind === 'kiln_draft_bellows_tide' && isFiniteNum(eff.critMultiplierBonus) && eff.critMultiplierBonus > 0) {
+        for (const other of allCardsWithEffects) {
+          if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
+          const cindEff = other.effects.find(
+            (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'cluster_cinderlets_on_crit',
+          ) as Record<string, unknown> | undefined;
+          if (cindEff !== undefined) {
+            const cap = Number(cindEff.maxCritMultiplierCap);
+            if (isFiniteNum(cap) && cap > 0 && cap <= 1.5 + 1e-9) {
+              warnings.push(
+                `cross-card kiln-draft+cinderlets: ${expCard.id} (+${eff.critMultiplierBonus.toFixed(2)} critMult) is co-draftable with ${other.id} (maxCritMultiplierCap=${cap.toFixed(2)}x silently swallows kiln-draft crit multiplier bonus)`,
               );
             }
           }

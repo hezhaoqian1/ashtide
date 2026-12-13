@@ -6,6 +6,7 @@ import {
   hasFastFillTriangle,
 } from './canvas2dFallback';
 import { clamp, clamp01 } from './config';
+import { tryFillConvexPolyFanFastBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 import type { GraphicsLike } from './turretVisuals';
 
 /** Pulse frequency for active aim-preview highlights (strictly <= 1.6 Hz per WCAG 2.1 SC 2.3.1). */
@@ -236,6 +237,7 @@ const clipPolyX0 = new Float64Array(12);
 const clipPolyY0 = new Float64Array(12);
 const clipPolyX1 = new Float64Array(12);
 const clipPolyY1 = new Float64Array(12);
+const clipPolyXY = new Float64Array(24);
 
 function setLazyFillStyle(color: number, alpha: number): void {
   pendingStyleColor = color;
@@ -364,8 +366,10 @@ function fillQuad(
     }
     flushLazyFillStyle(g);
     if (hasFastFillTriangle(g)) {
-      g.fillTriangle(x0, y0, x1, y1, x2, y2);
-      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+      if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+        g.fillTriangle(x0, y0, x1, y1, x2, y2);
+        g.fillTriangle(x0, y0, x2, y2, x3, y3);
+      }
     } else {
       clipPolyX0[0] = x0;
       clipPolyY0[0] = y0;
@@ -458,6 +462,21 @@ function fillQuad(
   }
   const ax = curX[0]!;
   const ay = curY[0]!;
+  if (
+    count === 4 &&
+    tryFillQuadFastBatch(g, ax, ay, curX[1]!, curY[1]!, curX[2]!, curY[2]!, curX[3]!, curY[3]!)
+  ) {
+    return;
+  }
+  if (count !== 4 && count <= 12) {
+    for (let i = 0; i < count; i += 1) {
+      clipPolyXY[i * 2] = curX[i]!;
+      clipPolyXY[i * 2 + 1] = curY[i]!;
+    }
+    if (tryFillConvexPolyFanFastBatch(g, clipPolyXY, count)) {
+      return;
+    }
+  }
   for (let i = 1; i + 1 < count; i += 1) {
     g.fillTriangle(ax, ay, curX[i]!, curY[i]!, curX[i + 1]!, curY[i + 1]!);
   }

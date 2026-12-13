@@ -10945,6 +10945,7 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
       a.isBoss ||
       a.tidebringerId !== undefined ||
       !isAsherEngageable(a, state.tick) ||
+      !(a.vy > 0) ||
       (a.stunTicksLeft ?? 0) > 0
     ) {
       continue;

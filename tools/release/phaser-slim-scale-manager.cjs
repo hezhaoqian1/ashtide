@@ -94,6 +94,11 @@ var ScaleManager = new Class({
 
     boot: function ()
     {
+        if (!this.game)
+        {
+            return;
+        }
+
         var game = this.game;
 
         this.canvas = game.canvas;
@@ -282,12 +287,19 @@ var ScaleManager = new Class({
 
             return true;
         }
-        else if (this.canvas)
+        else if (this.canvas && this.canvasBounds)
         {
             var canvasBounds = this.canvasBounds;
             var canvasRect = this.canvas.getBoundingClientRect();
+            var scrollX = (typeof window !== 'undefined' && window.pageXOffset) ? window.pageXOffset : 0;
+            var scrollY = (typeof window !== 'undefined' && window.pageYOffset) ? window.pageYOffset : 0;
+            var docEl = (typeof document !== 'undefined') ? document.documentElement : null;
+            var clientLeft = (docEl && docEl.clientLeft) ? docEl.clientLeft : 0;
+            var clientTop = (docEl && docEl.clientTop) ? docEl.clientTop : 0;
+            var rectX = canvasRect.left + scrollX - clientLeft;
+            var rectY = canvasRect.top + scrollY - clientTop;
 
-            if (canvasRect.x !== canvasBounds.x || canvasRect.y !== canvasBounds.y)
+            if (rectX !== canvasBounds.x || rectY !== canvasBounds.y)
             {
                 return true;
             }
@@ -305,12 +317,29 @@ var ScaleManager = new Class({
 
     setGameSize: function (width, height)
     {
+        if (!Number.isFinite(width) || !Number.isFinite(height))
+        {
+            return this;
+        }
+
         var autoRound = this.autoRound;
 
         if (autoRound)
         {
             width = Math.floor(width);
             height = Math.floor(height);
+        }
+
+        if (width <= 0 || height <= 0)
+        {
+            return this;
+        }
+
+        var aspectRatio = width / height;
+
+        if (!Number.isFinite(aspectRatio) || aspectRatio <= 0)
+        {
+            return this;
         }
 
         var previousWidth = this.width;
@@ -325,10 +354,13 @@ var ScaleManager = new Class({
             this.baseSize.height = Math.floor(this.baseSize.height);
         }
 
-        this.displaySize.setAspectRatio(width / height);
+        this.displaySize.setAspectRatio(aspectRatio);
 
-        this.canvas.width = this.baseSize.width;
-        this.canvas.height = this.baseSize.height;
+        if (this.canvas)
+        {
+            this.canvas.width = this.baseSize.width;
+            this.canvas.height = this.baseSize.height;
+        }
 
         return this.refresh(previousWidth, previousHeight);
     },
@@ -358,23 +390,26 @@ var ScaleManager = new Class({
 
         this.displaySize.setSize(width * zoom, height * zoom);
 
-        this.canvas.width = this.baseSize.width;
-        this.canvas.height = this.baseSize.height;
-
-        var styleWidth = width * zoom;
-        var styleHeight = height * zoom;
-
-        if (autoRound)
+        if (this.canvas)
         {
-            styleWidth = Math.floor(styleWidth);
-            styleHeight = Math.floor(styleHeight);
-        }
+            this.canvas.width = this.baseSize.width;
+            this.canvas.height = this.baseSize.height;
 
-        if (styleWidth !== width || styleHeight !== height)
-        {
-            var style = this.canvas.style;
-            style.width = styleWidth + 'px';
-            style.height = styleHeight + 'px';
+            var styleWidth = width * zoom;
+            var styleHeight = height * zoom;
+
+            if (autoRound)
+            {
+                styleWidth = Math.floor(styleWidth);
+                styleHeight = Math.floor(styleHeight);
+            }
+
+            if (styleWidth !== width || styleHeight !== height)
+            {
+                var style = this.canvas.style;
+                style.width = styleWidth + 'px';
+                style.height = styleHeight + 'px';
+            }
         }
 
         return this.refresh(previousWidth, previousHeight);
@@ -403,14 +438,19 @@ var ScaleManager = new Class({
         if (previousWidth === undefined) { previousWidth = this.width; }
         if (previousHeight === undefined) { previousHeight = this.height; }
 
+        if (!this.canvasBounds || !this.displayScale)
+        {
+            return this;
+        }
+
         this.updateScale();
         this.updateBounds();
         this.updateOrientation();
 
-        this.displayScale.set(
-            this.baseSize.width / this.canvasBounds.width,
-            this.baseSize.height / this.canvasBounds.height
-        );
+        var scaleX = (this.canvasBounds.width > 0) ? (this.baseSize.width / this.canvasBounds.width) : 1;
+        var scaleY = (this.canvasBounds.height > 0) ? (this.baseSize.height / this.canvasBounds.height) : 1;
+
+        this.displayScale.set(scaleX, scaleY);
 
         this.emit(Events.RESIZE, this.gameSize, this.baseSize, this.displaySize, previousWidth, previousHeight);
 
@@ -436,7 +476,7 @@ var ScaleManager = new Class({
 
     updateScale: function ()
     {
-        var style = this.canvas.style;
+        var style = this.canvas ? this.canvas.style : null;
         var width = this.gameSize.width;
         var height = this.gameSize.height;
         var styleWidth;
@@ -459,8 +499,11 @@ var ScaleManager = new Class({
 
             if (this._resetZoom)
             {
-                style.width = styleWidth + 'px';
-                style.height = styleHeight + 'px';
+                if (style)
+                {
+                    style.width = styleWidth + 'px';
+                    style.height = styleHeight + 'px';
+                }
                 this._resetZoom = false;
             }
         }
@@ -479,8 +522,11 @@ var ScaleManager = new Class({
                 styleHeight = Math.floor(styleHeight);
             }
 
-            this.canvas.width = styleWidth;
-            this.canvas.height = styleHeight;
+            if (this.canvas)
+            {
+                this.canvas.width = styleWidth;
+                this.canvas.height = styleHeight;
+            }
         }
         else if (this.scaleMode === CONST.SCALE_MODE.EXPAND)
         {
@@ -499,8 +545,11 @@ var ScaleManager = new Class({
                 styleHeight = Math.floor(styleHeight);
             }
 
-            style.width = styleWidth + 'px';
-            style.height = styleHeight + 'px';
+            if (style)
+            {
+                style.width = styleWidth + 'px';
+                style.height = styleHeight + 'px';
+            }
         }
 
         this.getParentBounds();
@@ -511,7 +560,7 @@ var ScaleManager = new Class({
     {
         var autoCenter = this.autoCenter;
 
-        if (autoCenter === CONST.CENTER.NO_CENTER)
+        if (autoCenter === CONST.CENTER.NO_CENTER || !this.canvas)
         {
             return;
         }
@@ -537,22 +586,42 @@ var ScaleManager = new Class({
 
     updateBounds: function ()
     {
+        if (!this.canvas || !this.canvasBounds)
+        {
+            return;
+        }
+
         var bounds = this.canvasBounds;
         var clientRect = this.canvas.getBoundingClientRect();
+        var scrollX = (typeof window !== 'undefined' && window.pageXOffset) ? window.pageXOffset : 0;
+        var scrollY = (typeof window !== 'undefined' && window.pageYOffset) ? window.pageYOffset : 0;
+        var docEl = (typeof document !== 'undefined') ? document.documentElement : null;
+        var clientLeft = (docEl && docEl.clientLeft) ? docEl.clientLeft : 0;
+        var clientTop = (docEl && docEl.clientTop) ? docEl.clientTop : 0;
 
-        bounds.x = clientRect.left + (window.pageXOffset || 0) - (document.documentElement.clientLeft || 0);
-        bounds.y = clientRect.top + (window.pageYOffset || 0) - (document.documentElement.clientTop || 0);
+        bounds.x = clientRect.left + scrollX - clientLeft;
+        bounds.y = clientRect.top + scrollY - clientTop;
         bounds.width = clientRect.width;
         bounds.height = clientRect.height;
     },
 
     transformX: function (pageX)
     {
+        if (!this.canvasBounds || !this.displayScale)
+        {
+            return 0;
+        }
+
         return (pageX - this.canvasBounds.left) * this.displayScale.x;
     },
 
     transformY: function (pageY)
     {
+        if (!this.canvasBounds || !this.displayScale)
+        {
+            return 0;
+        }
+
         return (pageY - this.canvasBounds.top) * this.displayScale.y;
     },
 
@@ -563,7 +632,7 @@ var ScaleManager = new Class({
 
         listeners.orientationChange = function ()
         {
-            _this.updateBounds();
+            _this.getParentBounds();
             _this._checkOrientation = true;
             _this.dirty = true;
             _this.refresh();
@@ -657,6 +726,7 @@ var ScaleManager = new Class({
 
         if (this.game.events)
         {
+            this.game.events.off(GameEvents.BOOT, this.boot, this);
             this.game.events.off(GameEvents.PRE_STEP, this.step, this);
             this.game.events.off(GameEvents.READY, this.refresh, this);
             this.game.events.off(GameEvents.DESTROY, this.destroy, this);

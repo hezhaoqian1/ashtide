@@ -8,6 +8,7 @@
 import { lerpHexColor } from './bossDeathFx';
 import { computeBossVisualRadius } from './bossPresentation';
 import { clamp, clamp01 } from './config';
+import { tryFillQuadFastBatch } from './fastGraphicsBatch';
 import { fillClippedTriangle } from './turretVisuals';
 
 /** Proximity distance (px) above the defense line at which localized lane warnings begin. */
@@ -555,6 +556,9 @@ function drawChevronWebGL(
   }
   const wingLen = Math.hypot(halfW, dy);
   const vt = (thickness * 0.5 * wingLen) / halfW;
+  if (!Number.isFinite(vt) || !(vt > 0)) {
+    return;
+  }
 
   const lx = cx - halfW;
   const rx = cx + halfW;
@@ -563,13 +567,46 @@ function drawChevronWebGL(
   const tTop = tipY - vt;
   const tBot = tipY + vt;
 
+  const canFastInteriorY =
+    2 * halfW * vt > 1e-6 &&
+    Number.isFinite(wTop) &&
+    Number.isFinite(tBot) &&
+    wTop >= clipMinY &&
+    tBot <= clipMaxY &&
+    Math.abs(clipMinX) <= FAST_RECT_MAX_COORD &&
+    Math.abs(clipMaxX) <= FAST_RECT_MAX_COORD &&
+    Math.abs(clipMinY) <= FAST_RECT_MAX_COORD &&
+    Math.abs(clipMaxY) <= FAST_RECT_MAX_COORD;
+
   // Left chevron arm (2 clipped triangles, zero strokePath/earcut)
-  fillClippedTriangle(g, lx, wTop, cx, tTop, cx, tBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
-  fillClippedTriangle(g, lx, wTop, cx, tBot, lx, wBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+  if (
+    !(
+      canFastInteriorY &&
+      Number.isFinite(lx) &&
+      Number.isFinite(cx) &&
+      lx >= clipMinX &&
+      cx <= clipMaxX &&
+      tryFillQuadFastBatch(g, lx, wTop, cx, tTop, cx, tBot, lx, wBot)
+    )
+  ) {
+    fillClippedTriangle(g, lx, wTop, cx, tTop, cx, tBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+    fillClippedTriangle(g, lx, wTop, cx, tBot, lx, wBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+  }
 
   // Right chevron arm (2 clipped triangles sharing center seam for razor-sharp V apex)
-  fillClippedTriangle(g, cx, tTop, rx, wTop, rx, wBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
-  fillClippedTriangle(g, cx, tTop, rx, wBot, cx, tBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+  if (
+    !(
+      canFastInteriorY &&
+      Number.isFinite(cx) &&
+      Number.isFinite(rx) &&
+      cx >= clipMinX &&
+      rx <= clipMaxX &&
+      tryFillQuadFastBatch(g, cx, tTop, rx, wTop, rx, wBot, cx, tBot)
+    )
+  ) {
+    fillClippedTriangle(g, cx, tTop, rx, wTop, rx, wBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+    fillClippedTriangle(g, cx, tTop, rx, wBot, cx, tBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+  }
 }
 
 function drawChevronCanvas2D(

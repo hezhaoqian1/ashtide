@@ -53,7 +53,7 @@ var TextureManager = new Class({
 
         this.game = game;
         this.name = 'TextureManager';
-        this.list = {};
+        this.list = Object.create(null);
         this._tempCanvas = null;
         this._tempContext = null;
         this._pending = 0;
@@ -130,7 +130,7 @@ var TextureManager = new Class({
 
     checkKey: function (key)
     {
-        if (!key || typeof key !== 'string' || this.exists(key))
+        if (!key || typeof key !== 'string' || key === '__proto__' || this.exists(key))
         {
             if (!this.silentWarnings)
             {
@@ -193,6 +193,11 @@ var TextureManager = new Class({
 
     addBase64: function (key, data)
     {
+        if (this._destroyed)
+        {
+            return this;
+        }
+
         if (this.checkKey(key))
         {
             var _this = this;
@@ -276,6 +281,11 @@ var TextureManager = new Class({
 
     addCanvas: function (key, source, skipCache)
     {
+        if (!source)
+        {
+            return null;
+        }
+
         if (skipCache === undefined) { skipCache = false; }
 
         var texture = null;
@@ -299,7 +309,7 @@ var TextureManager = new Class({
 
     addUint8Array: function (key, data, width, height)
     {
-        if (!this.checkKey(key) || data.length / 4 !== width * height)
+        if (!data || typeof data.length !== 'number' || !this.checkKey(key) || data.length / 4 !== width * height)
         {
             return null;
         }
@@ -405,9 +415,21 @@ var TextureManager = new Class({
 
     renameTexture: function (currentKey, newKey)
     {
-        var texture = this.get(currentKey);
+        if (
+            typeof newKey !== 'string' ||
+            newKey.length === 0 ||
+            newKey === '__proto__' ||
+            currentKey === newKey ||
+            this.exists(newKey) ||
+            !Object.prototype.hasOwnProperty.call(this.list, currentKey)
+        )
+        {
+            return false;
+        }
 
-        if (texture && currentKey !== newKey && Object.prototype.hasOwnProperty.call(this.list, currentKey))
+        var texture = this.list[currentKey];
+
+        if (texture)
         {
             texture.key = newKey;
             this.list[newKey] = texture;
@@ -473,7 +495,7 @@ var TextureManager = new Class({
             }
         }
 
-        this.list = {};
+        this.list = Object.create(null);
 
         if (this.game && this.game.events)
         {

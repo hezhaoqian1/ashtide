@@ -330,7 +330,11 @@ export class HitFlashController {
         : Number.isFinite(rawIntensity) && rawIntensity > 0 && rawIntensity <= 1e6
           ? clamp01(rawIntensity)
           : 0;
-    const flashAllowed = validAcc && accessibility.flashEnabled === true && intensity > 0;
+    const flashAllowed =
+      validAcc &&
+      accessibility.flashEnabled === true &&
+      accessibility.reducedMotion !== true &&
+      intensity > 0;
     const peakWhiteAlpha = flashAllowed
       ? this.config.maxAlpha * entry.peakScale * intensity
       : 0;
@@ -344,7 +348,8 @@ export class HitFlashController {
       );
       nonFlashCueAlpha = suppressedBase * (1 - progress);
     } else if (!flashAllowed || peakWhiteAlpha <= SCENE_WHITE_DRAW_CUTOFF) {
-      // Preserve full 0% baseline whenever white flash is disabled or culled (<= 0.01) so 0% -> 1% never dips.
+      // Preserve full 0% baseline whenever white flash is disabled, suppressed by reducedMotion,
+      // or culled (<= 0.01) so 0% -> 1% never dips and reducedMotion keeps steady hit cues.
       nonFlashCueAlpha = cueBase;
     } else {
       nonFlashCueAlpha = cueBase * clamp01(1 - intensity);

@@ -43,12 +43,12 @@ var SceneManager = new Class({
     function SceneManager (game, sceneConfig)
     {
         this.game = game;
-        this.keys = {};
+        this.keys = Object.create(null);
         this.scenes = [];
         this._pending = [];
         this._start = [];
         this._queue = [];
-        this._data = {};
+        this._data = Object.create(null);
         this.isProcessing = false;
         this.isBooted = false;
         this.customViewports = 0;
@@ -97,13 +97,13 @@ var SceneManager = new Class({
             key = entry.key;
             sceneConfig = entry.scene;
 
-            var newScene;
+            var newScene = null;
 
             if (sceneConfig instanceof Scene)
             {
                 newScene = this.createSceneFromInstance(key, sceneConfig);
             }
-            else if (typeof sceneConfig === 'object')
+            else if (sceneConfig !== null && typeof sceneConfig === 'object')
             {
                 newScene = this.createSceneFromObject(key, sceneConfig);
             }
@@ -112,14 +112,27 @@ var SceneManager = new Class({
                 newScene = this.createSceneFromFunction(key, sceneConfig);
             }
 
+            if (!newScene)
+            {
+                continue;
+            }
+
             key = newScene.sys.settings.key;
 
             this.keys[key] = newScene;
             this.scenes.push(newScene);
 
-            if (this._data[key])
+            if (entry.data !== undefined)
             {
-                newScene.sys.settings.data = this._data[key].data;
+                newScene.sys.settings.data = entry.data;
+            }
+
+            if (Object.prototype.hasOwnProperty.call(this._data, key))
+            {
+                if (this._data[key].data !== undefined)
+                {
+                    newScene.sys.settings.data = this._data[key].data;
+                }
 
                 if (this._data[key].autoStart)
                 {
@@ -134,7 +147,7 @@ var SceneManager = new Class({
         }
 
         this._pending.length = 0;
-        this._data = {};
+        this._data = Object.create(null);
         this.isBooted = true;
 
         for (i = 0; i < this._start.length; i++)
@@ -203,30 +216,29 @@ var SceneManager = new Class({
                 data: data
             });
 
-            if (!this.isBooted)
-            {
-                this._data[key] = { data: data };
-            }
-
             return null;
         }
 
         key = this.getKey(key, sceneConfig);
 
-        var newScene;
+        var newScene = null;
 
         if (sceneConfig instanceof Scene)
         {
             newScene = this.createSceneFromInstance(key, sceneConfig);
         }
-        else if (typeof sceneConfig === 'object')
+        else if (sceneConfig !== null && typeof sceneConfig === 'object')
         {
-            sceneConfig.key = key;
             newScene = this.createSceneFromObject(key, sceneConfig);
         }
         else if (typeof sceneConfig === 'function')
         {
             newScene = this.createSceneFromFunction(key, sceneConfig);
+        }
+
+        if (!newScene)
+        {
+            return null;
         }
 
         newScene.sys.settings.data = data;
@@ -260,9 +272,19 @@ var SceneManager = new Class({
 
         if (scene.init)
         {
+            settings.status = CONST.INIT;
+
             scene.init.call(scene, settings.data);
 
-            settings.status = CONST.INIT;
+            if (settings.status === CONST.DESTROYED)
+            {
+                return;
+            }
+        }
+
+        if (typeof scene.preload === 'function')
+        {
+            unsupportedSlimSceneManager('preload');
         }
 
         this.create(scene);
@@ -434,7 +456,7 @@ var SceneManager = new Class({
         {
             key = sceneConfig.sys.settings.key;
         }
-        else if (typeof sceneConfig === 'object' && Object.prototype.hasOwnProperty.call(sceneConfig, 'key'))
+        else if (sceneConfig !== null && typeof sceneConfig === 'object' && Object.prototype.hasOwnProperty.call(sceneConfig, 'key'))
         {
             key = sceneConfig.key;
         }
@@ -607,18 +629,23 @@ var SceneManager = new Class({
             }
         }
 
+        if (this.game && this.game.events)
+        {
+            this.game.events.off(GameEvents.READY, this.bootQueue, this);
+        }
+
         if (this.systemScene && this.systemScene.sys)
         {
             this.systemScene.sys.destroy();
         }
 
         this.update = NOOP;
-        this.keys = {};
+        this.keys = Object.create(null);
         this.scenes = [];
         this._pending = [];
         this._start = [];
         this._queue = [];
-        this._data = {};
+        this._data = Object.create(null);
         this.game = null;
         this.systemScene = null;
     }
