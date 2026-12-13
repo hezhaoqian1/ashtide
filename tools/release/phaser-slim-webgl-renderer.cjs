@@ -89,7 +89,7 @@ function acquireCameraFillPipeline (pipelines)
 {
     var def = pipelines.default;
 
-    if (def && typeof def.drawFillRect === 'function')
+    if (def && (def === pipelines._mobilePipeline || def === pipelines._multiPipeline) && typeof def.drawFillRect === 'function')
     {
         return pipelines.set(def);
     }
@@ -99,8 +99,15 @@ function acquireCameraFillPipeline (pipelines)
 
 function restoreTopScissorNoFlush (renderer)
 {
-    var prevLost = renderer.contextLost;
     var scissor = renderer.scissorStack[renderer.scissorStack.length - 1];
+
+    if (!renderer.gl)
+    {
+        renderer.currentScissor = scissor;
+        return;
+    }
+
+    var prevLost = renderer.contextLost;
 
     renderer.contextLost = true;
 
@@ -111,6 +118,10 @@ function restoreTopScissorNoFlush (renderer)
             renderer.setScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         }
 
+        renderer.currentScissor = scissor;
+    }
+    catch (_restoreErr)
+    {
         renderer.currentScissor = scissor;
     }
     finally
@@ -125,21 +136,31 @@ function unwindCameraOnError (renderer, camera)
 
     var prevLost = renderer.contextLost;
 
-    try
+    if (renderer.gl)
     {
-        renderer.setBlendMode(CONST.BlendModes.NORMAL);
-    }
-    catch (_blendErr)
-    {
-        renderer.contextLost = true;
-
         try
         {
-            renderer.setBlendMode(CONST.BlendModes.NORMAL, true);
+            renderer.setBlendMode(CONST.BlendModes.NORMAL);
         }
-        finally
+        catch (_blendErr)
         {
-            renderer.contextLost = prevLost;
+            renderer.contextLost = true;
+
+            try
+            {
+                if (renderer.gl)
+                {
+                    renderer.setBlendMode(CONST.BlendModes.NORMAL, true);
+                }
+            }
+            catch (_fallbackBlendErr)
+            {
+                // Preserve original render error if GL context was torn down.
+            }
+            finally
+            {
+                renderer.contextLost = prevLost;
+            }
         }
     }
 
@@ -154,7 +175,10 @@ function unwindCameraOnError (renderer, camera)
 
     try
     {
-        renderer.pipelines.postBatchCamera(camera);
+        if (renderer.pipelines)
+        {
+            renderer.pipelines.postBatchCamera(camera);
+        }
     }
     catch (_postErr)
     {
