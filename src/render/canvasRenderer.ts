@@ -5383,8 +5383,8 @@ function drawDamageNumbers(
       const gleamAlpha = CRIT_BACKING_ALPHA * drawAlpha;
       const tabLeft = -halfW + 3;
       const tabRight = -halfW + 39;
-      const tabTop = -halfH - 13;
-      const tabBottom = -halfH + 1.5;
+      const tabTop = -halfH - 11;
+      const tabBottom = -halfH + 3.5;
 
       // Pass 1: ALL dark plates & #0E1116 backings strictly BEFORE #FFE066 gold border & bright foregrounds
       // 1A. Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through)

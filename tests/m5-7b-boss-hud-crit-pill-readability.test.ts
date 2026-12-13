@@ -752,12 +752,12 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
       expect(bottomRim!.alpha).toBeCloseTo(barAlpha, 6);
       expect(bottomRim!.y + bottomRim!.h, 'bottom rim flush inside panel bottom y=108').toBe(108);
 
-      // Strict draw order: backdrop < headerBand < form trim (side bars + drawRectTrimFast) < bottomRim < troughBorder
+      // Strict draw order: backdrop < headerBand < form trim (side bars + drawRectTrimFast) < troughBorder < unoccluded bottomRim (0% overpaint)
       expect(backdrop!.order).toBeLessThan(headerBand!.order);
       expect(headerBand!.order).toBeLessThan(trimLeft!.order);
       expect(trimLeft!.order).toBeLessThan(trimBottomEdge!.order);
-      expect(trimBottomEdge!.order).toBeLessThan(bottomRim!.order);
-      expect(bottomRim!.order).toBeLessThan(troughBorder!.order);
+      expect(trimBottomEdge!.order).toBeLessThan(troughBorder!.order);
+      expect(troughBorder!.order).toBeLessThan(bottomRim!.order);
 
       // Zero overpaint on the full [52, 488] x [106, 108] dark separation rim
       const laterOverpaintArea = rects
@@ -854,6 +854,159 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
           }
         }
       }
+    }
+  });
+
+  it('3. [R137-3 P1] DamageNumberPool crit boxHeight encloses full 14.5px tab + Pass-1D dark backing at peak popScaleStart (1.28) with 0px Boss silhouette & flipped-bar intrusion', () => {
+    const allTris: Array<{ y0: number; y1: number; y2: number }> = [];
+    const makeGfx = (collect: boolean) => {
+      const g: Record<string, unknown> = {
+        setDepth: () => g,
+        clear: () => {
+          if (collect) allTris.length = 0;
+          return g;
+        },
+        fillStyle: () => g,
+        lineStyle: () => g,
+        fillRect: () => g,
+        fillTriangle: (_x0: number, y0: number, _x1: number, y1: number, _x2: number, y2: number) => {
+          if (collect) allTris.push({ y0, y1, y2 });
+          return g;
+        },
+        beginPath: () => g,
+        moveTo: () => g,
+        lineTo: () => g,
+        closePath: () => g,
+        fillPath: () => g,
+        strokePath: () => g,
+        destroy: () => {},
+      };
+      return g;
+    };
+    let gfxIdx = 0;
+    const scene = {
+      game: { renderer: { type: 2 } },
+      add: {
+        graphics: () => makeGfx(gfxIdx++ === 1),
+        text: () => {
+          const obj: Record<string, unknown> = {
+            style: { resolution: 2, metrics: { ascent: 18, descent: 4, fontSize: 22 }, setStyle: () => obj },
+            frame: { source: { resolution: 2 } },
+            getTextMetrics: () => ({ ascent: 18, descent: 4, fontSize: 22 }),
+            setOrigin: () => obj,
+            setDepth: () => obj,
+            setVisible: () => obj,
+            setPosition: () => obj,
+            setRotation: () => obj,
+            setScale: () => obj,
+            setAlpha: () => obj,
+            setStyle: () => obj,
+            setText: () => obj,
+            setResolution: () => obj,
+            destroy: () => {},
+          };
+          return obj;
+        },
+      },
+    } as unknown as Phaser.Scene;
+
+    const pipeline = new FeedbackPipeline();
+    // Constrain road width around Boss (halfWidth=56) & top bound so the crit MUST flip strictly below Boss silhouette (no lateral shoulder escape)
+    const bossBounds = { left: 195, right: 345, top: 132, bottom: 860, orientation: 'vertical' as const };
+    const bossY = 200;
+    const bossRadius = 46;
+    pipeline.damageNumbers.setBossSilhouetteExclusion(270, bossY, bossRadius, {
+      halfWidth: 56,
+      topExtent: 52,
+      bottomExtent: 46,
+    });
+    const spawned = pipeline.damageNumbers.spawn({
+      x: 270,
+      y: bossY,
+      damage: 999,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 'boss-1',
+      entityX: 270,
+      entityY: bossY,
+      entityRadius: bossRadius,
+      bounds: bossBounds,
+    });
+    expect(spawned).toBeDefined();
+    const active = pipeline.damageNumbers.getActiveView();
+    expect(active.length).toBe(1);
+    const critItem = active[0]!;
+    const bossBottom = bossY + bossRadius * 0.85;
+    expect(
+      critItem.y,
+      `crit MUST flip strictly below Boss silhouette bottom (${bossBottom}) so intrusion check is non-vacuous`,
+    ).toBeGreaterThan(bossBottom);
+
+    const renderer = new PhaserDamageNumberRenderer(scene, 4, 2);
+    try {
+      // Measure actual rendered Pass-1D dark backing top extent at peak popScaleStart (1.28) across canonical crit tilts (-0.08, -0.019, 0) & widths ('9', '999', '1366×50')
+      for (const sampleText of ['9', '999', '1366×50'] as const) {
+        for (const tiltRad of [-0.08, -0.019, 0] as const) {
+          const peakCrit: DamageNumberItem = {
+            ...critItem,
+            text: sampleText,
+            scale: Math.max(critItem.scale, 1.28),
+            tiltRad,
+          };
+          renderer.render([peakCrit], [], 1, 16);
+          expect(allTris.length).toBeGreaterThan(0);
+          const minTriY = Math.min(...allTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+          const renderedTopReach = peakCrit.y - minTriY;
+          expect(
+            critItem.boxHeight * 0.5,
+            `text=${sampleText} tilt=${tiltRad} halfBoxH=${critItem.boxHeight * 0.5} encloses rendered Pass-1D top reach ${renderedTopReach.toFixed(2)}px`,
+          ).toBeGreaterThanOrEqual(renderedTopReach);
+          // Unconditional assertion: 0px intrusion into Boss silhouette bottom (bossY + 46 * 0.85 = 239.1)
+          expect(
+            minTriY,
+            `text=${sampleText} tilt=${tiltRad} crit Pass-1D top (${minTriY.toFixed(2)}) clears Boss silhouette bottom (${bossBottom.toFixed(2)})`,
+          ).toBeGreaterThanOrEqual(bossBottom);
+        }
+      }
+      // Also verify flipped non-boss bar avoidance encloses full Pass-1D backing with UNCONDITIONAL 0px intrusion
+      pipeline.damageNumbers.clear();
+      pipeline.damageNumbers.clearBossSilhouetteExclusion();
+      const flippedBarBottom = 180;
+      const flippedBounds = { left: 200, right: 340, top: 158, bottom: 860, orientation: 'vertical' as const };
+      pipeline.damageNumbers.setNonBossFlippedBarExclusions(
+        [270 - 32, 270 + 32, 170, flippedBarBottom],
+        1,
+      );
+      const flippedSpawn = pipeline.damageNumbers.spawn({
+        x: 270,
+        y: 172,
+        damage: 1366,
+        isCrit: true,
+        armorMitigated: false,
+        badgeSuffix: '×50',
+        entityX: 270,
+        entityY: 164,
+        entityRadius: 16,
+        bounds: flippedBounds,
+      });
+      expect(flippedSpawn).toBeDefined();
+      const flippedItem = pipeline.damageNumbers.getActiveView()[0]!;
+      expect(
+        flippedItem.y,
+        `flipped crit MUST sit strictly below flippedBarBottom (${flippedBarBottom}) so check is non-vacuous`,
+      ).toBeGreaterThan(flippedBarBottom);
+      for (const tiltRad of [-0.08, -0.019, 0] as const) {
+        const peakFlipped: DamageNumberItem = { ...flippedItem, scale: Math.max(flippedItem.scale, 1.28), tiltRad };
+        renderer.render([peakFlipped], [], 1, 16);
+        const minTriY = Math.min(...allTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(flippedItem.boxHeight * 0.5).toBeGreaterThanOrEqual(peakFlipped.y - minTriY);
+        expect(
+          minTriY,
+          `tilt=${tiltRad} flipped bar bottom (${flippedBarBottom}) cleared`,
+        ).toBeGreaterThanOrEqual(flippedBarBottom);
+      }
+    } finally {
+      renderer.destroy();
     }
   });
 });
