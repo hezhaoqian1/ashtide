@@ -209,7 +209,42 @@ function makeSampleRunReport(overrides?: {
     overrides.gameplay.startTide >= 2
       ? overrides.gameplay.startTide
       : 1;
+  const defaultFinalTide =
+    typeof overrides?.gameplay?.finalTide === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.finalTide) &&
+    overrides.gameplay.finalTide >= 1
+      ? overrides.gameplay.finalTide
+      : 20;
+  const defaultTimelineTide = Math.max(defaultStartTide, defaultFinalTide);
+  const defaultFinalTick =
+    typeof overrides?.gameplay?.finalTick === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.finalTick) &&
+    overrides.gameplay.finalTick >= 0
+      ? overrides.gameplay.finalTick
+      : 32000;
+  const defaultKills =
+    typeof overrides?.gameplay?.kills === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.kills) &&
+    overrides.gameplay.kills >= 0
+      ? overrides.gameplay.kills
+      : 420;
+  const defaultFinalHp =
+    typeof overrides?.gameplay?.finalHp === 'number' &&
+    Number.isFinite(overrides.gameplay.finalHp) &&
+    overrides.gameplay.finalHp >= 0
+      ? overrides.gameplay.finalHp
+      : overrides?.gameplay?.outcome === 'defeat'
+        ? 0
+        : 96;
+  const defaultMaxHp =
+    typeof overrides?.gameplay?.maxHp === 'number' &&
+    Number.isFinite(overrides.gameplay.maxHp) &&
+    overrides.gameplay.maxHp > 0
+      ? overrides.gameplay.maxHp
+      : 126;
+  const defaultTlHpStart = Math.max(defaultMaxHp, defaultFinalHp);
   const defaultOverheatCount = overrides?.gameplay?.overheatCount ?? 0;
+  const defaultOverheatedFrames = overrides?.gameplay?.overheatedFrames ?? 0;
   const hitstopFrozenFrames = 0;
   const gameplay: PlaytestRunReport['gameplay'] = {
     outcome: 'victory',
@@ -247,23 +282,23 @@ function makeSampleRunReport(overrides?: {
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],
-    peakConcurrentByTide: combatFrames > 0 ? { [String(defaultStartTide)]: 12 } : {},
+    peakConcurrentByTide: combatFrames > 0 ? { [String(defaultTimelineTide)]: 12 } : {},
     tideTimeline:
       combatFrames > 0
         ? [
             {
-              tide: defaultStartTide,
-              startTick: 1,
-              endTick: 1200,
-              hpStart: 126,
-              hpEnd: 126,
-              hpLost: 0,
-              killsInTide: 18,
+              tide: defaultTimelineTide,
+              startTick: Math.min(1, defaultFinalTick),
+              endTick: Math.min(1200, defaultFinalTick),
+              hpStart: defaultTlHpStart,
+              hpEnd: defaultFinalHp,
+              hpLost: Number(Math.max(0, defaultTlHpStart - defaultFinalHp).toFixed(2)),
+              killsInTide: defaultKills,
               overheatsInTide: defaultOverheatCount,
               peakConcurrent: 12,
               combatFrames,
               redlineFrames: derivedRedlineFrames,
-              overheatedFrames: 0,
+              overheatedFrames: defaultOverheatedFrames,
               throttleTierFrames: derivedThrottleTierFrames,
             },
           ]
@@ -374,7 +409,7 @@ function makeSampleRunReport(overrides?: {
       perfByTide:
         gameplay.combatFrames > 0
           ? {
-              [String(effectiveShotStartTide)]: {
+              [String(defaultTimelineTide)]: {
                 combatFrames: gameplay.combatFrames,
                 frameWorkMs: makeFrameStats(gameplay.combatFrames),
                 simActiveCombatFrames: Math.max(0, gameplay.combatFrames - hitstopFrozenFrames),
