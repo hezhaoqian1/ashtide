@@ -9,7 +9,12 @@ import {
   isEligibleWebGLText,
   syncFrameDimensionsToCanvas,
 } from './cachedWebGLText';
-import { DEFAULT_FEEL_CONFIG, MAX_DAMAGE_NUMBERS_ACTIVE, clamp01, sanitizeDtMs } from './config';
+import {
+  DEFAULT_FEEL_CONFIG,
+  MAX_DAMAGE_NUMBERS_ACTIVE,
+  clamp01,
+  sanitizeCooldownDtMs,
+} from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
 import { installFastWebGLGraphicsBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 import { PALETTE } from './palette';
@@ -2924,12 +2929,18 @@ export class PhaserDamageNumberRenderer {
     const hasLastSceneTime = Number.isFinite(this.lastSceneTimeNow);
     const isBackwardsSceneClock =
       hasFiniteSceneTime && hasLastSceneTime && sceneTimeNow < this.lastSceneTimeNow;
+    let isInvalidSceneJump = false;
     let sceneDt = 0;
     if (hasFiniteSceneTime) {
       if (hasLastSceneTime) {
         if (sceneTimeNow > this.lastSceneTimeNow) {
-          sceneDt = sceneTimeNow - this.lastSceneTimeNow;
-          this.lastSceneTimeNow = sceneTimeNow;
+          const safeDelta = sanitizeCooldownDtMs(sceneTimeNow - this.lastSceneTimeNow);
+          if (safeDelta > 0) {
+            sceneDt = safeDelta;
+            this.lastSceneTimeNow = sceneTimeNow;
+          } else {
+            isInvalidSceneJump = true;
+          }
         }
       } else {
         this.lastSceneTimeNow = sceneTimeNow;
@@ -2938,11 +2949,11 @@ export class PhaserDamageNumberRenderer {
 
     let frameDt = 0;
     if (dtMs !== undefined) {
-      // Authoritative explicit dtMs: zero/negative/non-finite fail closed with NO scene.time.now or ageMs fallthrough
-      frameDt = sanitizeDtMs(dtMs);
+      // Authoritative explicit dtMs: zero/negative/non-finite/>MAX_SAFE_COOLDOWN_DT_MS fail closed with NO fallthrough
+      frameDt = sanitizeCooldownDtMs(dtMs);
     } else if (sceneDt > 0) {
       frameDt = sceneDt;
-    } else if (!isBackwardsSceneClock && this.mainSlotById.size > 0) {
+    } else if (!isBackwardsSceneClock && !isInvalidSceneJump && this.mainSlotById.size > 0) {
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item) {
@@ -2959,7 +2970,7 @@ export class PhaserDamageNumberRenderer {
           Number.isFinite(item.ageMs) &&
           item.ageMs > existingSlot.lastAgeMs
         ) {
-          const delta = item.ageMs - existingSlot.lastAgeMs;
+          const delta = sanitizeCooldownDtMs(item.ageMs - existingSlot.lastAgeMs);
           if (delta > frameDt) {
             frameDt = delta;
           }
@@ -3280,7 +3291,8 @@ export class PhaserDamageNumberRenderer {
    * issuing any draw calls (used when non-combat steady settlement frames skip render()).
    */
   decayBrightCooldowns(dtMs: number): void {
-    if (this.destroyed || !Number.isFinite(dtMs) || dtMs <= 0) {
+    const safeDt = sanitizeCooldownDtMs(dtMs);
+    if (this.destroyed || safeDt <= 0) {
       return;
     }
     const safePending =
@@ -3292,19 +3304,19 @@ export class PhaserDamageNumberRenderer {
     }
     this.pendingExternalBrightCdMs = 0;
     if (this.globalBrightCdMs > 0) {
-      this.globalBrightCdMs = Math.max(0, this.globalBrightCdMs - dtMs);
+      this.globalBrightCdMs = Math.max(0, this.globalBrightCdMs - safeDt);
     } else if (this.globalBrightCdMs < 0) {
       this.globalBrightCdMs = 0;
     }
     if (!Number.isFinite(this.critSlashBrightCdMs) || this.critSlashBrightCdMs < 0) {
       this.critSlashBrightCdMs = 0;
     } else if (this.critSlashBrightCdMs > 0) {
-      this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - dtMs);
+      this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - safeDt);
     }
     if (!Number.isFinite(this.normalBaselineBrightCdMs) || this.normalBaselineBrightCdMs < 0) {
       this.normalBaselineBrightCdMs = 0;
     } else if (this.normalBaselineBrightCdMs > 0) {
-      this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - dtMs);
+      this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - safeDt);
     }
   }
 

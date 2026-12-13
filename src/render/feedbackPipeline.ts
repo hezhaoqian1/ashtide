@@ -261,6 +261,9 @@ export class FeedbackPipeline {
     ) {
       this.screenShake.reset();
     }
+    if (this.currentAccessibility.reducedMotion === true) {
+      this.currentRecoilOffset = 0;
+    }
   }
 
   setRoadBounds(bounds: RenderRoadBounds | null): void {
@@ -371,8 +374,11 @@ export class FeedbackPipeline {
       }
     }
     const activeHitstopMs = this.hitstop.remainingMs;
+    const reducedMotion = this.currentAccessibility.reducedMotion === true;
     const flashVisible =
-      this.currentAccessibility.flashEnabled && this.currentAccessibility.flashIntensity > 0;
+      !reducedMotion &&
+      this.currentAccessibility.flashEnabled &&
+      this.currentAccessibility.flashIntensity > 0;
     this.batchNormalTraumaAdded = 0;
     this.batchNormalEventCount = 0;
     this.batchHeavyTraumaAdded = 0;
@@ -392,11 +398,13 @@ export class FeedbackPipeline {
               : Object.prototype.hasOwnProperty.call(WEAPON_RECOIL_PX, event.weaponId)
                 ? WEAPON_RECOIL_PX[event.weaponId]
                 : WEAPON_RECOIL_PX.autocannon;
-          this.currentRecoilOffset = clamp(
-            Math.max(this.currentRecoilOffset, kick),
-            0,
-            MAX_RECOIL_OFFSET_PX,
-          );
+          if (!reducedMotion) {
+            this.currentRecoilOffset = clamp(
+              Math.max(this.currentRecoilOffset, kick),
+              0,
+              MAX_RECOIL_OFFSET_PX,
+            );
+          }
           const hitFlashAllowsBright =
             this.hitFlash.globalBrightCooldownRemainingMs <= 0 ||
             this.hitFlash.isBrightBurstActiveThisTick;
@@ -528,7 +536,7 @@ export class FeedbackPipeline {
           const isCounterplayHeatFlareVent =
             event.abilityKind === 'heat_flare' &&
             event.counterplayBreak === true &&
-            (event.value === undefined || event.value === 0);
+            !(typeof event.value === 'number' && event.value > 0);
           if (
             event.phase === 'trigger' &&
             event.abilityKind !== 'summon' &&
