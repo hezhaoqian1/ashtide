@@ -1129,7 +1129,8 @@ function scoreCardForAi(
             score += 0.02;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.18 : -0.1;
+            // [Commit 6M] #02 is tidereel's top-WR sustain card (95.1% WR); relax legacy -0.18 penalty to -0.06 to prevent crowding #10/#06 > 82%
+            score += profile === 'ace' ? -0.06 : -0.1;
             break;
           case 'pierce_slug':
             score -= 0.02;
@@ -1165,7 +1166,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.06 : 0.01;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.2 : 0.03;
+            // [Commit 6M] Relax legacy -0.20 penalty on #03 (81.6% WR on tidereel) to -0.10 for healthier 14-card pick spread
+            score += profile === 'ace' ? -0.1 : 0.03;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1227,7 +1229,8 @@ function scoreCardForAi(
         break;
       case 'tide_rush_wager':
         if (turret.delivery === 'returning_blade') {
-          score += profile === 'ace' ? -0.14 : -0.02;
+          // [Commit 6M / R60-5] Wager-aware AI lifts #06 on tidereel (+18.8pp -> +6.3pp ablation); relax ace penalty from -0.14 to -0.12
+          score += profile === 'ace' ? -0.12 : -0.02;
         } else if (turret.delivery === 'rapid_stream') {
           score += profile === 'ace' ? -0.07 : -0.02;
         } else if (turret.delivery === 'delayed_mortar') {
@@ -1370,7 +1373,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.0 : 0.08;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.14 : -0.06;
+            // [Commit 6M] Trim tidereel ace weight (-0.14 -> -0.24) to keep per-turret pick ceiling safely <= 82% ([R5-C3])
+            score += profile === 'ace' ? -0.24 : -0.06;
             break;
           case 'pierce_slug':
             score += profile === 'ace' ? -0.1 : 0.02;
@@ -1910,6 +1914,16 @@ function enemyThreatScore(
       // Imminent breachers inside closeHorizon must never be deprioritized by sniper/polarity bonuses
       // (skip flat boost inside AoE cluster sums where frontUrgency & hasImminentMelee already weight proximity)
       score += (mods.hasLongRangeAccel && !isAoECluster ? 1.2 : 0) + (closeHorizon - enemy.x) / 100;
+    }
+    if (mods.hasTideRushWager && !isAoECluster) {
+      // [Commit 6M / R60-5] Under #06 blood-surge (1.46x breach dmg + <=8% clean-clear wager), prioritize imminent breachers & spitters
+      if (attackingHull) {
+        score += profile === 'ace' ? 2.2 : 1.4;
+      } else if (enemy.def.archetype === 'spitter' && enemy.x <= enemy.stopRange + 180) {
+        score += profile === 'ace' ? 1.8 : 1.0;
+      } else if (urgentCloseThreat) {
+        score += profile === 'ace' ? 1.2 : 0.7;
+      }
     }
     if (nextShotIsOdd === true) {
       // Odd polarity shot: armor-piercing, 0 knockback -> prefer shielded targets
@@ -5877,11 +5891,20 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             const protectBarrierOrEarn =
               barrier > 0 || mods.hasMissingHpOverdrive || !spitterInRange;
 
+            // [Commit 6M / R60-5] While #06 blood-surge clean-clear wager is still alive, suppress greedy close-range hold
+            // and require wider clearance for optional vent/cold pauses so fast breachers cannot chip away the <=8% streak
+            const tideHullDmgNow = telemetry.hullDamageTaken - tideHullDmgStart;
+            const wagerStillQualified =
+              mods.hasTideRushWager &&
+              (!breachedThisTide ||
+                tideHullDmgNow <= effectiveMaxHp * mods.wagerCleanClearMaxHullLossRatio + 1e-9);
+            const wagerSafetyPad = wagerStillQualified ? 110 : 0;
+
             const safeToFarmBarrier =
               canEarnBarrierThisTide &&
               !spitterInRange &&
               !hasRangedBossThreat &&
-              nearestX > 480 &&
+              nearestX > 480 + wagerSafetyPad &&
               livingCount <= 6;
             const rideVentForBarrier =
               canEarnBarrierThisTide &&
@@ -5919,13 +5942,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
 
             const coldSafeDist =
-              turret.delivery === 'delayed_mortar'
+              (turret.delivery === 'delayed_mortar'
                 ? profile === 'ace'
                   ? 540
                   : 380
                 : profile === 'ace'
                   ? 250
-                  : 200;
+                  : 200) + wagerSafetyPad;
             const coldHordeOk =
               turret.delivery === 'delayed_mortar' ? livingCount <= 6 : livingCount <= 3;
             if (
@@ -5980,6 +6003,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
             const closeHoldFactor = profile === 'ace' ? 1.1 : 1.15;
             const wantsCloseRangeHold =
+              !wagerStillQualified &&
               livingCount <= 6 &&
               !spitterInRange &&
               !hasRangedBossThreat &&
