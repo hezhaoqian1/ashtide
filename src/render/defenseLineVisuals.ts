@@ -55,6 +55,16 @@ export const DEFENSE_LINE_WARN_FLASH_HEX = 0xfde04a;
 export const DEFENSE_LINE_CRITICAL_STEADY_HEX = 0xff9e70;
 export const DEFENSE_LINE_CRITICAL_FLASH_HEX = 0xffbe8c;
 
+/** High-urgency clutch threshold at which chevron wings escalate to bold dark-backed silhouette + apex cap. */
+export const DEFENSE_LINE_CLUTCH_URGENCY = 0.6;
+/**
+ * High-contrast clutch chevron apex-cap ramp (steady <= flash channel-wise & luminance-wise):
+ * R: 255 <= 255, G: 228 <= 245, B: 184 <= 214.
+ * Clears >= 9.5:1 (u >= 0.60) / >= 10.3:1 (Boss u >= 0.78) backed over 0x0d1015 on #bc8025 hazard stripes and >= 5.2:1 bare over road surfaces.
+ */
+export const DEFENSE_LINE_APEX_CAP_STEADY_HEX = 0xffe4b8;
+export const DEFENSE_LINE_APEX_CAP_FLASH_HEX = 0xfff5d6;
+
 const TWO_PI = Math.PI * 2;
 const BOSS_MIN_ENGAGE_Y = 148;
 const BOSS_HUD_BOTTOM_Y = 130;
@@ -514,6 +524,16 @@ export function collectDefenseLineThreats(
   return out;
 }
 
+function hasCanvas2DChevronMethods(g: DefenseLineGraphicsLike): boolean {
+  return (
+    typeof g.lineStyle === 'function' &&
+    typeof g.beginPath === 'function' &&
+    typeof g.moveTo === 'function' &&
+    typeof g.lineTo === 'function' &&
+    typeof g.strokePath === 'function'
+  );
+}
+
 function isWebGLTriangleGraphics(
   g: DefenseLineGraphicsLike,
 ): g is DefenseLineGraphicsLike & {
@@ -711,7 +731,16 @@ export function drawDefenseLineProximityCue(
   flashIntensity: number,
   timeMs: number,
 ): void {
-  if (!Number.isFinite(state.count)) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    typeof g.fillRect !== 'function' ||
+    !state ||
+    typeof state !== 'object' ||
+    !Array.isArray(state.slots) ||
+    !Number.isFinite(state.count)
+  ) {
     return;
   }
   const drawCount = Math.min(
@@ -751,6 +780,9 @@ export function drawDefenseLineProximityCue(
     return;
   }
   const useWebGL = isWebGLTriangleGraphics(g);
+  if (!useWebGL && !hasCanvas2DChevronMethods(g)) {
+    return;
+  }
   if (
     useWebGL &&
     (Math.abs(clipMinX) > FAST_RECT_MAX_COORD ||
@@ -843,17 +875,28 @@ export function drawDefenseLineProximityCue(
       }
     }
 
-    // 3. 1-3 compact downward warning chevrons just above defenseLineY - 8 (strictly <= defenseLineY - 4)
+    // 3. 1-3 downward warning chevrons just above defenseLineY - 8 (strictly <= defenseLineY - 4);
+    //    high-urgency (u >= 0.60, critical & Boss) lanes escalate to bolder, taller dark-backed wings + apex cap.
     if (chevronMaxY - clipMinY < 8) {
       continue;
     }
 
-    const fgLineW = (isCritical ? 2.1 : 1.85) + 0.35 * u;
-    const bkLineW = fgLineW + 2.2;
+    const isClutchThreat = isBoss || isCritical || u >= DEFENSE_LINE_CLUTCH_URGENCY;
+    const clutchBoost = isBoss
+      ? 1
+      : u >= DEFENSE_LINE_CLUTCH_URGENCY
+        ? 0.6 + 0.4 * clamp01((u - DEFENSE_LINE_CLUTCH_URGENCY) / (1 - DEFENSE_LINE_CLUTCH_URGENCY))
+        : isClutchThreat
+          ? 0.35
+          : 0;
+    const clutch = clutchBoost * clamp01((segW - 14) / 20);
+
+    const fgLineW = (isCritical ? 2.1 : 1.85) + 0.35 * u + 0.65 * clutch;
+    const bkLineW = fgLineW + 2.2 + 1.2 * clutch;
     const halfBkStroke = bkLineW * 0.5;
     const strokePad = halfBkStroke + 0.8;
-    const rawChevHalfW = (isBoss ? 6.2 : 5.2) + 1.6 * u;
-    const chevH = (isBoss ? 5.2 : 4.2) + 1.8 * u;
+    const rawChevHalfW = (isBoss ? 6.2 : 5.2) + 1.6 * u + 2.2 * clutch;
+    const rawChevH = (isBoss ? 5.2 : 4.2) + 1.8 * u + 3.6 * clutch;
 
     // Cascade 3 -> 2 -> 1 chevron count so backed chevrons remain strictly non-overlapping on narrow segments
     let chevronCount: 1 | 2 | 3 = isBoss || segW >= 88 ? 3 : 2;
@@ -895,15 +938,16 @@ export function drawDefenseLineProximityCue(
       spread = 0;
     }
 
+    const chevH = clutch > 0 ? Math.min(rawChevH, chevHalfW * 1.35 + 1.6) : rawChevH;
     const bobY = tone.effectiveFlash * 1.4 * tone.pulsePhase;
     const bkApexVt = (bkLineW * 0.5 * Math.hypot(chevHalfW, chevH)) / chevHalfW;
     const minWingY = clipMinY + strokePad;
-    const maxTipY = chevronMaxY - Math.max(strokePad, bkApexVt);
+    const maxTipY = chevronMaxY - Math.max(strokePad, bkApexVt) - (clutch > 0 ? 0.05 : 0);
     if (maxTipY < minWingY + 2) {
       continue;
     }
     const minTipY = Math.min(maxTipY, minWingY + chevH);
-    const tipY = safeClamp(defenseLineY - 9.4 + bobY, minTipY, maxTipY);
+    const tipY = safeClamp(defenseLineY - 9.4 - 0.8 * clutch + bobY, minTipY, maxTipY);
     const maxWingY = tipY - 2;
     if (maxWingY < minWingY) {
       continue;
@@ -940,6 +984,53 @@ export function drawDefenseLineProximityCue(
           drawChevronWebGL(g, cx, passWingY, tipY, passHalfW, lineW, clipMinX, clipMaxX, clipMinY, chevronMaxY);
         } else {
           drawChevronCanvas2D(g, cx, passWingY, tipY, passHalfW, lineW, clipMinX, clipMaxX, clipMinY, chevronMaxY);
+        }
+      }
+    }
+
+    // High-contrast clutch apex cap seated strictly inside the dark-backed (0x0d1015) chevron apex
+    // (exact WebGL & Canvas2D fillRect parity, guarded by canEmitDefenseLineRect, 0 orphan fillStyle)
+    if (clutch > 0) {
+      const actualSlope = (tipY - wingY) / chevHalfW;
+      const actualBkVt = (bkLineW * 0.5 * Math.hypot(chevHalfW, tipY - wingY)) / chevHalfW;
+      const capH = Math.min(2.4 + 0.8 * clutch, Math.max(0, actualBkVt * 0.72));
+      const maxSafeHalfCapW = Math.max(
+        0,
+        (actualBkVt - capH * 0.5 - 0.5) / Math.max(0.5, actualSlope),
+      );
+      const capW = Math.min(3.2 + 1.4 * clutch, chevHalfW * 0.85, maxSafeHalfCapW * 2);
+      if (capW >= 2.0 && capH >= 1.6) {
+        const apexColor =
+          tone.effectiveFlash > 0
+            ? lerpHexColor(
+                DEFENSE_LINE_APEX_CAP_STEADY_HEX,
+                DEFENSE_LINE_APEX_CAP_FLASH_HEX,
+                tone.effectiveFlash,
+              )
+            : DEFENSE_LINE_APEX_CAP_STEADY_HEX;
+        let styledApex = false;
+        const capTop = safeClamp(tipY - capH * 0.5, clipMinY, chevronMaxY);
+        const capBot = safeClamp(tipY + capH * 0.5, clipMinY, chevronMaxY);
+        const clampedCapH = capBot - capTop;
+        for (let k = 0; k < chevronCount; k += 1) {
+          const cx =
+            chevronCount === 1
+              ? segCenterX
+              : chevronCount === 2
+                ? k === 0
+                  ? segCenterX - spread
+                  : segCenterX + spread
+                : segCenterX + (k - 1) * spread;
+          const capLeft = safeClamp(cx - capW * 0.5, clipMinX, clipMaxX);
+          const capRight = safeClamp(cx + capW * 0.5, clipMinX, clipMaxX);
+          const clampedCapW = capRight - capLeft;
+          if (canEmitDefenseLineRect(capLeft, capTop, clampedCapW, clampedCapH, useWebGL)) {
+            if (!styledApex) {
+              g.fillStyle(apexColor, tone.fgAlpha);
+              styledApex = true;
+            }
+            g.fillRect(capLeft, capTop, clampedCapW, clampedCapH);
+          }
         }
       }
     }

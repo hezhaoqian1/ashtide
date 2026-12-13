@@ -16,6 +16,7 @@ import {
   type AccessibilitySettings,
 } from './config';
 import type { AshlingVisualGraphicsLike } from './ashlingVisuals';
+import { tryFillConvexPolyFanFastBatch } from './fastGraphicsBatch';
 import type { GraphicsLike, TurretClipBounds } from './turretVisuals';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast checks. */
@@ -529,6 +530,9 @@ function fillClippedScratchPoly(
   }
 
   if (fastWebGL) {
+    if (tryFillConvexPolyFanFastBatch(g, CLIP_BUF_A, count)) {
+      return;
+    }
     const wg = g as GraphicsLike;
     for (let i = 1; i < count - 1; i += 1) {
       wg.fillTriangle(
