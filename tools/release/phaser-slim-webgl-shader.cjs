@@ -23,36 +23,7 @@
 var Class = require('phaser/src/utils/Class.js');
 var GetFastValue = require('phaser/src/utils/object/GetFastValue.js');
 var WEBGL_CONST = require('phaser/src/renderer/webgl/const.js');
-
-var PRUNED_METHODS = [
-    'setUniform3',
-    'setUniform4',
-    'setBoolean',
-    'set1f',
-    'set3f',
-    'set4f',
-    'set1fv',
-    'set2fv',
-    'set3fv',
-    'set4fv',
-    'set2iv',
-    'set3iv',
-    'set4iv',
-    'set2i',
-    'set3i',
-    'set4i',
-    'setMatrix2fv',
-    'setMatrix3fv'
-];
-
-function unsupportedSlimWebGLShader (featureName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Renderer.WebGL.WebGLShader.' +
-            featureName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable custom WebGLShader uniform setters.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var WebGLShader = new Class({
 
@@ -513,15 +484,10 @@ var WebGLShader = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (methodName)
-    {
-        WebGLShader.prototype[methodName] = function ()
-        {
-            unsupportedSlimWebGLShader(methodName);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    WebGLShader.prototype,
+    'Renderer.WebGL.WebGLShader',
+    'setUniform3 setUniform4 setBoolean set1f set3f set4f set1fv set2fv set3fv set4fv set2iv set3iv set4iv set2i set3i set4i setMatrix2fv setMatrix3fv'
+);
 
 module.exports = WebGLShader;

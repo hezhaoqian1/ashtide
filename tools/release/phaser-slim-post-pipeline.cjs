@@ -13,6 +13,7 @@
 'use strict';
 
 var FX = require('./phaser-slim-fx-stub.cjs');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var PostPipeline = {
 
@@ -32,13 +33,6 @@ var PostPipeline = {
         {
             this.preFX = new FX(this, false);
         }
-    },
-
-    setPostPipeline: function ()
-    {
-        throw new Error(
-            'GameObjects.Components.PostPipeline.setPostPipeline is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser PostFX pipelines.'
-        );
     },
 
     setPostPipelineData: function (key, value)
@@ -110,5 +104,7 @@ var PostPipeline = {
     }
 
 };
+
+slimUnsupported.attachPruned(PostPipeline, 'GameObjects.Components.PostPipeline', 'setPostPipeline');
 
 module.exports = PostPipeline;

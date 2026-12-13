@@ -51,6 +51,7 @@ var WebGLProgramWrapper = require('phaser/src/renderer/webgl/wrappers/WebGLProgr
 var WebGLTextureWrapper = require('phaser/src/renderer/webgl/wrappers/WebGLTextureWrapper.js');
 var WebGLAttribLocationWrapper = require('phaser/src/renderer/webgl/wrappers/WebGLAttribLocationWrapper.js');
 var WebGLUniformLocationWrapper = require('phaser/src/renderer/webgl/wrappers/WebGLUniformLocationWrapper.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var VALID_MIPMAPS = [
     'NEAREST',
@@ -60,56 +61,6 @@ var VALID_MIPMAPS = [
     'NEAREST_MIPMAP_LINEAR',
     'LINEAR_MIPMAP_LINEAR'
 ];
-
-var PRUNED_METHODS = [
-    'captureFrame',
-    'captureNextFrame',
-    'getFps',
-    'log',
-    'startCapture',
-    'stopCapture',
-    'onCapture',
-    'beginCapture',
-    'endCapture',
-    'getCompressedTextures',
-    'getCompressedTextureName',
-    'supportsCompressedTexture',
-    'getAspectRatio',
-    'hasExtension',
-    'getExtension',
-    'addBlendMode',
-    'updateBlendMode',
-    'removeBlendMode',
-    'pushFramebuffer',
-    'setFramebuffer',
-    'popFramebuffer',
-    'restoreFramebuffer',
-    'resetProgram',
-    'createFramebuffer',
-    'beginBitmapMask',
-    'drawBitmapMask',
-    'createIndexBuffer',
-    'deleteFramebuffer',
-    'getCurrentStencilMask',
-    'clearStencilMask',
-    'restoreStencilMask',
-    'snapshot',
-    'snapshotArea',
-    'snapshotPixel',
-    'snapshotFramebuffer',
-    'videoToTexture',
-    'createVideoTexture',
-    'updateVideoTexture'
-];
-
-function unsupportedSlimWebGLRenderer (featureName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Renderer.WebGL.WebGLRenderer.' +
-            featureName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable WebGL framebuffers/masks/snapshots/video/compressed textures.'
-    );
-}
 
 function recreateWrappers (list)
 {
@@ -781,7 +732,7 @@ var WebGLRenderer = new Class({
     {
         if (source && source.compressed)
         {
-            unsupportedSlimWebGLRenderer('createTextureFromSource(compressed)');
+            slimUnsupported.unsupported('Renderer.WebGL.WebGLRenderer.createTextureFromSource(compressed)');
         }
 
         if (forceClamp === undefined) { forceClamp = false; }
@@ -923,7 +874,7 @@ var WebGLRenderer = new Class({
     {
         if (camera.mask)
         {
-            unsupportedSlimWebGLRenderer('preRenderCamera(mask)');
+            slimUnsupported.unsupported('Renderer.WebGL.WebGLRenderer.preRenderCamera(mask)');
         }
 
         var cx = camera.x;
@@ -965,7 +916,7 @@ var WebGLRenderer = new Class({
         {
             if (camera.mask)
             {
-                unsupportedSlimWebGLRenderer('postRenderCamera(mask)');
+                slimUnsupported.unsupported('Renderer.WebGL.WebGLRenderer.postRenderCamera(mask)');
             }
 
             var flashEffect = camera.flashEffect;
@@ -1098,7 +1049,7 @@ var WebGLRenderer = new Class({
 
                 if (child.mask)
                 {
-                    unsupportedSlimWebGLRenderer('render(mask)');
+                    slimUnsupported.unsupported('Renderer.WebGL.WebGLRenderer.render(mask)');
                 }
 
                 if (child.blendMode !== this.currentBlendMode)
@@ -1320,15 +1271,10 @@ var WebGLRenderer = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (methodName)
-    {
-        WebGLRenderer.prototype[methodName] = function ()
-        {
-            unsupportedSlimWebGLRenderer(methodName);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    WebGLRenderer.prototype,
+    'Renderer.WebGL.WebGLRenderer',
+    'captureFrame captureNextFrame getFps log startCapture stopCapture onCapture beginCapture endCapture getCompressedTextures getCompressedTextureName supportsCompressedTexture getAspectRatio hasExtension getExtension addBlendMode updateBlendMode removeBlendMode pushFramebuffer setFramebuffer popFramebuffer restoreFramebuffer resetProgram createFramebuffer beginBitmapMask drawBitmapMask createIndexBuffer deleteFramebuffer getCurrentStencilMask clearStencilMask restoreStencilMask snapshot snapshotArea snapshotPixel snapshotFramebuffer videoToTexture createVideoTexture updateVideoTexture'
+);
 
 module.exports = WebGLRenderer;

@@ -15,15 +15,7 @@ var ArrayUtils = require('./phaser-slim-array-utils.cjs');
 var Class = require('phaser/src/utils/Class.js');
 var NOOP = require('phaser/src/utils/NOOP.js');
 var StableSort = require('./phaser-slim-stable-sort.cjs');
-
-function unsupportedSlimList (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Structs.List.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser Structs.List.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function addUnique (array, item, callback, context)
 {
@@ -100,8 +92,6 @@ var List = new Class({
         return addUnique(this.list, child, skipCallback ? null : this.addCallback, this);
     },
 
-    addAt: function () { unsupportedSlimList('addAt'); },
-
     getAt: function (index)
     {
         return this.list[index];
@@ -132,14 +122,6 @@ var List = new Class({
         return this;
     },
 
-    getByName: function () { unsupportedSlimList('getByName'); },
-    getRandom: function () { unsupportedSlimList('getRandom'); },
-    getFirst: function () { unsupportedSlimList('getFirst'); },
-    getAll: function () { unsupportedSlimList('getAll'); },
-    count: function () { unsupportedSlimList('count'); },
-    swap: function () { unsupportedSlimList('swap'); },
-    moveTo: function () { unsupportedSlimList('moveTo'); },
-
     moveAbove: function (child1, child2)
     {
         return ArrayUtils.MoveAbove(this.list, child1, child2);
@@ -159,9 +141,6 @@ var List = new Class({
 
         return ArrayUtils.Remove(this.list, child, this.removeCallback, this);
     },
-
-    removeAt: function () { unsupportedSlimList('removeAt'); },
-    removeBetween: function () { unsupportedSlimList('removeBetween'); },
 
     removeAll: function (skipCallback)
     {
@@ -185,9 +164,6 @@ var List = new Class({
         return ArrayUtils.SendToBack(this.list, child);
     },
 
-    moveUp: function () { unsupportedSlimList('moveUp'); },
-    moveDown: function () { unsupportedSlimList('moveDown'); },
-
     reverse: function ()
     {
         this.list.reverse();
@@ -195,15 +171,10 @@ var List = new Class({
         return this;
     },
 
-    shuffle: function () { unsupportedSlimList('shuffle'); },
-    replace: function () { unsupportedSlimList('replace'); },
-
     exists: function (child)
     {
         return (this.list.indexOf(child) > -1);
     },
-
-    setAll: function () { unsupportedSlimList('setAll'); },
 
     each: function (callback, context)
     {
@@ -284,5 +255,11 @@ var List = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    List.prototype,
+    'Structs.List',
+    'addAt getByName getRandom getFirst getAll count swap moveTo removeAt removeBetween moveUp moveDown shuffle replace setAll'
+);
 
 module.exports = List;

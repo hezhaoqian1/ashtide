@@ -25,15 +25,7 @@ var EventEmitter = require('phaser/src/events/EventEmitter.js');
 var InputPluginCache = require('phaser/src/input/InputPluginCache.js');
 var PluginCache = require('phaser/src/plugins/PluginCache.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
-
-function unsupportedSlimInputPlugin (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Input.InputPlugin.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable interactive GameObject hit-testing or drag-and-drop.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var InputPlugin = new Class({
 
@@ -388,30 +380,6 @@ var InputPlugin = new Class({
     transitionComplete: function () {},
     transitionOut: function () {},
 
-    setCursor: function () { unsupportedSlimInputPlugin('setCursor'); },
-    disable: function () { unsupportedSlimInputPlugin('disable'); },
-    enable: function () { unsupportedSlimInputPlugin('enable'); },
-    hitTestPointer: function () { unsupportedSlimInputPlugin('hitTestPointer'); },
-    setDragState: function () { unsupportedSlimInputPlugin('setDragState'); },
-    forceDownState: function () { unsupportedSlimInputPlugin('forceDownState'); },
-    forceUpState: function () { unsupportedSlimInputPlugin('forceUpState'); },
-    forceOverState: function () { unsupportedSlimInputPlugin('forceOverState'); },
-    forceOutState: function () { unsupportedSlimInputPlugin('forceOutState'); },
-    queueForInsertion: function () { unsupportedSlimInputPlugin('queueForInsertion'); },
-    queueForRemoval: function () { unsupportedSlimInputPlugin('queueForRemoval'); },
-    setDraggable: function () { unsupportedSlimInputPlugin('setDraggable'); },
-    makePixelPerfect: function () { unsupportedSlimInputPlugin('makePixelPerfect'); },
-    setHitArea: function () { unsupportedSlimInputPlugin('setHitArea'); },
-    setHitAreaCircle: function () { unsupportedSlimInputPlugin('setHitAreaCircle'); },
-    setHitAreaEllipse: function () { unsupportedSlimInputPlugin('setHitAreaEllipse'); },
-    setHitAreaFromTexture: function () { unsupportedSlimInputPlugin('setHitAreaFromTexture'); },
-    setHitAreaRectangle: function () { unsupportedSlimInputPlugin('setHitAreaRectangle'); },
-    setHitAreaTriangle: function () { unsupportedSlimInputPlugin('setHitAreaTriangle'); },
-    enableDebug: function () { unsupportedSlimInputPlugin('enableDebug'); },
-    removeDebug: function () { unsupportedSlimInputPlugin('removeDebug'); },
-    sortGameObjects: function () { unsupportedSlimInputPlugin('sortGameObjects'); },
-    sortDropZones: function () { unsupportedSlimInputPlugin('sortDropZones'); },
-
     shutdown: function ()
     {
         if (this._destroyed || !this.systems)
@@ -509,6 +477,12 @@ var InputPlugin = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    InputPlugin.prototype,
+    'Input.InputPlugin',
+    'setCursor disable enable hitTestPointer setDragState forceDownState forceUpState forceOverState forceOutState queueForInsertion queueForRemoval setDraggable makePixelPerfect setHitArea setHitAreaCircle setHitAreaEllipse setHitAreaFromTexture setHitAreaRectangle setHitAreaTriangle enableDebug removeDebug sortGameObjects sortDropZones'
+);
 
 for (var pointerIdx = 1; pointerIdx <= 10; pointerIdx++)
 {

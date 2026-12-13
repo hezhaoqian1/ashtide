@@ -20,14 +20,7 @@ var Class = require('phaser/src/utils/Class.js');
 var CustomMap = require('./phaser-slim-map.cjs');
 var EventEmitter = require('phaser/src/events/EventEmitter.js');
 var GameEvents = require('phaser/src/core/events/index.js');
-
-function unsupportedSlimAnimation (methodName)
-{
-    throw new Error(
-        'AnimationManager.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser Animations.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var AnimationManager = new Class({
 
@@ -118,16 +111,6 @@ var AnimationManager = new Class({
         };
     },
 
-    add: function () { unsupportedSlimAnimation('add'); },
-    addMix: function () { unsupportedSlimAnimation('addMix'); },
-    create: function () { unsupportedSlimAnimation('create'); },
-    createFromAseprite: function () { unsupportedSlimAnimation('createFromAseprite'); },
-    fromJSON: function () { unsupportedSlimAnimation('fromJSON'); },
-    generateFrameNames: function () { unsupportedSlimAnimation('generateFrameNames'); },
-    generateFrameNumbers: function () { unsupportedSlimAnimation('generateFrameNumbers'); },
-    play: function () { unsupportedSlimAnimation('play'); },
-    staggerPlay: function () { unsupportedSlimAnimation('staggerPlay'); },
-
     destroy: function ()
     {
         this.anims.clear();
@@ -139,5 +122,11 @@ var AnimationManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    AnimationManager.prototype,
+    'AnimationManager',
+    'add addMix create createFromAseprite fromJSON generateFrameNames generateFrameNumbers play staggerPlay'
+);
 
 module.exports = AnimationManager;

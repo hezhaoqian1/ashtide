@@ -14,11 +14,6 @@
 
 'use strict';
 
-function DynamicTexture ()
-{
-    throw new Error(
-        'Textures.DynamicTexture is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable DynamicTexture.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-module.exports = DynamicTexture;
+module.exports = slimUnsupported.makePruned('Textures.DynamicTexture');

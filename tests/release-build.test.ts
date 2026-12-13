@@ -1296,6 +1296,13 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('phaser/src/gameobjects/components/Transform.js', undefined),
     ).toBe(expectSlimTarget('tools/release/phaser-slim-transform.cjs'));
+    // Round-4K-5: shared fail-loud helper relative slim-to-slim resolution
+    expect(
+      await invokeResolve(
+        './phaser-slim-unsupported.cjs',
+        expectSlimTarget('tools/release/phaser-slim-vector2.cjs'),
+      ),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-unsupported.cjs'));
     expect(
       await invokeResolve('D:/repo/node_modules/phaser/src/core/Game.js', undefined),
     ).toBeNull();
@@ -1345,7 +1352,66 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(await invokeResolve('./PipelineManager', undefined)).toBeNull();
     expect(resolveCalls).toBe(callsBeforeNonCollisions);
 
-    // 2. Execute phaser-slim-pipeline-manager.cjs in VM and verify dependencies + lifecycle + fail-loudly guards
+    // 2. Shared phaser-slim-unsupported.cjs helper + PipelineManager VM verification
+    const PHASER_SLIM_UNSUPPORTED = resolve(CONFIG_ROOT, 'tools/release/phaser-slim-unsupported.cjs');
+    const slimUnsupportedSource = readFileSync(PHASER_SLIM_UNSUPPORTED, 'utf8');
+    const loadSlimUnsupportedInContext = (vmCtx: ReturnType<typeof createContext>): unknown => {
+      const helperMod: { exports: unknown } = { exports: {} };
+      (
+        runInContext(
+          `(function(require, module, exports) {\n${slimUnsupportedSource}\n})`,
+          vmCtx,
+        ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+      )(
+        (id: string) => {
+          throw new Error(`Unexpected require in phaser-slim-unsupported.cjs: ${id}`);
+        },
+        helperMod,
+        helperMod.exports,
+      );
+      return helperMod.exports;
+    };
+    const slimUnsupportedUnit = loadSlimUnsupportedInContext(createContext({ Error, Object })) as {
+      unsupported: (q: string) => never;
+      makePruned: (q: string) => ((...a: unknown[]) => never) & (new (...a: unknown[]) => unknown);
+      attachPruned: (t: Record<string, unknown>, prefix: string, names: string | string[]) => Record<string, unknown>;
+      attachPrunedAccessors: (
+        t: Record<string, unknown>,
+        prefix: string,
+        names: string | string[],
+      ) => Record<string, unknown>;
+    };
+    expect(() => slimUnsupportedUnit.unsupported('Demo.Feature')).toThrow(
+      /\[Ashtide Phaser Slim\] Demo\.Feature is pruned in ASHTIDE_PHASER_MODE=slim[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+    const PrunedCtor = slimUnsupportedUnit.makePruned('Demo.Ctor');
+    expect(() => PrunedCtor()).toThrow(/Demo\.Ctor[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => new PrunedCtor()).toThrow(/Demo\.Ctor[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    const attachedTarget: Record<string, unknown> = {};
+    expect(slimUnsupportedUnit.attachPruned(attachedTarget, 'Demo.Cls', ' foo\t\n bar ')).toBe(attachedTarget);
+    expect(Object.keys(attachedTarget).sort()).toEqual(['bar', 'foo']);
+    expect(() => (attachedTarget.foo as () => void)()).toThrow(/Demo\.Cls\.foo[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => (attachedTarget.bar as () => void)()).toThrow(/Demo\.Cls\.bar[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    // [Audit R132 #3] null/undefined/non-array/whitespace-only inputs are safe no-ops without TypeError or junk keys
+    const bareTarget: Record<string, unknown> = {};
+    slimUnsupportedUnit.attachPruned(bareTarget, '', [' Solo ', '', '   ']);
+    slimUnsupportedUnit.attachPruned(bareTarget, 'Demo.Noop', null as unknown as string);
+    slimUnsupportedUnit.attachPruned(bareTarget, 'Demo.Noop', undefined as unknown as string);
+    expect(Object.keys(bareTarget)).toEqual(['Solo']);
+    expect(() => (bareTarget.Solo as () => void)()).toThrow(/\[Ashtide Phaser Slim\] Solo is pruned/);
+    const accTarget: Record<string, unknown> = {};
+    expect(slimUnsupportedUnit.attachPrunedAccessors(accTarget, 'Demo.Acc', 'alpha\n\tbeta')).toBe(accTarget);
+    slimUnsupportedUnit.attachPrunedAccessors(accTarget, 'Demo.Acc', null as unknown as string);
+    // [Audit R132 #3] Throwing accessors are configurable & non-enumerable so Object.assign / for..in never triggers throws
+    const alphaDesc = Object.getOwnPropertyDescriptor(accTarget, 'alpha');
+    expect(alphaDesc?.configurable).toBe(true);
+    expect(alphaDesc?.enumerable).toBe(false);
+    expect(() => Object.assign({}, accTarget)).not.toThrow();
+    expect(() => accTarget.alpha).toThrow(/Demo\.Acc\.alpha[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => {
+      accTarget.beta = 42;
+    }).toThrow(/Demo\.Acc\.beta[\s\S]*ASHTIDE_PHASER_MODE=full/);
+
     const pmSource = readFileSync(PHASER_SLIM_PIPELINE_MANAGER, 'utf8');
     const pmRequires: string[] = [];
     const deviceState = { os: { desktop: true } };
@@ -1468,15 +1534,17 @@ describe('vite.config.ts build hardening & determinism', () => {
       realPmClassMod.exports,
     );
     const pmModule = { exports: {} as unknown };
+    const pmVmCtx = createContext({ console, Object, Error, Boolean });
     (
       runInContext(
         `(function(require, module, exports) { ${pmSource}\n })`,
-        createContext({ console, Object, Error, Boolean }),
+        pmVmCtx,
       ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
     )(
       (id: string) => {
         pmRequires.push(id);
         if (id === './phaser-slim-map.cjs') return MockCustomMap;
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(pmVmCtx);
         expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
         if (id.endsWith('/utils/Class.js')) return realPmClassMod.exports;
         if (id.endsWith('/pipelines/const.js')) return pipelineConst;
@@ -1808,14 +1876,16 @@ describe('vite.config.ts build hardening & determinism', () => {
     const fxSource = readFileSync(PHASER_SLIM_FX_STUB, 'utf8');
     const fxRequires: string[] = [];
     const fxModule = { exports: {} as unknown };
+    const fxVmCtx = createContext({ Error, Boolean, Object });
     (
       runInContext(
         `(function(require, module, exports) { ${fxSource}\n })`,
-        createContext({ Error, Boolean }),
+        fxVmCtx,
       ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
     )(
       (id: string) => {
         fxRequires.push(id);
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(fxVmCtx);
         expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
         if (id.endsWith('/utils/Class.js')) return makeSimpleClass;
         throw new Error(`Unexpected require in phaser-slim-fx-stub.cjs: ${id}`);
@@ -1823,7 +1893,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       fxModule,
       fxModule.exports,
     );
-    expect(fxRequires).toEqual(['phaser/src/utils/Class.js']);
+    expect(fxRequires.sort()).toEqual(['./phaser-slim-unsupported.cjs', 'phaser/src/utils/Class.js']);
 
     const SlimFX = fxModule.exports as new (go: unknown, isPost: boolean) => Record<string, unknown>;
     let resetPostCalls = 0;
@@ -1863,13 +1933,15 @@ describe('vite.config.ts build hardening & determinism', () => {
     const parserRequires: string[] = [];
     const mockCanvasParser = () => 'canvas-parsed';
     const mockImageParser = () => 'image-parsed';
+    const parsersVmCtx = createContext({});
     const parsersFactory = runInContext(
       `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_TEXTURE_PARSERS, 'utf8')}\n})`,
-      createContext({}),
+      parsersVmCtx,
     ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void;
     parsersFactory(
       (id: string) => {
         parserRequires.push(id);
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(parsersVmCtx);
         expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
         if (id.endsWith('/textures/parsers/Canvas.js')) return mockCanvasParser;
         if (id.endsWith('/textures/parsers/Image.js')) return mockImageParser;
@@ -1879,6 +1951,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       parsersModule.exports,
     );
     expect(parserRequires.sort()).toEqual([
+      './phaser-slim-unsupported.cjs',
       'phaser/src/textures/parsers/Canvas.js',
       'phaser/src/textures/parsers/Image.js',
     ]);
@@ -1900,13 +1973,15 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
 
     const dynTexModule: { exports: unknown } = { exports: {} };
+    const dynTexVmCtx = createContext({});
     (
       runInContext(
         `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_DYNAMIC_TEXTURE_STUB, 'utf8')}\n})`,
-        createContext({}),
+        dynTexVmCtx,
       ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
     )(
       (id: string) => {
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(dynTexVmCtx);
         throw new Error(`Unexpected require in phaser-slim-dynamic-texture-stub.cjs: ${id}`);
       },
       dynTexModule,
@@ -1918,13 +1993,15 @@ describe('vite.config.ts build hardening & determinism', () => {
     );
 
     const genTexModule: { exports: unknown } = { exports: {} };
+    const genTexVmCtx = createContext({});
     (
       runInContext(
         `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_GENERATE_TEXTURE_STUB, 'utf8')}\n})`,
-        createContext({}),
+        genTexVmCtx,
       ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
     )(
       (id: string) => {
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(genTexVmCtx);
         throw new Error(`Unexpected require in phaser-slim-generate-texture-stub.cjs: ${id}`);
       },
       genTexModule,
@@ -2012,14 +2089,16 @@ describe('vite.config.ts build hardening & determinism', () => {
 
     const animModule: { exports: unknown } = { exports: {} };
     const animRequires: string[] = [];
+    const animVmCtx = createContext({});
     const animFactory = runInContext(
       `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_ANIMATION_MANAGER, 'utf8')}\n})`,
-      createContext({}),
+      animVmCtx,
     ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void;
     animFactory(
       (id: string) => {
         animRequires.push(id);
         if (id === './phaser-slim-map.cjs') return MockCustomMap;
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(animVmCtx);
         expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
         if (id.endsWith('/events/EventEmitter.js')) return MockEventEmitter;
         if (id.endsWith('/utils/Class.js')) return makeExtensibleClass;
@@ -2031,6 +2110,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     );
     expect(animRequires.sort()).toEqual([
       './phaser-slim-map.cjs',
+      './phaser-slim-unsupported.cjs',
       'phaser/src/core/events/index.js',
       'phaser/src/events/EventEmitter.js',
       'phaser/src/utils/Class.js',
@@ -2095,20 +2175,22 @@ describe('vite.config.ts build hardening & determinism', () => {
     // 5. Execute Phaser Slim Round-3B/4B stubs (math Alea RND & camera effects) in VM and verify runtime contracts
     const mathModule: { exports: Record<string, unknown> } = { exports: {} };
     const mathRequires: string[] = [];
+    const mathVmCtx = createContext({ Date, Math, Error, parseFloat });
     (
       runInContext(
         `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_MATH, 'utf8')}\n})`,
-        createContext({ Date, Math, Error, parseFloat }),
+        mathVmCtx,
       ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
     )(
       (id: string) => {
         mathRequires.push(id);
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(mathVmCtx);
         throw new Error(`Unexpected require in phaser-slim-math.cjs: ${id}`);
       },
       mathModule,
       mathModule.exports,
     );
-    expect(mathRequires).toEqual([]);
+    expect(mathRequires).toEqual(['./phaser-slim-unsupported.cjs']);
     expect(typeof mathModule.exports.RandomDataGenerator).toBe('function');
     expect(mathModule.exports.RND).toBeNull();
     // Mutable singleton contract + bit-exact Alea determinism against stock Phaser RandomDataGenerator
@@ -2160,13 +2242,15 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
 
     const camFxModule: { exports: Record<string, unknown> } = { exports: {} };
+    const camFxVmCtx = createContext({});
     (
       runInContext(
         `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_CAMERA_EFFECTS, 'utf8')}\n})`,
-        createContext({}),
+        camFxVmCtx,
       ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
     )(
       (id: string) => {
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(camFxVmCtx);
         throw new Error(`Unexpected require in phaser-slim-camera-effects.cjs: ${id}`);
       },
       camFxModule,
@@ -2213,12 +2297,23 @@ describe('vite.config.ts build hardening & determinism', () => {
       extraGlobals: Record<string, unknown> = {},
     ): unknown => {
       const mod: { exports: unknown } = { exports: {} };
+      const vmCtx = createContext({ ArrayBuffer, Float32Array, Uint8Array, Uint32Array, ...extraGlobals });
+      let cachedUnsupported: unknown = null;
+      const wrappedResolver = (id: string): unknown => {
+        if (id === './phaser-slim-unsupported.cjs') {
+          if (cachedUnsupported === null) {
+            cachedUnsupported = loadSlimUnsupportedInContext(vmCtx);
+          }
+          return cachedUnsupported;
+        }
+        return resolver(id);
+      };
       (
         runInContext(
           `(function(require, module, exports) {\n${readFileSync(stubPath, 'utf8')}\n})`,
-          createContext({ ArrayBuffer, Float32Array, Uint8Array, Uint32Array, ...extraGlobals }),
+          vmCtx,
         ) as (req: (id: string) => unknown, m: unknown, e: unknown) => void
-      )(resolver, mod, mod.exports);
+      )(wrappedResolver, mod, mod.exports);
       return mod.exports;
     };
 
@@ -4053,6 +4148,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id === './phaser-slim-geom-rectangle.cjs') return MockRect;
         if (id === 'phaser/src/structs/Size.js') return RealSize;
         if (id === './phaser-slim-vector2.cjs') return MockVec2;
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(scaleSandbox);
         throw new Error(`Unexpected ScaleManager require: ${id}`);
       },
     });
@@ -4524,6 +4620,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id === 'phaser/src/textures/Frame.js') return MockFrame;
         if (id === 'phaser/src/core/events/index.js') return { BOOT: 'boot', DESTROY: 'destroy' };
         if (id === 'phaser/src/textures/Texture.js') return MockTexture;
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(tmSandbox);
         throw new Error(`Unexpected TextureManager require: ${id}`);
       },
     });
@@ -4850,6 +4947,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id === 'phaser/src/input/mouse/MouseManager.js') return class { locked = true; destroy() { imSubDestroyed += 1; } };
         if (id === 'phaser/src/input/touch/TouchManager.js') return class { destroy() { imSubDestroyed += 1; } };
         if (id === 'phaser/src/input/Pointer.js') return SlimPointer;
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(imSandbox);
         throw new Error(`Unexpected InputManager require: ${id}`);
       },
     });
@@ -5498,6 +5596,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
         if (id === 'phaser/src/utils/object/GetValue.js') return realPhaserGetValue;
         if (id === 'phaser/src/gameobjects/text/MeasureText.js') return mockMeasureText;
+        if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(textStyleVmCtx);
         throw new Error(`Unexpected TextStyle require: ${id}`);
       },
       textStyleMod,
@@ -13469,57 +13568,62 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4K-4C keeps phaser-engine < 264 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-4C 264 KiB ceiling`).toBeLessThan(
-        264 * 1024,
+      // Phaser Slim Round-4K-5 keeps phaser-engine < 247 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-5 247 KiB ceiling`).toBeLessThan(
+        247 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
-      expect(builtPhaserCode).toContain('PipelineManager.');
-      expect(builtPhaserCode).toContain('FX.');
-      expect(builtPhaserCode).toContain('Textures.Parsers.');
+      expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=full');
+      expect(builtPhaserCode).toContain('PipelineManager');
+      expect(builtPhaserCode).toContain('FX.enable');
+      expect(builtPhaserCode).toContain('Textures.Parsers');
       expect(builtPhaserCode).toContain('Textures.DynamicTexture');
-      expect(builtPhaserCode).toContain('AnimationManager.');
+      expect(builtPhaserCode).toContain('AnimationManager');
       expect(builtPhaserCode).toContain('Cameras.Scene2D.Effects.');
-      expect(builtPhaserCode).toContain('Math.Matrix4.');
-      expect(builtPhaserCode).toContain('GameObjects.Components.Mask.');
-      expect(builtPhaserCode).toContain('Data.DataManager.');
-      expect(builtPhaserCode).toContain('CacheManager.addCustom');
-      expect(builtPhaserCode).toContain('Input.Keyboard.KeyboardPlugin.');
+      expect(builtPhaserCode).toContain('Math.Matrix4');
+      expect(builtPhaserCode).toContain('GameObjects.Components.Mask');
+      expect(builtPhaserCode).toContain('Data.DataManager');
+      expect(builtPhaserCode).toContain('Cache.CacheManager');
+      expect(builtPhaserCode).toContain('Input.Keyboard.KeyboardPlugin');
       expect(builtPhaserCode).not.toContain('Renderer.Snapshot');
-      expect(builtPhaserCode).toContain('Geom.Rectangle.');
-      expect(builtPhaserCode).toContain('Display.Color.');
-      expect(builtPhaserCode).not.toContain('Math.RandomDataGenerator.');
-      expect(builtPhaserCode).toContain('GameObjects.Text.');
-      expect(builtPhaserCode).toContain('GameObjects.TextStyle.');
-      expect(builtPhaserCode).toContain('Renderer.Canvas.CanvasRenderer.');
-      expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLRenderer.');
-      expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLPipeline.');
-      expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLShader.');
-      expect(builtPhaserCode).toContain('Geom.Polygon.Earcut.');
-      expect(builtPhaserCode).toContain('Textures.Frame.');
-      expect(builtPhaserCode).toContain('Textures.Texture.');
-      expect(builtPhaserCode).toContain('GameObjects.Graphics.');
-      expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
-      expect(builtPhaserCode).toContain('Structs.List.');
+      expect(builtPhaserCode).toContain('Geom.Rectangle');
+      expect(builtPhaserCode).toContain('Display.Color');
+      expect(builtPhaserCode).not.toContain('Math.RandomDataGenerator');
+      expect(builtPhaserCode).toContain('GameObjects.Text');
+      expect(builtPhaserCode).toContain('GameObjects.TextStyle');
+      expect(builtPhaserCode).toContain('Renderer.Canvas.CanvasRenderer');
+      expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLRenderer');
+      expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLPipeline');
+      expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLShader');
+      expect(builtPhaserCode).toContain('Geom.Polygon.Earcut');
+      expect(builtPhaserCode).toContain('Textures.Frame');
+      expect(builtPhaserCode).toContain('Textures.Texture');
+      expect(builtPhaserCode).toContain('GameObjects.Graphics');
+      expect(builtPhaserCode).toContain('GameObjects.GameObject');
+      expect(builtPhaserCode).toContain('Structs.Size');
+      expect(builtPhaserCode).toContain('GameObjects.Components.TransformMatrix');
+      expect(builtPhaserCode).toContain('GameObjects.Components.Transform');
+      expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline');
+      expect(builtPhaserCode).toContain('Structs.List');
       expect(builtPhaserCode).toContain('Scenes.GetPhysicsPlugins');
       expect(builtPhaserCode).toContain('DOM.CreateDOMContainer');
-      expect(builtPhaserCode).toContain('GameObjects.Components.GetBounds.');
-      expect(builtPhaserCode).toContain('Math.Vector2.');
+      expect(builtPhaserCode).toContain('GameObjects.Components.GetBounds');
+      expect(builtPhaserCode).toContain('Math.Vector2');
       expect(builtPhaserCode).toContain('GameObjects.UpdateList.add');
-      expect(builtPhaserCode).toContain('Scenes.ScenePlugin.');
-      expect(builtPhaserCode).toContain('Cameras.Scene2D.Camera.');
-      expect(builtPhaserCode).toContain('Input.InputPlugin.');
-      expect(builtPhaserCode).toContain('Plugins.PluginManager.');
+      expect(builtPhaserCode).toContain('Scenes.ScenePlugin');
+      expect(builtPhaserCode).toContain('Cameras.Scene2D.Camera');
+      expect(builtPhaserCode).toContain('Input.InputPlugin');
+      expect(builtPhaserCode).toContain('Plugins.PluginManager');
       expect(builtPhaserCode).toContain('GameObjects.Components.ToJSON');
-      expect(builtPhaserCode).toContain('Scenes.SceneManager.');
-      expect(builtPhaserCode).toContain('Scale.ScaleManager.');
-      expect(builtPhaserCode).toContain('Cameras.Scene2D.CameraManager.');
-      expect(builtPhaserCode).toContain('Cameras.Scene2D.BaseCamera.');
-      expect(builtPhaserCode).toContain('Textures.TextureManager.');
-      expect(builtPhaserCode).toContain('Textures.CanvasTexture.');
-      expect(builtPhaserCode).toContain('Input.InputManager.');
-      expect(builtPhaserCode).toContain('Input.Pointer.');
+      expect(builtPhaserCode).toContain('Scenes.SceneManager');
+      expect(builtPhaserCode).toContain('Scale.ScaleManager');
+      expect(builtPhaserCode).toContain('Cameras.Scene2D.CameraManager');
+      expect(builtPhaserCode).toContain('Cameras.Scene2D.BaseCamera');
+      expect(builtPhaserCode).toContain('Textures.TextureManager');
+      expect(builtPhaserCode).toContain('Textures.CanvasTexture');
+      expect(builtPhaserCode).toContain('Input.InputManager');
+      expect(builtPhaserCode).toContain('Input.Pointer');
       expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
       expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
       expect(builtPhaserCode).not.toContain('uMainSampler2');
@@ -14258,51 +14362,58 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('addDepthStencilBuffer');
       expect(allDepsBody).not.toContain('this.glFuncMap');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
-      expect(allDepsBody).toContain('PipelineManager.');
-      expect(allDepsBody).toContain('FX.');
-      expect(allDepsBody).toContain('Textures.Parsers.');
+      expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=full');
+      expect(allDepsBody).toContain('PipelineManager');
+      expect(allDepsBody).toContain('FX.enable');
+      expect(allDepsBody).toContain('Textures.Parsers');
       expect(allDepsBody).toContain('Textures.DynamicTexture');
-      expect(allDepsBody).toContain('AnimationManager.');
+      expect(allDepsBody).toContain('AnimationManager');
       expect(allDepsBody).toContain('Cameras.Scene2D.Effects.');
-      expect(allDepsBody).toContain('Math.Matrix4.');
-      expect(allDepsBody).toContain('GameObjects.Components.Mask.');
-      expect(allDepsBody).toContain('Data.DataManager.');
-      expect(allDepsBody).toContain('CacheManager.addCustom');
-      expect(allDepsBody).toContain('Input.Keyboard.KeyboardPlugin.');
+      expect(allDepsBody).toContain('Math.Matrix4');
+      expect(allDepsBody).toContain('GameObjects.Components.Mask');
+      expect(allDepsBody).toContain('Data.DataManager');
+      expect(allDepsBody).toContain('Cache.CacheManager');
+      expect(allDepsBody).toContain('Input.Keyboard.KeyboardPlugin');
       expect(allDepsBody).not.toContain('Renderer.Snapshot');
-      expect(allDepsBody).toContain('Geom.Rectangle.');
-      expect(allDepsBody).toContain('Display.Color.');
+      expect(allDepsBody).toContain('Geom.Rectangle');
+      expect(allDepsBody).toContain('Display.Color');
       expect(allDepsBody).not.toContain('Math.RandomDataGenerator.');
-      expect(allDepsBody).toContain('GameObjects.Text.');
-      expect(allDepsBody).toContain('GameObjects.TextStyle.');
-      expect(allDepsBody).toContain('Renderer.Canvas.CanvasRenderer.');
-      expect(allDepsBody).toContain('Renderer.WebGL.WebGLRenderer.');
-      expect(allDepsBody).toContain('Renderer.WebGL.WebGLPipeline.');
-      expect(allDepsBody).toContain('Renderer.WebGL.WebGLShader.');
-      expect(allDepsBody).toContain('Geom.Polygon.Earcut.');
-      expect(allDepsBody).toContain('Textures.Frame.');
-      expect(allDepsBody).toContain('Textures.Texture.');
-      expect(allDepsBody).toContain('GameObjects.Graphics.');
-      expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
-      expect(allDepsBody).toContain('Structs.List.');
+      expect(allDepsBody).not.toContain('// tools/release/phaser-slim-math.cjs');
+      expect(allDepsBody).toContain('GameObjects.Text');
+      expect(allDepsBody).toContain('GameObjects.TextStyle');
+      expect(allDepsBody).toContain('Renderer.Canvas.CanvasRenderer');
+      expect(allDepsBody).toContain('Renderer.WebGL.WebGLRenderer');
+      expect(allDepsBody).toContain('Renderer.WebGL.WebGLPipeline');
+      expect(allDepsBody).toContain('Renderer.WebGL.WebGLShader');
+      expect(allDepsBody).toContain('Geom.Polygon.Earcut');
+      expect(allDepsBody).toContain('Textures.Frame');
+      expect(allDepsBody).toContain('Textures.Texture');
+      expect(allDepsBody).toContain('GameObjects.Graphics');
+      expect(allDepsBody).toContain('GameObjects.GameObject');
+      expect(allDepsBody).toContain('Structs.Size');
+      expect(allDepsBody).toContain('GameObjects.Components.TransformMatrix');
+      expect(allDepsBody).toContain('GameObjects.Components.Transform');
+      expect(allDepsBody).toContain('GameObjects.Components.PostPipeline');
+      expect(allDepsBody).toContain('Structs.List');
       expect(allDepsBody).toContain('Scenes.GetPhysicsPlugins');
       expect(allDepsBody).toContain('DOM.CreateDOMContainer');
-      expect(allDepsBody).toContain('GameObjects.Components.GetBounds.');
-      expect(allDepsBody).toContain('Math.Vector2.');
+      expect(allDepsBody).toContain('GameObjects.Components.GetBounds');
+      expect(allDepsBody).toContain('Math.Vector2');
       expect(allDepsBody).toContain('GameObjects.UpdateList.add');
-      expect(allDepsBody).toContain('Scenes.ScenePlugin.');
-      expect(allDepsBody).toContain('Cameras.Scene2D.Camera.');
-      expect(allDepsBody).toContain('Input.InputPlugin.');
-      expect(allDepsBody).toContain('Plugins.PluginManager.');
+      expect(allDepsBody).toContain('Scenes.ScenePlugin');
+      expect(allDepsBody).toContain('Cameras.Scene2D.Camera');
+      expect(allDepsBody).toContain('Input.InputPlugin');
+      expect(allDepsBody).toContain('Plugins.PluginManager');
       expect(allDepsBody).toContain('GameObjects.Components.ToJSON');
-      expect(allDepsBody).toContain('Scenes.SceneManager.');
-      expect(allDepsBody).toContain('Scale.ScaleManager.');
-      expect(allDepsBody).toContain('Cameras.Scene2D.CameraManager.');
-      expect(allDepsBody).toContain('Cameras.Scene2D.BaseCamera.');
-      expect(allDepsBody).toContain('Textures.TextureManager.');
-      expect(allDepsBody).toContain('Textures.CanvasTexture.');
-      expect(allDepsBody).toContain('Input.InputManager.');
-      expect(allDepsBody).toContain('Input.Pointer.');
+      expect(allDepsBody).toContain('Scenes.SceneManager');
+      expect(allDepsBody).toContain('Scale.ScaleManager');
+      expect(allDepsBody).toContain('Cameras.Scene2D.CameraManager');
+      expect(allDepsBody).toContain('Cameras.Scene2D.BaseCamera');
+      expect(allDepsBody).toContain('Textures.TextureManager');
+      expect(allDepsBody).toContain('Textures.CanvasTexture');
+      expect(allDepsBody).toContain('Input.InputManager');
+      expect(allDepsBody).toContain('Input.Pointer');
+      expect(allDepsBody).toContain('// tools/release/phaser-slim-unsupported.cjs');
       // [Audit R84 P1 #4 & R93 P2-2] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
       // (including Round-4A/4B/4C/4D/4E/4F/4G/4H pruned modules) are excluded while core/Game.js & rectangle/Contains.js stay
       expect(allDepsBody).toContain('// node_modules/phaser/src/core/Game.js');

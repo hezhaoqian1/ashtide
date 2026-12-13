@@ -15,6 +15,8 @@
 
 'use strict';
 
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
 var CACHE_KEYS = [
     'binary',
     'bitmapFont',
@@ -29,14 +31,6 @@ var CACHE_KEYS = [
     'tilemap',
     'xml'
 ];
-
-function unsupportedCacheMethod (methodName)
-{
-    throw new Error(
-        'Cache.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser CacheManager.'
-    );
-}
 
 var EMPTY_ENTRIES_MAP = Object.freeze({
     entries: Object.freeze({}),
@@ -55,17 +49,15 @@ var EMPTY_CACHE_EVENTS = Object.freeze({
     removeAllListeners: function () { return EMPTY_CACHE_EVENTS; }
 });
 
-var EMPTY_BASE_CACHE = Object.freeze({
+var EMPTY_BASE_CACHE = Object.freeze(slimUnsupported.attachPruned({
     entries: EMPTY_ENTRIES_MAP,
     events: EMPTY_CACHE_EVENTS,
     has: function () { return false; },
     exists: function () { return false; },
     get: function () { return undefined; },
     getKeys: function () { return []; },
-    add: function () { unsupportedCacheMethod('BaseCache.add'); },
-    remove: function () { unsupportedCacheMethod('BaseCache.remove'); },
     destroy: function () {}
-});
+}, 'Cache.BaseCache', 'add remove'));
 
 function CacheManager (game)
 {
@@ -84,10 +76,7 @@ function CacheManager (game)
     }
 }
 
-CacheManager.prototype.addCustom = function ()
-{
-    unsupportedCacheMethod('CacheManager.addCustom');
-};
+slimUnsupported.attachPruned(CacheManager.prototype, 'Cache.CacheManager', 'addCustom');
 
 CacheManager.prototype.destroy = function ()
 {

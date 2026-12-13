@@ -14,13 +14,7 @@
 
 'use strict';
 
-function unsupportedDataManagerMethod (methodName)
-{
-    throw new Error(
-        'Data.DataManager.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser DataManager mutations.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function DataManager (parent, eventEmitter)
 {
@@ -79,12 +73,11 @@ DataManager.prototype.each = function ()
     return this;
 };
 
-DataManager.prototype.set = function () { unsupportedDataManagerMethod('set'); };
-DataManager.prototype.inc = function () { unsupportedDataManagerMethod('inc'); };
-DataManager.prototype.toggle = function () { unsupportedDataManagerMethod('toggle'); };
-DataManager.prototype.merge = function () { unsupportedDataManagerMethod('merge'); };
-DataManager.prototype.pop = function () { unsupportedDataManagerMethod('pop'); };
-DataManager.prototype.remove = function () { unsupportedDataManagerMethod('remove'); };
+slimUnsupported.attachPruned(
+    DataManager.prototype,
+    'Data.DataManager',
+    'set inc toggle merge pop remove'
+);
 
 DataManager.prototype.setFreeze = function (value)
 {

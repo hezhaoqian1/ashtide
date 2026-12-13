@@ -20,26 +20,7 @@
 var Class = require('phaser/src/utils/Class.js');
 var Frame = require('phaser/src/textures/Frame.js');
 var TextureSource = require('phaser/src/textures/TextureSource.js');
-
-var PRUNED_METHODS = [
-    'remove',
-    'setDataSource',
-    'getTextureSourceIndex',
-    'getFramesFromTextureSource',
-    'getFrameBounds',
-    'getFrameNames',
-    'getDataSourceImage',
-    'setFilter'
-];
-
-function unsupportedSlimTexture (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Textures.Texture.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable multi-atlas queries, dataSource maps, or texture filter overrides.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Texture = new Class({
 
@@ -218,15 +199,10 @@ var Texture = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        Texture.prototype[name] = function ()
-        {
-            unsupportedSlimTexture(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    Texture.prototype,
+    'Textures.Texture',
+    'remove setDataSource getTextureSourceIndex getFramesFromTextureSource getFrameBounds getFrameNames getDataSourceImage setFilter'
+);
 
 module.exports = Texture;

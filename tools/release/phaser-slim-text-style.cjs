@@ -25,6 +25,7 @@
 var Class = require('phaser/src/utils/Class.js');
 var GetValue = require('phaser/src/utils/object/GetValue.js');
 var MeasureText = require('phaser/src/gameobjects/text/MeasureText.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var PROP_KEYS = [
     'fontFamily',
@@ -127,36 +128,6 @@ var IDX_WW_ADV = 25;
 var STAGING = new Array(PROP_COUNT);
 var STAGING_IN_USE = false;
 
-var PRUNED_METHODS = [
-    'setFont',
-    'setFontFamily',
-    'setFontStyle',
-    'setTestString',
-    'setFixedSize',
-    'setFill',
-    'setStroke',
-    'setShadow',
-    'setShadowOffset',
-    'setShadowColor',
-    'setShadowBlur',
-    'setShadowStroke',
-    'setShadowFill',
-    'setWordWrapWidth',
-    'setWordWrapCallback',
-    'setAlign',
-    'setMaxLines',
-    'toJSON'
-];
-
-function unsupportedSlimTextStyle (featureName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.TextStyle.' +
-            featureName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable full TextStyle setters/RTL/justify/GetAdvancedValue.'
-    );
-}
-
 var UNSET = {};
 
 function getStyleValue (source, key, defaultValue)
@@ -176,7 +147,7 @@ function getStyleValue (source, key, defaultValue)
                 Object.prototype.hasOwnProperty.call(value, 'randFloat')))
     )
     {
-        unsupportedSlimTextStyle('GetAdvancedValue(' + key + ')');
+        slimUnsupported.unsupported('GameObjects.TextStyle.GetAdvancedValue(' + key + ')');
     }
 
     return value;
@@ -206,7 +177,7 @@ var TextStyle = new Class({
 
         if (GetValue(style, 'letterSpacing', 0))
         {
-            unsupportedSlimTextStyle('letterSpacing');
+            slimUnsupported.unsupported('GameObjects.TextStyle.letterSpacing');
         }
 
         var ownStaging = !STAGING_IN_USE;
@@ -246,17 +217,17 @@ var TextStyle = new Class({
 
             if (nextValues[IDX_RTL])
             {
-                unsupportedSlimTextStyle('rtl');
+                slimUnsupported.unsupported('GameObjects.TextStyle.rtl');
             }
 
             if (nextValues[IDX_ALIGN] === 'justify')
             {
-                unsupportedSlimTextStyle('align:justify');
+                slimUnsupported.unsupported('GameObjects.TextStyle.align:justify');
             }
 
             if (nextValues[IDX_WW_WIDTH] && !nextValues[IDX_WW_CALLBACK])
             {
-                unsupportedSlimTextStyle(nextValues[IDX_WW_ADV] ? 'advancedWordWrap' : 'basicWordWrap');
+                slimUnsupported.unsupported(nextValues[IDX_WW_ADV] ? 'GameObjects.TextStyle.advancedWordWrap' : 'GameObjects.TextStyle.basicWordWrap');
             }
 
             for (var j = 0; j < PROP_COUNT; j++)
@@ -410,15 +381,10 @@ var TextStyle = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        TextStyle.prototype[name] = function ()
-        {
-            unsupportedSlimTextStyle(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    TextStyle.prototype,
+    'GameObjects.TextStyle',
+    'setFont setFontFamily setFontStyle setTestString setFixedSize setFill setStroke setShadow setShadowOffset setShadowColor setShadowBlur setShadowStroke setShadowFill setWordWrapWidth setWordWrapCallback setAlign setMaxLines toJSON'
+);
 
 module.exports = TextStyle;

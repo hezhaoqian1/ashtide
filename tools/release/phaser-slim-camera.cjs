@@ -16,15 +16,7 @@ var Class = require('phaser/src/utils/Class.js');
 var Components = require('./phaser-slim-components-index.cjs');
 var Effects = require('./phaser-slim-camera-effects.cjs');
 var Vector2 = require('./phaser-slim-vector2.cjs');
-
-function unsupportedSlimCamera (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Cameras.Scene2D.Camera.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Camera follow/FX methods.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Camera = new Class({
 
@@ -56,20 +48,6 @@ var Camera = new Class({
         this.deadzone = null;
         this._follow = null;
     },
-
-    setDeadzone: function () { unsupportedSlimCamera('setDeadzone'); },
-    fadeIn: function () { unsupportedSlimCamera('fadeIn'); },
-    fadeOut: function () { unsupportedSlimCamera('fadeOut'); },
-    fadeFrom: function () { unsupportedSlimCamera('fadeFrom'); },
-    fade: function () { unsupportedSlimCamera('fade'); },
-    flash: function () { unsupportedSlimCamera('flash'); },
-    shake: function () { unsupportedSlimCamera('shake'); },
-    pan: function () { unsupportedSlimCamera('pan'); },
-    rotateTo: function () { unsupportedSlimCamera('rotateTo'); },
-    zoomTo: function () { unsupportedSlimCamera('zoomTo'); },
-    setLerp: function () { unsupportedSlimCamera('setLerp'); },
-    setFollowOffset: function () { unsupportedSlimCamera('setFollowOffset'); },
-    startFollow: function () { unsupportedSlimCamera('startFollow'); },
 
     stopFollow: function ()
     {
@@ -173,5 +151,11 @@ var Camera = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    Camera.prototype,
+    'Cameras.Scene2D.Camera',
+    'setDeadzone fadeIn fadeOut fadeFrom fade flash shake pan rotateTo zoomTo setLerp setFollowOffset startFollow'
+);
 
 module.exports = Camera;

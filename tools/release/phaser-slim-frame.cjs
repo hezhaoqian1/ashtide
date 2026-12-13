@@ -23,24 +23,7 @@
 
 var Clamp = require('phaser/src/math/Clamp.js');
 var Class = require('phaser/src/utils/Class.js');
-
-var PRUNED_METHODS = [
-    'setCutPosition',
-    'setCutSize',
-    'setTrim',
-    'setScale9',
-    'setUVs',
-    'updateUVsInverted'
-];
-
-function unsupportedSlimFrame (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Textures.Frame.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable atlas trim, scale9, or custom UV overrides.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Frame = new Class({
 
@@ -232,15 +215,10 @@ var Frame = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        Frame.prototype[name] = function ()
-        {
-            unsupportedSlimFrame(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    Frame.prototype,
+    'Textures.Frame',
+    'setCutPosition setCutSize setTrim setScale9 setUVs updateUVsInverted'
+);
 
 module.exports = Frame;

@@ -27,51 +27,7 @@ var Commands = require('phaser/src/gameobjects/graphics/Commands.js');
 var Components = require('phaser/src/gameobjects/components/index.js');
 var GameObject = require('phaser/src/gameobjects/GameObject.js');
 var Render = require('phaser/src/gameobjects/graphics/GraphicsRender.js');
-
-var PRUNED_METHODS = [
-    'setDefaultStyles',
-    'fillGradientStyle',
-    'lineGradientStyle',
-    'fill',
-    'stroke',
-    'fillPoint',
-    'fillPointShape',
-    'strokeTriangle',
-    'strokeTriangleShape',
-    'fillTriangleShape',
-    'fillRectShape',
-    'strokeRectShape',
-    'fillRoundedRect',
-    'strokeRoundedRect',
-    'fillCircle',
-    'strokeCircle',
-    'fillCircleShape',
-    'strokeCircleShape',
-    'fillEllipse',
-    'strokeEllipse',
-    'fillEllipseShape',
-    'strokeEllipseShape',
-    'strokeLineShape',
-    'lineBetween',
-    'fillPoints',
-    'strokePoints',
-    'arc',
-    'slice',
-    'save',
-    'restore',
-    'translateCanvas',
-    'scaleCanvas',
-    'rotateCanvas'
-];
-
-function unsupportedSlimGraphics (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.Graphics.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable pruned Graphics shape/gradient/transform helpers.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Graphics = new Class({
 
@@ -96,7 +52,7 @@ var Graphics = new Class({
     {
         if (options && (options.fillStyle || options.lineStyle))
         {
-            unsupportedSlimGraphics('setDefaultStyles');
+            slimUnsupported.unsupported('GameObjects.Graphics.setDefaultStyles');
         }
 
         var x = (options && options.x !== undefined) ? options.x : 0;
@@ -380,16 +336,11 @@ var Graphics = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        Graphics.prototype[name] = function ()
-        {
-            unsupportedSlimGraphics(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    Graphics.prototype,
+    'GameObjects.Graphics',
+    'setDefaultStyles fillGradientStyle lineGradientStyle fill stroke fillPoint fillPointShape strokeTriangle strokeTriangleShape fillTriangleShape fillRectShape strokeRectShape fillRoundedRect strokeRoundedRect fillCircle strokeCircle fillCircleShape strokeCircleShape fillEllipse strokeEllipse fillEllipseShape strokeEllipseShape strokeLineShape lineBetween fillPoints strokePoints arc slice save restore translateCanvas scaleCanvas rotateCanvas'
+);
 
 Graphics.TargetCamera = new BaseCamera(0, 0, 0, 0);
 

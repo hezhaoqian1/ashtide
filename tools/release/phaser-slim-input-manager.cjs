@@ -29,15 +29,7 @@ var Keyboard = require('phaser/src/input/keyboard/KeyboardManager.js');
 var Mouse = require('phaser/src/input/mouse/MouseManager.js');
 var Pointer = require('phaser/src/input/Pointer.js');
 var Touch = require('phaser/src/input/touch/TouchManager.js');
-
-function unsupportedSlimInputManager (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Input.InputManager.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable interactive GameObject hit testing.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var InputManager = new Class({
 
@@ -397,12 +389,6 @@ var InputManager = new Class({
         this.events.emit(Events.POINTERLOCK_CHANGE, event, isLocked);
     },
 
-    setCursor: function () { unsupportedSlimInputManager('setCursor'); },
-    inputCandidate: function () { unsupportedSlimInputManager('inputCandidate'); },
-    hitTest: function () { unsupportedSlimInputManager('hitTest'); },
-    pointWithinHitArea: function () { unsupportedSlimInputManager('pointWithinHitArea'); },
-    pointWithinInteractiveObject: function () { unsupportedSlimInputManager('pointWithinInteractiveObject'); },
-
     transformPointer: function (pointer, pageX, pageY, wasMove)
     {
         if (!this.scaleManager || !pointer)
@@ -483,5 +469,11 @@ var InputManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    InputManager.prototype,
+    'Input.InputManager',
+    'setCursor inputCandidate hitTest pointWithinHitArea pointWithinInteractiveObject'
+);
 
 module.exports = InputManager;

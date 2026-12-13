@@ -72,9 +72,9 @@ function makeHealthyInventory(): ArtifactEntry[] {
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-CGO7EKqC.js',
-      bytes: 263_893,
-      gzipBytes: 69_593,
+      relativePath: 'assets/phaser-engine-DFkXgknv.js',
+      bytes: 248_988,
+      gzipBytes: 67_308,
       sha256: '4'.repeat(64),
     },
     {
@@ -154,14 +154,14 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(8);
-      expect(report.totalRawBytes).toBe(2_436_299);
-      expect(report.totalGzipBytes).toBe(681_593);
+      expect(report.totalRawBytes).toBe(2_421_394);
+      expect(report.totalGzipBytes).toBe(679_308);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-CGO7EKqC.js',
-        bytes: 263_893,
-        gzipBytes: 69_593,
+        path: 'assets/phaser-engine-DFkXgknv.js',
+        bytes: 248_988,
+        gzipBytes: 67_308,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -231,11 +231,11 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. [Audit R130 #3] Exact 261 KiB phaser-engine boundary (PASS at 261 KiB, FAIL at 261 KiB + 1 B) + regressing to Round-4K-4C+R124 (~268 KB) or any prior round must fail the tightened 261 KiB guardrail
-      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(261 * 1024);
+      // 1b. [Audit R130 #3 + Round-4K-5] Exact 247 KiB phaser-engine boundary (PASS at 247 KiB, FAIL at 247 KiB + 1 B) + regressing to Round-4K-4D (~264 KB) or any prior round must fail the tightened 247 KiB guardrail
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(247 * 1024);
       const exactBoundaryPassInv = makeHealthyInventory().map((e) =>
         e.relativePath.startsWith('assets/phaser-engine-')
-          ? { ...e, bytes: 261 * 1024, gzipBytes: 69_000 }
+          ? { ...e, bytes: 247 * 1024, gzipBytes: 68_000 }
           : e,
       );
       expect(
@@ -246,7 +246,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       ).toBe(true);
       const exactBoundaryFailInv = makeHealthyInventory().map((e) =>
         e.relativePath.startsWith('assets/phaser-engine-')
-          ? { ...e, bytes: 261 * 1024 + 1, gzipBytes: 69_000 }
+          ? { ...e, bytes: 247 * 1024 + 1, gzipBytes: 68_000 }
           : e,
       );
       const exactBoundaryFailReport = evaluateBundleBudget({
@@ -259,6 +259,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       ).toBe(true);
 
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4K-4D', 263_893, 69_593],
         ['Round-4K-4C+R124', 268_390, 70_437],
         ['Round-4K-4B', 272_422, 71_553],
         ['Round-4K-4A', 278_371, 73_780],
@@ -313,7 +314,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalGzipBytes).toBe(940_000);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxZipBytes).toBe(960 * 1024);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxSingleJsChunkBytes).toBe(1_024 * 1024);
-      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(261 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(247 * 1024);
       const fullRosterInv = makeHealthyInventory().map((e) => {
         if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 950_000, gzipBytes: 242_000 };
         if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 720_000, gzipBytes: 210_000 };
@@ -326,7 +327,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         zipBytes: 920 * 1024,
       });
       expect(fullRosterPass.ok).toBe(true);
-      expect(fullRosterPass.totalRawBytes).toBeGreaterThan(3_100_000);
+      expect(fullRosterPass.totalRawBytes).toBeGreaterThan(3_080_000);
       expect(fullRosterPass.totalRawBytes).toBeLessThan(3_450_000);
       expect(fullRosterPass.totalGzipBytes).toBeGreaterThan(855_000);
       expect(fullRosterPass.totalGzipBytes).toBeLessThan(940_000);
@@ -571,8 +572,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-5.3, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-3.3, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-5.9, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-3.6, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>
