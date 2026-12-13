@@ -3564,26 +3564,26 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     const simBotSrc = readFileSync(resolve(process.cwd(), 'tools/balance/cards-expansion-sim.ts'), 'utf8');
     expect(simBotSrc).toMatch(/hasScorchFuelAir === true[\s\S]{0,160}bestSprinter === null \|\| bestSprinter\.y < 600[\s\S]{0,120}findArmedBurnZoneTarget/);
 
-    // 2. #30 Vacuum Slipstream: 2.60s (156t) lane + +24% Boss/pierced in-lane damage + 1.12x heat preserved
+    // 2. #30 Vacuum Slipstream: 2.60s (156t) lane + +35% Boss/pierced in-lane damage + 1.08x heat preserved
     const card30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
     const eff30 = card30.ruleHook.effects[0]!;
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
     if (eff30.kind === 'vacuum_slipstream_lane') {
       expect(eff30.laneDurationSec).toBeCloseTo(2.6, 6);
-      expect(eff30.bossInLaneDamageBonus).toBeCloseTo(0.24, 6);
-      expect(eff30.heatPerShotMultiplier).toBeCloseTo(1.12, 6);
+      expect(eff30.bossInLaneDamageBonus).toBeCloseTo(0.35, 6);
+      expect(eff30.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
       expect(eff30.knockbackMultiplier).toBe(0);
     }
     const vacSim = makeSim(101502, { damage: 100, fireRate: 6, heatPerShot: 10, pierce: 4, knockback: 40 }, 3);
     expect(applyUpgradeCard(vacSim, 'ballistics-vacuum-slipstream', ALL_UPGRADE_CARDS)).toBe(true);
-    expect(vacSim.turret.spec.heatPerShot).toBeCloseTo(11.2, 4);
+    expect(vacSim.turret.spec.heatPerShot).toBeCloseTo(10.8, 4);
     const vBoss = makeAsher({ id: 15021, x: TURRET_X, y: 420, radius: 34, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true });
     vacSim.ashers.push(vBoss);
     fireOnce(vacSim, TURRET_X, 420, 30);
     expect(vacSim.vacuumLanes?.length).toBe(1);
     expect(vacSim.vacuumLanes![0]!.maxTicks).toBe(156);
     const bossHit2 = fireOnce(vacSim, TURRET_X, 420, 30).find((e): e is HitEvent => e.type === 'hit' && e.targetId === vBoss.id);
-    expect(bossHit2?.damage).toBeCloseTo(124, 1);
+    expect(bossHit2?.damage).toBeCloseTo(135, 1);
 
     // 3. Copy redlines (<=28 oneLiner, <=192 ruleChangeSummary, <=165 detailSummary, zero dev copy) & docs/CARDS.md sync
     for (const card of [card37, card30]) {
@@ -3601,10 +3601,10 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(card37.ruleHook.ruleChangeSummary).toContain('95–200');
     expect(card37.ruleHook.ruleChangeSummary).toContain('60% 破甲');
     expect(getCardVisualMeta(card37.id)!.detailSummary).toContain('108%');
-    expect(card30.oneLiner).toContain('+24%');
+    expect(card30.oneLiner).toContain('+35%');
     expect(card30.ruleHook.ruleChangeSummary).toContain('2.60 秒');
     expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('2.6 秒');
-    expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('+24%');
+    expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('+35%');
   });
 
   it('[Post-#350 Balance #32] relaxes choke-bore-sabot spreadMultiplier 0.15 -> 0.25 (4.75 deg mawbore bundle) rescuing mawbore overkill trap & syncing copy/docs SSOT', () => {

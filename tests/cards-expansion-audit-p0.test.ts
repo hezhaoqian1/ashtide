@@ -4040,12 +4040,12 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     const chainEvs = stepAndCollect(s57, 50, (t) => ({ aimX: proxEnemy.x, aimY: proxEnemy.y, holdFire: t === 0 }));
     expect(chainEvs.some((e) => e.type === 'fuel_air_blast'), '#57 proximity burn patch must chain into #37 fuel_air_blast').toBe(true);
 
-    // 3. #30 lowers minDistinctHits 3 -> 2 while preserving heatPerShotMultiplier = 1.12
+    // 3. #30 lowers minDistinctHits 3 -> 2 while keeping heatPerShotMultiplier = 1.08
     const eff30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!.ruleHook.effects[0]!;
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
     if (eff30.kind === 'vacuum_slipstream_lane') {
       expect(eff30.minDistinctHits).toBe(2);
-      expect(eff30.heatPerShotMultiplier).toBe(1.12);
+      expect(eff30.heatPerShotMultiplier).toBe(1.08);
     }
     const s30 = createSimState(95003, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
@@ -4172,7 +4172,7 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
     if (eff30.kind === 'vacuum_slipstream_lane') {
       expect(eff30.pullSpeedRoadUnitsPerSec).toBe(124);
-      expect(eff30.heatPerShotMultiplier).toBe(1.12);
+      expect(eff30.heatPerShotMultiplier).toBe(1.08);
     }
 
     const s = createSimState(97001, {
@@ -4209,7 +4209,7 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     const hit1 = evs.find((e) => e.type === 'hit' && e.targetId === 97012);
     const hit2 = evs.find((e) => e.type === 'hit' && e.targetId === 97013);
     expect(hit1 && hit1.type === 'hit' ? hit1.damage : 0, 'unpierced hit #1 on non-Boss stays 1.0x (100)').toBeCloseTo(100, 1);
-    expect(hit2 && hit2.type === 'hit' ? hit2.damage : 0, 'pierced hit #2 inside vacuum lane gets +24% (124)').toBeCloseTo(124, 1);
+    expect(hit2 && hit2.type === 'hit' ? hit2.damage : 0, 'pierced hit #2 inside vacuum lane gets +35% (135)').toBeCloseTo(135, 1);
   });
 
   it('[SPOT-02 | P1] #49 aegis-discharge lowers shieldCostPerTrigger 6->4 (3 start bursts & 1:1 slow-turret forge cycle, keeping 0.40s R41-A4 parity), eases taxes to 0.95/1.16, and removes #23 anti-synergy partner', () => {
