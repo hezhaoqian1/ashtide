@@ -31,15 +31,7 @@ var Events = require('phaser/src/textures/events/index.js');
 var Frame = require('phaser/src/textures/Frame.js');
 var GameEvents = require('phaser/src/core/events/index.js');
 var Texture = require('phaser/src/textures/Texture.js');
-
-function unsupportedSlimTextureManager (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Textures.TextureManager.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable atlases, spritesheets, DynamicTexture, or pixel readbacks.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var TextureManager = new Class({
 
@@ -460,24 +452,6 @@ var TextureManager = new Class({
         }
     },
 
-    getBase64: function () { unsupportedSlimTextureManager('getBase64'); },
-    addGLTexture: function () { unsupportedSlimTextureManager('addGLTexture'); },
-    addCompressedTexture: function () { unsupportedSlimTextureManager('addCompressedTexture'); },
-    addRenderTexture: function () { unsupportedSlimTextureManager('addRenderTexture'); },
-    generate: function () { unsupportedSlimTextureManager('generate'); },
-    addDynamicTexture: function () { unsupportedSlimTextureManager('addDynamicTexture'); },
-    addAtlas: function () { unsupportedSlimTextureManager('addAtlas'); },
-    addAtlasJSONArray: function () { unsupportedSlimTextureManager('addAtlasJSONArray'); },
-    addAtlasJSONHash: function () { unsupportedSlimTextureManager('addAtlasJSONHash'); },
-    addAtlasXML: function () { unsupportedSlimTextureManager('addAtlasXML'); },
-    addUnityAtlas: function () { unsupportedSlimTextureManager('addUnityAtlas'); },
-    addSpriteSheet: function () { unsupportedSlimTextureManager('addSpriteSheet'); },
-    addSpriteSheetFromAtlas: function () { unsupportedSlimTextureManager('addSpriteSheetFromAtlas'); },
-    parseFrame: function () { unsupportedSlimTextureManager('parseFrame'); },
-    getPixel: function () { unsupportedSlimTextureManager('getPixel'); },
-    getPixelAlpha: function () { unsupportedSlimTextureManager('getPixelAlpha'); },
-    resetStamp: function () { unsupportedSlimTextureManager('resetStamp'); },
-
     destroy: function ()
     {
         if (this._destroyed)
@@ -510,5 +484,11 @@ var TextureManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    TextureManager.prototype,
+    'Textures.TextureManager',
+    'getBase64 addGLTexture addCompressedTexture addRenderTexture generate addDynamicTexture addAtlas addAtlasJSONArray addAtlasJSONHash addAtlasXML addUnityAtlas addSpriteSheet addSpriteSheetFromAtlas parseFrame getPixel getPixelAlpha resetStamp'
+);
 
 module.exports = TextureManager;

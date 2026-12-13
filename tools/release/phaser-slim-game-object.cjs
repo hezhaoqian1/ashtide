@@ -27,33 +27,7 @@ var Class = require('phaser/src/utils/Class.js');
 var EventEmitter = require('phaser/src/events/EventEmitter.js');
 var Events = require('phaser/src/gameobjects/events/index.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
-
-var PRUNED_METHODS = [
-    'setActive',
-    'setName',
-    'setState',
-    'setDataEnabled',
-    'setData',
-    'incData',
-    'toggleData',
-    'getData',
-    'setInteractive',
-    'disableInteractive',
-    'removeInteractive',
-    'toJSON',
-    'getIndexList',
-    'addToDisplayList',
-    'addToUpdateList'
-];
-
-function unsupportedSlimGameObject (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.GameObject.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser GameObject data/interactive/toJSON/list methods.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var GameObject = new Class({
 
@@ -227,16 +201,11 @@ var GameObject = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (methodName)
-    {
-        GameObject.prototype[methodName] = function ()
-        {
-            unsupportedSlimGameObject(methodName);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    GameObject.prototype,
+    'GameObjects.GameObject',
+    'setActive setName setState setDataEnabled setData incData toggleData getData setInteractive disableInteractive removeInteractive toJSON getIndexList addToDisplayList addToUpdateList'
+);
 
 GameObject.RENDER_MASK = 15;
 

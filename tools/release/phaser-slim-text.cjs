@@ -28,42 +28,7 @@ var GetValue = require('phaser/src/utils/object/GetValue.js');
 var TextRender = require('phaser/src/gameobjects/text/TextRender.js');
 var TextStyle = require('phaser/src/gameobjects/text/TextStyle.js');
 var UUID = require('phaser/src/utils/string/UUID.js');
-
-var PRUNED_METHODS = [
-    'initRTL',
-    'advancedWordWrap',
-    'basicWordWrap',
-    'getWrappedText',
-    'appendText',
-    'setFont',
-    'setFontFamily',
-    'setFontStyle',
-    'setFixedSize',
-    'setFill',
-    'setStroke',
-    'setShadow',
-    'setShadowOffset',
-    'setShadowColor',
-    'setShadowBlur',
-    'setShadowStroke',
-    'setShadowFill',
-    'setWordWrapWidth',
-    'setWordWrapCallback',
-    'setAlign',
-    'setLetterSpacing',
-    'setMaxLines',
-    'setRTL',
-    'toJSON'
-];
-
-function unsupportedSlimText (featureName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.Text.' +
-            featureName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable built-in wordWrap/RTL/justify/letterSpacing/toJSON.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Text = new Class({
 
@@ -193,7 +158,7 @@ var Text = new Class({
 
         if (style.wordWrapWidth)
         {
-            unsupportedSlimText(style.wordWrapUseAdvanced ? 'advancedWordWrap' : 'basicWordWrap');
+            slimUnsupported.unsupported(style.wordWrapUseAdvanced ? 'GameObjects.Text.advancedWordWrap' : 'GameObjects.Text.basicWordWrap');
         }
 
         return text;
@@ -319,17 +284,17 @@ var Text = new Class({
 
         if (style.rtl)
         {
-            unsupportedSlimText('rtl');
+            slimUnsupported.unsupported('GameObjects.Text.rtl');
         }
 
         if (style.align === 'justify')
         {
-            unsupportedSlimText('align:justify');
+            slimUnsupported.unsupported('GameObjects.Text.align:justify');
         }
 
         if (this.letterSpacing !== 0)
         {
-            unsupportedSlimText('letterSpacing');
+            slimUnsupported.unsupported('GameObjects.Text.letterSpacing');
         }
 
         var resolution = style.resolution;
@@ -549,15 +514,10 @@ var Text = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        Text.prototype[name] = function ()
-        {
-            unsupportedSlimText(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    Text.prototype,
+    'GameObjects.Text',
+    'initRTL advancedWordWrap basicWordWrap getWrappedText appendText setFont setFontFamily setFontStyle setFixedSize setFill setStroke setShadow setShadowOffset setShadowColor setShadowBlur setShadowStroke setShadowFill setWordWrapWidth setWordWrapCallback setAlign setLetterSpacing setMaxLines setRTL toJSON'
+);
 
 module.exports = Text;

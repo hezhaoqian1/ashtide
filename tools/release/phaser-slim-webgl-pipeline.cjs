@@ -33,38 +33,7 @@ var Matrix4 = require('phaser/src/math/Matrix4.js');
 var RendererEvents = require('phaser/src/renderer/events/index.js');
 var Utils = require('phaser/src/renderer/webgl/Utils.js');
 var WebGLShader = require('phaser/src/renderer/webgl/WebGLShader.js');
-
-var PRUNED_METHODS = [
-    'addTextureToBatch',
-    'flipProjectionMatrix',
-    'bindRenderTarget',
-    'setTime',
-    'setBoolean',
-    'set1f',
-    'set3f',
-    'set4f',
-    'set1fv',
-    'set2fv',
-    'set3fv',
-    'set4fv',
-    'set2iv',
-    'set3iv',
-    'set4iv',
-    'set2i',
-    'set3i',
-    'set4i',
-    'setMatrix2fv',
-    'setMatrix3fv'
-];
-
-function unsupportedSlimWebGLPipeline (featureName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Renderer.WebGL.WebGLPipeline.' +
-            featureName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable RenderTarget pipelines and custom shader uniform setters.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function cloneAttributeTree (value)
 {
@@ -175,7 +144,7 @@ var WebGLPipeline = new Class({
 
         if (targets)
         {
-            unsupportedSlimWebGLPipeline('renderTarget');
+            slimUnsupported.unsupported('Renderer.WebGL.WebGLPipeline.renderTarget');
         }
 
         var batchSize = GetFastValue(config, 'batchSize', renderer.config.batchSize);
@@ -1141,15 +1110,10 @@ var WebGLPipeline = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (methodName)
-    {
-        WebGLPipeline.prototype[methodName] = function ()
-        {
-            unsupportedSlimWebGLPipeline(methodName);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    WebGLPipeline.prototype,
+    'Renderer.WebGL.WebGLPipeline',
+    'addTextureToBatch flipProjectionMatrix bindRenderTarget setTime setBoolean set1f set3f set4f set1fv set2fv set3fv set4fv set2iv set3iv set4iv set2i set3i set4i setMatrix2fv setMatrix3fv'
+);
 
 module.exports = WebGLPipeline;

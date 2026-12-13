@@ -11,6 +11,7 @@ import {
   REDLINE_MIN_RATIO,
   THROTTLE_TIERS,
 } from '../../src/sim/constants.ts';
+import { MAX_DEPLOYABLES } from '../../src/sim/types.ts';
 import {
   BURN_SOURCE_EFFECT_KINDS,
   STATUS_SOURCE_EFFECT_KINDS,
@@ -2202,10 +2203,12 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           // [Commit 6M / R62-1] Also verify live UI hover detailSummary discloses active coldShieldDamageMultiplier
           const visualMeta =
             bundle.cardVisualMeta !== undefined &&
+            bundle.cardVisualMeta !== null &&
+            typeof bundle.cardVisualMeta === 'object' &&
             Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, card.id)
               ? bundle.cardVisualMeta[card.id]
               : undefined;
-          if (visualMeta !== undefined && typeof visualMeta.detailSummary === 'string') {
+          if (visualMeta !== undefined && visualMeta !== null && typeof visualMeta === 'object' && typeof visualMeta.detailSummary === 'string') {
             const detailText = visualMeta.detailSummary;
             const detailHasNum =
               detailText.includes(`${sm.toFixed(2)}x`) ||
@@ -9762,6 +9765,64 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
         }
+        // [Commit 6O / R64-6] Verify live hover detailSummary does not round 3-decimal lockReductionSecPerShield (e.g. 0.035 -> 0.04)
+        if (
+          isFiniteNum(eff.lockReductionSecPerShield) &&
+          eff.lockReductionSecPerShield > 0 &&
+          Math.abs(eff.lockReductionSecPerShield * 100 - Math.round(eff.lockReductionSecPerShield * 100)) > 1e-6
+        ) {
+          const visualMeta54 =
+            bundle.cardVisualMeta !== undefined &&
+            bundle.cardVisualMeta !== null &&
+            typeof bundle.cardVisualMeta === 'object' &&
+            Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, expCard.id)
+              ? bundle.cardVisualMeta[expCard.id]
+              : undefined;
+          if (
+            visualMeta54 !== undefined &&
+            visualMeta54 !== null &&
+            typeof visualMeta54 === 'object' &&
+            typeof visualMeta54.detailSummary === 'string'
+          ) {
+            const exactStr = String(Number(eff.lockReductionSecPerShield.toFixed(3)));
+            if (!visualMeta54.detailSummary.includes(exactStr)) {
+              warnings.push(
+                `expansionCard[${expCard.id}][thermal_shield_capacitor]: cardVisualMeta.detailSummary rounds lockReductionSecPerShield (${exactStr}) causing hover mismatch`,
+              );
+            }
+          }
+        }
+      }
+
+      // [Commit 6O / R64-4] Cross-card #52 trench_baffle_thorns (pre-barrier ranged amp vs post-barrier melee DR, engine.ts:20490 vs 20548) penalizing shield-centric engines
+      if (
+        eff.kind === 'trench_baffle_thorns' &&
+        isFiniteNum(eff.rangedDamageTakenMultiplier) &&
+        eff.rangedDamageTakenMultiplier > 1.25 - 1e-9 &&
+        isFiniteNum(eff.meleeDamageTakenMultiplier) &&
+        eff.meleeDamageTakenMultiplier < 1 - 1e-9
+      ) {
+        const shieldEngineKinds = new Set(['slag_plate_converter', 'thermal_shield_capacitor', 'weld_drone_bay']);
+        const shieldPartners: string[] = [];
+        for (const other of allCardsWithEffects) {
+          if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
+          if (
+            !other.effects.some(
+              (e) => e !== null && typeof e === 'object' && shieldEngineKinds.has(String((e as Record<string, unknown>).kind ?? '')),
+            )
+          ) {
+            continue;
+          }
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          if (bundle.turrets.some((t) => !expExcl.has(t.id) && !otherExcl.has(t.id))) {
+            shieldPartners.push(other.id);
+          }
+        }
+        if (shieldPartners.length > 0) {
+          warnings.push(
+            `cross-card trench-baffle+barrier: ${expCard.id} (${eff.rangedDamageTakenMultiplier.toFixed(2)}x ranged pre-barrier vs ${eff.meleeDamageTakenMultiplier.toFixed(2)}x melee post-barrier, engine.ts:20490 vs 20548) penalizes shield-centric partners [${shieldPartners.join(', ')}]`,
+          );
+        }
       }
 
       if (eff.kind === 'thermal_sink_tower_deploy') {
@@ -10116,15 +10177,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
     }
   }
-  // [Commit 6N / R63-3 + R1-P1] Cross-card MAX_DEPLOYABLES=6 loadout-scoped slot starvation monitor
-  // Mirrors src/sim/cardsExpansion.ts:1368-1381: countDeployableSlotsForState excludes permanent #55 ONLY when the active loadout owns #58 or #60
+  // [Commit 6N / R63-3 + Commit 6O / #569 Core Slice V] Cross-card MAX_DEPLOYABLES SSOT highway-fortification cap monitor
+  // Mirrors src/sim/types.ts:439 (MAX_DEPLOYABLES=9) and src/sim/cardsExpansion.ts countHighwayDeployables:
+  // permanent turret wall mounts (#55 shoulder_autocannon, #59 weld_drone) are strictly isolated from highway deployables (#56/#57/#58/#60)
   {
-    const MAX_LIVE_DEPLOYABLES = 6;
     interface DeployableSlotEntry {
       readonly card: AnyExpansionUpgradeCardDef;
       readonly slots: number;
-      readonly isPermanentWallMount: boolean;
-      readonly isBatch4Deployable: boolean;
     }
     const deployEntries: DeployableSlotEntry[] = [];
     for (const ec of bundle.expansionCards ?? []) {
@@ -10139,16 +10198,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
       for (const eff of ec.ruleHook.effects) {
         if (eff === null || typeof eff !== 'object') continue;
-        if (eff.kind === 'shoulder_autocannon_pair') {
-          deployEntries.push({ card: ec, slots: 2, isPermanentWallMount: true, isBatch4Deployable: false });
-        } else if (eff.kind === 'arc_pylon_beacon_deploy' && isFiniteNum(eff.maxActivePylons) && eff.maxActivePylons > 0) {
-          deployEntries.push({ card: ec, slots: eff.maxActivePylons, isPermanentWallMount: false, isBatch4Deployable: false });
+        if (eff.kind === 'arc_pylon_beacon_deploy' && isFiniteNum(eff.maxActivePylons) && eff.maxActivePylons > 0) {
+          deployEntries.push({ card: ec, slots: eff.maxActivePylons });
         } else if (eff.kind === 'slag_mine_stake_deploy' && isFiniteNum(eff.maxActiveStakes) && eff.maxActiveStakes > 0) {
-          deployEntries.push({ card: ec, slots: eff.maxActiveStakes, isPermanentWallMount: false, isBatch4Deployable: false });
+          deployEntries.push({ card: ec, slots: eff.maxActiveStakes });
         } else if (eff.kind === 'thermal_sink_tower_deploy' && isFiniteNum(eff.maxActiveTowers) && eff.maxActiveTowers > 0) {
-          deployEntries.push({ card: ec, slots: eff.maxActiveTowers, isPermanentWallMount: false, isBatch4Deployable: true });
+          deployEntries.push({ card: ec, slots: eff.maxActiveTowers });
         } else if (eff.kind === 'gravity_barricade_rig') {
-          deployEntries.push({ card: ec, slots: 2, isPermanentWallMount: false, isBatch4Deployable: true });
+          deployEntries.push({ card: ec, slots: 2 });
         }
       }
     }
@@ -10159,16 +10216,12 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const excl = d.card.draftPolicy.excludedTurrets ?? [];
           return !excl.includes(t.id);
         });
-        // Exact DFS over all mutually co-draftable subsets (at most 5 deployable cards -> <=32 subsets)
+        // Exact DFS over all mutually co-draftable non-permanent highway deployable subsets (<=16 subsets)
         let maxSlotsForT = 0;
         const picked: DeployableSlotEntry[] = [];
         const searchSubsets = (startIdx: number): void => {
           if (picked.length >= 2) {
-            const subsetHasBatch4 = picked.some((p) => p.isBatch4Deployable);
-            const subsetSlots = picked.reduce(
-              (acc, p) => acc + (subsetHasBatch4 && p.isPermanentWallMount ? 0 : p.slots),
-              0,
-            );
+            const subsetSlots = picked.reduce((acc, p) => acc + p.slots, 0);
             if (subsetSlots > maxSlotsForT) {
               maxSlotsForT = subsetSlots;
             }
@@ -10183,14 +10236,135 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         };
         searchSubsets(0);
-        if (maxSlotsForT > MAX_LIVE_DEPLOYABLES) {
-          crowdedTurrets.push(`${t.id}(${maxSlotsForT}>${MAX_LIVE_DEPLOYABLES})`);
+        if (maxSlotsForT > MAX_DEPLOYABLES) {
+          crowdedTurrets.push(`${t.id}(${maxSlotsForT}>${MAX_DEPLOYABLES})`);
         }
       }
       if (crowdedTurrets.length > 0) {
         warnings.push(
-          `cross-card deployable-cap: co-draftable deployables exceed MAX_DEPLOYABLES=${MAX_LIVE_DEPLOYABLES} (src/sim/types.ts:439) on [${crowdedTurrets.join(', ')}] (truncates/locks out #57 slag-mine-stake)`,
+          `cross-card deployable-cap: co-draftable highway deployables exceed MAX_DEPLOYABLES=${MAX_DEPLOYABLES} (src/sim/types.ts:439) on [${crowdedTurrets.join(', ')}] (truncates/locks out #57 slag-mine-stake)`,
         );
+      }
+    }
+  }
+  // [Commit 6O / R64-2 & R64-5] Cross-card zero-knockback wiping high-knockback payoff (#11/#30 + #50/#04/#09/#08) & #05 0.64x direct tax cutting non-ricochet rawHitDamage triggers (#35/#42/#43/#46/#56)
+  {
+    const kbPayoffKinds = new Set([
+      'kinetic_bulwark_slam',
+      'overheat_blast',
+      'alternating_salvo_polarity',
+      'charge_release_cadence',
+    ]);
+    const rawHitTriggerKinds = new Set([
+      'overkill_concussion_blast',
+      'arc_conductor_web',
+      'pain_shackle_link',
+      'shred_resonance_arc',
+      'arc_pylon_beacon_deploy',
+    ]);
+    const combinedCards: readonly DraftableCardDef[] = [
+      ...bundle.cards,
+      ...Array.from(expansionCardMap.values()),
+    ];
+    for (const srcCard of combinedCards) {
+      if (
+        srcCard === null ||
+        typeof srcCard !== 'object' ||
+        srcCard.draftPolicy === null ||
+        typeof srcCard.draftPolicy !== 'object' ||
+        !Array.isArray(srcCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const srcExcl = new Set<string>(srcCard.draftPolicy.excludedTurrets ?? []);
+      const hasZeroKb = srcCard.ruleHook.effects.some((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          (rec.kind === 'impact_snare_anchor' || rec.kind === 'vacuum_slipstream_lane') &&
+          isFiniteNum(rec.knockbackMultiplier) &&
+          Number(rec.knockbackMultiplier) <= 1e-9
+        );
+      });
+      if (hasZeroKb) {
+        const wipedPartners: string[] = [];
+        for (const other of combinedCards) {
+          if (
+            other === null ||
+            typeof other !== 'object' ||
+            other.id === srcCard.id ||
+            other.draftPolicy === null ||
+            typeof other.draftPolicy !== 'object' ||
+            !Array.isArray(other.ruleHook?.effects) ||
+            !canCoDraft(srcCard, other)
+          ) {
+            continue;
+          }
+          if (
+            !other.ruleHook.effects.some(
+              (e) =>
+                e !== null &&
+                typeof e === 'object' &&
+                kbPayoffKinds.has(String((e as unknown as Record<string, unknown>).kind ?? '')),
+            )
+          ) {
+            continue;
+          }
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          if (bundle.turrets.some((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id))) {
+            wipedPartners.push(other.id);
+          }
+        }
+        if (wipedPartners.length > 0) {
+          warnings.push(
+            `cross-card zero-kb+knockback-payoff: ${srcCard.id} (knockbackMultiplier=0) zeroes knockback payoff of co-draftable [${wipedPartners.join(', ')}]`,
+          );
+        }
+      }
+      const ricEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'ricochet_on_hit' &&
+          isFiniteNum(rec.directDamageMultiplier) &&
+          Number(rec.directDamageMultiplier) <= 0.7 + 1e-9
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (ricEff !== undefined) {
+        const directMult = Number(ricEff.directDamageMultiplier);
+        const taxedTriggers: string[] = [];
+        for (const other of combinedCards) {
+          if (
+            other === null ||
+            typeof other !== 'object' ||
+            other.id === srcCard.id ||
+            other.draftPolicy === null ||
+            typeof other.draftPolicy !== 'object' ||
+            !Array.isArray(other.ruleHook?.effects) ||
+            !canCoDraft(srcCard, other)
+          ) {
+            continue;
+          }
+          if (
+            !other.ruleHook.effects.some(
+              (e) =>
+                e !== null &&
+                typeof e === 'object' &&
+                rawHitTriggerKinds.has(String((e as unknown as Record<string, unknown>).kind ?? '')),
+            )
+          ) {
+            continue;
+          }
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          if (bundle.turrets.some((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id))) {
+            taxedTriggers.push(other.id);
+          }
+        }
+        if (taxedTriggers.length > 0) {
+          warnings.push(
+            `cross-card ricochet+raw-hit-trigger: ${srcCard.id} (${directMult.toFixed(2)}x direct proj.damage) silently cuts non-ricochet trigger scaling on co-draftable [${taxedTriggers.join(', ')}]`,
+          );
+        }
       }
     }
   }
@@ -10966,15 +11140,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   }
 
   if (bundle.cardVisualMeta !== undefined) {
-    for (const id of allCardById.keys()) {
-      if (
-        !Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, id) ||
-        bundle.cardVisualMeta[id] === undefined
-      ) {
-        errors.push(`cardVisualMeta: missing visual meta entry for card "${id}"`);
+    if (bundle.cardVisualMeta === null || typeof bundle.cardVisualMeta !== 'object' || Array.isArray(bundle.cardVisualMeta)) {
+      errors.push('cardVisualMeta: must be a non-null object map');
+    } else {
+      for (const id of allCardById.keys()) {
+        if (
+          !Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, id) ||
+          bundle.cardVisualMeta[id] === undefined
+        ) {
+          errors.push(`cardVisualMeta: missing visual meta entry for card "${id}"`);
+        }
       }
-    }
-    for (const [cardId, meta] of Object.entries(bundle.cardVisualMeta)) {
+      for (const [cardId, meta] of Object.entries(bundle.cardVisualMeta)) {
       const cardRef = allCardById.get(cardId);
       if (cardRef === undefined) {
         errors.push(`cardVisualMeta[${cardId}]: orphan entry for unknown card id`);
@@ -11056,6 +11233,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           );
         }
       }
+    }
     }
   }
 

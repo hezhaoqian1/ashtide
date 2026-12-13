@@ -11,11 +11,6 @@
 
 'use strict';
 
-function GenerateTexture ()
-{
-    throw new Error(
-        'Create.GenerateTexture (textures.generate) is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable procedural palette texture generation.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-module.exports = GenerateTexture;
+module.exports = slimUnsupported.makePruned('Create.GenerateTexture (textures.generate)');

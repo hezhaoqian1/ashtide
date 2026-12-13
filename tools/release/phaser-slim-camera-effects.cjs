@@ -16,13 +16,7 @@
 
 'use strict';
 
-function unsupportedSlimCameraEffect (effectName)
-{
-    throw new Error(
-        'Cameras.Scene2D.Effects.' + effectName +
-        '.start is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser Camera Effects.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function createSlimCameraEffectClass (effectName, extra)
 {
@@ -39,10 +33,7 @@ function createSlimCameraEffectClass (effectName, extra)
         }
     }
 
-    SlimCameraEffect.prototype.start = function ()
-    {
-        unsupportedSlimCameraEffect(effectName);
-    };
+    SlimCameraEffect.prototype.start = slimUnsupported.makePruned('Cameras.Scene2D.Effects.' + effectName + '.start');
 
     SlimCameraEffect.prototype.update = function ()
     {
