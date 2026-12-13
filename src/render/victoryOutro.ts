@@ -927,7 +927,7 @@ export class ClimaxVictoryOutroController {
     accessibility?: Partial<ClimaxFlashAccessibility>,
   ): ClimaxVictoryOutroSnapshot {
     this.active = true;
-    this.isClimax = Boolean(isClimax);
+    this.isClimax = isClimax === true;
     if (
       accessibility === null ||
       (accessibility !== undefined && typeof accessibility !== 'object')
@@ -1317,10 +1317,9 @@ export function drawClimaxTideRecede(
     !isUsableVictoryGraphics(g) ||
     !snapshot ||
     typeof snapshot !== 'object' ||
-    !snapshot.active ||
-    !snapshot.isClimax ||
-    snapshot.act === 'idle' ||
-    snapshot.act === 'detonation'
+    snapshot.active !== true ||
+    snapshot.isClimax !== true ||
+    (snapshot.act !== 'tide_recede' && snapshot.act !== 'settlement')
   ) {
     return;
   }
@@ -1342,7 +1341,7 @@ export function drawClimaxTideRecede(
   const hasCorruptBaseFlash = hasCorruptFlashFactor || hasCorruptFlashIntensity;
   const baseFlash = hasCorruptBaseFlash ? 0 : resolveSafeFlashIntensity(snapshot.flashFactor);
   const baseFlashEnabled =
-    typeof snapshot.flashEnabled === 'boolean' ? snapshot.flashEnabled : baseFlash > 0;
+    snapshot.flashEnabled !== undefined ? snapshot.flashEnabled === true : baseFlash > 0;
   const hasBaseFlashDisabledConflict =
     !baseFlashEnabled && (snapshot.flashFactor === undefined || baseFlash > 0);
   const baseFlashIntensity = hasCorruptBaseFlash
@@ -1486,7 +1485,7 @@ export function drawClimaxTideRecede(
   const wrappedSec = recedeSec % 600;
   for (let i = 0; i < moteCount; i += 1) {
     const mote = motes[i];
-    if (!mote || (!reducedMotion && !resumeMotionFromTime && !mote.visible)) {
+    if (!mote || typeof mote !== 'object' || (!reducedMotion && !resumeMotionFromTime && mote.visible !== true)) {
       continue;
     }
     const baseIdx = i * MOTE_STRIDE;

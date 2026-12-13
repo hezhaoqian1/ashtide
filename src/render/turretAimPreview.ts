@@ -318,8 +318,10 @@ function clipPolyAgainstPlane(
   return outCount;
 }
 
-function fillQuad(
-  g: GraphicsLike,
+let clippedQuadOutX = clipPolyX0;
+let clippedQuadOutY = clipPolyY0;
+
+function clipQuadToActiveBounds(
   x0: number,
   y0: number,
   x1: number,
@@ -328,7 +330,7 @@ function fillQuad(
   y2: number,
   x3: number,
   y3: number,
-): void {
+): number {
   if (
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
@@ -339,7 +341,7 @@ function fillQuad(
     !Number.isFinite(x3) ||
     !Number.isFinite(y3)
   ) {
-    return;
+    return 0;
   }
   const qMinX = Math.min(x0, x1, x2, x3);
   const qMaxX = Math.max(x0, x1, x2, x3);
@@ -353,35 +355,7 @@ function fillQuad(
     qMaxY <= clipMinY ||
     qMinY >= clipMaxY
   ) {
-    return;
-  }
-  if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY && qMaxY <= clipMaxY) {
-    const area2 =
-      (x1 - x0) * (y2 - y0) -
-      (y1 - y0) * (x2 - x0) +
-      (x2 - x0) * (y3 - y0) -
-      (y2 - y0) * (x3 - x0);
-    if (!(Math.abs(area2) > 1e-6)) {
-      return;
-    }
-    flushLazyFillStyle(g);
-    if (hasFastFillTriangle(g)) {
-      if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
-        g.fillTriangle(x0, y0, x1, y1, x2, y2);
-        g.fillTriangle(x0, y0, x2, y2, x3, y3);
-      }
-    } else {
-      clipPolyX0[0] = x0;
-      clipPolyY0[0] = y0;
-      clipPolyX0[1] = x1;
-      clipPolyY0[1] = y1;
-      clipPolyX0[2] = x2;
-      clipPolyY0[2] = y2;
-      clipPolyX0[3] = x3;
-      clipPolyY0[3] = y3;
-      fillPolyCanvas2DSplitXY(g, clipPolyX0, clipPolyY0, 4);
-    }
-    return;
+    return 0;
   }
   clipPolyX0[0] = x0;
   clipPolyY0[0] = y0;
@@ -391,6 +365,19 @@ function fillQuad(
   clipPolyY0[2] = y2;
   clipPolyX0[3] = x3;
   clipPolyY0[3] = y3;
+  if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY && qMaxY <= clipMaxY) {
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return 0;
+    }
+    clippedQuadOutX = clipPolyX0;
+    clippedQuadOutY = clipPolyY0;
+    return 4;
+  }
   let count = 4;
   let curX = clipPolyX0;
   let curY = clipPolyY0;
@@ -399,7 +386,7 @@ function fillQuad(
   if (qMinX < clipMinX) {
     count = clipPolyAgainstPlane(curX, curY, count, 0, clipMinX, nextX, nextY);
     if (count < 3) {
-      return;
+      return 0;
     }
     const tmpX = curX;
     const tmpY = curY;
@@ -411,7 +398,7 @@ function fillQuad(
   if (qMaxX > clipMaxX) {
     count = clipPolyAgainstPlane(curX, curY, count, 1, clipMaxX, nextX, nextY);
     if (count < 3) {
-      return;
+      return 0;
     }
     const tmpX = curX;
     const tmpY = curY;
@@ -423,7 +410,7 @@ function fillQuad(
   if (qMinY < clipMinY) {
     count = clipPolyAgainstPlane(curX, curY, count, 2, clipMinY, nextX, nextY);
     if (count < 3) {
-      return;
+      return 0;
     }
     const tmpX = curX;
     const tmpY = curY;
@@ -435,26 +422,48 @@ function fillQuad(
   if (qMaxY > clipMaxY) {
     count = clipPolyAgainstPlane(curX, curY, count, 3, clipMaxY, nextX, nextY);
     if (count < 3) {
-      return;
+      return 0;
     }
     curX = nextX;
     curY = nextY;
   }
   if (count < 3) {
-    return;
+    return 0;
   }
   for (let i = 0; i < count; i += 1) {
     const vx = curX[i]!;
     const vy = curY[i]!;
     if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
-      return;
+      return 0;
     }
     curX[i] = clamp(vx, clipMinX, clipMaxX);
     curY[i] = clamp(vy, clipMinY, clipMaxY);
   }
   if (!(Math.abs(polygonArea2XY(curX, curY, count)) > 1e-6)) {
+    return 0;
+  }
+  clippedQuadOutX = curX;
+  clippedQuadOutY = curY;
+  return count;
+}
+
+function fillQuad(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): void {
+  const count = clipQuadToActiveBounds(x0, y0, x1, y1, x2, y2, x3, y3);
+  if (count < 3) {
     return;
   }
+  const curX = clippedQuadOutX;
+  const curY = clippedQuadOutY;
   flushLazyFillStyle(g);
   if (!hasFastFillTriangle(g)) {
     fillPolyCanvas2DSplitXY(g, curX, curY, count);
@@ -881,6 +890,18 @@ function drawDelayedMortarPreview(
   const arcX1 = clipSegX1;
   const arcY1 = clipSegY1;
 
+  const showDiamond =
+    clipQuadToActiveBounds(
+      clamp(landX, minX, maxX),
+      clamp(landY - 3.0, minY, diamondMaxY),
+      clamp(landX + 3.0, minX, maxX),
+      clamp(landY, minY, diamondMaxY),
+      clamp(landX, minX, maxX),
+      clamp(landY + 3.0, minY, diamondMaxY),
+      clamp(landX - 3.0, minX, maxX),
+      clamp(landY, minY, diamondMaxY),
+    ) >= 3;
+
   // Strict 2-Pass: Pass 0 batched 0x0d1015 dark backing -> Pass 1 bright foreground
   for (let pass = 0; pass < 2; pass += 1) {
     const isBack = pass === 0;
@@ -914,18 +935,20 @@ function drawDelayedMortarPreview(
       fillClippedThickLineStyled(g, landX, landY - perimOut, landX, landY - perimIn, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
       fillClippedThickLineStyled(g, landX, landY + perimIn, landX, landY + perimOut, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
     }
-    const diamondR = 3.0 + pad * 0.5;
-    fillQuad(
-      g,
-      clamp(landX, minX, maxX),
-      clamp(landY - diamondR, minY, diamondMaxY),
-      clamp(landX + diamondR, minX, maxX),
-      clamp(landY, minY, diamondMaxY),
-      clamp(landX, minX, maxX),
-      clamp(landY + diamondR, minY, diamondMaxY),
-      clamp(landX - diamondR, minX, maxX),
-      clamp(landY, minY, diamondMaxY),
-    );
+    if (showDiamond) {
+      const diamondR = 3.0 + pad * 0.5;
+      fillQuad(
+        g,
+        clamp(landX, minX, maxX),
+        clamp(landY - diamondR, minY, diamondMaxY),
+        clamp(landX + diamondR, minX, maxX),
+        clamp(landY, minY, diamondMaxY),
+        clamp(landX, minX, maxX),
+        clamp(landY + diamondR, minY, diamondMaxY),
+        clamp(landX - diamondR, minX, maxX),
+        clamp(landY, minY, diamondMaxY),
+      );
+    }
     if (hasArcTick) {
       if (isBack) {
         fillThickLineStyled(g, arcX0, arcY0, arcX1, arcY1, 2.0 + pad);
@@ -1734,8 +1757,8 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
     effFlash > 0 && input.reducedMotion !== true
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * TURRET_AIM_PREVIEW_PULSE_HZ)
       : 0;
-  const inRedline = Boolean(input.inRedline);
-  const overheated = Boolean(input.overheated);
+  const inRedline = input.inRedline === true;
+  const overheated = input.overheated === true;
 
   const prevClipMinX = clipMinX;
   const prevClipMaxX = clipMaxX;
