@@ -104,8 +104,11 @@ import {
   PHASER_SLIM_TEXT,
   PHASER_SLIM_TEXT_STYLE,
   PHASER_SLIM_CANVAS_RENDERER,
+  PHASER_SLIM_DEVICE_BROWSER,
+  PHASER_SLIM_DEVICE_OS,
   PHASER_SLIM_WEBGL_PIPELINE,
   PHASER_SLIM_WEBGL_RENDERER,
+  PHASER_SLIM_WEBGL_SHADER,
   PHASER_SLIM_LIST,
   PHASER_SLIM_LOADER_EVENTS,
   PHASER_SLIM_MAP,
@@ -1377,6 +1380,8 @@ describe('vite.config.ts build hardening & determinism', () => {
         flushCount = 0;
         rebindCount = 0;
         restoreCount = 0;
+        destroyCount = 0;
+        callOrder: string[] = [];
         onBindArgs: unknown[] = [];
         updateProjCount = 0;
         boot() {
@@ -1397,9 +1402,15 @@ describe('vite.config.ts build hardening & determinism', () => {
         }
         rebind() {
           this.rebindCount += 1;
+          this.glReset = false;
+          this.callOrder.push('rebind');
         }
         restoreContext() {
           this.restoreCount += 1;
+          this.callOrder.push('restoreContext');
+        }
+        destroy() {
+          this.destroyCount += 1;
         }
         updateProjectionMatrix() {
           this.updateProjCount += 1;
@@ -1424,7 +1435,6 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id.endsWith('/pipelines/const.js')) return pipelineConst;
         if (id.endsWith('/device/index.js')) return deviceState;
         if (id.endsWith('/MultiPipeline.js')) return makeMockPipelineClass('multi', false);
-        if (id.endsWith('/SinglePipeline.js')) return makeMockPipelineClass('single', true);
         if (id.endsWith('/MobilePipeline.js')) return makeMockPipelineClass('mobile', true);
         if (id.endsWith('/array/Each.js')) {
           return (arr: unknown[], cb: (v: unknown) => void) => arr.forEach(cb);
@@ -1440,9 +1450,9 @@ describe('vite.config.ts build hardening & determinism', () => {
       pmModule,
       pmModule.exports,
     );
-    // Ensure zero FX/Utility/Light/Rope/BitmapMask/RenderTarget requires slipped in
+    // Ensure zero FX/Utility/Light/Rope/BitmapMask/RenderTarget/SinglePipeline requires slipped in
     expect(
-      pmRequires.some((r) => /FX|Utility|Light|Rope|BitmapMask|RenderTarget/.test(r)),
+      pmRequires.some((r) => /FX|Utility|Light|Rope|BitmapMask|RenderTarget|SinglePipeline/.test(r)),
     ).toBe(false);
 
     const SlimPipelineManager = pmModule.exports as new (renderer: unknown) => Record<string, unknown>;
@@ -1477,12 +1487,14 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(pm.UTILITY_PIPELINE).toBeNull();
     expect(pm.FX_PIPELINE).toBeNull();
     expect(pm.BITMAPMASK_PIPELINE).toBeNull();
+    // Round-4K-4A: cold boot on desktop instantiates ONLY MultiPipeline (3 -> 1 WebGL shader compiles/links);
+    // SinglePipeline is dropped and MobilePipeline stays lazy until explicitly requested!
     expect(pm.MULTI_PIPELINE).toBeTruthy();
-    expect(pm.MOBILE_PIPELINE).toBeTruthy();
+    expect(pm.MOBILE_PIPELINE).toBeNull();
     expect(pm.default).toBe(pm.MULTI_PIPELINE);
     expect((pm.has as (k: string) => boolean)('MultiPipeline')).toBe(true);
-    expect((pm.has as (k: string) => boolean)('SinglePipeline')).toBe(true);
-    expect((pm.has as (k: string) => boolean)('MobilePipeline')).toBe(true);
+    expect((pm.has as (k: string) => boolean)('SinglePipeline')).toBe(false);
+    expect((pm.has as (k: string) => boolean)('MobilePipeline')).toBe(false);
 
     // Switching active pipeline binds, updates projection, and tracks forceZero
     const multi = (pm.setMulti as () => Record<string, unknown>)();
@@ -1493,14 +1505,18 @@ describe('vite.config.ts build hardening & determinism', () => {
     mockRenderer.currentProgram = (multi.currentShader as { program: symbol }).program;
     expect((pm.isCurrent as (p: unknown) => boolean)(multi)).toBe(true);
 
+    // Lazy instantiation: get('MobilePipeline') boots MobilePipeline on demand and populates MOBILE_PIPELINE
     const mobile = (pm.get as (k: string) => Record<string, unknown>)('MobilePipeline');
+    expect(mobile).toBeTruthy();
+    expect(pm.MOBILE_PIPELINE).toBe(mobile);
+    expect((pm.has as (k: string) => boolean)('MobilePipeline')).toBe(true);
     (pm.set as (p: unknown) => unknown)(mobile);
     expect(multi.flushCount).toBe(1);
     expect(multi.unbindCount).toBe(1);
     expect(mobile.bindCount).toBe(1);
     expect((pm.forceZero as () => boolean)()).toBe(true);
 
-    // clear -> rebind -> restoreContext lifecycle
+    // clear -> rebind -> restoreContext lifecycle (restoreContext runs before rebind, zero double-rebind churn)
     (pm.clear as () => void)();
     expect(pm.current).toBeNull();
     expect(pm.previous).toBe(mobile);
@@ -1508,7 +1524,44 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(pm.current).toBe(mobile);
     expect(mobile.rebindCount).toBe(1);
     expect(mobile.restoreCount).toBe(1);
+    expect(mobile.callOrder).toEqual(['restoreContext', 'rebind']);
+    expect(mobile.glReset).toBe(false);
     expect(glCalls).toContain('vp:0,0,540,960');
+
+    // [Audit R118 #3] Mid-frame context loss (current !== null, previous === null) must restore active pipeline cleanly
+    pm.previous = null;
+    (pm.restoreContext as () => void)();
+    expect(pm.current).toBe(mobile);
+    expect(mobile.glReset).toBe(false);
+    expect(mobile.restoreCount).toBe(2);
+    expect(mobile.rebindCount).toBe(2);
+
+    // [Audit R118 #3] remove('MultiPipeline', false) must clear cached ref AND NOT resurrect on get()/setMulti()
+    (pm.remove as (k: string, removeClass?: boolean) => void)('MultiPipeline', false);
+    expect(pm.MULTI_PIPELINE).toBeNull();
+    expect((pm.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
+    expect((pm.get as (k: string) => unknown)('MultiPipeline')).toBeUndefined();
+    expect((pm.setMulti as () => unknown)()).toBeUndefined();
+
+    // [Audit R118 #3] add('MobilePipeline', custom) on fresh desktop PM must populate MOBILE_PIPELINE
+    const customAddPm = new SlimPipelineManager(mockRenderer);
+    (customAddPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(undefined, 'MultiPipeline', false);
+    const customMobileInst = new (makeMockPipelineClass('custom-mobile', true))();
+    (customAddPm.add as (n: string, p: unknown) => unknown)('MobilePipeline', customMobileInst);
+    expect(customAddPm.MOBILE_PIPELINE).toBe(customMobileInst);
+    // [Audit R118 #2] destroy() must invoke destroy() on booted pipelines & postPipelines AND skip flush() when contextLost=true
+    const fakePostPipe = { destroyCount: 0, destroy() { this.destroyCount += 1; } };
+    (customAddPm.postPipelineInstances as unknown[]).push(fakePostPipe);
+    const bootedCustomMulti = customAddPm.MULTI_PIPELINE as Record<string, unknown>;
+    (customAddPm.set as (p: unknown) => unknown)(bootedCustomMulti);
+    const flushBeforeLostDestroy = bootedCustomMulti.flushCount as number;
+    (mockRenderer as Record<string, unknown>).contextLost = true;
+    (customAddPm.destroy as () => void)();
+    (mockRenderer as Record<string, unknown>).contextLost = false;
+    expect(bootedCustomMulti.flushCount).toBe(flushBeforeLostDestroy);
+    expect(bootedCustomMulti.destroyCount).toBe(1);
+    expect(customMobileInst.destroyCount).toBe(1);
+    expect(fakePostPipe.destroyCount).toBe(1);
 
     // preBatch / postBatch / preBatchCamera / postBatchCamera no-op cleanly when hasPostPipeline=false
     (pm.preBatch as (g: unknown) => void)({ hasPostPipeline: false });
@@ -1535,7 +1588,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(() => (pm[badMethod] as () => void)()).toThrow(/ASHTIDE_PHASER_MODE=slim/);
     }
 
-    // autoMobilePipeline selects MobilePipeline on non-desktop devices
+    // autoMobilePipeline selects ONLY MobilePipeline at cold boot on non-desktop devices (MultiPipeline remains lazy until setMulti)
     deviceState.os.desktop = false;
     const mobilePm = new SlimPipelineManager(mockRenderer);
     (mobilePm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(
@@ -1543,7 +1596,27 @@ describe('vite.config.ts build hardening & determinism', () => {
       'MultiPipeline',
       true,
     );
+    expect(mobilePm.MOBILE_PIPELINE).toBeTruthy();
+    expect(mobilePm.MULTI_PIPELINE).toBeNull();
     expect(mobilePm.default).toBe(mobilePm.MOBILE_PIPELINE);
+    expect((mobilePm.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
+    const lazyMulti = (mobilePm.setMulti as () => Record<string, unknown>)();
+    expect(lazyMulti).toBeTruthy();
+    expect(mobilePm.MULTI_PIPELINE).toBe(lazyMulti);
+    expect((mobilePm.has as (k: string) => boolean)('MultiPipeline')).toBe(true);
+    // Custom pipeline override named 'MultiPipeline' in pipelineConfig is reused by _ensureBuiltIn
+    const CustomMultiOverride = makeMockPipelineClass('custom-multi', false);
+    deviceState.os.desktop = true;
+    const overridePm = new SlimPipelineManager(mockRenderer);
+    (overridePm.boot as (cfg: unknown, def?: string, autoMobile?: boolean) => void)(
+      { MultiPipeline: CustomMultiOverride },
+      undefined,
+      false,
+    );
+    expect(overridePm.MULTI_PIPELINE).toBe(overridePm.default);
+    expect((overridePm.MULTI_PIPELINE as Record<string, unknown>).kind).toBe('custom-multi');
+    (overridePm.destroy as () => void)();
+    (mobilePm.destroy as () => void)();
 
     // [Audit R47 P3-3] Configuring a pruned defaultPipeline in slim mode MUST fail fast with actionable error
     const badDefPm = new SlimPipelineManager(mockRenderer);
@@ -5892,7 +5965,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(glText.y).toBe(34);
     expect(wrapScopeObserved).toBe(wrapScope);
     expect(glEnv.deletedTextures).toHaveLength(1);
-    expect(glEnv.uploads.length).toBeGreaterThanOrEqual(3); // setText + setPadding + setLineSpacing
+    expect(glEnv.uploads.length).toBe(1); // [Audit R118 #9] padding & lineSpacing applied before single setText() upload!
     expect(glEnv.uploads[0]?.prevTex).toBeNull();
     expect(glEnv.uploads[0]?.noFlip).toBe(true);
     expect((glText.frame as { source: { resolution: number; glTexture: unknown } }).source.resolution).toBe(2);
@@ -7901,6 +7974,25 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(r115Glr.currentScissor).toEqual([0, 0, 800, 600]);
     expect(r115GlEnv.calls.scissor[r115GlEnv.calls.scissor.length - 1]).toEqual([0, 0, 800, 600]);
     expect(r115PostBatchCamCount).toBe(r115PreBatchCamCount);
+    // [Audit R118 #6A] Empty-children render() when setBlendMode(NORMAL) throws in flush() must unwind scissor & blendMode
+    (r115Glr.setBlendMode as (id: number) => boolean)(1);
+    expect(r115Glr.currentBlendMode).toBe(1);
+    throwOnFlush = true;
+    (r115Glr.pipelines as Record<string, unknown>).flush = () => {
+      if (throwOnFlush) {
+        throw new Error('empty-flush-boom');
+      }
+    };
+    expect(() => (r115Glr.render as (s: unknown, c: unknown[], cam: unknown) => void)({}, [], subCam)).toThrow(
+      'empty-flush-boom',
+    );
+    throwOnFlush = false;
+    (r115Glr.pipelines as Record<string, unknown>).flush = origPipeFlush;
+    expect(r115Glr.currentBlendMode).toBe(0);
+    expect((r115Glr.scissorStack as unknown[]).length).toBe(1);
+    expect(r115Glr.currentScissor).toEqual([0, 0, 800, 600]);
+    expect(r115GlEnv.calls.scissor[r115GlEnv.calls.scissor.length - 1]).toEqual([0, 0, 800, 600]);
+    expect(r115PostBatchCamCount).toBe(r115PreBatchCamCount);
     // Next frame full-screen render MUST NOT be clipped to subCam
     (r115Glr.preRender as () => void)();
     (r115Glr.render as (s: unknown, c: unknown[], cam: unknown) => void)({}, [], fullCam);
@@ -8028,7 +8120,473 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((u8EvenPipe.vertexViewF32 as Float32Array)[0]).toBe(7);
     expect((u8EvenPipe.vertexViewF32 as Float32Array)[7]).toBe(7);
     (u8EvenPipe.destroy as () => unknown)();
+    // [Audit R118 #4] Multi-shader WebGLPipeline.rebind(shader1) MUST leave shader1 bound on GL & renderer.currentProgram (not overwritten by shader0)
+    const r118MultiPipe = new SlimWebGLPipeline({
+      game: Object.assign({}, r115GlEnv.game, { renderer: r115Glr }),
+      name: 'R118MultiRebindPipe',
+      shaders: [
+        { name: 'S0', vertShader: 'v0', fragShader: 'f0', attributes: multiAttribs },
+        { name: 'S1', vertShader: 'v1', fragShader: 'f1', attributes: multiAttribs },
+      ],
+      batchSize: 2,
+    });
+    (r118MultiPipe.boot as () => void)();
+    const r118Shaders = r118MultiPipe.shaders as Array<{ name: string; program: unknown }>;
+    (r118MultiPipe.rebind as (s?: unknown) => unknown)(r118Shaders[1]);
+    expect(r118MultiPipe.currentShader).toBe(r118Shaders[1]);
+    expect(r115Glr.currentProgram).toBe(r118Shaders[1]!.program);
+    (r118MultiPipe.destroy as () => unknown)();
     (r115Glr.destroy as () => void)();
+
+    // 19. Round-4K-4A: WebGLShader + Device.OS + Device.Browser slim intercepts & VM runtime contracts
+    expect(await canvasSlimResolve('phaser/src/renderer/webgl/WebGLShader.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-webgl-shader.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve(
+        './WebGLShader',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/renderer/webgl/WebGLPipeline.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-webgl-shader.cjs').replace(/\\/g, '/'));
+    expect(await canvasSlimResolve('phaser/src/device/OS.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-device-os.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve('./OS', `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/device/index.js`),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-device-os.cjs').replace(/\\/g, '/'));
+    expect(await canvasSlimResolve('phaser/src/device/Browser.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-device-browser.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve('./Browser', `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/device/index.js`),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-device-browser.cjs').replace(/\\/g, '/'));
+
+    // 19a. phaser-slim-webgl-shader.cjs VM tests (attribute layout, array uniform aliasing, exact-arity syncUniforms, wrapper leak fixes, 18 pruned fail-loud methods)
+    const shaderWebGLConst = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/renderer/webgl/const.js'), () => {
+      throw new Error('Unexpected webgl/const.js require');
+    }) as Record<string, { enum: number; size: number }>;
+    const SlimWebGLShader = runCjsStub(PHASER_SLIM_WEBGL_SHADER, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      if (id === 'phaser/src/utils/object/GetFastValue.js') return realGetFastValue;
+      if (id === 'phaser/src/renderer/webgl/const.js') return shaderWebGLConst;
+      throw new Error(`Unexpected SlimWebGLShader require: ${id}`);
+    }) as new (
+      pipeline: unknown,
+      name: string,
+      vert: string,
+      frag: string,
+      attrs: unknown[],
+    ) => Record<string, unknown>;
+
+    const uniformArgLengths: Array<{ fn: string; argc: number; args: unknown[] }> = [];
+    const createdUniformWrappers: Array<{ name: string; webGLUniformLocation: symbol }> = [];
+    const deletedUniformWrappers: Array<{ name: string; webGLUniformLocation: symbol }> = [];
+    const createdAttribWrappers: Array<{ name: string; webGLAttribLocation: number }> = [];
+    const deletedAttribWrappers: Array<{ name: string; webGLAttribLocation: number }> = [];
+    const deletedPrograms: unknown[] = [];
+    const enabledAttribs: number[] = [];
+    const shaderGl = {
+      ACTIVE_UNIFORMS: 0x8b86,
+      getProgramParameter: (_p: unknown, pname: number) => (pname === 0x8b86 ? 5 : 0),
+      getActiveUniform: (_p: unknown, idx: number) => {
+        if (idx === 0) return { name: 'uProjectionMatrix' };
+        if (idx === 1) return { name: 'uResolution' };
+        if (idx === 2) return { name: 'uMainSampler[0]' };
+        if (idx === 3) return null; // null guard
+        return { name: 'uSingleInt' };
+      },
+      enableVertexAttribArray: (loc: number) => enabledAttribs.push(loc),
+      disableVertexAttribArray: () => undefined,
+      vertexAttribPointer: () => undefined,
+      uniform1i: function (...args: unknown[]) {
+        uniformArgLengths.push({ fn: 'uniform1i', argc: args.length, args });
+      },
+      uniform1iv: function (...args: unknown[]) {
+        uniformArgLengths.push({ fn: 'uniform1iv', argc: args.length, args });
+      },
+      uniform2f: function (...args: unknown[]) {
+        uniformArgLengths.push({ fn: 'uniform2f', argc: args.length, args });
+      },
+      uniformMatrix4fv: function (...args: unknown[]) {
+        uniformArgLengths.push({ fn: 'uniformMatrix4fv', argc: args.length, args });
+      },
+    };
+    let nextProgId = 1;
+    const shaderRenderer = {
+      gl: shaderGl,
+      currentProgram: null as unknown,
+      setProgram: function (prog: unknown) {
+        this.currentProgram = prog;
+      },
+      createProgram: (v: string, f: string) => ({ id: nextProgId++, v, f, webGLProgram: Symbol('prog') }),
+      deleteProgram: (p: unknown) => deletedPrograms.push(p),
+      createUniformLocation: (_p: unknown, name: string) => {
+        const w = { name, webGLUniformLocation: Symbol(`u:${name}`) };
+        createdUniformWrappers.push(w);
+        return w;
+      },
+      deleteUniformLocation: (w: { name: string; webGLUniformLocation: symbol }) => deletedUniformWrappers.push(w),
+      createAttribLocation: (_p: unknown, name: string) => {
+        const loc = name === 'inUnused' ? -1 : createdAttribWrappers.length;
+        const w = { name, webGLAttribLocation: loc };
+        createdAttribWrappers.push(w);
+        return w;
+      },
+      deleteAttribLocation: (w: { name: string; webGLAttribLocation: number }) => deletedAttribWrappers.push(w),
+    };
+    let shaderFlushCalls = 0;
+    const shaderPipe = {
+      renderer: shaderRenderer,
+      currentShader: null as unknown,
+      flush: () => {
+        shaderFlushCalls += 1;
+      },
+    };
+    const slimShader = new SlimWebGLShader(shaderPipe, 'MultiShader', 'v1', 'f1', [
+      { name: 'inPosition', size: 2, type: shaderWebGLConst.FLOAT },
+      { name: 'inTexCoord', size: 2, type: shaderWebGLConst.FLOAT },
+      { name: 'inTexId', size: 1, type: shaderWebGLConst.FLOAT },
+      { name: 'inTintEffect', size: 1, type: shaderWebGLConst.FLOAT },
+      { name: 'inTint', size: 4, type: shaderWebGLConst.UNSIGNED_BYTE, normalized: true },
+      { name: 'inUnused', size: 1, type: shaderWebGLConst.FLOAT },
+    ]);
+    // Attribute layout parity with fastGraphicsBatch (5 core attrs = 28 B / 7 components + 4 B inUnused = 32 B / 8 components)
+    expect(slimShader.vertexSize).toBe(32);
+    expect(slimShader.vertexComponentCount).toBe(8);
+    expect((slimShader.attributes as Array<{ offset: number }>).slice(0, 5).map((a) => a.offset)).toEqual([
+      0, 8, 16, 20, 24,
+    ]);
+    // Uniform discovery + uMainSampler[0] -> uMainSampler alias + prototype safety
+    expect((slimShader.hasUniform as (k: string) => boolean)('uProjectionMatrix')).toBe(true);
+    expect((slimShader.hasUniform as (k: string) => boolean)('uMainSampler[0]')).toBe(true);
+    expect((slimShader.hasUniform as (k: string) => boolean)('uMainSampler')).toBe(true);
+    expect((slimShader.hasUniform as (k: string) => boolean)('toString')).toBe(false);
+    expect((slimShader.hasUniform as (k: string) => boolean)('constructor')).toBe(false);
+    // Live setters + caching + resetUniform + prototype key safety
+    const mat4 = new Float32Array(16);
+    (slimShader.set1i as (k: string, v: number) => unknown)('uSingleInt', 2);
+    (slimShader.set1i as (k: string, v: number) => unknown)('uSingleInt', 2); // cached no-op
+    (slimShader.set1i as (k: string, v: number) => unknown)('constructor', 1); // prototype safe no-op
+    (slimShader.set1iv as (k: string, v: number[]) => unknown)('uMainSampler', [0, 1, 2, 3]);
+    (slimShader.set2f as (k: string, x: number, y: number) => unknown)('uResolution', 1280, 720);
+    (slimShader.set2f as (k: string, x: number, y: number) => unknown)('uResolution', 1280, 720); // cached no-op
+    (slimShader.setMatrix4fv as (k: string, t: boolean, m: Float32Array) => unknown)('uProjectionMatrix', false, mat4);
+    expect(uniformArgLengths.length).toBe(4);
+    (slimShader.resetUniform as (k: string) => unknown)('uSingleInt');
+    (slimShader.set1i as (k: string, v: number) => unknown)('uSingleInt', 2); // re-applied after reset
+    expect(uniformArgLengths.length).toBe(5);
+    // [Audit R118 #8a] resetUniform followed by syncUniforms MUST NOT upload null values to WebGL setters!
+    uniformArgLengths.length = 0;
+    (slimShader.resetUniform as (k: string) => unknown)('uProjectionMatrix');
+    (slimShader.syncUniforms as () => void)();
+    expect(uniformArgLengths.map((c) => `${c.fn}:${c.argc}`)).toEqual(['uniform2f:3', 'uniform1iv:2', 'uniform1i:2']);
+    // Re-apply uProjectionMatrix & test [Audit R118 #8b] changing setter type on same uniform (set1i -> set1iv) updates uniform.setter
+    (slimShader.setMatrix4fv as (k: string, t: boolean, m: Float32Array) => unknown)('uProjectionMatrix', false, mat4);
+    (slimShader.set1iv as (k: string, v: number[]) => unknown)('uSingleInt', [9]);
+    uniformArgLengths.length = 0;
+    (slimShader.syncUniforms as () => void)();
+    expect(uniformArgLengths.map((c) => `${c.fn}:${c.argc}`)).toEqual([
+      'uniformMatrix4fv:3',
+      'uniform2f:3',
+      'uniform1iv:2',
+      'uniform1iv:2',
+    ]);
+    // rebind() & bind(true, true): active attrs enabled, inactive (-1) attrib wrapper immediately deleted (0 leak!)
+    (slimShader.rebind as () => unknown)();
+    expect(enabledAttribs.length).toBe(5);
+    expect(deletedAttribWrappers.map((w) => w.name)).toEqual(['inUnused']);
+    // [Audit R118 #8c] setAttribPointers(false) disable branch must delete attrib wrapper before setting location = -1
+    const attrsRef = slimShader.attributes as Array<{ enabled: boolean; location: unknown }>;
+    attrsRef[0]!.enabled = false;
+    const deletedBeforeDisable = deletedAttribWrappers.length;
+    (slimShader.setAttribPointers as (reset?: boolean) => unknown)(false);
+    expect(attrsRef[0]!.location).toBe(-1);
+    expect(deletedAttribWrappers.length).toBe(deletedBeforeDisable + 1);
+    (slimShader.bind as (a: boolean, f: boolean) => unknown)(true, true);
+    expect(shaderFlushCalls).toBe(1);
+    // [Audit R118 #8d] Failed createProgram() must be atomic: old program & uniforms stay intact, no dangling double-delete!
+    const progBeforeFail = slimShader.program;
+    const deletedProgsBeforeFail = deletedPrograms.length;
+    const deletedUniformsBeforeFail = deletedUniformWrappers.length;
+    const origCreateProg = shaderRenderer.createProgram;
+    shaderRenderer.createProgram = () => {
+      throw new Error('shader-compile-boom');
+    };
+    expect(() => (slimShader.createProgram as (v: string, f: string) => unknown)('bad-v', 'bad-f')).toThrow(
+      'shader-compile-boom',
+    );
+    shaderRenderer.createProgram = origCreateProg;
+    expect(slimShader.program).toBe(progBeforeFail);
+    expect(deletedPrograms.length).toBe(deletedProgsBeforeFail);
+    expect(deletedUniformWrappers.length).toBe(deletedUniformsBeforeFail);
+    expect((slimShader.hasUniform as (k: string) => boolean)('uResolution')).toBe(true);
+    // createProgram() deletes previous uniform wrappers & previous program only after new program compiles
+    const prevUniformCount = createdUniformWrappers.length;
+    (slimShader.createProgram as (v: string, f: string) => unknown)('v2', 'f2');
+    expect(deletedUniformWrappers.length).toBe(prevUniformCount);
+    expect(deletedPrograms.length).toBe(1);
+    // All 18 pruned WebGLShader uniform setters fail loud
+    for (const prunedMethod of [
+      'setUniform3',
+      'setUniform4',
+      'setBoolean',
+      'set1f',
+      'set3f',
+      'set4f',
+      'set1fv',
+      'set2fv',
+      'set3fv',
+      'set4fv',
+      'set2iv',
+      'set3iv',
+      'set4iv',
+      'set2i',
+      'set3i',
+      'set4i',
+      'setMatrix2fv',
+      'setMatrix3fv',
+    ]) {
+      expect(() => (slimShader[prunedMethod] as () => void)()).toThrow(
+        new RegExp(`Renderer\\.WebGL\\.WebGLShader\\.${prunedMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    // destroy() deletes EVERY uniform wrapper (fixing stock Phaser ArrayEach-on-object leak!), attrib wrappers, & program, and is safely idempotent
+    (slimShader.destroy as () => void)();
+    expect(deletedUniformWrappers.length).toBe(createdUniformWrappers.length);
+    expect(deletedAttribWrappers.length).toBe(createdAttribWrappers.length);
+    expect(deletedPrograms.length).toBe(2);
+    expect(() => (slimShader.destroy as () => void)()).not.toThrow();
+    expect((slimShader.hasUniform as (k: string) => boolean)('uResolution')).toBe(false);
+    expect(() => (slimShader.resetUniform as (k: string) => unknown)('uResolution')).not.toThrow();
+    expect(() => (slimShader.set1i as (k: string, v: number) => unknown)('uSingleInt', 1)).not.toThrow();
+    expect(() => (slimShader.set1iv as (k: string, v: number[]) => unknown)('uMainSampler', [0])).not.toThrow();
+    expect(() => (slimShader.set2f as (k: string, x: number, y: number) => unknown)('uResolution', 1, 1)).not.toThrow();
+    expect(() =>
+      (slimShader.setMatrix4fv as (k: string, t: boolean, m: Float32Array) => unknown)('uProjectionMatrix', false, mat4),
+    ).not.toThrow();
+
+    // 19b. phaser-slim-device-os.cjs VM matrix + exact 20-key shape parity with stock Phaser OS.js
+    const runDeviceOsInEnv = (filePath: string, globals: Record<string, unknown>): Record<string, unknown> => {
+      const code = readFileSync(filePath, 'utf8');
+      const mod = { exports: {} as Record<string, unknown> };
+      (
+        runInContext(
+          `(function(require, module, exports) { ${code}\n })`,
+          createContext({ ...globals }),
+        ) as (req: (id: string) => unknown, m: unknown, e: unknown) => void
+      )(
+        (id: string) => {
+          throw new Error(`Unexpected OS require: ${id}`);
+        },
+        mod,
+        mod.exports,
+      );
+      return mod.exports;
+    };
+    const stockOsKeys = Object.keys(
+      runDeviceOsInEnv(resolve(CONFIG_ROOT, 'node_modules/phaser/src/device/OS.js'), {
+        navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', appVersion: '' },
+        window: { devicePixelRatio: 1 },
+      }),
+    ).sort();
+    const slimWinOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0', appVersion: '' },
+      window: { devicePixelRatio: 1.5 },
+    });
+    expect(Object.keys(slimWinOs).sort()).toEqual(stockOsKeys);
+    expect(slimWinOs.windows).toBe(true);
+    expect(slimWinOs.desktop).toBe(true);
+    expect(slimWinOs.pixelRatio).toBe(1.5);
+    const slimMacOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      navigator: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)', maxTouchPoints: 0 },
+      window: { devicePixelRatio: 2 },
+    });
+    expect(slimMacOs.macOS).toBe(true);
+    expect(slimMacOs.desktop).toBe(true);
+    expect(slimMacOs.iOS).toBe(false);
+    const slimIpadOs13 = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      navigator: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.4 Safari/605.1.15',
+        appVersion: '5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/17.4 Safari/605.1.15',
+        maxTouchPoints: 5,
+        standalone: true,
+      },
+      window: { devicePixelRatio: 2, cordova: {} },
+    });
+    expect(slimIpadOs13.iOS).toBe(true);
+    expect(slimIpadOs13.iPad).toBe(true);
+    expect(slimIpadOs13.iOSVersion).toBe(17);
+    expect(slimIpadOs13.desktop).toBe(false);
+    expect(slimIpadOs13.webApp).toBe(true);
+    expect(slimIpadOs13.cordova).toBe(true);
+    const slimIphoneOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      navigator: {
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15',
+        appVersion: '5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X)',
+      },
+      window: { devicePixelRatio: 3 },
+    });
+    expect(slimIphoneOs.iOS).toBe(true);
+    expect(slimIphoneOs.iPhone).toBe(true);
+    expect(slimIphoneOs.iPad).toBe(false);
+    expect(slimIphoneOs.iOSVersion).toBe(16);
+    expect(slimIphoneOs.desktop).toBe(false);
+    const slimAndroidOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile' },
+      window: { devicePixelRatio: 2.625 },
+    });
+    expect(slimAndroidOs.android).toBe(true);
+    expect(slimAndroidOs.linux).toBe(false);
+    expect(slimAndroidOs.desktop).toBe(false);
+    const slimLinuxOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/132.0' },
+      window: { devicePixelRatio: 1 },
+    });
+    expect(slimLinuxOs.linux).toBe(true);
+    expect(slimLinuxOs.desktop).toBe(true);
+    const slimCrosOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      navigator: { userAgent: 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/130.0.0.0' },
+      window: { devicePixelRatio: 1 },
+    });
+    expect(slimCrosOs.chromeOS).toBe(true);
+    expect(slimCrosOs.desktop).toBe(true);
+    const slimWorkerOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, { importScripts: () => undefined });
+    expect(slimWorkerOs.desktop).toBe(false);
+    expect(slimWorkerOs.pixelRatio).toBe(1);
+    // [Audit R118 #7] Differential value-parity vs stock Phaser OS.js across modern platforms (incl. Node.js/Electron)
+    const stockOsPath = resolve(CONFIG_ROOT, 'node_modules/phaser/src/device/OS.js');
+    for (const env of [
+      { navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0', appVersion: '' }, window: { devicePixelRatio: 1.5 } },
+      { navigator: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)', appVersion: '', maxTouchPoints: 0 }, window: { devicePixelRatio: 2 } },
+      {
+        navigator: {
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.4 Safari/605.1.15',
+          appVersion: '5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/17.4 Safari/605.1.15',
+          maxTouchPoints: 5,
+        },
+        window: { devicePixelRatio: 2 },
+      },
+      {
+        navigator: {
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15',
+          appVersion: '5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X)',
+        },
+        window: { devicePixelRatio: 3 },
+      },
+      { navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/130.0.0.0 Mobile', appVersion: '' }, window: { devicePixelRatio: 2 } },
+      { navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/132.0', appVersion: '' }, window: { devicePixelRatio: 1 } },
+      { navigator: { userAgent: 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) Chrome/130.0.0.0', appVersion: '' }, window: { devicePixelRatio: 1 } },
+      {
+        navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Electron/31.0', appVersion: '' },
+        window: { devicePixelRatio: 1 },
+        process: { versions: { node: '22.0.0', electron: '31.0.0' } },
+      },
+    ]) {
+      expect(runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, env)).toEqual(runDeviceOsInEnv(stockOsPath, env));
+    }
+
+    // 19c. phaser-slim-device-browser.cjs VM matrix + exact 15-key shape parity with stock Phaser Browser.js
+    const runDeviceBrowserInEnv = (
+      filePath: string,
+      osObj: Record<string, unknown>,
+      globals: Record<string, unknown>,
+    ): Record<string, unknown> => {
+      const code = readFileSync(filePath, 'utf8');
+      const mod = { exports: {} as Record<string, unknown> };
+      (
+        runInContext(
+          `(function(require, module, exports) { ${code}\n })`,
+          createContext({ ...globals }),
+        ) as (req: (id: string) => unknown, m: unknown, e: unknown) => void
+      )(
+        (id: string) => {
+          if (id === './OS' || id === 'phaser/src/device/OS.js') return osObj;
+          throw new Error(`Unexpected Browser require: ${id}`);
+        },
+        mod,
+        mod.exports,
+      );
+      return mod.exports;
+    };
+    const stockBrowserKeys = Object.keys(
+      runDeviceBrowserInEnv(
+        resolve(CONFIG_ROOT, 'node_modules/phaser/src/device/Browser.js'),
+        { iOS: false, windowsPhone: false },
+        { navigator: { userAgent: 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36' } },
+      ),
+    ).sort();
+    const slimChromeBr = runDeviceBrowserInEnv(
+      PHASER_SLIM_DEVICE_BROWSER,
+      { iOS: false },
+      { navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' } },
+    );
+    expect(Object.keys(slimChromeBr).sort()).toEqual(stockBrowserKeys);
+    expect(slimChromeBr.chrome).toBe(true);
+    expect(slimChromeBr.chromeVersion).toBe(131);
+    expect(slimChromeBr.es2019).toBe(true);
+    expect(slimChromeBr.ie).toBe(false);
+    const slimEdgeBr = runDeviceBrowserInEnv(
+      PHASER_SLIM_DEVICE_BROWSER,
+      { iOS: false },
+      { navigator: { userAgent: 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0' } },
+    );
+    expect(slimEdgeBr.edge).toBe(true);
+    expect(slimEdgeBr.chrome).toBe(false);
+    const slimOperaBr = runDeviceBrowserInEnv(
+      PHASER_SLIM_DEVICE_BROWSER,
+      { iOS: false },
+      { navigator: { userAgent: 'Mozilla/5.0 Chrome/128.0.0.0 Safari/537.36 OPR/114.0.0.0' } },
+    );
+    expect(slimOperaBr.opera).toBe(true);
+    expect(slimOperaBr.chrome).toBe(false);
+    const slimFirefoxBr = runDeviceBrowserInEnv(
+      PHASER_SLIM_DEVICE_BROWSER,
+      { iOS: false },
+      { navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0' } },
+    );
+    expect(slimFirefoxBr.firefox).toBe(true);
+    expect(slimFirefoxBr.firefoxVersion).toBe(132); // ensures Features.js `firefoxVersion < 21` stays false!
+    const slimMobileSafariBr = runDeviceBrowserInEnv(
+      PHASER_SLIM_DEVICE_BROWSER,
+      { iOS: true },
+      { navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1' } },
+    );
+    expect(slimMobileSafariBr.mobileSafari).toBe(true);
+    expect(slimMobileSafariBr.safari).toBe(false);
+    // iOS Chrome (CriOS) must NOT false-positive as desktop Safari!
+    const slimIosChromeBr = runDeviceBrowserInEnv(
+      PHASER_SLIM_DEVICE_BROWSER,
+      { iOS: true },
+      { navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/120.0.6099.119 Mobile/15E148 Safari/604.1' } },
+    );
+    expect(slimIosChromeBr.mobileSafari).toBe(false);
+    expect(slimIosChromeBr.safari).toBe(false);
+    const slimSafariBr = runDeviceBrowserInEnv(
+      PHASER_SLIM_DEVICE_BROWSER,
+      { iOS: false },
+      { navigator: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Version/17.5 Safari/605.1.15' } },
+    );
+    expect(slimSafariBr.safari).toBe(true);
+    expect(slimSafariBr.safariVersion).toBe(17);
+    const slimNoNavBr = runDeviceBrowserInEnv(PHASER_SLIM_DEVICE_BROWSER, { iOS: false }, {});
+    expect(slimNoNavBr.chrome).toBe(false);
+    expect(slimNoNavBr.es2019).toBe(true);
+    // [Audit R118 #7] Differential value-parity vs stock Phaser Browser.js across all modern browsers (Edge, Opera, Chrome, Firefox, MobileSafari, iOS CriOS, macOS Safari)
+    const stockBrowserPath = resolve(CONFIG_ROOT, 'node_modules/phaser/src/device/Browser.js');
+    for (const [osObj, ua] of [
+      [{ iOS: false, windowsPhone: false }, 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'],
+      [{ iOS: false, windowsPhone: false }, 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0'],
+      [{ iOS: false, windowsPhone: false }, 'Mozilla/5.0 Chrome/128.0.0.0 Safari/537.36 OPR/114.0.0.0'],
+      [{ iOS: false, windowsPhone: false }, 'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0'],
+      [{ iOS: true, windowsPhone: false }, 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1'],
+      [{ iOS: false, windowsPhone: false }, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Version/17.5 Safari/605.1.15'],
+    ] as const) {
+      expect(
+        runDeviceBrowserInEnv(PHASER_SLIM_DEVICE_BROWSER, osObj, { navigator: { userAgent: ua } }),
+      ).toEqual(
+        runDeviceBrowserInEnv(stockBrowserPath, osObj, { navigator: { userAgent: ua } }),
+      );
+    }
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -11070,9 +11628,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4K-3 keeps phaser-engine < 275 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-3 275 KiB ceiling`).toBeLessThan(
-        275 * 1024,
+      // Phaser Slim Round-4K-4A keeps phaser-engine < 274 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-4A 274 KiB ceiling`).toBeLessThan(
+        274 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -11096,6 +11654,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Renderer.Canvas.CanvasRenderer.');
       expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLRenderer.');
       expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLPipeline.');
+      expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLShader.');
       expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
       expect(builtPhaserCode).toContain('Structs.List.');
       expect(builtPhaserCode).toContain('Scenes.GetPhysicsPlugins');
@@ -11177,6 +11736,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('WEBGL_compressed_texture_');
       expect(builtPhaserCode).not.toContain('addDepthStencilBuffer');
       expect(builtPhaserCode).not.toContain('this.glFuncMap');
+      expect(builtPhaserCode).not.toContain('uniformMatrix3fv');
+      expect(builtPhaserCode).not.toContain('Windows Phone');
+      expect(builtPhaserCode).not.toContain('Crosswalk');
+      expect(builtPhaserCode).not.toContain('Trident\\/');
       // Verify minified WebGLPipeline.shouldFlush & onBatch preserve fastGraphicsBatch.ts fast-path detection
       expect(builtPhaserCode).toMatch(
         /shouldFlush:function\(([A-Za-z_$][A-Za-z0-9_$]*)\)\{return \1===void 0&&\(\1=0\),this\.vertexCount\+\1>this\.vertexCapacity\}/,
@@ -11259,6 +11822,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('WEBGL_compressed_texture_');
       expect(builtFullPhaserCode).toContain('addDepthStencilBuffer');
       expect(builtFullPhaserCode).toContain('this.glFuncMap');
+      expect(builtFullPhaserCode).toContain('uniformMatrix3fv');
+      expect(builtFullPhaserCode).toContain('Windows Phone');
+      expect(builtFullPhaserCode).toContain('Crosswalk');
+      expect(builtFullPhaserCode).toContain('Trident\\/');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -11851,6 +12418,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Renderer.Canvas.CanvasRenderer.');
       expect(allDepsBody).toContain('Renderer.WebGL.WebGLRenderer.');
       expect(allDepsBody).toContain('Renderer.WebGL.WebGLPipeline.');
+      expect(allDepsBody).toContain('Renderer.WebGL.WebGLShader.');
       expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
       expect(allDepsBody).toContain('Structs.List.');
       expect(allDepsBody).toContain('Scenes.GetPhysicsPlugins');
@@ -11970,6 +12538,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/renderer/canvas/utils/GetBlendModes.js',
         '// node_modules/phaser/src/renderer/webgl/WebGLRenderer.js',
         '// node_modules/phaser/src/renderer/webgl/WebGLPipeline.js',
+        '// node_modules/phaser/src/renderer/webgl/WebGLShader.js',
+        '// node_modules/phaser/src/renderer/webgl/pipelines/SinglePipeline.js',
+        '// node_modules/phaser/src/device/OS.js',
+        '// node_modules/phaser/src/device/Browser.js',
         '// node_modules/phaser/src/renderer/webgl/RenderTarget.js',
         '// node_modules/phaser/src/renderer/webgl/wrappers/WebGLFramebufferWrapper.js',
         '// tools/release/phaser-slim-snapshot-stub.cjs',
