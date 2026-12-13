@@ -584,16 +584,16 @@ const NARROW_CHOKE: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '将公路常规刷怪横向宽度压缩至 65%（不含执潮者及召潮/裂生增援）形成狭窄断桥咽喉，但全局所有灰者的生命与护盾同步提升至 115%（不适用于骤雨机炮、裂口霰炮与折潮投刃；与三棱折裂互斥）。',
+      '将公路常规刷怪横向宽度压缩至 56%（不含执潮者及召潮/裂生增援）形成狭窄断桥咽喉，但全局所有灰者的生命与护盾同步提升至 113%（不适用于骤雨机炮、裂口霰炮与折潮投刃；与三棱折裂互斥）。',
     playstyleShift:
       '直接重塑战场几何格局：用单怪更厚换取极高纵列与聚拢密度，把直线深穿、迫炮焦区与跳弹链的群伤效率推向极限。',
     tradeoffSummary:
-      '全潮灰者血盾同步膨胀 15%，一旦未能借狭窄咽喉打满多目标贯穿或范围覆盖，更厚的战线会将炮管一路拖进过热死循环。',
+      '全潮灰者血盾同步膨胀 13%，一旦未能借狭窄咽喉打满多目标贯穿或范围覆盖，更厚的战线会将炮管一路拖进过热死循环。',
     effects: [
       {
         kind: 'corridor_chokepoint_compression',
-        spawnWidthMultiplier: 0.65,
-        enemyHpMultiplier: 1.15,
+        spawnWidthMultiplier: 0.56,
+        enemyHpMultiplier: 1.13,
       },
     ],
   },
