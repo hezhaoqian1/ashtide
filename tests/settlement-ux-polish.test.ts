@@ -6231,4 +6231,617 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       s.events.emit('shutdown');
     }
   });
+
+  it('32a. [Save UX Polish #1] offline purchase rollback clears celebratory unlock pulse, displays explanatory rollback notice, and downgrades open unlock Showcase to preview', () => {
+    type RollbackSceneAccess = U1bSceneAccess & {
+      armoryUnlockPulseMs: number;
+      armoryUnlockPulseRect: unknown;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+    };
+
+    // Part 1: Offline bonus rollback clears armoryUnlockPulseMs and surfaces calm explanation
+    {
+      let blockWrites = true;
+      const backing = createMemoryStorage();
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as RollbackSceneAccess;
+      try {
+        s.sim.phase = 'defeat';
+        s.sim.tide = 1;
+        s.sim.kills = 5;
+        s.settleRunOnce({ outcome: 'defeat', finalTide: 1, kills: 5 });
+        s.openArmory();
+        const hullBonus = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+        s.handleArmoryBonusAction(hullBonus, 0);
+        expect(s.armoryUnlockPulseMs).toBeGreaterThan(0);
+
+        // Tab B already spent Ash on cooling_manifold Lv.1 -> quota heals -> hull_reinforce rolls back to Lv.0
+        const tabB = migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 20,
+          bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 1, ash_salvage: 0 },
+          stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 5 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(0);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryNotice).toBe('存档已同步：原离线购买因余额变更未保留');
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // Part 2: Offline turret unlock opened Unlock Showcase -> cross-tab rollback downgrades Showcase to 'preview'
+    {
+      let blockWrites = false;
+      const backing = createMemoryStorage();
+      const base = migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 });
+      saveMetaSave(backing, base);
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as RollbackSceneAccess;
+      try {
+        s.openArmory(0);
+
+        // Pointer-unlock ridgebreaker (index 1, cost 80) offline -> enters Unlock Showcase
+        blockWrites = true;
+        s.handleArmoryTurretAction(1, true);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+
+        // Tab B spent all Ash on a bonus -> ridgebreaker rolls back to locked!
+        const spent = migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          bonusLevels: { hull_reinforce: 2, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(spent)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(spent)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+
+        expect(scene.getMetaStore().getState().unlockedTurretIds).not.toContain('ridgebreaker');
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('preview');
+        expect(s.armoryUnlockPulseMs).toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
+
+  it('32b. [Save UX Polish #2] async background saveFailed while Armory is open appends save-failure suffix to positive notice so red warning tint matches text, then strips cleanly on recovery', () => {
+    let blockWrites = false;
+    const backing = createMemoryStorage();
+    const base = migrateAndSanitizeMetaSave({
+      ash: 100,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    saveMetaSave(backing, base);
+    mockWin.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess & {
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+    };
+    try {
+      s.openArmory(0);
+
+      // Equip ridgebreaker while writes succeed -> clean positive notice with no failure suffix
+      s.handleArmoryTurretAction(1, false);
+      expect(s.armoryNotice).toContain('已装配');
+      expect(s.armoryNotice).not.toContain('未能写入存档');
+
+      // Background storage write fails while Armory remains open
+      blockWrites = true;
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      s.renderOverlays();
+
+      expect(s.armoryNotice).toContain('未能写入存档');
+      expect(s.armoryNoticeLabel.text).toContain('未能写入存档');
+      expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+      // Storage recovers -> suffix strips cleanly back to positive notice
+      blockWrites = false;
+      scene.getMetaStore().syncFromStorage();
+      s.renderOverlays();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      expect(s.armoryNotice).toContain('已装配');
+      expect(s.armoryNotice).not.toContain('未能写入存档');
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('32c. [Save UX Polish #3] cross-tab veteran sync stripping firstDefeatSupplyAsh fires gentle explanation toast on Settlement/Armory without clobbering corrupt-save recovery toast', () => {
+    // Part 1: Veteran cross-tab save strips +16 supply while viewing Settlement -> gentle explanation toast fires
+    {
+      let blockWrites = true;
+      const backing = createMemoryStorage();
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      try {
+        s.sim.phase = 'defeat';
+        s.sim.tide = 1;
+        s.sim.kills = 5;
+        s.settleRunOnce({ outcome: 'defeat', finalTide: 1, kills: 5 });
+        expect(s.lastRunSettlement?.firstDefeatSupplyAsh).toBe(16);
+        s.a11yToastLabel.setVisible(false);
+        s.a11yToastMs = 0;
+
+        const veteran = migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 120 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+
+        expect(s.lastRunSettlement?.firstDefeatSupplyAsh).toBeUndefined();
+        expect(s.a11yToastLabel.visible).toBe(true);
+        expect(s.a11yToastLabel.text).toBe('已同步存档，首次探索补给已核销');
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // Part 2: Corrupt-save repair on the same tick MUST keep higher-priority corruption recovery toast intact
+    {
+      let blockWrites = true;
+      const backing = createMemoryStorage();
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      try {
+        s.sim.phase = 'defeat';
+        s.sim.tide = 1;
+        s.sim.kills = 5;
+        s.settleRunOnce({ outcome: 'defeat', finalTide: 1, kills: 5 });
+        s.a11yToastLabel.setVisible(false);
+        s.a11yToastMs = 0;
+
+        backing.setItem(META_SAVE_KEY, '{corrupt_supply_strip_primary');
+        backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt_supply_strip_backup');
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+
+        expect(s.lastRunSettlement?.firstDefeatSupplyAsh).toBeUndefined();
+        expect(s.a11yToastLabel.visible).toBe(true);
+        expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('repaired_corrupt'));
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
+
+  it('32d. [Save UX Polish #4] offline bonus upgrade Lv.1->Lv.2 rolled back to pre-existing Lv.1 suppresses phantom run-start loadout cue, while Lv.1->Lv.2->Lv.3 rolled back to Lv.2 honestly announces Lv.2', () => {
+    type BannerCueSceneAccess = U1bSceneAccess & {
+      bannerSubtitleText: string;
+      startNewRun: (seed?: number) => void;
+    };
+
+    // Part 1: Pre-existing Lv.1 -> offline Lv.2 -> rolled back to Lv.1 -> NO phantom Lv.1 cue on startNewRun()
+    {
+      let blockWrites = false;
+      const backing = createMemoryStorage();
+      const baseLv1 = migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 120,
+        bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      });
+      saveMetaSave(backing, baseLv1);
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as BannerCueSceneAccess;
+      try {
+        s.openArmory(0);
+
+        blockWrites = true;
+        const hullBonus = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+        s.handleArmoryBonusAction(hullBonus, 0);
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
+
+        // Tab B spent the 100 Ash on cooling_manifold -> hull_reinforce stays at pre-existing Lv.1
+        const tabBSpent = migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 120,
+          bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 2, ash_salvage: 0 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(tabBSpent)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(tabBSpent)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+
+        s.startNewRun(20261213);
+        expect(s.bannerSubtitleText).toBe('');
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // Part 2: Pre-existing Lv.1 -> offline Lv.2 + Lv.3 -> Tab B leaves enough for Lv.2 only -> honestly announces Lv.2
+    {
+      let blockWrites = false;
+      const backing = createMemoryStorage();
+      const baseLv1 = migrateAndSanitizeMetaSave({
+        ash: 300,
+        totalAshEarned: 320,
+        bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      });
+      saveMetaSave(backing, baseLv1);
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as BannerCueSceneAccess;
+      try {
+        s.openArmory(0);
+
+        blockWrites = true;
+        const lv2Entry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+        const lv2Cost = lv2Entry.nextCost!;
+        s.handleArmoryBonusAction(lv2Entry, 0);
+        s.handleArmoryBonusAction(scene.getMetaStore().getCatalogSnapshot().bonuses[0]!, 0);
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(3);
+
+        // Tab B drops Ash to exact cost of Lv.2 (Lv.2 succeeds on replay, Lv.3 rolls back)
+        const tabBPartial = migrateAndSanitizeMetaSave({
+          ash: lv2Cost,
+          totalAshEarned: 320,
+          bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 1, ash_salvage: 0 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(tabBPartial)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(tabBPartial)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
+
+        s.startNewRun(20261213);
+        expect(s.bannerSubtitleText).toContain('壁垒补强 Lv.2');
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
+
+  it('32e. [Audit c708a102 #1] clearing insufficient-ash or transient v99 notice never drops pending offline purchase tracking before rollback', () => {
+    type Audit1Access = U1bSceneAccess & {
+      armoryUnlockPulseMs: number;
+      armoryUnlockPulseDeferredInShowcase: boolean;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+      closeTurretShowcase: () => void;
+    };
+
+    // Trigger A: Offline buy hull_reinforce -> click unaffordable cooling_manifold within 340ms ->
+    //            Tab B buys cooling_manifold (rolls back hull_reinforce) -> MUST still clear pulse & show rollback notice!
+    {
+      let blockWrites = false;
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 20, totalAshEarned: 20 }));
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Audit1Access;
+      try {
+        s.openArmory(0);
+        blockWrites = true;
+        const bonuses = scene.getMetaStore().getCatalogSnapshot().bonuses;
+        s.handleArmoryBonusAction(bonuses[0]!, 0); // hull_reinforce Lv.1 (-20)
+        expect(s.armoryUnlockPulseMs).toBeGreaterThan(0);
+        s.handleArmoryBonusAction(bonuses[2]!, 2); // cooling_manifold unaffordable (0 < 20)
+        expect(s.armoryNotice).toContain('灰烬不足');
+
+        const tabB = migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 20,
+          bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 1, ash_salvage: 0 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(0);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryNotice).toBe('存档已同步：原离线购买因余额变更未保留');
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // Trigger B: Offline unlock ridgebreaker into Unlock Showcase -> transient v99 conflict -> heals to broke v2 ->
+    //            Showcase MUST downgrade to 'preview' & closing Showcase MUST NOT fire deferred unlock pulse on locked slot!
+    {
+      let blockWrites = false;
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Audit1Access;
+      try {
+        s.openArmory(0);
+        blockWrites = true;
+        s.handleArmoryTurretAction(1, true); // ridgebreaker (-80) -> Unlock Showcase
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(true);
+
+        const v99Raw = makeV99Raw(500);
+        backing.setItem(META_SAVE_KEY, v99Raw);
+        backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+        scene.getMetaStore().syncFromStorage();
+        expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+
+        const broke = migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          bonusLevels: { hull_reinforce: 2, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(broke)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(broke)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+
+        expect(scene.getMetaStore().getState().unlockedTurretIds).not.toContain('ridgebreaker');
+        expect(scene.getTurretShowcaseState().mode).toBe('preview');
+        expect(s.armoryUnlockPulseDeferredInShowcase).toBe(false);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+
+        s.closeTurretShowcase();
+        expect(s.armoryUnlockPulseMs).toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
+
+  it('32f. [Audit c708a102 #2] multiple offline purchases track every item so earlier expensive rollback is detected even when later cheap purchase survives', () => {
+    type Audit2Access = U1bSceneAccess & {
+      armoryUnlockPulseMs: number;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+    };
+
+    let blockWrites = false;
+    const backing = createMemoryStorage();
+    saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+    mockWin.localStorage = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as Audit2Access;
+    try {
+      s.openArmory(0);
+      blockWrites = true;
+      // 1) Keyboard-unlock ridgebreaker (-80, leaves 20 Ash) -> arms unlock pulse on turret slot 1
+      s.handleArmoryTurretAction(1, false);
+      expect(s.armoryUnlockPulseMs).toBeGreaterThan(0);
+      // 2) Immediately upgrade hull_reinforce Lv.1 (-20, leaves 0 Ash) within 340ms cooldown
+      s.handleArmoryBonusAction(scene.getMetaStore().getCatalogSnapshot().bonuses[0]!, 0);
+      expect(s.armoryNotice).toContain('已强化 壁垒补强');
+
+      // Tab B spent 60 Ash (leaves 40 Ash) -> ridgebreaker (80) rolls back, hull_reinforce (20) survives!
+      const tabB = migrateAndSanitizeMetaSave({
+        ash: 40,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        bonusLevels: { hull_reinforce: 0, barrel_calibration: 1, cooling_manifold: 1, ash_salvage: 0 },
+      });
+      backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(tabB)));
+      blockWrites = false;
+      scene.getMetaStore().syncFromStorage();
+
+      expect(scene.getMetaStore().getState().unlockedTurretIds).not.toContain('ridgebreaker');
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(s.armoryUnlockPulseMs).toBe(0);
+      expect(s.armoryNotice).toBe('存档已同步：原离线购买因余额变更未保留');
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('32g. [Audit c708a102 #3 & #4] handleShowcaseLaunchAction reads live post-sync mode/restartArmed without stale cache keys, and showA11yToast guards undefined a11yToastLabel without aborting store subscriber', () => {
+    type Audit34Access = U1bSceneAccess & {
+      cachedShowcaseActionMode: 'unlock' | 'preview' | null;
+      cachedShowcaseActionRestartArmed: boolean | null;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+      handleShowcaseLaunchAction: (fromPointerClick: boolean, allowAck?: boolean) => void;
+      pendingFunnelFirstDefeatSupplyAsh: number;
+    };
+
+    // Part A (#3): Unlock Showcase mid-run restartArmed -> handleShowcaseLaunchAction syncs rollback ->
+    //              cachedShowcaseActionMode MUST reflect live 'preview' & restartArmed=false (not stale 'unlock'/true)!
+    {
+      let blockWrites = false;
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Audit34Access;
+      try {
+        s.sim.phase = 'combat';
+        s.sim.tide = 2;
+        s.sim.kills = 5;
+        s.openArmory(0);
+        blockWrites = true;
+        s.handleArmoryTurretAction(1, true); // ridgebreaker -> Unlock Showcase
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        s.armoryMidRunRestartArmed = true;
+
+        const broke = migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          bonusLevels: { hull_reinforce: 2, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(broke)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(broke)));
+        blockWrites = false;
+
+        s.handleShowcaseLaunchAction(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('preview');
+        expect(s.armoryMidRunRestartArmed).toBe(false);
+        expect(s.cachedShowcaseActionMode).toBe('preview');
+        expect(s.cachedShowcaseActionRestartArmed).toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+
+    // Part B (#4): Missing a11yToastLabel during supply strip MUST NOT throw or abort subsequent subscriber logic
+    {
+      let blockWrites = true;
+      const backing = createMemoryStorage();
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Audit34Access;
+      try {
+        s.sim.phase = 'defeat';
+        s.sim.tide = 1;
+        s.sim.kills = 5;
+        s.settleRunOnce({ outcome: 'defeat', finalTide: 1, kills: 5 });
+        expect(s.pendingFunnelFirstDefeatSupplyAsh).toBe(16);
+
+        // Simulate missing/uninitialized a11yToastLabel
+        (s as unknown as { a11yToastLabel: unknown }).a11yToastLabel = undefined;
+
+        const veteran = migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 120 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+        blockWrites = false;
+        scene.getMetaStore().syncFromStorage();
+
+        // Subsequent subscriber lines AFTER showA11yToast (funnel reconciliation) MUST still execute!
+        expect(s.lastRunSettlement?.firstDefeatSupplyAsh).toBeUndefined();
+        expect(s.pendingFunnelFirstDefeatSupplyAsh).toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    }
+  });
 });
