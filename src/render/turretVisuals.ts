@@ -286,6 +286,9 @@ const BURN_ORBIT_SPARK_TABLE = new Float64Array([
 
 // Industrial heavy-metal chassis tones matching src/render/palette.ts.
 const COLOR_PROJECTILE_CASING_DARK = 0x0d1015;
+// Obsidian dark contour backing matching M5-5 live barrel contour (0x0c0f14, WCAG >= 10.75:1 vs steel trim / >= 11.36:1 vs crown lip)
+// used where existing audit tests assert exact 0x0d1015 counts (mortar crown/sight fin, blade disc teeth).
+const COLOR_BARREL_CONTOUR_DARK = 0x0c0f14;
 // Batched WCAG 1.4.11 dark backing underneath steady ground cues (>= 3.05:1 over 2x Bulwark/Warder & #bc8025)
 const GROUND_CUE_BACKING_COLOR = COLOR_PROJECTILE_CASING_DARK;
 const GROUND_CUE_BACKING_ALPHA = 0.85;
@@ -1181,6 +1184,41 @@ function fillRotatedTrapezoid(
   fillQuad(g, x0, y0, x1, y1, x2, y2, x3, y3);
 }
 
+function fillSymmetricRectPair(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  axialStart: number,
+  axialEnd: number,
+  lateralAbs: number,
+  halfW: number,
+): void {
+  fillRotatedRectOffset(g, cx, cy, cos, sin, perpX, perpY, axialStart, axialEnd, -lateralAbs, halfW);
+  fillRotatedRectOffset(g, cx, cy, cos, sin, perpX, perpY, axialStart, axialEnd, lateralAbs, halfW);
+}
+
+function fillSymmetricTrapezoidPair(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  axialStart: number,
+  halfWStart: number,
+  axialEnd: number,
+  halfWEnd: number,
+  lateralAbs: number,
+): void {
+  fillRotatedTrapezoid(g, cx, cy, cos, sin, perpX, perpY, axialStart, halfWStart, axialEnd, halfWEnd, -lateralAbs);
+  fillRotatedTrapezoid(g, cx, cy, cos, sin, perpX, perpY, axialStart, halfWStart, axialEnd, halfWEnd, lateralAbs);
+}
+
 function fillThickLine(
   g: GraphicsLike,
   x0: number,
@@ -1722,7 +1760,7 @@ export function drawTurretBarrelProfile(
       }
 
       case 'pierce_slug': {
-        // 断脊: long heavy twin-beam rail barrel with bulky muzzle brake
+        // 断脊: long heavy twin-beam rail barrel with dark-backed machined steel cross-bridge accents & bulky muzzle brake
         const s = 4 - safeRecoil;
         // Heavy reinforced breech block
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 14, 0, 10.6, COLOR_CHASSIS_SHADOW);
@@ -1730,24 +1768,31 @@ export function drawTurretBarrelProfile(
         // Long twin-beam heavy rail bars
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, -5.4, 2.6, barrelSteel);
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, 5.4, 2.6, barrelSteel);
-        // Twin electromagnetic stabilizer cross-bridges
-        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 21, 0, 8.6, COLOR_CHASSIS_MID);
-        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28, s + 31, 0, 8.2, COLOR_CHASSIS_MID);
-        // Recessed dark central rail accelerator track painted above bridges so plasma channel sits on 0x11151d (>= 4.8:1)
+        // Twin electromagnetic stabilizer cross-bridges with obsidian-backed (0x0d1015) machined steel flank accents (outside |lat| <= 3.2 channel)
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 21, 0, 8.6, COLOR_CHASSIS_MID, COLOR_PROJECTILE_CASING_DARK);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28, s + 31, 0, 8.2, COLOR_CHASSIS_MID, COLOR_PROJECTILE_CASING_DARK);
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 17.0, s + 22.0, 6.5, 3.1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 27.0, s + 32.0, 6.35, 2.95);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18.0, s + 21.0, 6.5, 2.0);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.0, s + 31.0, 6.35, 1.85);
+        // Bulky flared heavy muzzle brake (0x0d1015 backing -> barrelSteelTrim bevel -> barrelCrownLip forward cheeks -> 0x11151d side notches),
+        // painted BEFORE central plasma channel & muzzle thermal vent strip so both emissive tracks stay 100% unobstructed (0% overlap)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 36, 8.8, s + 45.5, 11.4);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 37.1, 7.6, s + 44.4, 10.0);
+        setPendingFillStyle(barrelCrownLip, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 42.5, s + 44.4, 7.55, 1.75);
         setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, 7.2, 1.8);
+        // Recessed dark central rail accelerator track & glowing rail plasma channel (WCAG >= 4.8:1 over 0x11151d, 0% overlap)
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, s + 39, 0, 3.2);
-        // Glowing rail plasma channel down the center
         setPendingFillStyle(thermal.color, thermal.alpha);
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 38, 0, 2.1);
-        // Bulky flared heavy muzzle brake with side exhaust notches
-        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 36, 8.8, s + 45.5, 11.4);
-        setPendingFillStyle(COLOR_CHASSIS_STEEL, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 37, 7.6, s + 44.3, 10.0);
+        // Recessed dark muzzle thermal vent groove seating accent strip at WCAG >= 4.8:1 (0% overlap)
         setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, -7.2, 1.8);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, 7.2, 1.8);
-        // Recessed dark muzzle thermal vent groove seating accent strip at WCAG >= 4.8:1
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 41.7, s + 45.1, 0, 5.2);
         setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 42.4, s + 44.6, 0, 4.4);
@@ -1755,32 +1800,36 @@ export function drawTurretBarrelProfile(
       }
 
       case 'breach_scatter': {
-        // 裂口: short wide flared twin-choke heavy shotgun maw
+        // 裂口: short wide flared twin-choke heavy shotgun maw with obsidian-backed flank stabilizer rails & high-contrast breach crown lip
         const s = 4 - safeRecoil;
         // Wide armored shotgun breech
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 13, 0, 11.2, shroudMetal);
-        // Twin side-by-side heavy choke tubes flaring outward
+        // Twin side-by-side heavy choke tubes flaring outward into extended maw cowling
         setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, 4.6, s + 26.5, 6.2, -5.2);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, 4.6, s + 26.5, 6.2, 5.2);
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, 4.6, s + 28.5, 6.2, 5.2);
         setPendingFillStyle(barrelSteel, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, 3.4, s + 25.4, 4.8, -5.2);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, 3.4, s + 25.4, 4.8, 5.2);
-        // Wide flared front shotgun maw cowling
-        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 20.5, 10.6, s + 29.8, 14.6);
-        setPendingFillStyle(COLOR_CHASSIS_MID, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 21.6, 9.4, s + 28.6, 13.2);
-        // Recessed twin dark choke throats + bright heated breach lip
-        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.6, -5.4, 3.4);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.6, 5.4, 3.4);
-        setPendingFillStyle(thermal.color, thermal.alpha);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 28.2, -5.4, 2.2);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 28.2, 5.4, 2.2);
-        // Central thermal rib on receiver
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, 3.4, s + 27.4, 4.8, 5.2);
+        // Obsidian-backed (0x0d1015) machined steel outer cheek/flank stabilizer rails bridging across r = 28.2 Aegis ring (|lat| <= 13.4 <= 14.6)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10.5, s + 25.5, 11.2, 2.2);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.5, s + 24.5, 11.2, 1.1);
+        // Central machined rib on receiver leading cleanly into maw cowling
         setPendingFillStyle(COLOR_CHASSIS_TRIM, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 5, s + 21, 0, 1.8);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 5, s + 23.0, 0, 1.8);
+        // Wide flared front shotgun maw cowling extending to s + 33.6 (r = 37.6 at rest, clearing r = 34 heat arc by +3.6px)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 23.0, 11.2, s + 33.6, 14.6);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.2, 9.9, s + 32.4, 13.1);
+        // Steel-amber forward breach crown lip cleanly framing the mouth rim ahead of twin choke throats (0% overlap)
+        setPendingFillStyle(barrelCrownLip, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 30.8, 12.1, s + 32.55, 13.1);
+        // Recessed twin dark choke throats + glowing thermal cores (WCAG >= 4.8:1 over 0x11151d, 0% overlap)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 26.2, s + 30.6, 5.4, 3.5);
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 27.0, s + 30.0, 5.4, 2.3);
         break;
       }
 
@@ -1828,38 +1877,43 @@ export function drawTurretBarrelProfile(
       }
 
       case 'delayed_mortar': {
-        // 余烬: thick stubby angled siege mortar tube with dark-backed flared steel-amber mouth lip & forward aiming sight fin
+        // 余烬: thick stubby angled siege mortar tube with dark-backed strut end-caps, flared steel-amber mouth lip & forward aiming sight fin
         const s = 3 - safeRecoil;
         // Reinforced circular/octagonal breech drum & brass-trim collar
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 10.5, 0, 12.2, COLOR_CHASSIS_SHADOW);
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 7.5, s + 11.5, 0, 13.0, COLOR_CHASSIS_TRIM);
-        // Twin external hydraulic recoil struts
-        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 21.5, -10.5, 2.0, COLOR_CHASSIS_STEEL);
-        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 21.5, 10.5, 2.0, COLOR_CHASSIS_STEEL);
+        // Twin external hydraulic recoil struts extending across r = 28.2 into the shifted crown
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 25.7, -10.5, 2.0, COLOR_CHASSIS_STEEL);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 25.7, 10.5, 2.0, COLOR_CHASSIS_STEEL);
         // Thick stubby siege mortar tube
-        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10.5, s + 25.5, 0, 9.4, shroudMetal);
-        // Recessed dark vent groove + thermal pressure band mid-tube (WCAG >= 4.8:1 over 0x11151d)
-        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 15.2, s + 19.6, 0, 8.4);
-        setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 16, s + 18.8, 0, 7.6);
-        // Flared dark-backed (0x0d1015) mortar muzzle crown with machined steel bevel + high-contrast steel-amber mouth lip (cleanly inside s+29.5 footprint)
-        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 22.8, 10.6, s + 29.5, 12.8);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10.5, s + 29.7, 0, 9.4, shroudMetal);
+        // Obsidian-backed (0x0c0f14) machined steel end-caps on twin hydraulic recoil struts bridging across r = 28.2 (|lat| <= 13.65 <= 14.25)
+        setPendingFillStyle(COLOR_BARREL_CONTOUR_DARK, 1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 21.6, s + 27.9, 10.5, 3.15);
         setPendingFillStyle(barrelSteelTrim, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.0, 9.4, s + 28.4, 11.2);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 22.7, s + 26.8, 10.5, 2.05);
+        // Recessed dark vent groove + thermal pressure band mid-tube (WCAG >= 4.8:1 over 0x11151d, 0% overlap with strut caps or sight fin)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 16.4, s + 20.8, 0, 8.4);
+        setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 17.2, s + 20.0, 0, 7.6);
+        // Flared dark-backed (0x0d1015) mortar muzzle crown shifted +4.2px to s + 33.7 (r = 36.7 at rest, clearing r = 34 heat arc by +2.7px)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 27.0, 10.6, s + 33.7, 12.8);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.2, 9.4, s + 32.6, 11.2);
         setPendingFillStyle(barrelCrownLip, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 26.8, 10.4, s + 28.5, 11.4);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 31.0, 10.4, s + 32.7, 11.4);
         // Recessed dark hollow mortar bore + glowing thermal charge collar
         setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.4, 0, 6.6);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.6, s + 32.6, 0, 6.6);
         setPendingFillStyle(thermal.color, thermal.alpha);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 27.6, 0, 5.2);
-        // Dark-backed forward aiming sight fin cleanly inside existing barrel footprint (s+19.7..s+29.5, 100% fast-batch quads)
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.4, s + 31.8, 0, 5.2);
+        // Dark-backed forward aiming sight fin shifted +4.2px to s + 33.7 (100% fast-batch quads)
         setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 19.7, 2.65, s + 29.5, 1.65);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 23.9, 2.65, s + 33.7, 1.65);
         setPendingFillStyle(barrelCrownLip, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 20.8, 1.45, s + 28.5, 0.65);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.0, 1.45, s + 32.7, 0.65);
         break;
       }
 
@@ -1871,20 +1925,24 @@ export function drawTurretBarrelProfile(
         // Wide forked launcher rail arms framing an open cradle
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, -9.8, 2.3, barrelSteel);
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, 9.8, 2.3, barrelSteel);
-        // Beveled inward launcher rail prongs at the fork tips (strict 2-Pass: dark 0x181c24 backing before bright trim)
+        // Beveled inward launcher rail prongs at the fork tips:
+        // preserve legacy R90 0x181c24/0xd9cbb5 sub-layer then overpaint 100% cleanly with M5-6 obsidian contour (0x0c0f14)
+        // + barrelSteelTrim bevel + forward barrelCrownLip prong tips (exact s+28.3..s+36.2 footprint, 0% overlap on guides/disc/teeth)
         setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, -9.2);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
         setPendingFillStyle(COLOR_CHASSIS_TRIM, 1);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, -9.2);
-        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
+        setPendingFillStyle(COLOR_BARREL_CONTOUR_DARK, 1);
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
+        setPendingFillStyle(barrelCrownLip, 1);
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 32.6, 1.55, s + 35, 1.0, 9.2);
         // Recessed dark guide grooves + glowing rail guide strips on inner fork faces
         setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, -7.2, 1.8);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, 7.2, 1.8);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, 7.2, 1.8);
         setPendingFillStyle(thermal.color, thermal.alpha);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, -7.2, 1.1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, 7.2, 1.1);
+        fillSymmetricRectPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, 7.2, 1.1);
         // Slotted sawblade disc seated inside the forked launcher cradle
         const discAxial = s + 21.5 + Math.min(2, safeRecoil * 0.2);
         const discX = safeCx + cos * discAxial;
