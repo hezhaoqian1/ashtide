@@ -7500,7 +7500,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(revVal.errors.join('\n')).toContain('Start tide mismatch');
 
       const goodJumpReport = makeSampleRunReport({
-        environment: { startTide: 15 },
+        environment: { startTide: 15, unlockAllCards: true },
         gameplay: { requestedStartTide: 15, startTide: 15 },
       });
       expect(validateRunReport('JumpOk', goodJumpReport).ok).toBe(true);

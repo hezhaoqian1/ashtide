@@ -4784,6 +4784,7 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
           environment: {
             ...reportT1.environment,
             startTide,
+            unlockAllCards: true,
           },
           gameplay: {
             ...reportT1.gameplay,
