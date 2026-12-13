@@ -716,6 +716,9 @@ export class DamageNumberPool {
   private nonBossFlippedBarBackoffAnchorCount = 0;
   private nonBossFlippedBarMaxY = Number.NEGATIVE_INFINITY;
   private readonly nonBossSoftAvoidBodies = new Float64Array(MAX_NON_BOSS_SOFT_AVOID_BODIES * 3);
+  private readonly nonBossSoftAvoidTargetIds: (string | null)[] = new Array<string | null>(
+    MAX_NON_BOSS_SOFT_AVOID_BODIES,
+  ).fill(null);
   private nonBossSoftAvoidCount = 0;
   private nonBossSoftAvoidMinY = Number.POSITIVE_INFINITY;
   private nonBossSoftAvoidMaxY = Number.NEGATIVE_INFINITY;
@@ -1856,14 +1859,14 @@ export class DamageNumberPool {
    * intersection checks via `nonBossFlippedBarMaxY`.
    */
   setNonBossFlippedBarExclusions(
-    rectsFlat: Float64Array | readonly number[] | null,
+    rectsFlat: Float64Array | readonly number[] | null | undefined,
     count: number,
   ): void {
     let validCount = 0;
     let nextMaxY = Number.NEGATIVE_INFINITY;
     const staging = this.nonBossFlippedBarStaging;
 
-    if (rectsFlat !== null && Number.isFinite(count) && count > 0) {
+    if (rectsFlat != null && Number.isFinite(count) && count > 0) {
       const clampedCount =
         count > MAX_NON_BOSS_FLIPPED_BARS ? MAX_NON_BOSS_FLIPPED_BARS : Math.floor(count);
       const availRects = Math.floor(rectsFlat.length / 4);
@@ -2036,15 +2039,18 @@ export class DamageNumberPool {
    * Invalid / `|coord| > MAX_DAMAGE_COORD_PX` / non-positive entries fail closed.
    */
   setNonBossBodyAvoidance(
-    bodiesFlat: Float64Array | readonly number[] | null,
+    bodiesFlat: Float64Array | readonly number[] | null | undefined,
     count: number,
+    targetIds?: readonly (string | null)[] | null,
   ): void {
+    const prevCount = this.nonBossSoftAvoidCount;
     let validCount = 0;
     let nextMinY = Number.POSITIVE_INFINITY;
     let nextMaxY = Number.NEGATIVE_INFINITY;
     const dst = this.nonBossSoftAvoidBodies;
+    const idDst = this.nonBossSoftAvoidTargetIds;
 
-    if (bodiesFlat !== null && Number.isFinite(count) && count > 0) {
+    if (bodiesFlat != null && Number.isFinite(count) && count > 0) {
       const clampedCount =
         count > MAX_NON_BOSS_SOFT_AVOID_BODIES ? MAX_NON_BOSS_SOFT_AVOID_BODIES : Math.floor(count);
       const avail = Math.floor(bodiesFlat.length / 3);
@@ -2068,6 +2074,8 @@ export class DamageNumberPool {
         dst[outBase] = cx;
         dst[outBase + 1] = cy;
         dst[outBase + 2] = paddedR;
+        const rawId = targetIds != null && i < targetIds.length ? targetIds[i] : null;
+        idDst[validCount] = typeof rawId === 'string' && rawId.length > 0 ? rawId : null;
         const loY = cy - paddedR;
         const hiY = cy + paddedR;
         if (loY < nextMinY) nextMinY = loY;
@@ -2076,6 +2084,9 @@ export class DamageNumberPool {
       }
     }
 
+    for (let i = validCount; i < prevCount; i += 1) {
+      idDst[i] = null;
+    }
     this.nonBossSoftAvoidCount = validCount;
     this.nonBossSoftAvoidMinY = nextMinY;
     this.nonBossSoftAvoidMaxY = nextMaxY;
@@ -2089,17 +2100,22 @@ export class DamageNumberPool {
     ownEntityX: number,
     ownEntityY: number,
     hasOwnEntity: boolean,
+    ownTargetId: string | null,
   ): boolean {
     const count = this.nonBossSoftAvoidCount;
     if (count === 0 || cy + halfH < this.nonBossSoftAvoidMinY || cy - halfH > this.nonBossSoftAvoidMaxY) {
       return false;
     }
     const bodies = this.nonBossSoftAvoidBodies;
+    const ids = this.nonBossSoftAvoidTargetIds;
     for (let i = 0; i < count; i += 1) {
+      if (ownTargetId !== null && ids[i] === ownTargetId) {
+        continue;
+      }
       const base = i * 3;
       const bx = bodies[base]!;
       const by = bodies[base + 1]!;
-      if (hasOwnEntity) {
+      if (hasOwnEntity && (ownTargetId === null || ids[i] === null)) {
         const odx = bx - ownEntityX;
         const ody = by - ownEntityY;
         if (odx > -1 && odx < 1 && ody > -1 && ody < 1) {
@@ -2126,6 +2142,7 @@ export class DamageNumberPool {
     halfH: number,
     risePx: number,
     entityAnchor: { readonly x: number; readonly y: number } | null,
+    ownTargetId: string | null,
   ): boolean {
     if (this.nonBossSoftAvoidCount === 0) {
       return false;
@@ -2133,11 +2150,20 @@ export class DamageNumberPool {
     const hasOwn = entityAnchor !== null;
     const ownX = hasOwn ? entityAnchor.x : 0;
     const ownY = hasOwn ? entityAnchor.y : 0;
-    if (this.overlapsNearbyNonBossBody(cx, cy, halfW, halfH, ownX, ownY, hasOwn)) {
+    if (this.overlapsNearbyNonBossBody(cx, cy, halfW, halfH, ownX, ownY, hasOwn, ownTargetId)) {
       return true;
     }
     if (risePx > 2) {
-      return this.overlapsNearbyNonBossBody(cx, cy - risePx * 0.6, halfW, halfH, ownX, ownY, hasOwn);
+      return this.overlapsNearbyNonBossBody(
+        cx,
+        cy - risePx * 0.6,
+        halfW,
+        halfH,
+        ownX,
+        ownY,
+        hasOwn,
+        ownTargetId,
+      );
     }
     return false;
   }
@@ -2158,6 +2184,7 @@ export class DamageNumberPool {
     entityBotClear: number,
     entityBarHalfW: number,
     checkPackedOverlap: boolean,
+    ownTargetId: string | null,
   ): boolean {
     const stepX = halfW + 24;
     for (let probe = 0; probe < 6; probe += 1) {
@@ -2212,7 +2239,7 @@ export class DamageNumberPool {
       if (checkPackedOverlap && this.hasPackedOverlapFast(cx, cy)) {
         continue;
       }
-      if (this.overlapsNearbyNonBossPath(cx, cy, halfW, halfH, risePx, entityAnchor)) {
+      if (this.overlapsNearbyNonBossPath(cx, cy, halfW, halfH, risePx, entityAnchor, ownTargetId)) {
         continue;
       }
       this.resolvePosScratch.x = cx;
@@ -2234,12 +2261,13 @@ export class DamageNumberPool {
     const hasOwn = slot.hasEntityAnchor;
     const ownX = slot.lastTargetX;
     const ownY = slot.lastTargetY;
-    if (!this.overlapsNearbyNonBossBody(apexXCur, apexY, halfW, halfH, ownX, ownY, hasOwn)) {
+    const ownTargetId = slot.targetId;
+    if (!this.overlapsNearbyNonBossBody(apexXCur, apexY, halfW, halfH, ownX, ownY, hasOwn, ownTargetId)) {
       return;
     }
     const apexXAlt = slot.x - slot.driftVx * driftFactor;
     const fullDriftXAlt = slot.x - slot.driftVx * ((slot.lifetimeMs / 1000) * 0.45);
-    if (this.overlapsNearbyNonBossBody(apexXAlt, apexY, halfW, halfH, ownX, ownY, hasOwn)) {
+    if (this.overlapsNearbyNonBossBody(apexXAlt, apexY, halfW, halfH, ownX, ownY, hasOwn, ownTargetId)) {
       return;
     }
     if (
@@ -4297,6 +4325,7 @@ export class DamageNumberPool {
     entityAnchor: EntityAnchor | null,
     chainedFrom: DamageNumberSlot | null,
     tier: DamageNumberTier,
+    ownTargetId: string | null = null,
   ): {
     readonly x: number;
     readonly y: number;
@@ -4846,7 +4875,7 @@ export class DamageNumberPool {
       let chosenY = initialY;
       if (
         this.nonBossSoftAvoidCount > 0 &&
-        this.overlapsNearbyNonBossPath(initialX, initialY, halfW, halfH, risePx, entityAnchor) &&
+        this.overlapsNearbyNonBossPath(initialX, initialY, halfW, halfH, risePx, entityAnchor, ownTargetId) &&
         this.tryFindSoftBodyClearPocket(
           initialX,
           initialY,
@@ -4863,6 +4892,7 @@ export class DamageNumberPool {
           entityBotClear,
           entityBarHalfW,
           false,
+          ownTargetId,
         )
       ) {
         chosenX = this.resolvePosScratch.x;
@@ -4901,7 +4931,7 @@ export class DamageNumberPool {
       let chosenY = initialY;
       if (
         this.nonBossSoftAvoidCount > 0 &&
-        this.overlapsNearbyNonBossPath(initialX, initialY, halfW, halfH, risePx, entityAnchor) &&
+        this.overlapsNearbyNonBossPath(initialX, initialY, halfW, halfH, risePx, entityAnchor, ownTargetId) &&
         this.tryFindSoftBodyClearPocket(
           initialX,
           initialY,
@@ -4918,6 +4948,7 @@ export class DamageNumberPool {
           entityBotClear,
           entityBarHalfW,
           true,
+          ownTargetId,
         )
       ) {
         chosenX = this.resolvePosScratch.x;
@@ -5225,7 +5256,7 @@ export class DamageNumberPool {
                 } else if (
                   ring <= SOFT_BODY_MAX_RING &&
                   this.nonBossSoftAvoidCount > 0 &&
-                  this.overlapsNearbyNonBossPath(ringBaseX, ty, halfW, halfH, risePx, entityAnchor)
+                  this.overlapsNearbyNonBossPath(ringBaseX, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
                 ) {
                   if (!hasSoftBodyFallback) {
                     hasSoftBodyFallback = true;
@@ -5304,7 +5335,7 @@ export class DamageNumberPool {
                 } else if (
                   ring <= SOFT_BODY_MAX_RING &&
                   this.nonBossSoftAvoidCount > 0 &&
-                  this.overlapsNearbyNonBossPath(tx1, ty, halfW, halfH, risePx, entityAnchor)
+                  this.overlapsNearbyNonBossPath(tx1, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
                 ) {
                   if (!hasSoftBodyFallback) {
                     hasSoftBodyFallback = true;
@@ -5381,7 +5412,7 @@ export class DamageNumberPool {
                 } else if (
                   ring <= SOFT_BODY_MAX_RING &&
                   this.nonBossSoftAvoidCount > 0 &&
-                  this.overlapsNearbyNonBossPath(tx2, ty, halfW, halfH, risePx, entityAnchor)
+                  this.overlapsNearbyNonBossPath(tx2, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
                 ) {
                   if (!hasSoftBodyFallback) {
                     hasSoftBodyFallback = true;
@@ -6009,6 +6040,7 @@ export class DamageNumberPool {
       entityAnchor,
       chainedFrom,
       tier,
+      targetId,
     );
 
     if (targetId !== null && pos.resolvedDirX !== comboDirX) {
@@ -11786,6 +11818,7 @@ export class DamageNumberPool {
     this.nonBossFlippedBarBackoffAnchorCount = 0;
     this.nonBossFlippedBarMaxY = Number.NEGATIVE_INFINITY;
     this.nonBossSoftAvoidCount = 0;
+    this.nonBossSoftAvoidTargetIds.fill(null);
     this.nonBossSoftAvoidMinY = Number.POSITIVE_INFINITY;
     this.nonBossSoftAvoidMaxY = Number.NEGATIVE_INFINITY;
     this.hasFrameSyncOrigin.fill(0);
