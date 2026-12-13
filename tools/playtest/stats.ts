@@ -853,6 +853,15 @@ function validateUpgradePickList(
   };
 }
 
+export function isUint32Seed(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 0xffffffff
+  );
+}
+
 export function isValidTimerResolutionMs(
   crossOriginIsolated: unknown,
   timerResolutionMs: unknown,
@@ -5006,15 +5015,9 @@ export function validateRunProvenance(
 
   const ownRequestedSeed = readOwnField(g, 'requestedSeed');
   const ownSeed = readOwnField(g, 'seed');
-  if (
-    typeof ownRequestedSeed !== 'number' ||
-    !Number.isFinite(ownRequestedSeed) ||
-    typeof ownSeed !== 'number' ||
-    !Number.isFinite(ownSeed) ||
-    ownSeed !== ownRequestedSeed
-  ) {
+  if (!isUint32Seed(ownRequestedSeed) || !isUint32Seed(ownSeed) || ownSeed !== ownRequestedSeed) {
     issues.push(
-      `${label}: gameplay.seed=${formatSafeValue(ownSeed)} (must equal requestedSeed=${formatSafeValue(ownRequestedSeed)})`,
+      `${label}: gameplay.seed=${formatSafeValue(ownSeed)} (must be uint32 integer in [0, 4294967295] and equal requestedSeed=${formatSafeValue(ownRequestedSeed)})`,
     );
   }
 
@@ -6411,6 +6414,62 @@ function compareTideTimeline(
   return mismatches;
 }
 
+function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function compareOwnValidatedField(
+  mismatches: DeterminismMismatch[],
+  path: string,
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  key: string,
+  isValidLeft: (value: unknown) => boolean,
+  isValidRight: (value: unknown) => boolean = isValidLeft,
+): void {
+  const leftHasOwn = Object.prototype.hasOwnProperty.call(left, key);
+  const rightHasOwn = Object.prototype.hasOwnProperty.call(right, key);
+  if (!leftHasOwn || !rightHasOwn) {
+    mismatches.push({
+      field: `${path}.${key}`,
+      run1: leftHasOwn
+        ? isValidLeft(left[key])
+          ? left[key]
+          : `<invalid:${formatSafeValue(left[key])}>`
+        : '<missing>',
+      run2: rightHasOwn
+        ? isValidRight(right[key])
+          ? right[key]
+          : `<invalid:${formatSafeValue(right[key])}>`
+        : '<missing>',
+    });
+    return;
+  }
+  const lv = left[key];
+  const rv = right[key];
+  const lValid = isValidLeft(lv);
+  const rValid = isValidRight(rv);
+  if (!lValid || !rValid) {
+    mismatches.push({
+      field: `${path}.${key}`,
+      run1: lValid ? lv : `<invalid:${formatSafeValue(lv)}>`,
+      run2: rValid ? rv : `<invalid:${formatSafeValue(rv)}>`,
+    });
+    return;
+  }
+  if (lv !== rv) {
+    mismatches.push({
+      field: `${path}.${key}`,
+      run1: lv,
+      run2: rv,
+    });
+  }
+}
+
 function compareDeathContext(
   a: PlaytestDeathContext | null | undefined,
   b: PlaytestDeathContext | null | undefined,
@@ -6418,35 +6477,74 @@ function compareDeathContext(
   if (a === null && b === null) {
     return [];
   }
-  if (!isPlainObject(a) || !isPlainObject(b)) {
+  if (!isStrictPlainObject(a) || !isStrictPlainObject(b)) {
     return [
       {
         field: 'deathContext',
-        run1: a === null ? null : isPlainObject(a) ? a : `<non-object:${formatSafeValue(a)}>`,
-        run2: b === null ? null : isPlainObject(b) ? b : `<non-object:${formatSafeValue(b)}>`,
+        run1: a === null ? null : isStrictPlainObject(a) ? a : `<non-object:${formatSafeValue(a)}>`,
+        run2: b === null ? null : isStrictPlainObject(b) ? b : `<non-object:${formatSafeValue(b)}>`,
       },
     ];
   }
   const mismatches: DeterminismMismatch[] = [];
-  const scalarFields: readonly Exclude<
-    keyof PlaytestDeathContext,
-    'activeByKind' | 'nearDefenseLineTop5'
-  >[] = [
-    'tick',
-    'tide',
-    'turretOverheated',
-    'turretHeatRatio',
-    'throttleTier',
-    'activeAsherCount',
-    'reserveCount',
-    'bossAlive',
+  const isNonNegSafeInt = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  const isPositiveSafeInt = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
+  const isBool = (v: unknown): boolean => typeof v === 'boolean';
+  const isFiniteNum = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+  const isNonNegFinite = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const isThrottleTier = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 3;
+  const isTrimmedNonEmptyStr = (v: unknown): boolean =>
+    typeof v === 'string' && v.trim().length > 0 && v === v.trim();
+  const isUnitRatio = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+
+  const aBossAlive = readOwnField(a, 'bossAlive');
+  const bBossAlive = readOwnField(b, 'bossAlive');
+  const bossNameValidatorFor =
+    (bossAliveVal: unknown) =>
+    (v: unknown): boolean =>
+      bossAliveVal === false
+        ? v === null
+        : bossAliveVal === true
+          ? isTrimmedNonEmptyStr(v)
+          : v === null || isTrimmedNonEmptyStr(v);
+  const bossHpRatioValidatorFor =
+    (bossAliveVal: unknown) =>
+    (v: unknown): boolean =>
+      bossAliveVal === false ? v === null : v === null || isUnitRatio(v);
+
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'tick', isNonNegSafeInt);
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'tide', isPositiveSafeInt);
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'turretOverheated', isBool);
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'turretHeatRatio', isNonNegFinite);
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'throttleTier', isThrottleTier);
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'activeAsherCount', isNonNegSafeInt);
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'reserveCount', isNonNegSafeInt);
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'bossAlive', isBool);
+  compareOwnValidatedField(
+    mismatches,
+    'deathContext',
+    a,
+    b,
     'bossDisplayName',
-    'bossFormIndex',
+    bossNameValidatorFor(aBossAlive),
+    bossNameValidatorFor(bBossAlive),
+  );
+  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'bossFormIndex', isNonNegSafeInt);
+  compareOwnValidatedField(
+    mismatches,
+    'deathContext',
+    a,
+    b,
     'bossHpRatio',
-  ];
-  for (let i = 0; i < scalarFields.length; i += 1) {
-    compareOwnScalarField(mismatches, 'deathContext', a, b, scalarFields[i]!);
-  }
+    bossHpRatioValidatorFor(aBossAlive),
+    bossHpRatioValidatorFor(bBossAlive),
+  );
+
   const aHasActiveByKind = Object.prototype.hasOwnProperty.call(a, 'activeByKind');
   const bHasActiveByKind = Object.prototype.hasOwnProperty.call(b, 'activeByKind');
   if (!aHasActiveByKind || !bHasActiveByKind) {
@@ -6456,13 +6554,72 @@ function compareDeathContext(
       run2: bHasActiveByKind ? formatSafeValue(b['activeByKind']) : '<missing>',
     });
   } else {
-    mismatches.push(
-      ...compareNumberMap(
-        'deathContext.activeByKind',
-        a['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
-        b['activeByKind'] as Readonly<Record<string, number>> | null | undefined,
-      ),
-    );
+    const aActiveRaw: unknown = a['activeByKind'];
+    const bActiveRaw: unknown = b['activeByKind'];
+    if (!isStrictPlainObject(aActiveRaw) || !isStrictPlainObject(bActiveRaw)) {
+      mismatches.push({
+        field: 'deathContext.activeByKind',
+        run1: isStrictPlainObject(aActiveRaw) ? aActiveRaw : `<non-object:${formatSafeValue(aActiveRaw)}>`,
+        run2: isStrictPlainObject(bActiveRaw) ? bActiveRaw : `<non-object:${formatSafeValue(bActiveRaw)}>`,
+      });
+    } else {
+      const allKeys = Array.from(
+        new Set([...Object.keys(aActiveRaw), ...Object.keys(bActiveRaw)]),
+      ).sort((x, y) => x.localeCompare(y));
+      for (let i = 0; i < allKeys.length; i += 1) {
+        const key = allKeys[i]!;
+        const keyValid = isTrimmedNonEmptyStr(key);
+        const aHasOwn = Object.prototype.hasOwnProperty.call(aActiveRaw, key);
+        const bHasOwn = Object.prototype.hasOwnProperty.call(bActiveRaw, key);
+        const aVal: unknown = aHasOwn ? aActiveRaw[key] : undefined;
+        const bVal: unknown = bHasOwn ? bActiveRaw[key] : undefined;
+        const aValid = aHasOwn && keyValid && isNonNegSafeInt(aVal);
+        const bValid = bHasOwn && keyValid && isNonNegSafeInt(bVal);
+        if (!aHasOwn || !bHasOwn) {
+          mismatches.push({
+            field: `deathContext.activeByKind.${key}`,
+            run1: aHasOwn
+              ? aValid
+                ? aVal
+                : keyValid
+                  ? `<invalid:${formatSafeValue(aVal)}>`
+                  : `<invalid-key:${formatSafeValue(key)}>`
+              : null,
+            run2: bHasOwn
+              ? bValid
+                ? bVal
+                : keyValid
+                  ? `<invalid:${formatSafeValue(bVal)}>`
+                  : `<invalid-key:${formatSafeValue(key)}>`
+              : null,
+          });
+          continue;
+        }
+        if (!aValid || !bValid) {
+          mismatches.push({
+            field: `deathContext.activeByKind.${key}`,
+            run1: aValid
+              ? aVal
+              : keyValid
+                ? `<invalid:${formatSafeValue(aVal)}>`
+                : `<invalid-key:${formatSafeValue(key)}>`,
+            run2: bValid
+              ? bVal
+              : keyValid
+                ? `<invalid:${formatSafeValue(bVal)}>`
+                : `<invalid-key:${formatSafeValue(key)}>`,
+          });
+          continue;
+        }
+        if (aVal !== bVal) {
+          mismatches.push({
+            field: `deathContext.activeByKind.${key}`,
+            run1: aVal,
+            run2: bVal,
+          });
+        }
+      }
+    }
   }
 
   const aHasTop5 = Object.prototype.hasOwnProperty.call(a, 'nearDefenseLineTop5');
@@ -6493,12 +6650,12 @@ function compareDeathContext(
       run2: bTop5.length,
     });
   } else {
-    const itemFields: readonly (keyof NearDefenseLineAsher)[] = [
-      'kind',
-      'simX',
-      'simY',
-      'hp',
-      'shield',
+    const itemChecks: readonly [keyof NearDefenseLineAsher, (value: unknown) => boolean][] = [
+      ['kind', isTrimmedNonEmptyStr],
+      ['simX', isFiniteNum],
+      ['simY', isFiniteNum],
+      ['hp', isNonNegFinite],
+      ['shield', isNonNegFinite],
     ];
     for (let i = 0; i < aTop5.length; i += 1) {
       const aHasOwn = Object.prototype.hasOwnProperty.call(aTop5, i);
@@ -6513,21 +6670,23 @@ function compareDeathContext(
       }
       const left: unknown = aTop5[i];
       const right: unknown = bTop5[i];
-      if (!isPlainObject(left) || !isPlainObject(right)) {
+      if (!isStrictPlainObject(left) || !isStrictPlainObject(right)) {
         mismatches.push({
           field: `deathContext.nearDefenseLineTop5[${i}]`,
-          run1: isPlainObject(left) ? left : `<non-object:${formatSafeValue(left)}>`,
-          run2: isPlainObject(right) ? right : `<non-object:${formatSafeValue(right)}>`,
+          run1: isStrictPlainObject(left) ? left : `<non-object:${formatSafeValue(left)}>`,
+          run2: isStrictPlainObject(right) ? right : `<non-object:${formatSafeValue(right)}>`,
         });
         continue;
       }
-      for (let f = 0; f < itemFields.length; f += 1) {
-        compareOwnScalarField(
+      for (let f = 0; f < itemChecks.length; f += 1) {
+        const [fieldKey, validator] = itemChecks[f]!;
+        compareOwnValidatedField(
           mismatches,
           `deathContext.nearDefenseLineTop5[${i}]`,
           left,
           right,
-          itemFields[f]!,
+          fieldKey,
+          validator,
         );
       }
     }
@@ -6586,13 +6745,21 @@ function compareStringList(
   return [];
 }
 
+export interface CompareDeterminismOptions {
+  readonly allowDirty?: boolean;
+  readonly allowUnrecognizedEntities?: boolean;
+}
+
 /**
  * Verifies strict equality of all deterministic gameplay metrics across two isolated runs.
  */
 export function compareDeterminism(
   run1: PlaytestRunReport,
   run2: PlaytestRunReport,
+  options?: CompareDeterminismOptions,
 ): readonly DeterminismMismatch[] {
+  const allowDirty = readOwnField(options, 'allowDirty') === true;
+  const allowUnrecognizedEntities = readOwnField(options, 'allowUnrecognizedEntities') === true;
   const invalidRun1 = describeInvalidReportSections(run1, 'run1', ['gameplay', 'environment']);
   const invalidRun2 = describeInvalidReportSections(run2, 'run2', ['gameplay', 'environment']);
   if (invalidRun1 !== null || invalidRun2 !== null) {
@@ -6625,7 +6792,8 @@ export function compareDeterminism(
     typeof v === 'string' && v.trim().length > 0 && v === v.trim();
   const isNullableNonEmptyString = (v: unknown): boolean =>
     v === null || (typeof v === 'string' && v.trim().length > 0);
-  const isNullableString = (v: unknown): boolean => v === null || typeof v === 'string';
+  const isNullableNonEmptyTrimmedString = (v: unknown): boolean =>
+    v === null || isNonEmptyTrimmedString(v);
   const isNullableFiniteNumber = (v: unknown): boolean => v === null || isFiniteNumber(v);
   const isNonNegNumber = (v: unknown): v is number =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0;
@@ -6687,7 +6855,7 @@ export function compareDeterminism(
       left: e1Obj,
       right: e2Obj,
       key: 'gameDirty',
-      isValid: (v) => v === false,
+      isValid: allowDirty ? isBoolean : (v) => v === false,
     },
     {
       field: 'environment.qaHarnessTreeHash',
@@ -6701,7 +6869,7 @@ export function compareDeterminism(
       left: e1Obj,
       right: e2Obj,
       key: 'qaHarnessDirty',
-      isValid: (v) => v === false,
+      isValid: allowDirty ? isBoolean : (v) => v === false,
     },
     {
       field: 'environment.phaserMode',
@@ -6836,9 +7004,9 @@ export function compareDeterminism(
       left: g1Obj,
       right: g2Obj,
       key: 'requestedSeed',
-      isValid: isFiniteNumber,
+      isValid: isUint32Seed,
     },
-    { field: 'seed', left: g1Obj, right: g2Obj, key: 'seed', isValid: isFiniteNumber },
+    { field: 'seed', left: g1Obj, right: g2Obj, key: 'seed', isValid: isUint32Seed },
     {
       field: 'requestedStartTide',
       left: g1Obj,
@@ -6987,7 +7155,7 @@ export function compareDeterminism(
       left: g1Obj,
       right: g2Obj,
       key: 'bossDisplayName',
-      isValid: isNullableString,
+      isValid: isNullableNonEmptyTrimmedString,
     },
     {
       field: 'damageOverlapsPeak',
@@ -7179,9 +7347,9 @@ export function compareDeterminism(
   const g2ReqSeedOwn = readOwnField(g2Obj, 'requestedSeed');
   const g2SeedOwn = readOwnField(g2Obj, 'seed');
   const r1SeedMismatch =
-    isFiniteNumber(g1ReqSeedOwn) && isFiniteNumber(g1SeedOwn) && g1SeedOwn !== g1ReqSeedOwn;
+    isUint32Seed(g1ReqSeedOwn) && isUint32Seed(g1SeedOwn) && g1SeedOwn !== g1ReqSeedOwn;
   const r2SeedMismatch =
-    isFiniteNumber(g2ReqSeedOwn) && isFiniteNumber(g2SeedOwn) && g2SeedOwn !== g2ReqSeedOwn;
+    isUint32Seed(g2ReqSeedOwn) && isUint32Seed(g2SeedOwn) && g2SeedOwn !== g2ReqSeedOwn;
   if ((r1SeedMismatch || r2SeedMismatch) && !mismatches.some((m) => m.field === 'seed')) {
     mismatches.push({
       field: 'seed',
@@ -7387,7 +7555,8 @@ export function compareDeterminism(
     });
   }
 
-  // [R85-2] Validate environment.timerResolutionMs against crossOriginIsolated on both runs (fail-closed on paired invalid/missing)
+  // [R85-2 / R90-6] Validate environment.timerResolutionMs against crossOriginIsolated on both runs
+  // (fail-closed on paired invalid/missing) AND enforce symmetric cross-run <= 2.0x ratio parity.
   const leftHasTimerRes = hasOwnField(e1Obj, 'timerResolutionMs');
   const rightHasTimerRes = hasOwnField(e2Obj, 'timerResolutionMs');
   const e1CoiOwn = readOwnField(e1Obj, 'crossOriginIsolated');
@@ -7410,6 +7579,19 @@ export function compareDeterminism(
           ? `<invalid-for-coi-${formatSafeValue(e2CoiOwn)}:${formatSafeValue(rawTimer2)}>`
           : '<missing>',
     });
+  } else if (
+    isValidTimerResolutionMs(e1CoiOwn, rawTimer1) &&
+    isValidTimerResolutionMs(e2CoiOwn, rawTimer2)
+  ) {
+    const minTimer = Math.min(rawTimer1, rawTimer2);
+    const maxTimer = Math.max(rawTimer1, rawTimer2);
+    if (minTimer > 0 && maxTimer / minTimer > 2.0 + 1e-9) {
+      mismatches.push({
+        field: 'environment.timerResolutionMs',
+        run1: rawTimer1,
+        run2: rawTimer2,
+      });
+    }
   }
 
   const leftHasChromeFlags = hasOwnField(e1Obj, 'chromeFlags');
@@ -7843,6 +8025,7 @@ export function compareDeterminism(
   const r1NonEmptyUnrecAsh = Array.isArray(g1UnrecAshOwn) && g1UnrecAshOwn.length > 0;
   const r2NonEmptyUnrecAsh = Array.isArray(g2UnrecAshOwn) && g2UnrecAshOwn.length > 0;
   if (
+    !allowUnrecognizedEntities &&
     (r1NonEmptyUnrecAsh || r2NonEmptyUnrecAsh) &&
     !mismatches.some(
       (m) =>
@@ -7865,6 +8048,7 @@ export function compareDeterminism(
   const r1NonEmptyUnrecCards = Array.isArray(g1UnrecCardsOwn) && g1UnrecCardsOwn.length > 0;
   const r2NonEmptyUnrecCards = Array.isArray(g2UnrecCardsOwn) && g2UnrecCardsOwn.length > 0;
   if (
+    !allowUnrecognizedEntities &&
     (r1NonEmptyUnrecCards || r2NonEmptyUnrecCards) &&
     !mismatches.some(
       (m) =>
@@ -8048,6 +8232,35 @@ export function compareDeterminism(
     });
   }
 
+  // [R90-8b] Bidirectional bossDisplayName <-> bossEncountered binding
+  const g1BossNameOwn = readOwnField(g1Obj, 'bossDisplayName');
+  const g2BossNameOwn = readOwnField(g2Obj, 'bossDisplayName');
+  const r1BadBossName =
+    (g1BossEncounteredOwn === false && g1BossNameOwn !== null && g1BossNameOwn !== undefined) ||
+    (g1BossEncounteredOwn === true && g1BossNameOwn === null);
+  const r2BadBossName =
+    (g2BossEncounteredOwn === false && g2BossNameOwn !== null && g2BossNameOwn !== undefined) ||
+    (g2BossEncounteredOwn === true && g2BossNameOwn === null);
+  if (
+    (r1BadBossName || r2BadBossName) &&
+    !mismatches.some((m) => m.field === 'bossDisplayName')
+  ) {
+    mismatches.push({
+      field: 'bossDisplayName',
+      run1: r1BadBossName
+        ? g1BossEncounteredOwn === true
+          ? '<required-for-bossEncountered:null>'
+          : `<disallowed-when-bossEncountered-false:${formatSafeValue(g1BossNameOwn)}>`
+        : g1BossNameOwn,
+      run2: r2BadBossName
+        ? g2BossEncounteredOwn === true
+          ? '<required-for-bossEncountered:null>'
+          : `<disallowed-when-bossEncountered-false:${formatSafeValue(g2BossNameOwn)}>`
+        : g2BossNameOwn,
+    });
+  }
+
+  // [R85-1 / R90-8a] Outcome <-> deathContext bidirectional coupling (non-defeat forbids non-null; defeat requires non-null)
   const g1DeathCtxOwn = readOwnField(g1Obj, 'deathContext');
   const g2DeathCtxOwn = readOwnField(g2Obj, 'deathContext');
   const r1BadDeathCtxOutcome =
@@ -8062,14 +8275,27 @@ export function compareDeterminism(
       g2OutcomeOwn === 'timeout') &&
     g2DeathCtxOwn !== null &&
     g2DeathCtxOwn !== undefined;
+  const r1MissingDefeatDeathCtx = g1OutcomeOwn === 'defeat' && g1DeathCtxOwn === null;
+  const r2MissingDefeatDeathCtx = g2OutcomeOwn === 'defeat' && g2DeathCtxOwn === null;
   if (
-    (r1BadDeathCtxOutcome || r2BadDeathCtxOutcome) &&
+    (r1BadDeathCtxOutcome ||
+      r2BadDeathCtxOutcome ||
+      r1MissingDefeatDeathCtx ||
+      r2MissingDefeatDeathCtx) &&
     !mismatches.some((m) => m.field === 'deathContext' || m.field.startsWith('deathContext.'))
   ) {
     mismatches.push({
       field: 'deathContext',
-      run1: r1BadDeathCtxOutcome ? `<disallowed-for-${String(g1OutcomeOwn)}>` : g1DeathCtxOwn,
-      run2: r2BadDeathCtxOutcome ? `<disallowed-for-${String(g2OutcomeOwn)}>` : g2DeathCtxOwn,
+      run1: r1BadDeathCtxOutcome
+        ? `<disallowed-for-${String(g1OutcomeOwn)}>`
+        : r1MissingDefeatDeathCtx
+          ? '<required-for-defeat:null>'
+          : g1DeathCtxOwn,
+      run2: r2BadDeathCtxOutcome
+        ? `<disallowed-for-${String(g2OutcomeOwn)}>`
+        : r2MissingDefeatDeathCtx
+          ? '<required-for-defeat:null>'
+          : g2DeathCtxOwn,
     });
   }
 

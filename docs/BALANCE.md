@@ -1585,4 +1585,38 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > >    - 强炮型分化 5 张（全部存在 `+6.3pp..+18.8pp` 最佳适配炮，T1 强制均值为负均由 `tidereel` 互斥/延误 `#04` 导致）：`#11 滞灰锚索 (-2.1pp / Solo +11.5pp, ashlance +12.5pp)`、`#13 剥蚀护板 (-4.2pp / +1.0pp, mawbore +6.3pp)`、`#16 紧急泄压罩 (-5.2pp / -1.0pp, ashrain +6.3pp)`、`#06 催潮赌注 (-7.3pp / +9.4pp, ashrain +6.3pp)`、`#07 冷膛首弹 (-7.5pp / -5.0pp, mawbore +18.8pp, 360 局 ace 83.3%)`。
 > > 3. **360 局 CLI 技能梯度（与 Commit 6N/6O 逐位一致，`src/data/` 与 `tools/balance/sim.ts` 零改动）**：
 > >    - `novice`: **`20.3%`**（`d0f08573`）< `tactical`: **`54.4%`**（`1d7a70c9`）< `ace`: **`85.0%`**（`34394e1c`）。
+>
+> ---
+>
+> ## 五十、Commit 6Q（闭环核心组 `R141-5 [P1]` 非崩溃加固 + `R142-4 [P2]` 边界收口 + `R67-2/3/4/6` 4 项全新守卫 + `6P` 3 项小 `P2` 收口与 20/20 核心卡 `SEED=20261214` 完整消融）
+>
+> > **背景**：继 `Commit 6P (ba0bcf26 → dacb29c6)` 首轮 `0 P0 / 0 P1 · APPROVE E6D77879` 零冲突合入 `github/main@0e564ca3 (#582)` 且独立 worktree 证毕最大提交 `Commit 6N (9b00b0ca)` 改前双挂 / 改后双过（`BEFORE_VAL=1 / BEFORE_SIM=1 → AFTER_VAL=0 / AFTER_SIM=0`）后，核心组 `R141 [04:24]` 与 `R142 [05:05]` 分别转交 `R141-5 [P1]`（`cardVisualMeta` 条目数组 `[]` 与非数组 `synergyPartnerIds` 抛未捕获 `TypeError`）与 `R142-4 [P2]`（`R66-5` 精确等值 `critMultiplier === cap` 漏判及 `maxStacks <= 0` 误报），同时系统组独立只读 `R67` 四类严格审计（`9fc7c0ad`，25 分钟，零重叠）经 60Hz `stepSim` 现场证真 6 项全新跨组缺陷（`R67-1..6`）。本提交严格先红后绿（`RED_6Q_VAL_EXIT=1` 现场复现 `TypeError: meta.synergyPartnerIds is not iterable`、`RED_R142_4_EXIT=1` 复现 `1.28 === 1.28` 漏判 → `89/89 PASS`），不改 `src/data/` 与 `tools/balance/sim.ts`，一次性闭环：
+> > 1. **`R141-5 [P1]` 畸形 `cardVisualMeta` 全链路非崩溃加固（`tools/balance/validate.ts:2212,9359,9825,10531,11511,11570,11608,11672`, `tests/data-validation.test.ts`）**：
+> >    - 在全部 `cardVisualMeta` 入口增加 `!Array.isArray(...)` 守卫（拒绝 `[]` 伪对象条目并产出结构化错误 `entry must be a non-null object`），并在 `:11672` 前守卫 `Array.isArray(meta.synergyPartnerIds)` 与非空字符串元素校验，彻底杜绝任何未捕获 `TypeError`。
+> > 2. **`R67-2/3/4/6` 校验器 4 项全新守卫与 `R142-4 [P2]` / `6P` 3 项小 `P2` 收口（`tools/balance/validate.ts`, `tests/data-validation.test.ts`）**：
+> >    - **`R67-2`（`validate.ts:10591`）**：新增 `cross-card fuel-air+burn-source:` 监测 `#37 焦域油气爆` 实机 `cardsExpansion.ts:5351` 未披露的 `2.5×` 非迫炮附伤封顶，精准捕获 `#36`（`-62.3%` 附伤 / `-42.9%` 总爆伤）与 `#57` 近炸火区（`cardsExpansion.ts:8732` 半时 `1.25s`，`-22.9%` 附伤）全 Armed 窗口被静默截断；
+> >    - **`R67-3`（`validate.ts:10681`）**：新增 `[storm_pylon_surge_tide]:` 净回本比审计，基于 `bundle.tides` 与 `bundle.ashlings` 以 `O(1)` 闭式等比公式（`maxHops <= 50` 防畸形大数卡死）实算 T3–T20 远吐雷链总伤与增派血量比（`>4.0×` 告警，实盘仅远吐已达 `7.16×`、含执潮护卫达 `9.1×–9.7×` 且白送 `1,368` 排热）；
+> >    - **`R67-4`（`validate.ts:10726`）**：新增 `[choke_bore_sabot]: standalone` 守卫，同步计算 4 目标线伤倍率（`>1.55×` 且贯穿总产热率 `<1.08×`，实盘 `mawbore/ashrain 2.04× @ 1.013× 热/s`）与 `breach_scatter` 离散弹片（钳顶 `<=64`、`optPx <= range`）中距执潮者单体倍率（`>1.35×`，实盘 `mawbore 1.68×`）；
+> >    - **`R67-6`（`validate.ts:11649`）**：新增 `tradeoffSummary` 共享冷却词条（`/共享[^\n。]*冷却/`）对 `ruleChangeSummary` 与悬停 `detailSummary` 的透传校验，零误报捕获 `#56 公路导电塔` 隐藏全场共享 `0.65s` 中继冷却（`cardsExpansion.ts:7591-7594`）；
+> >    - **`R142-4 [P2]` & `6P` 3 项小 `P2` 收口（`validate.ts:9346,10579,10582`）**：将 `R66-5` 判据由 `critMultiplier > cap + 1e-9` 收紧为 `critMultiplier >= cap - 1e-9`（修复 `1.28 === 1.28` 精确等值漏判）并补齐 `maxStacks > 0` 守卫，精确对齐 `engine.ts:8350`（`R66-1`）与 `engine.ts:2118-2120`（`R66-5`），`R66-1` 强制 `ruleChangeSummary` 与悬停 `detailSummary` 均需披露 `hp<maxHp`；60 卡全量 CLI **`0 errors / 96 warnings`**（含 2 条核心侧监测 + 94 条扩编卡与跨卡监测，较 Commit 6P `92` 条精准净增 `R67` 4 条真实缺陷监测）。
+> > 3. **新鲜种子 `SEED=20261214` 后半批 10 卡 `ace` 消融实证（合计 20/20 核心卡全部 `0` 死卡，`N=16/炮`）**：
+> >    - 全 10 卡 Solo 贡献全为 `>= 0.0pp`、每张卡均具 `+12.5pp..+31.3pp` 最佳适配炮：`#05 路障跳弹 (+8.3pp / Solo +2.1pp)`、`#10 碎壳殉爆 (+7.5pp / +8.8pp, ashlance +31.3pp)`、`#08 蓄压重发 (+6.3pp / +3.1pp)`、`#20 薄壳死斗 (+5.0pp / +10.0pp)`、`#04 熔芯泄爆 (+3.1pp / +9.4pp)`、`#15 受创反倾 (+3.1pp / +9.4pp)`、`#17 破甲熔炉 (+3.1pp / +7.3pp, ashlance +25.0pp)`、`#14 静默自修 (+0.0pp / +0.0pp)`、`#03 濒死狂振 (-2.5pp / +1.3pp, ashlance +18.8pp)`、`#02 杀烬急冷 (-5.2pp / +8.3pp, mawbore +12.5pp)`。
+> > 4. **360 局 CLI 技能梯度（与 Commit 6N/6O/6P 逐位一致，`src/data/` 与 `tools/balance/sim.ts` 零改动）**：
+> >    - `novice`: **`20.3%`**（`d0f08573`）< `tactical`: **`54.4%`**（`1d7a70c9`）< `ace`: **`85.0%`**（`34394e1c`）。
+>
+> ---
+>
+> ## 五十一、Commit 6R（`src/data/draft.ts` 原型锚点卡高冲突反饥饿补偿加权 — 救回 `#26/#59/#51/#24` 构筑核心卡且 `CORE20` 逐位零漂移）
+>
+> > **背景**：在 `LIVE50`（50 卡实时池）与 `STAGED60`（60 卡全池）中，最具构筑分化价值的机制原型锚点卡（`#26 逆温淬冷芯`、`#59 焊修机蜂坞`、`#51 熔壳铸盾炉`、`#24 窑压蓄爆膛`）为封堵破局闭环需携带 `6–12` 条双向互斥冲突。由于 3 选 1 顺序抽牌会在第 2/3 槽位过滤与已抽卡冲突的候选，高冲突锚点卡遭遇二次方级抽率折损（`LIVE50` `#26 0.640×`、`#59 0.670×`；`STAGED60` `#26 0.465×`、`#59 0.540×`、`#51 0.606×`、`#24 0.735×`），玩家在实战构筑中极难抽到最具玩法翻转感的流派核心卡。本提交严格先红后绿（`RED_6R_EXIT=1` → `90/90 PASS`），在 [src/data/draft.ts](file:///D:/learn-data/ashtide-sys/src/data/draft.ts) 新增纯确定性反饥饿补偿机制：
+> > 1. **算法设计与零漂移隔离（`src/data/draft.ts:29-32,109-190,962-963,1087`）**：
+> >    - 对当前合法候选池 `eligible` 逐卡统计有效冲突度 `effDeg = bidir + 0.5 * grpOnly`（双向 `conflictsWithCardIds` 计 `1.0`，纯同 `exclusiveGroup` 计 `0.5`）。
+> >    - 仅当池内存在 `effDeg >= 3` 的高冲突卡时激活反存活率加权 `w = min(2.4, 1 / max(1/2.4, (1 - min(0.45, effDeg / (n - 1)))^3.0))` 并由 `pickWeightedCard` 以单次 `rng.next()`（抗 `NaN/±Infinity/<0/>=1`）抽选；当池内无 `effDeg >= 3` 卡片时直接返回 `undefined` 走原均匀快速路径，确保 20 卡基础池 **`CORE20` 100.000% 逐位零漂移**，且全部硬约束（预算差 `<= 2`、同轮零冲突、`>=2` 类别与规则目标、防连复、末段 Fisher-Yates 槽位洗牌）100% 保持不变。
+> > 2. **三池 `draft-audit.ts`（`--seed=20261129`, 3,000 次发牌 + 5 种子泛化验证）改前 / 改后实证**：
+> >    - **`CORE20`（`--pool=base`）**：指纹严格锁定 **`3bff820e`（零漂移）**，`peer-starved = 0`，`maxToMin = 3.66×`，`slotSkew = 1.08×`，预算/多样性均 `100.0%`；
+> >    - **`LIVE50`（`--pool=all`）**：指纹 `b747dea6 → 19765db4`，**`peer-starved: 2 → 0`**（`#26 逆温淬冷芯 105 → 160 次 (+52.4%)`、`#59 焊修机蜂坞 165 → 247 次 (+49.7%)` 全部脱离饥饿，跨 5 个独立种子 `20261129/20261210/20261214/10001/20002` 两卡均 `0/5` 饥饿、`slotSkew 1.07×–1.16×`），`min offers: 57 → 67`，**`maxToMin: 5.07× → 4.46×`**，`slotSkew: 1.10× → 1.09×`，预算差 `<=2` 与双维多样性 `100.0%`，死燃源/死异常/冲突/零发牌均 `0`；
+> >    - **`STAGED60`（`--pool=staged60`）**：指纹 `5a7c37f0 → deb48820`，**`peer-starved: 5 → 1`**（全部 4 张高冲突原型锚点卡 100% 救回：`#26 62 → 110 (+77.4%)`、`#59 108 → 223 (+106.5%)`、`#51 109 → 174 (+59.6%)`、`#24 49 → 61 (+24.5%)`，仅余 2 冲突窄炮型适用的 `#33 末穿断头刃 0.655×`；跨 5 种子 `#26/#59/#51` 全部 `0/5` 饥饿、`slotSkew 1.03×–1.16×`），`min offers: 48 → 53`，**`maxToMin: 5.27× → 4.62×`**，`slotSkew = 1.16× <= 1.20×`，预算差 `<=2` 与双维多样性 `100.0%`，死燃源/死异常/冲突/零发牌均 `0`。
+> > 3. **360 局 CLI 技能梯度（20 卡核心池 `CORE20` 逐位零漂移，`tools/balance/sim.ts` 与数值表零改动）**：
+> >    - `novice`: **`20.3%`**（`d0f08573`）< `tactical`: **`54.4%`**（`1d7a70c9`）< `ace`: **`85.0%`**（`34394e1c`）。
+>
 

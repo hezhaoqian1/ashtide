@@ -3,7 +3,6 @@ import {
   clamp,
   clamp01,
   lerp,
-  normalizeAccessibility,
   resolveSafeIntensity01,
   sanitizeDtMs,
   type AccessibilitySettings,
@@ -398,6 +397,14 @@ interface MutableRoadBounds {
   bottom: number;
 }
 
+interface MutableAccessibilitySettings {
+  shakeEnabled: boolean;
+  shakeIntensity: number;
+  flashEnabled: boolean;
+  flashIntensity: number;
+  reducedMotion: boolean;
+}
+
 const SCRAP_KINDS: readonly ScrapDebrisKind[] = [
   'armor_plate',
   'iron_spine',
@@ -457,6 +464,13 @@ function sanitizeSeed(seed: number | undefined, x: number, y: number): number {
 }
 
 function sanitizeRoadBounds(raw: BossDeathRoadBounds, out: MutableRoadBounds): void {
+  if (raw == null || typeof raw !== 'object') {
+    out.left = DEFAULT_ROAD_BOUNDS.left;
+    out.right = DEFAULT_ROAD_BOUNDS.right;
+    out.top = DEFAULT_ROAD_BOUNDS.top;
+    out.bottom = DEFAULT_ROAD_BOUNDS.bottom;
+    return;
+  }
   const leftValid = Number.isFinite(raw.left) && Math.abs(raw.left) <= MAX_FINITE_COORD_ABS;
   const rightValid = Number.isFinite(raw.right) && Math.abs(raw.right) <= MAX_FINITE_COORD_ABS;
   const topValid = Number.isFinite(raw.top) && Math.abs(raw.top) <= MAX_FINITE_COORD_ABS;
@@ -469,6 +483,27 @@ function sanitizeRoadBounds(raw: BossDeathRoadBounds, out: MutableRoadBounds): v
   out.right = validX ? raw.right : DEFAULT_ROAD_BOUNDS.right;
   out.top = validY ? raw.top : DEFAULT_ROAD_BOUNDS.top;
   out.bottom = validY ? raw.bottom : DEFAULT_ROAD_BOUNDS.bottom;
+}
+
+function populateSafeAccessibility(
+  raw: AccessibilitySettings | null | undefined,
+  out: MutableAccessibilitySettings,
+): AccessibilitySettings {
+  if (raw === undefined) {
+    return DEFAULT_ACCESSIBILITY;
+  }
+  if (raw === null || typeof raw !== 'object') {
+    return FAIL_CLOSED_ACCESSIBILITY;
+  }
+  const reducedMotion = raw.reducedMotion === true;
+  const flashEnabled = !reducedMotion && raw.flashEnabled === true;
+  const shakeEnabled = !reducedMotion && raw.shakeEnabled === true;
+  out.reducedMotion = reducedMotion;
+  out.flashEnabled = flashEnabled;
+  out.flashIntensity = resolveSafeIntensity01(flashEnabled, raw.flashIntensity);
+  out.shakeEnabled = shakeEnabled;
+  out.shakeIntensity = resolveSafeIntensity01(shakeEnabled, raw.shakeIntensity);
+  return out;
 }
 
 function clampToScrapBounds(
@@ -1503,6 +1538,13 @@ export class BossDeathFxController {
     top: DEFAULT_ROAD_BOUNDS.top,
     bottom: DEFAULT_ROAD_BOUNDS.bottom,
   };
+  private readonly a11yScratch: MutableAccessibilitySettings = {
+    shakeEnabled: false,
+    shakeIntensity: 0,
+    flashEnabled: false,
+    flashIntensity: 0,
+    reducedMotion: false,
+  };
 
   private readonly feedbackScratch: MutableBossDeathStepFeedback = {
     secondaryBlastCount: 0,
@@ -1604,10 +1646,7 @@ export class BossDeathFxController {
   ): void {
     this.reset();
     sanitizeRoadBounds(roadBounds, this.roadBounds);
-    const safeA11y =
-      accessibility != null
-        ? normalizeAccessibility(accessibility, DEFAULT_ACCESSIBILITY)
-        : FAIL_CLOSED_ACCESSIBILITY;
+    const safeA11y = populateSafeAccessibility(accessibility, this.a11yScratch);
 
     const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
     const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
@@ -1625,7 +1664,7 @@ export class BossDeathFxController {
     this.sequenceRunning = true;
     this.sequenceElapsedMs = 0;
 
-    if (deathProfile === undefined) {
+    if (deathProfile == null || typeof deathProfile !== 'object') {
       this.activeStageCount = 4;
       this.activeCoreGlowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA;
       this.activeCoreGlowPeak = BOSS_DEATH_CORE_GLOW_PEAK_ALPHA;
@@ -1741,7 +1780,7 @@ export class BossDeathFxController {
 
     // Profile-driven multi-tier Boss death spectacle (Tier 1..4: 4..6 stages, up to 56 scrap & 22 smoke, zero drops)
     const rawTimestamps =
-      deathProfile.detonationTimestampsMs !== undefined &&
+      Array.isArray(deathProfile.detonationTimestampsMs) &&
       deathProfile.detonationTimestampsMs.length > 0
         ? deathProfile.detonationTimestampsMs
         : BOSS_DETONATION_TIMESTAMPS_MS;
@@ -1886,16 +1925,10 @@ export class BossDeathFxController {
     }
 
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
-    const rm = accessibility?.reducedMotion === true;
-    const flashIntensity =
-      !rm && accessibility != null
-        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
-        : 0;
+    const safeA11y = populateSafeAccessibility(accessibility, this.a11yScratch);
+    const flashIntensity = safeA11y.flashIntensity;
     const flashAllowed = flashIntensity > 0;
-    const shakeIntensity =
-      !rm && accessibility != null
-        ? resolveSafeIntensity01(accessibility.shakeEnabled, accessibility.shakeIntensity)
-        : 0;
+    const shakeIntensity = safeA11y.shakeIntensity;
     const shakeAllowed = shakeIntensity > 0;
 
     // Advance already-active visuals by dt before spawning newly crossed stages
@@ -1921,7 +1954,7 @@ export class BossDeathFxController {
       if (this.sequenceElapsedMs >= stage.triggerAtMs) {
         if (!stage.spawnedVisuals) {
           const excessMs = Math.max(0, this.sequenceElapsedMs - stage.triggerAtMs);
-          this.spawnDetonationVisuals(stage, excessMs, accessibility);
+          this.spawnDetonationVisuals(stage, excessMs, safeA11y);
           stage.spawnedVisuals = true;
         }
         stage.emittedEvent = true;
@@ -1994,11 +2027,8 @@ export class BossDeathFxController {
       return fb;
     }
 
-    const rm = accessibility?.reducedMotion === true;
-    const flashIntensity =
-      !rm && accessibility != null
-        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
-        : 0;
+    const safeA11y = populateSafeAccessibility(accessibility, this.a11yScratch);
+    const flashIntensity = safeA11y.flashIntensity;
     const flashAllowed = flashIntensity > 0;
 
     for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
@@ -2211,7 +2241,7 @@ export class BossDeathFxController {
   ): void {
     const rm = accessibility?.reducedMotion === true;
     const flashIntensity =
-      !rm && accessibility != null
+      !rm && accessibility != null && typeof accessibility === 'object'
         ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
     const flashAllowed = flashIntensity > 0;

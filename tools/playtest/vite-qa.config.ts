@@ -34,6 +34,77 @@ export const QA_SLIM_HASH_HEADER = 'X-Ashtide-Qa-Slim-Hash';
 
 const SLIM_FINGERPRINT_PLUGIN_PREFIX = 'ashtide-qa-slim-fingerprint:';
 const SLIM_HASH_BYTE_CHUNK_SIZE = 4_096;
+const MAX_RELEASE_WALK_DEPTH = 8;
+
+const SLIM_FINGERPRINT_FIXED_INPUTS: readonly {
+  readonly relPath: string;
+  readonly segments: readonly string[];
+}[] = [
+  { relPath: 'package-lock.json', segments: ['package-lock.json'] },
+  { relPath: 'package.json', segments: ['package.json'] },
+  {
+    relPath: 'tools/playtest/vite-qa.config.ts',
+    segments: ['tools', 'playtest', 'vite-qa.config.ts'],
+  },
+  { relPath: 'vite.config.ts', segments: ['vite.config.ts'] },
+];
+
+const SLIM_RELEASE_EXCLUDED_DIRS = new Set<string>([
+  'artifacts',
+  'build',
+  'coverage',
+  'dist',
+  'node_modules',
+  'out',
+  'temp',
+  'tmp',
+]);
+
+const SLIM_RELEASE_SOURCE_EXT_REGEX = /\.(?:[cm]?[jt]s|json)$/i;
+
+interface SlimFingerprintFileEntry {
+  readonly relPath: string;
+  readonly absPath: string;
+}
+
+function compareCodePoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function collectReleaseBuildInputs(
+  dirAbsPath: string,
+  relPrefix: string,
+  entries: SlimFingerprintFileEntry[],
+  depth: number,
+): void {
+  if (depth > MAX_RELEASE_WALK_DEPTH) {
+    return;
+  }
+  const childNames = readdirSync(dirAbsPath).sort(compareCodePoint);
+  for (let i = 0; i < childNames.length; i += 1) {
+    const name = childNames[i]!;
+    if (name.startsWith('.')) {
+      continue;
+    }
+    const absPath = join(dirAbsPath, name);
+    const relPath = `${relPrefix}/${name}`;
+    let isDir = false;
+    try {
+      isDir = statSync(absPath).isDirectory();
+    } catch {
+      continue;
+    }
+    if (isDir) {
+      if (!SLIM_RELEASE_EXCLUDED_DIRS.has(name.toLowerCase())) {
+        collectReleaseBuildInputs(absPath, relPath, entries, depth + 1);
+      }
+      continue;
+    }
+    if (SLIM_RELEASE_SOURCE_EXT_REGEX.test(name)) {
+      entries.push({ relPath, absPath });
+    }
+  }
+}
 
 function updateHashWithBytes(hash: Hash, bytes: Uint8Array): void {
   for (let offset = 0; offset < bytes.length; offset += SLIM_HASH_BYTE_CHUNK_SIZE) {
@@ -44,10 +115,13 @@ function updateHashWithBytes(hash: Hash, bytes: Uint8Array): void {
 }
 
 /**
- * Computes a deterministic 16-hex SHA-256 fingerprint covering `vite.config.ts` and all
- * `tools/release/phaser-slim*` files under `qaRoot` when `phaserMode === 'slim'`.
- * Returns `'full'` in full mode and gracefully degrades to `'missing'` without throwing
- * when the root or target files are absent (e.g. minimal temporary test roots).
+ * Computes a deterministic 16-hex SHA-256 fingerprint covering build inputs under `qaRoot`
+ * when `phaserMode === 'slim'`: `vite.config.ts`, `tools/playtest/vite-qa.config.ts`,
+ * `package.json`, `package-lock.json`, and all source files recursively under `tools/release/`
+ * (sorted by normalized POSIX relative path, excluding build/temp/dist/hidden directories and
+ * non-source artifacts). Returns `'full'` in full mode and gracefully degrades to `'missing'`
+ * without throwing when the root or all target build inputs are absent (e.g. minimal temporary
+ * test roots).
  */
 export function computePhaserSlimFingerprint(
   qaRoot: string,
@@ -58,30 +132,26 @@ export function computePhaserSlimFingerprint(
   }
   try {
     const normalizedRoot = resolve(qaRoot);
-    const entries: { readonly relPath: string; readonly absPath: string }[] = [];
+    const entries: SlimFingerprintFileEntry[] = [];
 
-    const viteConfigPath = join(normalizedRoot, 'vite.config.ts');
-    if (existsSync(viteConfigPath) && !statSync(viteConfigPath).isDirectory()) {
-      entries.push({ relPath: 'vite.config.ts', absPath: viteConfigPath });
+    for (let i = 0; i < SLIM_FINGERPRINT_FIXED_INPUTS.length; i += 1) {
+      const input = SLIM_FINGERPRINT_FIXED_INPUTS[i]!;
+      const absPath = join(normalizedRoot, ...input.segments);
+      if (existsSync(absPath) && !statSync(absPath).isDirectory()) {
+        entries.push({ relPath: input.relPath, absPath });
+      }
     }
 
     const releaseDir = join(normalizedRoot, 'tools', 'release');
     if (existsSync(releaseDir) && statSync(releaseDir).isDirectory()) {
-      const slimNames = readdirSync(releaseDir)
-        .filter((name) => name.startsWith('phaser-slim'))
-        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      for (let i = 0; i < slimNames.length; i += 1) {
-        const name = slimNames[i]!;
-        const absPath = join(releaseDir, name);
-        if (!statSync(absPath).isDirectory()) {
-          entries.push({ relPath: `tools/release/${name}`, absPath });
-        }
-      }
+      collectReleaseBuildInputs(releaseDir, 'tools/release', entries, 0);
     }
 
     if (entries.length === 0) {
       return 'missing';
     }
+
+    entries.sort((a, b) => compareCodePoint(a.relPath, b.relPath));
 
     const hash = createHash('sha256');
     for (let i = 0; i < entries.length; i += 1) {

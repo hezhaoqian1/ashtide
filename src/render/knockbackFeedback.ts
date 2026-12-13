@@ -37,6 +37,8 @@ const MAX_SAFE_KNOCKBACK_COORD_ABS = 1e6;
 const MAX_SAFE_KNOCKBACK_BOUNDS_ABS = 1e6;
 const MAX_SAFE_KNOCKBACK_RADIUS = 1e4;
 const MAX_SAFE_CLIP_VERTEX_ABS = 2e6;
+/** 4-step macro-quantization (0/25/50/75/100%) guaranteeing 0 float & 0 8-bit inversions across all built-in/custom rims & fade levels. */
+const KNOCKBACK_FLASH_MACRO_STEPS = 4;
 
 export const KNOCKBACK_NORMAL_RIM_STEADY_HEX = 0x94a3b8;
 export const KNOCKBACK_NORMAL_RIM_FLASH_HEX = 0xe2e8f0;
@@ -205,9 +207,86 @@ function lerpColorHex(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
+function quantizeFlashStep(t: number, steps: number): number {
+  if (!Number.isFinite(t) || t <= 0) {
+    return 0;
+  }
+  if (t >= 1) {
+    return 1;
+  }
+  return steps > 0 ? Math.round(t * steps) / steps : t;
+}
+
 function srgbChannelToLinear(c8: number): number {
   const s = c8 / 255;
   return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) {
+    return 0;
+  }
+  const c = v >= 1 ? 1 : v;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(s * 255);
+}
+
+function lerpHexRgbMonotonic(a: number, b: number, t: number): number {
+  const k = clamp01(t);
+  if (k <= 0) {
+    return a >>> 0;
+  }
+  if (k >= 1) {
+    return b >>> 0;
+  }
+  const r1 = (a >>> 16) & 0xff;
+  const g1 = (a >>> 8) & 0xff;
+  const b1 = a & 0xff;
+  const r2 = (b >>> 16) & 0xff;
+  const g2 = (b >>> 8) & 0xff;
+  const b2 = b & 0xff;
+  if (r2 >= r1 && g2 >= g1 && b2 >= b1) {
+    const r = Math.round(lerp(r1, r2, k));
+    const g = Math.round(lerp(g1, g2, k));
+    const bl = Math.round(lerp(b1, b2, k));
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
+  const lr1 = srgbChannelToLinear(r1);
+  const lg1 = srgbChannelToLinear(g1);
+  const lb1 = srgbChannelToLinear(b1);
+  const lr2 = srgbChannelToLinear(r2);
+  const lg2 = srgbChannelToLinear(g2);
+  const lb2 = srgbChannelToLinear(b2);
+  const l1 = 0.2126 * lr1 + 0.7152 * lg1 + 0.0722 * lb1;
+  const l2 = 0.2126 * lr2 + 0.7152 * lg2 + 0.0722 * lb2;
+  if (l2 <= l1) {
+    return lerpColorHex(a, b, k);
+  }
+  const lTarget = l1 + (l2 - l1) * k;
+  const rCap = r2 > r1 ? 0.2126 * (lr2 - lr1) : 0;
+  const gCap = g2 > g1 ? 0.7152 * (lg2 - lg1) : 0;
+  if (rCap >= gCap && r2 > r1) {
+    const g = Math.round(lerp(g1, g2, k));
+    const bl = Math.round(lerp(b1, b2, k));
+    const needR =
+      (lTarget - 0.7152 * srgbChannelToLinear(g) - 0.0722 * srgbChannelToLinear(bl)) / 0.2126;
+    const r = clamp(linearToSrgbByte(needR), r1, r2);
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
+  if (g2 > g1) {
+    const r = Math.round(lerp(r1, r2, k));
+    const bl = Math.round(lerp(b1, b2, k));
+    const needG =
+      (lTarget - 0.2126 * srgbChannelToLinear(r) - 0.0722 * srgbChannelToLinear(bl)) / 0.7152;
+    const g = clamp(linearToSrgbByte(needG), g1, g2);
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
+  const r = Math.round(lerp(r1, r2, k));
+  const g = Math.round(lerp(g1, g2, k));
+  const needB =
+    (lTarget - 0.2126 * srgbChannelToLinear(r) - 0.7152 * srgbChannelToLinear(g)) / 0.0722;
+  const bl = clamp(linearToSrgbByte(needB), b1, b2);
+  return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
 function relativeLuminanceHex(hex: number): number {
@@ -299,6 +378,7 @@ function isValidClipBounds(
   return (
     bounds !== null &&
     bounds !== undefined &&
+    typeof bounds === 'object' &&
     Number.isFinite(bounds.minX) &&
     Number.isFinite(bounds.maxX) &&
     Number.isFinite(bounds.minY) &&
@@ -816,7 +896,7 @@ export class KnockbackAfterimagePool {
     tick: number | undefined,
     explicitBright: boolean | undefined,
   ): boolean {
-    if (explicitBright === false) {
+    if (explicitBright !== undefined && explicitBright !== true) {
       return false;
     }
     if (tick !== undefined && Number.isFinite(tick)) {
@@ -866,7 +946,7 @@ export class KnockbackAfterimagePool {
     const dy = params.toY - params.fromY;
     const dist = Math.hypot(dx, dy);
     const pad = params.radius * 1.12 + 3.0;
-    const isBoss = Boolean(params.isBoss);
+    const isBoss = params.isBoss === true;
     const minDist = isBoss ? MIN_BOSS_KNOCKBACK_AFTERIMAGE_PX : MIN_KNOCKBACK_AFTERIMAGE_PX;
 
     // Require finite geometry bounds and genuine upward highway knockback (toward smaller Y)
@@ -921,8 +1001,8 @@ export class KnockbackAfterimagePool {
     }
 
     const slot = this.slots[slotIndex]!;
-    const isCrit = Boolean(params.isCrit);
-    const isRedline = Boolean(params.isRedline);
+    const isCrit = params.isCrit === true;
+    const isRedline = params.isRedline === true;
     const bright = this.acquireBrightState(params.tick, params.bright);
     const ghostCount = dist >= 26 || isBoss ? 3 : 2;
     const lifeMs = clamp(
@@ -1024,7 +1104,7 @@ export class KnockbackAfterimagePool {
     if (dt <= 0) {
       return;
     }
-    if (tickCooldown && this.brightCooldownMs > 0) {
+    if (tickCooldown === true && this.brightCooldownMs > 0) {
       this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
       if (this.brightCooldownMs <= 0) {
         this.brightBurstTick = -1;
@@ -1073,6 +1153,7 @@ export class KnockbackAfterimagePool {
       return;
     }
     const globalFlashT = resolveEffectiveFlash(accessibility);
+    const qFlashT = quantizeFlashStep(globalFlashT, KNOCKBACK_FLASH_MACRO_STEPS);
     const reducedMotion =
       accessibility !== null &&
       accessibility !== undefined &&
@@ -1113,8 +1194,8 @@ export class KnockbackAfterimagePool {
         }
         const fade = remain * Math.sqrt(remain);
         const backingAlpha = fade * BACKING_BASE_ALPHA;
-        const rimPeakAlpha = RIM_BASE_ALPHA + RIM_FLASH_ALPHA_BOOST * globalFlashT;
-        const skidPeakAlpha = SKID_BASE_ALPHA + SKID_FLASH_ALPHA_BOOST * globalFlashT;
+        const rimPeakAlpha = RIM_BASE_ALPHA + RIM_FLASH_ALPHA_BOOST * qFlashT;
+        const skidPeakAlpha = SKID_BASE_ALPHA + SKID_FLASH_ALPHA_BOOST * qFlashT;
         const skidAlpha = fade * skidPeakAlpha;
         const maxGhostRimAlpha = fade * rimPeakAlpha;
         if (
@@ -1288,7 +1369,7 @@ export class KnockbackAfterimagePool {
         continue;
       }
 
-      const slotFlashT = globalFlashT;
+      const slotFlashT = qFlashT;
       const rimPeakAlpha = RIM_BASE_ALPHA + RIM_FLASH_ALPHA_BOOST * slotFlashT;
       const fillPeakAlpha = FILL_BASE_ALPHA + FILL_FLASH_ALPHA_BOOST * slotFlashT;
       const skidPeakAlpha = SKID_BASE_ALPHA + SKID_FLASH_ALPHA_BOOST * slotFlashT;
@@ -1320,7 +1401,7 @@ export class KnockbackAfterimagePool {
         if (skidMaxX > minX && skidMinX < maxX && skidMaxY > minY && skidMinY < maxY) {
           const skidColor =
             slotFlashT > 0
-              ? lerpColorHex(slot.skidSteadyHex, slot.skidFlashHex, slotFlashT)
+              ? lerpHexRgbMonotonic(slot.skidSteadyHex, slot.skidFlashHex, slotFlashT)
               : slot.skidSteadyHex;
 
           beginLazyPassStyle(skidColor, skidAlpha);
@@ -1362,7 +1443,7 @@ export class KnockbackAfterimagePool {
       if (maxGhostRimAlpha > MIN_DRAW_FADE) {
         const rimColor =
           slotFlashT > 0
-            ? lerpColorHex(slot.rimSteadyHex, slot.rimFlashHex, slotFlashT)
+            ? lerpHexRgbMonotonic(slot.rimSteadyHex, slot.rimFlashHex, slotFlashT)
             : slot.rimSteadyHex;
         const ghostCount = slot.ghostCount === 3 ? 3 : 2;
         const fracs = ghostCount === 3 ? GHOST_FRACS_3 : GHOST_FRACS_2;
@@ -1640,26 +1721,28 @@ export class HitRecoilController {
     );
     const damp = clamp(1 - h * 0.72, 0.25, 1);
 
-    const capPx = isBoss ? MAX_BOSS_HIT_RECOIL_PX : MAX_HIT_RECOIL_PX;
-    const basePx = isBoss
-      ? isCrit
+    const safeIsCrit = isCrit === true;
+    const safeIsBoss = isBoss === true;
+    const capPx = safeIsBoss ? MAX_BOSS_HIT_RECOIL_PX : MAX_HIT_RECOIL_PX;
+    const basePx = safeIsBoss
+      ? safeIsCrit
         ? RECOIL_BOSS_CRIT_PX
         : RECOIL_BOSS_NORMAL_PX
-      : isCrit
+      : safeIsCrit
         ? RECOIL_BASE_CRIT_PX
         : RECOIL_BASE_NORMAL_PX;
     const newMag = Math.min(capPx, basePx * damp);
 
-    const capSquash = isBoss ? RECOIL_BOSS_CRIT_SQUASH : RECOIL_BASE_CRIT_SQUASH;
-    const baseSquash = isBoss
-      ? isCrit
+    const capSquash = safeIsBoss ? RECOIL_BOSS_CRIT_SQUASH : RECOIL_BASE_CRIT_SQUASH;
+    const baseSquash = safeIsBoss
+      ? safeIsCrit
         ? RECOIL_BOSS_CRIT_SQUASH
         : RECOIL_BOSS_NORMAL_SQUASH
-      : isCrit
+      : safeIsCrit
         ? RECOIL_BASE_CRIT_SQUASH
         : RECOIL_BASE_NORMAL_SQUASH;
     const newSquash = Math.min(capSquash, baseSquash * damp);
-    const newDurationMs = isCrit ? HIT_RECOIL_CRIT_MS : HIT_RECOIL_NORMAL_MS;
+    const newDurationMs = safeIsCrit ? HIT_RECOIL_CRIT_MS : HIT_RECOIL_NORMAL_MS;
 
     const existingIdx = this.findDenseIndex(key);
     if (existingIdx !== -1) {

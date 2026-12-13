@@ -29,6 +29,7 @@ import {
 import {
   discoverReleaseGateTestFiles,
   formatReleasePipelineReport,
+  formatReleasePipelineUsage,
   parseReleaseCliArgs,
   runReleaseCli,
   runReleasePipeline,
@@ -50,7 +51,11 @@ import {
   BOOT_SHELL_DISMISSED_SNIPPET,
   clientAcceptsGzip,
   createChromeStderrTracker,
+  DEFAULT_VERIFY_MAX_MOBILE_WEBGL_PROGRAMS,
+  evaluateVerifyWebglProgramBudget,
   findLatestReleaseZip,
+  formatVerifyCliUsage,
+  formatVerifyReport,
   isExpectedJsBundleUrl,
   isLeakedSameOriginSubpathRequest,
   normalizeVerifySubpath,
@@ -61,7 +66,10 @@ import {
   runVerifyCli,
   startStaticReleaseServer,
   verifyReleaseArtifact,
+  WEBGL_TELEMETRY_PRELOAD_SCRIPT,
+  type ReleaseVerificationReport,
 } from '../tools/release/verify.ts';
+import { WEBGL_TELEMETRY_PRELOAD_SCRIPT as BENCH_WEBGL_TELEMETRY_PRELOAD_SCRIPT } from '../tools/release/bench-load.ts';
 import {
   crc32,
   createDeterministicZip,
@@ -2018,11 +2026,16 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         dirPath: pkg.stageDir,
         port: 0,
         skipBrowser: false,
-        browserTimeoutMs: 6_000,
+        browserTimeoutMs: 3_500,
       });
       expect(report.ok).toBe(false);
-      expect(report.browserRoutes.length).toBeGreaterThanOrEqual(1);
+      expect(report.browserRoutes.map((r) => r.label)).toEqual([
+        'root',
+        'subpath',
+        'mobile-subpath',
+      ]);
       expect(report.browserRoutes[0]?.canvasReady).toBe(true);
+      expect(report.browserRoutes[2]?.device).toBe('mobile');
       expect(report.errors.some((e) => e.includes('#boot-loader'))).toBe(true);
     });
   }, 45_000);
@@ -2239,4 +2252,475 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(existsSync(guardSentinel)).toBe(true);
     });
   }, 30_000);
+
+  it('verify.ts supports --skip-mobile and fail-closed --max-mobile-webgl-programs=<N> across CLI, API, budget evaluator, and report formatter', async () => {
+    expect(DEFAULT_VERIFY_MAX_MOBILE_WEBGL_PROGRAMS).toBe(1);
+
+    const defaults = parseVerifyCliArgs([]);
+    expect(defaults.skipMobile).toBe(false);
+    expect(defaults.maxMobileWebglPrograms).toBeUndefined();
+
+    expect(parseVerifyCliArgs(['--skip-mobile'])).toMatchObject({ skipMobile: true });
+    expect(parseVerifyCliArgs(['--max-mobile-webgl-programs=0'])).toMatchObject({
+      skipMobile: false,
+      maxMobileWebglPrograms: 0,
+    });
+    expect(parseVerifyCliArgs(['--max-mobile-webgl-programs', '2'])).toMatchObject({
+      skipMobile: false,
+      maxMobileWebglPrograms: 2,
+    });
+
+    const invalidArgs: readonly (readonly string[])[] = [
+      ['--max-mobile-webgl-programs'],
+      ['--max-mobile-webgl-programs='],
+      ['--max-mobile-webgl-programs', '--json'],
+      ['--max-mobile-webgl-programs=-1'],
+      ['--max-mobile-webgl-programs=1.5'],
+      ['--max-mobile-webgl-programs=1e2'],
+      ['--max-mobile-webgl-programs=+1'],
+      ['--max-mobile-webgl-programs=9007199254740992'],
+      ['--skip-mobile', '--max-mobile-webgl-programs=1'],
+      ['--skip-browser', '--max-mobile-webgl-programs=1'],
+    ];
+    for (const argv of invalidArgs) {
+      expect(() => parseVerifyCliArgs(argv)).toThrow();
+    }
+
+    expect(WEBGL_TELEMETRY_PRELOAD_SCRIPT).toBe(BENCH_WEBGL_TELEMETRY_PRELOAD_SCRIPT);
+
+    // runVerifyCli --json fail-closed errors for contradictory mobile/browser flags
+    for (const badArgv of [
+      ['--skip-mobile', '--max-mobile-webgl-programs=1', '--json'],
+      ['--skip-browser', '--max-mobile-webgl-programs=1', '--json'],
+    ]) {
+      const logs: string[] = [];
+      const origLog = console.log;
+      console.log = (...args: unknown[]) => {
+        logs.push(args.map((a) => String(a)).join(' '));
+      };
+      try {
+        const exitCode = await runVerifyCli(badArgv);
+        expect(exitCode).toBe(1);
+      } finally {
+        console.log = origLog;
+      }
+      const parsed = JSON.parse(logs.join('\n')) as { ok: boolean; errors: string[] };
+      expect(parsed.ok).toBe(false);
+      expect(parsed.errors.some((e) => /Cannot combine/i.test(e))).toBe(true);
+    }
+
+    const usage = formatVerifyCliUsage();
+    expect(usage).toContain('--skip-mobile');
+    expect(usage).toContain('--max-mobile-webgl-programs=<N>');
+
+    for (const badCap of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() =>
+        evaluateVerifyWebglProgramBudget({
+          label: 'mobile-subpath',
+          maxWebglPrograms: badCap,
+          webglPrograms: 5,
+          webglShaders: 10,
+        }),
+      ).toThrow(/Invalid maxWebglPrograms/i);
+    }
+
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: undefined,
+        webglPrograms: undefined,
+        webglShaders: undefined,
+      }),
+    ).toBeNull();
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 0,
+        webglPrograms: 0,
+        webglShaders: 0,
+        rendererKind: 'canvas',
+      }),
+    ).toBeNull();
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 1,
+        webglPrograms: 1,
+        webglShaders: 2,
+        rendererKind: 'webgl',
+      }),
+    ).toBeNull();
+    // [Audit R143 #1] Fail-closed when maxWebglPrograms >= 1 and WebGL falls back to Canvas2D (0 programs)
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 1,
+        webglPrograms: 0,
+        webglShaders: 0,
+      }),
+    ).toContain('expected >= 1 WebGL program');
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 1,
+        webglPrograms: 0,
+        webglShaders: 0,
+        rendererKind: 'canvas',
+      }),
+    ).toContain('expected WebGL renderer');
+
+    // [Audit R143 #2] cli.ts forwards --skip-mobile & --max-mobile-webgl-programs=<N> (ASHTIDE_PHASER_MODE=full escape hatch)
+    expect(parseReleaseCliArgs(['--no-budget', '--smoke', '--skip-mobile'])).toMatchObject({
+      noBudget: true,
+      smoke: true,
+      skipMobile: true,
+    });
+    expect(
+      parseReleaseCliArgs(['--no-budget', '--smoke', '--max-mobile-webgl-programs=16']),
+    ).toMatchObject({
+      noBudget: true,
+      smoke: true,
+      skipMobile: false,
+      maxMobileWebglPrograms: 16,
+    });
+    expect(() =>
+      parseReleaseCliArgs(['--smoke', '--skip-mobile', '--max-mobile-webgl-programs=1']),
+    ).toThrow(/Cannot combine --skip-mobile with --max-mobile-webgl-programs/i);
+    expect(() => parseReleaseCliArgs(['--smoke', '--max-mobile-webgl-programs=-1'])).toThrow(
+      /Invalid --max-mobile-webgl-programs/i,
+    );
+    expect(() =>
+      parseReleaseCliArgs(['--smoke', '--max-mobile-webgl-programs=9007199254740992']),
+    ).toThrow(/Invalid --max-mobile-webgl-programs/i);
+    const relUsage = formatReleasePipelineUsage();
+    expect(relUsage).toContain('--skip-mobile');
+    expect(relUsage).toContain('--max-mobile-webgl-programs=<N>');
+    await expect(
+      runReleasePipeline(process.cwd(), {
+        ...parseReleaseCliArgs(['--skip-checks', '--no-repro']),
+        skipMobile: true,
+        maxMobileWebglPrograms: 1,
+      }),
+    ).rejects.toThrow(/Cannot combine --skip-mobile with --max-mobile-webgl-programs/i);
+    await expect(
+      runReleasePipeline(process.cwd(), {
+        ...parseReleaseCliArgs(['--skip-checks', '--no-repro']),
+        maxMobileWebglPrograms: -1,
+      }),
+    ).rejects.toThrow(/Invalid maxMobileWebglPrograms/i);
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 1,
+        webglPrograms: 2,
+        webglShaders: 4,
+      }),
+    ).toContain('mobile-subpath: WebGL program count 2 exceeded maxMobileWebglPrograms=1 (shaders=4)');
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 1,
+        webglPrograms: undefined,
+        webglShaders: undefined,
+      }),
+    ).toContain('mobile-subpath: WebGL telemetry unavailable; cannot enforce maxMobileWebglPrograms=1');
+
+    await expect(
+      verifyReleaseArtifact({ dirPath: 'dist', skipBrowser: true, maxMobileWebglPrograms: -1 }),
+    ).rejects.toThrow(/Invalid maxMobileWebglPrograms/i);
+    await expect(
+      verifyReleaseArtifact({ dirPath: 'dist', skipBrowser: true, maxMobileWebglPrograms: 1.5 }),
+    ).rejects.toThrow(/Invalid maxMobileWebglPrograms/i);
+    await expect(
+      verifyReleaseArtifact({ dirPath: 'dist', skipBrowser: true, maxMobileWebglPrograms: Number.NaN }),
+    ).rejects.toThrow(/Invalid maxMobileWebglPrograms/i);
+    await expect(
+      verifyReleaseArtifact({
+        dirPath: 'dist',
+        skipBrowser: true,
+        maxMobileWebglPrograms: Number.MAX_SAFE_INTEGER + 1,
+      }),
+    ).rejects.toThrow(/Invalid maxMobileWebglPrograms/i);
+    await expect(
+      verifyReleaseArtifact({
+        dirPath: 'dist',
+        skipBrowser: true,
+        skipMobile: true,
+        maxMobileWebglPrograms: 1,
+      }),
+    ).rejects.toThrow(/Cannot combine skipMobile with maxMobileWebglPrograms/i);
+    await expect(
+      verifyReleaseArtifact({
+        dirPath: 'dist',
+        skipBrowser: true,
+        maxMobileWebglPrograms: 1,
+      }),
+    ).rejects.toThrow(/Cannot combine skipBrowser with maxMobileWebglPrograms/i);
+    // Range validation runs before conflict checks (and -0 normalizes cleanly without failing range)
+    await expect(
+      verifyReleaseArtifact({
+        dirPath: 'dist',
+        skipBrowser: true,
+        maxMobileWebglPrograms: -0,
+      }),
+    ).rejects.toThrow(/Cannot combine skipBrowser with maxMobileWebglPrograms/i);
+
+    const mockReport: ReleaseVerificationReport = {
+      ok: true,
+      sourceKind: 'zip',
+      sourcePath: 'release/sample-playable.zip',
+      zipSha256Verified: true,
+      checksumsOk: true,
+      verifiedFileCount: 10,
+      htmlAuditErrors: [],
+      buildInfo: null,
+      browserSkipped: false,
+      browserRoutes: [
+        {
+          label: 'mobile-subpath',
+          device: 'mobile',
+          url: 'http://127.0.0.1:16819/ashtide-playtest/?seed=20261207',
+          expectedAssetPrefix: 'http://127.0.0.1:16819/ashtide-playtest/assets/',
+          ok: true,
+          canvasReady: true,
+          bootShellDismissed: true,
+          canvasWidth: 1170,
+          canvasHeight: 2080,
+          webglShaders: 2,
+          webglPrograms: 1,
+          jsLoadedFromExpectedPrefix: true,
+          loadedUrlCount: 8,
+          metaTags: {},
+          runtimeBuild: null,
+          runtimeBuildFrozen: true,
+          consoleErrors: [],
+          pageErrors: [],
+          failedRequests: [],
+          errors: [],
+        },
+      ],
+      errors: [],
+    };
+    const formatted = formatVerifyReport(mockReport);
+    expect(formatted).toContain('browser[mobile-subpath]: PASS');
+    expect(formatted).toContain('canvas=1170x2080');
+    expect(formatted).toContain('gl=2/1');
+  });
+
+  it('verifyReleaseArtifact live-Chrome integration exercises mobile-subpath emulation, deferred WebGL budget breach, skipMobile, mobile subpath leak, and post-settle failure', async () => {
+    await withTempDirAsync('ashtide-rel-mobile-live-', async (repoDir) => {
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+      const identity = resolveBuildIdentity(repoDir, {
+        env: { SOURCE_DATE_EPOCH: '1740000000' },
+      });
+      const buildPayload = JSON.stringify({
+        version: identity.versionTag,
+        packageVersion: identity.packageVersion,
+        commit: identity.git.commitSha,
+        shortCommit: identity.git.shortSha,
+        branch: identity.git.branch,
+        dirty: identity.git.dirty,
+        buildEpoch: identity.buildDateIso,
+      });
+
+      const makePackage = (tag: string, scriptBody: string) => {
+        const distDir = join(repoDir, `dist-${tag}`);
+        mkdirSync(join(distDir, 'assets'), { recursive: true });
+        const htmlBody = [
+          '<!doctype html><html><head>',
+          '<meta name="viewport" content="width=device-width, initial-scale=1.0">',
+          '<link rel="icon" href="data:,">',
+          `<meta name="ashtide-version" content="${identity.versionTag}">`,
+          `<meta name="ashtide-commit" content="${identity.git.shortSha}">`,
+          `<meta name="ashtide-build-epoch" content="${identity.buildDateIso}">`,
+          `<script>Object.defineProperty(window,"__ASHTIDE_BUILD__",{value:Object.freeze(${buildPayload}),writable:false,configurable:false,enumerable:true});</script>`,
+          '<script type="module" src="./assets/index-mob.js"></script>',
+          '</head><body>',
+          '<div id="app"></div>',
+          '<div id="boot-loader" style="display:none"></div>',
+          '</body></html>',
+        ].join('\n');
+        writeFileSync(join(distDir, 'index.html'), htmlBody, 'utf8');
+        writeFileSync(join(distDir, 'assets', 'index-mob.js'), scriptBody, 'utf8');
+        return assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: join(repoDir, `release-${tag}`),
+          identity,
+        });
+      };
+
+      // 1) Fixture that verifies Android Pixel 7 UA, 390x844@3x, touch, AND Web Worker launch UA on mobile,
+      //    allocates 1 WebGL program at boot and a 2nd program 120ms later (inside the 400ms settle window).
+      const deferredGlPkg = makePackage(
+        'deferred-gl',
+        [
+          'const app = document.getElementById("app");',
+          'const c = document.createElement("canvas");',
+          'const isMobile = /Android 14; Pixel 7/.test(navigator.userAgent);',
+          'if (isMobile) {',
+          '  if (window.innerWidth !== 390 || window.innerHeight !== 844) throw new Error("bad mobile viewport " + window.innerWidth + "x" + window.innerHeight);',
+          '  if (window.devicePixelRatio !== 3) throw new Error("bad mobile dpr " + window.devicePixelRatio);',
+          '  if (navigator.maxTouchPoints < 5) throw new Error("bad touch points " + navigator.maxTouchPoints);',
+          '  const workerCode = "self.postMessage(self.navigator.userAgent);";',
+          '  const w = new Worker(URL.createObjectURL(new Blob([workerCode], { type: "text/javascript" })));',
+          '  w.onmessage = (ev) => {',
+          '    if (!/Android 14; Pixel 7/.test(String(ev.data))) {',
+          '      console.error("worker UA mismatch: " + String(ev.data));',
+          '    }',
+          '    w.terminate();',
+          '  };',
+          '}',
+          'c.width = isMobile ? 1170 : 540;',
+          'c.height = isMobile ? 2080 : 960;',
+          'app.appendChild(c);',
+          'const gl = c.getContext("webgl") || c.getContext("webgl2");',
+          'if (gl) {',
+          '  gl.createShader(gl.VERTEX_SHADER);',
+          '  gl.createShader(gl.FRAGMENT_SHADER);',
+          '  gl.createProgram();',
+          '  if (isMobile) {',
+          '    setTimeout(() => {',
+          '      gl.createShader(gl.VERTEX_SHADER);',
+          '      gl.createShader(gl.FRAGMENT_SHADER);',
+          '      gl.createProgram();',
+          '    }, 120);',
+          '  }',
+          '}',
+        ].join('\n'),
+      );
+
+      // Default maxMobileWebglPrograms=1 MUST catch the deferred 2nd program during post-settle re-read!
+      const breachReport = await verifyReleaseArtifact({
+        dirPath: deferredGlPkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        browserTimeoutMs: 12_000,
+      });
+      expect(breachReport.ok).toBe(false);
+      expect(breachReport.browserRoutes.map((r) => r.label)).toEqual([
+        'root',
+        'subpath',
+        'mobile-subpath',
+      ]);
+      const mobileBreachRoute = breachReport.browserRoutes[2]!;
+      expect(mobileBreachRoute.device).toBe('mobile');
+      expect(mobileBreachRoute.canvasWidth).toBe(1170);
+      expect(mobileBreachRoute.canvasHeight).toBe(2080);
+      expect(mobileBreachRoute.webglPrograms).toBe(2);
+      expect(mobileBreachRoute.webglShaders).toBe(4);
+      expect(mobileBreachRoute.consoleErrors).toEqual([]);
+      expect(
+        breachReport.errors.some((e) =>
+          e.includes('mobile-subpath: WebGL program count 2 exceeded maxMobileWebglPrograms=1 (shaders=4)'),
+        ),
+      ).toBe(true);
+
+      // Passing maxMobileWebglPrograms: 2 MUST pass all 3 routes cleanly!
+      const passReport = await verifyReleaseArtifact({
+        dirPath: deferredGlPkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        maxMobileWebglPrograms: 2,
+        browserTimeoutMs: 12_000,
+      });
+      expect(passReport.errors).toEqual([]);
+      expect(passReport.ok).toBe(true);
+      expect(passReport.browserRoutes.map((r) => r.label)).toEqual([
+        'root',
+        'subpath',
+        'mobile-subpath',
+      ]);
+
+      // Passing skipMobile: true MUST omit mobile-subpath cleanly!
+      const skipMobReport = await verifyReleaseArtifact({
+        dirPath: deferredGlPkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        skipMobile: true,
+        browserTimeoutMs: 12_000,
+      });
+      expect(skipMobReport.ok).toBe(true);
+      expect(skipMobReport.browserRoutes.map((r) => r.label)).toEqual(['root', 'subpath']);
+
+      // 2) Fixture that triggers a same-origin root leak ONLY on mobile-subpath
+      const mobileLeakPkg = makePackage(
+        'mobile-leak',
+        [
+          'const app = document.getElementById("app");',
+          'const c = document.createElement("canvas");',
+          'c.width = 390; c.height = 844; app.appendChild(c);',
+          'if (/Android 14; Pixel 7/.test(navigator.userAgent)) {',
+          '  fetch("/root-leak-mobile.txt").catch(() => {});',
+          '}',
+        ].join('\n'),
+      );
+      const leakReport = await verifyReleaseArtifact({
+        dirPath: mobileLeakPkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        browserTimeoutMs: 12_000,
+      });
+      expect(leakReport.ok).toBe(false);
+      expect(
+        leakReport.errors.some((e) =>
+          e.includes('mobile-subpath: leaked same-origin request outside subpath'),
+        ),
+      ).toBe(true);
+
+      // 3) Fixture that navigates away mid-settle (destroying execution context / closing telemetry),
+      //    proving post-settle failure fails closed instead of passing on stale pre-settle counts!
+      const postSettleNavPkg = makePackage(
+        'post-settle-nav',
+        [
+          'const app = document.getElementById("app");',
+          'const c = document.createElement("canvas");',
+          'c.width = 390; c.height = 844; app.appendChild(c);',
+          'if (/Android 14; Pixel 7/.test(navigator.userAgent)) {',
+          '  setTimeout(() => { window.location.replace("about:blank"); }, 120);',
+          '}',
+        ].join('\n'),
+      );
+      const navFailReport = await verifyReleaseArtifact({
+        dirPath: postSettleNavPkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        browserTimeoutMs: 12_000,
+      });
+      expect(navFailReport.ok).toBe(false);
+      expect(
+        navFailReport.errors.some((e) =>
+          /mobile-subpath: (#app canvas did not mount|WebGL telemetry unavailable|post-settle)/i.test(e),
+        ),
+      ).toBe(true);
+
+      // 4) [Audit R143 #1] Canvas2D fallback fixture (gl=0/0, rendererKind="canvas") MUST FAIL CLOSED under default maxMobileWebglPrograms=1!
+      const canvas2dPkg = makePackage(
+        'canvas2d-fallback',
+        [
+          'const app = document.getElementById("app");',
+          'const c = document.createElement("canvas");',
+          'c.width = 390; c.height = 844; app.appendChild(c);',
+          'const ctx2d = c.getContext("2d");',
+          'if (ctx2d) { ctx2d.fillStyle = "#222"; ctx2d.fillRect(0, 0, 10, 10); }',
+        ].join('\n'),
+      );
+      const c2dFailReport = await verifyReleaseArtifact({
+        dirPath: canvas2dPkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        browserTimeoutMs: 12_000,
+      });
+      expect(c2dFailReport.ok).toBe(false);
+      expect(c2dFailReport.browserRoutes[2]?.rendererKind).toBe('canvas');
+      expect(
+        c2dFailReport.errors.some((e) =>
+          /mobile-subpath: expected WebGL renderer to enforce maxMobileWebglPrograms=1/i.test(e),
+        ),
+      ).toBe(true);
+    });
+  }, 60_000);
 });

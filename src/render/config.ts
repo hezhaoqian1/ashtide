@@ -256,9 +256,21 @@ function nonNegativeOr(value: number | undefined, fallback: number): number {
   return resolved < 0 ? 0 : resolved;
 }
 
+function boundedNonNegativeOr(
+  value: number | undefined,
+  fallback: number,
+  max: number,
+): number {
+  const resolved = nonNegativeOr(value, fallback);
+  return resolved > max ? max : resolved;
+}
+
 export const MAX_DAMAGE_NUMBERS_ACTIVE = 512;
 const MAX_PARTICLES_BUDGET = 4096;
 const MAX_EVENT_PARTICLE_COUNT = 256;
+const MAX_HITSTOP_DURATION_MS = 1000;
+const MAX_HITSTOP_COOLDOWN_MS = 60_000;
+const MAX_HITSTOP_FROZEN_MS_PER_SEC = 10_000;
 
 function positiveIntOr(
   value: number | undefined,
@@ -336,19 +348,51 @@ export function normalizeFeelConfig(
   partial?: PartialFeelConfig,
   base: FeelConfig = DEFAULT_FEEL_CONFIG,
 ): FeelConfig {
-  const hf = partial?.hitFlash;
-  const hs = partial?.hitstop;
-  const dn = partial?.damageNumbers;
-  const ss = partial?.screenShake;
-  const pt = partial?.particles;
+  const safePartial = partial != null && typeof partial === 'object' ? partial : undefined;
+  const hf =
+    safePartial?.hitFlash != null && typeof safePartial.hitFlash === 'object'
+      ? safePartial.hitFlash
+      : undefined;
+  const hs =
+    safePartial?.hitstop != null && typeof safePartial.hitstop === 'object'
+      ? safePartial.hitstop
+      : undefined;
+  const dn =
+    safePartial?.damageNumbers != null && typeof safePartial.damageNumbers === 'object'
+      ? safePartial.damageNumbers
+      : undefined;
+  const ss =
+    safePartial?.screenShake != null && typeof safePartial.screenShake === 'object'
+      ? safePartial.screenShake
+      : undefined;
+  const pt =
+    safePartial?.particles != null && typeof safePartial.particles === 'object'
+      ? safePartial.particles
+      : undefined;
 
   const softDurationMs = Math.max(1, finiteOr(hf?.softDurationMs, base.hitFlash.softDurationMs));
   const hardDurationMs = Math.min(
     softDurationMs,
     Math.max(1, finiteOr(hf?.hardDurationMs, base.hitFlash.hardDurationMs)),
   );
-  const minMs = nonNegativeOr(hs?.minMs, base.hitstop.minMs);
-  const maxMs = Math.max(minMs, nonNegativeOr(hs?.maxMs, base.hitstop.maxMs));
+  const minMs = boundedNonNegativeOr(hs?.minMs, base.hitstop.minMs, MAX_HITSTOP_DURATION_MS);
+  const maxMs = Math.max(
+    minMs,
+    boundedNonNegativeOr(hs?.maxMs, base.hitstop.maxMs, MAX_HITSTOP_DURATION_MS),
+  );
+  const baseHitstopScale = resolveSafeIntensity01(true, base.hitstop.scale);
+  const baseMaxFrozenMsPerSec =
+    base.hitstop.maxFrozenMsPerSec ?? DEFAULT_FEEL_CONFIG.hitstop.maxFrozenMsPerSec ?? 135;
+  const maxFrozenMsPerSec =
+    hs?.maxFrozenMsPerSec === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : hs?.maxFrozenMsPerSec === undefined && baseMaxFrozenMsPerSec === Number.POSITIVE_INFINITY
+        ? Number.POSITIVE_INFINITY
+        : boundedNonNegativeOr(
+            hs?.maxFrozenMsPerSec,
+            baseMaxFrozenMsPerSec === Number.POSITIVE_INFINITY ? 135 : baseMaxFrozenMsPerSec,
+            MAX_HITSTOP_FROZEN_MS_PER_SEC,
+          );
   const normalMaxOffsetPx = nonNegativeOr(
     ss?.normalMaxOffsetPx,
     base.screenShake.normalMaxOffsetPx,
@@ -370,23 +414,33 @@ export function normalizeFeelConfig(
     },
     hitstop: {
       enabled: typeof hs?.enabled === 'boolean' ? hs.enabled : base.hitstop.enabled,
-      scale: clamp01(finiteOr(hs?.scale, base.hitstop.scale)),
+      scale: hs?.scale === undefined ? baseHitstopScale : resolveSafeIntensity01(true, hs.scale),
       minMs,
       maxMs,
-      normalMs: nonNegativeOr(hs?.normalMs, base.hitstop.normalMs),
-      armoredMs: nonNegativeOr(hs?.armoredMs, base.hitstop.armoredMs),
-      critMs: nonNegativeOr(hs?.critMs, base.hitstop.critMs),
-      killMs: nonNegativeOr(hs?.killMs, base.hitstop.killMs),
-      bossKillMs: nonNegativeOr(hs?.bossKillMs, base.hitstop.bossKillMs),
-      normalCooldownMs: nonNegativeOr(hs?.normalCooldownMs, base.hitstop.normalCooldownMs),
-      priorityCooldownMs: nonNegativeOr(hs?.priorityCooldownMs, base.hitstop.priorityCooldownMs),
-      maxFrozenMsPerSec:
-        hs?.maxFrozenMsPerSec === Number.POSITIVE_INFINITY
-          ? Number.POSITIVE_INFINITY
-          : nonNegativeOr(
-              hs?.maxFrozenMsPerSec,
-              base.hitstop.maxFrozenMsPerSec ?? DEFAULT_FEEL_CONFIG.hitstop.maxFrozenMsPerSec ?? 135,
-            ),
+      normalMs: boundedNonNegativeOr(hs?.normalMs, base.hitstop.normalMs, MAX_HITSTOP_DURATION_MS),
+      armoredMs: boundedNonNegativeOr(
+        hs?.armoredMs,
+        base.hitstop.armoredMs,
+        MAX_HITSTOP_DURATION_MS,
+      ),
+      critMs: boundedNonNegativeOr(hs?.critMs, base.hitstop.critMs, MAX_HITSTOP_DURATION_MS),
+      killMs: boundedNonNegativeOr(hs?.killMs, base.hitstop.killMs, MAX_HITSTOP_DURATION_MS),
+      bossKillMs: boundedNonNegativeOr(
+        hs?.bossKillMs,
+        base.hitstop.bossKillMs,
+        MAX_HITSTOP_DURATION_MS,
+      ),
+      normalCooldownMs: boundedNonNegativeOr(
+        hs?.normalCooldownMs,
+        base.hitstop.normalCooldownMs,
+        MAX_HITSTOP_COOLDOWN_MS,
+      ),
+      priorityCooldownMs: boundedNonNegativeOr(
+        hs?.priorityCooldownMs,
+        base.hitstop.priorityCooldownMs,
+        MAX_HITSTOP_COOLDOWN_MS,
+      ),
+      maxFrozenMsPerSec,
     },
     damageNumbers: {
       maxActive: positiveIntOr(
