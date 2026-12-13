@@ -1743,8 +1743,8 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
       'earlier mover knocked back by bulwark_slam must not forward-teleport back toward preY',
     ).toBeLessThan(DEFENSE_LINE_Y - 120);
 
-    // [Merge Audit P1 #2] 0-effect counterbarrage at heat=0 (0 shots in range, 0 existing heat, 0 stagger)
-    // must NEVER leak unspentHeatRefund into pendingHeatRefundRemainderScratch with 0 cooldown.
+    // [Merge Audit P1 #2 + R129-3] counterbarrage at heat=0 with incoming breach heat (turretHeatOnHit=25)
+    // refunds 15 heat (25 -> 10) AND burns counterSalvoCooldownTicks (never leaks free refund with 0 cooldown).
     const leakState = createSimState(5105, {
       maxHp: 200,
       enableUpgrades: false,
@@ -1762,7 +1762,7 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     leakState.turret.heat = 0;
     leakState.turret.overheated = false;
     leakState.turret.fireCooldown = 10;
-    // Two lone breaching units with turretHeatOnHit=25 + 1 anchor out of range so tide remains in combat
+    // Breaching unit with turretHeatOnHit=25 + 1 anchor out of range so tide remains in combat
     leakState.ashers.push(
       makeTestAsher({
         id: 986,
@@ -1790,11 +1790,11 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     stepSim(leakState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(
       leakState.cardMods.counterSalvoCooldownTicks,
-      'Merge Audit P1 #2: no-op counterbarrage does not burn cooldown',
-    ).toBe(0);
+      'Merge Audit P1 #2 + R129-3: deferred heat refund at heat=0 MUST burn cooldown (no 0-cooldown leak)',
+    ).toBe(2 * TICK_RATE);
     expect(
       leakState.turret.heat,
-      'Merge Audit P1 #2: no-op counterbarrage at heat=0 must NOT leak unspentHeatRefund to cancel breach heat',
-    ).toBeCloseTo(25, 3);
+      'R129-3: cold turret refunds 15 heat against incoming 25 breach heat -> 10',
+    ).toBeCloseTo(10, 3);
   });
 });

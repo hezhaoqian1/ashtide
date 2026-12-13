@@ -1532,12 +1532,12 @@ function fillStyledTriFast(
   if (
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }

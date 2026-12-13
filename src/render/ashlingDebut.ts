@@ -19,6 +19,13 @@ export const ASHLING_DEBUT_CLEAR_Y =
   ASHLING_DEBUT_PLATE_BASE_Y + ASHLING_DEBUT_PLATE_HEIGHT + 4;
 export const ASHLING_DEBUT_PLATE_MARGIN_X = 56;
 export const ASHLING_DEBUT_BACKDROP_HEX = 0x0c0f15;
+export const ASHLING_DEBUT_OVERLAP_BACKDROP_SCALE = 0.38;
+export const ASHLING_DEBUT_REDUCED_MOTION_OVERLAP_BACKDROP_SCALE = 0.48;
+export const ASHLING_DEBUT_OVERLAP_HOLD_MS = 350;
+export const ASHLING_DEBUT_BACKDROP_SCALE_MIN = 0.32;
+export const ASHLING_DEBUT_DUCK_ENTER_MS = 120;
+export const ASHLING_DEBUT_DUCK_EXIT_MS = 220;
+export const ASHLING_DEBUT_TEXT_DUCK_ATTENUATION = 0.08;
 
 export interface AshlingDebutGraphicsLike {
   fillStyle(color: number, alpha?: number): unknown;
@@ -28,6 +35,13 @@ export interface AshlingDebutGraphicsLike {
 export interface AshlingDebutPresence {
   readonly kind: string;
   readonly hp: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
+export interface AshlingDebutOverlapCandidate {
+  readonly hp: number;
+  readonly x: number;
   readonly y: number;
   readonly radius: number;
 }
@@ -101,6 +115,7 @@ export interface AshlingDebutUpdateOptions {
 
 export interface AshlingDebutDrawOptions {
   readonly reducedMotion?: boolean | undefined;
+  readonly backdropAlphaScale?: number | undefined;
 }
 
 export interface AshlingDebutBannerViewState {
@@ -169,6 +184,45 @@ function resolveOptionalReducedMotion(
   return undefined;
 }
 
+/**
+ * Resolves the optional smoked-glass backdrop alpha scale fail-closed.
+ * Non-finite or negative scales fail closed to `1.0`; non-negative finite scales clamp to `[0.32, 1.0]`.
+ */
+export function resolveAshlingDebutBackdropAlphaScale(
+  arg?: boolean | AshlingDebutDrawOptions,
+): number {
+  if (typeof arg !== 'object' || arg === null) {
+    return 1;
+  }
+  const raw = arg.backdropAlphaScale;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return 1;
+  }
+  return clamp(raw, ASHLING_DEBUT_BACKDROP_SCALE_MIN, 1);
+}
+
+/**
+ * Maps normalized duck amount (`0` clear .. `1` overlapped) to the smoked-glass backdrop alpha scale.
+ * Reduced-motion mode snaps directly to the steady 0.48 glass floor without intermediate animation ramps.
+ */
+export function computeDebutBannerBackdropAlphaScale(
+  duck: number,
+  reducedMotion: boolean,
+): number {
+  const safeDuck = Number.isFinite(duck) ? clamp01(duck) : 0;
+  if (safeDuck <= 0) {
+    return 1;
+  }
+  if (reducedMotion) {
+    return ASHLING_DEBUT_REDUCED_MOTION_OVERLAP_BACKDROP_SCALE;
+  }
+  return clamp(
+    1 - (1 - ASHLING_DEBUT_OVERLAP_BACKDROP_SCALE) * safeDuck,
+    ASHLING_DEBUT_BACKDROP_SCALE_MIN,
+    1,
+  );
+}
+
 function lerpColorHex(a: number, b: number, t: number): number {
   const k = clamp01(t);
   if (k <= 0) {
@@ -196,6 +250,119 @@ function lerpColorHex(a: number, b: number, t: number): number {
 const MAX_SAFE_DEBUT_COORD_ABS = 1e6;
 const MAX_SAFE_DEBUT_SIZE = 1e4;
 const DEFAULT_WORLD_WIDTH = 540;
+
+function sanitizeDebutWorldWidth(worldWidth: number): number {
+  return Number.isFinite(worldWidth) && worldWidth > 0 && worldWidth <= MAX_SAFE_DEBUT_COORD_ABS
+    ? worldWidth
+    : DEFAULT_WORLD_WIDTH;
+}
+
+export function resolveAshlingDebutPlateWidth(worldWidth: number): number {
+  const safeWidth = sanitizeDebutWorldWidth(worldWidth);
+  if (safeWidth <= ASHLING_DEBUT_PLATE_MARGIN_X * 2) {
+    return safeWidth;
+  }
+  const innerW = safeWidth - ASHLING_DEBUT_PLATE_MARGIN_X * 2;
+  return innerW >= 120 ? innerW : Math.min(safeWidth, 120);
+}
+
+export function resolveAshlingDebutPlateX(worldWidth: number): number {
+  const safeWidth = sanitizeDebutWorldWidth(worldWidth);
+  if (safeWidth <= ASHLING_DEBUT_PLATE_MARGIN_X * 2) {
+    return 0;
+  }
+  const innerW = safeWidth - ASHLING_DEBUT_PLATE_MARGIN_X * 2;
+  if (innerW >= 120) {
+    return ASHLING_DEBUT_PLATE_MARGIN_X;
+  }
+  const boxW = Math.min(safeWidth, 120);
+  return (safeWidth - boxW) * 0.5;
+}
+
+/**
+ * Pure zero-allocation exact circle-vs-axis-aligned-rect overlap check for Debut Banner ducking.
+ * Non-finite coordinates or non-positive radii/extents fail closed to `false`.
+ */
+export function isCircleOverlappingDebutBannerRect(
+  cx: number,
+  cy: number,
+  radius: number,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+): boolean {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(radius) ||
+    radius <= 0 ||
+    !Number.isFinite(boxX) ||
+    !Number.isFinite(boxY) ||
+    !Number.isFinite(boxW) ||
+    !Number.isFinite(boxH) ||
+    boxW <= 0 ||
+    boxH <= 0
+  ) {
+    return false;
+  }
+  const maxX = boxX + boxW;
+  const maxY = boxY + boxH;
+  const nearestX = cx < boxX ? boxX : cx > maxX ? maxX : cx;
+  const nearestY = cy < boxY ? boxY : cy > maxY ? maxY : cy;
+  const dx = cx - nearestX;
+  const dy = cy - nearestY;
+  return dx * dx + dy * dy <= radius * radius;
+}
+
+/**
+ * Pure zero-allocation overlap scan verifying whether a living asher (`hp > 0`, finite geometry)
+ * intersects the Debut Banner plate rect `[boxX, boxX + boxW] x [boxY, boxY + boxH]`.
+ */
+export function hasLivingAsherOverlappingDebutBanner(
+  ashers: readonly AshlingDebutOverlapCandidate[],
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+): boolean {
+  if (
+    !Number.isFinite(boxX) ||
+    !Number.isFinite(boxY) ||
+    !Number.isFinite(boxW) ||
+    !Number.isFinite(boxH) ||
+    boxW <= 0 ||
+    boxH <= 0
+  ) {
+    return false;
+  }
+  const maxX = boxX + boxW;
+  const maxY = boxY + boxH;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const asher = ashers[i]!;
+    if (
+      !Number.isFinite(asher.hp) ||
+      asher.hp <= 0 ||
+      !Number.isFinite(asher.x) ||
+      !Number.isFinite(asher.y) ||
+      !Number.isFinite(asher.radius) ||
+      asher.radius <= 0
+    ) {
+      continue;
+    }
+    const cx = asher.x;
+    const cy = asher.y;
+    const r = asher.radius;
+    const nearestX = cx < boxX ? boxX : cx > maxX ? maxX : cx;
+    const nearestY = cy < boxY ? boxY : cy > maxY ? maxY : cy;
+    const dx = cx - nearestX;
+    const dy = cy - nearestY;
+    if (dx * dx + dy * dy <= r * r) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
   if (
@@ -566,26 +733,10 @@ export function drawAshlingDebutBannerPlate(
   }
 
   const reducedMotion = resolveOptionalReducedMotion(reducedMotionOrOptions) === true;
+  const backdropAlphaScale = resolveAshlingDebutBackdropAlphaScale(reducedMotionOrOptions);
   const alpha = clamp01(view.alpha);
-  const safeWidth =
-    Number.isFinite(worldWidth) && worldWidth > 0 && worldWidth <= MAX_SAFE_DEBUT_COORD_ABS
-      ? worldWidth
-      : DEFAULT_WORLD_WIDTH;
-  let boxX: number;
-  let boxW: number;
-  if (safeWidth <= ASHLING_DEBUT_PLATE_MARGIN_X * 2) {
-    boxX = 0;
-    boxW = safeWidth;
-  } else {
-    const innerW = safeWidth - ASHLING_DEBUT_PLATE_MARGIN_X * 2;
-    if (innerW >= 120) {
-      boxX = ASHLING_DEBUT_PLATE_MARGIN_X;
-      boxW = innerW;
-    } else {
-      boxW = Math.min(safeWidth, 120);
-      boxX = (safeWidth - boxW) * 0.5;
-    }
-  }
+  const boxX = resolveAshlingDebutPlateX(worldWidth);
+  const boxW = resolveAshlingDebutPlateWidth(worldWidth);
   const boxY = reducedMotion ? view.plateY - view.slideOffsetY : view.plateY;
   const boxH = view.plateHeight;
   if (!Number.isFinite(boxY) || !Number.isFinite(boxH) || boxH <= 0) {
@@ -601,9 +752,11 @@ export function drawAshlingDebutBannerPlate(
     rampT > 0 ? lerpColorHex(view.steadyAccentHex, view.accentHex, rampT) : view.steadyAccentHex;
   const barAlpha = clamp((0.86 + 0.12 * rampT) * alpha, 0, 0.98);
   const borderAlpha = clamp((0.78 + 0.18 * rampT) * alpha, 0, 0.96);
+  const backdropAlpha =
+    backdropAlphaScale === 1 ? 0.9 * alpha : 0.9 * alpha * backdropAlphaScale;
 
-  // Industrial obsidian backdrop
-  g.fillStyle(ASHLING_DEBUT_BACKDROP_HEX, 0.9 * alpha);
+  // Industrial obsidian backdrop (ducks to smoked glass when active enemies overlap plate)
+  g.fillStyle(ASHLING_DEBUT_BACKDROP_HEX, backdropAlpha);
   g.fillRect(boxX, boxY, boxW, boxH);
 
   // Left 5px species accent vertical bar

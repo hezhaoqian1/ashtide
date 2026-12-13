@@ -65,6 +65,7 @@ import {
   PHASER_SLIM_CANVAS_TEXTURE,
   PHASER_SLIM_COLOR,
   PHASER_SLIM_COMPONENTS_INDEX,
+  PHASER_SLIM_CONFIG,
   PHASER_SLIM_CREATE_DOM_CONTAINER,
   PHASER_SLIM_DATA_MANAGER,
   PHASER_SLIM_DEBUG_HEADER,
@@ -88,6 +89,7 @@ import {
   PHASER_SLIM_INPUT_MANAGER,
   PHASER_SLIM_INPUT_PLUGIN,
   PHASER_SLIM_KEY_COMBO,
+  PHASER_SLIM_KEYBOARD_PLUGIN,
   PHASER_SLIM_LIST,
   PHASER_SLIM_LOADER_EVENTS,
   PHASER_SLIM_MAP,
@@ -537,6 +539,8 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_CANVAS_TEXTURE)).toBe(true);
     expect(existsSync(PHASER_SLIM_INPUT_MANAGER)).toBe(true);
     expect(existsSync(PHASER_SLIM_POINTER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CONFIG)).toBe(true);
+    expect(existsSync(PHASER_SLIM_KEYBOARD_PLUGIN)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -4824,6 +4828,345 @@ describe('vite.config.ts build hardening & determinism', () => {
     ]) {
       expect(await loadHook!.call({} as never, invalidVirtualId)).toBeNull();
     }
+
+    // 15. Round-4J-1: Execute phaser-slim-config.cjs & phaser-slim-keyboard-plugin.cjs in VM
+    // 15a. phaser-slim-config.cjs
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        './Config',
+        'D:/repo/node_modules/phaser/src/core/Game.js',
+        {} as never,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-config.cjs').replace(/\\/g, '/'));
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        './KeyboardPlugin',
+        'D:/repo/node_modules/phaser/src/input/keyboard/index.js',
+        {} as never,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-keyboard-plugin.cjs').replace(/\\/g, '/'));
+    const cfgWin: Record<string, unknown> = {};
+    const loadSlimConfig = (winObj: Record<string, unknown> | undefined) => {
+      const mod: { exports: unknown } = { exports: {} };
+      const ctx = createContext({
+        module: mod,
+        exports: mod.exports,
+        ...(winObj !== undefined ? { window: winObj } : {}),
+        require: (id: string) => {
+          if (id === 'phaser/src/utils/Class.js') return makeExtendingClass;
+          if (id === 'phaser/src/const.js') return { AUTO: 0, CANVAS: 1, WEBGL: 2 };
+          if (id === 'phaser/src/plugins/DefaultPlugins.js') return { DefaultScene: ['InputPlugin', 'Clock'] };
+          if (id === 'phaser/src/device/index.js') return { input: { touch: true } };
+          if (id === 'phaser/src/utils/NOOP.js') return smNoop;
+          if (id === 'phaser/src/renderer/webgl/pipelines/const.js') return { MULTI_PIPELINE: 'MultiPipeline' };
+          if (id === 'phaser/src/display/color/ValueToColor.js') {
+            return (v: unknown) => ({ value: v, alpha: 255 });
+          }
+          throw new Error(`Unexpected Config require: ${id}`);
+        },
+      });
+      runInContext(readFileSync(PHASER_SLIM_CONFIG, 'utf8'), ctx);
+      return mod.exports as new (cfg?: unknown) => Record<string, unknown>;
+    };
+    const SlimConfig = loadSlimConfig(cfgWin);
+    const defaultCfg = new SlimConfig();
+    const nullCfg = new SlimConfig(null);
+    expect([defaultCfg.width, defaultCfg.height, defaultCfg.zoom, defaultCfg.scaleMode]).toEqual([1024, 768, 1, 0]);
+    expect([defaultCfg.antialias, defaultCfg.antialiasGL, defaultCfg.roundPixels, defaultCfg.pixelArt]).toEqual([true, true, false, false]);
+    expect([defaultCfg.clearBeforeRender, defaultCfg.premultipliedAlpha, defaultCfg.batchSize, defaultCfg.maxTextures]).toEqual([true, true, 4096, -1]);
+    expect([defaultCfg.inputKeyboard, defaultCfg.inputMouse, defaultCfg.inputTouch, defaultCfg.inputActivePointers]).toEqual([true, true, true, 1]);
+    expect([defaultCfg.inputMousePreventDefaultWheel, defaultCfg.inputTouchCapture, defaultCfg.inputWindowEvents]).toEqual([true, true, true]);
+    expect([defaultCfg.defaultPipeline, defaultCfg.autoMobilePipeline, defaultCfg.defaultPhysicsSystem]).toEqual(['MultiPipeline', true, false]);
+    expect(defaultCfg.preBoot).toBe(smNoop);
+    expect(defaultCfg.postBoot).toBe(smNoop);
+    expect(defaultCfg.inputKeyboardEventTarget).toBe(cfgWin);
+    expect(nullCfg.width).toBe(1024);
+    // Exact byte-for-byte base64 PNG parity with stock Phaser 3.90 core/Config.js
+    const stockCfgSource = readFileSync(resolve(PROJECT_ROOT, 'node_modules/phaser/src/core/Config.js'), 'utf8');
+    const stockPngPrefix = /var pngPrefix = '([^']+)';/.exec(stockCfgSource)![1]!;
+    const stockDefaultImg = stockPngPrefix + /'images\.default', pngPrefix \+ '([^']+)'/.exec(stockCfgSource)![1]!;
+    const stockMissingImg = stockPngPrefix + /'images\.missing', pngPrefix \+ '([^']+)'/.exec(stockCfgSource)![1]!;
+    const stockWhiteImg = /'images\.white', '([^']+)'/.exec(stockCfgSource)![1]!;
+    expect(defaultCfg.defaultImage).toBe(stockDefaultImg);
+    expect(defaultCfg.missingImage).toBe(stockMissingImg);
+    expect(defaultCfg.whiteImage).toBe(stockWhiteImg);
+    // 2-level scale/render override precedence, pixelArt/transparent coupling, input sub-objects, plugins & FORCE_WEBGL/CANVAS
+    const customCfg = new SlimConfig({
+      type: 1,
+      width: 800,
+      height: 600,
+      antialias: true,
+      backgroundColor: '#112233',
+      scale: {
+        width: 1280,
+        height: 720,
+        mode: 3,
+        autoCenter: 1,
+        autoRound: true,
+        min: { width: 320, height: 180 },
+        max: { width: 1920, height: 1080 },
+        snap: { width: 4, height: 4 },
+      },
+      render: { pixelArt: true, transparent: true, powerPreference: 'high-performance' },
+      input: {
+        activePointers: 3,
+        keyboard: { capture: [32] },
+        mouse: { preventDefaultWheel: false },
+        touch: { capture: false },
+      },
+      plugins: { global: [{ key: 'G' }], scene: [{ key: 'S' }], defaultMerge: ['Extra'] },
+    });
+    expect([customCfg.width, customCfg.height, customCfg.scaleMode, customCfg.autoCenter, customCfg.autoRound]).toEqual([1280, 720, 3, 1, true]);
+    expect([customCfg.minWidth, customCfg.maxHeight, customCfg.snapWidth]).toEqual([320, 1080, 4]);
+    expect([customCfg.antialias, customCfg.antialiasGL, customCfg.roundPixels, customCfg.pixelArt]).toEqual([false, false, true, true]);
+    expect(customCfg.backgroundColor).toEqual({ value: 0x000000, alpha: 0 });
+    expect(Boolean(customCfg.inputMouse)).toBe(true);
+    expect(customCfg.inputMousePreventDefaultWheel).toBe(false);
+    expect(customCfg.inputTouchCapture).toBe(false);
+    expect(customCfg.inputKeyboardCapture).toEqual([32]);
+    expect(customCfg.inputActivePointers).toBe(3);
+    expect(customCfg.defaultPlugins).toEqual(['InputPlugin', 'Clock', 'Extra']);
+    const disabledInCfg = new SlimConfig({
+      input: { keyboard: false, mouse: false, touch: false },
+      plugins: ['OnlyOne'],
+    });
+    expect([disabledInCfg.inputKeyboard, disabledInCfg.inputMouse, disabledInCfg.inputTouch]).toEqual([false, false, false]);
+    expect(disabledInCfg.defaultPlugins).toEqual(['OnlyOne']);
+    // [Audit R107 P2-1 & P2-3] Partial/null 2-level scale.min/max/snap fallback, zoom->pixelArt coupling, top-level scaleMode & plugins edge cases
+    const partialScaleCfg = new SlimConfig({
+      scaleMode: 3,
+      antialias: true,
+      min: { width: 320, height: 180 },
+      max: { width: 1920, height: 1080 },
+      snap: { width: 8, height: 4 },
+      scale: { min: { width: 640 }, max: null, snap: { height: 16 } },
+      render: { antialias: false },
+      plugins: { default: ['CustomOnly'] },
+    });
+    expect([partialScaleCfg.minWidth, partialScaleCfg.minHeight]).toEqual([640, 180]);
+    expect([partialScaleCfg.maxWidth, partialScaleCfg.maxHeight]).toEqual([1920, 1080]);
+    expect([partialScaleCfg.snapWidth, partialScaleCfg.snapHeight]).toEqual([8, 16]);
+    expect(partialScaleCfg.scaleMode).toBe(3);
+    expect([partialScaleCfg.antialias, partialScaleCfg.pixelArt]).toEqual([false, false]);
+    expect(partialScaleCfg.defaultPlugins).toEqual(['CustomOnly']);
+    const zoomPixelArtCfg = new SlimConfig({ zoom: 2 });
+    expect([zoomPixelArtCfg.pixelArt, zoomPixelArtCfg.antialias, zoomPixelArtCfg.roundPixels]).toEqual([true, false, true]);
+    const zoomNoPixelArtCfg = new SlimConfig({ zoom: 2, render: { pixelArt: false }, plugins: new Date() });
+    expect([zoomNoPixelArtCfg.pixelArt, zoomNoPixelArtCfg.antialias]).toEqual([false, true]);
+    expect(zoomNoPixelArtCfg.defaultPlugins).toEqual(['InputPlugin', 'Clock']);
+    cfgWin.FORCE_WEBGL = true;
+    expect(new SlimConfig({ type: 1 }).renderType).toBe(2);
+    delete cfgWin.FORCE_WEBGL;
+    cfgWin.FORCE_CANVAS = true;
+    expect(new SlimConfig({ type: 2 }).renderType).toBe(1);
+    delete cfgWin.FORCE_CANVAS;
+    // SSR safe when window is undefined
+    const SsrConfig = loadSlimConfig(undefined);
+    expect(new SsrConfig().inputKeyboardEventTarget).toBeNull();
+
+    // 15b. phaser-slim-keyboard-plugin.cjs
+    const kbRegistered: Array<[string, unknown, string, string, string]> = [];
+    const kbKeyEvents: Array<string> = [];
+    class MockKbKey {
+      plugin: unknown;
+      keyCode: number;
+      isDown = false;
+      emitOnRepeat = false;
+      destroyed = false;
+      resetCount = 0;
+      constructor(plugin: unknown, code: number) {
+        this.plugin = plugin;
+        this.keyCode = code;
+      }
+      setEmitOnRepeat(v: boolean) { this.emitOnRepeat = v; return this; }
+      onDown(ev: { keyCode: number }) { this.isDown = true; kbKeyEvents.push(`down:${ev.keyCode}`); }
+      onUp(ev: { keyCode: number }) { this.isDown = false; kbKeyEvents.push(`up:${ev.keyCode}`); }
+      reset() { this.isDown = false; this.resetCount += 1; }
+      destroy() { this.destroyed = true; }
+    }
+    const SlimKeyboardPlugin = runCjsStub(PHASER_SLIM_KEYBOARD_PLUGIN, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return makeExtendingClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return TinyEmitter;
+      if (id === 'phaser/src/input/keyboard/events/index.js') return { ANY_KEY_DOWN: 'keydown', ANY_KEY_UP: 'keyup' };
+      if (id === 'phaser/src/core/events/index.js') return { BLUR: 'blur' };
+      if (id === 'phaser/src/input/events/index.js') {
+        return { BOOT: 'boot', START: 'start', SHUTDOWN: 'shutdown', DESTROY: 'destroy', MANAGER_PROCESS: 'process' };
+      }
+      if (id === 'phaser/src/input/InputPluginCache.js') {
+        return { register: (a: string, b: unknown, c: string, d: string, e: string) => kbRegistered.push([a, b, c, d, e]) };
+      }
+      if (id === 'phaser/src/input/keyboard/keys/Key.js') return MockKbKey;
+      if (id === 'phaser/src/scene/events/index.js') return { PAUSE: 'pause', SLEEP: 'sleep' };
+      throw new Error(`Unexpected KeyboardPlugin require: ${id}`);
+    }) as new (sceneInputPlugin: unknown) => Record<string, unknown>;
+    expect(kbRegistered).toHaveLength(1);
+    expect([kbRegistered[0]![0], kbRegistered[0]![2], kbRegistered[0]![3], kbRegistered[0]![4]]).toEqual([
+      'KeyboardPlugin', 'keyboard', 'keyboard', 'inputKeyboard',
+    ]);
+    const kbPluginEvents = new TinyEmitter();
+    const kbManagerEvents = new TinyEmitter();
+    const kbGameEvents = new TinyEmitter();
+    const kbSceneEvents = new TinyEmitter();
+    let externalBlurCalls = 0;
+    kbGameEvents.on('blur', () => { externalBlurCalls += 1; });
+    const kbCapturesAdded: unknown[] = [];
+    const kbCapturesRemoved: unknown[] = [];
+    const kbQueue: Array<Record<string, unknown>> = [];
+    const kbManager = {
+      queue: kbQueue,
+      addCapture: (c: unknown) => kbCapturesAdded.push(c),
+      removeCapture: (c: unknown) => kbCapturesRemoved.push(c),
+    };
+    const kbHost = {
+      systems: { game: { events: kbGameEvents } },
+      scene: { sys: { settings: { input: { keyboard: { capture: [32] } } }, events: kbSceneEvents, canInput: () => true } },
+      manager: { keyboard: kbManager, events: kbManagerEvents },
+      pluginEvents: kbPluginEvents,
+    };
+    const kbPlugin = new SlimKeyboardPlugin(kbHost);
+    kbPluginEvents.emit('boot');
+    expect(kbCapturesAdded).toEqual([[32]]);
+    kbPluginEvents.emit('start');
+    expect((kbPlugin.isActive as () => boolean)()).toBe(true);
+    const spaceKey = (kbPlugin.addKey as (k: number, cap?: boolean) => MockKbKey)(32, true);
+    const wKey = (kbPlugin.addKey as (k: number, cap?: boolean) => MockKbKey)(87, false);
+    expect(spaceKey.keyCode).toBe(32);
+    expect(wKey.keyCode).toBe(87);
+    expect((kbPlugin.addKey as (k: unknown) => unknown)(32.5)).toBeNull();
+    expect((kbPlugin.addKey as (k: unknown) => unknown)(-1)).toBeNull();
+    expect(() => (kbPlugin.addKey as (k: unknown) => unknown)('SPACE')).toThrow(/KeyboardPlugin\.addKey\(string\)/);
+    expect(() => (kbPlugin.removeKey as (k: unknown) => unknown)('SPACE')).toThrow(/KeyboardPlugin\.removeKey\(string\)/);
+    const anyEvents: string[] = [];
+    (kbPlugin.on as (e: string, fn: (ev: { keyCode: number }) => void) => void)('keydown', (ev) => anyEvents.push(`anyDown:${ev.keyCode}`));
+    (kbPlugin.on as (e: string, fn: (ev: { keyCode: number }) => void) => void)('keyup', (ev) => anyEvents.push(`anyUp:${ev.keyCode}`));
+    kbQueue.push(
+      { keyCode: 32, type: 'keydown', timeStamp: 10 },
+      { keyCode: 32, type: 'keydown', timeStamp: 10 }, // duplicate event -> bailed out
+      { keyCode: 32, type: 'keydown', timeStamp: 20 }, // repeat -> key.onDown runs, ANY_KEY_DOWN suppressed
+      { keyCode: 32, type: 'keyup', timeStamp: 30 },
+    );
+    kbManagerEvents.emit('process');
+    expect(kbKeyEvents).toEqual(['down:32', 'down:32', 'up:32']);
+    expect(anyEvents).toEqual(['anyDown:32', 'anyUp:32']);
+    kbQueue.length = 0;
+    kbGameEvents.emit('blur');
+    kbSceneEvents.emit('pause');
+    expect(spaceKey.resetCount).toBe(2);
+    // Ashtide's exact removeKey(KeyInstance, destroy=true, removeCapture=true) teardown path + numeric removeKey & addKey(KeyInstance)
+    (kbPlugin.removeKey as (k: unknown, d: boolean, rc: boolean) => unknown)(spaceKey, true, true);
+    expect(spaceKey.plugin).toBeNull();
+    expect(spaceKey.destroyed).toBe(true);
+    expect(kbCapturesRemoved).toEqual([32]);
+    const reAddedKey = new MockKbKey(kbPlugin, 65);
+    expect((kbPlugin.addKey as (k: unknown, cap?: boolean) => unknown)(reAddedKey, false)).toBe(reAddedKey);
+    (kbPlugin.removeKey as (k: number, d: boolean, rc: boolean) => unknown)(65, true, false);
+    expect(reAddedKey.destroyed).toBe(true);
+    // [Audit R107 P2-2] Per-key 'keydown-*'/'keyup-*' listeners MUST fail fast instead of silently never firing
+    for (const evName of ['keydown-SPACE', 'keyup-ESC']) {
+      expect(() => (kbPlugin.on as (e: string, fn: () => void) => unknown)(evName, () => {})).toThrow(
+        /Input\.Keyboard\.KeyboardPlugin\.on\([\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+      expect(() => (kbPlugin.once as (e: string, fn: () => void) => unknown)(evName, () => {})).toThrow(
+        /Input\.Keyboard\.KeyboardPlugin\.once\([\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+      expect(() => (kbPlugin.addListener as (e: string, fn: () => void) => unknown)(evName, () => {})).toThrow(
+        /Input\.Keyboard\.KeyboardPlugin\.addListener\([\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+    }
+    // [Audit R107 P1-1] Multi-scene stopPropagation() on ev0 MUST stop ev0 (NOT mutate ev1.cancelled via shared var event!)
+    const sceneBEvents = new TinyEmitter();
+    const sceneBPluginEvents = new TinyEmitter();
+    const kbPluginB = new SlimKeyboardPlugin({
+      systems: { game: { events: kbGameEvents } },
+      scene: { sys: { settings: { input: {} }, events: sceneBEvents, canInput: () => true } },
+      manager: { keyboard: kbManager, events: kbManagerEvents },
+      pluginEvents: sceneBPluginEvents,
+    });
+    sceneBPluginEvents.emit('boot');
+    sceneBPluginEvents.emit('start');
+    const bKeyW = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(87, false);
+    const bKeyE = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(69, false);
+    const bAnyLog: number[] = [];
+    let bStopTriggerArmed = true;
+    const origBOnDown = bKeyW.onDown.bind(bKeyW);
+    bKeyW.onDown = (ev: { keyCode: number; stopPropagation?: () => void }) => {
+      origBOnDown(ev);
+      if (bStopTriggerArmed && ev.stopPropagation) {
+        bStopTriggerArmed = false;
+        ev.stopPropagation();
+      }
+    };
+    (kbPluginB.on as (e: string, fn: (ev: { keyCode: number }) => void) => void)('keydown', (ev) => bAnyLog.push(ev.keyCode));
+    kbQueue.push(
+      { keyCode: 87, type: 'keydown', timeStamp: 100 },
+      { keyCode: 69, type: 'keydown', timeStamp: 101 },
+    );
+    kbManagerEvents.emit('process');
+    // Scene B stopped ev0 (87) -> ev0 MUST NOT emit ANY_KEY_DOWN on B, and ev1 (69) MUST still reach B (not corrupted by ev0!)
+    expect(bAnyLog).toEqual([69]);
+    expect(bKeyE.isDown).toBe(true);
+    kbQueue.length = 0;
+    // [Audit R107 P1-2] Re-entrant queue clear & disable inside update() MUST NOT crash or dispatch remaining events
+    const bKeyR = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(82, false);
+    const bKeyT = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(84, false);
+    let rClearedQueue = false;
+    bKeyR.onDown = () => {
+      rClearedQueue = true;
+      kbQueue.length = 0;
+      kbPluginB.enabled = false;
+    };
+    bAnyLog.length = 0;
+    kbQueue.push(
+      { keyCode: 82, type: 'keydown', timeStamp: 200 },
+      { keyCode: 84, type: 'keydown', timeStamp: 201 },
+    );
+    expect(() => (kbPluginB.update as () => void)()).not.toThrow();
+    expect(rClearedQueue).toBe(true);
+    expect(bKeyT.isDown).toBe(false);
+    expect(bAnyLog).toEqual([]);
+    kbPluginB.enabled = true;
+    // SceneEvents.SLEEP resets keys & boot({ keyboard: false }) disables plugin
+    sceneBEvents.emit('sleep');
+    expect(bKeyE.resetCount).toBe(1);
+    const disabledKbEvents = new TinyEmitter();
+    const disabledKb = new SlimKeyboardPlugin({
+      ...kbHost,
+      scene: { sys: { settings: { input: { keyboard: false } }, events: new TinyEmitter(), canInput: () => true } },
+      pluginEvents: disabledKbEvents,
+    });
+    disabledKbEvents.emit('boot');
+    expect(disabledKb.enabled).toBe(false);
+    (disabledKb.destroy as () => void)();
+    for (const prunedKbMethod of [
+      'getCaptures', 'enableGlobalCapture', 'disableGlobalCapture', 'clearCaptures',
+      'createCursorKeys', 'addKeys', 'createCombo', 'checkDown',
+    ]) {
+      expect(() => (kbPlugin[prunedKbMethod] as () => void)()).toThrow(
+        new RegExp(`Input\\.Keyboard\\.KeyboardPlugin\\.${prunedKbMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    // [Audit R107 P2-3] shutdown() on plugin #1 MUST NOT strip plugin #2's shared resetKeys listener on game.events BLUR!
+    const bResetBeforeA = bKeyE.resetCount;
+    kbPluginEvents.emit('shutdown');
+    expect(wKey.destroyed).toBe(true);
+    expect(kbCapturesRemoved).toEqual([32]);
+    kbGameEvents.emit('blur');
+    expect(externalBlurCalls).toBe(2);
+    expect(bKeyE.resetCount).toBe(bResetBeforeA + 1);
+    expect(kbManagerEvents.listeners.get('process')?.length ?? 0).toBe(1);
+    sceneBPluginEvents.emit('destroy');
+    expect(kbManagerEvents.listeners.get('process')?.length ?? 0).toBe(0);
+    // Pre-boot destroy() detaches BOOT/START listeners cleanly and is idempotent
+    const preKbPluginEvents = new TinyEmitter();
+    const preKbPlugin = new SlimKeyboardPlugin({ ...kbHost, pluginEvents: preKbPluginEvents });
+    (preKbPlugin.destroy as () => void)();
+    expect(preKbPluginEvents.listeners.get('boot')?.length ?? 0).toBe(0);
+    expect(preKbPluginEvents.listeners.get('start')?.length ?? 0).toBe(0);
+    expect(() => (preKbPlugin.destroy as () => void)()).not.toThrow();
+    kbPluginEvents.emit('destroy');
+    expect(kbPlugin.manager).toBeNull();
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -7865,9 +8208,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4H keeps phaser-engine < 297 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4H 297 KiB ceiling`).toBeLessThan(
-        297 * 1024,
+      // Phaser Slim Round-4J-1 keeps phaser-engine < 291 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4J-1 291 KiB ceiling`).toBeLessThan(
+        291 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -7881,7 +8224,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('GameObjects.Components.Mask.');
       expect(builtPhaserCode).toContain('Data.DataManager.');
       expect(builtPhaserCode).toContain('CacheManager.addCustom');
-      expect(builtPhaserCode).toContain('Input.Keyboard.KeyCombo');
+      expect(builtPhaserCode).toContain('Input.Keyboard.KeyboardPlugin.');
       expect(builtPhaserCode).toContain('Renderer.Snapshot');
       expect(builtPhaserCode).toContain('Geom.Rectangle.');
       expect(builtPhaserCode).toContain('Display.Color.');
@@ -7960,6 +8303,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('.pointWithinHitArea(');
       expect(builtPhaserCode).not.toContain('.setBounds(');
       expect(builtPhaserCode).not.toContain('this.manager.time');
+      expect(builtPhaserCode).not.toContain('capacitor://');
+      expect(builtPhaserCode).not.toContain('addCaptures(');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -8030,6 +8375,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('.pointWithinHitArea(');
       expect(builtFullPhaserCode).toContain('.setBounds(');
       expect(builtFullPhaserCode).toContain('this.manager.time');
+      expect(builtFullPhaserCode).toContain('capacitor://');
+      expect(builtFullPhaserCode).toContain('addCaptures(');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -8388,6 +8735,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       '/node_modules/phaser/src/math/distance/DistanceBetween.js',
       '/node_modules/phaser/src/math/fuzzy/Equal.js',
       '/node_modules/phaser/src/math/interpolation/SmoothStepInterpolation.js',
+      '/node_modules/phaser/src/core/Config.js',
+      '/node_modules/phaser/src/input/keyboard/KeyboardPlugin.js',
+      '/node_modules/phaser/src/input/keyboard/keys/KeyMap.js',
     ]) {
       expect(
         normalizedModuleIds.some((id) => id.endsWith(excludedSubpath)),
@@ -8479,6 +8829,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(inputManagerImportMatch?.[1]).toBeTruthy();
       const pointerImportMatch = /from\s+"([^"]*phaser_src_input_Pointer__js[^"]*)"/.exec(slimCode);
       expect(pointerImportMatch?.[1]).toBeTruthy();
+      const keyboardPluginImportMatch = /from\s+"([^"]*phaser_src_input_keyboard_KeyboardPlugin__js[^"]*)"/.exec(slimCode);
+      expect(keyboardPluginImportMatch?.[1]).toBeTruthy();
       // [Audit R104 P1 #4] Verify all 4 direct Round-4I event-barrel imports in phaser-slim.js resolve to browser-ESM chunks with real event payloads
       const directEventBarrelChecks: ReadonlyArray<[RegExp, string, string]> = [
         [/from\s+"([^"]*phaser_src_core_events[^"]*)"/, 'core/events', 'systemready'],
@@ -8503,6 +8855,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         baseCameraImportMatch![1]!,
         inputManagerImportMatch![1]!,
         pointerImportMatch![1]!,
+        keyboardPluginImportMatch![1]!,
       ]) {
         const depRes = await fetch(`http://127.0.0.1:${port}${depUrl}`);
         expect(depRes.status, `expected 200 for ${depUrl}`).toBe(200);
@@ -8578,6 +8931,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('.pointWithinHitArea(');
       expect(allDepsBody).not.toContain('.setBounds(');
       expect(allDepsBody).not.toContain('this.manager.time');
+      expect(allDepsBody).not.toContain('capacitor://');
+      expect(allDepsBody).not.toContain('addCaptures(');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -8589,7 +8944,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('GameObjects.Components.Mask.');
       expect(allDepsBody).toContain('Data.DataManager.');
       expect(allDepsBody).toContain('CacheManager.addCustom');
-      expect(allDepsBody).toContain('Input.Keyboard.KeyCombo');
+      expect(allDepsBody).toContain('Input.Keyboard.KeyboardPlugin.');
       expect(allDepsBody).toContain('Renderer.Snapshot');
       expect(allDepsBody).toContain('Geom.Rectangle.');
       expect(allDepsBody).toContain('Display.Color.');
@@ -8701,6 +9056,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/renderer/events/index.js',
         '// node_modules/phaser/src/renderer/webgl/pipelines/events/index.js',
         '// node_modules/phaser/src/input/keyboard/events/index.js',
+        '// node_modules/phaser/src/core/Config.js',
+        '// node_modules/phaser/src/input/keyboard/KeyboardPlugin.js',
+        '// node_modules/phaser/src/input/keyboard/keys/KeyMap.js',
       ]) {
         expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
           excludedDevModule,
