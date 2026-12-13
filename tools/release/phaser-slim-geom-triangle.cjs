@@ -9,9 +9,6 @@
 
 'use strict';
 
-module.exports = function Triangle ()
-{
-    throw new Error(
-        'Geom.Triangle is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser Geom.Triangle.'
-    );
-};
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
+module.exports = slimUnsupported.makePruned('Geom.Triangle');

@@ -17,27 +17,13 @@
 
 var CanvasParser = require('phaser/src/textures/parsers/Canvas.js');
 var ImageParser = require('phaser/src/textures/parsers/Image.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-function createUnsupportedParser (parserName)
-{
-    return function unsupportedSlimTextureParser ()
+module.exports = slimUnsupported.attachPruned(
     {
-        throw new Error(
-            'Textures.Parsers.' + parserName +
-            ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser atlas/compressed texture parsers.'
-        );
-    };
-}
-
-module.exports = {
-    AtlasXML: createUnsupportedParser('AtlasXML'),
-    Canvas: CanvasParser,
-    Image: ImageParser,
-    JSONArray: createUnsupportedParser('JSONArray'),
-    JSONHash: createUnsupportedParser('JSONHash'),
-    KTXParser: createUnsupportedParser('KTXParser'),
-    PVRParser: createUnsupportedParser('PVRParser'),
-    SpriteSheet: createUnsupportedParser('SpriteSheet'),
-    SpriteSheetFromAtlas: createUnsupportedParser('SpriteSheetFromAtlas'),
-    UnityYAML: createUnsupportedParser('UnityYAML')
-};
+        Canvas: CanvasParser,
+        Image: ImageParser
+    },
+    'Textures.Parsers',
+    'AtlasXML JSONArray JSONHash KTXParser PVRParser SpriteSheet SpriteSheetFromAtlas UnityYAML'
+);

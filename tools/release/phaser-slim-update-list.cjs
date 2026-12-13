@@ -14,6 +14,7 @@
 var Class = require('phaser/src/utils/Class.js');
 var PluginCache = require('phaser/src/plugins/PluginCache.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var UpdateList = new Class({
 
@@ -49,12 +50,7 @@ var UpdateList = new Class({
         }
     },
 
-    add: function ()
-    {
-        throw new Error(
-            '[Ashtide Phaser Slim] GameObjects.UpdateList.add is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser UpdateList preUpdate GameObjects.'
-        );
-    },
+    add: slimUnsupported.makePruned('GameObjects.UpdateList.add'),
 
     remove: function ()
     {

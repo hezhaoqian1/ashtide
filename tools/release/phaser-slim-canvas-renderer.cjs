@@ -27,6 +27,7 @@ var GameEvents = require('phaser/src/core/events/index.js');
 var ScaleEvents = require('phaser/src/scale/events/index.js');
 var TextureEvents = require('phaser/src/textures/events/index.js');
 var TransformMatrix = require('phaser/src/gameobjects/components/TransformMatrix.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var BLEND_MODES = [
     'source-over',
@@ -58,22 +59,6 @@ var BLEND_MODES = [
     'copy',
     'xor'
 ];
-
-var PRUNED_METHODS = [
-    'snapshot',
-    'snapshotArea',
-    'snapshotPixel',
-    'snapshotCanvas'
-];
-
-function unsupportedSlimCanvasRenderer (featureName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Renderer.Canvas.CanvasRenderer.' +
-            featureName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Canvas snapshots/masks/renderToTexture.'
-    );
-}
 
 var CanvasRenderer = new Class({
 
@@ -249,12 +234,12 @@ var CanvasRenderer = new Class({
     {
         if (camera.renderToTexture)
         {
-            unsupportedSlimCanvasRenderer('renderToTexture');
+            slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.renderToTexture');
         }
 
         if (camera.mask)
         {
-            unsupportedSlimCanvasRenderer('mask');
+            slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.mask');
         }
 
         var childCount = children.length;
@@ -301,7 +286,7 @@ var CanvasRenderer = new Class({
 
                 if (child.mask)
                 {
-                    unsupportedSlimCanvasRenderer('mask');
+                    slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.mask');
                 }
 
                 child.renderCanvas(this, child, camera);
@@ -349,7 +334,7 @@ var CanvasRenderer = new Class({
     {
         if (sprite.mask)
         {
-            unsupportedSlimCanvasRenderer('mask');
+            slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.mask');
         }
 
         var alpha = camera.alpha * sprite.alpha;
@@ -528,15 +513,10 @@ var CanvasRenderer = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        CanvasRenderer.prototype[name] = function ()
-        {
-            unsupportedSlimCanvasRenderer(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    CanvasRenderer.prototype,
+    'Renderer.Canvas.CanvasRenderer',
+    'snapshot snapshotArea snapshotPixel snapshotCanvas'
+);
 
 module.exports = CanvasRenderer;

@@ -14,15 +14,7 @@
 var Class = require('phaser/src/utils/Class.js');
 var Events = require('phaser/src/scene/events/index.js');
 var PluginCache = require('phaser/src/plugins/PluginCache.js');
-
-function unsupportedSlimScenePlugin (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Scenes.ScenePlugin.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable multi-scene transitions.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var ScenePlugin = new Class({
 
@@ -116,29 +108,6 @@ var ScenePlugin = new Class({
         return this.manager.isVisible(key);
     },
 
-    start: function () { unsupportedSlimScenePlugin('start'); },
-    restart: function () { unsupportedSlimScenePlugin('restart'); },
-    transition: function () { unsupportedSlimScenePlugin('transition'); },
-    add: function () { unsupportedSlimScenePlugin('add'); },
-    launch: function () { unsupportedSlimScenePlugin('launch'); },
-    run: function () { unsupportedSlimScenePlugin('run'); },
-    pause: function () { unsupportedSlimScenePlugin('pause'); },
-    resume: function () { unsupportedSlimScenePlugin('resume'); },
-    sleep: function () { unsupportedSlimScenePlugin('sleep'); },
-    wake: function () { unsupportedSlimScenePlugin('wake'); },
-    switch: function () { unsupportedSlimScenePlugin('switch'); },
-    stop: function () { unsupportedSlimScenePlugin('stop'); },
-    setActive: function () { unsupportedSlimScenePlugin('setActive'); },
-    setVisible: function () { unsupportedSlimScenePlugin('setVisible'); },
-    remove: function () { unsupportedSlimScenePlugin('remove'); },
-    moveAbove: function () { unsupportedSlimScenePlugin('moveAbove'); },
-    moveBelow: function () { unsupportedSlimScenePlugin('moveBelow'); },
-    moveUp: function () { unsupportedSlimScenePlugin('moveUp'); },
-    moveDown: function () { unsupportedSlimScenePlugin('moveDown'); },
-    bringToTop: function () { unsupportedSlimScenePlugin('bringToTop'); },
-    sendToBack: function () { unsupportedSlimScenePlugin('sendToBack'); },
-    swapPosition: function () { unsupportedSlimScenePlugin('swapPosition'); },
-
     shutdown: function ()
     {
         if (this.systems && this.systems.events)
@@ -167,6 +136,12 @@ var ScenePlugin = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    ScenePlugin.prototype,
+    'Scenes.ScenePlugin',
+    'start restart transition add launch run pause resume sleep wake switch stop setActive setVisible remove moveAbove moveBelow moveUp moveDown bringToTop sendToBack swapPosition'
+);
 
 PluginCache.register('ScenePlugin', ScenePlugin, 'scenePlugin');
 

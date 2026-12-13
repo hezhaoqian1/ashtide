@@ -9,9 +9,6 @@
 
 'use strict';
 
-module.exports = function Circle ()
-{
-    throw new Error(
-        'Geom.Circle is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser Geom.Circle.'
-    );
-};
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
+module.exports = slimUnsupported.makePruned('Geom.Circle');

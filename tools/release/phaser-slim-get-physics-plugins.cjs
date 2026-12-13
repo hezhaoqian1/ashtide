@@ -12,6 +12,8 @@
 
 'use strict';
 
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
 module.exports = function GetPhysicsPlugins (sys)
 {
     var defaultSystem = sys && sys.game && sys.game.config && sys.game.config.defaultPhysicsSystem;
@@ -37,7 +39,5 @@ module.exports = function GetPhysicsPlugins (sys)
         }
     }
 
-    throw new Error(
-        '[Ashtide Phaser Slim] Scenes.GetPhysicsPlugins is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser physics plugins.'
-    );
+    slimUnsupported.unsupported('Scenes.GetPhysicsPlugins');
 };

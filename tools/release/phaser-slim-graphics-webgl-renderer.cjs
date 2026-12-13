@@ -19,6 +19,7 @@ var Commands = require('phaser/src/gameobjects/graphics/Commands.js');
 var GetCalcMatrix = require('phaser/src/gameobjects/GetCalcMatrix.js');
 var TransformMatrix = require('phaser/src/gameobjects/components/TransformMatrix.js');
 var Utils = require('phaser/src/renderer/webgl/Utils.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Point = function (x, y, width)
 {
@@ -195,11 +196,7 @@ var GraphicsWebGLRenderer = function (renderer, src, camera, parentMatrix)
 
                 default:
                 {
-                    throw new Error(
-                        '[Ashtide Phaser Slim] GameObjects.Graphics.renderWebGL(cmd=' +
-                            String(cmd) +
-                            ') is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable pruned Graphics commands.'
-                    );
+                    slimUnsupported.unsupported('GameObjects.Graphics.renderWebGL(cmd=' + String(cmd) + ')');
                 }
             }
         }

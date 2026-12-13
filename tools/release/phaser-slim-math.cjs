@@ -17,13 +17,7 @@
 
 'use strict';
 
-function unsupportedSlimRnd (methodName)
-{
-    throw new Error(
-        'Math.RandomDataGenerator.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser RandomDataGenerator.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function RandomDataGenerator (seeds)
 {
@@ -168,18 +162,15 @@ RandomDataGenerator.prototype = {
         }
 
         return [ '!rnd', this.c, this.s0, this.s1, this.s2 ].join(',');
-    },
-
-    normal: function () { unsupportedSlimRnd('normal'); },
-    uuid: function () { unsupportedSlimRnd('uuid'); },
-    sign: function () { unsupportedSlimRnd('sign'); },
-    weightedPick: function () { unsupportedSlimRnd('weightedPick'); },
-    timestamp: function () { unsupportedSlimRnd('timestamp'); },
-    angle: function () { unsupportedSlimRnd('angle'); },
-    rotation: function () { unsupportedSlimRnd('rotation'); },
-    shuffle: function () { unsupportedSlimRnd('shuffle'); }
+    }
 
 };
+
+slimUnsupported.attachPruned(
+    RandomDataGenerator.prototype,
+    'Math.RandomDataGenerator',
+    'normal uuid sign weightedPick timestamp angle rotation shuffle'
+);
 
 module.exports = {
     RandomDataGenerator: RandomDataGenerator,
