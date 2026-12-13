@@ -135,6 +135,15 @@ const CRIT_TEXT_SHADOW: Readonly<Phaser.Types.GameObjects.Text.TextShadow> = Obj
   fill: true,
 });
 
+const ARMORED_TEXT_SHADOW: Readonly<Phaser.Types.GameObjects.Text.TextShadow> = Object.freeze({
+  offsetX: 0,
+  offsetY: 2,
+  color: PALETTE.damageNumber.stroke,
+  blur: 0,
+  stroke: true,
+  fill: true,
+});
+
 const DEFAULT_TEXT_SHADOW: Readonly<Phaser.Types.GameObjects.Text.TextShadow> = Object.freeze({
   offsetX: 0,
   offsetY: 0,
@@ -1675,7 +1684,7 @@ export class PhaserDamageNumberRenderer {
     const g = this.baseGfx;
     const numHalfW = Math.max(12, textLen * fontSizePx * 0.31);
     const baseX = cx - (numHalfW + 6) * scale;
-    const slashH = 6.2 * scale;
+    const slashH = 6.8 * scale;
     const slashSkew = 2.6 * scale;
     const gap = 4.2 * scale;
 
@@ -1686,9 +1695,9 @@ export class PhaserDamageNumberRenderer {
         cy + slashH,
         baseX - gap + slashSkew,
         cy - slashH,
-        3.6 * scale,
+        4.6 * scale,
         COLOR_STROKE,
-        alpha * 0.9,
+        alpha * 0.95,
       );
       fillThickSegment(
         g,
@@ -1696,9 +1705,9 @@ export class PhaserDamageNumberRenderer {
         cy + slashH,
         baseX + slashSkew,
         cy - slashH,
-        3.6 * scale,
+        4.6 * scale,
         COLOR_STROKE,
-        alpha * 0.9,
+        alpha * 0.95,
       );
     }
     if (pass !== 'backing') {
@@ -1708,9 +1717,9 @@ export class PhaserDamageNumberRenderer {
         cy + slashH,
         baseX - gap + slashSkew,
         cy - slashH,
-        2.0 * scale,
+        2.3 * scale,
         COLOR_ARMORED_TICK,
-        alpha * 0.95,
+        alpha * 0.98,
       );
       fillThickSegment(
         g,
@@ -1718,9 +1727,9 @@ export class PhaserDamageNumberRenderer {
         cy + slashH,
         baseX + slashSkew,
         cy - slashH,
-        2.0 * scale,
+        2.3 * scale,
         COLOR_ARMORED_TICK,
-        alpha * 0.95,
+        alpha * 0.98,
       );
     }
   }
@@ -2636,8 +2645,8 @@ export class PhaserDamageNumberRenderer {
         let rendered = false;
         if (styleChanged) {
           const isCrit = tierIdx === 2;
-          const fontWeight = isCrit ? '900' : tierIdx === 0 ? '800' : '700';
-          const strokeW = isCrit ? 6 : tierIdx === 0 ? 5 : 4;
+          const fontWeight = isCrit ? '900' : '800';
+          const strokeW = isCrit ? 6 : 5;
           const stylePayload = slot.stylePayload;
           stylePayload.fontSize = resolveFontSizeStr(fontSizePx);
           stylePayload.fontStyle = fontWeight;
@@ -2645,7 +2654,11 @@ export class PhaserDamageNumberRenderer {
           stylePayload.stroke = strokeColor;
           stylePayload.strokeThickness = strokeW;
           stylePayload.resolution = resolution;
-          stylePayload.shadow = isCrit ? CRIT_TEXT_SHADOW : DEFAULT_TEXT_SHADOW;
+          stylePayload.shadow = isCrit
+            ? CRIT_TEXT_SHADOW
+            : tierIdx === 1
+              ? ARMORED_TEXT_SHADOW
+              : DEFAULT_TEXT_SHADOW;
           const tierMetrics = this.metricsCacheByTier[tierIdx];
           const cachedMetrics = tierMetrics.get(fontSizePx);
           stylePayload.metrics = cachedMetrics;
@@ -2801,8 +2814,8 @@ export class PhaserDamageNumberRenderer {
     let rendered = false;
     if (styleChanged) {
       const isCrit = tierIdx === 2;
-      const fontWeight = isCrit ? '900' : tierIdx === 0 ? '800' : '700';
-      const strokeW = isCrit ? 6 : tierIdx === 0 ? 5 : 4;
+      const fontWeight = isCrit ? '900' : '800';
+      const strokeW = isCrit ? 6 : 5;
       const stylePayload = slot.stylePayload;
       stylePayload.fontSize = resolveFontSizeStr(fontSizePx);
       stylePayload.fontStyle = fontWeight;
@@ -2810,7 +2823,11 @@ export class PhaserDamageNumberRenderer {
       stylePayload.stroke = strokeColor;
       stylePayload.strokeThickness = strokeW;
       stylePayload.resolution = this.textResolution;
-      stylePayload.shadow = isCrit ? CRIT_TEXT_SHADOW : DEFAULT_TEXT_SHADOW;
+      stylePayload.shadow = isCrit
+        ? CRIT_TEXT_SHADOW
+        : tierIdx === 1
+          ? ARMORED_TEXT_SHADOW
+          : DEFAULT_TEXT_SHADOW;
       const tierMetrics = this.metricsCacheByTier[tierIdx];
       const cachedMetrics = tierMetrics.get(fontSizePx);
       stylePayload.metrics = cachedMetrics;
