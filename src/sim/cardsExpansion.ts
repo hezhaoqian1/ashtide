@@ -6099,6 +6099,90 @@ function executeKineticBulwarkSlam(
   return true;
 }
 
+function canGrantManualVentBarrierInTideExpansion(cm: SimState['cardMods']): boolean {
+  const maxGrants = Math.trunc(
+    sanitizeFinite(cm.ventBarrierMaxGrantsPerTide ?? 0, 0, 0, 1_000),
+  );
+  if (maxGrants <= 0) {
+    return true;
+  }
+  const grantsUsed = Math.trunc(
+    sanitizeFinite(cm.ventBarrierGrantsInTide ?? 0, 0, 0, 1_000),
+  );
+  return grantsUsed < maxGrants;
+}
+
+function shouldBulwarkYieldToManualVentBarrier(state: SimState): boolean {
+  const cm = state.cardMods;
+  if (cm.hasManualVentBarrier !== true || cm.ventBarrierArmed !== true) {
+    return false;
+  }
+  if (!canGrantManualVentBarrierInTideExpansion(cm)) {
+    return false;
+  }
+  const grant = sanitizeFinite(cm.ventBarrierGrant, 0, 0, 1_000_000);
+  const maxBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
+  if (!(grant > 0 && maxBar > 0)) {
+    return false;
+  }
+  const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, maxBar);
+  if (curBar >= maxBar - 1e-9) {
+    return false;
+  }
+  const maxHeat = sanitizeFinite(
+    state.turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  if (!(maxHeat > 0)) {
+    return false;
+  }
+  const coolTarget = sanitizeFinite(cm.ventBarrierCoolTargetHeat, 0, 0, 100);
+  const curHeatPct = (sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) / maxHeat) * 100;
+  return curHeatPct > coolTarget + 1e-9;
+}
+
+function shouldBulwarkYieldToEmberDetonator(
+  state: SimState,
+  em: ExpansionCardModifiers,
+): boolean {
+  if (em.hasEmberDetonator !== true) {
+    return false;
+  }
+  const holdTicks = sanitizeInt(em.emberHoldFireTicks, 0, 0, 1_000_000);
+  const requiredTicks = sanitizeInt(em.emberHoldFireDetonateTicks, 30, 1, 36_000);
+  if (holdTicks <= 0 || holdTicks >= requiredTicks) {
+    return false;
+  }
+  const rawGlobalEmber = em.globalEmberChargeCount ?? 0;
+  const globalEmber =
+    !Number.isFinite(rawGlobalEmber) || rawGlobalEmber < 0
+      ? -1
+      : sanitizeInt(rawGlobalEmber, 0, 0, 10_000);
+  if (globalEmber === 0) {
+    return false;
+  }
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (a.hp > 0 && sanitizeInt(a.emberChargeCount, 0, 0, 100) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shouldBulwarkActiveVentYield(
+  state: SimState,
+  em: ExpansionCardModifiers,
+): boolean {
+  return (
+    shouldBulwarkYieldToManualVentBarrier(state) ||
+    shouldBulwarkYieldToEmberDetonator(state, em)
+  );
+}
+
 function stepBulwarkActiveVent(
   state: SimState,
   em: ExpansionCardModifiers,
@@ -6143,6 +6227,9 @@ function stepBulwarkActiveVent(
   em.bulwarkActiveVentTicks = nextTicks;
 
   if (nextTicks >= delayTicks) {
+    if (shouldBulwarkActiveVentYield(state, em)) {
+      return;
+    }
     executeKineticBulwarkSlam(
       state,
       em,
