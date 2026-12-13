@@ -21180,7 +21180,12 @@ function stepAshersAndBreaches(
             const attackBlockedByAegis = attackResult.blockedByAegis;
             const attackEmittedHitEvent = attackResult.emittedHitEvent;
             const attackUnspentHeatRefund = attackResult.unspentHeatRefund;
-            if (!attackBlockedByAegis && scaledVolatileDmg > 0 && state.hp > 0) {
+            if (
+              !attackBlockedByAegis &&
+              !isBulkheadInvulnerableExpansion(state) &&
+              scaledVolatileDmg > 0 &&
+              state.hp > 0
+            ) {
               const volEvStart = events.length;
               const volResult = resolveEnemyAttackOnTurret(
                 state,
@@ -21194,18 +21199,20 @@ function stepAshersAndBreaches(
               if (volResult.unspentHeatRefund > 0) {
                 pendingHeatRefundRemainderScratch += volResult.unspentHeatRefund;
               }
-              events.push({
-                type: 'volatile_ashfall_blast',
-                tick: state.tick,
-                targetId: asher.id,
-                x: asher.x,
-                y: asher.y,
-                radiusPx: getVolatileAshfallBlastRadiusPxExpansion(state),
-                damage: scaledVolatileDmg,
-                hitCount: 0,
-                hitTurret: true,
-                eventSpan: events.length - volEvStart,
-              });
+              if (!volResult.blockedByAegis) {
+                events.push({
+                  type: 'volatile_ashfall_blast',
+                  tick: state.tick,
+                  targetId: asher.id,
+                  x: asher.x,
+                  y: asher.y,
+                  radiusPx: getVolatileAshfallBlastRadiusPxExpansion(state),
+                  damage: scaledVolatileDmg,
+                  hitCount: 0,
+                  hitTurret: true,
+                  eventSpan: events.length - volEvStart,
+                });
+              }
             }
             let refreshedEarlier = false;
             for (let eIdx = evLenBeforeAttack; eIdx < events.length; eIdx += 1) {
