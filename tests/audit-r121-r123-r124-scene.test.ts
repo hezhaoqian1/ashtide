@@ -809,7 +809,7 @@ describe('[R121-1 · P1] spawnBlastBand 340ms single-bright-curtain interlock (i
 // ---------------------------------------------------------------------------
 
 describe('[R121-5 · P2] resolveActiveTurretBarrelLength matches getTurretMuzzleTipAxial for rapid_stream & returning_blade', () => {
-  it('returns 38.8 for rapid_stream/default and 38.5 for returning_blade while preserving all 4 other deliveries', async () => {
+  it('returns 38.8 for rapid_stream/default and 40.2 for returning_blade while preserving all 4 other deliveries', async () => {
     const mod = await importSceneModule();
     const fakeScene = Object.create(mod.AshtideScene.prototype) as unknown as {
       sim: { turret: { spec: { delivery?: TurretDelivery } } };
@@ -819,7 +819,7 @@ describe('[R121-5 · P2] resolveActiveTurretBarrelLength matches getTurretMuzzle
     const cases: readonly { readonly delivery: TurretDelivery | undefined; readonly expected: number }[] = [
       { delivery: 'rapid_stream', expected: 38.8 },
       { delivery: undefined, expected: 38.8 },
-      { delivery: 'returning_blade', expected: 38.5 },
+      { delivery: 'returning_blade', expected: 40.2 },
       { delivery: 'breach_scatter', expected: 37.6 },
       { delivery: 'delayed_mortar', expected: 36.7 },
       { delivery: 'pierce_slug', expected: 41 },
@@ -834,10 +834,10 @@ describe('[R121-5 · P2] resolveActiveTurretBarrelLength matches getTurretMuzzle
       ).toBeCloseTo(tc.expected, 4);
     }
     expect(getTurretMuzzleTipAxial('rapid_stream', 0)).toBeCloseTo(38.8, 4);
-    expect(getTurretMuzzleTipAxial('returning_blade', 0)).toBeCloseTo(38.5, 4);
+    expect(getTurretMuzzleTipAxial('returning_blade', 0)).toBeCloseTo(40.2, 4);
   });
 
-  it('feeds 38.8 (rapid_stream) and 38.5 (returning_blade) into overheatRecoveryFx on overheat exit while keeping rapid_stream unlock ring at TURRET_MUZZLE_LENGTH', async () => {
+  it('feeds 38.8 (rapid_stream) and 40.2 (returning_blade) into overheatRecoveryFx on overheat exit while keeping rapid_stream unlock ring at TURRET_MUZZLE_LENGTH', async () => {
     const { scene, cleanup } = await createInitializedScene();
     try {
       const sim = scene['sim'] as SimState;
@@ -868,7 +868,7 @@ describe('[R121-5 · P2] resolveActiveTurretBarrelLength matches getTurretMuzzle
       turretMutable.aimAngle = -Math.PI / 2;
       overheatRecoveryFx.clear();
       consumeSimEvents.call(scene, [{ type: 'overheat', tick: 60, entered: false } as SimEvent]);
-      expect(overheatRecoveryFx.getSnapshot()?.barrelLength).toBeCloseTo(38.5, 4);
+      expect(overheatRecoveryFx.getSnapshot()?.barrelLength).toBeCloseTo(40.2, 4);
     } finally {
       cleanup();
     }
