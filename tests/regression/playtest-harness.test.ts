@@ -36924,7 +36924,7 @@ describe('Playtest Harness Regression Suite', () => {
           thermalSinkDeployThresholdRatio: badVal,
           volatileAshfallSafeDistRoadUnits: badVal,
         });
-        expect(sanitized.CARD_CONSTANTS.kilnDraftForcedHeatPerSec, `kilnDraft(${badVal})`).toBeCloseTo(6.0, 6);
+        expect(sanitized.CARD_CONSTANTS.kilnDraftForcedHeatPerSec, `kilnDraft(${badVal})`).toBeCloseTo(3.5, 6);
         expect(sanitized.CARD_CONSTANTS.thermalShieldPassiveCoolMult, `thermalShield(${badVal})`).toBeCloseTo(0.82, 6);
         expect(sanitized.CARD_CONSTANTS.slagPlateShieldedCoolMult, `slagPlate(${badVal})`).toBeCloseTo(1.06, 6);
         expect(sanitized.CARD_CONSTANTS.thermalSinkDeployThresholdRatio, `thermalSink(${badVal})`).toBeCloseTo(0.72, 6);

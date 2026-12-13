@@ -738,7 +738,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.kilnDraftForcedHeatPerSec) &&
     cardConstants.kilnDraftForcedHeatPerSec >= 0
       ? Math.min(100, cardConstants.kilnDraftForcedHeatPerSec)
-      : 6.0;
+      : 3.5;
   const THERMAL_SHIELD_PASSIVE_COOL_MULT =
     typeof cardConstants?.thermalShieldPassiveCoolMult === 'number' &&
     Number.isFinite(cardConstants.thermalShieldPassiveCoolMult) &&
@@ -892,9 +892,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       'survival-kinetic-bulwark-slam',
       'survival-slag-plate-converter',
       'survival-thermal-shield-capacitor',
+      'tide-kiln-draft-bellows',
       'tide-split-harvest',
     ],
     'tide-armor-salvage-bounty': ['ballistics-casing-bypass'],
+    'tide-kiln-draft-bellows': ['survival-weld-drone-bay'],
     'tide-narrow-choke': [
       'ballistics-trifurcate-prism',
       'tide-rail-corridor-protocol',
@@ -3487,7 +3489,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ): BotThrottleDecision {
     const turret = snapshot.turret;
     if (!turret || !Number.isFinite(turret.maxHeat) || !(turret.maxHeat > 0)) {
-      controller.lastHeatRatio = -1;
+      if (turret) {
+        controller.lastHeatRatio = -1;
+      }
       controller.lastLiveVentBarrierHp = -1;
       controller.hadBreachfangP3LungePrevTick = false;
       return { action: 'none', holdFire: false, safeCeiling: 0.89 };
