@@ -957,14 +957,14 @@ describe('[M2-2] Canvas2D Breach-Strip Parity & Telegraph Readability Hardening'
       expect(st.points[1]![0]).toBe(450);
     }
 
-    // defenseLineY at TOP_ENGAGE_Y (74) clips top of glow & strips at >= 74 (never enters top HUD)
+    // defenseLineY at TOP_ENGAGE_Y (74) switches Canvas2D to exact clipped fillRects (3 rects, 0 strokePath, never bleeds above y=74)
     mutableWorld.roadLeft = ROAD_LEFT;
     mutableWorld.roadRight = ROAD_RIGHT;
     mutableWorld.defenseLineY = TOP_ENGAGE_Y;
     c2dFx.clear();
     s.renderWorld(1);
-    expect(getBreachRects().length).toBe(1);
-    expect(c2dFx.strokePathCalls).toBe(2);
+    expect(getBreachRects().length).toBe(3);
+    expect(c2dFx.strokePathCalls).toBe(0);
     for (const r of getBreachRects()) {
       expect(r.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y);
       expect(r.y + r.h).toBeLessThanOrEqual(DEFENSE_LINE_Y);
