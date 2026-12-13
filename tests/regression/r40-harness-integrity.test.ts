@@ -32886,6 +32886,318 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
   });
+
+  describe('[R88-2 / R136-4 / R136-5] validatePlaytestDocHonesty depth-aware segments, single/multi-cluster historical caveat parity, O(n log n) highVarFalsePattern, and bare simActiveP50 parity', () => {
+    const setupStatsWaveDocFixture = (prefix: string) => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), prefix));
+      const tmpScreensDir = join(tmpRoot, 'tools', 'playtest', 'screens');
+      const tmpDocDir = join(tmpRoot, 'docs');
+      const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+      const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+      const hash = '9bb4899';
+      const pngNames = [
+        `${hash}-ashrain-t15.png`,
+        `${hash}-ridgebreaker-t20.png`,
+        `${hash}-cinderlob-dumb-t11.png`,
+        `${hash}-cinderlob-t5-boss.png`,
+        `${hash}-stress200-horde.png`,
+        `${hash}-mobile-upgrade.png`,
+        `${hash}-mobile-t20-victory.png`,
+        `${hash}-ashlance-t15.png`,
+      ];
+      mkdirSync(tmpScreensDir, { recursive: true });
+      mkdirSync(tmpDocDir, { recursive: true });
+      for (let i = 0; i < pngNames.length; i += 1) {
+        writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+      }
+      const baseDoc = [
+        `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+        `> 12/12 全灰者（含 #10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}、#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}、#12 ${EXPANSION_ASHLING_BY_ID['kiln-ram']!.name}）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+        ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+      ].join('\n\n');
+      const baseDocWithLowSpread = `${baseDoc}\n\n> 3 轮压测 spreadRatio=5.7%。`;
+      const opts = { requireFullExpansionRoster: true, docDir: tmpDocDir } as const;
+      return { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts };
+    };
+
+    it('[R88-2 Problem A] rejects single-cluster table/prose & multi-cluster unparenthesized historical caveat laundering', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r88-2-a-');
+      try {
+        const badDocParas = [
+          '| 本次实测 | spreadRatio=22.0%（历史旧版高方差） |',
+          '本次实测 spreadRatio=22.0%（历史旧版高方差）。',
+          'A spreadRatio=5.0%，历史旧版高方差下 B spreadRatio=22.0%。',
+          '历史旧版高方差下本次实测 spreadRatio=22.0%。',
+          '本次实测 spreadRatio=22.0%，历史旧版高方差。',
+          '本次实测 spreadRatio=22.0% 较历史旧版（高方差）表现稳定。',
+          '本次实测 spreadRatio=22.0%（本轮稳定（历史旧版；须交错 A/B 复测））。',
+          '本次实测 spreadRatio=22.0%（数据稳定。更早旧版高方差',
+          '本轮实测（spreadRatio=22.0%（历史旧版高方差））。',
+          '本次实测 spreadRatio=22.0%（数据稳定；高方差波动）。',
+          '本轮实测（其他项高方差；spreadRatio=22.0%）。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 历史旧版高方差。',
+          '| 场景 | 本次实测 spreadRatio=22.0%（注 | 高方差波动 |',
+          '本次实测 spreadRatio=22.0%（注\n下文另一句提到高方差波动。',
+          // [R2 P1 #1] Single-cluster balanced-paren historical phrase & leading attached-paren skip bypasses (prose + table)
+          '本次实测 spreadRatio=22.0% 较（历史旧版）的高方差表现更稳。',
+          '本次实测 spreadRatio=22.0%（历史旧版）高方差。',
+          '（历史旧版）高方差下，本次实测 spreadRatio=22.0%。',
+          '| 本次实测 | spreadRatio=22.0% 较（历史旧版）的高方差表现更稳 |',
+          '| 本次实测 | spreadRatio=22.0%（历史旧版）高方差 |',
+          '| 本次实测 | （历史旧版）高方差下，本次实测 spreadRatio=22.0% |',
+          // [R2 P1 #2] Unclosed/unpaired parens & isSentenceStopChar [R84-2 R3-P1.3] bypasses
+          '本次实测 spreadRatio=22.0% 较历史旧版（高方差。',
+          '本次实测 spreadRatio=22.0% 较历史旧版）高方差。',
+          '本轮 spreadRatio=22.0%（历史旧版，高方差',
+          '本轮 spreadRatio=22.0%（更早旧版曾存在高方差；须交错 A/B 复测',
+          '本轮 spreadRatio=22.0%（。须交错 A/B 复测',
+          '本轮实测（spreadRatio=22.0% 更早旧版曾存在高方差；须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0% 较历史旧版（数据稳定。须交错 A/B 复测',
+          // [R2 P1 #3] Colon/em-dash/paren subject truncation (single + multi-cluster beforeAtom) & wrapped-continuation laundering
+          'A spreadRatio=5.0%，（历史旧版）高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，（历史旧版，n=3）高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，历史旧版（高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，历史旧版：高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，历史旧版——高方差下 B spreadRatio=22.0%。',
+          '本次实测 spreadRatio=22.0%，历史旧版：高方差。',
+          '本次实测 spreadRatio=22.0%，历史旧版——高方差。',
+          '历史旧版：高方差下，本次实测 spreadRatio=22.0%。',
+          '历史旧版——高方差下，本次实测 spreadRatio=22.0%。',
+          '本次实测 spreadRatio=22.0%（历史旧版（\n高方差波动）',
+          '本次实测 spreadRatio=22.0%，历史旧版：\n高方差波动。',
+          '本次实测 spreadRatio=22.0% 较历史旧版（\n高方差波动）',
+          '本次实测 spreadRatio=22.0%（历史旧版，\n高方差波动）',
+          // [R3 P1 #1] Single-cluster beforeText unclosed-paren subclause/sentence-stop bypasses (5 cases)
+          '（历史旧版，高方差下，本次实测 spreadRatio=22.0%）',
+          '（历史旧版、高方差下，本次实测 spreadRatio=22.0%）',
+          '（历史旧版。高方差下本次实测 spreadRatio=22.0%）',
+          '（历史旧版；高方差下本次实测 spreadRatio=22.0%）',
+          '较历史旧版（数据稳定。高方差下本次实测 spreadRatio=22.0%）',
+          // [R3 P1 #2] Multi-cluster beforeAtom forward paren-depth historical-subject bypasses (4 cases)
+          'A spreadRatio=5.0%，历史旧版（注，高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，历史旧版（注；高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，历史旧版（数据稳定。高方差下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，历史旧版（注，详情：高方差下 B spreadRatio=22.0%）',
+          // [R3 P1 #3a] Single-cluster afterText nextInner unclosed-paren truncation bypasses (2 cases)
+          '本次实测 spreadRatio=22.0%（数据稳定；须交错 A/B 复测（注；历史旧版',
+          '本次实测 spreadRatio=22.0%（数据稳定。须交错 A/B 复测（注。历史旧版',
+          // [R3 P1 #3b] Single-cluster newline wrapped-tail & prescriptive A/B unclosed-paren bypasses (6 cases + 2 extra edge cases)
+          '本次实测 spreadRatio=22.0%（数据稳定。注：\n高方差波动）。',
+          '本次实测 spreadRatio=22.0%（数据稳定；注，\n高方差波动）。',
+          '本次实测 spreadRatio=22.0%（历史旧版；\n须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0%（历史旧版\n须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0%（。\n须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0% 较历史旧版（数据稳定；\n须交错 A/B 复测）。',
+          '本轮实测（spreadRatio=22.0% 更早旧版曾存在高方差；\n须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0%（历史旧版\n。须交错 A/B 复测）。',
+          // [R3 P2 #4] Multi-cluster right-side same-subclause historical modifier bypasses (5 cases)
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差（历史旧版）。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差：历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差——历史旧版。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差）（历史旧版）。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0%（高方差）：历史旧版。',
+        ];
+        const missedParas: string[] = [];
+        for (const badDocPara of badDocParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badDocPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (res.ok || !res.errors.some((e) => e.includes('spreadRatio=22.0% > 15%'))) {
+            missedParas.push(`${badDocPara} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedParas,
+          `[R88-2 Problem A] must reject all historical/laundered caveats`,
+        ).toEqual([]);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R88-2 Problem B] preserves depth-aware nested-paren disclosures (table & prose), mixed historical+current caveats, and real docs/PLAYTEST.md', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r88-2-b-');
+      try {
+        const validDocParas = [
+          '| 本次实测 | spreadRatio=22.0%（注（详见 v1.0；n=3），属高方差波动） |',
+          '本次实测 spreadRatio=22.0%（注（详见 v1.0；n=3），属高方差波动）。',
+          '本次实测 spreadRatio=22.0%（注（详见 v1.0。n=3）；须交错 A/B 复测）。',
+          '本次实测 spreadRatio=22.0%（Note (see v1.0. n=3), 属高方差波动）。',
+          '本轮实测（spreadRatio=22.0%；须交错 A/B 复测）。',
+          '本轮实测（spreadRatio=22.0%（注（详见 v1.0；n=3），属高方差波动））。',
+          '较历史旧版 099c1c9（高方差），本次实测 spreadRatio=22.0% 本身仍属高方差波动，须交错 A/B 复测。',
+          '本次实测 spreadRatio=22.0%（注：较历史旧版 099c1c9 存在变动），本轮仍属高方差波动，须交错 A/B 复测。',
+          'A spreadRatio=5.0%，更早的 a61f4f8 存在 spreadRatio=36.0% 高方差告警，仅作趋势参考。',
+          '| *历史参考：`a61f4f8`（3 轮纯无截图中位，`spreadRatio=36.0%` 高方差告警）* | spreadRatio=8.0% |',
+          '本次实测 spreadRatio=22.0%（注：较历史旧版 099c1c9 存在变动），\n本轮仍属高方差波动。',
+          '本次实测 spreadRatio=22.0%（注：较历史旧版），\n须交错 A/B 复测。',
+          '本次实测 spreadRatio=22.0%（数据稳定；\n须交错 A/B 复测）。',
+          'A spreadRatio=5.0%（注：较历史旧版有变动），本轮：高方差波动下 B spreadRatio=22.0%。',
+          'A spreadRatio=5.0%，B spreadRatio=22.0% 高方差波动，较历史旧版 099c1c9 存在差异。',
+          '（A spreadRatio=5.0%，B spreadRatio=22.0% 高方差波动）较历史旧版存在差异。',
+        ];
+        const falsePositives: string[] = [];
+        for (const validDocPara of validDocParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validDocPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (!res.ok || res.errors.length > 0) {
+            falsePositives.push(`${validDocPara} => [${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          falsePositives,
+          `[R88-2 Problem B] must accept all valid nested/independent caveats`,
+        ).toEqual([]);
+
+        // Real repository docs/PLAYTEST.md MUST produce zero false positives
+        const projectRoot = getProjectRoot();
+        const realPlaytestDoc = readFileSync(join(projectRoot, 'docs', 'PLAYTEST.md'), 'utf8');
+        const realScreensDir = join(projectRoot, 'tools', 'playtest', 'screens');
+        const realRes = validatePlaytestDocHonesty(realPlaytestDoc, realScreensDir, {
+          requireFullExpansionRoster: true,
+          exactCardTotal: 40,
+          enforceMethodologyConsistency: false,
+        });
+        expect(realRes.errors, '[R88-2] real docs/PLAYTEST.md must have zero false positives').toEqual(
+          [],
+        );
+        expect(realRes.ok).toBe(true);
+        expect(realRes.maxCitedSpreadPct).toBeCloseTo(36.0, 2);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R136-4] keeps highVarFalsePattern clause boundary scoping exact and scales O(n log n) on large multi-hit paragraphs', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupStatsWaveDocFixture('ashtide-r136-4-');
+      try {
+        // Warm up JIT and OS file cache for the 8 synthetic PNGs before timing
+        const warmupRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n批次0 spreadRatio=5.7% highVarianceWarning=false；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(warmupRes.errors).toEqual([]);
+        expect(warmupRes.ok).toBe(true);
+
+        // 1. Large paragraph with 6000 highVarianceWarning=false clauses MUST stay under 500ms (quadratic scan exceeds 1700ms+)
+        const clauseCount = 6000;
+        const validClauses = Array.from(
+          { length: clauseCount },
+          (_, idx) => `批次${idx} spreadRatio=5.7% highVarianceWarning=false`,
+        );
+        const largeValidPara = `${validClauses.join('；')}；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`;
+        const t0 = performance.now();
+        const largeValidRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n${largeValidPara}`,
+          tmpScreensDir,
+          opts,
+        );
+        const elapsedMs = performance.now() - t0;
+        expect(largeValidRes.errors).toEqual([]);
+        expect(largeValidRes.ok).toBe(true);
+        expect(elapsedMs, `[R136-4] ${clauseCount}-clause paragraph took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(
+          500,
+        );
+
+        // 2. Exact boundary isolation inside large paragraph: single forged middle clause MUST be caught without leaking adjacent valid clauses
+        const forgedClauses = [...validClauses];
+        forgedClauses[3000] = '批次3000 (spreadRatio=5.7%)(highVarianceWarning=false)';
+        const largeForgedPara = `${forgedClauses.join('；')}；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`;
+        const largeForgedRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n${largeForgedPara}`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(largeForgedRes.ok).toBe(false);
+        expect(
+          largeForgedRes.errors.filter((e) => e.includes('declare "highVarianceWarning=false"')),
+        ).toHaveLength(1);
+
+        // 3. Exact boundary controls: touching parens, distant pairing, and dotted bogus prefix inside clause
+        const validTouchingParenRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n(spreadRatio=5.7% highVarianceWarning=false)；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(validTouchingParenRes.errors).toEqual([]);
+        expect(validTouchingParenRes.ok).toBe(true);
+
+        const separatedParenRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n(spreadRatio=5.7%)(highVarianceWarning=false)；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(separatedParenRes.ok).toBe(false);
+        expect(
+          separatedParenRes.errors.some((e) => e.includes('declare "highVarianceWarning=false"')),
+        ).toBe(true);
+
+        const dottedPrefixRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% foo.highVarianceWarning=false；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(dottedPrefixRes.ok).toBe(false);
+        expect(
+          dottedPrefixRes.errors.some((e) => e.includes('declare "foo.highVarianceWarning=false"')),
+        ).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R136-5] enforces simActiveP50SpreadRatio parity with simActiveSpreadRatio under bare highVarianceWarning=false', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupStatsWaveDocFixture('ashtide-r136-5-');
+      try {
+        // 1. Positive controls: standalone low simActiveP50SpreadRatio + bare highVarianceWarning=false matches simActiveSpreadRatio parity
+        for (const validLine of [
+          '本轮 simActiveP50SpreadRatio=6.0% highVarianceWarning=false；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+          '本轮 simActiveSpreadRatio=6.0% highVarianceWarning=false；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+          '本轮 spreadRatio=5.7% simActiveP50SpreadRatio=6.0% highVarianceWarning=false；尾部 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validLine}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `[R136-5] expected valid low simActiveP50 line to pass: ${validLine}`).toEqual(
+            [],
+          );
+          expect(res.ok).toBe(true);
+        }
+
+        // 2. Negative controls: high simActiveP50SpreadRatio (standalone or co-located with low simActive/spreadRatio) + bare highVarianceWarning=false MUST FAIL
+        for (const badLine of [
+          '本轮 simActiveP50SpreadRatio=22.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+          '本轮 simActiveSpreadRatio=22.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+          '本轮 simActiveP50SpreadRatio=6.0% simActiveSpreadRatio=22.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+          '本轮 simActiveSpreadRatio=6.0% simActiveP50SpreadRatio=22.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+          '本轮 simActiveP50SpreadRatio=6.0% p50SpreadRatio=22.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+          '本轮 spreadRatio=5.7% simActiveP50SpreadRatio=22.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${badLine}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `[R136-5] must reject high-variance bare warning: ${badLine}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes('declare "highVarianceWarning=false"')),
+            `[R136-5] expected declare "highVarianceWarning=false" error for: ${badLine}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {
