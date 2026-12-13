@@ -286,6 +286,22 @@ export const PHASER_SLIM_GRAPHICS_CANVAS_RENDERER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-graphics-canvas-renderer.cjs',
 );
+export const PHASER_SLIM_GAME_OBJECT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-game-object.cjs',
+);
+export const PHASER_SLIM_SIZE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-size.cjs',
+);
+export const PHASER_SLIM_TRANSFORM_MATRIX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-transform-matrix.cjs',
+);
+export const PHASER_SLIM_TRANSFORM = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-transform.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -566,6 +582,10 @@ export function createPhaserSlimInternalsPlugin(
   const slimGraphicsCanvasRenderer = resolveSlimTarget(
     'tools/release/phaser-slim-graphics-canvas-renderer.cjs',
   );
+  const slimGameObject = resolveSlimTarget('tools/release/phaser-slim-game-object.cjs');
+  const slimSize = resolveSlimTarget('tools/release/phaser-slim-size.cjs');
+  const slimTransformMatrix = resolveSlimTarget('tools/release/phaser-slim-transform-matrix.cjs');
+  const slimTransform = resolveSlimTarget('tools/release/phaser-slim-transform.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -639,6 +659,10 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/graphics/Graphics.js', slimGraphics],
     ['gameobjects/graphics/GraphicsWebGLRenderer.js', slimGraphicsWebGLRenderer],
     ['gameobjects/graphics/GraphicsCanvasRenderer.js', slimGraphicsCanvasRenderer],
+    ['gameobjects/GameObject.js', slimGameObject],
+    ['structs/Size.js', slimSize],
+    ['gameobjects/components/TransformMatrix.js', slimTransformMatrix],
+    ['gameobjects/components/Transform.js', slimTransform],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
@@ -767,9 +791,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4K-3 (~277 kB / 270.8 KiB, -76.7% vs stock, WebGLRenderer/WebGLPipeline + CanvasRenderer + Text/TextStyle + Config + KeyboardPlugin + 10 event barrels; 0 idle WebGL FBOs) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~277 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~640 kB),
-      // game-render (~749 kB), game-ui (~133 kB), and index (~966 kB) keep every chunk well below
+      // Slim Phaser Round-4K-4D (~264 kB / 257.7 KiB, -77.9% vs stock, 0 boot FBOs, 1 cold-boot WebGL shader, pruned GameObject/Size/TransformMatrix/Transform/Graphics/Earcut/Frame/Texture/WebGLShader/Device/Text/Renderers/Event barrels) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~264 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~641 kB),
+      // game-render (~755 kB), game-ui (~133 kB), and index (~972 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {

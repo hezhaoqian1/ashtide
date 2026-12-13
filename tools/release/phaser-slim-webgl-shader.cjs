@@ -154,6 +154,11 @@ var WebGLShader = new Class({
         var attributes = this.attributes;
         var program = this.program;
 
+        if (!program || !gl || !renderer || !attributes)
+        {
+            return this;
+        }
+
         for (var i = 0; i < attributes.length; i++)
         {
             var element = attributes[i];
@@ -173,7 +178,7 @@ var WebGLShader = new Class({
 
                 var attribLocation = renderer.createAttribLocation(program, element.name);
 
-                if (attribLocation.webGLAttribLocation >= 0)
+                if (attribLocation && attribLocation.webGLAttribLocation >= 0)
                 {
                     gl.enableVertexAttribArray(attribLocation.webGLAttribLocation);
                     gl.vertexAttribPointer(attribLocation.webGLAttribLocation, size, type, normalized, vertexSize, offset);
@@ -183,7 +188,10 @@ var WebGLShader = new Class({
                 }
                 else
                 {
-                    renderer.deleteAttribLocation(attribLocation);
+                    if (attribLocation)
+                    {
+                        renderer.deleteAttribLocation(attribLocation);
+                    }
 
                     element.enabled = false;
                     element.location = -1;
@@ -217,6 +225,11 @@ var WebGLShader = new Class({
         {
             uniforms = {};
             this.uniforms = uniforms;
+        }
+
+        if (!program || !program.webGLProgram || !gl || !renderer)
+        {
+            return this;
         }
 
         var totalUniforms = gl.getProgramParameter(program.webGLProgram, gl.ACTIVE_UNIFORMS);
@@ -279,6 +292,11 @@ var WebGLShader = new Class({
     {
         var gl = this.gl;
         var uniforms = this.uniforms;
+
+        if (!this.program || !this.renderer || !gl)
+        {
+            return;
+        }
 
         this.renderer.setProgram(this.program);
 
@@ -408,6 +426,12 @@ var WebGLShader = new Class({
 
         var renderer = this.renderer;
         var newProgram = renderer.createProgram(vertSrc, fragSrc);
+
+        if (!newProgram)
+        {
+            return this;
+        }
+
         var oldUniforms = this.uniforms;
         var oldProgram = this.program;
 

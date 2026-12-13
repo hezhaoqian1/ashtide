@@ -20703,9 +20703,9 @@ export class AshtideScene extends Phaser.Scene {
       case 'pierce_slug':
         return 41;
       case 'breach_scatter':
-        return 30;
+        return 37.6;
       case 'delayed_mortar':
-        return 28;
+        return 36.7;
       case 'returning_blade':
       case 'rapid_stream':
       default:

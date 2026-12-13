@@ -54,6 +54,8 @@ import {
 } from '../../tools/playtest/index.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
+  PLAYTEST_MOBILE_PLATFORM,
+  PLAYTEST_MOBILE_USER_AGENT,
   buildDeterminismVerificationReport,
   buildDeviceEmulationCommands,
   buildPerfByTide,
@@ -1284,6 +1286,7 @@ function makeSampleRunReport(overrides?: {
       webglRenderer: 'ANGLE',
       crossOriginIsolated: true,
       timerResolutionMs: 0.005,
+      reducedMotion: false,
       nodeVersion: 'v26.13.1',
       platform: 'win32',
       ...envRest,
@@ -11192,8 +11195,21 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           params: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true },
         },
         {
+          method: 'Emulation.setEmulatedMedia',
+          params: {
+            features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+          },
+        },
+        {
           method: 'Emulation.setTouchEmulationEnabled',
           params: { enabled: true, maxTouchPoints: 5 },
+        },
+        {
+          method: 'Emulation.setUserAgentOverride',
+          params: {
+            userAgent: PLAYTEST_MOBILE_USER_AGENT,
+            platform: PLAYTEST_MOBILE_PLATFORM,
+          },
         },
       ]);
       const desktopCmds = buildDeviceEmulationCommands({ width: 390, height: 844 }, 3, false);
@@ -11201,6 +11217,12 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         {
           method: 'Emulation.setDeviceMetricsOverride',
           params: { width: 390, height: 844, deviceScaleFactor: 3, mobile: false },
+        },
+        {
+          method: 'Emulation.setEmulatedMedia',
+          params: {
+            features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+          },
         },
       ]);
 
@@ -32517,6 +32539,351 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       );
       expect(validCinder.verified).toBe(true);
       expect(validCinder.turret).toBe('cinderlob');
+    });
+  });
+
+  describe('[R87-4 / R88-1] CDP prefers-reduced-motion pinning, --mobile Android UA override, and environment.{reducedMotion,mobileUserAgent} provenance/comparability gates', () => {
+    const withEnvPatch = (
+      report: PlaytestRunReport,
+      patch: Readonly<Record<string, unknown>>,
+      omitKeys: readonly string[] = [],
+    ): PlaytestRunReport => {
+      const envCopy: Record<string, unknown> = {
+        ...(report.environment as unknown as Record<string, unknown>),
+        ...patch,
+      };
+      for (const key of omitKeys) {
+        delete envCopy[key];
+      }
+      return {
+        ...report,
+        environment: envCopy as unknown as PlaytestRunReport['environment'],
+      };
+    };
+
+    const makePairRun = (
+      policy: 'dumb' | 'tactical',
+      mobile: boolean,
+      envPatch: Readonly<Record<string, unknown>> = {},
+      omitKeys: readonly string[] = [],
+    ): PlaytestRunReport => {
+      const base = makeSampleRunReport({
+        mode: 'normal',
+        policy,
+        gameplay:
+          policy === 'dumb'
+            ? {
+                outcome: 'defeat',
+                turretId: 'ashrain',
+                simTurretId: 'ashrain',
+                selectedTurretConfirmed: 'ashrain',
+                finalHp: 0,
+                finalTide: 7,
+                kills: 400,
+                overheatCount: 4,
+                combatFrames: 1000,
+                throttleTierFrames: [0, 1000, 0, 0],
+              }
+            : {
+                outcome: 'victory',
+                turretId: 'ashrain',
+                simTurretId: 'ashrain',
+                selectedTurretConfirmed: 'ashrain',
+                finalHp: 90,
+                finalTide: 20,
+                kills: 2300,
+                overheatCount: 0,
+                combatFrames: 1000,
+                throttleTierFrames: [300, 400, 300, 0],
+              },
+        environment: {
+          policy,
+          policyVersion: policy === 'dumb' ? 'dumb-v1' : 'tactical-v2',
+          viewport: mobile
+            ? {
+                width: 390,
+                height: 844,
+                dpr: 3,
+                mobile: true,
+                backingWidth: 1170,
+                backingHeight: 2080,
+                textResolution: 3,
+              }
+            : {
+                width: 1280,
+                height: 720,
+                dpr: 1,
+                mobile: false,
+                backingWidth: 405,
+                backingHeight: 720,
+                textResolution: 2,
+              },
+        },
+      });
+      return withEnvPatch(base, envPatch, omitKeys);
+    };
+
+    it('[R87-4] pins Emulation.setEmulatedMedia(prefers-reduced-motion: no-preference), validates environment.reducedMotion across all gates, blocks prototype pollution, and warns only when reducedMotion===true in formatRunSummary', () => {
+      // 1. CDP commands pin prefers-reduced-motion: no-preference on BOTH desktop and mobile
+      const desktopCmds = buildDeviceEmulationCommands({ width: 1280, height: 720 }, 1, false);
+      const mobileCmds = buildDeviceEmulationCommands({ width: 390, height: 844 }, 3, true);
+      const expectedMediaCmd = {
+        method: 'Emulation.setEmulatedMedia',
+        params: {
+          features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+        },
+      };
+      expect(desktopCmds).toContainEqual(expectedMediaCmd);
+      expect(mobileCmds).toContainEqual(expectedMediaCmd);
+
+      // 2. Positive controls: false vs false, true vs true, and legacy omitted vs omitted pass all gates
+      const tactFalse = makePairRun('tactical', false, { reducedMotion: false });
+      const tactTrue = makePairRun('tactical', false, { reducedMotion: true });
+      const tactOmitted = makePairRun('tactical', false, {}, ['reducedMotion']);
+      const dumbFalse = makePairRun('dumb', false, { reducedMotion: false });
+      const dumbTrue = makePairRun('dumb', false, { reducedMotion: true });
+      const dumbOmitted = makePairRun('dumb', false, {}, ['reducedMotion']);
+
+      for (const okRep of [tactFalse, tactTrue, tactOmitted]) {
+        expect(validateCoreSingleRunProvenance(okRep, 'OkRM')).toEqual([]);
+        expect(validateRunProvenance(okRep, 'OkRM')).toEqual([]);
+        expect(validateRunReport('OkRM', okRep).ok).toBe(true);
+      }
+      expect(evaluateComparableMultiRunSpread([tactFalse, tactFalse]).comparable).toBe(true);
+      expect(evaluateComparableMultiRunSpread([tactTrue, tactTrue]).comparable).toBe(true);
+      expect(evaluateComparableMultiRunSpread([tactOmitted, tactOmitted]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(dumbFalse, tactFalse).passed).toBe(true);
+      expect(evaluatePolicyPairGate(dumbTrue, tactTrue).passed).toBe(true);
+      expect(evaluatePolicyPairGate(dumbOmitted, tactOmitted).passed).toBe(true);
+      expect(compareDeterminism(tactFalse, tactFalse)).toEqual([]);
+      expect(compareDeterminism(tactTrue, tactTrue)).toEqual([]);
+      expect(compareDeterminism(tactOmitted, tactOmitted)).toEqual([]);
+
+      // 3. Cross-run mismatches (true vs false AND present vs omitted) MUST fail closed across all 3 gates
+      const mismatchPairs: ReadonlyArray<readonly [string, PlaytestRunReport, PlaytestRunReport, PlaytestRunReport]> = [
+        ['true-vs-false', tactTrue, tactFalse, dumbTrue],
+        ['false-vs-true', tactFalse, tactTrue, dumbFalse],
+        ['false-vs-omitted', tactFalse, tactOmitted, dumbFalse],
+        ['omitted-vs-false', tactOmitted, tactFalse, dumbOmitted],
+        ['true-vs-omitted', tactTrue, tactOmitted, dumbTrue],
+      ];
+      for (const [label, repA, repB, dumbA] of mismatchPairs) {
+        const spread = evaluateComparableMultiRunSpread([repA, repB]);
+        expect(spread.comparable, `[R87-4] spread ${label} must fail`).toBe(false);
+        expect(
+          spread.issues.some((i) => i.includes('reducedMotion')),
+          `[R87-4] spread ${label} must cite reducedMotion`,
+        ).toBe(true);
+
+        const pair = evaluatePolicyPairGate(dumbA, repB);
+        expect(pair.passed, `[R87-4] pair ${label} must fail`).toBe(false);
+        expect(
+          pair.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('reducedMotion')),
+          `[R87-4] pair ${label} must cite reducedMotion`,
+        ).toBe(true);
+
+        const det = compareDeterminism(repA, repB);
+        expect(
+          det.some((m) => m.field === 'environment.reducedMotion'),
+          `[R87-4] compareDeterminism ${label} must flag environment.reducedMotion`,
+        ).toBe(true);
+      }
+
+      // 4. Non-boolean own reducedMotion MUST fail closed (single AND paired!) across all gates
+      for (const badVal of ['false', 'true', 0, 1, null, undefined, {}, []]) {
+        const badRep = makePairRun('tactical', false, { reducedMotion: badVal });
+        expect(
+          validateCoreSingleRunProvenance(badRep, 'BadRM').some((e) => e.includes('reducedMotion')),
+          `[R87-4] core provenance must reject reducedMotion=${String(badVal)}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(badRep, 'BadRM').some((e) => e.includes('reducedMotion')),
+          `[R87-4] provenance must reject reducedMotion=${String(badVal)}`,
+        ).toBe(true);
+        expect(validateRunReport('BadRM', badRep).ok).toBe(false);
+        expect(evaluateComparableMultiRunSpread([badRep, badRep]).comparable).toBe(false);
+        expect(evaluatePolicyPairGate(dumbFalse, badRep).passed).toBe(false);
+        expect(
+          compareDeterminism(badRep, badRep).some((m) => m.field === 'environment.reducedMotion'),
+          `[R87-4] compareDeterminism paired invalid reducedMotion=${String(badVal)} must fail`,
+        ).toBe(true);
+      }
+
+      // 5. Prototype pollution on Object.prototype.reducedMotion MUST NOT bypass missing own property or trigger false CLI warnings
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        objProto['reducedMotion'] = false;
+        expect(evaluateComparableMultiRunSpread([tactFalse, tactOmitted]).comparable).toBe(false);
+        expect(evaluatePolicyPairGate(dumbFalse, tactOmitted).passed).toBe(false);
+        expect(
+          compareDeterminism(tactFalse, tactOmitted).some((m) => m.field === 'environment.reducedMotion'),
+        ).toBe(true);
+
+        objProto['reducedMotion'] = true;
+        expect(formatRunSummary('ProtoPolluted', tactOmitted)).not.toContain('reducedMotion=true');
+      } finally {
+        delete objProto['reducedMotion'];
+      }
+
+      // 6. formatRunSummary surfaces WARN(reducedMotion=true) ONLY when own reducedMotion === true
+      expect(formatRunSummary('ReducedOn', tactTrue)).toContain('WARN(reducedMotion=true)');
+      expect(formatRunSummary('ReducedOff', tactFalse)).not.toContain('reducedMotion');
+      expect(formatRunSummary('ReducedOmitted', tactOmitted)).not.toContain('reducedMotion');
+    });
+
+    it('[R88-1] emits mobile Emulation.setUserAgentOverride (never on desktop) and enforces environment.mobileUserAgent domain, viewport.mobile coupling, and cross-run parity', () => {
+      const sampleAndroidUa = PLAYTEST_MOBILE_USER_AGENT;
+      const altIphoneUa =
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+      // 1. CDP command checks
+      const mobileCmds = buildDeviceEmulationCommands({ width: 390, height: 844 }, 3, true);
+      expect(mobileCmds).toContainEqual({
+        method: 'Emulation.setUserAgentOverride',
+        params: {
+          userAgent: PLAYTEST_MOBILE_USER_AGENT,
+          platform: PLAYTEST_MOBILE_PLATFORM,
+        },
+      });
+      const desktopCmds = buildDeviceEmulationCommands({ width: 1280, height: 720 }, 1, false);
+      expect(
+        desktopCmds.some((cmd) => cmd.method === 'Emulation.setUserAgentOverride'),
+      ).toBe(false);
+
+      // 2. Positive controls: desktop null/omitted and mobile valid Android/iPhone UA/omitted
+      const deskNull = makePairRun('tactical', false, { reducedMotion: false, mobileUserAgent: null });
+      const deskNullDumb = makePairRun('dumb', false, { reducedMotion: false, mobileUserAgent: null });
+      const deskOmitted = makePairRun('tactical', false, { reducedMotion: false }, ['mobileUserAgent']);
+      const mobAndroid = makePairRun('tactical', true, {
+        reducedMotion: false,
+        mobileUserAgent: sampleAndroidUa,
+      });
+      const mobAndroidDumb = makePairRun('dumb', true, {
+        reducedMotion: false,
+        mobileUserAgent: sampleAndroidUa,
+      });
+      const mobIphone = makePairRun('tactical', true, {
+        reducedMotion: false,
+        mobileUserAgent: altIphoneUa,
+      });
+      const mobOmitted = makePairRun('tactical', true, { reducedMotion: false }, ['mobileUserAgent']);
+      const mobOmittedDumb = makePairRun('dumb', true, { reducedMotion: false }, ['mobileUserAgent']);
+
+      for (const okRep of [deskNull, deskOmitted, mobAndroid, mobIphone, mobOmitted]) {
+        expect(validateCoreSingleRunProvenance(okRep, 'OkUA')).toEqual([]);
+        expect(validateRunProvenance(okRep, 'OkUA')).toEqual([]);
+        expect(validateRunReport('OkUA', okRep).ok).toBe(true);
+      }
+      expect(evaluateComparableMultiRunSpread([deskNull, deskNull]).comparable).toBe(true);
+      expect(evaluateComparableMultiRunSpread([mobAndroid, mobAndroid]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(deskNullDumb, deskNull).passed).toBe(true);
+      expect(evaluatePolicyPairGate(mobAndroidDumb, mobAndroid).passed).toBe(true);
+      expect(evaluatePolicyPairGate(mobOmittedDumb, mobOmitted).passed).toBe(true);
+      expect(compareDeterminism(deskNull, deskNull)).toEqual([]);
+      expect(compareDeterminism(mobAndroid, mobAndroid)).toEqual([]);
+
+      // 3. Desktop with non-null mobileUserAgent MUST fail closed (single AND paired)
+      for (const badDeskUa of [sampleAndroidUa, '', '   ', undefined, 123, false, {}]) {
+        const badDesk = makePairRun('tactical', false, {
+          reducedMotion: false,
+          mobileUserAgent: badDeskUa,
+        });
+        expect(
+          validateCoreSingleRunProvenance(badDesk, 'BadDeskUA').some((e) => e.includes('mobileUserAgent')),
+          `[R88-1] desktop must reject mobileUserAgent=${String(badDeskUa)}`,
+        ).toBe(true);
+        expect(validateRunReport('BadDeskUA', badDesk).ok).toBe(false);
+        expect(evaluateComparableMultiRunSpread([badDesk, badDesk]).comparable).toBe(false);
+        expect(evaluatePolicyPairGate(deskNullDumb, badDesk).passed).toBe(false);
+        expect(
+          compareDeterminism(badDesk, badDesk).some((m) => m.field === 'environment.mobileUserAgent'),
+          `[R88-1] compareDeterminism paired invalid desktop mobileUserAgent=${String(badDeskUa)} must fail`,
+        ).toBe(true);
+      }
+
+      // 4. Mobile with null, empty, padded, non-string, or desktop/Phaser-desktop UAs MUST fail closed
+      const badMobileUas: readonly unknown[] = [
+        null,
+        undefined,
+        '',
+        '   ',
+        ` ${sampleAndroidUa}`,
+        `${sampleAndroidUa} `,
+        123,
+        true,
+        {},
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Android 14) Mobile',
+        'Mozilla/5.0 (X11; Linux x86_64) Mobile',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Mobile',
+      ];
+      for (const badMobUa of badMobileUas) {
+        const badMob = makePairRun('tactical', true, {
+          reducedMotion: false,
+          mobileUserAgent: badMobUa,
+        });
+        expect(
+          validateCoreSingleRunProvenance(badMob, 'BadMobUA').some((e) => e.includes('mobileUserAgent')),
+          `[R88-1] mobile must reject mobileUserAgent=${String(badMobUa)}`,
+        ).toBe(true);
+        expect(validateRunReport('BadMobUA', badMob).ok).toBe(false);
+        expect(evaluateComparableMultiRunSpread([badMob, badMob]).comparable).toBe(false);
+        expect(evaluatePolicyPairGate(mobAndroidDumb, badMob).passed).toBe(false);
+        expect(
+          compareDeterminism(badMob, badMob).some((m) => m.field === 'environment.mobileUserAgent'),
+          `[R88-1] compareDeterminism paired invalid mobileUserAgent=${String(badMobUa)} must fail`,
+        ).toBe(true);
+      }
+
+      // 5. Cross-run mobileUserAgent mismatches (Android vs iPhone, present vs omitted on desktop or mobile) MUST fail closed
+      const uaMismatchCases: ReadonlyArray<readonly [string, PlaytestRunReport, PlaytestRunReport, PlaytestRunReport]> = [
+        ['android-vs-iphone', mobAndroid, mobIphone, mobAndroidDumb],
+        ['mobile-present-vs-omitted', mobAndroid, mobOmitted, mobAndroidDumb],
+        ['desktop-null-vs-omitted', deskNull, deskOmitted, deskNullDumb],
+      ];
+      for (const [label, repA, repB, dumbA] of uaMismatchCases) {
+        const spread = evaluateComparableMultiRunSpread([repA, repB]);
+        expect(spread.comparable, `[R88-1] spread ${label} must fail`).toBe(false);
+        expect(
+          spread.issues.some((i) => i.includes('mobileUserAgent')),
+          `[R88-1] spread ${label} must cite mobileUserAgent`,
+        ).toBe(true);
+
+        const pair = evaluatePolicyPairGate(dumbA, repB);
+        expect(pair.passed, `[R88-1] pair ${label} must fail`).toBe(false);
+        expect(
+          pair.alarms.some((a) => a.code === 'pair_provenance_mismatch' && a.message.includes('mobileUserAgent')),
+          `[R88-1] pair ${label} must cite mobileUserAgent`,
+        ).toBe(true);
+
+        const det = compareDeterminism(repA, repB);
+        expect(
+          det.some((m) => m.field === 'environment.mobileUserAgent'),
+          `[R88-1] compareDeterminism ${label} must flag environment.mobileUserAgent`,
+        ).toBe(true);
+      }
+
+      // 6. Prototype pollution on Object.prototype.mobileUserAgent MUST NOT bypass missing own property
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        objProto['mobileUserAgent'] = sampleAndroidUa;
+        expect(evaluateComparableMultiRunSpread([mobAndroid, mobOmitted]).comparable).toBe(false);
+        expect(evaluatePolicyPairGate(mobAndroidDumb, mobOmitted).passed).toBe(false);
+        expect(
+          compareDeterminism(mobAndroid, mobOmitted).some((m) => m.field === 'environment.mobileUserAgent'),
+        ).toBe(true);
+
+        objProto['mobileUserAgent'] = null;
+        expect(evaluateComparableMultiRunSpread([deskNull, deskOmitted]).comparable).toBe(false);
+        expect(evaluatePolicyPairGate(deskNullDumb, deskOmitted).passed).toBe(false);
+        expect(
+          compareDeterminism(deskNull, deskOmitted).some((m) => m.field === 'environment.mobileUserAgent'),
+        ).toBe(true);
+      } finally {
+        delete objProto['mobileUserAgent'];
+      }
     });
   });
 });

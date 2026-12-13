@@ -110,16 +110,6 @@ var Text = new Class({
         this.frame = null;
         this.style = new TextStyle(this, style);
 
-        if (style && style.letterSpacing)
-        {
-            unsupportedSlimText('setLetterSpacing');
-        }
-
-        if (this.style.wordWrapWidth && !this.style.wordWrapCallback)
-        {
-            unsupportedSlimText(this.style.wordWrapUseAdvanced ? 'advancedWordWrap' : 'basicWordWrap');
-        }
-
         this.autoRound = true;
         this.splitRegExp = /(?:\r\n|\r|\n)/;
         this._text = undefined;

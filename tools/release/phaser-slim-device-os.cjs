@@ -37,7 +37,18 @@ var OS = {
 
 function init ()
 {
-    if (typeof importScripts === 'function' || typeof navigator === 'undefined')
+    if (typeof importScripts === 'function')
+    {
+        return OS;
+    }
+
+    if (typeof process !== 'undefined' && process.versions && process.versions.node)
+    {
+        OS.node = true;
+        OS.electron = !!process.versions.electron;
+    }
+
+    if (typeof navigator === 'undefined')
     {
         return OS;
     }
@@ -103,12 +114,6 @@ function init ()
     if (navigator.standalone)
     {
         OS.webApp = true;
-    }
-
-    if (typeof process !== 'undefined' && process.versions && process.versions.node)
-    {
-        OS.node = true;
-        OS.electron = !!process.versions.electron;
     }
 
     if (typeof window !== 'undefined')

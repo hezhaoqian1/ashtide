@@ -111,6 +111,10 @@ import {
   PHASER_SLIM_GRAPHICS,
   PHASER_SLIM_GRAPHICS_CANVAS_RENDERER,
   PHASER_SLIM_GRAPHICS_WEBGL_RENDERER,
+  PHASER_SLIM_GAME_OBJECT,
+  PHASER_SLIM_SIZE,
+  PHASER_SLIM_TRANSFORM,
+  PHASER_SLIM_TRANSFORM_MATRIX,
   PHASER_SLIM_TEXTURE,
   PHASER_SLIM_WEBGL_PIPELINE,
   PHASER_SLIM_WEBGL_RENDERER,
@@ -569,6 +573,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_TEXT)).toBe(true);
     expect(existsSync(PHASER_SLIM_TEXT_STYLE)).toBe(true);
     expect(existsSync(PHASER_SLIM_CANVAS_RENDERER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GAME_OBJECT)).toBe(true);
+    expect(existsSync(PHASER_SLIM_SIZE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_TRANSFORM_MATRIX)).toBe(true);
+    expect(existsSync(PHASER_SLIM_TRANSFORM)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -1269,6 +1277,25 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('phaser/src/input/Pointer.js', undefined),
     ).toBe(expectSlimTarget('tools/release/phaser-slim-pointer.cjs'));
+    // Round-4K-4D intercepts (GameObject, Structs.Size, TransformMatrix, Transform)
+    expect(
+      await invokeResolve('../GameObject', 'D:/repo/node_modules/phaser/src/gameobjects/image/Image.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-game-object.cjs'));
+    expect(
+      await invokeResolve('phaser/src/gameobjects/GameObject.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-game-object.cjs'));
+    expect(
+      await invokeResolve('../structs/Size', 'D:/repo/node_modules/phaser/src/scale/ScaleManager.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-size.cjs'));
+    expect(
+      await invokeResolve('phaser/src/structs/Size.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-size.cjs'));
+    expect(
+      await invokeResolve('./components/TransformMatrix', 'D:/repo/node_modules/phaser/src/gameobjects/GetCalcMatrix.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-transform-matrix.cjs'));
+    expect(
+      await invokeResolve('phaser/src/gameobjects/components/Transform.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-transform.cjs'));
     expect(
       await invokeResolve('D:/repo/node_modules/phaser/src/core/Game.js', undefined),
     ).toBeNull();
@@ -1333,7 +1360,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       return Ctor;
     }
     class MockCustomMap {
-      entries: Record<string, unknown> = {};
+      entries: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       constructor(initial?: Array<[string, unknown]>) {
         if (initial) {
           for (const [k, v] of initial) this.entries[k] = v;
@@ -1343,7 +1370,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         return Object.prototype.hasOwnProperty.call(this.entries, k);
       }
       get(k: string) {
-        return this.entries[k];
+        return this.has(k) ? this.entries[k] : undefined;
       }
       set(k: string, v: unknown) {
         this.entries[k] = v;
@@ -1360,7 +1387,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         for (const [k, v] of Object.entries(this.entries)) cb(k, v);
       }
       clear() {
-        this.entries = {};
+        this.entries = Object.create(null) as Record<string, unknown>;
       }
     }
     const pipelineConst = {
@@ -1426,6 +1453,20 @@ describe('vite.config.ts build hardening & determinism', () => {
         }
       };
 
+    const realPmClassSource = readFileSync(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'), 'utf8');
+    const realPmClassMod = { exports: {} as unknown };
+    (
+      runInContext(
+        `(function(require, module, exports) { ${realPmClassSource}\n })`,
+        createContext({ console, Object, Error, Boolean }),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(
+      (id: string) => {
+        throw new Error(`Unexpected Class.js require: ${id}`);
+      },
+      realPmClassMod,
+      realPmClassMod.exports,
+    );
     const pmModule = { exports: {} as unknown };
     (
       runInContext(
@@ -1437,7 +1478,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         pmRequires.push(id);
         if (id === './phaser-slim-map.cjs') return MockCustomMap;
         expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
-        if (id.endsWith('/utils/Class.js')) return makeSimpleClass;
+        if (id.endsWith('/utils/Class.js')) return realPmClassMod.exports;
         if (id.endsWith('/pipelines/const.js')) return pipelineConst;
         if (id.endsWith('/device/index.js')) return deviceState;
         if (id.endsWith('/MultiPipeline.js')) return makeMockPipelineClass('multi', false);
@@ -1493,14 +1534,17 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(pm.UTILITY_PIPELINE).toBeNull();
     expect(pm.FX_PIPELINE).toBeNull();
     expect(pm.BITMAPMASK_PIPELINE).toBeNull();
-    // Round-4K-4A: cold boot on desktop instantiates ONLY MultiPipeline (3 -> 1 WebGL shader compiles/links);
-    // SinglePipeline is dropped and MobilePipeline stays lazy until explicitly requested!
+    // Round-4K-4A + [Audit R124 #1]: cold boot on desktop boots ONLY MultiPipeline (3 -> 1 shaders),
+    // while has('MobilePipeline') & lazy MOBILE_PIPELINE getter remain 100% coherent with get('MobilePipeline')!
+    const pmBootedMap = pm.pipelines as { has: (k: string) => boolean };
+    expect(pmBootedMap.has('MultiPipeline')).toBe(true);
+    expect(pmBootedMap.has('MobilePipeline')).toBe(false); // 3 -> 1 cold-boot proof: NOT instantiated yet!
     expect(pm.MULTI_PIPELINE).toBeTruthy();
-    expect(pm.MOBILE_PIPELINE).toBeNull();
     expect(pm.default).toBe(pm.MULTI_PIPELINE);
     expect((pm.has as (k: string) => boolean)('MultiPipeline')).toBe(true);
     expect((pm.has as (k: string) => boolean)('SinglePipeline')).toBe(false);
-    expect((pm.has as (k: string) => boolean)('MobilePipeline')).toBe(false);
+    expect((pm.has as (k: string) => boolean)('MobilePipeline')).toBe(true);
+    expect(pmBootedMap.has('MobilePipeline')).toBe(false); // has() MUST NOT instantiate MobilePipeline!
 
     // Switching active pipeline binds, updates projection, and tracks forceZero
     const multi = (pm.setMulti as () => Record<string, unknown>)();
@@ -1594,7 +1638,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(() => (pm[badMethod] as () => void)()).toThrow(/ASHTIDE_PHASER_MODE=slim/);
     }
 
-    // autoMobilePipeline selects ONLY MobilePipeline at cold boot on non-desktop devices (MultiPipeline remains lazy until setMulti)
+    // autoMobilePipeline boots ONLY MobilePipeline on mobile, while has('MultiPipeline') & lazy MULTI_PIPELINE stay coherent ([Audit R124 #1])
     deviceState.os.desktop = false;
     const mobilePm = new SlimPipelineManager(mockRenderer);
     (mobilePm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(
@@ -1602,14 +1646,76 @@ describe('vite.config.ts build hardening & determinism', () => {
       'MultiPipeline',
       true,
     );
+    const mobileBootedMap = mobilePm.pipelines as { has: (k: string) => boolean };
+    expect(mobileBootedMap.has('MobilePipeline')).toBe(true);
+    expect(mobileBootedMap.has('MultiPipeline')).toBe(false); // 1 shader at mobile cold boot
     expect(mobilePm.MOBILE_PIPELINE).toBeTruthy();
-    expect(mobilePm.MULTI_PIPELINE).toBeNull();
     expect(mobilePm.default).toBe(mobilePm.MOBILE_PIPELINE);
-    expect((mobilePm.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
-    const lazyMulti = (mobilePm.setMulti as () => Record<string, unknown>)();
-    expect(lazyMulti).toBeTruthy();
-    expect(mobilePm.MULTI_PIPELINE).toBe(lazyMulti);
     expect((mobilePm.has as (k: string) => boolean)('MultiPipeline')).toBe(true);
+    expect(mobileBootedMap.has('MultiPipeline')).toBe(false);
+    // Accessing MULTI_PIPELINE directly on mobile lazily boots MultiPipeline (no TypeError!)
+    const lazyMultiProp = mobilePm.MULTI_PIPELINE as Record<string, unknown>;
+    expect(lazyMultiProp).toBeTruthy();
+    expect(mobileBootedMap.has('MultiPipeline')).toBe(true);
+    expect((mobilePm.setMulti as () => Record<string, unknown>)()).toBe(lazyMultiProp);
+
+    // [Audit R124 #5] Transient throw during lazy _ensureBuiltIn MUST NOT permanently brick future get()/setMulti() calls!
+    const flakyPm = new SlimPipelineManager(mockRenderer);
+    (flakyPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(undefined, 'MultiPipeline', true);
+    let failFirstMulti = true;
+    const FlakyMulti = class extends makeMockPipelineClass('flaky-multi', false) {
+      override boot() {
+        if (failFirstMulti) {
+          failFirstMulti = false;
+          throw new Error('transient-context-lost-boot');
+        }
+        super.boot();
+      }
+    };
+    (flakyPm.classes as { set: (k: string, v: unknown) => void }).set('MultiPipeline', FlakyMulti);
+    expect(() => (flakyPm.get as (k: string) => unknown)('MultiPipeline')).toThrow('transient-context-lost-boot');
+    const recoveredMulti = (flakyPm.get as (k: string) => Record<string, unknown>)('MultiPipeline');
+    expect(recoveredMulti).toBeTruthy();
+    expect(flakyPm.MULTI_PIPELINE).toBe(recoveredMulti);
+    // Prototype keys ('toString') must NOT pass _lazyBuiltIns check
+    expect((flakyPm.has as (k: string) => boolean)('toString')).toBe(false);
+    expect((flakyPm.get as (k: string) => unknown)('toString')).toBeUndefined();
+    (flakyPm.destroy as () => void)();
+    expect(flakyPm.MULTI_PIPELINE).toBeNull();
+    expect(flakyPm.MOBILE_PIPELINE).toBeNull();
+
+    // [Audit R124 #2] Array-form pipelineConfig ([Class, { name, pipeline }]), PostFX probe destroy(), & null/'' defaultPipeline fallback
+    deviceState.os.desktop = true;
+    let postProbeDestroyed = 0;
+    const NamedPipeClass = class extends makeMockPipelineClass('arr-pipe', false) {
+      override name = 'ArrCustomPipe';
+    };
+    const EntryPipeClass = makeMockPipelineClass('entry-pipe', false);
+    const ProbePostFXClass = class {
+      isPostFX = true;
+      name = 'ProbePostFX';
+      destroy() {
+        postProbeDestroyed += 1;
+      }
+    };
+    const arrPm = new SlimPipelineManager(mockRenderer);
+    (arrPm.boot as (cfg: unknown, def: unknown, autoMobile?: boolean) => void)(
+      [NamedPipeClass, { name: 'NamedEntryPipe', pipeline: EntryPipeClass }, { name: 'ProbeFX', pipeline: ProbePostFXClass }],
+      '',
+      false,
+    );
+    expect((arrPm.has as (k: string) => boolean)('ArrCustomPipe')).toBe(true);
+    expect((arrPm.has as (k: string) => boolean)('NamedEntryPipe')).toBe(true);
+    expect((arrPm.has as (k: string) => boolean)('0')).toBe(false);
+    expect((arrPm.postPipelineClasses as { has: (k: string) => boolean }).has('ProbeFX')).toBe(true);
+    expect(postProbeDestroyed).toBe(1);
+    expect(arrPm.default).toBe(arrPm.MULTI_PIPELINE);
+    (arrPm.destroy as () => void)();
+    const nullDefPm = new SlimPipelineManager(mockRenderer);
+    (nullDefPm.boot as (cfg: unknown, def: unknown, autoMobile?: boolean) => void)(undefined, null, false);
+    expect(nullDefPm.default).toBe(nullDefPm.MULTI_PIPELINE);
+    (nullDefPm.destroy as () => void)();
+
     // Custom pipeline override named 'MultiPipeline' in pipelineConfig is reused by _ensureBuiltIn
     const CustomMultiOverride = makeMockPipelineClass('custom-multi', false);
     deviceState.os.desktop = true;
@@ -8342,6 +8448,14 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(deletedPrograms.length).toBe(deletedProgsBeforeFail);
     expect(deletedUniformWrappers.length).toBe(deletedUniformsBeforeFail);
     expect((slimShader.hasUniform as (k: string) => boolean)('uResolution')).toBe(true);
+    // [Audit R124 #9] createProgram() returning null (e.g. context lost) MUST NOT destroy prior program/uniforms or crash in createUniforms()!
+    shaderRenderer.createProgram = () => null as unknown as ReturnType<typeof origCreateProg>;
+    expect(() => (slimShader.createProgram as (v: string, f: string) => unknown)('lost-v', 'lost-f')).not.toThrow();
+    shaderRenderer.createProgram = origCreateProg;
+    expect(slimShader.program).toBe(progBeforeFail);
+    expect(deletedPrograms.length).toBe(deletedProgsBeforeFail);
+    expect(deletedUniformWrappers.length).toBe(deletedUniformsBeforeFail);
+    expect((slimShader.hasUniform as (k: string) => boolean)('uResolution')).toBe(true);
     // createProgram() deletes previous uniform wrappers & previous program only after new program compiles
     const prevUniformCount = createdUniformWrappers.length;
     (slimShader.createProgram as (v: string, f: string) => unknown)('v2', 'f2');
@@ -8475,6 +8589,12 @@ describe('vite.config.ts build hardening & determinism', () => {
     const slimWorkerOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, { importScripts: () => undefined });
     expect(slimWorkerOs.desktop).toBe(false);
     expect(slimWorkerOs.pixelRatio).toBe(1);
+    // [Audit R124 #8] Headless Node/Electron environment without `navigator` MUST still detect OS.node & OS.electron
+    const slimHeadlessNodeOs = runDeviceOsInEnv(PHASER_SLIM_DEVICE_OS, {
+      process: { versions: { node: '20.11.0', electron: '29.0.0' } },
+    });
+    expect(slimHeadlessNodeOs.node).toBe(true);
+    expect(slimHeadlessNodeOs.electron).toBe(true);
     // [Audit R118 #7] Differential value-parity vs stock Phaser OS.js across modern platforms (incl. Node.js/Electron)
     const stockOsPath = resolve(CONFIG_ROOT, 'node_modules/phaser/src/device/OS.js');
     for (const env of [
@@ -8826,11 +8946,46 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(zeroSrcFrame.u1).toBe(0);
     expect(zeroSrcFrame.v0).toBe(0);
     expect(zeroSrcFrame.v1).toBe(0);
-    // clone() preserves mutated x/y/width/height ([Audit R120 #3]), destroy() nulls source (cachedWebGLText isDestroyedText invariant), post-destroy safety & 6 pruned methods
+    // [Audit R124 #7 & R126 #4] Frame retains halfWidth/halfHeight/centerX/centerY, clamps setCropUVs u0/v0/u1/v1 to [0,1] on horizontal/vertical overflow & underflow + updateCropUVs flip toggles, and clone() copies customPivot
+    expect(slimFrame.halfWidth).toBe(60);
+    expect(slimFrame.halfHeight).toBe(30);
+    expect(slimFrame.centerX).toBe(60);
+    expect(slimFrame.centerY).toBe(30);
+    const overFrameH = new SlimFrame({ source: [{ width: 100, height: 100, glTexture: null }] }, 'overH', 0, 0, 0, 200, 100);
+    const overCropH: Record<string, number | boolean> = {};
+    (overFrameH.setCropUVs as (...a: unknown[]) => unknown)(overCropH, 0, 0, 50, 50, true, false);
+    expect(overCropH.u0).toBe(1);
+    expect(overCropH.u1).toBe(1);
+    expect(overCropH.v0).toBe(0);
+    expect(overCropH.v1).toBe(0.5);
+    (overFrameH.updateCropUVs as (...a: unknown[]) => unknown)(overCropH, false, false);
+    expect(overCropH.u0).toBe(0);
+    expect(overCropH.u1).toBe(0.5);
+    expect(overCropH.v0).toBe(0);
+    expect(overCropH.v1).toBe(0.5);
+    const overFrameV = new SlimFrame({ source: [{ width: 100, height: 100, glTexture: null }] }, 'overV', 0, 0, 0, 100, 200);
+    const overCropV: Record<string, number | boolean> = {};
+    (overFrameV.setCropUVs as (...a: unknown[]) => unknown)(overCropV, 0, 0, 50, 50, false, true);
+    expect(overCropV.u0).toBe(0);
+    expect(overCropV.u1).toBe(0.5);
+    expect(overCropV.v0).toBe(1);
+    expect(overCropV.v1).toBe(1);
+    (overFrameV.updateCropUVs as (...a: unknown[]) => unknown)(overCropV, false, false);
+    expect(overCropV.v0).toBe(0);
+    expect(overCropV.v1).toBe(0.5);
+    const underFrame = new SlimFrame({ source: [{ width: 100, height: 100, glTexture: null }] }, 'under', 0, -120, -120, 50, 50);
+    const underCrop: Record<string, number | boolean> = {};
+    (underFrame.setCropUVs as (...a: unknown[]) => unknown)(underCrop, 0, 0, 50, 50, false, false);
+    expect(underCrop.u0).toBe(0);
+    expect(underCrop.u1).toBe(0);
+    expect(underCrop.v0).toBe(0);
+    expect(underCrop.v1).toBe(0);
+    // clone() preserves mutated x/y/width/height/customPivot ([Audit R120 #3 & R124 #7]), destroy() nulls source (cachedWebGLText isDestroyedText invariant), post-destroy safety & 6 pruned methods
     slimFrame.x = 4;
     slimFrame.y = 6;
     slimFrame.width = 110;
     slimFrame.height = 55;
+    slimFrame.customPivot = true;
     const clonedFrame = (slimFrame.clone as () => Record<string, unknown>)();
     expect(clonedFrame).toBeInstanceOf(SlimFrame);
     expect(clonedFrame.cutWidth).toBe(120);
@@ -8838,6 +8993,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(clonedFrame.y).toBe(6);
     expect(clonedFrame.width).toBe(110);
     expect(clonedFrame.height).toBe(55);
+    expect(clonedFrame.customPivot).toBe(true);
     (slimFrame.destroy as () => void)();
     expect(slimFrame.source).toBeNull();
     expect(slimFrame.texture).toBeNull();
@@ -8929,6 +9085,29 @@ describe('vite.config.ts build hardening & determinism', () => {
     (protoTex.add as (...a: unknown[]) => unknown)('toString', 0, 0, 0, 16, 16);
     (protoTex.destroy as () => void)();
     expect((protoTex.get as () => unknown)()).toBeUndefined();
+    // [Audit R124 #6] Texture.frames is null-prototype so '__proto__' works as a normal own frame key; partial source.destroy() throw still destroys frames & removes key from manager!
+    const dunderTex = new SlimTexture(mockTexMgr, 'dunder-tex', imgObj, 16, 16);
+    const dunderFr = (dunderTex.add as (...a: unknown[]) => Record<string, unknown>)('__proto__', 0, 0, 0, 16, 16);
+    expect(dunderFr).toBeInstanceOf(SlimFrame);
+    expect((dunderTex.has as (k: string) => boolean)('__proto__')).toBe(true);
+    expect((dunderTex.get as (k: string) => unknown)('__proto__')).toBe(dunderFr);
+    expect((dunderTex.add as (...a: unknown[]) => unknown)('__proto__', 0, 0, 0, 16, 16)).toBeNull();
+    (dunderTex.destroy as () => void)();
+    expect(dunderFr.source).toBeNull();
+
+    const partialTex = new SlimTexture(mockTexMgr, 'partial-destroy-tex', [imgObj, imgObj], 16, 16);
+    const partialFr = (partialTex.add as (...a: unknown[]) => Record<string, unknown>)('__BASE', 0, 0, 0, 16, 16);
+    let secondSourceDestroyed = false;
+    (partialTex.source as Array<{ destroy: () => void }>)[0]!.destroy = () => {
+      throw new Error('src0-destroy-boom');
+    };
+    (partialTex.source as Array<{ destroy: () => void }>)[1]!.destroy = () => {
+      secondSourceDestroyed = true;
+    };
+    expect(() => (partialTex.destroy as () => void)()).toThrow('src0-destroy-boom');
+    expect(secondSourceDestroyed).toBe(true);
+    expect(partialFr.source).toBeNull();
+    expect(removedTextureKeys).toContain('partial-destroy-tex');
     for (const prunedTexMethod of [
       'remove',
       'setDataSource',
@@ -8983,14 +9162,20 @@ describe('vite.config.ts build hardening & determinism', () => {
     let fakeGoCtorCalls = 0;
     const FakeGfxBaseCamera = function (this: Record<string, unknown>) {
       this.scene = null;
+      this.sceneManager = null;
+      this.scaleManager = null;
+      this.cameraManager = null;
       this.x = 0;
       this.y = 0;
       this.width = 0;
       this.height = 0;
       this.scrollX = 0;
       this.scrollY = 0;
-      this.setScene = (s: unknown) => {
+      this.setScene = (s: { sys?: { scale?: unknown } } | null) => {
         this.scene = s;
+        this.sceneManager = s ? { owner: 'sceneManager' } : null;
+        this.scaleManager = s?.sys?.scale ?? null;
+        this.cameraManager = s ? { owner: 'cameraManager' } : null;
         return this;
       };
       this.setViewport = (x: number, y: number, w: number, h: number) => {
@@ -9095,10 +9280,10 @@ describe('vite.config.ts build hardening & determinism', () => {
         textures: {
           exists: (k: string) => fakeTexStore.has(k),
           get: (k: string) => fakeTexStore.get(k),
-          createCanvas: (k: string) => {
+          createCanvas: (k: string, _w?: number, _h?: number) => {
             createdCanvasTextures += 1;
             const tex = {
-              getSourceImage: () => ({ getContext: () => fakeGfxCtx }),
+              getSourceImage: () => ({ getContext: (): { id: string } | null => fakeGfxCtx }),
               refresh: () => {
                 refreshedTextures += 1;
               },
@@ -9136,15 +9321,58 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(slimGfx.commandBuffer).toEqual(stockGfx.commandBuffer);
     expect(slimGfx._lineWidth).toBe(3);
 
-    // generateTexture: new string key, existing canvas key, direct HTMLCanvasElement, and post-destroy safety
+    // [Audit R124 #3 & #10] Default alpha=1, fluent chaining, omitted generateTexture dims, cross-realm canvas, TargetCamera cleanup & blank texture rollback on throw
+    const defaultAlphaSlim = new SlimGraphics(mockGfxScene);
+    const defaultAlphaStock = new StockGraphics(mockGfxScene);
+    expect((defaultAlphaSlim.lineStyle as (w: number, c: number) => unknown)(2, 0xff0000)).toBe(defaultAlphaSlim);
+    expect((defaultAlphaSlim.fillStyle as (c: number) => unknown)(0x00ff00)).toBe(defaultAlphaSlim);
+    (defaultAlphaStock.lineStyle as (w: number, c: number) => unknown)(2, 0xff0000);
+    (defaultAlphaStock.fillStyle as (c: number) => unknown)(0x00ff00);
+    expect(defaultAlphaSlim.commandBuffer).toEqual(defaultAlphaStock.commandBuffer);
+
+    // generateTexture: new string key (with createCanvas dim capture), existing canvas key, plain canvas-backed Texture (no refresh), null getContext() rollback ([Audit R126 #2 & #3]), direct cross-realm canvas, full TargetCamera cleanup, and rollback on render throw
+    const getCtxArgs: unknown[][] = [];
+    const createCanvasCalls: Array<[string, number, number]> = [];
+    let nextFakeCtx: { id: string } | null = fakeGfxCtx;
+    const fakeTexCanvas = {
+      getContext: (...args: unknown[]): { id: string } | null => {
+        getCtxArgs.push(args);
+        return nextFakeCtx;
+      },
+    };
+    let rolledBackDestroyCount = 0;
+    mockGfxScene.sys.textures.createCanvas = (k: string, w?: number, h?: number) => {
+      createdCanvasTextures += 1;
+      createCanvasCalls.push([k, w ?? -1, h ?? -1]);
+      const tex = {
+        getSourceImage: () => fakeTexCanvas,
+        refresh: () => {
+          refreshedTextures += 1;
+        },
+        destroy: () => {
+          rolledBackDestroyCount += 1;
+          fakeTexStore.delete(k);
+        },
+      };
+      fakeTexStore.set(k, tex);
+      return tex;
+    };
+    (SlimGraphics.TargetCamera as Record<string, unknown>).renderList = [slimGfx];
     (slimGfx.generateTexture as (k: unknown, w?: number, h?: number) => unknown)('highway-baked', 540, 200);
     expect(createdCanvasTextures).toBe(1);
+    expect(createCanvasCalls[0]).toEqual(['highway-baked', 540, 200]);
     expect(refreshedTextures).toBe(1);
+    expect(getCtxArgs[0]).toEqual(['2d', { willReadFrequently: true }]);
     expect(renderCanvasCalls[0]?.ctx).toBe(fakeGfxCtx);
     expect(SlimGraphics.TargetCamera.width).toBe(540);
     expect(SlimGraphics.TargetCamera.height).toBe(200);
     expect(SlimGraphics.TargetCamera.scrollX).toBe(12);
     expect(SlimGraphics.TargetCamera.scrollY).toBe(34);
+    expect((SlimGraphics.TargetCamera.renderList as unknown[]).length).toBe(0);
+    expect(SlimGraphics.TargetCamera.scene).toBeNull();
+    expect(SlimGraphics.TargetCamera.sceneManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.scaleManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.cameraManager).toBeNull();
     fakeTexStore.set('existing-key', {
       getSourceImage: () => existingCanvasImg,
       refresh: () => {
@@ -9153,12 +9381,45 @@ describe('vite.config.ts build hardening & determinism', () => {
     });
     (slimGfx.generateTexture as (k: unknown) => unknown)('existing-key');
     expect(refreshedTextures).toBe(2);
+    expect(SlimGraphics.TargetCamera.width).toBe(540);
+    expect(SlimGraphics.TargetCamera.height).toBe(960);
     expect(renderCanvasCalls[1]?.ctx).toEqual({ id: 'existing-ctx' });
-    const directCanvas = new (FakeHtmlCanvas as unknown as new (ctx: unknown) => Record<string, unknown>)({
-      id: 'direct-ctx',
+    // [Audit R126 #2a] Existing plain canvas-backed Texture (no refresh() method) must render without throwing TypeError!
+    fakeTexStore.set('plain-canvas-tex', {
+      getSourceImage: () => ({ getContext: () => ({ id: 'plain-tex-ctx' }) }),
     });
-    (slimGfx.generateTexture as (k: unknown, w?: number, h?: number) => unknown)(directCanvas, 64, 64);
-    expect(renderCanvasCalls[2]?.ctx).toEqual({ id: 'direct-ctx' });
+    expect(() => (slimGfx.generateTexture as (k: string, w: number, h: number) => unknown)('plain-canvas-tex', 48, 24)).not.toThrow();
+    expect(renderCanvasCalls[2]?.ctx).toEqual({ id: 'plain-tex-ctx' });
+    expect(refreshedTextures).toBe(2);
+    // [Audit R126 #2b] Newly created CanvasTexture whose getContext('2d') returns null must roll back (destroy) without leaking blank key!
+    nextFakeCtx = null;
+    expect(() => (slimGfx.generateTexture as (k: string, w: number, h: number) => unknown)('null-ctx-key', 64, 32)).not.toThrow();
+    nextFakeCtx = fakeGfxCtx;
+    expect(createCanvasCalls[1]).toEqual(['null-ctx-key', 64, 32]);
+    expect(rolledBackDestroyCount).toBe(1);
+    expect(fakeTexStore.has('null-ctx-key')).toBe(false);
+    expect(SlimGraphics.TargetCamera.scene).toBeNull();
+    expect(SlimGraphics.TargetCamera.sceneManager).toBeNull();
+    // Direct cross-realm canvas (plain duck-typed canvas with getContext, NOT instanceof HTMLCanvasElement) works & doesn't increment refreshedTextures
+    const crossRealmCanvas = { getContext: () => ({ id: 'direct-ctx' }) };
+    (slimGfx.generateTexture as (k: unknown, w?: number, h?: number) => unknown)(crossRealmCanvas, 64, 64);
+    expect(renderCanvasCalls[3]?.ctx).toEqual({ id: 'direct-ctx' });
+    expect(refreshedTextures).toBe(2);
+    // Throwing inside renderCanvas rolls back newly created blank texture & clears all TargetCamera manager refs
+    const origRenderCanvas = slimGfx.renderCanvas;
+    slimGfx.renderCanvas = () => {
+      throw new Error('bake-render-boom');
+    };
+    expect(() => (slimGfx.generateTexture as (k: string, w: number, h: number) => unknown)('poisoned-key', 32, 32)).toThrow(
+      'bake-render-boom',
+    );
+    slimGfx.renderCanvas = origRenderCanvas;
+    expect(rolledBackDestroyCount).toBe(2);
+    expect(fakeTexStore.has('poisoned-key')).toBe(false);
+    expect(SlimGraphics.TargetCamera.scene).toBeNull();
+    expect(SlimGraphics.TargetCamera.sceneManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.scaleManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.cameraManager).toBeNull();
 
     // clear() & preDestroy()
     (slimGfx.clear as () => unknown)();
@@ -9217,82 +9478,152 @@ describe('vite.config.ts build hardening & determinism', () => {
       );
     }
 
-    // 21b. phaser-slim-graphics-webgl-renderer.cjs VM tests (all 10 live opcodes + fail-loud pruned opcode w/ postBatch finally!)
+    // 21b. [Audit R124 #3] Differential parity vs stock GraphicsWebGLRenderer.js using real Utils.js + all 10 live opcodes (incl. LINE_TO without MOVE_TO, CLOSE_PATH with null lastPath, TR/BL/BR tint, Point coords, matrices, 4 open strokeRect strokes) + all 9 pruned opcodes w/ postBatch finally!
+    const realGfxWebGLUtils = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/renderer/webgl/Utils.js'), () => {
+      throw new Error('Unexpected webgl/Utils require');
+    });
+    const FakeGfxTransformMatrix = function (this: Record<string, unknown>) {
+      this.id = 'cur-mat';
+      this.loadIdentity = () => this;
+    };
+    const fakeCalcMatrix = { id: 'calc-mat' };
     const SlimGfxWebGLRenderer = runCjsStub(PHASER_SLIM_GRAPHICS_WEBGL_RENDERER, (id) => {
       if (id === 'phaser/src/gameobjects/graphics/Commands.js') return realGfxCommands;
-      if (id === 'phaser/src/gameobjects/GetCalcMatrix.js') return () => ({ calc: { id: 'calc-mat' } });
-      if (id === 'phaser/src/gameobjects/components/TransformMatrix.js') {
-        return function (this: Record<string, unknown>) {
-          this.loadIdentity = () => this;
-        };
-      }
-      if (id === 'phaser/src/renderer/webgl/Utils.js') {
-        return { getTintAppendFloatAlpha: (rgb: number, a: number) => `${rgb.toString(16)}@${a}` };
-      }
+      if (id === 'phaser/src/gameobjects/GetCalcMatrix.js') return () => ({ calc: fakeCalcMatrix });
+      if (id === 'phaser/src/gameobjects/components/TransformMatrix.js') return FakeGfxTransformMatrix;
+      if (id === 'phaser/src/renderer/webgl/Utils.js') return realGfxWebGLUtils;
       throw new Error(`Unexpected GraphicsWebGLRenderer require: ${id}`);
     }) as (renderer: unknown, src: unknown, cam: unknown, parent?: unknown) => void;
+    const StockGfxWebGLRenderer = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/graphics/GraphicsWebGLRenderer.js'),
+      (id) => {
+        if (id === './Commands') return realGfxCommands;
+        if (id === '../GetCalcMatrix') return () => ({ calc: fakeCalcMatrix });
+        if (id === '../components/TransformMatrix') return FakeGfxTransformMatrix;
+        if (id === '../../renderer/webgl/Utils') return realGfxWebGLUtils;
+        throw new Error(`Unexpected StockGraphicsWebGLRenderer require: ${id}`);
+      },
+    ) as (renderer: unknown, src: unknown, cam: unknown, parent?: unknown) => void;
 
-    const gfxWglOps: string[] = [];
-    let gfxPreBatch = 0;
-    let gfxPostBatch = 0;
-    const gfxPipe = {
-      fillTint: { TL: '', TR: '', BL: '', BR: '' },
-      strokeTint: { TL: '', TR: '', BL: '', BR: '' },
-      batchFillRect: (x: number, y: number, w: number, h: number) => gfxWglOps.push(`rect:${x},${y},${w},${h}`),
-      batchFillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) =>
-        gfxWglOps.push(`tri:${x0},${y0},${x1},${y1},${x2},${y2}`),
-      batchFillPath: (pts: unknown[]) => gfxWglOps.push(`fillPath:${pts.length}`),
-      batchStrokePath: (pts: unknown[], lw: number, open: boolean) =>
-        gfxWglOps.push(`strokePath:${pts.length}:${lw}:${String(open)}`),
-    };
-    const gfxWglRenderer = {
-      pipelines: {
-        set: () => gfxPipe,
-        preBatch: () => {
-          gfxPreBatch += 1;
+    const runWglRendererCapture = (fn: typeof SlimGfxWebGLRenderer, srcGfx: Record<string, unknown>) => {
+      const ops: unknown[] = [];
+      let preBatch = 0;
+      let postBatch = 0;
+      let camAdds = 0;
+      const pipe = {
+        fillTint: { TL: 0, TR: 0, BL: 0, BR: 0 },
+        strokeTint: { TL: 0, TR: 0, BL: 0, BR: 0 },
+        batchFillRect: (x: number, y: number, w: number, h: number, cur: { id: string }, calc: { id: string }) =>
+          ops.push(['rect', x, y, w, h, cur.id, calc.id, { ...pipe.fillTint }]),
+        batchFillTriangle: (
+          x0: number,
+          y0: number,
+          x1: number,
+          y1: number,
+          x2: number,
+          y2: number,
+          cur: { id: string },
+          calc: { id: string },
+        ) => ops.push(['tri', x0, y0, x1, y1, x2, y2, cur.id, calc.id, { ...pipe.fillTint }]),
+        batchFillPath: (pts: Array<{ x: number; y: number; width: number }>, cur: { id: string }, calc: { id: string }) =>
+          ops.push(['fillPath', pts.map((p) => [p.x, p.y, p.width]), cur.id, calc.id, { ...pipe.fillTint }]),
+        batchStrokePath: (
+          pts: Array<{ x: number; y: number; width: number }>,
+          lw: number,
+          open: boolean,
+          cur: { id: string },
+          calc: { id: string },
+        ) => ops.push(['strokePath', pts.map((p) => [p.x, p.y, p.width]), lw, open, cur.id, calc.id, { ...pipe.strokeTint }]),
+      };
+      const rdr = {
+        pipelines: {
+          set: () => pipe,
+          preBatch: () => {
+            preBatch += 1;
+          },
+          postBatch: () => {
+            postBatch += 1;
+          },
         },
-        postBatch: () => {
-          gfxPostBatch += 1;
+      };
+      const cam = {
+        alpha: 0.5,
+        addToRenderList: () => {
+          camAdds += 1;
         },
-      },
+      };
+      fn(rdr, Object.assign({}, srcGfx, { pipeline: pipe }), cam);
+      return { ops, preBatch, postBatch, camAdds, fillTint: pipe.fillTint, strokeTint: pipe.strokeTint };
     };
-    let gfxCamRenderAdds = 0;
-    const gfxCam = {
-      alpha: 0.5,
-      addToRenderList: () => {
-        gfxCamRenderAdds += 1;
-      },
-    };
-    // Empty commandBuffer early-returns with 0 pipeline calls
-    SlimGfxWebGLRenderer(gfxWglRenderer, { commandBuffer: [], alpha: 1, pipeline: gfxPipe }, gfxCam);
-    expect(gfxCamRenderAdds).toBe(0);
-    expect(gfxPreBatch).toBe(0);
-    // Live 10 opcodes dispatch cleanly
+
+    const emptyWglRes = runWglRendererCapture(SlimGfxWebGLRenderer, { commandBuffer: [], alpha: 1 });
+    expect(emptyWglRes.camAdds).toBe(0);
+    expect(emptyWglRes.preBatch).toBe(0);
+    expect(emptyWglRes.postBatch).toBe(0);
+
     const liveWglGfx = new SlimGraphics(mockGfxScene);
     drawAllLiveOps(liveWglGfx);
+    // Also exercise LINE_TO with lastPath===null and CLOSE_PATH with lastPath===null!
+    (liveWglGfx.beginPath as () => unknown)();
+    (liveWglGfx.closePath as () => unknown)();
+    (liveWglGfx.beginPath as () => unknown)();
+    (liveWglGfx.lineTo as (x: number, y: number) => unknown)(14, 15);
+    (liveWglGfx.lineTo as (x: number, y: number) => unknown)(24, 25);
+    (liveWglGfx.strokePath as () => unknown)();
     liveWglGfx.alpha = 1;
-    liveWglGfx.pipeline = gfxPipe;
-    SlimGfxWebGLRenderer(gfxWglRenderer, liveWglGfx, gfxCam);
-    expect(gfxCamRenderAdds).toBe(1);
-    expect(gfxPreBatch).toBe(1);
-    expect(gfxPostBatch).toBe(1);
-    expect(gfxPipe.fillTint.TL).toBe('fbbf24@0.45');
-    expect(gfxPipe.strokeTint.TL).toBe('38bdf8@0.425');
-    expect(gfxWglOps).toContain('rect:10,20,80,40');
-    expect(gfxWglOps).toContain('tri:0,0,10,0,5,12');
-    expect(gfxWglOps).toContain('fillPath:4'); // 3 points + closing point[0]
-    expect(gfxWglOps).toContain('strokePath:4:3:false');
-    // Pruned opcode in commandBuffer throws fail-loud AND still calls postBatch in finally!
-    expect(() =>
-      SlimGfxWebGLRenderer(gfxWglRenderer, { commandBuffer: [realGfxCommands.ARC], alpha: 1, pipeline: gfxPipe }, gfxCam),
-    ).toThrow(/GameObjects\.Graphics\.renderWebGL\(cmd=0\)[\s\S]*ASHTIDE_PHASER_MODE=full/);
-    expect(gfxPostBatch).toBe(gfxPreBatch);
 
-    // 21c. phaser-slim-graphics-canvas-renderer.cjs VM tests (all 10 live opcodes + allowClip + fail-loud pruned opcode w/ ctx.restore finally!)
+    const slimWglCapture = runWglRendererCapture(SlimGfxWebGLRenderer, liveWglGfx);
+    const stockWglCapture = runWglRendererCapture(StockGfxWebGLRenderer, liveWglGfx);
+    expect(slimWglCapture).toEqual(stockWglCapture);
+    expect(slimWglCapture.ops.filter((o) => (o as unknown[])[0] === 'strokePath' && (o as unknown[])[3] === true).length).toBe(5); // 4 strokeRect edges + 1 open LINE_TO path
+    // All 9 pruned WebGL opcodes throw fail-loud AND always call postBatch in finally!
+    let wglPrunedPre = 0;
+    let wglPrunedPost = 0;
+    const wglPrunedRdr = {
+      pipelines: {
+        set: () => ({ fillTint: {}, strokeTint: {} }),
+        preBatch: () => {
+          wglPrunedPre += 1;
+        },
+        postBatch: () => {
+          wglPrunedPost += 1;
+        },
+      },
+    };
+    const wglPrunedCam = { alpha: 1, addToRenderList: () => undefined };
+    const all9PrunedGfxCmds = [
+      realGfxCommands.ARC,
+      realGfxCommands.GRADIENT_FILL_STYLE,
+      realGfxCommands.GRADIENT_LINE_STYLE,
+      realGfxCommands.STROKE_TRIANGLE,
+      realGfxCommands.SAVE,
+      realGfxCommands.RESTORE,
+      realGfxCommands.TRANSLATE,
+      realGfxCommands.SCALE,
+      realGfxCommands.ROTATE,
+    ];
+    for (const prunedCmd of all9PrunedGfxCmds) {
+      expect(typeof prunedCmd).toBe('number');
+      expect(() =>
+        SlimGfxWebGLRenderer(wglPrunedRdr, { commandBuffer: [prunedCmd], alpha: 1, pipeline: {} }, wglPrunedCam),
+      ).toThrow(new RegExp(`GameObjects\\.Graphics\\.renderWebGL\\(cmd=${prunedCmd}\\)[\\s\\S]*ASHTIDE_PHASER_MODE=full`));
+    }
+    expect(wglPrunedPost).toBe(wglPrunedPre);
+
+    // 21c. [Audit R124 #3/#4, R126 #3 & R127] Differential parity vs stock GraphicsCanvasRenderer.js (BOTH renderer.currentContext fallback AND WebGL explicit renderTargetCtx path) + paired ctx.save/restore depth + single-shape stock allowClip parity + multi-shape allowClip preservation + null renderer empty-buffer safety + all 9 real pruned opcodes w/ ctx.restore finally!
     let setTransformReturns = true;
+    const setTransformCalls: unknown[][] = [];
+    const mockSetTransform = (...args: unknown[]) => {
+      setTransformCalls.push(args);
+      if (setTransformReturns) {
+        const ctxArg = args[1] as { save?: () => void } | undefined;
+        ctxArg?.save?.();
+      }
+      return setTransformReturns;
+    };
     const SlimGfxCanvasRenderer = runCjsStub(PHASER_SLIM_GRAPHICS_CANVAS_RENDERER, (id) => {
       if (id === 'phaser/src/gameobjects/graphics/Commands.js') return realGfxCommands;
-      if (id === 'phaser/src/renderer/canvas/utils/SetTransform.js') return () => setTransformReturns;
+      if (id === 'phaser/src/renderer/canvas/utils/SetTransform.js') return mockSetTransform;
       throw new Error(`Unexpected GraphicsCanvasRenderer require: ${id}`);
     }) as (
       renderer: unknown,
@@ -9302,58 +9633,609 @@ describe('vite.config.ts build hardening & determinism', () => {
       targetCtx?: unknown,
       allowClip?: boolean,
     ) => void;
+    const StockGfxCanvasRenderer = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/graphics/GraphicsCanvasRenderer.js'),
+      (id) => {
+        if (id === './Commands') return realGfxCommands;
+        if (id === '../../renderer/canvas/utils/SetTransform') return mockSetTransform;
+        throw new Error(`Unexpected StockGraphicsCanvasRenderer require: ${id}`);
+      },
+    ) as typeof SlimGfxCanvasRenderer;
 
-    const canvasDrawLog: string[] = [];
-    let canvasRestoreCount = 0;
-    const fakeCanvasCtx = {
-      lineWidth: 1,
-      strokeStyle: '',
-      fillStyle: '',
-      beginPath: () => canvasDrawLog.push('beginPath'),
-      closePath: () => canvasDrawLog.push('closePath'),
-      moveTo: (x: number, y: number) => canvasDrawLog.push(`moveTo:${x},${y}`),
-      lineTo: (x: number, y: number) => canvasDrawLog.push(`lineTo:${x},${y}`),
-      fill: () => canvasDrawLog.push('fill'),
-      stroke: () => canvasDrawLog.push('stroke'),
-      fillRect: (x: number, y: number, w: number, h: number) => canvasDrawLog.push(`fillRect:${x},${y},${w},${h}`),
-      rect: (x: number, y: number, w: number, h: number) => canvasDrawLog.push(`rect:${x},${y},${w},${h}`),
+    const runCanvasCapture = (
+      fn: typeof SlimGfxCanvasRenderer,
+      srcGfx: Record<string, unknown>,
+      allowClip: boolean,
+      useRenderTargetCtx = false,
+    ) => {
+      const log: string[] = [];
+      let saves = 0;
+      let restores = 0;
+      let camAdds = 0;
+      const ctx = {
+        lineWidth: 1,
+        strokeStyle: '',
+        fillStyle: '',
+        save: () => {
+          saves += 1;
+        },
+        beginPath: () => log.push('beginPath'),
+        closePath: () => log.push('closePath'),
+        moveTo: (x: number, y: number) => log.push(`moveTo:${x},${y}`),
+        lineTo: (x: number, y: number) => log.push(`lineTo:${x},${y}`),
+        fill: () => log.push(`fill:${ctx.fillStyle}`),
+        stroke: () => log.push(`stroke:${ctx.strokeStyle}@${ctx.lineWidth}`),
+        fillRect: (x: number, y: number, w: number, h: number) => log.push(`fillRect:${x},${y},${w},${h}:${ctx.fillStyle}`),
+        rect: (x: number, y: number, w: number, h: number) => log.push(`rect:${x},${y},${w},${h}`),
+        restore: () => {
+          restores += 1;
+        },
+      };
+      const cam = {
+        addToRenderList: () => {
+          camAdds += 1;
+        },
+      };
+      if (useRenderTargetCtx) {
+        // WebGL-shaped renderer (NO currentContext) + explicit 5th-arg renderTargetCtx (Ashtide's live Graphics.generateTexture path!)
+        fn({ type: 2 }, srcGfx, cam, undefined, ctx, allowClip);
+      } else {
+        // Canvas2D path exercising renderer.currentContext fallback
+        fn({ currentContext: ctx }, srcGfx, cam, undefined, undefined, allowClip);
+      }
+      return { log, saves, restores, camAdds };
+    };
+
+    // Empty commandBuffer with null renderer MUST NOT throw or call SetTransform
+    setTransformCalls.length = 0;
+    expect(() => SlimGfxCanvasRenderer(null, { commandBuffer: [] }, wglPrunedCam)).not.toThrow();
+    expect(setTransformCalls.length).toBe(0);
+    // SetTransform returning false skips ctx.save, addToRenderList, and ctx.restore()
+    setTransformReturns = false;
+    const falseTransformRes = runCanvasCapture(SlimGfxCanvasRenderer, liveWglGfx, false);
+    expect(falseTransformRes.camAdds).toBe(0);
+    expect(falseTransformRes.saves).toBe(0);
+    expect(falseTransformRes.restores).toBe(0);
+    // Full live draw parity vs stock GraphicsCanvasRenderer.js (Canvas2D fallback AND WebGL explicit renderTargetCtx!)
+    setTransformReturns = true;
+    const slimCanvasRes = runCanvasCapture(SlimGfxCanvasRenderer, liveWglGfx, false, false);
+    const stockCanvasRes = runCanvasCapture(StockGfxCanvasRenderer, liveWglGfx, false, false);
+    expect(slimCanvasRes).toEqual(stockCanvasRes);
+    expect(slimCanvasRes.camAdds).toBe(1);
+    expect(slimCanvasRes.saves).toBe(1);
+    expect(slimCanvasRes.restores).toBe(1);
+    expect(slimCanvasRes.log).toContain('moveTo:0,0');
+    expect(slimCanvasRes.log).toContain('lineTo:10,0');
+    expect(slimCanvasRes.log).toContain('lineTo:5,12');
+    const slimWebglTargetRes = runCanvasCapture(SlimGfxCanvasRenderer, liveWglGfx, false, true);
+    const stockWebglTargetRes = runCanvasCapture(StockGfxCanvasRenderer, liveWglGfx, false, true);
+    expect(slimWebglTargetRes).toEqual(stockWebglTargetRes);
+    expect(slimWebglTargetRes.saves).toBe(1);
+    expect(slimWebglTargetRes.restores).toBe(1);
+    // Single-shape allowClip=true matches stock GraphicsCanvasRenderer.js identically
+    const singleClipGfx = new SlimGraphics(mockGfxScene);
+    (singleClipGfx.fillRect as (...a: number[]) => unknown)(10, 20, 80, 40);
+    expect(runCanvasCapture(SlimGfxCanvasRenderer, singleClipGfx, true)).toEqual(
+      runCanvasCapture(StockGfxCanvasRenderer, singleClipGfx, true),
+    );
+    // [Audit R124 #4] Multi-shape allowClip=true accumulates shapes (fillRect + fillTriangle) with ONLY the initial beginPath (intentional fix over stock wiping rect!)
+    const multiClipGfx = new SlimGraphics(mockGfxScene);
+    (multiClipGfx.fillRect as (...a: number[]) => unknown)(10, 20, 80, 40);
+    (multiClipGfx.fillTriangle as (...a: number[]) => unknown)(0, 0, 10, 0, 5, 12);
+    const clipRes = runCanvasCapture(SlimGfxCanvasRenderer, multiClipGfx, true);
+    expect(clipRes.saves).toBe(1);
+    expect(clipRes.restores).toBe(1);
+    expect(clipRes.log.filter((e) => e === 'beginPath')).toHaveLength(1);
+    expect(clipRes.log).toContain('rect:10,20,80,40');
+    expect(clipRes.log).toContain('moveTo:0,0');
+    expect(clipRes.log.some((e) => e.startsWith('fill:') || e.startsWith('stroke:'))).toBe(false);
+    // All 9 real pruned Canvas2D opcodes throw fail-loud AND keep ctx.save() / ctx.restore() balanced in finally!
+    let prunedCanvasSaves = 0;
+    let prunedCanvasRestores = 0;
+    const prunedCanvasCtx = {
+      save: () => {
+        prunedCanvasSaves += 1;
+      },
+      beginPath: () => undefined,
       restore: () => {
-        canvasRestoreCount += 1;
+        prunedCanvasRestores += 1;
       },
     };
-    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, { commandBuffer: [] }, gfxCam);
-    expect(canvasRestoreCount).toBe(0);
-    setTransformReturns = false;
-    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, liveWglGfx, gfxCam);
-    expect(canvasRestoreCount).toBe(0);
-    setTransformReturns = true;
-    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, liveWglGfx, gfxCam, null, fakeCanvasCtx, false);
-    expect(canvasRestoreCount).toBe(1);
-    expect(fakeCanvasCtx.strokeStyle).toBe('rgba(56,189,248,0.85)');
-    expect(fakeCanvasCtx.fillStyle).toBe('rgba(251,191,36,0.9)');
-    expect(fakeCanvasCtx.lineWidth).toBe(3);
-    expect(canvasDrawLog).toContain('fillRect:10,20,80,40');
-    expect(canvasDrawLog).toContain('fill');
-    expect(canvasDrawLog).toContain('stroke');
-    // allowClip=true emits rect() instead of fillRect() and skips fill()/stroke()
-    canvasDrawLog.length = 0;
-    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, liveWglGfx, gfxCam, null, fakeCanvasCtx, true);
-    expect(canvasRestoreCount).toBe(2);
-    expect(canvasDrawLog).toContain('rect:10,20,80,40');
-    expect(canvasDrawLog).not.toContain('fill');
-    expect(canvasDrawLog).not.toContain('stroke');
-    // Pruned opcode throws fail-loud AND still calls ctx.restore() in finally!
-    expect(() =>
-      SlimGfxCanvasRenderer(
-        { currentContext: fakeCanvasCtx },
-        { commandBuffer: [realGfxCommands.SAVE] },
-        gfxCam,
-        null,
-        fakeCanvasCtx,
-        false,
-      ),
-    ).toThrow(/GameObjects\.Graphics\.renderCanvas\(cmd=14\)[\s\S]*ASHTIDE_PHASER_MODE=full/);
-    expect(canvasRestoreCount).toBe(3);
+    for (const prunedCmd of all9PrunedGfxCmds) {
+      expect(typeof prunedCmd).toBe('number');
+      expect(() =>
+        SlimGfxCanvasRenderer({ currentContext: prunedCanvasCtx }, { commandBuffer: [prunedCmd] }, wglPrunedCam),
+      ).toThrow(new RegExp(`GameObjects\\.Graphics\\.renderCanvas\\(cmd=${prunedCmd}\\)[\\s\\S]*ASHTIDE_PHASER_MODE=full`));
+    }
+    expect(prunedCanvasSaves).toBe(all9PrunedGfxCmds.length);
+    expect(prunedCanvasRestores).toBe(prunedCanvasSaves);
+
+    // 22a. Round-4K-4D: phaser-slim-game-object.cjs differential parity vs stock GameObject.js + subclassing + destroy lifecycle + 15 pruned fail-loud methods
+    const goEventsBarrel = PHASER_SLIM_EVENT_BARRELS['gameobjects/events/index.js'] as {
+      ADDED_TO_SCENE: string;
+      REMOVED_FROM_SCENE: string;
+      DESTROY: string;
+    };
+    const sceneEventsBarrel = PHASER_SLIM_EVENT_BARRELS['scene/events/index.js'] as {
+      ADDED_TO_SCENE: string;
+      REMOVED_FROM_SCENE: string;
+    };
+    const SlimGameObject = runCjsStub(PHASER_SLIM_GAME_OBJECT, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return TinyEmitter;
+      if (id === 'phaser/src/gameobjects/events/index.js') return goEventsBarrel;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEventsBarrel;
+      throw new Error(`Unexpected SlimGameObject require: ${id}`);
+    }) as (new (scene: unknown, type: string) => Record<string, unknown>) & { RENDER_MASK: number };
+    const StockGameObject = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/GameObject.js'),
+      (id) => {
+        if (id === '../utils/Class') return realPhaserClass;
+        if (id === 'eventemitter3') return TinyEmitter;
+        if (id === './events') return goEventsBarrel;
+        if (id === '../scene/events') return sceneEventsBarrel;
+        if (id === './components/ToJSON') return () => ({});
+        if (id === '../data/DataManager') return function () {};
+        throw new Error(`Unexpected StockGameObject require: ${id}`);
+      },
+    ) as (new (scene: unknown, type: string) => Record<string, unknown>) & { RENDER_MASK: number };
+
+    expect(SlimGameObject.RENDER_MASK).toBe(15);
+    expect(SlimGameObject.RENDER_MASK).toBe(StockGameObject.RENDER_MASK);
+
+    const makeGoScene = () => {
+      const displayItems: unknown[] = [];
+      const updateRemoved: unknown[] = [];
+      const sceneEventLog: string[] = [];
+      let depthSorts = 0;
+      let inputCleared = 0;
+      const dlEvents = new TinyEmitter();
+      dlEvents.on(sceneEventsBarrel.REMOVED_FROM_SCENE, () => sceneEventLog.push('scene-removed'));
+      const displayList = {
+        active: true,
+        list: displayItems,
+        events: dlEvents,
+        willRender: (cam: { allowList?: boolean }) => cam.allowList !== false,
+        exists: (o: unknown) => displayItems.includes(o),
+        remove: (o: unknown) => {
+          const idx = displayItems.indexOf(o);
+          if (idx !== -1) displayItems.splice(idx, 1);
+        },
+        queueDepthSort: () => {
+          depthSorts += 1;
+        },
+      };
+      return {
+        displayItems,
+        updateRemoved,
+        sceneEventLog,
+        getDepthSorts: () => depthSorts,
+        getInputCleared: () => inputCleared,
+        scene: {
+          sys: {
+            displayList,
+            updateList: {
+              remove: (o: unknown) => updateRemoved.push(o),
+            },
+            input: {
+              clear: () => {
+                inputCleared += 1;
+              },
+            },
+            queueDepthSort: () => {
+              depthSorts += 1;
+            },
+          },
+        },
+      };
+    };
+
+    const slimGoEnv = makeGoScene();
+    const stockGoEnv = makeGoScene();
+    const slimGo = new SlimGameObject(slimGoEnv.scene, 'Graphics');
+    const stockGo = new StockGameObject(stockGoEnv.scene, 'Graphics');
+    for (const k of [
+      'type',
+      'state',
+      'parentContainer',
+      'name',
+      'active',
+      'tabIndex',
+      'data',
+      'renderFlags',
+      'cameraFilter',
+      'input',
+      'body',
+      'ignoreDestroy',
+      'displayList',
+    ]) {
+      expect(slimGo[k], `GameObject.${k}`).toEqual(stockGo[k]);
+    }
+    expect(slimGoEnv.getDepthSorts()).toBe(1);
+    expect(stockGoEnv.getDepthSorts()).toBe(1);
+
+    // willRender & getDisplayList parity across cameraFilter, renderFlags, displayList, and parentContainer
+    const cam1 = { id: 1, allowList: true };
+    const cam2 = { id: 2, allowList: false };
+    slimGo.displayList = slimGoEnv.scene.sys.displayList;
+    stockGo.displayList = stockGoEnv.scene.sys.displayList;
+    slimGoEnv.displayItems.push(slimGo);
+    stockGoEnv.displayItems.push(stockGo);
+    expect((slimGo.getDisplayList as () => unknown)()).toBe(slimGoEnv.displayItems);
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam1)).toBe((stockGo.willRender as (c: unknown) => boolean)(cam1));
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam2)).toBe((stockGo.willRender as (c: unknown) => boolean)(cam2));
+    slimGo.cameraFilter = 1;
+    stockGo.cameraFilter = 1;
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam1)).toBe(false);
+    expect((stockGo.willRender as (c: unknown) => boolean)(cam1)).toBe(false);
+    slimGo.cameraFilter = 0;
+    slimGo.renderFlags = 11;
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam1)).toBe(false);
+    const fakeContainerList = ['child'];
+    slimGo.parentContainer = { list: fakeContainerList };
+    expect((slimGo.getDisplayList as () => unknown)()).toBe(fakeContainerList);
+    slimGo.parentContainer = null;
+
+    // destroy() respects ignoreDestroy, runs preDestroy BEFORE DESTROY event, cleans postPipelines/lists/subsystems, and is idempotent
+    const slimLifecycle: string[] = [];
+    const stockLifecycle: string[] = [];
+    for (const [go, log] of [
+      [slimGo, slimLifecycle],
+      [stockGo, stockLifecycle],
+    ] as const) {
+      go.preDestroy = () => log.push('preDestroy');
+      go.preUpdate = () => undefined;
+      go.postPipelines = [{}];
+      go.resetPostPipeline = (d: boolean) => log.push(`resetPost:${d}`);
+      go.input = {};
+      go.data = { destroy: () => log.push('data.destroy') };
+      go.body = { destroy: () => log.push('body.destroy') };
+      go.preFX = { destroy: () => log.push('preFX.destroy') };
+      go.postFX = { destroy: () => log.push('postFX.destroy') };
+      (go.on as (e: string, cb: (o: unknown, f: boolean) => void) => void)(goEventsBarrel.DESTROY, (_o, f) =>
+        log.push(`emit.destroy:${f}`),
+      );
+      go.ignoreDestroy = true;
+      (go.destroy as (f?: boolean) => void)(true);
+      expect(go.scene).toBeTruthy();
+      go.ignoreDestroy = false;
+      (go.destroy as (f?: boolean) => void)(true);
+      // Double destroy is a no-op
+      (go.destroy as (f?: boolean) => void)(false);
+    }
+    expect(slimLifecycle).toEqual(stockLifecycle);
+    expect(slimLifecycle).toEqual([
+      'preDestroy',
+      'emit.destroy:true',
+      'resetPost:true',
+      'data.destroy',
+      'body.destroy',
+      'preFX.destroy',
+      'postFX.destroy',
+    ]);
+    expect(slimGoEnv.displayItems.length).toBe(0);
+    expect(slimGoEnv.updateRemoved).toEqual([slimGo]);
+    expect(slimGoEnv.getInputCleared()).toBe(1);
+    expect(slimGoEnv.sceneEventLog).toEqual(['scene-removed']);
+    expect(slimGo.scene).toBeUndefined();
+    expect(slimGo.active).toBe(false);
+    expect(slimGo.visible).toBe(false);
+    // Null-safe post-destroy removeFromDisplayList / removeFromUpdateList
+    expect(() => (slimGo.removeFromDisplayList as () => unknown)()).not.toThrow();
+    expect(() => (slimGo.removeFromUpdateList as () => unknown)()).not.toThrow();
+
+    // All 15 pruned GameObject methods fail loudly
+    for (const prunedGoMethod of [
+      'setActive',
+      'setName',
+      'setState',
+      'setDataEnabled',
+      'setData',
+      'incData',
+      'toggleData',
+      'getData',
+      'setInteractive',
+      'disableInteractive',
+      'removeInteractive',
+      'toJSON',
+      'getIndexList',
+      'addToDisplayList',
+      'addToUpdateList',
+    ]) {
+      expect(() => (slimGo[prunedGoMethod] as () => void)(), `GameObject.${prunedGoMethod}`).toThrow(
+        new RegExp(`GameObjects\\.GameObject\\.${prunedGoMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // 22b. Round-4K-4D: phaser-slim-size.cjs differential parity vs stock Structs.Size across all 5 aspect modes, snapping, min/max/parent, post-destroy safety & 7 pruned fail-loud methods
+    const realSnapFloor = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/snap/SnapFloor.js'), () => {
+      throw new Error('Unexpected SnapFloor require');
+    });
+    const SlimSize = runCjsStub(PHASER_SLIM_SIZE, (id) => {
+      if (id === 'phaser/src/math/Clamp.js') return realClamp;
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      throw new Error(`Unexpected SlimSize require: ${id}`);
+    }) as (new (w?: number, h?: number, mode?: number, parent?: unknown) => Record<string, unknown>) & {
+      NONE: number;
+      WIDTH_CONTROLS_HEIGHT: number;
+      HEIGHT_CONTROLS_WIDTH: number;
+      FIT: number;
+      ENVELOP: number;
+    };
+    const StockSize = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/structs/Size.js'), (id) => {
+      if (id === '../math/Clamp') return realClamp;
+      if (id === '../utils/Class') return realPhaserClass;
+      if (id === '../math/snap/SnapFloor') return realSnapFloor;
+      if (id === '../math/Vector2') return SlimVector2;
+      throw new Error(`Unexpected StockSize require: ${id}`);
+    }) as typeof SlimSize;
+
+    expect([SlimSize.NONE, SlimSize.WIDTH_CONTROLS_HEIGHT, SlimSize.HEIGHT_CONTROLS_WIDTH, SlimSize.FIT, SlimSize.ENVELOP]).toEqual([
+      StockSize.NONE,
+      StockSize.WIDTH_CONTROLS_HEIGHT,
+      StockSize.HEIGHT_CONTROLS_WIDTH,
+      StockSize.FIT,
+      StockSize.ENVELOP,
+    ]);
+    const snapshotSize = (s: Record<string, unknown>) => ({
+      w: s.width,
+      h: s.height,
+      ar: s.aspectRatio,
+      mode: s.aspectMode,
+      minW: s.minWidth,
+      minH: s.minHeight,
+      maxW: s.maxWidth,
+      maxH: s.maxHeight,
+      sx: (s.snapTo as { x: number } | null)?.x ?? null,
+      sy: (s.snapTo as { y: number } | null)?.y ?? null,
+    });
+    // Zero-height default & square default
+    expect(snapshotSize(new SlimSize())).toEqual(snapshotSize(new StockSize()));
+    expect(snapshotSize(new SlimSize(128))).toEqual(snapshotSize(new StockSize(128)));
+    expect(snapshotSize(new SlimSize(128, 0))).toEqual(snapshotSize(new StockSize(128, 0)));
+    // Exercise ALL 5 modes + parent + min/max + snap + resize + setAspectRatio + width/height setters
+    for (const mode of [SlimSize.NONE, SlimSize.WIDTH_CONTROLS_HEIGHT, SlimSize.HEIGHT_CONTROLS_WIDTH, SlimSize.FIT, SlimSize.ENVELOP]) {
+      const parentBox = { width: 800, height: 600 };
+      const slimSz = new SlimSize(540, 960, mode, parentBox);
+      const stockSz = new StockSize(540, 960, mode, parentBox);
+      expect(snapshotSize(slimSz)).toEqual(snapshotSize(stockSz));
+      for (const [fn, args] of [
+        ['setMin', [100, 120]],
+        ['setMax', [1200, 1000]],
+        ['setSnap', [16, 8]],
+        ['setSize', [700, 500]],
+        ['setSize', [400, 900]],
+        ['setAspectRatio', [16 / 9]],
+        ['setParent', [{ width: 640, height: 480 }]],
+        ['resize', [543, 967]],
+        ['setAspectMode', [mode]],
+        ['constrain', [750, 420, mode === SlimSize.FIT]],
+      ] as Array<[string, unknown[]]>) {
+        (slimSz[fn] as (...a: unknown[]) => unknown)(...args);
+        (stockSz[fn] as (...a: unknown[]) => unknown)(...args);
+        expect(snapshotSize(slimSz), `Size mode=${mode} after ${fn}`).toEqual(snapshotSize(stockSz));
+      }
+      slimSz.width = 512;
+      stockSz.width = 512;
+      expect(snapshotSize(slimSz)).toEqual(snapshotSize(stockSz));
+      slimSz.height = 384;
+      stockSz.height = 384;
+      expect(snapshotSize(slimSz)).toEqual(snapshotSize(stockSz));
+    }
+    const destroySz = new SlimSize(540, 960, SlimSize.FIT, { width: 1000, height: 1000 });
+    (destroySz.destroy as () => void)();
+    expect(() => (destroySz.destroy as () => void)()).not.toThrow();
+    expect(() => (destroySz.setSnap as (x: number, y: number) => unknown)(8, 8)).not.toThrow();
+    expect(() => (destroySz.setSize as (w: number, h: number) => unknown)(400, 600)).not.toThrow();
+    expect(() => (destroySz.resize as (w: number, h: number) => unknown)(320, 480)).not.toThrow();
+    for (const prunedSizeMethod of ['fitTo', 'envelop', 'setWidth', 'setHeight', 'toString', 'setCSS', 'copy']) {
+      expect(() => (destroySz[prunedSizeMethod] as () => void)(), `Size.${prunedSizeMethod}`).toThrow(
+        new RegExp(`Structs\\.Size\\.${prunedSizeMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // 22c. Round-4K-4D: phaser-slim-transform-matrix.cjs differential parity vs stock TransformMatrix.js + return-value contracts + idempotent destroy + 12 pruned fail-loud members
+    const SlimTransformMatrix = runCjsStub(PHASER_SLIM_TRANSFORM_MATRIX, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      throw new Error(`Unexpected SlimTransformMatrix require: ${id}`);
+    }) as new (a?: number, b?: number, c?: number, d?: number, tx?: number, ty?: number) => Record<string, unknown>;
+    const StockTransformMatrix = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/components/TransformMatrix.js'),
+      (id) => {
+        if (id === '../../utils/Class') return realPhaserClass;
+        if (id === '../../math/const') return { TAU: Math.PI * 2 };
+        if (id === '../../math/Vector2') return SlimVector2;
+        throw new Error(`Unexpected StockTransformMatrix require: ${id}`);
+      },
+    ) as typeof SlimTransformMatrix;
+
+    const slimM1 = new SlimTransformMatrix();
+    const stockM1 = new StockTransformMatrix();
+    expect('decomposedMatrix' in slimM1).toBe(false);
+    expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(stockM1.matrix as Float32Array));
+    const slimM2 = new SlimTransformMatrix(2, 0.25, -0.5, 1.5, 10, -20);
+    const stockM2 = new StockTransformMatrix(2, 0.25, -0.5, 1.5, 10, -20);
+    for (const acc of ['a', 'b', 'c', 'd', 'e', 'f', 'tx', 'ty', 'scaleX', 'scaleY', 'rotation'] as const) {
+      expect(slimM2[acc], `TransformMatrix.${acc}`).toBe(stockM2[acc]);
+    }
+    (slimM1.applyITRS as (...a: number[]) => unknown)(120.3, -45.7, 0.65, 1.4, -0.85);
+    (stockM1.applyITRS as (...a: number[]) => unknown)(120.3, -45.7, 0.65, 1.4, -0.85);
+    (slimM1.translate as (x: number, y: number) => unknown)(-12, 34);
+    (stockM1.translate as (x: number, y: number) => unknown)(-12, 34);
+    (slimM1.scale as (x: number, y: number) => unknown)(1.25, 0.75);
+    (stockM1.scale as (x: number, y: number) => unknown)(1.25, 0.75);
+    expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(stockM1.matrix as Float32Array));
+    // multiply(rhs, out) MUST return out.matrix Float32Array (exact stock contract!)
+    const slimOut = new SlimTransformMatrix();
+    const stockOut = new StockTransformMatrix();
+    const slimMulRet = (slimM1.multiply as (r: unknown, o: unknown) => Float32Array)(slimM2, slimOut);
+    const stockMulRet = (stockM1.multiply as (r: unknown, o: unknown) => Float32Array)(stockM2, stockOut);
+    expect(slimMulRet).toBe(slimOut.matrix);
+    expect(Array.from(slimMulRet)).toEqual(Array.from(stockMulRet));
+    // multiplyWithOffset, copyFrom, setTransform, getX/getY, setQuad (roundPixels=false & true & custom out), copyToContext/setToContext
+    (slimOut.multiplyWithOffset as (s: unknown, ox: number, oy: number) => unknown)(slimM2, -15, 22);
+    (stockOut.multiplyWithOffset as (s: unknown, ox: number, oy: number) => unknown)(stockM2, -15, 22);
+    expect(Array.from(slimOut.matrix as Float32Array)).toEqual(Array.from(stockOut.matrix as Float32Array));
+    expect((slimOut.getX as (x: number, y: number) => number)(17, -9)).toBe((stockOut.getX as (x: number, y: number) => number)(17, -9));
+    expect((slimOut.getY as (x: number, y: number) => number)(17, -9)).toBe((stockOut.getY as (x: number, y: number) => number)(17, -9));
+    expect(Array.from((slimOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, false))).toEqual(
+      Array.from((stockOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, false)),
+    );
+    const customQuad = new Float32Array(8);
+    expect(Array.from((slimOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, true, customQuad))).toEqual(
+      Array.from((stockOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, true, new Float32Array(8))),
+    );
+    const ctxOps: string[] = [];
+    const fakeMatCtx = {
+      transform: (...a: number[]) => ctxOps.push(`t:${a.join(',')}`),
+      setTransform: (...a: number[]) => ctxOps.push(`s:${a.join(',')}`),
+    };
+    expect((slimOut.copyToContext as (c: unknown) => unknown)(fakeMatCtx)).toBe(fakeMatCtx);
+    expect((slimOut.setToContext as (c: unknown) => unknown)(fakeMatCtx)).toBe(fakeMatCtx);
+    expect(ctxOps).toHaveLength(2);
+    (slimM1.copyFrom as (s: unknown) => unknown)(slimOut);
+    expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(slimOut.matrix as Float32Array));
+    (slimM1.setTransform as (...a: number[]) => unknown)(1, 2, 3, 4, 5, 6);
+    expect(Array.from(slimM1.matrix as Float32Array).slice(0, 6)).toEqual([1, 2, 3, 4, 5, 6]);
+    (slimM1.loadIdentity as () => unknown)();
+    expect(Array.from(slimM1.matrix as Float32Array).slice(0, 6)).toEqual([1, 0, 0, 1, 0, 0]);
+    expect(() => slimM1.rotationNormalized).toThrow(
+      /GameObjects\.Components\.TransformMatrix\.rotationNormalized[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+    for (const prunedMatMethod of [
+      'rotate',
+      'transform',
+      'transformPoint',
+      'invert',
+      'copyFromArray',
+      'copyToArray',
+      'decomposeMatrix',
+      'applyInverse',
+      'getXRound',
+      'getYRound',
+      'getCSSMatrix',
+    ]) {
+      expect(() => (slimM1[prunedMatMethod] as () => void)(), `TransformMatrix.${prunedMatMethod}`).toThrow(
+        new RegExp(`GameObjects\\.Components\\.TransformMatrix\\.${prunedMatMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    (slimM1.destroy as () => void)();
+    expect(slimM1.matrix).toBeNull();
+    expect(slimM1.quad).toBeNull();
+    expect(() => (slimM1.destroy as () => void)()).not.toThrow();
+
+    // 22d. Round-4K-4D: phaser-slim-transform.cjs differential mixin parity vs stock Transform.js + renderFlags bit 4 + angle/rotation wrap + 12 pruned fail-loud methods
+    const realTfMathConst = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/const.js'), () => {
+      throw new Error('Unexpected math/const require');
+    });
+    const realTfWrap = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/Wrap.js'), () => {
+      throw new Error('Unexpected math/Wrap require');
+    });
+    const realWrapAngle = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/angle/Wrap.js'), (id) => {
+      if (id === '../Wrap') return realTfWrap;
+      throw new Error(`Unexpected angle/Wrap require: ${id}`);
+    });
+    const realWrapAngleDegrees = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/angle/WrapDegrees.js'),
+      (id) => {
+        if (id === '../Wrap') return realTfWrap;
+        throw new Error(`Unexpected angle/WrapDegrees require: ${id}`);
+      },
+    );
+    const SlimTransformMixin = runCjsStub(PHASER_SLIM_TRANSFORM, (id) => {
+      if (id === 'phaser/src/math/const.js') return realTfMathConst;
+      if (id === 'phaser/src/math/angle/Wrap.js') return realWrapAngle;
+      if (id === 'phaser/src/math/angle/WrapDegrees.js') return realWrapAngleDegrees;
+      throw new Error(`Unexpected SlimTransform require: ${id}`);
+    }) as Record<string, unknown>;
+    const StockTransformMixin = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/components/Transform.js'),
+      (id) => {
+        if (id === '../../math/const') return realTfMathConst;
+        if (id === './TransformMatrix') return StockTransformMatrix;
+        if (id === '../../math/TransformXY') return () => ({ x: 0, y: 0 });
+        if (id === '../../math/angle/Wrap') return realWrapAngle;
+        if (id === '../../math/angle/WrapDegrees') return realWrapAngleDegrees;
+        if (id === '../../math/Vector2') return SlimVector2;
+        throw new Error(`Unexpected StockTransform require: ${id}`);
+      },
+    ) as Record<string, unknown>;
+
+    const makeTransformHost = (mixin: Record<string, unknown>) => {
+      const HostCtor = (
+        realPhaserClass as unknown as (def: Record<string, unknown>) => new () => Record<string, unknown>
+      )({
+        Mixins: [mixin],
+        initialize: function (this: Record<string, unknown>) {
+          this.renderFlags = 15;
+        },
+      });
+      return new HostCtor();
+    };
+    const slimTf = makeTransformHost(SlimTransformMixin);
+    const stockTf = makeTransformHost(StockTransformMixin);
+    const snapTf = (o: Record<string, unknown>) => ({
+      has: o.hasTransformComponent,
+      x: o.x,
+      y: o.y,
+      z: o.z,
+      w: o.w,
+      scale: o.scale,
+      scaleX: o.scaleX,
+      scaleY: o.scaleY,
+      rotation: o.rotation,
+      angle: o.angle,
+      flags: o.renderFlags,
+    });
+    expect(snapTf(slimTf)).toEqual(snapTf(stockTf));
+    // Exercise setPosition / setScale / setRotation / scaleX=0 & scaleY=0 renderFlags bit-4 edge cases / angle wrap
+    for (const step of [
+      (o: Record<string, unknown>) => (o.setPosition as (x?: number, y?: number, z?: number, w?: number) => unknown)(12),
+      (o: Record<string, unknown>) => (o.setPosition as (x?: number, y?: number, z?: number, w?: number) => unknown)(10, 20, 3, 4),
+      (o: Record<string, unknown>) => (o.setScale as (x?: number, y?: number) => unknown)(0, 2),
+      (o: Record<string, unknown>) => {
+        o.scaleY = 3; // scaleX is STILL 0, so renderFlags bit 4 MUST stay cleared!
+      },
+      (o: Record<string, unknown>) => {
+        o.scaleX = -1.5; // now both non-zero, bit 4 MUST restore!
+      },
+      (o: Record<string, unknown>) => {
+        o.scale = 0;
+      },
+      (o: Record<string, unknown>) => {
+        o.scale = 2.5;
+      },
+      (o: Record<string, unknown>) => (o.setRotation as (r?: number) => unknown)(Math.PI * 3.5),
+      (o: Record<string, unknown>) => {
+        o.angle = -270;
+      },
+      (o: Record<string, unknown>) => {
+        o.angle = 540;
+      },
+      (o: Record<string, unknown>) => (o.setRotation as () => unknown)(),
+    ]) {
+      step(slimTf);
+      step(stockTf);
+      expect(snapTf(slimTf)).toEqual(snapTf(stockTf));
+    }
+    for (const prunedTfMethod of [
+      'copyPosition',
+      'setRandomPosition',
+      'setAngle',
+      'setX',
+      'setY',
+      'setZ',
+      'setW',
+      'getLocalTransformMatrix',
+      'getWorldTransformMatrix',
+      'getLocalPoint',
+      'getWorldPoint',
+      'getParentRotation',
+    ]) {
+      expect(() => (slimTf[prunedTfMethod] as () => void)(), `Transform.${prunedTfMethod}`).toThrow(
+        new RegExp(`GameObjects\\.Components\\.Transform\\.${prunedTfMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {

@@ -4,9 +4,9 @@
  * Paired in lockstep with `phaser-slim-graphics.cjs` (also invoked live by
  * `Graphics.generateTexture()` and Canvas2D fallback mode): implements all 10 live
  * `Commands.*` opcodes (`BEGIN_PATH`, `CLOSE_PATH`, `FILL_PATH`, `STROKE_PATH`, `LINE_STYLE`,
- * `FILL_STYLE`, `FILL_RECT`, `FILL_TRIANGLE`, `LINE_TO`, `MOVE_TO`) while dropping 11 pruned
- * opcodes (`ARC`, `STROKE_TRIANGLE`, `LINE_FX_TO`, `MOVE_FX_TO`, `SAVE`, `RESTORE`,
- * `TRANSLATE`, `SCALE`, `ROTATE`, `GRADIENT_FILL_STYLE`, `GRADIENT_LINE_STYLE`).
+ * `FILL_STYLE`, `FILL_RECT`, `FILL_TRIANGLE`, `LINE_TO`, `MOVE_TO`) while dropping all 9 pruned
+ * Phaser 3.90 opcodes (`ARC`, `STROKE_TRIANGLE`, `SAVE`, `RESTORE`, `TRANSLATE`, `SCALE`,
+ * `ROTATE`, `GRADIENT_FILL_STYLE`, `GRADIENT_LINE_STYLE`).
  *
  * Wraps drawing in `try/finally { ctx.restore(); }` so any throw (including a pruned opcode
  * injected directly into `commandBuffer`) never leaks `SetTransform`'s `ctx.save()`.
@@ -23,9 +23,15 @@ var GraphicsCanvasRenderer = function (renderer, src, camera, parentMatrix, rend
 {
     var commandBuffer = src.commandBuffer;
     var commandBufferLength = commandBuffer.length;
+
+    if (commandBufferLength === 0)
+    {
+        return;
+    }
+
     var ctx = renderTargetCtx || renderer.currentContext;
 
-    if (commandBufferLength === 0 || !SetTransform(renderer, ctx, src, camera, parentMatrix))
+    if (!SetTransform(renderer, ctx, src, camera, parentMatrix))
     {
         return;
     }
@@ -69,7 +75,10 @@ var GraphicsCanvasRenderer = function (renderer, src, camera, parentMatrix, rend
                     break;
 
                 case Commands.BEGIN_PATH:
-                    ctx.beginPath();
+                    if (!allowClip)
+                    {
+                        ctx.beginPath();
+                    }
                     break;
 
                 case Commands.CLOSE_PATH:
@@ -113,7 +122,10 @@ var GraphicsCanvasRenderer = function (renderer, src, camera, parentMatrix, rend
                     break;
 
                 case Commands.FILL_TRIANGLE:
-                    ctx.beginPath();
+                    if (!allowClip)
+                    {
+                        ctx.beginPath();
+                    }
                     ctx.moveTo(commandBuffer[index + 1], commandBuffer[index + 2]);
                     ctx.lineTo(commandBuffer[index + 3], commandBuffer[index + 4]);
                     ctx.lineTo(commandBuffer[index + 5], commandBuffer[index + 6]);
