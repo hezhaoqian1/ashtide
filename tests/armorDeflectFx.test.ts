@@ -683,11 +683,14 @@ describe('ArmorDeflectFxPool', () => {
       const throttledSteel = wgThrottled.shapes.find(
         (s) => s.color === ARMOR_DEFLECT_STEEL_STEADY_HEX,
       )!;
-      const throttledCrit = wgThrottled.shapes.find(
-        (s) => s.color === ARMOR_DEFLECT_CRIT_CORE_STEADY_HEX,
-      )!;
       expect(throttledSteel).toBeDefined();
-      expect(throttledCrit).toBeDefined();
+      // R114-2: throttled (!bright) slots emit 0 dark backing and 0 crit gold core (single unbacked streak <= 0.10)
+      expect(
+        wgThrottled.shapes.some((s) => s.color === ARMOR_DEFLECT_BACKING_HEX),
+      ).toBe(false);
+      expect(
+        wgThrottled.shapes.some((s) => s.color === ARMOR_DEFLECT_CRIT_CORE_STEADY_HEX),
+      ).toBe(false);
       expect(
         wgThrottled.shapes.some((s) => s.color === ARMOR_DEFLECT_STEEL_FLASH_HEX),
       ).toBe(false);
@@ -696,7 +699,8 @@ describe('ArmorDeflectFxPool', () => {
       ).toBe(false);
 
       expect(throttledSteel.alpha / brightSteelAlpha).toBeLessThanOrEqual(0.36);
-      expect(throttledCrit.alpha / brightCritAlpha).toBeLessThanOrEqual(0.36);
+      expect(throttledSteel.alpha).toBeLessThanOrEqual(ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE + 1e-9);
+      expect(brightCritAlpha).toBeGreaterThan(0);
 
       // WCAG 2.1 SC 2.3.1 general flash safety: blended ΔL < 0.09 against both #25282f and #333845
       for (const bgHex of [ARMOR_DEFLECT_ASPHALT_HEX, ARMOR_DEFLECT_ELEVATED_ASPHALT_HEX]) {

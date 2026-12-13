@@ -811,6 +811,29 @@ function makeSampleRunReport(overrides?: {
       : 0;
   const buildDefaultTideTimeline = (): PlaytestRunReport['gameplay']['tideTimeline'] => {
     if (!validDefaultCombat) {
+      if (
+        typeof effectiveMeasuredFrames === 'number' &&
+        Number.isSafeInteger(effectiveMeasuredFrames) &&
+        effectiveMeasuredFrames > 0
+      ) {
+        return [
+          {
+            tide: defaultTimelineTide,
+            startTick: Math.min(1, defaultFinalTickForTimeline),
+            endTick: defaultFinalTickForTimeline,
+            hpStart: defaultTlHpStart,
+            hpEnd: defaultFinalHpForTimeline,
+            hpLost: roundMetric(Math.max(0, defaultTlHpStart - defaultFinalHpForTimeline), 2),
+            killsInTide: defaultKillsForTimeline,
+            overheatsInTide: defaultOverheatCountForTimeline,
+            peakConcurrent: 0,
+            combatFrames: 0,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, 0, 0, 0] as const,
+          },
+        ];
+      }
       return [];
     }
     if (hasOverridePerfByTide) {
@@ -18633,7 +18656,23 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           overheatedFrameRatio: 0,
           throttleTierFrames: [0, 0, 0, 0],
           peakConcurrentByTide: {},
-          tideTimeline: [],
+          tideTimeline: [
+            {
+              tide: 1,
+              startTick: 0,
+              endTick: 0,
+              hpStart: 120,
+              hpEnd: 120,
+              hpLost: 0,
+              killsInTide: 0,
+              overheatsInTide: 0,
+              peakConcurrent: 0,
+              combatFrames: 0,
+              redlineFrames: 0,
+              overheatedFrames: 0,
+              throttleTierFrames: [0, 0, 0, 0],
+            },
+          ],
         },
         performance: {
           warmupFrames: 0,
@@ -24334,7 +24373,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         totalKills: number,
       ): PlaytestRunReport =>
         makeR76CleanReport({
-          environment: { startTide: 15 },
+          environment: { startTide: 15, unlockAllCards: true },
           gameplay: {
             startTide: 15,
             requestedStartTide: 15,
@@ -27113,6 +27152,1413 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         delete objProto['warmupFrames'];
         delete objProto['measuredFrames'];
         delete objProto['strictAscendingFrames'];
+      }
+    });
+  });
+
+  describe('[R79-7 / R79-8] Empty tideTimeline with measuredFrames>0, compareDeterminism Provenance Parity, and Multi-Run Spread Comparability Closures', () => {
+    const zeroStats: PercentileStats = {
+      count: 0,
+      min: 0,
+      avg: 0,
+      p50: 0,
+      p95: 0,
+      p99: 0,
+      max: 0,
+    };
+
+    const makeR79StressReport = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport =>
+      makeSampleRunReport({
+        mode: 'stress',
+        policy: 'tactical',
+        noHitstop: true,
+        environment: {
+          screenshotsEnabled: false,
+          ...overrides?.environment,
+        },
+        gameplay: {
+          outcome: 'stress_complete',
+          turretId: 'ashrain',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalTide: 1,
+          finalTick: 1030,
+          warmupFrames: 30,
+          measuredFrames: 1000,
+          renderedFrames: 1030,
+          combatFrames: 1000,
+          kills: 1000,
+          finalHp: 1_000_000,
+          maxHp: 1_000_000,
+          overheatCount: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          appliedUpgrades: [],
+          preAppliedUpgrades: [],
+          peakConcurrentByTide: { '1': 200 },
+          ...overrides?.gameplay,
+        },
+        performance: {
+          wallDurationMs: 5000,
+          combatWallDurationMs: 4800,
+          screenshotPauseMs: 0,
+          warmupFrames: 30,
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          effectiveFps: 200,
+          combatEffectiveFps: 208.33,
+          rafDtMs: { count: 999, min: 2.0, avg: 4.8, p50: 4.8, p95: 5.0, p99: 5.0, max: 5.0 },
+          frameWorkMs: { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 3.0, p99: 4.0, max: 5.0 },
+          combatRafDtMs: { count: 999, min: 2.0, avg: 4.8, p50: 4.8, p95: 5.0, p99: 5.0, max: 5.0 },
+          combatFrameWorkMs: {
+            count: 1000,
+            min: 1.0,
+            avg: 2.0,
+            p50: 2.0,
+            p95: 3.0,
+            p99: 4.0,
+            max: 5.0,
+          },
+          simActiveCombatFrameWorkMs: {
+            count: 1000,
+            min: 1.0,
+            avg: 2.0,
+            p50: 2.0,
+            p95: 3.0,
+            p99: 4.0,
+            max: 5.0,
+          },
+          perfByTide: {
+            '1': {
+              combatFrames: 1000,
+              frameWorkMs: {
+                count: 1000,
+                min: 1.0,
+                avg: 2.0,
+                p50: 2.0,
+                p95: 3.0,
+                p99: 4.0,
+                max: 5.0,
+              },
+              simActiveCombatFrames: 1000,
+              simActiveFrameWorkMs: {
+                count: 1000,
+                min: 1.0,
+                avg: 2.0,
+                p50: 2.0,
+                p95: 3.0,
+                p99: 4.0,
+                max: 5.0,
+              },
+              peakConcurrent: 200,
+            },
+          },
+          ...overrides?.performance,
+        },
+        screenshots: overrides?.screenshots ?? [],
+      });
+
+    const movePropToProto = (
+      base: PlaytestRunReport,
+      section: 'root' | 'environment' | 'gameplay',
+      key: string,
+    ): PlaytestRunReport => {
+      if (section === 'root') {
+        const own: Record<string, unknown> = { ...(base as unknown as Record<string, unknown>) };
+        const val = own[key];
+        delete own[key];
+        return Object.assign(
+          Object.create({ [key]: val }) as Record<string, unknown>,
+          own,
+        ) as unknown as PlaytestRunReport;
+      }
+      const sub: Record<string, unknown> = {
+        ...(base[section] as unknown as Record<string, unknown>),
+      };
+      const val = sub[key];
+      delete sub[key];
+      return {
+        ...base,
+        [section]: Object.assign(Object.create({ [key]: val }) as Record<string, unknown>, sub),
+      } as unknown as PlaytestRunReport;
+    };
+
+    it('[R79-7a] rejects empty gameplay.tideTimeline whenever measuredFrames > 0 (even when combatFrames=0 & kills=0) while keeping measuredFrames=0 and non-empty zero-combat timeouts valid', () => {
+      const makeZeroCombatTimeout = (
+        measuredFrames: number,
+        finalTick: number,
+        tideTimeline: PlaytestRunReport['gameplay']['tideTimeline'],
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode: 'normal',
+          policy: 'tactical',
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'timeout',
+            finalTide: 1,
+            finalTick,
+            finalHp: 120,
+            maxHp: 120,
+            kills: 0,
+            overheatCount: 0,
+            warmupFrames: 0,
+            measuredFrames,
+            renderedFrames: measuredFrames,
+            combatFrames: 0,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+            peakConcurrentByTide: {},
+            tideTimeline,
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames,
+            wallDurationMs: measuredFrames > 0 ? measuredFrames * 10 : 0,
+            combatWallDurationMs: 0,
+            effectiveFps: measuredFrames > 0 ? 100 : 0,
+            combatEffectiveFps: 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            rafDtMs:
+              measuredFrames > 1
+                ? {
+                    count: measuredFrames - 1,
+                    min: 8,
+                    avg: 10,
+                    p50: 10,
+                    p95: 10,
+                    p99: 10,
+                    max: 10,
+                  }
+                : zeroStats,
+            frameWorkMs:
+              measuredFrames > 0
+                ? { count: measuredFrames, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 }
+                : zeroStats,
+            combatRafDtMs: zeroStats,
+            combatFrameWorkMs: zeroStats,
+            simActiveCombatFrameWorkMs: zeroStats,
+            perfByTide: {},
+          },
+          screenshots: [],
+        });
+
+      // Positive controls:
+      // 1. Genuine measuredFrames=0 timeout with tideTimeline=[] stays valid
+      const zeroMeasuredClean = makeZeroCombatTimeout(0, 0, []);
+      expect(
+        validateCoreSingleRunProvenance(zeroMeasuredClean, 'R79-7a-ZeroMeasured', {
+          allowNormalTimeout: true,
+        }),
+      ).toEqual([]);
+      expect(
+        validateRunReport('R79-7a-ZeroMeasured', zeroMeasuredClean, { allowTimeout: true }),
+      ).toEqual({ ok: true, errors: [] });
+
+      // 2. Genuine measuredFrames=10 pre-combat timeout (finalTick=0 or finalTick=10) WITH realistic combatFrames=0 timeline entry stays valid
+      for (const tick of [0, 10]) {
+        const nonemptyPreCombat = makeZeroCombatTimeout(10, tick, [
+          {
+            tide: 1,
+            startTick: Math.min(1, tick),
+            endTick: tick,
+            hpStart: 120,
+            hpEnd: 120,
+            hpLost: 0,
+            killsInTide: 0,
+            overheatsInTide: 0,
+            peakConcurrent: 0,
+            combatFrames: 0,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+          },
+        ]);
+        expect(
+          validateCoreSingleRunProvenance(nonemptyPreCombat, `R79-7a-PreCombatOk-${tick}`, {
+            allowNormalTimeout: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateRunReport(`R79-7a-PreCombatOk-${tick}`, nonemptyPreCombat, {
+            allowTimeout: true,
+          }),
+        ).toEqual({ ok: true, errors: [] });
+      }
+
+      // Negative cases: empty tideTimeline with measuredFrames > 0 MUST fail closed
+      const forgedEmptyCases: readonly [string, PlaytestRunReport, string, boolean][] = [
+        [
+          'timeout-measured10-tick0-empty-tl',
+          makeZeroCombatTimeout(10, 0, []),
+          'gameplay.tideTimeline is empty while gameplay.measuredFrames=10 > 0',
+          true,
+        ],
+        [
+          'timeout-measured10-tick10-empty-tl',
+          makeZeroCombatTimeout(10, 10, []),
+          'gameplay.tideTimeline is empty while gameplay.measuredFrames=10 > 0',
+          true,
+        ],
+        [
+          'defeat-measured10-combat0-empty-tl',
+          {
+            ...makeZeroCombatTimeout(10, 10, []),
+            gameplay: {
+              ...makeZeroCombatTimeout(10, 10, []).gameplay,
+              outcome: 'defeat',
+              finalHp: 0,
+            },
+          },
+          'gameplay.tideTimeline is empty while gameplay.measuredFrames=10 > 0',
+          false,
+        ],
+        [
+          'victory-measured10-combat0-empty-tl',
+          {
+            ...makeZeroCombatTimeout(10, 10, []),
+            gameplay: {
+              ...makeZeroCombatTimeout(10, 10, []).gameplay,
+              outcome: 'victory',
+              finalHp: 120,
+            },
+          },
+          'gameplay.tideTimeline is empty while gameplay.measuredFrames=10 > 0',
+          false,
+        ],
+        [
+          'stress-measured10-combat0-empty-tl',
+          makeR79StressReport({
+            gameplay: {
+              warmupFrames: 0,
+              measuredFrames: 10,
+              renderedFrames: 10,
+              combatFrames: 0,
+              finalTick: 10,
+              kills: 0,
+              throttleTierFrames: [0, 0, 0, 0],
+              peakConcurrentByTide: {},
+              tideTimeline: [],
+            },
+            performance: {
+              warmupFrames: 0,
+              measuredFrames: 10,
+              wallDurationMs: 100,
+              combatWallDurationMs: 0,
+              effectiveFps: 100,
+              combatEffectiveFps: 0,
+              rafDtMs: { count: 9, min: 8, avg: 10, p50: 10, p95: 10, p99: 10, max: 10 },
+              frameWorkMs: { count: 10, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 },
+              combatRafDtMs: zeroStats,
+              combatFrameWorkMs: zeroStats,
+              simActiveCombatFrameWorkMs: zeroStats,
+              perfByTide: {},
+            },
+          }),
+          'gameplay.tideTimeline is empty while gameplay.measuredFrames=10 > 0',
+          false,
+        ],
+        [
+          'fallback-perf-measured10-when-gameplay-measured-invalid',
+          {
+            ...makeZeroCombatTimeout(10, 10, []),
+            gameplay: {
+              ...makeZeroCombatTimeout(10, 10, []).gameplay,
+              measuredFrames: Number.NaN,
+            },
+          },
+          'gameplay.tideTimeline is empty while performance.measuredFrames=10 > 0',
+          true,
+        ],
+      ];
+
+      for (const [tag, rep, expectedToken, allowTimeout] of forgedEmptyCases) {
+        const coreIssues = validateCoreSingleRunProvenance(rep, tag, {
+          allowNormalTimeout: allowTimeout,
+        });
+        expect(
+          coreIssues.some((e) => e.includes(expectedToken)),
+          `${tag}: validateCoreSingleRunProvenance must contain "${expectedToken}" (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const cliRes = validateRunReport(tag, rep, { allowTimeout });
+        expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+        expect(
+          cliRes.errors.some((e) => e.includes(expectedToken)),
+          `${tag}: validateRunReport must contain "${expectedToken}" (got: ${cliRes.errors.join(' | ')})`,
+        ).toBe(true);
+        if (!allowTimeout) {
+          const provIssues = validateRunProvenance(rep, tag);
+          expect(
+            provIssues.some((e) => e.includes(expectedToken)),
+            `${tag}: validateRunProvenance must contain "${expectedToken}" (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+        }
+      }
+    });
+
+    it('[R79-7b] compareDeterminism enforces provenance, run-config, policy 3-way sync, chromeFlags, and own-property environment parity', () => {
+      const base = makeSampleRunReport();
+      expect(compareDeterminism(base, makeSampleRunReport())).toEqual([]);
+
+      // Positive control: ephemeral chromeFlags (--user-data-dir / --remote-debugging-port) normalize equal
+      const ephA = makeSampleRunReport({
+        environment: {
+          chromeFlags: [
+            '--headless=new',
+            '--remote-debugging-port=9222',
+            '--user-data-dir=D:\\tmp\\run1',
+            '--disable-gpu-vsync',
+          ],
+        },
+      });
+      const ephB = makeSampleRunReport({
+        environment: {
+          chromeFlags: [
+            '--headless=new',
+            '--remote-debugging-port',
+            '9333',
+            '--user-data-dir',
+            'D:\\tmp\\run2',
+            '--disable-gpu-vsync',
+          ],
+        },
+      });
+      expect(compareDeterminism(ephA, ephB)).toEqual([]);
+
+      // Positive control: canvas2d with null webglRenderer & null webglVendor matches cleanly
+      const c2dA = makeSampleRunReport({
+        environment: { rendererType: 'canvas2d', webglVendor: null, webglRenderer: null },
+      });
+      const c2dB = makeSampleRunReport({
+        environment: { rendererType: 'canvas2d', webglVendor: null, webglRenderer: null },
+      });
+      expect(compareDeterminism(c2dA, c2dB)).toEqual([]);
+
+      // Positive control: valid jump-start pair (startTide=15, unlockAllCards=true, non-empty preAppliedUpgrades)
+      const validJumpA = makeSampleRunReport({
+        environment: { startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: ['chassis-kill-vent'],
+        },
+      });
+      const validJumpB = makeSampleRunReport({
+        environment: { startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: ['chassis-kill-vent'],
+        },
+      });
+      expect(compareDeterminism(validJumpA, validJumpB)).toEqual([]);
+
+      // Positive control: real stress-mode pair with startTide=null, unlockAllCards=false, and 2 stress pre-applied upgrades
+      const validStressA = makeR79StressReport({
+        gameplay: {
+          appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+          preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+        },
+      });
+      const validStressB = makeR79StressReport({
+        gameplay: {
+          appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+          preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+        },
+      });
+      expect(compareDeterminism(validStressA, validStressB)).toEqual([]);
+
+      // 1. Single-field provenance/env drift cases
+      const driftCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'schemaVersion',
+          { ...base, schemaVersion: 2 as unknown as 1 },
+          'schemaVersion',
+        ],
+        [
+          'report.policy',
+          { ...base, policy: 'dumb' },
+          'report.policy',
+        ],
+        [
+          'environment.policy',
+          { ...base, environment: { ...base.environment, policy: 'dumb' } },
+          'environment.policy',
+        ],
+        [
+          'environment.policyVersion',
+          makeSampleRunReport({ environment: { policyVersion: 'tactical-v1' } }),
+          'environment.policyVersion',
+        ],
+        [
+          'environment.gameTreeHash',
+          makeSampleRunReport({ environment: { gameTreeHash: 'deadbeef1234-00000000' } }),
+          'environment.gameTreeHash',
+        ],
+        [
+          'environment.qaHarnessTreeHash',
+          makeSampleRunReport({ environment: { qaHarnessTreeHash: 'ffffffffffff' } }),
+          'environment.qaHarnessTreeHash',
+        ],
+        [
+          'environment.gameDirty',
+          makeSampleRunReport({ environment: { gameDirty: true } }),
+          'environment.gameDirty',
+        ],
+        [
+          'environment.qaHarnessDirty',
+          makeSampleRunReport({ environment: { qaHarnessDirty: true } }),
+          'environment.qaHarnessDirty',
+        ],
+        [
+          'environment.startTide',
+          makeSampleRunReport({ environment: { startTide: 15 } }),
+          'environment.startTide',
+        ],
+        [
+          'environment.screenshotsEnabled',
+          makeSampleRunReport({ environment: { screenshotsEnabled: false } }),
+          'environment.screenshotsEnabled',
+        ],
+        [
+          'environment.pace',
+          makeSampleRunReport({ environment: { pace: 'vsync' } }),
+          'environment.pace',
+        ],
+        [
+          'environment.chromeVersion',
+          makeSampleRunReport({ environment: { chromeVersion: 'HeadlessChrome/159.0.0.1' } }),
+          'environment.chromeVersion',
+        ],
+        [
+          'environment.rendererType',
+          makeSampleRunReport({ environment: { rendererType: 'webgl' } }),
+          'environment.rendererType',
+        ],
+        [
+          'environment.webglVendor',
+          makeSampleRunReport({ environment: { webglVendor: 'AMD' } }),
+          'environment.webglVendor',
+        ],
+        [
+          'environment.webglRenderer',
+          makeSampleRunReport({ environment: { webglRenderer: 'SwiftShader' } }),
+          'environment.webglRenderer',
+        ],
+        [
+          'environment.crossOriginIsolated',
+          makeSampleRunReport({ environment: { crossOriginIsolated: false } }),
+          'environment.crossOriginIsolated',
+        ],
+        [
+          'environment.nodeVersion',
+          makeSampleRunReport({ environment: { nodeVersion: 'v24.11.0' } }),
+          'environment.nodeVersion',
+        ],
+        [
+          'environment.platform',
+          makeSampleRunReport({ environment: { platform: 'linux' } }),
+          'environment.platform',
+        ],
+        [
+          'environment.chromeFlags',
+          makeSampleRunReport({ environment: { chromeFlags: ['--headless=new', '--use-gl=swiftshader'] } }),
+          'environment.chromeFlags',
+        ],
+      ];
+      for (const [label, mutated, expectedField] of driftCases) {
+        const fields = compareDeterminism(base, mutated).map((m) => m.field);
+        expect(
+          fields,
+          `[R79-7b] compareDeterminism drift on ${label} must include ${expectedField}`,
+        ).toContain(expectedField);
+      }
+
+      // 2. Dual invalid / dirty / desynced reports MUST fail closed (never silently return [])
+      const sparseFlags = new Array<string>(2);
+      sparseFlags[0] = '--headless=new';
+      const dualFailCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'dual-gameDirty-true',
+          makeSampleRunReport({ environment: { gameDirty: true } }),
+          'environment.gameDirty',
+        ],
+        [
+          'dual-gameDirty-null',
+          makeSampleRunReport({ environment: { gameDirty: null } }),
+          'environment.gameDirty',
+        ],
+        [
+          'dual-qaHarnessDirty-true',
+          makeSampleRunReport({ environment: { qaHarnessDirty: true } }),
+          'environment.qaHarnessDirty',
+        ],
+        [
+          'dual-gameTreeHash-null',
+          makeSampleRunReport({ environment: { gameTreeHash: null } }),
+          'environment.gameTreeHash',
+        ],
+        [
+          'dual-gameTreeHash-untrimmed',
+          makeSampleRunReport({ environment: { gameTreeHash: ' ba63dddd7bc6 ' } }),
+          'environment.gameTreeHash',
+        ],
+        [
+          'dual-qaHarnessTreeHash-blank',
+          makeSampleRunReport({ environment: { qaHarnessTreeHash: '   ' } }),
+          'environment.qaHarnessTreeHash',
+        ],
+        [
+          'dual-policyVersion-blank',
+          makeSampleRunReport({ environment: { policyVersion: '' } }),
+          'environment.policyVersion',
+        ],
+        [
+          'dual-nodeVersion-untrimmed',
+          makeSampleRunReport({ environment: { nodeVersion: ' v26.13.1 ' } }),
+          'environment.nodeVersion',
+        ],
+        [
+          'dual-rendererType-unknown',
+          makeSampleRunReport({ environment: { rendererType: 'unknown' } }),
+          'environment.rendererType',
+        ],
+        [
+          'dual-webgl2-null-webglRenderer',
+          makeSampleRunReport({ environment: { rendererType: 'webgl2', webglRenderer: null } }),
+          'environment.webglRenderer',
+        ],
+        [
+          'dual-env-startTide-out-of-range',
+          makeSampleRunReport({ environment: { startTide: 1 } }),
+          'environment.startTide',
+        ],
+        [
+          'dual-chromeFlags-empty',
+          makeSampleRunReport({ environment: { chromeFlags: [] } }),
+          'environment.chromeFlags',
+        ],
+        [
+          'dual-chromeFlags-sparse',
+          makeSampleRunReport({ environment: { chromeFlags: sparseFlags } }),
+          'environment.chromeFlags',
+        ],
+        [
+          'dual-policy-3way-desync',
+          {
+            ...base,
+            policy: 'dumb',
+          },
+          'policySync',
+        ],
+        // [R79-7b R2 / 4997ffb3 P2] startTide domain [2, 20], 3-way sync, stress-mode ban, jump-start unlockAllCards=true, and normal startTide=null preAppliedUpgrades ban
+        [
+          'dual-startTide-3way-desync-env15-reqNull-startNull',
+          makeSampleRunReport({
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: null, startTide: null },
+          }),
+          'startTideSync',
+        ],
+        [
+          'dual-silent-tide15-failure-env15-req15-startNull',
+          makeSampleRunReport({
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: null },
+          }),
+          'startTideSync',
+        ],
+        [
+          'dual-reverse-startTide-desync-envNull-req15-start15',
+          makeSampleRunReport({
+            environment: { startTide: null, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: 15 },
+          }),
+          'startTideSync',
+        ],
+        [
+          'dual-illegal-stress-startTide-15',
+          makeR79StressReport({
+            environment: { startTide: 15, unlockAllCards: true },
+            gameplay: { requestedStartTide: 15, startTide: 15 },
+          }),
+          'startTideSync',
+        ],
+        [
+          'dual-requestedStartTide-out-of-range-1',
+          makeSampleRunReport({
+            environment: { startTide: null },
+            gameplay: { requestedStartTide: 1, startTide: null },
+          }),
+          'requestedStartTide',
+        ],
+        [
+          'dual-requestedStartTide-out-of-range-999',
+          makeSampleRunReport({
+            environment: { startTide: null },
+            gameplay: { requestedStartTide: 999, startTide: null },
+          }),
+          'requestedStartTide',
+        ],
+        [
+          'dual-gameplay-startTide-out-of-range-1',
+          makeSampleRunReport({
+            environment: { startTide: null },
+            gameplay: { requestedStartTide: null, startTide: 1 },
+          }),
+          'startTide',
+        ],
+        [
+          'dual-gameplay-startTide-out-of-range-999',
+          makeSampleRunReport({
+            environment: { startTide: null },
+            gameplay: { requestedStartTide: null, startTide: 999 },
+          }),
+          'startTide',
+        ],
+        [
+          'dual-jump-startTide15-missing-unlockAllCards',
+          makeSampleRunReport({
+            environment: { startTide: 15, unlockAllCards: false },
+            gameplay: { requestedStartTide: 15, startTide: 15 },
+          }),
+          'unlockAllCards',
+        ],
+        [
+          'dual-normal-startTideNull-nonEmpty-preAppliedUpgrades',
+          makeSampleRunReport({
+            environment: { startTide: null, unlockAllCards: false },
+            gameplay: {
+              requestedStartTide: null,
+              startTide: null,
+              appliedUpgrades: ['chassis-kill-vent'],
+              preAppliedUpgrades: ['chassis-kill-vent'],
+            },
+          }),
+          'preAppliedUpgrades',
+        ],
+      ];
+      for (const [label, rep, expectedField] of dualFailCases) {
+        const fields = compareDeterminism(rep, rep).map((m) => m.field);
+        expect(
+          fields,
+          `[R79-7b] dual ${label} must fail closed with ${expectedField} (got: ${fields.join(', ')})`,
+        ).toContain(expectedField);
+      }
+
+      // 3. Prototype-inherited provenance/env fields (dual & single) MUST fail closed
+      const protoChecks: readonly [
+        'root' | 'environment',
+        string,
+        string,
+      ][] = [
+        ['root', 'schemaVersion', 'schemaVersion'],
+        ['root', 'policy', 'report.policy'],
+        ['environment', 'policy', 'environment.policy'],
+        ['environment', 'policyVersion', 'environment.policyVersion'],
+        ['environment', 'gameTreeHash', 'environment.gameTreeHash'],
+        ['environment', 'qaHarnessTreeHash', 'environment.qaHarnessTreeHash'],
+        ['environment', 'gameDirty', 'environment.gameDirty'],
+        ['environment', 'qaHarnessDirty', 'environment.qaHarnessDirty'],
+        ['environment', 'startTide', 'environment.startTide'],
+        ['environment', 'nodeVersion', 'environment.nodeVersion'],
+        ['environment', 'chromeVersion', 'environment.chromeVersion'],
+        ['environment', 'platform', 'environment.platform'],
+        ['environment', 'chromeFlags', 'environment.chromeFlags'],
+      ];
+      for (const [section, key, expectedField] of protoChecks) {
+        const protoRep = movePropToProto(base, section, key);
+        expect(
+          compareDeterminism(protoRep, protoRep).map((m) => m.field),
+          `[R79-7b] dual proto-inherited ${section}.${key} must fail with ${expectedField}`,
+        ).toContain(expectedField);
+        expect(
+          compareDeterminism(base, protoRep).map((m) => m.field),
+          `[R79-7b] single proto-inherited ${section}.${key} must fail with ${expectedField}`,
+        ).toContain(expectedField);
+      }
+    });
+
+    it('[R79-8] enforces stress appliedUpgrades, normal+stress preAppliedUpgrades, stress finalTide, and environment.nodeVersion parity across spread, provenance, CLI, and pair gate', () => {
+      const stressBaseA = makeR79StressReport();
+      const stressBaseB = makeR79StressReport();
+      expect(evaluateComparableMultiRunSpread([stressBaseA, stressBaseB]).comparable).toBe(true);
+
+      const normalBaseA = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: ['chassis-kill-vent'],
+        },
+        screenshots: [],
+      });
+      const normalBaseB = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: ['chassis-kill-vent'],
+        },
+        screenshots: [],
+      });
+      expect(evaluateComparableMultiRunSpread([normalBaseA, normalBaseB]).comparable).toBe(true);
+
+      // Positive control: null-prototype valid preAppliedUpgrades & appliedUpgrades pass cleanly
+      const nullProtoUpgrades = Object.setPrototypeOf(
+        ['chassis-kill-vent'],
+        null,
+      ) as unknown as readonly string[];
+      const normalNullProto = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: nullProtoUpgrades,
+          preAppliedUpgrades: nullProtoUpgrades,
+        },
+        screenshots: [],
+      });
+      expect(() => evaluateComparableMultiRunSpread([normalBaseA, normalNullProto])).not.toThrow();
+      expect(evaluateComparableMultiRunSpread([normalBaseA, normalNullProto]).comparable).toBe(true);
+
+      // 1. Stress mode gameplay.appliedUpgrades mismatch MUST fail evaluateComparableMultiRunSpread
+      const stressWithApplied = makeR79StressReport({
+        gameplay: { appliedUpgrades: ['chassis-kill-vent'] },
+      });
+      const stressAppliedRes = evaluateComparableMultiRunSpread([stressBaseA, stressWithApplied]);
+      expect(stressAppliedRes.comparable).toBe(false);
+      expect(
+        stressAppliedRes.issues.some((e) => e.includes('gameplay.appliedUpgrades mismatch')),
+        `expected stress appliedUpgrades mismatch (got: ${stressAppliedRes.issues.join(' | ')})`,
+      ).toBe(true);
+
+      // 2. BOTH stress AND normal modes MUST reject gameplay.preAppliedUpgrades mismatch
+      const stressWithPreApplied = makeR79StressReport({
+        gameplay: { preAppliedUpgrades: ['chassis-charge-capacitor'] },
+      });
+      const stressPreRes = evaluateComparableMultiRunSpread([stressBaseA, stressWithPreApplied]);
+      expect(stressPreRes.comparable).toBe(false);
+      expect(
+        stressPreRes.issues.some((e) => e.includes('gameplay.preAppliedUpgrades mismatch')),
+        `expected stress preAppliedUpgrades mismatch (got: ${stressPreRes.issues.join(' | ')})`,
+      ).toBe(true);
+
+      const normalDiffPreApplied = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: [],
+        },
+        screenshots: [],
+      });
+      const normalPreRes = evaluateComparableMultiRunSpread([normalBaseA, normalDiffPreApplied]);
+      expect(normalPreRes.comparable).toBe(false);
+      expect(
+        normalPreRes.issues.some((e) => e.includes('gameplay.preAppliedUpgrades mismatch')),
+        `expected normal preAppliedUpgrades mismatch (got: ${normalPreRes.issues.join(' | ')})`,
+      ).toBe(true);
+
+      // [4997ffb3 Nit] Swapped-order upgrade lists MUST remain strictly order-sensitive in normalizeComparableStringList
+      const orderedPair = ['chassis-kill-vent', 'chassis-charge-capacitor'] as const;
+      const swappedPair = ['chassis-charge-capacitor', 'chassis-kill-vent'] as const;
+      const orderAppliedA = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: [...orderedPair],
+          preAppliedUpgrades: [...orderedPair],
+        },
+        screenshots: [],
+      });
+      const orderAppliedSwapped = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: [...swappedPair],
+          preAppliedUpgrades: [...orderedPair],
+        },
+        screenshots: [],
+      });
+      const swappedAppliedRes = evaluateComparableMultiRunSpread([orderAppliedA, orderAppliedSwapped]);
+      expect(swappedAppliedRes.comparable).toBe(false);
+      expect(
+        swappedAppliedRes.issues.some((e) => e.includes('gameplay.appliedUpgrades mismatch')),
+        `expected swapped appliedUpgrades order mismatch (got: ${swappedAppliedRes.issues.join(' | ')})`,
+      ).toBe(true);
+      const orderPreSwapped = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: [...orderedPair],
+          preAppliedUpgrades: [...swappedPair],
+        },
+        screenshots: [],
+      });
+      const swappedPreRes = evaluateComparableMultiRunSpread([orderAppliedA, orderPreSwapped]);
+      expect(swappedPreRes.comparable).toBe(false);
+      expect(
+        swappedPreRes.issues.some((e) => e.includes('gameplay.preAppliedUpgrades mismatch')),
+        `expected swapped preAppliedUpgrades order mismatch (got: ${swappedPreRes.issues.join(' | ')})`,
+      ).toBe(true);
+
+      // 3. Stress mode gameplay.finalTide mismatch MUST fail evaluateComparableMultiRunSpread
+      const stressTide2 = makeR79StressReport({
+        gameplay: {
+          finalTide: 2,
+          peakConcurrentByTide: { '2': 200 },
+        },
+        performance: {
+          perfByTide: {
+            '2': {
+              combatFrames: 1000,
+              frameWorkMs: {
+                count: 1000,
+                min: 1.0,
+                avg: 2.0,
+                p50: 2.0,
+                p95: 3.0,
+                p99: 4.0,
+                max: 5.0,
+              },
+              simActiveCombatFrames: 1000,
+              simActiveFrameWorkMs: {
+                count: 1000,
+                min: 1.0,
+                avg: 2.0,
+                p50: 2.0,
+                p95: 3.0,
+                p99: 4.0,
+                max: 5.0,
+              },
+              peakConcurrent: 200,
+            },
+          },
+          cdpHeapTimeline: [
+            { frame: 0, tide: 1, usedMb: 14 },
+            { frame: 1030, tide: 2, usedMb: 15 },
+          ],
+          cdpHeapSummary: computeHeapSummary([
+            { frame: 0, usedMb: 14 },
+            { frame: 1030, usedMb: 15 },
+          ]),
+        },
+      });
+      expect(validateRunProvenance(stressTide2, 'R79-8-StressTide2')).toEqual([]);
+      const stressTideRes = evaluateComparableMultiRunSpread([stressBaseA, stressTide2]);
+      expect(stressTideRes.comparable).toBe(false);
+      expect(
+        stressTideRes.issues.some((e) => e.includes('gameplay.finalTide mismatch')),
+        `expected stress finalTide mismatch (got: ${stressTideRes.issues.join(' | ')})`,
+      ).toBe(true);
+
+      // 4. Malformed / null / sparse / blank / prototype-inherited preAppliedUpgrades & appliedUpgrades MUST fail ALL single-run & multi-run validators
+      const sparsePre = new Array<string>(2);
+      sparsePre[0] = 'chassis-kill-vent';
+      const badListCases: readonly [string, 'appliedUpgrades' | 'preAppliedUpgrades', unknown][] = [
+        ['preApplied-null', 'preAppliedUpgrades', null],
+        ['preApplied-non-array', 'preAppliedUpgrades', 'chassis-kill-vent'],
+        ['preApplied-sparse', 'preAppliedUpgrades', sparsePre],
+        ['preApplied-blank-entry', 'preAppliedUpgrades', ['   ']],
+        ['preApplied-number-entry', 'preAppliedUpgrades', [42]],
+        ['applied-blank-entry', 'appliedUpgrades', ['']],
+      ];
+      for (const [label, key, badVal] of badListCases) {
+        const badRep = makeSampleRunReport({
+          mode: 'normal',
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            [key]: badVal as readonly string[],
+          },
+          screenshots: [],
+        });
+        expect(
+          validateCoreSingleRunProvenance(badRep, label).some((e) =>
+            e.includes(`gameplay.${key}`),
+          ),
+          `${label}: validateCoreSingleRunProvenance must reject gameplay.${key}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(badRep, label).some((e) => e.includes(`gameplay.${key}`)),
+          `${label}: validateRunProvenance must reject gameplay.${key}`,
+        ).toBe(true);
+        expect(validateRunReport(label, badRep).ok, `${label}: validateRunReport must fail`).toBe(
+          false,
+        );
+        const spreadBad = evaluateComparableMultiRunSpread([badRep, badRep]);
+        expect(spreadBad.comparable, `${label}: spread must reject dual bad ${key}`).toBe(false);
+        expect(spreadBad.issues.some((e) => e.includes(`gameplay.${key}`))).toBe(true);
+      }
+
+      const protoPreApplied = movePropToProto(normalBaseA, 'gameplay', 'preAppliedUpgrades');
+      expect(
+        validateCoreSingleRunProvenance(protoPreApplied, 'R79-8-ProtoPreApplied').some((e) =>
+          e.includes('gameplay.preAppliedUpgrades'),
+        ),
+      ).toBe(true);
+      expect(
+        evaluateComparableMultiRunSpread([normalBaseA, protoPreApplied]).comparable,
+      ).toBe(false);
+      expect(
+        evaluateComparableMultiRunSpread([protoPreApplied, protoPreApplied]).comparable,
+      ).toBe(false);
+
+      // 5. environment.nodeVersion parity & validation across spread, provenance, CLI, and pair gate
+      const stressDiffNode = makeR79StressReport({
+        environment: { nodeVersion: 'v24.11.0' },
+      });
+      const nodeMismatchSpread = evaluateComparableMultiRunSpread([stressBaseA, stressDiffNode]);
+      expect(nodeMismatchSpread.comparable).toBe(false);
+      expect(
+        nodeMismatchSpread.issues.some((e) => e.includes('environment.nodeVersion mismatch')),
+        `expected nodeVersion mismatch (got: ${nodeMismatchSpread.issues.join(' | ')})`,
+      ).toBe(true);
+
+      const badNodeValues: readonly [string, unknown][] = [
+        ['empty', ''],
+        ['whitespace', '   '],
+        ['untrimmed', ' v26.13.1 '],
+        ['null', null],
+        ['number', 26],
+      ];
+      for (const [tag, badNode] of badNodeValues) {
+        const badNodeRep = makeR79StressReport({
+          environment: { nodeVersion: badNode as string },
+        });
+        expect(
+          validateCoreSingleRunProvenance(badNodeRep, `R79-8-Node-${tag}`).some((e) =>
+            e.includes('environment.nodeVersion'),
+          ),
+          `validateCoreSingleRunProvenance must reject nodeVersion=${tag}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(badNodeRep, `R79-8-Node-${tag}`).some((e) =>
+            e.includes('environment.nodeVersion'),
+          ),
+          `validateRunProvenance must reject nodeVersion=${tag}`,
+        ).toBe(true);
+        expect(validateRunReport(`R79-8-Node-${tag}`, badNodeRep).ok).toBe(false);
+        const dualBadNodeSpread = evaluateComparableMultiRunSpread([badNodeRep, badNodeRep]);
+        expect(dualBadNodeSpread.comparable).toBe(false);
+        expect(dualBadNodeSpread.issues.some((e) => e.includes('environment.nodeVersion'))).toBe(
+          true,
+        );
+      }
+
+      const protoNodeRep = movePropToProto(stressBaseA, 'environment', 'nodeVersion');
+      expect(
+        validateCoreSingleRunProvenance(protoNodeRep, 'R79-8-ProtoNode').some((e) =>
+          e.includes('environment.nodeVersion'),
+        ),
+      ).toBe(true);
+      expect(evaluateComparableMultiRunSpread([protoNodeRep, protoNodeRep]).comparable).toBe(false);
+
+      // Pair gate nodeVersion parity
+      const pairDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { screenshotsEnabled: false, nodeVersion: 'v26.13.1' },
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 10,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 800,
+          overheatCount: 4,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: {
+            count: 1000,
+            min: 0.4,
+            avg: 0.8,
+            p50: 0.78,
+            p95: 1.3,
+            p99: 1.8,
+            max: 2.4,
+          },
+        },
+        screenshots: [],
+      });
+      const pairTactOk = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { screenshotsEnabled: false, nodeVersion: 'v26.13.1' },
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [100, 700, 150, 50],
+        },
+        performance: {
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: {
+            count: 1000,
+            min: 0.4,
+            avg: 0.8,
+            p50: 0.78,
+            p95: 1.3,
+            p99: 1.8,
+            max: 2.4,
+          },
+        },
+        screenshots: [],
+      });
+      expect(evaluatePolicyPairGate(pairDumb, pairTactOk).passed).toBe(true);
+      const pairTactDiffNode: PlaytestRunReport = {
+        ...pairTactOk,
+        environment: { ...pairTactOk.environment, nodeVersion: 'v24.11.0' },
+      };
+      const pairNodeMismatch = evaluatePolicyPairGate(pairDumb, pairTactDiffNode);
+      expect(pairNodeMismatch.passed).toBe(false);
+      expect(pairNodeMismatch.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+      expect(
+        pairNodeMismatch.alarms.some((a) => a.message.includes('nodeVersion=')),
+        `expected pair gate nodeVersion mismatch (got: ${pairNodeMismatch.alarms.map((a) => a.message).join(' | ')})`,
+      ).toBe(true);
+      const pairTactDiffPre: PlaytestRunReport = {
+        ...pairTactOk,
+        gameplay: { ...pairTactOk.gameplay, preAppliedUpgrades: ['chassis-kill-vent'] },
+      };
+      const pairPreMismatch = evaluatePolicyPairGate(pairDumb, pairTactDiffPre);
+      expect(pairPreMismatch.passed).toBe(false);
+      expect(pairPreMismatch.alarms.some((a) => a.code === 'pair_provenance_mismatch')).toBe(true);
+      expect(
+        pairPreMismatch.alarms.some((a) => a.message.includes('preAppliedUpgrades=')),
+        `expected pair gate preAppliedUpgrades mismatch (got: ${pairPreMismatch.alarms.map((a) => a.message).join(' | ')})`,
+      ).toBe(true);
+    });
+
+    it('[R81-4] enforces startTide!==null => unlockAllCards=true and mode=normal startTide=null => preAppliedUpgrades=[] across all 3 single-run validators, spread, pair gate, null-proto, and pollution guards while preserving stress pre-applied cards', () => {
+      const assertAllThreeSingleRunReject = (
+        rep: PlaytestRunReport,
+        tag: string,
+        expectedSubstr: string,
+      ): void => {
+        const coreIssues = validateCoreSingleRunProvenance(rep, tag);
+        expect(
+          coreIssues.some((e) => e.includes(expectedSubstr)),
+          `${tag}: validateCoreSingleRunProvenance must contain "${expectedSubstr}" (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const provIssues = validateRunProvenance(rep, tag);
+        expect(
+          provIssues.some((e) => e.includes(expectedSubstr)),
+          `${tag}: validateRunProvenance must contain "${expectedSubstr}" (got: ${provIssues.join(' | ')})`,
+        ).toBe(true);
+        const cliRes = validateRunReport(tag, rep);
+        expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+        expect(
+          cliRes.errors.some((e) => e.includes(expectedSubstr)),
+          `${tag}: validateRunReport must contain "${expectedSubstr}" (got: ${cliRes.errors.join(' | ')})`,
+        ).toBe(true);
+      };
+
+      const assertAllThreeSingleRunAccept = (rep: PlaytestRunReport, tag: string): void => {
+        expect(validateCoreSingleRunProvenance(rep, tag), `${tag}: core must pass`).toEqual([]);
+        expect(validateRunProvenance(rep, tag), `${tag}: provenance must pass`).toEqual([]);
+        expect(validateRunReport(tag, rep), `${tag}: CLI validateRunReport must pass`).toEqual({
+          ok: true,
+          errors: [],
+        });
+      };
+
+      // Positive controls:
+      // 1. Valid normal jump-start with unlockAllCards=true & non-empty preAppliedUpgrades (including null-prototype objects)
+      const validJumpNormal = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: ['chassis-kill-vent'],
+        },
+        screenshots: [],
+      });
+      assertAllThreeSingleRunAccept(validJumpNormal, 'R81-4-ValidJumpNormal');
+      const nullProtoPre = Object.setPrototypeOf(
+        ['chassis-kill-vent'],
+        null,
+      ) as unknown as readonly string[];
+      const nullProtoJump: PlaytestRunReport = {
+        ...validJumpNormal,
+        environment: Object.assign(Object.create(null) as object, validJumpNormal.environment) as PlaytestRunReport['environment'],
+        gameplay: Object.assign(Object.create(null) as object, validJumpNormal.gameplay, {
+          preAppliedUpgrades: nullProtoPre,
+        }) as PlaytestRunReport['gameplay'],
+      };
+      assertAllThreeSingleRunAccept(nullProtoJump, 'R81-4-NullProtoJumpNormal');
+
+      // 2. Valid full normal run (startTide=null, unlockAllCards=false, preAppliedUpgrades=[])
+      const validFullNormal = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: null, unlockAllCards: false },
+        gameplay: {
+          requestedStartTide: null,
+          startTide: null,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: [],
+        },
+        screenshots: [],
+      });
+      assertAllThreeSingleRunAccept(validFullNormal, 'R81-4-ValidFullNormal');
+
+      // 3. Real stress-mode run (src/sim/stress.ts applies 2 ballistic upgrades at boot with startTide=null, unlockAllCards=false)
+      const validRealStress = makeR79StressReport({
+        environment: { startTide: null, unlockAllCards: false },
+        gameplay: {
+          requestedStartTide: null,
+          startTide: null,
+          appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+          preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+        },
+      });
+      assertAllThreeSingleRunAccept(validRealStress, 'R81-4-ValidRealStress');
+      expect(evaluateComparableMultiRunSpread([validRealStress, validRealStress]).comparable).toBe(
+        true,
+      );
+
+      // Negative 1: startTide !== null with environment.unlockAllCards !== true MUST fail all 3 single-run validators + spread + pair gate
+      const jumpMissingUnlock = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: false },
+        gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 20 },
+        screenshots: [],
+      });
+      assertAllThreeSingleRunReject(
+        jumpMissingUnlock,
+        'R81-4-JumpUnlockFalse',
+        'startTide=15 requires environment.unlockAllCards=true',
+      );
+      const dualJumpNoUnlockSpread = evaluateComparableMultiRunSpread([
+        jumpMissingUnlock,
+        jumpMissingUnlock,
+      ]);
+      expect(dualJumpNoUnlockSpread.comparable).toBe(false);
+      expect(
+        dualJumpNoUnlockSpread.issues.some((e) =>
+          e.includes('startTide=15 requires environment.unlockAllCards=true'),
+        ),
+      ).toBe(true);
+
+      // Partial/desynced non-null startTide across each of the 3 fields with unlockAllCards=false
+      const partialJumpCases: readonly [string, PlaytestRunReport][] = [
+        [
+          'env-only-startTide-15',
+          makeSampleRunReport({
+            environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: false },
+            gameplay: { requestedStartTide: null, startTide: null },
+            screenshots: [],
+          }),
+        ],
+        [
+          'req-only-startTide-15',
+          makeSampleRunReport({
+            environment: { screenshotsEnabled: false, startTide: null, unlockAllCards: false },
+            gameplay: { requestedStartTide: 15, startTide: null },
+            screenshots: [],
+          }),
+        ],
+        [
+          'gameplay-only-startTide-15',
+          makeSampleRunReport({
+            environment: { screenshotsEnabled: false, startTide: null, unlockAllCards: false },
+            gameplay: { requestedStartTide: null, startTide: 15 },
+            screenshots: [],
+          }),
+        ],
+      ];
+      for (const [tag, rep] of partialJumpCases) {
+        assertAllThreeSingleRunReject(
+          rep,
+          `R81-4-${tag}`,
+          'startTide=15 requires environment.unlockAllCards=true',
+        );
+      }
+
+      // Negative 2: mode=normal with startTide=null and non-empty preAppliedUpgrades MUST fail all 3 validators + spread + pair gate
+      const normalForgedPre = makeSampleRunReport({
+        mode: 'normal',
+        environment: { screenshotsEnabled: false, startTide: null, unlockAllCards: false },
+        gameplay: {
+          requestedStartTide: null,
+          startTide: null,
+          appliedUpgrades: ['chassis-kill-vent'],
+          preAppliedUpgrades: ['chassis-kill-vent'],
+        },
+        screenshots: [],
+      });
+      assertAllThreeSingleRunReject(
+        normalForgedPre,
+        'R81-4-NormalNullStartNonEmptyPre',
+        'mode=normal with startTide=null cannot have non-empty gameplay.preAppliedUpgrades',
+      );
+      const normalForgedPreNullProto: PlaytestRunReport = {
+        ...normalForgedPre,
+        gameplay: {
+          ...normalForgedPre.gameplay,
+          preAppliedUpgrades: nullProtoPre,
+        },
+      };
+      assertAllThreeSingleRunReject(
+        normalForgedPreNullProto,
+        'R81-4-NormalNullStartNonEmptyPreNullProto',
+        'mode=normal with startTide=null cannot have non-empty gameplay.preAppliedUpgrades',
+      );
+      const dualForgedPreSpread = evaluateComparableMultiRunSpread([
+        normalForgedPre,
+        normalForgedPre,
+      ]);
+      expect(dualForgedPreSpread.comparable).toBe(false);
+      expect(
+        dualForgedPreSpread.issues.some((e) =>
+          e.includes('mode=normal with startTide=null cannot have non-empty gameplay.preAppliedUpgrades'),
+        ),
+      ).toBe(true);
+
+      // Pair gate rejects dual jump-start missing unlockAllCards=true and dual normal startTide=null with preAppliedUpgrades
+      const pairDumbJumpNoUnlock = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: false },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'defeat',
+          finalTide: 16,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 500,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 150,
+          redlineFrameRatio: 0.15,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+        screenshots: [],
+      });
+      const pairTactJumpNoUnlock = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { screenshotsEnabled: false, startTide: 15, unlockAllCards: false },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 96,
+          maxHp: 120,
+          kills: 1500,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          throttleTierFrames: [100, 700, 150, 50],
+        },
+        performance: {
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          combatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+          simActiveCombatFrameWorkMs: { count: 1000, min: 0.4, avg: 0.8, p50: 0.78, p95: 1.3, p99: 1.8, max: 2.4 },
+        },
+        screenshots: [],
+      });
+      const pairJumpNoUnlockRes = evaluatePolicyPairGate(pairDumbJumpNoUnlock, pairTactJumpNoUnlock);
+      expect(pairJumpNoUnlockRes.passed).toBe(false);
+      expect(
+        pairJumpNoUnlockRes.alarms.some((a) =>
+          a.message.includes('startTide=15 requires environment.unlockAllCards=true'),
+        ),
+      ).toBe(true);
+
+      // Negative 3: Object.prototype pollution bypass attempts MUST still fail closed
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        // 3a. Polluting Object.prototype.unlockAllCards = true with own unlockAllCards deleted on startTide=15
+        objProto['unlockAllCards'] = true;
+        const envMissingUnlock = { ...validJumpNormal.environment } as Record<string, unknown>;
+        delete envMissingUnlock['unlockAllCards'];
+        const protoUnlockJump: PlaytestRunReport = {
+          ...validJumpNormal,
+          environment: envMissingUnlock as unknown as PlaytestRunReport['environment'],
+        };
+        assertAllThreeSingleRunReject(
+          protoUnlockJump,
+          'R81-4-ProtoUnlockBypass',
+          'startTide=15 requires environment.unlockAllCards=true',
+        );
+
+        // 3b. Polluting Object.prototype.startTide = 15 cannot mask mode=normal startTide=null non-empty preAppliedUpgrades
+        objProto['startTide'] = 15;
+        assertAllThreeSingleRunReject(
+          normalForgedPre,
+          'R81-4-ProtoStartTideBypassPre',
+          'mode=normal with startTide=null cannot have non-empty gameplay.preAppliedUpgrades',
+        );
+      } finally {
+        delete objProto['unlockAllCards'];
+        delete objProto['startTide'];
       }
     });
   });

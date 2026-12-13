@@ -1198,6 +1198,21 @@ export function validateCoreSingleRunProvenance(
       `${label}: mode=stress cannot have non-null startTide (environment.startTide=${formatSafeValue(ownEnvStartTide)}, gameplay.requestedStartTide=${formatSafeValue(ownRequestedStartTide)}, gameplay.startTide=${formatSafeValue(ownStartTide)})`,
     );
   }
+  // [R81-4] runner.ts unconditionally forces environment.unlockAllCards=true whenever startTide!==null
+  const ownUnlockAllCards = readOwnField(env, 'unlockAllCards');
+  const anyNonNullStartTide =
+    ownEnvStartTide !== null && ownEnvStartTide !== undefined
+      ? ownEnvStartTide
+      : ownRequestedStartTide !== null && ownRequestedStartTide !== undefined
+        ? ownRequestedStartTide
+        : ownStartTide !== null && ownStartTide !== undefined
+          ? ownStartTide
+          : null;
+  if (anyNonNullStartTide !== null && ownUnlockAllCards !== true) {
+    issues.push(
+      `${label}: startTide=${formatSafeValue(anyNonNullStartTide)} requires environment.unlockAllCards=true (got ${formatSafeValue(ownUnlockAllCards)})`,
+    );
+  }
   const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
   const validEffectiveStartTide =
     typeof rawEffectiveStartTide === 'number' &&
@@ -1658,6 +1673,35 @@ export function validateCoreSingleRunProvenance(
         `${label}: environment.viewport.mobile=${formatSafeValue(mobileMeta.raw)} (must be boolean when present)`,
       );
     }
+  }
+  // [R79-8] Enforce own non-empty trimmed environment.nodeVersion and valid entity-ID arrays for appliedUpgrades/preAppliedUpgrades
+  const ownNodeVersion = readOwnExactNonBlankString(env, 'nodeVersion');
+  if (ownNodeVersion === null) {
+    issues.push(
+      `${label}: environment.nodeVersion=${formatSafeValue(readOwnField(env, 'nodeVersion'))} (must be non-empty trimmed string)`,
+    );
+  }
+  const badAppliedUpgradesReason = formatInvalidEntityIdListReason(
+    readOwnField(g, 'appliedUpgrades'),
+  );
+  if (badAppliedUpgradesReason !== null) {
+    issues.push(`${label}: gameplay.appliedUpgrades ${badAppliedUpgradesReason}`);
+  }
+  const ownPreAppliedUpgrades = readOwnField(g, 'preAppliedUpgrades');
+  const badPreAppliedUpgradesReason = formatInvalidEntityIdListReason(ownPreAppliedUpgrades);
+  if (badPreAppliedUpgradesReason !== null) {
+    issues.push(`${label}: gameplay.preAppliedUpgrades ${badPreAppliedUpgradesReason}`);
+  } else if (
+    ownMode === 'normal' &&
+    anyNonNullStartTide === null &&
+    Array.isArray(ownPreAppliedUpgrades) &&
+    ownPreAppliedUpgrades.length > 0
+  ) {
+    // [R81-4] In mode=normal without jump-start (startTide=null), sim never pre-applies upgrades at boot
+    // (mode=stress legitimately pre-applies 2 ballistic cards in createStressSimState).
+    issues.push(
+      `${label}: mode=normal with startTide=null cannot have non-empty gameplay.preAppliedUpgrades (got ${ownPreAppliedUpgrades.length})`,
+    );
   }
 
   // [R52-4c / R60-8 / R65-2 / R69-2] Core perf stats & perfByTide validation (own-property reads)
@@ -2734,6 +2778,21 @@ export function validateCoreSingleRunProvenance(
     }
 
     if (ownTideTimeline.length === 0) {
+      // [R79-7a] browser-harness calls getOrCreateTideTimeline on every measured frame regardless of phase,
+      // so measuredFrames > 0 always yields tideTimeline.length >= 1 (exact converse of measuredFrames=0 => length=0).
+      if (validGameplayMeasuredFrames && rawGameplayMeasuredFrames > 0) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.measuredFrames=${rawGameplayMeasuredFrames} > 0`,
+        );
+      } else if (
+        !validGameplayMeasuredFrames &&
+        validPerfMeasuredFrames &&
+        rawPerfMeasuredFrames > 0
+      ) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while performance.measuredFrames=${rawPerfMeasuredFrames} > 0`,
+        );
+      }
       if (validCombatFrames && ownCombatFrames > 0) {
         issues.push(
           `${label}: gameplay.tideTimeline is empty while gameplay.combatFrames=${ownCombatFrames}`,
@@ -4735,12 +4794,6 @@ export function evaluateComparableMultiRunSpread(
     const rPerf = readOwnField(r, 'performance');
     issues.push(...validateRunProvenance(r, `run[${i}]`));
 
-    const badAppliedUpgradesReason = formatInvalidEntityIdListReason(
-      readOwnField(rGameplay, 'appliedUpgrades'),
-    );
-    if (badAppliedUpgradesReason !== null) {
-      issues.push(`run[${i}]: gameplay.appliedUpgrades ${badAppliedUpgradesReason}`);
-    }
     const hasOwnUnlockedCount = hasOwnField(rGameplay, 'unlockedCardCount');
     const ownUnlockedCount = readOwnField(rGameplay, 'unlockedCardCount');
     if (!hasOwnUnlockedCount || !isValidUnlockedCount(ownUnlockedCount)) {
@@ -4992,6 +5045,25 @@ export function evaluateComparableMultiRunSpread(
       ) {
         checkField('gameplay.unlockedCardCount', baseUnlockedCount, curUnlockedCount);
       }
+      // [R79-8] Enforce appliedUpgrades and preAppliedUpgrades parity in BOTH normal and stress modes
+      checkField(
+        'gameplay.appliedUpgrades',
+        normalizeComparableStringList(
+          readOwnField(base.gameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
+        ),
+        normalizeComparableStringList(
+          readOwnField(cur.gameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
+        ),
+      );
+      checkField(
+        'gameplay.preAppliedUpgrades',
+        normalizeComparableStringList(
+          readOwnField(base.gameplay, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+        ),
+        normalizeComparableStringList(
+          readOwnField(cur.gameplay, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+        ),
+      );
       checkField(
         'environment.gameTreeHash',
         readOwnField(base.environment, 'gameTreeHash'),
@@ -5036,6 +5108,11 @@ export function evaluateComparableMultiRunSpread(
         'environment.chromeVersion',
         readOwnField(base.environment, 'chromeVersion'),
         readOwnField(cur.environment, 'chromeVersion'),
+      );
+      checkField(
+        'environment.nodeVersion',
+        readOwnField(base.environment, 'nodeVersion'),
+        readOwnField(cur.environment, 'nodeVersion'),
       );
       checkField(
         'environment.platform',
@@ -5106,6 +5183,11 @@ export function evaluateComparableMultiRunSpread(
       }
       if (baseMode === 'stress' && curMode === 'stress') {
         checkField(
+          'gameplay.finalTide',
+          readOwnField(baseGameplay, 'finalTide'),
+          readOwnField(curGameplay, 'finalTide'),
+        );
+        checkField(
           'gameplay.finalTick',
           readOwnField(baseGameplay, 'finalTick'),
           readOwnField(curGameplay, 'finalTick'),
@@ -5131,15 +5213,6 @@ export function evaluateComparableMultiRunSpread(
           'gameplay.kills',
           readOwnField(baseGameplay, 'kills'),
           readOwnField(curGameplay, 'kills'),
-        );
-        checkField(
-          'gameplay.appliedUpgrades',
-          normalizeComparableStringList(
-            readOwnField(baseGameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
-          ),
-          normalizeComparableStringList(
-            readOwnField(curGameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
-          ),
         );
       }
       if (
@@ -5977,7 +6050,11 @@ export function compareDeterminism(
   const isNullablePosNumber = (v: unknown): boolean =>
     v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0);
   const isNullableNonNegInt = (v: unknown): boolean => v === null || isValidNonNegativeInt(v);
-  const isNullablePosInt = (v: unknown): boolean => v === null || isPositiveInt(v);
+  const isNullableJumpStartTide = (v: unknown): boolean =>
+    v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 2 && v <= 20);
+  const isValidPolicy = (v: unknown): boolean => v === 'tactical' || v === 'dumb';
+  const isValidRendererType = (v: unknown): boolean =>
+    v === 'webgl2' || v === 'webgl' || v === 'canvas2d';
   const isBoolean = (v: unknown): boolean => typeof v === 'boolean';
 
   const scalarChecks: ReadonlyArray<{
@@ -5989,11 +6066,25 @@ export function compareDeterminism(
     readonly optionalNullable?: boolean;
   }> = [
     {
+      field: 'schemaVersion',
+      left: r1Obj,
+      right: r2Obj,
+      key: 'schemaVersion',
+      isValid: (v) => v === 1,
+    },
+    {
       field: 'mode',
       left: r1Obj,
       right: r2Obj,
       key: 'mode',
       isValid: (v) => v === 'normal' || v === 'stress',
+    },
+    {
+      field: 'report.policy',
+      left: r1Obj,
+      right: r2Obj,
+      key: 'policy',
+      isValid: isValidPolicy,
     },
     { field: 'noHitstop', left: r1Obj, right: r2Obj, key: 'noHitstop', isValid: isBoolean },
     {
@@ -6002,6 +6093,119 @@ export function compareDeterminism(
       right: e2Obj,
       key: 'unlockAllCards',
       isValid: isBoolean,
+    },
+    // [R79-7b] Provenance & run-config environment parity checks
+    {
+      field: 'environment.gameTreeHash',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'gameTreeHash',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.gameDirty',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'gameDirty',
+      isValid: (v) => v === false,
+    },
+    {
+      field: 'environment.qaHarnessTreeHash',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'qaHarnessTreeHash',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.qaHarnessDirty',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'qaHarnessDirty',
+      isValid: (v) => v === false,
+    },
+    {
+      field: 'environment.startTide',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'startTide',
+      isValid: isNullableJumpStartTide,
+    },
+    {
+      field: 'environment.screenshotsEnabled',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'screenshotsEnabled',
+      isValid: isBoolean,
+    },
+    {
+      field: 'environment.pace',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'pace',
+      isValid: isValidChromeFramePace,
+    },
+    {
+      field: 'environment.policy',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'policy',
+      isValid: isValidPolicy,
+    },
+    {
+      field: 'environment.policyVersion',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'policyVersion',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.chromeVersion',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'chromeVersion',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.rendererType',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'rendererType',
+      isValid: isValidRendererType,
+    },
+    {
+      field: 'environment.webglVendor',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'webglVendor',
+      isValid: isNullableNonEmptyString,
+    },
+    {
+      field: 'environment.webglRenderer',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'webglRenderer',
+      isValid: isNullableNonEmptyString,
+    },
+    {
+      field: 'environment.crossOriginIsolated',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'crossOriginIsolated',
+      isValid: isBoolean,
+    },
+    {
+      field: 'environment.nodeVersion',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'nodeVersion',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.platform',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'platform',
+      isValid: isNonEmptyTrimmedString,
     },
     {
       field: 'outcome',
@@ -6053,9 +6257,15 @@ export function compareDeterminism(
       left: g1Obj,
       right: g2Obj,
       key: 'requestedStartTide',
-      isValid: isNullablePosInt,
+      isValid: isNullableJumpStartTide,
     },
-    { field: 'startTide', left: g1Obj, right: g2Obj, key: 'startTide', isValid: isNullablePosInt },
+    {
+      field: 'startTide',
+      left: g1Obj,
+      right: g2Obj,
+      key: 'startTide',
+      isValid: isNullableJumpStartTide,
+    },
     {
       field: 'ticksPerFrame',
       left: r1Obj,
@@ -6264,6 +6474,150 @@ export function compareDeterminism(
     }
   }
 
+  // [R79-7b] 3-way policy sync, WebGL non-null webglRenderer, and normalized environment.chromeFlags parity
+  const r1PolicyOwn = readOwnField(r1Obj, 'policy');
+  const g1PolicyOwn = readOwnField(g1Obj, 'policy');
+  const e1PolicyOwn = readOwnField(e1Obj, 'policy');
+  const r2PolicyOwn = readOwnField(r2Obj, 'policy');
+  const g2PolicyOwn = readOwnField(g2Obj, 'policy');
+  const e2PolicyOwn = readOwnField(e2Obj, 'policy');
+  const run1PolicyDesync =
+    isValidPolicy(r1PolicyOwn) &&
+    isValidPolicy(g1PolicyOwn) &&
+    isValidPolicy(e1PolicyOwn) &&
+    (r1PolicyOwn !== g1PolicyOwn || e1PolicyOwn !== g1PolicyOwn);
+  const run2PolicyDesync =
+    isValidPolicy(r2PolicyOwn) &&
+    isValidPolicy(g2PolicyOwn) &&
+    isValidPolicy(e2PolicyOwn) &&
+    (r2PolicyOwn !== g2PolicyOwn || e2PolicyOwn !== g2PolicyOwn);
+  if (run1PolicyDesync || run2PolicyDesync) {
+    mismatches.push({
+      field: 'policySync',
+      run1: `${formatSafeValue(r1PolicyOwn)}/${formatSafeValue(g1PolicyOwn)}/${formatSafeValue(e1PolicyOwn)}`,
+      run2: `${formatSafeValue(r2PolicyOwn)}/${formatSafeValue(g2PolicyOwn)}/${formatSafeValue(e2PolicyOwn)}`,
+    });
+  }
+
+  // [R79-7b R2 / R81-4] 3-way startTide sync, stress-mode startTide ban, and jump-start unlockAllCards=true invariant
+  const r1ModeOwn = readOwnField(r1Obj, 'mode');
+  const r2ModeOwn = readOwnField(r2Obj, 'mode');
+  const e1StartTideOwn = readOwnField(e1Obj, 'startTide');
+  const g1ReqStartTideOwn = readOwnField(g1Obj, 'requestedStartTide');
+  const g1StartTideOwn = readOwnField(g1Obj, 'startTide');
+  const e2StartTideOwn = readOwnField(e2Obj, 'startTide');
+  const g2ReqStartTideOwn = readOwnField(g2Obj, 'requestedStartTide');
+  const g2StartTideOwn = readOwnField(g2Obj, 'startTide');
+  const run1StartTideDesync =
+    isNullableJumpStartTide(e1StartTideOwn) &&
+    isNullableJumpStartTide(g1ReqStartTideOwn) &&
+    isNullableJumpStartTide(g1StartTideOwn) &&
+    (e1StartTideOwn !== g1ReqStartTideOwn || g1StartTideOwn !== g1ReqStartTideOwn);
+  const run2StartTideDesync =
+    isNullableJumpStartTide(e2StartTideOwn) &&
+    isNullableJumpStartTide(g2ReqStartTideOwn) &&
+    isNullableJumpStartTide(g2StartTideOwn) &&
+    (e2StartTideOwn !== g2ReqStartTideOwn || g2StartTideOwn !== g2ReqStartTideOwn);
+  const run1HasNonNullStartTide =
+    (e1StartTideOwn !== null && e1StartTideOwn !== undefined) ||
+    (g1ReqStartTideOwn !== null && g1ReqStartTideOwn !== undefined) ||
+    (g1StartTideOwn !== null && g1StartTideOwn !== undefined);
+  const run2HasNonNullStartTide =
+    (e2StartTideOwn !== null && e2StartTideOwn !== undefined) ||
+    (g2ReqStartTideOwn !== null && g2ReqStartTideOwn !== undefined) ||
+    (g2StartTideOwn !== null && g2StartTideOwn !== undefined);
+  const run1StressStartTide = r1ModeOwn === 'stress' && run1HasNonNullStartTide;
+  const run2StressStartTide = r2ModeOwn === 'stress' && run2HasNonNullStartTide;
+  if (
+    run1StartTideDesync ||
+    run2StartTideDesync ||
+    run1StressStartTide ||
+    run2StressStartTide
+  ) {
+    mismatches.push({
+      field: 'startTideSync',
+      run1: `${formatSafeValue(r1ModeOwn)}:${formatSafeValue(e1StartTideOwn)}/${formatSafeValue(g1ReqStartTideOwn)}/${formatSafeValue(g1StartTideOwn)}`,
+      run2: `${formatSafeValue(r2ModeOwn)}:${formatSafeValue(e2StartTideOwn)}/${formatSafeValue(g2ReqStartTideOwn)}/${formatSafeValue(g2StartTideOwn)}`,
+    });
+  }
+  const e1UnlockAllCardsOwn = readOwnField(e1Obj, 'unlockAllCards');
+  const e2UnlockAllCardsOwn = readOwnField(e2Obj, 'unlockAllCards');
+  const run1JumpMissingUnlock = run1HasNonNullStartTide && e1UnlockAllCardsOwn !== true;
+  const run2JumpMissingUnlock = run2HasNonNullStartTide && e2UnlockAllCardsOwn !== true;
+  if (
+    (run1JumpMissingUnlock || run2JumpMissingUnlock) &&
+    !mismatches.some((m) => m.field === 'unlockAllCards')
+  ) {
+    mismatches.push({
+      field: 'unlockAllCards',
+      run1: run1JumpMissingUnlock
+        ? `<requires-true-for-startTide:${formatSafeValue(e1UnlockAllCardsOwn)}>`
+        : e1UnlockAllCardsOwn,
+      run2: run2JumpMissingUnlock
+        ? `<requires-true-for-startTide:${formatSafeValue(e2UnlockAllCardsOwn)}>`
+        : e2UnlockAllCardsOwn,
+    });
+  }
+
+  const r1RendererType = readOwnField(e1Obj, 'rendererType');
+  const r2RendererType = readOwnField(e2Obj, 'rendererType');
+  const r1WebglRenderer = readOwnField(e1Obj, 'webglRenderer');
+  const r2WebglRenderer = readOwnField(e2Obj, 'webglRenderer');
+  const r1MissingWebglRenderer =
+    (r1RendererType === 'webgl2' || r1RendererType === 'webgl') && r1WebglRenderer === null;
+  const r2MissingWebglRenderer =
+    (r2RendererType === 'webgl2' || r2RendererType === 'webgl') && r2WebglRenderer === null;
+  if (
+    (r1MissingWebglRenderer || r2MissingWebglRenderer) &&
+    !mismatches.some((m) => m.field === 'environment.webglRenderer')
+  ) {
+    mismatches.push({
+      field: 'environment.webglRenderer',
+      run1: r1MissingWebglRenderer
+        ? `<missing-for-${String(r1RendererType)}>`
+        : r1WebglRenderer,
+      run2: r2MissingWebglRenderer
+        ? `<missing-for-${String(r2RendererType)}>`
+        : r2WebglRenderer,
+    });
+  }
+
+  const leftHasChromeFlags = hasOwnField(e1Obj, 'chromeFlags');
+  const rightHasChromeFlags = hasOwnField(e2Obj, 'chromeFlags');
+  const rawFlags1 = leftHasChromeFlags
+    ? (readOwnField(e1Obj, 'chromeFlags') as readonly string[] | null | undefined)
+    : undefined;
+  const rawFlags2 = rightHasChromeFlags
+    ? (readOwnField(e2Obj, 'chromeFlags') as readonly string[] | null | undefined)
+    : undefined;
+  const flags1Valid = leftHasChromeFlags && hasValidChromeFlags(rawFlags1);
+  const flags2Valid = rightHasChromeFlags && hasValidChromeFlags(rawFlags2);
+  if (!flags1Valid || !flags2Valid) {
+    mismatches.push({
+      field: 'environment.chromeFlags',
+      run1: flags1Valid
+        ? normalizeComparableChromeFlags(rawFlags1)
+        : leftHasChromeFlags
+          ? `<invalid:${formatSafeValue(rawFlags1)}>`
+          : '<missing>',
+      run2: flags2Valid
+        ? normalizeComparableChromeFlags(rawFlags2)
+        : rightHasChromeFlags
+          ? `<invalid:${formatSafeValue(rawFlags2)}>`
+          : '<missing>',
+    });
+  } else {
+    const normFlags1 = normalizeComparableChromeFlags(rawFlags1);
+    const normFlags2 = normalizeComparableChromeFlags(rawFlags2);
+    if (normFlags1 !== normFlags2) {
+      mismatches.push({
+        field: 'environment.chromeFlags',
+        run1: normFlags1,
+        run2: normFlags2,
+      });
+    }
+  }
+
   // [R67-4] Strict own-property & domain parity check on environment.viewport (blocks desktop vs --mobile / DPR mixups)
   const leftHasViewport = hasOwnField(e1Obj, 'viewport');
   const rightHasViewport = hasOwnField(e2Obj, 'viewport');
@@ -6363,6 +6717,35 @@ export function compareDeterminism(
   checkOwnNestedField<PlaytestGameplayMetrics['preAppliedUpgrades']>('preAppliedUpgrades', (a, b) =>
     compareStringList('preAppliedUpgrades', a, b),
   );
+  // [R81-4] Mirror normal startTide=null preAppliedUpgrades=[] invariant in compareDeterminism
+  const g1PreAppliedOwn = readOwnField(g1Obj, 'preAppliedUpgrades');
+  const g2PreAppliedOwn = readOwnField(g2Obj, 'preAppliedUpgrades');
+  const run1IllegalNormalPreApplied =
+    r1ModeOwn === 'normal' &&
+    !run1HasNonNullStartTide &&
+    Array.isArray(g1PreAppliedOwn) &&
+    g1PreAppliedOwn.length > 0;
+  const run2IllegalNormalPreApplied =
+    r2ModeOwn === 'normal' &&
+    !run2HasNonNullStartTide &&
+    Array.isArray(g2PreAppliedOwn) &&
+    g2PreAppliedOwn.length > 0;
+  if (
+    (run1IllegalNormalPreApplied || run2IllegalNormalPreApplied) &&
+    !mismatches.some(
+      (m) => m.field === 'preAppliedUpgrades' || m.field.startsWith('preAppliedUpgrades['),
+    )
+  ) {
+    mismatches.push({
+      field: 'preAppliedUpgrades',
+      run1: run1IllegalNormalPreApplied
+        ? `<disallowed-for-normal-startTide-null:${formatSafeValue(g1PreAppliedOwn)}>`
+        : g1PreAppliedOwn,
+      run2: run2IllegalNormalPreApplied
+        ? `<disallowed-for-normal-startTide-null:${formatSafeValue(g2PreAppliedOwn)}>`
+        : g2PreAppliedOwn,
+    });
+  }
   checkOwnNestedField<PlaytestGameplayMetrics['seenAshlingKinds']>('seenAshlingKinds', (a, b) =>
     compareNumberMap('seenAshlingKinds', a, b),
   );
@@ -6908,6 +7291,22 @@ export function evaluatePolicyPairGate(
     provenanceIssues.push(
       `webglRenderer=(${formatSafeValue(dumbWebglRenderer)}, ${formatSafeValue(tactWebglRenderer)})`,
     );
+  }
+  const dumbNodeVersion = readOwnField(dumbEnv, 'nodeVersion');
+  const tactNodeVersion = readOwnField(tactEnv, 'nodeVersion');
+  if (dumbNodeVersion !== tactNodeVersion) {
+    provenanceIssues.push(
+      `nodeVersion=(${formatSafeValue(dumbNodeVersion)}, ${formatSafeValue(tactNodeVersion)})`,
+    );
+  }
+  const dumbPreApplied = normalizeComparableStringList(
+    readOwnField(d, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+  );
+  const tactPreApplied = normalizeComparableStringList(
+    readOwnField(t, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+  );
+  if (dumbPreApplied !== tactPreApplied) {
+    provenanceIssues.push(`preAppliedUpgrades=(${dumbPreApplied}, ${tactPreApplied})`);
   }
   const dumbPlatform = readOwnField(dumbEnv, 'platform');
   const tactPlatform = readOwnField(tactEnv, 'platform');

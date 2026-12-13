@@ -754,7 +754,14 @@ function emitCanvasPolyPath(
   verts: Float64Array,
   count: number,
 ): void {
-  if (count < 3) {
+  if (
+    !verts ||
+    typeof verts !== 'object' ||
+    !Number.isInteger(count) ||
+    count < 3 ||
+    !(verts.length >= count * 2) ||
+    !hasCanvas2DPathMethods(g)
+  ) {
     return;
   }
   g.beginPath();
@@ -781,6 +788,9 @@ function clipCanvasScratchAAndFill(
   alpha: number,
   alreadyStyled: boolean,
 ): boolean {
+  if (!hasCanvas2DPathMethods(g) || (!alreadyStyled && typeof g.fillStyle !== 'function')) {
+    return false;
+  }
   const count = clipScratchPoly4Edges(
     inCount,
     minX,
@@ -1079,9 +1089,13 @@ export function fillClippedConvexPolyCanvas2D(
 ): boolean {
   if (
     !g ||
+    typeof g !== 'object' ||
+    !hasCanvas2DPathMethods(g) ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
+    !(verts.length >= count * 2) ||
     hasInvalidClipBounds(clipBounds)
   ) {
     return false;
@@ -1114,6 +1128,9 @@ export function fillClippedConvexPolyCanvas2D(
     return false;
   }
   if (pMinX >= minX && pMaxX <= maxX && pMinY >= minY && pMaxY <= maxY) {
+    if (!(Math.abs(polygonArea2(verts, count)) > 1e-6)) {
+      return false;
+    }
     emitCanvasPolyPath(g, verts, count);
     return true;
   }
@@ -1247,6 +1264,10 @@ export function fillStyledClippedRectFast(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillRect !== 'function' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(w) ||
@@ -1318,16 +1339,19 @@ export function fillStyledQuadFast(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2) ||
-    !Number.isFinite(x3) ||
-    !Number.isFinite(y3)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2) ||
+    !isSafeAshlingClipVertex(x3) ||
+    !isSafeAshlingClipVertex(y3)
   ) {
     return false;
   }
@@ -1366,6 +1390,14 @@ export function fillStyledQuadFast(
         qMinY > clipBounds.minY &&
         qMaxY < clipBounds.maxY
       ) {
+        const area2 =
+          (x1 - x0) * (y2 - y0) -
+          (y1 - y0) * (x2 - x0) +
+          (x2 - x0) * (y3 - y0) -
+          (y2 - y0) * (x3 - x0);
+        if (!(Math.abs(area2) > 1e-6)) {
+          return false;
+        }
         if (!alreadyStyled) {
           g.fillStyle(color, alpha);
         }
@@ -1417,11 +1449,22 @@ export function fillStyledQuadFast(
       }
       return drewAny;
     }
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
     emitFastQuadWebGL(g, x0, y0, x1, y1, x2, y2, x3, y3);
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (clipBounds !== undefined) {
     return fillClippedStyledQuadCanvas2D(
@@ -1442,6 +1485,14 @@ export function fillStyledQuadFast(
       alpha,
       alreadyStyled,
     );
+  }
+  const area2 =
+    (x1 - x0) * (y2 - y0) -
+    (y1 - y0) * (x2 - x0) +
+    (x2 - x0) * (y3 - y0) -
+    (y2 - y0) * (x3 - x0);
+  if (!(Math.abs(area2) > 1e-6)) {
+    return false;
   }
   if (!alreadyStyled) {
     g.fillStyle(color, alpha);
@@ -1532,12 +1583,12 @@ function fillStyledTriFast(
   if (
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }
@@ -1609,9 +1660,14 @@ export function fillStyledConvexPolyFast(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
+    !(verts.length >= count * 2) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -1622,7 +1678,7 @@ export function fillStyledConvexPolyFast(
   }
   const x0 = verts[0]!;
   const y0 = verts[1]!;
-  if (!Number.isFinite(x0) || !Number.isFinite(y0)) {
+  if (!isSafeAshlingClipVertex(x0) || !isSafeAshlingClipVertex(y0)) {
     return false;
   }
   let pMinX = x0;
@@ -1632,7 +1688,7 @@ export function fillStyledConvexPolyFast(
   for (let i = 1; i < count; i += 1) {
     const vx = verts[i * 2]!;
     const vy = verts[i * 2 + 1]!;
-    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+    if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
       return false;
     }
     if (vx < pMinX) pMinX = vx;
@@ -1691,11 +1747,17 @@ export function fillStyledConvexPolyFast(
       }
       return drewAny;
     }
+    if (!(Math.abs(polygonArea2(verts, count)) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
     emitFastConvexPolyWebGL(g, verts, count);
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (
     clipBounds !== undefined &&
@@ -1757,6 +1819,9 @@ export function fillStyledConvexPolyFast(
     }
     return drewAny;
   }
+  if (!(Math.abs(polygonArea2(verts, count)) > 1e-6)) {
+    return false;
+  }
   if (!alreadyStyled) {
     g.fillStyle(color, alpha);
   }
@@ -1799,11 +1864,16 @@ export function fillStyledStarPolyFast(
   alreadyStyled = false,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !(verts.length >= count * 2) ||
+    !isSafeAshlingClipVertex(cx) ||
+    !isSafeAshlingClipVertex(cy) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -1829,7 +1899,7 @@ export function fillStyledStarPolyFast(
     for (let i = 0; i < count; i += 1) {
       const vx = verts[i * 2]!;
       const vy = verts[i * 2 + 1]!;
-      if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
         return false;
       }
       if (vx < pMinX) pMinX = vx;
@@ -1843,7 +1913,7 @@ export function fillStyledStarPolyFast(
     useClip = pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY;
   } else {
     for (let i = 0; i < count; i += 1) {
-      if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+      if (!isSafeAshlingClipVertex(verts[i * 2]!) || !isSafeAshlingClipVertex(verts[i * 2 + 1]!)) {
         return false;
       }
     }
@@ -1919,6 +1989,9 @@ export function fillStyledStarPolyFast(
       g.fillTriangle(cx, cy, px, py, firstX, firstY);
     }
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (useClip) {
     let styled = alreadyStyled;

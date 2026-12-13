@@ -204,6 +204,13 @@ export interface TelegraphCueSpec {
   readonly urgency?: TelegraphUrgency | undefined;
   /** Optional opacity multiplier in `(0, 1]` (default `1`). Values `<= 0` or non-finite fail-closed. */
   readonly alpha?: number | undefined;
+  /**
+   * Optional cooldown-throttled calm flag (`R113-1`).
+   * When `true`, omits Pass-1 `#0d1015` dark backing (preventing `|ΔL| >= 0.10` dark notches over
+   * bright `#FFFDF7` hit-flash targets), locks colors to calm Flash-OFF steady hues, and emits a
+   * single non-self-overlapping outer octagon for `ranged_drop` cues.
+   */
+  readonly throttled?: boolean | undefined;
 }
 
 export interface TelegraphDrawOptions {
@@ -1233,6 +1240,7 @@ function emitRangedDropPass(
   scratch: FillStyleBatchScratch,
   clipBounds: TelegraphClipBounds,
   hasFastTri: boolean,
+  throttledCalm = false,
 ): boolean {
   const minX = clipBounds.minX;
   const maxX = clipBounds.maxX;
@@ -1270,6 +1278,11 @@ function emitRangedDropPass(
     )
   ) {
     emitted = true;
+  }
+
+  // Cooldown-throttled calm cues omit inner diamond/dot/arrow so no sub-primitive can double-composite.
+  if (throttledCalm) {
+    return emitted;
   }
 
   // 2. Contracting 4-point arrival diamond core converging toward (cx, cy)
@@ -1411,6 +1424,7 @@ function emitCuePass(
   scratch: FillStyleBatchScratch,
   clipBounds: TelegraphClipBounds,
   hasFastTri: boolean,
+  throttledCalm = false,
 ): boolean {
   if (kind === 'area_blast') {
     return emitAreaBlastPass(g, x, y, radius, progress, urgencyWeight, isBacking, color, alpha, scratch, clipBounds, hasFastTri);
@@ -1418,7 +1432,22 @@ function emitCuePass(
   if (kind === 'lane_charge') {
     return emitLaneChargePass(g, x, y, width, laneLength, progress, urgencyWeight, isBacking, color, alpha, scratch, clipBounds, hasFastTri);
   }
-  return emitRangedDropPass(g, x, y, radius, progress, incomingAngle, urgencyWeight, isBacking, color, alpha, scratch, clipBounds, hasFastTri);
+  return emitRangedDropPass(
+    g,
+    x,
+    y,
+    radius,
+    progress,
+    incomingAngle,
+    urgencyWeight,
+    isBacking,
+    color,
+    alpha,
+    scratch,
+    clipBounds,
+    hasFastTri,
+    throttledCalm,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1547,13 +1576,18 @@ export function drawTelegraphCue(
 
   const urgency = resolveUrgency(spec.urgency);
   const reducedMotion = options.reducedMotion === true;
+  const isThrottledCalm = spec.throttled === true;
+  const effectiveDrawBacking = drawBacking && !isThrottledCalm;
+  if (!effectiveDrawBacking && !drawForeground) {
+    return false;
+  }
   const tone = fillTelegraphTone(
     INTERNAL_TONE_SCRATCH,
     kind,
     urgency,
     spec.progress,
-    options.flashVisible,
-    options.flashIntensity,
+    isThrottledCalm ? false : options.flashVisible,
+    isThrottledCalm ? 0 : options.flashIntensity,
     options.timeMs,
     reducedMotion,
     rawAlpha,
@@ -1584,7 +1618,7 @@ export function drawTelegraphCue(
   }
 
   if (
-    drawBacking &&
+    effectiveDrawBacking &&
     !isCueStrictlyInsideClip(
       kind,
       spec.x,
@@ -1618,6 +1652,7 @@ export function drawTelegraphCue(
       TELEGRAPH_PROBE_BATCH_SCRATCH,
       clipBounds,
       hasFastTri,
+      isThrottledCalm,
     );
     if (!telegraphProbeHit) {
       return false;
@@ -1636,7 +1671,7 @@ export function drawTelegraphCue(
 
   // Pass 1: Strict Plan-A dark backing (#0d1015) emitted BEFORE any bright foreground triangle
   if (
-    drawBacking &&
+    effectiveDrawBacking &&
     emitCuePass(
       g,
       kind,
@@ -1654,6 +1689,7 @@ export function drawTelegraphCue(
       scratch,
       clipBounds,
       hasFastTri,
+      isThrottledCalm,
     )
   ) {
     emitted = true;
@@ -1679,6 +1715,7 @@ export function drawTelegraphCue(
       scratch,
       clipBounds,
       hasFastTri,
+      isThrottledCalm,
     )
   ) {
     emitted = true;
