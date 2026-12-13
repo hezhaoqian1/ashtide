@@ -263,7 +263,7 @@ function setPhaserTextResolutionFieldsOnly(
 }
 
 const CRIT_BADGE_LOGICAL_W = 34;
-const CRIT_BADGE_LOGICAL_H = 14;
+const CRIT_BADGE_LOGICAL_H = 16;
 const CRIT_BADGE_TEX_PREFIX = 'ashtide-crit-badge-r';
 const MAX_TIER_METRICS_CACHE_ENTRIES = 64;
 
@@ -318,7 +318,7 @@ function ensureBakedCritBadgeTexture(
   ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.54);
+  ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.52);
   canvasTex?.refresh?.();
   return { key, created: true };
 }
@@ -2345,7 +2345,7 @@ export class PhaserDamageNumberRenderer {
 
     const tabLeft = -halfW + 3;
     const tabRight = -halfW + 39;
-    const tabTop = -halfH - 11;
+    const tabTop = -halfH - 13;
     const tabBottom = -halfH + 1.5;
     const interiorScale = resolveCritPlateInteriorFillScale(alpha);
 
