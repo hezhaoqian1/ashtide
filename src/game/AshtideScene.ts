@@ -158,9 +158,17 @@ import {
 } from '../render/armorDeflectFx.ts';
 import {
   ASHLING_DEBUT_CLEAR_Y,
+  ASHLING_DEBUT_DUCK_ENTER_MS,
+  ASHLING_DEBUT_DUCK_EXIT_MS,
+  ASHLING_DEBUT_OVERLAP_HOLD_MS,
+  ASHLING_DEBUT_TEXT_DUCK_ATTENUATION,
   AshlingDebutBannerController,
   EARLY_TIDE_ASHLING_DEBUTS,
+  computeDebutBannerBackdropAlphaScale,
   drawAshlingDebutBannerPlate,
+  isCircleOverlappingDebutBannerRect,
+  resolveAshlingDebutPlateWidth,
+  resolveAshlingDebutPlateX,
   resolveEarlyAshlingDebutMaskBit,
 } from '../render/ashlingDebut.ts';
 import {
@@ -9031,6 +9039,17 @@ export class AshtideScene extends Phaser.Scene {
   private pendingDebutFallbackKind = '';
   private pendingEarlyDebutFallbackMask = 0;
   private bannerSuppressedByDebut = false;
+  private debutBannerBackdropDuck = 0;
+  private debutBannerOverlapHoldMs = 0;
+  private debutBannerReducedMotionLatched = false;
+  private debutBannerDuckAshlingId = '';
+  private readonly debutBannerDrawOptionsScratch: {
+    reducedMotion: boolean;
+    backdropAlphaScale: number;
+  } = {
+    reducedMotion: false,
+    backdropAlphaScale: 1,
+  };
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
   private readonly scorchHexerSightlinePool: Array<{
@@ -12053,6 +12072,7 @@ export class AshtideScene extends Phaser.Scene {
       this.damageNumberPool?.clearBossSilhouetteExclusion();
       this.clearDamageNumberNonBossFlippedBars();
     }
+    this.updateAshlingDebutBackdropDuck(rawDt, this.currentRenderAlpha);
     const shakeSuspended = hitstopStep.frozen || this.hitstopController.isFrozen;
     this.frameHitstopFrozen = shakeSuspended;
     this.applyCameraShake(wallSafeDt, shakeSuspended || wallSafeDt <= 0);
@@ -20006,6 +20026,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingDebutFallbackKind = '';
       this.pendingEarlyDebutFallbackMask = 0;
       this.bannerSuppressedByDebut = false;
+      this.resetDebutBannerDuckState();
       this.preShieldedAegisCount = 0;
       this.shieldShatterSfxPlayedThisTick = false;
       this.prePierceBlockShieldCount = 0;
@@ -34140,9 +34161,9 @@ export class AshtideScene extends Phaser.Scene {
       fontFamily,
       fontSize: '12px',
       fontStyle: 'bold',
-      color: '#cbd5e1',
+      color: '#e2e8f0',
       stroke: '#090b10',
-      strokeThickness: 2,
+      strokeThickness: 3,
     })
       .setOrigin(0, 0.5)
       .setDepth(51)
@@ -54744,9 +54765,176 @@ export class AshtideScene extends Phaser.Scene {
     return Math.max(120, Math.ceil(boxY + view.plateHeight));
   }
 
+  private resetDebutBannerDuckState(): void {
+    this.debutBannerBackdropDuck = 0;
+    this.debutBannerOverlapHoldMs = 0;
+    this.debutBannerReducedMotionLatched = false;
+    this.debutBannerDuckAshlingId = '';
+  }
+
   private hideAshlingDebutLabels(): void {
     this.ashlingDebutTitleLabel?.setVisible(false);
     this.ashlingDebutCueLabel?.setVisible(false);
+    this.resetDebutBannerDuckState();
+  }
+
+  private hasLivingAsherOverlappingDebutBannerVisual(
+    boxX: number,
+    boxY: number,
+    boxW: number,
+    boxH: number,
+    renderAlpha: number,
+  ): boolean {
+    const ashers = this.sim?.ashers;
+    if (!ashers || ashers.length === 0) {
+      return false;
+    }
+    const bossPres = this.bossPresentation.getState();
+    const bossWarn = bossPres.warning;
+    const partingIntensity =
+      bossWarn.warningActive &&
+      !(
+        this.sim.tideState.bossWarningTicksLeft > 0 ||
+        this.sim.tideState.bossWarningEmitted ||
+        bossPres.walkIn.active ||
+        isBossCorridorActive(this.sim)
+      )
+        ? bossWarn.warningIntensity
+        : 0;
+    const hasParting = Number.isFinite(partingIntensity) && partingIntensity > 0.01;
+    const corridorLaneX = bossWarn.corridorLaneX;
+    const roadLeft = this.sim.world.roadLeft;
+    const roadRight = this.sim.world.roadRight;
+
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (!Number.isFinite(a.hp) || a.hp <= 0 || !Number.isFinite(a.radius) || a.radius <= 0) {
+        continue;
+      }
+      const pos = this.renderInterp
+        ? this.renderInterp.getAsherPos(a, renderAlpha, this.interpPosScratch)
+        : a;
+      let drawX = pos.x;
+      let drawY = pos.y;
+      const radius = a.isBoss ? computeBossVisualRadius(a.radius) : a.radius;
+      if (a.isBoss) {
+        drawY = computeBossWalkInRenderY(
+          drawY,
+          radius,
+          hasTidebringerRuleOverride(a) ? 130 : undefined,
+          this.bossWalkInScratch,
+        ).renderY;
+      } else if (hasParting) {
+        drawX += computePartingVisualOffsetX(
+          drawX,
+          drawY,
+          false,
+          corridorLaneX,
+          partingIntensity,
+          roadLeft,
+          roadRight,
+          a.radius,
+        );
+      }
+      if (isCircleOverlappingDebutBannerRect(drawX, drawY, radius, boxX, boxY, boxW, boxH)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private updateAshlingDebutBackdropDuck(rawDtMs: number, renderAlpha: number): void {
+    const phase = this.sim?.phase;
+    const bossState = this.bossPresentation.getState();
+    const bossWarningActive =
+      bossState.warning.warningActive && bossState.warning.bannerAlpha > 0.02;
+    const bossBarActive = bossState.bar.visible && bossState.bar.alpha > 0.01;
+    const bossActive = bossWarningActive || bossBarActive;
+    const isNonCombatModalPhase =
+      phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat';
+    if (isNonCombatModalPhase || this.armoryOpen || bossActive) {
+      this.resetDebutBannerDuckState();
+      return;
+    }
+
+    const view = this.ashlingDebutBanner.getViewState();
+    const reducedMotion = this.isReducedMotionActive();
+    const boxY = reducedMotion ? view.plateY - view.slideOffsetY : view.plateY;
+    const viewRenderable =
+      view.active &&
+      Number.isFinite(view.alpha) &&
+      view.alpha > 0.01 &&
+      Number.isFinite(boxY) &&
+      Number.isFinite(view.plateHeight) &&
+      view.plateHeight > 0;
+    if (!viewRenderable) {
+      this.resetDebutBannerDuckState();
+      return;
+    }
+
+    if (view.ashlingId !== this.debutBannerDuckAshlingId) {
+      this.debutBannerBackdropDuck = 0;
+      this.debutBannerOverlapHoldMs = 0;
+      this.debutBannerReducedMotionLatched = false;
+      this.debutBannerDuckAshlingId = view.ashlingId;
+    }
+
+    const boxX = resolveAshlingDebutPlateX(WORLD_WIDTH);
+    const boxW = resolveAshlingDebutPlateWidth(WORLD_WIDTH);
+    const overlapped = this.hasLivingAsherOverlappingDebutBannerVisual(
+      boxX,
+      boxY,
+      boxW,
+      view.plateHeight,
+      renderAlpha,
+    );
+    const dt = sanitizeCooldownDtMs(rawDtMs);
+    let duck = Number.isFinite(this.debutBannerBackdropDuck)
+      ? clamp(this.debutBannerBackdropDuck, 0, 1)
+      : 0;
+    let holdMs = Number.isFinite(this.debutBannerOverlapHoldMs)
+      ? clamp(this.debutBannerOverlapHoldMs, 0, ASHLING_DEBUT_OVERLAP_HOLD_MS)
+      : 0;
+
+    if (reducedMotion) {
+      if (overlapped || this.debutBannerReducedMotionLatched || holdMs > 0) {
+        if (overlapped) {
+          holdMs = ASHLING_DEBUT_OVERLAP_HOLD_MS;
+        } else if (holdMs > 0 && dt > 0) {
+          holdMs = Math.max(0, holdMs - dt);
+        }
+        this.debutBannerReducedMotionLatched = true;
+        duck = 1;
+      } else {
+        duck = 0;
+      }
+    } else {
+      this.debutBannerReducedMotionLatched = false;
+      if (overlapped) {
+        holdMs = ASHLING_DEBUT_OVERLAP_HOLD_MS;
+        if (dt > 0) {
+          duck = clamp(duck + dt / ASHLING_DEBUT_DUCK_ENTER_MS, 0, 1);
+        }
+      } else if (holdMs > 0) {
+        const prevHoldMs = holdMs;
+        holdMs = dt > 0 ? Math.max(0, holdMs - dt) : holdMs;
+        if (dt > 0) {
+          const heldDt = Math.min(dt, prevHoldMs);
+          const exitDt = dt - heldDt;
+          if (heldDt > 0) {
+            duck = clamp(duck + heldDt / ASHLING_DEBUT_DUCK_ENTER_MS, 0, 1);
+          }
+          if (exitDt > 0) {
+            duck = clamp(duck - exitDt / ASHLING_DEBUT_DUCK_EXIT_MS, 0, 1);
+          }
+        }
+      } else if (dt > 0 && duck > 0) {
+        duck = clamp(duck - dt / ASHLING_DEBUT_DUCK_EXIT_MS, 0, 1);
+      }
+    }
+
+    this.debutBannerBackdropDuck = duck;
+    this.debutBannerOverlapHoldMs = holdMs;
   }
 
   private drawAshlingDebutBanner(g: Phaser.GameObjects.Graphics): void {
@@ -54809,23 +54997,32 @@ export class AshtideScene extends Phaser.Scene {
 
     const flashIntensity = this.resolveSafeFlashIntensity();
     const flashVisible = flashIntensity > 0;
+    const duck = Number.isFinite(this.debutBannerBackdropDuck)
+      ? clamp(this.debutBannerBackdropDuck, 0, 1)
+      : 0;
+    this.debutBannerDrawOptionsScratch.reducedMotion = reducedMotion;
+    this.debutBannerDrawOptionsScratch.backdropAlphaScale = computeDebutBannerBackdropAlphaScale(
+      duck,
+      reducedMotion,
+    );
     drawAshlingDebutBannerPlate(
       g,
       view,
       WORLD_WIDTH,
       flashVisible,
       flashIntensity,
-      reducedMotion,
+      this.debutBannerDrawOptionsScratch,
     );
 
     if (this.ashlingDebutTitleLabel && this.ashlingDebutCueLabel) {
       const clampedAlpha = clamp(view.alpha, 0, 1);
+      const labelAlpha = clampedAlpha * (1 - ASHLING_DEBUT_TEXT_DUCK_ATTENUATION * duck);
       this.setTextIfChanged(this.ashlingDebutTitleLabel, view.title);
       this.setTextIfChanged(this.ashlingDebutCueLabel, view.cue);
       this.ashlingDebutTitleLabel.setPosition(70, boxY + 14);
       this.ashlingDebutCueLabel.setPosition(70, boxY + 33);
-      this.ashlingDebutTitleLabel.setAlpha(clampedAlpha);
-      this.ashlingDebutCueLabel.setAlpha(clampedAlpha);
+      this.ashlingDebutTitleLabel.setAlpha(labelAlpha);
+      this.ashlingDebutCueLabel.setAlpha(labelAlpha);
       this.ashlingDebutTitleLabel.setVisible(true);
       this.ashlingDebutCueLabel.setVisible(true);
     }

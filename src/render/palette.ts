@@ -90,8 +90,8 @@ export const PALETTE = {
   },
   damageNumber: {
     normal: '#F7F2E8',
-    armored: '#9FB0C2',
-    armoredTick: '#7AA6B8',
+    armored: '#C8E2F8',
+    armoredTick: '#8FD8F4',
     crit: '#FFF5C0',
     critGold: '#FFE066',
     critAccent: '#FF6B2B',

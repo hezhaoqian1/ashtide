@@ -329,12 +329,13 @@ const BLADE_OUTBOUND_FLASH = 0xbae6fd;
 const BLADE_HOT_STEADY = 0xf5a646;
 const BLADE_HOT_FLASH = 0xfef08a;
 
+const SCATTER_GLOW_STEADY = 0xf2ab44;
 const BURN_CHAR_OUTER = 0x141316;
 const BURN_CHAR_INNER = 0x221714;
-const BURN_RIM_STEADY = 0xf2ab44;
-const BURN_RIM_FLASH = 0xfde047;
+const BURN_RIM_STEADY = 0xff8e4a;
+const BURN_RIM_FLASH = 0xffae5e;
 const BURN_FLECK_STEADY = 0xf4a644;
-const BURN_FLECK_FLASH = 0xfef08a;
+const BURN_FLECK_FLASH = 0xffac5e;
 
 function buildUnitCircleTable(segs: number): Float32Array {
   const count = Math.max(3, Math.trunc(segs));
@@ -1478,7 +1479,7 @@ function fillBurnZoneVisualTone(
       : 0;
 
   out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
-  out.rimAlpha = clamp((0.78 + (0.08 + 0.08 * pulse01) * effFlash) * fade, 0, 0.96);
+  out.rimAlpha = clamp((0.86 + (0.06 + 0.04 * pulse01) * effFlash) * fade, 0, 0.96);
   out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
   out.fleckAlpha = clamp((0.78 + 0.18 * effFlash) * fade, 0, 0.96);
   out.fade = fade;
@@ -2156,7 +2157,7 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const glowColor = lerpColorHex(BURN_RIM_STEADY, THERMAL_WARM_FLASH, effFlash);
+          const glowColor = lerpColorHex(SCATTER_GLOW_STEADY, THERMAL_WARM_FLASH, effFlash);
           const glowAlpha = lerp(0.78, 0.94, effFlash);
           const coreColor = lerpColorHex(0xf7c96e, 0xfff3c4, effFlash);
           const coreAlpha = lerp(0.9, 1.0, effFlash);
