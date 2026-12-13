@@ -1379,6 +1379,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         t: Record<string, unknown>,
         prefix: string,
         names: string | string[],
+        enumerable?: boolean,
       ) => Record<string, unknown>;
     };
     expect(() => slimUnsupportedUnit.unsupported('Demo.Feature')).toThrow(
@@ -1399,18 +1400,43 @@ describe('vite.config.ts build hardening & determinism', () => {
     slimUnsupportedUnit.attachPruned(bareTarget, 'Demo.Noop', undefined as unknown as string);
     expect(Object.keys(bareTarget)).toEqual(['Solo']);
     expect(() => (bareTarget.Solo as () => void)()).toThrow(/\[Ashtide Phaser Slim\] Solo is pruned/);
-    const accTarget: Record<string, unknown> = {};
-    expect(slimUnsupportedUnit.attachPrunedAccessors(accTarget, 'Demo.Acc', 'alpha\n\tbeta')).toBe(accTarget);
-    slimUnsupportedUnit.attachPrunedAccessors(accTarget, 'Demo.Acc', null as unknown as string);
-    // [Audit R132 #3] Throwing accessors are configurable & non-enumerable so Object.assign / for..in never triggers throws
-    const alphaDesc = Object.getOwnPropertyDescriptor(accTarget, 'alpha');
+    // [Audit R134 #2] Default attachPrunedAccessors uses enumerable: true so Phaser Class({ Mixins }) preserves throwing getters/setters
+    const accMixinTarget: Record<string, unknown> = {};
+    expect(slimUnsupportedUnit.attachPrunedAccessors(accMixinTarget, 'Demo.Acc', 'alpha\n\tbeta')).toBe(accMixinTarget);
+    slimUnsupportedUnit.attachPrunedAccessors(accMixinTarget, 'Demo.Acc', null as unknown as string);
+    const alphaDesc = Object.getOwnPropertyDescriptor(accMixinTarget, 'alpha');
     expect(alphaDesc?.configurable).toBe(true);
-    expect(alphaDesc?.enumerable).toBe(false);
-    expect(() => Object.assign({}, accTarget)).not.toThrow();
-    expect(() => accTarget.alpha).toThrow(/Demo\.Acc\.alpha[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(alphaDesc?.enumerable).toBe(true);
+    expect(() => accMixinTarget.alpha).toThrow(/Demo\.Acc\.alpha[\s\S]*ASHTIDE_PHASER_MODE=full/);
     expect(() => {
-      accTarget.beta = 42;
+      accMixinTarget.beta = 42;
     }).toThrow(/Demo\.Acc\.beta[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    const unitClassMod = { exports: {} as unknown };
+    (
+      runInContext(
+        `(function(require, module, exports) { ${readFileSync(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'), 'utf8')}\n })`,
+        createContext({ Object }),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(() => { throw new Error('Unexpected Class.js require'); }, unitClassMod, unitClassMod.exports);
+    const MixedAccessorCtor = (
+      unitClassMod.exports as (def: Record<string, unknown>) => new () => Record<string, unknown>
+    )({
+      Mixins: [accMixinTarget],
+      initialize: function () {},
+    });
+    const mixedAccInst = new MixedAccessorCtor();
+    expect(() => mixedAccInst.alpha).toThrow(/Demo\.Acc\.alpha[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => {
+      mixedAccInst.beta = 99;
+    }).toThrow(/Demo\.Acc\.beta[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    // [Audit R132 #3] Explicit enumerable=false opt-out keeps prototype-attached accessors non-enumerable so Object.assign never triggers throws
+    const nonEnumAccTarget: Record<string, unknown> = {};
+    expect(slimUnsupportedUnit.attachPrunedAccessors(nonEnumAccTarget, 'Demo.Proto', 'gamma', false)).toBe(nonEnumAccTarget);
+    const gammaDesc = Object.getOwnPropertyDescriptor(nonEnumAccTarget, 'gamma');
+    expect(gammaDesc?.configurable).toBe(true);
+    expect(gammaDesc?.enumerable).toBe(false);
+    expect(() => Object.assign({}, nonEnumAccTarget)).not.toThrow();
+    expect(() => nonEnumAccTarget.gamma).toThrow(/Demo\.Proto\.gamma[\s\S]*ASHTIDE_PHASER_MODE=full/);
 
     const pmSource = readFileSync(PHASER_SLIM_PIPELINE_MANAGER, 'utf8');
     const pmRequires: string[] = [];
@@ -1804,67 +1830,204 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(nullDefPm.default).toBe(nullDefPm.MULTI_PIPELINE);
     (nullDefPm.destroy as () => void)();
 
-    // Custom pipeline override named 'MultiPipeline' in pipelineConfig is reused by _ensureBuiltIn
-    const CustomMultiOverride = makeMockPipelineClass('custom-multi', false);
+    // [Audit R134 #4] Built-in precedence parity with stock Phaser 3.90 (PipelineManager.js:483): pipelineConfig entry named 'MultiPipeline' MUST NOT hijack built-in MultiPipeline, destroys its unused probe cleanly, and object pipelineConfig.frameInc is honored
+    let ignoredMultiProbeDestroyCount = 0;
+    const CustomMultiOverride = class extends makeMockPipelineClass('custom-multi', false) {
+      override destroy() {
+        ignoredMultiProbeDestroyCount += 1;
+        super.destroy();
+      }
+    };
     deviceState.os.desktop = true;
     const overridePm = new SlimPipelineManager(mockRenderer);
+    const builtInMultiClass = (overridePm.classes as { get: (k: string) => unknown }).get('MultiPipeline');
     (overridePm.boot as (cfg: unknown, def?: string, autoMobile?: boolean) => void)(
-      { MultiPipeline: CustomMultiOverride },
+      { MultiPipeline: CustomMultiOverride, frameInc: 64 },
       undefined,
       false,
     );
     expect(overridePm.MULTI_PIPELINE).toBe(overridePm.default);
-    expect((overridePm.MULTI_PIPELINE as Record<string, unknown>).kind).toBe('custom-multi');
+    expect((overridePm.MULTI_PIPELINE as Record<string, unknown>).kind).toBe('multi');
+    expect((overridePm.classes as { get: (k: string) => unknown }).get('MultiPipeline')).toBe(builtInMultiClass);
+    expect(ignoredMultiProbeDestroyCount).toBe(1);
+    expect(overridePm.frameInc).toBe(64);
     (overridePm.destroy as () => void)();
     (mobilePm.destroy as () => void)();
 
-    // [Audit R130 #2] Failing custom override in pipelineConfig MUST destroy the orphan instance, NOT clobber built-in classes, and leave manager unbooted
+    // [Audit R130 #2 + R134 #3] Transactional boot() rollback: failing custom entry OR invalid defaultPipeline MUST destroy & remove ALL earlier custom pipelines/classes/postClasses from that failed boot() and restore frameInc
     deviceState.os.desktop = true;
-    const failOverridePm = new SlimPipelineManager(mockRenderer);
-    const origMultiClass = (failOverridePm.classes as { get: (k: string) => unknown }).get('MultiPipeline');
-    const failedOverrides: Array<Record<string, unknown>> = [];
-    let failedOverrideDestroyCount = 0;
-    const ThrowingOverride = class extends makeMockPipelineClass('throwing-override', false) {
+    const rollbackPm1 = new SlimPipelineManager(mockRenderer);
+    const rolledBackA: Array<Record<string, unknown>> = [];
+    let rolledBackADestroyCount = 0;
+    const GoodCustomA = class extends makeMockPipelineClass('good-custom-a', false) {
+      override name = 'GoodCustomA';
       override boot() {
-        failedOverrides.push(this as unknown as Record<string, unknown>);
-        throw new Error('override-boot-fail');
+        rolledBackA.push(this as unknown as Record<string, unknown>);
+        super.boot();
       }
       override destroy() {
-        failedOverrideDestroyCount += 1;
+        rolledBackADestroyCount += 1;
+        super.destroy();
+      }
+    };
+    const failedCustomB: Array<Record<string, unknown>> = [];
+    let failedCustomBDestroyCount = 0;
+    const ThrowingCustomB = class extends makeMockPipelineClass('throwing-custom-b', false) {
+      override name = 'ThrowingCustomB';
+      override boot() {
+        failedCustomB.push(this as unknown as Record<string, unknown>);
+        throw new Error('custom-b-boot-fail');
+      }
+      override destroy() {
+        failedCustomBDestroyCount += 1;
         super.destroy();
       }
     };
     expect(() =>
-      (failOverridePm.boot as (cfg: unknown, def?: string, autoMobile?: boolean) => void)(
-        { MultiPipeline: ThrowingOverride },
+      (rollbackPm1.boot as (cfg: unknown, def?: string, autoMobile?: boolean) => void)(
+        [GoodCustomA, ThrowingCustomB],
         undefined,
         false,
       ),
-    ).toThrow('override-boot-fail');
-    expect(failedOverrides).toHaveLength(1);
-    expect(failedOverrideDestroyCount).toBe(1);
-    expect(failedOverrides[0]?.manager).toBeNull();
-    expect((failOverridePm.classes as { get: (k: string) => unknown }).get('MultiPipeline')).toBe(origMultiClass);
-    expect((failOverridePm.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
-    expect(failOverridePm.MULTI_PIPELINE).toBeNull();
-    expect(failOverridePm.default).toBeNull();
-    (failOverridePm.destroy as () => void)();
+    ).toThrow('custom-b-boot-fail');
+    expect(rolledBackA).toHaveLength(1);
+    expect(rolledBackADestroyCount).toBe(1);
+    expect(rolledBackA[0]?.manager).toBeNull();
+    expect(failedCustomB).toHaveLength(1);
+    expect(failedCustomBDestroyCount).toBe(1);
+    expect(failedCustomB[0]?.manager).toBeNull();
+    expect((rollbackPm1.pipelines as { has: (k: string) => boolean }).has('GoodCustomA')).toBe(false);
+    expect((rollbackPm1.classes as { has: (k: string) => boolean }).has('GoodCustomA')).toBe(false);
+    expect((rollbackPm1.classes as { has: (k: string) => boolean }).has('ThrowingCustomB')).toBe(false);
+    expect((rollbackPm1.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
+    expect(rollbackPm1.MULTI_PIPELINE).toBeNull();
+    expect(rollbackPm1.default).toBeNull();
+    (rollbackPm1.destroy as () => void)();
 
-    // [Audit R47 P3-3 + R130 #2] Configuring a pruned defaultPipeline in slim mode MUST fail fast AND leave _booted=false (no silent lazy built-in boot after failed boot!)
+    // [Audit R47 P3-3 + R130 #2 + R134 #3] Configuring a pruned defaultPipeline in slim mode MUST fail fast, roll back earlier custom/postFX config registrations + frameInc, AND leave _booted=false
     const badDefPm = new SlimPipelineManager(mockRenderer);
+    let badDefCustomDestroyed = 0;
+    const BadDefCustomPipe = class extends makeMockPipelineClass('bad-def-custom', false) {
+      override destroy() {
+        badDefCustomDestroyed += 1;
+        super.destroy();
+      }
+    };
     expect(() =>
       (badDefPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(
-        undefined,
+        { CustomBeforeFail: BadDefCustomPipe, PostBeforeFail: ProbePostFXClass, frameInc: 48 },
         'SinglePipeline',
         false,
       ),
     ).toThrow(/ASHTIDE_PHASER_MODE=slim/);
+    expect(badDefCustomDestroyed).toBe(1);
+    expect((badDefPm.pipelines as { has: (k: string) => boolean }).has('CustomBeforeFail')).toBe(false);
+    expect((badDefPm.classes as { has: (k: string) => boolean }).has('CustomBeforeFail')).toBe(false);
+    expect((badDefPm.postPipelineClasses as { has: (k: string) => boolean }).has('PostBeforeFail')).toBe(false);
+    expect(badDefPm.frameInc).toBe(32);
     expect((badDefPm.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
     expect((badDefPm.has as (k: string) => boolean)('MobilePipeline')).toBe(false);
     expect(badDefPm.MULTI_PIPELINE).toBeNull();
     expect(badDefPm.MOBILE_PIPELINE).toBeNull();
     expect(badDefPm.default).toBeNull();
     (badDefPm.destroy as () => void)();
+
+    // [Audit R137 #1] Re-entrant MULTI_PIPELINE read + manager.set(this) during a failing lazy boot()/resize() MUST NOT cache a destroyed instance in _multiPipeline or leave current/previous dangling!
+    deviceState.os.desktop = false;
+    const reentrantPm = new SlimPipelineManager(mockRenderer);
+    (reentrantPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(undefined, 'MultiPipeline', true);
+    let failReentrantOnce = true;
+    const reentrantInstances: Array<Record<string, unknown>> = [];
+    const ReentrantFailMulti = class extends makeMockPipelineClass('reentrant-multi', false) {
+      override boot() {
+        reentrantInstances.push(this as unknown as Record<string, unknown>);
+        super.boot();
+        if (failReentrantOnce) {
+          failReentrantOnce = false;
+          // Re-entrantly read MULTI_PIPELINE & activate this pipeline before throwing in boot/resize
+          const mgr = this.manager as Record<string, unknown>;
+          void mgr.MULTI_PIPELINE;
+          (mgr.set as (p: unknown) => unknown)(this);
+          throw new Error('reentrant-multi-boot-fail');
+        }
+      }
+    };
+    (reentrantPm.classes as { set: (k: string, v: unknown) => void }).set('MultiPipeline', ReentrantFailMulti);
+    expect(() => reentrantPm.MULTI_PIPELINE).toThrow('reentrant-multi-boot-fail');
+    expect(reentrantPm._multiPipeline).toBeNull();
+    expect(reentrantPm.current).toBeNull();
+    expect(reentrantPm.previous).toBeNull();
+    const freshMulti = reentrantPm.MULTI_PIPELINE as Record<string, unknown>;
+    expect(freshMulti).toBeTruthy();
+    expect(freshMulti).not.toBe(reentrantInstances[0]);
+    expect(freshMulti.destroyCount).toBe(0);
+    (reentrantPm.destroy as () => void)();
+    deviceState.os.desktop = true;
+
+    // [Audit R137 #2 & #3] boot() rollback clears dangling current/previous, restores pre-existing classes entries, guards unbooted PostFX/duplicate probe destroy() throws, AND exposes built-ins during pipelineConfig boot (rolling back materialized built-ins if boot() later fails!)
+    const rollbackPm2 = new SlimPipelineManager(mockRenderer);
+    const PriorRetainedClass = makeMockPipelineClass('prior-retained', false);
+    (rollbackPm2.classes as { set: (k: string, v: unknown) => void }).set('SharedCustom', PriorRetainedClass);
+    let probeSawBuiltInHas = false;
+    let probeSawMultiPipe: unknown = null;
+    const BootProbeCustom = class extends makeMockPipelineClass('boot-probe-custom', false) {
+      override name = 'SharedCustom';
+      override boot() {
+        super.boot();
+        const mgr = this.manager as Record<string, unknown>;
+        probeSawBuiltInHas = (mgr.has as (k: string) => boolean)('MultiPipeline');
+        probeSawMultiPipe = mgr.MULTI_PIPELINE;
+        (mgr.set as (p: unknown) => unknown)(this);
+      }
+    };
+    const LateFailCustom = class extends makeMockPipelineClass('late-fail-custom', false) {
+      override name = 'LateFailCustom';
+      override boot() {
+        throw new Error('late-config-boom');
+      }
+    };
+    expect(() =>
+      (rollbackPm2.boot as (cfg: unknown, def?: string, autoMobile?: boolean) => void)(
+        [BootProbeCustom, LateFailCustom],
+        undefined,
+        false,
+      ),
+    ).toThrow('late-config-boom');
+    // Built-in MultiPipeline WAS accessible during BootProbeCustom.boot() (stock Phaser 3.90 parity), then rolled back cleanly when LateFailCustom threw!
+    expect(probeSawBuiltInHas).toBe(true);
+    expect(probeSawMultiPipe).toBeTruthy();
+    expect((probeSawMultiPipe as Record<string, unknown>).destroyCount).toBe(1);
+    expect(rollbackPm2.current).toBeNull();
+    expect(rollbackPm2.previous).toBeNull();
+    expect(rollbackPm2._multiPipeline).toBeNull();
+    expect((rollbackPm2.pipelines as { has: (k: string) => boolean }).has('MultiPipeline')).toBe(false);
+    expect((rollbackPm2.classes as { get: (k: string) => unknown }).get('SharedCustom')).toBe(PriorRetainedClass);
+    (rollbackPm2.destroy as () => void)();
+
+    // Unguarded PostFX / duplicate probe destroy() throwing when manager == null must NOT abort boot()
+    const probeThrowPm = new SlimPipelineManager(mockRenderer);
+    const ThrowingProbePostFX = class {
+      isPostFX = true;
+      name = 'ThrowingProbeFX';
+      destroy() {
+        throw new Error('unbooted-postfx-destroy-boom');
+      }
+    };
+    const ThrowingDupMulti = class extends makeMockPipelineClass('dup-multi-throw', false) {
+      override destroy() {
+        throw new Error('unbooted-dup-destroy-boom');
+      }
+    };
+    expect(() =>
+      (probeThrowPm.boot as (cfg: unknown, def?: string, autoMobile?: boolean) => void)(
+        { ThrowingProbeFX: ThrowingProbePostFX, MultiPipeline: ThrowingDupMulti },
+        undefined,
+        false,
+      ),
+    ).not.toThrow();
+    expect((probeThrowPm.postPipelineClasses as { has: (k: string) => boolean }).has('ThrowingProbeFX')).toBe(true);
+    expect((probeThrowPm.MULTI_PIPELINE as Record<string, unknown>).kind).toBe('multi');
+    (probeThrowPm.destroy as () => void)();
 
     // destroy() must clean up and remain safely idempotent if called twice
     (pm.destroy as () => void)();
@@ -2852,7 +3015,8 @@ describe('vite.config.ts build hardening & determinism', () => {
         new RegExp(`Display\\.Color\\.${prunedColorMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
-    // [Audit R85 P2 #3] Pruned HSV accessors h/s/v MUST fail loudly on both read and write
+    // [Audit R85 P2 #3 + R132 #3] Pruned HSV accessors h/s/v MUST fail loudly on both read and write while remaining non-enumerable on Color.prototype
+    expect(() => Object.assign({}, SlimColor.prototype)).not.toThrow();
     for (const hsvProp of ['h', 's', 'v'] as const) {
       expect(() => c[hsvProp]).toThrow(
         new RegExp(`Display\\.Color\\.${hsvProp}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
@@ -7626,6 +7790,158 @@ describe('vite.config.ts build hardening & determinism', () => {
       { type: 'Graphics2', newType: false, nextTypeMatch: false, finalType: false },
       { type: 'Text', newType: true, nextTypeMatch: false, finalType: true },
     ]);
+
+    // [Audit R134 #1 / Mobile WebGL P1] When MobilePipeline is pipelines.default (autoMobilePipeline on mobile), camera bg + flashEffect + fadeEffect MUST reuse pipelines.default instead of calling setMulti() (preventing mid-combat MultiPipeline shader compile & ~62ms LongTask stutter!)
+    const mobileDrawRects: unknown[][] = [];
+    const mobileDefaultPipe = {
+      name: 'MobilePipeline',
+      drawFillRect: (...args: unknown[]) => {
+        mobileDrawRects.push(args);
+      },
+    };
+    const origPipelines = glr.pipelines;
+    let mobileSetMultiCalls = 0;
+    const mobileSetCalls: unknown[] = [];
+    let mobileFlashPipe: unknown = null;
+    let mobileFadePipe: unknown = null;
+    glr.pipelines = {
+      default: mobileDefaultPipe,
+      _mobilePipeline: mobileDefaultPipe,
+      _multiPipeline: null,
+      flush: () => undefined,
+      preBatchCamera: () => undefined,
+      postBatchCamera: () => undefined,
+      set: (p: unknown) => {
+        mobileSetCalls.push(p);
+        return p;
+      },
+      setMulti: () => {
+        mobileSetMultiCalls += 1;
+        return { drawFillRect: () => undefined };
+      },
+    };
+    const mobileCam = Object.assign(new TinyEmitter(), {
+      x: 0,
+      y: 0,
+      width: 390,
+      height: 844,
+      dirty: true,
+      mask: null,
+      backgroundColor: { redGL: 0.1, greenGL: 0.1, blueGL: 0.1, alphaGL: 1 },
+      flashEffect: {
+        isRunning: true,
+        postRenderWebGL: (p: unknown) => {
+          mobileFlashPipe = p;
+        },
+      },
+      fadeEffect: {
+        isRunning: true,
+        isComplete: false,
+        postRenderWebGL: (p: unknown) => {
+          mobileFadePipe = p;
+        },
+      },
+    });
+    (glr.preRenderCamera as (c: unknown) => void)(mobileCam);
+    (glr.postRenderCamera as (c: unknown) => void)(mobileCam);
+    expect(mobileSetMultiCalls).toBe(0);
+    expect(mobileSetCalls).toEqual([mobileDefaultPipe, mobileDefaultPipe]);
+    expect(mobileDrawRects).toHaveLength(1);
+    expect(mobileFlashPipe).toBe(mobileDefaultPipe);
+    expect(mobileFadePipe).toBe(mobileDefaultPipe);
+    // Integrated check with REAL SlimPipelineManager in mobile mode (autoMobilePipeline=true, desktop=false): MultiPipeline MUST stay unbooted!
+    deviceState.os.desktop = false;
+    const realMobilePm = new SlimPipelineManager(mockRenderer);
+    (realMobilePm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(undefined, 'MultiPipeline', true);
+    const realMobileDrawRects: unknown[][] = [];
+    (realMobilePm.MOBILE_PIPELINE as Record<string, unknown>).drawFillRect = (...args: unknown[]) => {
+      realMobileDrawRects.push(args);
+    };
+    glr.pipelines = realMobilePm;
+    (glr.preRenderCamera as (c: unknown) => void)(mobileCam);
+    (glr.postRenderCamera as (c: unknown) => void)(mobileCam);
+    expect((realMobilePm.pipelines as { has: (k: string) => boolean }).has('MultiPipeline')).toBe(false);
+    expect(realMobilePm._multiPipeline).toBeNull();
+    expect(realMobileDrawRects).toHaveLength(1);
+    expect(mobileFlashPipe).toBe(realMobilePm.MOBILE_PIPELINE);
+    expect(mobileFadePipe).toBe(realMobilePm.MOBILE_PIPELINE);
+    (realMobilePm.destroy as () => void)();
+    deviceState.os.desktop = true;
+    // [Audit R137 #4] Custom defaultPipeline subclassing MultiPipeline (with drawFillRect) MUST NOT intercept camera bg/flash/fade — only built-in _mobilePipeline/_multiPipeline qualify for fast-path!
+    let customDefaultFillCalls = 0;
+    let fallbackMultiFillCalls = 0;
+    const customShaderDefault = {
+      name: 'CustomCRTDefault',
+      drawFillRect: () => {
+        customDefaultFillCalls += 1;
+      },
+    };
+    const fallbackMultiPipe = {
+      name: 'MultiPipeline',
+      drawFillRect: () => {
+        fallbackMultiFillCalls += 1;
+      },
+    };
+    let customDefaultSetMultiCalls = 0;
+    glr.pipelines = {
+      default: customShaderDefault,
+      _mobilePipeline: null,
+      _multiPipeline: fallbackMultiPipe,
+      flush: () => undefined,
+      preBatchCamera: () => undefined,
+      postBatchCamera: () => undefined,
+      set: (p: unknown) => p,
+      setMulti: () => {
+        customDefaultSetMultiCalls += 1;
+        return fallbackMultiPipe;
+      },
+    };
+    (glr.preRenderCamera as (c: unknown) => void)(mobileCam);
+    (glr.postRenderCamera as (c: unknown) => void)(mobileCam);
+    expect(customDefaultFillCalls).toBe(0);
+    expect(customDefaultSetMultiCalls).toBe(2);
+    expect(fallbackMultiFillCalls).toBe(1);
+    expect(mobileFlashPipe).toBe(fallbackMultiPipe);
+    expect(mobileFadePipe).toBe(fallbackMultiPipe);
+
+    // [Audit R137 #4] If a render/drawFillRect callback nulls renderer.gl and throws, unwindCameraOnError must NOT mask the original error with a secondary gl TypeError and must pop scissorStack!
+    const origGl = glr.gl;
+    const scissorDepthBeforeGlNull = (glr.scissorStack as unknown[]).length;
+    glr.pipelines = {
+      default: null,
+      _mobilePipeline: null,
+      _multiPipeline: null,
+      flush: () => undefined,
+      preBatchCamera: () => undefined,
+      postBatchCamera: () => undefined,
+      set: (p: unknown) => p,
+      setMulti: () => ({
+        drawFillRect: () => {
+          glr.gl = null;
+          throw new Error('original-drawfill-after-destroy');
+        },
+      }),
+    };
+    expect(() => (glr.preRenderCamera as (c: unknown) => void)(mobileCam)).toThrow('original-drawfill-after-destroy');
+    expect((glr.scissorStack as unknown[]).length).toBe(scissorDepthBeforeGlNull);
+    glr.gl = origGl;
+
+    // Boundary safety: if pipelines.default lacks drawFillRect AND setMulti() returns undefined (removed MultiPipeline), camera pre/postRender must NOT throw TypeError
+    glr.pipelines = {
+      default: { name: 'CustomNoDrawFillRect' },
+      flush: () => undefined,
+      preBatchCamera: () => undefined,
+      postBatchCamera: () => undefined,
+      set: (p: unknown) => p,
+      setMulti: () => {
+        mobileSetMultiCalls += 1;
+        return undefined;
+      },
+    };
+    expect(() => (glr.preRenderCamera as (c: unknown) => void)(mobileCam)).not.toThrow();
+    expect(() => (glr.postRenderCamera as (c: unknown) => void)(mobileCam)).not.toThrow();
+    expect(mobileSetMultiCalls).toBe(2);
+    glr.pipelines = origPipelines;
 
     // Pruned WebGLRenderer methods + mask guards fail loud
     for (const pruned of [

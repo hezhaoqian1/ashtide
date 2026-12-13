@@ -9,9 +9,14 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
   assertSafeOutputFilePath,
+  BENCH_MOBILE_DEVICE_SCALE_FACTOR,
+  BENCH_MOBILE_USER_AGENT,
+  BENCH_MOBILE_VIEWPORT_HEIGHT,
+  BENCH_MOBILE_VIEWPORT_WIDTH,
   BENCH_VIEWPORT_HEIGHT,
   BENCH_VIEWPORT_WIDTH,
   BenchCdpClient,
@@ -21,6 +26,7 @@ import {
   computeNumericSummary,
   decideBenchPostCanvasStep,
   DEFAULT_BENCH_COMPRESSION,
+  DEFAULT_BENCH_DEVICE,
   DEFAULT_BENCH_DIR,
   DEFAULT_BENCH_PORT,
   DEFAULT_BENCH_RENDERER,
@@ -28,8 +34,12 @@ import {
   DEFAULT_BENCH_RUNS,
   DEFAULT_BENCH_SUBPATH,
   DEFAULT_BENCH_THROTTLE,
+  evaluateWebglProgramBudget,
+  FINAL_METRICS_EXPRESSION,
   FINAL_METRICS_RESERVE_MS,
+  formatBenchCliUsage,
   formatBenchReport,
+  getDevicePreset,
   getThrottlePreset,
   isLeakedSameOriginSubpathRequest,
   MAX_CHROME_STDERR_CHARS,
@@ -39,6 +49,7 @@ import {
   runBenchCli,
   runLoadBenchmark,
   summarizeBenchRuns,
+  WEBGL_TELEMETRY_PRELOAD_SCRIPT,
   writeBenchJsonFileSafe,
   type BenchLoadReport,
   type BenchRunResult,
@@ -399,6 +410,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         throttle: DEFAULT_BENCH_THROTTLE,
         renderer: DEFAULT_BENCH_RENDERER,
         compression: DEFAULT_BENCH_COMPRESSION,
+        device: DEFAULT_BENCH_DEVICE,
       });
     });
 
@@ -429,6 +441,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         throttle: '4g',
         renderer: 'canvas',
         compression: 'none',
+        device: 'desktop',
         chromePath: '/opt/browser/chrome',
         outPath: 'reports/bench.json',
       });
@@ -467,6 +480,7 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         throttle: 'fast3g',
         renderer: 'auto',
         compression: 'gzip',
+        device: 'desktop',
         chromePath: '/usr/bin/chromium',
         outPath: 'out/summary.json',
       });
@@ -474,6 +488,19 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
       expect(parseBenchCliArgs(['--compression=br']).compression).toBe('br');
       expect(parseBenchCliArgs(['--compression', 'BR']).compression).toBe('br');
       expect(() => parseBenchCliArgs(['--compression=brotli'])).toThrow(/Invalid --compression/i);
+      expect(parseBenchCliArgs(['--device=MOBILE', '--max-webgl-programs=1'])).toMatchObject({
+        device: 'mobile',
+        maxWebglPrograms: 1,
+      });
+      expect(parseBenchCliArgs(['--device', 'desktop', '--max-webgl-programs', '0'])).toMatchObject({
+        device: 'desktop',
+        maxWebglPrograms: 0,
+      });
+      expect(() => parseBenchCliArgs(['--device=tablet'])).toThrow(/Invalid --device/i);
+      expect(() => parseBenchCliArgs(['--max-webgl-programs=-1'])).toThrow(/Invalid --max-webgl-programs/i);
+      expect(() => parseBenchCliArgs(['--max-webgl-programs=1.5'])).toThrow(/Invalid --max-webgl-programs/i);
+      expect(() => parseBenchCliArgs(['--max-webgl-programs=abc'])).toThrow(/Invalid --max-webgl-programs/i);
+      expect(() => parseBenchCliArgs(['--max-webgl-programs'])).toThrow(/Missing value for flag --max-webgl-programs/i);
     });
 
     it('rejects mutually exclusive --zip and --dir, invalid values, missing values, and unknown flags', () => {
@@ -1709,6 +1736,365 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         finalMetricsTimeoutMs: 10_000,
         abortReason: null,
       });
+    });
+  });
+
+  describe('--device=desktop|mobile & WebGL cold-boot shader/program telemetry', () => {
+    it('resolves desktop and mobile device presets with strict validation', () => {
+      const desktop = getDevicePreset('  DESKTOP ');
+      expect(desktop).toEqual({
+        name: 'desktop',
+        label: 'Desktop 1280x720@1x',
+        width: BENCH_VIEWPORT_WIDTH,
+        height: BENCH_VIEWPORT_HEIGHT,
+        deviceScaleFactor: 1,
+        mobile: false,
+        userAgent: null,
+        platform: null,
+      });
+
+      const mobile = getDevicePreset('\tMoBiLe\n');
+      expect(mobile).toEqual({
+        name: 'mobile',
+        label: 'Android Pixel 7 390x844@3x',
+        width: BENCH_MOBILE_VIEWPORT_WIDTH,
+        height: BENCH_MOBILE_VIEWPORT_HEIGHT,
+        deviceScaleFactor: BENCH_MOBILE_DEVICE_SCALE_FACTOR,
+        mobile: true,
+        userAgent: BENCH_MOBILE_USER_AGENT,
+        platform: 'Linux armv81',
+      });
+
+      expect(() => getDevicePreset('')).toThrow(/Invalid --device/);
+      expect(() => getDevicePreset('ipad')).toThrow(/Invalid --device/);
+    });
+
+    it('summarizes and formats WebGL cold-boot shader/program counts and mobile device metadata cleanly', () => {
+      const mobileRuns: BenchRunResult[] = [
+        makeRunResult({ runIndex: 1, webglShaders: 2, webglPrograms: 1, canvasWidth: 1170, canvasHeight: 2080 }),
+        makeRunResult({ runIndex: 2, ok: false, webglShaders: 8, webglPrograms: 4, errors: ['run #2: failed'] }),
+        makeRunResult({ runIndex: 3, webglShaders: 2, webglPrograms: 1, canvasWidth: 1170, canvasHeight: 2080 }),
+      ];
+      const summary = summarizeBenchRuns(mobileRuns);
+      expect(summary.webglShaders).toEqual({ count: 2, median: 2, min: 2, max: 2, mean: 2 });
+      expect(summary.webglPrograms).toEqual({ count: 2, median: 1, min: 1, max: 1, mean: 1 });
+
+      const report: BenchLoadReport = {
+        schemaVersion: 1,
+        ok: true,
+        timestampIso: '2026-12-14T00:00:00.000Z',
+        sourceKind: 'dir',
+        sourcePath: 'dist',
+        route: 'subpath',
+        subpath: '/ashtide-playtest/',
+        url: 'http://127.0.0.1:16819/ashtide-playtest/?seed=20261207',
+        throttle: getThrottlePreset('4g'),
+        renderer: 'auto',
+        compression: 'br',
+        device: getDevicePreset('mobile'),
+        maxWebglPrograms: 1,
+        viewport: { width: BENCH_MOBILE_VIEWPORT_WIDTH, height: BENCH_MOBILE_VIEWPORT_HEIGHT },
+        chromeExecutable: 'chrome',
+        runs: [mobileRuns[0]!],
+        summary: summarizeBenchRuns([mobileRuns[0]!]),
+        errors: [],
+      };
+      const formatted = formatBenchReport(report);
+      expect(formatted).toContain('Viewport: 390x844 | Device: Android Pixel 7 390x844@3x [mobile]');
+      expect(formatted).toContain('WebGL Shaders (boot)');
+      expect(formatted).toContain('WebGL Programs (boot)');
+      expect(formatted).toContain('(cap <= 1)');
+    });
+
+    it('instruments WebGLRenderingContext & WebGL2RenderingContext idempotently without polluting window keys', () => {
+      class FakeGL1 {
+        createShader(type: number) {
+          return { kind: 's1', type };
+        }
+        createProgram() {
+          return { kind: 'p1' };
+        }
+      }
+      class FakeGL2 {
+        createShader(type: number) {
+          return { kind: 's2', type };
+        }
+        createProgram() {
+          return { kind: 'p2' };
+        }
+      }
+      const win: Record<string, unknown> = {
+        WebGLRenderingContext: FakeGL1,
+        WebGL2RenderingContext: FakeGL2,
+      };
+      const ctx = createContext({ window: win, Object });
+      // Running twice MUST stay idempotent (no double counting!)
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, ctx);
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, ctx);
+      expect(Object.keys(win)).not.toContain('__ASHTIDE_BENCH_GL__');
+
+      const gl1 = new FakeGL1();
+      const gl2 = new FakeGL2();
+      expect(gl1.createShader(35633)).toEqual({ kind: 's1', type: 35633 });
+      expect(gl1.createShader(35632)).toEqual({ kind: 's1', type: 35632 });
+      expect(gl1.createProgram()).toEqual({ kind: 'p1' });
+      expect(gl2.createShader(35633)).toEqual({ kind: 's2', type: 35633 });
+      expect(gl2.createProgram()).toEqual({ kind: 'p2' });
+      expect(win['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 3, programs: 2, ready: true });
+      const desc = Object.getOwnPropertyDescriptor(win, '__ASHTIDE_BENCH_GL__');
+      expect(desc?.configurable).toBe(false);
+      expect(desc?.writable).toBe(false);
+      expect(desc?.enumerable).toBe(false);
+    });
+
+    it('ignores null/undefined/thrown WebGL allocations, handles extends/super inheritance, frozen prototypes, and canvas-only globals', () => {
+      // 1) Subclass inheritance (both inherited & overridden + super + internal shader call + null/throw)
+      class BaseGL {
+        createShader(type: number) {
+          if (type === 0) return null;
+          if (type === -1) throw new TypeError('Illegal invocation');
+          return { kind: 'shader', type };
+        }
+        createProgram() {
+          return { kind: 'base-program' };
+        }
+      }
+      class SubGL extends BaseGL {
+        override createProgram() {
+          // Calling createShader inside createProgram must still count the shader,
+          // while calling super.createProgram() must NOT double-count programs!
+          this.createShader(35633);
+          return super.createProgram();
+        }
+      }
+      class NullGL {
+        createShader() {
+          return null;
+        }
+        createProgram() {
+          return null;
+        }
+      }
+      const win1: Record<string, unknown> = {
+        WebGLRenderingContext: BaseGL,
+        WebGL2RenderingContext: SubGL,
+      };
+      const ctx1 = createContext({ window: win1, Object });
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, ctx1);
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, ctx1);
+
+      const base = new BaseGL();
+      const sub = new SubGL();
+      expect(base.createShader(0)).toBeNull();
+      expect(() => base.createShader(-1)).toThrow(/Illegal invocation/);
+      expect(base.createShader(35632)).toEqual({ kind: 'shader', type: 35632 });
+      expect(sub.createProgram()).toEqual({ kind: 'base-program' });
+      // 1 direct base shader + 1 shader created inside sub.createProgram = 2 shaders; 1 program (not 2!)
+      expect(win1['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 2, programs: 1, ready: true });
+
+      // 2) Lost-context null returns must stay 0
+      const winNull: Record<string, unknown> = { WebGLRenderingContext: NullGL };
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winNull, Object }));
+      const lost = new NullGL();
+      expect(lost.createShader()).toBeNull();
+      expect(lost.createProgram()).toBeNull();
+      expect(winNull['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: true });
+
+      // 3) Frozen/non-writable prototype must mark ready=false (fail-closed)
+      class FrozenGL {
+        createShader() {
+          return { s: 1 };
+        }
+        createProgram() {
+          return { p: 1 };
+        }
+      }
+      Object.freeze(FrozenGL.prototype);
+      const winFrozen: Record<string, unknown> = { WebGL2RenderingContext: FrozenGL };
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winFrozen, Object }));
+      expect(winFrozen['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: false });
+
+      // 4) Canvas-only environment (no WebGL globals) must stay ready=true with 0/0
+      const winCanvas: Record<string, unknown> = {};
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winCanvas, Object }));
+      expect(winCanvas['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: true });
+    });
+
+    it('evaluates FINAL_METRICS_EXPRESSION fail-closed (null instead of 0 when telemetry is missing, unready, or corrupted)', () => {
+      const evalFinal = (glStats: unknown) => {
+        const win: Record<string, unknown> = {
+          getComputedStyle: () => ({ display: 'none', visibility: 'hidden', opacity: '0', pointerEvents: 'none' }),
+        };
+        if (glStats !== undefined) {
+          win['__ASHTIDE_BENCH_GL__'] = glStats;
+        }
+        const ctx = createContext({
+          window: win,
+          document: {
+            querySelector: () => null,
+            getElementById: () => null,
+          },
+          performance: {
+            getEntriesByType: () => [],
+          },
+          Number,
+          Math,
+          URL,
+          Boolean,
+        });
+        return runInContext(FINAL_METRICS_EXPRESSION, ctx) as {
+          readonly webglShaders: number | null;
+          readonly webglPrograms: number | null;
+        };
+      };
+
+      expect(evalFinal(undefined)).toMatchObject({ webglShaders: null, webglPrograms: null });
+      expect(evalFinal({})).toMatchObject({ webglShaders: null, webglPrograms: null });
+      expect(evalFinal({ shaders: 0, programs: 0, ready: false })).toMatchObject({
+        webglShaders: null,
+        webglPrograms: null,
+      });
+      expect(evalFinal({ shaders: Number.NaN, programs: -1, ready: true })).toMatchObject({
+        webglShaders: null,
+        webglPrograms: null,
+      });
+      expect(evalFinal({ shaders: 0, programs: 0, ready: true })).toMatchObject({
+        webglShaders: 0,
+        webglPrograms: 0,
+      });
+      expect(evalFinal({ shaders: 2, programs: 1, ready: true })).toMatchObject({
+        webglShaders: 2,
+        webglPrograms: 1,
+      });
+    });
+
+    it('enforces --max-webgl-programs fail-closed via evaluateWebglProgramBudget', () => {
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 1,
+          maxWebglPrograms: undefined,
+          webglPrograms: undefined,
+          webglShaders: undefined,
+        }),
+      ).toBeNull();
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 1,
+          maxWebglPrograms: 0,
+          webglPrograms: 0,
+          webglShaders: 0,
+        }),
+      ).toBeNull();
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 1,
+          maxWebglPrograms: 1,
+          webglPrograms: 1,
+          webglShaders: 2,
+        }),
+      ).toBeNull();
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 2,
+          maxWebglPrograms: 1,
+          webglPrograms: 2,
+          webglShaders: 4,
+        }),
+      ).toContain('run #2: WebGL program count 2 exceeded --max-webgl-programs=1 (shaders=4)');
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 3,
+          maxWebglPrograms: 1,
+          webglPrograms: undefined,
+          webglShaders: undefined,
+        }),
+      ).toContain('run #3: WebGL telemetry unavailable; cannot enforce --max-webgl-programs=1');
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 4,
+          maxWebglPrograms: 0,
+          webglPrograms: Number.NaN,
+          webglShaders: undefined,
+        }),
+      ).toContain('run #4: WebGL telemetry unavailable; cannot enforce --max-webgl-programs=0');
+    });
+
+    it('preserves 0 counts and omits missing telemetry across mixed runs, and renders N/A + cap row when maxWebglPrograms is set', () => {
+      const mixedRuns: BenchRunResult[] = [
+        makeRunResult({ runIndex: 1, webglShaders: 0, webglPrograms: 0 }),
+        makeRunResult({ runIndex: 2 }), // missing telemetry
+      ];
+      const summary = summarizeBenchRuns(mixedRuns);
+      expect(summary.webglShaders).toEqual({ count: 1, median: 0, min: 0, max: 0, mean: 0 });
+      expect(summary.webglPrograms).toEqual({ count: 1, median: 0, min: 0, max: 0, mean: 0 });
+
+      const missingReport: BenchLoadReport = {
+        schemaVersion: 1,
+        ok: false,
+        timestampIso: '2026-12-14T00:00:00.000Z',
+        sourceKind: 'dir',
+        sourcePath: 'dist',
+        route: 'root',
+        subpath: '/ashtide-playtest/',
+        url: 'http://127.0.0.1:16819/?seed=20261207',
+        throttle: getThrottlePreset('4g'),
+        renderer: 'auto',
+        compression: 'br',
+        device: getDevicePreset('mobile'),
+        maxWebglPrograms: 1,
+        viewport: { width: BENCH_MOBILE_VIEWPORT_WIDTH, height: BENCH_MOBILE_VIEWPORT_HEIGHT },
+        chromeExecutable: 'chrome',
+        runs: [],
+        summary: summarizeBenchRuns([]),
+        errors: ['run #1: WebGL telemetry unavailable; cannot enforce --max-webgl-programs=1'],
+      };
+      const formattedMissing = formatBenchReport(missingReport);
+      expect(formattedMissing).toContain('WebGL Programs (boot)');
+      expect(formattedMissing).toContain('N/A');
+      expect(formattedMissing).toContain('(cap <= 1)');
+    });
+
+    it('rejects malformed --device and --max-webgl-programs CLI flags and documents them in usage help', () => {
+      const invalidFlagVectors: readonly (readonly string[])[] = [
+        ['--device'],
+        ['--device='],
+        ['--device', '--json'],
+        ['--device=tablet'],
+        ['--max-webgl-programs'],
+        ['--max-webgl-programs='],
+        ['--max-webgl-programs=   '],
+        ['--max-webgl-programs', '--json'],
+        ['--max-webgl-programs=1e2'],
+        ['--max-webgl-programs=+1'],
+        ['--max-webgl-programs=NaN'],
+        ['--max-webgl-programs=9007199254740992'],
+        ['--max-webgl-programs', '-1'],
+      ];
+      for (const argv of invalidFlagVectors) {
+        expect(() => parseBenchCliArgs(argv)).toThrow();
+      }
+
+      const usage = formatBenchCliUsage();
+      expect(usage).toContain('--device=desktop|mobile');
+      expect(usage).toContain('--max-webgl-programs=<N>');
+    });
+
+    it('rejects invalid device or maxWebglPrograms options in runLoadBenchmark before launching Chrome', async () => {
+      await expect(
+        runLoadBenchmark({ dirPath: 'dist', device: 'smartwatch' as never }),
+      ).rejects.toThrow(/Invalid --device/);
+      await expect(
+        runLoadBenchmark({ dirPath: 'dist', maxWebglPrograms: -1 }),
+      ).rejects.toThrow(/Invalid maxWebglPrograms/);
+      await expect(
+        runLoadBenchmark({ dirPath: 'dist', maxWebglPrograms: 1.5 }),
+      ).rejects.toThrow(/Invalid maxWebglPrograms/);
+      await expect(
+        runLoadBenchmark({ dirPath: 'dist', maxWebglPrograms: Number.NaN }),
+      ).rejects.toThrow(/Invalid maxWebglPrograms/);
+      await expect(
+        runLoadBenchmark({ dirPath: 'dist', maxWebglPrograms: Number.MAX_SAFE_INTEGER + 1 }),
+      ).rejects.toThrow(/Invalid maxWebglPrograms/);
     });
   });
 });

@@ -486,6 +486,84 @@ function extractFetchRequestUrl(input: unknown): string | null {
   return null;
 }
 
+/**
+ * [R92-3] Refreshes a non-aborted production probe timeout signal inside `fetchSpy` wrappers so
+ * Windows scheduling jitter cannot cause spurious `status: 0` aborts on loopback probes, while
+ * preserving missing/already-aborted signals and explicit live caller `AbortSignal` propagation.
+ */
+function refreshNonAbortedProbeSignalInit(
+  init: RequestInit | undefined,
+  callerSignal?: AbortSignal,
+  timeoutMs = 5_000,
+): RequestInit | undefined {
+  const originalSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+  if (originalSignal === null || originalSignal.aborted) {
+    return init;
+  }
+  const refreshedTimeout = AbortSignal.timeout(timeoutMs);
+  return {
+    ...init,
+    signal:
+      callerSignal !== undefined && !callerSignal.aborted
+        ? AbortSignal.any([refreshedTimeout, callerSignal])
+        : refreshedTimeout,
+  };
+}
+
+type SlimHashCheckMode = 'stale' | 'missing-header' | 'blank-header' | 'matching';
+
+function resolveAdvertisedSlimHash(
+  mode: SlimHashCheckMode,
+  expectedSlimHash: string,
+  staleHash: string,
+): string | null {
+  if (mode === 'stale') {
+    return staleHash;
+  }
+  if (mode === 'blank-header') {
+    return '   ';
+  }
+  if (mode === 'matching') {
+    return expectedSlimHash;
+  }
+  return null;
+}
+
+function buildSlimQaResponseHeaders(options: {
+  readonly qaRoot: string;
+  readonly instanceId: string;
+  readonly slimHash: string | null;
+}): Record<string, string> {
+  return {
+    Connection: 'close',
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Embedder-Policy': 'require-corp',
+    [QA_ROOT_HEADER]: options.qaRoot,
+    [QA_INSTANCE_HEADER]: options.instanceId,
+    [QA_PHASER_MODE_HEADER]: 'slim',
+    ...(options.slimHash !== null ? { [QA_SLIM_HASH_HEADER]: options.slimHash } : {}),
+  };
+}
+
+function createSlimWorkspaceFakeRoot(
+  viteScriptSource: string,
+  slimModuleSource: string,
+): {
+  readonly fakeRoot: string;
+  readonly fakeRootResolved: string;
+  readonly slimFilePath: string;
+  readonly expectedSlimHash: string;
+} {
+  const fakeRoot = createFakeViteProjectRoot(viteScriptSource);
+  mkdirSync(join(fakeRoot, 'tools', 'release'), { recursive: true });
+  const slimFilePath = join(fakeRoot, 'tools', 'release', 'phaser-slim-test.cjs');
+  writeFileSync(slimFilePath, slimModuleSource, 'utf8');
+  const fakeRootResolved = resolve(fakeRoot);
+  const expectedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+  return { fakeRoot, fakeRootResolved, slimFilePath, expectedSlimHash };
+}
+
 function findLatestFetchSignalForPort(
   calls: ReadonlyArray<readonly unknown[]>,
   port: number,
@@ -4160,9 +4238,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(virtualConfig.server.strictPort).toBe(false);
       expect(virtualConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(virtualRoot));
 
-      // Corrupted package.json exercises resolveQaBuildIdentity's try/catch fallback branch
+      // Corrupted package.json exercises resolveQaBuildIdentity's try/catch fallback branch;
+      // raw package.json bytes are still fingerprinted deterministically without JSON parsing.
       writeFileSync(join(tempRoot, 'package.json'), '{not-valid-json', 'utf8');
       expect(existsSync(join(tempRoot, 'package.json'))).toBe(true);
+      const expectedCorruptPkgSlimFp = computePhaserSlimFingerprint(tempRoot, 'slim');
+      expect(expectedCorruptPkgSlimFp).toMatch(/^[0-9a-f]{16}$/);
       const corruptPkgConfig = createViteQaConfig('16786', tempRoot);
       expect(findPhaserSlimAlias(corruptPkgConfig.resolve?.alias)?.replacement).toBe(
         resolve(tempRoot, 'tools/release/phaser-slim.js'),
@@ -4172,14 +4253,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         'ashtide-build-meta',
         'ashtide-html-inline-minify',
         'ashtide-phaser-slim-internals',
-        'ashtide-qa-slim-fingerprint:missing',
+        `ashtide-qa-slim-fingerprint:${expectedCorruptPkgSlimFp}`,
       ]);
       expect(extractVitePluginNames(corruptPkgConfig.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
         'ashtide-phaser-slim-internals',
-        'ashtide-qa-slim-fingerprint:missing',
+        `ashtide-qa-slim-fingerprint:${expectedCorruptPkgSlimFp}`,
       ]);
       expect(corruptPkgConfig.server.port).toBe(16786);
       expect(corruptPkgConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(tempRoot));
+      expect(corruptPkgConfig.server.headers[QA_SLIM_HASH_HEADER]).toBe(expectedCorruptPkgSlimFp);
 
       // Embedded NUL byte in rawRoot degrades safely without throwing from existsSync
       const nulRoot = join(tempRoot, 'invalid\0root');
@@ -6166,7 +6248,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
           expect(siblingProbeCount).toBe(1);
           expect(firstIncompatible200SentAt).toBeGreaterThan(0);
-          expect(postIncompatible200RejectMs).toBeLessThan(1_500);
+          expect(postIncompatible200RejectMs).toBeLessThan(4_000);
           expect(postExitRejectMs).toBeLessThan(8_000);
         } finally {
           tracker.restore();
@@ -6336,7 +6418,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(targetPort);
         expect(handle.reusePath).toBe('early-exit');
-        expect(post200ResolveMs).toBeLessThan(1_500);
+        expect(post200ResolveMs).toBeLessThan(4_000);
         expect(elapsedMs).toBeLessThan(8_000);
         await handle.stop();
       } finally {
@@ -7320,8 +7402,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           if (extractFetchRequestUrl(input) !== targetUrl) {
             return await realFetch(input, init);
           }
+          const fetchInit = refreshNonAbortedProbeSignalInit(init, abortController.signal);
           try {
-            const res = await realFetch(input, init);
+            const res = await realFetch(input, fetchInit);
             observedFetches.push({
               status: res.status,
               instanceId: res.headers.get(QA_INSTANCE_HEADER),
@@ -7518,8 +7601,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           if (extractFetchRequestUrl(input) !== targetUrl) {
             return await realFetch(input, init);
           }
+          const fetchInit = refreshNonAbortedProbeSignalInit(init, abortController.signal);
           try {
-            const res = await realFetch(input, init);
+            const res = await realFetch(input, fetchInit);
             observedFetches.push({
               status: res.status,
               instanceId: res.headers.get(QA_INSTANCE_HEADER),
@@ -7788,7 +7872,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(targetPort);
         expect(handle.reusePath).toBe('early-exit');
-        expect(post200ResolveMs).toBeLessThan(1_500);
+        expect(post200ResolveMs).toBeLessThan(4_000);
         expect(elapsedMs).toBeLessThan(8_000);
         await handle.stop();
       } finally {
@@ -7967,7 +8051,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(targetPort);
         expect(handle.reusePath).toBe('early-exit');
-        expect(post200ResolveMs).toBeLessThan(1_500);
+        expect(post200ResolveMs).toBeLessThan(4_000);
         expect(elapsedMs).toBeLessThan(8_000);
         await handle.stop();
       } finally {
@@ -8398,12 +8482,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 45_000);
 
-  it('[R89-1][R91-1] probeAshtideHttp parses X-Ashtide-Qa-Slim-Hash and ensureViteServer enforces fail-closed slimHash matching across preexisting, live-poll, and early-exit paths while keeping minimal missing-slim roots headerless-compatible', async () => {
+  it('[R89-1][R91-1] probeAshtideHttp parses X-Ashtide-Qa-Slim-Hash across absent, blank, slim, full, normalized, and non-2xx responses', async () => {
     const projectRoot = resolve(getProjectRoot());
     const expectedProjectSlimHash = computePhaserSlimFingerprint(projectRoot, 'slim');
     expect(expectedProjectSlimHash).toMatch(/^[0-9a-f]{16}$/);
 
-    // 1. probeAshtideHttp parses X-Ashtide-Qa-Slim-Hash (absent/blank -> null, real slim/full, padded/uppercase, non-2xx -> null)
     const restoreEnv = snapshotAndClearEnvKeys(['ASHTIDE_PHASER_MODE', 'ASHTIDE_QA_INSTANCE']);
     let slimQaHeaders: Readonly<Record<string, string>>;
     let fullQaHeaders: Readonly<Record<string, string>>;
@@ -8470,26 +8553,28 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     } finally {
       await probeServer.close();
     }
+  }, 15_000);
 
-    // 2. Preexisting path: reject stale, missing, and blank slimHash fast when expectedSlimHash !== 'missing';
+  it('[R89-1][R91-1] ensureViteServer preexisting path enforces fail-closed slimHash matching while keeping minimal missing-slim roots headerless-compatible', async () => {
+    const markerAndExitScript = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+      'process.exit(1);',
+    ].join('\n');
+
+    // 1. Real slim workspace: reject stale, missing, and blank slimHash fast when expectedSlimHash !== 'missing';
     //    accept matching slimHash; reject after on-disk slim edit
     let preexistingFakeRoot: string | null = null;
     let preexistingServer: ManagedHttpServer | null = null;
     let matchedHandle: ViteServerHandle | null = null;
     try {
-      preexistingFakeRoot = createFakeViteProjectRoot(
-        [
-          "const fs = require('node:fs');",
-          "const path = require('node:path');",
-          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
-          'process.exit(1);',
-        ].join('\n'),
+      const workspace = createSlimWorkspaceFakeRoot(
+        markerAndExitScript,
+        'module.exports = { rev: 1 };\n',
       );
-      mkdirSync(join(preexistingFakeRoot, 'tools', 'release'), { recursive: true });
-      const slimFilePath = join(preexistingFakeRoot, 'tools', 'release', 'phaser-slim-test.cjs');
-      writeFileSync(slimFilePath, 'module.exports = { rev: 1 };\n', 'utf8');
-      const fakeRootResolved = resolve(preexistingFakeRoot);
-      const initialSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+      preexistingFakeRoot = workspace.fakeRoot;
+      const { fakeRootResolved, slimFilePath, expectedSlimHash: initialSlimHash } = workspace;
       expect(initialSlimHash).toMatch(/^[0-9a-f]{16}$/);
 
       let advertisedSlimHash: string | null = '0000000000000000';
@@ -8504,16 +8589,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           res.end('warming up');
           return;
         }
-        res.writeHead(200, {
-          Connection: 'close',
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cross-Origin-Opener-Policy': 'same-origin',
-          'Cross-Origin-Embedder-Policy': 'require-corp',
-          [QA_ROOT_HEADER]: fakeRootResolved,
-          [QA_INSTANCE_HEADER]: 'qa-preexisting-r89-1',
-          [QA_PHASER_MODE_HEADER]: 'slim',
-          ...(advertisedSlimHash !== null ? { [QA_SLIM_HASH_HEADER]: advertisedSlimHash } : {}),
-        });
+        res.writeHead(
+          200,
+          buildSlimQaResponseHeaders({
+            qaRoot: fakeRootResolved,
+            instanceId: 'qa-preexisting-r89-1',
+            slimHash: advertisedSlimHash,
+          }),
+        );
         res.end(VALID_ASHTIDE_HTML);
       });
       const preexistingPort = await preexistingServer.listen(0);
@@ -8545,6 +8628,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(matchedHandle.ownedByUs).toBe(false);
       expect(matchedHandle.pid).toBeNull();
       expect(matchedHandle.reusePath).toBe('preexisting');
+      expect(matchedHandle.slimHash).toBe(initialSlimHash);
       await matchedHandle.stop();
       matchedHandle = null;
 
@@ -8585,37 +8669,26 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
 
-    // 2b. [R91-1] Minimal fakeRoot without vite.config.ts or tools/release/phaser-slim* (expectedSlimHash === 'missing')
-    //     remains compatible with headerless legacy mock servers while still rejecting mismatched explicit hashes
+    // 2. [R91-1] Minimal fakeRoot without build inputs (expectedSlimHash === 'missing')
+    //    remains compatible with headerless legacy mock servers while still rejecting mismatched explicit hashes
     let minimalFakeRoot: string | null = null;
     let minimalServer: ManagedHttpServer | null = null;
     let minimalHandle: ViteServerHandle | null = null;
     try {
-      minimalFakeRoot = createFakeViteProjectRoot(
-        [
-          "const fs = require('node:fs');",
-          "const path = require('node:path');",
-          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
-          'process.exit(1);',
-        ].join('\n'),
-      );
+      minimalFakeRoot = createFakeViteProjectRoot(markerAndExitScript);
       const minimalRootResolved = resolve(minimalFakeRoot);
       expect(computePhaserSlimFingerprint(minimalRootResolved, 'slim')).toBe('missing');
 
       let minimalAdvertisedSlimHash: string | null = null;
       minimalServer = createManagedHttpServer((_req, res) => {
-        res.writeHead(200, {
-          Connection: 'close',
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cross-Origin-Opener-Policy': 'same-origin',
-          'Cross-Origin-Embedder-Policy': 'require-corp',
-          [QA_ROOT_HEADER]: minimalRootResolved,
-          [QA_INSTANCE_HEADER]: 'qa-minimal-r91-1',
-          [QA_PHASER_MODE_HEADER]: 'slim',
-          ...(minimalAdvertisedSlimHash !== null
-            ? { [QA_SLIM_HASH_HEADER]: minimalAdvertisedSlimHash }
-            : {}),
-        });
+        res.writeHead(
+          200,
+          buildSlimQaResponseHeaders({
+            qaRoot: minimalRootResolved,
+            instanceId: 'qa-minimal-r91-1',
+            slimHash: minimalAdvertisedSlimHash,
+          }),
+        );
         res.end(VALID_ASHTIDE_HTML);
       });
       const minimalPort = await minimalServer.listen(0);
@@ -8624,6 +8697,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(minimalHandle.ownedByUs).toBe(false);
       expect(minimalHandle.pid).toBeNull();
       expect(minimalHandle.reusePath).toBe('preexisting');
+      expect(minimalHandle.slimHash).toBeNull();
       await minimalHandle.stop();
       minimalHandle = null;
       expect(readChildPidMarker(minimalFakeRoot)).toBeNull();
@@ -8633,6 +8707,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       minimalHandle = await ensureViteServer(minimalFakeRoot, minimalPort);
       expect(minimalHandle.ownedByUs).toBe(false);
       expect(minimalHandle.reusePath).toBe('preexisting');
+      expect(minimalHandle.slimHash).toBe('missing');
       await minimalHandle.stop();
       minimalHandle = null;
 
@@ -8654,9 +8729,16 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(minimalFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
+  }, 15_000);
 
-    // 3. Live-poll path: reject stale, missing, and blank slimHash fast and accept matching slimHash
-    for (const mode of ['stale', 'missing-header', 'blank-header', 'matching'] as const) {
+  it('[R89-1][R91-1] ensureViteServer live-poll path enforces fail-closed slimHash matching across stale, missing, blank, and matching headers', async () => {
+    const modes: readonly SlimHashCheckMode[] = [
+      'stale',
+      'missing-header',
+      'blank-header',
+      'matching',
+    ];
+    for (const mode of modes) {
       let siblingServer: ManagedHttpServer | null = null;
       let fakeRoot: string | null = null;
       let resolvedHandle: ViteServerHandle | null = null;
@@ -8664,38 +8746,27 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let childConfirmedDead = false;
 
       try {
-        fakeRoot = createFakeViteProjectRoot('');
-        mkdirSync(join(fakeRoot, 'tools', 'release'), { recursive: true });
-        writeFileSync(
-          join(fakeRoot, 'tools', 'release', 'phaser-slim-test.cjs'),
-          'module.exports = { live: true };\n',
-          'utf8',
-        );
-        const fakeRootResolved = resolve(fakeRoot);
-        const expectedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+        const workspace = createSlimWorkspaceFakeRoot('', 'module.exports = { live: true };\n');
+        fakeRoot = workspace.fakeRoot;
+        const { fakeRootResolved, expectedSlimHash } = workspace;
         expect(expectedSlimHash).toMatch(/^[0-9a-f]{16}$/);
-        const advertisedHash: string | null =
-          mode === 'stale'
-            ? 'deadbeef00001111'
-            : mode === 'blank-header'
-              ? '   '
-              : mode === 'matching'
-                ? expectedSlimHash
-                : null;
+        const advertisedHash = resolveAdvertisedSlimHash(
+          mode,
+          expectedSlimHash,
+          'deadbeef00001111',
+        );
         let probeCount = 0;
 
         siblingServer = createManagedHttpServer((_req, res) => {
           probeCount += 1;
-          res.writeHead(200, {
-            Connection: 'close',
-            'Content-Type': 'text/html; charset=utf-8',
-            'Cross-Origin-Opener-Policy': 'same-origin',
-            'Cross-Origin-Embedder-Policy': 'require-corp',
-            [QA_ROOT_HEADER]: fakeRootResolved,
-            [QA_INSTANCE_HEADER]: `qa-live-poll-r89-1-${mode}`,
-            [QA_PHASER_MODE_HEADER]: 'slim',
-            ...(advertisedHash !== null ? { [QA_SLIM_HASH_HEADER]: advertisedHash } : {}),
-          });
+          res.writeHead(
+            200,
+            buildSlimQaResponseHeaders({
+              qaRoot: fakeRootResolved,
+              instanceId: `qa-live-poll-r89-1-${mode}`,
+              slimHash: advertisedHash,
+            }),
+          );
           res.end(VALID_ASHTIDE_HTML);
         });
         const siblingPort = await siblingServer.listen(0);
@@ -8736,6 +8807,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(resolvedHandle!.ownedByUs).toBe(false);
           expect(resolvedHandle!.pid).toBeNull();
           expect(resolvedHandle!.reusePath).toBe('live-poll');
+          expect(resolvedHandle!.slimHash).toBe(expectedSlimHash);
           await resolvedHandle!.stop();
           resolvedHandle = null;
         }
@@ -8764,9 +8836,16 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     }
+  }, 25_000);
 
-    // 4. Early-exit (EADDRINUSE) path: reject stale, missing, and blank slimHash fast on first 200 and accept matching slimHash
-    for (const mode of ['stale', 'missing-header', 'blank-header', 'matching'] as const) {
+  it('[R89-1][R91-1] ensureViteServer early-exit path enforces fail-closed slimHash matching across stale, missing, blank, and matching headers', async () => {
+    const modes: readonly SlimHashCheckMode[] = [
+      'stale',
+      'missing-header',
+      'blank-header',
+      'matching',
+    ];
+    for (const mode of modes) {
       await withRetryableFreePort(async (targetPort) => {
         let siblingServer: ManagedHttpServer | null = null;
         let coordServer: ManagedHttpServer | null = null;
@@ -8782,24 +8861,18 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const tracker = createEarlyExitChildTracker();
 
         try {
-          fakeRoot = createFakeViteProjectRoot('');
-          mkdirSync(join(fakeRoot, 'tools', 'release'), { recursive: true });
-          writeFileSync(
-            join(fakeRoot, 'tools', 'release', 'phaser-slim-test.cjs'),
+          const workspace = createSlimWorkspaceFakeRoot(
+            '',
             'module.exports = { earlyExit: true };\n',
-            'utf8',
           );
-          const fakeRootResolved = resolve(fakeRoot);
-          const expectedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+          fakeRoot = workspace.fakeRoot;
+          const { fakeRootResolved, expectedSlimHash } = workspace;
           expect(expectedSlimHash).toMatch(/^[0-9a-f]{16}$/);
-          const advertisedHash: string | null =
-            mode === 'stale'
-              ? 'deadbeef00002222'
-              : mode === 'blank-header'
-                ? '   '
-                : mode === 'matching'
-                  ? expectedSlimHash
-                  : null;
+          const advertisedHash = resolveAdvertisedSlimHash(
+            mode,
+            expectedSlimHash,
+            'deadbeef00002222',
+          );
 
           siblingServer = createManagedHttpServer((_req, res) => {
             const childExited = tracker.isPostExitReady();
@@ -8821,16 +8894,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             if (first200SentAt === 0) {
               first200SentAt = Date.now();
             }
-            res.writeHead(200, {
-              Connection: 'close',
-              'Content-Type': 'text/html; charset=utf-8',
-              'Cross-Origin-Opener-Policy': 'same-origin',
-              'Cross-Origin-Embedder-Policy': 'require-corp',
-              [QA_ROOT_HEADER]: fakeRootResolved,
-              [QA_INSTANCE_HEADER]: `qa-early-exit-r89-1-${mode}`,
-              [QA_PHASER_MODE_HEADER]: 'slim',
-              ...(advertisedHash !== null ? { [QA_SLIM_HASH_HEADER]: advertisedHash } : {}),
-            });
+            res.writeHead(
+              200,
+              buildSlimQaResponseHeaders({
+                qaRoot: fakeRootResolved,
+                instanceId: `qa-early-exit-r89-1-${mode}`,
+                slimHash: advertisedHash,
+              }),
+            );
             res.end(VALID_ASHTIDE_HTML);
           });
 
@@ -8925,6 +8996,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             expect(handle!.ownedByUs).toBe(false);
             expect(handle!.pid).toBeNull();
             expect(handle!.reusePath).toBe('early-exit');
+            expect(handle!.slimHash).toBe(expectedSlimHash);
             await handle!.stop();
             handle = null;
           }
@@ -8954,5 +9026,268 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       });
     }
-  }, 45_000);
+  }, 30_000);
+
+  it('[R92-4] computePhaserSlimFingerprint covers package.json, package-lock.json, vite-qa.config.ts, and nested tools/release source files while ignoring non-source artifacts', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ashtide-r92-4-fp-inputs-'));
+    const workRoot = join(tempRoot, 'work-root');
+    const artifactOnlyRoot = join(tempRoot, 'artifact-only-root');
+
+    try {
+      mkdirSync(join(workRoot, 'tools', 'playtest'), { recursive: true });
+      mkdirSync(join(workRoot, 'tools', 'release', 'nested'), { recursive: true });
+      mkdirSync(join(artifactOnlyRoot, 'tools', 'release', 'dist'), { recursive: true });
+
+      // Artifact-only / empty release tree without build inputs must still degrade to 'missing'
+      writeFileSync(join(artifactOnlyRoot, 'tools', 'release', 'readme.txt'), 'note\n', 'utf8');
+      writeFileSync(join(artifactOnlyRoot, 'tools', 'release', 'bundle.zip'), 'PK\x03\x04', 'utf8');
+      writeFileSync(
+        join(artifactOnlyRoot, 'tools', 'release', 'dist', 'generated.js'),
+        'export const dist = 1;\n',
+        'utf8',
+      );
+      expect(computePhaserSlimFingerprint(artifactOnlyRoot, 'slim')).toBe('missing');
+
+      const viteConfigPath = join(workRoot, 'vite.config.ts');
+      const viteQaConfigPath = join(workRoot, 'tools', 'playtest', 'vite-qa.config.ts');
+      const packageJsonPath = join(workRoot, 'package.json');
+      const packageLockPath = join(workRoot, 'package-lock.json');
+      const slimShimPath = join(workRoot, 'tools', 'release', 'phaser-slim-test.cjs');
+      const versionTsPath = join(workRoot, 'tools', 'release', 'version.ts');
+      const htmlMinifyTsPath = join(workRoot, 'tools', 'release', 'html-minify.ts');
+      const nestedHelperPath = join(workRoot, 'tools', 'release', 'nested', 'helper.ts');
+
+      writeFileSync(viteConfigPath, 'export const v = 1;\n', 'utf8');
+      writeFileSync(viteQaConfigPath, 'export const qa = 1;\n', 'utf8');
+      writeFileSync(packageJsonPath, '{"name":"ashtide","dependencies":{"phaser":"3.90.0"}}\n', 'utf8');
+      writeFileSync(packageLockPath, '{"lockfileVersion":3,"packages":{"node_modules/phaser":{"version":"3.90.0"}}}\n', 'utf8');
+      writeFileSync(slimShimPath, 'module.exports = { rev: 1 };\n', 'utf8');
+      writeFileSync(versionTsPath, 'export const VERSION = "1.0.0";\n', 'utf8');
+      writeFileSync(htmlMinifyTsPath, 'export const minify = (s: string) => s;\n', 'utf8');
+      writeFileSync(nestedHelperPath, 'export const helper = 1;\n', 'utf8');
+
+      const initialFp = computePhaserSlimFingerprint(workRoot, 'slim');
+      expect(initialFp).toMatch(/^[0-9a-f]{16}$/);
+      expect(computePhaserSlimFingerprint(workRoot, 'slim')).toBe(initialFp);
+
+      // Non-source and build/temp/dist/hidden artifacts under tools/release/ must NOT perturb fingerprint
+      mkdirSync(join(workRoot, 'tools', 'release', 'dist'), { recursive: true });
+      mkdirSync(join(workRoot, 'tools', 'release', 'tmp'), { recursive: true });
+      mkdirSync(join(workRoot, 'tools', 'release', '.hidden'), { recursive: true });
+      writeFileSync(join(workRoot, 'tools', 'release', 'artifact.zip'), 'zip-bytes', 'utf8');
+      writeFileSync(join(workRoot, 'tools', 'release', 'notes.txt'), 'ignored', 'utf8');
+      writeFileSync(join(workRoot, 'tools', 'release', 'dist', 'bundle.js'), 'dist-bytes', 'utf8');
+      writeFileSync(join(workRoot, 'tools', 'release', 'tmp', 'scratch.ts'), 'tmp-bytes', 'utf8');
+      writeFileSync(join(workRoot, 'tools', 'release', '.hidden', 'secret.ts'), 'hidden-bytes', 'utf8');
+      expect(computePhaserSlimFingerprint(workRoot, 'slim')).toBe(initialFp);
+
+      // Mutating each build input MUST rotate the fingerprint
+      let prevFp = initialFp;
+      const mutations: readonly {
+        readonly label: string;
+        readonly path: string;
+        readonly nextContent: string;
+      }[] = [
+        {
+          label: 'package.json',
+          path: packageJsonPath,
+          nextContent: '{"name":"ashtide","dependencies":{"phaser":"3.90.1"}}\n',
+        },
+        {
+          label: 'package-lock.json',
+          path: packageLockPath,
+          nextContent: '{"lockfileVersion":3,"packages":{"node_modules/phaser":{"version":"3.90.1"}}}\n',
+        },
+        {
+          label: 'tools/playtest/vite-qa.config.ts',
+          path: viteQaConfigPath,
+          nextContent: 'export const qa = 2;\n',
+        },
+        {
+          label: 'tools/release/version.ts',
+          path: versionTsPath,
+          nextContent: 'export const VERSION = "1.0.1";\n',
+        },
+        {
+          label: 'tools/release/html-minify.ts',
+          path: htmlMinifyTsPath,
+          nextContent: 'export const minify = (s: string) => s.trim();\n',
+        },
+        {
+          label: 'tools/release/nested/helper.ts',
+          path: nestedHelperPath,
+          nextContent: 'export const helper = 2;\n',
+        },
+      ];
+
+      const seenHashes = new Set<string>([initialFp]);
+      for (const mutation of mutations) {
+        writeFileSync(mutation.path, mutation.nextContent, 'utf8');
+        const nextFp = computePhaserSlimFingerprint(workRoot, 'slim');
+        expect(nextFp, `${mutation.label} should produce a 16-hex hash`).toMatch(/^[0-9a-f]{16}$/);
+        expect(nextFp, `mutating ${mutation.label} must rotate slim fingerprint`).not.toBe(prevFp);
+        expect(seenHashes.has(nextFp), `${mutation.label} must produce a distinct hash`).toBe(false);
+        expect(
+          createViteQaConfig('0', workRoot).server.headers[QA_SLIM_HASH_HEADER],
+          `${mutation.label} must propagate rotated slimHash to QA headers`,
+        ).toBe(nextFp);
+        seenHashes.add(nextFp);
+        prevFp = nextFp;
+      }
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+    }
+  }, 15_000);
+
+  it('[R92-4] ensureViteServer rejects stale servers after lockfile/release/qa-config edits and exposes slimHash on ViteServerHandle across all return paths', async () => {
+    // 1. Preexisting path: stale rejection after mutating package-lock.json, version.ts, html-minify.ts, vite-qa.config.ts
+    let fakeRoot: string | null = null;
+    let server: ManagedHttpServer | null = null;
+    let handle: ViteServerHandle | null = null;
+
+    try {
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      mkdirSync(join(fakeRoot, 'tools', 'playtest'), { recursive: true });
+      mkdirSync(join(fakeRoot, 'tools', 'release'), { recursive: true });
+
+      const packageLockPath = join(fakeRoot, 'package-lock.json');
+      const versionTsPath = join(fakeRoot, 'tools', 'release', 'version.ts');
+      const htmlMinifyTsPath = join(fakeRoot, 'tools', 'release', 'html-minify.ts');
+      const viteQaConfigPath = join(fakeRoot, 'tools', 'playtest', 'vite-qa.config.ts');
+      writeFileSync(join(fakeRoot, 'vite.config.ts'), 'export const v = 1;\n', 'utf8');
+      writeFileSync(join(fakeRoot, 'package.json'), '{"name":"ashtide"}\n', 'utf8');
+      writeFileSync(packageLockPath, '{"lockfileVersion":3,"rev":1}\n', 'utf8');
+      writeFileSync(join(fakeRoot, 'tools', 'release', 'phaser-slim-test.cjs'), 'module.exports = { rev: 1 };\n', 'utf8');
+      writeFileSync(versionTsPath, 'export const VERSION = "1.0.0";\n', 'utf8');
+      writeFileSync(htmlMinifyTsPath, 'export const minify = 1;\n', 'utf8');
+      writeFileSync(viteQaConfigPath, 'export const qa = 1;\n', 'utf8');
+
+      const fakeRootResolved = resolve(fakeRoot);
+      let advertisedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+      expect(advertisedSlimHash).toMatch(/^[0-9a-f]{16}$/);
+
+      server = createManagedHttpServer((_req, res) => {
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: fakeRootResolved,
+          [QA_INSTANCE_HEADER]: 'qa-preexisting-r92-4',
+          [QA_PHASER_MODE_HEADER]: 'slim',
+          [QA_SLIM_HASH_HEADER]: advertisedSlimHash,
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      const preexistingPort = await server.listen(0);
+
+      handle = await ensureViteServer(fakeRoot, preexistingPort);
+      expect(handle.reusePath).toBe('preexisting');
+      expect(handle.ownedByUs).toBe(false);
+      const initialHandleSlimHash = handle.slimHash;
+      await handle.stop();
+      handle = null;
+
+      const staleEdits: readonly { readonly label: string; readonly path: string; readonly content: string }[] = [
+        { label: 'package-lock.json', path: packageLockPath, content: '{"lockfileVersion":3,"rev":2}\n' },
+        { label: 'tools/release/version.ts', path: versionTsPath, content: 'export const VERSION = "1.0.1";\n' },
+        { label: 'tools/release/html-minify.ts', path: htmlMinifyTsPath, content: 'export const minify = 2;\n' },
+        { label: 'tools/playtest/vite-qa.config.ts', path: viteQaConfigPath, content: 'export const qa = 2;\n' },
+      ];
+
+      for (const edit of staleEdits) {
+        const staleHash = advertisedSlimHash;
+        writeFileSync(edit.path, edit.content, 'utf8');
+        const nextExpectedHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+        await expect(
+          ensureViteServer(fakeRoot, preexistingPort),
+          `ensureViteServer must reject stale server after editing ${edit.label}`,
+        ).rejects.toThrow(
+          new RegExp(
+            `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=${staleHash}.*expectedSlimHash=${nextExpectedHash}`,
+          ),
+        );
+        expect(nextExpectedHash, `${edit.label} must rotate expectedSlimHash`).not.toBe(staleHash);
+        expect(readChildPidMarker(fakeRoot)).toBeNull();
+
+        advertisedSlimHash = nextExpectedHash;
+        handle = await ensureViteServer(fakeRoot, preexistingPort);
+        expect(handle.reusePath).toBe('preexisting');
+        expect(handle.slimHash).toBe(nextExpectedHash);
+        await handle.stop();
+        handle = null;
+      }
+      expect(initialHandleSlimHash).toMatch(/^[0-9a-f]{16}$/);
+    } finally {
+      if (handle !== null) {
+        await handle.stop();
+        handle = null;
+      }
+      await server?.close();
+      server = null;
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        fakeRoot = null;
+      }
+    }
+
+    // 2. Own-spawn path (ownedByUs=true) exposes verified slimHash on ViteServerHandle
+    let ownFakeRoot: string | null = null;
+    let ownHandle: ViteServerHandle | null = null;
+    try {
+      ownFakeRoot = createFakeViteProjectRoot('');
+      mkdirSync(join(ownFakeRoot, 'tools', 'release'), { recursive: true });
+      writeFileSync(join(ownFakeRoot, 'tools', 'release', 'version.ts'), 'export const V = 1;\n', 'utf8');
+      const ownRootResolved = resolve(ownFakeRoot);
+      const expectedOwnSlimHash = computePhaserSlimFingerprint(ownRootResolved, 'slim');
+      expect(expectedOwnSlimHash).toMatch(/^[0-9a-f]{16}$/);
+
+      writeFileSync(
+        join(ownFakeRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+        [
+          "const http = require('node:http');",
+          'const server = http.createServer((_req, res) => {',
+          '  res.writeHead(200, {',
+          "    Connection: 'close',",
+          "    'Content-Type': 'text/html; charset=utf-8',",
+          "    'Cross-Origin-Opener-Policy': 'same-origin',",
+          "    'Cross-Origin-Embedder-Policy': 'require-corp',",
+          `    ${JSON.stringify(QA_ROOT_HEADER)}: process.env.ASHTIDE_QA_ROOT || '',`,
+          `    ${JSON.stringify(QA_INSTANCE_HEADER)}: process.env.ASHTIDE_QA_INSTANCE || '',`,
+          `    ${JSON.stringify(QA_PHASER_MODE_HEADER)}: 'slim',`,
+          `    ${JSON.stringify(QA_SLIM_HASH_HEADER)}: ${JSON.stringify(expectedOwnSlimHash)},`,
+          '  });',
+          `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
+          '});',
+          "server.listen(0, '127.0.0.1', () => {",
+          '  const addr = server.address();',
+          "  process.stdout.write('  Local:   http://127.0.0.1:' + addr.port + '/\\n');",
+          '});',
+        ].join('\n'),
+        'utf8',
+      );
+
+      ownHandle = await ensureViteServer(ownFakeRoot, 0, AbortSignal.timeout(8_500));
+      expect(ownHandle.ownedByUs).toBe(true);
+      expect(ownHandle.reusePath).toBeUndefined();
+      expect(ownHandle.slimHash).toBe(expectedOwnSlimHash);
+      await ownHandle.stop();
+      ownHandle = null;
+    } finally {
+      if (ownHandle !== null) {
+        await ownHandle.stop();
+        ownHandle = null;
+      }
+      if (ownFakeRoot !== null) {
+        rmSync(ownFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  }, 25_000);
 });

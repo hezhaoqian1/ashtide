@@ -1,4 +1,4 @@
-import { clamp, clamp01, resolveSafeIntensity01 } from './config';
+import { clamp, clamp01, resolveSafeIntensity01, sanitizeVisualTimeSec } from './config';
 
 export const ASPHALT_BASE_HEX = 0x25282f;
 export const DEFAULT_ROAD_LEFT = 50;
@@ -275,7 +275,7 @@ export function computeHorizonHordeState(
 
   const reserve = sanitizeNonNegativeSaturating(input.remainingReserve);
   const farActive = sanitizeNonNegativeSaturating(input.farFieldActiveCount);
-  const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
+  const timeSec = sanitizeVisualTimeSec(input.visualTimeMs);
 
   const rawLeft = sanitizeFinite(input.roadLeft, DEFAULT_ROAD_LEFT);
   const rawRight = sanitizeFinite(input.roadRight, DEFAULT_ROAD_RIGHT);
@@ -287,7 +287,7 @@ export function computeHorizonHordeState(
   const rawHorizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
   const horizonY = Math.abs(rawHorizonY) <= 1e6 ? rawHorizonY : DEFAULT_HORIZON_Y;
 
-  const flashEnabled = Boolean(input.flashEnabled);
+  const flashEnabled = input.flashEnabled === true;
   const rawFlashIntensity = input.flashIntensity;
   const flashIntensity =
     rawFlashIntensity === undefined
@@ -464,7 +464,7 @@ export function classifyHordeEntityLod(
   activeCount: number,
   defenseLineY = DEFAULT_DEFENSE_LINE_Y,
 ): EntityLodTier {
-  if (entity.isBoss) {
+  if (entity.isBoss === true) {
     return 'elite';
   }
 
@@ -481,7 +481,7 @@ export function classifyHordeEntityLod(
       if (
         safeMaxShield > 0 ||
         safeArmor >= ELITE_ARMOR_THRESHOLD ||
-        entity.enrage !== undefined ||
+        (entity.enrage != null && typeof entity.enrage === 'object') ||
         entity.enraged === true ||
         entity.kind === 'kiln-ram' ||
         entity.selfDestructOnAttack === true ||
@@ -538,7 +538,7 @@ export function getEliteVisualMarker(
   let ringRadiusScale: number;
   let rimWidthPx: number;
 
-  if (isBoss || archetype === 'warden') {
+  if (isBoss === true || archetype === 'warden') {
     badgeKind = 'boss_crown';
     rimColor = 0xe6e8ec;
     accentColor = 0xf59e0b;
@@ -699,51 +699,71 @@ export function resolveSwarmLodHullOutline(
   entity: SwarmLodHullOutlineEntity,
   lodTier: EntityLodTier,
   baseStrokeColor: number,
-  renderRadius = entity.radius,
-  renderY = entity.y,
+  renderRadius?: number,
+  renderY?: number,
   defenseLineY = DEFAULT_DEFENSE_LINE_Y,
   out?: MutableSwarmLodHullOutline,
 ): SwarmLodHullOutline {
-  const safeRadius = sanitizeNonNegative(renderRadius);
   const safeBaseStroke = Number.isFinite(baseStrokeColor)
     ? (Math.trunc(baseStrokeColor) & 0xffffff) >>> 0
     : SWARM_LOD_FALLBACK_STROKE_HEX;
 
+  if (entity == null) {
+    if (out !== undefined) {
+      out.outerRadius = 0;
+      out.rimExpandPx = 0;
+      out.strokeColor = safeBaseStroke;
+      out.strokeAlpha = 1;
+      out.isDecluttered = false;
+      return out;
+    }
+    return {
+      outerRadius: 0,
+      rimExpandPx: 0,
+      strokeColor: safeBaseStroke,
+      strokeAlpha: 1,
+      isDecluttered: false,
+    };
+  }
+
+  const resolvedRadius = renderRadius !== undefined ? renderRadius : entity.radius;
+  const resolvedY = renderY !== undefined ? renderY : entity.y;
+  const safeRadius = sanitizeSilhouetteRadius(resolvedRadius);
+
   const isRoutineArchetype = entity.archetype === 'crawler' || entity.archetype === 'sprinter';
   const hasBulwarkAura =
-    entity.bulwarkAura !== undefined &&
-    Number.isFinite(entity.bulwarkAura.radius) &&
-    entity.bulwarkAura.radius > 0 &&
-    Number.isFinite(entity.bulwarkAura.damageReduction) &&
-    entity.bulwarkAura.damageReduction > 0;
+    entity.bulwarkAura != null &&
+    typeof entity.bulwarkAura === 'object' &&
+    sanitizeNonNegativeSaturating(entity.bulwarkAura.radius) > 0 &&
+    sanitizeNonNegativeSaturating(entity.bulwarkAura.damageReduction) > 0;
   const hasHeatAttack =
     entity.turretHeatOnHit !== undefined &&
-    Number.isFinite(entity.turretHeatOnHit) &&
-    entity.turretHeatOnHit > 0;
+    sanitizeNonNegativeSaturating(entity.turretHeatOnHit) > 0;
   const hasShield =
-    sanitizeNonNegative(entity.shield ?? 0) > 0 ||
-    sanitizeNonNegative(entity.maxShield ?? 0) > 0;
-  const hasEliteArmor = sanitizeNonNegative(entity.armor ?? 0) >= ELITE_ARMOR_THRESHOLD;
-  const hasSplit = entity.splitIntoId !== undefined && entity.splitIntoId.length > 0;
+    sanitizeNonNegativeSaturating(entity.shield ?? 0) > 0 ||
+    sanitizeNonNegativeSaturating(entity.maxShield ?? 0) > 0;
+  const hasEliteArmor = sanitizeNonNegativeSaturating(entity.armor ?? 0) >= ELITE_ARMOR_THRESHOLD;
+  const hasSplit = hasNonWhitespaceChars(entity.splitIntoId);
+  const hasEliteAffix = hasNonWhitespaceChars(entity.eliteAffix);
 
   const safeDefenseLineY = sanitizeFinite(defenseLineY, DEFAULT_DEFENSE_LINE_Y);
   const nearThresholdY = safeDefenseLineY - NEAR_BREACH_DETAIL_OFFSET_Y;
-  const isNearBreach = Number.isFinite(renderY) && renderY >= nearThresholdY;
+  const isNearBreach = Number.isFinite(resolvedY) && resolvedY >= nearThresholdY;
 
   const isDecluttered =
     lodTier === 'swarm_lod' &&
     !isNearBreach &&
-    !entity.isBoss &&
+    entity.isBoss !== true &&
     isRoutineArchetype &&
     !hasBulwarkAura &&
     entity.enraged !== true &&
-    entity.enrage === undefined &&
+    (entity.enrage == null || typeof entity.enrage !== 'object') &&
     entity.selfDestructOnAttack !== true &&
     !hasHeatAttack &&
     !hasShield &&
     !hasEliteArmor &&
     !hasSplit &&
-    (entity.eliteAffix === undefined || entity.eliteAffix.length === 0) &&
+    !hasEliteAffix &&
     !isSpecialSwarmLodSpecies(entity.kind);
 
   const rimExpandPx =
@@ -758,8 +778,8 @@ export function resolveSwarmLodHullOutline(
   if (isDecluttered) {
     const span = nearThresholdY - DEFAULT_HORIZON_Y;
     const depthT =
-      Number.isFinite(renderY) && span > 1
-        ? clamp01((renderY - DEFAULT_HORIZON_Y) / span)
+      Number.isFinite(resolvedY) && span > 1
+        ? clamp01((resolvedY - DEFAULT_HORIZON_Y) / span)
         : 0;
     strokeColor =
       entity.archetype === 'sprinter'
@@ -792,7 +812,7 @@ export function shouldDrawEntityHealthBar(
 ): boolean {
   if (
     lodTier === 'elite' ||
-    entity.isBoss ||
+    entity.isBoss === true ||
     isEliteArchetype(entity.archetype) ||
     sanitizeNonNegativeSaturating(entity.shield) > 0
   ) {

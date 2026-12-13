@@ -223,6 +223,6 @@ Object.defineProperties(Color.prototype, {
 
 });
 
-slimUnsupported.attachPrunedAccessors(Color.prototype, 'Display.Color', 'h s v');
+slimUnsupported.attachPrunedAccessors(Color.prototype, 'Display.Color', 'h s v', false);
 
 module.exports = Color;
