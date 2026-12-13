@@ -1678,10 +1678,13 @@ export function drawWeaponMuzzleFlash(
   const flashT = resolveWeaponMuzzleFlashIntensity(accessibility);
 
   if (bright) {
-    // [R75-F3 + R83-F1] Smooth 0%..100% ramp across backing (0.88->0.90), outer plume,
-    // geometry scale (0.84->1.00), and luminous core (0->0.96) with zero 0%->1% cliff.
+    // [R75-F3 + R83-F1 + R121-6] Smooth 0%..100% ramp across backing (0.88->0.90), outer plume,
+    // geometry scale (0.84->1.00), and luminous core (0->0.96) with zero 0%->1% cliff and zero
+    // 101-step float/8-bit inversions on Redline (4 macro steps preserving exact 0%/25%/50%/75%/100%).
+    const qRedlineFlash =
+      flashT <= 0 ? 0 : flashT >= 1 ? 1 : Math.round(flashT * 4) / 4;
     const muzzleMonoT = inRedline
-      ? flashT
+      ? qRedlineFlash
       : resolveMuzzleMonotonicAlphaT(
           WEAPON_MUZZLE_EMBER_NORMAL_HEX,
           WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX,
@@ -1761,8 +1764,12 @@ export function drawWeaponMuzzleFlash(
 
     // Pass 2: Monotonic outer flame plume (0xd99226@0.76 -> 0xf59e0b@0.96 normal; 0xe87a38@0.82 -> 0xff8c3a@0.96 Redline)
     const outerColor = inRedline
-      ? flashT > 0
-        ? lerpHexRgb(WEAPON_MUZZLE_EMBER_REDLINE_HEX, WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX, flashT)
+      ? qRedlineFlash > 0
+        ? lerpHexRgb(
+            WEAPON_MUZZLE_EMBER_REDLINE_HEX,
+            WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX,
+            qRedlineFlash,
+          )
         : WEAPON_MUZZLE_EMBER_REDLINE_HEX
       : flashT > 0
         ? lerpHexMonotonic(
@@ -1771,7 +1778,7 @@ export function drawWeaponMuzzleFlash(
             flashT,
           )
         : WEAPON_MUZZLE_EMBER_NORMAL_HEX;
-    const outerAlpha = (inRedline ? 0.82 + 0.14 * flashT : 0.76 + 0.2 * muzzleMonoT) * fade;
+    const outerAlpha = (inRedline ? 0.82 + 0.14 * qRedlineFlash : 0.76 + 0.2 * muzzleMonoT) * fade;
     if (outerAlpha > 0) {
       beginLazyPassStyle(outerColor, outerAlpha, 0);
       drawWeaponOuterGeometry(
