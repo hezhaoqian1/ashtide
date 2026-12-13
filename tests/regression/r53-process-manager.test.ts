@@ -1,3 +1,4 @@
+import * as nodeChildProcess from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -62,6 +63,7 @@ type HttpRequestWithSocket = IncomingMessage & {
 type HttpResponseWithEvents = ServerResponse & {
   readonly socket?: NodeSocketLike | null;
   readonly writableEnded?: boolean;
+  write(chunk: string): boolean;
   once(event: 'close', listener: () => void): unknown;
 };
 
@@ -89,6 +91,64 @@ interface NetModuleWithSocketCtor {
 
 function getNetSocketPrototype(): NetSocketPrototypeLike {
   return (nodeNet as unknown as NetModuleWithSocketCtor).Socket.prototype;
+}
+
+interface ChildProcessRuntime {
+  readonly pid?: number;
+}
+
+interface ChildProcessPrototypeLike {
+  emit(this: ChildProcessRuntime, event: string | symbol, ...args: unknown[]): boolean;
+}
+
+interface ChildProcessModuleWithCtor {
+  readonly ChildProcess: { readonly prototype: ChildProcessPrototypeLike };
+}
+
+function getChildProcessPrototype(): ChildProcessPrototypeLike {
+  return (nodeChildProcess as unknown as ChildProcessModuleWithCtor).ChildProcess.prototype;
+}
+
+interface PostKillPortCloseObserver {
+  markOwnershipResponseSent(): void;
+  getProbeCount(): number;
+  wasClosedAfterWaitProbe(): boolean;
+}
+
+function attachPostKillPortCloseObserver(options: {
+  readonly server: ManagedHttpServer;
+  readonly closeOnProbe: boolean;
+  readonly getChildPid: () => number | null;
+}): PostKillPortCloseObserver {
+  let ownershipResponseSent = false;
+  let waitForPortClosedProbeCount = 0;
+  let portClosedAfterWaitProbe = false;
+
+  (options.server.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+    if (!ownershipResponseSent) {
+      return;
+    }
+    waitForPortClosedProbeCount += 1;
+    if (options.closeOnProbe && !portClosedAfterWaitProbe && waitForPortClosedProbeCount >= 2) {
+      const pid = options.getChildPid();
+      if (pid !== null && !isProcessAlive(pid)) {
+        portClosedAfterWaitProbe = true;
+        void options.server.close();
+      }
+    }
+  });
+
+  return {
+    markOwnershipResponseSent(): void {
+      ownershipResponseSent = true;
+    },
+    getProbeCount(): number {
+      return waitForPortClosedProbeCount;
+    },
+    wasClosedAfterWaitProbe(): boolean {
+      return portClosedAfterWaitProbe;
+    },
+  };
 }
 
 function scheduleImmediate(callback: () => void): () => void {
@@ -6724,8 +6784,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
 
     // Mid-probe child exit on foreign non-Ashtide HTTP response (exited === true when probe resolves):
-    // holds live-poll probe #1 open while signaling the fake child to write stderr and exit(1),
-    // waits for OS exit + settle, then replies 200 FOREIGN_APP_HTML; verifies early-exit diagnostic
+    // child completes the /wait-exit handshake with coordServer BEFORE printing Local:, so
+    // exitBarrier.releaseChildExit and childPid are already armed when live-poll probe #1 arrives.
+    // Probe #1 releases the child to write stderr and exit(1), waits deterministically for Node's
+    // ChildProcess 'exit' + 'close' events (stdio drained, strictly <1000ms inside the 1500ms probe
+    // timeout, zero magic sleep), then replies 200 FOREIGN_APP_HTML; verifies early-exit diagnostic
     // includes exit code, non-Ashtide HTTP status, and child stderr on a single probe/TCP connection.
     {
       let foreignServer: ManagedHttpServer | null = null;
@@ -6734,40 +6797,69 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
       let childPid: number | null = null;
       let childConfirmedDead = false;
+      let childEmitSpy: ReturnType<typeof vi.spyOn> | null = null;
       const exitBarrier: {
         releaseChildExit: (() => void) | null;
-        resolveWaitExitArmed: (() => void) | null;
+        resolveChildSettled: (() => void) | null;
       } = {
         releaseChildExit: null,
-        resolveWaitExitArmed: null,
+        resolveChildSettled: null,
       };
-      const waitExitArmed = new Promise<void>((resolveArmed) => {
-        exitBarrier.resolveWaitExitArmed = resolveArmed;
+      const childSettled = new Promise<void>((resolveSettled) => {
+        exitBarrier.resolveChildSettled = resolveSettled;
       });
 
       try {
         let probeCount = 0;
         let tcpConnectionCount = 0;
+        let waitExitArmedFlag = false;
+        let waitExitAlreadyArmedOnProbe = false;
+        let sawChildExitEvent = false;
+        let sawChildCloseEvent = false;
         let midProbeExitConfirmed = false;
+        let probeHandlerDurationMs = -1;
+
+        const childProcessProto = getChildProcessPrototype();
+        const origChildEmit = childProcessProto.emit;
+        childEmitSpy = vi.spyOn(childProcessProto, 'emit').mockImplementation(function (
+          this: ChildProcessRuntime,
+          event: string | symbol,
+          ...args: unknown[]
+        ) {
+          const result = origChildEmit.call(this, event, ...args);
+          if (childPid !== null && this.pid === childPid) {
+            if (event === 'exit') {
+              sawChildExitEvent = true;
+            } else if (event === 'close') {
+              sawChildCloseEvent = true;
+            }
+            if (sawChildExitEvent && sawChildCloseEvent) {
+              const markSettled = exitBarrier.resolveChildSettled;
+              exitBarrier.resolveChildSettled = null;
+              markSettled?.();
+            }
+          }
+          return result;
+        });
 
         foreignServer = createManagedHttpServer((_req, res) => {
           probeCount += 1;
+          const probeReceivedAt = Date.now();
+          waitExitAlreadyArmedOnProbe =
+            waitExitArmedFlag && exitBarrier.releaseChildExit !== null && childPid !== null;
           void (async () => {
             try {
-              await waitForSignalPromise(waitExitArmed, 1_000);
               const release = exitBarrier.releaseChildExit;
               exitBarrier.releaseChildExit = null;
               release?.();
-              if (childPid !== null) {
-                const dead = await waitForProcessExit(childPid, 6_000);
-                if (dead) {
-                  childConfirmedDead = true;
-                  midProbeExitConfirmed = true;
-                  // Allow Node's child 'exit' event and stderr pipe drain to settle before replying.
-                  await new Promise<void>((r) => setTimeout(r, 50));
-                }
+              // Bound wait strictly inside probeAshtideHttp's 1_500ms timeout while awaiting
+              // Node's ChildProcess 'exit' + 'close' events (exited===true & stderr pipe drained).
+              const settled = await waitForSignalPromise(childSettled, 900);
+              if (settled) {
+                midProbeExitConfirmed = true;
               }
             } finally {
+              probeHandlerDurationMs = Date.now() - probeReceivedAt;
               const trackedRes = res as HttpResponseWithEvents;
               if (!trackedRes.writableEnded) {
                 res.writeHead(200, {
@@ -6794,13 +6886,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           exitBarrier.releaseChildExit = () => {
             const trackedRes = res as HttpResponseWithEvents;
             if (!trackedRes.writableEnded) {
-              res.writeHead(200, { Connection: 'close' });
-              res.end('exit');
+              res.end('exit\n');
             }
           };
-          const markArmed = exitBarrier.resolveWaitExitArmed;
-          exitBarrier.resolveWaitExitArmed = null;
-          markArmed?.();
+          waitExitArmedFlag = true;
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/plain; charset=utf-8',
+          });
+          (res as HttpResponseWithEvents).write('armed\n');
         });
 
         const coordPort = await coordServer.listen(0);
@@ -6811,27 +6905,41 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             "const path = require('node:path');",
             `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
             `http.get('http://127.0.0.1:${coordPort}/wait-exit?pid=' + process.pid, (res) => {`,
-            '  res.resume();',
+            '  if (res.statusCode !== 200) {',
+            '    process.exit(1);',
+            '    return;',
+            '  }',
+            '  let announced = false;',
+            "  res.on('data', () => {",
+            '    if (!announced) {',
+            '      announced = true;',
+            `      process.stdout.write('  Local:   http://127.0.0.1:${foreignPort}/\\n');`,
+            '    }',
+            '  });',
             "  res.on('end', () => {",
             "    fs.writeSync(2, 'simulated-r81-7-stderr\\n');",
             '    process.exit(1);',
             '  });',
             "}).on('error', () => process.exit(1));",
-            `process.stdout.write('  Local:   http://127.0.0.1:${foreignPort}/\\n');`,
             'setTimeout(() => {}, 30000);',
           ].join('\n'),
         );
 
         let caughtError: Error | null = null;
         try {
-          resolvedHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_000));
+          resolvedHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(10_000));
         } catch (err) {
           caughtError = err instanceof Error ? err : new Error(String(err));
         }
 
         expect(resolvedHandle).toBeNull();
         expect(caughtError).not.toBeNull();
+        expect(waitExitAlreadyArmedOnProbe).toBe(true);
         expect(midProbeExitConfirmed).toBe(true);
+        expect(sawChildExitEvent).toBe(true);
+        expect(sawChildCloseEvent).toBe(true);
+        expect(probeHandlerDurationMs).toBeGreaterThanOrEqual(0);
+        expect(probeHandlerDurationMs).toBeLessThan(1_000);
         expect(caughtError!.message).toContain('Vite exited early with code 1');
         expect(caughtError!.message).toContain('not serving Ashtide');
         expect(caughtError!.message).toContain('HTTP status 200');
@@ -6842,16 +6950,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
         childPid = childPid ?? readChildPidMarker(fakeRoot);
         expect(childPid).not.toBeNull();
-        if (!childConfirmedDead) {
-          childConfirmedDead = await waitForProcessExit(childPid!);
-        }
+        childConfirmedDead = await waitForProcessExit(childPid!);
         expect(childConfirmedDead).toBe(true);
         expect(isProcessAlive(childPid!)).toBe(false);
         expect(await isPortListening(foreignPort, '127.0.0.1', 400)).toBe(true);
       } finally {
-        const markArmed = exitBarrier.resolveWaitExitArmed;
-        exitBarrier.resolveWaitExitArmed = null;
-        markArmed?.();
+        childEmitSpy?.mockRestore();
+        const markSettled = exitBarrier.resolveChildSettled;
+        exitBarrier.resolveChildSettled = null;
+        markSettled?.();
         const pendingRelease = exitBarrier.releaseChildExit;
         exitBarrier.releaseChildExit = null;
         pendingRelease?.();
@@ -6875,9 +6982,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 25_000);
 
-  it('[R84-1] non-200 responses carrying our X-Ashtide-Qa-Instance preserve ownership across live-poll, abort, and fallback stop() probes (while foreign 500 never stalls 5s)', async () => {
-    // 1. Live-poll self-owned HTTP 500 & 404 carrying [QA_INSTANCE_HEADER]: capturedInstanceId
-    //    fast-fail on probe #1, set boundByUs = true, kill child, and await waitForPortClosed.
+  it('[R84-1] live-poll non-200 responses carrying our X-Ashtide-Qa-Instance (500, 404) preserve ownership and wait for port close', async () => {
     const selfOwnedNon200Cases: readonly {
       readonly label: string;
       readonly status: number;
@@ -6892,29 +6997,32 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let coordServer: ManagedHttpServer | null = null;
       let fakeRoot: string | null = null;
       let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
-      let closeTimer: ReturnType<typeof setTimeout> | null = null;
-      let portClosedByTimer = false;
       let childPid: number | null = null;
       let childConfirmedDead = false;
 
       try {
         let capturedInstanceId = '';
         let probeCount = 0;
+        let firstProbeHitAt = 0;
+        let portCloseObserver: PostKillPortCloseObserver | null = null;
 
         fakeOwnServer = createManagedHttpServer((_req, res) => {
           probeCount += 1;
+          if (firstProbeHitAt === 0) {
+            firstProbeHitAt = Date.now();
+          }
           res.writeHead(testCase.status, {
             Connection: 'close',
             'Content-Type': 'text/plain; charset=utf-8',
             [QA_INSTANCE_HEADER]: capturedInstanceId,
           });
           res.end(testCase.body);
-          if (closeTimer === null) {
-            closeTimer = setTimeout(() => {
-              portClosedByTimer = true;
-              void fakeOwnServer?.close();
-            }, 350);
-          }
+          portCloseObserver?.markOwnershipResponseSent();
+        });
+        portCloseObserver = attachPostKillPortCloseObserver({
+          server: fakeOwnServer,
+          closeOnProbe: true,
+          getChildPid: () => childPid,
         });
 
         const boundPort = await fakeOwnServer.listen(0);
@@ -6951,11 +7059,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const startedAt = Date.now();
         let caughtError: Error | null = null;
         try {
-          resolvedHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_000));
+          resolvedHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(10_000));
         } catch (err) {
           caughtError = err instanceof Error ? err : new Error(String(err));
         }
-        const elapsedMs = Date.now() - startedAt;
+        const rejectedAt = Date.now();
+        const elapsedMs = rejectedAt - startedAt;
+        const postProbeMs = Math.max(0, rejectedAt - firstProbeHitAt);
 
         expect(resolvedHandle, testCase.label).toBeNull();
         expect(caughtError, testCase.label).not.toBeNull();
@@ -6964,10 +7074,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(caughtError!.message, testCase.label).not.toContain('incompatible Ashtide server');
         expect(capturedInstanceId.length, testCase.label).toBeGreaterThan(0);
         expect(probeCount, testCase.label).toBe(1);
-        expect(elapsedMs, testCase.label).toBeLessThan(4_000);
-        // Synchronous check before entering the timers phase: proves stop() waited inside
-        // waitForPortClosed rather than returning before closeTimer fired.
-        expect(portClosedByTimer, testCase.label).toBe(true);
+        expect(firstProbeHitAt, testCase.label).toBeGreaterThan(0);
+        expect(postProbeMs, testCase.label).toBeLessThan(4_000);
+        expect(elapsedMs, testCase.label).toBeLessThan(8_000);
+        // Server closes strictly inside waitForPortClosed's >=2nd TCP probe AFTER child death,
+        // eliminating any premature-timer false green under slow Windows taskkill.
+        expect(portCloseObserver.getProbeCount(), testCase.label).toBeGreaterThanOrEqual(2);
+        expect(portCloseObserver.wasClosedAfterWaitProbe(), testCase.label).toBe(true);
         expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(false);
 
         childPid = childPid ?? readChildPidMarker(fakeRoot);
@@ -6976,9 +7089,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(childConfirmedDead, testCase.label).toBe(true);
         expect(isProcessAlive(childPid!), testCase.label).toBe(false);
       } finally {
-        if (closeTimer !== null) {
-          clearTimeout(closeTimer);
-        }
         await fakeOwnServer?.close();
         if (resolvedHandle !== null) {
           await resolvedHandle.stop();
@@ -6997,10 +7107,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     }
+  }, 25_000);
 
-    // 2. Deterministic abort-after-non-200 (500) exercising live-poll abort branch (lines 748-754):
-    //    - self-owned 500 sets boundByUs = true on probe #1 and waits for port close;
-    //    - foreign 500 sets siblingConfirmed = true on probe #1 and aborts fast without stalling 5s.
+  it('[R84-1] live-poll abort after non-200 (500) preserves ownership for self-owned and skips 5s port-close stall for foreign', async () => {
     const abortAfter500Cases: readonly {
       readonly label: string;
       readonly selfOwned: boolean;
@@ -7023,8 +7132,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let coordServer: ManagedHttpServer | null = null;
       let fakeRoot: string | null = null;
       let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
-      let closeTimer: ReturnType<typeof setTimeout> | null = null;
-      let portClosedByTimer = false;
       let childPid: number | null = null;
       let childConfirmedDead = false;
       const realFetch = globalThis.fetch;
@@ -7033,10 +7140,17 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       try {
         let capturedInstanceId = '';
         let probeCount = 0;
+        let firstProbeHitAt = 0;
+        let portCloseObserver: PostKillPortCloseObserver | null = null;
+        const observedFetches: { readonly status: number; readonly instanceId: string | null }[] =
+          [];
         const abortController = new AbortController();
 
         targetServer = createManagedHttpServer((_req, res) => {
           probeCount += 1;
+          if (firstProbeHitAt === 0) {
+            firstProbeHitAt = Date.now();
+          }
           const headers: Record<string, string> = {
             Connection: 'close',
             'Content-Type': 'text/plain; charset=utf-8',
@@ -7046,28 +7160,36 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }
           res.writeHead(500, headers);
           res.end('Internal Server Error');
-          if (testCase.selfOwned && closeTimer === null) {
-            closeTimer = setTimeout(() => {
-              portClosedByTimer = true;
-              void targetServer?.close();
-            }, 350);
-          }
+          portCloseObserver?.markOwnershipResponseSent();
+        });
+        portCloseObserver = attachPostKillPortCloseObserver({
+          server: targetServer,
+          closeOnProbe: testCase.selfOwned,
+          getChildPid: () => childPid,
         });
 
         const boundPort = await targetServer.listen(0);
         const targetUrl = `http://127.0.0.1:${boundPort}/`;
         fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-          const res = await realFetch(input, init);
-          if (
-            extractFetchRequestUrl(input) === targetUrl &&
-            res.status === 500 &&
-            !abortController.signal.aborted
-          ) {
-            // Deterministically abort right after fetch receives the real 500 response headers
-            // so ensureViteServer enters the live-poll abort branch (probe.status === 500).
-            abortController.abort(new Error(testCase.abortMessage));
+          if (extractFetchRequestUrl(input) !== targetUrl) {
+            return await realFetch(input, init);
           }
-          return res;
+          try {
+            const res = await realFetch(input, init);
+            observedFetches.push({
+              status: res.status,
+              instanceId: res.headers.get(QA_INSTANCE_HEADER),
+            });
+            if (res.status === 500 && !abortController.signal.aborted) {
+              // Deterministically abort right after fetch receives the real 500 response headers
+              // so ensureViteServer enters the live-poll abort branch (probe.status === 500).
+              abortController.abort(new Error(testCase.abortMessage));
+            }
+            return res;
+          } catch (err) {
+            observedFetches.push({ status: 0, instanceId: null });
+            throw err;
+          }
         });
 
         coordServer = createManagedHttpServer((req, res) => {
@@ -7106,20 +7228,32 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         } catch (err) {
           caughtError = err instanceof Error ? err : new Error(String(err));
         }
-        const elapsedMs = Date.now() - startedAt;
+        const rejectedAt = Date.now();
+        const elapsedMs = rejectedAt - startedAt;
+        const postProbeMs = Math.max(0, rejectedAt - firstProbeHitAt);
 
         expect(resolvedHandle, testCase.label).toBeNull();
         expect(caughtError, testCase.label).not.toBeNull();
         expect(caughtError!.message, testCase.label).toContain(testCase.abortMessage);
         expect(capturedInstanceId.length, testCase.label).toBeGreaterThan(0);
+        expect(observedFetches, testCase.label).toEqual([
+          {
+            status: 500,
+            instanceId: testCase.selfOwned ? capturedInstanceId : null,
+          },
+        ]);
         // probeCount === 1 proves the live-poll abort branch resolved ownership directly
         // without falling through to stop()'s fallback ownershipProbe.
         expect(probeCount, testCase.label).toBe(1);
-        expect(elapsedMs, testCase.label).toBeLessThan(4_000);
+        expect(firstProbeHitAt, testCase.label).toBeGreaterThan(0);
+        expect(postProbeMs, testCase.label).toBeLessThan(4_000);
+        expect(elapsedMs, testCase.label).toBeLessThan(8_000);
         if (testCase.selfOwned) {
-          expect(portClosedByTimer, testCase.label).toBe(true);
+          expect(portCloseObserver.getProbeCount(), testCase.label).toBeGreaterThanOrEqual(2);
+          expect(portCloseObserver.wasClosedAfterWaitProbe(), testCase.label).toBe(true);
           expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(false);
         } else {
+          expect(portCloseObserver.getProbeCount(), testCase.label).toBe(0);
           expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(true);
         }
 
@@ -7130,9 +7264,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(isProcessAlive(childPid!), testCase.label).toBe(false);
       } finally {
         fetchSpy?.mockRestore();
-        if (closeTimer !== null) {
-          clearTimeout(closeTimer);
-        }
         await targetServer?.close();
         if (resolvedHandle !== null) {
           await resolvedHandle.stop();
@@ -7151,55 +7282,73 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     }
+  }, 25_000);
 
-    // 3. Fallback stop() ownership probe (!boundByUs && !siblingConfirmed):
-    //    - self-owned 500 with matching X-Ashtide-Qa-Instance -> stop() sets boundByUs = true
-    //      despite !ownershipProbe.ok and awaits waitForPortClosed;
-    //    - foreign 500 without matching instanceId -> stop() skips waitForPortClosed (<4000ms).
-    const fallbackStop500Cases: readonly {
+  it('[R84-1] fallback stop() ownership probe after live-poll 503 abort preserves ownership on self-owned non-200 (500, 503) and skips 5s port-close stall on foreign 500', async () => {
+    const fallbackStopCases: readonly {
       readonly label: string;
       readonly selfOwned: boolean;
+      readonly fallbackStatus: number;
+      readonly fallbackBody: string;
       readonly abortMessage: string;
     }[] = [
       {
         label: 'fallback-stop-self-owned-500',
         selfOwned: true,
+        fallbackStatus: 500,
+        fallbackBody: 'Internal Server Error',
         abortMessage: 'r84-1 fallback stop self-owned 500 abort',
+      },
+      {
+        label: 'fallback-stop-self-owned-503',
+        selfOwned: true,
+        fallbackStatus: 503,
+        fallbackBody: 'Service Unavailable',
+        abortMessage: 'r84-1 fallback stop self-owned 503 abort',
       },
       {
         label: 'fallback-stop-foreign-500',
         selfOwned: false,
+        fallbackStatus: 500,
+        fallbackBody: 'Internal Server Error',
         abortMessage: 'r84-1 fallback stop foreign 500 abort',
       },
     ];
 
-    for (const testCase of fallbackStop500Cases) {
+    for (const testCase of fallbackStopCases) {
       let targetServer: ManagedHttpServer | null = null;
       let coordServer: ManagedHttpServer | null = null;
       let fakeRoot: string | null = null;
       let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
-      let closeTimer: ReturnType<typeof setTimeout> | null = null;
-      let portClosedByTimer = false;
       let childPid: number | null = null;
       let childConfirmedDead = false;
+      const realFetch = globalThis.fetch;
+      let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
 
       try {
         let capturedInstanceId = '';
         let requestCount = 0;
         let ownershipProbeCount = 0;
+        let ownershipProbeHitAt = 0;
+        let portCloseObserver: PostKillPortCloseObserver | null = null;
+        const observedFetches: { readonly status: number; readonly instanceId: string | null }[] =
+          [];
         const abortController = new AbortController();
 
         targetServer = createManagedHttpServer((_req, res) => {
           requestCount += 1;
           if (requestCount === 1) {
-            // 503 leaves boundByUs = false && siblingConfirmed = false on abort so stop() runs
-            // its fallback ownershipProbe.
+            // Reply 503 without synchronous abort; fetchSpy aborts only after undici receives the
+            // real 503 response headers so live-poll genuinely observes probe.status === 503
+            // (never status === 0), leaving boundByUs = false && siblingConfirmed = false.
             res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('warming up');
-            abortController.abort(new Error(testCase.abortMessage));
             return;
           }
           ownershipProbeCount += 1;
+          if (ownershipProbeHitAt === 0) {
+            ownershipProbeHitAt = Date.now();
+          }
           const headers: Record<string, string> = {
             Connection: 'close',
             'Content-Type': 'text/plain; charset=utf-8',
@@ -7207,17 +7356,37 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           if (testCase.selfOwned) {
             headers[QA_INSTANCE_HEADER] = capturedInstanceId;
           }
-          res.writeHead(500, headers);
-          res.end('Internal Server Error');
-          if (testCase.selfOwned && closeTimer === null) {
-            closeTimer = setTimeout(() => {
-              portClosedByTimer = true;
-              void targetServer?.close();
-            }, 350);
-          }
+          res.writeHead(testCase.fallbackStatus, headers);
+          res.end(testCase.fallbackBody);
+          portCloseObserver?.markOwnershipResponseSent();
+        });
+        portCloseObserver = attachPostKillPortCloseObserver({
+          server: targetServer,
+          closeOnProbe: testCase.selfOwned,
+          getChildPid: () => childPid,
         });
 
         const boundPort = await targetServer.listen(0);
+        const targetUrl = `http://127.0.0.1:${boundPort}/`;
+        fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          if (extractFetchRequestUrl(input) !== targetUrl) {
+            return await realFetch(input, init);
+          }
+          try {
+            const res = await realFetch(input, init);
+            observedFetches.push({
+              status: res.status,
+              instanceId: res.headers.get(QA_INSTANCE_HEADER),
+            });
+            if (res.status === 503 && !abortController.signal.aborted) {
+              abortController.abort(new Error(testCase.abortMessage));
+            }
+            return res;
+          } catch (err) {
+            observedFetches.push({ status: 0, instanceId: null });
+            throw err;
+          }
+        });
 
         coordServer = createManagedHttpServer((req, res) => {
           const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -7255,18 +7424,32 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         } catch (err) {
           caughtError = err instanceof Error ? err : new Error(String(err));
         }
-        const elapsedMs = Date.now() - startedAt;
+        const rejectedAt = Date.now();
+        const elapsedMs = rejectedAt - startedAt;
+        const postProbeMs = Math.max(0, rejectedAt - ownershipProbeHitAt);
 
         expect(resolvedHandle, testCase.label).toBeNull();
         expect(caughtError, testCase.label).not.toBeNull();
         expect(caughtError!.message, testCase.label).toContain(testCase.abortMessage);
         expect(capturedInstanceId.length, testCase.label).toBeGreaterThan(0);
+        expect(observedFetches, testCase.label).toEqual([
+          { status: 503, instanceId: null },
+          {
+            status: testCase.fallbackStatus,
+            instanceId: testCase.selfOwned ? capturedInstanceId : null,
+          },
+        ]);
+        expect(requestCount, testCase.label).toBe(2);
         expect(ownershipProbeCount, testCase.label).toBe(1);
-        expect(elapsedMs, testCase.label).toBeLessThan(4_000);
+        expect(ownershipProbeHitAt, testCase.label).toBeGreaterThan(0);
+        expect(postProbeMs, testCase.label).toBeLessThan(4_000);
+        expect(elapsedMs, testCase.label).toBeLessThan(8_000);
         if (testCase.selfOwned) {
-          expect(portClosedByTimer, testCase.label).toBe(true);
+          expect(portCloseObserver.getProbeCount(), testCase.label).toBeGreaterThanOrEqual(2);
+          expect(portCloseObserver.wasClosedAfterWaitProbe(), testCase.label).toBe(true);
           expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(false);
         } else {
+          expect(portCloseObserver.getProbeCount(), testCase.label).toBe(0);
           expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(true);
         }
 
@@ -7276,9 +7459,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(childConfirmedDead, testCase.label).toBe(true);
         expect(isProcessAlive(childPid!), testCase.label).toBe(false);
       } finally {
-        if (closeTimer !== null) {
-          clearTimeout(closeTimer);
-        }
+        fetchSpy?.mockRestore();
         await targetServer?.close();
         if (resolvedHandle !== null) {
           await resolvedHandle.stop();
