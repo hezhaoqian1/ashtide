@@ -14194,9 +14194,9 @@ describe('Ashtide game data validation', () => {
           w.includes('chassis-thermal-sink-tower') &&
           w.includes('chassis-kill-vent') &&
           w.includes('tidereel(') &&
-          w.includes('ashrain('),
+          !w.includes('ashrain('),
       ),
-      '[R57-SYS-1] live #58 + #02 must emit Tier-1 sustain warning on tidereel (0-tun Inf) and ashrain (pooled > 38s)',
+      '[R57-SYS-1 -> R59-SYS-2] live #58 + #02 post-Core Slice Q must warn on tidereel (0-tun Inf) without ghost-warning ashrain (24.8s/32.1s <= 38s)',
     ).toBe(true);
     const extremeSinkKv = validateGameData({
       ...cloneBundle(),
@@ -14208,7 +14208,7 @@ describe('Ashtide game data validation', () => {
             ...c,
             ruleHook: {
               ...c.ruleHook,
-              effects: c.ruleHook.effects.map((e) => ({ ...e, bonusCoolPerSecPerTower: 6.0 })),
+              effects: c.ruleHook.effects.map((e) => ({ ...e, bonusCoolPerSecPerTower: 6.5 })),
             },
           }) as unknown as StagedCard,
       ),
@@ -14704,5 +14704,152 @@ describe('Ashtide game data validation', () => {
       live07WithShield.warnings.some((w) => w.includes('coldShieldDamageMultiplier')),
       '[R58-SYS-3] coldShieldDamageMultiplier=1.45 must produce 0 stale unwired warnings',
     ).toBe(false);
+  });
+
+  it('[Commit 6K / R59-SYS-1..4] guards #22+#58 Redline collapse, #51+#17 full-HP barrier snowball, removes post-Slice-Q ghost ashrain warn, and syncs cooling-fins copy', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (
+      cardId: string,
+      patch: (c: StagedCard) => StagedCard,
+    ): readonly StagedCard[] => stagedBundle.expansionCards.map((c) => (c.id === cardId ? patch(c) : c));
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+    });
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R59-SYS-1] Co-draftable #22 redline-governor + #58 thermal-sink-tower Redline compression & zeroed cooling trap
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card redline-gov+max-heat:') &&
+          w.includes('chassis-redline-governor') &&
+          w.includes('chassis-thermal-sink-tower') &&
+          w.includes('tidereel(') &&
+          w.includes('ashlance(') &&
+          !w.includes('ashrain('),
+      ),
+      '[R59-SYS-1] live #22 + #58 must warn on tidereel (T3=0%) & ashlance (T3=2.0%) Redline collapse without flagging ashrain',
+    ).toBe(true);
+    const conflicted22x58 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('chassis-thermal-sink-tower', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-redline-governor'],
+        },
+      })),
+    });
+    expect(
+      conflicted22x58.warnings.some((w) => w.includes('cross-card redline-gov+max-heat:')),
+      '[R59-SYS-1] conflicting #58 with #22 must clear redline-gov+max-heat warning',
+    ).toBe(false);
+    const disjoint22x58 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('chassis-thermal-sink-tower', (c) => ({
+        ...c,
+        draftPolicy: { ...c.draftPolicy, excludedTurrets: ['tidereel', 'ashlance'] },
+      })),
+    });
+    expect(
+      disjoint22x58.warnings.some((w) => w.includes('cross-card redline-gov+max-heat:')),
+      '[R59-SYS-1] excluding tidereel & ashlance on #58 must clear redline-gov+max-heat warning (ashrain stays >=14% safe)',
+    ).toBe(false);
+
+    // 2. [R59-SYS-2] Post-Core Slice Q #58+#02 uses live scaled cooling only (clears ghost ashrain warn; surplus > +6/s uses scaledCool0)
+    const sinkKvWarn = live60Res.warnings.find((w) => w.includes('cross-card thermal-sink+kill-vent:')) ?? '';
+    expect(sinkKvWarn).toContain('tidereel(');
+    expect(sinkKvWarn).toContain('mawbore(');
+    expect(sinkKvWarn).toContain('cinderlob(');
+    expect(
+      sinkKvWarn.includes('ashrain('),
+      '[R59-SYS-2] post-Core Slice Q #58+#02 must NOT ghost-warn ashrain (live 24.8s/32.1s <= 38s)',
+    ).toBe(false);
+    // Borderline tower rate (5.0/s -> peak 7.5/s): unscaled surplus = +7.17/s (> 6), scaled surplus = +4.62/s (<= 6) -> must NOT hard-error post-Slice Q
+    const borderlineSinkKv = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard(
+        'chassis-thermal-sink-tower',
+        (c) =>
+          ({
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) => ({ ...e, bonusCoolPerSecPerTower: 5.0 })),
+            },
+          }) as unknown as StagedCard,
+      ),
+    });
+    expect(
+      borderlineSinkKv.errors.some((e) => e.includes('cross-card thermal-sink+kill-vent:')),
+      '[R59-SYS-2] bonusCool=5.0 (scaled surplus +4.62/s <= 6 vs deleted unscaled +7.17/s) must NOT false hard-error post-Slice Q',
+    ).toBe(false);
+
+    // 3. [R59-SYS-4] Co-draftable #51 slag-plate + #17 armor-salvage full-HP +39.6/tide barrier snowball monitor
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card slag-plate+salvage:') &&
+          w.includes('survival-slag-plate-converter') &&
+          w.includes('tide-armor-salvage-bounty') &&
+          w.includes('+21.6') &&
+          w.includes('+39.6'),
+      ),
+      '[R59-SYS-4] live #51 + #17 must emit full-HP +21.6/+39.6 un-wiped barrier/tide snowball warning',
+    ).toBe(true);
+    const conflicted51x17 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('survival-slag-plate-converter', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'tide-armor-salvage-bounty'],
+        },
+      })),
+    });
+    expect(
+      conflicted51x17.warnings.some((w) => w.includes('cross-card slag-plate+salvage:')),
+      '[R59-SYS-4] conflicting #51 with #17 must clear slag-plate+salvage warning',
+    ).toBe(false);
+    const lowRatio51x17 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard(
+        'survival-slag-plate-converter',
+        (c) =>
+          ({
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) => ({
+                ...e,
+                conversionMultiplier: 1.0,
+                barrierCapMaxHpRatio: 0.4,
+                maxBarrierPerTide: 20,
+              })),
+            },
+          }) as unknown as StagedCard,
+      ),
+    });
+    expect(
+      lowRatio51x17.warnings.some((w) => w.includes('cross-card slag-plate+salvage:')),
+      '[R59-SYS-4] lowering #51 conversion/cap below threshold (+22 < 36 and cap 40% < 50%) must clear slag-plate+salvage warning',
+    ).toBe(false);
+
+    // 4. [R59-SYS-3] tuning-cooling-fins & CODEX copy disclose maxHeatMultiplier scaling (matching #526 Core Slice Q)
+    const fins = FIELD_TUNINGS.find((t) => t.id === 'tuning-cooling-fins')!;
+    expect(fins.summary).toContain('受热容倍率影响');
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).toContain('受热容倍率影响');
+    expect(codex).toContain('#526 Slice Q');
   });
 });

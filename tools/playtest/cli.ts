@@ -31,6 +31,7 @@ import {
 import type {
   BotPolicyName,
   ChromeFramePace,
+  DeterminismMismatch,
   DeterminismVerificationReport,
   PlaytestMode,
   PlaytestRunOptions,
@@ -1282,6 +1283,61 @@ export function formatComparableMultiRunSpreadSummary(
   return `[MultiRunSpread] comparable=${safeScalarString(readOwnRecordProp(result, 'comparable'))} count=${countLabel} metric=combatFrameWorkMs.p50 min=${minLabel}ms median=${medianLabel}ms max=${maxLabel}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel} tailHighVarianceWarning=${tailHighVarLabel} issues=${issuesCount}${simActiveNote}${tailP95Note}${tailP99Note}${simTailP95Note}${simTailP99Note}`;
 }
 
+/**
+ * [R83-2] Finalizes `--verify-determinism` by running full `validateRunReport` on both runs BEFORE
+ * reporting PASS/FAIL or writing the JSON report, preventing paired-invalid runs (e.g. timeouts
+ * without `--allow-timeout`, corrupted perf/HP, or console errors) from ever printing PASS or
+ * persisting `verified: true`.
+ */
+export function finalizeCliDeterminismVerification(
+  verification: DeterminismVerificationReport,
+  options?: RunValidationOptions,
+): {
+  readonly report: DeterminismVerificationReport;
+  readonly run1Validation: RunValidationResult;
+  readonly run2Validation: RunValidationResult;
+} {
+  const validationOptions: RunValidationOptions = {
+    allowTimeout: options?.allowTimeout === true,
+    ...(options?.allowUnrecognizedEntities !== undefined
+      ? { allowUnrecognizedEntities: options.allowUnrecognizedEntities }
+      : {}),
+    ...(options?.allowDirty !== undefined ? { allowDirty: options.allowDirty } : {}),
+    enforcePerfByTideSum: options?.enforcePerfByTideSum ?? true,
+  };
+  const run1Validation = validateRunReport('Run 1', verification.run1, validationOptions);
+  const run2Validation = validateRunReport('Run 2', verification.run2, validationOptions);
+  const combinedMismatches: DeterminismMismatch[] = [...verification.mismatches];
+  if (!run1Validation.ok) {
+    combinedMismatches.push({
+      field: 'run1.validation',
+      run1: run1Validation.errors,
+      run2: null,
+    });
+  }
+  if (!run2Validation.ok) {
+    combinedMismatches.push({
+      field: 'run2.validation',
+      run1: null,
+      run2: run2Validation.errors,
+    });
+  }
+  const verified =
+    verification.verified &&
+    combinedMismatches.length === 0 &&
+    run1Validation.ok &&
+    run2Validation.ok;
+  return {
+    report: {
+      ...verification,
+      verified,
+      mismatches: combinedMismatches,
+    },
+    run1Validation,
+    run2Validation,
+  };
+}
+
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
@@ -1355,7 +1411,15 @@ async function main(): Promise<void> {
   };
 
   if (args.verifyDeterminism) {
-    const verification = await runDeterminismVerification(runOptions);
+    const rawVerification = await runDeterminismVerification(runOptions);
+    const {
+      report: verification,
+      run1Validation: v1,
+      run2Validation: v2,
+    } = finalizeCliDeterminismVerification(rawVerification, {
+      allowTimeout: args.allowTimeout,
+      enforcePerfByTideSum: true,
+    });
     console.log(formatRunSummary('Run 1', verification.run1));
     console.log(formatRunSummary('Run 2', verification.run2));
     if (verification.verified) {
@@ -1373,14 +1437,6 @@ async function main(): Promise<void> {
       console.log(`[Report] Written to ${args.outPath}`);
     }
 
-    const v1 = validateRunReport('Run 1', verification.run1, {
-      allowTimeout: args.allowTimeout,
-      enforcePerfByTideSum: true,
-    });
-    const v2 = validateRunReport('Run 2', verification.run2, {
-      allowTimeout: args.allowTimeout,
-      enforcePerfByTideSum: true,
-    });
     for (let i = 0; i < v1.errors.length; i += 1) {
       console.error(v1.errors[i]);
     }

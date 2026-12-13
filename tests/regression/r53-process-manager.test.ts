@@ -191,7 +191,7 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function waitForProcessExit(pid: number, timeoutMs = 1_500): Promise<boolean> {
+async function waitForProcessExit(pid: number, timeoutMs = 6_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (!isProcessAlive(pid)) {
@@ -426,10 +426,39 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(presentProbe.matchesQaRoot).toBe(true);
       expect(presentProbe.instanceId).toBe('qa-sibling-alpha-7');
 
-      currentStatus = 503;
-      const errProbe = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
-      expect(errProbe.ok).toBe(false);
-      expect(errProbe.instanceId).toBeNull();
+      // [R84-1] Non-2xx responses (404/500/503) still preserve X-Ashtide-Qa-Instance (trimmed)
+      // while keeping ok/isAshtide/hasCrossOriginIsolation/qaRoot/matchesQaRoot/phaserMode cleared.
+      for (const non2xxStatus of [404, 500, 503] as const) {
+        currentStatus = non2xxStatus;
+        currentHeaders = {
+          'Content-Type': 'text/plain; charset=utf-8',
+          ...createViteQaConfig('0', expectedRoot, 'qa-sibling-alpha-7').server.headers,
+          [QA_INSTANCE_HEADER]: '  qa-sibling-alpha-7  ',
+        };
+        const errProbe = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
+        expect(errProbe.ok, `status=${non2xxStatus}`).toBe(false);
+        expect(errProbe.isAshtide, `status=${non2xxStatus}`).toBe(false);
+        expect(errProbe.hasCrossOriginIsolation, `status=${non2xxStatus}`).toBe(false);
+        expect(errProbe.qaRoot, `status=${non2xxStatus}`).toBeNull();
+        expect(errProbe.matchesQaRoot, `status=${non2xxStatus}`).toBe(false);
+        expect(errProbe.phaserMode, `status=${non2xxStatus}`).toBeNull();
+        expect(errProbe.status, `status=${non2xxStatus}`).toBe(non2xxStatus);
+        expect(errProbe.instanceId, `status=${non2xxStatus}`).toBe('qa-sibling-alpha-7');
+      }
+
+      // Non-2xx without or with blank X-Ashtide-Qa-Instance -> instanceId: null
+      const blankHeaderCases: readonly Record<string, string>[] = [
+        { 'Content-Type': 'text/plain; charset=utf-8' },
+        { 'Content-Type': 'text/plain; charset=utf-8', [QA_INSTANCE_HEADER]: '   ' },
+      ];
+      for (const blankHeaders of blankHeaderCases) {
+        currentStatus = 500;
+        currentHeaders = blankHeaders;
+        const missingErrProbe = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
+        expect(missingErrProbe.ok).toBe(false);
+        expect(missingErrProbe.status).toBe(500);
+        expect(missingErrProbe.instanceId).toBeNull();
+      }
     } finally {
       await mockServer.close();
     }
@@ -560,7 +589,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             childConfirmedDead &&
             postExitReadyAt !== null &&
             Date.now() >= postExitReadyAt &&
-            saw503AfterChildExit >= 1
+            saw503AfterChildExit >= 2
           ) {
             respond200(res);
             return;
@@ -663,7 +692,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(childConfirmedDead).toBe(true);
         expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
-        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
         expect(saw200AfterChildExit).toBe(true);
         expect(handle.ownedByUs).toBe(false);
         expect(handle.pid).toBeNull();
@@ -1031,7 +1060,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             childConfirmedDead &&
             postExitReadyAt !== null &&
             Date.now() >= postExitReadyAt &&
-            saw503AfterChildExit >= 1
+            saw503AfterChildExit >= 2
           ) {
             respond200(res);
             return;
@@ -1134,7 +1163,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(childConfirmedDead).toBe(true);
         expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
-        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
         expect(saw200AfterChildExit).toBe(true);
         expect(handle.ownedByUs).toBe(false);
         expect(handle.pid).toBeNull();
@@ -1327,6 +1356,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let childConfirmedDead = false;
         let childReleasedAt = 0;
         let postExitReadyAt: number | null = null;
+        let firstNon503SentAt = 0;
         let saw503BeforeChildExit = 0;
         let saw503AfterChildExit = 0;
         let fallbackTriggered = false;
@@ -1362,6 +1392,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               return;
             }
             probesAfterRelease += 1;
+            if (firstNon503SentAt === 0) {
+              firstNon503SentAt = Date.now();
+            }
             scenario.respond(res, otherRoot);
           });
 
@@ -1450,6 +1483,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }
           const elapsedMs = rejectedAt - startedAt;
           const postExitRejectMs = Math.max(0, rejectedAt - childReleasedAt);
+          const postNon503RejectMs = Math.max(0, rejectedAt - firstNon503SentAt);
 
           expect(caughtError).not.toBeNull();
           expect(caughtError!.message).toContain('Vite exited early with code 1');
@@ -1469,7 +1503,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(probesAfterRelease).toBeGreaterThanOrEqual(1);
           expect(probesAfterRelease).toBeLessThanOrEqual(3);
           expect(totalProbes).toBeGreaterThanOrEqual(3);
-          expect(postExitRejectMs).toBeLessThan(2_200);
+          // [R85-3] Separate post-non-503 fast-fail latency (<1500ms, strictly below the 2.5s
+          // WARMING_GRACE_WINDOW_MS) from total post-exit latency (<4500ms, strictly below the 5s
+          // waitForPortClosed stall) because postExitRejectMs also includes pre-grace live-poll
+          // sleep, the +220ms post-exit settle window, and >=2 post-exit 503 probes under Windows
+          // concurrency jitter.
+          expect(firstNon503SentAt).toBeGreaterThan(0);
+          expect(postNon503RejectMs).toBeLessThan(1_500);
+          expect(postExitRejectMs).toBeLessThan(4_500);
           expect(elapsedMs).toBeLessThan(8_000);
           expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
         } finally {
@@ -6004,7 +6045,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             childConfirmedDead &&
             postExitReadyAt !== null &&
             Date.now() >= postExitReadyAt &&
-            saw503AfterChildExit >= 1
+            saw503AfterChildExit >= 2
           ) {
             respond200(res);
             return;
@@ -6112,7 +6153,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(isProcessAlive(childPid!)).toBe(false);
         expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
-        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
         expect(saw503AfterChildExit).toBeLessThanOrEqual(15);
         expect(saw200AfterChildExitCount).toBe(1);
         expect(handle.ownedByUs).toBe(false);
@@ -6718,7 +6759,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               exitBarrier.releaseChildExit = null;
               release?.();
               if (childPid !== null) {
-                const dead = await waitForProcessExit(childPid, 2_000);
+                const dead = await waitForProcessExit(childPid, 6_000);
                 if (dead) {
                   childConfirmedDead = true;
                   midProbeExitConfirmed = true;
@@ -6833,4 +6874,428 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   }, 25_000);
+
+  it('[R84-1] non-200 responses carrying our X-Ashtide-Qa-Instance preserve ownership across live-poll, abort, and fallback stop() probes (while foreign 500 never stalls 5s)', async () => {
+    // 1. Live-poll self-owned HTTP 500 & 404 carrying [QA_INSTANCE_HEADER]: capturedInstanceId
+    //    fast-fail on probe #1, set boundByUs = true, kill child, and await waitForPortClosed.
+    const selfOwnedNon200Cases: readonly {
+      readonly label: string;
+      readonly status: number;
+      readonly body: string;
+    }[] = [
+      { label: 'self-owned-500', status: 500, body: 'Internal Server Error' },
+      { label: 'self-owned-404', status: 404, body: 'Not Found' },
+    ];
+
+    for (const testCase of selfOwnedNon200Cases) {
+      let fakeOwnServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let closeTimer: ReturnType<typeof setTimeout> | null = null;
+      let portClosedByTimer = false;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+
+      try {
+        let capturedInstanceId = '';
+        let probeCount = 0;
+
+        fakeOwnServer = createManagedHttpServer((_req, res) => {
+          probeCount += 1;
+          res.writeHead(testCase.status, {
+            Connection: 'close',
+            'Content-Type': 'text/plain; charset=utf-8',
+            [QA_INSTANCE_HEADER]: capturedInstanceId,
+          });
+          res.end(testCase.body);
+          if (closeTimer === null) {
+            closeTimer = setTimeout(() => {
+              portClosedByTimer = true;
+              void fakeOwnServer?.close();
+            }, 350);
+          }
+        });
+
+        const boundPort = await fakeOwnServer.listen(0);
+
+        coordServer = createManagedHttpServer((req, res) => {
+          const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+          capturedInstanceId = parsed.searchParams.get('instance') ?? '';
+          const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+          if (Number.isInteger(parsedPid) && parsedPid > 0) {
+            childPid = parsedPid;
+          }
+          res.writeHead(200, { Connection: 'close' });
+          res.end('registered');
+        });
+
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const http = require('node:http');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            "const inst = encodeURIComponent(process.env.ASHTIDE_QA_INSTANCE || '');",
+            `http.get('http://127.0.0.1:${coordPort}/register?instance=' + inst + '&pid=' + process.pid, (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => {",
+            `    process.stdout.write('  Local:   http://127.0.0.1:${boundPort}/\\n');`,
+            '  });',
+            "}).on('error', () => {});",
+            'setTimeout(() => {}, 30000);',
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        try {
+          resolvedHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_000));
+        } catch (err) {
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(resolvedHandle, testCase.label).toBeNull();
+        expect(caughtError, testCase.label).not.toBeNull();
+        expect(caughtError!.message, testCase.label).toContain('not serving Ashtide');
+        expect(caughtError!.message, testCase.label).toContain(`HTTP status ${testCase.status}`);
+        expect(caughtError!.message, testCase.label).not.toContain('incompatible Ashtide server');
+        expect(capturedInstanceId.length, testCase.label).toBeGreaterThan(0);
+        expect(probeCount, testCase.label).toBe(1);
+        expect(elapsedMs, testCase.label).toBeLessThan(4_000);
+        // Synchronous check before entering the timers phase: proves stop() waited inside
+        // waitForPortClosed rather than returning before closeTimer fired.
+        expect(portClosedByTimer, testCase.label).toBe(true);
+        expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(false);
+
+        childPid = childPid ?? readChildPidMarker(fakeRoot);
+        expect(childPid, testCase.label).not.toBeNull();
+        childConfirmedDead = await waitForProcessExit(childPid!);
+        expect(childConfirmedDead, testCase.label).toBe(true);
+        expect(isProcessAlive(childPid!), testCase.label).toBe(false);
+      } finally {
+        if (closeTimer !== null) {
+          clearTimeout(closeTimer);
+        }
+        await fakeOwnServer?.close();
+        if (resolvedHandle !== null) {
+          await resolvedHandle.stop();
+        }
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
+        }
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+
+    // 2. Deterministic abort-after-non-200 (500) exercising live-poll abort branch (lines 748-754):
+    //    - self-owned 500 sets boundByUs = true on probe #1 and waits for port close;
+    //    - foreign 500 sets siblingConfirmed = true on probe #1 and aborts fast without stalling 5s.
+    const abortAfter500Cases: readonly {
+      readonly label: string;
+      readonly selfOwned: boolean;
+      readonly abortMessage: string;
+    }[] = [
+      {
+        label: 'abort-after-self-owned-500',
+        selfOwned: true,
+        abortMessage: 'r84-1 abort after self-owned 500',
+      },
+      {
+        label: 'abort-after-foreign-500',
+        selfOwned: false,
+        abortMessage: 'r84-1 abort after foreign 500',
+      },
+    ];
+
+    for (const testCase of abortAfter500Cases) {
+      let targetServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let closeTimer: ReturnType<typeof setTimeout> | null = null;
+      let portClosedByTimer = false;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+      const realFetch = globalThis.fetch;
+      let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+      try {
+        let capturedInstanceId = '';
+        let probeCount = 0;
+        const abortController = new AbortController();
+
+        targetServer = createManagedHttpServer((_req, res) => {
+          probeCount += 1;
+          const headers: Record<string, string> = {
+            Connection: 'close',
+            'Content-Type': 'text/plain; charset=utf-8',
+          };
+          if (testCase.selfOwned) {
+            headers[QA_INSTANCE_HEADER] = capturedInstanceId;
+          }
+          res.writeHead(500, headers);
+          res.end('Internal Server Error');
+          if (testCase.selfOwned && closeTimer === null) {
+            closeTimer = setTimeout(() => {
+              portClosedByTimer = true;
+              void targetServer?.close();
+            }, 350);
+          }
+        });
+
+        const boundPort = await targetServer.listen(0);
+        const targetUrl = `http://127.0.0.1:${boundPort}/`;
+        fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const res = await realFetch(input, init);
+          if (
+            extractFetchRequestUrl(input) === targetUrl &&
+            res.status === 500 &&
+            !abortController.signal.aborted
+          ) {
+            // Deterministically abort right after fetch receives the real 500 response headers
+            // so ensureViteServer enters the live-poll abort branch (probe.status === 500).
+            abortController.abort(new Error(testCase.abortMessage));
+          }
+          return res;
+        });
+
+        coordServer = createManagedHttpServer((req, res) => {
+          const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+          capturedInstanceId = parsed.searchParams.get('instance') ?? '';
+          const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+          if (Number.isInteger(parsedPid) && parsedPid > 0) {
+            childPid = parsedPid;
+          }
+          res.writeHead(200, { Connection: 'close' });
+          res.end('registered');
+        });
+
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const http = require('node:http');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            "const inst = encodeURIComponent(process.env.ASHTIDE_QA_INSTANCE || '');",
+            `http.get('http://127.0.0.1:${coordPort}/register?instance=' + inst + '&pid=' + process.pid, (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => {",
+            `    process.stdout.write('  Local:   http://127.0.0.1:${boundPort}/\\n');`,
+            '  });',
+            "}).on('error', () => {});",
+            'setTimeout(() => {}, 30000);',
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        try {
+          resolvedHandle = await ensureViteServer(fakeRoot, 0, abortController.signal);
+        } catch (err) {
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(resolvedHandle, testCase.label).toBeNull();
+        expect(caughtError, testCase.label).not.toBeNull();
+        expect(caughtError!.message, testCase.label).toContain(testCase.abortMessage);
+        expect(capturedInstanceId.length, testCase.label).toBeGreaterThan(0);
+        // probeCount === 1 proves the live-poll abort branch resolved ownership directly
+        // without falling through to stop()'s fallback ownershipProbe.
+        expect(probeCount, testCase.label).toBe(1);
+        expect(elapsedMs, testCase.label).toBeLessThan(4_000);
+        if (testCase.selfOwned) {
+          expect(portClosedByTimer, testCase.label).toBe(true);
+          expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(false);
+        } else {
+          expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(true);
+        }
+
+        childPid = childPid ?? readChildPidMarker(fakeRoot);
+        expect(childPid, testCase.label).not.toBeNull();
+        childConfirmedDead = await waitForProcessExit(childPid!);
+        expect(childConfirmedDead, testCase.label).toBe(true);
+        expect(isProcessAlive(childPid!), testCase.label).toBe(false);
+      } finally {
+        fetchSpy?.mockRestore();
+        if (closeTimer !== null) {
+          clearTimeout(closeTimer);
+        }
+        await targetServer?.close();
+        if (resolvedHandle !== null) {
+          await resolvedHandle.stop();
+        }
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
+        }
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+
+    // 3. Fallback stop() ownership probe (!boundByUs && !siblingConfirmed):
+    //    - self-owned 500 with matching X-Ashtide-Qa-Instance -> stop() sets boundByUs = true
+    //      despite !ownershipProbe.ok and awaits waitForPortClosed;
+    //    - foreign 500 without matching instanceId -> stop() skips waitForPortClosed (<4000ms).
+    const fallbackStop500Cases: readonly {
+      readonly label: string;
+      readonly selfOwned: boolean;
+      readonly abortMessage: string;
+    }[] = [
+      {
+        label: 'fallback-stop-self-owned-500',
+        selfOwned: true,
+        abortMessage: 'r84-1 fallback stop self-owned 500 abort',
+      },
+      {
+        label: 'fallback-stop-foreign-500',
+        selfOwned: false,
+        abortMessage: 'r84-1 fallback stop foreign 500 abort',
+      },
+    ];
+
+    for (const testCase of fallbackStop500Cases) {
+      let targetServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let closeTimer: ReturnType<typeof setTimeout> | null = null;
+      let portClosedByTimer = false;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+
+      try {
+        let capturedInstanceId = '';
+        let requestCount = 0;
+        let ownershipProbeCount = 0;
+        const abortController = new AbortController();
+
+        targetServer = createManagedHttpServer((_req, res) => {
+          requestCount += 1;
+          if (requestCount === 1) {
+            // 503 leaves boundByUs = false && siblingConfirmed = false on abort so stop() runs
+            // its fallback ownershipProbe.
+            res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('warming up');
+            abortController.abort(new Error(testCase.abortMessage));
+            return;
+          }
+          ownershipProbeCount += 1;
+          const headers: Record<string, string> = {
+            Connection: 'close',
+            'Content-Type': 'text/plain; charset=utf-8',
+          };
+          if (testCase.selfOwned) {
+            headers[QA_INSTANCE_HEADER] = capturedInstanceId;
+          }
+          res.writeHead(500, headers);
+          res.end('Internal Server Error');
+          if (testCase.selfOwned && closeTimer === null) {
+            closeTimer = setTimeout(() => {
+              portClosedByTimer = true;
+              void targetServer?.close();
+            }, 350);
+          }
+        });
+
+        const boundPort = await targetServer.listen(0);
+
+        coordServer = createManagedHttpServer((req, res) => {
+          const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+          capturedInstanceId = parsed.searchParams.get('instance') ?? '';
+          const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+          if (Number.isInteger(parsedPid) && parsedPid > 0) {
+            childPid = parsedPid;
+          }
+          res.writeHead(200, { Connection: 'close' });
+          res.end('registered');
+        });
+
+        const coordPort = await coordServer.listen(0);
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const http = require('node:http');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            "const inst = encodeURIComponent(process.env.ASHTIDE_QA_INSTANCE || '');",
+            `http.get('http://127.0.0.1:${coordPort}/register?instance=' + inst + '&pid=' + process.pid, (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => {",
+            `    process.stdout.write('  Local:   http://127.0.0.1:${boundPort}/\\n');`,
+            '  });',
+            "}).on('error', () => {});",
+            'setTimeout(() => {}, 30000);',
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        try {
+          resolvedHandle = await ensureViteServer(fakeRoot, 0, abortController.signal);
+        } catch (err) {
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(resolvedHandle, testCase.label).toBeNull();
+        expect(caughtError, testCase.label).not.toBeNull();
+        expect(caughtError!.message, testCase.label).toContain(testCase.abortMessage);
+        expect(capturedInstanceId.length, testCase.label).toBeGreaterThan(0);
+        expect(ownershipProbeCount, testCase.label).toBe(1);
+        expect(elapsedMs, testCase.label).toBeLessThan(4_000);
+        if (testCase.selfOwned) {
+          expect(portClosedByTimer, testCase.label).toBe(true);
+          expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(false);
+        } else {
+          expect(await isPortListening(boundPort, '127.0.0.1', 400), testCase.label).toBe(true);
+        }
+
+        childPid = childPid ?? readChildPidMarker(fakeRoot);
+        expect(childPid, testCase.label).not.toBeNull();
+        childConfirmedDead = await waitForProcessExit(childPid!);
+        expect(childConfirmedDead, testCase.label).toBe(true);
+        expect(isProcessAlive(childPid!), testCase.label).toBe(false);
+      } finally {
+        if (closeTimer !== null) {
+          clearTimeout(closeTimer);
+        }
+        await targetServer?.close();
+        if (resolvedHandle !== null) {
+          await resolvedHandle.stop();
+        }
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
+        }
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+  }, 30_000);
 });

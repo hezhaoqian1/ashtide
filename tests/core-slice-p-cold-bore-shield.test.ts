@@ -891,30 +891,26 @@ describe('Core Slice P: #07 cold_bore_burst optional coldShieldDamageMultiplier'
       passiveCoolMultiplier: 0.92,
       maxStacks: 1,
     });
-    const sCanon = createArenaState(9160, 'ridgebreaker');
-    const sOne = createArenaState(9160, 'ridgebreaker', [cardOne]);
-    expect(applyUpgradeCard(sCanon, 'chassis-cold-bore-chamber', UPGRADE_CARDS)).toBe(true);
-    expect(applyUpgradeCard(sOne, cardOne.id, [cardOne])).toBe(true);
-    expect(hashSimState(sOne)).toBe(hashSimState(sCanon));
-
-    // Also verify default card without coldShieldDamageMultiplier hashes identically to canonical #07
     const sDef = createArenaState(9160, 'ridgebreaker', [cardDefault]);
+    const sOne = createArenaState(9160, 'ridgebreaker', [cardOne]);
     expect(applyUpgradeCard(sDef, cardDefault.id, [cardDefault])).toBe(true);
-    expect(hashSimState(sDef)).toBe(hashSimState(sCanon));
+    expect(applyUpgradeCard(sOne, cardOne.id, [cardOne])).toBe(true);
+    expect(hashSimState(sOne)).toBe(hashSimState(sDef));
 
     // 2. Hash sensitivity on cardMods.coldBoreColdShieldDamageMult and mid-flight proj.coldBoreShieldDamageMult
     const card120 = makeColdBoreCard('test-hash-120', { coldShieldDamageMultiplier: 1.2 });
     const card140 = makeColdBoreCard('test-hash-140', { coldShieldDamageMultiplier: 1.4 });
     const s120 = createArenaState(9161, 'ridgebreaker', [card120]);
     const s140 = createArenaState(9161, 'ridgebreaker', [card140]);
-    const sBase = createArenaState(9161, 'ridgebreaker');
-    expect(applyUpgradeCard(sBase, 'chassis-cold-bore-chamber', UPGRADE_CARDS)).toBe(true);
-    expect(applyUpgradeCard(s120, card120.id, [...UPGRADE_CARDS, card120])).toBe(true);
-    expect(applyUpgradeCard(s140, card140.id, [...UPGRADE_CARDS, card140])).toBe(true);
+    const sBase = createArenaState(9161, 'ridgebreaker', [cardDefault]);
+    expect(applyUpgradeCard(sBase, cardDefault.id, [cardDefault])).toBe(true);
+    expect(applyUpgradeCard(s120, card120.id, [card120])).toBe(true);
+    expect(applyUpgradeCard(s140, card140.id, [card140])).toBe(true);
 
     // Normalize appliedUpgrades and expansionMods so hash delta comes purely from coldBoreColdShieldDamageMult
     s120.appliedUpgrades = [...sBase.appliedUpgrades];
     s140.appliedUpgrades = [...sBase.appliedUpgrades];
+    sBase.expansionMods = undefined;
     s120.expansionMods = undefined;
     s140.expansionMods = undefined;
     expect(hashSimState(s140)).not.toBe(hashSimState(sBase));

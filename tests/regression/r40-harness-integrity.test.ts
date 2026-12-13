@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,7 +14,12 @@ import {
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import { MIN_VALID_SCREENSHOT_BYTES } from '../../tools/playtest/cdp.ts';
-import { formatCliUsage, formatComparableHighVarianceWarning } from '../../tools/playtest/cli.ts';
+import {
+  finalizeCliDeterminismVerification,
+  formatCliUsage,
+  formatComparableHighVarianceWarning,
+} from '../../tools/playtest/cli.ts';
+import { ensureViteServer } from '../../tools/playtest/process-manager.ts';
 import {
   ALL_META_CARD_IDS as barrelAllMetaCardIds,
   LIVE_CARD_POOL_COUNTS as barrelLiveCardPoolCounts,
@@ -47,6 +53,7 @@ import {
 } from '../../tools/playtest/index.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
+  buildDeterminismVerificationReport,
   buildDeviceEmulationCommands,
   buildPerfByTide,
   captureEndPhaseHeapSnapshot,
@@ -1258,6 +1265,7 @@ function makeSampleRunReport(overrides?: {
       gameDirty: false,
       qaHarnessTreeHash: 'a2741b805e53',
       qaHarnessDirty: false,
+      phaserMode: 'slim',
       unlockAllCards: false,
       startTide: null,
       screenshotsEnabled: true,
@@ -8404,6 +8412,26 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
     });
 
     it('[R52-4a/b] enforces normal-mode gameplay & heapSummarySource parity and flags simActiveCombatFrameWorkMs.p50 spread divergence', () => {
+      const defaultNormalUpgrades = [
+        {
+          frame: 300,
+          tick: 300,
+          tide: 1,
+          slotIndex: 0,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-kill-vent',
+          cardName: '杀烬急冷',
+        },
+        {
+          frame: 600,
+          tick: 600,
+          tide: 2,
+          slotIndex: 1,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-cold-bore-chamber',
+          cardName: '冷膛稳压',
+        },
+      ];
       const makeNormalRun = (overrides?: Parameters<typeof makeSampleRunReport>[0]): PlaytestRunReport =>
         makeSampleRunReport({
           mode: 'normal',
@@ -8413,6 +8441,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
             finalTide: 20,
             finalTick: 32000,
             kills: 2400,
+            upgradesPickedCount: defaultNormalUpgrades.length,
+            upgradesPicked: defaultNormalUpgrades,
             appliedUpgrades: ['chassis-kill-vent', 'chassis-cold-bore-chamber'],
             combatFrames: 1000,
             measuredFrames: 1000,
@@ -9342,8 +9372,42 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
 
       // Positive control: identical valid dense string lists pass both compareDeterminism and spread
-      const validA = makeWithApplied(['chassis-kill-vent', 'chassis-cold-bore-chamber']);
-      const validB = makeWithApplied(['chassis-kill-vent', 'chassis-cold-bore-chamber']);
+      const validPicks = [
+        {
+          frame: 300,
+          tick: 300,
+          tide: 1,
+          slotIndex: 0,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-kill-vent',
+          cardName: '杀烬急冷',
+        },
+        {
+          frame: 600,
+          tick: 600,
+          tide: 2,
+          slotIndex: 1,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-cold-bore-chamber',
+          cardName: '冷膛稳压',
+        },
+      ];
+      const validA = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: {
+          upgradesPickedCount: 2,
+          upgradesPicked: validPicks,
+          appliedUpgrades: ['chassis-kill-vent', 'chassis-cold-bore-chamber'],
+        },
+      });
+      const validB = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: {
+          upgradesPickedCount: 2,
+          upgradesPicked: validPicks,
+          appliedUpgrades: ['chassis-kill-vent', 'chassis-cold-bore-chamber'],
+        },
+      });
       expect(compareDeterminism(validA, validB)).toEqual([]);
       expect(evaluateComparableMultiRunSpread([validA, validB]).comparable).toBe(true);
     });
@@ -10291,6 +10355,15 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           ];
         }),
       );
+      const liveLikeNormalPicks = Array.from({ length: 13 }, (_, idx) => ({
+        frame: (idx + 1) * 1000,
+        tick: (idx + 1) * 1000,
+        tide: idx + 1,
+        slotIndex: idx % 3,
+        draftKind: (idx % 2 === 0 ? 'rule_card' : 'field_tuning') as 'rule_card' | 'field_tuning',
+        cardId: idx % 2 === 0 ? `chassis-card-${idx}` : 'tuning-feed-servo',
+        cardName: idx % 2 === 0 ? `规则卡${idx}` : '供弹伺服',
+      }));
       const liveLikeNormal = makeR55Base({
         screenshots: Array.from({ length: 7 }, (_, i) => ({
           key: i === 6 ? 'final' : `shot-${i}`,
@@ -10307,6 +10380,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           finalTide: 14,
           kills: 700,
           upgradesPickedCount: 13,
+          upgradesPicked: liveLikeNormalPicks,
+          appliedUpgrades: liveLikeNormalPicks.map((p) => p.cardId),
           redlineFrames: 14000,
           redlineFrameRatio: roundMetric(14000 / 20863, 4),
           throttleTierFrames: [4060, 12600, 2800, 1403],
@@ -15939,32 +16014,27 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         compareDeterminism(negStartTide, negStartTide).some((m) => m.field === 'startTide'),
       ).toBe(true);
 
-      // 4. Positive control: legitimate nullable scalars (seed: null, startTide: null, bossDisplayName: null, omitted stressTargetCount) pass when equal
+      // 4. Positive control: legitimate nullable scalars (startTide: null, bossDisplayName: null, omitted stressTargetCount) pass when equal
+      // [R83-2] seed: null, metaLoadStatus: null, and normal-mode selectedTurretConfirmed: null are fatal invalidities and rejected separately.
       const nullableA = makeSampleRunReport({
         gameplay: {
-          seed: null,
           requestedStartTide: null,
           startTide: null,
           bossDisplayName: null,
           finalHp: null,
           maxHp: null,
           lastRunAshEarned: null,
-          metaLoadStatus: null,
-          selectedTurretConfirmed: null,
           unlockedCardCount: null,
         },
       });
       const nullableB = makeSampleRunReport({
         gameplay: {
-          seed: null,
           requestedStartTide: null,
           startTide: null,
           bossDisplayName: null,
           finalHp: null,
           maxHp: null,
           lastRunAshEarned: null,
-          metaLoadStatus: null,
-          selectedTurretConfirmed: null,
           unlockedCardCount: null,
         },
       });
@@ -18359,12 +18429,22 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         const measuredFrames = combatFrames + tideCount * 20;
         const wallDurationMs = roundMetric(measuredFrames * 4.0, 2);
         const combatWallDurationMs = roundMetric(combatFrames * 4.0, 2);
+        const effectiveFinalTide = finalTideOverride ?? tideCount;
+        const endlessPicks = Array.from({ length: upgradesPickedCount }, (_, idx) => ({
+          frame: Math.min(measuredFrames, idx + 1),
+          tick: Math.min(tideCount * 500, idx + 1),
+          tide: Math.min(effectiveFinalTide, Math.max(1, Math.floor((idx * effectiveFinalTide) / Math.max(1, upgradesPickedCount)) + 1)),
+          slotIndex: idx % 3,
+          draftKind: 'field_tuning' as const,
+          cardId: 'tuning-feed-servo',
+          cardName: '供弹伺服',
+        }));
         return makeSampleRunReport({
           mode: 'normal',
           policy: 'tactical',
           gameplay: {
             outcome: 'defeat',
-            finalTide: finalTideOverride ?? tideCount,
+            finalTide: effectiveFinalTide,
             finalTick: tideCount * 500,
             finalHp: 0,
             maxHp: 120,
@@ -18385,6 +18465,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
               0,
             ],
             upgradesPickedCount,
+            upgradesPicked: endlessPicks,
+            appliedUpgrades: endlessPicks.map((p) => p.cardId),
             peakConcurrentByTide,
             tideTimeline,
           },
@@ -28349,6 +28431,18 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         gameplay: {
           requestedStartTide: null,
           startTide: null,
+          upgradesPickedCount: 1,
+          upgradesPicked: [
+            {
+              frame: 500,
+              tick: 500,
+              tide: 1,
+              slotIndex: 0,
+              draftKind: 'rule_card',
+              cardId: 'chassis-kill-vent',
+              cardName: '杀烬急冷',
+            },
+          ],
           appliedUpgrades: ['chassis-kill-vent'],
           preAppliedUpgrades: [],
         },
@@ -29746,6 +29840,1858 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         );
         expect(bogusBridgeRes.ok).toBe(false);
         expect(bogusBridgeRes.errors.some((e) => e.includes('spreadRatio=20.0% > 15%'))).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[R83-2 / R83-4 / R78-1b] compareDeterminism paired-invalidity rejection, upgradesPicked/appliedUpgrades parity, and environment.phaserMode stamping/comparability', () => {
+    const makePick = (
+      overrides: Partial<PlaytestRunReport['gameplay']['upgradesPicked'][number]> = {},
+    ): PlaytestRunReport['gameplay']['upgradesPicked'][number] => ({
+      frame: 500,
+      tick: 500,
+      tide: 1,
+      slotIndex: 0,
+      draftKind: 'rule_card',
+      cardId: 'chassis-kill-vent',
+      cardName: '杀烬急冷',
+      ...overrides,
+    });
+
+    const withEnvPhaserMode = (
+      report: PlaytestRunReport,
+      phaserMode: unknown,
+    ): PlaytestRunReport => ({
+      ...report,
+      environment: {
+        ...report.environment,
+        ...(phaserMode === Symbol.for('omit') ? {} : { phaserMode }),
+      } as PlaytestRunReport['environment'],
+    });
+
+    const makeStressBaseline = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport =>
+      withEnvPhaserMode(
+        makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          environment: {
+            screenshotsEnabled: false,
+            startTide: null,
+            unlockAllCards: false,
+            ...overrides?.environment,
+          },
+          gameplay: {
+            outcome: 'stress_complete',
+            turretId: 'ashrain',
+            simTurretId: 'autocannon',
+            stressTargetCount: 200,
+            requestedStartTide: null,
+            startTide: null,
+            finalTide: 1,
+            finalTick: 1030,
+            renderedFrames: 1030,
+            warmupFrames: 30,
+            measuredFrames: 1000,
+            combatFrames: 1000,
+            kills: 500,
+            finalHp: 1_000_000,
+            maxHp: 1_000_000,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            throttleTierFrames: [0, 1000, 0, 0],
+            upgradesPickedCount: 0,
+            upgradesPicked: [],
+            preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+            appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+            peakConcurrentByTide: { '1': 200 },
+            ...overrides?.gameplay,
+          },
+          performance: {
+            warmupFrames: 30,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            ...overrides?.performance,
+          },
+          screenshots: [],
+        }),
+        'slim',
+      );
+
+    it('[R83-2] compareDeterminism rejects paired fatal invalidity across (1)-(5) even when both runs are identical', () => {
+      const validBase = withEnvPhaserMode(makeSampleRunReport(), 'slim');
+      const validStress = makeStressBaseline();
+
+      const pairedInvalidCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'paired-consoleErrorCount-gt-0',
+          withEnvPhaserMode(makeSampleRunReport({ gameplay: { consoleErrorCount: 2 } }), 'slim'),
+          'consoleErrorCount',
+        ],
+        [
+          'paired-consoleErrors-non-empty',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              consoleErrors: [{ source: 'exception', text: 'Uncaught ReferenceError: boom' }],
+            }),
+            'slim',
+          ),
+          'consoleErrors',
+        ],
+        [
+          'paired-consoleErrors-non-array',
+          withEnvPhaserMode(
+            {
+              ...makeSampleRunReport(),
+              consoleErrors: null as unknown as PlaytestRunReport['consoleErrors'],
+            },
+            'slim',
+          ),
+          'consoleErrors',
+        ],
+        [
+          'paired-metaLoadStatus-corrupted',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { metaLoadStatus: 'corrupted' } }),
+            'slim',
+          ),
+          'metaLoadStatus',
+        ],
+        [
+          'paired-metaLoadStatus-null',
+          withEnvPhaserMode(makeSampleRunReport({ gameplay: { metaLoadStatus: null } }), 'slim'),
+          'metaLoadStatus',
+        ],
+        [
+          'paired-selectedTurretConfirmed-mismatch',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: { turretId: 'cinderlob', simTurretId: 'cinderlob', selectedTurretConfirmed: 'ashrain' },
+            }),
+            'slim',
+          ),
+          'selectedTurretConfirmed',
+        ],
+        [
+          'paired-selectedTurretConfirmed-null-in-normal',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { selectedTurretConfirmed: null } }),
+            'slim',
+          ),
+          'selectedTurretConfirmed',
+        ],
+        [
+          'paired-seed-null',
+          withEnvPhaserMode(makeSampleRunReport({ gameplay: { seed: null } }), 'slim'),
+          'seed',
+        ],
+        [
+          'paired-seed-ne-requestedSeed',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { requestedSeed: 20261129, seed: 999999 } }),
+            'slim',
+          ),
+          'seed',
+        ],
+        [
+          'paired-normal-noHitstop-true',
+          withEnvPhaserMode(makeSampleRunReport({ mode: 'normal', noHitstop: true }), 'slim'),
+          'noHitstop',
+        ],
+        [
+          'paired-stress-outcome-victory',
+          {
+            ...validStress,
+            gameplay: { ...validStress.gameplay, outcome: 'victory' },
+          },
+          'outcome',
+        ],
+        [
+          'paired-normal-outcome-stress_complete',
+          withEnvPhaserMode(
+            makeSampleRunReport({ mode: 'normal', gameplay: { outcome: 'stress_complete' } }),
+            'slim',
+          ),
+          'outcome',
+        ],
+        [
+          'paired-ticksPerFrame-4',
+          withEnvPhaserMode(makeSampleRunReport({ ticksPerFrame: 4 }), 'slim'),
+          'ticksPerFrame',
+        ],
+        [
+          'paired-finalTide-below-startTide',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              environment: { startTide: 15, unlockAllCards: true },
+              gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 14 },
+            }),
+            'slim',
+          ),
+          'finalTide',
+        ],
+        [
+          'paired-measuredFrames-gt-0-empty-tideTimeline',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: { measuredFrames: 100, renderedFrames: 100, combatFrames: 100, tideTimeline: [] },
+            }),
+            'slim',
+          ),
+          'tideTimeline',
+        ],
+        [
+          'paired-untrimmed-string-list',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              environment: { startTide: 15, unlockAllCards: true },
+              gameplay: {
+                requestedStartTide: 15,
+                startTide: 15,
+                finalTide: 20,
+                preAppliedUpgrades: [' chassis-kill-vent '],
+                appliedUpgrades: [' chassis-kill-vent '],
+              },
+            }),
+            'slim',
+          ),
+          'appliedUpgrades',
+        ],
+        [
+          'paired-non-empty-unrecognizedAshlingKinds',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { unrecognizedAshlingKinds: ['mystery-ashling'] } }),
+            'slim',
+          ),
+          'unrecognizedAshlingKinds',
+        ],
+        [
+          'paired-non-empty-unrecognizedOfferedCardIds',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { unrecognizedOfferedCardIds: ['mystery-card'] } }),
+            'slim',
+          ),
+          'unrecognizedOfferedCardIds',
+        ],
+        [
+          'paired-canvas2d-non-null-webglRenderer',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              environment: { rendererType: 'canvas2d', webglVendor: null, webglRenderer: 'ANGLE' },
+            }),
+            'slim',
+          ),
+          'environment.webglRenderer',
+        ],
+      ];
+
+      expect(compareDeterminism(validBase, withEnvPhaserMode(makeSampleRunReport(), 'slim'))).toEqual([]);
+      expect(compareDeterminism(validStress, makeStressBaseline())).toEqual([]);
+
+      for (const [name, badRep, expectedField] of pairedInvalidCases) {
+        const diffs = compareDeterminism(badRep, badRep);
+        expect(
+          diffs.some((m) => m.field === expectedField || m.field.startsWith(`${expectedField}[`)),
+          `[R83-2] compareDeterminism(${name}) must reject with field "${expectedField}" (got: ${JSON.stringify(diffs)})`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R83-4] enforces gameplay.upgradesPicked schema, upgradesPickedCount parity, stress ban, and preApplied+picked === appliedUpgrades sequence parity across all validators', () => {
+      const pick1 = makePick({ frame: 500, tick: 480, tide: 1, slotIndex: 0, draftKind: 'rule_card', cardId: 'chassis-kill-vent', cardName: '杀烬急冷' });
+      const pick2 = makePick({ frame: 1100, tick: 1050, tide: 2, slotIndex: 1, draftKind: 'field_tuning', cardId: 'tuning-feed-servo', cardName: '供弹伺服' });
+      const pick3 = makePick({ frame: 1800, tick: 1700, tide: 3, slotIndex: 2, draftKind: 'field_tuning', cardId: 'tuning-feed-servo', cardName: '供弹伺服' });
+
+      // Positive control: normal run with duplicate field tunings
+      const validNormal = withEnvPhaserMode(
+        makeSampleRunReport({
+          gameplay: {
+            finalTide: 20,
+            upgradesPickedCount: 3,
+            upgradesPicked: [pick1, pick2, pick3],
+            preAppliedUpgrades: [],
+            appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo', 'tuning-feed-servo'],
+          },
+        }),
+        'slim',
+      );
+      expect(validateCoreSingleRunProvenance(validNormal, 'R83-4-ValidNormal')).toEqual([]);
+      expect(compareDeterminism(validNormal, validNormal)).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validNormal, validNormal]).comparable).toBe(true);
+
+      // Positive control: jump-start normal run combining preAppliedUpgrades + upgradesPicked
+      const validJump = withEnvPhaserMode(
+        makeSampleRunReport({
+          environment: { startTide: 6, unlockAllCards: true },
+          gameplay: {
+            requestedStartTide: 6,
+            startTide: 6,
+            finalTide: 20,
+            upgradesPickedCount: 1,
+            upgradesPicked: [makePick({ frame: 600, tick: 580, tide: 6, cardId: 'tuning-slag-coating', cardName: '蚀甲涂覆', draftKind: 'field_tuning' })],
+            preAppliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
+            appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo', 'tuning-slag-coating'],
+          },
+        }),
+        'slim',
+      );
+      expect(validateCoreSingleRunProvenance(validJump, 'R83-4-ValidJump')).toEqual([]);
+
+      // Negative cases:
+      const badUpgradeCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'upgradesPickedCount-mismatch',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [pick1],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPickedCount',
+        ],
+        [
+          'appliedUpgrades-missing-pick',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [pick1, pick2],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'appliedUpgrades',
+        ],
+        [
+          'appliedUpgrades-order-swapped',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [pick1, pick2],
+                appliedUpgrades: ['tuning-feed-servo', 'chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'appliedUpgrades',
+        ],
+        [
+          'stress-non-empty-upgradesPicked',
+          makeStressBaseline({
+            gameplay: {
+              upgradesPickedCount: 1,
+              upgradesPicked: [makePick({ frame: 100, tick: 100, tide: 1, cardId: 'chassis-kill-vent' })],
+              preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+              appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge', 'chassis-kill-vent'],
+            },
+          }),
+          'upgradesPicked',
+        ],
+        [
+          'invalid-pick-slotIndex-4',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 1,
+                upgradesPicked: [makePick({ slotIndex: 4 })],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPicked',
+        ],
+        [
+          'invalid-pick-draftKind-null',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 1,
+                upgradesPicked: [makePick({ draftKind: null })],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPicked',
+        ],
+        [
+          'non-monotonic-pick-frame',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [
+                  makePick({ frame: 1200, tick: 500, tide: 1, cardId: 'chassis-kill-vent' }),
+                  makePick({ frame: 900, tick: 1000, tide: 2, cardId: 'tuning-feed-servo', draftKind: 'field_tuning', cardName: '供弹伺服' }),
+                ],
+                appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPicked',
+        ],
+      ];
+
+      for (const [name, badRep, expectedToken] of badUpgradeCases) {
+        const coreIssues = validateCoreSingleRunProvenance(badRep, name);
+        expect(
+          coreIssues.some((e) => e.includes(expectedToken)),
+          `[R83-4] validateCoreSingleRunProvenance(${name}) must mention "${expectedToken}" (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const detDiffs = compareDeterminism(badRep, badRep);
+        expect(
+          detDiffs.length,
+          `[R83-4] compareDeterminism(${name}, ${name}) must fail closed`,
+        ).toBeGreaterThan(0);
+      }
+
+      // Cross-run upgradesPicked metadata divergence with identical appliedUpgrades must fail evaluateComparableMultiRunSpread
+      const validNormalDiffSlot = withEnvPhaserMode(
+        makeSampleRunReport({
+          gameplay: {
+            finalTide: 20,
+            upgradesPickedCount: 3,
+            upgradesPicked: [makePick({ ...pick1, slotIndex: 2 }), pick2, pick3],
+            preAppliedUpgrades: [],
+            appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo', 'tuning-feed-servo'],
+          },
+        }),
+        'slim',
+      );
+      const spreadSlotDiff = evaluateComparableMultiRunSpread([validNormal, validNormalDiffSlot]);
+      expect(spreadSlotDiff.comparable).toBe(false);
+      expect(spreadSlotDiff.issues.some((e) => e.includes('upgradesPicked'))).toBe(true);
+    });
+
+    it('[R78-1b] rejects missing/invalid environment.phaserMode fail-closed and rejects slim vs full across spread, determinism, and policy pair gate', () => {
+      const slimTact = withEnvPhaserMode(
+        makeSampleRunReport({
+          policy: 'tactical',
+          environment: { policy: 'tactical', policyVersion: 'tactical-v2' },
+          gameplay: { policy: 'tactical', outcome: 'victory', finalTide: 20, kills: 2400 },
+        }),
+        'slim',
+      );
+      const fullTact = withEnvPhaserMode(slimTact, 'full');
+      const slimDumb = withEnvPhaserMode(
+        makeSampleRunReport({
+          policy: 'dumb',
+          environment: { policy: 'dumb', policyVersion: 'dumb-v1' },
+          gameplay: {
+            policy: 'dumb',
+            outcome: 'defeat',
+            finalHp: 0,
+            finalTide: 8,
+            kills: 500,
+            throttleTierFrames: [0, 1000, 0, 0],
+            combatFrames: 1000,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+          },
+        }),
+        'slim',
+      );
+      const fullDumb = withEnvPhaserMode(slimDumb, 'full');
+
+      // Missing / invalid phaserMode MUST fail closed
+      const { phaserMode: _omitPhaser, ...envWithoutPhaser } = slimTact.environment as unknown as Record<string, unknown>;
+      const missingPhaserRep: PlaytestRunReport = {
+        ...slimTact,
+        environment: envWithoutPhaser as unknown as PlaytestRunReport['environment'],
+      };
+      for (const [label, badRep] of [
+        ['missing', missingPhaserRep],
+        ['null', withEnvPhaserMode(slimTact, null)],
+        ['bogus', withEnvPhaserMode(slimTact, 'bogus')],
+        ['uppercase', withEnvPhaserMode(slimTact, 'SLIM')],
+      ] as const) {
+        expect(
+          validateCoreSingleRunProvenance(badRep, label).some((e) => e.includes('environment.phaserMode')),
+          `[R78-1b] validateCoreSingleRunProvenance(${label}) must reject invalid phaserMode`,
+        ).toBe(true);
+        expect(
+          compareDeterminism(badRep, badRep).some((m) => m.field === 'environment.phaserMode'),
+          `[R78-1b] compareDeterminism(${label}) must reject invalid phaserMode`,
+        ).toBe(true);
+      }
+
+      // slim vs full mismatch MUST fail spread, compareDeterminism, and evaluatePolicyPairGate
+      const spreadMismatch = evaluateComparableMultiRunSpread([slimTact, fullTact]);
+      expect(spreadMismatch.comparable).toBe(false);
+      expect(spreadMismatch.issues.some((e) => e.includes('environment.phaserMode'))).toBe(true);
+
+      const detMismatch = compareDeterminism(slimTact, fullTact);
+      expect(detMismatch.some((m) => m.field === 'environment.phaserMode')).toBe(true);
+
+      const pairMismatch = evaluatePolicyPairGate(slimDumb, fullTact);
+      expect(pairMismatch.passed).toBe(false);
+      expect(
+        pairMismatch.alarms.some(
+          (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('phaserMode'),
+        ),
+      ).toBe(true);
+
+      // Positive controls: matching slim/slim and full/full pass
+      expect(evaluateComparableMultiRunSpread([slimTact, slimTact]).comparable).toBe(true);
+      expect(evaluateComparableMultiRunSpread([fullTact, fullTact]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(slimDumb, slimTact).passed).toBe(true);
+      expect(evaluatePolicyPairGate(fullDumb, fullTact).passed).toBe(true);
+
+      // Object.prototype.phaserMode pollution MUST NOT satisfy missing own phaserMode
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'phaserMode', {
+        value: 'slim',
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(
+          validateCoreSingleRunProvenance(missingPhaserRep, 'proto-phaser').some((e) =>
+            e.includes('environment.phaserMode'),
+          ),
+        ).toBe(true);
+        expect(
+          compareDeterminism(missingPhaserRep, missingPhaserRep).some(
+            (m) => m.field === 'environment.phaserMode',
+          ),
+        ).toBe(true);
+        expect(evaluateComparableMultiRunSpread([missingPhaserRep, missingPhaserRep]).comparable).toBe(
+          false,
+        );
+      } finally {
+        delete objProto['phaserMode'];
+      }
+    });
+
+    it('[R83-2 / R78-1b] runner/CLI --verify-determinism rejects paired-invalid & timeout runs before PASS/JSON write, and ensureViteServer stamps verified phaserMode', async () => {
+      // 1. Paired timeout without allowTimeout MUST produce verified=false in CLI finalizer (never PASS / verified:true)
+      const timeoutRep = makeSampleRunReport({
+        gameplay: { outcome: 'timeout' },
+      });
+      const rawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        timeoutRep,
+        timeoutRep,
+      );
+      expect(rawDet.verified).toBe(true);
+      const cliStrict = finalizeCliDeterminismVerification(rawDet, { allowTimeout: false });
+      expect(cliStrict.report.verified).toBe(false);
+      expect(cliStrict.run1Validation.ok).toBe(false);
+      expect(cliStrict.run2Validation.ok).toBe(false);
+      expect(cliStrict.report.mismatches.some((m) => m.field === 'run1.validation')).toBe(true);
+      expect(cliStrict.report.mismatches.some((m) => m.field === 'run2.validation')).toBe(true);
+
+      // With allowTimeout=true, identical valid timeout runs pass cleanly
+      const cliAllowed = finalizeCliDeterminismVerification(rawDet, { allowTimeout: true });
+      expect(cliAllowed.report.verified).toBe(true);
+      expect(cliAllowed.report.mismatches).toEqual([]);
+
+      // 2. Paired corrupted perfByTide fails buildDeterminismVerificationReport directly (verified=false)
+      const badPerfRep = makeSampleRunReport({
+        performance: { perfByTide: {} },
+      });
+      const badPerfDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        badPerfRep,
+        badPerfRep,
+      );
+      expect(badPerfDet.verified).toBe(false);
+      expect(badPerfDet.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+
+      // 3. ensureViteServer stamps verified phaserMode='slim' on ViteServerHandle from X-Ashtide-Qa-Phaser-Mode header
+      const fakeRoot = mkdtempSync(join(tmpdir(), 'ashtide-r78-1b-'));
+      const server = createServer((_req, res) => {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'X-Ashtide-Qa-Root': fakeRoot,
+          'X-Ashtide-Qa-Phaser-Mode': 'slim',
+        });
+        res.end('<!doctype html><title>Ashtide</title><script type="module" src="/src/main.ts"></script>');
+      });
+      try {
+        await new Promise<void>((resolveListen, rejectListen) => {
+          server.once('error', rejectListen);
+          server.listen(0, '127.0.0.1', () => resolveListen());
+        });
+        const addr = server.address();
+        if (addr === null || typeof addr === 'string') {
+          throw new Error('Failed to bind local test HTTP server');
+        }
+        const handle = await ensureViteServer(fakeRoot, addr.port);
+        expect(handle.reusePath).toBe('preexisting');
+        expect(handle.phaserMode).toBe('slim');
+        await handle.stop();
+      } finally {
+        await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+        rmSync(fakeRoot, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[R84-2 / R84-3] validatePlaytestDocHonesty multi-cluster parenthetical/table-cell caveats, slash/colon/en-dash prefix fail-closed, and simActiveP50 parity', () => {
+    const setupDocHonestyFixture = (prefix: string) => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), prefix));
+      const tmpScreensDir = join(tmpRoot, 'tools', 'playtest', 'screens');
+      const tmpDocDir = join(tmpRoot, 'docs');
+      const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+      const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+      const hash = '9bb4899';
+      const pngNames = [
+        `${hash}-ashrain-t15.png`,
+        `${hash}-ridgebreaker-t20.png`,
+        `${hash}-cinderlob-dumb-t11.png`,
+        `${hash}-cinderlob-t5-boss.png`,
+        `${hash}-stress200-horde.png`,
+        `${hash}-mobile-upgrade.png`,
+        `${hash}-mobile-t20-victory.png`,
+        `${hash}-ashlance-t15.png`,
+      ];
+      mkdirSync(tmpScreensDir, { recursive: true });
+      mkdirSync(tmpDocDir, { recursive: true });
+      for (let i = 0; i < pngNames.length; i += 1) {
+        writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+      }
+      const baseDoc = [
+        `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+        `> 12/12 全灰者（含 #10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}、#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}、#12 ${EXPANSION_ASHLING_BY_ID['kiln-ram']!.name}）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+        ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+      ].join('\n\n');
+      const baseDocWithLowSpread = `${baseDoc}\n\n> 3 轮压测 spreadRatio=5.7%。`;
+      const opts = { requireFullExpansionRoster: true, docDir: tmpDocDir } as const;
+      return { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts };
+    };
+
+    it('[R84-2] accepts multi-cluster parenthetical caveats and Markdown table-cell caveats while blocking cross-cell, cross-clause, and nested-citation borrowing', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-2-');
+      try {
+        // 1. Positive repros: Markdown table rows with multiple clusters across cells
+        for (const validTableRow of [
+          '| 场景 | spreadRatio=8.0% | p95SpreadRatio=30.0%（高方差，须交错 A/B 复测） |',
+          '| 场景 | spreadRatio=8.0% | p95SpreadRatio=30.0% (高方差, 须交错 A/B 复测) |',
+          '| 场景 | spreadRatio=8.0% | p95SpreadRatio=30.0%，存在高方差，须交错 A/B 复测 |',
+          'spreadRatio=8.0% | p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）',
+          '| 场景 | spreadRatio=8.0% highVarianceWarning=false | p95SpreadRatio=30.0%（高方差，须交错 A/B 复测） |',
+          '| 场景 | 基线 spreadRatio=8.0%；本次 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测） |',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validTableRow}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected valid table row to pass: ${validTableRow}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+
+        // 2. Positive repros: Multi-cluster comparison paragraphs with immediately attached parenthetical caveats
+        for (const validMultiClusterPara of [
+          '基线 spreadRatio=8.0% p95SpreadRatio=12.0%；本次 spreadRatio=8.0% p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0% p95SpreadRatio=12.0%；本次 spreadRatio=8.0% p95SpreadRatio=30.0% (高方差，须交错 A/B 复测)。',
+          '基线 spreadRatio=8.0% p95SpreadRatio=12.0%；本次 spreadRatio=8.0% p95SpreadRatio=30.0%（尾部高方差 (p95 > 25%)，须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0% p95SpreadRatio=12.0%；本次 spreadRatio=8.0% p95SpreadRatio=30.0% tailHighVarianceWarning=true（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validMultiClusterPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(
+            res.errors,
+            `expected valid multi-cluster paragraph to pass: ${validMultiClusterPara}`,
+          ).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+
+        // 3. Negative controls: Caveat in a DIFFERENT table cell MUST STILL FAIL
+        for (const crossCellRow of [
+          '| 场景 | spreadRatio=8.0%（高方差，须交错 A/B 复测） | p95SpreadRatio=30.0% |',
+          '| 场景 | spreadRatio=8.0% | p95SpreadRatio=30.0% | 高方差（须交错 A/B 复测） |',
+          '| 高方差（须交错 A/B 复测） | p95SpreadRatio=30.0% |',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${crossCellRow}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject cross-cell caveat borrow: ${crossCellRow}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes('p95SpreadRatio=30.0% > 25%')),
+            `expected p95 high-variance error for: ${crossCellRow}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 4. Negative controls: Multi-cluster inside the SAME table cell borrowing caveat MUST STILL FAIL
+        const sameCellBorrow1 = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n| 场景 | 批次A spreadRatio=20.0%（高方差），批次B spreadRatio=22.0% |`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(sameCellBorrow1.ok).toBe(false);
+        expect(sameCellBorrow1.errors.some((e) => e.includes('spreadRatio=22.0% > 15%'))).toBe(true);
+
+        const sameCellBorrow2 = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n| 场景 | 批次A spreadRatio=20.0%，批次B spreadRatio=22.0%（高方差） |`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(sameCellBorrow2.ok).toBe(false);
+        expect(sameCellBorrow2.errors.some((e) => e.includes('spreadRatio=20.0% > 15%'))).toBe(true);
+
+        // 5. Negative controls: Parenthetical caveat attached to Cluster 1 MUST NOT satisfy Cluster 2
+        const cluster1ParenNotCluster2Cases: readonly [string, string][] = [
+          ['批次A spreadRatio=20.0%（高方差），批次B spreadRatio=22.0%。', 'spreadRatio=22.0% > 15%'],
+          ['spreadRatio=20.0%（高方差） p95SpreadRatio=30.0%。', 'p95SpreadRatio=30.0% > 25%'],
+          ['批次A spreadRatio=20.0%；批次B spreadRatio=22.0%（高方差）。', 'spreadRatio=20.0% > 15%'],
+          ['批次A spreadRatio=20.0%。批次B spreadRatio=22.0%（高方差）。', 'spreadRatio=20.0% > 15%'],
+          ['本轮 spreadRatio=20.0%（见旧版 spreadRatio=36.0% 高方差）。', 'spreadRatio=20.0% > 15%'],
+          ['本轮 spreadRatio=20.0%（见旧版（高方差）spreadRatio=36.0%）。', 'spreadRatio=20.0% > 15%'],
+          ['本轮 spreadRatio=20.0%（见旧版（spreadRatio=36.0% 高方差））。', 'spreadRatio=20.0% > 15%'],
+          [
+            '本轮 spreadRatio=20.0% 见旧版（高方差）；旧版 spreadRatio=36.0% 高方差。',
+            'spreadRatio=20.0% > 15%',
+          ],
+        ];
+        for (const [badPara, expectedErrFragment] of cluster1ParenNotCluster2Cases) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject cross-cluster/nested paren borrow: ${badPara}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes(expectedErrFragment)),
+            `expected "${expectedErrFragment}" for: ${badPara}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 6. Linear-time O(n) check on large multi-cluster paragraph with repeated parentheticals
+        const manyClusters = Array.from(
+          { length: 200 },
+          () => '批次 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）',
+        ).join('；');
+        const t0 = performance.now();
+        const perfRes = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n${manyClusters}。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(performance.now() - t0).toBeLessThan(500);
+        expect(perfRes.errors).toEqual([]);
+        expect(perfRes.ok).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3] closes slash/colon/en-dash prefix laundering bypasses and enforces simActiveP50HighVarianceWarning parity', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-3-');
+      try {
+        // 1. Slash / colon / en-dash *highVarianceWarning=false MUST fail closed with full token
+        for (const badHwFalse of [
+          'tail/highVarianceWarning=false',
+          'p95:highVarianceWarning=false',
+          'tail\u2013highVarianceWarning=false',
+          'p99/highVarianceWarning=false',
+          'simActive:highVarianceWarning=false',
+          'simActiveP50/highVarianceWarning=false',
+          'p50:highVarianceWarning=false',
+          'notail/highVarianceWarning=false',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮 spreadRatio=5.7% p95SpreadRatio=30.0% ${badHwFalse}（高方差，须交错 A/B 复测）。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject slash/colon/en-dash ${badHwFalse}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes(`declare "${badHwFalse}"`)),
+            `expected full-token error for ${badHwFalse}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 2. Slash / colon / en-dash bogus tail prefixes MUST fail closed at 15% p50 threshold (NOT 25%/35%)
+        for (const badTailCitation of [
+          'foo/p95SpreadRatio=24.0%',
+          'foo:p95SpreadRatio=24.0%',
+          'foo\u2013p95SpreadRatio=24.0%',
+          'foo/p99SpreadRatio=30.0%',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n本轮压测 ${badTailCitation}，确认优化。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject bogus prefixed tail ${badTailCitation}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes(`${badTailCitation} > 15%`)),
+            `expected 15% fail-closed threshold for ${badTailCitation}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 3. Slash / colon / en-dash low spreadRatio MUST NOT satisfy mandatory citation or launder proofScope
+        for (const bogusLowSpread of [
+          '本轮压测 foo/spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo:spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo\u2013spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 :spreadRatio=5.0%，低方差可直比。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${bogusLowSpread}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject bogus low spread: ${bogusLowSpread}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes('Missing explicit multi-run spreadRatio citation')),
+          ).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeNull();
+        }
+
+        for (const launderToken of ['foo/spreadRatio=5.0%', 'foo:spreadRatio=5.0%']) {
+          const launderRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio=20.0% 存在高方差。本轮压测 ${launderToken} 证明了优化生效。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(launderRes.ok, `must block proofScope laundering via ${launderToken}`).toBe(false);
+          expect(
+            launderRes.errors.some(
+              (e) => e.includes('spreadRatio=20.0% > 15%') && e.includes('affirmative'),
+            ),
+          ).toBe(true);
+        }
+
+        // 4. Slash / colon / en-dash non-finite spreadRatio MUST capture full prefix in error message
+        for (const nonFiniteToken of [
+          'foo/spreadRatio=NaN',
+          'foo:spreadRatio=Infinity',
+          'foo\u2013spreadRatio=NaN',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n异常批次 ${nonFiniteToken}。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject non-finite ${nonFiniteToken}`).toBe(false);
+          expect(
+            res.errors.some(
+              (e) => e.includes('Non-finite spreadRatio') && e.includes(`"${nonFiniteToken}"`),
+            ),
+            `expected full non-finite token "${nonFiniteToken}", got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 5. Positive controls: CJK colon (`：`), ASCII colon + space (`: `), and spaced slash (` / `) stay clean
+        for (const validLabelLine of [
+          '本轮：spreadRatio=5.7%（低方差可直比）。',
+          'metric: spreadRatio=5.7%（低方差可直比）。',
+          '本轮 spreadRatio=5.7% / p95SpreadRatio=20.0%（低方差可直比）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validLabelLine}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected legitimate label to pass: ${validLabelLine}`).toEqual([]);
+          expect(res.ok).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeCloseTo(5.7, 2);
+        }
+
+        // 6. Linear-time O(n) ReDoS check on 20k-char slash/colon/en-dash adversarial strings (< 500ms)
+        const t0 = performance.now();
+        const slashColonRedosRes = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n${'a/b:c\u2013d.'.repeat(2500)}spreadRatio ${'e:f/g\u2013h-'.repeat(2500)}highVarianceWarning ${'x/y:spreadRatio'.repeat(1000)}`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(performance.now() - t0).toBeLessThan(500);
+        expect(slashColonRedosRes.errors).toEqual([]);
+        expect(slashColonRedosRes.ok).toBe(true);
+
+        // 7. simActiveP50HighVarianceWarning parity (highVarFalsePattern dispatch + sameRunGapToken bridging)
+        // 7a. Forged simActiveP50HighVarianceWarning=false with high simActiveP50SpreadRatio=20% MUST FAIL even if simActiveSpreadRatio=5%
+        const forgedSimActiveP50Res = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveSpreadRatio=5.0% simActiveP50SpreadRatio=20.0% simActiveP50HighVarianceWarning=false（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(forgedSimActiveP50Res.ok).toBe(false);
+        expect(
+          forgedSimActiveP50Res.errors.some((e) =>
+            e.includes('declare "simActiveP50HighVarianceWarning=false"'),
+          ),
+        ).toBe(true);
+
+        // 7b. simActiveP50HighVarianceWarning=false MUST NOT fall back to plain simActiveSpreadRatio or bare spreadRatio
+        const fallbackSimActiveP50Res = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveSpreadRatio=5.0% p95SpreadRatio=30.0% simActiveP50HighVarianceWarning=false（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(fallbackSimActiveP50Res.ok).toBe(false);
+        expect(
+          fallbackSimActiveP50Res.errors.some((e) =>
+            e.includes('declare "simActiveP50HighVarianceWarning=false"'),
+          ),
+        ).toBe(true);
+
+        // 7c. Honest simActiveP50SpreadRatio=6.0% + simActiveP50HighVarianceWarning=false bridges same-run cluster cleanly
+        const validSimActiveP50FalseBridgeRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveP50SpreadRatio=6.0% simActiveP50HighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(validSimActiveP50FalseBridgeRes.errors).toEqual([]);
+        expect(validSimActiveP50FalseBridgeRes.ok).toBe(true);
+
+        // 7d. simActiveP50HighVarianceWarning=true bridges same-run cluster cleanly
+        const validSimActiveP50TrueBridgeRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveP50HighVarianceWarning=true simActiveP50SpreadRatio=20.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(validSimActiveP50TrueBridgeRes.errors).toEqual([]);
+        expect(validSimActiveP50TrueBridgeRes.ok).toBe(true);
+
+        // 7e. simActiveHighVarianceWarning=false continues to cover both simActive and simActiveP50
+        const validSimActiveCoversP50Res = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveP50SpreadRatio=6.0% simActiveHighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(validSimActiveCoversP50Res.errors).toEqual([]);
+        expect(validSimActiveCoversP50Res.ok).toBe(true);
+
+        const forgedSimActiveOnHighP50Res = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveSpreadRatio=5.0% simActiveP50SpreadRatio=20.0% simActiveHighVarianceWarning=false（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(forgedSimActiveOnHighP50Res.ok).toBe(false);
+        expect(
+          forgedSimActiveOnHighP50Res.errors.some((e) =>
+            e.includes('declare "simActiveHighVarianceWarning=false"'),
+          ),
+        ).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-2 R2-P1.1] blocks single-cluster Markdown table cell cross-sentence historical caveat borrowing and cross-pipe leakage while preserving same-cell caveats', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupDocHonestyFixture('ashtide-r84-r2-p1-1-');
+      try {
+        // Negative repros: single-cluster table cells MUST NOT borrow historical caveats across sentence terminators or pipes
+        for (const badTableRow of [
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%。更早旧版曾存在高方差。 |',
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%；历史 a61f4f8 存在高方差 |',
+          '| 基线 spreadRatio=8.0%；对照 spreadRatio=9.0% | 本轮 p95SpreadRatio=30.0%。旧版高方差。 |',
+          '基线 spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%。更早旧版曾存在高方差。',
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0% | 须交错 A/B 复测 |',
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%。 | 须交错 A/B 复测 |',
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%。 | | 须交错 A/B 复测 |',
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%（数据稳定。更早旧版曾存在高方差） |',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badTableRow}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject single-cluster table-cell caveat borrow: ${badTableRow}`).toBe(
+            false,
+          );
+          expect(
+            res.errors.some((e) => e.includes('p95SpreadRatio=30.0% > 25%')),
+            `expected p95 high-variance error for: ${badTableRow}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // Positive controls: legitimate same-cell caveats & same-cell non-historical prescriptive A/B disclaimers MUST PASS
+        for (const validTableRow of [
+          '| 场景 | spreadRatio=8.0% | p95SpreadRatio=30.0%（高方差，须交错 A/B 复测） |',
+          '| 场景 | spreadRatio=8.0% | p95SpreadRatio=30.0%，存在高方差，须交错 A/B 复测 |',
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%。须交错 A/B 复测。 |',
+          '| 场景 | spreadRatio=8.0% | 本轮 p95SpreadRatio=30.0%（注：跨版本样本；须交错 A/B 复测） |',
+          '| *历史参考：`a61f4f8`（3 轮纯无截图中位，`spreadRatio=36.0%` 高方差告警）* | spreadRatio=8.0% |',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validTableRow}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected valid single-cluster table cell to pass: ${validTableRow}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-2 R2-P1.2] blocks attached parenthetical cross-sentence historical caveat borrowing while preserving valid parenthetical caveats', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupDocHonestyFixture('ashtide-r84-r2-p1-2-');
+      try {
+        // Negative repros: attached parens MUST NOT cross sentence terminators to borrow historical caveats
+        for (const badParenPara of [
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（数据稳定。更早旧版曾存在高方差）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（本轮稳定；历史 a61f4f8 存在高方差）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（stable. previous build had 高方差）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（数据稳定；更早旧版须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（更早旧版曾存在高方差）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（。存在高方差）。',
+          '| 场景 | 基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（数据稳定。更早旧版曾存在高方差） |',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badParenPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject cross-sentence paren caveat borrow: ${badParenPara}`).toBe(
+            false,
+          );
+          expect(
+            res.errors.some((e) => e.includes('p95SpreadRatio=30.0% > 25%')),
+            `expected p95 high-variance error for: ${badParenPara}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // Positive controls: valid attached parenthetical caveats MUST PASS
+        for (const validParenPara of [
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（尾部高方差；须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（尾部高方差 (p95 > 25%)，须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（注：跨版本样本；须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+          '| 场景 | 基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（注：跨版本样本；须交错 A/B 复测） |',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validParenPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected valid attached paren caveat to pass: ${validParenPara}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3 R2-P1.3] blocks expanded prefix laundering chars while preserving blockquotes, CJK, inline formatting, and O(n) latency', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-r2-p1-3-');
+      try {
+        // 1. Expanded *highVarianceWarning=false laundering chars MUST fail closed with full token
+        for (const badHwFalse of [
+          'tail\\highVarianceWarning=false',
+          'tail@highVarianceWarning=false',
+          'tail$highVarianceWarning=false',
+          'tail#highVarianceWarning=false',
+          'tail+highVarianceWarning=false',
+          'tail~highVarianceWarning=false',
+          'tail->highVarianceWarning=false',
+          'tail\u2010highVarianceWarning=false',
+          'tail\u2011highVarianceWarning=false',
+          'tail\u2012highVarianceWarning=false',
+          'tail\u2212highVarianceWarning=false',
+          'tail\uff0dhighVarianceWarning=false',
+          'tail\uff0ehighVarianceWarning=false',
+          'tail\uff0fhighVarianceWarning=false',
+          'tail\u200bhighVarianceWarning=false',
+          'tail\u200chighVarianceWarning=false',
+          'tail\u200dhighVarianceWarning=false',
+          'tail\ufeffhighVarianceWarning=false',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮 spreadRatio=5.7% p95SpreadRatio=30.0% ${badHwFalse}（高方差，须交错 A/B 复测）。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject laundered ${badHwFalse}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes(`declare "${badHwFalse}"`)),
+            `expected full-token error for ${badHwFalse}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 2. Bogus prefixed tail citations MUST fail closed at 15% p50 threshold
+        const badTailCases: readonly [string, string][] = [
+          ['本轮压测 foo\\p95SpreadRatio=24.0%，确认优化。', 'foo\\p95SpreadRatio=24.0%'],
+          ['本轮压测 `foo\\p95SpreadRatio=24.0%`，确认优化。', 'foo\\p95SpreadRatio=24.0%'],
+          ['本轮压测 foo@p95SpreadRatio=24.0%，确认优化。', 'foo@p95SpreadRatio=24.0%'],
+          ['本轮压测 foo$p95SpreadRatio=24.0%，确认优化。', 'foo$p95SpreadRatio=24.0%'],
+          ['本轮压测 foo#p95SpreadRatio=24.0%，确认优化。', 'foo#p95SpreadRatio=24.0%'],
+          ['本轮压测 foo+p95SpreadRatio=24.0%，确认优化。', 'foo+p95SpreadRatio=24.0%'],
+          ['本轮压测 foo~p95SpreadRatio=24.0%，确认优化。', 'foo~p95SpreadRatio=24.0%'],
+          ['本轮压测 foo->p95SpreadRatio=24.0%，确认优化。', 'foo->p95SpreadRatio=24.0%'],
+          ['本轮压测 foo／p95SpreadRatio=24.0%，确认优化。', 'foo／p95SpreadRatio=24.0%'],
+          ['本轮压测 foo\u2011p95SpreadRatio=24.0%，确认优化。', 'foo\u2011p95SpreadRatio=24.0%'],
+          ['本轮压测 foo\u2212p95SpreadRatio=24.0%，确认优化。', 'foo\u2212p95SpreadRatio=24.0%'],
+          ['本轮压测 foo\u200bp95SpreadRatio=24.0%，确认优化。', 'foo\u200bp95SpreadRatio=24.0%'],
+          ['>foo->p95SpreadRatio=24.0%，确认优化。', 'foo->p95SpreadRatio=24.0%'],
+        ];
+        for (const [line, expectedToken] of badTailCases) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${line}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject bogus prefixed tail: ${line}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes(`${expectedToken} > 15%`)),
+            `expected 15% fail-closed error for ${expectedToken}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 3. Low spreadRatio laundering MUST NOT satisfy mandatory citation or launder proofScope
+        for (const bogusLowSpread of [
+          '本轮压测 foo\\spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo@spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo$spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo->spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo／spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo\u200bspreadRatio=5.0%，低方差可直比。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${bogusLowSpread}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject bogus low spread: ${bogusLowSpread}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes('Missing explicit multi-run spreadRatio citation')),
+          ).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeNull();
+        }
+
+        for (const launderToken of [
+          'foo\\spreadRatio=5.0%',
+          'foo@spreadRatio=5.0%',
+          'foo$spreadRatio=5.0%',
+          'foo->spreadRatio=5.0%',
+          'foo\u200bspreadRatio=5.0%',
+        ]) {
+          const launderRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio=20.0% 存在高方差。本轮压测 ${launderToken} 证明了优化生效。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(launderRes.ok, `must block proofScope laundering via ${launderToken}`).toBe(false);
+          expect(
+            launderRes.errors.some(
+              (e) => e.includes('spreadRatio=20.0% > 15%') && e.includes('affirmative'),
+            ),
+          ).toBe(true);
+        }
+
+        // 4. Non-finite spreadRatio MUST capture full prefix in error message
+        for (const nonFiniteToken of [
+          'foo\\spreadRatio=NaN',
+          'foo@spreadRatio=Infinity',
+          'foo$spreadRatio=NaN',
+          'foo->spreadRatio=NaN',
+          'foo／spreadRatio=NaN',
+          'foo\u200bspreadRatio=NaN',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n异常批次 ${nonFiniteToken}。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject non-finite ${nonFiniteToken}`).toBe(false);
+          expect(
+            res.errors.some(
+              (e) => e.includes('Non-finite spreadRatio') && e.includes(`"${nonFiniteToken}"`),
+            ),
+            `expected full non-finite token "${nonFiniteToken}", got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 5. Positive controls: blockquotes (> spreadRatio / >spreadRatio / >>spreadRatio), CJK, fullwidth colon, parens, backticks, bold MUST stay clean
+        for (const validLine of [
+          '> spreadRatio=5.0%',
+          '>spreadRatio=5.0%',
+          '>>spreadRatio=5.0%',
+          '  > >spreadRatio=5.0%',
+          '>spreadRatio=5.0%\n>p95SpreadRatio=20.0%',
+          '>**spreadRatio=5.0%**',
+          '本轮：spreadRatio=5.0%（低方差可直比）。',
+          '中文spreadRatio=5.0%（低方差可直比）。',
+          '（spreadRatio=5.0%）',
+          '`spreadRatio=5.0%`',
+          '**spreadRatio=5.0%**',
+          '- spreadRatio=5.0%',
+          '>spreadRatio=5.0% highVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+          '>highVarianceWarning=false spreadRatio=5.0% p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validLine}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected valid line to pass: ${validLine}`).toEqual([]);
+          expect(res.ok).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeCloseTo(5.0, 2);
+        }
+
+        // 6. Strict O(n) ReDoS stress check on >= 10k-char adversarial inputs (< 500ms)
+        const stressBody = [
+          'a->b\\c@d$e#f+g~h\u2011i\u2212j／k\u200b'.repeat(400),
+          `${'a>'.repeat(2500)}spreadRatio`,
+          `${'>'.repeat(2500)}highVarianceWarning`,
+        ].join(' ');
+        expect(stressBody.length).toBeGreaterThan(10_000);
+        const t0 = performance.now();
+        const redosRes = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n${stressBody}`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(performance.now() - t0).toBeLessThan(500);
+        expect(redosRes.errors).toEqual([]);
+        expect(redosRes.ok).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3 R2-P1.4] blocks simActiveP50HighVarianceWarning=false when same clause has high-variance simActiveSpreadRatio', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupDocHonestyFixture('ashtide-r84-r2-p1-4-');
+      try {
+        // Negative repro: high simActiveSpreadRatio=20.0% in same clause MUST reject simActiveP50HighVarianceWarning=false
+        const forgedSymmetryRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveSpreadRatio=20.0% simActiveP50SpreadRatio=6.0% simActiveP50HighVarianceWarning=false（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(forgedSymmetryRes.ok).toBe(false);
+        expect(
+          forgedSymmetryRes.errors.some((e) =>
+            e.includes('declare "simActiveP50HighVarianceWarning=false"'),
+          ),
+          `expected simActiveP50HighVarianceWarning=false rejection, got: ${forgedSymmetryRes.errors.join('; ')}`,
+        ).toBe(true);
+
+        // Positive control: both simActiveSpreadRatio and simActiveP50SpreadRatio low -> PASS
+        const validSymmetryRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮 spreadRatio=5.7% simActiveSpreadRatio=5.0% simActiveP50SpreadRatio=6.0% simActiveP50HighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(validSymmetryRes.errors).toEqual([]);
+        expect(validSymmetryRes.ok).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3 R3-P1.1] strips Markdown blockquote prefixes before inline formatting so inline-formatted > prefixes cannot be laundered', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-r3-p1-1-');
+      try {
+        // 1. Inline code / bold `>` prefixes (with or without real outer blockquote) MUST fail closed at 15%
+        for (const badInlineGt of [
+          '`>p95SpreadRatio=24.0%`，确认优化。',
+          '**>p95SpreadRatio=24.0%**，确认优化。',
+          '> `>p95SpreadRatio=24.0%`，确认优化。',
+          '> **>p95SpreadRatio=24.0%**，确认优化。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${badInlineGt}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject inline-formatted > prefix: ${badInlineGt}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes('>p95SpreadRatio=24.0% > 15%')),
+            `expected 15% fail-closed error for ${badInlineGt}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 2. Inline code `>spreadRatio=5.0%` MUST NOT launder proofScope (with or without outer blockquote)
+        for (const badProofScope of [
+          '本轮压测 spreadRatio=20.0% 存在高方差。\n`>spreadRatio=5.0%` 证明了优化生效。',
+          '> 本轮压测 spreadRatio=20.0% 存在高方差。\n> `>spreadRatio=5.0%` 证明了优化生效。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badProofScope}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must block proofScope laundering: ${badProofScope}`).toBe(false);
+          expect(
+            res.errors.some(
+              (e) => e.includes('spreadRatio=20.0% > 15%') && e.includes('affirmative'),
+            ),
+            `expected affirmative proof rejection for ${badProofScope}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 3. Inline code `>highVarianceWarning=false` MUST be rejected with full token (with or without outer blockquote)
+        for (const badHwGt of [
+          '`>highVarianceWarning=false` spreadRatio=5.7% p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+          '> `>highVarianceWarning=false` spreadRatio=5.7% p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badHwGt}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject inline-formatted >highVarianceWarning=false: ${badHwGt}`).toBe(
+            false,
+          );
+          expect(
+            res.errors.some((e) => e.includes('declare ">highVarianceWarning=false"')),
+            `expected full-token rejection for ${badHwGt}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 4. Inline code `>spreadRatio=NaN` MUST preserve full `>spreadRatio=NaN` token in error
+        for (const badNanGt of ['`>spreadRatio=NaN`', '> `>spreadRatio=NaN`']) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${badNanGt}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject non-finite inline >: ${badNanGt}`).toBe(false);
+          expect(
+            res.errors.some(
+              (e) => e.includes('Non-finite spreadRatio') && e.includes('">spreadRatio=NaN"'),
+            ),
+            `expected full token ">spreadRatio=NaN" for ${badNanGt}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 5. Positive controls: legitimate Markdown blockquotes MUST continue to pass cleanly
+        for (const validQuote of [
+          '> spreadRatio=5.0%',
+          '>spreadRatio=5.0%',
+          '>>spreadRatio=5.0%',
+          '> >spreadRatio=5.0%',
+          '>**spreadRatio=5.0%**',
+          '>spreadRatio=5.0%\n>p95SpreadRatio=20.0%',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validQuote}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected valid blockquote to pass: ${validQuote}`).toEqual([]);
+          expect(res.ok).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeCloseTo(5.0, 2);
+        }
+
+        // 6. Blockquote + bogus arrow prefix MUST STILL fail closed at 15%
+        const badQuoteArrow = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n>foo->p95SpreadRatio=24.0%，确认优化。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(badQuoteArrow.ok).toBe(false);
+        expect(
+          badQuoteArrow.errors.some((e) => e.includes('foo->p95SpreadRatio=24.0% > 15%')),
+        ).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3 R3-P1.2] eliminates negative-lookbehind swallowing on adjacent concatenated metrics and highVarianceWarning flags', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-r3-p1-2-');
+      try {
+        // 1. Concatenated second spreadRatio after decimal without `%` MUST NOT be swallowed
+        const concatSpreadCases: readonly [string, string][] = [
+          [
+            '本轮压测 spreadRatio=0.05/p95SpreadRatio=30.0%，证明了优化生效。',
+            '/p95SpreadRatio=30.0% > 15%',
+          ],
+          [
+            '本轮压测 spreadRatio=0.05/spreadRatio=45.0%，证明了优化生效。',
+            '/spreadRatio=45.0% > 15%',
+          ],
+          [
+            '本轮压测 spreadRatio=0.05:p95SpreadRatio=30.0%，证明了优化生效。',
+            ':p95SpreadRatio=30.0% > 15%',
+          ],
+          [
+            '本轮压测 spreadRatio=0.05->p95SpreadRatio=30.0%，证明了优化生效。',
+            '->p95SpreadRatio=30.0% > 15%',
+          ],
+          [
+            '本轮压测 spreadRatio=0.05\\p95SpreadRatio=30.0%，证明了优化生效。',
+            '\\p95SpreadRatio=30.0% > 15%',
+          ],
+          [
+            '本轮压测 spreadRatio=0.05\u200bp95SpreadRatio=30.0%，证明了优化生效。',
+            '\u200bp95SpreadRatio=30.0% > 15%',
+          ],
+        ];
+        for (const [para, expectedErr] of concatSpreadCases) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must NOT swallow concatenated metric: ${para}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes(expectedErr)),
+            `expected "${expectedErr}" for ${para}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 2. Concatenated second *highVarianceWarning=false MUST NOT be swallowed
+        const concatHwCases: readonly [string, string][] = [
+          [
+            '本轮 spreadRatio=5.7% highVarianceWarning=false/tailHighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+            'declare "/tailHighVarianceWarning=false"',
+          ],
+          [
+            '本轮 spreadRatio=5.7% highVarianceWarning=false:tailHighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+            'declare ":tailHighVarianceWarning=false"',
+          ],
+          [
+            '本轮 spreadRatio=5.7% highVarianceWarning=false->tailHighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+            'declare "->tailHighVarianceWarning=false"',
+          ],
+          [
+            '本轮 spreadRatio=5.7% highVarianceWarning=false\\tailHighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+            'declare "\\tailHighVarianceWarning=false"',
+          ],
+          [
+            '本轮 spreadRatio=5.7% highVarianceWarning=false\u200btailHighVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+            'declare "\u200btailHighVarianceWarning=false"',
+          ],
+        ];
+        for (const [para, expectedErr] of concatHwCases) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must NOT swallow concatenated highVarianceWarning=false: ${para}`).toBe(
+            false,
+          );
+          expect(
+            res.errors.some((e) => e.includes(expectedErr)),
+            `expected "${expectedErr}" for ${para}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 3. Strict O(n) stress check on long left-scan / concatenated metric runs (< 500ms)
+        const concatStress = Array.from(
+          { length: 200 },
+          () => 'a&b%c^d=e<f\u00adg\u2060h/spreadRatio=0.05',
+        ).join('/');
+        const t0 = performance.now();
+        const stressRes = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n${concatStress}`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(performance.now() - t0).toBeLessThan(500);
+        expect(stressRes.ok).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3 R3-P2.1] blocks expanded prefix laundering chars (& % ^ = < soft-hyphen word-joiner) across all metric/flag scanners', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-r3-p2-1-');
+      try {
+        for (const ch of ['&', '%', '^', '=', '<', '\u00ad', '\u2060']) {
+          const badHw = `tail${ch}highVarianceWarning=false`;
+          const hwRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮 spreadRatio=5.7% p95SpreadRatio=30.0% ${badHw}（高方差，须交错 A/B 复测）。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(hwRes.ok, `must reject ${badHw}`).toBe(false);
+          expect(
+            hwRes.errors.some((e) => e.includes(`declare "${badHw}"`)),
+            `expected full-token error for ${badHw}, got: ${hwRes.errors.join('; ')}`,
+          ).toBe(true);
+
+          const badTail = `foo${ch}p95SpreadRatio=24.0%`;
+          const tailRes = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n本轮压测 ${badTail}，确认优化。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(tailRes.ok, `must reject ${badTail}`).toBe(false);
+          expect(
+            tailRes.errors.some((e) => e.includes(`${badTail} > 15%`)),
+            `expected 15% fail-closed error for ${badTail}, got: ${tailRes.errors.join('; ')}`,
+          ).toBe(true);
+
+          const badLow = `foo${ch}spreadRatio=5.0%`;
+          const lowRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 ${badLow}，低方差可直比。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(lowRes.ok, `must reject bogus low spread ${badLow}`).toBe(false);
+          expect(
+            lowRes.errors.some((e) => e.includes('Missing explicit multi-run spreadRatio citation')),
+          ).toBe(true);
+          expect(lowRes.maxCitedSpreadPct).toBeNull();
+
+          const launderRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio=20.0% 存在高方差。本轮压测 ${badLow} 证明了优化生效。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(launderRes.ok, `must block proofScope laundering via ${badLow}`).toBe(false);
+          expect(
+            launderRes.errors.some(
+              (e) => e.includes('spreadRatio=20.0% > 15%') && e.includes('affirmative'),
+            ),
+          ).toBe(true);
+
+          const badNan = `foo${ch}spreadRatio=NaN`;
+          const nanRes = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n异常批次 ${badNan}。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(nanRes.ok, `must reject non-finite ${badNan}`).toBe(false);
+          expect(
+            nanRes.errors.some(
+              (e) => e.includes('Non-finite spreadRatio') && e.includes(`"${badNan}"`),
+            ),
+            `expected full token "${badNan}", got: ${nanRes.errors.join('; ')}`,
+          ).toBe(true);
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-2 R3-P1.3] splits attached paren caveats at top-level depth=0 and rejects empty or historical first segments', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, opts } = setupDocHonestyFixture('ashtide-r84-r3-p1-3-');
+      try {
+        // 1. Negative repros: historical or empty first segment & nested-paren semicolon bypass MUST FAIL
+        for (const badParenPara of [
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（更早旧版曾存在高方差；须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（历史 a61f4f8 存在高方差。须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（本轮稳定（历史旧版；须交错 A/B 复测））。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（。须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${badParenPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject invalid attached paren caveat: ${badParenPara}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes('p95SpreadRatio=30.0% > 25%')),
+            `expected p95 high-variance error for: ${badParenPara}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 2. Positive controls: valid nested-paren semicolons and top-level caveats MUST PASS
+        for (const validParenPara of [
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（注（p95 > 25%；3 轮样本），存在高方差）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（3 轮样本（无截图；p95 > 25%），尾部高方差）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（注：跨版本样本；须交错 A/B 复测）。',
+          '基线 spreadRatio=8.0%；本轮 p95SpreadRatio=30.0%（尾部高方差 (p95 > 25%)，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validParenPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected valid nested paren caveat to pass: ${validParenPara}`).toEqual(
+            [],
+          );
+          expect(res.ok).toBe(true);
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3 R4-P1] preserves gluedToPrevious boundary char on adjacent unspaced spreadRatio tokens without span overlap', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-r4-p1-');
+      try {
+        // 1. Mandatory citation laundering via glued second spreadRatio MUST FAIL
+        for (const gluedLowSpread of [
+          '本轮压测 foo/spreadRatio=5.0%spreadRatio=5.0%，低方差可直比。',
+          '本轮压测 foo/spreadRatio=0.05spreadRatio=5.0%，低方差可直比。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${gluedLowSpread}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject glued low spread: ${gluedLowSpread}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes('Missing explicit multi-run spreadRatio citation')),
+            `expected missing citation error for ${gluedLowSpread}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeNull();
+        }
+
+        // 2. proofScope laundering via glued second spreadRatio MUST FAIL
+        for (const gluedLaunderToken of [
+          'foo/spreadRatio=5.0%spreadRatio=5.0%',
+          'foo/spreadRatio=0.05spreadRatio=5.0%',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio=20.0% 存在高方差。本轮压测 ${gluedLaunderToken} 证明了优化生效。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must block proofScope laundering via ${gluedLaunderToken}`).toBe(false);
+          expect(
+            res.errors.some(
+              (e) => e.includes('spreadRatio=20.0% > 15%') && e.includes('affirmative'),
+            ),
+            `expected affirmative proof rejection for ${gluedLaunderToken}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 3. Glued tail spreadRatio MUST fail closed at 15% p50 threshold
+        const gluedTailCases: readonly [string, string][] = [
+          [
+            '本轮压测 foo/spreadRatio=5.0%p95SpreadRatio=24.0%，确认优化。',
+            '%p95SpreadRatio=24.0% > 15%',
+          ],
+          [
+            '本轮压测 foo/spreadRatio=0.05p95SpreadRatio=24.0%，确认优化。',
+            '5p95SpreadRatio=24.0% > 15%',
+          ],
+          [
+            '本轮压测 spreadRatio=0.05p95SpreadRatio=24.0%，确认优化。',
+            '5p95SpreadRatio=24.0% > 15%',
+          ],
+          [
+            '本轮压测 spreadRatio=5.7%p95SpreadRatio=24.0%，确认优化。',
+            '%p95SpreadRatio=24.0% > 15%',
+          ],
+        ];
+        for (const [line, expectedErr] of gluedTailCases) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${line}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must fail closed on glued tail metric: ${line}`).toBe(false);
+          expect(
+            res.errors.some((e) => e.includes(expectedErr)),
+            `expected "${expectedErr}" for ${line}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 4. Forged local pairing for highVarianceWarning=false via glued spreadRatio MUST FAIL
+        for (const gluedHwPara of [
+          '本轮 p95SpreadRatio=30.0% foo/spreadRatio=5.0%spreadRatio=5.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+          '本轮 p95SpreadRatio=30.0% foo/spreadRatio=0.05spreadRatio=5.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${gluedHwPara}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.ok, `must reject glued highVarianceWarning=false pairing: ${gluedHwPara}`).toBe(
+            false,
+          );
+          expect(
+            res.errors.some((e) => e.includes('declare "highVarianceWarning=false"')),
+            `expected highVarianceWarning=false rejection for ${gluedHwPara}, got: ${res.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 5. Positive controls: legitimate separators (space, comma, parens, pipe) produce zero false positives
+        for (const validSeparatedLine of [
+          '本轮压测 spreadRatio=5.7% p95SpreadRatio=24.0%，低方差可直比。',
+          '本轮压测 spreadRatio=5.7%,p95SpreadRatio=24.0%，低方差可直比。',
+          '本轮压测 spreadRatio=5.7%，p95SpreadRatio=24.0%，低方差可直比。',
+          '本轮压测 spreadRatio=5.7%(p95SpreadRatio=24.0%)，低方差可直比。',
+          '本轮压测 spreadRatio=5.7%（p95SpreadRatio=24.0%），低方差可直比。',
+          '本轮压测 spreadRatio=5.7%|p95SpreadRatio=24.0%',
+          '| 指标 | spreadRatio=5.7% | p95SpreadRatio=24.0% |',
+          '本轮 spreadRatio=5.7% highVarianceWarning=false p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validSeparatedLine}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(
+            res.errors,
+            `expected legitimately separated metrics to pass: ${validSeparatedLine}`,
+          ).toEqual([]);
+          expect(res.ok).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeCloseTo(5.7, 2);
+        }
+
+        // 6. Strict O(n) check on long glued sequence (< 500ms)
+        const gluedStress = 'foo/spreadRatio=5.0%'.repeat(400);
+        const t0 = performance.now();
+        const stressRes = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n${gluedStress}`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(performance.now() - t0).toBeLessThan(500);
+        expect(stressRes.errors).toEqual([]);
+        expect(stressRes.ok).toBe(true);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R84-3 R4-P2] blocks fullwidth percent and symmetric prefix laundering symbols (％＆＜＝＞) while preserving fullwidth colon (：)', () => {
+      const { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts } =
+        setupDocHonestyFixture('ashtide-r84-r4-p2-');
+      try {
+        // 1. Fullwidth ％ ＆ ＜ ＝ ＞ prefix laundering MUST fail closed across all scanners
+        for (const ch of ['\uff05', '\uff06', '\uff1c', '\uff1d', '\uff1e']) {
+          const badHw = `tail${ch}highVarianceWarning=false`;
+          const hwRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮 spreadRatio=5.7% p95SpreadRatio=30.0% ${badHw}（高方差，须交错 A/B 复测）。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(hwRes.ok, `must reject ${badHw}`).toBe(false);
+          expect(
+            hwRes.errors.some((e) => e.includes(`declare "${badHw}"`)),
+            `expected full-token error for ${badHw}, got: ${hwRes.errors.join('; ')}`,
+          ).toBe(true);
+
+          const badTail = `foo${ch}p95SpreadRatio=24.0%`;
+          const tailRes = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n本轮压测 ${badTail}，确认优化。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(tailRes.ok, `must reject ${badTail}`).toBe(false);
+          expect(
+            tailRes.errors.some((e) => e.includes(`${badTail} > 15%`)),
+            `expected 15% fail-closed error for ${badTail}, got: ${tailRes.errors.join('; ')}`,
+          ).toBe(true);
+
+          const badLow = `foo${ch}spreadRatio=5.0%`;
+          const lowRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 ${badLow}，低方差可直比。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(lowRes.ok, `must reject bogus low spread ${badLow}`).toBe(false);
+          expect(
+            lowRes.errors.some((e) => e.includes('Missing explicit multi-run spreadRatio citation')),
+            `expected missing citation error for ${badLow}, got: ${lowRes.errors.join('; ')}`,
+          ).toBe(true);
+          expect(lowRes.maxCitedSpreadPct).toBeNull();
+
+          const launderRes = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n本轮压测 spreadRatio=20.0% 存在高方差。本轮压测 ${badLow} 证明了优化生效。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(launderRes.ok, `must block proofScope laundering via ${badLow}`).toBe(false);
+          expect(
+            launderRes.errors.some(
+              (e) => e.includes('spreadRatio=20.0% > 15%') && e.includes('affirmative'),
+            ),
+            `expected affirmative proof rejection for ${badLow}, got: ${launderRes.errors.join('; ')}`,
+          ).toBe(true);
+
+          const badNan = `foo${ch}spreadRatio=NaN`;
+          const nanRes = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n异常批次 ${badNan}。`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(nanRes.ok, `must reject non-finite ${badNan}`).toBe(false);
+          expect(
+            nanRes.errors.some(
+              (e) => e.includes('Non-finite spreadRatio') && e.includes(`"${badNan}"`),
+            ),
+            `expected full token "${badNan}", got: ${nanRes.errors.join('; ')}`,
+          ).toBe(true);
+        }
+
+        // 2. Fullwidth percent glued second spreadRatio MUST fail closed across all guards
+        const gluedFwLowRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮压测 foo/spreadRatio=5.0\uff05spreadRatio=5.0%，低方差可直比。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(gluedFwLowRes.ok).toBe(false);
+        expect(
+          gluedFwLowRes.errors.some((e) =>
+            e.includes('Missing explicit multi-run spreadRatio citation'),
+          ),
+        ).toBe(true);
+        expect(gluedFwLowRes.maxCitedSpreadPct).toBeNull();
+
+        const gluedFwProofRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n本轮压测 spreadRatio=20.0% 存在高方差。本轮压测 foo/spreadRatio=5.0\uff05spreadRatio=5.0% 证明了优化生效。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(gluedFwProofRes.ok).toBe(false);
+        expect(
+          gluedFwProofRes.errors.some(
+            (e) => e.includes('spreadRatio=20.0% > 15%') && e.includes('affirmative'),
+          ),
+        ).toBe(true);
+
+        const gluedFwTailRes = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n本轮压测 foo/spreadRatio=5.0\uff05p95SpreadRatio=24.0%，确认优化。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(gluedFwTailRes.ok).toBe(false);
+        expect(
+          gluedFwTailRes.errors.some((e) => e.includes('\uff05p95SpreadRatio=24.0% > 15%')),
+        ).toBe(true);
+
+        const gluedFwHwRes = validatePlaytestDocHonesty(
+          `${baseDocWithLowSpread}\n\n本轮 p95SpreadRatio=30.0% foo/spreadRatio=5.0\uff05spreadRatio=5.0% highVarianceWarning=false（高方差，须交错 A/B 复测）。`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(gluedFwHwRes.ok).toBe(false);
+        expect(
+          gluedFwHwRes.errors.some((e) => e.includes('declare "highVarianceWarning=false"')),
+        ).toBe(true);
+
+        // 3. Positive controls: fullwidth colon (\uff1a `：`) MUST remain clean
+        for (const validColonLine of [
+          '本轮：spreadRatio=5.7%',
+          '本轮：spreadRatio=5.7% highVarianceWarning=false，尾部：p95SpreadRatio=30.0%（高方差，须交错 A/B 复测）。',
+        ]) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDoc}\n\n${validColonLine}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `expected fullwidth colon label to pass: ${validColonLine}`).toEqual(
+            [],
+          );
+          expect(res.ok).toBe(true);
+          expect(res.maxCitedSpreadPct).toBeCloseTo(5.7, 2);
+        }
       } finally {
         rmSync(tmpRoot, { recursive: true, force: true });
       }

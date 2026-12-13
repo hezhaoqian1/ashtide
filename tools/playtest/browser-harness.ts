@@ -79,6 +79,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const aegis = EXPANSION_CARD_BY_ID['survival-aegis-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'aegis_shield_discharge',
   );
+  const bulwarkSlam = EXPANSION_CARD_BY_ID['survival-kinetic-bulwark-slam']?.ruleHook.effects.find(
+    (e) => e.kind === 'kinetic_bulwark_slam',
+  );
   const cryo = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']?.ruleHook.effects.find(
     (e) => e.kind === 'cryo_inversion_redline',
   );
@@ -152,6 +155,24 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       ].map((card) => [card.id, card] as const),
     ).values(),
   );
+  const bulwarkActiveVentBarrierCost =
+    bulwarkSlam?.kind === 'kinetic_bulwark_slam' &&
+    typeof bulwarkSlam.activeVentBarrierCost === 'number' &&
+    Number.isFinite(bulwarkSlam.activeVentBarrierCost) &&
+    bulwarkSlam.activeVentBarrierCost > 0
+      ? bulwarkSlam.activeVentBarrierCost
+      : 10;
+  const bulwarkActiveVentMinBarrierRaw =
+    bulwarkSlam?.kind === 'kinetic_bulwark_slam' &&
+    typeof bulwarkSlam.activeVentMinBarrier === 'number' &&
+    Number.isFinite(bulwarkSlam.activeVentMinBarrier) &&
+    bulwarkSlam.activeVentMinBarrier > 0
+      ? bulwarkSlam.activeVentMinBarrier
+      : 10;
+  const bulwarkActiveVentMinBarrier = Math.max(
+    bulwarkActiveVentBarrierCost,
+    bulwarkActiveVentMinBarrierRaw,
+  );
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -213,6 +234,29 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
     aegisMinMaxBarrier:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.minMaxBarrier : 36,
+    bulwarkActiveVentHoldSec:
+      bulwarkSlam?.kind === 'kinetic_bulwark_slam' &&
+      typeof bulwarkSlam.activeVentHoldSec === 'number' &&
+      Number.isFinite(bulwarkSlam.activeVentHoldSec) &&
+      bulwarkSlam.activeVentHoldSec > 0
+        ? bulwarkSlam.activeVentHoldSec
+        : 0.35,
+    bulwarkActiveVentBarrierCost,
+    bulwarkActiveVentMinBarrier,
+    bulwarkCooldownSec:
+      bulwarkSlam?.kind === 'kinetic_bulwark_slam' &&
+      typeof bulwarkSlam.cooldownSec === 'number' &&
+      Number.isFinite(bulwarkSlam.cooldownSec) &&
+      bulwarkSlam.cooldownSec > 0
+        ? bulwarkSlam.cooldownSec
+        : 2.8,
+    bulwarkSlamRadiusRoadUnits:
+      bulwarkSlam?.kind === 'kinetic_bulwark_slam' &&
+      typeof bulwarkSlam.slamRadiusRoadUnits === 'number' &&
+      Number.isFinite(bulwarkSlam.slamRadiusRoadUnits) &&
+      bulwarkSlam.slamRadiusRoadUnits > 0
+        ? bulwarkSlam.slamRadiusRoadUnits
+        : 225,
     cryoLowRedlineMinRatio:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMinRatio : 0.1,
     cryoLowRedlineMaxRatio:
@@ -1435,6 +1479,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.pendingAimHitY = -1;
     botController.lastAimHitX = -1;
     botController.lastAimHitY = -1;
+    botController.bulwarkSlamCycleActive = false;
+    botController.bulwarkSlamHoldStartTick = -1000;
+    botController.bulwarkSlamCooldownUntilTick = -1000;
+    botController.bulwarkReactiveAbsorbedAccum = 0;
+    botController.prevBulwarkHadSemicircleTarget = false;
     aimTouchStartSimTick = -1;
     aimTouchStartRenderedFrame = -1;
     if (IS_MOBILE) {

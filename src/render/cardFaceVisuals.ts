@@ -8964,7 +8964,7 @@ export function drawVolatileAshfallShellCue(
   const pulse01 =
     opts.reducedMotion === true
       ? 0
-      : 0.5 + 0.5 * Math.sin((opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * 1.45 * TWO_PI);
+      : 0.5 + 0.5 * Math.sin(sanitizePhaseTimeSec(opts.timeSec) * 1.45 * TWO_PI);
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
 
   // Monotonic crimson volatile-shell palette (Flash-OFF rawL < 0.55; CR >= 4.4:1 over Pass-0)
@@ -9692,7 +9692,7 @@ export function drawKilnDraftWindOverlay(
   const visFade = rem >= 0.15 ? 1 : 1 - (1 - rem / 0.15) * (1 - rem / 0.15);
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const rm = opts.reducedMotion === true;
-  const timeSec = rm ? 0 : (opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0);
+  const timeSec = rm ? 0 : sanitizePhaseTimeSec(opts.timeSec);
   const pulse01 = rm ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.4 * TWO_PI);
   const scroll01 = rm ? 0 : ((timeSec * 0.85) % 1 + 1) % 1;
   const onsetBoost =
@@ -10071,7 +10071,7 @@ export function drawElectricFilament(
   const visFade = rem >= 0.2 ? 1 : 1 - (1 - rem * 5) * (1 - rem * 5);
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const rm = opts.reducedMotion === true;
-  const timeSec = rm ? 0 : (opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0);
+  const timeSec = rm ? 0 : sanitizePhaseTimeSec(opts.timeSec);
   const pulse01 = rm ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.65 * TWO_PI);
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 47;
@@ -10243,7 +10243,7 @@ export function drawSlagPlateBarrierCue(
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const rm = opts.reducedMotion === true;
-  const timeSec = rm ? 0 : (opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0);
+  const timeSec = rm ? 0 : sanitizePhaseTimeSec(opts.timeSec);
   const pulse01 = rm ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.25 * TWO_PI);
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
 

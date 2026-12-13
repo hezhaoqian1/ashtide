@@ -136,6 +136,10 @@ const CRIT_SLASH_DURATION_MS = 130;
 const EMPTY_PENDING_SLASHES: readonly PendingImpactSlash[] = [];
 const MAX_DAMAGE_COORD_PX = 1_000_000;
 
+function isSafeDamageCoord(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_DAMAGE_COORD_PX;
+}
+
 function clampDamageCoord(v: number): number {
   return v > MAX_DAMAGE_COORD_PX
     ? MAX_DAMAGE_COORD_PX
@@ -1594,12 +1598,12 @@ export class DamageNumberPool {
    * Like `roadBounds`, corridor exclusion persists across `clear()` until `clearCorridorExclusion()`.
    */
   setCorridorExclusion(minX: number, maxX: number, maxY?: number): void {
-    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || minX >= maxX) {
+    if (!isSafeDamageCoord(minX) || !isSafeDamageCoord(maxX) || minX >= maxX) {
       this.clearCorridorExclusion();
       return;
     }
     const nextMaxY =
-      maxY !== undefined && Number.isFinite(maxY) ? maxY : Number.POSITIVE_INFINITY;
+      maxY !== undefined && isSafeDamageCoord(maxY) ? maxY : Number.POSITIVE_INFINITY;
     if (
       this.corridorActive &&
       this.corridorMinX === minX &&
@@ -1658,7 +1662,7 @@ export class DamageNumberPool {
     radius: number,
     extents?: BossSilhouetteExtents,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius) || radius <= 0) {
+    if (!isSafeDamageCoord(x) || !isSafeDamageCoord(y) || !isSafeDamageCoord(radius) || radius <= 0) {
       this.clearBossSilhouetteExclusion();
       return;
     }
@@ -1666,13 +1670,13 @@ export class DamageNumberPool {
     const rawTopExt = extents?.topExtent;
     const rawBotExt = extents?.bottomExtent;
     const nextHalfX =
-      rawHalfW !== undefined && Number.isFinite(rawHalfW) && rawHalfW > 0
+      rawHalfW !== undefined && isSafeDamageCoord(rawHalfW) && rawHalfW > 0
         ? rawHalfW
         : radius * BOSS_CROWN_WIDTH_RATIO;
     const nextTopExtent =
-      rawTopExt !== undefined && Number.isFinite(rawTopExt) && rawTopExt > 0 ? rawTopExt : radius;
+      rawTopExt !== undefined && isSafeDamageCoord(rawTopExt) && rawTopExt > 0 ? rawTopExt : radius;
     const nextBottomExtent =
-      rawBotExt !== undefined && Number.isFinite(rawBotExt) && rawBotExt > 0
+      rawBotExt !== undefined && isSafeDamageCoord(rawBotExt) && rawBotExt > 0
         ? rawBotExt
         : radius * BOSS_SILHOUETTE_BOTTOM_RATIO;
     if (
@@ -1864,10 +1868,10 @@ export class DamageNumberPool {
         const minY = rectsFlat[base + 2]!;
         const maxY = rectsFlat[base + 3]!;
         if (
-          !Number.isFinite(minX) ||
-          !Number.isFinite(maxX) ||
-          !Number.isFinite(minY) ||
-          !Number.isFinite(maxY) ||
+          !isSafeDamageCoord(minX) ||
+          !isSafeDamageCoord(maxX) ||
+          !isSafeDamageCoord(minY) ||
+          !isSafeDamageCoord(maxY) ||
           maxX <= minX ||
           maxY <= minY
         ) {
@@ -5756,7 +5760,7 @@ export class DamageNumberPool {
       const isPending = slot.revealDelayMs > 0;
       const shouldFollow = isPending || slot.ageMs < ENTITY_FOLLOW_MS;
       const pos = lookup(slot.targetId);
-      if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+      if (!pos || !isSafeDamageCoord(pos.x) || !isSafeDamageCoord(pos.y)) {
         continue;
       }
       const prevTopClear = slot.entityTopClearancePx;
