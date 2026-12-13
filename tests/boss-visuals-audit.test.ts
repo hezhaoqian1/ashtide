@@ -21521,14 +21521,26 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(sGl.worldGfx.strokePathCount).toBe(0);
 
         const rbArcIdx = sGl.worldGfx.ops.findIndex(
-          (o) => o.op === 'tri' && o.color === 0xd99226 && Math.abs(o.alpha - 0.78) < 1e-4,
+          (o) =>
+            o.op === 'tri' &&
+            o.color === 0xd99226 &&
+            Math.abs(o.alpha - 0.78) < 1e-4 &&
+            Math.max(o.y!, o.y1!, o.y2!) < 805,
         );
         expect(rbArcIdx, `barrage tLeft=${ticksLeft}: progress arc found`).toBeGreaterThanOrEqual(36);
+        // [Commit #89R69A R2 / R69 #3] Strict 2-Pass: Pass-0 r+10 arc dark backing (36 tris 0x0d1015) precedes
+        // Pass-1 beam dark backings (6 tris 0x0b0e14) & Pass-2 crossbar dark backings (>=12 tris 0x0d1015),
+        // ALL strictly before Pass-3 beams, Pass-4 crossbars, & Pass-4b bright r+10 progress arc at rbArcIdx.
+        const firstBeamBackIdx = sGl.worldGfx.ops.findIndex(
+          (o) => o.op === 'tri' && o.color === 0x0b0e14 && Math.max(o.y!, o.y1!, o.y2!) >= 815,
+        );
+        expect(firstBeamBackIdx, `barrage tLeft=${ticksLeft}: Pass-1 beam backing follows Pass-0 36 arc dark tris`).toBeGreaterThanOrEqual(36);
+        expect(firstBeamBackIdx, `barrage tLeft=${ticksLeft}: Pass-1 beam backing precedes Pass-4b bright arc`).toBeLessThan(rbArcIdx);
         expect(
           sGl.worldGfx.ops
-            .slice(rbArcIdx - 36, rbArcIdx)
+            .slice(firstBeamBackIdx - 36, firstBeamBackIdx)
             .every((o) => o.op === 'tri' && o.color === BOSS_RING_BACKING_COLOR && o.alpha >= 0.85 - 1e-4),
-          `barrage tLeft=${ticksLeft}: progress arc preceded by 36 dark 0x0d1015 backing tris`,
+          `barrage tLeft=${ticksLeft}: Pass-0 r+10 progress arc emits 36 dark 0x0d1015 backing tris before Pass-1 beams`,
         ).toBe(true);
 
         // Sightline beam backings (0x0b0e14): alpha raised to >= 0.85 even at t=0 (was 0.374!)
@@ -21543,10 +21555,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         const beamAlpha = Math.min(0.82, Math.max(0.68, 0.68 + teleProgress * 0.12));
         assertBackedWcag(`barrage beam OFF tLeft=${ticksLeft}`, 0xd99226, beamAlpha, 0x0b0e14, beamBackOps[0]!.alpha);
 
-        // Lock-on crossbar backings (0x0d1015 near y=820, 3 bolts * 2 legs * 2 tris = 12 tris, strictly clipped <= 820)
+        // Lock-on crossbar backings (0x0d1015 near y=820, strictly BEFORE Pass-3a bright arc) & foregrounds (strictly AFTER)
         const crossBackIndices: number[] = [];
         const crossFgIndices: number[] = [];
-        for (let i = rbArcIdx + 36; i < sGl.worldGfx.ops.length; i += 1) {
+        for (let i = firstBeamBackIdx; i < sGl.worldGfx.ops.length; i += 1) {
           const o = sGl.worldGfx.ops[i]!;
           if (o.op !== 'tri') continue;
           const minY = Math.min(o.y!, o.y1!, o.y2!);
@@ -21563,6 +21575,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         // Each horizontal crossbar backing clips cleanly at y=820 (pentagon -> 3 tris + 2 vertical tris = 5 tris/bolt -> 15 tris total)
         expect(crossBackIndices.length, `barrage tLeft=${ticksLeft}: >=12 clipped crossbar dark backing tris`).toBeGreaterThanOrEqual(12);
         expect(crossFgIndices.length, `barrage tLeft=${ticksLeft}: 12 crossbar fg tris`).toBe(12);
+        expect(Math.max(...crossBackIndices)).toBeLessThan(rbArcIdx);
         expect(Math.max(...crossBackIndices)).toBeLessThan(Math.min(...crossFgIndices));
         assertBackedWcag(
           `barrage crossbar OFF tLeft=${ticksLeft}`,

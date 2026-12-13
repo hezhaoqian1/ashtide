@@ -27187,10 +27187,19 @@ export class AshtideScene extends Phaser.Scene {
                 (preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
                 (preStep?.telegraphKind == null && bossPhaseDef?.pressure?.kind === 'lunge_surge') ||
                 (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
-              const shieldBackfired =
+              const rawBackfireShield =
                 typeof ev.backfireShieldDamage === 'number' &&
                 Number.isFinite(ev.backfireShieldDamage) &&
-                ev.backfireShieldDamage > 0;
+                ev.backfireShieldDamage > 0
+                  ? ev.backfireShieldDamage
+                  : 0;
+              const rawBackfireHp =
+                typeof ev.backfireHpDamage === 'number' &&
+                Number.isFinite(ev.backfireHpDamage) &&
+                ev.backfireHpDamage > 0
+                  ? ev.backfireHpDamage
+                  : 0;
+              const shieldBackfired = rawBackfireShield > 0;
               const hasThermalLungeVentDef =
                 (bossPhaseDef?.chargeInterrupt?.counterplayTurretHeatCool ?? 0) > 0 ||
                 (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
@@ -27409,6 +27418,56 @@ export class AshtideScene extends Phaser.Scene {
                     chargeIntActiveCombat,
                   );
                   chargeIntActiveCombat += this.lastSpawnCombatDelta;
+                }
+              }
+              const totalChargeBackfireDmg = Math.round(rawBackfireShield + rawBackfireHp);
+              if (totalChargeBackfireDmg >= 1) {
+                if (
+                  livingBoss !== null &&
+                  livingBoss.hp > 0 &&
+                  !killedEntities.has(ev.targetId)
+                ) {
+                  this.hitFlashController.trigger(
+                    this.getEntityIdKey(ev.targetId),
+                    livingBoss.hardness ?? 0.35,
+                    false,
+                  );
+                  if (rawBackfireHp > 0) {
+                    const trail = this.hpTrailMap.get(ev.targetId);
+                    if (trail !== undefined) {
+                      trail.holdMs = HP_TRAIL_HOLD_MS;
+                      if (
+                        this.freshHpTrailIdsScratch.has(ev.targetId) &&
+                        livingBoss.maxHp > 0
+                      ) {
+                        trail.ratio = clamp(
+                          trail.ratio + rawBackfireHp / livingBoss.maxHp,
+                          0,
+                          1,
+                        );
+                      }
+                    } else if (livingBoss.maxHp > 0) {
+                      const preRatio = clamp(
+                        (livingBoss.hp + rawBackfireHp) / livingBoss.maxHp,
+                        0,
+                        1,
+                      );
+                      this.hpTrailMap.set(
+                        ev.targetId,
+                        this.acquireHpTrailEntry(preRatio, HP_TRAIL_HOLD_MS),
+                      );
+                      this.freshHpTrailIdsScratch.add(ev.targetId);
+                    }
+                  }
+                }
+                if (!hasRunEnd && !hasRunEndInBatch && this.sim.phase === 'combat') {
+                  this.spawnBossBackfireDamageNumber(
+                    ev.targetId,
+                    livingBoss?.x ?? ev.x,
+                    livingBoss?.y ?? ev.y,
+                    livingBoss?.radius ?? preStep?.radius ?? 46,
+                    totalChargeBackfireDmg,
+                  );
                 }
               }
               if (lungeThermalVent) {
@@ -45226,20 +45285,28 @@ export class AshtideScene extends Phaser.Scene {
           const barrageArcEnd = wallClipTeleArc
             ? Math.PI + Math.PI * Math.max(0.05, teleProgress)
             : -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, teleProgress);
-          drawBackedBossArcFast(
-            g,
-            cx,
-            cy,
-            r + 10,
-            barrageArcStart,
-            barrageArcEnd,
-            18,
-            3.2,
-            barrageColor,
+          const barrageArcR = r + 10;
+          const barrageArcBackAlpha = computeBossRingBackingAlpha(
             arcAlpha,
-            bossHudClip,
             BOSS_HIGH_CONTRAST_BACKING_ALPHA,
           );
+          // [Commit #89R69A / R69 #3] Pass-0 r + 10 progress arc 0x0d1015 dark backing emitted BEFORE Pass-1/2 sightline & crossbar dark backings
+          if (barrageArcBackAlpha > 0) {
+            const arcPadRad = (barrageArcEnd >= barrageArcStart ? 1 : -1) * (1.1 / barrageArcR);
+            drawPolyArcFast(
+              g,
+              cx,
+              cy,
+              barrageArcR,
+              barrageArcStart - arcPadRad,
+              barrageArcEnd + arcPadRad,
+              18,
+              3.2 + BOSS_RING_BACKING_EXTRA_W,
+              BOSS_RING_BACKING_COLOR,
+              barrageArcBackAlpha,
+              bossHudClip,
+            );
+          }
           const roadMinX = this.sim.world.roadLeft + 18;
           const roadMaxX = this.sim.world.roadRight - 18;
           const beamSteadyAlpha = clamp(0.68 + teleProgress * 0.12, 0.68, 0.82);
@@ -45363,6 +45430,22 @@ export class AshtideScene extends Phaser.Scene {
               bossHudClip,
             );
           }
+
+          // [Commit #89R69A R2 / R69 #3] Pass-4b luminous r + 10 foreground progress arc emitted strictly AFTER Pass-4 crossbars
+          // (keeps barrageBatch unbroken across Pass-1..4 <= 4 fillStyle switches & strict 2-Pass dark < bright ordering)
+          drawPolyArcFast(
+            g,
+            cx,
+            cy,
+            barrageArcR,
+            barrageArcStart,
+            barrageArcEnd,
+            18,
+            3.2,
+            barrageColor,
+            arcAlpha,
+            bossHudClip,
+          );
 
           // [Commit #73 + Commit #80A / R39-F3 #1] Defer T20 Ashencrown P2 Barrage Core-Exposed cue until AFTER Boss 0xfffdf7 hit-flash overlay
           if (isBossBarrageCoreExposed(asher)) {

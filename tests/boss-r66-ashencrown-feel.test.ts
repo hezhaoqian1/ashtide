@@ -1212,10 +1212,12 @@ describe('Commit #89M4 — Fix #2: T20 Ashencrown P2/P3 Escort-Kill Backlash Pay
     ]);
     expect(s.sweepCalloutBossKind).toBe('interrupt');
     expect(s.sweepCalloutLabel.text).not.toBe('卫队反噬!');
-    // R2 P1-3: net escort backlash subtracts charge_interrupt's 216 backfireShieldDamage (520 - 216 = 304)
+    // R2 P1-3 + R69 #2: charge_interrupt emits its own 216 backfire popup AND net escort backlash subtracts 216 (520 - 216 = 304, never 520!)
     const priPopups = s.damageNumberPool.getActiveView().filter((p) => p.targetId === String(bossPri.id));
-    expect(priPopups.length, 'emits 1 net escort backlash popup').toBe(1);
-    expect(priPopups[0]!.damage, 'net backlash popup is 520 - 216 = 304').toBe(304);
+    expect(
+      priPopups.map((p) => p.damage),
+      'emits [216 charge_interrupt, 304 net escort backlash] with zero double-counting',
+    ).toEqual([216, 304]);
 
     // R2 P1-3: when total shield drop equals charge_interrupt's backfireShieldDamage (0 actual escort backlash),
     // zero false backlash ring/popup and zero duplicate playShieldBlockClang
@@ -1265,10 +1267,14 @@ describe('Commit #89M4 — Fix #2: T20 Ashencrown P2/P3 Escort-Kill Backlash Pay
         counterplayBreak: true,
       } as SimEvent,
     ]);
+    // R2 P1-3 + R69 #2: charge_interrupt emits its own [216] popup while 0 net escort backlash emits ZERO duplicate backlash popup
     expect(
-      s.damageNumberPool.getActiveView().filter((p) => p.targetId === String(bossZeroNet.id)).length,
-      'zero net escort backlash emits 0 backlash popups',
-    ).toBe(0);
+      s.damageNumberPool
+        .getActiveView()
+        .filter((p) => p.targetId === String(bossZeroNet.id))
+        .map((p) => p.damage),
+      'only charge_interrupt [216] emitted; zero duplicate escort backlash popup',
+    ).toEqual([216]);
     expect(
       zeroNetClangSpy.mock.calls.length,
       'zero duplicate clang from escort backlash when shield drop was 100% charge_interrupt',
