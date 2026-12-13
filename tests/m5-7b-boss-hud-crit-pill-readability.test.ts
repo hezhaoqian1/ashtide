@@ -151,6 +151,10 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
 
     const crit: DamageNumberItem = {
       id: 1,
+      targetId: null,
+      comboIndex: 0,
+      boxWidth: 78,
+      boxHeight: 36,
       text: '999',
       damage: 999,
       tier: 'crit',
