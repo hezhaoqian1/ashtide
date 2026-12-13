@@ -350,7 +350,7 @@ export function drawArmoryPreviewButton(g: GraphicsLike, flashEnabled: boolean, 
     g.fillStyle(0xbae6fd, lerp(0, 0.16, effFlash));
     g.fillRect(b.x + 2, b.y + 2, b.w - 4, 3);
   }
-  g.fillStyle(lerpColorHex(0xf59e0b, 0xfbbf24, effFlash), lerp(0.9, 0.98, effFlash));
+  g.fillStyle(lerpColorHex(0x38bdf8, 0x7dd3fc, effFlash), lerp(0.9, 0.98, effFlash));
   g.fillRect(b.x + 3, b.y + 5, 2.5, b.h - 10);
   drawRectBorderFast(g, b.x, b.y, b.w, b.h, 1.5, c.armoryPreviewBorder, lerp(0.94, 1, effFlash));
 }
