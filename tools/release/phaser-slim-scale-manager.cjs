@@ -1,0 +1,728 @@
+/**
+ * Slim Scale.ScaleManager for Phaser 3.90 (ASHTIDE_PHASER_MODE=slim).
+ *
+ * Ashtide runs with `Phaser.Scale.FIT` + `NO_CENTER` + `autoRound: true` and manages
+ * responsive HiDPI backing resize via `setGameSize`, `getParentBounds`, `refresh`, and
+ * `Phaser.Scale.Events.RESIZE` without Phaser's Fullscreen API, `EXPAND` mode,
+ * `MAX_ZOOM`, `lockOrientation`, `getViewPort`, or `domContainer` CSS transforms.
+ *
+ * Compared to stock Phaser 3.90 `scale/ScaleManager.js` (~21.7 kB unminified), this:
+ * 1. Preserves exact `preBoot`, `boot`, `parseConfig`, `getParent`, `getParentBounds`,
+ *    `setParentSize`, `setGameSize`, `resize`, `setZoom`, `setSnap`, `refresh`,
+ *    `updateOrientation`, `updateScale` (NONE / RESIZE / FIT & aspect modes),
+ *    `updateCenter`, `updateBounds`, `transformX`, `transformY`, `startListeners`,
+ *    `step`, `stopListeners`, idempotent `destroy()`, and all 7 size/orientation getters.
+ * 2. Eliminates dead Fullscreen API handlers, 8 vendor `removeEventListener` calls on
+ *    teardown, `domContainer` layout code, and unused `Clamp`/`SnapFloor`/`Camera` deps.
+ * 3. Fails loudly if pruned Fullscreen / `EXPAND` / `MAX_ZOOM` / `lockOrientation` /
+ *    `getViewPort` APIs are invoked.
+ *
+ * Escape hatch: build with ASHTIDE_PHASER_MODE=full to bundle stock Phaser 3.90 untouched.
+ */
+
+'use strict';
+
+var CONST = require('phaser/src/scale/const/index.js');
+var Class = require('phaser/src/utils/Class.js');
+var EventEmitter = require('phaser/src/events/EventEmitter.js');
+var Events = require('phaser/src/scale/events/index.js');
+var GameEvents = require('phaser/src/core/events/index.js');
+var GetInnerHeight = require('phaser/src/dom/GetInnerHeight.js');
+var GetTarget = require('phaser/src/dom/GetTarget.js');
+var GetScreenOrientation = require('phaser/src/dom/GetScreenOrientation.js');
+var NOOP = require('phaser/src/utils/NOOP.js');
+var Rectangle = require('./phaser-slim-geom-rectangle.cjs');
+var Size = require('phaser/src/structs/Size.js');
+var Vector2 = require('./phaser-slim-vector2.cjs');
+
+function unsupportedSlimScaleManager (methodName)
+{
+    throw new Error(
+        '[Ashtide Phaser Slim] Scale.ScaleManager.' +
+            methodName +
+            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser Fullscreen/EXPAND/MaxZoom/Viewport scale features.'
+    );
+}
+
+var ScaleManager = new Class({
+
+    Extends: EventEmitter,
+
+    initialize:
+
+    function ScaleManager (game)
+    {
+        EventEmitter.call(this);
+
+        this.game = game;
+        this.canvas = undefined;
+        this.canvasBounds = new Rectangle();
+        this.parent = null;
+        this.parentIsWindow = false;
+        this.parentSize = new Size();
+        this.gameSize = new Size();
+        this.baseSize = new Size();
+        this.displaySize = new Size();
+        this.scaleMode = CONST.SCALE_MODE.NONE;
+        this.zoom = 1;
+        this._resetZoom = false;
+        this.displayScale = new Vector2(1, 1);
+        this.autoRound = false;
+        this.autoCenter = CONST.CENTER.NO_CENTER;
+        this.orientation = CONST.ORIENTATION.LANDSCAPE;
+        this.fullscreen = undefined;
+        this.fullscreenTarget = null;
+        this._createdFullscreenTarget = false;
+        this.dirty = false;
+        this.resizeInterval = 500;
+        this._lastCheck = 0;
+        this._checkOrientation = false;
+        this.domlisteners = {
+            orientationChange: NOOP,
+            windowResize: NOOP,
+            fullScreenChange: NOOP,
+            fullScreenError: NOOP
+        };
+    },
+
+    preBoot: function ()
+    {
+        this.parseConfig(this.game.config);
+
+        this.game.events.once(GameEvents.BOOT, this.boot, this);
+    },
+
+    boot: function ()
+    {
+        var game = this.game;
+
+        this.canvas = game.canvas;
+        this.fullscreen = game.device.fullscreen;
+
+        var scaleMode = this.scaleMode;
+
+        if (scaleMode === CONST.SCALE_MODE.EXPAND)
+        {
+            unsupportedSlimScaleManager('EXPAND');
+        }
+
+        if (scaleMode !== CONST.SCALE_MODE.RESIZE)
+        {
+            this.displaySize.setAspectMode(scaleMode);
+        }
+
+        if (scaleMode === CONST.SCALE_MODE.NONE)
+        {
+            this.resize(this.width, this.height);
+        }
+        else
+        {
+            this.getParentBounds();
+
+            if (this.parentSize.width > 0 && this.parentSize.height > 0)
+            {
+                this.displaySize.setParent(this.parentSize);
+            }
+
+            this.refresh();
+        }
+
+        game.events.on(GameEvents.PRE_STEP, this.step, this);
+        game.events.once(GameEvents.READY, this.refresh, this);
+        game.events.once(GameEvents.DESTROY, this.destroy, this);
+
+        this.startListeners();
+    },
+
+    parseConfig: function (config)
+    {
+        this.getParent(config);
+        this.getParentBounds();
+
+        var width = config.width;
+        var height = config.height;
+        var scaleMode = config.scaleMode;
+        var zoom = config.zoom;
+        var autoRound = config.autoRound;
+
+        if (scaleMode === CONST.SCALE_MODE.EXPAND)
+        {
+            unsupportedSlimScaleManager('EXPAND');
+        }
+
+        if (typeof width === 'string')
+        {
+            if (width.slice(-1) !== '%')
+            {
+                width = parseInt(width, 10);
+            }
+            else
+            {
+                var parentWidth = this.parentSize.width || window.innerWidth;
+                width = Math.floor(parentWidth * (parseInt(width, 10) / 100));
+            }
+        }
+
+        if (typeof height === 'string')
+        {
+            if (height.slice(-1) !== '%')
+            {
+                height = parseInt(height, 10);
+            }
+            else
+            {
+                var parentHeight = this.parentSize.height || window.innerHeight;
+                height = Math.floor(parentHeight * (parseInt(height, 10) / 100));
+            }
+        }
+
+        this.scaleMode = scaleMode;
+        this.autoRound = autoRound;
+        this.autoCenter = config.autoCenter;
+        this.resizeInterval = config.resizeInterval;
+
+        if (autoRound)
+        {
+            width = Math.floor(width);
+            height = Math.floor(height);
+        }
+
+        this.gameSize.setSize(width, height);
+
+        if (zoom === CONST.ZOOM.MAX_ZOOM)
+        {
+            unsupportedSlimScaleManager('getMaxZoom');
+        }
+
+        this.zoom = zoom;
+
+        if (zoom !== 1)
+        {
+            this._resetZoom = true;
+        }
+
+        this.baseSize.setSize(width, height);
+
+        if (autoRound)
+        {
+            this.baseSize.width = Math.floor(this.baseSize.width);
+            this.baseSize.height = Math.floor(this.baseSize.height);
+        }
+
+        if (config.minWidth > 0)
+        {
+            this.displaySize.setMin(config.minWidth * zoom, config.minHeight * zoom);
+        }
+
+        if (config.maxWidth > 0)
+        {
+            this.displaySize.setMax(config.maxWidth * zoom, config.maxHeight * zoom);
+        }
+
+        this.displaySize.setSize(width, height);
+
+        if (config.snapWidth > 0 || config.snapHeight > 0)
+        {
+            this.displaySize.setSnap(config.snapWidth, config.snapHeight);
+        }
+
+        this.orientation = GetScreenOrientation(width, height);
+    },
+
+    getParent: function (config)
+    {
+        var parent = config.parent;
+
+        if (parent === null)
+        {
+            return;
+        }
+
+        this.parent = GetTarget(parent);
+        this.parentIsWindow = (this.parent === document.body);
+
+        if (config.expandParent && config.scaleMode !== CONST.SCALE_MODE.NONE)
+        {
+            var DOMRect = this.parent.getBoundingClientRect();
+
+            if (this.parentIsWindow || DOMRect.height === 0)
+            {
+                document.documentElement.style.height = '100%';
+                document.body.style.height = '100%';
+
+                DOMRect = this.parent.getBoundingClientRect();
+
+                if (!this.parentIsWindow && DOMRect.height === 0)
+                {
+                    this.parent.style.overflow = 'hidden';
+                    this.parent.style.width = '100%';
+                    this.parent.style.height = '100%';
+                }
+            }
+        }
+    },
+
+    getParentBounds: function ()
+    {
+        if (!this.parent)
+        {
+            return false;
+        }
+
+        var parentSize = this.parentSize;
+        var DOMRect = this.parent.getBoundingClientRect();
+        var newWidth = DOMRect.width;
+        var newHeight = (this.parentIsWindow && this.game && this.game.device.os.iOS)
+            ? GetInnerHeight(true)
+            : DOMRect.height;
+
+        if (parentSize.width !== newWidth || parentSize.height !== newHeight)
+        {
+            parentSize.setSize(newWidth, newHeight);
+
+            return true;
+        }
+        else if (this.canvas)
+        {
+            var canvasBounds = this.canvasBounds;
+            var canvasRect = this.canvas.getBoundingClientRect();
+
+            if (canvasRect.x !== canvasBounds.x || canvasRect.y !== canvasBounds.y)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    },
+
+    setParentSize: function (width, height)
+    {
+        this.parentSize.setSize(width, height);
+
+        return this.refresh();
+    },
+
+    setGameSize: function (width, height)
+    {
+        var autoRound = this.autoRound;
+
+        if (autoRound)
+        {
+            width = Math.floor(width);
+            height = Math.floor(height);
+        }
+
+        var previousWidth = this.width;
+        var previousHeight = this.height;
+
+        this.gameSize.resize(width, height);
+        this.baseSize.resize(width, height);
+
+        if (autoRound)
+        {
+            this.baseSize.width = Math.floor(this.baseSize.width);
+            this.baseSize.height = Math.floor(this.baseSize.height);
+        }
+
+        this.displaySize.setAspectRatio(width / height);
+
+        this.canvas.width = this.baseSize.width;
+        this.canvas.height = this.baseSize.height;
+
+        return this.refresh(previousWidth, previousHeight);
+    },
+
+    resize: function (width, height)
+    {
+        var zoom = this.zoom;
+        var autoRound = this.autoRound;
+
+        if (autoRound)
+        {
+            width = Math.floor(width);
+            height = Math.floor(height);
+        }
+
+        var previousWidth = this.width;
+        var previousHeight = this.height;
+
+        this.gameSize.resize(width, height);
+        this.baseSize.resize(width, height);
+
+        if (autoRound)
+        {
+            this.baseSize.width = Math.floor(this.baseSize.width);
+            this.baseSize.height = Math.floor(this.baseSize.height);
+        }
+
+        this.displaySize.setSize(width * zoom, height * zoom);
+
+        this.canvas.width = this.baseSize.width;
+        this.canvas.height = this.baseSize.height;
+
+        var styleWidth = width * zoom;
+        var styleHeight = height * zoom;
+
+        if (autoRound)
+        {
+            styleWidth = Math.floor(styleWidth);
+            styleHeight = Math.floor(styleHeight);
+        }
+
+        if (styleWidth !== width || styleHeight !== height)
+        {
+            var style = this.canvas.style;
+            style.width = styleWidth + 'px';
+            style.height = styleHeight + 'px';
+        }
+
+        return this.refresh(previousWidth, previousHeight);
+    },
+
+    setZoom: function (value)
+    {
+        this.zoom = value;
+        this._resetZoom = true;
+
+        return this.refresh();
+    },
+
+    setSnap: function (snapWidth, snapHeight)
+    {
+        if (snapWidth === undefined) { snapWidth = 0; }
+        if (snapHeight === undefined) { snapHeight = snapWidth; }
+
+        this.displaySize.setSnap(snapWidth, snapHeight);
+
+        return this.refresh();
+    },
+
+    refresh: function (previousWidth, previousHeight)
+    {
+        if (previousWidth === undefined) { previousWidth = this.width; }
+        if (previousHeight === undefined) { previousHeight = this.height; }
+
+        this.updateScale();
+        this.updateBounds();
+        this.updateOrientation();
+
+        this.displayScale.set(
+            this.baseSize.width / this.canvasBounds.width,
+            this.baseSize.height / this.canvasBounds.height
+        );
+
+        this.emit(Events.RESIZE, this.gameSize, this.baseSize, this.displaySize, previousWidth, previousHeight);
+
+        return this;
+    },
+
+    updateOrientation: function ()
+    {
+        if (this._checkOrientation)
+        {
+            this._checkOrientation = false;
+
+            var newOrientation = GetScreenOrientation(this.width, this.height);
+
+            if (newOrientation !== this.orientation)
+            {
+                this.orientation = newOrientation;
+
+                this.emit(Events.ORIENTATION_CHANGE, newOrientation);
+            }
+        }
+    },
+
+    updateScale: function ()
+    {
+        var style = this.canvas.style;
+        var width = this.gameSize.width;
+        var height = this.gameSize.height;
+        var styleWidth;
+        var styleHeight;
+        var zoom = this.zoom;
+        var autoRound = this.autoRound;
+
+        if (this.scaleMode === CONST.SCALE_MODE.NONE)
+        {
+            this.displaySize.setSize(width * zoom, height * zoom);
+
+            styleWidth = this.displaySize.width;
+            styleHeight = this.displaySize.height;
+
+            if (autoRound)
+            {
+                styleWidth = Math.floor(styleWidth);
+                styleHeight = Math.floor(styleHeight);
+            }
+
+            if (this._resetZoom)
+            {
+                style.width = styleWidth + 'px';
+                style.height = styleHeight + 'px';
+                this._resetZoom = false;
+            }
+        }
+        else if (this.scaleMode === CONST.SCALE_MODE.RESIZE)
+        {
+            this.displaySize.setSize(this.parentSize.width, this.parentSize.height);
+            this.gameSize.setSize(this.displaySize.width, this.displaySize.height);
+            this.baseSize.setSize(this.displaySize.width, this.displaySize.height);
+
+            styleWidth = this.displaySize.width;
+            styleHeight = this.displaySize.height;
+
+            if (autoRound)
+            {
+                styleWidth = Math.floor(styleWidth);
+                styleHeight = Math.floor(styleHeight);
+            }
+
+            this.canvas.width = styleWidth;
+            this.canvas.height = styleHeight;
+        }
+        else if (this.scaleMode === CONST.SCALE_MODE.EXPAND)
+        {
+            unsupportedSlimScaleManager('EXPAND');
+        }
+        else
+        {
+            this.displaySize.setSize(this.parentSize.width, this.parentSize.height);
+
+            styleWidth = this.displaySize.width;
+            styleHeight = this.displaySize.height;
+
+            if (autoRound)
+            {
+                styleWidth = Math.floor(styleWidth);
+                styleHeight = Math.floor(styleHeight);
+            }
+
+            style.width = styleWidth + 'px';
+            style.height = styleHeight + 'px';
+        }
+
+        this.getParentBounds();
+        this.updateCenter();
+    },
+
+    updateCenter: function ()
+    {
+        var autoCenter = this.autoCenter;
+
+        if (autoCenter === CONST.CENTER.NO_CENTER)
+        {
+            return;
+        }
+
+        var canvas = this.canvas;
+        var style = canvas.style;
+        var bounds = canvas.getBoundingClientRect();
+        var offsetX = Math.floor((this.parentSize.width - bounds.width) / 2);
+        var offsetY = Math.floor((this.parentSize.height - bounds.height) / 2);
+
+        if (autoCenter === CONST.CENTER.CENTER_HORIZONTALLY)
+        {
+            offsetY = 0;
+        }
+        else if (autoCenter === CONST.CENTER.CENTER_VERTICALLY)
+        {
+            offsetX = 0;
+        }
+
+        style.marginLeft = offsetX + 'px';
+        style.marginTop = offsetY + 'px';
+    },
+
+    updateBounds: function ()
+    {
+        var bounds = this.canvasBounds;
+        var clientRect = this.canvas.getBoundingClientRect();
+
+        bounds.x = clientRect.left + (window.pageXOffset || 0) - (document.documentElement.clientLeft || 0);
+        bounds.y = clientRect.top + (window.pageYOffset || 0) - (document.documentElement.clientTop || 0);
+        bounds.width = clientRect.width;
+        bounds.height = clientRect.height;
+    },
+
+    transformX: function (pageX)
+    {
+        return (pageX - this.canvasBounds.left) * this.displayScale.x;
+    },
+
+    transformY: function (pageY)
+    {
+        return (pageY - this.canvasBounds.top) * this.displayScale.y;
+    },
+
+    startListeners: function ()
+    {
+        var _this = this;
+        var listeners = this.domlisteners;
+
+        listeners.orientationChange = function ()
+        {
+            _this.updateBounds();
+            _this._checkOrientation = true;
+            _this.dirty = true;
+            _this.refresh();
+        };
+
+        listeners.windowResize = function ()
+        {
+            _this.updateBounds();
+            _this.dirty = true;
+        };
+
+        if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.addEventListener)
+        {
+            screen.orientation.addEventListener('change', listeners.orientationChange, false);
+        }
+        else if (typeof window !== 'undefined' && window.addEventListener)
+        {
+            window.addEventListener('orientationchange', listeners.orientationChange, false);
+        }
+
+        if (typeof window !== 'undefined' && window.addEventListener)
+        {
+            window.addEventListener('resize', listeners.windowResize, false);
+        }
+    },
+
+    step: function (time, delta)
+    {
+        if (!this.parent)
+        {
+            return;
+        }
+
+        this._lastCheck += delta;
+
+        if (this.dirty || this._lastCheck > this.resizeInterval)
+        {
+            if (this.getParentBounds())
+            {
+                this.refresh();
+            }
+
+            this.dirty = false;
+            this._lastCheck = 0;
+        }
+    },
+
+    stopListeners: function ()
+    {
+        var listeners = this.domlisteners;
+
+        if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.removeEventListener)
+        {
+            screen.orientation.removeEventListener('change', listeners.orientationChange, false);
+        }
+        else if (typeof window !== 'undefined' && window.removeEventListener)
+        {
+            window.removeEventListener('orientationchange', listeners.orientationChange, false);
+        }
+
+        if (typeof window !== 'undefined' && window.removeEventListener)
+        {
+            window.removeEventListener('resize', listeners.windowResize, false);
+        }
+    },
+
+    lockOrientation: function () { unsupportedSlimScaleManager('lockOrientation'); },
+    setMaxZoom: function () { unsupportedSlimScaleManager('setMaxZoom'); },
+    getMaxZoom: function () { unsupportedSlimScaleManager('getMaxZoom'); },
+    startFullscreen: function () { unsupportedSlimScaleManager('startFullscreen'); },
+    fullscreenSuccessHandler: function () { unsupportedSlimScaleManager('fullscreenSuccessHandler'); },
+    fullscreenErrorHandler: function () { unsupportedSlimScaleManager('fullscreenErrorHandler'); },
+    getFullscreenTarget: function () { unsupportedSlimScaleManager('getFullscreenTarget'); },
+    removeFullscreenTarget: function () { unsupportedSlimScaleManager('removeFullscreenTarget'); },
+    stopFullscreen: function () { unsupportedSlimScaleManager('stopFullscreen'); },
+    leaveFullScreenSuccessHandler: function () { unsupportedSlimScaleManager('leaveFullScreenSuccessHandler'); },
+    toggleFullscreen: function () { unsupportedSlimScaleManager('toggleFullscreen'); },
+    onFullScreenChange: function () { unsupportedSlimScaleManager('onFullScreenChange'); },
+    onFullScreenError: function () { unsupportedSlimScaleManager('onFullScreenError'); },
+    getViewPort: function () { unsupportedSlimScaleManager('getViewPort'); },
+
+    destroy: function ()
+    {
+        if (!this.game)
+        {
+            return;
+        }
+
+        this.removeAllListeners();
+        this.stopListeners();
+
+        if (this.game.events)
+        {
+            this.game.events.off(GameEvents.PRE_STEP, this.step, this);
+            this.game.events.off(GameEvents.READY, this.refresh, this);
+            this.game.events.off(GameEvents.DESTROY, this.destroy, this);
+        }
+
+        this.game = null;
+        this.canvas = null;
+        this.canvasBounds = null;
+        this.parent = null;
+        this.fullscreenTarget = null;
+
+        this.parentSize.destroy();
+        this.gameSize.destroy();
+        this.baseSize.destroy();
+        this.displaySize.destroy();
+    },
+
+    isFullscreen: {
+        get: function ()
+        {
+            return Boolean(this.fullscreen && this.fullscreen.active);
+        }
+    },
+
+    width: {
+        get: function ()
+        {
+            return this.gameSize.width;
+        }
+    },
+
+    height: {
+        get: function ()
+        {
+            return this.gameSize.height;
+        }
+    },
+
+    isPortrait: {
+        get: function ()
+        {
+            return this.orientation === CONST.ORIENTATION.PORTRAIT;
+        }
+    },
+
+    isLandscape: {
+        get: function ()
+        {
+            return this.orientation === CONST.ORIENTATION.LANDSCAPE;
+        }
+    },
+
+    isGamePortrait: {
+        get: function ()
+        {
+            return this.height > this.width;
+        }
+    },
+
+    isGameLandscape: {
+        get: function ()
+        {
+            return this.width > this.height;
+        }
+    }
+
+});
+
+module.exports = ScaleManager;
