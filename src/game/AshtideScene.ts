@@ -8195,7 +8195,22 @@ export class AshtideScene extends Phaser.Scene {
     createCombatTelegraphScratch(MAX_COMBAT_TELEGRAPH_CUES);
   private readonly combatTelegraphOptionsScratch: MutableTelegraphDrawOptions =
     createTelegraphDrawOptionsScratch(WORLD_HIGHWAY_CLIP_BOUNDS);
-  private readonly volatileTelegraphAsherScratch: Asher[] = [];
+  private readonly volatileTelegraphAsherPool: Array<{
+    x: number;
+    y: number;
+    radius: number;
+    hp: number;
+    isBoss: boolean;
+    selfDestructOnAttack: boolean;
+  }> = [];
+  private readonly volatileTelegraphAsherScratch: Array<{
+    x: number;
+    y: number;
+    radius: number;
+    hp: number;
+    isBoss: boolean;
+    selfDestructOnAttack: boolean;
+  }> = [];
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
   private readonly lowHpWarningScratch: MutableLowHpWarningState = createLowHpWarningScratch();
@@ -19382,6 +19397,7 @@ export class AshtideScene extends Phaser.Scene {
       this.preStepAsherCount = 0;
       this.bulwarkEmitterPool.length = 0;
       this.scorchHexerSightlinePool.length = 0;
+      this.volatileTelegraphAsherPool.length = 0;
       this.resetAuraPools();
       this.hadRedlineProjectileInFlight = false;
       this.breachFlashMs = 0;
@@ -35185,7 +35201,42 @@ export class AshtideScene extends Phaser.Scene {
           this.summonedEscortScratch.push(asher);
         }
         if (asher.selfDestructOnAttack === true) {
-          this.volatileTelegraphAsherScratch.push(asher);
+          const vPos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
+          let vDrawX = vPos.x;
+          const vDrawY = vPos.y;
+          if (partingIntensity > 0.01) {
+            vDrawX += computePartingVisualOffsetX(
+              vPos.x,
+              vPos.y,
+              false,
+              bossWarn.corridorLaneX,
+              partingIntensity,
+              this.sim.world.roadLeft,
+              this.sim.world.roadRight,
+              asher.radius,
+            );
+          }
+          const vIdx = this.volatileTelegraphAsherScratch.length;
+          let vSlot = this.volatileTelegraphAsherPool[vIdx];
+          if (vSlot === undefined) {
+            vSlot = {
+              x: vDrawX,
+              y: vDrawY,
+              radius: asher.radius,
+              hp: asher.hp,
+              isBoss: false,
+              selfDestructOnAttack: true,
+            };
+            this.volatileTelegraphAsherPool.push(vSlot);
+          } else {
+            vSlot.x = vDrawX;
+            vSlot.y = vDrawY;
+            vSlot.radius = asher.radius;
+            vSlot.hp = asher.hp;
+            vSlot.isBoss = false;
+            vSlot.selfDestructOnAttack = true;
+          }
+          this.volatileTelegraphAsherScratch.push(vSlot);
         }
         if (
           asher.kind === 'scorch-hexer' ||
@@ -35348,7 +35399,37 @@ export class AshtideScene extends Phaser.Scene {
         this.bossGroundXScratch[i] = pos.x;
         this.bossGroundYScratch[i] = walkIn.renderY;
       }
-      const totalGroundEmitters = emitterCount + sightlineCount + activeBossCount;
+      // Collect live combat danger telegraphs (in-flight Spitter/Scorch-Hexer ranged drops & imminent volatile area blasts)
+      // BEFORE the unified ground Global 2-Pass so ALL ground dark backings (#9/#8/Boss/telegraphs) emit strictly before
+      // ANY ground bright core/foreground (zero backing-over-core, zero extra draws on calm frames, zero GC).
+      let combatTelegraphCount = 0;
+      const telegraphOpts = this.combatTelegraphOptionsScratch;
+      if (
+        !this.armoryOpen &&
+        (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+      ) {
+        const activeSpits = this.hordeSpecialFx.getActiveSpitsView();
+        if (activeSpits.length > 0 || this.volatileTelegraphAsherScratch.length > 0) {
+          combatTelegraphCount = collectCombatTelegraphCues(
+            this.combatTelegraphCuesScratch,
+            activeSpits,
+            this.volatileTelegraphAsherScratch,
+            TOP_ENGAGE_Y,
+            this.sim.world.defenseLineY,
+          );
+          if (combatTelegraphCount > 0) {
+            telegraphOpts.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+            telegraphOpts.flashVisible = flashVisible;
+            telegraphOpts.flashIntensity = worldFlashIntensity;
+            telegraphOpts.timeMs = worldReducedMotion ? 0 : this.visualTimeMs;
+            telegraphOpts.reducedMotion = worldReducedMotion;
+          }
+        }
+      }
+      this.volatileTelegraphAsherScratch.length = 0;
+
+      const hasCombatTelegraphs = combatTelegraphCount > 0 ? 1 : 0;
+      const totalGroundEmitters = emitterCount + sightlineCount + activeBossCount + hasCombatTelegraphs;
       if (totalGroundEmitters > 0) {
         const groundHudClip =
           emitterCount > 0 || sightlineCount > 0 ? this.resolveAshlingHudClip() : null;
@@ -35408,7 +35489,7 @@ export class AshtideScene extends Phaser.Scene {
               groundHudClip!,
               'both',
             );
-          } else {
+          } else if (activeBossCount === 1) {
             const asher = this.activeBossScratch[0]!;
             this.drawBossGroundLayer(
               g,
@@ -35422,132 +35503,7 @@ export class AshtideScene extends Phaser.Scene {
               this.summonedEscortScratch,
               'both',
             );
-          }
-        } else {
-          // Global Pass 1 ('backing'): ALL #9 Bulwark backings & soft discs -> ALL #8 thermal sightline backings -> ALL Boss ground-layer backings
-          for (let i = 0; i < emitterCount; i += 1) {
-            const em = this.bulwarkEmitterPool[i]!;
-            drawAshWarderBulwarkField(
-              g,
-              em.drawX,
-              em.drawY,
-              em.radius,
-              flashVisible,
-              worldFlashIntensity,
-              this.visualTimeMs,
-              groundHudClip!,
-              groundReducedMotion,
-              'backing',
-            );
-          }
-          for (let i = 0; i < sightlineCount; i += 1) {
-            const sl = this.scorchHexerSightlinePool[i]!;
-            drawScorchHexerThermalSightline(
-              g,
-              sl.drawX,
-              sl.drawY,
-              sl.radius,
-              TURRET_X,
-              sightlineTargetY,
-              sl.chargeRatio,
-              flashVisible,
-              worldFlashIntensity,
-              this.visualTimeMs,
-              groundReducedMotion,
-              groundHudClip!,
-              'backing',
-            );
-          }
-          for (let i = 0; i < activeBossCount; i += 1) {
-            const asher = this.activeBossScratch[i]!;
-            this.drawBossGroundLayer(
-              g,
-              asher,
-              this.bossGroundXScratch[i]!,
-              this.bossGroundYScratch[i]!,
-              flashVisible,
-              renderAlpha,
-              bossWarn.corridorLaneX,
-              partingIntensity,
-              this.summonedEscortScratch,
-              'backing',
-            );
-          }
-          // Global Pass 2 ('core'): ALL #9 Bulwark glowing teal cores -> ALL #8 thermal sightline cores -> ALL Boss ground-layer cores
-          for (let i = 0; i < emitterCount; i += 1) {
-            const em = this.bulwarkEmitterPool[i]!;
-            drawAshWarderBulwarkField(
-              g,
-              em.drawX,
-              em.drawY,
-              em.radius,
-              flashVisible,
-              worldFlashIntensity,
-              this.visualTimeMs,
-              groundHudClip!,
-              groundReducedMotion,
-              'core',
-            );
-          }
-          for (let i = 0; i < sightlineCount; i += 1) {
-            const sl = this.scorchHexerSightlinePool[i]!;
-            drawScorchHexerThermalSightline(
-              g,
-              sl.drawX,
-              sl.drawY,
-              sl.radius,
-              TURRET_X,
-              sightlineTargetY,
-              sl.chargeRatio,
-              flashVisible,
-              worldFlashIntensity,
-              this.visualTimeMs,
-              groundReducedMotion,
-              groundHudClip!,
-              'core',
-            );
-          }
-          for (let i = 0; i < activeBossCount; i += 1) {
-            const asher = this.activeBossScratch[i]!;
-            this.drawBossGroundLayer(
-              g,
-              asher,
-              this.bossGroundXScratch[i]!,
-              this.bossGroundYScratch[i]!,
-              flashVisible,
-              renderAlpha,
-              bossWarn.corridorLaneX,
-              partingIntensity,
-              this.summonedEscortScratch,
-              'core',
-            );
-          }
-        }
-      }
-
-      // Live combat danger telegraphs (in-flight Spitter/Scorch-Hexer ranged drops & imminent volatile area blasts):
-      // zero-GC Pass-0 piggyback + scratch collection + strict Plan-A 2-Pass backing-before-foreground batch on ground
-      // layer strictly BEFORE Ashers, projectiles, damage numbers & reticle; 0 draws / 0 fillStyle on calm frames.
-      if (
-        !this.armoryOpen &&
-        (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
-      ) {
-        const activeSpits = this.hordeSpecialFx.getActiveSpitsView();
-        if (activeSpits.length > 0 || this.volatileTelegraphAsherScratch.length > 0) {
-          const combatTelegraphCount = collectCombatTelegraphCues(
-            this.combatTelegraphCuesScratch,
-            activeSpits,
-            this.volatileTelegraphAsherScratch,
-            TOP_ENGAGE_Y,
-            this.sim.world.defenseLineY,
-          );
-          if (combatTelegraphCount > 0) {
-            const telegraphOpts = this.combatTelegraphOptionsScratch;
-            telegraphOpts.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
-            telegraphOpts.flashVisible = flashVisible;
-            telegraphOpts.flashIntensity = worldFlashIntensity;
-            telegraphOpts.timeMs = worldReducedMotion ? 0 : this.visualTimeMs;
-            telegraphOpts.reducedMotion = worldReducedMotion;
+          } else {
             drawTelegraphCueBatch(
               g,
               this.combatTelegraphCuesScratch,
@@ -35557,11 +35513,136 @@ export class AshtideScene extends Phaser.Scene {
               telegraphOpts.flashIntensity,
               telegraphOpts.timeMs,
               telegraphOpts.reducedMotion,
+              'both',
+            );
+          }
+        } else {
+          // Global Pass 1 ('backing'): ALL #9 Bulwark -> #8 sightline -> Boss -> combat telegraph dark backings
+          for (let i = 0; i < emitterCount; i += 1) {
+            const em = this.bulwarkEmitterPool[i]!;
+            drawAshWarderBulwarkField(
+              g,
+              em.drawX,
+              em.drawY,
+              em.radius,
+              flashVisible,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              groundHudClip!,
+              groundReducedMotion,
+              'backing',
+            );
+          }
+          for (let i = 0; i < sightlineCount; i += 1) {
+            const sl = this.scorchHexerSightlinePool[i]!;
+            drawScorchHexerThermalSightline(
+              g,
+              sl.drawX,
+              sl.drawY,
+              sl.radius,
+              TURRET_X,
+              sightlineTargetY,
+              sl.chargeRatio,
+              flashVisible,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              groundReducedMotion,
+              groundHudClip!,
+              'backing',
+            );
+          }
+          for (let i = 0; i < activeBossCount; i += 1) {
+            const asher = this.activeBossScratch[i]!;
+            this.drawBossGroundLayer(
+              g,
+              asher,
+              this.bossGroundXScratch[i]!,
+              this.bossGroundYScratch[i]!,
+              flashVisible,
+              renderAlpha,
+              bossWarn.corridorLaneX,
+              partingIntensity,
+              this.summonedEscortScratch,
+              'backing',
+            );
+          }
+          if (combatTelegraphCount > 0) {
+            drawTelegraphCueBatch(
+              g,
+              this.combatTelegraphCuesScratch,
+              combatTelegraphCount,
+              telegraphOpts.clipBounds,
+              telegraphOpts.flashVisible,
+              telegraphOpts.flashIntensity,
+              telegraphOpts.timeMs,
+              telegraphOpts.reducedMotion,
+              'backing',
+            );
+          }
+          // Global Pass 2 ('core' / 'foreground'): ALL #9 Bulwark -> #8 sightline -> Boss -> combat telegraph bright layers
+          for (let i = 0; i < emitterCount; i += 1) {
+            const em = this.bulwarkEmitterPool[i]!;
+            drawAshWarderBulwarkField(
+              g,
+              em.drawX,
+              em.drawY,
+              em.radius,
+              flashVisible,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              groundHudClip!,
+              groundReducedMotion,
+              'core',
+            );
+          }
+          for (let i = 0; i < sightlineCount; i += 1) {
+            const sl = this.scorchHexerSightlinePool[i]!;
+            drawScorchHexerThermalSightline(
+              g,
+              sl.drawX,
+              sl.drawY,
+              sl.radius,
+              TURRET_X,
+              sightlineTargetY,
+              sl.chargeRatio,
+              flashVisible,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              groundReducedMotion,
+              groundHudClip!,
+              'core',
+            );
+          }
+          for (let i = 0; i < activeBossCount; i += 1) {
+            const asher = this.activeBossScratch[i]!;
+            this.drawBossGroundLayer(
+              g,
+              asher,
+              this.bossGroundXScratch[i]!,
+              this.bossGroundYScratch[i]!,
+              flashVisible,
+              renderAlpha,
+              bossWarn.corridorLaneX,
+              partingIntensity,
+              this.summonedEscortScratch,
+              'core',
+            );
+          }
+          if (combatTelegraphCount > 0) {
+            drawTelegraphCueBatch(
+              g,
+              this.combatTelegraphCuesScratch,
+              combatTelegraphCount,
+              telegraphOpts.clipBounds,
+              telegraphOpts.flashVisible,
+              telegraphOpts.flashIntensity,
+              telegraphOpts.timeMs,
+              telegraphOpts.reducedMotion,
+              'foreground',
             );
           }
         }
       }
-      this.volatileTelegraphAsherScratch.length = 0;
 
       // Draw ashers (灰者) at interpolated positions with O(1) 200-entity LOD, parting corridor & Boss walk-in
       let nearStandardGruntBudget = activeCount > 60 ? 24 : activeCount;

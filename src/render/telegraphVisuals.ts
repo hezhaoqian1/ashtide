@@ -1722,12 +1722,18 @@ export function drawTelegraphCueBatch(
   flashIntensity: number,
   timeMs: number,
   reducedMotion = false,
+  passMode: TelegraphPassMode = 'both',
 ): number {
   if (!g || !specs || !clipBounds || !Number.isFinite(count)) {
     return 0;
   }
   const n = Math.min(Math.floor(count), specs.length);
   if (n <= 0) {
+    return 0;
+  }
+  const drawBacking = passMode === 'both' || passMode === 'backing';
+  const drawForeground = passMode === 'both' || passMode === 'foreground';
+  if (!drawBacking && !drawForeground) {
     return 0;
   }
 
@@ -1739,24 +1745,29 @@ export function drawTelegraphCueBatch(
   INTERNAL_BATCH_PASS_OPTS.reducedMotion = reducedMotion;
   INTERNAL_BATCH_PASS_OPTS.batchScratch = INTERNAL_BATCH_SCRATCH;
 
-  // Pass 1: Emit ALL #0d1015 dark backing across every cue in the batch first
-  INTERNAL_BATCH_PASS_OPTS.passMode = 'backing';
-  for (let i = 0; i < n; i += 1) {
-    const spec = specs[i];
-    if (spec) {
-      drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS);
+  let backingDrawnCount = 0;
+  if (drawBacking) {
+    // Pass 1: Emit ALL #0d1015 dark backing across every cue in the batch first
+    INTERNAL_BATCH_PASS_OPTS.passMode = 'backing';
+    for (let i = 0; i < n; i += 1) {
+      const spec = specs[i];
+      if (spec && drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS)) {
+        backingDrawnCount += 1;
+      }
     }
   }
 
-  // Pass 2: Emit ALL bright foreground cues on top of the complete backing layer
-  INTERNAL_BATCH_PASS_OPTS.passMode = 'foreground';
-  let drawnCount = 0;
-  for (let i = 0; i < n; i += 1) {
-    const spec = specs[i];
-    if (spec && drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS)) {
-      drawnCount += 1;
+  let fgDrawnCount = 0;
+  if (drawForeground) {
+    // Pass 2: Emit ALL bright foreground cues on top of the complete backing layer
+    INTERNAL_BATCH_PASS_OPTS.passMode = 'foreground';
+    for (let i = 0; i < n; i += 1) {
+      const spec = specs[i];
+      if (spec && drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS)) {
+        fgDrawnCount += 1;
+      }
     }
   }
 
-  return drawnCount;
+  return drawForeground ? fgDrawnCount : backingDrawnCount;
 }
