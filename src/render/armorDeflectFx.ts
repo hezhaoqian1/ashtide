@@ -228,7 +228,8 @@ export function resolveArmorDeflectFlash(
     accessibility === null ||
     accessibility === undefined ||
     typeof accessibility !== 'object' ||
-    accessibility.flashEnabled !== true
+    accessibility.flashEnabled !== true ||
+    accessibility.reducedMotion === true
   ) {
     return 0;
   }
@@ -825,6 +826,11 @@ export class ArmorDeflectFxPool {
       return;
     }
     const globalFlashT = resolveArmorDeflectFlash(accessibility);
+    const reducedMotion =
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      accessibility.reducedMotion === true;
 
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
@@ -872,25 +878,26 @@ export class ArmorDeflectFxPool {
         continue;
       }
 
-      const ease = 1 - remain * remain;
+      const geomRemain = reducedMotion ? 0.65 : remain;
+      const ease = 1 - geomRemain * geomRemain;
       const nx = slot.cosNormal;
       const ny = slot.sinNormal;
       const tx = -ny;
       const ty = nx;
       const widthScale = clamp(intensityScale, 0.9, 1.25);
 
-      // Glance chevron geometry (strictly steady across Flash-OFF / Flash-ON).
+      // Glance chevron geometry (strictly steady across Flash-OFF / Flash-ON; frozen under reducedMotion).
       const apexTravel = (1.8 + 4.4 * ease) * intensityScale;
       const apexX = cx + nx * apexTravel;
       const apexY = cy + ny * apexTravel;
       const armLen = (7.2 + 4.8 * ease) * intensityScale;
       const backSweep = armLen * 0.56;
-      const chevHalfW = (1.35 + 0.45 * remain) * widthScale;
+      const chevHalfW = (1.35 + 0.45 * geomRemain) * widthScale;
 
       // Ricochet needle scalar parameters.
-      const needleHalfW = (1.15 + 0.55 * remain) * widthScale;
+      const needleHalfW = (1.15 + 0.55 * geomRemain) * widthScale;
       const tailBase = (3.5 + 15.5 * ease) * intensityScale;
-      const lenBase = (9.5 + 8.5 * remain) * intensityScale;
+      const lenBase = (9.5 + 8.5 * geomRemain) * intensityScale;
 
       const n0Tail = tailBase;
       const n0Tip = n0Tail + lenBase;
@@ -901,8 +908,8 @@ export class ArmorDeflectFxPool {
 
       // Crit armor-piercing gold core geometry along impact direction.
       const critTail = (-1.5 + 3.0 * ease) * intensityScale;
-      const critTip = critTail + (13.0 + 7.0 * remain) * intensityScale;
-      const critHalfW = (1.55 + 0.65 * remain) * clamp(intensityScale, 0.95, 1.25);
+      const critTip = critTail + (13.0 + 7.0 * geomRemain) * intensityScale;
+      const critHalfW = (1.55 + 0.65 * geomRemain) * clamp(intensityScale, 0.95, 1.25);
 
       // 1. Dark backing pass (chevron + 2..3 tangent needles + optional crit core).
       if (backingAlpha > MIN_DRAW_FADE) {

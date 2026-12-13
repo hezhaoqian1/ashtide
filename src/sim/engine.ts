@@ -740,6 +740,8 @@ let counterSalvoKbCount = 0;
 let deferKillVentInAsherStep = false;
 let pendingKillVentRemainderScratch = 0;
 let pendingHeatRefundRemainderScratch = 0;
+let pendingUntriggeredHeatRefundScratch = 0;
+let pendingUntriggeredSalvoCooldownTicksScratch = 0;
 let pendingScorchWakeDeathHeat = 0;
 let pendingScorchWakeKillIndices = new Int32Array(16);
 let pendingScorchWakeKillHeats = new Float64Array(16);
@@ -2353,15 +2355,16 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
           sourceY: turret.y,
           isSelfBurn: true,
         });
-        if (savedByBulkhead) {
-          return;
-        }
-        if (state.hp <= 0) {
+        if (!savedByBulkhead && state.hp <= 0) {
           triggerDefeat(state, events);
           return;
         }
       }
     }
+  }
+
+  if (state.phase === 'defeat') {
+    return;
   }
 
   triggerOverheatBlast(state, events);
@@ -19642,6 +19645,27 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
     netHeat = Math.max(0, netHeat - used);
     pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
   }
+  if (netHeat > 0 && !state.turret.overheated && pendingUntriggeredHeatRefundScratch > 0) {
+    const cm = state.cardMods;
+    const curSalvoCdTicks = Math.trunc(
+      sanitizeFinite(cm.counterSalvoCooldownTicks, 0, 0, 1_000_000),
+    );
+    const cdTicksToArm = pendingUntriggeredSalvoCooldownTicksScratch;
+    const available = pendingUntriggeredHeatRefundScratch;
+    pendingUntriggeredHeatRefundScratch = 0;
+    pendingUntriggeredSalvoCooldownTicksScratch = 0;
+    if (cdTicksToArm <= 0 || curSalvoCdTicks <= 0) {
+      const used = Math.min(netHeat, available);
+      netHeat = Math.max(0, netHeat - used);
+      const leftover = Math.max(0, available - used);
+      if (leftover > 0) {
+        pendingHeatRefundRemainderScratch += leftover;
+      }
+      if (cdTicksToArm > 0) {
+        cm.counterSalvoCooldownTicks = cdTicksToArm;
+      }
+    }
+  }
   if (netHeat > 0 && !state.turret.overheated && pendingKillVentRemainderScratch > 0) {
     const maxHeat = sanitizeFinite(
       state.turret.spec.maxHeat,
@@ -19687,6 +19711,8 @@ function beginDeferredKillVentPhase(): void {
   deferKillVentInAsherStep = true;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
 }
 
 function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void {
@@ -19696,6 +19722,8 @@ function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void 
   deferKillVentInAsherStep = false;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
 }
 
 function applyTurretHeatFlare(
@@ -20270,8 +20298,25 @@ function triggerHitCounterSalvo(
   }
   const triggered = firedCounterShot || didRefundHeat || didApplyFireStagger;
   if (!triggered) {
+    if (deferKillVentInAsherStep && wasNotOverheated && unspentHeatRefund > 0) {
+      if (counterCooldownSec > 0) {
+        pendingUntriggeredHeatRefundScratch = Math.max(
+          pendingUntriggeredHeatRefundScratch,
+          unspentHeatRefund,
+        );
+        pendingUntriggeredSalvoCooldownTicksScratch = Math.max(
+          1,
+          Math.round(counterCooldownSec * TICK_RATE),
+        );
+      } else {
+        pendingUntriggeredHeatRefundScratch += unspentHeatRefund;
+        pendingUntriggeredSalvoCooldownTicksScratch = 0;
+      }
+    }
     return 0;
   }
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
   if (counterCooldownSec > 0) {
     cm.counterSalvoCooldownTicks = Math.max(1, Math.round(counterCooldownSec * TICK_RATE));
   }
@@ -20781,6 +20826,8 @@ function stepAshersAndBreaches(
   deferKillVentInAsherStep = true;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
   pendingHeatHitCount = 0;
   try {
     if (hasLiveTidebringerInStep(state)) {
@@ -21288,6 +21335,8 @@ function stepAshersAndBreaches(
         deferKillVentInAsherStep = false;
         pendingKillVentRemainderScratch = 0;
         pendingHeatRefundRemainderScratch = 0;
+        pendingUntriggeredHeatRefundScratch = 0;
+        pendingUntriggeredSalvoCooldownTicksScratch = 0;
         if (hasPendingBossArrivalIds()) {
           if (state.hp > 0 && state.phase === 'combat') {
             for (let i = 0; i < ashers.length; i += 1) {
@@ -21322,6 +21371,8 @@ function stepAshersAndBreaches(
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
+    pendingUntriggeredHeatRefundScratch = 0;
+    pendingUntriggeredSalvoCooldownTicksScratch = 0;
     pendingHeatHitEventsScratch.length = 0;
     pendingHeatHitCount = 0;
     enemyAttackResultScratch.emittedHitEvent = null;
@@ -21983,6 +22034,8 @@ export function stepSim(
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
+    pendingUntriggeredHeatRefundScratch = 0;
+    pendingUntriggeredSalvoCooldownTicksScratch = 0;
     pendingScorchWakeDeathHeat = 0;
     pendingScorchWakeKillCount = 0;
     flushingScorchWakeNearDeathHeat = false;
