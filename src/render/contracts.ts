@@ -240,6 +240,8 @@ export interface RenderBossAbilityEvent {
   readonly y: number;
   readonly value: number;
   readonly backfireShieldDamage?: number;
+  /** Actual Boss HP drained by bare-core interrupt / furnace backfire (omitted when 0). */
+  readonly backfireHpDamage?: number;
   readonly counterplayBreak?: boolean;
 }
 
