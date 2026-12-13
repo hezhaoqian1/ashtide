@@ -218,8 +218,8 @@ export function resolveOverheatRecoveryFlash(
     accessibility === null ||
     accessibility === undefined ||
     typeof accessibility !== 'object' ||
-    accessibility.reducedMotion === true ||
-    accessibility.flashEnabled !== true
+    accessibility.flashEnabled !== true ||
+    accessibility.reducedMotion === true
   ) {
     return 0;
   }

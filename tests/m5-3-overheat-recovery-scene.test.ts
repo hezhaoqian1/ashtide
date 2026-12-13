@@ -710,7 +710,9 @@ describe('[M5-3] Overheat Recovery Pneumatic Unlock FX Scene Integration', () =>
         } else {
           expect(verts).toEqual(refVerts);
         }
-        const cyan = c2dFx.shapes.find((sh) => sh.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX)!;
+        const cyan = c2dFx.shapes.find((sh) => sh.color === OVERHEAT_RECOVERY_CYAN_STEADY_HEX)!;
+        expect(cyan).toBeDefined();
+        expect(c2dFx.shapes.some((sh) => sh.color === OVERHEAT_RECOVERY_CORE_FLASH_HEX)).toBe(false);
         expect(cyan.alpha).toBeLessThan(prevAlpha);
         prevAlpha = cyan.alpha;
       }

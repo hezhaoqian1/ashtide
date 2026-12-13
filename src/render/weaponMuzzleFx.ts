@@ -302,9 +302,18 @@ function lerpHexMonotonic(c1: number, c2: number, t: number): number {
  * `<= 0`, `NaN`, `+/-Infinity`, or `> 1e6`; gently clamps finite positive values (`2.5 -> 1.0`).
  */
 export function resolveWeaponMuzzleFlashIntensity(
-  accessibility?: Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'> | null,
+  accessibility?:
+    | (Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'> & {
+        readonly reducedMotion?: boolean | undefined;
+      })
+    | null,
 ): number {
-  if (accessibility === null || accessibility === undefined || typeof accessibility !== 'object') {
+  if (
+    accessibility === null ||
+    accessibility === undefined ||
+    typeof accessibility !== 'object' ||
+    accessibility.reducedMotion === true
+  ) {
     return 0;
   }
   return resolveSafeIntensity01(accessibility.flashEnabled === true, accessibility.flashIntensity);
@@ -1493,7 +1502,11 @@ export function drawWeaponMuzzleFlash(
   g: WeaponMuzzleGraphicsLike,
   input: WeaponMuzzleDrawInput,
   clipBounds?: WeaponMuzzleClipBounds | null,
-  accessibility?: Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'> | null,
+  accessibility?:
+    | (Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'> & {
+        readonly reducedMotion?: boolean | undefined;
+      })
+    | null,
 ): void {
   if (
     g === null ||

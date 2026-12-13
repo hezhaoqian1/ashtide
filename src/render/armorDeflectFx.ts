@@ -228,8 +228,8 @@ export function resolveArmorDeflectFlash(
     accessibility === null ||
     accessibility === undefined ||
     typeof accessibility !== 'object' ||
-    accessibility.reducedMotion === true ||
-    accessibility.flashEnabled !== true
+    accessibility.flashEnabled !== true ||
+    accessibility.reducedMotion === true
   ) {
     return 0;
   }
@@ -1042,7 +1042,8 @@ export class ArmorDeflectFxPool {
         ) {
           continue;
         }
-        const ease = reducedMotion ? 0.35 : 1 - remain * remain;
+        const geomRemain = reducedMotion ? 0.65 : remain;
+        const ease = 1 - geomRemain * geomRemain;
         const nx = slot.cosNormal;
         const ny = slot.sinNormal;
         const tx = -ny;
@@ -1052,10 +1053,10 @@ export class ArmorDeflectFxPool {
         const apexX = cx + nx * apexTravel;
         const apexY = cy + ny * apexTravel;
         const armLen = (7.2 + 4.8 * ease) * intensityScale;
-        const chevHalfW = (1.35 + 0.45 * (reducedMotion ? 0.65 : remain)) * widthScale;
-        const needleHalfW = (1.15 + 0.55 * (reducedMotion ? 0.65 : remain)) * widthScale;
+        const chevHalfW = (1.35 + 0.45 * geomRemain) * widthScale;
+        const needleHalfW = (1.15 + 0.55 * geomRemain) * widthScale;
         const tailBase = (3.5 + 15.5 * ease) * intensityScale;
-        const lenBase = (9.5 + 8.5 * (reducedMotion ? 0.65 : remain)) * intensityScale;
+        const lenBase = (9.5 + 8.5 * geomRemain) * intensityScale;
         const n0Tail = tailBase;
         const n0Tip = n0Tail + lenBase;
         const n1Tail = (3.5 + 15.5 * ease * 0.96) * intensityScale;
@@ -1063,9 +1064,8 @@ export class ArmorDeflectFxPool {
         const n2Tail = (3.5 + 15.5 * ease * 1.12) * intensityScale;
         const n2Tip = n2Tail + lenBase * 0.78;
         const critTail = (-1.5 + 3.0 * ease) * intensityScale;
-        const critTip = critTail + (13.0 + 7.0 * (reducedMotion ? 0.65 : remain)) * intensityScale;
-        const critHalfW =
-          (1.55 + 0.65 * (reducedMotion ? 0.65 : remain)) * clamp(intensityScale, 0.95, 1.25);
+        const critTip = critTail + (13.0 + 7.0 * geomRemain) * intensityScale;
+        const critHalfW = (1.55 + 0.65 * geomRemain) * clamp(intensityScale, 0.95, 1.25);
 
         const backSweep = armLen * 0.56;
         beginLazyPassStyle(ARMOR_DEFLECT_BACKING_HEX, backingAlpha);
@@ -1248,8 +1248,8 @@ export class ArmorDeflectFxPool {
         continue;
       }
 
-      const ease = reducedMotion ? 0.35 : 1 - remain * remain;
       const geomRemain = reducedMotion ? 0.65 : remain;
+      const ease = 1 - geomRemain * geomRemain;
       const widthScale = clamp(intensityScale, 0.9, 1.25);
       const needleHalfW = (1.15 + 0.55 * geomRemain) * widthScale;
       const tailBase = (3.5 + 15.5 * ease) * intensityScale;
@@ -1294,6 +1294,7 @@ export class ArmorDeflectFxPool {
       const ny = slot.sinNormal;
       const tx = -ny;
       const ty = nx;
+      // Glance chevron geometry (strictly steady across Flash-OFF / Flash-ON; frozen under reducedMotion).
       const apexTravel = (1.8 + 4.4 * ease) * intensityScale;
       const apexX = cx + nx * apexTravel;
       const apexY = cy + ny * apexTravel;

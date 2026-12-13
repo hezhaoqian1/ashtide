@@ -87,6 +87,7 @@ export interface BotCardConstants {
   readonly adrenalineHeatPer10PctMissing?: number;
   readonly chargeCapacitorFireRateMult?: number;
   readonly chargeCapacitorHeatMult?: number;
+  readonly chargeCapacitorPierceBonus?: number;
   readonly glassBountySpeedMult?: number;
   readonly sniperFarWorldPx?: number;
   readonly quenchCoolFireRateMult?: number;
@@ -123,6 +124,9 @@ export interface BotCardConstants {
   readonly chokeBoreFireRateMult?: number;
   readonly chokeBoreHeatPerShotMult?: number;
   readonly chokeBoreOptimalRangeMinRoadUnits?: number;
+  readonly chokeBorePierceBonus?: number;
+  readonly terminalInitialPierceDelta?: number;
+  readonly terminalMaxStartingPierceLeft?: number;
   readonly emergencyBulkheadPostTriggerCoolMult?: number;
   readonly emergencyBulkheadFireRateBoostMult?: number;
   readonly casingBypassShieldRatio?: number;
@@ -262,6 +266,11 @@ export interface BotPolicyRuntime {
     currentHeatRatio?: number,
     gearshiftHeatMult?: number,
     ventBarrierHp?: number | null,
+  ): number;
+  computePiercingRayCap(
+    turretId: string,
+    appliedCardIds: readonly string[],
+    inRedline?: boolean,
   ): number;
   decideAim(
     policy: BotPolicyName,
@@ -477,12 +486,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.chargeCapacitorFireRateMult === 'number' &&
     Number.isFinite(cardConstants.chargeCapacitorFireRateMult)
       ? cardConstants.chargeCapacitorFireRateMult
-      : 0.62;
+      : 0.72;
   const CHARGE_CAP_HEAT_MULT =
     typeof cardConstants?.chargeCapacitorHeatMult === 'number' &&
     Number.isFinite(cardConstants.chargeCapacitorHeatMult)
       ? cardConstants.chargeCapacitorHeatMult
-      : 1.66;
+      : 1.42;
+  const CHARGE_CAP_PIERCE_BONUS =
+    typeof cardConstants?.chargeCapacitorPierceBonus === 'number' &&
+    Number.isFinite(cardConstants.chargeCapacitorPierceBonus) &&
+    cardConstants.chargeCapacitorPierceBonus >= 0
+      ? Math.min(10, Math.trunc(cardConstants.chargeCapacitorPierceBonus)) || 0
+      : 1;
   const GLASS_BOUNTY_SPEED_MULT =
     typeof cardConstants?.glassBountySpeedMult === 'number' &&
     Number.isFinite(cardConstants.glassBountySpeedMult)
@@ -524,7 +539,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.fuelAirHeatMult === 'number' &&
     Number.isFinite(cardConstants.fuelAirHeatMult)
       ? cardConstants.fuelAirHeatMult
-      : 1.08;
+      : 1.05;
   const FUEL_AIR_BLAST_MULT =
     typeof cardConstants?.fuelAirBlastRadiusMult === 'number' &&
     Number.isFinite(cardConstants.fuelAirBlastRadiusMult)
@@ -564,7 +579,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.vacuumSlipstreamHeatMult === 'number' &&
     Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
       ? cardConstants.vacuumSlipstreamHeatMult
-      : 1.12;
+      : 1.08;
   // [R46-5 / R47-A / R76-D6 / Commit 5M] #07 chassis-cold-bore-chamber SSOT defaults (28% cold, 48% hot, 0.92x passive cool)
   const COLD_BORE_COLD_THRESHOLD =
     typeof cardConstants?.coldBoreColdThreshold === 'number' &&
@@ -635,12 +650,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.weldDroneBarrierCap)
       ? Math.min(1000, Math.max(1, cardConstants.weldDroneBarrierCap))
       : 24;
-  // [R51-1 / Commit Q10C] Batch 3B (#25/#32/#53) & Q5 #31 dynamic SSOT constants (synced to Commit Q10C / e794d22)
+  // [R51-1 / Commit Q10Q / R80-1] Batch 3B (#25/#32/#53), Batch 3A (#33) & Q5 #31 dynamic SSOT constants (synced to main@#501)
   const SLAG_BLEED_CEASE_FIRE_DELAY_SEC =
     typeof cardConstants?.slagBleedCeaseFireDelaySec === 'number' &&
     Number.isFinite(cardConstants.slagBleedCeaseFireDelaySec)
       ? Math.min(30, Math.max(0.02, cardConstants.slagBleedCeaseFireDelaySec))
-      : 0.15;
+      : 0.25;
   const SLAG_BLEED_DELAY_TICKS = Math.max(1, Math.round(SLAG_BLEED_CEASE_FIRE_DELAY_SEC * 60));
   const SLAG_BLEED_BAND_DEPTH_ROAD_UNITS =
     typeof cardConstants?.slagBleedBandDepthRoadUnits === 'number' &&
@@ -656,7 +671,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.slagBleedVentingCoolMult === 'number' &&
     Number.isFinite(cardConstants.slagBleedVentingCoolMult)
       ? Math.min(10, Math.max(0.05, cardConstants.slagBleedVentingCoolMult))
-      : 1.85;
+      : 1.45;
   const CHOKE_BORE_FR_MULT =
     typeof cardConstants?.chokeBoreFireRateMult === 'number' &&
     Number.isFinite(cardConstants.chokeBoreFireRateMult)
@@ -673,6 +688,24 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ? Math.min(10_000, Math.max(0, cardConstants.chokeBoreOptimalRangeMinRoadUnits))
       : 460;
   const CHOKE_BORE_OPT_RANGE_PX = CHOKE_BORE_OPT_RANGE_ROAD_UNITS * 0.75;
+  const CHOKE_BORE_PIERCE_BONUS =
+    typeof cardConstants?.chokeBorePierceBonus === 'number' &&
+    Number.isFinite(cardConstants.chokeBorePierceBonus) &&
+    cardConstants.chokeBorePierceBonus >= 0
+      ? Math.min(10, Math.trunc(cardConstants.chokeBorePierceBonus)) || 0
+      : 2;
+  const TERMINAL_INITIAL_PIERCE_DELTA =
+    typeof cardConstants?.terminalInitialPierceDelta === 'number' &&
+    Number.isFinite(cardConstants.terminalInitialPierceDelta) &&
+    cardConstants.terminalInitialPierceDelta <= 0
+      ? Math.max(-5, Math.trunc(cardConstants.terminalInitialPierceDelta)) || 0
+      : -1;
+  const TERMINAL_MAX_STARTING_PIERCE_LEFT =
+    typeof cardConstants?.terminalMaxStartingPierceLeft === 'number' &&
+    Number.isFinite(cardConstants.terminalMaxStartingPierceLeft) &&
+    cardConstants.terminalMaxStartingPierceLeft >= 0
+      ? Math.min(10, Math.trunc(cardConstants.terminalMaxStartingPierceLeft)) || 0
+      : 2;
   const EMERGENCY_BULKHEAD_POST_COOL_MULT =
     typeof cardConstants?.emergencyBulkheadPostTriggerCoolMult === 'number' &&
     Number.isFinite(cardConstants.emergencyBulkheadPostTriggerCoolMult)
@@ -692,7 +725,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.casingBypassHeatMult === 'number' &&
     Number.isFinite(cardConstants.casingBypassHeatMult)
       ? Math.min(10, Math.max(0.05, cardConstants.casingBypassHeatMult))
-      : 1.0;
+      : 1.06;
   // [R50-1] Commit 35L / E9 dynamic SSOT elite affix constants (ASHLING_ELITE_AFFIX_BY_ID)
   const SCORCH_WAKE_SPEED_MULT =
     typeof cardConstants?.scorchWakeSpeedMult === 'number' &&
@@ -1093,7 +1126,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const DEFAULT_BASE_COOL_RATE: Readonly<Record<string, number>> = {
     ashlance: 23.0,
     ashrain: 22.4,
-    cinderlob: 21.6,
+    cinderlob: 20.9,
     mawbore: 21.2,
     ridgebreaker: 20.5,
     tidereel: 20.2,
@@ -2613,7 +2646,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ): BotAimDecision {
     const CORRIDOR_HALF_WIDTH = 28;
     const MAX_APEX_DIST = 880;
-    // [R49-3] Dynamic effective pierce cap: base 4 - #33 (-1) + #22 in Redline (+1), clamped >= 1
+    // [R49-3 / R79-1 / R80-1] Dynamic effective pierce cap delegated to computePiercingRayCap('tidereel', appliedCardIds, inRedline)
     const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
@@ -2622,10 +2655,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const hasStormPylonSurge = hasCard(appliedCardIds, 'tide-storm-pylon-surge');
     const hasVolatileAshfall = hasCard(appliedCardIds, 'tide-volatile-ashfall');
     const hasShatterBreachCharge = hasCard(appliedCardIds, 'ballistics-shatter-breach-charge');
-    const maxHitsPerRay = Math.max(
-      1,
-      4 - (hasTerminalExecution ? 1 : 0) + (hasRedlineGov && inRedline ? 1 : 0),
-    );
+    const maxHitsPerRay = computePiercingRayCap('tidereel', appliedCardIds, inRedline);
     let bestScore = Number.NEGATIVE_INFINITY;
     let bestDx = 0;
     let bestDy = -1;
@@ -2787,26 +2817,49 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   function computePiercingRayCap(
     turretId: string,
     appliedCardIds: readonly string[],
-    inRedline: boolean,
+    inRedline = false,
   ): number {
+    // [R80-1 / R79-1] Delayed mortar (cinderlob) hardcodes pierceLeft = 0 (1 total hit) in src/sim/engine.ts:7582,7664,
+    // ignoring #08/#32/#01 specPierce and #22/#33 extraPierce.
+    if (turretId === 'cinderlob') {
+      return 1;
+    }
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
     const hasChargeCapacitor = hasCard(appliedCardIds, 'chassis-charge-capacitor');
     const hasTrifurcate = hasCard(appliedCardIds, 'ballistics-trifurcate-prism');
     const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
-    // [R30-4 / R49-3 / R59-1 / R64-3] Dynamic effective pierce cap:
-    // base 6 (ridgebreaker/ashlance) or ashrain/mawbore base 2 + #32/#08 (+2 => 4) - #01 (-1) - #33 (-1) + #22 in Redline (+1)
-    const basePierce =
+    // [R30-4 / R49-3 / R59-1 / R64-3 / R79-1 / R80-1] Exact parity with src/sim/turretAdapter.ts:255
+    // (specPierce = stats.pierce - 1) and src/sim/engine.ts:7782-7799, 7877-7892:
+    // permanent specPierce modifiers (#08/#32/#01), then #33 cappedBase vs terminalMaxStartingPierceLeft
+    // plus non-#33 per-shot extraPierce (#22 in Redline +1), converted to total hits (pierceLeft + 1).
+    const baseSpecPierce =
       turretId === 'ashrain' || turretId === 'mawbore'
-        ? 2 + (hasChokeBore ? 2 : 0) + (hasChargeCapacitor ? 2 : 0)
-        : 6;
-    return Math.max(
-      1,
-      basePierce -
-        (hasTrifurcate ? 1 : 0) -
-        (hasTerminalExecution ? 1 : 0) +
-        (hasRedlineGov && inRedline ? 1 : 0),
+        ? 1
+        : turretId === 'tidereel'
+          ? 3
+          : 5;
+    const specPierce = Math.max(
+      0,
+      baseSpecPierce +
+        (hasChargeCapacitor ? CHARGE_CAP_PIERCE_BONUS : 0) +
+        (hasChokeBore ? CHOKE_BORE_PIERCE_BONUS : 0) -
+        (hasTrifurcate ? 1 : 0),
     );
+    const redlinePierceBonus = hasRedlineGov && inRedline ? 1 : 0;
+    const termDelta = hasTerminalExecution ? TERMINAL_INITIAL_PIERCE_DELTA : 0;
+    const extraPierce = termDelta + redlinePierceBonus;
+    const pierceLeft = hasTerminalExecution
+      ? Math.max(
+          0,
+          Math.min(
+            Math.max(0, specPierce + termDelta),
+            TERMINAL_MAX_STARTING_PIERCE_LEFT,
+          ) +
+            (extraPierce - termDelta),
+        )
+      : Math.max(0, specPierce + extraPierce);
+    return pierceLeft + 1;
   }
 
   function decidePiercingRayAim(
@@ -7155,6 +7208,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       adrenalineHeatPer10PctMissing: ADRENALINE_HEAT_SCALE / 10,
       chargeCapacitorFireRateMult: CHARGE_CAP_FR_MULT,
       chargeCapacitorHeatMult: CHARGE_CAP_HEAT_MULT,
+      chargeCapacitorPierceBonus: CHARGE_CAP_PIERCE_BONUS,
       glassBountySpeedMult: GLASS_BOUNTY_SPEED_MULT,
       sniperFarWorldPx: SNIPER_FAR_WORLD_PX,
       quenchCoolFireRateMult: QUENCH_COOL_FR_MULT,
@@ -7191,6 +7245,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       chokeBoreFireRateMult: CHOKE_BORE_FR_MULT,
       chokeBoreHeatPerShotMult: CHOKE_BORE_HEAT_MULT,
       chokeBoreOptimalRangeMinRoadUnits: CHOKE_BORE_OPT_RANGE_ROAD_UNITS,
+      chokeBorePierceBonus: CHOKE_BORE_PIERCE_BONUS,
+      terminalInitialPierceDelta: TERMINAL_INITIAL_PIERCE_DELTA,
+      terminalMaxStartingPierceLeft: TERMINAL_MAX_STARTING_PIERCE_LEFT,
       emergencyBulkheadPostTriggerCoolMult: EMERGENCY_BULKHEAD_POST_COOL_MULT,
       emergencyBulkheadFireRateBoostMult: EMERGENCY_BULKHEAD_FR_BOOST_MULT,
       casingBypassShieldRatio: CASING_BYPASS_SHIELD_RATIO,
@@ -7233,6 +7290,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     computeEffectiveFireRate,
     computeEffectiveHeatPerShot,
     computeSafeCeiling,
+    computePiercingRayCap,
     decideAim,
     decideThrottleAction,
     selectUpgradeChoiceIndex,

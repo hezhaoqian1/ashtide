@@ -282,8 +282,8 @@ function resolveEffectiveFlash(
   if (
     !accessibility ||
     typeof accessibility !== 'object' ||
-    accessibility.reducedMotion === true ||
     accessibility.flashEnabled !== true ||
+    accessibility.reducedMotion === true ||
     !Number.isFinite(accessibility.flashIntensity) ||
     accessibility.flashIntensity <= 0 ||
     accessibility.flashIntensity > MAX_SAFE_KNOCKBACK_COORD_ABS

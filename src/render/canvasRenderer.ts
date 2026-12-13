@@ -705,7 +705,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
   target.sparkNormal = lerpHexRgb(217, 146, 38, 255, 247, 230, safeIntensity);
   target.sparkCrit = lerpHexRgb(217, 146, 38, 255, 245, 192, safeIntensity);
   target.sparkEmber = lerpHexRgb(217, 146, 38, 242, 166, 73, safeIntensity);
-  target.sparkArmored = lerpHexRgb(139, 160, 179, 159, 176, 194, safeIntensity);
+  target.sparkArmored = lerpHexRgb(139, 160, 179, 200, 226, 248, safeIntensity);
   target.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, safeIntensity);
   target.ashRingInner = lerpHexRgb(169, 160, 144, 196, 185, 166, safeIntensity);
   target.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, safeIntensity);
@@ -5495,12 +5495,13 @@ function drawDamageNumbers(
     } else if (item.tier === 'armored') {
       const numHalfW = Math.max(12, item.text.length * fontSizePx * 0.31);
       const baseX = -(numHalfW + 6);
-      const slashH = 6.2;
+      const slashH = 6.8;
       const slashSkew = 2.6;
       const gap = 4.2;
 
+      ctx.globalAlpha = drawAlpha * 0.95;
       ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.lineWidth = 3.6;
+      ctx.lineWidth = 4.6;
       ctx.beginPath();
       ctx.moveTo(baseX - gap - slashSkew, slashH);
       ctx.lineTo(baseX - gap + slashSkew, -slashH);
@@ -5508,8 +5509,9 @@ function drawDamageNumbers(
       ctx.lineTo(baseX + slashSkew, -slashH);
       ctx.stroke();
 
+      ctx.globalAlpha = drawAlpha * 0.98;
       ctx.strokeStyle = PALETTE.damageNumber.armoredTick;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.3;
       ctx.beginPath();
       ctx.moveTo(baseX - gap - slashSkew, slashH);
       ctx.lineTo(baseX - gap + slashSkew, -slashH);
@@ -5517,7 +5519,12 @@ function drawDamageNumbers(
       ctx.lineTo(baseX + slashSkew, -slashH);
       ctx.stroke();
 
-      ctx.lineWidth = 4;
+      ctx.globalAlpha = drawAlpha;
+      ctx.lineWidth = 5.4;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.strokeText(item.text, 4, 2);
+
+      ctx.lineWidth = 5;
       ctx.strokeStyle = item.strokeColor;
       ctx.strokeText(item.text, 4, 0);
 

@@ -22,7 +22,9 @@ import {
   type StorageLike,
 } from '../../src/meta/index.ts';
 import {
+  BARRAGE_CORE_EXPOSED_SHIELD_DR,
   BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+  BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
   BOSS_ENGAGE_Y,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
@@ -3054,6 +3056,30 @@ describe('Regression Guardian 10: Tide 20 Ashencrown P2 bare-core 3.5% HP backfi
     // (b) High-damage single shot (100 > 0.5 * 135 = 67.5) breaking thin shield -> #463 R69 #1 smooth proportional spillover strictly below full 3.5% bare-core backfire
     {
       const { sim, boss } = setupAshencrownP2BarrageSim(20261240, initialHp, thinShield);
+      const shotDamage = TURRET_BY_ID['ridgebreaker'].stats.damage;
+      const armorShred = TURRET_BY_ID['ridgebreaker'].stats.armorShred;
+      expect(boss.shieldDamageReduction).toBe(BARRAGE_CORE_EXPOSED_SHIELD_DR);
+      const effectiveShieldDr = BARRAGE_CORE_EXPOSED_SHIELD_DR * (1 - armorShred);
+      const shieldIncoming = shotDamage * (1 - effectiveShieldDr);
+      const directHpOverflow = shotDamage * (1 - thinShield / shieldIncoming);
+      const accumulatedShieldDmg = thinShield;
+      const accumulatedDmg = accumulatedShieldDmg + directHpOverflow;
+      const damageThreshold = Math.round(boss.maxHp * 0.03);
+      const rampStart = damageThreshold * 0.5;
+      const effortScale = Math.max(
+        0,
+        Math.min(1, (accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart)),
+      );
+      const targetShieldBackfire = Math.round(
+        boss.maxShield * BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+      );
+      const shieldUsed = Math.min(targetShieldBackfire, accumulatedShieldDmg);
+      const leftoverFrac =
+        Math.max(0, Math.min(1, 1 - shieldUsed / targetShieldBackfire)) * effortScale;
+      const expectedSpilloverHp = Math.round(
+        boss.maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO * leftoverFrac,
+      );
+
       const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss, 40);
 
       expect(boss.shield).toBe(0);
@@ -3063,12 +3089,20 @@ describe('Regression Guardian 10: Tide 20 Ashencrown P2 bare-core 3.5% HP backfi
         interruptEv.counterplayBreak,
         '#463 R69 #1: >0.5*threshold thin-shield break emits proportional spillover counterplayBreak',
       ).toBe(true);
-      expect(interruptEv.backfireHpDamage).toBeGreaterThan(0);
-      expect(interruptEv.backfireHpDamage!).toBeLessThan(fullBareCoreBackfire);
+      expect(expectedSpilloverHp).toBeGreaterThan(1);
+      expect(expectedSpilloverHp).toBeLessThan(fullBareCoreBackfire);
+      expect(
+        interruptEv.backfireHpDamage,
+        '[R79-5] thin-shield break must match exact rounded proportional spillover HP formula (kills flat 1 HP / 50% mutations)',
+      ).toBe(expectedSpilloverHp);
       expect(interruptEv.backfireShieldDamage).toBeUndefined();
 
       const hpLost = initialHp - boss.hp;
       expect(hpLost).toBeGreaterThan(interruptEv.backfireHpDamage!);
+      expect(
+        hpLost,
+        '[R79-5] total hpLost must equal exact directHpOverflow + expectedSpilloverHp',
+      ).toBeCloseTo(directHpOverflow + expectedSpilloverHp, 6);
       expect(
         hpLost,
         '#81A / #463 R69 #1: thin-shield break spillover + direct overflow must stay strictly below full 3.5% bare-core HP backfire',

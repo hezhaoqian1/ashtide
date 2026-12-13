@@ -459,6 +459,14 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedInt(h, 0x3a91, p.terminalRefundsUsed ?? 0);
     h = hashTaggedFloat(h, 0x3a95, p.shotHeatPerProjectile ?? 0);
     h = hashTaggedFloat(h, 0x3a96, p.critMultApplied ?? 0);
+    if (
+      p.coldBoreShieldDamageMult !== undefined &&
+      Number.isFinite(p.coldBoreShieldDamageMult) &&
+      p.coldBoreShieldDamageMult > 1
+    ) {
+      h = hashInt32(h, 0x43425332);
+      h = hashFloat64(h, p.coldBoreShieldDamageMult);
+    }
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
@@ -607,6 +615,14 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.baseArmorShred);
   h = hashFloat64(h, cm.coldBoreColdThreshold);
   h = hashFloat64(h, cm.coldBoreColdDamageMult);
+  if (
+    cm.coldBoreColdShieldDamageMult !== undefined &&
+    Number.isFinite(cm.coldBoreColdShieldDamageMult) &&
+    cm.coldBoreColdShieldDamageMult > 1
+  ) {
+    h = hashInt32(h, 0x43425331);
+    h = hashFloat64(h, cm.coldBoreColdShieldDamageMult);
+  }
   h = hashFloat64(h, cm.coldBoreColdArmorShredBonus);
   h = hashFloat64(h, cm.coldBoreHotThreshold);
   h = hashFloat64(h, cm.coldBoreHotDamageMult);

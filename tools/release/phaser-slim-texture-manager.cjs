@@ -53,7 +53,7 @@ var TextureManager = new Class({
 
         this.game = game;
         this.name = 'TextureManager';
-        this.list = {};
+        this.list = Object.create(null);
         this._tempCanvas = null;
         this._tempContext = null;
         this._pending = 0;
@@ -130,7 +130,7 @@ var TextureManager = new Class({
 
     checkKey: function (key)
     {
-        if (!key || typeof key !== 'string' || this.exists(key))
+        if (!key || typeof key !== 'string' || key === '__proto__' || this.exists(key))
         {
             if (!this.silentWarnings)
             {
@@ -495,7 +495,7 @@ var TextureManager = new Class({
             }
         }
 
-        this.list = {};
+        this.list = Object.create(null);
 
         if (this.game && this.game.events)
         {
