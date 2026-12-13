@@ -713,15 +713,15 @@ describe('[M5-9A] rapid_stream (ashrain) & pierce_slug (ridgebreaker) projectile
       delivery: 'pierce_slug',
     };
     const slugBirthSnap = scene.fillDeliveryProjScratch(slugNear, 270, 840 - 37, true);
-    expect(840 - slugBirthSnap.y, 'pierce_slug birth fwd=37 projects clear of r=48 twin-rail muzzle').toBeGreaterThanOrEqual(58);
+    expect(840 - slugBirthSnap.y, 'pierce_slug birth fwd=37 projects clear of r=50 twin-rail flared brake').toBeGreaterThanOrEqual(60);
     expect(
       (840 - slugBirthSnap.y) - (slugBirthSnap.muzzleTailClampDist ?? 0),
-      'pierce_slug birth rear edge pins strictly at r=48 muzzle wall',
-    ).toBeCloseTo(48, 4);
+      'pierce_slug birth rear edge pins strictly at r=50 muzzle wall',
+    ).toBeCloseTo(50, 4);
 
     const slugMidSnap = scene.fillDeliveryProjScratch(slugNear, slugNear.x, slugNear.y, true);
     expect(slugMidSnap.muzzleTailClampDist).toBeDefined();
-    expect((840 - slugMidSnap.y) - slugMidSnap.muzzleTailClampDist!).toBeCloseTo(48, 4);
+    expect((840 - slugMidSnap.y) - slugMidSnap.muzzleTailClampDist!).toBeCloseTo(50, 4);
 
     const slugFar: Projectile = { ...slugNear, id: 2, y: 840 - 140, traveledDist: 140 };
     expect(scene.fillDeliveryProjScratch(slugFar, slugFar.x, slugFar.y, true).muzzleTailClampDist).toBeUndefined();
@@ -744,11 +744,11 @@ describe('[M5-9A] rapid_stream (ashrain) & pierce_slug (ridgebreaker) projectile
       traveledDist: 37,
     };
     const lanceBirthSnap = scene.fillDeliveryProjScratch(lanceBirth, 270, 840 - 37, true);
-    expect(840 - lanceBirthSnap.y, 'escalating_lance birth fwd=37 projects clear of r=54 crown').toBeGreaterThanOrEqual(58);
+    expect(840 - lanceBirthSnap.y, 'escalating_lance birth fwd=37 projects clear of r=57.5 mitered spearhead crown').toBeGreaterThanOrEqual(61.5);
     expect(
       (840 - lanceBirthSnap.y) - (lanceBirthSnap.muzzleTailClampDist ?? 0),
-      'escalating_lance birth rear edge pins strictly at r=54 muzzle wall (0px overlap with crown/collar/Ring 2)',
-    ).toBeCloseTo(54, 4);
+      'escalating_lance birth rear edge pins strictly at r=57.5 muzzle wall (0px overlap with mitered spearhead/crown/collar/Ring 2)',
+    ).toBeCloseTo(57.5, 4);
 
     const rapidNear: Projectile = {
       ...slugNear,
@@ -760,11 +760,11 @@ describe('[M5-9A] rapid_stream (ashrain) & pierce_slug (ridgebreaker) projectile
     };
     const rapidNearSnap = scene.fillDeliveryProjScratch(rapidNear, rapidNear.x, rapidNear.y, true);
     expect(rapidNearSnap.muzzleTailClampDist).toBeDefined();
-    expect((840 - rapidNearSnap.y) - rapidNearSnap.muzzleTailClampDist!).toBeCloseTo(39.5, 4);
+    expect((840 - rapidNearSnap.y) - rapidNearSnap.muzzleTailClampDist!).toBeCloseTo(40, 4);
 
     // B. End-to-end rapid_stream fast-path in AshtideScene:
     // 1) Birth-frame fwd=34/37 & emerging fwd=46 Redline+Crit bolts MUST keep Pass-1 backing, Pass-2 outer sheath AND Pass-3 core
-    //    strictly outside r=39.5 rotary muzzle crown (y <= 840 - 39.5 = 800.5)!
+    //    strictly outside r=40.0 rotary muzzle crown (y <= 840 - 40.0 = 800.0)!
     const fxSpy = new StrictWebGLSpy();
     const worldSpy = new StrictWebGLSpy();
     const hudSpy = new StrictWebGLSpy();
@@ -794,8 +794,8 @@ describe('[M5-9A] rapid_stream (ashrain) & pierce_slug (ridgebreaker) projectile
       const maxYAll = Math.max(...fxSpy.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
       expect(
         maxYAll,
-        `rapid_stream fwd=${fwd} Pass-1/Pass-2/Pass-3 rear must clear r=39.5 rotary barrel crown (y<=800.51)`,
-      ).toBeLessThanOrEqual(800.51);
+        `rapid_stream fwd=${fwd} Pass-1/Pass-2/Pass-3 rear must clear r=40.0 rotary barrel crown (y<=800.01)`,
+      ).toBeLessThanOrEqual(800.01);
     }
 
     // 2) [R31 #1 P0] Corrupted non-finite / zero velocity rapid_stream projectiles must emit 0 triangles
@@ -857,7 +857,7 @@ describe('[M5-9A] rapid_stream (ashrain) & pierce_slug (ridgebreaker) projectile
     const maxYBounced = Math.max(...bouncedBkTris.flatMap((t) => [t.y0, t.y1, t.y2]));
     expect(maxYBounced, 'bounced rapid_stream shot must remain unclamped (28px tail -> y=822)').toBeCloseTo(822, 1);
 
-    // 4) Pierce_slug & escalating_lance live birth-frame (fwd=37) MUST clear r=48 twin-rail & r=54 crown in full renderWorld
+    // 4) Pierce_slug & escalating_lance live birth-frame (fwd=37) MUST clear r=50 twin-rail brake & r=57.5 spearhead crown in full renderWorld
     fxSpy.clear();
     worldSpy.clear();
     sim.projectiles = [
@@ -867,7 +867,7 @@ describe('[M5-9A] rapid_stream (ashrain) & pierce_slug (ridgebreaker) projectile
     const slugBkTris = fxSpy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
     expect(slugBkTris.length).toBeGreaterThanOrEqual(6);
     const maxYSlug = Math.max(...fxSpy.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
-    expect(maxYSlug, 'pierce_slug birth fwd=37 must clear r=48 twin-rail crown (y<=792.01)').toBeLessThanOrEqual(792.01);
+    expect(maxYSlug, 'pierce_slug birth fwd=37 must clear r=50 twin-rail brake (y<=790.01)').toBeLessThanOrEqual(790.01);
 
     fxSpy.clear();
     worldSpy.clear();
@@ -878,6 +878,6 @@ describe('[M5-9A] rapid_stream (ashrain) & pierce_slug (ridgebreaker) projectile
     const lanceBkTris = fxSpy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
     expect(lanceBkTris.length).toBeGreaterThanOrEqual(3);
     const maxYLance = Math.max(...fxSpy.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
-    expect(maxYLance, 'escalating_lance birth fwd=37 must clear r=54 crown/collar/Ring 2 (y<=786.01)').toBeLessThanOrEqual(786.01);
+    expect(maxYLance, 'escalating_lance birth fwd=37 must clear r=57.5 mitered spearhead crown (y<=782.51)').toBeLessThanOrEqual(782.51);
   });
 });

@@ -249,6 +249,31 @@ export function computeDebutBannerTextBackingAlpha(
   return clamp01(ASHLING_DEBUT_TEXT_BACKING_PEAK_ALPHA * safeDuck * safeAlpha);
 }
 
+function isDebutBannerZeroWidthOrControlCode(code: number): boolean {
+  return (
+    code < 0x20 ||
+    (code >= 0x7f && code <= 0x9f) ||
+    (code >= 0x200b && code <= 0x200d) ||
+    code === 0x2060 ||
+    code === 0xfeff
+  );
+}
+
+function isDebutBannerInvisibleOrWhitespaceCode(code: number): boolean {
+  return (
+    code <= 0x20 ||
+    isDebutBannerZeroWidthOrControlCode(code) ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
 function estimateDebutBannerTextWidth(
   text: string,
   cjkAdvancePx: number,
@@ -265,11 +290,18 @@ function estimateDebutBannerTextWidth(
     return 0;
   }
   let width = 0;
+  let hasVisible = false;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
+    if (!isDebutBannerInvisibleOrWhitespaceCode(code)) {
+      hasVisible = true;
+    }
+    if (isDebutBannerZeroWidthOrControlCode(code)) {
+      continue;
+    }
     width += code <= 0x7f || code === 0x00b7 || code === 0x2022 ? asciiAdvancePx : cjkAdvancePx;
   }
-  return width;
+  return hasVisible ? width : 0;
 }
 
 function lerpColorHex(a: number, b: number, t: number): number {
@@ -849,8 +881,12 @@ export function drawAshlingDebutTextBackingStrips(
 ): void {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    typeof g.fillRect !== 'function' ||
     !view ||
-    !view.active ||
+    typeof view !== 'object' ||
+    view.active !== true ||
     !Number.isFinite(view.alpha) ||
     view.alpha <= 0.01 ||
     !Number.isFinite(duck) ||
@@ -915,20 +951,30 @@ export function drawAshlingDebutTextBackingStrips(
       ? cueMeasuredWidth
       : 0;
 
-  const estTitleW = estimateDebutBannerTextWidth(view.title, 15.5, 8.5);
-  const estCueW = estimateDebutBannerTextWidth(view.cue, 12.5, 7);
-  const rawTitleW = estTitleW > 0 ? Math.max(estTitleW, safeTitleMeasured) : 0;
-  const rawCueW = estCueW > 0 ? Math.max(estCueW, safeCueMeasured) : 0;
+  const estTitleW = estimateDebutBannerTextWidth(view.title, 13.5, 8.5);
+  const estCueW = estimateDebutBannerTextWidth(view.cue, 10.8, 7);
+  const rawTitleW =
+    estTitleW > 0
+      ? safeTitleMeasured >= estTitleW * 0.72
+        ? safeTitleMeasured
+        : estTitleW
+      : 0;
+  const rawCueW =
+    estCueW > 0
+      ? safeCueMeasured >= estCueW * 0.72
+        ? safeCueMeasured
+        : estCueW
+      : 0;
 
   const titleTop = Math.max(innerTop, boxY + 5);
   const titleBottom = Math.min(innerBottom, titleTop + ASHLING_DEBUT_TITLE_ROW_HEIGHT);
   const titleH = titleBottom - titleTop;
-  const titleW = rawTitleW > 0 ? Math.min(maxStripW, rawTitleW + 10) : 0;
+  const titleW = rawTitleW > 0 ? Math.min(maxStripW, rawTitleW + 8) : 0;
 
   const cueTop = Math.max(innerTop, boxY + 25);
   const cueBottom = Math.min(innerBottom, cueTop + ASHLING_DEBUT_CUE_ROW_HEIGHT);
   const cueH = cueBottom - cueTop;
-  const cueW = rawCueW > 0 ? Math.min(maxStripW, rawCueW + 10) : 0;
+  const cueW = rawCueW > 0 ? Math.min(maxStripW, rawCueW + 8) : 0;
 
   const drawTitle = titleW > 0 && titleH > 0;
   const drawCue = cueW > 0 && cueH > 0;
