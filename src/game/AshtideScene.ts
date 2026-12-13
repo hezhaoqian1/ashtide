@@ -11003,10 +11003,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!this.isMetaPersistenceDisabled()) {
       const bannerDeferred =
-        shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-        this.isAshlingDebutBlockingTopSlot() ||
-        this.isBossWarningBannerActive() ||
-        this.sim.phase === 'boss_intro';
+        this.shouldDeferOnboardingBannerNow() || this.sim.phase === 'boss_intro';
       if (this.onboardingFlow.step(rawDt, this.sim.phase, bannerDeferred)) {
         this.flushOnboardingPersistPatch();
       }
@@ -50034,15 +50031,21 @@ export class AshtideScene extends Phaser.Scene {
     return warning.warningActive && warning.bannerAlpha > 0.02;
   }
 
+  private shouldDeferOnboardingBannerNow(): boolean {
+    return (
+      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+      this.isAshlingDebutBlockingTopSlot() ||
+      this.isBossWarningBannerActive()
+    );
+  }
+
   private isBossOnboardingBannerActive(): boolean {
     if (
       !this.bossBarBoundsApplied ||
       this.armoryOpen ||
       this.isMetaPersistenceDisabled() ||
       this.onboardingFlow.isDisabled() ||
-      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.isAshlingDebutBlockingTopSlot() ||
-      this.isBossWarningBannerActive()
+      this.shouldDeferOnboardingBannerNow()
     ) {
       return false;
     }
@@ -50113,10 +50116,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const bossBarActive = this.bossBarBoundsApplied && this.sim.phase !== 'upgrade';
     const bossLawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
-    const deferBanner =
-      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.isAshlingDebutBlockingTopSlot() ||
-      this.isBossWarningBannerActive();
+    const deferBanner = this.shouldDeferOnboardingBannerNow();
     const showRoadHint =
       hudFastPath &&
       view.active &&
@@ -52652,9 +52652,7 @@ export class AshtideScene extends Phaser.Scene {
       this.isMetaPersistenceDisabled() ||
       !this.onboardingFlow ||
       this.onboardingFlow.isDisabled() ||
-      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.isAshlingDebutBlockingTopSlot() ||
-      this.isBossWarningBannerActive()
+      this.shouldDeferOnboardingBannerNow()
     ) {
       return 0;
     }
@@ -56254,7 +56252,7 @@ export class AshtideScene extends Phaser.Scene {
       if (
         !isOnboardingDisabled &&
         !this.onboardingFlow.isDisabled() &&
-        !shouldDeferOnboardingBanner(this.bannerTimerMs)
+        !this.shouldDeferOnboardingBannerNow()
       ) {
         const viewIn = this.onboardingViewInputScratch;
         viewIn.phase = 'upgrade';
@@ -57311,7 +57309,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !this.isMetaPersistenceDisabled() &&
       !this.onboardingFlow.isDisabled() &&
-      !shouldDeferOnboardingBanner(this.bannerTimerMs)
+      !this.shouldDeferOnboardingBannerNow()
     ) {
       const viewIn = this.onboardingViewInputScratch;
       viewIn.phase = 'upgrade';
