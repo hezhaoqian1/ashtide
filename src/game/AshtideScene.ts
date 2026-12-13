@@ -462,6 +462,7 @@ import {
   installFastWebGLGraphicsBatch,
   tryFillConvexPolyFanFastBatch,
   tryFillQuadFastBatch,
+  tryFillStarPolyFastBatch,
 } from '../render/fastGraphicsBatch.ts';
 import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
@@ -2637,7 +2638,15 @@ export function fillConvexPolyFan(
   count: number,
   clipBounds?: TurretClipBounds,
 ): void {
-  if (!Number.isInteger(count) || count < 3 || verts.length < count * 2) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !verts ||
+    typeof verts !== 'object' ||
+    !Number.isInteger(count) ||
+    count < 3 ||
+    !(verts.length >= count * 2)
+  ) {
     return;
   }
   let hasClip = false;
@@ -2646,6 +2655,9 @@ export function fillConvexPolyFan(
   let minY = 0;
   let maxY = 0;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return;
+    }
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
@@ -2863,9 +2875,13 @@ export function fillTriangleFan(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
+    !(verts.length >= count * 2) ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy)
   ) {
@@ -2878,6 +2894,9 @@ export function fillTriangleFan(
   let minY = 0;
   let maxY = 0;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return;
+    }
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
@@ -2932,6 +2951,9 @@ export function fillTriangleFan(
         py = ny;
       }
       fillClippedTriangle(g, cx, cy, px, py, firstX, firstY, minX, maxX, minY, maxY);
+      return;
+    }
+    if (tryFillStarPolyFastBatch(g, cx, cy, verts, count)) {
       return;
     }
     for (let i = 1; i < count; i += 1) {
@@ -3242,6 +3264,8 @@ export function fillThickLineFast(
   skipFillStyle = false,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
     !Number.isFinite(x1) ||
@@ -3260,6 +3284,8 @@ export function fillThickLineFast(
   }
   if (clipBounds !== undefined) {
     if (
+      !clipBounds ||
+      typeof clipBounds !== 'object' ||
       !Number.isFinite(clipBounds.minX) ||
       !Number.isFinite(clipBounds.maxX) ||
       !Number.isFinite(clipBounds.minY) ||
@@ -3324,6 +3350,9 @@ export function fillThickLineFast(
       qMaxY < clipBounds.maxY;
   }
   if (typeof g.fillTriangle === 'function') {
+    if (!skipFillStyle && typeof g.fillStyle !== 'function') {
+      return false;
+    }
     if (clipBounds !== undefined && !strictlyInsideClip) {
       let styled = skipFillStyle;
       let drewAny = false;
@@ -4045,6 +4074,9 @@ export function arcSurvivesClipBounds(
   lineWidth: number,
   clipBounds?: TurretClipBounds,
 ): boolean {
+  if (!unitTable || typeof unitTable !== 'object' || !Number.isFinite(unitTable.length)) {
+    return false;
+  }
   const pts = unitTable.length >> 1;
   if (
     pts < 2 ||
@@ -4059,6 +4091,9 @@ export function arcSurvivesClipBounds(
   }
   if (clipBounds === undefined) {
     return true;
+  }
+  if (!clipBounds || typeof clipBounds !== 'object') {
+    return false;
   }
   const minX = clipBounds.minX;
   const maxX = clipBounds.maxX;
@@ -4153,6 +4188,15 @@ export function drawPrecomputedArcFast(
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
 ): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !table ||
+    typeof table !== 'object' ||
+    !Number.isFinite(table.length)
+  ) {
+    return false;
+  }
   const pts = table.length >> 1;
   if (
     pts < 2 ||
@@ -4181,6 +4225,9 @@ export function drawPrecomputedArcFast(
   let minY = 0;
   let maxY = 0;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return false;
+    }
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
@@ -4217,6 +4264,9 @@ export function drawPrecomputedArcFast(
     }
   }
   if (typeof g.fillTriangle === 'function') {
+    if (!skipFillStyle && typeof g.fillStyle !== 'function') {
+      return false;
+    }
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
@@ -4491,6 +4541,8 @@ export function drawPrecomputedRingFast(
   alreadyStyled = false,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     Math.abs(cx) > 1e6 ||
@@ -4523,6 +4575,9 @@ export function drawPrecomputedRingFast(
   let minY = 0;
   let maxY = 0;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return false;
+    }
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
@@ -4552,6 +4607,9 @@ export function drawPrecomputedRingFast(
       cy + boundR > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
+    if (!alreadyStyled && typeof g.fillStyle !== 'function') {
+      return false;
+    }
     const firstInX = cx + table[0]! * innerR;
     const firstInY = cy + table[1]! * innerR;
     const firstOutX = cx + table[0]! * outerR;

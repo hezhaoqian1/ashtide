@@ -90,7 +90,7 @@ const PIERCE_SLUG_WORLD_PX_HIT_RADIUS = 17.4;
 const LANCE_HIT_RADIUS = 7.95;
 /** Mirrors src/sim/cardsExpansion.ts ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6. */
 const ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6;
-/** Lateral aspect ratio for delayed_mortar blast & burn zones (mirrors 70px+14px radius across ~400px live spawn span + 0.75x longitudinal packing vs ±95u 1D corridor). */
+/** Lateral aspect ratio for delayed_mortar blast & burn zones (mirrors 67px+14px radius across ~400px live spawn span + 0.75x longitudinal packing vs ±95u 1D corridor). */
 const MORTAR_LATERAL_ASPECT = 1.64;
 /** Lateral aspect ratio for returning_blade sweep swath (mirrors 14.3px+14px on 440px highway vs 20.3u on ±95u 1D corridor). */
 const BLADE_LATERAL_ASPECT = 1.22;
@@ -1373,7 +1373,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.15 : -0.08;
             break;
           case 'escalating_lance':
-            score += profile === 'ace' ? 0.01 : 0.03;
+            score += profile === 'ace' ? -0.02 : 0.03;
             break;
           case 'returning_blade':
             score += profile === 'ace' ? -0.2 : -0.06;
@@ -1385,7 +1385,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.04 : -0.05;
             break;
           case 'pierce_slug':
-            score += profile === 'ace' ? 0.02 : 0.0;
+            // Neutral on pierce_slug for all profiles (ace kept at 0.0 to hold [F2] <= 74%)
             break;
           default: {
             const _exhaustive: never = turret.delivery;
