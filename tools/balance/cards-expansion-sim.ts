@@ -1723,7 +1723,20 @@ function findShredResonanceTarget(
 function findTerminalExecutionTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
   if (em?.hasTerminalExecution !== true || state.turret.spec.delivery === 'delayed_mortar') return null;
-  const initialPierceLeft = Math.max(0, Math.trunc(state.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1));
+  const rawDelta = em.terminalInitialPierceDelta;
+  const termDelta = typeof rawDelta === 'number' && Number.isFinite(rawDelta) ? Math.trunc(rawDelta) : -1;
+  const rawBasePierce = Math.max(0, Math.trunc(state.turret.spec.pierce) + termDelta);
+  const rawCap = em.terminalMaxStartingPierceLeft;
+  const cappedBase =
+    typeof rawCap === 'number' && Number.isFinite(rawCap)
+      ? Math.min(rawBasePierce, Math.max(0, Math.trunc(rawCap)))
+      : rawBasePierce;
+  const rawGovBonus = em.redlineGovPierceBonus;
+  const redlinePierceBonus =
+    em.hasRedlineGovernor === true && state.turret.inRedlineZone
+      ? Math.max(0, typeof rawGovBonus === 'number' && Number.isFinite(rawGovBonus) ? Math.trunc(rawGovBonus) : 1)
+      : 0;
+  const initialPierceLeft = cappedBase + redlinePierceBonus;
   const sampleLimit = Math.min(state.ashers.length, 16);
   if (initialPierceLeft < 2 || sampleLimit < 3) return null;
   const tx = state.turret.x; const ty = state.turret.y;
