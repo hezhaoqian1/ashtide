@@ -186,6 +186,38 @@ export const PHASER_SLIM_TO_JSON = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-to-json.cjs',
 );
+export const PHASER_SLIM_SCENE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scene-manager.cjs',
+);
+export const PHASER_SLIM_SCALE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scale-manager.cjs',
+);
+export const PHASER_SLIM_CAMERA_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-camera-manager.cjs',
+);
+export const PHASER_SLIM_BASE_CAMERA = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-base-camera.cjs',
+);
+export const PHASER_SLIM_TEXTURE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-texture-manager.cjs',
+);
+export const PHASER_SLIM_CANVAS_TEXTURE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-canvas-texture.cjs',
+);
+export const PHASER_SLIM_INPUT_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-input-manager.cjs',
+);
+export const PHASER_SLIM_POINTER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-pointer.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -436,6 +468,14 @@ export function createPhaserSlimInternalsPlugin(
   const slimPluginManager = resolveSlimTarget('tools/release/phaser-slim-plugin-manager.cjs');
   const slimFeatures = resolveSlimTarget('tools/release/phaser-slim-features.cjs');
   const slimToJson = resolveSlimTarget('tools/release/phaser-slim-to-json.cjs');
+  const slimSceneManager = resolveSlimTarget('tools/release/phaser-slim-scene-manager.cjs');
+  const slimScaleManager = resolveSlimTarget('tools/release/phaser-slim-scale-manager.cjs');
+  const slimCameraManager = resolveSlimTarget('tools/release/phaser-slim-camera-manager.cjs');
+  const slimBaseCamera = resolveSlimTarget('tools/release/phaser-slim-base-camera.cjs');
+  const slimTextureManager = resolveSlimTarget('tools/release/phaser-slim-texture-manager.cjs');
+  const slimCanvasTexture = resolveSlimTarget('tools/release/phaser-slim-canvas-texture.cjs');
+  const slimInputManager = resolveSlimTarget('tools/release/phaser-slim-input-manager.cjs');
+  const slimPointer = resolveSlimTarget('tools/release/phaser-slim-pointer.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -485,6 +525,14 @@ export function createPhaserSlimInternalsPlugin(
     ['plugins/PluginManager.js', slimPluginManager],
     ['device/Features.js', slimFeatures],
     ['gameobjects/components/ToJSON.js', slimToJson],
+    ['scene/SceneManager.js', slimSceneManager],
+    ['scale/ScaleManager.js', slimScaleManager],
+    ['cameras/2d/CameraManager.js', slimCameraManager],
+    ['cameras/2d/BaseCamera.js', slimBaseCamera],
+    ['textures/TextureManager.js', slimTextureManager],
+    ['textures/CanvasTexture.js', slimCanvasTexture],
+    ['input/InputManager.js', slimInputManager],
+    ['input/Pointer.js', slimPointer],
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {
@@ -594,9 +642,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4E (~317 kB) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~317 kB), game-audio (~182 kB), game-data (~194 kB), game-sim (~629 kB),
-      // game-render (~674 kB), game-ui (~128 kB), and index (~910 kB) keep every chunk well below
+      // Slim Phaser Round-4H (~302 kB / 294.9 KiB) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~302 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~633 kB),
+      // game-render (~680 kB), game-ui (~133 kB), and index (~935 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {

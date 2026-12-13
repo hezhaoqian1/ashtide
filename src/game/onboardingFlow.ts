@@ -176,15 +176,6 @@ function clamp01(value: number): number {
 }
 
 function sanitizeIntensity01(value: number): number {
-  if (Number.isNaN(value)) {
-    return 1;
-  }
-  if (value === Number.POSITIVE_INFINITY) {
-    return 1;
-  }
-  if (value === Number.NEGATIVE_INFINITY) {
-    return 0;
-  }
   return clamp01(value);
 }
 
@@ -498,8 +489,9 @@ export class OnboardingFlowController {
       }
     }
 
+    const hadThermalRescueBefore = this.thermalRescueMode !== 'none';
     if (
-      this.thermalRescueMode !== 'none' &&
+      hadThermalRescueBefore &&
       !hadConfirmBefore &&
       this.thermalRescueRemainingMs > 0
     ) {
@@ -515,7 +507,7 @@ export class OnboardingFlowController {
       this.completed &&
       this.activeTurretTipId !== null &&
       !hadConfirmBefore &&
-      this.thermalRescueMode === 'none' &&
+      !hadThermalRescueBefore &&
       this.turretTipRemainingMs > 0
     ) {
       this.turretTipRemainingMs -= safeDt;

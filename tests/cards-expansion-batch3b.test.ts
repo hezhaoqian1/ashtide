@@ -136,22 +136,22 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     for (let t = 0; t < 30; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(inside.hp).toBe(500); expect(s.expansionMods?.slagBleedActive).toBe(false); expect(inside.y - yBeforeAfk).toBeCloseTo(30, 1);
 
-    // 2. Active firing & first 8 ticks (0..7) of post-recovery cease-fire reduce passive cooling to 0.85x
+    // 2. Active firing & first 14 ticks (0..13) of post-recovery cease-fire reduce passive cooling to 0.85x
     inside.y = DEFENSE_LINE_Y - 100; heavy.y = DEFENSE_LINE_Y - 100; outside.y = DEFENSE_LINE_Y - 260;
     s.turret.heat = 40; s.turret.fireCooldown = 10;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true });
     expect(s.turret.heat).toBeCloseTo(40 - 24 * 0.85 / 60, 4); expect(s.expansionMods?.slagBleedCeaseTicks).toBe(0);
     s.turret.fireCooldown = 0; s.turret.heat = 40;
-    for (let t = 0; t < 8; t += 1) { inside.y = DEFENSE_LINE_Y - 100; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
-    expect(s.turret.heat).toBeCloseTo(40 - (24 * 0.85 / 60) * 8, 3); expect(s.expansionMods?.slagBleedActive).toBe(false); expect(inside.hp).toBe(500);
+    for (let t = 0; t < 14; t += 1) { inside.y = DEFENSE_LINE_Y - 100; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
+    expect(s.turret.heat).toBeCloseTo(40 - (24 * 0.85 / 60) * 14, 3); expect(s.expansionMods?.slagBleedActive).toBe(false); expect(inside.hp).toBe(500);
 
-    // 3. Tick 9 (>= 0.15s) boosts cooling to 1.85x, deploys band, damages & slows inside (heavy resists part), skips outside
+    // 3. Tick 15 (>= 0.25s) boosts cooling to 1.45x, deploys band, damages & slows inside (heavy resists part), skips outside
     const insideY0 = DEFENSE_LINE_Y - 100; const heavyY0 = DEFENSE_LINE_Y - 100; const outsideY0 = DEFENSE_LINE_Y - 260;
     inside.y = insideY0; heavy.y = heavyY0; outside.y = outsideY0;
     const heatBeforeBand = s.turret.heat;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(heatBeforeBand - s.turret.heat).toBeCloseTo(24 * 1.85 / 60, 4); expect(s.expansionMods?.slagBleedActive).toBe(true);
-    expect(s.expansionMods?.slagBleedHeatRatio).toBeGreaterThan(0); expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(64, 2);
+    expect(heatBeforeBand - s.turret.heat).toBeCloseTo(24 * 1.45 / 60, 4); expect(s.expansionMods?.slagBleedActive).toBe(true);
+    expect(s.expansionMods?.slagBleedHeatRatio).toBeGreaterThan(0); expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(24 * 1.45 * 1.5, 2);
     expect(inside.hp).toBeLessThan(500); expect(outside.hp).toBe(500);
     const softStep = inside.y - insideY0; const heavyStep = heavy.y - heavyY0; const outStep = outside.y - outsideY0;
     expect(softStep).toBeCloseTo(60 * 0.68 / 60, 3); expect(heavyStep).toBeGreaterThan(softStep); expect(heavyStep).toBeLessThan(outStep);
@@ -167,7 +167,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     for (let k = 0; k < 5; k += 1) applyFieldTuning(capped, 'tuning-cooling-fins');
     const dummy = makeAsher({ id: 110, y: DEFENSE_LINE_Y - 80, hp: 5000, maxHp: 5000 });
     capped.ashers.push(dummy); capped.turret.heat = 400;
-    for (let t = 0; t < 8; t += 1) stepSim(capped, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    for (let t = 0; t < 14; t += 1) stepSim(capped, { aimX: TURRET_X, aimY: 100, holdFire: false });
     const hpStart = dummy.hp;
     for (let t = 0; t < 60; t += 1) stepSim(capped, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(capped.expansionMods?.slagBleedCurrentDps).toBe(64); expect(hpStart - dummy.hp).toBeCloseTo(64, 1);
@@ -853,11 +853,11 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     bleedNan.ashers.push(victim);
     bleedNan.turret.heat = 40;
     bleedNan.turret.fireCooldown = 0;
-    for (let t = 0; t < 8; t += 1) {
+    for (let t = 0; t < 14; t += 1) {
       stepSim(bleedNan, { aimX: TURRET_X, aimY: 100, holdFire: false });
     }
     expect(bleedNan.expansionMods!.slagBleedActive).toBe(false);
-    expect(bleedNan.turret.heat).toBeGreaterThan(36);
+    expect(bleedNan.turret.heat).toBeGreaterThan(34);
     stepSim(bleedNan, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(bleedNan.turret.heat).toBeLessThan(40);
     expect(bleedNan.expansionMods!.slagBleedActive).toBe(true);
@@ -2257,18 +2257,18 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true });
     expect(40 - s.turret.heat).toBeCloseTo(20 * 0.85 / 60, 4);
 
-    // After 8 delay ticks (ceaseTicks=8), still 0.85x cooling & inactive band; tick 9 activates band at 1.85x cooling
+    // After 14 delay ticks (ceaseTicks=14), still 0.85x cooling & inactive band; tick 15 activates band at 1.45x cooling
     s.turret.fireCooldown = 0; s.turret.heat = 40;
-    for (let t = 0; t < 8; t += 1) { deepIn.y = DEFENSE_LINE_Y - 170; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
+    for (let t = 0; t < 14; t += 1) { deepIn.y = DEFENSE_LINE_Y - 170; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
     expect(s.expansionMods?.slagBleedActive).toBe(false);
-    expect(40 - s.turret.heat).toBeCloseTo((20 * 0.85 / 60) * 8, 3);
+    expect(40 - s.turret.heat).toBeCloseTo((20 * 0.85 / 60) * 14, 3);
 
-    const heatBefore9 = s.turret.heat;
+    const heatBefore15 = s.turret.heat;
     deepIn.y = DEFENSE_LINE_Y - 170;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(s.expansionMods?.slagBleedActive).toBe(true);
-    expect(heatBefore9 - s.turret.heat).toBeCloseTo(20 * 1.85 / 60, 4);
-    expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(20 * 1.85 * 1.5 * tuningMult, 2);
+    expect(heatBefore15 - s.turret.heat).toBeCloseTo(20 * 1.45 / 60, 4);
+    expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(20 * 1.45 * 1.5 * tuningMult, 2);
     expect(deepIn.hp).toBeLessThan(500);
     expect(deepIn.y - (DEFENSE_LINE_Y - 170)).toBeCloseTo(60 * 0.68 / 60, 3);
 
@@ -2278,7 +2278,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     applyFieldTuning(capS, 'tuning-barrel-rifling');
     const capMult = 1 + capS.cardMods.tuningDamageBonus;
     capS.turret.heat = 400;
-    for (let t = 0; t < 9; t += 1) stepSim(capS, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    for (let t = 0; t < 15; t += 1) stepSim(capS, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(capS.expansionMods?.slagBleedCurrentDps).toBeCloseTo(64 * capMult, 2);
   });
 
@@ -2549,15 +2549,15 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(40 - s.turret.heat).toBeCloseTo(20 * 0.85 / 60, 4);
 
     s.turret.fireCooldown = 0; s.turret.heat = 40;
-    for (let t = 0; t < 8; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(40 - s.turret.heat).toBeCloseTo((20 * 0.85 / 60) * 8, 3);
+    for (let t = 0; t < 14; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(40 - s.turret.heat).toBeCloseTo((20 * 0.85 / 60) * 14, 3);
     expect(s.expansionMods?.slagBleedActive).toBe(false);
 
     const heatPreBand = s.turret.heat;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(heatPreBand - s.turret.heat).toBeCloseTo(20 * 1.85 / 60, 4);
+    expect(heatPreBand - s.turret.heat).toBeCloseTo(20 * 1.45 / 60, 4);
     expect(s.expansionMods?.slagBleedActive).toBe(true);
-    expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(20 * 1.85 * 1.5, 2);
+    expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(20 * 1.45 * 1.5, 2);
 
     // #45 contagion fallback when dead carrier lacks explicit slagBleedSlowSpeedMult uses SLAG_BLEED_CFG.slowSpeedMultiplier (0.68)
     const cSim = makeSim(109902, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
@@ -2579,19 +2579,19 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(meta25.detailSummary.length).toBeLessThanOrEqual(165);
     expect(card25.oneLiner).toContain('85%');
     expect(card25.ruleHook.ruleChangeSummary).toContain('85%');
-    expect(card25.ruleHook.ruleChangeSummary).toContain('185%');
+    expect(card25.ruleHook.ruleChangeSummary).toContain('145%');
     expect(meta25.detailSummary).toContain('85%');
-    expect(meta25.detailSummary).toContain('185%');
+    expect(meta25.detailSummary).toContain('145%');
     expect(devCopyRe.test(card25.oneLiner)).toBe(false);
     expect(devCopyRe.test(card25.ruleHook.ruleChangeSummary)).toBe(false);
     expect(devCopyRe.test(meta25.detailSummary)).toBe(false);
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     const sec25 = doc.slice(doc.indexOf('#### #25 `chassis-slag-bleed-cooler`'), doc.indexOf('#### #26'));
     expect(sec25).toContain('85%');
-    expect(sec25).toContain('185%');
+    expect(sec25).toContain('145%');
     expect(/(?<!\d)45%/.test(sec25)).toBe(true); // 45% armorShred
     expect(sec25).not.toContain('125%');
-    expect(sec25).not.toContain('145%');
+    expect(sec25).not.toContain('185%');
   });
 
   it('[Q10D · R32-FYI-2 & R90] #32 refunds 8% of actual shotHeatPerProjectile, blocks bounced refund, keeps mawbore+5x fins <=38s, and hashes conditionally', () => {
@@ -3537,7 +3537,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     const eff37 = card37.ruleHook.effects[0]!;
     expect(eff37.kind).toBe('scorch_fuel_air_blast');
     if (eff37.kind === 'scorch_fuel_air_blast') {
-      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.08, 6);
+      expect(eff37.heatPerShotMultiplier).toBeCloseTo(1.05, 6);
       expect(eff37.armorShred).toBeCloseTo(0.6, 6);
       expect(eff37.remainingBurnDamageRatio).toBeCloseTo(3.0, 6);
       expect(eff37.flatBonusDamage).toBe(73);
@@ -3547,7 +3547,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     }
     const faSim = makeSim(101501, { damage: 100, fireRate: 6, heatPerShot: 10, pierce: 0, burnDps: 14, burnDurationSec: 1.75 }, 3);
     expect(applyUpgradeCard(faSim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
-    expect(faSim.turret.spec.heatPerShot).toBeCloseTo(10.8, 4);
+    expect(faSim.turret.spec.heatPerShot).toBeCloseTo(10.5, 4);
     const armoredTarget = makeAsher({ id: 15011, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000, armor: 100, speed: 0, vy: 0 });
     faSim.ashers.push(armoredTarget);
     faSim.burnZones.push({ id: 15019, x: TURRET_X, y: 500, radius: 55, dps: 200, remainingTicks: 300, maxTicks: 300, createdAtTick: -30 });
@@ -3564,7 +3564,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     const simBotSrc = readFileSync(resolve(process.cwd(), 'tools/balance/cards-expansion-sim.ts'), 'utf8');
     expect(simBotSrc).toMatch(/hasScorchFuelAir === true[\s\S]{0,160}bestSprinter === null \|\| bestSprinter\.y < 600[\s\S]{0,120}findArmedBurnZoneTarget/);
 
-    // 2. #30 Vacuum Slipstream: 2.60s (156t) lane + +35% Boss/pierced in-lane damage + 1.08x heat preserved
+    // 2. #30 Vacuum Slipstream: 2.60s (156t) lane + +35% Boss/pierced in-lane damage (#447) + 1.08x heat (Q10Q/#447)
     const card30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
     const eff30 = card30.ruleHook.effects[0]!;
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
@@ -3596,11 +3596,11 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       expect(devCopyRe.test(meta.detailSummary), `${card.id} detailSummary clean`).toBe(false);
       expect(doc, `${card.id} oneLiner synced in docs/CARDS.md`).toContain(card.oneLiner);
     }
-    expect(card37.oneLiner).toContain('+8%');
+    expect(card37.oneLiner).toContain('+5%');
     expect(card37.ruleHook.ruleChangeSummary).toContain('附 73 伤');
     expect(card37.ruleHook.ruleChangeSummary).toContain('95–200');
     expect(card37.ruleHook.ruleChangeSummary).toContain('60% 破甲');
-    expect(getCardVisualMeta(card37.id)!.detailSummary).toContain('108%');
+    expect(getCardVisualMeta(card37.id)!.detailSummary).toContain('105%');
     expect(card30.oneLiner).toContain('+35%');
     expect(card30.ruleHook.ruleChangeSummary).toContain('2.60 秒');
     expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('2.6 秒');
@@ -3814,5 +3814,47 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(sec32).toContain('缩散25%');
     expect(sec32).toContain('原值的 25%');
     expect(sec32).toContain('4.75°');
+  });
+
+  it('[Q10Q · Post-#423 SSOT Unlock] applies #25 (1.45x/0.25s), #37 (1.05x), #30 (1.08x), and #31 (1.06x heat) across data, sim, copy, and docs/CARDS.md', () => {
+    const devCopyRe = /\b(?:Batch\s*\d|Commit|Q\d|R\d+|DPS|tick|ticks|px|u\b|cooldown|multiplier|ratio|heatRatio)\b/i;
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+
+    const card25 = EXPANSION_CARD_BY_ID['chassis-slag-bleed-cooler']!;
+    const eff25 = card25.ruleHook.effects[0]!;
+    expect(eff25.kind).toBe('slag_bleed_heat_band');
+    if (eff25.kind === 'slag_bleed_heat_band') {
+      expect(eff25.ceaseFireDelaySec).toBeCloseTo(0.25, 6);
+      expect(eff25.ventingCoolMultiplier).toBeCloseTo(1.45, 6);
+    }
+
+    const card31 = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']!;
+    const eff31 = card31.ruleHook.effects[0]!;
+    expect(eff31.kind).toBe('casing_bypass_core');
+    if (eff31.kind === 'casing_bypass_core') {
+      expect(eff31.heatPerShotMultiplier).toBeCloseTo(1.06, 6);
+      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.84, 6);
+    }
+    const sim31 = makeSim(101731, { damage: 100, heatPerShot: 10, fireRate: 6 }, 5);
+    expect(applyUpgradeCard(sim31, 'ballistics-casing-bypass', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(sim31.turret.spec.heatPerShot).toBeCloseTo(10.6, 4);
+
+    const card37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
+    const card30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
+    for (const c of [card25, card37, card30, card31]) {
+      const m = getCardVisualMeta(c.id)!;
+      expect(c.oneLiner.length, `${c.id} oneLiner <= 28`).toBeLessThanOrEqual(28);
+      expect(m.cardSummary.length, `${c.id} cardSummary <= 25`).toBeLessThanOrEqual(25);
+      expect(/\d/.test(m.cardSummary), `${c.id} cardSummary 0 digits`).toBe(false);
+      expect(c.ruleHook.ruleChangeSummary.length, `${c.id} ruleChangeSummary <= 192`).toBeLessThanOrEqual(192);
+      expect(m.detailSummary.length, `${c.id} detailSummary <= 165`).toBeLessThanOrEqual(165);
+      expect(devCopyRe.test(c.oneLiner) || devCopyRe.test(m.detailSummary)).toBe(false);
+      expect(doc, `${c.id} oneLiner synced in docs/CARDS.md`).toContain(c.oneLiner);
+    }
+    expect(getCardVisualMeta(card31.id)!.detailSummary).toContain('106%');
+    expect(getCardVisualMeta(card25.id)!.detailSummary).toContain('0.25 秒');
+    expect(getCardVisualMeta(card25.id)!.detailSummary).toContain('145%');
+    expect(getCardVisualMeta(card37.id)!.detailSummary).toContain('105%');
+    expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('+8%');
   });
 });

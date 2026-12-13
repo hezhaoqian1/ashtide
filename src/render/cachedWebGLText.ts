@@ -809,6 +809,17 @@ export class WebGLTextTextureCache {
       label.frame.source.glTexture === active.glTexture &&
       typeof label.updateText === 'function'
     ) {
+      const src = label.frame.source;
+      if (src.glTexture != null && src.glTexture.webGLTexture == null) {
+        if (renderer && typeof renderer.deleteTexture === 'function') {
+          try {
+            renderer.deleteTexture(src.glTexture);
+          } catch {
+            // Isolate deletion failure on dead null-handle wrapper
+          }
+        }
+        src.glTexture = null;
+      }
       const rawRes = label.style?.resolution;
       const res =
         typeof rawRes === 'number' && Number.isFinite(rawRes) && rawRes > 0 ? rawRes : 1;

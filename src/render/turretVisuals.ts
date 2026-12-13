@@ -1,4 +1,10 @@
 import type { RecoilTier, TurretDelivery } from '../data/types.ts';
+import {
+  fillPolyCanvas2DInterleaved,
+  fillTriangleCanvas2D,
+  hasCanvas2DPolyMethods,
+  hasFastFillTriangle,
+} from './canvas2dFallback';
 import { clamp, clamp01, lerp } from './config';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast verification. */
@@ -87,6 +93,8 @@ export interface TurretMuzzleFlashOptions {
   coreAlphaOverride?: number | undefined;
   /** When true, smoothly interpolates `modeScale` from `MUZZLE_FLASH_OFF_SIZE_SCALE` (0%) to `1.0` (100%) by `flashIntensity`. */
   smoothMorph?: boolean | undefined;
+  /** Optional 1-based fire sequence counter for deterministic twin-barrel / rotary muzzle alternation (0/undefined = centered baseline). */
+  shotSeq?: number | undefined;
 }
 
 export interface DeliveryProjectileSnapshot {
@@ -185,6 +193,20 @@ export interface TurretFeelProfile {
   readonly targetHitstopMs: number;
   /** Anti-motion-sickness-capped camera shake preset. */
   readonly cameraShake: TurretCameraShakePreset;
+}
+
+export interface TurretHitstopTimings {
+  readonly normalMs: number;
+  readonly armoredMs: number;
+  readonly critMs: number;
+  readonly killMs: number;
+}
+
+export interface MutableTurretHitstopTimings {
+  normalMs: number;
+  armoredMs: number;
+  critMs: number;
+  killMs: number;
 }
 
 /** Anti-motion-sickness and tactile budget ceilings aligned with src/render/config.ts. */
@@ -469,11 +491,18 @@ function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+const MAX_SAFE_TURRET_INTENSITY = 1e6;
+
 function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible) {
+  if (
+    flashVisible !== true ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_TURRET_INTENSITY
+  ) {
     return 0;
   }
-  return clamp01(finiteOr(flashIntensity, 1));
+  return clamp01(flashIntensity);
 }
 
 function lerpColorHex(a: number, b: number, t: number): number {
@@ -574,6 +603,15 @@ let activeClipMaxX = 0;
 let activeClipMinY = 0;
 let activeClipMaxY = 0;
 
+function isUsableTurretGraphics(g: GraphicsLike | null | undefined): g is GraphicsLike {
+  return Boolean(
+    g &&
+      typeof g === 'object' &&
+      typeof g.fillStyle === 'function' &&
+      (hasFastFillTriangle(g) || hasCanvas2DPolyMethods(g)),
+  );
+}
+
 let pendingStyleActive = false;
 let pendingStyleColor = 0;
 let pendingStyleAlpha = 1;
@@ -631,6 +669,42 @@ function clipPolyAxis(
   return outCount;
 }
 
+const MAX_SAFE_TURRET_CLIP_COORD = 1e6;
+const MAX_SAFE_TURRET_CLIP_VERTEX = 1_020_000;
+const MAX_SAFE_TURRET_RADIUS = 1e4;
+
+function hasNonZeroPolyArea(buf: Float64Array, count: number): boolean {
+  const ox = buf[0]!;
+  const oy = buf[1]!;
+  let area2 = 0;
+  for (let i = 1; i + 1 < count; i += 1) {
+    area2 +=
+      (buf[i * 2]! - ox) * (buf[(i + 1) * 2 + 1]! - oy) -
+      (buf[i * 2 + 1]! - oy) * (buf[(i + 1) * 2]! - ox);
+  }
+  return Math.abs(area2) > 1e-6;
+}
+
+function isInvalidTurretClipBounds(
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  return (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    Math.abs(minX) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(maxX) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(minY) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(maxY) > MAX_SAFE_TURRET_CLIP_COORD ||
+    minX >= maxX ||
+    minY >= maxY
+  );
+}
+
 export function fillClippedTriangle(
   g: GraphicsLike,
   x0: number,
@@ -645,18 +719,20 @@ export function fillClippedTriangle(
   maxY: number,
 ): void {
   if (
+    !g ||
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
     !Number.isFinite(x1) ||
     !Number.isFinite(y1) ||
     !Number.isFinite(x2) ||
     !Number.isFinite(y2) ||
-    !Number.isFinite(minX) ||
-    !Number.isFinite(maxX) ||
-    !Number.isFinite(minY) ||
-    !Number.isFinite(maxY) ||
-    minX >= maxX ||
-    minY >= maxY
+    Math.abs(x0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(x1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(x2) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y2) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    isInvalidTurretClipBounds(minX, maxX, minY, maxY)
   ) {
     return;
   }
@@ -668,12 +744,20 @@ export function fillClippedTriangle(
   if (tMaxX <= minX || tMinX >= maxX || tMaxY <= minY || tMinY >= maxY) {
     return;
   }
+  const fastTri = hasFastFillTriangle(g);
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    if (!(Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) > 1e-6)) {
+      return;
+    }
     if (pendingStyleActive) {
       g.fillStyle(pendingStyleColor, pendingStyleAlpha);
       pendingStyleActive = false;
     }
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    if (fastTri) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    } else {
+      fillTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2);
+    }
     return;
   }
 
@@ -723,9 +807,16 @@ export function fillClippedTriangle(
     cur = next;
   }
 
+  if (!hasNonZeroPolyArea(cur, count)) {
+    return;
+  }
   if (pendingStyleActive) {
     g.fillStyle(pendingStyleColor, pendingStyleAlpha);
     pendingStyleActive = false;
+  }
+  if (!fastTri) {
+    fillPolyCanvas2DInterleaved(g, cur, count);
+    return;
   }
   const ax = cur[0]!;
   const ay = cur[1]!;
@@ -765,7 +856,11 @@ function emitTriangle(
       g.fillStyle(pendingStyleColor, pendingStyleAlpha);
       pendingStyleActive = false;
     }
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    if (hasFastFillTriangle(g)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    } else {
+      fillTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2);
+    }
     return;
   }
   fillClippedTriangle(
@@ -840,11 +935,7 @@ function emitOffsetBackingTriangle(
     return;
   }
   if (!(padPx > 0)) {
-    if (clip) {
-      emitTriangle(g, ax, ay, bx, by, cx, cy);
-    } else {
-      g.fillTriangle(ax, ay, bx, by, cx, cy);
-    }
+    emitTriangle(g, ax, ay, bx, by, cx, cy);
     return;
   }
 
@@ -921,7 +1012,7 @@ function emitOffsetBackingTriangle(
   if (clip) {
     emitTriangle(g, ox0, oy0, ox1, oy1, ox2, oy2);
   } else {
-    g.fillTriangle(ox0, oy0, ox1, oy1, ox2, oy2);
+    emitTriangle(g, ox0, oy0, ox1, oy1, ox2, oy2);
   }
 }
 
@@ -1284,6 +1375,47 @@ export function getTurretFeelProfile(delivery: TurretDelivery): TurretFeelProfil
 }
 
 /**
+ * Resolves turret-calibrated hitstop durations (`armoredMs <= normalMs < critMs < killMs`,
+ * strictly bounded within `[30..60]ms`) from optional `spec.feel.hitstopMs` with fallback
+ * to `getTurretFeelProfile(delivery).targetHitstopMs`. Accepts an optional caller-owned
+ * `out` scratch object for zero-GC synchronization.
+ */
+export function resolveTurretHitstopTimings(
+  hitstopMs: number | undefined,
+  delivery: TurretDelivery,
+  out?: MutableTurretHitstopTimings,
+): TurretHitstopTimings {
+  const resolvedHitstopMs =
+    hitstopMs !== undefined && Number.isFinite(hitstopMs) && hitstopMs > 0
+      ? hitstopMs
+      : getTurretFeelProfile(delivery).targetHitstopMs;
+  const base = clamp(
+    Math.round(resolvedHitstopMs),
+    TURRET_FEEL_SAFETY_CAPS.minHitstopMs,
+    TURRET_FEEL_SAFETY_CAPS.maxHitstopMs,
+  );
+  const normalMs = clamp(Math.round(base * 0.8), 30, 48);
+  const armoredMs = clamp(normalMs - 2, 30, 46);
+  const critMs = clamp(Math.round(base + 2), 36, 56);
+  const killMs = clamp(critMs + 4, 42, 60);
+
+  if (out !== undefined) {
+    out.normalMs = normalMs;
+    out.armoredMs = armoredMs;
+    out.critMs = critMs;
+    out.killMs = killMs;
+    return out;
+  }
+
+  return {
+    normalMs,
+    armoredMs,
+    critMs,
+    killMs,
+  };
+}
+
+/**
  * Renders the unmistakable industrial gun barrel silhouette for all 6 canonical turrets,
  * rotated along `angle`, kicked back by `recoilPx`, with progressive WCAG-safe thermal glow.
  * Strictly zero-earcut (uses only `fillTriangle` / `fillStyle`).
@@ -1301,8 +1433,17 @@ export function drawTurretBarrelProfile(
   flashIntensity: number,
   overheated = false,
 ): void {
-  const safeCx = finiteOr(cx, 0);
-  const safeCy = finiteOr(cy, 0);
+  if (
+    !isUsableTurretGraphics(g) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    Math.abs(cx) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(cy) > MAX_SAFE_TURRET_CLIP_COORD
+  ) {
+    return;
+  }
+  const safeCx = cx;
+  const safeCy = cy;
   const safeAngle = finiteOr(angle, -Math.PI * 0.5);
   const safeRecoil = clamp(finiteOr(recoilPx, 0), -4, 18);
   const safeHeat = clamp01(finiteOr(heatRatio, 0));
@@ -1456,7 +1597,7 @@ export function drawTurretBarrelProfile(
       g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
       emitOffsetBackingTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy, BACKING_TRIANGLE_PAD_PX, false);
       g.fillStyle(thermal.color, thermal.alpha);
-      g.fillTriangle(tipAx, tipAy, tipBx, tipBy, tipCx, tipCy);
+      emitTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy);
       break;
     }
 
@@ -1554,7 +1695,8 @@ export function drawTurretBarrelProfile(
       g.fillStyle(thermal.color, thermal.alpha);
       for (let t = 0; t < 4; t += 1) {
         const base = t * 6;
-        g.fillTriangle(
+        emitTriangle(
+          g,
           BLADE_TOOTH_VERT_SCRATCH[base]!,
           BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
           BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
@@ -1594,24 +1736,41 @@ export function drawDeliveryProjectile(
   reducedMotion = false,
   passMode: DeliveryProjectilePassMode = 'both',
 ): void {
+  if (
+    !isUsableTurretGraphics(g) ||
+    !proj ||
+    typeof proj !== 'object' ||
+    !Number.isFinite(proj.x) ||
+    !Number.isFinite(proj.y) ||
+    Math.abs(proj.x) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(proj.y) > MAX_SAFE_TURRET_CLIP_COORD ||
+    (proj.radius !== undefined &&
+      (!Number.isFinite(proj.radius) || proj.radius < 0 || proj.radius > MAX_SAFE_TURRET_RADIUS)) ||
+    (proj.targetX !== undefined &&
+      (!Number.isFinite(proj.targetX) || Math.abs(proj.targetX) > MAX_SAFE_TURRET_CLIP_COORD)) ||
+    (proj.targetY !== undefined &&
+      (!Number.isFinite(proj.targetY) || Math.abs(proj.targetY) > MAX_SAFE_TURRET_CLIP_COORD)) ||
+    (proj.blastRadius !== undefined &&
+      (!Number.isFinite(proj.blastRadius) ||
+        proj.blastRadius < 0 ||
+        proj.blastRadius > MAX_SAFE_TURRET_RADIUS))
+  ) {
+    return;
+  }
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
   const prevClipMaxX = activeClipMaxX;
   const prevClipMinY = activeClipMinY;
   const prevClipMaxY = activeClipMaxY;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return;
+    }
     const cMinX = clipBounds.minX;
     const cMaxX = clipBounds.maxX;
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
-    if (
-      !Number.isFinite(cMinX) ||
-      !Number.isFinite(cMaxX) ||
-      !Number.isFinite(cMinY) ||
-      !Number.isFinite(cMaxY) ||
-      cMinX >= cMaxX ||
-      cMinY >= cMaxY
-    ) {
+    if (isInvalidTurretClipBounds(cMinX, cMaxX, cMinY, cMaxY)) {
       return;
     }
     activeClipEnabled = true;
@@ -2022,25 +2181,22 @@ export function drawDeliveryProjectile(
         // clipBounds allows the launching airborne mortar shell to emerge visibly from the turret barrel.
         let drawReticle = true;
         if (reticleClipBounds !== undefined) {
-          const rMinX = reticleClipBounds.minX;
-          const rMaxX = reticleClipBounds.maxX;
-          const rMinY = reticleClipBounds.minY;
-          const rMaxY = reticleClipBounds.maxY;
-          if (
-            !Number.isFinite(rMinX) ||
-            !Number.isFinite(rMaxX) ||
-            !Number.isFinite(rMinY) ||
-            !Number.isFinite(rMaxY) ||
-            rMinX >= rMaxX ||
-            rMinY >= rMaxY
-          ) {
+          if (!reticleClipBounds || typeof reticleClipBounds !== 'object') {
             drawReticle = false;
           } else {
-            activeClipEnabled = true;
-            activeClipMinX = rMinX;
-            activeClipMaxX = rMaxX;
-            activeClipMinY = rMinY;
-            activeClipMaxY = rMaxY;
+            const rMinX = reticleClipBounds.minX;
+            const rMaxX = reticleClipBounds.maxX;
+            const rMinY = reticleClipBounds.minY;
+            const rMaxY = reticleClipBounds.maxY;
+            if (isInvalidTurretClipBounds(rMinX, rMaxX, rMinY, rMaxY)) {
+              drawReticle = false;
+            } else {
+              activeClipEnabled = true;
+              activeClipMinX = rMinX;
+              activeClipMaxX = rMaxX;
+              activeClipMinY = rMinY;
+              activeClipMaxY = rMaxY;
+            }
           }
         }
         if (drawReticle) {
@@ -2299,13 +2455,23 @@ export function drawBurnZone(
   reducedMotion = false,
   passMode: BurnZonePassMode = 'both',
 ): void {
-  const x = finiteOr(zone.x, 0);
-  const y = finiteOr(zone.y, 0);
-  const rawRadius = finiteOr(zone.radius, 0);
-  if (!(rawRadius > 0)) {
+  if (
+    !isUsableTurretGraphics(g) ||
+    !zone ||
+    typeof zone !== 'object' ||
+    !Number.isFinite(zone.x) ||
+    !Number.isFinite(zone.y) ||
+    !Number.isFinite(zone.radius) ||
+    Math.abs(zone.x) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(zone.y) > MAX_SAFE_TURRET_CLIP_COORD ||
+    zone.radius <= 0 ||
+    zone.radius > MAX_SAFE_TURRET_RADIUS
+  ) {
     return;
   }
-  const radius = Math.min(rawRadius, MAX_BURN_ZONE_VISUAL_RADIUS);
+  const x = zone.x;
+  const y = zone.y;
+  const radius = Math.min(zone.radius, MAX_BURN_ZONE_VISUAL_RADIUS);
 
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
@@ -2313,17 +2479,15 @@ export function drawBurnZone(
   const prevClipMinY = activeClipMinY;
   const prevClipMaxY = activeClipMaxY;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return;
+    }
     const cMinX = clipBounds.minX;
     const cMaxX = clipBounds.maxX;
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
     if (
-      !Number.isFinite(cMinX) ||
-      !Number.isFinite(cMaxX) ||
-      !Number.isFinite(cMinY) ||
-      !Number.isFinite(cMaxY) ||
-      cMinX >= cMaxX ||
-      cMinY >= cMaxY ||
+      isInvalidTurretClipBounds(cMinX, cMaxX, cMinY, cMaxY) ||
       x + radius <= cMinX ||
       x - radius >= cMaxX ||
       y + radius <= cMinY ||
@@ -2704,6 +2868,7 @@ export function createTurretMuzzleFlashScratch(): TurretMuzzleFlashOptions {
     outerAlphaOverride: undefined,
     coreAlphaOverride: undefined,
     smoothMorph: undefined,
+    shotSeq: undefined,
   };
 }
 
@@ -2760,24 +2925,7 @@ function emitMuzzleTriangle(
   x2: number,
   y2: number,
 ): void {
-  if (activeClipEnabled) {
-    fillClippedTriangle(
-      fx as unknown as GraphicsLike,
-      x0,
-      y0,
-      x1,
-      y1,
-      x2,
-      y2,
-      activeClipMinX,
-      activeClipMaxX,
-      activeClipMinY,
-      activeClipMaxY,
-    );
-    return;
-  }
-  flushPendingMuzzleFillStyle(fx);
-  fx.fillTriangle!(x0, y0, x1, y1, x2, y2);
+  emitTriangle(fx as unknown as GraphicsLike, x0, y0, x1, y1, x2, y2);
 }
 
 function emitClippedConvexPolyCanvas2D(
@@ -2794,7 +2942,12 @@ function emitClippedConvexPolyCanvas2D(
 
   const v0x = cur[0]!;
   const v0y = cur[1]!;
-  if (!Number.isFinite(v0x) || !Number.isFinite(v0y)) {
+  if (
+    !Number.isFinite(v0x) ||
+    !Number.isFinite(v0y) ||
+    Math.abs(v0x) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(v0y) > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
     return;
   }
   let pMinX = v0x;
@@ -2804,7 +2957,12 @@ function emitClippedConvexPolyCanvas2D(
   for (let i = 1; i < count; i += 1) {
     const vx = cur[i * 2]!;
     const vy = cur[i * 2 + 1]!;
-    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+    if (
+      !Number.isFinite(vx) ||
+      !Number.isFinite(vy) ||
+      Math.abs(vx) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(vy) > MAX_SAFE_TURRET_CLIP_VERTEX
+    ) {
       return;
     }
     if (vx < pMinX) pMinX = vx;
@@ -2815,6 +2973,7 @@ function emitClippedConvexPolyCanvas2D(
 
   if (activeClipEnabled) {
     if (
+      isInvalidTurretClipBounds(activeClipMinX, activeClipMaxX, activeClipMinY, activeClipMaxY) ||
       pMaxX <= activeClipMinX ||
       pMinX >= activeClipMaxX ||
       pMaxY <= activeClipMinY ||
@@ -2852,6 +3011,9 @@ function emitClippedConvexPolyCanvas2D(
     }
   }
 
+  if (!hasNonZeroPolyArea(cur, count)) {
+    return;
+  }
   flushPendingMuzzleFillStyle(fx);
   fx.beginPath!();
   fx.moveTo!(cur[0]!, cur[1]!);
@@ -3178,6 +3340,7 @@ function emitMuzzleFlashSilhouette(
   resolvedBackColor: number,
   resolvedBackAlpha: number,
   checkClipPerDisk: boolean,
+  shotParity: number,
 ): void {
   switch (delivery) {
     case 'pierce_slug': {
@@ -3633,38 +3796,44 @@ function emitMuzzleFlashSilhouette(
     }
 
     case 'returning_blade': {
-      // Swept asymmetric rotary launch crescent (twin curved directional sawblade release arcs)
-      const cx = mx + cos * 5.0 * sm + perpX * 1.5 * sm;
-      const cy = my + sin * 5.0 * sm + perpY * 1.5 * sm;
-      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_PRIMARY_OUTER_LUT, pad);
-      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_OUTER_LUT, pad);
+      // Swept asymmetric rotary launch crescent (twin curved directional sawblade release arcs; mirrors across odd/even shotSeq)
+      const bladeSign = shotParity !== 0 ? -shotParity : 1;
+      const bPerpX = perpX * bladeSign;
+      const bPerpY = perpY * bladeSign;
+      const cx = mx + cos * 5.0 * sm + bPerpX * 1.5 * sm;
+      const cy = my + sin * 5.0 * sm + bPerpY * 1.5 * sm;
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_PRIMARY_OUTER_LUT, pad);
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_SECONDARY_OUTER_LUT, pad);
 
       if (emitCore && coreAlpha > 0) {
         setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
         );
-        emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_PRIMARY_CORE_LUT);
-        emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_CORE_LUT);
+        emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_PRIMARY_CORE_LUT);
+        emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_SECONDARY_CORE_LUT);
       }
       break;
     }
 
     case 'rapid_stream':
     default: {
+      const streamLat = shotParity * 1.4 * sm;
+      const smx = mx + perpX * streamLat;
+      const smy = my + perpY * streamLat;
       if (smoothMorph && !bright && !isBackingPass) {
         // Cadence-throttled (!bright) rapid_stream preserves exact 10-gon calm ember silhouette (8 tris, 0 self-overlap)
         emitMuzzleDisk(
           fx,
           useFastTri,
-          mx + cos * 5,
-          my + sin * 5,
+          smx + cos * 5,
+          smy + sin * 5,
           (4 * t + 2) * scale,
           UNIT_CIRCLE_10,
         );
         break;
       }
-      // Compact tight high-cadence needle diamond + crisp central core (keeps 8.9/s sightlines clean)
+      // Compact tight high-cadence needle diamond + crisp central core (keeps 8.9/s sightlines clean; alternates twin barrels via shotSeq)
       const tip = baseLen * 0.86;
       const shoulderA = tip * 0.14;
       const halfW = baseW * 0.62;
@@ -3672,8 +3841,8 @@ function emitMuzzleFlashSilhouette(
       emitMuzzleLocalQuad(
         fx,
         useFastTri,
-        mx,
-        my,
+        smx,
+        smy,
         cos,
         sin,
         perpX,
@@ -3696,8 +3865,8 @@ function emitMuzzleFlashSilhouette(
         emitMuzzleDisk(
           fx,
           useFastTri,
-          mx + cos * 3.8 * sm,
-          my + sin * 3.8 * sm,
+          smx + cos * 3.8 * sm,
+          smy + sin * 3.8 * sm,
           (4.2 * t + 1.8) * scale * (smoothMorph ? modeScale : 1),
           UNIT_CIRCLE_10,
         );
@@ -3711,24 +3880,34 @@ export function drawTurretMuzzleFlash(
   fx: MuzzleFlashGraphicsLike,
   options: TurretMuzzleFlashOptions,
 ): void {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    !isUsableTurretGraphics(fx as unknown as GraphicsLike)
+  ) {
+    return;
+  }
   const mx = options.x;
   const my = options.y;
   const angle = options.angle;
   const rawProgress = options.progress;
   const scale = options.scale;
   const rawIntensity = options.flashIntensity;
-  const bright = Boolean(options.bright);
-  const flashVisible = Boolean(options.flashVisible);
+  const bright = options.bright === true;
+  const flashVisible = options.flashVisible === true;
 
   if (
     !Number.isFinite(mx) ||
     !Number.isFinite(my) ||
+    Math.abs(mx) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(my) > MAX_SAFE_TURRET_CLIP_COORD ||
     !Number.isFinite(angle) ||
     !Number.isFinite(rawProgress) ||
     !Number.isFinite(scale) ||
     (flashVisible && bright && !Number.isFinite(rawIntensity)) ||
     !(rawProgress > 0) ||
-    !(scale > 0)
+    !(scale > 0) ||
+    scale > MAX_SAFE_TURRET_RADIUS
   ) {
     return;
   }
@@ -3741,12 +3920,9 @@ export function drawTurretMuzzleFlash(
   let cMaxY = 0;
   if (clip !== undefined) {
     if (
-      !Number.isFinite(clip.minX) ||
-      !Number.isFinite(clip.maxX) ||
-      !Number.isFinite(clip.minY) ||
-      !Number.isFinite(clip.maxY) ||
-      !(clip.minX < clip.maxX) ||
-      !(clip.minY < clip.maxY)
+      clip === null ||
+      typeof clip !== 'object' ||
+      isInvalidTurretClipBounds(clip.minX, clip.maxX, clip.minY, clip.maxY)
     ) {
       return;
     }
@@ -3757,23 +3933,29 @@ export function drawTurretMuzzleFlash(
     cMaxY = clip.maxY;
   }
 
-  const useFastTri = typeof fx.fillTriangle === 'function';
-  if (
-    !useFastTri &&
-    (typeof fx.beginPath !== 'function' ||
-      typeof fx.moveTo !== 'function' ||
-      typeof fx.lineTo !== 'function' ||
-      typeof fx.fillPath !== 'function')
-  ) {
-    return;
-  }
+  const useFastTri = hasFastFillTriangle(fx as unknown as GraphicsLike);
 
   const t = rawProgress > 1 ? 1 : rawProgress;
-  const intensity = flashVisible && bright ? clamp01(rawIntensity) : 0;
-  const inRedline = Boolean(options.inRedline);
+  const intensity = bright ? effectiveFlash(flashVisible, rawIntensity) : 0;
+  const inRedline = options.inRedline === true;
   const isBrightFlash = flashVisible && intensity > 0 && bright;
+  const rawShotSeq = options.shotSeq;
+  const shotParity =
+    typeof rawShotSeq === 'number' && Number.isFinite(rawShotSeq) && Math.trunc(rawShotSeq) > 0
+      ? (Math.trunc(rawShotSeq) & 1) === 1
+        ? -1
+        : 1
+      : 0;
   const isBackingPass = options.passMode === 'backing';
   if (isBackingPass && !bright) {
+    return;
+  }
+  if (
+    isBackingPass &&
+    options.backingPadPx !== undefined &&
+    Number.isFinite(options.backingPadPx) &&
+    options.backingPadPx > MAX_SAFE_TURRET_RADIUS
+  ) {
     return;
   }
   const pad = isBackingPass
@@ -3821,7 +4003,7 @@ export function drawTurretMuzzleFlash(
   const sin = Math.sin(angle);
   const perpX = -sin;
   const perpY = cos;
-  const smoothMorph = Boolean(options.smoothMorph);
+  const smoothMorph = options.smoothMorph === true;
 
   const modeScale = smoothMorph
     ? bright
@@ -3843,15 +4025,19 @@ export function drawTurretMuzzleFlash(
     options.delivery !== 'escalating_lance' &&
     options.delivery !== 'delayed_mortar' &&
     options.delivery !== 'returning_blade';
-  const baseReach = baseLen * 2.5 + baseW + pad * 2;
-  const maxReach = isRapidThrottledDisk ? Math.max(baseReach, 5 + (4 * t + 2) * scale) : baseReach;
+  const baseReach = baseLen * 2.5 + baseW + pad * 2 + (shotParity !== 0 ? 2.5 * sm : 0);
+  const maxReach = isRapidThrottledDisk ? Math.max(baseReach, 5 + (4 * t + 2) * scale + 2.5 * sm) : baseReach;
   if (
     !Number.isFinite(sm) ||
     !Number.isFinite(maxReach) ||
+    maxReach > MAX_SAFE_TURRET_CLIP_VERTEX ||
     !Number.isFinite(mx + maxReach) ||
     !Number.isFinite(mx - maxReach) ||
     !Number.isFinite(my + maxReach) ||
     !Number.isFinite(my - maxReach) ||
+    (!useClip &&
+      (Math.abs(mx) + maxReach > MAX_SAFE_TURRET_CLIP_VERTEX ||
+        Math.abs(my) + maxReach > MAX_SAFE_TURRET_CLIP_VERTEX)) ||
     (useClip &&
       (mx + maxReach <= cMinX ||
         mx - maxReach >= cMaxX ||
@@ -3951,6 +4137,7 @@ export function drawTurretMuzzleFlash(
       resolvedBackColor,
       resolvedBackAlpha,
       false,
+      shotParity,
     );
     pendingStyleActive = false;
     if (!muzzleProbeHit) {
@@ -3993,6 +4180,7 @@ export function drawTurretMuzzleFlash(
     resolvedBackColor,
     resolvedBackAlpha,
     isBackingPass && useClip && !fullyInsideClip,
+    shotParity,
   );
   } finally {
     activeClipEnabled = prevClipEnabled;

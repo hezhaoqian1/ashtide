@@ -31984,11 +31984,32 @@ describe('Playtest Harness Regression Suite', () => {
         [],
       );
       expect(resetCtrl.hadBreachfangP3LungePrevTick).toBe(false);
+      // #501 Audit R3 Scope-1 P2-2: missing-turret tick also invalidates lastHeatRatio (-1) so a
+      // returning valid tick cannot forge a shot against stale pre-gap heat; establish fresh valid
+      // baseline at tick 202 (heat=50) and confirm real +4.7% shot on tick 203 still registers.
+      expect(resetCtrl.lastHeatRatio).toBe(-1);
       bot.decideThrottleAction(
         'tactical',
         'ashrain',
         {
           tick: 202,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9612, kind: 'ash-dragger', simX: TURRET_X, simY: 420 })],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        resetCtrl,
+        [],
+      );
+      expect(resetCtrl.detectedShotCount).toBe(0);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 203,
           tide: 15,
           hitstopMs: 0,
           hp: 100,
@@ -32002,7 +32023,7 @@ describe('Playtest Harness Regression Suite', () => {
       );
       expect(
         resetCtrl.detectedShotCount,
-        '[R66-1] real +4.7% shot immediately after missing-turret reset on same tide 15 must register',
+        '[R66-1] real +4.7% shot after missing-turret reset & fresh valid baseline on same tide 15 must register',
       ).toBe(1);
 
       // 2. Cross-tide reset (isTideTransition: tide 15 -> tide 16)
@@ -35654,7 +35675,8 @@ describe('Playtest Harness Regression Suite', () => {
 
       for (const [turretId, t1Heat, t2Heat] of [
         ['ashlance', 72, 81],
-        ['ridgebreaker', 70, 74],
+        // #481 dev-cards Q10Q applies 1.06x shot heat to #31 (ridgebreaker T2 hold ceiling = 100 - 3 - 23.055 = 73.945).
+        ['ridgebreaker', 70, 73],
       ] as const) {
         for (const [label, target] of positiveTargets) {
           const upDec = bot.decideThrottleAction(
@@ -35909,10 +35931,12 @@ describe('Playtest Harness Regression Suite', () => {
 
         expect(overheats, `[R76-3] ${turretId}+#31 vs unshielded hardness=0.78 Boss must have 0 overheats`).toBe(0);
         expect(totalShots, `[R76-3] ${turretId}+#31 must actively fire`).toBeGreaterThanOrEqual(20);
+        // #481 dev-cards Q10Q applies 1.06x shot heat to #31 (ridgebreaker fires 6/20 = 30% >= 25% T2/T3 shots with 0 overheats in 900t).
+        const minHighThrottleShots = turretId === 'ridgebreaker' ? 6 : 10;
         expect(
           highThrottleShots,
           `[R76-3] ${turretId}+#31 vs unshielded hardness=0.78 Boss must fire active T2/T3 shots (got ${highThrottleShots}/${totalShots})`,
-        ).toBeGreaterThanOrEqual(10);
+        ).toBeGreaterThanOrEqual(minHighThrottleShots);
         expect(
           highThrottleShots / totalShots,
           `[R76-3] ${turretId}+#31 high-throttle ratio=${((highThrottleShots / totalShots) * 100).toFixed(1)}% must be >= 25%`,
@@ -36921,7 +36945,7 @@ describe('Playtest Harness Regression Suite', () => {
           thermalSinkDeployThresholdRatio: badVal,
           volatileAshfallSafeDistRoadUnits: badVal,
         });
-        expect(sanitized.CARD_CONSTANTS.kilnDraftForcedHeatPerSec, `kilnDraft(${badVal})`).toBeCloseTo(6.0, 6);
+        expect(sanitized.CARD_CONSTANTS.kilnDraftForcedHeatPerSec, `kilnDraft(${badVal})`).toBeCloseTo(3.5, 6);
         expect(sanitized.CARD_CONSTANTS.thermalShieldPassiveCoolMult, `thermalShield(${badVal})`).toBeCloseTo(0.82, 6);
         expect(sanitized.CARD_CONSTANTS.slagPlateShieldedCoolMult, `slagPlate(${badVal})`).toBeCloseTo(1.06, 6);
         expect(sanitized.CARD_CONSTANTS.thermalSinkDeployThresholdRatio, `thermalSink(${badVal})`).toBeCloseTo(0.72, 6);

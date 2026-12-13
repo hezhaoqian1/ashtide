@@ -19473,4 +19473,172 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.events.emit('shutdown');
     }
   });
+
+  it('70. [Commit M11] T3 onboarding upgradeSubHint highlights Tide-1 build link before hover/long-press on Desktop & Touch with zero steady-state redraws, plus M10 damageNumberTopBound shift/restore', () => {
+    type SubHintAccess = SceneTestAccess & {
+      upgradeSubHint: { text: string; visible: boolean; style: { color: string } };
+      keyboardFocusedUpgradeIndex: number;
+      touchUpgradeDetailIndex: number;
+      upgradeInputLockMs: number;
+      startNewRun: (seed: number, preserveSuppressedPointers?: boolean) => void;
+      recordPendingRunStartLoadoutChange: (change: {
+        kind: 'unlock_turret' | 'equip_turret' | 'upgrade_bonus' | 'unlock_card';
+        id: string;
+        label: string;
+        shortLabel: string;
+      }) => void;
+      renderOverlays: () => void;
+      renderUpgradeOverlay: (g: unknown) => void;
+      renderOnboardingHud: (g: unknown) => void;
+      onboardingFlow: {
+        step: (dtMs: number, phase: SimState['phase'], bannerDeferred?: boolean) => boolean;
+      };
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SubHintAccess;
+    try {
+      // Part A: Verify M10 turret tip shifts damageNumberTopBound below banner (104px) and restores cleanly on dismiss
+      s.recordPendingRunStartLoadoutChange({
+        kind: 'unlock_turret',
+        id: 'ridgebreaker',
+        label: '断脊 · 重轨炮',
+        shortLabel: '断脊',
+      });
+      s.startNewRun(201);
+      s.bannerTimerMs = 0;
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(104);
+      s.onboardingFlow.step(6500, s.sim.phase, false);
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.damageNumberTopBound).toBeLessThan(104);
+
+      // Part B: T3 onboarding build-link sub-hint BEFORE any card is hovered or long-pressed,
+      // using REALISTIC post-Tide-2 appliedUpgrades (Tide-1 rule card + Tide-2 field tuning = length 2!)
+      s.aimX = 10;
+      s.aimY = 10;
+      s.keyboardFocusedUpgradeIndex = -1;
+      s.touchUpgradeDetailIndex = -1;
+      s.sim.phase = 'upgrade';
+      s.sim.tide = 3;
+      s.sim.enableOnboardingT3Draft = true;
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'tuning-cooling-fins'];
+      s.sim.ownedTuningCounts = { 'tuning-cooling-fins': 1 };
+      s.sim.activeDraftKind = 'rule_card';
+      s.upgradeInputLockMs = 0;
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-gearshift-surge',
+          name: '换档脉涌',
+          category: '炮体改造',
+          summary: '切档触发短暂爆发',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'rare',
+        },
+        {
+          id: 'chassis-quench-discharge',
+          name: '骤冷卸压弹',
+          category: '炮体改造',
+          summary: '退热释放冰爆',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'common',
+        },
+        {
+          id: 'ballistics-ricochet-edge',
+          name: '路障跳弹',
+          category: '弹道附加',
+          summary: '弹道跳射邻敌',
+          kind: 'rule_card',
+          archetype: 'chain',
+          rarity: 'common',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+
+      // 1. Desktop T3 direct synergy (with Tide-2 tuning present!) -> warm gold sub-hint names Tide-1 card '杀烬急冷'
+      s.renderOverlays();
+      expect(s.upgradeSubHint.visible).toBe(true);
+      expect(s.upgradeSubHint.text).toBe('亮标「协同」与「杀烬急冷」联动 · 按 1 / 2 / 3 选卡');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      // 1b. Tuning preceding rule card still resolves the single rule card cleanly
+      s.sim.appliedUpgrades = ['tuning-cooling-fins', 'chassis-kill-vent'];
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('亮标「协同」与「杀烬急冷」联动 · 按 1 / 2 / 3 选卡');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      // 2. Real touch mode -> switches to mobile touch copy with zero PC keybind leakage & 0 steady-state redraws
+      s.input.emit('pointerdown', makePointer(1, 20, 80, true, true));
+      s.input.emit('pointerup', makePointer(1, 20, 80, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('亮标「协同」与「杀烬急冷」联动 · 轻点选 / 长按看详情');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let f = 0; f < 20; f += 1) {
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+
+      // 3. Same-archetype only (no direct synergy card in choices) -> names Tide-1 card with '同流派'
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-quench-discharge',
+          name: '骤冷卸压弹',
+          category: '炮体改造',
+          summary: '退热释放冰爆',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'common',
+        },
+        {
+          id: 'ballistics-ricochet-edge',
+          name: '路障跳弹',
+          category: '弹道附加',
+          summary: '弹道跳射邻敌',
+          kind: 'rule_card',
+          archetype: 'chain',
+          rarity: 'common',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('亮标「同系」与「杀烬急冷」同流派 · 轻点选 / 长按看详情');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      // 4. Multiple rule cards, tuning-only, or prototype/unknown card IDs revert cleanly to legacy baseline
+      for (const nonSingleDeck of [
+        ['chassis-kill-vent', 'ballistics-ricochet-edge', 'tuning-cooling-fins'],
+        ['tuning-cooling-fins'],
+        ['chassis-kill-vent', 'toString'],
+      ]) {
+        s.sim.appliedUpgrades = nonSingleDeck;
+        s.renderOverlays();
+        expect(s.upgradeSubHint.text).toBe('轻点选卡 · 长按卡片查看精确数值');
+        expect(s.upgradeSubHint.style.color).toBe('#cbd5e1');
+      }
+
+      // Restore realistic Tide-3 deck and verify enableOnboardingT3Draft = false reverts cleanly
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'tuning-cooling-fins'];
+      s.sim.enableOnboardingT3Draft = false;
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('轻点选卡 · 长按卡片查看精确数值');
+      expect(s.upgradeSubHint.style.color).toBe('#cbd5e1');
+
+      // 5. 1-arg direct call renderUpgradeOverlay(g) still computes synergy/sameArch fallback cleanly
+      s.sim.enableOnboardingT3Draft = true;
+      s.renderUpgradeOverlay(s.overlayGfx);
+      expect(s.upgradeSubHint.text).toBe('亮标「同系」与「杀烬急冷」同流派 · 轻点选 / 长按看详情');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });

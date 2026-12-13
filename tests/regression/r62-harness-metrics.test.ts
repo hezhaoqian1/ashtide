@@ -6266,23 +6266,18 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
     expect(dumbColdBore.rmbAfterFrame1).toBe(false);
     expect(dumbColdBore.rmbAfterFrame2).toBe(false);
 
-    // 5. Malformed heat / maxHeat values on empty road (no special cards) must fall back to heatRatio=0 -> no RMB.
-    //    Note: heat=+Infinity with maxHeat=100 triggers upstream decideThrottleAction (bot-policy.ts:3189 clamps
-    //    Infinity / 100 to 1.5, emitting wantHoldFire=true) independently of desktopEmptyRoadHold (whose own
-    //    Number.isFinite(t.turret.heat) guard evaluates to false).
-    const malformedHeatCases: readonly {
+    // 5a. Invalid maxHeat values on empty road (no special cards) must never hold RMB.
+    const invalidMaxHeatCases: readonly {
       readonly label: string;
       readonly heat: number;
       readonly maxHeat: number;
     }[] = [
       { label: 'heat=72, maxHeat=0', heat: 72, maxHeat: 0 },
       { label: 'heat=72, maxHeat=-10', heat: 72, maxHeat: -10 },
-      { label: 'heat=NaN, maxHeat=100', heat: Number.NaN, maxHeat: 100 },
       { label: 'heat=72, maxHeat=NaN', heat: 72, maxHeat: Number.NaN },
       { label: 'heat=72, maxHeat=+Infinity', heat: 72, maxHeat: Number.POSITIVE_INFINITY },
-      { label: 'heat=-Infinity, maxHeat=100', heat: Number.NEGATIVE_INFINITY, maxHeat: 100 },
     ];
-    for (const tc of malformedHeatCases) {
+    for (const tc of invalidMaxHeatCases) {
       const malformedRun = runSingleCombatDecision({
         mobile: false,
         policy: 'tactical',
@@ -6295,11 +6290,50 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
       });
       expect(
         malformedRun.rmbAfterFrame1,
-        `[R74-7] Malformed heat guard (${tc.label}) must NOT hold RMB on empty road`,
+        `[R74-7] Invalid maxHeat guard (${tc.label}) must NOT hold RMB on empty road`,
       ).toBe(false);
       expect(
         malformedRun.box.mouseEvents.some((e) => e.button === 2 && e.type === 'mousedown'),
-        `[R74-7] Malformed heat guard (${tc.label}) must dispatch 0 RMB mousedown events`,
+        `[R74-7] Invalid maxHeat guard (${tc.label}) must dispatch 0 RMB mousedown events`,
+      ).toBe(false);
+    }
+
+    // 5b. Non-finite heat with valid maxHeat=100 (#501 Audit R2-P1-6 / R3 P1-3): upstream
+    //     decideThrottleAction conservatively fails safe (holdFire=true on frame 1), while
+    //     browser-harness desktopEmptyRoadHoldLatched stays false so a valid frame 2 inside
+    //     the [0.56, 0.68) hysteresis band (heat=58) immediately releases RMB.
+    const nonFiniteHeatCases: readonly {
+      readonly label: string;
+      readonly heat: number;
+    }[] = [
+      { label: 'heat=NaN, maxHeat=100', heat: Number.NaN },
+      { label: 'heat=-Infinity, maxHeat=100', heat: Number.NEGATIVE_INFINITY },
+      { label: 'heat=+Infinity, maxHeat=100', heat: Number.POSITIVE_INFINITY },
+    ];
+    for (const tc of nonFiniteHeatCases) {
+      const nonFiniteRun = runSingleCombatDecision({
+        mobile: false,
+        policy: 'tactical',
+        initialTelemetry: makeTelemetrySnapshot({
+          tick: 25,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeLanceTurret({ heat: tc.heat, maxHeat: 100 }),
+        }),
+        nextTelemetry: makeTelemetrySnapshot({
+          tick: 26,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeLanceTurret({ heat: 58, maxHeat: 100 }),
+        }),
+      });
+      expect(
+        nonFiniteRun.rmbAfterFrame1,
+        `[R74-7/#501] Non-finite heat (${tc.label}) fails safe via upstream decideThrottleAction holdFire=true`,
+      ).toBe(true);
+      expect(
+        nonFiniteRun.rmbAfterFrame2,
+        `[R74-7/#501] Non-finite heat (${tc.label}) must NOT latch desktopEmptyRoadHoldLatched (heat=58 frame 2 releases RMB)`,
       ).toBe(false);
     }
   });
@@ -7291,9 +7325,9 @@ describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guar
   });
 
   it('guards heavy single-shot overheat jumps below 68% (#08 charge-capacitor & Tier 3) and includes #22 chassis-redline-governor in empty-road hold without self-overheat', () => {
-    // 1. cinderlob + #08 charge-capacitor (heatPerShot=22.5 * 1.66 = 37.35%):
-    //    at heat=60 (< 0.68 and < safeCeiling=0.6115 so decideThrottleAction holdFire=false),
-    //    0.60 + 0.3735 = 0.9735 >= 0.96 -> nextShotThreat MUST hold RMB!
+    // 1. cinderlob + #08 charge-capacitor (#495 Commit 6G heatPerShot=22.5 * 1.42 = 31.95%):
+    //    at heat=65 (< 0.68 and < safeCeiling=0.6655 so decideThrottleAction holdFire=false),
+    //    0.65 + 0.3195 = 0.9695 >= 0.96 -> nextShotThreat MUST hold RMB!
     const chargeCapRun = runMultiFrameDesktopCombat({
       turretId: 'cinderlob',
       frames: [
@@ -7301,13 +7335,13 @@ describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guar
           tick: 30,
           ashers: [],
           appliedUpgrades: ['chassis-charge-capacitor'],
-          turret: makeCombatTurret('cinderlob', { heat: 60, throttleTier: 1 }),
+          turret: makeCombatTurret('cinderlob', { heat: 65, throttleTier: 1 }),
         }),
       ],
     });
     expect(
       chargeCapRun.rmbByFrame,
-      '[R77-1] cinderlob + #08 at heat=60 (0.60 + 0.3735 >= 0.96) must hold RMB via nextShotThreat even below 0.68',
+      '[R77-1] cinderlob + #08 at heat=65 (0.65 + 0.3195 >= 0.96) must hold RMB via nextShotThreat even below 0.68',
     ).toEqual([true]);
 
     // 2. cinderlob vanilla at Tier 3 (heatPerShot=22.5 * 1.9 = 42.75%):

@@ -902,25 +902,31 @@ function canCueRoughlyOverlapClip(
     const halfW = width * 0.5 + 2.4 + 0.6 * urgencyWeight;
     const yPad = 14 + 0.4 * urgencyWeight;
     const botY = y + laneLength;
+    if (!Number.isFinite(halfW) || !Number.isFinite(botY)) {
+      return false;
+    }
+    const xSlop = Math.abs(x) * 1e-12 + halfW * 1e-12;
+    const ySlop = Math.abs(y) * 1e-12 + Math.abs(botY) * 1e-12 + yPad * 1e-12;
     return (
-      Number.isFinite(halfW) &&
-      Number.isFinite(botY) &&
-      x + halfW > minX &&
-      x - halfW < maxX &&
-      botY + yPad > minY &&
-      y - yPad < maxY
+      x + halfW + xSlop > minX &&
+      x - halfW - xSlop < maxX &&
+      botY + yPad + ySlop > minY &&
+      y - yPad - ySlop < maxY
     );
   }
   const ext =
     kind === 'area_blast'
       ? radius + 6 + (2.4 + 0.6 * urgencyWeight) * SEC_16
       : radius + 18 + (2.2 + 0.55 * urgencyWeight) * SEC_8;
+  if (!Number.isFinite(ext)) {
+    return false;
+  }
+  const slop = Math.abs(x) * 1e-12 + Math.abs(y) * 1e-12 + ext * 1e-12;
   return (
-    Number.isFinite(ext) &&
-    x + ext > minX &&
-    x - ext < maxX &&
-    y + ext > minY &&
-    y - ext < maxY
+    x + ext + slop > minX &&
+    x - ext - slop < maxX &&
+    y + ext + slop > minY &&
+    y - ext - slop < maxY
   );
 }
 
@@ -937,6 +943,17 @@ function isCueStrictlyInsideClip(
   minY: number,
   maxY: number,
 ): boolean {
+  // At extreme float64 magnitudes (>= 1e12, ULP >= 2.4e-4 px), defer to the exact foreground probe
+  // so ULP collapse cannot skip Pass-2 foreground while still emitting Pass-1 padded backing.
+  if (
+    !(Math.abs(x) < 1e12) ||
+    !(Math.abs(y) < 1e12) ||
+    !(radius < 1e12) ||
+    !(width < 1e12) ||
+    !(laneLength < 1e12)
+  ) {
+    return false;
+  }
   if (kind === 'lane_charge') {
     const halfW = width * 0.5 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX);
     const yPad = 2.0 + 0.4 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX;
@@ -1705,12 +1722,18 @@ export function drawTelegraphCueBatch(
   flashIntensity: number,
   timeMs: number,
   reducedMotion = false,
+  passMode: TelegraphPassMode = 'both',
 ): number {
   if (!g || !specs || !clipBounds || !Number.isFinite(count)) {
     return 0;
   }
   const n = Math.min(Math.floor(count), specs.length);
   if (n <= 0) {
+    return 0;
+  }
+  const drawBacking = passMode === 'both' || passMode === 'backing';
+  const drawForeground = passMode === 'both' || passMode === 'foreground';
+  if (!drawBacking && !drawForeground) {
     return 0;
   }
 
@@ -1722,24 +1745,29 @@ export function drawTelegraphCueBatch(
   INTERNAL_BATCH_PASS_OPTS.reducedMotion = reducedMotion;
   INTERNAL_BATCH_PASS_OPTS.batchScratch = INTERNAL_BATCH_SCRATCH;
 
-  // Pass 1: Emit ALL #0d1015 dark backing across every cue in the batch first
-  INTERNAL_BATCH_PASS_OPTS.passMode = 'backing';
-  for (let i = 0; i < n; i += 1) {
-    const spec = specs[i];
-    if (spec) {
-      drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS);
+  let backingDrawnCount = 0;
+  if (drawBacking) {
+    // Pass 1: Emit ALL #0d1015 dark backing across every cue in the batch first
+    INTERNAL_BATCH_PASS_OPTS.passMode = 'backing';
+    for (let i = 0; i < n; i += 1) {
+      const spec = specs[i];
+      if (spec && drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS)) {
+        backingDrawnCount += 1;
+      }
     }
   }
 
-  // Pass 2: Emit ALL bright foreground cues on top of the complete backing layer
-  INTERNAL_BATCH_PASS_OPTS.passMode = 'foreground';
-  let drawnCount = 0;
-  for (let i = 0; i < n; i += 1) {
-    const spec = specs[i];
-    if (spec && drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS)) {
-      drawnCount += 1;
+  let fgDrawnCount = 0;
+  if (drawForeground) {
+    // Pass 2: Emit ALL bright foreground cues on top of the complete backing layer
+    INTERNAL_BATCH_PASS_OPTS.passMode = 'foreground';
+    for (let i = 0; i < n; i += 1) {
+      const spec = specs[i];
+      if (spec && drawTelegraphCue(g, spec, INTERNAL_BATCH_PASS_OPTS)) {
+        fgDrawnCount += 1;
+      }
     }
   }
 
-  return drawnCount;
+  return drawForeground ? fgDrawnCount : backingDrawnCount;
 }
