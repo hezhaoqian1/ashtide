@@ -622,6 +622,8 @@ describe('M5.15 Touch Long-Press on AUDIO_PILL (>= 420ms) for Independent BGM Mu
     s.input.emit('pointerup', makeTouchPointer(10, 260, 420, false));
 
     // Second long-press (>= 420ms) unmutes BGM, unlocks + plays 'music' preview cue, clears amber pill bit
+    unlockSpy.mockClear();
+    previewSpy.mockClear();
     clockMs = 3500;
     s.input.emit('pointerdown', makeTouchPointer(12, AUDIO_PILL_X, AUDIO_PILL_Y, true));
     clockMs = 3920;

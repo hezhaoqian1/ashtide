@@ -223,8 +223,22 @@ export function killProcessTree(pid: number | undefined): void {
   }
 }
 
+const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
+
+export function sanitizeTimeoutMs(ms: unknown, fallbackMs: number): number {
+  const safeFallback =
+    typeof fallbackMs === 'number' && Number.isFinite(fallbackMs) && fallbackMs > 0
+      ? Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(1, Math.trunc(fallbackMs)))
+      : 1;
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
+    return safeFallback;
+  }
+  return Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(1, Math.trunc(ms)));
+}
+
 export async function waitForPortClosed(port: number, timeoutMs = 5_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
+  const safeTimeoutMs = sanitizeTimeoutMs(timeoutMs, 5_000);
+  const deadline = Date.now() + safeTimeoutMs;
   while (true) {
     const remainingMs = deadline - Date.now();
     if (!(remainingMs > 0)) {

@@ -2,9 +2,11 @@
  * Slim GameObjects.Components barrel for Phaser 3.90 (ASHTIDE_PHASER_MODE=slim).
  *
  * Preserves all 21 components used by Camera, BaseCamera, Graphics, Image, and Text
- * (with FX, Mask, and PostPipeline intercepted by their slim stubs) while pruning unused `PathFollower.js`
- * (plus transitive `tweens/tween/const.js` & `tweens/builders/GetBoolean.js`) and `Texture.js`
- * (`Image` uses `TextureCrop`, `Text` uses `Crop`, `Graphics` uses neither).
+ * (with FX, Mask, PostPipeline, and GetBounds intercepted by their fail-loud slim stubs) while
+ * pruning unused `PathFollower.js` (plus transitive `tweens/tween/const.js` &
+ * `tweens/builders/GetBoolean.js`) and `Texture.js` (`Image` uses `TextureCrop`, `Text` uses
+ * `Crop`, `Graphics` uses neither). `Image`/`Text` mix in `GetBounds`, whose slim stub drops
+ * exclusive transitive `math/RotateAround.js` while failing loudly if any method is ever called.
  *
  * Escape hatch: build with ASHTIDE_PHASER_MODE=full to bundle stock Phaser 3.90 untouched.
  */
@@ -20,7 +22,7 @@ module.exports = {
     Depth: require('phaser/src/gameobjects/components/Depth.js'),
     Flip: require('phaser/src/gameobjects/components/Flip.js'),
     FX: require('./phaser-slim-fx-stub.cjs'),
-    GetBounds: require('phaser/src/gameobjects/components/GetBounds.js'),
+    GetBounds: require('./phaser-slim-get-bounds.cjs'),
     Mask: require('./phaser-slim-mask.cjs'),
     Origin: require('phaser/src/gameobjects/components/Origin.js'),
     PathFollower: {},

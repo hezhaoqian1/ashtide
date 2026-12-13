@@ -1401,6 +1401,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           (o) =>
             o.op === 'tri' &&
             o.color !== 0x0b0e14 &&
+            o.color !== BOSS_RING_BACKING_COLOR &&
             ((o.y !== undefined && Math.abs(o.y - defY) <= 4) ||
               (o.y1 !== undefined && Math.abs(o.y1 - defY) <= 4) ||
               (o.y2 !== undefined && Math.abs(o.y2 - defY) <= 4)),
