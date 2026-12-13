@@ -73,8 +73,8 @@ function makeHealthyInventory(): ArtifactEntry[] {
     },
     {
       relativePath: 'assets/phaser-engine-DbIl3FYs.js',
-      bytes: 296_814,
-      gzipBytes: 78_217,
+      bytes: 289_238,
+      gzipBytes: 76_180,
       sha256: '4'.repeat(64),
     },
     {
@@ -154,14 +154,14 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(8);
-      expect(report.totalRawBytes).toBe(2_469_220);
-      expect(report.totalGzipBytes).toBe(690_217);
+      expect(report.totalRawBytes).toBe(2_461_644);
+      expect(report.totalGzipBytes).toBe(688_180);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
         path: 'assets/phaser-engine-DbIl3FYs.js',
-        bytes: 296_814,
-        gzipBytes: 78_217,
+        bytes: 289_238,
+        gzipBytes: 76_180,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -231,8 +231,9 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4I (~298 KB), Round-4H (~302 KB), Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 291 KiB guardrail
+      // 1b. Regressing to Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB), Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 285 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4J-1', 297_420, 78_389],
         ['Round-4I', 298_327, 78_827],
         ['Round-4H', 301_987, 79_416],
         ['Round-4G', 305_018, 80_486],
@@ -280,7 +281,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalGzipBytes).toBe(940_000);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxZipBytes).toBe(960 * 1024);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxSingleJsChunkBytes).toBe(1_024 * 1024);
-      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(291 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(285 * 1024);
       const fullRosterInv = makeHealthyInventory().map((e) => {
         if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 950_000, gzipBytes: 242_000 };
         if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 720_000, gzipBytes: 210_000 };
@@ -538,8 +539,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-4.0, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-2.1, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-4.3, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-2.3, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>

@@ -230,6 +230,18 @@ export const PHASER_SLIM_KEYBOARD_PLUGIN = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-keyboard-plugin.cjs',
 );
+export const PHASER_SLIM_TEXT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-text.cjs',
+);
+export const PHASER_SLIM_TEXT_STYLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-text-style.cjs',
+);
+export const PHASER_SLIM_CANVAS_RENDERER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-canvas-renderer.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -492,6 +504,9 @@ export function createPhaserSlimInternalsPlugin(
   const slimPointer = resolveSlimTarget('tools/release/phaser-slim-pointer.cjs');
   const slimConfig = resolveSlimTarget('tools/release/phaser-slim-config.cjs');
   const slimKeyboardPlugin = resolveSlimTarget('tools/release/phaser-slim-keyboard-plugin.cjs');
+  const slimText = resolveSlimTarget('tools/release/phaser-slim-text.cjs');
+  const slimTextStyle = resolveSlimTarget('tools/release/phaser-slim-text-style.cjs');
+  const slimCanvasRenderer = resolveSlimTarget('tools/release/phaser-slim-canvas-renderer.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -551,6 +566,9 @@ export function createPhaserSlimInternalsPlugin(
     ['input/Pointer.js', slimPointer],
     ['core/Config.js', slimConfig],
     ['input/keyboard/KeyboardPlugin.js', slimKeyboardPlugin],
+    ['gameobjects/text/Text.js', slimText],
+    ['gameobjects/text/TextStyle.js', slimTextStyle],
+    ['renderer/canvas/CanvasRenderer.js', slimCanvasRenderer],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
@@ -679,9 +697,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4J-1 (~297 kB / 290.5 KiB, -75.1% vs stock, Config + KeyboardPlugin + 10 event barrels) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~297 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~637 kB),
-      // game-render (~735 kB), game-ui (~133 kB), and index (~957 kB) keep every chunk well below
+      // Slim Phaser Round-4K-2 (~289 kB / 282.5 KiB, -75.7% vs stock, CanvasRenderer + Text/TextStyle + Config + KeyboardPlugin + 10 event barrels) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~289 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~640 kB),
+      // game-render (~749 kB), game-ui (~133 kB), and index (~966 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {

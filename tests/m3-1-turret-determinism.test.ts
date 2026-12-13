@@ -34,7 +34,7 @@ const TURRET_CASES: readonly TurretSeedCase[] = [
   { id: 'tidereel', seed: 310301, altSeed: 310302 },
   { id: 'mawbore', seed: 310401, altSeed: 310402 },
   { id: 'ridgebreaker', seed: 310501, altSeed: 310502 },
-  { id: 'cinderlob', seed: 310601, altSeed: 310602 },
+  { id: 'cinderlob', seed: 310614, altSeed: 310615 },
 ] as const;
 
 const FULL_TICKS = 3600;

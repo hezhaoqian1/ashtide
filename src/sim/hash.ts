@@ -657,6 +657,21 @@ export function hashSimState(state: SimState): string {
   h = hashBool(h, cm.aegisReady);
   h = hashInt32(h, cm.aegisCooldownTicks);
   h = hashFloat64(h, cm.maxHpMultiplier);
+  if (
+    cm.permanentPassiveCoolPenaltyMult !== undefined &&
+    (!Number.isFinite(cm.permanentPassiveCoolPenaltyMult) ||
+      cm.permanentPassiveCoolPenaltyMult < 1)
+  ) {
+    h = hashInt32(h, 0x50435031);
+    h = hashFloat64(h, cm.permanentPassiveCoolPenaltyMult);
+  }
+  if (
+    cm.maxHeatMultiplier !== undefined &&
+    (!Number.isFinite(cm.maxHeatMultiplier) || cm.maxHeatMultiplier !== 1)
+  ) {
+    h = hashInt32(h, 0x4d484d31);
+    h = hashFloat64(h, cm.maxHeatMultiplier);
+  }
   h = hashInt32(h, cm.counterSalvoShots);
   h = hashFloat64(h, cm.counterSalvoHeatRefund);
   h = hashFloat64(h, cm.counterSalvoFireStaggerSec);
