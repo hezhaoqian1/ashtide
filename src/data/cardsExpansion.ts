@@ -307,9 +307,9 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
     case 'storm_pylon_surge_tide':
       return `第 ${formatOneLinerNumber(eff.minExtraTide)} 潮起每潮增派 ${formatOneLinerNumber(eff.extraSpittersPerTide)} 名远吐且全远吐射程略延（钳制于主炮斜角射程内）· 杀远吐或非幼体执潮护卫（冷 0.45 秒）连弹 ${formatOneLinerNumber(eff.chainMaxHops)} 跳雷暴（${formatOneLinerNumber(eff.chainDamage)} 伤起每跳 90%、${formatOneLinerPct(eff.chainArmorShred)}破甲、吃整备）并非过热排 ${formatOneLinerNumber(eff.heatVentOnKill)} 热 · 排裂口`;
     case 'thermal_shield_capacitor':
-      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾，3 秒交战非过热每 ${formatOneLinerNumber(eff.periodicIntervalSec)} 秒补 ${formatOneLinerNumber(eff.periodicShieldGrant)} 盾（限 ${formatOneLinerNumber(eff.shieldCap)}/潮限 ${formatOneLinerNumber(eff.maxBarrierRegenPerTide ?? 30)}，盾计濒死有效生命）；过热耗盾削 ${formatOneLinerNumber(eff.lockReductionSecPerShield)} 秒/点（至多 65%），满 ${formatOneLinerNumber(eff.cancelOverheatThreshold)} 盾免锁拉热 ${formatOneLinerPct(eff.cancelHeatResetRatio)}（限 ${formatOneLinerNumber(eff.maxOverheatCancelsPerTide ?? 2)} 次）· 散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)} · 互斥熔芯泄爆/紧急泄压罩/窑压蓄爆膛/蓄盾重轰/破罩反震壁/焊修机蜂坞/熔壳铸盾炉/逆温淬冷芯`;
+      return `开潮保底${formatOneLinerNumber(eff.tideStartShield)}盾，3秒交战非过热每${formatOneLinerNumber(eff.periodicIntervalSec)}秒补${formatOneLinerNumber(eff.periodicShieldGrant)}盾（限${formatOneLinerNumber(eff.shieldCap)}/潮限${formatOneLinerNumber(eff.maxBarrierRegenPerTide ?? 30)}，盾计濒死有效生命）；过热满${formatOneLinerNumber(eff.cancelOverheatThreshold)}盾扣${formatOneLinerNumber(eff.cancelOverheatThreshold)}盾免锁拉热${formatOneLinerPct(eff.cancelHeatResetRatio)}（余盾保留，限${formatOneLinerNumber(eff.maxOverheatCancelsPerTide ?? 2)}次），不足耗全盾削${formatOneLinerNumber(eff.lockReductionSecPerShield)}秒/点（至多65%）·散热${formatOneLinerPct(eff.passiveCoolMultiplier)}·互斥熔芯泄爆/紧急泄压罩/窑压蓄爆膛/蓄盾重轰/破罩反震壁/焊修机蜂坞/熔壳铸盾炉/逆温淬冷芯`;
     case 'kiln_draft_bellows_tide':
-      return `战斗每间隔 ${formatOneLinerNumber(eff.intervalSec)} 秒刮 ${formatOneLinerNumber(eff.durationSec)} 秒炉窑热风：环境持续灌热 +${formatOneLinerNumber(eff.forcedHeatPerSec)} 点/秒（抵消部分散热，开火更快推入红线与过热）、非执潮灰者移速 +${formatOneLinerPct(eff.enemySpeedMultiplier - 1)}；顺风期非跳弹主炮命中附加 ${formatOneLinerNumber(eff.burnDurationSec)} 秒 ${formatOneLinerNumber(eff.burnDps)} 点/秒灼烧（吃整备、${formatOneLinerPct(eff.burnArmorShred)}破甲、不叠层取最高）且暴伤 +${formatOneLinerPct(eff.critMultiplierBonus)}`;
+      return `战斗每间隔 ${formatOneLinerNumber(eff.intervalSec)} 秒刮 ${formatOneLinerNumber(eff.durationSec)} 秒炉窑热风：环境灌热 +${formatOneLinerNumber(eff.forcedHeatPerSec)} 点/秒（更快推入红线与过热）、非执潮灰者移速 +${formatOneLinerPct(eff.enemySpeedMultiplier - 1)}；顺风期非跳弹主炮命中附 ${formatOneLinerNumber(eff.burnDurationSec)} 秒 ${formatOneLinerNumber(eff.burnDps)} 点/秒灼烧（吃整备、${formatOneLinerPct(eff.burnArmorShred)}破甲、不叠层）且暴伤 +${formatOneLinerPct(eff.critMultiplierBonus)} · 互斥焊修机蜂坞`;
     case 'rail_corridor_protocol_tide':
       return `普通灰者刷怪强制压缩至公路左右双铁轨纵列（与断桥窄道互斥）；只要左右双轨同深度区间内均存在存活非执潮灰者，双方互授 ${formatOneLinerPct(eff.mutualDamageReduction)} 减伤（执潮者不享），单侧击穿即可解除互护`;
     case 'shatter_breach_charge':
@@ -1962,9 +1962,9 @@ const THERMAL_SHIELD_CAPACITOR: StagedBatch4B1UpgradeCardDef = {
   tags: ['shield_buyout', 'overheat_cancel', 'periodic_barrier'],
   ruleHook: {
     targetRule: 'defense_response', trigger: 'on_overheat',
-    ruleChangeSummary: '选卡与开潮保底 30 盾（跨潮保留），3 秒交战有敌非过热每 10 秒补 10 盾（池限 60/潮限充 30，计入濒死有效生命）。过热耗全盾：每点削 0.035 秒锁死（至多 65%）；满 40 盾免锁拉热至 55%（潮限 2 次）。散热 82%（互斥熔芯泄爆/紧急泄压罩/窑压蓄爆膛/蓄盾重轰/破罩反震壁/焊修机蜂坞/熔壳铸盾炉/逆温淬冷芯）。',
-    playstyleShift: '把临时护罩改造成过热买断券——关键时刻敢顶着超频强冲过热线，用攒满的护罩直接买断哑火期实现无缝倾泻。',
-    tradeoffSummary: '被动散热永久损失 18% 令日常温升加快，单潮限充 30 盾且免锁限 2 次，每次买断过热后都会瞬间裸血无盾直面敌潮。',
+    ruleChangeSummary: '选卡与开潮保底 30 盾（跨潮保留），3 秒交战有敌非过热每 10 秒补 10 盾（池限 60/潮限充 30，计入濒死有效生命）。过热满 40 盾扣 40 盾免锁拉热至 55%（余盾保留，潮限 2 次）；不足或满次耗全盾每点削 0.035 秒锁（至多 65%）。散热 82%（互斥熔芯泄爆/紧急泄压罩/窑压蓄爆膛/蓄盾重轰/破罩反震壁/焊修机蜂坞/熔壳铸盾炉/逆温淬冷芯）。',
+    playstyleShift: '把临时护罩改造成过热买断券——攒满 60 盾再冲过热线，首轮扣 40 盾留 20 余盾配本潮续充可达成二连买断，实现关键潮无缝倾泻。',
+    tradeoffSummary: '被动散热永久损失 18% 令日常温升加快，单潮限充 30 盾且免锁限 2 次，买断过热后护罩骤减极易露出本体破绽。',
     effects: [{
       kind: 'thermal_shield_capacitor',
       tideStartShield: 30, periodicIntervalSec: 10.0, periodicShieldGrant: 10, shieldCap: 60,
@@ -2058,7 +2058,7 @@ const KILN_DRAFT_BELLOWS: StagedBatch4AUpgradeCardDef = {
   tags: ['kiln_draft', 'wind_cycle', 'burn_crit'],
   ruleHook: {
     targetRule: 'tide_economy', trigger: 'passive_threshold',
-    ruleChangeSummary: '战斗中每间隔 9.0 秒刮起 5.50 秒「炉窑热风」：期间非过热炮台受环境持续灌热 +3.5 点/秒（抵消部分散热，开火更快推入红线与过热），非执潮灰者移速 +5%；顺风期非跳弹主炮命中施加 3.00 秒、42 点/秒灼烧（吃整备、50% 破甲、刷新取最高不叠层）且暴击伤害倍率 +0.90（仍遵守全局暴伤封顶）。',
+    ruleChangeSummary: '战斗中每间隔 9.0 秒刮起 5.50 秒「炉窑热风」：期间非过热炮台受环境持续灌热 +3.5 点/秒（抵消部分散热，更快推入红线与过热），非执潮灰者移速 +5%；顺风期非跳弹主炮命中施加 3.00 秒、42 点/秒灼烧（吃整备、50% 破甲、刷新取最高不叠层）且暴伤 +0.90（遵守全局暴伤封顶，互斥焊修机蜂坞）。',
     playstyleShift: '踩着 9 秒环境钟摆打节奏战——风来前控热蓄势，热风一起顺势顶进红线横扫挂火重暴，切忌过贪撞进过热锁死。',
     tradeoffSummary: '每阵热风持续灌入 +3.5/秒环境热量并令非执潮灰者提速 5%，高压连射时极易提前冲破过热线。',
     effects: [{
@@ -2067,7 +2067,7 @@ const KILN_DRAFT_BELLOWS: StagedBatch4AUpgradeCardDef = {
       burnDurationSec: 3.0, burnDps: 42, burnArmorShred: 0.50, critMultiplierBonus: 0.90,
     }],
   },
-  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: [] },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: [], conflictsWithCardIds: ['survival-weld-drone-bay'] },
 };
 
 const RAIL_CORRIDOR_PROTOCOL: StagedBatch4AUpgradeCardDef = {
@@ -2696,7 +2696,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: CASING_BYPASS.archetype,
     rarity: CASING_BYPASS.rarity,
     oneLiner: CASING_BYPASS.oneLiner,
-    cardSummary: '高档或贯穿切穿芯透盾破甲但软怪降伤；低档首击满伤。',
+    cardSummary: '高档或贯穿透盾破甲但软怪降伤且加产热；低档满伤。',
     detailSummary: buildExpansionCardDetailSummary(CASING_BYPASS),
     synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-guardrail-bankshot'],
   },

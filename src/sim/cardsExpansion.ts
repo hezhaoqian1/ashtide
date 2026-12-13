@@ -459,6 +459,7 @@ export interface ExpansionDamageOutcome {
   effectiveArmorShred?: number;
   shieldBeforeHit?: number;
   hardnessAtHit?: number;
+  critMultApplied?: number;
 }
 
 export interface ExpansionDamageCallbacks {
@@ -978,6 +979,12 @@ function getEffectiveCritMultiplier(state: SimState): number {
     if (mult > cap) mult = cap;
   }
   return mult;
+}
+
+function resolveAppliedCritMult(state: SimState, applied?: number): number {
+  return applied !== undefined && Number.isFinite(applied) && applied > 1
+    ? applied
+    : getEffectiveCritMultiplier(state);
 }
 
 const CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
@@ -5501,6 +5508,7 @@ function handlePainShackleMainHit(
   sourceProjectile?: Projectile,
   clampedAppliedDamage?: number,
   isSecondaryPierceHit = false,
+  critMultApplied?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
@@ -5712,7 +5720,7 @@ function handlePainShackleMainHit(
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
     ) {
       const rawPreCrit = isCrit
-        ? rawHitDamage / getEffectiveCritMultiplier(state)
+        ? rawHitDamage / resolveAppliedCritMult(state, critMultApplied ?? sourceProjectile?.critMultApplied)
         : rawHitDamage;
       const shackleDirectMult = sanitizeFinite(em.shackleDirectDamageMult ?? 0.98, 0.98, 0.05, 10);
       const shackleTaxInv = shackleDirectMult < 1 ? 1 / shackleDirectMult : 1;
@@ -6249,7 +6257,7 @@ export function onMainHitAsherExpansion(
         (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
       ) {
         const rawPreCrit = isCrit
-          ? rawHitDamage / getEffectiveCritMultiplier(state)
+          ? rawHitDamage / resolveAppliedCritMult(state, hitOutcome?.critMultApplied ?? sourceProjectile?.critMultApplied)
           : rawHitDamage;
         const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
         const unClampedTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
@@ -6313,6 +6321,7 @@ export function onMainHitAsherExpansion(
       sourceProjectile,
       clampedAppliedDamage,
       piercedBeforeHit > 0 || hadPriorHit,
+      hitOutcome?.critMultApplied ?? sourceProjectile?.critMultApplied,
     );
   }
 
@@ -6414,6 +6423,7 @@ export function onAsherKilledExpansion(
   isCrit = false,
   isRicochetShot = false,
   volleyId = 0,
+  critMultApplied?: number,
 ): void {
   // Snapshot ember/arc statuses BEFORE releaseAsherEmberCharges clears them so #45 contagion sees them
   const deadEmberCount = Math.max(0, Math.trunc(deadAsher.emberChargeCount ?? 0));
@@ -6469,7 +6479,7 @@ export function onAsherKilledExpansion(
   // #35 溢伤震爆: directional 90° piercing concussion cone along travel angle
   // (non-ricochet direct/returning_blade kills only; pre-crit overkill * 0.55, capped <= 0.95x volley base damage, radius 80 road units, max 1 trigger/tick & per volley, max 1 blast hit per target per tick, shrapnelDepth=2)
   const preCritOverkill =
-    isCrit === true ? overkillDamage / getEffectiveCritMultiplier(state) : overkillDamage;
+    isCrit === true ? overkillDamage / resolveAppliedCritMult(state, critMultApplied) : overkillDamage;
   if (
     em.hasOverkillConcussion === true &&
     !isRicochetShot &&
@@ -7575,7 +7585,7 @@ function computePylonRelayTriggerDamage(
   const em = state.expansionMods;
   let dmg = sanitizeFinite(proj.damage, 0, 0);
   if (proj.isCrit === true) {
-    dmg /= getEffectiveCritMultiplier(state);
+    dmg /= resolveAppliedCritMult(state, proj.critMultApplied);
   }
   // Undo ONLY #56's own direct tax (never other stacked cards' direct taxes), clamped <= 2.0x volley base damage
   const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
@@ -7695,6 +7705,7 @@ export function checkMortarPylonRelayExpansion(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
   isCrit = false,
+  critMultApplied?: number,
 ): void {
   const em = state.expansionMods;
   if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
@@ -7731,7 +7742,7 @@ export function checkMortarPylonRelayExpansion(
     }
   }
   if (bestPylon !== null) {
-    const rawPreCrit = isCrit ? detDamage / getEffectiveCritMultiplier(state) : detDamage;
+    const rawPreCrit = isCrit ? detDamage / resolveAppliedCritMult(state, critMultApplied) : detDamage;
     const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
     const preCritDetDamage = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
     triggerArcPylonRelay(state, bestPylon, preCritDetDamage, events, callbacks);
@@ -9325,7 +9336,7 @@ function handleShredResonanceHit(
     const defaultCdTicks = Math.max(1, Math.round(SHRED_RES_CFG.cooldownSec * TICK_RATE));
     const cdTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceCooldownResetTicks ?? defaultCdTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
     em.shredResonanceCooldownTicks = cdTicks;
-    const rawPreCrit = isCrit ? rawHitDamage / getEffectiveCritMultiplier(state) : rawHitDamage;
+    const rawPreCrit = isCrit ? rawHitDamage / resolveAppliedCritMult(state, hitOutcome?.critMultApplied) : rawHitDamage;
     const specDmg = getUninflatedTurretBaseDamage(state); const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
     const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
     let normalizedHit = (splitInv > 1 ? rawPreCrit * splitInv : rawPreCrit) * getChargeReleaseCooldownProcNorm(state, cdTicks);
@@ -10064,11 +10075,11 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     return out;
   }
   const cm = state.cardMods;
-  const consumed = round2(sanitizeFinite(cm.ventBarrierHp, 0, 0, 1_000_000));
-  cm.ventBarrierHp = 0;
+  const available = round2(sanitizeFinite(cm.ventBarrierHp, 0, 0, 1_000_000));
   out.active = true;
-  out.consumed = consumed;
-  if (!(consumed > 0)) {
+  if (!(available > 0)) {
+    cm.ventBarrierHp = 0;
+    out.consumed = 0;
     out.cancelled = false;
     out.cutTicks = 0;
     out.cutSec = 0;
@@ -10097,7 +10108,10 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     0,
     Math.trunc(sanitizeFinite(em.thermalShieldCancelsUsedInTide ?? 0, 0, 0, 1000)),
   );
-  if (consumed >= threshold - 1e-9 && cancelsUsed < maxCancels) {
+  if (available >= threshold - 1e-9 && cancelsUsed < maxCancels) {
+    const spent = round2(Math.min(available, threshold));
+    cm.ventBarrierHp = round2(Math.max(0, available - spent));
+    out.consumed = spent;
     em.thermalShieldCancelsUsedInTide = cancelsUsed + 1;
     const maxHeat = sanitizeFinite(
       state.turret.spec.maxHeat,
@@ -10121,6 +10135,9 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     out.resetHeat = round4(maxHeat * resetRatio);
     return out;
   }
+  const consumed = available;
+  cm.ventBarrierHp = 0;
+  out.consumed = consumed;
   const secPerShield = sanitizeFinite(
     em.thermalShieldLockCutPerShieldSec ?? THERMAL_SHIELD_CFG.lockReductionSecPerShield,
     THERMAL_SHIELD_CFG.lockReductionSecPerShield,
@@ -10748,10 +10765,16 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
       const reach = slowRadiusPx + a.radius;
       if (distSq <= reach * reach + 1e-9) {
         inField = true;
-        // Enemies approaching from above on the outer wing funnel into the wing barricade
-        // (so they physically collide & chew it down) rather than being yanked past x=d.x;
-        // enemies already inside the center chute or past y > d.y+r funnel straight to centerX.
-        if (a.y < d.y + d.radius && ((d.side === -1 && a.x <= d.x + 1e-6) || (d.side === 1 && a.x >= d.x - 1e-6))) {
+        // Enemies approaching from above on the outer wing — including #34 rail corridors
+        // (175±12 <= 160+28=188 and 365±12 >= 380-28=352) — funnel into the wing barricade
+        // so they physically chew it down and preserve #34 dual-rail separation (>=60px);
+        // enemies inside the center chute (188 < x < 352) or past y > d.y+r funnel straight to centerX.
+        const wingChewEdge = d.radius + 10;
+        if (
+          a.y < d.y + d.radius &&
+          ((d.side === -1 && a.x <= d.x + wingChewEdge + 1e-6) ||
+            (d.side === 1 && a.x >= d.x - wingChewEdge - 1e-6))
+        ) {
           targetPullX = d.x;
         }
       }
@@ -10775,7 +10798,11 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
           : -effMaxStep;
     const minX = world.roadLeft + a.radius;
     const maxX = world.roadRight - a.radius;
-    a.x = minX > maxX ? centerX : clamp(a.x + stepX, minX, maxX);
+    const nextX = minX > maxX ? centerX : clamp(a.x + stepX, minX, maxX);
+    if (nextX !== a.x) {
+      a.x = nextX;
+      invalidateRailCorridorDrCache();
+    }
   }
 }
 
@@ -11176,6 +11203,239 @@ export function resolveRailCorridorSpawnXExpansion(
   return clamp(bestX, rawMinX, rawMaxX);
 }
 
+// Zero-GC O(N log N) monotonic-deque exact sweep for #34 rail-corridor mutual DR (sim + render shared)
+let railLeftIdx = new Int32Array(64);
+let railRightIdx = new Int32Array(64);
+let railDeque = new Int32Array(64);
+let railDrSetKeys = new Int32Array(256);
+let railDrSetStamps = new Int32Array(256);
+let railDrSetStamp = 1;
+let railDrScopeState: SimState | null = null;
+let railDrCacheValid = false;
+let railDrCacheTick = -1;
+let railDrCacheLen = -1;
+let railDrCacheCenterX = Number.NaN;
+let railDrCacheYBand = Number.NaN;
+
+export function beginRailCorridorDrScope(state: SimState): void {
+  railDrScopeState = state;
+  railDrCacheValid = false;
+}
+
+export function endRailCorridorDrScope(): void {
+  railDrScopeState = null;
+  railDrCacheValid = false;
+}
+
+export function invalidateRailCorridorDrCache(): void {
+  railDrCacheValid = false;
+}
+
+function ensureRailScratch(n: number): void {
+  if (n > railLeftIdx.length) {
+    let cap = railLeftIdx.length;
+    while (cap < n) cap <<= 1;
+    railLeftIdx = new Int32Array(cap);
+    railRightIdx = new Int32Array(cap);
+    railDeque = new Int32Array(cap);
+  }
+}
+
+function resetRailDrSet(minEntries: number): void {
+  const needed = Math.max(256, minEntries * 2 + 16);
+  if (needed > railDrSetKeys.length) {
+    let cap = railDrSetKeys.length;
+    while (cap < needed) cap <<= 1;
+    railDrSetKeys = new Int32Array(cap);
+    railDrSetStamps = new Int32Array(cap);
+    railDrSetStamp = 1;
+  } else {
+    railDrSetStamp = (railDrSetStamp + 1) | 0;
+    if (railDrSetStamp <= 0) {
+      railDrSetStamps.fill(0);
+      railDrSetStamp = 1;
+    }
+  }
+}
+
+function addRailDrId(id: number): void {
+  const mask = railDrSetKeys.length - 1;
+  let slot = Math.imul(id, 2654435761) & mask;
+  while (railDrSetStamps[slot] === railDrSetStamp) {
+    if (railDrSetKeys[slot] === id) return;
+    slot = (slot + 1) & mask;
+  }
+  railDrSetKeys[slot] = id;
+  railDrSetStamps[slot] = railDrSetStamp;
+}
+
+function hasRailDrId(id: number): boolean {
+  const mask = railDrSetKeys.length - 1;
+  let slot = Math.imul(id, 2654435761) & mask;
+  while (railDrSetStamps[slot] === railDrSetStamp) {
+    if (railDrSetKeys[slot] === id) return true;
+    slot = (slot + 1) & mask;
+  }
+  return false;
+}
+
+function sortRailIndicesByY(idx: Int32Array, count: number, ashers: readonly Asher[]): void {
+  if (count <= 1) return;
+  if (count <= 24) {
+    for (let i = 1; i < count; i += 1) {
+      const key = idx[i]!;
+      const ky = ashers[key]!.y;
+      let j = i - 1;
+      while (j >= 0 && ashers[idx[j]!]!.y > ky) {
+        idx[j + 1] = idx[j]!;
+        j -= 1;
+      }
+      idx[j + 1] = key;
+    }
+    return;
+  }
+  // In-place zero-GC heapsort: guaranteed O(N log N) worst-case
+  for (let start = (count >> 1) - 1; start >= 0; start -= 1) {
+    let root = start;
+    while (true) {
+      let child = (root << 1) + 1;
+      if (child >= count) break;
+      if (child + 1 < count && ashers[idx[child]!]!.y < ashers[idx[child + 1]!]!.y) child += 1;
+      if (ashers[idx[root]!]!.y < ashers[idx[child]!]!.y) {
+        const tmp = idx[root]!; idx[root] = idx[child]!; idx[child] = tmp;
+        root = child;
+      } else break;
+    }
+  }
+  for (let end = count - 1; end > 0; end -= 1) {
+    const tmp = idx[0]!; idx[0] = idx[end]!; idx[end] = tmp;
+    let root = 0;
+    while (true) {
+      let child = (root << 1) + 1;
+      if (child >= end) break;
+      if (child + 1 < end && ashers[idx[child]!]!.y < ashers[idx[child + 1]!]!.y) child += 1;
+      if (ashers[idx[root]!]!.y < ashers[idx[child]!]!.y) {
+        const t2 = idx[root]!; idx[root] = idx[child]!; idx[child] = t2;
+        root = child;
+      } else break;
+    }
+  }
+}
+
+function sweepRailCorridorPairs(
+  ashers: readonly Asher[],
+  tick: number,
+  centerX: number,
+  yBandPx: number,
+  recordAllIds: boolean,
+): boolean {
+  const n = ashers.length;
+  if (n < 2) {
+    if (recordAllIds) resetRailDrSet(0);
+    return false;
+  }
+  ensureRailScratch(n);
+  let nL = 0;
+  let nR = 0;
+  for (let i = 0; i < n; i += 1) {
+    const a = ashers[i]!;
+    if (
+      a.isBoss ||
+      a.tidebringerId !== undefined ||
+      !isAsherEngageable(a, tick) ||
+      !Number.isFinite(a.x) ||
+      !Number.isFinite(a.y)
+    ) {
+      continue;
+    }
+    if (a.x < centerX) {
+      railLeftIdx[nL] = i;
+      nL += 1;
+    } else {
+      railRightIdx[nR] = i;
+      nR += 1;
+    }
+  }
+  if (recordAllIds) resetRailDrSet(nL + nR);
+  if (nL === 0 || nR === 0) return false;
+  sortRailIndicesByY(railLeftIdx, nL, ashers);
+  sortRailIndicesByY(railRightIdx, nR, ashers);
+  const yTol = yBandPx + 1e-9;
+  const xMinSep = 60 - 1e-9;
+
+  // Pass 1 (Left ashers vs monotonic decreasing-X band of Right ashers)
+  let anyMatch = false;
+  let head = 0;
+  let tail = 0;
+  let rPtr = 0;
+  for (let i = 0; i < nL; i += 1) {
+    const la = ashers[railLeftIdx[i]!]!;
+    const ly = la.y;
+    const maxY = ly + yTol;
+    const minY = ly - yTol;
+    while (rPtr < nR && ashers[railRightIdx[rPtr]!]!.y <= maxY) {
+      const rx = ashers[railRightIdx[rPtr]!]!.x;
+      while (tail > head && ashers[railRightIdx[railDeque[tail - 1]!]!]!.x <= rx) {
+        tail -= 1;
+      }
+      railDeque[tail] = rPtr;
+      tail += 1;
+      rPtr += 1;
+    }
+    while (head < tail && ashers[railRightIdx[railDeque[head]!]!]!.y < minY) {
+      head += 1;
+    }
+    if (head < tail && ashers[railRightIdx[railDeque[head]!]!]!.x - la.x >= xMinSep) {
+      if (!recordAllIds) return true;
+      anyMatch = true;
+      addRailDrId(la.id);
+    }
+  }
+  if (!recordAllIds || !anyMatch) return anyMatch;
+
+  // Pass 2 (Right ashers vs monotonic increasing-X band of Left ashers)
+  head = 0;
+  tail = 0;
+  let lPtr = 0;
+  for (let i = 0; i < nR; i += 1) {
+    const ra = ashers[railRightIdx[i]!]!;
+    const ry = ra.y;
+    const maxY = ry + yTol;
+    const minY = ry - yTol;
+    while (lPtr < nL && ashers[railLeftIdx[lPtr]!]!.y <= maxY) {
+      const lx = ashers[railLeftIdx[lPtr]!]!.x;
+      while (tail > head && ashers[railLeftIdx[railDeque[tail - 1]!]!]!.x >= lx) {
+        tail -= 1;
+      }
+      railDeque[tail] = lPtr;
+      tail += 1;
+      lPtr += 1;
+    }
+    while (head < tail && ashers[railLeftIdx[railDeque[head]!]!]!.y < minY) {
+      head += 1;
+    }
+    if (head < tail && ra.x - ashers[railLeftIdx[railDeque[head]!]!]!.x >= xMinSep) {
+      addRailDrId(ra.id);
+    }
+  }
+  return true;
+}
+
+export function hasRailCorridorMutualDrActiveExpansion(state: SimState): boolean {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasRailCorridorProtocol !== true || state.ashers.length < 2) {
+    return false;
+  }
+  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const yBandPx = sanitizeFinite(
+    em.railCorridorYBandPx ?? RAIL_CORRIDOR_CFG.mutualYBandRoadUnits * ROAD_TO_WORLD_SCALE,
+    RAIL_CORRIDOR_CFG.mutualYBandRoadUnits * ROAD_TO_WORLD_SCALE,
+    1,
+    10_000,
+  );
+  return sweepRailCorridorPairs(state.ashers, state.tick, centerX, yBandPx, false);
+}
+
 export function computeRailCorridorMutualDrExpansion(
   state: SimState,
   asher: Asher,
@@ -11205,6 +11465,23 @@ export function computeRailCorridorMutualDrExpansion(
     10_000,
   );
   const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  if (railDrScopeState === state && isAsherEngageable(asher, state.tick)) {
+    if (
+      !railDrCacheValid ||
+      railDrCacheTick !== state.tick ||
+      railDrCacheLen !== state.ashers.length ||
+      railDrCacheCenterX !== centerX ||
+      railDrCacheYBand !== yBandPx
+    ) {
+      sweepRailCorridorPairs(state.ashers, state.tick, centerX, yBandPx, true);
+      railDrCacheValid = true;
+      railDrCacheTick = state.tick;
+      railDrCacheLen = state.ashers.length;
+      railDrCacheCenterX = centerX;
+      railDrCacheYBand = yBandPx;
+    }
+    return hasRailDrId(asher.id) ? dr : 0;
+  }
   const myLeft = asher.x < centerX;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {

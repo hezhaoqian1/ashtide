@@ -458,6 +458,7 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x2b9c, p.isSplitSideBeam === true);
     h = hashTaggedInt(h, 0x3a91, p.terminalRefundsUsed ?? 0);
     h = hashTaggedFloat(h, 0x3a95, p.shotHeatPerProjectile ?? 0);
+    h = hashTaggedFloat(h, 0x3a96, p.critMultApplied ?? 0);
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {

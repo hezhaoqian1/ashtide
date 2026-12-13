@@ -981,7 +981,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       expect(shortCap?.lockCutSec).toBeLessThanOrEqual(1.25 * 0.65 + 1e-4);
       expect(shortSim.turret.heat).toBeGreaterThanOrEqual(25 + 8 - 1e-4); // unlockThreshold + max(1, maxHeat * 0.08)
 
-      // 19c2610b P0 regression: per-tide cancel cap = 2; 3rd >=40 barrier overheat falls back to partial lock trim!
+      // [19c2610b P0 + 54847481-R7 #2 P1] per-tide cancel cap = 2 (each buyout spends 40 threshold, preserving overflow barrier); 3rd >=40 overheat falls back to partial lock trim!
       const capCancelSim = makeSim(
         5412,
         { maxHeat: 100, heatPerShot: 20, coolRate: 0, overheatCoolRate: 30, overheatUnlockRatio: 0.25, fireRate: 10 },
@@ -994,6 +994,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
         capCancelSim.turret.fireCooldown = 0;
         const evs = stepSim(capCancelSim, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
         expect(capCancelSim.turret.overheated).toBe(false);
+        expect(capCancelSim.cardMods.ventBarrierHp).toBe(5); // 45 - 40 overflow preserved!
         expect(evs.find((e): e is ThermalShieldCapacitorEvent => e.type === 'thermal_shield_capacitor')?.cancelledOverheat).toBe(true);
       }
       expect(capCancelSim.expansionMods?.thermalShieldCancelsUsedInTide).toBe(2);
@@ -1002,6 +1003,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       capCancelSim.turret.fireCooldown = 0;
       const evs3 = stepSim(capCancelSim, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 1 });
       expect(capCancelSim.turret.overheated).toBe(true);
+      expect(capCancelSim.cardMods.ventBarrierHp).toBe(0);
       expect(evs3.find((e): e is ThermalShieldCapacitorEvent => e.type === 'thermal_shield_capacitor')?.cancelledOverheat).toBe(false);
     });
   });

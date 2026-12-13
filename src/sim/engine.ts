@@ -9,6 +9,7 @@ import type {
 } from '../data/types.ts';
 import {
   applyExpansionConditionalDamageSoftCap,
+  beginRailCorridorDrScope,
   checkMortarFuelAirDetonationExpansion,
   checkMortarPylonRelayExpansion,
   checkMortarSlagMineDetonationExpansion,
@@ -28,6 +29,7 @@ import {
   computeTwinBeamSameSpotDamageMultExpansion,
   computeVacuumBossDamageMult,
   convertHullHealToBarrierExpansion,
+  endRailCorridorDrScope,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
   getGlobalKnockbackMultExpansion,
@@ -39,6 +41,7 @@ import {
   getThermalSinkBonusCoolRateExpansion,
   getTrenchBaffleIncomingMultExpansion,
   getUnshieldedIncomingDamageMultExpansion,
+  invalidateRailCorridorDrCache,
   getVolatileAshfallBlastRadiusPxExpansion,
   getVolatileAshfallNearTurretDamageExpansion,
   hasActiveNegativeStatusExpansion,
@@ -520,9 +523,10 @@ interface DamageAppliedOutcome {
   effectiveArmorShred?: number;
   shieldBeforeHit?: number;
   hardnessAtHit?: number;
+  critMultApplied?: number;
 }
 const sweptHitScratch = { tHit: 0, hitX: 0, hitY: 0 };
-const projHitOutcomeScratch = { rawDamage: 0, isCrit: false };
+const projHitOutcomeScratch = { rawDamage: 0, isCrit: false, critMultApplied: 1 };
 const projHitAppliedScratch: DamageAppliedOutcome = {
   appliedDamage: 0,
   clampedOrBlocked: false,
@@ -587,6 +591,7 @@ interface MutableDamageApplication {
   isHighThrottleShot?: boolean;
   armorShredMult?: number;
   volleyId?: number;
+  critMultApplied?: number;
 }
 function makeMutableDamageAppScratch(): MutableDamageApplication {
   return {
@@ -2482,6 +2487,7 @@ interface DamageApplication {
   readonly isHighThrottleShot?: boolean;
   readonly armorShredMult?: number;
   readonly volleyId?: number;
+  readonly critMultApplied?: number;
 }
 
 const expansionImmediateKbPool: MutableKnockbackCandidate[] = [];
@@ -4337,6 +4343,7 @@ function applyDamageToAsher(
   }
 
   if (asher.hp <= 0) {
+    invalidateRailCorridorDrCache();
     notifyAsherDiedForSplitGrid(asher, hpBefore > 0, state.ashers.length);
     const overkillDamage = Math.max(0, appliedHpDamage - hpBefore);
     const rewardMultiplier = sanitizeFinite(state.rewardMultiplier, 1, 0, 1_000);
@@ -4435,6 +4442,7 @@ function applyDamageToAsher(
       params.isCrit,
       params.isRicochetShot === true,
       params.volleyId ?? 0,
+      params.critMultApplied,
     );
 
     const shrapnelDepth = Math.max(0, Math.trunc(params.shrapnelDepth ?? 0));
@@ -6363,6 +6371,7 @@ function applySafeKnockbackBatch(
   if (candidateCount === 0) {
     return;
   }
+  invalidateRailCorridorDrCache();
 
   let settledCount = 0;
   let usedHitSet = false;
@@ -7408,6 +7417,8 @@ function fireTurretVolley(
     }
 
     const isCrit = nextFloat(state) < effectiveCritChance;
+    const stampedCritMult =
+      isCrit && state.expansionMods?.hasKilnDraftBellows === true ? effectiveCritMult : 0;
     const rawBaseDamage =
       (isCrit ? specDamage * effectiveCritMult : specDamage) * tuningDamageMult;
     const baseDamage =
@@ -7502,6 +7513,7 @@ function fireTurretVolley(
         damage,
         baseDamage,
         isCrit,
+        ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
         inRedline: effectiveInRedline,
         inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: 0,
@@ -7654,6 +7666,7 @@ function fireTurretVolley(
         damage,
         baseDamage,
         isCrit,
+        ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
         inRedline: effectiveInRedline,
         inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: bladeMaxPierce,
@@ -7713,6 +7726,7 @@ function fireTurretVolley(
       damage,
       baseDamage,
       isCrit,
+      ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
       inRedline: effectiveInRedline,
       inLaw3Hot: effectiveInLaw3Hot,
       pierceLeft: (() => {
@@ -8943,9 +8957,17 @@ function resolveProjectileImpact(
   isReturningBladeReturn = false,
   isTerminalHit = false,
   gearshiftBonusCrit = 0,
+  projCritMultApplied?: number,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
+  let appliedCritMult =
+    crit &&
+    projCritMultApplied !== undefined &&
+    Number.isFinite(projCritMultApplied) &&
+    projCritMultApplied > 1
+      ? projCritMultApplied
+      : 0;
 
   if (isDirectHit) {
     dmg *= projTickModsScratch.snareDirectDamageMult;
@@ -9046,7 +9068,8 @@ function resolveProjectileImpact(
         }
         if (farCritCondChance > 0 && nextFloat(state) < farCritCondChance) {
           crit = true;
-          dmg *= critStatsScratch.critMultiplier;
+          appliedCritMult = critStatsScratch.critMultiplier;
+          dmg *= appliedCritMult;
         }
       }
     } else if (distRoad < projTickModsScratch.longRangeNearThreshold) {
@@ -9057,14 +9080,22 @@ function resolveProjectileImpact(
   if (em?.hasTerminalExecution === true && !isRicochetShot && isTerminalHit) {
     dmg *= sanitizeFinite(em.terminalDamageMult ?? 1.35, 1.35, 0.1, 10);
     if (em.terminalGuaranteedCrit !== false && !crit && em.hasCapacitorStrike !== true && !(em.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)) {
-      fillEffectiveCritStats(state); crit = true; dmg *= critStatsScratch.critMultiplier;
+      fillEffectiveCritStats(state);
+      crit = true;
+      appliedCritMult = critStatsScratch.critMultiplier;
+      dmg *= appliedCritMult;
     }
   }
 
   let softCapCritMult = 1;
   if (crit) {
-    fillEffectiveCritStats(state);
-    softCapCritMult = critStatsScratch.critMultiplier;
+    if (appliedCritMult > 1) {
+      softCapCritMult = appliedCritMult;
+    } else {
+      fillEffectiveCritStats(state);
+      softCapCritMult = critStatsScratch.critMultiplier;
+      appliedCritMult = softCapCritMult;
+    }
   }
   dmg = applyExpansionConditionalDamageSoftCap(
     state,
@@ -9077,6 +9108,7 @@ function resolveProjectileImpact(
 
   projHitOutcomeScratch.rawDamage = dmg;
   projHitOutcomeScratch.isCrit = crit;
+  projHitOutcomeScratch.critMultApplied = crit ? softCapCritMult : 1;
 }
 
 function applyProjectileHitDamage(
@@ -9112,11 +9144,16 @@ function applyProjectileHitDamage(
   app.isHighThrottleShot = isHighThrottleShot;
   app.armorShredMult = armorShredMult;
   app.volleyId = volleyId;
+  app.critMultApplied =
+    projHitOutcomeScratch.isCrit && projHitOutcomeScratch.critMultApplied > 1
+      ? projHitOutcomeScratch.critMultApplied
+      : undefined;
   projHitAppliedScratch.appliedDamage = 0;
   projHitAppliedScratch.clampedOrBlocked = false;
   projHitAppliedScratch.effectiveArmorShred = 0;
   projHitAppliedScratch.shieldBeforeHit = 0;
   projHitAppliedScratch.hardnessAtHit = 0;
+  projHitAppliedScratch.critMultApplied = app.critMultApplied;
   applyDamageToAsher(state, asher, app, events, projHitAppliedScratch, killingProjectile);
 }
 
@@ -9582,6 +9619,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     projGridStateScratch.hasNonStandardRadius = false;
     projHitOutcomeScratch.rawDamage = 0;
     projHitOutcomeScratch.isCrit = false;
+    projHitOutcomeScratch.critMultApplied = 1;
     projHitAppliedScratch.appliedDamage = 0;
     projHitAppliedScratch.clampedOrBlocked = false;
     projHitAppliedScratch.effectiveArmorShred = 0;
@@ -9763,6 +9801,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           false,
           false,
           proj.gearshiftBonusCrit ?? 0,
+          proj.critMultApplied,
         );
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
@@ -9833,6 +9872,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         events,
         PROJ_EXPANSION_CALLBACKS,
         proj.isCrit,
+        proj.critMultApplied,
       );
 
       const triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
@@ -10065,6 +10105,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.bladePhase === 'return',
                 isBladeOutTerminal,
                 proj.gearshiftBonusCrit ?? 0,
+                proj.critMultApplied,
               );
               const shieldBeforeHit = asher.shield;
               const preHitX = asher.x;
@@ -10320,6 +10361,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               proj.bladePhase === 'return',
               isHoverTerminal,
               proj.gearshiftBonusCrit ?? 0,
+              proj.critMultApplied,
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
@@ -10547,6 +10589,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.bladePhase === 'return',
                 isBladeRetTerminal,
                 proj.gearshiftBonusCrit ?? 0,
+                proj.critMultApplied,
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
@@ -10853,6 +10896,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         if (isDeployableShot) {
           projHitOutcomeScratch.rawDamage = hitRawDamage;
           projHitOutcomeScratch.isCrit = false;
+          projHitOutcomeScratch.critMultApplied = 1;
           hitArmorShred = clamp(sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1), 0, 1);
         } else {
           resolveProjectileImpact(
@@ -10871,6 +10915,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             false,
             isLinearTerminal,
             proj.gearshiftBonusCrit ?? 0,
+            proj.critMultApplied,
           );
           const rampShred =
             piercedSoFar > 0 &&
@@ -21065,6 +21110,7 @@ export function stepSim(
 
   try {
     beginKbTickAnchorScope(state);
+    beginRailCorridorDrScope(state);
     state.turret.recoil = Math.max(0, state.turret.recoil - FIXED_DT * 9);
     stepRuleBossesScratch.length = 0;
     stepBossesScratch.length = 0;
@@ -21233,6 +21279,7 @@ export function stepSim(
         finalizedEarlyVictory = true;
       }
     }
+    endRailCorridorDrScope();
     if (!finalizedEarlyVictory && state.phase === 'combat') {
       stepAshersAndBreaches(state, events, cardPoolOverride);
       if (pendingScorchWakeDeathHeat > 0) {
@@ -21280,6 +21327,7 @@ export function stepSim(
     splitChildSpecCacheId = '';
     splitChildSpecCacheTide = -1;
     resetSameTickOffspringIds();
+    endRailCorridorDrScope();
     endKbTickAnchorScope();
   }
 }

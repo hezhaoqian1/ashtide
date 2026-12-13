@@ -15,9 +15,11 @@ import {
 import { FIELD_TUNINGS } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  computeRailCorridorMutualDrExpansion,
   getKilnDraftCritMultBonusExpansion,
   getKilnDraftForcedHeatPerSecExpansion,
   getKilnDraftNonBossSpeedMultExpansion,
+  hasRailCorridorMutualDrActiveExpansion,
   resolveThermalShieldOverheatBuyoutExpansion,
 } from '../src/sim/cardsExpansion.ts';
 import {
@@ -1680,5 +1682,294 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     const baseDmg = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance).turretSpec.damage;
     expect(peakHitDmg).toBeGreaterThan(baseDmg * 7.0);
     expect(peakHitDmg).toBeLessThanOrEqual(baseDmg * 8.0 + 1e-6);
+  });
+
+  it('[54847481-R7 #1 P1] #27 in-flight crit projectiles preserve fire-time critMultApplied across wind transitions (relay, soft-cap & mortar)', () => {
+    const full60 = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+    ];
+    const runRelayScenario = (windAtFire: boolean, windAtImpact: boolean): number => {
+      const s = createCombatState(71001, 'ashrain');
+      s.tide = 5;
+      expect(applyUpgradeCard(s, 'tide-kiln-draft-bellows', full60)).toBe(true);
+      expect(applyUpgradeCard(s, 'ballistics-arc-pylon-beacon', full60)).toBe(true);
+      s.turret.spec = { ...s.turret.spec, critChance: 1.0, spreadRad: 0, heatSpreadRad: 0, projectileSpeed: 600 };
+      s.expansionMods!.kilnDraftActiveTicks = windAtFire ? 200 : 0;
+      s.expansionMods!.kilnDraftCooldownTicks = 600;
+      // Place an arc pylon 200px ahead of turret & target asher within relay radius (120px)
+      s.deployables = [
+        {
+          id: 97101,
+          kind: 'arc_pylon',
+          x: TURRET_X,
+          y: 520,
+          radius: 18,
+          permanent: false,
+          remainingTicks: 600,
+          maxTicks: 600,
+          actionCooldownTicks: 999,
+          relayCooldownTicks: 0,
+          hp: 0,
+          maxHp: 0,
+          createdAtTick: -1,
+          side: 0,
+        },
+      ];
+      injectAsher(s, { id: 97102, x: TURRET_X + 60, y: 520, hp: 5000, maxHp: 5000, armor: 0, speed: 0, vy: 0 });
+      // Tick 0: fire guaranteed crit projectile under windAtFire
+      stepSim(s, { aimX: TURRET_X, aimY: 520, holdFire: true, throttleTier: 1 });
+      expect(s.projectiles.length).toBeGreaterThan(0);
+      // Flip wind state while projectile is mid-flight!
+      s.expansionMods!.kilnDraftActiveTicks = windAtImpact ? 200 : 0;
+      s.expansionMods!.kilnDraftCooldownTicks = 600;
+      let relayDmg = 0;
+      for (let t = 0; t < 40 && relayDmg === 0; t += 1) {
+        const evs = stepSim(s, IDLE_INPUT);
+        for (const e of evs) {
+          if (e.type === 'arc_chain' && e.viaPylon) {
+            relayDmg = e.damage;
+            break;
+          }
+        }
+      }
+      return relayDmg;
+    };
+
+    const controlDmg = runRelayScenario(true, true);
+    const firedInWindLandsPostWind = runRelayScenario(true, false);
+    const firedPreWindLandsInWind = runRelayScenario(false, true);
+    expect(controlDmg).toBeGreaterThan(0);
+    // Pre-fix leaks +45% (12.18 vs 8.40) when wind ends mid-flight and nerfs -31% (5.79 vs 8.40) when wind starts mid-flight!
+    expect(firedInWindLandsPostWind).toBeCloseTo(controlDmg, 4);
+    expect(firedPreWindLandsInWind).toBeCloseTo(controlDmg, 4);
+
+    // Also verify delayed_mortar fired in wind and detonating post-wind relays with fire-time critMultApplied (no +45% leak)
+    const runMortarRelay = (windAtImpact: boolean): number => {
+      const m = createCombatState(71002, 'cinderlob');
+      m.tide = 5;
+      expect(applyUpgradeCard(m, 'tide-kiln-draft-bellows', full60)).toBe(true);
+      expect(applyUpgradeCard(m, 'ballistics-arc-pylon-beacon', full60)).toBe(true);
+      m.turret.spec = { ...m.turret.spec, critChance: 1.0, spreadRad: 0, heatSpreadRad: 0 };
+      m.expansionMods!.kilnDraftActiveTicks = 200;
+      m.expansionMods!.kilnDraftCooldownTicks = 600;
+      m.deployables = [
+        {
+          id: 97111,
+          kind: 'arc_pylon',
+          x: TURRET_X,
+          y: 480,
+          radius: 18,
+          permanent: false,
+          remainingTicks: 600,
+          maxTicks: 600,
+          actionCooldownTicks: 999,
+          relayCooldownTicks: 0,
+          hp: 0,
+          maxHp: 0,
+          createdAtTick: -1,
+          side: 0,
+        },
+      ];
+      injectAsher(m, { id: 97112, x: TURRET_X + 70, y: 480, hp: 5000, maxHp: 5000, armor: 0, speed: 0, vy: 0 });
+      stepSim(m, { aimX: TURRET_X, aimY: 480, holdFire: true, throttleTier: 1 });
+      m.expansionMods!.kilnDraftActiveTicks = windAtImpact ? 200 : 0;
+      m.expansionMods!.kilnDraftCooldownTicks = 600;
+      let dmg = 0;
+      for (let t = 0; t < 80 && dmg === 0; t += 1) {
+        const evs = stepSim(m, IDLE_INPUT);
+        for (const e of evs) {
+          if (e.type === 'arc_chain' && e.viaPylon) {
+            dmg = e.damage;
+            break;
+          }
+        }
+      }
+      return dmg;
+    };
+    const mortarControl = runMortarRelay(true);
+    const mortarCrossWind = runMortarRelay(false);
+    expect(mortarControl).toBeGreaterThan(0);
+    expect(mortarCrossWind).toBeCloseTo(mortarControl, 4);
+  });
+
+  it('[54847481-R7 #2 P1] #54 overheat buyout spends only 40 threshold so banking 60 barrier makes cancel #2 genuinely reachable in one tide', () => {
+    const full60 = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+    ];
+    const s = createCombatState(72001, 'ridgebreaker');
+    s.tide = 4;
+    expect(applyUpgradeCard(s, 'survival-thermal-shield-capacitor', full60)).toBe(true);
+    // Banked 60 barrier from carryover with 0 regen used yet this tide
+    s.cardMods.ventBarrierHp = 60;
+    s.expansionMods!.thermalShieldRegenUsedInTide = 0;
+    s.expansionMods!.thermalShieldCancelsUsedInTide = 0;
+
+    // Cancel #1 spends ONLY 40 threshold, preserving 20 overflow barrier!
+    const b1 = resolveThermalShieldOverheatBuyoutExpansion(s);
+    expect(b1.cancelled).toBe(true);
+    expect(b1.consumed).toBe(40);
+    expect(s.cardMods.ventBarrierHp).toBe(20);
+    expect(s.expansionMods!.thermalShieldCancelsUsedInTide).toBe(1);
+
+    // Remaining per-tide regen (30) easily lifts 20 -> 40 (+20 regen <= 30 cap), making Cancel #2 genuinely reachable!
+    const maxAchievableForCancel2 = s.cardMods.ventBarrierHp + (30 - (s.expansionMods!.thermalShieldRegenUsedInTide ?? 0));
+    expect(maxAchievableForCancel2).toBeGreaterThanOrEqual(40);
+    s.cardMods.ventBarrierHp = 40;
+    s.expansionMods!.thermalShieldRegenUsedInTide = 20;
+    const b2 = resolveThermalShieldOverheatBuyoutExpansion(s);
+    expect(b2.cancelled).toBe(true);
+    expect(b2.consumed).toBe(40);
+    expect(s.cardMods.ventBarrierHp).toBe(0);
+    expect(s.expansionMods!.thermalShieldCancelsUsedInTide).toBe(2);
+
+    // Cancel #3 exceeds maxOverheatCancelsPerTide=2 -> drains full barrier for partial lock trim
+    s.cardMods.ventBarrierHp = 50;
+    const b3 = resolveThermalShieldOverheatBuyoutExpansion(s);
+    expect(b3.cancelled).toBe(false);
+    expect(b3.consumed).toBe(50);
+    expect(s.cardMods.ventBarrierHp).toBe(0);
+
+    const card54 = BATCH4B1_CARD_BY_ID['survival-thermal-shield-capacitor']!;
+    expect(card54.ruleHook.ruleChangeSummary).toContain('余盾保留');
+    expect(getCardVisualMeta('survival-thermal-shield-capacitor')!.detailSummary).toContain('余盾保留');
+    expect(card54.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(getCardVisualMeta('survival-thermal-shield-capacitor')!.detailSummary.length).toBeLessThanOrEqual(165);
+  });
+
+  it('[54847481-R7 #3 P1] #27 kiln-draft-bellows conflicts mutually with #59 weld-drone-bay in both draft orders', () => {
+    const full60 = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+    ];
+    const sA = createCombatState(73001, 'ridgebreaker');
+    sA.tide = 5;
+    expect(applyUpgradeCard(sA, 'survival-weld-drone-bay', full60)).toBe(true);
+    expect(applyUpgradeCard(sA, 'tide-kiln-draft-bellows', full60)).toBe(false);
+
+    const sB = createCombatState(73002, 'ridgebreaker');
+    sB.tide = 5;
+    expect(applyUpgradeCard(sB, 'tide-kiln-draft-bellows', full60)).toBe(true);
+    expect(applyUpgradeCard(sB, 'survival-weld-drone-bay', full60)).toBe(false);
+
+    const card27 = BATCH4A1_CARD_BY_ID['tide-kiln-draft-bellows']!;
+    expect(card27.ruleHook.ruleChangeSummary).toContain('焊修机蜂坞');
+    expect(getCardVisualMeta('tide-kiln-draft-bellows')!.detailSummary).toContain('焊修机蜂坞');
+  });
+
+  it('[54847481-R7 #4 P1] #60 gravity-barricade-rig funnels #34 dual-rail ashers INTO wing barricades so BOTH chew-down and 12% mutual DR stay genuinely active', () => {
+    const full60 = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+    ];
+    const s = createCombatState(74001, 'ridgebreaker');
+    s.tide = 5;
+    expect(applyUpgradeCard(s, 'tide-gravity-barricade-rig', full60)).toBe(true);
+    expect(applyUpgradeCard(s, 'tide-rail-corridor-protocol', full60)).toBe(true);
+    // Spawn rail ashers at the exact innermost edge of #34 rails (175+12=187 left, 365-12=353 right), above barricades y=420
+    const aL = injectAsher(s, { id: 97401, x: 187, y: 420, hp: 1000, maxHp: 1000, speed: 42, vy: 42, contactDamage: 30 });
+    const aR = injectAsher(s, { id: 97402, x: 353, y: 420, hp: 1000, maxHp: 1000, speed: 42, vy: 42, contactDamage: 30 });
+    expect(computeRailCorridorMutualDrExpansion(s, aL)).toBeCloseTo(0.12, 6);
+
+    const barsBefore = s.deployables.filter((d) => d.kind === 'gravity_barricade');
+    expect(barsBefore.length).toBe(2);
+    const leftBar = barsBefore.find((d) => d.side === -1)!;
+    const rightBar = barsBefore.find((d) => d.side === 1)!;
+    const leftHpBefore = leftBar.hp;
+    const rightHpBefore = rightBar.hp;
+
+    // Step 150 ticks (2.5s): pre-fix yanked BOTH to x=270 (gap 1.5px -> DR=0, barricades immortal at 85 HP!).
+    // Post-fix: BOTH funnel outward into their wing barricades (160 & 380), keeping gap >= 60px (DR=0.12) AND chewing barricades!
+    for (let t = 0; t < 150; t += 1) {
+      stepSim(s, IDLE_INPUT);
+    }
+    expect(Math.abs(aR.x - aL.x), '#34 dual-rail gap must remain >= 60px (not collapsed to centerX=270)').toBeGreaterThanOrEqual(180);
+    expect(computeRailCorridorMutualDrExpansion(s, aL), '#34 12% mutual DR must stay active').toBeCloseTo(0.12, 6);
+    expect(leftBar.hp, 'left wing barricade must take chew damage from #34 left rail').toBeLessThan(leftHpBefore);
+    expect(rightBar.hp, 'right wing barricade must take chew damage from #34 right rail').toBeLessThan(rightHpBefore);
+  });
+
+  it('[54847481-R7 #5 P1] #34 removes O(N^2) AshtideScene rail loop and preserves exact mutual-DR parity under same-tick mutation', () => {
+    const sceneSrc = readFileSync(resolve(process.cwd(), 'src/game/AshtideScene.ts'), 'utf8');
+    expect(sceneSrc.includes('for (let j = i + 1; j < railAshers.length; j += 1)'), 'AshtideScene O(N^2) rail loop removed').toBe(false);
+    expect(sceneSrc.includes('hasRailCorridorMutualDrActiveExpansion(this.sim)'), 'AshtideScene uses O(N) helper').toBe(true);
+    // Verify computeRailCorridorMutualDrExpansion responds immediately to same-tick direct mutation
+    const full60 = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS];
+    const s = createCombatState(75001, 'ridgebreaker');
+    s.tide = 5;
+    expect(applyUpgradeCard(s, 'tide-rail-corridor-protocol', full60)).toBe(true);
+    const aL = injectAsher(s, { id: 97501, x: 175, y: 420, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    const aR = injectAsher(s, { id: 97502, x: 365, y: 420, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    expect(computeRailCorridorMutualDrExpansion(s, aL)).toBeCloseTo(0.12, 6);
+    expect(hasRailCorridorMutualDrActiveExpansion(s)).toBe(true);
+    aR.x = 220; // direct same-tick mutation puts both on left rail
+    expect(computeRailCorridorMutualDrExpansion(s, aL)).toBe(0);
+    expect(hasRailCorridorMutualDrActiveExpansion(s)).toBe(false);
+
+    // 150-trial randomized fuzz parity against naive O(N^2) oracle (including single-rail 100 ashers, bosses, NaN, boundary |dx|=60 & |dy|=yBand)
+    let seed = 0x54847481;
+    const rng = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const centerX = (s.world.roadLeft + s.world.roadRight) * 0.5;
+    const yBand = s.expansionMods!.railCorridorYBandPx ?? 36;
+    for (let trial = 0; trial < 150; trial += 1) {
+      const count = trial === 0 ? 100 : Math.floor(rng() * 35);
+      s.ashers = [];
+      for (let i = 0; i < count; i += 1) {
+        const singleRail = trial === 0 || trial % 5 === 0;
+        const x = singleRail ? 175 + (rng() - 0.5) * 40 : 60 + rng() * 420;
+        const y = 100 + rng() * 680;
+        s.ashers.push({
+          ...aL,
+          id: 98000 + trial * 200 + i,
+          x: trial === 1 && i === 0 ? Number.NaN : x,
+          y,
+          hp: rng() < 0.08 ? 0 : 100,
+          isBoss: rng() < 0.08,
+          phaseTransitionTicks: rng() < 0.06 ? 5 : 0,
+        });
+      }
+      // Naive O(N^2) oracle
+      let oracleAny = false;
+      for (let i = 0; i < s.ashers.length && !oracleAny; i += 1) {
+        const a = s.ashers[i]!;
+        if (a.hp <= 0 || a.isBoss || (a.phaseTransitionTicks ?? 0) > 0 || a.y + a.radius <= 116 || !Number.isFinite(a.x)) continue;
+        for (let j = i + 1; j < s.ashers.length; j += 1) {
+          const b = s.ashers[j]!;
+          if (b.hp <= 0 || b.isBoss || (b.phaseTransitionTicks ?? 0) > 0 || b.y + b.radius <= 116 || !Number.isFinite(b.x)) continue;
+          if ((a.x < centerX) !== (b.x < centerX) && Math.abs(a.x - b.x) >= 60 - 1e-9 && Math.abs(a.y - b.y) <= yBand + 1e-9) {
+            oracleAny = true;
+            break;
+          }
+        }
+      }
+      expect(hasRailCorridorMutualDrActiveExpansion(s), `trial=${trial} n=${count}`).toBe(oracleAny);
+    }
+  });
+
+  it('[54847481-R7 #6 P2] closes stale fallback/copy/docs regressions (#27 330t scene fallback, docs #37 +5% & #59 non-conflict, #31 heat cardSummary)', () => {
+    const sceneSrc = readFileSync(resolve(process.cwd(), 'src/game/AshtideScene.ts'), 'utf8');
+    expect(sceneSrc.includes('KILN_DRAFT_DEFAULT_DURATION_TICKS = 330'), 'AshtideScene #27 fallback = 330t').toBe(true);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const row6 = doc.split('\n').find((line) => line.includes('焦海油气连环炸')) ?? '';
+    expect(row6).toContain('产热 +5%');
+    expect(row6).not.toContain('产热 +8%');
+    const row8 = doc.split('\n').find((line) => line.includes('零暴铸盾工程阵')) ?? '';
+    expect(row8).not.toContain('#51 熔壳铸盾炉');
+    const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
+    expect(meta31.cardSummary).toContain('热');
+    expect(meta31.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(meta31.cardSummary).not.toMatch(/\d/);
   });
 });

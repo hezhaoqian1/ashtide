@@ -409,6 +409,8 @@ export interface Projectile {
   terminalRefundsUsed?: number;
   /** Actual shot heat share paid per projectile when #32 choke_bore_sabot is active (conditionally hashed when > 0). */
   shotHeatPerProjectile?: number;
+  /** Effective crit multiplier baked into `damage` at fire time when #27 kiln_draft_bellows is active (conditionally hashed when > 0). */
+  critMultApplied?: number;
   /**
    * Offspring entity IDs spawned by lone non-native fission kills from this projectile
    * that are exempt from being hit by this same straight-line/hover pass (never copied into
