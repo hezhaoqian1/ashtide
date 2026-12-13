@@ -44,7 +44,7 @@ function unsupportedSlimSize (methodName)
 
 function snapFloor (value, gap)
 {
-    if (gap === 0)
+    if (!gap)
     {
         return value;
     }
@@ -54,8 +54,8 @@ function snapFloor (value, gap)
 
 function setSnapPair (x, y)
 {
-    this.x = x;
-    this.y = (y === undefined) ? x : y;
+    this.x = x || 0;
+    this.y = (y === undefined) ? this.x : (y || 0);
 
     return this;
 }

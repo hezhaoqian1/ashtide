@@ -6898,11 +6898,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     // Mid-probe child exit on foreign non-Ashtide HTTP response (exited === true when probe resolves):
     // child completes the /wait-exit handshake with coordServer BEFORE printing Local:, so
     // exitBarrier.releaseChildExit and childPid are already armed when live-poll probe #1 arrives.
-    // Probe #1 releases the child to write stderr and exit(1), waits deterministically for Node's
-    // ChildProcess 'exit' + 'close' events (stdio drained, bounded at 1_250ms inside the 1_500ms
-    // probe timeout leaving 250ms headroom to flush HTTP 200, zero magic sleep), then replies 200
-    // FOREIGN_APP_HTML; verifies early-exit diagnostic includes exit code, non-Ashtide HTTP status,
-    // and child stderr on a single probe/TCP connection via deterministic structural assertions.
+    // [R90-5] fetchSpy intercepts probe #1 to assert production passed init.signal (timeout guard)
+    // and refreshes the in-flight AbortSignal to 5_000ms (preserving already-aborted signals) so
+    // probe #1 can release the child, wait deterministically for Node's ChildProcess 'exit' + 'close'
+    // events (stdio drained, bounded at 3_500ms leaving 1_500ms headroom to flush HTTP 200 + read
+    // body, decoupled from production's 1_500ms live-poll timeout), then reply 200 FOREIGN_APP_HTML;
+    // verifies early-exit diagnostic includes exit code, non-Ashtide HTTP status, and child stderr
+    // on a single probe/TCP connection via deterministic structural assertions.
     {
       let foreignServer: ManagedHttpServer | null = null;
       let coordServer: ManagedHttpServer | null = null;
@@ -6911,6 +6913,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let childPid: number | null = null;
       let childConfirmedDead = false;
       let childEmitSpy: ReturnType<typeof vi.spyOn> | null = null;
+      const realFetch = globalThis.fetch;
+      let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
       const exitBarrier: {
         releaseChildExit: (() => void) | null;
         resolveChildSettled: (() => void) | null;
@@ -6930,6 +6934,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let sawChildExitEvent = false;
         let sawChildCloseEvent = false;
         let midProbeExitConfirmed = false;
+        let interceptedMidProbeFetchCount = 0;
+        let observedProbeHadSignal = false;
 
         const childProcessProto = getChildProcessPrototype();
         const origChildEmit = childProcessProto.emit;
@@ -6963,10 +6969,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               const release = exitBarrier.releaseChildExit;
               exitBarrier.releaseChildExit = null;
               release?.();
-              // Bound wait to 1_250ms (leaving 250ms headroom to flush HTTP 200 inside
-              // probeAshtideHttp's 1_500ms timeout) while awaiting Node's ChildProcess 'exit'
-              // + 'close' events (exited===true & stderr pipe drained).
-              const settled = await waitForSignalPromise(childSettled, 1_250);
+              // [R90-5] Bound wait to 3_500ms inside the spy-refreshed 5_000ms probe timeout
+              // (leaving 1_500ms headroom to flush HTTP 200 + read body) while awaiting Node's
+              // ChildProcess 'exit' + 'close' events (exited===true & stderr pipe drained).
+              const settled = await waitForSignalPromise(childSettled, 3_500);
               if (settled) {
                 midProbeExitConfirmed = true;
               }
@@ -6987,6 +6993,33 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         });
 
         const foreignPort = await foreignServer.listen(0);
+        const exactOrigin = `http://127.0.0.1:${foreignPort}`;
+        const originPrefix = `${exactOrigin}/`;
+        fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const requestUrl = extractFetchRequestUrl(input);
+          const matchesTarget =
+            requestUrl !== null &&
+            (requestUrl === exactOrigin || requestUrl.startsWith(originPrefix));
+          if (!matchesTarget) {
+            return await realFetch(input, init);
+          }
+          interceptedMidProbeFetchCount += 1;
+          const originalSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+          if (originalSignal !== null) {
+            observedProbeHadSignal = true;
+          }
+          // [R90-5] Preserve an already-aborted signal (never masking manual abort); otherwise
+          // refresh the probe timeout to 5_000ms so the server's 3_500ms wait for Windows
+          // ChildProcess 'exit' + 'close' teardown never races production's 1_500ms timeout.
+          const fetchInit: RequestInit | undefined =
+            originalSignal === null || originalSignal.aborted
+              ? init
+              : {
+                  ...init,
+                  signal: AbortSignal.timeout(5_000),
+                };
+          return await realFetch(input, fetchInit);
+        });
 
         coordServer = createManagedHttpServer((req, res) => {
           const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -7045,6 +7078,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
         expect(resolvedHandle).toBeNull();
         expect(caughtError).not.toBeNull();
+        expect(interceptedMidProbeFetchCount).toBe(1);
+        expect(observedProbeHadSignal).toBe(true);
         expect(waitExitAlreadyArmedOnProbe).toBe(true);
         expect(midProbeExitConfirmed).toBe(true);
         expect(sawChildExitEvent).toBe(true);
@@ -7064,6 +7099,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(isProcessAlive(childPid!)).toBe(false);
         expect(await isPortListening(foreignPort, '127.0.0.1', 400)).toBe(true);
       } finally {
+        fetchSpy?.mockRestore();
         childEmitSpy?.mockRestore();
         const markSettled = exitBarrier.resolveChildSettled;
         exitBarrier.resolveChildSettled = null;
@@ -7952,7 +7988,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     });
   }, 25_000);
 
-  it('[R88-4] fallback stop() ownership probe tolerates 650ms slow self-owned 503 response and waits for post-kill port close', async () => {
+  it('[R88-4][R90-5] fallback stop() ownership probe enforces >= 1000ms timeout, tolerates 520ms slow self-owned 503 response, and waits for post-kill port close', async () => {
     let targetServer: ManagedHttpServer | null = null;
     let coordServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
@@ -7962,12 +7998,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let fallbackDelayTimer: ReturnType<typeof setTimeout> | null = null;
     const realFetch = globalThis.fetch;
     let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
+    const abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout');
 
     try {
       let capturedInstanceId = '';
       let requestCount = 0;
       let ownershipProbeCount = 0;
       let ownershipProbeHitAt = 0;
+      let targetFetchCount = 0;
+      let fallbackOwnershipProbeTimeoutMs: number | null = null;
       let slowFallbackReplySent = false;
       let slowFallbackClosedBeforeReply = false;
       let portCloseObserver: PostKillPortCloseObserver | null = null;
@@ -8003,8 +8042,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         if (fallbackDelayTimer !== null) {
           clearTimeout(fallbackDelayTimer);
         }
-        // Simulate 650ms Windows loopback jitter (> old 500ms timeout, safely inside 1_000ms budget)
-        // on a self-owned 503 carrying our exact X-Ashtide-Qa-Instance header.
+        // [R90-5] Simulate 520ms Windows loopback jitter (> old 500ms timeout so a 500ms regression
+        // still fails deterministically, while expanding Windows scheduling headroom from 350ms to
+        // 480ms inside the 1_000ms budget) on a self-owned 503 carrying our exact QA instance header.
         fallbackDelayTimer = setTimeout(() => {
           fallbackDelayTimer = null;
           if (closed || trackedRes.writableEnded) {
@@ -8018,7 +8058,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           });
           res.end('Service Unavailable');
           portCloseObserver?.markOwnershipResponseSent();
-        }, 650);
+        }, 520);
       });
       portCloseObserver = attachPostKillPortCloseObserver({
         server: targetServer,
@@ -8031,6 +8071,18 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         if (extractFetchRequestUrl(input) !== targetUrl) {
           return await realFetch(input, init);
+        }
+        targetFetchCount += 1;
+        if (targetFetchCount === 2) {
+          const fallbackSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+          fallbackOwnershipProbeTimeoutMs =
+            fallbackSignal !== null
+              ? findTimeoutMsForAbortSignal(
+                  abortTimeoutSpy.mock.calls,
+                  abortTimeoutSpy.mock.results,
+                  fallbackSignal,
+                )
+              : null;
         }
         try {
           const res = await realFetch(input, init);
@@ -8095,6 +8147,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(requestCount).toBe(2);
       expect(ownershipProbeCount).toBe(1);
       expect(ownershipProbeHitAt).toBeGreaterThan(0);
+      expect(fallbackOwnershipProbeTimeoutMs).not.toBeNull();
+      expect(fallbackOwnershipProbeTimeoutMs!).toBeGreaterThanOrEqual(1_000);
       expect(observedFetches).toEqual([
         { status: 503, instanceId: null },
         { status: 503, instanceId: capturedInstanceId },
@@ -8118,6 +8172,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         fallbackDelayTimer = null;
       }
       fetchSpy?.mockRestore();
+      abortTimeoutSpy.mockRestore();
       await targetServer?.close();
       if (resolvedHandle !== null) {
         await resolvedHandle.stop();
