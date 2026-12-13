@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { TURRET_DELIVERIES } from '../src/data/types.ts';
 import {
+  TURRET_BARREL_STEEL_TRIM_FLASH_HEX,
   drawBurnZone,
   drawDeliveryProjectile,
   drawTurretBarrelProfile,
@@ -17,8 +18,7 @@ import {
 type RgbTuple = readonly [number, number, number];
 
 const CHASSIS_DARK_HEX = 0x11151d;
-const CHASSIS_OUTLINE_HEX = 0x181c24;
-const CHASSIS_TRIM_HEX = 0xd9cbb5;
+const OBSIDIAN_CONTOUR_HEX = 0x0c0f14;
 const DARK_CASING_HEX = 0x0d1015;
 const BURN_CHAR_OUTER_HEX = 0x141316;
 const HAZARD_SCORCH_HEX = 0xbc8025;
@@ -410,18 +410,18 @@ describe('R90 Turret Visuals Audit Closure: [R90-F10], [R90-F3], [R90-F9(turret)
   // -------------------------------------------------------------------------
   // 2. [R90-F10 Part B · P1] returning_blade bevel prongs strict 2-Pass dark backing
   // -------------------------------------------------------------------------
-  it('1B. [R90-F10 Part B · P1] backs returning_blade bevel prongs with strict 2-Pass 0x181c24 outline trapezoids (>= 1.0px clearance, CR >= 4.5:1 over #bc8025 & #FFFDF7, zero occlusion of guide strips & teeth)', () => {
+  it('1B. [R90-F10 Part B · P1] backs returning_blade bevel prongs with strict 2-Pass 0x0c0f14 obsidian contour trapezoids (>= 1.0px clearance, CR >= 4.5:1 over #bc8025 & #FFFDF7, zero occlusion of guide strips & teeth)', () => {
     const cx = 270;
     const cy = 840;
 
     // Verify WCAG 1.4.11 contrast ratios (float & 8-bit): backing vs bright ground & prong vs backing >= 4.5:1
-    const outlineLum = rgbLum(unpackHex(CHASSIS_OUTLINE_HEX));
-    const trimLum = rgbLum(unpackHex(CHASSIS_TRIM_HEX));
+    const outlineLum = rgbLum(unpackHex(OBSIDIAN_CONTOUR_HEX));
+    const trimLum = rgbLum(unpackHex(TURRET_BARREL_STEEL_TRIM_FLASH_HEX));
     const scorchLum = rgbLum(unpackHex(HAZARD_SCORCH_HEX));
     const flashLum = rgbLum(unpackHex(BRIGHT_FLASH_HEX));
-    expect(contrastRatio(trimLum, outlineLum), 'prong 0xd9cbb5 vs 0x181c24 backing CR >= 4.5').toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(scorchLum, outlineLum), '0x181c24 backing vs #bc8025 scorch CR >= 4.5').toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(flashLum, outlineLum), '0x181c24 backing vs #FFFDF7 flash CR >= 4.5').toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(trimLum, outlineLum), 'prong steel trim vs 0x0c0f14 backing CR >= 4.5').toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(scorchLum, outlineLum), '0x0c0f14 backing vs #bc8025 scorch CR >= 4.5').toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(flashLum, outlineLum), '0x0c0f14 backing vs #FFFDF7 flash CR >= 4.5').toBeGreaterThanOrEqual(4.5);
 
     for (const angle of [-Math.PI * 0.5, -0.9, 0.4] as const) {
       const cos = Math.cos(angle);
@@ -436,9 +436,9 @@ describe('R90 Turret Visuals Audit Closure: [R90-F10], [R90-F3], [R90-F9(turret)
         const ctx = `returning_blade(angle=${angle.toFixed(2)}, recoil=${recoil})`;
         g.assertClean(ctx);
 
-        // Foreground bevel prongs: 2 quads (4 triangles) of COLOR_CHASSIS_TRIM at axial [s+29.5..s+35], lat ~ ±9.2
+        // Foreground bevel prongs: 2 quads (4 triangles) of machined steel trim at axial [s+29.5..s+35], lat ~ ±9.2
         const fgProngs = g.triangles.filter((t) => {
-          if (t.color !== CHASSIS_TRIM_HEX || Math.abs(t.alpha - 1) > 1e-6) {
+          if (t.color !== TURRET_BARREL_STEEL_TRIM_FLASH_HEX || Math.abs(t.alpha - 1) > 1e-6) {
             return false;
           }
           const b = triLocalBounds(t, cx, cy, cos, sin, perpX, perpY);
@@ -446,15 +446,15 @@ describe('R90 Turret Visuals Audit Closure: [R90-F10], [R90-F3], [R90-F9(turret)
         });
         expect(fgProngs.length, `${ctx}: 4 foreground prong triangles (left + right)`).toBe(4);
 
-        // Backing prong outlines: 2 quads (4 triangles) of COLOR_CHASSIS_OUTLINE reaching axial >= s + 36.0
+        // Backing prong outlines: 2 quads (4 triangles) of 0x0c0f14 obsidian contour reaching axial >= s + 36.0
         const bkProngs = g.triangles.filter((t) => {
-          if (t.color !== CHASSIS_OUTLINE_HEX || Math.abs(t.alpha - 1) > 1e-6) {
+          if (t.color !== OBSIDIAN_CONTOUR_HEX || Math.abs(t.alpha - 1) > 1e-6) {
             return false;
           }
           const b = triLocalBounds(t, cx, cy, cos, sin, perpX, perpY);
           return b.minAx >= s + 27.5 && b.minAx <= s + 29.0 && b.maxAx >= s + 36.0;
         });
-        expect(bkProngs.length, `${ctx}: 4 dark 0x181c24 prong backing triangles`).toBe(4);
+        expect(bkProngs.length, `${ctx}: 4 dark 0x0c0f14 prong backing triangles`).toBe(4);
 
         // Strict 2-Pass order: BOTH backing prongs precede BOTH foreground prongs
         const maxBkOrder = Math.max(...bkProngs.map((t) => t.order));

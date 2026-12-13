@@ -178,6 +178,13 @@ var WebGLPipeline = new Class({
             unsupportedSlimWebGLPipeline('renderTarget');
         }
 
+        var batchSize = GetFastValue(config, 'batchSize', renderer.config.batchSize);
+
+        if (!(batchSize >= 0) || !isFinite(batchSize))
+        {
+            throw new RangeError('Invalid WebGLPipeline batchSize: ' + batchSize);
+        }
+
         if (!this.isPostFX)
         {
             this.projectionMatrix = new Matrix4().identity();
@@ -196,16 +203,19 @@ var WebGLPipeline = new Class({
             }
         }
 
-        var batchSize = GetFastValue(config, 'batchSize', renderer.config.batchSize);
-
         this.vertexCapacity = batchSize * 6;
 
         var configVerts = GetFastValue(config, 'vertices', null);
         var byteLength = this.vertexCapacity * vertexSize;
 
-        if (configVerts && byteLength === 0 && configVerts.length)
+        if (configVerts)
         {
-            byteLength = configVerts.length * 4;
+            var minVertBytes = configVerts.length ? configVerts.length * 4 : 0;
+
+            if (minVertBytes > byteLength)
+            {
+                byteLength = minVertBytes;
+            }
         }
 
         var data = new ArrayBuffer(byteLength);
@@ -637,6 +647,11 @@ var WebGLPipeline = new Class({
     {
         if (buffer === undefined) { buffer = this.vertexBuffer; }
 
+        if (!buffer)
+        {
+            return false;
+        }
+
         if (buffer !== this.activeBuffer)
         {
             var gl = this.gl;
@@ -710,10 +725,7 @@ var WebGLPipeline = new Class({
 
                 if (this.forceZero)
                 {
-                    if (!activeTextures[0])
-                    {
-                        gl.activeTexture(gl.TEXTURE0);
-                    }
+                    gl.activeTexture(gl.TEXTURE0);
 
                     for (i = 0; i < batch.length; i++)
                     {
@@ -1006,6 +1018,11 @@ var WebGLPipeline = new Class({
 
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_2D, texture.webGLTexture);
+
+        if (this.activeTextures)
+        {
+            this.activeTextures[unit] = texture;
+        }
 
         return this;
     },

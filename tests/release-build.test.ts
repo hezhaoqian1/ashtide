@@ -6082,6 +6082,73 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((glText.style as Record<string, unknown>).parent).toBeUndefined();
     expect((glText.updateText as () => unknown)()).toBe(glText);
 
+    // 16e. [Audit R115 RED->GREEN] Findings #3, #5, #7a (TextStyle explicit null clearing & fill GetAdvancedValue guard; Text setResolution sync, fractional DPR clearRect, & 0/NaN guards)
+    const r115TextEnv = makeTextScene(false);
+    const r115Text = new SlimText(r115TextEnv.scene, 0, 0, 'hello', {
+      backgroundColor: '#112233',
+      wordWrap: { width: 200, callback: (s: string) => s },
+    });
+    // Finding #3 (P2): disabling custom wordWrap via explicit null must succeed without throwing basicWordWrap,
+    // while standard GetAdvancedValue fields (backgroundColor) preserve stock null fallback and clear via setBackgroundColor(null)
+    expect(() =>
+      (r115Text.setStyle as (s: Record<string, unknown>) => unknown)({
+        wordWrap: { width: null, callback: null },
+        backgroundColor: null,
+      }),
+    ).not.toThrow();
+    expect((r115Text.style as Record<string, unknown>).wordWrapWidth).toBeNull();
+    expect((r115Text.style as Record<string, unknown>).wordWrapCallback).toBeNull();
+    expect((r115Text.style as Record<string, unknown>).backgroundColor).toBe('#112233');
+    ((r115Text.style as { setBackgroundColor: (c: string | null) => unknown }).setBackgroundColor)(null);
+    expect((r115Text.style as Record<string, unknown>).backgroundColor).toBeNull();
+    // Finding #7a (P3): style.fill must enforce the same atomic GetAdvancedValue guard as style.color without mutating this
+    const colorBeforeFillErr = (r115Text.style as Record<string, unknown>).color;
+    expect(() =>
+      (r115Text.setStyle as (s: Record<string, unknown>) => unknown)({
+        fontSize: '42px',
+        fill: ['#ff0', '#0ff'],
+      }),
+    ).toThrow(/GetAdvancedValue\(fill\)/);
+    expect((r115Text.style as Record<string, unknown>).color).toBe(colorBeforeFillErr);
+    expect((r115Text.style as Record<string, unknown>).fontSize).not.toBe('42px');
+    expect(() =>
+      (r115Text.setStyle as (s: Record<string, unknown>) => unknown)({
+        fill: () => '#ff0',
+      }),
+    ).toThrow(/GetAdvancedValue\(fill\)/);
+    // Finding #5 (P2): setResolution() must sync frame.source.resolution, round fractional DPR so clearRect fast-path hits, and clamp 0/NaN & setPadding(NaN)
+    const r115Frame = r115Text.frame as { source: { resolution: number }; width: number; height: number };
+    const baseFrameW = r115Frame.width;
+    expect(baseFrameW).toBeGreaterThan(0);
+    (r115Text.setResolution as (v: number) => unknown)(2);
+    expect(r115Frame.source.resolution).toBe(2);
+    expect(r115Frame.width).toBe(baseFrameW * 2);
+    (r115Text.setStyle as (s: Record<string, unknown>) => unknown)({ resolution: 1.5 });
+    expect(r115Frame.source.resolution).toBe(1.5);
+    const fracCanvas = r115Text.canvas as { width: number; height: number };
+    expect(Number.isInteger(fracCanvas.width)).toBe(true);
+    expect(Number.isInteger(r115Frame.width)).toBe(true);
+    expect(r115Frame.width).toBe(fracCanvas.width);
+    let clearRectCalls = 0;
+    const origClearRect = (r115Text.context as { clearRect: (...a: number[]) => void }).clearRect;
+    (r115Text.context as { clearRect: (...a: number[]) => void }).clearRect = (...a: number[]) => {
+      clearRectCalls += 1;
+      origClearRect.apply(r115Text.context, a);
+    };
+    (r115Text.setText as (s: string) => unknown)('world'); // same length -> same integer dims -> MUST hit clearRect fast-path!
+    expect(clearRectCalls).toBe(1);
+    (r115Text.setResolution as (v: number) => unknown)(0);
+    expect((r115Text.style as Record<string, unknown>).resolution).toBe(1);
+    expect(r115Frame.source.resolution).toBe(1);
+    (r115Text.setResolution as (v: number) => unknown)(Number.NaN);
+    expect((r115Text.style as Record<string, unknown>).resolution).toBe(1);
+    expect(fracCanvas.width).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(r115Frame.width)).toBe(true);
+    (r115Text.setPadding as (l: number) => unknown)(Number.NaN);
+    expect(fracCanvas.width).toBeGreaterThanOrEqual(1);
+    expect(Number.isFinite(r115Frame.width)).toBe(true);
+    (r115Text.preDestroy as () => void)();
+
     // 17. Round-4K-2: Execute phaser-slim-canvas-renderer.cjs in VM with stock GetBlendModes & TransformMatrix parity
     const canvasSlimResolve = (
       createPhaserSlimInternalsPlugin(customRoot).resolveId as (
@@ -7719,6 +7786,249 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((overflowPipe.batch as unknown[]).length).toBe(2);
     (overflowPipe.destroy as () => unknown)();
     (edgeGlr.destroy as () => void)();
+
+    // 18e. [Audit R115 RED->GREEN] Findings #1, #2, #4, #6, #7b (WebGLRenderer throw-safe scissor/blend & restore BLEND; WebGLPipeline null/pre-boot setVertexBuffer, bindTexture activeTextures sync, & boot vertices/negative batchSize)
+    // Finding #1 (P2): Throw inside WebGLRenderer.render() on sub-viewport camera MUST restore scissorStack, GL scissor, blendMode, & postBatchCamera so subsequent frames are NOT permanently clipped!
+    const r115GlEnv = makeWebGLGame();
+    r115GlEnv.gl.drawingBufferHeight = 600;
+    r115GlEnv.game.scale.baseSize = { width: 800, height: 600 };
+    const r115Glr = new SlimWebGLRenderer(r115GlEnv.game);
+    r115GlEnv.textures.emit('ready');
+    let r115PostBatchCamCount = 0;
+    let r115PreBatchCamCount = 0;
+    (r115Glr.pipelines as Record<string, unknown>).preBatchCamera = () => { r115PreBatchCamCount += 1; };
+    (r115Glr.pipelines as Record<string, unknown>).postBatchCamera = () => { r115PostBatchCamCount += 1; };
+    const subCam = Object.assign(new TinyEmitter(), {
+      x: 100, y: 50, width: 200, height: 150, dirty: true, mask: null as unknown,
+      backgroundColor: { redGL: 0, greenGL: 0, blueGL: 0, alphaGL: 0 },
+      flashEffect: { isRunning: false, postRenderWebGL: () => undefined },
+      fadeEffect: { isRunning: false, isComplete: false, postRenderWebGL: () => undefined },
+    });
+    const fullCam = Object.assign(new TinyEmitter(), {
+      x: 0, y: 0, width: 800, height: 600, dirty: true, mask: null as unknown,
+      backgroundColor: { redGL: 0, greenGL: 0, blueGL: 0, alphaGL: 0 },
+      flashEffect: { isRunning: false, postRenderWebGL: () => undefined },
+      fadeEffect: { isRunning: false, isComplete: false, postRenderWebGL: () => undefined },
+    });
+    (r115Glr.preRender as () => void)();
+    let observedBlendBeforeThrow = -1;
+    expect(() =>
+      (r115Glr.render as (s: unknown, c: unknown[], cam: unknown) => void)(
+        {},
+        [
+          {
+            type: 'Image',
+            blendMode: 1,
+            mask: null,
+            renderWebGL: () => {
+              observedBlendBeforeThrow = r115Glr.currentBlendMode as number;
+            },
+          },
+          { type: 'Image', blendMode: 1, mask: { active: true } },
+        ],
+        subCam,
+      ),
+    ).toThrow(/Renderer\.WebGL\.WebGLRenderer\.render\(mask\)/);
+    expect(observedBlendBeforeThrow).toBe(1); // Non-vacuous proof: blendMode actually changed to ADD (1) before the throw
+    expect((r115Glr.scissorStack as unknown[]).length).toBe(1);
+    expect(r115Glr.currentScissor).toEqual([0, 0, 800, 600]);
+    expect(r115GlEnv.calls.scissor[r115GlEnv.calls.scissor.length - 1]).toEqual([0, 0, 800, 600]);
+    expect(r115Glr.currentBlendMode).toBe(0);
+    expect(r115PostBatchCamCount).toBe(r115PreBatchCamCount);
+    // [R116 Defect A] preRenderCamera throw on backgroundColor.alphaGL > 0 must unwind scissor & postBatchCamera
+    const origSetMulti = (r115Glr.pipelines as Record<string, unknown>).setMulti;
+    (r115Glr.pipelines as Record<string, unknown>).setMulti = () => {
+      throw new Error('bg-fill-boom');
+    };
+    const bgSubCam = Object.assign({}, subCam, {
+      emit: () => undefined,
+      backgroundColor: { redGL: 1, greenGL: 0, blueGL: 0, alphaGL: 1 },
+    });
+    expect(() => (r115Glr.render as (s: unknown, c: unknown[], cam: unknown) => void)({}, [], bgSubCam)).toThrow(
+      'bg-fill-boom',
+    );
+    (r115Glr.pipelines as Record<string, unknown>).setMulti = origSetMulti;
+    expect((r115Glr.scissorStack as unknown[]).length).toBe(1);
+    expect(r115Glr.currentScissor).toEqual([0, 0, 800, 600]);
+    expect(r115GlEnv.calls.scissor[r115GlEnv.calls.scissor.length - 1]).toEqual([0, 0, 800, 600]);
+    expect(r115PostBatchCamCount).toBe(r115PreBatchCamCount);
+    // [R116 Defect B] postRenderCamera throw (flashEffect.postRenderWebGL) must still unwind scissor & postBatchCamera
+    const fxBoomCam = Object.assign({}, subCam, {
+      emit: () => undefined,
+      flashEffect: {
+        isRunning: true,
+        postRenderWebGL: () => {
+          throw new Error('fx-boom');
+        },
+      },
+    });
+    expect(() => (r115Glr.render as (s: unknown, c: unknown[], cam: unknown) => void)({}, [], fxBoomCam)).toThrow(
+      'fx-boom',
+    );
+    expect((r115Glr.scissorStack as unknown[]).length).toBe(1);
+    expect(r115Glr.currentScissor).toEqual([0, 0, 800, 600]);
+    expect(r115GlEnv.calls.scissor[r115GlEnv.calls.scissor.length - 1]).toEqual([0, 0, 800, 600]);
+    expect(r115PostBatchCamCount).toBe(r115PreBatchCamCount);
+    // [R116 Defect B] render() catch when flush() throws during unwind must NOT mask the original child error or leak blend/scissor
+    const origPipeFlush = (r115Glr.pipelines as Record<string, unknown>).flush;
+    let throwOnFlush = false;
+    (r115Glr.pipelines as Record<string, unknown>).flush = () => {
+      if (throwOnFlush) {
+        throw new Error('flush-boom');
+      }
+    };
+    expect(() =>
+      (r115Glr.render as (s: unknown, c: unknown[], cam: unknown) => void)(
+        {},
+        [
+          {
+            type: 'Image',
+            blendMode: 1,
+            mask: null,
+            renderWebGL: () => {
+              throwOnFlush = true;
+              throw new Error('child-boom');
+            },
+          },
+        ],
+        subCam,
+      ),
+    ).toThrow('child-boom');
+    throwOnFlush = false;
+    (r115Glr.pipelines as Record<string, unknown>).flush = origPipeFlush;
+    expect(r115Glr.currentBlendMode).toBe(0);
+    expect((r115Glr.scissorStack as unknown[]).length).toBe(1);
+    expect(r115Glr.currentScissor).toEqual([0, 0, 800, 600]);
+    expect(r115GlEnv.calls.scissor[r115GlEnv.calls.scissor.length - 1]).toEqual([0, 0, 800, 600]);
+    expect(r115PostBatchCamCount).toBe(r115PreBatchCamCount);
+    // Next frame full-screen render MUST NOT be clipped to subCam
+    (r115Glr.preRender as () => void)();
+    (r115Glr.render as (s: unknown, c: unknown[], cam: unknown) => void)({}, [], fullCam);
+    expect(r115GlEnv.calls.scissor[r115GlEnv.calls.scissor.length - 1]).toEqual([0, 0, 800, 600]);
+
+    // Finding #2 (P2): dispatchContextRestored() MUST restore gl.BLEND + currentBlendMode = NORMAL even when this.pipelines exists with null current/previous!
+    r115GlEnv.calls.enable.length = 0;
+    (r115GlEnv.gl._setLost as (v: boolean) => void)(true);
+    (r115GlEnv.canvasListeners.get('webglcontextlost')![0] as (e: unknown) => void)({ preventDefault: () => undefined });
+    (r115GlEnv.gl._setLost as (v: boolean) => void)(false);
+    (r115GlEnv.canvasListeners.get('webglcontextrestored')![0] as (e: unknown) => void)({ preventDefault: () => undefined });
+    expect(r115Glr.currentBlendMode).toBe(0);
+    expect(r115GlEnv.calls.enable).toContain(3042); // gl.BLEND re-enabled unconditionally before RESTORE_WEBGL!
+
+    // Finding #4 (P2): Pre-boot rebind() / setVertexBuffer(null) / setShader(..., null) MUST NOT crash
+    const r115PreBootPipe = new SlimWebGLPipeline({
+      game: Object.assign({}, r115GlEnv.game, { renderer: r115Glr }),
+      name: 'PreBootPipe',
+      vertShader: 'void main() {}',
+      fragShader: 'void main() {}',
+      attributes: multiAttribs,
+      batchSize: 4,
+    });
+    expect(() => (r115PreBootPipe.rebind as () => unknown)()).not.toThrow();
+    expect(() => (r115PreBootPipe.setVertexBuffer as (b?: unknown) => boolean)(null)).not.toThrow();
+    (r115PreBootPipe.boot as () => void)();
+    expect(() => (r115PreBootPipe.setVertexBuffer as (b?: unknown) => boolean)(null)).not.toThrow();
+    // Clear renderer.currentProgram so setShader(..., null) does NOT short-circuit before setVertexBuffer(null)
+    r115Glr.currentProgram = null;
+    expect(() => (r115PreBootPipe.setShader as (...a: unknown[]) => unknown)(r115PreBootPipe.currentShader, false, null)).not.toThrow();
+    (r115PreBootPipe.destroy as () => unknown)();
+
+    // Finding #6 (P3): bindTexture() MUST keep activeTextures synced & forceZero flush() MUST reactivate TEXTURE0 even when activeTextures[0] was already populated
+    const r115FzPipe = new SlimWebGLPipeline({
+      game: Object.assign({}, r115GlEnv.game, { renderer: r115Glr }),
+      name: 'FzSyncPipe',
+      vertShader: 'void main() {}',
+      fragShader: 'void main() {}',
+      attributes: multiAttribs,
+      batchSize: 4,
+      forceZero: true,
+    });
+    (r115FzPipe.boot as () => void)();
+    const r115TexA = new MockTexWrapper(r115GlEnv.gl);
+    const r115TexB = new MockTexWrapper(r115GlEnv.gl);
+    const r115TexOther = new MockTexWrapper(r115GlEnv.gl);
+    (r115FzPipe.drawFillRect as (...a: unknown[]) => void)(0, 0, 10, 10, 0xffffff, 1, r115TexA);
+    (r115FzPipe.flush as () => unknown)();
+    // Now bindTexture on unit 1 (leaves GL activeTexture at TEXTURE1)
+    (r115FzPipe.bindTexture as (t: unknown, u?: number) => unknown)(r115TexOther, 1);
+    expect((r115FzPipe.activeTextures as unknown[])[1]).toBe(r115TexOther);
+    const activeTexLenBefore = r115GlEnv.calls.activeTexture.length;
+    (r115FzPipe.drawFillRect as (...a: unknown[]) => void)(0, 0, 10, 10, 0xffffff, 1, r115TexB);
+    (r115FzPipe.flush as () => unknown)();
+    // forceZero flush MUST have switched back to gl.TEXTURE0 (33984) before binding texB!
+    expect(r115GlEnv.calls.activeTexture.slice(activeTexLenBefore)).toContain(33984);
+    // Also bindTexture(texOther, 0) must update activeTextures[0] so flushing texB again rebinds texB onto TEXTURE0
+    (r115FzPipe.bindTexture as (t: unknown, u?: number) => unknown)(r115TexOther, 0);
+    expect((r115FzPipe.activeTextures as unknown[])[0]).toBe(r115TexOther);
+    const bindTexLenBefore = r115GlEnv.calls.bindTexture.length;
+    (r115FzPipe.drawFillRect as (...a: unknown[]) => void)(0, 0, 10, 10, 0xffffff, 1, r115TexB);
+    (r115FzPipe.flush as () => unknown)();
+    expect(r115GlEnv.calls.bindTexture.slice(bindTexLenBefore)).toContain(r115TexB.webGLTexture);
+    (r115FzPipe.destroy as () => unknown)();
+
+    // Finding #7b (P3): WebGLPipeline.boot() with negative batchSize MUST throw BEFORE creating shader wrappers (0 leak);
+    // and config.vertices larger than batchSize*6*vertexSize MUST NOT silently upload an all-zero VBO!
+    const progsBeforeNegBatch = (r115Glr.glProgramWrappers as unknown[]).length;
+    const negBatchPipe = new SlimWebGLPipeline({
+      game: Object.assign({}, r115GlEnv.game, { renderer: r115Glr }),
+      name: 'NegBatchPipe',
+      vertShader: 'void main() {}',
+      fragShader: 'void main() {}',
+      attributes: multiAttribs,
+      batchSize: -1,
+    });
+    let negBatchErr: unknown = null;
+    try {
+      (negBatchPipe.boot as () => void)();
+    } catch (err) {
+      negBatchErr = err;
+    }
+    expect(negBatchErr).toBeTruthy();
+    expect((negBatchErr as Error).name).toBe('RangeError');
+    expect((negBatchErr as Error).message).toMatch(/Invalid WebGLPipeline batchSize: -1/);
+    expect((r115Glr.glProgramWrappers as unknown[]).length).toBe(progsBeforeNegBatch);
+    (negBatchPipe.destroy as () => unknown)();
+
+    const staticVertPipe = new SlimWebGLPipeline({
+      game: Object.assign({}, r115GlEnv.game, { renderer: r115Glr }),
+      name: 'StaticVertPipe',
+      vertShader: 'void main() {}',
+      fragShader: 'void main() {}',
+      attributes: [{ name: 'inPosition', size: 2 }], // vertexSize = 8
+      batchSize: 1, // vertexCapacity = 6 -> 48 B; 20 floats = 80 B exceeds batchSize*6*vertexSize
+      vertices: new Float32Array(20).fill(7),
+    });
+    (staticVertPipe.boot as () => void)();
+    expect((staticVertPipe.vertexViewF32 as Float32Array)[0]).toBe(7);
+    expect((staticVertPipe.vertexViewF32 as Float32Array)[19]).toBe(7);
+    (staticVertPipe.destroy as () => unknown)();
+    // [R116 Defect C] Non-32-bit TypedArrays (e.g. Uint8Array(5) / Uint8Array(8) with batchSize: 0) must size vertexData to length*4 bytes!
+    const u8OddPipe = new SlimWebGLPipeline({
+      game: Object.assign({}, r115GlEnv.game, { renderer: r115Glr }),
+      name: 'U8OddPipe',
+      vertShader: 'void main() {}',
+      fragShader: 'void main() {}',
+      attributes: [{ name: 'inPosition', size: 2 }],
+      batchSize: 0,
+      vertices: new Uint8Array([3, 4, 5, 6, 7]),
+    });
+    expect(() => (u8OddPipe.boot as () => void)()).not.toThrow();
+    expect(Array.from((u8OddPipe.vertexViewF32 as Float32Array).slice(0, 5))).toEqual([3, 4, 5, 6, 7]);
+    (u8OddPipe.destroy as () => unknown)();
+    const u8EvenPipe = new SlimWebGLPipeline({
+      game: Object.assign({}, r115GlEnv.game, { renderer: r115Glr }),
+      name: 'U8EvenPipe',
+      vertShader: 'void main() {}',
+      fragShader: 'void main() {}',
+      attributes: [{ name: 'inPosition', size: 2 }],
+      batchSize: 0,
+      vertices: new Uint8Array(8).fill(7),
+    });
+    (u8EvenPipe.boot as () => void)();
+    expect((u8EvenPipe.vertexViewF32 as Float32Array)[0]).toBe(7);
+    expect((u8EvenPipe.vertexViewF32 as Float32Array)[7]).toBe(7);
+    (u8EvenPipe.destroy as () => unknown)();
+    (r115Glr.destroy as () => void)();
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
