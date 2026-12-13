@@ -840,7 +840,7 @@ function computeGuardrailBankAim(
   return { aimX: wallX, aimY: wallY };
 }
 
-function isFinitePositive(v: number | undefined): boolean {
+function isFinitePositive(v: number | undefined): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0;
 }
 
@@ -1065,7 +1065,14 @@ function findVacuumLaneTarget(state: SimState): Asher | null {
   let bestScore = 0;
   for (let l = 0; l < lanes.length; l += 1) {
     const lane = lanes[l]!;
-    if (lane.remainingTicks <= 0) continue;
+    if (
+      !isFinitePositive(lane.remainingTicks) ||
+      !Number.isFinite(lane.x0) ||
+      !Number.isFinite(lane.y0) ||
+      !Number.isFinite(lane.x1) ||
+      !Number.isFinite(lane.y1) ||
+      !isFinitePositive(lane.halfWidthPx)
+    ) continue;
     const dx = lane.x1 - lane.x0;
     const dy = lane.y1 - lane.y0;
     const lenSq = dx * dx + dy * dy;
@@ -1278,23 +1285,22 @@ function countRayAlignedEnemies(
   return hits;
 }
 
+const armedZoneRemainingBurnScratch: number[] = [];
+const armedZoneBlastCountScratch: number[] = [];
+const armedZoneRemTicksScratch: number[] = [];
+
 function findArmedBurnZoneTarget(state: SimState, closestThreat: Asher | null): Asher | null {
   const em = state.expansionMods;
   if (em === undefined || em.hasScorchFuelAir !== true || state.burnZones.length === 0) {
     return null;
   }
-  const graceTicks = Math.max(
-    0,
-    Math.trunc(em.fuelAirArmingGraceTicks ?? FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS),
-  );
+  const rawGrace = em.fuelAirArmingGraceTicks;
+  const graceTicks =
+    typeof rawGrace === 'number' && Number.isFinite(rawGrace)
+      ? Math.max(0, Math.trunc(rawGrace))
+      : FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS;
   const zones = state.burnZones;
   const ashers = state.ashers;
-  const isLance = state.turret.spec.delivery === 'escalating_lance';
-  const maxRayHits = Math.max(1, state.turret.spec.pierce + 1);
-  const primaryRayHits =
-    isLance && closestThreat !== null
-      ? countRayAlignedEnemies(state, closestThreat, maxRayHits)
-      : 0;
   const blastRadiusMult =
     typeof em.fuelAirBlastRadiusMult === 'number' && Number.isFinite(em.fuelAirBlastRadiusMult)
       ? clamp(em.fuelAirBlastRadiusMult, 0.5, 4)
@@ -1303,6 +1309,52 @@ function findArmedBurnZoneTarget(state: SimState, closestThreat: Asher | null): 
     typeof em.fuelAirMaxBlastRadiusPx === 'number' && Number.isFinite(em.fuelAirMaxBlastRadiusPx)
       ? Math.max(20, em.fuelAirMaxBlastRadiusPx)
       : 165;
+
+  // Pass 1: precompute armed eligibility & blastCount once per zone (O(Z * N) instead of O(N^2 * Z), zero allocation)
+  const zoneCount = zones.length;
+  armedZoneRemainingBurnScratch.length = zoneCount;
+  armedZoneBlastCountScratch.length = zoneCount;
+  armedZoneRemTicksScratch.length = zoneCount;
+  let armedCount = 0;
+  for (let zIdx = 0; zIdx < zoneCount; zIdx += 1) {
+    const z = zones[zIdx]!;
+    if (
+      !isFinitePositive(z.remainingTicks) ||
+      !isFinitePositive(z.radius) ||
+      !isFinitePositive(z.dps) ||
+      !Number.isFinite(z.x) ||
+      !Number.isFinite(z.y)
+    ) {
+      armedZoneRemainingBurnScratch[zIdx] = 0;
+      continue;
+    }
+    const rawCreated = z.createdAtTick;
+    const createdTick = typeof rawCreated === 'number' && Number.isFinite(rawCreated) ? rawCreated : 0;
+    if (state.tick - createdTick < graceTicks) {
+      armedZoneRemainingBurnScratch[zIdx] = 0;
+      continue;
+    }
+    const remainingBurn = z.dps * (z.remainingTicks / TICK_RATE);
+    if (!isFinitePositive(remainingBurn)) {
+      armedZoneRemainingBurnScratch[zIdx] = 0;
+      continue;
+    }
+    const blastR = Math.min(maxBlastRadiusPx, z.radius * blastRadiusMult);
+    armedZoneRemainingBurnScratch[zIdx] = remainingBurn;
+    armedZoneBlastCountScratch[zIdx] = countEnemiesNearPoint(state, z.x, z.y, blastR);
+    armedZoneRemTicksScratch[zIdx] = z.remainingTicks;
+    armedCount += 1;
+  }
+  if (armedCount === 0) {
+    return null;
+  }
+
+  const isLance = state.turret.spec.delivery === 'escalating_lance';
+  const maxRayHits = Math.max(1, state.turret.spec.pierce + 1);
+  const primaryRayHits =
+    isLance && closestThreat !== null
+      ? countRayAlignedEnemies(state, closestThreat, maxRayHits)
+      : 0;
   let bestTarget: Asher | null = null;
   let bestScore = Number.NEGATIVE_INFINITY;
 
@@ -1314,28 +1366,24 @@ function findArmedBurnZoneTarget(state: SimState, closestThreat: Asher | null): 
     let matchedBurn = 0;
     let matchedBlastCount = 0;
     let matchedZoneRem = 0;
-    for (let zIdx = 0; zIdx < zones.length; zIdx += 1) {
+    for (let zIdx = 0; zIdx < zoneCount; zIdx += 1) {
+      const remainingBurn = armedZoneRemainingBurnScratch[zIdx]!;
+      if (!(remainingBurn > 0)) {
+        continue;
+      }
       const z = zones[zIdx]!;
-      if (z.remainingTicks <= 0 || z.radius <= 0 || z.dps <= 0) {
-        continue;
-      }
-      if (state.tick - (z.createdAtTick ?? 0) < graceTicks) {
-        continue;
-      }
       const dx = a.x - z.x;
       const dy = a.y - z.y;
       const reach = z.radius + a.radius;
       if (dx * dx + dy * dy <= reach * reach) {
-        const remainingBurn = z.dps * (z.remainingTicks / TICK_RATE);
-        const blastR = Math.min(maxBlastRadiusPx, z.radius * blastRadiusMult);
-        const blastCount = countEnemiesNearPoint(state, z.x, z.y, blastR);
+        const blastCount = armedZoneBlastCountScratch[zIdx]!;
         if (
           blastCount > matchedBlastCount ||
           (blastCount === matchedBlastCount && remainingBurn > matchedBurn)
         ) {
           matchedBlastCount = blastCount;
           matchedBurn = remainingBurn;
-          matchedZoneRem = z.remainingTicks;
+          matchedZoneRem = armedZoneRemTicksScratch[zIdx]!;
         }
       }
     }
@@ -2777,19 +2825,30 @@ export function chooseExpansionBotInput(
   let weldNeedsRefill = false;
   let weldFireStale = false;
   if (hasWeldDroneBay && em !== undefined) {
-    const weldBarrierCap = em.weldBarrierCap ?? 24;
+    const weldBarrierCap = isFinitePositive(em.weldBarrierCap) ? em.weldBarrierCap : 24;
+    const weldMaxBarrierPerTide = isFinitePositive(em.weldMaxBarrierPerTide) ? em.weldMaxBarrierPerTide : 24;
+    const weldMaxHullPerTide = isFinitePositive(em.weldMaxHullRepairPerTide) ? em.weldMaxHullRepairPerTide : 6;
     const weldBarrierNeed =
       cm.ventBarrierHp < weldBarrierCap - 0.5 &&
-      (em.weldBarrierGrantedInTide ?? 0) < (em.weldMaxBarrierPerTide ?? 24) - 0.5;
+      (em.weldBarrierGrantedInTide ?? 0) < weldMaxBarrierPerTide - 0.5;
     const weldHullNeed =
       cm.ventBarrierHp >= weldBarrierCap - 0.5 &&
       state.hp < state.maxHp - 0.5 &&
-      (em.weldHullRepairedInTide ?? 0) < (em.weldMaxHullRepairPerTide ?? 10) - 0.5;
+      (em.weldHullRepairedInTide ?? 0) < weldMaxHullPerTide - 0.5;
     weldNeedsRefill = weldBarrierNeed || weldHullNeed;
-    const activeSpan = em.weldActiveFireSpanTicks ?? 168;
-    const ticksSinceFire =
-      (em.weldLastFireTick ?? -1) >= 0 ? state.tick - em.weldLastFireTick! : activeSpan + 1;
-    weldFireStale = ticksSinceFire >= Math.max(30, activeSpan - 36);
+    const activeSpan = isFinitePositive(em.weldActiveFireSpanTicks)
+      ? Math.max(1, Math.trunc(em.weldActiveFireSpanTicks))
+      : 168;
+    const rawWeldLastFire = em.weldLastFireTick;
+    const validWeldLastFire =
+      typeof rawWeldLastFire === 'number' &&
+      Number.isFinite(rawWeldLastFire) &&
+      Math.trunc(rawWeldLastFire) >= 0 &&
+      Math.trunc(rawWeldLastFire) <= state.tick;
+    const ticksSinceFire = validWeldLastFire
+      ? state.tick - Math.trunc(rawWeldLastFire)
+      : activeSpan + 1;
+    weldFireStale = !validWeldLastFire || ticksSinceFire >= Math.max(30, activeSpan - 36);
   }
 
   // #25 Slag Bleed Cooler: firing/recovering reduces passive cooling to 0.85x; ceasing fire >= 0.15s with heat > 0
