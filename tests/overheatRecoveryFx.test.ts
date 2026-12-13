@@ -1056,6 +1056,7 @@ describe('OverheatRecoveryFxController', () => {
         let prevAlpha = Number.POSITIVE_INFINITY;
 
         // At t=0, normal mode collar starts open (|l| ~ 23) whereas reducedMotion starts seated (|l| ~ 11.2)
+        // R114-3: reducedMotion === true also suppresses flashEnabled=true to steady Flash-OFF colors (0 white-hot flash)
         const gNormal0 = new RecordingRecoveryGraphics('canvas2d');
         const gRm0 = new RecordingRecoveryGraphics('canvas2d');
         ctrl.render(gNormal0, HIGHWAY_BOUNDS, normalA11y);
@@ -1064,8 +1065,9 @@ describe('OverheatRecoveryFxController', () => {
           (s) => s.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX,
         )[16]!;
         const rmCollar0 = gRm0.shapes.filter(
-          (s) => s.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX,
+          (s) => s.color === OVERHEAT_RECOVERY_CYAN_STEADY_HEX,
         )[16]!;
+        expect(gRm0.shapes.some((s) => s.color === OVERHEAT_RECOVERY_CORE_FLASH_HEX)).toBe(false);
         const normalApexL0 = Math.abs(
           centroidLocal(
             { ...normalCollar0, vertices: [normalCollar0.vertices[0]!] },
@@ -1107,7 +1109,7 @@ describe('OverheatRecoveryFxController', () => {
           }
 
           const cyanPolys = c2d.shapes.filter(
-            (s) => s.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX,
+            (s) => s.color === OVERHEAT_RECOVERY_CYAN_STEADY_HEX,
           );
           expect(cyanPolys).toHaveLength(22);
           // Alpha still decays monotonically while geometry stays locked

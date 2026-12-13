@@ -26,8 +26,8 @@ export const MAX_ARMOR_DEFLECT_CUES = 18;
 /** WCAG 2.1 SC 2.3.1 bright-flash refractory interval (>= 340ms => <= 2.94 Hz < 3 Hz). */
 export const ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS = 340;
 
-/** WCAG 2.1 SC 2.3.1 highlight attenuation ceiling on 340ms-throttled (!bright) slots. */
-export const ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE = 0.36;
+/** WCAG 2.1 SC 2.3.1 highlight attenuation ceiling on 340ms-throttled (!bright) slots (keeps 1..18 stacked |ΔL| < 0.09 over dark & #FFFDF7). */
+export const ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE = 0.1;
 
 /** Cue duration bounds in ms (scales gently with hardness, mitigation ratio, and crit). */
 export const ARMOR_DEFLECT_MIN_LIFE_MS = 115;
@@ -228,6 +228,7 @@ export function resolveArmorDeflectFlash(
     accessibility === null ||
     accessibility === undefined ||
     typeof accessibility !== 'object' ||
+    accessibility.reducedMotion === true ||
     accessibility.flashEnabled !== true
   ) {
     return 0;
@@ -825,87 +826,96 @@ export class ArmorDeflectFxPool {
       return;
     }
     const globalFlashT = resolveArmorDeflectFlash(accessibility);
+    const reducedMotion =
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      accessibility.reducedMotion === true;
 
+    let throttledCount = 0;
+    let hasBrightSlot = false;
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
         continue;
       }
-
       const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
-      const remain = 1 - progress;
-      if (remain <= 0) {
+      if (1 - progress <= 0) {
         continue;
       }
-
-      const fade = remain * Math.sqrt(remain);
-      const slotFlashT = slot.bright ? globalFlashT : 0;
-      const throttleScale = slot.bright ? 1 : ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE;
-
-      const backingAlpha = fade * BACKING_BASE_ALPHA * throttleScale;
-      const steelAlpha =
-        fade * (STEEL_BASE_ALPHA + STEEL_FLASH_ALPHA_BOOST * slotFlashT) * throttleScale;
-      const critAlpha =
-        fade * (CRIT_BASE_ALPHA + CRIT_FLASH_ALPHA_BOOST * slotFlashT) * throttleScale;
-
-      if (steelAlpha <= MIN_DRAW_FADE && (!slot.isCrit || critAlpha <= MIN_DRAW_FADE)) {
-        continue;
+      if (slot.bright) {
+        hasBrightSlot = true;
+      } else {
+        throttledCount += 1;
       }
+    }
+    const throttledNormAlpha = ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE / Math.max(1, throttledCount);
 
-      const intensityScale =
-        0.88 +
-        0.24 * slot.hardness +
-        0.14 * slot.armorMitigatedRatio +
-        (slot.isCrit ? 0.12 : 0) +
-        (slot.isRedline ? 0.06 : 0);
+    // Pool-level Pass-1: ALL bright-slot dark backings strictly BEFORE ANY foreground (darkAfterBright === 0).
+    // Throttled (!bright) slots emit 0 dark backing so rapid repeats never darken #FFFDF7 hit-flash surfaces.
+    if (hasBrightSlot) {
+      for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
+        const slot = this.slots[i]!;
+        if (!slot.active || !slot.bright) {
+          continue;
+        }
+        const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+        const remain = 1 - progress;
+        if (remain <= 0) {
+          continue;
+        }
+        const fade = remain * Math.sqrt(remain);
+        const backingAlpha = fade * BACKING_BASE_ALPHA;
+        const steelAlpha = fade * (STEEL_BASE_ALPHA + STEEL_FLASH_ALPHA_BOOST * globalFlashT);
+        const critAlpha = fade * (CRIT_BASE_ALPHA + CRIT_FLASH_ALPHA_BOOST * globalFlashT);
+        if (
+          backingAlpha <= MIN_DRAW_FADE ||
+          (steelAlpha <= MIN_DRAW_FADE && (!slot.isCrit || critAlpha <= MIN_DRAW_FADE))
+        ) {
+          continue;
+        }
+        const intensityScale =
+          0.88 +
+          0.24 * slot.hardness +
+          0.14 * slot.armorMitigatedRatio +
+          (slot.isCrit ? 0.12 : 0) +
+          (slot.isRedline ? 0.06 : 0);
+        const maxExtent = 48 * intensityScale;
+        const cx = slot.x;
+        const cy = slot.y;
+        if (
+          cx + maxExtent <= minX ||
+          cx - maxExtent >= maxX ||
+          cy + maxExtent <= minY ||
+          cy - maxExtent >= maxY
+        ) {
+          continue;
+        }
+        const ease = reducedMotion ? 0.35 : 1 - remain * remain;
+        const nx = slot.cosNormal;
+        const ny = slot.sinNormal;
+        const tx = -ny;
+        const ty = nx;
+        const widthScale = clamp(intensityScale, 0.9, 1.25);
+        const apexTravel = (1.8 + 4.4 * ease) * intensityScale;
+        const apexX = cx + nx * apexTravel;
+        const apexY = cy + ny * apexTravel;
+        const armLen = (7.2 + 4.8 * ease) * intensityScale;
+        const chevHalfW = (1.35 + 0.45 * (reducedMotion ? 0.65 : remain)) * widthScale;
+        const needleHalfW = (1.15 + 0.55 * (reducedMotion ? 0.65 : remain)) * widthScale;
+        const tailBase = (3.5 + 15.5 * ease) * intensityScale;
+        const lenBase = (9.5 + 8.5 * (reducedMotion ? 0.65 : remain)) * intensityScale;
+        const n0Tail = tailBase;
+        const n0Tip = n0Tail + lenBase;
+        const n1Tail = (3.5 + 15.5 * ease * 0.96) * intensityScale;
+        const n1Tip = n1Tail + lenBase * 0.92;
+        const n2Tail = (3.5 + 15.5 * ease * 1.12) * intensityScale;
+        const n2Tip = n2Tail + lenBase * 0.78;
+        const critTail = (-1.5 + 3.0 * ease) * intensityScale;
+        const critTip = critTail + (13.0 + 7.0 * (reducedMotion ? 0.65 : remain)) * intensityScale;
+        const critHalfW =
+          (1.55 + 0.65 * (reducedMotion ? 0.65 : remain)) * clamp(intensityScale, 0.95, 1.25);
 
-      // Conservative whole-slot AABB early reject before any fillStyle or clip work.
-      const maxExtent = 48 * intensityScale;
-      const cx = slot.x;
-      const cy = slot.y;
-      if (
-        cx + maxExtent <= minX ||
-        cx - maxExtent >= maxX ||
-        cy + maxExtent <= minY ||
-        cy - maxExtent >= maxY
-      ) {
-        continue;
-      }
-
-      const ease = 1 - remain * remain;
-      const nx = slot.cosNormal;
-      const ny = slot.sinNormal;
-      const tx = -ny;
-      const ty = nx;
-      const widthScale = clamp(intensityScale, 0.9, 1.25);
-
-      // Glance chevron geometry (strictly steady across Flash-OFF / Flash-ON).
-      const apexTravel = (1.8 + 4.4 * ease) * intensityScale;
-      const apexX = cx + nx * apexTravel;
-      const apexY = cy + ny * apexTravel;
-      const armLen = (7.2 + 4.8 * ease) * intensityScale;
-      const backSweep = armLen * 0.56;
-      const chevHalfW = (1.35 + 0.45 * remain) * widthScale;
-
-      // Ricochet needle scalar parameters.
-      const needleHalfW = (1.15 + 0.55 * remain) * widthScale;
-      const tailBase = (3.5 + 15.5 * ease) * intensityScale;
-      const lenBase = (9.5 + 8.5 * remain) * intensityScale;
-
-      const n0Tail = tailBase;
-      const n0Tip = n0Tail + lenBase;
-      const n1Tail = (3.5 + 15.5 * ease * 0.96) * intensityScale;
-      const n1Tip = n1Tail + lenBase * 0.92;
-      const n2Tail = (3.5 + 15.5 * ease * 1.12) * intensityScale;
-      const n2Tip = n2Tail + lenBase * 0.78;
-
-      // Crit armor-piercing gold core geometry along impact direction.
-      const critTail = (-1.5 + 3.0 * ease) * intensityScale;
-      const critTip = critTail + (13.0 + 7.0 * remain) * intensityScale;
-      const critHalfW = (1.55 + 0.65 * remain) * clamp(intensityScale, 0.95, 1.25);
-
-      // 1. Dark backing pass (chevron + 2..3 tangent needles + optional crit core).
-      if (backingAlpha > MIN_DRAW_FADE) {
         beginLazyPassStyle(ARMOR_DEFLECT_BACKING_HEX, backingAlpha);
         drawGlanceChevron(
           g,
@@ -978,12 +988,106 @@ export class ArmorDeflectFxPool {
           );
         }
       }
+    }
+
+    // Pool-level Pass-2: ALL bright metallic steel + crit gold foregrounds & !bright unbacked single-streak cues.
+    for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
+      const slot = this.slots[i]!;
+      if (!slot.active) {
+        continue;
+      }
+
+      const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+      const remain = 1 - progress;
+      if (remain <= 0) {
+        continue;
+      }
+
+      const fade = remain * Math.sqrt(remain);
+      const intensityScale =
+        0.88 +
+        0.24 * slot.hardness +
+        0.14 * slot.armorMitigatedRatio +
+        (slot.isCrit ? 0.12 : 0) +
+        (slot.isRedline ? 0.06 : 0);
+
+      // Conservative whole-slot AABB early reject before any fillStyle or clip work.
+      const maxExtent = 48 * intensityScale;
+      const cx = slot.x;
+      const cy = slot.y;
+      if (
+        cx + maxExtent <= minX ||
+        cx - maxExtent >= maxX ||
+        cy + maxExtent <= minY ||
+        cy - maxExtent >= maxY
+      ) {
+        continue;
+      }
+
+      const ease = reducedMotion ? 0.35 : 1 - remain * remain;
+      const geomRemain = reducedMotion ? 0.65 : remain;
+      const widthScale = clamp(intensityScale, 0.9, 1.25);
+      const needleHalfW = (1.15 + 0.55 * geomRemain) * widthScale;
+      const tailBase = (3.5 + 15.5 * ease) * intensityScale;
+      const lenBase = (9.5 + 8.5 * geomRemain) * intensityScale;
+      const n0Tail = tailBase;
+      const n0Tip = n0Tail + lenBase;
+
+      const steadySteel = slot.isRedline
+        ? ARMOR_DEFLECT_REDLINE_STEADY_HEX
+        : ARMOR_DEFLECT_STEEL_STEADY_HEX;
+
+      if (!slot.bright) {
+        // Throttled repeat (!bright): zero dark backing, zero crit gold core, single unbacked streak normalized by 1/K.
+        const throttledAlpha = fade * throttledNormAlpha;
+        if (fade > MIN_DRAW_FADE && throttledAlpha > 0.001) {
+          beginLazyPassStyle(steadySteel, throttledAlpha);
+          drawRicochetNeedle(
+            g,
+            fastWebGL,
+            clipBounds,
+            cx,
+            cy,
+            slot.n0x,
+            slot.n0y,
+            n0Tail,
+            n0Tip,
+            0.28,
+            needleHalfW * 0.85,
+          );
+        }
+        continue;
+      }
+
+      const slotFlashT = globalFlashT;
+      const steelAlpha = fade * (STEEL_BASE_ALPHA + STEEL_FLASH_ALPHA_BOOST * slotFlashT);
+      const critAlpha = fade * (CRIT_BASE_ALPHA + CRIT_FLASH_ALPHA_BOOST * slotFlashT);
+      if (steelAlpha <= MIN_DRAW_FADE && (!slot.isCrit || critAlpha <= MIN_DRAW_FADE)) {
+        continue;
+      }
+
+      const nx = slot.cosNormal;
+      const ny = slot.sinNormal;
+      const tx = -ny;
+      const ty = nx;
+      const apexTravel = (1.8 + 4.4 * ease) * intensityScale;
+      const apexX = cx + nx * apexTravel;
+      const apexY = cy + ny * apexTravel;
+      const armLen = (7.2 + 4.8 * ease) * intensityScale;
+      const backSweep = armLen * 0.56;
+      const chevHalfW = (1.35 + 0.45 * geomRemain) * widthScale;
+
+      const n1Tail = (3.5 + 15.5 * ease * 0.96) * intensityScale;
+      const n1Tip = n1Tail + lenBase * 0.92;
+      const n2Tail = (3.5 + 15.5 * ease * 1.12) * intensityScale;
+      const n2Tip = n2Tail + lenBase * 0.78;
+
+      const critTail = (-1.5 + 3.0 * ease) * intensityScale;
+      const critTip = critTail + (13.0 + 7.0 * geomRemain) * intensityScale;
+      const critHalfW = (1.55 + 0.65 * geomRemain) * clamp(intensityScale, 0.95, 1.25);
 
       // 2. Metallic steel foreground pass (glance chevron + 2..3 ricochet needles).
       if (steelAlpha > MIN_DRAW_FADE) {
-        const steadySteel = slot.isRedline
-          ? ARMOR_DEFLECT_REDLINE_STEADY_HEX
-          : ARMOR_DEFLECT_STEEL_STEADY_HEX;
         const flashSteel = slot.isRedline
           ? ARMOR_DEFLECT_REDLINE_FLASH_HEX
           : ARMOR_DEFLECT_STEEL_FLASH_HEX;

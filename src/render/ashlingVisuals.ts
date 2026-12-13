@@ -1799,11 +1799,15 @@ export function fillStyledStarPolyFast(
   alreadyStyled = false,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
+    !verts ||
     !Number.isInteger(count) ||
     count < 3 ||
     verts.length < count * 2 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !isSafeAshlingClipVertex(cx) ||
+    !isSafeAshlingClipVertex(cy) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -1829,7 +1833,7 @@ export function fillStyledStarPolyFast(
     for (let i = 0; i < count; i += 1) {
       const vx = verts[i * 2]!;
       const vy = verts[i * 2 + 1]!;
-      if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
         return false;
       }
       if (vx < pMinX) pMinX = vx;
@@ -1843,7 +1847,7 @@ export function fillStyledStarPolyFast(
     useClip = pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY;
   } else {
     for (let i = 0; i < count; i += 1) {
-      if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+      if (!isSafeAshlingClipVertex(verts[i * 2]!) || !isSafeAshlingClipVertex(verts[i * 2 + 1]!)) {
         return false;
       }
     }
@@ -1919,6 +1923,9 @@ export function fillStyledStarPolyFast(
       g.fillTriangle(cx, cy, px, py, firstX, firstY);
     }
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (useClip) {
     let styled = alreadyStyled;

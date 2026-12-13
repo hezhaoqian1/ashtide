@@ -29,8 +29,10 @@ export const KNOCKBACK_AFTERIMAGE_MIN_LIFE_MS = 160;
 export const KNOCKBACK_AFTERIMAGE_MAX_LIFE_MS = 250;
 /** WCAG 2.1 SC 2.3.1 bright-flash refractory interval (>= 340ms => <= 2.94 Hz < 3 Hz). */
 export const KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS = 340;
-/** WCAG 2.1 SC 2.3.1 alpha attenuation on 340ms-throttled (!bright) slots (keeps blended ΔL < 0.09 over asphalt). */
-export const KNOCKBACK_THROTTLED_ALPHA_SCALE = 0.36;
+/** WCAG 2.1 SC 2.3.1 alpha ceiling on 340ms-throttled (!bright) slots (keeps 1..32 stacked |ΔL| < 0.09 over dark & #FFFDF7). */
+export const KNOCKBACK_THROTTLED_ALPHA_SCALE = 0.1;
+/** High-contrast dark contour backing behind bright knockback afterimages & skid streaks (WCAG 1.4.11 >= 3.0:1). */
+export const KNOCKBACK_BACKING_HEX = 0x0d1015;
 const MAX_SAFE_KNOCKBACK_COORD_ABS = 1e6;
 const MAX_SAFE_KNOCKBACK_BOUNDS_ABS = 1e6;
 const MAX_SAFE_KNOCKBACK_RADIUS = 1e4;
@@ -137,11 +139,15 @@ export interface MutableHitRecoilOffset {
 
 const GHOST_FRACS_2 = new Float64Array([0.0, 0.45]);
 const GHOST_SCALES_2 = new Float64Array([0.84, 0.94]);
-const GHOST_TAPERS_2 = new Float64Array([0.55, 1.0]);
+const GHOST_TAPERS_2 = new Float64Array([0.82, 1.0]);
 
 const GHOST_FRACS_3 = new Float64Array([0.0, 0.34, 0.66]);
 const GHOST_SCALES_3 = new Float64Array([0.84, 0.89, 0.94]);
-const GHOST_TAPERS_3 = new Float64Array([0.55, 0.8, 1.0]);
+const GHOST_TAPERS_3 = new Float64Array([0.82, 0.91, 1.0]);
+
+const BACKING_BASE_ALPHA = 0.86;
+const BACKING_GHOST_EXPAND_PX = 1.6;
+const BACKING_SKID_EXPAND_PX = 1.2;
 
 const RIM_BASE_ALPHA = 0.78;
 const RIM_FLASH_ALPHA_BOOST = 0.14;
@@ -276,6 +282,7 @@ function resolveEffectiveFlash(
   if (
     !accessibility ||
     typeof accessibility !== 'object' ||
+    accessibility.reducedMotion === true ||
     accessibility.flashEnabled !== true ||
     !Number.isFinite(accessibility.flashIntensity) ||
     accessibility.flashIntensity <= 0 ||
@@ -528,6 +535,166 @@ function fillClippedQuad(
   CLIP_BUF_A[6] = x3;
   CLIP_BUF_A[7] = y3;
   fillClippedScratchPoly(g, fastWebGL, 4, minX, maxX, minY, maxY);
+}
+
+function isQuadVisibleInClip(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  if (
+    !isSafeClipVertexCoord(x0) ||
+    !isSafeClipVertexCoord(y0) ||
+    !isSafeClipVertexCoord(x1) ||
+    !isSafeClipVertexCoord(y1) ||
+    !isSafeClipVertexCoord(x2) ||
+    !isSafeClipVertexCoord(y2) ||
+    !isSafeClipVertexCoord(x3) ||
+    !isSafeClipVertexCoord(y3)
+  ) {
+    return false;
+  }
+  if (
+    (x0 <= minX && x1 <= minX && x2 <= minX && x3 <= minX) ||
+    (x0 >= maxX && x1 >= maxX && x2 >= maxX && x3 >= maxX) ||
+    (y0 <= minY && y1 <= minY && y2 <= minY && y3 <= minY) ||
+    (y0 >= maxY && y1 >= maxY && y2 >= maxY && y3 >= maxY)
+  ) {
+    return false;
+  }
+  if (
+    x0 >= minX &&
+    x0 <= maxX &&
+    y0 >= minY &&
+    y0 <= maxY &&
+    x1 >= minX &&
+    x1 <= maxX &&
+    y1 >= minY &&
+    y1 <= maxY &&
+    x2 >= minX &&
+    x2 <= maxX &&
+    y2 >= minY &&
+    y2 <= maxY &&
+    x3 >= minX &&
+    x3 <= maxX &&
+    y3 >= minY &&
+    y3 <= maxY
+  ) {
+    return true;
+  }
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+  let count = clipPolyHalfPlane(CLIP_BUF_A, 4, CLIP_BUF_B, 0, minX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+  if (count < 3) return false;
+  const p0x = clamp(CLIP_BUF_A[0]!, minX, maxX);
+  const p0y = clamp(CLIP_BUF_A[1]!, minY, maxY);
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = clamp(CLIP_BUF_A[i * 2]!, minX, maxX) - p0x;
+    const ay = clamp(CLIP_BUF_A[i * 2 + 1]!, minY, maxY) - p0y;
+    const bx = clamp(CLIP_BUF_A[(i + 1) * 2]!, minX, maxX) - p0x;
+    const by = clamp(CLIP_BUF_A[(i + 1) * 2 + 1]!, minY, maxY) - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  return Math.abs(area2) > 1e-6;
+}
+
+function isGhostHullVisibleInClip(
+  cx: number,
+  cy: number,
+  r: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 1e-3) {
+    return false;
+  }
+  const rxRear = 0.72 * r;
+  const ryRear = 0.82 * r;
+  const rxMid = 0.94 * r;
+  const ryMid = 0.14 * r;
+  const v0x = cx - rxRear;
+  const v0y = cy - ryRear;
+  const v1x = cx + rxRear;
+  const v1y = cy - ryRear;
+  const v2x = cx + rxMid;
+  const v2y = cy + ryMid;
+  const v3x = cx;
+  const v3y = cy + 1.08 * r;
+  const v4x = cx - rxMid;
+  const v4y = cy + ryMid;
+  if (
+    !isSafeClipVertexCoord(v0x) ||
+    !isSafeClipVertexCoord(v0y) ||
+    !isSafeClipVertexCoord(v1x) ||
+    !isSafeClipVertexCoord(v1y) ||
+    !isSafeClipVertexCoord(v2x) ||
+    !isSafeClipVertexCoord(v2y) ||
+    !isSafeClipVertexCoord(v3x) ||
+    !isSafeClipVertexCoord(v3y) ||
+    !isSafeClipVertexCoord(v4x) ||
+    !isSafeClipVertexCoord(v4y)
+  ) {
+    return false;
+  }
+  if (v2x <= minX || v4x >= maxX || v3y <= minY || v0y >= maxY) {
+    return false;
+  }
+  if (v4x >= minX && v2x <= maxX && v0y >= minY && v3y <= maxY) {
+    return true;
+  }
+  CLIP_BUF_A[0] = v0x;
+  CLIP_BUF_A[1] = v0y;
+  CLIP_BUF_A[2] = v1x;
+  CLIP_BUF_A[3] = v1y;
+  CLIP_BUF_A[4] = v2x;
+  CLIP_BUF_A[5] = v2y;
+  CLIP_BUF_A[6] = v3x;
+  CLIP_BUF_A[7] = v3y;
+  CLIP_BUF_A[8] = v4x;
+  CLIP_BUF_A[9] = v4y;
+  let count = clipPolyHalfPlane(CLIP_BUF_A, 5, CLIP_BUF_B, 0, minX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+  if (count < 3) return false;
+  const p0x = clamp(CLIP_BUF_A[0]!, minX, maxX);
+  const p0y = clamp(CLIP_BUF_A[1]!, minY, maxY);
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = clamp(CLIP_BUF_A[i * 2]!, minX, maxX) - p0x;
+    const ay = clamp(CLIP_BUF_A[i * 2 + 1]!, minY, maxY) - p0y;
+    const bx = clamp(CLIP_BUF_A[(i + 1) * 2]!, minX, maxX) - p0x;
+    const by = clamp(CLIP_BUF_A[(i + 1) * 2 + 1]!, minY, maxY) - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  return Math.abs(area2) > 1e-6;
 }
 
 function drawGhostHullFan(
@@ -901,7 +1068,168 @@ export class KnockbackAfterimagePool {
       return;
     }
     const globalFlashT = resolveEffectiveFlash(accessibility);
+    const reducedMotion =
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      accessibility.reducedMotion === true;
 
+    let throttledCount = 0;
+    let hasBrightSlot = false;
+    for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
+      const slot = this.slots[i]!;
+      if (!slot.active) {
+        continue;
+      }
+      const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+      if (1 - progress <= 0) {
+        continue;
+      }
+      if (slot.bright) {
+        hasBrightSlot = true;
+      } else {
+        throttledCount += 1;
+      }
+    }
+    const throttledNormAlpha = KNOCKBACK_THROTTLED_ALPHA_SCALE / Math.max(1, throttledCount);
+
+    // Pool-level Pass-1: ALL bright-slot 0x0d1015@0.86 dark contour backings strictly BEFORE ANY foreground (darkAfterBright === 0).
+    // Throttled (!bright) slots emit 0 dark backing.
+    if (hasBrightSlot) {
+      for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
+        const slot = this.slots[i]!;
+        if (!slot.active || !slot.bright) {
+          continue;
+        }
+        const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+        const remain = 1 - progress;
+        if (remain <= 0) {
+          continue;
+        }
+        const fade = remain * Math.sqrt(remain);
+        const backingAlpha = fade * BACKING_BASE_ALPHA;
+        const rimPeakAlpha = RIM_BASE_ALPHA + RIM_FLASH_ALPHA_BOOST * globalFlashT;
+        const skidPeakAlpha = SKID_BASE_ALPHA + SKID_FLASH_ALPHA_BOOST * globalFlashT;
+        const skidAlpha = fade * skidPeakAlpha;
+        const maxGhostRimAlpha = fade * rimPeakAlpha;
+        if (
+          backingAlpha <= MIN_DRAW_FADE ||
+          (maxGhostRimAlpha <= MIN_DRAW_FADE && skidAlpha <= MIN_DRAW_FADE)
+        ) {
+          continue;
+        }
+
+        const pad = slot.radius * 1.12 + 3.0 + BACKING_GHOST_EXPAND_PX;
+        const sMinX = (slot.fromX < slot.toX ? slot.fromX : slot.toX) - pad;
+        const sMaxX = (slot.fromX > slot.toX ? slot.fromX : slot.toX) + pad;
+        const sMinY = (slot.fromY < slot.toY ? slot.fromY : slot.toY) - pad;
+        const sMaxY = (slot.fromY > slot.toY ? slot.fromY : slot.toY) + pad;
+        if (sMaxX <= minX || sMinX >= maxX || sMaxY <= minY || sMinY >= maxY) {
+          continue;
+        }
+
+        beginLazyPassStyle(KNOCKBACK_BACKING_HEX, backingAlpha);
+
+        if (skidAlpha > MIN_DRAW_FADE) {
+          const ux = slot.dirX;
+          const uy = slot.dirY;
+          const px = -uy;
+          const py = ux;
+          const lat = slot.radius * SKID_LATERAL_OFFSET_RATIO;
+          const endSpan = slot.dist * SKID_END_PATH_RATIO;
+          const fgStartHalfW = clamp(slot.radius * 0.13, Math.min(1.1, slot.radius * 0.25), 2.8);
+          const fgEndHalfW = fgStartHalfW * 0.38;
+          const startHalfW = fgStartHalfW + BACKING_SKID_EXPAND_PX;
+          const endHalfW = startHalfW * 0.48;
+          const skidEndX = slot.fromX + ux * endSpan;
+          const skidEndY = slot.fromY + uy * endSpan;
+          const skidPadX = (lat + fgStartHalfW) * Math.abs(px);
+          const skidPadY = (lat + fgStartHalfW) * Math.abs(py);
+          const skidMinX = (slot.fromX < skidEndX ? slot.fromX : skidEndX) - skidPadX;
+          const skidMaxX = (slot.fromX > skidEndX ? slot.fromX : skidEndX) + skidPadX;
+          const skidMinY = (slot.fromY < skidEndY ? slot.fromY : skidEndY) - skidPadY;
+          const skidMaxY = (slot.fromY > skidEndY ? slot.fromY : skidEndY) + skidPadY;
+
+          if (skidMaxX > minX && skidMinX < maxX && skidMaxY > minY && skidMinY < maxY) {
+            for (let side = -1; side <= 1; side += 2) {
+              const offsetX = px * (side * lat);
+              const offsetY = py * (side * lat);
+              const fgSx = slot.fromX + offsetX;
+              const fgSy = slot.fromY + offsetY;
+              const fgEx = fgSx + ux * endSpan;
+              const fgEy = fgSy + uy * endSpan;
+              const fgSwx = px * fgStartHalfW;
+              const fgSwy = py * fgStartHalfW;
+              const fgEwx = px * fgEndHalfW;
+              const fgEwy = py * fgEndHalfW;
+              if (
+                !isQuadVisibleInClip(
+                  fgSx - fgSwx,
+                  fgSy - fgSwy,
+                  fgSx + fgSwx,
+                  fgSy + fgSwy,
+                  fgEx + fgEwx,
+                  fgEy + fgEwy,
+                  fgEx - fgEwx,
+                  fgEy - fgEwy,
+                  minX,
+                  maxX,
+                  minY,
+                  maxY,
+                )
+              ) {
+                continue;
+              }
+              const sx = fgSx - ux * BACKING_SKID_EXPAND_PX;
+              const sy = fgSy - uy * BACKING_SKID_EXPAND_PX;
+              const ex = fgEx + ux * BACKING_SKID_EXPAND_PX;
+              const ey = fgEy + uy * BACKING_SKID_EXPAND_PX;
+              const swx = px * startHalfW;
+              const swy = py * startHalfW;
+              const ewx = px * endHalfW;
+              const ewy = py * endHalfW;
+              fillClippedQuad(
+                g,
+                fastWebGL,
+                sx - swx,
+                sy - swy,
+                sx + swx,
+                sy + swy,
+                ex + ewx,
+                ey + ewy,
+                ex - ewx,
+                ey - ewy,
+                minX,
+                maxX,
+                minY,
+                maxY,
+              );
+            }
+          }
+        }
+
+        if (maxGhostRimAlpha > MIN_DRAW_FADE) {
+          const ghostCount = slot.ghostCount === 3 ? 3 : 2;
+          const fracs = ghostCount === 3 ? GHOST_FRACS_3 : GHOST_FRACS_2;
+          const scales = ghostCount === 3 ? GHOST_SCALES_3 : GHOST_SCALES_2;
+          const startK = reducedMotion ? ghostCount - 1 : 0;
+          for (let k = startK; k < ghostCount; k += 1) {
+            const frac = fracs[k]!;
+            const scale = scales[k]!;
+            const gx = lerp(slot.fromX, slot.toX, frac);
+            const gy = lerp(slot.fromY, slot.toY, frac);
+            const fgOuterR = slot.radius * scale + RIM_SHELL_EXPAND_PX;
+            if (!isGhostHullVisibleInClip(gx, gy, fgOuterR, minX, maxX, minY, maxY)) {
+              continue;
+            }
+            const backR = fgOuterR + BACKING_GHOST_EXPAND_PX;
+            drawGhostHullFan(g, fastWebGL, gx, gy, backR, minX, maxX, minY, maxY);
+          }
+        }
+      }
+    }
+
+    // Pool-level Pass-2: ALL bright foregrounds + !bright unbacked single-layer throttled silhouettes.
     for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
@@ -913,20 +1241,9 @@ export class KnockbackAfterimagePool {
       if (remain <= 0) {
         continue;
       }
-      const slotFlashT = slot.bright ? globalFlashT : 0;
-      const throttleScale = slot.bright ? 1 : KNOCKBACK_THROTTLED_ALPHA_SCALE;
-      const rimPeakAlpha = (RIM_BASE_ALPHA + RIM_FLASH_ALPHA_BOOST * slotFlashT) * throttleScale;
-      const fillPeakAlpha = (FILL_BASE_ALPHA + FILL_FLASH_ALPHA_BOOST * slotFlashT) * throttleScale;
-      const skidPeakAlpha =
-        (SKID_BASE_ALPHA + SKID_FLASH_ALPHA_BOOST * slotFlashT) * throttleScale;
 
       const skidFade = remain * Math.sqrt(remain);
       const ghostFade = skidFade;
-      const skidAlpha = skidFade * skidPeakAlpha;
-      const maxGhostRimAlpha = ghostFade * rimPeakAlpha;
-      if (maxGhostRimAlpha <= MIN_DRAW_FADE && skidAlpha <= MIN_DRAW_FADE) {
-        continue;
-      }
 
       // Conservative whole-slot AABB early reject before any fillStyle/geometry work.
       const pad = slot.radius * 1.12 + 3.0;
@@ -935,6 +1252,40 @@ export class KnockbackAfterimagePool {
       const sMinY = (slot.fromY < slot.toY ? slot.fromY : slot.toY) - pad;
       const sMaxY = (slot.fromY > slot.toY ? slot.fromY : slot.toY) + pad;
       if (sMaxX <= minX || sMinX >= maxX || sMaxY <= minY || sMinY >= maxY) {
+        continue;
+      }
+
+      if (!slot.bright) {
+        // Throttled repeat (!bright): zero dark backing, zero twin skids, single leading rim silhouette scaled by 1/K.
+        const throttledAlpha = ghostFade * throttledNormAlpha;
+        if (ghostFade > MIN_DRAW_FADE && throttledAlpha > 0.001) {
+          const ghostCount = slot.ghostCount === 3 ? 3 : 2;
+          const fracs = ghostCount === 3 ? GHOST_FRACS_3 : GHOST_FRACS_2;
+          const scales = ghostCount === 3 ? GHOST_SCALES_3 : GHOST_SCALES_2;
+          const k = ghostCount - 1;
+          const gx = lerp(slot.fromX, slot.toX, fracs[k]!);
+          const gy = lerp(slot.fromY, slot.toY, fracs[k]!);
+          const outerR = slot.radius * scales[k]! + RIM_SHELL_EXPAND_PX;
+          if (
+            gx + 0.94 * outerR > minX &&
+            gx - 0.94 * outerR < maxX &&
+            gy + 1.08 * outerR > minY &&
+            gy - 0.82 * outerR < maxY
+          ) {
+            beginLazyPassStyle(slot.rimSteadyHex, throttledAlpha);
+            drawGhostHullFan(g, fastWebGL, gx, gy, outerR, minX, maxX, minY, maxY);
+          }
+        }
+        continue;
+      }
+
+      const slotFlashT = globalFlashT;
+      const rimPeakAlpha = RIM_BASE_ALPHA + RIM_FLASH_ALPHA_BOOST * slotFlashT;
+      const fillPeakAlpha = FILL_BASE_ALPHA + FILL_FLASH_ALPHA_BOOST * slotFlashT;
+      const skidPeakAlpha = SKID_BASE_ALPHA + SKID_FLASH_ALPHA_BOOST * slotFlashT;
+      const skidAlpha = skidFade * skidPeakAlpha;
+      const maxGhostRimAlpha = ghostFade * rimPeakAlpha;
+      if (maxGhostRimAlpha <= MIN_DRAW_FADE && skidAlpha <= MIN_DRAW_FADE) {
         continue;
       }
 
@@ -998,7 +1349,7 @@ export class KnockbackAfterimagePool {
         }
       }
 
-      // 2. Trailing directional chevron/wedge afterimage silhouettes (oldest -> leading).
+      // 2. Trailing directional chevron/wedge afterimage silhouettes (oldest -> leading; single leading under reducedMotion).
       if (maxGhostRimAlpha > MIN_DRAW_FADE) {
         const rimColor =
           slotFlashT > 0
@@ -1008,8 +1359,9 @@ export class KnockbackAfterimagePool {
         const fracs = ghostCount === 3 ? GHOST_FRACS_3 : GHOST_FRACS_2;
         const scales = ghostCount === 3 ? GHOST_SCALES_3 : GHOST_SCALES_2;
         const tapers = ghostCount === 3 ? GHOST_TAPERS_3 : GHOST_TAPERS_2;
+        const startK = reducedMotion ? ghostCount - 1 : 0;
 
-        for (let k = 0; k < ghostCount; k += 1) {
+        for (let k = startK; k < ghostCount; k += 1) {
           const frac = fracs[k]!;
           const scale = scales[k]!;
           const rankTaper = tapers[k]!;
