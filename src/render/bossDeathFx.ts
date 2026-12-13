@@ -1802,10 +1802,11 @@ export class BossDeathFxController {
     }
 
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
-    const flashIntensity = clamp01(accessibility.flashIntensity);
-    const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
-    const shakeIntensity = clamp01(accessibility.shakeIntensity);
-    const shakeAllowed = accessibility.shakeEnabled && shakeIntensity > 0;
+    const rm = accessibility.reducedMotion === true;
+    const flashIntensity = rm ? 0 : clamp01(accessibility.flashIntensity);
+    const flashAllowed = !rm && accessibility.flashEnabled && flashIntensity > 0;
+    const shakeIntensity = rm ? 0 : clamp01(accessibility.shakeIntensity);
+    const shakeAllowed = !rm && accessibility.shakeEnabled && shakeIntensity > 0;
 
     // Advance already-active visuals by dt before spawning newly crossed stages
     this.advanceBlasts(dt, flashAllowed, flashIntensity);
@@ -1903,8 +1904,9 @@ export class BossDeathFxController {
       return fb;
     }
 
-    const flashIntensity = clamp01(accessibility.flashIntensity);
-    const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
+    const rm = accessibility.reducedMotion === true;
+    const flashIntensity = rm ? 0 : clamp01(accessibility.flashIntensity);
+    const flashAllowed = !rm && accessibility.flashEnabled && flashIntensity > 0;
 
     for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
@@ -2114,8 +2116,9 @@ export class BossDeathFxController {
     initialElapsedMs: number,
     accessibility: AccessibilitySettings,
   ): void {
-    const flashIntensity = clamp01(accessibility.flashIntensity);
-    const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
+    const rm = accessibility.reducedMotion === true;
+    const flashIntensity = rm ? 0 : clamp01(accessibility.flashIntensity);
+    const flashAllowed = !rm && accessibility.flashEnabled && flashIntensity > 0;
 
     this.spawnBlastSlot(stage, initialElapsedMs, flashAllowed, flashIntensity);
     this.spawnRingSlot(stage, initialElapsedMs, flashAllowed, flashIntensity);

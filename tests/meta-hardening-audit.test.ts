@@ -4172,4 +4172,111 @@ describe('Wave-20 Deep Retro Audit Fixes (#1, #5, #6)', () => {
     expect(store.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
     expect(store.getLastRecoveredLoadStatusSeq()).toBeGreaterThanOrEqual(1);
   });
+
+  it('10. [Audit 9cfc5c40 P1] unparseable mid-session corruption of a fresh store records lastRecoveredLoadStatus=repaired_corrupt and increments seq before healing to ok, while verified stores with unchanged state do not bump seq', () => {
+    // (a) Fresh store -> both keys overwritten with unparseable corruption -> syncFromStorage() latches
+    //     lastRecoveredLoadStatus='repaired_corrupt' & seq=1, preserved across retryBackupMirror() heal to 'ok'.
+    {
+      const backing = createMemoryStorage();
+      const store = new MetaProgressionStore(backing);
+      expect(store.getLoadStatus()).toBe('fresh');
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      backing.setItem(META_SAVE_KEY, '{unparseable_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{unparseable_backup');
+
+      store.syncFromStorage();
+      expect(store.getLoadStatus()).toBe('repaired_corrupt');
+      expect(store.wasRepairedFromCorruption()).toBe(true);
+      expect(store.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      // Re-syncing the exact same unchanged corrupt bytes MUST NOT spuriously increment seq
+      store.syncFromStorage();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      // Healing disk via retryBackupMirror() flips loadStatus to 'ok' while preserving latched recovery metadata
+      store.retryBackupMirror();
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+    }
+
+    // (b) Already verified 'ok' store with unchanged state + unparseable external corruption MUST keep seq=0
+    {
+      const backing = createMemoryStorage();
+      const base = migrateAndSanitizeMetaSave({ ash: 120, totalAshEarned: 120 });
+      saveMetaSave(backing, base);
+      const store = new MetaProgressionStore(backing);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      backing.setItem(META_SAVE_KEY, '{unparseable_verified_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{unparseable_verified_backup');
+      store.syncFromStorage();
+
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+    }
+  });
+
+  it('11. [Audit 9cfc5c40 R2 P2] deferred firstDefeatSupplyAsh replayed under QuotaExceededError preserves firstDefeatSupplySeq so subsequent cross-tab supply strip reconciles lastRunSettlement', () => {
+    let blockReads = true;
+    let blockWrites = true;
+    const backing = createMemoryStorage();
+    const storage: StorageLike = {
+      getItem: (k) => {
+        if (blockReads) throw new DOMException('Denied', 'SecurityError');
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    // 1) Boot under transient SecurityError and settle Run-1 defeat with enableFirstDefeatSupply
+    const store = new MetaProgressionStore(storage);
+    const initial = store.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(initial.firstDefeatSupplyAsh).toBeUndefined();
+
+    // 2) Read error clears on empty disk while QuotaExceededError keeps writes queued ->
+    //    deferred replay awards +16 firstDefeatSupplyAsh and re-queues replayedOp with firstDefeatSupplySeq
+    blockReads = false;
+    store.syncFromStorage();
+    expect(store.getState().ash).toBe(20);
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastRunSettlement()?.firstDefeatSupplyAsh).toBe(16);
+    expect(store.getLastRunSettlement()?.totalAshEarned).toBe(20);
+    expect(store.getLastRunSettlement()?.isNewBestTide).toBe(true);
+
+    // 3) Tab B writes veteran save and quota recovers -> syncFromStorage() strips supply AND reconciles lastRunSettlement
+    const veteran = migrateAndSanitizeMetaSave({
+      ash: 100,
+      totalAshEarned: 100,
+      stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 120 },
+    });
+    backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+    blockWrites = false;
+    store.syncFromStorage();
+
+    expect(store.getState().ash).toBe(104);
+    expect(store.getLastSaveResult().ok).toBe(true);
+    const reconciled = store.getLastRunSettlement();
+    expect(reconciled).not.toBeNull();
+    expect(reconciled?.firstDefeatSupplyAsh).toBeUndefined();
+    expect(reconciled?.totalAshEarned).toBe(4);
+    expect(reconciled?.previousAsh).toBe(100);
+    expect(reconciled?.newAshBalance).toBe(104);
+    expect(reconciled?.prevBestTide).toBe(5);
+    expect(reconciled?.newBestTide).toBe(5);
+    expect(reconciled?.isNewBestTide).toBe(false);
+  });
 });
