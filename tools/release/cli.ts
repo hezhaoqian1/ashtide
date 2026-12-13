@@ -167,6 +167,12 @@ export async function runReleasePipeline(
   if (skipMobile && rawMaxMobileWebglPrograms !== undefined) {
     throw new Error('Cannot combine --skip-mobile with --max-mobile-webgl-programs');
   }
+  if (!args.smoke && rawMaxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot use --max-mobile-webgl-programs without --smoke');
+  }
+  if (!args.smoke && skipMobile) {
+    throw new Error('Cannot use --skip-mobile without --smoke');
+  }
   const maxMobileWebglPrograms =
     rawMaxMobileWebglPrograms === undefined
       ? undefined
@@ -750,6 +756,12 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
   }
   if (skipMobile && maxMobileWebglPrograms !== undefined) {
     throw new Error('Cannot combine --skip-mobile with --max-mobile-webgl-programs');
+  }
+  if (!smoke && maxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot use --max-mobile-webgl-programs without --smoke');
+  }
+  if (!smoke && skipMobile) {
+    throw new Error('Cannot use --skip-mobile without --smoke');
   }
 
   return {

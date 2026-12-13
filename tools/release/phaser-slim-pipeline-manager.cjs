@@ -75,12 +75,19 @@ var PipelineManager = new Class({
         this._lazyBuiltIns[CONST.MULTI_PIPELINE] = true;
         this._lazyBuiltIns[CONST.MOBILE_PIPELINE] = true;
         this._materializingBuiltIn = null;
+        this._multiPipelineExplicit = false;
+        this._mobilePipelineExplicit = false;
     },
 
     MULTI_PIPELINE: {
 
         get: function ()
         {
+            if (this._multiPipelineExplicit)
+            {
+                return this._multiPipeline;
+            }
+
             if (this._multiPipeline)
             {
                 return this._multiPipeline;
@@ -97,6 +104,7 @@ var PipelineManager = new Class({
         set: function (value)
         {
             this._multiPipeline = value;
+            this._multiPipelineExplicit = true;
         }
 
     },
@@ -105,6 +113,11 @@ var PipelineManager = new Class({
 
         get: function ()
         {
+            if (this._mobilePipelineExplicit)
+            {
+                return this._mobilePipeline;
+            }
+
             if (this._mobilePipeline)
             {
                 return this._mobilePipeline;
@@ -121,6 +134,7 @@ var PipelineManager = new Class({
         set: function (value)
         {
             this._mobilePipeline = value;
+            this._mobilePipelineExplicit = true;
         }
 
     },
@@ -138,11 +152,11 @@ var PipelineManager = new Class({
         {
             if (existing.hasBooted)
             {
-                if (pipelineName === CONST.MULTI_PIPELINE)
+                if (pipelineName === CONST.MULTI_PIPELINE && !this._multiPipelineExplicit)
                 {
                     this._multiPipeline = existing;
                 }
-                else if (pipelineName === CONST.MOBILE_PIPELINE)
+                else if (pipelineName === CONST.MOBILE_PIPELINE && !this._mobilePipelineExplicit)
                 {
                     this._mobilePipeline = existing;
                 }
@@ -552,11 +566,11 @@ var PipelineManager = new Class({
                 delete this._lazyBuiltIns[name];
             }
 
-            if (name === CONST.MULTI_PIPELINE)
+            if (name === CONST.MULTI_PIPELINE && !this._multiPipelineExplicit)
             {
                 this._multiPipeline = pipeline;
             }
-            else if (name === CONST.MOBILE_PIPELINE)
+            else if (name === CONST.MOBILE_PIPELINE && !this._mobilePipelineExplicit)
             {
                 this._mobilePipeline = pipeline;
             }
@@ -708,10 +722,12 @@ var PipelineManager = new Class({
         if (name === CONST.MULTI_PIPELINE)
         {
             this._multiPipeline = null;
+            this._multiPipelineExplicit = false;
         }
         else if (name === CONST.MOBILE_PIPELINE)
         {
             this._mobilePipeline = null;
+            this._mobilePipelineExplicit = false;
         }
     },
 
@@ -952,7 +968,18 @@ var PipelineManager = new Class({
             return;
         }
 
-        this.flush();
+        var firstError = null;
+        var hasFirstError = false;
+
+        try
+        {
+            this.flush();
+        }
+        catch (err)
+        {
+            firstError = err;
+            hasFirstError = true;
+        }
 
         var toDestroy = [];
 
@@ -976,39 +1003,75 @@ var PipelineManager = new Class({
         this.postPipelineInstances = [];
         this.renderTargets = [];
 
-        for (var i = 0; i < toDestroy.length; i++)
-        {
-            if (toDestroy[i] && typeof toDestroy[i].destroy === 'function')
-            {
-                toDestroy[i].destroy();
-            }
-        }
-
-        for (var j = 0; j < postToDestroy.length; j++)
-        {
-            if (postToDestroy[j] && typeof postToDestroy[j].destroy === 'function')
-            {
-                postToDestroy[j].destroy();
-            }
-        }
-
         this._booted = false;
         this._booting = false;
         this._activeBootRollback = null;
         this._lazyBuiltIns = null;
-        this.renderer = null;
-        this.game = null;
-        this.classes = null;
-        this.postPipelineClasses = null;
-        this.pipelines = null;
+        this._materializingBuiltIn = null;
+        this._multiPipelineExplicit = false;
+        this._mobilePipelineExplicit = false;
         this.default = null;
         this.current = null;
         this.previous = null;
         this._multiPipeline = null;
-        this.BITMAPMASK_PIPELINE = null;
-        this.UTILITY_PIPELINE = null;
         this._mobilePipeline = null;
-        this.FX_PIPELINE = null;
+
+        try
+        {
+            for (var i = 0; i < toDestroy.length; i++)
+            {
+                if (toDestroy[i] && typeof toDestroy[i].destroy === 'function')
+                {
+                    try
+                    {
+                        toDestroy[i].destroy();
+                    }
+                    catch (err)
+                    {
+                        if (!hasFirstError)
+                        {
+                            firstError = err;
+                            hasFirstError = true;
+                        }
+                    }
+                }
+            }
+
+            for (var j = 0; j < postToDestroy.length; j++)
+            {
+                if (postToDestroy[j] && typeof postToDestroy[j].destroy === 'function')
+                {
+                    try
+                    {
+                        postToDestroy[j].destroy();
+                    }
+                    catch (err)
+                    {
+                        if (!hasFirstError)
+                        {
+                            firstError = err;
+                            hasFirstError = true;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            this.renderer = null;
+            this.game = null;
+            this.classes = null;
+            this.postPipelineClasses = null;
+            this.pipelines = null;
+            this.BITMAPMASK_PIPELINE = null;
+            this.UTILITY_PIPELINE = null;
+            this.FX_PIPELINE = null;
+        }
+
+        if (hasFirstError)
+        {
+            throw firstError;
+        }
     }
 
 });
