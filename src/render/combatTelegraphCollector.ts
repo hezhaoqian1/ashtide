@@ -34,6 +34,12 @@ export const VOLATILE_TELEGRAPH_ENGAGE_DIST_PX = 190;
 /** Upper exclusive `travelProgress` cutoff for in-flight ranged drop telegraphs. */
 export const RANGED_DROP_MAX_TRAVEL_PROGRESS = 0.96;
 
+/**
+ * Calm peak alpha cap for cooldown-throttled (`bright === false`) rapid Spitter/Scorch-Hexer
+ * ranged drops so staggered >3 Hz volleys keep single & 2x-stacked `|ΔL| < 0.09` (WCAG 2.1 SC 2.3.1).
+ */
+export const RANGED_DROP_THROTTLED_ALPHA = 0.1;
+
 /** Crisp landing-reticle radius (px) for standard Ember-Spitter acid bolts. */
 export const RANGED_DROP_ACID_RADIUS_PX = 26;
 
@@ -97,6 +103,7 @@ export interface CombatTelegraphSpitBoltLike {
   readonly travelProgress: number;
   readonly variant?: SpitBoltVariant | undefined;
   readonly impactRadius?: number | undefined;
+  readonly bright?: boolean | undefined;
 }
 
 /**
@@ -225,6 +232,7 @@ function insertCueSorted(
   urgency: TelegraphUrgency,
   sourceX: number | undefined,
   sourceY: number | undefined,
+  alpha: number,
 ): number {
   const candUrgencyRank = urgencyRank(urgency);
   const candKindRank = kindRank(kind);
@@ -253,7 +261,7 @@ function insertCueSorted(
   dst.radius = radius;
   dst.incomingAngleRad = incomingAngleRad;
   dst.urgency = urgency;
-  dst.alpha = 1;
+  dst.alpha = alpha;
   dst.sourceX = sourceX;
   dst.sourceY = sourceY;
 
@@ -362,6 +370,7 @@ export function collectCombatTelegraphCues(
       const radius = isHeat ? RANGED_DROP_HEAT_RADIUS_PX : RANGED_DROP_ACID_RADIUS_PX;
       const progress = clamp01(rawProgress);
       const incomingAngleRad = computeIncomingAngleRad(sourceX, sourceY, targetX, targetY);
+      const cueAlpha = bolt.bright === false ? RANGED_DROP_THROTTLED_ALPHA : 1;
 
       count = insertCueSorted(
         out,
@@ -376,6 +385,7 @@ export function collectCombatTelegraphCues(
         urgency,
         sourceX,
         sourceY,
+        cueAlpha,
       );
     }
   }
@@ -440,6 +450,7 @@ export function collectCombatTelegraphCues(
         urgency,
         undefined,
         undefined,
+        1,
       );
     }
   }

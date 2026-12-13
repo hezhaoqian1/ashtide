@@ -3,6 +3,10 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type HtmlTagDescriptor, type Plugin, type UserConfig } from 'vite';
 import { minifyInlineClassicScriptsInHtml } from './tools/release/html-minify.ts';
 import {
+  PHASER_SLIM_EVENT_BARRELS,
+  PHASER_SLIM_EVENT_VIRTUAL_PREFIX,
+} from './tools/release/phaser-slim-event-barrels.ts';
+import {
   readEnvCaseAware,
   resolveBuildIdentity,
   type BuildIdentity,
@@ -206,6 +210,19 @@ export const PHASER_SLIM_TEXTURE_MANAGER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-texture-manager.cjs',
 );
+export const PHASER_SLIM_CANVAS_TEXTURE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-canvas-texture.cjs',
+);
+export const PHASER_SLIM_INPUT_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-input-manager.cjs',
+);
+export const PHASER_SLIM_POINTER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-pointer.cjs',
+);
+export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -461,6 +478,9 @@ export function createPhaserSlimInternalsPlugin(
   const slimCameraManager = resolveSlimTarget('tools/release/phaser-slim-camera-manager.cjs');
   const slimBaseCamera = resolveSlimTarget('tools/release/phaser-slim-base-camera.cjs');
   const slimTextureManager = resolveSlimTarget('tools/release/phaser-slim-texture-manager.cjs');
+  const slimCanvasTexture = resolveSlimTarget('tools/release/phaser-slim-canvas-texture.cjs');
+  const slimInputManager = resolveSlimTarget('tools/release/phaser-slim-input-manager.cjs');
+  const slimPointer = resolveSlimTarget('tools/release/phaser-slim-pointer.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -515,6 +535,12 @@ export function createPhaserSlimInternalsPlugin(
     ['cameras/2d/CameraManager.js', slimCameraManager],
     ['cameras/2d/BaseCamera.js', slimBaseCamera],
     ['textures/TextureManager.js', slimTextureManager],
+    ['textures/CanvasTexture.js', slimCanvasTexture],
+    ['input/InputManager.js', slimInputManager],
+    ['input/Pointer.js', slimPointer],
+    ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
+      (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
+    ),
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {
@@ -570,6 +596,16 @@ export function createPhaserSlimInternalsPlugin(
       }
       return null;
     },
+    load(id) {
+      if (!id.startsWith(PHASER_SLIM_EVENT_VIRTUAL_PREFIX)) {
+        return null;
+      }
+      const subpath = id.slice(PHASER_SLIM_EVENT_VIRTUAL_PREFIX.length);
+      if (!Object.prototype.hasOwnProperty.call(PHASER_SLIM_EVENT_BARRELS, subpath)) {
+        return null;
+      }
+      return `module.exports=${JSON.stringify(PHASER_SLIM_EVENT_BARRELS[subpath])};\n`;
+    },
   };
 }
 
@@ -624,9 +660,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4G (~305 kB / 297.9 KiB) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~305 kB), game-audio (~190 kB), game-data (~194 kB), game-sim (~632 kB),
-      // game-render (~677 kB), game-ui (~130 kB), and index (~926 kB) keep every chunk well below
+      // Slim Phaser Round-4I (~298 kB / 291.3 KiB, -75.0% vs stock, 10 consolidated event barrels) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~298 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~633 kB),
+      // game-render (~680 kB), game-ui (~133 kB), and index (~935 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {
@@ -635,7 +671,7 @@ export function createAshtideViteConfig(
             groups: [
               {
                 name: 'phaser-engine',
-                test: /[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim(?:-[a-z0-9-]+)?\.(?:js|cjs)(?:$|\?))/,
+                test: /(?:^\0ashtide-phaser-slim-events:|[\\/](?:node_modules[\\/](?:phaser|eventemitter3)[\\/]|tools[\\/]release[\\/]phaser-slim(?:-[a-z0-9-]+)?\.(?:js|cjs)(?:$|\?)))/,
                 priority: 30,
               },
               {

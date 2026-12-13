@@ -8,7 +8,7 @@ import {
   ASHLING_ELITE_AFFIX_BY_ID,
   type AshlingEliteAffixId,
 } from '../data/ashlingsExpansion.ts';
-import { clamp, clamp01, sanitizeDtMs } from './config';
+import { clamp, clamp01, sanitizeCooldownDtMs, sanitizeVisualTimeSec } from './config';
 import {
   tryFillConvexPolyFanFastBatch,
   tryFillQuadFastBatch,
@@ -247,6 +247,11 @@ export const SHIELD_SHATTER_THROTTLED_AEGIS_FLASH_HEX = 0x67e8f9;
 export const SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX = 0xa892cc;
 export const SHIELD_SHATTER_THROTTLED_BROOD_FLASH_HEX = 0xc4b5fd;
 
+/** WCAG 2.1 SC 2.3.1 bright-flash refractory cooldown (>= 340 ms => <= 2.94 Hz < 3.0 Hz). */
+export const ASHLING_FX_BRIGHT_COOLDOWN_MS = 340;
+/** WCAG 2.1 SC 2.3.1 alpha attenuation on 340ms-throttled (!bright) slots (keeps blended ΔL < 0.09 over #25282f). */
+export const ASHLING_FX_THROTTLED_ALPHA_SCALE = 0.36;
+
 export const SHIELD_SHATTER_FLASH_EDGE_COLOR = 0x67e8f9;
 export const SHIELD_SHATTER_STEADY_EDGE_COLOR = 0x5ea3cc;
 export const SHIELD_SHATTER_DARK_STEEL_COLOR = 0x1e293b;
@@ -435,8 +440,15 @@ function lerpColorHex(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
+const MAX_SAFE_ASHLING_INTENSITY = 1e6;
+
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashVisible ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_ASHLING_INTENSITY
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);
@@ -471,9 +483,64 @@ function easeOutQuad(t: number): number {
 }
 
 function isFastTriangleGraphics(
-  g: AshlingVisualGraphicsLike,
+  g: AshlingVisualGraphicsLike | null | undefined,
 ): g is AshlingVisualGraphicsLike & GraphicsLike {
-  return typeof g.fillTriangle === 'function';
+  return Boolean(g && typeof g === 'object' && typeof g.fillTriangle === 'function');
+}
+
+function hasCanvas2DPathMethods(g: AshlingVisualGraphicsLike | null | undefined): boolean {
+  return Boolean(
+    g &&
+      typeof g === 'object' &&
+      typeof g.beginPath === 'function' &&
+      typeof g.moveTo === 'function' &&
+      typeof g.lineTo === 'function',
+  );
+}
+
+function polygonArea2(buf: Float64Array, count: number): number {
+  if (count < 3) {
+    return 0;
+  }
+  const x0 = buf[0]!;
+  const y0 = buf[1]!;
+  let area2 = 0;
+  for (let i = 1; i + 1 < count; i += 1) {
+    const ax = buf[i * 2]! - x0;
+    const ay = buf[i * 2 + 1]! - y0;
+    const bx = buf[(i + 1) * 2]! - x0;
+    const by = buf[(i + 1) * 2 + 1]! - y0;
+    area2 += ax * by - ay * bx;
+  }
+  return area2;
+}
+
+function isCircleOutsideClipBounds(
+  cx: number,
+  cy: number,
+  radius: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
+  const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
+  const dx = cx - nearX;
+  const dy = cy - nearY;
+  return dx * dx + dy * dy >= radius * radius;
+}
+
+const MAX_SAFE_ASHLING_COORD_ABS = 1e6;
+const MAX_SAFE_ASHLING_CLIP_VERTEX_ABS = 1_020_000;
+const MAX_SAFE_ASHLING_RADIUS = 1e4;
+
+function isSafeAshlingCoord(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_ASHLING_COORD_ABS;
+}
+
+function isSafeAshlingClipVertex(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_ASHLING_CLIP_VERTEX_ABS;
 }
 
 function hasInvalidBoundsScalars(
@@ -487,12 +554,19 @@ function hasInvalidBoundsScalars(
     !Number.isFinite(maxX) ||
     !Number.isFinite(minY) ||
     !Number.isFinite(maxY) ||
+    Math.abs(minX) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(maxX) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(minY) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(maxY) > MAX_SAFE_ASHLING_COORD_ABS ||
     !(minX < maxX) ||
     !(minY < maxY)
   );
 }
 
-function hasInvalidClipBounds(clipBounds: TurretClipBounds): boolean {
+function hasInvalidClipBounds(clipBounds: TurretClipBounds | null | undefined): boolean {
+  if (!clipBounds) {
+    return true;
+  }
   return hasInvalidBoundsScalars(
     clipBounds.minX,
     clipBounds.maxX,
@@ -615,6 +689,13 @@ function clipScratchPoly4Edges(
     cur = next;
   }
   if (count < 3) {
+    return 0;
+  }
+  for (let i = 0; i < count; i += 1) {
+    cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
+    cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
+  }
+  if (!(Math.abs(polygonArea2(cur, count)) > 1e-6)) {
     return 0;
   }
   lastClippedPolyBuf = cur;
@@ -816,15 +897,19 @@ export function fillClippedStyledTriangleCanvas2D(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }
@@ -837,6 +922,10 @@ export function fillClippedStyledTriangleCanvas2D(
     return false;
   }
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -894,17 +983,21 @@ export function fillClippedStyledQuadCanvas2D(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2) ||
-    !Number.isFinite(x3) ||
-    !Number.isFinite(y3)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2) ||
+    !isSafeAshlingClipVertex(x3) ||
+    !isSafeAshlingClipVertex(y3)
   ) {
     return false;
   }
@@ -929,6 +1022,14 @@ export function fillClippedStyledQuadCanvas2D(
     return false;
   }
   if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -977,6 +1078,7 @@ export function fillClippedConvexPolyCanvas2D(
   clipBounds: TurretClipBounds,
 ): boolean {
   if (
+    !g ||
     !Number.isInteger(count) ||
     count < 3 ||
     verts.length < count * 2 ||
@@ -990,7 +1092,7 @@ export function fillClippedConvexPolyCanvas2D(
   const maxY = clipBounds.maxY;
   const x0 = verts[0]!;
   const y0 = verts[1]!;
-  if (!Number.isFinite(x0) || !Number.isFinite(y0)) {
+  if (!isSafeAshlingClipVertex(x0) || !isSafeAshlingClipVertex(y0)) {
     return false;
   }
   let pMinX = x0;
@@ -1000,7 +1102,7 @@ export function fillClippedConvexPolyCanvas2D(
   for (let i = 1; i < count; i += 1) {
     const vx = verts[i * 2]!;
     const vy = verts[i * 2 + 1]!;
-    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+    if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
       return false;
     }
     if (vx < pMinX) pMinX = vx;
@@ -1083,6 +1185,21 @@ export function fillClippedStyledTriangleWebGL(
   alpha: number,
   alreadyStyled: boolean,
 ): boolean {
+  if (
+    !isFastTriangleGraphics(g) ||
+    typeof g.fillStyle !== 'function' ||
+    hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
+  ) {
+    return false;
+  }
   const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
   const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
   const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
@@ -1091,6 +1208,10 @@ export function fillClippedStyledTriangleWebGL(
     return false;
   }
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1875,18 +1996,32 @@ export function fillThickLineFast(
   skipFillStyle = false,
 ): boolean {
   if (
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
     return false;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+  if (clipBounds !== undefined) {
+    if (
+      hasInvalidClipBounds(clipBounds) ||
+      !isSafeAshlingClipVertex(x0) ||
+      !isSafeAshlingClipVertex(y0) ||
+      !isSafeAshlingClipVertex(x1) ||
+      !isSafeAshlingClipVertex(y1)
+    ) {
+      return false;
+    }
+  } else if (
+    !isSafeAshlingCoord(x0) ||
+    !isSafeAshlingCoord(y0) ||
+    !isSafeAshlingCoord(x1) ||
+    !isSafeAshlingCoord(y1)
+  ) {
     return false;
   }
   const dx = x1 - x0;
@@ -1987,6 +2122,13 @@ export function fillThickLineFast(
       alpha,
       skipFillStyle,
     );
+  }
+  if (
+    typeof g.lineStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
+    typeof g.strokePath !== 'function'
+  ) {
+    return false;
   }
   g.lineStyle(width, color, alpha);
   g.beginPath();
@@ -2262,15 +2404,20 @@ function drawArcStripFast(
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
 ): boolean {
-  const count = table.length >> 1;
+  const count = table ? table.length >> 1 : 0;
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     count < (closed ? 3 : 2) ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -2279,9 +2426,15 @@ function drawArcStripFast(
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
     return false;
   }
+  if (!isFastTriangleGraphics(g) && !hasCanvas2DPathMethods(g)) {
+    return false;
+  }
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
+  if (!Number.isFinite(outerR) || outerR > MAX_SAFE_ASHLING_RADIUS * 2) {
+    return false;
+  }
   let useClip = false;
   let minX = 0;
   let maxX = 0;
@@ -2687,7 +2840,15 @@ export function writeExpansionAshlingHullVerts(
   stride: number,
   out: Float64Array,
 ): number {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    Math.abs(cx) > 1e6 ||
+    Math.abs(cy) > 1e6 ||
+    r > 1e4
+  ) {
     return 0;
   }
   const safeStride = Number.isFinite(stride) ? stride : 0;
@@ -2798,12 +2959,13 @@ export function writeExpansionAshlingHullVerts(
       return 0;
     }
     // Scorch-Hexer: narrow elongated triple-prong tuning-fork silhouette (1.44r x 2.16r, 11 star-CW verts)
+    const sway = clamp(safeStride * 0.3, -r * 0.35, r * 0.35);
     out[0] = cx - r * 0.5;
     out[1] = cy - r * 0.96;
     out[2] = cx + r * 0.5;
     out[3] = cy - r * 0.96;
     out[4] = cx + r * 0.72;
-    out[5] = cy - r * 0.26 + safeStride * 0.3;
+    out[5] = cy - r * 0.26 + sway;
     out[6] = cx + r * 0.68;
     out[7] = cy + r * 0.42;
     out[8] = cx + r * 0.56;
@@ -2819,7 +2981,7 @@ export function writeExpansionAshlingHullVerts(
     out[18] = cx - r * 0.68;
     out[19] = cy + r * 0.42;
     out[20] = cx - r * 0.72;
-    out[21] = cy - r * 0.26 - safeStride * 0.3;
+    out[21] = cy - r * 0.26 - sway;
     return 11;
   }
 
@@ -2832,18 +2994,19 @@ export function writeExpansionAshlingHullVerts(
       return 0;
     }
     // Shielded Slag-Aegis: broad flat-prow hexagonal bastion chassis (width = 2.40r, 6 strictly convex clockwise verts)
+    const sway = clamp(safeStride * 0.18, -r * 0.25, r * 0.25);
     out[0] = cx - r * 0.92;
     out[1] = cy - r * 0.86;
     out[2] = cx + r * 0.92;
     out[3] = cy - r * 0.86;
     out[4] = cx + r * 1.2;
-    out[5] = cy - r * 0.16 + safeStride * 0.18;
+    out[5] = cy - r * 0.16 + sway;
     out[6] = cx + r * 0.96;
     out[7] = cy + r * 0.82;
     out[8] = cx - r * 0.96;
     out[9] = cy + r * 0.82;
     out[10] = cx - r * 1.2;
-    out[11] = cy - r * 0.16 - safeStride * 0.18;
+    out[11] = cy - r * 0.16 - sway;
     return 6;
   }
 
@@ -2852,20 +3015,25 @@ export function writeExpansionAshlingHullVerts(
   }
 
   // Unshielded Slag-Aegis: dramatically contracted fragile inner endoskeleton (8 convex verts)
+  if (out.length < 16) {
+    return 0;
+  }
+  const swayA = clamp(safeStride * 0.3, -r * 0.35, r * 0.35);
+  const swayB = clamp(safeStride * 0.2, -r * 0.25, r * 0.25);
   out[0] = cx;
   out[1] = cy - r * 0.84;
   out[2] = cx + r * 0.48;
   out[3] = cy - r * 0.68;
   out[4] = cx + r * 0.72;
-  out[5] = cy - r * 0.16 + safeStride * 0.3;
+  out[5] = cy - r * 0.16 + swayA;
   out[6] = cx + r * 0.58;
-  out[7] = cy + r * 0.42 + safeStride * 0.2;
+  out[7] = cy + r * 0.42 + swayB;
   out[8] = cx;
   out[9] = cy + r * 0.92;
   out[10] = cx - r * 0.58;
-  out[11] = cy + r * 0.42 - safeStride * 0.2;
+  out[11] = cy + r * 0.42 - swayB;
   out[12] = cx - r * 0.72;
-  out[13] = cy - r * 0.16 - safeStride * 0.3;
+  out[13] = cy - r * 0.16 - swayA;
   out[14] = cx - r * 0.48;
   out[15] = cy - r * 0.68;
   return 8;
@@ -2916,7 +3084,17 @@ export function drawSlagAegisDetailOverlay(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+  if (
+    !g ||
+    !asher ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+  ) {
     return;
   }
   const safeStride = Number.isFinite(stride) ? stride : 0;
@@ -2952,10 +3130,11 @@ export function drawSlagAegisDetailOverlay(
     // 1. Twin forged iron flank bastion clamps (2 clean lazy fillRect pairs, zero orphan fillStyle)
     const clampW = r * 0.3;
     const clampH = r * 0.82;
+    const clampSway = clamp(safeStride * 0.18, -r * 0.25, r * 0.25);
     const leftClampX = cx - r * 1.24;
-    const leftClampY = cy - r * 0.44 - safeStride * 0.18;
+    const leftClampY = cy - r * 0.44 - clampSway;
     const rightClampX = cx + r * 0.94;
-    const rightClampY = cy - r * 0.44 + safeStride * 0.18;
+    const rightClampY = cy - r * 0.44 + clampSway;
     let clampBackStyled = false;
     clampBackStyled =
       fillStyledClippedRectFast(
@@ -3196,7 +3375,7 @@ export function drawSlagAegisDetailOverlay(
   // Unshielded (shield <= 0): slender exposed inner furnace frame + pulsing warm-gold fragile core
   // Strictly ZERO 0x67e8f9 primitives so broken-shield state reads unmistakably vulnerable.
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SLAG_AEGIS_CORE_PULSE_HZ)
@@ -3466,10 +3645,12 @@ export function drawSlagAegisShieldHitFlash(
   alreadyStyled = false,
 ): boolean {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !g ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
@@ -3510,10 +3691,12 @@ export function drawSlagAegisShieldNonFlashCue(
   alreadyStyled = false,
 ): boolean {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !g ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
@@ -3769,7 +3952,16 @@ export function drawScorchHexerDetailOverlay(
   reducedMotion = false,
   defenseLineY = 820,
 ): void {
-  if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+  if (
+    !g ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+  ) {
     return;
   }
   const safeStride = Number.isFinite(stride) ? stride : 0;
@@ -3852,10 +4044,11 @@ export function drawScorchHexerDetailOverlay(
   // 2. Twin vertical dark-iron smokestacks (pure clipped rects, 0 tris)
   const stackW = Math.max(3.2, r * 0.24);
   const stackH = r * 0.72;
+  const stackSway = clamp(safeStride * 0.12, -r * 0.25, r * 0.25);
   const leftStackX = cx - r * 0.56 - stackW * 0.5;
   const rightStackX = cx + r * 0.56 - stackW * 0.5;
-  const leftStackY = cy - r * 0.88 - safeStride * 0.12;
-  const rightStackY = cy - r * 0.88 + safeStride * 0.12;
+  const leftStackY = cy - r * 0.88 - stackSway;
+  const rightStackY = cy - r * 0.88 + stackSway;
   const ventLift = 2.0 * charge + 1.15 * approach;
   const ventLipH = 2.4 + ventLift;
   let stackBackStyled =
@@ -4745,9 +4938,18 @@ export class AshlingShieldShatterPool {
     radius: number,
     variant: AshlingShieldShatterVariant = 'aegis',
   ): void {
-    const safeX = Number.isFinite(x) ? x : 0;
-    const safeY = Number.isFinite(y) ? y : 0;
-    const safeR = clamp(Number.isFinite(radius) ? radius : 20, 8, 60);
+    if (
+      !isSafeAshlingCoord(x) ||
+      !isSafeAshlingCoord(y) ||
+      !Number.isFinite(radius) ||
+      radius <= 0 ||
+      radius > MAX_SAFE_ASHLING_RADIUS
+    ) {
+      return;
+    }
+    const safeX = x;
+    const safeY = y;
+    const safeR = clamp(radius, 8, 60);
 
     const isBright = this.brightCooldownMs <= 0;
     if (isBright) {
@@ -4816,9 +5018,21 @@ export class AshlingShieldShatterPool {
     this.syncSlotKinematics(slot);
   }
 
-  public update(effDtMs: number): void {
-    const dt = sanitizeDtMs(effDtMs);
-    if (this.brightCooldownMs > 0) {
+  /**
+   * Advances only the WCAG 2.1 SC 2.3.1 bright-flash refractory timer using wall-clock dtMs,
+   * so cooldown keeps draining even during hitstop freeze or when zero slots are active.
+   */
+  public tickBrightCooldown(dtMs: number): void {
+    const dt = sanitizeCooldownDtMs(dtMs);
+    if (dt <= 0 || this.brightCooldownMs <= 0) {
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+  }
+
+  public update(effDtMs: number, tickCooldown = true): void {
+    const dt = sanitizeCooldownDtMs(effDtMs);
+    if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
       this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
     }
     if (this.activeCount <= 0) {
@@ -4850,7 +5064,13 @@ export class AshlingShieldShatterPool {
     clipBounds?: TurretClipBounds,
     passMode: AshlingFxPoolPassMode = 'both',
   ): void {
-    if (this.activeCount <= 0) {
+    if (
+      !g ||
+      typeof g !== 'object' ||
+      typeof g.fillStyle !== 'function' ||
+      (!isFastTriangleGraphics(g) && !hasCanvas2DPathMethods(g)) ||
+      this.activeCount <= 0
+    ) {
       return;
     }
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -4904,9 +5124,6 @@ export class AshlingShieldShatterPool {
         }
 
         // 1b. [R84-F5 / R91-F2 / R91-F4] Pass-0 (bright-only): 4 flying shards' 0x0d1015 dark contour backing quads
-        //     Uses flash-invariant `0.86 * shardFade` (aligned with `ringBackAlpha` & `AshlingAuraCollapsePool`) so
-        //     shard backing never darkens with rising flashIntensity (zero 101-step inversions at 51..286ms), and
-        //     defers fillStyle via fillStyledQuadFast so fully clipped bursts emit 0 orphan fillStyle calls.
         if (shardFade > 0.02) {
           const shardBackAlpha = 0.86 * shardFade;
 
@@ -5352,7 +5569,21 @@ export function drawAshWarderBulwarkField(
   reducedMotion = false,
   passMode: AshWarderBulwarkPassMode = 'both',
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(auraR) || auraR <= 0) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(auraR) ||
+    auraR <= 0 ||
+    auraR > MAX_SAFE_ASHLING_RADIUS ||
+    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+  ) {
+    return;
+  }
+  if (!isFastTriangleGraphics(g) && !hasCanvas2DPathMethods(g)) {
     return;
   }
   const dRad = clamp(auraR * 0.052, 3.2, 5.4);
@@ -5362,10 +5593,15 @@ export function drawAshWarderBulwarkField(
     }
     const maxReach = auraR + dRad + 2.4;
     if (
-      cx + maxReach <= clipBounds.minX ||
-      cx - maxReach >= clipBounds.maxX ||
-      cy + maxReach <= clipBounds.minY ||
-      cy - maxReach >= clipBounds.maxY
+      isCircleOutsideClipBounds(
+        cx,
+        cy,
+        maxReach,
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      )
     ) {
       return;
     }
@@ -5374,7 +5610,7 @@ export function drawAshWarderBulwarkField(
   const drawBacking = passMode !== 'core';
   const drawCore = passMode !== 'backing';
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ)
@@ -5382,8 +5618,6 @@ export function drawAshWarderBulwarkField(
 
   if (drawBacking) {
     // 1a. [R49-X2 / R71-F3 / AUD4-C3-02 / 6bce84e5 #4] Pass-1 pre-disc dark contour backing (0x0d1015 @ 0.78)
-    //     for the outer containment ring (+2px) & 6 vertex diamonds (+1.4px). Lazy fillStyledQuadFast reuses the
-    //     ring's active fillStyle without emitting duplicate or clipped orphan fillStyle calls.
     let outerBackStyled = drawRingFast(
       g,
       cx,
@@ -5636,7 +5870,16 @@ export function drawAshWarderDetailOverlay(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
+    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+  ) {
     return;
   }
   if (clipBounds !== undefined) {
@@ -5659,7 +5902,7 @@ export function drawAshWarderDetailOverlay(
   const wingSway = clamp(safeStride * 0.14, -r * 0.08, r * 0.08);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const qWarderFlash = quantizeAshWarderFlash(effFlash);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ)
@@ -6073,10 +6316,11 @@ export class AshlingAuraCollapsePool {
 
   public triggerAuraCollapse(x: number, y: number, auraRadius: number): void {
     if (
-      !Number.isFinite(x) ||
-      !Number.isFinite(y) ||
+      !isSafeAshlingCoord(x) ||
+      !isSafeAshlingCoord(y) ||
       !Number.isFinite(auraRadius) ||
-      auraRadius <= 0
+      auraRadius <= 0 ||
+      auraRadius > MAX_SAFE_ASHLING_RADIUS
     ) {
       return;
     }
@@ -6140,9 +6384,21 @@ export class AshlingAuraCollapsePool {
     this.syncSlotKinematics(slot);
   }
 
-  public update(effDtMs: number): void {
-    const dt = sanitizeDtMs(effDtMs);
-    if (this.brightCooldownMs > 0) {
+  /**
+   * Advances only the WCAG 2.1 SC 2.3.1 bright-flash refractory timer using wall-clock dtMs,
+   * so cooldown keeps draining even during hitstop freeze or when zero slots are active.
+   */
+  public tickBrightCooldown(dtMs: number): void {
+    const dt = sanitizeCooldownDtMs(dtMs);
+    if (dt <= 0 || this.brightCooldownMs <= 0) {
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+  }
+
+  public update(effDtMs: number, tickCooldown = true): void {
+    const dt = sanitizeCooldownDtMs(effDtMs);
+    if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
       this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
     }
     if (this.activeCount <= 0) {
@@ -6173,7 +6429,13 @@ export class AshlingAuraCollapsePool {
     clipBounds?: TurretClipBounds,
     passMode: AshlingFxPoolPassMode = 'both',
   ): void {
-    if (this.activeCount <= 0) {
+    if (
+      !g ||
+      typeof g !== 'object' ||
+      typeof g.fillStyle !== 'function' ||
+      (!isFastTriangleGraphics(g) && !hasCanvas2DPathMethods(g)) ||
+      this.activeCount <= 0
+    ) {
       return;
     }
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -6250,10 +6512,10 @@ export class AshlingAuraCollapsePool {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const qWarderFlash = quantizeAshWarderFlash(effFlash);
-    const brightRingColor =
-      qWarderFlash > 0
-        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
+  const qWarderFlash = quantizeAshWarderFlash(effFlash);
+  const brightRingColor =
+    qWarderFlash > 0
+      ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
     const brightShardColor =
       effFlash > 0
@@ -6481,7 +6743,16 @@ export function drawFlareSkitterDetailOverlay(
   reducedMotion = false,
   hasHeavyFrontShield = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
+    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
+    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+  ) {
     return;
   }
   const pounceArcBaseR = hasHeavyFrontShield

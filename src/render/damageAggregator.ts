@@ -7,6 +7,10 @@ export const MAX_BUCKETS = 32;
 
 const MAX_RAW_STAGING = 32;
 const BADGE_CACHE_LIMIT = 64;
+const MAX_SAFE_COORD = 1e6;
+const MAX_SAFE_DAMAGE = 1e12;
+const MAX_SAFE_ENTITY_RADIUS = 1e4;
+const MAX_SAFE_REVEAL_DELAY_MS = 60_000;
 // Sustained-horde saturation backpressure: keeps <= ~16 popups & <= ~6 crit plates on screen
 // so the 200-entity horde behind them stays clearly readable with zero overlaps & 100% damage conservation.
 const SATURATED_ACTIVE_THRESHOLD = 19;
@@ -198,12 +202,24 @@ function sanitizeTargetId(targetId: string | undefined): string | undefined {
   return typeof targetId === 'string' && targetId.length > 0 ? targetId : undefined;
 }
 
+function sanitizeCoord(value: number): number {
+  return Number.isFinite(value) ? clamp(value, -MAX_SAFE_COORD, MAX_SAFE_COORD) : 0;
+}
+
+function sanitizeDamage(value: number): number {
+  return Math.min(value, MAX_SAFE_DAMAGE);
+}
+
 function sanitizeOptionalCoord(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) ? value : undefined;
+  return value !== undefined && Number.isFinite(value)
+    ? clamp(value, -MAX_SAFE_COORD, MAX_SAFE_COORD)
+    : undefined;
 }
 
 function sanitizeOptionalRadius(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
+  return value !== undefined && Number.isFinite(value)
+    ? clamp(value, 0, MAX_SAFE_ENTITY_RADIUS)
+    : undefined;
 }
 
 function sanitizeOptionalBarClearance(value: number | undefined): number | undefined {
@@ -231,7 +247,9 @@ function isBossScaleRadius(entityRadius: number | undefined): boolean {
 }
 
 function sanitizeOptionalDelay(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
+  return value !== undefined && Number.isFinite(value)
+    ? clamp(value, 0, MAX_SAFE_REVEAL_DELAY_MS)
+    : undefined;
 }
 
 function createEmptyOutputItem(): MutableAggregatedDamageSpawn {
@@ -440,11 +458,14 @@ function addHitToBucket(
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
 ): void {
-  if (isRedline) {
-    bucket.redlineDamageSum += damage;
-  }
   const prevDamage = bucket.damageSum;
-  const nextDamage = prevDamage + damage;
+  const rawNextDamage = prevDamage + damage;
+  const nextDamage = Math.min(MAX_SAFE_DAMAGE, rawNextDamage);
+  const rawRedlineDamage = isRedline ? bucket.redlineDamageSum + damage : bucket.redlineDamageSum;
+  bucket.redlineDamageSum =
+    rawNextDamage > MAX_SAFE_DAMAGE && Number.isFinite(rawNextDamage) && rawNextDamage > 0
+      ? Math.min(nextDamage, rawRedlineDamage * (nextDamage / rawNextDamage))
+      : Math.min(nextDamage, rawRedlineDamage);
   bucket.isRedline = bucket.redlineDamageSum >= nextDamage * 0.5;
   const nextWeightedX = bucket.weightedX + x * damage;
   const nextWeightedY = bucket.weightedY + y * damage;
@@ -452,9 +473,9 @@ function addHitToBucket(
   bucket.weightedX = nextWeightedX;
   bucket.weightedY = nextWeightedY;
 
-  const cx = nextWeightedX / nextDamage;
-  const cy = nextWeightedY / nextDamage;
-  if (Number.isFinite(cx) && Number.isFinite(cy)) {
+  const cx = nextWeightedX / rawNextDamage;
+  const cy = nextWeightedY / rawNextDamage;
+  if (Number.isFinite(cx) && Number.isFinite(cy) && rawNextDamage <= MAX_SAFE_DAMAGE) {
     bucket.centroidX = cx;
     bucket.centroidY = cy;
   } else {
@@ -556,16 +577,17 @@ function addHitToBucket(
 
 function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   const prevDamage = target.damageSum;
-  const nextDamage = prevDamage + source.damageSum;
+  const rawNextDamage = prevDamage + source.damageSum;
+  const nextDamage = Math.min(MAX_SAFE_DAMAGE, rawNextDamage);
   const nextWeightedX = target.weightedX + source.weightedX;
   const nextWeightedY = target.weightedY + source.weightedY;
   target.damageSum = nextDamage;
   target.weightedX = nextWeightedX;
   target.weightedY = nextWeightedY;
 
-  const cx = nextWeightedX / nextDamage;
-  const cy = nextWeightedY / nextDamage;
-  if (Number.isFinite(cx) && Number.isFinite(cy)) {
+  const cx = nextWeightedX / rawNextDamage;
+  const cy = nextWeightedY / rawNextDamage;
+  if (Number.isFinite(cx) && Number.isFinite(cy) && rawNextDamage <= MAX_SAFE_DAMAGE) {
     target.centroidX = cx;
     target.centroidY = cy;
   } else {
@@ -575,7 +597,11 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   }
 
   target.hitCount += source.hitCount;
-  target.redlineDamageSum += source.redlineDamageSum;
+  const rawRedlineDamage = target.redlineDamageSum + source.redlineDamageSum;
+  target.redlineDamageSum =
+    rawNextDamage > MAX_SAFE_DAMAGE && Number.isFinite(rawNextDamage) && rawNextDamage > 0
+      ? Math.min(nextDamage, rawRedlineDamage * (nextDamage / rawNextDamage))
+      : Math.min(nextDamage, rawRedlineDamage);
   target.isRedline = target.redlineDamageSum >= nextDamage * 0.5;
 
   if (target.targetId !== undefined && target.targetId === source.targetId) {
@@ -738,9 +764,9 @@ function copySanitizedParamsToOutput(
 ): void {
   const entityRadius = sanitizeOptionalRadius(hit.entityRadius);
   const hitIsBoss = isBossScaleRadius(entityRadius);
-  out.x = Number.isFinite(hit.x) ? hit.x : 0;
-  out.y = Number.isFinite(hit.y) ? hit.y : 0;
-  out.damage = hit.damage;
+  out.x = sanitizeCoord(hit.x);
+  out.y = sanitizeCoord(hit.y);
+  out.damage = sanitizeDamage(hit.damage);
   out.isCrit = Boolean(hit.isCrit);
   out.armorMitigated = Boolean(hit.armorMitigated);
   out.isRedline = Boolean(hit.isRedline);
@@ -914,9 +940,9 @@ export class DenseDamageAggregator {
       bucketCount = this.ingestIntoBucketPool(
         this.batchBuckets,
         bucketCount,
-        Number.isFinite(hit.x) ? hit.x : 0,
-        Number.isFinite(hit.y) ? hit.y : 0,
-        hit.damage,
+        sanitizeCoord(hit.x),
+        sanitizeCoord(hit.y),
+        sanitizeDamage(hit.damage),
         Boolean(hit.isCrit),
         Boolean(hit.armorMitigated),
         Boolean(hit.isRedline),
@@ -953,13 +979,13 @@ export class DenseDamageAggregator {
   }
 
   enqueue(hit: DamageNumberSpawnParams): boolean {
-    if (!Number.isFinite(hit.damage) || hit.damage <= 0) {
+    if (!hit || !Number.isFinite(hit.damage) || hit.damage <= 0) {
       return false;
     }
 
-    const x = Number.isFinite(hit.x) ? hit.x : 0;
-    const y = Number.isFinite(hit.y) ? hit.y : 0;
-    const damage = hit.damage;
+    const x = sanitizeCoord(hit.x);
+    const y = sanitizeCoord(hit.y);
+    const damage = sanitizeDamage(hit.damage);
     const isCrit = Boolean(hit.isCrit);
     const armorMitigated = Boolean(hit.armorMitigated);
     const isRedline = Boolean(hit.isRedline);

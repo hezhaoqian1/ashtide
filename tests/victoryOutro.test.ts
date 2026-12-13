@@ -650,6 +650,26 @@ describe('WebGL-safe rendering primitives, viewport bounds, and architecture iso
     const hidden = createStrictGraphicsMock();
     drawClimaxVictoryCrest(hidden, { alpha: 0 });
     expect(hidden.calls.length).toBe(0);
+
+    // [Merge Audit P2 #7] Extreme visualTimeMs (> 1e12, e.g. 1e308 / Infinity) must fail closed to phase 0 (matching visualTimeMs=0)
+    const crestZero = createStrictGraphicsMock();
+    drawClimaxVictoryCrest(crestZero, {
+      alpha: 1,
+      visualTimeMs: 0,
+      accessibility: { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 },
+    });
+    for (const badTime of [-1, 1e308, -1e308, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      const crestBad = createStrictGraphicsMock();
+      drawClimaxVictoryCrest(crestBad, {
+        alpha: 1,
+        visualTimeMs: badTime,
+        accessibility: { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 },
+      });
+      expect(
+        crestBad.calls,
+        `Merge Audit P2 #7: drawClimaxVictoryCrest(visualTimeMs=${badTime}) must fail closed to visualTimeMs=0`,
+      ).toEqual(crestZero.calls);
+    }
   });
 
   it('keeps src/render/victoryOutro.ts strictly framework-free, deterministic, and free of forbidden WebGL/naming APIs', () => {
@@ -976,37 +996,129 @@ describe('Resilience against negative, NaN, Infinity, and huge dtMs / inputs', (
       assertSnapshotFinite(snap);
       expect(snap.elapsedMs).toBe(0);
       expect(snap.act).toBe('detonation');
+      expect(snap.flashFactor, '[Audit R6-3] NaN flashIntensity fails closed to 0').toBe(0);
     }
 
-    // Advance into Act 2, then poke with hostile dtMs and out-of-range flashIntensity
+    // Advance into Act 2, then poke with hostile dtMs and out-of-range / non-finite flashIntensity
     ctrl.update(2000, { flashEnabled: true, flashIntensity: -99 });
     assertSnapshotFinite(ctrl.getSnapshot());
     expect(ctrl.getSnapshot().act).toBe('tide_recede');
     expect(ctrl.getSnapshot().flashFactor).toBe(0);
+
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const sBad = ctrl.update(0, { flashEnabled: true, flashIntensity: badFlash });
+      assertSnapshotFinite(sBad);
+      expect(
+        sBad.flashFactor,
+        `[Audit R6-3] victoryOutro flashIntensity=${String(badFlash)} fails closed to 0`,
+      ).toBe(0);
+    }
 
     ctrl.update(Number.NaN, { flashEnabled: true, flashIntensity: 999 });
     assertSnapshotFinite(ctrl.getSnapshot());
     expect(ctrl.getSnapshot().elapsedMs).toBe(2000);
     expect(ctrl.getSnapshot().flashFactor).toBe(1);
 
-    // Huge finite dtMs advances cleanly into settlement without NaN or Infinity
+    // Huge finite dtMs advances cleanly into settlement without NaN or Infinity; +Infinity flash fails closed to 0
     ctrl.update(Number.MAX_VALUE, {
       flashEnabled: true,
       flashIntensity: Number.POSITIVE_INFINITY,
     });
     const settled = ctrl.getSnapshot();
     assertSnapshotFinite(settled);
+    expect(settled.flashFactor, '[Audit R6-3] +Infinity flashIntensity fails closed to 0').toBe(0);
     expect(settled.act).toBe('settlement');
     expect(settled.settlementReady).toBe(true);
     expect(ctrl.isHoldingSettlement()).toBe(false);
     expect(settled.settlementBackdropAlpha).toBe(1);
 
-    const gfx = createStrictGraphicsMock();
-    drawClimaxTideRecede(gfx, settled, {
-      flashEnabled: true,
-      flashIntensity: Number.NaN,
-    });
-    assertAllCallsInsideViewport(gfx);
+    // Verify drawClimaxTideRecede and drawClimaxVictoryCrest fail closed identically to Flash-OFF on NaN/±Infinity
+    const gfxOff = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOff, settled, { flashEnabled: false, flashIntensity: 0 });
+    const crestOff = createStrictGraphicsMock();
+    drawClimaxVictoryCrest(crestOff, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 400 });
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const gfxBad = createStrictGraphicsMock();
+      drawClimaxTideRecede(gfxBad, settled, { flashEnabled: true, flashIntensity: badFlash });
+      assertAllCallsInsideViewport(gfxBad);
+      expect(
+        gfxBad.calls,
+        `[Audit R6-3] drawClimaxTideRecede bad=${String(badFlash)} matches Flash-OFF`,
+      ).toEqual(gfxOff.calls);
+
+      const crestBad = createStrictGraphicsMock();
+      drawClimaxVictoryCrest(crestBad, {
+        flashEnabled: true,
+        flashIntensity: badFlash,
+        visualTimeMs: 400,
+      });
+      assertAllCallsInsideViewport(crestBad);
+      expect(
+        crestBad.calls,
+        `[Audit R6-3] drawClimaxVictoryCrest bad=${String(badFlash)} matches Flash-OFF`,
+      ).toEqual(crestOff.calls);
+
+      const synthBad = createStrictGraphicsMock();
+      drawClimaxTideRecede(synthBad, { ...settled, flashFactor: badFlash });
+      assertAllCallsInsideViewport(synthBad);
+      expect(
+        synthBad.calls,
+        `[Audit R6 P2] drawClimaxTideRecede synthetic snapshot.flashFactor=${String(badFlash)} matches Flash-OFF`,
+      ).toEqual(gfxOff.calls);
+    }
+
+    // [Audit R7 P2] Unmasked synthetic Flash-ON snapshot test: construct active Flash-ON snapshots in
+    // BOTH Act 2 (2200ms, active shimmering motes + banner + curtain) and Act 3 (4000ms, lingering motes)
+    // so corrupted snapshot.flashFactor (NaN/±Infinity) cannot leak Flash-ON mote.alpha or shimmer.
+    const ctrlOn = new ClimaxVictoryOutroController();
+    ctrlOn.start(true);
+    const snapOnAct2 = ctrlOn.update(2200, { flashEnabled: true, flashIntensity: 1 });
+    expect(snapOnAct2.act).toBe('tide_recede');
+    expect(snapOnAct2.flashFactor).toBe(1);
+    expect(snapOnAct2.motes.some((m) => m.visible)).toBe(true);
+
+    const gfxOnAct2 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOnAct2, snapOnAct2);
+    const gfxOffAct2 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOffAct2, snapOnAct2, { flashEnabled: false, flashIntensity: 0 });
+    expect(
+      gfxOnAct2.calls,
+      '[Audit R7 P2] sanity: Act 2 Flash-ON draw must differ from Flash-OFF draw (unmasked)',
+    ).not.toEqual(gfxOffAct2.calls);
+
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const synthBadAct2 = createStrictGraphicsMock();
+      drawClimaxTideRecede(synthBadAct2, { ...snapOnAct2, flashFactor: badFlash });
+      assertAllCallsInsideViewport(synthBadAct2);
+      expect(
+        synthBadAct2.calls,
+        `[Audit R7 P2] Act 2 Flash-ON snapshot with flashFactor=${String(badFlash)} must match Flash-OFF identically`,
+      ).toEqual(gfxOffAct2.calls);
+    }
+
+    const snapOnAct3 = ctrlOn.update(1800, { flashEnabled: true, flashIntensity: 1 });
+    expect(snapOnAct3.act).toBe('settlement');
+    expect(snapOnAct3.flashFactor).toBe(1);
+    expect(snapOnAct3.motes.some((m) => m.visible)).toBe(true);
+
+    const gfxOnAct3 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOnAct3, snapOnAct3);
+    const gfxOffAct3 = createStrictGraphicsMock();
+    drawClimaxTideRecede(gfxOffAct3, snapOnAct3, { flashEnabled: false, flashIntensity: 0 });
+    expect(
+      gfxOnAct3.calls,
+      '[Audit R7 P2] sanity: Act 3 Flash-ON draw must differ from Flash-OFF draw (unmasked)',
+    ).not.toEqual(gfxOffAct3.calls);
+
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const synthBadAct3 = createStrictGraphicsMock();
+      drawClimaxTideRecede(synthBadAct3, { ...snapOnAct3, flashFactor: badFlash });
+      assertAllCallsInsideViewport(synthBadAct3);
+      expect(
+        synthBadAct3.calls,
+        `[Audit R7 P2] Act 3 Flash-ON snapshot with flashFactor=${String(badFlash)} must match Flash-OFF identically`,
+      ).toEqual(gfxOffAct3.calls);
+    }
   });
 
   it('keeps drawClimaxVictoryCrest finite and inside 540x960 under hostile inputs', () => {

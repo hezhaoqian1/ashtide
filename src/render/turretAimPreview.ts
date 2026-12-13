@@ -1,6 +1,12 @@
 import type { TurretDelivery } from '../data/types.ts';
 import { MAX_AIM_ANGLE, MIN_AIM_ANGLE } from '../sim/constants.ts';
+import {
+  fillPolyCanvas2DSplitXY,
+  hasCanvas2DPolyMethods,
+  hasFastFillTriangle,
+} from './canvas2dFallback';
 import { clamp, clamp01 } from './config';
+import { tryFillConvexPolyFanFastBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 import type { GraphicsLike } from './turretVisuals';
 
 /** Pulse frequency for active aim-preview highlights (strictly <= 1.6 Hz per WCAG 2.1 SC 2.3.1). */
@@ -116,19 +122,32 @@ let clipSegY0 = 0;
 let clipSegX1 = 0;
 let clipSegY1 = 0;
 
+const MAX_SAFE_WORLD_COORD = 1e6;
+const MAX_SAFE_TIME_MS = 1e12;
+const MAX_SAFE_FLASH_INTENSITY = 1e6;
+
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-function finitePositiveOr(value: number, fallback: number): number {
-  return Number.isFinite(value) && value > 0 ? value : fallback;
+function finiteCoordOr(value: number, fallback: number): number {
+  return Number.isFinite(value) && Math.abs(value) <= MAX_SAFE_WORLD_COORD ? value : fallback;
+}
+
+function finitePositiveRangeOr(value: number, fallback: number): number {
+  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_WORLD_COORD ? value : fallback;
 }
 
 function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible) {
+  if (
+    flashVisible !== true ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_FLASH_INTENSITY
+  ) {
     return 0;
   }
-  return clamp01(finiteOr(flashIntensity, 1));
+  return clamp01(flashIntensity);
 }
 
 function lerpColorHex(a: number, b: number, t: number): number {
@@ -211,10 +230,44 @@ let clipMinX = Number.NEGATIVE_INFINITY;
 let clipMaxX = Number.POSITIVE_INFINITY;
 let clipMinY = Number.NEGATIVE_INFINITY;
 let clipMaxY = Number.POSITIVE_INFINITY;
+let pendingStyleActive = false;
+let pendingStyleColor = 0;
+let pendingStyleAlpha = 0;
 const clipPolyX0 = new Float64Array(12);
 const clipPolyY0 = new Float64Array(12);
 const clipPolyX1 = new Float64Array(12);
 const clipPolyY1 = new Float64Array(12);
+const clipPolyXY = new Float64Array(24);
+
+function setLazyFillStyle(color: number, alpha: number): void {
+  pendingStyleColor = color;
+  pendingStyleAlpha = alpha;
+  pendingStyleActive = true;
+}
+
+function flushLazyFillStyle(g: GraphicsLike): void {
+  if (pendingStyleActive) {
+    g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+    pendingStyleActive = false;
+  }
+}
+
+function polygonArea2XY(xs: Float64Array, ys: Float64Array, count: number): number {
+  if (count < 3) {
+    return 0;
+  }
+  const x0 = xs[0]!;
+  const y0 = ys[0]!;
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = xs[i]! - x0;
+    const ay = ys[i]! - y0;
+    const bx = xs[i + 1]! - x0;
+    const by = ys[i + 1]! - y0;
+    area2 += ax * by - ay * bx;
+  }
+  return area2;
+}
 
 function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
@@ -276,6 +329,18 @@ function fillQuad(
   x3: number,
   y3: number,
 ): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x3) ||
+    !Number.isFinite(y3)
+  ) {
+    return;
+  }
   const qMinX = Math.min(x0, x1, x2, x3);
   const qMaxX = Math.max(x0, x1, x2, x3);
   const qMinY = Math.min(y0, y1, y2, y3);
@@ -291,8 +356,31 @@ function fillQuad(
     return;
   }
   if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY && qMaxY <= clipMaxY) {
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return;
+    }
+    flushLazyFillStyle(g);
+    if (hasFastFillTriangle(g)) {
+      if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+        g.fillTriangle(x0, y0, x1, y1, x2, y2);
+        g.fillTriangle(x0, y0, x2, y2, x3, y3);
+      }
+    } else {
+      clipPolyX0[0] = x0;
+      clipPolyY0[0] = y0;
+      clipPolyX0[1] = x1;
+      clipPolyY0[1] = y1;
+      clipPolyX0[2] = x2;
+      clipPolyY0[2] = y2;
+      clipPolyX0[3] = x3;
+      clipPolyY0[3] = y3;
+      fillPolyCanvas2DSplitXY(g, clipPolyX0, clipPolyY0, 4);
+    }
     return;
   }
   clipPolyX0[0] = x0;
@@ -352,8 +440,43 @@ function fillQuad(
     curX = nextX;
     curY = nextY;
   }
+  if (count < 3) {
+    return;
+  }
+  for (let i = 0; i < count; i += 1) {
+    const vx = curX[i]!;
+    const vy = curY[i]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      return;
+    }
+    curX[i] = clamp(vx, clipMinX, clipMaxX);
+    curY[i] = clamp(vy, clipMinY, clipMaxY);
+  }
+  if (!(Math.abs(polygonArea2XY(curX, curY, count)) > 1e-6)) {
+    return;
+  }
+  flushLazyFillStyle(g);
+  if (!hasFastFillTriangle(g)) {
+    fillPolyCanvas2DSplitXY(g, curX, curY, count);
+    return;
+  }
   const ax = curX[0]!;
   const ay = curY[0]!;
+  if (
+    count === 4 &&
+    tryFillQuadFastBatch(g, ax, ay, curX[1]!, curY[1]!, curX[2]!, curY[2]!, curX[3]!, curY[3]!)
+  ) {
+    return;
+  }
+  if (count !== 4 && count <= 12) {
+    for (let i = 0; i < count; i += 1) {
+      clipPolyXY[i * 2] = curX[i]!;
+      clipPolyXY[i * 2 + 1] = curY[i]!;
+    }
+    if (tryFillConvexPolyFanFastBatch(g, clipPolyXY, count)) {
+      return;
+    }
+  }
   for (let i = 1; i + 1 < count; i += 1) {
     g.fillTriangle(ax, ay, curX[i]!, curY[i]!, curX[i + 1]!, curY[i + 1]!);
   }
@@ -372,14 +495,25 @@ function fillThickLine(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const len = Math.hypot(dx, dy);
-  if (!Number.isFinite(len) || !(len > 1e-4) || !(width > 0) || !(alpha > 0)) {
+  if (
+    !Number.isFinite(len) ||
+    !(len > 1e-4) ||
+    !Number.isFinite(width) ||
+    !(width > 0) ||
+    !Number.isFinite(alpha) ||
+    !(alpha > 0)
+  ) {
     return;
   }
   const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
-  g.fillStyle(color, alpha);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+    return;
+  }
+  setLazyFillStyle(color, alpha);
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+  pendingStyleActive = false;
 }
 
 function fillThickLineStyled(
@@ -393,12 +527,15 @@ function fillThickLineStyled(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const len = Math.hypot(dx, dy);
-  if (!Number.isFinite(len) || !(len > 1e-4) || !(width > 0)) {
+  if (!Number.isFinite(len) || !(len > 1e-4) || !Number.isFinite(width) || !(width > 0)) {
     return;
   }
   const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+    return;
+  }
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
 }
 
@@ -621,11 +758,12 @@ function fillDashedArc(
   color: number,
   alpha: number,
 ): void {
-  if (!(alpha > 0)) {
+  if (!Number.isFinite(alpha) || !(alpha > 0)) {
     return;
   }
-  g.fillStyle(color, alpha);
+  setLazyFillStyle(color, alpha);
   fillDashedArcStyled(g, cx, cy, r, startAngle, endAngle, dashCount, width);
+  pendingStyleActive = false;
 }
 
 function fillChevronStyled(
@@ -662,11 +800,12 @@ function fillChevron(
   color: number,
   alpha: number,
 ): void {
-  if (!(alpha > 0)) {
+  if (!Number.isFinite(alpha) || !(alpha > 0)) {
     return;
   }
-  g.fillStyle(color, alpha);
+  setLazyFillStyle(color, alpha);
   fillChevronStyled(g, tipX, tipY, dirX, dirY, perpX, perpY, wingBack, wingSpan, thickness);
+  pendingStyleActive = false;
 }
 
 function drawDelayedMortarPreview(
@@ -700,7 +839,7 @@ function drawDelayedMortarPreview(
   );
   const landX = clampedAimX;
   const landY = clampedAimY;
-  const blastR = clamp(finitePositiveOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
+  const blastR = clamp(finitePositiveRangeOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
 
   // Clip centerlines against [minX+3, maxX-3] x [max(minY, clipMinY)+2.4, defenseLineY-6.4] so even +/-2.3px
   // dark-backed thick-line vertices stay strictly inside [minX, maxX] x [clipMinY, defenseLineY-4] without shifting landY.
@@ -747,9 +886,9 @@ function drawDelayedMortarPreview(
     const isBack = pass === 0;
     const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
     if (isBack) {
-      g.fillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else if (hasClipRect) {
-      g.fillStyle(baseColor, ringAlpha);
+      setLazyFillStyle(baseColor, ringAlpha);
     }
     if (hasClipRect) {
       fillClippedPolyRing(
@@ -767,7 +906,7 @@ function drawDelayedMortarPreview(
       );
     }
     if (!isBack) {
-      g.fillStyle(baseColor, tickAlpha);
+      setLazyFillStyle(baseColor, tickAlpha);
     }
     if (hasClipRect) {
       fillClippedThickLineStyled(g, landX - perimOut, landY, landX - perimIn, landY, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
@@ -828,7 +967,7 @@ function drawBreachScatterPreview(
     Math.PI * 0.42,
   );
   const sweetSpotR = clamp(
-    finitePositiveOr(optimalRangeMax, DEFAULT_OPTIMAL_RANGE),
+    finitePositiveRangeOr(optimalRangeMax, DEFAULT_OPTIMAL_RANGE),
     40,
     Math.max(60, range),
   );
@@ -873,9 +1012,9 @@ function drawBreachScatterPreview(
     const isBack = pass === 0;
     const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
     if (isBack) {
-      g.fillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else {
-      g.fillStyle(coneColor, coneAlpha);
+      setLazyFillStyle(coneColor, coneAlpha);
     }
     for (let s = 0; s < 3; s += 1) {
       const r0 = sweetSpotR * (0.28 + s * 0.26);
@@ -887,7 +1026,7 @@ function drawBreachScatterPreview(
       fillDashedArcStyled(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4 + pad);
     } else {
       fillDashedArc(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4, arcColor, arcAlpha);
-      g.fillStyle(coneColor, coneAlpha);
+      setLazyFillStyle(coneColor, coneAlpha);
     }
     fillThickLineStyled(g, turretX + lCos * sweetSpotR, turretY + lSin * sweetSpotR, turretX + lCos * sweetSpotR - lPerpX * 7, turretY + lSin * sweetSpotR - lPerpY * 7, 2.2 + pad);
     fillThickLineStyled(g, turretX + rCos * sweetSpotR, turretY + rSin * sweetSpotR, turretX + rCos * sweetSpotR + rPerpX * 7, turretY + rSin * sweetSpotR + rPerpY * 7, 2.2 + pad);
@@ -960,7 +1099,7 @@ function drawReturningBladePreview(
         : -1;
   const perpX = chordLen > 1e-4 ? -chordY / chordLen : 1;
   const perpY = chordLen > 1e-4 ? chordX / chordLen : 0;
-  const bladeWidth = finitePositiveOr(blastRadius, DEFAULT_BLADE_WIDTH);
+  const bladeWidth = finitePositiveRangeOr(blastRadius, DEFAULT_BLADE_WIDTH);
   const peakArc = flankSign * Math.min(bladeWidth * 0.85, BLADE_MAX_FLANK_ARC);
   const bladeRadius = clamp(bladeWidth * 0.55, 7.5, 18);
   const padMinX = minX + bladeRadius;
@@ -974,9 +1113,9 @@ function drawReturningBladePreview(
     const isBack = pass === 0;
     const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
     if (isBack) {
-      g.fillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else {
-      g.fillStyle(outColor, outAlpha);
+      setLazyFillStyle(outColor, outAlpha);
     }
     const diamondW = 2.2 + pad;
     fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, diamondW);
@@ -1003,7 +1142,7 @@ function drawReturningBladePreview(
     }
 
     if (!isBack) {
-      g.fillStyle(retColor, retAlpha);
+      setLazyFillStyle(retColor, retAlpha);
     }
     for (let i = 0; i < dashCount; i += 1) {
       const t0 = 0.08 + i * 0.118;
@@ -1241,9 +1380,9 @@ function drawEscalatingLancePreview(
     const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
     const segW = railThickness + pad;
     if (isBack) {
-      g.fillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else {
-      g.fillStyle(railColor, railAlpha);
+      setLazyFillStyle(railColor, railAlpha);
     }
     for (let i = 0; i < segmentCount; i += 1) {
       const d0 = startD + i * stepD;
@@ -1269,7 +1408,7 @@ function drawEscalatingLancePreview(
       );
     }
     if (!isBack) {
-      g.fillStyle(coreColor, coreAlpha);
+      setLazyFillStyle(coreColor, coreAlpha);
     }
     for (let i = 1; i < segmentCount; i += 2) {
       const midD = startD + i * stepD + segLen * 0.5;
@@ -1338,9 +1477,9 @@ function drawPierceSlugPreview(
     const isBack = pass === 0;
     const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
     if (isBack) {
-      g.fillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else {
-      g.fillStyle(bracketColor, bracketAlpha);
+      setLazyFillStyle(bracketColor, bracketAlpha);
     }
     fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx + cos * halfH, ly + sin * halfH, 2.8 + pad);
     fillThickLineStyled(g, lx + cos * halfH, ly + sin * halfH, lx + cos * halfH - perpX * serif, ly + sin * halfH - perpY * serif, 2.4 + pad);
@@ -1518,9 +1657,9 @@ function drawRapidStreamPreview(
     const isBack = pass === 0;
     const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
     if (isBack) {
-      g.fillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else {
-      g.fillStyle(color, alpha);
+      setLazyFillStyle(color, alpha);
     }
     tryDrawRapidBracket(g, cx, cy, cx + perpX * bloomHalfPx, cy + perpY * bloomHalfPx, lCos, lSin, -lSin, lCos, perpX, perpY, -1, bracketMinX, bracketMaxX, bracketMinY, bracketMaxY, minClearSq, pad);
     tryDrawRapidBracket(g, cx, cy, cx - perpX * bloomHalfPx, cy - perpY * bloomHalfPx, rCos, rSin, -rSin, rCos, -perpX, -perpY, 1, bracketMinX, bracketMaxX, bracketMinY, bracketMaxY, minClearSq, pad);
@@ -1532,16 +1671,26 @@ function drawRapidStreamPreview(
  * flash-monotonic tactical aim-preview cues tailored to each of the 6 canonical turrets.
  */
 export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInput): void {
-  const turretX = finiteOr(input.turretX, 270);
-  const turretY = finiteOr(input.turretY, DEFAULT_DEFENSE_LINE_Y);
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    (!hasFastFillTriangle(g) && !hasCanvas2DPolyMethods(g)) ||
+    !input ||
+    typeof input !== 'object'
+  ) {
+    return;
+  }
+  const turretX = finiteCoordOr(input.turretX, 270);
+  const turretY = finiteCoordOr(input.turretY, DEFAULT_DEFENSE_LINE_Y);
 
-  const rawRoadLeft = finiteOr(input.roadLeft, DEFAULT_ROAD_LEFT);
-  const rawRoadRight = finiteOr(input.roadRight, DEFAULT_ROAD_RIGHT);
+  const rawRoadLeft = finiteCoordOr(input.roadLeft, DEFAULT_ROAD_LEFT);
+  const rawRoadRight = finiteCoordOr(input.roadRight, DEFAULT_ROAD_RIGHT);
   const minX = Math.min(rawRoadLeft, rawRoadRight);
   const maxX = Math.max(rawRoadLeft, rawRoadRight);
 
-  const rawTopEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
-  const rawDefenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const rawTopEngageY = finiteCoordOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
+  const rawDefenseLineY = finiteCoordOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
   const topEngageY = Math.min(rawTopEngageY, rawDefenseLineY);
   const defenseLineY = Math.max(rawTopEngageY, rawDefenseLineY);
   const maxMortarZoneY = Math.max(topEngageY, defenseLineY - MORTAR_DEFENSE_MARGIN);
@@ -1550,9 +1699,14 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
 
   const rawAimAngle = input.aimAngle;
   let aimAngle: number;
-  if (Number.isFinite(rawAimAngle)) {
+  if (Number.isFinite(rawAimAngle) && Math.abs(rawAimAngle) <= MAX_SAFE_WORLD_COORD) {
     aimAngle = rawAimAngle;
-  } else if (Number.isFinite(input.aimX) && Number.isFinite(input.aimY)) {
+  } else if (
+    Number.isFinite(input.aimX) &&
+    Math.abs(input.aimX) <= MAX_SAFE_WORLD_COORD &&
+    Number.isFinite(input.aimY) &&
+    Math.abs(input.aimY) <= MAX_SAFE_WORLD_COORD
+  ) {
     const dx = input.aimX - turretX;
     const dy = input.aimY - turretY;
     aimAngle = Math.hypot(dx, dy) > 1e-4 ? Math.atan2(dy, dx) : -Math.PI * 0.5;
@@ -1560,10 +1714,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
     aimAngle = -Math.PI * 0.5;
   }
 
-  const range = finitePositiveOr(input.range, DEFAULT_RANGE);
+  const range = finitePositiveRangeOr(input.range, DEFAULT_RANGE);
   const fallbackDist = Math.min(360, range * 0.5);
-  const aimX = finiteOr(input.aimX, turretX + Math.cos(aimAngle) * fallbackDist);
-  const aimY = finiteOr(input.aimY, turretY + Math.sin(aimAngle) * fallbackDist);
+  const aimX = finiteCoordOr(input.aimX, turretX + Math.cos(aimAngle) * fallbackDist);
+  const aimY = finiteCoordOr(input.aimY, turretY + Math.sin(aimAngle) * fallbackDist);
 
   const heatRatio = clamp01(finiteOr(input.heatRatio, 0));
   const clampedSpreadRad =
@@ -1572,8 +1726,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
       : 0;
   const heatSpreadRad = clamp(finiteOr(input.heatSpreadRad, 0), 0, Math.PI * 0.45);
   const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
-  const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
-  const timeSec = finiteOr(input.timeMs, 0) * 0.001;
+  const effFlash = effectiveFlash(input.flashVisible === true, input.flashIntensity);
+  const safeTimeMs =
+    Number.isFinite(input.timeMs) && Math.abs(input.timeMs) <= MAX_SAFE_TIME_MS ? input.timeMs : 0;
+  const timeSec = (safeTimeMs * 0.001) % 600;
   const pulse01 =
     effFlash > 0 && input.reducedMotion !== true
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * TURRET_AIM_PREVIEW_PULSE_HZ)
@@ -1585,13 +1741,29 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const prevClipMaxX = clipMaxX;
   const prevClipMinY = clipMinY;
   const prevClipMaxY = clipMaxY;
+  const prevStyleActive = pendingStyleActive;
+  const prevStyleColor = pendingStyleColor;
+  const prevStyleAlpha = pendingStyleAlpha;
   clipMinX = minX;
   clipMaxX = maxX;
   clipMinY =
-    input.clipTopY !== undefined && Number.isFinite(input.clipTopY)
+    input.clipTopY !== undefined &&
+    Number.isFinite(input.clipTopY) &&
+    Math.abs(input.clipTopY) <= MAX_SAFE_WORLD_COORD
       ? clamp(input.clipTopY, topEngageY, defenseLineY)
       : topEngageY;
   clipMaxY = defenseLineY;
+  pendingStyleActive = false;
+  if (clipMinX >= clipMaxX || clipMinY >= clipMaxY) {
+    clipMinX = prevClipMinX;
+    clipMaxX = prevClipMaxX;
+    clipMinY = prevClipMinY;
+    clipMaxY = prevClipMaxY;
+    pendingStyleActive = prevStyleActive;
+    pendingStyleColor = prevStyleColor;
+    pendingStyleAlpha = prevStyleAlpha;
+    return;
+  }
   try {
     switch (input.delivery) {
       case 'delayed_mortar':
@@ -1731,5 +1903,8 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
     clipMaxX = prevClipMaxX;
     clipMinY = prevClipMinY;
     clipMaxY = prevClipMaxY;
+    pendingStyleActive = prevStyleActive;
+    pendingStyleColor = prevStyleColor;
+    pendingStyleAlpha = prevStyleAlpha;
   }
 }

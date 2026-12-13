@@ -1018,7 +1018,7 @@ export class DamageNumberPool {
               er + (botClear > NON_BOSS_HULL_RIM_PAD_PX ? botClear : NON_BOSS_HULL_RIM_PAD_PX);
             const bodyHalfX = isLargeBoss ? er * BOSS_CROWN_WIDTH_RATIO : nonBossHalfX;
             const bodyBotR = isLargeBoss ? coreR : nonBossBotR;
-            const roadMidX = (minX + maxX) * 0.5;
+            const roadMidX = minX * 0.5 + maxX * 0.5;
             const prefSide: 1 | -1 =
               ex > roadMidX + 8 ? -1 : ex < roadMidX - 8 ? 1 : slot.driftVx < 0 ? -1 : 1;
             const oppSide: 1 | -1 = prefSide === 1 ? -1 : 1;
@@ -2783,7 +2783,7 @@ export class DamageNumberPool {
     if (rightOk && !leftOk) {
       return rightEdge;
     }
-    const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+    const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
     if (originX < corridorMidX - 1e-4) {
       return leftEdge;
     }
@@ -3046,6 +3046,12 @@ export class DamageNumberPool {
         this.comboEntryPool.push(entry);
       }
     }
+  };
+
+  private pendingComboRebaseShiftMs = 0;
+
+  private readonly rebaseComboEntry = (entry: TargetComboEntry): void => {
+    entry.lastSpawnTimeMs -= this.pendingComboRebaseShiftMs;
   };
 
   private readonly recycleComboEntry = (entry: TargetComboEntry): void => {
@@ -4303,7 +4309,7 @@ export class DamageNumberPool {
           anchorX = this.projectToCorridorFlankX(anchorX, halfW, safeMinX, safeMaxX, corridorTieDirX);
         }
         if (this.overlapsCorridor(initialX, initialY, halfW, halfH)) {
-          const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+          const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
           const projSourceX =
             Math.abs(origAnchorX - corridorMidX) > 1e-4 ? origAnchorX : initialX;
           initialX = this.projectToCorridorFlankX(
@@ -6576,7 +6582,7 @@ export class DamageNumberPool {
     const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
     const leftOk = rMinX <= leftEdge;
     const rightOk = rightEdge <= rMaxX;
-    const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+    const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
     let primIsLeft: boolean;
     if (leftOk && !rightOk) {
       primIsLeft = true;
@@ -9065,7 +9071,7 @@ export class DamageNumberPool {
     // 3. When corridor exclusion is active and the current flank is full, probe opposite flank
     //    strictly within maxRelocDistSq so wide corridors never trigger cross-road teleports ([R22-6]).
     if (bestDistSq === Number.POSITIVE_INFINITY && canFitFlank) {
-      const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+      const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
       const leftEdge = this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
       const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
       const oppX = origX < corridorMidX ? rightEdge : leftEdge;
@@ -10979,6 +10985,13 @@ export class DamageNumberPool {
       this.clockMs += dt;
     }
     this.purgeStaleCombos();
+    if (this.clockMs >= 1e9) {
+      this.pendingComboRebaseShiftMs = this.clockMs;
+      this.clockMs = 0;
+      if (this.targetComboMap.size > 0) {
+        this.targetComboMap.forEach(this.rebaseComboEntry);
+      }
+    }
 
     const baseFadeStart = clamp01(this.config.fadeOutStartRatio);
     const critFadeStart =

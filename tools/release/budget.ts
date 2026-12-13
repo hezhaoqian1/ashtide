@@ -21,20 +21,20 @@ export interface BundleBudgetLimits {
 export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_650 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against full-roster github/main@f2700fdf (#460) + Phaser Slim Round-4G
+  // Guardrails calibrated against full-roster github/main@5cd4cbe9 (#492) + Phaser Slim Round-4I
   // 7-chunk zero-cycle build (phaser-engine, game-audio, game-data, game-sim, game-render, game-ui,
-  // index; dist raw ~3,063 KB / gz9 ~837 KB, leaving ~387 KB raw / ~103 KB gz headroom for full
+  // index; dist raw ~3,044 KB / gz9 ~840 KB, leaving ~406 KB raw / ~100 KB gz headroom for full
   // 8-team feature expansion including dev-art telegraph wiring, 8/8 dev-combat, and Batch 4 50->60
   // cards while keeping every single JS chunk strictly <= 1024 KiB, index.html <= 12 KiB, and
-  // phaser-engine strictly locked <= 302 KiB [-74.5% vs stock Phaser]):
-  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4F (~310 KB),
-  // Round-4E (~317 KB), Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB),
-  // Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB),
-  // Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
+  // phaser-engine strictly locked <= 294 KiB [-75.0% vs stock Phaser]):
+  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4H (~302 KB),
+  // Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB),
+  // Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB),
+  // Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
   maxTotalRawBytes: 3_450_000,
   maxTotalGzipBytes: 940_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
-  maxPhaserChunkBytes: 302 * 1024,
+  maxPhaserChunkBytes: 294 * 1024,
   maxIndexHtmlBytes: 12 * 1024,
   maxZipBytes: 960 * 1024,
   requiredChunkPrefixes: Object.freeze([

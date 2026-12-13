@@ -1,4 +1,4 @@
-import { clamp, clamp01 } from './config';
+import { clamp, clamp01, resolveSafeIntensity01 } from './config';
 
 export const ASPHALT_BASE_HEX = 0x25282f;
 export const DEFAULT_ROAD_LEFT = 50;
@@ -251,26 +251,48 @@ export function computeHorizonHordeState(
     ensureScratchCapacity(state);
   }
 
+  if (input == null) {
+    state.pressure = 0;
+    state.hazeAlpha = 0;
+    state.dustPuffCount = 0;
+    state.silhouetteCount = 0;
+    for (let i = 0; i < MAX_HORIZON_DUST_PUFFS; i += 1) {
+      const puff = state.dustPuffs[i];
+      if (puff) {
+        puff.alpha = 0;
+      }
+    }
+    for (let i = 0; i < MAX_HORIZON_SILHOUETTES; i += 1) {
+      const silhouette = state.silhouettes[i];
+      if (silhouette) {
+        silhouette.fillAlpha = 0;
+        silhouette.rimAlpha = 0;
+        silhouette.eyeGlowAlpha = 0;
+      }
+    }
+    return state;
+  }
+
   const reserve = sanitizeNonNegativeSaturating(input.remainingReserve);
   const farActive = sanitizeNonNegativeSaturating(input.farFieldActiveCount);
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
 
   const rawLeft = sanitizeFinite(input.roadLeft, DEFAULT_ROAD_LEFT);
   const rawRight = sanitizeFinite(input.roadRight, DEFAULT_ROAD_RIGHT);
-  const hasFiniteRoadSpan = rawRight > rawLeft && Number.isFinite(rawRight - rawLeft);
-  const roadLeft = hasFiniteRoadSpan ? rawLeft : DEFAULT_ROAD_LEFT;
-  const roadRight = hasFiniteRoadSpan ? rawRight : DEFAULT_ROAD_RIGHT;
+  const roadBoundsValid =
+    Math.abs(rawLeft) <= 1e6 && Math.abs(rawRight) <= 1e6 && rawRight > rawLeft;
+  const roadLeft = roadBoundsValid ? rawLeft : DEFAULT_ROAD_LEFT;
+  const roadRight = roadBoundsValid ? rawRight : DEFAULT_ROAD_RIGHT;
   const roadWidth = Math.max(32, roadRight - roadLeft);
-  const horizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
+  const rawHorizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
+  const horizonY = Math.abs(rawHorizonY) <= 1e6 ? rawHorizonY : DEFAULT_HORIZON_Y;
 
   const flashEnabled = Boolean(input.flashEnabled);
   const rawFlashIntensity = input.flashIntensity;
   const flashIntensity =
     rawFlashIntensity === undefined
-      ? 1
-      : Number.isFinite(rawFlashIntensity)
-        ? clamp01(rawFlashIntensity)
-        : 0;
+      ? resolveSafeIntensity01(flashEnabled, 1)
+      : resolveSafeIntensity01(flashEnabled, rawFlashIntensity);
 
   const pressure = computeHorizonPressure(reserve, farActive);
   state.pressure = pressure;
@@ -337,9 +359,7 @@ export function computeHorizonHordeState(
     const rawY = horizonY + 4 + cycle * Math.max(12, maxPuffY - minPuffY - 6) + rowBias * 5;
 
     puff.x =
-      minPuffX <= maxPuffX
-        ? clamp(rawX, minPuffX, maxPuffX)
-        : roadLeft + (roadRight - roadLeft) * 0.5;
+      minPuffX <= maxPuffX ? clamp(rawX, minPuffX, maxPuffX) : roadLeft * 0.5 + roadRight * 0.5;
     puff.y = clamp(rawY, minPuffY, maxPuffY);
     puff.radius = radius;
     puff.alpha = clamp((0.11 + 0.24 * pressure) * (0.22 + 0.78 * envelope), 0.02, 0.36);
@@ -394,7 +414,7 @@ export function computeHorizonHordeState(
     const x =
       minCrowdX <= maxCrowdX
         ? clamp(roadLeft + crowdMarginX + baseNormX * crowdSpanX + swayOffset, minCrowdX, maxCrowdX)
-        : roadLeft + (roadRight - roadLeft) * 0.5;
+        : roadLeft * 0.5 + roadRight * 0.5;
 
     silhouette.x = x;
     silhouette.y = y;

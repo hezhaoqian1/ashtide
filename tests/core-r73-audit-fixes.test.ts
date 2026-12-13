@@ -305,8 +305,12 @@ interface SceneProbe {
   muzzleFlashBrightCooldownMs: number;
   bossFlankCueBrightCooldownMs: number;
   overheatUnlockBrightCooldownMs: number;
+  overheatRecoveryFx: {
+    clear: () => void;
+  };
   bossLawSweepBrightCooldownMs: number;
   aegisDeflectedBoltBrightCooldownMs: number;
+  externalAegisDeflectedBoltBrightLockMs: number;
   expansionBrightCooldownMs: number;
   vacuumLaneBrightCooldownMs: number;
   ashlingShatterPool: {
@@ -1051,6 +1055,7 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
         notifySpy.mockClear();
         s.damageNumberRenderer.clear();
         s.overheatUnlockBrightCooldownMs = 0;
+        s.overheatRecoveryFx.clear();
         s.hitImpactRingBrightCooldownMs = 340;
         s.consumeSimEvents([{ type: 'overheat', tick: 110, entered: false }]);
         s.frameDamageNumberStrobeDtMs = 16;
@@ -1084,6 +1089,7 @@ describe('R73 Strict 5-Class Audit Fixes (D1, D2, D3, D4, D6, D7)', () => {
         notifySpy.mockClear();
         s.damageNumberRenderer.clear();
         s.aegisDeflectedBoltBrightCooldownMs = 0;
+        s.externalAegisDeflectedBoltBrightLockMs = 0;
         expect(s.spawnAegisDeflectedBolt(TURRET_X, 340, TURRET_X + 80, 260)).toBe(true);
         s.frameDamageNumberStrobeDtMs = 16;
         s.renderWorld(1);
