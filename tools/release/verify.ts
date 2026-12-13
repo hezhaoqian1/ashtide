@@ -93,9 +93,21 @@ export const WEBGL_TELEMETRY_PRELOAD_SCRIPT = `(function () {
   }
   function wrapMethod(proto, key, counterKey, isShader) {
     var owner = findMethodOwner(proto, key);
-    if (!owner) return;
-    var orig = owner[key];
-    if (typeof orig !== 'function') return;
+    if (!owner) {
+      stats.ready = false;
+      return;
+    }
+    var orig;
+    try {
+      orig = owner[key];
+    } catch (_) {
+      stats.ready = false;
+      return;
+    }
+    if (typeof orig !== 'function') {
+      stats.ready = false;
+      return;
+    }
     if (orig.__ashtideBenchGlWrapper === true) return;
     var wrapped = function () {
       if (isShader) shaderDepth += 1;
@@ -128,12 +140,19 @@ export const WEBGL_TELEMETRY_PRELOAD_SCRIPT = `(function () {
       stats.ready = false;
       return;
     }
-    if (owner[key] !== wrapped) {
+    try {
+      if (owner[key] !== wrapped) {
+        stats.ready = false;
+      }
+    } catch (_) {
       stats.ready = false;
     }
   }
   function wrapProto(proto) {
-    if (!proto) return;
+    if (!proto) {
+      stats.ready = false;
+      return;
+    }
     wrapMethod(proto, 'createShader', 'shaders', true);
     wrapMethod(proto, 'createProgram', 'programs', false);
   }
@@ -145,11 +164,14 @@ export const WEBGL_TELEMETRY_PRELOAD_SCRIPT = `(function () {
   }
 })();`;
 
+export type VerifyRendererKind = 'webgl' | 'canvas' | 'unknown';
+
 export function evaluateVerifyWebglProgramBudget(params: {
   readonly label: 'root' | 'subpath' | 'mobile-subpath';
   readonly maxWebglPrograms: number | undefined;
   readonly webglPrograms: number | undefined;
   readonly webglShaders: number | undefined;
+  readonly rendererKind?: VerifyRendererKind;
 }): string | null {
   if (params.maxWebglPrograms === undefined) {
     return null;
@@ -167,13 +189,21 @@ export function evaluateVerifyWebglProgramBudget(params: {
     return `${params.label}: WebGL telemetry unavailable; cannot enforce maxMobileWebglPrograms=${params.maxWebglPrograms}`;
   }
   const programs = Math.floor(params.webglPrograms);
+  const shadersText =
+    params.webglShaders !== undefined &&
+    Number.isFinite(params.webglShaders) &&
+    params.webglShaders >= 0
+      ? String(Math.floor(params.webglShaders))
+      : 'unknown';
+  if (params.maxWebglPrograms >= 1) {
+    if (params.rendererKind !== undefined && params.rendererKind !== 'webgl') {
+      return `${params.label}: expected WebGL renderer to enforce maxMobileWebglPrograms=${params.maxWebglPrograms}, got "${params.rendererKind}" (programs=${programs}, shaders=${shadersText})`;
+    }
+    if (programs < 1) {
+      return `${params.label}: expected >= 1 WebGL program to enforce maxMobileWebglPrograms=${params.maxWebglPrograms}, got ${programs} (shaders=${shadersText})`;
+    }
+  }
   if (programs > params.maxWebglPrograms) {
-    const shadersText =
-      params.webglShaders !== undefined &&
-      Number.isFinite(params.webglShaders) &&
-      params.webglShaders >= 0
-        ? String(Math.floor(params.webglShaders))
-        : 'unknown';
     return `${params.label}: WebGL program count ${programs} exceeded maxMobileWebglPrograms=${params.maxWebglPrograms} (shaders=${shadersText})`;
   }
   return null;
@@ -362,6 +392,7 @@ export interface BrowserRouteCheckResult {
   readonly bootShellDismissed: boolean;
   readonly canvasWidth: number;
   readonly canvasHeight: number;
+  readonly rendererKind?: VerifyRendererKind;
   readonly webglShaders?: number;
   readonly webglPrograms?: number;
   readonly jsLoadedFromExpectedPrefix: boolean;
@@ -1465,6 +1496,7 @@ async function runSingleBrowserRouteCheck(params: {
       readonly bootShellDismissed: boolean;
       readonly canvasWidth: number;
       readonly canvasHeight: number;
+      readonly rendererKind?: VerifyRendererKind;
       readonly webglShaders: number | null;
       readonly webglPrograms: number | null;
       readonly metaTags: Record<string, string>;
@@ -1573,6 +1605,7 @@ async function runSingleBrowserRouteCheck(params: {
                   readonly bootShellDismissed: boolean;
                   readonly canvasWidth: number;
                   readonly canvasHeight: number;
+                  readonly rendererKind: VerifyRendererKind;
                   readonly webglShaders: number | null;
                   readonly webglPrograms: number | null;
                 }
@@ -1580,6 +1613,21 @@ async function runSingleBrowserRouteCheck(params: {
             >(
               `(() => {
               const canvas = document.querySelector('#app canvas');${BOOT_SHELL_DISMISSED_SNIPPET}
+              let rendererKind = 'unknown';
+              if (canvas) {
+                try {
+                  const gl2 = canvas.getContext('webgl2');
+                  const gl1 = gl2 ? null : canvas.getContext('webgl');
+                  const glExp = gl2 || gl1 ? null : canvas.getContext('experimental-webgl');
+                  if (gl2 || gl1 || glExp) {
+                    rendererKind = 'webgl';
+                  } else if (canvas.getContext('2d')) {
+                    rendererKind = 'canvas';
+                  }
+                } catch {
+                  rendererKind = 'unknown';
+                }
+              }
               const glStats = window.__ASHTIDE_BENCH_GL__;
               const glReady = Boolean(glStats && typeof glStats === 'object' && glStats.ready === true);
               return {
@@ -1587,6 +1635,7 @@ async function runSingleBrowserRouteCheck(params: {
                 bootShellDismissed,
                 canvasWidth: canvas ? canvas.width : 0,
                 canvasHeight: canvas ? canvas.height : 0,
+                rendererKind,
                 webglShaders:
                   glReady && typeof glStats.shaders === 'number' && Number.isFinite(glStats.shaders) && glStats.shaders >= 0
                     ? Math.floor(glStats.shaders)
@@ -1600,12 +1649,17 @@ async function runSingleBrowserRouteCheck(params: {
               postSettleTimeout,
             );
             if (postProbe !== undefined && postProbe !== null && typeof postProbe === 'object') {
+              const parsedRendererKind: VerifyRendererKind =
+                postProbe.rendererKind === 'webgl' || postProbe.rendererKind === 'canvas'
+                  ? postProbe.rendererKind
+                  : 'unknown';
               probe = {
                 ...probe,
                 canvasReady: postProbe.canvasReady,
                 bootShellDismissed: postProbe.bootShellDismissed,
                 canvasWidth: postProbe.canvasWidth,
                 canvasHeight: postProbe.canvasHeight,
+                rendererKind: parsedRendererKind,
                 webglShaders: postProbe.webglShaders,
                 webglPrograms: postProbe.webglPrograms,
               };
@@ -1670,6 +1724,7 @@ async function runSingleBrowserRouteCheck(params: {
       maxWebglPrograms: params.maxWebglPrograms,
       webglPrograms,
       webglShaders,
+      ...(probe.rendererKind !== undefined ? { rendererKind: probe.rendererKind } : {}),
     });
     if (webglBudgetError !== null) {
       routeErrors.push(webglBudgetError);
@@ -1739,6 +1794,7 @@ async function runSingleBrowserRouteCheck(params: {
       bootShellDismissed: probe.bootShellDismissed,
       canvasWidth: probe.canvasWidth,
       canvasHeight: probe.canvasHeight,
+      ...(probe.rendererKind !== undefined ? { rendererKind: probe.rendererKind } : {}),
       ...(webglShaders !== undefined ? { webglShaders } : {}),
       ...(webglPrograms !== undefined ? { webglPrograms } : {}),
       jsLoadedFromExpectedPrefix,

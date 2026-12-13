@@ -1,3 +1,4 @@
+import { resolveSafeIntensity01 } from '../render/config.ts';
 import { tryFillQuadFastBatch } from '../render/fastGraphicsBatch.ts';
 import { TURRET_VISUALS_ASPHALT_HEX, type GraphicsLike } from '../render/turretVisuals.ts';
 import { REDLINE_MIN_RATIO, TURRET_X, WORLD_HEIGHT, WORLD_WIDTH } from '../sim/constants.ts';
@@ -82,10 +83,10 @@ const clamp = (v: number, min: number, max: number): number => {
   return r === 0 ? 0 : r;
 };
 const clamp01 = (v: number): number => clamp(v, 0, 1);
-function effectiveFlash(flashEnabled: boolean, flashIntensity: number): number {
-  if (!flashEnabled || !Number.isFinite(flashIntensity) || flashIntensity <= 0) return 0;
-  return clamp01(flashIntensity);
-}
+const quantizeStep = (k: number, steps: number): number =>
+  k <= 0 ? 0 : k >= 1 ? 1 : Math.min(steps - 1, Math.floor(k * steps + 1e-12)) / steps;
+const effectiveFlash = (flashEnabled: boolean, flashIntensity: number): number =>
+  resolveSafeIntensity01(flashEnabled === true, flashIntensity);
 const isValidRect = (r: TouchRect): boolean =>
   Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.w) && Number.isFinite(r.h) &&
   Number.isFinite(r.x + r.w) && Number.isFinite(r.y + r.h) && r.w > 0 && r.h > 0;
@@ -147,7 +148,7 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
   const c = ONBOARDING_TOUCH_COLORS;
   const effFlash = effectiveFlash(input.flashEnabled, input.flashIntensity);
   const pulse = clamp01(finiteOr(view.pulseAlpha, 0));
-  const accentMix = clamp01(effFlash * (0.35 + 0.65 * pulse));
+  const accentMix = quantizeStep(clamp01(effFlash * (0.35 + 0.65 * pulse)), 12);
 
   // 1. Top onboarding banner / confirmation toast plate
   if (input.deferBanner !== true && (view.bannerVisible || showingConfirm)) {
@@ -282,6 +283,17 @@ export function drawTouchCoolPad(g: GraphicsLike, input: TouchCoolPadRenderInput
   }
 }
 
+function fillTetherDiamond(g: GraphicsLike, cx: number, cy: number, r: number, hasTri: boolean): void {
+  if (tryFillQuadFastBatch(g, cx + r, cy, cx, cy - r, cx - r, cy, cx, cy + r)) return;
+  if (hasTri) {
+    g.fillTriangle(cx + r, cy, cx, cy - r, cx - r, cy);
+    g.fillTriangle(cx + r, cy, cx - r, cy, cx, cy + r);
+  } else {
+    g.fillRect(cx - r, cy - r * 0.45, r * 2, r * 0.9);
+    g.fillRect(cx - r * 0.45, cy - r, r * 0.9, r * 2);
+  }
+}
+
 /** Renders upward contact diamond + 3 vertical guide ticks from fingertip to offset aim reticle (clamped 540x960). */
 export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapshot | null, flashEnabled: boolean, flashIntensity: number): void {
   if (
@@ -290,6 +302,7 @@ export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapsh
     !Number.isFinite(finger.aimX) || !Number.isFinite(finger.aimY)
   ) return;
 
+  const hasTri = typeof g.fillTriangle === 'function';
   const c = ONBOARDING_TOUCH_COLORS;
   const effFlash = effectiveFlash(flashEnabled, flashIntensity);
   const r = TOUCH_TETHER_DIAMOND_RADIUS;
@@ -304,10 +317,7 @@ export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapsh
 
   // Pass 1: crisp dark backing (0x0d1015 @ 0.88) behind contact diamond (r+1.8) & 4x6 guide ticks
   g.fillStyle(c.touchTetherBacking, TETHER_BACKING_ALPHA);
-  if (!tryFillQuadFastBatch(g, fx + backR, fy, fx, fy - backR, fx - backR, fy, fx, fy + backR)) {
-    g.fillTriangle(fx + backR, fy, fx, fy - backR, fx - backR, fy);
-    g.fillTriangle(fx + backR, fy, fx - backR, fy, fx, fy + backR);
-  }
+  fillTetherDiamond(g, fx, fy, backR, hasTri);
   if (hasTicks) {
     for (let i = 1; i <= 3; i += 1) {
       g.fillRect(fx + (ax - fx) * (i * 0.25) - 2, fy + (ay - fy) * (i * 0.25) - 3, 4, 6);
@@ -316,10 +326,7 @@ export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapsh
 
   // Pass 2: colored contact diamond (r=5) + 3 evenly spaced 2x4 guide ticks
   g.fillStyle(tetherColor, clamp(0.68 + 0.24 * effFlash, 0.68, 0.92));
-  if (!tryFillQuadFastBatch(g, fx + r, fy, fx, fy - r, fx - r, fy, fx, fy + r)) {
-    g.fillTriangle(fx + r, fy, fx, fy - r, fx - r, fy);
-    g.fillTriangle(fx + r, fy, fx - r, fy, fx, fy + r);
-  }
+  fillTetherDiamond(g, fx, fy, r, hasTri);
   if (hasTicks) {
     const flashScale = 0.8 + 0.2 * effFlash;
     for (let i = 1; i <= 3; i += 1) {

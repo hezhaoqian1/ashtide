@@ -29,6 +29,7 @@ import {
 import {
   discoverReleaseGateTestFiles,
   formatReleasePipelineReport,
+  formatReleasePipelineUsage,
   parseReleaseCliArgs,
   runReleaseCli,
   runReleasePipeline,
@@ -2337,6 +2338,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         maxWebglPrograms: 0,
         webglPrograms: 0,
         webglShaders: 0,
+        rendererKind: 'canvas',
       }),
     ).toBeNull();
     expect(
@@ -2345,8 +2347,67 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         maxWebglPrograms: 1,
         webglPrograms: 1,
         webglShaders: 2,
+        rendererKind: 'webgl',
       }),
     ).toBeNull();
+    // [Audit R143 #1] Fail-closed when maxWebglPrograms >= 1 and WebGL falls back to Canvas2D (0 programs)
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 1,
+        webglPrograms: 0,
+        webglShaders: 0,
+      }),
+    ).toContain('expected >= 1 WebGL program');
+    expect(
+      evaluateVerifyWebglProgramBudget({
+        label: 'mobile-subpath',
+        maxWebglPrograms: 1,
+        webglPrograms: 0,
+        webglShaders: 0,
+        rendererKind: 'canvas',
+      }),
+    ).toContain('expected WebGL renderer');
+
+    // [Audit R143 #2] cli.ts forwards --skip-mobile & --max-mobile-webgl-programs=<N> (ASHTIDE_PHASER_MODE=full escape hatch)
+    expect(parseReleaseCliArgs(['--no-budget', '--smoke', '--skip-mobile'])).toMatchObject({
+      noBudget: true,
+      smoke: true,
+      skipMobile: true,
+    });
+    expect(
+      parseReleaseCliArgs(['--no-budget', '--smoke', '--max-mobile-webgl-programs=16']),
+    ).toMatchObject({
+      noBudget: true,
+      smoke: true,
+      skipMobile: false,
+      maxMobileWebglPrograms: 16,
+    });
+    expect(() =>
+      parseReleaseCliArgs(['--smoke', '--skip-mobile', '--max-mobile-webgl-programs=1']),
+    ).toThrow(/Cannot combine --skip-mobile with --max-mobile-webgl-programs/i);
+    expect(() => parseReleaseCliArgs(['--smoke', '--max-mobile-webgl-programs=-1'])).toThrow(
+      /Invalid --max-mobile-webgl-programs/i,
+    );
+    expect(() =>
+      parseReleaseCliArgs(['--smoke', '--max-mobile-webgl-programs=9007199254740992']),
+    ).toThrow(/Invalid --max-mobile-webgl-programs/i);
+    const relUsage = formatReleasePipelineUsage();
+    expect(relUsage).toContain('--skip-mobile');
+    expect(relUsage).toContain('--max-mobile-webgl-programs=<N>');
+    await expect(
+      runReleasePipeline(process.cwd(), {
+        ...parseReleaseCliArgs(['--skip-checks', '--no-repro']),
+        skipMobile: true,
+        maxMobileWebglPrograms: 1,
+      }),
+    ).rejects.toThrow(/Cannot combine --skip-mobile with --max-mobile-webgl-programs/i);
+    await expect(
+      runReleasePipeline(process.cwd(), {
+        ...parseReleaseCliArgs(['--skip-checks', '--no-repro']),
+        maxMobileWebglPrograms: -1,
+      }),
+    ).rejects.toThrow(/Invalid maxMobileWebglPrograms/i);
     expect(
       evaluateVerifyWebglProgramBudget({
         label: 'mobile-subpath',
@@ -2633,6 +2694,31 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(
         navFailReport.errors.some((e) =>
           /mobile-subpath: (#app canvas did not mount|WebGL telemetry unavailable|post-settle)/i.test(e),
+        ),
+      ).toBe(true);
+
+      // 4) [Audit R143 #1] Canvas2D fallback fixture (gl=0/0, rendererKind="canvas") MUST FAIL CLOSED under default maxMobileWebglPrograms=1!
+      const canvas2dPkg = makePackage(
+        'canvas2d-fallback',
+        [
+          'const app = document.getElementById("app");',
+          'const c = document.createElement("canvas");',
+          'c.width = 390; c.height = 844; app.appendChild(c);',
+          'const ctx2d = c.getContext("2d");',
+          'if (ctx2d) { ctx2d.fillStyle = "#222"; ctx2d.fillRect(0, 0, 10, 10); }',
+        ].join('\n'),
+      );
+      const c2dFailReport = await verifyReleaseArtifact({
+        dirPath: canvas2dPkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        browserTimeoutMs: 12_000,
+      });
+      expect(c2dFailReport.ok).toBe(false);
+      expect(c2dFailReport.browserRoutes[2]?.rendererKind).toBe('canvas');
+      expect(
+        c2dFailReport.errors.some((e) =>
+          /mobile-subpath: expected WebGL renderer to enforce maxMobileWebglPrograms=1/i.test(e),
         ),
       ).toBe(true);
     });

@@ -904,6 +904,8 @@ export function evaluateWebglProgramBudget(params: {
   readonly maxWebglPrograms: number | undefined;
   readonly webglPrograms: number | undefined;
   readonly webglShaders: number | undefined;
+  readonly renderer?: BenchRendererMode;
+  readonly rendererKind?: BenchRendererKind;
 }): string | null {
   if (params.maxWebglPrograms === undefined) {
     return null;
@@ -921,13 +923,21 @@ export function evaluateWebglProgramBudget(params: {
     return `run #${params.runIndex}: WebGL telemetry unavailable; cannot enforce --max-webgl-programs=${params.maxWebglPrograms}`;
   }
   const programs = Math.floor(params.webglPrograms);
+  const shadersText =
+    params.webglShaders !== undefined &&
+    Number.isFinite(params.webglShaders) &&
+    params.webglShaders >= 0
+      ? String(Math.floor(params.webglShaders))
+      : 'unknown';
+  if (params.maxWebglPrograms >= 1 && params.renderer !== 'canvas') {
+    if (params.rendererKind !== undefined && params.rendererKind !== 'webgl') {
+      return `run #${params.runIndex}: expected WebGL renderer to enforce --max-webgl-programs=${params.maxWebglPrograms}, got "${params.rendererKind}" (programs=${programs}, shaders=${shadersText})`;
+    }
+    if (programs < 1) {
+      return `run #${params.runIndex}: expected >= 1 WebGL program to enforce --max-webgl-programs=${params.maxWebglPrograms}, got ${programs} (shaders=${shadersText})`;
+    }
+  }
   if (programs > params.maxWebglPrograms) {
-    const shadersText =
-      params.webglShaders !== undefined &&
-      Number.isFinite(params.webglShaders) &&
-      params.webglShaders >= 0
-        ? String(Math.floor(params.webglShaders))
-        : 'unknown';
     return `run #${params.runIndex}: WebGL program count ${programs} exceeded --max-webgl-programs=${params.maxWebglPrograms} (shaders=${shadersText})`;
   }
   return null;
@@ -1847,6 +1857,8 @@ async function runSingleBenchRun(params: {
       maxWebglPrograms: params.maxWebglPrograms,
       webglPrograms,
       webglShaders,
+      renderer: params.renderer,
+      rendererKind,
     });
     if (webglBudgetError !== null) {
       runErrors.push(webglBudgetError);
