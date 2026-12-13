@@ -3489,9 +3489,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ): BotThrottleDecision {
     const turret = snapshot.turret;
     if (!turret || !Number.isFinite(turret.maxHeat) || !(turret.maxHeat > 0)) {
-      if (turret) {
-        controller.lastHeatRatio = -1;
-      }
+      controller.lastHeatRatio = -1;
       controller.lastLiveVentBarrierHp = -1;
       controller.hadBreachfangP3LungePrevTick = false;
       return { action: 'none', holdFire: false, safeCeiling: 0.89 };

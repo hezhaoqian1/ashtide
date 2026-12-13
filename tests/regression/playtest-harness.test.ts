@@ -31984,11 +31984,32 @@ describe('Playtest Harness Regression Suite', () => {
         [],
       );
       expect(resetCtrl.hadBreachfangP3LungePrevTick).toBe(false);
+      // #501 Audit R3 Scope-1 P2-2: missing-turret tick also invalidates lastHeatRatio (-1) so a
+      // returning valid tick cannot forge a shot against stale pre-gap heat; establish fresh valid
+      // baseline at tick 202 (heat=50) and confirm real +4.7% shot on tick 203 still registers.
+      expect(resetCtrl.lastHeatRatio).toBe(-1);
       bot.decideThrottleAction(
         'tactical',
         'ashrain',
         {
           tick: 202,
+          tide: 15,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9612, kind: 'ash-dragger', simX: TURRET_X, simY: 420 })],
+          turret: { heat: 50, maxHeat: 100, overheated: false, throttleTier: 2, inRedlineZone: false },
+        },
+        resetCtrl,
+        [],
+      );
+      expect(resetCtrl.detectedShotCount).toBe(0);
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 203,
           tide: 15,
           hitstopMs: 0,
           hp: 100,
@@ -32002,7 +32023,7 @@ describe('Playtest Harness Regression Suite', () => {
       );
       expect(
         resetCtrl.detectedShotCount,
-        '[R66-1] real +4.7% shot immediately after missing-turret reset on same tide 15 must register',
+        '[R66-1] real +4.7% shot after missing-turret reset & fresh valid baseline on same tide 15 must register',
       ).toBe(1);
 
       // 2. Cross-tide reset (isTideTransition: tide 15 -> tide 16)
