@@ -72,9 +72,9 @@ function makeHealthyInventory(): ArtifactEntry[] {
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-DbIl3FYs.js',
-      bytes: 266_624,
-      gzipBytes: 70_437,
+      relativePath: 'assets/phaser-engine-CGO7EKqC.js',
+      bytes: 263_893,
+      gzipBytes: 69_593,
       sha256: '4'.repeat(64),
     },
     {
@@ -154,14 +154,14 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(8);
-      expect(report.totalRawBytes).toBe(2_439_030);
-      expect(report.totalGzipBytes).toBe(682_437);
+      expect(report.totalRawBytes).toBe(2_436_299);
+      expect(report.totalGzipBytes).toBe(681_593);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-DbIl3FYs.js',
-        bytes: 266_624,
-        gzipBytes: 70_437,
+        path: 'assets/phaser-engine-CGO7EKqC.js',
+        bytes: 263_893,
+        gzipBytes: 69_593,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -286,7 +286,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalGzipBytes).toBe(940_000);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxZipBytes).toBe(960 * 1024);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxSingleJsChunkBytes).toBe(1_024 * 1024);
-      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(264 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(261 * 1024);
       const fullRosterInv = makeHealthyInventory().map((e) => {
         if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 950_000, gzipBytes: 242_000 };
         if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 720_000, gzipBytes: 210_000 };
@@ -301,7 +301,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(fullRosterPass.ok).toBe(true);
       expect(fullRosterPass.totalRawBytes).toBeGreaterThan(3_100_000);
       expect(fullRosterPass.totalRawBytes).toBeLessThan(3_450_000);
-      expect(fullRosterPass.totalGzipBytes).toBeGreaterThan(860_000);
+      expect(fullRosterPass.totalGzipBytes).toBeGreaterThan(855_000);
       expect(fullRosterPass.totalGzipBytes).toBeLessThan(940_000);
       expect(fullRosterPass.zipBytes).toBeGreaterThan(880 * 1024);
       expect(fullRosterPass.zipBytes).toBeLessThan(960 * 1024);
@@ -544,8 +544,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-5.2, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-3.2, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-5.3, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-3.3, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>
