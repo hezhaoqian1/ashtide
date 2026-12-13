@@ -16014,25 +16014,29 @@ describe('Ashtide game data validation', () => {
       '[R66-2] conflicting #23 with #07 must clear cold-bore+quench-discharge warning',
     ).toBe(false);
 
-    // 3. [R66-3] #50 kinetic_bulwark_slam 0.35s unconditional auto-vent colliding with #16/#14/#36 + opt-in "可耗" copy mismatch
+    // 3. [R66-3 / #594 Core Slice X] #50 kinetic_bulwark_slam yields to #16 & #36 (cardsExpansion.ts:6104-6272), so only #14 hold_fire_field_repair (0.50s > 0.35s) still collides + opt-in "可耗" copy mismatch
+    const warn50Hold = live60Res.warnings.find(
+      (w) => w.includes('cross-card bulwark-autovent+hold-fire:') && w.includes('survival-kinetic-bulwark-slam'),
+    );
     expect(
-      live60Res.warnings.some(
-        (w) =>
-          w.includes('cross-card bulwark-autovent+hold-fire:') &&
-          w.includes('survival-kinetic-bulwark-slam') &&
-          w.includes('survival-emergency-purge-shield') &&
-          w.includes('survival-recoil-bulwark') &&
-          w.includes('ballistics-ember-detonator'),
-      ),
-      '[R66-3] live #50 (0.35s auto-vent) must warn on hold-fire collision with #16/#14/#36',
+      warn50Hold !== undefined &&
+        warn50Hold.includes('survival-recoil-bulwark') &&
+        warn50Hold.includes('cardsExpansion.ts:6205'),
+      '[R66-3 / #594 Slice X] live #50 (0.35s auto-vent) must still warn on #14 hold_fire_field_repair collision at cardsExpansion.ts:6205',
     ).toBe(true);
+    expect(
+      warn50Hold !== undefined &&
+        (warn50Hold.includes('survival-emergency-purge-shield') || warn50Hold.includes('ballistics-ember-detonator')),
+      '[#594 Core Slice X] #50 smart-yield closed #16 and #36 collisions — must NOT emit stale #16/#36 collision warnings',
+    ).toBe(false);
     expect(
       live60Res.warnings.some(
         (w) =>
           w.includes('expansionCard[survival-kinetic-bulwark-slam][kinetic_bulwark_slam]:') &&
-          w.includes('copy implies opt-in'),
+          w.includes('copy implies opt-in') &&
+          w.includes('cardsExpansion.ts:6205'),
       ),
-      '[R66-3] live #50 copy ("可耗10盾") must emit opt-in wording mismatch warning',
+      '[R66-3] live #50 copy ("可耗10盾") must emit opt-in wording mismatch warning referencing cardsExpansion.ts:6205',
     ).toBe(true);
     const fixed50 = validateGameData({
       ...cloneBundle(),
@@ -16043,9 +16047,7 @@ describe('Ashtide game data validation', () => {
           ...c.draftPolicy,
           conflictsWithCardIds: [
             ...(c.draftPolicy.conflictsWithCardIds ?? []),
-            'survival-emergency-purge-shield',
             'survival-recoil-bulwark',
-            'ballistics-ember-detonator',
           ],
         },
         ruleHook: {
@@ -16487,19 +16489,37 @@ describe('Ashtide game data validation', () => {
     expect(audit60A.maxSlotCategorySkewRatio).toBeLessThanOrEqual(1.2);
     expect(audit60A.maxToMinOfferRatio).toBeLessThan(5.0);
 
-    // 4. Adversarial RNG outputs (NaN, -1, Infinity, 1.0, 0) on high-conflict LIVE50 must never crash or yield malformed offers
+    // 4. Adversarial RNG outputs (NaN, -1, Infinity, 1.0, 0) on high-conflict LIVE50 must never crash, maintain zero intra-offer conflicts, and consume exactly 5 RNG draws per 3-choice offer
     for (const badVal of [Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1, 0] as const) {
+      let rngDraws = 0;
       const offer = generateDraftOffer({
         cards: live50Cards,
         turretId: 'ridgebreaker',
         tideNumber: 5,
         ownedStacks: new Map(),
         offerCount: 3,
-        rng: { next: () => badVal },
+        rng: {
+          next: () => {
+            rngDraws += 1;
+            return badVal;
+          },
+        },
       });
       expect(offer.choices.length, `[Commit 6R] adversarial rng=${String(badVal)} must still return 3 valid cards`).toBe(3);
       expect(new Set(offer.choices.map((c) => c.id)).size).toBe(3);
       expect(offer.budgetSpread).toBeLessThanOrEqual(2);
+      expect(rngDraws, `[Commit 6S / 6R-P2] adversarial rng=${String(badVal)} must consume exactly 5 RNG draws per 3-choice offer`).toBe(5);
+      for (let i = 0; i < offer.choices.length; i += 1) {
+        const a = offer.choices[i]!;
+        for (let j = i + 1; j < offer.choices.length; j += 1) {
+          const b = offer.choices[j]!;
+          expect(
+            a.draftPolicy.conflictsWithCardIds?.includes(b.id) === true ||
+              b.draftPolicy.conflictsWithCardIds?.includes(a.id) === true,
+            `[Commit 6S / 6R-P2] adversarial rng=${String(badVal)} offer must have 0 intra-offer bidirectional conflicts (${a.id} vs ${b.id})`,
+          ).toBe(false);
+        }
+      }
     }
   });
 });
