@@ -7291,9 +7291,9 @@ describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guar
   });
 
   it('guards heavy single-shot overheat jumps below 68% (#08 charge-capacitor & Tier 3) and includes #22 chassis-redline-governor in empty-road hold without self-overheat', () => {
-    // 1. cinderlob + #08 charge-capacitor (heatPerShot=22.5 * 1.66 = 37.35%):
-    //    at heat=60 (< 0.68 and < safeCeiling=0.6115 so decideThrottleAction holdFire=false),
-    //    0.60 + 0.3735 = 0.9735 >= 0.96 -> nextShotThreat MUST hold RMB!
+    // 1. cinderlob + #08 charge-capacitor (#495 Commit 6G heatPerShot=22.5 * 1.42 = 31.95%):
+    //    at heat=65 (< 0.68 and < safeCeiling=0.6655 so decideThrottleAction holdFire=false),
+    //    0.65 + 0.3195 = 0.9695 >= 0.96 -> nextShotThreat MUST hold RMB!
     const chargeCapRun = runMultiFrameDesktopCombat({
       turretId: 'cinderlob',
       frames: [
@@ -7301,13 +7301,13 @@ describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guar
           tick: 30,
           ashers: [],
           appliedUpgrades: ['chassis-charge-capacitor'],
-          turret: makeCombatTurret('cinderlob', { heat: 60, throttleTier: 1 }),
+          turret: makeCombatTurret('cinderlob', { heat: 65, throttleTier: 1 }),
         }),
       ],
     });
     expect(
       chargeCapRun.rmbByFrame,
-      '[R77-1] cinderlob + #08 at heat=60 (0.60 + 0.3735 >= 0.96) must hold RMB via nextShotThreat even below 0.68',
+      '[R77-1] cinderlob + #08 at heat=65 (0.65 + 0.3195 >= 0.96) must hold RMB via nextShotThreat even below 0.68',
     ).toEqual([true]);
 
     // 2. cinderlob vanilla at Tier 3 (heatPerShot=22.5 * 1.9 = 42.75%):
