@@ -282,6 +282,7 @@ import { DenseDamageAggregator } from '../render/damageAggregator.ts';
 import {
   DamageNumberPool,
   MAX_NON_BOSS_FLIPPED_BARS,
+  MAX_NON_BOSS_SOFT_AVOID_BODIES,
   countDamageNumberOverlaps,
   type DamageNumberItem,
   type DamageNumberSpawnParams,
@@ -8741,6 +8742,11 @@ export class AshtideScene extends Phaser.Scene {
   private nonBossFlippedBarCachePartingIntensity = Number.NaN;
   private nonBossFlippedBarCacheCorridorLaneX = Number.NaN;
   private nonBossFlippedBarCacheCount = 0;
+  private readonly nonBossSoftAvoidScratch = new Float64Array(MAX_NON_BOSS_SOFT_AVOID_BODIES * 3);
+  private nonBossSoftAvoidCacheAshersRef: readonly Asher[] | null = null;
+  private nonBossSoftAvoidCacheTick = -1;
+  private nonBossSoftAvoidCacheActiveCount = -1;
+  private nonBossSoftAvoidCacheAlpha = Number.NaN;
   private damageNumberRenderer!: PhaserDamageNumberRenderer;
   private readonly killClusterer = new KillClusterer();
   private readonly clusterA11yScratch: {
@@ -9789,6 +9795,17 @@ export class AshtideScene extends Phaser.Scene {
     minY: TOP_ENGAGE_Y,
     maxY: DEFENSE_LINE_Y,
   };
+  private readonly asherBodyClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
   private frameAsherDebutBottomY = -1;
   private frameAsherOnboardingBottomY = -1;
   private frameDrawAsherCtxGfx: Phaser.GameObjects.Graphics | null = null;
@@ -9801,6 +9818,8 @@ export class AshtideScene extends Phaser.Scene {
   private frameDrawAsherOnboardingBottomY = 0;
   private frameDrawAsherOverlayMinYNonWarden = TOP_ENGAGE_Y;
   private frameDrawAsherOverlayMinYWarden = TOP_ENGAGE_Y;
+  private frameDrawAsherBodyMinYNonWarden = TOP_ENGAGE_Y;
+  private frameDrawAsherBodyMinYWarden = TOP_ENGAGE_Y;
   private readonly enrageWakeClipScratch: {
     minX: number;
     maxX: number;
@@ -29711,6 +29730,7 @@ export class AshtideScene extends Phaser.Scene {
           const spawnRenderAlpha = computeRenderAlpha(this.accumulatorMs, FIXED_DT_MS);
           this.syncDamageNumberBossSilhouette(spawnRenderAlpha);
           this.syncDamageNumberNonBossFlippedBars(spawnRenderAlpha);
+          this.syncDamageNumberNonBossBodyAvoidance(spawnRenderAlpha);
           this.damageNumberPool.spawnBatch(immediateBatch, true);
         }
       }
@@ -30411,6 +30431,7 @@ export class AshtideScene extends Phaser.Scene {
     const spawnRenderAlpha = computeRenderAlpha(this.accumulatorMs, FIXED_DT_MS);
     this.syncDamageNumberBossSilhouette(spawnRenderAlpha);
     this.syncDamageNumberNonBossFlippedBars(spawnRenderAlpha);
+    this.syncDamageNumberNonBossBodyAvoidance(spawnRenderAlpha);
     this.damageNumberPool.spawnBatch(this.bossBackfirePopupBatchScratch, true);
   }
 
@@ -33178,6 +33199,7 @@ export class AshtideScene extends Phaser.Scene {
             this.lastAggregatedSpawns = flushedHits.length;
             this.syncDamageNumberBossSilhouette(this.currentRenderAlpha);
             this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+            this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
             this.damageNumberPool.spawnBatch(flushedHits, true);
           }
         }
@@ -37221,6 +37243,16 @@ export class AshtideScene extends Phaser.Scene {
           : frameBaseOverlayMinYWarden;
       const frameOnboardingOverlayMinY =
         flippedBarOnboardingBottom > 0 ? flippedBarOnboardingBottom + 2 : 0;
+      const frameDebutGlassDuckOpen =
+        Number.isFinite(this.debutBannerBackdropDuck) && this.debutBannerBackdropDuck > 0.01;
+      const frameBodyDebutMinYNonWarden =
+        frameDebutGlassDuckOpen && !flippedBarBossHudActive
+          ? frameBaseOverlayMinYNonWarden
+          : frameDebutOverlayMinYNonWarden;
+      const frameBodyDebutMinYWarden =
+        frameDebutGlassDuckOpen && !frameBossBarOpaque
+          ? frameBaseOverlayMinYWarden
+          : frameDebutOverlayMinYWarden;
       this.frameDrawAsherFlashVisible = frameAsherFlashVis;
       this.frameDrawAsherFlashIntensity = frameAsherFlashInt;
       this.frameDrawAsherQWarderFlash = quantizeAshWarderFlash(frameAsherFlashInt);
@@ -37236,6 +37268,14 @@ export class AshtideScene extends Phaser.Scene {
         frameOnboardingOverlayMinY > frameDebutOverlayMinYWarden
           ? frameOnboardingOverlayMinY
           : frameDebutOverlayMinYWarden;
+      this.frameDrawAsherBodyMinYNonWarden =
+        frameOnboardingOverlayMinY > frameBodyDebutMinYNonWarden
+          ? frameOnboardingOverlayMinY
+          : frameBodyDebutMinYNonWarden;
+      this.frameDrawAsherBodyMinYWarden =
+        frameOnboardingOverlayMinY > frameBodyDebutMinYWarden
+          ? frameOnboardingOverlayMinY
+          : frameBodyDebutMinYWarden;
       this.frameDrawAsherCtxGfx = g;
       for (let i = 0; i < activeCount; i += 1) {
         const asher = this.sim.ashers[i]!;
@@ -42935,6 +42975,7 @@ export class AshtideScene extends Phaser.Scene {
     let debutPlateBottomY: number;
     let onboardingBottomY: number;
     let overlayClipMinY: number;
+    let bodyClipMinY: number;
     if (this.frameDrawAsherCtxGfx === g) {
       flashVisible = this.frameDrawAsherFlashVisible;
       asherFlashIntensity = this.frameDrawAsherFlashIntensity;
@@ -42946,6 +42987,9 @@ export class AshtideScene extends Phaser.Scene {
       overlayClipMinY = isWarden
         ? this.frameDrawAsherOverlayMinYWarden
         : this.frameDrawAsherOverlayMinYNonWarden;
+      bodyClipMinY = isWarden
+        ? this.frameDrawAsherBodyMinYWarden
+        : this.frameDrawAsherBodyMinYNonWarden;
     } else {
       asherFlashIntensity = this.resolveSafeFlashIntensity();
       flashVisible = asherFlashIntensity > 0;
@@ -42978,13 +43022,23 @@ export class AshtideScene extends Phaser.Scene {
       const onboardingOverlayMinY = onboardingBottomY > 0 ? onboardingBottomY + 2 : 0;
       overlayClipMinY =
         onboardingOverlayMinY > debutOverlayMinY ? onboardingOverlayMinY : debutOverlayMinY;
+      const debutGlassDuckOpen =
+        Number.isFinite(this.debutBannerBackdropDuck) && this.debutBannerBackdropDuck > 0.01;
+      const bodyDebutMinY =
+        debutGlassDuckOpen && !bossBarClipActive ? baseOverlayMinY : debutOverlayMinY;
+      bodyClipMinY =
+        onboardingOverlayMinY > bodyDebutMinY ? onboardingOverlayMinY : bodyDebutMinY;
     }
     const overlayClip = this.asherOverlayClipScratch;
     overlayClip.minX = ROAD_LEFT;
     overlayClip.maxX = ROAD_RIGHT;
     overlayClip.minY = overlayClipMinY;
     overlayClip.maxY = DEFENSE_LINE_Y;
-    const bodyClip = overlayClip;
+    const bodyClip = this.asherBodyClipScratch;
+    bodyClip.minX = ROAD_LEFT;
+    bodyClip.maxX = ROAD_RIGHT;
+    bodyClip.minY = bodyClipMinY;
+    bodyClip.maxY = DEFENSE_LINE_Y;
 
     const kilnRamVisualEnraged = isKilnRamKind ? isKilnRamVisualEnraged(asher) : false;
     const hullFill = isWarden
@@ -55436,7 +55490,8 @@ export class AshtideScene extends Phaser.Scene {
           a.radius,
         );
       }
-      if (isCircleOverlappingDebutBannerRect(drawX, drawY, radius, boxX, boxY, boxW, boxH)) {
+      const overlapRadius = a.isBoss ? radius : radius + 4;
+      if (isCircleOverlappingDebutBannerRect(drawX, drawY, overlapRadius, boxX, boxY, boxW, boxH)) {
         return true;
       }
     }
@@ -55838,7 +55893,54 @@ export class AshtideScene extends Phaser.Scene {
 
   private clearDamageNumberNonBossFlippedBars(): void {
     this.invalidateNonBossFlippedBarCache();
+    this.nonBossSoftAvoidCacheAshersRef = null;
+    this.nonBossSoftAvoidCacheTick = -1;
+    this.nonBossSoftAvoidCacheActiveCount = -1;
+    this.nonBossSoftAvoidCacheAlpha = Number.NaN;
     this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+    this.damageNumberPool?.setNonBossBodyAvoidance?.(null, 0);
+  }
+
+  private syncDamageNumberNonBossBodyAvoidance(renderAlpha: number): void {
+    if (!this.damageNumberPool || !this.sim) {
+      return;
+    }
+    const ashers = this.sim.ashers;
+    const activeCount = ashers.length;
+    const tick = this.sim.tick;
+    if (
+      this.nonBossSoftAvoidCacheAshersRef === ashers &&
+      this.nonBossSoftAvoidCacheTick === tick &&
+      this.nonBossSoftAvoidCacheActiveCount === activeCount &&
+      this.nonBossSoftAvoidCacheAlpha === renderAlpha
+    ) {
+      return;
+    }
+    this.nonBossSoftAvoidCacheAshersRef = ashers;
+    this.nonBossSoftAvoidCacheTick = tick;
+    this.nonBossSoftAvoidCacheActiveCount = activeCount;
+    this.nonBossSoftAvoidCacheAlpha = renderAlpha;
+
+    const dst = this.nonBossSoftAvoidScratch;
+    let count = 0;
+    for (let i = 0; i < activeCount && count < MAX_NON_BOSS_SOFT_AVOID_BODIES; i += 1) {
+      const a = ashers[i]!;
+      if (a.isBoss || !Number.isFinite(a.hp) || a.hp <= 0 || !Number.isFinite(a.radius) || a.radius <= 0) {
+        continue;
+      }
+      const pos = this.renderInterp
+        ? this.renderInterp.getAsherPos(a, renderAlpha, this.interpPosScratch)
+        : a;
+      if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || pos.y + a.radius <= TOP_ENGAGE_Y) {
+        continue;
+      }
+      const base = count * 3;
+      dst[base] = pos.x;
+      dst[base + 1] = pos.y;
+      dst[base + 2] = a.radius;
+      count += 1;
+    }
+    this.damageNumberPool.setNonBossBodyAvoidance?.(dst, count);
   }
 
   private recordNonBossFlippedBarCache(
