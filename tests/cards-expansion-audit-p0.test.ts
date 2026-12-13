@@ -5747,7 +5747,7 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
       expect(eff29.bankedDamageMultiplier).toBeCloseTo(1.01, 6);
       expect(eff29.unbankedDamageMultiplier).toBeCloseTo(0.72, 6);
       expect(eff29.bankedRangeMultiplier).toBeCloseTo(1.0, 6);
-      expect(eff29.bankedPierceBonus).toBe(1);
+      expect(eff29.bankedPierceBonus).toBe(0);
       expect(eff29.bankedArmorShredBonus).toBeCloseTo(0, 6);
     }
 
@@ -6013,7 +6013,7 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
       expect(eff29.unbankedDamageMultiplier).toBeCloseTo(0.72, 6);
       expect(eff29.bankedRangeMultiplier).toBeCloseTo(1.0, 6);
       expect(eff29.bankedArmorShredBonus).toBeCloseTo(0, 6);
-      expect(eff29.bankedPierceBonus).toBe(1);
+      expect(eff29.bankedPierceBonus).toBe(0);
     }
 
     const base29 = { damage: 100, fireRate: 1, projectileSpeed: 900, pierce: 1, range: 600 };

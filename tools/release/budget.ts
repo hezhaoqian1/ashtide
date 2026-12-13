@@ -21,23 +21,25 @@ export interface BundleBudgetLimits {
 export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_400 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against github/main@8928fcd0 + Phaser Slim Round-4D 7-chunk build
+  // Guardrails calibrated against github/main@8928fcd0 + Phaser Slim Round-4E 7-chunk build
   // (zero-cycle split: phaser-engine, game-audio, game-data, game-sim, game-render, game-ui, index;
-  // phaser-engine ~333.4 KB raw / 88.4 KB gz9 / 72.0 KiB br11 after pruning FX/Utility pipelines,
+  // phaser-engine ~316.7 KB raw / 83.9 KB gz9 / 68.6 KiB br11 after pruning FX/Utility pipelines,
   // atlas parsers, DynamicTexture, GenerateTexture, AnimationManager, math 3D/easing/Vector2 extras,
-  // Camera follow/FX & Camera2D effects, ScenePlugin transitions, UpdateList idle queue, Matrix4/Vector3 3D,
+  // Camera follow/FX & Camera2D effects, ScenePlugin transitions, UpdateList idle queue,
+  // InputPlugin GameObject hit-test/drag/dropZones, PluginManager dynamic loader/installers,
+  // Device Features cold-boot Canvas2D probe & global mutations, ToJSON, Matrix4/Vector3 3D,
   // Device Video/Audio/CanvasFeatures/Fullscreen/DebugHeader, PathFollower/Texture/PostPipeline/GetBounds
   // components, BitmapMask/GeometryMask, Utils.Array/StableSort, Structs.Map/List, DataManager,
   // CacheManager, KeyCombo, Snapshot, Geom Circle/Ellipse/Triangle/Line & Rectangle sampling,
   // Display.Color HSV/helpers, RandomDataGenerator extras, Loader.Events, GetPhysicsPlugins,
   // CreateDOMContainer, and Windows FX duplicate module ID):
-  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4C (~341 KB),
-  // Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Round-4A Batch 1 (~372 KB), Round-3 (~394 KB),
-  // Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
+  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4D (~333 KB),
+  // Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB),
+  // Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
   maxTotalRawBytes: 3_100_000,
   maxTotalGzipBytes: 860_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
-  maxPhaserChunkBytes: 330 * 1024,
+  maxPhaserChunkBytes: 314 * 1024,
   maxIndexHtmlBytes: 12 * 1024,
   maxZipBytes: 880 * 1024,
   requiredChunkPrefixes: Object.freeze([

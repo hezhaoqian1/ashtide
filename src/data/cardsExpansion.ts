@@ -224,7 +224,7 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
     case 'skewer_rupture_ramp':
       return `首击伤害 ${formatOneLinerPct(eff.firstHitDamageMultiplier)} · 后续每多穿 1 人 +${formatOneLinerPct(eff.perPierceDamageBonus)} 伤（上限 ${formatOneLinerNumber(eff.maxRampStacks)} 层，合并上限 ${formatOneLinerNumber(eff.totalPierceRampHardCap)}x）· 贯穿命中（第 2 名起）挂 ${formatOneLinerNumber(eff.ruptureDurationSec)} 秒 +${formatOneLinerPct(eff.ruptureIncomingBonus)} 易伤`;
     case 'guardrail_bankshot_ricochet':
-      return `护栏反弹最多 ${formatOneLinerNumber(eff.maxWallBounces)} 次：伤害 ${formatOneLinerPct(eff.bankedDamageMultiplier)}、贯穿 +${formatOneLinerNumber(eff.bankedPierceBonus)}${eff.bankedArmorShredBonus > 0 ? `、破甲 +${formatOneLinerPct(eff.bankedArmorShredBonus)}` : ''}${eff.bankedRangeMultiplier > 1 ? `、射程 ${formatOneLinerPct(eff.bankedRangeMultiplier)}` : ''} · 未反弹直射 ${formatOneLinerPct(eff.unbankedDamageMultiplier)} · 排除余烬、折潮、骤雨与裂口`;
+      return `护栏反弹最多 ${formatOneLinerNumber(eff.maxWallBounces)} 次：伤害 ${formatOneLinerPct(eff.bankedDamageMultiplier)}${eff.bankedPierceBonus > 0 ? `、贯穿 +${formatOneLinerNumber(eff.bankedPierceBonus)}` : ''}${eff.bankedArmorShredBonus > 0 ? `、破甲 +${formatOneLinerPct(eff.bankedArmorShredBonus)}` : ''}${eff.bankedRangeMultiplier > 1 ? `、射程 ${formatOneLinerPct(eff.bankedRangeMultiplier)}` : ''} · 未反弹直射 ${formatOneLinerPct(eff.unbankedDamageMultiplier)} · 排除余烬、折潮、骤雨与裂口`;
     case 'overkill_concussion_blast':
       return `非跳弹击杀溢伤 ${formatOneLinerPct(eff.overkillTransferRatio)} 沿弹道轰出 ${formatOneLinerNumber(eff.coneHalfAngleDeg * 2)}° 冲击锥（封顶 ${formatOneLinerNumber(eff.maxBlastBaseDamageMult)}x 基伤/霰炮 85.12，单轮限 1 次，${formatOneLinerPct(eff.armorShred)} 破甲并击退）· 常规直伤 ${formatOneLinerPct(eff.directDamageMultiplier)}`;
     case 'ember_detonator_charges':
@@ -406,7 +406,7 @@ export type ExpansionCardEffect =
       readonly unbankedDamageMultiplier: number;
       /** 经护栏反弹后的伤害倍率，默认 1.01 */
       readonly bankedDamageMultiplier: number;
-      /** 经护栏反弹后附加的贯穿层数，默认 1 */
+      /** 经护栏反弹后附加的贯穿层数，默认 0 */
       readonly bankedPierceBonus: number;
       /** 经护栏反弹后附加的破甲值，默认 0 */
       readonly bankedArmorShredBonus: number;
@@ -1094,15 +1094,15 @@ const GUARDRAIL_BANKSHOT: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'pierce',
   rarity: 'rare',
-  oneLiner: '撞击护栏镜面反弹，补1层贯穿且伤至101%，直射72%',
+  oneLiner: '撞击护栏镜面反弹，折返伤至101%，直射72%',
   tags: ['bankshot', 'wall_ricochet', 'geometry_aim'],
   ruleHook: {
     targetRule: 'projectile_trajectory',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '直线弹体触碰公路左右钢护栏时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单并重置贯穿递增计数、补 +1 层贯穿、保持原射程，折返段伤害提至 101%（跳弹不继承折返增伤）；但未经反弹的常规直射伤害永久降至 72%（排除燃雷迫炮、折潮投刃、骤雨机炮与裂口霰炮）。',
+      '直线弹体触碰公路左右钢护栏时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单并重置贯穿递增计数、保持原贯穿与原射程，折返段伤害提至 101%（跳弹不继承折返增伤）；但未经反弹的常规直射伤害永久降至 72%（排除燃雷迫炮、折潮投刃、骤雨机炮与裂口霰炮）。',
     playstyleShift:
-      '开创「公路台球斜射流」——刻意朝左右护栏斜射弹幕，借 101% 满伤与 +1 贯穿反弹线横切整排横列灰者，或绕过前排肉盾侧击后排远吐。',
+      '开创「公路台球斜射流」——刻意朝左右护栏斜射弹幕，借 101% 折返反弹线横切整排横列灰者，或绕过前排肉盾侧击后排远吐。',
     tradeoffSummary:
       '中路直射永久折损 28% 输出，且斜射路径显著拉长，遭遇中线高速疾足直扑防线时很难靠护栏折射救场。',
     effects: [
@@ -1111,7 +1111,7 @@ const GUARDRAIL_BANKSHOT: ExpansionUpgradeCardDef = {
         maxWallBounces: 1,
         unbankedDamageMultiplier: 0.72,
         bankedDamageMultiplier: 1.01,
-        bankedPierceBonus: 1,
+        bankedPierceBonus: 0,
         bankedArmorShredBonus: 0,
         bankedRangeMultiplier: 1.0,
       },
@@ -2620,7 +2620,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: GUARDRAIL_BANKSHOT.archetype,
     rarity: GUARDRAIL_BANKSHOT.rarity,
     oneLiner: GUARDRAIL_BANKSHOT.oneLiner,
-    cardSummary: '撞护栏反弹后补贯穿并保满伤；常规直射大幅变弱。',
+    cardSummary: '撞护栏镜面反弹可保满伤；常规直射大幅变弱。',
     detailSummary: buildExpansionCardDetailSummary(GUARDRAIL_BANKSHOT),
     synergyPartnerIds: [
       'ballistics-skewer-rupture',
