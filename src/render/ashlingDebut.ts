@@ -5,7 +5,7 @@
  */
 
 import { ASHLING_DEBUT_BY_TIDE, type AshlingDebutMeta } from '../data/ashlingsExpansion.ts';
-import { clamp, clamp01, sanitizeDtMs } from './config';
+import { clamp, clamp01, sanitizeCooldownDtMs } from './config';
 
 export const ASHLING_DEBUT_FADE_IN_MS = 160;
 export const ASHLING_DEBUT_HOLD_MS = 3060;
@@ -169,7 +169,7 @@ function needsMonotonicMacroQuantize(a: number, b: number): boolean {
   const r2 = (b >>> 16) & 0xff;
   const g2 = (b >>> 8) & 0xff;
   const b2 = b & 0xff;
-  return r2 < r1 || g2 < g1 || b2 < b1 || r1 < 70 || g1 < 70 || b1 < 70;
+  return r2 < r1 || g2 < g1 || b2 < b1 || r1 < 188 || g1 < 70 || b1 < 70;
 }
 
 function resolveOptionalReducedMotion(
@@ -247,7 +247,7 @@ function lerpColorHex(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
-const MAX_SAFE_DEBUT_COORD_ABS = 1e6;
+const MAX_SAFE_DEBUT_COORD_ABS = 65_000;
 const MAX_SAFE_DEBUT_SIZE = 1e4;
 const DEFAULT_WORLD_WIDTH = 540;
 
@@ -635,7 +635,7 @@ export class AshlingDebutBannerController {
     if (!this.active) {
       return;
     }
-    const dt = sanitizeDtMs(rawDtMs);
+    const dt = sanitizeCooldownDtMs(rawDtMs);
     if (dt <= 0) {
       if (resolvedRm !== undefined) {
         this.syncViewState();
@@ -737,9 +737,20 @@ export function drawAshlingDebutBannerPlate(
   const alpha = clamp01(view.alpha);
   const boxX = resolveAshlingDebutPlateX(worldWidth);
   const boxW = resolveAshlingDebutPlateWidth(worldWidth);
+  if (reducedMotion && !Number.isFinite(view.slideOffsetY)) {
+    return;
+  }
   const boxY = reducedMotion ? view.plateY - view.slideOffsetY : view.plateY;
   const boxH = view.plateHeight;
-  if (!Number.isFinite(boxY) || !Number.isFinite(boxH) || boxH <= 0) {
+  if (
+    !Number.isFinite(boxY) ||
+    !Number.isFinite(boxH) ||
+    boxH <= 0 ||
+    Math.abs(boxY) > MAX_SAFE_DEBUT_COORD_ABS ||
+    Math.abs(boxY + boxH) > MAX_SAFE_DEBUT_COORD_ABS ||
+    Math.abs(boxX) > MAX_SAFE_DEBUT_COORD_ABS ||
+    Math.abs(boxX + boxW) > MAX_SAFE_DEBUT_COORD_ABS
+  ) {
     return;
   }
 
