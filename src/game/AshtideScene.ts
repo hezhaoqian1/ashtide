@@ -601,6 +601,7 @@ import {
   computeEffectiveHardness,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
+  computeExpansionPassiveCoolPenaltyMult,
   computeExpansionThrottleFireRateMult,
   computeHeatFlareVentCoolAmount,
   computeScorchHexerChargeRatio,
@@ -2732,11 +2733,11 @@ export function fillConvexPolyFan(
     }
     return;
   }
-  if (useClip && clipBounds !== undefined) {
-    fillClippedConvexPolyCanvas2D(g, verts, count, clipBounds);
+  if (!canCanvas2DFillPath(g)) {
     return;
   }
-  if (!canCanvas2DFillPath(g)) {
+  if (useClip && clipBounds !== undefined) {
+    fillClippedConvexPolyCanvas2D(g, verts, count, clipBounds);
     return;
   }
   g.beginPath();
@@ -3661,6 +3662,9 @@ function strokeClippedEliteBracketsCanvas2D(
   alpha: number,
   clipBounds: TurretClipBounds,
 ): void {
+  if (!canCanvas2DStrokePath(g)) {
+    return;
+  }
   const clipMinX = clipBounds.minX;
   const clipMaxX = clipBounds.maxX;
   const clipMinY = clipBounds.minY;
@@ -3747,6 +3751,9 @@ function strokeClippedEliteProwChevronCanvas2D(
   alpha: number,
   clipBounds: TurretClipBounds,
 ): void {
+  if (!canCanvas2DStrokePath(g)) {
+    return;
+  }
   const clipMinX = clipBounds.minX;
   const clipMaxX = clipBounds.maxX;
   const clipMinY = clipBounds.minY;
@@ -44851,7 +44858,12 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           }
-          if (!hasFastTri && !lodHpNeedsClip) {
+          if (
+            !hasFastTri &&
+            !lodHpNeedsClip &&
+            typeof g.lineStyle === 'function' &&
+            typeof g.strokeRect === 'function'
+          ) {
             // Preserve WCAG 1.4.11 >= 3.0:1 outer HP bar border in unclipped Canvas2D swarm_lod
             g.lineStyle(1, lodHpRimColor, lodHpRimAlpha);
             g.strokeRect(barX - 1, barY - 1, barW + 2, barH + 2);
@@ -45049,7 +45061,7 @@ export class AshtideScene extends Phaser.Scene {
         g.fillStyle(innerColor, innerAlpha);
         fillClippedRectFast(g, cx - r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25, bodyClip);
         fillClippedRectFast(g, cx + r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25, bodyClip);
-      } else {
+      } else if (canCanvas2DStrokePath(g)) {
         const clipMinX = bodyClip.minX;
         const clipMaxX = bodyClip.maxX;
         const clipMinY = bodyClip.minY;
@@ -45567,7 +45579,8 @@ export class AshtideScene extends Phaser.Scene {
           HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
         }
       }
-      if (needsHullDarkBacking) {
+      const canStrokeHull = canCanvas2DStrokePath(g);
+      if (needsHullDarkBacking && canStrokeHull && typeof g.closePath === 'function') {
         g.lineStyle(
           hullStrokeWidth + hullDarkPad * 2,
           BOSS_RING_BACKING_COLOR,
@@ -45581,16 +45594,22 @@ export class AshtideScene extends Phaser.Scene {
         g.closePath();
         g.strokePath();
       }
-      g.fillStyle(hullFill, 1);
-      g.lineStyle(hullStrokeWidth, hullStroke, 1);
-      g.beginPath();
-      g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
-      for (let vi = 1; vi < vCount; vi += 1) {
-        g.lineTo(HULL_VERTS_SCRATCH[vi * 2]!, HULL_VERTS_SCRATCH[vi * 2 + 1]!);
+      if (canCanvas2DFillPath(g)) {
+        g.fillStyle(hullFill, 1);
+        if (canStrokeHull) {
+          g.lineStyle(hullStrokeWidth, hullStroke, 1);
+        }
+        g.beginPath();
+        g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
+        for (let vi = 1; vi < vCount; vi += 1) {
+          g.lineTo(HULL_VERTS_SCRATCH[vi * 2]!, HULL_VERTS_SCRATCH[vi * 2 + 1]!);
+        }
+        g.closePath();
+        g.fillPath();
+        if (canStrokeHull) {
+          g.strokePath();
+        }
       }
-      g.closePath();
-      g.fillPath();
-      g.strokePath();
     }
 
     // [Commit #80A / R39-F3 #1] Defer T20 P2 barrage exposed core weakpoint until AFTER Boss 0xfffdf7 hit-flash overlay
@@ -47234,7 +47253,7 @@ export class AshtideScene extends Phaser.Scene {
                   clipMinY,
                   clipMaxY,
                 );
-                if (leg1Visible || leg2Visible) {
+                if ((leg1Visible || leg2Visible) && canCanvas2DStrokePath(g)) {
                   const bx0 = CLIP_SEG_SCRATCH[0]!;
                   const by0 = CLIP_SEG_SCRATCH[1]!;
                   const bx1 = CLIP_SEG_SCRATCH[2]!;
@@ -49480,7 +49499,12 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
       }
-      if (!hasFastTri && !hpBarNeedsClip) {
+      if (
+        !hasFastTri &&
+        !hpBarNeedsClip &&
+        typeof g.lineStyle === 'function' &&
+        typeof g.strokeRect === 'function'
+      ) {
         // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt) in unclipped Canvas2D
         g.lineStyle(1.5, hpRimColor, hpRimAlpha);
         g.strokeRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
@@ -49528,7 +49552,11 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      if (!hasFastTri) {
+      if (
+        !hasFastTri &&
+        typeof g.lineStyle === 'function' &&
+        typeof g.strokeRect === 'function'
+      ) {
         // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt)
         g.lineStyle(1.5, hpRimColor, hpRimAlpha);
         g.strokeRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
@@ -54010,11 +54038,15 @@ export class AshtideScene extends Phaser.Scene {
       1_000_000,
     );
     const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim, true);
+    const expansionCoolPenaltyMult = computeExpansionPassiveCoolPenaltyMult(this.sim, true);
+    const permCoolPenaltyMult = Number.isFinite(cm.permanentPassiveCoolPenaltyMult)
+      ? clamp(cm.permanentPassiveCoolPenaltyMult!, 0, 1)
+      : 1;
     const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(this.sim);
     const kilnForcedHeatPerSec = getKilnDraftForcedHeatPerSecExpansion(this.sim);
     const effectivePassiveCool =
       baseCoolRate * tuningCoolMult * lawCoolMult * expansionCoolMult +
-      thermalSinkFlatCool * lawCoolMult * Math.min(1, expansionCoolMult);
+      thermalSinkFlatCool * lawCoolMult * permCoolPenaltyMult * expansionCoolPenaltyMult;
     return effectiveFireRate * effectiveHeatPerShot + kilnForcedHeatPerSec - effectivePassiveCool;
   }
 

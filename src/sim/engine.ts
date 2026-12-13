@@ -19,6 +19,7 @@ import {
   computeCombinedCardFireRateMultExpansion,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
+  computeExpansionPassiveCoolPenaltyMult,
   computeExpansionShotMods,
   computeExpansionThrottleFireRateMult,
   computeExpansionUpshiftHeatMult,
@@ -8181,11 +8182,18 @@ function stepTurret(
           ? clamp(sanitizeFinite(coolLaw.coolRateMultiplier, 1, 0.05, 1), 0.05, 1)
           : 1;
       const expCoolMult = computeExpansionPassiveCoolMult(state);
+      const expCoolPenaltyMult = computeExpansionPassiveCoolPenaltyMult(state);
+      const permCoolPenaltyMult = clamp(
+        sanitizeFinite(state.cardMods.permanentPassiveCoolPenaltyMult ?? 1, 1, 0, 1),
+        0,
+        1,
+      );
       const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(state);
-      // #58 flat cooling scales with lawCoolMult and cooling penalties (expCoolMult <= 1), never amplified by >1x boosts like #51
+      // #58 flat cooling scales with lawCoolMult, permanent coolRate penalties (#02/#07/#26/#54),
+      // and penalty-only expansion cooling (<= 1), never amplified by >1x boosts like #51
       const rawPassiveCoolRate =
         coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult +
-        thermalSinkFlatCool * lawCoolMult * Math.min(1, expCoolMult);
+        thermalSinkFlatCool * lawCoolMult * permCoolPenaltyMult * expCoolPenaltyMult;
       if (kilnForcedHeatPerSec > 0) {
         if (currentHeat > 0) {
           // Preserve true passive cool rate for #25 slag-bleed-cooler without silent kiln-wind DPS reduction

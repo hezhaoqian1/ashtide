@@ -7,7 +7,7 @@
 
 import { lerpHexColor } from './bossDeathFx';
 import { computeBossVisualRadius } from './bossPresentation';
-import { clamp, clamp01 } from './config';
+import { clamp, clamp01, resolveSafeIntensity01, sanitizeVisualTimeSec } from './config';
 import { tryFillQuadFastBatch } from './fastGraphicsBatch';
 import { fillClippedTriangle } from './turretVisuals';
 
@@ -168,19 +168,22 @@ export function fillDefenseLineCueTone(
   flashVisible: boolean,
   flashIntensity: number,
   timeMs: number,
+  reducedMotion = false,
 ): DefenseLineCueTone {
   const u = Number.isFinite(urgency) ? clamp01(urgency) : 0;
   const isCritical = isBoss || u >= DEFENSE_PROXIMITY_CRITICAL_URGENCY;
   const visScale = 0.74 + 0.26 * u;
-  const clampedFlash =
-    flashVisible && Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
-  const isFlashOn = flashVisible && clampedFlash > 0;
+  const clampedFlash = resolveSafeIntensity01(flashVisible === true, flashIntensity);
+  const isFlashOn = clampedFlash > 0;
+  const isReducedMotion = reducedMotion === true;
 
   let pulsePhase = 0;
   let effectiveFlash = 0;
   if (isFlashOn) {
-    const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
-    pulsePhase = 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * DEFENSE_PROXIMITY_PULSE_HZ * TWO_PI);
+    if (!isReducedMotion) {
+      const safeTimeSec = sanitizeVisualTimeSec(timeMs);
+      pulsePhase = 0.5 + 0.5 * Math.sin(safeTimeSec * DEFENSE_PROXIMITY_PULSE_HZ * TWO_PI);
+    }
     effectiveFlash = clampedFlash * (0.45 + 0.55 * pulsePhase);
   }
 
@@ -730,6 +733,7 @@ export function drawDefenseLineProximityCue(
   flashVisible: boolean,
   flashIntensity: number,
   timeMs: number,
+  reducedMotion = false,
 ): void {
   if (
     !g ||
@@ -826,6 +830,7 @@ export function drawDefenseLineProximityCue(
     }
     const segCenterX = (segLeft + segRight) * 0.5;
 
+    const isReducedMotion = reducedMotion === true;
     const tone = fillDefenseLineCueTone(
       INTERNAL_TONE_SCRATCH,
       u,
@@ -833,6 +838,7 @@ export function drawDefenseLineProximityCue(
       flashVisible,
       flashIntensity,
       timeMs,
+      isReducedMotion,
     );
     const isCritical = tone.isCritical;
 
@@ -939,7 +945,7 @@ export function drawDefenseLineProximityCue(
     }
 
     const chevH = clutch > 0 ? Math.min(rawChevH, chevHalfW * 1.35 + 1.6) : rawChevH;
-    const bobY = tone.effectiveFlash * 1.4 * tone.pulsePhase;
+    const bobY = isReducedMotion ? 0 : tone.effectiveFlash * 1.4 * tone.pulsePhase;
     const bkApexVt = (bkLineW * 0.5 * Math.hypot(chevHalfW, chevH)) / chevHalfW;
     const minWingY = clipMinY + strokePad;
     const maxTipY = chevronMaxY - Math.max(strokePad, bkApexVt) - (clutch > 0 ? 0.05 : 0);
