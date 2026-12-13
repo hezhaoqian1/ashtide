@@ -2499,6 +2499,23 @@ export class PhaserDamageNumberRenderer {
       return;
     }
 
+    if (internal.renderer?.gl != null && internal.frame?.source != null) {
+      const srcTex = internal.frame.source.glTexture;
+      if (srcTex != null && !hasValidWebGLTexture(srcTex)) {
+        if (
+          !this.ownedSharedGlyphTextures.has(srcTex) &&
+          typeof internal.renderer.deleteTexture === 'function'
+        ) {
+          try {
+            internal.renderer.deleteTexture(srcTex);
+          } catch {
+            // Isolate deletion failure on dead null-handle wrapper
+          }
+        }
+        internal.frame.source.glTexture = null;
+      }
+    }
+
     if (resolutionChanged) {
       // Update style.resolution + frame.source.resolution directly (zero premature upload);
       // the single GPU texture upload occurs below in setStyle(..., true) or setText(text).
@@ -2826,6 +2843,35 @@ export class PhaserDamageNumberRenderer {
           const tiltRad = finiteOr(item.tiltRad, 0);
           slot.lastAgeMs = ageMs;
 
+          // Validate & upload main text texture BEFORE emitting any tier backing/badge or consuming bright cooldowns
+          // so a missing/broken WebGL glyph never leaves an empty crit plate, orphan '暴击' badge, or burned refractory window.
+          this.applyMainTextStyle(slot, item, fontSizePx);
+          const obj = slot.obj;
+          const objInternal = obj as unknown as PhaserTextInternal;
+          if (this.isMissingWebGLTexture(objInternal)) {
+            if (slot.visible) {
+              obj.setVisible(false);
+              slot.visible = false;
+            }
+            if (item.tier === 'crit') {
+              const existingBadgeIdx = this.badgeSlotById.get(item.id);
+              if (existingBadgeIdx !== undefined) {
+                const existingBadge = this.critBadges[existingBadgeIdx];
+                if (existingBadge) {
+                  existingBadge.boundItemId = null;
+                  existingBadge.seenGen = 0;
+                  if (existingBadge.visible) {
+                    existingBadge.obj.setVisible(false);
+                    existingBadge.visible = false;
+                  }
+                }
+                this.badgeSlotById.delete(item.id);
+              }
+            }
+            continue;
+          }
+          slot.renderedInPassGen = frameGen;
+
           let textX = cx;
           let textY = cy;
 
@@ -2872,9 +2918,6 @@ export class PhaserDamageNumberRenderer {
             }
           }
 
-          this.applyMainTextStyle(slot, item, fontSizePx);
-          slot.renderedInPassGen = frameGen;
-          const obj = slot.obj;
           if (slot.lastX !== textX || slot.lastY !== textY) {
             obj.setPosition(textX, textY);
             slot.lastX = textX;
@@ -2892,13 +2935,7 @@ export class PhaserDamageNumberRenderer {
             obj.setAlpha(alpha);
             slot.lastAlpha = alpha;
           }
-          const objInternal = obj as unknown as PhaserTextInternal;
-          if (this.isMissingWebGLTexture(objInternal)) {
-            if (slot.visible) {
-              obj.setVisible(false);
-              slot.visible = false;
-            }
-          } else if (!slot.visible) {
+          if (!slot.visible) {
             obj.setVisible(true);
             slot.visible = true;
           }
