@@ -956,6 +956,12 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, 0x42554c31);
     h = hashFloat64(h, em.bulwarkRebuiltInTide);
   }
+  if (em !== undefined && em.hasBulwarkSlam === true) {
+    h = hashOptInt(h, 0x42554c32, em.bulwarkActiveVentDelayTicks);
+    h = hashOptFloat(h, 0x42554c33, em.bulwarkActiveVentBarrierCost);
+    h = hashOptFloat(h, 0x42554c34, em.bulwarkActiveVentMinBarrier);
+    h = hashTaggedInt(h, 0x42554c35, em.bulwarkActiveVentTicks ?? 0);
+  }
   if (em !== undefined) {
     h = hashTaggedInt(hashTaggedBool(hashTaggedInt(hashTaggedFloat(hashTaggedInt(hashTaggedBool(h, 0x2b01, em.hasFurnaceOverpressure === true), 0x2b02, em.furnaceStacks ?? 0), 0x2b03, em.furnaceHeatAccum ?? 0), 0x2b04, em.furnaceIdleTicks ?? 0), 0x2b05, em.furnaceOverpressureArmed === true), 0x2b06, em.furnaceLastBlastShotSeq ?? 0);
     h = hashTaggedBool(hashTaggedBool(h, 0x2b07, em.hasVacuumSlipstream === true), 0x2b08, em.hasResonanceCrater === true);

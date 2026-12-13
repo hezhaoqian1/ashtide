@@ -255,8 +255,12 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
       return `命中预热 ${formatOneLinerNumber(eff.armingGraceSec)} 秒焦区引爆并吞噬（爆径 ${formatOneLinerPct(eff.blastRadiusMultiplier)}、余灼 ${formatOneLinerPct(eff.remainingBurnDamageRatio)}+附 ${formatOneLinerNumber(eff.flatBonusDamage)} 伤按余时缩放，迫炮保底 70%，吃整备，伤限 95–${formatOneLinerNumber(eff.minDamageCap)}、${formatOneLinerPct(eff.armorShred)} 破甲，同目标 0.25 秒受爆间隔，迫炮引爆焦区时不留新火区）· 产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 迫炮爆径 ${formatOneLinerPct(eff.mortarBlastRadiusMultiplier)}`;
     case 'pain_shackle_link':
       return `${formatOneLinerNumber(eff.linkTimeoutSec)} 秒内连击两怪拴 ${formatOneLinerNumber(eff.linkDurationSec)} 秒痛链（每怪限 1 条，全屏上限 ${formatOneLinerNumber(eff.maxActiveLinks)} 条）：传导 ${formatOneLinerPct(eff.transferRatio)} 直伤（执潮者 ${formatOneLinerPct(eff.bossTransferRatio)}，${formatOneLinerPct(eff.armorShred ?? 0.65)} 破甲，0.07 秒冷却）· 常规直伤 ${formatOneLinerPct(eff.directDamageMultiplier ?? 0.98)} · 挂链期间产热 ${formatOneLinerPct(eff.activeHeatMultiplier)}`;
-    case 'kinetic_bulwark_slam':
-      return `保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾跨潮留（单限24/泄压罩36，过热清罩，盾计濒死有效生命，互斥蓄盾重轰/焊修机蜂坞）·近防非反震杀补 2 盾（单潮上限 8）·吸满${formatOneLinerNumber(eff.absorbTriggerThreshold)}或碎（≥${formatOneLinerNumber(eff.minShatterAbsorb)}，冷${formatOneLinerNumber(eff.cooldownSec)}秒，未震留蓄）放半圆反震（基础 ${formatOneLinerNumber(eff.baseDamage)} + ${formatOneLinerNumber(eff.damagePerAbsorbed)}×吸伤限${formatOneLinerNumber(eff.maxCycleAbsorbCap)}，吃整备、按比/${formatOneLinerPct(eff.armorShred)}破甲）震退·直伤${formatOneLinerPct(eff.directDamageMultiplier)}、击退${formatOneLinerPct(eff.normalKnockbackMultiplier)}`;
+    case 'kinetic_bulwark_slam': {
+      const ventHold = eff.activeVentHoldSec ?? 0.35;
+      const ventCost = eff.activeVentBarrierCost ?? 10;
+      const ventMin = eff.activeVentMinBarrier ?? ventCost;
+      return `保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾跨潮留（单限24/泄压罩36，过热清罩，盾计濒死有效生命，互斥蓄盾重轰/焊修机蜂坞）·近防非反震杀补 2 盾（单潮上限 8）·吸${formatOneLinerNumber(eff.absorbTriggerThreshold)}/碎≥${formatOneLinerNumber(eff.minShatterAbsorb)}（未震留蓄）或满${formatOneLinerNumber(ventMin)}盾停火${formatOneLinerNumber(ventHold)}秒可耗${formatOneLinerNumber(ventCost)}盾主动震退（冷${formatOneLinerNumber(eff.cooldownSec)}秒，空域不耗，基础 ${formatOneLinerNumber(eff.baseDamage)} + ${formatOneLinerNumber(eff.damagePerAbsorbed)}×吸伤限${formatOneLinerNumber(eff.maxCycleAbsorbCap)}吃整备按比${formatOneLinerPct(eff.armorShred)}破甲）·直伤${formatOneLinerPct(eff.directDamageMultiplier)}、击退${formatOneLinerPct(eff.normalKnockbackMultiplier)}`;
+    }
     case 'furnace_overpressure_chamber':
       return `3档每${formatOneLinerNumber(eff.heatPerStack)}热叠1层（限${formatOneLinerNumber(eff.maxStacks)}，离 3 档或停火 ${formatOneLinerNumber(eff.idleResetSec)} 秒清零，过热留且2/3–4/5层锁-20/25/30%）·解锁首弹零热免散清层(无红线)+${formatOneLinerPct(eff.directDamageBonusPerStack)}/层、首击命中炸${formatOneLinerNumber(eff.blastRadiusRoadUnits)}距(${formatOneLinerNumber(eff.blastDamagePerStack)}/层限${formatOneLinerNumber(eff.blastDamageCap)}吃整备${formatOneLinerPct(eff.blastArmorShred)}破甲并击退)·3档无红线散+${formatOneLinerNumber(eff.tier3SpreadAddDeg)}°·与熔芯泄爆/紧急泄压罩/红线稳压阀互斥及逆温淬冷芯/沥渣导热管`;
     case 'vacuum_slipstream_lane':
@@ -685,6 +689,12 @@ export type ExpansionCardEffect =
       readonly normalKnockbackMultiplier: number;
       /** 主炮常规直击伤害倍率（全炮通用代价，焦区不受影响），默认 0.92 */
       readonly directDamageMultiplier: number;
+      /** 停火主动泄震：非过热且回膛就绪停火累计此秒数时耗盾主动触发半圆反震，默认 0.35（21 ticks） */
+      readonly activeVentHoldSec?: number;
+      /** 停火主动泄震单次消耗的临时护罩，默认 10 */
+      readonly activeVentBarrierCost?: number;
+      /** 停火主动泄震所需最低当前临时护罩，默认 10 */
+      readonly activeVentMinBarrier?: number;
     }
   | {
       readonly kind: 'furnace_overpressure_chamber';
@@ -1538,17 +1548,17 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
   category: 'survival',
   archetype: 'shield',
   rarity: 'rare',
-  oneLiner: '近防击杀补盾，吸14或碎裂炸半圆震退，直伤-8%击退半',
+  oneLiner: '吸14碎裂或停火耗10盾震退，近杀补盾，直伤-8%击退半',
   tags: ['shield_counter', 'bulwark_slam', 'knockback_ring'],
   ruleHook: {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮留（单限 24/搭泄压罩 36，池≥36，过热清罩，护盾计入濒死有效生命，互斥蓄盾重轰/焊修机蜂坞）；近防 160 距非反震杀补 2 盾（单潮上限 8）。吸伤 ≥14 或 ≥10 碎裂（冷 2.8 秒，未震留蓄伤）放半圆反震（40+1.2×吸伤限 36，按比、随整备增伤缩放、45% 破甲）并震退；直伤 92%、普攻击退半。',
+      '选卡/开潮保底10盾跨潮留（单限24/泄压罩36，池≥36，过热清罩，计入濒死有效生命，互斥蓄盾重轰/焊修机蜂坞）；近防160距非反震杀补2盾（单潮上限 8）。吸≥14、≥10碎裂，或满10盾停火0.35秒可耗10盾主动震退（冷2.8秒，空域不耗，按比放半圆40+1.2×吸伤限36，吃整备、45%破甲）；直伤92%、普攻击退半。',
     playstyleShift:
-      '从「寸步不让死防贴脸」变成「近防击杀续盾并刻意用护罩吃满 14 伤引爆半圆大反震把前排掀回中场」的自循环盾反流。',
+      '从「寸步不让死防贴脸」变成「近防击杀续盾、既可用护罩吃伤反震，也可在无伤压线时停火0.35秒主动耗10盾掀退贴脸前排」的攻守自循环盾震流。',
     tradeoffSummary:
-      '全炮型主炮直伤永久 -8%、普攻击退砍半，失手过热立即清罩且与蓄盾重轰互斥，单潮近防补盾上限 8（反震击杀不续盾）、碎盾不足 10 伤不触发反震。',
+      '全炮型主炮直伤永久 -8%、普攻击退砍半，失手过热立即清罩且与蓄盾重轰/焊修机蜂坞互斥，单潮近防补盾上限 8（反震击杀不续盾）、碎盾不足 10 伤不触发反震，主动泄震亦须消耗 10 盾并承担停火与冷却空窗。',
     effects: [
       {
         kind: 'kinetic_bulwark_slam',
@@ -1566,6 +1576,9 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
         kbResistBypassRatio: 0.5,
         normalKnockbackMultiplier: 0.5,
         directDamageMultiplier: 0.92,
+        activeVentHoldSec: 0.35,
+        activeVentBarrierCost: 10,
+        activeVentMinBarrier: 10,
       },
     ],
   },
@@ -2720,7 +2733,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: KINETIC_BULWARK_SLAM.archetype,
     rarity: KINETIC_BULWARK_SLAM.rarity,
     oneLiner: KINETIC_BULWARK_SLAM.oneLiner,
-    cardSummary: '近杀补盾跨潮留，吸满碎裂炸震退；直伤击退降。',
+    cardSummary: '近杀补盾，受击碎盾或停火耗盾炸震退；直伤击退降。',
     detailSummary: buildExpansionCardDetailSummary(KINETIC_BULWARK_SLAM),
     synergyPartnerIds: ['survival-emergency-purge-shield', 'tide-blood-surge'],
   },

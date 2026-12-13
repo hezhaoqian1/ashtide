@@ -2232,4 +2232,160 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(tuned.slamDamage).toBeCloseTo(baseExpected * 1.5, 2);
     expect(tuned.hpLost).toBeCloseTo(baseExpected * 1.5, 2);
   });
+
+  it('[Feel-50-ProactiveSlam] #50 active kinetic vent: 21t cease-fire with 10 barrier & in-semicircle target triggers bulwark_slam, empty semicircle wastes 0 barrier/CD, fire/reload/overheat reset counter, and preserves JSON + 20-card baseline hash parity', () => {
+    const card50 = EXPANSION_CARD_BY_ID['survival-kinetic-bulwark-slam']!;
+    const eff50 = getExpansionEffect('survival-kinetic-bulwark-slam', 'kinetic_bulwark_slam');
+    const meta50 = getCardVisualMeta('survival-kinetic-bulwark-slam')!;
+    expect(eff50.activeVentHoldSec).toBeCloseTo(0.35, 6);
+    expect(eff50.activeVentBarrierCost).toBe(10);
+    expect(eff50.activeVentMinBarrier).toBe(10);
+    expect(card50.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(meta50.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(/\d/.test(meta50.cardSummary)).toBe(false);
+    expect(card50.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta50.detailSummary.length).toBeLessThanOrEqual(160);
+    expect(card50.ruleHook.ruleChangeSummary).toContain('满10盾停火0.35秒可耗10盾主动震退');
+    expect(meta50.detailSummary).toContain('满10盾停火0.35秒可耗10盾主动震退');
+
+    // (a) Hitless player with only 10 start barrier & enemy inside 225u semicircle holds cease-fire 21 ticks -> proactively slams!
+    const runProactiveSlam = (tuningBonus: number) => {
+      const sim = createSimState(95300, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, fireRate: 4, critChance: 0, spreadRad: 0, heatSpreadRad: 0 },
+        maxHp: 200,
+        enableUpgrades: false,
+        tideProvider: makeEmptyTideProvider(),
+        includeExpansionCards: true,
+      });
+      keepCombatOpen(sim);
+      sim.tide = 3;
+      expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
+      expect(sim.cardMods.ventBarrierHp).toBe(10);
+      expect(sim.expansionMods!.bulwarkActiveVentDelayTicks).toBe(21);
+      expect(sim.expansionMods!.bulwarkActiveVentBarrierCost).toBe(10);
+      expect(sim.expansionMods!.bulwarkActiveVentMinBarrier).toBe(10);
+      sim.cardMods.tuningDamageBonus = tuningBonus;
+
+      const victim = makeTestAsher({
+        id: 95301,
+        x: TURRET_X,
+        y: 700, // 120px from defenseLineY=820 <= 168.75px (225u)
+        hp: 500,
+        maxHp: 500,
+        armor: 100,
+        kbResist: 0,
+        speed: 0,
+        vy: 0,
+      });
+      sim.ashers.push(victim);
+
+      // 20 cease-fire ticks must NOT trigger yet (still charging at 20/21)
+      const preEvs = stepAndCollect(sim, 20, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      expect(preEvs.filter((e) => e.type === 'bulwark_slam').length).toBe(0);
+      expect(sim.cardMods.ventBarrierHp).toBe(10);
+      expect(sim.expansionMods!.bulwarkActiveVentTicks).toBe(20);
+      expect(sim.expansionMods!.bulwarkCooldownTicks).toBe(0);
+
+      // JSON round-trip determinism while active vent charge is in flight (20/21)
+      const hashCharging = hashSimState(sim);
+      const roundTripped = JSON.parse(JSON.stringify(sim)) as SimState;
+      expect(hashSimState(roundTripped)).toBe(hashCharging);
+      const altered = JSON.parse(JSON.stringify(sim)) as SimState;
+      altered.expansionMods!.bulwarkActiveVentTicks = 19;
+      expect(hashSimState(altered)).not.toBe(hashCharging);
+
+      // Tick 21 triggers proactive bulwark_slam!
+      const triggerEvs = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      const slam = triggerEvs.find((e): e is BulwarkSlamEvent => e.type === 'bulwark_slam');
+      expect(slam).toBeDefined();
+      expect(sim.cardMods.ventBarrierHp).toBe(0);
+      expect(sim.expansionMods!.bulwarkCooldownTicks).toBe(168);
+      expect(sim.expansionMods!.bulwarkActiveVentTicks).toBe(0);
+      expect(sim.hp).toBe(200); // hitless!
+      return { slam: slam!, victim, sim };
+    };
+
+    const baseExpectedDmg = 40 * (10 / 14) + 10 * 1.2;
+    const effArmor = 100 * (1 - 0.45);
+    const armorMult = ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor);
+    const expectedKbPx = 92 * 0.75 * (10 / 14);
+
+    const hitlessBase = runProactiveSlam(0);
+    expect(hitlessBase.slam.damage).toBeCloseTo(baseExpectedDmg, 3);
+    expect(hitlessBase.slam.hitCount).toBe(1);
+    expect(500 - hitlessBase.victim.hp).toBeCloseTo(baseExpectedDmg * armorMult, 2);
+    expect(700 - hitlessBase.victim.y).toBeCloseTo(expectedKbPx, 2);
+
+    const hitlessTuned = runProactiveSlam(0.25);
+    expect(hitlessTuned.slam.damage).toBeCloseTo(baseExpectedDmg * 1.25, 3);
+    expect(500 - hitlessTuned.victim.hp).toBeCloseTo(baseExpectedDmg * 1.25 * armorMult, 2);
+
+    // (b) Empty semicircle (0 enemies inside 225u, only out-of-range enemy at y=500) must NOT spend barrier or burn CD!
+    const emptySim = createSimState(95310, {
+      maxHp: 200,
+      enableUpgrades: false,
+      tideProvider: makeEmptyTideProvider(),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(emptySim);
+    emptySim.tide = 3;
+    expect(applyUpgradeCard(emptySim, 'survival-kinetic-bulwark-slam')).toBe(true);
+    const farAsher = makeTestAsher({ id: 95311, x: TURRET_X, y: 500, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    emptySim.ashers.push(farAsher);
+    const emptyEvs = stepAndCollect(emptySim, 60, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    expect(emptyEvs.filter((e) => e.type === 'bulwark_slam').length).toBe(0);
+    expect(emptySim.cardMods.ventBarrierHp).toBe(10);
+    expect(emptySim.expansionMods!.bulwarkCooldownTicks).toBe(0);
+    expect(emptySim.expansionMods!.bulwarkActiveVentTicks).toBe(21);
+    expect(farAsher.hp).toBe(500);
+
+    // (c) Firing (holdFire: true), active fireCooldown, and overheat all reset bulwarkActiveVentTicks to 0!
+    const resetSim = createSimState(95320, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 10,
+        fireRate: 1, // 1.0s chamber reload -> fireCooldown > 0 after firing
+        heatPerShot: 50,
+        maxHeat: 100,
+        coolRate: 0,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+      },
+      maxHp: 200,
+      enableUpgrades: false,
+      tideProvider: makeEmptyTideProvider(),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(resetSim);
+    resetSim.tide = 3;
+    expect(applyUpgradeCard(resetSim, 'survival-kinetic-bulwark-slam')).toBe(true);
+    resetSim.ashers.push(makeTestAsher({ id: 95321, x: TURRET_X, y: 700, hp: 500, maxHp: 500, speed: 0, vy: 0 }));
+
+    // Charge 12 ticks, then fire 1 tick -> resets to 0!
+    stepAndCollect(resetSim, 12, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    expect(resetSim.expansionMods!.bulwarkActiveVentTicks).toBe(12);
+    stepSim(resetSim, { aimX: TURRET_X, aimY: 400, holdFire: true });
+    expect(resetSim.expansionMods!.bulwarkActiveVentTicks).toBe(0);
+    expect(resetSim.turret.fireCooldown).toBeGreaterThan(0.5);
+
+    // While fireCooldown > 0, cease-fire must NOT advance bulwarkActiveVentTicks!
+    stepAndCollect(resetSim, 10, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    expect(resetSim.turret.fireCooldown).toBeGreaterThan(0);
+    expect(resetSim.expansionMods!.bulwarkActiveVentTicks).toBe(0);
+
+    // Clear fireCooldown, charge 15 ticks, then enter overheat -> resets to 0!
+    resetSim.turret.fireCooldown = 0;
+    stepAndCollect(resetSim, 15, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    expect(resetSim.expansionMods!.bulwarkActiveVentTicks).toBe(15);
+    resetSim.turret.overheated = true;
+    stepSim(resetSim, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    expect(resetSim.expansionMods!.bulwarkActiveVentTicks).toBe(0);
+
+    // (d) 20-card baseline hash invariance: undefined expansionMods === createDefaultExpansionCardModifiers(), and unowned #50 does not hash active vent fields
+    const baseA = createSimState(95330, { enableUpgrades: false, includeExpansionCards: false });
+    const baseB = JSON.parse(JSON.stringify(baseA)) as SimState;
+    baseB.expansionMods = createDefaultExpansionCardModifiers();
+    expect(hashSimState(baseB)).toBe(hashSimState(baseA));
+  });
 });

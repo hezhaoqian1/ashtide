@@ -816,6 +816,10 @@ export interface ExpansionCardModifiers {
   bulwarkDirectDamageMult: number;
   bulwarkAbsorbedAccum: number;
   bulwarkRebuiltInTide: number;
+  bulwarkActiveVentDelayTicks?: number;
+  bulwarkActiveVentBarrierCost?: number;
+  bulwarkActiveVentMinBarrier?: number;
+  bulwarkActiveVentTicks?: number;
   hasFurnaceOverpressure: boolean; furnaceStacks: number; furnaceHeatAccum: number; furnaceIdleTicks: number;
   furnaceOverpressureArmed: boolean; furnaceLastBlastShotSeq: number;
   furnaceHeatPerStack?: number; furnaceMaxStacks?: number; furnaceIdleResetTicks?: number;

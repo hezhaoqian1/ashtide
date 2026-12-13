@@ -2080,6 +2080,22 @@ export function applyExpansionCardEffect(
       );
       em.bulwarkAbsorbedAccum = 0;
       em.bulwarkRebuiltInTide = 0;
+      em.bulwarkActiveVentDelayTicks = Math.max(
+        1,
+        Math.round(sanitizeFinite(effect.activeVentHoldSec ?? 0.35, 0.35, 0.05, 60) * TICK_RATE),
+      );
+      em.bulwarkActiveVentBarrierCost = round2(
+        sanitizeFinite(effect.activeVentBarrierCost ?? 10, 10, 1, 1_000_000),
+      );
+      em.bulwarkActiveVentMinBarrier = round2(
+        sanitizeFinite(
+          effect.activeVentMinBarrier ?? em.bulwarkActiveVentBarrierCost,
+          em.bulwarkActiveVentBarrierCost,
+          em.bulwarkActiveVentBarrierCost,
+          1_000_000,
+        ),
+      );
+      em.bulwarkActiveVentTicks = 0;
 
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
       const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
@@ -2648,6 +2664,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.bulwarkCooldownTicks = 0;
     em.bulwarkAbsorbedAccum = 0;
     em.bulwarkRebuiltInTide = 0;
+    em.bulwarkActiveVentTicks = 0;
     const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 36, 36, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
     const tideStart = sanitizeFinite(em.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000);
@@ -2746,6 +2763,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkAbsorbedAccum = 0;
+    em.bulwarkActiveVentTicks = 0;
   }
   resetBatch2BCombatState(em, false);
   resetBatch3ACombatState(state, em, false);
@@ -2775,6 +2793,7 @@ export function onEnterOverheatExpansion(state: SimState): void {
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkAbsorbedAccum = 0;
+    em.bulwarkActiveVentTicks = 0;
   }
   // #24 窑压蓄爆膛: retain stacks across overheat and arm first post-overheat shot!
   if (em.hasFurnaceOverpressure === true) {
@@ -4410,6 +4429,20 @@ export function stepTurretPostFireExpansion(
     );
   }
 
+  // #50 破罩反震壁: active kinetic vent (cease-fire 0.35s with >= 10 barrier & enemy in 225u semicircle -> spend 10 barrier to fire bulwark_slam)
+  if (em.hasBulwarkSlam === true) {
+    stepBulwarkActiveVent(
+      state,
+      em,
+      input,
+      firedThisTick,
+      wantsFire,
+      overheatedBeforeThrottle,
+      events,
+      callbacks,
+    );
+  }
+
   // #58 散热导炉桩: catch non-overheated heat >= 80% crossing (e.g., cooldown ready at high heat or enemy heat-on-hit)
   if (
     em.hasThermalSinkTower === true &&
@@ -5871,6 +5904,224 @@ function handlePainShackleMainHit(
   pruneDeadPainShackles(state);
 }
 
+function collectBulwarkSemicircleTargets(
+  state: SimState,
+  originX: number,
+  originY: number,
+  radiusPx: number,
+): number {
+  bulwarkTargetsScratch.length = 0;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(a, state.tick)) {
+      continue;
+    }
+    const dx = a.x - originX;
+    const dy = a.y - originY;
+    const reach = radiusPx + a.radius;
+    if (a.y <= originY + a.radius + 1e-9 && dx * dx + dy * dy <= reach * reach + 1e-9) {
+      bulwarkTargetsScratch.push(a);
+    }
+  }
+  return bulwarkTargetsScratch.length;
+}
+
+function executeKineticBulwarkSlam(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  cycleAbsorbedRaw: number,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+  compactDeadAshers: boolean,
+  barrierCostToDeduct = 0,
+  clearAbsorbedAccum = false,
+): boolean {
+  const radiusPx =
+    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 225, 225, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const originX = state.turret.x;
+  const originY = state.world.defenseLineY;
+
+  // 7e5e8190 F8: pre-scan semicircle for >=1 live engageable target BEFORE spending barrier,
+  // burning 2.80s CD, or emitting bulwark_slam, preventing phantom hitCount:0 slams.
+  if (collectBulwarkSemicircleTargets(state, originX, originY, radiusPx) === 0) {
+    return false;
+  }
+
+  if (barrierCostToDeduct > 0) {
+    const curBar = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000);
+    state.cardMods.ventBarrierHp = Math.max(0, round2(curBar - barrierCostToDeduct));
+  }
+
+  const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap ?? 36, 36, 0, 1_000_000);
+  const threshold = sanitizeFinite(em.bulwarkAbsorbThreshold ?? 14, 14, 0.1, 1_000_000);
+  const cycleAbsorbed = Math.min(Math.max(0, cycleAbsorbedRaw), cap);
+
+  em.bulwarkCooldownTicks = sanitizeInt(em.bulwarkCooldownResetTicks ?? 168, 168, 1, 36_000);
+  em.bulwarkActiveVentTicks = 0;
+  if (clearAbsorbedAccum) {
+    em.bulwarkAbsorbedAccum = 0;
+  }
+
+  const scale = clamp(cycleAbsorbed / threshold, 0, 1);
+  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 40, 40, 0, 1_000_000);
+  const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed ?? 1.2, 1.2, 0, 100);
+  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+  const slamDamage = (baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed) * tuningMult;
+  const armorShred = clamp(sanitizeFinite(em.bulwarkArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
+  const snareKbMult =
+    sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) *
+    getGlobalKnockbackMultExpansion(state);
+  const rawKbPx =
+    sanitizeFinite(em.bulwarkKnockbackRoadUnits ?? 92, 92, 0, 10_000) *
+    ROAD_TO_WORLD_SCALE *
+    scale *
+    snareKbMult;
+  const resistBypass = clamp(
+    sanitizeFinite(em.bulwarkKbResistBypassRatio ?? 0.5, 0.5, 0, 1),
+    0,
+    1,
+  );
+
+  bulwarkKbEntriesScratch.length = 0;
+  let hitCount = 0;
+  let kbUsedCount = 0;
+  let anyKilled = false;
+  try {
+    if (bulwarkTargetsScratch.length > 1) {
+      bulwarkTargetsScratch.sort(compareAshersById);
+    }
+
+    for (let i = 0; i < bulwarkTargetsScratch.length; i += 1) {
+      const target = bulwarkTargetsScratch[i]!;
+      if (!isAsherEngageable(target, state.tick)) {
+        continue;
+      }
+      const dx = target.x - originX;
+      const dy = target.y - originY;
+      const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+      invokeExpansionApplyDamage(
+        callbacks,
+        state,
+        target,
+        slamDamage,
+        armorShred,
+        target.x,
+        target.y,
+        angle,
+        'bulwark_slam',
+        events,
+        2,
+      );
+      hitCount += 1;
+      if (target.hp <= 0) {
+        anyKilled = true;
+        callbacks.markAsherKilled?.();
+      } else if (rawKbPx > 0 && !isAsherInvulnerable(target)) {
+        const kbResist = clamp(sanitizeFinite(target.kbResist ?? 0, 0, 0, 1), 0, 1);
+        const effKb = rawKbPx * (1 - (1 - resistBypass) * kbResist);
+        if (effKb > 0) {
+          let entry = bulwarkKbEntryPool[kbUsedCount];
+          if (entry === undefined) {
+            entry = { asher: target, pushPx: effKb };
+            bulwarkKbEntryPool[kbUsedCount] = entry;
+          } else {
+            entry.asher = target;
+            entry.pushPx = effKb;
+          }
+          bulwarkKbEntriesScratch[kbUsedCount] = entry;
+          kbUsedCount += 1;
+        }
+      }
+    }
+
+    if (kbUsedCount > 0) {
+      bulwarkKbEntriesScratch.length = kbUsedCount;
+      callbacks.applyImmediateCustomKnockback?.(state, bulwarkKbEntriesScratch, true);
+    }
+  } finally {
+    bulwarkTargetsScratch.length = 0;
+    bulwarkKbEntriesScratch.length = 0;
+    for (let i = 0; i < kbUsedCount; i += 1) {
+      (bulwarkKbEntryPool[i]! as { asher: Asher | null }).asher = null;
+    }
+  }
+
+  if (compactDeadAshers && anyKilled) {
+    compactDeadAshersInPlace(state);
+  }
+  pruneDeadPainShackles(state);
+
+  events.push({
+    type: 'bulwark_slam',
+    tick: state.tick,
+    x: originX,
+    y: originY,
+    radiusPx,
+    damage: slamDamage,
+    hitCount,
+  });
+
+  return true;
+}
+
+function stepBulwarkActiveVent(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  input: SimInput,
+  firedThisTick: boolean,
+  wantsFire: boolean,
+  overheatedBeforeThrottle: boolean,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): void {
+  const turret = state.turret;
+  const delayTicks = sanitizeInt(em.bulwarkActiveVentDelayTicks ?? 21, 21, 1, 36_000);
+  const barrierCost = sanitizeFinite(em.bulwarkActiveVentBarrierCost ?? 10, 10, 1, 1_000_000);
+  const minBarrier = Math.max(
+    barrierCost,
+    sanitizeFinite(em.bulwarkActiveVentMinBarrier ?? barrierCost, barrierCost, 1, 1_000_000),
+  );
+  const curBarrier = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000);
+
+  const canCharge =
+    state.phase === 'combat' &&
+    state.hp > 0 &&
+    !turret.overheated &&
+    !overheatedBeforeThrottle &&
+    !firedThisTick &&
+    !wantsFire &&
+    input.holdFire === false &&
+    Number.isFinite(turret.fireCooldown) &&
+    turret.fireCooldown <= 1e-6 &&
+    (em.bulwarkCooldownTicks ?? 0) <= 0 &&
+    curBarrier >= minBarrier - 1e-9;
+
+  if (!canCharge) {
+    em.bulwarkActiveVentTicks = 0;
+    return;
+  }
+
+  const nextTicks = Math.min(
+    delayTicks,
+    sanitizeInt(em.bulwarkActiveVentTicks ?? 0, 0, 0, 1_000_000) + 1,
+  );
+  em.bulwarkActiveVentTicks = nextTicks;
+
+  if (nextTicks >= delayTicks) {
+    executeKineticBulwarkSlam(
+      state,
+      em,
+      barrierCost,
+      events,
+      callbacks,
+      true,
+      barrierCost,
+      false,
+    );
+  }
+}
+
 export function onBarrierAbsorbedExpansion(
   state: SimState,
   absorbed: number,
@@ -5912,129 +6163,12 @@ export function onBarrierAbsorbedExpansion(
     return false;
   }
 
-  const radiusPx =
-    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 225, 225, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const originX = state.turret.x;
-  const originY = state.world.defenseLineY;
-
-  // 7e5e8190 F8: pre-scan semicircle for >=1 live engageable target BEFORE burning 2.80s CD or emitting bulwark_slam,
-  // preventing far ranged spitters from wasting cooldown/charge on phantom hitCount:0 slams.
-  bulwarkTargetsScratch.length = 0;
-  const ashers = state.ashers;
-  for (let i = 0; i < ashers.length; i += 1) {
-    const a = ashers[i]!;
-    if (!isAsherEngageable(a, state.tick)) {
-      continue;
-    }
-    const dx = a.x - originX;
-    const dy = a.y - originY;
-    const reach = radiusPx + a.radius;
-    if (a.y <= originY + a.radius + 1e-9 && dx * dx + dy * dy <= reach * reach + 1e-9) {
-      bulwarkTargetsScratch.push(a);
-    }
-  }
-  if (bulwarkTargetsScratch.length === 0) {
+  if (
+    !executeKineticBulwarkSlam(state, em, nextAccum, events, callbacks, false, 0, true)
+  ) {
     em.bulwarkAbsorbedAccum = Math.min(nextAccum, cap);
     return false;
   }
-
-  em.bulwarkCooldownTicks = sanitizeInt(em.bulwarkCooldownResetTicks ?? 168, 168, 1, 36_000);
-  const cycleAbsorbed = Math.min(nextAccum, cap);
-  em.bulwarkAbsorbedAccum = 0;
-
-  const scale = clamp(cycleAbsorbed / threshold, 0, 1);
-  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 40, 40, 0, 1_000_000);
-  const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed ?? 1.2, 1.2, 0, 100);
-  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
-  const slamDamage = (baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed) * tuningMult;
-  const armorShred = clamp(sanitizeFinite(em.bulwarkArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
-  const snareKbMult =
-    sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) *
-    getGlobalKnockbackMultExpansion(state);
-  const rawKbPx =
-    sanitizeFinite(em.bulwarkKnockbackRoadUnits ?? 92, 92, 0, 10_000) *
-    ROAD_TO_WORLD_SCALE *
-    scale *
-    snareKbMult;
-  const resistBypass = clamp(
-    sanitizeFinite(em.bulwarkKbResistBypassRatio ?? 0.5, 0.5, 0, 1),
-    0,
-    1,
-  );
-
-  bulwarkKbEntriesScratch.length = 0;
-  let hitCount = 0;
-  let kbUsedCount = 0;
-  try {
-    if (bulwarkTargetsScratch.length > 1) {
-      bulwarkTargetsScratch.sort(compareAshersById);
-    }
-
-    for (let i = 0; i < bulwarkTargetsScratch.length; i += 1) {
-      const target = bulwarkTargetsScratch[i]!;
-      if (!isAsherEngageable(target, state.tick)) {
-        continue;
-      }
-      const dx = target.x - originX;
-      const dy = target.y - originY;
-      const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
-      invokeExpansionApplyDamage(
-        callbacks,
-        state,
-        target,
-        slamDamage,
-        armorShred,
-        target.x,
-        target.y,
-        angle,
-        'bulwark_slam',
-        events,
-        2,
-      );
-      hitCount += 1;
-      if (target.hp <= 0) {
-        callbacks.markAsherKilled?.();
-      } else if (rawKbPx > 0 && !isAsherInvulnerable(target)) {
-        const kbResist = clamp(sanitizeFinite(target.kbResist ?? 0, 0, 0, 1), 0, 1);
-        const effKb = rawKbPx * (1 - (1 - resistBypass) * kbResist);
-        if (effKb > 0) {
-          let entry = bulwarkKbEntryPool[kbUsedCount];
-          if (entry === undefined) {
-            entry = { asher: target, pushPx: effKb };
-            bulwarkKbEntryPool[kbUsedCount] = entry;
-          } else {
-            entry.asher = target;
-            entry.pushPx = effKb;
-          }
-          bulwarkKbEntriesScratch[kbUsedCount] = entry;
-          kbUsedCount += 1;
-        }
-      }
-    }
-
-    if (kbUsedCount > 0) {
-      bulwarkKbEntriesScratch.length = kbUsedCount;
-      callbacks.applyImmediateCustomKnockback?.(state, bulwarkKbEntriesScratch, true);
-    }
-  } finally {
-    bulwarkTargetsScratch.length = 0;
-    bulwarkKbEntriesScratch.length = 0;
-    for (let i = 0; i < kbUsedCount; i += 1) {
-      (bulwarkKbEntryPool[i]! as { asher: Asher | null }).asher = null;
-    }
-  }
-
-  pruneDeadPainShackles(state);
-
-  events.push({
-    type: 'bulwark_slam',
-    tick: state.tick,
-    x: originX,
-    y: originY,
-    radiusPx,
-    damage: slamDamage,
-    hitCount,
-  });
 
   return true;
 }
