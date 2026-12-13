@@ -902,11 +902,12 @@ function canCueRoughlyOverlapClip(
     const halfW = width * 0.5 + 2.4 + 0.6 * urgencyWeight;
     const yPad = 14 + 0.4 * urgencyWeight;
     const botY = y + laneLength;
+    if (!Number.isFinite(halfW) || !Number.isFinite(botY)) {
+      return false;
+    }
     const xSlop = Math.abs(x) * 1e-12 + halfW * 1e-12;
-    const ySlop = Math.abs(y) * 1e-12 + Math.abs(botY) * 1e-12;
+    const ySlop = Math.abs(y) * 1e-12 + Math.abs(botY) * 1e-12 + yPad * 1e-12;
     return (
-      Number.isFinite(halfW) &&
-      Number.isFinite(botY) &&
       x + halfW + xSlop > minX &&
       x - halfW - xSlop < maxX &&
       botY + yPad + ySlop > minY &&
@@ -917,14 +918,15 @@ function canCueRoughlyOverlapClip(
     kind === 'area_blast'
       ? radius + 6 + (2.4 + 0.6 * urgencyWeight) * SEC_16
       : radius + 18 + (2.2 + 0.55 * urgencyWeight) * SEC_8;
+  if (!Number.isFinite(ext)) {
+    return false;
+  }
   const slop = Math.abs(x) * 1e-12 + Math.abs(y) * 1e-12 + ext * 1e-12;
-  const bound = ext + slop;
   return (
-    Number.isFinite(bound) &&
-    x + bound > minX &&
-    x - bound < maxX &&
-    y + bound > minY &&
-    y - bound < maxY
+    x + ext + slop > minX &&
+    x - ext - slop < maxX &&
+    y + ext + slop > minY &&
+    y - ext - slop < maxY
   );
 }
 

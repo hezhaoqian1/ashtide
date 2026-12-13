@@ -35,12 +35,19 @@ const DAMAGE_TAIL_FADE_START_NORMAL = DEFAULT_FEEL_CONFIG.damageNumbers.fadeOutS
 const DAMAGE_TAIL_FADE_START_CRIT = clamp01(DAMAGE_TAIL_FADE_START_NORMAL + 0.03);
 const DAMAGE_TAIL_FADE_EXTRA_EXP = 0.85;
 const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.16;
+const DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT = 0.32;
+
+function hasValidWebGLTexture(
+  tex: WebGLTextureLike | null | undefined,
+): tex is WebGLTextureLike {
+  return tex != null && tex.webGLTexture != null;
+}
 
 /**
  * Shapes combat damage-number tail alpha strictly within the final fadeout tail
  * (`progress > fadeStart`), steepening `(1 - tailT)` to `~1.85` power and snapping
- * cleanly to `0` below `0.16` so fading digits vanish crisply instead of lingering
- * as muddy low-contrast dark-brown ghosts over dark asphalt.
+ * cleanly to `0` below `0.16` (`0.32` for crit plates/tabs) so fading popups vanish
+ * crisply instead of lingering as muddy low-contrast dark-brown ghosts over asphalt.
  * Hold-window (`progress <= fadeStart`) and non-aging synthetic items preserve linear `rawAlpha`.
  */
 export function resolveCrispDamageNumberAlpha(
@@ -65,7 +72,8 @@ export function resolveCrispDamageNumberAlpha(
   }
   const tailT = clamp01((progress - fadeStart) / (1 - fadeStart));
   const shaped = safeAlpha * Math.pow(1 - tailT, DAMAGE_TAIL_FADE_EXTRA_EXP);
-  return shaped < DAMAGE_TAIL_FADE_CUTOFF_ALPHA ? 0 : clamp01(shaped);
+  const cutoff = tier === 'crit' ? DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT : DAMAGE_TAIL_FADE_CUTOFF_ALPHA;
+  return shaped < cutoff ? 0 : clamp01(shaped);
 }
 
 const NUMBER_FONT_FAMILY =
@@ -815,8 +823,7 @@ export class PhaserDamageNumberRenderer {
     if (source == null) {
       return false;
     }
-    const glTex = source.glTexture;
-    return glTex === null || glTex.webGLTexture == null;
+    return !hasValidWebGLTexture(source.glTexture);
   }
 
   private recycleOrDeleteUnsharedTexture(
@@ -2404,9 +2411,9 @@ export class PhaserDamageNumberRenderer {
       } catch (err) {
         slot.styleSynced = false;
         slot.text = '';
-        slot.detachedFromShared =
-          source.glTexture === null || source.glTexture.webGLTexture == null;
-        if (this.isMissingWebGLTexture(internal) && slot.visible) {
+        const hasValidTex = hasValidWebGLTexture(source.glTexture);
+        slot.detachedFromShared = !hasValidTex;
+        if (!hasValidTex && slot.visible) {
           obj.setVisible(false);
           slot.visible = false;
         }
@@ -2418,10 +2425,10 @@ export class PhaserDamageNumberRenderer {
 
       // Reconcile frame/source dimensions with actual uploaded canvas (Phaser 3.90 Text.js:1309 parity)
       syncFrameDimensionsToCanvas(internal, frame, source, resolution);
-      slot.detachedFromShared = false;
-
       const producedTex = source.glTexture;
-      if (canCache && producedTex !== null && producedTex.webGLTexture != null) {
+      slot.detachedFromShared = !hasValidWebGLTexture(producedTex);
+
+      if (canCache && hasValidWebGLTexture(producedTex)) {
         const entry: SharedDamageGlyphEntry = {
           key,
           glTexture: producedTex,
@@ -2469,7 +2476,9 @@ export class PhaserDamageNumberRenderer {
     const textChanged = slot.text !== text || objTextDiffers;
     const needsRebindRedraw =
       slot.detachedFromShared ||
-      (internal.renderer?.gl != null && internal.frame?.source?.glTexture === null);
+      (internal.renderer?.gl != null &&
+        internal.frame?.source != null &&
+        !hasValidWebGLTexture(internal.frame.source.glTexture));
 
     if (!resolutionChanged && !styleChanged && !textChanged && !needsRebindRedraw) {
       if (slot.depth !== targetDepth) {
@@ -2559,7 +2568,9 @@ export class PhaserDamageNumberRenderer {
       syncFrameDimensionsToCanvas(internal, internal.frame, internal.frame.source, this.textResolution);
     }
     slot.detachedFromShared =
-      internal.renderer?.gl != null && internal.frame?.source?.glTexture === null;
+      internal.renderer?.gl != null &&
+      internal.frame?.source != null &&
+      !hasValidWebGLTexture(internal.frame.source.glTexture);
 
     if (slot.depth !== targetDepth) {
       obj.setDepth(targetDepth);

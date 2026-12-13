@@ -1055,7 +1055,7 @@ export function drawTurretShowcaseModal(
   }
 
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)
-  const ringScale = lerp(0.55, 1.0, effFlash);
+  const ringScale = lerp(0.55, 1.0, transientFlash);
   let lastFxColor = -1;
   let lastFxAlpha = -1;
   for (let i = 0; i < state.rings.length; i += 1) {
@@ -1076,7 +1076,7 @@ export function drawTurretShowcaseModal(
     }
     fillPolyRingRange(g, ring.x, ring.y, rr, lw, UNIT_CIRCLE_12, 0, 12);
   }
-  const sparkScale = lerp(0.45, 1.0, effFlash);
+  const sparkScale = lerp(0.45, 1.0, transientFlash);
   for (let i = 0; i < state.sparks.length; i += 1) {
     const spark = state.sparks[i];
     if (!spark) continue;
