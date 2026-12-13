@@ -876,322 +876,34 @@ export function drawDefenseLineProximityCue(
       continue;
     }
 
-    if (useWebGL) {
-      // Pass 1: Dark backing chevrons (batched fillStyle); preserve exact V-slope parity via bkWingY so wingtips stay 100% backed
-      g.fillStyle(tone.backingColor, tone.backingAlpha);
-      const bkHalfW = chevHalfW + 1.0;
-      const bkWingY = tipY - (bkHalfW / chevHalfW) * (tipY - wingY);
-      if (chevronCount === 3) {
-        drawChevronWebGL(
-          g,
-          segCenterX - spread,
-          bkWingY,
-          tipY,
-          bkHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronWebGL(
-          g,
-          segCenterX,
-          bkWingY,
-          tipY,
-          bkHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronWebGL(
-          g,
-          segCenterX + spread,
-          bkWingY,
-          tipY,
-          bkHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      } else if (chevronCount === 2) {
-        drawChevronWebGL(
-          g,
-          segCenterX - spread,
-          bkWingY,
-          tipY,
-          bkHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronWebGL(
-          g,
-          segCenterX + spread,
-          bkWingY,
-          tipY,
-          bkHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
+    const bkHalfW = chevHalfW + 1.0;
+    const bkWingY = tipY - (bkHalfW / chevHalfW) * (tipY - wingY);
+    for (let pass = 0; pass < 2; pass += 1) {
+      const isBack = pass === 0;
+      const lineW = isBack ? bkLineW : fgLineW;
+      const passColor = isBack ? tone.backingColor : tone.fgColor;
+      const passAlpha = isBack ? tone.backingAlpha : tone.fgAlpha;
+      if (useWebGL) {
+        g.fillStyle(passColor, passAlpha);
       } else {
-        drawChevronWebGL(
-          g,
-          segCenterX,
-          bkWingY,
-          tipY,
-          bkHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
+        g.lineStyle(lineW, passColor, passAlpha);
       }
-
-      // Pass 2: Foreground warning chevrons (batched fillStyle)
-      g.fillStyle(tone.fgColor, tone.fgAlpha);
-      if (chevronCount === 3) {
-        drawChevronWebGL(
-          g,
-          segCenterX - spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronWebGL(
-          g,
-          segCenterX,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronWebGL(
-          g,
-          segCenterX + spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      } else if (chevronCount === 2) {
-        drawChevronWebGL(
-          g,
-          segCenterX - spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronWebGL(
-          g,
-          segCenterX + spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      } else {
-        drawChevronWebGL(
-          g,
-          segCenterX,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      }
-    } else {
-      // Canvas2D fallback: clean dark-backed two-segment stroked V-chevrons (zero acute miter overshoot)
-      g.lineStyle(bkLineW, tone.backingColor, tone.backingAlpha);
-      if (chevronCount === 3) {
-        drawChevronCanvas2D(
-          g,
-          segCenterX - spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronCanvas2D(
-          g,
-          segCenterX,
-          wingY,
-          tipY,
-          chevHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronCanvas2D(
-          g,
-          segCenterX + spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      } else if (chevronCount === 2) {
-        drawChevronCanvas2D(
-          g,
-          segCenterX - spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronCanvas2D(
-          g,
-          segCenterX + spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      } else {
-        drawChevronCanvas2D(
-          g,
-          segCenterX,
-          wingY,
-          tipY,
-          chevHalfW,
-          bkLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      }
-
-      g.lineStyle(fgLineW, tone.fgColor, tone.fgAlpha);
-      if (chevronCount === 3) {
-        drawChevronCanvas2D(
-          g,
-          segCenterX - spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronCanvas2D(
-          g,
-          segCenterX,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronCanvas2D(
-          g,
-          segCenterX + spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      } else if (chevronCount === 2) {
-        drawChevronCanvas2D(
-          g,
-          segCenterX - spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-        drawChevronCanvas2D(
-          g,
-          segCenterX + spread,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
-      } else {
-        drawChevronCanvas2D(
-          g,
-          segCenterX,
-          wingY,
-          tipY,
-          chevHalfW,
-          fgLineW,
-          clipMinX,
-          clipMaxX,
-          clipMinY,
-          chevronMaxY,
-        );
+      const passWingY = useWebGL && isBack ? bkWingY : wingY;
+      const passHalfW = useWebGL && isBack ? bkHalfW : chevHalfW;
+      for (let k = 0; k < chevronCount; k += 1) {
+        const cx =
+          chevronCount === 1
+            ? segCenterX
+            : chevronCount === 2
+              ? k === 0
+                ? segCenterX - spread
+                : segCenterX + spread
+              : segCenterX + (k - 1) * spread;
+        if (useWebGL) {
+          drawChevronWebGL(g, cx, passWingY, tipY, passHalfW, lineW, clipMinX, clipMaxX, clipMinY, chevronMaxY);
+        } else {
+          drawChevronCanvas2D(g, cx, passWingY, tipY, passHalfW, lineW, clipMinX, clipMaxX, clipMinY, chevronMaxY);
+        }
       }
     }
   }
