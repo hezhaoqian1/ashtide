@@ -21180,7 +21180,7 @@ function stepAshersAndBreaches(
             const attackBlockedByAegis = attackResult.blockedByAegis;
             const attackEmittedHitEvent = attackResult.emittedHitEvent;
             const attackUnspentHeatRefund = attackResult.unspentHeatRefund;
-            if (scaledVolatileDmg > 0 && state.hp > 0) {
+            if (!attackBlockedByAegis && scaledVolatileDmg > 0 && state.hp > 0) {
               const volEvStart = events.length;
               const volResult = resolveEnemyAttackOnTurret(
                 state,

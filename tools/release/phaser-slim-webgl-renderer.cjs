@@ -134,6 +134,71 @@ function destroyWrappers (list)
     list.length = 0;
 }
 
+function restoreTopScissorNoFlush (renderer)
+{
+    var prevLost = renderer.contextLost;
+    var scissor = renderer.scissorStack[renderer.scissorStack.length - 1];
+
+    renderer.contextLost = true;
+
+    try
+    {
+        if (scissor)
+        {
+            renderer.setScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+        }
+
+        renderer.currentScissor = scissor;
+    }
+    finally
+    {
+        renderer.contextLost = prevLost;
+    }
+}
+
+function unwindCameraOnError (renderer, camera)
+{
+    renderer.newType = false;
+
+    var prevLost = renderer.contextLost;
+
+    try
+    {
+        renderer.setBlendMode(CONST.BlendModes.NORMAL);
+    }
+    catch (_blendErr)
+    {
+        renderer.contextLost = true;
+
+        try
+        {
+            renderer.setBlendMode(CONST.BlendModes.NORMAL, true);
+        }
+        finally
+        {
+            renderer.contextLost = prevLost;
+        }
+    }
+
+    try
+    {
+        renderer.popScissor();
+    }
+    catch (_scissorErr)
+    {
+        restoreTopScissorNoFlush(renderer);
+    }
+
+    try
+    {
+        renderer.pipelines.postBatchCamera(camera);
+    }
+    catch (_postErr)
+    {
+        // Preserve original render error while still restoring GL scissor & blend state
+    }
+}
+
 var WebGLRenderer = new Class({
 
     Extends: EventEmitter,
@@ -468,10 +533,8 @@ var WebGLRenderer = new Class({
         {
             this.pipelines.restoreContext();
         }
-        else
-        {
-            this.setBlendMode(CONST.BlendModes.NORMAL, true);
-        }
+
+        this.setBlendMode(CONST.BlendModes.NORMAL, true);
 
         if (this.game && this.game.scale)
         {
@@ -873,41 +936,77 @@ var WebGLRenderer = new Class({
 
         this.pipelines.preBatchCamera(camera);
 
-        this.pushScissor(cx, cy, cw, ch);
-
-        if (color.alphaGL > 0)
+        try
         {
-            var pipeline = this.pipelines.setMulti();
+            this.pushScissor(cx, cy, cw, ch);
 
-            pipeline.drawFillRect(
-                cx, cy, cw, ch,
-                Utils.getTintFromFloats(color.blueGL, color.greenGL, color.redGL, 1),
-                color.alphaGL
-            );
+            if (color.alphaGL > 0)
+            {
+                var pipeline = this.pipelines.setMulti();
+
+                pipeline.drawFillRect(
+                    cx, cy, cw, ch,
+                    Utils.getTintFromFloats(color.blueGL, color.greenGL, color.redGL, 1),
+                    color.alphaGL
+                );
+            }
+        }
+        catch (err)
+        {
+            unwindCameraOnError(this, camera);
+
+            throw err;
         }
     },
 
     postRenderCamera: function (camera)
     {
-        if (camera.mask)
+        try
         {
-            unsupportedSlimWebGLRenderer('postRenderCamera(mask)');
+            if (camera.mask)
+            {
+                unsupportedSlimWebGLRenderer('postRenderCamera(mask)');
+            }
+
+            var flashEffect = camera.flashEffect;
+            var fadeEffect = camera.fadeEffect;
+
+            if (flashEffect.isRunning || (fadeEffect.isRunning || fadeEffect.isComplete))
+            {
+                var pipeline = this.pipelines.setMulti();
+
+                flashEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
+                fadeEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
+            }
+
+            camera.dirty = false;
+        }
+        catch (err)
+        {
+            unwindCameraOnError(this, camera);
+
+            throw err;
         }
 
-        var flashEffect = camera.flashEffect;
-        var fadeEffect = camera.fadeEffect;
-
-        if (flashEffect.isRunning || (fadeEffect.isRunning || fadeEffect.isComplete))
+        try
         {
-            var pipeline = this.pipelines.setMulti();
-
-            flashEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
-            fadeEffect.postRenderWebGL(pipeline, Utils.getTintFromFloats);
+            this.popScissor();
         }
+        catch (err)
+        {
+            restoreTopScissorNoFlush(this);
 
-        camera.dirty = false;
+            try
+            {
+                this.pipelines.postBatchCamera(camera);
+            }
+            catch (_postErr)
+            {
+                // Preserve original flush error
+            }
 
-        this.popScissor();
+            throw err;
+        }
 
         this.pipelines.postBatchCamera(camera);
 
@@ -971,7 +1070,17 @@ var WebGLRenderer = new Class({
 
         if (childCount === 0)
         {
-            this.setBlendMode(CONST.BlendModes.NORMAL);
+            try
+            {
+                this.setBlendMode(CONST.BlendModes.NORMAL);
+            }
+            catch (err)
+            {
+                unwindCameraOnError(this, camera);
+
+                throw err;
+            }
+
             this.postRenderCamera(camera);
 
             return;
@@ -979,45 +1088,54 @@ var WebGLRenderer = new Class({
 
         this.currentType = '';
 
-        for (var i = 0; i < childCount; i++)
+        try
         {
-            this.finalType = (i === childCount - 1);
-
-            var child = children[i];
-
-            if (child.mask)
+            for (var i = 0; i < childCount; i++)
             {
-                unsupportedSlimWebGLRenderer('render(mask)');
+                this.finalType = (i === childCount - 1);
+
+                var child = children[i];
+
+                if (child.mask)
+                {
+                    unsupportedSlimWebGLRenderer('render(mask)');
+                }
+
+                if (child.blendMode !== this.currentBlendMode)
+                {
+                    this.setBlendMode(child.blendMode);
+                }
+
+                var type = child.type;
+
+                if (type !== this.currentType)
+                {
+                    this.newType = true;
+                    this.currentType = type;
+                }
+
+                if (!this.finalType)
+                {
+                    this.nextTypeMatch = (children[i + 1].type === this.currentType);
+                }
+                else
+                {
+                    this.nextTypeMatch = false;
+                }
+
+                child.renderWebGL(this, child, camera);
+
+                this.newType = false;
             }
 
-            if (child.blendMode !== this.currentBlendMode)
-            {
-                this.setBlendMode(child.blendMode);
-            }
-
-            var type = child.type;
-
-            if (type !== this.currentType)
-            {
-                this.newType = true;
-                this.currentType = type;
-            }
-
-            if (!this.finalType)
-            {
-                this.nextTypeMatch = (children[i + 1].type === this.currentType);
-            }
-            else
-            {
-                this.nextTypeMatch = false;
-            }
-
-            child.renderWebGL(this, child, camera);
-
-            this.newType = false;
+            this.setBlendMode(CONST.BlendModes.NORMAL);
         }
+        catch (err)
+        {
+            unwindCameraOnError(this, camera);
 
-        this.setBlendMode(CONST.BlendModes.NORMAL);
+            throw err;
+        }
 
         this.postRenderCamera(camera);
     },
