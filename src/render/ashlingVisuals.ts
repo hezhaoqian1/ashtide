@@ -499,15 +499,18 @@ function hasCanvas2DPathMethods(g: AshlingVisualGraphicsLike | null | undefined)
 }
 
 function polygonArea2(buf: Float64Array, count: number): number {
+  if (count < 3) {
+    return 0;
+  }
+  const x0 = buf[0]!;
+  const y0 = buf[1]!;
   let area2 = 0;
-  let px = buf[(count - 1) * 2]!;
-  let py = buf[(count - 1) * 2 + 1]!;
-  for (let i = 0; i < count; i += 1) {
-    const cx = buf[i * 2]!;
-    const cy = buf[i * 2 + 1]!;
-    area2 += px * cy - cx * py;
-    px = cx;
-    py = cy;
+  for (let i = 1; i + 1 < count; i += 1) {
+    const ax = buf[i * 2]! - x0;
+    const ay = buf[i * 2 + 1]! - y0;
+    const bx = buf[(i + 1) * 2]! - x0;
+    const by = buf[(i + 1) * 2 + 1]! - y0;
+    area2 += ax * by - ay * bx;
   }
   return area2;
 }
@@ -692,7 +695,7 @@ function clipScratchPoly4Edges(
     cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
     cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
   }
-  if (Math.abs(polygonArea2(cur, count)) <= 1e-6) {
+  if (!(Math.abs(polygonArea2(cur, count)) > 1e-6)) {
     return 0;
   }
   lastClippedPolyBuf = cur;
@@ -894,15 +897,19 @@ export function fillClippedStyledTriangleCanvas2D(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }
@@ -915,6 +922,10 @@ export function fillClippedStyledTriangleCanvas2D(
     return false;
   }
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1011,6 +1022,14 @@ export function fillClippedStyledQuadCanvas2D(
     return false;
   }
   if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1166,6 +1185,21 @@ export function fillClippedStyledTriangleWebGL(
   alpha: number,
   alreadyStyled: boolean,
 ): boolean {
+  if (
+    !isFastTriangleGraphics(g) ||
+    typeof g.fillStyle !== 'function' ||
+    hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
+  ) {
+    return false;
+  }
   const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
   const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
   const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
@@ -1174,6 +1208,10 @@ export function fillClippedStyledTriangleWebGL(
     return false;
   }
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -2366,18 +2404,20 @@ function drawArcStripFast(
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
 ): boolean {
-  const count = table.length >> 1;
+  const count = table ? table.length >> 1 : 0;
   if (
     !g ||
     typeof g !== 'object' ||
     typeof g.fillStyle !== 'function' ||
     count < (closed ? 3 : 2) ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -2392,6 +2432,9 @@ function drawArcStripFast(
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
+  if (!Number.isFinite(outerR) || outerR > MAX_SAFE_ASHLING_RADIUS * 2) {
+    return false;
+  }
   let useClip = false;
   let minX = 0;
   let maxX = 0;
