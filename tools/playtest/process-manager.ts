@@ -745,6 +745,12 @@ export async function ensureViteServer(
             } else {
               siblingConfirmed = true;
             }
+          } else if (probe.ok || (probe.status !== 0 && probe.status !== 503)) {
+            if (probe.instanceId === instanceId) {
+              boundByUs = true;
+            } else {
+              siblingConfirmed = true;
+            }
           }
           throw createAbortError(signal);
         }
@@ -774,6 +780,20 @@ export async function ensureViteServer(
           }
           throw new Error(
             `Port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot)}. Stop it or use a different --port.`,
+          );
+        } else if (probe.ok || (probe.status !== 0 && probe.status !== 503)) {
+          if (probe.instanceId === instanceId) {
+            boundByUs = true;
+          } else {
+            siblingConfirmed = true;
+          }
+          if (exited) {
+            throw new Error(
+              `Vite exited early with code ${exitCode} while starting on port ${port}: port ${resolvedPort} is already occupied by a process that is not serving Ashtide (HTTP status ${probe.status}).\n${logs.join('')}`,
+            );
+          }
+          throw new Error(
+            `Port ${resolvedPort} is already occupied by a process that is not serving Ashtide (HTTP status ${probe.status}).`,
           );
         }
       }

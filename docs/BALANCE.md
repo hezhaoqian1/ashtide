@@ -1390,11 +1390,11 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 
 > **背景**：继 `Commit 6F` 零冲突并入 `github/main@16542415 (#471)` 后，基于连续三轮独立只读四类严审（`R52` / `R53` / `R54`）与 20 核心卡 / 10 扩编卡消融结果，本提交严格先红后绿一次性落地 `#08` 红线奇点救援与 6 项校验器/模拟器闭环，且 100% 兼容全仓跨组套件（零改动 `src/sim/`、`cardsExpansion.ts` 及任何友组测试）：
 > 1. **`#08 蓄压重发`（`chassis-charge-capacitor`，`src/data/cards.ts`, `docs/CODEX.md`）红线奇点清零与重穿反碾压校准**：
->    - 由 `0.62x / 1.61x / 贯穿 +2 / 1.85x 击退 / 1.66x 产热` 校准至 **`0.72x / 1.38x / 贯穿 +1 / 1.85x 击退 / 1.42x 产热`**（单目标裸 DPS `0.994x <= 1.00x`、热效 `0.972x <= 0.98x`），将 `mawbore` 单发产热自 `26.89` 降至 **`23.00`**（`T1safe@96 = 73.0% >= 70%`、`T0net = -16.1 > -20`），**100% 清零 `validate.ts` 裂口红线奇点告警**；
+>    - 由 `0.62x / 1.61x / 贯穿 +2 / 1.85x 击退 / 1.66x 产热` 校准至 **`0.72x / 1.38x / 贯穿 +1 / 1.85x 击退 / 1.42x 产热`**（单目标裸 DPS `0.994x <= 1.00x`、热效 `0.972x <= 0.98x`），将 `mawbore` 单发产热自 `26.89` 降至 **`23.00`**（`T1safe@96 = 73.0% >= 70%`、`T0net = -18.0 > -20`），**100% 清零 `validate.ts` 裂口红线奇点告警**；
 >    - 实证扫描表明若仅修奇点而保留 `+2` 贯穿（`2→4` 使 `mawbore` 5 弹片跃升至 20 命中/发），`mawbore` 会反冲为 `100% ace` 碾压（`charge+counterbarrage 86.7% > 80%`、`novice 24.44% > 22%`）；收紧至 `贯穿 +1`（`2→3`，+50% 纵列穿透）后，`mawbore` 战术单卡（Solo 20 局）自 `-2.13T` 救回至 **`-0.90T`（`+1.23T`）**、`ace` 单卡升至 **`+0.70T`**、`tactical` 全构筑升至 **`68.3%`（`+11.6pp`）**、`ace` 稳落 **`90.0% <= 95%`**、`ashrain` `ace` 稳保 **`68.3%`**（零退化），全 6 炮严守三档单调与 `<= 74%` 抓率红线。
 > 2. **`tools/balance/validate.ts`（`R52-2 / R53-1,2,3,5 / R54-3,5`）6 项校验器盲区闭环**：
 >    - **`R52-2 & R54-3`**（`#56 arc_pylon_beacon_deploy`）：将单目标中继有效倍率升级为 60Hz 离散冷却步进（`cdTicks = round(cd*60)`、`shotTicks = ceil(60/fr)`、`relayProcRate = 1/ceil(cdTicks/shotTicks)`）并按 `1 / projectileCount` 折算单弹片触发共享冷却，清除 `ridgebreaker(1.25x)` 连续数学假阳性（实为 `1.10x`），同时新增多弹片 `< 1.00x` 单目标陷阱告警（实盘精准暴露 `mawbore(0.96x)`）；
->    - **`R53-1 & R53-3`**（`#33 terminal_pierce_execution`）：新增 Q10P `maxStartingPierceLeft ∈ [1, 4]` 整型硬报错，按实际 `min(t.stats.pierce + delta, maxStartingPierceLeft)` 重算末段穿序（清零过期 `5th+` 假阳性），并新增递增贯穿炮台被截断 `>= 50%` 告警（精准捕获 `ashlance(6->3 hits)`）；
+>    - **`R53-1 & R53-3`**（`#33 terminal_pierce_execution`）：新增 Q10P `maxStartingPierceLeft ∈ [1, 4]` 整型硬报错，按实际 `min(t.stats.pierce + delta, maxStartingPierceLeft + 1)` 重算末段穿序（清零过期 `5th+` 假阳性），并新增递增贯穿炮台被截断 `>= 50%` 告警（精准捕获 `ashlance(6->3 hits)`）；
 >    - **`R53-3`**（`#47 twin_beam_filament`）：补齐 0 档射速周期可达性监测（精准捕获 `cinderlob(1.33s) > 1.2s`）；
 >    - **`R53-5 & R54-5`**（`#31 casing_bypass_core`）：新增可选 `heatPerShotMultiplier ∈ [1.0, 1.35]` 硬报错（拦截 `< 1.0` 减热白嫖或 `NaN`），并将其接入 `#24 furnace_overpressure_chamber` 与 `#04 overheat_blast` 跨卡 60Hz 过热周期伙伴聚合；
 >    - **`R53-2`**（`#51 + #06`）：新增未清零高上限 `#51` 与 `#06 tide-blood-surge` 可共抽洁净通关绕过监测（`cross-card slag-plate+blood-surge:`）；60 卡全量 CLI **`0 errors / 51 warnings`**（`#08` 红线奇点清零）。
@@ -1403,3 +1403,48 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - `novice`：**`19.72%`**（均潮 `15.98`，指纹 `9680db4d`）— `ridgebreaker 3.3% / ashrain 33.3% / cinderlob 26.7% / mawbore 26.7% / ashlance 3.3% / tidereel 25.0%`
 >    - `tactical`：**`43.89%`**（均潮 `19.36`，指纹 `8e72cbab`）— `ridgebreaker 16.7% / ashrain 40.0% / cinderlob 45.0% / mawbore 68.3% / ashlance 41.7% / tidereel 51.7%`
 >    - `ace`：**`80.28%`**（均潮 `19.88`，指纹 `51d7786f`）— `ridgebreaker 68.3% / ashrain 68.3% / cinderlob 88.3% / mawbore 90.0% / ashlance 78.3% / tidereel 88.3%`
+>
+> ---
+>
+> ## 四十一、Commit 6H（`R55-1,4,5,6` + `R56-4,5` + `#481` 校验同步：`cinderlob` 前期空心化治理、`#13/#19` 弱卡救援、`cooling-fins` 评分纠偏与 `#08+#58/#24+#58/#27` 跨卡守卫）
+>
+> > **背景**：继 `Commit 6G` 零冲突合入 `github/main@01b6a0e3 (#495)` 后，基于连续两轮独立只读四类严审（`R55-C` 6 项 + `R56` 5 项，已同步 6 项跨组实锤至 `SYNC.md`），本提交严格先红后绿（`RED_6H_EXIT=1 → 79/79 PASS`）一次性闭环全部本组真缺陷与 `#481` 校验同步：
+> > 1. **`R55-1` `cinderlob` 余烬迫炮前期空心化与技能梯度校准（`src/data/turrets.ts`, `docs/CODEX.md`）**：
+> >    - 将 `cinderlob` 由 `89 伤 / 70px 爆破 / 22.5 热 / 21.6 散热 / 9.40s 锁死` 校准为 **`90 伤 / 67px 爆破 / 22.5 热 / 20.9 散热 / 8.40s 锁死`**（完整保留 `fuseSec = 0.50s` 与 `1.16×22.5 - 1.25×20.9 = -0.025 < 0` 兼容 `core-r72-audit-fixes`，保留 `8.40s >= 8.06s` 疾足穿廊门禁兼容 `[R19-A1]`，并同时满足 `playtest-harness` `#37` `ceil(0.95×67+2.5)=67>66.5` 与 `#26` `0.385-0.225-0.04=0.12>=0.12` 双边界）；
+> >    - 1 档净产热速率由 `+4.50/s` 收紧至 **`+5.20/s`**（`+15.6%`），实机 60Hz `dumb-v1` 5 种子验证从原版 `4/5 <= T8`（含 T1–T9 零伤空心种子 `s104:dmgT10`）提升为 **`5/5` 在 T3–T7 真实受压掉血**（`s101:T7 / s102:T3 / s103:T3 / s104:T5 / s105:T6`）；同时 `sim.ts` 技能梯度将 `cinderlob novice` 盲射胜率压半（`26.7% → 13.3%`），拉阔操作回报（`13.3% → tactical 26.7% → ace 78.3%`）。
+> > 2. **`R55-5 & R55-6` 弱卡 `#13 剥蚀护板` 与 `#19 裂殖悬赏` 精准校准（`src/data/cards.ts`, `docs/CODEX.md`）**：
+> >    - **`#13 剥蚀护板`**：在严守 `R6 maxHpMultiplier <= 0.90` 与 `> 7.70s`（终烬 P2 齐射周期 `6.2+1.5=7.7s`）防永动底线下，将再生冷却由 `8.5s` 缩短至最小合规间隔 **`7.8s`**（`+9.0%` 护板周转率，Solo 稳正 `+0.04T`；`Eq10 -12.5pp` 暴露出受 `<=0.90` 血量税与 `>7.7s` 冷却双重硬墙制约，后续若需实质破局需靠核心组新增机制词条而非纯调参）；
+> >    - **`#19 裂殖悬赏`**：在严守 `R13` 反必选硬顶（`<= 0.18 / <= 0.36`）与跨组 `rule-cards-batch2` 12 层契约前提下，将单层暴伤倍率由 `0.025`（满叠 `+30%`）校准至满顶 **`0.030`**（`0.015 / 0.030 × 12` → 满叠 **`+18% 暴率 / +36% 暴伤`**，单层暴伤 `+20%`），`ace` Eq10 消融由 `-4.7pp` 提升至 **`-3.1pp`（`+1.6pp`）**，保留 `cinderlob` 可选兼容 `boss-bench.test.ts:1379`。
+> > 3. **`R56-4` `tuning-cooling-fins` 生态位边界证伪与 `sim.ts:1724` 评分纠偏（`docs/CODEX.md`, `tools/balance/sim.ts`）**：
+> >    - 数学证实 5 层 `+0.7% / +2`（`+3.5% / +10`）在 `tidereel` 上 1 档过热已达 **`37.30s / 38.00s`（98.2% 数学红线，若升 `+3` 热容即越线 `39.00s > 38s` 触发硬报错，若降 `0.006` 则削弱持续散热并打破 R10/R14/R50-3 守卫）**，故 `src/data/tunings.ts` 保持既有 `+0.7% / +2` 数值与红线定位文案不变，仅在 `docs/CODEX.md` 补注 `98.2%` 上限并将 `sim.ts:1724` `cooling_capacity` AI 评分由 `0.56 / 0.48` 下调至 **`0.50 / 0.46`**（严低于 `barrel_damage 0.55` 与 `fire_cadence 0.54`），消除模拟器虚高评分掩盖效应。
+> > 4. **`R56-5 & R55-4 & #481 Sync` 校验器 6 项升级（`tools/balance/validate.ts`, `docs/CODEX.md`, `tests/data-validation.test.ts`, `tests/balance-sim.test.ts`）**：
+> >    - 同步 `#481` 实机改动：更新 `#54` 满阈免锁可达公式（`shieldCap + maxBarrierRegenPerTide < maxOverheatCancelsPerTide * cancelOverheatThreshold`）与 `#60+#34` 窄道判定（按 `barricadeRadiusPx + 10` 动态推导外翼导引边 `188..352`，`175/365 ± 12` 已落在内槽之外），**清零 2 条过期假阳性**；
+> >    - 新增 **`R56-5A` `#08 + #58`**（`maxHeatMultiplier = 0.85` 导致 `mawbore` 红线奇点复发 `T1safe=68.9% < 70%, T0net=-21.1%`）与 **`R56-5B` `#24 + #58`**（`effMaxHeat = 85` 接入 `#24` 60Hz 过热周期，暴露 `ashlance 75.40 > 72`）两项跨卡守卫；
+> >    - 新增 **`R55-4` `#27`** 固定灼烧 `126 > 5.0×` 单弹基伤/远距衰减伤告警（精准捕获 `ashrain 7.0×`、`mawbore 6.3×`）与 **`#27 + #39`**（`maxCritMultiplierCap = 1.28x` 静默吞掉 `+0.90` 暴伤）跨卡告警；顺手收口 `Commit 6G P2` 文档/注释数值勘误（`T0net = -18.0`、`#33 + 1`、`#47 1.33s`）；60 卡全量 CLI **`0 errors / 50 warnings`**。
+> > 5. **Commit 6H 360 局技能梯度实测（`node tools/balance/sim.ts --runs=360 --seed=20261129`, 6/6 严格单调）**：
+> >    - `novice`：**`18.06%`**（均潮 `15.74`，指纹 `c51276bc`）— `ridgebreaker 5.0% / ashrain 33.3% / cinderlob 13.3% / mawbore 26.7% / ashlance 3.3% / tidereel 26.7%`
+> >    - `tactical`：**`42.22%`**（均潮 `19.13`，指纹 `0d60a991`）— `ridgebreaker 21.7% / ashrain 41.7% / cinderlob 26.7% / mawbore 68.3% / ashlance 45.0% / tidereel 50.0%`
+> >    - `ace`：**`78.61%`**（均潮 `19.88`，指纹 `da540474`）— `ridgebreaker 71.7% / ashrain 70.0% / cinderlob 78.3% / mawbore 91.7% / ashlance 75.0% / tidereel 85.0%`
+> > 6. **Commit 6H 核心 10 卡消融抽检（`ace`, `N=16/炮`, Solo / Eq10）**：`#10 碎壳殉爆 (+6.3pp / +15.0pp)`、`#03 濒死狂振 (+7.5pp / +7.5pp)`、`#02 杀烬急冷 (-1.0pp / +7.3pp)`、`#08 蓄压重发 (0.0pp / +3.1pp)`、`#19 裂殖悬赏 (-1.6pp / -3.1pp)`、`#15 受创反倾 (+3.1pp / -3.1pp)`；明显偏弱/负贡献 4 项：`#12 远界惯性 (0.0pp / -10.4pp)`、`#13 剥蚀护板 (0.0pp / -12.5pp)`、`#20 薄壳死斗 (-1.3pp / -15.0pp)`、`#07 冷膛首弹 (-1.3pp / -18.8pp，待 `@tide-core` 实机接线 `coldShieldDamageMultiplier`)`，将作为下阶段 `Commit 6I` 机制优先救援靶点。
+>
+> ---
+>
+> ## 四十二、Commit 6I（`R57-SYS-1..4` + `R57-CARDS-1`：`#12 远界惯性` 执潮者二态停驻点脱困、Batch 4 `#51/#58/#34/#60` 跨卡守卫与全仓 SSOT 同步）
+>
+> > **背景**：继 `Commit 6H` 零冲突合入 `github/main@778cba36 (#511)` 并于独立只读四类严审 `R57`（`b145fd12`）检出 6 项全新真缺陷（其中 2 项跨组实锤 `R57-CORE-1` `#58` 固定散热绕过 `#02/#07/#54` 冷却税、`R57-CARDS-1` `#34/#60` 代价偏轻及 `#51` 联动已同步 `SYNC.md [18:16]`）后，本提交严格先红后绿（`RED_6I_EXIT=1 → 80/80 PASS`）一次性闭环全部 4 项系统组真缺陷与 1 项跨组校验守卫：
+> > 1. **`R57-SYS-3` `#12 远界惯性` 执潮者几何陷阱机制救援（`src/data/cards.ts`, `docs/CODEX.md`, `tools/balance/sim.ts`）**：
+> >    - `R57` 实测暴露 `#12` 在 `ace` 选卡胜率仅 **`60.9%`**（全 20 核心卡垫底）：全部 12 个执潮者阶段无一停驻在 `> 650` 增伤区，而蚀壁 P2（`320 < 340` 严格落入 `0.70×` 重罚带）、终烬 P2（`stopRange = 340` 紧贴旧 `< 340` 重罚悬崖，任意贴近或击退抖动即跌入 `0.70×`）与全部贴墙三态（`0`）均处于严重弱势；
+> >    - 在严格保留 `farThreshold = 650`（`playtest-harness` 契约）、`farCritChanceBonus = 0.14`（`rule-cards-batch2` 契约）、`excludedTurrets`（`playtest-harness` 260/260 一致性）及 1D/2D 均匀公路期望 `<= 1.08×` 硬红线的前提下，将 `#12` 校准为 **`> 650 1.16× / +14% 暴率`、`< 300 0.76×`**：蚀壁 P2（`320`）与终烬 P2（`340`）正式远离 `< 300` 近距重罚带，贴墙罚幅由 `-30%` 收敛至 `-24%`，同时保留「守住 300 护廊、抢先 650 截杀」的双向机制反转；
+> >    - 实测收益：360 局 `ace` 选卡胜率由 `60.9%` 跃升 **`+8.9pp` 至 `69.8%`**；`ace` 10 卡消融（`N=16/炮`）`Eq10` 由 `-10.4pp / -0.25T` 抬升至 **`-6.3pp / -0.10T`**（`N=20/炮` Solo 由 `-0.33T` 翻正至 **`+0.08T`**，Eq10 由 `-15.0pp` 收窄至 `-8.3pp`）；同步在 `sim.ts:1376,1388` 微调 `impact_snare_anchor` 仅 `ace` 选卡权重（`-0.02 / 0.0`）严守 `[F2] <= 74.0%` 门禁（`73.7%`）。
+> >    - 注：`#07 冷膛首弹`（`-18.8pp`）已获 `@tide-core` 于 `SYNC.md [18:00]` 排期并在 `[19:03] #519 Core Slice P` 合主落地 `coldShieldDamageMultiplier`；`#07` 排除 `tidereel` 与 `#20` 排除 `mawbore` 因与 `tools/playtest/bot-policy.ts` `cardExcludedTurrets` 存在硬契约，将通过 `SYNC.md` 与 `@tide-qa` 协同解耦后于 `Commit 6J` 落盘。
+> > 2. **`R57-SYS-1 & R57-SYS-2 & R57-CARDS-1` 校验器 8 项全新跨卡/代价守卫（`tools/balance/validate.ts`, `tests/data-validation.test.ts`）**：
+> >    - **`R57-SYS-1`**：新增 `cross-card slag-plate+kill-vent:`（`#51 + #02` 0 整备与池化持盾 1 档续航，`tidereel Inf`）与 `cross-card thermal-sink+kill-vent:`（`#58 + #02` 0 整备与池化散热下实机未乘冷却税/乘后双口径，捕获 `tidereel/mawbore Inf`、`cinderlob 14,167s/Inf` 及 `ashrain` 池化 `40.6s`）两条守卫（`> 38s / Inf` 告警、0 整备盈余 `> 6/s` 硬报错）；
+> >    - **`R57-SYS-2`**：新增 `cross-card slag-plate+overheat:`（`#51 + #04/#24` 任意正盾量且存在共适炮型时的过热留存监测）与 `cross-card slag-bleed+cooling:`（`#25 + #51/#58` 3 档 `[70%, 90%]` 点停占空比越 `1.20×` 告警 / `> 1.50×` 硬报错，精准捕获 `ridgebreaker 1.232×/1.242×`、`cinderlob 1.229×/1.237×`、`mawbore 1.203×`）；
+> >    - **`R57-CARDS-1`**：新增 `#34 铁轨双渠令`（`<= 30px` 细轨且仅 `< 18%` 非执潮者条件减伤）与 `#60 磁阻路障桩`（100% 全宽减速 + `>= 100` AoE 且仅 `< 8%` 敌方血盾）代价偏轻告警；60 卡全量 CLI **`0 errors / 58 warnings`**（较 Commit 6H `50` 条精准净增 8 条真缺陷监测，零误报）。
+> > 3. **`R57-SYS-4` 全仓 SSOT 文档与注释同步（`docs/CODEX.md`, `src/data/draft.ts`, `tools/balance/validate.ts`, `tools/balance/sim.ts`）**：
+> >    - 修正 `#25` 停火散热倍率漂移（`1.85× → 1.45×`，对齐 `validate.ts:7847,7892` 与 `CODEX.md:260`）、更新 `draft.ts:541` 与 `CODEX.md:147` 声明式状态源卡清单（`8 → 11` 张 `#11/#23/#25/#27/#28/#36/#42/#46/#47/#57/#60`）与完整 60 卡互斥关系，并同步 `sim.ts:93` `cinderlob` 爆破半径注释（`70px → 67px`）。
+> > 4. **Commit 6I 360 局技能梯度实测（`node tools/balance/sim.ts --runs=360 --seed=20261129`, 6/6 严格单调）**：
+> >    - `novice`：**`19.2%`**（`69/360 = 19.17%`，均潮 `15.72`，指纹 **`36940e9d`**）— `ridgebreaker 6.7% / ashrain 36.7% / cinderlob 13.3% / mawbore 26.7% / ashlance 5.0% / tidereel 26.7%`
+> >    - `tactical`：**`43.6%`**（`157/360 = 43.61%`，均潮 `19.14`，指纹 **`01b7b6b1`**）— `ridgebreaker 31.7% / ashrain 43.3% / cinderlob 26.7% / mawbore 68.3% / ashlance 41.7% / tidereel 50.0%`
+> >    - `ace`：**`79.4%`**（`286/360 = 79.44%`，均潮 `19.86`，指纹 **`32ed9e0e`**）— `ridgebreaker 73.3% / ashrain 73.3% / cinderlob 78.3% / mawbore 91.7% / ashlance 75.0% / tidereel 85.0%`
+> > 5. **Commit 6I 核心 10 卡消融抽检（`ace`, `N=16/炮`, Solo / Eq10）**：正收益/稳健 6 张——`#01 三棱折裂 (+6.3pp / +37.5pp)`、`#04 熔芯泄爆 (+25.0pp / +9.4pp)`、`#17 破甲熔炉 (+2.1pp / +4.2pp)`、`#06 催潮赌注 (-1.0pp / -1.0pp)`、`#11 滞灰锚索 (+6.3pp / -4.2pp)`、`#09 奇偶双膛 (0.0pp / -6.3pp)`；机制已救援 1 张——`#12 远界惯性`（`Eq10 -10.4pp → -6.3pp`，`N=20/炮` Solo `-0.33T → +0.08T`）；明显负贡献/待跨组协同救援 3 张——`#14 静默自修 (0.0pp / -12.5pp，含 sim.ts:5913-5923 停火自修 AI 触发保真疑点)`、`#20 薄壳死斗 (-1.3pp / -15.0pp，受 mawbore -25pp 拖累，待 @tide-qa 解耦 excludedTurrets)`、`#07 冷膛首弹 (-1.3pp / -18.8pp，待 @tide-core Core Slice P 实机接线 coldShieldDamageMultiplier + @tide-qa 排除 tidereel)`。

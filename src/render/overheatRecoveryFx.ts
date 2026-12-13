@@ -28,6 +28,7 @@ import {
   sanitizeCooldownDtMs,
   type AccessibilitySettings,
 } from './config';
+import { tryFillConvexPolyFanFastBatch } from './fastGraphicsBatch';
 import type { TurretClipBounds } from './turretVisuals';
 
 // ---------------------------------------------------------------------------
@@ -217,7 +218,8 @@ export function resolveOverheatRecoveryFlash(
     accessibility === null ||
     accessibility === undefined ||
     typeof accessibility !== 'object' ||
-    accessibility.flashEnabled !== true
+    accessibility.flashEnabled !== true ||
+    accessibility.reducedMotion === true
   ) {
     return 0;
   }
@@ -338,11 +340,19 @@ function fillClippedQuad(
   const maxY = clipBounds.maxY;
 
   // Fast AABB reject before Sutherland-Hodgman half-plane clipping
+  const qMinX = Math.min(x0, x1, x2, x3);
+  const qMaxX = Math.max(x0, x1, x2, x3);
+  const qMinY = Math.min(y0, y1, y2, y3);
+  const qMaxY = Math.max(y0, y1, y2, y3);
   if (
-    (x0 <= minX && x1 <= minX && x2 <= minX && x3 <= minX) ||
-    (x0 >= maxX && x1 >= maxX && x2 >= maxX && x3 >= maxX) ||
-    (y0 <= minY && y1 <= minY && y2 <= minY && y3 <= minY) ||
-    (y0 >= maxY && y1 >= maxY && y2 >= maxY && y3 >= maxY)
+    !Number.isFinite(qMinX) ||
+    !Number.isFinite(qMaxX) ||
+    !Number.isFinite(qMinY) ||
+    !Number.isFinite(qMaxY) ||
+    qMaxX <= minX ||
+    qMinX >= maxX ||
+    qMaxY <= minY ||
+    qMinY >= maxY
   ) {
     return;
   }
@@ -356,28 +366,31 @@ function fillClippedQuad(
   CLIP_BUF_A[6] = x3;
   CLIP_BUF_A[7] = y3;
 
-  let count = clipPolyHalfPlane(CLIP_BUF_A, 4, CLIP_BUF_B, 0, minX);
-  if (count < 3) {
-    return;
-  }
-  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
-  if (count < 3) {
-    return;
-  }
-  count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
-  if (count < 3) {
-    return;
-  }
-  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
-  if (count < 3) {
-    return;
-  }
+  let count = 4;
+  if (!(qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY)) {
+    count = clipPolyHalfPlane(CLIP_BUF_A, 4, CLIP_BUF_B, 0, minX);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+    if (count < 3) {
+      return;
+    }
 
-  // Exact post-clip clamp to eliminate 1-ULP rounding overshoot near high coordinates
-  for (let i = 0; i < count; i += 1) {
-    const xi = i * 2;
-    CLIP_BUF_A[xi] = clamp(CLIP_BUF_A[xi]!, minX, maxX);
-    CLIP_BUF_A[xi + 1] = clamp(CLIP_BUF_A[xi + 1]!, minY, maxY);
+    // Exact post-clip clamp to eliminate 1-ULP rounding overshoot near high coordinates
+    for (let i = 0; i < count; i += 1) {
+      const xi = i * 2;
+      CLIP_BUF_A[xi] = clamp(CLIP_BUF_A[xi]!, minX, maxX);
+      CLIP_BUF_A[xi + 1] = clamp(CLIP_BUF_A[xi + 1]!, minY, maxY);
+    }
   }
 
   // Reject degenerate zero-area slivers along boundary edges
@@ -402,6 +415,9 @@ function fillClippedQuad(
   }
 
   if (fastWebGL) {
+    if (tryFillConvexPolyFanFastBatch(g, CLIP_BUF_A, count)) {
+      return;
+    }
     for (let i = 1; i < count - 1; i += 1) {
       g.fillTriangle!(
         p0x,

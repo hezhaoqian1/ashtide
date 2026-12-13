@@ -604,6 +604,7 @@ interface MutableDamageApplication {
   armorShredMult?: number;
   volleyId?: number;
   critMultApplied?: number;
+  coldBoreShieldDamageMult?: number;
 }
 function makeMutableDamageAppScratch(): MutableDamageApplication {
   return {
@@ -623,6 +624,7 @@ function makeMutableDamageAppScratch(): MutableDamageApplication {
     isHighThrottleShot: undefined,
     armorShredMult: undefined,
     volleyId: undefined,
+    coldBoreShieldDamageMult: undefined,
   };
 }
 const damageAppScratch: readonly [
@@ -738,6 +740,8 @@ let counterSalvoKbCount = 0;
 let deferKillVentInAsherStep = false;
 let pendingKillVentRemainderScratch = 0;
 let pendingHeatRefundRemainderScratch = 0;
+let pendingUntriggeredHeatRefundScratch = 0;
+let pendingUntriggeredSalvoCooldownTicksScratch = 0;
 let pendingScorchWakeDeathHeat = 0;
 let pendingScorchWakeKillIndices = new Int32Array(16);
 let pendingScorchWakeKillHeats = new Float64Array(16);
@@ -2351,15 +2355,16 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
           sourceY: turret.y,
           isSelfBurn: true,
         });
-        if (savedByBulkhead) {
-          return;
-        }
-        if (state.hp <= 0) {
+        if (!savedByBulkhead && state.hp <= 0) {
           triggerDefeat(state, events);
           return;
         }
       }
     }
+  }
+
+  if (state.phase === 'defeat') {
+    return;
   }
 
   triggerOverheatBlast(state, events);
@@ -2599,6 +2604,7 @@ interface DamageApplication {
   readonly armorShredMult?: number;
   readonly volleyId?: number;
   readonly critMultApplied?: number;
+  readonly coldBoreShieldDamageMult?: number;
 }
 
 const expansionImmediateKbPool: MutableKnockbackCandidate[] = [];
@@ -4302,9 +4308,17 @@ function applyDamageToAsher(
         params.damageSource === 'returning_blade' ||
         params.damageSource === 'mortar_direct' ||
         params.damageSource === 'counter_salvo');
-    const shieldEffMult = isRegularShieldAttack
+    const baseShieldEffMult = isRegularShieldAttack
       ? getShatterBreachShieldEfficiencyMultExpansion(state)
       : 1;
+    const coldShieldMult =
+      isRegularShieldAttack &&
+      params.coldBoreShieldDamageMult !== undefined &&
+      params.coldBoreShieldDamageMult > 1
+        ? sanitizeFinite(params.coldBoreShieldDamageMult, 1, 1, 1.6)
+        : 1;
+    const shieldEffMult =
+      coldShieldMult > 1 ? baseShieldEffMult * coldShieldMult : baseShieldEffMult;
     if (applyCasingBypass) {
       const baseBypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
       const isTowerShield = asher.shieldBlocksPierce === true;
@@ -4744,6 +4758,7 @@ function applyDamageToAsher(
             shrapnelApp.isRicochetShot = undefined;
             shrapnelApp.isHighThrottleShot = undefined;
             shrapnelApp.armorShredMult = undefined;
+            shrapnelApp.coldBoreShieldDamageMult = undefined;
             applyDamageToAsher(state, other, shrapnelApp, events, undefined, killingProjectile);
           }
         } finally {
@@ -7101,6 +7116,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
         app.volleyId = undefined;
+        app.coldBoreShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
         hitCount += 1;
 
@@ -7435,6 +7451,7 @@ function fireTurretVolley(
 
   let coldBoreDamageMult = 1;
   let projArmorShredBonus = 0;
+  let coldBoreShieldDamageMult = 1;
   if (inColdBoreWindow) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
     projArmorShredBonus = clamp(
@@ -7442,6 +7459,9 @@ function fireTurretVolley(
       0,
       1,
     );
+    if (cm.coldBoreColdShieldDamageMult !== undefined) {
+      coldBoreShieldDamageMult = sanitizeFinite(cm.coldBoreColdShieldDamageMult, 1, 1, 1.6);
+    }
   } else if (hotThreshold < 100 && shotHeatPct > hotThreshold + 1e-6) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
   }
@@ -7563,7 +7583,11 @@ function fireTurretVolley(
 
     const isCrit = nextFloat(state) < effectiveCritChance;
     const stampedCritMult =
-      isCrit && state.expansionMods?.hasKilnDraftBellows === true ? effectiveCritMult : 0;
+      isCrit &&
+      (state.expansionMods?.hasKilnDraftBellows === true ||
+        state.cardMods.offspringCritMultPerKill > 0)
+        ? effectiveCritMult
+        : 0;
     const rawBaseDamage =
       (isCrit ? specDamage * effectiveCritMult : specDamage) * tuningDamageMult;
     const baseDamage =
@@ -7667,6 +7691,7 @@ function fireTurretVolley(
         bouncedCount: 0,
         armorShredBonus: projArmorShredBonus,
         ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
+        ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
         ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
@@ -7820,6 +7845,7 @@ function fireTurretVolley(
         bouncedCount: 0,
         armorShredBonus: projArmorShredBonus,
         ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
+        ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
         ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
@@ -7895,6 +7921,7 @@ function fireTurretVolley(
       bouncedCount: 0,
       armorShredBonus: projArmorShredBonus,
       ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
+      ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
       ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
       ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
       ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
@@ -9016,6 +9043,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
         app.volleyId = undefined;
+        app.coldBoreShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
         if (asher.hp <= 0) {
           anyAsherKilled = true;
@@ -9271,6 +9299,7 @@ function applyProjectileHitDamage(
   armorShredMult?: number,
   volleyId?: number,
   killingProjectile?: Projectile,
+  coldBoreShieldDamageMult?: number,
 ): void {
   const app = damageAppScratch[0]!;
   app.rawDamage = projHitOutcomeScratch.rawDamage;
@@ -9292,6 +9321,12 @@ function applyProjectileHitDamage(
   app.critMultApplied =
     projHitOutcomeScratch.isCrit && projHitOutcomeScratch.critMultApplied > 1
       ? projHitOutcomeScratch.critMultApplied
+      : undefined;
+  app.coldBoreShieldDamageMult =
+    coldBoreShieldDamageMult !== undefined &&
+    Number.isFinite(coldBoreShieldDamageMult) &&
+    coldBoreShieldDamageMult > 1
+      ? sanitizeFinite(coldBoreShieldDamageMult, 1, 1, 1.6)
       : undefined;
   projHitAppliedScratch.appliedDamage = 0;
   projHitAppliedScratch.clampedOrBlocked = false;
@@ -9968,6 +10003,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isMortarHighThrottle,
           projArmorShredMult,
           proj.volleyId,
+          undefined,
+          proj.coldBoreShieldDamageMult,
         );
         onMainHitAsherExpansion(
           state,
@@ -10075,6 +10112,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             damage: childDamage,
             baseDamage: proj.baseDamage,
             isCrit: proj.isCrit,
+            ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+              ? { critMultApplied: proj.critMultApplied }
+              : {}),
             ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
               ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
               : {}),
@@ -10088,6 +10128,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             ricochetTargetId: nextTarget.id,
             armorShredBonus: proj.armorShredBonus ?? 0,
             ...(proj.armorShredMult !== undefined ? { armorShredMult: proj.armorShredMult } : {}),
+            ...(proj.coldBoreShieldDamageMult !== undefined &&
+            Number.isFinite(proj.coldBoreShieldDamageMult) &&
+            proj.coldBoreShieldDamageMult > 1
+              ? { coldBoreShieldDamageMult: sanitizeFinite(proj.coldBoreShieldDamageMult, 1, 1, 1.6) }
+              : {}),
             hitIds: [...blastHitIdsScratch],
             lifeTicks: 0,
             ...(detKnockback > 0 ? { knockback: detKnockback } : {}),
@@ -10270,6 +10315,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projArmorShredMult,
                 proj.volleyId,
                 proj,
+                proj.coldBoreShieldDamageMult,
               );
               onMainHitAsherExpansion(
                 state,
@@ -10350,6 +10396,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     damage: childDamage,
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
+                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                      ? { critMultApplied: proj.critMultApplied }
+                      : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
                       ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
                       : {}),
@@ -10364,6 +10413,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     armorShredBonus: proj.armorShredBonus ?? 0,
                     ...(proj.armorShredMult !== undefined
                       ? { armorShredMult: proj.armorShredMult }
+                      : {}),
+                    ...(proj.coldBoreShieldDamageMult !== undefined &&
+                    Number.isFinite(proj.coldBoreShieldDamageMult) &&
+                    proj.coldBoreShieldDamageMult > 1
+                      ? {
+                          coldBoreShieldDamageMult: sanitizeFinite(
+                            proj.coldBoreShieldDamageMult,
+                            1,
+                            1,
+                            1.6,
+                          ),
+                        }
                       : {}),
                     hitIds: childExcludeIds.slice(),
                     lifeTicks: 0,
@@ -10527,6 +10588,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               projArmorShredMult,
               proj.volleyId,
               proj,
+              proj.coldBoreShieldDamageMult,
             );
             onMainHitAsherExpansion(
               state,
@@ -10754,6 +10816,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projArmorShredMult,
                 proj.volleyId,
                 proj,
+                proj.coldBoreShieldDamageMult,
               );
               onMainHitAsherExpansion(
                 state,
@@ -10833,6 +10896,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     damage: childDamage,
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
+                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                      ? { critMultApplied: proj.critMultApplied }
+                      : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
                       ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
                       : {}),
@@ -10847,6 +10913,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     armorShredBonus: proj.armorShredBonus ?? 0,
                     ...(proj.armorShredMult !== undefined
                       ? { armorShredMult: proj.armorShredMult }
+                      : {}),
+                    ...(proj.coldBoreShieldDamageMult !== undefined &&
+                    Number.isFinite(proj.coldBoreShieldDamageMult) &&
+                    proj.coldBoreShieldDamageMult > 1
+                      ? {
+                          coldBoreShieldDamageMult: sanitizeFinite(
+                            proj.coldBoreShieldDamageMult,
+                            1,
+                            1,
+                            1.6,
+                          ),
+                        }
                       : {}),
                     hitIds: childExcludeIds.slice(),
                     lifeTicks: 0,
@@ -11104,6 +11182,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           linearArmorShredMult,
           isDeployableShot ? undefined : proj.volleyId,
           proj,
+          isDeployableShot ? undefined : proj.coldBoreShieldDamageMult,
         );
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
@@ -11201,6 +11280,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 damage: childDamage,
                 baseDamage: childBase,
                 isCrit: proj.isCrit,
+                ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                  ? { critMultApplied: proj.critMultApplied }
+                  : {}),
                 ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
                   ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
                   : {}),
@@ -11215,6 +11297,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 armorShredBonus: childArmorShredBonus,
                 ...(proj.armorShredMult !== undefined
                   ? { armorShredMult: proj.armorShredMult }
+                  : {}),
+                ...(proj.coldBoreShieldDamageMult !== undefined &&
+                Number.isFinite(proj.coldBoreShieldDamageMult) &&
+                proj.coldBoreShieldDamageMult > 1
+                  ? {
+                      coldBoreShieldDamageMult: sanitizeFinite(
+                        proj.coldBoreShieldDamageMult,
+                        1,
+                        1,
+                        1.6,
+                      ),
+                    }
                   : {}),
                 hitIds: childExcludeIds.slice(),
                 lifeTicks: 0,
@@ -19551,6 +19645,27 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
     netHeat = Math.max(0, netHeat - used);
     pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
   }
+  if (netHeat > 0 && !state.turret.overheated && pendingUntriggeredHeatRefundScratch > 0) {
+    const cm = state.cardMods;
+    const curSalvoCdTicks = Math.trunc(
+      sanitizeFinite(cm.counterSalvoCooldownTicks, 0, 0, 1_000_000),
+    );
+    const cdTicksToArm = pendingUntriggeredSalvoCooldownTicksScratch;
+    const available = pendingUntriggeredHeatRefundScratch;
+    pendingUntriggeredHeatRefundScratch = 0;
+    pendingUntriggeredSalvoCooldownTicksScratch = 0;
+    if (cdTicksToArm <= 0 || curSalvoCdTicks <= 0) {
+      const used = Math.min(netHeat, available);
+      netHeat = Math.max(0, netHeat - used);
+      const leftover = Math.max(0, available - used);
+      if (leftover > 0) {
+        pendingHeatRefundRemainderScratch += leftover;
+      }
+      if (cdTicksToArm > 0) {
+        cm.counterSalvoCooldownTicks = cdTicksToArm;
+      }
+    }
+  }
   if (netHeat > 0 && !state.turret.overheated && pendingKillVentRemainderScratch > 0) {
     const maxHeat = sanitizeFinite(
       state.turret.spec.maxHeat,
@@ -19596,6 +19711,8 @@ function beginDeferredKillVentPhase(): void {
   deferKillVentInAsherStep = true;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
 }
 
 function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void {
@@ -19605,6 +19722,8 @@ function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void 
   deferKillVentInAsherStep = false;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
 }
 
 function applyTurretHeatFlare(
@@ -19846,6 +19965,7 @@ function applyCounterSalvoImpact(
   app.isHighThrottleShot = undefined;
   app.armorShredMult = undefined;
   app.volleyId = undefined;
+  app.coldBoreShieldDamageMult = undefined;
   applyDamageToAsher(state, hitTarget, app, events);
 
   if (
@@ -20178,8 +20298,25 @@ function triggerHitCounterSalvo(
   }
   const triggered = firedCounterShot || didRefundHeat || didApplyFireStagger;
   if (!triggered) {
+    if (deferKillVentInAsherStep && wasNotOverheated && unspentHeatRefund > 0) {
+      if (counterCooldownSec > 0) {
+        pendingUntriggeredHeatRefundScratch = Math.max(
+          pendingUntriggeredHeatRefundScratch,
+          unspentHeatRefund,
+        );
+        pendingUntriggeredSalvoCooldownTicksScratch = Math.max(
+          1,
+          Math.round(counterCooldownSec * TICK_RATE),
+        );
+      } else {
+        pendingUntriggeredHeatRefundScratch += unspentHeatRefund;
+        pendingUntriggeredSalvoCooldownTicksScratch = 0;
+      }
+    }
     return 0;
   }
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
   if (counterCooldownSec > 0) {
     cm.counterSalvoCooldownTicks = Math.max(1, Math.round(counterCooldownSec * TICK_RATE));
   }
@@ -20497,12 +20634,30 @@ function vacYBandIdx(y: number): number {
  * never damped). Pull in open space, pull away from crowded neighbors, and opposite-direction
  * separation from identical X (|signedPreDx| <= 1e-6) stay 100% full strength.
  */
+function hasActiveGravityBarricade(state: SimState): boolean {
+  const deployables = state.deployables;
+  if (!Array.isArray(deployables) || deployables.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind === 'gravity_barricade' && Number.isFinite(d.hp) && d.hp > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function dampClosingVacuumPullOverlap(
   state: SimState,
   preMoveX: Float64Array,
 ): void {
   const lanes = state.vacuumLanes;
-  if (!Array.isArray(lanes) || lanes.length === 0) {
+  const hasVacuum = Array.isArray(lanes) && lanes.length > 0;
+  const hasBarricade =
+    state.expansionMods?.hasGravityBarricadeRig === true &&
+    hasActiveGravityBarricade(state);
+  if (!hasVacuum && !hasBarricade) {
     return;
   }
   const ashers = state.ashers;
@@ -20646,10 +20801,14 @@ function dampClosingVacuumPullOverlap(
     if (allowedStep < absVac) {
       const minX = roadLeft + ar;
       const maxX = roadRight - ar;
-      ashers[i]!.x =
+      const nextX =
         minX > maxX
           ? (roadLeft + roadRight) * 0.5
           : clamp(preAx + dir * allowedStep, minX, maxX);
+      if (nextX !== ashers[i]!.x) {
+        ashers[i]!.x = nextX;
+        invalidateRailCorridorDrCache();
+      }
     }
   }
 }
@@ -20667,6 +20826,8 @@ function stepAshersAndBreaches(
   deferKillVentInAsherStep = true;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
+  pendingUntriggeredHeatRefundScratch = 0;
+  pendingUntriggeredSalvoCooldownTicksScratch = 0;
   pendingHeatHitCount = 0;
   try {
     if (hasLiveTidebringerInStep(state)) {
@@ -21085,12 +21246,18 @@ function stepAshersAndBreaches(
       pruneDeadPainShackles(state);
 
       if (state.hp > 0) {
-        if (state.vacuumLanes !== undefined && state.vacuumLanes.length > 0) {
+        const hasVacuumPull = state.vacuumLanes !== undefined && state.vacuumLanes.length > 0;
+        const hasGravityBarricadePull =
+          state.expansionMods?.hasGravityBarricadeRig === true &&
+          hasActiveGravityBarricade(state);
+        if (hasVacuumPull) {
           stepVacuumSlipstreamPullExpansion(state);
-          dampClosingVacuumPullOverlap(state, preMoveXScratch);
         }
-        if (state.expansionMods?.hasGravityBarricadeRig === true) {
+        if (hasGravityBarricadePull) {
           stepGravityBarricadePullExpansion(state);
+        }
+        if (hasVacuumPull || hasGravityBarricadePull) {
+          dampClosingVacuumPullOverlap(state, preMoveXScratch);
         }
         steerAshersOutOfBossCorridor(state);
         separateMovingAshers(state, preMoveXScratch, preMoveYScratch);
@@ -21168,6 +21335,8 @@ function stepAshersAndBreaches(
         deferKillVentInAsherStep = false;
         pendingKillVentRemainderScratch = 0;
         pendingHeatRefundRemainderScratch = 0;
+        pendingUntriggeredHeatRefundScratch = 0;
+        pendingUntriggeredSalvoCooldownTicksScratch = 0;
         if (hasPendingBossArrivalIds()) {
           if (state.hp > 0 && state.phase === 'combat') {
             for (let i = 0; i < ashers.length; i += 1) {
@@ -21202,6 +21371,8 @@ function stepAshersAndBreaches(
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
+    pendingUntriggeredHeatRefundScratch = 0;
+    pendingUntriggeredSalvoCooldownTicksScratch = 0;
     pendingHeatHitEventsScratch.length = 0;
     pendingHeatHitCount = 0;
     enemyAttackResultScratch.emittedHitEvent = null;
@@ -21863,6 +22034,8 @@ export function stepSim(
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
+    pendingUntriggeredHeatRefundScratch = 0;
+    pendingUntriggeredSalvoCooldownTicksScratch = 0;
     pendingScorchWakeDeathHeat = 0;
     pendingScorchWakeKillCount = 0;
     flushingScorchWakeNearDeathHeat = false;

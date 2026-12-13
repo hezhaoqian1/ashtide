@@ -3176,21 +3176,24 @@ export function drawMiteredPolylineFast(
   bounds?: ClipBoundsRect | undefined,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    !coords ||
     vertexCount < 2 ||
     vertexCount * 2 > coords.length ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
+    !isSafeCardRadius(width) ||
     !Number.isFinite(alpha) ||
-    alpha <= 0
+    alpha <= 0 ||
+    hasInvalidProvidedBounds(bounds)
   ) {
     return;
   }
-  if (!Number.isFinite(coords[0]!) || !Number.isFinite(coords[1]!)) {
+  if (!isSafeCardCoord(coords[0]!) || !isSafeCardCoord(coords[1]!)) {
     return;
   }
   if (typeof g.fillTriangle !== 'function') {
     for (let i = 1; i < vertexCount; i += 1) {
-      if (!Number.isFinite(coords[i * 2]!) || !Number.isFinite(coords[i * 2 + 1]!)) {
+      if (!isSafeCardCoord(coords[i * 2]!) || !isSafeCardCoord(coords[i * 2 + 1]!)) {
         return;
       }
     }
@@ -3198,14 +3201,14 @@ export function drawMiteredPolylineFast(
     return;
   }
 
-  // Compact consecutive duplicate points in-place (zero allocation) with strict finiteness guard
+  // Compact consecutive duplicate points in-place (zero allocation) with strict safe-coord guard
   let n = 1;
   for (let i = 1; i < vertexCount; i += 1) {
     const px = coords[(n - 1) * 2]!;
     const py = coords[(n - 1) * 2 + 1]!;
     const cx = coords[i * 2]!;
     const cy = coords[i * 2 + 1]!;
-    if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    if (!isSafeCardCoord(cx) || !isSafeCardCoord(cy)) {
       return;
     }
     const segLen = Math.hypot(cx - px, cy - py);
@@ -3606,12 +3609,11 @@ function drawRingOutlineFromTableFast(
   initialStyleSet = false,
 ): boolean {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(r) ||
-    r <= 0 ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
+    !g ||
+    !isSafeCardCoord(cx) ||
+    !isSafeCardCoord(cy) ||
+    !isSafeCardRadius(r) ||
+    !isSafeCardRadius(width) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3754,14 +3756,13 @@ function drawArcOutlineFast(
 ): boolean {
   const span = endAngle - startAngle;
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(r) ||
-    r <= 0 ||
+    !g ||
+    !isSafeCardCoord(cx) ||
+    !isSafeCardCoord(cy) ||
+    !isSafeCardRadius(r) ||
     !Number.isFinite(span) ||
     Math.abs(span) <= 1e-6 ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
+    !isSafeCardRadius(width) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -4820,8 +4821,12 @@ function strokeClippedPolyArc(
   const hasLazyStyle = lineWidth !== undefined && color !== undefined;
   const safeAlpha = alpha === undefined ? 1 : alpha;
   if (
-    hasLazyStyle &&
-    (!Number.isFinite(lineWidth) || lineWidth <= 0 || !Number.isFinite(safeAlpha) || safeAlpha <= 0)
+    !g ||
+    !isSafeCardCoord(cx) ||
+    !isSafeCardCoord(cy) ||
+    !isSafeCardRadius(r) ||
+    (hasLazyStyle &&
+      (!isSafeCardRadius(lineWidth) || !Number.isFinite(safeAlpha) || safeAlpha <= 0))
   ) {
     return;
   }

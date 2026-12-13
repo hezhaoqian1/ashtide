@@ -499,15 +499,18 @@ function hasCanvas2DPathMethods(g: AshlingVisualGraphicsLike | null | undefined)
 }
 
 function polygonArea2(buf: Float64Array, count: number): number {
+  if (count < 3) {
+    return 0;
+  }
+  const x0 = buf[0]!;
+  const y0 = buf[1]!;
   let area2 = 0;
-  let px = buf[(count - 1) * 2]!;
-  let py = buf[(count - 1) * 2 + 1]!;
-  for (let i = 0; i < count; i += 1) {
-    const cx = buf[i * 2]!;
-    const cy = buf[i * 2 + 1]!;
-    area2 += px * cy - cx * py;
-    px = cx;
-    py = cy;
+  for (let i = 1; i + 1 < count; i += 1) {
+    const ax = buf[i * 2]! - x0;
+    const ay = buf[i * 2 + 1]! - y0;
+    const bx = buf[(i + 1) * 2]! - x0;
+    const by = buf[(i + 1) * 2 + 1]! - y0;
+    area2 += ax * by - ay * bx;
   }
   return area2;
 }
@@ -692,7 +695,7 @@ function clipScratchPoly4Edges(
     cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
     cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
   }
-  if (Math.abs(polygonArea2(cur, count)) <= 1e-6) {
+  if (!(Math.abs(polygonArea2(cur, count)) > 1e-6)) {
     return 0;
   }
   lastClippedPolyBuf = cur;
@@ -751,7 +754,14 @@ function emitCanvasPolyPath(
   verts: Float64Array,
   count: number,
 ): void {
-  if (count < 3) {
+  if (
+    !verts ||
+    typeof verts !== 'object' ||
+    !Number.isInteger(count) ||
+    count < 3 ||
+    !(verts.length >= count * 2) ||
+    !hasCanvas2DPathMethods(g)
+  ) {
     return;
   }
   g.beginPath();
@@ -778,6 +788,9 @@ function clipCanvasScratchAAndFill(
   alpha: number,
   alreadyStyled: boolean,
 ): boolean {
+  if (!hasCanvas2DPathMethods(g) || (!alreadyStyled && typeof g.fillStyle !== 'function')) {
+    return false;
+  }
   const count = clipScratchPoly4Edges(
     inCount,
     minX,
@@ -894,15 +907,19 @@ export function fillClippedStyledTriangleCanvas2D(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }
@@ -915,6 +932,10 @@ export function fillClippedStyledTriangleCanvas2D(
     return false;
   }
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1011,6 +1032,14 @@ export function fillClippedStyledQuadCanvas2D(
     return false;
   }
   if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1060,9 +1089,13 @@ export function fillClippedConvexPolyCanvas2D(
 ): boolean {
   if (
     !g ||
+    typeof g !== 'object' ||
+    !hasCanvas2DPathMethods(g) ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
+    !(verts.length >= count * 2) ||
     hasInvalidClipBounds(clipBounds)
   ) {
     return false;
@@ -1095,6 +1128,9 @@ export function fillClippedConvexPolyCanvas2D(
     return false;
   }
   if (pMinX >= minX && pMaxX <= maxX && pMinY >= minY && pMaxY <= maxY) {
+    if (!(Math.abs(polygonArea2(verts, count)) > 1e-6)) {
+      return false;
+    }
     emitCanvasPolyPath(g, verts, count);
     return true;
   }
@@ -1166,6 +1202,21 @@ export function fillClippedStyledTriangleWebGL(
   alpha: number,
   alreadyStyled: boolean,
 ): boolean {
+  if (
+    !isFastTriangleGraphics(g) ||
+    typeof g.fillStyle !== 'function' ||
+    hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
+  ) {
+    return false;
+  }
   const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
   const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
   const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
@@ -1174,6 +1225,10 @@ export function fillClippedStyledTriangleWebGL(
     return false;
   }
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1209,6 +1264,10 @@ export function fillStyledClippedRectFast(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillRect !== 'function' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(w) ||
@@ -1280,16 +1339,19 @@ export function fillStyledQuadFast(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2) ||
-    !Number.isFinite(x3) ||
-    !Number.isFinite(y3)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2) ||
+    !isSafeAshlingClipVertex(x3) ||
+    !isSafeAshlingClipVertex(y3)
   ) {
     return false;
   }
@@ -1328,6 +1390,14 @@ export function fillStyledQuadFast(
         qMinY > clipBounds.minY &&
         qMaxY < clipBounds.maxY
       ) {
+        const area2 =
+          (x1 - x0) * (y2 - y0) -
+          (y1 - y0) * (x2 - x0) +
+          (x2 - x0) * (y3 - y0) -
+          (y2 - y0) * (x3 - x0);
+        if (!(Math.abs(area2) > 1e-6)) {
+          return false;
+        }
         if (!alreadyStyled) {
           g.fillStyle(color, alpha);
         }
@@ -1379,11 +1449,22 @@ export function fillStyledQuadFast(
       }
       return drewAny;
     }
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
     emitFastQuadWebGL(g, x0, y0, x1, y1, x2, y2, x3, y3);
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (clipBounds !== undefined) {
     return fillClippedStyledQuadCanvas2D(
@@ -1404,6 +1485,14 @@ export function fillStyledQuadFast(
       alpha,
       alreadyStyled,
     );
+  }
+  const area2 =
+    (x1 - x0) * (y2 - y0) -
+    (y1 - y0) * (x2 - x0) +
+    (x2 - x0) * (y3 - y0) -
+    (y2 - y0) * (x3 - x0);
+  if (!(Math.abs(area2) > 1e-6)) {
+    return false;
   }
   if (!alreadyStyled) {
     g.fillStyle(color, alpha);
@@ -1494,12 +1583,12 @@ function fillStyledTriFast(
   if (
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }
@@ -1571,9 +1660,14 @@ export function fillStyledConvexPolyFast(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
+    !(verts.length >= count * 2) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -1584,7 +1678,7 @@ export function fillStyledConvexPolyFast(
   }
   const x0 = verts[0]!;
   const y0 = verts[1]!;
-  if (!Number.isFinite(x0) || !Number.isFinite(y0)) {
+  if (!isSafeAshlingClipVertex(x0) || !isSafeAshlingClipVertex(y0)) {
     return false;
   }
   let pMinX = x0;
@@ -1594,7 +1688,7 @@ export function fillStyledConvexPolyFast(
   for (let i = 1; i < count; i += 1) {
     const vx = verts[i * 2]!;
     const vy = verts[i * 2 + 1]!;
-    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+    if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
       return false;
     }
     if (vx < pMinX) pMinX = vx;
@@ -1653,11 +1747,17 @@ export function fillStyledConvexPolyFast(
       }
       return drewAny;
     }
+    if (!(Math.abs(polygonArea2(verts, count)) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
     emitFastConvexPolyWebGL(g, verts, count);
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (
     clipBounds !== undefined &&
@@ -1719,6 +1819,9 @@ export function fillStyledConvexPolyFast(
     }
     return drewAny;
   }
+  if (!(Math.abs(polygonArea2(verts, count)) > 1e-6)) {
+    return false;
+  }
   if (!alreadyStyled) {
     g.fillStyle(color, alpha);
   }
@@ -1761,11 +1864,16 @@ export function fillStyledStarPolyFast(
   alreadyStyled = false,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !(verts.length >= count * 2) ||
+    !isSafeAshlingClipVertex(cx) ||
+    !isSafeAshlingClipVertex(cy) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -1791,7 +1899,7 @@ export function fillStyledStarPolyFast(
     for (let i = 0; i < count; i += 1) {
       const vx = verts[i * 2]!;
       const vy = verts[i * 2 + 1]!;
-      if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
         return false;
       }
       if (vx < pMinX) pMinX = vx;
@@ -1805,7 +1913,7 @@ export function fillStyledStarPolyFast(
     useClip = pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY;
   } else {
     for (let i = 0; i < count; i += 1) {
-      if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+      if (!isSafeAshlingClipVertex(verts[i * 2]!) || !isSafeAshlingClipVertex(verts[i * 2 + 1]!)) {
         return false;
       }
     }
@@ -1881,6 +1989,9 @@ export function fillStyledStarPolyFast(
       g.fillTriangle(cx, cy, px, py, firstX, firstY);
     }
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (useClip) {
     let styled = alreadyStyled;
@@ -2366,18 +2477,20 @@ function drawArcStripFast(
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
 ): boolean {
-  const count = table.length >> 1;
+  const count = table ? table.length >> 1 : 0;
   if (
     !g ||
     typeof g !== 'object' ||
     typeof g.fillStyle !== 'function' ||
     count < (closed ? 3 : 2) ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(width) ||
     width <= 0 ||
+    width > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -2392,6 +2505,9 @@ function drawArcStripFast(
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
+  if (!Number.isFinite(outerR) || outerR > MAX_SAFE_ASHLING_RADIUS * 2) {
+    return false;
+  }
   let useClip = false;
   let minX = 0;
   let maxX = 0;

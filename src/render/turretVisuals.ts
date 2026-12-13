@@ -6,6 +6,7 @@ import {
   hasFastFillTriangle,
 } from './canvas2dFallback';
 import { clamp, clamp01, lerp } from './config';
+import { tryFillConvexPolyFanFastBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast verification. */
 export const TURRET_VISUALS_ASPHALT_HEX = 0x25282f;
@@ -300,6 +301,17 @@ const COLOR_CHASSIS_BRIGHT = 0x9aa4b2;
 const COLOR_DART_ALLOY = 0xb6c0ce;
 const COLOR_CHASSIS_TRIM = 0xd9cbb5;
 
+/**
+ * High-contrast protruding barrel crown, mouth-lip & cooling-rib highlight ramps
+ * (strictly channel-wise & luminance-wise monotonic steady <= flash):
+ * - Machined steel trim (0xb8c3d1 -> 0xd6e0ec): WCAG 1.4.11 >= 5.78:1 over #374151, >= 8.71:1 over #1f242d, >= 10.70:1 over #0d1015.
+ * - Steel-amber crown/mouth lip (0xe3c389 -> 0xf7dda0): WCAG 1.4.11 >= 6.10:1 over #374151, >= 9.20:1 over #1f242d, >= 11.30:1 over #0d1015.
+ */
+export const TURRET_BARREL_STEEL_TRIM_STEADY_HEX = 0xb8c3d1;
+export const TURRET_BARREL_STEEL_TRIM_FLASH_HEX = 0xd6e0ec;
+export const TURRET_BARREL_MORTAR_LIP_STEADY_HEX = 0xe3c389;
+export const TURRET_BARREL_MORTAR_LIP_FLASH_HEX = 0xf7dda0;
+
 // Thermal & emissive pairs guaranteeing WCAG 1.4.11 >= 3.0:1 over #25282f
 // AND strict channel-wise monotonicity steady <= flash so lum(0%) <= lum(50%) <= lum(100%).
 const THERMAL_COOL_STEADY = 0x67b8e8;
@@ -328,12 +340,13 @@ const BLADE_OUTBOUND_FLASH = 0xbae6fd;
 const BLADE_HOT_STEADY = 0xf5a646;
 const BLADE_HOT_FLASH = 0xfef08a;
 
+const SCATTER_GLOW_STEADY = 0xf2ab44;
 const BURN_CHAR_OUTER = 0x141316;
 const BURN_CHAR_INNER = 0x221714;
-const BURN_RIM_STEADY = 0xf2ab44;
-const BURN_RIM_FLASH = 0xfde047;
+const BURN_RIM_STEADY = 0xff8e4a;
+const BURN_RIM_FLASH = 0xffae5e;
 const BURN_FLECK_STEADY = 0xf4a644;
-const BURN_FLECK_FLASH = 0xfef08a;
+const BURN_FLECK_FLASH = 0xffac5e;
 
 function buildUnitCircleTable(segs: number): Float32Array {
   const count = Math.max(3, Math.trunc(segs));
@@ -592,6 +605,8 @@ function resolveMortarProgress(proj: DeliveryProjectileSnapshot): number {
 // A triangle (3 verts) clipped against 4 half-planes produces at most 7 vertices = 14 floats (<= 16).
 const CLIP_TRI_BUF_A = new Float64Array(16);
 const CLIP_TRI_BUF_B = new Float64Array(16);
+// Preallocated convex polygon fan scratch (up to 20 verts = 40 floats) for direct WebGL fast-batch disks.
+const POLY_FAN_SCRATCH = new Float64Array(40);
 // Preallocated scratch for 4 sawblade teeth (4 * 6 = 24 floats: x0, y0, xTip, yTip, xBack, yBack).
 const BLADE_TOOTH_VERT_SCRATCH = new Float64Array(24);
 // Preallocated scratch for 4 kinked slag veins (4 * 7 = 28 floats: p0x, p0y, p1x, p1y, p2x, p2y, coreW).
@@ -818,6 +833,9 @@ export function fillClippedTriangle(
     fillPolyCanvas2DInterleaved(g, cur, count);
     return;
   }
+  if (count >= 4 && tryFillConvexPolyFanFastBatch(g, cur, count)) {
+    return;
+  }
   const ax = cur[0]!;
   const ay = cur[1]!;
   for (let i = 1; i + 1 < count; i += 1) {
@@ -1027,8 +1045,79 @@ function fillQuad(
   x3: number,
   y3: number,
 ): void {
-  emitTriangle(g, x0, y0, x1, y1, x2, y2);
-  emitTriangle(g, x0, y0, x2, y2, x3, y3);
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x3) ||
+    !Number.isFinite(y3)
+  ) {
+    return;
+  }
+  const qMinX = Math.min(x0, x1, x2, x3);
+  const qMaxX = Math.max(x0, x1, x2, x3);
+  const qMinY = Math.min(y0, y1, y2, y3);
+  const qMaxY = Math.max(y0, y1, y2, y3);
+  if (activeClipEnabled) {
+    if (
+      isInvalidTurretClipBounds(activeClipMinX, activeClipMaxX, activeClipMinY, activeClipMaxY) ||
+      qMaxX <= activeClipMinX ||
+      qMinX >= activeClipMaxX ||
+      qMaxY <= activeClipMinY ||
+      qMinY >= activeClipMaxY
+    ) {
+      return;
+    }
+    if (
+      !(
+        qMinX >= activeClipMinX &&
+        qMaxX <= activeClipMaxX &&
+        qMinY >= activeClipMinY &&
+        qMaxY <= activeClipMaxY
+      )
+    ) {
+      emitTriangle(g, x0, y0, x1, y1, x2, y2);
+      emitTriangle(g, x0, y0, x2, y2, x3, y3);
+      return;
+    }
+  } else if (
+    Math.abs(qMinX) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(qMaxX) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(qMinY) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(qMaxY) > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
+    return;
+  }
+  const tri1NonZero = Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) > 1e-6;
+  const tri2NonZero = Math.abs((x2 - x0) * (y3 - y0) - (y2 - y0) * (x3 - x0)) > 1e-6;
+  if (!tri1NonZero && !tri2NonZero) {
+    return;
+  }
+  if (!tri1NonZero || !tri2NonZero) {
+    if (tri1NonZero) {
+      emitTriangle(g, x0, y0, x1, y1, x2, y2);
+    }
+    if (tri2NonZero) {
+      emitTriangle(g, x0, y0, x2, y2, x3, y3);
+    }
+    return;
+  }
+  if (pendingStyleActive) {
+    g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+    pendingStyleActive = false;
+  }
+  if (hasFastFillTriangle(g)) {
+    if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    }
+  } else {
+    fillTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2);
+    fillTriangleCanvas2D(g, x0, y0, x2, y2, x3, y3);
+  }
 }
 
 function fillRotatedRectOffset(
@@ -1133,12 +1222,80 @@ function fillPolyDisk(
   r: number,
   table: Float32Array,
 ): void {
-  if (!(r > 0)) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || !(r > 1e-4)) {
     return;
   }
   const count = table.length >> 1;
   if (count < 3) {
     return;
+  }
+  if (activeClipEnabled) {
+    if (
+      isInvalidTurretClipBounds(activeClipMinX, activeClipMaxX, activeClipMinY, activeClipMaxY) ||
+      cx + r <= activeClipMinX ||
+      cx - r >= activeClipMaxX ||
+      cy + r <= activeClipMinY ||
+      cy - r >= activeClipMaxY
+    ) {
+      return;
+    }
+  } else if (
+    Math.abs(cx) + r > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(cy) + r > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
+    return;
+  }
+  if (
+    hasFastFillTriangle(g) &&
+    count <= 20 &&
+    Math.abs(cx) + r <= MAX_SAFE_TURRET_CLIP_VERTEX &&
+    Math.abs(cy) + r <= MAX_SAFE_TURRET_CLIP_VERTEX &&
+    (!activeClipEnabled ||
+      (cx - r >= activeClipMinX &&
+        cx + r <= activeClipMaxX &&
+        cy - r >= activeClipMinY &&
+        cy + r <= activeClipMaxY))
+  ) {
+    for (let i = 0; i < count; i += 1) {
+      POLY_FAN_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+      POLY_FAN_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+    }
+    if (!hasNonZeroPolyArea(POLY_FAN_SCRATCH, count)) {
+      return;
+    }
+    const p0x = POLY_FAN_SCRATCH[0]!;
+    const p0y = POLY_FAN_SCRATCH[1]!;
+    let allTrisNonZero = true;
+    for (let i = 1; i + 1 < count; i += 1) {
+      const ax = POLY_FAN_SCRATCH[i * 2]! - p0x;
+      const ay = POLY_FAN_SCRATCH[i * 2 + 1]! - p0y;
+      const bx = POLY_FAN_SCRATCH[(i + 1) * 2]! - p0x;
+      const by = POLY_FAN_SCRATCH[(i + 1) * 2 + 1]! - p0y;
+      if (!(Math.abs(ax * by - ay * bx) > 1e-6)) {
+        allTrisNonZero = false;
+        break;
+      }
+    }
+    if (allTrisNonZero) {
+      if (pendingStyleActive) {
+        g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+        pendingStyleActive = false;
+      }
+      if (tryFillConvexPolyFanFastBatch(g, POLY_FAN_SCRATCH, count)) {
+        return;
+      }
+      for (let i = 1; i + 1 < count; i += 1) {
+        g.fillTriangle(
+          p0x,
+          p0y,
+          POLY_FAN_SCRATCH[i * 2]!,
+          POLY_FAN_SCRATCH[i * 2 + 1]!,
+          POLY_FAN_SCRATCH[(i + 1) * 2]!,
+          POLY_FAN_SCRATCH[(i + 1) * 2 + 1]!,
+        );
+      }
+      return;
+    }
   }
   const firstX = cx + table[0]! * r;
   const firstY = cy + table[1]! * r;
@@ -1210,7 +1367,7 @@ function fillOutlinedBox(
   outlineColor = COLOR_CHASSIS_OUTLINE,
   borderPx = 1.25,
 ): void {
-  g.fillStyle(outlineColor, 1);
+  setPendingFillStyle(outlineColor, 1);
   fillRotatedRectOffset(
     g,
     cx,
@@ -1224,7 +1381,7 @@ function fillOutlinedBox(
     lateralCenter,
     halfW + borderPx,
   );
-  g.fillStyle(fillColor, 1);
+  setPendingFillStyle(fillColor, 1);
   fillRotatedRectOffset(
     g,
     cx,
@@ -1333,7 +1490,7 @@ function fillBurnZoneVisualTone(
       : 0;
 
   out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
-  out.rimAlpha = clamp((0.78 + (0.08 + 0.08 * pulse01) * effFlash) * fade, 0, 0.96);
+  out.rimAlpha = clamp((0.86 + (0.06 + 0.04 * pulse01) * effFlash) * fade, 0, 0.96);
   out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
   out.fleckAlpha = clamp((0.78 + 0.18 * effFlash) * fade, 0, 0.96);
   out.fade = fade;
@@ -1432,6 +1589,7 @@ export function drawTurretBarrelProfile(
   flashVisible: boolean,
   flashIntensity: number,
   overheated = false,
+  clipBounds?: TurretClipBounds,
 ): void {
   if (
     !isUsableTurretGraphics(g) ||
@@ -1442,278 +1600,353 @@ export function drawTurretBarrelProfile(
   ) {
     return;
   }
-  const safeCx = cx;
-  const safeCy = cy;
-  const safeAngle = finiteOr(angle, -Math.PI * 0.5);
-  const safeRecoil = clamp(finiteOr(recoilPx, 0), -4, 18);
-  const safeHeat = clamp01(finiteOr(heatRatio, 0));
-
-  const cos = Math.cos(safeAngle);
-  const sin = Math.sin(safeAngle);
-  const perpX = -sin;
-  const perpY = cos;
-  const thermal = fillTurretThermalPalette(
-    barrelThermalScratch,
-    safeHeat,
-    inRedline,
-    flashVisible,
-    flashIntensity,
-    overheated,
-  );
-  const hotTint = overheated ? 0.62 : inRedline ? 0.52 : safeHeat * 0.45;
-  const shroudMetal = lerpColorHex(COLOR_CHASSIS_BASE, 0x993424, hotTint);
-  const barrelSteel = lerpColorHex(
-    COLOR_CHASSIS_STEEL,
-    thermal.color,
-    overheated ? 0.52 : inRedline ? 0.46 : safeHeat * 0.35,
-  );
-
-  switch (delivery) {
-    case 'rapid_stream': {
-      // 骤雨: twin-rail rotary autocannon emerging from ventilated heat shroud
-      const s = 6 - safeRecoil;
-      // Twin parallel rotary autocannon barrels painted BEFORE shroud so dark barrel outlines never slice glowing shroud louvers
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, -3.9, 2.0, barrelSteel);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, 3.9, 2.0, barrelSteel);
-      // Armored ventilated heat shroud over rear barrel stubs
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 21, 0, 8.6, shroudMetal);
-      // Recessed dark thermal vent cavity along shroud
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 3, s + 19, 0, 4.6);
-      // 3 ventilated heat louver slots glowing with thermal state (100% unobstructed)
-      g.fillStyle(thermal.color, thermal.alpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 4.5, s + 7.2, 0, 3.6);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9.2, s + 11.9, 0, 3.6);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 13.9, s + 16.6, 0, 3.6);
-      // Forward rotary stabilizer clamp collar
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24, s + 27.5, 0, 6.4, COLOR_CHASSIS_TRIM);
-      // Recessed dark groove + central thermal tracer rail between barrels (WCAG >= 4.8:1 over 0x11151d)
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 17.4, s + 31.1, 0, 2.1);
-      g.fillStyle(thermal.color, thermal.alpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 30.5, 0, 1.3);
-      break;
+  const prevClipEnabled = activeClipEnabled;
+  const prevClipMinX = activeClipMinX;
+  const prevClipMaxX = activeClipMaxX;
+  const prevClipMinY = activeClipMinY;
+  const prevClipMaxY = activeClipMaxY;
+  if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return;
     }
-
-    case 'pierce_slug': {
-      // 断脊: long heavy twin-beam rail barrel with bulky muzzle brake
-      const s = 4 - safeRecoil;
-      // Heavy reinforced breech block
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 14, 0, 10.6, COLOR_CHASSIS_SHADOW);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 3, s + 12, 0, 8.2, shroudMetal);
-      // Long twin-beam heavy rail bars
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, -5.4, 2.6, barrelSteel);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, 5.4, 2.6, barrelSteel);
-      // Twin electromagnetic stabilizer cross-bridges
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 21, 0, 8.6, COLOR_CHASSIS_MID);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28, s + 31, 0, 8.2, COLOR_CHASSIS_MID);
-      // Recessed dark central rail accelerator track painted above bridges so plasma channel sits on 0x11151d (>= 4.8:1)
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, s + 39, 0, 3.2);
-      // Glowing rail plasma channel down the center
-      g.fillStyle(thermal.color, thermal.alpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 38, 0, 2.1);
-      // Bulky flared heavy muzzle brake with side exhaust notches
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 36, 8.8, s + 45.5, 11.4);
-      g.fillStyle(COLOR_CHASSIS_STEEL, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 37, 7.6, s + 44.3, 10.0);
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, -7.2, 1.8);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, 7.2, 1.8);
-      // Recessed dark muzzle thermal vent groove seating accent strip at WCAG >= 4.8:1
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 41.7, s + 45.1, 0, 5.2);
-      g.fillStyle(thermal.accentColor, thermal.accentAlpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 42.4, s + 44.6, 0, 4.4);
-      break;
+    const cMinX = clipBounds.minX;
+    const cMaxX = clipBounds.maxX;
+    const cMinY = clipBounds.minY;
+    const cMaxY = clipBounds.maxY;
+    if (isInvalidTurretClipBounds(cMinX, cMaxX, cMinY, cMaxY)) {
+      return;
     }
+    activeClipEnabled = true;
+    activeClipMinX = cMinX;
+    activeClipMaxX = cMaxX;
+    activeClipMinY = cMinY;
+    activeClipMaxY = cMaxY;
+  } else {
+    activeClipEnabled = false;
+  }
+  const prevPendingStyleActive = pendingStyleActive;
+  const prevPendingStyleColor = pendingStyleColor;
+  const prevPendingStyleAlpha = pendingStyleAlpha;
+  pendingStyleActive = false;
 
-    case 'breach_scatter': {
-      // 裂口: short wide flared twin-choke heavy shotgun maw
-      const s = 4 - safeRecoil;
-      // Wide armored shotgun breech
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 13, 0, 11.2, shroudMetal);
-      // Twin side-by-side heavy choke tubes flaring outward
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, 4.6, s + 26.5, 6.2, -5.2);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, 4.6, s + 26.5, 6.2, 5.2);
-      g.fillStyle(barrelSteel, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, 3.4, s + 25.4, 4.8, -5.2);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, 3.4, s + 25.4, 4.8, 5.2);
-      // Wide flared front shotgun maw cowling
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 20.5, 10.6, s + 29.8, 14.6);
-      g.fillStyle(COLOR_CHASSIS_MID, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 21.6, 9.4, s + 28.6, 13.2);
-      // Recessed twin dark choke throats + bright heated breach lip
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.6, -5.4, 3.4);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.6, 5.4, 3.4);
-      g.fillStyle(thermal.color, thermal.alpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 28.2, -5.4, 2.2);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 28.2, 5.4, 2.2);
-      // Central thermal rib on receiver
-      g.fillStyle(COLOR_CHASSIS_TRIM, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 5, s + 21, 0, 1.8);
-      break;
-    }
+  try {
+    const safeCx = cx;
+    const safeCy = cy;
+    const safeAngle = finiteOr(angle, -Math.PI * 0.5);
+    const safeRecoil = clamp(finiteOr(recoilPx, 0), -4, 18);
+    const safeHeat = clamp01(finiteOr(heatRatio, 0));
 
-    case 'escalating_lance': {
-      // 贯灰: ultra-slender long magnetic needle spear with 3 capacitor rings
-      const s = 5 - safeRecoil;
-      // Tapered magnetic accelerator housing
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s, 7.2, s + 14.5, 4.4);
-      g.fillStyle(shroudMetal, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1, 6.0, s + 13.5, 3.2);
-      // Ultra-slender long magnetic needle shaft
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 42, 0, 2.3, COLOR_CHASSIS_BRIGHT, COLOR_CHASSIS_OUTLINE, 1.0);
-      // Recessed dark magnetic spine channel + luminous central spine painted BEFORE rings & spearhead (WCAG >= 4.8:1 over 0x11151d)
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.4, s + 41.2, 0, 1.7);
-      g.fillStyle(thermal.accentColor, thermal.accentAlpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 41.0, 0, 1.0);
-      // 3 distinct electromagnetic capacitor rings wrapping cleanly OVER shaft & spine (zero-allocation module constants)
-      for (let i = 0; i < 3; i += 1) {
-        const ax = s + LANCE_RING_OFFSETS[i]!;
-        const hw = LANCE_RING_HALF_WS[i]!;
-        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, ax, ax + 3.2, 0, hw, COLOR_CHASSIS_SHADOW, COLOR_CHASSIS_OUTLINE, 1.0);
-        g.fillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.35, ax + 2.85, 0, hw - 0.4);
-        g.fillStyle(thermal.color, thermal.alpha);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.7, ax + 2.5, 0, hw - 0.9);
+    const cos = Math.cos(safeAngle);
+    const sin = Math.sin(safeAngle);
+    const perpX = -sin;
+    const perpY = cos;
+    const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const thermal = fillTurretThermalPalette(
+      barrelThermalScratch,
+      safeHeat,
+      inRedline,
+      flashVisible,
+      flashIntensity,
+      overheated,
+    );
+    const hotTint = overheated ? 0.62 : inRedline ? 0.52 : safeHeat * 0.45;
+    const shroudMetal = lerpColorHex(COLOR_CHASSIS_BASE, 0x993424, hotTint);
+    const barrelSteel = lerpColorHex(
+      COLOR_CHASSIS_STEEL,
+      thermal.color,
+      overheated ? 0.52 : inRedline ? 0.46 : safeHeat * 0.35,
+    );
+    const barrelSteelTrim = lerpColorHex(
+      TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
+      TURRET_BARREL_STEEL_TRIM_FLASH_HEX,
+      effFlash,
+    );
+    const barrelCrownLip = lerpColorHex(
+      TURRET_BARREL_MORTAR_LIP_STEADY_HEX,
+      TURRET_BARREL_MORTAR_LIP_FLASH_HEX,
+      effFlash,
+    );
+
+    switch (delivery) {
+      case 'rapid_stream': {
+        // 骤雨: twin-rail rotary autocannon emerging from ventilated heat shroud with high-contrast cooling ribs & slotted muzzle-brake shroud
+        const s = 6 - safeRecoil;
+        // Twin parallel rotary autocannon barrels painted BEFORE shroud so dark barrel outlines never slice glowing shroud louvers
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, -3.9, 2.0, barrelSteel);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, 3.9, 2.0, barrelSteel);
+        // Armored ventilated heat shroud over rear barrel stubs
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 21, 0, 8.6, shroudMetal);
+        // Twin dark-backed high-contrast cooling-rib highlights flanking shroud outside recessed vent cavity (lat ±6.6, 0% louver overlap)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1.6, s + 20.0, -6.6, 1.75);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1.6, s + 20.0, 6.6, 1.75);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 2.4, s + 19.2, -6.6, 0.95);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 2.4, s + 19.2, 6.6, 0.95);
+        // Recessed dark thermal vent cavity along shroud
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 3, s + 19, 0, 4.6);
+        // 3 ventilated heat louver slots glowing with thermal state (100% unobstructed)
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 4.5, s + 7.2, 0, 3.6);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9.2, s + 11.9, 0, 3.6);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 13.9, s + 16.6, 0, 3.6);
+        // Forward rotary stabilizer clamp collar
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24, s + 27.5, 0, 6.4, COLOR_CHASSIS_TRIM);
+        // High-contrast slotted muzzle-brake shroud at twin barrel tips (painted BEFORE tracer rail for 0% occlusion, inside s+33.25 footprint)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.0, 6.8, s + 33.2, 8.0);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.9, 5.8, s + 32.2, 6.9);
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.6, s + 31.3, -4.6, 1.3);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.6, s + 31.3, 4.6, 1.3);
+        setPendingFillStyle(barrelCrownLip, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 31.3, s + 32.3, 0, 6.6);
+        // Recessed dark groove + central thermal tracer rail between barrels (WCAG >= 4.8:1 over 0x11151d)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 17.4, s + 31.1, 0, 2.1);
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 30.5, 0, 1.3);
+        break;
       }
-      // Dark spearhead base collar + exact +1.2px 0x0d1015 normal-offset backing seating razor spearhead cleanly (WCAG >= 5.9:1, strict 2-Pass)
-      const tipBase = s + 41;
-      const tipEnd = s + 48.5;
-      const tipAx = safeCx + cos * tipBase + perpX * 2.8;
-      const tipAy = safeCy + sin * tipBase + perpY * 2.8;
-      const tipBx = safeCx + cos * tipEnd;
-      const tipBy = safeCy + sin * tipEnd;
-      const tipCx = safeCx + cos * tipBase - perpX * 2.8;
-      const tipCy = safeCy + sin * tipBase - perpY * 2.8;
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 40.6, s + 42.2, 0, 3.0);
-      g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
-      emitOffsetBackingTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy, BACKING_TRIANGLE_PAD_PX, false);
-      g.fillStyle(thermal.color, thermal.alpha);
-      emitTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy);
-      break;
-    }
 
-    case 'delayed_mortar': {
-      // 余烬: thick stubby angled siege mortar tube with reinforced breech ring
-      const s = 3 - safeRecoil;
-      // Reinforced circular/octagonal breech drum & brass-trim collar
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 10.5, 0, 12.2, COLOR_CHASSIS_SHADOW);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 7.5, s + 11.5, 0, 13.0, COLOR_CHASSIS_TRIM);
-      // Twin external hydraulic recoil struts
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 21.5, -10.5, 2.0, COLOR_CHASSIS_STEEL);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 21.5, 10.5, 2.0, COLOR_CHASSIS_STEEL);
-      // Thick stubby siege mortar tube
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10.5, s + 25.5, 0, 9.4, shroudMetal);
-      // Heavy chamfered mortar muzzle crown
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 23.5, 10.4, s + 29.5, 11.8);
-      g.fillStyle(COLOR_CHASSIS_STEEL, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, 9.3, s + 28.6, 10.6);
-      // Recessed dark hollow mortar bore + glowing thermal charge collar
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.8, s + 28.8, 0, 6.6);
-      g.fillStyle(thermal.color, thermal.alpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.6, s + 28.0, 0, 5.2);
-      // Recessed dark vent groove + thermal pressure band mid-tube (WCAG >= 4.8:1 over 0x11151d)
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 15.2, s + 19.6, 0, 8.4);
-      g.fillStyle(thermal.accentColor, thermal.accentAlpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 16, s + 18.8, 0, 7.6);
-      break;
-    }
+      case 'pierce_slug': {
+        // 断脊: long heavy twin-beam rail barrel with bulky muzzle brake
+        const s = 4 - safeRecoil;
+        // Heavy reinforced breech block
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 14, 0, 10.6, COLOR_CHASSIS_SHADOW);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 3, s + 12, 0, 8.2, shroudMetal);
+        // Long twin-beam heavy rail bars
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, -5.4, 2.6, barrelSteel);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, 5.4, 2.6, barrelSteel);
+        // Twin electromagnetic stabilizer cross-bridges
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 21, 0, 8.6, COLOR_CHASSIS_MID);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28, s + 31, 0, 8.2, COLOR_CHASSIS_MID);
+        // Recessed dark central rail accelerator track painted above bridges so plasma channel sits on 0x11151d (>= 4.8:1)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, s + 39, 0, 3.2);
+        // Glowing rail plasma channel down the center
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 38, 0, 2.1);
+        // Bulky flared heavy muzzle brake with side exhaust notches
+        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 36, 8.8, s + 45.5, 11.4);
+        setPendingFillStyle(COLOR_CHASSIS_STEEL, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 37, 7.6, s + 44.3, 10.0);
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, -7.2, 1.8);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, 7.2, 1.8);
+        // Recessed dark muzzle thermal vent groove seating accent strip at WCAG >= 4.8:1
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 41.7, s + 45.1, 0, 5.2);
+        setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 42.4, s + 44.6, 0, 4.4);
+        break;
+      }
 
-    case 'returning_blade': {
-      // 折潮: forked rail launcher cradle holding a slotted sawblade disc
-      const s = 4 - safeRecoil;
-      // Compact rotary drive housing
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 12, 0, 9.4, shroudMetal);
-      // Wide forked launcher rail arms framing an open cradle
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, -9.8, 2.3, barrelSteel);
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, 9.8, 2.3, barrelSteel);
-      // Beveled inward launcher rail prongs at the fork tips (strict 2-Pass: dark 0x181c24 backing before bright trim)
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, -9.2);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
-      g.fillStyle(COLOR_CHASSIS_TRIM, 1);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, -9.2);
-      fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
-      // Recessed dark guide grooves + glowing rail guide strips on inner fork faces
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, -7.2, 1.8);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, 7.2, 1.8);
-      g.fillStyle(thermal.color, thermal.alpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, -7.2, 1.1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, 7.2, 1.1);
-      // Slotted sawblade disc seated inside the forked launcher cradle
-      const discAxial = s + 21.5 + Math.min(2, safeRecoil * 0.2);
-      const discX = safeCx + cos * discAxial;
-      const discY = safeCy + sin * discAxial;
-      const discR = 7.4;
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillPolyDisk(g, discX, discY, discR + 1.1, UNIT_CIRCLE_8);
-      g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
-      fillPolyDisk(g, discX, discY, discR, UNIT_CIRCLE_8);
-      // 4 protruding sawblade teeth on the loaded disc (strict 2-Pass: +1.2px 0x0d1015 normal-offset backing before all foreground teeth, WCAG >= 5.9:1)
-      g.fillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
-      for (let t = 0; t < 4; t += 1) {
-        const a = safeAngle + t * (Math.PI * 0.5) + 0.35;
-        const aNext = a + 0.42;
-        const tipA = a + 0.16;
-        const x0 = discX + Math.cos(a) * (discR - 0.1);
-        const y0 = discY + Math.sin(a) * (discR - 0.1);
-        const xTip = discX + Math.cos(tipA) * (discR + 2.9);
-        const yTip = discY + Math.sin(tipA) * (discR + 2.9);
-        const xBack = discX + Math.cos(aNext) * (discR - 0.1);
-        const yBack = discY + Math.sin(aNext) * (discR - 0.1);
-        const base = t * 6;
-        BLADE_TOOTH_VERT_SCRATCH[base] = x0;
-        BLADE_TOOTH_VERT_SCRATCH[base + 1] = y0;
-        BLADE_TOOTH_VERT_SCRATCH[base + 2] = xTip;
-        BLADE_TOOTH_VERT_SCRATCH[base + 3] = yTip;
-        BLADE_TOOTH_VERT_SCRATCH[base + 4] = xBack;
-        BLADE_TOOTH_VERT_SCRATCH[base + 5] = yBack;
-        emitOffsetBackingTriangle(
-          g,
-          x0,
-          y0,
-          xTip,
-          yTip,
-          xBack,
-          yBack,
-          BACKING_TRIANGLE_PAD_PX,
-          false,
-        );
+      case 'breach_scatter': {
+        // 裂口: short wide flared twin-choke heavy shotgun maw
+        const s = 4 - safeRecoil;
+        // Wide armored shotgun breech
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 13, 0, 11.2, shroudMetal);
+        // Twin side-by-side heavy choke tubes flaring outward
+        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, 4.6, s + 26.5, 6.2, -5.2);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, 4.6, s + 26.5, 6.2, 5.2);
+        setPendingFillStyle(barrelSteel, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, 3.4, s + 25.4, 4.8, -5.2);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, 3.4, s + 25.4, 4.8, 5.2);
+        // Wide flared front shotgun maw cowling
+        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 20.5, 10.6, s + 29.8, 14.6);
+        setPendingFillStyle(COLOR_CHASSIS_MID, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 21.6, 9.4, s + 28.6, 13.2);
+        // Recessed twin dark choke throats + bright heated breach lip
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.6, -5.4, 3.4);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.6, 5.4, 3.4);
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 28.2, -5.4, 2.2);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 28.2, 5.4, 2.2);
+        // Central thermal rib on receiver
+        setPendingFillStyle(COLOR_CHASSIS_TRIM, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 5, s + 21, 0, 1.8);
+        break;
       }
-      g.fillStyle(thermal.color, thermal.alpha);
-      for (let t = 0; t < 4; t += 1) {
-        const base = t * 6;
-        emitTriangle(
-          g,
-          BLADE_TOOTH_VERT_SCRATCH[base]!,
-          BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
-          BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
-          BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
-          BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
-          BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
-        );
+
+      case 'escalating_lance': {
+        // 贯灰: ultra-slender long magnetic needle spear with 3 capacitor rings
+        const s = 5 - safeRecoil;
+        // Tapered magnetic accelerator housing
+        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s, 7.2, s + 14.5, 4.4);
+        setPendingFillStyle(shroudMetal, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1, 6.0, s + 13.5, 3.2);
+        // Ultra-slender long magnetic needle shaft
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 42, 0, 2.3, COLOR_CHASSIS_BRIGHT, COLOR_CHASSIS_OUTLINE, 1.0);
+        // Recessed dark magnetic spine channel + luminous central spine painted BEFORE rings & spearhead (WCAG >= 4.8:1 over 0x11151d)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.4, s + 41.2, 0, 1.7);
+        setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 41.0, 0, 1.0);
+        // 3 distinct electromagnetic capacitor rings wrapping cleanly OVER shaft & spine (zero-allocation module constants)
+        for (let i = 0; i < 3; i += 1) {
+          const ax = s + LANCE_RING_OFFSETS[i]!;
+          const hw = LANCE_RING_HALF_WS[i]!;
+          fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, ax, ax + 3.2, 0, hw, COLOR_CHASSIS_SHADOW, COLOR_CHASSIS_OUTLINE, 1.0);
+          setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+          fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.35, ax + 2.85, 0, hw - 0.4);
+          setPendingFillStyle(thermal.color, thermal.alpha);
+          fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.7, ax + 2.5, 0, hw - 0.9);
+        }
+        // Dark spearhead base collar + exact +1.2px 0x0d1015 normal-offset backing seating razor spearhead cleanly (WCAG >= 5.9:1, strict 2-Pass)
+        const tipBase = s + 41;
+        const tipEnd = s + 48.5;
+        const tipAx = safeCx + cos * tipBase + perpX * 2.8;
+        const tipAy = safeCy + sin * tipBase + perpY * 2.8;
+        const tipBx = safeCx + cos * tipEnd;
+        const tipBy = safeCy + sin * tipEnd;
+        const tipCx = safeCx + cos * tipBase - perpX * 2.8;
+        const tipCy = safeCy + sin * tipBase - perpY * 2.8;
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 40.6, s + 42.2, 0, 3.0);
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        emitOffsetBackingTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy, BACKING_TRIANGLE_PAD_PX, false);
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        emitTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy);
+        break;
       }
-      // Dark recessed rim groove + heated rim ring + central slotted arbor hole (WCAG >= 4.8:1 over 0x11151d)
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillPolyRing(g, discX, discY, discR - 1.4, 2.8, UNIT_CIRCLE_8);
-      g.fillStyle(thermal.accentColor, thermal.accentAlpha);
-      fillPolyRing(g, discX, discY, discR - 1.4, 1.6, UNIT_CIRCLE_8);
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillPolyDisk(g, discX, discY, 2.5, UNIT_CIRCLE_8);
-      break;
+
+      case 'delayed_mortar': {
+        // 余烬: thick stubby angled siege mortar tube with dark-backed flared steel-amber mouth lip & forward aiming sight fin
+        const s = 3 - safeRecoil;
+        // Reinforced circular/octagonal breech drum & brass-trim collar
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 10.5, 0, 12.2, COLOR_CHASSIS_SHADOW);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 7.5, s + 11.5, 0, 13.0, COLOR_CHASSIS_TRIM);
+        // Twin external hydraulic recoil struts
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 21.5, -10.5, 2.0, COLOR_CHASSIS_STEEL);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 9, s + 21.5, 10.5, 2.0, COLOR_CHASSIS_STEEL);
+        // Thick stubby siege mortar tube
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10.5, s + 25.5, 0, 9.4, shroudMetal);
+        // Recessed dark vent groove + thermal pressure band mid-tube (WCAG >= 4.8:1 over 0x11151d)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 15.2, s + 19.6, 0, 8.4);
+        setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 16, s + 18.8, 0, 7.6);
+        // Flared dark-backed (0x0d1015) mortar muzzle crown with machined steel bevel + high-contrast steel-amber mouth lip (cleanly inside s+29.5 footprint)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 22.8, 10.6, s + 29.5, 12.8);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.0, 9.4, s + 28.4, 11.2);
+        setPendingFillStyle(barrelCrownLip, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 26.8, 10.4, s + 28.5, 11.4);
+        // Recessed dark hollow mortar bore + glowing thermal charge collar
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.4, s + 28.4, 0, 6.6);
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.2, s + 27.6, 0, 5.2);
+        // Dark-backed forward aiming sight fin cleanly inside existing barrel footprint (s+19.7..s+29.5, 100% fast-batch quads)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 19.7, 2.65, s + 29.5, 1.65);
+        setPendingFillStyle(barrelCrownLip, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 20.8, 1.45, s + 28.5, 0.65);
+        break;
+      }
+
+      case 'returning_blade': {
+        // 折潮: forked rail launcher cradle holding a slotted sawblade disc
+        const s = 4 - safeRecoil;
+        // Compact rotary drive housing
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 12, 0, 9.4, shroudMetal);
+        // Wide forked launcher rail arms framing an open cradle
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, -9.8, 2.3, barrelSteel);
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, 9.8, 2.3, barrelSteel);
+        // Beveled inward launcher rail prongs at the fork tips (strict 2-Pass: dark 0x181c24 backing before bright trim)
+        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, -9.2);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
+        setPendingFillStyle(COLOR_CHASSIS_TRIM, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, -9.2);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
+        // Recessed dark guide grooves + glowing rail guide strips on inner fork faces
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, -7.2, 1.8);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, 7.2, 1.8);
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, -7.2, 1.1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, 7.2, 1.1);
+        // Slotted sawblade disc seated inside the forked launcher cradle
+        const discAxial = s + 21.5 + Math.min(2, safeRecoil * 0.2);
+        const discX = safeCx + cos * discAxial;
+        const discY = safeCy + sin * discAxial;
+        const discR = 7.4;
+        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillPolyDisk(g, discX, discY, discR + 1.1, UNIT_CIRCLE_8);
+        setPendingFillStyle(COLOR_CHASSIS_BRIGHT, 1);
+        fillPolyDisk(g, discX, discY, discR, UNIT_CIRCLE_8);
+        // 4 protruding sawblade teeth on the loaded disc (strict 2-Pass: +1.2px 0x0d1015 normal-offset backing before all foreground teeth, WCAG >= 5.9:1)
+        setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
+        for (let t = 0; t < 4; t += 1) {
+          const a = safeAngle + t * (Math.PI * 0.5) + 0.35;
+          const aNext = a + 0.42;
+          const tipA = a + 0.16;
+          const x0 = discX + Math.cos(a) * (discR - 0.1);
+          const y0 = discY + Math.sin(a) * (discR - 0.1);
+          const xTip = discX + Math.cos(tipA) * (discR + 2.9);
+          const yTip = discY + Math.sin(tipA) * (discR + 2.9);
+          const xBack = discX + Math.cos(aNext) * (discR - 0.1);
+          const yBack = discY + Math.sin(aNext) * (discR - 0.1);
+          const base = t * 6;
+          BLADE_TOOTH_VERT_SCRATCH[base] = x0;
+          BLADE_TOOTH_VERT_SCRATCH[base + 1] = y0;
+          BLADE_TOOTH_VERT_SCRATCH[base + 2] = xTip;
+          BLADE_TOOTH_VERT_SCRATCH[base + 3] = yTip;
+          BLADE_TOOTH_VERT_SCRATCH[base + 4] = xBack;
+          BLADE_TOOTH_VERT_SCRATCH[base + 5] = yBack;
+          emitOffsetBackingTriangle(
+            g,
+            x0,
+            y0,
+            xTip,
+            yTip,
+            xBack,
+            yBack,
+            BACKING_TRIANGLE_PAD_PX,
+            false,
+          );
+        }
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        for (let t = 0; t < 4; t += 1) {
+          const base = t * 6;
+          emitTriangle(
+            g,
+            BLADE_TOOTH_VERT_SCRATCH[base]!,
+            BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
+            BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
+            BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
+            BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
+            BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
+          );
+        }
+        // Dark recessed rim groove + heated rim ring + central slotted arbor hole (WCAG >= 4.8:1 over 0x11151d)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillPolyRing(g, discX, discY, discR - 1.4, 2.8, UNIT_CIRCLE_8);
+        setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
+        fillPolyRing(g, discX, discY, discR - 1.4, 1.6, UNIT_CIRCLE_8);
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillPolyDisk(g, discX, discY, 2.5, UNIT_CIRCLE_8);
+        break;
+      }
     }
+  } finally {
+    activeClipEnabled = prevClipEnabled;
+    activeClipMinX = prevClipMinX;
+    activeClipMaxX = prevClipMaxX;
+    activeClipMinY = prevClipMinY;
+    activeClipMaxY = prevClipMaxY;
+    pendingStyleActive = prevPendingStyleActive;
+    pendingStyleColor = prevPendingStyleColor;
+    pendingStyleAlpha = prevPendingStyleAlpha;
   }
 }
 
@@ -2011,7 +2244,7 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const glowColor = lerpColorHex(BURN_RIM_STEADY, THERMAL_WARM_FLASH, effFlash);
+          const glowColor = lerpColorHex(SCATTER_GLOW_STEADY, THERMAL_WARM_FLASH, effFlash);
           const glowAlpha = lerp(0.78, 0.94, effFlash);
           const coreColor = lerpColorHex(0xf7c96e, 0xfff3c4, effFlash);
           const coreAlpha = lerp(0.9, 1.0, effFlash);
@@ -2916,18 +3149,6 @@ function muzzleDiskOverlapsClip(
   }
 }
 
-function emitMuzzleTriangle(
-  fx: MuzzleFlashGraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): void {
-  emitTriangle(fx as unknown as GraphicsLike, x0, y0, x1, y1, x2, y2);
-}
-
 function emitClippedConvexPolyCanvas2D(
   fx: MuzzleFlashGraphicsLike,
   inBuf: Float64Array,
@@ -3037,8 +3258,7 @@ function emitMuzzleQuad(
   y3: number,
 ): void {
   if (useFastTri) {
-    emitMuzzleTriangle(fx, x0, y0, x1, y1, x2, y2);
-    emitMuzzleTriangle(fx, x0, y0, x2, y2, x3, y3);
+    fillQuad(fx as unknown as GraphicsLike, x0, y0, x1, y1, x2, y2, x3, y3);
     return;
   }
   if (activeClipEnabled) {
@@ -3103,33 +3323,31 @@ function emitMuzzleDisk(
   r: number,
   table: Float32Array,
 ): void {
-  if (!(r > 0)) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || !(r > 1e-4)) {
     return;
   }
   const count = table.length >> 1;
   if (count < 3) {
     return;
   }
-  const firstX = cx + table[0]! * r;
-  const firstY = cy + table[1]! * r;
   if (useFastTri) {
-    let px = cx + table[2]! * r;
-    let py = cy + table[3]! * r;
-    for (let i = 2; i < count; i += 1) {
-      const nx = cx + table[i * 2]! * r;
-      const ny = cy + table[i * 2 + 1]! * r;
-      emitMuzzleTriangle(fx, firstX, firstY, px, py, nx, ny);
-      px = nx;
-      py = ny;
-    }
+    fillPolyDisk(fx as unknown as GraphicsLike, cx, cy, r, table);
     return;
   }
+  const firstX = cx + table[0]! * r;
+  const firstY = cy + table[1]! * r;
   if (activeClipEnabled && count <= 12) {
     for (let i = 0; i < count; i += 1) {
       MUZZLE_CLIP_BUF_A[i * 2] = cx + table[i * 2]! * r;
       MUZZLE_CLIP_BUF_A[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
     }
     emitClippedConvexPolyCanvas2D(fx, MUZZLE_CLIP_BUF_A, count);
+    return;
+  }
+  if (
+    Math.abs(cx) + r > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(cy) + r > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
     return;
   }
   flushPendingMuzzleFillStyle(fx);
