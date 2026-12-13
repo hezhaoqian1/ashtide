@@ -286,8 +286,10 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
           : '';
       return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}${capText}（最低 1 击）· 非末穿与反击暴率留 50% · 末穿命中伤 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀返 +${formatOneLinerNumber(eff.killPierceRefund)} 穿（每弹限 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次；正面阻穿塔盾或回程未破塔盾击杀不返穿）· 互斥蓄荷五击雷/焊修机蜂坞`;
     }
-    case 'cluster_cinderlets_on_crit':
-      return `主炮暴击（冷 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒）散 ${formatOneLinerNumber(eff.cinderletCount)} 枚子雷（限 ${formatOneLinerNumber(eff.maxGlobalCinderlets)}）：${formatOneLinerNumber(eff.fuseSec)} 秒后炸 ${formatOneLinerNumber(eff.flatDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤（限 ${formatOneLinerNumber(eff.damageCap)}，随整备/霰炮衰减，叠炸 100/50/25%，${formatOneLinerPct(eff.armorShred)} 破甲）· 暴伤封顶 ${formatOneLinerPct(eff.maxCritMultiplierCap)} · 互斥蓄荷五击雷/焊修机蜂坞`;
+    case 'cluster_cinderlets_on_crit': {
+      const armSec = eff.armingSec ?? 0.25;
+      return `主炮暴击（冷 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒）散 ${formatOneLinerNumber(eff.cinderletCount)} 枚近炸子雷（限 ${formatOneLinerNumber(eff.maxGlobalCinderlets)}）：${formatOneLinerNumber(armSec)} 秒预热后遇敌即引爆（最长留存 ${formatOneLinerNumber(eff.fuseSec)} 秒自动引爆），炸 ${formatOneLinerNumber(eff.flatDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤（限 ${formatOneLinerNumber(eff.damageCap)}，随整备/霰炮衰减，叠炸 100/50/25%，${formatOneLinerPct(eff.armorShred)} 破甲）·暴伤封顶 ${formatOneLinerPct(eff.maxCritMultiplierCap)}·互斥蓄荷五击雷/焊修机蜂坞`;
+    }
     case 'trench_baffle_thorns':
       return `近战本体扣血 ${formatOneLinerPct(eff.meleeDamageTakenMultiplier)}（护罩按原伤吸收）· 远程吐射与弹幕承伤 ${formatOneLinerPct(eff.rangedDamageTakenMultiplier)} · 近战受击（冷 ${formatOneLinerNumber(eff.spikeCooldownSec)} 秒，空震不耗冷却）以受击侧防线向上半圆震刺 ${formatOneLinerNumber(eff.spikeDamage)} 伤（吃整备，${formatOneLinerPct(eff.spikeArmorShred)} 破甲）`;
     case 'weld_drone_bay':
@@ -756,6 +758,7 @@ export type ExpansionCardEffect =
       readonly kind: 'cluster_cinderlets_on_crit';
       readonly cinderletCount: number; readonly triggerCooldownSec: number;
       readonly scatterRadiusRoadUnits: number; readonly blastRadiusRoadUnits: number;
+      readonly armingSec?: number;
       readonly fuseSec: number; readonly flatDamage: number; readonly baseDamageScale: number;
       readonly damageCap: number; readonly armorShred: number;
       readonly maxCritMultiplierCap: number; readonly maxGlobalCinderlets: number;
@@ -1736,16 +1739,16 @@ const TERMINAL_EXECUTION: ExpansionUpgradeCardDef = {
 
 const CLUSTER_CINDERLETS: ExpansionUpgradeCardDef = {
   id: 'ballistics-cluster-cinderlets', name: '集束裂渣子雷', category: 'ballistics', archetype: 'blast', rarity: 'rare',
-  oneLiner: '主炮暴击散3枚延时子雷破甲爆，全局暴伤封顶128%',
+  oneLiner: '主炮暴击散3枚近炸子雷遇敌破甲爆，全局暴伤封顶128%',
   tags: ['crit_cluster', 'delayed_mines', 'crit_mult_cap'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '主炮非跳弹暴击命中时（冷却 0.40 秒），散落 3 枚延时裂渣子雷（上限 18 枚顶旧，换潮清空），0.55 秒后引爆造成 6 + 22% 整轮基伤范围伤（上限 28，随整备与霰炮衰减缩放，同帧叠炸按 100%/50%/25%/0% 递减，25% 破甲，不暴击不递归）；全局暴伤封顶 128%（与蓄荷五击雷、焊修机蜂坞互斥）。',
-    playstyleShift: '把暴击从单体爆发改写为范围布雷——堆高暴击频次在灰潮集群脚下持续撒布子雷阵，借 0.55 秒延时引爆覆盖整片推进路线。',
+    ruleChangeSummary: '主炮非跳弹暴击命中时（冷却 0.40 秒），散落 3 枚近炸裂渣子雷（上限 18 枚顶旧，换潮清空），0.25 秒预热后遇敌即引爆（最长留存 1.45 秒自动引爆），造成 6 + 22% 整轮基伤范围伤（上限 28，随整备与霰炮衰减缩放，同帧叠炸按 100%/50%/25%/0% 递减，25% 破甲，不暴击不递归）；全局暴伤封顶 128%（与蓄荷五击雷、焊修机蜂坞互斥）。',
+    playstyleShift: '把暴击从单体爆发改写为近炸雷区——堆高暴击频次在灰潮行进路线持续撒布子雷阵，0.25 秒预热后遇敌即引爆（最长留存 1.45 秒），彻底封锁推进通道。',
     tradeoffSummary: '全局暴击伤害倍率被硬封顶至 128%，大幅削弱重炮与裂殖悬赏的单体高倍暴击斩杀能力。',
     effects: [{
       kind: 'cluster_cinderlets_on_crit', cinderletCount: 3, triggerCooldownSec: 0.4,
-      scatterRadiusRoadUnits: 52, blastRadiusRoadUnits: 40, fuseSec: 0.55,
+      scatterRadiusRoadUnits: 52, blastRadiusRoadUnits: 40, armingSec: 0.25, fuseSec: 1.45,
       flatDamage: 6, baseDamageScale: 0.22, damageCap: 28, armorShred: 0.25,
       maxCritMultiplierCap: 1.28, maxGlobalCinderlets: 18,
     }],
@@ -2469,7 +2472,7 @@ export const BATCH3A_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>>
   },
   [CLUSTER_CINDERLETS.id]: {
     archetype: CLUSTER_CINDERLETS.archetype, rarity: CLUSTER_CINDERLETS.rarity, oneLiner: CLUSTER_CINDERLETS.oneLiner,
-    cardSummary: '主炮暴击散落延时破甲子雷引爆，但全局暴伤封顶。', detailSummary: buildExpansionCardDetailSummary(CLUSTER_CINDERLETS),
+    cardSummary: '主炮暴击散落近炸破甲子雷遇敌即爆，但全局暴伤封顶。', detailSummary: buildExpansionCardDetailSummary(CLUSTER_CINDERLETS),
     synergyPartnerIds: ['ballistics-sniper-horizon', 'chassis-gearshift-surge'],
   },
   [TRENCH_BAFFLE.id]: {

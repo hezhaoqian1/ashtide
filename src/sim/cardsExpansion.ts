@@ -2246,6 +2246,8 @@ export function applyExpansionCardEffect(
       em.cinderletCooldownResetTicks = Math.max(1, Math.round(sanitizeFinite(effect.triggerCooldownSec, CINDERLET_CFG.triggerCooldownSec, 0.05, 60) * TICK_RATE));
       em.cinderletScatterRadiusRoadUnits = round2(sanitizeFinite(effect.scatterRadiusRoadUnits, CINDERLET_CFG.scatterRadiusRoadUnits, 1, 10_000));
       em.cinderletBlastRadiusRoadUnits = round2(sanitizeFinite(effect.blastRadiusRoadUnits, CINDERLET_CFG.blastRadiusRoadUnits, 1, 10_000));
+      const defaultArmingSec = CINDERLET_CFG.armingSec ?? 0.25;
+      em.cinderletArmingTicks = Math.max(0, Math.round(sanitizeFinite(effect.armingSec ?? defaultArmingSec, defaultArmingSec, 0, 60) * TICK_RATE));
       em.cinderletFuseTicks = Math.max(1, Math.round(sanitizeFinite(effect.fuseSec, CINDERLET_CFG.fuseSec, 0.05, 60) * TICK_RATE));
       em.cinderletFlatDamage = round2(sanitizeFinite(effect.flatDamage, CINDERLET_CFG.flatDamage, 0, 1_000_000));
       em.cinderletBaseDamageScale = round4(sanitizeFinite(effect.baseDamageScale, CINDERLET_CFG.baseDamageScale, 0, 100));
@@ -8801,14 +8803,39 @@ function spawnClusterCinderlets(state: SimState, originX: number, originY: numbe
 function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks: ExpansionDamageCallbacks): void {
   const cinderlets = state.cinderlets;
   if (!Array.isArray(cinderlets) || cinderlets.length === 0) return;
+  const defaultArmingTicks = Math.max(0, Math.round((CINDERLET_CFG.armingSec ?? 0.25) * TICK_RATE));
+  const armingTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(state.expansionMods?.cinderletArmingTicks ?? defaultArmingTicks, defaultArmingTicks, 0, 60 * TICK_RATE)),
+  );
+  const ashers = state.ashers;
   let anyKilled = false; let write = 0;
   cinderletOverlapIdsScratch.length = 0;
   cinderletOverlapCountsScratch.length = 0;
   try {
     for (let i = 0; i < cinderlets.length; i += 1) {
       const mine = cinderlets[i]!;
-      if (mine.createdAtTick !== state.tick) mine.fuseTicksLeft = Math.max(0, Math.trunc(mine.fuseTicksLeft) - 1);
-      if (mine.fuseTicksLeft <= 0) {
+      const ticked = mine.createdAtTick !== state.tick;
+      if (ticked) mine.fuseTicksLeft = Math.max(0, Math.trunc(mine.fuseTicksLeft) - 1);
+      let triggeredByProx = false;
+      if (mine.fuseTicksLeft > 0 && ticked) {
+        const maxFuse = Number.isFinite(mine.maxFuseTicks) && mine.maxFuseTicks > 0 ? Math.trunc(mine.maxFuseTicks) : mine.fuseTicksLeft;
+        const elapsed = maxFuse - mine.fuseTicksLeft;
+        if (elapsed >= armingTicks) {
+          for (let j = 0; j < ashers.length; j += 1) {
+            const a = ashers[j]!;
+            if (!isAsherEngageable(a, state.tick)) continue;
+            const dx = a.x - mine.x;
+            const dy = a.y - mine.y;
+            const reach = mine.blastRadiusPx + a.radius;
+            if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+              triggeredByProx = true;
+              break;
+            }
+          }
+        }
+      }
+      if (mine.fuseTicksLeft <= 0 || triggeredByProx) {
         const eventsStart = events.length;
         const res = applyCircularExpansionBlast(
           state, mine.x, mine.y, mine.blastRadiusPx, mine.damage, mine.armorShred, 0, 'cinderlet_blast', events, callbacks,

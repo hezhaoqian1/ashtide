@@ -863,7 +863,7 @@ export interface ExpansionCardModifiers {
   terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
   hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
   cinderletCooldownTicks?: number; cinderletScatterRadiusRoadUnits?: number; cinderletBlastRadiusRoadUnits?: number;
-  cinderletFuseTicks?: number; cinderletFlatDamage?: number; cinderletBaseDamageScale?: number;
+  cinderletArmingTicks?: number; cinderletFuseTicks?: number; cinderletFlatDamage?: number; cinderletBaseDamageScale?: number;
   cinderletDamageCap?: number; cinderletArmorShred?: number; cinderletMaxCritMultCap?: number;
   cinderletMaxGlobal?: number;
   hasTrenchBaffle?: boolean; trenchMeleeDamageMult?: number; trenchRangedDamageMult?: number;

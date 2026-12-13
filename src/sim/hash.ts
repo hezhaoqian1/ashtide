@@ -1057,7 +1057,7 @@ export function hashSimState(state: SimState): string {
     if (em.terminalGuaranteedCrit !== undefined) h = hashBool(hashInt32(h, 0x3a08), em.terminalGuaranteedCrit);
     h = hashOptInt(h, 0x3a09, em.terminalKillPierceRefund); h = hashOptInt(h, 0x3a0a, em.terminalMaxRefundsPerProj);
     h = hashTaggedBool(h, 0x3a0b, em.hasClusterCinderlets === true); h = hashOptInt(h, 0x3a0c, em.cinderletCount); h = hashOptInt(h, 0x3a0d, em.cinderletCooldownResetTicks); h = hashTaggedInt(h, 0x3a0e, em.cinderletCooldownTicks ?? 0);
-    h = hashOptFloat(h, 0x3a0f, em.cinderletScatterRadiusRoadUnits); h = hashOptFloat(h, 0x3a10, em.cinderletBlastRadiusRoadUnits); h = hashOptInt(h, 0x3a11, em.cinderletFuseTicks);
+    h = hashOptFloat(h, 0x3a0f, em.cinderletScatterRadiusRoadUnits); h = hashOptFloat(h, 0x3a10, em.cinderletBlastRadiusRoadUnits); h = hashOptInt(h, 0x3a11, em.cinderletFuseTicks); h = hashOptInt(h, 0x3a33, em.cinderletArmingTicks);
     h = hashOptFloat(h, 0x3a12, em.cinderletFlatDamage); h = hashOptFloat(h, 0x3a13, em.cinderletBaseDamageScale); h = hashOptFloat(h, 0x3a14, em.cinderletDamageCap);
     h = hashOptFloat(h, 0x3a15, em.cinderletArmorShred); h = hashOptFloat(h, 0x3a16, em.cinderletMaxCritMultCap); h = hashOptInt(h, 0x3a17, em.cinderletMaxGlobal);
     h = hashTaggedBool(h, 0x3a18, em.hasTrenchBaffle === true); h = hashOptFloat(h, 0x3a19, em.trenchMeleeDamageMult); h = hashOptFloat(h, 0x3a1a, em.trenchRangedDamageMult);
