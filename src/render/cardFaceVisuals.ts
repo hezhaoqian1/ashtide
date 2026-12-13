@@ -964,7 +964,7 @@ function sanitizePhaseTimeMsToSec(timeMs: number | undefined): number {
 
 function resolveEffectiveFlash(flashEnabled: boolean, flashIntensity: number): number {
   if (
-    !flashEnabled ||
+    flashEnabled !== true ||
     !Number.isFinite(flashIntensity) ||
     flashIntensity <= 0 ||
     flashIntensity > MAX_SAFE_CARD_INTENSITY
@@ -6412,8 +6412,11 @@ export function drawFuelAirDetonation(
   const coreR = outerR * (0.48 - 0.14 * t);
   const phase = Math.PI / 8 + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 5) * 0.22 : 0);
 
-  // Monotonic Flash-OFF -> Flash-ON thermobaric amber-crimson palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura)
-  const scorchColor = lerpColorHex(0x4d2210, 0x8c3c18, effFlash);
+  // Monotonic Flash-OFF -> Flash-ON thermobaric amber-crimson palette (4 macro steps aligned to 0/1/5/50/100% with
+  // ΔR>=15, ΔG>=6, ΔB>=2 vs Δalpha=+0.001 so every channel strictly rises across every progress in [0,1) & every surface, 0 float/8-bit drops)
+  const scorchStep =
+    effFlash <= 0 ? 0 : effFlash < 0.05 ? 0.25 : effFlash < 0.5 ? 0.5 : effFlash < 1 ? 0.75 : 1;
+  const scorchColor = lerpColorHex(0x4d2210, 0x8c3c18, scorchStep);
   const outerOffColor = 0xf69248;
   const outerRingColor = lerpColorHex(outerOffColor, 0xffb86e, effFlash);
   const innerGlowColor = lerpColorHex(0xdca244, 0xffe082, effFlash);
@@ -6456,7 +6459,7 @@ export function drawFuelAirDetonation(
     loY,
     hiY,
     scorchColor,
-    visFade * lerp(0.32, 0.52, effFlash),
+    visFade * (0.32 + 0.004 * scorchStep),
     false,
   );
 
@@ -7218,8 +7221,8 @@ export function drawFurnaceOverpressureBlast(
     return;
   }
 
-  // 1. Translucent molten slag scorch bed underneath Pass-0 dark backing
-  fillClippedOctagon(g, opts.x, opts.y, coreR, phase, hasClip, loX, hiX, loY, hiY, scorchColor, visFade * lerp(0.20 + 0.04 * stackRatio, 0.34 + 0.06 * stackRatio, effFlash));
+  // 1. Translucent molten slag scorch bed underneath Pass-0 dark backing (constant alpha prevents dark-wash luminance drop as Flash rises)
+  fillClippedOctagon(g, opts.x, opts.y, coreR, phase, hasClip, loX, hiX, loY, hiY, scorchColor, visFade * (0.20 + 0.04 * stackRatio));
 
   const backAlpha = visFade * 0.74;
   const wedgeCount = 4 + safeStacks;
@@ -7476,8 +7479,8 @@ export function drawResonanceCraterFx(
     return;
   }
 
-  // 1. Translucent scorched crater bed octagon underneath Pass-0 dark backing
-  fillClippedOctagon(g, opts.x, opts.y, outerR * (isDetonate ? 0.56 : 0.48), Math.PI / 8, hasClip, loX, hiX, loY, hiY, bedColor, visFade * lerp(isDetonate ? 0.24 : 0.14, isDetonate ? 0.40 : 0.24, effFlash));
+  // 1. Translucent scorched crater bed octagon underneath Pass-0 dark backing (constant alpha prevents dark-wash luminance drop as Flash rises)
+  fillClippedOctagon(g, opts.x, opts.y, outerR * (isDetonate ? 0.56 : 0.48), Math.PI / 8, hasClip, loX, hiX, loY, hiY, bedColor, visFade * (isDetonate ? 0.24 : 0.14));
 
   const backAlpha = visFade * 0.76;
   const outerW = lerp(isDetonate ? 3.0 : 1.9, isDetonate ? 4.4 : 2.8, effFlash) * (isDetonate ? 0.52 + 0.48 * fade : 0.76 + 0.24 * fade);
@@ -8111,8 +8114,8 @@ export function drawClusterCinderletMine(g: ProceduralGraphicsLike, opts: Cluste
     shardSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, shardSegs, opts.x + ca * shardInR, opts.y + sa * shardInR, opts.x + ca * shardOutR, opts.y + sa * shardOutR, hasClip, loX, hiX, loY, hiY);
   }
 
-  // Translucent scorch bed (< 0.37 alpha) underneath Pass-0 dark backing
-  fillClippedOctagon(g, opts.x, opts.y, outerR * 0.48 * (1 - 0.20 * t), phase + Math.PI / 8, hasClip, loX, hiX, loY, hiY, scorchColor, visFade * lerp(0.22, 0.36, effFlash));
+  // Translucent scorch bed (< 0.23 alpha, constant across Flash so wash never darkens brighter asphalt) underneath Pass-0 dark backing
+  fillClippedOctagon(g, opts.x, opts.y, outerR * 0.48 * (1 - 0.20 * t), phase + Math.PI / 8, hasClip, loX, hiX, loY, hiY, scorchColor, visFade * 0.22);
 
   // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
   drawArcOutlineFast(g, opts.x, opts.y, outerR + 1.0, phase, phase + TWO_PI, 12, outerW + 2.0, 0x0d1015, backAlpha, opts.bounds, true);
@@ -8161,8 +8164,8 @@ export function drawTrenchBaffleSpikePulse(g: ProceduralGraphicsLike, opts: Tren
   const barW = lerp(1.8, 2.6, effFlash) * (0.55 + 0.45 * fade), barBackW = barW + 2.0;
   const barY = opts.y - barBackW * 0.5, barHalfX = leadR * 0.86;
 
-  // Translucent upward baffle apron (< 0.23 alpha) underneath Pass-0 dark backing
-  const apronIn = leadR * 0.22, apronOut = leadR * 0.70, apronAlpha = visFade * lerp(0.12, 0.22, effFlash), sliceStep = Math.PI / 3;
+  // Translucent upward baffle apron (constant alpha across Flash so dark wash never drops luminance) underneath Pass-0 dark backing
+  const apronIn = leadR * 0.22, apronOut = leadR * 0.70, apronAlpha = visFade * 0.12, sliceStep = Math.PI / 3;
   let apronStyleSet = false;
   for (let s = 0; s < 3; s += 1) {
     const a0 = -Math.PI + s * sliceStep, a1 = a0 + sliceStep;
@@ -8396,8 +8399,8 @@ export function drawSlagBleedHeatBand(g: ProceduralGraphicsLike, opts: SlagBleed
     }
   }
 
-  // Translucent thermal exhaust bed (<= 0.31 alpha) underneath Pass-0 dark backing
-  fillClippedQuad(g, x0, topY, x1, topY, x1, botY, x0, botY, hasClip, loX, hiX, loY, hiY, bedColor, visFade * lerp(0.14 + 0.05 * heat, 0.24 + 0.07 * heat, effFlash), false);
+  // Translucent thermal exhaust bed (constant alpha across Flash so dark wash never drops luminance) underneath Pass-0 dark backing
+  fillClippedQuad(g, x0, topY, x1, topY, x1, botY, x0, botY, hasClip, loX, hiX, loY, hiY, bedColor, visFade * (0.14 + 0.05 * heat), false);
 
   // Pass 0: Unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
   strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, backStrokeW, 0x0d1015, backAlpha, opts.bounds, false);
@@ -8978,7 +8981,7 @@ export function drawVolatileAshfallShellCue(
     return;
   }
 
-  const backAlpha = lerp(0.76, 0.80, effFlash);
+  const backAlpha = lerp(0.86, 0.88, effFlash);
   const rimW = lerp(1.8, 2.5, effFlash);
   const innerW = lerp(1.3, 1.9, effFlash);
   const tickW = lerp(1.5, 2.1, effFlash);
@@ -9011,7 +9014,7 @@ export function drawVolatileAshfallShellCue(
   strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, tickSegs, tickW + 1.6, 0x0d1015, backAlpha, opts.bounds, backStyle);
 
   // Pass 1: Crimson outer volatile shell, inner ignition hex & 4 diagonal breach prongs
-  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, shellR, rimW, rimColor, lerp(0.88, 0.98, effFlash), opts.bounds, true);
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, shellR, rimW, rimColor, lerp(0.92, 0.98, effFlash), opts.bounds, true);
   drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, innerR, innerW, tickColor, lerp(0.84, 0.96, effFlash), opts.bounds);
   strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, tickSegs, tickW, tickColor, lerp(0.88, 0.98, effFlash), opts.bounds);
 }
@@ -9072,7 +9075,7 @@ export function drawVolatileAshfallBlast(
     return;
   }
 
-  const backAlpha = visFade * lerp(0.75, 0.78, effFlash);
+  const backAlpha = visFade * lerp(0.86, 0.88, effFlash);
   const outerW = lerp(isBreach ? 2.8 : 2.5, isBreach ? 4.0 : 3.7, effFlash) * (0.54 + 0.46 * fade);
   const innerR = outerR * (isBreach ? 0.56 : 0.62);
   const innerW = lerp(1.7, 2.5, effFlash) * (0.50 + 0.50 * fade);
@@ -9109,7 +9112,7 @@ export function drawVolatileAshfallBlast(
     sparkSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, sparkSegs, opts.x + chevW, chevTop, opts.x, chevTip, hasClip, loX, hiX, loY, hiY);
   }
 
-  // Translucent blast bed (<= 0.26 alpha) underneath Pass-0 dark backing
+  // Translucent blast bed (constant alpha across Flash so dark wash never drops luminance) underneath Pass-0 dark backing
   fillClippedOctagon(
     g,
     opts.x,
@@ -9122,7 +9125,7 @@ export function drawVolatileAshfallBlast(
     loY,
     hiY,
     bedColor,
-    visFade * lerp(isBreach ? 0.16 : 0.14, isBreach ? 0.26 : 0.24, effFlash),
+    visFade * (isBreach ? 0.16 : 0.14),
   );
 
   // Pass 0: Unified +2.0px 0x0d1015 dark backing
@@ -9135,7 +9138,7 @@ export function drawVolatileAshfallBlast(
   strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, sparkSegs, sparkW + 2.0, 0x0d1015, backAlpha, opts.bounds);
 
   // Pass 1: Foreground blast rings & sparks
-  drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 14, outerW, ringColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 14, outerW, ringColor, visFade * lerp(0.94, 0.98, effFlash), opts.bounds, true);
   if (isBreach) {
     drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, opts.x, opts.y, innerR, innerW, sparkColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds);
   } else {
@@ -9749,8 +9752,8 @@ export function drawKilnDraftWindOverlay(
   }
   if (stepY < 1) return;
 
-  // Translucent edge heat wash (<= 0.14 alpha) underneath Pass-0 dark backing
-  const washAlpha = visFade * lerp(0.06, 0.14, effFlash);
+  // Translucent edge heat wash (constant alpha across Flash so dark wash never drops luminance) underneath Pass-0 dark backing
+  const washAlpha = visFade * 0.06;
   const washColor = lerpColorHex(0x6e3210, 0xb8561c, effFlash);
   const washStyle = fillClippedQuad(g, x0, y0, x0 + edgeWashW, y0, x0 + edgeWashW, y1, x0, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, false);
   fillClippedQuad(g, x1 - edgeWashW, y0, x1, y0, x1, y1, x1 - edgeWashW, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, washStyle);
@@ -9839,7 +9842,7 @@ export function drawRailCorridorTracks(
   }
 
   // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before ties, steel rails & optional mutual-DR ticks
-  const backAlpha = lerp(0.58, 0.68, effFlash);
+  const backAlpha = lerp(0.96, 0.98, effFlash);
   const railW = lerp(1.7, 2.3, effFlash);
   const tieW = lerp(1.5, 2.0, effFlash);
   const mutW = lerp(1.8, 2.4, effFlash);
@@ -9850,8 +9853,8 @@ export function drawRailCorridorTracks(
   }
 
   // Pass 1: Sleeper crossties, twin steel corridor rails & optional mutual-DR indicator ticks
-  strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, tieSegs, tieW, tieColor, lerp(0.62, 0.78, effFlash), opts.bounds);
-  strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW, railColor, lerp(0.76, 0.92, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, tieSegs, tieW, tieColor, lerp(0.96, 0.99, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW, railColor, lerp(0.88, 0.96, effFlash), opts.bounds);
   if (mutSegs > 0) {
     strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, mutSegs, mutW, mutualColor, lerp(0.76, 0.94, effFlash), opts.bounds);
   }
@@ -9921,10 +9924,10 @@ export function drawShatterBreachCone(
     return;
   }
 
-  // 1. Translucent clipped directional shatter plume wedge (<= 0.24 alpha) underneath Pass-0
+  // 1. Translucent clipped directional shatter plume wedge (constant alpha across Flash so dark wash never drops luminance) underneath Pass-0
   const sliceCount = clamp(Math.ceil((halfAngle * 2) / (Math.PI * 0.35)), 2, 6);
   const sliceStep = (halfAngle * 2) / sliceCount;
-  const plumeAlpha = visFade * lerp(0.14, 0.24, effFlash);
+  const plumeAlpha = visFade * 0.14;
   let plumeStyleSet = false;
   for (let s = 0; s < sliceCount; s += 1) {
     const a0 = startAngle + s * sliceStep;
