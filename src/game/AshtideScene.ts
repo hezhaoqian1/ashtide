@@ -13423,13 +13423,28 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private notifyCrossPoolBrightBurstOpened(
-    origin: 'shatter' | 'collapse' | 'horde' | 'boss' | 'aegis' | 'hitflash' | 'scene_fx',
+    origin:
+      | 'shatter'
+      | 'collapse'
+      | 'horde'
+      | 'boss'
+      | 'boss_flank'
+      | 'boss_backwash'
+      | 'boss_law'
+      | 'aegis'
+      | 'hitflash'
+      | 'scene_fx',
     deferHordeBrightNotify = false,
     isDelayedSpitImpact = false,
     burstTick = this.sim.tick,
   ): void {
     const safeBurstTick = Number.isFinite(burstTick) ? Math.trunc(burstTick) : -1;
     this.sceneBrightBurstTick = safeBurstTick;
+    const isBossOrigin =
+      origin === 'boss' ||
+      origin === 'boss_flank' ||
+      origin === 'boss_backwash' ||
+      origin === 'boss_law';
     if (origin !== 'shatter') {
       this.ashlingShatterPool.notifyExternalBrightBurst(340);
     }
@@ -13439,16 +13454,20 @@ export class AshtideScene extends Phaser.Scene {
     if (origin !== 'horde' && !deferHordeBrightNotify) {
       this.hordeSpecialFx.notifyExternalBrightBurst(340);
     }
-    if (origin !== 'boss') {
+    if (origin !== 'boss' && origin !== 'boss_flank') {
       this.bossFlankCueBrightCooldownMs = raiseBrightCooldownMs(
         this.bossFlankCueBrightCooldownMs,
       );
+    }
+    if (origin !== 'boss' && origin !== 'boss_backwash') {
       this.coolantBackwashSweepBrightCooldownMs = raiseBrightCooldownMs(
         this.coolantBackwashSweepBrightCooldownMs,
       );
+    }
+    if (origin !== 'boss' && origin !== 'boss_law') {
       this.bossLawSweepBrightCooldownMs = raiseBrightCooldownMs(this.bossLawSweepBrightCooldownMs);
     }
-    if (origin === 'boss') {
+    if (isBossOrigin) {
       this.aegisDeflectedBoltBrightCooldownMs = raiseBrightCooldownMs(
         this.aegisDeflectedBoltBrightCooldownMs,
       );
@@ -21284,7 +21303,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bossFlankCueBrightCooldownMs = BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS;
       this.bossFlankCueBrightBurstTick = safeTick;
       this.bossFlankCueBrightBurstState = true;
-      this.notifyCrossPoolBrightBurstOpened('boss', false, false, safeTick);
+      this.notifyCrossPoolBrightBurstOpened('boss_flank', false, false, safeTick);
       return true;
     }
     if (!Number.isFinite(this.bossFlankCueBrightCooldownMs)) {
@@ -26657,7 +26676,7 @@ export class AshtideScene extends Phaser.Scene {
                 ) {
                   this.coolantBackwashSweepBright = true;
                   this.coolantBackwashSweepBrightCooldownMs = COOLANT_BACKWASH_SWEEP_BRIGHT_COOLDOWN_MS;
-                  this.notifyCrossPoolBrightBurstOpened('boss', false, false, ev.tick);
+                  this.notifyCrossPoolBrightBurstOpened('boss_backwash', false, false, ev.tick);
                 } else {
                   if (!Number.isFinite(this.coolantBackwashSweepBrightCooldownMs)) {
                     this.coolantBackwashSweepBrightCooldownMs = COOLANT_BACKWASH_SWEEP_BRIGHT_COOLDOWN_MS;
@@ -27728,7 +27747,7 @@ export class AshtideScene extends Phaser.Scene {
               ) {
                 this.bossLawSweepBright = true;
                 this.bossLawSweepBrightCooldownMs = BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS;
-                this.notifyCrossPoolBrightBurstOpened('boss', false, false, ev.tick);
+                this.notifyCrossPoolBrightBurstOpened('boss_law', false, false, ev.tick);
               } else {
                 if (!Number.isFinite(this.bossLawSweepBrightCooldownMs)) {
                   this.bossLawSweepBrightCooldownMs = BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS;
@@ -46786,40 +46805,42 @@ export class AshtideScene extends Phaser.Scene {
           : 0.92 + 0.04 * asherFlashIntensity;
         const shieldClip = overlayClip;
         if (isWarden) {
-          drawPrecomputedArcFast(
-            g,
-            cx,
-            shieldCy,
-            shieldRadius + 0.5,
-            arcTable,
-            5.2,
-            0x38bdf8,
-            0.22 + 0.08 * asherFlashIntensity,
-            shieldClip,
-          );
-          // [Commit #80A / R39-F3 #2] 0x0d1015@0.92 dark backing between soft outer blue mist and crisp rim for WCAG >= 3.0:1 over #bc8025/#FFFDF7
-          drawPrecomputedArcFast(
-            g,
-            cx,
-            shieldCy,
-            shieldRadius,
-            arcTable,
-            4.6,
-            BOSS_RING_BACKING_COLOR,
-            BOSS_HIGH_CONTRAST_BACKING_ALPHA,
-            shieldClip,
-          );
-          drawPrecomputedArcFast(
-            g,
-            cx,
-            shieldCy,
-            shieldRadius,
-            arcTable,
-            2.4,
-            shieldRimColor,
-            shieldRimAlpha,
-            shieldClip,
-          );
+          if (arcSurvivesClipBounds(cx, shieldCy, shieldRadius, arcTable, 2.4, shieldClip)) {
+            drawPrecomputedArcFast(
+              g,
+              cx,
+              shieldCy,
+              shieldRadius + 0.5,
+              arcTable,
+              5.2,
+              0x38bdf8,
+              0.22 + 0.08 * asherFlashIntensity,
+              shieldClip,
+            );
+            // [Commit #80A / R39-F3 #2] 0x0d1015@0.92 dark backing between soft outer blue mist and crisp rim for WCAG >= 3.0:1 over #bc8025/#FFFDF7
+            drawPrecomputedArcFast(
+              g,
+              cx,
+              shieldCy,
+              shieldRadius,
+              arcTable,
+              4.6,
+              BOSS_RING_BACKING_COLOR,
+              BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              shieldClip,
+            );
+            drawPrecomputedArcFast(
+              g,
+              cx,
+              shieldCy,
+              shieldRadius,
+              arcTable,
+              2.4,
+              shieldRimColor,
+              shieldRimAlpha,
+              shieldClip,
+            );
+          }
         } else if (arcSurvivesClipBounds(cx, shieldCy, shieldRadius, arcTable, 2.4, shieldClip)) {
           // [Commit 35BW / 275c828a #3] Gate Pass-1 4.6px 0x0d1015 dark backing on exact 2.4px foreground rim
           // survival so all 4 clip edges emit 0 unbacked 1.1px obsidian slivers and 0 orphan dark fillStyle.
