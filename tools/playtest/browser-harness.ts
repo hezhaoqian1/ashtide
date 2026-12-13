@@ -1592,21 +1592,31 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (!finished && !inEndPhase && measuredStartWallMs !== null) {
       screenshotPauseStartMs = pauseNow;
     }
-    pausedForScreenshot = {
+    const pauseInfo = {
       key,
       frame: renderedFrames,
       tick: t.tick,
       tide: t.tide,
       phase: t.phase,
     };
-    realRaf(() => {
+    pausedForScreenshot = pauseInfo;
+    // [R76-2] Cancel the stale onRealRaf scheduled by Phaser during batch execution
+    // before queueing the post-paint screenshot notification rAF, and track its handle
+    // so terminal teardown or premature resume cancels it cleanly.
+    cancelScheduledNativeRaf();
+    cancelPendingScreenshotNotifyRaf();
+    screenshotNotifyRafHandle = realRaf(() => {
+      if (pausedForScreenshot !== pauseInfo) {
+        return;
+      }
+      screenshotNotifyRafHandle = null;
       notifyHost({
         type: 'screenshot',
-        key,
-        frame: renderedFrames,
-        tick: t.tick,
-        tide: t.tide,
-        phase: t.phase,
+        key: pauseInfo.key,
+        frame: pauseInfo.frame,
+        tick: pauseInfo.tick,
+        tide: pauseInfo.tide,
+        phase: pauseInfo.phase,
       });
     });
   }
@@ -2097,6 +2107,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         // while runner captures pre-GC & post-GC end heap in screenshot-free runs.
         pausedForScreenshot = 'done';
         cancelScheduledNativeRaf();
+        cancelPendingScreenshotNotifyRaf();
         notifyHost({
           type: 'done',
           outcome,
@@ -2120,6 +2131,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       warmupPausedDone = true;
       pausedForScreenshot = 'warmup-complete';
       cancelScheduledNativeRaf();
+      cancelPendingScreenshotNotifyRaf();
       const pauseNow = realPerfNow();
       screenshotPauseStartMs = pauseNow;
       screenshotPauseWindows.push({ start: pauseNow, end: null });
@@ -2254,6 +2266,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let nextHandle = 1;
   let rafScheduled = false;
   let nativeRafHandle = 0;
+  let screenshotNotifyRafHandle = null;
+
+  function cancelPendingScreenshotNotifyRaf() {
+    if (screenshotNotifyRafHandle !== null) {
+      realCaf(screenshotNotifyRafHandle);
+      screenshotNotifyRafHandle = null;
+    }
+  }
 
   function cancelScheduledNativeRaf() {
     if (rafScheduled && nativeRafHandle !== 0) {
@@ -2567,6 +2587,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         steadyBaselinePausedDone = true;
         pausedForScreenshot = 'steady-baseline';
         cancelScheduledNativeRaf();
+        cancelPendingScreenshotNotifyRaf();
         const pauseNow = realPerfNow();
         steadyBaselinePauseStartMs = pauseNow;
         screenshotPauseWindows.push({ start: pauseNow, end: null });
@@ -2587,6 +2608,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       endPhaseHeapPausedDone = true;
       pausedForScreenshot = 'end-phase-enter';
       cancelScheduledNativeRaf();
+      cancelPendingScreenshotNotifyRaf();
       const pauseNow = realPerfNow();
       screenshotPauseWindows.push({ start: pauseNow, end: null });
       notifyHost({
@@ -2617,6 +2639,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   };
 
   window.__playtestResume = function playtestResume() {
+    cancelPendingScreenshotNotifyRaf();
     const wasFinished = finished;
     const last = lastTelemetry;
     const resumeNow = realPerfNow();
