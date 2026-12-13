@@ -23212,6 +23212,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const internals = s as unknown as {
         syncDamageNumberBossSilhouette: (renderAlpha?: number, activeBossOverride?: Asher | null) => void;
         syncDamageNumberNonBossFlippedBars: (renderAlpha?: number) => void;
+        syncDamageNumberNonBossBodyAvoidance: (renderAlpha?: number) => void;
         refreshBossCacheNow: () => void;
         resolveActiveRuleOverrideCached: () => { kind: string } | null;
         capturePreStepAsherSnapshots: () => void;
@@ -23269,9 +23270,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       ).toBe(0);
       expect(clearSilSpy.mock.calls.length, '5A: O(1) cleared Boss silhouette exclusion').toBeGreaterThanOrEqual(1);
 
-      // 5B. Hit tick on update()-verified tick BEFORE renderWorld(): isolate non-Boss flipped-bar scan (added by @tide-juice on main)
+      // 5B. Hit tick on update()-verified tick BEFORE renderWorld(): isolate non-Boss flipped-bar & soft body-avoidance scans (added by @tide-juice on main)
       //     so we measure strictly Boss cache reads: only lazy asherById rebuild (~200 reads), 0 refreshBossCacheNow calls & 0 Boss scans.
       const flippedBarSpy = vi.spyOn(internals, 'syncDamageNumberNonBossFlippedBars').mockImplementation(() => {});
+      const bodyAvoidSpy = vi.spyOn(internals, 'syncDamageNumberNonBossBodyAvoidance').mockImplementation(() => {});
       const refreshBossSpy = vi.spyOn(internals, 'refreshBossCacheNow');
       tracked.resetReads();
       s.consumeSimEvents([
@@ -23307,6 +23309,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         '5B: 0-Boss hit tick eliminates the entire 200-element Boss scan (<=210 reads for lazy asherById vs 406 pre-#81B)',
       ).toBeLessThanOrEqual(210);
       refreshBossSpy.mockRestore();
+      bodyAvoidSpy.mockRestore();
       flippedBarSpy.mockRestore();
       clearSilSpy.mockRestore();
       syncSilSpy.mockRestore();
