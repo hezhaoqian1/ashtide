@@ -4,9 +4,9 @@
  * Paired in lockstep with `phaser-slim-graphics.cjs` (also invoked live by
  * `Graphics.generateTexture()` and Canvas2D fallback mode): implements all 10 live
  * `Commands.*` opcodes (`BEGIN_PATH`, `CLOSE_PATH`, `FILL_PATH`, `STROKE_PATH`, `LINE_STYLE`,
- * `FILL_STYLE`, `FILL_RECT`, `FILL_TRIANGLE`, `LINE_TO`, `MOVE_TO`) while dropping 11 pruned
- * opcodes (`ARC`, `STROKE_TRIANGLE`, `LINE_FX_TO`, `MOVE_FX_TO`, `SAVE`, `RESTORE`,
- * `TRANSLATE`, `SCALE`, `ROTATE`, `GRADIENT_FILL_STYLE`, `GRADIENT_LINE_STYLE`).
+ * `FILL_STYLE`, `FILL_RECT`, `FILL_TRIANGLE`, `LINE_TO`, `MOVE_TO`) while dropping all 9 pruned
+ * Phaser 3.90 opcodes (`ARC`, `STROKE_TRIANGLE`, `SAVE`, `RESTORE`, `TRANSLATE`, `SCALE`,
+ * `ROTATE`, `GRADIENT_FILL_STYLE`, `GRADIENT_LINE_STYLE`).
  *
  * Wraps drawing in `try/finally { ctx.restore(); }` so any throw (including a pruned opcode
  * injected directly into `commandBuffer`) never leaks `SetTransform`'s `ctx.save()`.
