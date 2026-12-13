@@ -375,6 +375,12 @@ export const BOSS_INTERRUPT_STAGGER_THROTTLE_MS = 200;
 export const BOSS_TETHER_BREAK_THROTTLE_MS = 150;
 export const COOLANT_BACKWASH_SNAP_THROTTLE_MS = 220;
 export const BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS = 200;
+export const VOLATILE_ASHFALL_BLAST_THROTTLE_MS = 120;
+export const THERMAL_SHIELD_CAPACITOR_THROTTLE_MS = 180;
+export const GRAVITY_BARRICADE_BLAST_THROTTLE_MS = 130;
+export const KILN_DRAFT_WIND_THROTTLE_MS = 260;
+export const SHATTER_BREACH_CONE_THROTTLE_MS = 100;
+export const FILAMENT_SPAWN_THROTTLE_MS = 85;
 export const CARD_DEAL_THROTTLE_MS = 120;
 export const CARD_HOVER_THROTTLE_MS = 45;
 export const ARMORY_ACTION_THROTTLE_MS = 55;
@@ -1417,13 +1423,22 @@ export class ProceduralSoundEngine {
     this.setSettings({ masterVolume: volume });
   }
 
+  isAudioUnlocked(): boolean {
+    return (
+      this.isUnlocked &&
+      !this.disposed &&
+      this.ctx !== null &&
+      this.ctx.state === 'running'
+    );
+  }
+
   getTelemetry(): AudioTelemetrySnapshot {
     if (this.ctx !== null) {
       const nowSec = this.getSafeCurrentTime();
       this.syncAudioClock(nowSec);
       this.pruneExpiredVoices(nowSec);
     }
-    const unlocked = this.isUnlocked && !this.disposed && this.ctx !== null && this.ctx.state === 'running';
+    const unlocked = this.isAudioUnlocked();
     return {
       unlocked,
       activeVoices: this.activeVoiceHandles.length,
@@ -1810,6 +1825,26 @@ export class ProceduralSoundEngine {
     let maxSlagContagionTargets = 0;
     let maxSlagContagionChainDepth = 0;
     let slagContagionX = Number.NaN;
+    let hasVolatileAshfallBlast = false;
+    let maxVolatileAshfallRadius = 0;
+    let maxVolatileAshfallTurretRadius = 0;
+    let volatileAshfallHitTurret = false;
+    let volatileAshfallX = Number.NaN;
+    let volatileAshfallTurretX = Number.NaN;
+    let hasThermalShieldCapacitor = false;
+    let thermalShieldCancelledOverheat = false;
+    let maxThermalShieldBarrier = 0;
+    let hasGravityBarricadeBlast = false;
+    let maxGravityBarricadeRadius = 0;
+    let gravityBarricadeX = Number.NaN;
+    let hasKilnDraftWind = false;
+    let maxKilnDraftDurationTicks = 0;
+    let hasShatterBreachCone = false;
+    let maxShatterBreachHitCount = 0;
+    let shatterBreachX = Number.NaN;
+    let hasFilamentSpawn = false;
+    let filamentSpawnXSum = 0;
+    let filamentSpawnXCount = 0;
     let piercedHitCount = 0;
     let piercedHitXSum = 0;
     let piercedHitXCount = 0;
@@ -2424,6 +2459,120 @@ export class ProceduralSoundEngine {
             hasSlagContagion = true;
             break;
           }
+          case 'volatile_ashfall_blast': {
+            const prevMax = maxVolatileAshfallRadius;
+            const prevTurretMax = maxVolatileAshfallTurretRadius;
+            const nextHitTurret = event.hitTurret === true;
+            if (nextHitTurret) {
+              if (
+                shouldPromoteCoalescedX(
+                  volatileAshfallHitTurret,
+                  prevTurretMax,
+                  event.radiusPx,
+                  volatileAshfallTurretX,
+                  event.x,
+                )
+              ) {
+                volatileAshfallTurretX = event.x;
+              }
+              maxVolatileAshfallTurretRadius = coalesceMaxFinite(
+                volatileAshfallHitTurret,
+                prevTurretMax,
+                event.radiusPx,
+              );
+              volatileAshfallHitTurret = true;
+            }
+            if (
+              shouldPromoteCoalescedX(
+                hasVolatileAshfallBlast,
+                prevMax,
+                event.radiusPx,
+                volatileAshfallX,
+                event.x,
+              )
+            ) {
+              volatileAshfallX = event.x;
+            }
+            maxVolatileAshfallRadius = coalesceMaxFinite(
+              hasVolatileAshfallBlast,
+              prevMax,
+              event.radiusPx,
+            );
+            hasVolatileAshfallBlast = true;
+            break;
+          }
+          case 'thermal_shield_capacitor':
+            if (event.cancelledOverheat === true) {
+              thermalShieldCancelledOverheat = true;
+            }
+            maxThermalShieldBarrier = coalesceMaxFinite(
+              hasThermalShieldCapacitor,
+              maxThermalShieldBarrier,
+              event.barrierConsumed,
+            );
+            hasThermalShieldCapacitor = true;
+            break;
+          case 'gravity_barricade_blast': {
+            const prevMax = maxGravityBarricadeRadius;
+            if (
+              shouldPromoteCoalescedX(
+                hasGravityBarricadeBlast,
+                prevMax,
+                event.radiusPx,
+                gravityBarricadeX,
+                event.x,
+              )
+            ) {
+              gravityBarricadeX = event.x;
+            }
+            maxGravityBarricadeRadius = coalesceMaxFinite(
+              hasGravityBarricadeBlast,
+              prevMax,
+              event.radiusPx,
+            );
+            hasGravityBarricadeBlast = true;
+            break;
+          }
+          case 'kiln_draft_wind':
+            if (event.active === true) {
+              maxKilnDraftDurationTicks = coalesceMaxFinite(
+                hasKilnDraftWind,
+                maxKilnDraftDurationTicks,
+                event.durationTicks,
+              );
+              hasKilnDraftWind = true;
+            }
+            break;
+          case 'shatter_breach_cone': {
+            const prevMax = maxShatterBreachHitCount;
+            if (
+              shouldPromoteCoalescedX(
+                hasShatterBreachCone,
+                prevMax,
+                event.hitCount,
+                shatterBreachX,
+                event.x,
+              )
+            ) {
+              shatterBreachX = event.x;
+            }
+            maxShatterBreachHitCount = coalesceMaxFinite(
+              hasShatterBreachCone,
+              prevMax,
+              event.hitCount,
+            );
+            hasShatterBreachCone = true;
+            break;
+          }
+          case 'filament_spawn': {
+            hasFilamentSpawn = true;
+            const midX = (event.x1 + event.x2) * 0.5;
+            if (Number.isFinite(midX)) {
+              filamentSpawnXSum += midX;
+              filamentSpawnXCount += 1;
+            }
+            break;
+          }
           case 'upgrade_offered':
           case 'run_end':
             break;
@@ -2516,6 +2665,33 @@ export class ProceduralSoundEngine {
         this.nextVoicePan = 0;
         this.playShieldDischarge(maxShieldSpent);
       }
+      if (hasThermalShieldCapacitor) {
+        this.nextVoicePan = 0;
+        this.playThermalShieldCapacitor(
+          thermalShieldCancelledOverheat,
+          maxThermalShieldBarrier,
+        );
+      }
+      if (hasVolatileAshfallBlast) {
+        const chosenX =
+          volatileAshfallHitTurret && Number.isFinite(volatileAshfallTurretX)
+            ? volatileAshfallTurretX
+            : volatileAshfallX;
+        const chosenRadius =
+          volatileAshfallHitTurret && Number.isFinite(maxVolatileAshfallTurretRadius)
+            ? maxVolatileAshfallTurretRadius
+            : maxVolatileAshfallRadius;
+        this.setNextVoicePanFromX(chosenX);
+        this.playVolatileAshfallBlast(chosenRadius, volatileAshfallHitTurret);
+      }
+      if (hasGravityBarricadeBlast) {
+        this.setNextVoicePanFromX(gravityBarricadeX);
+        this.playGravityBarricadeBlast(maxGravityBarricadeRadius);
+      }
+      if (hasShatterBreachCone) {
+        this.setNextVoicePanFromX(shatterBreachX);
+        this.playShatterBreachCone(maxShatterBreachHitCount);
+      }
       if (hasDeployableSpawn) {
         this.setNextVoicePanFromX(deployableSpawnX);
         this.playDeployableSpawn(deployableSpawnKind);
@@ -2576,6 +2752,16 @@ export class ProceduralSoundEngine {
           painShackleXCount > 0 ? painShackleXSum / painShackleXCount : Number.NaN,
         );
         this.playPainShackleLink();
+      }
+      if (hasKilnDraftWind) {
+        this.nextVoicePan = 0;
+        this.playKilnDraftWind(maxKilnDraftDurationTicks);
+      }
+      if (hasFilamentSpawn) {
+        this.setNextVoicePanFromX(
+          filamentSpawnXCount > 0 ? filamentSpawnXSum / filamentSpawnXCount : Number.NaN,
+        );
+        this.playFilamentSpawn();
       }
       if (hasGuardrailBounce) {
         if (guardrailSide === 'left') {
@@ -8041,6 +8227,555 @@ export class ProceduralSoundEngine {
       1550 * pitch,
       2.4,
       0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  playVolatileAshfallBlast(radiusPx?: number, hitTurret?: boolean): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:volatile_ashfall_blast',
+      VOLATILE_ASHFALL_BLAST_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedRadius = clampFiniteRange(radiusPx, 40, 220, 110);
+    const radiusNorm = (clampedRadius - 40) / 180;
+    const isTurretHit = hitTurret === true;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.84 + radiusNorm * 0.18;
+    const durScale = 0.88 + radiusNorm * 0.24;
+
+    // Deep volcanic ash-blast sub-bass rumble drop at t=0 (sine 118..96 -> 32..28 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      (118 - radiusNorm * 22) * pitch,
+      (32 - radiusNorm * 4) * pitch,
+      0.24 * durScale,
+      0.002,
+      0.21 * gainScale,
+      0,
+    );
+    // Heavy scorched ash-fall mid-low blast body (+6ms lowpass sawtooth)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (186 - radiusNorm * 20) * pitch,
+      (54 - radiusNorm * 6) * pitch,
+      0.185 * durScale,
+      0.002,
+      0.115 * gainScale,
+      0.006,
+    );
+    this.setScratchToneFilter(
+      1,
+      'lowpass',
+      (680 + radiusNorm * 220) * pitch,
+      145 * pitch,
+      1.7,
+    );
+    if (isTurretHit) {
+      // High-contrast turret hazard impact warning burst (+10ms square bandpass)
+      this.setScratchTone(
+        2,
+        'square',
+        980 * pitch,
+        540 * pitch,
+        0.145 * durScale,
+        0.001,
+        0.125 * gainScale,
+        0.01,
+      );
+      this.setScratchToneFilter(2, 'bandpass', 1480 * pitch, 760 * pitch, 4.2);
+      // Secondary metallic turret warning alert chime (+45ms triangle bandpass)
+      this.setScratchTone(
+        3,
+        'triangle',
+        1560 * pitch,
+        1120 * pitch,
+        0.11 * durScale,
+        0.001,
+        0.085 * gainScale,
+        0.045,
+      );
+      this.setScratchToneFilter(3, 'bandpass', 1920 * pitch, 1240 * pitch, 4.6);
+    }
+    // Deep billowing ash-cloud detonation roar at t=0 (pink lowpass)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.265 * durScale,
+      0.003,
+      (isTurretHit ? 0.145 : 0.135) * gainScale,
+      'lowpass',
+      (860 + radiusNorm * 220) * pitch,
+      135 * pitch,
+      1.2,
+      0,
+    );
+    // Scorched hot-ash sizzle hiss tail (+28ms white bandpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.22 * durScale,
+      0.006,
+      (isTurretHit ? 0.12 : 0.115) * gainScale,
+      'bandpass',
+      (4200 + radiusNorm * 550) * pitch,
+      1550 * pitch,
+      2.8,
+      0.028,
+    );
+
+    return this.renderVoice(
+      isTurretHit ? this.tonesViews[4] : this.tonesViews[2],
+      this.noisesViews[2],
+      slot,
+    );
+  }
+
+  playThermalShieldCapacitor(cancelledOverheat?: boolean, barrierConsumed?: number): boolean {
+    this.nextVoicePan = 0;
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:thermal_shield_capacitor',
+      THERMAL_SHIELD_CAPACITOR_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedBarrier = clampFiniteRange(barrierConsumed, 0, 120, 30);
+    const barrierNorm = clampedBarrier / 120;
+    const isCancelled = cancelledOverheat === true;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.85 + barrierNorm * 0.16;
+    const durScale = 0.9 + barrierNorm * 0.2;
+
+    // Electromagnetic capacitor bleed discharge snap at t=0 (sawtooth bandpass)
+    this.setScratchTone(
+      0,
+      'sawtooth',
+      (1680 + barrierNorm * 240) * pitch,
+      (540 + barrierNorm * 80) * pitch,
+      0.068 * durScale,
+      0.001,
+      0.12 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      0,
+      'bandpass',
+      (2200 + barrierNorm * 320) * pitch,
+      820 * pitch,
+      3.6,
+    );
+    // Shield-to-cooling crisp ascending resonance root (+16ms triangle bandpass)
+    this.setScratchTone(
+      1,
+      'triangle',
+      (523 + barrierNorm * 65) * pitch,
+      (isCancelled ? 1175 : 880) * pitch,
+      0.185 * durScale,
+      0.002,
+      0.145 * gainScale,
+      0.016,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      920 * pitch,
+      (isCancelled ? 2350 : 1680) * pitch,
+      3.0,
+    );
+    // Ascending harmonic cooling fifth shimmer (+48ms sine)
+    this.setScratchTone(
+      2,
+      'sine',
+      (isCancelled ? 1175 : 880) * pitch,
+      (isCancelled ? 1976 : 1318) * pitch,
+      0.21 * durScale,
+      0.003,
+      (isCancelled ? 0.13 : 0.1) * gainScale,
+      0.048,
+    );
+    if (isCancelled) {
+      // Bright radiant upper relief harmonic bloom on cancelled overheat (+82ms sine highpass)
+      this.setScratchTone(
+        3,
+        'sine',
+        1976 * pitch,
+        2637 * pitch,
+        0.22 * durScale,
+        0.004,
+        0.105 * gainScale,
+        0.082,
+      );
+      this.setScratchToneFilter(3, 'highpass', 1500 * pitch, undefined, 1.8);
+    }
+    // Pressurized capacitor bleed and thermal cooling hiss (+4ms white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.175 * durScale,
+      0.002,
+      0.115 * gainScale,
+      'bandpass',
+      (isCancelled ? 5200 : 4100) * pitch,
+      (isCancelled ? 2100 : 1450) * pitch,
+      2.8,
+      0.004,
+    );
+
+    return this.renderVoice(
+      isCancelled ? this.tonesViews[4] : this.tonesViews[3],
+      this.noisesViews[1],
+      slot,
+    );
+  }
+
+  playGravityBarricadeBlast(radiusPx?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:gravity_barricade_blast',
+      GRAVITY_BARRICADE_BLAST_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedRadius = clampFiniteRange(radiusPx, 50, 240, 120);
+    const radiusNorm = (clampedRadius - 50) / 190;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.84 + radiusNorm * 0.18;
+    const durScale = 0.9 + radiusNorm * 0.22;
+
+    // Magnetic gravity-well inward suction riser at t=0 (sine 54 -> 164..190 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      54 * pitch,
+      (164 + radiusNorm * 26) * pitch,
+      0.064,
+      0.008,
+      0.145 * gainScale,
+      0,
+    );
+    // Outward gravity-collapse sub-bass blast drop (+58ms sine 176..158 -> 31 Hz)
+    this.setScratchTone(
+      1,
+      'sine',
+      (176 - radiusNorm * 18) * pitch,
+      31 * pitch,
+      0.23 * durScale,
+      0.002,
+      0.22 * gainScale,
+      0.058,
+    );
+    // Metallic barricade resonant rail hum (+48ms triangle high-Q bandpass)
+    this.setScratchTone(
+      2,
+      'triangle',
+      (460 + radiusNorm * 70) * pitch,
+      (285 + radiusNorm * 35) * pitch,
+      0.24 * durScale,
+      0.003,
+      0.11 * gainScale,
+      0.048,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      (720 + radiusNorm * 140) * pitch,
+      340 * pitch,
+      4.8,
+    );
+    // High magnetic-coil metallic tension overtone (+60ms square high-Q bandpass)
+    this.setScratchTone(
+      3,
+      'square',
+      (1140 + radiusNorm * 160) * pitch,
+      620 * pitch,
+      0.125 * durScale,
+      0.002,
+      0.068 * gainScale,
+      0.06,
+    );
+    this.setScratchToneFilter(3, 'bandpass', 1380 * pitch, 680 * pitch, 5.4);
+    // Inward magnetic suction whoosh at t=0 (rising pink bandpass 240 -> 1180 Hz)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.066,
+      0.008,
+      0.095 * gainScale,
+      'bandpass',
+      240 * pitch,
+      1180 * pitch,
+      2.4,
+      0,
+    );
+    // Outward barricade blast pressure tail (+58ms pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.22 * durScale,
+      0.002,
+      0.135 * gainScale,
+      'lowpass',
+      (1050 + radiusNorm * 220) * pitch,
+      155 * pitch,
+      1.4,
+      0.058,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playKilnDraftWind(durationTicks?: number): boolean {
+    this.nextVoicePan = 0;
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:kiln_draft_wind',
+      KILN_DRAFT_WIND_THROTTLE_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedTicks = clampFiniteRange(durationTicks, 30, 360, 180);
+    const durNorm = (clampedTicks - 30) / 330;
+    const pitch = this.nextPitchFactor();
+    const durScale = 0.85 + durNorm * 0.32;
+    const gainScale = 0.86 + durNorm * 0.14;
+
+    // Warm kiln-chamber ascending resonant core at t=0 (sine lowpass)
+    this.setScratchTone(
+      0,
+      'sine',
+      168 * pitch,
+      (246 + durNorm * 38) * pitch,
+      0.36 * durScale,
+      0.032,
+      0.125 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(0, 'lowpass', 360 * pitch, 580 * pitch, 1.8);
+    // Hollow kiln-flue warm fifth cavity resonance (+24ms triangle bandpass)
+    this.setScratchTone(
+      1,
+      'triangle',
+      252 * pitch,
+      (370 + durNorm * 54) * pitch,
+      0.33 * durScale,
+      0.028,
+      0.088 * gainScale,
+      0.024,
+    );
+    this.setScratchToneFilter(1, 'bandpass', 420 * pitch, 680 * pitch, 3.2);
+    // Rising thermal updraft filtered wind rush at t=0 (arching pink bandpass)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.42 * durScale,
+      0.035,
+      0.175 * gainScale,
+      'bandpass',
+      320 * pitch,
+      760 * pitch,
+      2.6,
+      0,
+      0.04,
+      (1240 + durNorm * 280) * pitch,
+      0.48,
+    );
+    // Hot flue draft upper air shimmer (+28ms arching white bandpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.34 * durScale,
+      0.026,
+      0.085 * gainScale,
+      'bandpass',
+      1480 * pitch,
+      2650 * pitch,
+      3.4,
+      0.028,
+      0,
+      3150 * pitch,
+      0.52,
+    );
+
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[2], slot);
+  }
+
+  playShatterBreachCone(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:shatter_breach_cone',
+      SHATTER_BREACH_CONE_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 1, 10, 1);
+    const hitNorm = (clampedHits - 1) / 9;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.84 + hitNorm * 0.18;
+    const durScale = 0.9 + hitNorm * 0.18;
+    const sharpScale = 1.0 + hitNorm * 0.22;
+
+    // Crisp crystalline shield-breach fracture snap at t=0 (triangle high-Q bandpass)
+    this.setScratchTone(
+      0,
+      'triangle',
+      2480 * sharpScale * pitch,
+      1120 * sharpScale * pitch,
+      0.062 * durScale,
+      0.001,
+      0.145 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      0,
+      'bandpass',
+      2950 * sharpScale * pitch,
+      1380 * pitch,
+      4.6 + hitNorm * 1.2,
+    );
+    // Directional piercing cone breach punch at t=0 (sawtooth bandpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (680 + hitNorm * 140) * pitch,
+      (195 + hitNorm * 30) * pitch,
+      0.115 * durScale,
+      0.001,
+      0.115 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (1420 + hitNorm * 320) * pitch,
+      420 * pitch,
+      2.6,
+    );
+    // Crystalline shard splinter ring (+20ms sine high-Q bandpass)
+    this.setScratchTone(
+      2,
+      'sine',
+      3240 * sharpScale * pitch,
+      1960 * sharpScale * pitch,
+      0.135 * durScale,
+      0.001,
+      (0.095 + hitNorm * 0.03) * gainScale,
+      0.02,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      3520 * sharpScale * pitch,
+      2100 * pitch,
+      5.2,
+    );
+    // Directional fan wind-rip and shard debris sweep (+4ms white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.175 * durScale,
+      0.002,
+      0.145 * gainScale,
+      'bandpass',
+      (5400 + hitNorm * 900) * pitch,
+      (1650 + hitNorm * 250) * pitch,
+      2.6 + hitNorm * 0.8,
+      0.004,
+    );
+    // Secondary flying crystalline shrapnel hiss tail (+32ms white highpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.145 * durScale,
+      0.002,
+      (0.085 + hitNorm * 0.025) * gainScale,
+      'highpass',
+      (4600 + hitNorm * 700) * pitch,
+      2300 * pitch,
+      2.2,
+      0.032,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playFilamentSpawn(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:filament_spawn',
+      FILAMENT_SPAWN_THROTTLE_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Taut incandescent wire arc-pull rising tension at t=0 (sawtooth high-Q bandpass)
+    this.setScratchTone(0, 'sawtooth', 1180 * pitch, 2240 * pitch, 0.125, 0.002, 0.105, 0);
+    this.setScratchToneFilter(0, 'bandpass', 1480 * pitch, 2780 * pitch, 6.2);
+    // High-Q metallic electric filament twang ring (+16ms triangle bandpass)
+    this.setScratchTone(1, 'triangle', 2760 * pitch, 2080 * pitch, 0.145, 0.001, 0.092, 0.016);
+    this.setScratchToneFilter(1, 'bandpass', 3120 * pitch, 2240 * pitch, 6.8);
+    // Incandescent filament core electric sing overtone (+30ms sine)
+    this.setScratchTone(2, 'sine', 1840 * pitch, 2420 * pitch, 0.12, 0.002, 0.072, 0.03);
+    // Fine electric arc micro-sparks burst (+2ms white highpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.095,
+      0.001,
+      0.095,
+      'highpass',
+      5400 * pitch,
+      3200 * pitch,
+      3.2,
+      0.002,
     );
 
     return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);

@@ -4,6 +4,7 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BLADE_MAX_FLANK_ARC,
   BOSS_ENGAGE_Y,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   clampThrottleTier,
   computeFlareSkitterPounceSpeedMult,
   DEFAULT_AIM_ANGLE,
@@ -11,6 +12,7 @@ import {
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   getThrottleTierSpec,
+  isBossLungeSurging,
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
   MIN_MOVING_ASHER_SPEED,
@@ -6912,6 +6914,9 @@ function computeAsherSnareSpeedMult(asher: Asher): number {
     const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawFilMult) * 0.5 : rawFilMult;
     mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
   }
+  if (isBossLungeSurging(asher)) {
+    return Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, mult);
+  }
   return mult;
 }
 
@@ -7078,13 +7083,20 @@ export function stepDeployablesExpansion(
   const em = state.expansionMods;
   // #57 震雷地桩: plant shootable stake every 3.50s ONLY while actively firing (fired within last 2.0s)
   if (em !== undefined && em.hasSlagMineStake === true) {
-    const activeSpan = Math.max(1, Math.trunc(em.slagMineActiveFireSpanTicks ?? Math.round(SLAG_MINE_CFG.activeFireSpanSec * TICK_RATE)));
-    const lastFire = Math.trunc(em.slagMineLastFireTick ?? -1);
-    if (lastFire >= 0 && state.tick - lastFire <= activeSpan) {
-      const nextCd = Math.max(0, Math.trunc(em.slagMineSpawnCooldownTicks ?? 0) - 1);
+    const defaultActiveSpan = Math.max(1, Math.round(SLAG_MINE_CFG.activeFireSpanSec * TICK_RATE));
+    const activeSpan = sanitizeInt(em.slagMineActiveFireSpanTicks ?? defaultActiveSpan, defaultActiveSpan, 1, 36_000);
+    const rawLastFire = em.slagMineLastFireTick;
+    const hasValidLastFire = typeof rawLastFire === 'number' && Number.isFinite(rawLastFire);
+    const lastFire = hasValidLastFire ? Math.trunc(rawLastFire) : -1;
+    if (hasValidLastFire && lastFire >= 0 && lastFire <= state.tick && state.tick - lastFire <= activeSpan) {
+      const defaultSpawnInterval = Math.max(1, Math.round(SLAG_MINE_CFG.spawnIntervalSec * TICK_RATE));
+      const safeInterval = sanitizeInt(em.slagMineSpawnIntervalTicks ?? defaultSpawnInterval, defaultSpawnInterval, 1, 36_000);
+      const rawCd = em.slagMineSpawnCooldownTicks;
+      const curCd = rawCd === undefined ? 0 : sanitizeInt(rawCd, safeInterval, 0, 36_000);
+      const nextCd = Math.max(0, curCd - 1);
       if (nextCd <= 0) {
         spawnSlagMineStake(state, events);
-        em.slagMineSpawnCooldownTicks = Math.max(1, Math.trunc(em.slagMineSpawnIntervalTicks ?? Math.round(SLAG_MINE_CFG.spawnIntervalSec * TICK_RATE)));
+        em.slagMineSpawnCooldownTicks = safeInterval;
       } else em.slagMineSpawnCooldownTicks = nextCd;
     }
   }
@@ -7993,18 +8005,22 @@ function handleVacuumSlipstreamHit(state: SimState, proj: Projectile, asherId: n
   if (em?.hasVacuumSlipstream !== true || proj.vacuumLaneSpawned === true) return;
   const ids = proj.vacuumHitIds ?? (proj.vacuumHitIds = []);
   if (hasId(ids, asherId)) return;
-  if (ids.length === 0) { proj.vacuumFirstHitX = hitX; proj.vacuumFirstHitY = hitY; }
+  const w = state.world; const minY = TOP_ENGAGE_Y; const maxY = Math.max(minY + 12, w.defenseLineY - 12);
+  const safeHitX = sanitizeFinite(hitX, state.turret.x, w.roadLeft, w.roadRight);
+  const safeHitY = sanitizeFinite(hitY, minY, minY, maxY);
+  if (ids.length === 0) { proj.vacuumFirstHitX = safeHitX; proj.vacuumFirstHitY = safeHitY; }
   ids.push(asherId);
-  const minDistinct = Math.max(1, Math.trunc(em.vacuumMinDistinctHits ?? VACUUM_CFG.minDistinctHits));
+  const minDistinct = sanitizeInt(em.vacuumMinDistinctHits ?? VACUUM_CFG.minDistinctHits, VACUUM_CFG.minDistinctHits, 1, 100);
   if (ids.length < minDistinct && !isBoss) return;
   proj.vacuumLaneSpawned = true;
-  const w = state.world; const minY = TOP_ENGAGE_Y; const maxY = Math.max(minY + 12, w.defenseLineY - 12);
-  let x0 = clamp(proj.vacuumFirstHitX ?? hitX, w.roadLeft, w.roadRight); let y0 = clamp(proj.vacuumFirstHitY ?? hitY, minY, maxY);
-  let x1 = clamp(hitX, w.roadLeft, w.roadRight); let y1 = clamp(hitY, minY, maxY);
+  let x0 = sanitizeFinite(proj.vacuumFirstHitX ?? safeHitX, safeHitX, w.roadLeft, w.roadRight);
+  let y0 = sanitizeFinite(proj.vacuumFirstHitY ?? safeHitY, safeHitY, minY, maxY);
+  let x1 = safeHitX; let y1 = safeHitY;
   const segLen = Math.hypot(x1 - x0, y1 - y0);
   const minLaneLenPx = 180;
   if (segLen < minLaneLenPx) {
-    const spd = Math.hypot(proj.vx, proj.vy);
+    const rawSpd = Number.isFinite(proj.vx) && Number.isFinite(proj.vy) ? Math.hypot(proj.vx, proj.vy) : 0;
+    const spd = Number.isFinite(rawSpd) ? rawSpd : 0;
     const ux = segLen > 1e-4 ? (x1 - x0) / segLen : (spd > 1e-6 ? proj.vx / spd : 0);
     const uy = segLen > 1e-4 ? (y1 - y0) / segLen : (spd > 1e-6 ? proj.vy / spd : -1);
     const midX = (x0 + x1) * 0.5; const midY = (y0 + y1) * 0.5;
@@ -8013,9 +8029,10 @@ function handleVacuumSlipstreamHit(state: SimState, proj: Projectile, asherId: n
     x1 = clamp(midX + ux * halfExt, w.roadLeft, w.roadRight); y1 = clamp(midY + uy * halfExt, minY, maxY);
   }
   const lanes = getOrInitVacuumLanes(state);
-  const maxLanes = Math.max(1, Math.trunc(em.vacuumMaxActiveLanes ?? VACUUM_CFG.maxActiveLanes));
+  const maxLanes = sanitizeInt(em.vacuumMaxActiveLanes ?? VACUUM_CFG.maxActiveLanes, VACUUM_CFG.maxActiveLanes, 1, 16);
   while (lanes.length >= maxLanes) lanes.shift();
-  const durTicks = Math.max(1, Math.trunc(em.vacuumLaneDurationTicks ?? Math.round(VACUUM_CFG.laneDurationSec * TICK_RATE)));
+  const defaultDurTicks = Math.max(1, Math.round(VACUUM_CFG.laneDurationSec * TICK_RATE));
+  const durTicks = sanitizeInt(em.vacuumLaneDurationTicks ?? defaultDurTicks, defaultDurTicks, 1, 36_000);
   const laneWidthRoad = sanitizeFinite(em.vacuumLaneWidthRoadUnits ?? VACUUM_CFG.laneWidthRoadUnits, VACUUM_CFG.laneWidthRoadUnits, 1, 10_000);
   const halfWidthPx = laneWidthRoad * 0.5 * ROAD_TO_WORLD_SCALE;
   const laneId = state.nextEntityId; state.nextEntityId += 1;
@@ -8042,7 +8059,16 @@ export function computeVacuumBossDamageMult(
   const bossBonus = sanitizeFinite(em.vacuumBossInLaneDamageBonus ?? VACUUM_CFG.bossInLaneDamageBonus, VACUUM_CFG.bossInLaneDamageBonus, 0, 10);
   for (let l = 0; l < lanes.length; l += 1) {
     const lane = lanes[l]!;
-    if (lane.remainingTicks <= 0) continue;
+    if (
+      !Number.isFinite(lane.remainingTicks) ||
+      lane.remainingTicks <= 0 ||
+      !Number.isFinite(lane.x0) ||
+      !Number.isFinite(lane.y0) ||
+      !Number.isFinite(lane.x1) ||
+      !Number.isFinite(lane.y1) ||
+      !Number.isFinite(lane.halfWidthPx) ||
+      lane.halfWidthPx <= 0
+    ) continue;
     const sx = lane.x1 - lane.x0; const sy = lane.y1 - lane.y0; const segLenSq = sx * sx + sy * sy;
     const t = segLenSq > 1e-9 ? clamp(((asher.x - lane.x0) * sx + (asher.y - lane.y0) * sy) / segLenSq, 0, 1) : 0;
     const dx = lane.x0 + t * sx - asher.x; const dy = lane.y0 + t * sy - asher.y;
@@ -8068,7 +8094,16 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
     let bestDx = 0; let bestDistSq = Number.POSITIVE_INFINITY; let bestLaneId = Number.POSITIVE_INFINITY; let matched = false;
     for (let l = 0; l < lanes.length; l += 1) {
       const lane = lanes[l]!;
-      if (lane.remainingTicks <= 0) continue;
+      if (
+        !Number.isFinite(lane.remainingTicks) ||
+        lane.remainingTicks <= 0 ||
+        !Number.isFinite(lane.x0) ||
+        !Number.isFinite(lane.y0) ||
+        !Number.isFinite(lane.x1) ||
+        !Number.isFinite(lane.y1) ||
+        !Number.isFinite(lane.halfWidthPx) ||
+        lane.halfWidthPx <= 0
+      ) continue;
       const sx = lane.x1 - lane.x0; const sy = lane.y1 - lane.y0; const segLenSq = sx * sx + sy * sy;
       const t = segLenSq > 1e-9 ? clamp(((a.x - lane.x0) * sx + (a.y - lane.y0) * sy) / segLenSq, 0, 1) : 0;
       const dx = lane.x0 + t * sx - a.x; const dy = lane.y0 + t * sy - a.y;
@@ -8633,8 +8668,10 @@ function spawnSlagMineStake(state: SimState, events: SimEvent[]): void {
     if (!crowded) break;
     sx = pickLateralX(); sy = clamp(minY + nextRange(state, 0, Math.max(1, maxY - minY)), minY, maxY);
   }
-  const lifetimeTicks = Math.max(60, Math.trunc(em.slagMineStakeLifetimeTicks ?? Math.round(SLAG_MINE_CFG.stakeLifetimeSec * TICK_RATE)));
-  const armingTicks = Math.max(1, Math.trunc(em.slagMineArmingDelayTicks ?? Math.round(SLAG_MINE_CFG.armingDelaySec * TICK_RATE)));
+  const defaultLifetime = Math.max(60, Math.round(SLAG_MINE_CFG.stakeLifetimeSec * TICK_RATE));
+  const lifetimeTicks = sanitizeInt(em.slagMineStakeLifetimeTicks ?? defaultLifetime, defaultLifetime, 60, 36_000);
+  const defaultArming = Math.max(1, Math.round(SLAG_MINE_CFG.armingDelaySec * TICK_RATE));
+  const armingTicks = sanitizeInt(em.slagMineArmingDelayTicks ?? defaultArming, defaultArming, 1, 36_000);
   const id = state.nextEntityId; state.nextEntityId += 1;
   deployables.push({ id, kind: 'slag_mine_stake', x: sx, y: sy, radius: SLAG_MINE_STAKE_RADIUS_PX, permanent: false, remainingTicks: lifetimeTicks, maxTicks: lifetimeTicks, actionCooldownTicks: armingTicks, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: state.tick, side: 0 });
   events.push({ type: 'deployable_spawn', tick: state.tick, deployableId: id, kind: 'slag_mine_stake', x: sx, y: sy });
@@ -8660,7 +8697,8 @@ function detonateSlagMineStake(
   const eventsStart = events.length;
   const res = applyCircularExpansionBlast(state, stake.x, stake.y, radiusPx, dmg, shred, kbPx, 'slag_mine_blast', events, callbacks);
   if (allowBurnZone && state.phase === 'combat') {
-    const fullBurnDur = Math.max(0, Math.trunc(em.slagMineBurnDurationTicks ?? Math.round(SLAG_MINE_CFG.burnDurationSec * TICK_RATE)));
+    const defaultBurnDur = Math.max(0, Math.round(SLAG_MINE_CFG.burnDurationSec * TICK_RATE));
+    const fullBurnDur = sanitizeInt(em.slagMineBurnDurationTicks ?? defaultBurnDur, defaultBurnDur, 0, 36_000);
     const burnDur = empowered ? fullBurnDur : Math.max(0, Math.round(fullBurnDur * 0.5));
     const fullBurnRoad = sanitizeFinite(em.slagMineBurnRadiusRoadUnits ?? SLAG_MINE_CFG.burnRadiusRoadUnits, SLAG_MINE_CFG.burnRadiusRoadUnits, 0, 10_000);
     const burnRadiusPx = (empowered ? fullBurnRoad : Math.min(fullBurnRoad, 70)) * ROAD_TO_WORLD_SCALE;
@@ -8906,7 +8944,7 @@ export function ensureWeldDrones(state: SimState, events?: SimEvent[]): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasWeldDroneBay !== true) return;
   const deployables = getOrInitDeployables(state);
-  const targetCount = Math.max(1, Math.min(MAX_WELD_DRONES, Math.trunc(em.weldDroneCount ?? WELD_CFG.droneCount)));
+  const targetCount = sanitizeInt(em.weldDroneCount ?? WELD_CFG.droneCount, WELD_CFG.droneCount, 1, MAX_WELD_DRONES);
   let hasLeft = false; let hasRight = false;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
@@ -8924,7 +8962,7 @@ export function ensureWeldDrones(state: SimState, events?: SimEvent[]): void {
 function emitWeldDronePulseEvent(state: SimState, em: ExpansionCardModifiers, events: SimEvent[]): void {
   const deployables = state.deployables;
   if (!Array.isArray(deployables) || deployables.length === 0) return;
-  const seq = Math.max(0, Math.trunc(em.weldPulseSeq ?? 0));
+  const seq = sanitizeInt(em.weldPulseSeq ?? 0, 0, 0, 1_000_000_000);
   let first: DeployableEntity | null = null; let second: DeployableEntity | null = null;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
@@ -8938,9 +8976,13 @@ function emitWeldDronePulseEvent(state: SimState, em: ExpansionCardModifiers, ev
 function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasWeldDroneBay !== true || state.phase !== 'combat' || state.hp <= 0) return;
-  const intervalTicks = Math.max(1, Math.trunc(em.weldIntervalTicks ?? Math.round(WELD_CFG.intervalSec * TICK_RATE)));
-  const activeSpan = Math.max(1, Math.trunc(em.weldActiveFireSpanTicks ?? Math.round(WELD_CFG.activeFireSpanSec * TICK_RATE)));
-  const lastFire = Math.trunc(em.weldLastFireTick ?? -1);
+  const defaultIntervalTicks = Math.max(1, Math.round(WELD_CFG.intervalSec * TICK_RATE));
+  const intervalTicks = sanitizeInt(em.weldIntervalTicks ?? defaultIntervalTicks, defaultIntervalTicks, 1, 36_000);
+  const defaultActiveSpan = Math.max(1, Math.round(WELD_CFG.activeFireSpanSec * TICK_RATE));
+  const activeSpan = sanitizeInt(em.weldActiveFireSpanTicks ?? defaultActiveSpan, defaultActiveSpan, 1, 36_000);
+  const rawLastFire = em.weldLastFireTick;
+  const hasValidLastFire = typeof rawLastFire === 'number' && Number.isFinite(rawLastFire);
+  const lastFire = hasValidLastFire ? Math.trunc(rawLastFire) : -1;
   const cm = state.cardMods;
   const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
   const maxRepairPerTide = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
@@ -8956,7 +8998,7 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
     fieldRepairCanHeal &&
     sanitizeFinite(cm.fieldRepairPerSec, 0, 0, 1_000_000) > 0 &&
     Math.trunc(sanitizeFinite(cm.fieldRepairHoldTicks, 0, 0, 1_000_000_000)) > fieldRepairDelayTicks;
-  if (lastFire >= 0 && state.tick - lastFire <= activeSpan && !state.turret.overheated && !fieldRepairActive) {
+  if (hasValidLastFire && lastFire >= 0 && lastFire <= state.tick && state.tick - lastFire <= activeSpan && !state.turret.overheated && !fieldRepairActive) {
     const tierStep = state.turret.throttleTier === 0 ? sanitizeFinite(em.weldTier0SpeedMult ?? WELD_CFG.tier0SpeedMultiplier, WELD_CFG.tier0SpeedMultiplier, 0.1, 10) : 1;
     const step = em.bulkheadCoolPenaltyActive === true ? tierStep * 0.5 : tierStep;
     let timer = round4(sanitizeFinite(em.weldTimerTicks ?? 0, 0, 0, 1_000_000) + step);

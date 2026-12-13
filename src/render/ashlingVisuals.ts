@@ -136,6 +136,7 @@ export const FLARE_SKITTER_APPROACH_FLASH_LOW_HEX = FLARE_SKITTER_FLASH_OUTER_HE
 export const FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX = 0xfde047;
 const FLARE_SKITTER_APPROACH_BACKING_PAD_PX = 1.15;
 const FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE = 1.12;
+const FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY = 1e-6;
 
 export const CINDER_BROOD_PULSE_HZ = 1.6;
 export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
@@ -7255,11 +7256,19 @@ export class AshlingAuraCollapsePool {
  * Computes the maximum outer radial extent (from unit center `(cx, cy)`) of `#10 flare-skitter`'s
  * near-detonation pounce warning arc (including max 1.8 Hz pulse +0.45 px and dark backing half-width +1.9 px).
  */
-export function computeFlareSkitterPounceArcOuterRadius(r: number, hasShield: boolean): number {
+export function computeFlareSkitterPounceArcOuterRadius(
+  r: number,
+  hasShield: boolean,
+  hasHeavyFrontShield = false,
+): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   return pounceArcBaseR + 0.45 + 1.9;
 }
 
@@ -7287,11 +7296,16 @@ export function drawFlareSkitterDetailOverlay(
   nearDetonation = false,
   hasShield = false,
   reducedMotion = false,
+  hasHeavyFrontShield = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   if (clipBounds !== undefined) {
     if (hasInvalidClipBounds(clipBounds)) {
       return;
@@ -7756,15 +7770,18 @@ export interface FlareSkitterApproachSnapshot {
 
 /**
  * Pure read-only SSOT progress ratio for `#10 flare-skitter` (and `E3 flare-skitter-surge`)
- * mid-highway thermal fuse approach cue (`Commit 35BS`):
+ * mid-highway thermal fuse approach cue (`Commit 35BS` / `35CB`):
  * - Active strictly inside `y ∈ [360, 600)` (`[FLARE_SKITTER_APPROACH_MIN_Y, FLARE_SKITTER_POUNCE_MIN_Y)`),
  *   handing off cleanly to `Commit 35U` pounce visuals at `y >= 600` with zero overlap/duplication.
  * - Fails closed on non-`flare-skitter`, Boss/Warden, non-finite/`hp <= 0`, non-finite/`y < 360 || y >= 600`,
- *   non-finite/`vy <= 0` (when provided), or non-finite/`stunTicksLeft > 0` (when provided).
+ *   non-finite/`vy <= 0` (when provided), non-finite/`stunTicksLeft > 0` (when provided), or
+ *   non-finite/`y - prevY <= 1e-6` when previous fixed-tick `prevY` is supplied (closes `2b2af8c5 #3`
+ *   knockback/stall false-positive thermal fuse lighting while staying backwards-compatible when omitted).
  * - Returns a smooth monotonic ratio in `[0.15, 1]` (non-zero visible onset at `y === 360`, ramping linearly toward `1` at `y -> 600`).
  */
 export function computeFlareSkitterApproachRatio(
   asher: FlareSkitterApproachSnapshot,
+  prevY?: number,
 ): number {
   if (
     asher.kind !== 'flare-skitter' ||
@@ -7793,6 +7810,12 @@ export function computeFlareSkitterApproachRatio(
   if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
     return 0;
   }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY))
+  ) {
+    return 0;
+  }
   const span = FLARE_SKITTER_APPROACH_MAX_Y - FLARE_SKITTER_APPROACH_MIN_Y;
   const linearT = clamp01((y - FLARE_SKITTER_APPROACH_MIN_Y) / span);
   return clamp01(
@@ -7803,14 +7826,16 @@ export function computeFlareSkitterApproachRatio(
 /**
  * Pure read-only zero-GC SSOT helper returning the conservative outer bottom vertical offset
  * (`bkTipY - cy`, evaluated at peak `pulseScale = 1.12` so `#36` ember orbits never jitter with pulse)
- * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2`).
- * Used by `computeAsherShieldOuterOffsetPx` so bottom `#36` ember diamonds keep `>= 1.5px` exact 2D SAT
- * clearance across `r = 9..16` and `emberCharges = 1..4`.
+ * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2` / `35CB`).
+ * Accounts for shielded front arc outer backing (`r * 1.08 + 7.3` when `hasShield = true`) so bottom `#36`
+ * ember diamonds keep `>= 1.5px` exact 2D SAT clearance across `r = 9..16` and `emberCharges = 1..4`.
  * Fails closed to `0` on non-finite / `r <= 0` or explicitly provided non-finite / `approachRatio <= 0`.
  */
 export function computeFlareSkitterApproachFuseOuterBottomOffset(
   r: number,
   approachRatio?: number,
+  hasShield = false,
+  hasHeavyFrontShield = false,
 ): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
@@ -7834,7 +7859,11 @@ export function computeFlareSkitterApproachFuseOuterBottomOffset(
   const pad = FLARE_SKITTER_APPROACH_BACKING_PAD_PX;
   const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
   const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
-  const prowObstacleMaxY = Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const prowObstacleMaxY = Math.max(
+    r * 1.18,
+    (r + 3.4) * 1.14,
+    hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+  );
   const bkTrailOffsetY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
   const fgTipOffsetY = bkTrailOffsetY + trailDropFromBk + fgLenY;
   return fgTipOffsetY + (pad * lenOuter) / fgHalfW;
@@ -7866,6 +7895,8 @@ export function drawFlareSkitterApproachFuseOverlay(
   timeMs: number,
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
+  hasShield = false,
+  hasHeavyFrontShield = false,
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -7902,7 +7933,13 @@ export function drawFlareSkitterApproachFuseOverlay(
   const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
   const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
 
-  const prowObstacleMaxY = cy + Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const prowObstacleMaxY =
+    cy +
+    Math.max(
+      r * 1.18,
+      (r + 3.4) * 1.14,
+      hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+    );
   const bkTrailY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
   const fgTrailY = bkTrailY + trailDropFromBk;
   const fgNotchY = fgTrailY + fgNotchDrop;

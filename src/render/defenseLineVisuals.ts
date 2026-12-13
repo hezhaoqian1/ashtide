@@ -619,6 +619,45 @@ function drawChevronCanvas2D(
   }
 }
 
+const FAST_RECT_MAX_COORD = 65536;
+
+function canEmitDefenseLineRect(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  useWebGL: boolean,
+): boolean {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    !(w > 0) ||
+    !(h > 0)
+  ) {
+    return false;
+  }
+  const x2 = x + w;
+  const y2 = y + h;
+  if (!Number.isFinite(x2) || !Number.isFinite(y2)) {
+    return false;
+  }
+  if (!useWebGL) {
+    return true;
+  }
+  return (
+    Math.abs(x) <= FAST_RECT_MAX_COORD &&
+    Math.abs(y) <= FAST_RECT_MAX_COORD &&
+    Math.abs(w) <= FAST_RECT_MAX_COORD &&
+    Math.abs(h) <= FAST_RECT_MAX_COORD &&
+    Math.abs(x2) <= FAST_RECT_MAX_COORD &&
+    Math.abs(y2) <= FAST_RECT_MAX_COORD &&
+    Math.fround(x2) !== Math.fround(x) &&
+    Math.fround(y2) !== Math.fround(y)
+  );
+}
+
 /**
  * Draws localized defense-line proximity warning rails and downward directional chevrons
  * strictly clipped to [roadLeft, roadRight] x [topEngageY, defenseLineY + 6] (chevrons <= defenseLineY - 4).
@@ -662,11 +701,31 @@ export function drawDefenseLineProximityCue(
   const clipMinY = topEngageY;
   const clipMaxY = defenseLineY + DEFENSE_LINE_BELOW_CLIP_MARGIN_PX;
   const chevronMaxY = defenseLineY - DEFENSE_LINE_CHEVRON_MAX_Y_OFFSET_PX;
-  if (clipMaxX <= clipMinX || clipMaxY <= clipMinY) {
+  const clipSpanX = clipMaxX - clipMinX;
+  const clipSpanY = clipMaxY - clipMinY;
+  if (
+    !Number.isFinite(clipMaxY) ||
+    !Number.isFinite(chevronMaxY) ||
+    !Number.isFinite(clipSpanX) ||
+    !Number.isFinite(clipSpanY) ||
+    clipSpanX <= 0 ||
+    clipSpanY <= 0
+  ) {
     return;
   }
   const useWebGL = isWebGLTriangleGraphics(g);
-  const maxAllowedHalfW = (clipMaxX - clipMinX) * 0.5;
+  if (
+    useWebGL &&
+    (Math.abs(clipMinX) > FAST_RECT_MAX_COORD ||
+      Math.abs(clipMaxX) > FAST_RECT_MAX_COORD ||
+      Math.abs(clipMinY) > FAST_RECT_MAX_COORD ||
+      Math.abs(clipMaxY) > FAST_RECT_MAX_COORD ||
+      Math.fround(clipMaxX) === Math.fround(clipMinX) ||
+      Math.fround(clipMaxY) === Math.fround(clipMinY))
+  ) {
+    return;
+  }
+  const maxAllowedHalfW = clipSpanX * 0.5;
 
   // Reverse priority painter's order: paint lower-priority slots first so Boss / highest-urgency
   // backing, rail, end-caps & chevrons always render strictly on top of overlapping mob segments.
@@ -693,7 +752,7 @@ export function drawDefenseLineProximityCue(
     const segLeft = safeClamp(slot.x - halfW, clipMinX, clipMaxX);
     const segRight = safeClamp(slot.x + halfW, clipMinX, clipMaxX);
     const segW = segRight - segLeft;
-    if (segW < 4) {
+    if (!Number.isFinite(segW) || segW < 4) {
       continue;
     }
     const segCenterX = (segLeft + segRight) * 0.5;
@@ -720,21 +779,29 @@ export function drawDefenseLineProximityCue(
     const bkBot = safeClamp(railBot + 2.2, clipMinY, clipMaxY);
     const bkW = bkRight - bkLeft;
     const bkH = bkBot - bkTop;
-    if (bkW > 0 && bkH > 0) {
+    if (canEmitDefenseLineRect(bkLeft, bkTop, bkW, bkH, useWebGL)) {
       g.fillStyle(tone.backingColor, tone.backingAlpha);
       g.fillRect(bkLeft, bkTop, bkW, bkH);
     }
 
     // 2. High-contrast segment warning rail (3.5..4.5px) + compact lane end-caps
-    if (clampedRailH > 0) {
+    const canDrawRail = canEmitDefenseLineRect(segLeft, railTop, segW, clampedRailH, useWebGL);
+    const capW = Math.min(2.5, segW * 0.15);
+    const capTop = safeClamp(railTop - 1.4, clipMinY, clipMaxY);
+    const capBot = safeClamp(railBot + 1.4, clipMinY, clipMaxY);
+    const capH = capBot - capTop;
+    const canDrawLeftCap = capW >= 1 && canEmitDefenseLineRect(segLeft, capTop, capW, capH, useWebGL);
+    const canDrawRightCap =
+      capW >= 1 && canEmitDefenseLineRect(segRight - capW, capTop, capW, capH, useWebGL);
+    if (canDrawRail || canDrawLeftCap || canDrawRightCap) {
       g.fillStyle(tone.fgColor, tone.fgAlpha);
-      g.fillRect(segLeft, railTop, segW, clampedRailH);
-      const capW = Math.min(2.5, segW * 0.15);
-      const capTop = safeClamp(railTop - 1.4, clipMinY, clipMaxY);
-      const capBot = safeClamp(railBot + 1.4, clipMinY, clipMaxY);
-      const capH = capBot - capTop;
-      if (capW >= 1 && capH > 0) {
+      if (canDrawRail) {
+        g.fillRect(segLeft, railTop, segW, clampedRailH);
+      }
+      if (canDrawLeftCap) {
         g.fillRect(segLeft, capTop, capW, capH);
+      }
+      if (canDrawRightCap) {
         g.fillRect(segRight - capW, capTop, capW, capH);
       }
     }
