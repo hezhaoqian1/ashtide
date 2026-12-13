@@ -7721,7 +7721,9 @@ export class AshtideScene extends Phaser.Scene {
   }
   private activeRunLoadoutSignature = '';
   private activeRunTurretId: TurretId = 'ashrain';
-  private pendingRunStartLoadoutChanges: RunStartLoadoutChange[] = [];
+  private pendingRunStartLoadoutChanges: Array<
+    RunStartLoadoutChange & { readonly previousLevel?: number }
+  > = [];
   private armoryOpen = false;
   private armoryInputLockMs = 0;
   private armoryLoadoutChanged = false;
@@ -7732,11 +7734,11 @@ export class AshtideScene extends Phaser.Scene {
     | { readonly kind: 'card'; readonly id: string }
     | { readonly kind: 'bonus'; readonly id: MetaBonusId; readonly level: number }
     | null = null;
-  private armoryLastPurchaseTarget:
+  private readonly armoryPendingOfflinePurchases: Array<
     | { readonly kind: 'turret'; readonly id: TurretId }
     | { readonly kind: 'card'; readonly id: string }
     | { readonly kind: 'bonus'; readonly id: MetaBonusId; readonly level: number }
-    | null = null;
+  > = [];
   private armoryUnlockPulseMs = 0;
   private armoryUnlockPulseRect: Rect | null = null;
   private armoryUnlockPulseDeferredInShowcase = false;
@@ -9969,6 +9971,7 @@ export class AshtideScene extends Phaser.Scene {
         this.metaStoreRevision += 1;
         const prevAsh = this.lastObservedMetaAsh;
         this.lastObservedMetaAsh = nextState.ash;
+        const recoveryToastSeqBefore = this.lastToastedRecoverySeq;
         if (!this.isMetaPersistenceDisabled()) {
           const candidate = store.getLastRecoveredLoadStatus() ?? store.getLoadStatus();
           const recoverySeq = this.getStoreRecoverySeq(store, candidate);
@@ -10028,6 +10031,13 @@ export class AshtideScene extends Phaser.Scene {
             this.resetSettlementOverlayCache();
           }
           this.settledSupplyStripCount = currentStripCount;
+          if (
+            !this.isMetaPersistenceDisabled() &&
+            this.lastToastedRecoverySeq === recoveryToastSeqBefore &&
+            (this.armoryOpen || this.sim?.phase === 'defeat' || this.sim?.phase === 'victory')
+          ) {
+            this.showA11yToast('已同步存档，首次探索补给已核销', BOOT_SAVE_RECOVERY_TOAST_MS);
+          }
         }
         if (
           this.pendingFunnelFirstDefeatSupplyAsh > 0 &&
@@ -10066,7 +10076,6 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           this.armoryNotice = '';
           this.armoryInsufficientAshTarget = null;
-          this.armoryLastPurchaseTarget = null;
           if (clearInsufficientNotice) {
             this.clearArmoryLockedPulse();
           }
@@ -10103,30 +10112,70 @@ export class AshtideScene extends Phaser.Scene {
         if (this.armoryOpen) {
           this.resetPausedBackdropCache();
         }
-        const lastPurchase = this.armoryLastPurchaseTarget;
-        if (lastPurchase !== null) {
-          const stillOwned =
-            lastPurchase.kind === 'turret'
-              ? nextState.unlockedTurretIds.includes(lastPurchase.id)
-              : lastPurchase.kind === 'card'
-                ? nextState.unlockedCardIds.includes(lastPurchase.id)
-                : nextState.bonusLevels[lastPurchase.id] >= lastPurchase.level;
-          if (!stillOwned) {
-            this.armoryLastPurchaseTarget = null;
-            if (
-              this.armoryNotice.startsWith('已解锁') ||
-              this.armoryNotice.startsWith('已强化')
-            ) {
-              this.armoryNotice = '';
-              this.resetArmoryOverlayCache();
+        const lastSaveOk = store.getLastSaveResult().ok;
+        if (this.armoryPendingOfflinePurchases.length > 0) {
+          let anyRolledBack = false;
+          let rolledBackShowcaseTurretId: TurretId | null = null;
+          let writeIdx = 0;
+          for (let i = 0; i < this.armoryPendingOfflinePurchases.length; i += 1) {
+            const purchase = this.armoryPendingOfflinePurchases[i]!;
+            const stillOwned =
+              purchase.kind === 'turret'
+                ? nextState.unlockedTurretIds.includes(purchase.id)
+                : purchase.kind === 'card'
+                  ? nextState.unlockedCardIds.includes(purchase.id)
+                  : nextState.bonusLevels[purchase.id] >= purchase.level;
+            if (!stillOwned) {
+              anyRolledBack = true;
+              if (
+                purchase.kind === 'turret' &&
+                this.turretShowcase.isOpen() &&
+                this.turretShowcase.getMode() === 'unlock' &&
+                this.turretShowcase.getTurretId() === purchase.id
+              ) {
+                rolledBackShowcaseTurretId = purchase.id;
+              }
+            } else if (!lastSaveOk) {
+              this.armoryPendingOfflinePurchases[writeIdx] = purchase;
+              writeIdx += 1;
             }
           }
+          this.armoryPendingOfflinePurchases.length = lastSaveOk ? 0 : writeIdx;
+          if (anyRolledBack) {
+            this.clearArmoryUnlockPulse();
+            if (rolledBackShowcaseTurretId !== null) {
+              this.openTurretShowcase(rolledBackShowcaseTurretId, 'preview', false);
+            }
+            if (
+              this.armoryNotice.startsWith('已解锁') ||
+              this.armoryNotice.startsWith('已强化') ||
+              (this.armoryOpen && this.armoryNotice.length === 0)
+            ) {
+              this.armoryNotice =
+                this.armoryOpen && !this.isMetaFutureVersionConflict()
+                  ? '存档已同步：原离线购买因余额变更未保留'
+                  : '';
+            }
+            this.resetArmoryOverlayCache();
+          }
         }
-        const lastSaveOk = store.getLastSaveResult().ok;
         if (lastSaveOk && this.armoryNotice.endsWith(ARMORY_SAVE_FAIL_SUFFIX)) {
           const base = this.armoryNotice.slice(0, -ARMORY_SAVE_FAIL_SUFFIX.length);
           this.armoryNotice = base.endsWith('…') ? '' : base;
           this.resetArmoryOverlayCache();
+        } else if (
+          !lastSaveOk &&
+          this.armoryOpen &&
+          this.armoryNotice.length > 0 &&
+          !this.isMetaPersistenceDisabled() &&
+          !this.isMetaFutureVersionConflict() &&
+          !this.armoryNotice.startsWith(ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE)
+        ) {
+          const prevNotice = this.armoryNotice;
+          this.appendSaveFailureNoticeIfNeeded();
+          if (this.armoryNotice !== prevNotice) {
+            this.resetArmoryOverlayCache();
+          }
         }
         if (
           this.lastSettlementSaveFailed !== null &&
@@ -10241,7 +10290,7 @@ export class AshtideScene extends Phaser.Scene {
       this.activeRunTurretId = 'ashrain';
       this.pendingRunStartLoadoutChanges = [];
       this.armoryInsufficientAshTarget = null;
-      this.armoryLastPurchaseTarget = null;
+      this.armoryPendingOfflinePurchases.length = 0;
       this.clearArmoryUnlockPulse();
       this.clearArmoryLockedPulse();
       this.turretShowcase.close();
@@ -14737,6 +14786,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private showA11yToast(message: string, durationMs = A11Y_TOAST_MS): void {
+    if (!this.a11yToastLabel) {
+      return;
+    }
     this.syncA11yToastPosition();
     this.setTextIfChanged(this.a11yToastLabel, message);
     this.a11yToastLabel.setAlpha(1);
@@ -19926,6 +19978,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
     this.armoryInsufficientAshTarget = null;
+    this.armoryPendingOfflinePurchases.length = 0;
     this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.clearShowcaseInsufficientFeedback();
@@ -58258,11 +58311,13 @@ export class AshtideScene extends Phaser.Scene {
       allowAcknowledgeBootRecovery !== undefined
         ? allowAcknowledgeBootRecovery && syncedAllowAck
         : syncedAllowAck;
+    const liveMode = this.turretShowcase.getMode();
+    const liveRestartArmed = activeMidRunProgress && this.armoryMidRunRestartArmed;
     const actionState = this.getShowcaseActionState(
       turretId,
-      renderState.mode,
+      liveMode,
       activeMidRunProgress,
-      restartArmed,
+      liveRestartArmed,
     );
 
     // Cross-tab race guard #1: if user clicked a disabled 'locked_insufficient' CTA and
@@ -58394,7 +58449,7 @@ export class AshtideScene extends Phaser.Scene {
           if (slotIndex >= 0 && slotIndex < ARMORY_TURRET_SLOTS) {
             this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(slotIndex), true);
           }
-          this.armoryLastPurchaseTarget = { kind: 'turret', id: turretId };
+          this.recordPendingOfflinePurchase(store, { kind: 'turret', id: turretId });
           this.armoryNotice = isMidRun
             ? `已解锁并装配 ${def.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
             : this.formatPostSettlementPurchaseNotice(
@@ -58570,6 +58625,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
     this.armoryInsufficientAshTarget = null;
+    this.armoryPendingOfflinePurchases.length = 0;
     this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.syncA11yToastPosition();
@@ -58645,7 +58701,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryNotice = '';
     this.resetShowcaseActionCache();
     this.armoryInsufficientAshTarget = null;
-    this.armoryLastPurchaseTarget = null;
+    this.armoryPendingOfflinePurchases.length = 0;
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.syncA11yToastPosition();
@@ -58776,7 +58832,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryNotice = '';
     this.resetShowcaseActionCache();
     this.armoryInsufficientAshTarget = null;
-    this.armoryLastPurchaseTarget = null;
+    this.armoryPendingOfflinePurchases.length = 0;
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.resetSettlementOverlayCache();
@@ -58819,7 +58875,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           const bonusId = entry.id as MetaBonusId;
           const liveLevel = metaState.bonusLevels[bonusId];
-          if (liveLevel <= 0) {
+          if (liveLevel <= (entry.previousLevel ?? 0)) {
             break;
           }
           const bonusDef = META_BONUS_BY_ID[bonusId];
@@ -58858,7 +58914,9 @@ export class AshtideScene extends Phaser.Scene {
     return reconciled;
   }
 
-  private recordPendingRunStartLoadoutChange(change: RunStartLoadoutChange): void {
+  private recordPendingRunStartLoadoutChange(
+    change: RunStartLoadoutChange & { readonly previousLevel?: number },
+  ): void {
     if (change.kind === 'equip_turret') {
       this.pendingRunStartLoadoutChanges = this.pendingRunStartLoadoutChanges.filter(
         (entry) => entry.kind !== 'equip_turret',
@@ -58881,9 +58939,33 @@ export class AshtideScene extends Phaser.Scene {
       (entry) => entry.kind === change.kind && entry.id === change.id,
     );
     if (existingIdx !== -1) {
-      this.pendingRunStartLoadoutChanges[existingIdx] = change;
+      const existingPrevLevel = this.pendingRunStartLoadoutChanges[existingIdx]!.previousLevel;
+      this.pendingRunStartLoadoutChanges[existingIdx] =
+        existingPrevLevel !== undefined
+          ? { ...change, previousLevel: existingPrevLevel }
+          : change;
     } else {
       this.pendingRunStartLoadoutChanges.push(change);
+    }
+  }
+
+  private recordPendingOfflinePurchase(
+    store: MetaProgressionStore,
+    target:
+      | { readonly kind: 'turret'; readonly id: TurretId }
+      | { readonly kind: 'card'; readonly id: string }
+      | { readonly kind: 'bonus'; readonly id: MetaBonusId; readonly level: number },
+  ): void {
+    if (store.getLastSaveResult().ok) {
+      return;
+    }
+    const existingIdx = this.armoryPendingOfflinePurchases.findIndex(
+      (entry) => entry.kind === target.kind && entry.id === target.id,
+    );
+    if (existingIdx !== -1) {
+      this.armoryPendingOfflinePurchases[existingIdx] = target;
+    } else {
+      this.armoryPendingOfflinePurchases.push(target);
     }
   }
 
@@ -59026,7 +59108,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.playTideChime();
       this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(index), fromPointer);
       this.armoryInsufficientAshTarget = null;
-      this.armoryLastPurchaseTarget = { kind: 'turret', id: entry.id };
+      this.recordPendingOfflinePurchase(store, { kind: 'turret', id: entry.id });
       if (fromPointer) {
         this.armoryNotice = isMidRun
           ? `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
@@ -59203,7 +59285,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.playUpgradeSelect();
       this.armArmoryUnlockPulse(this.getArmoryCardSlotRect(slotIndex));
       this.armoryInsufficientAshTarget = null;
-      this.armoryLastPurchaseTarget = { kind: 'card', id: liveEntry.id };
+      this.recordPendingOfflinePurchase(store, { kind: 'card', id: liveEntry.id });
       this.armoryNotice = isMidRun
         ? `已解锁规则卡「${liveEntry.name}」（-${res.costSpent} 灰烬）${exclusionSuffix} · 下局生效`
         : this.formatPostSettlementPurchaseNotice(
@@ -59350,14 +59432,19 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.recordPendingRunStartLoadoutChange({
         kind: 'upgrade_bonus',
-        id: entry.id,
-        label: `${entry.name} Lv.${nextLevel}（${nextTotalText}）`,
-        shortLabel: `${entry.name} Lv.${nextLevel}`,
+        id: liveEntry.id,
+        label: `${liveEntry.name} Lv.${nextLevel}（${nextTotalText}）`,
+        shortLabel: `${liveEntry.name} Lv.${nextLevel}`,
+        previousLevel: Math.max(0, nextLevel - 1),
       });
       this.soundEngine.playUpgradeSelect();
       this.armArmoryUnlockPulse(this.getArmoryBonusSlotRect(slotIndex));
       this.armoryInsufficientAshTarget = null;
-      this.armoryLastPurchaseTarget = { kind: 'bonus', id: liveEntry.id, level: nextLevel };
+      this.recordPendingOfflinePurchase(store, {
+        kind: 'bonus',
+        id: liveEntry.id,
+        level: nextLevel,
+      });
       if (isMidRun && liveEntry.id === 'ash_salvage') {
         this.armoryNotice = `已强化 ${liveEntry.name} 至 Lv.${nextLevel}（-${res.costSpent} 灰烬，本局结算生效）`;
       } else if (isMidRun) {
