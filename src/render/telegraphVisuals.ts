@@ -220,8 +220,6 @@ const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI * 0.5;
 const BACKING_HALF_PAD_PX = TELEGRAPH_BACKING_PAD_PX * 0.5;
 const MIN_SEGMENT_LEN_PX = 1e-4;
-const COS_PI_8 = Math.cos(Math.PI / 8);
-const SIN_PI_8 = Math.sin(Math.PI / 8);
 const INCOMING_BARB_SPREAD_RAD = (32 * Math.PI) / 180;
 const INCOMING_BARB_COS = Math.cos(INCOMING_BARB_SPREAD_RAD);
 const INCOMING_BARB_SIN = Math.sin(INCOMING_BARB_SPREAD_RAD);
@@ -940,17 +938,13 @@ function canAreaBlastForegroundOverlap(
   const outerRingR = radius + outerFgW * 0.5 * SEC_16;
   const innerRingR = radius * (0.92 - 0.78 * progress) + innerFgW * 0.5 * SEC_12;
   const cardinalOut = radius + Math.min(6, Math.max(radius * 0.1, Math.min(3, radius * 0.25)));
-  const diagOut = radius + Math.min(3.5, Math.max(radius * 0.05, Math.min(1.8, radius * 0.14)));
   const fgExtent = Math.max(outerRingR, innerRingR, cardinalOut);
   if (!Number.isFinite(fgExtent)) {
     return false;
   }
-  if (
-    cx + fgExtent <= minX ||
-    cx - fgExtent >= maxX ||
-    cy + fgExtent <= minY ||
-    cy - fgExtent >= maxY
-  ) {
+  const slop = Math.abs(cx) * 1e-12 + Math.abs(cy) * 1e-12 + fgExtent * 1e-12;
+  const bound = fgExtent + tickFgHalfW + slop;
+  if (cx + bound <= minX || cx - bound >= maxX || cy + bound <= minY || cy - bound >= maxY) {
     return false;
   }
   // Overflow-safe corner-quadrant circle-vs-AABB quick reject (exact corner grazing is verified by probe)
@@ -959,11 +953,8 @@ function canAreaBlastForegroundOverlap(
   const dx = Math.abs(cx - nearX);
   const dy = Math.abs(cy - nearY);
   if (dx > 0 && dy > 0) {
-    const cornerR =
-      dx > tickFgHalfW && dy > tickFgHalfW
-        ? Math.max(outerRingR, innerRingR, Math.hypot(diagOut, tickFgHalfW))
-        : Math.max(outerRingR, innerRingR, Math.hypot(cardinalOut, tickFgHalfW));
-    if (Math.hypot(dx, dy) >= cornerR) {
+    const cornerR = Math.max(outerRingR, innerRingR, Math.hypot(cardinalOut, tickFgHalfW)) + slop;
+    if (Number.isFinite(cornerR) && Math.hypot(dx, dy) >= cornerR) {
       return false;
     }
   }
@@ -983,6 +974,17 @@ function isCueStrictlyInsideClip(
   minY: number,
   maxY: number,
 ): boolean {
+  // At extreme float64 magnitudes (>= 1e12, ULP >= 2.4e-4 px), defer to the exact foreground probe
+  // so ULP collapse cannot skip Pass-2 foreground while still emitting Pass-1 padded backing.
+  if (
+    !(Math.abs(x) < 1e12) ||
+    !(Math.abs(y) < 1e12) ||
+    !(radius < 1e12) ||
+    !(width < 1e12) ||
+    !(laneLength < 1e12)
+  ) {
+    return false;
+  }
   if (kind === 'area_blast') {
     const padExtent = radius + 6 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_16;
     return (
@@ -1037,8 +1039,8 @@ function canLaneChargeForegroundOverlap(
   const capFgHalfW = (2.0 + 0.4 * urgencyWeight) * 0.5;
   const capLen = Math.min(halfW * 0.46, 12);
 
-  const hasRails = laneLength > MIN_SEGMENT_LEN_PX;
-  const hasCaps = capLen >= 2 && capLen > MIN_SEGMENT_LEN_PX;
+  const hasRails = botY - topY > MIN_SEGMENT_LEN_PX;
+  const hasCaps = capLen >= 2;
   const innerHalfW = halfW - railHalfW - 3.2;
   const hasChevrons = innerHalfW >= 2.5 && laneLength >= 14;
   if (!hasRails && !hasCaps && !hasChevrons) {
@@ -1046,10 +1048,12 @@ function canLaneChargeForegroundOverlap(
   }
 
   const xPad = hasRails ? railHalfW : 0;
-  const fgMinX = cx - halfW - xPad;
-  const fgMaxX = cx + halfW + xPad;
-  let fgMinY = hasCaps ? topY - capFgHalfW : topY;
-  let fgMaxY = hasCaps ? botY + capFgHalfW : botY;
+  const xSlop = Math.abs(cx) * 1e-12 + halfW * 1e-12;
+  const ySlop = Math.abs(topY) * 1e-12 + Math.abs(botY) * 1e-12;
+  const fgMinX = cx - halfW - xPad - xSlop;
+  const fgMaxX = cx + halfW + xPad + xSlop;
+  let fgMinY = (hasCaps ? topY - capFgHalfW : topY) - ySlop;
+  let fgMaxY = (hasCaps ? botY + capFgHalfW : botY) + ySlop;
 
   if (hasChevrons) {
     const chevHalfW = Math.min(innerHalfW, Math.max(3.5, halfW * 0.62));
@@ -1063,8 +1067,8 @@ function canLaneChargeForegroundOverlap(
     const headTipY = topY + padTop + formationH + travelSpan * progress;
     const chevFgW = 2.1 + 0.45 * urgencyWeight + 0.3 * progress;
     const vt = (chevFgW * 0.5 * Math.hypot(chevHalfW, chevH)) / chevHalfW;
-    const chevMinY = headTipY - (chevronCount - 1) * spacing - chevH - vt;
-    const chevMaxY = headTipY + vt;
+    const chevMinY = headTipY - (chevronCount - 1) * spacing - chevH - vt - ySlop;
+    const chevMaxY = headTipY + vt + ySlop;
     if (chevMinY < fgMinY) fgMinY = chevMinY;
     if (chevMaxY > fgMaxY) fgMaxY = chevMaxY;
   }
@@ -1077,7 +1081,6 @@ function canRangedDropForegroundOverlap(
   cy: number,
   radius: number,
   progress: number,
-  incomingAngleRad: number,
   urgencyWeight: number,
   minX: number,
   maxX: number,
@@ -1088,94 +1091,17 @@ function canRangedDropForegroundOverlap(
   const innerFgW = 1.9 + 0.45 * progress + 0.3 * urgencyWeight;
   const indicatorFgW = 2.1 + 0.35 * urgencyWeight;
   const octOuterR = radius + outerFgW * 0.5 * SEC_8;
-  // Exact horizontal/vertical half-extent of the pi/8-rotated chamfered octagon
-  const octExtent = octOuterR * COS_PI_8;
   const diamondExtent = radius * (0.84 - 0.7 * progress) + innerFgW * 0.5 * SEC_4;
   const dotR = Math.min(2.8, Math.max(0.5, radius * 0.085));
-  const baseExtent = Math.max(octExtent, diamondExtent, dotR);
-  if (!Number.isFinite(baseExtent)) {
+  const tailExtent =
+    radius + Math.min(18, Math.max(radius * 0.46, Math.min(8, radius * 0.7))) + indicatorFgW * 0.5;
+  const fgExtent = Math.max(octOuterR, diamondExtent, dotR, tailExtent);
+  if (!Number.isFinite(fgExtent)) {
     return false;
   }
-
-  // 1. Check base octagon + inner diamond + bullseye dot (including exact 45-deg L1 corner chamfer plane)
-  if (
-    cx + baseExtent > minX &&
-    cx - baseExtent < maxX &&
-    cy + baseExtent > minY &&
-    cy - baseExtent < maxY
-  ) {
-    const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
-    const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
-    const dx = Math.abs(cx - nearX);
-    const dy = Math.abs(cy - nearY);
-    if (dx === 0 || dy === 0) {
-      return true;
-    }
-    const chamferLimit = Math.max(octOuterR * (COS_PI_8 + SIN_PI_8), diamondExtent, dotR);
-    if (dx + dy < chamferLimit) {
-      return true;
-    }
-  }
-
-  // 2. Check exact butt-capped quad extents of incoming shaft & twin arrowhead barbs independently
-  const dirX = Math.cos(incomingAngleRad);
-  const dirY = Math.sin(incomingAngleRad);
-  const tipDist = radius * 0.96;
-  const tailDist = radius + Math.min(18, Math.max(radius * 0.46, Math.min(8, radius * 0.7)));
-  const tipX = cx + dirX * tipDist;
-  const tipY = cy + dirY * tipDist;
-  const tailX = cx + dirX * tailDist;
-  const tailY = cy + dirY * tailDist;
-
-  if (tailDist - tipDist > MIN_SEGMENT_LEN_PX) {
-    const indHalfW = indicatorFgW * 0.5;
-    const nx = Math.abs(dirY) * indHalfW;
-    const ny = Math.abs(dirX) * indHalfW;
-    if (
-      Math.max(tipX, tailX) + nx > minX &&
-      Math.min(tipX, tailX) - nx < maxX &&
-      Math.max(tipY, tailY) + ny > minY &&
-      Math.min(tipY, tailY) - ny < maxY
-    ) {
-      return true;
-    }
-  }
-
-  const barbLen = Math.min(8, Math.max(radius * 0.24, Math.min(4.5, radius * 0.36)));
-  if (barbLen > MIN_SEGMENT_LEN_PX) {
-    const barbHalfW = indicatorFgW * 0.9 * 0.5;
-    const b1x = dirX * INCOMING_BARB_COS - dirY * INCOMING_BARB_SIN;
-    const b1y = dirX * INCOMING_BARB_SIN + dirY * INCOMING_BARB_COS;
-    const e1x = tipX + b1x * barbLen;
-    const e1y = tipY + b1y * barbLen;
-    const n1x = Math.abs(b1y) * barbHalfW;
-    const n1y = Math.abs(b1x) * barbHalfW;
-    if (
-      Math.max(tipX, e1x) + n1x > minX &&
-      Math.min(tipX, e1x) - n1x < maxX &&
-      Math.max(tipY, e1y) + n1y > minY &&
-      Math.min(tipY, e1y) - n1y < maxY
-    ) {
-      return true;
-    }
-
-    const b2x = dirX * INCOMING_BARB_COS + dirY * INCOMING_BARB_SIN;
-    const b2y = -dirX * INCOMING_BARB_SIN + dirY * INCOMING_BARB_COS;
-    const e2x = tipX + b2x * barbLen;
-    const e2y = tipY + b2y * barbLen;
-    const n2x = Math.abs(b2y) * barbHalfW;
-    const n2y = Math.abs(b2x) * barbHalfW;
-    if (
-      Math.max(tipX, e2x) + n2x > minX &&
-      Math.min(tipX, e2x) - n2x < maxX &&
-      Math.max(tipY, e2y) + n2y > minY &&
-      Math.min(tipY, e2y) - n2y < maxY
-    ) {
-      return true;
-    }
-  }
-
-  return false;
+  const slop = Math.abs(cx) * 1e-12 + Math.abs(cy) * 1e-12 + fgExtent * 1e-12;
+  const bound = fgExtent + slop;
+  return cx + bound > minX && cx - bound < maxX && cy + bound > minY && cy - bound < maxY;
 }
 
 // ---------------------------------------------------------------------------
@@ -1831,7 +1757,6 @@ export function drawTelegraphCue(
             spec.y,
             radius,
             spec.progress,
-            incomingAngle,
             tone.urgencyWeight,
             minX,
             maxX,
