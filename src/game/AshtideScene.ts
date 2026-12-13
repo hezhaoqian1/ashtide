@@ -472,6 +472,7 @@ import {
 import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
   PhaserDamageNumberRenderer,
+  resolveCrispDamageNumberAlpha,
 } from '../render/phaserDamageNumbers.ts';
 import { getTidebringerVisualBundle } from '../render/tidebringerRegistry.ts';
 import {
@@ -8981,6 +8982,10 @@ export class AshtideScene extends Phaser.Scene {
   private nonBossFlippedBarCacheCorridorLaneX = Number.NaN;
   private nonBossFlippedBarCacheCount = 0;
   private readonly nonBossSoftAvoidScratch = new Float64Array(MAX_NON_BOSS_SOFT_AVOID_BODIES * 3);
+  private readonly nonBossSoftAvoidTargetIdScratch: (string | null)[] = new Array<string | null>(
+    MAX_NON_BOSS_SOFT_AVOID_BODIES,
+  ).fill(null);
+  private readonly visibleDamageNumberScratch: DamageNumberItem[] = [];
   private nonBossSoftAvoidCacheAshersRef: readonly Asher[] | null = null;
   private nonBossSoftAvoidCacheTick = -1;
   private nonBossSoftAvoidCacheActiveCount = -1;
@@ -16866,7 +16871,7 @@ export class AshtideScene extends Phaser.Scene {
         stressTargetCount: this.stressTargetCount,
         damageNumbers: active.slice(),
         pendingDamageNumbers: this.damageNumberPool.getPendingCount(),
-        damageOverlaps: countDamageNumberOverlaps(active),
+        damageOverlaps: this.countVisibleDamageNumberOverlaps(active),
         horde: {
           activeCount: this.sim.ashers.length,
           reserveCount: this.sim.tideState.pendingSpawns.length,
@@ -44828,7 +44833,8 @@ export class AshtideScene extends Phaser.Scene {
         const lodShieldR = lodHeavyFrontShield
           ? r + 5.5
           : computeNonBossShieldArcRadius(asher.kind, r);
-        const lodShieldClip = lodHeavyFrontShield ? bodyClip : overlayClip;
+        const lodShieldClip =
+          lodHeavyFrontShield || bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
         // [Commit 35BN / 8564ed4c #5, Commit 35BW / 275c828a #3] Compact 2-Pass front Bastion shield arc
         // anchor in swarm_lod (Pass-0 dark 0x0d1015 backing strictly before Pass-1 cyan/teal rim) so Bastion
         // shields and <=30% fracture V-notches sit physically anchored on a visible shield arc.
@@ -44945,10 +44951,9 @@ export class AshtideScene extends Phaser.Scene {
         const surgeClip = this.eliteAffixClipScratch;
         surgeClip.minX = overlayClip.minX;
         surgeClip.maxX = overlayClip.maxX;
+        const surgeBaseMinY = bodyClip.minY < overlayClip.minY ? bodyClip.minY : overlayClip.minY;
         surgeClip.minY =
-          onboardingBottomY > 0
-            ? Math.max(overlayClip.minY, onboardingBottomY + 2)
-            : overlayClip.minY;
+          onboardingBottomY > 0 ? Math.max(surgeBaseMinY, onboardingBottomY + 2) : surgeBaseMinY;
         surgeClip.maxY = overlayClip.maxY;
         drawSurgeEliteRushWakeOverlay(
           g,
@@ -45164,7 +45169,7 @@ export class AshtideScene extends Phaser.Scene {
           r,
           flashVisible,
           asherFlashIntensity,
-          overlayClip,
+          bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip,
         );
       }
 
@@ -45172,10 +45177,9 @@ export class AshtideScene extends Phaser.Scene {
         const affixClip = this.eliteAffixClipScratch;
         affixClip.minX = overlayClip.minX;
         affixClip.maxX = overlayClip.maxX;
+        const affixBaseMinY = bodyClip.minY < overlayClip.minY ? bodyClip.minY : overlayClip.minY;
         affixClip.minY =
-          onboardingBottomY > 0
-            ? Math.max(overlayClip.minY, onboardingBottomY + 2)
-            : overlayClip.minY;
+          onboardingBottomY > 0 ? Math.max(affixBaseMinY, onboardingBottomY + 2) : affixBaseMinY;
         affixClip.maxY = overlayClip.maxY;
         drawAshlingEliteAffixSigil(
           g,
@@ -49149,7 +49153,7 @@ export class AshtideScene extends Phaser.Scene {
         const shieldRimAlpha = isAshWarder
           ? 0.88 + 0.08 * qWarderFlash
           : 0.92 + 0.04 * asherFlashIntensity;
-        const shieldClip = overlayClip;
+        const shieldClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
         if (isWarden) {
           if (arcSurvivesClipBounds(cx, shieldCy, shieldRadius, arcTable, 2.4, shieldClip)) {
             drawPrecomputedArcFast(
@@ -49257,10 +49261,9 @@ export class AshtideScene extends Phaser.Scene {
       const surgeClip = this.eliteAffixClipScratch;
       surgeClip.minX = overlayClip.minX;
       surgeClip.maxX = overlayClip.maxX;
+      const surgeBaseMinY = bodyClip.minY < overlayClip.minY ? bodyClip.minY : overlayClip.minY;
       surgeClip.minY =
-        onboardingBottomY > 0
-          ? Math.max(overlayClip.minY, onboardingBottomY + 2)
-          : overlayClip.minY;
+        onboardingBottomY > 0 ? Math.max(surgeBaseMinY, onboardingBottomY + 2) : surgeBaseMinY;
       surgeClip.maxY = overlayClip.maxY;
       drawSurgeEliteRushWakeOverlay(
         g,
@@ -49576,7 +49579,7 @@ export class AshtideScene extends Phaser.Scene {
         r,
         flashVisible,
         asherFlashIntensity,
-        overlayClip,
+        bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip,
       );
     }
 
@@ -49585,10 +49588,9 @@ export class AshtideScene extends Phaser.Scene {
       const affixClip = this.eliteAffixClipScratch;
       affixClip.minX = overlayClip.minX;
       affixClip.maxX = overlayClip.maxX;
+      const affixBaseMinY = bodyClip.minY < overlayClip.minY ? bodyClip.minY : overlayClip.minY;
       affixClip.minY =
-        onboardingBottomY > 0
-          ? Math.max(overlayClip.minY, onboardingBottomY + 2)
-          : overlayClip.minY;
+        onboardingBottomY > 0 ? Math.max(affixBaseMinY, onboardingBottomY + 2) : affixBaseMinY;
       affixClip.maxY = overlayClip.maxY;
       drawAshlingEliteAffixSigil(
         g,
@@ -56160,14 +56162,31 @@ export class AshtideScene extends Phaser.Scene {
     this.nonBossFlippedBarCacheCount = 0;
   }
 
+  private countVisibleDamageNumberOverlaps(active: readonly DamageNumberItem[]): number {
+    const visible = this.visibleDamageNumberScratch;
+    visible.length = 0;
+    try {
+      for (let i = 0; i < active.length; i += 1) {
+        const item = active[i]!;
+        if (resolveCrispDamageNumberAlpha(item.alpha, item.ageMs, item.lifetimeMs, item.tier) > 0) {
+          visible.push(item);
+        }
+      }
+      return countDamageNumberOverlaps(visible);
+    } finally {
+      visible.length = 0;
+    }
+  }
+
   private clearDamageNumberNonBossFlippedBars(): void {
     this.invalidateNonBossFlippedBarCache();
     this.nonBossSoftAvoidCacheAshersRef = null;
     this.nonBossSoftAvoidCacheTick = -1;
     this.nonBossSoftAvoidCacheActiveCount = -1;
     this.nonBossSoftAvoidCacheAlpha = Number.NaN;
+    this.nonBossSoftAvoidTargetIdScratch.fill(null);
     this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
-    this.damageNumberPool?.setNonBossBodyAvoidance?.(null, 0);
+    this.damageNumberPool?.setNonBossBodyAvoidance?.(null, 0, null);
   }
 
   private syncDamageNumberNonBossBodyAvoidance(renderAlpha: number): void {
@@ -56191,6 +56210,7 @@ export class AshtideScene extends Phaser.Scene {
     this.nonBossSoftAvoidCacheAlpha = renderAlpha;
 
     const dst = this.nonBossSoftAvoidScratch;
+    const idDst = this.nonBossSoftAvoidTargetIdScratch;
     let count = 0;
     for (let i = 0; i < activeCount && count < MAX_NON_BOSS_SOFT_AVOID_BODIES; i += 1) {
       const a = ashers[i]!;
@@ -56207,9 +56227,13 @@ export class AshtideScene extends Phaser.Scene {
       dst[base] = pos.x;
       dst[base + 1] = pos.y;
       dst[base + 2] = a.radius;
+      idDst[count] = this.getEntityIdKey(a.id);
       count += 1;
     }
-    this.damageNumberPool.setNonBossBodyAvoidance?.(dst, count);
+    for (let i = count; i < MAX_NON_BOSS_SOFT_AVOID_BODIES; i += 1) {
+      idDst[i] = null;
+    }
+    this.damageNumberPool.setNonBossBodyAvoidance?.(dst, count, idDst);
   }
 
   private recordNonBossFlippedBarCache(
