@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,7 +14,12 @@ import {
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import { MIN_VALID_SCREENSHOT_BYTES } from '../../tools/playtest/cdp.ts';
-import { formatCliUsage, formatComparableHighVarianceWarning } from '../../tools/playtest/cli.ts';
+import {
+  finalizeCliDeterminismVerification,
+  formatCliUsage,
+  formatComparableHighVarianceWarning,
+} from '../../tools/playtest/cli.ts';
+import { ensureViteServer } from '../../tools/playtest/process-manager.ts';
 import {
   ALL_META_CARD_IDS as barrelAllMetaCardIds,
   LIVE_CARD_POOL_COUNTS as barrelLiveCardPoolCounts,
@@ -47,6 +53,7 @@ import {
 } from '../../tools/playtest/index.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
+  buildDeterminismVerificationReport,
   buildDeviceEmulationCommands,
   buildPerfByTide,
   captureEndPhaseHeapSnapshot,
@@ -1258,6 +1265,7 @@ function makeSampleRunReport(overrides?: {
       gameDirty: false,
       qaHarnessTreeHash: 'a2741b805e53',
       qaHarnessDirty: false,
+      phaserMode: 'slim',
       unlockAllCards: false,
       startTide: null,
       screenshotsEnabled: true,
@@ -8404,6 +8412,26 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
     });
 
     it('[R52-4a/b] enforces normal-mode gameplay & heapSummarySource parity and flags simActiveCombatFrameWorkMs.p50 spread divergence', () => {
+      const defaultNormalUpgrades = [
+        {
+          frame: 300,
+          tick: 300,
+          tide: 1,
+          slotIndex: 0,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-kill-vent',
+          cardName: '杀烬急冷',
+        },
+        {
+          frame: 600,
+          tick: 600,
+          tide: 2,
+          slotIndex: 1,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-cold-bore-chamber',
+          cardName: '冷膛稳压',
+        },
+      ];
       const makeNormalRun = (overrides?: Parameters<typeof makeSampleRunReport>[0]): PlaytestRunReport =>
         makeSampleRunReport({
           mode: 'normal',
@@ -8413,6 +8441,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
             finalTide: 20,
             finalTick: 32000,
             kills: 2400,
+            upgradesPickedCount: defaultNormalUpgrades.length,
+            upgradesPicked: defaultNormalUpgrades,
             appliedUpgrades: ['chassis-kill-vent', 'chassis-cold-bore-chamber'],
             combatFrames: 1000,
             measuredFrames: 1000,
@@ -9342,8 +9372,42 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
 
       // Positive control: identical valid dense string lists pass both compareDeterminism and spread
-      const validA = makeWithApplied(['chassis-kill-vent', 'chassis-cold-bore-chamber']);
-      const validB = makeWithApplied(['chassis-kill-vent', 'chassis-cold-bore-chamber']);
+      const validPicks = [
+        {
+          frame: 300,
+          tick: 300,
+          tide: 1,
+          slotIndex: 0,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-kill-vent',
+          cardName: '杀烬急冷',
+        },
+        {
+          frame: 600,
+          tick: 600,
+          tide: 2,
+          slotIndex: 1,
+          draftKind: 'rule_card' as const,
+          cardId: 'chassis-cold-bore-chamber',
+          cardName: '冷膛稳压',
+        },
+      ];
+      const validA = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: {
+          upgradesPickedCount: 2,
+          upgradesPicked: validPicks,
+          appliedUpgrades: ['chassis-kill-vent', 'chassis-cold-bore-chamber'],
+        },
+      });
+      const validB = makeSampleRunReport({
+        mode: 'normal',
+        gameplay: {
+          upgradesPickedCount: 2,
+          upgradesPicked: validPicks,
+          appliedUpgrades: ['chassis-kill-vent', 'chassis-cold-bore-chamber'],
+        },
+      });
       expect(compareDeterminism(validA, validB)).toEqual([]);
       expect(evaluateComparableMultiRunSpread([validA, validB]).comparable).toBe(true);
     });
@@ -10291,6 +10355,15 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           ];
         }),
       );
+      const liveLikeNormalPicks = Array.from({ length: 13 }, (_, idx) => ({
+        frame: (idx + 1) * 1000,
+        tick: (idx + 1) * 1000,
+        tide: idx + 1,
+        slotIndex: idx % 3,
+        draftKind: (idx % 2 === 0 ? 'rule_card' : 'field_tuning') as 'rule_card' | 'field_tuning',
+        cardId: idx % 2 === 0 ? `chassis-card-${idx}` : 'tuning-feed-servo',
+        cardName: idx % 2 === 0 ? `规则卡${idx}` : '供弹伺服',
+      }));
       const liveLikeNormal = makeR55Base({
         screenshots: Array.from({ length: 7 }, (_, i) => ({
           key: i === 6 ? 'final' : `shot-${i}`,
@@ -10307,6 +10380,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           finalTide: 14,
           kills: 700,
           upgradesPickedCount: 13,
+          upgradesPicked: liveLikeNormalPicks,
+          appliedUpgrades: liveLikeNormalPicks.map((p) => p.cardId),
           redlineFrames: 14000,
           redlineFrameRatio: roundMetric(14000 / 20863, 4),
           throttleTierFrames: [4060, 12600, 2800, 1403],
@@ -15939,32 +16014,27 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         compareDeterminism(negStartTide, negStartTide).some((m) => m.field === 'startTide'),
       ).toBe(true);
 
-      // 4. Positive control: legitimate nullable scalars (seed: null, startTide: null, bossDisplayName: null, omitted stressTargetCount) pass when equal
+      // 4. Positive control: legitimate nullable scalars (startTide: null, bossDisplayName: null, omitted stressTargetCount) pass when equal
+      // [R83-2] seed: null, metaLoadStatus: null, and normal-mode selectedTurretConfirmed: null are fatal invalidities and rejected separately.
       const nullableA = makeSampleRunReport({
         gameplay: {
-          seed: null,
           requestedStartTide: null,
           startTide: null,
           bossDisplayName: null,
           finalHp: null,
           maxHp: null,
           lastRunAshEarned: null,
-          metaLoadStatus: null,
-          selectedTurretConfirmed: null,
           unlockedCardCount: null,
         },
       });
       const nullableB = makeSampleRunReport({
         gameplay: {
-          seed: null,
           requestedStartTide: null,
           startTide: null,
           bossDisplayName: null,
           finalHp: null,
           maxHp: null,
           lastRunAshEarned: null,
-          metaLoadStatus: null,
-          selectedTurretConfirmed: null,
           unlockedCardCount: null,
         },
       });
@@ -18359,12 +18429,22 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         const measuredFrames = combatFrames + tideCount * 20;
         const wallDurationMs = roundMetric(measuredFrames * 4.0, 2);
         const combatWallDurationMs = roundMetric(combatFrames * 4.0, 2);
+        const effectiveFinalTide = finalTideOverride ?? tideCount;
+        const endlessPicks = Array.from({ length: upgradesPickedCount }, (_, idx) => ({
+          frame: Math.min(measuredFrames, idx + 1),
+          tick: Math.min(tideCount * 500, idx + 1),
+          tide: Math.min(effectiveFinalTide, Math.max(1, Math.floor((idx * effectiveFinalTide) / Math.max(1, upgradesPickedCount)) + 1)),
+          slotIndex: idx % 3,
+          draftKind: 'field_tuning' as const,
+          cardId: 'tuning-feed-servo',
+          cardName: '供弹伺服',
+        }));
         return makeSampleRunReport({
           mode: 'normal',
           policy: 'tactical',
           gameplay: {
             outcome: 'defeat',
-            finalTide: finalTideOverride ?? tideCount,
+            finalTide: effectiveFinalTide,
             finalTick: tideCount * 500,
             finalHp: 0,
             maxHp: 120,
@@ -18385,6 +18465,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
               0,
             ],
             upgradesPickedCount,
+            upgradesPicked: endlessPicks,
+            appliedUpgrades: endlessPicks.map((p) => p.cardId),
             peakConcurrentByTide,
             tideTimeline,
           },
@@ -28349,6 +28431,18 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         gameplay: {
           requestedStartTide: null,
           startTide: null,
+          upgradesPickedCount: 1,
+          upgradesPicked: [
+            {
+              frame: 500,
+              tick: 500,
+              tide: 1,
+              slotIndex: 0,
+              draftKind: 'rule_card',
+              cardId: 'chassis-kill-vent',
+              cardName: '杀烬急冷',
+            },
+          ],
           appliedUpgrades: ['chassis-kill-vent'],
           preAppliedUpgrades: [],
         },
@@ -29748,6 +29842,604 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(bogusBridgeRes.errors.some((e) => e.includes('spreadRatio=20.0% > 15%'))).toBe(true);
       } finally {
         rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[R83-2 / R83-4 / R78-1b] compareDeterminism paired-invalidity rejection, upgradesPicked/appliedUpgrades parity, and environment.phaserMode stamping/comparability', () => {
+    const makePick = (
+      overrides: Partial<PlaytestRunReport['gameplay']['upgradesPicked'][number]> = {},
+    ): PlaytestRunReport['gameplay']['upgradesPicked'][number] => ({
+      frame: 500,
+      tick: 500,
+      tide: 1,
+      slotIndex: 0,
+      draftKind: 'rule_card',
+      cardId: 'chassis-kill-vent',
+      cardName: '杀烬急冷',
+      ...overrides,
+    });
+
+    const withEnvPhaserMode = (
+      report: PlaytestRunReport,
+      phaserMode: unknown,
+    ): PlaytestRunReport => ({
+      ...report,
+      environment: {
+        ...report.environment,
+        ...(phaserMode === Symbol.for('omit') ? {} : { phaserMode }),
+      } as PlaytestRunReport['environment'],
+    });
+
+    const makeStressBaseline = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport =>
+      withEnvPhaserMode(
+        makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          environment: {
+            screenshotsEnabled: false,
+            startTide: null,
+            unlockAllCards: false,
+            ...overrides?.environment,
+          },
+          gameplay: {
+            outcome: 'stress_complete',
+            turretId: 'ashrain',
+            simTurretId: 'autocannon',
+            stressTargetCount: 200,
+            requestedStartTide: null,
+            startTide: null,
+            finalTide: 1,
+            finalTick: 1030,
+            renderedFrames: 1030,
+            warmupFrames: 30,
+            measuredFrames: 1000,
+            combatFrames: 1000,
+            kills: 500,
+            finalHp: 1_000_000,
+            maxHp: 1_000_000,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            throttleTierFrames: [0, 1000, 0, 0],
+            upgradesPickedCount: 0,
+            upgradesPicked: [],
+            preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+            appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+            peakConcurrentByTide: { '1': 200 },
+            ...overrides?.gameplay,
+          },
+          performance: {
+            warmupFrames: 30,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            ...overrides?.performance,
+          },
+          screenshots: [],
+        }),
+        'slim',
+      );
+
+    it('[R83-2] compareDeterminism rejects paired fatal invalidity across (1)-(5) even when both runs are identical', () => {
+      const validBase = withEnvPhaserMode(makeSampleRunReport(), 'slim');
+      const validStress = makeStressBaseline();
+
+      const pairedInvalidCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'paired-consoleErrorCount-gt-0',
+          withEnvPhaserMode(makeSampleRunReport({ gameplay: { consoleErrorCount: 2 } }), 'slim'),
+          'consoleErrorCount',
+        ],
+        [
+          'paired-consoleErrors-non-empty',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              consoleErrors: [{ source: 'exception', text: 'Uncaught ReferenceError: boom' }],
+            }),
+            'slim',
+          ),
+          'consoleErrors',
+        ],
+        [
+          'paired-consoleErrors-non-array',
+          withEnvPhaserMode(
+            {
+              ...makeSampleRunReport(),
+              consoleErrors: null as unknown as PlaytestRunReport['consoleErrors'],
+            },
+            'slim',
+          ),
+          'consoleErrors',
+        ],
+        [
+          'paired-metaLoadStatus-corrupted',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { metaLoadStatus: 'corrupted' } }),
+            'slim',
+          ),
+          'metaLoadStatus',
+        ],
+        [
+          'paired-metaLoadStatus-null',
+          withEnvPhaserMode(makeSampleRunReport({ gameplay: { metaLoadStatus: null } }), 'slim'),
+          'metaLoadStatus',
+        ],
+        [
+          'paired-selectedTurretConfirmed-mismatch',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: { turretId: 'cinderlob', simTurretId: 'cinderlob', selectedTurretConfirmed: 'ashrain' },
+            }),
+            'slim',
+          ),
+          'selectedTurretConfirmed',
+        ],
+        [
+          'paired-selectedTurretConfirmed-null-in-normal',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { selectedTurretConfirmed: null } }),
+            'slim',
+          ),
+          'selectedTurretConfirmed',
+        ],
+        [
+          'paired-seed-null',
+          withEnvPhaserMode(makeSampleRunReport({ gameplay: { seed: null } }), 'slim'),
+          'seed',
+        ],
+        [
+          'paired-seed-ne-requestedSeed',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { requestedSeed: 20261129, seed: 999999 } }),
+            'slim',
+          ),
+          'seed',
+        ],
+        [
+          'paired-normal-noHitstop-true',
+          withEnvPhaserMode(makeSampleRunReport({ mode: 'normal', noHitstop: true }), 'slim'),
+          'noHitstop',
+        ],
+        [
+          'paired-stress-outcome-victory',
+          {
+            ...validStress,
+            gameplay: { ...validStress.gameplay, outcome: 'victory' },
+          },
+          'outcome',
+        ],
+        [
+          'paired-normal-outcome-stress_complete',
+          withEnvPhaserMode(
+            makeSampleRunReport({ mode: 'normal', gameplay: { outcome: 'stress_complete' } }),
+            'slim',
+          ),
+          'outcome',
+        ],
+        [
+          'paired-ticksPerFrame-4',
+          withEnvPhaserMode(makeSampleRunReport({ ticksPerFrame: 4 }), 'slim'),
+          'ticksPerFrame',
+        ],
+        [
+          'paired-finalTide-below-startTide',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              environment: { startTide: 15, unlockAllCards: true },
+              gameplay: { requestedStartTide: 15, startTide: 15, finalTide: 14 },
+            }),
+            'slim',
+          ),
+          'finalTide',
+        ],
+        [
+          'paired-measuredFrames-gt-0-empty-tideTimeline',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: { measuredFrames: 100, renderedFrames: 100, combatFrames: 100, tideTimeline: [] },
+            }),
+            'slim',
+          ),
+          'tideTimeline',
+        ],
+        [
+          'paired-untrimmed-string-list',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              environment: { startTide: 15, unlockAllCards: true },
+              gameplay: {
+                requestedStartTide: 15,
+                startTide: 15,
+                finalTide: 20,
+                preAppliedUpgrades: [' chassis-kill-vent '],
+                appliedUpgrades: [' chassis-kill-vent '],
+              },
+            }),
+            'slim',
+          ),
+          'appliedUpgrades',
+        ],
+        [
+          'paired-non-empty-unrecognizedAshlingKinds',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { unrecognizedAshlingKinds: ['mystery-ashling'] } }),
+            'slim',
+          ),
+          'unrecognizedAshlingKinds',
+        ],
+        [
+          'paired-non-empty-unrecognizedOfferedCardIds',
+          withEnvPhaserMode(
+            makeSampleRunReport({ gameplay: { unrecognizedOfferedCardIds: ['mystery-card'] } }),
+            'slim',
+          ),
+          'unrecognizedOfferedCardIds',
+        ],
+        [
+          'paired-canvas2d-non-null-webglRenderer',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              environment: { rendererType: 'canvas2d', webglVendor: null, webglRenderer: 'ANGLE' },
+            }),
+            'slim',
+          ),
+          'environment.webglRenderer',
+        ],
+      ];
+
+      expect(compareDeterminism(validBase, withEnvPhaserMode(makeSampleRunReport(), 'slim'))).toEqual([]);
+      expect(compareDeterminism(validStress, makeStressBaseline())).toEqual([]);
+
+      for (const [name, badRep, expectedField] of pairedInvalidCases) {
+        const diffs = compareDeterminism(badRep, badRep);
+        expect(
+          diffs.some((m) => m.field === expectedField || m.field.startsWith(`${expectedField}[`)),
+          `[R83-2] compareDeterminism(${name}) must reject with field "${expectedField}" (got: ${JSON.stringify(diffs)})`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R83-4] enforces gameplay.upgradesPicked schema, upgradesPickedCount parity, stress ban, and preApplied+picked === appliedUpgrades sequence parity across all validators', () => {
+      const pick1 = makePick({ frame: 500, tick: 480, tide: 1, slotIndex: 0, draftKind: 'rule_card', cardId: 'chassis-kill-vent', cardName: '杀烬急冷' });
+      const pick2 = makePick({ frame: 1100, tick: 1050, tide: 2, slotIndex: 1, draftKind: 'field_tuning', cardId: 'tuning-feed-servo', cardName: '供弹伺服' });
+      const pick3 = makePick({ frame: 1800, tick: 1700, tide: 3, slotIndex: 2, draftKind: 'field_tuning', cardId: 'tuning-feed-servo', cardName: '供弹伺服' });
+
+      // Positive control: normal run with duplicate field tunings
+      const validNormal = withEnvPhaserMode(
+        makeSampleRunReport({
+          gameplay: {
+            finalTide: 20,
+            upgradesPickedCount: 3,
+            upgradesPicked: [pick1, pick2, pick3],
+            preAppliedUpgrades: [],
+            appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo', 'tuning-feed-servo'],
+          },
+        }),
+        'slim',
+      );
+      expect(validateCoreSingleRunProvenance(validNormal, 'R83-4-ValidNormal')).toEqual([]);
+      expect(compareDeterminism(validNormal, validNormal)).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([validNormal, validNormal]).comparable).toBe(true);
+
+      // Positive control: jump-start normal run combining preAppliedUpgrades + upgradesPicked
+      const validJump = withEnvPhaserMode(
+        makeSampleRunReport({
+          environment: { startTide: 6, unlockAllCards: true },
+          gameplay: {
+            requestedStartTide: 6,
+            startTide: 6,
+            finalTide: 20,
+            upgradesPickedCount: 1,
+            upgradesPicked: [makePick({ frame: 600, tick: 580, tide: 6, cardId: 'tuning-slag-coating', cardName: '蚀甲涂覆', draftKind: 'field_tuning' })],
+            preAppliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
+            appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo', 'tuning-slag-coating'],
+          },
+        }),
+        'slim',
+      );
+      expect(validateCoreSingleRunProvenance(validJump, 'R83-4-ValidJump')).toEqual([]);
+
+      // Negative cases:
+      const badUpgradeCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'upgradesPickedCount-mismatch',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [pick1],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPickedCount',
+        ],
+        [
+          'appliedUpgrades-missing-pick',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [pick1, pick2],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'appliedUpgrades',
+        ],
+        [
+          'appliedUpgrades-order-swapped',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [pick1, pick2],
+                appliedUpgrades: ['tuning-feed-servo', 'chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'appliedUpgrades',
+        ],
+        [
+          'stress-non-empty-upgradesPicked',
+          makeStressBaseline({
+            gameplay: {
+              upgradesPickedCount: 1,
+              upgradesPicked: [makePick({ frame: 100, tick: 100, tide: 1, cardId: 'chassis-kill-vent' })],
+              preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+              appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge', 'chassis-kill-vent'],
+            },
+          }),
+          'upgradesPicked',
+        ],
+        [
+          'invalid-pick-slotIndex-4',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 1,
+                upgradesPicked: [makePick({ slotIndex: 4 })],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPicked',
+        ],
+        [
+          'invalid-pick-draftKind-null',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 1,
+                upgradesPicked: [makePick({ draftKind: null })],
+                appliedUpgrades: ['chassis-kill-vent'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPicked',
+        ],
+        [
+          'non-monotonic-pick-frame',
+          withEnvPhaserMode(
+            makeSampleRunReport({
+              gameplay: {
+                upgradesPickedCount: 2,
+                upgradesPicked: [
+                  makePick({ frame: 1200, tick: 500, tide: 1, cardId: 'chassis-kill-vent' }),
+                  makePick({ frame: 900, tick: 1000, tide: 2, cardId: 'tuning-feed-servo', draftKind: 'field_tuning', cardName: '供弹伺服' }),
+                ],
+                appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
+              },
+            }),
+            'slim',
+          ),
+          'upgradesPicked',
+        ],
+      ];
+
+      for (const [name, badRep, expectedToken] of badUpgradeCases) {
+        const coreIssues = validateCoreSingleRunProvenance(badRep, name);
+        expect(
+          coreIssues.some((e) => e.includes(expectedToken)),
+          `[R83-4] validateCoreSingleRunProvenance(${name}) must mention "${expectedToken}" (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const detDiffs = compareDeterminism(badRep, badRep);
+        expect(
+          detDiffs.length,
+          `[R83-4] compareDeterminism(${name}, ${name}) must fail closed`,
+        ).toBeGreaterThan(0);
+      }
+
+      // Cross-run upgradesPicked metadata divergence with identical appliedUpgrades must fail evaluateComparableMultiRunSpread
+      const validNormalDiffSlot = withEnvPhaserMode(
+        makeSampleRunReport({
+          gameplay: {
+            finalTide: 20,
+            upgradesPickedCount: 3,
+            upgradesPicked: [makePick({ ...pick1, slotIndex: 2 }), pick2, pick3],
+            preAppliedUpgrades: [],
+            appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo', 'tuning-feed-servo'],
+          },
+        }),
+        'slim',
+      );
+      const spreadSlotDiff = evaluateComparableMultiRunSpread([validNormal, validNormalDiffSlot]);
+      expect(spreadSlotDiff.comparable).toBe(false);
+      expect(spreadSlotDiff.issues.some((e) => e.includes('upgradesPicked'))).toBe(true);
+    });
+
+    it('[R78-1b] rejects missing/invalid environment.phaserMode fail-closed and rejects slim vs full across spread, determinism, and policy pair gate', () => {
+      const slimTact = withEnvPhaserMode(
+        makeSampleRunReport({
+          policy: 'tactical',
+          environment: { policy: 'tactical', policyVersion: 'tactical-v2' },
+          gameplay: { policy: 'tactical', outcome: 'victory', finalTide: 20, kills: 2400 },
+        }),
+        'slim',
+      );
+      const fullTact = withEnvPhaserMode(slimTact, 'full');
+      const slimDumb = withEnvPhaserMode(
+        makeSampleRunReport({
+          policy: 'dumb',
+          environment: { policy: 'dumb', policyVersion: 'dumb-v1' },
+          gameplay: {
+            policy: 'dumb',
+            outcome: 'defeat',
+            finalHp: 0,
+            finalTide: 8,
+            kills: 500,
+            throttleTierFrames: [0, 1000, 0, 0],
+            combatFrames: 1000,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+          },
+        }),
+        'slim',
+      );
+      const fullDumb = withEnvPhaserMode(slimDumb, 'full');
+
+      // Missing / invalid phaserMode MUST fail closed
+      const { phaserMode: _omitPhaser, ...envWithoutPhaser } = slimTact.environment as unknown as Record<string, unknown>;
+      const missingPhaserRep: PlaytestRunReport = {
+        ...slimTact,
+        environment: envWithoutPhaser as unknown as PlaytestRunReport['environment'],
+      };
+      for (const [label, badRep] of [
+        ['missing', missingPhaserRep],
+        ['null', withEnvPhaserMode(slimTact, null)],
+        ['bogus', withEnvPhaserMode(slimTact, 'bogus')],
+        ['uppercase', withEnvPhaserMode(slimTact, 'SLIM')],
+      ] as const) {
+        expect(
+          validateCoreSingleRunProvenance(badRep, label).some((e) => e.includes('environment.phaserMode')),
+          `[R78-1b] validateCoreSingleRunProvenance(${label}) must reject invalid phaserMode`,
+        ).toBe(true);
+        expect(
+          compareDeterminism(badRep, badRep).some((m) => m.field === 'environment.phaserMode'),
+          `[R78-1b] compareDeterminism(${label}) must reject invalid phaserMode`,
+        ).toBe(true);
+      }
+
+      // slim vs full mismatch MUST fail spread, compareDeterminism, and evaluatePolicyPairGate
+      const spreadMismatch = evaluateComparableMultiRunSpread([slimTact, fullTact]);
+      expect(spreadMismatch.comparable).toBe(false);
+      expect(spreadMismatch.issues.some((e) => e.includes('environment.phaserMode'))).toBe(true);
+
+      const detMismatch = compareDeterminism(slimTact, fullTact);
+      expect(detMismatch.some((m) => m.field === 'environment.phaserMode')).toBe(true);
+
+      const pairMismatch = evaluatePolicyPairGate(slimDumb, fullTact);
+      expect(pairMismatch.passed).toBe(false);
+      expect(
+        pairMismatch.alarms.some(
+          (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('phaserMode'),
+        ),
+      ).toBe(true);
+
+      // Positive controls: matching slim/slim and full/full pass
+      expect(evaluateComparableMultiRunSpread([slimTact, slimTact]).comparable).toBe(true);
+      expect(evaluateComparableMultiRunSpread([fullTact, fullTact]).comparable).toBe(true);
+      expect(evaluatePolicyPairGate(slimDumb, slimTact).passed).toBe(true);
+      expect(evaluatePolicyPairGate(fullDumb, fullTact).passed).toBe(true);
+
+      // Object.prototype.phaserMode pollution MUST NOT satisfy missing own phaserMode
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'phaserMode', {
+        value: 'slim',
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(
+          validateCoreSingleRunProvenance(missingPhaserRep, 'proto-phaser').some((e) =>
+            e.includes('environment.phaserMode'),
+          ),
+        ).toBe(true);
+        expect(
+          compareDeterminism(missingPhaserRep, missingPhaserRep).some(
+            (m) => m.field === 'environment.phaserMode',
+          ),
+        ).toBe(true);
+        expect(evaluateComparableMultiRunSpread([missingPhaserRep, missingPhaserRep]).comparable).toBe(
+          false,
+        );
+      } finally {
+        delete objProto['phaserMode'];
+      }
+    });
+
+    it('[R83-2 / R78-1b] runner/CLI --verify-determinism rejects paired-invalid & timeout runs before PASS/JSON write, and ensureViteServer stamps verified phaserMode', async () => {
+      // 1. Paired timeout without allowTimeout MUST produce verified=false in CLI finalizer (never PASS / verified:true)
+      const timeoutRep = makeSampleRunReport({
+        gameplay: { outcome: 'timeout' },
+      });
+      const rawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        timeoutRep,
+        timeoutRep,
+      );
+      expect(rawDet.verified).toBe(true);
+      const cliStrict = finalizeCliDeterminismVerification(rawDet, { allowTimeout: false });
+      expect(cliStrict.report.verified).toBe(false);
+      expect(cliStrict.run1Validation.ok).toBe(false);
+      expect(cliStrict.run2Validation.ok).toBe(false);
+      expect(cliStrict.report.mismatches.some((m) => m.field === 'run1.validation')).toBe(true);
+      expect(cliStrict.report.mismatches.some((m) => m.field === 'run2.validation')).toBe(true);
+
+      // With allowTimeout=true, identical valid timeout runs pass cleanly
+      const cliAllowed = finalizeCliDeterminismVerification(rawDet, { allowTimeout: true });
+      expect(cliAllowed.report.verified).toBe(true);
+      expect(cliAllowed.report.mismatches).toEqual([]);
+
+      // 2. Paired corrupted perfByTide fails buildDeterminismVerificationReport directly (verified=false)
+      const badPerfRep = makeSampleRunReport({
+        performance: { perfByTide: {} },
+      });
+      const badPerfDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        badPerfRep,
+        badPerfRep,
+      );
+      expect(badPerfDet.verified).toBe(false);
+      expect(badPerfDet.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+
+      // 3. ensureViteServer stamps verified phaserMode='slim' on ViteServerHandle from X-Ashtide-Qa-Phaser-Mode header
+      const fakeRoot = mkdtempSync(join(tmpdir(), 'ashtide-r78-1b-'));
+      const server = createServer((_req, res) => {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'X-Ashtide-Qa-Root': fakeRoot,
+          'X-Ashtide-Qa-Phaser-Mode': 'slim',
+        });
+        res.end('<!doctype html><title>Ashtide</title><script type="module" src="/src/main.ts"></script>');
+      });
+      try {
+        await new Promise<void>((resolveListen, rejectListen) => {
+          server.once('error', rejectListen);
+          server.listen(0, '127.0.0.1', () => resolveListen());
+        });
+        const addr = server.address();
+        if (addr === null || typeof addr === 'string') {
+          throw new Error('Failed to bind local test HTTP server');
+        }
+        const handle = await ensureViteServer(fakeRoot, addr.port);
+        expect(handle.reusePath).toBe('preexisting');
+        expect(handle.phaserMode).toBe('slim');
+        await handle.stop();
+      } finally {
+        await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+        rmSync(fakeRoot, { recursive: true, force: true });
       }
     });
   });
