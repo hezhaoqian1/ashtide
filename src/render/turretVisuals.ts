@@ -134,7 +134,7 @@ export interface DeliveryProjectileSnapshot {
   readonly phase?: ReturningBladePhase | undefined;
   readonly isHovering?: boolean | undefined;
   readonly isReturning?: boolean | undefined;
-  /** Optional rear-tail clearance clamp in px for escalating_lance so freshly fired spears stay clear of the muzzle tip. */
+  /** Optional rear-tail clearance clamp in px for escalating_lance, pierce_slug, and rapid_stream so freshly fired shots stay clear of the muzzle tip. */
   readonly muzzleTailClampDist?: number | undefined;
 }
 
@@ -2156,7 +2156,13 @@ export function drawDeliveryProjectile(
     switch (delivery) {
       case 'rapid_stream': {
         // Crisp rapid autocannon tracer bolt
-        const tailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0);
+        const fullTailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0);
+        const rawClamp = proj.muzzleTailClampDist;
+        const tailLen =
+          rawClamp !== undefined && Number.isFinite(rawClamp)
+            ? clamp(rawClamp, 4, fullTailLen)
+            : fullTailLen;
+        const coreTailLen = Math.min(fullTailLen * 0.58, tailLen);
         const outerW = isRedline ? 6.2 : 4.4;
         const coreW = isRedline ? 3.2 : 2.3;
 
@@ -2194,8 +2200,8 @@ export function drawDeliveryProjectile(
           );
           fillThickLine(
             g,
-            px - dirX * (tailLen * 0.58),
-            py - dirY * (tailLen * 0.58),
+            px - dirX * coreTailLen,
+            py - dirY * coreTailLen,
             px + dirX * (radius * 1.25),
             py + dirY * (radius * 1.25),
             coreW,
@@ -2208,16 +2214,48 @@ export function drawDeliveryProjectile(
 
       case 'pierce_slug': {
         // 断脊: blazing heavy armor-piercing tungsten dart with long molten wake
-        const wakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0);
+        const fullWakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0);
         const bodyLen = Math.max(16, radius * 2.4);
         const halfW = Math.max(3.6, radius * 0.72);
+        const bodyRear = bodyLen * 0.55;
+        const fullWakeHalfW = halfW * 1.35;
+        let wakeHalfW = fullWakeHalfW;
+        const rawClamp = proj.muzzleTailClampDist;
+        let wakeLen = fullWakeLen;
+        let spineTailLen = fullWakeLen * 0.55;
+        if (rawClamp !== undefined && Number.isFinite(rawClamp)) {
+          const maxMiterLen = BACKING_TRIANGLE_PAD_PX * BACKING_TRIANGLE_MAX_MITER;
+          const casingBack = bodyRear + BACKING_TRIANGLE_PAD_PX;
+          const effectiveClamp = Math.max(casingBack, rawClamp);
+          // Short-circuit large finite clamps (incl. 1e155/1e308) and large-radius casings that already exceed fullWakeLen + maxMiterLen
+          if (effectiveClamp < fullWakeLen + maxMiterLen) {
+            const availAlt = effectiveClamp - 4;
+            // Taper wake width smoothly near casingBack so base-corner miter backing never spikes wider than the unclamped silhouette
+            wakeHalfW = Math.min(fullWakeHalfW, Math.max(halfW * 0.65, availAlt * 0.32));
+            const padRatio = BACKING_TRIANGLE_PAD_PX / wakeHalfW;
+            let maxSafeAlt = 0;
+            if (availAlt > BACKING_TRIANGLE_PAD_PX && padRatio < 0.95) {
+              const denom = 1 - padRatio * padRatio;
+              const disc = Math.sqrt(availAlt * availAlt + denom * wakeHalfW * wakeHalfW);
+              maxSafeAlt = Math.max(0, (availAlt - padRatio * disc) / denom);
+            }
+            const miteredSafeWakeLen = 4 + maxSafeAlt;
+            const cappedSafeWakeLen = Math.max(miteredSafeWakeLen, effectiveClamp - maxMiterLen);
+            if (cappedSafeWakeLen < fullWakeLen) {
+              wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
+              spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
+            } else {
+              wakeHalfW = fullWakeHalfW;
+            }
+          }
+        }
 
         const wakeAx = px - dirX * wakeLen;
         const wakeAy = py - dirY * wakeLen;
-        const wakeBx = px - dirX * 4 + perpX * (halfW * 1.35);
-        const wakeBy = py - dirY * 4 + perpY * (halfW * 1.35);
-        const wakeCx = px - dirX * 4 - perpX * (halfW * 1.35);
-        const wakeCy = py - dirY * 4 - perpY * (halfW * 1.35);
+        const wakeBx = px - dirX * 4 + perpX * wakeHalfW;
+        const wakeBy = py - dirY * 4 + perpY * wakeHalfW;
+        const wakeCx = px - dirX * 4 - perpX * wakeHalfW;
+        const wakeCy = py - dirY * 4 - perpY * wakeHalfW;
         const noseAx = px + dirX * (bodyLen * 0.3) + perpX * halfW;
         const noseAy = py + dirY * (bodyLen * 0.3) + perpY * halfW;
         const noseBx = px + dirX * (bodyLen * 0.95);
@@ -2233,8 +2271,8 @@ export function drawDeliveryProjectile(
           emitOffsetBackingTriangle(g, noseAx, noseAy, noseBx, noseBy, noseCx, noseCy, BACKING_TRIANGLE_PAD_PX);
           fillThickLineStyled(
             g,
-            px - dirX * (wakeLen * 0.55),
-            py - dirY * (wakeLen * 0.55),
+            px - dirX * spineTailLen,
+            py - dirY * spineTailLen,
             px + dirX * (bodyLen * 0.75),
             py + dirY * (bodyLen * 0.75),
             3.0 + GROUND_CUE_BACKING_PAD_PX,
@@ -2248,7 +2286,7 @@ export function drawDeliveryProjectile(
             dirY,
             perpX,
             perpY,
-            -bodyLen * 0.55 - 1.2,
+            -bodyRear - 1.2,
             halfW * 0.85 + 1.2,
             bodyLen * 0.35 + 1.0,
             halfW * 0.65 + 1.2,
@@ -2265,12 +2303,12 @@ export function drawDeliveryProjectile(
           setPendingFillStyle(wakeColor, wakeAlpha);
           emitTriangle(g, wakeAx, wakeAy, wakeBx, wakeBy, wakeCx, wakeCy);
           setPendingFillStyle(COLOR_DART_ALLOY, 1);
-          fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
+          fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyRear, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
           // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
           fillThickLine(
             g,
-            px - dirX * (bodyLen * 0.55),
-            py - dirY * (bodyLen * 0.55),
+            px - dirX * bodyRear,
+            py - dirY * bodyRear,
             px + dirX * (bodyLen * 0.36),
             py + dirY * (bodyLen * 0.36),
             4.6,
@@ -2282,8 +2320,8 @@ export function drawDeliveryProjectile(
           emitTriangle(g, noseAx, noseAy, noseBx, noseBy, noseCx, noseCy);
           fillThickLineStyled(
             g,
-            px - dirX * (wakeLen * 0.55),
-            py - dirY * (wakeLen * 0.55),
+            px - dirX * spineTailLen,
+            py - dirY * spineTailLen,
             px + dirX * (bodyLen * 0.75),
             py + dirY * (bodyLen * 0.75),
             3.0,

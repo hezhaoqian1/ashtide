@@ -1,3 +1,4 @@
+import { tryFillQuadFastBatch } from '../render/fastGraphicsBatch.ts';
 import { TURRET_VISUALS_ASPHALT_HEX, type GraphicsLike } from '../render/turretVisuals.ts';
 import { REDLINE_MIN_RATIO, TURRET_X, WORLD_HEIGHT, WORLD_WIDTH } from '../sim/constants.ts';
 import type { OnboardingViewState } from './onboardingFlow.ts';
@@ -303,8 +304,10 @@ export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapsh
 
   // Pass 1: crisp dark backing (0x0d1015 @ 0.88) behind contact diamond (r+1.8) & 4x6 guide ticks
   g.fillStyle(c.touchTetherBacking, TETHER_BACKING_ALPHA);
-  g.fillTriangle(fx, fy - backR, fx + backR, fy, fx - backR, fy);
-  g.fillTriangle(fx, fy + backR, fx + backR, fy, fx - backR, fy);
+  if (!tryFillQuadFastBatch(g, fx + backR, fy, fx, fy - backR, fx - backR, fy, fx, fy + backR)) {
+    g.fillTriangle(fx + backR, fy, fx, fy - backR, fx - backR, fy);
+    g.fillTriangle(fx + backR, fy, fx - backR, fy, fx, fy + backR);
+  }
   if (hasTicks) {
     for (let i = 1; i <= 3; i += 1) {
       g.fillRect(fx + (ax - fx) * (i * 0.25) - 2, fy + (ay - fy) * (i * 0.25) - 3, 4, 6);
@@ -313,8 +316,10 @@ export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapsh
 
   // Pass 2: colored contact diamond (r=5) + 3 evenly spaced 2x4 guide ticks
   g.fillStyle(tetherColor, clamp(0.68 + 0.24 * effFlash, 0.68, 0.92));
-  g.fillTriangle(fx, fy - r, fx + r, fy, fx - r, fy);
-  g.fillTriangle(fx, fy + r, fx + r, fy, fx - r, fy);
+  if (!tryFillQuadFastBatch(g, fx + r, fy, fx, fy - r, fx - r, fy, fx, fy + r)) {
+    g.fillTriangle(fx + r, fy, fx, fy - r, fx - r, fy);
+    g.fillTriangle(fx + r, fy, fx - r, fy, fx, fy + r);
+  }
   if (hasTicks) {
     const flashScale = 0.8 + 0.2 * effFlash;
     for (let i = 1; i <= 3; i += 1) {
