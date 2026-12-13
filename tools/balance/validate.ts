@@ -10490,15 +10490,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
           const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
           if (!bundle.turrets.some((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id))) continue;
+          // [#594 Core Slice X] stepBulwarkActiveVent (cardsExpansion.ts:6104-6272) now yields to #16 manual_vent_barrier & #36 ember_detonator_charges;
+          // only #14 hold_fire_field_repair (holdDelaySec > ventHoldSec, 0.50s > 0.35s) still collides with the 0.35s hold-fire auto-vent.
           const collides = other.ruleHook.effects.some((e) => {
             if (e === null || typeof e !== 'object') return false;
             const r = e as unknown as Record<string, unknown>;
-            if (r.kind === 'manual_vent_barrier') return ventHoldSec < 0.6 - 1e-9;
             if (r.kind === 'hold_fire_field_repair' && isFiniteNum(r.holdDelaySec)) {
               return Number(r.holdDelaySec) > ventHoldSec + 1e-9;
-            }
-            if (r.kind === 'ember_detonator_charges' && isFiniteNum(r.holdFireDetonateSec)) {
-              return Number(r.holdFireDetonateSec) > ventHoldSec + 1e-9;
             }
             return false;
           });
@@ -10508,7 +10506,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         if (collidingHoldPartners.length > 0) {
           warnings.push(
-            `cross-card bulwark-autovent+hold-fire: ${srcCard.id} (${ventHoldSec.toFixed(2)}s unconditional auto-vent, cardsExpansion.ts:6102) burns ${ventCost} barrier before co-draftable hold-fire partners [${collidingHoldPartners.join(', ')}] activate`,
+            `cross-card bulwark-autovent+hold-fire: ${srcCard.id} (${ventHoldSec.toFixed(2)}s unconditional auto-vent, cardsExpansion.ts:6205) burns ${ventCost} barrier before co-draftable hold-fire partners [${collidingHoldPartners.join(', ')}] activate`,
           );
         }
         const rawRc50 =
@@ -10534,7 +10532,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             : '';
         if (rc50.includes('可耗') || ds50.includes('可耗')) {
           warnings.push(
-            `expansionCard[${srcCard.id}][kinetic_bulwark_slam]: copy implies opt-in ("可耗") for unconditional ${ventHoldSec.toFixed(2)}s hold-fire auto-vent (cardsExpansion.ts:6102)`,
+            `expansionCard[${srcCard.id}][kinetic_bulwark_slam]: copy implies opt-in ("可耗") for unconditional ${ventHoldSec.toFixed(2)}s hold-fire auto-vent (cardsExpansion.ts:6205)`,
           );
         }
       }
