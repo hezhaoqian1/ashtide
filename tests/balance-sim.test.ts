@@ -4564,7 +4564,7 @@ describe('Headless balance simulator', () => {
       });
       expect(wipeRes.telemetry.ventBarriersEarned).toBeGreaterThanOrEqual(1);
       expect(wipeRes.telemetry.overheats).toBeGreaterThanOrEqual(1);
-      // Overheat wiped the carried barrier (22), dealt 5 self-damage, and left turret unshielded for the 15-dmg melee hit (>= 20 dmg)!
+      // Overheat wiped the carried barrier (20), dealt 5 self-damage, and left turret unshielded for the 15-dmg melee hit (>= 20 dmg)!
       expect(wipeRes.tideStats[1]!.hullDamageTaken).toBeGreaterThanOrEqual(20);
     });
 
