@@ -339,10 +339,14 @@ var Graphics = new Class({
             {
                 this.renderCanvas(renderer, this, cam, null, ctx, false);
 
-                if (texture)
+                if (texture && typeof texture.refresh === 'function')
                 {
                     texture.refresh();
                 }
+            }
+            else if (createdKey && texture && typeof texture.destroy === 'function')
+            {
+                texture.destroy();
             }
         }
         catch (err)

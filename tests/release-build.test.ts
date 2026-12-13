@@ -8919,17 +8919,40 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(zeroSrcFrame.u1).toBe(0);
     expect(zeroSrcFrame.v0).toBe(0);
     expect(zeroSrcFrame.v1).toBe(0);
-    // [Audit R124 #7] Frame retains halfWidth/halfHeight/centerX/centerY, clamps setCropUVs u0/v0/u1/v1 to [0,1] (no flipX u0>u1 inversion), and clone() copies customPivot
+    // [Audit R124 #7 & R126 #4] Frame retains halfWidth/halfHeight/centerX/centerY, clamps setCropUVs u0/v0/u1/v1 to [0,1] on horizontal/vertical overflow & underflow + updateCropUVs flip toggles, and clone() copies customPivot
     expect(slimFrame.halfWidth).toBe(60);
     expect(slimFrame.halfHeight).toBe(30);
     expect(slimFrame.centerX).toBe(60);
     expect(slimFrame.centerY).toBe(30);
-    const overFrame = new SlimFrame({ source: [{ width: 100, height: 100, glTexture: null }] }, 'over', 0, 0, 0, 200, 100);
-    const overCrop: Record<string, number> = {};
-    (overFrame.setCropUVs as (...a: unknown[]) => unknown)(overCrop, 0, 0, 50, 50, true, false);
-    expect(overCrop.u0).toBeLessThanOrEqual(overCrop.u1!);
-    expect(overCrop.u0).toBeGreaterThanOrEqual(0);
-    expect(overCrop.u1).toBeLessThanOrEqual(1);
+    const overFrameH = new SlimFrame({ source: [{ width: 100, height: 100, glTexture: null }] }, 'overH', 0, 0, 0, 200, 100);
+    const overCropH: Record<string, number | boolean> = {};
+    (overFrameH.setCropUVs as (...a: unknown[]) => unknown)(overCropH, 0, 0, 50, 50, true, false);
+    expect(overCropH.u0).toBe(1);
+    expect(overCropH.u1).toBe(1);
+    expect(overCropH.v0).toBe(0);
+    expect(overCropH.v1).toBe(0.5);
+    (overFrameH.updateCropUVs as (...a: unknown[]) => unknown)(overCropH, false, false);
+    expect(overCropH.u0).toBe(0);
+    expect(overCropH.u1).toBe(0.5);
+    expect(overCropH.v0).toBe(0);
+    expect(overCropH.v1).toBe(0.5);
+    const overFrameV = new SlimFrame({ source: [{ width: 100, height: 100, glTexture: null }] }, 'overV', 0, 0, 0, 100, 200);
+    const overCropV: Record<string, number | boolean> = {};
+    (overFrameV.setCropUVs as (...a: unknown[]) => unknown)(overCropV, 0, 0, 50, 50, false, true);
+    expect(overCropV.u0).toBe(0);
+    expect(overCropV.u1).toBe(0.5);
+    expect(overCropV.v0).toBe(1);
+    expect(overCropV.v1).toBe(1);
+    (overFrameV.updateCropUVs as (...a: unknown[]) => unknown)(overCropV, false, false);
+    expect(overCropV.v0).toBe(0);
+    expect(overCropV.v1).toBe(0.5);
+    const underFrame = new SlimFrame({ source: [{ width: 100, height: 100, glTexture: null }] }, 'under', 0, -120, -120, 50, 50);
+    const underCrop: Record<string, number | boolean> = {};
+    (underFrame.setCropUVs as (...a: unknown[]) => unknown)(underCrop, 0, 0, 50, 50, false, false);
+    expect(underCrop.u0).toBe(0);
+    expect(underCrop.u1).toBe(0);
+    expect(underCrop.v0).toBe(0);
+    expect(underCrop.v1).toBe(0);
     // clone() preserves mutated x/y/width/height/customPivot ([Audit R120 #3 & R124 #7]), destroy() nulls source (cachedWebGLText isDestroyedText invariant), post-destroy safety & 6 pruned methods
     slimFrame.x = 4;
     slimFrame.y = 6;
@@ -9112,14 +9135,20 @@ describe('vite.config.ts build hardening & determinism', () => {
     let fakeGoCtorCalls = 0;
     const FakeGfxBaseCamera = function (this: Record<string, unknown>) {
       this.scene = null;
+      this.sceneManager = null;
+      this.scaleManager = null;
+      this.cameraManager = null;
       this.x = 0;
       this.y = 0;
       this.width = 0;
       this.height = 0;
       this.scrollX = 0;
       this.scrollY = 0;
-      this.setScene = (s: unknown) => {
+      this.setScene = (s: { sys?: { scale?: unknown } } | null) => {
         this.scene = s;
+        this.sceneManager = s ? { owner: 'sceneManager' } : null;
+        this.scaleManager = s?.sys?.scale ?? null;
+        this.cameraManager = s ? { owner: 'cameraManager' } : null;
         return this;
       };
       this.setViewport = (x: number, y: number, w: number, h: number) => {
@@ -9224,10 +9253,10 @@ describe('vite.config.ts build hardening & determinism', () => {
         textures: {
           exists: (k: string) => fakeTexStore.has(k),
           get: (k: string) => fakeTexStore.get(k),
-          createCanvas: (k: string) => {
+          createCanvas: (k: string, _w?: number, _h?: number) => {
             createdCanvasTextures += 1;
             const tex = {
-              getSourceImage: () => ({ getContext: () => fakeGfxCtx }),
+              getSourceImage: () => ({ getContext: (): { id: string } | null => fakeGfxCtx }),
               refresh: () => {
                 refreshedTextures += 1;
               },
@@ -9274,17 +9303,20 @@ describe('vite.config.ts build hardening & determinism', () => {
     (defaultAlphaStock.fillStyle as (c: number) => unknown)(0x00ff00);
     expect(defaultAlphaSlim.commandBuffer).toEqual(defaultAlphaStock.commandBuffer);
 
-    // generateTexture: new string key, existing canvas key (with omitted dims -> scale 540x960), direct cross-realm canvas, TargetCamera cleanup, and rollback on render throw
+    // generateTexture: new string key (with createCanvas dim capture), existing canvas key, plain canvas-backed Texture (no refresh), null getContext() rollback ([Audit R126 #2 & #3]), direct cross-realm canvas, full TargetCamera cleanup, and rollback on render throw
     const getCtxArgs: unknown[][] = [];
+    const createCanvasCalls: Array<[string, number, number]> = [];
+    let nextFakeCtx: { id: string } | null = fakeGfxCtx;
     const fakeTexCanvas = {
-      getContext: (...args: unknown[]) => {
+      getContext: (...args: unknown[]): { id: string } | null => {
         getCtxArgs.push(args);
-        return fakeGfxCtx;
+        return nextFakeCtx;
       },
     };
     let rolledBackDestroyCount = 0;
-    mockGfxScene.sys.textures.createCanvas = (k: string) => {
+    mockGfxScene.sys.textures.createCanvas = (k: string, w?: number, h?: number) => {
       createdCanvasTextures += 1;
+      createCanvasCalls.push([k, w ?? -1, h ?? -1]);
       const tex = {
         getSourceImage: () => fakeTexCanvas,
         refresh: () => {
@@ -9301,6 +9333,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     (SlimGraphics.TargetCamera as Record<string, unknown>).renderList = [slimGfx];
     (slimGfx.generateTexture as (k: unknown, w?: number, h?: number) => unknown)('highway-baked', 540, 200);
     expect(createdCanvasTextures).toBe(1);
+    expect(createCanvasCalls[0]).toEqual(['highway-baked', 540, 200]);
     expect(refreshedTextures).toBe(1);
     expect(getCtxArgs[0]).toEqual(['2d', { willReadFrequently: true }]);
     expect(renderCanvasCalls[0]?.ctx).toBe(fakeGfxCtx);
@@ -9310,6 +9343,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(SlimGraphics.TargetCamera.scrollY).toBe(34);
     expect((SlimGraphics.TargetCamera.renderList as unknown[]).length).toBe(0);
     expect(SlimGraphics.TargetCamera.scene).toBeNull();
+    expect(SlimGraphics.TargetCamera.sceneManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.scaleManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.cameraManager).toBeNull();
     fakeTexStore.set('existing-key', {
       getSourceImage: () => existingCanvasImg,
       refresh: () => {
@@ -9321,12 +9357,28 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(SlimGraphics.TargetCamera.width).toBe(540);
     expect(SlimGraphics.TargetCamera.height).toBe(960);
     expect(renderCanvasCalls[1]?.ctx).toEqual({ id: 'existing-ctx' });
+    // [Audit R126 #2a] Existing plain canvas-backed Texture (no refresh() method) must render without throwing TypeError!
+    fakeTexStore.set('plain-canvas-tex', {
+      getSourceImage: () => ({ getContext: () => ({ id: 'plain-tex-ctx' }) }),
+    });
+    expect(() => (slimGfx.generateTexture as (k: string, w: number, h: number) => unknown)('plain-canvas-tex', 48, 24)).not.toThrow();
+    expect(renderCanvasCalls[2]?.ctx).toEqual({ id: 'plain-tex-ctx' });
+    expect(refreshedTextures).toBe(2);
+    // [Audit R126 #2b] Newly created CanvasTexture whose getContext('2d') returns null must roll back (destroy) without leaking blank key!
+    nextFakeCtx = null;
+    expect(() => (slimGfx.generateTexture as (k: string, w: number, h: number) => unknown)('null-ctx-key', 64, 32)).not.toThrow();
+    nextFakeCtx = fakeGfxCtx;
+    expect(createCanvasCalls[1]).toEqual(['null-ctx-key', 64, 32]);
+    expect(rolledBackDestroyCount).toBe(1);
+    expect(fakeTexStore.has('null-ctx-key')).toBe(false);
+    expect(SlimGraphics.TargetCamera.scene).toBeNull();
+    expect(SlimGraphics.TargetCamera.sceneManager).toBeNull();
     // Direct cross-realm canvas (plain duck-typed canvas with getContext, NOT instanceof HTMLCanvasElement) works & doesn't increment refreshedTextures
     const crossRealmCanvas = { getContext: () => ({ id: 'direct-ctx' }) };
     (slimGfx.generateTexture as (k: unknown, w?: number, h?: number) => unknown)(crossRealmCanvas, 64, 64);
-    expect(renderCanvasCalls[2]?.ctx).toEqual({ id: 'direct-ctx' });
+    expect(renderCanvasCalls[3]?.ctx).toEqual({ id: 'direct-ctx' });
     expect(refreshedTextures).toBe(2);
-    // Throwing inside renderCanvas rolls back newly created blank texture & clears TargetCamera
+    // Throwing inside renderCanvas rolls back newly created blank texture & clears all TargetCamera manager refs
     const origRenderCanvas = slimGfx.renderCanvas;
     slimGfx.renderCanvas = () => {
       throw new Error('bake-render-boom');
@@ -9335,9 +9387,12 @@ describe('vite.config.ts build hardening & determinism', () => {
       'bake-render-boom',
     );
     slimGfx.renderCanvas = origRenderCanvas;
-    expect(rolledBackDestroyCount).toBe(1);
+    expect(rolledBackDestroyCount).toBe(2);
     expect(fakeTexStore.has('poisoned-key')).toBe(false);
     expect(SlimGraphics.TargetCamera.scene).toBeNull();
+    expect(SlimGraphics.TargetCamera.sceneManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.scaleManager).toBeNull();
+    expect(SlimGraphics.TargetCamera.cameraManager).toBeNull();
 
     // clear() & preDestroy()
     (slimGfx.clear as () => unknown)();
@@ -9509,7 +9564,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       },
     };
     const wglPrunedCam = { alpha: 1, addToRenderList: () => undefined };
-    for (const prunedCmd of [
+    const all9PrunedGfxCmds = [
       realGfxCommands.ARC,
       realGfxCommands.GRADIENT_FILL_STYLE,
       realGfxCommands.GRADIENT_LINE_STYLE,
@@ -9519,18 +9574,24 @@ describe('vite.config.ts build hardening & determinism', () => {
       realGfxCommands.TRANSLATE,
       realGfxCommands.SCALE,
       realGfxCommands.ROTATE,
-    ]) {
+    ];
+    for (const prunedCmd of all9PrunedGfxCmds) {
+      expect(typeof prunedCmd).toBe('number');
       expect(() =>
         SlimGfxWebGLRenderer(wglPrunedRdr, { commandBuffer: [prunedCmd], alpha: 1, pipeline: {} }, wglPrunedCam),
       ).toThrow(new RegExp(`GameObjects\\.Graphics\\.renderWebGL\\(cmd=${prunedCmd}\\)[\\s\\S]*ASHTIDE_PHASER_MODE=full`));
     }
     expect(wglPrunedPost).toBe(wglPrunedPre);
 
-    // 21c. [Audit R124 #3 & #4] Differential parity vs stock GraphicsCanvasRenderer.js (via renderer.currentContext fallback) + multi-shape allowClip preservation + null renderer empty-buffer safety + all 11 pruned opcodes w/ ctx.restore finally!
+    // 21c. [Audit R124 #3/#4, R126 #3 & R127] Differential parity vs stock GraphicsCanvasRenderer.js (BOTH renderer.currentContext fallback AND WebGL explicit renderTargetCtx path) + paired ctx.save/restore depth + single-shape stock allowClip parity + multi-shape allowClip preservation + null renderer empty-buffer safety + all 9 real pruned opcodes w/ ctx.restore finally!
     let setTransformReturns = true;
     const setTransformCalls: unknown[][] = [];
     const mockSetTransform = (...args: unknown[]) => {
       setTransformCalls.push(args);
+      if (setTransformReturns) {
+        const ctxArg = args[1] as { save?: () => void } | undefined;
+        ctxArg?.save?.();
+      }
       return setTransformReturns;
     };
     const SlimGfxCanvasRenderer = runCjsStub(PHASER_SLIM_GRAPHICS_CANVAS_RENDERER, (id) => {
@@ -9554,14 +9615,23 @@ describe('vite.config.ts build hardening & determinism', () => {
       },
     ) as typeof SlimGfxCanvasRenderer;
 
-    const runCanvasCapture = (fn: typeof SlimGfxCanvasRenderer, srcGfx: Record<string, unknown>, allowClip: boolean) => {
+    const runCanvasCapture = (
+      fn: typeof SlimGfxCanvasRenderer,
+      srcGfx: Record<string, unknown>,
+      allowClip: boolean,
+      useRenderTargetCtx = false,
+    ) => {
       const log: string[] = [];
+      let saves = 0;
       let restores = 0;
       let camAdds = 0;
       const ctx = {
         lineWidth: 1,
         strokeStyle: '',
         fillStyle: '',
+        save: () => {
+          saves += 1;
+        },
         beginPath: () => log.push('beginPath'),
         closePath: () => log.push('closePath'),
         moveTo: (x: number, y: number) => log.push(`moveTo:${x},${y}`),
@@ -9579,67 +9649,79 @@ describe('vite.config.ts build hardening & determinism', () => {
           camAdds += 1;
         },
       };
-      // Pass undefined renderTargetCtx to exercise renderer.currentContext fallback!
-      fn({ currentContext: ctx }, srcGfx, cam, undefined, undefined, allowClip);
-      return { log, restores, camAdds };
+      if (useRenderTargetCtx) {
+        // WebGL-shaped renderer (NO currentContext) + explicit 5th-arg renderTargetCtx (Ashtide's live Graphics.generateTexture path!)
+        fn({ type: 2 }, srcGfx, cam, undefined, ctx, allowClip);
+      } else {
+        // Canvas2D path exercising renderer.currentContext fallback
+        fn({ currentContext: ctx }, srcGfx, cam, undefined, undefined, allowClip);
+      }
+      return { log, saves, restores, camAdds };
     };
 
     // Empty commandBuffer with null renderer MUST NOT throw or call SetTransform
     setTransformCalls.length = 0;
     expect(() => SlimGfxCanvasRenderer(null, { commandBuffer: [] }, wglPrunedCam)).not.toThrow();
     expect(setTransformCalls.length).toBe(0);
-    // SetTransform returning false skips addToRenderList and ctx.restore()
+    // SetTransform returning false skips ctx.save, addToRenderList, and ctx.restore()
     setTransformReturns = false;
     const falseTransformRes = runCanvasCapture(SlimGfxCanvasRenderer, liveWglGfx, false);
     expect(falseTransformRes.camAdds).toBe(0);
+    expect(falseTransformRes.saves).toBe(0);
     expect(falseTransformRes.restores).toBe(0);
-    // Full live draw parity vs stock GraphicsCanvasRenderer.js (via renderer.currentContext!)
+    // Full live draw parity vs stock GraphicsCanvasRenderer.js (Canvas2D fallback AND WebGL explicit renderTargetCtx!)
     setTransformReturns = true;
-    const slimCanvasRes = runCanvasCapture(SlimGfxCanvasRenderer, liveWglGfx, false);
-    const stockCanvasRes = runCanvasCapture(StockGfxCanvasRenderer, liveWglGfx, false);
+    const slimCanvasRes = runCanvasCapture(SlimGfxCanvasRenderer, liveWglGfx, false, false);
+    const stockCanvasRes = runCanvasCapture(StockGfxCanvasRenderer, liveWglGfx, false, false);
     expect(slimCanvasRes).toEqual(stockCanvasRes);
     expect(slimCanvasRes.camAdds).toBe(1);
+    expect(slimCanvasRes.saves).toBe(1);
     expect(slimCanvasRes.restores).toBe(1);
     expect(slimCanvasRes.log).toContain('moveTo:0,0');
     expect(slimCanvasRes.log).toContain('lineTo:10,0');
     expect(slimCanvasRes.log).toContain('lineTo:5,12');
-    // [Audit R124 #4] allowClip=true accumulates multiple shapes (fillRect + fillTriangle) with ONLY the initial beginPath (no mid-clip beginPath wiping out rect!)
+    const slimWebglTargetRes = runCanvasCapture(SlimGfxCanvasRenderer, liveWglGfx, false, true);
+    const stockWebglTargetRes = runCanvasCapture(StockGfxCanvasRenderer, liveWglGfx, false, true);
+    expect(slimWebglTargetRes).toEqual(stockWebglTargetRes);
+    expect(slimWebglTargetRes.saves).toBe(1);
+    expect(slimWebglTargetRes.restores).toBe(1);
+    // Single-shape allowClip=true matches stock GraphicsCanvasRenderer.js identically
+    const singleClipGfx = new SlimGraphics(mockGfxScene);
+    (singleClipGfx.fillRect as (...a: number[]) => unknown)(10, 20, 80, 40);
+    expect(runCanvasCapture(SlimGfxCanvasRenderer, singleClipGfx, true)).toEqual(
+      runCanvasCapture(StockGfxCanvasRenderer, singleClipGfx, true),
+    );
+    // [Audit R124 #4] Multi-shape allowClip=true accumulates shapes (fillRect + fillTriangle) with ONLY the initial beginPath (intentional fix over stock wiping rect!)
     const multiClipGfx = new SlimGraphics(mockGfxScene);
     (multiClipGfx.fillRect as (...a: number[]) => unknown)(10, 20, 80, 40);
     (multiClipGfx.fillTriangle as (...a: number[]) => unknown)(0, 0, 10, 0, 5, 12);
     const clipRes = runCanvasCapture(SlimGfxCanvasRenderer, multiClipGfx, true);
+    expect(clipRes.saves).toBe(1);
     expect(clipRes.restores).toBe(1);
     expect(clipRes.log.filter((e) => e === 'beginPath')).toHaveLength(1);
     expect(clipRes.log).toContain('rect:10,20,80,40');
     expect(clipRes.log).toContain('moveTo:0,0');
     expect(clipRes.log.some((e) => e.startsWith('fill:') || e.startsWith('stroke:'))).toBe(false);
-    // All 11 pruned Canvas2D opcodes throw fail-loud AND still call ctx.restore() in finally!
+    // All 9 real pruned Canvas2D opcodes throw fail-loud AND keep ctx.save() / ctx.restore() balanced in finally!
+    let prunedCanvasSaves = 0;
     let prunedCanvasRestores = 0;
     const prunedCanvasCtx = {
+      save: () => {
+        prunedCanvasSaves += 1;
+      },
       beginPath: () => undefined,
       restore: () => {
         prunedCanvasRestores += 1;
       },
     };
-    const all11PrunedCanvasCmds = [
-      realGfxCommands.ARC,
-      realGfxCommands.STROKE_TRIANGLE,
-      realGfxCommands.LINE_FX_TO,
-      realGfxCommands.MOVE_FX_TO,
-      realGfxCommands.SAVE,
-      realGfxCommands.RESTORE,
-      realGfxCommands.TRANSLATE,
-      realGfxCommands.SCALE,
-      realGfxCommands.ROTATE,
-      realGfxCommands.GRADIENT_FILL_STYLE,
-      realGfxCommands.GRADIENT_LINE_STYLE,
-    ];
-    for (const prunedCmd of all11PrunedCanvasCmds) {
+    for (const prunedCmd of all9PrunedGfxCmds) {
+      expect(typeof prunedCmd).toBe('number');
       expect(() =>
         SlimGfxCanvasRenderer({ currentContext: prunedCanvasCtx }, { commandBuffer: [prunedCmd] }, wglPrunedCam),
       ).toThrow(new RegExp(`GameObjects\\.Graphics\\.renderCanvas\\(cmd=${prunedCmd}\\)[\\s\\S]*ASHTIDE_PHASER_MODE=full`));
     }
-    expect(prunedCanvasRestores).toBe(all11PrunedCanvasCmds.length);
+    expect(prunedCanvasSaves).toBe(all9PrunedGfxCmds.length);
+    expect(prunedCanvasRestores).toBe(prunedCanvasSaves);
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
