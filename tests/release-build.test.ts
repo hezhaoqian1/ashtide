@@ -1659,24 +1659,44 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(mobileBootedMap.has('MultiPipeline')).toBe(true);
     expect((mobilePm.setMulti as () => Record<string, unknown>)()).toBe(lazyMultiProp);
 
-    // [Audit R124 #5] Transient throw during lazy _ensureBuiltIn MUST NOT permanently brick future get()/setMulti() calls!
+    // [Audit R124 #5 + R130 #2] Transient throw during lazy _ensureBuiltIn MUST destroy the failed orphan instance (clearing manager) and MUST NOT permanently brick future get()/setMulti() calls!
     const flakyPm = new SlimPipelineManager(mockRenderer);
     (flakyPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(undefined, 'MultiPipeline', true);
     let failFirstMulti = true;
+    const flakyOrphans: Array<Record<string, unknown>> = [];
+    let flakyOrphanDestroyCount = 0;
     const FlakyMulti = class extends makeMockPipelineClass('flaky-multi', false) {
       override boot() {
         if (failFirstMulti) {
           failFirstMulti = false;
+          flakyOrphans.push(this as unknown as Record<string, unknown>);
           throw new Error('transient-context-lost-boot');
         }
         super.boot();
       }
+      override destroy() {
+        flakyOrphanDestroyCount += 1;
+        super.destroy();
+      }
     };
     (flakyPm.classes as { set: (k: string, v: unknown) => void }).set('MultiPipeline', FlakyMulti);
     expect(() => (flakyPm.get as (k: string) => unknown)('MultiPipeline')).toThrow('transient-context-lost-boot');
+    expect(flakyOrphans).toHaveLength(1);
+    expect(flakyOrphanDestroyCount).toBe(1);
+    expect(flakyOrphans[0]?.manager).toBeNull();
     const recoveredMulti = (flakyPm.get as (k: string) => Record<string, unknown>)('MultiPipeline');
     expect(recoveredMulti).toBeTruthy();
     expect(flakyPm.MULTI_PIPELINE).toBe(recoveredMulti);
+    // Direct pm.add() boot failure must also roll back pipeline.manager to null
+    const DirectFailPipe = class extends makeMockPipelineClass('direct-fail', false) {
+      override boot() {
+        throw new Error('direct-add-boot-fail');
+      }
+    };
+    const directFailInst = new DirectFailPipe() as unknown as Record<string, unknown>;
+    expect(() => (flakyPm.add as (n: string, p: unknown) => unknown)('DirectFail', directFailInst)).toThrow('direct-add-boot-fail');
+    expect(directFailInst.manager).toBeNull();
+    expect((flakyPm.has as (k: string) => boolean)('DirectFail')).toBe(false);
     // Prototype keys ('toString') must NOT pass _lazyBuiltIns check
     expect((flakyPm.has as (k: string) => boolean)('toString')).toBe(false);
     expect((flakyPm.get as (k: string) => unknown)('toString')).toBeUndefined();
@@ -1730,15 +1750,53 @@ describe('vite.config.ts build hardening & determinism', () => {
     (overridePm.destroy as () => void)();
     (mobilePm.destroy as () => void)();
 
-    // [Audit R47 P3-3] Configuring a pruned defaultPipeline in slim mode MUST fail fast with actionable error
+    // [Audit R130 #2] Failing custom override in pipelineConfig MUST destroy the orphan instance, NOT clobber built-in classes, and leave manager unbooted
+    deviceState.os.desktop = true;
+    const failOverridePm = new SlimPipelineManager(mockRenderer);
+    const origMultiClass = (failOverridePm.classes as { get: (k: string) => unknown }).get('MultiPipeline');
+    const failedOverrides: Array<Record<string, unknown>> = [];
+    let failedOverrideDestroyCount = 0;
+    const ThrowingOverride = class extends makeMockPipelineClass('throwing-override', false) {
+      override boot() {
+        failedOverrides.push(this as unknown as Record<string, unknown>);
+        throw new Error('override-boot-fail');
+      }
+      override destroy() {
+        failedOverrideDestroyCount += 1;
+        super.destroy();
+      }
+    };
+    expect(() =>
+      (failOverridePm.boot as (cfg: unknown, def?: string, autoMobile?: boolean) => void)(
+        { MultiPipeline: ThrowingOverride },
+        undefined,
+        false,
+      ),
+    ).toThrow('override-boot-fail');
+    expect(failedOverrides).toHaveLength(1);
+    expect(failedOverrideDestroyCount).toBe(1);
+    expect(failedOverrides[0]?.manager).toBeNull();
+    expect((failOverridePm.classes as { get: (k: string) => unknown }).get('MultiPipeline')).toBe(origMultiClass);
+    expect((failOverridePm.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
+    expect(failOverridePm.MULTI_PIPELINE).toBeNull();
+    expect(failOverridePm.default).toBeNull();
+    (failOverridePm.destroy as () => void)();
+
+    // [Audit R47 P3-3 + R130 #2] Configuring a pruned defaultPipeline in slim mode MUST fail fast AND leave _booted=false (no silent lazy built-in boot after failed boot!)
     const badDefPm = new SlimPipelineManager(mockRenderer);
     expect(() =>
       (badDefPm.boot as (cfg: unknown, def: string, autoMobile: boolean) => void)(
         undefined,
-        'UtilityPipeline',
+        'SinglePipeline',
         false,
       ),
     ).toThrow(/ASHTIDE_PHASER_MODE=slim/);
+    expect((badDefPm.has as (k: string) => boolean)('MultiPipeline')).toBe(false);
+    expect((badDefPm.has as (k: string) => boolean)('MobilePipeline')).toBe(false);
+    expect(badDefPm.MULTI_PIPELINE).toBeNull();
+    expect(badDefPm.MOBILE_PIPELINE).toBeNull();
+    expect(badDefPm.default).toBeNull();
+    (badDefPm.destroy as () => void)();
 
     // destroy() must clean up and remain safely idempotent if called twice
     (pm.destroy as () => void)();
@@ -9924,6 +9982,55 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() => (slimGo.removeFromDisplayList as () => unknown)()).not.toThrow();
     expect(() => (slimGo.removeFromUpdateList as () => unknown)()).not.toThrow();
 
+    // [Audit R130 #4] Real Phaser Class({ Extends: GameObject }) subclass parity: addedToScene/removedFromScene hooks, standalone pre-destroy removeFromDisplayList(), and live destroy(false)
+    const makeGoSubclass = (BaseCtor: unknown, hookLog: string[]) =>
+      (
+        realPhaserClass as unknown as (
+          def: Record<string, unknown>,
+        ) => new (scene: unknown, type: string) => Record<string, unknown>
+      )({
+        Extends: BaseCtor,
+        initialize: function SubGameObject(this: Record<string, unknown>, scene: unknown, type: string) {
+          (BaseCtor as { call: (ctx: unknown, s: unknown, t: string) => void }).call(this, scene, type);
+        },
+        addedToScene: function () {
+          hookLog.push('addedToScene');
+        },
+        removedFromScene: function () {
+          hookLog.push('removedFromScene');
+        },
+      });
+    const slimSubLog: string[] = [];
+    const stockSubLog: string[] = [];
+    const slimSubEnv = makeGoScene();
+    const stockSubEnv = makeGoScene();
+    const SubSlimGo = makeGoSubclass(SlimGameObject, slimSubLog);
+    const SubStockGo = makeGoSubclass(StockGameObject, stockSubLog);
+    const slimSub = new SubSlimGo(slimSubEnv.scene, 'Image');
+    const stockSub = new SubStockGo(stockSubEnv.scene, 'Image');
+    expect(slimSub instanceof SlimGameObject).toBe(true);
+    expect(stockSub instanceof StockGameObject).toBe(true);
+    for (const [sub, env, log] of [
+      [slimSub, slimSubEnv, slimSubLog],
+      [stockSub, stockSubEnv, stockSubLog],
+    ] as const) {
+      sub.displayList = env.scene.sys.displayList;
+      env.displayItems.push(sub);
+      (sub.emit as (e: string, o: unknown, s: unknown) => void)(goEventsBarrel.ADDED_TO_SCENE, sub, env.scene);
+      const ret = (sub.removeFromDisplayList as () => unknown)();
+      expect(ret).toBe(sub);
+      expect(sub.displayList).toBeNull();
+      expect(env.displayItems).toHaveLength(0);
+      (sub.on as (e: string, cb: (o: unknown, f: boolean) => void) => void)(goEventsBarrel.DESTROY, (_o, f) =>
+        log.push(`emit.destroy:${f}`),
+      );
+      (sub.destroy as (f?: boolean) => void)(false);
+    }
+    expect(slimSubLog).toEqual(stockSubLog);
+    expect(slimSubLog).toEqual(['addedToScene', 'removedFromScene', 'emit.destroy:false']);
+    expect(slimSubEnv.sceneEventLog).toEqual(stockSubEnv.sceneEventLog);
+    expect(slimSubEnv.getDepthSorts()).toBe(stockSubEnv.getDepthSorts());
+
     // All 15 pruned GameObject methods fail loudly
     for (const prunedGoMethod of [
       'setActive',
@@ -9947,9 +10054,17 @@ describe('vite.config.ts build hardening & determinism', () => {
       );
     }
 
-    // 22b. Round-4K-4D: phaser-slim-size.cjs differential parity vs stock Structs.Size across all 5 aspect modes, snapping, min/max/parent, post-destroy safety & 7 pruned fail-loud methods
+    // 22b. Round-4K-4D: phaser-slim-size.cjs differential parity vs stock Structs.Size (using REAL stock Vector2.js!) across all 5 aspect modes, snapping, null/undefined snap hardening, min/max/parent, post-destroy safety & 7 pruned fail-loud methods
     const realSnapFloor = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/snap/SnapFloor.js'), () => {
       throw new Error('Unexpected SnapFloor require');
+    });
+    const realFuzzyEqual = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/fuzzy/Equal.js'), () => {
+      throw new Error('Unexpected fuzzy/Equal require');
+    });
+    const RealStockVector2 = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/Vector2.js'), (id) => {
+      if (id === '../utils/Class') return realPhaserClass;
+      if (id === '../math/fuzzy/Equal') return realFuzzyEqual;
+      throw new Error(`Unexpected StockVector2 require: ${id}`);
     });
     const SlimSize = runCjsStub(PHASER_SLIM_SIZE, (id) => {
       if (id === 'phaser/src/math/Clamp.js') return realClamp;
@@ -9966,7 +10081,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       if (id === '../math/Clamp') return realClamp;
       if (id === '../utils/Class') return realPhaserClass;
       if (id === '../math/snap/SnapFloor') return realSnapFloor;
-      if (id === '../math/Vector2') return SlimVector2;
+      if (id === '../math/Vector2') return RealStockVector2;
       throw new Error(`Unexpected StockSize require: ${id}`);
     }) as typeof SlimSize;
 
@@ -9993,7 +10108,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(snapshotSize(new SlimSize())).toEqual(snapshotSize(new StockSize()));
     expect(snapshotSize(new SlimSize(128))).toEqual(snapshotSize(new StockSize(128)));
     expect(snapshotSize(new SlimSize(128, 0))).toEqual(snapshotSize(new StockSize(128, 0)));
-    // Exercise ALL 5 modes + parent + min/max + snap + resize + setAspectRatio + width/height setters
+    // Exercise ALL 5 modes + parent + min/max + snap (1-arg, 2-arg, 0-arg reset) + clear parent + resize + setAspectRatio + width/height setters
     for (const mode of [SlimSize.NONE, SlimSize.WIDTH_CONTROLS_HEIGHT, SlimSize.HEIGHT_CONTROLS_WIDTH, SlimSize.FIT, SlimSize.ENVELOP]) {
       const parentBox = { width: 800, height: 600 };
       const slimSz = new SlimSize(540, 960, mode, parentBox);
@@ -10004,10 +10119,13 @@ describe('vite.config.ts build hardening & determinism', () => {
         ['setMax', [1200, 1000]],
         ['setSnap', [16, 8]],
         ['setSize', [700, 500]],
+        ['setSnap', [16]],
         ['setSize', [400, 900]],
+        ['setSnap', []],
         ['setAspectRatio', [16 / 9]],
         ['setParent', [{ width: 640, height: 480 }]],
         ['resize', [543, 967]],
+        ['setParent', [null]],
         ['setAspectMode', [mode]],
         ['constrain', [750, 420, mode === SlimSize.FIT]],
       ] as Array<[string, unknown[]]>) {
@@ -10022,19 +10140,47 @@ describe('vite.config.ts build hardening & determinism', () => {
       stockSz.height = 384;
       expect(snapshotSize(slimSz)).toEqual(snapshotSize(stockSz));
     }
+    // [Audit R130 #1] Missing/null snap args (snapTo.set(), snapTo.set(undefined, 8), setSnap(null)) MUST normalize to 0 and NEVER corrupt width/height/aspectRatio to NaN
+    const snapSafeSz = new SlimSize(543, 967, SlimSize.NONE);
+    const snapPair = snapSafeSz.snapTo as { x: number; y: number; set: (x?: unknown, y?: unknown) => unknown };
+    snapPair.set();
+    expect(snapPair.x).toBe(0);
+    expect(snapPair.y).toBe(0);
+    (snapSafeSz.setSize as (w: number, h: number) => unknown)(543, 967);
+    expect(snapSafeSz.width).toBe(543);
+    expect(snapSafeSz.height).toBe(967);
+    expect(Number.isFinite(snapSafeSz.aspectRatio as number)).toBe(true);
+    snapPair.set(undefined, 8);
+    expect(snapPair.x).toBe(0);
+    expect(snapPair.y).toBe(8);
+    (snapSafeSz.setSize as (w: number, h: number) => unknown)(543, 967);
+    expect(snapSafeSz.width).toBe(543);
+    expect(snapSafeSz.height).toBe(960);
+    (snapSafeSz.setSnap as (x: unknown, y?: unknown) => unknown)(null);
+    expect(snapPair.x).toBe(0);
+    expect(snapPair.y).toBe(0);
+    expect(snapSafeSz.width).toBe(543);
+    expect(snapSafeSz.height).toBe(960);
+    expect(Number.isFinite(snapSafeSz.aspectRatio as number)).toBe(true);
+
     const destroySz = new SlimSize(540, 960, SlimSize.FIT, { width: 1000, height: 1000 });
     (destroySz.destroy as () => void)();
     expect(() => (destroySz.destroy as () => void)()).not.toThrow();
     expect(() => (destroySz.setSnap as (x: number, y: number) => unknown)(8, 8)).not.toThrow();
     expect(() => (destroySz.setSize as (w: number, h: number) => unknown)(400, 600)).not.toThrow();
     expect(() => (destroySz.resize as (w: number, h: number) => unknown)(320, 480)).not.toThrow();
+    expect(() => (destroySz.constrain as (w: number, h: number, fit: boolean) => unknown)(500, 300, true)).not.toThrow();
+    expect(Number.isFinite(destroySz.width as number)).toBe(true);
+    expect(Number.isFinite(destroySz.height as number)).toBe(true);
+    expect(destroySz.width).toBe(200);
+    expect(destroySz.height).toBe(300);
     for (const prunedSizeMethod of ['fitTo', 'envelop', 'setWidth', 'setHeight', 'toString', 'setCSS', 'copy']) {
       expect(() => (destroySz[prunedSizeMethod] as () => void)(), `Size.${prunedSizeMethod}`).toThrow(
         new RegExp(`Structs\\.Size\\.${prunedSizeMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
 
-    // 22c. Round-4K-4D: phaser-slim-transform-matrix.cjs differential parity vs stock TransformMatrix.js + return-value contracts + idempotent destroy + 12 pruned fail-loud members
+    // 22c. Round-4K-4D: phaser-slim-transform-matrix.cjs differential parity vs stock TransformMatrix.js + setters + in-place/self-alias multiply + negative rotation + exact ctxOps + idempotent destroy + 12 pruned fail-loud members
     const SlimTransformMatrix = runCjsStub(PHASER_SLIM_TRANSFORM_MATRIX, (id) => {
       if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
       throw new Error(`Unexpected SlimTransformMatrix require: ${id}`);
@@ -10044,7 +10190,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       (id) => {
         if (id === '../../utils/Class') return realPhaserClass;
         if (id === '../../math/const') return { TAU: Math.PI * 2 };
-        if (id === '../../math/Vector2') return SlimVector2;
+        if (id === '../../math/Vector2') return RealStockVector2;
         throw new Error(`Unexpected StockTransformMatrix require: ${id}`);
       },
     ) as typeof SlimTransformMatrix;
@@ -10058,6 +10204,29 @@ describe('vite.config.ts build hardening & determinism', () => {
     for (const acc of ['a', 'b', 'c', 'd', 'e', 'f', 'tx', 'ty', 'scaleX', 'scaleY', 'rotation'] as const) {
       expect(slimM2[acc], `TransformMatrix.${acc}`).toBe(stockM2[acc]);
     }
+    // [Audit R130 #4] Negative rotation sign-flip branch (c > 0, a > 0 => Math.atan(-c / a) < 0) + all 8 property setters (a..f, tx, ty)
+    const slimNegRot = new SlimTransformMatrix(0.8, -0.6, 0.6, 0.8, 0, 0);
+    const stockNegRot = new StockTransformMatrix(0.8, -0.6, 0.6, 0.8, 0, 0);
+    expect(slimNegRot.rotation as number).toBeLessThan(0);
+    expect(slimNegRot.rotation).toBe(stockNegRot.rotation);
+    for (const [prop, val] of [
+      ['a', 1.25],
+      ['b', -0.5],
+      ['c', 0.75],
+      ['d', 2.5],
+      ['e', 11],
+      ['f', -13],
+      ['tx', 27],
+      ['ty', -31],
+    ] as const) {
+      slimNegRot[prop] = val;
+      stockNegRot[prop] = val;
+      expect(slimNegRot[prop], `TransformMatrix.${prop}`).toBe(stockNegRot[prop]);
+      expect(Array.from(slimNegRot.matrix as Float32Array), `TransformMatrix matrix after ${prop}=${val}`).toEqual(
+        Array.from(stockNegRot.matrix as Float32Array),
+      );
+    }
+
     (slimM1.applyITRS as (...a: number[]) => unknown)(120.3, -45.7, 0.65, 1.4, -0.85);
     (stockM1.applyITRS as (...a: number[]) => unknown)(120.3, -45.7, 0.65, 1.4, -0.85);
     (slimM1.translate as (x: number, y: number) => unknown)(-12, 34);
@@ -10065,14 +10234,22 @@ describe('vite.config.ts build hardening & determinism', () => {
     (slimM1.scale as (x: number, y: number) => unknown)(1.25, 0.75);
     (stockM1.scale as (x: number, y: number) => unknown)(1.25, 0.75);
     expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(stockM1.matrix as Float32Array));
-    // multiply(rhs, out) MUST return out.matrix Float32Array (exact stock contract!)
+    // multiply(rhs, out) MUST return out.matrix Float32Array; in-place multiply(rhs) & self-aliasing m.multiply(m) MUST match stock verbatim
     const slimOut = new SlimTransformMatrix();
     const stockOut = new StockTransformMatrix();
     const slimMulRet = (slimM1.multiply as (r: unknown, o: unknown) => Float32Array)(slimM2, slimOut);
     const stockMulRet = (stockM1.multiply as (r: unknown, o: unknown) => Float32Array)(stockM2, stockOut);
     expect(slimMulRet).toBe(slimOut.matrix);
     expect(Array.from(slimMulRet)).toEqual(Array.from(stockMulRet));
-    // multiplyWithOffset, copyFrom, setTransform, getX/getY, setQuad (roundPixels=false & true & custom out), copyToContext/setToContext
+    const slimInPlace = new SlimTransformMatrix(2, 0.25, -0.5, 1.5, 10, -20);
+    const stockInPlace = new StockTransformMatrix(2, 0.25, -0.5, 1.5, 10, -20);
+    expect((slimInPlace.multiply as (r: unknown) => unknown)(slimM1)).toBe(slimInPlace.matrix);
+    (stockInPlace.multiply as (r: unknown) => unknown)(stockM1);
+    expect(Array.from(slimInPlace.matrix as Float32Array)).toEqual(Array.from(stockInPlace.matrix as Float32Array));
+    expect((slimInPlace.multiply as (r: unknown) => unknown)(slimInPlace)).toBe(slimInPlace.matrix);
+    (stockInPlace.multiply as (r: unknown) => unknown)(stockInPlace);
+    expect(Array.from(slimInPlace.matrix as Float32Array)).toEqual(Array.from(stockInPlace.matrix as Float32Array));
+    // multiplyWithOffset, copyFrom, setTransform, getX/getY, setQuad (roundPixels=false & true & custom out), exact copyToContext/setToContext parity
     (slimOut.multiplyWithOffset as (s: unknown, ox: number, oy: number) => unknown)(slimM2, -15, 22);
     (stockOut.multiplyWithOffset as (s: unknown, ox: number, oy: number) => unknown)(stockM2, -15, 22);
     expect(Array.from(slimOut.matrix as Float32Array)).toEqual(Array.from(stockOut.matrix as Float32Array));
@@ -10085,14 +10262,20 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(Array.from((slimOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, true, customQuad))).toEqual(
       Array.from((stockOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, true, new Float32Array(8))),
     );
-    const ctxOps: string[] = [];
-    const fakeMatCtx = {
-      transform: (...a: number[]) => ctxOps.push(`t:${a.join(',')}`),
-      setTransform: (...a: number[]) => ctxOps.push(`s:${a.join(',')}`),
-    };
-    expect((slimOut.copyToContext as (c: unknown) => unknown)(fakeMatCtx)).toBe(fakeMatCtx);
-    expect((slimOut.setToContext as (c: unknown) => unknown)(fakeMatCtx)).toBe(fakeMatCtx);
-    expect(ctxOps).toHaveLength(2);
+    const slimCtxOps: string[] = [];
+    const stockCtxOps: string[] = [];
+    const makeFakeMatCtx = (log: string[]) => ({
+      transform: (...a: number[]) => log.push(`t:${a.join(',')}`),
+      setTransform: (...a: number[]) => log.push(`s:${a.join(',')}`),
+    });
+    const slimMatCtx = makeFakeMatCtx(slimCtxOps);
+    const stockMatCtx = makeFakeMatCtx(stockCtxOps);
+    expect((slimOut.copyToContext as (c: unknown) => unknown)(slimMatCtx)).toBe(slimMatCtx);
+    expect((slimOut.setToContext as (c: unknown) => unknown)(slimMatCtx)).toBe(slimMatCtx);
+    expect((stockOut.copyToContext as (c: unknown) => unknown)(stockMatCtx)).toBe(stockMatCtx);
+    expect((stockOut.setToContext as (c: unknown) => unknown)(stockMatCtx)).toBe(stockMatCtx);
+    expect(slimCtxOps).toEqual(stockCtxOps);
+    expect(slimCtxOps).toHaveLength(2);
     (slimM1.copyFrom as (s: unknown) => unknown)(slimOut);
     expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(slimOut.matrix as Float32Array));
     (slimM1.setTransform as (...a: number[]) => unknown)(1, 2, 3, 4, 5, 6);
@@ -10124,7 +10307,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(slimM1.quad).toBeNull();
     expect(() => (slimM1.destroy as () => void)()).not.toThrow();
 
-    // 22d. Round-4K-4D: phaser-slim-transform.cjs differential mixin parity vs stock Transform.js + renderFlags bit 4 + angle/rotation wrap + 12 pruned fail-loud methods
+    // 22d. Round-4K-4D: phaser-slim-transform.cjs differential mixin parity vs stock Transform.js + renderFlags bit 4 (scaleX=0 & scaleY=0) + default args + asymmetric scale + angle/rotation wrap + 12 pruned fail-loud methods
     const realTfMathConst = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/const.js'), () => {
       throw new Error('Unexpected math/const require');
     });
@@ -10156,7 +10339,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id === '../../math/TransformXY') return () => ({ x: 0, y: 0 });
         if (id === '../../math/angle/Wrap') return realWrapAngle;
         if (id === '../../math/angle/WrapDegrees') return realWrapAngleDegrees;
-        if (id === '../../math/Vector2') return SlimVector2;
+        if (id === '../../math/Vector2') return RealStockVector2;
         throw new Error(`Unexpected StockTransform require: ${id}`);
       },
     ) as Record<string, unknown>;
@@ -10188,16 +10371,25 @@ describe('vite.config.ts build hardening & determinism', () => {
       flags: o.renderFlags,
     });
     expect(snapTf(slimTf)).toEqual(snapTf(stockTf));
-    // Exercise setPosition / setScale / setRotation / scaleX=0 & scaleY=0 renderFlags bit-4 edge cases / angle wrap
+    // Exercise setPosition / setScale (default-arg & 2-arg) / setRotation / symmetric scaleX=0 & scaleY=0 renderFlags bit-4 / asymmetric scale getter / angle wrap
     for (const step of [
       (o: Record<string, unknown>) => (o.setPosition as (x?: number, y?: number, z?: number, w?: number) => unknown)(12),
       (o: Record<string, unknown>) => (o.setPosition as (x?: number, y?: number, z?: number, w?: number) => unknown)(10, 20, 3, 4),
+      (o: Record<string, unknown>) => (o.setPosition as () => unknown)(),
+      (o: Record<string, unknown>) => (o.setScale as () => unknown)(),
       (o: Record<string, unknown>) => (o.setScale as (x?: number, y?: number) => unknown)(0, 2),
       (o: Record<string, unknown>) => {
         o.scaleY = 3; // scaleX is STILL 0, so renderFlags bit 4 MUST stay cleared!
       },
       (o: Record<string, unknown>) => {
         o.scaleX = -1.5; // now both non-zero, bit 4 MUST restore!
+      },
+      (o: Record<string, unknown>) => (o.setScale as (x?: number, y?: number) => unknown)(2, 0),
+      (o: Record<string, unknown>) => {
+        o.scaleX = 3; // scaleY is STILL 0, so renderFlags bit 4 MUST stay cleared!
+      },
+      (o: Record<string, unknown>) => {
+        o.scaleY = 2; // now both non-zero (3, 2) -> bit 4 restores & asymmetric scale === (3 + 2) / 2 === 2.5!
       },
       (o: Record<string, unknown>) => {
         o.scale = 0;
