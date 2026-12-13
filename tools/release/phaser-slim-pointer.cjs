@@ -24,6 +24,8 @@ var Class = require('phaser/src/utils/Class.js');
 var OS = require('phaser/src/device/OS.js');
 var Vector2 = require('./phaser-slim-vector2.cjs');
 
+var _tempPoint = { x: 0, y: 0 };
+
 function unsupportedSlimPointer (methodName)
 {
     throw new Error(
@@ -81,7 +83,7 @@ var Pointer = new Class({
 
     updateWorldPoint: function (camera)
     {
-        var temp = camera.getWorldPoint(this.x, this.y);
+        var temp = camera.getWorldPoint(this.x, this.y, _tempPoint);
 
         this.worldX = temp.x;
         this.worldY = temp.y;
@@ -293,6 +295,7 @@ var Pointer = new Class({
         this.event = null;
         this.downElement = null;
         this.upElement = null;
+        this.target = null;
 
         this.button = 0;
         this.buttons = 0;
@@ -337,6 +340,9 @@ var Pointer = new Class({
         this.midPoint = null;
         this.velocity = null;
         this.event = null;
+        this.downElement = null;
+        this.upElement = null;
+        this.target = null;
     },
 
     x: {

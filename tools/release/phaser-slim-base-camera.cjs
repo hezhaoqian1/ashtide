@@ -245,18 +245,20 @@ var BaseCamera = new Class({
     {
         if (height === undefined) { height = width; }
 
-        this.width = width;
-        this.height = height;
+        this._width = width;
+        this._height = height;
+        this.updateSystem();
 
         return this;
     },
 
     setViewport: function (x, y, width, height)
     {
-        this.x = x;
-        this.y = y;
-        this.width = width;
-        this.height = height;
+        this._x = x;
+        this._y = y;
+        this._width = width;
+        this._height = height;
+        this.updateSystem();
 
         return this;
     },

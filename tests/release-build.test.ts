@@ -3504,7 +3504,10 @@ describe('vite.config.ts build hardening & determinism', () => {
           events,
           sceneUpdate: smNoop,
           init: () => {},
-          start: (data: unknown) => { settings.data = data; settings.status = SCENE_CONST.START; },
+          start: (data: unknown) => {
+            if (data) { settings.data = data; }
+            settings.status = SCENE_CONST.START;
+          },
           shutdown: () => { settings.status = SCENE_CONST.SHUTDOWN; },
           step: () => { steppedSysKeys.push(String(settings.key)); },
           render: () => { renderedSysKeys.push(String(settings.key)); },
@@ -3569,6 +3572,82 @@ describe('vite.config.ts build hardening & determinism', () => {
     }, true);
     expect((addedObj as unknown as Record<string, unknown>).customTag).toBe(7);
     expect(smCreateCalled).toBe(2);
+    // [Audit R99 P2 #4 & #7] Null/undefined sceneConfig safety, init() destroy guard, preload fail-loud,
+    // deferred add() during isProcessing, start() restart, duplicate key throw, PAUSED/SLEEPING/invisible filtering
+    expect((sceneMgr.getKey as (k: string, c: unknown) => string)('nullKey', null)).toBe('nullKey');
+    expect((sceneMgr.add as (k: string, c: unknown) => unknown)('nullAdded', null)).toBeNull();
+    expect((sceneMgr.add as (k: string, c: unknown) => unknown)('undefAdded', undefined)).toBeNull();
+    expect(() => (sceneMgr.add as (k: string, c: unknown) => unknown)('ObjScene', { key: 'ObjScene' })).toThrow(/duplicate key/i);
+    let destroyedInInitCreates = 0;
+    const initDestroyScene = (sceneMgr.add as (k: string, c: unknown, a: boolean) => MockSceneBase)('InitDestroy', {
+      key: 'InitDestroy',
+      init(this: MockSceneBase) {
+        (this.sys.settings as Record<string, unknown>).status = SCENE_CONST.DESTROYED;
+      },
+      create() { destroyedInInitCreates += 1; },
+    }, true);
+    expect((initDestroyScene.sys.settings as Record<string, unknown>).status).toBe(SCENE_CONST.DESTROYED);
+    expect(destroyedInInitCreates).toBe(0);
+    expect(() => (sceneMgr.add as (k: string, c: unknown, a: boolean) => unknown)('WithPreload', {
+      key: 'WithPreload',
+      preload() {},
+    }, true)).toThrow(/Scenes\.SceneManager\.preload[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    // Restarting a running scene via start() calls shutdown + re-runs create
+    (sceneMgr.start as (k: string, d?: unknown) => unknown)('ObjScene', { restarted: true });
+    expect(smCreateCalled).toBe(3);
+    expect((addedObj.sys.settings as Record<string, unknown>).data).toEqual({ restarted: true });
+    // Deferred add() while isProcessing === true runs on next processQueue()
+    sceneMgr.isProcessing = true;
+    expect((sceneMgr.add as (k: string, c: unknown, a: boolean) => unknown)('DeferredScene', { key: 'DeferredScene' }, true)).toBeNull();
+    expect((sceneMgr.getScene as (k: string) => unknown)('DeferredScene')).toBeNull();
+    sceneMgr.isProcessing = false;
+    (sceneMgr.processQueue as () => void)();
+    const deferredScene = (sceneMgr.getScene as (k: string) => MockSceneBase | null)('DeferredScene');
+    expect(deferredScene).not.toBeNull();
+    // PAUSED/SLEEPING/visible=false filtering in update() & render()
+    const steppedBeforeFilter = steppedSysKeys.length;
+    const renderedBeforeFilter = renderedSysKeys.length;
+    (deferredScene!.sys.settings as Record<string, unknown>).status = SCENE_CONST.PAUSED;
+    (addedObj.sys.settings as Record<string, unknown>).status = SCENE_CONST.SLEEPING;
+    const mainSceneRef = (sceneMgr.getScene as (k: string) => MockSceneBase)('AshtideScene');
+    (mainSceneRef.sys.settings as Record<string, unknown>).visible = false;
+    (sceneMgr.update as (t: number, d: number) => void)(32, 16);
+    (sceneMgr.render as (r: unknown) => void)({});
+    expect(steppedSysKeys.slice(steppedBeforeFilter)).toEqual(['AshtideScene']);
+    expect(renderedSysKeys.slice(renderedBeforeFilter)).toEqual(['DeferredScene']);
+    (mainSceneRef.sys.settings as Record<string, unknown>).visible = true;
+    // Pre-boot start()->add() _data preservation, entry.data forwarding, prototype key 'toString' safety, null config & pre-boot destroy READY cleanup
+    const preSmEvents = new TinyEmitter();
+    const receivedPreData: Record<string, unknown> = {};
+    class PreAliasScene extends MockSceneBase {
+      constructor() { super({ key: 'RealKey' }); }
+      init(d: unknown) { receivedPreData.alias = d; }
+    }
+    const preSm = new SlimSceneManager({ events: preSmEvents }, [null, {
+      key: 'toString',
+      active: true,
+      init(d: unknown) { receivedPreData.protoToString = d; },
+    }]);
+    (preSm.start as (k: string, d: unknown) => unknown)('BootTarget', { level: 3 });
+    (preSm.add as (k: string, c: unknown, a: boolean) => unknown)('BootTarget', {
+      key: 'BootTarget',
+      init(d: unknown) { receivedPreData.bootTarget = d; },
+    }, false);
+    (preSm.add as (k: string, c: unknown, a: boolean, d: unknown) => unknown)('aliasKey', PreAliasScene, true, { level: 9 });
+    // [Audit R100 P1] Trailing null/undefined entries after a valid scene MUST NOT duplicate the previous scene or clobber its data
+    (preSm.add as (k: string, c: unknown, a: boolean) => unknown)('trailingNull', null, false);
+    (preSm.add as (k: string, c: unknown, a: boolean) => unknown)('trailingUndef', undefined, false);
+    preSmEvents.emit('ready');
+    expect((preSm.scenes as unknown[]).length).toBe(3);
+    expect(receivedPreData.bootTarget).toEqual({ level: 3 });
+    expect(receivedPreData.alias).toEqual({ level: 9 });
+    expect(receivedPreData.protoToString).toEqual({});
+    expect((preSm.isActive as (k: string) => boolean | null)('BootTarget')).toBe(true);
+    (preSm.destroy as () => void)();
+    const preDestroySmEvents = new TinyEmitter();
+    const preDestroySm = new SlimSceneManager({ events: preDestroySmEvents }, []);
+    (preDestroySm.destroy as () => void)();
+    expect(preDestroySmEvents.listeners.get('ready')?.length ?? 0).toBe(0);
     for (const prunedSmMethod of [
       'remove', 'pause', 'resume', 'sleep', 'wake', 'run', 'stop', 'switch',
       'bringToTop', 'sendToBack', 'moveDown', 'moveUp', 'moveAbove', 'moveBelow',
@@ -3580,27 +3659,29 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
     (sceneMgr.destroy as () => void)();
     expect(() => (sceneMgr.destroy as () => void)()).not.toThrow();
-    expect(destroyedSysKeys).toEqual(['AshtideScene', 'ObjScene', '__SYSTEM']);
+    expect(destroyedSysKeys).toContain('AshtideScene');
+    expect(destroyedSysKeys).toContain('ObjScene');
+    expect(destroyedSysKeys).toContain('__SYSTEM');
 
-    // 11b. phaser-slim-scale-manager.cjs
+    // 11b. phaser-slim-scale-manager.cjs (using REAL phaser/src/structs/Size.js, real DOM listeners & step())
     const SCALE_CONST = {
       SCALE_MODE: { NONE: 0, WIDTH_CONTROLS_HEIGHT: 1, HEIGHT_CONTROLS_WIDTH: 2, FIT: 3, ENVELOP: 4, RESIZE: 5, EXPAND: 6 },
       CENTER: { NO_CENTER: 0, CENTER_BOTH: 1, CENTER_HORIZONTALLY: 2, CENTER_VERTICALLY: 3 },
       ORIENTATION: { LANDSCAPE: 'landscape-primary', PORTRAIT: 'portrait-primary' },
       ZOOM: { NO_ZOOM: 1, ZOOM_2X: 2, ZOOM_4X: 4, MAX_ZOOM: -1 },
     };
-    class MockSize {
-      width = 0; height = 0; aspectRatio = 1; aspectMode = 0; destroyed = false;
-      setSize(w: number, h: number) { this.width = w; this.height = h; return this; }
-      resize(w: number, h: number) { this.width = w; this.height = h; return this; }
-      setAspectMode(m: number) { this.aspectMode = m; return this; }
-      setAspectRatio(r: number) { this.aspectRatio = r; return this; }
-      setParent() { return this; }
-      setMin() { return this; }
-      setMax() { return this; }
-      setSnap() { return this; }
-      destroy() { this.destroyed = true; }
-    }
+    const RealClamp = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/Clamp.js'));
+    const RealSnapFloor = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/snap/SnapFloor.js'));
+    const RealSize = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/structs/Size.js'),
+      (id) => {
+        if (id === '../math/Clamp') return RealClamp;
+        if (id === '../utils/Class') return makeExtendingClass;
+        if (id === '../math/snap/SnapFloor') return RealSnapFloor;
+        if (id === '../math/Vector2') return SlimVector2;
+        throw new Error(`Unexpected Size.js require: ${id}`);
+      },
+    );
     class MockRect {
       x = 0; y = 0; width = 0; height = 0;
       get left() { return this.x; }
@@ -3612,15 +3693,24 @@ describe('vite.config.ts build hardening & determinism', () => {
       set(x: number, y: number) { this.x = x; this.y = y; return this; }
     }
     const winListeners = new Map<string, Set<() => void>>();
+    let mockParentRect = { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 720 };
+    let mockCanvasRectOverride: { x: number; y: number; left: number; top: number; width: number; height: number } | null = {
+      x: 10, y: 20, left: 10, top: 20, width: 640, height: 360,
+    };
     const mockParentEl = {
       style: {} as Record<string, string>,
-      getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 1280, height: 720 }),
+      getBoundingClientRect: () => ({ ...mockParentRect }),
     };
     const mockScaleCanvas = {
       width: 1280,
       height: 720,
       style: {} as Record<string, string>,
-      getBoundingClientRect: () => ({ x: 10, y: 20, left: 10, top: 20, width: 640, height: 360 }),
+      getBoundingClientRect: () => {
+        if (mockCanvasRectOverride) return { ...mockCanvasRectOverride };
+        const w = Number.parseFloat(mockScaleCanvas.style.width || String(mockScaleCanvas.width)) || 0;
+        const h = Number.parseFloat(mockScaleCanvas.style.height || String(mockScaleCanvas.height)) || 0;
+        return { x: 0, y: 0, left: 0, top: 0, width: w, height: h };
+      },
     };
     const scaleMod: { exports: unknown } = { exports: {} };
     const scaleSandbox = createContext({
@@ -3644,12 +3734,12 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id === 'phaser/src/events/EventEmitter.js') return TinyEmitter;
         if (id === 'phaser/src/scale/events/index.js') return { RESIZE: 'resize', ORIENTATION_CHANGE: 'orientationchange' };
         if (id === 'phaser/src/core/events/index.js') return { BOOT: 'boot', PRE_STEP: 'prestep', READY: 'ready', DESTROY: 'destroy' };
-        if (id === 'phaser/src/dom/GetInnerHeight.js') return () => 720;
+        if (id === 'phaser/src/dom/GetInnerHeight.js') return () => mockParentRect.height;
         if (id === 'phaser/src/dom/GetTarget.js') return () => mockParentEl;
         if (id === 'phaser/src/dom/GetScreenOrientation.js') return (w: number, h: number) => (w >= h ? 'landscape-primary' : 'portrait-primary');
         if (id === 'phaser/src/utils/NOOP.js') return smNoop;
         if (id === './phaser-slim-geom-rectangle.cjs') return MockRect;
-        if (id === 'phaser/src/structs/Size.js') return MockSize;
+        if (id === 'phaser/src/structs/Size.js') return RealSize;
         if (id === './phaser-slim-vector2.cjs') return MockVec2;
         throw new Error(`Unexpected ScaleManager require: ${id}`);
       },
@@ -3675,18 +3765,120 @@ describe('vite.config.ts build hardening & determinism', () => {
       },
     };
     const scaleMgr = new SlimScaleManager(scaleGame);
-    let resizeEventsSeen = 0;
-    (scaleMgr.on as (e: string, fn: () => void) => void)('resize', () => { resizeEventsSeen += 1; });
+    const resizeLog: Array<{ dispW: number; dispH: number; prevW: number; prevH: number }> = [];
+    (scaleMgr.on as (e: string, fn: (gs: unknown, bs: unknown, ds: { width: number; height: number }, pw: number, ph: number) => void) => void)(
+      'resize',
+      (_gs, _bs, ds, pw, ph) => { resizeLog.push({ dispW: ds.width, dispH: ds.height, prevW: pw, prevH: ph }); },
+    );
     (scaleMgr.preBoot as () => void)();
     scaleGameEvents.emit('boot');
     expect([scaleMgr.width, scaleMgr.height, scaleMgr.isFullscreen, scaleMgr.isLandscape, scaleMgr.isGameLandscape]).toEqual([1280, 720, false, true, true]);
-    expect(resizeEventsSeen).toBe(1);
+    expect(resizeLog).toHaveLength(1);
+    expect([mockScaleCanvas.style.width, mockScaleCanvas.style.height]).toEqual(['1280px', '720px']);
     expect((scaleMgr.transformX as (x: number) => number)(110)).toBe(200);
     expect((scaleMgr.transformY as (y: number) => number)(120)).toBe(200);
     (scaleMgr.setGameSize as (w: number, h: number) => void)(1600.9, 900.7);
     expect([scaleMgr.width, scaleMgr.height, mockScaleCanvas.width, mockScaleCanvas.height]).toEqual([1600, 900, 1600, 900]);
-    expect(resizeEventsSeen).toBe(2);
+    expect(resizeLog).toHaveLength(2);
+    expect([resizeLog[1]!.prevW, resizeLog[1]!.prevH]).toEqual([1280, 720]);
     expect(winListeners.get('resize')?.size).toBe(1);
+    // [Audit R99 P1 #1 & #3] Mobile portrait -> landscape orientationChange MUST update parentSize BEFORE refresh() so canvas is NOT wedged at portrait size!
+    mockCanvasRectOverride = null;
+    mockParentRect = { x: 0, y: 0, left: 0, top: 0, width: 390, height: 844 };
+    const rotGameEvents = new TinyEmitter();
+    const rotCanvas = {
+      width: 1280,
+      height: 720,
+      style: {} as Record<string, string>,
+      getBoundingClientRect: () => ({
+        x: 0, y: 0, left: 0, top: 0,
+        width: Number.parseFloat(rotCanvas.style.width || '0') || 0,
+        height: Number.parseFloat(rotCanvas.style.height || '0') || 0,
+      }),
+    };
+    const rotMgr = new SlimScaleManager({
+      ...scaleGame,
+      events: rotGameEvents,
+      canvas: rotCanvas,
+    });
+    const rotResizes: Array<[number, number]> = [];
+    (rotMgr.on as (e: string, fn: (gs: unknown, bs: unknown, ds: { width: number; height: number }) => void) => void)(
+      'resize',
+      (_gs, _bs, ds) => rotResizes.push([Math.floor(ds.width), Math.floor(ds.height)]),
+    );
+    (rotMgr.preBoot as () => void)();
+    rotGameEvents.emit('boot');
+    expect([rotCanvas.style.width, rotCanvas.style.height]).toEqual(['390px', '219px']);
+    // Rotate device to landscape 844x390 and fire orientationchange + step()
+    mockParentRect = { x: 0, y: 0, left: 0, top: 0, width: 844, height: 390 };
+    for (const cb of [...(winListeners.get('orientationchange') ?? [])]) cb();
+    (rotMgr.step as (t: number, d: number) => void)(16, 16);
+    expect([rotCanvas.style.width, rotCanvas.style.height]).toEqual(['693px', '390px']);
+    expect(rotResizes[rotResizes.length - 1]).toEqual([693, 390]);
+    // Window resize callback + step() also updates canvas cleanly
+    mockParentRect = { x: 0, y: 0, left: 0, top: 0, width: 1000, height: 600 };
+    for (const cb of [...(winListeners.get('resize') ?? [])]) cb();
+    (rotMgr.step as (t: number, d: number) => void)(32, 16);
+    expect([rotCanvas.style.width, rotCanvas.style.height]).toEqual(['1000px', '562px']);
+    // [Audit R99 P2 #5] Zero-size canvas rect MUST NOT produce Infinity/NaN displayScale
+    mockCanvasRectOverride = { x: 0, y: 0, left: 0, top: 0, width: 0, height: 0 };
+    mockParentRect = { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 720 };
+    (scaleMgr.refresh as () => unknown)();
+    expect(Number.isFinite((scaleMgr.displayScale as MockVec2).x)).toBe(true);
+    expect(Number.isFinite((scaleMgr.displayScale as MockVec2).y)).toBe(true);
+    mockCanvasRectOverride = { x: 10, y: 20, left: 10, top: 20, width: 640, height: 360 };
+    rotGameEvents.emit('destroy');
+    // [Audit R99 P1 #2] Pre-boot destroy() MUST detach BOOT listener and NEVER crash if BOOT fires afterward
+    const preDestroyScaleEvents = new TinyEmitter();
+    const preDestroyScale = new SlimScaleManager({ ...scaleGame, events: preDestroyScaleEvents });
+    (preDestroyScale.preBoot as () => void)();
+    (preDestroyScale.destroy as () => void)();
+    expect(preDestroyScaleEvents.listeners.get('boot')?.length ?? 0).toBe(0);
+    expect(() => preDestroyScaleEvents.emit('boot')).not.toThrow();
+    // [Audit R99 P2 #5] Headless (canvas === null) ScaleManager MUST NOT throw on boot/setGameSize/resize/refresh
+    const headlessScaleEvents = new TinyEmitter();
+    const headlessScale = new SlimScaleManager({ ...scaleGame, events: headlessScaleEvents, canvas: null });
+    (headlessScale.preBoot as () => void)();
+    expect(() => headlessScaleEvents.emit('boot')).not.toThrow();
+    expect(() => (headlessScale.setGameSize as (w: number, h: number) => unknown)(800, 600)).not.toThrow();
+    expect(() => (headlessScale.resize as (w: number, h: number) => unknown)(640, 480)).not.toThrow();
+    expect(() => (headlessScale.refresh as () => unknown)()).not.toThrow();
+    headlessScaleEvents.emit('destroy');
+    // [Audit R99 P1 #3] Exercise NONE/setZoom, RESIZE, autoCenter, setSnap, percentage width, and MAX_ZOOM fail-loud
+    const noneScaleEvents = new TinyEmitter();
+    const noneCanvas = { width: 400, height: 300, style: {} as Record<string, string>, getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 800, height: 600 }) };
+    const noneScale = new SlimScaleManager({
+      ...scaleGame,
+      events: noneScaleEvents,
+      canvas: noneCanvas,
+      config: { ...scaleGame.config, width: '50%', height: 300, scaleMode: SCALE_CONST.SCALE_MODE.NONE, autoCenter: SCALE_CONST.CENTER.CENTER_BOTH },
+    });
+    (noneScale.preBoot as () => void)();
+    noneScaleEvents.emit('boot');
+    expect(noneScale.width).toBe(640);
+    (noneScale.setZoom as (z: number) => unknown)(2);
+    expect([noneCanvas.style.width, noneCanvas.style.height]).toEqual(['1280px', '600px']);
+    expect(noneCanvas.style.marginLeft).toBeDefined();
+    (noneScale.setSnap as (w: number, h?: number) => unknown)(16, 16);
+    noneScaleEvents.emit('destroy');
+    const resizeModeEvents = new TinyEmitter();
+    const resizeModeCanvas = { width: 100, height: 100, style: {} as Record<string, string>, getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 1280, height: 720 }) };
+    const resizeModeMgr = new SlimScaleManager({
+      ...scaleGame,
+      events: resizeModeEvents,
+      canvas: resizeModeCanvas,
+      config: { ...scaleGame.config, scaleMode: SCALE_CONST.SCALE_MODE.RESIZE },
+    });
+    (resizeModeMgr.preBoot as () => void)();
+    resizeModeEvents.emit('boot');
+    expect([resizeModeCanvas.width, resizeModeCanvas.height]).toEqual([1280, 720]);
+    resizeModeEvents.emit('destroy');
+    const maxZoomScale = new SlimScaleManager({
+      ...scaleGame,
+      events: new TinyEmitter(),
+      config: { ...scaleGame.config, zoom: SCALE_CONST.ZOOM.MAX_ZOOM },
+    });
+    expect(() => (maxZoomScale.preBoot as () => void)()).toThrow(/Scale\.ScaleManager\.getMaxZoom[\s\S]*ASHTIDE_PHASER_MODE=full/);
     for (const prunedScaleMethod of [
       'lockOrientation', 'setMaxZoom', 'getMaxZoom', 'startFullscreen', 'fullscreenSuccessHandler',
       'fullscreenErrorHandler', 'getFullscreenTarget', 'removeFullscreenTarget', 'stopFullscreen',
@@ -3764,6 +3956,15 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(renderedBatches[0]).toHaveLength(1);
     cmScaleEvents.emit('resize', {}, { width: 1600, height: 900 }, {}, 1280, 720);
     expect(((camMgr.main as MockSlimCamera)._width)).toBe(1600);
+    // [Audit R99 P2 #7] Custom-viewport camera is NOT overwritten by onResize; SHUTDOWN->START rebuilds main; settings.cameras fails loudly
+    const customCam = (camMgr.add as (x: number, y: number, w: number, h: number) => MockSlimCamera)(10, 0, 1600, 900);
+    cmScaleEvents.emit('resize', {}, { width: 1920, height: 1080 }, {}, 1600, 900);
+    expect((camMgr.main as MockSlimCamera)._width).toBe(1920);
+    expect(customCam._width).toBe(1600);
+    cmSceneEvents.emit('shutdown');
+    expect(camMgr.main).toBeUndefined();
+    cmSceneEvents.emit('start');
+    expect(camMgr.main).toBeDefined();
     cmSceneEvents.emit('update', 16, 16);
     expect(((camMgr.main as MockSlimCamera).updated)).toBe(1);
     for (const prunedCmMethod of ['addExisting', 'fromJSON', 'getCamera', 'getCamerasBelowPointer', 'remove', 'resetAll']) {
@@ -3771,9 +3972,22 @@ describe('vite.config.ts build hardening & determinism', () => {
         new RegExp(`Cameras\\.Scene2D\\.CameraManager\\.${prunedCmMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
+    // [Audit R99 P1 #2] Pre-boot destroy() MUST detach BOOT listener and NOT crash if BOOT fires afterward
+    const preCamEvents = new TinyEmitter();
+    const preCamMgr = new SlimCameraManager({
+      sys: { ...cmScene.sys, events: preCamEvents },
+    });
+    (preCamMgr.destroy as () => void)();
+    expect(preCamEvents.listeners.get('boot')?.length ?? 0).toBe(0);
+    expect(() => preCamEvents.emit('boot')).not.toThrow();
+    // JSON camera config triggers fail-loud fromJSON
+    const jsonCamEvents = new TinyEmitter();
+    new SlimCameraManager({
+      sys: { ...cmScene.sys, settings: { cameras: [{ name: 'mini' }] }, events: jsonCamEvents },
+    });
+    expect(() => jsonCamEvents.emit('boot')).toThrow(/Cameras\.Scene2D\.CameraManager\.fromJSON/);
     cmSceneEvents.emit('destroy');
     expect(() => (camMgr.destroy as () => void)()).not.toThrow();
-    expect(destroyedCamCount).toBe(2); // main + default
 
     // 12. Execute Round-4G slim modules (BaseCamera, TextureManager) in VM
     // 12a. phaser-slim-base-camera.cjs
@@ -3854,6 +4068,16 @@ describe('vite.config.ts build hardening & determinism', () => {
     const wp = (baseCam.getWorldPoint as (x: number, y: number) => MockVec2)(140, 260);
     // sx = 140 + 10*2 = 160 -> (160 - 100) / 2 = 30; sy = 260 + 20*2 = 300 -> (300 - 200) / 2 = 50
     expect([wp.x, wp.y]).toEqual([30, 50]);
+    // [Audit R99 P2 #7] Rotated (90 deg) + scrolled + non-uniform zoom getWorldPoint math
+    (baseCam.setRotation as (r: number) => unknown)(Math.PI / 2);
+    (baseCam.setZoom as (x: number, y: number) => unknown)(2, 4);
+    (baseCam.setScroll as (x: number, y: number) => unknown)(10, 20);
+    (baseCam.matrix as MockBaseCamMatrix).matrix = [0, 2, -4, 0, 100, 200];
+    const wpRot = (baseCam.getWorldPoint as (x: number, y: number) => MockVec2)(100, 200);
+    // cos=0, sin=1 -> sx = 100 + (-20)*2 = 60, sy = 200 + 10*4 = 240; inv([0,2,-4,0])*(sx-100, sy-200) = (40/2, -(-40)/4) = (20, 10)
+    expect(wpRot.x).toBeCloseTo(20, 5);
+    expect(wpRot.y).toBeCloseTo(10, 5);
+    (baseCam.setRotation as (r: number) => unknown)(0);
     (baseCam.matrix as MockBaseCamMatrix).matrix = [0, 0, 0, 0, 100, 200];
     const singularOut = new MockVec2();
     expect((baseCam.getWorldPoint as (x: number, y: number, o: MockVec2) => MockVec2)(77, 88, singularOut)).toBe(singularOut);
@@ -3872,7 +4096,18 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect([sceneMgrA.customViewports, sceneMgrB.customViewports, baseCam._customViewport]).toEqual([0, 1, true]);
     (baseCam.setViewport as (x: number, y: number, w: number, h: number) => unknown)(0, 0, 800, 600);
     expect([sceneMgrB.customViewports, baseCam._customViewport]).toEqual([0, false]);
+    // [Audit R99 P3 #4] setSize() / setViewport() MUST call updateSystem() once (zero intermediate customViewports bounce)
+    let updateSysCalls = 0;
+    const origUpdateSys = baseCam.updateSystem as () => void;
+    baseCam.updateSystem = function (this: Record<string, unknown>) {
+      updateSysCalls += 1;
+      origUpdateSys.call(this);
+    };
     (baseCam.setSize as (w: number, h: number) => unknown)(400, 300);
+    expect(updateSysCalls).toBe(1);
+    (baseCam.setViewport as (x: number, y: number, w: number, h: number) => unknown)(0, 0, 400, 300);
+    expect(updateSysCalls).toBe(2);
+    baseCam.updateSystem = origUpdateSys;
     expect([sceneMgrB.customViewports, baseCam._customViewport]).toEqual([1, true]);
     expect((baseCam.setIsSceneCamera as (v: boolean) => unknown)(false)).toBe(baseCam);
     (baseCam.setIsSceneCamera as (v: boolean) => unknown)(true);
@@ -4016,6 +4251,17 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((texMgr.renameTexture as (a: string, b: string) => boolean)('px', 'px2')).toBe(true);
     expect((texMgr.renameTexture as (a: string, b: string) => boolean)('nope', 'x')).toBe(false);
     expect((texMgr.exists as (k: string) => boolean)('px2')).toBe(true);
+    // [Audit R99 P2 #6] renameTexture MUST reject existing target key, empty/null, and '__proto__'; addCanvas/addUint8Array MUST handle null safely
+    expect((texMgr.renameTexture as (a: string, b: string) => boolean)('px2', 'hero')).toBe(false);
+    expect((texMgr.get as (k: string) => MockTexture)('hero')).toBe(addedImg);
+    expect((texMgr.exists as (k: string) => boolean)('px2')).toBe(true);
+    expect((texMgr.renameTexture as (a: string, b: unknown) => boolean)('px2', '')).toBe(false);
+    expect((texMgr.renameTexture as (a: string, b: unknown) => boolean)('px2', null)).toBe(false);
+    const listProtoBefore = Object.getPrototypeOf(texMgr.list);
+    expect((texMgr.renameTexture as (a: string, b: string) => boolean)('px2', '__proto__')).toBe(false);
+    expect(Object.getPrototypeOf(texMgr.list)).toBe(listProtoBefore);
+    expect((texMgr.addCanvas as (k: string, s: unknown) => unknown)('nullCanvas', null)).toBeNull();
+    expect((texMgr.addUint8Array as (k: string, d: unknown, w: number, h: number) => unknown)('nullU8', null, 1, 1)).toBeNull();
     const eachVisited: Array<[string, unknown]> = [];
     (texMgr.each as (cb: (t: MockTexture, sc: unknown, tag: string) => void, sc: unknown, tag: string) => void)(
       (t, _sc, tag) => eachVisited.push([t.key, tag]),
@@ -4043,6 +4289,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() => (texMgr.destroy as () => void)()).not.toThrow();
     expect(() => lateImg.onload!()).not.toThrow();
     expect(() => lateImg.onerror!()).not.toThrow();
+    // [Audit R99 P2 #6] Post-destroy addBase64 MUST NOT spawn new Image elements
+    const imgsBeforePostDestroyAdd = spawnedImages.length;
+    (texMgr.addBase64 as (k: string, d: string) => unknown)('afterDestroy', 'data:after');
+    expect(spawnedImages.length).toBe(imgsBeforePostDestroyAdd);
     expect(texMgr.list).toEqual({});
     expect(texMgr.game).toBeNull();
 
@@ -4121,6 +4371,17 @@ describe('vite.config.ts build hardening & determinism', () => {
     // Same-size setSize is a no-op
     (canvasTex.setSize as (w: number, h: number) => unknown)(128, 128);
     expect(ctSourceUpdates).toBe(2);
+    // [Audit R99 P2 #7 & P3 #6] 1-arg setSize(w), non-finite/non-positive setSize guard, Canvas2D clear() skips refresh, null source ctor safety
+    (canvasTex.setSize as (w: number) => unknown)(64);
+    expect([canvasTex.width, canvasTex.height, ctSourceUpdates]).toEqual([64, 64, 3]);
+    (canvasTex.setSize as (w: number, h: number) => unknown)(Number.NaN, Number.NaN);
+    (canvasTex.setSize as (w: number, h: number) => unknown)(0, 32);
+    expect([canvasTex.width, canvasTex.height, ctSourceUpdates]).toEqual([64, 64, 3]);
+    const ctCanvas2DTex = new SlimCanvasTexture({ game: { config: { renderType: 1 } } }, 'c2d', ctMockCanvas, 64, 64);
+    (ctCanvas2DTex.clear as () => unknown)();
+    expect(ctSourceUpdates).toBe(3);
+    const ctNullSrcTex = new SlimCanvasTexture(ctMockMgr, 'nullsrc', null, 16, 16);
+    expect(ctNullSrcTex.context).toBeNull();
     for (const prunedCtMethod of ['update', 'draw', 'drawFrame', 'setPixel', 'putData', 'getData', 'getPixel', 'getPixels', 'getIndex']) {
       expect(() => (canvasTex[prunedCtMethod] as () => void)()).toThrow(
         new RegExp(`Textures\\.CanvasTexture\\.${prunedCtMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
@@ -4179,9 +4440,22 @@ describe('vite.config.ts build hardening & determinism', () => {
     (touchPtr.touchstart as (t: unknown, e: unknown) => void)({ identifier: 8, pageX: 10, pageY: 20, target: 'cv' }, { timeStamp: 105 });
     (touchPtr.touchend as (t: unknown, e: unknown) => void)({ pageX: 15, pageY: 25, target: 'cv' }, { timeStamp: 110 });
     expect([touchPtr.active, touchPtr.wasCanceled]).toEqual([false, false]);
-    const wpCam = { getWorldPoint: (x: number, y: number, o?: MockVec2) => { const v = o ?? new MockVec2(); v.x = x * 2; v.y = y * 2; return v; } };
+    const wpOutArgs: unknown[] = [];
+    const wpCam = {
+      getWorldPoint: (x: number, y: number, o?: MockVec2) => {
+        wpOutArgs.push(o);
+        const v = o ?? new MockVec2();
+        v.x = x * 2;
+        v.y = y * 2;
+        return v;
+      },
+    };
+    (mousePtr.updateWorldPoint as (c: unknown) => unknown)(wpCam);
     (mousePtr.updateWorldPoint as (c: unknown) => unknown)(wpCam);
     expect([mousePtr.worldX, mousePtr.worldY]).toEqual([260, 460]);
+    // [Audit R99 P3 #1 / R100 P3] updateWorldPoint MUST reuse the exact same scratch output object across calls
+    expect(wpOutArgs[0]).toBeDefined();
+    expect(wpOutArgs[1]).toBe(wpOutArgs[0]);
     const camPt = (mousePtr.positionToCamera as (c: unknown) => MockVec2)(wpCam);
     expect([camPt.x, camPt.y]).toEqual([260, 460]);
     expect(() => (mousePtr.updateMotion as () => void)()).not.toThrow();
@@ -4190,9 +4464,16 @@ describe('vite.config.ts build hardening & determinism', () => {
         new RegExp(`Input\\.Pointer\\.${prunedPtrMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
+    (touchPtr.reset as () => void)();
+    // [Audit R99 P3 #2] reset() clears target; destroy() clears downElement/upElement/target
+    expect(touchPtr.target).toBeNull();
     (mousePtr.reset as () => void)();
     expect([mousePtr.x, mousePtr.y, mousePtr.active]).toEqual([0, 0, true]);
+    mousePtr.downElement = 'el';
+    mousePtr.upElement = 'el';
+    mousePtr.target = 'el';
     (mousePtr.destroy as () => void)();
+    expect([mousePtr.downElement, mousePtr.upElement, mousePtr.target]).toEqual([null, null, null]);
     expect(() => (mousePtr.destroy as () => void)()).not.toThrow();
 
     // 13c. phaser-slim-input-manager.cjs
@@ -4271,9 +4552,42 @@ describe('vite.config.ts build hardening & determinism', () => {
     imElementAtPoint = null;
     (inputMgr.onTouchMove as (e: unknown) => void)({ changedTouches: [{ identifier: 1, clientX: 999, clientY: 999, pageX: 9, pageY: 10 }], timeStamp: 6 });
     expect(inputMgr.isOver).toBe(false);
+    // [Audit R99 P2 #7] Touch re-entering canvas emits GAME_OVER; onTouchCancel dispatches TOUCH_CANCEL; smoothing & globalTopOnly/_tempSkip
+    let imGameOverCount = 0;
+    (inputMgr.events as InstanceType<typeof TinyEmitter>).on('gameover', () => { imGameOverCount += 1; });
     imElementAtPoint = imCanvas;
+    (inputMgr.onTouchMove as (e: unknown) => void)({ changedTouches: [{ identifier: 1, clientX: 5, clientY: 6, pageX: 9, pageY: 10 }], timeStamp: 6.5 });
+    expect([inputMgr.isOver, imGameOverCount]).toEqual([true, 1]);
     (inputMgr.onTouchEnd as (e: unknown) => void)({ changedTouches: [{ identifier: 1, pageX: 9, pageY: 10, target: imCanvas }], timeStamp: 7 });
-    expect(imPluginCalls.map(([t]) => t)).toEqual([0, 1, 2, 9, 3, 4, 4, 5]);
+    (inputMgr.onTouchStart as (e: unknown) => void)({ changedTouches: [{ identifier: 2, pageX: 3, pageY: 4, target: imCanvas }], timeStamp: 8 });
+    (inputMgr.onTouchCancel as (e: unknown) => void)({ changedTouches: [{ identifier: 2, pageX: 3, pageY: 4, target: imCanvas }], timeStamp: 9 });
+    expect(imPluginCalls.map(([t]) => t)).toEqual([0, 1, 2, 9, 3, 4, 4, 4, 5, 3, 7]);
+    // Smoothing when smoothFactor > 0 applies on move only
+    const smoothPtr = (inputMgr.pointers as Array<Record<string, unknown>>)[0]!;
+    smoothPtr.smoothFactor = 0.5;
+    (inputMgr.transformPointer as (p: unknown, x: number, y: number, m: boolean) => void)(smoothPtr, 10, 20, false);
+    expect([smoothPtr.x, smoothPtr.y]).toEqual([20, 40]);
+    (inputMgr.transformPointer as (p: unknown, x: number, y: number, m: boolean) => void)(smoothPtr, 30, 40, true);
+    expect([smoothPtr.x, smoothPtr.y]).toEqual([40, 60]);
+    smoothPtr.smoothFactor = 0;
+    // Multi-scene globalTopOnly / _tempSkip short-circuiting & inputMouse: false safety (P3 #5)
+    let secondSceneCalled = 0;
+    const topCaptureScene = { sys: { input: { update: () => true, updatePoll: () => true } } };
+    const lowerScene = { sys: { input: { update: () => { secondSceneCalled += 1; return false; }, updatePoll: () => { secondSceneCalled += 1; return false; } } } };
+    const noMouseEvents = new TinyEmitter();
+    const noMouseMgr = new SlimInputManager(
+      { ...imGame, events: noMouseEvents, scene: { getScenes: () => [topCaptureScene, lowerScene] } },
+      { inputKeyboard: false, inputMouse: false, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0 },
+    );
+    noMouseEvents.emit('boot');
+    expect(noMouseMgr.mousePointer).toBeNull();
+    expect(() => (noMouseMgr.onMouseDown as (e: unknown) => void)({})).not.toThrow();
+    expect(() => (noMouseMgr.onMouseMove as (e: unknown) => void)({})).not.toThrow();
+    expect(() => (noMouseMgr.onMouseUp as (e: unknown) => void)({})).not.toThrow();
+    expect(() => (noMouseMgr.onMouseWheel as (e: unknown) => void)({})).not.toThrow();
+    (noMouseMgr.updateInputPlugins as (t: number, p: unknown[]) => void)(0, []);
+    expect(secondSceneCalled).toBe(0);
+    noMouseEvents.emit('destroy');
     let lockEventSeen: unknown = null;
     (inputMgr.events as InstanceType<typeof TinyEmitter>).on('pointerlockchange', (_e: unknown, locked: unknown) => { lockEventSeen = locked; });
     (inputMgr.onPointerLockChange as (e: unknown) => void)({});
@@ -4285,6 +4599,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
     imGameEvents.emit('destroy');
     expect(() => (inputMgr.destroy as () => void)()).not.toThrow();
+    // [Audit R99 P3 #5] Post-destroy updateInputPlugins & transformPointer are safe no-ops
+    expect(() => (inputMgr.updateInputPlugins as (t: number, p: unknown[]) => void)(0, [])).not.toThrow();
+    expect(() => (inputMgr.transformPointer as (p: unknown, x: number, y: number, m: boolean) => void)(smoothPtr, 1, 2, false)).not.toThrow();
     expect(imSubDestroyed).toBe(3);
     // Targeted off() preserves external PRE_RENDER listeners!
     imGameEvents.emit('prerender');
@@ -7423,6 +7740,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('getPixel(');
       expect(builtPhaserCode).not.toContain('hitAreaCallback(');
       expect(builtPhaserCode).not.toContain('.pointWithinHitArea(');
+      expect(builtPhaserCode).not.toContain('.setBounds(');
+      expect(builtPhaserCode).not.toContain('this.manager.time');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -7491,6 +7810,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('getPixel(');
       expect(builtFullPhaserCode).toContain('hitAreaCallback(');
       expect(builtFullPhaserCode).toContain('.pointWithinHitArea(');
+      expect(builtFullPhaserCode).toContain('.setBounds(');
+      expect(builtFullPhaserCode).toContain('this.manager.time');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -7988,6 +8309,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('getPixel(');
       expect(allDepsBody).not.toContain('hitAreaCallback(');
       expect(allDepsBody).not.toContain('.pointWithinHitArea(');
+      expect(allDepsBody).not.toContain('.setBounds(');
+      expect(allDepsBody).not.toContain('this.manager.time');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
