@@ -184,6 +184,12 @@ interface HarnessOptions {
 function createTextStub(): Record<string, unknown> {
   const metrics = { ascent: 18, descent: 4, fontSize: 22 };
   const stub: Record<string, unknown> = {
+    x: 0,
+    y: 0,
+    rotation: 0,
+    scale: 1,
+    alpha: 1,
+    visible: false,
     style: {
       resolution: 2,
       metrics,
@@ -200,11 +206,27 @@ function createTextStub(): Record<string, unknown> {
   stub.getTextMetrics = () => ({ ...metrics });
   stub.setOrigin = chain;
   stub.setDepth = chain;
-  stub.setVisible = chain;
-  stub.setPosition = chain;
-  stub.setRotation = chain;
-  stub.setScale = chain;
-  stub.setAlpha = chain;
+  stub.setVisible = (v: boolean) => {
+    stub.visible = v;
+    return stub;
+  };
+  stub.setPosition = (x: number, y: number) => {
+    stub.x = x;
+    stub.y = y;
+    return stub;
+  };
+  stub.setRotation = (r: number) => {
+    stub.rotation = r;
+    return stub;
+  };
+  stub.setScale = (s: number) => {
+    stub.scale = s;
+    return stub;
+  };
+  stub.setAlpha = (a: number) => {
+    stub.alpha = a;
+    return stub;
+  };
   stub.setStyle = chain;
   stub.setText = chain;
   stub.setResolution = chain;
@@ -524,7 +546,7 @@ function createCanvas2DDamageHarness(opts?: { readonly omitFillRect?: boolean })
     const trackPt = (x: number, y: number) => {
       checkVal(x);
       checkVal(y);
-      if (Math.abs(x) > 65_536 || Math.abs(y) > 65_536) {
+      if (Math.abs(x) > 1_010_000 || Math.abs(y) > 1_010_000) {
         stats.hasOutOfBounds = true;
       }
       if (x < stats.minX) stats.minX = x;
@@ -928,9 +950,9 @@ function assertCapturedVerticesValid(label: string, snap: CapturedVertexBuffer):
     expect(Number.isFinite(x0) && Number.isFinite(y0), `${label}: tri ${v / 3} v0 finite`).toBe(true);
     expect(Number.isFinite(x1) && Number.isFinite(y1), `${label}: tri ${v / 3} v1 finite`).toBe(true);
     expect(Number.isFinite(x2) && Number.isFinite(y2), `${label}: tri ${v / 3} v2 finite`).toBe(true);
-    expect(Math.abs(x0) <= 65_536 && Math.abs(y0) <= 65_536, `${label}: v0 <= 65536`).toBe(true);
-    expect(Math.abs(x1) <= 65_536 && Math.abs(y1) <= 65_536, `${label}: v1 <= 65536`).toBe(true);
-    expect(Math.abs(x2) <= 65_536 && Math.abs(y2) <= 65_536, `${label}: v2 <= 65536`).toBe(true);
+    expect(Math.abs(x0) <= 1_010_000 && Math.abs(y0) <= 1_010_000, `${label}: v0 <= 1_010_000`).toBe(true);
+    expect(Math.abs(x1) <= 1_010_000 && Math.abs(y1) <= 1_010_000, `${label}: v1 <= 1_010_000`).toBe(true);
+    expect(Math.abs(x2) <= 1_010_000 && Math.abs(y2) <= 1_010_000, `${label}: v2 <= 1_010_000`).toBe(true);
     const area2 = Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0));
     expect(area2, `${label}: tri ${v / 3} non-degenerate area2`).toBeGreaterThan(1e-6);
   }
@@ -1094,23 +1116,98 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
     });
 
     try {
-      const { items, pendingSlashes } = buildRealisticDenseCombatFrame();
-      for (const flashIntensity of [1, 0.45, 0] as const) {
+      // Test 2A: Real multi-frame refractory lifecycle with FRESH item/slash IDs across frames:
+      // Frame 1 (flash=1, dt=16): fresh pendingSlash (hasGuide=false) + fresh normal baseline open burst (12 slash tris + 4 normal baseline tris = 16)
+      // Frame 2 (flash=0.45, dt=100 < 340): fresh crit item slash & fresh normal baseline throttled by refractory cooldown
+      // Frame 3 (flash=0, dt=400 >= 340): refractory recovered -> fresh crit item slash (via drawCritBackdrop enqueueBaseSlash) emits WITHOUT spark cores (-4 tris vs flash=1!)
+      const frame1Items = [
+        makeItem({ id: 2101, tier: 'normal', text: '60', x: 250, y: 460, ageMs: 10, scale: 1.0, alpha: 1 }),
+      ];
+      const frame1Slashes: PendingImpactSlash[] = [
+        // hasGuide === false (guideDist = Math.hypot(2, 1) = 2.24 <= 6)
+        { id: 2901, originX: 330, originY: 350, targetX: 332, targetY: 351, alpha: 0.9 },
+      ];
+      const frame2Items = [
+        makeItem({ id: 2102, tier: 'normal', text: '70', x: 260, y: 470, ageMs: 10, scale: 1.0, alpha: 1 }),
+        makeItem({
+          id: 2202,
+          tier: 'crit',
+          text: '420',
+          x: 280,
+          y: 340,
+          originX: 250,
+          originY: 370,
+          slashAlpha: 0.95,
+          scale: 1.1,
+          alpha: 1,
+        }),
+      ];
+      const frame3Items = [
+        makeItem({
+          id: 2203,
+          tier: 'crit',
+          text: '888',
+          x: 290,
+          y: 330,
+          originX: 250,
+          originY: 370,
+          slashAlpha: 0.95,
+          scale: 1.1,
+          alpha: 1,
+        }),
+      ];
+      const frame4Items = [
+        makeItem({
+          id: 2204,
+          tier: 'crit',
+          text: '999',
+          x: 290,
+          y: 330,
+          originX: 250,
+          originY: 370,
+          slashAlpha: 0.95,
+          scale: 1.1,
+          alpha: 1,
+        }),
+      ];
+
+      const frames: ReadonlyArray<{
+        label: string;
+        items: DamageNumberItem[];
+        slashes: PendingImpactSlash[];
+        flash: number;
+        dtMs: number;
+        expectBaseTris: number;
+      }> = [
+        // Frame 1: no-guide slash (2 dark + 2 bright + 2 spark = 6 segments = 12 tris) + normal baseline (2 segments = 4 tris) = 16 tris
+        { label: 'f1_noGuide_flashOn', items: frame1Items, slashes: frame1Slashes, flash: 1, dtMs: 16, expectBaseTris: 16 },
+        // Frame 2: dt=100 < 340ms -> both fresh crit slash & fresh normal baseline throttled -> 0 base tris
+        { label: 'f2_throttled', items: frame2Items, slashes: [], flash: 0.45, dtMs: 100, expectBaseTris: 0 },
+        // Frame 3: dt=400 >= 340ms -> refractory recovered; crit item slash (with guide, flash=0 suppresses 2 spark cores = -4 tris => 6 segs = 12 tris)
+        { label: 'f3_critSlash_flashOff', items: frame3Items, slashes: [], flash: 0, dtMs: 400, expectBaseTris: 12 },
+        // Frame 4: dt=400 >= 340ms -> refractory recovered; identical crit item slash at flash=1 adds 2 spark cores (+4 tris => 8 segs = 16 tris)
+        { label: 'f4_critSlash_flashOn', items: frame4Items, slashes: [], flash: 1, dtMs: 400, expectBaseTris: 16 },
+      ];
+
+      for (const fr of frames) {
         resetDirectTelemetry(false);
-        fastNoRect.renderer.render(items, pendingSlashes, flashIntensity, 400);
+        fastNoRect.renderer.render(fr.items, fr.slashes, fr.flash, fr.dtMs);
         const directTris = directTelemetry.quadTris + directTelemetry.fanTris;
         const fBaseStats = getFastWebGLGraphicsBatchStats(fastNoRect.baseGfx)!;
         const fCritStats = getFastWebGLGraphicsBatchStats(fastNoRect.critGfx)!;
-        expect(directTris, `flash=${flashIntensity}: 100% direct`).toBe(
+        expect(fBaseStats.triCount, `${fr.label}: exact baseGfx triCount`).toBe(fr.expectBaseTris);
+        expect(directTris, `${fr.label}: 100% direct`).toBe(
           fBaseStats.triCount + fCritStats.triCount,
         );
 
         resetDirectTelemetry(false);
-        refNoRect.renderer.render(items, pendingSlashes, flashIntensity, 400);
-        expect(
-          refNoRect.baseCounters.fillTriangleWrapperCalls +
-            refNoRect.critCounters.fillTriangleWrapperCalls,
-        ).toBeGreaterThan(0);
+        refNoRect.renderer.render(fr.items, fr.slashes, fr.flash, fr.dtMs);
+        if (fBaseStats.triCount + fCritStats.triCount > 0) {
+          expect(
+            refNoRect.baseCounters.fillTriangleWrapperCalls +
+              refNoRect.critCounters.fillTriangleWrapperCalls,
+          ).toBeGreaterThan(0);
+        }
 
         for (const layer of [0, 1] as const) {
           const fSnap = fastNoRect.renderLayerAndCollect(layer);
@@ -1229,65 +1326,101 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
     }
   });
 
-  it('3. Coordinate/area/overflow safety: rejects > 65536, non-finite & zero-area with 0 orphan fillStyle/lineStyle, and falls back cleanly on direct-batch rejection / canvas transform / shader mismatch', () => {
-    // 3A. Hostile coordinates (> 65536, boundary overhang across 65536, NaN, ±Infinity, ±1e308, scale <= 0, tiny zero-area scale)
+  it('3. Coordinate/area/overflow safety: preserves 65536..1_000_000 legacy fallback parity, rejects >1_000_000/non-finite/sub-epsilon/f32-collapse with 0 orphan styles & 0 degenerate tris, and verifies real vertexCapacity multi-flush & shader-mismatch fallback', () => {
+    // 3A. Large-world coordinates (65_499, 65_530, 70_000 <= 1_000_000) MUST render complete shapes via legacyCmds with WebGL/Canvas2D parity & consistent badge visibility;
+    //     extreme (> 1_000_000), non-finite, scale<=0 & Float32-collapse scales MUST fail closed cleanly!
     const fastH = createWebGLDamageHarness();
     const refH = createWebGLDamageHarness({ forceFillTriangleFallback: true });
     const c2dH = createCanvas2DDamageHarness();
 
     try {
+      // 3A-1. x = 70_000 (inside MAX_DAMAGE_COORD_PX=1_000_000, outside fast-batch 65_536):
+      //       MUST emit full crit plate/border/tab via real fastGraphicsBatch legacyCmds (not dropped, no orphan '暴击' badge!)
+      const farValidCrit = makeItem({
+        id: 701,
+        tier: 'crit',
+        text: '999',
+        x: 70_000,
+        y: 300,
+        fontSizePx: 26,
+        scale: 1,
+        alpha: 1,
+        tiltRad: 0,
+        slashAlpha: 0,
+      });
+      fastH.renderer.render([farValidCrit], [], 1, 16);
+      refH.renderer.render([farValidCrit], [], 1, 16);
+      c2dH.renderer.render([farValidCrit], [], 1, 16);
+      const farCritSnap = fastH.renderLayerAndCollect(1);
+      const farRefSnap = refH.renderLayerAndCollect(1);
+      expect(
+        farCritSnap.materializedLegacyCmds.length,
+        'x=70_000 crit must fall back cleanly to fastGraphicsBatch legacyCmds (never silently dropped)',
+      ).toBeGreaterThan(0);
+      expect(farCritSnap.materializedLegacyCmds).toEqual(farRefSnap.materializedLegacyCmds);
+      expect(c2dH.critStats.fillPathCalls, 'x=70_000 Canvas2D crit emits full plates/tab').toBeGreaterThanOrEqual(4);
+      expect(c2dH.critStats.strokePathCalls, 'x=70_000 Canvas2D crit emits gold border').toBeGreaterThanOrEqual(1);
+      expect(c2dH.critStats.hasOutOfBounds).toBe(false);
+
+      // 3A-2. x = 65_499 & x = 65_530 (straddling 65_536 fast-batch threshold):
+      //       WebGL must emit ALL 44 crit triangles (including all 8/8 gold border edges & outer contour), zero partial tearing!
+      for (const bx of [65_499, 65_530] as const) {
+        fastH.baseGfx.clear();
+        fastH.critGfx.clear();
+        refH.baseGfx.clear();
+        refH.critGfx.clear();
+        c2dH.critStats.fillPathCalls = 0;
+        c2dH.critStats.strokePathCalls = 0;
+        const borderCrit = makeItem({
+          id: bx,
+          tier: 'crit',
+          text: '999',
+          x: bx,
+          y: 300,
+          fontSizePx: 26,
+          scale: 1,
+          alpha: 1,
+          tiltRad: 0,
+          slashAlpha: 0,
+        });
+        fastH.renderer.render([borderCrit], [], 1, 16);
+        refH.renderer.render([borderCrit], [], 1, 16);
+        c2dH.renderer.render([borderCrit], [], 1, 16);
+        const fSnap = fastH.renderLayerAndCollect(1);
+        const rSnap = refH.renderLayerAndCollect(1);
+        // Count total triangles across fast vertex buffer + materialized legacy CMD_FILL_TRIANGLE
+        const countLegacyTris = (cmds: Array<number | boolean>): number => {
+          let tris = 0;
+          let idx = 0;
+          while (idx < cmds.length) {
+            const cmd = cmds[idx];
+            if (cmd === CMD_FILL_TRIANGLE) {
+              tris += 1;
+              idx += 7;
+            } else if (cmd === CMD_FILL_STYLE) {
+              idx += 3;
+            } else if (cmd === CMD_LINE_STYLE) {
+              idx += 4;
+            } else {
+              idx += 1;
+            }
+          }
+          return tris;
+        };
+        const totalFastTris = fSnap.vertexCount / 3 + countLegacyTris(fSnap.materializedLegacyCmds);
+        const totalRefTris = rSnap.vertexCount / 3 + countLegacyTris(rSnap.materializedLegacyCmds);
+        expect(totalFastTris, `x=${bx}: complete 44 crit tris (all 8/8 gold border edges + outer contour)`).toBe(44);
+        expect(totalFastTris).toBe(totalRefTris);
+        expect(c2dH.critStats.strokePathCalls, `x=${bx}: Canvas2D emits full gold border + gleams`).toBeGreaterThanOrEqual(4);
+      }
+
       // Primer to ensure badge slot exists for direct internal hostile calls
       const validCrit = makeItem({ id: 1, tier: 'crit', text: '100', x: 250, y: 300, alpha: 1 });
       fastH.renderer.render([validCrit], [], 1, 0);
       refH.renderer.render([validCrit], [], 1, 0);
       c2dH.renderer.render([validCrit], [], 1, 0);
 
-      // Reset layers and counters cleanly
-      fastH.baseGfx.clear();
-      fastH.critGfx.clear();
-      refH.baseGfx.clear();
-      refH.critGfx.clear();
-      fastH.resetCounters();
-      refH.resetCounters();
-      c2dH.baseStats.fillStyleCalls = 0;
-      c2dH.baseStats.lineStyleCalls = 0;
-      c2dH.critStats.fillStyleCalls = 0;
-      c2dH.critStats.lineStyleCalls = 0;
-
-      // Render out-of-range (> 65536 and boundary crossing 65536) items via public render()
-      const outOfRangeItems: DamageNumberItem[] = [
-        makeItem({ id: 701, tier: 'crit', text: '999', x: 70_000, y: 300, alpha: 1, slashAlpha: 1, originX: 70_010, originY: 310 }),
-        makeItem({ id: 702, tier: 'crit', text: '999', x: -70_000, y: 300, alpha: 0.7, slashAlpha: 0 }),
-        makeItem({ id: 703, tier: 'crit', text: '999', x: 65_530, y: 300, alpha: 0.5, slashAlpha: 0 }),
-        makeItem({ id: 704, tier: 'crit', text: '999', x: 1e308, y: 300, alpha: 1, slashAlpha: 0 }),
-        makeItem({ id: 705, tier: 'armored', text: '20', x: 65_535, y: 400, alpha: 1 }),
-        makeItem({ id: 706, tier: 'armored', text: '20', x: -65_600, y: 400, alpha: 1 }),
-        makeItem({ id: 707, tier: 'normal', text: '35', x: 65_530, y: 450, alpha: 1, ageMs: 10 }),
-        makeItem({ id: 708, tier: 'normal', text: '35', x: -70_000, y: 450, alpha: 1, ageMs: 10 }),
-      ];
-      const outOfRangeSlashes: PendingImpactSlash[] = [
-        { id: 990, originX: 65_532, originY: 300, targetX: 65_540, targetY: 310, alpha: 1 },
-        { id: 991, originX: -70_000, originY: 300, targetX: -70_020, targetY: 310, alpha: 1 },
-      ];
-
-      fastH.renderer.render(outOfRangeItems, outOfRangeSlashes, 1, 400);
-      refH.renderer.render(outOfRangeItems, outOfRangeSlashes, 1, 400);
-      c2dH.renderer.render(outOfRangeItems, outOfRangeSlashes, 1, 400);
-
-      // Every surviving vertex MUST be finite, <= 65536, non-degenerate, and match fallback 1:1
-      for (const layer of [0, 1] as const) {
-        const fSnap = fastH.renderLayerAndCollect(layer);
-        const rSnap = refH.renderLayerAndCollect(layer);
-        expect(Array.from(fSnap.f32)).toEqual(Array.from(rSnap.f32));
-        expect(Array.from(fSnap.u32)).toEqual(Array.from(rSnap.u32));
-        assertCapturedVerticesValid(`outOfRange:layer${layer}`, fSnap);
-      }
-      expect(c2dH.baseStats.hasNonFinite).toBe(false);
-      expect(c2dH.baseStats.hasOutOfBounds).toBe(false);
-      expect(c2dH.critStats.hasNonFinite).toBe(false);
-      expect(c2dH.critStats.hasOutOfBounds).toBe(false);
-
-      // Strictly far-out (> 70000) / non-finite / zero-scale / zero-area direct calls MUST emit 0 tris AND 0 orphan fillStyle/lineStyle
+      // Strictly out-of-world (> 1_000_000) / non-finite / zero-scale / zero-area direct calls MUST emit 0 tris, 0 orphan styles, AND never show/corrupt badgeObj
       const assertZeroOrphanOnHostile = (
         label: string,
         invoke: (r: PhaserDamageNumberRenderer) => void,
@@ -1309,6 +1442,8 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
 
         expect(getFastWebGLGraphicsBatchStats(fastH.baseGfx)!.triCount, `${label}: fast base 0 tris`).toBe(0);
         expect(getFastWebGLGraphicsBatchStats(fastH.critGfx)!.triCount, `${label}: fast crit 0 tris`).toBe(0);
+        expect(getFastWebGLGraphicsBatchStats(fastH.baseGfx)!.hasLegacySeg, `${label}: fast base 0 legacy spill`).toBe(false);
+        expect(getFastWebGLGraphicsBatchStats(fastH.critGfx)!.hasLegacySeg, `${label}: fast crit 0 legacy spill`).toBe(false);
         expect(getFastWebGLGraphicsBatchStats(refH.baseGfx)!.triCount, `${label}: ref base 0 tris`).toBe(0);
         expect(getFastWebGLGraphicsBatchStats(refH.critGfx)!.triCount, `${label}: ref crit 0 tris`).toBe(0);
         expect(fastH.baseCounters.fillStyleCalls, `${label}: fast base 0 orphan fillStyle`).toBe(0);
@@ -1319,8 +1454,13 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
         expect(c2dH.critStats.fillStyleCalls + c2dH.critStats.lineStyleCalls, `${label}: c2d crit 0 orphan styles`).toBe(0);
       };
 
+      interface InternalBadgeSlot {
+        visible: boolean;
+        obj: { x: number; y: number; scale: number; alpha: number; visible: boolean };
+      }
+
       interface InternalDrawApi {
-        critBadges: unknown[];
+        critBadges: InternalBadgeSlot[];
         drawCritBackdrop: (
           item: DamageNumberItem,
           fontSizePx: number,
@@ -1373,9 +1513,10 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
         readonly critOnly?: boolean;
         readonly skipImpactSlash?: boolean;
       }> = [
-        { label: 'over65536', cx: 70_000, cy: 300, scale: 1, alpha: 1, tilt: 0 },
-        { label: 'underNeg65536', cx: -70_000, cy: 300, scale: 1, alpha: 0.7, tilt: 0 },
-        { label: 'over65536Y', cx: 250, cy: 70_000, scale: 1, alpha: 0.5, tilt: 0 },
+        { label: 'over1M', cx: 1_500_000, cy: 300, scale: 1, alpha: 1, tilt: 0 },
+        { label: 'underNeg1M', cx: -1_500_000, cy: 300, scale: 1, alpha: 0.7, tilt: 0 },
+        { label: 'over1MY', cx: 250, cy: 1_500_000, scale: 1, alpha: 0.5, tilt: 0 },
+        { label: 'extreme1e308', cx: 1e308, cy: 300, scale: 1, alpha: 1, tilt: 0 },
         { label: 'NaN_cx', cx: Number.NaN, cy: 300, scale: 1, alpha: 1, tilt: 0 },
         { label: 'Inf_cy', cx: 250, cy: Number.POSITIVE_INFINITY, scale: 1, alpha: 1, tilt: 0 },
         { label: 'NegInf_tilt', cx: 250, cy: 300, scale: 1, alpha: 1, tilt: Number.NEGATIVE_INFINITY, critOnly: true },
@@ -1390,6 +1531,7 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
       for (const tc of hostileCases) {
         assertZeroOrphanOnHostile(tc.label, (r) => {
           const api = r as unknown as InternalDrawApi;
+          const badge = api.critBadges[0]!;
           api.drawCritBackdrop(
             validCrit,
             28,
@@ -1398,10 +1540,14 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
             tc.scale,
             tc.alpha,
             tc.tilt,
-            api.critBadges[0],
+            badge,
             { x: 0, y: 0 },
             'both',
           );
+          expect(badge.visible, `${tc.label}: badgeSlot hidden on hostile drawCritBackdrop`).toBe(false);
+          expect(badge.obj.visible, `${tc.label}: badgeObj hidden on hostile drawCritBackdrop`).toBe(false);
+          expect(Number.isFinite(badge.obj.x) && Number.isFinite(badge.obj.y), `${tc.label}: badgeObj coords finite`).toBe(true);
+          expect(badge.obj.scale, `${tc.label}: badgeObj scale non-negative`).toBeGreaterThanOrEqual(0);
           if (!tc.critOnly) {
             api.drawArmoredAccent(3, 20, tc.cx, tc.cy, tc.scale, tc.alpha, 'both');
             api.drawNormalBaseline(3, 26, 20, tc.cx, tc.cy, tc.scale, tc.alpha, 'both');
@@ -1411,22 +1557,108 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
           }
         });
       }
+
+      // 3A-3. Audit R27 #2: factor-of-2 area guard, Float32 ULP collapse in drawNormalBaseline/tryEmitThickSegment/innerProjScratch
+      const noRectH = createWebGLDamageHarness({ omitFillRect: true });
+      try {
+        const fastApi = fastH.renderer as unknown as InternalDrawApi;
+        const noRectApi = noRectH.renderer as unknown as InternalDrawApi;
+        const subPixelChecks: ReadonlyArray<{ label: string; run: () => void; h: ReturnType<typeof createWebGLDamageHarness> }> = [
+          {
+            label: 'armored_scale_1e-4',
+            h: fastH,
+            run: () => fastApi.drawArmoredAccent(3, 20, 250, 300, 1e-4, 1, 'both'),
+          },
+          {
+            label: 'baseline_fillRect_f32_collapse_1e-7',
+            h: fastH,
+            run: () => fastApi.drawNormalBaseline(3, 26, 20, 250, 300, 1e-7, 1, 'both'),
+          },
+          {
+            label: 'baseline_thickSeg_f32_collapse_2e-6_at_2000',
+            h: noRectH,
+            run: () => noRectApi.drawNormalBaseline(3, 26, 20, 2000, 300, 2e-6, 1, 'both'),
+          },
+          {
+            label: 'crit_hollow_f32_collapse_0.001_at_60000',
+            h: fastH,
+            run: () =>
+              fastApi.drawCritBackdrop(
+                validCrit,
+                28,
+                60_000,
+                300,
+                0.001,
+                0.7,
+                0,
+                fastApi.critBadges[0]!,
+                { x: 0, y: 0 },
+                'both',
+              ),
+          },
+        ];
+
+        for (const sp of subPixelChecks) {
+          sp.h.baseGfx.clear();
+          sp.h.critGfx.clear();
+          sp.h.resetCounters();
+          sp.run();
+          expect(getFastWebGLGraphicsBatchStats(sp.h.baseGfx)!.hasLegacySeg, `${sp.label}: base hasLegacySeg=false`).toBe(false);
+          expect(getFastWebGLGraphicsBatchStats(sp.h.critGfx)!.hasLegacySeg, `${sp.label}: crit hasLegacySeg=false`).toBe(false);
+          const bSnap = sp.h.renderLayerAndCollect(0);
+          const cSnap = sp.h.renderLayerAndCollect(1);
+          assertCapturedVerticesValid(`${sp.label}:base`, bSnap);
+          assertCapturedVerticesValid(`${sp.label}:crit`, cSnap);
+          if (bSnap.vertexCount === 0) {
+            expect(sp.h.baseCounters.fillStyleCalls, `${sp.label}: 0 orphan base fillStyle`).toBe(0);
+          }
+          if (cSnap.vertexCount === 0) {
+            expect(sp.h.critCounters.fillStyleCalls, `${sp.label}: 0 orphan crit fillStyle`).toBe(0);
+          }
+        }
+      } finally {
+        noRectH.destroy();
+      }
     } finally {
       fastH.destroy();
       refH.destroy();
       c2dH.destroy();
     }
 
-    // 3B. Direct fast-batch rejection (overflow / capacity exhaustion simulation) & canvas-transform legacy command-buffer fallback
+    // 3B. Real tight vertexCapacity multi-flush, real shader-mismatch materialization, direct rejection & canvas-transform fallback
     const { items, pendingSlashes } = buildRealisticDenseCombatFrame();
     const normalH = createWebGLDamageHarness();
+    const tightCapH = createWebGLDamageHarness({ vertexCapacity: 96 });
+    const shaderMismatchH = createWebGLDamageHarness();
     const rejectedH = createWebGLDamageHarness();
     const legacyFallbackH = createWebGLDamageHarness();
     try {
       resetDirectTelemetry(false);
       normalH.renderer.render(items, pendingSlashes, 1, 16);
 
-      // Simulate direct-batch capacity overflow rejection so every quad/fan returns false and falls back to g.fillTriangle(...)
+      // 3B-1. Real multi-flush under tight vertexCapacity=96 matches full-buffer f32/u32 bit-for-bit
+      tightCapH.renderer.render(items, pendingSlashes, 1, 16);
+      for (const layer of [0, 1] as const) {
+        const normalSnap = normalH.renderLayerAndCollect(layer);
+        const tightSnap = tightCapH.renderLayerAndCollect(layer);
+        expect(tightSnap.vertexCount, `tightCap layer ${layer}: exact vertexCount`).toBe(normalSnap.vertexCount);
+        expect(Array.from(tightSnap.u32)).toEqual(Array.from(normalSnap.u32));
+        expect(Array.from(tightSnap.f32)).toEqual(Array.from(normalSnap.f32));
+      }
+
+      // 3B-2. Real shader-mismatch fallback (vertexComponentCount=6 !== 7) materializes legacyCmds without crashing
+      shaderMismatchH.pipeline.currentShader.vertexComponentCount = 6;
+      shaderMismatchH.renderer.render(items, pendingSlashes, 1, 16);
+      for (const layer of [0, 1] as const) {
+        const mmSnap = shaderMismatchH.renderLayerAndCollect(layer);
+        expect(mmSnap.vertexCount, `shaderMismatch layer ${layer}: 0 fast vertices`).toBe(0);
+        expect(
+          mmSnap.materializedLegacyCmds.length,
+          `shaderMismatch layer ${layer}: materialized legacy commands`,
+        ).toBeGreaterThan(0);
+      }
+
+      // 3B-3. Simulate direct-batch rejection so every quad/fan returns false and falls back to g.fillTriangle(...)
       resetDirectTelemetry(true);
       rejectedH.renderer.render(items, pendingSlashes, 1, 16);
       expect(directTelemetry.quadMisses).toBeGreaterThan(0);
@@ -1494,6 +1726,8 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
     } finally {
       resetDirectTelemetry(false);
       normalH.destroy();
+      tightCapH.destroy();
+      shaderMismatchH.destroy();
       rejectedH.destroy();
       legacyFallbackH.destroy();
     }
@@ -1628,13 +1862,13 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
     expect(partialCounters.fillRect, 'fillStyle-less Graphics emitted 0 fillRect').toBe(0);
   });
 
-  it('5. Zero-GC hot-path hygiene: pre-allocated Float32Array scratch buffers and zero per-frame allocations across geometry helpers', () => {
+  it('5. Zero-GC hot-path hygiene: pre-allocated Float64Array scratch buffers and zero per-frame allocations across geometry helpers', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/render/phaserDamageNumbers.ts'), 'utf8');
     expect(src).toContain('tryFillQuadFastBatch');
     expect(src).toContain('tryFillConvexPolyFanFastBatch');
-    expect(src).toMatch(/FAN_PROJ_SCRATCH\s*=\s*new\s+Float32Array\(16\)/);
-    expect(src).toMatch(/projScratch\s*=\s*new\s+Float32Array\(16\)/);
-    expect(src).toMatch(/innerProjScratch\s*=\s*new\s+Float32Array\(16\)/);
+    expect(src).toMatch(/FAN_PROJ_SCRATCH\s*=\s*new\s+Float64Array\(16\)/);
+    expect(src).toMatch(/projScratch\s*=\s*new\s+Float64Array\(16\)/);
+    expect(src).toMatch(/innerProjScratch\s*=\s*new\s+Float64Array\(16\)/);
 
     for (const sig of [
       'function projectLocalRing(',

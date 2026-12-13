@@ -351,12 +351,58 @@ interface Point2D {
   y: number;
 }
 
-const MAX_SAFE_DRAW_COORD = 65_536;
+const MAX_SAFE_CENTER_COORD = 1_000_000;
+const MAX_SAFE_DRAW_COORD = 1_010_000;
+const FAST_BATCH_MAX_COORD = 65_536;
 const MIN_POLY_AREA2 = 1e-6;
-const FAN_PROJ_SCRATCH = new Float32Array(16);
+const FAN_PROJ_SCRATCH = new Float64Array(16);
+
+function isSafeCenterCoord(v: number): boolean {
+  return Math.abs(v) <= MAX_SAFE_CENTER_COORD;
+}
 
 function isSafeCoord(v: number): boolean {
   return Math.abs(v) <= MAX_SAFE_DRAW_COORD;
+}
+
+function triArea2(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  return Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0));
+}
+
+function isValidWebGLTri(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): boolean {
+  if (!(triArea2(x0, y0, x1, y1, x2, y2) > MIN_POLY_AREA2)) {
+    return false;
+  }
+  if (
+    Math.abs(x0) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(y0) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(x1) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(y1) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(x2) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(y2) <= FAST_BATCH_MAX_COORD
+  ) {
+    const fx0 = Math.fround(x0);
+    const fy0 = Math.fround(y0);
+    return (
+      triArea2(fx0, fy0, Math.fround(x1), Math.fround(y1), Math.fround(x2), Math.fround(y2)) >
+      MIN_POLY_AREA2
+    );
+  }
+  return true;
 }
 
 function hasCanvas2DPath(g: Phaser.GameObjects.Graphics): boolean {
@@ -417,14 +463,14 @@ function projectLocalRing(
   scale: number,
   coords: Float64Array,
   vertexCount: number,
-  out: Float32Array,
+  out: Float64Array,
 ): boolean {
   if (
     vertexCount < 3 ||
     vertexCount * 2 > coords.length ||
     vertexCount * 2 > out.length ||
-    !isSafeCoord(cx) ||
-    !isSafeCoord(cy) ||
+    !isSafeCenterCoord(cx) ||
+    !isSafeCenterCoord(cy) ||
     !Number.isFinite(cos) ||
     !Number.isFinite(sin) ||
     !(scale > 0) ||
@@ -475,7 +521,7 @@ function emitQuadFastOrFallback(
 
 function traceProjectedPoly(
   g: Phaser.GameObjects.Graphics,
-  verts: Float32Array,
+  verts: Float64Array,
   vertexCount: number,
 ): void {
   g.beginPath();
@@ -490,7 +536,7 @@ function traceProjectedPoly(
 
 function fillProjectedConvexPoly(
   g: Phaser.GameObjects.Graphics,
-  verts: Float32Array,
+  verts: Float64Array,
   vertexCount: number,
   color: number,
   alpha: number,
@@ -506,10 +552,24 @@ function fillProjectedConvexPoly(
     return false;
   }
   if (typeof g.fillTriangle === 'function') {
+    const p0x = verts[0]!;
+    const p0y = verts[1]!;
+    for (let i = 1; i < vertexCount - 1; i += 1) {
+      if (
+        !isValidWebGLTri(
+          p0x,
+          p0y,
+          verts[i * 2]!,
+          verts[i * 2 + 1]!,
+          verts[(i + 1) * 2]!,
+          verts[(i + 1) * 2 + 1]!,
+        )
+      ) {
+        return false;
+      }
+    }
     g.fillStyle(color, alpha);
     if (!tryFillConvexPolyFanFastBatch(g, verts, vertexCount)) {
-      const p0x = verts[0]!;
-      const p0y = verts[1]!;
       for (let i = 1; i < vertexCount - 1; i += 1) {
         g.fillTriangle(
           p0x,
@@ -543,7 +603,7 @@ function fillFlatPolyFan(
   vertexCount: number,
   color: number,
   alpha: number,
-  projOut: Float32Array = FAN_PROJ_SCRATCH,
+  projOut: Float64Array = FAN_PROJ_SCRATCH,
 ): boolean {
   return (
     projectLocalRing(cx, cy, cos, sin, scale, coords, vertexCount, projOut) &&
@@ -614,7 +674,7 @@ function tryEmitThickSegment(
     return styled;
   }
   const len = Math.sqrt(lenSq);
-  if (!(len * width * 2 > MIN_POLY_AREA2)) {
+  if (!(len * width > MIN_POLY_AREA2)) {
     return styled;
   }
   const invLen = (width * 0.5) / len;
@@ -631,23 +691,27 @@ function tryEmitThickSegment(
     return styled;
   }
   if (typeof g.fillTriangle === 'function') {
+    const ax = x0 + nx;
+    const ay = y0 + ny;
+    const bx = x1 + nx;
+    const by = y1 + ny;
+    const cx = x1 - nx;
+    const cy = y1 - ny;
+    const dx2 = x0 - nx;
+    const dy2 = y0 - ny;
+    if (
+      !isValidWebGLTri(ax, ay, bx, by, cx, cy) ||
+      !isValidWebGLTri(ax, ay, cx, cy, dx2, dy2)
+    ) {
+      return styled;
+    }
     if (!styled) {
       if (typeof g.fillStyle !== 'function') {
         return false;
       }
       g.fillStyle(color, alpha);
     }
-    emitQuadFastOrFallback(
-      g,
-      x0 + nx,
-      y0 + ny,
-      x1 + nx,
-      y1 + ny,
-      x1 - nx,
-      y1 - ny,
-      x0 - nx,
-      y0 - ny,
-    );
+    emitQuadFastOrFallback(g, ax, ay, bx, by, cx, cy, dx2, dy2);
     return true;
   }
   if (typeof g.lineStyle !== 'function' || !hasCanvas2DPath(g) || typeof g.strokePath !== 'function') {
@@ -721,8 +785,8 @@ export class PhaserDamageNumberRenderer {
   private readonly ptScratch: Point2D = { x: 0, y: 0 };
   private readonly ptTextOut: Point2D = { x: 0, y: 0 };
   private readonly polyScratch = new Float64Array(16);
-  private readonly projScratch = new Float32Array(16);
-  private readonly innerProjScratch = new Float32Array(16);
+  private readonly projScratch = new Float64Array(16);
+  private readonly innerProjScratch = new Float64Array(16);
   private readonly ownedCritBadgeKeys = new Set<string>();
   private readonly sharedGlyphEntries = new Map<string, SharedDamageGlyphEntry>();
   private readonly ownedSharedGlyphTextures = new Set<WebGLTextureLike>();
@@ -1906,6 +1970,9 @@ export class PhaserDamageNumberRenderer {
     alpha: number,
     pass: BaseGfxPass = 'both',
   ): void {
+    if (!isSafeCenterCoord(cx) || !isSafeCenterCoord(cy) || !(scale > 0) || !Number.isFinite(scale)) {
+      return;
+    }
     const g = this.baseGfx;
     const numHalfW = Math.max(12, textLen * fontSizePx * 0.31);
     const baseX = cx - (numHalfW + 6) * scale;
@@ -1973,7 +2040,14 @@ export class PhaserDamageNumberRenderer {
       return;
     }
     const g = this.baseGfx;
-    if (!g || typeof g !== 'object' || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(scale) || !(scale > 0)) {
+    if (
+      !g ||
+      typeof g !== 'object' ||
+      !isSafeCenterCoord(cx) ||
+      !isSafeCenterCoord(cy) ||
+      !Number.isFinite(scale) ||
+      !(scale > 0)
+    ) {
       return;
     }
     const baseAlpha = clamp01(1 - ageMs / 100) * alpha;
@@ -1992,30 +2066,57 @@ export class PhaserDamageNumberRenderer {
       }
       const rx = cx - halfLineW;
       const rw = halfLineW * 2;
+      const isWebGL = typeof g.fillTriangle === 'function';
       if (pass !== 'foreground') {
         const by0 = lineY - 1.7;
+        const inF32Band =
+          isWebGL &&
+          Math.abs(rx) <= FAST_BATCH_MAX_COORD &&
+          Math.abs(rx + rw) <= FAST_BATCH_MAX_COORD &&
+          Math.abs(by0) <= FAST_BATCH_MAX_COORD &&
+          Math.abs(by0 + 3.4) <= FAST_BATCH_MAX_COORD;
         if (
           isSafeCoord(rx) &&
           isSafeCoord(rx + rw) &&
           isSafeCoord(by0) &&
           isSafeCoord(by0 + 3.4) &&
-          rw * 6.8 > MIN_POLY_AREA2
+          rw * 3.4 > MIN_POLY_AREA2 &&
+          (!inF32Band ||
+            (Math.fround(rx + rw) !== Math.fround(rx) &&
+              Math.fround(by0 + 3.4) !== Math.fround(by0)))
         ) {
           g.fillStyle(COLOR_STROKE, baseAlpha * 0.85);
-          g.fillRect(rx, by0, rw, 3.4);
+          if (inF32Band && rw > FAST_BATCH_MAX_COORD) {
+            emitQuadFastOrFallback(g, rx, by0, rx + rw, by0, rx + rw, by0 + 3.4, rx, by0 + 3.4);
+          } else {
+            g.fillRect(rx, by0, rw, 3.4);
+          }
         }
       }
       if (pass !== 'backing') {
         const fy0 = lineY - 1;
+        const inF32Band =
+          isWebGL &&
+          Math.abs(rx) <= FAST_BATCH_MAX_COORD &&
+          Math.abs(rx + rw) <= FAST_BATCH_MAX_COORD &&
+          Math.abs(fy0) <= FAST_BATCH_MAX_COORD &&
+          Math.abs(fy0 + 2) <= FAST_BATCH_MAX_COORD;
         if (
           isSafeCoord(rx) &&
           isSafeCoord(rx + rw) &&
           isSafeCoord(fy0) &&
           isSafeCoord(fy0 + 2) &&
-          rw * 4 > MIN_POLY_AREA2
+          rw * 2 > MIN_POLY_AREA2 &&
+          (!inF32Band ||
+            (Math.fround(rx + rw) !== Math.fround(rx) &&
+              Math.fround(fy0 + 2) !== Math.fround(fy0)))
         ) {
           g.fillStyle(COLOR_NORMAL_FILL, baseAlpha * 0.95);
-          g.fillRect(rx, fy0, rw, 2);
+          if (inF32Band && rw > FAST_BATCH_MAX_COORD) {
+            emitQuadFastOrFallback(g, rx, fy0, rx + rw, fy0, rx + rw, fy0 + 2, rx, fy0 + 2);
+          } else {
+            g.fillRect(rx, fy0, rw, 2);
+          }
         }
       }
       return;
@@ -2038,7 +2139,13 @@ export class PhaserDamageNumberRenderer {
     flashIntensity = 1,
     pass: BaseGfxPass = 'both',
   ): void {
-    if (slashAlpha <= 0.01) {
+    if (
+      slashAlpha <= 0.01 ||
+      !isSafeCenterCoord(ox) ||
+      !isSafeCenterCoord(oy) ||
+      !isSafeCenterCoord(cx) ||
+      !isSafeCenterCoord(cy)
+    ) {
       return;
     }
     const g = this.baseGfx;
@@ -2227,10 +2334,17 @@ export class PhaserDamageNumberRenderer {
     const tabTop = -halfH - 11;
     const tabBottom = -halfH + 1.5;
     const interiorScale = resolveCritPlateInteriorFillScale(alpha);
-    const validScale =
-      Number.isFinite(scale) && scale > 0 && plateW * plateH * scale * scale > MIN_POLY_AREA2;
+    const validDraw =
+      isSafeCenterCoord(cx) &&
+      isSafeCenterCoord(cy) &&
+      Number.isFinite(tiltRad) &&
+      Number.isFinite(alpha) &&
+      alpha > 0 &&
+      Number.isFinite(scale) &&
+      scale > 0 &&
+      plateW * plateH * scale * scale > MIN_POLY_AREA2;
 
-    if (pass !== 'foreground' && validScale) {
+    if (pass !== 'foreground' && validDraw) {
       const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
       const chamferPad = plateBackPad * (2 - Math.SQRT2);
       const oHalfW = halfW + plateBackPad;
@@ -2285,12 +2399,10 @@ export class PhaserDamageNumberRenderer {
               const iy0 = innerProj[i * 2 + 1]!;
               const ix1 = innerProj[nextIdx * 2]!;
               const iy1 = innerProj[nextIdx * 2 + 1]!;
-              const area2 =
-                (ox1 - ox0) * (iy1 - oy0) -
-                (oy1 - oy0) * (ix1 - ox0) +
-                (ix1 - ox0) * (iy0 - oy0) -
-                (iy1 - oy0) * (ix0 - ox0);
-              if (!(Math.abs(area2) > MIN_POLY_AREA2)) {
+              if (
+                !isValidWebGLTri(ox0, oy0, ox1, oy1, ix1, iy1) ||
+                !isValidWebGLTri(ox0, oy0, ix1, iy1, ix0, iy0)
+              ) {
                 continue;
               }
               if (!ringStyled) {
@@ -2390,7 +2502,7 @@ export class PhaserDamageNumberRenderer {
     }
 
     if (pass !== 'backing') {
-      if (validScale) {
+      if (validDraw) {
         // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
         if (hasFastTri) {
           if (!hasPlateProj) {
@@ -2450,42 +2562,45 @@ export class PhaserDamageNumberRenderer {
         projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
         projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
         fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.4, COLOR_CRIT_GOLD, alpha);
-      }
 
-      projectLocal(
-        cx,
-        cy,
-        (tabLeft + tabRight) * 0.5,
-        (tabTop + tabBottom) * 0.5,
-        cos,
-        sin,
-        scale,
-        this.ptScratch,
-      );
-      const bx = this.ptScratch.x;
-      const by = this.ptScratch.y;
-      const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
-      const badgeObj = badgeSlot.obj;
-      if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
-        badgeObj.setPosition(bx, by);
-        badgeSlot.lastX = bx;
-        badgeSlot.lastY = by;
-      }
-      if (badgeSlot.lastRotation !== tiltRad) {
-        badgeObj.setRotation(tiltRad);
-        badgeSlot.lastRotation = tiltRad;
-      }
-      if (badgeSlot.lastScale !== badgeScale) {
-        badgeObj.setScale(badgeScale);
-        badgeSlot.lastScale = badgeScale;
-      }
-      if (badgeSlot.lastAlpha !== alpha) {
-        badgeObj.setAlpha(alpha);
-        badgeSlot.lastAlpha = alpha;
-      }
-      if (!badgeSlot.visible) {
-        badgeObj.setVisible(true);
-        badgeSlot.visible = true;
+        projectLocal(
+          cx,
+          cy,
+          (tabLeft + tabRight) * 0.5,
+          (tabTop + tabBottom) * 0.5,
+          cos,
+          sin,
+          scale,
+          this.ptScratch,
+        );
+        const bx = this.ptScratch.x;
+        const by = this.ptScratch.y;
+        const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
+        const badgeObj = badgeSlot.obj;
+        if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
+          badgeObj.setPosition(bx, by);
+          badgeSlot.lastX = bx;
+          badgeSlot.lastY = by;
+        }
+        if (badgeSlot.lastRotation !== tiltRad) {
+          badgeObj.setRotation(tiltRad);
+          badgeSlot.lastRotation = tiltRad;
+        }
+        if (badgeSlot.lastScale !== badgeScale) {
+          badgeObj.setScale(badgeScale);
+          badgeSlot.lastScale = badgeScale;
+        }
+        if (badgeSlot.lastAlpha !== alpha) {
+          badgeObj.setAlpha(alpha);
+          badgeSlot.lastAlpha = alpha;
+        }
+        if (!badgeSlot.visible) {
+          badgeObj.setVisible(true);
+          badgeSlot.visible = true;
+        }
+      } else if (badgeSlot.visible) {
+        badgeSlot.obj.setVisible(false);
+        badgeSlot.visible = false;
       }
     }
 
@@ -3213,7 +3328,11 @@ export class PhaserDamageNumberRenderer {
           const lifetimeMs = finiteOr(item.lifetimeMs, 0);
           const alpha = resolveCrispDamageNumberAlpha(rawAlpha, ageMs, lifetimeMs, item.tier);
 
-          if (!(alpha > 0)) {
+          if (
+            !(alpha > 0) ||
+            !isSafeCenterCoord(item.x) ||
+            !isSafeCenterCoord(item.y)
+          ) {
             continue;
           }
 
