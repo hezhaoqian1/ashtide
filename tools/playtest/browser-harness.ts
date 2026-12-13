@@ -300,6 +300,18 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       cryo?.kind === 'cryo_inversion_redline' ? cryo.passiveCoolMultiplier : 0.9,
     weldDroneBarrierCap:
       weldDrone?.kind === 'weld_drone_bay' ? weldDrone.barrierCap : 24,
+    weldDroneMaxBarrierPerTide:
+      weldDrone?.kind === 'weld_drone_bay' &&
+      Number.isFinite(weldDrone.maxBarrierPerTide) &&
+      weldDrone.maxBarrierPerTide > 0
+        ? weldDrone.maxBarrierPerTide
+        : 24,
+    weldDroneMaxHullRepairPerTide:
+      weldDrone?.kind === 'weld_drone_bay' &&
+      Number.isFinite(weldDrone.maxHullRepairPerTide) &&
+      weldDrone.maxHullRepairPerTide > 0
+        ? weldDrone.maxHullRepairPerTide
+        : 6,
     slagBleedCeaseFireDelaySec:
       slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ceaseFireDelaySec : 0.25,
     slagBleedBandDepthRoadUnits:
@@ -1539,6 +1551,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.bulwarkSlamCooldownUntilTick = -1000;
     botController.bulwarkReactiveAbsorbedAccum = 0;
     botController.prevBulwarkHadSemicircleTarget = false;
+    botController.bulwarkCeaseFireTicks = 0;
+    botController.weldDroneBarrierGrantedInTide = 0;
+    botController.weldDroneHullRepairedInTide = 0;
+    botController.lastLiveTurretHp = -1;
     aimTouchStartSimTick = -1;
     aimTouchStartRenderedFrame = -1;
     if (IS_MOBILE) {
