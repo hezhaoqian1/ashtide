@@ -5,7 +5,7 @@ import {
   hasCanvas2DPolyMethods,
   hasFastFillTriangle,
 } from './canvas2dFallback';
-import { clamp, clamp01, lerp } from './config';
+import { clamp, clamp01, lerp, sanitizeVisualTimeSec } from './config';
 import { tryFillConvexPolyFanFastBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast verification. */
@@ -511,6 +511,10 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
 
 function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeTurretVisualTimeSec(timeMs: number): number {
+  return sanitizeVisualTimeSec(timeMs);
 }
 
 const MAX_SAFE_TURRET_INTENSITY = 1e6;
@@ -1548,7 +1552,7 @@ function fillBurnZoneVisualTone(
   const lifeRatio = clamp01(safeRem / safeMax);
   const fade = lifeRatio >= 0.15 ? 1 : lifeRatio / 0.15;
   const effFlash = effectiveFlash(flashVisible, flashIntensity);
-  const timeSec = reducedMotion ? 0 : finiteOr(timeMs, 0) * 0.001;
+  const timeSec = reducedMotion ? 0 : sanitizeTurretVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
@@ -2139,7 +2143,7 @@ export function drawDeliveryProjectile(
     const radius = clamp(finiteOr(proj.radius, 5), 2, MAX_DELIVERY_VISUAL_RADIUS);
     const delivery = resolveProjectileDelivery(proj);
     const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
-    const timeSec = finiteOr(timeMs, 0) * 0.001;
+    const timeSec = sanitizeTurretVisualTimeSec(timeMs);
     const isRedline = Boolean(proj.inRedline);
     const isCrit = Boolean(proj.isCrit);
 
@@ -2743,7 +2747,7 @@ export function drawDeliveryProjectile(
         const spinRateRadPerMs = isHotPhase
           ? BLADE_HOT_SPIN_RAD_PER_MS
           : BLADE_OUTBOUND_SPIN_RAD_PER_MS;
-        const spinAngle = reducedMotion ? 0 : finiteOr(timeMs, 0) * spinRateRadPerMs;
+        const spinAngle = reducedMotion ? 0 : timeSec * (spinRateRadPerMs * 1000);
 
         const bladeR = Math.max(9.5, radius * (isHotPhase ? 1.24 : 1.05));
         const outerRingR = bladeR + (isHotPhase ? 2.8 : 1.4);
@@ -2970,7 +2974,7 @@ export function drawBurnZone(
     const drawBacking = passMode !== 'foreground';
     const drawForeground = passMode !== 'backing';
 
-    const timeSec = reducedMotion ? 0 : finiteOr(timeMs, 0) * 0.001;
+    const timeSec = reducedMotion ? 0 : sanitizeTurretVisualTimeSec(timeMs);
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
     const seedBase = x * 0.013 + y * 0.007;
     const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
