@@ -57,9 +57,12 @@ import {
   PHASER_SLIM_ANIMATION_MANAGER,
   PHASER_SLIM_ARRAY_UTILS,
   PHASER_SLIM_CACHE_MANAGER,
+  PHASER_SLIM_CAMERA,
   PHASER_SLIM_CAMERA_EFFECTS,
+  PHASER_SLIM_CANVAS_FEATURES,
   PHASER_SLIM_COLOR,
   PHASER_SLIM_COMPONENTS_INDEX,
+  PHASER_SLIM_CREATE_DOM_CONTAINER,
   PHASER_SLIM_DATA_MANAGER,
   PHASER_SLIM_DEBUG_HEADER,
   PHASER_SLIM_DEFINES,
@@ -67,22 +70,31 @@ import {
   PHASER_SLIM_DEVICE_VIDEO,
   PHASER_SLIM_DYNAMIC_TEXTURE_STUB,
   PHASER_SLIM_ENTRY,
+  PHASER_SLIM_FULLSCREEN,
   PHASER_SLIM_FX_STUB,
   PHASER_SLIM_GENERATE_TEXTURE_STUB,
   PHASER_SLIM_GEOM_CIRCLE,
   PHASER_SLIM_GEOM_ELLIPSE,
   PHASER_SLIM_GEOM_RECTANGLE,
   PHASER_SLIM_GEOM_TRIANGLE,
+  PHASER_SLIM_GET_BOUNDS,
+  PHASER_SLIM_GET_PHYSICS_PLUGINS,
   PHASER_SLIM_KEY_COMBO,
+  PHASER_SLIM_LIST,
+  PHASER_SLIM_LOADER_EVENTS,
   PHASER_SLIM_MAP,
   PHASER_SLIM_MASK,
   PHASER_SLIM_MATH,
   PHASER_SLIM_MATRIX4,
   PHASER_SLIM_PIPELINE_MANAGER,
   PHASER_SLIM_POST_PIPELINE,
+  PHASER_SLIM_SCENE_PLUGIN,
   PHASER_SLIM_SNAPSHOT_STUB,
+  PHASER_SLIM_STABLE_SORT,
   PHASER_SLIM_TEXTURE_PARSERS,
+  PHASER_SLIM_UPDATE_LIST,
   PHASER_SLIM_VALUE_TO_COLOR,
+  PHASER_SLIM_VECTOR2,
   resolveBasePath,
   resolvePhaserMode,
   resolveServerPort,
@@ -487,6 +499,18 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_VALUE_TO_COLOR)).toBe(true);
     expect(existsSync(PHASER_SLIM_POST_PIPELINE)).toBe(true);
     expect(existsSync(PHASER_SLIM_MAP)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CANVAS_FEATURES)).toBe(true);
+    expect(existsSync(PHASER_SLIM_STABLE_SORT)).toBe(true);
+    expect(existsSync(PHASER_SLIM_LIST)).toBe(true);
+    expect(existsSync(PHASER_SLIM_LOADER_EVENTS)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GET_PHYSICS_PLUGINS)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CREATE_DOM_CONTAINER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GET_BOUNDS)).toBe(true);
+    expect(existsSync(PHASER_SLIM_VECTOR2)).toBe(true);
+    expect(existsSync(PHASER_SLIM_UPDATE_LIST)).toBe(true);
+    expect(existsSync(PHASER_SLIM_FULLSCREEN)).toBe(true);
+    expect(existsSync(PHASER_SLIM_SCENE_PLUGIN)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CAMERA)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -495,13 +519,21 @@ describe('vite.config.ts build hardening & determinism', () => {
       'ashtide-html-inline-minify',
       'ashtide-phaser-slim-internals',
     ]);
+    // Top-level slim internals plugin applies only in `vite build` so `vite dev` / QA routes
+    // direct `phaser/src/...` imports from `phaser-slim.js` through `optimizeDeps` CJS-to-ESM conversion.
+    const topLevelSlimPlugin = (slimCfg.plugins ?? []).find(
+      (p) => p && typeof p === 'object' && !Array.isArray(p) && 'name' in p && p.name === 'ashtide-phaser-slim-internals',
+    ) as { apply?: string } | undefined;
+    expect(topLevelSlimPlugin?.apply).toBe('build');
     // [Audit R47 P0] optimizeDeps MUST mirror slim defines and internals plugin so `npm run dev` stays in parity with `vite build`
     expect(slimCfg.optimizeDeps?.rolldownOptions?.transform?.define).toEqual(PHASER_SLIM_DEFINES);
     const optPlugins = slimCfg.optimizeDeps?.rolldownOptions?.plugins;
-    const optPluginNames = (Array.isArray(optPlugins) ? optPlugins : optPlugins ? [optPlugins] : []).map(
+    const optPluginList = Array.isArray(optPlugins) ? optPlugins : optPlugins ? [optPlugins] : [];
+    const optPluginNames = optPluginList.map(
       (p) => (p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined),
     );
     expect(optPluginNames).toEqual(['ashtide-phaser-slim-internals']);
+    expect((optPluginList[0] as { apply?: string } | undefined)?.apply).toBeUndefined();
 
     // Custom projectRoot must resolve slim entry relative to projectRoot
     const customRootCfg = createAshtideViteConfig({
@@ -1050,6 +1082,44 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('../structs/Map', 'D:/repo/node_modules/phaser/src/textures/TextureManager.js'),
     ).toBe(expectSlimTarget('tools/release/phaser-slim-map.cjs'));
+    // Round-4C intercepts (Device.CanvasFeatures, StableSort, Structs.List, Loader.Events, GetPhysicsPlugins, CreateDOMContainer)
+    expect(
+      await invokeResolve('./CanvasFeatures', 'D:/repo/node_modules/phaser/src/device/index.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-canvas-features.cjs'));
+    expect(
+      await invokeResolve('../utils/array/StableSort', 'D:/repo/node_modules/phaser/src/gameobjects/DisplayList.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-stable-sort.cjs'));
+    expect(
+      await invokeResolve('../structs/List', 'D:/repo/node_modules/phaser/src/gameobjects/DisplayList.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-list.cjs'));
+    expect(
+      await invokeResolve('../loader/events', 'D:/repo/node_modules/phaser/src/scene/SceneManager.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-loader-events.cjs'));
+    expect(
+      await invokeResolve('./GetPhysicsPlugins', 'D:/repo/node_modules/phaser/src/scene/Systems.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-get-physics-plugins.cjs'));
+    expect(
+      await invokeResolve('../dom/CreateDOMContainer', 'D:/repo/node_modules/phaser/src/core/Game.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-create-dom-container.cjs'));
+    expect(
+      await invokeResolve('./GetBounds', 'D:/repo/node_modules/phaser/src/gameobjects/components/index.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-get-bounds.cjs'));
+    // Round-4D intercepts (Math.Vector2, UpdateList, Device.Fullscreen, ScenePlugin, Camera)
+    expect(
+      await invokeResolve('../math/Vector2', 'D:/repo/node_modules/phaser/src/input/Pointer.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-vector2.cjs'));
+    expect(
+      await invokeResolve('phaser/src/gameobjects/UpdateList.js', resolve(customRoot, 'tools/release/phaser-slim.js')),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-update-list.cjs'));
+    expect(
+      await invokeResolve('./Fullscreen', 'D:/repo/node_modules/phaser/src/device/index.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-fullscreen.cjs'));
+    expect(
+      await invokeResolve('phaser/src/scene/ScenePlugin.js', resolve(customRoot, 'tools/release/phaser-slim.js')),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-scene-plugin.cjs'));
+    expect(
+      await invokeResolve('./Camera', 'D:/repo/node_modules/phaser/src/cameras/2d/CameraManager.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-camera.cjs'));
     // Slim-to-slim relative requires normalize to identical POSIX IDs across build & Windows dev optimizeDeps
     expect(
       await invokeResolve(
@@ -1075,6 +1145,23 @@ describe('vite.config.ts build hardening & determinism', () => {
         'phaser/src/geom/rectangle/Contains.js',
         resolve(customRoot, 'tools/release/phaser-slim.js'),
       ),
+    ).toBeNull();
+    // Vite dev `optimizeDeps` entry points resolve with `importer === undefined` (bare or absolute `node_modules/phaser/src/...`)
+    expect(await invokeResolve('phaser/src/scene/ScenePlugin.js', undefined)).toBe(
+      expectSlimTarget('tools/release/phaser-slim-scene-plugin.cjs'),
+    );
+    expect(
+      await invokeResolve('D:/repo/node_modules/phaser/src/gameobjects/UpdateList.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-update-list.cjs'));
+    expect(
+      await invokeResolve('D:\\repo\\node_modules\\phaser\\src\\cameras\\2d\\Camera.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-camera.cjs'));
+    expect(
+      await invokeResolve('D:/repo/node_modules/phaser/src/core/Game.js', undefined),
+    ).toBeNull();
+    // Rollup/Rolldown virtual `\0` helper IDs MUST never be intercepted
+    expect(
+      await invokeResolve('\0D:/repo/node_modules/phaser/src/cameras/2d/Camera.js?commonjs-exports', undefined),
     ).toBeNull();
     // [Audit R84 P1 #2] Relative index imports ('./index', './', '../') inside intercepted dirs MUST be caught
     expect(
@@ -1909,52 +1996,68 @@ describe('vite.config.ts build hardening & determinism', () => {
       if (id === './phaser-slim-post-pipeline.cjs') {
         return { __postPipelineStub: true };
       }
+      if (id === './phaser-slim-get-bounds.cjs') {
+        return { __getBoundsStub: true };
+      }
       expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser component: ${id}`).toBe(true);
       return { __phaserComponent: id };
     }) as Record<string, unknown>;
     expect(compRequires).toContain('./phaser-slim-fx-stub.cjs');
     expect(compRequires).toContain('./phaser-slim-mask.cjs');
     expect(compRequires).toContain('./phaser-slim-post-pipeline.cjs');
+    expect(compRequires).toContain('./phaser-slim-get-bounds.cjs');
     expect(compRequires.some((r) => r.includes('PathFollower'))).toBe(false);
     expect(compRequires.some((r) => r.endsWith('/Texture.js'))).toBe(false);
     expect(compRequires.some((r) => r.endsWith('/PostPipeline.js'))).toBe(false);
+    expect(compRequires.some((r) => r.endsWith('/GetBounds.js'))).toBe(false);
     expect(slimComponents.PathFollower).toEqual({});
     expect(slimComponents.Texture).toEqual({});
+    expect(slimComponents.GetBounds).toEqual({ __getBoundsStub: true });
     expect(slimComponents.Mask).toBe(slimMask);
     expect(slimComponents.FX).toEqual({ __fxStub: true });
     expect(slimComponents.PostPipeline).toEqual({ __postPipelineStub: true });
 
-    // Round-4A Batch 2 VM contract tests (Utils.Array, DataManager, CacheManager, KeyCombo, Snapshot, Geom Circle/Ellipse/Triangle)
+    // Round-4C tightened Utils.Array contract (Depth.js + SlimList only: BringToTop, SendToBack, MoveAbove, MoveBelow, Remove)
     const arrayRequires: string[] = [];
     const slimArrayUtils = runCjsStub(PHASER_SLIM_ARRAY_UTILS, (id) => {
       arrayRequires.push(id);
-      expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser array helper: ${id}`).toBe(true);
-      return { __arrayHelper: id };
-    }) as Record<string, unknown>;
+      const depPath = resolve(CONFIG_ROOT, 'node_modules', id);
+      expect(existsSync(depPath), `missing Phaser array helper: ${id}`).toBe(true);
+      if (id === 'phaser/src/utils/array/Remove.js') {
+        return runCjsStub(depPath, (subId) => {
+          if (subId === './SpliceOne') {
+            return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/array/SpliceOne.js'));
+          }
+          throw new Error(`Unexpected sub-require in Remove.js: ${subId}`);
+        });
+      }
+      throw new Error(`Unexpected require in phaser-slim-array-utils.cjs: ${id}`);
+    }) as {
+      BringToTop: (arr: unknown[], item: unknown) => unknown;
+      SendToBack: (arr: unknown[], item: unknown) => unknown;
+      MoveAbove: (arr: unknown[], a: unknown, b: unknown) => unknown[];
+      MoveBelow: (arr: unknown[], a: unknown, b: unknown) => unknown[];
+      Remove: (arr: unknown[], item: unknown, cb?: unknown, ctx?: unknown) => unknown;
+    };
     expect(Object.keys(slimArrayUtils).sort()).toEqual([
-      'Add',
-      'AddAt',
       'BringToTop',
-      'CountAllMatching',
-      'GetAll',
-      'GetFirst',
-      'GetRandom',
       'MoveAbove',
       'MoveBelow',
-      'MoveDown',
-      'MoveTo',
-      'MoveUp',
       'Remove',
-      'RemoveAt',
-      'RemoveBetween',
-      'Replace',
       'SendToBack',
-      'SetAll',
-      'Shuffle',
-      'Swap',
     ]);
-    expect(arrayRequires.some((r) => r.includes('/matrix'))).toBe(false);
-    expect(arrayRequires.some((r) => r.includes('SortByDigits'))).toBe(false);
+    expect(arrayRequires).toEqual(['phaser/src/utils/array/Remove.js']);
+    const reorderArr = ['a', 'b', 'c', 'd'];
+    expect(slimArrayUtils.BringToTop(reorderArr, 'b')).toBe('b');
+    expect(reorderArr).toEqual(['a', 'c', 'd', 'b']);
+    expect(slimArrayUtils.SendToBack(reorderArr, 'd')).toBe('d');
+    expect(reorderArr).toEqual(['d', 'a', 'c', 'b']);
+    expect(slimArrayUtils.MoveAbove(reorderArr, 'd', 'c')).toBe(reorderArr);
+    expect(reorderArr).toEqual(['a', 'c', 'd', 'b']);
+    expect(slimArrayUtils.MoveBelow(reorderArr, 'b', 'a')).toBe(reorderArr);
+    expect(reorderArr).toEqual(['b', 'a', 'c', 'd']);
+    expect(() => slimArrayUtils.MoveAbove(reorderArr, 'missing', 'a')).toThrow(/same array/);
+    expect(() => slimArrayUtils.MoveBelow(reorderArr, 'a', 'missing')).toThrow(/same array/);
 
     const SlimDataManager = runCjsStub(PHASER_SLIM_DATA_MANAGER) as new (
       parent: Record<string, unknown>,
@@ -2456,6 +2559,448 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(sm.entries).toBe(entriesRef);
     expect(sm.size).toBe(0);
     expect(sm.keys()).toEqual([]);
+
+    // Round-4C VM contract tests (CanvasFeatures, StableSort, Structs.List, LoaderEvents, GetPhysicsPlugins, CreateDOMContainer)
+    const canvasFeatNode = runCjsStub(PHASER_SLIM_CANVAS_FEATURES) as {
+      supportInverseAlpha: boolean;
+      supportNewBlendModes: boolean;
+    };
+    expect(canvasFeatNode).toEqual({ supportInverseAlpha: false, supportNewBlendModes: false });
+    const canvasFeatBrowserMod = { exports: {} as unknown };
+    (
+      runInContext(
+        `(function(module, exports) { ${readFileSync(PHASER_SLIM_CANVAS_FEATURES, 'utf8')} })`,
+        createContext({ document: {} }),
+      ) as (mod: unknown, exp: unknown) => void
+    )(canvasFeatBrowserMod, canvasFeatBrowserMod.exports);
+    expect(canvasFeatBrowserMod.exports).toEqual({
+      supportInverseAlpha: true,
+      supportNewBlendModes: true,
+    });
+    const canvasFeatWorkerMod = { exports: {} as unknown };
+    (
+      runInContext(
+        `(function(module, exports) { ${readFileSync(PHASER_SLIM_CANVAS_FEATURES, 'utf8')} })`,
+        createContext({ document: {}, importScripts: () => {} }),
+      ) as (mod: unknown, exp: unknown) => void
+    )(canvasFeatWorkerMod, canvasFeatWorkerMod.exports);
+    expect(canvasFeatWorkerMod.exports).toEqual({
+      supportInverseAlpha: false,
+      supportNewBlendModes: false,
+    });
+
+    const slimStableSort = runCjsStub(PHASER_SLIM_STABLE_SORT) as <T>(
+      arr: T[],
+      cmp?: (a: T, b: T) => number,
+    ) => T[];
+    const sortItems = [
+      { id: 'a', d: 2 },
+      { id: 'b', d: 1 },
+      { id: 'c', d: 2 },
+      { id: 'd', d: 1 },
+    ];
+    expect(slimStableSort(sortItems, (x, y) => x.d - y.d)).toBe(sortItems);
+    expect(sortItems.map((x) => x.id)).toEqual(['b', 'd', 'a', 'c']);
+    expect(slimStableSort(['b', 'a'])).toEqual(['a', 'b']);
+    expect(slimStableSort([42])).toEqual([42]);
+
+    const SlimList = runCjsStub(PHASER_SLIM_LIST, (id) => {
+      if (id === './phaser-slim-array-utils.cjs') return slimArrayUtils;
+      if (id === './phaser-slim-stable-sort.cjs') return slimStableSort;
+      if (id === 'phaser/src/utils/Class.js') {
+        return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'));
+      }
+      if (id === 'phaser/src/utils/NOOP.js') {
+        return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/NOOP.js'));
+      }
+      throw new Error(`Unexpected require in phaser-slim-list.cjs: ${id}`);
+    }) as new (parent: unknown) => {
+      parent: unknown;
+      list: unknown[];
+      length: number;
+      first: unknown;
+      last: unknown;
+      next: unknown;
+      previous: unknown;
+      addCallback: (c: unknown) => void;
+      removeCallback: (c: unknown) => void;
+      add(c: unknown, skip?: boolean): unknown;
+      getAt(i: number): unknown;
+      getIndex(c: unknown): number;
+      sort(prop: string, handler?: (a: unknown, b: unknown) => number): unknown;
+      remove(c: unknown, skip?: boolean): unknown;
+      removeAll(skip?: boolean): unknown;
+      bringToTop(c: unknown): unknown;
+      sendToBack(c: unknown): unknown;
+      moveAbove(a: unknown, b: unknown): unknown;
+      moveBelow(a: unknown, b: unknown): unknown;
+      reverse(): unknown;
+      exists(c: unknown): boolean;
+      each(cb: (...args: unknown[]) => void, ctx?: unknown, ...extra: unknown[]): void;
+      shutdown(): void;
+      destroy(): void;
+      [k: string]: unknown;
+    };
+    const addedLog: unknown[] = [];
+    const removedLog: unknown[] = [];
+    const listParent = { tag: 'scene' };
+    const sl = new SlimList(listParent);
+    sl.addCallback = (c) => addedLog.push(c);
+    sl.removeCallback = (c) => removedLog.push(c);
+    const go1 = { id: 1, depth: 20 };
+    const go2 = { id: 2, depth: 10 };
+    const go3 = { id: 3, depth: 10 };
+    expect(sl.add(go1)).toBe(go1);
+    expect(sl.add(go1)).toBeNull();
+    expect(sl.add([go1, go2, go3])).toEqual([go2, go3]);
+    expect(addedLog).toEqual([go1, go2, go3]);
+    expect(sl.length).toBe(3);
+    expect(sl.exists(go2)).toBe(true);
+    expect(sl.getIndex(go2)).toBe(1);
+    expect(sl.getAt(2)).toBe(go3);
+    expect(sl.first).toBe(go1);
+    expect(sl.next).toBe(go2);
+    expect(sl.previous).toBe(go1);
+    expect(sl.last).toBe(go3);
+    sl.sort('depth');
+    expect(sl.list).toEqual([go2, go3, go1]);
+    sl.bringToTop(go2);
+    expect(sl.list).toEqual([go3, go1, go2]);
+    sl.sendToBack(go2);
+    expect(sl.list).toEqual([go2, go3, go1]);
+    const visitedIds: number[] = [];
+    sl.each((item: unknown, mult: unknown) => {
+      visitedIds.push((item as { id: number }).id * (mult as number));
+    }, null, 10);
+    expect(visitedIds).toEqual([20, 30, 10]);
+    expect(sl.remove(go3)).toBe(go3);
+    expect(removedLog).toEqual([go3]);
+    expect(sl.exists(go3)).toBe(false);
+    sl.reverse();
+    expect(sl.list).toEqual([go1, go2]);
+    sl.destroy();
+    expect(sl.length).toBe(0);
+    expect(sl.parent).toBeNull();
+    expect(removedLog).toEqual([go3, go2, go1]);
+    for (const prunedListMethod of ['addAt', 'getByName', 'getRandom', 'getFirst', 'getAll', 'count', 'swap', 'moveTo', 'removeAt', 'removeBetween', 'moveUp', 'moveDown', 'shuffle', 'replace', 'setAll']) {
+      expect(() => (sl[prunedListMethod] as () => void)()).toThrow(
+        new RegExp(`Structs\\.List\\.${prunedListMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    const slimLoaderEvents = runCjsStub(PHASER_SLIM_LOADER_EVENTS) as Record<string, string>;
+    expect(slimLoaderEvents).toEqual({ COMPLETE: 'complete' });
+
+    const slimGetPhysics = runCjsStub(PHASER_SLIM_GET_PHYSICS_PLUGINS) as (sys: unknown) => unknown;
+    expect(slimGetPhysics({ game: { config: {} }, settings: {} })).toBeUndefined();
+    // [Audit R91 P0] Stock Phaser 3.90 Settings.create('AshtideScene') initializes settings.physics = {} (truthy empty object);
+    // GetPhysicsPlugins MUST return [] (matching stock Phaser) rather than crashing Scene boot!
+    const stockSettingsCreate = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/scene/Settings.js'),
+      (id) => {
+        if (id === './const') return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/scene/const.js'));
+        if (id === '../utils/object/GetValue') return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/object/GetValue.js'));
+        if (id === '../utils/object/Merge') {
+          return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/object/Merge.js'), (sub) => {
+            if (sub === './Clone') return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/object/Clone.js'));
+            throw new Error(`Unexpected sub-require in Merge.js: ${sub}`);
+          });
+        }
+        if (id === '../plugins/DefaultPlugins') return { DefaultScene: [] };
+        if (id === './InjectionMap') return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/scene/InjectionMap.js'));
+        throw new Error(`Unexpected require in Settings.js: ${id}`);
+      },
+    ) as { create: (cfg: unknown) => { physics: Record<string, unknown> } };
+    const defaultSceneSettings = stockSettingsCreate.create('AshtideScene');
+    expect(defaultSceneSettings.physics).toEqual({});
+    expect(
+      slimGetPhysics({ game: { config: { defaultPhysicsSystem: false } }, settings: defaultSceneSettings }),
+    ).toEqual([]);
+    expect(() => slimGetPhysics({ game: { config: { defaultPhysicsSystem: 'arcade' } }, settings: {} })).toThrow(
+      /Scenes\.GetPhysicsPlugins[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+    expect(() => slimGetPhysics({ game: { config: {} }, settings: { physics: { arcade: {} } } })).toThrow(
+      /Scenes\.GetPhysicsPlugins[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+
+    const slimCreateDom = runCjsStub(PHASER_SLIM_CREATE_DOM_CONTAINER) as (game: unknown) => unknown;
+    expect(slimCreateDom({ config: { parent: 'app', domCreateContainer: false } })).toBeUndefined();
+    expect(() => slimCreateDom({ config: { parent: 'app', domCreateContainer: true } })).toThrow(
+      /DOM\.CreateDOMContainer[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+
+    // [Audit R91 P2] Fail-loud GetBounds stub covers all 11 mixed-in methods on Image/Text
+    const slimGetBounds = runCjsStub(PHASER_SLIM_GET_BOUNDS) as Record<string, () => void>;
+    for (const boundsMethod of [
+      'prepareBoundsOutput',
+      'getCenter',
+      'getTopLeft',
+      'getTopCenter',
+      'getTopRight',
+      'getLeftCenter',
+      'getRightCenter',
+      'getBottomLeft',
+      'getBottomCenter',
+      'getBottomRight',
+      'getBounds',
+    ]) {
+      expect(() => slimGetBounds[boundsMethod]!()).toThrow(
+        new RegExp(`GameObjects\\.Components\\.GetBounds\\.${boundsMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // Round-4D VM contract tests (Vector2, UpdateList, Fullscreen, ScenePlugin, Camera)
+    const SlimVector2 = runCjsStub(PHASER_SLIM_VECTOR2, (id) => {
+      if (id === 'phaser/src/utils/Class.js') {
+        return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'));
+      }
+      throw new Error(`Unexpected require in phaser-slim-vector2.cjs: ${id}`);
+    }) as (new (x?: number | { x?: number; y?: number }, y?: number) => {
+      x: number;
+      y: number;
+      clone(): { x: number; y: number };
+      copy(src: { x?: number; y?: number }): unknown;
+      setFromObject(obj: { x?: number; y?: number }): unknown;
+      set(x: number, y?: number): unknown;
+      setTo(x: number, y?: number): unknown;
+      equals(v: { x: number; y: number }): boolean;
+      reset(): unknown;
+      [k: string]: unknown;
+    }) & {
+      ZERO: { x: number; y: number };
+      RIGHT: { x: number; y: number };
+      LEFT: { x: number; y: number };
+      UP: { x: number; y: number };
+      DOWN: { x: number; y: number };
+      ONE: { x: number; y: number };
+    };
+    const v0 = new SlimVector2();
+    expect([v0.x, v0.y]).toEqual([0, 0]);
+    const vObj = new SlimVector2({ x: 3, y: 4 });
+    expect([vObj.x, vObj.y]).toEqual([3, 4]);
+    const vSingle = new SlimVector2(7);
+    expect([vSingle.x, vSingle.y]).toEqual([7, 7]);
+    v0.set(10, 20);
+    expect(v0.equals(v0.clone())).toBe(true);
+    v0.setTo(5);
+    expect([v0.x, v0.y]).toEqual([5, 5]);
+    v0.copy({ x: 8, y: 9 });
+    expect([v0.x, v0.y]).toEqual([8, 9]);
+    v0.setFromObject({ x: 1 });
+    expect([v0.x, v0.y]).toEqual([1, 0]);
+    v0.reset();
+    expect([v0.x, v0.y]).toEqual([0, 0]);
+    expect([SlimVector2.ZERO.x, SlimVector2.RIGHT.x, SlimVector2.LEFT.x, SlimVector2.UP.y, SlimVector2.DOWN.y, SlimVector2.ONE.y]).toEqual([0, 1, -1, -1, 1, 1]);
+    for (const prunedVecMethod of ['add', 'subtract', 'scale', 'length', 'normalize', 'dot', 'lerp', 'rotate', 'fuzzyEquals']) {
+      expect(() => (v0[prunedVecMethod] as () => void)()).toThrow(
+        new RegExp(`Math\\.Vector2\\.${prunedVecMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    const registeredPlugins: Array<{ key: string; mapping: string }> = [];
+    const mockPluginCache = {
+      register: (key: string, _plugin: unknown, mapping: string) => {
+        registeredPlugins.push({ key, mapping });
+      },
+    };
+    const SlimUpdateList = runCjsStub(PHASER_SLIM_UPDATE_LIST, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'));
+      if (id === 'phaser/src/plugins/PluginCache.js') return mockPluginCache;
+      if (id === 'phaser/src/scene/events/index.js') return { BOOT: 'boot', START: 'start', SHUTDOWN: 'shutdown', DESTROY: 'destroy' };
+      throw new Error(`Unexpected require in phaser-slim-update-list.cjs: ${id}`);
+    }) as new (scene: unknown) => {
+      length: number;
+      add(x: unknown): void;
+      remove(x: unknown): unknown;
+      removeAll(): unknown;
+      update(): unknown[];
+      getActive(): unknown[];
+      sceneUpdate(): void;
+      boot(): void;
+      start(): void;
+      destroy(): void;
+      scene: unknown;
+      systems: unknown;
+    };
+    expect(registeredPlugins).toContainEqual({ key: 'UpdateList', mapping: 'updateList' });
+    const ulOffs: string[] = [];
+    const ulScene = {
+      sys: {
+        events: {
+          once: () => {},
+          on: () => {},
+          off: (ev: string) => ulOffs.push(ev),
+        },
+      },
+    };
+    const ul = new SlimUpdateList(ulScene);
+    expect(ul.length).toBe(0);
+    expect(ul.remove({})).toBe(ul);
+    expect(ul.removeAll()).toBe(ul);
+    expect(ul.update()).toEqual([]);
+    expect(ul.getActive()).toEqual([]);
+    expect(() => ul.add({})).toThrow(/GameObjects\.UpdateList\.add[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    ul.boot();
+    ul.start();
+    ul.destroy();
+    expect(ul.scene).toBeNull();
+    expect(ul.systems).toBeNull();
+    expect(ulOffs).toEqual(['shutdown', 'boot', 'start', 'destroy']);
+    expect(() => ul.destroy()).not.toThrow();
+
+    const slimFullscreen = runCjsStub(PHASER_SLIM_FULLSCREEN) as Record<string, unknown>;
+    expect(slimFullscreen).toEqual({
+      available: false,
+      active: false,
+      cancel: '',
+      keyboard: false,
+      request: '',
+    });
+
+    const SlimScenePlugin = runCjsStub(PHASER_SLIM_SCENE_PLUGIN, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'));
+      if (id === 'phaser/src/plugins/PluginCache.js') return mockPluginCache;
+      if (id === 'phaser/src/scene/events/index.js') return { BOOT: 'boot', START: 'start', SHUTDOWN: 'shutdown', DESTROY: 'destroy', TRANSITION_OUT: 'transitionout' };
+      throw new Error(`Unexpected require in phaser-slim-scene-plugin.cjs: ${id}`);
+    }) as new (scene: unknown) => {
+      key: string;
+      _target: unknown;
+      _duration: number;
+      get(k: string): unknown;
+      getStatus(k: string): unknown;
+      getIndex(k?: string): number;
+      isActive(k?: string): boolean;
+      boot(): void;
+      pluginStart(): void;
+      destroy(): void;
+      [k: string]: unknown;
+    };
+    expect(registeredPlugins).toContainEqual({ key: 'ScenePlugin', mapping: 'scenePlugin' });
+    const spOffs: string[] = [];
+    const spScene = {
+      sys: {
+        settings: { key: 'AshtideScene' },
+        getStatus: () => 5,
+        events: { once: () => {}, on: () => {}, off: (ev: string) => spOffs.push(ev) },
+        game: {
+          scene: {
+            getScene: (k: string) => (k === 'AshtideScene' ? spScene : null),
+            getIndex: () => 0,
+            isSleeping: () => false,
+            isActive: () => true,
+            isPaused: () => false,
+            isVisible: () => true,
+          },
+        },
+      },
+    };
+    const sp = new SlimScenePlugin(spScene);
+    expect(sp.key).toBe('AshtideScene');
+    expect(sp._target).toBeNull();
+    expect(sp._duration).toBe(0);
+    expect(sp.get('AshtideScene')).toBe(spScene);
+    expect(sp.getStatus('AshtideScene')).toBe(5);
+    expect(sp.getIndex()).toBe(0);
+    expect(sp.isActive()).toBe(true);
+    for (const prunedSpMethod of ['start', 'restart', 'transition', 'launch', 'pause', 'resume', 'stop']) {
+      expect(() => (sp[prunedSpMethod] as () => void)()).toThrow(
+        new RegExp(`Scenes\\.ScenePlugin\\.${prunedSpMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    sp.boot();
+    sp.pluginStart();
+    sp.destroy();
+    expect(spOffs).toEqual(['shutdown', 'transitionout', 'boot', 'start', 'destroy']);
+    expect(() => sp.destroy()).not.toThrow();
+
+    let baseCamDestroyed = false;
+    let matrixApplied = false;
+    let matrixTranslated = false;
+    let baseCamCtorArgs: unknown[] = [];
+    const MockBaseCamera = function (this: Record<string, unknown>, x: number, y: number, w: number, h: number) {
+      baseCamCtorArgs = [x, y, w, h];
+      this.x = x;
+      this.y = y;
+      this.width = w;
+      this.height = h;
+      this.zoomX = 1;
+      this.zoomY = 1;
+      this.originX = 0.5;
+      this.originY = 0.5;
+      this.scrollX = 10.7;
+      this.scrollY = 20.3;
+      this.rotation = 0;
+      this.roundPixels = true;
+      this.useBounds = false;
+      this.visible = true;
+      this.renderList = ['stale'];
+      this.midPoint = new SlimVector2();
+      const mockWorldView = {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        setTo(a: number, b: number, c: number, d: number) {
+          mockWorldView.x = a;
+          mockWorldView.y = b;
+          mockWorldView.width = c;
+          mockWorldView.height = d;
+        },
+      };
+      this.worldView = mockWorldView;
+      this.matrix = {
+        applyITRS: () => { matrixApplied = true; },
+        translate: () => { matrixTranslated = true; },
+      };
+    };
+    MockBaseCamera.prototype.destroy = function () { baseCamDestroyed = true; };
+    const SlimCamera = runCjsStub(PHASER_SLIM_CAMERA, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'));
+      if (id === 'phaser/src/cameras/2d/BaseCamera.js') return MockBaseCamera;
+      if (id === './phaser-slim-components-index.cjs') return { PostPipeline: slimPostPipeline };
+      if (id === './phaser-slim-camera-effects.cjs') return runCjsStub(PHASER_SLIM_CAMERA_EFFECTS);
+      if (id === './phaser-slim-vector2.cjs') return SlimVector2;
+      throw new Error(`Unexpected require in phaser-slim-camera.cjs: ${id}`);
+    }) as new (x: number, y: number, w: number, h: number) => {
+      inputEnabled: boolean;
+      scrollX: number;
+      scrollY: number;
+      renderList: unknown[];
+      renderRoundPixels: boolean;
+      midPoint: { x: number; y: number };
+      worldView: { x: number; y: number; width: number; height: number };
+      _follow: unknown;
+      deadzone: unknown;
+      preRender(): void;
+      update(t: number, d: number): void;
+      resetFX(): unknown;
+      stopFollow(): unknown;
+      destroy(): void;
+      [k: string]: unknown;
+    };
+    const cam = new SlimCamera(0, 0, 400, 300);
+    expect(baseCamCtorArgs).toEqual([0, 0, 400, 300]);
+    expect(cam.inputEnabled).toBe(true);
+    cam.preRender();
+    expect(cam.renderList).toEqual([]);
+    expect(cam.renderRoundPixels).toBe(true);
+    expect([cam.scrollX, cam.scrollY]).toEqual([10, 20]);
+    expect([cam.midPoint.x, cam.midPoint.y]).toEqual([210, 170]);
+    expect([cam.worldView.x, cam.worldView.y, cam.worldView.width, cam.worldView.height]).toEqual([10, 20, 400, 300]);
+    expect(matrixApplied).toBe(true);
+    expect(matrixTranslated).toBe(true);
+    expect(cam.resetFX()).toBe(cam);
+    expect(cam.stopFollow()).toBe(cam);
+    expect(() => cam.update(16, 16)).not.toThrow();
+    for (const prunedCamMethod of ['setDeadzone', 'fadeIn', 'fadeOut', 'fade', 'flash', 'shake', 'pan', 'rotateTo', 'zoomTo', 'startFollow']) {
+      expect(() => (cam[prunedCamMethod] as () => void)()).toThrow(
+        new RegExp(`Cameras\\.Scene2D\\.Camera\\.${prunedCamMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    cam.destroy();
+    expect(baseCamDestroyed).toBe(true);
+    expect(cam._follow).toBeNull();
+    expect(cam.deadzone).toBeNull();
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -5497,9 +6042,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4B keeps phaser-engine < 346 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4B 346 KiB ceiling`).toBeLessThan(
-        346 * 1024,
+      // Phaser Slim Round-4D keeps phaser-engine < 330 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4D 330 KiB ceiling`).toBeLessThan(
+        330 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -5523,6 +6068,14 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Display.Color.');
       expect(builtPhaserCode).toContain('Math.RandomDataGenerator.');
       expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
+      expect(builtPhaserCode).toContain('Structs.List.');
+      expect(builtPhaserCode).toContain('Scenes.GetPhysicsPlugins');
+      expect(builtPhaserCode).toContain('DOM.CreateDOMContainer');
+      expect(builtPhaserCode).toContain('GameObjects.Components.GetBounds.');
+      expect(builtPhaserCode).toContain('Math.Vector2.');
+      expect(builtPhaserCode).toContain('GameObjects.UpdateList.add');
+      expect(builtPhaserCode).toContain('Scenes.ScenePlugin.');
+      expect(builtPhaserCode).toContain('Cameras.Scene2D.Camera.');
       expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
       expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
       expect(builtPhaserCode).not.toContain('uMainSampler2');
@@ -5552,12 +6105,18 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('diameter');
       expect(builtPhaserCode).not.toContain('getMajorRadius');
       expect(builtPhaserCode).not.toContain('getMinorRadius');
-      // Phaser Slim Round-4B pruned markers (verified present in full Phaser below)
+      // Phaser Slim Round-4B/4C/4D pruned markers (verified present in full Phaser below)
       expect(builtPhaserCode).not.toContain('getPointA');
       expect(builtPhaserCode).not.toContain('getPointB');
       expect(builtPhaserCode).not.toContain('console.group');
       expect(builtPhaserCode).not.toContain('HSVToRGB');
       expect(builtPhaserCode).not.toContain('RGBToHSV');
+      expect(builtPhaserCode).not.toContain('getBoundsTransformMatrix');
+      expect(builtPhaserCode).not.toContain('iVBORw0KGgoAAAANSUhEUgAAAAQAAAABAQMAAADD8p2O');
+      expect(builtPhaserCode).not.toContain('AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==');
+      expect(builtPhaserCode).not.toContain('msExit');
+      expect(builtPhaserCode).not.toContain('mozCancel');
+      expect(builtPhaserCode).not.toContain('checkValidTransition');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -5609,6 +6168,12 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('console.group');
       expect(builtFullPhaserCode).toContain('HSVToRGB');
       expect(builtFullPhaserCode).toContain('RGBToHSV');
+      expect(builtFullPhaserCode).toContain('getBoundsTransformMatrix');
+      expect(builtFullPhaserCode).toContain('iVBORw0KGgoAAAANSUhEUgAAAAQAAAABAQMAAADD8p2O');
+      expect(builtFullPhaserCode).toContain('AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==');
+      expect(builtFullPhaserCode).toContain('msExit');
+      expect(builtFullPhaserCode).toContain('mozCancel');
+      expect(builtFullPhaserCode).toContain('checkValidTransition');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -5816,9 +6381,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(reloaded).toBe(true);
     });
 
-    // [Audit R84 P1 #4] Verify production Rolldown moduleIds directly prove ALL 31 intercepted Phaser modules
-    // (including Round-4A/4B pruned modules) are excluded while non-intercepted geom/rectangle/Contains.js,
-    // CenterOn.js & core/Game.js stay bundled.
+    // [Audit R84 P1 #4 & R92 P3] Verify production Rolldown moduleIds directly prove ALL 42 intercepted/pruned Phaser modules
+    // (including Round-4A/4B/4C/4D pruned modules) are excluded while non-intercepted geom/rectangle/Contains.js
+    // & core/Game.js stay bundled.
     const cfgForGraph = createAshtideViteConfig({ env: { SOURCE_DATE_EPOCH: '1700000000' } });
     const buildRes = await viteBuild({
       ...cfgForGraph,
@@ -5853,9 +6418,6 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
     expect(normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/core/Game.js'))).toBe(true);
     expect(
       normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/Contains.js')),
-    ).toBe(true);
-    expect(
-      normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/CenterOn.js')),
     ).toBe(true);
     for (const excludedSubpath of [
       '/node_modules/phaser/src/renderer/webgl/PipelineManager.js',
@@ -5909,6 +6471,20 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       '/node_modules/phaser/src/math/random-data-generator/RandomDataGenerator.js',
       '/node_modules/phaser/src/gameobjects/components/PostPipeline.js',
       '/node_modules/phaser/src/structs/Map.js',
+      '/node_modules/phaser/src/device/CanvasFeatures.js',
+      '/node_modules/phaser/src/utils/array/StableSort.js',
+      '/node_modules/phaser/src/structs/List.js',
+      '/node_modules/phaser/src/gameobjects/components/GetBounds.js',
+      '/node_modules/phaser/src/math/RotateAround.js',
+      '/node_modules/phaser/src/loader/events/index.js',
+      '/node_modules/phaser/src/scene/GetPhysicsPlugins.js',
+      '/node_modules/phaser/src/dom/CreateDOMContainer.js',
+      '/node_modules/phaser/src/math/Vector2.js',
+      '/node_modules/phaser/src/gameobjects/UpdateList.js',
+      '/node_modules/phaser/src/device/Fullscreen.js',
+      '/node_modules/phaser/src/scene/ScenePlugin.js',
+      '/node_modules/phaser/src/cameras/2d/Camera.js',
+      '/node_modules/phaser/src/geom/rectangle/CenterOn.js',
     ]) {
       expect(
         normalizedModuleIds.some((id) => id.endsWith(excludedSubpath)),
@@ -5979,12 +6555,30 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       const slimRes = await fetch(`http://127.0.0.1:${port}/tools/release/phaser-slim.js`);
       expect(slimRes.status).toBe(200);
       const slimCode = await slimRes.text();
+      // Every direct `phaser/src/...` import in `phaser-slim.js` (including Round-4D UpdateList/ScenePlugin/Camera)
+      // MUST route through Vite `optimizeDeps` browser-ESM chunks and NEVER leak raw `.cjs` URLs to Chrome.
+      expect(slimCode).not.toContain('.cjs');
       const gameImportMatch = /from\s+"([^"]*phaser_src_core_Game[^"]*)"/.exec(slimCode);
       expect(gameImportMatch?.[1]).toBeTruthy();
+      const updateListImportMatch = /from\s+"([^"]*phaser_src_gameobjects_UpdateList[^"]*)"/.exec(slimCode);
+      expect(updateListImportMatch?.[1]).toBeTruthy();
+      const scenePluginImportMatch = /from\s+"([^"]*phaser_src_scene_ScenePlugin[^"]*)"/.exec(slimCode);
+      expect(scenePluginImportMatch?.[1]).toBeTruthy();
+      const cameraImportMatch = /from\s+"([^"]*phaser_src_cameras_2d_Camera__js[^"]*)"/.exec(slimCode);
+      expect(cameraImportMatch?.[1]).toBeTruthy();
 
-      const depRes = await fetch(`http://127.0.0.1:${port}${gameImportMatch![1]}`);
-      expect(depRes.status).toBe(200);
-      await depRes.text();
+      for (const depUrl of [
+        gameImportMatch![1]!,
+        updateListImportMatch![1]!,
+        scenePluginImportMatch![1]!,
+        cameraImportMatch![1]!,
+      ]) {
+        const depRes = await fetch(`http://127.0.0.1:${port}${depUrl}`);
+        expect(depRes.status, `expected 200 for ${depUrl}`).toBe(200);
+        const depBody = await depRes.text();
+        expect(depBody, `expected browser ESM default export in ${depUrl}`).toContain('export default');
+        expect(depBody, `expected no top-level raw CJS module.exports in ${depUrl}`).not.toMatch(/^module\.exports\s*=/m);
+      }
 
       // [Audit R71 P1] Read ALL pre-bundled optimizeDeps chunks in cacheDir/deps (Rolldown hoists shared
       // TextureManager/FX chunks out of phaser_src_core_Game*) so negative & positive per-stub checks are non-vacuous
@@ -6026,6 +6620,12 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('console.group');
       expect(allDepsBody).not.toContain('HSVToRGB');
       expect(allDepsBody).not.toContain('RGBToHSV');
+      expect(allDepsBody).not.toContain('getBoundsTransformMatrix');
+      expect(allDepsBody).not.toContain('iVBORw0KGgoAAAANSUhEUgAAAAQAAAABAQMAAADD8p2O');
+      expect(allDepsBody).not.toContain('AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==');
+      expect(allDepsBody).not.toContain('msExit');
+      expect(allDepsBody).not.toContain('mozCancel');
+      expect(allDepsBody).not.toContain('checkValidTransition');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -6047,11 +6647,18 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Display.Color.');
       expect(allDepsBody).toContain('Math.RandomDataGenerator.');
       expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
-      // [Audit R84 P1 #4] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
-      // (including Round-4A/4B pruned modules) are excluded while rectangle/Contains & CenterOn stay
+      expect(allDepsBody).toContain('Structs.List.');
+      expect(allDepsBody).toContain('Scenes.GetPhysicsPlugins');
+      expect(allDepsBody).toContain('DOM.CreateDOMContainer');
+      expect(allDepsBody).toContain('GameObjects.Components.GetBounds.');
+      expect(allDepsBody).toContain('Math.Vector2.');
+      expect(allDepsBody).toContain('GameObjects.UpdateList.add');
+      expect(allDepsBody).toContain('Scenes.ScenePlugin.');
+      expect(allDepsBody).toContain('Cameras.Scene2D.Camera.');
+      // [Audit R84 P1 #4 & R93 P2-2] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
+      // (including Round-4A/4B/4C/4D pruned modules) are excluded while core/Game.js & rectangle/Contains.js stay
       expect(allDepsBody).toContain('// node_modules/phaser/src/core/Game.js');
       expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/Contains.js');
-      expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/CenterOn.js');
       // Verify each slim CJS module header appears at most once across dev optimizeDeps chunks (no Windows path duplication)
       const devSlimHeaders = [...allDepsBody.matchAll(/^\/\/ (tools\/release\/phaser-slim-[^.\r\n]+\.cjs)$/gm)].map(
         (m) => m[1]!,
@@ -6089,6 +6696,20 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/math/random-data-generator/RandomDataGenerator.js',
         '// node_modules/phaser/src/gameobjects/components/PostPipeline.js',
         '// node_modules/phaser/src/structs/Map.js',
+        '// node_modules/phaser/src/device/CanvasFeatures.js',
+        '// node_modules/phaser/src/utils/array/StableSort.js',
+        '// node_modules/phaser/src/structs/List.js',
+        '// node_modules/phaser/src/gameobjects/components/GetBounds.js',
+        '// node_modules/phaser/src/math/RotateAround.js',
+        '// node_modules/phaser/src/loader/events/index.js',
+        '// node_modules/phaser/src/scene/GetPhysicsPlugins.js',
+        '// node_modules/phaser/src/dom/CreateDOMContainer.js',
+        '// node_modules/phaser/src/math/Vector2.js',
+        '// node_modules/phaser/src/gameobjects/UpdateList.js',
+        '// node_modules/phaser/src/device/Fullscreen.js',
+        '// node_modules/phaser/src/scene/ScenePlugin.js',
+        '// node_modules/phaser/src/cameras/2d/Camera.js',
+        '// node_modules/phaser/src/geom/rectangle/CenterOn.js',
       ]) {
         expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
           excludedDevModule,

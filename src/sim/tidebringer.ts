@@ -2189,6 +2189,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     y: asher.y,
     value: Math.round(accumulatedDmg + actualBackfireHpDamage),
     ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
+    ...(roundedBackfireHp > 0 ? { backfireHpDamage: roundedBackfireHp } : {}),
     ...(roundedBackfireHp > 0 || turretHeatCooled ? { counterplayBreak: true } : {}),
   });
   if (shieldBrokenByBackfire) {
@@ -2634,6 +2635,7 @@ export function stepTidebringerAbilities(
                 }
               }
               const roundedBackfireShield = Math.round(actualShieldDrain);
+              const roundedBackfireHp = Math.round(actualHpDrain);
               events.push({
                 type: 'boss_ability',
                 tick: state.tick,
@@ -2645,6 +2647,7 @@ export function stepTidebringerAbilities(
                 y: asher.y,
                 value: 0,
                 ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
+                ...(roundedBackfireHp > 0 ? { backfireHpDamage: roundedBackfireHp } : {}),
                 counterplayBreak: true,
               });
               if (shieldBrokenByBackfire) {

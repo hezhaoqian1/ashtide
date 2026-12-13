@@ -236,14 +236,21 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
     case 'shoulder_autocannon_pair':
       return `仅 1–3 档开火每产 ${formatOneLinerNumber(eff.heatPerCharge)} 热蓄 1 发（上限 ${formatOneLinerNumber(eff.maxAmmoCharges)} 发，开潮带 ${formatOneLinerNumber(eff.tideStartAmmoCharges)} 发）· 非过热停火/0 档双哨自动近防（每发 ${formatOneLinerNumber(eff.turretDamage)} 伤、${formatOneLinerPct(eff.turretArmorShred)} 破甲，随整备/潮汐增伤缩放）· 主炮射速 ${formatOneLinerPct(eff.mainTurretFireRateMultiplier)}、产热 ${formatOneLinerPct(eff.mainTurretHeatMultiplier)}`;
     case 'arc_pylon_beacon_deploy':
-      return `每累产 ${formatOneLinerNumber(eff.heatSpentThreshold)} 热立 1 座 ${formatOneLinerNumber(eff.pylonLifetimeSec)} 秒导电塔（最多 ${formatOneLinerNumber(eff.maxActivePylons)} 座）自动电击并折出 ${formatOneLinerNumber(eff.relayMaxTargets)} 道 ${formatOneLinerPct(eff.relayDamageRatio)} 伤电弧 · 主炮直伤 ${formatOneLinerPct(eff.mainTurretDirectDamageMultiplier)}`;
+      return `每累产 ${formatOneLinerNumber(eff.heatSpentThreshold)} 热立 1 座 ${formatOneLinerNumber(eff.pylonLifetimeSec)} 秒导电塔（最多 ${formatOneLinerNumber(eff.maxActivePylons)} 座）自动电击并折出 ${formatOneLinerNumber(eff.relayMaxTargets)} 道 ${formatOneLinerPct(eff.relayDamageRatio)} 伤电弧（冷 ${formatOneLinerNumber(eff.relayCooldownSec)} 秒） · 主炮直伤 ${formatOneLinerPct(eff.mainTurretDirectDamageMultiplier)}`;
     case 'quench_discharge_cone': {
       const minDmg = Math.round(eff.baseDamage + eff.minVentHeat * eff.damagePerVentedHeat);
       const maxDmg = Math.round(eff.baseDamage + eff.maxVentHeat * eff.damagePerVentedHeat);
       return `热量≥${formatOneLinerPct(eff.minHeatRatio)}切0档（冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）：泄热 ${formatOneLinerNumber(eff.minVentHeat)}–${formatOneLinerNumber(eff.maxVentHeat)} 点并按泄热量造成约 ${minDmg}–${maxDmg} 锥形伤害（${formatOneLinerNumber(eff.coneHalfAngleDeg * 2)}°急冻锥、${formatOneLinerPct(eff.armorShred)}破甲、${formatOneLinerNumber(eff.slowDurationSec)} 秒减速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)}，重甲抗性减半）·排热解除紧急泄压罩武装·0 档与卸压后 ${formatOneLinerNumber(eff.recoveryDurationSec)} 秒射速降为 ${formatOneLinerPct(eff.coolTierFireRateMultiplier)}·互斥逆温淬冷芯`;
     }
-    case 'casing_bypass_core':
-      return `2/3 档或贯穿启穿芯：+${formatOneLinerPct(eff.heavyArmorShredBonus)} 破甲、${formatOneLinerPct(eff.shieldBypassRatio)} 伤透盾直扣本体（阻穿塔盾减半至 ${formatOneLinerPct(eff.shieldBypassRatio * 0.5)} 且受盾减伤折减），打无盾常怪降至 ${formatOneLinerPct(eff.unshieldedDamageMultiplier)}（重甲/高硬/破盾/带盾/执潮免降）· 0/1 档首击满伤 · 与破甲熔炉互斥`;
+    case 'casing_bypass_core': {
+      const heatSuffix =
+        typeof eff.heatPerShotMultiplier === 'number' &&
+        Number.isFinite(eff.heatPerShotMultiplier) &&
+        eff.heatPerShotMultiplier !== 1
+          ? ` · 产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)}`
+          : '';
+      return `2/3 档或贯穿启穿芯：+${formatOneLinerPct(eff.heavyArmorShredBonus)} 破甲、${formatOneLinerPct(eff.shieldBypassRatio)} 伤透盾直扣本体（阻穿塔盾减半至 ${formatOneLinerPct(eff.shieldBypassRatio * 0.5)} 且受盾减伤折减），打无盾常怪降至 ${formatOneLinerPct(eff.unshieldedDamageMultiplier)}（重甲/高硬/破盾/带盾/执潮免降）· 0/1 档首击满伤${heatSuffix} · 与破甲熔炉互斥`;
+    }
     case 'scorch_fuel_air_blast':
       return `命中预热 ${formatOneLinerNumber(eff.armingGraceSec)} 秒焦区引爆并吞噬（爆径 ${formatOneLinerPct(eff.blastRadiusMultiplier)}、余灼 ${formatOneLinerPct(eff.remainingBurnDamageRatio)}+附 ${formatOneLinerNumber(eff.flatBonusDamage)} 伤按余时缩放，迫炮保底 70%，吃整备，伤限 95–${formatOneLinerNumber(eff.minDamageCap)}、${formatOneLinerPct(eff.armorShred)} 破甲，同目标 0.25 秒受爆间隔，迫炮引爆焦区时不留新火区）· 产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 迫炮爆径 ${formatOneLinerPct(eff.mortarBlastRadiusMultiplier)}`;
     case 'pain_shackle_link':
@@ -268,8 +275,13 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
       const cryoFrBonus = Math.max(0, eff.coldFireRateMultiplier - 1);
       return `红线移至${formatOneLinerPct(eff.lowRedlineMinRatio)}–${formatOneLinerPct(eff.lowRedlineMaxRatio)}（终烬三律≤35%），冷区 +${formatOneLinerPct(cryoFrBonus)} 射速（濒死/绝境合封2.5x）、+${formatOneLinerPct(eff.cryoRedlineArmorShredBonus)} 破甲·过热锁-${formatOneLinerPct(eff.overheatLockReductionRatio)}·超${formatOneLinerPct(eff.hotFireRatePenaltyStartRatio)}每+10%射速-${formatOneLinerPct(eff.hotFireRatePenaltyPer10Pct)}（底${formatOneLinerPct(minRate)}）·散热${formatOneLinerPct(eff.passiveCoolMultiplier)}·排余烬·互斥冷膛首弹/熔芯泄爆/窑压蓄爆膛/红线稳压阀/沥渣导热管/紧急泄压罩/骤冷卸压弹`;
     }
-    case 'terminal_pierce_execution':
-      return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}（最低 1 击）· 非末段贯穿命中与反击齐射暴击率减半（保留 50%）· 末段贯穿命中伤害 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀立即返还 +${formatOneLinerNumber(eff.killPierceRefund)} 贯穿继续推进（每弹至多 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次；正面阻穿塔盾或回程未破塔盾击杀不返穿）· 互斥蓄荷五击雷/焊修机蜂坞`;
+    case 'terminal_pierce_execution': {
+      const capText =
+        typeof eff.maxStartingPierceLeft === 'number' && Number.isFinite(eff.maxStartingPierceLeft)
+          ? `、起始封顶 ${formatOneLinerNumber(eff.maxStartingPierceLeft)} 穿`
+          : '';
+      return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}${capText}（最低 1 击）· 非末穿与反击暴率留 50% · 末穿命中伤 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀返 +${formatOneLinerNumber(eff.killPierceRefund)} 穿（每弹限 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次；正面阻穿塔盾或回程未破塔盾击杀不返穿）· 互斥蓄荷五击雷/焊修机蜂坞`;
+    }
     case 'cluster_cinderlets_on_crit':
       return `主炮暴击（冷 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒）散 ${formatOneLinerNumber(eff.cinderletCount)} 枚子雷（限 ${formatOneLinerNumber(eff.maxGlobalCinderlets)}）：${formatOneLinerNumber(eff.fuseSec)} 秒后炸 ${formatOneLinerNumber(eff.flatDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤（限 ${formatOneLinerNumber(eff.damageCap)}，随整备/霰炮衰减，叠炸 100/50/25%，${formatOneLinerPct(eff.armorShred)} 破甲）· 暴伤封顶 ${formatOneLinerPct(eff.maxCritMultiplierCap)} · 互斥蓄荷五击雷/焊修机蜂坞`;
     case 'trench_baffle_thorns':
@@ -542,11 +554,11 @@ export type ExpansionCardEffect =
       readonly relayRadiusRoadUnits: number;
       /** 主炮射塔折射的电弧条数，默认 3 */
       readonly relayMaxTargets: number;
-      /** 主炮射塔折射伤害占仅抵消本卡直伤税触发弹伤（封顶 2.0x 基伤）比例，默认 0.50 */
+      /** 主炮射塔折射伤害占仅抵消本卡直伤税触发弹伤（封顶 2.0x 基伤）比例，默认 0.35 */
       readonly relayDamageRatio: number;
       /** 主炮射塔折射电弧破甲比例，默认 0.45 */
       readonly relayArmorShred: number;
-      /** 导电塔全局共享中继折射内置冷却（秒），默认 0.40 */
+      /** 导电塔全局共享中继折射内置冷却（秒），默认 0.65 */
       readonly relayCooldownSec: number;
       /** 主炮常规直击伤害倍率（代价），默认 0.92 */
       readonly mainTurretDirectDamageMultiplier: number;
@@ -586,8 +598,10 @@ export type ExpansionCardEffect =
       readonly shieldBypassRatio: number;
       /** 满足高档(2/3档)或贯穿(>=1)条件时附加的额外破甲值，默认 0.25 */
       readonly heavyArmorShredBonus: number;
-      /** 穿芯态（2/3档或贯穿>=1）命中无盾常规灰者（非重甲非执潮者）时的直击伤害倍率（0/1档首击保持 1.00），默认 0.90 */
+      /** 穿芯态（2/3档或贯穿>=1）命中无盾常规灰者（非重甲非执潮者）时的直击伤害倍率（0/1档首击保持 1.00），默认 0.84 */
       readonly unshieldedDamageMultiplier: number;
+      /** 持有期间全局主炮单发产热倍率（可选代价），默认 1.06 */
+      readonly heatPerShotMultiplier?: number;
       /** 持有期间是否禁用一切击碎护盾联动收益（防御性兜底，主防线为与 #17 互斥），默认 true */
       readonly suppressShieldBreakTriggers: boolean;
     }
@@ -721,7 +735,9 @@ export type ExpansionCardEffect =
     }
   | {
       readonly kind: 'terminal_pierce_execution';
-      readonly initialPierceDelta: number; readonly terminalDamageMultiplier: number;
+      readonly initialPierceDelta: number;
+      readonly maxStartingPierceLeft?: number;
+      readonly terminalDamageMultiplier: number;
       readonly nonTerminalDamageMultiplier?: number;
       readonly terminalGuaranteedCrit: boolean; readonly killPierceRefund: number;
       readonly maxRefundsPerProjectile: number;
@@ -1314,11 +1330,11 @@ const ARC_PYLON_BEACON: ExpansionUpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '主炮每累产 125 点热量即在瞄准处的公路上立起 1 座持续 10 秒的「导电塔」（全场上限 2 座），定期自动电击身旁灰者；主炮子弹穿过塔身（不耗贯穿）或迫炮波及塔身时，向周围至多 3 名灰者折射强力破甲电弧（50% 基伤、45% 破甲）；主炮直伤降至 92%。',
+      '主炮每累产 125 点热量即在瞄准处的公路上立起 1 座持续 10 秒的「导电塔」（全场上限 2 座），定期自动电击身旁灰者；主炮子弹穿过塔身（不耗贯穿）或迫炮波及塔身时，向周围至多 3 名灰者折射强力破甲电弧（35% 基伤、45% 破甲、0.65 秒冷却）；主炮直伤降至 92%。',
     playstyleShift:
       '亲手把高速公路改造成「可穿透高压靶场」——把导电塔精准插在重甲堆或执潮者脚下，让主炮火力顺路穿塔同时直击后方目标并折射三束强弧盈利。',
     tradeoffSummary:
-      '主炮直击永久 -8% 且自动脉冲仅微弱补刀，若布塔位置打偏在空旷无人区或弹道不经塔身折射，10 秒内会明显亏损输出。',
+      '主炮直击永久 -8% 且自动脉冲仅微弱补刀、中继共享 0.65 秒冷却，若布塔位置打偏在空旷无人区或弹道不经塔身折射，10 秒内会明显亏损输出。',
     effects: [
       {
         kind: 'arc_pylon_beacon_deploy',
@@ -1333,9 +1349,9 @@ const ARC_PYLON_BEACON: ExpansionUpgradeCardDef = {
         pulseArmorShred: 0.35,
         relayRadiusRoadUnits: 160,
         relayMaxTargets: 3,
-        relayDamageRatio: 0.5,
+        relayDamageRatio: 0.35,
         relayArmorShred: 0.45,
-        relayCooldownSec: 0.4,
+        relayCooldownSec: 0.65,
         mainTurretDirectDamageMultiplier: 0.92,
       },
     ],
@@ -1401,23 +1417,23 @@ const CASING_BYPASS: ExpansionUpgradeCardDef = {
   category: 'ballistics',
   archetype: 'pierce',
   rarity: 'relic',
-  oneLiner: '高档/贯穿透盾48%+25%破甲常怪90%，低档满伤',
+  oneLiner: '高档/贯穿透盾48%+25%破甲常怪84%，低档满伤',
   tags: ['shield_bypass', 'anti_armor', 'no_shield_break'],
   ruleHook: {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)切入穿芯态：+25% 破甲、48% 伤透盾直扣本体（阻穿塔盾目标减半至 24% 且受护盾减伤折减，执潮者仍守换相锁血），打无盾常怪降至 90%（重甲/高硬/曾带盾/执潮者免降）；0/1 档首击不启穿芯保持满伤（焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
+      '主炮非跳弹直击/回旋在 2/3 档或已贯穿(≥1)切入穿芯态：+25% 破甲、48% 伤透盾直扣本体（阻穿塔盾目标减半至 24% 且受护盾减伤折减，执潮者仍守换相锁血），打无盾常怪降至 84%（重甲/高硬/曾带盾/执潮者免降）；0/1 档首击不启穿芯保持满伤（焦区与跳弹不受影响），与破甲熔炉互斥（排除燃雷迫炮）。',
     playstyleShift:
       '在「0/1 档首击满伤清群」与「2/3 档或贯穿切穿芯态透盾点杀重甲/执潮者」间主动换档切态，不再无脑锁死单一档位。',
     tradeoffSummary:
-      '切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 90%，且与破甲熔炉双向互斥，需要按目标类型在低档清群与高档穿芯间切换。',
+      '切入 2/3 档或贯穿穿芯态后命中无盾常规灰者直伤降至 84%，且与破甲熔炉双向互斥，需要按目标类型在低档清群与高档穿芯间切换。',
     effects: [
       {
         kind: 'casing_bypass_core',
         shieldBypassRatio: 0.48,
         heavyArmorShredBonus: 0.25,
-        unshieldedDamageMultiplier: 0.9,
+        unshieldedDamageMultiplier: 0.84,
         suppressShieldBreakTriggers: true,
       },
     ],
@@ -1581,17 +1597,17 @@ const FURNACE_OVERPRESSURE: ExpansionUpgradeCardDef = {
 
 const VACUUM_SLIPSTREAM: ExpansionUpgradeCardDef = {
   id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', category: 'ballistics', archetype: 'pierce', rarity: 'rare',
-  oneLiner: '2穿开槽聚怪，槽内贯穿与执潮+24%伤；零击退增热',
+  oneLiner: '2穿开槽聚怪，槽内贯穿与执潮+35%伤；零击退增热',
   tags: ['pierce_pull', 'vacuum_lane', 'funnel'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 2.60 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +24%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。',
-    playstyleShift: '打造自循环纵列串烧阵——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿享 +24% 增伤并重创槽内执潮者。',
-    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +12%，且不会牵引已停驻的远吐灰者。',
+    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 2.60 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +35%；但全局正向击退归零且单发产热 +8%（排除余烬/骤雨/裂口/断脊）。',
+    playstyleShift: '打造自循环纵列串烧阵——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿享 +35% 增伤并重创槽内执潮者。',
+    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +8%，且不会牵引已停驻的远吐灰者。',
     effects: [{
       kind: 'vacuum_slipstream_lane', minDistinctHits: 2, laneDurationSec: 2.6, laneWidthRoadUnits: 96,
-      maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 124, bossInLaneDamageBonus: 0.24,
-      knockbackMultiplier: 0, heatPerShotMultiplier: 1.12,
+      maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 124, bossInLaneDamageBonus: 0.35,
+      knockbackMultiplier: 0, heatPerShotMultiplier: 1.08,
     }],
   },
   draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker'] },
@@ -1685,15 +1701,15 @@ const CRYO_INVERSION_CORE: ExpansionUpgradeCardDef = {
 
 const TERMINAL_EXECUTION: ExpansionUpgradeCardDef = {
   id: 'ballistics-terminal-execution', name: '末穿断头刃', category: 'ballistics', archetype: 'pierce', rarity: 'rare',
-  oneLiner: '初始少1穿且非末穿暴率减半，末穿135%必暴击杀返2穿',
+  oneLiner: '少1穿封顶2穿非末暴减半，末穿135%必暴击杀返2穿',
   tags: ['terminal_pierce', 'guaranteed_crit', 'pierce_refund'],
   ruleHook: {
     targetRule: 'damage_scaling_condition', trigger: 'on_hit',
-    ruleChangeSummary: '主炮初始贯穿 -1（最低保底命中 1 名），非末段贯穿命中与反击齐射暴击率减半（保留 50%）；弹体最后 1 层贯穿命中（非跳弹）伤害提至 135% 且必定暴击，若该末段命中击杀目标则立即返还 +2 贯穿继续推进（每发弹体至多返还 2 次；正面遇阻穿塔盾或回程未破塔盾击杀不返穿；排除余烬、骤雨、裂口，与蓄荷五击雷、焊修机蜂坞互斥）。',
-    playstyleShift: '精算纵列排布人数——让前排杂兵恰好耗尽前段贯穿，把 135% 必暴末穿精准落到残血节点上触发连环返穿再斩后排。',
-    tradeoffSummary: '初始少 1 层贯穿且所有非末段命中暴击率减半，若末段命中未能击杀目标便立即耗尽弹体失去返穿滚雪球。',
+    ruleChangeSummary: '主炮初始贯穿 -1 且起始封顶至多 2 层（至迟第 3 击末穿，最低保底命中 1 名），非末段贯穿与反击齐射暴击率减半（保留 50%）；最后 1 层贯穿命中（非跳弹）伤害提至 135% 且必暴，末段击杀立即返还 +2 贯穿（每弹至多 2 次；正面阻穿塔盾或回程未破塔盾击杀不返穿；排除余烬、骤雨、裂口，与蓄荷五击雷、焊修机蜂坞互斥）。',
+    playstyleShift: '把深穿重炮浓缩为高频「三击斩杀刃」——前两击切开前排，第 3 击 135% 必暴末穿精准落到残血节点上触发连环返穿再斩后排。',
+    tradeoffSummary: '初始少 1 层且起始贯穿封顶 2 层、所有非末段命中暴击率减半，若第 3 击末段未能击杀目标便立刻耗尽弹体失去返穿滚雪球。',
     effects: [{
-      kind: 'terminal_pierce_execution', initialPierceDelta: -1, terminalDamageMultiplier: 1.35,
+      kind: 'terminal_pierce_execution', initialPierceDelta: -1, maxStartingPierceLeft: 2, terminalDamageMultiplier: 1.35,
       terminalGuaranteedCrit: true, killPierceRefund: 2, maxRefundsPerProjectile: 2,
     }],
   },
@@ -2434,7 +2450,7 @@ export const BATCH3A_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>>
   },
   [TERMINAL_EXECUTION.id]: {
     archetype: TERMINAL_EXECUTION.archetype, rarity: TERMINAL_EXECUTION.rarity, oneLiner: TERMINAL_EXECUTION.oneLiner,
-    cardSummary: '少一层穿且前段暴率减半，末穿必暴斩杀可续穿再斩。', detailSummary: buildExpansionCardDetailSummary(TERMINAL_EXECUTION),
+    cardSummary: '初穿缩减封顶且前段暴率减半，末穿必暴斩杀可续穿。', detailSummary: buildExpansionCardDetailSummary(TERMINAL_EXECUTION),
     synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-guardrail-bankshot'],
   },
   [CLUSTER_CINDERLETS.id]: {
@@ -2679,7 +2695,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: CASING_BYPASS.archetype,
     rarity: CASING_BYPASS.rarity,
     oneLiner: CASING_BYPASS.oneLiner,
-    cardSummary: '高档或贯穿切穿芯透盾破甲但软怪略弱；低档首击满伤。',
+    cardSummary: '高档或贯穿切穿芯透盾破甲但软怪降伤；低档首击满伤。',
     detailSummary: buildExpansionCardDetailSummary(CASING_BYPASS),
     synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-guardrail-bankshot'],
   },

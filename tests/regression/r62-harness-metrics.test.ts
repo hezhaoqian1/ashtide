@@ -25,6 +25,7 @@ import type {
   CdpHeapTimelineSample,
   HarnessResultPayload,
   PlaytestRunReport,
+  TelemetryAsherSnapshot,
   TelemetrySnapshot,
 } from '../../tools/playtest/types.ts';
 
@@ -186,10 +187,28 @@ interface VmWindow {
 
 interface VmHarnessSandboxOptions {
   readonly omitPerformanceMemory?: boolean;
+  readonly ignoreNativeCancelRaf?: boolean;
+}
+
+interface VmRecordedMouseEvent {
+  readonly type: string;
+  readonly button: number;
+  readonly buttons: number;
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
+interface VmRecordedTouchEvent {
+  readonly type: string;
+  readonly touches: readonly number[];
+  readonly changedTouches: readonly number[];
 }
 
 interface VmHarnessSandbox {
   readonly notifications: Array<Record<string, unknown>>;
+  readonly mouseEvents: readonly VmRecordedMouseEvent[];
+  readonly touchEvents: readonly VmRecordedTouchEvent[];
+  readonly isRmbDown: () => boolean;
   readonly setTelemetry: (snapshot: TelemetrySnapshot) => void;
   readonly setUsedHeapBytes: (bytes: number) => void;
   readonly advanceWallMs: (ms: number) => void;
@@ -199,8 +218,26 @@ interface VmHarnessSandbox {
   ) => void;
   readonly registerGameRaf: (cb: (virtualNow: number) => void) => number;
   readonly pumpOneNativeRaf: () => boolean;
+  readonly getPendingNativeRafCount: () => number;
   readonly resumeFromPause: () => void;
   readonly getResult: () => HarnessResultPayload;
+}
+
+function extractTouchIds(list: unknown): number[] {
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  const ids: number[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (item && typeof item === 'object' && 'identifier' in item) {
+      const id = (item as { readonly identifier: unknown }).identifier;
+      if (typeof id === 'number' && Number.isFinite(id)) {
+        ids.push(id);
+      }
+    }
+  }
+  return ids;
 }
 
 function createVmHarnessSandboxFromScript(
@@ -213,8 +250,27 @@ function createVmHarnessSandboxFromScript(
   let probeClockMs = 1000;
   let currentTelemetry = makeTelemetrySnapshot();
   const notifications: Array<Record<string, unknown>> = [];
+  const mouseEvents: VmRecordedMouseEvent[] = [];
+  const touchEvents: VmRecordedTouchEvent[] = [];
+  let rmbDown = false;
   const nativeRafQueue = new Map<number, () => void>();
   let nextNativeRafId = 1;
+
+  class FakeMouseEvent {
+    public readonly type: string;
+    public readonly button: number;
+    public readonly buttons: number;
+    public readonly clientX: number;
+    public readonly clientY: number;
+
+    public constructor(type: string, init: Record<string, unknown> = {}) {
+      this.type = type;
+      this.button = typeof init['button'] === 'number' ? init['button'] : 0;
+      this.buttons = typeof init['buttons'] === 'number' ? init['buttons'] : 0;
+      this.clientX = typeof init['clientX'] === 'number' ? init['clientX'] : 0;
+      this.clientY = typeof init['clientY'] === 'number' ? init['clientY'] : 0;
+    }
+  }
 
   class FakeHTMLCanvasElement {
     public isConnected = true;
@@ -236,15 +292,37 @@ function createVmHarnessSandboxFromScript(
       return { left: 100, top: 0, width: 540, height: 960 };
     }
 
-    public dispatchEvent(): boolean {
+    public dispatchEvent(ev?: unknown): boolean {
+      if (ev instanceof FakeMouseEvent) {
+        mouseEvents.push({
+          type: ev.type,
+          button: ev.button,
+          buttons: ev.buttons,
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+        });
+        if (ev.button === 2) {
+          if (ev.type === 'mousedown') {
+            rmbDown = true;
+          } else if (ev.type === 'mouseup') {
+            rmbDown = false;
+          }
+        }
+      } else if (ev && typeof ev === 'object' && 'type' in ev && 'touches' in ev) {
+        const touchEv = ev as {
+          readonly type: unknown;
+          readonly touches: unknown;
+          readonly changedTouches?: unknown;
+        };
+        if (typeof touchEv.type === 'string' && touchEv.type.startsWith('touch')) {
+          touchEvents.push({
+            type: touchEv.type,
+            touches: extractTouchIds(touchEv.touches),
+            changedTouches: extractTouchIds(touchEv.changedTouches),
+          });
+        }
+      }
       return true;
-    }
-  }
-
-  class FakeMouseEvent {
-    public readonly type: string;
-    public constructor(type: string) {
-      this.type = type;
     }
   }
 
@@ -311,7 +389,9 @@ function createVmHarnessSandboxFromScript(
       return id;
     },
     cancelAnimationFrame: (id: number): void => {
-      nativeRafQueue.delete(id);
+      if (options?.ignoreNativeCancelRaf !== true) {
+        nativeRafQueue.delete(id);
+      }
     },
     addEventListener: (): void => {},
     dispatchEvent: (): boolean => true,
@@ -362,6 +442,9 @@ function createVmHarnessSandboxFromScript(
 
   return {
     notifications,
+    mouseEvents,
+    touchEvents,
+    isRmbDown: (): boolean => rmbDown,
     setTelemetry: (snapshot: TelemetrySnapshot) => {
       currentTelemetry = snapshot;
     },
@@ -389,6 +472,7 @@ function createVmHarnessSandboxFromScript(
       fn();
       return true;
     },
+    getPendingNativeRafCount: (): number => nativeRafQueue.size,
     resumeFromPause: (): void => {
       fakeWindow.__playtestResume?.();
     },
@@ -403,6 +487,7 @@ function createVmHarnessSandboxFromScript(
 
 function createVmHarnessSandbox(
   configOverrides: Partial<BrowserHarnessConfig> = {},
+  options?: VmHarnessSandboxOptions,
 ): VmHarnessSandbox {
   const turretId = configOverrides.turretId ?? 'ashrain';
   const metaSeed = buildPlaytestMetaStoragePayload(turretId);
@@ -417,9 +502,10 @@ function createVmHarnessSandbox(
     ...(configOverrides.steadyBaselineEnabled !== undefined
       ? { steadyBaselineEnabled: configOverrides.steadyBaselineEnabled }
       : {}),
+    ...(configOverrides.mobile !== undefined ? { mobile: configOverrides.mobile } : {}),
     metaSeed,
   });
-  return createVmHarnessSandboxFromScript(script);
+  return createVmHarnessSandboxFromScript(script, undefined, options);
 }
 
 function pumpToDone(box: VmHarnessSandbox, maxPumps = 60): void {
@@ -5584,4 +5670,1094 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
     },
     20_000,
   );
+});
+
+function makeAsherSnapshot(
+  overrides: Partial<TelemetryAsherSnapshot> = {},
+): TelemetryAsherSnapshot {
+  const simX = overrides.simX ?? 270;
+  const simY = overrides.simY ?? 360;
+  return {
+    id: overrides.id ?? 1,
+    kind: overrides.kind ?? 'ash-dragger',
+    name: overrides.name ?? '痂灰蠕者',
+    isBoss: overrides.isBoss ?? false,
+    formIndex: overrides.formIndex ?? 0,
+    x: overrides.x ?? simX,
+    y: overrides.y ?? simY,
+    simX,
+    simY,
+    radius: overrides.radius ?? 14,
+    hp: overrides.hp ?? 100,
+    maxHp: overrides.maxHp ?? 100,
+    shield: overrides.shield ?? 0,
+    telegraphKind: overrides.telegraphKind ?? null,
+    telegraphTicksLeft: overrides.telegraphTicksLeft ?? 0,
+    eliteAffix: overrides.eliteAffix ?? null,
+    snareTicksLeft: overrides.snareTicksLeft ?? 0,
+    flashing: overrides.flashing ?? false,
+    invulnerable: overrides.invulnerable ?? false,
+    summonerBossId: overrides.summonerBossId ?? null,
+    shieldTetherActive: overrides.shieldTetherActive ?? false,
+    effectiveHardness: overrides.effectiveHardness ?? 0,
+    hasNegativeStatus: overrides.hasNegativeStatus ?? false,
+  };
+}
+
+describe('[R74-1] cancelScheduledNativeRaf on warmup-complete & end-phase-enter pause boundaries', () => {
+  it('cancels pending native rAF immediately on warmup-complete (warmupFrames=2) and arms a fresh native rAF cleanly on resumeFromPause()', () => {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: 10,
+      warmupFrames: 2,
+      screenshotsEnabled: false,
+    });
+
+    let step = 0;
+    box.setTelemetry(
+      makeTelemetrySnapshot({
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        turret: makeTurret(1, false),
+        horde: makeHorde(4),
+      }),
+    );
+
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: step,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          kills: step,
+          turret: makeTurret(1, false),
+          horde: makeHorde(6),
+        }),
+      );
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // Warmup frame 1 -> still warming up
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(false);
+
+    // Warmup frame 2 === warmupFrames -> emits warmup-complete and MUST cancel pending native rAF
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    const warmupNotifs = box.notifications.filter((n) => n['type'] === 'warmup-complete');
+    expect(warmupNotifs).toHaveLength(1);
+    expect(warmupNotifs[0]?.['frame']).toBe(2);
+    expect(
+      box.pumpOneNativeRaf(),
+      '[R74-1] warmup-complete (warmupFrames>0) must cancel scheduled native rAF immediately',
+    ).toBe(false);
+    expect(box.getResult().renderedFrames).toBe(2);
+    expect(box.getResult().measuredFrames).toBe(0);
+
+    // Resume from warmup-complete must arm a fresh native rAF cleanly
+    box.resumeFromPause();
+    expect(
+      box.pumpOneNativeRaf(),
+      '[R74-1] resumeFromPause() after warmup-complete must arm a fresh native rAF',
+    ).toBe(true);
+    expect(box.getResult().renderedFrames).toBe(3);
+    expect(box.getResult().measuredFrames).toBe(1);
+  });
+
+  it('cancels pending native rAF immediately on end-phase-enter and arms a fresh native rAF cleanly on resumeFromPause() through settlement done', () => {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: 20,
+      warmupFrames: 2,
+      screenshotsEnabled: false,
+    });
+
+    let step = 0;
+    box.setTelemetry(
+      makeTelemetrySnapshot({
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        turret: makeTurret(1, false),
+        horde: makeHorde(4),
+      }),
+    );
+
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      if (step <= 5) {
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+      } else {
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 6,
+            tide: 1,
+            phase: 'defeat',
+            hp: 0,
+            kills: 5,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+            meta: makeMeta(step >= 8),
+          }),
+        );
+      }
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // Pump warmup frames 1..2 and resume past warmup-complete
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    box.resumeFromPause();
+
+    // Pump measured combat frames 3..5 and lethal frame 6 entering defeat -> end-phase-enter
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'end-phase-enter')).toBe(false);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+
+    const endPhaseNotifs = box.notifications.filter((n) => n['type'] === 'end-phase-enter');
+    expect(endPhaseNotifs).toHaveLength(1);
+    expect(endPhaseNotifs[0]?.['frame']).toBe(5);
+    expect(
+      box.pumpOneNativeRaf(),
+      '[R74-1] end-phase-enter must cancel scheduled native rAF immediately',
+    ).toBe(false);
+
+    // Resume from end-phase-enter must arm a fresh native rAF cleanly and finish settlement -> done
+    box.resumeFromPause();
+    expect(
+      box.pumpOneNativeRaf(),
+      '[R74-1] resumeFromPause() after end-phase-enter must arm a fresh native rAF',
+    ).toBe(true);
+    for (let i = 0; i < 10; i += 1) {
+      if (box.notifications.some((n) => n['type'] === 'done')) break;
+      if (!box.pumpOneNativeRaf()) break;
+    }
+
+    expect(box.notifications.some((n) => n['type'] === 'done')).toBe(true);
+    expect(box.pumpOneNativeRaf()).toBe(false);
+    const res = box.getResult();
+    expect(res.finished).toBe(true);
+    expect(res.outcome).toBe('defeat');
+    expect(res.measuredFrames).toBe(3);
+  });
+});
+
+describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touch parity', () => {
+  function runSingleCombatDecision(params: {
+    readonly mobile: boolean;
+    readonly policy: 'tactical' | 'dumb';
+    readonly initialTelemetry: TelemetrySnapshot;
+    readonly nextTelemetry?: TelemetrySnapshot;
+  }): {
+    readonly box: VmHarnessSandbox;
+    readonly rmbAfterFrame1: boolean;
+    readonly rmbAfterFrame2: boolean;
+  } {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashlance',
+      policy: params.policy,
+      mobile: params.mobile,
+      maxFrames: 20,
+      warmupFrames: 0,
+      screenshotsEnabled: false,
+    });
+
+    box.setTelemetry(params.initialTelemetry);
+    let step = 0;
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      if (step === 1 && params.nextTelemetry) {
+        box.setTelemetry(params.nextTelemetry);
+      }
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // Pump initial boot -> frame-0 warmup-complete pause, then resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    box.resumeFromPause();
+
+    // Frame 1 executes applyBotPolicy(initialTelemetry)
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    const rmbAfterFrame1 = box.isRmbDown();
+
+    // Frame 2 executes applyBotPolicy(nextTelemetry)
+    let rmbAfterFrame2 = rmbAfterFrame1;
+    if (params.nextTelemetry) {
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      rmbAfterFrame2 = box.isRmbDown();
+    }
+
+    return { box, rmbAfterFrame1, rmbAfterFrame2 };
+  }
+
+  function makeLanceTurret(
+    overrides: Partial<TelemetrySnapshot['turret']> = {},
+  ): TelemetrySnapshot['turret'] {
+    return {
+      id: 'ashlance',
+      shotsFired: 0,
+      heat: 25,
+      maxHeat: 100,
+      overheated: false,
+      throttleTier: 1,
+      throttleLabel: '标准',
+      inRedlineZone: false,
+      redlineDamageBonus: 0,
+      ...overrides,
+    };
+  }
+
+  it('Desktop tactical holds RMB on empty road (and invulnerable Boss walk-in) for #07, #49 (incl. empowered shots), #21, #26, #25, or warm barrel (heat >= 68%) and releases RMB on engageable target', () => {
+    // 1. #07 chassis-cold-bore-chamber (heat=25) on empty road -> holds RMB, then releases when asher appears
+    const coldBore = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 10,
+        ashers: [],
+        appliedUpgrades: ['chassis-cold-bore-chamber'],
+        turret: makeLanceTurret({ heat: 25 }),
+      }),
+      nextTelemetry: makeTelemetrySnapshot({
+        tick: 11,
+        ashers: [makeAsherSnapshot({ id: 101, simY: 360 })],
+        appliedUpgrades: ['chassis-cold-bore-chamber'],
+        turret: makeLanceTurret({ heat: 25 }),
+      }),
+    });
+    expect(
+      coldBore.rmbAfterFrame1,
+      '[R74-7] Desktop tactical with #07 cold-bore at heat=25 must hold RMB on empty road',
+    ).toBe(true);
+    expect(
+      coldBore.rmbAfterFrame2,
+      '[R74-7] Desktop tactical must release RMB once an engageable target enters the road',
+    ).toBe(false);
+    expect(
+      coldBore.box.mouseEvents.some((e) => e.type === 'mouseup' && e.button === 2),
+      '[R74-7] Desktop tactical must dispatch mouseup(button=2) when releasing RMB for an engageable target',
+    ).toBe(true);
+    expect(coldBore.box.touchEvents).toHaveLength(0);
+
+    // 2. #49 survival-aegis-discharge: T2 shot fires with ventBarrierHp=20 -> arms empowered shots (3),
+    //    then next frame road is empty (heat=25) -> Desktop tactical MUST hold RMB to preserve empowered shots
+    const aegisEmpowered = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 20,
+        ashers: [makeAsherSnapshot({ id: 201, simY: 380 })],
+        appliedUpgrades: ['survival-aegis-discharge'],
+        turret: makeLanceTurret({
+          heat: 25,
+          throttleTier: 2,
+          shotsFired: 0,
+          ventBarrierHp: 20,
+        }),
+      }),
+      nextTelemetry: makeTelemetrySnapshot({
+        tick: 21,
+        ashers: [],
+        appliedUpgrades: ['survival-aegis-discharge'],
+        turret: makeLanceTurret({
+          heat: 25,
+          throttleTier: 2,
+          shotsFired: 1,
+          ventBarrierHp: 16,
+        }),
+      }),
+    });
+    expect(aegisEmpowered.rmbAfterFrame1).toBe(false);
+    expect(
+      aegisEmpowered.rmbAfterFrame2,
+      '[R74-7] Desktop tactical with #49 aegis-discharge (aegisEmpoweredShotsLeft=3) must hold RMB on empty road',
+    ).toBe(true);
+
+    // 3. #21 chassis-gearshift-surge (heat=25) on empty road -> holds RMB
+    const gearshift = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 30,
+        ashers: [],
+        appliedUpgrades: ['chassis-gearshift-surge'],
+        turret: makeLanceTurret({ heat: 25 }),
+      }),
+    });
+    expect(
+      gearshift.rmbAfterFrame1,
+      '[R74-7] Desktop tactical with #21 gearshift-surge must hold RMB on empty road',
+    ).toBe(true);
+
+    // 4. #26 chassis-cryo-inversion-core (heat=25) on empty road -> holds RMB
+    const cryo = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 40,
+        ashers: [],
+        appliedUpgrades: ['chassis-cryo-inversion-core'],
+        turret: makeLanceTurret({ heat: 25 }),
+      }),
+    });
+    expect(
+      cryo.rmbAfterFrame1,
+      '[R74-7] Desktop tactical with #26 cryo-inversion-core must hold RMB on empty road',
+    ).toBe(true);
+
+    // 5. #25 chassis-slag-bleed-cooler (heat=25) on empty road -> holds RMB
+    const slagBleed = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 50,
+        ashers: [],
+        appliedUpgrades: ['chassis-slag-bleed-cooler'],
+        turret: makeLanceTurret({ heat: 25 }),
+      }),
+    });
+    expect(
+      slagBleed.rmbAfterFrame1,
+      '[R74-7] Desktop tactical with #25 slag-bleed-cooler must hold RMB on empty road',
+    ).toBe(true);
+
+    // 6. Exact threshold (heat=68/100 => heatRatio=0.68) & warm vanilla barrel (heat=72 >= 68%, no sensitive cards) -> hold RMB
+    const exactThresholdBarrel = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 58,
+        ashers: [],
+        appliedUpgrades: [],
+        turret: makeLanceTurret({ heat: 68, maxHeat: 100 }),
+      }),
+    });
+    expect(
+      exactThresholdBarrel.rmbAfterFrame1,
+      '[R74-7] Desktop tactical at exact warm threshold (heat=68, maxHeat=100 => heatRatio=0.68) must hold RMB on empty road',
+    ).toBe(true);
+
+    const warmBarrel = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 60,
+        ashers: [],
+        appliedUpgrades: [],
+        turret: makeLanceTurret({ heat: 72 }),
+      }),
+    });
+    expect(
+      warmBarrel.rmbAfterFrame1,
+      '[R74-7] Desktop tactical with warm barrel (heat=72 >= 68%) must hold RMB on empty road',
+    ).toBe(true);
+
+    // 7. Invulnerable Boss walk-in (hasEngageable=false) with #07 -> holds RMB
+    const invulnBossWalkIn = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 70,
+        ashers: [
+          makeAsherSnapshot({
+            id: 701,
+            kind: 'tidebringer-ironspine',
+            name: '铁脊执潮者',
+            isBoss: true,
+            formIndex: 1,
+            simY: 160,
+            radius: 32,
+            hp: 4000,
+            maxHp: 4000,
+            invulnerable: true,
+          }),
+        ],
+        appliedUpgrades: ['chassis-cold-bore-chamber'],
+        turret: makeLanceTurret({ heat: 25 }),
+      }),
+    });
+    expect(
+      invulnBossWalkIn.rmbAfterFrame1,
+      '[R74-7] Desktop tactical must hold RMB during invulnerable Boss walk-in',
+    ).toBe(true);
+  });
+
+  it('Desktop tactical releases actively held RMB with mouseup(button=2) when transitioning to upgrade, boss_intro, intermission, or overheated combat', () => {
+    const releaseTransitions: readonly {
+      readonly label: string;
+      readonly nextTelemetry: TelemetrySnapshot;
+    }[] = [
+      {
+        label: 'phase=upgrade',
+        nextTelemetry: makeTelemetrySnapshot({
+          tick: 11,
+          phase: 'upgrade',
+          activeDraftKind: 'rule_card',
+          upgradeChoices: [{ id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' }],
+          ashers: [],
+          appliedUpgrades: ['chassis-cold-bore-chamber'],
+          turret: makeLanceTurret({ heat: 25 }),
+        }),
+      },
+      {
+        label: 'phase=boss_intro',
+        nextTelemetry: makeTelemetrySnapshot({
+          tick: 11,
+          phase: 'boss_intro',
+          ashers: [],
+          appliedUpgrades: ['chassis-cold-bore-chamber'],
+          turret: makeLanceTurret({ heat: 25 }),
+        }),
+      },
+      {
+        label: 'phase=intermission',
+        nextTelemetry: makeTelemetrySnapshot({
+          tick: 11,
+          phase: 'intermission',
+          ashers: [],
+          appliedUpgrades: ['chassis-cold-bore-chamber'],
+          turret: makeLanceTurret({ heat: 25 }),
+        }),
+      },
+      {
+        label: 'combat turret.overheated=true',
+        nextTelemetry: makeTelemetrySnapshot({
+          tick: 11,
+          phase: 'combat',
+          ashers: [],
+          appliedUpgrades: ['chassis-cold-bore-chamber'],
+          turret: makeLanceTurret({ heat: 95, overheated: true }),
+        }),
+      },
+    ];
+
+    for (const tc of releaseTransitions) {
+      const run = runSingleCombatDecision({
+        mobile: false,
+        policy: 'tactical',
+        initialTelemetry: makeTelemetrySnapshot({
+          tick: 10,
+          phase: 'combat',
+          ashers: [],
+          appliedUpgrades: ['chassis-cold-bore-chamber'],
+          turret: makeLanceTurret({ heat: 25 }),
+        }),
+        nextTelemetry: tc.nextTelemetry,
+      });
+
+      expect(
+        run.rmbAfterFrame1,
+        `[R74-7] (${tc.label}) Frame 1 on empty road must hold RMB before transition`,
+      ).toBe(true);
+      expect(
+        run.rmbAfterFrame2,
+        `[R74-7] (${tc.label}) Frame 2 must release RMB on transition`,
+      ).toBe(false);
+      const rmbButtonEvents = run.box.mouseEvents
+        .filter((e) => e.button === 2 && (e.type === 'mousedown' || e.type === 'mouseup'))
+        .map((e) => ({ type: e.type, button: e.button, buttons: e.buttons }));
+      expect(
+        rmbButtonEvents,
+        `[R74-7] (${tc.label}) must dispatch mousedown(button=2) then mouseup(button=2) cleanly`,
+      ).toEqual([
+        { type: 'mousedown', button: 2, buttons: 2 },
+        { type: 'mouseup', button: 2, buttons: 0 },
+      ]);
+    }
+  });
+
+  it('Desktop tactical with cold/malformed heatRatio vanilla barrel, Desktop overheated barrel, and Desktop dumb policy do NOT spuriously hold RMB on empty road', () => {
+    // 1. Cold vanilla barrel (heat=20, no sensitive cards) -> no RMB
+    const coldVanilla = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 10,
+        ashers: [],
+        appliedUpgrades: [],
+        turret: makeLanceTurret({ heat: 20 }),
+      }),
+    });
+    expect(coldVanilla.rmbAfterFrame1).toBe(false);
+    expect(coldVanilla.box.mouseEvents.some((e) => e.button === 2 && e.type === 'mousedown')).toBe(
+      false,
+    );
+
+    // 2. Vanilla barrel just below warm threshold (heat=67 < 68%) -> no RMB
+    const subWarmVanilla = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 12,
+        ashers: [],
+        appliedUpgrades: [],
+        turret: makeLanceTurret({ heat: 67 }),
+      }),
+    });
+    expect(subWarmVanilla.rmbAfterFrame1).toBe(false);
+
+    // 3. Overheated barrel (even with #07 & heat=95) -> no RMB
+    const overheatedBarrel = runSingleCombatDecision({
+      mobile: false,
+      policy: 'tactical',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 15,
+        ashers: [],
+        appliedUpgrades: ['chassis-cold-bore-chamber'],
+        turret: makeLanceTurret({ heat: 95, overheated: true }),
+      }),
+    });
+    expect(overheatedBarrel.rmbAfterFrame1).toBe(false);
+
+    // 4. Desktop dumb policy (with #07 or warm heat=72) -> no RMB
+    const dumbColdBore = runSingleCombatDecision({
+      mobile: false,
+      policy: 'dumb',
+      initialTelemetry: makeTelemetrySnapshot({
+        tick: 20,
+        ashers: [],
+        appliedUpgrades: ['chassis-cold-bore-chamber'],
+        turret: makeLanceTurret({ heat: 25 }),
+      }),
+      nextTelemetry: makeTelemetrySnapshot({
+        tick: 21,
+        ashers: [],
+        appliedUpgrades: [],
+        turret: makeLanceTurret({ heat: 72 }),
+      }),
+    });
+    expect(dumbColdBore.rmbAfterFrame1).toBe(false);
+    expect(dumbColdBore.rmbAfterFrame2).toBe(false);
+
+    // 5. Malformed heat / maxHeat values on empty road (no special cards) must fall back to heatRatio=0 -> no RMB.
+    //    Note: heat=+Infinity with maxHeat=100 triggers upstream decideThrottleAction (bot-policy.ts:3189 clamps
+    //    Infinity / 100 to 1.5, emitting wantHoldFire=true) independently of desktopEmptyRoadHold (whose own
+    //    Number.isFinite(t.turret.heat) guard evaluates to false).
+    const malformedHeatCases: readonly {
+      readonly label: string;
+      readonly heat: number;
+      readonly maxHeat: number;
+    }[] = [
+      { label: 'heat=72, maxHeat=0', heat: 72, maxHeat: 0 },
+      { label: 'heat=72, maxHeat=-10', heat: 72, maxHeat: -10 },
+      { label: 'heat=NaN, maxHeat=100', heat: Number.NaN, maxHeat: 100 },
+      { label: 'heat=72, maxHeat=NaN', heat: 72, maxHeat: Number.NaN },
+      { label: 'heat=72, maxHeat=+Infinity', heat: 72, maxHeat: Number.POSITIVE_INFINITY },
+      { label: 'heat=-Infinity, maxHeat=100', heat: Number.NEGATIVE_INFINITY, maxHeat: 100 },
+    ];
+    for (const tc of malformedHeatCases) {
+      const malformedRun = runSingleCombatDecision({
+        mobile: false,
+        policy: 'tactical',
+        initialTelemetry: makeTelemetrySnapshot({
+          tick: 25,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeLanceTurret({ heat: tc.heat, maxHeat: tc.maxHeat }),
+        }),
+      });
+      expect(
+        malformedRun.rmbAfterFrame1,
+        `[R74-7] Malformed heat guard (${tc.label}) must NOT hold RMB on empty road`,
+      ).toBe(false);
+      expect(
+        malformedRun.box.mouseEvents.some((e) => e.button === 2 && e.type === 'mousedown'),
+        `[R74-7] Malformed heat guard (${tc.label}) must dispatch 0 RMB mousedown events`,
+      ).toBe(false);
+    }
+  });
+
+  it('Mobile tactical lifts AIM_ID=1 on empty road without pressing COOL_ID=2 (preserving r58 touch behavior)', () => {
+    const mobileCases: readonly {
+      readonly label: string;
+      readonly appliedUpgrades: readonly string[];
+      readonly heat: number;
+    }[] = [
+      { label: '#07 cold-bore', appliedUpgrades: ['chassis-cold-bore-chamber'], heat: 25 },
+      {
+        label: '#26 cryo-inversion-core',
+        appliedUpgrades: ['chassis-cryo-inversion-core'],
+        heat: 25,
+      },
+      { label: '#49 aegis-discharge', appliedUpgrades: ['survival-aegis-discharge'], heat: 25 },
+      { label: '#21 gearshift-surge', appliedUpgrades: ['chassis-gearshift-surge'], heat: 25 },
+      { label: '#25 slag-bleed-cooler', appliedUpgrades: ['chassis-slag-bleed-cooler'], heat: 25 },
+      { label: 'warm vanilla barrel', appliedUpgrades: [], heat: 72 },
+    ];
+
+    for (const tc of mobileCases) {
+      const mobileRun = runSingleCombatDecision({
+        mobile: true,
+        policy: 'tactical',
+        // Frame 1 (tick=1): engageable target -> starts AIM_ID=1
+        initialTelemetry: makeTelemetrySnapshot({
+          tick: 1,
+          ashers: [makeAsherSnapshot({ id: 301, simY: 360 })],
+          appliedUpgrades: tc.appliedUpgrades,
+          turret: makeLanceTurret({ heat: tc.heat }),
+        }),
+        // Frame 2 (tick=20, >8 sim ticks later so R67-2 fire-buffer flush is expired): empty road
+        // -> MUST lift AIM_ID=1 without pressing COOL_ID=2
+        nextTelemetry: makeTelemetrySnapshot({
+          tick: 20,
+          ashers: [],
+          appliedUpgrades: tc.appliedUpgrades,
+          turret: makeLanceTurret({ heat: tc.heat }),
+        }),
+      });
+
+      expect(mobileRun.box.mouseEvents, `[R74-7] Mobile (${tc.label}) must dispatch 0 MouseEvents`).toHaveLength(0);
+      expect(
+        mobileRun.box.touchEvents.some(
+          (e) => e.type === 'touchstart' && e.changedTouches.includes(1),
+        ),
+        `[R74-7] Mobile (${tc.label}) must start AIM_ID=1 when enemy is engageable`,
+      ).toBe(true);
+      expect(
+        mobileRun.box.touchEvents.some(
+          (e) => e.type === 'touchend' && e.changedTouches.includes(1),
+        ),
+        `[R74-7] Mobile (${tc.label}) must lift AIM_ID=1 on empty road`,
+      ).toBe(true);
+      expect(
+        mobileRun.box.touchEvents.some((e) => e.changedTouches.includes(2) || e.touches.includes(2)),
+        `[R74-7] Mobile (${tc.label}) must NOT press COOL_ID=2 on empty road`,
+      ).toBe(false);
+      const lastTouch = mobileRun.box.touchEvents[mobileRun.box.touchEvents.length - 1];
+      expect(lastTouch?.touches).toEqual([]);
+    }
+  });
+});
+
+describe('[R76-2] requestScreenshotPause stale native rAF cancel & screenshotNotifyRafHandle teardown cancellation', () => {
+  it('cancels stale native onRealRaf immediately on mid-run upgrade screenshot pause so 1 pump emits screenshot and resume arms 1 fresh onRealRaf', () => {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: 30,
+      warmupFrames: 0,
+      ticksPerFrame: 1,
+      screenshotsEnabled: true,
+    });
+
+    box.setTelemetry(
+      makeTelemetrySnapshot({
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        turret: makeTurret(1, false),
+        horde: makeHorde(4),
+      }),
+    );
+
+    const loop = (): void => {
+      box.advanceWallMs(4);
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 10,
+          tide: 1,
+          phase: 'upgrade',
+          activeDraftKind: 'rule_card',
+          upgradeChoices: [{ id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' }],
+          hp: 100,
+          kills: 10,
+          turret: makeTurret(1, false),
+          horde: makeHorde(0),
+        }),
+      );
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // Boot -> frame-0 warmup-complete -> resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    expect(box.getPendingNativeRafCount()).toBe(0);
+    box.resumeFromPause();
+    expect(box.getPendingNativeRafCount()).toBe(1);
+
+    // Frame 1 transitions to phase='upgrade'; Frames 2..11 accumulate 10 * (1000/60) = 166.67ms >= 160ms
+    // so Frame 11 calls requestScreenshotPause('upgrade', t).
+    for (let f = 1; f <= 11; f += 1) {
+      expect(box.pumpOneNativeRaf()).toBe(true);
+    }
+
+    expect(box.getResult().renderedFrames).toBe(11);
+    expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+    expect(
+      box.getPendingNativeRafCount(),
+      '[R76-2] mid-run requestScreenshotPause must cancel stale onRealRaf so ONLY screenshotNotifyRafHandle (count=1) remains queued',
+    ).toBe(1);
+
+    // Pumping 1 native rAF must IMMEDIATELY emit { type: 'screenshot', key: 'upgrade' } and leave 0 pending rAFs
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    const shots = box.notifications.filter((n) => n['type'] === 'screenshot');
+    expect(
+      shots,
+      '[R76-2] first native rAF pump after mid-run requestScreenshotPause must emit screenshot immediately (no stale onRealRaf ahead of it)',
+    ).toHaveLength(1);
+    expect(shots[0]).toMatchObject({
+      type: 'screenshot',
+      key: 'upgrade',
+      frame: 11,
+      phase: 'upgrade',
+    });
+    expect(box.getPendingNativeRafCount()).toBe(0);
+    expect(box.pumpOneNativeRaf()).toBe(false);
+
+    // Calling __playtestResume() must arm exactly 1 fresh native onRealRaf and continue advancing frames cleanly
+    box.resumeFromPause();
+    expect(
+      box.getPendingNativeRafCount(),
+      '[R76-2] resumeFromPause() after mid-run screenshot must arm exactly 1 fresh native onRealRaf',
+    ).toBe(1);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.getResult().renderedFrames).toBe(12);
+  });
+
+  it('cancels stale native onRealRaf immediately on final screenshot pause for stress_complete and maxFrames timeout (no end-phase-enter)', () => {
+    const cases: readonly {
+      readonly mode: 'stress' | 'normal';
+      readonly expectedOutcome: 'stress_complete' | 'timeout';
+    }[] = [
+      { mode: 'stress', expectedOutcome: 'stress_complete' },
+      { mode: 'normal', expectedOutcome: 'timeout' },
+    ];
+
+    for (const tc of cases) {
+      const box = createVmHarnessSandbox({
+        mode: tc.mode,
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 4,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(8),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(8),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      // Boot -> frame-0 warmup-complete -> resume
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+      box.resumeFromPause();
+
+      // Pump measured frames 1..4 -> frame 4 reaches maxFrames=4 and calls requestScreenshotPause('final', t)
+      for (let f = 1; f <= 4; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      expect(box.notifications.some((n) => n['type'] === 'end-phase-enter')).toBe(false);
+      expect(box.notifications.some((n) => n['type'] === 'done')).toBe(false);
+      expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+      expect(
+        box.getPendingNativeRafCount(),
+        `[R76-2] (${tc.expectedOutcome}) final requestScreenshotPause must cancel stale onRealRaf so ONLY screenshotNotifyRafHandle (count=1) remains queued`,
+      ).toBe(1);
+
+      // Pumping 1 native rAF must immediately emit { type: 'screenshot', key: 'final' } and leave 0 pending native rAFs
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      const finalShots = box.notifications.filter((n) => n['type'] === 'screenshot');
+      expect(
+        finalShots,
+        `[R76-2] (${tc.expectedOutcome}) first native rAF pump after final requestScreenshotPause must emit final screenshot immediately`,
+      ).toHaveLength(1);
+      expect(finalShots[0]).toMatchObject({
+        type: 'screenshot',
+        key: 'final',
+        frame: 4,
+      });
+      expect(box.getPendingNativeRafCount()).toBe(0);
+      expect(box.pumpOneNativeRaf()).toBe(false);
+
+      // Resuming after final screenshot must emit done with expected outcome and leave 0 pending native rAFs
+      box.resumeFromPause();
+      const doneNotifs = box.notifications.filter((n) => n['type'] === 'done');
+      expect(doneNotifs).toHaveLength(1);
+      expect(doneNotifs[0]).toMatchObject({
+        type: 'done',
+        outcome: tc.expectedOutcome,
+        frame: 4,
+      });
+      expect(box.getPendingNativeRafCount()).toBe(0);
+      expect(box.pumpOneNativeRaf()).toBe(false);
+
+      const res = box.getResult();
+      expect(res.finished).toBe(true);
+      expect(res.outcome).toBe(tc.expectedOutcome);
+      expect(res.measuredFrames).toBe(4);
+    }
+  });
+
+  it('cancels pending screenshotNotifyRafHandle on terminal done teardown and premature mid-run resume so zero stale screenshot notifications fire', () => {
+    // Subcase A: Terminal 'done' teardown on outcome='timeout' BEFORE final screenshotNotifyRafHandle flushes
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 4,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(6),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      for (let f = 1; f <= 4; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      // screenshotNotifyRafHandle is queued and has not fired yet
+      expect(box.getPendingNativeRafCount()).toBeGreaterThanOrEqual(1);
+      expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+
+      // Trigger terminal done teardown BEFORE pumping that rAF
+      box.resumeFromPause();
+      const doneNotifs = box.notifications.filter((n) => n['type'] === 'done');
+      expect(doneNotifs).toHaveLength(1);
+      expect(doneNotifs[0]).toMatchObject({ type: 'done', outcome: 'timeout', frame: 4 });
+      expect(
+        box.getPendingNativeRafCount(),
+        '[R76-2] terminal done teardown must cancel pending screenshotNotifyRafHandle via realCaf',
+      ).toBe(0);
+      while (box.pumpOneNativeRaf()) {
+        // Drain residual callbacks if bug regresses
+      }
+      expect(
+        box.notifications.filter((n) => n['type'] === 'screenshot'),
+        '[R76-2] flushing native rAFs after terminal done must emit 0 post-done screenshot notifications',
+      ).toHaveLength(0);
+    }
+
+    // Subcase B: Mid-run premature __playtestResume() BEFORE mid-run screenshotNotifyRafHandle flushes
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          maxHp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(6),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        // Frame 1 triggers mid-run 'low-hp' screenshot pause (hp/maxHp = 0.25 <= 0.35)
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: step === 1 ? 25 : 80,
+            maxHp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      expect(box.pumpOneNativeRaf()).toBe(true);
+
+      // Frame 1 requested 'low-hp' screenshot pause; screenshotNotifyRafHandle is queued
+      expect(box.getResult().renderedFrames).toBe(1);
+      expect(box.getPendingNativeRafCount()).toBeGreaterThanOrEqual(1);
+      expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+
+      // Premature resume BEFORE screenshotNotifyRafHandle fires must cancel it and arm ONLY 1 fresh onRealRaf
+      box.resumeFromPause();
+      expect(
+        box.getPendingNativeRafCount(),
+        '[R76-2] premature mid-run resume must cancel pending screenshotNotifyRafHandle and leave only 1 fresh onRealRaf',
+      ).toBe(1);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      expect(box.getResult().renderedFrames).toBe(2);
+      expect(
+        box.notifications.filter((n) => n['type'] === 'screenshot'),
+        '[R76-2] cancelled mid-run screenshotNotifyRafHandle must never emit a stale screenshot during live resumed combat',
+      ).toHaveLength(0);
+    }
+
+    // Subcase C: Defensive callback guard even if cancelAnimationFrame does not drop an already-dispatched callback
+    {
+      const box = createVmHarnessSandbox(
+        {
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'dumb',
+          maxFrames: 4,
+          warmupFrames: 0,
+          ticksPerFrame: 1,
+          screenshotsEnabled: true,
+        },
+        { ignoreNativeCancelRaf: true },
+      );
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(6),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      for (let f = 1; f <= 4; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      // Trigger terminal done teardown while cancelAnimationFrame is ignored -> queued callback still runs
+      box.resumeFromPause();
+      expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+      expect(
+        box.getPendingNativeRafCount(),
+        '[R76-2] ignoreNativeCancelRaf=true must leave >= 1 uncancelled native rAF queued to make callback guard check non-vacuous',
+      ).toBeGreaterThanOrEqual(1);
+      let drainedCallbacks = 0;
+      while (box.pumpOneNativeRaf()) {
+        drainedCallbacks += 1;
+      }
+      expect(
+        drainedCallbacks,
+        '[R76-2] must actually execute >= 1 uncancelled native rAF callback',
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        box.notifications.filter((n) => n['type'] === 'screenshot'),
+        '[R76-2] screenshot notify callback guard must suppress stale post-done screenshot even if realCaf could not unqueue it',
+      ).toHaveLength(0);
+    }
+  });
 });

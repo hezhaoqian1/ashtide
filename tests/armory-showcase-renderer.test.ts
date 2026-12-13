@@ -4415,3 +4415,82 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
     expect(controlRec.rects.length).toBe(8);
   });
 });
+
+describe('Wave-32V Armory preview button visual semantic convergence', () => {
+  it('[Wave-32V] drawArmoryPreviewButton renders cyan left rail (0x38bdf8 -> 0x7dd3fc) with zero amber bleed, WCAG >= 4.5:1, strict 0% <= 50% <= 100% monotonicity, and zero earcut/strokePath/non-finite args', () => {
+    const fillBg = ARMORY_SHOWCASE_COLORS.armoryPreviewFill;
+    const cases = [
+      { intensity: 0, expectedHex: 0x38bdf8 },
+      { intensity: 0.5, expectedHex: 0x5bc8fa },
+      { intensity: 1, expectedHex: 0x7dd3fc },
+    ] as const;
+
+    const sampledLuminances: number[] = [];
+
+    for (const { intensity, expectedHex } of cases) {
+      const rec = createStrictRecorder();
+      drawArmoryPreviewButton(rec.g, true, intensity);
+
+      expect(rec.getForbiddenTotal()).toBe(0);
+      expect(rec.forbiddenCalls.strokePath).toBe(0);
+      expect(rec.forbiddenCalls.fillRoundedRect).toBe(0);
+      expect(rec.forbiddenCalls.strokeRoundedRect).toBe(0);
+      expect(rec.forbiddenCalls.fillCircle).toBe(0);
+      expect(rec.forbiddenCalls.arc).toBe(0);
+      expect(rec.forbiddenCalls.fillPath).toBe(0);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getInvalidStyleArgs()).toBe(0);
+      expect(rec.tris.length).toBe(0);
+
+      // Zero amber/gold semantic bleed (0xf59e0b / 0xfbbf24) anywhere inside the cyan preview button
+      for (const rect of rec.rects) {
+        expect(rect.color).not.toBe(0xf59e0b);
+        expect(rect.color).not.toBe(0xfbbf24);
+        const r = (rect.color >>> 16) & 0xff;
+        const b = rect.color & 0xff;
+        expect(b).toBeGreaterThanOrEqual(r);
+      }
+
+      const leftRail = rec.rects.find(
+        (rect) =>
+          rect.x === ARMORY_PREVIEW_BTN.x + 3 &&
+          rect.y === ARMORY_PREVIEW_BTN.y + 5 &&
+          rect.w === 2.5 &&
+          rect.h === ARMORY_PREVIEW_BTN.h - 10,
+      );
+      expect(leftRail).toBeDefined();
+      expect(leftRail!.color).toBe(expectedHex);
+
+      // Strict cool-cyan channel ordering (B > G > R)
+      const r = (leftRail!.color >>> 16) & 0xff;
+      const g = (leftRail!.color >>> 8) & 0xff;
+      const b = leftRail!.color & 0xff;
+      expect(b).toBeGreaterThan(g);
+      expect(g).toBeGreaterThan(r);
+
+      // WCAG >= 4.5:1 against button fill (0x1a2230) both alpha-blended and raw
+      expect(blendedContrast(leftRail!.color, leftRail!.alpha, fillBg)).toBeGreaterThanOrEqual(4.5);
+      expect(wcagContrast(leftRail!.color, fillBg)).toBeGreaterThanOrEqual(4.5);
+
+      sampledLuminances.push(blendedLuminance(leftRail!.color, leftRail!.alpha, fillBg));
+    }
+
+    // R26-6(3) strict 0% <= 50% <= 100% monotonicity
+    expect(sampledLuminances[0]!).toBeLessThan(sampledLuminances[1]!);
+    expect(sampledLuminances[1]!).toBeLessThan(sampledLuminances[2]!);
+
+    // flashEnabled=false matches flashIntensity=0 with steady 0x38bdf8 rail
+    const recOff = createStrictRecorder();
+    drawArmoryPreviewButton(recOff.g, false, 1);
+    expect(recOff.getForbiddenTotal()).toBe(0);
+    expect(recOff.getNonFiniteArgs()).toBe(0);
+    const railOff = recOff.rects.find(
+      (rect) =>
+        rect.x === ARMORY_PREVIEW_BTN.x + 3 &&
+        rect.y === ARMORY_PREVIEW_BTN.y + 5 &&
+        rect.w === 2.5 &&
+        rect.h === ARMORY_PREVIEW_BTN.h - 10,
+    );
+    expect(railOff?.color).toBe(0x38bdf8);
+  });
+});
