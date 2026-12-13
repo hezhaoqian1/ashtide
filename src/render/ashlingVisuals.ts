@@ -162,17 +162,18 @@ export const CINDER_BROOD_PRESPLIT_FLASH_HEX = 0xfdba74;
 const CINDER_BROOD_PRESPLIT_BACKING_PAD_PX = 1.15;
 const CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE = 1.08;
 // Exact analytical unit-pad outward miter offsets for right-side pre-split sac rupture cusp
-// (V0=(+0.22,0), V1=(-0.12,-0.20), V2=(-0.10,+0.20) in units of r*pulseScale; left mirrors X)
+// (Commit 35CA-R2 compact angled shell-hugging cusp: V0=(+0.20,+0.08), V1=(-0.07,-0.13), V2=(-0.14,+0.14)
+// in units of r*pulseScale; left mirrors X)
 const CINDER_BROOD_PRESPLIT_MITER = (() => {
-  const l10 = Math.hypot(0.34, 0.2);
-  const n10x = 0.2 / l10;
-  const n10y = -0.34 / l10;
-  const l02 = Math.hypot(0.32, 0.2);
-  const n02x = 0.2 / l02;
-  const n02y = 0.32 / l02;
-  const l21 = Math.hypot(0.02, 0.4);
-  const n21x = -0.4 / l21;
-  const n21y = 0.02 / l21;
+  const l10 = Math.hypot(0.27, 0.21);
+  const n10x = 0.21 / l10;
+  const n10y = -0.27 / l10;
+  const l02 = Math.hypot(0.34, 0.06);
+  const n02x = 0.06 / l02;
+  const n02y = 0.34 / l02;
+  const l21 = Math.hypot(0.07, 0.27);
+  const n21x = -0.27 / l21;
+  const n21y = -0.07 / l21;
   const d0 = 1 + n10x * n02x + n10y * n02y;
   const d1 = 1 + n21x * n10x + n21y * n10y;
   const d2 = 1 + n02x * n21x + n02y * n21y;
@@ -8779,18 +8780,22 @@ export function isCinderBroodPreSplitActive(
 }
 
 /**
- * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY`) shared across
+ * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY` / `Commit 35CA-R2`) shared across
  * full-detail and `swarm_lod` for non-fission `#11 cinder-brood` at `hp / maxHp <= 0.35`:
- * - Twin symmetric outward-pointing rupture cusps anchored on the upper-outer twin brood sac shoulders
- *   strictly inside the existing hull envelope (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
+ * - Twin symmetric compact outward-downward angled shell-hugging rupture cusps anchored tightly outside the
+ *   lower-outer carapace bevel (`bk->hullBack = 2.44..2.89px <= 3.0px` & `outerBkX = 33.33px = 2.08r <= 2.18r`
+ *   at `r=16`), strictly clear of 2-pod/3-pod dorsal brood sacs, `imminentRupture` molten V-fissures,
+ *   front prow shield, and hit-flash contour (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
  *   obsidian backing tris strictly BEFORE 2 Pass-2 warm molten-amber `#E58A35 -> #FDBA74` foreground tris).
  * - Exact per-side `triSurvivesClipBounds` foreground bitmask (`fgSideMask`, 0-alloc) eliminates unbacked
  *   `0x181014` clip-edge slivers across all 5 clip directions + diagonal corners, 0 orphan/duplicate `fillStyle`,
- *   0 WebGL `strokePath`, WCAG >= 5.69:1 (>= 3.05:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
+ *   0 WebGL `strokePath`, WCAG >= 5.82:1 (>= 5.5:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
  *   strict 8-tier monotonicity, `1.7 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
- * - Maintains `>= 1.0px` exact 2D SAT clearance across `r = 14..22` against eyes (full-detail & `swarm_lod`),
- *   overhead & flipped HP/shield bars, prow shield / shield pip / front shield arc, all 4 crown modes,
- *   `#36` ember charge orbits, `#28`/`#42` expansion markers, and elite affix shoulder sigils.
+ * - Maintains `>= 1.24px` exact 2D SAT clearance across `r = 14..22 × sway = ±0.08r × pulse = 1.08` against
+ *   non-flash hit contour (`>= 2.39px` vs hull backing), `>= 12.5px` vs 2-pod/3-pod dorsal pods,
+ *   `>= 17.3px` vs `imminentRupture` molten V-fissures, `>= 2.05px` vs `#11` prow shield (`>= 1.51px` non-flash prow),
+ *   `>= 1.64px` vs `#36` ember charges (`EMBER_SPREAD_1..4 ±0.90 rad`), `>= 7.43px` vs flipped/overhead bars,
+ *   `>= 2.28px` vs `#28`, `>= 2.89px` vs `#42` diamond (`>= 1.37px` AABB), and `>= 8.0px` vs crowns & elite sigils.
  */
 export function drawCinderBroodPreSplitOverlay(
   g: AshlingVisualGraphicsLike,
@@ -8819,14 +8824,18 @@ export function drawCinderBroodPreSplitOverlay(
   const pulseScale = 1 + (CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
   const s = r * pulseScale;
 
-  const anchorOffX = r * 0.56;
-  const anchorY = cy - r * 0.28;
-  const fgTipOffX = anchorOffX + s * 0.22;
-  const fgTopOffX = anchorOffX - s * 0.12;
-  const fgBotOffX = anchorOffX - s * 0.1;
-  const fgTipY = anchorY;
-  const fgTopY = anchorY - s * 0.2;
-  const fgBotY = anchorY + s * 0.2;
+  // [Commit 35CA-R2] Tight shell-hugging lower-outer angled cusp (bk->hullBack = 2.44..2.89px <= 3.0px &
+  // outerBkX = 33.33px = 2.08r <= 2.18r at r=16): clears non-flash contour (>= 1.24px), prow shield (>= 2.05px),
+  // #36 EMBER_SPREAD_1..4 (>= 1.64px), #42 diamond (>= 2.89px / AABB >= 1.37px), #28 (>= 2.28px),
+  // flipped bars (>= 7.43px), 2/3 dorsal pods (>= 12.5px) & imminentRupture molten V-fissures (>= 17.3px).
+  const anchorOffX = r * 1.32 + 6.0;
+  const anchorY = cy + r * 0.28 + 5.6;
+  const fgTipOffX = anchorOffX + s * 0.2;
+  const fgTopOffX = anchorOffX - s * 0.07;
+  const fgBotOffX = anchorOffX - s * 0.14;
+  const fgTipY = anchorY + s * 0.08;
+  const fgTopY = anchorY - s * 0.13;
+  const fgBotY = anchorY + s * 0.14;
 
   const fgLeftTipX = cx - fgTipOffX;
   const fgRightTipX = cx + fgTipOffX;
