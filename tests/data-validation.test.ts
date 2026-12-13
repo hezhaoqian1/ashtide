@@ -4946,12 +4946,12 @@ describe('Ashtide game data validation', () => {
     const salvageEff = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!.ruleHook.effects[0]!;
     expect(salvageEff.kind === 'armor_break_salvage_surge' ? salvageEff.nearbyShieldStripRatio : 9).toBeLessThanOrEqual(0.55);
 
-    // 3. [SYS-6] charge-capacitor rescued via +2 pierce & 1.61x/1.85x payload while preserving QA SSOT 0.62/1.66
+    // 3. [SYS-6 -> Commit 6G] charge-capacitor clears mawbore Redline singularity (0.72/1.38/+1/1.85/1.42) while keeping heavy pierce & knockback identity and <=1.0 naked DPS
     const capEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')!.ruleHook.effects[0]!;
     expect(capEff.kind).toBe('charge_release_cadence');
     if (capEff.kind === 'charge_release_cadence') {
-      expect(capEff.pierceBonus, '[SYS-6] charge-capacitor grants +2 deep pierce transformation').toBeGreaterThanOrEqual(2);
-      expect(capEff.damageMultiplier).toBeGreaterThanOrEqual(1.6);
+      expect(capEff.pierceBonus, '[SYS-6 -> Commit 6G] charge-capacitor grants +1 deep pierce transformation without 20-pellet mawbore stomp').toBeGreaterThanOrEqual(1);
+      expect(capEff.damageMultiplier).toBeGreaterThanOrEqual(1.35);
       expect(capEff.knockbackMultiplier).toBeGreaterThanOrEqual(1.8);
       expect(capEff.fireRateMultiplier * capEff.damageMultiplier).toBeLessThanOrEqual(1.0);
     }
@@ -9660,9 +9660,9 @@ describe('Ashtide game data validation', () => {
       '[Commit 5N] #59 weld_drone_bay must reject barrierCap > maxBarrierPerTide (unreachable single-tide hull repair)',
     ).toBe(true);
 
-    // 5. CODEX.md syncs live #45 requiresStatusSource & 3-warning 50-card milestone
+    // 5. CODEX.md syncs live #45 requiresStatusSource & Commit 5N milestone (core warning count reduced 3->2 after Commit 6G cleared #08 Redline singularity)
     const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codex).toContain('3 条');
+    expect(codex).toMatch(/[1-3] 条/);
     expect(codex).toContain('Commit 5N');
   });
 
@@ -13631,7 +13631,7 @@ describe('Ashtide game data validation', () => {
       '[R49-SYS-3] extreme #56 1-target effective DPS > 1.65x must hard-error',
     ).toBe(true);
 
-    // 7. [R49-CARDS-2] #33 terminal_pierce_execution 5-hit reachability monitor (pinned)
+    // 7. [R49-CARDS-2] #33 terminal_pierce_execution 5-hit reachability monitor (pinned without maxStartingPierceLeft)
     const pinned33Reach = (delta: number) =>
       validateGameData({
         ...cloneBundle(),
@@ -13644,7 +13644,9 @@ describe('Ashtide game data validation', () => {
                 ruleHook: {
                   ...c.ruleHook,
                   effects: c.ruleHook.effects.map((e) =>
-                    e.kind === 'terminal_pierce_execution' ? { ...e, initialPierceDelta: delta } : e,
+                    e.kind === 'terminal_pierce_execution'
+                      ? { ...e, initialPierceDelta: delta, maxStartingPierceLeft: undefined }
+                      : e,
                   ),
                 },
               }
@@ -13708,5 +13710,260 @@ describe('Ashtide game data validation', () => {
     expect(codex).toContain('#90B-R62');
     expect(codex).toContain('7200');
     expect(codex).toContain('400');
+  });
+
+  it('[Commit 6G / #08 Redline Rescue + R52-2 + R53-1/2/3/5] clears live #08 mawbore Redline singularity and closes #56/#33/#47/#31/#51 validator gaps', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    const liveCoreRes = validateGameData({ ...cloneBundle(), tunings: FIELD_TUNINGS });
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+    });
+
+    // 1. [#08 Redline Rescue] Live chassis-charge-capacitor (0.72 / 1.38 / +1 / 1.85 / 1.42) clears mawbore Redline singularity while preserving anti-stat-bloat & heat-efficiency taxes
+    const charge08 = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')!;
+    const charge08Eff = charge08.ruleHook.effects.find((e) => e.kind === 'charge_release_cadence')!;
+    expect(charge08Eff.kind).toBe('charge_release_cadence');
+    if (charge08Eff.kind === 'charge_release_cadence') {
+      expect(charge08Eff.fireRateMultiplier * charge08Eff.damageMultiplier).toBeLessThanOrEqual(1.0);
+      expect(charge08Eff.damageMultiplier / charge08Eff.heatPerShotMultiplier).toBeLessThanOrEqual(0.98);
+      expect(charge08Eff.fireRateMultiplier).toBeCloseTo(0.72, 6);
+      expect(charge08Eff.damageMultiplier).toBeCloseTo(1.38, 6);
+      expect(charge08Eff.pierceBonus).toBe(1);
+      expect(charge08Eff.heatPerShotMultiplier).toBeCloseTo(1.42, 6);
+    }
+    expect(liveCoreRes.errors).toEqual([]);
+    expect(
+      liveCoreRes.warnings.some(
+        (w) => w.includes('chassis-charge-capacitor') && w.includes('Redline singularity'),
+      ),
+      '[Commit 6G] live #08 (0.72/1.38/1.42) must clear mawbore Redline singularity warning',
+    ).toBe(false);
+    expect(charge08.ruleHook.ruleChangeSummary).toContain('72%');
+    expect(charge08.ruleHook.ruleChangeSummary).toContain('138%');
+    expect(charge08.ruleHook.ruleChangeSummary).toContain('贯穿 +1');
+    expect(charge08.ruleHook.ruleChangeSummary).toContain('142%');
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).toContain('0.72x');
+    expect(codex).toContain('1.38x');
+    expect(codex).toContain('1.42x');
+
+    // 2. [R52-2] #56 arc_pylon_beacon_deploy scales relayDamageRatio by 1/projectileCount (single-pellet global CD trigger on mawbore=5)
+    const pinned56Mawbore = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-arc-pylon-beacon'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: [] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'arc_pylon_beacon_deploy'
+                    ? { ...e, mainTurretDirectDamageMultiplier: 0.92, relayDamageRatio: 0.5, relayCooldownSec: 0.4 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    const pylonWarn = pinned56Mawbore.warnings.find(
+      (w) => w.includes('[arc_pylon_beacon_deploy]:') && w.includes('1-target effective'),
+    );
+    expect(pylonWarn, '[R52-2] single-projectile ridgebreaker still triggers 1.42x warning').toBeDefined();
+    expect(pylonWarn).toContain('ridgebreaker(');
+    expect(
+      pylonWarn,
+      '[R52-2] multi-pellet mawbore (projectileCount=5 -> 0.92 + 0.50/5 = 1.02x) must NOT falsely trigger >1.25x relay warning',
+    ).not.toContain('mawbore(');
+
+    // 3. [R53-1 & R53-3] #33 terminal_pierce_execution validates maxStartingPierceLeft [1,4], clears stale 5th-hit false positive on Q10P, and warns on ramp-turret (>=50%) truncation
+    for (const badMaxStart of [0, -1, 5, Number.NaN]) {
+      const bad33Res = validateGameData({
+        ...cloneBundle(),
+        tunings: FIELD_TUNINGS,
+        expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+          c.id === 'ballistics-terminal-execution'
+            ? {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'terminal_pierce_execution'
+                      ? ({ ...e, maxStartingPierceLeft: badMaxStart } as unknown as typeof e)
+                      : e,
+                  ),
+                },
+              }
+            : c,
+        ),
+      });
+      expect(
+        bad33Res.errors.some(
+          (e) => e.includes('[terminal_pierce_execution]:') && e.includes('maxStartingPierceLeft'),
+        ),
+        `[R53-1] invalid maxStartingPierceLeft=${String(badMaxStart)} must hard-error`,
+      ).toBe(true);
+    }
+    const q10p33Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-terminal-execution'
+          ? {
+              ...c,
+              draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ashrain', 'cinderlob', 'mawbore'] },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'terminal_pierce_execution'
+                    ? { ...e, initialPierceDelta: -1, maxStartingPierceLeft: 2 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(q10p33Res.errors).toEqual([]);
+    expect(
+      q10p33Res.warnings.some(
+        (w) => w.includes('[terminal_pierce_execution]:') && w.includes('5th+ collinear hit'),
+      ),
+      '[R53-1] Q10P maxStartingPierceLeft=2 caps terminal hit to 3rd hit and must NOT emit stale 5th+ collinear hit warning',
+    ).toBe(false);
+    expect(
+      q10p33Res.warnings.some(
+        (w) =>
+          w.includes('[terminal_pierce_execution]:') &&
+          w.includes('truncates ramp') &&
+          w.includes('ashlance('),
+      ),
+      '[R53-3] Q10P maxStartingPierceLeft=2 truncating ashlance 6->3 hits (-50%) must emit ramp-truncation warning',
+    ).toBe(true);
+
+    // 4. [R53-3] #47 twin_beam_filament Tier-0 reachability monitor catches cinderlob (1.44s > 1.20s)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('[twin_beam_filament]:') &&
+          w.includes('Tier-0') &&
+          w.includes('cinderlob('),
+      ),
+      '[R53-3] #47 windowSec=1.20s must warn that cinderlob Tier-0 shot period (1.44s) exceeds windowSec',
+    ).toBe(true);
+
+    // 5. [R53-5] #31 casing_bypass_core validates optional heatPerShotMultiplier in [1.0, 1.35]
+    for (const badHeatMult of [0.5, 0.99, 1.5, Number.NaN]) {
+      const bad31Res = validateGameData({
+        ...cloneBundle(),
+        tunings: FIELD_TUNINGS,
+        expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+          c.id === 'ballistics-casing-bypass'
+            ? {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'casing_bypass_core'
+                      ? ({ ...e, heatPerShotMultiplier: badHeatMult } as unknown as typeof e)
+                      : e,
+                  ),
+                },
+              }
+            : c,
+        ),
+      });
+      expect(
+        bad31Res.errors.some(
+          (e) => e.includes('[casing_bypass_core]:') && e.includes('heatPerShotMultiplier'),
+        ),
+        `[R53-5] out-of-range #31 heatPerShotMultiplier=${String(badHeatMult)} must hard-error`,
+      ).toBe(true);
+    }
+    const ok31Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-casing-bypass'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'casing_bypass_core' ? { ...e, heatPerShotMultiplier: 1.06 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(ok31Res.errors).toEqual([]);
+
+    // 6. [R53-2] #51 slag_plate_converter + #06 tide_rush_wager clean-clear bypass monitor
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card slag-plate+blood-surge:') &&
+          w.includes('survival-slag-plate-converter') &&
+          w.includes('tide-blood-surge'),
+      ),
+      '[R53-2] un-wiped high-cap #51 co-draftable with #06 tide-blood-surge must emit clean-clear bypass warning',
+    ).toBe(true);
+
+    // 7. [R54-3] #56 arc_pylon_beacon_deploy uses 60Hz discrete cooldown packing & warns on multi-pellet <1.00x trap
+    const live56HighWarn = live60Res.warnings.find(
+      (w) => w.includes('[arc_pylon_beacon_deploy]:') && w.includes('1-target effective relay DPS exceeds 1.25x'),
+    );
+    expect(live56HighWarn, '[R54-3] cinderlob (52t > 39t -> 1.27x) still emits >1.25x warning').toBeDefined();
+    expect(live56HighWarn).toContain('cinderlob(');
+    expect(
+      live56HighWarn,
+      '[R54-3] 60Hz discrete packing (ridgebreaker 38t < 39t -> procRate=0.50 -> 1.10x) clears continuous-math 1.25x false positive',
+    ).not.toContain('ridgebreaker(');
+    const live56TrapWarn = live60Res.warnings.find(
+      (w) => w.includes('[arc_pylon_beacon_deploy]:') && w.includes('multi-pellet 1-target relay DPS drops below 1.00x'),
+    );
+    expect(
+      live56TrapWarn,
+      '[R54-3] live #56 on multi-pellet mawbore (0.92 + 0.35/5*0.50 = 0.955x < 1.00x) must emit multi-pellet trap warning',
+    ).toBeDefined();
+    expect(live56TrapWarn).toContain('mawbore(');
+
+    // 8. [R54-5] #31 casing_bypass_core optional heatPerShotMultiplier (>1) is wired into #24 & #04 overheat-cycle partner checks
+    const heatTax31Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-casing-bypass'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'casing_bypass_core' ? { ...e, heatPerShotMultiplier: 1.15 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      heatTax31Res.warnings.some(
+        (w) => w.includes('cross-card furnace overheat-cycle:') && w.includes('ballistics-casing-bypass('),
+      ),
+      '[R54-5] #31 heatPerShotMultiplier=1.15 must be aggregated into #24 furnace overheat-cycle checks',
+    ).toBe(true);
+    expect(
+      heatTax31Res.warnings.some(
+        (w) => w.includes('cross-card overheat-cycle:') && w.includes('ballistics-casing-bypass('),
+      ),
+      '[R54-5] #31 heatPerShotMultiplier=1.15 must be aggregated into #04 overheat-cycle checks',
+    ).toBe(true);
   });
 });
