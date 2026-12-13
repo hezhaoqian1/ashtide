@@ -444,11 +444,34 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
       return g;
     };
     let c2dIdx = 0;
+    const c2dBadgePositions: Array<{ x: number; y: number }> = [];
     const c2dScene = {
       game: { renderer: { type: 1 } },
       add: {
         graphics: () => makeC2dGfx(c2dIdx++ === 1),
-        text: scene.add.text,
+        text: (_x: number, _y: number, label: string) => {
+          const isBadge = label === '暴击';
+          const obj: Record<string, unknown> = {
+            style: { resolution: 2, metrics: { ascent: 18, descent: 4, fontSize: 22 }, setStyle: () => obj },
+            frame: { source: { resolution: 2 } },
+            getTextMetrics: () => ({ ascent: 18, descent: 4, fontSize: 22 }),
+            setOrigin: () => obj,
+            setDepth: () => obj,
+            setVisible: () => obj,
+            setPosition: (x: number, y: number) => {
+              if (isBadge) c2dBadgePositions.push({ x, y });
+              return obj;
+            },
+            setRotation: () => obj,
+            setScale: () => obj,
+            setAlpha: () => obj,
+            setStyle: () => obj,
+            setText: () => obj,
+            setResolution: () => obj,
+            destroy: () => {},
+          };
+          return obj;
+        },
       },
     } as unknown as Phaser.Scene;
     const c2dRenderer = new PhaserDamageNumberRenderer(c2dScene, 8, 2);
@@ -461,6 +484,11 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
       const cMinY = Math.min(...c2dTabPoly!.pts.map((pt) => pt[1]));
       const cMaxY = Math.max(...c2dTabPoly!.pts.map((pt) => pt[1]));
       expect(cMaxY - cMinY, 'Phaser Canvas2D crit tab height matches WebGL 14.5px').toBeCloseTo(14.5, 4);
+      expect(c2dBadgePositions.length, 'non-baked Phaser Text 暴击 badge positioned').toBe(1);
+      expect(c2dBadgePositions[0]!.y, 'non-baked Phaser Text 暴击 badge applies +0.4 optical Y offset').toBeCloseTo(
+        (cMinY + cMaxY) * 0.5 + 0.4,
+        4,
+      );
     } finally {
       c2dRenderer.destroy();
     }
@@ -770,7 +798,14 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
       (r) => r.x === 52 && r.y === 66 && r.w === 436 && r.h === 42 && r.color === 0xfbbf24,
     );
     expect(goldPanelWash, 'phaseFlashAlpha=0.5 (reducedMotion=false) emits transient gold panel wash').toBeDefined();
-    expect(phaseFlashOn.some((r) => r.x === 52 && r.y === 106 && r.w === 436 && r.h === 2 && r.color === 0x06080c)).toBe(true);
+    expect(
+      sampleTopmostRectAt(phaseFlashOn, 270, 107)?.color,
+      'phaseFlashAlpha=0.5 (reducedMotion=false) preserves unoccluded 0x06080c rim at y=107',
+    ).toBe(0x06080c);
+    expect(
+      sampleTopmostRectAt(phaseFlashOn, 270, 107.5)?.color,
+      'phaseFlashAlpha=0.5 (reducedMotion=false) preserves unoccluded 0x06080c rim at y=107.5',
+    ).toBe(0x06080c);
 
     const phaseFlashReducedMotion = runBossHudCase({
       barAlpha: 1,
@@ -786,8 +821,12 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
       'reducedMotion=true suppresses 0xfbbf24 phase-flash wash & bright halo',
     ).toBe(false);
     expect(
-      sampleTopmostRectAt(phaseFlashReducedMotion, 270, 106.5)?.color,
-      'reducedMotion=true preserves dark 0x06080c rim at (270, 106.5) inside outer steady 0xd97706 frame',
+      sampleTopmostRectAt(phaseFlashReducedMotion, 270, 107)?.color,
+      'reducedMotion=true preserves unoccluded 0x06080c rim at (270, 107)',
+    ).toBe(0x06080c);
+    expect(
+      sampleTopmostRectAt(phaseFlashReducedMotion, 270, 107.5)?.color,
+      'reducedMotion=true preserves unoccluded 0x06080c rim at (270, 107.5)',
     ).toBe(0x06080c);
 
     // 2B. WCAG contrast across BOTH raw #151b26 AND alpha-blended (0x151b26 @ 0.9 over 0x0b0e14 = #141a24) for header text & EVERY Tidebringer barTrim
