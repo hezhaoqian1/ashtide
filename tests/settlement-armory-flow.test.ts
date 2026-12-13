@@ -46,6 +46,7 @@ import {
   SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX,
   SETTLEMENT_ROLL_DURATION_MS,
   UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX,
+  UPGRADE_SUBHINT_MAX_WIDTH_PX,
   buildRunSettlementViewState,
   buildSettlementRunRecap,
   computeArmoryGuidanceView,
@@ -61,6 +62,7 @@ import {
   formatAshBreakdownText,
   formatRunStartLoadoutCue,
   formatUpgradeDetailTitle,
+  formatUpgradeSubHint,
   resolveRecommendedArmoryBonus,
   type ArmoryGuidanceInput,
   type ArmoryRecommendedBonusView,
@@ -22448,6 +22450,212 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
           maxWidthPx: badWidth,
         }),
       ).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 红线稳压阀');
+    }
+  });
+
+  it('90. [Commit M11] formatUpgradeSubHint highlights T3 onboarding build-link with Tide-1 card name across Desktop & Touch within 460px 15px-CJK budget', () => {
+    expect(UPGRADE_SUBHINT_MAX_WIDTH_PX).toBe(460);
+
+    // 1. Standard baselines (rule_card & field_tuning, desktop & touch) match exact legacy strings & unhighlighted state
+    expect(
+      formatUpgradeSubHint({ isTouchMode: false, isFieldTuning: false, keyHintList: '1/2/3' }),
+    ).toEqual({ text: '点击或按 1/2/3 选卡 · 悬停查看精确数值', highlighted: false });
+    expect(
+      formatUpgradeSubHint({ isTouchMode: true, isFieldTuning: false, keyHintList: '1/2/3' }),
+    ).toEqual({ text: '轻点选卡 · 长按卡片查看精确数值', highlighted: false });
+    expect(
+      formatUpgradeSubHint({ isTouchMode: false, isFieldTuning: true, keyHintList: '1/2/3' }),
+    ).toEqual({ text: '点击卡片或按数字键 1/2/3 挑选一项野战整备', highlighted: false });
+    expect(
+      formatUpgradeSubHint({ isTouchMode: true, isFieldTuning: true, keyHintList: '1/2/3' }),
+    ).toEqual({ text: '轻点一张卡片挑选野战整备', highlighted: false });
+
+    // 2. T3 onboarding with direct synergy: Desktop & Touch (zero PC keybind leakage on touch!)
+    const desktopSynergy = formatUpgradeSubHint({
+      isTouchMode: false,
+      isFieldTuning: false,
+      keyHintList: '1/2/3',
+      isOnboardingT3BuildLink: true,
+      hasDirectSynergy: true,
+      hasSameArchetype: true,
+      ownedCardName: '肩装自律机炮',
+    });
+    expect(desktopSynergy).toEqual({
+      text: '亮标「协同」与「肩装自律机炮」联动 · 按 1/2/3 选卡',
+      highlighted: true,
+    });
+
+    const touchSynergy = formatUpgradeSubHint({
+      isTouchMode: true,
+      isFieldTuning: false,
+      keyHintList: '1/2/3',
+      isOnboardingT3BuildLink: true,
+      hasDirectSynergy: true,
+      hasSameArchetype: false,
+      ownedCardName: '肩装自律机炮',
+    });
+    expect(touchSynergy).toEqual({
+      text: '亮标「协同」与「肩装自律机炮」联动 · 轻点选 / 长按看详情',
+      highlighted: true,
+    });
+    expect(touchSynergy.text).not.toMatch(/1\s*\/\s*2|\[|数字键|按\s*\d|悬停/);
+
+    // 3. T3 onboarding with same-archetype only (no direct synergy)
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: false,
+        isFieldTuning: false,
+        keyHintList: '1/2/3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: false,
+        hasSameArchetype: true,
+        ownedCardName: '杀烬急冷',
+      }),
+    ).toEqual({
+      text: '亮标「同系」与「杀烬急冷」同流派 · 按 1/2/3 选卡',
+      highlighted: true,
+    });
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: true,
+        isFieldTuning: false,
+        keyHintList: '1/2/3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: false,
+        hasSameArchetype: true,
+        ownedCardName: '杀烬急冷',
+      }),
+    ).toEqual({
+      text: '亮标「同系」与「杀烬急冷」同流派 · 轻点选 / 长按看详情',
+      highlighted: true,
+    });
+
+    // 4. Suppressed cleanly on field_tuning, missing ownedCardName, or no active build link
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: false,
+        isFieldTuning: true,
+        keyHintList: '1/2/3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: true,
+        ownedCardName: '杀烬急冷',
+      }).highlighted,
+    ).toBe(false);
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: false,
+        isFieldTuning: false,
+        keyHintList: '1/2/3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: true,
+        ownedCardName: '   ',
+      }),
+    ).toEqual({ text: '点击或按 1/2/3 选卡 · 悬停查看精确数值', highlighted: false });
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: false,
+        isFieldTuning: false,
+        keyHintList: '1/2/3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: false,
+        hasSameArchetype: false,
+        ownedCardName: '杀烬急冷',
+      }).highlighted,
+    ).toBe(false);
+
+    // 5. Strict monotonic three-tier width fallback (Tier 1 > Tier 2 > Tier 3 -> Baseline) on BOTH Touch & Desktop
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: true,
+        isFieldTuning: false,
+        keyHintList: '1 / 2 / 3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: true,
+        ownedCardName: '肩装自律机炮',
+        maxWidthPx: 360,
+      }),
+    ).toEqual({ text: '亮标卡与「肩装自律机炮」联动 · 轻点选卡', highlighted: true });
+
+    // Monotonic even for 4-char cards: tier2 ('亮标卡与「杀烬急冷」联动 · 轻点选卡' = 265.5px) > tier3 ('亮标卡与首卡联动 · 轻点选卡' = 205.5px)
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: true,
+        isFieldTuning: false,
+        keyHintList: '1 / 2 / 3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: true,
+        ownedCardName: '杀烬急冷',
+        maxWidthPx: 250,
+      }),
+    ).toEqual({ text: '亮标卡与首卡联动 · 轻点选卡', highlighted: true });
+
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: true,
+        isFieldTuning: false,
+        keyHintList: '1 / 2 / 3',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: true,
+        ownedCardName: '肩装自律机炮',
+        maxWidthPx: 180,
+      }),
+    ).toEqual({ text: '轻点选卡 · 长按卡片查看精确数值', highlighted: false });
+
+    // Desktop 4-choice ('1 / 2 / 3 / 4') + 6-char same-archetype card falls back cleanly to Tier 2 (423px <= 460px), Tier 3 (333px <= 360px), and Baseline
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: false,
+        isFieldTuning: false,
+        keyHintList: '1 / 2 / 3 / 4',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: false,
+        hasSameArchetype: true,
+        ownedCardName: '路肩自律哨炮',
+      }),
+    ).toEqual({ text: '亮标卡与「路肩自律哨炮」同流派 · 按 1 / 2 / 3 / 4 选卡', highlighted: true });
+
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: false,
+        isFieldTuning: false,
+        keyHintList: '1 / 2 / 3 / 4',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: false,
+        hasSameArchetype: true,
+        ownedCardName: '路肩自律哨炮',
+        maxWidthPx: 360,
+      }),
+    ).toEqual({ text: '亮标卡与首卡同流派 · 按 1 / 2 / 3 / 4 选卡', highlighted: true });
+
+    expect(
+      formatUpgradeSubHint({
+        isTouchMode: false,
+        isFieldTuning: false,
+        keyHintList: '1 / 2 / 3 / 4',
+        isOnboardingT3BuildLink: true,
+        hasDirectSynergy: false,
+        hasSameArchetype: true,
+        ownedCardName: '路肩自律哨炮',
+        maxWidthPx: 240,
+      }),
+    ).toEqual({ text: '点击或按 1 / 2 / 3 / 4 选卡 · 悬停查看精确数值', highlighted: false });
+
+    // 6. Non-finite / non-positive maxWidthPx falls back safely to default 460px budget
+    for (const badWidth of [Number.NaN, 0, -10, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(
+        formatUpgradeSubHint({
+          isTouchMode: false,
+          isFieldTuning: false,
+          keyHintList: '1/2/3',
+          isOnboardingT3BuildLink: true,
+          hasDirectSynergy: true,
+          ownedCardName: '杀烬急冷',
+          maxWidthPx: badWidth,
+        }),
+      ).toEqual({
+        text: '亮标「协同」与「杀烬急冷」联动 · 按 1/2/3 选卡',
+        highlighted: true,
+      });
     }
   });
 });

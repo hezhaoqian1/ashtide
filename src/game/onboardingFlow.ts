@@ -498,8 +498,9 @@ export class OnboardingFlowController {
       }
     }
 
+    const hadThermalRescueBefore = this.thermalRescueMode !== 'none';
     if (
-      this.thermalRescueMode !== 'none' &&
+      hadThermalRescueBefore &&
       !hadConfirmBefore &&
       this.thermalRescueRemainingMs > 0
     ) {
@@ -515,7 +516,7 @@ export class OnboardingFlowController {
       this.completed &&
       this.activeTurretTipId !== null &&
       !hadConfirmBefore &&
-      this.thermalRescueMode === 'none' &&
+      !hadThermalRescueBefore &&
       this.turretTipRemainingMs > 0
     ) {
       this.turretTipRemainingMs -= safeDt;
