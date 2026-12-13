@@ -1567,4 +1567,22 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > >    - **条件强分化 / 互斥约束（7 张 T1 强制轻度负偏但 Solo 正收益或单炮强分化）**：`#02 杀敌泄热 (-3.1pp)`、`#06 催潮赌注 (-3.1pp / Solo +4.2pp)`、`#11 滞灰锚索 (-3.1pp / Solo +7.3pp)`、`#03 濒死狂振 (-3.8pp / Solo +5.0pp)`、`#13 剥蚀护板 (-4.2pp)`、`#16 紧急泄压罩 (-4.2pp / Solo +8.3pp，仅 tidereel -31.3pp 因挤占互斥强势卡 #04)`、`#07 冷膛首弹 (-7.5pp / Solo +2.5pp，mawbore +12.5pp，360 局 ace 83.3%)`。
 > > 3. **360 局 CLI 技能梯度（与 Commit 6N 逐位一致，`src/data/` 与 `tools/balance/sim.ts` 零改动）**：
 > >    - `novice`: **`20.3%`**（`d0f08573`）< `tactical`: **`54.4%`**（`1d7a70c9`, `maxPick 72.8% <= 74%`）< `ace`: **`85.0%`**（`34394e1c`, `maxPick 73.2% <= 74%`, 6 炮极差 `16.7pp`）。
+>
+> ---
+>
+> ## 四十九、Commit 6P（`R66-1..5` 5 项全新跨卡/悬停文案守卫 [7 条实盘真告警] + `#575 Core Slice W` 行号同步 + 新鲜 `SEED=20261214` 10 卡消融实证）
+>
+> > **背景**：继 `Commit 6O (2ca36754 → d45ee58e)` 二轮 `0 P0 / 0 P1 / 0 P2 · APPROVE 19615637` 零冲突合入 `github/main@86935684 (#576)` 且 `@tide-core` 于 `#575 Core Slice W (7c8b70ae)` 正式闭环我方 `R64-3` 后，独立只读 `R66` 四类严格审计（`51c3a4c1`，20 分钟，零重叠）新检出 6 项经源码 100% 核真的跨组缺陷（`R66-1..6`，其中 `R66-6` `#36/#38/#56` 与 `#42/#43` 漏乘 `tuningDamageBonus` 属核心组模拟层已同步 `SYNC.md`）。本提交严格先红后绿（`RED_6P_VAL_EXIT=1 → 88/88 PASS`），不改 `src/data/` 与 `tools/balance/sim.ts`，一次性落地 `R66-1..5` 全部 5 项校验器守卫（净增 7 条实盘真告警）：
+> > 1. **`R66-1..5` 校验器 5 项守卫（7 条实盘新告警）与 `#575 Core Slice W` 同步（`tools/balance/validate.ts`, `tests/data-validation.test.ts`）**：
+> >    - **`R66-1`（`validate.ts:9345`）**：监测 `#51 熔壳铸盾炉` 在 `cardVisualMeta.synergyPartnerIds` 中推荐 `#14 静默自修` 却未披露实机 `src/sim/engine.ts:8349` 的 `state.hp < state.maxHp` 硬门控（满血厚盾流 `#14` 产 `0` 盾还亏 `-30%` 潮间转盾）；
+> >    - **`R66-2`（`validate.ts:10422`）**：新增 `cross-card cold-bore+quench-discharge:` 监测 `#07 冷膛首弹 (hot>48%) + #23 骤冷卸压弹 (minHeat>=60%, T0=0.55x < 0.65x)` 在冷膛窗内完全无法触发却永久削减 `-15.4%` 0 档射速（`cardsExpansion.ts:899`）；
+> >    - **`R66-3`（`validate.ts:10461`）**：新增 `cross-card bulwark-autovent+hold-fire:` 与 `copy implies opt-in` 双守卫，监测 `#50 破罩反震壁` `0.35s` 无条件自动震退（`cardsExpansion.ts:6102`）抢在 `#16 紧急泄压罩`（`55%→48%` 泄压窗）、`#14 静默自修`（`0.50s`）与 `#36 埋信引燃栓`（`0.50s`）前烧掉 10 盾，以及文案误写「可耗」；
+> >    - **`R66-4`（`validate.ts:11399`）**：在 `cardVisualMeta` 校验中新增 `ruleChangeSummary` 关键机制词条（`冷却惩罚` / `吃整备`）对悬停 `detailSummary` 的 1:1 漏标监测，精准捕获 `#58 散热导炉桩`（漏标两者，隐瞒与 #1 协同卡 `#02` 的 `-34%` 塔散热惩罚）与 `#60 磁阻路障桩`（漏标 `吃整备`）；
+> >    - **`R66-5`（`validate.ts:10534`）**：新增 `cross-card split-harvest+cinderlets:` 监测 `#19 裂殖悬赏 (+36% 暴伤成长) + #39 集束裂渣子雷 (1.28x 暴伤封顶, engine.ts:2112)` 在全部 4 共享炮上将 `#19` 暴伤成长 100% 吞成 `+0.00`；
+> >    - **合后行号同步（`validate.ts:9836`）**：同步 `#575 Core Slice W` 合入后的 `#52` 护罩前后伤算行号至 **`engine.ts:20497 vs 20556`**；60 卡全量 CLI **`0 errors / 92 warnings`**（含 2 条核心侧监测 + 90 条扩编卡与跨卡监测，较 Commit 6O `85` 条精准净增 `R66` 7 条真实缺陷监测）。
+> > 2. **新鲜种子 `SEED=20261214` 10 卡 `ace` 消融抽查实证（全 4 执潮者 + 6 整备，`N=16/炮`，0/10 死卡）**：
+> >    - 正收益/中性 5 张：`#01 三棱折裂 (+15.6pp / Solo +21.9pp)`、`#19 裂殖悬赏 (+4.7pp / +4.7pp)`、`#18 断桥窄道 (+2.1pp / +12.5pp，0 负炮)`、`#09 奇偶双膛 (+1.6pp / +10.9pp)`、`#12 远界惯性 (0.0pp / +6.3pp)`；
+> >    - 强炮型分化 5 张（全部存在 `+6.3pp..+18.8pp` 最佳适配炮，T1 强制均值为负均由 `tidereel` 互斥/延误 `#04` 导致）：`#11 滞灰锚索 (-2.1pp / Solo +11.5pp, ashlance +12.5pp)`、`#13 剥蚀护板 (-4.2pp / +1.0pp, mawbore +6.3pp)`、`#16 紧急泄压罩 (-5.2pp / -1.0pp, ashrain +6.3pp)`、`#06 催潮赌注 (-7.3pp / +9.4pp, ashrain +6.3pp)`、`#07 冷膛首弹 (-7.5pp / -5.0pp, mawbore +18.8pp, 360 局 ace 83.3%)`。
+> > 3. **360 局 CLI 技能梯度（与 Commit 6N/6O 逐位一致，`src/data/` 与 `tools/balance/sim.ts` 零改动）**：
+> >    - `novice`: **`20.3%`**（`d0f08573`）< `tactical`: **`54.4%`**（`1d7a70c9`）< `ace`: **`85.0%`**（`34394e1c`）。
 
