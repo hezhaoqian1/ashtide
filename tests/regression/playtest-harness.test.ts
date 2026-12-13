@@ -37552,7 +37552,8 @@ describe('Playtest Harness Regression Suite', () => {
           ).toBeLessThan(220);
         }
 
-        // #48 ballistics-shatter-breach-charge: prioritize shielded target over closer unshielded target across all 6 turrets
+        // #48 ballistics-shatter-breach-charge ([R88-5]): prioritize cone-backed shielded target over closer unshielded target across all 6 turrets,
+        // while isolated shielded targets with 0 rear cone victims do NOT hijack aim over a closer unshielded target.
         const unshieldedDragger = makeAsher({
           id: 4801,
           kind: 'ash-dragger',
@@ -37571,24 +37572,50 @@ describe('Playtest Harness Regression Suite', () => {
           maxHp: 60,
           shield: 40,
         });
+        const rearConeVictim = makeAsher({
+          id: 4803,
+          kind: 'ash-dragger',
+          simX: 361,
+          simY: 421,
+          hp: 60,
+          maxHp: 60,
+          shield: 0,
+        });
         for (const tid of ALL_SIX_TURRETS) {
-          const baseAim = bot.decideAim('tactical', tid, [unshieldedDragger, shieldedDragger], []);
+          const baseAim = bot.decideAim(
+            'tactical',
+            tid,
+            [unshieldedDragger, shieldedDragger, rearConeVictim],
+            [],
+          );
           expect(baseAim.hasEngageable).toBe(true);
           expect(
             baseAim.aimX,
             `${tid} baseline without #48 should pick closer unshielded dragger at x=160`,
           ).toBeLessThan(220);
 
-          const shatterAim = bot.decideAim(
+          const isolatedShatterAim = bot.decideAim(
             'tactical',
             tid,
             [unshieldedDragger, shieldedDragger],
             ['ballistics-shatter-breach-charge'],
           );
+          expect(isolatedShatterAim.hasEngageable).toBe(true);
+          expect(
+            isolatedShatterAim.aimX,
+            `${tid} +#48 with 0 rear cone victims must NOT divert to isolated shielded target at x=380`,
+          ).toBeLessThan(220);
+
+          const shatterAim = bot.decideAim(
+            'tactical',
+            tid,
+            [unshieldedDragger, shieldedDragger, rearConeVictim],
+            ['ballistics-shatter-breach-charge'],
+          );
           expect(shatterAim.hasEngageable).toBe(true);
           expect(
             shatterAim.aimX,
-            `${tid} +#48 should prioritize shielded target at x=380`,
+            `${tid} +#48 should prioritize cone-backed shielded target at x=380`,
           ).toBeGreaterThan(300);
         }
       }
@@ -38875,11 +38902,11 @@ describe('Playtest Harness Regression Suite', () => {
       expect(createBotPolicyRuntime({ stormPylonSpitterRangeBonusRoadUnits: 0 }).CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(0);
       expect(createBotPolicyRuntime({ stormPylonSpitterRangeBonusRoadUnits: 500 }).CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(300);
 
-      // Blank-VM new Function zero-closure 82-key parity + harness script injection (Commit 6J 2-card tolerance)
+      // Blank-VM new Function zero-closure 87-key parity + harness script injection (Commit 6J 2-card tolerance)
       const vmFactory = new Function(`return (${createBotPolicyRuntime.toString()});`)() as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
       expect(vmBot.CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(40);
-      expect(Object.keys(liveConsts)).toHaveLength(82);
+      expect(Object.keys(liveConsts)).toHaveLength(87);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(
@@ -40432,7 +40459,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(resetCtrl.bulwarkReactiveAbsorbedAccum).toBe(0);
     });
 
-    it('[R79-3 SSOT] wires #50 kinetic-bulwark-slam dynamic constants with sanitization, 82-key blank-VM parity & harness script reset', () => {
+    it('[R79-3 SSOT] wires #50 kinetic-bulwark-slam dynamic constants with sanitization, 87-key blank-VM parity & harness script reset', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
@@ -40480,7 +40507,7 @@ describe('Playtest Harness Regression Suite', () => {
         createContext({}),
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
-      expect(Object.keys(liveConsts)).toHaveLength(82);
+      expect(Object.keys(liveConsts)).toHaveLength(87);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(vmBot.CARD_CONSTANTS.bulwarkActiveVentHoldSec).toBeCloseTo(0.35, 6);
@@ -42323,7 +42350,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonFireRateMult).toBeCloseTo(0.94, 6);
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonHeatMult).toBeCloseTo(1.08, 6);
       expect(defaultBot.CARD_CONSTANTS.thermalSinkMaxHeatMultiplier).toBeCloseTo(0.85, 6);
-      expect(Object.keys(liveConsts)).toHaveLength(82);
+      expect(Object.keys(liveConsts)).toHaveLength(87);
 
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
@@ -43510,7 +43537,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(hsCtrl.bulwarkSlamHoldStartTick).toBe(-1000);
     });
 
-    it('[R87-2a] injects #59 weld-drone-bay per-tide barrier/hull caps with sanitization, 82-key blank-VM parity & harness script reset', () => {
+    it('[R87-2a] injects #59 weld-drone-bay per-tide barrier/hull caps with sanitization, 87-key blank-VM parity & harness script reset', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
@@ -43525,7 +43552,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxBarrierPerTide).toBe(24);
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxHullRepairPerTide).toBe(6);
       expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
-      expect(Object.keys(liveConsts)).toHaveLength(82);
+      expect(Object.keys(liveConsts)).toHaveLength(87);
 
       for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -4] as const) {
         const sanitized = createBotPolicyRuntime({
@@ -44204,6 +44231,823 @@ describe('Playtest Harness Regression Suite', () => {
           `[R87-2d stepSim] ashrain #26+#59 quiet T0 collaboration must accelerate barrier refill >= 12 in 600t (got ${sim.cardMods.ventBarrierHp})`,
         ).toBeGreaterThanOrEqual(12);
       }
+    });
+  });
+
+  describe('62. Bot Wave B1: R137-4 (ashrain+#22 Live shotsFired Parity & 50% EV), R88-3 (#34 Rail Commitment & #34+#47 Cross-Rail Guard), R88-5 (#40 70deg Cone Victims), & tsx __name Harness Shim', () => {
+    const ALL_SIX_TURRETS = [
+      'ashrain',
+      'mawbore',
+      'cinderlob',
+      'tidereel',
+      'ashlance',
+      'ridgebreaker',
+    ] as const satisfies readonly TurretId[];
+    const FIVE_FILAMENT_TURRETS = [
+      'mawbore',
+      'cinderlob',
+      'tidereel',
+      'ashlance',
+      'ridgebreaker',
+    ] as const satisfies readonly TurretId[];
+
+    it('[R137-4] passes liveShotsFired into decideAim (eliminating browser-harness frame-loop parity inversion without breaking decideThrottleAction shot detection) and enters 50% EV when shotsFired is undefined', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const makeRayTarget = (
+        id: number,
+        angleDeg: number,
+        dist: number,
+        kind: TelemetryAsherSnapshot['kind'],
+        extra: Partial<TelemetryAsherSnapshot> = {},
+      ): TelemetryAsherSnapshot => {
+        const rad = ((angleDeg - 90) * Math.PI) / 180;
+        const x = TURRET_X + Math.cos(rad) * dist;
+        const y = TURRET_Y + Math.sin(rad) * dist;
+        return makeAsher({ id, kind, simX: x, simY: y, hp: 300, maxHp: 300, radius: 17, ...extra });
+      };
+
+      // (a) Simulate exact browser-harness.ts frame loop: decideAim FIRST, then decideThrottleAction SECOND.
+      // Left ray: [dragger, dragger, dragger, spitter] (wins on EVEN shot cap=4: 6.4 vs 5.4).
+      // Right ray: [dragger, dragger, spitter] (wins on ODD shot cap=3: 5.4 vs 3.0; and 50% EV: 5.4 vs 4.7).
+      const parityCards = ['chassis-charge-capacitor', 'chassis-redline-governor'] as const;
+      const parityTargets: TelemetryAsherSnapshot[] = [
+        makeRayTarget(6201, -22, 250, 'ash-dragger'),
+        makeRayTarget(6202, -22, 320, 'ash-dragger'),
+        makeRayTarget(6203, -22, 390, 'ash-dragger'),
+        makeRayTarget(6204, -22, 460, 'ember-spitter'),
+        makeRayTarget(6211, 22, 250, 'ash-dragger'),
+        makeRayTarget(6212, 22, 320, 'ash-dragger'),
+        makeRayTarget(6213, 22, 390, 'ember-spitter'),
+      ];
+
+      const frameCtrl = bot.createControllerState();
+      frameCtrl.bulwarkCeaseFireTicks = 12;
+      for (let shotIdx = 0; shotIdx < 4; shotIdx += 1) {
+        const tick = 100 + shotIdx * 10;
+        const prevLastShots = frameCtrl.lastShotsFired;
+        const aim = bot.decideAim(
+          'tactical',
+          'ashrain',
+          parityTargets,
+          parityCards,
+          true,
+          10,
+          frameCtrl,
+          shotIdx,
+        );
+        // decideAim must NEVER pre-overwrite controller.lastShotsFired before decideThrottleAction runs
+        expect(
+          frameCtrl.lastShotsFired,
+          `[R137-4] shot ${shotIdx}: decideAim must not mutate controller.lastShotsFired`,
+        ).toBe(prevLastShots);
+        if ((shotIdx & 1) === 0) {
+          expect(
+            aim.aimX,
+            `[R137-4] frame-loop EVEN shot ${shotIdx} must aim left 4-hit ray (< ${TURRET_X})`,
+          ).toBeLessThan(TURRET_X);
+        } else {
+          expect(
+            aim.aimX,
+            `[R137-4] frame-loop ODD shot ${shotIdx} must aim right 3-hit ray (> ${TURRET_X})`,
+          ).toBeGreaterThan(TURRET_X);
+        }
+
+        // Now run decideThrottleAction in the same frame — shot increment MUST still be detected!
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: aim.hasEngageable,
+            aimHoldFire: aim.holdFire,
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            ashers: parityTargets,
+            turret: {
+              heat: 76,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: true,
+              shotsFired: shotIdx,
+            },
+          },
+          frameCtrl,
+          parityCards,
+        );
+        expect(frameCtrl.lastShotsFired, `[R137-4] post-throttle lastShotsFired at shot ${shotIdx}`).toBe(
+          shotIdx,
+        );
+        expect(
+          frameCtrl.detectedShotCount,
+          `[R137-4] decideThrottleAction must detect shot increment at shot ${shotIdx}`,
+        ).toBe(shotIdx);
+        if (shotIdx > 0) {
+          expect(frameCtrl.lastShotTick, `[R137-4] lastShotTick updated on shot ${shotIdx}`).toBe(tick);
+          expect(
+            frameCtrl.bulwarkCeaseFireTicks,
+            `[R137-4] bulwarkCeaseFireTicks reset on detected barrel shot ${shotIdx}`,
+          ).toBe(0);
+        }
+        frameCtrl.bulwarkCeaseFireTicks = 12;
+      }
+
+      // Explicit null / malformed liveShotsFired must ignore stale controller.lastShotsFired=0 and fall back to 50% EV
+      const staleCtrl = bot.createControllerState();
+      staleCtrl.lastShotsFired = 0;
+      for (const badLiveShots of [null, Number.NaN, Number.POSITIVE_INFINITY, -1] as const) {
+        expect(
+          bot.decideAim('tactical', 'ashrain', parityTargets, parityCards, true, 0, staleCtrl, badLiveShots)
+            .aimX,
+          `[R137-4] liveShotsFired=${String(badLiveShots)} must ignore stale lastShotsFired=0 and use 50% EV right ray`,
+        ).toBeGreaterThan(TURRET_X);
+      }
+
+      // Legacy 7-arg decideAim (omitted liveShotsFired) retains backward-compatible controller.lastShotsFired fallback
+      expect(
+        bot.decideAim('tactical', 'ashrain', parityTargets, parityCards, true, 0, staleCtrl).aimX,
+        '[R137-4] 7-arg decideAim keeps controller.lastShotsFired=0 fallback',
+      ).toBeLessThan(TURRET_X);
+
+      // Generated browser-harness script must forward live t.turret.shotsFired into botPolicy.decideAim
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 10,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: buildPlaytestMetaStoragePayload('ashrain'),
+      });
+      expect(harnessScript).toContain('t.turret.shotsFired');
+
+      // (b) Live Chrome shotsFired===undefined 50% EV in shouldUseAshrainPiercingRayAim:
+      // All plain draggers so decideAshrainAim strictly picks closer right target R1 (dist=280),
+      // while 50%-EV piercing ray scores left aligned pair [L1(320), L2(400)] as 1.0 + 0.5 = 1.5 > 1.0!
+      const pairVsCloser: TelemetryAsherSnapshot[] = [
+        makeRayTarget(6221, -20, 320, 'ash-dragger'),
+        makeRayTarget(6222, -20, 400, 'ash-dragger'),
+        makeRayTarget(6223, 20, 280, 'ash-dragger'),
+      ];
+      // ashrain + #22 + #01 (maxHitsPerRay=1 when shotsFired=undefined, +1 at 50% EV => effective 2)
+      const govTrifurcate = ['chassis-redline-governor', 'ballistics-trifurcate-prism'] as const;
+      expect(bot.computePiercingRayCap('ashrain', govTrifurcate, true, undefined)).toBe(1);
+      expect(
+        bot.decideAim('tactical', 'ashrain', pairVsCloser, govTrifurcate, true, 0, undefined, null).aimX,
+        '[R137-4b] ashrain+#22+#01 with shotsFired=undefined must enter 50% EV piercing ray (left pair)',
+      ).toBeLessThan(TURRET_X);
+      expect(
+        bot.decideAim('tactical', 'ashrain', pairVsCloser, govTrifurcate, true, 0, undefined, 0).aimX,
+        '[R137-4b] ashrain+#22+#01 with EVEN shot=0 pierces left pair',
+      ).toBeLessThan(TURRET_X);
+      expect(
+        bot.decideAim('tactical', 'ashrain', pairVsCloser, govTrifurcate, true, 0, undefined, 1).aimX,
+        '[R137-4b] ashrain+#22+#01 with ODD shot=1 has cap=1 and picks closer right dragger',
+      ).toBeGreaterThan(TURRET_X);
+
+      // Shielded slag-aegis front blocker stops the 50%-EV 2nd hit -> falls back to closer right dragger
+      const blockedPairVsCloser: TelemetryAsherSnapshot[] = [
+        makeRayTarget(6224, -20, 320, 'slag-aegis', { shield: 120 }),
+        makeRayTarget(6225, -20, 400, 'ash-dragger'),
+        makeRayTarget(6226, 20, 280, 'ash-dragger'),
+      ];
+      expect(
+        bot.decideAim('tactical', 'ashrain', blockedPairVsCloser, govTrifurcate, true, 0, undefined, null)
+          .aimX,
+        '[R137-4b] front shielded slag-aegis blocks 50% EV 2nd hit (must pick closer right dragger)',
+      ).toBeGreaterThan(TURRET_X);
+
+      // ashrain + #08 + #01 + #33 + #22 (hasChargeCapacitor=true, maxHitsPerRay=1 under shotsFired=undefined)
+      const capTrifTermGov = [
+        'chassis-charge-capacitor',
+        'ballistics-trifurcate-prism',
+        'ballistics-terminal-execution',
+        'chassis-redline-governor',
+      ] as const;
+      expect(bot.computePiercingRayCap('ashrain', capTrifTermGov, true, undefined)).toBe(1);
+      expect(
+        bot.decideAim('tactical', 'ashrain', pairVsCloser, capTrifTermGov, true, 0, undefined, null).aimX,
+        '[R137-4b] ashrain+#08+#01+#33+#22 with shotsFired=undefined must enter 50% EV (left pair)',
+      ).toBeLessThan(TURRET_X);
+      expect(
+        bot.decideAim('tactical', 'ashrain', pairVsCloser, capTrifTermGov, true, 0, undefined, 1).aimX,
+        '[R137-4b] ashrain+#08+#01+#33+#22 with ODD shot=1 falls back to closer right dragger',
+      ).toBeGreaterThan(TURRET_X);
+
+      // Pure ashrain + #22 in Redline (3-target left ray vs closer 2-target right ray):
+      // Even (cap=3 => 3.0 vs 2.0) & unknown (50% EV => 2.5 vs 2.0) pick left; Odd (no #22 pierce) picks closer right.
+      const pureGov = ['chassis-redline-governor'] as const;
+      const pureGovTargets: TelemetryAsherSnapshot[] = [
+        makeRayTarget(6231, -20, 320, 'ash-dragger'),
+        makeRayTarget(6232, -20, 390, 'ash-dragger'),
+        makeRayTarget(6233, -20, 460, 'ash-dragger'),
+        makeRayTarget(6234, 20, 260, 'ash-dragger'),
+        makeRayTarget(6235, 20, 330, 'ash-dragger'),
+      ];
+      expect(
+        bot.decideAim('tactical', 'ashrain', pureGovTargets, pureGov, true, 0, undefined, 0).aimX,
+        '[R137-4b] pure ashrain+#22 EVEN shot=0 pierces 3-target left ray',
+      ).toBeLessThan(TURRET_X);
+      expect(
+        bot.decideAim('tactical', 'ashrain', pureGovTargets, pureGov, true, 0, undefined, null).aimX,
+        '[R137-4b] pure ashrain+#22 unknown shotsFired enters 50% EV (2.5 > 2.0 left ray)',
+      ).toBeLessThan(TURRET_X);
+      expect(
+        bot.decideAim('tactical', 'ashrain', pureGovTargets, pureGov, true, 0, undefined, 1).aimX,
+        '[R137-4b] pure ashrain+#22 ODD shot=1 has no #22 pierce bonus (picks closer right dragger)',
+      ).toBeGreaterThan(TURRET_X);
+    });
+
+    it('[R88-3] wires #34 SSOT constants, prevents dual-rail knockback ping-pong across all 6 turrets, and blocks #34+#47 190px cross-rail tier=1 splits while keeping same-rail tier=2 filaments', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const defaultBot = createBotPolicyRuntime();
+
+      // (a) SSOT parity & sanitization for #34 rail-corridor constants
+      const railEff = BATCH4A1_CARD_BY_ID['tide-rail-corridor-protocol']?.ruleHook.effects.find(
+        (e) => e.kind === 'rail_corridor_protocol_tide',
+      );
+      expect(railEff?.kind).toBe('rail_corridor_protocol_tide');
+      if (railEff?.kind === 'rail_corridor_protocol_tide') {
+        expect(liveConsts.railCorridorLeftX).toBeCloseTo(railEff.leftRailX, 6);
+        expect(liveConsts.railCorridorRightX).toBeCloseTo(railEff.rightRailX, 6);
+        expect(liveConsts.railCorridorMutualYBandPx).toBeCloseTo(
+          railEff.mutualYBandRoadUnits * ROAD_TO_WORLD_SCALE,
+          6,
+        );
+      }
+      expect(defaultBot.CARD_CONSTANTS.railCorridorLeftX).toBe(175);
+      expect(defaultBot.CARD_CONSTANTS.railCorridorRightX).toBe(365);
+      expect(defaultBot.CARD_CONSTANTS.railCorridorMutualYBandPx).toBe(36);
+      for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -25] as const) {
+        const sanitized = createBotPolicyRuntime({
+          railCorridorLeftX: badVal,
+          railCorridorRightX: badVal,
+          railCorridorMutualYBandPx: badVal,
+        });
+        expect(sanitized.CARD_CONSTANTS.railCorridorLeftX).toBe(175);
+        expect(sanitized.CARD_CONSTANTS.railCorridorRightX).toBe(365);
+        expect(sanitized.CARD_CONSTANTS.railCorridorMutualYBandPx).toBe(36);
+      }
+
+      // (b) Knockback ping-pong prevention: Left enemy wounded & knocked back 25px (within 36px mutual band)
+      const woundedLeft = makeAsher({
+        id: 6241,
+        kind: 'ash-dragger',
+        simX: 175,
+        simY: 475,
+        hp: 65,
+        maxHp: 100,
+      });
+      const fullRight = makeAsher({
+        id: 6242,
+        kind: 'ash-dragger',
+        simX: 365,
+        simY: 500,
+        hp: 100,
+        maxHp: 100,
+      });
+      const narrowBandBot = createBotPolicyRuntime({ ...liveConsts, railCorridorMutualYBandPx: 10 });
+      for (const tid of ALL_SIX_TURRETS) {
+        // Without #34, closer Right enemy wins
+        expect(
+          bot.decideAim('tactical', tid, [woundedLeft, fullRight], []).aimX,
+          `[R88-3] ${tid} without #34 picks closer right enemy`,
+        ).toBeGreaterThan(300);
+        // With #34, commits to wounded Left rail to break -12% mutual DR instead of ping-ponging
+        expect(
+          bot.decideAim('tactical', tid, [woundedLeft, fullRight], ['tide-rail-corridor-protocol']).aimX,
+          `[R88-3] ${tid} with #34 commits to wounded left rail (no knockback ping-pong)`,
+        ).toBeLessThan(220);
+        // Dynamic SSOT check: shrinking mutualYBandPx to 10 (< |500-475|=25) means no mutual DR -> reverts to closer right
+        expect(
+          narrowBandBot.decideAim('tactical', tid, [woundedLeft, fullRight], ['tide-rail-corridor-protocol'])
+            .aimX,
+          `[R88-3] ${tid} with narrow mutualYBandPx=10 sees no mutual DR and picks closer right`,
+        ).toBeGreaterThan(300);
+      }
+
+      // Fewer enemies in mutual band: 1 enemy on Left vs 2 enemies on Right -> clear 1-enemy Left first across all 6 turrets
+      const soloLeft = makeAsher({ id: 6243, kind: 'ash-dragger', simX: 175, simY: 490, hp: 100, maxHp: 100 });
+      const pairRight1 = makeAsher({ id: 6244, kind: 'ash-dragger', simX: 365, simY: 505, hp: 100, maxHp: 100 });
+      const pairRight2 = makeAsher({ id: 6245, kind: 'ash-dragger', simX: 365, simY: 495, hp: 100, maxHp: 100 });
+      for (const tid of ALL_SIX_TURRETS) {
+        expect(
+          bot.decideAim(
+            'tactical',
+            tid,
+            [soloLeft, pairRight1, pairRight2],
+            ['tide-rail-corridor-protocol'],
+          ).aimX,
+          `[R88-3] ${tid} with #34 clears 1-enemy left mutual band before 2-enemy right band`,
+        ).toBeLessThan(220);
+      }
+
+      // Continuity after pure knockback (equal HP): controller preserves committed side
+      for (const tid of ALL_SIX_TURRETS) {
+        const railCtrl = bot.createControllerState();
+        const f1Left = makeAsher({ id: 6246, kind: 'ash-dragger', simX: 175, simY: 505, hp: 100, maxHp: 100 });
+        const f1Right = makeAsher({ id: 6247, kind: 'ash-dragger', simX: 365, simY: 500, hp: 100, maxHp: 100 });
+        const aim1 = bot.decideAim(
+          'tactical',
+          tid,
+          [f1Left, f1Right],
+          ['tide-rail-corridor-protocol'],
+          false,
+          0,
+          railCtrl,
+        );
+        expect(aim1.aimX, `[R88-3] ${tid} frame1 commits left`).toBeLessThan(220);
+        // Pure knockback pushes left back 25px with HP still 100
+        const f2Left = makeAsher({ id: 6246, kind: 'ash-dragger', simX: 175, simY: 480, hp: 100, maxHp: 100 });
+        const aim2 = bot.decideAim(
+          'tactical',
+          tid,
+          [f2Left, f1Right],
+          ['tide-rail-corridor-protocol'],
+          false,
+          1,
+          railCtrl,
+        );
+        expect(
+          aim2.aimX,
+          `[R88-3] ${tid} frame2 stays committed to left rail after pure knockback`,
+        ).toBeLessThan(220);
+      }
+
+      // Higher-priority emergency / special threat on Right MUST still override #34 rail commitment
+      const urgentRightBreach = makeAsher({
+        id: 6248,
+        kind: 'ash-dragger',
+        simX: 365,
+        simY: 685,
+        hp: 100,
+        maxHp: 100,
+      });
+      const rightHexer = makeAsher({
+        id: 6249,
+        kind: 'scorch-hexer',
+        simX: 365,
+        simY: 495,
+        hp: 100,
+        maxHp: 100,
+      });
+      for (const tid of ALL_SIX_TURRETS) {
+        expect(
+          bot.decideAim(
+            'tactical',
+            tid,
+            [woundedLeft, fullRight, urgentRightBreach],
+            ['tide-rail-corridor-protocol'],
+          ).aimX,
+          `[R88-3] ${tid} urgent defense-line breach on right overrides #34 rail commitment`,
+        ).toBeGreaterThan(300);
+        expect(
+          bot.decideAim('tactical', tid, [woundedLeft, rightHexer], ['tide-rail-corridor-protocol']).aimX,
+          `[R88-3] ${tid} scorch-hexer on right overrides #34 rail commitment`,
+        ).toBeGreaterThan(300);
+      }
+
+      // (c) #34 + #47 forbids 190px cross-rail tier=1 split when breaking mutual DR,
+      // while still taking same-rail vertical tier=2 filament target when available
+      const leftMutualOnly = makeAsher({
+        id: 6251,
+        kind: 'ash-dragger',
+        simX: 175,
+        simY: 500,
+        hp: 70,
+        maxHp: 100,
+      });
+      const rightMutualOnly = makeAsher({
+        id: 6252,
+        kind: 'ash-dragger',
+        simX: 365,
+        simY: 500,
+        hp: 100,
+        maxHp: 100,
+      });
+      for (const tid of FIVE_FILAMENT_TURRETS) {
+        const filOnlyCtrl = bot.createControllerState();
+        filOnlyCtrl.filamentAnchorX = 175;
+        filOnlyCtrl.filamentAnchorY = 500;
+        filOnlyCtrl.filamentAnchorTick = 98;
+        filOnlyCtrl.lastSeenTick = 100;
+        // Control: #47 WITHOUT #34 diverts across 190px via tier=1 to avoid -20% same-spot tax
+        expect(
+          bot.decideAim(
+            'tactical',
+            tid,
+            [leftMutualOnly, rightMutualOnly],
+            ['chassis-twin-beam-filament'],
+            false,
+            2,
+            filOnlyCtrl,
+          ).aimX,
+          `[R88-3] ${tid} #47 alone still allows tier=1 cross-road split`,
+        ).toBeGreaterThan(300);
+
+        // #34 + #47: MUST forbid 190px cross-rail tier=1 split and keep punching through Left rail
+        const railFilCtrl = bot.createControllerState();
+        railFilCtrl.filamentAnchorX = 175;
+        railFilCtrl.filamentAnchorY = 500;
+        railFilCtrl.filamentAnchorTick = 98;
+        railFilCtrl.lastSeenTick = 100;
+        expect(
+          bot.decideAim(
+            'tactical',
+            tid,
+            [leftMutualOnly, rightMutualOnly],
+            ['tide-rail-corridor-protocol', 'chassis-twin-beam-filament'],
+            false,
+            2,
+            railFilCtrl,
+          ).aimX,
+          `[R88-3] ${tid} #34+#47 must forbid 190px cross-rail tier=1 split and stay on left rail`,
+        ).toBeLessThan(220);
+
+        // #34 + #47 WITH same-rail vertical tier=2 target (dist=78.7px <= 160px, non-collinear within 175+-12px jitter):
+        // prefers same-rail vertical filament target L2 (163, 495) instead of crossing to R1 (365, 420)
+        const leftAnchorTarget = makeAsher({
+          id: 6253,
+          kind: 'ash-dragger',
+          simX: 187,
+          simY: 420,
+          hp: 55,
+          maxHp: 100,
+        });
+        const leftSameRailFil = makeAsher({
+          id: 6254,
+          kind: 'ash-dragger',
+          simX: 163,
+          simY: 495,
+          hp: 100,
+          maxHp: 100,
+        });
+        const rightFarMutual = makeAsher({
+          id: 6255,
+          kind: 'ash-dragger',
+          simX: 365,
+          simY: 420,
+          hp: 100,
+          maxHp: 100,
+        });
+        const sameRailCtrl = bot.createControllerState();
+        sameRailCtrl.filamentAnchorX = 187;
+        sameRailCtrl.filamentAnchorY = 420;
+        sameRailCtrl.filamentAnchorTick = 98;
+        sameRailCtrl.lastSeenTick = 100;
+        const sameRailAim = bot.decideAim(
+          'tactical',
+          tid,
+          [leftAnchorTarget, leftSameRailFil, rightFarMutual],
+          ['tide-rail-corridor-protocol', 'chassis-twin-beam-filament'],
+          false,
+          2,
+          sameRailCtrl,
+        );
+        expect(
+          sameRailAim.aimX,
+          `[R88-3] ${tid} #34+#47 must stay on left rail when drawing vertical tier=2 filament`,
+        ).toBeLessThan(220);
+        expect(
+          sameRailAim.aimY,
+          `[R88-3] ${tid} #34+#47 must pick same-rail vertical tier=2 filament target on left rail`,
+        ).toBeGreaterThan(455);
+        expect(
+          sameRailCtrl.pendingAimHitY,
+          `[R88-3] ${tid} #34+#47 projected first hit must shift vertically down left rail (y >= 470)`,
+        ).toBeGreaterThanOrEqual(470);
+        const sameRailFilDist = Math.hypot(
+          sameRailCtrl.pendingAimHitX - 187,
+          sameRailCtrl.pendingAimHitY - 420,
+        );
+        expect(
+          sameRailFilDist,
+          `[R88-3] ${tid} #34+#47 must produce a valid tier=2 same-rail filament distance in [34, 160]`,
+        ).toBeGreaterThanOrEqual(34);
+        expect(sameRailFilDist).toBeLessThanOrEqual(160);
+      }
+    });
+
+    it('[R88-5] wires #40 70deg shatter-breach cone SSOT constants and scales priority by rear cone victims & near-shield-break progress across all 6 turrets', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const defaultBot = createBotPolicyRuntime();
+
+      // (a) SSOT parity & sanitization for #40 shatter-breach-charge constants
+      const shatterEff = BATCH4A1_CARD_BY_ID['ballistics-shatter-breach-charge']?.ruleHook.effects.find(
+        (e) => e.kind === 'shatter_breach_charge',
+      );
+      expect(shatterEff?.kind).toBe('shatter_breach_charge');
+      if (shatterEff?.kind === 'shatter_breach_charge') {
+        expect(liveConsts.shatterBreachConeLengthPx).toBeCloseTo(
+          shatterEff.coneLengthRoadUnits * ROAD_TO_WORLD_SCALE,
+          6,
+        );
+        expect(liveConsts.shatterBreachConeHalfAngleDeg).toBeCloseTo(shatterEff.coneHalfAngleDeg, 6);
+      }
+      expect(defaultBot.CARD_CONSTANTS.shatterBreachConeLengthPx).toBe(157.5);
+      expect(defaultBot.CARD_CONSTANTS.shatterBreachConeHalfAngleDeg).toBe(35);
+      for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -10] as const) {
+        const sanitized = createBotPolicyRuntime({
+          shatterBreachConeLengthPx: badVal,
+          shatterBreachConeHalfAngleDeg: badVal,
+        });
+        expect(sanitized.CARD_CONSTANTS.shatterBreachConeLengthPx).toBe(157.5);
+        expect(sanitized.CARD_CONSTANTS.shatterBreachConeHalfAngleDeg).toBe(35);
+      }
+
+      // (b) Isolated shielded target (0 rear victims) must NOT hijack aim over a closer unshielded target
+      const closerUnshielded = makeAsher({
+        id: 6261,
+        kind: 'ash-dragger',
+        simX: 160,
+        simY: 580,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+      });
+      const isolatedShielded = makeAsher({
+        id: 6262,
+        kind: 'ash-dragger',
+        simX: 380,
+        simY: 560,
+        hp: 60,
+        maxHp: 60,
+        shield: 40,
+      });
+      for (const tid of ALL_SIX_TURRETS) {
+        expect(
+          bot.decideAim(
+            'tactical',
+            tid,
+            [closerUnshielded, isolatedShielded],
+            ['ballistics-shatter-breach-charge'],
+          ).aimX,
+          `[R88-5] ${tid} isolated shielded target (0 cone victims) must NOT beat closer unshielded target`,
+        ).toBeLessThan(220);
+      }
+
+      // (c) Shielded target with 3 victims inside 70deg / 157.5px rear cone decisively beats closer isolated shielded target
+      const closerIsolatedShielded = makeAsher({
+        id: 6263,
+        kind: 'ash-dragger',
+        simX: 175,
+        simY: 570,
+        hp: 100,
+        maxHp: 100,
+        shield: 60,
+      });
+      const backedShielded = makeAsher({
+        id: 6264,
+        kind: 'ash-dragger',
+        simX: 365,
+        simY: 550,
+        hp: 100,
+        maxHp: 100,
+        shield: 60,
+      });
+      const coneAxisRad = Math.atan2(backedShielded.simY - TURRET_Y, backedShielded.simX - TURRET_X);
+      const placeInCone = (id: number, offsetDeg: number, distPx: number): TelemetryAsherSnapshot => {
+        const a = coneAxisRad + (offsetDeg * Math.PI) / 180;
+        return makeAsher({
+          id,
+          kind: 'ash-dragger',
+          simX: backedShielded.simX + Math.cos(a) * distPx,
+          simY: backedShielded.simY + Math.sin(a) * distPx,
+          hp: 100,
+          maxHp: 100,
+          radius: 14,
+        });
+      };
+      const coneVictims = [
+        placeInCone(6265, -34, 155),
+        placeInCone(6266, 34, 155),
+        placeInCone(6267, -20, 155),
+      ];
+      const clusterField = [closerIsolatedShielded, backedShielded, ...coneVictims];
+      const shortConeBot = createBotPolicyRuntime({ ...liveConsts, shatterBreachConeLengthPx: 100 });
+      const narrowConeBot = createBotPolicyRuntime({ ...liveConsts, shatterBreachConeHalfAngleDeg: 10 });
+      for (const tid of ALL_SIX_TURRETS) {
+        const aimWith40 = bot.decideAim('tactical', tid, clusterField, ['ballistics-shatter-breach-charge']);
+        expect(
+          aimWith40.aimX,
+          `[R88-5] ${tid} +#40 must prioritize shielded target with 3 rear cone victims (x=365) over closer isolated shielded (x=175)`,
+        ).toBeGreaterThan(300);
+        if (tid === 'cinderlob') {
+          expect(
+            aimWith40.aimY,
+            '[R88-5] cinderlob +#40 aims at backedShielded (y~550) rather than back victim pair midpoint',
+          ).toBeGreaterThan(510);
+        } else {
+          // Shrinking cone length (100 < 145) or half-angle (10 < 14) excludes all 3 victims -> reverts to closer isolated left
+          expect(
+            shortConeBot.decideAim('tactical', tid, clusterField, ['ballistics-shatter-breach-charge']).aimX,
+            `[R88-5] ${tid} short shatterBreachConeLengthPx=100 excludes 145px victims -> reverts to closer x=175`,
+          ).toBeLessThan(220);
+          expect(
+            narrowConeBot.decideAim('tactical', tid, clusterField, ['ballistics-shatter-breach-charge']).aimX,
+            `[R88-5] ${tid} narrow shatterBreachConeHalfAngleDeg=10 excludes >=14deg victims -> reverts to closer x=175`,
+          ).toBeLessThan(220);
+        }
+      }
+
+      // (d) Out-of-cone enemies (> 157.5px distance or > 35deg half-angle) must NOT grant #40 bonus
+      const isoAxisRad = Math.atan2(isolatedShielded.simY - TURRET_Y, isolatedShielded.simX - TURRET_X);
+      const placeAroundIso = (id: number, offsetDeg: number, distPx: number): TelemetryAsherSnapshot => {
+        const a = isoAxisRad + (offsetDeg * Math.PI) / 180;
+        return makeAsher({
+          id,
+          kind: 'ash-dragger',
+          simX: isolatedShielded.simX + Math.cos(a) * distPx,
+          simY: isolatedShielded.simY + Math.sin(a) * distPx,
+          hp: 60,
+          maxHp: 60,
+          radius: 14,
+        });
+      };
+      const outOfConeEnemies = [
+        placeAroundIso(6268, 25, 185), // too far (> 157.5px) & off piercing ray
+        placeAroundIso(6269, 65, 130), // outside 35deg half-angle & outside mawbore 14deg cone
+        placeAroundIso(6270, -65, 130), // outside 35deg half-angle & outside mawbore 14deg cone
+      ];
+      for (const tid of ALL_SIX_TURRETS) {
+        if (tid === 'cinderlob') continue;
+        expect(
+          bot.decideAim(
+            'tactical',
+            tid,
+            [closerUnshielded, isolatedShielded, ...outOfConeEnemies],
+            ['ballistics-shatter-breach-charge'],
+          ).aimX,
+          `[R88-5] ${tid} out-of-cone enemies must NOT grant #40 priority to x=380`,
+        ).toBeLessThan(220);
+      }
+
+      // (e) Near-shield-break progress scaling: low remaining shield (8) beats full shield (120) with identical cone victims
+      const fullShieldLeft = makeAsher({
+        id: 6271,
+        kind: 'ash-dragger',
+        simX: 175,
+        simY: 560,
+        hp: 120,
+        maxHp: 120,
+        shield: 120,
+      });
+      const nearBreakRight = makeAsher({
+        id: 6272,
+        kind: 'ash-dragger',
+        simX: 365,
+        simY: 550,
+        hp: 120,
+        maxHp: 120,
+        shield: 8,
+      });
+      const leftAxisRad = Math.atan2(fullShieldLeft.simY - TURRET_Y, fullShieldLeft.simX - TURRET_X);
+      const rightAxisRad = Math.atan2(nearBreakRight.simY - TURRET_Y, nearBreakRight.simX - TURRET_X);
+      const leftVictims = [
+        makeAsher({
+          id: 6273,
+          kind: 'ash-dragger',
+          simX: fullShieldLeft.simX + Math.cos(leftAxisRad - (28 * Math.PI) / 180) * 145,
+          simY: fullShieldLeft.simY + Math.sin(leftAxisRad - (28 * Math.PI) / 180) * 145,
+          hp: 100,
+          maxHp: 100,
+          radius: 14,
+        }),
+        makeAsher({
+          id: 6274,
+          kind: 'ash-dragger',
+          simX: fullShieldLeft.simX + Math.cos(leftAxisRad + (28 * Math.PI) / 180) * 145,
+          simY: fullShieldLeft.simY + Math.sin(leftAxisRad + (28 * Math.PI) / 180) * 145,
+          hp: 100,
+          maxHp: 100,
+          radius: 14,
+        }),
+      ];
+      const rightVictims = [
+        makeAsher({
+          id: 6275,
+          kind: 'ash-dragger',
+          simX: nearBreakRight.simX + Math.cos(rightAxisRad - (28 * Math.PI) / 180) * 145,
+          simY: nearBreakRight.simY + Math.sin(rightAxisRad - (28 * Math.PI) / 180) * 145,
+          hp: 100,
+          maxHp: 100,
+          radius: 14,
+        }),
+        makeAsher({
+          id: 6276,
+          kind: 'ash-dragger',
+          simX: nearBreakRight.simX + Math.cos(rightAxisRad + (28 * Math.PI) / 180) * 145,
+          simY: nearBreakRight.simY + Math.sin(rightAxisRad + (28 * Math.PI) / 180) * 145,
+          hp: 100,
+          maxHp: 100,
+          radius: 14,
+        }),
+      ];
+      for (const tid of ALL_SIX_TURRETS) {
+        expect(
+          bot.decideAim(
+            'tactical',
+            tid,
+            [fullShieldLeft, ...leftVictims, nearBreakRight, ...rightVictims],
+            ['ballistics-shatter-breach-charge'],
+          ).aimX,
+          `[R88-5] ${tid} near-broken shield (8) must outscore closer full shield (120) with equal 2 cone victims`,
+        ).toBeGreaterThan(300);
+      }
+    });
+
+    it('[tsx-__name] defines local __name shim before embedded functions in buildBrowserHarnessScript (blank VM zero ReferenceError) and preserves 87-key blank-VM parity', () => {
+      const liveConsts = readLiveBotCardConstants();
+      expect(Object.keys(liveConsts)).toHaveLength(87);
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory();
+      expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
+
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 5,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: buildPlaytestMetaStoragePayload('ashrain'),
+      });
+      const shimPos = harnessScript.indexOf('const __name = function __name(target, value)');
+      const timerPos = harnessScript.indexOf('const timerResolutionMs =');
+      const policyPos = harnessScript.indexOf('const botPolicy =');
+      expect(shimPos, 'harness script must define local __name shim').toBeGreaterThan(-1);
+      expect(shimPos, '__name shim must precede measureTimerResolutionMs invocation').toBeLessThan(
+        timerPos,
+      );
+      expect(shimPos, '__name shim must precede createBotPolicyRuntime invocation').toBeLessThan(policyPos);
+
+      // Simulate esbuild keepNames: true (`npx tsx`) injecting __name(...) calls inside both embedded functions
+      // and execute the full harness bootstrap inside a blank vm context with NO global __name!
+      const tsxSimulatedScript = harnessScript
+        .replace(
+          'const timerResolutionMs = (',
+          'const timerResolutionMs = (__name(function _tsxProbe(){}, "tsxProbe"), ',
+        )
+        .replace(
+          'const botPolicy = (',
+          'const botPolicy = (__name(function _tsxBotProbe(){}, "tsxBotProbe"), ',
+        );
+      let fakeNow = 1000;
+      const fakeWindow: Record<string, unknown> = {
+        location: { protocol: 'about:' },
+        crossOriginIsolated: false,
+        performance: {
+          now: () => {
+            fakeNow += 0.1;
+            return fakeNow;
+          },
+        },
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => undefined,
+        addEventListener: () => undefined,
+        dispatchEvent: () => true,
+      };
+      const blankSandbox: Record<string, unknown> = {
+        window: fakeWindow,
+        document: {
+          querySelector: () => null,
+          addEventListener: () => undefined,
+        },
+        HTMLCanvasElement: { prototype: {} },
+        Date,
+        Math,
+        Object,
+        Array,
+        Number,
+        String,
+        Boolean,
+        Set,
+        Map,
+        WeakMap,
+        JSON,
+        Error,
+        setTimeout: () => 1,
+        clearTimeout: () => undefined,
+      };
+      expect(
+        () => new Script(tsxSimulatedScript).runInContext(createContext(blankSandbox)),
+        '[tsx-__name] harness bootstrap with esbuild __name(...) calls must not throw ReferenceError in blank VM',
+      ).not.toThrow();
+      expect(fakeWindow.__ashtidePlaytestInstalled).toBe(true);
+      expect(typeof blankSandbox.__name).toBe('undefined');
+      expect(typeof fakeWindow.__name).toBe('undefined');
+      expect(harnessScript).toContain('botController.railCorridorCommittedSide = 0;');
     });
   });
 });
