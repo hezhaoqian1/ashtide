@@ -174,6 +174,8 @@ import {
   fillClippedConvexPolyCanvas2D,
   fillClippedQuadCanvas2D,
   fillClippedStyledQuadCanvas2D,
+  fillClippedStyledTriangleCanvas2D,
+  fillClippedStyledTriangleWebGL,
   fillClippedTriangleCanvas2D,
   fillStyledClippedRectFast,
   fillStyledStarPolyFast,
@@ -23464,7 +23466,8 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
       };
       const shieldedSnap = { kind: 'cinder-brood', shield: 55, maxShield: 55 };
 
-      // 1. Source contract: drawBarricadeStripFast explicitly handles CINDER_BROOD_PROW_POS_5 in BOTH WebGL & Canvas2D fast-paths
+      // 1. Source contract: drawBarricadeStripFast explicitly handles CINDER_BROOD_PROW_POS_5 for BOTH WebGL & Canvas2D
+      //    (shared hoisted check before isFastTriangleGraphics(g) after Commit 35CD, or duplicated per branch)
       const visualsSrc = readFileSync(resolve(process.cwd(), 'src/render/ashlingVisuals.ts'), 'utf8');
       const stripStart = visualsSrc.indexOf('function drawBarricadeStripFast(');
       const stripEnd = visualsSrc.indexOf('function drawRingFast(', stripStart);
@@ -23472,7 +23475,14 @@ describe('29. Commit 23: #11 Cinder-Brood Visual Parity R2 (P1-1/P1-2/P2-1/P2-2)
       expect(stripEnd).toBeGreaterThan(stripStart);
       const stripBody = visualsSrc.slice(stripStart, stripEnd);
       const broodFastMatches = stripBody.match(/posTable === CINDER_BROOD_PROW_POS_5/g) ?? [];
-      expect(broodFastMatches.length).toBeGreaterThanOrEqual(2);
+      const firstBroodIdx = stripBody.indexOf('posTable === CINDER_BROOD_PROW_POS_5');
+      const branchIdx = stripBody.indexOf('isFastTriangleGraphics(g)');
+      expect(firstBroodIdx).toBeGreaterThan(0);
+      expect(branchIdx).toBeGreaterThan(0);
+      expect(
+        broodFastMatches.length >= 2 || firstBroodIdx < branchIdx,
+        'CINDER_BROOD_PROW_POS_5 AABB cull must cover both WebGL and Canvas2D branches',
+      ).toBe(true);
 
       // 2. Mid-road WebGL fast-path: exact 16 prow shield triangles (8 backing + 8 bevel), total 28 tris
       const midGfx = new RecordingWebGLGraphics();
@@ -101886,6 +101896,772 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       } finally {
         s.events.emit('shutdown');
       }
+    });
+  });
+
+  describe('132. Commit 35CD — AshlingVisuals Zero-Drift Slim Refactor & P3 fillClippedStyledTriangleWebGL Fan Fast-Batch', () => {
+    it('132.1 [P3 · 94fe94b8 #5]: fillClippedStyledTriangleWebGL routes clipped polygon fans (count 3..7) through tryFillConvexPolyFanFastBatch with 0 fillTriangle fallbacks, bit-exact float32 vertex/winding parity, and lazy fillStyle gating', () => {
+      const makeFastBatchHarness132 = () => {
+        let fallbackCalls = 0;
+        let fillStyleCalls = 0;
+        let activeFallbackGate = true;
+        const vertexCapacity = 2048;
+        const buf = new ArrayBuffer(vertexCapacity * 7 * 4);
+        const pipeline = {
+          vertexCapacity,
+          vertexViewF32: new Float32Array(buf),
+          vertexViewU32: new Uint32Array(buf),
+          currentShader: {
+            vertexComponentCount: 7,
+            vertexSize: 28,
+            attributes: [
+              { name: 'inPosition', size: 2, type: 5126, normalized: false, offset: 0 },
+              { name: 'inTexCoord', size: 2, type: 5126, normalized: false, offset: 8 },
+              { name: 'inTexId', size: 1, type: 5126, normalized: false, offset: 16 },
+              { name: 'inTintEffect', size: 1, type: 5126, normalized: false, offset: 20 },
+              { name: 'inTint', size: 4, type: 5121, normalized: true, offset: 24 },
+            ],
+          },
+          topology: 4,
+          vertexCount: 0,
+          currentBatch: null as { start: number; count: number } | null,
+          currentUnit: 0,
+          onBatch() {},
+          shouldFlush(amount = 0) {
+            return this.vertexCount + amount > this.vertexCapacity;
+          },
+          flush() {
+            this.vertexCount = 0;
+            this.currentBatch = null;
+            this.currentUnit = 0;
+            return this;
+          },
+          setTexture2D() {
+            this.currentBatch = { start: this.vertexCount, count: 0 };
+            this.currentUnit = 0;
+            return 0;
+          },
+        };
+        const webglRenderer = {
+          pipelines: {
+            set: () => pipeline,
+            preBatch: () => {},
+            postBatch: () => {},
+          },
+        };
+        const camera = {
+          alpha: 1,
+          scrollX: 0,
+          scrollY: 0,
+          matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+          addToRenderList: () => {},
+        };
+        const fastGfx = {
+          commandBuffer: [6, 1, 0, 0, 7, 0, 0] as Array<number | boolean>,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scrollFactorX: 1,
+          scrollFactorY: 1,
+          alpha: 1,
+          pipeline,
+          hasPostPipeline: false,
+          defaultFillColor: -1,
+          defaultFillAlpha: 1,
+          defaultStrokeWidth: 1,
+          defaultStrokeColor: -1,
+          defaultStrokeAlpha: 1,
+          _lineWidth: 1,
+          clear() {
+            this.commandBuffer.length = 0;
+            return this;
+          },
+          fillStyle(color: number, alpha = 1) {
+            fillStyleCalls += 1;
+            this.commandBuffer.push(7, color, alpha);
+            return this;
+          },
+          lineStyle(lineWidth: number, color: number, alpha = 1) {
+            this.commandBuffer.push(6, lineWidth, color, alpha);
+            this._lineWidth = lineWidth;
+            return this;
+          },
+          fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+            this.commandBuffer.push(10, x0, y0, x1, y1, x2, y2);
+            return this;
+          },
+          fillRect(x: number, y: number, w: number, h: number) {
+            this.commandBuffer.push(3, x, y, w, h);
+            return this;
+          },
+          beginPath() {
+            this.commandBuffer.push(1);
+            return this;
+          },
+          moveTo(x: number, y: number) {
+            this.commandBuffer.push(5, x, y);
+            return this;
+          },
+          lineTo(x: number, y: number) {
+            this.commandBuffer.push(4, x, y);
+            return this;
+          },
+          closePath() {
+            this.commandBuffer.push(2);
+            return this;
+          },
+          fillPath() {
+            this.commandBuffer.push(8);
+            return this;
+          },
+          strokePath() {
+            this.commandBuffer.push(9);
+            return this;
+          },
+          renderWebGL(_r?: unknown, _s?: unknown, _c?: unknown) {},
+          renderCanvas() {},
+          preDestroy() {
+            this.commandBuffer = [];
+          },
+        };
+        expect(
+          installFastWebGLGraphicsBatch(
+            fastGfx as unknown as Parameters<typeof installFastWebGLGraphicsBatch>[0],
+          ),
+        ).toBe(true);
+        const installedFillStyle = fastGfx.fillStyle;
+        fastGfx.fillStyle = function (color: number, alpha = 1) {
+          fillStyleCalls += 1;
+          return installedFillStyle.call(this, color, alpha);
+        };
+        const installedFillTri = fastGfx.fillTriangle;
+        Object.defineProperty(fastGfx, 'fillTriangle', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            if (activeFallbackGate) {
+              const errStack = new Error().stack ?? '';
+              if (
+                !errStack.includes('isFastTriangleGraphics') &&
+                !errStack.includes('resolveDirectFastBatchState')
+              ) {
+                fallbackCalls += 1;
+              }
+            }
+            return installedFillTri;
+          },
+          set(next: typeof installedFillTri) {
+            Object.defineProperty(fastGfx, 'fillTriangle', {
+              configurable: true,
+              enumerable: true,
+              writable: true,
+              value: next,
+            });
+          },
+        });
+        return {
+          gfx: fastGfx as unknown as AshlingVisualGraphicsLike & {
+            fillTriangle(
+              x0: number,
+              y0: number,
+              x1: number,
+              y1: number,
+              x2: number,
+              y2: number,
+            ): unknown;
+          },
+          raw: fastGfx,
+          reset() {
+            activeFallbackGate = false;
+            fastGfx.clear();
+            pipeline.flush();
+            fallbackCalls = 0;
+            fillStyleCalls = 0;
+            activeFallbackGate = true;
+          },
+          getFallbacks() {
+            return fallbackCalls;
+          },
+          getFillStyles() {
+            return fillStyleCalls;
+          },
+          captureBatchedVerts(): number[] {
+            pipeline.flush();
+            fastGfx.renderWebGL(webglRenderer, fastGfx, camera);
+            const out: number[] = [];
+            for (let v = 0; v < pipeline.vertexCount; v += 1) {
+              const off = v * 7;
+              out.push(pipeline.vertexViewF32[off]!, pipeline.vertexViewF32[off + 1]!);
+            }
+            return out;
+          },
+        };
+      };
+
+      const makeRefTriRecorder132 = () => {
+        const verts: number[] = [];
+        let fillStyles = 0;
+        return {
+          clear() {
+            verts.length = 0;
+            fillStyles = 0;
+          },
+          getFillStyles() {
+            return fillStyles;
+          },
+          getVertsF32() {
+            return verts.map((n) => Math.fround(n));
+          },
+          fillStyle() {
+            fillStyles += 1;
+            return this;
+          },
+          lineStyle() {
+            return this;
+          },
+          fillRect() {
+            return this;
+          },
+          fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+            verts.push(x0, y0, x1, y1, x2, y2);
+            return this;
+          },
+          beginPath() {
+            return this;
+          },
+          moveTo() {
+            return this;
+          },
+          lineTo() {
+            return this;
+          },
+          closePath() {
+            return this;
+          },
+          fillPath() {
+            return this;
+          },
+          strokePath() {
+            return this;
+          },
+        };
+      };
+
+      const spy = makeFastBatchHarness132();
+      const ref = makeRefTriRecorder132();
+
+      // Clip box [100, 200] x [100, 200]: triangles clipping to 3-, 4-, 5-, 6-, and 7-vertex polygons (1..5 fan tris)
+      const clippedCases: ReadonlyArray<{
+        readonly label: string;
+        readonly tri: readonly [number, number, number, number, number, number];
+        readonly expectedTris: number;
+      }> = [
+        { label: 'count=3 clipped tri (1 tri)', tri: [80, 120, 150, 120, 80, 190], expectedTris: 1 },
+        { label: 'count=4 clipped quad (2 tris)', tri: [80, 120, 160, 110, 160, 190], expectedTris: 2 },
+        { label: 'count=5 clipped pentagon (3 tris)', tri: [150, 80, 220, 160, 120, 180], expectedTris: 3 },
+        { label: 'count=6 clipped hexagon (4 tris)', tri: [150, 80, 230, 170, 80, 170], expectedTris: 4 },
+        { label: 'count=7 clipped heptagon (5 tris)', tri: [150, 80, 230, 170, 70, 210], expectedTris: 5 },
+      ];
+
+      for (const tc of clippedCases) {
+        const [x0, y0, x1, y1, x2, y2] = tc.tri;
+        for (const alreadyStyled of [false, true]) {
+          spy.reset();
+          ref.clear();
+          if (alreadyStyled) {
+            spy.gfx.fillStyle(0xfba83c, 0.9);
+            ref.fillStyle();
+          }
+          const spyBeforeStyle = spy.getFillStyles();
+          const drewSpy = fillClippedStyledTriangleWebGL(
+            spy.gfx,
+            x0,
+            y0,
+            x1,
+            y1,
+            x2,
+            y2,
+            100,
+            200,
+            100,
+            200,
+            0xfba83c,
+            0.9,
+            alreadyStyled,
+          );
+          const drewRef = fillClippedStyledTriangleWebGL(
+            ref,
+            x0,
+            y0,
+            x1,
+            y1,
+            x2,
+            y2,
+            100,
+            200,
+            100,
+            200,
+            0xfba83c,
+            0.9,
+            alreadyStyled,
+          );
+          expect(drewSpy, `${tc.label} (styled=${alreadyStyled}): drewSpy`).toBe(true);
+          expect(drewRef, `${tc.label} (styled=${alreadyStyled}): drewRef`).toBe(true);
+          expect(
+            spy.getFillStyles() - spyBeforeStyle,
+            `${tc.label} (styled=${alreadyStyled}): fillStyle delta`,
+          ).toBe(alreadyStyled ? 0 : 1);
+          expect(
+            spy.getFallbacks(),
+            `${tc.label} (styled=${alreadyStyled}): 0 fillTriangle fallbacks via tryFillConvexPolyFanFastBatch`,
+          ).toBe(0);
+          const stats = getFastWebGLGraphicsBatchStats(spy.raw)!;
+          expect(stats.triCount, `${tc.label}: exact ${tc.expectedTris} batched tris`).toBe(
+            tc.expectedTris,
+          );
+          expect(
+            stats.hasFastSeg && !stats.hasLegacySeg && stats.legacyCmdCount === 0,
+            `${tc.label}: pure fast batch`,
+          ).toBe(true);
+          const actualVerts = spy.captureBatchedVerts();
+          const refVerts = ref.getVertsF32();
+          expect(actualVerts.length, `${tc.label}: exact vertex count`).toBe(refVerts.length);
+          for (let i = 0; i < refVerts.length; i += 1) {
+            expect(actualVerts[i], `${tc.label}: float32 coord[${i}]`).toBe(refVerts[i]);
+          }
+          for (let i = 0; i < actualVerts.length; i += 2) {
+            expect(actualVerts[i], `${tc.label}: x in [100,200]`).toBeGreaterThanOrEqual(100 - 1e-4);
+            expect(actualVerts[i], `${tc.label}: x in [100,200]`).toBeLessThanOrEqual(200 + 1e-4);
+            expect(actualVerts[i + 1], `${tc.label}: y in [100,200]`).toBeGreaterThanOrEqual(100 - 1e-4);
+            expect(actualVerts[i + 1], `${tc.label}: y in [100,200]`).toBeLessThanOrEqual(200 + 1e-4);
+          }
+        }
+      }
+
+      // Corner-miss triangle whose AABB overlaps [100,200]^2 but geometry misses completely: 0 fillStyle, 0 tris, returns false
+      spy.reset();
+      expect(
+        fillClippedStyledTriangleWebGL(spy.gfx, 70, 70, 120, 70, 70, 120, 100, 200, 100, 200, 0xfba83c, 0.9, false),
+      ).toBe(false);
+      expect(spy.getFillStyles(), 'corner-miss emits 0 orphan fillStyle').toBe(0);
+      expect(spy.getFallbacks(), 'corner-miss emits 0 fallbacks').toBe(0);
+      expect(getFastWebGLGraphicsBatchStats(spy.raw)!.triCount, 'corner-miss emits 0 tris').toBe(0);
+    });
+
+    it('132.2 [Commit 35CD · Zero-Regression Matrix]: drawRingFast, drawOpenArcFast (flare-skitter pounce), fillStarPolyFast, fillClippedTriangleCanvas2D, fillClippedQuadCanvas2D, and drawAshlingEliteAffixSigil("scorch-wake") maintain 0 regression, 0 orphan fillStyle, 0 strokePath, and Canvas2D prow-path preservation across unclipped / interior / 4-edge straddling / OOB', () => {
+      const makeStrictWgl132 = () => {
+        let fillStyleCalls = 0;
+        let fillStylePending = false;
+        let orphanFillStyles = 0;
+        let strokePathCalls = 0;
+        const tris: number[] = [];
+        return {
+          get fillStyleCalls() {
+            return fillStyleCalls;
+          },
+          get orphanFillStyles() {
+            return orphanFillStyles + (fillStylePending ? 1 : 0);
+          },
+          get strokePathCalls() {
+            return strokePathCalls;
+          },
+          get tris() {
+            return tris;
+          },
+          fillStyle() {
+            if (fillStylePending) {
+              orphanFillStyles += 1;
+            }
+            fillStyleCalls += 1;
+            fillStylePending = true;
+            return this;
+          },
+          lineStyle() {
+            return this;
+          },
+          fillRect(x: number, y: number, w: number, h: number) {
+            fillStylePending = false;
+            tris.push(x, y, x + w, y, x + w, y + h);
+            return this;
+          },
+          fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+            fillStylePending = false;
+            tris.push(x0, y0, x1, y1, x2, y2);
+            return this;
+          },
+          beginPath() {
+            return this;
+          },
+          moveTo() {
+            return this;
+          },
+          lineTo() {
+            return this;
+          },
+          closePath() {
+            return this;
+          },
+          fillPath() {
+            fillStylePending = false;
+            return this;
+          },
+          strokePath() {
+            strokePathCalls += 1;
+            return this;
+          },
+        };
+      };
+
+      const makeStrictC2d132 = () => {
+        let fillStyleCalls = 0;
+        let fillStylePending = false;
+        let orphanFillStyles = 0;
+        let strokePathCalls = 0;
+        let fillPathCalls = 0;
+        const polys: number[][] = [];
+        let curPoly: number[] = [];
+        const g: AshlingVisualGraphicsLike & {
+          readonly fillStyleCalls: number;
+          readonly orphanFillStyles: number;
+          readonly strokePathCalls: number;
+          readonly fillPathCalls: number;
+          readonly polys: number[][];
+        } = {
+          get fillStyleCalls() {
+            return fillStyleCalls;
+          },
+          get orphanFillStyles() {
+            return orphanFillStyles + (fillStylePending ? 1 : 0);
+          },
+          get strokePathCalls() {
+            return strokePathCalls;
+          },
+          get fillPathCalls() {
+            return fillPathCalls;
+          },
+          get polys() {
+            return polys;
+          },
+          fillStyle() {
+            if (fillStylePending) {
+              orphanFillStyles += 1;
+            }
+            fillStyleCalls += 1;
+            fillStylePending = true;
+            return this;
+          },
+          lineStyle() {
+            return this;
+          },
+          fillRect(x: number, y: number, w: number, h: number) {
+            fillStylePending = false;
+            polys.push([x, y, x + w, y, x + w, y + h, x, y + h]);
+            return this;
+          },
+          beginPath() {
+            curPoly = [];
+            return this;
+          },
+          moveTo(x: number, y: number) {
+            curPoly.push(x, y);
+            return this;
+          },
+          lineTo(x: number, y: number) {
+            curPoly.push(x, y);
+            return this;
+          },
+          closePath() {
+            return this;
+          },
+          fillPath() {
+            fillStylePending = false;
+            fillPathCalls += 1;
+            polys.push(curPoly);
+            curPoly = [];
+            return this;
+          },
+          strokePath() {
+            strokePathCalls += 1;
+            curPoly = [];
+            return this;
+          },
+        };
+        return g;
+      };
+
+      const assertAllVertsInClip = (
+        coords: readonly number[],
+        clip: { minX: number; maxX: number; minY: number; maxY: number },
+        label: string,
+      ) => {
+        for (let i = 0; i < coords.length; i += 2) {
+          expect(coords[i], `${label}: x>=minX`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(coords[i], `${label}: x<=maxX`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+          expect(coords[i + 1], `${label}: y>=minY`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(coords[i + 1], `${label}: y<=maxY`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      };
+
+      const hwClip = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      const unit8 = new Float32Array(16);
+      for (let i = 0; i < 8; i += 1) {
+        const a = (Math.PI * 2 * i) / 8;
+        unit8[i * 2] = Math.cos(a);
+        unit8[i * 2 + 1] = Math.sin(a);
+      }
+
+      // 1. drawRingFast: unclipped, interior, 4-edge straddling, OOB on WebGL & Canvas2D
+      const ringSites: ReadonlyArray<readonly [string, number, number, typeof hwClip | undefined, boolean]> = [
+        ['unclipped', 270, 360, undefined, true],
+        ['interior', 270, 360, hwClip, true],
+        ['left edge', ROAD_LEFT + 3, 360, hwClip, true],
+        ['right edge', ROAD_RIGHT - 3, 360, hwClip, true],
+        ['top edge', 270, TOP_ENGAGE_Y + 3, hwClip, true],
+        ['bottom edge', 270, DEFENSE_LINE_Y - 3, hwClip, true],
+        ['OOB', ROAD_LEFT - 80, 360, hwClip, false],
+      ];
+      for (const [label, cx, cy, clip, expectDraw] of ringSites) {
+        const wgl = makeStrictWgl132();
+        const c2d = makeStrictC2d132();
+        expect(drawRingFast(wgl, cx, cy, 18, unit8, 2.4, 0x38bdf8, 0.9, clip), `drawRingFast WGL ${label}`).toBe(expectDraw);
+        expect(drawRingFast(c2d, cx, cy, 18, unit8, 2.4, 0x38bdf8, 0.9, clip), `drawRingFast C2D ${label}`).toBe(expectDraw);
+        expect(wgl.orphanFillStyles, `drawRingFast WGL ${label}: 0 orphan fillStyle`).toBe(0);
+        expect(c2d.orphanFillStyles, `drawRingFast C2D ${label}: 0 orphan fillStyle`).toBe(0);
+        expect(wgl.strokePathCalls, `drawRingFast WGL ${label}: 0 strokePath`).toBe(0);
+        expect(c2d.strokePathCalls, `drawRingFast C2D ${label}: 0 strokePath`).toBe(0);
+        if (expectDraw && clip) {
+          assertAllVertsInClip(wgl.tris, clip, `drawRingFast WGL ${label}`);
+          for (const poly of c2d.polys) {
+            assertAllVertsInClip(poly, clip, `drawRingFast C2D ${label}`);
+          }
+        }
+        if (!expectDraw) {
+          expect(wgl.fillStyleCalls).toBe(0);
+          expect(c2d.fillStyleCalls).toBe(0);
+        }
+      }
+
+      // 2. drawOpenArcFast via drawFlareSkitterDetailOverlay(nearDetonation=true): unclipped, interior, 4-edge straddling, OOB
+      for (const [label, cx, cy, clip] of [
+        ['unclipped', 270, 620, undefined],
+        ['interior', 270, 620, hwClip],
+        ['left edge', ROAD_LEFT + 6, 620, hwClip],
+        ['right edge', ROAD_RIGHT - 6, 620, hwClip],
+        ['top edge', 270, TOP_ENGAGE_Y + 6, hwClip],
+        ['bottom edge', 270, DEFENSE_LINE_Y - 6, hwClip],
+      ] as const) {
+        const wgl = makeStrictWgl132();
+        const c2d = makeStrictC2d132();
+        drawFlareSkitterDetailOverlay(wgl, cx, cy, 13, true, 1, 200, clip, false, true, false, false);
+        drawFlareSkitterDetailOverlay(c2d, cx, cy, 13, true, 1, 200, clip, false, true, false, false);
+        expect(wgl.tris.length, `flare-skitter pounce WGL ${label}: draws`).toBeGreaterThan(0);
+        expect(c2d.polys.length, `flare-skitter pounce C2D ${label}: draws`).toBeGreaterThan(0);
+        expect(wgl.orphanFillStyles, `flare-skitter pounce WGL ${label}: 0 orphan fillStyle`).toBe(0);
+        expect(c2d.orphanFillStyles, `flare-skitter pounce C2D ${label}: 0 orphan fillStyle`).toBe(0);
+        expect(wgl.strokePathCalls, `flare-skitter pounce WGL ${label}: 0 strokePath`).toBe(0);
+        expect(c2d.strokePathCalls, `flare-skitter pounce C2D ${label}: 0 strokePath`).toBe(0);
+        if (clip) {
+          assertAllVertsInClip(wgl.tris, clip, `flare-skitter pounce WGL ${label}`);
+          for (const poly of c2d.polys) {
+            assertAllVertsInClip(poly, clip, `flare-skitter pounce C2D ${label}`);
+          }
+        }
+      }
+
+      // 3. fillStarPolyFast (11-vert scorch-hexer star poly): 0 fillStyle, 0 strokePath, exact parity with fillStyledStarPolyFast(..., alreadyStyled=true)
+      const starBuf = new Float64Array(22);
+      for (const [label, cx, cy, clip] of [
+        ['unclipped', 270, 360, undefined],
+        ['interior', 270, 360, hwClip],
+        ['left edge', ROAD_LEFT + 4, 360, hwClip],
+        ['right edge', ROAD_RIGHT - 4, 360, hwClip],
+        ['top edge', 270, TOP_ENGAGE_Y + 4, hwClip],
+        ['bottom edge', 270, DEFENSE_LINE_Y - 4, hwClip],
+      ] as const) {
+        const cnt = writeExpansionAshlingHullVerts(
+          { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+          cx,
+          cy,
+          16,
+          0,
+          starBuf,
+        );
+        expect(cnt).toBe(11);
+        const wglA = makeStrictWgl132();
+        const wglB = makeStrictWgl132();
+        const c2dA = makeStrictC2d132();
+        const c2dB = makeStrictC2d132();
+        fillStarPolyFast(wglA, cx, cy, starBuf, cnt, clip);
+        fillStyledStarPolyFast(wglB, cx, cy, starBuf, cnt, 0, 1, clip, true);
+        fillStarPolyFast(c2dA, cx, cy, starBuf, cnt, clip);
+        fillStyledStarPolyFast(c2dB, cx, cy, starBuf, cnt, 0, 1, clip, true);
+        expect(wglA.fillStyleCalls, `fillStarPolyFast WGL ${label}: 0 fillStyle`).toBe(0);
+        expect(c2dA.fillStyleCalls, `fillStarPolyFast C2D ${label}: 0 fillStyle`).toBe(0);
+        expect(wglA.strokePathCalls, `fillStarPolyFast WGL ${label}: 0 strokePath`).toBe(0);
+        expect(c2dA.strokePathCalls, `fillStarPolyFast C2D ${label}: 0 strokePath`).toBe(0);
+        expect(wglA.tris, `fillStarPolyFast WGL ${label}: exact parity`).toEqual(wglB.tris);
+        expect(c2dA.polys, `fillStarPolyFast C2D ${label}: exact parity`).toEqual(c2dB.polys);
+        if (clip) {
+          assertAllVertsInClip(wglA.tris, clip, `fillStarPolyFast WGL ${label}`);
+          for (const poly of c2dA.polys) {
+            assertAllVertsInClip(poly, clip, `fillStarPolyFast C2D ${label}`);
+          }
+        }
+      }
+
+      // 4. fillClippedTriangleCanvas2D & fillClippedQuadCanvas2D: 0 fillStyle, 0 strokePath, exact parity with Styled(..., alreadyStyled=true)
+      const triCases: ReadonlyArray<readonly [string, number, number, number, number, number, number, boolean]> = [
+        ['interior', 120, 120, 180, 120, 150, 180, true],
+        ['left edge', 80, 130, 140, 120, 140, 180, true],
+        ['right edge', 160, 120, 230, 150, 160, 180, true],
+        ['top edge', 150, 70, 190, 140, 110, 140, true],
+        ['bottom edge', 150, 230, 190, 160, 110, 160, true],
+        ['all 4 edges', 150, 80, 230, 170, 70, 210, true],
+        ['corner-miss', 70, 70, 120, 70, 70, 120, false],
+      ];
+      for (const [label, x0, y0, x1, y1, x2, y2, expectDraw] of triCases) {
+        const c2dA = makeStrictC2d132();
+        const c2dB = makeStrictC2d132();
+        const okA = fillClippedTriangleCanvas2D(c2dA, x0, y0, x1, y1, x2, y2, 100, 200, 100, 200);
+        const okB = fillClippedStyledTriangleCanvas2D(
+          c2dB,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          100,
+          200,
+          100,
+          200,
+          0,
+          1,
+          true,
+        );
+        expect(okA, `fillClippedTriangleCanvas2D ${label}`).toBe(expectDraw);
+        expect(okB, `fillClippedStyledTriangleCanvas2D ${label}`).toBe(expectDraw);
+        expect(c2dA.fillStyleCalls, `fillClippedTriangleCanvas2D ${label}: 0 fillStyle`).toBe(0);
+        expect(c2dA.strokePathCalls, `fillClippedTriangleCanvas2D ${label}: 0 strokePath`).toBe(0);
+        expect(c2dA.polys, `fillClippedTriangleCanvas2D ${label}: exact parity`).toEqual(c2dB.polys);
+        for (const poly of c2dA.polys) {
+          assertAllVertsInClip(poly, { minX: 100, maxX: 200, minY: 100, maxY: 200 }, `triC2D ${label}`);
+        }
+      }
+      const quadCases: ReadonlyArray<
+        readonly [string, number, number, number, number, number, number, number, number, boolean]
+      > = [
+        ['interior', 120, 120, 180, 120, 180, 180, 120, 180, true],
+        ['left edge', 80, 120, 140, 120, 140, 180, 80, 180, true],
+        ['right edge', 160, 120, 220, 120, 220, 180, 160, 180, true],
+        ['top edge', 120, 80, 180, 80, 180, 140, 120, 140, true],
+        ['bottom edge', 120, 160, 180, 160, 180, 220, 120, 220, true],
+        ['OOB', 210, 210, 250, 210, 250, 250, 210, 250, false],
+      ];
+      for (const [label, x0, y0, x1, y1, x2, y2, x3, y3, expectDraw] of quadCases) {
+        const c2dA = makeStrictC2d132();
+        const c2dB = makeStrictC2d132();
+        const okA = fillClippedQuadCanvas2D(
+          c2dA,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          x3,
+          y3,
+          100,
+          200,
+          100,
+          200,
+        );
+        const okB = fillClippedStyledQuadCanvas2D(
+          c2dB,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          x3,
+          y3,
+          100,
+          200,
+          100,
+          200,
+          0,
+          1,
+          true,
+        );
+        expect(okA, `fillClippedQuadCanvas2D ${label}`).toBe(expectDraw);
+        expect(okB, `fillClippedStyledQuadCanvas2D ${label}`).toBe(expectDraw);
+        expect(c2dA.fillStyleCalls, `fillClippedQuadCanvas2D ${label}: 0 fillStyle`).toBe(0);
+        expect(c2dA.strokePathCalls, `fillClippedQuadCanvas2D ${label}: 0 strokePath`).toBe(0);
+        expect(c2dA.polys, `fillClippedQuadCanvas2D ${label}: exact parity`).toEqual(c2dB.polys);
+        for (const poly of c2dA.polys) {
+          assertAllVertsInClip(poly, { minX: 100, maxX: 200, minY: 100, maxY: 200 }, `quadC2D ${label}`);
+        }
+      }
+
+      // 5. drawAshlingEliteAffixSigil('scorch-wake') & all affixes: unclipped / interior / 4-edge straddling / OOB on WebGL & Canvas2D
+      for (const [label, cx, cy, clip] of [
+        ['unclipped', 270, 360, undefined],
+        ['interior', 270, 360, hwClip],
+        ['left edge', ROAD_LEFT + 18, 360, hwClip],
+        ['right edge', ROAD_RIGHT - 18, 360, hwClip],
+        ['top edge', 270, TOP_ENGAGE_Y + 12, hwClip],
+        ['bottom edge', 270, DEFENSE_LINE_Y + 12, hwClip],
+      ] as const) {
+        const wgl = makeStrictWgl132();
+        const c2d = makeStrictC2d132();
+        drawAshlingEliteAffixSigil(wgl, cx, cy, 14, 'scorch-wake', true, 1.0, 200, clip, false);
+        drawAshlingEliteAffixSigil(c2d, cx, cy, 14, 'scorch-wake', true, 1.0, 200, clip, false);
+        expect(wgl.tris.length, `scorch-wake WGL ${label}: draws`).toBeGreaterThan(0);
+        expect(c2d.polys.length, `scorch-wake C2D ${label}: draws`).toBeGreaterThan(0);
+        expect(wgl.orphanFillStyles, `scorch-wake WGL ${label}: 0 orphan fillStyle`).toBe(0);
+        expect(c2d.orphanFillStyles, `scorch-wake C2D ${label}: 0 orphan fillStyle`).toBe(0);
+        expect(wgl.fillStyleCalls, `scorch-wake WGL ${label}: <=2 fillStyle`).toBeLessThanOrEqual(2);
+        expect(c2d.fillStyleCalls, `scorch-wake C2D ${label}: <=2 fillStyle`).toBeLessThanOrEqual(2);
+        expect(wgl.strokePathCalls, `scorch-wake WGL ${label}: 0 strokePath`).toBe(0);
+        expect(c2d.strokePathCalls, `scorch-wake C2D ${label}: 0 strokePath`).toBe(0);
+        if (clip) {
+          assertAllVertsInClip(wgl.tris, clip, `scorch-wake WGL ${label}`);
+          for (const poly of c2d.polys) {
+            assertAllVertsInClip(poly, clip, `scorch-wake C2D ${label}`);
+          }
+        }
+      }
+
+      // 6. Red-line Canvas2D path-type contract: drawBarricadeStripFast (unclipped C2D -> strokePath) vs fillStyledProwStripFast (unclipped C2D -> fillPath, 0 strokePath)
+      const c2dBarricade = makeStrictC2d132();
+      drawSlagAegisShieldHitFlash(c2dBarricade, 270, 360, 16, 0.9, undefined);
+      expect(c2dBarricade.strokePathCalls, 'drawBarricadeStripFast unclipped C2D keeps strokePath').toBe(1);
+      expect(c2dBarricade.fillPathCalls, 'drawBarricadeStripFast unclipped C2D does not call fillPath').toBe(0);
+
+      const c2dBroodUnclipped = makeStrictC2d132();
+      drawCinderBroodDetailOverlay(
+        c2dBroodUnclipped,
+        { kind: 'cinder-brood', shield: 55, maxShield: 55 },
+        270,
+        360,
+        16,
+        0,
+        2,
+        true,
+        1,
+        200,
+        undefined,
+      );
+      expect(c2dBroodUnclipped.strokePathCalls, 'fillStyledProwStripFast unclipped C2D keeps 0 strokePath').toBe(0);
+      expect(c2dBroodUnclipped.fillPathCalls, 'fillStyledProwStripFast unclipped C2D uses fillPath').toBeGreaterThan(0);
     });
   });
 });
