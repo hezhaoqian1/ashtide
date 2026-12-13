@@ -538,7 +538,7 @@ function hasBuildNonBurnStatusSource(
 /**
  * Returns whether the turret + currently owned cards provide an active negative-status source
  * satisfying `draftPolicy.requiresStatusSource === true` (native burn turret such as cinderlob
- * or owned 6-family status-source card: #11/#23/#25/#28/#36/#42/#46/#57 or matching effect).
+ * or owned 11-card status-source set: #11/#23/#25/#27/#28/#36/#42/#46/#47/#57/#60 or matching effect).
  */
 export function hasBuildStatusSource(
   turretId: TurretId,
