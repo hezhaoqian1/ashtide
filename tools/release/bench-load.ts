@@ -41,8 +41,14 @@ export const DEFAULT_BENCH_ROUTE: BenchRouteKind = 'root';
 export const DEFAULT_BENCH_THROTTLE: ThrottlePresetName = 'none';
 export const DEFAULT_BENCH_RENDERER: BenchRendererMode = 'auto';
 export const DEFAULT_BENCH_COMPRESSION: BenchCompressionMode = 'gzip';
+export const DEFAULT_BENCH_DEVICE: BenchDevicePresetName = 'desktop';
 export const BENCH_VIEWPORT_WIDTH = 1280;
 export const BENCH_VIEWPORT_HEIGHT = 720;
+export const BENCH_MOBILE_VIEWPORT_WIDTH = 390;
+export const BENCH_MOBILE_VIEWPORT_HEIGHT = 844;
+export const BENCH_MOBILE_DEVICE_SCALE_FACTOR = 3;
+export const BENCH_MOBILE_USER_AGENT =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
 const DEVTOOLS_ENDPOINT_REGEX =
   /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
@@ -175,6 +181,41 @@ export type ThrottlePresetName = 'none' | '4g' | 'fast3g';
 export type BenchRendererMode = 'auto' | 'canvas';
 export type BenchRendererKind = 'webgl' | 'canvas' | 'unknown';
 export type BenchCompressionMode = 'br' | 'gzip' | 'none';
+export type BenchDevicePresetName = 'desktop' | 'mobile';
+
+export interface BenchDevicePreset {
+  readonly name: BenchDevicePresetName;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+  readonly deviceScaleFactor: number;
+  readonly mobile: boolean;
+  readonly userAgent: string | null;
+  readonly platform: string | null;
+}
+
+const DEVICE_PRESETS: Readonly<Record<BenchDevicePresetName, BenchDevicePreset>> = {
+  desktop: {
+    name: 'desktop',
+    label: 'Desktop 1280x720@1x',
+    width: BENCH_VIEWPORT_WIDTH,
+    height: BENCH_VIEWPORT_HEIGHT,
+    deviceScaleFactor: 1,
+    mobile: false,
+    userAgent: null,
+    platform: null,
+  },
+  mobile: {
+    name: 'mobile',
+    label: 'Android Pixel 7 390x844@3x',
+    width: BENCH_MOBILE_VIEWPORT_WIDTH,
+    height: BENCH_MOBILE_VIEWPORT_HEIGHT,
+    deviceScaleFactor: BENCH_MOBILE_DEVICE_SCALE_FACTOR,
+    mobile: true,
+    userAgent: BENCH_MOBILE_USER_AGENT,
+    platform: 'Linux armv81',
+  },
+};
 
 export interface CdpNetworkConditions {
   readonly offline: boolean;
@@ -238,6 +279,8 @@ export interface BenchRunResult {
   readonly canvasWidth: number;
   readonly canvasHeight: number;
   readonly rendererKind: BenchRendererKind;
+  readonly webglShaders?: number;
+  readonly webglPrograms?: number;
   readonly requestCount: number;
   readonly jsRequestCount: number;
   readonly transferBytes: number;
@@ -269,6 +312,8 @@ export interface BenchSummary {
   readonly totalFailedRequests: number;
   readonly bootShellDismissedCount: number;
   readonly rendererKinds: readonly BenchRendererKind[];
+  readonly webglShaders?: NumericSummary | null;
+  readonly webglPrograms?: NumericSummary | null;
 }
 
 export interface BenchLoadOptions {
@@ -281,6 +326,8 @@ export interface BenchLoadOptions {
   readonly throttle?: ThrottlePresetName;
   readonly renderer?: BenchRendererMode;
   readonly compression?: BenchCompressionMode;
+  readonly device?: BenchDevicePresetName;
+  readonly maxWebglPrograms?: number;
   readonly chromePath?: string;
   readonly browserTimeoutMs?: number;
 }
@@ -297,6 +344,8 @@ export interface BenchLoadReport {
   readonly throttle: ThrottlePreset;
   readonly renderer: BenchRendererMode;
   readonly compression: BenchCompressionMode;
+  readonly device?: BenchDevicePreset;
+  readonly maxWebglPrograms?: number;
   readonly viewport: { readonly width: number; readonly height: number };
   readonly chromeExecutable: string;
   readonly runs: readonly BenchRunResult[];
@@ -316,6 +365,8 @@ export interface ParsedBenchCliArgs {
   readonly throttle: ThrottlePresetName;
   readonly renderer: BenchRendererMode;
   readonly compression: BenchCompressionMode;
+  readonly device: BenchDevicePresetName;
+  readonly maxWebglPrograms?: number;
   readonly chromePath?: string;
   readonly outPath?: string;
 }
@@ -373,6 +424,20 @@ export function computeNumericSummary(
   };
 }
 
+export function getDevicePreset(rawName: string): BenchDevicePreset {
+  const normalized = rawName.trim().toLowerCase();
+  switch (normalized) {
+    case 'desktop':
+      return DEVICE_PRESETS.desktop;
+    case 'mobile':
+      return DEVICE_PRESETS.mobile;
+    default:
+      throw new Error(
+        `Invalid --device="${rawName}": expected "desktop" or "mobile"`,
+      );
+  }
+}
+
 export function getThrottlePreset(rawName: string): ThrottlePreset {
   const normalized = rawName.trim().toLowerCase();
   switch (normalized) {
@@ -404,6 +469,8 @@ export function summarizeBenchRuns(runs: readonly BenchRunResult[]): BenchSummar
   const transferBytesValues: number[] = [];
   const encodedBodyBytesValues: number[] = [];
   const decodedBodyBytesValues: number[] = [];
+  const webglShaderValues: number[] = [];
+  const webglProgramValues: number[] = [];
 
   for (let i = 0; i < sample.length; i += 1) {
     const run = sample[i]!;
@@ -422,6 +489,12 @@ export function summarizeBenchRuns(runs: readonly BenchRunResult[]): BenchSummar
     transferBytesValues.push(run.transferBytes);
     encodedBodyBytesValues.push(run.encodedBodyBytes);
     decodedBodyBytesValues.push(run.decodedBodyBytes);
+    if (typeof run.webglShaders === 'number' && Number.isFinite(run.webglShaders)) {
+      webglShaderValues.push(run.webglShaders);
+    }
+    if (typeof run.webglPrograms === 'number' && Number.isFinite(run.webglPrograms)) {
+      webglProgramValues.push(run.webglPrograms);
+    }
   }
 
   let totalConsoleErrors = 0;
@@ -461,6 +534,12 @@ export function summarizeBenchRuns(runs: readonly BenchRunResult[]): BenchSummar
     totalFailedRequests,
     bootShellDismissedCount,
     rendererKinds: Array.from(rendererKindsSet),
+    ...(webglShaderValues.length > 0
+      ? { webglShaders: computeNumericSummary(webglShaderValues, 0) }
+      : {}),
+    ...(webglProgramValues.length > 0
+      ? { webglPrograms: computeNumericSummary(webglProgramValues, 0) }
+      : {}),
   };
 }
 
@@ -800,6 +879,8 @@ interface FinalMetricsSnapshot {
   readonly canvasWidth: number;
   readonly canvasHeight: number;
   readonly rendererKind: BenchRendererKind;
+  readonly webglShaders: number | null;
+  readonly webglPrograms: number | null;
   readonly bootShellDismissed: boolean;
   readonly firstPaintMs: number | null;
   readonly fcpMs: number | null;
@@ -811,6 +892,120 @@ interface FinalMetricsSnapshot {
   readonly transferBytes: number;
   readonly encodedBodyBytes: number;
   readonly decodedBodyBytes: number;
+}
+
+export const WEBGL_TELEMETRY_PRELOAD_SCRIPT = `(function () {
+  if (typeof window === 'undefined') return;
+  var stats = window.__ASHTIDE_BENCH_GL__;
+  if (!stats || typeof stats !== 'object') {
+    stats = { shaders: 0, programs: 0, ready: true };
+    try {
+      Object.defineProperty(window, '__ASHTIDE_BENCH_GL__', {
+        value: stats,
+        configurable: false,
+        enumerable: false,
+        writable: false,
+      });
+    } catch (_) {
+      try {
+        window.__ASHTIDE_BENCH_GL__ = stats;
+      } catch (_2) {
+        return;
+      }
+    }
+  }
+  var shaderDepth = 0;
+  var programDepth = 0;
+  var hasOwn = Object.prototype.hasOwnProperty;
+  function findMethodOwner(proto, key) {
+    var cur = proto;
+    while (cur && cur !== Object.prototype) {
+      if (hasOwn.call(cur, key)) return cur;
+      cur = Object.getPrototypeOf(cur);
+    }
+    return null;
+  }
+  function wrapMethod(proto, key, counterKey, isShader) {
+    var owner = findMethodOwner(proto, key);
+    if (!owner) return;
+    var orig = owner[key];
+    if (typeof orig !== 'function') return;
+    if (orig.__ashtideBenchGlWrapper === true) return;
+    var wrapped = function () {
+      if (isShader) shaderDepth += 1;
+      else programDepth += 1;
+      try {
+        var res = orig.apply(this, arguments);
+        var depth = isShader ? shaderDepth : programDepth;
+        if (depth === 1 && res !== null && res !== undefined) {
+          stats[counterKey] += 1;
+        }
+        return res;
+      } finally {
+        if (isShader) shaderDepth -= 1;
+        else programDepth -= 1;
+      }
+    };
+    try {
+      Object.defineProperty(wrapped, '__ashtideBenchGlWrapper', {
+        value: true,
+        configurable: false,
+        enumerable: false,
+        writable: false,
+      });
+    } catch (_) {
+      wrapped.__ashtideBenchGlWrapper = true;
+    }
+    try {
+      owner[key] = wrapped;
+    } catch (_) {
+      stats.ready = false;
+      return;
+    }
+    if (owner[key] !== wrapped) {
+      stats.ready = false;
+    }
+  }
+  function wrapProto(proto) {
+    if (!proto) return;
+    wrapMethod(proto, 'createShader', 'shaders', true);
+    wrapMethod(proto, 'createProgram', 'programs', false);
+  }
+  if (typeof window.WebGLRenderingContext === 'function') {
+    wrapProto(window.WebGLRenderingContext.prototype);
+  }
+  if (typeof window.WebGL2RenderingContext === 'function') {
+    wrapProto(window.WebGL2RenderingContext.prototype);
+  }
+})();`;
+
+export function evaluateWebglProgramBudget(params: {
+  readonly runIndex: number;
+  readonly maxWebglPrograms: number | undefined;
+  readonly webglPrograms: number | undefined;
+  readonly webglShaders: number | undefined;
+}): string | null {
+  if (params.maxWebglPrograms === undefined) {
+    return null;
+  }
+  if (
+    params.webglPrograms === undefined ||
+    !Number.isFinite(params.webglPrograms) ||
+    params.webglPrograms < 0
+  ) {
+    return `run #${params.runIndex}: WebGL telemetry unavailable; cannot enforce --max-webgl-programs=${params.maxWebglPrograms}`;
+  }
+  const programs = Math.floor(params.webglPrograms);
+  if (programs > params.maxWebglPrograms) {
+    const shadersText =
+      params.webglShaders !== undefined &&
+      Number.isFinite(params.webglShaders) &&
+      params.webglShaders >= 0
+        ? String(Math.floor(params.webglShaders))
+        : 'unknown';
+    return `run #${params.runIndex}: WebGL program count ${programs} exceeded --max-webgl-programs=${params.maxWebglPrograms} (shaders=${shadersText})`;
+  }
+  return null;
 }
 
 const CANVAS_POLL_EXPRESSION = `(() => {
@@ -831,7 +1026,7 @@ const SETTLE_POLL_EXPRESSION = `(() => {
   };
 })()`;
 
-const FINAL_METRICS_EXPRESSION = `(() => {
+export const FINAL_METRICS_EXPRESSION = `(() => {
   const canvas = document.querySelector('#app canvas');
   const canvasWidth = canvas ? canvas.width : 0;
   const canvasHeight = canvas ? canvas.height : 0;
@@ -907,10 +1102,23 @@ const FINAL_METRICS_EXPRESSION = `(() => {
     if (Number.isFinite(r.decodedBodySize) && r.decodedBodySize > 0) decodedBodyBytes += r.decodedBodySize;
   }
 
+  const glStats = window.__ASHTIDE_BENCH_GL__;
+  const glReady = Boolean(glStats && typeof glStats === 'object' && glStats.ready === true);
+  const webglShaders =
+    glReady && typeof glStats.shaders === 'number' && Number.isFinite(glStats.shaders) && glStats.shaders >= 0
+      ? Math.floor(glStats.shaders)
+      : null;
+  const webglPrograms =
+    glReady && typeof glStats.programs === 'number' && Number.isFinite(glStats.programs) && glStats.programs >= 0
+      ? Math.floor(glStats.programs)
+      : null;
+
   return {
     canvasWidth,
     canvasHeight,
     rendererKind,
+    webglShaders,
+    webglPrograms,
     bootShellDismissed,
     firstPaintMs,
     fcpMs,
@@ -1175,6 +1383,8 @@ async function runSingleBenchRun(params: {
   readonly chromeExecutable: string;
   readonly throttle: ThrottlePreset;
   readonly renderer: BenchRendererMode;
+  readonly device: BenchDevicePreset;
+  readonly maxWebglPrograms?: number;
   readonly timeoutMs: number;
 }): Promise<BenchRunResult> {
   let chrome: ReturnType<typeof spawn> | null = null;
@@ -1219,8 +1429,14 @@ async function runSingleBenchRun(params: {
       '--no-default-browser-check',
       '--remote-debugging-port=0',
       `--user-data-dir=${profileDir}`,
-      `--window-size=${BENCH_VIEWPORT_WIDTH},${BENCH_VIEWPORT_HEIGHT}`,
+      `--window-size=${params.device.width},${params.device.height}`,
     ];
+    if (params.device.deviceScaleFactor !== 1) {
+      chromeArgs.push(`--force-device-scale-factor=${params.device.deviceScaleFactor}`);
+    }
+    if (params.device.userAgent !== null) {
+      chromeArgs.push(`--user-agent=${params.device.userAgent}`);
+    }
     if (params.renderer === 'canvas') {
       chromeArgs.push('--disable-webgl', '--disable-webgl2');
     }
@@ -1310,6 +1526,43 @@ async function runSingleBenchRun(params: {
       { cacheDisabled: true },
       remainingMs('Network.setCacheDisabled'),
     );
+    await cdp.send(
+      'Page.addScriptToEvaluateOnNewDocument',
+      { source: WEBGL_TELEMETRY_PRELOAD_SCRIPT },
+      remainingMs('Page.addScriptToEvaluateOnNewDocument'),
+    );
+    if (params.device.mobile) {
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        {
+          width: params.device.width,
+          height: params.device.height,
+          screenWidth: params.device.width,
+          screenHeight: params.device.height,
+          deviceScaleFactor: params.device.deviceScaleFactor,
+          mobile: true,
+        },
+        remainingMs('Emulation.setDeviceMetricsOverride'),
+      );
+      await cdp.send(
+        'Emulation.setTouchEmulationEnabled',
+        {
+          enabled: true,
+          maxTouchPoints: 5,
+        },
+        remainingMs('Emulation.setTouchEmulationEnabled'),
+      );
+      if (params.device.userAgent !== null) {
+        await cdp.send(
+          'Emulation.setUserAgentOverride',
+          {
+            userAgent: params.device.userAgent,
+            ...(params.device.platform !== null ? { platform: params.device.platform } : {}),
+          },
+          remainingMs('Emulation.setUserAgentOverride'),
+        );
+      }
+    }
 
     if (params.throttle.cdpConditions !== null) {
       await cdp.send(
@@ -1635,6 +1888,18 @@ async function runSingleBenchRun(params: {
       metrics.rendererKind === 'webgl' || metrics.rendererKind === 'canvas'
         ? metrics.rendererKind
         : 'unknown';
+    const webglShaders =
+      typeof metrics.webglShaders === 'number' &&
+      Number.isFinite(metrics.webglShaders) &&
+      metrics.webglShaders >= 0
+        ? Math.floor(metrics.webglShaders)
+        : undefined;
+    const webglPrograms =
+      typeof metrics.webglPrograms === 'number' &&
+      Number.isFinite(metrics.webglPrograms) &&
+      metrics.webglPrograms >= 0
+        ? Math.floor(metrics.webglPrograms)
+        : undefined;
 
     if (!canvasReady || canvasWidth <= 0 || canvasHeight <= 0) {
       runErrors.push(
@@ -1651,6 +1916,15 @@ async function runSingleBenchRun(params: {
       runErrors.push(
         `run #${params.runIndex}: expected Canvas2D fallback renderer ("canvas"), got "${rendererKind}"`,
       );
+    }
+    const webglBudgetError = evaluateWebglProgramBudget({
+      runIndex: params.runIndex,
+      maxWebglPrograms: params.maxWebglPrograms,
+      webglPrograms,
+      webglShaders,
+    });
+    if (webglBudgetError !== null) {
+      runErrors.push(webglBudgetError);
     }
     if (consoleErrors.length > 0) {
       runErrors.push(`run #${params.runIndex}: ${consoleErrors.length} console error(s)`);
@@ -1677,6 +1951,8 @@ async function runSingleBenchRun(params: {
       canvasWidth,
       canvasHeight,
       rendererKind,
+      ...(webglShaders !== undefined ? { webglShaders } : {}),
+      ...(webglPrograms !== undefined ? { webglPrograms } : {}),
       requestCount,
       jsRequestCount,
       transferBytes,
@@ -1775,6 +2051,22 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
       `Invalid compression="${String(compression)}": expected "br", "gzip", or "none"`,
     );
   }
+  const device = getDevicePreset(options.device ?? DEFAULT_BENCH_DEVICE);
+  const rawMaxWebglPrograms = options.maxWebglPrograms;
+  if (
+    rawMaxWebglPrograms !== undefined &&
+    (!Number.isSafeInteger(rawMaxWebglPrograms) || rawMaxWebglPrograms < 0)
+  ) {
+    throw new Error(
+      `Invalid maxWebglPrograms=${String(rawMaxWebglPrograms)}: expected non-negative safe integer`,
+    );
+  }
+  const maxWebglPrograms =
+    rawMaxWebglPrograms === undefined
+      ? undefined
+      : rawMaxWebglPrograms === 0
+        ? 0
+        : rawMaxWebglPrograms;
   const timeoutMs = options.browserTimeoutMs ?? resolveDefaultTimeoutMs(throttle.name);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error(`Invalid browserTimeoutMs=${String(timeoutMs)}: expected positive number`);
@@ -1833,6 +2125,8 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
           chromeExecutable,
           throttle,
           renderer,
+          device,
+          ...(maxWebglPrograms !== undefined ? { maxWebglPrograms } : {}),
           timeoutMs,
         });
         runResults.push(result);
@@ -1854,7 +2148,9 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
         throttle,
         renderer,
         compression,
-        viewport: { width: BENCH_VIEWPORT_WIDTH, height: BENCH_VIEWPORT_HEIGHT },
+        device,
+        ...(maxWebglPrograms !== undefined ? { maxWebglPrograms } : {}),
+        viewport: { width: device.width, height: device.height },
         chromeExecutable,
         runs: runResults,
         summary,
@@ -1911,7 +2207,7 @@ function formatSummaryRow(
 ): string {
   const colLabel = label.padEnd(30);
   if (summary === null) {
-    return `  ${colLabel} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)}`;
+    return `  ${colLabel} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)} ${'N/A'.padStart(12)}${suffix}`;
   }
   const med = formatter(summary.median).padStart(12);
   const min = formatter(summary.min).padStart(12);
@@ -1931,8 +2227,9 @@ export function formatBenchReport(report: BenchLoadReport): string {
   lines.push(
     `  网络 / Throttle: ${report.throttle.label} [${report.throttle.name}] | Compression: ${report.compression}`,
   );
+  const deviceSuffix = report.device !== undefined ? ` | Device: ${report.device.label} [${report.device.name}]` : '';
   lines.push(
-    `  渲染 / Renderer: ${report.renderer} (detected: ${detectedRenderers}) | Viewport: ${report.viewport.width}x${report.viewport.height}`,
+    `  渲染 / Renderer: ${report.renderer} (detected: ${detectedRenderers}) | Viewport: ${report.viewport.width}x${report.viewport.height}${deviceSuffix}`,
   );
   lines.push(
     `  轮次 / Runs:     ${report.summary.passedRuns}/${report.summary.totalRuns} passed (bootShell dismissed: ${report.summary.bootShellDismissedCount}/${report.summary.totalRuns})`,
@@ -1985,6 +2282,26 @@ export function formatBenchReport(report: BenchLoadReport): string {
       decodedHint,
     ),
   );
+  if (report.summary.webglShaders !== undefined && report.summary.webglShaders !== null) {
+    lines.push(
+      formatSummaryRow('WebGL Shaders (boot)', report.summary.webglShaders, formatCountCell),
+    );
+  }
+  if (
+    (report.summary.webglPrograms !== undefined && report.summary.webglPrograms !== null) ||
+    report.maxWebglPrograms !== undefined
+  ) {
+    const programCapHint =
+      report.maxWebglPrograms !== undefined ? ` (cap <= ${report.maxWebglPrograms})` : '';
+    lines.push(
+      formatSummaryRow(
+        'WebGL Programs (boot)',
+        report.summary.webglPrograms ?? null,
+        formatCountCell,
+        programCapHint,
+      ),
+    );
+  }
   lines.push('');
   lines.push(
     `  错误汇总 / Errors: console=${report.summary.totalConsoleErrors}, page=${report.summary.totalPageErrors}, failedRequests=${report.summary.totalFailedRequests}`,
@@ -2017,6 +2334,8 @@ export function formatBenchCliUsage(): string {
     `  --throttle=none|4g|fast3g CDP network throttle preset (default: ${DEFAULT_BENCH_THROTTLE})`,
     `  --renderer=auto|canvas    Renderer mode; "canvas" disables WebGL/WebGL2 (default: ${DEFAULT_BENCH_RENDERER})`,
     `  --compression=br|gzip|none HTTP response compression (default: ${DEFAULT_BENCH_COMPRESSION})`,
+    `  --device=desktop|mobile   Viewport & UA preset; "mobile" emulates Android Pixel 7 390x844@3x (default: ${DEFAULT_BENCH_DEVICE})`,
+    '  --max-webgl-programs=<N>  Optional fail-fast ceiling on cold-boot WebGL programs (e.g. 1)',
     '  --chrome-path=<path>      Explicit Chrome/Edge executable path',
     '  --out=<path>              Write full structured JSON benchmark report to file',
     '  --json                    Emit structured JSON report to stdout',
@@ -2036,6 +2355,8 @@ export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
   let throttle: ThrottlePresetName = DEFAULT_BENCH_THROTTLE;
   let renderer: BenchRendererMode = DEFAULT_BENCH_RENDERER;
   let compression: BenchCompressionMode = DEFAULT_BENCH_COMPRESSION;
+  let device: BenchDevicePresetName = DEFAULT_BENCH_DEVICE;
+  let maxWebglPrograms: number | undefined;
   let chromePath: string | undefined;
   let outPath: string | undefined;
 
@@ -2133,6 +2454,25 @@ export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
         compression = val;
         break;
       }
+      case '--device':
+        device = getDevicePreset(consumeValue()).name;
+        break;
+      case '--max-webgl-programs': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(
+            `Invalid --max-webgl-programs="${val}": expected non-negative integer`,
+          );
+        }
+        const parsed = Number(val);
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          throw new Error(
+            `Invalid --max-webgl-programs="${val}": expected non-negative integer`,
+          );
+        }
+        maxWebglPrograms = parsed;
+        break;
+      }
       case '--chrome-path':
         chromePath = consumeValue();
         break;
@@ -2160,6 +2500,8 @@ export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
     throttle,
     renderer,
     compression,
+    device,
+    ...(maxWebglPrograms !== undefined ? { maxWebglPrograms } : {}),
     ...(effectiveDirPath !== undefined ? { dirPath: effectiveDirPath } : {}),
     ...(zipPath !== undefined ? { zipPath } : {}),
     ...(chromePath !== undefined ? { chromePath } : {}),
@@ -2415,6 +2757,8 @@ export async function runBenchCli(
       throttle: args.throttle,
       renderer: args.renderer,
       compression: args.compression,
+      device: args.device,
+      ...(args.maxWebglPrograms !== undefined ? { maxWebglPrograms: args.maxWebglPrograms } : {}),
       ...(args.chromePath !== undefined
         ? { chromePath: resolve(resolvedProjectRoot, args.chromePath) }
         : {}),

@@ -22,6 +22,7 @@ export interface ViteServerHandle {
   readonly ownedByUs: boolean;
   readonly pid: number | null;
   readonly phaserMode: PhaserBuildMode;
+  readonly slimHash: string | null;
   readonly reusePath?: ViteServerReusePath;
   stop(): Promise<void>;
 }
@@ -591,6 +592,7 @@ export async function ensureViteServer(
             ownedByUs: false,
             pid: null,
             phaserMode: probe.phaserMode,
+            slimHash: probe.slimHash,
             reusePath: 'preexisting',
             stop: async () => {
               // Do not terminate an externally started matching QA Vite server
@@ -696,6 +698,7 @@ export async function ensureViteServer(
     siblingPort: number,
     siblingBaseUrl: string,
     phaserMode: PhaserBuildMode,
+    slimHash: string | null,
     reusePath: Exclude<ViteServerReusePath, 'preexisting'>,
   ): Promise<ViteServerHandle> => {
     // [R53-3] Terminate our duplicate child; boundByUs stays false so stop() never stalls 5s
@@ -708,6 +711,7 @@ export async function ensureViteServer(
       ownedByUs: false,
       pid: null,
       phaserMode,
+      slimHash,
       reusePath,
       stop: async () => {
         // Do not terminate a sibling QA Vite server that won the port race
@@ -745,6 +749,7 @@ export async function ensureViteServer(
               resolvedPort,
               siblingBaseUrl,
               pollResult.probe.phaserMode,
+              pollResult.probe.slimHash,
               'early-exit',
             );
           }
@@ -795,6 +800,7 @@ export async function ensureViteServer(
               ownedByUs: true,
               pid,
               phaserMode: probe.phaserMode,
+              slimHash: probe.slimHash,
               stop,
             };
           }
@@ -802,6 +808,7 @@ export async function ensureViteServer(
             resolvedPort,
             candidateBaseUrl,
             probe.phaserMode,
+            probe.slimHash,
             'live-poll',
           );
         }
