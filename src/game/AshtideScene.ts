@@ -27326,7 +27326,12 @@ export class AshtideScene extends Phaser.Scene {
                     ? Math.min(OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS, rawSyncedCd)
                     : OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
                 this.overheatUnlockReticleMs = 0;
-                this.overheatUnlockBrightCooldownMs = syncedCd;
+                // Preserve monotonic overheatUnlockBrightCooldownMs whenever delayed-spit
+                // externalOverheatUnlockSpitLockMs holds the throttle (avoids synthetic
+                // upward jumps on throttled unlocks while keeping overheatRecoveryFx & gate locked).
+                if (this.externalOverheatUnlockSpitLockMs <= 0) {
+                  this.overheatUnlockBrightCooldownMs = syncedCd;
+                }
                 this.overheatRecoveryFx.notifyExternalBrightBurst(syncedCd);
                 this.overheatRecoveryFx.trigger(recIn);
               }
