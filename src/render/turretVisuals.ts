@@ -5,7 +5,7 @@ import {
   hasCanvas2DPolyMethods,
   hasFastFillTriangle,
 } from './canvas2dFallback';
-import { clamp, clamp01, lerp } from './config';
+import { clamp, clamp01, lerp, sanitizeVisualTimeSec } from './config';
 import { tryFillConvexPolyFanFastBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast verification. */
@@ -511,6 +511,10 @@ const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> 
 
 function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeTurretVisualTimeSec(timeMs: number): number {
+  return sanitizeVisualTimeSec(timeMs);
 }
 
 const MAX_SAFE_TURRET_INTENSITY = 1e6;
@@ -1548,7 +1552,7 @@ function fillBurnZoneVisualTone(
   const lifeRatio = clamp01(safeRem / safeMax);
   const fade = lifeRatio >= 0.15 ? 1 : lifeRatio / 0.15;
   const effFlash = effectiveFlash(flashVisible, flashIntensity);
-  const timeSec = reducedMotion ? 0 : finiteOr(timeMs, 0) * 0.001;
+  const timeSec = reducedMotion ? 0 : sanitizeTurretVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
@@ -2139,7 +2143,7 @@ export function drawDeliveryProjectile(
     const radius = clamp(finiteOr(proj.radius, 5), 2, MAX_DELIVERY_VISUAL_RADIUS);
     const delivery = resolveProjectileDelivery(proj);
     const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
-    const timeSec = finiteOr(timeMs, 0) * 0.001;
+    const timeSec = sanitizeTurretVisualTimeSec(timeMs);
     const isRedline = Boolean(proj.inRedline);
     const isCrit = Boolean(proj.isCrit);
 
@@ -2149,7 +2153,7 @@ export function drawDeliveryProjectile(
     if (Number.isFinite(speed) && speed > 1e-4) {
       dirX = vx / speed;
       dirY = vy / speed;
-    } else if (!Number.isFinite(speed)) {
+    } else if (vx !== 0 || vy !== 0) {
       const ang = Math.atan2(vy, vx);
       dirX = Math.cos(ang);
       dirY = Math.sin(ang);
@@ -2231,11 +2235,19 @@ export function drawDeliveryProjectile(
           const maxMiterLen = BACKING_TRIANGLE_PAD_PX * BACKING_TRIANGLE_MAX_MITER;
           const casingBack = bodyRear + BACKING_TRIANGLE_PAD_PX;
           const effectiveClamp = Math.max(casingBack, rawClamp);
-          // Short-circuit large finite clamps (incl. 1e155/1e308) and large-radius casings that already exceed fullWakeLen + maxMiterLen
-          if (effectiveClamp < fullWakeLen + maxMiterLen) {
+          const fullApexMiter = Math.min(
+            maxMiterLen,
+            (BACKING_TRIANGLE_PAD_PX * Math.hypot(fullWakeLen - 4, fullWakeHalfW)) / fullWakeHalfW,
+          );
+          const fullClampNeeded = fullWakeLen + fullApexMiter;
+          // [R33 #4 P2] Short-circuit when effectiveClamp >= fullClampNeeded (incl. 1e155/1e308 & large radii)
+          // and taper wakeHalfW linearly by progress tTaper -> 1.0 at fullClampNeeded so width & length reach full
+          // silhouette simultaneously with 0.00px C0 discontinuity across ALL radii!
+          if (effectiveClamp < fullClampNeeded) {
             const availAlt = effectiveClamp - 4;
-            // Taper wake width smoothly near casingBack so base-corner miter backing never spikes wider than the unclamped silhouette
-            wakeHalfW = Math.min(fullWakeHalfW, Math.max(halfW * 0.65, availAlt * 0.32));
+            const minWakeHalfW = Math.min(fullWakeHalfW, halfW * 0.65);
+            const tTaper = clamp01((effectiveClamp - casingBack) / Math.max(1e-6, fullClampNeeded - casingBack));
+            wakeHalfW = minWakeHalfW + (fullWakeHalfW - minWakeHalfW) * tTaper;
             const padRatio = BACKING_TRIANGLE_PAD_PX / wakeHalfW;
             let maxSafeAlt = 0;
             if (availAlt > BACKING_TRIANGLE_PAD_PX && padRatio < 0.95) {
@@ -2245,12 +2257,8 @@ export function drawDeliveryProjectile(
             }
             const miteredSafeWakeLen = 4 + maxSafeAlt;
             const cappedSafeWakeLen = Math.max(miteredSafeWakeLen, effectiveClamp - maxMiterLen);
-            if (cappedSafeWakeLen < fullWakeLen) {
-              wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
-              spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
-            } else {
-              wakeHalfW = fullWakeHalfW;
-            }
+            wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
+            spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
           }
         }
 
@@ -2739,7 +2747,7 @@ export function drawDeliveryProjectile(
         const spinRateRadPerMs = isHotPhase
           ? BLADE_HOT_SPIN_RAD_PER_MS
           : BLADE_OUTBOUND_SPIN_RAD_PER_MS;
-        const spinAngle = reducedMotion ? 0 : finiteOr(timeMs, 0) * spinRateRadPerMs;
+        const spinAngle = reducedMotion ? 0 : timeSec * (spinRateRadPerMs * 1000);
 
         const bladeR = Math.max(9.5, radius * (isHotPhase ? 1.24 : 1.05));
         const outerRingR = bladeR + (isHotPhase ? 2.8 : 1.4);
@@ -2966,7 +2974,7 @@ export function drawBurnZone(
     const drawBacking = passMode !== 'foreground';
     const drawForeground = passMode !== 'backing';
 
-    const timeSec = reducedMotion ? 0 : finiteOr(timeMs, 0) * 0.001;
+    const timeSec = reducedMotion ? 0 : sanitizeTurretVisualTimeSec(timeMs);
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
     const seedBase = x * 0.013 + y * 0.007;
     const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
@@ -3261,7 +3269,7 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
   let baseTip: number;
   switch (delivery) {
     case 'pierce_slug':
-      baseTip = 47.5;
+      baseTip = 49.5;
       break;
     case 'breach_scatter':
       baseTip = 37.6;
@@ -3273,7 +3281,7 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
       baseTip = 36.7;
       break;
     case 'returning_blade':
-      baseTip = 38.5;
+      baseTip = 40.2;
       break;
     case 'rapid_stream':
     default:

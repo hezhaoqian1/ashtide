@@ -81,6 +81,7 @@ export type SoundEngineEvent =
   | BladePhaseEventLike;
 
 export const MAX_VOICES = MAX_AUDIO_VOICES;
+const MAX_SAFE_AUDIO_VOICES = 64;
 
 const DEFAULT_AUDIO_SEED = 0x41534854;
 const NOISE_BUFFER_SEED_SALT = 0x9e3779b9;
@@ -1509,7 +1510,7 @@ export class ProceduralSoundEngine {
     const rawMaxVoices = opts?.maxVoices;
     this.maxVoices =
       rawMaxVoices !== undefined && isFiniteNum(rawMaxVoices) && rawMaxVoices >= 1
-        ? Math.floor(rawMaxVoices)
+        ? Math.min(MAX_SAFE_AUDIO_VOICES, Math.floor(rawMaxVoices))
         : MAX_VOICES;
     this.fireCap = Math.max(4, Math.floor(this.maxVoices * 0.35));
     this.hitCap = Math.max(5, Math.floor(this.maxVoices * 0.4));

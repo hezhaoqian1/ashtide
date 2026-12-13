@@ -3027,7 +3027,15 @@ export function fillQuadFast(
     !Number.isFinite(x2) ||
     !Number.isFinite(y2) ||
     !Number.isFinite(x3) ||
-    !Number.isFinite(y3)
+    !Number.isFinite(y3) ||
+    Math.abs(x0) > 1e6 ||
+    Math.abs(y0) > 1e6 ||
+    Math.abs(x1) > 1e6 ||
+    Math.abs(y1) > 1e6 ||
+    Math.abs(x2) > 1e6 ||
+    Math.abs(y2) > 1e6 ||
+    Math.abs(x3) > 1e6 ||
+    Math.abs(y3) > 1e6
   ) {
     return;
   }
@@ -3039,6 +3047,10 @@ export function fillQuadFast(
       !Number.isFinite(clipBounds.maxX) ||
       !Number.isFinite(clipBounds.minY) ||
       !Number.isFinite(clipBounds.maxY) ||
+      Math.abs(clipBounds.minX) > 1e6 ||
+      Math.abs(clipBounds.maxX) > 1e6 ||
+      Math.abs(clipBounds.minY) > 1e6 ||
+      Math.abs(clipBounds.maxY) > 1e6 ||
       !(clipBounds.minX < clipBounds.maxX) ||
       !(clipBounds.minY < clipBounds.maxY)
     ) {
@@ -3714,18 +3726,25 @@ export function fillMiteredChevronFast(
   alpha: number,
   skipFillStyle = false,
 ): void {
+  const skipStyle = skipFillStyle === true;
   if (
     !g ||
     typeof g !== 'object' ||
     typeof g.fillTriangle !== 'function' ||
-    (!skipFillStyle && typeof g.fillStyle !== 'function') ||
+    (!skipStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cx) ||
+    Math.abs(cx) > 1e6 ||
     !Number.isFinite(apexY) ||
+    Math.abs(apexY) > 1e6 ||
     !Number.isFinite(wingY) ||
+    Math.abs(wingY) > 1e6 ||
     !Number.isFinite(halfW) ||
     halfW <= 0 ||
+    halfW > 1e4 ||
     !Number.isFinite(thickness) ||
     thickness <= 0 ||
+    thickness > 1e4 ||
+    (!skipStyle && !Number.isFinite(color)) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3758,20 +3777,30 @@ export function fillMiteredChevronFast(
   const rightInnerY = wingY - ny;
   if (
     !Number.isFinite(leftOuterX) ||
+    Math.abs(leftOuterX) > 1e6 ||
     !Number.isFinite(leftOuterY) ||
+    Math.abs(leftOuterY) > 1e6 ||
     !Number.isFinite(leftInnerX) ||
+    Math.abs(leftInnerX) > 1e6 ||
     !Number.isFinite(leftInnerY) ||
+    Math.abs(leftInnerY) > 1e6 ||
     !Number.isFinite(apexOuterY) ||
+    Math.abs(apexOuterY) > 1e6 ||
     !Number.isFinite(apexInnerY) ||
+    Math.abs(apexInnerY) > 1e6 ||
     !Number.isFinite(rightOuterX) ||
+    Math.abs(rightOuterX) > 1e6 ||
     !Number.isFinite(rightOuterY) ||
+    Math.abs(rightOuterY) > 1e6 ||
     !Number.isFinite(rightInnerX) ||
-    !Number.isFinite(rightInnerY)
+    Math.abs(rightInnerX) > 1e6 ||
+    !Number.isFinite(rightInnerY) ||
+    Math.abs(rightInnerY) > 1e6
   ) {
     return;
   }
 
-  if (!skipFillStyle) {
+  if (!skipStyle) {
     g.fillStyle(color, alpha);
   }
   // Left mitered arm (strictly x <= cx): 2 disjoint triangles meeting along (leftOuter -> apexInner)
@@ -3803,18 +3832,25 @@ export function fillMiteredHorizontalChevronFast(
   alpha: number,
   skipFillStyle = false,
 ): void {
+  const skipStyle = skipFillStyle === true;
   if (
     !g ||
     typeof g !== 'object' ||
     typeof g.fillTriangle !== 'function' ||
-    (!skipFillStyle && typeof g.fillStyle !== 'function') ||
+    (!skipStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cy) ||
+    Math.abs(cy) > 1e6 ||
     !Number.isFinite(apexX) ||
+    Math.abs(apexX) > 1e6 ||
     !Number.isFinite(wingX) ||
+    Math.abs(wingX) > 1e6 ||
     !Number.isFinite(halfH) ||
     halfH <= 0 ||
+    halfH > 1e4 ||
     !Number.isFinite(thickness) ||
     thickness <= 0 ||
+    thickness > 1e4 ||
+    (!skipStyle && !Number.isFinite(color)) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3847,20 +3883,30 @@ export function fillMiteredHorizontalChevronFast(
   const bottomInnerY = cy + halfH - ny;
   if (
     !Number.isFinite(topOuterX) ||
+    Math.abs(topOuterX) > 1e6 ||
     !Number.isFinite(topOuterY) ||
+    Math.abs(topOuterY) > 1e6 ||
     !Number.isFinite(topInnerX) ||
+    Math.abs(topInnerX) > 1e6 ||
     !Number.isFinite(topInnerY) ||
+    Math.abs(topInnerY) > 1e6 ||
     !Number.isFinite(apexOuterX) ||
+    Math.abs(apexOuterX) > 1e6 ||
     !Number.isFinite(apexInnerX) ||
+    Math.abs(apexInnerX) > 1e6 ||
     !Number.isFinite(bottomOuterX) ||
+    Math.abs(bottomOuterX) > 1e6 ||
     !Number.isFinite(bottomOuterY) ||
+    Math.abs(bottomOuterY) > 1e6 ||
     !Number.isFinite(bottomInnerX) ||
-    !Number.isFinite(bottomInnerY)
+    Math.abs(bottomInnerX) > 1e6 ||
+    !Number.isFinite(bottomInnerY) ||
+    Math.abs(bottomInnerY) > 1e6
   ) {
     return;
   }
 
-  if (!skipFillStyle) {
+  if (!skipStyle) {
     g.fillStyle(color, alpha);
   }
   // Top mitered arm (strictly y <= cy): 2 disjoint triangles meeting along (topOuter -> apexInner)
@@ -6613,11 +6659,13 @@ export function strokeClosedPolyFast(
       pMinY - halfW < minY ||
       pMaxY + halfW > maxY;
   }
+  const isForceFilledC2D = forceFilledCanvas2D === true;
+  const isAlreadyStyled = alreadyStyled === true;
   if (typeof g.fillTriangle === 'function') {
-    if (!alreadyStyled && typeof g.fillStyle !== 'function') {
+    if (!isAlreadyStyled && typeof g.fillStyle !== 'function') {
       return false;
     }
-    let styled = alreadyStyled;
+    let styled = isAlreadyStyled;
     let drewAny = false;
     for (let i = 0; i < vCount; i += 1) {
       const next = i + 1 < vCount ? i + 1 : 0;
@@ -6690,8 +6738,8 @@ export function strokeClosedPolyFast(
     }
     return drewAny;
   }
-  if (useClip || (forceFilledCanvas2D && clipBounds != null)) {
-    let styled = alreadyStyled;
+  if (useClip || (isForceFilledC2D && clipBounds != null)) {
+    let styled = isAlreadyStyled;
     let drewAny = false;
     for (let i = 0; i < vCount; i += 1) {
       const next = i + 1 < vCount ? i + 1 : 0;
@@ -9002,11 +9050,13 @@ export class AshtideScene extends Phaser.Scene {
     shakeIntensity: number;
     flashEnabled: boolean;
     flashIntensity: number;
+    reducedMotion: boolean;
   } = {
     shakeEnabled: true,
     shakeIntensity: 1,
     flashEnabled: true,
     flashIntensity: 1,
+    reducedMotion: false,
   };
   private readonly bossDeathA11yScratch: {
     shakeEnabled: boolean;
@@ -20717,9 +20767,10 @@ export class AshtideScene extends Phaser.Scene {
       case 'delayed_mortar':
         return 36.7;
       case 'returning_blade':
+        return 40.2;
       case 'rapid_stream':
       default:
-        return TURRET_MUZZLE_LENGTH;
+        return 38.8;
     }
   }
 
@@ -24231,17 +24282,29 @@ export class AshtideScene extends Phaser.Scene {
     }
     let chosen: BlastBandEffect | null = null;
     let oldest = this.blastBands[0]!;
+    let recentBrightCount = 0;
+    let firstRecentBright: BlastBandEffect | null = null;
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
       if (!band.active) {
-        chosen = band;
-        break;
+        if (chosen === null) {
+          chosen = band;
+        }
+        continue;
       }
       if (band.elapsedMs > oldest.elapsedMs) {
         oldest = band;
       }
+      if (band.bright !== false && Number.isFinite(band.elapsedMs) && band.elapsedMs < 340) {
+        recentBrightCount += 1;
+        if (firstRecentBright === null) {
+          firstRecentBright = band;
+        }
+      }
     }
     const target = chosen ?? oldest;
+    const hasOtherRecentBright =
+      recentBrightCount > 1 || (recentBrightCount === 1 && firstRecentBright !== target);
     target.active = true;
     target.leftX = leftX;
     target.rightX = rightX;
@@ -24249,7 +24312,7 @@ export class AshtideScene extends Phaser.Scene {
     target.endY = endY;
     target.elapsedMs = 0;
     target.lifeMs = lifeMs;
-    target.bright = bright;
+    target.bright = bright === true && !hasOtherRecentBright;
   }
 
   private isSceneBrightLocked(safeTick: number): boolean {
@@ -24791,10 +24854,10 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
-    // [M5-8A + M5-9A + M5-10 + @tide-qa birth-frame fix] Smooth C0 axial launch projection + rear-tail clamp
-    // for emerging main-turret tailed deliveries (escalating_lance r=54 crown, pierce_slug r=48 twin rails,
-    // rapid_stream r=39.5 rotary lip, breach_scatter r=38.5 choke mouth) so even tick-0 birth frames
-    // clear barrels with 0.00px overlap (zero sim edits, zero GC).
+    // [M5-8A + M5-9A + M5-10 + M5-11 + R142-1 + R33] Smooth C0 axial launch projection (+ rear-tail clamp
+    // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=57.5, pierce_slug r=50.0, rapid_stream r=40.0,
+    // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=40.8) so tick-0 birth frames clear barrels
+    // with 0.00px overlap (zero sim edits, zero GC; delayed_mortar & returning_blade keep muzzleTailClampDist === undefined).
     let renderPx = px;
     let renderPy = py;
     let muzzleTailClampDist: number | undefined = undefined;
@@ -24804,7 +24867,10 @@ export class AshtideScene extends Phaser.Scene {
       (p.delivery === 'escalating_lance' ||
         p.delivery === 'pierce_slug' ||
         p.delivery === 'rapid_stream' ||
-        p.delivery === 'breach_scatter')
+        p.delivery === 'breach_scatter' ||
+        p.delivery === 'delayed_mortar' ||
+        (p.delivery === 'returning_blade' &&
+          (p.bladePhase === undefined || p.bladePhase === 'outbound')))
     ) {
       const turret = this.sim?.turret;
       if (
@@ -24833,69 +24899,245 @@ export class AshtideScene extends Phaser.Scene {
           const fwd = rx * dx + ry * dy;
           const lat = Math.abs(rx * -dy + ry * dx);
           if (p.delivery === 'breach_scatter') {
-            // [R32 #2 P1] Short-circuit downrange pellets (max possible handoffFwd <= 115.04 < 124) to skip trig & plane math
-            if (fwd > 0 && fwd < 124 && lat <= 26) {
+            // [R32 #2 P1 + R142-1 P1] Compute exact diamond/fan extents first so maxFwd scales dynamically with
+            // radius & lat (0 trig on downrange pellets, full clearance for enlarged r=20/30 & wide +-50deg spread,
+            // smooth lat taper over [34.5, 42] eliminating the lat=26.05 hard cutoff).
+            if (fwd > 0 && lat < 42) {
               const muzzleWallR = 38.5;
               const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
               const shardR = Math.max(4.5, safeRadius * 0.95);
-              const minRear = Math.min(14, shardR * 0.95 + SCATTER_DIAMOND_BACK_EXTEND_PX);
-              const clearStartRay = muzzleWallR + minRear;
-              let clearStart = clearStartRay;
-              if (Number.isFinite(turret.aimAngle)) {
-                const ax = Math.cos(turret.aimAngle);
-                const ay = Math.sin(turret.aimAngle);
-                const aimDot = dx * ax + dy * ay;
-                const aimSin = Math.abs(-dy * ax + dx * ay);
-                if (aimDot > 0.75 && aimSin > 1e-4) {
-                  const baseTurretFwd = rx * ax + ry * ay;
-                  const latMargin = Math.min(22, Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1)) * aimSin;
-                  const rayLag = fwd - baseTurretFwd / aimDot;
-                  const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
-                  if (clearStartPlane > clearStartRay) {
-                    // [R32 #1 P1] Smoothly blend plane-clearance excess over aimDot in [0.75, 0.85]
-                    // (100% full plane clearance up to +-31.8deg spread, zero step teleport across aimDot=0.75)
-                    const planeBlend = Math.min(1, (aimDot - 0.75) / 0.1);
-                    clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+              const minRear = shardR * 0.95 + SCATTER_DIAMOND_BACK_EXTEND_PX;
+              const rawLatHalf = Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1);
+              // Exact mathematical supremum of handoffFwd over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
+              const maxFwd = 90 + lat * 1.3 + minRear + rawLatHalf * 1.3;
+              if (fwd < maxFwd) {
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.5 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = rawLatHalf * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                    if (clearStartPlane > clearStartRay) {
+                      // [R32 #1 P1 + R142-1 P1] Full plane clearance up to +-51.7deg (aimDot >= 0.62, covering deg=50deg),
+                      // smoothly blending excess to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
+                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
+                  }
+                }
+                const handoffFwd = clearStart + 26;
+                // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0 and clamp >= 32px >> 17.2px (0px pop)
+                if (fwd < handoffFwd) {
+                  const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                  const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
+                  const renderFwd = clearStart + u * (handoffFwd - clearStart);
+                  const shift = (renderFwd - fwd) * latBlend;
+                  renderPx = px + dx * shift;
+                  renderPy = py + dy * shift;
+                  const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
+                  muzzleTailClampDist =
+                    latBlend >= 1 ? baseClamp : baseClamp + (1 - latBlend) * Math.max(0, 17.5 - baseClamp);
+                }
+              }
+            }
+          } else if (p.delivery === 'delayed_mortar') {
+            // [M5-11 + R33-R2 #2 P1] Cinderlob mortar barrel tip = 36.7px -> muzzleWallR = 37.5px.
+            // Smooth C0 turret-axis plane clearance (full up to +-60deg aimDot >= 0.50, smooth blend [0.35, 0.50],
+            // smooth latBlend [34.5, 42], 0 downrange trig) handles zero-card defensive aims clamped to maxMortarY=808
+            // and hot-tube spread while keeping scratch.targetX/targetY 100% locked to exact sim blast site.
+            if (fwd > 0 && lat < 42) {
+              const muzzleWallR = 37.5;
+              const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 7;
+              const baseShellR = Math.max(5.5, safeRadius * 0.95);
+              const maxShellR = baseShellR * 1.48;
+              const maxMinRear = maxShellR * 1.45 + 1.6;
+              const maxLatHalf = Math.max(maxShellR + 1.4, maxShellR * 0.92 + 2.8);
+              const maxFwd = muzzleWallR * 2.0 + lat * 1.75 + maxMinRear + maxLatHalf * 1.75 + 36;
+              if (fwd < maxFwd) {
+                const mortarProg =
+                  typeof p.mortarProgress === 'number' && Number.isFinite(p.mortarProgress)
+                    ? Math.max(0, Math.min(1, p.mortarProgress))
+                    : typeof p.fuseRemainingTicks === 'number' &&
+                        typeof p.fuseTicks === 'number' &&
+                        Number.isFinite(p.fuseRemainingTicks) &&
+                        Number.isFinite(p.fuseTicks) &&
+                        p.fuseTicks > 0
+                      ? Math.max(0, Math.min(1, 1 - p.fuseRemainingTicks / p.fuseTicks))
+                      : 0.5;
+                const shellScale = 1 + 0.48 * Math.sin(Math.PI * mortarProg);
+                const shellR = baseShellR * shellScale;
+                const minRear = shellR * 1.45 + 1.6;
+                const rawLatHalf = Math.max(shellR + 1.4, shellR * 0.92 + 2.8);
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.35 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = rawLatHalf * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.35) / 0.15);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
+                  }
+                }
+                const handoffFwd = clearStart + 30;
+                if (fwd < handoffFwd) {
+                  const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  let renderFwd = clearStart + u * (handoffFwd - clearStart);
+                  // Short-range guard: airborne shell must never visually overshoot its own ground target reticle.
+                  if (
+                    p.targetX !== undefined &&
+                    p.targetY !== undefined &&
+                    Number.isFinite(p.targetX) &&
+                    Number.isFinite(p.targetY)
+                  ) {
+                    const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
+                    if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
+                      renderFwd = targetFwd;
+                    }
+                  }
+                  renderFwd = Math.max(fwd, renderFwd);
+                  const shift = (renderFwd - fwd) * latBlend;
+                  if (shift > 0) {
+                    renderPx = px + dx * shift;
+                    renderPy = py + dy * shift;
                   }
                 }
               }
-              const handoffFwd = clearStart + 26;
-              // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0 and clamp >= 32px >> 17.2px (0px pop)
-              if (fwd < handoffFwd) {
-                const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
-                const renderFwd = clearStart + u * (handoffFwd - clearStart);
-                const shift = renderFwd - fwd;
-                renderPx = px + dx * shift;
-                renderPy = py + dy * shift;
-                muzzleTailClampDist = Math.max(minRear, renderFwd - clearStart + minRear);
+            }
+          } else if (p.delivery === 'returning_blade') {
+            // [M5-11 + R33-R2 #1/#2 P1] Tidereel fork prong backing reaches s+36.2 = 40.2px at recoil=0 -> muzzleWallR = 40.8px.
+            // Outbound-only (hover/return excluded above) with smooth C0 turret-axis plane clearance using exact circular
+            // 360deg sawblade outer radius (full up to +-60deg aimDot >= 0.50, smooth blend [0.35, 0.50], smooth latBlend
+            // [34.5, 42], 0 downrange trig) so zero-card defensive aims clamped to maxBladeY=796 clear 40.2px prongs cleanly.
+            if (fwd > 0 && lat < 42) {
+              const muzzleWallR = 40.8;
+              const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 7.5;
+              const bladeR = Math.max(9.5, safeRadius * 1.05);
+              const toothOuterR = bladeR + 3.8;
+              // Covers spinning 4-tooth Pass-1 backing including exact sharp-tip miter (+4.58px at r=7.5,
+              // +3.82px at canonical tidereel r=14.3, +3.56px at r=18) across all 360deg spin angles & all radii.
+              const minRear = toothOuterR + 4.8;
+              const maxFwd = (muzzleWallR + minRear) * 2.0 + lat * 1.75 + 36;
+              if (fwd < maxFwd) {
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.35 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + minRear) / aimDot;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.35) / 0.15);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
+                  }
+                }
+                const handoffFwd = clearStart + 30;
+                if (fwd < handoffFwd) {
+                  const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  let renderFwd = clearStart + u * (handoffFwd - clearStart);
+                  // Short-range apex guard (BLADE_MIN_APEX_DIST / maxBladeY): never overshoot outbound apex.
+                  if (
+                    p.targetX !== undefined &&
+                    p.targetY !== undefined &&
+                    Number.isFinite(p.targetX) &&
+                    Number.isFinite(p.targetY)
+                  ) {
+                    const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
+                    if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
+                      renderFwd = targetFwd;
+                    }
+                  }
+                  renderFwd = Math.max(fwd, renderFwd);
+                  const shift = (renderFwd - fwd) * latBlend;
+                  if (shift > 0) {
+                    renderPx = px + dx * shift;
+                    renderPy = py + dy * shift;
+                  }
+                }
               }
             }
           } else {
-            const maxFwd =
-              p.delivery === 'pierce_slug' ? 134 : p.delivery === 'escalating_lance' ? 122 : 84;
-            const maxLat = p.delivery === 'rapid_stream' ? 22 : 24;
-            if (fwd > 0 && fwd < maxFwd && lat <= maxLat) {
-              const muzzleWallR =
-                p.delivery === 'escalating_lance' ? 54 : p.delivery === 'pierce_slug' ? 48 : 39.5;
-              const minRear =
-                p.delivery === 'pierce_slug'
-                  ? Math.min(
-                      18,
-                      Math.max(16, (Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5) * 2.4) * 0.55 +
-                        1.2,
-                    )
-                  : 4;
-              const clearStart = muzzleWallR + minRear;
-              const handoffFwd = p.delivery === 'rapid_stream' ? 72 : clearStart + 36;
-              let renderFwd = fwd;
-              if (fwd < handoffFwd) {
-                const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
-                renderFwd = clearStart + u * (handoffFwd - clearStart);
-                const shift = renderFwd - fwd;
-                renderPx = px + dx * shift;
-                renderPy = py + dy * shift;
+            // [R33 #1/#2 P1] Exact zero-recoil barrel-tip walls (escalating_lance 57.5 clears 56.931px mitered spearhead,
+            // pierce_slug 50.0 clears 49.500px flared muzzle brake, rapid_stream 40.0 clears 39.250px rotary lip)
+            // plus smooth C0 turret-axis plane clearance under trifurcate-prism / spread (0 downrange trig).
+            if (fwd > 0 && lat < 42) {
+              const isLance = p.delivery === 'escalating_lance';
+              const isSlug = p.delivery === 'pierce_slug';
+              const muzzleWallR = isLance ? 57.5 : isSlug ? 50.0 : 40.0;
+              const safeR = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
+              const minRear = isSlug
+                ? Math.max(16, safeR * 2.4) * 0.55 + 1.2
+                : 4;
+              const rawLatHalf = isSlug
+                ? Math.max(3.6, safeR * 0.72) * 1.35 + 1.6
+                : isLance
+                  ? 5.0
+                  : 5.6;
+              // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots)
+              const tailReach = isSlug ? Math.max(86, minRear * 4.2) : isLance ? 68 : 44;
+              const maxFwd =
+                muzzleWallR * 1.65 +
+                lat * 1.3 +
+                rawLatHalf * 1.3 +
+                Math.max(tailReach, minRear + 40);
+              if (fwd < maxFwd) {
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.5 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = rawLatHalf * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
+                  }
+                }
+                const handoffFwd = isLance || isSlug ? clearStart + 36 : Math.max(72, clearStart + 28);
+                const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                let renderFwd = fwd;
+                if (fwd < handoffFwd) {
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  const targetFwd = clearStart + u * (handoffFwd - clearStart);
+                  const shift = (targetFwd - fwd) * latBlend;
+                  renderFwd = fwd + shift;
+                  renderPx = px + dx * shift;
+                  renderPy = py + dy * shift;
+                }
+                const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
+                if (fwd < handoffFwd || baseClamp < tailReach) {
+                  muzzleTailClampDist =
+                    latBlend >= 1
+                      ? baseClamp
+                      : baseClamp + (1 - latBlend) * Math.max(0, tailReach - baseClamp);
+                }
               }
-              muzzleTailClampDist = Math.max(4, renderFwd - muzzleWallR);
             }
           }
         }
@@ -30109,6 +30351,7 @@ export class AshtideScene extends Phaser.Scene {
           this.clusterA11yScratch.flashIntensity = flashVisible
             ? safeConsumeA11y.flashIntensity
             : 0;
+          this.clusterA11yScratch.reducedMotion = safeConsumeA11y.reducedMotion === true;
           const clusters = this.killClusterer.flushNow(this.clusterA11yScratch);
           this.dispatchKillClusters(clusters, flashVisible, hasRunEnd, true);
         }
@@ -34031,6 +34274,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = safeA11y.shakeEnabled ? 1 : 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = flashVisibleNow ? safeA11y.flashIntensity : 0;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         const flushedClusters = this.killClusterer.flushReady(effDtMs, this.clusterA11yScratch);
         if (flushedClusters.length > 0) {
           this.dispatchKillClusters(flushedClusters, flashVisibleNow, false);
@@ -34098,6 +34342,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = safeA11y.shakeEnabled ? 1 : 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         this.updateActiveBossDeathFx(controllerStrobeDtMs, this.clusterA11yScratch, true);
       } else if (
         this.sim.phase === 'victory' &&
@@ -34109,6 +34354,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         this.updateActiveBossDeathFx(controllerStrobeDtMs, this.clusterA11yScratch, false);
       } else {
         this.lastBossDeathFeedback = null;
@@ -34150,6 +34396,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeIntensity = 0;
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
+        this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
         this.updateActiveBossDeathFx(
           Math.min(rawDtMs, safeStrobeDtMs),
           this.clusterA11yScratch,
@@ -38010,289 +38257,6 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Draw projectiles at interpolated positions (zero-earcut, zero-batchLine triangle quads);
-    // suppress frozen mid-flight projectiles & Cinderlob mortar rings during Tide 20 Climax Victory Outro.
-    const suppressClimaxOutroProjectiles =
-      this.sim.phase === 'victory' && this.climaxVictoryTriggeredThisRun;
-    if (!suppressClimaxOutroProjectiles) {
-    const projRedlineState = this.sampleThrottleRedlineState();
-    this.syncRedlineProjectiles(projRedlineState.projectileRedlineBoost);
-    const projCount = this.sim.projectiles.length;
-    if (projCount > 0) {
-      hasPriorWorldFxOverlay = true;
-      // Pass 1 (batched, zero-GC): emit all 0x0d1015 dark contrast backings & mortar ground shadows
-      // across ALL 6 turret deliveries strictly before any Pass-2 outer sheaths and Pass-3 bright cores
-      // (zero dark-bite & zero neighbor sheath notching across crossing cores; collapses rapid_stream fillStyle
-      // switches from 120-180 -> 3-5 while keeping exact +2.0px @ 0.85 / redline +2.4px @ 0.90 backing geometry).
-      const batch = this.fillStyleBatchScratch;
-      resetFillStyleBatch(batch);
-      this.ensureRapidProjScratchCapacity(projCount);
-      const deployOuterColor = flashVisible
-        ? lerpColor(0x34b8a3, 0x4de0c8, worldFlashIntensity)
-        : 0x34b8a3;
-      const bouncedOuterColor = flashVisible
-        ? lerpColor(0x68c4e4, 0x7dd3fc, worldFlashIntensity)
-        : 0x68c4e4;
-      const redlineOuterColor = flashVisible ? 0xff451a : 0xe85a2b;
-      const deployOuterAlpha = flashVisible ? 0.86 + 0.1 * worldFlashIntensity : 0.86;
-      const bouncedOuterAlpha = flashVisible ? 0.84 + 0.12 * worldFlashIntensity : 0.84;
-      const normalOuterAlpha = flashVisible ? 0.74 + 0.14 * worldFlashIntensity : 0.74;
-      const deployCoreColor = flashVisible
-        ? lerpColor(0x63c7b5, 0xd8fff6, worldFlashIntensity)
-        : 0x63c7b5;
-      const bouncedCoreColor = flashVisible
-        ? lerpColor(0x7dd3fc, 0xe0f2fe, worldFlashIntensity)
-        : 0x7dd3fc;
-      const redlineCritCoreColor = flashVisible
-        ? lerpColor(0xfbbf24, 0xfffbeb, worldFlashIntensity)
-        : 0xfbbf24;
-      const redlineCoreColor = flashVisible
-        ? lerpColor(0xf59e0b, 0xfde047, worldFlashIntensity)
-        : 0xf59e0b;
-      const critCoreColor = flashVisible
-        ? lerpColor(0xeab308, 0xfef08a, worldFlashIntensity)
-        : 0xeab308;
-      const normalCoreColor = flashVisible
-        ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
-        : 0xd9cbb5;
-      const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
-      let rapidCount = 0;
-      let hasNonRapidProj = false;
-      for (let i = 0; i < projCount; i += 1) {
-        const p = this.sim.projectiles[i]!;
-        const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
-        const px = pos.x;
-        const py = pos.y;
-        const isDeployableShot = p.isDeployableShot === true;
-        const isRedlineShot =
-          !isDeployableShot &&
-          (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
-        if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
-          hasNonRapidProj = true;
-          drawDeliveryProjectile(
-            fx,
-            this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
-            flashVisible,
-            worldFlashIntensity,
-            this.visualTimeMs,
-            WORLD_PROJECTILE_CLIP_BOUNDS,
-            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
-            worldReducedMotion,
-            'backing',
-          );
-          resetFillStyleBatch(batch);
-          continue;
-        }
-        // [R31 #1 P0] Reject corrupted non-finite or zero-velocity projectiles cleanly (0 fillStyle, 0 tris)
-        if (
-          !Number.isFinite(px) ||
-          !Number.isFinite(py) ||
-          !Number.isFinite(p.vx) ||
-          !Number.isFinite(p.vy) ||
-          (p.vx === 0 && p.vy === 0)
-        ) {
-          continue;
-        }
-        const speed = Math.hypot(p.vx, p.vy);
-        let nx: number;
-        let ny: number;
-        if (Number.isFinite(speed) && speed > 1e-4) {
-          nx = p.vx / speed;
-          ny = p.vy / speed;
-        } else {
-          const ang = Math.atan2(p.vy, p.vx);
-          nx = Math.cos(ang);
-          ny = Math.sin(ang);
-        }
-        const isBounced = p.bouncedCount > 0;
-        const fullTailLen = isDeployableShot
-          ? 20
-          : isRedlineShot
-            ? p.isCrit
-              ? 42
-              : isBounced
-                ? 36
-                : 34
-            : p.isCrit
-              ? 30
-              : isBounced
-                ? 28
-                : 22;
-        // [M5-9A + birth-frame C0 launch projection] Project & clamp emerging main-turret rapid_stream bolts
-        // cleanly outside the r=39.5 rotary muzzle crown (38.8px barrel tip) with 0.00px overlap from tick 0.
-        let renderPx = px;
-        let renderPy = py;
-        let tailLen = fullTailLen;
-        if (!isDeployableShot && !isBounced) {
-          const turret = this.sim?.turret;
-          if (
-            turret !== undefined &&
-            Number.isFinite(turret.x) &&
-            Number.isFinite(turret.y)
-          ) {
-            const rx = px - turret.x;
-            const ry = py - turret.y;
-            const fwd = rx * nx + ry * ny;
-            const lat = Math.abs(rx * -ny + ry * nx);
-            if (fwd > 0 && fwd < 84 && lat <= 22) {
-              let renderFwd = fwd;
-              if (fwd < 72) {
-                const u = Math.max(0, Math.min(1, (fwd - 34) / (72 - 34)));
-                renderFwd = 43.5 + u * (72 - 43.5);
-                const shift = renderFwd - fwd;
-                renderPx = px + nx * shift;
-                renderPy = py + ny * shift;
-              }
-              tailLen = Math.min(fullTailLen, Math.max(4, renderFwd - 39.5));
-            }
-          }
-        }
-        const tailX = renderPx - nx * tailLen;
-        const tailY = renderPy - ny * tailLen;
-        const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
-        const headX = renderPx + nx * tipR * 1.1;
-        const headY = renderPy + ny * tipR * 1.1;
-        const outerWidth = isDeployableShot
-          ? 4.4
-          : isRedlineShot
-            ? p.isCrit
-              ? 8.6
-              : isBounced
-                ? 7.6
-                : 6.6
-            : isBounced
-              ? p.isCrit
-                ? 7
-                : 5.5
-              : p.isCrit
-                ? 6
-                : 4;
-        const backingAlpha = isRedlineShot ? 0.9 : 0.85;
-        fillThickLineBatched(
-          fx,
-          tailX,
-          tailY,
-          headX,
-          headY,
-          outerWidth + (isRedlineShot ? 2.4 : 2.0),
-          0x0d1015,
-          backingAlpha,
-          batch,
-          WORLD_PROJECTILE_CLIP_BOUNDS,
-        );
-        const idx = rapidCount;
-        rapidCount += 1;
-        this.rapidProjTailX[idx] = tailX;
-        this.rapidProjTailY[idx] = tailY;
-        this.rapidProjHeadX[idx] = headX;
-        this.rapidProjHeadY[idx] = headY;
-        const coreTailFactor = isRedlineShot ? 0.65 : 0.55;
-        const coreTailLen = Math.min(fullTailLen * coreTailFactor, tailLen);
-        this.rapidProjCoreTailX[idx] = renderPx - nx * coreTailLen;
-        this.rapidProjCoreTailY[idx] = renderPy - ny * coreTailLen;
-        this.rapidProjOuterW[idx] = outerWidth;
-        this.rapidProjOuterColor[idx] = isDeployableShot
-          ? deployOuterColor
-          : isBounced
-            ? bouncedOuterColor
-            : isRedlineShot
-              ? redlineOuterColor
-              : 0xfbbf24;
-        this.rapidProjOuterAlpha[idx] = isDeployableShot
-          ? deployOuterAlpha
-          : isBounced
-            ? bouncedOuterAlpha
-            : isRedlineShot
-              ? 0.86
-              : normalOuterAlpha;
-        this.rapidProjCoreW[idx] = isDeployableShot
-          ? 2.4
-          : isRedlineShot
-            ? p.isCrit
-              ? 4.6
-              : 3.8
-            : p.isCrit
-              ? 3.4
-              : isBounced
-                ? 2.8
-                : 2.4;
-        this.rapidProjCoreColor[idx] = isDeployableShot
-          ? deployCoreColor
-          : isBounced
-            ? bouncedCoreColor
-            : isRedlineShot
-              ? p.isCrit
-                ? redlineCritCoreColor
-                : redlineCoreColor
-              : p.isCrit
-                ? critCoreColor
-                : normalCoreColor;
-        this.rapidProjCoreAlpha[idx] = coreAlpha;
-      }
-
-      // Paint batched rapid_stream foregrounds strictly BEFORE hero delivery foregrounds
-      // (so deployable/rapid pellets never occlude hero delayed_mortar / pierce_slug / returning_blade / escalating_lance).
-      if (rapidCount > 0) {
-        // Pass 2 (batched): all rapid_stream outer tracer sheaths strictly before Pass-3 cores
-        for (let i = 0; i < rapidCount; i += 1) {
-          fillThickLineBatched(
-            fx,
-            this.rapidProjTailX[i]!,
-            this.rapidProjTailY[i]!,
-            this.rapidProjHeadX[i]!,
-            this.rapidProjHeadY[i]!,
-            this.rapidProjOuterW[i]!,
-            this.rapidProjOuterColor[i]!,
-            this.rapidProjOuterAlpha[i]!,
-            batch,
-            WORLD_PROJECTILE_CLIP_BOUNDS,
-          );
-        }
-        // Pass 3 (batched): all rapid_stream bright cores (zero sheath notching across crossing cores)
-        for (let i = 0; i < rapidCount; i += 1) {
-          fillThickLineBatched(
-            fx,
-            this.rapidProjCoreTailX[i]!,
-            this.rapidProjCoreTailY[i]!,
-            this.rapidProjHeadX[i]!,
-            this.rapidProjHeadY[i]!,
-            this.rapidProjCoreW[i]!,
-            this.rapidProjCoreColor[i]!,
-            this.rapidProjCoreAlpha[i]!,
-            batch,
-            WORLD_PROJECTILE_CLIP_BOUNDS,
-          );
-        }
-      }
-
-      if (hasNonRapidProj) {
-        for (let i = 0; i < projCount; i += 1) {
-          const p = this.sim.projectiles[i]!;
-          if (p.delivery === undefined || p.delivery === 'rapid_stream') {
-            continue;
-          }
-          const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
-          const isDeployableShot = p.isDeployableShot === true;
-          const isRedlineShot =
-            !isDeployableShot &&
-            (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
-          drawDeliveryProjectile(
-            fx,
-            this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
-            flashVisible,
-            worldFlashIntensity,
-            this.visualTimeMs,
-            WORLD_PROJECTILE_CLIP_BOUNDS,
-            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
-            worldReducedMotion,
-            'foreground',
-          );
-        }
-        resetFillStyleBatch(batch);
-      }
-    }
-    }
-
     // Draw full-road-width overheat thermal blast bands in pool-level strict 3-Pass
     // (Pass 0: ALL active bright bands' translucent curtains & wakes ->
     //  Pass 1: ALL active bright bands' 0x0d1015 @ 0.88*fade dark contour backings ->
@@ -38639,6 +38603,316 @@ export class AshtideScene extends Phaser.Scene {
       )
     ) {
       hasPriorWorldFxOverlay = true;
+    }
+
+    // [M5-12] Draw projectiles strictly AFTER drawTurret (muzzle flash & turret rings) so tick-0 emerging
+    // projectiles across all 6 canonical turrets always paint cleanly above the muzzle blast halo on fxGfx;
+    // suppress frozen mid-flight projectiles & Cinderlob mortar rings during Tide 20 Climax Victory Outro.
+    const suppressClimaxOutroProjectiles =
+      this.sim.phase === 'victory' && this.climaxVictoryTriggeredThisRun;
+    if (!suppressClimaxOutroProjectiles) {
+    const projRedlineState = this.sampleThrottleRedlineState();
+    this.syncRedlineProjectiles(projRedlineState.projectileRedlineBoost);
+    const projCount = this.sim.projectiles.length;
+    if (projCount > 0) {
+      hasPriorWorldFxOverlay = true;
+      // Pass 1 (batched, zero-GC): emit all 0x0d1015 dark contrast backings & mortar ground shadows
+      // across ALL 6 turret deliveries strictly before any Pass-2 outer sheaths and Pass-3 bright cores
+      // (zero dark-bite & zero neighbor sheath notching across crossing cores; collapses rapid_stream fillStyle
+      // switches from 120-180 -> 3-5 while keeping exact +2.0px @ 0.85 / redline +2.4px @ 0.90 backing geometry).
+      const batch = this.fillStyleBatchScratch;
+      resetFillStyleBatch(batch);
+      this.ensureRapidProjScratchCapacity(projCount);
+      const deployOuterColor = flashVisible
+        ? lerpColor(0x34b8a3, 0x4de0c8, worldFlashIntensity)
+        : 0x34b8a3;
+      const bouncedOuterColor = flashVisible
+        ? lerpColor(0x68c4e4, 0x7dd3fc, worldFlashIntensity)
+        : 0x68c4e4;
+      const redlineOuterColor = flashVisible ? 0xff451a : 0xe85a2b;
+      const deployOuterAlpha = flashVisible ? 0.86 + 0.1 * worldFlashIntensity : 0.86;
+      const bouncedOuterAlpha = flashVisible ? 0.84 + 0.12 * worldFlashIntensity : 0.84;
+      const normalOuterAlpha = flashVisible ? 0.74 + 0.14 * worldFlashIntensity : 0.74;
+      const deployCoreColor = flashVisible
+        ? lerpColor(0x63c7b5, 0xd8fff6, worldFlashIntensity)
+        : 0x63c7b5;
+      const bouncedCoreColor = flashVisible
+        ? lerpColor(0x7dd3fc, 0xe0f2fe, worldFlashIntensity)
+        : 0x7dd3fc;
+      const redlineCritCoreColor = flashVisible
+        ? lerpColor(0xfbbf24, 0xfffbeb, worldFlashIntensity)
+        : 0xfbbf24;
+      const redlineCoreColor = flashVisible
+        ? lerpColor(0xf59e0b, 0xfde047, worldFlashIntensity)
+        : 0xf59e0b;
+      const critCoreColor = flashVisible
+        ? lerpColor(0xeab308, 0xfef08a, worldFlashIntensity)
+        : 0xeab308;
+      const normalCoreColor = flashVisible
+        ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
+        : 0xd9cbb5;
+      const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
+      let rapidCount = 0;
+      let hasNonRapidProj = false;
+      for (let i = 0; i < projCount; i += 1) {
+        const p = this.sim.projectiles[i]!;
+        const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
+        const px = pos.x;
+        const py = pos.y;
+        const isDeployableShot = p.isDeployableShot === true;
+        const isRedlineShot =
+          !isDeployableShot &&
+          (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+        if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
+          hasNonRapidProj = true;
+          drawDeliveryProjectile(
+            fx,
+            this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
+            flashVisible,
+            worldFlashIntensity,
+            this.visualTimeMs,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            worldReducedMotion,
+            'backing',
+          );
+          resetFillStyleBatch(batch);
+          continue;
+        }
+        // [R31 #1 P0] Reject corrupted non-finite or zero-velocity projectiles cleanly (0 fillStyle, 0 tris)
+        if (
+          !Number.isFinite(px) ||
+          !Number.isFinite(py) ||
+          !Number.isFinite(p.vx) ||
+          !Number.isFinite(p.vy) ||
+          (p.vx === 0 && p.vy === 0)
+        ) {
+          continue;
+        }
+        const speed = Math.hypot(p.vx, p.vy);
+        let nx: number;
+        let ny: number;
+        if (Number.isFinite(speed) && speed > 1e-4) {
+          nx = p.vx / speed;
+          ny = p.vy / speed;
+        } else {
+          const ang = Math.atan2(p.vy, p.vx);
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+        }
+        const isBounced = p.bouncedCount > 0;
+        const fullTailLen = isDeployableShot
+          ? 20
+          : isRedlineShot
+            ? p.isCrit
+              ? 42
+              : isBounced
+                ? 36
+                : 34
+            : p.isCrit
+              ? 30
+              : isBounced
+                ? 28
+                : 22;
+        // [M5-9A + R33 #1/#2/#3] Project & clamp emerging main-turret rapid_stream bolts cleanly outside the
+        // r=40.0 rotary muzzle plane (clearing 39.25px backing & angled ±8deg+ Redline+Crit corners from renderAlpha=0).
+        let renderPx = px;
+        let renderPy = py;
+        let tailLen = fullTailLen;
+        if (!isDeployableShot && !isBounced) {
+          const turret = this.sim?.turret;
+          if (
+            turret !== undefined &&
+            Number.isFinite(turret.x) &&
+            Number.isFinite(turret.y)
+          ) {
+            const rx = px - turret.x;
+            const ry = py - turret.y;
+            const fwd = rx * nx + ry * ny;
+            const lat = Math.abs(rx * -ny + ry * nx);
+            if (fwd > 0 && lat < 42) {
+              const maxFwd = 118 + lat * 1.3;
+              if (fwd < maxFwd) {
+                const muzzleWallR = 40.0;
+                const clearStartRay = 44.0;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = nx * ax + ny * ay;
+                  const aimSin = Math.abs(-ny * ax + nx * ay);
+                  if (aimDot > 0.5 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = 5.6 * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + 4;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
+                  }
+                }
+                const handoffFwd = Math.max(72, clearStart + 28);
+                const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                let renderFwd = fwd;
+                if (fwd < handoffFwd) {
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  const targetFwd = clearStart + u * (handoffFwd - clearStart);
+                  const shift = (targetFwd - fwd) * latBlend;
+                  renderFwd = fwd + shift;
+                  renderPx = px + nx * shift;
+                  renderPy = py + ny * shift;
+                }
+                const baseTail = Math.min(fullTailLen, Math.max(4, renderFwd - clearStart + 4));
+                tailLen = latBlend >= 1 ? baseTail : baseTail + (1 - latBlend) * (fullTailLen - baseTail);
+              }
+            }
+          }
+        }
+        const tailX = renderPx - nx * tailLen;
+        const tailY = renderPy - ny * tailLen;
+        const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
+        const headX = renderPx + nx * tipR * 1.1;
+        const headY = renderPy + ny * tipR * 1.1;
+        const outerWidth = isDeployableShot
+          ? 4.4
+          : isRedlineShot
+            ? p.isCrit
+              ? 8.6
+              : isBounced
+                ? 7.6
+                : 6.6
+            : isBounced
+              ? p.isCrit
+                ? 7
+                : 5.5
+              : p.isCrit
+                ? 6
+                : 4;
+        const backingAlpha = isRedlineShot ? 0.9 : 0.85;
+        fillThickLineBatched(
+          fx,
+          tailX,
+          tailY,
+          headX,
+          headY,
+          outerWidth + (isRedlineShot ? 2.4 : 2.0),
+          0x0d1015,
+          backingAlpha,
+          batch,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
+        );
+        const idx = rapidCount;
+        rapidCount += 1;
+        this.rapidProjTailX[idx] = tailX;
+        this.rapidProjTailY[idx] = tailY;
+        this.rapidProjHeadX[idx] = headX;
+        this.rapidProjHeadY[idx] = headY;
+        const coreTailFactor = isRedlineShot ? 0.65 : 0.55;
+        const coreTailLen = Math.min(fullTailLen * coreTailFactor, tailLen);
+        this.rapidProjCoreTailX[idx] = renderPx - nx * coreTailLen;
+        this.rapidProjCoreTailY[idx] = renderPy - ny * coreTailLen;
+        this.rapidProjOuterW[idx] = outerWidth;
+        this.rapidProjOuterColor[idx] = isDeployableShot
+          ? deployOuterColor
+          : isBounced
+            ? bouncedOuterColor
+            : isRedlineShot
+              ? redlineOuterColor
+              : 0xfbbf24;
+        this.rapidProjOuterAlpha[idx] = isDeployableShot
+          ? deployOuterAlpha
+          : isBounced
+            ? bouncedOuterAlpha
+            : isRedlineShot
+              ? 0.86
+              : normalOuterAlpha;
+        this.rapidProjCoreW[idx] = isDeployableShot
+          ? 2.4
+          : isRedlineShot
+            ? p.isCrit
+              ? 4.6
+              : 3.8
+            : p.isCrit
+              ? 3.4
+              : isBounced
+                ? 2.8
+                : 2.4;
+        this.rapidProjCoreColor[idx] = isDeployableShot
+          ? deployCoreColor
+          : isBounced
+            ? bouncedCoreColor
+            : isRedlineShot
+              ? p.isCrit
+                ? redlineCritCoreColor
+                : redlineCoreColor
+              : p.isCrit
+                ? critCoreColor
+                : normalCoreColor;
+        this.rapidProjCoreAlpha[idx] = coreAlpha;
+      }
+
+      // Paint batched rapid_stream foregrounds strictly BEFORE hero delivery foregrounds
+      // (so deployable/rapid pellets never occlude hero delayed_mortar / pierce_slug / returning_blade / escalating_lance).
+      if (rapidCount > 0) {
+        // Pass 2 (batched): all rapid_stream outer tracer sheaths strictly before Pass-3 cores
+        for (let i = 0; i < rapidCount; i += 1) {
+          fillThickLineBatched(
+            fx,
+            this.rapidProjTailX[i]!,
+            this.rapidProjTailY[i]!,
+            this.rapidProjHeadX[i]!,
+            this.rapidProjHeadY[i]!,
+            this.rapidProjOuterW[i]!,
+            this.rapidProjOuterColor[i]!,
+            this.rapidProjOuterAlpha[i]!,
+            batch,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+          );
+        }
+        // Pass 3 (batched): all rapid_stream bright cores (zero sheath notching across crossing cores)
+        for (let i = 0; i < rapidCount; i += 1) {
+          fillThickLineBatched(
+            fx,
+            this.rapidProjCoreTailX[i]!,
+            this.rapidProjCoreTailY[i]!,
+            this.rapidProjHeadX[i]!,
+            this.rapidProjHeadY[i]!,
+            this.rapidProjCoreW[i]!,
+            this.rapidProjCoreColor[i]!,
+            this.rapidProjCoreAlpha[i]!,
+            batch,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+          );
+        }
+      }
+
+      if (hasNonRapidProj) {
+        for (let i = 0; i < projCount; i += 1) {
+          const p = this.sim.projectiles[i]!;
+          if (p.delivery === undefined || p.delivery === 'rapid_stream') {
+            continue;
+          }
+          const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
+          const isDeployableShot = p.isDeployableShot === true;
+          const isRedlineShot =
+            !isDeployableShot &&
+            (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+          drawDeliveryProjectile(
+            fx,
+            this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
+            flashVisible,
+            worldFlashIntensity,
+            this.visualTimeMs,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            worldReducedMotion,
+            'foreground',
+          );
+        }
+        resetFillStyleBatch(batch);
+      }
+    }
     }
 
     // Multi-pool transient FX congestion budget (zero GC, strictly before impactRings Pass 1):
@@ -45110,6 +45384,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const lodBulwarkSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
       if (lodBulwarkSource !== 0) {
+        const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
         const bTone = this.bulwarkToneScratch;
         // [AUD2-C2-03] Anchor swarm_lod top indicators off actual outermost hull top (including dark backing rb & #12 0.86 factor)
         const outerTopY = cy - (needsHullDarkBacking ? rb : ro) * (isKilnRamLod ? 0.86 : 0.82);
@@ -45140,7 +45415,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               0x0d1015,
               0.59,
-              overlayClip,
+              crownClip,
               pipBackStyled,
             ) || pipBackStyled;
           pipBackStyled =
@@ -45156,7 +45431,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               0x0d1015,
               0.59,
-              overlayClip,
+              crownClip,
               pipBackStyled,
             ) || pipBackStyled;
           fillStyledQuadFast(
@@ -45171,7 +45446,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             pipBackStyled,
           );
           let pipFgStyled = false;
@@ -45188,7 +45463,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               crestColor,
               crestAlpha,
-              overlayClip,
+              crownClip,
               pipFgStyled,
             ) || pipFgStyled;
           pipFgStyled =
@@ -45204,7 +45479,7 @@ export class AshtideScene extends Phaser.Scene {
               pipCy,
               crestColor,
               crestAlpha,
-              overlayClip,
+              crownClip,
               pipFgStyled,
             ) || pipFgStyled;
           fillStyledQuadFast(
@@ -45219,7 +45494,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             crestColor,
             crestAlpha,
-            overlayClip,
+            crownClip,
             pipFgStyled,
           );
         } else {
@@ -45238,7 +45513,7 @@ export class AshtideScene extends Phaser.Scene {
               3.8,
               0x0d1015,
               0.59,
-              overlayClip,
+              crownClip,
               chevBackStyled,
             ) || chevBackStyled;
           fillThickLineFast(
@@ -45250,7 +45525,7 @@ export class AshtideScene extends Phaser.Scene {
             3.8,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             chevBackStyled,
           );
           let chevFgStyled = false;
@@ -45264,7 +45539,7 @@ export class AshtideScene extends Phaser.Scene {
               1.8,
               chevColor,
               chevAlpha,
-              overlayClip,
+              crownClip,
               chevFgStyled,
             ) || chevFgStyled;
           fillThickLineFast(
@@ -45276,11 +45551,12 @@ export class AshtideScene extends Phaser.Scene {
             1.8,
             chevColor,
             chevAlpha,
-            overlayClip,
+            crownClip,
             chevFgStyled,
           );
         }
       } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
+        const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
         const lawColor = flashVisible
           ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
           : 0xf2a824;
@@ -45292,14 +45568,14 @@ export class AshtideScene extends Phaser.Scene {
         const baseY = apexY + 1.55;
         let lawBackStyled = false;
         lawBackStyled =
-          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled) ||
+          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, crownClip, lawBackStyled) ||
           lawBackStyled;
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, crownClip, lawBackStyled);
         let lawFgStyled = false;
         lawFgStyled =
-          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled) ||
+          fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, crownClip, lawFgStyled) ||
           lawFgStyled;
-        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled);
+        fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, crownClip, lawFgStyled);
       }
 
       if (!isWarden && asher.isVolatileAshfall === true) {
@@ -45843,23 +46119,33 @@ export class AshtideScene extends Phaser.Scene {
         0.98,
       );
       const wakeHasShield = asher.maxShield > 0 && asher.shield > 0;
+      const wakeBaseMinY = bodyClip.minY < overlayClip.minY ? bodyClip.minY : overlayClip.minY;
       const effectiveWakeMinY =
         onboardingBottomY > 0
-          ? Math.max(overlayClip.minY, onboardingBottomY + 2)
-          : overlayClip.minY;
+          ? Math.max(wakeBaseMinY, onboardingBottomY + 2)
+          : wakeBaseMinY;
       const wakeClip =
-        bossBarHudActive || this.bossLawBadgeVisible || onboardingBottomY > 0
+        bossBarHudActive ||
+        this.bossLawBadgeVisible ||
+        onboardingBottomY > 0 ||
+        wakeBaseMinY < overlayClip.minY
           ? this.enrageWakeClipScratch
           : overlayClip;
       if (wakeClip !== overlayClip) {
         wakeClip.minX = overlayClip.minX;
         wakeClip.maxX = overlayClip.maxX;
         wakeClip.minY = Math.max(
-          this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : overlayClip.minY,
+          this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : wakeBaseMinY,
           effectiveWakeMinY,
         );
         wakeClip.maxY = overlayClip.maxY;
       }
+      const wakeBarMinY = Math.max(
+        this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : overlayClip.minY,
+        onboardingBottomY > 0
+          ? Math.max(overlayClip.minY, onboardingBottomY + 2)
+          : overlayClip.minY,
+      );
       const wakeBarSafeTopY = Math.max(
         this.computeNonBossBarSafeTopY(
           bossBarHudActive,
@@ -45869,7 +46155,7 @@ export class AshtideScene extends Phaser.Scene {
           onboardingBottomY,
           debutPlateBottomY,
         ),
-        wakeClip.minY + 16,
+        wakeBarMinY + 16,
       );
       const wakeIsHeavyFrontShield =
         !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
@@ -49426,6 +49712,7 @@ export class AshtideScene extends Phaser.Scene {
     // - Boss escort_bulwark (source === 1): sky-blue crown arc (12 tris) + sky-blue chevron (4 tris) = 16 tris
     // - #9 ash-warder (source === 2): emerald-teal crown arc (12 tris) + central diamond crest pip (2 tris) + twin flanking wing pips (4 tris) = 18 tris
     if (bulwarkProtectionSource !== 0) {
+      const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
       const bTone = this.bulwarkToneScratch;
       const isWarderSource = bulwarkProtectionSource === 2;
       const rimColor = isWarderSource
@@ -49446,7 +49733,7 @@ export class AshtideScene extends Phaser.Scene {
         2.6,
         0x0d1015,
         0.59,
-        overlayClip,
+        crownClip,
       );
       if (isWarderSource) {
         // [AUD2-C2-02] Triad pips strictly in [cy - r - 6.98, cy - r - 4.44]: >= 0.52px below HP rim (7.50), 0 overlap vs crown backing (4.40) & fg (3.85)
@@ -49469,7 +49756,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             crownBackStyled,
           ) || crownBackStyled;
         crownBackStyled =
@@ -49485,7 +49772,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             crownBackStyled,
           ) || crownBackStyled;
         fillStyledQuadFast(
@@ -49500,7 +49787,7 @@ export class AshtideScene extends Phaser.Scene {
           pipCy,
           0x0d1015,
           0.59,
-          overlayClip,
+          crownClip,
           crownBackStyled,
         );
         let crownFgStyled = drawPrecomputedArcFast(
@@ -49512,7 +49799,7 @@ export class AshtideScene extends Phaser.Scene {
           1.5,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
         );
         crownFgStyled =
           fillStyledQuadFast(
@@ -49527,7 +49814,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             rimColor,
             rimAlpha,
-            overlayClip,
+            crownClip,
             crownFgStyled,
           ) || crownFgStyled;
         crownFgStyled =
@@ -49543,7 +49830,7 @@ export class AshtideScene extends Phaser.Scene {
             pipCy,
             rimColor,
             rimAlpha,
-            overlayClip,
+            crownClip,
             crownFgStyled,
           ) || crownFgStyled;
         fillStyledQuadFast(
@@ -49558,7 +49845,7 @@ export class AshtideScene extends Phaser.Scene {
           pipCy,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
           crownFgStyled,
         );
       } else {
@@ -49576,7 +49863,7 @@ export class AshtideScene extends Phaser.Scene {
             2.6,
             0x0d1015,
             0.59,
-            overlayClip,
+            crownClip,
             crownBackStyled,
           ) || crownBackStyled;
         fillThickLineFast(
@@ -49588,7 +49875,7 @@ export class AshtideScene extends Phaser.Scene {
           2.6,
           0x0d1015,
           0.59,
-          overlayClip,
+          crownClip,
           crownBackStyled,
         );
         let crownFgStyled = drawPrecomputedArcFast(
@@ -49600,7 +49887,7 @@ export class AshtideScene extends Phaser.Scene {
           1.5,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
         );
         crownFgStyled =
           fillThickLineFast(
@@ -49612,7 +49899,7 @@ export class AshtideScene extends Phaser.Scene {
             1.3,
             rimColor,
             rimAlpha,
-            overlayClip,
+            crownClip,
             crownFgStyled,
           ) || crownFgStyled;
         fillThickLineFast(
@@ -49624,11 +49911,12 @@ export class AshtideScene extends Phaser.Scene {
           1.3,
           rimColor,
           rimAlpha,
-          overlayClip,
+          crownClip,
           crownFgStyled,
         );
       }
     } else if (!isWarden && asher.bulwarkAura === undefined && this.activeLaw2TempoSurge) {
+      const crownClip = !isWarden && bodyClip.minY < overlayClip.minY ? bodyClip : overlayClip;
       const lawColor = flashVisible
         ? lerpColor(0xf2a824, 0xfbbf24, asherFlashIntensity)
         : 0xf2a824;
@@ -49647,7 +49935,7 @@ export class AshtideScene extends Phaser.Scene {
         2.6,
         0x0d1015,
         0.59,
-        overlayClip,
+        crownClip,
       );
       lawBackStyled =
         fillThickLineFast(
@@ -49659,7 +49947,7 @@ export class AshtideScene extends Phaser.Scene {
           2.8,
           0x0d1015,
           0.59,
-          overlayClip,
+          crownClip,
           lawBackStyled,
         ) || lawBackStyled;
       fillThickLineFast(
@@ -49671,7 +49959,7 @@ export class AshtideScene extends Phaser.Scene {
         2.8,
         0x0d1015,
         0.59,
-        overlayClip,
+        crownClip,
         lawBackStyled,
       );
       let lawFgStyled = drawPrecomputedArcFast(
@@ -49683,7 +49971,7 @@ export class AshtideScene extends Phaser.Scene {
         1.5,
         lawColor,
         lawAlpha,
-        overlayClip,
+        crownClip,
       );
       lawFgStyled =
         fillThickLineFast(
@@ -49695,7 +49983,7 @@ export class AshtideScene extends Phaser.Scene {
           1.3,
           lawColor,
           lawAlpha,
-          overlayClip,
+          crownClip,
           lawFgStyled,
         ) || lawFgStyled;
       fillThickLineFast(
@@ -49707,7 +49995,7 @@ export class AshtideScene extends Phaser.Scene {
         1.3,
         lawColor,
         lawAlpha,
-        overlayClip,
+        crownClip,
         lawFgStyled,
       );
     }

@@ -271,6 +271,9 @@ const MAX_EVENT_PARTICLE_COUNT = 256;
 const MAX_HITSTOP_DURATION_MS = 1000;
 const MAX_HITSTOP_COOLDOWN_MS = 60_000;
 const MAX_HITSTOP_FROZEN_MS_PER_SEC = 10_000;
+const MAX_SCREEN_SHAKE_OFFSET_PX = 128;
+const MAX_SCREEN_SHAKE_ROTATION_RAD = 1.0;
+const MAX_SCREEN_SHAKE_DECAY_PER_SEC = 1000;
 
 function positiveIntOr(
   value: number | undefined,
@@ -393,13 +396,18 @@ export function normalizeFeelConfig(
             baseMaxFrozenMsPerSec === Number.POSITIVE_INFINITY ? 135 : baseMaxFrozenMsPerSec,
             MAX_HITSTOP_FROZEN_MS_PER_SEC,
           );
-  const normalMaxOffsetPx = nonNegativeOr(
+  const normalMaxOffsetPx = boundedNonNegativeOr(
     ss?.normalMaxOffsetPx,
     base.screenShake.normalMaxOffsetPx,
+    MAX_SCREEN_SHAKE_OFFSET_PX,
   );
   const heavyMaxOffsetPx = Math.max(
     normalMaxOffsetPx,
-    nonNegativeOr(ss?.heavyMaxOffsetPx, base.screenShake.heavyMaxOffsetPx),
+    boundedNonNegativeOr(
+      ss?.heavyMaxOffsetPx,
+      base.screenShake.heavyMaxOffsetPx,
+      MAX_SCREEN_SHAKE_OFFSET_PX,
+    ),
   );
 
   return {
@@ -466,10 +474,18 @@ export function normalizeFeelConfig(
       crit: normalizeTierConfig(dn?.crit, base.damageNumbers.crit),
     },
     screenShake: {
-      decayPerSec: nonNegativeOr(ss?.decayPerSec, base.screenShake.decayPerSec),
+      decayPerSec: boundedNonNegativeOr(
+        ss?.decayPerSec,
+        base.screenShake.decayPerSec,
+        MAX_SCREEN_SHAKE_DECAY_PER_SEC,
+      ),
       normalMaxOffsetPx,
       heavyMaxOffsetPx,
-      maxRotationRad: nonNegativeOr(ss?.maxRotationRad, base.screenShake.maxRotationRad),
+      maxRotationRad: boundedNonNegativeOr(
+        ss?.maxRotationRad,
+        base.screenShake.maxRotationRad,
+        MAX_SCREEN_SHAKE_ROTATION_RAD,
+      ),
       directionalBias: clamp01(finiteOr(ss?.directionalBias, base.screenShake.directionalBias)),
       heavyTraumaThreshold: clamp01(
         finiteOr(ss?.heavyTraumaThreshold, base.screenShake.heavyTraumaThreshold),

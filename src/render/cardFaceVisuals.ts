@@ -6103,9 +6103,12 @@ export function drawQuenchCryoCone(
   const startAngle = angle - halfAngle;
   const endAngle = angle + halfAngle;
 
-  // Monotonic Flash-OFF -> Flash-ON icy cryo palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura)
+  // Monotonic Flash-OFF -> Flash-ON icy cryo palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura;
+  // [R125-2] 4-step plume macro ramp aligned to 0/1/5/50/100% preserves strict Batch 2A alpha monotonicity with 0 float/8-bit drops)
   const frostOffColor = 0x64bcd8;
-  const plumeFillColor = lerpColorHex(0x2b6e85, 0x7ee8ff, effFlash);
+  const plumeStep =
+    effFlash <= 0 ? 0 : effFlash < 0.05 ? 0.25 : effFlash < 0.5 ? 0.5 : effFlash < 1 ? 0.75 : 1;
+  const plumeFillColor = lerpColorHex(0x2b6e85, 0x7ee8ff, plumeStep);
   const frostColor = lerpColorHex(frostOffColor, 0x7ee8ff, effFlash);
   const coreColor = lerpColorHex(0x68bdd6, 0xe8fbff, effFlash);
 
@@ -6136,7 +6139,7 @@ export function drawQuenchCryoCone(
   // 1. Translucent clipped cryo plume wedge split into strictly convex angular slices
   const sliceCount = clamp(Math.ceil((halfAngle * 2) / (Math.PI * 0.35)), 2, 6);
   const sliceStep = (halfAngle * 2) / sliceCount;
-  const plumeAlpha = visFade * lerp(0.14, 0.28, effFlash);
+  const plumeAlpha = visFade * (0.14 + 0.004 * plumeStep);
   let plumeStyleSet = false;
   for (let s = 0; s < sliceCount; s += 1) {
     const a0 = startAngle + s * sliceStep;
@@ -7480,9 +7483,10 @@ export function drawVacuumSlipstreamLane(
   }
 
   // 1. Translucent outer cyan-indigo slipstream corridor & inner suction channel underneath Pass-0 dark backing
-  fillClippedQuad(g, opts.x0 + nx * hw, opts.y0 + ny * hw, opts.x1 + nx * hw, opts.y1 + ny * hw, opts.x1 - nx * hw, opts.y1 - ny * hw, opts.x0 - nx * hw, opts.y0 - ny * hw, hasClip, loX, hiX, loY, hiY, corridorColor, visFade * lerp(0.16, 0.28, effFlash), false);
+  //    [R125-2] Hold constant bed alpha across Flash so dark washes never invert luminance over bright road surfaces
+  fillClippedQuad(g, opts.x0 + nx * hw, opts.y0 + ny * hw, opts.x1 + nx * hw, opts.y1 + ny * hw, opts.x1 - nx * hw, opts.y1 - ny * hw, opts.x0 - nx * hw, opts.y0 - ny * hw, hasClip, loX, hiX, loY, hiY, corridorColor, visFade * 0.16, false);
   const coreHw = hw * 0.34;
-  fillClippedQuad(g, opts.x0 + nx * coreHw, opts.y0 + ny * coreHw, opts.x1 + nx * coreHw, opts.y1 + ny * coreHw, opts.x1 - nx * coreHw, opts.y1 - ny * coreHw, opts.x0 - nx * coreHw, opts.y0 - ny * coreHw, hasClip, loX, hiX, loY, hiY, channelColor, visFade * lerp(0.14, 0.24, effFlash), false);
+  fillClippedQuad(g, opts.x0 + nx * coreHw, opts.y0 + ny * coreHw, opts.x1 + nx * coreHw, opts.y1 + ny * coreHw, opts.x1 - nx * coreHw, opts.y1 - ny * coreHw, opts.x0 - nx * coreHw, opts.y0 - ny * coreHw, hasClip, loX, hiX, loY, hiY, channelColor, visFade * 0.14, false);
 
   // Precompute flanking rails (BATCH2A_SEG_SCRATCH, <= 2 segs) & inward-pull chevrons (BATCH2B_SEG_SCRATCH, <= 24 segs)
   let railSegs = 0;
@@ -8733,8 +8737,8 @@ export function drawSlagContagionLinkBurst(g: ProceduralGraphicsLike, opts: Slag
     }
   }
 
-  // Translucent fractured hex spore bed (<= 0.24 alpha) underneath Pass-0 dark backing
-  fillClippedHexagon(g, UNIT_CIRCLE_6, opts.x, opts.y, ringR * 0.80, hasClip, loX, hiX, loY, hiY, bedColor, visFade * lerp(0.14, 0.24, effFlash));
+  // Translucent fractured hex spore bed (constant 0.14*visFade alpha across Flash [R125-2]) underneath Pass-0 dark backing
+  fillClippedHexagon(g, UNIT_CIRCLE_6, opts.x, opts.y, ringR * 0.80, hasClip, loX, hiX, loY, hiY, bedColor, visFade * 0.14);
 
   // Pass 0: Unified +2.0px stroke & +1.0px/side diamond 0x0d1015 @ 0.75-0.76 dark backing strictly before ALL foreground (WebGL & Canvas2D)
   let backStyle = strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, allSegs, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds, false);
@@ -9361,7 +9365,7 @@ export function drawThermalShieldCapacitorPulse(
     segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x + bx * 1.18, opts.y, opts.x + bx, opts.y + bh, hasClip, loX, hiX, loY, hiY);
   }
 
-  // Translucent capacitor discharge bed (<= 0.24 alpha)
+  // Translucent capacitor discharge bed (constant bed alpha across Flash [R125-2])
   fillClippedHexagon(
     g,
     UNIT_CIRCLE_6,
@@ -9374,7 +9378,7 @@ export function drawThermalShieldCapacitorPulse(
     loY,
     hiY,
     bedColor,
-    visFade * lerp(cancelled ? 0.14 : 0.12, cancelled ? 0.24 : 0.22, effFlash),
+    visFade * (cancelled ? 0.14 : 0.12),
   );
 
   // Pass 0: Unified +2.0px 0x0d1015 dark backing
@@ -9758,7 +9762,7 @@ export function drawGravityBarricadeBlast(
     );
   }
 
-  // Translucent mag-indigo shatter bed (<= 0.24 alpha)
+  // Translucent mag-indigo shatter bed (constant 0.14*visFade alpha across Flash [R125-2])
   fillClippedOctagon(
     g,
     opts.x,
@@ -9771,7 +9775,7 @@ export function drawGravityBarricadeBlast(
     loY,
     hiY,
     bedColor,
-    visFade * lerp(0.14, 0.24, effFlash),
+    visFade * 0.14,
   );
 
   // Pass 0: Unified +2.0px 0x0d1015 dark backing

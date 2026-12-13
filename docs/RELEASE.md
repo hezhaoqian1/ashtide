@@ -14,9 +14,9 @@
 | 命令 | 对应入口 | 核心用途 |
 | --- | --- | --- |
 | `npm run release` | `node tools/release/cli.ts` | **标准交付入口**：串联 `typecheck` → 核心/发布单测 → 2× 干净构建可复现比对 → 确定性试玩包目录 + `.zip` + `CHECKSUMS.sha256` + 往返自检 → `size-budget` 产物体积预算守卫 |
-| `npm run release -- --smoke` | `node tools/release/cli.ts --smoke` | **完整交付 + 浏览器冒烟**：在 `npm run release` 基础上，自动解压 `.zip` 并在 `127.0.0.1:16819` 启动 Headless Chrome 验收根路径 `/` 与子路径 `/ashtide-playtest/` |
-| `npm run release:verify` | `node tools/release/verify.ts` | **独立验收试玩包**：自动定位 `release/` 下最新的 `*-playable.zip`（或指定 `--zip`/`--dir`），校验 `.zip.sha256`、`CHECKSUMS.sha256`、`build-info.json`、HTML 审计、真实 Chrome 双路径启动与 `#boot-loader` 卸载 |
-| `npm run release:bench` | `node tools/release/bench-load.ts` | **真实浏览器首屏与弱网基准**：同机多次冷启采集 FP/FCP/DCL/Load/`canvasReadyMs`/传输字节/`bootShellDismissed`，支持 `none`/`4g`/`fast3g` CDP 限速、`br`/`gzip`/`none` 压缩与 `auto`/`canvas` 双渲染器 |
+| `npm run release -- --smoke` | `node tools/release/cli.ts --smoke` | **完整交付 + 浏览器三路冒烟**：在 `npm run release` 基础上，自动解压 `.zip` 并在 `127.0.0.1:16819` 启动 Headless Chrome 验收桌面根路径 `/`、桌面子路径 `/ashtide-playtest/` 与 Android Pixel 7 移动端 `mobile-subpath`（默认强锁 `<= 1` WebGL Program 且拦截 Canvas2D 回退） |
+| `npm run release:verify` | `node tools/release/verify.ts` | **独立验收试玩包**：自动定位 `release/` 下最新的 `*-playable.zip`（或指定 `--zip`/`--dir`），校验 `.zip.sha256`、`CHECKSUMS.sha256`、`build-info.json`、HTML 审计、真实 Chrome 三路径启动（含移动端 `MobilePipeline` 1-Program fail-closed 门禁）与 `#boot-loader` 卸载 |
+| `npm run release:bench` | `node tools/release/bench-load.ts` | **真实浏览器首屏与弱网基准**：同机多次冷启采集 FP/FCP/DCL/Load/`canvasReadyMs`/传输字节/WebGL Shader·Program 计数/`bootShellDismissed`，支持 `desktop`/`mobile`（Android Pixel 7 `390×844@3x`）设备预设、`none`/`4g`/`fast3g` CDP 限速、`br`/`gzip`/`none` 压缩、`auto`/`canvas` 双渲染器与 `--max-webgl-programs=<N>` 上限守卫 |
 | `npm run release:budget` | `node tools/release/budget.ts` | **产物体积预算与基线差分守卫**：校验 `dist/` 总 raw/gzip、单 JS 分块、`phaser-engine` 引擎块、`index.html`、7 个分块分组与 `.zip` 体积上限，并支持按历史 `build-info.json` 输出逐块字节差分 |
 | `npm run build:verify` | `node tools/release/repro.ts` | **仅验证构建可复现性**：执行 2× 干净 `vite build`，逐文件比对产物清单、字节数、Gzip 体积与 SHA-256，并执行 `dist/index.html` 子路径可移植性审计 |
 | `npm run release:changelog` | `node tools/release/changelog.ts` | **确定性变更说明生成器**：从隔离 Git 历史按 9 个中文分类输出 `RELEASE_NOTES.md` 或 `CHANGELOG.md` |
@@ -48,10 +48,11 @@
    - 复用第 3 步已采集的 `dist/` 清单与第 4 步 `.zip` 字节数调用 `tools/release/budget.ts`，校验 `dist/` 总 raw/gzip、单 JS 分块、`phaser-engine` 引擎块、`index.html`、7 个分块分组及 `.zip` 体积上限（可通过 `--baseline=<build-info.json>` 附带逐块字节差分；在 `ASHTIDE_PHASER_MODE=full` 等显式调试场景可用 `--no-budget` 跳过）。
 6. **`browser-smoke`（可选 `--smoke` 或独立 `npm run release:verify`）**
    - 校对 `.zip.sha256`（若存在）→ 安全解压 `.zip` 至系统临时目录 → 复验 `CHECKSUMS.sha256`、`build-info.json` 与 HTML 审计。
-   - 在 `127.0.0.1:16819` 启动内置零依赖静态 HTTP 服务器，拉起真实 Headless Chrome（或 Edge）分别访问：
-     - 根路径：`http://127.0.0.1:16819/?seed=20261207`
-     - 子路径：`http://127.0.0.1:16819/ashtide-playtest/?seed=20261207`
-   - 逐项校验：`#app canvas` 挂载且宽高 `> 0`、JS 资源从预期前缀返回 `HTTP 200`、子路径期间**零同源越界请求**、零 Console/Page/Network 错误，以及 `<meta name="ashtide-*">` 与冻结的 `window.__ASHTIDE_BUILD__` 和 `build-info.json` 逐字段一致。
+   - 在 `127.0.0.1:16819` 启动内置零依赖静态 HTTP 服务器，拉起真实 Headless Chrome（或 Edge）分别访问三条独立路由：
+     - 桌面根路径（`root`，`1280×720@1x`）：`http://127.0.0.1:16819/?seed=20261207`
+     - 桌面子路径（`subpath`，`1280×720@1x`）：`http://127.0.0.1:16819/ashtide-playtest/?seed=20261207`
+     - 移动端竖屏子路径（`mobile-subpath`，Android 14 Pixel 7 UA `390×844@3x` + 5 点触控仿真）：`http://127.0.0.1:16819/ashtide-playtest/?seed=20261207`
+   - 逐项校验：`#app canvas` 挂载且宽高 `> 0`、`#boot-loader` 卸载、JS 资源从预期前缀返回 `HTTP 200`、子路径期间**零同源越界请求**、零 Console/Page/Network 错误、`mobile-subpath` 冷启及稳态后严格满足 WebGL 渲染器与 **`<= 1` 个 WebGL Program**（fail-closed，防移动端懒编译桌面 `MultiPipeline` 或静默回退 Canvas2D 绕过），以及 `<meta name="ashtide-*">` 与冻结的 `window.__ASHTIDE_BUILD__` 和 `build-info.json` 逐字段一致。
    - 验收结束立即关闭 HTTP 服务、终止浏览器进程树并清理临时目录，不残留常驻进程。
 
 ### 1.3 各发布工具 CLI 参数参考
@@ -70,12 +71,14 @@
 --baseline=<path>     可选：传入历史 build-info.json 输出 size-budget 字节差分（在 Gate #1 前预加载快照）
 --precompress         为可压缩静态资源生成确定性 .gz（L9 跨平台归零头）与 Brotli .br（Q11）侧车并接入 CHECKSUMS 与解压校验
 --skip-checks         跳过 typecheck 与单测闸门（仅限本地快速调试，正式交付严禁使用）
---smoke               打包完成后立即解压并在 Headless Chrome 执行根路径 + 子路径冒烟验收
---port=<N>            --smoke 本地 HTTP 验收端口（1..65535，默认：16819）
---subpath=<path>      --smoke 子路径验收路由（默认：/ashtide-playtest/）
---chrome-path=<path>  显式指定 Chrome/Edge 可执行文件路径
---json                向 stdout 输出完整结构化 JSON 报告
---help, -h            打印帮助信息
+--smoke                           打包完成后立即解压并在 Headless Chrome 执行桌面根路径 + 桌面子路径 + 移动端三路冒烟验收
+--skip-mobile                     --smoke 时跳过 Android Pixel 7 移动端 mobile-subpath 校验（不可与 --max-mobile-webgl-programs 共用，且必须配合 --smoke）
+--max-mobile-webgl-programs=<N>   --smoke 时覆盖移动端冷启 WebGL Program 预算上限（非负安全整数，默认：1；调试 ASHTIDE_PHASER_MODE=full 时可配合 --no-budget 调整，且必须配合 --smoke）
+--port=<N>                        --smoke 本地 HTTP 验收端口（1..65535，默认：16819）
+--subpath=<path>                  --smoke 子路径验收路由（默认：/ashtide-playtest/）
+--chrome-path=<path>              显式指定 Chrome/Edge 可执行文件路径
+--json                            向 stdout 输出完整结构化 JSON 报告
+--help, -h                        打印帮助信息
 ```
 
 #### `npm run release:verify -- [options]`（`tools/release/verify.ts`）
@@ -85,10 +88,12 @@
 --dir=<path>          待验收的已解压试玩包目录路径（与 --zip 互斥）
 --port=<N>            Chrome 验收本地 HTTP 端口（默认：16819）
 --subpath=<path>      子路径验收路由（默认：/ashtide-playtest/）
---chrome-path=<path>  显式指定 Chrome/Edge 可执行文件路径
---skip-browser        跳过浏览器启动，仅验证 ZIP 侧车哈希、安全解压、CHECKSUMS.sha256、build-info.json 与 HTML 审计
---json                向 stdout 输出完整结构化 JSON 报告
---help, -h            打印帮助信息
+--chrome-path=<path>              显式指定 Chrome/Edge 可执行文件路径
+--skip-browser                    跳过浏览器启动，仅验证 ZIP 侧车哈希、安全解压、CHECKSUMS.sha256、build-info.json 与 HTML 审计（与 --max-mobile-webgl-programs 互斥）
+--skip-mobile                     跳过 Android Pixel 7 移动端 mobile-subpath 与 WebGL Program 上限校验（与 --max-mobile-webgl-programs 互斥）
+--max-mobile-webgl-programs=<N>   移动端冷启 WebGL Program 预算上限（非负安全整数，默认：1；>=1 时强制验证 WebGL 渲染器与 >=1 Program，fail-closed）
+--json                            向 stdout 输出完整结构化 JSON 报告
+--help, -h                        打印帮助信息
 ```
 
 #### `npm run build:verify -- [options]`（`tools/release/repro.ts`）
@@ -113,7 +118,9 @@
 --throttle=none|4g|fast3g CDP 网络限速档位（默认：none）
 --renderer=auto|canvas    渲染器模式；canvas 会禁用 WebGL/WebGL2 测 Canvas2D 降级（默认：auto）
 --compression=br|gzip|none HTTP 响应压缩开关（默认：gzip，支持 br/gzip 预压缩侧车直出模拟真实 CDN）
---chrome-path=<path>      显式指定 Chrome/Edge 可执行文件路径
+--device=desktop|mobile    视口与 UA 预设；mobile 仿真 Android 14 Pixel 7 390×844@3x 与 5 点触控（默认：desktop）
+--max-webgl-programs=<N>   可选 fail-closed 冷启 WebGL Program 上限（非负安全整数，如 1；非 canvas 模式下 >=1 时同步拒绝 Canvas2D 回退 `gl=0/0`）
+--chrome-path=<path>       显式指定 Chrome/Edge 可执行文件路径
 --out=<path>              将完整结构化 JSON 报告安全写入文件
 --json                    向 stdout 输出完整结构化 JSON 报告
 --help, -h                打印帮助信息
@@ -161,7 +168,7 @@
 | 环境变量 | 默认值 | 作用范围 | 规则与说明 |
 | --- | --- | --- | --- |
 | `ASHTIDE_BASE` | `./` | `vite.config.ts` | 控制生产构建资源路径前缀。默认 `./` 确保相对路径可移植；拒绝包含控制字符、引号、尖括号或反斜杠的值。**注意**：标准发布流水线（`build:verify` / `release`）的 HTML 审计强制禁止根绝对路径（如 `/assets/`），正式交付请保持默认 `./`。 |
-| `ASHTIDE_PHASER_MODE` | `slim` | `vite.config.ts`、`tools/release/phaser-slim*.{js,cjs,ts}` | 控制 Phaser 3.90 打包与 `dev` 预构建模式。默认 `slim` 经构建期/预构建期零侵入别名与 `resolveId`/`load` 钩子引入定制裁剪入口、10 组零损合并事件常量虚拟模块（将 163 个单常量 CJS 碎片收敛为 10 组字面量，消除 153 个冷启模块闭包与 `require()`）、共享 fail-loud 辅助模块（`phaser-slim-unsupported.cjs`，统一 57 个 slim stub 诊断模板与 350+ 裁剪包装）及轻量 `PipelineManager`/`FX`/`Mask`/`Matrix4`/`DataManager`/`CacheManager`/`Config`/`InputPlugin`/`InputManager`/`KeyboardPlugin`/`Pointer`/`PluginManager`/`SceneManager`/`ScaleManager`/`CameraManager`/`BaseCamera`/`TextureManager`/`CanvasTexture`/`Frame`/`Texture`/`Text`/`TextStyle`/`Graphics`/`Earcut`/`GameObject`/`Size`/`TransformMatrix`/`Transform`/`Device.OS`/`Device.Browser`/`CanvasRenderer`/`WebGLRenderer`/`WebGLPipeline`/`WebGLShader` 等桩（保留 WebGL + Canvas2D 双渲染器、`MultiPipeline`/`MobilePipeline` 惰性单着色器冷启、移动端相机填充/闪屏复用 `MobilePipeline` 避免战中懒编译 `MultiPipeline`、`fastGraphicsBatch` 零开销批处理 fast-path、`Graphics.generateTexture`、`Image`、`Text`（含描边/阴影/自定义换行回调/padding/lineSpacing/WebGL 纹理上传与 LRU 缓存契约）、`Scale` FIT/RESIZE 与场景级键鼠/多指输入；剔除未使用的物理/瓦片/加载器/缓动/音效/粒子/14 组 PostFX/Utility/Light/Rope/BitmapMask/GeometryMask/SinglePipeline/3D Matrix4/Video·Audio 探针/矩阵数组工具/KeyCombo/KeyMap/Snapshot/非矩形 Geom/游戏对象拖拽命中与手势速度插值、动态插件加载、多场景切换队列、全屏 API、相机边界裁剪与 JSON 多相机反序列化、图集/雪碧图/压缩纹理/DynamicTexture/像素读回、`RenderTarget` & `WebGLFramebufferWrapper`、`WebGLRenderer` 30 次冷启压缩纹理扩展探针/FBO 栈/Spector/视频纹理上传、`WebGLPipeline` 未使用 uniform setter、`CanvasRenderer` 快照/renderToTexture/`GetBlendModes` 动态探针，以及 `Text` 内置英文折行/RTL DOM 挂载/`justify` 齐行/逐字 `letterSpacing`/`GetAdvancedValue` 与整包 `Math.RandomDataGenerator`，引擎块累计缩小 **`79.1%`** 至 **`~250 kB` / `244.05 KiB` / `gz9 66.07 KiB` / `br11 55.76 KiB`**，WebGL 冷启离屏 FBO 分配由 `58 -> 3 -> 0`、冷启着色器程序由 `12+ -> 3 -> 1` 且移动端全程保持单 program 零战中着色器编译卡顿）；设为 `full` 可一键回退至完整版 Phaser 3.90（非法值快速报错）。 |
+| `ASHTIDE_PHASER_MODE` | `slim` | `vite.config.ts`、`tools/release/phaser-slim*.{js,cjs,ts}` | 控制 Phaser 3.90 打包与 `dev` 预构建模式。默认 `slim` 经构建期/预构建期零侵入别名与 `resolveId`/`load` 钩子引入定制裁剪入口、10 组零损合并事件常量虚拟模块（将 163 个单常量 CJS 碎片收敛为 10 组字面量，消除 153 个冷启模块闭包与 `require()`）、共享 fail-loud 辅助模块（`phaser-slim-unsupported.cjs`，统一 57 个 slim stub 诊断模板与 350+ 裁剪包装）及轻量 `PipelineManager`/`FX`/`Mask`/`Matrix4`/`DataManager`/`CacheManager`/`Config`/`InputPlugin`/`InputManager`/`KeyboardPlugin`/`Pointer`/`PluginManager`/`SceneManager`/`ScaleManager`/`CameraManager`/`BaseCamera`/`TextureManager`/`CanvasTexture`/`Frame`/`Texture`/`Text`/`TextStyle`/`Graphics`/`Earcut`/`GameObject`/`Size`/`TransformMatrix`/`Transform`/`Device.OS`/`Device.Browser`/`CanvasRenderer`/`WebGLRenderer`/`WebGLPipeline`/`WebGLShader` 等桩（保留 WebGL + Canvas2D 双渲染器、`MultiPipeline`/`MobilePipeline` 惰性单着色器冷启、移动端相机填充/闪屏复用 `MobilePipeline` 避免战中懒编译 `MultiPipeline`、`fastGraphicsBatch` 零开销批处理 fast-path、`Graphics.generateTexture`、`Image`、`Text`（含描边/阴影/自定义换行回调/padding/lineSpacing/WebGL 纹理上传与 LRU 缓存契约）、`Scale` FIT/RESIZE 与场景级键鼠/多指输入；剔除未使用的物理/瓦片/加载器/缓动/音效/粒子/14 组 PostFX/Utility/Light/Rope/BitmapMask/GeometryMask/SinglePipeline/3D Matrix4/Video·Audio 探针/矩阵数组工具/KeyCombo/KeyMap/Snapshot/非矩形 Geom/游戏对象拖拽命中与手势速度插值、动态插件加载、多场景切换队列、全屏 API、相机边界裁剪与 JSON 多相机反序列化、图集/雪碧图/压缩纹理/DynamicTexture/像素读回、`RenderTarget` & `WebGLFramebufferWrapper`、`WebGLRenderer` 30 次冷启压缩纹理扩展探针/FBO 栈/Spector/视频纹理上传、`WebGLPipeline` 未使用 uniform setter、`CanvasRenderer` 快照/renderToTexture/`GetBlendModes` 动态探针，以及 `Text` 内置英文折行/RTL DOM 挂载/`justify` 齐行/逐字 `letterSpacing`/`GetAdvancedValue` 与整包 `Math.RandomDataGenerator`，引擎块累计缩小 **`78.9%`** 至 **`~252 kB` / `246.29 KiB` / `gz9 66.51 KiB` / `br11 56.13 KiB`**，WebGL 冷启离屏 FBO 分配由 `58 -> 3 -> 0`、冷启着色器程序由 `12+ -> 3 -> 1` 且移动端全程保持单 program 零战中着色器编译卡顿）；设为 `full` 可一键回退至完整版 Phaser 3.90（非法值快速报错）。 |
 | `PORT` | `16782`（发布组验收固定 `16819`） | `vite.config.ts` (`dev`/`preview`) | 控制 Vite 本地开发/预览服务器端口（绑定 `127.0.0.1` 且 `strictPort: true`；非法值自动回退至 `16782`）。发布组所有预览、冒烟验收（`verify.ts` 默认 `16819`）与实机试玩统一固定使用 **`16819`**，与主仓 `16782` 及 QA 组 `16786` 严格隔离。 |
 | `SOURCE_DATE_EPOCH` | 未设置时取 `HEAD` 提交时间（无 Git 时取 `0`） | `tools/release/version.ts`、`vite.config.ts`、`package.ts` | 非负整数 Unix 秒数（上限 `8640000000000`）。用于显式固定构建时间戳（UTC），覆盖页面 `<meta>`、`window.__ASHTIDE_BUILD__`、`build-info.json`、`RELEASE_NOTES.md` 及 `.zip` 条目时间。 |
 | `ASHTIDE_RELEASE_TAG` | `v<packageVersion>+<7位短SHA>[-dirty]` | `tools/release/version.ts`、`cli.ts` | 显式指定版本标签（等效 `--tag`）。自动剥离 `refs/tags/` 前缀；数字开头自动补 `v`，`V` 开头转小写 `v`；校验合法字符并拦截 `..`/`//` 及尾部 `/` 或 `.`。产物目录与文件名 slug 由其安全规范化生成（最长 128 字符，并规避 Windows 保留设备名）。 |
@@ -191,13 +198,13 @@ release/
 ├── <slug>/                        # 解压即玩目录（含全部 13 项交付文件）
 │   ├── index.html                 # 含零白屏内联 #boot-loader 首屏壳与 file:// 提示
 │   ├── assets/
-│   │   ├── index-<hash>.js        # 入口与主场景编排块（~957 KiB / gz9 ~238 KiB / br11 ~177 KiB）
-│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~244 KiB / gz9 ~66 KiB / br11 ~56 KiB）
-│   │   ├── game-sim-<hash>.js     # 确定性模拟与元进度块（~626 KiB / gz9 ~177 KiB / br11 ~143 KiB）
-│   │   ├── game-data-<hash>.js    # 卡牌与灰者数据叶子块（~191 KiB / gz9 ~60 KiB / br11 ~47 KiB）
+│   │   ├── index-<hash>.js        # 入口与主场景编排块（~960 KiB / gz9 ~239 KiB / br11 ~178 KiB）
+│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~246 KiB / gz9 ~67 KiB / br11 ~56 KiB）
+│   │   ├── game-sim-<hash>.js     # 确定性模拟与元进度块（~627 KiB / gz9 ~177 KiB / br11 ~143 KiB）
+│   │   ├── game-data-<hash>.js    # 卡牌与灰者数据叶子块（~192 KiB / gz9 ~60 KiB / br11 ~48 KiB）
 │   │   ├── game-audio-<hash>.js   # 程序化音效与音乐引擎叶子块（~158 KiB / gz9 ~45 KiB / br11 ~37 KiB）
-│   │   ├── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~745 KiB / gz9 ~218 KiB / br11 ~177 KiB）
-│   │   └── game-ui-<hash>.js      # 局内交互面板与辅助 HUD 块（~130 KiB / gz9 ~40 KiB / br11 ~35 KiB）
+│   │   ├── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~755 KiB / gz9 ~221 KiB / br11 ~179 KiB）
+│   │   └── game-ui-<hash>.js      # 局内交互面板与辅助 HUD 块（~131 KiB / gz9 ~40 KiB / br11 ~35 KiB）
 │   ├── build-info.json
 │   ├── CHECKSUMS.sha256
 │   ├── RELEASE_NOTES.md
@@ -333,7 +340,7 @@ npm run release:verify -- --subpath=/ashtide-playtest/
 
 ### 4.5 自建静态站 / CDN 零 CPU 预压缩托管（`--precompress`：Brotli `.br` + Gzip `.gz`）
 
-默认 `npm run release` 保持精简 itch.io 归档（`~710 KiB`，不含预压缩侧车）；面向自建 Nginx / Caddy / 对象存储 + CDN 托管时，可加 `--precompress` 一键产出跨平台字节确定性的 `.gz`（Level 9，归零 RFC 1952 `mtime`/`OS` 头）与 `.br`（Brotli Quality 11）侧车并同步写入 `build-info.json`（`precompressed[]`）与 `CHECKSUMS.sha256`：
+默认 `npm run release` 保持精简 itch.io 归档（约 `860 KiB`，不含预压缩侧车）；面向自建 Nginx / Caddy / 对象存储 + CDN 托管时，可加 `--precompress` 一键产出跨平台字节确定性的 `.gz`（Level 9，归零 RFC 1952 `mtime`/`OS` 头）与 `.br`（Brotli Quality 11）侧车并同步写入 `build-info.json`（`precompressed[]`）与 `CHECKSUMS.sha256`：
 
 ```bash
 npm run release -- --precompress --smoke
@@ -376,7 +383,7 @@ npm run release -- --precompress --smoke
 
 - **目录清理防护（`resolveOutDirSafe`）**：拒绝将仓库根目录、文件系统根目录、祖先目录、符号链接、Windows 设备前缀路径或受保护源码目录（`.git`、`node_modules`、`src`、`tests`、`tools`、`types`、`docs`）作为构建清理目录。
 - **ZIP 与解压防线（`zip.ts` / `verify.ts`）**：校验 CRC-32 与 Local/Central Header 一致性，拦截 Zip Slip 路径穿越、符号链接/UNIX 特殊文件/Windows Reparse Point、大小写碰撞、文件与目录名碰撞、Central Directory 尾夹带数据与压缩炸弹（默认总解压上限 `256 MiB`），解压时逐级创建父目录并核验 `realpathSync`。
-- **静态验收服务隔离（`verify.ts`）**：仅绑定 `127.0.0.1`、仅允许 `GET`/`HEAD`、附加 `x-content-type-options: nosniff` 与 `cache-control: no-store`、拒绝目录遍历与符号链接；`finally` 块中强制断开连接并终止 Chrome 进程树。
+- **静态验收服务隔离（`verify.ts`）**：仅绑定 `127.0.0.1`、仅允许 `GET`/`HEAD`、附加 `x-content-type-options: nosniff` 与 `cache-control: no-store`、拒绝目录遍历、符号链接、控制字符及 Windows NTFS ADS（`:` 冒号返回 HTTP 403）；`finally` 块中强制断开连接并终止 Chrome 进程树。
 - **多组源码隔离红线**：发布组仅维护构建、打包、验证与交付文档链路，绝不越界修改 `src/sim/`、`src/data/`、`src/audio/`、`src/meta/`、`src/render/` 及其他小组测试文件。
 
 ### 5.3 常见失败排障
@@ -391,6 +398,7 @@ npm run release -- --precompress --smoke
 | `browser-smoke` / `release:verify` | `16819` 端口被占用 | 关闭占用 `16819` 的旧进程，或临时传入 `--port=<空闲端口>` |
 | `browser-smoke` / `release:verify` | 未探测到 Chrome/Edge | 设置环境变量 `CHROME_PATH` 或传入 `--chrome-path=<浏览器可执行文件路径>`；无浏览器 CI 节点先运行 `--skip-browser` 完成离线校验 |
 | `browser-smoke`（`subpath`） | 报 `leaked same-origin request outside subpath` | 页面发起了越出子路径前缀的根绝对请求；检查 `index.html` 或静态资源路径是否绕过了相对 `base: './'` |
+| `browser-smoke`（`mobile-subpath`） | 报 `WebGL program count ... exceeded` 或 `expected WebGL renderer` | 移动端触发了额外着色器编译（如 `MultiPipeline` 懒编译）或静默回退 Canvas2D；用 `npm run release:bench -- --device=mobile --route=subpath --max-webgl-programs=1` 复现排查；若调试 `ASHTIDE_PHASER_MODE=full` 可搭配 `--no-budget --max-mobile-webgl-programs=16` 或 `--skip-mobile` |
 
 ### 5.4 回滚策略（按提交 / 标签精确回滚）
 
@@ -440,20 +448,21 @@ npm run release -- --precompress --smoke
 
 > 统一测试环境：同机 Headless Chrome `1280×720@1x`、端口 `127.0.0.1:16819`、`?seed=20261207`、禁用缓存、每次独立临时用户目录（`npm run release:bench` 采集，全部档位 `console=0 / page=0 / failedRequests=0` 且 `bootShellDismissed=100%`）。
 
-| 指标 | R3 优化前（`e16d461` 同口径基准） | R3 优化后（Gzip） | R4.4 `--precompress`（Brotli Q11） | Round-4B + `main`（Brotli Q11） | Round-4K-5 + R134 + `main@#579`（`eca2eca`，Brotli Q11） | 总收益（对比 R3 优化前） |
+| 指标 | R3 优化前（`e16d461` 同口径基准） | R3 优化后（Gzip） | R4.4 `--precompress`（Brotli Q11） | Round-4B + `main`（Brotli Q11） | Round-4K-5 + R146 + `main@#603`（`1f25ade`，Brotli Q11） | 总收益（对比 R3 优化前） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dist/` 原始总体积 | `2,571,923 B` (`2.45 MiB`) | `1,913,297 B` (`1.82 MiB`) | `1,914,656 B` (`1.83 MiB`) | `2,973,830 B` (`2.84 MiB`) | **`3,132,395 B`** (`2.99 MiB`，含 8 组全量主干内容) | 引擎裁剪持续对冲全量内容扩张 |
-| `dist/` 压缩总体积（Gzip L9 / Brotli Q11） | `704,672 B` (`688.2 KiB` gz9) | `532,555 B` (`520.1 KiB` gz9) | `431,157 B` (`421.1 KiB` br11) | `642,533 B` (`627.5 KiB` br11) | **`690,485 B`**（**`674.3 KiB`** br11；`848.3 KiB` gz9） | **`-2.0%`**（较 gz9 再降 **`-20.5%`**） |
-| Phaser 3.90 引擎块（`full` vs `slim`） | `1,194.29 kB`（gz `318.37 kB`） | `527.50 kB`（gz `140.48 kB`） | `527.50 kB`（br11 `110.35 KiB`） | `348.44 kB`（br11 `74.95 KiB`） | **`249.91 kB`**（**`244.05 KiB`**，gz9 **`66.07 KiB`**，br11 **`55.76 KiB`**） | **`-79.1%`** raw / **`-78.7%`** gz |
-| WebGL 冷启动 FBO / 着色器程序 | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `3` FBO / `3` Program | **`0` FBO / `1` Program**（移动端相机填充/闪屏全程复用 `MobilePipeline`） | **`-100%`** FBO / **`-91.7%+`** Shader |
-| **Regular 4G**（`~10 Mbps / 40ms RTT`，5 次中位数）**FCP** | `2,360.0 ms` | `508.0 ms`（gz） | `416.0 ms`（br11） | `516.0 ms`（br11） | **`604.0 ms`**（br11，min `548.0 ms`，线传 `676.6 KiB`） | **`-74.4%`** |
-| **Regular 4G** `canvasReadyMs` / `loadEventEnd` | `2,332.8 ms` / `2,644.6 ms` | `637.6 ms` / `955.4 ms`（gz） | `538.8 ms` / `792.4 ms`（br11） | `791.9 ms` / `807.7 ms`（br11） | **`830.6 ms`** / **`862.1 ms`**（min `753.1 ms`，mean `824.3 ms`） | **`-64.4%`** / **`-67.4%`** |
-| **Fast 3G**（`1.6 Mbps / 150ms RTT`，3 次中位数）**FCP** | `13,148.0 ms` | `584.0 ms`（gz） | `512.0 ms`（br11） | `480.0 ms`（br11） | **`564.0 ms`**（br11，min `556.0 ms`） | **`-95.7%`**（消除 ~12.6s 白屏） |
-| **Fast 3G** `canvasReadyMs` / `loadEventEnd` | `13,172.3 ms` / `13,654.5 ms` | `3,004.0 ms` / `3,374.6 ms`（gz） | `2,492.8 ms` / `2,737.2 ms`（br11） | `3,657.8 ms` / `3,635.7 ms`（br11） | **`3,852.3 ms`** / **`3,843.7 ms`**（br11 `676.6 KiB`，min `3,750.8 ms`） | **`-70.8%`** / **`-71.9%`** |
-| **Canvas2D 降级**（`--renderer=canvas`，2 次中位数）`canvasReadyMs` / `load` | `248.3 ms` / `373.0 ms`（不限速） | `127.0 ms` / `209.2 ms`（不限速） | — | `739.4 ms` / `765.3 ms`（4G br11） | **`809.4 ms`** / **`789.6 ms`**（4G br11；FCP **`554.0 ms`**） | 4G 弱网下 `< 0.85s` 首帧 |
+| `dist/` 原始总体积 | `2,571,923 B` (`2.45 MiB`) | `1,913,297 B` (`1.82 MiB`) | `1,914,656 B` (`1.83 MiB`) | `2,973,830 B` (`2.84 MiB`) | **`3,150,892 B`** (`3.00 MiB`，含 8 组全量主干内容) | 引擎裁剪持续对冲全量内容扩张 |
+| `dist/` 压缩总体积（Gzip L9 / Brotli Q11） | `704,672 B` (`688.2 KiB` gz9) | `532,555 B` (`520.1 KiB` gz9) | `431,157 B` (`421.1 KiB` br11) | `642,533 B` (`627.5 KiB` br11) | **`694,955 B`**（**`678.7 KiB`** br11；`853.9 KiB` gz9） | **`-1.4%`**（较 gz9 再降 **`-20.5%`**） |
+| Phaser 3.90 引擎块（`full` vs `slim`） | `1,194.29 kB`（gz `318.37 kB`） | `527.50 kB`（gz `140.48 kB`） | `527.50 kB`（br11 `110.35 KiB`） | `348.44 kB`（br11 `74.95 KiB`） | **`252.21 kB`**（**`246.29 KiB`**，gz9 **`66.51 KiB`**，br11 **`56.13 KiB`**） | **`-78.9%`** raw / **`-78.6%`** gz |
+| WebGL 冷启动 FBO / 着色器程序 | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `3` FBO / `3` Program | **`0` FBO / `1` Program**（桌面与移动端均经 fail-closed `<= 1` 门禁实测锁死） | **`-100%`** FBO / **`-91.7%+`** Shader |
+| **Regular 4G 桌面**（`~10 Mbps / 40ms RTT`，3 次中位数）**FCP** | `2,360.0 ms` | `508.0 ms`（gz） | `416.0 ms`（br11） | `516.0 ms`（br11） | **`556.0 ms`**（br11，min `548.0 ms`，线传 `681.0 KiB`） | **`-76.4%`** |
+| **Regular 4G 桌面** `canvasReadyMs` / `loadEventEnd` | `2,332.8 ms` / `2,644.6 ms` | `637.6 ms` / `955.4 ms`（gz） | `538.8 ms` / `792.4 ms`（br11） | `791.9 ms` / `807.7 ms`（br11） | **`867.6 ms`** / **`837.1 ms`**（min `840.2 ms`，`2/1`） | **`-62.8%`** / **`-68.3%`** |
+| **Regular 4G 移动端**（Android Pixel 7 `390×844@3x` `/ashtide-playtest/`，3 次中位数） | — | — | — | — | FCP **`836.0 ms`**（min `668.0 ms`） / `canvasReadyMs` **`866.9 ms`**（min `772.5 ms`，`2/1 <= 1`） | 竖屏 3× HiDPI 4G 子路径 `< 0.9s` 首帧 |
+| **Fast 3G 桌面**（`1.6 Mbps / 150ms RTT`，2 次中位数）**FCP** | `13,148.0 ms` | `584.0 ms`（gz） | `512.0 ms`（br11） | `480.0 ms`（br11） | **`714.0 ms`**（br11，min `668.0 ms`） | **`-94.6%`**（消除 ~12.4s 白屏） |
+| **Fast 3G 桌面** `canvasReadyMs` / `loadEventEnd` | `13,172.3 ms` / `13,654.5 ms` | `3,004.0 ms` / `3,374.6 ms`（gz） | `2,492.8 ms` / `2,737.2 ms`（br11） | `3,657.8 ms` / `3,635.7 ms`（br11） | **`3,807.9 ms`** / **`3,864.5 ms`**（br11 `681.0 KiB`，min `3,757.3 ms`） | **`-71.1%`** / **`-71.7%`** |
+| **Canvas2D 降级**（`--renderer=canvas`，2 次中位数）`canvasReadyMs` / `load` | `248.3 ms` / `373.0 ms`（不限速） | `127.0 ms` / `209.2 ms`（不限速） | — | `739.4 ms` / `765.3 ms`（4G br11） | **`811.5 ms`** / **`837.9 ms`**（4G br11；FCP **`642.0 ms`**，`0/0 <= 0`） | 4G 弱网下 `< 0.85s` 首帧 |
 | Console / Page / Network 错误 | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | WebGL 与 Canvas2D 双渲染器 0 报错 |
 
-> 注 1：本地 `127.0.0.1` 不限速 RTT `< 1 ms`，浏览器在首个合成器帧提交前即已下载完并行分块并直接进入同步模块求值；而在真实网络环境（Regular 4G / Fast 3G）下，内联 `#boot-loader` 首屏壳将 FCP 从 `2.36 s / 13.15 s` 压低至 `~0.56–0.60 s`（`-74.4%` ~ `-95.7%`），彻底消除白屏等待。
+> 注 1：本地 `127.0.0.1` 不限速 RTT `< 1 ms`，浏览器在首个合成器帧提交前即已下载完并行分块并直接进入同步模块求值；而在真实网络环境（Regular 4G / Fast 3G）下，内联 `#boot-loader` 首屏壳将桌面 FCP 从 `2.36 s / 13.15 s` 压低至 `~0.56–0.71 s`（`-76.4%` ~ `-94.6%`），彻底消除白屏等待。
 
 ### 6.3 最终试玩包实机真玩验收与存证截图（R4.3）
 

@@ -805,7 +805,12 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
     const baselineFg = fxSpy.triangles.filter((t) => t.color !== DARK_BACKING_HEX).length;
 
     const spreadDegs = [-18, -9, 0, 9, 18] as const;
-    const birthScenarios: ReadonlyArray<{ label: string; renderAlpha: number; pellets: Projectile[] }> = [
+    const birthScenarios: ReadonlyArray<{
+      label: string;
+      renderAlpha: number;
+      useInterpCapture?: boolean;
+      pellets: Projectile[];
+    }> = [
       {
         label: 'real-engine muzzle spawn (x=270, y=840-34, spread=±18°)',
         renderAlpha: 1,
@@ -822,16 +827,17 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
           });
         }),
       },
-      {
-        label: 'authentic tick-0 interpolated birth volley via renderInterp.captureBeforeTick (alpha=0/0.5/1, r=4.5, spread=±18°)',
-        renderAlpha: 0.5,
+      ...([0, 0.5, 1] as const).map((alpha, aIdx) => ({
+        label: `authentic tick-0 interpolated birth volley via renderInterp.captureBeforeTick (alpha=${alpha}, r=4.5, spread=±18°)`,
+        renderAlpha: alpha,
+        useInterpCapture: true,
         pellets: spreadDegs.map((deg, idx) => {
           const ang = -Math.PI / 2 + (deg * Math.PI) / 180;
           const vx = Math.cos(ang) * 980;
           const vy = Math.sin(ang) * 980;
           const dt = 1 / 60;
           // Post-step tick-0 pellet position = muzzle(0,-34) + v * FIXED_DT; captureBeforeTick before spawn makes renderInterp back-project cleanly!
-          return makePellet(205 + idx, {
+          return makePellet(205 + aIdx * 10 + idx, {
             x: TURRET_X + vx * dt,
             y: TURRET_Y - 34 + vy * dt,
             prevX: TURRET_X,
@@ -841,7 +847,7 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
             radius: 4.5,
           });
         }),
-      },
+      })),
       {
         label: 'ray-placed birth volley (fwd=30..37, spread=±18°)',
         renderAlpha: 1,
@@ -868,8 +874,8 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
     for (const scenario of birthScenarios) {
       fxSpy.clear();
       worldSpy.clear();
-      if (scenario.renderAlpha !== 1) {
-        // [R32 #3] Prime renderInterp snapshot BEFORE adding newly spawned tick-0 pellets so interpolation REALLY executes!
+      if (scenario.useInterpCapture) {
+        // [R32 #3 + R33 #3] Prime renderInterp snapshot BEFORE adding newly spawned tick-0 pellets so interpolation REALLY executes!
         sim.projectiles = [];
         scene.renderInterp.captureBeforeTick(sim);
         sim.projectiles = scenario.pellets;
@@ -997,7 +1003,7 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
       vy: outerDy * 980,
       radius: 4.5,
     });
-    for (const crossDeg of [-143.41, -60.59] as const) {
+    for (const crossDeg of [-143.41, -60.59, -162.0, -42.0] as const) {
       sim.turret.aimAngle = ((crossDeg + 0.03) * Math.PI) / 180;
       const snapA = scene.fillDeliveryProjScratch(outerPellet, outerPellet.x, outerPellet.y, true);
       const axA = snapA.x;
@@ -1007,7 +1013,7 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
       const jumpPx = Math.hypot(snapB.x - axA, snapB.y - ayA);
       expect(
         jumpPx,
-        `[R32 #1] 0.06deg aim sweep across aimDot=0.75 (${crossDeg}deg) must stay C0 continuous (< 0.5px, no teleport pop)`,
+        `[R32 #1 + R142-1] 0.06deg aim sweep across ${crossDeg}deg (aimDot=0.75 & 0.50) must stay C0 continuous (< 0.5px, no teleport pop)`,
       ).toBeLessThan(0.5);
     }
     // Also verify handoff boundary continuity across aimDot=0.75 at fwd ~ 75.26
@@ -1107,6 +1113,70 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
         expect(prevMuzzleY - ms.y, `real muzzle-origin r=4.5 s=${s} C0 step <= 2.2px`).toBeLessThanOrEqual(2.2);
       }
       prevMuzzleY = ms.y;
+    }
+
+    // I. [R142-1 P1] Enlarged scatter pellets (r=20, r=30) & wide spread deg=50° (lat=26.05) must clear r>=38.5px
+    // with 0.00px barrel overlap AND smooth C0 lat taper across lat=26..43 (zero step jump at lat=26.05)
+    sim.turret.aimAngle = -Math.PI / 2;
+    for (const bigR of [20, 30] as const) {
+      for (const deg of [0, 18, 50] as const) {
+        const ang = -Math.PI / 2 + (deg * Math.PI) / 180;
+        fxSpy.clear();
+        worldSpy.clear();
+        sim.projectiles = [
+          makePellet(600 + bigR + deg, {
+            x: TURRET_X,
+            y: TURRET_Y - 34,
+            prevX: TURRET_X,
+            prevY: TURRET_Y - 34,
+            vx: Math.cos(ang) * 980,
+            vy: Math.sin(ang) * 980,
+            radius: bigR,
+          }),
+        ];
+        scene.renderWorld(1);
+        expect(fxSpy.triangles.length).toBeGreaterThanOrEqual(6);
+        let minRBig = Infinity;
+        let maxYBig = -Infinity;
+        for (const t of fxSpy.triangles) {
+          for (const [vx, vy] of [
+            [t.x0, t.y0],
+            [t.x1, t.y1],
+            [t.x2, t.y2],
+          ] as const) {
+            const r = Math.hypot(vx - TURRET_X, vy - TURRET_Y);
+            if (r < minRBig) minRBig = r;
+            if (vy > maxYBig) maxYBig = vy;
+          }
+        }
+        expect(
+          minRBig,
+          `[R142-1] r=${bigR} deg=${deg}° minR (${minRBig.toFixed(2)}) >= 38.5px`,
+        ).toBeGreaterThanOrEqual(MUZZLE_WALL_R - 0.05);
+        expect(
+          maxYBig,
+          `[R142-1] r=${bigR} deg=${deg}° maxY (${maxYBig.toFixed(2)}) <= 801.5`,
+        ).toBeLessThanOrEqual(MAX_CLEAR_Y + 0.05);
+      }
+    }
+    // Wide spread deg=50° (lat = 34 * sin(50°) = 26.045) for canonical r=4.5 must NOT hard-jump to unclamped!
+    let prevLatY = NaN;
+    for (let latTest = 24; latTest <= 43; latTest += 0.5) {
+      const lp = makePellet(700, {
+        x: TURRET_X + latTest,
+        y: TURRET_Y - 34,
+        vx: 0,
+        vy: -980,
+        radius: 4.5,
+      });
+      const ls = scene.fillDeliveryProjScratch(lp, lp.x, lp.y, true);
+      if (Number.isFinite(prevLatY)) {
+        expect(
+          Math.abs(ls.y - prevLatY),
+          `[R142-1] lat=${latTest} must transition C0 smoothly (<= 1.2px per 0.5px lat step, no jump at lat=26.05)`,
+        ).toBeLessThanOrEqual(1.2);
+      }
+      prevLatY = ls.y;
     }
   });
 });
