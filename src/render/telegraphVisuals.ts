@@ -22,6 +22,10 @@
 import { lerpHexColor } from './bossDeathFx';
 import { clamp01 } from './config';
 import {
+  tryFillConvexPolyFanFastBatch,
+  tryFillQuadFastBatch,
+} from './fastGraphicsBatch';
+import {
   applyFillStyleCached,
   createFillStyleBatchScratch,
   fillThickLineBatched,
@@ -564,6 +568,23 @@ function fillClippedConvexPolyFromBufA(
 
   applyFillStyleCached(g, color, alpha, scratch);
   if (hasFastTri) {
+    if (
+      count === 4
+        ? tryFillQuadFastBatch(
+            g,
+            vx0,
+            vy0,
+            src[2]!,
+            src[3]!,
+            src[4]!,
+            src[5]!,
+            src[6]!,
+            src[7]!,
+          )
+        : tryFillConvexPolyFanFastBatch(g, src, count)
+    ) {
+      return true;
+    }
     for (let i = 1; i < count - 1; i += 1) {
       g.fillTriangle!(
         vx0,

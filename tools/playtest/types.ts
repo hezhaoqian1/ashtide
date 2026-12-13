@@ -8,6 +8,8 @@ export type ChromeFramePace = 'fast' | 'uncapped' | 'vsync';
 
 export type RendererType = 'webgl2' | 'webgl' | 'canvas2d' | 'unknown';
 
+export type PhaserBuildMode = 'slim' | 'full';
+
 export type PlaytestSimPhase =
   | 'combat'
   | 'intermission'
@@ -270,6 +272,7 @@ export interface PlaytestEnvironmentInfo {
   readonly gameDirty: boolean | null;
   readonly qaHarnessTreeHash: string | null;
   readonly qaHarnessDirty: boolean | null;
+  readonly phaserMode: PhaserBuildMode;
   readonly unlockAllCards: boolean;
   readonly startTide: number | null;
   readonly screenshotsEnabled: boolean;

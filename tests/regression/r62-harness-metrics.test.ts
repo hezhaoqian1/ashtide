@@ -1521,6 +1521,7 @@ function mockRunnerDependencies(CdpClientClass: ManagedMockCdpHarness['CdpClient
     ensureViteServer: async () => ({
       baseUrl: 'http://127.0.0.1:4173',
       port: 4173,
+      phaserMode: 'slim',
       reused: true,
       reusePath: 'reused-existing',
       stop: async () => undefined,
@@ -4445,7 +4446,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   phase: 'combat',
                   hp: 95,
                   kills: 10 + (step - 8) * 3,
-                  appliedUpgrades: ['chassis-kill-vent'],
                   turret: makeTurret(1, false),
                   horde: makeHorde(14),
                 }),
@@ -4464,7 +4464,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   ],
                   hp: 95,
                   kills: 25,
-                  appliedUpgrades: ['chassis-kill-vent'],
                   turret: makeTurret(1, false),
                   horde: makeHorde(0),
                 }),
@@ -4479,7 +4478,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   phase: 'combat',
                   hp: 80,
                   kills: 25 + (step - 16) * 4,
-                  appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
                   turret: makeTurret(1, false),
                   horde: makeHorde(18),
                 }),
@@ -4495,7 +4493,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   phase: 'defeat',
                   hp: 0,
                   kills: 41,
-                  appliedUpgrades: ['chassis-kill-vent', 'tuning-feed-servo'],
                   turret: makeTurret(1, false),
                   horde: makeHorde(18),
                   meta: makeMeta(step >= 22),
@@ -5092,7 +5089,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   phase: 'combat',
                   hp: 80,
                   kills: step,
-                  appliedUpgrades: ['chassis-kill-vent'],
                   turret: makeTurret(1, false),
                   horde: makeHorde(12),
                 }),
@@ -5106,7 +5102,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   phase: 'defeat',
                   hp: 0,
                   kills: 10,
-                  appliedUpgrades: ['chassis-kill-vent'],
                   turret: makeTurret(1, false),
                   horde: makeHorde(12),
                   meta: makeMeta(step >= 12),
@@ -5563,7 +5558,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   phase: 'combat',
                   hp: 90,
                   kills: 60 + (step - 62) * 2,
-                  appliedUpgrades: ['chassis-kill-vent'],
                   turret: {
                     ...makeTurret(1, false),
                     heat: 82,
@@ -5583,7 +5577,6 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
                   phase: 'defeat',
                   hp: 0,
                   kills: 68,
-                  appliedUpgrades: ['chassis-kill-vent'],
                   turret: makeTurret(1, false),
                   horde: makeHorde(14),
                   meta: makeMeta(step >= 68),
@@ -6341,8 +6334,8 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
     }
   });
 
-  it('Mobile tactical lifts AIM_ID=1 on empty road without pressing COOL_ID=2 (preserving r58 touch behavior)', () => {
-    const mobileCases: readonly {
+  it('[R74-7 / R83-1] Mobile tactical holds COOL_ID=2 on empty road for sensitive cards (#07/#21/#22/#25/#26/#49) & warm barrel (>=68%), while safe cold/mid-heat vanilla lifts AIM_ID=1 cleanly without COOL_ID=2', () => {
+    const mobileHoldCases: readonly {
       readonly label: string;
       readonly appliedUpgrades: readonly string[];
       readonly heat: number;
@@ -6356,10 +6349,11 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
       { label: '#49 aegis-discharge', appliedUpgrades: ['survival-aegis-discharge'], heat: 25 },
       { label: '#21 gearshift-surge', appliedUpgrades: ['chassis-gearshift-surge'], heat: 25 },
       { label: '#25 slag-bleed-cooler', appliedUpgrades: ['chassis-slag-bleed-cooler'], heat: 25 },
+      { label: '#22 redline-governor', appliedUpgrades: ['chassis-redline-governor'], heat: 25 },
       { label: 'warm vanilla barrel', appliedUpgrades: [], heat: 72 },
     ];
 
-    for (const tc of mobileCases) {
+    for (const tc of mobileHoldCases) {
       const mobileRun = runSingleCombatDecision({
         mobile: true,
         policy: 'tactical',
@@ -6371,7 +6365,8 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
           turret: makeLanceTurret({ heat: tc.heat }),
         }),
         // Frame 2 (tick=20, >8 sim ticks later so R67-2 fire-buffer flush is expired): empty road
-        // -> MUST lift AIM_ID=1 without pressing COOL_ID=2
+        // -> [R83-1] MUST lift AIM_ID=1 AND hold COOL_ID=2 because AshtideScene.computeHoldFire()
+        // hands-free auto-fires whenever Cool Pad is not held.
         nextTelemetry: makeTelemetrySnapshot({
           tick: 20,
           ashers: [],
@@ -6380,24 +6375,52 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
         }),
       });
 
-      expect(mobileRun.box.mouseEvents, `[R74-7] Mobile (${tc.label}) must dispatch 0 MouseEvents`).toHaveLength(0);
+      expect(mobileRun.box.mouseEvents, `[R83-1] Mobile (${tc.label}) must dispatch 0 MouseEvents`).toHaveLength(0);
       expect(
         mobileRun.box.touchEvents.some(
           (e) => e.type === 'touchstart' && e.changedTouches.includes(1),
         ),
-        `[R74-7] Mobile (${tc.label}) must start AIM_ID=1 when enemy is engageable`,
+        `[R83-1] Mobile (${tc.label}) must start AIM_ID=1 when enemy is engageable`,
       ).toBe(true);
       expect(
         mobileRun.box.touchEvents.some(
           (e) => e.type === 'touchend' && e.changedTouches.includes(1),
         ),
-        `[R74-7] Mobile (${tc.label}) must lift AIM_ID=1 on empty road`,
+        `[R83-1] Mobile (${tc.label}) must lift AIM_ID=1 on empty road`,
       ).toBe(true);
       expect(
-        mobileRun.box.touchEvents.some((e) => e.changedTouches.includes(2) || e.touches.includes(2)),
-        `[R74-7] Mobile (${tc.label}) must NOT press COOL_ID=2 on empty road`,
-      ).toBe(false);
+        mobileRun.box.touchEvents.some((e) => e.type === 'touchstart' && e.changedTouches.includes(2)),
+        `[R83-1] Mobile (${tc.label}) must press COOL_ID=2 on empty road`,
+      ).toBe(true);
       const lastTouch = mobileRun.box.touchEvents[mobileRun.box.touchEvents.length - 1];
+      expect(lastTouch?.touches, `[R83-1] Mobile (${tc.label}) must hold only COOL_ID=2 ([2]) on empty road`).toEqual([2]);
+    }
+
+    // Safe cold/mid-heat vanilla barrel (no sensitive cards, heat < 68%): still lifts AIM_ID=1 without COOL_ID=2
+    for (const safeHeat of [25, 56, 67]) {
+      const safeRun = runSingleCombatDecision({
+        mobile: true,
+        policy: 'tactical',
+        initialTelemetry: makeTelemetrySnapshot({
+          tick: 1,
+          ashers: [makeAsherSnapshot({ id: 302, simY: 360 })],
+          appliedUpgrades: [],
+          turret: makeLanceTurret({ heat: safeHeat }),
+        }),
+        nextTelemetry: makeTelemetrySnapshot({
+          tick: 20,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeLanceTurret({ heat: safeHeat }),
+        }),
+      });
+
+      expect(safeRun.box.mouseEvents).toHaveLength(0);
+      expect(
+        safeRun.box.touchEvents.some((e) => e.changedTouches.includes(2) || e.touches.includes(2)),
+        `[R83-1] Mobile safe vanilla barrel (heat=${safeHeat}) must NOT press COOL_ID=2 on empty road`,
+      ).toBe(false);
+      const lastTouch = safeRun.box.touchEvents[safeRun.box.touchEvents.length - 1];
       expect(lastTouch?.touches).toEqual([]);
     }
   });
@@ -8901,5 +8924,404 @@ describe('[R80-2] Dedicated overheat screenshot capture slot alongside redline-o
       earlyOverheatShots,
       '[R80-2] overheated=true only while renderedFrames <= 60 (including frame 60 boundary) must capture neither redline-or-overheat nor overheat',
     ).toEqual([]);
+  });
+});
+
+describe('[R83-1] Mobile empty-road Cool Pad parity with AshtideScene.computeHoldFire()', () => {
+  function makeMobileTurret(
+    id: string,
+    overrides: Partial<TelemetrySnapshot['turret']> = {},
+    options?: { readonly omitShotsFired?: boolean },
+  ): TelemetrySnapshot['turret'] {
+    return {
+      id,
+      heat: 30,
+      maxHeat: 100,
+      overheated: false,
+      throttleTier: 1,
+      throttleLabel: '标准',
+      inRedlineZone: false,
+      redlineDamageBonus: 0,
+      ...(options?.omitShotsFired === true ? {} : { shotsFired: 0 }),
+      ...overrides,
+    };
+  }
+
+  function runMultiFrameMobileCombat(params: {
+    readonly turretId: 'cinderlob' | 'ashlance' | 'mawbore';
+    readonly policy?: 'tactical' | 'dumb';
+    readonly frames: readonly TelemetrySnapshot[];
+  }): {
+    readonly box: VmHarnessSandbox;
+    readonly activeTouchesByFrame: readonly (readonly number[])[];
+  } {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: params.turretId,
+      policy: params.policy ?? 'tactical',
+      mobile: true,
+      maxFrames: Math.max(20, params.frames.length + 5),
+      warmupFrames: 0,
+      ticksPerFrame: 1,
+      screenshotsEnabled: false,
+    });
+
+    box.setTelemetry(params.frames[0]!);
+    let step = 0;
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      if (step < params.frames.length) {
+        box.setTelemetry(params.frames[step]!);
+      }
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    box.resumeFromPause();
+
+    const activeTouchesByFrame: number[][] = [];
+    for (let i = 0; i < params.frames.length; i += 1) {
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      const lastTouch = box.touchEvents[box.touchEvents.length - 1];
+      activeTouchesByFrame.push(lastTouch ? [...lastTouch.touches].sort((a, b) => a - b) : []);
+    }
+    return { box, activeTouchesByFrame };
+  }
+
+  it('(1) cinderlob tactical at heat=78 holds COOL_ID=2 on Mobile empty road, latches through hysteresis (68% -> 60%), and drops cleanly at <= 56% cool floor', () => {
+    // Verify non-vacuously that upstream decideThrottleAction leaves holdFire=false at T0 heat=78
+    // and T1 heat=68 on empty road so Mobile COOL_ID=2 hold proves hoisted emptyRoadHold + latch.
+    const liveBot = createBotPolicyRuntime(readLiveBotCardConstants());
+    const t0HotDec = liveBot.decideThrottleAction(
+      'tactical',
+      'cinderlob',
+      {
+        tick: 10,
+        tide: 1,
+        hitstopMs: 0,
+        hp: 100,
+        maxHp: 100,
+        hasEngageable: false,
+        ashers: [],
+        turret: makeMobileTurret('cinderlob', { heat: 78, throttleTier: 0, throttleLabel: '慢档' }),
+      },
+      liveBot.createControllerState(),
+      [],
+    );
+    expect(
+      t0HotDec.holdFire,
+      '[R83-1] upstream decideThrottleAction must leave holdFire=false at cinderlob T0 heat=78 on empty road',
+    ).toBe(false);
+
+    // Sequence A: cinderlob Tier 1 at heat=78 (next shot 22.5% -> 100.5% overheat risk) cooling down
+    // across 78 -> 68 -> 60 -> 56 -> 55 on empty road (both T1 and T0 after downshift).
+    const t1CoolingRun = runMultiFrameMobileCombat({
+      turretId: 'cinderlob',
+      policy: 'tactical',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 10,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 78, throttleTier: 1 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 11,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 68, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 12,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 60, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 13,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 56, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 14,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 55, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+      ],
+    });
+    expect(
+      t1CoolingRun.activeTouchesByFrame,
+      '[R83-1] Mobile cinderlob T1->T0 cooling 78 -> 68 -> 60 -> 56 -> 55 on empty road must hold [2] through hysteresis and release at <= 56%',
+    ).toEqual([[2], [2], [2], [], []]);
+    expect(t1CoolingRun.box.mouseEvents).toHaveLength(0);
+
+    const coolEdges = t1CoolingRun.box.touchEvents
+      .filter((e) => e.changedTouches.includes(2) && (e.type === 'touchstart' || e.type === 'touchend'))
+      .map((e) => e.type);
+    expect(
+      coolEdges,
+      '[R83-1] Mobile cinderlob cooling across 0.68 boundary must emit exactly 1 touchstart(2) + 1 touchend(2) (zero Cool Pad chatter)',
+    ).toEqual(['touchstart', 'touchend']);
+
+    // Sequence B: cinderlob already at Tier 0, heat=78 (where decideThrottleAction.holdFire === false)
+    // still holds [2] immediately on Frame 0, stays latched at 68% & 60%, and releases at 56%.
+    const t0CoolingRun = runMultiFrameMobileCombat({
+      turretId: 'cinderlob',
+      policy: 'tactical',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 20,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 78, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 21,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 68, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 22,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 60, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 23,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 56, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+      ],
+    });
+    expect(
+      t0CoolingRun.activeTouchesByFrame,
+      '[R83-1] Mobile cinderlob T0 heat=78 -> 68 -> 60 -> 56 must hold [2] via emptyRoadHold and drop at 56%',
+    ).toEqual([[2], [2], [2], []]);
+
+    // Sequence C: nextShotThreat below 0.68 on Mobile (cinderlob T3 at heat=55: 0.55 + 0.4275 >= 0.96)
+    const tier3ThreatRun = runMultiFrameMobileCombat({
+      turretId: 'cinderlob',
+      policy: 'tactical',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 30,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 55, throttleTier: 3, throttleLabel: '超频' }),
+        }),
+      ],
+    });
+    expect(
+      tier3ThreatRun.activeTouchesByFrame,
+      '[R83-1] Mobile cinderlob T3 at heat=55 (nextShotThreat >= 0.96) must hold [2] on empty road',
+    ).toEqual([[2]]);
+  });
+
+  it('(2) ashlance + #22 chassis-redline-governor at heat=82 (and sensitive empty-road cards #07/#21/#25/#26/#49) holds COOL_ID=2 on Mobile empty road and releases to [1] on engageable target', () => {
+    const redlineGovRun = runMultiFrameMobileCombat({
+      turretId: 'ashlance',
+      policy: 'tactical',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 40,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeMobileTurret('ashlance', {
+            heat: 82,
+            throttleTier: 0,
+            throttleLabel: '慢档',
+            inRedlineZone: true,
+            redlineDamageBonus: 0.2,
+          }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 41,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeMobileTurret('ashlance', {
+            heat: 82,
+            throttleTier: 1,
+            inRedlineZone: true,
+            redlineDamageBonus: 0.2,
+          }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 42,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeMobileTurret('ashlance', { heat: 50, throttleTier: 1 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 43,
+          ashers: [makeAsherSnapshot({ id: 8301, simX: 270, simY: 360 })],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeMobileTurret('ashlance', { heat: 50, throttleTier: 1 }),
+        }),
+      ],
+    });
+    expect(
+      redlineGovRun.activeTouchesByFrame,
+      '[R83-1] Mobile ashlance + #22 redline-governor must hold [2] at heat=82 (T0/T1) & heat=50 on empty road and release to [1] on engageable target',
+    ).toEqual([[2], [2], [2], [1]]);
+    expect(redlineGovRun.box.mouseEvents).toHaveLength(0);
+
+    // Sync check: Mobile empty-road Cool Pad hold syncs botController.lastHoldFire=true so an omitted-shotsFired
+    // +12% jump on the next frame does NOT falsely arm #19 vent barrier (releases Cool Pad to [1]).
+    const syncedHoldRun = runMultiFrameMobileCombat({
+      turretId: 'ashlance',
+      policy: 'tactical',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 50,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeMobileTurret('ashlance', { heat: 68 }, { omitShotsFired: true }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 51,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [makeAsherSnapshot({ id: 8302, simX: 270, simY: 300 })],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeMobileTurret(
+            'ashlance',
+            { heat: 80, inRedlineZone: true, redlineDamageBonus: 0.2 },
+            { omitShotsFired: true },
+          ),
+        }),
+      ],
+    });
+    expect(
+      syncedHoldRun.activeTouchesByFrame,
+      '[R83-1] Mobile empty-road [2] hold must sync botController.lastHoldFire=true, suppressing phantom +12% shot on Frame 2 and releasing to [1]',
+    ).toEqual([[2], [1]]);
+  });
+
+  it('(3) ashlance + #19 at safe mid-heat (heat=56) still releases COOL_ID=2 ([]) on Mobile empty road (preserving R79-4a Case A)', () => {
+    const safeMidHeatRun = runMultiFrameMobileCombat({
+      turretId: 'ashlance',
+      policy: 'tactical',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 60,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeMobileTurret('ashlance', { heat: 56 }, { omitShotsFired: true }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 61,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [makeAsherSnapshot({ id: 8303, simX: 270, simY: 300 })],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeMobileTurret('ashlance', { heat: 68 }, { omitShotsFired: true }),
+        }),
+      ],
+    });
+    expect(
+      safeMidHeatRun.activeTouchesByFrame[0],
+      '[R83-1] ashlance + #19 at safe mid-heat=56 on Mobile empty road must NOT hold COOL_ID=2 ([])',
+    ).toEqual([]);
+    expect(
+      safeMidHeatRun.activeTouchesByFrame[1],
+      '[R83-1] Frame 1 [] keeps lastHoldFire=false so genuine +12% shot on Frame 2 arms #19 ([1, 2])',
+    ).toEqual([1, 2]);
+  });
+
+  it('(4) non-finite heat on Mobile empty road applies conservative COOL_ID=2 fail-safe WITHOUT latching the subsequent safe frame (R74-7 parity)', () => {
+    const nonFiniteCases: readonly { readonly label: string; readonly heat: number }[] = [
+      { label: 'NaN', heat: Number.NaN },
+      { label: '-Infinity', heat: Number.NEGATIVE_INFINITY },
+      { label: '+Infinity', heat: Number.POSITIVE_INFINITY },
+    ];
+    for (const tc of nonFiniteCases) {
+      const run = runMultiFrameMobileCombat({
+        turretId: 'ashlance',
+        policy: 'tactical',
+        frames: [
+          makeTelemetrySnapshot({
+            tick: 70,
+            ashers: [],
+            appliedUpgrades: [],
+            turret: makeMobileTurret('ashlance', { heat: tc.heat, maxHeat: 100 }),
+          }),
+          makeTelemetrySnapshot({
+            tick: 71,
+            ashers: [],
+            appliedUpgrades: [],
+            turret: makeMobileTurret('ashlance', { heat: 58, maxHeat: 100 }),
+          }),
+        ],
+      });
+      expect(
+        run.activeTouchesByFrame,
+        `[R83-1 / R74-7] Mobile non-finite heat (${tc.label}) must hold [2] via upstream fail-safe on Frame 1 and immediately release to [] at heat=58 on Frame 2 (no hysteresis latch)`,
+      ).toEqual([[2], []]);
+    }
+
+    // Invalid maxHeat on Mobile empty road must never hold COOL_ID=2
+    for (const badMaxHeat of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const malformedRun = runMultiFrameMobileCombat({
+        turretId: 'ashlance',
+        policy: 'tactical',
+        frames: [
+          makeTelemetrySnapshot({
+            tick: 80,
+            ashers: [],
+            appliedUpgrades: [],
+            turret: makeMobileTurret('ashlance', { heat: 78, maxHeat: badMaxHeat }),
+          }),
+        ],
+      });
+      expect(
+        malformedRun.activeTouchesByFrame,
+        `[R83-1] Mobile invalid maxHeat=${String(badMaxHeat)} must NOT hold COOL_ID=2 on empty road`,
+      ).toEqual([[]]);
+    }
+  });
+
+  it('(5) dumb policy on Mobile empty road NEVER holds COOL_ID=2 even at heat=78 or with #22/#07', () => {
+    const dumbRun = runMultiFrameMobileCombat({
+      turretId: 'cinderlob',
+      policy: 'dumb',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 90,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor', 'chassis-cold-bore-chamber'],
+          turret: makeMobileTurret('cinderlob', { heat: 78, throttleTier: 1 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 91,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeMobileTurret('cinderlob', { heat: 78, throttleTier: 0, throttleLabel: '慢档' }),
+        }),
+      ],
+    });
+    expect(
+      dumbRun.activeTouchesByFrame,
+      '[R83-1] dumb policy on Mobile empty road must NEVER press COOL_ID=2 ([], [])',
+    ).toEqual([[], []]);
+    expect(dumbRun.box.touchEvents).toHaveLength(0);
   });
 });

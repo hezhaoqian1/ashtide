@@ -22,15 +22,21 @@ import {
   computePercentiles,
   evaluateDifficultyGate,
   roundMetric,
+  validateCoreSingleRunProvenance,
+  validateOutcomeHpBounds,
+  validateSimActiveCombatFrameWorkMs,
+  validateThrottleAndRedlineConsistency,
 } from './stats.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import type {
   BotPolicyName,
   CdpHeapTimelineSample,
   ChromeFramePace,
+  DeterminismMismatch,
   DeterminismVerificationReport,
   HarnessResultPayload,
   PercentileStats,
+  PhaserBuildMode,
   PlaytestConsoleError,
   PlaytestMode,
   PlaytestRunOptions,
@@ -1173,11 +1179,17 @@ export function formatBootTimeoutMessage(
 async function executeIsolatedChromeRun(
   options: PlaytestRunOptions,
   baseUrl: string,
+  phaserMode: PhaserBuildMode,
   projectRoot: string,
   abortSignal?: AbortSignal,
 ): Promise<PlaytestRunReport> {
   if (abortSignal?.aborted) {
     throw createAbortError(abortSignal);
+  }
+  if (phaserMode !== 'slim' && phaserMode !== 'full') {
+    throw new Error(
+      `Invalid Vite server phaserMode=${String(phaserMode)} (expected "slim" or "full")`,
+    );
   }
   const chromePath = resolveChromePath(options.chromePath);
   const requestedStartTide =
@@ -1823,6 +1835,7 @@ async function executeIsolatedChromeRun(
         gameDirty: gitMeta.gameDirty,
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
+        phaserMode,
         unlockAllCards: Boolean(options.unlockAllCards) || requestedStartTide !== null,
         startTide: requestedStartTide,
         screenshotsEnabled: screenshotDir !== undefined,
@@ -2052,6 +2065,7 @@ export async function runPlaytest(
     return await executeIsolatedChromeRun(
       options,
       vite.baseUrl,
+      vite.phaserMode,
       projectRoot,
       abortController.signal,
     );
@@ -2062,6 +2076,62 @@ export async function runPlaytest(
       await vite.stop();
     }
   }
+}
+
+/**
+ * [R83-2] Builds a DeterminismVerificationReport combining `compareDeterminism` with single-run
+ * core provenance/HP/simActive/throttle checks so paired invalid runs never report `verified: true`.
+ */
+export function buildDeterminismVerificationReport(
+  options: Pick<PlaytestRunOptions, 'turret' | 'seed' | 'mode'>,
+  run1: PlaytestRunReport,
+  run2: PlaytestRunReport,
+): DeterminismVerificationReport {
+  const mismatches: DeterminismMismatch[] = [...compareDeterminism(run1, run2)];
+  const collectSingleRunValidityIssues = (
+    rep: PlaytestRunReport,
+    label: string,
+  ): readonly string[] => {
+    const collected: string[] = [];
+    const pushUnique = (list: readonly string[]): void => {
+      for (let i = 0; i < list.length; i += 1) {
+        const msg = list[i]!;
+        if (!collected.includes(msg)) {
+          collected.push(msg);
+        }
+      }
+    };
+    pushUnique(
+      validateCoreSingleRunProvenance(rep, label, {
+        allowNormalTimeout: true,
+        allowDirty: false,
+        enforcePerfByTideSum: true,
+      }),
+    );
+    pushUnique(validateOutcomeHpBounds(rep, label, { enforceDefeatZeroHp: true }));
+    pushUnique(validateSimActiveCombatFrameWorkMs(rep, label));
+    pushUnique(validateThrottleAndRedlineConsistency(rep, label));
+    return collected;
+  };
+  const run1Issues = collectSingleRunValidityIssues(run1, 'run1');
+  if (run1Issues.length > 0) {
+    mismatches.push({ field: 'run1.provenance', run1: run1Issues, run2: null });
+  }
+  const run2Issues = collectSingleRunValidityIssues(run2, 'run2');
+  if (run2Issues.length > 0) {
+    mismatches.push({ field: 'run2.provenance', run1: null, run2: run2Issues });
+  }
+  return {
+    schemaVersion: 1,
+    timestampIso: new Date().toISOString(),
+    verified: mismatches.length === 0,
+    turret: options.turret,
+    seed: options.seed,
+    mode: options.mode,
+    mismatches,
+    run1,
+    run2,
+  };
 }
 
 /**
@@ -2094,28 +2164,18 @@ export async function runDeterminismVerification(
     const run1 = await executeIsolatedChromeRun(
       { ...options, runLabel: 'run1' },
       vite.baseUrl,
+      vite.phaserMode,
       projectRoot,
       abortController.signal,
     );
     const run2 = await executeIsolatedChromeRun(
       { ...options, runLabel: 'run2' },
       vite.baseUrl,
+      vite.phaserMode,
       projectRoot,
       abortController.signal,
     );
-    const mismatches = compareDeterminism(run1, run2);
-
-    return {
-      schemaVersion: 1,
-      timestampIso: new Date().toISOString(),
-      verified: mismatches.length === 0,
-      turret: options.turret,
-      seed: options.seed,
-      mode: options.mode,
-      mismatches,
-      run1,
-      run2,
-    };
+    return buildDeterminismVerificationReport(options, run1, run2);
   } finally {
     process.off('SIGINT', onSigInt);
     process.off('SIGTERM', onSigTerm);

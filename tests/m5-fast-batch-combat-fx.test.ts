@@ -1062,6 +1062,8 @@ describe('[#361] Combat FX Direct WebGL Fast-Batch Wiring Across All 6 Renderers
     drawBurnZone(g, { x: -400, y: -400, radius: 40, remainingTicks: 60, maxTicks: 120 }, true, 1, 200, HIGHWAY_CLIP);
     drawBurnZone(g, { x: 260, y: 400, radius: 0, remainingTicks: 60, maxTicks: 120 }, true, 1, 200, HIGHWAY_CLIP);
     drawBurnZone(g, { x: 260, y: 400, radius: 1e-5, remainingTicks: 60, maxTicks: 120 }, true, 1, 200, HIGHWAY_CLIP);
+    drawBurnZone(g, { x: 260, y: 400, radius: 1e-5, remainingTicks: 60, maxTicks: 120 }, true, 1, 200);
+    drawBurnZone(g, { x: 1e30, y: 400, radius: 40, remainingTicks: 60, maxTicks: 120 }, true, 1, 200);
     drawBurnZone(g, { x: 1e308, y: Number.NaN, radius: 40, remainingTicks: 60, maxTicks: 120 }, true, 1, 200, HIGHWAY_CLIP);
     assertClean('turretVisuals');
 

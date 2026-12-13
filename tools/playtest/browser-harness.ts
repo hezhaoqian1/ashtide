@@ -701,7 +701,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let deathContext = null;
 
   let rightMouseHeld = false;
-  let desktopEmptyRoadHoldLatched = false;
+  let emptyRoadHoldLatched = false;
   let lastClientX = 0;
   let lastClientY = 0;
   const IS_MOBILE = cfg.mobile === true;
@@ -1426,7 +1426,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function releaseCombatControls(canvas) {
-    desktopEmptyRoadHoldLatched = false;
+    emptyRoadHoldLatched = false;
     botController.lastHoldFire = false;
     botController.filamentAnchorX = -1;
     botController.filamentAnchorY = -1;
@@ -1561,6 +1561,112 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const wantHoldFire = Boolean(aimDecision.holdFire || throttleDecision.holdFire);
     const isWarmupFrame = renderedFrames < cfg.warmupFrames;
 
+    // [R74-7 / R77-1 / R83-1] Shared Desktop + Mobile empty-road fire discipline:
+    // AshtideScene.computeHoldFire() hands-free auto-fires whenever neither RMB nor Cool Pad
+    // is held (it never checks touchTracker.isAimPointerActive()), so BOTH Desktop (RMB) and
+    // Mobile (TOUCH_COOL_ID=2) must hold fire during spawn gaps / tide start / invulnerable
+    // Boss walk-in when barrel heat is warm/near-overheat or sensitive empty-road cards
+    // (#07/#21/#22/#25/#26/#49) are active. Includes next-shot overheat headroom, cooling
+    // hysteresis (latch >= 0.68 / unlatch <= 0.56), and truthful botController.lastHoldFire sync.
+    let emptyRoadHold = false;
+    if (
+      cfg.policy === 'tactical' &&
+      !aimDecision.hasEngageable &&
+      !inEndPhase &&
+      !(t.turret && t.turret.overheated)
+    ) {
+      const hasValidHeat = Boolean(
+        t.turret &&
+          typeof t.turret.heat === 'number' &&
+          Number.isFinite(t.turret.heat) &&
+          typeof t.turret.maxHeat === 'number' &&
+          Number.isFinite(t.turret.maxHeat) &&
+          t.turret.maxHeat > 0,
+      );
+      const heatRatio = hasValidHeat ? t.turret.heat / t.turret.maxHeat : 0;
+      let hasSpecialCard = false;
+      for (let i = 0; i < appliedCardIds.length; i += 1) {
+        const cid = appliedCardIds[i];
+        if (
+          cid === 'chassis-redline-governor' ||
+          cid === 'chassis-cold-bore-chamber' ||
+          cid === 'chassis-cryo-inversion-core' ||
+          cid === 'chassis-gearshift-surge' ||
+          cid === 'survival-aegis-discharge' ||
+          cid === 'chassis-slag-bleed-cooler'
+        ) {
+          hasSpecialCard = true;
+          break;
+        }
+      }
+      let nextShotThreat = false;
+      if (
+        hasValidHeat &&
+        !hasSpecialCard &&
+        heatRatio < 0.68 &&
+        typeof botPolicy.computeEffectiveHeatPerShot === 'function'
+      ) {
+        let ashencrownForm = 0;
+        if (Array.isArray(t.ashers)) {
+          for (let i = 0; i < t.ashers.length; i += 1) {
+            const a = t.ashers[i];
+            if (
+              a &&
+              a.isBoss &&
+              a.hp > 0 &&
+              a.kind === 'tidebringer-ashencrown' &&
+              typeof a.formIndex === 'number' &&
+              Number.isFinite(a.formIndex)
+            ) {
+              ashencrownForm = a.formIndex;
+              break;
+            }
+          }
+        }
+        const rawTier =
+          typeof t.turret.throttleTier === 'number' && Number.isFinite(t.turret.throttleTier)
+            ? Math.max(0, Math.min(3, Math.trunc(t.turret.throttleTier)))
+            : 1;
+        const tierHeatMult =
+          Array.isArray(botPolicy.TIER_HEAT_MULT) &&
+          typeof botPolicy.TIER_HEAT_MULT[rawTier] === 'number' &&
+          Number.isFinite(botPolicy.TIER_HEAT_MULT[rawTier])
+            ? botPolicy.TIER_HEAT_MULT[rawTier]
+            : 1.0;
+        const ventBarrierHp =
+          typeof t.turret.ventBarrierHp === 'number' && Number.isFinite(t.turret.ventBarrierHp)
+            ? t.turret.ventBarrierHp
+            : null;
+        const effHeat = botPolicy.computeEffectiveHeatPerShot(
+          cfg.turretId,
+          appliedCardIds,
+          typeof t.hp === 'number' ? t.hp : null,
+          typeof t.maxHp === 'number' ? t.maxHp : null,
+          ashencrownForm,
+          heatRatio,
+          undefined,
+          true,
+          ventBarrierHp,
+        );
+        if (typeof effHeat === 'number' && Number.isFinite(effHeat) && effHeat > 0) {
+          const nextShotRatio = (effHeat * tierHeatMult) / t.turret.maxHeat;
+          // Without #22 chassis-redline-governor (handled via hasSpecialCard above), overheat cap is 1.0.
+          nextShotThreat = heatRatio + nextShotRatio >= 1.0 - 0.04;
+        }
+      }
+      if (hasSpecialCard || heatRatio >= 0.68 || nextShotThreat) {
+        emptyRoadHoldLatched = true;
+      } else if (emptyRoadHoldLatched && hasValidHeat && heatRatio > 0.56) {
+        emptyRoadHoldLatched = true;
+      } else {
+        emptyRoadHoldLatched = false;
+      }
+      emptyRoadHold = emptyRoadHoldLatched;
+    } else {
+      emptyRoadHoldLatched = false;
+    }
+    const effectiveWantHoldFire = wantHoldFire || emptyRoadHold;
+
     if (IS_MOBILE) {
       const hasValidRect = Boolean(canvas && isValidCanvasRect(rect));
       const currentSimTick =
@@ -1575,9 +1681,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       // so AshtideScene immediately sees manualCoolPause=true (no fireInputBufferMs or misfire click).
       // Release a prior frame's COOL_ID=2 hold before starting/updating AIM_ID=1 when cooling is no
       // longer needed (including releasing a >=1-frame empty-road fire-buffer flush started on frame N-1).
-      if (wantHoldFire && !activeTouches.has(TOUCH_COOL_ID) && hasValidRect) {
+      if (effectiveWantHoldFire && !activeTouches.has(TOUCH_COOL_ID) && hasValidRect) {
         touchStart(canvas, rect, TOUCH_COOL_ID, TOUCH_LAYOUT.coolPadX, TOUCH_LAYOUT.coolPadY);
-      } else if (!wantHoldFire && activeTouches.has(TOUCH_COOL_ID)) {
+      } else if (!effectiveWantHoldFire && activeTouches.has(TOUCH_COOL_ID)) {
         touchEnd(
           canvas,
           hasValidRect ? rect : null,
@@ -1681,110 +1787,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
-    // [R74-7 / R77-1] Desktop-only empty-road fire discipline: Mobile lifts TOUCH_AIM_ID=1 when
-    // !aimDecision.hasEngageable, whereas Desktop hands-free auto-fire can still fire into
-    // empty air unless RMB is held during spawn gaps / tide start / invulnerable Boss walk-in.
-    // Includes #22 chassis-redline-governor, next-shot overheat headroom, cooling hysteresis
-    // (latch >= 0.68 / unlatch <= 0.56), and botController.lastHoldFire sync with rightMouseHeld.
-    let desktopEmptyRoadHold = false;
-    if (
-      cfg.policy === 'tactical' &&
-      !aimDecision.hasEngageable &&
-      !inEndPhase &&
-      !(t.turret && t.turret.overheated)
-    ) {
-      const hasValidHeat = Boolean(
-        t.turret &&
-          typeof t.turret.heat === 'number' &&
-          Number.isFinite(t.turret.heat) &&
-          typeof t.turret.maxHeat === 'number' &&
-          Number.isFinite(t.turret.maxHeat) &&
-          t.turret.maxHeat > 0,
-      );
-      const heatRatio = hasValidHeat ? t.turret.heat / t.turret.maxHeat : 0;
-      let hasSpecialCard = false;
-      for (let i = 0; i < appliedCardIds.length; i += 1) {
-        const cid = appliedCardIds[i];
-        if (
-          cid === 'chassis-redline-governor' ||
-          cid === 'chassis-cold-bore-chamber' ||
-          cid === 'chassis-cryo-inversion-core' ||
-          cid === 'chassis-gearshift-surge' ||
-          cid === 'survival-aegis-discharge' ||
-          cid === 'chassis-slag-bleed-cooler'
-        ) {
-          hasSpecialCard = true;
-          break;
-        }
-      }
-      let nextShotThreat = false;
-      if (
-        hasValidHeat &&
-        !hasSpecialCard &&
-        heatRatio < 0.68 &&
-        typeof botPolicy.computeEffectiveHeatPerShot === 'function'
-      ) {
-        let ashencrownForm = 0;
-        if (Array.isArray(t.ashers)) {
-          for (let i = 0; i < t.ashers.length; i += 1) {
-            const a = t.ashers[i];
-            if (
-              a &&
-              a.isBoss &&
-              a.hp > 0 &&
-              a.kind === 'tidebringer-ashencrown' &&
-              typeof a.formIndex === 'number' &&
-              Number.isFinite(a.formIndex)
-            ) {
-              ashencrownForm = a.formIndex;
-              break;
-            }
-          }
-        }
-        const rawTier =
-          typeof t.turret.throttleTier === 'number' && Number.isFinite(t.turret.throttleTier)
-            ? Math.max(0, Math.min(3, Math.trunc(t.turret.throttleTier)))
-            : 1;
-        const tierHeatMult =
-          Array.isArray(botPolicy.TIER_HEAT_MULT) &&
-          typeof botPolicy.TIER_HEAT_MULT[rawTier] === 'number' &&
-          Number.isFinite(botPolicy.TIER_HEAT_MULT[rawTier])
-            ? botPolicy.TIER_HEAT_MULT[rawTier]
-            : 1.0;
-        const ventBarrierHp =
-          typeof t.turret.ventBarrierHp === 'number' && Number.isFinite(t.turret.ventBarrierHp)
-            ? t.turret.ventBarrierHp
-            : null;
-        const effHeat = botPolicy.computeEffectiveHeatPerShot(
-          cfg.turretId,
-          appliedCardIds,
-          typeof t.hp === 'number' ? t.hp : null,
-          typeof t.maxHp === 'number' ? t.maxHp : null,
-          ashencrownForm,
-          heatRatio,
-          undefined,
-          true,
-          ventBarrierHp,
-        );
-        if (typeof effHeat === 'number' && Number.isFinite(effHeat) && effHeat > 0) {
-          const nextShotRatio = (effHeat * tierHeatMult) / t.turret.maxHeat;
-          // Without #22 chassis-redline-governor (handled via hasSpecialCard above), overheat cap is 1.0.
-          nextShotThreat = heatRatio + nextShotRatio >= 1.0 - 0.04;
-        }
-      }
-      if (hasSpecialCard || heatRatio >= 0.68 || nextShotThreat) {
-        desktopEmptyRoadHoldLatched = true;
-      } else if (desktopEmptyRoadHoldLatched && hasValidHeat && heatRatio > 0.56) {
-        desktopEmptyRoadHoldLatched = true;
-      } else {
-        desktopEmptyRoadHoldLatched = false;
-      }
-      desktopEmptyRoadHold = desktopEmptyRoadHoldLatched;
-    } else {
-      desktopEmptyRoadHoldLatched = false;
-    }
-    const desktopWantHoldFire = wantHoldFire || desktopEmptyRoadHold;
-
     if (canvas && isValidCanvasRect(rect)) {
       const clientX = rect.left + (aimDecision.aimX / WORLD_WIDTH) * rect.width;
       const clientY = rect.top + (aimDecision.aimY / WORLD_HEIGHT) * rect.height;
@@ -1793,10 +1795,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
       dispatchMouse(canvas, 'mousemove', clientX, clientY, 0, rightMouseHeld ? 2 : 0);
 
-      if (desktopWantHoldFire && !rightMouseHeld) {
+      if (effectiveWantHoldFire && !rightMouseHeld) {
         dispatchMouse(canvas, 'mousedown', clientX, clientY, 2, 2);
         rightMouseHeld = true;
-      } else if (!desktopWantHoldFire && rightMouseHeld) {
+      } else if (!effectiveWantHoldFire && rightMouseHeld) {
         dispatchMouse(canvas, 'mouseup', clientX, clientY, 2, 0);
         rightMouseHeld = false;
       }
