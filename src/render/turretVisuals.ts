@@ -3143,20 +3143,20 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
       baseTip = 47.5;
       break;
     case 'breach_scatter':
-      baseTip = 33.5;
+      baseTip = 37.6;
       break;
     case 'escalating_lance':
       baseTip = 53.5;
       break;
     case 'delayed_mortar':
-      baseTip = 32;
+      baseTip = 36.7;
       break;
     case 'returning_blade':
       baseTip = 38.5;
       break;
     case 'rapid_stream':
     default:
-      baseTip = 36;
+      baseTip = 38.8;
       break;
   }
   return Math.max(18, baseTip - safeRecoil);

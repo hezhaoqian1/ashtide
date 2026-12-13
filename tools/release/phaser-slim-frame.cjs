@@ -7,8 +7,8 @@
  *
  * Compared to stock Phaser 3.90 `textures/Frame.js`, this:
  * 1. Eliminates the nested `data` object (`cut`, `sourceSize`, `spriteSourceSize`, `scale9Borders`),
- *    `Extend` deep-copy dependency, `halfWidth`/`halfHeight`/`centerX`/`centerY`/`pivotX`/`pivotY`/
- *    `rotated`/`autoRound`/`customData`, and 6 pruned atlas/trim/scale9/UV-override methods.
+ *    `Extend` deep-copy dependency, `pivotX`/`pivotY`/`rotated`/`autoRound`/`customData`, and 6
+ *    pruned atlas/trim/scale9/UV-override methods.
  * 2. Calls `updateUVs()` once in `setSize()` instead of three times (stock `setSize` called
  *    `setCutPosition` -> `updateUVs`, `setCutSize` -> `updateUVs`, then `updateUVs`).
  * 3. Preserves the live `glTexture` getter (critical for `cachedWebGLText` / `phaserDamageNumbers`
@@ -63,6 +63,10 @@ var Frame = new Class({
 
         this.width = 0;
         this.height = 0;
+        this.halfWidth = 0;
+        this.halfHeight = 0;
+        this.centerX = 0;
+        this.centerY = 0;
         this.realWidth = 0;
         this.realHeight = 0;
 
@@ -97,6 +101,10 @@ var Frame = new Class({
 
         this.width = width;
         this.height = height;
+        this.halfWidth = Math.floor(width * 0.5);
+        this.halfHeight = Math.floor(height * 0.5);
+        this.centerX = Math.floor(width / 2);
+        this.centerY = Math.floor(height / 2);
         this.realWidth = width;
         this.realHeight = height;
 
@@ -166,10 +174,10 @@ var Frame = new Class({
         var tw = source ? source.width : 0;
         var th = source ? source.height : 0;
 
-        crop.u0 = tw > 0 ? Math.max(0, ox / tw) : 0;
-        crop.v0 = th > 0 ? Math.max(0, oy / th) : 0;
-        crop.u1 = tw > 0 ? Math.min(1, (ox + ow) / tw) : 0;
-        crop.v1 = th > 0 ? Math.min(1, (oy + oh) / th) : 0;
+        crop.u0 = tw > 0 ? Clamp(ox / tw, 0, 1) : 0;
+        crop.v0 = th > 0 ? Clamp(oy / th, 0, 1) : 0;
+        crop.u1 = tw > 0 ? Clamp((ox + ow) / tw, 0, 1) : 0;
+        crop.v1 = th > 0 ? Clamp((oy + oh) / th, 0, 1) : 0;
 
         crop.x = x;
         crop.y = y;
@@ -201,6 +209,7 @@ var Frame = new Class({
         clone.y = this.y;
         clone.width = this.width;
         clone.height = this.height;
+        clone.customPivot = this.customPivot;
 
         return clone;
     },
