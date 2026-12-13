@@ -2067,6 +2067,21 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         baseColdDmg * sanitizeFinite(effect.coldDamageMultiplier, 1, 0, 100),
       );
 
+      if (effect.coldShieldDamageMultiplier !== undefined) {
+        const nextColdShieldMult = sanitizeFinite(effect.coldShieldDamageMultiplier, 1, 1, 1.6);
+        if (nextColdShieldMult > 1) {
+          const baseColdShieldMult = sanitizeFinite(
+            cm.coldBoreColdShieldDamageMult ?? 1,
+            1,
+            1,
+            1.6,
+          );
+          cm.coldBoreColdShieldDamageMult = round4(
+            clamp(baseColdShieldMult * nextColdShieldMult, 1, 1.6),
+          );
+        }
+      }
+
       const baseColdShred = sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1);
       cm.coldBoreColdArmorShredBonus = round4(
         clamp(
