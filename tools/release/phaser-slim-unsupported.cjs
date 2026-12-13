@@ -53,9 +53,10 @@ function attachPruned (target, prefix, names)
     return target;
 }
 
-function attachPrunedAccessors (target, prefix, names)
+function attachPrunedAccessors (target, prefix, names, enumerable)
 {
     var list = normalizeNames(names);
+    var isEnumerable = (enumerable !== false);
 
     for (var i = 0; i < list.length; i++)
     {
@@ -68,7 +69,7 @@ function attachPrunedAccessors (target, prefix, names)
 
             Object.defineProperty(target, name, {
                 configurable: true,
-                enumerable: false,
+                enumerable: isEnumerable,
                 get: fn,
                 set: fn
             });
