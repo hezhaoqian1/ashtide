@@ -6231,4 +6231,399 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       s.events.emit('shutdown');
     }
   });
+
+  it('32a. [Wave-32W] Cat-1: visibilitychange(hidden) & pagehide heal armed pendingBackupMirrorRaw / pendingPrimaryHeal when lastSaveResult.ok === true, stay zero-I/O when healthy, and never resurrect cleared storage', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 300,
+      totalAshEarned: 300,
+    });
+
+    let getItemCalls = 0;
+    let setItemCalls = 0;
+    mockWin.localStorage = {
+      getItem: (k) => {
+        getItemCalls += 1;
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+    const store = scene.getMetaStore();
+
+    try {
+      // 1) Open Armory while healthy, then externally drop .bak -> read-only click on equipped turret 0
+      //    runs prepareArmoryActionSync() which arms pendingBackupMirrorRaw while lastSaveResult.ok stays true.
+      s.openArmory(0);
+      const primaryRaw = backing.getItem(META_SAVE_KEY);
+      expect(primaryRaw).not.toBeNull();
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      s.handleArmoryTurretAction(0, false);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+      // visibilitychange(hidden) MUST flush armed .bak mirror immediately
+      mockDoc.hidden = true;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(primaryRaw);
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      // 2) Corrupt primary while .bak stays valid -> prepareArmoryActionSync() arms pendingPrimaryHeal
+      //    while lastSaveResult.ok stays true -> pagehide MUST heal primary immediately.
+      mockDoc.hidden = false;
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+      s.handleArmoryTurretAction(0, false);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(backing.getItem(META_SAVE_KEY)).toBe('{corrupt-primary');
+
+      for (const fn of winListeners.get('pagehide') ?? []) {
+        fn();
+      }
+      expect(backing.getItem(META_SAVE_KEY)).toBe(backing.getItem(META_SAVE_BACKUP_KEY));
+      expect(loadMetaSave(backing).status).toBe('ok');
+
+      // 3) Healthy control: visibilitychange(hidden) & pagehide perform ZERO getItem, ZERO setItem, ZERO revision bumps
+      const revBeforeHealthy = s.metaStoreRevision;
+      const getsBeforeHealthy = getItemCalls;
+      const setsBeforeHealthy = setItemCalls;
+      mockDoc.hidden = true;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      for (const fn of winListeners.get('pagehide') ?? []) {
+        fn();
+      }
+      expect(s.metaStoreRevision).toBe(revBeforeHealthy);
+      expect(getItemCalls).toBe(getsBeforeHealthy);
+      expect(setItemCalls).toBe(setsBeforeHealthy);
+
+      // 4) Externally cleared storage counterexample: armed pendingBackupMirrorRaw MUST NOT resurrect cleared storage
+      mockDoc.hidden = false;
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+      s.handleArmoryTurretAction(0, false);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      backing.removeItem(META_SAVE_KEY);
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      const setsBeforeCleared = setItemCalls;
+      mockDoc.hidden = true;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      for (const fn of winListeners.get('pagehide') ?? []) {
+        fn();
+      }
+      expect(setItemCalls).toBe(setsBeforeCleared);
+      expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('32b. [Wave-32W] Cat-3: Armory turret/card/bonus slot clicks enforce preSyncFutureReadOnly guard when v99 clears to v2 on first click, then execute cleanly on second click', () => {
+    type Wave32BArmorySceneAccess = U1bSceneAccess & {
+      armoryInputLockMs: number;
+      armoryInsufficientAshTarget: unknown;
+      armoryLockedPulseMs: number;
+      soundEngine: { playArmoryAction: (action: string) => void };
+      handleArmoryCardSlotAction: (slotIndex: number) => void;
+      handleArmoryBonusSlotAction: (slotIndex: number) => void;
+    };
+
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    const validV2 = {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'] as Array<'ashrain' | 'ridgebreaker'>,
+      selectedTurretId: 'ashrain' as const,
+      unlockedCardIds: [] as string[],
+    };
+    saveMetaSave(backing, validV2);
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as Wave32BArmorySceneAccess;
+    const store = scene.getMetaStore();
+    const sfxSpy = vi.spyOn(s.soundEngine, 'playArmoryAction');
+
+    const armClearedFutureConflict = (): void => {
+      const v99Raw = makeV99Raw(999);
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      store.syncFromStorage();
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+      s.armoryInsufficientAshTarget = { kind: 'card', id: 'dummy' };
+      s.armoryLockedPulseMs = 200;
+      s.armoryInputLockMs = 0;
+      s.armoryNotice = '';
+      sfxSpy.mockClear();
+      // Another tab restores valid v2 behind the open Armory
+      saveMetaSave(backing, store.getState());
+    };
+
+    try {
+      s.openArmory(0);
+
+      // 1) Turret slot 1 (unlocked non-equipped 'ridgebreaker') -> 1st click guards, 2nd click equips
+      armClearedFutureConflict();
+      s.handleArmoryTurretAction(1, true);
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+      expect(store.getState().selectedTurretId).toBe('ashrain');
+      expect(store.getState().ash).toBe(400);
+      expect(s.turretShowcase.isOpen()).toBe(false);
+      expect(s.armoryInsufficientAshTarget).toBeNull();
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(s.armoryNotice).toBe('存档已同步：只读保护已解除 · 请再点确认');
+      expect(sfxSpy).toHaveBeenCalledWith('reject');
+
+      s.armoryInputLockMs = 0;
+      s.handleArmoryTurretAction(1, true);
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+
+      // 2) Turret slot 2 (locked affordable 'mawbore', cost 120 <= 400) -> 1st click guards, 2nd click purchases
+      armClearedFutureConflict();
+      s.handleArmoryTurretAction(2, true);
+      expect(store.getState().ash).toBe(400);
+      expect(store.getState().unlockedTurretIds).not.toContain('mawbore');
+      expect(s.turretShowcase.isOpen()).toBe(false);
+      expect(s.armoryNotice).toBe('存档已同步：只读保护已解除 · 请再点确认');
+      expect(sfxSpy).toHaveBeenCalledWith('reject');
+
+      s.armoryInputLockMs = 0;
+      s.handleArmoryTurretAction(2, false);
+      expect(store.getState().unlockedTurretIds).toContain('mawbore');
+      expect(store.getState().ash).toBeLessThan(400);
+
+      // 3) Card slot 0 (locked affordable) -> 1st click guards, 2nd click purchases
+      const ashBeforeCard = store.getState().ash;
+      const cardsBefore = store.getState().unlockedCardIds.length;
+      armClearedFutureConflict();
+      s.handleArmoryCardSlotAction(0);
+      expect(store.getState().ash).toBe(ashBeforeCard);
+      expect(store.getState().unlockedCardIds.length).toBe(cardsBefore);
+      expect(s.armoryInsufficientAshTarget).toBeNull();
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(s.armoryNotice).toBe('存档已同步：只读保护已解除 · 请再点确认');
+      expect(sfxSpy).toHaveBeenCalledWith('reject');
+
+      s.armoryInputLockMs = 0;
+      s.handleArmoryCardSlotAction(0);
+      expect(store.getState().unlockedCardIds.length).toBe(cardsBefore + 1);
+      expect(store.getState().ash).toBeLessThan(ashBeforeCard);
+
+      // 4) Bonus slot 0 (hull_reinforce Lv.0 affordable) -> 1st click guards, 2nd click upgrades
+      const ashBeforeBonus = store.getState().ash;
+      armClearedFutureConflict();
+      s.handleArmoryBonusSlotAction(0);
+      expect(store.getState().ash).toBe(ashBeforeBonus);
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(0);
+      expect(s.armoryInsufficientAshTarget).toBeNull();
+      expect(s.armoryLockedPulseMs).toBe(0);
+      expect(s.armoryInputLockMs).toBeGreaterThanOrEqual(180);
+      expect(s.armoryNotice).toBe('存档已同步：只读保护已解除 · 请再点确认');
+      expect(sfxSpy).toHaveBeenCalledWith('reject');
+
+      s.armoryInputLockMs = 0;
+      s.handleArmoryBonusSlotAction(0);
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(store.getState().ash).toBeLessThan(ashBeforeBonus);
+
+      sfxSpy.mockRestore();
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('32c. [Wave-32W] Cat-3: ?cards=all read-only Turret Showcase locked_insufficient primary CTA emits reject notice, cache reset & reject SFX while preserving locked silent-amber-hint contract', () => {
+    type Wave32CShowcaseSceneAccess = U1bSceneAccess & {
+      showcaseLaunchLabel: { text: string; visible: boolean; style: { color: string } };
+      showcaseInsufficientHintMs: number;
+      showcaseInsufficientHintText: string;
+      soundEngine: { playArmoryAction: (action: string) => void };
+      resetArmoryOverlayCache: () => void;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      handleShowcaseLaunchAction: (fromPointerClick: boolean, allowAck?: boolean) => void;
+    };
+
+    mockWin.location.search = '?cards=all';
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as Wave32CShowcaseSceneAccess;
+    const sfxSpy = vi.spyOn(s.soundEngine, 'playArmoryAction');
+    const resetCacheSpy = vi.spyOn(s, 'resetArmoryOverlayCache');
+
+    try {
+      s.openArmory(0);
+      s.openTurretShowcase('mawbore', 'preview', false);
+      s.renderOverlays();
+      expect(s.showcaseLaunchLabel.text).toBe('测试模式只读');
+
+      s.armoryNotice = '';
+      s.showcaseInsufficientHintMs = 0;
+      s.showcaseInsufficientHintText = '';
+      sfxSpy.mockClear();
+      resetCacheSpy.mockClear();
+
+      s.handleShowcaseLaunchAction(true, true);
+      expect(s.armoryNotice).toBe('测试卡池模式不可消耗灰烬或改写存档');
+      expect(resetCacheSpy).toHaveBeenCalled();
+      expect(sfxSpy).toHaveBeenCalledWith('reject');
+      expect(s.showcaseInsufficientHintMs).toBe(0);
+      expect(s.showcaseInsufficientHintText).toBe('');
+      expect(s.turretShowcase.isOpen()).toBe(true);
+
+      s.renderOverlays();
+      expect(s.showcaseHintLabel.text).toBe('测试卡池模式不可消耗灰烬 · 仅限实弹试射');
+
+      sfxSpy.mockRestore();
+      resetCacheSpy.mockRestore();
+    } finally {
+      s.events.emit('shutdown');
+      mockWin.location.search = '';
+    }
+  });
+
+  it('32d. [Wave-32W] Cat-6 & Cat-5: Settlement breakdown clamps >424px via cached setScale with cache reset, and clearPendingTouchA11yPillTap() immediately clears amber hold progress bar on PAUSE', () => {
+    type Wave32DSceneAccess = U1bSceneAccess & {
+      lastRunSettlement: RunAshSettlement | null;
+      lastSettlementBreakdownScale: number;
+      settlementBreakdownLabel: {
+        text: string;
+        visible: boolean;
+        style: { color: string };
+        setScale: (x: number, y?: number) => unknown;
+      };
+      renderEndOverlay: (g: unknown) => void;
+      resetSettlementOverlayCache: () => void;
+      clearLazyOverlayHudRefs: () => void;
+      touchA11yPillDownPointerId: number | null;
+      touchA11yPillDownIndex: number | null;
+      touchA11yPillDownMs: number;
+      touchA11yPillLongPressTriggered: boolean;
+      a11yHoldProgressGfx: { clear: () => unknown } | null;
+      lastA11yHoldProgressPx: number;
+      getMonotonicNowMs: () => number;
+      syncTouchAudioPillHoldProgress: () => void;
+      clearPendingTouchA11yPillTap: () => void;
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as Wave32DSceneAccess;
+
+    try {
+      // --- Part A (Cat-6): Settlement breakdown 424px zero-GC scale clamp ---
+      s.sim.phase = 'defeat';
+      s.sim.tide = 12;
+      s.sim.kills = 120;
+      s.sim.summary = {
+        outcome: 'defeat',
+        finalTide: 12,
+        kills: 120,
+        scrap: 400,
+        score: 9000,
+        elapsedMs: 120_000,
+      };
+      s.lastRunSettlement = {
+        outcome: 'victory',
+        finalTide: 12,
+        kills: 120,
+        tideAsh: MAX_SAFE_META_INT,
+        killAsh: MAX_SAFE_META_INT,
+        victoryBonusAsh: MAX_SAFE_META_INT,
+        firstDefeatSupplyAsh: 50,
+        salvageLevel: 5,
+        salvageMultiplier: 1.5,
+        totalAshEarned: MAX_SAFE_META_INT,
+        previousAsh: 0,
+        newAshBalance: MAX_SAFE_META_INT,
+        isNewBestTide: false,
+        prevBestTide: 12,
+        newBestTide: 12,
+      };
+
+      const setScaleSpy = vi.spyOn(s.settlementBreakdownLabel, 'setScale');
+      s.renderOverlays();
+      const longText = s.settlementBreakdownLabel.text;
+      expect(longText.length).toBeGreaterThan(60);
+      expect(setScaleSpy).toHaveBeenCalledTimes(1);
+      const appliedScale = setScaleSpy.mock.calls[0]![0];
+      expect(appliedScale).toBeGreaterThan(0);
+      expect(appliedScale).toBeLessThan(1);
+      expect(s.lastSettlementBreakdownScale).toBe(appliedScale);
+
+      // Steady-state redraw with identical long text must NOT re-call setScale
+      s.renderEndOverlay(s.overlayGfx);
+      expect(setScaleSpy).toHaveBeenCalledTimes(1);
+
+      // resetSettlementOverlayCache restores scale back to 1
+      s.resetSettlementOverlayCache();
+      expect(s.lastSettlementBreakdownScale).toBe(1);
+      expect(setScaleSpy).toHaveBeenCalledTimes(2);
+      expect(setScaleSpy).toHaveBeenLastCalledWith(1);
+
+      // Short breakdown stays at scale 1 with zero extra setScale calls
+      s.lastRunSettlement = {
+        ...s.lastRunSettlement,
+        outcome: 'defeat',
+        tideAsh: 5,
+        killAsh: 3,
+        victoryBonusAsh: 0,
+        firstDefeatSupplyAsh: 0,
+        salvageLevel: 0,
+        salvageMultiplier: 1,
+        totalAshEarned: 8,
+        newAshBalance: 8,
+      };
+      s.renderOverlays();
+      expect(s.lastSettlementBreakdownScale).toBe(1);
+      expect(setScaleSpy).toHaveBeenCalledTimes(2);
+
+      // clearLazyOverlayHudRefs also resets cached scale to 1
+      s.lastSettlementBreakdownScale = 0.75;
+      s.clearLazyOverlayHudRefs();
+      expect(s.lastSettlementBreakdownScale).toBe(1);
+      setScaleSpy.mockRestore();
+
+      // --- Part B (Cat-5): clearPendingTouchA11yPillTap() immediately clears amber hold progress bar ---
+      s.touchA11yPillDownPointerId = 7;
+      s.touchA11yPillDownIndex = 0;
+      s.touchA11yPillDownMs = s.getMonotonicNowMs() - 300;
+      s.touchA11yPillLongPressTriggered = false;
+      s.syncTouchAudioPillHoldProgress();
+      expect(s.lastA11yHoldProgressPx).toBeGreaterThan(0);
+      expect(s.a11yHoldProgressGfx).not.toBeNull();
+
+      const clearSpy = vi.spyOn(s.a11yHoldProgressGfx!, 'clear');
+      // Scene PAUSE stops update() frames; resetHeldInputs() -> clearPendingTouchA11yPillTap() MUST clear bar immediately
+      s.events.emit('pause');
+      expect(s.lastA11yHoldProgressPx).toBe(0);
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+
+      // Repeated clear when already at 0 short-circuits O(1) without extra graphics clear
+      s.clearPendingTouchA11yPillTap();
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      clearSpy.mockRestore();
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });
