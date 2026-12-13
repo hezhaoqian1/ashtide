@@ -2218,28 +2218,35 @@ export function drawDeliveryProjectile(
         const bodyLen = Math.max(16, radius * 2.4);
         const halfW = Math.max(3.6, radius * 0.72);
         const bodyRear = bodyLen * 0.55;
-        const wakeHalfW = halfW * 1.35;
+        const fullWakeHalfW = halfW * 1.35;
+        let wakeHalfW = fullWakeHalfW;
         const rawClamp = proj.muzzleTailClampDist;
         let wakeLen = fullWakeLen;
         let spineTailLen = fullWakeLen * 0.55;
         if (rawClamp !== undefined && Number.isFinite(rawClamp)) {
-          const clampLimit = Math.max(4, rawClamp);
-          // Solve exact Pass-1 miter-compensated wake altitude so 4 + a + min(MAX_MITER, (pad/h)*hypot(a,h)) <= clampLimit,
-          // yielding C0-continuous unfurling with 0.00px rear overhang past -clampLimit once clear of the solid dart casing.
-          const padRatio = BACKING_TRIANGLE_PAD_PX / wakeHalfW;
-          const availAlt = clampLimit - 4;
-          let maxSafeAlt = 0;
-          if (availAlt > BACKING_TRIANGLE_PAD_PX && padRatio < 0.95) {
-            const denom = 1 - padRatio * padRatio;
-            const disc = Math.sqrt(availAlt * availAlt + denom * wakeHalfW * wakeHalfW);
-            maxSafeAlt = Math.max(0, (availAlt - padRatio * disc) / denom);
-          }
-          const miteredSafeWakeLen = 4 + maxSafeAlt;
-          const cappedSafeWakeLen = Math.max(miteredSafeWakeLen, clampLimit - BACKING_TRIANGLE_MAX_MITER);
-          if (cappedSafeWakeLen < fullWakeLen) {
-            const minTuckedWakeLen = Math.min(bodyRear - 0.5, 5.5);
-            wakeLen = clamp(cappedSafeWakeLen, minTuckedWakeLen, fullWakeLen);
-            spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
+          const maxMiterLen = BACKING_TRIANGLE_PAD_PX * BACKING_TRIANGLE_MAX_MITER;
+          const casingBack = bodyRear + BACKING_TRIANGLE_PAD_PX;
+          const effectiveClamp = Math.max(casingBack, rawClamp);
+          // Short-circuit large finite clamps (incl. 1e155/1e308) and large-radius casings that already exceed fullWakeLen + maxMiterLen
+          if (effectiveClamp < fullWakeLen + maxMiterLen) {
+            const availAlt = effectiveClamp - 4;
+            // Taper wake width smoothly near casingBack so base-corner miter backing never spikes wider than the unclamped silhouette
+            wakeHalfW = Math.min(fullWakeHalfW, Math.max(halfW * 0.65, availAlt * 0.32));
+            const padRatio = BACKING_TRIANGLE_PAD_PX / wakeHalfW;
+            let maxSafeAlt = 0;
+            if (availAlt > BACKING_TRIANGLE_PAD_PX && padRatio < 0.95) {
+              const denom = 1 - padRatio * padRatio;
+              const disc = Math.sqrt(availAlt * availAlt + denom * wakeHalfW * wakeHalfW);
+              maxSafeAlt = Math.max(0, (availAlt - padRatio * disc) / denom);
+            }
+            const miteredSafeWakeLen = 4 + maxSafeAlt;
+            const cappedSafeWakeLen = Math.max(miteredSafeWakeLen, effectiveClamp - maxMiterLen);
+            if (cappedSafeWakeLen < fullWakeLen) {
+              wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
+              spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
+            } else {
+              wakeHalfW = fullWakeHalfW;
+            }
           }
         }
 
