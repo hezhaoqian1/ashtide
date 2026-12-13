@@ -4064,6 +4064,24 @@ function handleBossTetherShieldBroken(
   }
 }
 
+function hasOtherLivingOrPendingBoss(state: SimState, killedBossId: number): boolean {
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const other = ashers[i];
+    if (other !== undefined && other.id !== killedBossId && other.isBoss && other.hp > 0) {
+      return true;
+    }
+  }
+  const pending = state.tideState.pendingSpawns;
+  for (let i = 0; i < pending.length; i += 1) {
+    const spec = pending[i]?.spec;
+    if (spec !== undefined && (spec.isBoss === true || spec.tidebringerId !== undefined)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function applyDamageToAsher(
   state: SimState,
   asher: Asher,
@@ -4381,9 +4399,18 @@ function applyDamageToAsher(
     }
 
     // Grand Climax Boss (Tide 20 Ashencrown) collapse: instantly shatters/banishes all remaining
-    // non-boss ashers and cancels remaining pending spawns so the Ash Tide recedes cleanly on victory
-    // without post-Boss straggler mop-up or cheap post-climax hull defeats.
-    if (asher.isBoss && isClimaxTidebringer(asher) && state.hp > 0) {
+    // non-boss ashers and cancels remaining pending spawns ONLY when the run's final tide is ending
+    // with no other living or pending Boss remaining (protects Endless T40+ dual-Boss & ongoing runs
+    // while keeping Campaign Tide 20 100% bit-identical).
+    if (
+      asher.isBoss &&
+      isClimaxTidebringer(asher) &&
+      state.hp > 0 &&
+      Number.isFinite(state.tide) &&
+      Number.isFinite(state.totalTides) &&
+      state.tide >= state.totalTides &&
+      !hasOtherLivingOrPendingBoss(state, asher.id)
+    ) {
       state.tideState.pendingSpawns.length = 0;
       for (let m = 0; m < state.ashers.length; m += 1) {
         const other = state.ashers[m]!;

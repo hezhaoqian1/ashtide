@@ -186,8 +186,8 @@ type PendingMetaMutation =
       readonly kind: 'settle_run';
       readonly ashEarned: number;
       readonly firstDefeatSupplyAsh?: number;
-      readonly enableFirstDefeatSupply?: boolean;
       readonly firstDefeatSupplySeq?: number;
+      readonly enableFirstDefeatSupply?: boolean;
       readonly runs: number;
       readonly victories: number;
       readonly maxBestTide: number;
@@ -1594,8 +1594,8 @@ export class MetaProgressionStore {
           let effectiveAshEarned = op.ashEarned;
           let maxBestTide = op.maxBestTide;
           let stripSupply = false;
-          let deferredSupplyAsh = 0;
           let strippedSupplyAsh = 0;
+          let deferredSupplyAsh = 0;
           if (op.rawSummary !== undefined) {
             reconciledAnyDeferred = true;
             const allowDeferredSupply =

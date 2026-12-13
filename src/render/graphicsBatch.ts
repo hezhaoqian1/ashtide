@@ -1,3 +1,8 @@
+import {
+  tryFillConvexPolyFanFastBatch,
+  tryFillPentagonFanFastBatch,
+  tryFillQuadFastBatch,
+} from './fastGraphicsBatch';
 import type { TurretClipBounds } from './turretVisuals';
 
 export interface BatchGraphicsLike {
@@ -120,9 +125,11 @@ export function emitSwarmLodWedgeFast(
   const x0 = cx - radius * 0.72;
   const x1 = cx + radius * 0.72;
   const y2 = cy + radius * 0.14;
-  g.fillTriangle(x0, y0, x1, y0, x2, y2);
-  g.fillTriangle(x0, y0, x2, y2, cx, y3);
-  g.fillTriangle(x0, y0, cx, y3, x4, y2);
+  if (!tryFillPentagonFanFastBatch(g, x0, y0, x1, y0, x2, y2, cx, y3, x4, y2)) {
+    g.fillTriangle(x0, y0, x1, y0, x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, cx, y3);
+    g.fillTriangle(x0, y0, cx, y3, x4, y2);
+  }
   return true;
 }
 
@@ -339,8 +346,10 @@ export function fillThickLineBatched(
   if (!needsClip) {
     applyFillStyleCached(g, color, alpha, scratch);
     if (hasFastTri) {
-      g.fillTriangle!(ax, ay, bx, by, cx, cy);
-      g.fillTriangle!(ax, ay, cx, cy, ex, ey);
+      if (!tryFillQuadFastBatch(g, ax, ay, bx, by, cx, cy, ex, ey)) {
+        g.fillTriangle!(ax, ay, bx, by, cx, cy);
+        g.fillTriangle!(ax, ay, cx, cy, ex, ey);
+      }
       return true;
     }
     g.beginPath!();
@@ -446,15 +455,17 @@ export function fillThickLineBatched(
 
   applyFillStyleCached(g, color, alpha, scratch);
   if (hasFastTri) {
-    for (let i = 1; i < count - 1; i += 1) {
-      g.fillTriangle!(
-        vx0,
-        vy0,
-        srcBuf[i * 2]!,
-        srcBuf[i * 2 + 1]!,
-        srcBuf[(i + 1) * 2]!,
-        srcBuf[(i + 1) * 2 + 1]!,
-      );
+    if (!tryFillConvexPolyFanFastBatch(g, srcBuf, count)) {
+      for (let i = 1; i < count - 1; i += 1) {
+        g.fillTriangle!(
+          vx0,
+          vy0,
+          srcBuf[i * 2]!,
+          srcBuf[i * 2 + 1]!,
+          srcBuf[(i + 1) * 2]!,
+          srcBuf[(i + 1) * 2 + 1]!,
+        );
+      }
     }
     return true;
   }
