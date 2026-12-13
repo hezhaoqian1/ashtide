@@ -5901,6 +5901,97 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     s.events.emit('shutdown');
   });
 
+  it('30e. [Audit 9cfc5c40 P1] unparseable mid-session corruption on a fresh store fires recovery toast, displays 坏档已修复 in Armory across heal and pre-heal storage sync, and acknowledges cleanly on close/reopen', () => {
+    // Scenario A (writable openArmory flow): fresh boot -> both keys corrupted with unparseable junk ->
+    // openArmory() runs syncFromStorage() + retryBackupMirror() (healing to 'ok') -> MUST still show toast +
+    // '灰烬 0 · 坏档已修复' until player closes Armory, then acknowledge to '灰烬 0 · 存档已载入'.
+    {
+      const backing = createMemoryStorage();
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess & {
+        toggleArmory: () => void;
+        bootRecoveryBadgeVisibleInArmorySession: boolean;
+        lastAcknowledgedRecoverySeq: number;
+      };
+      expect(scene.getMetaStore().getLoadStatus()).toBe('fresh');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      backing.setItem(META_SAVE_KEY, '{corrupt_fresh_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt_fresh_backup');
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(scene.getMetaStore().getLoadStatus()).toBe('ok');
+      expect(scene.getMetaStore().wasRepairedFromCorruption()).toBe(true);
+      expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('repaired_corrupt'));
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 坏档已修复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.toggleArmory();
+      expect(s.armoryOpen).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(1);
+      expect(s.latchedBootSaveStatus).toBeNull();
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 存档已载入');
+
+      s.events.emit('shutdown');
+    }
+
+    // Scenario B (pre-heal cross-tab storage event while Armory is open): fresh boot -> open Armory ->
+    // storage event delivers unparseable corruption (loadStatus='repaired_corrupt', not yet healed) ->
+    // toast fires, header shows '坏档已修复', bootRecoveryBadgeVisibleInArmorySession=true -> closing Armory
+    // acknowledges seq=1 even if loadStatus remains 'repaired_corrupt' with no intervening write!
+    {
+      const backing = createMemoryStorage();
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess & {
+        toggleArmory: () => void;
+        bootRecoveryBadgeVisibleInArmorySession: boolean;
+        lastAcknowledgedRecoverySeq: number;
+      };
+      expect(scene.getMetaStore().getLoadStatus()).toBe('fresh');
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 新存档');
+
+      backing.setItem(META_SAVE_KEY, '{corrupt_open_armory_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt_open_armory_backup');
+      scene.getMetaStore().syncFromStorage();
+      s.renderOverlays();
+
+      expect(scene.getMetaStore().getLoadStatus()).toBe('repaired_corrupt');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('repaired_corrupt'));
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 坏档已修复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.toggleArmory();
+      expect(s.armoryOpen).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(1);
+      expect(scene.getMetaStore().getLoadStatus()).toBe('repaired_corrupt');
+
+      // Re-display Armory without any intervening heal/write: acknowledged seq=1 MUST normalize header to '存档已载入'
+      s.armoryOpen = true;
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 存档已载入');
+
+      s.events.emit('shutdown');
+    }
+  });
+
   it('31. [Wave-32R] Enforces futureVersionConflict readonly parity across Turret Showcase CTA, badge, roster mask, click guard & v2 recovery cache invalidation', () => {
     // --- Part 1: Pure computeShowcaseActionState contract under futureVersionConflict ---
     const showcaseBase = {

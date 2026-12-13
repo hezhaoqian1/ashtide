@@ -150,6 +150,42 @@ export const PHASER_SLIM_GET_BOUNDS = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-get-bounds.cjs',
 );
+export const PHASER_SLIM_VECTOR2 = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-vector2.cjs',
+);
+export const PHASER_SLIM_UPDATE_LIST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-update-list.cjs',
+);
+export const PHASER_SLIM_FULLSCREEN = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-fullscreen.cjs',
+);
+export const PHASER_SLIM_SCENE_PLUGIN = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scene-plugin.cjs',
+);
+export const PHASER_SLIM_CAMERA = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-camera.cjs',
+);
+export const PHASER_SLIM_INPUT_PLUGIN = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-input-plugin.cjs',
+);
+export const PHASER_SLIM_PLUGIN_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-plugin-manager.cjs',
+);
+export const PHASER_SLIM_FEATURES = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-features.cjs',
+);
+export const PHASER_SLIM_TO_JSON = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-to-json.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -342,7 +378,14 @@ function getPosixDirname(subpath: string): string {
   return lastSlash < 0 ? '' : subpath.slice(0, lastSlash);
 }
 
-export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROOT): Plugin {
+export interface CreatePhaserSlimInternalsPluginOptions {
+  readonly apply?: 'build';
+}
+
+export function createPhaserSlimInternalsPlugin(
+  projectRoot: string = CONFIG_ROOT,
+  options: CreatePhaserSlimInternalsPluginOptions = {},
+): Plugin {
   const resolveSlimTarget = (relPath: string): string =>
     normalizePosixModulePath(resolve(projectRoot, relPath));
   const slimToolsDirPrefix = `${normalizePosixModulePath(resolve(projectRoot, 'tools/release'))}/`;
@@ -384,6 +427,15 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
   const slimGetPhysicsPlugins = resolveSlimTarget('tools/release/phaser-slim-get-physics-plugins.cjs');
   const slimCreateDomContainer = resolveSlimTarget('tools/release/phaser-slim-create-dom-container.cjs');
   const slimGetBounds = resolveSlimTarget('tools/release/phaser-slim-get-bounds.cjs');
+  const slimVector2 = resolveSlimTarget('tools/release/phaser-slim-vector2.cjs');
+  const slimUpdateList = resolveSlimTarget('tools/release/phaser-slim-update-list.cjs');
+  const slimFullscreen = resolveSlimTarget('tools/release/phaser-slim-fullscreen.cjs');
+  const slimScenePlugin = resolveSlimTarget('tools/release/phaser-slim-scene-plugin.cjs');
+  const slimCamera = resolveSlimTarget('tools/release/phaser-slim-camera.cjs');
+  const slimInputPlugin = resolveSlimTarget('tools/release/phaser-slim-input-plugin.cjs');
+  const slimPluginManager = resolveSlimTarget('tools/release/phaser-slim-plugin-manager.cjs');
+  const slimFeatures = resolveSlimTarget('tools/release/phaser-slim-features.cjs');
+  const slimToJson = resolveSlimTarget('tools/release/phaser-slim-to-json.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -424,6 +476,15 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
     ['scene/GetPhysicsPlugins.js', slimGetPhysicsPlugins],
     ['dom/CreateDOMContainer.js', slimCreateDomContainer],
     ['gameobjects/components/GetBounds.js', slimGetBounds],
+    ['math/Vector2.js', slimVector2],
+    ['gameobjects/UpdateList.js', slimUpdateList],
+    ['device/Fullscreen.js', slimFullscreen],
+    ['scene/ScenePlugin.js', slimScenePlugin],
+    ['cameras/2d/Camera.js', slimCamera],
+    ['input/InputPlugin.js', slimInputPlugin],
+    ['plugins/PluginManager.js', slimPluginManager],
+    ['device/Features.js', slimFeatures],
+    ['gameobjects/components/ToJSON.js', slimToJson],
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {
@@ -441,13 +502,24 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
 
   return {
     name: 'ashtide-phaser-slim-internals',
+    ...(options.apply ? { apply: options.apply } : {}),
     enforce: 'pre',
     async resolveId(source, importer) {
+      if (source.startsWith('\0')) {
+        return null;
+      }
+      const normalizedSource = normalizePosixModulePath(source);
+      if (normalizedSource.startsWith('phaser/src/')) {
+        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
+      }
+      const sourceMarkerIdx = normalizedSource.lastIndexOf(PHASER_SRC_MARKER);
+      if (sourceMarkerIdx >= 0) {
+        return lookupSlimTarget(normalizedSource.slice(sourceMarkerIdx + PHASER_SRC_MARKER.length));
+      }
       if (!importer) {
         return null;
       }
       const normalizedImporter = normalizePosixModulePath(importer);
-      const normalizedSource = normalizePosixModulePath(source);
       // Keep slim-to-slim relative requires (e.g. ./phaser-slim-color.cjs) in exact POSIX ID parity
       // across both production `vite build` and Windows dev `optimizeDeps` Rolldown passes.
       const inSlimToolsDir = isWin32
@@ -455,9 +527,6 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
         : normalizedImporter.startsWith(slimToolsDirPrefix);
       if (inSlimToolsDir && SLIM_RELATIVE_CJS_RE.test(normalizedSource)) {
         return resolveSlimTarget(`tools/release/${normalizedSource.slice(2)}`);
-      }
-      if (normalizedSource.startsWith('phaser/src/')) {
-        return lookupSlimTarget(normalizedSource.slice('phaser/src/'.length));
       }
       const markerIdx = normalizedImporter.lastIndexOf(PHASER_SRC_MARKER);
       if (markerIdx < 0) {
@@ -507,7 +576,11 @@ export function createAshtideViteConfig(
       ? [
           createBuildMetaPlugin(identity),
           createHtmlInlineScriptMinifyPlugin(),
-          createPhaserSlimInternalsPlugin(projectRoot),
+          // Apply top-level slim internals interception only during `vite build`: during `vite dev`
+          // (and QA `vite-qa.config.ts`), bare `phaser/src/...` imports in `phaser-slim.js` MUST pass
+          // through Vite's `optimizeDeps` pre-bundler (which runs this same plugin without `apply: 'build'`)
+          // so every slim `.cjs` module is cleanly wrapped into browser ESM instead of leaking raw CJS.
+          createPhaserSlimInternalsPlugin(projectRoot, { apply: 'build' }),
         ]
       : [createBuildMetaPlugin(identity), createHtmlInlineScriptMinifyPlugin()];
 
@@ -521,9 +594,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4B (~348 kB) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~348 kB), game-audio (~179 kB), game-data (~194 kB), game-sim (~606 kB),
-      // game-render (~647 kB), game-ui (~123 kB), and index (~869 kB) keep every chunk well below
+      // Slim Phaser Round-4E (~317 kB) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~317 kB), game-audio (~182 kB), game-data (~194 kB), game-sim (~629 kB),
+      // game-render (~674 kB), game-ui (~128 kB), and index (~910 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {

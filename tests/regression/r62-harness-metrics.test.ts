@@ -187,6 +187,7 @@ interface VmWindow {
 
 interface VmHarnessSandboxOptions {
   readonly omitPerformanceMemory?: boolean;
+  readonly ignoreNativeCancelRaf?: boolean;
 }
 
 interface VmRecordedMouseEvent {
@@ -217,6 +218,7 @@ interface VmHarnessSandbox {
   ) => void;
   readonly registerGameRaf: (cb: (virtualNow: number) => void) => number;
   readonly pumpOneNativeRaf: () => boolean;
+  readonly getPendingNativeRafCount: () => number;
   readonly resumeFromPause: () => void;
   readonly getResult: () => HarnessResultPayload;
 }
@@ -387,7 +389,9 @@ function createVmHarnessSandboxFromScript(
       return id;
     },
     cancelAnimationFrame: (id: number): void => {
-      nativeRafQueue.delete(id);
+      if (options?.ignoreNativeCancelRaf !== true) {
+        nativeRafQueue.delete(id);
+      }
     },
     addEventListener: (): void => {},
     dispatchEvent: (): boolean => true,
@@ -468,6 +472,7 @@ function createVmHarnessSandboxFromScript(
       fn();
       return true;
     },
+    getPendingNativeRafCount: (): number => nativeRafQueue.size,
     resumeFromPause: (): void => {
       fakeWindow.__playtestResume?.();
     },
@@ -482,6 +487,7 @@ function createVmHarnessSandboxFromScript(
 
 function createVmHarnessSandbox(
   configOverrides: Partial<BrowserHarnessConfig> = {},
+  options?: VmHarnessSandboxOptions,
 ): VmHarnessSandbox {
   const turretId = configOverrides.turretId ?? 'ashrain';
   const metaSeed = buildPlaytestMetaStoragePayload(turretId);
@@ -499,7 +505,7 @@ function createVmHarnessSandbox(
     ...(configOverrides.mobile !== undefined ? { mobile: configOverrides.mobile } : {}),
     metaSeed,
   });
-  return createVmHarnessSandboxFromScript(script);
+  return createVmHarnessSandboxFromScript(script, undefined, options);
 }
 
 function pumpToDone(box: VmHarnessSandbox, maxPumps = 60): void {
@@ -6348,6 +6354,410 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
       ).toBe(false);
       const lastTouch = mobileRun.box.touchEvents[mobileRun.box.touchEvents.length - 1];
       expect(lastTouch?.touches).toEqual([]);
+    }
+  });
+});
+
+describe('[R76-2] requestScreenshotPause stale native rAF cancel & screenshotNotifyRafHandle teardown cancellation', () => {
+  it('cancels stale native onRealRaf immediately on mid-run upgrade screenshot pause so 1 pump emits screenshot and resume arms 1 fresh onRealRaf', () => {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: 30,
+      warmupFrames: 0,
+      ticksPerFrame: 1,
+      screenshotsEnabled: true,
+    });
+
+    box.setTelemetry(
+      makeTelemetrySnapshot({
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        turret: makeTurret(1, false),
+        horde: makeHorde(4),
+      }),
+    );
+
+    const loop = (): void => {
+      box.advanceWallMs(4);
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 10,
+          tide: 1,
+          phase: 'upgrade',
+          activeDraftKind: 'rule_card',
+          upgradeChoices: [{ id: 'chassis-kill-vent', name: '击杀散热', kind: 'rule_card' }],
+          hp: 100,
+          kills: 10,
+          turret: makeTurret(1, false),
+          horde: makeHorde(0),
+        }),
+      );
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // Boot -> frame-0 warmup-complete -> resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    expect(box.getPendingNativeRafCount()).toBe(0);
+    box.resumeFromPause();
+    expect(box.getPendingNativeRafCount()).toBe(1);
+
+    // Frame 1 transitions to phase='upgrade'; Frames 2..11 accumulate 10 * (1000/60) = 166.67ms >= 160ms
+    // so Frame 11 calls requestScreenshotPause('upgrade', t).
+    for (let f = 1; f <= 11; f += 1) {
+      expect(box.pumpOneNativeRaf()).toBe(true);
+    }
+
+    expect(box.getResult().renderedFrames).toBe(11);
+    expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+    expect(
+      box.getPendingNativeRafCount(),
+      '[R76-2] mid-run requestScreenshotPause must cancel stale onRealRaf so ONLY screenshotNotifyRafHandle (count=1) remains queued',
+    ).toBe(1);
+
+    // Pumping 1 native rAF must IMMEDIATELY emit { type: 'screenshot', key: 'upgrade' } and leave 0 pending rAFs
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    const shots = box.notifications.filter((n) => n['type'] === 'screenshot');
+    expect(
+      shots,
+      '[R76-2] first native rAF pump after mid-run requestScreenshotPause must emit screenshot immediately (no stale onRealRaf ahead of it)',
+    ).toHaveLength(1);
+    expect(shots[0]).toMatchObject({
+      type: 'screenshot',
+      key: 'upgrade',
+      frame: 11,
+      phase: 'upgrade',
+    });
+    expect(box.getPendingNativeRafCount()).toBe(0);
+    expect(box.pumpOneNativeRaf()).toBe(false);
+
+    // Calling __playtestResume() must arm exactly 1 fresh native onRealRaf and continue advancing frames cleanly
+    box.resumeFromPause();
+    expect(
+      box.getPendingNativeRafCount(),
+      '[R76-2] resumeFromPause() after mid-run screenshot must arm exactly 1 fresh native onRealRaf',
+    ).toBe(1);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.getResult().renderedFrames).toBe(12);
+  });
+
+  it('cancels stale native onRealRaf immediately on final screenshot pause for stress_complete and maxFrames timeout (no end-phase-enter)', () => {
+    const cases: readonly {
+      readonly mode: 'stress' | 'normal';
+      readonly expectedOutcome: 'stress_complete' | 'timeout';
+    }[] = [
+      { mode: 'stress', expectedOutcome: 'stress_complete' },
+      { mode: 'normal', expectedOutcome: 'timeout' },
+    ];
+
+    for (const tc of cases) {
+      const box = createVmHarnessSandbox({
+        mode: tc.mode,
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 4,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(8),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(8),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      // Boot -> frame-0 warmup-complete -> resume
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+      box.resumeFromPause();
+
+      // Pump measured frames 1..4 -> frame 4 reaches maxFrames=4 and calls requestScreenshotPause('final', t)
+      for (let f = 1; f <= 4; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      expect(box.notifications.some((n) => n['type'] === 'end-phase-enter')).toBe(false);
+      expect(box.notifications.some((n) => n['type'] === 'done')).toBe(false);
+      expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+      expect(
+        box.getPendingNativeRafCount(),
+        `[R76-2] (${tc.expectedOutcome}) final requestScreenshotPause must cancel stale onRealRaf so ONLY screenshotNotifyRafHandle (count=1) remains queued`,
+      ).toBe(1);
+
+      // Pumping 1 native rAF must immediately emit { type: 'screenshot', key: 'final' } and leave 0 pending native rAFs
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      const finalShots = box.notifications.filter((n) => n['type'] === 'screenshot');
+      expect(
+        finalShots,
+        `[R76-2] (${tc.expectedOutcome}) first native rAF pump after final requestScreenshotPause must emit final screenshot immediately`,
+      ).toHaveLength(1);
+      expect(finalShots[0]).toMatchObject({
+        type: 'screenshot',
+        key: 'final',
+        frame: 4,
+      });
+      expect(box.getPendingNativeRafCount()).toBe(0);
+      expect(box.pumpOneNativeRaf()).toBe(false);
+
+      // Resuming after final screenshot must emit done with expected outcome and leave 0 pending native rAFs
+      box.resumeFromPause();
+      const doneNotifs = box.notifications.filter((n) => n['type'] === 'done');
+      expect(doneNotifs).toHaveLength(1);
+      expect(doneNotifs[0]).toMatchObject({
+        type: 'done',
+        outcome: tc.expectedOutcome,
+        frame: 4,
+      });
+      expect(box.getPendingNativeRafCount()).toBe(0);
+      expect(box.pumpOneNativeRaf()).toBe(false);
+
+      const res = box.getResult();
+      expect(res.finished).toBe(true);
+      expect(res.outcome).toBe(tc.expectedOutcome);
+      expect(res.measuredFrames).toBe(4);
+    }
+  });
+
+  it('cancels pending screenshotNotifyRafHandle on terminal done teardown and premature mid-run resume so zero stale screenshot notifications fire', () => {
+    // Subcase A: Terminal 'done' teardown on outcome='timeout' BEFORE final screenshotNotifyRafHandle flushes
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 4,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(6),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      for (let f = 1; f <= 4; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      // screenshotNotifyRafHandle is queued and has not fired yet
+      expect(box.getPendingNativeRafCount()).toBeGreaterThanOrEqual(1);
+      expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+
+      // Trigger terminal done teardown BEFORE pumping that rAF
+      box.resumeFromPause();
+      const doneNotifs = box.notifications.filter((n) => n['type'] === 'done');
+      expect(doneNotifs).toHaveLength(1);
+      expect(doneNotifs[0]).toMatchObject({ type: 'done', outcome: 'timeout', frame: 4 });
+      expect(
+        box.getPendingNativeRafCount(),
+        '[R76-2] terminal done teardown must cancel pending screenshotNotifyRafHandle via realCaf',
+      ).toBe(0);
+      while (box.pumpOneNativeRaf()) {
+        // Drain residual callbacks if bug regresses
+      }
+      expect(
+        box.notifications.filter((n) => n['type'] === 'screenshot'),
+        '[R76-2] flushing native rAFs after terminal done must emit 0 post-done screenshot notifications',
+      ).toHaveLength(0);
+    }
+
+    // Subcase B: Mid-run premature __playtestResume() BEFORE mid-run screenshotNotifyRafHandle flushes
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          maxHp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(6),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        // Frame 1 triggers mid-run 'low-hp' screenshot pause (hp/maxHp = 0.25 <= 0.35)
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: step === 1 ? 25 : 80,
+            maxHp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      expect(box.pumpOneNativeRaf()).toBe(true);
+
+      // Frame 1 requested 'low-hp' screenshot pause; screenshotNotifyRafHandle is queued
+      expect(box.getResult().renderedFrames).toBe(1);
+      expect(box.getPendingNativeRafCount()).toBeGreaterThanOrEqual(1);
+      expect(box.notifications.filter((n) => n['type'] === 'screenshot')).toHaveLength(0);
+
+      // Premature resume BEFORE screenshotNotifyRafHandle fires must cancel it and arm ONLY 1 fresh onRealRaf
+      box.resumeFromPause();
+      expect(
+        box.getPendingNativeRafCount(),
+        '[R76-2] premature mid-run resume must cancel pending screenshotNotifyRafHandle and leave only 1 fresh onRealRaf',
+      ).toBe(1);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      expect(box.getResult().renderedFrames).toBe(2);
+      expect(
+        box.notifications.filter((n) => n['type'] === 'screenshot'),
+        '[R76-2] cancelled mid-run screenshotNotifyRafHandle must never emit a stale screenshot during live resumed combat',
+      ).toHaveLength(0);
+    }
+
+    // Subcase C: Defensive callback guard even if cancelAnimationFrame does not drop an already-dispatched callback
+    {
+      const box = createVmHarnessSandbox(
+        {
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'dumb',
+          maxFrames: 4,
+          warmupFrames: 0,
+          ticksPerFrame: 1,
+          screenshotsEnabled: true,
+        },
+        { ignoreNativeCancelRaf: true },
+      );
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(6),
+        }),
+      );
+
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(6),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      for (let f = 1; f <= 4; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      // Trigger terminal done teardown while cancelAnimationFrame is ignored -> queued callback still runs
+      box.resumeFromPause();
+      expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+      expect(
+        box.getPendingNativeRafCount(),
+        '[R76-2] ignoreNativeCancelRaf=true must leave >= 1 uncancelled native rAF queued to make callback guard check non-vacuous',
+      ).toBeGreaterThanOrEqual(1);
+      let drainedCallbacks = 0;
+      while (box.pumpOneNativeRaf()) {
+        drainedCallbacks += 1;
+      }
+      expect(
+        drainedCallbacks,
+        '[R76-2] must actually execute >= 1 uncancelled native rAF callback',
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        box.notifications.filter((n) => n['type'] === 'screenshot'),
+        '[R76-2] screenshot notify callback guard must suppress stale post-done screenshot even if realCaf could not unqueue it',
+      ).toHaveLength(0);
     }
   });
 });

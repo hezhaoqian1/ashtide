@@ -136,6 +136,7 @@ export const FLARE_SKITTER_APPROACH_FLASH_LOW_HEX = FLARE_SKITTER_FLASH_OUTER_HE
 export const FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX = 0xfde047;
 const FLARE_SKITTER_APPROACH_BACKING_PAD_PX = 1.15;
 const FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE = 1.12;
+const FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY = 1e-6;
 
 export const CINDER_BROOD_PULSE_HZ = 1.6;
 export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
@@ -161,17 +162,18 @@ export const CINDER_BROOD_PRESPLIT_FLASH_HEX = 0xfdba74;
 const CINDER_BROOD_PRESPLIT_BACKING_PAD_PX = 1.15;
 const CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE = 1.08;
 // Exact analytical unit-pad outward miter offsets for right-side pre-split sac rupture cusp
-// (V0=(+0.22,0), V1=(-0.12,-0.20), V2=(-0.10,+0.20) in units of r*pulseScale; left mirrors X)
+// (Commit 35CA-R2 compact angled shell-hugging cusp: V0=(+0.20,+0.08), V1=(-0.07,-0.13), V2=(-0.14,+0.14)
+// in units of r*pulseScale; left mirrors X)
 const CINDER_BROOD_PRESPLIT_MITER = (() => {
-  const l10 = Math.hypot(0.34, 0.2);
-  const n10x = 0.2 / l10;
-  const n10y = -0.34 / l10;
-  const l02 = Math.hypot(0.32, 0.2);
-  const n02x = 0.2 / l02;
-  const n02y = 0.32 / l02;
-  const l21 = Math.hypot(0.02, 0.4);
-  const n21x = -0.4 / l21;
-  const n21y = 0.02 / l21;
+  const l10 = Math.hypot(0.27, 0.21);
+  const n10x = 0.21 / l10;
+  const n10y = -0.27 / l10;
+  const l02 = Math.hypot(0.34, 0.06);
+  const n02x = 0.06 / l02;
+  const n02y = 0.34 / l02;
+  const l21 = Math.hypot(0.07, 0.27);
+  const n21x = -0.27 / l21;
+  const n21y = -0.07 / l21;
   const d0 = 1 + n10x * n02x + n10y * n02y;
   const d1 = 1 + n21x * n10x + n21y * n10y;
   const d2 = 1 + n02x * n21x + n02y * n21y;
@@ -2510,8 +2512,22 @@ function drawBarricadeStripFast(
       const inY = py + ny * innerOffsetPx;
       const outX = px + nx * outerOffsetPx;
       const outY = py + ny * outerOffsetPx;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      if (
+        !tryFillQuadFastBatch(
+          g,
+          prevInX,
+          prevInY,
+          prevOutX,
+          prevOutY,
+          outX,
+          outY,
+          inX,
+          inY,
+        )
+      ) {
+        g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+        g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
@@ -2800,15 +2816,43 @@ export function drawRingFast(
       const inY = cy + uy * innerR;
       const outX = cx + ux * outerR;
       const outY = cy + uy * outerR;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      if (
+        !tryFillQuadFastBatch(
+          g,
+          prevInX,
+          prevInY,
+          prevOutX,
+          prevOutY,
+          outX,
+          outY,
+          inX,
+          inY,
+        )
+      ) {
+        g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+        g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
       prevOutY = outY;
     }
-    g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
-    g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+    if (
+      !tryFillQuadFastBatch(
+        g,
+        prevInX,
+        prevInY,
+        prevOutX,
+        prevOutY,
+        firstOutX,
+        firstOutY,
+        firstInX,
+        firstInY,
+      )
+    ) {
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
+      g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+    }
     return true;
   }
   if (clipBounds !== undefined) {
@@ -3062,8 +3106,22 @@ function drawOpenArcFast(
       const inY = cy + uy * innerR;
       const outX = cx + ux * outerR;
       const outY = cy + uy * outerR;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      if (
+        !tryFillQuadFastBatch(
+          g,
+          prevInX,
+          prevInY,
+          prevOutX,
+          prevOutY,
+          outX,
+          outY,
+          inX,
+          inY,
+        )
+      ) {
+        g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+        g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
@@ -7255,11 +7313,19 @@ export class AshlingAuraCollapsePool {
  * Computes the maximum outer radial extent (from unit center `(cx, cy)`) of `#10 flare-skitter`'s
  * near-detonation pounce warning arc (including max 1.8 Hz pulse +0.45 px and dark backing half-width +1.9 px).
  */
-export function computeFlareSkitterPounceArcOuterRadius(r: number, hasShield: boolean): number {
+export function computeFlareSkitterPounceArcOuterRadius(
+  r: number,
+  hasShield: boolean,
+  hasHeavyFrontShield = false,
+): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   return pounceArcBaseR + 0.45 + 1.9;
 }
 
@@ -7287,11 +7353,16 @@ export function drawFlareSkitterDetailOverlay(
   nearDetonation = false,
   hasShield = false,
   reducedMotion = false,
+  hasHeavyFrontShield = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   if (clipBounds !== undefined) {
     if (hasInvalidClipBounds(clipBounds)) {
       return;
@@ -7756,15 +7827,18 @@ export interface FlareSkitterApproachSnapshot {
 
 /**
  * Pure read-only SSOT progress ratio for `#10 flare-skitter` (and `E3 flare-skitter-surge`)
- * mid-highway thermal fuse approach cue (`Commit 35BS`):
+ * mid-highway thermal fuse approach cue (`Commit 35BS` / `35CB`):
  * - Active strictly inside `y ∈ [360, 600)` (`[FLARE_SKITTER_APPROACH_MIN_Y, FLARE_SKITTER_POUNCE_MIN_Y)`),
  *   handing off cleanly to `Commit 35U` pounce visuals at `y >= 600` with zero overlap/duplication.
  * - Fails closed on non-`flare-skitter`, Boss/Warden, non-finite/`hp <= 0`, non-finite/`y < 360 || y >= 600`,
- *   non-finite/`vy <= 0` (when provided), or non-finite/`stunTicksLeft > 0` (when provided).
+ *   non-finite/`vy <= 0` (when provided), non-finite/`stunTicksLeft > 0` (when provided), or
+ *   non-finite/`y - prevY <= 1e-6` when previous fixed-tick `prevY` is supplied (closes `2b2af8c5 #3`
+ *   knockback/stall false-positive thermal fuse lighting while staying backwards-compatible when omitted).
  * - Returns a smooth monotonic ratio in `[0.15, 1]` (non-zero visible onset at `y === 360`, ramping linearly toward `1` at `y -> 600`).
  */
 export function computeFlareSkitterApproachRatio(
   asher: FlareSkitterApproachSnapshot,
+  prevY?: number,
 ): number {
   if (
     asher.kind !== 'flare-skitter' ||
@@ -7793,6 +7867,12 @@ export function computeFlareSkitterApproachRatio(
   if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
     return 0;
   }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY))
+  ) {
+    return 0;
+  }
   const span = FLARE_SKITTER_APPROACH_MAX_Y - FLARE_SKITTER_APPROACH_MIN_Y;
   const linearT = clamp01((y - FLARE_SKITTER_APPROACH_MIN_Y) / span);
   return clamp01(
@@ -7803,14 +7883,16 @@ export function computeFlareSkitterApproachRatio(
 /**
  * Pure read-only zero-GC SSOT helper returning the conservative outer bottom vertical offset
  * (`bkTipY - cy`, evaluated at peak `pulseScale = 1.12` so `#36` ember orbits never jitter with pulse)
- * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2`).
- * Used by `computeAsherShieldOuterOffsetPx` so bottom `#36` ember diamonds keep `>= 1.5px` exact 2D SAT
- * clearance across `r = 9..16` and `emberCharges = 1..4`.
+ * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2` / `35CB`).
+ * Accounts for shielded front arc outer backing (`r * 1.08 + 7.3` when `hasShield = true`) so bottom `#36`
+ * ember diamonds keep `>= 1.5px` exact 2D SAT clearance across `r = 9..16` and `emberCharges = 1..4`.
  * Fails closed to `0` on non-finite / `r <= 0` or explicitly provided non-finite / `approachRatio <= 0`.
  */
 export function computeFlareSkitterApproachFuseOuterBottomOffset(
   r: number,
   approachRatio?: number,
+  hasShield = false,
+  hasHeavyFrontShield = false,
 ): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
@@ -7834,7 +7916,11 @@ export function computeFlareSkitterApproachFuseOuterBottomOffset(
   const pad = FLARE_SKITTER_APPROACH_BACKING_PAD_PX;
   const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
   const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
-  const prowObstacleMaxY = Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const prowObstacleMaxY = Math.max(
+    r * 1.18,
+    (r + 3.4) * 1.14,
+    hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+  );
   const bkTrailOffsetY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
   const fgTipOffsetY = bkTrailOffsetY + trailDropFromBk + fgLenY;
   return fgTipOffsetY + (pad * lenOuter) / fgHalfW;
@@ -7866,6 +7952,8 @@ export function drawFlareSkitterApproachFuseOverlay(
   timeMs: number,
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
+  hasShield = false,
+  hasHeavyFrontShield = false,
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -7902,7 +7990,13 @@ export function drawFlareSkitterApproachFuseOverlay(
   const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
   const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
 
-  const prowObstacleMaxY = cy + Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const prowObstacleMaxY =
+    cy +
+    Math.max(
+      r * 1.18,
+      (r + 3.4) * 1.14,
+      hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+    );
   const bkTrailY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
   const fgTrailY = bkTrailY + trailDropFromBk;
   const fgNotchY = fgTrailY + fgNotchDrop;
@@ -8742,18 +8836,22 @@ export function isCinderBroodPreSplitActive(
 }
 
 /**
- * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY`) shared across
+ * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY` / `Commit 35CA-R2`) shared across
  * full-detail and `swarm_lod` for non-fission `#11 cinder-brood` at `hp / maxHp <= 0.35`:
- * - Twin symmetric outward-pointing rupture cusps anchored on the upper-outer twin brood sac shoulders
- *   strictly inside the existing hull envelope (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
+ * - Twin symmetric compact outward-downward angled shell-hugging rupture cusps anchored tightly outside the
+ *   lower-outer carapace bevel (`bk->hullBack = 2.44..2.89px <= 3.0px` & `outerBkX = 33.33px = 2.08r <= 2.18r`
+ *   at `r=16`), strictly clear of 2-pod/3-pod dorsal brood sacs, `imminentRupture` molten V-fissures,
+ *   front prow shield, and hit-flash contour (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
  *   obsidian backing tris strictly BEFORE 2 Pass-2 warm molten-amber `#E58A35 -> #FDBA74` foreground tris).
  * - Exact per-side `triSurvivesClipBounds` foreground bitmask (`fgSideMask`, 0-alloc) eliminates unbacked
  *   `0x181014` clip-edge slivers across all 5 clip directions + diagonal corners, 0 orphan/duplicate `fillStyle`,
- *   0 WebGL `strokePath`, WCAG >= 5.69:1 (>= 3.05:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
+ *   0 WebGL `strokePath`, WCAG >= 5.82:1 (>= 5.5:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
  *   strict 8-tier monotonicity, `1.7 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
- * - Maintains `>= 1.0px` exact 2D SAT clearance across `r = 14..22` against eyes (full-detail & `swarm_lod`),
- *   overhead & flipped HP/shield bars, prow shield / shield pip / front shield arc, all 4 crown modes,
- *   `#36` ember charge orbits, `#28`/`#42` expansion markers, and elite affix shoulder sigils.
+ * - Maintains `>= 1.24px` exact 2D SAT clearance across `r = 14..22 × sway = ±0.08r × pulse = 1.08` against
+ *   non-flash hit contour (`>= 2.39px` vs hull backing), `>= 12.5px` vs 2-pod/3-pod dorsal pods,
+ *   `>= 17.3px` vs `imminentRupture` molten V-fissures, `>= 2.05px` vs `#11` prow shield (`>= 1.51px` non-flash prow),
+ *   `>= 1.64px` vs `#36` ember charges (`EMBER_SPREAD_1..4 ±0.90 rad`), `>= 7.43px` vs flipped/overhead bars,
+ *   `>= 2.28px` vs `#28`, `>= 2.89px` vs `#42` diamond (`>= 1.37px` AABB), and `>= 8.0px` vs crowns & elite sigils.
  */
 export function drawCinderBroodPreSplitOverlay(
   g: AshlingVisualGraphicsLike,
@@ -8782,14 +8880,18 @@ export function drawCinderBroodPreSplitOverlay(
   const pulseScale = 1 + (CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
   const s = r * pulseScale;
 
-  const anchorOffX = r * 0.56;
-  const anchorY = cy - r * 0.28;
-  const fgTipOffX = anchorOffX + s * 0.22;
-  const fgTopOffX = anchorOffX - s * 0.12;
-  const fgBotOffX = anchorOffX - s * 0.1;
-  const fgTipY = anchorY;
-  const fgTopY = anchorY - s * 0.2;
-  const fgBotY = anchorY + s * 0.2;
+  // [Commit 35CA-R2] Tight shell-hugging lower-outer angled cusp (bk->hullBack = 2.44..2.89px <= 3.0px &
+  // outerBkX = 33.33px = 2.08r <= 2.18r at r=16): clears non-flash contour (>= 1.24px), prow shield (>= 2.05px),
+  // #36 EMBER_SPREAD_1..4 (>= 1.64px), #42 diamond (>= 2.89px / AABB >= 1.37px), #28 (>= 2.28px),
+  // flipped bars (>= 7.43px), 2/3 dorsal pods (>= 12.5px) & imminentRupture molten V-fissures (>= 17.3px).
+  const anchorOffX = r * 1.32 + 6.0;
+  const anchorY = cy + r * 0.28 + 5.6;
+  const fgTipOffX = anchorOffX + s * 0.2;
+  const fgTopOffX = anchorOffX - s * 0.07;
+  const fgBotOffX = anchorOffX - s * 0.14;
+  const fgTipY = anchorY + s * 0.08;
+  const fgTopY = anchorY - s * 0.13;
+  const fgBotY = anchorY + s * 0.14;
 
   const fgLeftTipX = cx - fgTipOffX;
   const fgRightTipX = cx + fgTipOffX;
@@ -10824,7 +10926,15 @@ function fillExpandedAffixTriNoStroke(
   if (isFastTriangleGraphics(g)) {
     const ax = AFFIX_MITER_SCRATCH[0]!;
     const ay = AFFIX_MITER_SCRATCH[1]!;
-    if (clipBounds !== undefined) {
+    if (
+      clipBounds !== undefined &&
+      !(
+        pMinX >= clipBounds.minX &&
+        pMaxX <= clipBounds.maxX &&
+        pMinY >= clipBounds.minY &&
+        pMaxY <= clipBounds.maxY
+      )
+    ) {
       let styled = alreadyStyled;
       let drewAny = false;
       for (let i = 1; i < vCount - 1; i += 1) {
@@ -10855,15 +10965,17 @@ function fillExpandedAffixTriNoStroke(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < vCount - 1; i += 1) {
-      g.fillTriangle(
-        ax,
-        ay,
-        AFFIX_MITER_SCRATCH[i * 2]!,
-        AFFIX_MITER_SCRATCH[i * 2 + 1]!,
-        AFFIX_MITER_SCRATCH[(i + 1) * 2]!,
-        AFFIX_MITER_SCRATCH[(i + 1) * 2 + 1]!,
-      );
+    if (!tryFillConvexPolyFanFastBatch(g, AFFIX_MITER_SCRATCH, vCount)) {
+      for (let i = 1; i < vCount - 1; i += 1) {
+        g.fillTriangle(
+          ax,
+          ay,
+          AFFIX_MITER_SCRATCH[i * 2]!,
+          AFFIX_MITER_SCRATCH[i * 2 + 1]!,
+          AFFIX_MITER_SCRATCH[(i + 1) * 2]!,
+          AFFIX_MITER_SCRATCH[(i + 1) * 2 + 1]!,
+        );
+      }
     }
     return true;
   }
