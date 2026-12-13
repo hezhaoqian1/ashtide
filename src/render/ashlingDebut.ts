@@ -169,7 +169,7 @@ function needsMonotonicMacroQuantize(a: number, b: number): boolean {
   const r2 = (b >>> 16) & 0xff;
   const g2 = (b >>> 8) & 0xff;
   const b2 = b & 0xff;
-  return r2 < r1 || g2 < g1 || b2 < b1 || r1 < 188 || g1 < 70 || b1 < 70;
+  return r2 < r1 || g2 < g1 || b2 < b1 || r1 < 188 || g1 < 142 || b1 < 70;
 }
 
 function resolveOptionalReducedMotion(
@@ -366,7 +366,7 @@ export function hasLivingAsherOverlappingDebutBanner(
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
   if (
-    !flashVisible ||
+    flashVisible !== true ||
     !Number.isFinite(flashIntensity) ||
     flashIntensity <= 0 ||
     flashIntensity > MAX_SAFE_DEBUT_COORD_ABS

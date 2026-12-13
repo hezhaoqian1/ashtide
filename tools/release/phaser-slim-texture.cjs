@@ -55,7 +55,7 @@ var Texture = new Class({
         this.manager = manager;
         this.key = key;
         this.source = [];
-        this.frames = {};
+        this.frames = Object.create(null);
         this.firstFrame = '__BASE';
         this.frameTotal = 0;
 
@@ -137,9 +137,11 @@ var Texture = new Class({
         var source = this.source;
         var frames = this.frames;
         var manager = this.manager;
+        var hasErr = false;
+        var firstErr;
 
         this.source = [];
-        this.frames = {};
+        this.frames = Object.create(null);
         this.frameTotal = 0;
         this.manager = null;
 
@@ -149,7 +151,18 @@ var Texture = new Class({
             {
                 if (source[i])
                 {
-                    source[i].destroy();
+                    try
+                    {
+                        source[i].destroy();
+                    }
+                    catch (err)
+                    {
+                        if (!hasErr)
+                        {
+                            hasErr = true;
+                            firstErr = err;
+                        }
+                    }
                 }
             }
         }
@@ -164,7 +177,18 @@ var Texture = new Class({
 
                     if (frame)
                     {
-                        frame.destroy();
+                        try
+                        {
+                            frame.destroy();
+                        }
+                        catch (err)
+                        {
+                            if (!hasErr)
+                            {
+                                hasErr = true;
+                                firstErr = err;
+                            }
+                        }
                     }
                 }
             }
@@ -172,7 +196,23 @@ var Texture = new Class({
 
         if (manager)
         {
-            manager.removeKey(this.key);
+            try
+            {
+                manager.removeKey(this.key);
+            }
+            catch (err)
+            {
+                if (!hasErr)
+                {
+                    hasErr = true;
+                    firstErr = err;
+                }
+            }
+        }
+
+        if (hasErr)
+        {
+            throw firstErr;
         }
     }
 

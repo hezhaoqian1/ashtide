@@ -657,7 +657,7 @@ export async function ensureViteServer(
     if (!boundByUs && !siblingConfirmed && resolvedPort > 0 && pid !== null && !exited) {
       const ownershipProbe = await probeAshtideHttp(
         `http://127.0.0.1:${resolvedPort}`,
-        500,
+        1_000,
         normalizedProjectRoot,
       );
       if (ownershipProbe.instanceId === instanceId) {

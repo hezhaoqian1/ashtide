@@ -20605,9 +20605,9 @@ export class AshtideScene extends Phaser.Scene {
       case 'pierce_slug':
         return 41;
       case 'breach_scatter':
-        return 30;
+        return 37.6;
       case 'delayed_mortar':
-        return 28;
+        return 36.7;
       case 'returning_blade':
       case 'rapid_stream':
       default:
@@ -50941,14 +50941,14 @@ export class AshtideScene extends Phaser.Scene {
         case 'breach_scatter': {
           const s = 4 - scaledRecoil;
           auraStart = Math.max(14, s + 1);
-          auraEnd = Math.max(auraStart + 4, s + 28);
+          auraEnd = Math.max(auraStart + 4, s + 33.6);
           auraHalfW = 13.4;
           break;
         }
         case 'delayed_mortar': {
           const s = 3 - scaledRecoil;
           auraStart = Math.max(14, s + 1);
-          auraEnd = Math.max(auraStart + 4, s + 27);
+          auraEnd = Math.max(auraStart + 4, s + 33.7);
           auraHalfW = 11.8;
           break;
         }
@@ -57497,8 +57497,18 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // 3. Dedicated Top Boss HP Bar (full highway width below top HUD, exact 66..108 panel height)
-    if (bar.visible && bar.alpha > 0.01) {
-      const a = bar.alpha;
+    if (
+      bar.visible &&
+      Number.isFinite(bar.alpha) &&
+      bar.alpha > 0.01 &&
+      Number.isFinite(bar.panelY) &&
+      Number.isFinite(bar.panelHeight) &&
+      bar.panelHeight > 0 &&
+      Number.isFinite(bar.x) &&
+      Number.isFinite(bar.width) &&
+      bar.width > 0
+    ) {
+      const a = clamp(bar.alpha, 0, 1);
       const panelX = 52;
       const panelW = WORLD_WIDTH - 104;
       const panelY = bar.panelY;
@@ -57517,47 +57527,57 @@ export class AshtideScene extends Phaser.Scene {
           ? lerpHexColor(bar.profile.barFill, 0xfef08a, bar.phaseBarFlashT * 0.85)
           : bar.profile.barFill;
 
-      // Armored steel panel backdrop + recessed header strip + form-colored trim framing upper (panelH - 2) + unoccluded 2px bottom separation rim (zero-strokePath rect trim)
-      const trimH = panelH - 2;
+      // Armored steel panel backdrop + bounded recessed header strip + form-colored trim framing upper (panelH - rimH) + unoccluded bottom separation rim (zero-strokePath rect trim)
+      const rimH = Math.min(2, panelH);
+      const trimH = Math.max(0, panelH - rimH);
+      const headerH = Math.max(0, Math.min(19, trimH - 4));
+      const hasTroughRoom = panelH >= 38;
       g.fillStyle(0x0b0e14, a);
       g.fillRect(panelX, panelY, panelW, panelH);
-      g.fillStyle(0x151b26, 0.9 * a);
-      g.fillRect(panelX + 4, panelY + 2, panelW - 8, 19);
-      g.fillStyle(trimHex, 0.95 * a);
-      g.fillRect(panelX, panelY, 4, trimH);
-      g.fillRect(panelX + panelW - 4, panelY, 4, trimH);
-      drawRectTrimFast(g, panelX, panelY, panelW, trimH, 1.5, trimHex, 0.92 * a);
+      if (headerH > 0) {
+        g.fillStyle(0x151b26, 0.9 * a);
+        g.fillRect(panelX + 4, panelY + 2, panelW - 8, headerH);
+      }
+      if (trimH > 0) {
+        const trimT = Math.min(1.5, trimH * 0.5);
+        g.fillStyle(trimHex, 0.95 * a);
+        g.fillRect(panelX, panelY, 4, trimH);
+        g.fillRect(panelX + panelW - 4, panelY, 4, trimH);
+        drawRectTrimFast(g, panelX, panelY, panelW, trimH, trimT, trimHex, 0.92 * a);
+      }
       g.fillStyle(0x06080c, a);
-      g.fillRect(panelX, panelY + panelH - 2, panelW, 2);
+      g.fillRect(panelX, panelY + panelH - rimH, panelW, rimH);
 
-      // HP bar trough + high-contrast outer border
-      g.fillStyle(0x94a3b8, 0.88 * a);
-      g.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
-      g.fillStyle(0x0b0e14, a);
-      g.fillRect(bx, by, bw, bh);
+      // HP bar trough + high-contrast outer border (guarded to fit strictly inside panelH)
+      if (hasTroughRoom) {
+        g.fillStyle(0x94a3b8, 0.88 * a);
+        g.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
+        g.fillStyle(0x0b0e14, a);
+        g.fillRect(bx, by, bw, bh);
 
-      // Delayed bone-white HP damage trail
-      if (bar.hpTrailRatio > bar.hpRatio + 0.002) {
-        g.fillStyle(BOSS_BAR_TRAIL_HEX, 0.92 * a);
-        g.fillRect(bx, by, bw * bar.hpTrailRatio, bh);
-      }
+        // Delayed bone-white HP damage trail
+        if (bar.hpTrailRatio > bar.hpRatio + 0.002) {
+          g.fillStyle(BOSS_BAR_TRAIL_HEX, 0.92 * a);
+          g.fillRect(bx, by, bw * bar.hpTrailRatio, bh);
+        }
 
-      // Active form HP fill + crisp top sheen
-      if (bar.hpRatio > 0) {
-        const fillW = bw * bar.hpRatio;
-        g.fillStyle(fillHex, a);
-        g.fillRect(bx, by, fillW, bh);
-        g.fillStyle(bar.formIndex === 3 ? 0xfbbf24 : 0xffffff, (bar.formIndex === 3 ? 0.34 : 0.16) * a);
-        g.fillRect(bx, by, fillW, 4);
-      }
+        // Active form HP fill + crisp top sheen
+        if (bar.hpRatio > 0) {
+          const fillW = bw * bar.hpRatio;
+          g.fillStyle(fillHex, a);
+          g.fillRect(bx, by, fillW, bh);
+          g.fillStyle(bar.formIndex === 3 ? 0xfbbf24 : 0xffffff, (bar.formIndex === 3 ? 0.34 : 0.16) * a);
+          g.fillRect(bx, by, fillW, 4);
+        }
 
-      // Flush cyan shield overlay strip along top of HP bar when Boss shield is active
-      if (bar.shieldRatio > 0.002) {
-        const shW = bw * bar.shieldRatio;
-        g.fillStyle(0x38bdf8, 0.95 * a);
-        g.fillRect(bx, by, shW, 5);
-        g.fillStyle(0xe0f2fe, 0.85 * a);
-        g.fillRect(bx, by, shW, 1.5);
+        // Flush cyan shield overlay strip along top of HP bar when Boss shield is active
+        if (bar.shieldRatio > 0.002) {
+          const shW = bw * bar.shieldRatio;
+          g.fillStyle(0x38bdf8, 0.95 * a);
+          g.fillRect(bx, by, shW, 5);
+          g.fillStyle(0xe0f2fe, 0.85 * a);
+          g.fillRect(bx, by, shW, 1.5);
+        }
       }
 
       // Reuse living Boss resolved above in O(1) for stagger countdown sub-track & HUD label sync
@@ -57669,7 +57689,7 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         this.clearHeatFlareHudTagHold();
       }
-      if (interruptStaggered && activeBoss !== null) {
+      if (hasTroughRoom && interruptStaggered && activeBoss !== null) {
         const hudStaggerRatio = this.resolveBossStaggerRatio(activeBoss);
         if (hudStaggerRatio > 0) {
           // Opaque full-width dark sub-track + 1px divider guarantees WCAG >= 5.4:1 against Breachfang orange/amber/red HP fill & bone-white trail, rendered BEFORE carved phase notches
@@ -57684,7 +57704,7 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(hudStaggerColor, hudStaggerAlpha);
           g.fillRect(bx, by + bh - 3, Math.max(2, bw * hudStaggerRatio), 3);
         }
-      } else if (telegraphTagCode > 0 && activeBoss !== null) {
+      } else if (hasTroughRoom && telegraphTagCode > 0 && activeBoss !== null) {
         // Live 4px counterplay telegraph cast + 2px interrupt-break sub-track (WCAG >= 4.5:1 & monotonic 101-step Flash on 0x0b0e14, rendered BEFORE carved phase notches)
         const rawTeleLeft = activeBoss.telegraphTicksLeft ?? 0;
         const teleLeft = Number.isFinite(rawTeleLeft) ? rawTeleLeft : 0;
@@ -57745,7 +57765,7 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       // Carved 3-phase threshold notches (65% & 30% for Ironspine / Breachfang)
-      for (let n = 0; n < bar.notches.length; n += 1) {
+      for (let n = 0; hasTroughRoom && n < bar.notches.length; n += 1) {
         const ratio = bar.notches[n]!;
         if (ratio <= 0 || ratio >= 1) {
           continue;
@@ -57836,17 +57856,17 @@ export class AshtideScene extends Phaser.Scene {
           const screenStrokeW = 3 + 2 * fi;
           g.fillStyle(0xfbbf24, clamp(pfaFlash * 0.24, 0, 1) * a);
           g.fillRect(panelX, panelY, panelW, panelH);
-          drawRectTrimFast(
-            g,
-            panelX - 2,
-            panelY - 2,
-            panelW + 4,
-            panelH + 4,
-            3,
-            flashPhaseColor,
-            flashPhasePanelStroke,
-          );
           if (hudFastPath) {
+            drawRectTrimFast(
+              g,
+              panelX - 2,
+              panelY - 2,
+              panelW + 4,
+              panelH + 4,
+              3,
+              flashPhaseColor,
+              flashPhasePanelStroke,
+            );
             drawRectTrimFast(
               g,
               screenInset,
@@ -57858,6 +57878,8 @@ export class AshtideScene extends Phaser.Scene {
               flashPhaseStroke,
             );
           } else {
+            g.lineStyle(3, flashPhaseColor, flashPhasePanelStroke);
+            g.strokeRect(panelX - 2, panelY - 2, panelW + 4, panelH + 4);
             g.lineStyle(screenStrokeW, flashPhaseColor, flashPhaseStroke);
             g.strokeRect(
               screenInset,
@@ -57867,6 +57889,9 @@ export class AshtideScene extends Phaser.Scene {
             );
           }
         }
+        // Re-seal bottom separation rim strictly above transient phase-flash overlay/frame (0% overpaint across WebGL & Canvas2D)
+        g.fillStyle(0x06080c, a);
+        g.fillRect(panelX, panelY + panelH - rimH, panelW, rimH);
       }
 
       // Sync top Boss HP bar text labels (dirty-checked to eliminate 60Hz string allocations)

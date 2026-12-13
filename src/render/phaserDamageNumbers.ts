@@ -2565,7 +2565,7 @@ export class PhaserDamageNumberRenderer {
         buf[5] = tabBottom;
         buf[6] = tabLeft;
         buf[7] = tabBottom;
-        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_CRIT_ACCENT, 0.96 * alpha);
+        const tabDrawn = fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_CRIT_ACCENT, 0.96 * alpha);
 
         projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
         projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
@@ -2575,7 +2575,7 @@ export class PhaserDamageNumberRenderer {
           cx,
           cy,
           (tabLeft + tabRight) * 0.5,
-          (tabTop + tabBottom) * 0.5,
+          (tabTop + tabBottom) * 0.5 + (badgeSlot.isBakedImage ? 0 : 0.4),
           cos,
           sin,
           scale,
@@ -2583,28 +2583,33 @@ export class PhaserDamageNumberRenderer {
         );
         const bx = this.ptScratch.x;
         const by = this.ptScratch.y;
-        const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
-        const badgeObj = badgeSlot.obj;
-        if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
-          badgeObj.setPosition(bx, by);
-          badgeSlot.lastX = bx;
-          badgeSlot.lastY = by;
-        }
-        if (badgeSlot.lastRotation !== tiltRad) {
-          badgeObj.setRotation(tiltRad);
-          badgeSlot.lastRotation = tiltRad;
-        }
-        if (badgeSlot.lastScale !== badgeScale) {
-          badgeObj.setScale(badgeScale);
-          badgeSlot.lastScale = badgeScale;
-        }
-        if (badgeSlot.lastAlpha !== alpha) {
-          badgeObj.setAlpha(alpha);
-          badgeSlot.lastAlpha = alpha;
-        }
-        if (!badgeSlot.visible) {
-          badgeObj.setVisible(true);
-          badgeSlot.visible = true;
+        if (tabDrawn && isSafeCoord(bx) && isSafeCoord(by)) {
+          const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
+          const badgeObj = badgeSlot.obj;
+          if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
+            badgeObj.setPosition(bx, by);
+            badgeSlot.lastX = bx;
+            badgeSlot.lastY = by;
+          }
+          if (badgeSlot.lastRotation !== tiltRad) {
+            badgeObj.setRotation(tiltRad);
+            badgeSlot.lastRotation = tiltRad;
+          }
+          if (badgeSlot.lastScale !== badgeScale) {
+            badgeObj.setScale(badgeScale);
+            badgeSlot.lastScale = badgeScale;
+          }
+          if (badgeSlot.lastAlpha !== alpha) {
+            badgeObj.setAlpha(alpha);
+            badgeSlot.lastAlpha = alpha;
+          }
+          if (!badgeSlot.visible) {
+            badgeObj.setVisible(true);
+            badgeSlot.visible = true;
+          }
+        } else if (badgeSlot.visible) {
+          badgeSlot.obj.setVisible(false);
+          badgeSlot.visible = false;
         }
       } else if (badgeSlot.visible) {
         badgeSlot.obj.setVisible(false);

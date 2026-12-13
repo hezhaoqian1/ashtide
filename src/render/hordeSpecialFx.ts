@@ -816,7 +816,7 @@ function syncEnrageFlashRamp(effFlash: number): number {
 }
 
 const ACID_SPIT_RAMP_STEPS = 24;
-const BULWARK_RIM_RAMP_STEPS = 20;
+const BULWARK_RIM_RAMP_STEPS = 12;
 
 /**
  * Synchronized monotonic 24-step flash ramp for acid spit bolts (`0 -> 0`, `1 -> 1`):
@@ -1008,9 +1008,9 @@ export function fillBulwarkAuraVisualTone(
   out.memberRimColor = lerpColorHex(
     BULWARK_MEMBER_RIM_STEADY_COLOR,
     BULWARK_MEMBER_RIM_FLASH_COLOR,
-    effFlash,
+    rimRamp,
   );
-  out.memberRimAlpha = clamp(0.8 + (0.04 + 0.06 * pulse01) * effFlash, 0, 0.9);
+  out.memberRimAlpha = clamp(0.8 + (0.04 + 0.06 * pulse01) * rimRamp, 0, 0.9);
   return out;
 }
 
