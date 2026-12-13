@@ -950,3 +950,339 @@ describe('Core Slice R — R128 [P2]: overheatUnlockBrightCooldownMs delayed-spi
     expect(s.externalOverheatUnlockSpitLockMs, 'shutdown zeroes externalOverheatUnlockSpitLockMs').toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 4. [R2 Blocker 1 · P1] Non-reentrant #15 triggerHitCounterSalvo via #41
+// ---------------------------------------------------------------------------
+
+describe('Core Slice R R2 — Blocker 1 [P1]: #15 triggerHitCounterSalvo re-entrancy guard against #41 applyExpansionExternalTurretDamage', () => {
+  it('4A (Repro 1a): heat === 0, breacher A + near-turret volatile B + distant target C -> only 3.0 heat refunded (heat === 7, appliedHeat === 7) and C untouched (0 double-fire)', () => {
+    const state = createArenaState(13201, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'tide-volatile-ashfall', FULL_CARD_POOL)).toBe(true);
+    state.hp = 100;
+    state.turret.heat = 0;
+
+    // Breacher A crosses defense line with 10 contactDamage + 10 turretHeatOnHit
+    injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 1,
+      speed: 200,
+      contactDamage: 10,
+      turretHeatOnHit: 10,
+    });
+    // Near-turret #41 Volatile Ashfall B (closest target -> killed by outer #15 counter-salvo)
+    const volatileB = injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 40,
+      hp: 40,
+      maxHp: 40,
+      speed: 0,
+      isVolatileAshfall: true,
+    });
+    // Distant live target C (must remain untouched; must NOT be double-fired on by re-entrant #15)
+    const targetC = injectAsher(state, {
+      x: TURRET_X,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+    });
+
+    const events = stepSim(state, IDLE_INPUT);
+
+    expect(volatileB.hp, 'outer #15 salvo kills near-turret volatile B').toBeLessThanOrEqual(0);
+    expect(events.some((e) => e.type === 'volatile_ashfall_blast' && e.hitTurret)).toBe(true);
+    expect(state.hp, '10 breach + 26 volatile blast = 36 dmg -> 64 HP').toBe(64);
+    expect(state.cardMods.counterSalvoCooldownTicks).toBeGreaterThan(0);
+
+    // Non-reentrant invariant: ONLY 3.0 heat refunded (10 - 3 = 7, NOT 10 - 6 = 4) and 0 double-fire on C
+    expect(
+      state.turret.heat,
+      'Repro 1a: only 3.0 heat refunded (10 - 3 = 7, never 4)',
+    ).toBeCloseTo(7, 5);
+    const breachHit = events.find(
+      (e): e is TurretHitEvent => e.type === 'turret_hit' && e.attackKind === 'breach',
+    );
+    expect(breachHit?.appliedHeat, 'Repro 1a: breachHit.appliedHeat === 7').toBeCloseTo(7, 5);
+    expect(targetC.hp, 'Repro 1a: distant target C must be untouched (no re-entrant double-fire)').toBe(500);
+    expect(
+      events.filter((e) => e.type === 'hit' && e.targetId === targetC.id),
+      'Repro 1a: zero hit events on target C',
+    ).toHaveLength(0);
+  });
+
+  it('4B (Repro 1b): heat === 5, breacher A + near-turret volatile B (no target C) -> only 3.0 heat refunded (not 6.0)', () => {
+    const state = createArenaState(13202, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'tide-volatile-ashfall', FULL_CARD_POOL)).toBe(true);
+    // Freeze passive cooling so heat stays exact at 5.0 entering stepAshersAndBreaches
+    state.turret.spec = { ...state.turret.spec, coolRate: 0 };
+    state.hp = 100;
+    state.turret.heat = 5;
+
+    // Breacher A applies 10 heat-on-hit
+    injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 1,
+      speed: 200,
+      contactDamage: 10,
+      turretHeatOnHit: 10,
+    });
+    // Near-turret volatile B killed by outer #15 salvo -> blasts turret while heat is 2
+    const volatileB = injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 40,
+      hp: 40,
+      maxHp: 40,
+      speed: 0,
+      isVolatileAshfall: true,
+    });
+    // Unengageable enemy above TOP_ENGAGE_Y keeps tide active without being a valid #15 target C
+    injectAsher(state, {
+      x: TURRET_X,
+      y: 10,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+    });
+
+    const events = stepSim(state, IDLE_INPUT);
+
+    expect(volatileB.hp).toBeLessThanOrEqual(0);
+    expect(events.some((e) => e.type === 'volatile_ashfall_blast' && e.hitTurret)).toBe(true);
+    // 5.0 initial - 3.0 single refund + 10.0 breach heat === 12.0 (re-entrant bug refunds 6.0 -> 9.0!)
+    expect(
+      state.turret.heat,
+      'Repro 1b: 5 - 3 + 10 = 12 (only 3.0 refunded, never 6.0 -> 9)',
+    ).toBeCloseTo(12, 5);
+    const breachHit = events.find(
+      (e): e is TurretHitEvent => e.type === 'turret_hit' && e.attackKind === 'breach',
+    );
+    expect(breachHit?.appliedHeat, 'Repro 1b: full 10 breach heat applied when 3.0 already refunded directly').toBeCloseTo(10, 5);
+  });
+
+  it('4C (Repro 1c): ricochetBounces = 2, tanky t1 + near-turret volatile volB -> t1 hit ONCE (not 3x), counterSalvoVisitedScratch not clobbered', () => {
+    const state = createArenaState(13203, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'tide-volatile-ashfall', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'ballistics-ricochet-edge', FULL_CARD_POOL)).toBe(true);
+    state.cardMods.ricochetBounces = 2;
+    state.hp = 100;
+    state.turret.heat = 0;
+
+    // Breacher A triggers outer #15 counter-salvo
+    injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 1,
+      speed: 200,
+      contactDamage: 10,
+    });
+    // Closest target t1 (dist 70px from turret) takes direct shot
+    const t1 = injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 30,
+      hp: 1000,
+      maxHp: 1000,
+      speed: 0,
+    });
+    // Near-turret volatile volB (dist 36px from t1 <= 78.2px ricochet radius, dist 50px from defenseLineY)
+    // killed on ricochet hop 0 -> blasts turret -> must NOT re-enter triggerHitCounterSalvo or wipe visited scratch!
+    const volB = injectAsher(state, {
+      x: TURRET_X + 30,
+      y: DEFENSE_LINE_Y - 50,
+      hp: 20,
+      maxHp: 20,
+      speed: 0,
+      isVolatileAshfall: true,
+    });
+
+    const events = stepSim(state, IDLE_INPUT);
+
+    expect(volB.hp, 'ricochet hop 0 kills volatile volB').toBeLessThanOrEqual(0);
+    expect(events.some((e) => e.type === 'volatile_ashfall_blast' && e.hitTurret)).toBe(true);
+    const t1Hits = events.filter((e) => e.type === 'hit' && e.targetId === t1.id);
+    expect(
+      t1Hits,
+      'Repro 1c: t1 must be hit ONCE in 1-shot counter-salvo (never 3x from re-entrant scratch clobber)',
+    ).toHaveLength(1);
+  });
+
+  it('4D (Control): non-salvo normal projectile kill of near-turret volatile STILL triggers #15 cleanly', () => {
+    const state = createArenaState(13204, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'tide-volatile-ashfall', FULL_CARD_POOL)).toBe(true);
+    // High speed single-hit slug (pierce 0) kills volB directly without touching offset targetC
+    state.turret.spec = { ...state.turret.spec, projectileSpeed: 20_000, pierce: 0, coolRate: 0 };
+    state.hp = 100;
+    state.turret.heat = 10;
+
+    const volB = injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 40,
+      hp: 40,
+      maxHp: 40,
+      speed: 0,
+      isVolatileAshfall: true,
+    });
+    const targetC = injectAsher(state, {
+      x: TURRET_X + 80,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+    });
+
+    const events = stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: true });
+
+    expect(volB.hp, 'normal projectile kills near-turret volatile B').toBeLessThanOrEqual(0);
+    expect(events.some((e) => e.type === 'volatile_ashfall_blast' && e.hitTurret)).toBe(true);
+    expect(state.hp, '#41 volatile blast deals 26 dmg -> 74 HP').toBe(74);
+    expect(targetC.hp, 'Control: #15 counter-salvo STILL fires at target C on non-salvo volatile kill').toBeLessThan(500);
+    expect(state.cardMods.counterSalvoCooldownTicks).toBeGreaterThan(0);
+    expect(
+      events.filter((e) => e.type === 'hit' && e.targetId === targetC.id),
+      'Control: target C takes 1 counter-salvo hit',
+    ).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. [R2 Blocker 2 · P2] Halt stepProjectilesAndDamage after 0-HP defeat in enterTurretOverheat
+// ---------------------------------------------------------------------------
+
+describe('Core Slice R R2 — Blocker 2 [P2]: 0-HP defeat during enterTurretOverheat halts stepProjectilesAndDamage and preserves defeat event ordering', () => {
+  it('5A: 10-HP turret firing straight up (projectileSpeed=20000) into overheat dies to #41 volatile blast -> farEnemy at y=650 stays alive (hp===50, kills===1, clean event ordering)', () => {
+    const shortBlastCard: UpgradeCardDef = {
+      ...makeSyntheticOverheatBlastCard(),
+      id: 'test-slice-r-r2-short-overheat-blast',
+      ruleHook: {
+        ...makeSyntheticOverheatBlastCard().ruleHook,
+        effects: [
+          {
+            kind: 'overheat_blast',
+            damage: 232,
+            radius: 150, // 150 * 0.75 = 112.5px -> reaches y=707.5; farEnemy at y=650 is strictly outside blast!
+            knockback: 250,
+            armorShred: 0.65,
+            extraLockSec: 0.55,
+            heatPerShotMultiplier: 1.0,
+          },
+        ],
+      },
+    };
+    const pool: readonly AnyUpgradeCardDef[] = [...FULL_CARD_POOL, shortBlastCard];
+    const state = createArenaState(13211, 'ridgebreaker', [shortBlastCard]);
+    expect(applyUpgradeCard(state, 'tide-volatile-ashfall', pool)).toBe(true);
+    expect(applyUpgradeCard(state, shortBlastCard.id, pool)).toBe(true);
+
+    state.turret.spec = { ...state.turret.spec, projectileSpeed: 20_000 };
+    state.hp = 10;
+    state.turret.heat = state.turret.spec.maxHeat - 1;
+    state.turret.fireCooldown = 0;
+
+    // t=1: near-turret volatile inside both overheat blast and #41 near-turret radius
+    const nearVolatile = injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 40,
+      hp: 50,
+      maxHp: 50,
+      reward: 10,
+      speed: 0,
+      isVolatileAshfall: true,
+    });
+    // t=2: farEnemy at y=650 directly in straight-up projectile sweep [493, 826], outside blast
+    const farEnemy = injectAsher(state, {
+      x: TURRET_X,
+      y: 650,
+      hp: 50,
+      maxHp: 50,
+      reward: 25,
+      speed: 0,
+    });
+
+    const events = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+
+    expect(nearVolatile.hp).toBeLessThanOrEqual(0);
+    expect(state.hp).toBe(0);
+    expect(state.phase).toBe('defeat');
+
+    // Blocker 2 core assertions: stepProjectilesAndDamage MUST NOT run at 0 HP!
+    expect(farEnemy.hp, 'farEnemy t=2 at y=650 must stay alive at 50 HP').toBe(50);
+    expect(state.kills, 'kills must be 1 (only t=1, never t=2)').toBe(1);
+    expect(state.score, 'score must equal t=1 reward*10 (100) and exclude farEnemy t=2 (250)').toBe(100);
+
+    const lethalHitIdx = events.findIndex(
+      (e) => e.type === 'turret_hit' && e.remainingHp === 0,
+    );
+    const volatileBlastIdx = events.findIndex(
+      (e) => e.type === 'volatile_ashfall_blast' && e.hitTurret,
+    );
+    const overheatBlastIdx = events.findIndex((e) => e.type === 'overheat_blast');
+    const defeatIdx = events.findIndex(
+      (e) => e.type === 'run_end' && e.outcome === 'defeat',
+    );
+
+    expect(lethalHitIdx).toBeGreaterThanOrEqual(0);
+    expect(volatileBlastIdx).toBeGreaterThan(lethalHitIdx);
+    expect(overheatBlastIdx).toBeGreaterThan(volatileBlastIdx);
+    expect(defeatIdx).toBeGreaterThan(overheatBlastIdx);
+    expect(events.filter((e) => e.type === 'run_end')).toHaveLength(1);
+    expect(state.summary?.kills).toBe(1);
+    expect(state.summary?.score).toBe(100);
+
+    const postLethalFarEvents = events
+      .slice(lethalHitIdx + 1)
+      .filter((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === farEnemy.id);
+    expect(
+      postLethalFarEvents,
+      'zero hit/kill events for farEnemy t=2 after turret_hit(remainingHp=0)',
+    ).toHaveLength(0);
+  });
+
+  it('5B: real #04 chassis-overheat-blast (radius=300) + farEnemy at y=550 also halts stepProjectilesAndDamage at 0 HP', () => {
+    const state = createArenaState(13212, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'tide-volatile-ashfall', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'chassis-overheat-blast', FULL_CARD_POOL)).toBe(true);
+
+    state.turret.spec = { ...state.turret.spec, projectileSpeed: 20_000 };
+    state.hp = 10;
+    state.turret.heat = state.turret.spec.maxHeat - 1;
+    state.turret.fireCooldown = 0;
+
+    injectAsher(state, {
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 40,
+      hp: 50,
+      maxHp: 50,
+      reward: 10,
+      speed: 0,
+      isVolatileAshfall: true,
+    });
+    // Outside #04 worldRadius (300 * 0.75 = 225px -> y=595) but inside 20000px/s single-tick sweep [493, 826]
+    const farEnemy = injectAsher(state, {
+      x: TURRET_X,
+      y: 550,
+      hp: 50,
+      maxHp: 50,
+      reward: 25,
+      speed: 0,
+    });
+
+    const events = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+
+    expect(state.hp).toBe(0);
+    expect(state.phase).toBe('defeat');
+    expect(farEnemy.hp).toBe(50);
+    expect(state.kills).toBe(1);
+    expect(state.score).toBe(100);
+    expect(
+      events.filter((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === farEnemy.id),
+    ).toHaveLength(0);
+    const volatileBlastIdx = events.findIndex((e) => e.type === 'volatile_ashfall_blast' && e.hitTurret);
+    const overheatBlastIdx = events.findIndex((e) => e.type === 'overheat_blast');
+    const defeatIdx = events.findIndex((e) => e.type === 'run_end' && e.outcome === 'defeat');
+    expect(defeatIdx).toBeGreaterThan(overheatBlastIdx);
+    expect(overheatBlastIdx).toBeGreaterThan(volatileBlastIdx);
+  });
+});
