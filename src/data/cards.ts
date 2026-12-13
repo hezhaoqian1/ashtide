@@ -78,7 +78,7 @@ const REDLINE_ADRENALINE: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '炮体每损失 10% 耐久，射速提高 13%，但每发射击产热同步增加 8%，且潮间自动修复量大幅降至 30%（不适用于近距顶线换血的裂口霰炮）。',
+      '炮体每损失 10% 耐久，射速提高 13%，但每发射击产热同步增加 8%，且潮间自动修复量大幅降至 30%（持有临时护罩时护罩计入有效生命；不适用于近距顶线换血的裂口霰炮）。',
     playstyleShift:
       '把耐久条从纯容错槽变成可主动控血的爆发燃料，鼓励老手精准卖血卡在半血以下换取高射速爆发，同时严控加速攀升的热槽。',
     tradeoffSummary:
@@ -214,9 +214,9 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '热量不超过 28% 时开火伤害提升至 149%、额外获得 +35% 破甲并可触发第 20 潮终烬三律 +50% 增伤；但被动散热速率降至 92%，且热量高于 48% 时开火伤害跌至 73%（不适用于余烬迫炮）。',
+      '热量不超过 28% 时开火伤害提升至 149%、对护盾额外造成 1.45x 破盾伤害（击穿溢出不放大）、额外获得 +35% 破甲并可触发第 20 潮终烬三律 +50% 增伤；但被动散热速率降至 92%，且热量高于 48% 时开火伤害跌至 73%（不适用于余烬迫炮）。',
     playstyleShift:
-      '把按住不放的持续倾泻与红线巡航改写为高破甲「冷膛点射循环」：在 28% 冰冷热量线以下（含过热解锁瞬间与终烬三律期）换取超越红线的 149% 单发重穿、+35% 破甲、低散布与抗热涌余量，同时保留 73% 高热底线应对终潮硬战。',
+      '把按住不放的持续倾泻与红线巡航改写为高破盾高破甲「冷膛点射循环」：在 28% 冰冷热量线以下（含过热解锁瞬间与终烬三律期）换取 149% 单发重穿、1.45x 专项破盾、+35% 破甲、低散布与抗热涌余量，同时保留 73% 高热底线应对终潮硬战。',
     tradeoffSummary:
       '被动散热永久降为 92% 且超过 48% 即进入 73% 高热衰减，一旦盲目连射滑入高热则全程均伤不占优势。',
     effects: [
@@ -224,6 +224,7 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
         kind: 'cold_bore_burst',
         coldThreshold: 28,
         coldDamageMultiplier: 1.49,
+        coldShieldDamageMultiplier: 1.45,
         coldArmorShredBonus: 0.35,
         hotThreshold: 48,
         hotDamageMultiplier: 0.73,
@@ -514,7 +515,7 @@ const EMERGENCY_PURGE_SHIELD: UpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_overheat',
     ruleChangeSummary:
-      '开火令热量峰值达到 55% 及以上后于触顶前主动停火冷回至 48% 及以下（或清潮结算时兑现待领蓄能），立刻获得 20 点临时护罩（每潮至多触发 1 次、上限 36，换潮保留、过热清零；与熔芯泄爆互斥）；失手过热清空护罩并自灼 5 点穿透真伤。',
+      '开火令热量峰值达到 55% 及以上后于触顶前主动停火冷回至 48% 及以下（或清潮结算时兑现待领蓄能），立刻获得 20 点临时护罩（每潮至多触发 1 次、上限 36，换潮保留、过热清零、护罩计入濒死狂振有效生命；与熔芯泄爆互斥）；失手过热清空护罩并自灼 5 点穿透真伤。',
     playstyleShift:
       '与熔芯泄爆截然相反的高热自律防线：将热量推高至 55% 蓄能线后在触顶前果断停火冷回 48% 及以下（或稳健清潮兑现），每潮稳攒 1 次 20 点跨潮临时护罩（上限 36），把控热纪律炼成护盾防线。',
     tradeoffSummary:

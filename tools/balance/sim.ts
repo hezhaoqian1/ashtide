@@ -1179,6 +1179,10 @@ function scoreCardForAi(
           // [Commit 6J] Clash penalty with #14 (mirrors #14 penalizing #03, unscaled clashPenalty vs score)
           clashPenalty -= 0.16;
         }
+        if (ownedKinds.has('manual_vent_barrier')) {
+          // [Commit 6L / R60-1] Live engine (cardsExpansion.ts:9642) counts #16 barrier toward #03 effective HP, offsetting overdrive
+          clashPenalty -= 0.06;
+        }
         break;
       case 'overheat_blast':
         if (turret.delivery === 'rapid_stream' && profile === 'ace') {
@@ -1278,6 +1282,16 @@ function scoreCardForAi(
         if (ownedKinds.has('manual_vent_barrier')) {
           score += 0.02;
         }
+        if (
+          eff.coldShieldDamageMultiplier !== undefined &&
+          eff.coldShieldDamageMultiplier > 1 + 1e-9
+        ) {
+          // [Commit 6L] Active cold-bore anti-shield multiplier raises #07 draft appeal (and accelerates #17 shield-break triggers)
+          score += 0.1 * clamp((eff.coldShieldDamageMultiplier - 1) / 0.45, 0, 1.5);
+          if (ownedKinds.has('armor_break_salvage_surge')) {
+            score += 0.03;
+          }
+        }
         if (ownedKinds.has('kill_heat_vent')) {
           // [R31B-1A] Passive cool stacks multiplicatively (0.92 * 0.66 = 0.607x), colliding with cold-bore cycling
           clashPenalty -= profile === 'ace' ? 0.16 : 0.12;
@@ -1362,7 +1376,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.1 : 0.02;
             break;
           case 'escalating_lance':
-            score += profile === 'ace' ? 0.06 : 0.11;
+            score += profile === 'ace' ? 0.05 : 0.11;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? 0.02 : 0.06;
@@ -1388,13 +1402,14 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.2 : -0.06;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? -0.08 : 0.0;
+            score += profile === 'ace' ? -0.12 : 0.0;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? -0.04 : -0.05;
             break;
           case 'pierce_slug':
-            // Neutral on pierce_slug for all profiles (ace kept at 0.0 to hold [F2] <= 74%)
+            // [Commit 6L] Slight ace pullback (-0.06) on ridgebreaker (0.0pp ablation) to hold [F2] <= 74%
+            score += profile === 'ace' ? -0.06 : 0.0;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1542,6 +1557,10 @@ function scoreCardForAi(
         if (ownedKinds.has('overheat_blast')) {
           score -= 0.2;
         }
+        if (ownedKinds.has('missing_hp_overdrive')) {
+          // [Commit 6L / R60-1] Live engine counts #16 barrier toward #03 effective HP
+          clashPenalty -= 0.06;
+        }
         break;
       case 'armor_break_salvage_surge':
         switch (turret.delivery) {
@@ -1555,7 +1574,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.02 : 0.14;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? 0.0 : -0.02;
+            // [Commit 6L] Ablation shows #17 is -12.5pp on tidereel; align ace weight with other tidereel-negative cards (-0.14)
+            score += profile === 'ace' ? -0.14 : -0.02;
             break;
           case 'delayed_mortar':
             score += profile === 'ace' ? -0.18 : 0.05;
@@ -4744,7 +4764,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               }
             }
             if (wasNotOverheated && (firedCounterShotThisSalvo || mods.counterSalvoShots <= 0)) {
-              const missingHpRatioNow = clamp((effectiveMaxHp - hp) / effectiveMaxHp, 0, 1);
+              // [Commit 6L / R60-1] Mirror live src/sim/cardsExpansion.ts:9632-9660: active #16 barrier counts toward #03 effective HP
+              const effectiveHpNow =
+                mods.hasManualVentBarrier && barrier > 0
+                  ? Math.min(effectiveMaxHp, hp + barrier)
+                  : hp;
+              const missingHpRatioNow = clamp((effectiveMaxHp - effectiveHpNow) / effectiveMaxHp, 0, 1);
               const fireRateScaleNow = 1 + missingHpRatioNow * 10 * mods.fireRatePer10PctMissing;
               const effectiveFireRateNow =
                 turret.stats.fireRate *
@@ -5453,8 +5478,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         burnZones.length = zoneWrite;
       }
 
-      // 5. Overdrive tracking
-      const missingRatio = Math.max(0, (effectiveMaxHp - hp) / effectiveMaxHp);
+      // 5. Overdrive tracking ([Commit 6L / R60-1] Mirror live src/sim/cardsExpansion.ts:9632-9660: active #16 barrier counts toward #03 effective HP)
+      const effectiveHpForOverdrive =
+        mods.hasManualVentBarrier && barrier > 0
+          ? Math.min(effectiveMaxHp, hp + barrier)
+          : hp;
+      const missingRatio = Math.max(0, (effectiveMaxHp - effectiveHpForOverdrive) / effectiveMaxHp);
       if (mods.hasMissingHpOverdrive && missingRatio > 0) {
         telemetry.overdriveActiveTicks += 1;
       }

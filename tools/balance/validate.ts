@@ -2178,8 +2178,26 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
-        // [Commit 6E / R49-SYS-5 -> Commit 6J / R58-SYS-3] #519 Core Slice P wired coldShieldDamageMultiplier
-        // in live src/sim/upgrades.ts, engine.ts & hash.ts ([1.0, 1.60]); bounds enforced above at lines 512-519.
+        // [Commit 6E / R49-SYS-5 -> Commit 6J / R58-SYS-3 -> Commit 6L] #519 Core Slice P wired coldShieldDamageMultiplier
+        // in live src/sim/upgrades.ts, engine.ts & hash.ts ([1.0, 1.60]); enforce 1:1 copy disclosure when active (> 1.0).
+        if (
+          eff.coldShieldDamageMultiplier !== undefined &&
+          isFiniteNum(eff.coldShieldDamageMultiplier) &&
+          eff.coldShieldDamageMultiplier > 1 + 1e-9
+        ) {
+          const sm = eff.coldShieldDamageMultiplier;
+          const summaryText = card.ruleHook.ruleChangeSummary;
+          const hasNumToken =
+            summaryText.includes(`${sm.toFixed(2)}x`) ||
+            summaryText.includes(`${Number(sm.toFixed(2))}x`) ||
+            summaryText.includes(`${Math.round(sm * 100)}%`);
+          const hasShieldToken = summaryText.includes('护盾') || summaryText.includes('破盾');
+          if (!hasNumToken || !hasShieldToken) {
+            errors.push(
+              `card[${card.id}][cold_bore_burst]: active coldShieldDamageMultiplier (${sm.toFixed(2)}x) must be disclosed with multiplier and shield wording in ruleChangeSummary`,
+            );
+          }
+        }
       }
       // [Commit 6D / R47-SYS-1] Discrete heat-chunk Redline-singularity guard for charge_release_cadence (#08):
       // flags turrets where T1 safe ceiling (96 - chargedHeat) drops below Redline min (70%) AND T0 reload cooling
@@ -9094,7 +9112,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 `cross-card slag-plate+overheat: ${expCard.id} + ${other.id} keeps un-wiped ${ratioLabel51} cross-tide barrier intact across intentional overheat cycles (engine only wipes #16/#49/#50)`,
               );
             }
-            // [Commit 6K / R59-SYS-4] Monitor co-draftable #51 + #17 full-HP barrier conversion snowball (engine.ts:3886 converts #17 & tide-clear at 100% HP)
+            // [Commit 6K / R59-SYS-4 -> Commit 6L P2-2/3] Monitor co-draftable #51 + #17 full-HP barrier conversion snowball
+            // (engine.ts:3886 converts #17 & tide.ts:2823 converts tide-clear at 100% HP)
             const salvageEff = other.effects.find(
               (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'armor_break_salvage_surge',
             ) as Record<string, unknown> | undefined;
@@ -9109,10 +9128,38 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                   isFiniteNum(eff.maxBarrierPerTide) && eff.maxBarrierPerTide > 0
                     ? Math.min(eff.maxBarrierPerTide, rawTotalBarrier)
                     : rawTotalBarrier;
+                const effectiveCombatBarrier = Math.min(effectivePerTideBarrier, salvageBarrier);
                 const capRatio51 = isFiniteNum(eff.barrierCapMaxHpRatio) ? eff.barrierCapMaxHpRatio : 0;
-                if (effectivePerTideBarrier >= 36 - 1e-9 || (salvageBarrier >= 18 - 1e-9 && capRatio51 >= 0.5 - 1e-9)) {
+                if (effectivePerTideBarrier >= 36 - 1e-9 || (effectiveCombatBarrier >= 18 - 1e-9 && capRatio51 >= 0.5 - 1e-9)) {
                   warnings.push(
                     `cross-card slag-plate+salvage: ${expCard.id} + ${other.id} converts up to +${salvageBarrier.toFixed(1)} combat + +${tideClearBarrier.toFixed(1)} tide-clear = +${effectivePerTideBarrier.toFixed(1)} un-wiped barrier/tide at 100% HP (cap ${ratioLabel51})`,
+                  );
+                }
+              }
+            }
+            // [Commit 6L / R60-2] Monitor co-draftable #51 + #14 hold-fire field repair barrier conversion snowball
+            // (after >=1 hull damage, hp < maxHp persists permanently under #51 -> every tide converts up to +32.4 combat + +12.6 tide-clear = +45.0 un-wiped barrier)
+            const fieldRepairEff = other.effects.find(
+              (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'hold_fire_field_repair',
+            ) as Record<string, unknown> | undefined;
+            if (fieldRepairEff !== undefined && isFiniteNum(eff.conversionMultiplier) && eff.conversionMultiplier > 0) {
+              const rawRepairCap14 = Number(fieldRepairEff.maxRepairPerTide);
+              const repairCap14 = isFiniteNum(rawRepairCap14) && rawRepairCap14 > 0 ? rawRepairCap14 : 0;
+              const rawTideMult14 = Number(fieldRepairEff.tideRepairMultiplier);
+              const tideMult14 = isFiniteNum(rawTideMult14) && rawTideMult14 >= 0 ? rawTideMult14 : 1;
+              if (repairCap14 > 0) {
+                const fieldRepairBarrier = repairCap14 * eff.conversionMultiplier;
+                const tideClearBarrier14 = Math.round(10 * tideMult14) * eff.conversionMultiplier;
+                const rawTotalBarrier14 = fieldRepairBarrier + tideClearBarrier14;
+                const effectivePerTideBarrier14 =
+                  isFiniteNum(eff.maxBarrierPerTide) && eff.maxBarrierPerTide > 0
+                    ? Math.min(eff.maxBarrierPerTide, rawTotalBarrier14)
+                    : rawTotalBarrier14;
+                const effectiveCombatBarrier14 = Math.min(effectivePerTideBarrier14, fieldRepairBarrier);
+                const capRatio51 = isFiniteNum(eff.barrierCapMaxHpRatio) ? eff.barrierCapMaxHpRatio : 0;
+                if (effectivePerTideBarrier14 >= 36 - 1e-9 || (effectiveCombatBarrier14 >= 18 - 1e-9 && capRatio51 >= 0.5 - 1e-9)) {
+                  warnings.push(
+                    `cross-card slag-plate+field-repair: ${expCard.id} + ${other.id} converts up to +${fieldRepairBarrier.toFixed(1)} combat + +${tideClearBarrier14.toFixed(1)} tide-clear = +${effectivePerTideBarrier14.toFixed(1)} un-wiped barrier/tide once hp < maxHp (cap ${ratioLabel51})`,
                   );
                 }
               }
@@ -9148,12 +9195,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
 
-      // [Commit 6H / R56-5A -> Commit 6J / R58-SYS-1] Solo #58 + #08/#55/#37 heat-tax + maxHeatMultiplier < 1 discrete heat-chunk Redline singularity monitor
+      // [Commit 6H / R56-5A -> Commit 6J / R58-SYS-1 -> Commit 6L / R134-5] Solo #58 + #08/#55/#37/slow-cadence partners + maxHeatMultiplier < 1 discrete heat-chunk Redline singularity monitor
       if (eff.kind === 'thermal_sink_tower_deploy' && isFiniteNum(eff.maxHeatMultiplier) && eff.maxHeatMultiplier > 0 && eff.maxHeatMultiplier < 1 - 1e-9) {
         const effMaxHeat = HEAT_MAX * eff.maxHeatMultiplier;
         const redlineMinPct = REDLINE_MIN_RATIO * 100;
         const redlineWidthPct = (REDLINE_MAX_RATIO - REDLINE_MIN_RATIO) * 100;
-        const evalRedlineSingularity = (heatMult: number, frMult: number, exclSet: ReadonlySet<string>): string[] => {
+        // [R134-5] Fold #58's own peak active tower flat cooling (+1.8/s on live 1.2 * (1 + 0.5*(2-1))) into T0 ejection cooling
+        const rawTowerCool = isFiniteNum(eff.bonusCoolPerSecPerTower) && eff.bonusCoolPerSecPerTower > 0 ? eff.bonusCoolPerSecPerTower : 0;
+        const rawMaxTowers = isFiniteNum(eff.maxActiveTowers) && eff.maxActiveTowers >= 1 ? eff.maxActiveTowers : 1;
+        const peakTowerCool58 = rawTowerCool * (1 + 0.5 * (rawMaxTowers - 1));
+        const evalRedlineSingularity = (heatMult: number, frMult: number, exclSet: ReadonlySet<string>, coolMult = 1): string[] => {
           const hits: string[] = [];
           for (const t of bundle.turrets) {
             if (exclSet.has(t.id)) continue;
@@ -9164,7 +9215,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const chargedFr = t.stats.fireRate * frMult;
             const t1SafePct = ((0.96 * effMaxHeat - chargedHeat) / effMaxHeat) * 100;
             const t0ReloadSec = 1 / (chargedFr * THROTTLE_TIERS[0].fireRateMult);
-            const t0NetPct = ((chargedHeat * THROTTLE_TIERS[0].heatPerShotMult - t.stats.coolPerSec * t0ReloadSec) / effMaxHeat) * 100;
+            // Post-#526 Core Slice Q (engine.ts:8195-8196): permanent cool penalty scales both turret cool and #58 flat tower cool
+            const effCoolPerSec = (t.stats.coolPerSec + peakTowerCool58) * coolMult;
+            const t0NetPct = ((chargedHeat * THROTTLE_TIERS[0].heatPerShotMult - effCoolPerSec * t0ReloadSec) / effMaxHeat) * 100;
             if (t1SafePct < redlineMinPct - 1e-9 && t0NetPct < -redlineWidthPct - 1e-9) {
               hits.push(`${t.id}(T1safe=${t1SafePct.toFixed(1)}%<${redlineMinPct.toFixed(0)}%, T0net=${t0NetPct.toFixed(1)}%<-${redlineWidthPct.toFixed(0)}%)`);
             }
@@ -9226,9 +9279,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
             continue;
           }
-          // General co-draftable heat-tax partners (e.g. #55 mainTurretHeatMultiplier=1.08, #37 heatPerShotMultiplier=1.05)
+          // General co-draftable heat-tax or slow-cadence partners (e.g. #55 mainTurretHeatMultiplier=1.08, #37 heatPerShotMultiplier=1.05, or pure fireRateMultiplier < 1)
           let partnerHeatMult = 1;
           let partnerFrMult = 1;
+          let partnerCoolMult = 1;
           for (const e of other.effects) {
             if (e === null || typeof e !== 'object') continue;
             const rec = e as Record<string, unknown>;
@@ -9240,9 +9294,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             if (isFiniteNum(fm) && fm > 0) partnerFrMult *= fm;
             const mfm = Number(rec.mainTurretFireRateMultiplier);
             if (isFiniteNum(mfm) && mfm > 0) partnerFrMult *= mfm;
+            const pcm = Number(rec.passiveCoolMultiplier);
+            if (isFiniteNum(pcm) && pcm > 0 && pcm < 1) partnerCoolMult *= pcm;
+            const pcrm = Number(rec.passiveCoolRateMultiplier);
+            if (isFiniteNum(pcrm) && pcrm > 0 && pcrm < 1) partnerCoolMult *= pcrm;
+            const crm = Number(rec.coolRateMultiplier);
+            if (isFiniteNum(crm) && crm > 0 && crm < 1) partnerCoolMult *= crm;
           }
-          if (partnerHeatMult > 1 + 1e-9) {
-            const taxSingTurrets = evalRedlineSingularity(partnerHeatMult, partnerFrMult, combinedExcl);
+          if (partnerHeatMult > 1 + 1e-9 || partnerFrMult < 1 - 1e-9) {
+            const taxSingTurrets = evalRedlineSingularity(partnerHeatMult, partnerFrMult, combinedExcl, partnerCoolMult);
             if (taxSingTurrets.length > 0) {
               warnings.push(
                 `cross-card heat-tax+max-heat: ${other.id} + ${expCard.id} (maxHeat=${effMaxHeat.toFixed(0)}) creates discrete heat-chunk Redline singularity on [${taxSingTurrets.join(', ')}]`,
@@ -9305,6 +9365,27 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             if (sharedTurrets.length > 0) {
               warnings.push(
                 `cross-card redline-gov+thermal-shield: ${other.id} + ${expCard.id} allows thermal-shield overheat buyout to bypass #22 90% forced-overheat hard downside on [${sharedTurrets.join(', ')}]`,
+              );
+            }
+          }
+          // [Commit 6L / R60-3] Warn when co-draftable with #06 tide_rush_wager (T1 start+regen cross-tide shield absorbs breach dmg for free overclock)
+          if (
+            other.effects.some(
+              (e) => e !== null && typeof e === 'object' && String((e as Record<string, unknown>).kind ?? '') === 'tide_rush_wager',
+            )
+          ) {
+            const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+            const hasSharedTurret = bundle.turrets.some((t) => !expExcl.has(t.id) && !otherExcl.has(t.id));
+            const startShield54 = isFiniteNum(eff.tideStartShield) && eff.tideStartShield > 0 ? eff.tideStartShield : 0;
+            const regenShield54 =
+              eff.maxBarrierRegenPerTide !== undefined && isFiniteNum(eff.maxBarrierRegenPerTide) && eff.maxBarrierRegenPerTide > 0
+                ? eff.maxBarrierRegenPerTide
+                : 0;
+            const shieldCap54 = isFiniteNum(eff.shieldCap) && eff.shieldCap > 0 ? eff.shieldCap : 0;
+            const perTideBudget54 = startShield54 + regenShield54;
+            if (hasSharedTurret && (shieldCap54 > 36 + 1e-9 || perTideBudget54 > 36 + 1e-9)) {
+              warnings.push(
+                `cross-card thermal-shield+blood-surge: ${expCard.id} (start ${startShield54.toFixed(0)} + regen ${regenShield54.toFixed(0)} = ${perTideBudget54.toFixed(0)}/tide, cap ${shieldCap54.toFixed(0)}) cushions breach damage from Tide 1 for free ${other.id} overclock`,
               );
             }
           }
