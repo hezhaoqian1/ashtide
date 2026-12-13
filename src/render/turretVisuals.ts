@@ -2153,7 +2153,7 @@ export function drawDeliveryProjectile(
     if (Number.isFinite(speed) && speed > 1e-4) {
       dirX = vx / speed;
       dirY = vy / speed;
-    } else if (!Number.isFinite(speed)) {
+    } else if (vx !== 0 || vy !== 0) {
       const ang = Math.atan2(vy, vx);
       dirX = Math.cos(ang);
       dirY = Math.sin(ang);
