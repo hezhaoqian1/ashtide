@@ -180,7 +180,7 @@ interface VmWindow {
   addEventListener: () => void;
   dispatchEvent: () => boolean;
   __playtestNotify: (raw: string) => void;
-  __ashtideTelemetry?: () => TelemetrySnapshot;
+  __ashtideTelemetry?: () => TelemetrySnapshot | null;
   __playtestResume?: () => void;
   __playtestGetResult?: () => HarnessResultPayload;
 }
@@ -209,7 +209,7 @@ interface VmHarnessSandbox {
   readonly mouseEvents: readonly VmRecordedMouseEvent[];
   readonly touchEvents: readonly VmRecordedTouchEvent[];
   readonly isRmbDown: () => boolean;
-  readonly setTelemetry: (snapshot: TelemetrySnapshot) => void;
+  readonly setTelemetry: (snapshot: TelemetrySnapshot | null) => void;
   readonly setUsedHeapBytes: (bytes: number) => void;
   readonly advanceWallMs: (ms: number) => void;
   readonly getWallMs: () => number;
@@ -248,7 +248,7 @@ function createVmHarnessSandboxFromScript(
   let wallMs = 1000;
   let probingTimer = true;
   let probeClockMs = 1000;
-  let currentTelemetry = makeTelemetrySnapshot();
+  let currentTelemetry: TelemetrySnapshot | null = makeTelemetrySnapshot();
   const notifications: Array<Record<string, unknown>> = [];
   const mouseEvents: VmRecordedMouseEvent[] = [];
   const touchEvents: VmRecordedTouchEvent[] = [];
@@ -438,14 +438,14 @@ function createVmHarnessSandboxFromScript(
   probingTimer = false;
   appCanvas.getContext('webgl2');
 
-  fakeWindow.__ashtideTelemetry = (): TelemetrySnapshot => currentTelemetry;
+  fakeWindow.__ashtideTelemetry = (): TelemetrySnapshot | null => currentTelemetry;
 
   return {
     notifications,
     mouseEvents,
     touchEvents,
     isRmbDown: (): boolean => rmbDown,
-    setTelemetry: (snapshot: TelemetrySnapshot) => {
+    setTelemetry: (snapshot: TelemetrySnapshot | null) => {
       currentTelemetry = snapshot;
     },
     setUsedHeapBytes: (bytes: number) => {
@@ -503,6 +503,7 @@ function createVmHarnessSandbox(
       ? { steadyBaselineEnabled: configOverrides.steadyBaselineEnabled }
       : {}),
     ...(configOverrides.mobile !== undefined ? { mobile: configOverrides.mobile } : {}),
+    ...(configOverrides.startTide !== undefined ? { startTide: configOverrides.startTide } : {}),
     metaSeed,
   });
   return createVmHarnessSandboxFromScript(script, undefined, options);
@@ -1050,6 +1051,7 @@ interface ManagedMockScenarioOptions {
   readonly onCollectGarbage: (windowKind: PauseWindowKind) => number;
   readonly onCollectGarbagePause?: (windowKind: PauseWindowKind, box: VmHarnessSandbox) => void;
   readonly onCaptureScreenshotPause?: (box: VmHarnessSandbox) => void;
+  readonly transformBridgePayload?: (parsed: Record<string, unknown>) => Record<string, unknown>;
   readonly maxPumpGuards?: number;
   readonly setupGame: (ctx: {
     readonly box: VmHarnessSandbox;
@@ -1346,8 +1348,14 @@ function createManagedMockCdpHarness(
           if (this.closed) {
             return;
           }
-          notificationsSeen.push(parsed);
-          const msgType = parsed['type'];
+          const effectiveParsed = scenario.transformBridgePayload
+            ? scenario.transformBridgePayload(parsed)
+            : parsed;
+          const effectiveRaw = scenario.transformBridgePayload
+            ? JSON.stringify(effectiveParsed)
+            : rawPayload;
+          notificationsSeen.push(effectiveParsed);
+          const msgType = effectiveParsed['type'];
           if (msgType === 'warmup-complete') {
             activePauseWindow = 'warmup-complete';
           } else if (msgType === 'steady-baseline') {
@@ -1360,11 +1368,11 @@ function createManagedMockCdpHarness(
             activePauseWindow = 'done';
             notifyPauseWindowWaiters('done');
           } else if (msgType === 'progress') {
-            progressFramesSeen.push(Number(parsed['frame']));
+            progressFramesSeen.push(Number(effectiveParsed['frame']));
           }
           this.emit('Runtime.bindingCalled', {
             name: '__playtestNotify',
-            payload: rawPayload,
+            payload: effectiveRaw,
           });
         },
         scenario.omitPerformanceMemory === true ? { omitPerformanceMemory: true } : undefined,
@@ -6760,4 +6768,739 @@ describe('[R76-2] requestScreenshotPause stale native rAF cancel & screenshotNot
       ).toHaveLength(0);
     }
   });
+});
+
+describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guard & botController.lastHoldFire sync', () => {
+  function runMultiFrameDesktopCombat(params: {
+    readonly turretId: 'cinderlob' | 'ashlance' | 'mawbore';
+    readonly policy?: 'tactical' | 'dumb';
+    readonly frames: readonly TelemetrySnapshot[];
+  }): {
+    readonly box: VmHarnessSandbox;
+    readonly rmbByFrame: readonly boolean[];
+  } {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: params.turretId,
+      policy: params.policy ?? 'tactical',
+      mobile: false,
+      maxFrames: Math.max(20, params.frames.length + 5),
+      warmupFrames: 0,
+      screenshotsEnabled: false,
+    });
+
+    box.setTelemetry(params.frames[0]!);
+    let step = 0;
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      if (step < params.frames.length) {
+        box.setTelemetry(params.frames[step]!);
+      }
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // Boot -> frame-0 warmup-complete -> resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    box.resumeFromPause();
+
+    const rmbByFrame: boolean[] = [];
+    for (let i = 0; i < params.frames.length; i += 1) {
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      rmbByFrame.push(box.isRmbDown());
+    }
+    return { box, rmbByFrame };
+  }
+
+  function makeCombatTurret(
+    id: string,
+    overrides: Partial<TelemetrySnapshot['turret']> = {},
+    options?: { readonly omitShotsFired?: boolean },
+  ): TelemetrySnapshot['turret'] {
+    const base: TelemetrySnapshot['turret'] = {
+      id,
+      heat: 30,
+      maxHeat: 100,
+      overheated: false,
+      throttleTier: 1,
+      throttleLabel: '标准',
+      inRedlineZone: false,
+      redlineDamageBonus: 0,
+      ...(options?.omitShotsFired === true ? {} : { shotsFired: 0 }),
+      ...overrides,
+    };
+    return base;
+  }
+
+  it('holds RMB continuously across cooling hysteresis (72 -> 67.5 -> 60) with zero chatter and releases cleanly at <= 56% (exact 56 boundary + 55) on vanilla cinderlob, plus holds at heat=74', () => {
+    const coolingRun = runMultiFrameDesktopCombat({
+      turretId: 'cinderlob',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 10,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 72 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 11,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 67.5 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 12,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 60 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 13,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 56 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 14,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 55 }),
+        }),
+      ],
+    });
+
+    expect(
+      coolingRun.rmbByFrame,
+      '[R77-1] vanilla cinderlob cooling 72 -> 67.5 -> 60 -> 56 -> 55 must hold through 72/67.5/60 and release cleanly at exact 56 boundary and 55',
+    ).toEqual([true, true, true, false, false]);
+
+    const rmbEdges = coolingRun.box.mouseEvents
+      .filter((e) => e.button === 2 && (e.type === 'mousedown' || e.type === 'mouseup'))
+      .map((e) => e.type);
+    expect(
+      rmbEdges,
+      '[R77-1] vanilla cinderlob cooling across 0.68 boundary must emit exactly 1 mousedown + 1 mouseup (zero RMB chatter)',
+    ).toEqual(['mousedown', 'mouseup']);
+
+    const hotVanilla = runMultiFrameDesktopCombat({
+      turretId: 'cinderlob',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 20,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 74 }),
+        }),
+      ],
+    });
+    expect(
+      hotVanilla.rmbByFrame,
+      '[R77-1] vanilla cinderlob at heat=74 (0.74 + 0.225 = 0.965 >= 0.96) must hold RMB on empty road',
+    ).toEqual([true]);
+  });
+
+  it('guards heavy single-shot overheat jumps below 68% (#08 charge-capacitor & Tier 3) and includes #22 chassis-redline-governor in empty-road hold without self-overheat', () => {
+    // 1. cinderlob + #08 charge-capacitor (heatPerShot=22.5 * 1.66 = 37.35%):
+    //    at heat=60 (< 0.68 and < safeCeiling=0.6115 so decideThrottleAction holdFire=false),
+    //    0.60 + 0.3735 = 0.9735 >= 0.96 -> nextShotThreat MUST hold RMB!
+    const chargeCapRun = runMultiFrameDesktopCombat({
+      turretId: 'cinderlob',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 30,
+          ashers: [],
+          appliedUpgrades: ['chassis-charge-capacitor'],
+          turret: makeCombatTurret('cinderlob', { heat: 60, throttleTier: 1 }),
+        }),
+      ],
+    });
+    expect(
+      chargeCapRun.rmbByFrame,
+      '[R77-1] cinderlob + #08 at heat=60 (0.60 + 0.3735 >= 0.96) must hold RMB via nextShotThreat even below 0.68',
+    ).toEqual([true]);
+
+    // 2. cinderlob vanilla at Tier 3 (heatPerShot=22.5 * 1.9 = 42.75%):
+    //    at heat=55 (< 0.68), 0.55 + 0.4275 = 0.9775 >= 0.96 -> nextShotThreat MUST hold RMB!
+    const tier3Run = runMultiFrameDesktopCombat({
+      turretId: 'cinderlob',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 35,
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 55, throttleTier: 3 }),
+        }),
+      ],
+    });
+    expect(
+      tier3Run.rmbByFrame,
+      '[R77-1] cinderlob Tier 3 at heat=55 (0.55 + 0.4275 >= 0.96) must hold RMB via nextShotThreat',
+    ).toEqual([true]);
+
+    // 3. #22 chassis-redline-governor on cinderlob at heat=65 (< 0.68 & < safeCeiling=0.663):
+    //    must hold RMB cleanly without firing into empty air (both #22 special card & 0.65 + 0.225 >= 0.86)
+    const cinderGovRun = runMultiFrameDesktopCombat({
+      turretId: 'cinderlob',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 40,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeCombatTurret('cinderlob', { heat: 65, throttleTier: 1 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 41,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeCombatTurret('cinderlob', { heat: 60, throttleTier: 1 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 42,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeCombatTurret('cinderlob', { heat: 55, throttleTier: 1 }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 43,
+          ashers: [makeAsherSnapshot({ id: 401, simY: 360 })],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeCombatTurret('cinderlob', { heat: 55, throttleTier: 1 }),
+        }),
+      ],
+    });
+    expect(
+      cinderGovRun.rmbByFrame,
+      '[R77-1] cinderlob + #22 redline-governor must hold RMB continuously across empty road (65 -> 60 -> 55) and release on engageable target',
+    ).toEqual([true, true, true, false]);
+
+    // 4. #22 chassis-redline-governor on ashlance at heat=50 (< 0.68 and 0.50 + 0.12 = 0.62 < 0.86):
+    //    non-vacuously proves #22 is in hasSpecialCard
+    const lanceGovRun = runMultiFrameDesktopCombat({
+      turretId: 'ashlance',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 50,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeCombatTurret('ashlance', { heat: 50, throttleTier: 1 }),
+        }),
+      ],
+    });
+    expect(
+      lanceGovRun.rmbByFrame,
+      '[R77-1] ashlance + #22 redline-governor at heat=50 must hold RMB on empty road',
+    ).toEqual([true]);
+  });
+
+  it('resets hysteresis latch on engageable target, non-combat phase transition, or overheat so returning to empty road at 60% does not stay latched', () => {
+    const resetCases: readonly {
+      readonly label: string;
+      readonly middleFrame: TelemetrySnapshot;
+    }[] = [
+      {
+        label: 'engageable target',
+        middleFrame: makeTelemetrySnapshot({
+          tick: 11,
+          phase: 'combat',
+          ashers: [makeAsherSnapshot({ id: 501, simY: 360 })],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 65 }),
+        }),
+      },
+      {
+        label: 'phase=intermission',
+        middleFrame: makeTelemetrySnapshot({
+          tick: 11,
+          phase: 'intermission',
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 65 }),
+        }),
+      },
+      {
+        label: 'turret.overheated=true',
+        middleFrame: makeTelemetrySnapshot({
+          tick: 11,
+          phase: 'combat',
+          ashers: [],
+          appliedUpgrades: [],
+          turret: makeCombatTurret('cinderlob', { heat: 95, overheated: true }),
+        }),
+      },
+    ];
+
+    for (const tc of resetCases) {
+      const run = runMultiFrameDesktopCombat({
+        turretId: 'cinderlob',
+        frames: [
+          makeTelemetrySnapshot({
+            tick: 10,
+            phase: 'combat',
+            ashers: [],
+            appliedUpgrades: [],
+            turret: makeCombatTurret('cinderlob', { heat: 72 }),
+          }),
+          tc.middleFrame,
+          makeTelemetrySnapshot({
+            tick: 12,
+            phase: 'combat',
+            ashers: [],
+            appliedUpgrades: [],
+            turret: makeCombatTurret('cinderlob', { heat: 60 }),
+          }),
+        ],
+      });
+      expect(
+        run.rmbByFrame,
+        `[R77-1] (${tc.label}) must reset desktopEmptyRoadHoldLatched so subsequent 60% empty road does not spuriously hold RMB`,
+      ).toEqual([true, false, false]);
+    }
+  });
+
+  it('syncs botController.lastHoldFire with rightMouseHeld during desktop empty-road hold and clears it on releaseCombatControls', () => {
+    // Subcase A: Frame 1 holds RMB via desktopEmptyRoadHold (heat=68, empty road, no shotsFired).
+    // Frame 2 has engageable enemy + +12% heat jump without shotsFired.
+    // Because botController.lastHoldFire===true synced on Frame 1, heuristic shot detection sees
+    // prevHoldFire===true, does NOT falsely arm #19 ventBarrierArmed, and RELEASES RMB to engage!
+    const syncedHoldRun = runMultiFrameDesktopCombat({
+      turretId: 'ashlance',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 700,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeCombatTurret('ashlance', { heat: 68 }, { omitShotsFired: true }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 701,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [makeAsherSnapshot({ id: 901, simY: 300 })],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeCombatTurret(
+            'ashlance',
+            { heat: 80, inRedlineZone: true, redlineDamageBonus: 0.2 },
+            { omitShotsFired: true },
+          ),
+        }),
+      ],
+    });
+    expect(
+      syncedHoldRun.rmbByFrame,
+      '[R77-1] synced botController.lastHoldFire=true on Frame 1 must suppress phantom heuristic shot on Frame 2 so RMB releases to engage',
+    ).toEqual([true, false]);
+
+    // Subcase B: Frame 1 holds RMB via desktopEmptyRoadHold (lastHoldFire=true), Frame 2 transitions
+    // to intermission (releaseCombatControls releases RMB & clears botController.lastHoldFire=false),
+    // Frame 3 returns to combat with real +12% barrel shot -> prevHoldFire===false detects the real
+    // shot and arms #19 vent-barrier cooling cycle (holds RMB)!
+    const clearedOnReleaseRun = runMultiFrameDesktopCombat({
+      turretId: 'ashlance',
+      frames: [
+        makeTelemetrySnapshot({
+          tick: 700,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeCombatTurret('ashlance', { heat: 68 }, { omitShotsFired: true }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 700,
+          tide: 1,
+          phase: 'intermission',
+          hp: 60,
+          maxHp: 100,
+          ashers: [],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeCombatTurret('ashlance', { heat: 68 }, { omitShotsFired: true }),
+        }),
+        makeTelemetrySnapshot({
+          tick: 701,
+          tide: 1,
+          phase: 'combat',
+          hp: 60,
+          maxHp: 100,
+          ashers: [makeAsherSnapshot({ id: 902, simY: 300 })],
+          appliedUpgrades: ['survival-emergency-purge-shield'],
+          turret: makeCombatTurret(
+            'ashlance',
+            { heat: 80, inRedlineZone: true, redlineDamageBonus: 0.2 },
+            { omitShotsFired: true },
+          ),
+        }),
+      ],
+    });
+    expect(
+      clearedOnReleaseRun.rmbByFrame,
+      '[R77-1] releaseCombatControls on intermission must clear botController.lastHoldFire=false so real shot on Frame 3 is detected',
+    ).toEqual([true, false, true]);
+  });
+});
+
+describe('[R77-6] Never emit tide: 0 into cdpHeapTimeline or browser-harness done bridge messages', () => {
+  it('direct captureEndPhaseHeapSnapshot normalizes invalid/zero endTide to >= 1 (or prior sample tide)', async () => {
+    const emptyTimeline: CdpHeapTimelineSample[] = [];
+    await captureEndPhaseHeapSnapshot({
+      isSettled: () => false,
+      drainPendingHeapSamples: async () => undefined,
+      endFrame: 10,
+      endTide: 0,
+      cdpHeapTimeline: emptyTimeline,
+      readHeapUsedMb: async () => 35,
+      collectPostGcMb: async () => 22,
+      timelineSampleMode: 'post-gc',
+    });
+    expect(
+      emptyTimeline,
+      '[R77-6] captureEndPhaseHeapSnapshot(endTide=0) on empty timeline must normalize tide to 1',
+    ).toEqual([{ frame: 10, tide: 1, usedMb: 22 }]);
+
+    const startTide15Timeline: CdpHeapTimelineSample[] = [{ frame: 0, tide: 15, usedMb: 20 }];
+    await captureEndPhaseHeapSnapshot({
+      isSettled: () => false,
+      drainPendingHeapSamples: async () => undefined,
+      endFrame: 25,
+      endTide: 0,
+      cdpHeapTimeline: startTide15Timeline,
+      readHeapUsedMb: async () => 40,
+      collectPostGcMb: async () => 24,
+      warmupStartFrame: 0,
+      timelineSampleMode: 'post-gc',
+    });
+    expect(
+      startTide15Timeline,
+      '[R77-6] captureEndPhaseHeapSnapshot(endTide=0) after tide=15 baseline must normalize tide to 15 (monotonic & >= 1)',
+    ).toEqual([
+      { frame: 0, tide: 15, usedMb: 20 },
+      { frame: 25, tide: 15, usedMb: 24 },
+    ]);
+
+    const malformedTimeline: CdpHeapTimelineSample[] = [];
+    await captureEndPhaseHeapSnapshot({
+      isSettled: () => false,
+      drainPendingHeapSamples: async () => undefined,
+      endFrame: 12,
+      endTide: Number.NaN,
+      cdpHeapTimeline: malformedTimeline,
+      readHeapUsedMb: async () => 30,
+      collectPostGcMb: async () => 21,
+      timelineSampleMode: 'post-gc',
+    });
+    expect(malformedTimeline).toEqual([{ frame: 12, tide: 1, usedMb: 21 }]);
+  });
+
+  it('browser-harness never emits tide: 0 on booted, warmup-complete, screenshot, or done when telemetry tide is 0 or null, and enforces mode==="normal" & [2, 20] startTide domain', () => {
+    const startTideCases: readonly {
+      readonly mode: 'normal' | 'stress';
+      readonly startTide: number | null;
+      readonly expectedTide: number;
+    }[] = [
+      { mode: 'normal', startTide: null, expectedTide: 1 },
+      { mode: 'normal', startTide: 2, expectedTide: 2 },
+      { mode: 'normal', startTide: 15, expectedTide: 15 },
+      { mode: 'normal', startTide: 20, expectedTide: 20 },
+      { mode: 'stress', startTide: 15, expectedTide: 1 },
+      { mode: 'normal', startTide: 25, expectedTide: 1 },
+      { mode: 'normal', startTide: 1001, expectedTide: 1 },
+    ];
+    interface ObservedBridgeTides {
+      readonly label: string;
+      readonly booted: unknown;
+      readonly warmupComplete: unknown;
+      readonly screenshots: readonly unknown[];
+      readonly done: unknown;
+    }
+    const observed: ObservedBridgeTides[] = [];
+    const expected: ObservedBridgeTides[] = [];
+
+    for (const tc of startTideCases) {
+      for (const screenshotsEnabled of [false, true] as const) {
+        const box = createVmHarnessSandbox({
+          mode: tc.mode,
+          turretId: 'ashrain',
+          policy: 'dumb',
+          maxFrames: 2,
+          warmupFrames: 0,
+          ticksPerFrame: 1,
+          screenshotsEnabled,
+          ...(tc.startTide !== null ? { startTide: tc.startTide } : {}),
+        });
+
+        // Boot telemetry is null at frame-0 warmup-complete, then frames emit tide: 0
+        box.setTelemetry(null);
+        let step = 0;
+        const loop = (): void => {
+          step += 1;
+          box.advanceWallMs(4);
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: step,
+              tide: 0,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(4),
+            }),
+          );
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+
+        let handled = 0;
+        for (let i = 0; i < 30; i += 1) {
+          if (!box.pumpOneNativeRaf()) {
+            break;
+          }
+          while (handled < box.notifications.length) {
+            const n = box.notifications[handled]!;
+            handled += 1;
+            if (
+              n['type'] === 'warmup-complete' ||
+              n['type'] === 'screenshot' ||
+              n['type'] === 'end-phase-enter'
+            ) {
+              box.resumeFromPause();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) {
+            break;
+          }
+        }
+
+        const bootedNotifs = box.notifications.filter((n) => n['type'] === 'booted');
+        const warmupNotifs = box.notifications.filter((n) => n['type'] === 'warmup-complete');
+        const screenshotNotifs = box.notifications.filter((n) => n['type'] === 'screenshot');
+        const doneNotifs = box.notifications.filter((n) => n['type'] === 'done');
+        expect(bootedNotifs).toHaveLength(1);
+        expect(warmupNotifs).toHaveLength(1);
+        expect(doneNotifs).toHaveLength(1);
+        if (screenshotsEnabled) {
+          expect(screenshotNotifs.length).toBeGreaterThanOrEqual(1);
+        } else {
+          expect(screenshotNotifs).toHaveLength(0);
+        }
+
+        const label = `mode=${tc.mode},startTide=${String(tc.startTide)},screenshots=${String(screenshotsEnabled)}`;
+        observed.push({
+          label,
+          booted: bootedNotifs[0]?.['tide'],
+          warmupComplete: warmupNotifs[0]?.['tide'],
+          screenshots: screenshotNotifs.map((n) => n['tide']),
+          done: doneNotifs[0]?.['tide'],
+        });
+        expected.push({
+          label,
+          booted: tc.expectedTide,
+          warmupComplete: tc.expectedTide,
+          screenshots: screenshotNotifs.map(() => tc.expectedTide),
+          done: tc.expectedTide,
+        });
+      }
+    }
+
+    expect(
+      observed,
+      '[R77-6] booted, warmup-complete, screenshot, and done notifications must all carry domain-validated fallback tide (never 0, never stress startTide, never out-of-range >20)',
+    ).toEqual(expected);
+  });
+
+  it(
+    'E2E runPlaytest normalizes warmup-complete, end-phase-enter, and done tide: 0 for default startTide, startTide: 15, and post-warmup tide: 2 so cdpHeapTimeline has tide >= 1 and passes provenance with []',
+    async () => {
+      const cases: readonly {
+        readonly label: string;
+        readonly mode: 'stress' | 'normal';
+        readonly startTide: number | null;
+        readonly warmupFrames: number;
+        readonly telemetryTide: number;
+        readonly forceWarmupTideZero: boolean;
+        readonly endWithDefeat: boolean;
+        readonly expectedTide: number;
+      }[] = [
+        {
+          // Hits runner.ts L1433-1441 (warmup-complete) & L1565/L1623 (done -> finalizeEndHeapBeforeGetResult)
+          label: 'stress-default-start-tide',
+          mode: 'stress',
+          startTide: null,
+          warmupFrames: 0,
+          telemetryTide: 1,
+          forceWarmupTideZero: true,
+          endWithDefeat: false,
+          expectedTide: 1,
+        },
+        {
+          // Hits runner.ts L1433-1441 (warmup-complete) & L1481 (end-phase-enter) with startTide=15 -> defeat
+          label: 'normal-start-tide-15-defeat',
+          mode: 'normal',
+          startTide: 15,
+          warmupFrames: 0,
+          telemetryTide: 15,
+          forceWarmupTideZero: true,
+          endWithDefeat: true,
+          expectedTide: 15,
+        },
+        {
+          // Hits runner.ts L1433-1441 (warmup-complete) & L1565/L1623 (done -> finalizeEndHeapBeforeGetResult) with startTide=15 -> timeout
+          label: 'normal-start-tide-15-done-fallback',
+          mode: 'normal',
+          startTide: 15,
+          warmupFrames: 0,
+          telemetryTide: 15,
+          forceWarmupTideZero: true,
+          endWithDefeat: false,
+          expectedTide: 15,
+        },
+        {
+          // Warmup ends at tide=2, then end-phase-enter/done emit tide=0 -> must keep tide=2 (monotonic >= 1)
+          label: 'normal-warmup-tide-2-end-tide-0',
+          mode: 'normal',
+          startTide: null,
+          warmupFrames: 2,
+          telemetryTide: 2,
+          forceWarmupTideZero: false,
+          endWithDefeat: true,
+          expectedTide: 2,
+        },
+      ];
+
+      for (const tc of cases) {
+        vi.resetModules();
+
+        const maxFrames = 6;
+        const lethalStep = tc.warmupFrames + maxFrames + 1;
+        const mock = createManagedMockCdpHarness({
+          omitPerformanceMemory: true,
+          initialHeapUsedMb: 40,
+          initialHeapTotalMb: 96,
+          onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 22),
+          transformBridgePayload: (parsed) => {
+            if (parsed['type'] === 'warmup-complete' && tc.forceWarmupTideZero) {
+              return { ...parsed, tide: 0 };
+            }
+            if (parsed['type'] === 'end-phase-enter' || parsed['type'] === 'done') {
+              return { ...parsed, tide: 0 };
+            }
+            return parsed;
+          },
+          setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+            let step = 0;
+            const turretId = tc.mode === 'stress' ? 'autocannon' : 'ashrain';
+            const hordeCount = tc.mode === 'stress' ? 200 : 6;
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: 0,
+                tide: tc.telemetryTide,
+                ...(tc.startTide !== null ? { devStartTide: tc.startTide } : {}),
+                ...(tc.mode === 'stress' ? { stressTargetCount: 200 } : {}),
+                phase: 'combat',
+                hp: 100,
+                turret: makeTurret(1, false, turretId),
+                horde: makeHorde(hordeCount),
+              }),
+            );
+            const gameLoop = (): void => {
+              step += 1;
+              setCurrentFrame(step);
+              box.advanceWallMs(4);
+              setHeapUsedMb(44);
+              if (tc.endWithDefeat && step >= lethalStep) {
+                box.setTelemetry(
+                  makeTelemetrySnapshot({
+                    tick: lethalStep,
+                    tide: tc.telemetryTide,
+                    ...(tc.startTide !== null ? { devStartTide: tc.startTide } : {}),
+                    phase: 'defeat',
+                    hp: 0,
+                    kills: maxFrames,
+                    turret: makeTurret(1, false, turretId),
+                    horde: makeHorde(hordeCount),
+                    meta: makeMeta(step >= lethalStep + 1),
+                  }),
+                );
+              } else {
+                box.setTelemetry(
+                  makeTelemetrySnapshot({
+                    tick: step,
+                    tide: tc.telemetryTide,
+                    ...(tc.startTide !== null ? { devStartTide: tc.startTide } : {}),
+                    ...(tc.mode === 'stress' ? { stressTargetCount: 200 } : {}),
+                    phase: 'combat',
+                    hp: 100,
+                    kills: step,
+                    turret: makeTurret(1, false, turretId),
+                    horde: makeHorde(hordeCount),
+                  }),
+                );
+              }
+              box.registerGameRaf(gameLoop);
+            };
+            box.registerGameRaf(gameLoop);
+          },
+        });
+
+        mockRunnerDependencies(mock.CdpClientClass);
+
+        try {
+          const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+          const report = await runPlaytest({
+            mode: tc.mode,
+            turret: 'ashrain',
+            policy: 'dumb',
+            warmupFrames: tc.warmupFrames,
+            maxFrames: tc.endWithDefeat ? 100 : maxFrames,
+            ticksPerFrame: 1,
+            ...(tc.mode === 'stress' ? { noHitstop: true } : {}),
+            timeoutMs: 10_000,
+            ...(tc.startTide !== null ? { startTide: tc.startTide } : {}),
+          });
+
+          const expectedOutcome =
+            tc.mode === 'stress' ? 'stress_complete' : tc.endWithDefeat ? 'defeat' : 'timeout';
+          expect(report.gameplay.outcome).toBe(expectedOutcome);
+          expect(report.performance.cdpHeapTimeline).toEqual([
+            { frame: tc.warmupFrames, tide: tc.expectedTide, usedMb: 20 },
+            { frame: tc.warmupFrames + maxFrames, tide: tc.expectedTide, usedMb: 22 },
+          ]);
+          for (const sample of report.performance.cdpHeapTimeline) {
+            expect(
+              sample.tide,
+              `[R77-6] (${tc.label}) every cdpHeapTimeline entry must have tide >= 1`,
+            ).toBeGreaterThanOrEqual(1);
+          }
+          const provenanceIssues = validateCoreSingleRunProvenance(report, `r77-6-${tc.label}`, {
+            allowDirty: true,
+          });
+          if (expectedOutcome === 'timeout') {
+            expect(
+              provenanceIssues.filter((issue) => !issue.includes('gameplay.outcome=timeout')),
+              `[R77-6] (${tc.label}) timeout done-fallback must emit zero cdpHeapTimeline/tide provenance issues`,
+            ).toEqual([]);
+          } else {
+            expect(
+              provenanceIssues,
+              `[R77-6] (${tc.label}) report must pass validateCoreSingleRunProvenance with []`,
+            ).toEqual([]);
+          }
+        } finally {
+          mock.closeActiveClient();
+          await mock.waitForSimExit();
+          vi.doUnmock('../../tools/playtest/process-manager.ts');
+          vi.doUnmock('../../tools/playtest/cdp.ts');
+          vi.resetModules();
+        }
+      }
+    },
+    30_000,
+  );
 });

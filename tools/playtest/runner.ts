@@ -928,6 +928,15 @@ export interface EndPhaseHeapSnapshotParams {
   readonly timelineSampleMode?: 'pre-gc' | 'post-gc';
 }
 
+function normalizePositiveTide(tide: number | null | undefined, fallbackTide = 1): number {
+  if (typeof tide === 'number' && Number.isSafeInteger(tide) && tide >= 1) {
+    return tide;
+  }
+  return typeof fallbackTide === 'number' && Number.isSafeInteger(fallbackTide) && fallbackTide >= 1
+    ? fallbackTide
+    : 1;
+}
+
 export async function captureEndPhaseHeapSnapshot(
   params: EndPhaseHeapSnapshotParams,
 ): Promise<{
@@ -967,9 +976,13 @@ export async function captureEndPhaseHeapSnapshot(
       params.warmupStartFrame >= 0 &&
       params.warmupStartFrame === params.endFrame;
     if (!lastSample || lastSample.frame !== params.endFrame || isSoleWarmupStartBaseline) {
+      const fallbackEndTide =
+        lastSample !== undefined && Number.isSafeInteger(lastSample.tide) && lastSample.tide >= 1
+          ? lastSample.tide
+          : 1;
       params.cdpHeapTimeline.push({
         frame: params.endFrame,
-        tide: params.endTide,
+        tide: normalizePositiveTide(params.endTide, fallbackEndTide),
         usedMb: sampleMb,
       });
     }
@@ -1164,7 +1177,15 @@ async function executeIsolatedChromeRun(
     throw createAbortError(abortSignal);
   }
   const chromePath = resolveChromePath(options.chromePath);
-  const requestedStartTide = options.startTide ?? null;
+  const requestedStartTide =
+    options.mode === 'normal' &&
+    typeof options.startTide === 'number' &&
+    Number.isSafeInteger(options.startTide) &&
+    options.startTide >= 2 &&
+    options.startTide <= 20
+      ? options.startTide
+      : null;
+  const fallbackTide = requestedStartTide ?? 1;
   const url = buildPlaytestUrl(
     baseUrl,
     options.mode,
@@ -1251,6 +1272,7 @@ async function executeIsolatedChromeRun(
       screenshotsEnabled,
       mobile: Boolean(options.mobile),
       steadyBaselineEnabled: options.mode === 'normal',
+      startTide: requestedStartTide,
       metaSeed,
     });
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
@@ -1267,6 +1289,14 @@ async function executeIsolatedChromeRun(
     const endPhaseHeap = createEndPhaseHeapTracker();
     let doneFrame: number | null = null;
     let doneTide: number | null = null;
+    let lastValidTide = fallbackTide;
+    const resolveBridgeTide = (rawTide: number | null | undefined): number => {
+      const normalized = normalizePositiveTide(rawTide, Math.max(fallbackTide, lastValidTide));
+      if (normalized > lastValidTide) {
+        lastValidTide = normalized;
+      }
+      return normalized;
+    };
     const runTimeoutMs = sanitizeRunTimeoutMs(options.timeoutMs, DEFAULT_RUN_TIMEOUT_MS);
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
@@ -1397,6 +1427,9 @@ async function executeIsolatedChromeRun(
         if (msg === null) {
           return;
         }
+        if (Number.isSafeInteger(msg.tide) && msg.tide >= 1 && msg.tide > lastValidTide) {
+          lastValidTide = msg.tide;
+        }
         if (!receivedAnyActivity) {
           receivedAnyActivity = true;
           clearTimeout(bootTimer);
@@ -1413,7 +1446,7 @@ async function executeIsolatedChromeRun(
           // If warmup GC fails (returns null), skip pushing into cdpHeapTimeline instead of silently
           // downgrading to a pre-GC reading (which would invert start vs post-GC end baselines).
           const startFrame = msg.frame;
-          const startTide = msg.tide;
+          const startTide = resolveBridgeTide(msg.tide);
           screenshotQueue = screenshotQueue.then(async () => {
             if (settled) {
               return;
@@ -1430,8 +1463,8 @@ async function executeIsolatedChromeRun(
                 postGcStartMb >= 0 &&
                 Number.isInteger(startFrame) &&
                 startFrame >= 0 &&
-                Number.isInteger(startTide) &&
-                startTide >= 0 &&
+                Number.isSafeInteger(startTide) &&
+                startTide >= 1 &&
                 !cdpHeapTimeline.some((sample) => sample.frame === startFrame)
               ) {
                 cdpHeapTimeline.push({
@@ -1478,7 +1511,7 @@ async function executeIsolatedChromeRun(
           // [R29-D3-1/R29-R2-P2-1/R65-1] Capture pre-settlement pre-GC & post-GC heap inside the
           // end-phase pause window so cdpHeapTimeline stays strictly post-GC, ordered, and race-free.
           const endFrame = msg.frame;
-          const endTide = msg.tide;
+          const endTide = resolveBridgeTide(msg.tide);
           screenshotQueue = screenshotQueue.then(async () => {
             const snap = await captureEndPhaseHeapSnapshot({
               isSettled: () => settled,
@@ -1513,11 +1546,12 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'screenshot') {
+          const shotTide = resolveBridgeTide(msg.tide);
           screenshotQueue = screenshotQueue.then(async () => {
             const snap = await handleScreenshotBridgeEvent({
               key: msg.key,
               frame: msg.frame,
-              tide: msg.tide,
+              tide: shotTide,
               hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
               isSettled: () => settled,
               drainPendingHeapSamples: noopDrainHeapSamples,
@@ -1538,7 +1572,7 @@ async function executeIsolatedChromeRun(
                         path: filePath,
                         frame: msg.frame,
                         tick: msg.tick,
-                        tide: msg.tide,
+                        tide: shotTide,
                         phase: msg.phase,
                         bytes: shot.bytes,
                       });
@@ -1562,7 +1596,7 @@ async function executeIsolatedChromeRun(
 
         if (msg.type === 'done') {
           doneFrame = msg.frame;
-          doneTide = msg.tide;
+          doneTide = resolveBridgeTide(msg.tide);
           screenshotQueue
             .then(() => {
               finishOk();
@@ -1620,7 +1654,7 @@ async function executeIsolatedChromeRun(
     const { endHeapSnap, rawResult } = await finalizeEndHeapBeforeGetResult({
       hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
       doneFrame: doneFrame ?? 0,
-      doneTide: doneTide ?? 1,
+      doneTide: resolveBridgeTide(doneTide),
       cdpHeapTimeline,
       readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
       collectPostGcMb: () => collectPostGcHeapMb(cdp),
