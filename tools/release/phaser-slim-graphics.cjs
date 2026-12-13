@@ -287,52 +287,83 @@ var Graphics = new Class({
         if (width === undefined) { width = sys.scale.width; }
         if (height === undefined) { height = sys.scale.height; }
 
-        Graphics.TargetCamera.setScene(this.scene);
-        Graphics.TargetCamera.setViewport(0, 0, width, height);
-        Graphics.TargetCamera.scrollX = this.x;
-        Graphics.TargetCamera.scrollY = this.y;
-
-        var texture;
-        var ctx;
+        var cam = Graphics.TargetCamera;
+        var texture = null;
+        var createdKey = false;
+        var ctx = null;
         var willRead = { willReadFrequently: true };
-        var hasCanvasCtor = (typeof HTMLCanvasElement !== 'undefined');
 
-        if (typeof key === 'string')
+        try
         {
-            if (sys.textures.exists(key))
+            cam.setScene(this.scene);
+            cam.setViewport(0, 0, width, height);
+            cam.scrollX = this.x;
+            cam.scrollY = this.y;
+
+            if (typeof key === 'string')
             {
-                texture = sys.textures.get(key);
-
-                var src = texture.getSourceImage();
-
-                if (hasCanvasCtor && src instanceof HTMLCanvasElement)
+                if (sys.textures.exists(key))
                 {
-                    ctx = src.getContext('2d', willRead);
+                    texture = sys.textures.get(key);
+
+                    var existingSrc = texture ? texture.getSourceImage() : null;
+
+                    if (existingSrc && typeof existingSrc.getContext === 'function')
+                    {
+                        ctx = existingSrc.getContext('2d', willRead);
+                    }
+                }
+                else
+                {
+                    texture = sys.textures.createCanvas(key, width, height);
+
+                    if (texture)
+                    {
+                        createdKey = true;
+
+                        var newSrc = texture.getSourceImage();
+
+                        if (newSrc && typeof newSrc.getContext === 'function')
+                        {
+                            ctx = newSrc.getContext('2d', willRead);
+                        }
+                    }
                 }
             }
-            else
+            else if (key && typeof key.getContext === 'function')
             {
-                texture = sys.textures.createCanvas(key, width, height);
+                ctx = key.getContext('2d', willRead);
+            }
+
+            if (ctx)
+            {
+                this.renderCanvas(renderer, this, cam, null, ctx, false);
 
                 if (texture)
                 {
-                    ctx = texture.getSourceImage().getContext('2d', willRead);
+                    texture.refresh();
                 }
             }
         }
-        else if (hasCanvasCtor && key instanceof HTMLCanvasElement)
+        catch (err)
         {
-            ctx = key.getContext('2d', willRead);
-        }
-
-        if (ctx)
-        {
-            this.renderCanvas(renderer, this, Graphics.TargetCamera, null, ctx, false);
-
-            if (texture)
+            if (createdKey && texture && typeof texture.destroy === 'function')
             {
-                texture.refresh();
+                texture.destroy();
             }
+
+            throw err;
+        }
+        finally
+        {
+            if (cam.renderList)
+            {
+                cam.renderList.length = 0;
+            }
+            cam.scene = null;
+            cam.sceneManager = null;
+            cam.scaleManager = null;
+            cam.cameraManager = null;
         }
 
         return this;
