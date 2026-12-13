@@ -11986,10 +11986,61 @@ describe('Headless balance simulator', () => {
         startingCardIds: [card06.id],
         enableDraft: false,
       });
+      // [Commit 6M P2-5] Explicit negative control: without #06, mawProbe uses greedy close-range hold and takes a breach
+      const controlRun = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'mawbore' ? mawProbe : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === crawlerBase.id ? rushRunner : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R60-5对照未持06近距停火吃漏验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: crawlerBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'mawbore',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [],
+        enableDraft: false,
+      });
+      expect(
+        controlRun.telemetry.hullDamageTaken,
+        '[Commit 6M P2-5] negative control without #06 must breach via greedy close-range hold',
+      ).toBeGreaterThan(0);
       expect(
         wagerRun.telemetry.cleanTideClears,
         '[R60-5] mawbore holding #06 blood-surge must fire early instead of greedy close-range hold to preserve clean-clear wager',
       ).toBe(1);
     });
+
+    it('[Commit 6N / R63-1] rescued #18 tide-narrow-choke (0.56 width / 1.13 HP) recovers tactical winRateWhenPicked above 35%', () => {
+      const choke18 = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+      const eff18 = choke18.ruleHook.effects[0];
+      expect(eff18?.kind).toBe('corridor_chokepoint_compression');
+      if (eff18?.kind === 'corridor_chokepoint_compression') {
+        expect(eff18.spawnWidthMultiplier).toBeLessThanOrEqual(0.58);
+        expect(eff18.enemyHpMultiplier).toBeLessThanOrEqual(1.13);
+      }
+      // 120-run tactical #18 picked WR must exceed 35% (recovered from pre-6N 24.4% trap)
+      const tacRes = runBatch({
+        data: DATA,
+        runs: 120,
+        baseSeed: 20261129,
+        profile: 'tactical',
+        enableDraft: true,
+      });
+      const tac18 = tacRes.byCard.find((c) => c.cardId === 'tide-narrow-choke')!;
+      expect(
+        tac18.winRateWhenPicked,
+        `[R63-1] rescued #18 tactical winRateWhenPicked (${(tac18.winRateWhenPicked * 100).toFixed(1)}%) must recover above 35%`,
+      ).toBeGreaterThanOrEqual(0.35);
+    }, 30_000);
   });
 });
