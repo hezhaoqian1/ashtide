@@ -1230,7 +1230,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 20_000);
 
-  it('[R57-8] early-exit grace window fast-fails in <1000ms after child exit on foreign non-Ashtide or mismatched-root servers (never waits 2.5s)', async () => {
+  it('[R57-8][R80-3] early-exit grace window fast-fails on first non-503 probe after child exit on foreign non-Ashtide or mismatched-root servers (never waits 2.5s)', async () => {
     const scenarios: readonly {
       readonly label: string;
       readonly respond: (res: ServerResponse, otherRoot: string) => void;
@@ -1284,6 +1284,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let childReleasedAt = 0;
         let postExitReadyAt: number | null = null;
         let saw503BeforeChildExit = 0;
+        let saw503AfterChildExit = 0;
+        let fallbackTriggered = false;
         let totalProbes = 0;
         let probesAfterRelease = 0;
         let childExitReady: Promise<void> | null = null;
@@ -1295,9 +1297,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
           occupierServer = createManagedHttpServer((_req, res) => {
             totalProbes += 1;
-            if (!childConfirmedDead || (postExitReadyAt !== null && Date.now() < postExitReadyAt)) {
+            if (
+              !childConfirmedDead ||
+              saw503AfterChildExit < 1 ||
+              (postExitReadyAt !== null && Date.now() < postExitReadyAt)
+            ) {
               if (!childConfirmedDead) {
                 saw503BeforeChildExit += 1;
+              } else {
+                saw503AfterChildExit += 1;
               }
               res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
               res.end('warming up');
@@ -1327,7 +1335,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                       resolveBarrier();
                       return;
                     }
-                    const finish = (): void => {
+                    const finish = (fromFallback: boolean): void => {
+                      if (fromFallback) {
+                        fallbackTriggered = true;
+                      }
                       if (releaseChildFallbackTimer !== null) {
                         clearTimeout(releaseChildFallbackTimer);
                         releaseChildFallbackTimer = null;
@@ -1335,8 +1346,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                       barrier.release = null;
                       resolveBarrier();
                     };
-                    barrier.release = finish;
-                    releaseChildFallbackTimer = setTimeout(finish, 8_000);
+                    barrier.release = () => finish(false);
+                    releaseChildFallbackTimer = setTimeout(() => finish(true), 8_000);
                   }),
               )
               .then(() => {
@@ -1397,13 +1408,24 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
           expect(caughtError).not.toBeNull();
           expect(caughtError!.message).toContain('Vite exited early with code 1');
+          if (scenario.label === 'mismatched-qa-root') {
+            expect(caughtError!.message).toContain('incompatible Ashtide server');
+            expect(caughtError!.message).toContain(`X-Ashtide-Qa-Root=${otherRoot}`);
+            expect(caughtError!.message).toContain(`expected=${resolve(fakeRoot!)}`);
+          } else {
+            expect(caughtError!.message).not.toContain('incompatible Ashtide server');
+          }
           expect(childPid).not.toBeNull();
           expect(childConfirmedDead).toBe(true);
           expect(childReleasedAt).toBeGreaterThan(0);
-          expect(postExitRejectMs).toBeLessThan(1_000);
-          expect(totalProbes).toBeGreaterThanOrEqual(1);
+          expect(fallbackTriggered).toBe(false);
+          expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
+          expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+          expect(probesAfterRelease).toBeGreaterThanOrEqual(1);
           expect(probesAfterRelease).toBeLessThanOrEqual(3);
-          expect(elapsedMs).toBeLessThan(4_000);
+          expect(totalProbes).toBeGreaterThanOrEqual(3);
+          expect(postExitRejectMs).toBeLessThan(2_200);
+          expect(elapsedMs).toBeLessThan(8_000);
           expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
         } finally {
           if (barrier.release !== null) {
@@ -1425,7 +1447,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       });
     }
-  }, 20_000);
+  }, 40_000);
 
   it('[R57-8][R60-4][R70-5] early-exit grace window respects AbortSignal and aborts in-flight probe before 2.5s slow sentinel while sibling stays 503', async () => {
     await withRetryableFreePort(async (targetPort) => {
@@ -5173,12 +5195,23 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       const probeSockets = new Set<NetSocketRuntime>();
       const observedProbeTimeouts: number[] = [];
       const observedSleepDelays: Array<number | undefined> = [];
+      const processManagerSleepStackPattern =
+        /\bat\s+sleep\s+\([^\r\n]*[/\\]process-manager\.ts(?:\?[^\r\n:]*)?(?::|\)|\s|$)/i;
+      let observedUnrelatedTimeouts = 0;
       const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
         handler: Parameters<typeof setTimeout>[0],
         timeout?: number,
         ...args: unknown[]
       ) => {
-        observedSleepDelays.push(timeout);
+        // [R79-6] Scope sleep-delay capture strictly to process-manager.ts sleep() so
+        // concurrent Node/Vitest timers (delay=0 / undefined) never cause flakes while preserving
+        // full validation of every delay passed by waitForPortClosed's sleep().
+        const callStack = new Error().stack ?? '';
+        if (processManagerSleepStackPattern.test(callStack)) {
+          observedSleepDelays.push(timeout);
+        } else {
+          observedUnrelatedTimeouts += 1;
+        }
         return realSetTimeout(handler, timeout, ...(args as []));
       }) as typeof setTimeout);
       const socketSetTimeoutSpy = vi
@@ -5207,6 +5240,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       let waitPromise: Promise<boolean> | null = null;
       let raceTimer: ReturnType<typeof setTimeout> | null = null;
+      const concurrentTimers: Array<ReturnType<typeof setTimeout>> = [];
       let serverClosed = false;
       const closeBoundServer = async (): Promise<void> => {
         if (serverClosed) {
@@ -5224,6 +5258,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       try {
         waitPromise = waitForPortClosed(boundPort, badTimeout);
+        // [R79-6] Schedule concurrent benign timers with delay=0 and delay=undefined to ensure
+        // unrelated globalThis.setTimeout calls never pollute waitForPortClosed's sleep-delay checks.
+        concurrentTimers.push(globalThis.setTimeout(() => {}, 0));
+        concurrentTimers.push(globalThis.setTimeout(() => {}));
         const result = await Promise.race([
           waitPromise,
           new Promise<'HUNG_UNBOUNDED'>((resolveRace) => {
@@ -5236,6 +5274,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         ).toBe(false);
         expect(probeCount).toBe(2);
         expect(observedProbeTimeouts).toEqual([Math.min(1_000, expectedBudgetMs), 1]);
+        expect(observedUnrelatedTimeouts).toBeGreaterThanOrEqual(2);
         expect(observedSleepDelays).toContain(1);
         for (const delay of observedSleepDelays) {
           expect(typeof delay).toBe('number');
@@ -5244,6 +5283,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(delay!).toBeLessThanOrEqual(2_147_483_647);
         }
       } finally {
+        for (const timer of concurrentTimers) {
+          clearTimeout(timer);
+        }
         if (raceTimer !== null) {
           clearTimeout(raceTimer);
         }

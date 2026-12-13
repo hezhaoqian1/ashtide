@@ -20474,10 +20474,10 @@ describe('Playtest Harness Regression Suite', () => {
         });
       };
 
-      // (a) 6-vs-5 ray on ridgebreaker w/ #33:
+      // (a) 6-vs-3 ray on ridgebreaker w/ #33 (R79-1: initialPierceDelta=-1, maxStartingPierceLeft=2 -> 3 total hits):
       // Left ray (-22 deg): 5 full-HP ash-draggers + 6th ember-spitter (index 5)
-      // Right ray (+22 deg): 4 full-HP ash-draggers + 5th ember-spitter (index 4, low HP)
-      const ray6vs5: TelemetryAsherSnapshot[] = [
+      // Right ray (+22 deg): 2 full-HP ash-draggers + 3rd ember-spitter (index 2, terminal hit with low HP)
+      const ray6vs3: TelemetryAsherSnapshot[] = [
         makeRayEnemy(4901, -22, 240, 'ash-dragger', 400),
         makeRayEnemy(4902, -22, 300, 'ash-dragger', 400),
         makeRayEnemy(4903, -22, 360, 'ash-dragger', 400),
@@ -20486,14 +20486,12 @@ describe('Playtest Harness Regression Suite', () => {
         makeRayEnemy(4906, -22, 540, 'ember-spitter', 120),
         makeRayEnemy(4911, 22, 240, 'ash-dragger', 400),
         makeRayEnemy(4912, 22, 300, 'ash-dragger', 400),
-        makeRayEnemy(4913, 22, 360, 'ash-dragger', 400),
-        makeRayEnemy(4914, 22, 420, 'ash-dragger', 400),
-        makeRayEnemy(4915, 22, 480, 'ember-spitter', 120),
+        makeRayEnemy(4913, 22, 360, 'ember-spitter', 120),
       ];
-      const ridgeBase = bot.decideAim('tactical', 'ridgebreaker', ray6vs5, []);
-      const ridgeTerm = bot.decideAim('tactical', 'ridgebreaker', ray6vs5, ['ballistics-terminal-execution']);
+      const ridgeBase = bot.decideAim('tactical', 'ridgebreaker', ray6vs3, []);
+      const ridgeTerm = bot.decideAim('tactical', 'ridgebreaker', ray6vs3, ['ballistics-terminal-execution']);
       expect(ridgeBase.aimX, 'without #33, ridgebreaker (6 pierce) picks left 6-enemy ray').toBeLessThan(TURRET_X);
-      expect(ridgeTerm.aimX, 'with #33 (5 pierce), ridgebreaker picks right 5-enemy ray with terminal spitter').toBeGreaterThan(TURRET_X);
+      expect(ridgeTerm.aimX, 'with #33 (maxStartingPierceLeft=2 -> 3 pierce), ridgebreaker picks right 3-enemy ray with terminal spitter').toBeGreaterThan(TURRET_X);
 
       // (b) 4-vs-3 ray on tidereel w/ #33:
       const ray4vs3: TelemetryAsherSnapshot[] = [
@@ -34961,6 +34959,7 @@ describe('Playtest Harness Regression Suite', () => {
       if (capEff?.kind === 'charge_release_cadence') {
         expect(liveConsts.chargeCapacitorFireRateMult).toBeCloseTo(capEff.fireRateMultiplier, 6);
         expect(liveConsts.chargeCapacitorHeatMult).toBeCloseTo(capEff.heatPerShotMultiplier, 6);
+        expect(liveConsts.chargeCapacitorPierceBonus).toBe(capEff.pierceBonus);
         expect(liveBot.CARD_CONSTANTS.chargeCapacitorFireRateMult).toBeCloseTo(
           capEff.fireRateMultiplier,
           6,
@@ -34969,6 +34968,7 @@ describe('Playtest Harness Regression Suite', () => {
           capEff.heatPerShotMultiplier,
           6,
         );
+        expect(liveBot.CARD_CONSTANTS.chargeCapacitorPierceBonus).toBe(capEff.pierceBonus);
       }
 
       // (b) #25 chassis-slag-bleed-cooler from live src/data/cardsExpansion.ts
@@ -35081,11 +35081,11 @@ describe('Playtest Harness Regression Suite', () => {
       }
       expect(adversarialBot.BASE_FIRE_RATE.ashlance).toBeCloseTo(14.5, 6);
       expect(adversarialBot.BASE_FIRE_RATE.cinderlob).toBeGreaterThan(0);
-      expect(adversarialBot.CARD_CONSTANTS.casingBypassHeatMult).toBeCloseTo(1.0, 6);
+      expect(adversarialBot.CARD_CONSTANTS.casingBypassHeatMult).toBeCloseTo(1.06, 6);
       expect(
         createBotPolicyRuntime({ casingBypassHeatMult: Number.POSITIVE_INFINITY }).CARD_CONSTANTS
           .casingBypassHeatMult,
-      ).toBeCloseTo(1.0, 6);
+      ).toBeCloseTo(1.06, 6);
       expect(
         createBotPolicyRuntime({ casingBypassHeatMult: -5 }).CARD_CONSTANTS.casingBypassHeatMult,
       ).toBeCloseTo(0.05, 6);
@@ -35100,40 +35100,60 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeCloseTo(12.0, 6);
     });
 
-    it('[Future-Flip Proof] simulated @tide-sys #08 (0.71/1.44) & @tide-cards #25 (1.45/0.25s), #37 (1.05), #30 (1.08), #31 (1.06) keep exact math, 0 overheats, and ashlance+#31 bypassHitRatio >= 25%', () => {
+    it('[Commit 6G / Q10Q Landed + Synthetic Perturbation Proof] landed #08 (0.72/1.42/pierceBonus:1) & #25 (1.45/0.25s), #37 (1.05), #30 (1.08), #31 (1.06) keep exact math, 0 overheats, and ashlance+#31 bypassHitRatio >= 25% plus synthetic SSOT decoupling', () => {
       const liveConsts = readLiveBotCardConstants();
-      const futureConsts = {
-        ...liveConsts,
-        chargeCapacitorFireRateMult: 0.71,
-        chargeCapacitorHeatMult: 1.44,
-        slagBleedVentingCoolMult: 1.45,
-        slagBleedCeaseFireDelaySec: 0.25,
-        fuelAirHeatMult: 1.05,
-        vacuumSlipstreamHeatMult: 1.08,
-        casingBypassHeatMult: 1.06,
-      };
-      const futureBot = createBotPolicyRuntime(futureConsts);
+      // Verify landed #495 Commit 6G (#08) & #481 Q10Q (#25/#37/#30/#31) live SSOT values directly
+      expect(liveConsts.chargeCapacitorFireRateMult).toBeCloseTo(0.72, 6);
+      expect(liveConsts.chargeCapacitorHeatMult).toBeCloseTo(1.42, 6);
+      expect(liveConsts.chargeCapacitorPierceBonus).toBe(1);
+      expect(liveConsts.slagBleedVentingCoolMult).toBeCloseTo(1.45, 6);
+      expect(liveConsts.slagBleedCeaseFireDelaySec).toBeCloseTo(0.25, 6);
+      expect(liveConsts.fuelAirHeatMult).toBeCloseTo(1.05, 6);
+      expect(liveConsts.vacuumSlipstreamHeatMult).toBeCloseTo(1.08, 6);
+      expect(liveConsts.casingBypassHeatMult).toBeCloseTo(1.06, 6);
 
-      // (1) Exact updated shot-heat & fire-rate predictions
+      const landedBot = createBotPolicyRuntime(liveConsts);
+
+      // (1) Exact landed Commit 6G / Q10Q shot-heat, fire-rate & pierce-cap predictions
       const mawBaseHeat = TURRET_BY_ID.mawbore.stats.heatPerShot;
       const mawBaseFr = TURRET_BY_ID.mawbore.stats.fireRate;
       expect(
-        futureBot.computeEffectiveFireRate('mawbore', ['chassis-charge-capacitor'], 138, 138, 0.5),
-      ).toBeCloseTo(mawBaseFr * 0.71, 6);
+        landedBot.computeEffectiveFireRate('mawbore', ['chassis-charge-capacitor'], 138, 138, 0.5),
+      ).toBeCloseTo(mawBaseFr * 0.72, 6);
       expect(
-        futureBot.computeEffectiveHeatPerShot('mawbore', ['chassis-charge-capacitor'], 138, 138, 0, 0.5),
-      ).toBeCloseTo(mawBaseHeat * 1.44, 6);
+        landedBot.computeEffectiveHeatPerShot('mawbore', ['chassis-charge-capacitor'], 138, 138, 0, 0.5),
+      ).toBeCloseTo(mawBaseHeat * 1.42, 6);
+      expect(landedBot.computePiercingRayCap('ashrain', ['chassis-charge-capacitor'], false)).toBe(3);
       expect(
-        futureBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 124, 124, 0, 0.5),
+        landedBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 124, 124, 0, 0.5),
       ).toBeCloseTo(TURRET_BY_ID.cinderlob.stats.heatPerShot * 1.05, 6);
       expect(
-        futureBot.computeEffectiveHeatPerShot('ashlance', ['ballistics-vacuum-slipstream'], 124, 124, 0, 0.5),
+        landedBot.computeEffectiveHeatPerShot('ashlance', ['ballistics-vacuum-slipstream'], 124, 124, 0, 0.5),
       ).toBeCloseTo(TURRET_BY_ID.ashlance.stats.heatPerShot * 1.08, 6);
       expect(
-        futureBot.computeEffectiveHeatPerShot('ashlance', ['ballistics-casing-bypass'], 124, 124, 0, 0.5),
+        landedBot.computeEffectiveHeatPerShot('ashlance', ['ballistics-casing-bypass'], 124, 124, 0, 0.5),
       ).toBeCloseTo(TURRET_BY_ID.ashlance.stats.heatPerShot * 1.06, 6);
 
-      // (2) #25 simulated 1.45x venting & 0.25s (15t) cease-fire delay: 0 overheats & active slag band in 60Hz sim
+      // (1b) Synthetic hypothetical perturbation proves dynamic SSOT decoupling remains intact after landing
+      const perturbedBot = createBotPolicyRuntime({
+        ...liveConsts,
+        chargeCapacitorFireRateMult: 0.68,
+        chargeCapacitorHeatMult: 1.52,
+        chargeCapacitorPierceBonus: 2,
+        casingBypassHeatMult: 1.12,
+      });
+      expect(
+        perturbedBot.computeEffectiveFireRate('mawbore', ['chassis-charge-capacitor'], 138, 138, 0.5),
+      ).toBeCloseTo(mawBaseFr * 0.68, 6);
+      expect(
+        perturbedBot.computeEffectiveHeatPerShot('mawbore', ['chassis-charge-capacitor'], 138, 138, 0, 0.5),
+      ).toBeCloseTo(mawBaseHeat * 1.52, 6);
+      expect(perturbedBot.computePiercingRayCap('ashrain', ['chassis-charge-capacitor'], false)).toBe(4);
+      expect(
+        perturbedBot.computeEffectiveHeatPerShot('ashlance', ['ballistics-casing-bypass'], 124, 124, 0, 0.5),
+      ).toBeCloseTo(TURRET_BY_ID.ashlance.stats.heatPerShot * 1.12, 6);
+
+      // (2) #25 landed 1.45x venting & 0.25s (15t) cease-fire delay: 0 overheats & active slag band in 60Hz sim
       for (const tid of ['ashlance', 'tidereel', 'cinderlob'] as const) {
         const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[tid]);
         const sim = createSimState(20261212, {
@@ -35144,10 +35164,6 @@ describe('Playtest Harness Regression Suite', () => {
         });
         sim.tide = 8;
         expect(applyUpgradeCard(sim, 'chassis-slag-bleed-cooler', FULL_50_CARDS)).toBe(true);
-        if (sim.expansionMods) {
-          sim.expansionMods.slagBleedVentingCoolMult = 1.45;
-          sim.expansionMods.slagBleedDelayTicks = 15;
-        }
         const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 690);
         target.hp = 5_000_000;
         target.maxHp = 5_000_000;
@@ -35156,14 +35172,14 @@ describe('Playtest Harness Regression Suite', () => {
         target.speed = 0;
         target.vy = 0;
         target.kbResist = 1;
-        const ctrl = futureBot.createControllerState();
+        const ctrl = landedBot.createControllerState();
         let pendingAction: 'up' | 'down' | 'none' = 'none';
         let overheats = 0;
         let slagBandTicks = 0;
         for (let t = 0; t < 1200; t += 1) {
           target.y = 690;
           target.hp = 5_000_000;
-          const dec = futureBot.decideThrottleAction(
+          const dec = landedBot.decideThrottleAction(
             'tactical',
             tid,
             {
@@ -35211,16 +35227,17 @@ describe('Playtest Harness Regression Suite', () => {
           if (!wasOh && sim.turret.overheated) overheats += 1;
           if (sim.expansionMods?.slagBleedActive === true) slagBandTicks += 1;
         }
-        expect(overheats, `future #25 (1.45/0.25s) ${tid} must have 0 overheats`).toBe(0);
-        expect(sim.turret.shotsFired, `future #25 (1.45/0.25s) ${tid} must actively fire`).toBeGreaterThan(15);
-        expect(slagBandTicks, `future #25 (1.45/0.25s) ${tid} must activate slag band`).toBeGreaterThan(0);
+        expect(overheats, `landed #25 (1.45/0.25s) ${tid} must have 0 overheats`).toBe(0);
+        expect(sim.turret.shotsFired, `landed #25 (1.45/0.25s) ${tid} must actively fire`).toBeGreaterThan(15);
+        expect(slagBandTicks, `landed #25 (1.45/0.25s) ${tid} must activate slag band`).toBeGreaterThan(0);
       }
 
-      // (3) #08 (0.71/1.44), #37 (1.05), #30 (1.08) simulated 60Hz sim: 0 overheats & active fire
-      const runFutureZeroOhSim = (
+      // (3) Landed #08 (0.72/1.42), #37 (1.05), #30 (1.08) + synthetic perturbed #08 (0.68/1.52): 0 overheats & active fire
+      const runZeroOhSim = (
+        botRuntime: ReturnType<typeof createBotPolicyRuntime>,
         turretId: TurretId,
         cardId: string,
-        adjustSpec: (spec: { fireRate: number; heatPerShot: number }) => {
+        adjustSpec?: (spec: { fireRate: number; heatPerShot: number }) => {
           fireRate: number;
           heatPerShot: number;
         },
@@ -35234,28 +35251,30 @@ describe('Playtest Harness Regression Suite', () => {
         });
         sim.tide = 10;
         expect(applyUpgradeCard(sim, cardId, FULL_50_CARDS)).toBe(true);
-        const adjusted = adjustSpec({
-          fireRate: TURRET_BY_ID[turretId].stats.fireRate,
-          heatPerShot: TURRET_BY_ID[turretId].stats.heatPerShot,
-        });
-        sim.turret.spec = {
-          ...sim.turret.spec,
-          fireRate: adjusted.fireRate,
-          heatPerShot: adjusted.heatPerShot,
-        };
+        if (adjustSpec) {
+          const adjusted = adjustSpec({
+            fireRate: TURRET_BY_ID[turretId].stats.fireRate,
+            heatPerShot: TURRET_BY_ID[turretId].stats.heatPerShot,
+          });
+          sim.turret.spec = {
+            ...sim.turret.spec,
+            fireRate: adjusted.fireRate,
+            heatPerShot: adjusted.heatPerShot,
+          };
+        }
         const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 10), TURRET_X, [], 440);
         target.hp = 5_000_000;
         target.maxHp = 5_000_000;
         target.speed = 0;
         target.vy = 0;
         target.kbResist = 1;
-        const ctrl = futureBot.createControllerState();
+        const ctrl = botRuntime.createControllerState();
         let pendingAction: 'up' | 'down' | 'none' = 'none';
         let overheats = 0;
         for (let t = 0; t < 1200; t += 1) {
           target.y = 440;
           target.hp = 5_000_000;
-          const dec = futureBot.decideThrottleAction(
+          const dec = botRuntime.decideThrottleAction(
             'tactical',
             turretId,
             {
@@ -35304,34 +35323,28 @@ describe('Playtest Harness Regression Suite', () => {
         }
         return { overheats, shots: sim.turret.shotsFired };
       };
-      const future08Mawbore = runFutureZeroOhSim('mawbore', 'chassis-charge-capacitor', (s) => ({
-        fireRate: s.fireRate * 0.71,
-        heatPerShot: s.heatPerShot * 1.44,
+      const landed08Mawbore = runZeroOhSim(landedBot, 'mawbore', 'chassis-charge-capacitor');
+      expect(landed08Mawbore.overheats, 'landed #08 (0.72/1.42) mawbore must have 0 overheats').toBe(0);
+      expect(landed08Mawbore.shots, 'landed #08 (0.72/1.42) mawbore must actively fire').toBeGreaterThan(15);
+      const landed08Ashrain = runZeroOhSim(landedBot, 'ashrain', 'chassis-charge-capacitor');
+      expect(landed08Ashrain.overheats, 'landed #08 (0.72/1.42) ashrain must have 0 overheats').toBe(0);
+      expect(landed08Ashrain.shots, 'landed #08 (0.72/1.42) ashrain must actively fire').toBeGreaterThan(15);
+      const perturbed08Mawbore = runZeroOhSim(perturbedBot, 'mawbore', 'chassis-charge-capacitor', (s) => ({
+        fireRate: s.fireRate * 0.68,
+        heatPerShot: s.heatPerShot * 1.52,
       }));
-      expect(future08Mawbore.overheats, 'future #08 (0.71/1.44) mawbore must have 0 overheats').toBe(0);
-      expect(future08Mawbore.shots, 'future #08 (0.71/1.44) mawbore must actively fire').toBeGreaterThan(15);
-      const future08Ashrain = runFutureZeroOhSim('ashrain', 'chassis-charge-capacitor', (s) => ({
-        fireRate: s.fireRate * 0.71,
-        heatPerShot: s.heatPerShot * 1.44,
-      }));
-      expect(future08Ashrain.overheats, 'future #08 (0.71/1.44) ashrain must have 0 overheats').toBe(0);
-      expect(future08Ashrain.shots, 'future #08 (0.71/1.44) ashrain must actively fire').toBeGreaterThan(15);
-      const future37Cinderlob = runFutureZeroOhSim('cinderlob', 'ballistics-scorch-fuel-air', (s) => ({
-        fireRate: s.fireRate,
-        heatPerShot: s.heatPerShot * 1.05,
-      }));
-      expect(future37Cinderlob.overheats, 'future #37 (1.05) cinderlob must have 0 overheats').toBe(0);
-      expect(future37Cinderlob.shots, 'future #37 (1.05) cinderlob must actively fire').toBeGreaterThan(15);
-      const future30Ashlance = runFutureZeroOhSim('ashlance', 'ballistics-vacuum-slipstream', (s) => ({
-        fireRate: s.fireRate,
-        heatPerShot: s.heatPerShot * 1.08,
-      }));
-      expect(future30Ashlance.overheats, 'future #30 (1.08) ashlance must have 0 overheats').toBe(0);
-      expect(future30Ashlance.shots, 'future #30 (1.08) ashlance must actively fire').toBeGreaterThan(15);
+      expect(perturbed08Mawbore.overheats, 'synthetic perturbed #08 (0.68/1.52) mawbore must have 0 overheats').toBe(0);
+      expect(perturbed08Mawbore.shots, 'synthetic perturbed #08 (0.68/1.52) mawbore must actively fire').toBeGreaterThan(15);
+      const landed37Cinderlob = runZeroOhSim(landedBot, 'cinderlob', 'ballistics-scorch-fuel-air');
+      expect(landed37Cinderlob.overheats, 'landed #37 (1.05) cinderlob must have 0 overheats').toBe(0);
+      expect(landed37Cinderlob.shots, 'landed #37 (1.05) cinderlob must actively fire').toBeGreaterThan(15);
+      const landed30Ashlance = runZeroOhSim(landedBot, 'ashlance', 'ballistics-vacuum-slipstream');
+      expect(landed30Ashlance.overheats, 'landed #30 (1.08) ashlance must have 0 overheats').toBe(0);
+      expect(landed30Ashlance.shots, 'landed #30 (1.08) ashlance must actively fire').toBeGreaterThan(15);
 
-      // (4) #31 ballistics-casing-bypass with future heatPerShotMultiplier = 1.06 on shielded T10 Veilcaster:
+      // (4) #31 ballistics-casing-bypass with landed heatPerShotMultiplier = 1.06 on shielded T10 Veilcaster:
       // must keep 0 overheats AND bypassHitRatio >= 25% on ashlance, ridgebreaker, AND tidereel!
-      const runFutureBypassTrial = (
+      const runLandedBypassTrial = (
         turretId: 'ashlance' | 'ridgebreaker' | 'tidereel',
         mode: 'tactical' | 't1Locked',
       ): { overheats: number; totalHits: number; bypassHits: number; hpDamage: number } => {
@@ -35343,10 +35356,6 @@ describe('Playtest Harness Regression Suite', () => {
           upgradeCards: FULL_50_CARDS,
         });
         expect(applyUpgradeCard(sim, 'ballistics-casing-bypass', FULL_50_CARDS)).toBe(true);
-        sim.turret.spec = {
-          ...sim.turret.spec,
-          heatPerShot: TURRET_BY_ID[turretId].stats.heatPerShot * 1.06,
-        };
         for (let i = 0; i < 600 && !sim.ashers.some((a) => a.isBoss); i += 1) {
           stepSim(sim, { aimX: TURRET_X, aimY: 260, holdFire: false, throttleTier: 1 });
         }
@@ -35364,7 +35373,7 @@ describe('Playtest Harness Regression Suite', () => {
         boss.shield = 5_000_000;
         boss.pressureCooldownTicks = 9999;
 
-        const ctrl = futureBot.createControllerState();
+        const ctrl = landedBot.createControllerState();
         let pendingAction: 'up' | 'down' | 'none' = 'none';
         let overheats = 0;
         let totalHits = 0;
@@ -35393,7 +35402,7 @@ describe('Playtest Harness Regression Suite', () => {
               radius: boss.radius,
             }),
           ];
-          const dec = futureBot.decideThrottleAction(
+          const dec = landedBot.decideThrottleAction(
             'tactical',
             turretId,
             {
@@ -35442,37 +35451,38 @@ describe('Playtest Harness Regression Suite', () => {
       };
 
       for (const tid of ['ashlance', 'ridgebreaker', 'tidereel'] as const) {
-        const tac = runFutureBypassTrial(tid, 'tactical');
-        const locked = runFutureBypassTrial(tid, 't1Locked');
-        expect(tac.overheats, `future #31 (1.06x) ${tid} must have 0 overheats`).toBe(0);
-        expect(tac.totalHits, `future #31 (1.06x) ${tid} must register hits`).toBeGreaterThan(20);
+        const tac = runLandedBypassTrial(tid, 'tactical');
+        const locked = runLandedBypassTrial(tid, 't1Locked');
+        expect(tac.overheats, `landed #31 (1.06x) ${tid} must have 0 overheats`).toBe(0);
+        expect(tac.totalHits, `landed #31 (1.06x) ${tid} must register hits`).toBeGreaterThan(20);
         const bypassRatio = tac.bypassHits / tac.totalHits;
         expect(
           bypassRatio,
-          `future #31 (1.06x) ${tid} bypassHitRatio=${(bypassRatio * 100).toFixed(1)}% (${tac.bypassHits}/${tac.totalHits}) must stay >= 25%`,
+          `landed #31 (1.06x) ${tid} bypassHitRatio=${(bypassRatio * 100).toFixed(1)}% (${tac.bypassHits}/${tac.totalHits}) must stay >= 25%`,
         ).toBeGreaterThanOrEqual(0.25);
         expect(
           tac.hpDamage,
-          `future #31 (1.06x) ${tid} direct HP bypass (${tac.hpDamage.toFixed(0)}) must beat T1-locked (${locked.hpDamage.toFixed(0)})`,
+          `landed #31 (1.06x) ${tid} direct HP bypass (${tac.hpDamage.toFixed(0)}) must beat T1-locked (${locked.hpDamage.toFixed(0)})`,
         ).toBeGreaterThan(locked.hpDamage + 100);
       }
     });
 
-    it('[Blank-VM Zero-Closure] createContext({}) executes createBotPolicyRuntime with fallback defaults, live SSOT turret/card injection, and #31 1.06x override cleanly', () => {
+    it('[Blank-VM Zero-Closure] createContext({}) executes createBotPolicyRuntime with Commit 6G/Q10Q fallback defaults, live SSOT turret/card injection, and synthetic #31 override cleanly', () => {
       const liveConsts = readLiveBotCardConstants();
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
       ) as typeof createBotPolicyRuntime;
       const vmDefault = vmFactory();
       const vmLive = vmFactory(liveConsts);
-      const vmFuture = vmFactory({
+      const vmOverride = vmFactory({
         ...liveConsts,
-        casingBypassHeatMult: 1.06,
+        casingBypassHeatMult: 1.12,
         turretBaseHeatPerShot: { ...liveConsts.turretBaseHeatPerShot, ashlance: 13.5 },
       });
 
       expect(Object.keys(vmDefault.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
-      expect(vmDefault.CARD_CONSTANTS.casingBypassHeatMult).toBeCloseTo(1, 6);
+      expect(vmDefault.CARD_CONSTANTS.casingBypassHeatMult).toBeCloseTo(1.06, 6);
+      expect(vmDefault.CARD_CONSTANTS).toEqual(liveConsts);
       expect(vmLive.CARD_CONSTANTS).toEqual(liveConsts);
       for (const tid of ALL_SIX_TURRETS) {
         expect(vmDefault.BASE_HEAT_PER_SHOT[tid]).toBeGreaterThan(0);
@@ -35483,8 +35493,8 @@ describe('Playtest Harness Regression Suite', () => {
         expect(vmLive.BASE_COOL_RATE[tid]).toBeCloseTo(TURRET_BY_ID[tid].stats.coolPerSec, 6);
       }
       expect(
-        vmFuture.computeEffectiveHeatPerShot('ashlance', ['ballistics-casing-bypass'], 124, 124, 0, 0.5),
-      ).toBeCloseTo(13.5 * 1.06, 6);
+        vmOverride.computeEffectiveHeatPerShot('ashlance', ['ballistics-casing-bypass'], 124, 124, 0, 0.5),
+      ).toBeCloseTo(13.5 * 1.12, 6);
 
       const harnessScript = buildBrowserHarnessScript({
         mode: 'normal',
@@ -35497,6 +35507,10 @@ describe('Playtest Harness Regression Suite', () => {
         metaSeed: buildPlaytestMetaStoragePayload('ashlance'),
       });
       expect(harnessScript).toContain(`"casingBypassHeatMult":${liveConsts.casingBypassHeatMult}`);
+      expect(harnessScript).toContain(`"chargeCapacitorPierceBonus":${liveConsts.chargeCapacitorPierceBonus}`);
+      expect(harnessScript).toContain(`"chokeBorePierceBonus":${liveConsts.chokeBorePierceBonus}`);
+      expect(harnessScript).toContain(`"terminalInitialPierceDelta":${liveConsts.terminalInitialPierceDelta}`);
+      expect(harnessScript).toContain(`"terminalMaxStartingPierceLeft":${liveConsts.terminalMaxStartingPierceLeft}`);
       expect(harnessScript).toContain('"turretBaseHeatPerShot":');
       expect(harnessScript).toContain('"turretBaseFireRate":');
       expect(harnessScript).toContain('"turretBaseCoolRate":');
@@ -38016,6 +38030,466 @@ describe('Playtest Harness Regression Suite', () => {
       expect(kilnP2Dec.safeCeiling, '#27 +6/s wind must reserve Boss P2 pre-flare deficit + ambient margin').toBeLessThan(
         baseP2Dec.safeCeiling,
       );
+    });
+  });
+
+  describe('57. R80-1 / R79-1 / R80-4 Dynamic Pierce SSOT (#08/#32/#33), Commit 6G/Q10Q Blank-VM Parity & Sim Projectile Parity', () => {
+    const makeRayTarget = (
+      id: number,
+      angleFromUpDeg: number,
+      dist: number,
+      kind: TelemetryAsherSnapshot['kind'],
+      hp = 400,
+    ): TelemetryAsherSnapshot => {
+      const rad = ((-90 + angleFromUpDeg) * Math.PI) / 180;
+      return makeAsher({
+        id,
+        kind,
+        name: kind,
+        simX: TURRET_X + Math.cos(rad) * dist,
+        simY: TURRET_Y + Math.sin(rad) * dist,
+        hp,
+        maxHp: hp,
+        radius: 12,
+      });
+    };
+
+    it('[R80-1] syncs #08/#32/#33 pierce SSOT fields and Commit 6G / Q10Q blank-VM fallback defaults 1:1 with live readLiveBotCardConstants()', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const defaultBot = createBotPolicyRuntime();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+
+      const capEff = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
+        (e) => e.kind === 'charge_release_cadence',
+      );
+      const chokeEff = BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']?.ruleHook.effects.find(
+        (e) => e.kind === 'choke_bore_sabot',
+      );
+      const termEff = BATCH3A_CARD_BY_ID['ballistics-terminal-execution']?.ruleHook.effects.find(
+        (e) => e.kind === 'terminal_pierce_execution',
+      );
+      expect(capEff?.kind).toBe('charge_release_cadence');
+      expect(chokeEff?.kind).toBe('choke_bore_sabot');
+      expect(termEff?.kind).toBe('terminal_pierce_execution');
+
+      if (capEff?.kind === 'charge_release_cadence') {
+        expect(liveConsts.chargeCapacitorFireRateMult).toBeCloseTo(capEff.fireRateMultiplier, 6);
+        expect(liveConsts.chargeCapacitorHeatMult).toBeCloseTo(capEff.heatPerShotMultiplier, 6);
+        expect(liveConsts.chargeCapacitorPierceBonus).toBe(capEff.pierceBonus);
+        expect(liveConsts.chargeCapacitorPierceBonus).toBe(1);
+      }
+      if (chokeEff?.kind === 'choke_bore_sabot') {
+        expect(liveConsts.chokeBorePierceBonus).toBe(chokeEff.pierceBonus);
+        expect(liveConsts.chokeBorePierceBonus).toBe(2);
+      }
+      if (termEff?.kind === 'terminal_pierce_execution') {
+        expect(liveConsts.terminalInitialPierceDelta).toBe(termEff.initialPierceDelta);
+        expect(liveConsts.terminalMaxStartingPierceLeft).toBe(termEff.maxStartingPierceLeft);
+        expect(liveConsts.terminalInitialPierceDelta).toBe(-1);
+        expect(liveConsts.terminalMaxStartingPierceLeft).toBe(2);
+      }
+
+      // Exact 1:1 parity between blank-VM fallback defaults and live readLiveBotCardConstants() on main@#501
+      expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
+      expect(defaultBot.CARD_CONSTANTS).toEqual(liveConsts);
+
+      // Zero-closure new Function + vm.Script parity
+      const fnFactory = new Function(`return (${createBotPolicyRuntime.toString()})`)() as typeof createBotPolicyRuntime;
+      const fnDefaultBot = fnFactory();
+      expect(fnDefaultBot.CARD_CONSTANTS).toEqual(liveConsts);
+
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefaultBot = vmFactory();
+      expect(vmDefaultBot.CARD_CONSTANTS).toEqual(liveConsts);
+    });
+
+    it('[R80-1 / R79-1] computePiercingRayCap and decideAim honor #08 pierceBonus=1 (cap 3), #32 pierceBonus=2 (cap 4), and #33 maxStartingPierceLeft=2 (cap 3, + #22 Redline cap 4)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+
+      // Exact ray cap table
+      expect(bot.computePiercingRayCap('ashrain', [], false)).toBe(2);
+      expect(bot.computePiercingRayCap('ashrain', ['chassis-charge-capacitor'], false)).toBe(3);
+      expect(bot.computePiercingRayCap('ashrain', ['chassis-choke-bore-sabot'], false)).toBe(4);
+      expect(bot.computePiercingRayCap('mawbore', ['chassis-charge-capacitor'], false)).toBe(3);
+      expect(bot.computePiercingRayCap('mawbore', ['chassis-choke-bore-sabot'], false)).toBe(4);
+      expect(bot.computePiercingRayCap('ridgebreaker', ['ballistics-terminal-execution'], false)).toBe(3);
+      expect(bot.computePiercingRayCap('ashlance', ['ballistics-terminal-execution'], false)).toBe(3);
+      expect(
+        bot.computePiercingRayCap('ashlance', ['ballistics-terminal-execution', 'chassis-redline-governor'], false),
+      ).toBe(3);
+      expect(
+        bot.computePiercingRayCap('ashlance', ['ballistics-terminal-execution', 'chassis-redline-governor'], true),
+      ).toBe(4);
+      expect(bot.computePiercingRayCap('tidereel', ['ballistics-terminal-execution'], false)).toBe(3);
+      expect(
+        bot.computePiercingRayCap('tidereel', ['ballistics-terminal-execution', 'chassis-redline-governor'], true),
+      ).toBe(4);
+      expect(
+        bot.computePiercingRayCap('ashrain', ['chassis-choke-bore-sabot', 'ballistics-terminal-execution'], false),
+      ).toBe(3);
+      expect(bot.computePiercingRayCap('cinderlob', [], false)).toBe(1);
+      expect(bot.computePiercingRayCap('cinderlob', ['chassis-charge-capacitor'], false)).toBe(1);
+      expect(bot.computePiercingRayCap('cinderlob', ['chassis-choke-bore-sabot'], false)).toBe(1);
+      expect(bot.computePiercingRayCap('cinderlob', ['chassis-redline-governor'], true)).toBe(1);
+
+      // Behavioral proof (a): ashrain+#08 (cap=3) picks right 3-target carapace cluster over left 4-target spitter ray;
+      // ashrain+#32 (cap=4) reaches the 4th spitter on the left ray!
+      const ray4vs3Ashrain: TelemetryAsherSnapshot[] = [
+        makeRayTarget(8001, -22, 260, 'ash-dragger', 400),
+        makeRayTarget(8002, -22, 340, 'ash-dragger', 400),
+        makeRayTarget(8003, -22, 420, 'ash-dragger', 400),
+        makeRayTarget(8004, -22, 500, 'ember-spitter', 180),
+        makeRayTarget(8011, 22, 260, 'ash-dragger', 400),
+        makeRayTarget(8012, 22, 340, 'ash-dragger', 400),
+        makeRayTarget(8013, 22, 420, 'slag-carapace', 400),
+      ];
+      const ashrain08Aim = bot.decideAim('tactical', 'ashrain', ray4vs3Ashrain, ['chassis-charge-capacitor'], false);
+      expect(
+        ashrain08Aim.aimX,
+        '[R80-1] ashrain+#08 (Commit 6G pierceBonus=1 -> cap=3) must pick right 3-target carapace ray over fake 4th-target bonus',
+      ).toBeGreaterThan(TURRET_X);
+      const ashrain32Aim = bot.decideAim('tactical', 'ashrain', ray4vs3Ashrain, ['chassis-choke-bore-sabot'], false);
+      expect(
+        ashrain32Aim.aimX,
+        '[R80-1] ashrain+#32 (pierceBonus=2 -> cap=4) must reach 4th ember-spitter on left ray',
+      ).toBeLessThan(TURRET_X);
+
+      // Behavioral proof (b): ridgebreaker+#33 & ashlance+#33 (cap=3, NOT 5!) pick right 3-target terminal carapace ray
+      // over left 5-target ray whose 5th ember-spitter is unreachable at cap=3
+      const ray5vs3Terminal: TelemetryAsherSnapshot[] = [
+        makeRayTarget(8021, -22, 240, 'ash-dragger', 400),
+        makeRayTarget(8022, -22, 300, 'ash-dragger', 400),
+        makeRayTarget(8023, -22, 360, 'ash-dragger', 400),
+        makeRayTarget(8024, -22, 420, 'ash-dragger', 400),
+        makeRayTarget(8025, -22, 480, 'ember-spitter', 120),
+        makeRayTarget(8031, 22, 240, 'ash-dragger', 400),
+        makeRayTarget(8032, 22, 300, 'ash-dragger', 400),
+        makeRayTarget(8033, 22, 360, 'slag-carapace', 400),
+      ];
+      for (const tid of ['ridgebreaker', 'ashlance'] as const) {
+        const aim33 = bot.decideAim('tactical', tid, ray5vs3Terminal, ['ballistics-terminal-execution'], false);
+        expect(
+          aim33.aimX,
+          `[R79-1] ${tid}+#33 (maxStartingPierceLeft=2 -> cap=3) must pick right 3-target ray, NOT fake 5th-hit left ray`,
+        ).toBeGreaterThan(TURRET_X);
+      }
+
+      // Behavioral proof (c): ashlance+#33+#22 cold (cap=3) picks right 3-target ray; Redline (cap=4) reaches 4th spitter on left ray
+      const ray4vs3LanceRedline: TelemetryAsherSnapshot[] = [
+        makeRayTarget(8041, -22, 240, 'ash-dragger', 400),
+        makeRayTarget(8042, -22, 310, 'ash-dragger', 400),
+        makeRayTarget(8043, -22, 380, 'ash-dragger', 400),
+        makeRayTarget(8044, -22, 450, 'ember-spitter', 120),
+        makeRayTarget(8051, 22, 240, 'ash-dragger', 400),
+        makeRayTarget(8052, 22, 310, 'ash-dragger', 400),
+        makeRayTarget(8053, 22, 380, 'slag-carapace', 400),
+      ];
+      const lance3322Cold = bot.decideAim(
+        'tactical',
+        'ashlance',
+        ray4vs3LanceRedline,
+        ['ballistics-terminal-execution', 'chassis-redline-governor'],
+        false,
+      );
+      const lance3322Red = bot.decideAim(
+        'tactical',
+        'ashlance',
+        ray4vs3LanceRedline,
+        ['ballistics-terminal-execution', 'chassis-redline-governor'],
+        true,
+      );
+      expect(
+        lance3322Cold.aimX,
+        '[R79-1] ashlance+#33+#22 outside Redline (cap=3) must pick right 3-target carapace ray',
+      ).toBeGreaterThan(TURRET_X);
+      expect(
+        lance3322Red.aimX,
+        '[R79-1] ashlance+#33+#22 in Redline (cap=4) must reach 4th terminal ember-spitter on left ray',
+      ).toBeLessThan(TURRET_X);
+    });
+
+    it('[R80-1 / R79-1 Sim Parity] actual createSimState + stepSim spawned projectile pierceLeft + 1 matches computePiercingRayCap 1:1 across #08/#32/#33/#22/#01 and cinderlob mortar', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+      const unlockedCatalog = ALL_UPGRADE_CARDS.map((card) => ({
+        ...card,
+        draftPolicy: { ...card.draftPolicy, excludedTurrets: [] as readonly TurretId[] },
+      }));
+
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly turretId: TurretId;
+        readonly cardIds: readonly string[];
+        readonly inRedline: boolean;
+        readonly useUnlockedCatalog?: boolean;
+        readonly expectedHits: number;
+      }> = [
+        { label: 'ashrain+#08', turretId: 'ashrain', cardIds: ['chassis-charge-capacitor'], inRedline: false, expectedHits: 3 },
+        { label: 'ashrain+#32', turretId: 'ashrain', cardIds: ['chassis-choke-bore-sabot'], inRedline: false, expectedHits: 4 },
+        { label: 'mawbore+#08', turretId: 'mawbore', cardIds: ['chassis-charge-capacitor'], inRedline: false, expectedHits: 3 },
+        { label: 'mawbore+#32', turretId: 'mawbore', cardIds: ['chassis-choke-bore-sabot'], inRedline: false, expectedHits: 4 },
+        { label: 'ridgebreaker+#33', turretId: 'ridgebreaker', cardIds: ['ballistics-terminal-execution'], inRedline: false, expectedHits: 3 },
+        {
+          label: 'ridgebreaker+#01+#33',
+          turretId: 'ridgebreaker',
+          cardIds: ['ballistics-trifurcate-prism', 'ballistics-terminal-execution'],
+          inRedline: false,
+          expectedHits: 3,
+        },
+        { label: 'ashlance+#33', turretId: 'ashlance', cardIds: ['ballistics-terminal-execution'], inRedline: false, expectedHits: 3 },
+        {
+          label: 'ashlance+#33+#22 (Redline)',
+          turretId: 'ashlance',
+          cardIds: ['ballistics-terminal-execution', 'chassis-redline-governor'],
+          inRedline: true,
+          expectedHits: 4,
+        },
+        {
+          label: 'ashrain+#32+#33',
+          turretId: 'ashrain',
+          cardIds: ['chassis-choke-bore-sabot', 'ballistics-terminal-execution'],
+          inRedline: false,
+          useUnlockedCatalog: true,
+          expectedHits: 3,
+        },
+        { label: 'tidereel+#33', turretId: 'tidereel', cardIds: ['ballistics-terminal-execution'], inRedline: false, expectedHits: 3 },
+        {
+          label: 'tidereel+#33+#22 (Redline)',
+          turretId: 'tidereel',
+          cardIds: ['ballistics-terminal-execution', 'chassis-redline-governor'],
+          inRedline: true,
+          expectedHits: 4,
+        },
+        { label: 'cinderlob vanilla', turretId: 'cinderlob', cardIds: [], inRedline: false, expectedHits: 1 },
+        {
+          label: 'cinderlob+#08',
+          turretId: 'cinderlob',
+          cardIds: ['chassis-charge-capacitor'],
+          inRedline: false,
+          useUnlockedCatalog: true,
+          expectedHits: 1,
+        },
+        {
+          label: 'cinderlob+#22 (Redline)',
+          turretId: 'cinderlob',
+          cardIds: ['chassis-redline-governor'],
+          inRedline: true,
+          useUnlockedCatalog: true,
+          expectedHits: 1,
+        },
+      ];
+
+      for (const tc of cases) {
+        const catalog = tc.useUnlockedCatalog ? unlockedCatalog : ALL_UPGRADE_CARDS;
+        const sim = createSimState(20261213, {
+          ...turretDefToCreateSimOptions(TURRET_BY_ID[tc.turretId]),
+          startTide: 10,
+          enableUpgrades: false,
+          upgradeCards: catalog,
+        });
+        for (const cid of tc.cardIds) {
+          expect(applyUpgradeCard(sim, cid, catalog), `${tc.label}: apply ${cid}`).toBe(true);
+        }
+        sim.turret.heat = tc.inRedline ? 78 : 0;
+        sim.turret.inRedlineZone = tc.inRedline;
+        sim.turret.fireCooldown = 0;
+        stepSim(sim, { aimX: TURRET_X, aimY: 220, holdFire: true, throttleTier: 1 });
+        const proj = sim.projectiles[0];
+        expect(proj, `${tc.label}: must spawn a projectile`).toBeDefined();
+        const actualSimHits = (proj?.pierceLeft ?? -1) + 1;
+        const botCap = bot.computePiercingRayCap(tc.turretId, tc.cardIds, tc.inRedline);
+        expect(actualSimHits, `${tc.label}: real sim pierceLeft+1`).toBe(tc.expectedHits);
+        expect(botCap, `${tc.label}: bot computePiercingRayCap must match real sim pierceLeft+1`).toBe(actualSimHits);
+      }
+    });
+
+    it('[R80-1 / R79-1 Dynamic SSOT & Sanitization] synthetic pierce overrides flip aim ray cap dynamically and NaN/Infinity/-1 inputs sanitize cleanly in Node and new Function blank VM', () => {
+      const liveConsts = readLiveBotCardConstants();
+
+      // (a) Synthetic chargeCapacitorPierceBonus: 2 flips ashrain+#08 ray cap 3 -> 4 and decideAim target
+      const boostedCapBot = createBotPolicyRuntime({
+        ...liveConsts,
+        chargeCapacitorPierceBonus: 2,
+      });
+      expect(boostedCapBot.CARD_CONSTANTS.chargeCapacitorPierceBonus).toBe(2);
+      expect(boostedCapBot.computePiercingRayCap('ashrain', ['chassis-charge-capacitor'], false)).toBe(4);
+      const ray4vs3Override: TelemetryAsherSnapshot[] = [
+        makeRayTarget(8101, -22, 260, 'ash-dragger', 400),
+        makeRayTarget(8102, -22, 340, 'ash-dragger', 400),
+        makeRayTarget(8103, -22, 420, 'ash-dragger', 400),
+        makeRayTarget(8104, -22, 500, 'ember-spitter', 180),
+        makeRayTarget(8111, 22, 260, 'ash-dragger', 400),
+        makeRayTarget(8112, 22, 340, 'ash-dragger', 400),
+        makeRayTarget(8113, 22, 420, 'slag-carapace', 400),
+      ];
+      expect(
+        boostedCapBot.decideAim('tactical', 'ashrain', ray4vs3Override, ['chassis-charge-capacitor'], false).aimX,
+        'synthetic chargeCapacitorPierceBonus=2 must flip ashrain+#08 aim to 4th-target left ray',
+      ).toBeLessThan(TURRET_X);
+
+      // (b) Synthetic terminalMaxStartingPierceLeft: 1 flips ridgebreaker+#33 ray cap 3 -> 2 and decideAim target
+      const tightenedTermBot = createBotPolicyRuntime({
+        ...liveConsts,
+        terminalMaxStartingPierceLeft: 1,
+      });
+      expect(tightenedTermBot.CARD_CONSTANTS.terminalMaxStartingPierceLeft).toBe(1);
+      expect(tightenedTermBot.computePiercingRayCap('ridgebreaker', ['ballistics-terminal-execution'], false)).toBe(2);
+      const ray3vs2Override: TelemetryAsherSnapshot[] = [
+        makeRayTarget(8121, -22, 240, 'ash-dragger', 400),
+        makeRayTarget(8122, -22, 310, 'ash-dragger', 400),
+        makeRayTarget(8123, -22, 380, 'ember-spitter', 120),
+        makeRayTarget(8131, 22, 240, 'ash-dragger', 400),
+        makeRayTarget(8132, 22, 310, 'slag-carapace', 400),
+      ];
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      expect(
+        liveBot.decideAim('tactical', 'ridgebreaker', ray3vs2Override, ['ballistics-terminal-execution'], false).aimX,
+        'live terminalMaxStartingPierceLeft=2 (cap=3) must pick left 3-target spitter ray',
+      ).toBeLessThan(TURRET_X);
+      expect(
+        tightenedTermBot.decideAim('tactical', 'ridgebreaker', ray3vs2Override, ['ballistics-terminal-execution'], false).aimX,
+        'synthetic terminalMaxStartingPierceLeft=1 (cap=2) must drop 3rd spitter and pick right 2-target carapace ray',
+      ).toBeGreaterThan(TURRET_X);
+
+      // (c) Synthetic terminalInitialPierceDelta: -2 trims tidereel+#33 (specPierce=3 -> cappedBase=min(1,2)=1 -> cap=2)
+      const delta2Bot = createBotPolicyRuntime({
+        ...liveConsts,
+        terminalInitialPierceDelta: -2,
+      });
+      expect(delta2Bot.computePiercingRayCap('tidereel', ['ballistics-terminal-execution'], false)).toBe(2);
+
+      // (d) Defensive sanitization: NaN, +/-Infinity, -1 (non-negative), 0, fractional truncation, out-of-range clamp
+      for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+        const sanitized = createBotPolicyRuntime({
+          chargeCapacitorPierceBonus: badVal,
+          chokeBorePierceBonus: badVal,
+          terminalInitialPierceDelta: badVal,
+          terminalMaxStartingPierceLeft: badVal,
+        });
+        expect(sanitized.CARD_CONSTANTS.chargeCapacitorPierceBonus, `cap(${badVal})`).toBe(1);
+        expect(sanitized.CARD_CONSTANTS.chokeBorePierceBonus, `choke(${badVal})`).toBe(2);
+        expect(sanitized.CARD_CONSTANTS.terminalInitialPierceDelta, `termDelta(${badVal})`).toBe(-1);
+        expect(sanitized.CARD_CONSTANTS.terminalMaxStartingPierceLeft, `termMax(${badVal})`).toBe(2);
+      }
+      const negSanitized = createBotPolicyRuntime({
+        chargeCapacitorPierceBonus: -1,
+        chokeBorePierceBonus: -1,
+        terminalInitialPierceDelta: -1,
+        terminalMaxStartingPierceLeft: -1,
+      });
+      expect(negSanitized.CARD_CONSTANTS.chargeCapacitorPierceBonus).toBe(1);
+      expect(negSanitized.CARD_CONSTANTS.chokeBorePierceBonus).toBe(2);
+      expect(negSanitized.CARD_CONSTANTS.terminalInitialPierceDelta).toBe(-1);
+      expect(negSanitized.CARD_CONSTANTS.terminalMaxStartingPierceLeft).toBe(2);
+
+      const zeroSanitized = createBotPolicyRuntime({
+        chargeCapacitorPierceBonus: -0,
+        chokeBorePierceBonus: -0,
+        terminalInitialPierceDelta: -0.5,
+        terminalMaxStartingPierceLeft: -0,
+      });
+      expect(Object.is(zeroSanitized.CARD_CONSTANTS.chargeCapacitorPierceBonus, 0)).toBe(true);
+      expect(Object.is(zeroSanitized.CARD_CONSTANTS.chokeBorePierceBonus, 0)).toBe(true);
+      expect(Object.is(zeroSanitized.CARD_CONSTANTS.terminalInitialPierceDelta, 0)).toBe(true);
+      expect(Object.is(zeroSanitized.CARD_CONSTANTS.terminalMaxStartingPierceLeft, 0)).toBe(true);
+
+      const posDeltaSanitized = createBotPolicyRuntime({
+        ...liveConsts,
+        terminalInitialPierceDelta: 1,
+      });
+      expect(posDeltaSanitized.CARD_CONSTANTS.terminalInitialPierceDelta).toBe(-1);
+      expect(
+        posDeltaSanitized.computePiercingRayCap('ashrain', ['ballistics-terminal-execution'], false),
+        'positive terminalInitialPierceDelta must fall back to -1 and never inflate ashrain+#33 pierce cap',
+      ).toBe(1);
+
+      const clampedSanitized = createBotPolicyRuntime({
+        chargeCapacitorPierceBonus: 99,
+        chokeBorePierceBonus: 2.9,
+        terminalInitialPierceDelta: -99,
+        terminalMaxStartingPierceLeft: 99,
+      });
+      expect(clampedSanitized.CARD_CONSTANTS.chargeCapacitorPierceBonus).toBe(10);
+      expect(clampedSanitized.CARD_CONSTANTS.chokeBorePierceBonus).toBe(2);
+      expect(clampedSanitized.CARD_CONSTANTS.terminalInitialPierceDelta).toBe(-5);
+      expect(clampedSanitized.CARD_CONSTANTS.terminalMaxStartingPierceLeft).toBe(10);
+
+      // (e) new Function zero-closure parity (positive terminalInitialPierceDelta rejected to -1)
+      const fnFactory = new Function(`return (${createBotPolicyRuntime.toString()})`)() as typeof createBotPolicyRuntime;
+      const fnBot = fnFactory({
+        chargeCapacitorPierceBonus: Number.NaN,
+        chokeBorePierceBonus: -1,
+        terminalInitialPierceDelta: 99,
+        terminalMaxStartingPierceLeft: 1,
+      });
+      expect(fnBot.CARD_CONSTANTS.chargeCapacitorPierceBonus).toBe(1);
+      expect(fnBot.CARD_CONSTANTS.chokeBorePierceBonus).toBe(2);
+      expect(fnBot.CARD_CONSTANTS.terminalInitialPierceDelta).toBe(-1);
+      expect(fnBot.CARD_CONSTANTS.terminalMaxStartingPierceLeft).toBe(1);
+      expect(fnBot.computePiercingRayCap('ridgebreaker', ['ballistics-terminal-execution'], false)).toBe(2);
+      expect(fnBot.computePiercingRayCap('ashrain', ['ballistics-terminal-execution'], false)).toBe(1);
+    });
+
+    it('[R80-1 R2] readLiveBotCardConstants() distinguishes present #31/#33 optional field omission from card absence and caps #33 initialPierceDelta <= 0', () => {
+      const bpCard = EXPANSION_CARD_BY_ID['ballistics-casing-bypass'];
+      const termCard = BATCH3A_CARD_BY_ID['ballistics-terminal-execution'];
+      expect(bpCard).toBeDefined();
+      expect(termCard).toBeDefined();
+      const bpEff = bpCard?.ruleHook.effects.find((e) => e.kind === 'casing_bypass_core');
+      const termEff = termCard?.ruleHook.effects.find((e) => e.kind === 'terminal_pierce_execution');
+      expect(bpEff?.kind).toBe('casing_bypass_core');
+      expect(termEff?.kind).toBe('terminal_pierce_execution');
+      if (!bpCard || !termCard || bpEff?.kind !== 'casing_bypass_core' || termEff?.kind !== 'terminal_pierce_execution') {
+        return;
+      }
+
+      const origBpHeat = Reflect.get(bpEff, 'heatPerShotMultiplier');
+      const origTermMax = Reflect.get(termEff, 'maxStartingPierceLeft');
+      const origTermDelta = Reflect.get(termEff, 'initialPierceDelta');
+
+      try {
+        // (a) Present #31 with optional heatPerShotMultiplier omitted -> 1 (sim no-op), NOT 1.06
+        Reflect.deleteProperty(bpEff, 'heatPerShotMultiplier');
+        expect(readLiveBotCardConstants().casingBypassHeatMult).toBe(1);
+
+        // (b) Present #33 with optional maxStartingPierceLeft omitted -> 10 (uncapped ceiling), NOT 2
+        Reflect.deleteProperty(termEff, 'maxStartingPierceLeft');
+        expect(readLiveBotCardConstants().terminalMaxStartingPierceLeft).toBe(10);
+
+        // (c) Present #33 with positive initialPierceDelta -> rejected to -1 (strictly <= 0)
+        Reflect.set(termEff, 'initialPierceDelta', 2);
+        expect(readLiveBotCardConstants().terminalInitialPierceDelta).toBe(-1);
+
+        // (d) Absent #31 and absent #33 -> fallback defaults (1.06, -1, 2)
+        Reflect.set(EXPANSION_CARD_BY_ID, 'ballistics-casing-bypass', undefined);
+        Reflect.set(BATCH3A_CARD_BY_ID, 'ballistics-terminal-execution', undefined);
+        const absentConsts = readLiveBotCardConstants();
+        expect(absentConsts.casingBypassHeatMult).toBe(1.06);
+        expect(absentConsts.terminalInitialPierceDelta).toBe(-1);
+        expect(absentConsts.terminalMaxStartingPierceLeft).toBe(2);
+      } finally {
+        Reflect.set(EXPANSION_CARD_BY_ID, 'ballistics-casing-bypass', bpCard);
+        Reflect.set(BATCH3A_CARD_BY_ID, 'ballistics-terminal-execution', termCard);
+        if (origBpHeat === undefined) {
+          Reflect.deleteProperty(bpEff, 'heatPerShotMultiplier');
+        } else {
+          Reflect.set(bpEff, 'heatPerShotMultiplier', origBpHeat);
+        }
+        if (origTermMax === undefined) {
+          Reflect.deleteProperty(termEff, 'maxStartingPierceLeft');
+        } else {
+          Reflect.set(termEff, 'maxStartingPierceLeft', origTermMax);
+        }
+        Reflect.set(termEff, 'initialPierceDelta', origTermDelta);
+      }
+
+      // Sanity: restored live values remain intact
+      const restored = readLiveBotCardConstants();
+      expect(restored.casingBypassHeatMult).toBeCloseTo(1.06, 6);
+      expect(restored.terminalInitialPierceDelta).toBe(-1);
+      expect(restored.terminalMaxStartingPierceLeft).toBe(2);
     });
   });
 });

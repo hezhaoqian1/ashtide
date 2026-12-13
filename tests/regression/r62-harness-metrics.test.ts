@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { StorageLike } from '../../src/meta/types.ts';
+import { createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
 import {
   buildBrowserHarnessScript,
+  readLiveBotCardConstants,
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cdp.ts';
@@ -7325,23 +7327,59 @@ describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guar
   });
 
   it('guards heavy single-shot overheat jumps below 68% (#08 charge-capacitor & Tier 3) and includes #22 chassis-redline-governor in empty-road hold without self-overheat', () => {
-    // 1. cinderlob + #08 charge-capacitor (#495 Commit 6G heatPerShot=22.5 * 1.42 = 31.95%):
-    //    at heat=65 (< 0.68 and < safeCeiling=0.6655 so decideThrottleAction holdFire=false),
-    //    0.65 + 0.3195 = 0.9695 >= 0.96 -> nextShotThreat MUST hold RMB!
+    // 1. [R77-1 / R80-4] Dynamically derive cinderlob + #08 charge-capacitor test heat from live SSOT
+    //    so it lands cleanly below 68% and below safeCeiling (decideThrottleAction holdFire=false)
+    //    while heat + nextShotHeat >= 96% -> nextShotThreat MUST hold RMB!
+    const liveConsts = readLiveBotCardConstants();
+    const liveBot = createBotPolicyRuntime(liveConsts);
+    const cinderBaseHeat = liveConsts.turretBaseHeatPerShot.cinderlob ?? 22.5;
+    const capShotPct = cinderBaseHeat * liveConsts.chargeCapacitorHeatMult;
+    const safeCeilPct =
+      liveBot.computeSafeCeiling('cinderlob', 1, 100, ['chassis-charge-capacitor'], 100, 100, false) * 100;
+    const lowerPct = 96 - capShotPct;
+    const upperPct = Math.min(68, safeCeilPct);
+    expect(upperPct, '[R80-4] cinderlob + #08 nextShotThreat window (96 - shotPct, min(68, safeCeil)) must be non-empty').toBeGreaterThan(
+      lowerPct + 0.1,
+    );
+    const chargeCapHeat = Math.round(((lowerPct + upperPct) / 2) * 10) / 10;
+    expect(chargeCapHeat, '[R80-4] derived #08 heat must stay strictly below 68%').toBeLessThan(68);
+    expect(chargeCapHeat + capShotPct, '[R80-4] derived #08 heat + next shot must reach >= 96%').toBeGreaterThanOrEqual(96);
+    const chargeCapSnap = makeTelemetrySnapshot({
+      tick: 30,
+      ashers: [],
+      appliedUpgrades: ['chassis-charge-capacitor'],
+      turret: makeCombatTurret('cinderlob', { heat: chargeCapHeat, throttleTier: 1 }),
+    });
+    const chargeCapThrottleDec = liveBot.decideThrottleAction(
+      'tactical',
+      'cinderlob',
+      {
+        tick: chargeCapSnap.tick,
+        tide: chargeCapSnap.tide,
+        hitstopMs: chargeCapSnap.hitstopMs,
+        hp: chargeCapSnap.hp,
+        maxHp: chargeCapSnap.maxHp,
+        hasEngageable: false,
+        ashers: chargeCapSnap.ashers,
+        turret: chargeCapSnap.turret,
+      },
+      liveBot.createControllerState(),
+      chargeCapSnap.appliedUpgrades ?? [],
+    );
+    expect(chargeCapHeat / 100, '[R80-4] derived #08 heatRatio must stay strictly below safeCeiling').toBeLessThan(
+      chargeCapThrottleDec.safeCeiling,
+    );
+    expect(
+      chargeCapThrottleDec.holdFire,
+      '[R77-1 / R80-4] decideThrottleAction must leave holdFire=false on the exact snapshot so RMB hold proves nextShotThreat',
+    ).toBe(false);
     const chargeCapRun = runMultiFrameDesktopCombat({
       turretId: 'cinderlob',
-      frames: [
-        makeTelemetrySnapshot({
-          tick: 30,
-          ashers: [],
-          appliedUpgrades: ['chassis-charge-capacitor'],
-          turret: makeCombatTurret('cinderlob', { heat: 65, throttleTier: 1 }),
-        }),
-      ],
+      frames: [chargeCapSnap],
     });
     expect(
       chargeCapRun.rmbByFrame,
-      '[R77-1] cinderlob + #08 at heat=65 (0.65 + 0.3195 >= 0.96) must hold RMB via nextShotThreat even below 0.68',
+      `[R77-1 / R80-4] cinderlob + #08 at dynamic heat=${chargeCapHeat} (${(chargeCapHeat + capShotPct).toFixed(2)}% >= 96%) must hold RMB via nextShotThreat even below 0.68`,
     ).toEqual([true]);
 
     // 2. cinderlob vanilla at Tier 3 (heatPerShot=22.5 * 1.9 = 42.75%):
@@ -8194,5 +8232,673 @@ describe('[R78-5] Mobile empty-road fire-buffer flush >=1-frame Cool Pad hold & 
         { type: 'touchstart', touches: [1], changedTouches: [1] },
       ]);
     }
+  });
+});
+
+describe('[R79-4a] Mobile botController.lastHoldFire sync strictly matches live AshtideScene.computeHoldFire() Cool Pad semantics', () => {
+  interface MobileHarnessFrameSpec {
+    readonly telemetry: TelemetrySnapshot;
+    readonly hasValidRect?: boolean;
+  }
+
+  function makeOmittedShotsTurret(
+    id: string,
+    overrides: Partial<TelemetrySnapshot['turret']> = {},
+  ): TelemetrySnapshot['turret'] {
+    return {
+      id,
+      heat: 30,
+      maxHeat: 100,
+      overheated: false,
+      throttleTier: 1,
+      throttleLabel: '标准',
+      inRedlineZone: false,
+      redlineDamageBonus: 0,
+      ...overrides,
+    };
+  }
+
+  function runMobileHarnessCombat(params: {
+    readonly turretId: 'ashlance' | 'mawbore';
+    readonly policy?: 'tactical' | 'dumb';
+    readonly frames: readonly MobileHarnessFrameSpec[];
+  }): {
+    readonly activeTouchesByFrame: readonly (readonly number[])[];
+    readonly touchEvents: readonly VmRecordedTouchEvent[];
+  } {
+    const metaSeed = buildPlaytestMetaStoragePayload(params.turretId);
+    const script = buildBrowserHarnessScript({
+      mode: 'normal',
+      turretId: params.turretId,
+      policy: params.policy ?? 'tactical',
+      mobile: true,
+      maxFrames: Math.max(20, params.frames.length + 5),
+      warmupFrames: 0,
+      ticksPerFrame: 1,
+      screenshotsEnabled: false,
+      metaSeed,
+    });
+
+    let wallMs = 1000;
+    let probingTimer = true;
+    let probeClockMs = 1000;
+    let rectValid = params.frames[0]?.hasValidRect ?? true;
+    let currentTelemetry: TelemetrySnapshot | null = params.frames[0]?.telemetry ?? null;
+    const notifications: Array<Record<string, unknown>> = [];
+    const touchEvents: VmRecordedTouchEvent[] = [];
+    const nativeRafQueue = new Map<number, () => void>();
+    let nextNativeRafId = 1;
+
+    class LocalFakeMouseEvent {
+      public readonly type: string;
+      public constructor(type: string) {
+        this.type = type;
+      }
+    }
+
+    class LocalFakeKeyboardEvent {
+      public readonly type: string;
+      public constructor(type: string) {
+        this.type = type;
+      }
+    }
+
+    class LocalFakeCanvas {
+      public isConnected = true;
+      public parentElement = { id: 'app' };
+
+      public getContext(type: string): unknown {
+        if (type === 'webgl2') {
+          return {
+            VENDOR: 0x1f00,
+            RENDERER: 0x1f01,
+            getExtension: () => null,
+            getParameter: () => 'VmTestGL',
+          };
+        }
+        return null;
+      }
+
+      public getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+        return rectValid
+          ? { left: 100, top: 0, width: 540, height: 960 }
+          : { left: 0, top: 0, width: 0, height: 0 };
+      }
+
+      public dispatchEvent(ev?: unknown): boolean {
+        if (ev && typeof ev === 'object' && 'type' in ev && 'touches' in ev) {
+          const touchEv = ev as {
+            readonly type: unknown;
+            readonly touches: unknown;
+            readonly changedTouches?: unknown;
+          };
+          if (typeof touchEv.type === 'string' && touchEv.type.startsWith('touch')) {
+            touchEvents.push({
+              type: touchEv.type,
+              touches: extractTouchIds(touchEv.touches),
+              changedTouches: extractTouchIds(touchEv.changedTouches),
+            });
+          }
+        }
+        return true;
+      }
+    }
+
+    class LocalFakePerformanceObserver {
+      public observe(): void {}
+      public takeRecords(): readonly unknown[] {
+        return [];
+      }
+    }
+
+    class LocalFakeResizeObserver {
+      public observe(): void {}
+      public disconnect(): void {}
+    }
+
+    const appCanvas = new LocalFakeCanvas();
+    const fakeWindow: VmWindow = {
+      location: { protocol: 'http:' },
+      localStorage: createMemoryStorage(),
+      crossOriginIsolated: true,
+      performance: {
+        now: () => {
+          if (probingTimer) {
+            probeClockMs += 0.005;
+            return probeClockMs;
+          }
+          return wallMs;
+        },
+        memory: { usedJSHeapSize: 40 * 1024 * 1024 },
+      },
+      requestAnimationFrame: (cb: (now: number) => void): number => {
+        const id = nextNativeRafId;
+        nextNativeRafId += 1;
+        nativeRafQueue.set(id, () => cb(wallMs));
+        return id;
+      },
+      cancelAnimationFrame: (id: number): void => {
+        nativeRafQueue.delete(id);
+      },
+      addEventListener: (): void => {},
+      dispatchEvent: (): boolean => true,
+      __playtestNotify: (raw: string): void => {
+        notifications.push(JSON.parse(raw) as Record<string, unknown>);
+      },
+    };
+    const fakeDocument = {
+      querySelector: (selector: string): LocalFakeCanvas | null =>
+        selector === '#app canvas' || selector === 'canvas' ? appCanvas : null,
+    };
+
+    const evalSandbox = new Function(
+      'window',
+      'document',
+      'HTMLCanvasElement',
+      'MouseEvent',
+      'KeyboardEvent',
+      'PerformanceObserver',
+      'ResizeObserver',
+      script,
+    ) as (
+      w: VmWindow,
+      d: typeof fakeDocument,
+      h: typeof LocalFakeCanvas,
+      m: typeof LocalFakeMouseEvent,
+      k: typeof LocalFakeKeyboardEvent,
+      p: typeof LocalFakePerformanceObserver,
+      r: typeof LocalFakeResizeObserver,
+    ) => void;
+
+    evalSandbox(
+      fakeWindow,
+      fakeDocument,
+      LocalFakeCanvas,
+      LocalFakeMouseEvent,
+      LocalFakeKeyboardEvent,
+      LocalFakePerformanceObserver,
+      LocalFakeResizeObserver,
+    );
+    probingTimer = false;
+    appCanvas.getContext('webgl2');
+    fakeWindow.__ashtideTelemetry = (): TelemetrySnapshot | null => currentTelemetry;
+
+    const pumpOne = (): boolean => {
+      const first = nativeRafQueue.entries().next();
+      if (first.done) {
+        return false;
+      }
+      const [id, fn] = first.value;
+      nativeRafQueue.delete(id);
+      fn();
+      return true;
+    };
+
+    let step = 0;
+    const loop = (): void => {
+      step += 1;
+      wallMs += 4;
+      if (step < params.frames.length) {
+        currentTelemetry = params.frames[step]!.telemetry;
+        rectValid = params.frames[step]!.hasValidRect ?? true;
+      }
+      fakeWindow.requestAnimationFrame(loop);
+    };
+    fakeWindow.requestAnimationFrame(loop);
+
+    // Warmup frame 0 -> pause -> resume
+    expect(pumpOne()).toBe(true);
+    expect(notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    fakeWindow.__playtestResume?.();
+
+    const activeTouchesByFrame: number[][] = [];
+    for (let i = 0; i < params.frames.length; i += 1) {
+      expect(pumpOne()).toBe(true);
+      const lastTouchEv = touchEvents[touchEvents.length - 1];
+      activeTouchesByFrame.push(lastTouchEv ? [...lastTouchEv.touches].sort((a, b) => a - b) : []);
+    }
+    return { activeTouchesByFrame, touchEvents };
+  }
+
+  it('Cool Pad held ([2] flush and [1, 2] aim+cool) syncs lastHoldFire=true, and releasing Cool Pad restores shot-detection parity', () => {
+    // Case 1: Active touches [2] (empty-road fire-buffer flush holds COOL_ID=2 without AIM_ID=1).
+    // Synced lastHoldFire=true on Frame 2 suppresses a phantom +12% heuristic shot on Frame 3 so
+    // COOL_ID=2 releases cleanly to [1]; then Frame 3 [1] syncs lastHoldFire=false so Frame 4's
+    // genuine +12% barrel shot IS detected and arms #19 vent hold ([1, 2]).
+    const coolOnlyFlushRun = runMobileHarnessCombat({
+      turretId: 'ashlance',
+      policy: 'tactical',
+      frames: [
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 700,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7910, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', { heat: 56 }),
+          }),
+        },
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 701,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', { heat: 56 }),
+          }),
+        },
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 702,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7911, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', { heat: 68 }),
+          }),
+        },
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 703,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7911, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', {
+              heat: 80,
+              inRedlineZone: true,
+              redlineDamageBonus: 0.2,
+            }),
+          }),
+        },
+      ],
+    });
+
+    expect(coolOnlyFlushRun.activeTouchesByFrame[0]).toEqual([1]);
+    expect(
+      coolOnlyFlushRun.activeTouchesByFrame[1],
+      '[R79-4a] Frame 2 fire-buffer flush must hold COOL_ID=2 alone ([2])',
+    ).toEqual([2]);
+    expect(
+      coolOnlyFlushRun.activeTouchesByFrame[2],
+      '[R79-4a] Frame 2 [2] must sync lastHoldFire=true, suppressing phantom +12% shot on Frame 3 so COOL_ID=2 releases cleanly to [1]',
+    ).toEqual([1]);
+    expect(
+      coolOnlyFlushRun.activeTouchesByFrame[3],
+      '[R79-4a] releasing Cool Pad on Frame 3 ([1]) must sync lastHoldFire=false so genuine +12% shot on Frame 4 arms #19 and holds COOL_ID=2 ([1, 2])',
+    ).toEqual([1, 2]);
+
+    // Case 2: Active touches [1, 2] (mawbore out-of-range aim holdFire holds both AIM_ID=1 & COOL_ID=2).
+    // At throttleTier=0, mawbore heatPerShot is 16.2 * 0.45 = 7.29%.
+    // Synced lastHoldFire=true on Frame 1 suppresses a phantom +7.3% shot on Frame 2 (releases COOL_ID=2
+    // to [1]), then Frame 2 [1] syncs lastHoldFire=false so Frame 3 detects the real barrel shot and holds [1, 2].
+    const aimAndCoolRun = runMobileHarnessCombat({
+      turretId: 'mawbore',
+      policy: 'tactical',
+      frames: [
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 710,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7920, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('mawbore', { heat: 50, throttleTier: 0, throttleLabel: '慢档' }),
+          }),
+        },
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 711,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7920, simX: 270, simY: 500 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('mawbore', { heat: 57.3, throttleTier: 0, throttleLabel: '慢档' }),
+          }),
+        },
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 712,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7920, simX: 270, simY: 500 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('mawbore', {
+              heat: 64.6,
+              throttleTier: 0,
+              throttleLabel: '慢档',
+            }),
+          }),
+        },
+      ],
+    });
+
+    expect(
+      aimAndCoolRun.activeTouchesByFrame[0],
+      '[R79-4a] mawbore out-of-range hold must press both AIM_ID=1 and COOL_ID=2 ([1, 2])',
+    ).toEqual([1, 2]);
+    expect(
+      aimAndCoolRun.activeTouchesByFrame[1],
+      '[R79-4a] Frame 1 [1, 2] must sync lastHoldFire=true, suppressing phantom +7.3% jump on Frame 2 and releasing COOL_ID=2 to [1]',
+    ).toEqual([1]);
+    expect(
+      aimAndCoolRun.activeTouchesByFrame[2],
+      '[R79-4a] Frame 2 [1] after Cool Pad release must sync lastHoldFire=false so Frame 3 real +7.3% shot arms #19 and holds [1, 2]',
+    ).toEqual([1, 2]);
+  });
+
+  it('no Cool Pad ([], [1], or !hasValidRect even when wantHoldFire=true) syncs lastHoldFire=false matching live hands-free auto-fire', () => {
+    // Case A: Empty road [] (no AIM, no Cool Pad) -> AshtideScene.computeHoldFire() hands-free
+    // auto-fires whenever Cool Pad is NOT held, so lastHoldFire MUST be false (never !has(AIM_ID)).
+    // A genuine +12% hands-free shot on Frame 2 must be detected and arm #19 ([1, 2]).
+    const emptyRoadNoCoolRun = runMobileHarnessCombat({
+      turretId: 'ashlance',
+      policy: 'tactical',
+      frames: [
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 720,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', { heat: 56 }),
+          }),
+        },
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 721,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7930, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', { heat: 68 }),
+          }),
+        },
+      ],
+    });
+
+    expect(
+      emptyRoadNoCoolRun.activeTouchesByFrame[0],
+      '[R79-4a] empty road frame must keep zero active touches ([])',
+    ).toEqual([]);
+    expect(
+      emptyRoadNoCoolRun.activeTouchesByFrame[1],
+      '[R79-4a] [] without Cool Pad must sync lastHoldFire=false so live hands-free +12% shot on Frame 2 is detected and arms #19 ([1, 2])',
+    ).toEqual([1, 2]);
+
+    // Case B: Active aiming [1] (no Cool Pad) -> lastHoldFire=false -> Frame 2 real +12% shot arms #19 ([1, 2]).
+    const aimOnlyRun = runMobileHarnessCombat({
+      turretId: 'ashlance',
+      policy: 'tactical',
+      frames: [
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 730,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7940, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', { heat: 56 }),
+          }),
+        },
+        {
+          telemetry: makeTelemetrySnapshot({
+            tick: 731,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7940, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('ashlance', { heat: 68 }),
+          }),
+        },
+      ],
+    });
+
+    expect(aimOnlyRun.activeTouchesByFrame[0]).toEqual([1]);
+    expect(
+      aimOnlyRun.activeTouchesByFrame[1],
+      '[R79-4a] [1] without Cool Pad must sync lastHoldFire=false so Frame 2 real +12% shot arms #19 ([1, 2])',
+    ).toEqual([1, 2]);
+
+    // Case C: !hasValidRect while wantHoldFire=true (mawbore out of range wants Cool Pad, yet invalid
+    // canvas rect prevents dispatching TOUCH_COOL_ID=2 -> activeTouches stays []). Synced lastHoldFire
+    // MUST be false (reflecting actual undispatched Cool Pad) so Frame 2's hands-free +7.3% shot IS detected!
+    const invalidRectRun = runMobileHarnessCombat({
+      turretId: 'mawbore',
+      policy: 'tactical',
+      frames: [
+        {
+          hasValidRect: false,
+          telemetry: makeTelemetrySnapshot({
+            tick: 740,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7950, simX: 270, simY: 300 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('mawbore', { heat: 50, throttleTier: 0, throttleLabel: '慢档' }),
+          }),
+        },
+        {
+          hasValidRect: true,
+          telemetry: makeTelemetrySnapshot({
+            tick: 741,
+            tide: 1,
+            phase: 'combat',
+            hp: 60,
+            maxHp: 100,
+            ashers: [makeAsherSnapshot({ id: 7950, simX: 270, simY: 500 })],
+            appliedUpgrades: ['survival-emergency-purge-shield'],
+            turret: makeOmittedShotsTurret('mawbore', { heat: 57.3, throttleTier: 0, throttleLabel: '慢档' }),
+          }),
+        },
+      ],
+    });
+
+    expect(
+      invalidRectRun.activeTouchesByFrame[0],
+      '[R79-4a] !hasValidRect must dispatch zero touches even when wantHoldFire=true',
+    ).toEqual([]);
+    expect(
+      invalidRectRun.activeTouchesByFrame[1],
+      '[R79-4a] !hasValidRect (Cool Pad NOT held) must sync lastHoldFire=false so Frame 2 real +7.3% shot IS detected and arms #19 ([1, 2])',
+    ).toEqual([1, 2]);
+  });
+});
+
+describe('[R80-2] Dedicated overheat screenshot capture slot alongside redline-or-overheat', () => {
+  function runScreenshotSequence(
+    turretStateForFrame: (frameNum: number) => {
+      readonly heat: number;
+      readonly inRedlineZone: boolean;
+      readonly overheated: boolean;
+    },
+    totalFrames: number,
+    mode: 'normal' | 'stress' = 'normal',
+  ): readonly { readonly key: string; readonly frame: number }[] {
+    const box = createVmHarnessSandbox({
+      mode,
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: totalFrames + 5,
+      warmupFrames: 0,
+      ticksPerFrame: 1,
+      screenshotsEnabled: true,
+    });
+
+    const snapshotForStep = (stepNum: number): TelemetrySnapshot => {
+      const state = turretStateForFrame(stepNum);
+      return makeTelemetrySnapshot({
+        tick: 100 + stepNum,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        maxHp: 100,
+        kills: 0,
+        ashers: [],
+        turret: {
+          id: 'ashrain',
+          heat: state.heat,
+          maxHeat: 100,
+          overheated: state.overheated,
+          throttleTier: 1,
+          throttleLabel: '标准',
+          inRedlineZone: state.inRedlineZone,
+          redlineDamageBonus: state.inRedlineZone && !state.overheated ? 0.2 : 0,
+          shotsFired: stepNum,
+        },
+      });
+    };
+
+    let step = 0;
+    box.setTelemetry(snapshotForStep(0));
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      box.setTelemetry(snapshotForStep(step));
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    const captured: Array<{ readonly key: string; readonly frame: number }> = [];
+    let handled = 0;
+    for (let pump = 0; pump < totalFrames + 40; pump += 1) {
+      if (!box.pumpOneNativeRaf()) {
+        break;
+      }
+      while (handled < box.notifications.length) {
+        const n = box.notifications[handled]!;
+        handled += 1;
+        if (n['type'] === 'warmup-complete') {
+          box.resumeFromPause();
+        } else if (n['type'] === 'screenshot') {
+          captured.push({
+            key: String(n['key']),
+            frame: Number(n['frame']),
+          });
+          box.advanceWallMs(20);
+          box.resumeFromPause();
+        }
+      }
+      if (step >= totalFrames) {
+        break;
+      }
+    }
+    return captured;
+  }
+
+  it('(a) captures redline-or-overheat on Redline first, then dedicated overheat once upon entering overheat lockout without repeating', () => {
+    const shots = runScreenshotSequence((frameNum) => {
+      if (frameNum >= 62 && frameNum <= 64) {
+        return { heat: 80, inRedlineZone: true, overheated: false };
+      }
+      if (frameNum >= 65 && frameNum <= 69) {
+        return { heat: 100, inRedlineZone: false, overheated: true };
+      }
+      return { heat: 30, inRedlineZone: false, overheated: false };
+    }, 70);
+
+    expect(
+      shots,
+      '[R80-2] Redline at frame >60 must fire only redline-or-overheat, then overheat lockout must fire dedicated overheat exactly once',
+    ).toEqual([
+      { key: 'redline-or-overheat', frame: 62 },
+      { key: 'overheat', frame: 65 },
+    ]);
+  });
+
+  it('(b) captures both redline-or-overheat and overheat cleanly across two consecutive frames on an instant overheat jump', () => {
+    const shots = runScreenshotSequence((frameNum) => {
+      if (frameNum >= 62 && frameNum <= 67) {
+        return { heat: 100, inRedlineZone: false, overheated: true };
+      }
+      return { heat: 30, inRedlineZone: false, overheated: false };
+    }, 68);
+
+    expect(
+      shots,
+      '[R80-2] instant overheat jump (inRedlineZone=false, overheated=true) must capture redline-or-overheat then dedicated overheat on consecutive frames',
+    ).toEqual([
+      { key: 'redline-or-overheat', frame: 62 },
+      { key: 'overheat', frame: 63 },
+    ]);
+  });
+
+  it('(c) never emits overheat on a 0-overheat run (zero extra screenshot pauses)', () => {
+    const shots = runScreenshotSequence((frameNum) => {
+      if (frameNum >= 62 && frameNum <= 68) {
+        return { heat: 82, inRedlineZone: true, overheated: false };
+      }
+      return { heat: 30, inRedlineZone: false, overheated: false };
+    }, 70);
+
+    expect(
+      shots,
+      '[R80-2] 0-overheat run must emit redline-or-overheat on Redline and NEVER emit overheat',
+    ).toEqual([{ key: 'redline-or-overheat', frame: 62 }]);
+  });
+
+  it('(d) never captures overheat in stress mode (even when overheated at frame > 60) or when renderedFrames <= 60', () => {
+    const stressShots = runScreenshotSequence(
+      (frameNum) => {
+        if (frameNum >= 62 && frameNum <= 68) {
+          return { heat: 100, inRedlineZone: false, overheated: true };
+        }
+        return { heat: 30, inRedlineZone: false, overheated: false };
+      },
+      70,
+      'stress',
+    );
+
+    expect(
+      stressShots.some((s) => s.key === 'overheat'),
+      '[R80-2] mode=stress must NEVER capture overheat screenshot even when overheated at frame > 60',
+    ).toBe(false);
+    expect(
+      stressShots.some((s) => s.key === 'redline-or-overheat'),
+      '[R80-2] mode=stress must NEVER capture redline-or-overheat screenshot',
+    ).toBe(false);
+    expect(
+      stressShots,
+      '[R80-2] mode=stress must still run past frame 60 and capture only its standard early-combat slot',
+    ).toEqual([{ key: 'early-combat', frame: 60 }]);
+
+    const earlyOverheatShots = runScreenshotSequence((frameNum) => {
+      if (frameNum >= 50 && frameNum <= 60) {
+        return { heat: 100, inRedlineZone: false, overheated: true };
+      }
+      return { heat: 30, inRedlineZone: false, overheated: false };
+    }, 68);
+
+    expect(
+      earlyOverheatShots,
+      '[R80-2] overheated=true only while renderedFrames <= 60 (including frame 60 boundary) must capture neither redline-or-overheat nor overheat',
+    ).toEqual([]);
   });
 });
