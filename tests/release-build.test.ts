@@ -108,6 +108,9 @@ import {
   PHASER_SLIM_DEVICE_OS,
   PHASER_SLIM_EARCUT,
   PHASER_SLIM_FRAME,
+  PHASER_SLIM_GRAPHICS,
+  PHASER_SLIM_GRAPHICS_CANVAS_RENDERER,
+  PHASER_SLIM_GRAPHICS_WEBGL_RENDERER,
   PHASER_SLIM_TEXTURE,
   PHASER_SLIM_WEBGL_PIPELINE,
   PHASER_SLIM_WEBGL_RENDERER,
@@ -2043,12 +2046,13 @@ describe('vite.config.ts build hardening & determinism', () => {
       resolver: (id: string) => unknown = (id) => {
         throw new Error(`Unexpected require in ${stubPath}: ${id}`);
       },
+      extraGlobals: Record<string, unknown> = {},
     ): unknown => {
       const mod: { exports: unknown } = { exports: {} };
       (
         runInContext(
           `(function(require, module, exports) {\n${readFileSync(stubPath, 'utf8')}\n})`,
-          createContext({ ArrayBuffer, Float32Array, Uint8Array, Uint32Array }),
+          createContext({ ArrayBuffer, Float32Array, Uint8Array, Uint32Array, ...extraGlobals }),
         ) as (req: (id: string) => unknown, m: unknown, e: unknown) => void
       )(resolver, mod, mod.exports);
       return mod.exports;
@@ -8939,6 +8943,417 @@ describe('vite.config.ts build hardening & determinism', () => {
         new RegExp(`Textures\\.Texture\\.${prunedTexMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
+
+    // 21. Round-4K-4C: Graphics + GraphicsWebGLRenderer + GraphicsCanvasRenderer slim intercepts & VM contracts
+    expect(await canvasSlimResolve('phaser/src/gameobjects/graphics/Graphics.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-graphics.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve(
+        './Graphics',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/gameobjects/graphics/GraphicsFactory.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-graphics.cjs').replace(/\\/g, '/'));
+    expect(await canvasSlimResolve('phaser/src/gameobjects/graphics/GraphicsWebGLRenderer.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-graphics-webgl-renderer.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve(
+        './GraphicsWebGLRenderer',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/gameobjects/graphics/GraphicsRender.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-graphics-webgl-renderer.cjs').replace(/\\/g, '/'));
+    expect(await canvasSlimResolve('phaser/src/gameobjects/graphics/GraphicsCanvasRenderer.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-graphics-canvas-renderer.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve(
+        './GraphicsCanvasRenderer',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/gameobjects/graphics/GraphicsRender.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-graphics-canvas-renderer.cjs').replace(/\\/g, '/'));
+
+    // 21a. phaser-slim-graphics.cjs differential commandBuffer parity vs stock Graphics.js + generateTexture + 33 pruned fail-loud methods
+    const realGfxCommands = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/graphics/Commands.js'),
+      () => {
+        throw new Error('Unexpected Commands require');
+      },
+    ) as Record<string, number>;
+    let fakeGoCtorCalls = 0;
+    const FakeGfxBaseCamera = function (this: Record<string, unknown>) {
+      this.scene = null;
+      this.x = 0;
+      this.y = 0;
+      this.width = 0;
+      this.height = 0;
+      this.scrollX = 0;
+      this.scrollY = 0;
+      this.setScene = (s: unknown) => {
+        this.scene = s;
+        return this;
+      };
+      this.setViewport = (x: number, y: number, w: number, h: number) => {
+        this.x = x;
+        this.y = y;
+        this.width = w;
+        this.height = h;
+        return this;
+      };
+    };
+    const FakeGfxGameObject = function (this: Record<string, unknown>, scene: unknown, type: string) {
+      fakeGoCtorCalls += 1;
+      this.scene = scene;
+      this.type = type;
+      this.x = 0;
+      this.y = 0;
+      this.setPosition = (x: number, y: number) => {
+        this.x = x;
+        this.y = y;
+        return this;
+      };
+      this.initPipeline = () => true;
+      this.initPostPipeline = () => undefined;
+    };
+    const fakeGfxComponents = {
+      AlphaSingle: {},
+      BlendMode: {},
+      Depth: {},
+      Mask: {},
+      Pipeline: {},
+      PostPipeline: {},
+      Transform: {},
+      Visible: {},
+      ScrollFactor: {},
+    };
+    const renderCanvasCalls: Array<{ renderer: unknown; src: unknown; cam: unknown; ctx: unknown; clip: boolean }> = [];
+    const fakeGfxRender = {
+      renderWebGL: () => undefined,
+      renderCanvas: (renderer: unknown, src: unknown, cam: unknown, _pm: unknown, ctx: unknown, clip: boolean) => {
+        renderCanvasCalls.push({ renderer, src, cam, ctx, clip });
+      },
+    };
+    const FakeHtmlCanvas = function (this: Record<string, unknown>, ctx: unknown) {
+      this._ctx = ctx;
+      this.getContext = () => this._ctx;
+    };
+    const SlimGraphics = runCjsStub(
+      PHASER_SLIM_GRAPHICS,
+      (id) => {
+        if (id === 'phaser/src/cameras/2d/BaseCamera.js') return FakeGfxBaseCamera;
+        if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+        if (id === 'phaser/src/gameobjects/graphics/Commands.js') return realGfxCommands;
+        if (id === 'phaser/src/gameobjects/components/index.js') return fakeGfxComponents;
+        if (id === 'phaser/src/gameobjects/GameObject.js') return FakeGfxGameObject;
+        if (id === 'phaser/src/gameobjects/graphics/GraphicsRender.js') return fakeGfxRender;
+        throw new Error(`Unexpected SlimGraphics require: ${id}`);
+      },
+      { HTMLCanvasElement: FakeHtmlCanvas },
+    ) as (new (scene: unknown, options?: unknown) => Record<string, unknown>) & {
+      TargetCamera: Record<string, unknown>;
+    };
+    const StockGraphics = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/graphics/Graphics.js'),
+      (id) => {
+        if (id === '../../cameras/2d/BaseCamera') return FakeGfxBaseCamera;
+        if (id === '../../utils/Class') return realPhaserClass;
+        if (id === './Commands') return realGfxCommands;
+        if (id === '../components') return fakeGfxComponents;
+        if (id === '../../geom/ellipse/Ellipse') return function () {};
+        if (id === '../GameObject') return FakeGfxGameObject;
+        if (id === '../../utils/object/GetFastValue') return realGetFastValue;
+        if (id === '../../utils/object/GetValue') return realPhaserGetValue;
+        if (id === '../../math/const') return { PI2: Math.PI * 2, TAU: Math.PI / 2 };
+        if (id === './GraphicsRender') return fakeGfxRender;
+        throw new Error(`Unexpected StockGraphics require: ${id}`);
+      },
+      { HTMLCanvasElement: FakeHtmlCanvas },
+    ) as new (scene: unknown, options?: unknown) => Record<string, unknown>;
+
+    // Constructor options with fillStyle/lineStyle must fail loud BEFORE calling GameObject ctor (0 leak!)
+    const goCallsBeforeBadOpts = fakeGoCtorCalls;
+    expect(() => new SlimGraphics({}, { fillStyle: { color: 0xff0000 } })).toThrow(
+      /GameObjects\.Graphics\.setDefaultStyles[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+    expect(() => new SlimGraphics({}, { lineStyle: { width: 2 } })).toThrow(
+      /GameObjects\.Graphics\.setDefaultStyles[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+    expect(fakeGoCtorCalls).toBe(goCallsBeforeBadOpts);
+
+    // Live commandBuffer parity vs stock Graphics.js (incl. initial state, strokeRect with _lineWidth, clear, preDestroy)
+    let createdCanvasTextures = 0;
+    let refreshedTextures = 0;
+    const fakeGfxCtx = { id: 'baked-ctx' };
+    const existingCanvasImg = new (FakeHtmlCanvas as unknown as new (ctx: unknown) => Record<string, unknown>)({
+      id: 'existing-ctx',
+    });
+    const fakeTexStore = new Map<string, Record<string, unknown>>();
+    const mockGfxScene = {
+      sys: {
+        game: { renderer: { id: 'gfx-renderer' } },
+        scale: { width: 540, height: 960 },
+        textures: {
+          exists: (k: string) => fakeTexStore.has(k),
+          get: (k: string) => fakeTexStore.get(k),
+          createCanvas: (k: string) => {
+            createdCanvasTextures += 1;
+            const tex = {
+              getSourceImage: () => ({ getContext: () => fakeGfxCtx }),
+              refresh: () => {
+                refreshedTextures += 1;
+              },
+            };
+            fakeTexStore.set(k, tex);
+            return tex;
+          },
+        },
+      },
+    };
+    const slimGfx = new SlimGraphics(mockGfxScene, { x: 12, y: 34 });
+    const stockGfx = new StockGraphics(mockGfxScene, { x: 12, y: 34 });
+    expect(SlimGraphics.TargetCamera).toBeTruthy();
+    expect(slimGfx.x).toBe(12);
+    expect(slimGfx.y).toBe(34);
+    expect(slimGfx.displayOriginX).toBe(0);
+    expect(slimGfx.displayOriginY).toBe(0);
+    expect(slimGfx.commandBuffer).toEqual(stockGfx.commandBuffer);
+    const drawAllLiveOps = (g: Record<string, unknown>) => {
+      (g.lineStyle as (...a: number[]) => unknown)(3, 0x38bdf8, 0.85);
+      (g.fillStyle as (...a: number[]) => unknown)(0xfbbf24, 0.9);
+      (g.fillRect as (...a: number[]) => unknown)(10, 20, 80, 40);
+      (g.strokeRect as (...a: number[]) => unknown)(10, 20, 80, 40);
+      (g.fillTriangle as (...a: number[]) => unknown)(0, 0, 10, 0, 5, 12);
+      (g.beginPath as () => unknown)();
+      (g.moveTo as (...a: number[]) => unknown)(1, 2);
+      (g.lineTo as (...a: number[]) => unknown)(9, 2);
+      (g.lineTo as (...a: number[]) => unknown)(5, 10);
+      (g.closePath as () => unknown)();
+      (g.fillPath as () => unknown)();
+      (g.strokePath as () => unknown)();
+    };
+    drawAllLiveOps(slimGfx);
+    drawAllLiveOps(stockGfx);
+    expect(slimGfx.commandBuffer).toEqual(stockGfx.commandBuffer);
+    expect(slimGfx._lineWidth).toBe(3);
+
+    // generateTexture: new string key, existing canvas key, direct HTMLCanvasElement, and post-destroy safety
+    (slimGfx.generateTexture as (k: unknown, w?: number, h?: number) => unknown)('highway-baked', 540, 200);
+    expect(createdCanvasTextures).toBe(1);
+    expect(refreshedTextures).toBe(1);
+    expect(renderCanvasCalls[0]?.ctx).toBe(fakeGfxCtx);
+    expect(SlimGraphics.TargetCamera.width).toBe(540);
+    expect(SlimGraphics.TargetCamera.height).toBe(200);
+    expect(SlimGraphics.TargetCamera.scrollX).toBe(12);
+    expect(SlimGraphics.TargetCamera.scrollY).toBe(34);
+    fakeTexStore.set('existing-key', {
+      getSourceImage: () => existingCanvasImg,
+      refresh: () => {
+        refreshedTextures += 1;
+      },
+    });
+    (slimGfx.generateTexture as (k: unknown) => unknown)('existing-key');
+    expect(refreshedTextures).toBe(2);
+    expect(renderCanvasCalls[1]?.ctx).toEqual({ id: 'existing-ctx' });
+    const directCanvas = new (FakeHtmlCanvas as unknown as new (ctx: unknown) => Record<string, unknown>)({
+      id: 'direct-ctx',
+    });
+    (slimGfx.generateTexture as (k: unknown, w?: number, h?: number) => unknown)(directCanvas, 64, 64);
+    expect(renderCanvasCalls[2]?.ctx).toEqual({ id: 'direct-ctx' });
+
+    // clear() & preDestroy()
+    (slimGfx.clear as () => unknown)();
+    (stockGfx.clear as () => unknown)();
+    expect(slimGfx.commandBuffer).toEqual(stockGfx.commandBuffer);
+    slimGfx.defaultFillColor = 0x112233;
+    slimGfx.defaultStrokeColor = 0x445566;
+    stockGfx.defaultFillColor = 0x112233;
+    stockGfx.defaultStrokeColor = 0x445566;
+    (slimGfx.clear as () => unknown)();
+    (stockGfx.clear as () => unknown)();
+    expect(slimGfx.commandBuffer).toEqual(stockGfx.commandBuffer);
+    (slimGfx.preDestroy as () => void)();
+    expect(slimGfx.commandBuffer).toEqual([]);
+    slimGfx.scene = null;
+    expect(() => (slimGfx.generateTexture as (k: string) => unknown)('post-destroy')).not.toThrow();
+
+    // All 33 pruned Graphics methods fail loud
+    for (const prunedGfxMethod of [
+      'setDefaultStyles',
+      'fillGradientStyle',
+      'lineGradientStyle',
+      'fill',
+      'stroke',
+      'fillPoint',
+      'fillPointShape',
+      'strokeTriangle',
+      'strokeTriangleShape',
+      'fillTriangleShape',
+      'fillRectShape',
+      'strokeRectShape',
+      'fillRoundedRect',
+      'strokeRoundedRect',
+      'fillCircle',
+      'strokeCircle',
+      'fillCircleShape',
+      'strokeCircleShape',
+      'fillEllipse',
+      'strokeEllipse',
+      'fillEllipseShape',
+      'strokeEllipseShape',
+      'strokeLineShape',
+      'lineBetween',
+      'fillPoints',
+      'strokePoints',
+      'arc',
+      'slice',
+      'save',
+      'restore',
+      'translateCanvas',
+      'scaleCanvas',
+      'rotateCanvas',
+    ]) {
+      expect(() => (slimGfx[prunedGfxMethod] as () => void)(), `Graphics.${prunedGfxMethod}`).toThrow(
+        new RegExp(`GameObjects\\.Graphics\\.${prunedGfxMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // 21b. phaser-slim-graphics-webgl-renderer.cjs VM tests (all 10 live opcodes + fail-loud pruned opcode w/ postBatch finally!)
+    const SlimGfxWebGLRenderer = runCjsStub(PHASER_SLIM_GRAPHICS_WEBGL_RENDERER, (id) => {
+      if (id === 'phaser/src/gameobjects/graphics/Commands.js') return realGfxCommands;
+      if (id === 'phaser/src/gameobjects/GetCalcMatrix.js') return () => ({ calc: { id: 'calc-mat' } });
+      if (id === 'phaser/src/gameobjects/components/TransformMatrix.js') {
+        return function (this: Record<string, unknown>) {
+          this.loadIdentity = () => this;
+        };
+      }
+      if (id === 'phaser/src/renderer/webgl/Utils.js') {
+        return { getTintAppendFloatAlpha: (rgb: number, a: number) => `${rgb.toString(16)}@${a}` };
+      }
+      throw new Error(`Unexpected GraphicsWebGLRenderer require: ${id}`);
+    }) as (renderer: unknown, src: unknown, cam: unknown, parent?: unknown) => void;
+
+    const gfxWglOps: string[] = [];
+    let gfxPreBatch = 0;
+    let gfxPostBatch = 0;
+    const gfxPipe = {
+      fillTint: { TL: '', TR: '', BL: '', BR: '' },
+      strokeTint: { TL: '', TR: '', BL: '', BR: '' },
+      batchFillRect: (x: number, y: number, w: number, h: number) => gfxWglOps.push(`rect:${x},${y},${w},${h}`),
+      batchFillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) =>
+        gfxWglOps.push(`tri:${x0},${y0},${x1},${y1},${x2},${y2}`),
+      batchFillPath: (pts: unknown[]) => gfxWglOps.push(`fillPath:${pts.length}`),
+      batchStrokePath: (pts: unknown[], lw: number, open: boolean) =>
+        gfxWglOps.push(`strokePath:${pts.length}:${lw}:${String(open)}`),
+    };
+    const gfxWglRenderer = {
+      pipelines: {
+        set: () => gfxPipe,
+        preBatch: () => {
+          gfxPreBatch += 1;
+        },
+        postBatch: () => {
+          gfxPostBatch += 1;
+        },
+      },
+    };
+    let gfxCamRenderAdds = 0;
+    const gfxCam = {
+      alpha: 0.5,
+      addToRenderList: () => {
+        gfxCamRenderAdds += 1;
+      },
+    };
+    // Empty commandBuffer early-returns with 0 pipeline calls
+    SlimGfxWebGLRenderer(gfxWglRenderer, { commandBuffer: [], alpha: 1, pipeline: gfxPipe }, gfxCam);
+    expect(gfxCamRenderAdds).toBe(0);
+    expect(gfxPreBatch).toBe(0);
+    // Live 10 opcodes dispatch cleanly
+    const liveWglGfx = new SlimGraphics(mockGfxScene);
+    drawAllLiveOps(liveWglGfx);
+    liveWglGfx.alpha = 1;
+    liveWglGfx.pipeline = gfxPipe;
+    SlimGfxWebGLRenderer(gfxWglRenderer, liveWglGfx, gfxCam);
+    expect(gfxCamRenderAdds).toBe(1);
+    expect(gfxPreBatch).toBe(1);
+    expect(gfxPostBatch).toBe(1);
+    expect(gfxPipe.fillTint.TL).toBe('fbbf24@0.45');
+    expect(gfxPipe.strokeTint.TL).toBe('38bdf8@0.425');
+    expect(gfxWglOps).toContain('rect:10,20,80,40');
+    expect(gfxWglOps).toContain('tri:0,0,10,0,5,12');
+    expect(gfxWglOps).toContain('fillPath:4'); // 3 points + closing point[0]
+    expect(gfxWglOps).toContain('strokePath:4:3:false');
+    // Pruned opcode in commandBuffer throws fail-loud AND still calls postBatch in finally!
+    expect(() =>
+      SlimGfxWebGLRenderer(gfxWglRenderer, { commandBuffer: [realGfxCommands.ARC], alpha: 1, pipeline: gfxPipe }, gfxCam),
+    ).toThrow(/GameObjects\.Graphics\.renderWebGL\(cmd=0\)[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(gfxPostBatch).toBe(gfxPreBatch);
+
+    // 21c. phaser-slim-graphics-canvas-renderer.cjs VM tests (all 10 live opcodes + allowClip + fail-loud pruned opcode w/ ctx.restore finally!)
+    let setTransformReturns = true;
+    const SlimGfxCanvasRenderer = runCjsStub(PHASER_SLIM_GRAPHICS_CANVAS_RENDERER, (id) => {
+      if (id === 'phaser/src/gameobjects/graphics/Commands.js') return realGfxCommands;
+      if (id === 'phaser/src/renderer/canvas/utils/SetTransform.js') return () => setTransformReturns;
+      throw new Error(`Unexpected GraphicsCanvasRenderer require: ${id}`);
+    }) as (
+      renderer: unknown,
+      src: unknown,
+      cam: unknown,
+      parent?: unknown,
+      targetCtx?: unknown,
+      allowClip?: boolean,
+    ) => void;
+
+    const canvasDrawLog: string[] = [];
+    let canvasRestoreCount = 0;
+    const fakeCanvasCtx = {
+      lineWidth: 1,
+      strokeStyle: '',
+      fillStyle: '',
+      beginPath: () => canvasDrawLog.push('beginPath'),
+      closePath: () => canvasDrawLog.push('closePath'),
+      moveTo: (x: number, y: number) => canvasDrawLog.push(`moveTo:${x},${y}`),
+      lineTo: (x: number, y: number) => canvasDrawLog.push(`lineTo:${x},${y}`),
+      fill: () => canvasDrawLog.push('fill'),
+      stroke: () => canvasDrawLog.push('stroke'),
+      fillRect: (x: number, y: number, w: number, h: number) => canvasDrawLog.push(`fillRect:${x},${y},${w},${h}`),
+      rect: (x: number, y: number, w: number, h: number) => canvasDrawLog.push(`rect:${x},${y},${w},${h}`),
+      restore: () => {
+        canvasRestoreCount += 1;
+      },
+    };
+    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, { commandBuffer: [] }, gfxCam);
+    expect(canvasRestoreCount).toBe(0);
+    setTransformReturns = false;
+    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, liveWglGfx, gfxCam);
+    expect(canvasRestoreCount).toBe(0);
+    setTransformReturns = true;
+    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, liveWglGfx, gfxCam, null, fakeCanvasCtx, false);
+    expect(canvasRestoreCount).toBe(1);
+    expect(fakeCanvasCtx.strokeStyle).toBe('rgba(56,189,248,0.85)');
+    expect(fakeCanvasCtx.fillStyle).toBe('rgba(251,191,36,0.9)');
+    expect(fakeCanvasCtx.lineWidth).toBe(3);
+    expect(canvasDrawLog).toContain('fillRect:10,20,80,40');
+    expect(canvasDrawLog).toContain('fill');
+    expect(canvasDrawLog).toContain('stroke');
+    // allowClip=true emits rect() instead of fillRect() and skips fill()/stroke()
+    canvasDrawLog.length = 0;
+    SlimGfxCanvasRenderer({ currentContext: fakeCanvasCtx }, liveWglGfx, gfxCam, null, fakeCanvasCtx, true);
+    expect(canvasRestoreCount).toBe(2);
+    expect(canvasDrawLog).toContain('rect:10,20,80,40');
+    expect(canvasDrawLog).not.toContain('fill');
+    expect(canvasDrawLog).not.toContain('stroke');
+    // Pruned opcode throws fail-loud AND still calls ctx.restore() in finally!
+    expect(() =>
+      SlimGfxCanvasRenderer(
+        { currentContext: fakeCanvasCtx },
+        { commandBuffer: [realGfxCommands.SAVE] },
+        gfxCam,
+        null,
+        fakeCanvasCtx,
+        false,
+      ),
+    ).toThrow(/GameObjects\.Graphics\.renderCanvas\(cmd=14\)[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(canvasRestoreCount).toBe(3);
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -11980,9 +12395,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4K-4B keeps phaser-engine < 269 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-4B 269 KiB ceiling`).toBeLessThan(
-        269 * 1024,
+      // Phaser Slim Round-4K-4C keeps phaser-engine < 264 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-4C 264 KiB ceiling`).toBeLessThan(
+        264 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -12010,6 +12425,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Geom.Polygon.Earcut.');
       expect(builtPhaserCode).toContain('Textures.Frame.');
       expect(builtPhaserCode).toContain('Textures.Texture.');
+      expect(builtPhaserCode).toContain('GameObjects.Graphics.');
       expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
       expect(builtPhaserCode).toContain('Structs.List.');
       expect(builtPhaserCode).toContain('Scenes.GetPhysicsPlugins');
@@ -12098,6 +12514,11 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('holes:[],dimensions:');
       expect(builtPhaserCode).not.toContain('scale9Borders');
       expect(builtPhaserCode).not.toContain('Texture "%s" has no frame "%s"');
+      expect(builtPhaserCode).not.toContain('Geom.Ellipse.');
+      expect(builtPhaserCode).not.toContain('LINE_FX_TO');
+      expect(builtPhaserCode).not.toContain('.batchStrokeTriangle(');
+      expect(builtPhaserCode).not.toContain('copyFromArray(');
+      expect(builtPhaserCode).not.toContain('fillRoundedRect:function');
       // Verify minified WebGLPipeline.shouldFlush & onBatch preserve fastGraphicsBatch.ts fast-path detection
       expect(builtPhaserCode).toMatch(
         /shouldFlush:function\(([A-Za-z_$][A-Za-z0-9_$]*)\)\{return \1===void 0&&\(\1=0\),this\.vertexCount\+\1>this\.vertexCapacity\}/,
@@ -12187,6 +12608,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('holes:[],dimensions:');
       expect(builtFullPhaserCode).toContain('scale9Borders');
       expect(builtFullPhaserCode).toContain('Texture "%s" has no frame "%s"');
+      expect(builtFullPhaserCode).toContain('LINE_FX_TO');
+      expect(builtFullPhaserCode).toContain('.batchStrokeTriangle(');
+      expect(builtFullPhaserCode).toContain('copyFromArray(');
+      expect(builtFullPhaserCode).toContain('fillRoundedRect:function');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -12783,6 +13208,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Geom.Polygon.Earcut.');
       expect(allDepsBody).toContain('Textures.Frame.');
       expect(allDepsBody).toContain('Textures.Texture.');
+      expect(allDepsBody).toContain('GameObjects.Graphics.');
       expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
       expect(allDepsBody).toContain('Structs.List.');
       expect(allDepsBody).toContain('Scenes.GetPhysicsPlugins');
@@ -12909,6 +13335,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/geom/polygon/Earcut.js',
         '// node_modules/phaser/src/textures/Frame.js',
         '// node_modules/phaser/src/textures/Texture.js',
+        '// node_modules/phaser/src/gameobjects/graphics/Graphics.js',
+        '// node_modules/phaser/src/gameobjects/graphics/GraphicsWebGLRenderer.js',
+        '// node_modules/phaser/src/gameobjects/graphics/GraphicsCanvasRenderer.js',
+        '// tools/release/phaser-slim-geom-ellipse.cjs',
         '// node_modules/phaser/src/renderer/webgl/RenderTarget.js',
         '// node_modules/phaser/src/renderer/webgl/wrappers/WebGLFramebufferWrapper.js',
         '// tools/release/phaser-slim-snapshot-stub.cjs',

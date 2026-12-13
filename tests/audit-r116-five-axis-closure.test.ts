@@ -770,6 +770,10 @@ describe('[R116-3 · P1] Boss FX callsites enforce 340ms cross-pool bright lock 
       const activeBands = s.blastBands.filter((b) => b.active);
       expect(activeRings.length, `heat_flare(overheated=${overheated}) spawns rings`).toBeGreaterThanOrEqual(2);
       expect(activeBands.length, `heat_flare(overheated=${overheated}) spawns blastBand`).toBeGreaterThan(0);
+      expect(
+        activeBands.every((b) => b.bright === false),
+        `heat_flare(overheated=${overheated}) blastBand throttled under active cross-pool lock`,
+      ).toBe(true);
       expect(activeRings.every((r) => r.bright === false), `heat_flare(overheated=${overheated}) rings throttled`).toBe(true);
       if (!overheated) {
         const activeSparks = s.particles.filter((p) => p.active && p.kind === 'spark');
