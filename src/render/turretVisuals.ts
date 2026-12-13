@@ -261,6 +261,19 @@ const SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX =
       SCATTER_DIAMOND_FRONT_RATIO * SCATTER_DIAMOND_BACK_SIDE)) /
   (SCATTER_DIAMOND_HALF_W_RATIO *
     (SCATTER_DIAMOND_FRONT_RATIO + SCATTER_DIAMOND_BACK_RATIO));
+// [M5-13B] Exact -0.32px edge-normal inset on breach_scatter Pass-2 primary diamond inside unchanged Pass-1
+// 0x0d1015 backing -> uniform 1.52px obsidian contour rim on all 4 edges with 0.00px outer/rear clearance expansion
+// (100% preserves SCATTER_DIAMOND_BACK_EXTEND_PX, rawLatHalf, and r >= 38.5px muzzle wall clearance).
+const SCATTER_DIAMOND_FG_INSET_PX = 0.32;
+const SCATTER_DIAMOND_FG_INSET_RATIO = SCATTER_DIAMOND_FG_INSET_PX / BACKING_TRIANGLE_PAD_PX;
+const SCATTER_DIAMOND_FG_FRONT_INSET_PX =
+  SCATTER_DIAMOND_FRONT_EXTEND_PX * SCATTER_DIAMOND_FG_INSET_RATIO;
+const SCATTER_DIAMOND_FG_BACK_INSET_PX =
+  SCATTER_DIAMOND_BACK_EXTEND_PX * SCATTER_DIAMOND_FG_INSET_RATIO;
+const SCATTER_DIAMOND_FG_LATERAL_INSET_PX =
+  SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX * SCATTER_DIAMOND_FG_INSET_RATIO;
+const SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX =
+  SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX * SCATTER_DIAMOND_FG_INSET_RATIO;
 const SCATTER_FAN_REAR_PX = 16;
 const SCATTER_FAN_REAR_BACKING_PX = SCATTER_FAN_REAR_PX + BACKING_TRIANGLE_PAD_PX;
 const SCATTER_S1_REAR_BACKING_PX = 8.5 + 3.0 + BACKING_TRIANGLE_PAD_PX;
@@ -350,6 +363,11 @@ const BLADE_HOT_STEADY = 0xf5a646;
 const BLADE_HOT_FLASH = 0xfef08a;
 
 const SCATTER_GLOW_STEADY = 0xf2ab44;
+// [M5-13B] Forged tungsten-steel cyan buckshot diamond core (channel-wise monotonic 0x2e8fc6 -> 0x3497d0 @ 0.96 -> 1.00):
+// WCAG >= 3.14:1 & dRGB >= 229 directly vs normal white blast core, >= 2.40:1 & dRGB >= 253 vs redline yellow core,
+// >= 3.35:1 vs obsidian 0x0d1015@0.85 rim over blast core, >= 3.13:1 bare over #333845, and CVD-safe vs warm amber petals.
+const SCATTER_CORE_STEADY = 0x2e8fc6;
+const SCATTER_CORE_FLASH = 0x3497d0;
 const BURN_CHAR_OUTER = 0x141316;
 const BURN_CHAR_INNER = 0x221714;
 const BURN_RIM_STEADY = 0xff8e4a;
@@ -2436,24 +2454,27 @@ export function drawDeliveryProjectile(
         if (drawForeground) {
           const glowColor = lerpColorHex(SCATTER_GLOW_STEADY, THERMAL_WARM_FLASH, effFlash);
           const glowAlpha = lerp(0.78, 0.94, effFlash);
-          const coreColor = lerpColorHex(0xf7c96e, 0xfff3c4, effFlash);
-          const coreAlpha = lerp(0.9, 1.0, effFlash);
+          const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
+          const coreAlpha = lerp(0.96, 1.0, effFlash);
 
-          // Pass 2: Short wide hot buckshot fan wake + jagged diamond + trailing splinters
+          // Pass 2: Short wide hot buckshot fan wake + jagged tungsten-cyan diamond (1.52px obsidian rim) + trailing splinters
           setPendingFillStyle(glowColor, glowAlpha);
           emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
-          // Jagged primary buckshot diamond shard
+          // Jagged primary buckshot diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
+          const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
+          const fgDiamBack = diamBack - SCATTER_DIAMOND_FG_BACK_INSET_PX;
+          const fgDiamHalfW = diamHalfW - SCATTER_DIAMOND_FG_LATERAL_INSET_PX;
           setPendingFillStyle(coreColor, coreAlpha);
           fillQuad(
             g,
-            px + dirX * diamFront,
-            py + dirY * diamFront,
-            px + perpX * diamHalfW,
-            py + perpY * diamHalfW,
-            px - dirX * diamBack,
-            py - dirY * diamBack,
-            px - perpX * diamHalfW,
-            py - perpY * diamHalfW,
+            px + dirX * fgDiamFront,
+            py + dirY * fgDiamFront,
+            px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpX * fgDiamHalfW,
+            py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpY * fgDiamHalfW,
+            px - dirX * fgDiamBack,
+            py - dirY * fgDiamBack,
+            px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpX * fgDiamHalfW,
+            py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpY * fgDiamHalfW,
           );
           // Two staggered trailing hot slag splinters (gated identically to Pass-1 backing)
           if (showS1 || showS2) {
@@ -4113,6 +4134,9 @@ function emitMuzzleFlashSilhouette(
       }
 
       if (emitCore && coreAlpha > 0) {
+        // [M5-13B] Anchor inner white/yellow breech core tighter to muzzle throat (0.44x center / 0.40x side)
+        // so tick-0 scatter pellets emerge promptly into the warm amber outer petals while preserving >= 6 core tris
+        // and 100% Pass-1 dark backing enclosure across all scales and Flash tiers.
         setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
@@ -4126,14 +4150,14 @@ function emitMuzzleFlashSilhouette(
           sin,
           perpX,
           perpY,
-          centerLen * 0.62,
+          centerLen * 0.44,
           0,
-          centerShA * 0.72,
-          centerShW * 0.52,
+          centerShA * 0.54,
+          centerShW * 0.44,
           1.8 * sm,
           0,
-          centerShA * 0.72,
-          -centerShW * 0.52,
+          centerShA * 0.54,
+          -centerShW * 0.44,
         );
         emitScatterPetal(
           fx,
@@ -4148,9 +4172,9 @@ function emitMuzzleFlashSilhouette(
           sideRootL + 0.4 * sm,
           SCATTER_PETAL_COS,
           SCATTER_PETAL_SIN,
-          sideLen * 0.56,
-          sideShDist * 0.58,
-          sideShHalfW * 0.48,
+          sideLen * 0.4,
+          sideShDist * 0.46,
+          sideShHalfW * 0.42,
         );
         emitScatterPetal(
           fx,
@@ -4165,9 +4189,9 @@ function emitMuzzleFlashSilhouette(
           -(sideRootL + 0.4 * sm),
           SCATTER_PETAL_COS,
           -SCATTER_PETAL_SIN,
-          sideLen * 0.56,
-          sideShDist * 0.58,
-          sideShHalfW * 0.48,
+          sideLen * 0.4,
+          sideShDist * 0.46,
+          sideShHalfW * 0.42,
         );
         emitMuzzleDisk(fx, useFastTri, mx + cos * 3.0 * sm, my + sin * 3.0 * sm, 3.4 * sm, UNIT_CIRCLE_10);
       }
