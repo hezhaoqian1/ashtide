@@ -13,6 +13,7 @@ import {
   type AccessibilitySettings,
 } from './config';
 import type { AshlingVisualGraphicsLike } from './ashlingVisuals';
+import { tryFillConvexPolyFanFastBatch } from './fastGraphicsBatch';
 import type { GraphicsLike, TurretClipBounds } from './turretVisuals';
 
 // ---------------------------------------------------------------------------
@@ -453,6 +454,9 @@ function fillClippedScratchPoly(
   }
 
   if (fastWebGL) {
+    if (tryFillConvexPolyFanFastBatch(g, CLIP_BUF_A, count)) {
+      return;
+    }
     const wg = g as GraphicsLike;
     for (let i = 1; i < count - 1; i += 1) {
       wg.fillTriangle(
@@ -557,6 +561,37 @@ function drawGhostHullFan(
   const v3y = cy + 1.08 * r;
   const v4x = cx - rxMid;
   const v4y = cy + ryMid;
+
+  if (
+    fastWebGL &&
+    r > 1e-3 &&
+    v4x >= minX &&
+    v2x <= maxX &&
+    v0y >= minY &&
+    v3y <= maxY &&
+    isSafeClipVertexCoord(v4x) &&
+    isSafeClipVertexCoord(v2x) &&
+    isSafeClipVertexCoord(v0y) &&
+    isSafeClipVertexCoord(v3y)
+  ) {
+    CLIP_BUF_A[0] = v0x;
+    CLIP_BUF_A[1] = v0y;
+    CLIP_BUF_A[2] = v1x;
+    CLIP_BUF_A[3] = v1y;
+    CLIP_BUF_A[4] = v2x;
+    CLIP_BUF_A[5] = v2y;
+    CLIP_BUF_A[6] = v3x;
+    CLIP_BUF_A[7] = v3y;
+    CLIP_BUF_A[8] = v4x;
+    CLIP_BUF_A[9] = v4y;
+    if (!activePassStyleApplied) {
+      g.fillStyle(activePassColor, activePassAlpha);
+      activePassStyleApplied = true;
+    }
+    if (tryFillConvexPolyFanFastBatch(g, CLIP_BUF_A, 5)) {
+      return;
+    }
+  }
 
   fillClippedTri(g, fastWebGL, v0x, v0y, v1x, v1y, v2x, v2y, minX, maxX, minY, maxY);
   fillClippedTri(g, fastWebGL, v0x, v0y, v2x, v2y, v3x, v3y, minX, maxX, minY, maxY);
