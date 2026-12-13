@@ -42416,19 +42416,6 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
       }
-      if (!isWarden && isCinderBroodLod && isCinderBroodPreSplitActive(asher)) {
-        drawCinderBroodPreSplitOverlay(
-          g,
-          cx,
-          cy,
-          r,
-          flashVisible,
-          asherFlashIntensity,
-          this.visualTimeMs,
-          bodyClip,
-          this.isReducedMotionActive(),
-        );
-      }
       if (
         !isWarden &&
         asher.eliteAffix === 'surge' &&
@@ -42752,6 +42739,22 @@ export class AshtideScene extends Phaser.Scene {
             );
           }
         }
+      }
+
+      // [Commit 35CA / 4df77ee6 Shot 04] Render #11 pre-split sac rupture cusps strictly AFTER
+      // hit-flash mask (0xfffdf7) & non-flash contour so focus-fire never washes out the warning.
+      if (!isWarden && isCinderBroodLod && isCinderBroodPreSplitActive(asher)) {
+        drawCinderBroodPreSplitOverlay(
+          g,
+          cx,
+          cy,
+          r,
+          flashVisible,
+          asherFlashIntensity,
+          this.visualTimeMs,
+          bodyClip,
+          this.isReducedMotionActive(),
+        );
       }
 
       if (shouldDrawEntityHealthBar(asher, lodTier, activeCount)) {
@@ -45997,19 +46000,6 @@ export class AshtideScene extends Phaser.Scene {
         bodyClip,
         this.isReducedMotionActive(),
       );
-      if (isCinderBroodPreSplitActive(asher)) {
-        drawCinderBroodPreSplitOverlay(
-          g,
-          cx,
-          cy,
-          r,
-          flashVisible,
-          asherFlashIntensity,
-          this.visualTimeMs,
-          bodyClip,
-          this.isReducedMotionActive(),
-        );
-      }
     } else if (asher.archetype === 'splitter' || asher.kind === 'fissure-husk') {
       // Fissure-husk / generic splitter: cracked obsidian-violet carapace + pod blisters
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.56;
@@ -47080,6 +47070,22 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
+    }
+
+    // [Commit 35CA / 4df77ee6 Shot 04] Render #11 pre-split sac rupture cusps strictly AFTER
+    // hit-flash mask (0xfffdf7) & non-flash contour so focus-fire never washes out the warning.
+    if (!isWarden && asher.kind === 'cinder-brood' && isCinderBroodPreSplitActive(asher)) {
+      drawCinderBroodPreSplitOverlay(
+        g,
+        cx,
+        cy,
+        r,
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+        bodyClip,
+        this.isReducedMotionActive(),
+      );
     }
 
     // [Commit #73 + Commit #80A / R39-F3 #1] T20 Ashencrown P2 Barrage Core-Exposed Aperture Ring + 4 diagonal inward Weakpoint V-Brackets
