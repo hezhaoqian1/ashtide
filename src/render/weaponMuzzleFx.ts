@@ -14,6 +14,10 @@ import {
   resolveSafeIntensity01,
   type AccessibilitySettings,
 } from './config';
+import {
+  tryFillConvexPolyFanFastBatch,
+  tryFillQuadFastBatch,
+} from './fastGraphicsBatch';
 import type { TurretClipBounds } from './turretVisuals';
 
 // ---------------------------------------------------------------------------
@@ -471,6 +475,23 @@ function fillQuad(
   }
 
   if (fastWebGL) {
+    if (
+      count === 4
+        ? tryFillQuadFastBatch(
+            g,
+            p0x,
+            p0y,
+            CLIP_BUF_A[2]!,
+            CLIP_BUF_A[3]!,
+            CLIP_BUF_A[4]!,
+            CLIP_BUF_A[5]!,
+            CLIP_BUF_A[6]!,
+            CLIP_BUF_A[7]!,
+          )
+        : tryFillConvexPolyFanFastBatch(g, CLIP_BUF_A, count)
+    ) {
+      return;
+    }
     for (let i = 1; i < count - 1; i += 1) {
       g.fillTriangle!(
         p0x,
@@ -566,6 +587,9 @@ function fillPolyInScratchA(
   }
 
   if (fastWebGL) {
+    if (tryFillConvexPolyFanFastBatch(g, POLY_CLIP_A, count)) {
+      return;
+    }
     for (let i = 1; i < count - 1; i += 1) {
       g.fillTriangle!(
         p0x,
