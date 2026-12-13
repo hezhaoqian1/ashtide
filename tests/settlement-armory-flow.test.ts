@@ -6604,8 +6604,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(backing.getItem(META_BAK_KEY)).toBeNull();
       expect(s.isMetaSaveFailed()).toBe(true);
 
-      // Quota clears while tab is hidden -> hidden=true visibilitychange must NOT heal
-      blockBackup = false;
+      // Quota still full while tab hides -> hidden=true visibilitychange flush fails cleanly
       mockDoc.hidden = true;
       for (const fn of docListeners.get('visibilitychange') ?? []) {
         fn();
@@ -6613,7 +6612,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(backing.getItem(META_BAK_KEY)).toBeNull();
       expect(store.getLastSaveResult().ok).toBe(false);
 
-      // Tab returns to foreground (hidden=false) -> heals .bak & refreshes cached save-failed state
+      // Quota clears & tab returns to foreground (hidden=false) -> heals .bak & refreshes cached save-failed state
+      blockBackup = false;
       const revBeforeReturn = s.metaStoreRevision;
       mockDoc.hidden = false;
       for (const fn of docListeners.get('visibilitychange') ?? []) {
@@ -22216,6 +22216,238 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
           maxWidthPx: badWidth,
         }),
       ).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 红线稳压阀');
+    }
+  });
+
+  it('88. [Wave-32P] Armory equipped turret border uses emerald 0x4ade80 so gold border (0xf59e0b + 0xfbbf24 bar) is 100% exclusive to affordable purchases', () => {
+    type RectLike = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type FillRectRec = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+      readonly color: number;
+      readonly alpha: number;
+    };
+    type SlotTextView = {
+      readonly titleText: { readonly text: string; readonly style: { readonly color: string } };
+      readonly subText: { readonly text: string; readonly style: { readonly color: string } };
+    };
+    type Wave32PSceneAccess = SceneTestAccess & {
+      armoryTurretSlots: readonly SlotTextView[];
+      armoryBonusSlots: readonly SlotTextView[];
+      getArmoryTurretSlotRect: (index: number) => RectLike;
+      getArmoryCardSlotRect: (index: number) => RectLike;
+      getArmoryBonusSlotRect: (index: number) => RectLike;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+    };
+
+    const getSlotBorderEdges = (
+      rects: readonly FillRectRec[],
+      slot: RectLike,
+      thickness: number,
+    ): FillRectRec[] =>
+      rects.filter(
+        (r) =>
+          (r.x === slot.x && r.y === slot.y && r.w === slot.w && r.h === thickness) ||
+          (r.x === slot.x &&
+            r.y === slot.y + slot.h - thickness &&
+            r.w === slot.w &&
+            r.h === thickness) ||
+          (r.x === slot.x &&
+            r.y === slot.y + thickness &&
+            r.w === thickness &&
+            r.h === slot.h - thickness * 2) ||
+          (r.x === slot.x + slot.w - thickness &&
+            r.y === slot.y + thickness &&
+            r.w === thickness &&
+            r.h === slot.h - thickness * 2),
+      );
+
+    const isBorderEdgeOfRect = (r: FillRectRec, slot: RectLike, thickness: number): boolean =>
+      (r.x === slot.x && r.y === slot.y && r.w === slot.w && r.h === thickness) ||
+      (r.x === slot.x &&
+        r.y === slot.y + slot.h - thickness &&
+        r.w === slot.w &&
+        r.h === thickness) ||
+      (r.x === slot.x &&
+        r.y === slot.y + thickness &&
+        r.w === thickness &&
+        r.h === slot.h - thickness * 2) ||
+      (r.x === slot.x + slot.w - thickness &&
+        r.y === slot.y + thickness &&
+        r.w === thickness &&
+        r.h === slot.h - thickness * 2);
+
+    const hasGoldLeftAccentBar = (rects: readonly FillRectRec[], slot: RectLike): boolean =>
+      rects.some(
+        (r) =>
+          r.x === slot.x + 2 &&
+          r.y === slot.y + 2 &&
+          r.w === 3 &&
+          r.h === slot.h - 4 &&
+          r.color === 0xfbbf24 &&
+          r.alpha === 1,
+      );
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 0 });
+    scene.create();
+    const s = scene as unknown as Wave32PSceneAccess;
+
+    try {
+      // 1. First defeat yielding exact 20 Ash (2 affordable permanent bonuses: 壁垒补强 & 散热歧管; default turret 骤雨 equipped)
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 100, score: 1100 },
+      ]);
+      expect(scene.getMetaStore().getState().ash).toBe(20);
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+
+      s.openArmory(0);
+      s.renderOverlays();
+
+      const slot0Rect = s.getArmoryTurretSlotRect(0);
+      expect(s.armoryTurretSlots[0]!.titleText.text).toContain('骤雨');
+      expect(s.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+      expect(s.armoryTurretSlots[0]!.subText.style.color).toBe('#4ade80');
+
+      // Equipped turret slot 0 border MUST be 2px emerald 0x4ade80 with zero 0xfbbf24 / 0xf59e0b gold borders
+      const slot0Borders2px = getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, 2);
+      expect(slot0Borders2px).toHaveLength(4);
+      for (const edge of slot0Borders2px) {
+        expect(edge.color).toBe(0x4ade80);
+        expect(edge.alpha).toBe(1);
+      }
+      const slot0GoldBorders = [1, 1.5, 2].flatMap((t) =>
+        getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, t).filter(
+          (r) => r.color === 0xfbbf24 || r.color === 0xf59e0b,
+        ),
+      );
+      expect(slot0GoldBorders).toHaveLength(0);
+      // WCAG 1.4.11 non-text contrast >= 3.0:1 against card fill 0x1d293a & panel bg 0x11151d
+      expect(contrastRatioHex(0x4ade80, 1, 0x1d293a)).toBeGreaterThanOrEqual(3.0);
+      expect(contrastRatioHex(0x4ade80, 1, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+
+      // 2. Full-screen gold borders (0xf59e0b 2px border + 0xfbbf24 3px left accent bar) belong 100% uniquely to the 2 affordable bonuses
+      const bonus0Rect = s.getArmoryBonusSlotRect(0);
+      const bonus2Rect = s.getArmoryBonusSlotRect(2);
+      expect(s.armoryBonusSlots[0]!.titleText.text).toContain('壁垒补强');
+      expect(s.armoryBonusSlots[2]!.titleText.text).toContain('散热歧管');
+
+      const allSlots: ReadonlyArray<{ readonly id: string; readonly rect: RectLike }> = [
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `turret:${i}`,
+          rect: s.getArmoryTurretSlotRect(i),
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          id: `card:${i}`,
+          rect: s.getArmoryCardSlotRect(i),
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          id: `bonus:${i}`,
+          rect: s.getArmoryBonusSlotRect(i),
+        })),
+      ];
+
+      const goldBorderSlotIds = allSlots
+        .filter((slot) =>
+          [1, 1.5, 2].some((t) =>
+            getSlotBorderEdges(s.overlayGfx.fillRects, slot.rect, t).some(
+              (r) => r.color === 0xf59e0b || r.color === 0xfbbf24,
+            ),
+          ),
+        )
+        .map((slot) => slot.id);
+      const goldAccentSlotIds = allSlots
+        .filter((slot) => hasGoldLeftAccentBar(s.overlayGfx.fillRects, slot.rect))
+        .map((slot) => slot.id);
+
+      expect(goldBorderSlotIds).toEqual(['bonus:0', 'bonus:2']);
+      expect(goldAccentSlotIds).toEqual(['bonus:0', 'bonus:2']);
+
+      for (const rect of [bonus0Rect, bonus2Rect]) {
+        const edges = getSlotBorderEdges(s.overlayGfx.fillRects, rect, 2);
+        expect(edges).toHaveLength(4);
+        for (const edge of edges) {
+          expect(edge.color).toBe(0xf59e0b);
+          expect(edge.alpha).toBe(1);
+        }
+        expect(hasGoldLeftAccentBar(s.overlayGfx.fillRects, rect)).toBe(true);
+      }
+
+      // Full-screen sweep: every gold border strip (w <= 2 || h <= 2) anywhere in overlayGfx MUST lie strictly on bonus:0 or bonus:2
+      const screenGoldBorderRects = s.overlayGfx.fillRects.filter(
+        (r) => (r.color === 0xf59e0b || r.color === 0xfbbf24) && (r.w <= 2 || r.h <= 2),
+      );
+      expect(screenGoldBorderRects).toHaveLength(8);
+      for (const r of screenGoldBorderRects) {
+        expect(r.color).toBe(0xf59e0b);
+        expect(isBorderEdgeOfRect(r, bonus0Rect, 2) || isBorderEdgeOfRect(r, bonus2Rect, 2)).toBe(
+          true,
+        );
+      }
+
+      // Full-screen sweep: every gold 3px card accent bar (excluding the 20px section header spotlight rail) belongs strictly to bonus:0 or bonus:2
+      const screenGoldCardAccentBars = s.overlayGfx.fillRects.filter(
+        (r) => r.color === 0xfbbf24 && r.w === 3 && r.h > 20,
+      );
+      expect(screenGoldCardAccentBars).toHaveLength(2);
+      for (const bar of screenGoldCardAccentBars) {
+        const matchesBonus0 =
+          bar.x === bonus0Rect.x + 2 &&
+          bar.y === bonus0Rect.y + 2 &&
+          bar.h === bonus0Rect.h - 4;
+        const matchesBonus2 =
+          bar.x === bonus2Rect.x + 2 &&
+          bar.y === bonus2Rect.y + 2 &&
+          bar.h === bonus2Rect.h - 4;
+        expect(matchesBonus0 || matchesBonus2).toBe(true);
+      }
+
+      // 3. Equipping another unlocked turret switches emerald 0x4ade80 border to the new slot and reverts the old slot to 0x8194ad
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      s.renderOverlays();
+
+      const slot1Rect = s.getArmoryTurretSlotRect(1);
+      const slot1PreBorders = getSlotBorderEdges(s.overlayGfx.fillRects, slot1Rect, 1);
+      expect(slot1PreBorders).toHaveLength(4);
+      for (const edge of slot1PreBorders) {
+        expect(edge.color).toBe(0x8194ad);
+      }
+
+      s.handleArmoryTurretAction(1, true);
+      s.renderOverlays();
+
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+      expect(s.armoryTurretSlots[1]!.subText.text).toBe('已装配出战');
+      expect(s.armoryTurretSlots[1]!.subText.style.color).toBe('#4ade80');
+
+      const slot1EquippedBorders = getSlotBorderEdges(s.overlayGfx.fillRects, slot1Rect, 2);
+      expect(slot1EquippedBorders).toHaveLength(4);
+      for (const edge of slot1EquippedBorders) {
+        expect(edge.color).toBe(0x4ade80);
+        expect(edge.alpha).toBe(1);
+      }
+      expect(
+        getSlotBorderEdges(s.overlayGfx.fillRects, slot1Rect, 2).filter(
+          (r) => r.color === 0xfbbf24 || r.color === 0xf59e0b,
+        ),
+      ).toHaveLength(0);
+
+      const slot0RevertedBorders = getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, 1);
+      expect(slot0RevertedBorders).toHaveLength(4);
+      for (const edge of slot0RevertedBorders) {
+        expect(edge.color).toBe(0x8194ad);
+        expect(edge.alpha).toBe(1);
+      }
+      expect(getSlotBorderEdges(s.overlayGfx.fillRects, slot0Rect, 2)).toHaveLength(0);
+    } finally {
+      s.events.emit('shutdown');
     }
   });
 });

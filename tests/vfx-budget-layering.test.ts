@@ -2103,6 +2103,135 @@ describe('AshtideScene live combat particle budget, priority eviction & congeste
       } finally {
         bossCountSpy.mockRestore();
       }
+
+      // [Deep Audit #1 (P1)]: Cross-team #89M4 T20 Ashencrown P1 cease-fire furnace backfire 6 shards MUST spawn at priority=3
+      // under 80-cap priority=2 saturation and reuse hoisted backwashActiveCombat (<= 1 total pool scan, NOT 7)
+      s.resetTransientWorldFxPools();
+      s.sim.tick = 990;
+      for (let i = 0; i < 80; i += 1) {
+        const p = s.particles[i]!;
+        p.active = true;
+        p.kind = 'spark';
+        p.priority = 2;
+        p.x = 123;
+        p.y = 400;
+        p.elapsedMs = 40 + (i % 20);
+        p.lifeMs = 200;
+      }
+      const furnaceCountSpy = vi.spyOn(sAny, 'countActiveCombatParticles');
+      try {
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 990,
+            targetId: 9902,
+            kind: 'tidebringer-ashencrown',
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            counterplayBreak: true,
+            x: 270,
+            y: 340,
+            value: 0,
+            backfireShieldDamage: 120,
+          },
+        ]);
+        const furnaceShards = s.particles.filter(
+          (p) => p.active && p.kind === 'shard' && p.x === 270 && p.y === 340,
+        );
+        expect(
+          furnaceShards.length,
+          'Deep-Audit P1-a: T20 Ashencrown P1 cease-fire furnace backfire commits all 6/6 shards at 80-cap p2 saturation',
+        ).toBe(6);
+        expect(
+          furnaceShards.every((p) => p.priority === 3),
+          'Deep-Audit P1-a: furnace backfire shards are tagged priority=3',
+        ).toBe(true);
+        expect(
+          s.particles.filter((p) => p.active && p.kind !== 'steam').length,
+          'Deep-Audit P1-a: total active combat particles stays strictly <= 80',
+        ).toBeLessThanOrEqual(80);
+        expect(
+          furnaceCountSpy.mock.calls.length,
+          'Deep-Audit P1-a: furnace backfire reuses hoisted backwashActiveCombat (<= 1 scan total, not 7)',
+        ).toBeLessThanOrEqual(1);
+      } finally {
+        furnaceCountSpy.mockRestore();
+      }
+
+      // [Deep Audit #1 (P1)]: Cross-team #89M4 T20 Ashencrown P2/P3 escort-kill tether backlash 6 shards MUST spawn at priority=3
+      // under 80-cap priority=2 saturation with hoisted countActiveCombatParticles (<= 1 scan, NOT 6)
+      s.resetTransientWorldFxPools();
+      s.sim.tick = 995;
+      for (let i = 0; i < 80; i += 1) {
+        const p = s.particles[i]!;
+        p.active = true;
+        p.kind = 'spark';
+        p.priority = 2;
+        p.x = 123;
+        p.y = 400;
+        p.elapsedMs = 40 + (i % 20);
+        p.lifeMs = 200;
+      }
+      const prevAshers = s.sim.ashers;
+      const bossEscortTarget = {
+        id: 9903,
+        isBoss: true,
+        kind: 'tidebringer-ashencrown',
+        tidebringerId: 'tidebringer-ashencrown',
+        archetype: 'warden',
+        formIndex: 2,
+        hp: 900,
+        maxHp: 1000,
+        shield: 100,
+        maxShield: 200,
+        x: 270,
+        y: 300,
+        radius: 46,
+        enteringTicks: 0,
+        phaseTransitionTicks: 0,
+        shieldTetherReduction: 0,
+      };
+      (s.sim as unknown as { ashers: unknown[] }).ashers = [bossEscortTarget];
+      const sInternals = s as unknown as {
+        preStepAsherById: {
+          set: (id: number, snap: { hp: number; shield: number; y: number }) => void;
+          clear: () => void;
+        };
+        applyAshencrownEscortBacklashFx: (
+          bossId: number,
+          events: readonly unknown[],
+          bossFxFi: number,
+          hasBossPhaseChangeInBatch: boolean,
+        ) => void;
+      };
+      sInternals.preStepAsherById.set(9903, { hp: 1000, shield: 200, y: 300 });
+      const backlashCountSpy = vi.spyOn(sAny, 'countActiveCombatParticles');
+      try {
+        sInternals.applyAshencrownEscortBacklashFx(9903, [], 1, false);
+        const backlashShards = s.particles.filter(
+          (p) => p.active && p.kind === 'shard' && p.x === 270 && p.y === 300,
+        );
+        expect(
+          backlashShards.length,
+          'Deep-Audit P1-b: T20 Ashencrown escort-kill tether backlash commits all 6/6 shards at 80-cap p2 saturation',
+        ).toBe(6);
+        expect(
+          backlashShards.every((p) => p.priority === 3),
+          'Deep-Audit P1-b: escort-kill backlash shards are tagged priority=3',
+        ).toBe(true);
+        expect(
+          s.particles.filter((p) => p.active && p.kind !== 'steam').length,
+          'Deep-Audit P1-b: total active combat particles stays strictly <= 80',
+        ).toBeLessThanOrEqual(80);
+        expect(
+          backlashCountSpy.mock.calls.length,
+          'Deep-Audit P1-b: escort-kill backlash hoists countActiveCombatParticles (<= 1 scan, not 6)',
+        ).toBeLessThanOrEqual(1);
+      } finally {
+        backlashCountSpy.mockRestore();
+        sInternals.preStepAsherById.clear();
+        (s.sim as unknown as { ashers: unknown }).ashers = prevAshers;
+      }
     } finally {
       s.events.emit('shutdown');
     }
