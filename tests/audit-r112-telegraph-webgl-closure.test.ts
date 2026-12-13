@@ -1300,7 +1300,46 @@ describe('R112 5-Axis Red-Team Audit Closure (R112-1..R112-4)', () => {
           : new MockCanvas2DGraphics(s.textures as never);
       s.worldGfx = gfx;
 
-      // Capture calm road/defense-line prefix so static road stripes before the ground layer are excluded
+      // Capture road + defense-line prefix with silent lookalike ashers at identical positions
+      // so defense-line threat glow matches 1:1 and prefix-stripping starts cleanly at the ground-emitter layer!
+      const silentWarder = makeBaseAsher({
+        id: 201,
+        kind: 'ash-warder',
+        archetype: 'crawler',
+        x: 220,
+        y: 660,
+        radius: 18,
+        hp: 120,
+        maxHp: 120,
+        bulwarkAura: undefined,
+      });
+      const silentHexer = makeBaseAsher({
+        id: 202,
+        kind: 'scorch-hexer',
+        archetype: 'spitter',
+        x: 320,
+        y: 540,
+        radius: 16,
+        hp: 80,
+        maxHp: 80,
+        stopRange: 420,
+        rangedAttackIntervalTicks: 60,
+        rangedCooldownTicks: 60, // not charging
+        turretHeatOnHit: 18,
+      });
+      const silentVolatile = makeBaseAsher({
+        id: 203,
+        kind: 'flare-skitter',
+        archetype: 'sprinter',
+        x: 245,
+        y: DEFENSE_LINE_Y - 55,
+        radius: 16,
+        hp: 30,
+        maxHp: 30,
+        selfDestructOnAttack: false,
+      });
+      s.sim.ashers = [silentWarder, silentHexer, silentVolatile];
+      s.renderInterp.snap(s.sim);
       s.renderWorld(1);
       const calmOps = [...gfx.ops];
 
@@ -1367,22 +1406,6 @@ describe('R112 5-Axis Red-Team Audit Closure (R112-1..R112-4)', () => {
         TELEGRAPH_DROP_STANDARD_FLASH_HEX,
         TELEGRAPH_DROP_CRITICAL_FLASH_HEX,
       ]);
-      // Ground bright core hexes from #9 Bulwark (teal/cyan) & #8 sightline (amber/gold) & telegraphs
-      const groundCoreHexes = new Set<number>([
-        ...telegraphFgHexes,
-        0x64d4ec,
-        0x67e8f9,
-        0x38bdf8,
-        0x5de2c8,
-        0x34d399,
-        0xf59e0b,
-        0xfbbf24,
-        0xfdba74,
-        0xfb923c,
-        0xffb454,
-        0xfde047,
-        0xe8aa48,
-      ]);
 
       const telegraphFgOps = gfx.ops.filter((op) => telegraphFgHexes.has(op.color));
       expect(telegraphFgOps.length, `${backend}: telegraph foregrounds rendered`).toBeGreaterThan(10);
@@ -1404,7 +1427,8 @@ describe('R112 5-Axis Red-Team Audit Closure (R112-1..R112-4)', () => {
       const dynamicStartOrder = prefixLen < gfx.ops.length ? gfx.ops[prefixLen]!.order : 0;
 
       // Inspect every #0d1015 dark backing inside the dynamic ground emitter span (dynamicStartOrder..lastTelegraphFgOrder):
-      // NONE may appear AFTER any bright ground core (alpha >= 0.45 excludes Pass-1 soft 0.14 Bulwark fill discs)!
+      // EVERY non-backing op with alpha >= 0.45 is a bright ground core (#9 Bulwark, #8 sightline, Boss, or telegraph;
+      // Pass-1 soft Bulwark fill discs stay <= 0.14 alpha). NONE of the #0d1015 backings may appear AFTER ANY bright core!
       const groundSpan = gfx.ops.filter(
         (op) =>
           op.order >= dynamicStartOrder &&
@@ -1412,8 +1436,14 @@ describe('R112 5-Axis Red-Team Audit Closure (R112-1..R112-4)', () => {
           op.minY >= TOP_ENGAGE_Y - 40 &&
           op.maxY <= DEFENSE_LINE_Y + 40,
       );
-      const groundCores = groundSpan.filter((op) => groundCoreHexes.has(op.color) && op.alpha >= 0.45);
-      expect(groundCores.length, `${backend}: ground cores rendered`).toBeGreaterThan(10);
+      const groundCores = groundSpan.filter(
+        (op) => op.color !== TELEGRAPH_BACKING_HEX && op.alpha >= 0.45,
+      );
+      const nonTelegraphGroundCores = groundCores.filter((op) => !telegraphFgHexes.has(op.color));
+      expect(
+        nonTelegraphGroundCores.length,
+        `${backend}: #9 Bulwark / #8 sightline bright ground cores actually rendered`,
+      ).toBeGreaterThan(20);
       const firstGroundCoreOrder = groundCores[0]!.order;
 
       const darkBackingBeforeCore = groundSpan.filter(
@@ -1424,7 +1454,7 @@ describe('R112 5-Axis Red-Team Audit Closure (R112-1..R112-4)', () => {
       );
       expect(
         darkBackingBeforeCore.length,
-        `${backend} [R112-2]: telegraph #0d1015 dark backings emitted in Global Pass-1 before bright cores`,
+        `${backend} [R112-2]: telegraph & ground #0d1015 dark backings emitted in Global Pass-1 before bright cores`,
       ).toBeGreaterThan(20);
 
       const darkBackingAfterCore = groundSpan.filter(
