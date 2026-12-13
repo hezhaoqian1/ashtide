@@ -18834,4 +18834,271 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       }
     }
   });
+
+  it('66. [Wave-32O] Touch ARMORY_PILL multi-touch chord guard blocks role:"ui" second fingers in both Path A (Armory->UI) and Path B (UI->Armory) without aim pass-through, while preserving clean single-finger Armory tap and aim+throttle concurrency', () => {
+    type Wave32OAccess = SceneTestAccess & {
+      activePointerIds: Set<number>;
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as Wave32OAccess;
+
+    const armoryX = TOUCH_ARMORY_PILL_HIT_RECT.x + TOUCH_ARMORY_PILL_HIT_RECT.w * 0.5;
+    const armoryY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h * 0.5;
+    const throttleDownX =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.w * 0.5;
+    const throttleDownY =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.y + DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.h * 0.5;
+    const throttleUpX =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.w * 0.5;
+    const throttleUpY =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.y + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.h * 0.5;
+    const a11yMuteX = 412;
+    const a11yShakeX = 460;
+    const a11yY = 933;
+
+    try {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      // Establish baseline aim in touch mode
+      s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+      s.input.emit('pointerup', makePointer(1, 270, 500, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      const baseAimX = s.aimX;
+      const baseAimY = s.aimY;
+
+      // ---- Path A1: Finger #1 holds ARMORY_PILL -> Finger #2 taps bottom-bar throttle [+] or empty bottom-bar ----
+      // A1a: ARMORY_PILL + throttle [+] (lift #1 then #2)
+      s.pendingThrottleDelta = 0;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(11, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(11);
+      expect(s.armoryOpen).toBe(false);
+
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(12, throttleUpX, throttleUpY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path A1a: bottom-bar throttle [+] touch MUST immediately clear pending ARMORY_PILL tap',
+      ).toBeNull();
+      expect(s.touchThrottleDownPointerId).toBe(12);
+
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(11, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      s.input.emit('pointerup', makePointer(12, throttleUpX, throttleUpY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.pendingThrottleDelta).toBe(1);
+      s.pendingThrottleDelta = 0;
+      expect(s.activePointerIds.size).toBe(0);
+
+      // A1b: ARMORY_PILL + bottom-bar empty band (120, 933) (lift #2 first, then #1)
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(13, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(13);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(14, 120, 933, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path A1b: empty bottom-bar touch MUST immediately clear pending ARMORY_PILL tap',
+      ).toBeNull();
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(14, 120, 933, true, false));
+      s.input.emit('pointerup', makePointer(13, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // ---- Path A2: Finger #1 holds ARMORY_PILL -> Finger #2 taps bottom-bar A11y pill [M] ----
+      const mutedBeforeA2 = s.audioMuted;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(15, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(15);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(16, a11yMuteX, a11yY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path A2: A11y pill [M] touch MUST immediately clear pending ARMORY_PILL tap',
+      ).toBeNull();
+      expect(s.touchA11yPillDownPointerId).toBe(16);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(16, a11yMuteX, a11yY, true, false));
+      expect(s.audioMuted).toBe(!mutedBeforeA2);
+      s.input.emit('pointerup', makePointer(15, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // ---- Path A3: Finger #1 holds ARMORY_PILL -> Finger #2 taps Top HUD / bunker dead-zone / out-of-bounds / second ARMORY_PILL finger ----
+      for (const [label, pid1, pid2, x2, y2] of [
+        ['Top HUD (y<66)', 21, 22, 270, 30],
+        ['Bunker dead-zone (y>850)', 23, 24, 270, 880],
+        ['Out-of-bounds pillarbox', 25, 26, -10, 400],
+        ['Second ARMORY_PILL finger', 27, 28, armoryX + 2, armoryY + 2],
+      ] as const) {
+        nowClockMs += 20;
+        s.input.emit('pointerdown', makePointer(pid1, armoryX, armoryY, true, true));
+        expect(s.touchArmoryPillDownPointerId).toBe(pid1);
+        nowClockMs += 10;
+        s.input.emit('pointerdown', makePointer(pid2, x2, y2, true, true));
+        expect(
+          s.touchArmoryPillDownPointerId,
+          `Path A3 (${label}): second touch finger MUST immediately clear pending ARMORY_PILL tap`,
+        ).toBeNull();
+        nowClockMs += 10;
+        s.input.emit('pointerup', makePointer(pid2, x2, y2, true, false));
+        s.input.emit('pointerup', makePointer(pid1, armoryX, armoryY, true, false));
+        expect(s.armoryOpen, `Path A3 (${label}): releasing both fingers MUST NOT open Armory`).toBe(
+          false,
+        );
+        expect(s.activePointerIds.size).toBe(0);
+      }
+
+      // ---- Path B1: Finger #1 holds bottom-bar throttle [-] or empty band -> Finger #2 grazes ARMORY_PILL ----
+      // B1a: throttle [-] held -> Finger #2 touches ARMORY_PILL
+      s.pendingThrottleDelta = 0;
+      s.leftClickBuffered = false;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(31, throttleDownX, throttleDownY, true, true));
+      expect(s.touchThrottleDownPointerId).toBe(31);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(32, armoryX, armoryY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path B1a: ARMORY_PILL touch while throttle [-] held MUST NOT arm pending Armory tap',
+      ).toBeNull();
+      expect(s.touchTracker.isUiPointerCaptured(32)).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(baseAimX);
+      expect(s.aimY).toBe(baseAimY);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(32, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      s.input.emit('pointerup', makePointer(31, throttleDownX, throttleDownY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.pendingThrottleDelta).toBe(-1);
+      s.pendingThrottleDelta = 0;
+      expect(s.activePointerIds.size).toBe(0);
+
+      // B1b: empty bottom-bar band (120, 933) held -> Finger #2 touches ARMORY_PILL
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(33, 120, 933, true, true));
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(34, armoryX, armoryY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path B1b: ARMORY_PILL touch while empty bottom-bar held MUST NOT arm pending Armory tap',
+      ).toBeNull();
+      expect(s.touchTracker.isUiPointerCaptured(34)).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(baseAimX);
+      expect(s.aimY).toBe(baseAimY);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(33, 120, 933, true, false));
+      s.input.emit('pointerup', makePointer(34, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // ---- Path B2: Finger #1 holds A11y pill [V] / Top HUD / bunker dead-zone / out-of-bounds -> Finger #2 grazes ARMORY_PILL ----
+      const shakeBeforeB2 = s.accessibility.shakeIntensity;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(41, a11yShakeX, a11yY, true, true));
+      expect(s.touchA11yPillDownPointerId).toBe(41);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(42, armoryX, armoryY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path B2a: ARMORY_PILL touch while A11y pill [V] held MUST NOT arm pending Armory tap',
+      ).toBeNull();
+      expect(s.touchTracker.isUiPointerCaptured(42)).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(baseAimX);
+      expect(s.aimY).toBe(baseAimY);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(42, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      s.input.emit('pointerup', makePointer(41, a11yShakeX, a11yY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.accessibility.shakeIntensity).not.toBe(shakeBeforeB2);
+      expect(s.activePointerIds.size).toBe(0);
+
+      for (const [label, pid1, pid2, x1, y1] of [
+        ['Top HUD (y<66)', 43, 44, 270, 30],
+        ['Bunker dead-zone (y>850)', 45, 46, 270, 880],
+        ['Out-of-bounds pillarbox', 47, 48, -10, 400],
+      ] as const) {
+        nowClockMs += 20;
+        s.input.emit('pointerdown', makePointer(pid1, x1, y1, true, true));
+        nowClockMs += 10;
+        s.input.emit('pointerdown', makePointer(pid2, armoryX, armoryY, true, true));
+        expect(
+          s.touchArmoryPillDownPointerId,
+          `Path B2 (${label}): ARMORY_PILL touch MUST NOT arm pending Armory tap`,
+        ).toBeNull();
+        expect(s.touchTracker.isUiPointerCaptured(pid2)).toBe(true);
+        expect(s.touchTracker.isAimPointerActive()).toBe(false);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.leftClickBuffered).toBe(false);
+        expect(s.aimX).toBe(baseAimX);
+        expect(s.aimY).toBe(baseAimY);
+        nowClockMs += 10;
+        s.input.emit('pointerup', makePointer(pid2, armoryX, armoryY, true, false));
+        s.input.emit('pointerup', makePointer(pid1, x1, y1, true, false));
+        expect(s.armoryOpen, `Path B2 (${label}): releasing ARMORY_PILL finger MUST NOT open Armory`).toBe(
+          false,
+        );
+        expect(s.activePointerIds.size).toBe(0);
+      }
+
+      // ---- Positive control 1: Clean single-finger touch tap on ARMORY_PILL opens Armory in combat/intermission/boss_intro ----
+      for (const [phase, pid] of [
+        ['combat', 51],
+        ['intermission', 52],
+        ['boss_intro', 53],
+      ] as const) {
+        s.sim.phase = phase;
+        nowClockMs += 25;
+        s.input.emit('pointerdown', makePointer(pid, armoryX, armoryY, true, true));
+        expect(s.touchArmoryPillDownPointerId, `single tap down in ${phase} MUST arm`).toBe(pid);
+        expect(s.armoryOpen).toBe(false);
+        nowClockMs += 15;
+        s.input.emit('pointerup', makePointer(pid, armoryX + 1, armoryY + 1, true, false));
+        expect(s.armoryOpen, `single tap up in ${phase} MUST open Armory`).toBe(true);
+        expect(s.touchArmoryPillDownPointerId).toBeNull();
+        s.closeArmoryResumeRun(false);
+        expect(s.armoryOpen).toBe(false);
+        expect(s.activePointerIds.size).toBe(0);
+      }
+
+      // ---- Positive control 2: Multi-touch combat aim + bottom-bar throttle [+] parallel chord remains 100% intact ----
+      s.sim.phase = 'combat';
+      s.pendingThrottleDelta = 0;
+      nowClockMs += 25;
+      s.input.emit('pointerdown', makePointer(61, 220, 480, true, true));
+      expect(s.touchTracker.getAimPointerId()).toBe(61);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerdown', makePointer(62, throttleUpX, throttleUpY, true, true));
+      expect(s.touchTracker.getAimPointerId()).toBe(61);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(62, throttleUpX, throttleUpY, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      expect(s.touchTracker.getAimPointerId()).toBe(61);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(61, 220, 480, true, false));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });
