@@ -37900,16 +37900,10 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         const progress = 1 - clamp(this.overheatUnlockReticleMs / OVERHEAT_UNLOCK_RETICLE_MS, 0, 1);
         const snapEase = 1 - (1 - progress) * (1 - progress);
-        const reducedMotion = this.isReducedMotionActive();
-        unlockRingR = reducedMotion ? 13 : 18 - 7.5 * snapEase;
+        unlockRingR = worldReducedMotion ? 13 : 18 - 7.5 * snapEase;
         unlockFade = 1 - progress * progress;
-        if (
-          Number.isFinite(unlockRingR) &&
-          unlockRingR > 0 &&
-          Number.isFinite(unlockFade) &&
-          unlockFade > 0.01
-        ) {
-          const calmUnlock = !flashVisible || reducedMotion;
+        if (Number.isFinite(unlockRingR) && unlockRingR > 0 && Number.isFinite(unlockFade) && unlockFade > 0.01) {
+          const calmUnlock = !flashVisible || worldReducedMotion;
           unlockColor = calmUnlock ? 0x5ea3cc : lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity);
           unlockAlpha = (calmUnlock ? 0.84 : 0.84 + 0.14 * flashIntensity) * unlockFade;
           overheatUnlockDraw = true;
