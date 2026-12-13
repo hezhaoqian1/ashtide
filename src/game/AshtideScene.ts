@@ -3256,6 +3256,34 @@ function fillStyledQuadFast(
   return true;
 }
 
+const VELTKAMP_SPLIT = 134217729; // 2^27 + 1 for exact 106-bit Dekker TwoProd
+
+function exactCross2D(a: number, b: number, c: number, d: number): number {
+  const p = a * b;
+  const ac = VELTKAMP_SPLIT * a;
+  const aHi = ac - (ac - a);
+  const aLo = a - aHi;
+  const bc = VELTKAMP_SPLIT * b;
+  const bHi = bc - (bc - b);
+  const bLo = b - bHi;
+  const pErr = aHi * bHi - p + aHi * bLo + aLo * bHi + aLo * bLo;
+
+  const q = c * d;
+  const cc = VELTKAMP_SPLIT * c;
+  const cHi = cc - (cc - c);
+  const cLo = c - cHi;
+  const dc = VELTKAMP_SPLIT * d;
+  const dHi = dc - (dc - d);
+  const dLo = d - dHi;
+  const qErr = cHi * dHi - q + cHi * dLo + cLo * dHi + cLo * dLo;
+
+  const diffHi = p - q;
+  const qVirt = p - diffHi;
+  const pVirt = diffHi + qVirt;
+  const diffLo = p - pVirt - (q - qVirt);
+  return diffHi + (diffLo + (pErr - qErr));
+}
+
 export function fillThickLineFast(
   g: Phaser.GameObjects.Graphics,
   x0: number,
@@ -3387,64 +3415,73 @@ export function fillThickLineFast(
         s0 = Number.isFinite(len) ? -len : -Infinity;
         s1 = 0;
       } else {
-        let ax = sx0;
-        let ay = sy0;
-        let bx = sx1;
-        let by = sy1;
-        for (let iter = 0; iter < 1100; iter += 1) {
-          if (Math.abs(ax - clipCx) <= 1e5 && Math.abs(ay - clipCy) <= 1e5) {
-            rx0 = ax;
-            ry0 = ay;
-            break;
-          }
-          if (Math.abs(bx - clipCx) <= 1e5 && Math.abs(by - clipCy) <= 1e5) {
-            rx0 = bx;
-            ry0 = by;
-            break;
-          }
-          const mx = 0.5 * ax + 0.5 * bx;
-          const my = 0.5 * ay + 0.5 * by;
-          if (
-            !Number.isFinite(mx) ||
-            !Number.isFinite(my) ||
-            (mx === ax && my === ay) ||
-            (mx === bx && my === by)
-          ) {
-            return false;
-          }
-          const leftHit =
-            Math.max(ax, mx) >= eMinX &&
-            Math.min(ax, mx) <= eMaxX &&
-            Math.max(ay, my) >= eMinY &&
-            Math.min(ay, my) <= eMaxY;
-          const rightHit =
-            Math.max(mx, bx) >= eMinX &&
-            Math.min(mx, bx) <= eMaxX &&
-            Math.max(my, by) >= eMinY &&
-            Math.min(my, by) <= eMaxY;
-          if (!leftHit && !rightHit) {
-            return false;
-          }
-          if (leftHit && rightHit) {
-            rx0 = mx;
-            ry0 = my;
-            break;
-          }
-          if (leftHit) {
-            bx = mx;
-            by = my;
-          } else {
-            ax = mx;
-            ay = my;
-          }
+        const maxX = Math.max(Math.abs(sx0), Math.abs(sx1));
+        const maxY = Math.max(Math.abs(sy0), Math.abs(sy1));
+        const expX = maxX > 0 ? clamp(Math.floor(Math.log2(maxX)), -950, 1023) : 0;
+        const expY = maxY > 0 ? clamp(Math.floor(Math.log2(maxY)), -950, 1023) : 0;
+        const scaleX = Math.pow(2, expX);
+        const scaleY = Math.pow(2, expY);
+        const scaleMax = Math.max(scaleX, scaleY);
+        const scaleMin = Math.min(scaleX, scaleY);
+        const dxNorm = sx1 / scaleMax - sx0 / scaleMax;
+        const dyNorm = sy1 / scaleMax - sy0 / scaleMax;
+        const lenNorm = Math.hypot(dxNorm, dyNorm);
+        if (!Number.isFinite(lenNorm) || !(lenNorm > 0)) {
+          return false;
         }
+        ux = dxNorm / lenNorm;
+        uy = dyNorm / lenNorm;
+
+        let x0n = sx0 / scaleX;
+        let y0n = sy0 / scaleY;
+        let x1n = sx1 / scaleX;
+        let y1n = sy1 / scaleY;
+        let boost = 1;
+        const m0 = Math.max(Math.abs(x0n), Math.abs(y0n));
+        const m1 = Math.max(Math.abs(x1n), Math.abs(y1n));
+        if (m0 > 0 && m0 < 1e-120) {
+          const bExp = Math.min(950, -Math.floor(Math.log2(m0)));
+          const bFactor = Math.pow(2, bExp);
+          x0n *= bFactor;
+          y0n *= bFactor;
+          boost *= bFactor;
+        }
+        if (m1 > 0 && m1 < 1e-120) {
+          const bExp = Math.min(950, -Math.floor(Math.log2(m1)));
+          const bFactor = Math.pow(2, bExp);
+          x1n *= bFactor;
+          y1n *= bFactor;
+          boost *= bFactor;
+        }
+        const detScaled = exactCross2D(x0n, y1n, y0n, x1n);
+        const dOrigin = (scaleMin / boost) * (detScaled / lenNorm);
+        const tPerp = clipCx * uy - clipCy * ux - dOrigin;
+        const clipHalfDiag = 0.5 * Math.hypot(eMaxX - eMinX, eMaxY - eMinY) + 2;
+        if (!Number.isFinite(tPerp) || Math.abs(tPerp) > clipHalfDiag) {
+          return false;
+        }
+        rx0 = clipCx - tPerp * uy;
+        ry0 = clipCy + tPerp * ux;
         if (!Number.isFinite(rx0) || !Number.isFinite(ry0)) {
           return false;
         }
-        const sNeg = Math.hypot(rx0 - sx0, ry0 - sy0);
-        const sPos = Math.hypot(sx1 - rx0, sy1 - ry0);
-        s0 = Number.isFinite(sNeg) ? -sNeg : -Infinity;
-        s1 = Number.isFinite(sPos) ? sPos : Infinity;
+        const d0x = sx0 - rx0;
+        const d0y = sy0 - ry0;
+        let sStart = d0x * ux + d0y * uy;
+        if (!Number.isFinite(sStart)) {
+          sStart = (sx0 / scaleMax) * ux + (sy0 / scaleMax) * uy < 0 ? -Infinity : Infinity;
+        }
+        const d1x = sx1 - rx0;
+        const d1y = sy1 - ry0;
+        let sEnd = d1x * ux + d1y * uy;
+        if (!Number.isFinite(sEnd)) {
+          sEnd = (sx1 / scaleMax) * ux + (sy1 / scaleMax) * uy >= 0 ? Infinity : -Infinity;
+        }
+        if (!(sEnd > sStart)) {
+          return false;
+        }
+        s0 = sStart;
+        s1 = sEnd;
       }
       for (let edge = 0; edge < 4; edge += 1) {
         const p = edge === 0 ? -ux : edge === 1 ? ux : edge === 2 ? -uy : uy;

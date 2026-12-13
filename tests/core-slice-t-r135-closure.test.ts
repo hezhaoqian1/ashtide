@@ -675,4 +675,82 @@ describe('Core Slice T — R135-5 [P2]: fillThickLineFast two-sided huge-segment
       expect(m.getNanCount()).toBe(0);
     }
   });
+
+  it('T2E: asymmetric huge non-power-of-2-slope lines (1e17..1e150 ratios) render with exact sub-pixel intercept and zero lateral drift', () => {
+    // 1. y = 1.25x through (0,0) -> (540, 675), 100x asymmetric endpoints
+    {
+      const m = makeTriMock();
+      expect(fillThickLineFast(m.g, -1e19, -1.25e19, 1e21, 1.25e21, 6, 0xff0000, 1, HIGHWAY_CLIP)).toBe(true);
+      expect(m.getNanCount()).toBe(0);
+      const b = m.bounds();
+      expect(b.minX).toBeCloseTo(0, 4);
+      expect(b.maxX).toBeCloseTo(540, 4);
+      expect(b.minY).toBeCloseTo(0, 4);
+      expect(b.maxY).toBeCloseTo(675 + 3 / Math.cos(Math.atan(1.25)), 2);
+    }
+    // 2. y = 3x through (0,0) -> (320, 960), 1000x asymmetric endpoints
+    for (const [x0, y0, x1, y1, label] of [
+      [-1e19, -3e19, 1e22, 3e22, 'y=3x 1e19..1e22'],
+      [-1e18, -3e18, 1e21, 3e21, 'y=3x 1e18..1e21'],
+      [-1e17, -3e17, 1e21, 3e21, 'y=3x 1e17..1e21'],
+    ] as const) {
+      const m = makeTriMock();
+      expect(fillThickLineFast(m.g, x0, y0, x1, y1, 6, 0xff0000, 1, HIGHWAY_CLIP), label).toBe(true);
+      expect(m.getNanCount(), label).toBe(0);
+      const b = m.bounds();
+      const halfSpanX = (3 * Math.sqrt(10)) / 3;
+      expect(b.minX, `${label} minX`).toBeCloseTo(0, 4);
+      expect(b.maxX, `${label} maxX (no lateral shift)`).toBeCloseTo(320 + halfSpanX, 3);
+      expect(b.minY, `${label} minY`).toBeCloseTo(0, 4);
+      expect(b.maxY, `${label} maxY`).toBeCloseTo(960, 4);
+    }
+    // 3. Exact float64 power-of-2^500 non-power-of-2 slope y = 1.5x through (0,0) -> (540, 810)
+    {
+      const S = 2 ** 500;
+      const m = makeTriMock();
+      expect(
+        fillThickLineFast(
+          m.g,
+          -(1 + 2 ** -50) * S,
+          -1.5 * (1 + 2 ** -50) * S,
+          16 * S,
+          24 * S,
+          6,
+          0xff0000,
+          1,
+          HIGHWAY_CLIP,
+        ),
+      ).toBe(true);
+      expect(m.getNanCount()).toBe(0);
+      const b = m.bounds();
+      expect(b.minX).toBeCloseTo(0, 4);
+      expect(b.maxX).toBeCloseTo(540, 4);
+      expect(b.minY).toBeCloseTo(0, 4);
+      expect(b.maxY).toBeCloseTo(810 + 3 * Math.hypot(1, 1.5), 2);
+    }
+    // 4. Extreme near-MAX_VALUE near-horizontal & asymmetric endpoint ratio (1e6 vs 1e308)
+    {
+      const m = makeTriMock();
+      expect(fillThickLineFast(m.g, -1e308, 300, 1e308, 300.0001, 6, 0xff0000, 1, HIGHWAY_CLIP)).toBe(true);
+      expect(m.getNanCount()).toBe(0);
+      const b = m.bounds();
+      expect(b.minX).toBeCloseTo(0, 4);
+      expect(b.maxX).toBeCloseTo(540, 4);
+      expect(b.minY).toBeCloseTo(297, 3);
+      expect(b.maxY).toBeCloseTo(303, 3);
+    }
+  });
+
+  it('T2F: strictly off-screen asymmetric huge lines (y=3x-2041, y=3x+1014) emit 0 phantom triangles', () => {
+    const phantomCases: ReadonlyArray<readonly [number, number, number, number, string]> = [
+      [-1e18, -3e18 - 2048, 3e20, 9e20, 'y(0)=-2041, y(540)=-421 strictly above viewport'],
+      [-1e18, -3e18 + 1024, 1e20, 3e20, 'y(0)=+1014, y(540)=+2634 strictly below viewport'],
+    ];
+    for (const [x0, y0, x1, y1, label] of phantomCases) {
+      const m = makeTriMock();
+      expect(fillThickLineFast(m.g, x0, y0, x1, y1, 6, 0xff0000, 1, HIGHWAY_CLIP), label).toBe(false);
+      expect(m.tris.length, `${label} draws 0 phantom tris`).toBe(0);
+      expect(m.getNanCount()).toBe(0);
+    }
+  });
 });
