@@ -26,6 +26,10 @@ export const ASHLING_DEBUT_BACKDROP_SCALE_MIN = 0.32;
 export const ASHLING_DEBUT_DUCK_ENTER_MS = 120;
 export const ASHLING_DEBUT_DUCK_EXIT_MS = 220;
 export const ASHLING_DEBUT_TEXT_DUCK_ATTENUATION = 0.08;
+export const ASHLING_DEBUT_TEXT_BACKING_PEAK_ALPHA = 0.74;
+export const ASHLING_DEBUT_TEXT_BACKING_REDUCED_MOTION_ALPHA = 0.7;
+export const ASHLING_DEBUT_TITLE_ROW_HEIGHT = 17;
+export const ASHLING_DEBUT_CUE_ROW_HEIGHT = 16;
 
 export interface AshlingDebutGraphicsLike {
   fillStyle(color: number, alpha?: number): unknown;
@@ -221,6 +225,51 @@ export function computeDebutBannerBackdropAlphaScale(
     ASHLING_DEBUT_BACKDROP_SCALE_MIN,
     1,
   );
+}
+
+/**
+ * Computes the localized dark backing strip alpha placed strictly behind Debut Banner text rows
+ * while smoked-glass ducking is active (`duck > 0`), restoring >= 8:1 WCAG Chinese text contrast
+ * over peak `#fffdf7` hit-flash enemies without opaque-filling the open smoked-glass plate.
+ * Reduced-motion mode snaps directly to a steady 0.70 strip floor with zero animation ramps.
+ */
+export function computeDebutBannerTextBackingAlpha(
+  duck: number,
+  viewAlpha: number,
+  reducedMotion: boolean,
+): number {
+  if (!Number.isFinite(duck) || duck <= 0 || !Number.isFinite(viewAlpha) || viewAlpha <= 0.01) {
+    return 0;
+  }
+  const safeDuck = clamp01(duck);
+  const safeAlpha = clamp01(viewAlpha);
+  if (reducedMotion === true) {
+    return clamp01(ASHLING_DEBUT_TEXT_BACKING_REDUCED_MOTION_ALPHA * safeAlpha);
+  }
+  return clamp01(ASHLING_DEBUT_TEXT_BACKING_PEAK_ALPHA * safeDuck * safeAlpha);
+}
+
+function estimateDebutBannerTextWidth(
+  text: string,
+  cjkAdvancePx: number,
+  asciiAdvancePx: number,
+): number {
+  if (
+    typeof text !== 'string' ||
+    text.length === 0 ||
+    !Number.isFinite(cjkAdvancePx) ||
+    cjkAdvancePx <= 0 ||
+    !Number.isFinite(asciiAdvancePx) ||
+    asciiAdvancePx <= 0
+  ) {
+    return 0;
+  }
+  let width = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    width += code <= 0x7f || code === 0x00b7 || code === 0x2022 ? asciiAdvancePx : cjkAdvancePx;
+  }
+  return width;
 }
 
 function lerpColorHex(a: number, b: number, t: number): number {
@@ -781,4 +830,117 @@ export function drawAshlingDebutBannerPlate(
   g.fillRect(boxX, boxY, boxW, borderH);
   g.fillRect(boxX, boxY + boxH - borderH, boxW, borderH);
   g.fillRect(boxX + boxW - capW, boxY, capW, boxH);
+}
+
+/**
+ * Draws compact zero-GC localized dark backing strips strictly behind the Debut Banner title
+ * and Chinese subtitle text rows when smoked-glass ducking is active (`duck > 0`).
+ * Uses `ASHLING_DEBUT_BACKDROP_HEX` and pure `fillRect` (zero `strokePath`), keeping the outer
+ * smoked-glass panel translucent so overlapping enemies remain un-sliced and legible behind it.
+ */
+export function drawAshlingDebutTextBackingStrips(
+  g: AshlingDebutGraphicsLike,
+  view: AshlingDebutBannerViewState,
+  worldWidth: number,
+  duck: number,
+  reducedMotion: boolean,
+  titleMeasuredWidth = 0,
+  cueMeasuredWidth = 0,
+): void {
+  if (
+    !g ||
+    !view ||
+    !view.active ||
+    !Number.isFinite(view.alpha) ||
+    view.alpha <= 0.01 ||
+    !Number.isFinite(duck) ||
+    duck <= 0
+  ) {
+    return;
+  }
+  if (
+    !Number.isFinite(view.plateY) ||
+    !Number.isFinite(view.plateHeight) ||
+    Math.abs(view.plateY) > MAX_SAFE_DEBUT_COORD_ABS ||
+    view.plateHeight <= 0 ||
+    view.plateHeight > MAX_SAFE_DEBUT_SIZE
+  ) {
+    return;
+  }
+  const isReducedMotion = reducedMotion === true;
+  if (isReducedMotion && !Number.isFinite(view.slideOffsetY)) {
+    return;
+  }
+  const stripAlpha = computeDebutBannerTextBackingAlpha(duck, view.alpha, isReducedMotion);
+  if (!(stripAlpha > 0.01)) {
+    return;
+  }
+  const boxX = resolveAshlingDebutPlateX(worldWidth);
+  const boxW = resolveAshlingDebutPlateWidth(worldWidth);
+  const boxY = isReducedMotion ? view.plateY - view.slideOffsetY : view.plateY;
+  const boxH = view.plateHeight;
+  if (
+    !Number.isFinite(boxY) ||
+    !Number.isFinite(boxH) ||
+    boxH <= 0 ||
+    Math.abs(boxY) > MAX_SAFE_DEBUT_COORD_ABS ||
+    Math.abs(boxY + boxH) > MAX_SAFE_DEBUT_COORD_ABS ||
+    Math.abs(boxX) > MAX_SAFE_DEBUT_COORD_ABS ||
+    Math.abs(boxX + boxW) > MAX_SAFE_DEBUT_COORD_ABS
+  ) {
+    return;
+  }
+
+  const borderH = Math.min(1.5, boxH);
+  const leftClearX = boxX + Math.min(5, boxW) + 1;
+  const rightClearX = boxX + boxW - Math.min(2, boxW) - 2;
+  const stripX = Math.max(leftClearX, boxX + 10);
+  const maxStripW = rightClearX - stripX;
+  const innerTop = boxY + borderH + 0.5;
+  const innerBottom = boxY + boxH - borderH - 0.5;
+  if (!(maxStripW > 4) || !(innerBottom > innerTop + 2)) {
+    return;
+  }
+
+  const safeTitleMeasured =
+    Number.isFinite(titleMeasuredWidth) &&
+    titleMeasuredWidth > 0 &&
+    titleMeasuredWidth <= MAX_SAFE_DEBUT_SIZE
+      ? titleMeasuredWidth
+      : 0;
+  const safeCueMeasured =
+    Number.isFinite(cueMeasuredWidth) &&
+    cueMeasuredWidth > 0 &&
+    cueMeasuredWidth <= MAX_SAFE_DEBUT_SIZE
+      ? cueMeasuredWidth
+      : 0;
+
+  const estTitleW = estimateDebutBannerTextWidth(view.title, 15.5, 8.5);
+  const estCueW = estimateDebutBannerTextWidth(view.cue, 12.5, 7);
+  const rawTitleW = estTitleW > 0 ? Math.max(estTitleW, safeTitleMeasured) : 0;
+  const rawCueW = estCueW > 0 ? Math.max(estCueW, safeCueMeasured) : 0;
+
+  const titleTop = Math.max(innerTop, boxY + 5);
+  const titleBottom = Math.min(innerBottom, titleTop + ASHLING_DEBUT_TITLE_ROW_HEIGHT);
+  const titleH = titleBottom - titleTop;
+  const titleW = rawTitleW > 0 ? Math.min(maxStripW, rawTitleW + 10) : 0;
+
+  const cueTop = Math.max(innerTop, boxY + 25);
+  const cueBottom = Math.min(innerBottom, cueTop + ASHLING_DEBUT_CUE_ROW_HEIGHT);
+  const cueH = cueBottom - cueTop;
+  const cueW = rawCueW > 0 ? Math.min(maxStripW, rawCueW + 10) : 0;
+
+  const drawTitle = titleW > 0 && titleH > 0;
+  const drawCue = cueW > 0 && cueH > 0;
+  if (!drawTitle && !drawCue) {
+    return;
+  }
+
+  g.fillStyle(ASHLING_DEBUT_BACKDROP_HEX, stripAlpha);
+  if (drawTitle) {
+    g.fillRect(stripX, titleTop, titleW, titleH);
+  }
+  if (drawCue) {
+    g.fillRect(stripX, cueTop, cueW, cueH);
+  }
 }

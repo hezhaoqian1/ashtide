@@ -128,7 +128,7 @@
 --max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：3450000）
 --max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：940000）
 --max-chunk=<bytes>        覆盖单 JS 分块上限（默认：1048576 / 1024 KiB）
---max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：281600 / 275 KiB）
+--max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：252928 / 247 KiB）
 --max-html=<bytes>         覆盖 index.html 上限（默认：12288 / 12 KiB）
 --max-zip=<bytes>          覆盖 .zip 归档上限（默认：983040 / 960 KiB）
 --precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 2713600 / 2650 KiB）
@@ -161,7 +161,7 @@
 | 环境变量 | 默认值 | 作用范围 | 规则与说明 |
 | --- | --- | --- | --- |
 | `ASHTIDE_BASE` | `./` | `vite.config.ts` | 控制生产构建资源路径前缀。默认 `./` 确保相对路径可移植；拒绝包含控制字符、引号、尖括号或反斜杠的值。**注意**：标准发布流水线（`build:verify` / `release`）的 HTML 审计强制禁止根绝对路径（如 `/assets/`），正式交付请保持默认 `./`。 |
-| `ASHTIDE_PHASER_MODE` | `slim` | `vite.config.ts`、`tools/release/phaser-slim*.{js,cjs,ts}` | 控制 Phaser 3.90 打包与 `dev` 预构建模式。默认 `slim` 经构建期/预构建期零侵入别名与 `resolveId`/`load` 钩子引入定制裁剪入口、10 组零损合并事件常量虚拟模块（将 163 个单常量 CJS 碎片收敛为 10 组字面量，消除 153 个冷启模块闭包与 `require()`）及轻量 `PipelineManager`/`FX`/`Mask`/`Matrix4`/`DataManager`/`CacheManager`/`Config`/`InputPlugin`/`InputManager`/`KeyboardPlugin`/`Pointer`/`PluginManager`/`SceneManager`/`ScaleManager`/`CameraManager`/`BaseCamera`/`TextureManager`/`CanvasTexture`/`Text`/`TextStyle`/`CanvasRenderer`/`WebGLRenderer`/`WebGLPipeline` 等桩（保留 WebGL + Canvas2D 双渲染器、`MultiPipeline`/`MobilePipeline`/`SinglePipeline`、`fastGraphicsBatch` 零开销批处理 fast-path、`Graphics.generateTexture`、`Image`、`Text`（含描边/阴影/自定义换行回调/padding/lineSpacing/WebGL 纹理上传与 LRU 缓存契约）、`Scale` FIT/RESIZE 与场景级键鼠/多指输入；剔除未使用的物理/瓦片/加载器/缓动/音效/粒子/14 组 PostFX/Utility/Light/Rope/BitmapMask/GeometryMask/3D Matrix4/Video·Audio 探针/矩阵数组工具/KeyCombo/KeyMap/Snapshot/非矩形 Geom/游戏对象拖拽命中与手势速度插值、动态插件加载、多场景切换队列、全屏 API、相机边界裁剪与 JSON 多相机反序列化、图集/雪碧图/压缩纹理/DynamicTexture/像素读回、`RenderTarget` & `WebGLFramebufferWrapper`、`WebGLRenderer` 30 次冷启压缩纹理扩展探针/FBO 栈/Spector/视频纹理上传、`WebGLPipeline` 未使用 uniform setter、`CanvasRenderer` 快照/renderToTexture/`GetBlendModes` 动态探针，以及 `Text` 内置英文折行/RTL DOM 挂载/`justify` 齐行/逐字 `letterSpacing`/`GetAdvancedValue` 与整包 `Math.RandomDataGenerator`，引擎块累计缩小 `76.7%` 至 `~277 kB` / `270.8 KiB` / `gz9 ~71.6 KiB` / `br11 ~60.2 KiB`，WebGL 冷启离屏 FBO 分配由 `58 -> 3 -> 0`（彻底清零空闲全屏 VRAM 帧缓冲）且消除 `30` 次冷启压缩纹理 `gl.getExtension` 探针、`12` 个空转 `BaseCache`、冷启 `CanvasFeatures` 4 次 `getImageData` 读回、每次 `CanvasTexture`/`Text`/`generateTexture` 构造期同步 `getImageData` GPU 停顿与像素数组分配、`Features` / `TextureManager._tempCanvas` 一次性 Canvas2D 创建、空闲 `stamp` Image 对象与 2 个 `InputManager` `TransformMatrix` 分配、`Config` 冷启 Alea RNG 与 `KeyMap` 反向映射表构造、8 项全屏 DOM 监听、2 项每帧空转 `UpdateList` 监听、每指针事件命中测试与平滑速度开销及 `CameraManager` 每帧闭包分配）；设为 `full` 可一键回退至完整版 Phaser 3.90（非法值快速报错）。 |
+| `ASHTIDE_PHASER_MODE` | `slim` | `vite.config.ts`、`tools/release/phaser-slim*.{js,cjs,ts}` | 控制 Phaser 3.90 打包与 `dev` 预构建模式。默认 `slim` 经构建期/预构建期零侵入别名与 `resolveId`/`load` 钩子引入定制裁剪入口、10 组零损合并事件常量虚拟模块（将 163 个单常量 CJS 碎片收敛为 10 组字面量，消除 153 个冷启模块闭包与 `require()`）、共享 fail-loud 辅助模块（`phaser-slim-unsupported.cjs`，统一 57 个 slim stub 诊断模板与 350+ 裁剪包装）及轻量 `PipelineManager`/`FX`/`Mask`/`Matrix4`/`DataManager`/`CacheManager`/`Config`/`InputPlugin`/`InputManager`/`KeyboardPlugin`/`Pointer`/`PluginManager`/`SceneManager`/`ScaleManager`/`CameraManager`/`BaseCamera`/`TextureManager`/`CanvasTexture`/`Frame`/`Texture`/`Text`/`TextStyle`/`Graphics`/`Earcut`/`GameObject`/`Size`/`TransformMatrix`/`Transform`/`Device.OS`/`Device.Browser`/`CanvasRenderer`/`WebGLRenderer`/`WebGLPipeline`/`WebGLShader` 等桩（保留 WebGL + Canvas2D 双渲染器、`MultiPipeline`/`MobilePipeline` 惰性单着色器冷启、移动端相机填充/闪屏复用 `MobilePipeline` 避免战中懒编译 `MultiPipeline`、`fastGraphicsBatch` 零开销批处理 fast-path、`Graphics.generateTexture`、`Image`、`Text`（含描边/阴影/自定义换行回调/padding/lineSpacing/WebGL 纹理上传与 LRU 缓存契约）、`Scale` FIT/RESIZE 与场景级键鼠/多指输入；剔除未使用的物理/瓦片/加载器/缓动/音效/粒子/14 组 PostFX/Utility/Light/Rope/BitmapMask/GeometryMask/SinglePipeline/3D Matrix4/Video·Audio 探针/矩阵数组工具/KeyCombo/KeyMap/Snapshot/非矩形 Geom/游戏对象拖拽命中与手势速度插值、动态插件加载、多场景切换队列、全屏 API、相机边界裁剪与 JSON 多相机反序列化、图集/雪碧图/压缩纹理/DynamicTexture/像素读回、`RenderTarget` & `WebGLFramebufferWrapper`、`WebGLRenderer` 30 次冷启压缩纹理扩展探针/FBO 栈/Spector/视频纹理上传、`WebGLPipeline` 未使用 uniform setter、`CanvasRenderer` 快照/renderToTexture/`GetBlendModes` 动态探针，以及 `Text` 内置英文折行/RTL DOM 挂载/`justify` 齐行/逐字 `letterSpacing`/`GetAdvancedValue` 与整包 `Math.RandomDataGenerator`，引擎块累计缩小 **`79.1%`** 至 **`~250 kB` / `244.05 KiB` / `gz9 66.07 KiB` / `br11 55.76 KiB`**，WebGL 冷启离屏 FBO 分配由 `58 -> 3 -> 0`、冷启着色器程序由 `12+ -> 3 -> 1` 且移动端全程保持单 program 零战中着色器编译卡顿）；设为 `full` 可一键回退至完整版 Phaser 3.90（非法值快速报错）。 |
 | `PORT` | `16782`（发布组验收固定 `16819`） | `vite.config.ts` (`dev`/`preview`) | 控制 Vite 本地开发/预览服务器端口（绑定 `127.0.0.1` 且 `strictPort: true`；非法值自动回退至 `16782`）。发布组所有预览、冒烟验收（`verify.ts` 默认 `16819`）与实机试玩统一固定使用 **`16819`**，与主仓 `16782` 及 QA 组 `16786` 严格隔离。 |
 | `SOURCE_DATE_EPOCH` | 未设置时取 `HEAD` 提交时间（无 Git 时取 `0`） | `tools/release/version.ts`、`vite.config.ts`、`package.ts` | 非负整数 Unix 秒数（上限 `8640000000000`）。用于显式固定构建时间戳（UTC），覆盖页面 `<meta>`、`window.__ASHTIDE_BUILD__`、`build-info.json`、`RELEASE_NOTES.md` 及 `.zip` 条目时间。 |
 | `ASHTIDE_RELEASE_TAG` | `v<packageVersion>+<7位短SHA>[-dirty]` | `tools/release/version.ts`、`cli.ts` | 显式指定版本标签（等效 `--tag`）。自动剥离 `refs/tags/` 前缀；数字开头自动补 `v`，`V` 开头转小写 `v`；校验合法字符并拦截 `..`/`//` 及尾部 `/` 或 `.`。产物目录与文件名 slug 由其安全规范化生成（最长 128 字符，并规避 Windows 保留设备名）。 |
@@ -191,13 +191,13 @@ release/
 ├── <slug>/                        # 解压即玩目录（含全部 13 项交付文件）
 │   ├── index.html                 # 含零白屏内联 #boot-loader 首屏壳与 file:// 提示
 │   ├── assets/
-│   │   ├── index-<hash>.js        # 入口与主场景编排块（~870 kB / gzip ~220 kB）
-│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~278 kB / 271.8 KiB / gz9 ~72.1 KiB / br11 ~60.6 KiB）
-│   │   ├── game-sim-<hash>.js     # 确定性模拟与元进度块（~604 kB / gzip ~171 kB）
-│   │   ├── game-data-<hash>.js    # 卡牌与敌人数据叶子块（~193 kB / gzip ~61 kB）
-│   │   ├── game-audio-<hash>.js   # 程序化音效与音乐引擎叶子块（~180 kB / gzip ~45 kB）
-│   │   ├── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~647 kB / gzip ~190 kB）
-│   │   └── game-ui-<hash>.js      # 局内交互面板与辅助 HUD 块（~123 kB / gzip ~38 kB）
+│   │   ├── index-<hash>.js        # 入口与主场景编排块（~957 KiB / gz9 ~238 KiB / br11 ~177 KiB）
+│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~244 KiB / gz9 ~66 KiB / br11 ~56 KiB）
+│   │   ├── game-sim-<hash>.js     # 确定性模拟与元进度块（~626 KiB / gz9 ~177 KiB / br11 ~143 KiB）
+│   │   ├── game-data-<hash>.js    # 卡牌与灰者数据叶子块（~191 KiB / gz9 ~60 KiB / br11 ~47 KiB）
+│   │   ├── game-audio-<hash>.js   # 程序化音效与音乐引擎叶子块（~158 KiB / gz9 ~45 KiB / br11 ~37 KiB）
+│   │   ├── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~745 KiB / gz9 ~218 KiB / br11 ~177 KiB）
+│   │   └── game-ui-<hash>.js      # 局内交互面板与辅助 HUD 块（~130 KiB / gz9 ~40 KiB / br11 ~35 KiB）
 │   ├── build-info.json
 │   ├── CHECKSUMS.sha256
 │   ├── RELEASE_NOTES.md
@@ -214,7 +214,7 @@ release/
 | 序号 | 包内路径 | 角色与内容说明 |
 | --- | --- | --- |
 | 1 | `index.html` | 游戏 HTML5 入口；全部静态资源采用相对路径 `./assets/...` + `modulepreload`；内置零外部请求的暗灰/熔金 `#boot-loader` 即刻首屏壳（支持 `prefers-reduced-motion`、异常/15s 超时重试与 `file://` 本地打开提示）；`<head>` 注入 3 项 `<meta name="ashtide-*">` 与只读冻结的 `window.__ASHTIDE_BUILD__` |
-| 2 | `assets/`（7 个带内容哈希的 JS 分块） | Vite 8 Rolldown 七分块零环产出：`phaser-engine-*.js`、`game-audio-*.js`、`game-data-*.js`、`game-sim-*.js`、`game-render-*.js`、`game-ui-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎/数据/音频块长效缓存解耦，引擎块 `< 274 KiB`） |
+| 2 | `assets/`（7 个带内容哈希的 JS 分块） | Vite 8 Rolldown 七分块零环产出：`phaser-engine-*.js`、`game-audio-*.js`、`game-data-*.js`、`game-sim-*.js`、`game-render-*.js`、`game-ui-*.js`、`index-*.js`（全块 `< 1024 KiB` 零告警，引擎/数据/音频块长效缓存解耦，引擎块锁死 `<= 247 KiB`） |
 | 3 | `build-info.json` | `schemaVersion: 1` 的机器可读构建元数据清单，记录版本标签、`git` 完整指纹、`toolchain`（Node/Vite 版本）、`distManifestSha256`、`distTotalBytes`、`distTotalGzipBytes` 以及按码点排序的 `files[]` 逐文件字节与 SHA-256 |
 | 4 | `CHECKSUMS.sha256` | 全包完整性校验清单（标准双空格格式 `<64位小写SHA-256>  <相对路径>`），覆盖包内除自身外的全部文件 |
 | 5 | `RELEASE_NOTES.md` | 本次交付版本的中文分类变更说明、版本指纹、前端产物体积、构建清单哈希及快速试玩指引 |
@@ -436,24 +436,24 @@ npm run release -- --precompress --smoke
   - `size-budget`：复用 2× 构建清单耗时 `0–1 ms`，校验 `dist/` 原始/Gzip/单块/Phaser/HTML/4 分块及 `.zip` 全部通过
   - `browser-smoke`：`/` 与 `/ashtide-playtest/` 双路径挂载 Canvas、`bootShellDismissed=true`、`frozenBuild=true`、零同源越界、0 报错
 
-### 6.2 首屏体积与冷启动性能对比（R3 优化前 vs R3 Gzip vs R4.4 Brotli Q11）
+### 6.2 首屏体积与冷启动性能对比（R3 优化前 vs R3 Gzip vs R4.4 / Round-4K-5 Brotli Q11）
 
 > 统一测试环境：同机 Headless Chrome `1280×720@1x`、端口 `127.0.0.1:16819`、`?seed=20261207`、禁用缓存、每次独立临时用户目录（`npm run release:bench` 采集，全部档位 `console=0 / page=0 / failedRequests=0` 且 `bootShellDismissed=100%`）。
 
-| 指标 | R3 优化前（`e16d461` 同口径基准） | R3 优化后（Gzip） | R4.4 `--precompress`（Brotli Q11） | Round-4B + `main`（Brotli Q11） | Round-4K-4A + `main@#533` 全量内容（Brotli Q11） | 总收益（对比 R3 优化前） |
+| 指标 | R3 优化前（`e16d461` 同口径基准） | R3 优化后（Gzip） | R4.4 `--precompress`（Brotli Q11） | Round-4B + `main`（Brotli Q11） | Round-4K-5 + R134 + `main@#579`（`eca2eca`，Brotli Q11） | 总收益（对比 R3 优化前） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dist/` 原始总体积 | `2,571,923 B` (`2.45 MiB`) | `1,913,297 B` (`1.82 MiB`) | `1,914,656 B` (`1.83 MiB`) | `2,973,830 B` (`2.84 MiB`) | **`3,137,868 B`** (`2.99 MiB`，含 8 组全量主干内容) | 引擎裁剪持续对冲全量内容扩张 |
-| `dist/` 压缩总体积（Gzip L9 / Brotli Q11） | `704,672 B` (`688.2 KiB` gz9) | `532,555 B` (`520.1 KiB` gz9) | `431,157 B` (`421.1 KiB` br11) | `642,533 B` (`627.5 KiB` br11) | **`690,885 B`**（**`674.7 KiB`** br11；`848.4 KiB` gz9） | **`-2.0%`**（较 gz9 再降 **`-20.5%`**） |
-| Phaser 3.90 引擎块（`full` vs `slim`） | `1,194.29 kB`（gz `318.37 kB`） | `527.50 kB`（gz `140.48 kB`） | `527.50 kB`（br11 `110.35 KiB`） | `348.44 kB`（br11 `74.95 KiB`） | **`278.37 kB`**（**`271.85 KiB`**，gz9 `72.05 KiB`，br11 **`60.56 KiB`**） | **`-76.7%`** raw / **`-76.8%`** gz |
-| WebGL 冷启动 FBO / 着色器程序 | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `3` FBO / `3` Program | **`0` FBO / `1` Program**（懒加载备选管线） | **`-100%`** FBO / **`-91.7%+`** Shader |
-| **Regular 4G**（`~10 Mbps / 40ms RTT`，5 次中位数）**FCP** | `2,360.0 ms` | `508.0 ms`（gz） | `416.0 ms`（br11） | `516.0 ms`（br11） | **`532.0 ms`**（br11，线传 `677.0 KiB`） | **`-77.5%`** |
-| **Regular 4G** `canvasReadyMs` / `loadEventEnd` | `2,332.8 ms` / `2,644.6 ms` | `637.6 ms` / `955.4 ms`（gz） | `538.8 ms` / `792.4 ms`（br11） | `791.9 ms` / `807.7 ms`（br11） | **`847.9 ms`** / **`847.9 ms`**（min `735.5 ms`，mean `822.2 ms`） | **`-63.7%`** / **`-67.9%`** |
-| **Fast 3G**（`1.6 Mbps / 150ms RTT`，3 次中位数）**FCP** | `13,148.0 ms` | `584.0 ms`（gz） | `512.0 ms`（br11） | `480.0 ms`（br11） | **`648.0 ms`**（br11） | **`-95.1%`**（消除 ~12.5s 白屏） |
-| **Fast 3G** `canvasReadyMs` / `loadEventEnd` | `13,172.3 ms` / `13,654.5 ms` | `3,004.0 ms` / `3,374.6 ms`（gz） | `2,492.8 ms` / `2,737.2 ms`（br11） | `3,657.8 ms` / `3,635.7 ms`（br11） | **`3,871.7 ms`** / **`3,925.5 ms`**（br11 `677.0 KiB`） | **`-70.6%`** / **`-71.3%`** |
-| **Canvas2D 降级**（`--renderer=canvas`，2 次中位数）`canvasReadyMs` / `load` | `248.3 ms` / `373.0 ms`（不限速） | `127.0 ms` / `209.2 ms`（不限速） | — | `739.4 ms` / `765.3 ms`（4G br11） | **`814.9 ms`** / **`836.6 ms`**（4G br11；FCP **`494.0 ms`**） | 4G 弱网下 `< 0.85s` 首帧 |
+| `dist/` 原始总体积 | `2,571,923 B` (`2.45 MiB`) | `1,913,297 B` (`1.82 MiB`) | `1,914,656 B` (`1.83 MiB`) | `2,973,830 B` (`2.84 MiB`) | **`3,132,395 B`** (`2.99 MiB`，含 8 组全量主干内容) | 引擎裁剪持续对冲全量内容扩张 |
+| `dist/` 压缩总体积（Gzip L9 / Brotli Q11） | `704,672 B` (`688.2 KiB` gz9) | `532,555 B` (`520.1 KiB` gz9) | `431,157 B` (`421.1 KiB` br11) | `642,533 B` (`627.5 KiB` br11) | **`690,485 B`**（**`674.3 KiB`** br11；`848.3 KiB` gz9） | **`-2.0%`**（较 gz9 再降 **`-20.5%`**） |
+| Phaser 3.90 引擎块（`full` vs `slim`） | `1,194.29 kB`（gz `318.37 kB`） | `527.50 kB`（gz `140.48 kB`） | `527.50 kB`（br11 `110.35 KiB`） | `348.44 kB`（br11 `74.95 KiB`） | **`249.91 kB`**（**`244.05 KiB`**，gz9 **`66.07 KiB`**，br11 **`55.76 KiB`**） | **`-79.1%`** raw / **`-78.7%`** gz |
+| WebGL 冷启动 FBO / 着色器程序 | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `3` FBO / `3` Program | **`0` FBO / `1` Program**（移动端相机填充/闪屏全程复用 `MobilePipeline`） | **`-100%`** FBO / **`-91.7%+`** Shader |
+| **Regular 4G**（`~10 Mbps / 40ms RTT`，5 次中位数）**FCP** | `2,360.0 ms` | `508.0 ms`（gz） | `416.0 ms`（br11） | `516.0 ms`（br11） | **`604.0 ms`**（br11，min `548.0 ms`，线传 `676.6 KiB`） | **`-74.4%`** |
+| **Regular 4G** `canvasReadyMs` / `loadEventEnd` | `2,332.8 ms` / `2,644.6 ms` | `637.6 ms` / `955.4 ms`（gz） | `538.8 ms` / `792.4 ms`（br11） | `791.9 ms` / `807.7 ms`（br11） | **`830.6 ms`** / **`862.1 ms`**（min `753.1 ms`，mean `824.3 ms`） | **`-64.4%`** / **`-67.4%`** |
+| **Fast 3G**（`1.6 Mbps / 150ms RTT`，3 次中位数）**FCP** | `13,148.0 ms` | `584.0 ms`（gz） | `512.0 ms`（br11） | `480.0 ms`（br11） | **`564.0 ms`**（br11，min `556.0 ms`） | **`-95.7%`**（消除 ~12.6s 白屏） |
+| **Fast 3G** `canvasReadyMs` / `loadEventEnd` | `13,172.3 ms` / `13,654.5 ms` | `3,004.0 ms` / `3,374.6 ms`（gz） | `2,492.8 ms` / `2,737.2 ms`（br11） | `3,657.8 ms` / `3,635.7 ms`（br11） | **`3,852.3 ms`** / **`3,843.7 ms`**（br11 `676.6 KiB`，min `3,750.8 ms`） | **`-70.8%`** / **`-71.9%`** |
+| **Canvas2D 降级**（`--renderer=canvas`，2 次中位数）`canvasReadyMs` / `load` | `248.3 ms` / `373.0 ms`（不限速） | `127.0 ms` / `209.2 ms`（不限速） | — | `739.4 ms` / `765.3 ms`（4G br11） | **`809.4 ms`** / **`789.6 ms`**（4G br11；FCP **`554.0 ms`**） | 4G 弱网下 `< 0.85s` 首帧 |
 | Console / Page / Network 错误 | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | WebGL 与 Canvas2D 双渲染器 0 报错 |
 
-> 注 1：本地 `127.0.0.1` 不限速 RTT `< 1 ms`，浏览器在首个合成器帧提交前即已下载完并行分块并直接进入同步模块求值；而在真实网络环境（Regular 4G / Fast 3G）下，内联 `#boot-loader` 首屏壳将 FCP 从 `2.36 s / 13.15 s` 压低至 `~0.5 s`（`-78%` ~ `-96%`），彻底消除白屏等待。
+> 注 1：本地 `127.0.0.1` 不限速 RTT `< 1 ms`，浏览器在首个合成器帧提交前即已下载完并行分块并直接进入同步模块求值；而在真实网络环境（Regular 4G / Fast 3G）下，内联 `#boot-loader` 首屏壳将 FCP 从 `2.36 s / 13.15 s` 压低至 `~0.56–0.60 s`（`-74.4%` ~ `-95.7%`），彻底消除白屏等待。
 
 ### 6.3 最终试玩包实机真玩验收与存证截图（R4.3）
 

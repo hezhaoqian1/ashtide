@@ -42,9 +42,9 @@ export const DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS = 340;
 
 const DAMAGE_TAIL_FADE_START_NORMAL = DEFAULT_FEEL_CONFIG.damageNumbers.fadeOutStartRatio;
 const DAMAGE_TAIL_FADE_START_CRIT = clamp01(DAMAGE_TAIL_FADE_START_NORMAL + 0.03);
-const DAMAGE_TAIL_FADE_EXTRA_EXP_NON_CRIT = 0.5;
+const DAMAGE_TAIL_FADE_EXTRA_EXP_NON_CRIT = 0.44;
 const DAMAGE_TAIL_FADE_EXTRA_EXP_CRIT = 0.85;
-const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.26;
+const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.312;
 const DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT = 0.32;
 const CRIT_PLATE_INTERIOR_FADE_END_ALPHA = 0.65;
 const CRIT_PLATE_INTERIOR_FADE_START_ALPHA = 0.75;
@@ -80,8 +80,8 @@ function hasValidWebGLTexture(
 
 /**
  * Shapes combat damage-number tail alpha strictly within the final fadeout tail
- * (`progress > fadeStart`), using a gentler `1.5` power and `0.26` crisp snap cutoff for
- * non-crit popups (lifting `580/680` glance opacity while vanishing muddy `0.16..0.25` ghosts)
+ * (`progress > fadeStart`), using a crisp `1.44` power and `0.312` snap cutoff for
+ * non-crit popups (lifting `580/680` glance opacity while vanishing muddy `0.26..0.31` ghosts)
  * and preserving `1.85` power with `0.32` cutoff for crit plates/tabs.
  * Hold-window (`progress <= fadeStart`) and non-aging synthetic items preserve linear `rawAlpha`.
  */
