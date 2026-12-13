@@ -738,6 +738,7 @@ const splitProjModsScratch = { damageMult: 1, blastRadiusMult: 1 };
 const counterSalvoVisitedScratch: number[] = [];
 const counterSalvoKbScratch: MutableKnockbackCandidate[] = [];
 let counterSalvoKbCount = 0;
+let inHitCounterSalvo = false;
 let deferKillVentInAsherStep = false;
 let pendingKillVentRemainderScratch = 0;
 let pendingHeatRefundRemainderScratch = 0;
@@ -2370,6 +2371,10 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
 
   triggerOverheatBlast(state, events);
 
+  if (isSimDefeated(state)) {
+    return;
+  }
+
   if (thermalCap.active && thermalCap.consumed > 0 && thermalCap.cutTicks > 0 && turret.overheated) {
     // Cap partial (< cancelThreshold) lock reduction to <= 65% of total lock & keep heat strictly above unlockThreshold
     // so partial buyout NEVER instant-unlocks on the same tick or outperforms full >= 40 shield cancellation.
@@ -2723,10 +2728,14 @@ function applyExpansionExternalTurretDamage(
   }
   const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
   const effectiveDmg = incomingMult === 1 ? safeBase : round2(safeBase * incomingMult);
-  resolveEnemyAttackOnTurret(state, source, effectiveDmg, false, events, undefined);
-  if (state.hp <= 0 && !isSimDefeated(state)) {
-    triggerDefeat(state, events);
+  const extResult = resolveEnemyAttackOnTurret(state, source, effectiveDmg, false, events, undefined);
+  if (deferKillVentInAsherStep && extResult.unspentHeatRefund > 0) {
+    pendingHeatRefundRemainderScratch += extResult.unspentHeatRefund;
   }
+  // Defeat finalization (triggerDefeat -> run_end) is intentionally deferred to
+  // stepAshersAndBreaches / end-of-tick so the caller finishes emitting
+  // volatile_ashfall_blast / overheat_blast before run_end(defeat), while
+  // isSimDefeated(state) (state.hp <= 0) immediately halts subsequent tick phases.
 }
 
 const DEFAULT_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
@@ -8208,6 +8217,9 @@ function stepTurret(
         );
         if (shouldTriggerOverheatExpansion(state, maxHeat)) {
           enterTurretOverheat(state, events);
+          if (isSimDefeated(state)) {
+            return;
+          }
         }
       } else {
         effectivePassiveCoolRate = rawPassiveCoolRate;
@@ -8914,7 +8926,7 @@ function resolveRicochetVelocity(
 
 function stepBurnZones(state: SimState, events: SimEvent[]): void {
   const burnZones = state.burnZones;
-  if (state.phase !== 'combat' || burnZones.length === 0) {
+  if (state.phase !== 'combat' || isSimDefeated(state) || burnZones.length === 0) {
     return;
   }
 
@@ -20021,9 +20033,30 @@ function triggerHitCounterSalvo(
   events: SimEvent[],
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
 ): number {
-  if (state.hp <= 0 || state.phase === 'defeat') {
+  if (inHitCounterSalvo || state.hp <= 0 || state.phase === 'defeat') {
     return 0;
   }
+  inHitCounterSalvo = true;
+  try {
+    return triggerHitCounterSalvoBody(
+      state,
+      attacker,
+      isMeleeBreach,
+      events,
+      cardPoolOverride,
+    );
+  } finally {
+    inHitCounterSalvo = false;
+  }
+}
+
+function triggerHitCounterSalvoBody(
+  state: SimState,
+  attacker: Asher,
+  isMeleeBreach: boolean,
+  events: SimEvent[],
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
+): number {
   const cm = state.cardMods;
   const counterShots = Math.trunc(sanitizeFinite(cm.counterSalvoShots, 0, 0, 20));
   const heatRefund = sanitizeFinite(cm.counterSalvoHeatRefund, 0, 0, 1_000_000);
@@ -20519,6 +20552,7 @@ function resolveEnemyAttackOnTurret(
     state.tideState.breachedInTide += 1;
   }
 
+  let emittedHitEvent: MutableTurretHitEvent | null = null;
   if (
     remainingDmg > 0 ||
     barrierAbsorbed > 0 ||
@@ -20540,6 +20574,7 @@ function resolveEnemyAttackOnTurret(
       ...(attackKind !== undefined ? { attackKind } : {}),
     };
     events.push(hitEv as TurretHitEvent);
+    emittedHitEvent = hitEv;
     out.emittedHitEvent = hitEv;
   }
 
@@ -20578,6 +20613,7 @@ function resolveEnemyAttackOnTurret(
   out.blockedByAegis = false;
   out.hullDamaged = hullDamaged;
   out.unspentHeatRefund = unspentHeatRefund;
+  out.emittedHitEvent = emittedHitEvent;
   return out;
 }
 
@@ -21141,9 +21177,12 @@ function stepAshersAndBreaches(
               isBoss ? 'melee' : 'breach',
               cardPoolOverride,
             );
+            const attackBlockedByAegis = attackResult.blockedByAegis;
+            const attackEmittedHitEvent = attackResult.emittedHitEvent;
+            const attackUnspentHeatRefund = attackResult.unspentHeatRefund;
             if (scaledVolatileDmg > 0 && state.hp > 0) {
               const volEvStart = events.length;
-              resolveEnemyAttackOnTurret(
+              const volResult = resolveEnemyAttackOnTurret(
                 state,
                 asher,
                 scaledVolatileDmg,
@@ -21152,6 +21191,9 @@ function stepAshersAndBreaches(
                 undefined,
                 cardPoolOverride,
               );
+              if (volResult.unspentHeatRefund > 0) {
+                pendingHeatRefundRemainderScratch += volResult.unspentHeatRefund;
+              }
               events.push({
                 type: 'volatile_ashfall_blast',
                 tick: state.tick,
@@ -21192,18 +21234,18 @@ function stepAshersAndBreaches(
                 preY = asher.y;
               }
             }
-            if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
+            if (!attackBlockedByAegis && heatOnHit > 0 && state.hp > 0) {
               pendingHeatOnHit += heatOnHit;
-              if (attackResult.emittedHitEvent !== null) {
-                pendingHeatHitEventsScratch[pendingHeatHitCount] = attackResult.emittedHitEvent;
+              if (attackEmittedHitEvent !== null) {
+                pendingHeatHitEventsScratch[pendingHeatHitCount] = attackEmittedHitEvent;
                 pendingHeatHitRawScratch[pendingHeatHitCount] = heatOnHit;
                 pendingHeatHitCount += 1;
               }
-            } else if (heatOnHit > 0 && attackResult.emittedHitEvent !== null) {
-              attackResult.emittedHitEvent.appliedHeat = 0;
+            } else if (heatOnHit > 0 && attackEmittedHitEvent !== null) {
+              attackEmittedHitEvent.appliedHeat = 0;
             }
-            if (attackResult.unspentHeatRefund > 0) {
-              pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
+            if (attackUnspentHeatRefund > 0) {
+              pendingHeatRefundRemainderScratch += attackUnspentHeatRefund;
             }
             if (state.hp <= 0) {
               break;
@@ -21376,6 +21418,7 @@ function stepAshersAndBreaches(
     }
   } finally {
     clearPendingBossArrivalIds();
+    inHitCounterSalvo = false;
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
@@ -21992,7 +22035,11 @@ export function stepSim(
         }
       }
     }
-    if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
+    if (
+      !finalizedEarlyVictory &&
+      !isSimDefeated(state) &&
+      (state.phase === 'combat' || state.phase === 'intermission')
+    ) {
       beginDeferredKillVentPhase();
       stepProjectilesAndDamage(state, events);
       finishDeferredKillVentPhase(state, events);
@@ -22012,10 +22059,17 @@ export function stepSim(
         stepKilnDraftBellowsExpansion(state, events);
       }
     }
+    if (state.hp <= 0) {
+      triggerDefeat(state, events);
+    }
 
     const spawnerCorridorActive = isStepBossCorridorActive(state);
     clearStepRuleBossesCache();
-    if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
+    if (
+      !finalizedEarlyVictory &&
+      !isSimDefeated(state) &&
+      (state.phase === 'combat' || state.phase === 'intermission')
+    ) {
       stepTideSpawner(
         state,
         events,
@@ -22039,6 +22093,7 @@ export function stepSim(
     return events;
   } finally {
     clearPendingBossArrivalIds();
+    inHitCounterSalvo = false;
     deferKillVentInAsherStep = false;
     pendingKillVentRemainderScratch = 0;
     pendingHeatRefundRemainderScratch = 0;
