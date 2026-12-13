@@ -26,7 +26,7 @@ export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
   // index; dist raw ~3,130 KB / gz9 ~866 KB, leaving ~320 KB raw / ~74 KB gz headroom for full
   // 8-team feature expansion while keeping every single JS chunk strictly <= 1024 KiB, index.html
   // <= 12 KiB, and phaser-engine strictly locked <= 261 KiB [-77.9% vs stock Phaser]):
-  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4K-4C (~267 KB),
+  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4K-4C (~268 KB),
   // Round-4K-4B (~272 KB), Round-4K-4A (~278 KB), Round-4K-3 (~278 KB), Round-4K-2 (~289 KB),
   // Round-4K-1 (~290 KB), Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB),
   // Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB),

@@ -1,8 +1,13 @@
 /// <reference path="./node-env.d.ts" />
-import { existsSync } from 'node:fs';
+import { createHash, type Hash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { UserConfig } from 'vite';
-import { createAshtideViteConfig, resolvePhaserMode } from '../../vite.config.ts';
+import type { Plugin, UserConfig } from 'vite';
+import {
+  createAshtideViteConfig,
+  resolvePhaserMode,
+  type PhaserBuildMode,
+} from '../../vite.config.ts';
 import {
   readEnvCaseAware,
   resolveBuildIdentity,
@@ -25,6 +30,72 @@ export interface ViteQaConfig extends Omit<UserConfig, 'root' | 'server' | 'prev
 export const QA_ROOT_HEADER = 'X-Ashtide-Qa-Root';
 export const QA_INSTANCE_HEADER = 'X-Ashtide-Qa-Instance';
 export const QA_PHASER_MODE_HEADER = 'X-Ashtide-Qa-Phaser-Mode';
+export const QA_SLIM_HASH_HEADER = 'X-Ashtide-Qa-Slim-Hash';
+
+const SLIM_FINGERPRINT_PLUGIN_PREFIX = 'ashtide-qa-slim-fingerprint:';
+const SLIM_HASH_BYTE_CHUNK_SIZE = 4_096;
+
+function updateHashWithBytes(hash: Hash, bytes: Uint8Array): void {
+  for (let offset = 0; offset < bytes.length; offset += SLIM_HASH_BYTE_CHUNK_SIZE) {
+    const end = Math.min(bytes.length, offset + SLIM_HASH_BYTE_CHUNK_SIZE);
+    const chunk = bytes.subarray(offset, end);
+    hash.update(String.fromCharCode(...chunk), 'utf8');
+  }
+}
+
+/**
+ * Computes a deterministic 16-hex SHA-256 fingerprint covering `vite.config.ts` and all
+ * `tools/release/phaser-slim*` files under `qaRoot` when `phaserMode === 'slim'`.
+ * Returns `'full'` in full mode and gracefully degrades to `'missing'` without throwing
+ * when the root or target files are absent (e.g. minimal temporary test roots).
+ */
+export function computePhaserSlimFingerprint(
+  qaRoot: string,
+  phaserMode: PhaserBuildMode,
+): string {
+  if (phaserMode === 'full') {
+    return 'full';
+  }
+  try {
+    const normalizedRoot = resolve(qaRoot);
+    const entries: { readonly relPath: string; readonly absPath: string }[] = [];
+
+    const viteConfigPath = join(normalizedRoot, 'vite.config.ts');
+    if (existsSync(viteConfigPath) && !statSync(viteConfigPath).isDirectory()) {
+      entries.push({ relPath: 'vite.config.ts', absPath: viteConfigPath });
+    }
+
+    const releaseDir = join(normalizedRoot, 'tools', 'release');
+    if (existsSync(releaseDir) && statSync(releaseDir).isDirectory()) {
+      const slimNames = readdirSync(releaseDir)
+        .filter((name) => name.startsWith('phaser-slim'))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      for (let i = 0; i < slimNames.length; i += 1) {
+        const name = slimNames[i]!;
+        const absPath = join(releaseDir, name);
+        if (!statSync(absPath).isDirectory()) {
+          entries.push({ relPath: `tools/release/${name}`, absPath });
+        }
+      }
+    }
+
+    if (entries.length === 0) {
+      return 'missing';
+    }
+
+    const hash = createHash('sha256');
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      const bytes = readFileSync(entry.absPath);
+      hash.update(`file:${entry.relPath}\0${bytes.length}\0`, 'utf8');
+      updateHashWithBytes(hash, bytes);
+      hash.update('\0', 'utf8');
+    }
+    return hash.digest('hex').slice(0, 16);
+  } catch {
+    return 'missing';
+  }
+}
 
 const FALLBACK_QA_BUILD_IDENTITY: BuildIdentity = Object.freeze({
   packageVersion: '0.0.0',
@@ -101,12 +172,14 @@ export function createViteQaConfig(
   const rawPhaserMode = readEnvCaseAware(process.env, 'ASHTIDE_PHASER_MODE');
   const qaEnv: Readonly<Record<string, string | undefined>> =
     rawPhaserMode !== undefined ? { ASHTIDE_PHASER_MODE: rawPhaserMode } : {};
+  const slimFingerprint = computePhaserSlimFingerprint(qaRoot, phaserMode);
 
   const qaHeaders: Readonly<Record<string, string>> = {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'require-corp',
     [QA_ROOT_HEADER]: qaRoot,
     [QA_PHASER_MODE_HEADER]: phaserMode,
+    [QA_SLIM_HASH_HEADER]: slimFingerprint,
     ...(trimmedInstance.length > 0 ? { [QA_INSTANCE_HEADER]: trimmedInstance } : {}),
   };
 
@@ -116,21 +189,46 @@ export function createViteQaConfig(
     identity: resolveQaBuildIdentity(qaRoot),
   });
 
+  const serverOptions: ViteQaServerOptions = {
+    host: '127.0.0.1',
+    port,
+    strictPort: port > 0,
+    headers: qaHeaders,
+  };
+
+  if (phaserMode === 'slim') {
+    const slimFingerprintPlugin: Plugin = {
+      name: `${SLIM_FINGERPRINT_PLUGIN_PREFIX}${slimFingerprint}`,
+    };
+    const existingOptPlugins = baseConfig.optimizeDeps?.rolldownOptions?.plugins;
+    const nextOptPlugins =
+      existingOptPlugins === undefined
+        ? [slimFingerprintPlugin]
+        : Array.isArray(existingOptPlugins)
+          ? [...existingOptPlugins, slimFingerprintPlugin]
+          : [existingOptPlugins, slimFingerprintPlugin];
+
+    return {
+      ...baseConfig,
+      plugins: [...(baseConfig.plugins ?? []), slimFingerprintPlugin],
+      optimizeDeps: {
+        ...baseConfig.optimizeDeps,
+        rolldownOptions: {
+          ...baseConfig.optimizeDeps?.rolldownOptions,
+          plugins: nextOptPlugins,
+        },
+      },
+      root: qaRoot,
+      server: { ...serverOptions },
+      preview: { ...serverOptions },
+    };
+  }
+
   return {
     ...baseConfig,
     root: qaRoot,
-    server: {
-      host: '127.0.0.1',
-      port,
-      strictPort: port > 0,
-      headers: qaHeaders,
-    },
-    preview: {
-      host: '127.0.0.1',
-      port,
-      strictPort: port > 0,
-      headers: qaHeaders,
-    },
+    server: { ...serverOptions },
+    preview: { ...serverOptions },
   };
 }
 
