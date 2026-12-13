@@ -6,7 +6,7 @@ import {
   normalizeAccessibility,
   normalizeFeelConfig,
   resolveHitFlashDurationMs,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
 } from './config';
 import type { AccessibilitySettings, FeelConfig, PartialFeelConfig } from './config';
 import type { RenderRoadBounds, RenderSimEvent, WeaponKind } from './contracts';
@@ -528,7 +528,7 @@ export class FeedbackPipeline {
           const isCounterplayHeatFlareVent =
             event.abilityKind === 'heat_flare' &&
             event.counterplayBreak === true &&
-            !(typeof event.value === 'number' && event.value > 0);
+            (event.value === undefined || event.value === 0);
           if (
             event.phase === 'trigger' &&
             event.abilityKind !== 'summon' &&
@@ -566,7 +566,7 @@ export class FeedbackPipeline {
    * Zero-GC variant of `step(dtMs)` that writes step outputs into a caller-owned scratch record.
    */
   stepInto(dtMs: number, out: MutableFeedbackStepResult): FeedbackStepResult {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     const hitstopStep = this.hitstop.advanceInto(dt, this.hitstopStepScratch);
     const effDt = hitstopStep.effectiveDtMs;
     const frozenDt = Math.max(0, dt - effDt);
@@ -574,6 +574,8 @@ export class FeedbackPipeline {
     // Hit flash, normal-trauma leaky bucket, and damage-number reveal countdowns advance in real
     // time so 32ms armored flashes stay accurate, sustained combat trauma stays bounded, and
     // numbers emerge right as hitstop ends ("停 → 亮 → 数字").
+    // Unified sanitizeCooldownDtMs (<= 1e6) guarantees dtMs = 1e308 cannot bypass the 340ms WCAG
+    // muzzle-flash gate, trauma limiters, hitstop freeze, or prematurely reveal pending numbers.
     if (dt > 0) {
       this.hitFlash.update(dt);
       if (this.muzzleFlashCooldownMs > 0) {

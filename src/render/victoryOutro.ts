@@ -1,7 +1,13 @@
 import {
+  fillTriangleCanvas2D,
+  hasCanvas2DPolyMethods,
+  hasFastFillTriangle,
+} from './canvas2dFallback';
+import {
   clamp,
   clamp01,
   lerp,
+  resolveSafeIntensity01,
   sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
@@ -392,69 +398,94 @@ function lerpColorHex(a: number, b: number, t: number): number {
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
+function resolveSafeFlashIntensity(raw: number | undefined): number {
+  if (raw === undefined) {
+    return 1;
+  }
+  return resolveSafeIntensity01(true, raw);
+}
+
 function hasFlashAccessibilityField(
-  accessibility?: Partial<ClimaxFlashAccessibility>,
+  accessibility?: Partial<ClimaxFlashAccessibility> | null,
 ): accessibility is Partial<ClimaxFlashAccessibility> {
   return (
     accessibility !== undefined &&
-    (typeof accessibility.flashEnabled === 'boolean' || accessibility.flashIntensity !== undefined)
+    accessibility !== null &&
+    typeof accessibility === 'object' &&
+    (accessibility.flashEnabled !== undefined || accessibility.flashIntensity !== undefined)
   );
 }
 
 function resolveMergedFlashEnabled(
   baseEnabled: boolean,
-  accessibility?: Partial<ClimaxFlashAccessibility>,
+  accessibility?: Partial<ClimaxFlashAccessibility> | null,
 ): boolean {
-  if (accessibility !== undefined && typeof accessibility.flashEnabled === 'boolean') {
-    return accessibility.flashEnabled;
+  if (accessibility === null || (accessibility !== undefined && typeof accessibility !== 'object')) {
+    return false;
+  }
+  if (accessibility !== undefined && accessibility.flashEnabled !== undefined) {
+    return accessibility.flashEnabled === true;
   }
   return baseEnabled;
 }
 
-function sanitizeFlashIntensity01(value: number | undefined, defaultWhenUndefined = 1): number {
-  if (value === undefined) {
-    return clamp01(defaultWhenUndefined);
-  }
-  return Number.isFinite(value) ? clamp01(value) : 0;
-}
-
 function resolveMergedFlashIntensity(
   baseIntensity: number,
-  accessibility?: Partial<ClimaxFlashAccessibility>,
+  accessibility?: Partial<ClimaxFlashAccessibility> | null,
 ): number {
-  if (accessibility !== undefined && accessibility.flashIntensity !== undefined) {
-    return sanitizeFlashIntensity01(accessibility.flashIntensity, 1);
-  }
-  return sanitizeFlashIntensity01(baseIntensity, 1);
-}
-
-function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility>): number {
-  if (!accessibility) {
-    return 1;
-  }
-  if (accessibility.flashEnabled === false) {
+  if (accessibility === null || (accessibility !== undefined && typeof accessibility !== 'object')) {
     return 0;
   }
-  return sanitizeFlashIntensity01(accessibility.flashIntensity, 1);
+  if (accessibility !== undefined && accessibility.flashIntensity !== undefined) {
+    return resolveSafeIntensity01(true, accessibility.flashIntensity);
+  }
+  return resolveSafeIntensity01(true, baseIntensity);
 }
 
-function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput): number {
-  if (!input) {
+function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility> | null): number {
+  if (accessibility === undefined) {
     return 1;
   }
-  const hasExplicitEnabled = typeof input.flashEnabled === 'boolean';
+  if (accessibility === null || typeof accessibility !== 'object') {
+    return 0;
+  }
+  if (accessibility.flashEnabled !== undefined && accessibility.flashEnabled !== true) {
+    return 0;
+  }
+  return resolveSafeFlashIntensity(accessibility.flashIntensity);
+}
+
+function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput | null): number {
+  if (input === undefined) {
+    return 1;
+  }
+  if (input === null || typeof input !== 'object') {
+    return 0;
+  }
+  const hasExplicitEnabled = input.flashEnabled !== undefined;
   const hasExplicitIntensity = input.flashIntensity !== undefined;
   if (hasExplicitEnabled || hasExplicitIntensity) {
-    const enabled = hasExplicitEnabled
-      ? input.flashEnabled
-      : input.accessibility?.flashEnabled !== false;
+    let enabled: boolean;
+    if (hasExplicitEnabled) {
+      enabled = input.flashEnabled === true;
+    } else if (input.accessibility === undefined) {
+      enabled = true;
+    } else if (input.accessibility === null || typeof input.accessibility !== 'object') {
+      enabled = false;
+    } else if (input.accessibility.flashEnabled !== undefined) {
+      enabled = input.accessibility.flashEnabled === true;
+    } else {
+      enabled = true;
+    }
     if (!enabled) {
       return 0;
     }
     const rawIntensity = hasExplicitIntensity
       ? input.flashIntensity
-      : input.accessibility?.flashIntensity;
-    return sanitizeFlashIntensity01(rawIntensity, 1);
+      : input.accessibility !== null && typeof input.accessibility === 'object'
+        ? input.accessibility.flashIntensity
+        : undefined;
+    return resolveSafeFlashIntensity(rawIntensity);
   }
   return resolveFlashFactor(input.accessibility);
 }
@@ -612,6 +643,20 @@ function fillClampedRect(
   g.fillRect(x0, y0, cw, ch);
 }
 
+function isUsableVictoryGraphics(
+  g: VictoryOutroGraphicsLike | null | undefined,
+): g is VictoryOutroGraphicsLike {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    typeof g.fillRect !== 'function'
+  ) {
+    return false;
+  }
+  return hasFastFillTriangle(g) || hasCanvas2DPolyMethods(g);
+}
+
 function fillClampedTriangle(
   g: VictoryOutroGraphicsLike,
   x0: number,
@@ -631,14 +676,17 @@ function fillClampedTriangle(
   ) {
     return;
   }
-  g.fillTriangle(
-    clamp(x0, 0, CLIMAX_OUTRO_WORLD_WIDTH),
-    clamp(y0, 0, CLIMAX_OUTRO_WORLD_HEIGHT),
-    clamp(x1, 0, CLIMAX_OUTRO_WORLD_WIDTH),
-    clamp(y1, 0, CLIMAX_OUTRO_WORLD_HEIGHT),
-    clamp(x2, 0, CLIMAX_OUTRO_WORLD_WIDTH),
-    clamp(y2, 0, CLIMAX_OUTRO_WORLD_HEIGHT),
-  );
+  const cx0 = clamp(x0, 0, CLIMAX_OUTRO_WORLD_WIDTH);
+  const cy0 = clamp(y0, 0, CLIMAX_OUTRO_WORLD_HEIGHT);
+  const cx1 = clamp(x1, 0, CLIMAX_OUTRO_WORLD_WIDTH);
+  const cy1 = clamp(y1, 0, CLIMAX_OUTRO_WORLD_HEIGHT);
+  const cx2 = clamp(x2, 0, CLIMAX_OUTRO_WORLD_WIDTH);
+  const cy2 = clamp(y2, 0, CLIMAX_OUTRO_WORLD_HEIGHT);
+  if (hasFastFillTriangle(g)) {
+    g.fillTriangle(cx0, cy0, cx1, cy1, cx2, cy2);
+    return;
+  }
+  fillTriangleCanvas2D(g, cx0, cy0, cx1, cy1, cx2, cy2);
 }
 
 function fillDiamond(
@@ -801,12 +849,24 @@ export class ClimaxVictoryOutroController {
   ): ClimaxVictoryOutroSnapshot {
     this.active = true;
     this.isClimax = Boolean(isClimax);
-    if (hasFlashAccessibilityField(accessibility)) {
+    if (
+      accessibility === null ||
+      (accessibility !== undefined && typeof accessibility !== 'object')
+    ) {
+      this.lastFlashEnabled = false;
+      this.lastFlashIntensity = 0;
+      this.lastFlashFactor = 0;
+    } else if (hasFlashAccessibilityField(accessibility)) {
       this.lastFlashEnabled = resolveMergedFlashEnabled(this.lastFlashEnabled, accessibility);
       this.lastFlashIntensity = resolveMergedFlashIntensity(this.lastFlashIntensity, accessibility);
       this.lastFlashFactor = this.lastFlashEnabled ? this.lastFlashIntensity : 0;
     }
-    if (accessibility !== undefined && typeof accessibility.reducedMotion === 'boolean') {
+    if (
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      typeof accessibility.reducedMotion === 'boolean'
+    ) {
       this.lastReducedMotion = accessibility.reducedMotion;
     }
     if (this.isClimax) {
@@ -827,14 +887,24 @@ export class ClimaxVictoryOutroController {
     dtMs: number,
     accessibility?: Partial<ClimaxFlashAccessibility>,
   ): ClimaxVictoryOutroSnapshot {
-    if (hasFlashAccessibilityField(accessibility)) {
+    if (
+      accessibility === null ||
+      (accessibility !== undefined && typeof accessibility !== 'object')
+    ) {
+      this.lastFlashEnabled = false;
+      this.lastFlashIntensity = 0;
+      this.lastFlashFactor = 0;
+    } else if (hasFlashAccessibilityField(accessibility)) {
       this.lastFlashEnabled = resolveMergedFlashEnabled(this.lastFlashEnabled, accessibility);
       this.lastFlashIntensity = resolveMergedFlashIntensity(this.lastFlashIntensity, accessibility);
       this.lastFlashFactor = this.lastFlashEnabled ? this.lastFlashIntensity : 0;
     }
     const flash = this.lastFlashFactor;
     const reducedMotion =
-      accessibility !== undefined && typeof accessibility.reducedMotion === 'boolean'
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      typeof accessibility.reducedMotion === 'boolean'
         ? accessibility.reducedMotion
         : this.lastReducedMotion;
     this.lastReducedMotion = reducedMotion;
@@ -1165,6 +1235,9 @@ export function drawClimaxTideRecede(
   accessibility?: Partial<ClimaxFlashAccessibility>,
 ): void {
   if (
+    !isUsableVictoryGraphics(g) ||
+    !snapshot ||
+    typeof snapshot !== 'object' ||
     !snapshot.active ||
     !snapshot.isClimax ||
     snapshot.act === 'idle' ||
@@ -1173,15 +1246,22 @@ export function drawClimaxTideRecede(
     return;
   }
 
-  const hasFlashOverride = hasFlashAccessibilityField(accessibility);
+  const hasInvalidA11yOverride =
+    accessibility === null || (accessibility !== undefined && typeof accessibility !== 'object');
+  const hasFlashOverride = hasInvalidA11yOverride || hasFlashAccessibilityField(accessibility);
   const hasReducedMotionOverride =
-    accessibility !== undefined && typeof accessibility.reducedMotion === 'boolean';
+    accessibility !== null &&
+    accessibility !== undefined &&
+    typeof accessibility === 'object' &&
+    typeof accessibility.reducedMotion === 'boolean';
   const hasCorruptFlashFactor =
-    snapshot.flashFactor !== undefined && !Number.isFinite(snapshot.flashFactor);
+    snapshot.flashFactor !== undefined &&
+    (!Number.isFinite(snapshot.flashFactor) || snapshot.flashFactor > 1e6);
   const hasCorruptFlashIntensity =
-    snapshot.flashIntensity !== undefined && !Number.isFinite(snapshot.flashIntensity);
+    snapshot.flashIntensity !== undefined &&
+    (!Number.isFinite(snapshot.flashIntensity) || snapshot.flashIntensity > 1e6);
   const hasCorruptBaseFlash = hasCorruptFlashFactor || hasCorruptFlashIntensity;
-  const baseFlash = hasCorruptBaseFlash ? 0 : sanitizeFlashIntensity01(snapshot.flashFactor, 1);
+  const baseFlash = hasCorruptBaseFlash ? 0 : resolveSafeFlashIntensity(snapshot.flashFactor);
   const baseFlashEnabled =
     typeof snapshot.flashEnabled === 'boolean' ? snapshot.flashEnabled : baseFlash > 0;
   const hasBaseFlashDisabledConflict =
@@ -1192,7 +1272,7 @@ export function drawClimaxTideRecede(
       ? baseFlash > 0
         ? baseFlash
         : 1
-      : clamp01(snapshot.flashIntensity);
+      : resolveSafeIntensity01(true, snapshot.flashIntensity);
   const mergedFlashEnabled = hasFlashOverride
     ? resolveMergedFlashEnabled(baseFlashEnabled, accessibility)
     : baseFlashEnabled;
@@ -1209,7 +1289,11 @@ export function drawClimaxTideRecede(
   const resumeMotionFromTime =
     !reducedMotion && hasReducedMotionOverride && snapshot.reducedMotion === true;
   const recomputeFlashVisuals =
-    hasFlashOverride || hasReducedMotionOverride || hasCorruptBaseFlash || hasBaseFlashDisabledConflict;
+    hasFlashOverride ||
+    hasReducedMotionOverride ||
+    hasCorruptBaseFlash ||
+    hasBaseFlashDisabledConflict ||
+    snapshot.flashFactor !== flash;
   const washAlpha = recomputeFlashVisuals
     ? computeDawnWashAlpha(snapshot.act, snapshot.elapsedMs, qf, reducedMotion)
     : clamp(finiteOr(snapshot.dawnWashAlpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
@@ -1316,7 +1400,7 @@ export function drawClimaxTideRecede(
 
   // 3. 18 deterministic rising dawn-ember motes (zero allocation, diamond fillTriangle pairs).
   const motes = snapshot.motes;
-  const moteCount = Math.min(motes.length, CLIMAX_OUTRO_DAWN_MOTE_COUNT);
+  const moteCount = Array.isArray(motes) ? Math.min(motes.length, CLIMAX_OUTRO_DAWN_MOTE_COUNT) : 0;
   const recedeSec = reducedMotion
     ? 0
     : Math.max(0, finiteOr(snapshot.elapsedMs, 0) - CLIMAX_OUTRO_DETONATION_END_MS) * 0.001;
@@ -1382,7 +1466,7 @@ export function drawClimaxTideRecede(
       ? 0
       : resumeMotionFromTime
         ? clamp(computeBannerSlideOffsetY(snapshot.elapsedMs), -12, 16)
-        : clamp(finiteOr(snapshot.banner.slideOffsetY, 0), -12, 16);
+        : clamp(finiteOr(snapshot.banner?.slideOffsetY, 0), -12, 16);
     const px = CLIMAX_OUTRO_BANNER_RECT.x;
     const py = CLIMAX_OUTRO_BANNER_RECT.y + slideY;
     const pw = CLIMAX_OUTRO_BANNER_RECT.w;
@@ -1444,6 +1528,9 @@ export function drawClimaxVictoryCrest(
   g: VictoryOutroGraphicsLike,
   input?: ClimaxVictoryCrestInput,
 ): void {
+  if (!isUsableVictoryGraphics(g)) {
+    return;
+  }
   const baseAlpha = clamp01(finiteOr(input?.alpha, 1));
   const scale = clamp(finiteOr(input?.scale, 1), 0, 2);
   if (baseAlpha <= 0.001 || scale <= 0.001) {
@@ -1466,7 +1553,15 @@ export function drawClimaxVictoryCrest(
     typeof input?.reducedMotion === 'boolean'
       ? input.reducedMotion
       : input?.accessibility?.reducedMotion === true;
-  const timeSec = (sanitizeDtMs(finiteOr(input?.visualTimeMs, 0)) % 600_000) * 0.001;
+  const rawVisualTimeMs = input?.visualTimeMs;
+  const safeVisualTimeMs =
+    rawVisualTimeMs !== undefined &&
+    Number.isFinite(rawVisualTimeMs) &&
+    rawVisualTimeMs >= 0 &&
+    rawVisualTimeMs <= 1e12
+      ? rawVisualTimeMs
+      : 0;
+  const timeSec = (safeVisualTimeMs % 600_000) * 0.001;
 
   const bodyColor = lerpColorHex(
     CLIMAX_OUTRO_CREST_BODY_STEADY_HEX,

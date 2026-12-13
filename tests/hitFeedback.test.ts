@@ -533,7 +533,8 @@ describe('contracts & config helpers', () => {
       flashIntensity: 5,
     });
     expect(acc.shakeEnabled).toBe(false);
-    expect(acc.shakeIntensity).toBe(1);
+    // [Audit R6-4] Explicit NaN / ±Infinity intensities fail closed to 0 (never escalate to 100%)
+    expect(acc.shakeIntensity).toBe(0);
     expect(acc.flashEnabled).toBe(true);
     expect(acc.flashIntensity).toBe(1);
 
@@ -3125,39 +3126,52 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     expect(mainTexts[1]?.visible).toBe(true);
     expect(mainTexts[0]?.visible).toBe(false);
 
-    // Case B (same-tier + different-text): still picks slot 1 with 0 styleCalls and exactly 1 GPU upload
-    renderer.render([]);
-    const c3 = makeDamageItem({ id: 4, text: '96', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
-    renderer.render([c3]);
-    expect(mainTexts.reduce((sum, t) => sum + t.styleCalls, 0)).toBe(styleCallsBefore);
-    expect(mainTexts.reduce((sum, t) => sum + t.textCalls, 0)).toBe(textCallsBefore + 1);
-    expect(mainTexts.reduce((sum, t) => sum + t.updateTextCalls, 0)).toBe(updatesBefore + 1);
-    expect(mainTexts[1]?.visible).toBe(true);
-
-    // Case C (virgin-slot preservation + cross-tier reuse after crit metrics were cached):
-    // First, c5 ('144') claims virgin slot 2 rather than evicting warm normal slot 0 ('24'),
-    // using cached 28px crit metrics in a single GPU upload.
+    // Case B (SLRU blank-slot priority [8849687b]): c3 ('96') claims virgin slot 2 using cached 28px crit metrics
+    // in a single GPU upload, preserving hot-protected slot 1 ('88') rather than thrashing it.
     renderer.render([]);
     const slot2UpdatesBefore = mainTexts[2]!.updateTextCalls;
+    const c3 = makeDamageItem({ id: 4, text: '96', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
+    renderer.render([c3]);
+    expect(mainTexts.reduce((sum, t) => sum + t.styleCalls, 0)).toBe(styleCallsBefore + 1);
+    expect(mainTexts.reduce((sum, t) => sum + t.textCalls, 0)).toBe(textCallsBefore + 1);
+    expect(mainTexts.reduce((sum, t) => sum + t.updateTextCalls, 0)).toBe(updatesBefore + 1);
+    expect(mainTexts[2]?.visible).toBe(true);
+    expect(mainTexts[2]?.metrics.fontSize).toBe(28);
+    expect(mainTexts[2]?.updateTextCalls).toBe(slot2UpdatesBefore + 1);
+    expect(mainTexts[1]?.visible).toBe(false);
+
+    // Case C (virgin-slot preservation + cross-tier reuse after crit metrics were cached):
+    // First, c4 ('96') exact-reuses slot 2 (0 uploads) and c5 ('144') claims virgin slot 3 rather than
+    // evicting warm normal slot 0 ('24'), using cached 28px crit metrics in a single GPU upload.
+    renderer.render([]);
+    const slot3UpdatesBefore = mainTexts[3]!.updateTextCalls;
     const c4 = makeDamageItem({ id: 5, text: '96', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
     const c5 = makeDamageItem({ id: 6, text: '144', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
     renderer.render([c4, c5]);
     expect(mainTexts[0]?.visible).toBe(false);
     expect(mainTexts[2]?.visible).toBe(true);
-    expect(mainTexts[2]?.text).toBe('144');
-    expect(mainTexts[2]?.metrics.fontSize).toBe(28);
-    expect(mainTexts[2]?.updateTextCalls).toBe(slot2UpdatesBefore + 1);
+    expect(mainTexts[3]?.visible).toBe(true);
+    expect(mainTexts[3]?.text).toBe('144');
+    expect(mainTexts[3]?.metrics.fontSize).toBe(28);
+    expect(mainTexts[3]?.updateTextCalls).toBe(slot3UpdatesBefore + 1);
 
     // Next, when all 4 pool slots are occupied by crits, warm normal slot 0 (26px) converts cross-tier
-    // to crit 28px via deferred style.setStyle({ ...nextStyle, metrics }, false) + setText() -> 1 GPU upload!
+    // to crit 28px via deferred style.setStyle({ ...nextStyle, metrics }, false) + setText() -> 1 GPU upload,
+    // and hot-protected crit slot 1 (already 28px crit) updates text in 1 GPU upload with 0 styleCalls!
     const slot0UpdatesBefore = mainTexts[0]!.updateTextCalls;
+    const slot1StyleCallsBefore = mainTexts[1]!.styleCalls;
+    const slot1UpdatesBefore = mainTexts[1]!.updateTextCalls;
     const c6 = makeDamageItem({ id: 7, text: '188', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
     const c7 = makeDamageItem({ id: 8, text: '220', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
     renderer.render([c4, c5, c6, c7]);
     expect(mainTexts[0]?.visible).toBe(true);
-    expect(mainTexts[0]?.text).toBe('220');
+    expect(mainTexts[0]?.text).toBe('188');
     expect(mainTexts[0]?.metrics.fontSize).toBe(28);
     expect(mainTexts[0]?.updateTextCalls).toBe(slot0UpdatesBefore + 1);
+    expect(mainTexts[1]?.visible).toBe(true);
+    expect(mainTexts[1]?.text).toBe('220');
+    expect(mainTexts[1]?.styleCalls).toBe(slot1StyleCallsBefore);
+    expect(mainTexts[1]?.updateTextCalls).toBe(slot1UpdatesBefore + 1);
   });
 
   it('[Audit Defect #5.1a] returns strict ZERO_SHAKE from FeedbackPipeline.step() during hitstop freeze and resumes cleanly on unfreeze', () => {

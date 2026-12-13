@@ -612,8 +612,9 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       s.renderWorld(1);
       s.renderHud();
 
-      // HUD overheat frame (x=1 or x=2.5) and breach frame (smooth outerW=2.5..6 -> x=1.25..3, color=0xf87171)
-      const overheatFrame = hudGfx.strokeRects.find((r) => (r.x === 1 || r.x === 2.5) && r.w > 500 && r.h > 900);
+      // HUD breach frame (outerW=2.5..6 -> x=1.25..3, color=0xf87171) followed by overheat frame (frameW=2.5..5 -> x=1.25..2.5)
+      const fullPerimeterRects = hudGfx.strokeRects.filter((r) => r.w > 500 && r.h > 900);
+      const overheatFrame = fullPerimeterRects[fullPerimeterRects.length - 1];
       const breachFrame = hudGfx.strokeRects.find((r) => r.color === 0xf87171 && r.w > 500 && r.h > 900);
       const breachInnerFrame = hudGfx.strokeRects.find((r) => r.color === 0xfca5a5 && r.w > 500 && r.h > 900);
       expect(overheatFrame).toBeDefined();
@@ -624,8 +625,8 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       const worldBreachLine = fxGfx.lineCalls.find((l) => l.width === 3);
       expect(worldBreachLine).toBeDefined();
 
-      // Turret overheat halo ring (width 2.2 or 2.5 on fxGfx)
-      const turretHalo = fxGfx.lineCalls.find((l) => l.width === 2.2 || l.width === 2.5);
+      // Turret overheat halo ring (smooth width 2.2..2.5 on fxGfx, skipping Pass-1 0x0d1015 dark backing)
+      const turretHalo = fxGfx.lineCalls.find((l) => l.color !== 0x0d1015 && l.width >= 2.2 && l.width <= 2.5);
       expect(turretHalo).toBeDefined();
 
       return {
@@ -729,7 +730,7 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       s.spawnImpactRing(270, 360, 12, 48, color, 240, alpha);
       fxGfx.clear();
       s.renderWorld(1);
-      const ringLine = fxGfx.lineCalls.find((l) => l.width >= 3.5);
+      const ringLine = fxGfx.lineCalls.find((l) => l.width >= 3.5 && l.color !== 0x0d1015);
       expect(ringLine).toBeDefined();
       return {
         lum: hexRelLum(blendOverBg(ringLine!.color, ringLine!.alpha, 0x25282f)),

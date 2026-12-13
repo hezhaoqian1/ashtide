@@ -4,7 +4,7 @@ import {
   clamp01,
   normalizeFeelConfig,
   resolveHitFlashDurationMs,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
 } from './config';
 import type { AccessibilitySettings, HitFlashConfig } from './config';
 
@@ -76,6 +76,15 @@ export class HitFlashController {
   private brightActiveCount = 0;
   private activeUpdateDt = 0;
   private clockMs = 0;
+  private pendingRebaseShiftMs = 0;
+
+  private readonly rebaseLastTrigger = (triggerTime: number, targetId: string): void => {
+    this.lastTriggerMs.set(targetId, triggerTime - this.pendingRebaseShiftMs);
+  };
+
+  private readonly rebaseLastBright = (brightTime: number, targetId: string): void => {
+    this.lastBrightFlashMs.set(targetId, brightTime - this.pendingRebaseShiftMs);
+  };
 
   private readonly advanceEntry = (entry: HitFlashEntry, targetId: string): void => {
     entry.elapsedMs += this.activeUpdateDt;
@@ -240,7 +249,7 @@ export class HitFlashController {
   }
 
   update(dtMs: number): void {
-    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
@@ -264,6 +273,29 @@ export class HitFlashController {
     }
     if (this.lastBrightFlashMs.size > 0) {
       this.lastBrightFlashMs.forEach(this.pruneLastBright);
+    }
+    if (this.clockMs >= 1e9) {
+      const shift = this.clockMs;
+      this.pendingRebaseShiftMs = shift;
+      this.clockMs = 0;
+      if (this.lastTriggerMs.size > 0) {
+        this.lastTriggerMs.forEach(this.rebaseLastTrigger);
+      }
+      if (this.lastBrightFlashMs.size > 0) {
+        this.lastBrightFlashMs.forEach(this.rebaseLastBright);
+      }
+      if (Number.isFinite(this.lastGlobalBrightBurstMs)) {
+        const shifted = this.lastGlobalBrightBurstMs - shift;
+        this.lastGlobalBrightBurstMs = shifted < -1e9 ? Number.NEGATIVE_INFINITY : shifted;
+      }
+      if (Number.isFinite(this.lastOwnBrightBurstMs)) {
+        const shifted = this.lastOwnBrightBurstMs - shift;
+        this.lastOwnBrightBurstMs = shifted < -1e9 ? Number.NEGATIVE_INFINITY : shifted;
+      }
+      if (Number.isFinite(this.externalBurstLockedAtMs)) {
+        const shifted = this.externalBurstLockedAtMs - shift;
+        this.externalBurstLockedAtMs = shifted < -1e9 ? Number.NEGATIVE_INFINITY : shifted;
+      }
     }
   }
 
@@ -289,14 +321,16 @@ export class HitFlashController {
 
     const progress = clamp01(entry.elapsedMs / entry.durationMs);
     const falloff = Math.pow(1 - progress, 1.35);
-    const rawIntensity = accessibility.flashIntensity;
+    const validAcc =
+      accessibility !== null && accessibility !== undefined && typeof accessibility === 'object';
+    const rawIntensity = validAcc ? accessibility.flashIntensity : 0;
     const intensity =
-      rawIntensity === undefined
+      validAcc && rawIntensity === undefined
         ? DEFAULT_ACCESSIBILITY.flashIntensity
-        : Number.isFinite(rawIntensity)
+        : Number.isFinite(rawIntensity) && rawIntensity > 0 && rawIntensity <= 1e6
           ? clamp01(rawIntensity)
           : 0;
-    const flashAllowed = accessibility.flashEnabled && intensity > 0;
+    const flashAllowed = validAcc && accessibility.flashEnabled === true && intensity > 0;
     const peakWhiteAlpha = flashAllowed
       ? this.config.maxAlpha * entry.peakScale * intensity
       : 0;

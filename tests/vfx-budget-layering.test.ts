@@ -1885,6 +1885,7 @@ describe('AshtideScene live combat particle budget, priority eviction & congeste
         spawnSeq: number;
       }>;
       impactRingCursor: number;
+      hitImpactRingBrightCooldownMs: number;
       sparkBrightCooldownMs: number;
       countActiveCombatParticles: () => number;
       spawnImpactRing: (
@@ -2003,6 +2004,9 @@ describe('AshtideScene live combat particle budget, priority eviction & congeste
           sAny.sparkBrightCooldownMs,
           'R2-#3b: 0-length pool emitHitSparks does NOT burn sparkBrightCooldownMs',
         ).toBe(0);
+        // Isolate 0-length particle guard when impactRing cooldown is already active (under #476 cross-pool
+        // interlock, a fresh bright barrier deflect ring intentionally locks sparkBrightCooldownMs to 340ms)
+        sAny.hitImpactRingBrightCooldownMs = 340;
         s.emitBarrierDeflectFeedback(270, DEFENSE_LINE_Y, true, 961);
         expect(
           sAny.sparkBrightCooldownMs,

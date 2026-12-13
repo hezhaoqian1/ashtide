@@ -62,6 +62,7 @@ import {
   PHASER_SLIM_CAMERA_EFFECTS,
   PHASER_SLIM_CAMERA_MANAGER,
   PHASER_SLIM_CANVAS_FEATURES,
+  PHASER_SLIM_CANVAS_TEXTURE,
   PHASER_SLIM_COLOR,
   PHASER_SLIM_COMPONENTS_INDEX,
   PHASER_SLIM_CREATE_DOM_CONTAINER,
@@ -82,6 +83,7 @@ import {
   PHASER_SLIM_GEOM_TRIANGLE,
   PHASER_SLIM_GET_BOUNDS,
   PHASER_SLIM_GET_PHYSICS_PLUGINS,
+  PHASER_SLIM_INPUT_MANAGER,
   PHASER_SLIM_INPUT_PLUGIN,
   PHASER_SLIM_KEY_COMBO,
   PHASER_SLIM_LIST,
@@ -92,6 +94,7 @@ import {
   PHASER_SLIM_MATRIX4,
   PHASER_SLIM_PIPELINE_MANAGER,
   PHASER_SLIM_PLUGIN_MANAGER,
+  PHASER_SLIM_POINTER,
   PHASER_SLIM_POST_PIPELINE,
   PHASER_SLIM_SCALE_MANAGER,
   PHASER_SLIM_SCENE_MANAGER,
@@ -529,6 +532,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_CAMERA_MANAGER)).toBe(true);
     expect(existsSync(PHASER_SLIM_BASE_CAMERA)).toBe(true);
     expect(existsSync(PHASER_SLIM_TEXTURE_MANAGER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CANVAS_TEXTURE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_INPUT_MANAGER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_POINTER)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -1168,6 +1174,15 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('../textures/TextureManager', 'D:/repo/node_modules/phaser/src/core/Game.js'),
     ).toBe(expectSlimTarget('tools/release/phaser-slim-texture-manager.cjs'));
+    expect(
+      await invokeResolve('./CanvasTexture', 'D:/repo/node_modules/phaser/src/textures/index.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-canvas-texture.cjs'));
+    expect(
+      await invokeResolve('phaser/src/input/InputManager.js', resolve(customRoot, 'tools/release/phaser-slim.js')),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-input-manager.cjs'));
+    expect(
+      await invokeResolve('./Pointer', 'D:/repo/node_modules/phaser/src/input/InputManager.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-pointer.cjs'));
     // Slim-to-slim relative requires normalize to identical POSIX IDs across build & Windows dev optimizeDeps
     expect(
       await invokeResolve(
@@ -1216,6 +1231,12 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('phaser/src/cameras/2d/BaseCamera.js', undefined),
     ).toBe(expectSlimTarget('tools/release/phaser-slim-base-camera.cjs'));
+    expect(
+      await invokeResolve('D:/repo/node_modules/phaser/src/input/InputManager.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-input-manager.cjs'));
+    expect(
+      await invokeResolve('phaser/src/input/Pointer.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-pointer.cjs'));
     expect(
       await invokeResolve('D:/repo/node_modules/phaser/src/core/Game.js', undefined),
     ).toBeNull();
@@ -4024,6 +4045,250 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() => lateImg.onerror!()).not.toThrow();
     expect(texMgr.list).toEqual({});
     expect(texMgr.game).toBeNull();
+
+    // 13. Execute Round-4H slim modules (CanvasTexture, InputManager, Pointer) in VM
+    // 13a. phaser-slim-canvas-texture.cjs
+    let ctGetContextArgs: unknown[] = [];
+    let ctGetImageDataCalls = 0;
+    let ctClearRectArgs: unknown[] = [];
+    let ctSourceUpdates = 0;
+    let ctFrameSetSizeArgs: unknown[] = [];
+    let ctBaseDestroyCalls = 0;
+    interface MockBaseTextureInst {
+      manager: unknown;
+      key: string;
+      frames: Record<string, Record<string, unknown>>;
+      add(): void;
+      destroy(): void;
+    }
+    const MockBaseTextureForCanvas = function (
+      this: MockBaseTextureInst,
+      mgr: unknown,
+      key: string,
+      src: unknown,
+      w: number,
+      h: number,
+    ) {
+      this.manager = mgr;
+      this.key = key;
+      this.frames = {
+        __BASE: {
+          source: { image: src, width: w, height: h, isPowerOf2: false, update: () => { ctSourceUpdates += 1; } },
+          setSize: (...args: unknown[]) => { ctFrameSetSizeArgs = args; },
+        },
+      };
+    } as unknown as new (mgr: unknown, key: string, src: unknown, w: number, h: number) => MockBaseTextureInst;
+    MockBaseTextureForCanvas.prototype.add = function () {};
+    MockBaseTextureForCanvas.prototype.destroy = function () { ctBaseDestroyCalls += 1; };
+    const SlimCanvasTexture = runCjsStub(PHASER_SLIM_CANVAS_TEXTURE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return makeExtendingClass;
+      if (id === 'phaser/src/const.js') return { WEBGL: 2, CANVAS: 1 };
+      if (id === 'phaser/src/math/pow2/IsSizePowerOfTwo.js') {
+        return (w: number, h: number) => w > 0 && h > 0 && (w & (w - 1)) === 0 && (h & (h - 1)) === 0;
+      }
+      if (id === 'phaser/src/textures/Texture.js') return MockBaseTextureForCanvas;
+      throw new Error(`Unexpected CanvasTexture require: ${id}`);
+    }) as new (m: unknown, k: string, s: unknown, w: number, h: number) => Record<string, unknown>;
+
+    const ctMockCtx = {
+      getImageData: () => { ctGetImageDataCalls += 1; return { data: new Uint8ClampedArray(4) }; },
+      clearRect: (...a: unknown[]) => { ctClearRectArgs = a; },
+    };
+    const ctMockCanvas = {
+      width: 64,
+      height: 32,
+      getContext: (...args: unknown[]) => { ctGetContextArgs = args; return ctMockCtx; },
+    };
+    const ctMockMgr = { game: { config: { renderType: 2 } } };
+    const canvasTex = new SlimCanvasTexture(ctMockMgr, 'badge', ctMockCanvas, 64, 32);
+    // Cold-boot / runtime win: zero getImageData stall, no { willReadFrequently: true }, null pixel buffers
+    expect(ctGetContextArgs).toEqual(['2d']);
+    expect(ctGetImageDataCalls).toBe(0);
+    expect([canvasTex.imageData, canvasTex.data, canvasTex.pixels, canvasTex.buffer]).toEqual([null, null, null, null]);
+    expect((canvasTex.getCanvas as () => unknown)()).toBe(ctMockCanvas);
+    expect((canvasTex.getContext as () => unknown)()).toBe(ctMockCtx);
+    (canvasTex.clear as () => unknown)();
+    expect(ctClearRectArgs).toEqual([0, 0, 64, 32]);
+    expect(ctSourceUpdates).toBe(1);
+    (canvasTex.clear as (x: number, y: number, w: number, h: number, u: boolean) => unknown)(1, 2, 10, 12, false);
+    expect(ctClearRectArgs).toEqual([1, 2, 10, 12]);
+    expect(ctSourceUpdates).toBe(1);
+    (canvasTex.setSize as (w: number, h?: number) => unknown)(128, 128);
+    expect([canvasTex.width, canvasTex.height, ctMockCanvas.width, ctMockCanvas.height]).toEqual([128, 128, 128, 128]);
+    expect(((canvasTex._source as Record<string, unknown>).isPowerOf2)).toBe(true);
+    expect(ctFrameSetSizeArgs).toEqual([128, 128, 0, 0]);
+    expect(ctSourceUpdates).toBe(2);
+    // Same-size setSize is a no-op
+    (canvasTex.setSize as (w: number, h: number) => unknown)(128, 128);
+    expect(ctSourceUpdates).toBe(2);
+    for (const prunedCtMethod of ['update', 'draw', 'drawFrame', 'setPixel', 'putData', 'getData', 'getPixel', 'getPixels', 'getIndex']) {
+      expect(() => (canvasTex[prunedCtMethod] as () => void)()).toThrow(
+        new RegExp(`Textures\\.CanvasTexture\\.${prunedCtMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    (canvasTex.destroy as () => void)();
+    expect(() => (canvasTex.destroy as () => void)()).not.toThrow();
+    expect(() => (canvasTex.setSize as (w: number, h: number) => unknown)(16, 16)).not.toThrow();
+    expect(ctBaseDestroyCalls).toBe(1);
+
+    // 13b. phaser-slim-pointer.cjs
+    const mockOsState = { macOS: false };
+    const SlimPointer = runCjsStub(PHASER_SLIM_POINTER, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return makeExtendingClass;
+      if (id === 'phaser/src/device/OS.js') return mockOsState;
+      if (id === './phaser-slim-vector2.cjs') return MockVec2;
+      throw new Error(`Unexpected Pointer require: ${id}`);
+    }) as new (m: unknown, id: number) => Record<string, unknown>;
+
+    const mockPtrMgr = {
+      transformPointer: (p: Record<string, unknown>, px: number, py: number) => {
+        const pos = p.position as MockVec2;
+        const prev = p.prevPosition as MockVec2;
+        prev.x = pos.x; prev.y = pos.y;
+        pos.x = px; pos.y = py;
+      },
+    };
+    const mousePtr = new SlimPointer(mockPtrMgr, 0);
+    const touchPtr = new SlimPointer(mockPtrMgr, 1);
+    expect([mousePtr.active, touchPtr.active, mousePtr.time]).toEqual([true, false, 0]);
+    expect((mousePtr.noButtonDown as () => boolean)()).toBe(true);
+    (mousePtr.down as (e: unknown) => void)({ button: 0, buttons: 1, pageX: 100, pageY: 200, timeStamp: 50, target: 'cv' });
+    expect([mousePtr.x, mousePtr.y, mousePtr.isDown, mousePtr.primaryDown, mousePtr.time]).toEqual([100, 200, true, true, 50]);
+    expect((mousePtr.leftButtonDown as () => boolean)()).toBe(true);
+    expect((mousePtr.rightButtonDown as () => boolean)()).toBe(false);
+    // macOS ctrl+click override
+    mockOsState.macOS = true;
+    (mousePtr.down as (e: unknown) => void)({ button: 0, buttons: 1, ctrlKey: true, pageX: 110, pageY: 210, timeStamp: 60, target: 'cv' });
+    expect([mousePtr.buttons, mousePtr.primaryDown]).toEqual([2, false]);
+    expect((mousePtr.rightButtonDown as () => boolean)()).toBe(true);
+    mockOsState.macOS = false;
+    mousePtr.locked = true;
+    (mousePtr.move as (e: unknown) => void)({ buttons: 1, pageX: 120, pageY: 220, movementX: 5, movementY: -3, timeStamp: 70 });
+    expect([mousePtr.movementX, mousePtr.movementY, mousePtr.moveTime]).toEqual([5, -3, 70]);
+    (mousePtr.wheel as (e: unknown) => void)({ buttons: 0, pageX: 120, pageY: 220, deltaX: 1, deltaY: -120, deltaZ: 0 });
+    expect([mousePtr.deltaX, mousePtr.deltaY, mousePtr.deltaZ]).toEqual([1, -120, 0]);
+    (mousePtr.up as (e: unknown) => void)({ button: 0, buttons: 0, pageX: 130, pageY: 230, timeStamp: 80, target: 'cv' });
+    expect([mousePtr.isDown, mousePtr.primaryDown, (mousePtr.leftButtonReleased as () => boolean)()]).toEqual([false, false, true]);
+    // Multi-touch lifecycle
+    (touchPtr.touchstart as (t: unknown, e: unknown) => void)({ identifier: 7, pointerId: 9, pageX: 50, pageY: 60, target: 'cv' }, { timeStamp: 90 });
+    expect([touchPtr.active, touchPtr.isDown, touchPtr.wasTouch, touchPtr.identifier, touchPtr.pointerId]).toEqual([true, true, true, 7, 9]);
+    (touchPtr.touchmove as (t: unknown, e: unknown) => void)({ pageX: 70, pageY: 80 }, { timeStamp: 95 });
+    expect([touchPtr.x, touchPtr.y]).toEqual([70, 80]);
+    (touchPtr.touchcancel as (t: unknown, e: unknown) => void)({ pageX: 75, pageY: 85, target: 'cv' }, { timeStamp: 100 });
+    expect([touchPtr.active, touchPtr.isDown, touchPtr.wasCanceled]).toEqual([false, false, true]);
+    (touchPtr.touchstart as (t: unknown, e: unknown) => void)({ identifier: 8, pageX: 10, pageY: 20, target: 'cv' }, { timeStamp: 105 });
+    (touchPtr.touchend as (t: unknown, e: unknown) => void)({ pageX: 15, pageY: 25, target: 'cv' }, { timeStamp: 110 });
+    expect([touchPtr.active, touchPtr.wasCanceled]).toEqual([false, false]);
+    const wpCam = { getWorldPoint: (x: number, y: number, o?: MockVec2) => { const v = o ?? new MockVec2(); v.x = x * 2; v.y = y * 2; return v; } };
+    (mousePtr.updateWorldPoint as (c: unknown) => unknown)(wpCam);
+    expect([mousePtr.worldX, mousePtr.worldY]).toEqual([260, 460]);
+    const camPt = (mousePtr.positionToCamera as (c: unknown) => MockVec2)(wpCam);
+    expect([camPt.x, camPt.y]).toEqual([260, 460]);
+    expect(() => (mousePtr.updateMotion as () => void)()).not.toThrow();
+    for (const prunedPtrMethod of ['getDistance', 'getDistanceX', 'getDistanceY', 'getDuration', 'getAngle', 'getInterpolatedPosition']) {
+      expect(() => (mousePtr[prunedPtrMethod] as () => void)()).toThrow(
+        new RegExp(`Input\\.Pointer\\.${prunedPtrMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    (mousePtr.reset as () => void)();
+    expect([mousePtr.x, mousePtr.y, mousePtr.active]).toEqual([0, 0, true]);
+    (mousePtr.destroy as () => void)();
+    expect(() => (mousePtr.destroy as () => void)()).not.toThrow();
+
+    // 13c. phaser-slim-input-manager.cjs
+    let imSubDestroyed = 0;
+    const imMod: { exports: unknown } = { exports: {} };
+    let imElementAtPoint: unknown = null;
+    const imSandbox = createContext({
+      module: imMod,
+      exports: imMod.exports,
+      document: { elementFromPoint: () => imElementAtPoint },
+      require: (id: string) => {
+        if (id === 'phaser/src/utils/Class.js') return makeExtendingClass;
+        if (id === 'phaser/src/input/const.js') {
+          return { MOUSE_DOWN: 0, MOUSE_MOVE: 1, MOUSE_UP: 2, TOUCH_START: 3, TOUCH_MOVE: 4, TOUCH_END: 5, TOUCH_CANCEL: 7, MOUSE_WHEEL: 9 };
+        }
+        if (id === 'phaser/src/events/EventEmitter.js') return TinyEmitter;
+        if (id === 'phaser/src/input/events/index.js') {
+          return { MANAGER_BOOT: 'boot', MANAGER_UPDATE: 'update', GAME_OVER: 'gameover', GAME_OUT: 'gameout', POINTERLOCK_CHANGE: 'pointerlockchange' };
+        }
+        if (id === 'phaser/src/core/events/index.js') return { BOOT: 'boot', PRE_RENDER: 'prerender', DESTROY: 'destroy' };
+        if (id === 'phaser/src/input/keyboard/KeyboardManager.js') return class { destroy() { imSubDestroyed += 1; } };
+        if (id === 'phaser/src/input/mouse/MouseManager.js') return class { locked = true; destroy() { imSubDestroyed += 1; } };
+        if (id === 'phaser/src/input/touch/TouchManager.js') return class { destroy() { imSubDestroyed += 1; } };
+        if (id === 'phaser/src/input/Pointer.js') return SlimPointer;
+        throw new Error(`Unexpected InputManager require: ${id}`);
+      },
+    });
+    runInContext(readFileSync(PHASER_SLIM_INPUT_MANAGER, 'utf8'), imSandbox);
+    const SlimInputManager = imMod.exports as new (g: unknown, c: unknown) => Record<string, unknown>;
+
+    const imGameEvents = new TinyEmitter();
+    const imCanvas = { style: { cursor: '' } };
+    imElementAtPoint = imCanvas;
+    const imPluginCalls: Array<[number, number]> = [];
+    let imPollCalls = 0;
+    const imFakeScene = {
+      sys: {
+        input: {
+          update: (type: number, ptrs: unknown[]) => { imPluginCalls.push([type, ptrs.length]); return false; },
+          updatePoll: () => { imPollCalls += 1; return false; },
+        },
+      },
+    };
+    const imGame = {
+      events: imGameEvents,
+      canvas: imCanvas,
+      scale: { transformX: (x: number) => x * 2, transformY: (y: number) => y * 2 },
+      loop: { now: 1000, delta: 16 },
+      scene: { getScenes: () => [imFakeScene] },
+    };
+    let externalPreRenderCalls = 0;
+    imGameEvents.on('prerender', () => { externalPreRenderCalls += 1; });
+    const inputMgr = new SlimInputManager(imGame, {
+      inputKeyboard: true, inputMouse: true, inputTouch: true, inputActivePointers: 2, inputSmoothFactor: 0,
+    });
+    expect((inputMgr.pointers as unknown[]).length).toBe(3);
+    imGameEvents.emit('boot');
+    imGameEvents.emit('prerender');
+    expect([imPollCalls, inputMgr.time]).toEqual([1, 1000]);
+    (inputMgr.setDefaultCursor as (c: string) => void)('crosshair');
+    expect(imCanvas.style.cursor).toBe('crosshair');
+    imCanvas.style.cursor = 'pointer';
+    (inputMgr.resetCursor as (o: unknown, f: boolean) => void)(null, true);
+    expect(imCanvas.style.cursor).toBe('crosshair');
+    // addPointer clamps cleanly at 10 total pointers
+    expect((inputMgr.addPointer as (n: number) => unknown[])(20)).toHaveLength(8);
+    expect(inputMgr.pointersTotal).toBe(10);
+    // Mouse & multi-touch & pointer lock dispatch
+    (inputMgr.onMouseDown as (e: unknown) => void)({ button: 0, buttons: 1, pageX: 10, pageY: 20, timeStamp: 1, target: imCanvas });
+    expect([(inputMgr.mousePointer as Record<string, unknown>).x, (inputMgr.mousePointer as Record<string, unknown>).y]).toEqual([20, 40]);
+    (inputMgr.onMouseMove as (e: unknown) => void)({ buttons: 1, pageX: 15, pageY: 25, timeStamp: 2 });
+    (inputMgr.onMouseUp as (e: unknown) => void)({ button: 0, buttons: 0, pageX: 15, pageY: 25, timeStamp: 3, target: imCanvas });
+    (inputMgr.onMouseWheel as (e: unknown) => void)({ buttons: 0, pageX: 15, pageY: 25, deltaX: 0, deltaY: 10, deltaZ: 0 });
+    (inputMgr.onTouchStart as (e: unknown) => void)({ changedTouches: [{ identifier: 1, pageX: 5, pageY: 6, target: imCanvas }], timeStamp: 4 });
+    (inputMgr.onTouchMove as (e: unknown) => void)({ changedTouches: [{ identifier: 1, clientX: 5, clientY: 6, pageX: 7, pageY: 8 }], timeStamp: 5 });
+    imElementAtPoint = null;
+    (inputMgr.onTouchMove as (e: unknown) => void)({ changedTouches: [{ identifier: 1, clientX: 999, clientY: 999, pageX: 9, pageY: 10 }], timeStamp: 6 });
+    expect(inputMgr.isOver).toBe(false);
+    imElementAtPoint = imCanvas;
+    (inputMgr.onTouchEnd as (e: unknown) => void)({ changedTouches: [{ identifier: 1, pageX: 9, pageY: 10, target: imCanvas }], timeStamp: 7 });
+    expect(imPluginCalls.map(([t]) => t)).toEqual([0, 1, 2, 9, 3, 4, 4, 5]);
+    let lockEventSeen: unknown = null;
+    (inputMgr.events as InstanceType<typeof TinyEmitter>).on('pointerlockchange', (_e: unknown, locked: unknown) => { lockEventSeen = locked; });
+    (inputMgr.onPointerLockChange as (e: unknown) => void)({});
+    expect([lockEventSeen, (inputMgr.mousePointer as Record<string, unknown>).locked]).toEqual([true, true]);
+    for (const prunedImMethod of ['setCursor', 'inputCandidate', 'hitTest', 'pointWithinHitArea', 'pointWithinInteractiveObject']) {
+      expect(() => (inputMgr[prunedImMethod] as () => void)()).toThrow(
+        new RegExp(`Input\\.InputManager\\.${prunedImMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    imGameEvents.emit('destroy');
+    expect(() => (inputMgr.destroy as () => void)()).not.toThrow();
+    expect(imSubDestroyed).toBe(3);
+    // Targeted off() preserves external PRE_RENDER listeners!
+    imGameEvents.emit('prerender');
+    expect([externalPreRenderCalls, imPollCalls]).toEqual([2, 1]);
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -7065,9 +7330,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4G keeps phaser-engine < 302 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4G 302 KiB ceiling`).toBeLessThan(
-        302 * 1024,
+      // Phaser Slim Round-4H keeps phaser-engine < 297 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4H 297 KiB ceiling`).toBeLessThan(
+        297 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -7103,6 +7368,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Cameras.Scene2D.CameraManager.');
       expect(builtPhaserCode).toContain('Cameras.Scene2D.BaseCamera.');
       expect(builtPhaserCode).toContain('Textures.TextureManager.');
+      expect(builtPhaserCode).toContain('Textures.CanvasTexture.');
+      expect(builtPhaserCode).toContain('Input.InputManager.');
+      expect(builtPhaserCode).toContain('Input.Pointer.');
       expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
       expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
       expect(builtPhaserCode).not.toContain('uMainSampler2');
@@ -7151,6 +7419,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('mozLockOrientation');
       expect(builtPhaserCode).not.toContain('centerToBounds()');
       expect(builtPhaserCode).not.toContain('Cannot getBase64 from WebGL Texture');
+      expect(builtPhaserCode).not.toContain('putImageData(');
+      expect(builtPhaserCode).not.toContain('getPixel(');
+      expect(builtPhaserCode).not.toContain('hitAreaCallback(');
+      expect(builtPhaserCode).not.toContain('.pointWithinHitArea(');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -7215,6 +7487,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('mozLockOrientation');
       expect(builtFullPhaserCode).toContain('centerToBounds()');
       expect(builtFullPhaserCode).toContain('Cannot getBase64 from WebGL Texture');
+      expect(builtFullPhaserCode).toContain('putImageData(');
+      expect(builtFullPhaserCode).toContain('getPixel(');
+      expect(builtFullPhaserCode).toContain('hitAreaCallback(');
+      expect(builtFullPhaserCode).toContain('.pointWithinHitArea(');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -7422,8 +7698,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(reloaded).toBe(true);
     });
 
-    // [Audit R84 P1 #4 & R92 P3] Verify production Rolldown moduleIds directly prove all 77 intercepted/pruned Phaser modules
-    // (including Round-4A/4B/4C/4D/4E/4F/4G pruned modules) are excluded while non-intercepted geom/rectangle/Contains.js
+    // [Audit R84 P1 #4 & R92 P3] Verify production Rolldown moduleIds directly prove all 84 intercepted/pruned Phaser modules
+    // (including Round-4A/4B/4C/4D/4E/4F/4G/4H pruned modules) are excluded while non-intercepted geom/rectangle/Contains.js
     // & core/Game.js stay bundled.
     const cfgForGraph = createAshtideViteConfig({ env: { SOURCE_DATE_EPOCH: '1700000000' } });
     const buildRes = await viteBuild({
@@ -7538,6 +7814,13 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       '/node_modules/phaser/src/cameras/2d/CameraManager.js',
       '/node_modules/phaser/src/cameras/2d/BaseCamera.js',
       '/node_modules/phaser/src/textures/TextureManager.js',
+      '/node_modules/phaser/src/textures/CanvasTexture.js',
+      '/node_modules/phaser/src/input/InputManager.js',
+      '/node_modules/phaser/src/input/Pointer.js',
+      '/node_modules/phaser/src/math/angle/Between.js',
+      '/node_modules/phaser/src/math/distance/DistanceBetween.js',
+      '/node_modules/phaser/src/math/fuzzy/Equal.js',
+      '/node_modules/phaser/src/math/interpolation/SmoothStepInterpolation.js',
     ]) {
       expect(
         normalizedModuleIds.some((id) => id.endsWith(excludedSubpath)),
@@ -7625,6 +7908,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(cameraManagerImportMatch?.[1]).toBeTruthy();
       const baseCameraImportMatch = /from\s+"([^"]*phaser_src_cameras_2d_BaseCamera__js[^"]*)"/.exec(slimCode);
       expect(baseCameraImportMatch?.[1]).toBeTruthy();
+      const inputManagerImportMatch = /from\s+"([^"]*phaser_src_input_InputManager__js[^"]*)"/.exec(slimCode);
+      expect(inputManagerImportMatch?.[1]).toBeTruthy();
+      const pointerImportMatch = /from\s+"([^"]*phaser_src_input_Pointer__js[^"]*)"/.exec(slimCode);
+      expect(pointerImportMatch?.[1]).toBeTruthy();
 
       for (const depUrl of [
         gameImportMatch![1]!,
@@ -7634,6 +7921,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         inputPluginImportMatch![1]!,
         cameraManagerImportMatch![1]!,
         baseCameraImportMatch![1]!,
+        inputManagerImportMatch![1]!,
+        pointerImportMatch![1]!,
       ]) {
         const depRes = await fetch(`http://127.0.0.1:${port}${depUrl}`);
         expect(depRes.status, `expected 200 for ${depUrl}`).toBe(200);
@@ -7695,6 +7984,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('mozLockOrientation');
       expect(allDepsBody).not.toContain('centerToBounds()');
       expect(allDepsBody).not.toContain('Cannot getBase64 from WebGL Texture');
+      expect(allDepsBody).not.toContain('putImageData(');
+      expect(allDepsBody).not.toContain('getPixel(');
+      expect(allDepsBody).not.toContain('hitAreaCallback(');
+      expect(allDepsBody).not.toContain('.pointWithinHitArea(');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -7728,8 +8021,11 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Cameras.Scene2D.CameraManager.');
       expect(allDepsBody).toContain('Cameras.Scene2D.BaseCamera.');
       expect(allDepsBody).toContain('Textures.TextureManager.');
+      expect(allDepsBody).toContain('Textures.CanvasTexture.');
+      expect(allDepsBody).toContain('Input.InputManager.');
+      expect(allDepsBody).toContain('Input.Pointer.');
       // [Audit R84 P1 #4 & R93 P2-2] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
-      // (including Round-4A/4B/4C/4D/4E pruned modules) are excluded while core/Game.js & rectangle/Contains.js stay
+      // (including Round-4A/4B/4C/4D/4E/4F/4G/4H pruned modules) are excluded while core/Game.js & rectangle/Contains.js stay
       expect(allDepsBody).toContain('// node_modules/phaser/src/core/Game.js');
       expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/Contains.js');
       // Verify each slim CJS module header appears at most once across dev optimizeDeps chunks (no Windows path duplication)
@@ -7795,6 +8091,13 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/cameras/2d/CameraManager.js',
         '// node_modules/phaser/src/cameras/2d/BaseCamera.js',
         '// node_modules/phaser/src/textures/TextureManager.js',
+        '// node_modules/phaser/src/textures/CanvasTexture.js',
+        '// node_modules/phaser/src/input/InputManager.js',
+        '// node_modules/phaser/src/input/Pointer.js',
+        '// node_modules/phaser/src/math/angle/Between.js',
+        '// node_modules/phaser/src/math/distance/DistanceBetween.js',
+        '// node_modules/phaser/src/math/fuzzy/Equal.js',
+        '// node_modules/phaser/src/math/interpolation/SmoothStepInterpolation.js',
       ]) {
         expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
           excludedDevModule,
