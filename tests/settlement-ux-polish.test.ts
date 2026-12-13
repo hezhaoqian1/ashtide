@@ -22,7 +22,11 @@ import {
   type MetaUnlockMilestones,
   type RunAshSettlement,
 } from '../src/meta/types.ts';
-import { ARMORY_PREVIEW_BTN } from '../src/game/armoryShowcaseRenderer.ts';
+import {
+  ARMORY_PREVIEW_BTN,
+  ARMORY_SHOWCASE_COLORS,
+  SHOWCASE_ROSTER_STRIP_RECT,
+} from '../src/game/armoryShowcaseRenderer.ts';
 import { SHOWCASE_CLOSE_BTN, SHOWCASE_LAUNCH_BTN } from '../src/game/turretShowcase.ts';
 import { COMBAT_A11Y_TOAST_Y } from '../src/game/onboardingTouchRenderer.ts';
 import {
@@ -33,6 +37,7 @@ import {
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
   computeSettlementRollDisplay,
+  computeShowcaseActionState,
   estimateCjk12PxWidth,
   formatArmoryCardTileSubtext,
   formatArmoryHeaderStatus,
@@ -5569,7 +5574,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     }
   });
 
-  it('30. [Wave-32Q] Heals partial .bak QuotaExceededError via retryBackupMirror() on pagehide (while preserving locked Test 32b hidden=true non-heal contract) and keeps healthy & future_version_conflict paths zero-write', () => {
+  it('30. [Wave-32Q] Heals partial .bak QuotaExceededError via retryBackupMirror() on visibilitychange(hidden) and pagehide while keeping healthy & future_version_conflict paths zero-write', () => {
     const backing = createMemoryStorage();
     const base = createDefaultMetaSaveData();
     saveMetaSave(backing, {
@@ -5597,8 +5602,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     const s = scene as unknown as U1bSceneAccess;
 
     // 30a. Transient .bak-only QuotaExceededError (primarySaved: true, backupSaved: false)
-    //      -> quota recovers -> visibilitychange(hidden=true) preserves locked Test 32b contract (does NOT heal .bak),
-    //      and returning to foreground (hidden=false) heals .bak cleanly.
+    //      -> quota recovers -> visibilitychange(hidden) immediately heals .bak!
     failBakWrites = true;
     const hullRes = scene.getMetaStore().purchaseBonus('hull_reinforce');
     expect(hullRes.ok).toBe(true);
@@ -5617,13 +5621,6 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       fn();
     }
     expect(s.pointerDownLeft).toBe(false);
-    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
-    expect(backing.getItem(META_SAVE_BACKUP_KEY)).not.toBe(primaryAfterHull);
-
-    mockDoc.hidden = false;
-    for (const fn of docListeners.get('visibilitychange') ?? []) {
-      fn();
-    }
     expect(scene.getMetaStore().getLastSaveResult()).toEqual({ ok: true });
     expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(primaryAfterHull);
 
@@ -5902,5 +5899,336 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.armoryHeaderAsh.style.color).toBe('#93c5fd');
 
     s.events.emit('shutdown');
+  });
+
+  it('30e. [Audit 9cfc5c40 P1] unparseable mid-session corruption on a fresh store fires recovery toast, displays 坏档已修复 in Armory across heal and pre-heal storage sync, and acknowledges cleanly on close/reopen', () => {
+    // Scenario A (writable openArmory flow): fresh boot -> both keys corrupted with unparseable junk ->
+    // openArmory() runs syncFromStorage() + retryBackupMirror() (healing to 'ok') -> MUST still show toast +
+    // '灰烬 0 · 坏档已修复' until player closes Armory, then acknowledge to '灰烬 0 · 存档已载入'.
+    {
+      const backing = createMemoryStorage();
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess & {
+        toggleArmory: () => void;
+        bootRecoveryBadgeVisibleInArmorySession: boolean;
+        lastAcknowledgedRecoverySeq: number;
+      };
+      expect(scene.getMetaStore().getLoadStatus()).toBe('fresh');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      backing.setItem(META_SAVE_KEY, '{corrupt_fresh_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt_fresh_backup');
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(scene.getMetaStore().getLoadStatus()).toBe('ok');
+      expect(scene.getMetaStore().wasRepairedFromCorruption()).toBe(true);
+      expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('repaired_corrupt'));
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 坏档已修复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.toggleArmory();
+      expect(s.armoryOpen).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(1);
+      expect(s.latchedBootSaveStatus).toBeNull();
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 存档已载入');
+
+      s.events.emit('shutdown');
+    }
+
+    // Scenario B (pre-heal cross-tab storage event while Armory is open): fresh boot -> open Armory ->
+    // storage event delivers unparseable corruption (loadStatus='repaired_corrupt', not yet healed) ->
+    // toast fires, header shows '坏档已修复', bootRecoveryBadgeVisibleInArmorySession=true -> closing Armory
+    // acknowledges seq=1 even if loadStatus remains 'repaired_corrupt' with no intervening write!
+    {
+      const backing = createMemoryStorage();
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess & {
+        toggleArmory: () => void;
+        bootRecoveryBadgeVisibleInArmorySession: boolean;
+        lastAcknowledgedRecoverySeq: number;
+      };
+      expect(scene.getMetaStore().getLoadStatus()).toBe('fresh');
+
+      s.openArmory();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 新存档');
+
+      backing.setItem(META_SAVE_KEY, '{corrupt_open_armory_primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt_open_armory_backup');
+      scene.getMetaStore().syncFromStorage();
+      s.renderOverlays();
+
+      expect(scene.getMetaStore().getLoadStatus()).toBe('repaired_corrupt');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('repaired_corrupt'));
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 坏档已修复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.toggleArmory();
+      expect(s.armoryOpen).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(1);
+      expect(scene.getMetaStore().getLoadStatus()).toBe('repaired_corrupt');
+
+      // Re-display Armory without any intervening heal/write: acknowledged seq=1 MUST normalize header to '存档已载入'
+      s.armoryOpen = true;
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toBe('灰烬 0 · 存档已载入');
+
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('31. [Wave-32R] Enforces futureVersionConflict readonly parity across Turret Showcase CTA, badge, roster mask, click guard & v2 recovery cache invalidation', () => {
+    // --- Part 1: Pure computeShowcaseActionState contract under futureVersionConflict ---
+    const showcaseBase = {
+      mode: 'preview' as const,
+      unlocked: true,
+      equipped: true,
+      ash: 400,
+      cost: 80,
+      activeMidRunProgress: false,
+      restartArmed: false,
+    };
+
+    const futureLockedRich = computeShowcaseActionState({
+      ...showcaseBase,
+      unlocked: false,
+      equipped: false,
+      ash: 400,
+      cost: 120,
+      futureVersionConflict: true,
+    });
+    expect(futureLockedRich.actionKind).toBe('locked_insufficient');
+    expect(futureLockedRich.launchTone).toBe('muted');
+    expect(futureLockedRich.launchLabel).toBe('高版本只读');
+    expect(futureLockedRich.launchTextColor).toBe('#cbd5e1');
+    expect(futureLockedRich.badgeText).toBe('高版本只读 · 仅试射');
+    expect(futureLockedRich.badgeColor).toBe('#fca5a5');
+    expect(futureLockedRich.hintText).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(futureLockedRich.hintColor).toBe('#fca5a5');
+
+    const futureLockedPoor = computeShowcaseActionState({
+      ...showcaseBase,
+      unlocked: false,
+      equipped: false,
+      ash: 10,
+      cost: 120,
+      futureVersionConflict: true,
+    });
+    expect(futureLockedPoor).toEqual(futureLockedRich);
+
+    const futureUnlockedUnequipped = computeShowcaseActionState({
+      ...showcaseBase,
+      unlocked: true,
+      equipped: false,
+      ash: 400,
+      cost: 80,
+      futureVersionConflict: true,
+    });
+    expect(futureUnlockedUnequipped).toEqual(futureLockedRich);
+
+    const futureEquipped = computeShowcaseActionState({
+      ...showcaseBase,
+      unlocked: true,
+      equipped: true,
+      futureVersionConflict: true,
+    });
+    expect(futureEquipped.actionKind).toBe('launch');
+    expect(futureEquipped.launchTone).toBe('amber');
+    expect(futureEquipped.launchLabel).toBe('立即出击');
+
+    const normalLockedRich = computeShowcaseActionState({
+      ...showcaseBase,
+      unlocked: false,
+      equipped: false,
+      ash: 400,
+      cost: 120,
+      futureVersionConflict: false,
+    });
+    expect(normalLockedRich.actionKind).toBe('unlock');
+    expect(normalLockedRich.launchTone).toBe('emerald');
+    expect(normalLockedRich.launchLabel).toBe('解锁并试射 (-120)');
+
+    const normalUnlockedUnequipped = computeShowcaseActionState({
+      ...showcaseBase,
+      unlocked: true,
+      equipped: false,
+      futureVersionConflict: false,
+    });
+    expect(normalUnlockedUnequipped.actionKind).toBe('equip_and_launch');
+    expect(normalUnlockedUnequipped.launchLabel).toBe('装配并出击');
+
+    // --- Part 2: Live AshtideScene Turret Showcase integration & v2 recovery ---
+    type Wave32RShowcaseSceneAccess = U1bSceneAccess & {
+      overlayGfx: {
+        clear: () => unknown;
+        fillStyle: (color: number, alpha?: number) => unknown;
+        fillRect: (x: number, y: number, w: number, h: number) => unknown;
+      };
+      showcaseBadgeLabel: { text: string; visible: boolean; style: { color: string } };
+      showcaseLaunchLabel: { text: string; visible: boolean; style: { color: string } };
+      showcaseRenderOptsScratch: {
+        launchButtonTone: string;
+        affordableTurretMask: number;
+      };
+      turretShowcase: {
+        isOpen: () => boolean;
+      };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      handleShowcaseLaunchAction: (fromPointerClick: boolean, allowAck?: boolean) => void;
+    };
+
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 400,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as Wave32RShowcaseSceneAccess;
+    const store = scene.getMetaStore();
+
+    type DrawnRect = { x: number; y: number; w: number; h: number; color: number; alpha: number };
+    let curColor = 0;
+    let curAlpha = 1;
+    let drawnRects: DrawnRect[] = [];
+    const origClear = s.overlayGfx.clear.bind(s.overlayGfx);
+    const origFillStyle = s.overlayGfx.fillStyle.bind(s.overlayGfx);
+    const origFillRect = s.overlayGfx.fillRect.bind(s.overlayGfx);
+    s.overlayGfx.clear = () => {
+      drawnRects = [];
+      return origClear();
+    };
+    s.overlayGfx.fillStyle = (color: number, alpha = 1) => {
+      curColor = color;
+      curAlpha = alpha;
+      return origFillStyle(color, alpha);
+    };
+    s.overlayGfx.fillRect = (x: number, y: number, w: number, h: number) => {
+      drawnRects.push({ x, y, w, h, color: curColor, alpha: curAlpha });
+      return origFillRect(x, y, w, h);
+    };
+
+    const countShowcasePadlockRects = (): number =>
+      drawnRects.filter(
+        (r) =>
+          r.x >= SHOWCASE_LAUNCH_BTN.x + 2 &&
+          r.x + r.w < SHOWCASE_LAUNCH_BTN.x + 36 &&
+          r.y >= SHOWCASE_LAUNCH_BTN.y + 2 &&
+          r.y + r.h <= SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h - 2,
+      ).length;
+
+    try {
+      const v99Raw = makeV99Raw(999);
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      store.syncFromStorage();
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+      s.openArmory(0);
+      const selectSpy = vi.spyOn(store, 'selectTurret');
+      const purchaseSpy = vi.spyOn(store, 'purchaseTurret');
+
+      // Unlocked non-equipped turret ('ridgebreaker') -> muted padlock CTA, readonly badge, affordableTurretMask === 0, zero-write click guard
+      s.openTurretShowcase('ridgebreaker', 'preview', false);
+      s.renderOverlays();
+      expect(s.showcaseLaunchLabel.text).toBe('高版本只读');
+      expect(s.showcaseLaunchLabel.style.color).toBe('#cbd5e1');
+      expect(s.showcaseBadgeLabel.text).toBe('高版本只读 · 仅试射');
+      expect(s.showcaseBadgeLabel.style.color).toBe('#fca5a5');
+      expect(s.showcaseRenderOptsScratch.launchButtonTone).toBe('muted');
+      expect(s.showcaseRenderOptsScratch.affordableTurretMask).toBe(0);
+      expect(countShowcasePadlockRects()).toBe(5);
+      expect(
+        drawnRects.some(
+          (r) =>
+            r.color === ARMORY_SHOWCASE_COLORS.rosterPipAffordable &&
+            r.x >= SHOWCASE_ROSTER_STRIP_RECT.x &&
+            r.x + r.w <= SHOWCASE_ROSTER_STRIP_RECT.x + SHOWCASE_ROSTER_STRIP_RECT.w &&
+            r.y >= SHOWCASE_ROSTER_STRIP_RECT.y &&
+            r.y + r.h <= SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h,
+        ),
+      ).toBe(false);
+
+      const stateBeforeClick = store.getState();
+      s.armoryNotice = '';
+      s.handleShowcaseLaunchAction(true, true);
+      expect(selectSpy).not.toHaveBeenCalled();
+      expect(purchaseSpy).not.toHaveBeenCalled();
+      expect(store.getState()).toEqual(stateBeforeClick);
+      expect(s.turretShowcase.isOpen()).toBe(true);
+      expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+      // Locked nominally affordable turret ('mawbore', cost 120 <= 400 Ash) -> muted padlock CTA, affordableTurretMask === 0, zero-write click guard
+      s.openTurretShowcase('mawbore', 'preview', false);
+      s.renderOverlays();
+      expect(s.showcaseLaunchLabel.text).toBe('高版本只读');
+      expect(s.showcaseBadgeLabel.text).toBe('高版本只读 · 仅试射');
+      expect(s.showcaseRenderOptsScratch.launchButtonTone).toBe('muted');
+      expect(s.showcaseRenderOptsScratch.affordableTurretMask).toBe(0);
+      expect(countShowcasePadlockRects()).toBe(5);
+
+      s.armoryNotice = '';
+      s.handleShowcaseLaunchAction(true, true);
+      expect(selectSpy).not.toHaveBeenCalled();
+      expect(purchaseSpy).not.toHaveBeenCalled();
+      expect(store.getState()).toEqual(stateBeforeClick);
+      expect(s.turretShowcase.isOpen()).toBe(true);
+      expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+      // Equipped current turret ('ashrain') -> retains amber launch CTA without gold affordable roster pips
+      s.openTurretShowcase('ashrain', 'preview', false);
+      s.renderOverlays();
+      expect(s.showcaseLaunchLabel.text).toBe('立即出击');
+      expect(s.showcaseRenderOptsScratch.launchButtonTone).toBe('amber');
+      expect(s.showcaseRenderOptsScratch.affordableTurretMask).toBe(0);
+      expect(countShowcasePadlockRects()).toBe(0);
+
+      // Recovery back to valid v2 -> Showcase action & roster caches invalidate immediately
+      s.openTurretShowcase('mawbore', 'preview', false);
+      s.renderOverlays();
+      expect(s.showcaseLaunchLabel.text).toBe('高版本只读');
+
+      saveMetaSave(backing, {
+        ...base,
+        ash: 400,
+        totalAshEarned: 400,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      store.syncFromStorage();
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+
+      s.renderOverlays();
+      expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-120)');
+      expect(s.showcaseRenderOptsScratch.launchButtonTone).toBe('emerald');
+      expect(s.showcaseRenderOptsScratch.affordableTurretMask).not.toBe(0);
+      expect(countShowcasePadlockRects()).toBe(0);
+
+      selectSpy.mockRestore();
+      purchaseSpy.mockRestore();
+    } finally {
+      s.events.emit('shutdown');
+    }
   });
 });

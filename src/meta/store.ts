@@ -1689,7 +1689,14 @@ export class MetaProgressionStore {
               ? {
                   kind: 'settle_run' as const,
                   ashEarned: effectiveAshEarned,
-                  ...(deferredSupplyAsh > 0 ? { firstDefeatSupplyAsh: deferredSupplyAsh } : {}),
+                  ...(deferredSupplyAsh > 0
+                    ? {
+                        firstDefeatSupplyAsh: deferredSupplyAsh,
+                        ...(op.settlementSeq !== undefined
+                          ? { firstDefeatSupplySeq: op.settlementSeq }
+                          : {}),
+                      }
+                    : {}),
                   runs: op.runs,
                   victories: op.victories,
                   maxBestTide: op.rawSummary !== undefined ? nextBestTide : op.maxBestTide,
@@ -2497,10 +2504,6 @@ export class MetaProgressionStore {
               this.state = replayed.state;
             }
           }
-          if (stateChanged || !hadVerifiedState) {
-            this.lastRecoveredLoadStatus = 'repaired_corrupt';
-            this.lastRecoveredLoadStatusSeq += 1;
-          }
         } else if (hasPendingSupplyMutation) {
           const mergedBaseline = cloneMetaSaveData(this.lastSyncedState);
           this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
@@ -2519,14 +2522,14 @@ export class MetaProgressionStore {
           if (stateChanged) {
             this.state = replayed.state;
           }
-          if (stateChanged || !hadVerifiedState) {
-            this.lastRecoveredLoadStatus = 'repaired_corrupt';
-            this.lastRecoveredLoadStatusSeq += 1;
-          }
         } else {
           const finalized = this.finalizeDeferredSettlementsAgainstBaseline();
           stateChanged = finalized.stateChanged;
           settlementReconciled = finalized.settlementReconciled;
+        }
+        if (stateChanged || !hadVerifiedState) {
+          this.lastRecoveredLoadStatus = 'repaired_corrupt';
+          this.lastRecoveredLoadStatusSeq += 1;
         }
         if (!this.readOnly) {
           if (salvaged.salvagedAnyField || hasPendingSupplyMutation) {

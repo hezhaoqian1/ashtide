@@ -2045,8 +2045,9 @@ export function drawDeliveryProjectile(
         }
         if (drawReticle) {
           const countdownR = Math.max(4, blastR * (1 - progress * 0.85));
-          const tickIn = Math.max(2, blastR - 7);
-          const tickOut = blastR + 4;
+          // Inward-only cardinal ticks seated flush inside the outer blast ring (zero T/⊥ outer overhang past blastR)
+          const tickOut = Math.max(4, blastR - 1.4);
+          const tickIn = Math.max(2, tickOut - 6.6);
 
           if (drawBacking) {
             // Pass 1: Batched 0x0d1015 dark backing underneath ground impact reticle rings & cardinal ticks
@@ -2244,23 +2245,37 @@ function populateBurnSlagVeins(
   y: number,
   radius: number,
   craterRot: number,
+  innerCraterLimit: number,
   maxVeinW: number,
 ): void {
   for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
     const off = v * 7;
     const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
-    const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
-    const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
+    const rawR0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
+    const rawR1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
     const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
-    const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
+    const rawR2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
     const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
+    const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
+    const recessW1 = Math.min(coreW + 2.2, maxVeinW);
+    const recessW2 = Math.min(coreW + 1.8, maxVeinW);
+    const maxMidR = Math.max(0, innerCraterLimit - recessW1 * 0.5);
+    const maxTipR = Math.max(0, innerCraterLimit - recessW2 * 0.5);
+    const veinScale = Math.min(
+      1,
+      rawR1 > 0 ? maxMidR / rawR1 : 1,
+      rawR2 > 0 ? maxTipR / rawR2 : 1,
+    );
+    const r0 = rawR0 * veinScale;
+    const r1 = rawR1 * veinScale;
+    const r2 = rawR2 * veinScale;
     BURN_SLAG_VEIN_SCRATCH[off] = x + Math.cos(baseAngle) * r0;
     BURN_SLAG_VEIN_SCRATCH[off + 1] = y + Math.sin(baseAngle) * r0;
     BURN_SLAG_VEIN_SCRATCH[off + 2] = x + Math.cos(a1) * r1;
     BURN_SLAG_VEIN_SCRATCH[off + 3] = y + Math.sin(a1) * r1;
     BURN_SLAG_VEIN_SCRATCH[off + 4] = x + Math.cos(a2) * r2;
     BURN_SLAG_VEIN_SCRATCH[off + 5] = y + Math.sin(a2) * r2;
-    BURN_SLAG_VEIN_SCRATCH[off + 6] = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
+    BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
   }
 }
 
@@ -2352,13 +2367,14 @@ export function drawBurnZone(
     const seedBase = x * 0.013 + y * 0.007;
     const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
 
-    const maxVeinW = radius * 0.62;
     const outerRimW = Math.min(3.2, radius * 0.45);
     const outerBackW = Math.min(outerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.72);
     const outerRimR = Math.max(outerBackW * 0.5, radius - outerBackW * 0.5);
     const innerRimW = Math.min(1.6, radius * 0.24);
     const innerBackW = Math.min(innerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.48);
     const innerRimR = Math.min(radius * 0.86, Math.max(innerBackW * 0.5, radius - innerBackW * 0.5));
+    const innerCraterLimit = Math.max(0, Math.min(outerRimR - outerRimW * 0.5, radius * 0.90));
+    const maxVeinW = Math.min(radius * 0.62, innerCraterLimit * 0.72);
 
     // Pass 1 (strict dark backing): crater char disks -> outer rim dark backing -> 4 slag vein dark recesses -> inner rim dark backing
     if (drawBacking) {
@@ -2377,7 +2393,7 @@ export function drawBurnZone(
       if (recessAlpha > 0) {
         setPendingFillStyle(BURN_CHAR_OUTER, recessAlpha);
       }
-      populateBurnSlagVeins(x, y, radius, craterRot, maxVeinW);
+      populateBurnSlagVeins(x, y, radius, craterRot, innerCraterLimit, maxVeinW);
       if (recessAlpha > 0) {
         for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
           const off = v * 7;
@@ -2412,7 +2428,7 @@ export function drawBurnZone(
     const veinCoreAlpha = tone.rimAlpha * 0.92;
     const veinTipAlpha = tone.rimAlpha * 0.86;
     if (!drawBacking && (veinCoreAlpha > 0 || veinTipAlpha > 0)) {
-      populateBurnSlagVeins(x, y, radius, craterRot, maxVeinW);
+      populateBurnSlagVeins(x, y, radius, craterRot, innerCraterLimit, maxVeinW);
     }
     if (veinCoreAlpha > 0) {
       setPendingFillStyle(tone.rimColor, veinCoreAlpha);
@@ -2450,12 +2466,11 @@ export function drawBurnZone(
     fillPolyRing(g, x, y, innerRimR, innerRimW, BURN_JAGGED_RING_16, 2);
 
     // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
-    const maxOrbitSparkSize = radius * 0.24;
+    const maxOrbitSparkSize = Math.min(radius * 0.24, innerCraterLimit);
     for (let k = 0; k < BURN_ZONE_ORBIT_SPARK_COUNT; k += 1) {
       const off = k * 5;
       const orbAngle =
         craterRot + BURN_ORBIT_SPARK_TABLE[off]! + timeSec * BURN_ORBIT_SPARK_TABLE[off + 2]!;
-      const orbR = radius * BURN_ORBIT_SPARK_TABLE[off + 1]!;
       const sparkHz = BURN_ORBIT_SPARK_TABLE[off + 3]!;
       const sparkFlicker01 =
         effFlash > 0 && !reducedMotion
@@ -2465,6 +2480,8 @@ export function drawBurnZone(
         BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01 * effFlash),
         maxOrbitSparkSize,
       );
+      const maxOrbR = Math.max(0, innerCraterLimit - sparkSize);
+      const orbR = Math.min(radius * BURN_ORBIT_SPARK_TABLE[off + 1]!, maxOrbR);
       const sparkAlpha = clamp(
         (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
         0,
@@ -2487,8 +2504,8 @@ export function drawBurnZone(
       );
     }
 
-    // 6. Deterministic rising ember flecks (triangle sparks drifting upward, clamped inside radius, WCAG >= 3.0:1)
-    const maxFleckSize = radius * 0.25;
+    // 6. Deterministic rising ember flecks (triangle sparks drifting upward, radially clamped inside crater rim, WCAG >= 3.0:1)
+    const maxFleckSize = Math.min(radius * 0.25, innerCraterLimit / 1.25);
     const maxFleckSway = Math.min(3.5, radius * 0.15);
     for (let i = 0; i < BURN_ZONE_FLECK_COUNT; i += 1) {
       const phaseRaw = seedBase + (i + 0.5) * GOLDEN_RATIO_CONJUGATE + timeSec * (0.45 + (i % 3) * 0.14);
@@ -2500,16 +2517,17 @@ export function drawBurnZone(
       const padX = size * 0.85;
       const padTop = size * 1.25;
       const padBottom = size * 0.65;
-      const fx = clamp(
-        x + Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * maxFleckSway,
-        x - radius + padX,
-        x + radius - padX,
-      );
-      const fy = clamp(
-        y + Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46),
-        y - radius + padTop,
-        y + radius - padBottom,
-      );
+      let dfx = Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * maxFleckSway;
+      let dfy = Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46);
+      const maxFleckCenterR = Math.max(0, innerCraterLimit - padTop);
+      const fleckDistSq = dfx * dfx + dfy * dfy;
+      if (fleckDistSq > maxFleckCenterR * maxFleckCenterR) {
+        const fleckScale = maxFleckCenterR / Math.sqrt(fleckDistSq);
+        dfx *= fleckScale;
+        dfy *= fleckScale;
+      }
+      const fx = x + dfx;
+      const fy = y + dfy;
       const fleckAlpha = tone.fleckAlpha * (0.92 + 0.08 * env);
 
       setPendingFillStyle(tone.fleckColor, fleckAlpha);
