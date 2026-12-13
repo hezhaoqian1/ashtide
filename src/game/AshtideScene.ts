@@ -1345,6 +1345,7 @@ interface AshtideTelemetryAsher {
   readonly shieldTetherActive: boolean;
   readonly effectiveHardness: number;
   readonly hasNegativeStatus: boolean;
+  readonly isVolatileAshfall: boolean;
 }
 
 interface AshtideTelemetryUpgradeChoice {
@@ -15640,6 +15641,7 @@ export class AshtideScene extends Phaser.Scene {
           shieldTetherActive: a.hp > 0 && computeShieldTetherReduction(this.sim, a) > 0,
           effectiveHardness: computeEffectiveHardness(a),
           hasNegativeStatus: hasActiveNegativeStatusExpansion(this.sim, a),
+          isVolatileAshfall: a.isVolatileAshfall === true,
         });
       }
       const upgradeChoices: readonly AshtideTelemetryUpgradeChoice[] =
