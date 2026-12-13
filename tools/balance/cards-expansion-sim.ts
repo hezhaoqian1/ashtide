@@ -84,6 +84,8 @@ const PYLON_RELAY_SHOOT_COOLDOWN_TICKS = 28;
 const URGENT_NEAR_LINE_Y = 670;
 const CRITICAL_BREACH_Y = 740;
 const AEGIS_FORGE_DANGER_Y = 540;
+const WELD_QUIET_FIELD_MAX_Y = 460;
+const WELD_QUIET_FIELD_MAX_ENEMIES = 3;
 const PYLON_AIM_DANGER_Y = 600;
 const IDLE_AIM_Y = 260;
 const GUARDRAIL_MIN_SLOPE = 0.18;
@@ -100,6 +102,7 @@ const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
 const SLAG_BLEED_DEFAULT_DEPTH_PX = 280 * ROAD_TO_WORLD_SCALE;
 const SLAG_VENT_REENTRY_COOLDOWN_TICKS = 28;
+const SLAG_VENT_RESUME_HEAT_RATIO = 0.45;
 const CINDERLET_DEFAULT_CLUSTER_RADIUS_PX = (52 + 40) * ROAD_TO_WORLD_SCALE;
 const CHOKE_BORE_DEFAULT_OPTIMAL_RANGE_PX = 460 * ROAD_TO_WORLD_SCALE;
 const TARGET_SAMPLE_LIMIT = 32;
@@ -839,6 +842,10 @@ function computeGuardrailBankAim(
   return { aimX: wallX, aimY: wallY };
 }
 
+function isFinitePositive(v: number | undefined): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
 function findArcConductorTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
   if (em === undefined || em.hasArcConductor !== true || (em.arcDischargeCooldownTicks ?? 0) > 0) {
@@ -854,7 +861,7 @@ function findArcConductorTarget(state: SimState): Asher | null {
   let anyAnchored = false;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+    if (!isAsherEngageable(state, a) || !isFinitePositive(a.arcAnchorTicksLeft)) {
       continue;
     }
     anyAnchored = true;
@@ -862,7 +869,7 @@ function findArcConductorTarget(state: SimState): Asher | null {
     for (let j = 0; j < ashers.length; j += 1) {
       if (i === j) continue;
       const b = ashers[j]!;
-      if (!isAsherEngageable(state, b) || (b.arcAnchorTicksLeft ?? 0) <= 0) {
+      if (!isAsherEngageable(state, b) || !isFinitePositive(b.arcAnchorTicksLeft)) {
         continue;
       }
       const dx = b.x - a.x;
@@ -914,12 +921,12 @@ function findArcConductorTarget(state: SimState): Asher | null {
   let bestDistSq = Number.POSITIVE_INFINITY;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+    if (!isAsherEngageable(state, a) || !isFinitePositive(a.arcAnchorTicksLeft)) {
       continue;
     }
     for (let j = 0; j < ashers.length; j += 1) {
       const u = ashers[j]!;
-      if (!isAsherEngageable(state, u) || (u.arcAnchorTicksLeft ?? 0) > 0) {
+      if (!isAsherEngageable(state, u) || isFinitePositive(u.arcAnchorTicksLeft)) {
         continue;
       }
       const dx = u.x - a.x;
@@ -935,7 +942,11 @@ function findArcConductorTarget(state: SimState): Asher | null {
   return bestUnanchored;
 }
 
-function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
+function findBestShootableSlagMine(
+  state: SimState,
+  turretId: TurretId,
+  maxEnemyY: number,
+): DeployableEntity | null {
   const deployables = state.deployables;
   if (state.expansionMods?.hasSlagMineStake !== true || !Array.isArray(deployables) || deployables.length === 0) return null;
   const specRange = state.turret.spec.range ?? 0;
@@ -955,13 +966,22 @@ function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
       continue;
     }
     if (specRange > 0 && !(Math.hypot(d.x - state.turret.x, d.y - state.turret.y) <= specRange + d.radius)) continue;
+    if (turretId === 'mawbore') {
+      if (maxEnemyY >= 520 && d.y < maxEnemyY - 120) {
+        continue;
+      }
+      if (!hasMawborePylonLineup(state, d)) {
+        continue;
+      }
+    }
     const nearby = countEnemiesNearPoint(state, d.x, d.y, SLAG_MINE_EMPOWERED_RADIUS_PX);
     if (nearby > bestNearby || (nearby > 0 && nearby === bestNearby && best !== null && (d.y > best.y || (d.y === best.y && d.id < best.id)))) {
       bestNearby = nearby;
       best = d;
     }
   }
-  return bestNearby >= 1 ? best : null;
+  const minNearby = turretId === 'mawbore' ? 2 : 1;
+  return bestNearby >= minNearby ? best : null;
 }
 
 function findResonanceAnchorTarget(state: SimState): Asher | null {
@@ -1047,7 +1067,14 @@ function findVacuumLaneTarget(state: SimState): Asher | null {
   let bestScore = 0;
   for (let l = 0; l < lanes.length; l += 1) {
     const lane = lanes[l]!;
-    if (lane.remainingTicks <= 0) continue;
+    if (
+      !isFinitePositive(lane.remainingTicks) ||
+      !Number.isFinite(lane.x0) ||
+      !Number.isFinite(lane.y0) ||
+      !Number.isFinite(lane.x1) ||
+      !Number.isFinite(lane.y1) ||
+      !isFinitePositive(lane.halfWidthPx)
+    ) continue;
     const dx = lane.x1 - lane.x0;
     const dy = lane.y1 - lane.y0;
     const lenSq = dx * dx + dy * dy;
@@ -1112,7 +1139,7 @@ function findCasingBypassAlignedTarget(state: SimState): Asher | null {
   if (
     em === undefined ||
     em.hasCasingBypass !== true ||
-    state.turret.spec.pierce < 2 ||
+    state.turret.spec.pierce < 3 ||
     state.turret.spec.delivery === 'delayed_mortar'
   ) {
     return null;
@@ -1224,17 +1251,112 @@ function hasThreatInQuenchCone(state: SimState, aimX: number, aimY: number): boo
   return false;
 }
 
-function findArmedBurnZoneTarget(state: SimState): Asher | null {
+function countRayAlignedEnemies(
+  state: SimState,
+  target: Asher,
+  maxHits: number,
+): number {
+  const tx = state.turret.x;
+  const ty = state.turret.y;
+  const rdx = target.x - tx;
+  const rdy = target.y - ty;
+  const len = Math.hypot(rdx, rdy);
+  if (!Number.isFinite(len) || !(len > 1e-6)) {
+    return 1;
+  }
+  const ux = rdx / len;
+  const uy = rdy / len;
+  const ashers = state.ashers;
+  const sampleLimit = Math.min(ashers.length, 14);
+  let hits = 0;
+  for (let i = 0; i < sampleLimit; i += 1) {
+    const b = ashers[i]!;
+    if (!isAsherEngageable(state, b)) continue;
+    const bx = b.x - tx;
+    const by = b.y - ty;
+    const proj = bx * ux + by * uy;
+    if (proj <= 0) continue;
+    const perp = Math.abs(bx * uy - by * ux);
+    if (perp <= b.radius + 10) {
+      hits += 1;
+      if (hits >= maxHits) {
+        return maxHits;
+      }
+    }
+  }
+  return hits;
+}
+
+const armedZoneRemainingBurnScratch: number[] = [];
+const armedZoneBlastCountScratch: number[] = [];
+const armedZoneRemTicksScratch: number[] = [];
+
+function findArmedBurnZoneTarget(state: SimState, closestThreat: Asher | null): Asher | null {
   const em = state.expansionMods;
   if (em === undefined || em.hasScorchFuelAir !== true || state.burnZones.length === 0) {
     return null;
   }
-  const graceTicks = Math.max(
-    0,
-    Math.trunc(em.fuelAirArmingGraceTicks ?? FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS),
-  );
+  const rawGrace = em.fuelAirArmingGraceTicks;
+  const graceTicks =
+    typeof rawGrace === 'number' && Number.isFinite(rawGrace)
+      ? Math.max(0, Math.trunc(rawGrace))
+      : FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS;
   const zones = state.burnZones;
   const ashers = state.ashers;
+  const blastRadiusMult =
+    typeof em.fuelAirBlastRadiusMult === 'number' && Number.isFinite(em.fuelAirBlastRadiusMult)
+      ? clamp(em.fuelAirBlastRadiusMult, 0.5, 4)
+      : 1.45;
+  const maxBlastRadiusPx =
+    typeof em.fuelAirMaxBlastRadiusPx === 'number' && Number.isFinite(em.fuelAirMaxBlastRadiusPx)
+      ? Math.max(20, em.fuelAirMaxBlastRadiusPx)
+      : 165;
+
+  // Pass 1: precompute armed eligibility & blastCount once per zone (O(Z * N) instead of O(N^2 * Z), zero allocation)
+  const zoneCount = zones.length;
+  armedZoneRemainingBurnScratch.length = zoneCount;
+  armedZoneBlastCountScratch.length = zoneCount;
+  armedZoneRemTicksScratch.length = zoneCount;
+  let armedCount = 0;
+  for (let zIdx = 0; zIdx < zoneCount; zIdx += 1) {
+    const z = zones[zIdx]!;
+    if (
+      !isFinitePositive(z.remainingTicks) ||
+      !isFinitePositive(z.radius) ||
+      !isFinitePositive(z.dps) ||
+      !Number.isFinite(z.x) ||
+      !Number.isFinite(z.y)
+    ) {
+      armedZoneRemainingBurnScratch[zIdx] = 0;
+      continue;
+    }
+    const rawCreated = z.createdAtTick;
+    const createdTick = typeof rawCreated === 'number' && Number.isFinite(rawCreated) ? rawCreated : 0;
+    if (state.tick - createdTick < graceTicks) {
+      armedZoneRemainingBurnScratch[zIdx] = 0;
+      continue;
+    }
+    const remainingBurn = z.dps * (z.remainingTicks / TICK_RATE);
+    if (!isFinitePositive(remainingBurn)) {
+      armedZoneRemainingBurnScratch[zIdx] = 0;
+      continue;
+    }
+    const blastR = Math.min(maxBlastRadiusPx, z.radius * blastRadiusMult);
+    armedZoneRemainingBurnScratch[zIdx] = remainingBurn;
+    armedZoneBlastCountScratch[zIdx] = countEnemiesNearPoint(state, z.x, z.y, blastR);
+    armedZoneRemTicksScratch[zIdx] = z.remainingTicks;
+    armedCount += 1;
+  }
+  if (armedCount === 0) {
+    return null;
+  }
+
+  const isLance = state.turret.spec.delivery === 'escalating_lance';
+  const maxRayHits = Math.max(1, state.turret.spec.pierce + 1);
+  const primaryRayHits =
+    isLance && closestThreat !== null
+      ? countRayAlignedEnemies(state, closestThreat, maxRayHits)
+      : 0;
   let bestTarget: Asher | null = null;
   let bestScore = Number.NEGATIVE_INFINITY;
 
@@ -1244,26 +1366,40 @@ function findArmedBurnZoneTarget(state: SimState): Asher | null {
       continue;
     }
     let matchedBurn = 0;
-    for (let zIdx = 0; zIdx < zones.length; zIdx += 1) {
+    let matchedBlastCount = 0;
+    let matchedZoneRem = 0;
+    for (let zIdx = 0; zIdx < zoneCount; zIdx += 1) {
+      const remainingBurn = armedZoneRemainingBurnScratch[zIdx]!;
+      if (!(remainingBurn > 0)) {
+        continue;
+      }
       const z = zones[zIdx]!;
-      if (z.remainingTicks <= 0 || z.radius <= 0 || z.dps <= 0) {
-        continue;
-      }
-      if (state.tick - (z.createdAtTick ?? 0) < graceTicks) {
-        continue;
-      }
       const dx = a.x - z.x;
       const dy = a.y - z.y;
       const reach = z.radius + a.radius;
       if (dx * dx + dy * dy <= reach * reach) {
-        const remainingBurn = z.dps * (z.remainingTicks / TICK_RATE);
-        if (remainingBurn > matchedBurn) {
+        const blastCount = armedZoneBlastCountScratch[zIdx]!;
+        if (
+          blastCount > matchedBlastCount ||
+          (blastCount === matchedBlastCount && remainingBurn > matchedBurn)
+        ) {
+          matchedBlastCount = blastCount;
           matchedBurn = remainingBurn;
+          matchedZoneRem = armedZoneRemTicksScratch[zIdx]!;
         }
       }
     }
     if (matchedBurn > 0) {
-      const score = matchedBurn + a.y * 0.1;
+      if (isLance && primaryRayHits >= 2) {
+        const candRayHits = countRayAlignedEnemies(state, a, maxRayHits);
+        const worthDivert =
+          matchedZoneRem >= 24 &&
+          (matchedBlastCount >= 3 || matchedBlastCount + candRayHits >= primaryRayHits + 1);
+        if (!worthDivert) {
+          continue;
+        }
+      }
+      const score = matchedBlastCount * 20 + matchedBurn + a.y * 0.1;
       if (
         score > bestScore ||
         (score === bestScore && bestTarget !== null && compareNearWall(a, bestTarget) < 0)
@@ -1586,10 +1722,53 @@ function findShredResonanceTarget(
   return shredResonancePickScratch;
 }
 
+function computeTerminalStartingPierceLeft(
+  specPierce: number,
+  delivery: SimState['turret']['spec']['delivery'],
+  shotIndex: number,
+  em: NonNullable<SimState['expansionMods']>,
+  inRedline: boolean,
+): number {
+  const safeSpecPierce =
+    typeof specPierce === 'number' && Number.isFinite(specPierce)
+      ? Math.max(0, Math.trunc(specPierce))
+      : 0;
+  const rawDelta = em.terminalInitialPierceDelta;
+  const termDelta =
+    typeof rawDelta === 'number' && Number.isFinite(rawDelta) ? Math.trunc(rawDelta) : -1;
+  const rawGovBonus = em.redlineGovPierceBonus;
+  const safeShotIdx = Number.isFinite(shotIndex) ? Math.trunc(shotIndex) : 0;
+  const govAppliesToShot = delivery !== 'rapid_stream' || (safeShotIdx & 1) === 0;
+  const redlinePierceBonus =
+    em.hasRedlineGovernor === true && inRedline && govAppliesToShot
+      ? Math.max(
+          0,
+          typeof rawGovBonus === 'number' && Number.isFinite(rawGovBonus)
+            ? Math.trunc(rawGovBonus)
+            : 1,
+        )
+      : 0;
+  const rawCap = em.terminalMaxStartingPierceLeft;
+  if (typeof rawCap === 'number' && Number.isFinite(rawCap)) {
+    const cappedBase = Math.min(
+      Math.max(0, safeSpecPierce + termDelta),
+      Math.max(0, Math.trunc(rawCap)),
+    );
+    return Math.max(0, cappedBase + redlinePierceBonus);
+  }
+  return Math.max(0, safeSpecPierce + termDelta + redlinePierceBonus);
+}
+
 function findTerminalExecutionTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
   if (em?.hasTerminalExecution !== true || state.turret.spec.delivery === 'delayed_mortar') return null;
-  const initialPierceLeft = Math.max(0, Math.trunc(state.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1));
+  const initialPierceLeft = computeTerminalStartingPierceLeft(
+    state.turret.spec.pierce,
+    state.turret.spec.delivery,
+    state.turret.shotsFired,
+    em,
+    state.turret.inRedlineZone,
+  );
   const sampleLimit = Math.min(state.ashers.length, 16);
   if (initialPierceLeft < 2 || sampleLimit < 3) return null;
   const tx = state.turret.x; const ty = state.turret.y;
@@ -1910,7 +2089,7 @@ function selectPrimaryTarget(
     (bestSprinter === null || bestSprinter.y < 600) &&
     (closestThreat === null || closestThreat.y < 600)
   ) {
-    const fuelAirTarget = findArmedBurnZoneTarget(state);
+    const fuelAirTarget = findArmedBurnZoneTarget(state, closestThreat);
     if (fuelAirTarget !== null) {
       return {
         target: fuelAirTarget,
@@ -1967,7 +2146,11 @@ function selectPrimaryTarget(
           blockDeployableOverride: false,
         };
       }
-      if (bestShielded !== null) {
+      if (
+        bestShielded !== null &&
+        bestShielded.y >= 240 &&
+        (closestThreat === null || closestThreat.y - bestShielded.y <= 180)
+      ) {
         return {
           target: bestShielded,
           hasUrgent: false,
@@ -1975,7 +2158,10 @@ function selectPrimaryTarget(
           blockDeployableOverride: false,
         };
       }
-      if (bestArmored !== null) {
+      if (
+        bestArmored !== null &&
+        (closestThreat === null || bestArmored.y >= closestThreat.y - 40)
+      ) {
         return {
           target: bestArmored,
           hasUrgent: false,
@@ -2074,7 +2260,11 @@ function selectPrimaryTarget(
     }
   }
   if (safeForBatch4Chain && em?.hasTwinBeamFilament === true && (em.filamentLastHitTick ?? -999) >= 0) {
-    const windowTicks = em.filamentWindowTicks ?? Math.round(1.2 * TICK_RATE);
+    const rawWin = em.filamentWindowTicks;
+    const windowTicks =
+      typeof rawWin === 'number' && Number.isFinite(rawWin) && rawWin > 0
+        ? Math.max(1, Math.min(60 * TICK_RATE, Math.trunc(rawWin)))
+        : Math.round(1.2 * TICK_RATE);
     if (state.tick - (em.filamentLastHitTick ?? -999) <= windowTicks) {
       const minDistPx = (em.filamentMinDistRoadUnits ?? 40) * ROAD_TO_WORLD_SCALE;
       const maxDistPx = (em.filamentMaxDistRoadUnits ?? 220) * ROAD_TO_WORLD_SCALE;
@@ -2234,9 +2424,9 @@ function predictNextShotHeat(
     const surgeActive =
       willTriggerGearshiftSurge ||
       (em.gearshiftSurgeActive === true &&
-        (em.gearshiftSurgeExpireTicks ?? 0) > 0 &&
+        isFinitePositive(em.gearshiftSurgeExpireTicks) &&
         (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMaxShots ?? 4) &&
-        ((em.gearshiftSurgeWindowTicks ?? 0) > 0 ||
+        (isFinitePositive(em.gearshiftSurgeWindowTicks) ||
           (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMinShots ?? 1)));
     if (surgeActive) {
       const surgeMult =
@@ -2379,6 +2569,8 @@ export function chooseExpansionBotInput(
 
   // Single-pass live battlefield scan for closest threat depth, boss telegraphs, active boss tethers & #25 band pack
   let maxEnemyY = Number.NEGATIVE_INFINITY;
+  let engageableEnemyCount = 0;
+  let hasActiveBoss = false;
   let bossHeatFlare = false;
   let bossUrgentTelegraph = false;
   let bossHasActiveTether = false;
@@ -2390,6 +2582,7 @@ export function chooseExpansionBotInput(
       continue;
     }
     if (a.isBoss) {
+      hasActiveBoss = true;
       if (a.telegraphKind === 'heat_flare') {
         bossHeatFlare = true;
       }
@@ -2398,6 +2591,7 @@ export function chooseExpansionBotInput(
       }
     }
     if (isAsherEngageable(state, a)) {
+      engageableEnemyCount += 1;
       if (a.y > maxEnemyY) {
         maxEnemyY = a.y;
       }
@@ -2491,7 +2685,7 @@ export function chooseExpansionBotInput(
 
     // #57 Slag Mine Stake: deliberate flick-shoot on armed stakes when enemies are inside empowered blast radius
     if (!aimedAtPylon && em?.hasSlagMineStake === true && canFireAtPylonSoon && !imminentThreat && state.tick - lastStakeTick >= SLAG_MINE_FLICK_COOLDOWN_TICKS) {
-      const stake = findBestShootableSlagMine(state);
+      const stake = findBestShootableSlagMine(state, turretId, maxEnemyY);
       if (stake !== null) {
         aimX = stake.x; aimY = stake.y; hasTarget = true; targetProtected = false;
         aimedAtPylon = true; aimedAtStakeThisTick = true;
@@ -2680,27 +2874,44 @@ export function chooseExpansionBotInput(
   let weldNeedsRefill = false;
   let weldFireStale = false;
   if (hasWeldDroneBay && em !== undefined) {
-    const weldBarrierCap = em.weldBarrierCap ?? 24;
+    const weldBarrierCap = isFinitePositive(em.weldBarrierCap) ? em.weldBarrierCap : 24;
+    const weldMaxBarrierPerTide = isFinitePositive(em.weldMaxBarrierPerTide) ? em.weldMaxBarrierPerTide : 24;
+    const weldMaxHullPerTide = isFinitePositive(em.weldMaxHullRepairPerTide) ? em.weldMaxHullRepairPerTide : 6;
     const weldBarrierNeed =
       cm.ventBarrierHp < weldBarrierCap - 0.5 &&
-      (em.weldBarrierGrantedInTide ?? 0) < (em.weldMaxBarrierPerTide ?? 24) - 0.5;
+      (em.weldBarrierGrantedInTide ?? 0) < weldMaxBarrierPerTide - 0.5;
     const weldHullNeed =
       cm.ventBarrierHp >= weldBarrierCap - 0.5 &&
       state.hp < state.maxHp - 0.5 &&
-      (em.weldHullRepairedInTide ?? 0) < (em.weldMaxHullRepairPerTide ?? 10) - 0.5;
+      (em.weldHullRepairedInTide ?? 0) < weldMaxHullPerTide - 0.5;
     weldNeedsRefill = weldBarrierNeed || weldHullNeed;
-    const activeSpan = em.weldActiveFireSpanTicks ?? 168;
-    const ticksSinceFire =
-      (em.weldLastFireTick ?? -1) >= 0 ? state.tick - em.weldLastFireTick! : activeSpan + 1;
-    weldFireStale = ticksSinceFire >= Math.max(30, activeSpan - 36);
+    const activeSpan = isFinitePositive(em.weldActiveFireSpanTicks)
+      ? Math.max(1, Math.trunc(em.weldActiveFireSpanTicks))
+      : 168;
+    const rawWeldLastFire = em.weldLastFireTick;
+    const validWeldLastFire =
+      typeof rawWeldLastFire === 'number' &&
+      Number.isFinite(rawWeldLastFire) &&
+      Math.trunc(rawWeldLastFire) >= 0 &&
+      Math.trunc(rawWeldLastFire) <= state.tick;
+    const ticksSinceFire = validWeldLastFire
+      ? state.tick - Math.trunc(rawWeldLastFire)
+      : activeSpan + 1;
+    weldFireStale = !validWeldLastFire || ticksSinceFire >= Math.max(30, activeSpan - 36);
   }
 
   // #25 Slag Bleed Cooler: firing/recovering reduces passive cooling to 0.85x; ceasing fire >= 0.15s with heat > 0
-  // boosts cooling to 1.85x and deploys the 280u (210px) defense-line heat+slow band. Only pause deliberately when
-  // either (a) heatRatio >= 0.94 (about to overheat anyway) or (b) >= 4 enemies packed inside the 280u band
-  // with heatRatio >= 0.76, keeping pause windows crisp (16-24 ticks) plus reentry cooldown so main-gun DPS stays high.
+  // boosts cooling to 1.85x and deploys the 280u (210px) defense-line heat+slow band. Once recovery + 9t activation delay
+  // is paid, commit a full vent window (70-80 post-recovery ticks, exiting early at heatRatio <= 0.45) when either
+  // (a) heatRatio >= 0.94 or (b) >= 4 enemies packed inside the 280u band with heatRatio >= 0.76, plus reentry cooldown.
   if (hasSlagBleed && !bulkheadInvulnActive) {
-    if (turret.overheated || slagLethalBreach || heat <= 0.5 || (hasWeldDroneBay && weldFireStale)) {
+    if (
+      turret.overheated ||
+      slagLethalBreach ||
+      heat <= 0.5 ||
+      heatRatio <= SLAG_VENT_RESUME_HEAT_RATIO ||
+      (hasWeldDroneBay && weldFireStale)
+    ) {
       if (botState !== null && botState.slagBleedHoldTicksLeft > 0) {
         botState.slagBleedHoldTicksLeft = 0;
         botState.slagVentCooldownTicks = SLAG_VENT_REENTRY_COOLDOWN_TICKS;
@@ -2722,9 +2933,10 @@ export function chooseExpansionBotInput(
         (slagBandEnemyCount >= 4 && heatRatio >= 0.76))
     ) {
       if (botState !== null) {
-        const baseHold = heatRatio >= 0.94 ? 20 : 18;
-        const recoveryTicks = Math.ceil(Math.max(0, turret.fireCooldown) * TICK_RATE);
-        const holdTicks = recoveryTicks + clamp(baseHold, 16, 24);
+        const baseHold = heatRatio >= 0.94 ? 80 : 70;
+        const safeFireCooldown = Number.isFinite(turret.fireCooldown) ? Math.max(0, turret.fireCooldown) : 0;
+        const recoveryTicks = Math.ceil(safeFireCooldown * TICK_RATE);
+        const holdTicks = recoveryTicks + clamp(baseHold, 60, 84);
         botState.slagBleedHoldTicksLeft = holdTicks - 1;
       }
       return {
@@ -2795,11 +3007,34 @@ export function chooseExpansionBotInput(
     (furnaceStacksNow >= 1 || (em?.furnaceHeatAccum ?? 0) > 0 || heatRatio < 0.35);
   const criticalBreach = maxEnemyY >= CRITICAL_BREACH_Y;
   let tier: ThrottleTier;
-  const kilnWindActive = em?.hasKilnDraftBellows === true && (em.kilnDraftActiveTicks ?? 0) > 0;
+  const kilnWindActive =
+    em?.hasKilnDraftBellows === true &&
+    typeof em.kilnDraftActiveTicks === 'number' &&
+    Number.isFinite(em.kilnDraftActiveTicks) &&
+    Math.trunc(em.kilnDraftActiveTicks) > 0;
+  const safeVentBarrier = Number.isFinite(state.cardMods.ventBarrierHp)
+    ? Math.max(0, state.cardMods.ventBarrierHp)
+    : 0;
+  const safeCancelThreshold =
+    typeof em?.thermalShieldCancelThreshold === 'number' &&
+    Number.isFinite(em.thermalShieldCancelThreshold)
+      ? Math.max(0, em.thermalShieldCancelThreshold)
+      : 40;
+  const safeMaxCancels =
+    typeof em?.thermalShieldMaxCancelsPerTide === 'number' &&
+    Number.isFinite(em.thermalShieldMaxCancelsPerTide)
+      ? Math.max(0, Math.min(100, Math.trunc(em.thermalShieldMaxCancelsPerTide)))
+      : 2;
+  const safeCancelsUsed =
+    typeof em?.thermalShieldCancelsUsedInTide === 'number' &&
+    Number.isFinite(em.thermalShieldCancelsUsedInTide)
+      ? Math.max(0, Math.trunc(em.thermalShieldCancelsUsedInTide))
+      : 0;
   const thermalShieldBuyoutReady =
     em?.hasThermalShieldCapacitor === true &&
-    state.cardMods.ventBarrierHp >= (em.thermalShieldCancelThreshold ?? 40) &&
-    (em.thermalShieldCancelsUsedInTide ?? 0) < (em.thermalShieldMaxCancelsPerTide ?? 2);
+    safeVentBarrier > 0 &&
+    safeVentBarrier >= safeCancelThreshold - 1e-9 &&
+    safeCancelsUsed < safeMaxCancels;
   const thermalShieldPushingBuyout = thermalShieldBuyoutReady && criticalBreach && !turret.overheated;
   if (bossHeatFlare && heatRatio > (hasRedlineGov ? 0.58 : 0.65)) {
     tier = 0;
@@ -2860,9 +3095,12 @@ export function chooseExpansionBotInput(
     hasWeldDroneBay &&
     weldNeedsRefill &&
     !hasUrgent &&
-    maxEnemyY < AEGIS_FORGE_DANGER_Y
+    !hasActiveBoss &&
+    engageableEnemyCount <= WELD_QUIET_FIELD_MAX_ENEMIES &&
+    maxEnemyY < WELD_QUIET_FIELD_MAX_Y
   ) {
-    // #59 Weld Drone Bay: T0 runs weld drones at 1.5x speed while maintaining active-fire cadence
+    // #59 Weld Drone Bay: dip to Tier 0 (1.5x weld drone speed) only during quiet non-boss tides
+    // so dense surges & Boss encounters never suffer -50% DPS starvation while refilling barrier/hull
     tier = 0;
   } else if (hasAegis) {
     // High shield -> aggressive 2/3 tier discharge (0.40s empowered window);
@@ -2882,8 +3120,8 @@ export function chooseExpansionBotInput(
     const canForgeMoreShield =
       (em?.aegisForgedInTide ?? 0) < (em?.aegisMaxShieldForgedPerTide ?? 36) - 1e-9;
     const hasActiveEmpowerSpan =
-      (em?.aegisEmpoweredRemainingTicks ?? 0) > 0 &&
-      (em?.aegisEmpoweredShotsLeft ?? 0) > 0;
+      isFinitePositive(em?.aegisEmpoweredRemainingTicks) &&
+      isFinitePositive(em?.aegisEmpoweredShotsLeft);
     const hasShieldReserve =
       hasActiveEmpowerSpan ||
       cm.ventBarrierHp >= forgeFloorShield ||
@@ -2952,7 +3190,17 @@ export function chooseExpansionBotInput(
     }
   } else {
     const coolDropRatio = kilnWindActive ? 0.84 : quenchOnCooldown ? 0.91 : 0.86;
-    if (heatRatio < (kilnWindActive ? 0.74 : 0.7)) {
+    if (hasCasingBypass && !targetProtected) {
+      // Avoid #31's -10% Tier 2/3 unshielded tax inside redline: hold Tier 1 (100% dmg) from 66% up to coolDropRatio;
+      // when paired with #24 Furnace Overpressure, never force Tier 3 here (avoids +3 deg spread & premature stack accumulation)
+      if (heatRatio < 0.66) {
+        tier = hasFurnace ? 1 : 3;
+      } else if (heatRatio < coolDropRatio) {
+        tier = 1;
+      } else {
+        tier = 0;
+      }
+    } else if (heatRatio < (kilnWindActive ? 0.74 : 0.7)) {
       tier = hasFurnace ? 2 : 3;
     } else if (heatRatio < 0.78) {
       tier = 2;
@@ -3558,9 +3806,25 @@ function incrementMap(map: Map<string, number>, key: string, delta: number): voi
 }
 
 const terminalDepthScratch = { mask: 0, largeDepth: -1 };
+function sanitizeTerminalRefundStep(raw: number | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.max(1, Math.min(100, Math.trunc(raw)))
+    : 2;
+}
+function sanitizeTerminalMaxRefunds(raw: number | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.max(0, Math.min(16, Math.trunc(raw)))
+    : 2;
+}
 function recordTerminalPierceDepths(startDepth: number, refundStep: number, maxRefundsLeft: number): void {
-  for (let k = 0; k <= maxRefundsLeft; k += 1) {
-    const depth = startDepth + k * refundStep;
+  if (!Number.isFinite(startDepth) || !Number.isFinite(refundStep) || !Number.isFinite(maxRefundsLeft)) {
+    return;
+  }
+  const safeStart = Math.max(0, Math.trunc(startDepth));
+  const safeStep = Math.max(1, Math.min(100, Math.trunc(refundStep)));
+  const safeMax = Math.max(0, Math.min(16, Math.trunc(maxRefundsLeft)));
+  for (let k = 0; k <= safeMax; k += 1) {
+    const depth = safeStart + k * safeStep;
     if (depth >= 0 && depth <= 30) terminalDepthScratch.mask |= 1 << depth;
     else if (depth > 30 && (terminalDepthScratch.largeDepth < 0 || depth < terminalDepthScratch.largeDepth)) {
       terminalDepthScratch.largeDepth = depth;
@@ -3581,6 +3845,7 @@ function recordCardTriggerEvents(
   prevMaxVacuumLaneId: number,
   prevSlagBleedActive: boolean,
   prevSlagPlateConverted: number,
+  prevShotsFired: number,
   ownedSet: ReadonlySet<string>,
   counts: Map<string, number>,
 ): void {
@@ -3683,8 +3948,9 @@ function recordCardTriggerEvents(
     if (newLanes > 0) incrementMap(counts, 'ballistics-vacuum-slipstream', newLanes);
   }
 
-  const termRefund = hasTerminalExec ? Math.max(1, Math.trunc(em?.terminalKillPierceRefund ?? 2)) : 2;
-  const termMaxRefunds = hasTerminalExec ? Math.max(0, Math.trunc(em?.terminalMaxRefundsPerProj ?? 2)) : 0;
+  const termRefund = hasTerminalExec ? sanitizeTerminalRefundStep(em?.terminalKillPierceRefund) : 2;
+  const termMaxRefunds = hasTerminalExec ? sanitizeTerminalMaxRefunds(em?.terminalMaxRefundsPerProj) : 0;
+  let fireShotIdx = Number.isFinite(prevShotsFired) ? Math.max(0, Math.trunc(prevShotsFired)) : 0;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i]!;
@@ -3713,11 +3979,22 @@ function recordCardTriggerEvents(
         ) {
           incrementMap(counts, 'chassis-cryo-inversion-core', 1);
         }
-        if (hasTerminalExec && em?.hasTerminalExecution === true) {
-          const govBonus = em.hasRedlineGovernor === true && ev.inRedline === true ? Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1)) : 0;
-          const spawnPierce = Math.max(0, Math.trunc(state.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1) + govBonus);
+        if (
+          hasTerminalExec &&
+          em?.hasTerminalExecution === true &&
+          state.turret.spec.delivery !== 'delayed_mortar' &&
+          ev.delivery !== 'delayed_mortar'
+        ) {
+          const spawnPierce = computeTerminalStartingPierceLeft(
+            state.turret.spec.pierce,
+            state.turret.spec.delivery,
+            fireShotIdx,
+            em,
+            ev.inRedline === true,
+          );
           recordTerminalPierceDepths(spawnPierce, termRefund, termMaxRefunds);
         }
+        fireShotIdx += 1;
         break;
       case 'hit':
         if (hasSkewer && ev.piercedCount >= 1) {
@@ -3904,16 +4181,30 @@ export function stepSimWithCardTelemetry(
   const trackSlagBleed = ownedSet.has('chassis-slag-bleed-cooler');
   const prevSlagBleedActive = trackSlagBleed && state.expansionMods?.slagBleedActive === true;
   const prevSlagPlateConverted = state.expansionMods?.slagPlateBarrierConvertedInTide ?? 0;
+  const prevShotsFired = state.turret.shotsFired;
   terminalDepthScratch.mask = 0;
   terminalDepthScratch.largeDepth = -1;
   if (ownedSet.has('ballistics-terminal-execution') && state.expansionMods?.hasTerminalExecution === true) {
     const emPre = state.expansionMods;
-    const refundStep = Math.max(1, Math.trunc(emPre.terminalKillPierceRefund ?? 2));
-    const maxRefunds = Math.max(0, Math.trunc(emPre.terminalMaxRefundsPerProj ?? 2));
+    const refundStep = sanitizeTerminalRefundStep(emPre.terminalKillPierceRefund);
+    const maxRefunds = sanitizeTerminalMaxRefunds(emPre.terminalMaxRefundsPerProj);
     for (let i = 0; i < state.projectiles.length; i += 1) {
       const p = state.projectiles[i]!;
-      if (p.isDeployableShot === true || p.isRicochetShot === true || p.bouncedCount > 0 || p.pierceLeft < 0) continue;
-      recordTerminalPierceDepths(p.piercedCount + p.pierceLeft, refundStep, Math.max(0, maxRefunds - Math.max(0, Math.trunc(p.terminalRefundsUsed ?? 0))));
+      if (
+        p.isDeployableShot === true ||
+        p.isRicochetShot === true ||
+        p.delivery === 'delayed_mortar' ||
+        p.bouncedCount > 0 ||
+        p.pierceLeft < 0
+      ) {
+        continue;
+      }
+      const rawRefundsUsed = p.terminalRefundsUsed;
+      const usedRefunds =
+        typeof rawRefundsUsed === 'number' && Number.isFinite(rawRefundsUsed)
+          ? Math.max(0, Math.trunc(rawRefundsUsed))
+          : 0;
+      recordTerminalPierceDepths(p.piercedCount + p.pierceLeft, refundStep, Math.max(0, maxRefunds - usedRefunds));
     }
   }
 
@@ -3950,6 +4241,7 @@ export function stepSimWithCardTelemetry(
       prevMaxVacuumLaneId,
       prevSlagBleedActive,
       prevSlagPlateConverted,
+      prevShotsFired,
       ownedSet,
       counts,
     );

@@ -1820,7 +1820,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayGfx.clearCalls).toBe(steadySettlementClears);
     getStateSpy.mockRestore();
 
-    // Open Armory in touch mode (22 Ash -> 3 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
+    // Open Armory in touch mode (22 Ash -> all 4 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
     s.input.emit('pointerdown', makePointer(2, 270, 580, true, true)); // SETTLEMENT_CTA_BTN
     s.input.emit('pointerup', makePointer(2, 270, 580, true, false));
     expect(s.armoryOpen).toBe(true);
@@ -3873,6 +3873,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({
       ash: 0,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     scene.create();
@@ -3883,10 +3884,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
     expect(s.touchTracker.isTouchModeActive()).toBe(true);
 
-    // Early Run-1 defeat (+17 Ash -> 17 Ash total < 20 cheapest, affordableCount === 0)
+    // Early Run-1 Tide-2 defeat (+10 Ash -> 10 Ash total < 15 cheapest, affordableCount === 0)
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 50, score: 500 },
     ]);
     expect(s.endCooldownMs).toBe(300);
 
@@ -4655,7 +4656,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryHeaderAsh.text).toContain('150');
     expect(s.armoryTurretSlots[1]!.subText.text).toContain('已装配');
 
-    // 4. Open Settlement (0 affordable initially: 5 + 12 = 17 Ash < 20 cheapest), then external Tab B writes 180 Ash via storage event ->
+    // 4. Open Settlement (0 affordable initially: 5 + 8 = 13 Ash < 15 cheapest), then external Tab B writes 180 Ash via storage event ->
     //    live-updates Settlement milestone teaser to affordable state with zero stale cache!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Armory
     scene.getMetaStore().resetForTesting({
@@ -4666,7 +4667,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     });
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      { type: 'run_end', outcome: 'defeat', finalTide: 3, kills: 10 },
+      { type: 'run_end', outcome: 'defeat', finalTide: 2, kills: 10 },
     ]);
     s.renderOverlays();
     expect(s.settlementMilestoneLabel.text).toContain('还差');
@@ -4732,6 +4733,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const sceneSlate = new AshtideScene();
     sceneSlate.getMetaStore().resetForTesting({
       ash: 0,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     sceneSlate.create();
@@ -4744,7 +4746,8 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     s1.sim.phase = 'defeat';
     s1.consumeSimEvents([
-      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+      // Tide-2 defeat (8 tide + 2 kill = 10 Ash < 15 cheapest -> hasAffordableUnlock === false)
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 50, score: 500 },
     ]);
     expect(s1.endCooldownMs).toBe(300);
 
@@ -7827,6 +7830,120 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     }
   });
 
+  it('43. [Wave13 P1-2] Suppresses redundant Upgrade overlay redraws while confirmAlpha fades with bannerVisible=true, while preserving >0.01 threshold and standalone fade redraws', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Complete Step 2 (throttle_redline) so confirm toast is active while entering Upgrade (Step 3 pick_card bannerVisible=true)
+    s.onboardingFlow.recordRedlineEntered();
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.bannerTimerMs = 0;
+    s.accessibility.flashEnabled = false;
+
+    // Advance to the start of the fade-out tail (1100ms * 0.65 = 715ms -> confirmRemainingMs=385ms, confirmAlpha=1.0)
+    s.onboardingFlow.step(715, 'upgrade', false);
+    s.renderOverlays();
+    const viewAtFadeStart = s.onboardingFlow.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(viewAtFadeStart.confirmAlpha).toBe(1);
+    const clearsAtFadeStart = s.overlayGfx.clearCalls;
+
+    // Decay confirmAlpha smoothly from 1.0 down to ~0.044 (> 0.01) across 23 frames (368ms) with bannerVisible=true:
+    // MUST trigger ZERO redundant full-overlay redraws!
+    for (let frame = 0; frame < 23; frame += 1) {
+      s.onboardingFlow.step(16, 'upgrade', false);
+      s.renderOverlays();
+    }
+    const viewNearTailEnd = s.onboardingFlow.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(viewNearTailEnd.confirmAlpha).toBeGreaterThan(0.01);
+    expect(viewNearTailEnd.confirmAlpha).toBeLessThan(0.08);
+    expect(s.overlayGfx.clearCalls).toBe(clearsAtFadeStart);
+
+    // Step past fade completion (confirmAlpha drops to 0 <= 0.01) -> MUST redraw exactly ONCE to show Step 3/3 prompt
+    s.onboardingFlow.step(50, 'upgrade', false);
+    s.renderOverlays();
+    s.renderHud();
+    expect(s.overlayGfx.clearCalls).toBe(clearsAtFadeStart + 1);
+    expect(s.onboardingStepTagLabel.text).toBe('3/3');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // Edge case: bannerVisible=true with empty confirmText='' (so AshtideScene showingConfirm is false,
+    // while onboardingTouchRenderer.ts:158 still checks confirmAlpha > 0.01)
+    let mockedBannerVisible = true;
+    let mockedConfirmText = '';
+    let mockedConfirmAlpha = 0.5;
+    const flowWithMutableView = s.onboardingFlow as unknown as {
+      getViewState: (
+        input: unknown,
+        out?: Record<string, unknown>,
+      ) => Record<string, unknown>;
+    };
+    const viewSpy = vi.spyOn(flowWithMutableView, 'getViewState').mockImplementation((_input, out) => {
+      const target = out ?? {};
+      target.active = true;
+      target.bannerVisible = mockedBannerVisible;
+      target.step = 'pick_card';
+      target.cueTarget = mockedBannerVisible ? 'upgrade_cards' : 'none';
+      target.promptText = mockedBannerVisible ? '选一张强化卡继续' : '';
+      target.stepTag = mockedBannerVisible ? '3/3' : '';
+      target.confirmText = mockedConfirmText;
+      target.confirmAlpha = mockedConfirmAlpha;
+      target.pulseAlpha = 0;
+      target.aimGuideOffset = 0;
+      return target;
+    });
+
+    s.renderOverlays();
+    const clearsEdgeStart = s.overlayGfx.clearCalls;
+    mockedConfirmAlpha = 0.05; // still > 0.01 with bannerVisible=true -> 0 redraws
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsEdgeStart);
+
+    mockedConfirmAlpha = 0.005; // crosses <= 0.01 -> MUST redraw exactly 1 time for renderer parity!
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsEdgeStart + 1);
+
+    // Standalone confirmation toast (bannerVisible=false, confirmText non-empty) STILL animates fade-out redraws
+    mockedBannerVisible = false;
+    mockedConfirmText = '✓ 新手引导完成';
+    mockedConfirmAlpha = 1.0;
+    s.renderOverlays();
+    const clearsStandaloneStart = s.overlayGfx.clearCalls;
+    mockedConfirmAlpha = 0.5;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsStandaloneStart + 1);
+    mockedConfirmAlpha = 0.1;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsStandaloneStart + 2);
+
+    viewSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
+
   it('43. [Cold-Boot Road Hint Pill] Frame-0 mobile/desktop deferred Step 1 shows onboardingRoadHintLabel with zero duplicate banner, hides immediately on banner expiry / Step 1 completion / modals / veteran / dev query modes', () => {
     const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
     const winLoc = win.location as { search: string };
@@ -8195,6 +8312,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     sC.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
     sC.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sC.sim.tide = 20;
     sC.sim.phase = 'victory';
     sC.consumeSimEvents([
       {
@@ -8424,6 +8542,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     });
     sceneClimax.create();
     const sC = sceneClimax as unknown as SceneTestAccess;
+    sC.sim.tide = 20;
     sC.sim.phase = 'victory';
     sC.consumeSimEvents([
       {
@@ -18713,6 +18832,813 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       } finally {
         s.events.emit('shutdown');
       }
+    }
+  });
+
+  it('66. [Wave-32O] Touch ARMORY_PILL multi-touch chord guard blocks role:"ui" second fingers in both Path A (Armory->UI) and Path B (UI->Armory) without aim pass-through, while preserving clean single-finger Armory tap and aim+throttle concurrency', () => {
+    type Wave32OAccess = SceneTestAccess & {
+      activePointerIds: Set<number>;
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as Wave32OAccess;
+
+    const armoryX = TOUCH_ARMORY_PILL_HIT_RECT.x + TOUCH_ARMORY_PILL_HIT_RECT.w * 0.5;
+    const armoryY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h * 0.5;
+    const throttleDownX =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.w * 0.5;
+    const throttleDownY =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.y + DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.h * 0.5;
+    const throttleUpX =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.w * 0.5;
+    const throttleUpY =
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.y + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.h * 0.5;
+    const a11yMuteX = 412;
+    const a11yShakeX = 460;
+    const a11yY = 933;
+
+    try {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'combat';
+      // Establish baseline aim in touch mode
+      s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+      s.input.emit('pointerup', makePointer(1, 270, 500, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      const baseAimX = s.aimX;
+      const baseAimY = s.aimY;
+
+      // ---- Path A1: Finger #1 holds ARMORY_PILL -> Finger #2 taps bottom-bar throttle [+] or empty bottom-bar ----
+      // A1a: ARMORY_PILL + throttle [+] (lift #1 then #2)
+      s.pendingThrottleDelta = 0;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(11, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(11);
+      expect(s.armoryOpen).toBe(false);
+
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(12, throttleUpX, throttleUpY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path A1a: bottom-bar throttle [+] touch MUST immediately clear pending ARMORY_PILL tap',
+      ).toBeNull();
+      expect(s.touchThrottleDownPointerId).toBe(12);
+
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(11, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      s.input.emit('pointerup', makePointer(12, throttleUpX, throttleUpY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.pendingThrottleDelta).toBe(1);
+      s.pendingThrottleDelta = 0;
+      expect(s.activePointerIds.size).toBe(0);
+
+      // A1b: ARMORY_PILL + bottom-bar empty band (120, 933) (lift #2 first, then #1)
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(13, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(13);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(14, 120, 933, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path A1b: empty bottom-bar touch MUST immediately clear pending ARMORY_PILL tap',
+      ).toBeNull();
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(14, 120, 933, true, false));
+      s.input.emit('pointerup', makePointer(13, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // ---- Path A2: Finger #1 holds ARMORY_PILL -> Finger #2 taps bottom-bar A11y pill [M] ----
+      const mutedBeforeA2 = s.audioMuted;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(15, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(15);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(16, a11yMuteX, a11yY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path A2: A11y pill [M] touch MUST immediately clear pending ARMORY_PILL tap',
+      ).toBeNull();
+      expect(s.touchA11yPillDownPointerId).toBe(16);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(16, a11yMuteX, a11yY, true, false));
+      expect(s.audioMuted).toBe(!mutedBeforeA2);
+      s.input.emit('pointerup', makePointer(15, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // ---- Path A3: Finger #1 holds ARMORY_PILL -> Finger #2 taps Top HUD / bunker dead-zone / out-of-bounds / second ARMORY_PILL finger ----
+      for (const [label, pid1, pid2, x2, y2] of [
+        ['Top HUD (y<66)', 21, 22, 270, 30],
+        ['Bunker dead-zone (y>850)', 23, 24, 270, 880],
+        ['Out-of-bounds pillarbox', 25, 26, -10, 400],
+        ['Second ARMORY_PILL finger', 27, 28, armoryX + 2, armoryY + 2],
+      ] as const) {
+        nowClockMs += 20;
+        s.input.emit('pointerdown', makePointer(pid1, armoryX, armoryY, true, true));
+        expect(s.touchArmoryPillDownPointerId).toBe(pid1);
+        nowClockMs += 10;
+        s.input.emit('pointerdown', makePointer(pid2, x2, y2, true, true));
+        expect(
+          s.touchArmoryPillDownPointerId,
+          `Path A3 (${label}): second touch finger MUST immediately clear pending ARMORY_PILL tap`,
+        ).toBeNull();
+        nowClockMs += 10;
+        s.input.emit('pointerup', makePointer(pid2, x2, y2, true, false));
+        s.input.emit('pointerup', makePointer(pid1, armoryX, armoryY, true, false));
+        expect(s.armoryOpen, `Path A3 (${label}): releasing both fingers MUST NOT open Armory`).toBe(
+          false,
+        );
+        expect(s.activePointerIds.size).toBe(0);
+      }
+
+      // ---- Path B1: Finger #1 holds bottom-bar throttle [-] or empty band -> Finger #2 grazes ARMORY_PILL ----
+      // B1a: throttle [-] held -> Finger #2 touches ARMORY_PILL
+      s.pendingThrottleDelta = 0;
+      s.leftClickBuffered = false;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(31, throttleDownX, throttleDownY, true, true));
+      expect(s.touchThrottleDownPointerId).toBe(31);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(32, armoryX, armoryY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path B1a: ARMORY_PILL touch while throttle [-] held MUST NOT arm pending Armory tap',
+      ).toBeNull();
+      expect(s.touchTracker.isUiPointerCaptured(32)).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(baseAimX);
+      expect(s.aimY).toBe(baseAimY);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(32, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      s.input.emit('pointerup', makePointer(31, throttleDownX, throttleDownY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.pendingThrottleDelta).toBe(-1);
+      s.pendingThrottleDelta = 0;
+      expect(s.activePointerIds.size).toBe(0);
+
+      // B1b: empty bottom-bar band (120, 933) held -> Finger #2 touches ARMORY_PILL
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(33, 120, 933, true, true));
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(34, armoryX, armoryY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path B1b: ARMORY_PILL touch while empty bottom-bar held MUST NOT arm pending Armory tap',
+      ).toBeNull();
+      expect(s.touchTracker.isUiPointerCaptured(34)).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(baseAimX);
+      expect(s.aimY).toBe(baseAimY);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(33, 120, 933, true, false));
+      s.input.emit('pointerup', makePointer(34, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      // ---- Path B2: Finger #1 holds A11y pill [V] / Top HUD / bunker dead-zone / out-of-bounds -> Finger #2 grazes ARMORY_PILL ----
+      const shakeBeforeB2 = s.accessibility.shakeIntensity;
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(41, a11yShakeX, a11yY, true, true));
+      expect(s.touchA11yPillDownPointerId).toBe(41);
+      nowClockMs += 10;
+      s.input.emit('pointerdown', makePointer(42, armoryX, armoryY, true, true));
+      expect(
+        s.touchArmoryPillDownPointerId,
+        'Path B2a: ARMORY_PILL touch while A11y pill [V] held MUST NOT arm pending Armory tap',
+      ).toBeNull();
+      expect(s.touchTracker.isUiPointerCaptured(42)).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(baseAimX);
+      expect(s.aimY).toBe(baseAimY);
+      nowClockMs += 10;
+      s.input.emit('pointerup', makePointer(42, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      s.input.emit('pointerup', makePointer(41, a11yShakeX, a11yY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.accessibility.shakeIntensity).not.toBe(shakeBeforeB2);
+      expect(s.activePointerIds.size).toBe(0);
+
+      for (const [label, pid1, pid2, x1, y1] of [
+        ['Top HUD (y<66)', 43, 44, 270, 30],
+        ['Bunker dead-zone (y>850)', 45, 46, 270, 880],
+        ['Out-of-bounds pillarbox', 47, 48, -10, 400],
+      ] as const) {
+        nowClockMs += 20;
+        s.input.emit('pointerdown', makePointer(pid1, x1, y1, true, true));
+        nowClockMs += 10;
+        s.input.emit('pointerdown', makePointer(pid2, armoryX, armoryY, true, true));
+        expect(
+          s.touchArmoryPillDownPointerId,
+          `Path B2 (${label}): ARMORY_PILL touch MUST NOT arm pending Armory tap`,
+        ).toBeNull();
+        expect(s.touchTracker.isUiPointerCaptured(pid2)).toBe(true);
+        expect(s.touchTracker.isAimPointerActive()).toBe(false);
+        expect(s.pointerDownLeft).toBe(false);
+        expect(s.leftClickBuffered).toBe(false);
+        expect(s.aimX).toBe(baseAimX);
+        expect(s.aimY).toBe(baseAimY);
+        nowClockMs += 10;
+        s.input.emit('pointerup', makePointer(pid2, armoryX, armoryY, true, false));
+        s.input.emit('pointerup', makePointer(pid1, x1, y1, true, false));
+        expect(s.armoryOpen, `Path B2 (${label}): releasing ARMORY_PILL finger MUST NOT open Armory`).toBe(
+          false,
+        );
+        expect(s.activePointerIds.size).toBe(0);
+      }
+
+      // ---- Positive control 1: Clean single-finger touch tap on ARMORY_PILL opens Armory in combat/intermission/boss_intro ----
+      for (const [phase, pid] of [
+        ['combat', 51],
+        ['intermission', 52],
+        ['boss_intro', 53],
+      ] as const) {
+        s.sim.phase = phase;
+        nowClockMs += 25;
+        s.input.emit('pointerdown', makePointer(pid, armoryX, armoryY, true, true));
+        expect(s.touchArmoryPillDownPointerId, `single tap down in ${phase} MUST arm`).toBe(pid);
+        expect(s.armoryOpen).toBe(false);
+        nowClockMs += 15;
+        s.input.emit('pointerup', makePointer(pid, armoryX + 1, armoryY + 1, true, false));
+        expect(s.armoryOpen, `single tap up in ${phase} MUST open Armory`).toBe(true);
+        expect(s.touchArmoryPillDownPointerId).toBeNull();
+        s.closeArmoryResumeRun(false);
+        expect(s.armoryOpen).toBe(false);
+        expect(s.activePointerIds.size).toBe(0);
+      }
+
+      // ---- Positive control 2: Multi-touch combat aim + bottom-bar throttle [+] parallel chord remains 100% intact ----
+      s.sim.phase = 'combat';
+      s.pendingThrottleDelta = 0;
+      nowClockMs += 25;
+      s.input.emit('pointerdown', makePointer(61, 220, 480, true, true));
+      expect(s.touchTracker.getAimPointerId()).toBe(61);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerdown', makePointer(62, throttleUpX, throttleUpY, true, true));
+      expect(s.touchTracker.getAimPointerId()).toBe(61);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(62, throttleUpX, throttleUpY, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      expect(s.touchTracker.getAimPointerId()).toBe(61);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(61, 220, 480, true, false));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('67. [Commit M9] Upgrade hover/long-press detail title names owned synergy & T3 onboarding same-archetype partners cleanly with card-face parity, Batch 4 resolution, in-place cache invalidation, and 0 steady-state redraws', () => {
+    type DetailPartnerAccess = SceneTestAccess & {
+      keyboardFocusedUpgradeIndex: number;
+      touchUpgradeDetailIndex: number;
+      upgradeInputLockMs: number;
+      _upgradeCardSlots: Array<{ synergyText: { text: string; visible: boolean } }>;
+      renderOverlays: () => void;
+      renderUpgradeOverlay: (g: unknown, appliedHash?: number) => void;
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as DetailPartnerAccess;
+    try {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'upgrade';
+      s.sim.tide = 3;
+      s.sim.enableOnboardingT3Draft = true;
+      s.sim.appliedUpgrades = ['chassis-kill-vent'];
+      s.sim.activeDraftKind = 'rule_card';
+      s.upgradeInputLockMs = 0;
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-gearshift-surge',
+          name: '换档脉涌',
+          category: '炮体改造',
+          summary: '切档触发短暂爆发',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'rare',
+        },
+        {
+          id: 'chassis-quench-discharge',
+          name: '骤冷卸压弹',
+          category: '炮体改造',
+          summary: '退热释放冰爆',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'common',
+        },
+        {
+          id: 'ballistics-ricochet-edge',
+          name: '路障跳弹',
+          category: '弹道附加',
+          summary: '弹道跳射邻敌',
+          kind: 'rule_card',
+          archetype: 'ricochet',
+          rarity: 'common',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+
+      // 1. Focusing/hovering direct synergy partner on T3 -> names Tide-1 owned card '杀烬急冷' (1:1 card-face parity)
+      s.keyboardFocusedUpgradeIndex = 0;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷');
+      expect(s._upgradeCardSlots[0]?.synergyText.visible).toBe(true);
+      expect(s._upgradeCardSlots[0]?.synergyText.text).toBe('协同');
+
+      // 2. Focusing non-synergy same-archetype card on T3 onboarding -> names owned thermal card '同系：杀烬急冷' (1:1 card-face parity)
+      s.keyboardFocusedUpgradeIndex = 1;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 骤冷卸压弹 · 同系：杀烬急冷');
+      expect(s._upgradeCardSlots[1]?.synergyText.visible).toBe(true);
+      expect(s._upgradeCardSlots[1]?.synergyText.text).toBe('同系');
+
+      // 3. Focusing unrelated card -> stays exact legacy baseline title and card-face badge stays hidden
+      s.keyboardFocusedUpgradeIndex = 2;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 路障跳弹');
+      expect(s._upgradeCardSlots[2]?.synergyText.visible).toBe(false);
+
+      // 4. Outside T3 onboarding (Tide 5 or enableOnboardingT3Draft=false):
+      //    same-archetype hides '同系' (matching card-face badge), while direct synergy STILL names partner!
+      s.sim.tide = 5;
+      s.sim.enableOnboardingT3Draft = false;
+      s.keyboardFocusedUpgradeIndex = 1;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 骤冷卸压弹');
+      expect(s._upgradeCardSlots[1]?.synergyText.visible).toBe(false);
+
+      s.keyboardFocusedUpgradeIndex = 0;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷');
+      expect(s._upgradeCardSlots[0]?.synergyText.visible).toBe(true);
+      expect(s._upgradeCardSlots[0]?.synergyText.text).toBe('协同');
+
+      // 5. Dual owned synergy partners including REAL Batch 4B-2 staged partner ('chassis-thermal-sink-tower' -> '散热导炉桩')
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'chassis-thermal-sink-tower'];
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 散热导炉桩');
+
+      // 6. In-place mutation of appliedUpgrades[0] (same length=2, same last element, same synergyMask=1)
+      //    MUST invalidate FNV-1a cache immediately and drop the removed partner name
+      s.sim.appliedUpgrades = ['ballistics-ricochet-edge', 'chassis-thermal-sink-tower'];
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：散热导炉桩');
+
+      // 7. Real touch mode + touchUpgradeDetailIndex (with pointer/aim off all cards) surfaces partner title cleanly + 0 steady-state redraws
+      s.aimX = 10;
+      s.aimY = 10;
+      s.keyboardFocusedUpgradeIndex = -1;
+      s.input.emit('pointerdown', makePointer(1, 20, 80, true, true));
+      s.input.emit('pointerup', makePointer(1, 20, 80, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.touchUpgradeDetailIndex = 0;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：散热导炉桩');
+
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let f = 0; f < 20; f += 1) {
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+
+      // 8. 1-arg direct call to renderUpgradeOverlay(g) still hashes appliedUpgrades via default param (no stale undefined===undefined hit)
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'chassis-thermal-sink-tower'];
+      s.renderUpgradeOverlay(s.overlayGfx);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 散热导炉桩');
+
+      // 9. Field-tuning draft hides detail panel completely and never leaks rule-card synergy copy
+      s.sim.activeDraftKind = 'field_tuning';
+      s.sim.upgradeChoices = [
+        {
+          id: 'tuning-damage-up',
+          name: '弹头加装',
+          category: '火力强化',
+          summary: '直伤提升',
+          kind: 'field_tuning',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('68. [Commit M10] Deploying a newly unlocked/switched non-starter turret shows its 1-line delivery tip after the 1.5s wave banner clears without altering formatRunStartLoadoutCue or repeating on retry', () => {
+    type TurretTipAccess = SceneTestAccess & {
+      startNewRun: (seed: number, preserveSuppressedPointers?: boolean) => void;
+      recordPendingRunStartLoadoutChange: (change: {
+        kind: 'unlock_turret' | 'equip_turret' | 'upgrade_bonus' | 'unlock_card';
+        id: string;
+        label: string;
+        shortLabel: string;
+      }) => void;
+      renderOnboardingHud: (g: unknown) => void;
+      bossPhaseSubLabel: { text: string; visible: boolean };
+      onboardingFlow: {
+        step: (dtMs: number, phase: SimState['phase'], bannerDeferred?: boolean) => boolean;
+        isNewTurretTipActive: () => boolean;
+      };
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'cinderlob'],
+      selectedTurretId: 'ridgebreaker',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as TurretTipAccess;
+    try {
+      // 1. Unlock/equip ridgebreaker and start Run 2 -> wave banner keeps exact legacy loadout subtitle while deferring top onboarding tip
+      s.recordPendingRunStartLoadoutChange({
+        kind: 'unlock_turret',
+        id: 'ridgebreaker',
+        label: '断脊 · 重轨炮',
+        shortLabel: '断脊',
+      });
+      s.startNewRun(101);
+      expect(s.bossPhaseSubLabel.text).toBe('新炮型出战 · 断脊 · 重轨炮');
+      expect(s.bannerTimerMs).toBeGreaterThan(0);
+      expect(s.onboardingFlow.isNewTurretTipActive()).toBe(true);
+
+      // While 1.5s wave banner is active, tip is cleanly deferred (zero overlap) and timer stays frozen
+      s.onboardingFlow.step(1500, s.sim.phase, true);
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.onboardingPromptLabel.visible).toBe(false);
+      expect(s.onboardingStepTagLabel.visible).toBe(false);
+
+      // 2. Wave banner finishes -> crisp non-modal 1-line ridgebreaker tip surfaces cleanly
+      s.bannerTimerMs = 0;
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('断脊');
+      expect(s.onboardingPromptLabel.visible).toBe(true);
+      expect(s.onboardingPromptLabel.text).toBe('直线6穿重击退 · 瞄纵列连串并控温');
+
+      // 3. Auto-dismisses cleanly after 6500ms of live combat
+      s.onboardingFlow.step(6500, s.sim.phase, false);
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.onboardingFlow.isNewTurretTipActive()).toBe(false);
+      expect(s.onboardingPromptLabel.visible).toBe(false);
+
+      // 4. Retrying with the same turret NEVER re-shows the tip
+      s.startNewRun(102);
+      s.bannerTimerMs = 0;
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.onboardingFlow.isNewTurretTipActive()).toBe(false);
+      expect(s.onboardingPromptLabel.visible).toBe(false);
+
+      // 5. Switching to another unlockable turret ('cinderlob') shows its tip once, and Tide-1 clear ('intermission') dismisses it immediately
+      scene.getMetaStore().selectTurret('cinderlob');
+      s.recordPendingRunStartLoadoutChange({
+        kind: 'equip_turret',
+        id: 'cinderlob',
+        label: '余烬 · 燃雷迫炮',
+        shortLabel: '余烬',
+      });
+      s.startNewRun(103);
+      s.bannerTimerMs = 0;
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.onboardingStepTagLabel.text).toBe('余烬');
+      expect(s.onboardingPromptLabel.text).toBe('0.5秒引信爆破 · 预判提前量防过热');
+
+      s.sim.phase = 'intermission';
+      s.onboardingFlow.step(16, s.sim.phase, false);
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.onboardingFlow.isNewTurretTipActive()).toBe(false);
+      expect(s.onboardingPromptLabel.visible).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('69. [Wave-32U] Upgrade overlay & dirty-cache unify shouldDeferOnboardingBannerNow() with renderOnboardingHud() (no blank Step 3 banner box under Boss warning / debut deferral, clean cache invalidation on clear, and verified a11yToastLabel clearance)', () => {
+    type UpgradeDeferAccess = SceneTestAccess & {
+      bossPresentation: {
+        getState(): { warning: { warningActive: boolean; bannerAlpha: number } };
+        reset(): void;
+      };
+      upgradeHeader: StubTextView;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+      isAshlingDebutBlockingTopSlot(): boolean;
+      renderOverlays(): void;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as UpgradeDeferAccess;
+
+    const upgradeOnboardingBannerRects = () =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w &&
+          r.h === ONBOARDING_BANNER_RECT.h,
+      );
+
+    try {
+      s.bannerTimerMs = 0;
+      // Trigger a real active Boss warning banner via bossPresentation
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.tideState.tideTick = 90;
+      s.sim.tideState.pendingSpawns = [
+        {
+          spawnAtTick: 180,
+          laneX: 270,
+          spec: {
+            id: 'tidebringer-ironspine',
+            name: '铁脊执潮者',
+            archetype: 'warden',
+            maxHp: 780,
+            maxShield: 240,
+            armor: 18,
+            speed: 38,
+            radius: 44,
+            contactDamage: 50,
+            reward: 120,
+            isBoss: true,
+            formIndex: 1,
+            tidebringerId: 'tidebringer-ironspine',
+          },
+        },
+      ];
+      s.updateVisualEffects(120, 120, 0);
+      expect(s.bossPresentation.getState().warning.warningActive).toBe(true);
+      expect(s.bossPresentation.getState().warning.bannerAlpha).toBeGreaterThan(0.02);
+
+      // Enter upgrade view while Boss warning is still active & bannerTimerMs === 0
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-kill-vent',
+          name: '杀烬急冷',
+          category: '炮体改造',
+          summary: '击杀排热',
+          kind: 'rule_card',
+        },
+      ];
+
+      // 1. Both renderOnboardingHud() AND renderUpgradeOverlay() MUST defer -> zero blank banner box!
+      s.renderHud();
+      s.renderOverlays();
+      expect(s.onboardingStepTagLabel.visible).toBe(false);
+      expect(s.onboardingPromptLabel.visible).toBe(false);
+      expect(s.onboardingConfirmLabel.visible).toBe(false);
+      expect(
+        upgradeOnboardingBannerRects(),
+        'renderUpgradeOverlay MUST NOT paint an empty Step 3 banner box while Boss warning defers onboarding text',
+      ).toHaveLength(0);
+
+      // 2. When Boss warning clears, renderOverlays() cache MUST invalidate immediately and restore banner box + labels together
+      const clearsBeforeBossRestore = s.overlayGfx.clearCalls;
+      s.bossPresentation.reset();
+      expect(s.bossPresentation.getState().warning.warningActive).toBe(false);
+      s.renderHud();
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBeforeBossRestore + 1);
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('3/3');
+      expect(s.onboardingPromptLabel.visible).toBe(true);
+      expect(upgradeOnboardingBannerRects().length).toBeGreaterThan(0);
+
+      // Steady-state 0 redraws once restored
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let i = 0; i < 10; i += 1) {
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+
+      // 3. Same parity & immediate cache invalidation when isAshlingDebutBlockingTopSlot() defers onboarding during upgrade
+      const debutSpy = vi.spyOn(s, 'isAshlingDebutBlockingTopSlot').mockReturnValue(true);
+      try {
+        const clearsBeforeDebutDefer = s.overlayGfx.clearCalls;
+        s.renderHud();
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeDebutDefer + 1);
+        expect(s.onboardingStepTagLabel.visible).toBe(false);
+        expect(s.onboardingPromptLabel.visible).toBe(false);
+        expect(
+          upgradeOnboardingBannerRects(),
+          'renderUpgradeOverlay MUST NOT paint an empty Step 3 banner box while debut banner defers onboarding text',
+        ).toHaveLength(0);
+      } finally {
+        debutSpy.mockRestore();
+      }
+      const clearsBeforeDebutRestore = s.overlayGfx.clearCalls;
+      s.renderHud();
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBeforeDebutRestore + 1);
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(upgradeOnboardingBannerRects().length).toBeGreaterThan(0);
+
+      // 4. Verified geometry invariant: active Step 3 banner bottom (104) strictly clears upgrade a11yToastLabel (y=118, 110..126) & upgradeHeader (131..165)
+      s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.y).toBe(118);
+      expect(ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h).toBe(104);
+      expect(s.a11yToastLabel.y - 8).toBeGreaterThan(
+        ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h,
+      );
+      expect(s.a11yToastLabel.y + 8).toBeLessThan(s.upgradeHeader.y - 17);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('70. [Commit M11] T3 onboarding upgradeSubHint highlights Tide-1 build link before hover/long-press on Desktop & Touch with zero steady-state redraws, plus M10 damageNumberTopBound shift/restore', () => {
+    type SubHintAccess = SceneTestAccess & {
+      upgradeSubHint: { text: string; visible: boolean; style: { color: string } };
+      keyboardFocusedUpgradeIndex: number;
+      touchUpgradeDetailIndex: number;
+      upgradeInputLockMs: number;
+      startNewRun: (seed: number, preserveSuppressedPointers?: boolean) => void;
+      recordPendingRunStartLoadoutChange: (change: {
+        kind: 'unlock_turret' | 'equip_turret' | 'upgrade_bonus' | 'unlock_card';
+        id: string;
+        label: string;
+        shortLabel: string;
+      }) => void;
+      renderOverlays: () => void;
+      renderUpgradeOverlay: (g: unknown) => void;
+      renderOnboardingHud: (g: unknown) => void;
+      onboardingFlow: {
+        step: (dtMs: number, phase: SimState['phase'], bannerDeferred?: boolean) => boolean;
+      };
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SubHintAccess;
+    try {
+      // Part A: Verify M10 turret tip shifts damageNumberTopBound below banner (104px) and restores cleanly on dismiss
+      s.recordPendingRunStartLoadoutChange({
+        kind: 'unlock_turret',
+        id: 'ridgebreaker',
+        label: '断脊 · 重轨炮',
+        shortLabel: '断脊',
+      });
+      s.startNewRun(201);
+      s.bannerTimerMs = 0;
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(104);
+      s.onboardingFlow.step(6500, s.sim.phase, false);
+      s.renderOnboardingHud(s.hudGfx);
+      expect(s.damageNumberTopBound).toBeLessThan(104);
+
+      // Part B: T3 onboarding build-link sub-hint BEFORE any card is hovered or long-pressed,
+      // using REALISTIC post-Tide-2 appliedUpgrades (Tide-1 rule card + Tide-2 field tuning = length 2!)
+      s.aimX = 10;
+      s.aimY = 10;
+      s.keyboardFocusedUpgradeIndex = -1;
+      s.touchUpgradeDetailIndex = -1;
+      s.sim.phase = 'upgrade';
+      s.sim.tide = 3;
+      s.sim.enableOnboardingT3Draft = true;
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'tuning-cooling-fins'];
+      s.sim.ownedTuningCounts = { 'tuning-cooling-fins': 1 };
+      s.sim.activeDraftKind = 'rule_card';
+      s.upgradeInputLockMs = 0;
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-gearshift-surge',
+          name: '换档脉涌',
+          category: '炮体改造',
+          summary: '切档触发短暂爆发',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'rare',
+        },
+        {
+          id: 'chassis-quench-discharge',
+          name: '骤冷卸压弹',
+          category: '炮体改造',
+          summary: '退热释放冰爆',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'common',
+        },
+        {
+          id: 'ballistics-ricochet-edge',
+          name: '路障跳弹',
+          category: '弹道附加',
+          summary: '弹道跳射邻敌',
+          kind: 'rule_card',
+          archetype: 'chain',
+          rarity: 'common',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+
+      // 1. Desktop T3 direct synergy (with Tide-2 tuning present!) -> warm gold sub-hint names Tide-1 card '杀烬急冷'
+      s.renderOverlays();
+      expect(s.upgradeSubHint.visible).toBe(true);
+      expect(s.upgradeSubHint.text).toBe('亮标「协同」与「杀烬急冷」联动 · 按 1 / 2 / 3 选卡');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      // 1b. Tuning preceding rule card still resolves the single rule card cleanly
+      s.sim.appliedUpgrades = ['tuning-cooling-fins', 'chassis-kill-vent'];
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('亮标「协同」与「杀烬急冷」联动 · 按 1 / 2 / 3 选卡');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      // 2. Real touch mode -> switches to mobile touch copy with zero PC keybind leakage & 0 steady-state redraws
+      s.input.emit('pointerdown', makePointer(1, 20, 80, true, true));
+      s.input.emit('pointerup', makePointer(1, 20, 80, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('亮标「协同」与「杀烬急冷」联动 · 轻点选 / 长按看详情');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let f = 0; f < 20; f += 1) {
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+
+      // 3. Same-archetype only (no direct synergy card in choices) -> names Tide-1 card with '同流派'
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-quench-discharge',
+          name: '骤冷卸压弹',
+          category: '炮体改造',
+          summary: '退热释放冰爆',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'common',
+        },
+        {
+          id: 'ballistics-ricochet-edge',
+          name: '路障跳弹',
+          category: '弹道附加',
+          summary: '弹道跳射邻敌',
+          kind: 'rule_card',
+          archetype: 'chain',
+          rarity: 'common',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('亮标「同系」与「杀烬急冷」同流派 · 轻点选 / 长按看详情');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+
+      // 4. Multiple rule cards, tuning-only, or prototype/unknown card IDs revert cleanly to legacy baseline
+      for (const nonSingleDeck of [
+        ['chassis-kill-vent', 'ballistics-ricochet-edge', 'tuning-cooling-fins'],
+        ['tuning-cooling-fins'],
+        ['chassis-kill-vent', 'toString'],
+      ]) {
+        s.sim.appliedUpgrades = nonSingleDeck;
+        s.renderOverlays();
+        expect(s.upgradeSubHint.text).toBe('轻点选卡 · 长按卡片查看精确数值');
+        expect(s.upgradeSubHint.style.color).toBe('#cbd5e1');
+      }
+
+      // Restore realistic Tide-3 deck and verify enableOnboardingT3Draft = false reverts cleanly
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'tuning-cooling-fins'];
+      s.sim.enableOnboardingT3Draft = false;
+      s.renderOverlays();
+      expect(s.upgradeSubHint.text).toBe('轻点选卡 · 长按卡片查看精确数值');
+      expect(s.upgradeSubHint.style.color).toBe('#cbd5e1');
+
+      // 5. 1-arg direct call renderUpgradeOverlay(g) still computes synergy/sameArch fallback cleanly
+      s.sim.enableOnboardingT3Draft = true;
+      s.renderUpgradeOverlay(s.overlayGfx);
+      expect(s.upgradeSubHint.text).toBe('亮标「同系」与「杀烬急冷」同流派 · 轻点选 / 长按看详情');
+      expect(s.upgradeSubHint.style.color).toBe('#fde68a');
+    } finally {
+      s.events.emit('shutdown');
     }
   });
 });

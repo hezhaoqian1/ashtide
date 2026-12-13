@@ -57,6 +57,7 @@ function createFakePhaserWebGLText(options?: {
   let setColorCalls = 0;
   let throwOnSetText = options?.failOnSetText ?? false;
   let throwAfterUpload = options?.failAfterCanvasUpload ?? false;
+  let nullHandleNextUpload = false;
 
   const makeWrapper = (text: string, color: string): FakeWebGLTextureWrapper => {
     const w: FakeWebGLTextureWrapper = {
@@ -114,13 +115,22 @@ function createFakePhaserWebGLText(options?: {
           _canvas: unknown,
           dst: FakeWebGLTextureWrapper | null | undefined,
         ): FakeWebGLTextureWrapper {
+          const forceNullHandle = nullHandleNextUpload;
+          nullHandleNextUpload = false;
           if (dst) {
             dst.updates += 1;
             dst.lastText = textObj._text;
             dst.lastColor = textObj.style.color;
+            if (forceNullHandle) {
+              dst.webGLTexture = null;
+            }
             return dst;
           }
-          return makeWrapper(textObj._text, textObj.style.color);
+          const created = makeWrapper(textObj._text, textObj.style.color);
+          if (forceNullHandle) {
+            created.webGLTexture = null;
+          }
+          return created;
         },
         deleteTexture(tex: FakeWebGLTextureWrapper | null | undefined): void {
           if (!tex) return;
@@ -242,12 +252,11 @@ function createFakePhaserWebGLText(options?: {
       textObj.updateDisplayOrigin();
       const fw = Math.max(1, textObj.width * res);
       const fh = Math.max(1, textObj.height * res);
-      // Phaser 3.90 Text.js:1309-1327: ONLY calls frame.setSize when canvas dims actually change!
+      // Phaser 3.90 Text.js:1309-1315 parity: ONLY calls frame.setSize when canvas dims actually change,
+      // and NEVER updates frame.source.width/height inside Text.updateText()!
       if (textObj.canvas.width !== fw || textObj.canvas.height !== fh) {
         textObj.canvas.width = fw;
         textObj.canvas.height = fh;
-        frame.source.width = fw;
-        frame.source.height = fh;
         frame.setSize(fw, fh);
       }
       textObj.canvas.lastPaintedText = textObj._text;
@@ -342,6 +351,9 @@ function createFakePhaserWebGLText(options?: {
     },
     setThrowAfterUpload: (v: boolean) => {
       throwAfterUpload = v;
+    },
+    setNullHandleNextUpload: (v: boolean) => {
+      nullHandleNextUpload = v;
     },
   };
 }
@@ -912,6 +924,60 @@ describe('Commit C2: WebGLTextTextureCache, atomic text+color update, and Damage
       const liveTextures = fake.createdTextures.filter((t) => !t.destroyed);
       expect(liveTextures).toEqual([texZ]);
       cache.clear();
+    }
+
+    // 4. [Audit a9af5c96 · P1 #2 + Audit 7a7426b9 · P1 #1] When canvasToTexture returns a WebGLTextureWrapper
+    //    with webGLTexture === null (e.g. mid-updateText GL failure), cache MUST clear stale entries AND
+    //    on the next healthy apply() MUST delete the dead null-handle wrapper and allocate a fresh live wrapper
+    //    (in Phaser 3.90, WebGLTextureWrapper.update() never recreates a null webGLTexture!).
+    {
+      const fake = createFakePhaserWebGLText({ resolution: 2 });
+      const cache = new WebGLTextTextureCache(4);
+      cache.apply(fake.label, 'A', '#ffffff');
+      cache.apply(fake.label, 'B', '#ffffff');
+      expect(cache.size).toBe(2);
+
+      fake.setNullHandleNextUpload(true);
+      expect(cache.apply(fake.label, 'C', '#ff0000')).toBe(false);
+      const unownedWrapperC = fake.raw.frame.glTexture!;
+      expect(unownedWrapperC).not.toBeNull();
+      expect(unownedWrapperC.webGLTexture).toBeNull();
+      expect(cache.size).toBe(0);
+
+      // Next healthy apply('A') MUST delete dead unownedWrapperC, allocate a fresh live wrapper, and cache it!
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(false);
+      expect(fake.deletedTextures.filter((d) => d === unownedWrapperC).length).toBe(1);
+      const recoveredTexA = fake.raw.frame.glTexture!;
+      expect(recoveredTexA).not.toBeNull();
+      expect(recoveredTexA).not.toBe(unownedWrapperC);
+      expect(recoveredTexA.webGLTexture).not.toBeNull();
+      expect(cache.size).toBe(1);
+
+      // Repeated apply('A') MUST now hit cache with 0 extra uploads
+      const updatesBeforeHit = fake.getUpdateTextCalls();
+      expect(cache.apply(fake.label, 'A', '#ffffff')).toBe(true);
+      expect(fake.getUpdateTextCalls()).toBe(updatesBeforeHit);
+
+      // Throw-rollback safety when recovering from a dead null-handle unowned wrapper:
+      // must NOT re-attach the already-deleted wrapper or double-delete on destroy()!
+      fake.setNullHandleNextUpload(true);
+      expect(cache.apply(fake.label, 'D', '#ff0000')).toBe(false);
+      const deadWrapperD = fake.raw.frame.glTexture!;
+      expect(deadWrapperD.webGLTexture).toBeNull();
+      expect(fake.deletedTextures.filter((w) => w === deadWrapperD).length).toBe(0);
+      fake.setThrowOnSetText(true);
+      expect(() => cache.apply(fake.label, 'E', '#ffffff')).toThrow('simulated Text.setText failure');
+      fake.setThrowOnSetText(false);
+      expect(fake.deletedTextures.filter((w) => w === deadWrapperD).length).toBe(1);
+      expect(fake.raw.frame.glTexture).toBeNull();
+
+      cache.clear();
+      fake.raw.destroy();
+      // Every created wrapper must have been deleted exactly once (0 leaks, 0 double-deletes)
+      for (const w of fake.createdTextures) {
+        const deletesForW = fake.deletedTextures.filter((d) => d === w).length;
+        expect(deletesForW, `wrapper #${w.id} expected 1 deleteTexture call, got ${deletesForW}`).toBe(1);
+      }
     }
   });
 });

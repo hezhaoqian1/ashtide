@@ -519,7 +519,11 @@ export function getTouchThrottleHitRects(
   if (upValid) {
     const upRawRight = layout.up.x + layout.up.w;
     let rightSlop = TOUCH_SLOP_PX;
-    if (Number.isFinite(rightGuardX)) {
+    if (Number.isNaN(rightGuardX)) {
+      rightSlop = Math.min(TOUCH_SLOP_PX, TOUCH_THROTTLE_MAX_RIGHT_SLOP_X);
+    } else if (rightGuardX === Number.NEGATIVE_INFINITY) {
+      rightSlop = 0;
+    } else if (Number.isFinite(rightGuardX)) {
       if (upRawRight >= rightGuardX) {
         rightSlop = 0;
       } else {
@@ -873,6 +877,10 @@ export class TouchInputTracker {
       return;
     }
     const pointerId = normalizeZero(ev.pointerId);
+    // A fresh pointerdown for an ID means it was lifted and newly pressed.
+    const wasSuppressedTouch = this.suppressedPointerIds.get(pointerId) === true;
+    this.suppressedPointerIds.delete(pointerId);
+
     if (ev.wasTouch) {
       this.touchMode = true;
       this.activeTouchPointerIds.add(pointerId);
@@ -883,20 +891,14 @@ export class TouchInputTracker {
       }
     } else {
       const wasActiveTouch = this.activeTouchPointerIds.delete(pointerId);
-      if (wasActiveTouch) {
+      if (wasActiveTouch || wasSuppressedTouch) {
         if (isValidTimestampMs(ev.nowMs)) {
           this.recordTouchActivity(ev.nowMs);
         } else {
           this.touchSeenWithoutTimestamp = true;
         }
       }
-      if (this.touchMode && isValidTimestampMs(ev.nowMs)) {
-        this.exitTouchModeOnMouse(ev.nowMs);
-      }
     }
-
-    // A fresh pointerdown for an ID means it was lifted and newly pressed.
-    this.suppressedPointerIds.delete(pointerId);
 
     // Clear any stale role previously associated with this same pointerId.
     if (this.activeAimPointerId === pointerId) {
@@ -911,6 +913,10 @@ export class TouchInputTracker {
     this.removeSecondaryAim(pointerId);
     this.coolPointerIds.delete(pointerId);
     this.uiCapturedPointerIds.delete(pointerId);
+
+    if (!ev.wasTouch && ev.role !== 'cool' && this.touchMode && isValidTimestampMs(ev.nowMs)) {
+      this.exitTouchModeOnMouse(ev.nowMs);
+    }
 
     if (ev.role === 'ui') {
       this.uiCapturedPointerIds.add(pointerId);
@@ -1252,8 +1258,7 @@ export class TouchInputTracker {
       this.hasActiveAimFinger = promoted.wasTouch;
       return (
         promoted.wasTouch ||
-        Number.isFinite(promoted.x) ||
-        Number.isFinite(promoted.y)
+        (Number.isFinite(promoted.x) && Number.isFinite(promoted.y))
       );
     }
     this.aimPointerWasTouch = false;
@@ -1290,13 +1295,11 @@ export class TouchInputTracker {
       this.lastRawAimY = finiteY ? clamp(rawY, 0, WORLD_HEIGHT) : aimY;
       return;
     }
-    if (Number.isFinite(rawX)) {
+    if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
       const normalizedX = normalizeZero(rawX);
+      const normalizedY = normalizeZero(rawY);
       this.lastRawAimX = normalizedX;
       this.lastAimX = normalizedX;
-    }
-    if (Number.isFinite(rawY)) {
-      const normalizedY = normalizeZero(rawY);
       this.lastRawAimY = normalizedY;
       this.lastAimY = normalizedY;
     }

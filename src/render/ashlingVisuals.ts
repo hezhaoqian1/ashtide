@@ -21,7 +21,6 @@ import {
   type VolatileCoreTone,
 } from './hordeSpecialFx';
 import {
-  fillClippedTriangle,
   type GraphicsLike,
   type TurretClipBounds,
 } from './turretVisuals';
@@ -136,6 +135,7 @@ export const FLARE_SKITTER_APPROACH_FLASH_LOW_HEX = FLARE_SKITTER_FLASH_OUTER_HE
 export const FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX = 0xfde047;
 const FLARE_SKITTER_APPROACH_BACKING_PAD_PX = 1.15;
 const FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE = 1.12;
+const FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY = 1e-6;
 
 export const CINDER_BROOD_PULSE_HZ = 1.6;
 export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
@@ -153,6 +153,38 @@ export const CINDER_BROOD_POD_CORE_STEADY_HEX = 0xead87a;
 export const CINDER_BROOD_POD_CORE_FLASH_HEX = 0xfef9c3;
 export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
 export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
+export const CINDER_BROOD_PRESPLIT_HP_RATIO = 0.35;
+export const CINDER_BROOD_PRESPLIT_PULSE_HZ = 1.7;
+export const CINDER_BROOD_PRESPLIT_BACKING_HEX = 0x181014;
+export const CINDER_BROOD_PRESPLIT_STEADY_HEX = 0xe58a35;
+export const CINDER_BROOD_PRESPLIT_FLASH_HEX = 0xfdba74;
+const CINDER_BROOD_PRESPLIT_BACKING_PAD_PX = 1.15;
+const CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE = 1.08;
+// Exact analytical unit-pad outward miter offsets for right-side pre-split sac rupture cusp
+// (Commit 35CA-R2 compact angled shell-hugging cusp: V0=(+0.20,+0.08), V1=(-0.07,-0.13), V2=(-0.14,+0.14)
+// in units of r*pulseScale; left mirrors X)
+const CINDER_BROOD_PRESPLIT_MITER = (() => {
+  const l10 = Math.hypot(0.27, 0.21);
+  const n10x = 0.21 / l10;
+  const n10y = -0.27 / l10;
+  const l02 = Math.hypot(0.34, 0.06);
+  const n02x = 0.06 / l02;
+  const n02y = 0.34 / l02;
+  const l21 = Math.hypot(0.07, 0.27);
+  const n21x = -0.27 / l21;
+  const n21y = -0.07 / l21;
+  const d0 = 1 + n10x * n02x + n10y * n02y;
+  const d1 = 1 + n21x * n10x + n21y * n10y;
+  const d2 = 1 + n02x * n21x + n02y * n21y;
+  return new Float64Array([
+    (n10x + n02x) / d0,
+    (n10y + n02y) / d0,
+    (n21x + n10x) / d1,
+    (n21y + n10y) / d1,
+    (n02x + n21x) / d2,
+    (n02y + n21y) / d2,
+  ]);
+})();
 
 export const KILN_RAM_ENRAGE_PULSE_HZ = 1.8;
 export const KILN_RAM_PRE_ENRAGE_UPPER_RATIO = 0.65;
@@ -380,6 +412,7 @@ const POLY_SCRATCH = new Float64Array(16);
 const SHARD_TRIG_SCRATCH = new Float64Array(SHIELD_SHATTER_SHARD_COUNT * 2);
 const CANVAS_CLIP_BUF_A = new Float64Array(64);
 const CANVAS_CLIP_BUF_B = new Float64Array(64);
+let lastClippedPolyBuf: Float64Array = CANVAS_CLIP_BUF_A;
 const CANVAS_DISK_SCRATCH = new Float64Array(64);
 const FLARE_SKITTER_TONE_SCRATCH: VolatileCoreTone = createVolatileCoreToneScratch();
 
@@ -561,152 +594,156 @@ function safeEdgeLerp(p: number, c: number, t: number): number {
   return clampBetween(v, p, c);
 }
 
-function clipPolyMinX(
+function clipPolyAxis(
   inBuf: Float64Array,
   inCount: number,
-  boundX: number,
+  bound: number,
+  isY: boolean,
+  isMax: boolean,
   outBuf: Float64Array,
 ): number {
   let outCount = 0;
   let px = inBuf[(inCount - 1) * 2]!;
   let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = px >= boundX;
+  let pv = isY ? py : px;
+  let pIn = isMax ? pv <= bound : pv >= bound;
   for (let i = 0; i < inCount; i += 1) {
     const cx = inBuf[i * 2]!;
     const cy = inBuf[i * 2 + 1]!;
-    const cIn = cx >= boundX;
+    const cv = isY ? cy : cx;
+    const cIn = isMax ? cv <= bound : cv >= bound;
     if (cIn) {
-      if (!pIn && cx > boundX) {
-        const t = safeEdgeT(boundX, px, cx);
-        outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
+      if (!pIn && (isMax ? cv < bound : cv > bound)) {
+        const t = safeEdgeT(bound, pv, cv);
+        outBuf[outCount * 2] = isY ? safeEdgeLerp(px, cx, t) : bound;
+        outBuf[outCount * 2 + 1] = isY ? bound : safeEdgeLerp(py, cy, t);
         outCount += 1;
       }
       outBuf[outCount * 2] = cx;
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
-    } else if (pIn && px > boundX) {
-      const t = safeEdgeT(boundX, px, cx);
-      outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
+    } else if (pIn && (isMax ? pv < bound : pv > bound)) {
+      const t = safeEdgeT(bound, pv, cv);
+      outBuf[outCount * 2] = isY ? safeEdgeLerp(px, cx, t) : bound;
+      outBuf[outCount * 2 + 1] = isY ? bound : safeEdgeLerp(py, cy, t);
       outCount += 1;
     }
     px = cx;
     py = cy;
+    pv = cv;
     pIn = cIn;
   }
   return outCount;
 }
 
-function clipPolyMaxX(
-  inBuf: Float64Array,
+function clipScratchPoly4Edges(
   inCount: number,
-  boundX: number,
-  outBuf: Float64Array,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  pMinX: number,
+  pMaxX: number,
+  pMinY: number,
+  pMaxY: number,
 ): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = px <= boundX;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cx <= boundX;
-    if (cIn) {
-      if (!pIn && cx < boundX) {
-        const t = safeEdgeT(boundX, px, cx);
-        outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && px < boundX) {
-      const t = safeEdgeT(boundX, px, cx);
-      outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
-      outCount += 1;
+  let count = inCount;
+  let cur = CANVAS_CLIP_BUF_A;
+  let next = CANVAS_CLIP_BUF_B;
+
+  if (pMinX < minX) {
+    count = clipPolyAxis(cur, count, minX, false, false, next);
+    if (count < 3) {
+      return 0;
     }
-    px = cx;
-    py = cy;
-    pIn = cIn;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
   }
-  return outCount;
+  if (pMaxX > maxX) {
+    count = clipPolyAxis(cur, count, maxX, false, true, next);
+    if (count < 3) {
+      return 0;
+    }
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (pMinY < minY) {
+    count = clipPolyAxis(cur, count, minY, true, false, next);
+    if (count < 3) {
+      return 0;
+    }
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (pMaxY > maxY) {
+    count = clipPolyAxis(cur, count, maxY, true, true, next);
+    if (count < 3) {
+      return 0;
+    }
+    cur = next;
+  }
+  if (count < 3) {
+    return 0;
+  }
+  for (let i = 0; i < count; i += 1) {
+    cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
+    cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
+  }
+  if (Math.abs(polygonArea2(cur, count)) <= 1e-6) {
+    return 0;
+  }
+  lastClippedPolyBuf = cur;
+  return count;
 }
 
-function clipPolyMinY(
-  inBuf: Float64Array,
-  inCount: number,
-  boundY: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = py >= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cy >= boundY;
-    if (cIn) {
-      if (!pIn && cy > boundY) {
-        const t = safeEdgeT(boundY, py, cy);
-        outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
-        outBuf[outCount * 2 + 1] = boundY;
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && py > boundY) {
-      const t = safeEdgeT(boundY, py, cy);
-      outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
-      outBuf[outCount * 2 + 1] = boundY;
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
-    pIn = cIn;
+function emitFastQuadWebGL(
+  g: AshlingVisualGraphicsLike & GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): void {
+  if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, x3, y3);
   }
-  return outCount;
 }
 
-function clipPolyMaxY(
-  inBuf: Float64Array,
-  inCount: number,
-  boundY: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = py <= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cy <= boundY;
-    if (cIn) {
-      if (!pIn && cy < boundY) {
-        const t = safeEdgeT(boundY, py, cy);
-        outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
-        outBuf[outCount * 2 + 1] = boundY;
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && py < boundY) {
-      const t = safeEdgeT(boundY, py, cy);
-      outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
-      outBuf[outCount * 2 + 1] = boundY;
-      outCount += 1;
+function emitFastConvexPolyWebGL(
+  g: AshlingVisualGraphicsLike & {
+    fillTriangle(
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+    ): unknown;
+  },
+  verts: Float64Array,
+  count: number,
+): void {
+  if (!tryFillConvexPolyFanFastBatch(g, verts, count)) {
+    const x0 = verts[0]!;
+    const y0 = verts[1]!;
+    for (let i = 1; i < count - 1; i += 1) {
+      g.fillTriangle(
+        x0,
+        y0,
+        verts[i * 2]!,
+        verts[i * 2 + 1]!,
+        verts[(i + 1) * 2]!,
+        verts[(i + 1) * 2 + 1]!,
+      );
     }
-    px = cx;
-    py = cy;
-    pIn = cIn;
   }
-  return outCount;
 }
 
 function emitCanvasPolyPath(
@@ -737,49 +774,28 @@ function clipCanvasScratchAAndFill(
   pMaxX: number,
   pMinY: number,
   pMaxY: number,
+  color: number,
+  alpha: number,
+  alreadyStyled: boolean,
 ): boolean {
-  let count = inCount;
-  let cur = CANVAS_CLIP_BUF_A;
-  let next = CANVAS_CLIP_BUF_B;
-
-  if (pMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
-    if (count < 3) {
-      return false;
-    }
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (pMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
-    if (count < 3) {
-      return false;
-    }
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (pMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
-    if (count < 3) {
-      return false;
-    }
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (pMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
-    if (count < 3) {
-      return false;
-    }
-    cur = next;
-  }
+  const count = clipScratchPoly4Edges(
+    inCount,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    pMinX,
+    pMaxX,
+    pMinY,
+    pMaxY,
+  );
   if (count < 3) {
     return false;
   }
-  emitCanvasPolyPath(g, cur, count);
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
+  emitCanvasPolyPath(g, lastClippedPolyBuf, count);
   return true;
 }
 
@@ -800,42 +816,22 @@ export function fillClippedTriangleCanvas2D(
   minY: number,
   maxY: number,
 ): boolean {
-  if (
-    !g ||
-    hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
-    !isSafeAshlingClipVertex(x0) ||
-    !isSafeAshlingClipVertex(y0) ||
-    !isSafeAshlingClipVertex(x1) ||
-    !isSafeAshlingClipVertex(y1) ||
-    !isSafeAshlingClipVertex(x2) ||
-    !isSafeAshlingClipVertex(y2)
-  ) {
-    return false;
-  }
-  const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
-  const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
-  const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
-  const tMaxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : y1 > y2 ? y1 : y2;
-
-  if (tMaxX <= minX || tMinX >= maxX || tMaxY <= minY || tMinY >= maxY) {
-    return false;
-  }
-  if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
-    g.beginPath();
-    g.moveTo(x0, y0);
-    g.lineTo(x1, y1);
-    g.lineTo(x2, y2);
-    g.closePath?.();
-    g.fillPath?.();
-    return true;
-  }
-  CANVAS_CLIP_BUF_A[0] = x0;
-  CANVAS_CLIP_BUF_A[1] = y0;
-  CANVAS_CLIP_BUF_A[2] = x1;
-  CANVAS_CLIP_BUF_A[3] = y1;
-  CANVAS_CLIP_BUF_A[4] = x2;
-  CANVAS_CLIP_BUF_A[5] = y2;
-  return clipCanvasScratchAAndFill(g, 3, minX, maxX, minY, maxY, tMinX, tMaxX, tMinY, tMaxY);
+  return fillClippedStyledTriangleCanvas2D(
+    g,
+    x0,
+    y0,
+    x1,
+    y1,
+    x2,
+    y2,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    0,
+    1,
+    true,
+  );
 }
 
 /**
@@ -857,59 +853,24 @@ export function fillClippedQuadCanvas2D(
   minY: number,
   maxY: number,
 ): boolean {
-  if (
-    !g ||
-    hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
-    !isSafeAshlingClipVertex(x0) ||
-    !isSafeAshlingClipVertex(y0) ||
-    !isSafeAshlingClipVertex(x1) ||
-    !isSafeAshlingClipVertex(y1) ||
-    !isSafeAshlingClipVertex(x2) ||
-    !isSafeAshlingClipVertex(y2) ||
-    !isSafeAshlingClipVertex(x3) ||
-    !isSafeAshlingClipVertex(y3)
-  ) {
-    return false;
-  }
-  let qMinX = x0;
-  let qMaxX = x0;
-  if (x1 < qMinX) qMinX = x1;
-  else if (x1 > qMaxX) qMaxX = x1;
-  if (x2 < qMinX) qMinX = x2;
-  else if (x2 > qMaxX) qMaxX = x2;
-  if (x3 < qMinX) qMinX = x3;
-  else if (x3 > qMaxX) qMaxX = x3;
-  let qMinY = y0;
-  let qMaxY = y0;
-  if (y1 < qMinY) qMinY = y1;
-  else if (y1 > qMaxY) qMaxY = y1;
-  if (y2 < qMinY) qMinY = y2;
-  else if (y2 > qMaxY) qMaxY = y2;
-  if (y3 < qMinY) qMinY = y3;
-  else if (y3 > qMaxY) qMaxY = y3;
-
-  if (qMaxX <= minX || qMinX >= maxX || qMaxY <= minY || qMinY >= maxY) {
-    return false;
-  }
-  if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
-    g.beginPath();
-    g.moveTo(x0, y0);
-    g.lineTo(x1, y1);
-    g.lineTo(x2, y2);
-    g.lineTo(x3, y3);
-    g.closePath?.();
-    g.fillPath?.();
-    return true;
-  }
-  CANVAS_CLIP_BUF_A[0] = x0;
-  CANVAS_CLIP_BUF_A[1] = y0;
-  CANVAS_CLIP_BUF_A[2] = x1;
-  CANVAS_CLIP_BUF_A[3] = y1;
-  CANVAS_CLIP_BUF_A[4] = x2;
-  CANVAS_CLIP_BUF_A[5] = y2;
-  CANVAS_CLIP_BUF_A[6] = x3;
-  CANVAS_CLIP_BUF_A[7] = y3;
-  return clipCanvasScratchAAndFill(g, 4, minX, maxX, minY, maxY, qMinX, qMaxX, qMinY, qMaxY);
+  return fillClippedStyledQuadCanvas2D(
+    g,
+    x0,
+    y0,
+    x1,
+    y1,
+    x2,
+    y2,
+    x3,
+    y3,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    0,
+    1,
+    true,
+  );
 }
 
 /**
@@ -971,43 +932,21 @@ export function fillClippedStyledTriangleCanvas2D(
   CANVAS_CLIP_BUF_A[3] = y1;
   CANVAS_CLIP_BUF_A[4] = x2;
   CANVAS_CLIP_BUF_A[5] = y2;
-  let count = 3;
-  let cur = CANVAS_CLIP_BUF_A;
-  let next = CANVAS_CLIP_BUF_B;
-  if (tMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
-    if (count < 3) return false;
-    cur = next;
-  }
-  if (count < 3) {
-    return false;
-  }
-  if (!alreadyStyled) {
-    g.fillStyle(color, alpha);
-  }
-  emitCanvasPolyPath(g, cur, count);
-  return true;
+  return clipCanvasScratchAAndFill(
+    g,
+    3,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    tMinX,
+    tMaxX,
+    tMinY,
+    tMaxY,
+    color,
+    alpha,
+    alreadyStyled,
+  );
 }
 
 /**
@@ -1092,50 +1031,21 @@ export function fillClippedStyledQuadCanvas2D(
   CANVAS_CLIP_BUF_A[5] = y2;
   CANVAS_CLIP_BUF_A[6] = x3;
   CANVAS_CLIP_BUF_A[7] = y3;
-  let count = 4;
-  let cur = CANVAS_CLIP_BUF_A;
-  let next = CANVAS_CLIP_BUF_B;
-  if (qMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (qMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (qMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (qMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
-    if (count < 3) return false;
-    cur = next;
-  }
-  if (count < 3) {
-    return false;
-  }
-  for (let i = 0; i < count; i += 1) {
-    cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
-    cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
-  }
-  if (Math.abs(polygonArea2(cur, count)) <= 1e-6) {
-    return false;
-  }
-  if (!alreadyStyled) {
-    g.fillStyle(color, alpha);
-  }
-  emitCanvasPolyPath(g, cur, count);
-  return true;
+  return clipCanvasScratchAAndFill(
+    g,
+    4,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    qMinX,
+    qMaxX,
+    qMinY,
+    qMaxY,
+    color,
+    alpha,
+    alreadyStyled,
+  );
 }
 
 /**
@@ -1203,6 +1113,9 @@ export function fillClippedConvexPolyCanvas2D(
       pMaxX,
       pMinY,
       pMaxY,
+      0,
+      1,
+      true,
     );
   }
   let drewAny = false;
@@ -1273,53 +1186,14 @@ export function fillClippedStyledTriangleWebGL(
   CANVAS_CLIP_BUF_A[3] = y1;
   CANVAS_CLIP_BUF_A[4] = x2;
   CANVAS_CLIP_BUF_A[5] = y2;
-  let count = 3;
-  let cur = CANVAS_CLIP_BUF_A;
-  let next = CANVAS_CLIP_BUF_B;
-  if (tMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
-    if (count < 3) return false;
-    cur = next;
-  }
+  const count = clipScratchPoly4Edges(3, minX, maxX, minY, maxY, tMinX, tMaxX, tMinY, tMaxY);
   if (count < 3) {
     return false;
   }
   if (!alreadyStyled) {
     g.fillStyle(color, alpha);
   }
-  const ax = cur[0]!;
-  const ay = cur[1]!;
-  for (let i = 1; i + 1 < count; i += 1) {
-    g.fillTriangle(
-      ax,
-      ay,
-      cur[i * 2]!,
-      cur[i * 2 + 1]!,
-      cur[(i + 1) * 2]!,
-      cur[(i + 1) * 2 + 1]!,
-    );
-  }
+  emitFastConvexPolyWebGL(g, lastClippedPolyBuf, count);
   return true;
 }
 
@@ -1457,10 +1331,7 @@ export function fillStyledQuadFast(
         if (!alreadyStyled) {
           g.fillStyle(color, alpha);
         }
-        if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
-          g.fillTriangle(x0, y0, x1, y1, x2, y2);
-          g.fillTriangle(x0, y0, x2, y2, x3, y3);
-        }
+        emitFastQuadWebGL(g, x0, y0, x1, y1, x2, y2, x3, y3);
         return true;
       }
       let styled = alreadyStyled;
@@ -1511,10 +1382,7 @@ export function fillStyledQuadFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
-      g.fillTriangle(x0, y0, x1, y1, x2, y2);
-      g.fillTriangle(x0, y0, x2, y2, x3, y3);
-    }
+    emitFastQuadWebGL(g, x0, y0, x1, y1, x2, y2, x3, y3);
     return true;
   }
   if (clipBounds !== undefined) {
@@ -1550,6 +1418,34 @@ export function fillStyledQuadFast(
   return true;
 }
 
+function fillStyledDiamondFast(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  color: number,
+  alpha: number,
+  clipBounds: TurretClipBounds | undefined,
+  alreadyStyled: boolean,
+): boolean {
+  return fillStyledQuadFast(
+    g,
+    cx,
+    cy - ry,
+    cx + rx,
+    cy,
+    cx,
+    cy + ry,
+    cx - rx,
+    cy,
+    color,
+    alpha,
+    clipBounds,
+    alreadyStyled,
+  );
+}
+
 function triSurvivesClipBounds(
   x0: number,
   y0: number,
@@ -1579,35 +1475,7 @@ function triSurvivesClipBounds(
   CANVAS_CLIP_BUF_A[3] = y1;
   CANVAS_CLIP_BUF_A[4] = x2;
   CANVAS_CLIP_BUF_A[5] = y2;
-  let count = 3;
-  let cur = CANVAS_CLIP_BUF_A;
-  let next = CANVAS_CLIP_BUF_B;
-  if (tMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (tMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
-    if (count < 3) return false;
-  }
-  return count >= 3;
+  return clipScratchPoly4Edges(3, minX, maxX, minY, maxY, tMinX, tMaxX, tMinY, tMaxY) >= 3;
 }
 
 function fillStyledTriFast(
@@ -1734,33 +1602,30 @@ export function fillStyledConvexPolyFast(
     if (vy < pMinY) pMinY = vy;
     else if (vy > pMaxY) pMaxY = vy;
   }
+  if (clipBounds !== undefined) {
+    if (
+      pMaxX <= clipBounds.minX ||
+      pMinX >= clipBounds.maxX ||
+      pMaxY <= clipBounds.minY ||
+      pMinY >= clipBounds.maxY
+    ) {
+      return false;
+    }
+  }
   if (isFastTriangleGraphics(g)) {
-    if (clipBounds !== undefined) {
+    if (
+      clipBounds !== undefined &&
+      !(
+        pMinX >= clipBounds.minX &&
+        pMaxX <= clipBounds.maxX &&
+        pMinY >= clipBounds.minY &&
+        pMaxY <= clipBounds.maxY
+      )
+    ) {
       const minX = clipBounds.minX;
       const maxX = clipBounds.maxX;
       const minY = clipBounds.minY;
       const maxY = clipBounds.maxY;
-      if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
-        return false;
-      }
-      if (pMinX > minX && pMaxX < maxX && pMinY > minY && pMaxY < maxY) {
-        if (!alreadyStyled) {
-          g.fillStyle(color, alpha);
-        }
-        if (!tryFillConvexPolyFanFastBatch(g, verts, count)) {
-          for (let i = 1; i < count - 1; i += 1) {
-            g.fillTriangle(
-              x0,
-              y0,
-              verts[i * 2]!,
-              verts[i * 2 + 1]!,
-              verts[(i + 1) * 2]!,
-              verts[(i + 1) * 2 + 1]!,
-            );
-          }
-        }
-        return true;
-      }
       let styled = alreadyStyled;
       let drewAny = false;
       for (let i = 1; i < count - 1; i += 1) {
@@ -1791,81 +1656,44 @@ export function fillStyledConvexPolyFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    if (!tryFillConvexPolyFanFastBatch(g, verts, count)) {
-      for (let i = 1; i < count - 1; i += 1) {
-        g.fillTriangle(
-          x0,
-          y0,
-          verts[i * 2]!,
-          verts[i * 2 + 1]!,
-          verts[(i + 1) * 2]!,
-          verts[(i + 1) * 2 + 1]!,
-        );
-      }
-    }
+    emitFastConvexPolyWebGL(g, verts, count);
     return true;
   }
-  if (clipBounds !== undefined) {
+  if (
+    clipBounds !== undefined &&
+    !(
+      pMinX >= clipBounds.minX &&
+      pMaxX <= clipBounds.maxX &&
+      pMinY >= clipBounds.minY &&
+      pMaxY <= clipBounds.maxY
+    )
+  ) {
     const minX = clipBounds.minX;
     const maxX = clipBounds.maxX;
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
-    if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
-      return false;
-    }
-    if (pMinX >= minX && pMaxX <= maxX && pMinY >= minY && pMaxY <= maxY) {
-      if (!alreadyStyled) {
-        g.fillStyle(color, alpha);
-      }
-      emitCanvasPolyPath(g, verts, count);
-      return true;
-    }
     if (count <= 28) {
       for (let i = 0; i < count * 2; i += 1) {
         CANVAS_CLIP_BUF_A[i] = verts[i]!;
       }
-      let c = count;
-      let cur = CANVAS_CLIP_BUF_A;
-      let next = CANVAS_CLIP_BUF_B;
-      if (pMinX < minX) {
-        c = clipPolyMinX(cur, c, minX, next);
-        if (c < 3) return false;
-        const tmp = cur;
-        cur = next;
-        next = tmp;
-      }
-      if (pMaxX > maxX) {
-        c = clipPolyMaxX(cur, c, maxX, next);
-        if (c < 3) return false;
-        const tmp = cur;
-        cur = next;
-        next = tmp;
-      }
-      if (pMinY < minY) {
-        c = clipPolyMinY(cur, c, minY, next);
-        if (c < 3) return false;
-        const tmp = cur;
-        cur = next;
-        next = tmp;
-      }
-      if (pMaxY > maxY) {
-        c = clipPolyMaxY(cur, c, maxY, next);
-        if (c < 3) return false;
-        cur = next;
-      }
-      if (c < 3) {
-        return false;
-      }
-      if (!alreadyStyled) {
-        g.fillStyle(color, alpha);
-      }
-      emitCanvasPolyPath(g, cur, c);
-      return true;
+      return clipCanvasScratchAAndFill(
+        g,
+        count,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        pMinX,
+        pMaxX,
+        pMinY,
+        pMaxY,
+        color,
+        alpha,
+        alreadyStyled,
+      );
     }
     let styled = alreadyStyled;
     let drewAny = false;
-    const x0 = verts[0]!;
-    const y0 = verts[1]!;
     for (let i = 1; i < count - 1; i += 1) {
       if (
         fillClippedStyledTriangleCanvas2D(
@@ -1899,182 +1727,8 @@ export function fillStyledConvexPolyFast(
 }
 
 /**
- * Zero-GC unified WebGL/Canvas2D Sutherland-Hodgman quad clipper with post-clip clamp,
- * degenerate-area rejection (`|area2| > 1e-6`), and lazy `fillStyle` commitment.
- */
-function clipQuadAndFillStyled(
-  g: AshlingVisualGraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  x3: number,
-  y3: number,
-  clipBounds: TurretClipBounds | undefined,
-  color: number,
-  alpha: number,
-  alreadyStyled: boolean,
-): boolean {
-  if (
-    !g ||
-    typeof g !== 'object' ||
-    typeof g.fillStyle !== 'function' ||
-    !Number.isFinite(alpha) ||
-    alpha <= 0 ||
-    !isSafeAshlingClipVertex(x0) ||
-    !isSafeAshlingClipVertex(y0) ||
-    !isSafeAshlingClipVertex(x1) ||
-    !isSafeAshlingClipVertex(y1) ||
-    !isSafeAshlingClipVertex(x2) ||
-    !isSafeAshlingClipVertex(y2) ||
-    !isSafeAshlingClipVertex(x3) ||
-    !isSafeAshlingClipVertex(y3)
-  ) {
-    return false;
-  }
-  const fastTri = isFastTriangleGraphics(g);
-  if (!fastTri && !hasCanvas2DPathMethods(g)) {
-    return false;
-  }
-  if (clipBounds === undefined) {
-    if (!alreadyStyled) {
-      g.fillStyle(color, alpha);
-    }
-    if (fastTri) {
-      g.fillTriangle(x0, y0, x1, y1, x2, y2);
-      g.fillTriangle(x0, y0, x2, y2, x3, y3);
-    } else {
-      g.beginPath();
-      g.moveTo(x0, y0);
-      g.lineTo(x1, y1);
-      g.lineTo(x2, y2);
-      g.lineTo(x3, y3);
-      g.closePath?.();
-      g.fillPath?.();
-    }
-    return true;
-  }
-  if (hasInvalidClipBounds(clipBounds)) {
-    return false;
-  }
-  const minX = clipBounds.minX;
-  const maxX = clipBounds.maxX;
-  const minY = clipBounds.minY;
-  const maxY = clipBounds.maxY;
-
-  let qMinX = x0;
-  let qMaxX = x0;
-  if (x1 < qMinX) qMinX = x1;
-  else if (x1 > qMaxX) qMaxX = x1;
-  if (x2 < qMinX) qMinX = x2;
-  else if (x2 > qMaxX) qMaxX = x2;
-  if (x3 < qMinX) qMinX = x3;
-  else if (x3 > qMaxX) qMaxX = x3;
-  let qMinY = y0;
-  let qMaxY = y0;
-  if (y1 < qMinY) qMinY = y1;
-  else if (y1 > qMaxY) qMaxY = y1;
-  if (y2 < qMinY) qMinY = y2;
-  else if (y2 > qMaxY) qMaxY = y2;
-  if (y3 < qMinY) qMinY = y3;
-  else if (y3 > qMaxY) qMaxY = y3;
-
-  if (qMaxX <= minX || qMinX >= maxX || qMaxY <= minY || qMinY >= maxY) {
-    return false;
-  }
-  if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
-    if (!alreadyStyled) {
-      g.fillStyle(color, alpha);
-    }
-    if (fastTri) {
-      g.fillTriangle(x0, y0, x1, y1, x2, y2);
-      g.fillTriangle(x0, y0, x2, y2, x3, y3);
-    } else {
-      g.beginPath();
-      g.moveTo(x0, y0);
-      g.lineTo(x1, y1);
-      g.lineTo(x2, y2);
-      g.lineTo(x3, y3);
-      g.closePath?.();
-      g.fillPath?.();
-    }
-    return true;
-  }
-
-  CANVAS_CLIP_BUF_A[0] = x0;
-  CANVAS_CLIP_BUF_A[1] = y0;
-  CANVAS_CLIP_BUF_A[2] = x1;
-  CANVAS_CLIP_BUF_A[3] = y1;
-  CANVAS_CLIP_BUF_A[4] = x2;
-  CANVAS_CLIP_BUF_A[5] = y2;
-  CANVAS_CLIP_BUF_A[6] = x3;
-  CANVAS_CLIP_BUF_A[7] = y3;
-  let count = 4;
-  let cur = CANVAS_CLIP_BUF_A;
-  let next = CANVAS_CLIP_BUF_B;
-  if (qMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (qMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (qMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
-    if (count < 3) return false;
-    const tmp = cur;
-    cur = next;
-    next = tmp;
-  }
-  if (qMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
-    if (count < 3) return false;
-    cur = next;
-  }
-  if (count < 3) {
-    return false;
-  }
-  for (let i = 0; i < count; i += 1) {
-    cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
-    cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
-  }
-  if (Math.abs(polygonArea2(cur, count)) <= 1e-6) {
-    return false;
-  }
-  if (!alreadyStyled) {
-    g.fillStyle(color, alpha);
-  }
-  if (fastTri) {
-    const ax = cur[0]!;
-    const ay = cur[1]!;
-    for (let i = 1; i + 1 < count; i += 1) {
-      g.fillTriangle(
-        ax,
-        ay,
-        cur[i * 2]!,
-        cur[i * 2 + 1]!,
-        cur[(i + 1) * 2]!,
-        cur[(i + 1) * 2 + 1]!,
-      );
-    }
-  } else {
-    emitCanvasPolyPath(g, cur, count);
-  }
-  return true;
-}
-
-/**
  * Zero-GC star-shaped polygon fan centered on `(cx, cy)`, optionally clipped triangle-by-triangle
- * against `clipBounds` via `fillClippedTriangle`. Required for concave star-shaped silhouettes
+ * against `clipBounds`. Required for concave star-shaped silhouettes
  * (such as `scorch-hexer`'s 11-vert tuning-fork hull) where convex fanning from `verts[0]` would
  * corrupt concave prongs.
  */
@@ -2086,143 +1740,7 @@ export function fillStarPolyFast(
   count: number,
   clipBounds?: TurretClipBounds,
 ): void {
-  if (
-    !g ||
-    typeof g !== 'object' ||
-    !verts ||
-    !Number.isInteger(count) ||
-    count < 3 ||
-    verts.length < count * 2
-  ) {
-    return;
-  }
-  if (clipBounds !== undefined) {
-    if (hasInvalidClipBounds(clipBounds) || !isSafeAshlingClipVertex(cx) || !isSafeAshlingClipVertex(cy)) {
-      return;
-    }
-  } else if (!isSafeAshlingCoord(cx) || !isSafeAshlingCoord(cy)) {
-    return;
-  }
-  if (isFastTriangleGraphics(g)) {
-    let useClip = false;
-    let minX = 0;
-    let maxX = 0;
-    let minY = 0;
-    let maxY = 0;
-    if (clipBounds !== undefined) {
-      minX = clipBounds.minX;
-      maxX = clipBounds.maxX;
-      minY = clipBounds.minY;
-      maxY = clipBounds.maxY;
-      let pMinX = cx;
-      let pMaxX = cx;
-      let pMinY = cy;
-      let pMaxY = cy;
-      for (let i = 0; i < count; i += 1) {
-        const vx = verts[i * 2]!;
-        const vy = verts[i * 2 + 1]!;
-        if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
-          return;
-        }
-        if (vx < pMinX) pMinX = vx;
-        else if (vx > pMaxX) pMaxX = vx;
-        if (vy < pMinY) pMinY = vy;
-        else if (vy > pMaxY) pMaxY = vy;
-      }
-      if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
-        return;
-      }
-      useClip = pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY;
-    } else {
-      for (let i = 0; i < count; i += 1) {
-        if (!isSafeAshlingCoord(verts[i * 2]!) || !isSafeAshlingCoord(verts[i * 2 + 1]!)) {
-          return;
-        }
-      }
-    }
-    let px = verts[0]!;
-    let py = verts[1]!;
-    const firstX = px;
-    const firstY = py;
-    if (useClip) {
-      for (let i = 1; i < count; i += 1) {
-        const nx = verts[i * 2]!;
-        const ny = verts[i * 2 + 1]!;
-        fillClippedTriangle(g, cx, cy, px, py, nx, ny, minX, maxX, minY, maxY);
-        px = nx;
-        py = ny;
-      }
-      fillClippedTriangle(g, cx, cy, px, py, firstX, firstY, minX, maxX, minY, maxY);
-      return;
-    }
-    if (tryFillStarPolyFastBatch(g, cx, cy, verts, count)) {
-      return;
-    }
-    for (let i = 1; i < count; i += 1) {
-      const nx = verts[i * 2]!;
-      const ny = verts[i * 2 + 1]!;
-      g.fillTriangle(cx, cy, px, py, nx, ny);
-      px = nx;
-      py = ny;
-    }
-    g.fillTriangle(cx, cy, px, py, firstX, firstY);
-    return;
-  }
-  if (!hasCanvas2DPathMethods(g)) {
-    return;
-  }
-  if (clipBounds !== undefined) {
-    const minX = clipBounds.minX;
-    const maxX = clipBounds.maxX;
-    const minY = clipBounds.minY;
-    const maxY = clipBounds.maxY;
-    let pMinX = cx;
-    let pMaxX = cx;
-    let pMinY = cy;
-    let pMaxY = cy;
-    for (let i = 0; i < count; i += 1) {
-      const vx = verts[i * 2]!;
-      const vy = verts[i * 2 + 1]!;
-      if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
-        return;
-      }
-      if (vx < pMinX) pMinX = vx;
-      else if (vx > pMaxX) pMaxX = vx;
-      if (vy < pMinY) pMinY = vy;
-      else if (vy > pMaxY) pMaxY = vy;
-    }
-    if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
-      return;
-    }
-    if (pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY) {
-      let px = verts[0]!;
-      let py = verts[1]!;
-      const firstX = px;
-      const firstY = py;
-      for (let i = 1; i < count; i += 1) {
-        const nx = verts[i * 2]!;
-        const ny = verts[i * 2 + 1]!;
-        fillClippedTriangleCanvas2D(g, cx, cy, px, py, nx, ny, minX, maxX, minY, maxY);
-        px = nx;
-        py = ny;
-      }
-      fillClippedTriangleCanvas2D(g, cx, cy, px, py, firstX, firstY, minX, maxX, minY, maxY);
-      return;
-    }
-  } else {
-    for (let i = 0; i < count; i += 1) {
-      if (!isSafeAshlingCoord(verts[i * 2]!) || !isSafeAshlingCoord(verts[i * 2 + 1]!)) {
-        return;
-      }
-    }
-  }
-  g.beginPath();
-  g.moveTo(verts[0]!, verts[1]!);
-  for (let i = 1; i < count; i += 1) {
-    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
-  }
-  g.closePath?.();
-  g.fillPath?.();
+  fillStyledStarPolyFast(g, cx, cy, verts, count, 0, 1, clipBounds, true);
 }
 
 /**
@@ -2613,79 +2131,59 @@ function drawBarricadeStripFast(
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
     return false;
   }
-  if (isFastTriangleGraphics(g)) {
-    let useClip = false;
-    let minX = 0;
-    let maxX = 0;
-    let minY = 0;
-    let maxY = 0;
-    if (clipBounds !== undefined) {
-      minX = clipBounds.minX;
-      maxX = clipBounds.maxX;
-      minY = clipBounds.minY;
-      maxY = clipBounds.maxY;
-      if (posTable === BARRICADE_PROW_POS_7) {
-        const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
-        const reachX = r * 1.4 + maxOff * 1.5;
-        const minLocalY = r * 0.55 - maxOff * 1.5;
-        const maxLocalY = r * 1.15 + maxOff * 1.5;
-        if (
-          cx + reachX <= minX ||
-          cx - reachX >= maxX ||
-          cy + maxLocalY <= minY ||
-          cy + minLocalY >= maxY
-        ) {
-          return false;
-        }
-        useClip =
-          cx - reachX < minX ||
-          cx + reachX > maxX ||
-          cy + minLocalY < minY ||
-          cy + maxLocalY > maxY;
-      } else if (posTable === CINDER_BROOD_PROW_POS_5) {
-        // Tight AABB bounds verified over all 5 vertices & normals of CINDER_BROOD_PROW_POS_5:
-        // |x| <= 1.08r, y in [0.44r, 1.04r], |nx| <= 0.753, ny in [0.658, 1.017].
-        const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
-        const reachX = r * 1.12 + maxOff * 1.5;
-        const minLocalY = r * 0.42 - maxOff * 1.5;
-        const maxLocalY = r * 1.08 + maxOff * 1.5;
-        if (
-          cx + reachX <= minX ||
-          cx - reachX >= maxX ||
-          cy + maxLocalY <= minY ||
-          cy + minLocalY >= maxY
-        ) {
-          return false;
-        }
-        useClip =
-          cx - reachX < minX ||
-          cx + reachX > maxX ||
-          cy + minLocalY < minY ||
-          cy + maxLocalY > maxY;
-      } else if (posTable === KILN_RAM_PROW_POS_4) {
-        // Tight AABB bounds verified over all 4 vertices & normals of KILN_RAM_PROW_POS_4:
-        // |x| <= 1.08r, y in [0.62r, 1.06r], |nx| <= 0.809, ny in [0.588, 1.000].
-        const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
-        const reachX = r * 1.12 + maxOff * 1.5;
-        const minLocalY = r * 0.58 - maxOff * 1.5;
-        const maxLocalY = r * 1.1 + maxOff * 1.5;
-        if (
-          cx + reachX <= minX ||
-          cx - reachX >= maxX ||
-          cy + maxLocalY <= minY ||
-          cy + minLocalY >= maxY
-        ) {
-          return false;
-        }
-        useClip =
-          cx - reachX < minX ||
-          cx + reachX > maxX ||
-          cy + minLocalY < minY ||
-          cy + maxLocalY > maxY;
-      } else {
-        useClip = true;
-      }
+  let useClip = false;
+  let minX = 0;
+  let maxX = 0;
+  let minY = 0;
+  let maxY = 0;
+  if (clipBounds !== undefined) {
+    minX = clipBounds.minX;
+    maxX = clipBounds.maxX;
+    minY = clipBounds.minY;
+    maxY = clipBounds.maxY;
+    let rxScale = 0;
+    let minYScale = 0;
+    let maxYScale = 0;
+    if (posTable === BARRICADE_PROW_POS_7) {
+      rxScale = 1.4;
+      minYScale = 0.55;
+      maxYScale = 1.15;
+    } else if (posTable === CINDER_BROOD_PROW_POS_5) {
+      // Tight AABB bounds verified over all 5 vertices & normals of CINDER_BROOD_PROW_POS_5:
+      // |x| <= 1.08r, y in [0.44r, 1.04r], |nx| <= 0.753, ny in [0.658, 1.017].
+      rxScale = 1.12;
+      minYScale = 0.42;
+      maxYScale = 1.08;
+    } else if (posTable === KILN_RAM_PROW_POS_4) {
+      // Tight AABB bounds verified over all 4 vertices & normals of KILN_RAM_PROW_POS_4:
+      // |x| <= 1.08r, y in [0.62r, 1.06r], |nx| <= 0.809, ny in [0.588, 1.000].
+      rxScale = 1.12;
+      minYScale = 0.58;
+      maxYScale = 1.1;
     }
+    if (rxScale > 0) {
+      const offPad = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx)) * 1.5;
+      const reachX = r * rxScale + offPad;
+      const minLocalY = r * minYScale - offPad;
+      const maxLocalY = r * maxYScale + offPad;
+      if (
+        cx + reachX <= minX ||
+        cx - reachX >= maxX ||
+        cy + maxLocalY <= minY ||
+        cy + minLocalY >= maxY
+      ) {
+        return false;
+      }
+      useClip =
+        cx - reachX < minX ||
+        cx + reachX > maxX ||
+        cy + minLocalY < minY ||
+        cy + maxLocalY > maxY;
+    } else {
+      useClip = true;
+    }
+  }
+  if (isFastTriangleGraphics(g)) {
     const x0 = cx + posTable[0]! * r;
     const y0 = cy + posTable[1]! * r;
     const nx0 = normTable[0]!;
@@ -2767,8 +2265,7 @@ function drawBarricadeStripFast(
       const inY = py + ny * innerOffsetPx;
       const outX = px + nx * outerOffsetPx;
       const outY = py + ny * outerOffsetPx;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      emitFastQuadWebGL(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, inX, inY);
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
@@ -2777,50 +2274,6 @@ function drawBarricadeStripFast(
     return true;
   }
   if (clipBounds !== undefined) {
-    const minX = clipBounds.minX;
-    const maxX = clipBounds.maxX;
-    const minY = clipBounds.minY;
-    const maxY = clipBounds.maxY;
-    if (posTable === BARRICADE_PROW_POS_7) {
-      const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
-      const reachX = r * 1.4 + maxOff * 1.5;
-      const minLocalY = r * 0.55 - maxOff * 1.5;
-      const maxLocalY = r * 1.15 + maxOff * 1.5;
-      if (
-        cx + reachX <= minX ||
-        cx - reachX >= maxX ||
-        cy + maxLocalY <= minY ||
-        cy + minLocalY >= maxY
-      ) {
-        return false;
-      }
-    } else if (posTable === CINDER_BROOD_PROW_POS_5) {
-      const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
-      const reachX = r * 1.12 + maxOff * 1.5;
-      const minLocalY = r * 0.42 - maxOff * 1.5;
-      const maxLocalY = r * 1.08 + maxOff * 1.5;
-      if (
-        cx + reachX <= minX ||
-        cx - reachX >= maxX ||
-        cy + maxLocalY <= minY ||
-        cy + minLocalY >= maxY
-      ) {
-        return false;
-      }
-    } else if (posTable === KILN_RAM_PROW_POS_4) {
-      const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
-      const reachX = r * 1.12 + maxOff * 1.5;
-      const minLocalY = r * 0.58 - maxOff * 1.5;
-      const maxLocalY = r * 1.1 + maxOff * 1.5;
-      if (
-        cx + reachX <= minX ||
-        cx - reachX >= maxX ||
-        cy + maxLocalY <= minY ||
-        cy + minLocalY >= maxY
-      ) {
-        return false;
-      }
-    }
     const x0 = cx + posTable[0]! * r;
     const y0 = cy + posTable[1]! * r;
     const nx0 = normTable[0]!;
@@ -2897,139 +2350,10 @@ export function drawRingFast(
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
 ): boolean {
-  const count = table.length >> 1;
-  if (
-    !g ||
-    typeof g !== 'object' ||
-    typeof g.fillStyle !== 'function' ||
-    count < 3 ||
-    !Number.isFinite(r) ||
-    r <= 0 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
-    !Number.isFinite(alpha) ||
-    alpha <= 0
-  ) {
-    return false;
-  }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return false;
-  }
-  const fastTri = isFastTriangleGraphics(g);
-  if (!fastTri && !hasCanvas2DPathMethods(g)) {
-    return false;
-  }
-
-  const halfW = width * 0.5;
-  const innerR = Math.max(0.5, r - halfW);
-  const outerR = r + halfW;
-  let useClip = clipBounds !== undefined;
-  if (clipBounds !== undefined) {
-    const minX = clipBounds.minX;
-    const maxX = clipBounds.maxX;
-    const minY = clipBounds.minY;
-    const maxY = clipBounds.maxY;
-    if (isCircleOutsideClipBounds(cx, cy, outerR, minX, maxX, minY, maxY)) {
-      return false;
-    }
-    if (fastTri) {
-      useClip =
-        cx - outerR < minX || cx + outerR > maxX || cy - outerR < minY || cy + outerR > maxY;
-    }
-  }
-
-  let prevInX = cx + table[0]! * innerR;
-  let prevInY = cy + table[1]! * innerR;
-  let prevOutX = cx + table[0]! * outerR;
-  let prevOutY = cy + table[1]! * outerR;
-  const firstInX = prevInX;
-  const firstInY = prevInY;
-  const firstOutX = prevOutX;
-  const firstOutY = prevOutY;
-
-  if (!fastTri || useClip) {
-    const activeClip = useClip ? clipBounds : undefined;
-    let styled = skipFillStyle;
-    let drewAny = false;
-    for (let i = 1; i < count; i += 1) {
-      const ux = table[i * 2]!;
-      const uy = table[i * 2 + 1]!;
-      const inX = cx + ux * innerR;
-      const inY = cy + uy * innerR;
-      const outX = cx + ux * outerR;
-      const outY = cy + uy * outerR;
-      if (
-        clipQuadAndFillStyled(
-          g,
-          prevInX,
-          prevInY,
-          prevOutX,
-          prevOutY,
-          outX,
-          outY,
-          inX,
-          inY,
-          activeClip,
-          color,
-          alpha,
-          styled,
-        )
-      ) {
-        styled = true;
-        drewAny = true;
-      }
-      prevInX = inX;
-      prevInY = inY;
-      prevOutX = outX;
-      prevOutY = outY;
-    }
-    if (
-      clipQuadAndFillStyled(
-        g,
-        prevInX,
-        prevInY,
-        prevOutX,
-        prevOutY,
-        firstOutX,
-        firstOutY,
-        firstInX,
-        firstInY,
-        activeClip,
-        color,
-        alpha,
-        styled,
-      )
-    ) {
-      drewAny = true;
-    }
-    return drewAny;
-  }
-
-  if (!skipFillStyle) {
-    g.fillStyle(color, alpha);
-  }
-  for (let i = 1; i < count; i += 1) {
-    const ux = table[i * 2]!;
-    const uy = table[i * 2 + 1]!;
-    const inX = cx + ux * innerR;
-    const inY = cy + uy * innerR;
-    const outX = cx + ux * outerR;
-    const outY = cy + uy * outerR;
-    g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-    g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
-    prevInX = inX;
-    prevInY = inY;
-    prevOutX = outX;
-    prevOutY = outY;
-  }
-  g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
-  g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
-  return true;
+  return drawArcStripFast(g, cx, cy, r, table, width, color, alpha, true, clipBounds, skipFillStyle);
 }
 
-function drawOpenArcFast(
+function drawArcStripFast(
   g: AshlingVisualGraphicsLike,
   cx: number,
   cy: number,
@@ -3038,12 +2362,16 @@ function drawOpenArcFast(
   width: number,
   color: number,
   alpha: number,
+  closed: boolean,
   clipBounds?: TurretClipBounds,
   skipFillStyle = false,
 ): boolean {
   const count = table.length >> 1;
   if (
-    count < 2 ||
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    count < (closed ? 3 : 2) ||
     !Number.isFinite(r) ||
     r <= 0 ||
     !Number.isFinite(cx) ||
@@ -3058,41 +2386,41 @@ function drawOpenArcFast(
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
     return false;
   }
+  if (!isFastTriangleGraphics(g) && !hasCanvas2DPathMethods(g)) {
+    return false;
+  }
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
-  if (isFastTriangleGraphics(g)) {
-    let useClip = false;
-    let minX = 0;
-    let maxX = 0;
-    let minY = 0;
-    let maxY = 0;
-    if (clipBounds !== undefined) {
-      minX = clipBounds.minX;
-      maxX = clipBounds.maxX;
-      minY = clipBounds.minY;
-      maxY = clipBounds.maxY;
-      if (
-        cx + outerR <= minX ||
-        cx - outerR >= maxX ||
-        cy + outerR <= minY ||
-        cy - outerR >= maxY
-      ) {
-        return false;
-      }
-      useClip =
-        cx - outerR < minX || cx + outerR > maxX || cy - outerR < minY || cy + outerR > maxY;
+  let useClip = false;
+  let minX = 0;
+  let maxX = 0;
+  let minY = 0;
+  let maxY = 0;
+  if (clipBounds !== undefined) {
+    minX = clipBounds.minX;
+    maxX = clipBounds.maxX;
+    minY = clipBounds.minY;
+    maxY = clipBounds.maxY;
+    if (cx + outerR <= minX || cx - outerR >= maxX || cy + outerR <= minY || cy - outerR >= maxY) {
+      return false;
     }
-    let prevInX = cx + table[0]! * innerR;
-    let prevInY = cy + table[1]! * innerR;
-    let prevOutX = cx + table[0]! * outerR;
-    let prevOutY = cy + table[1]! * outerR;
+    useClip =
+      cx - outerR < minX || cx + outerR > maxX || cy - outerR < minY || cy + outerR > maxY;
+  }
+  let prevInX = cx + table[0]! * innerR;
+  let prevInY = cy + table[1]! * innerR;
+  let prevOutX = cx + table[0]! * outerR;
+  let prevOutY = cy + table[1]! * outerR;
+  const segEnd = closed ? count : count - 1;
+  if (isFastTriangleGraphics(g)) {
     if (useClip) {
       let styled = skipFillStyle;
       let drewAny = false;
-      for (let i = 1; i < count; i += 1) {
-        const ux = table[i * 2]!;
-        const uy = table[i * 2 + 1]!;
+      for (let i = 1; i <= segEnd; i += 1) {
+        const idx = i === count ? 0 : i * 2;
+        const ux = table[idx]!;
+        const uy = table[idx + 1]!;
         const inX = cx + ux * innerR;
         const inY = cy + uy * innerR;
         const outX = cx + ux * outerR;
@@ -3149,15 +2477,15 @@ function drawOpenArcFast(
     if (!skipFillStyle) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count; i += 1) {
-      const ux = table[i * 2]!;
-      const uy = table[i * 2 + 1]!;
+    for (let i = 1; i <= segEnd; i += 1) {
+      const idx = i === count ? 0 : i * 2;
+      const ux = table[idx]!;
+      const uy = table[idx + 1]!;
       const inX = cx + ux * innerR;
       const inY = cy + uy * innerR;
       const outX = cx + ux * outerR;
       const outY = cy + uy * outerR;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      emitFastQuadWebGL(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, inX, inY);
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
@@ -3166,22 +2494,12 @@ function drawOpenArcFast(
     return true;
   }
   if (clipBounds !== undefined) {
-    const minX = clipBounds.minX;
-    const maxX = clipBounds.maxX;
-    const minY = clipBounds.minY;
-    const maxY = clipBounds.maxY;
-    if (cx + outerR <= minX || cx - outerR >= maxX || cy + outerR <= minY || cy - outerR >= maxY) {
-      return false;
-    }
-    let prevInX = cx + table[0]! * innerR;
-    let prevInY = cy + table[1]! * innerR;
-    let prevOutX = cx + table[0]! * outerR;
-    let prevOutY = cy + table[1]! * outerR;
     let styled = skipFillStyle;
     let drewAny = false;
-    for (let i = 1; i < count; i += 1) {
-      const ux = table[i * 2]!;
-      const uy = table[i * 2 + 1]!;
+    for (let i = 1; i <= segEnd; i += 1) {
+      const idx = i === count ? 0 : i * 2;
+      const ux = table[idx]!;
+      const uy = table[idx + 1]!;
       const inX = cx + ux * innerR;
       const inY = cy + uy * innerR;
       const outX = cx + ux * outerR;
@@ -3216,16 +2534,13 @@ function drawOpenArcFast(
     }
     return drewAny;
   }
-  let prevInX = cx + table[0]! * innerR;
-  let prevInY = cy + table[1]! * innerR;
-  let prevOutX = cx + table[0]! * outerR;
-  let prevOutY = cy + table[1]! * outerR;
   if (!skipFillStyle) {
     g.fillStyle(color, alpha);
   }
-  for (let i = 1; i < count; i += 1) {
-    const ux = table[i * 2]!;
-    const uy = table[i * 2 + 1]!;
+  for (let i = 1; i <= segEnd; i += 1) {
+    const idx = i === count ? 0 : i * 2;
+    const ux = table[idx]!;
+    const uy = table[idx + 1]!;
     const inX = cx + ux * innerR;
     const inY = cy + uy * innerR;
     const outX = cx + ux * outerR;
@@ -3703,56 +3018,6 @@ export function isSlagAegisShieldCracking(
   );
 }
 
-function fillStyledThickLineQuadFast(
-  g: AshlingVisualGraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  width: number,
-  color: number,
-  alpha: number,
-  clipBounds: TurretClipBounds | undefined,
-  alreadyStyled: boolean,
-): boolean {
-  if (
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
-    !Number.isFinite(alpha) ||
-    alpha <= 0
-  ) {
-    return false;
-  }
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-9)) {
-    return false;
-  }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
-  const nx = -dy * invLen;
-  const ny = dx * invLen;
-  return fillStyledQuadFast(
-    g,
-    x0 + nx,
-    y0 + ny,
-    x1 + nx,
-    y1 + ny,
-    x1 - nx,
-    y1 - ny,
-    x0 - nx,
-    y0 - ny,
-    color,
-    alpha,
-    clipBounds,
-    alreadyStyled,
-  );
-}
-
 /**
  * Draws full-detail Slag-Aegis armor overlay:
  * - Shielded (shield > 0): twin forged iron flank bastion clamps + twin vertical gold bastion stripes +
@@ -3967,48 +3232,36 @@ export function drawSlagAegisDetailOverlay(
     const flankBoltOffX = r * 0.68;
     let boltsStyled = false;
     boltsStyled =
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx,
-        boltY - 3.4,
-        cx + 3.4,
         boltY,
-        cx,
-        boltY + 3.4,
-        cx - 3.4,
-        boltY,
+        3.4,
+        3.4,
         shieldStudColor,
         shieldStudAlpha,
         clipBounds,
         boltsStyled,
       ) || boltsStyled;
     boltsStyled =
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx - flankBoltOffX,
-        boltY - 2.5,
-        cx - flankBoltOffX + 2.5,
         boltY,
-        cx - flankBoltOffX,
-        boltY + 2.5,
-        cx - flankBoltOffX - 2.5,
-        boltY,
+        2.5,
+        2.5,
         shieldStudColor,
         shieldStudAlpha,
         clipBounds,
         boltsStyled,
       ) || boltsStyled;
     boltsStyled =
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx + flankBoltOffX,
-        boltY - 2.5,
-        cx + flankBoltOffX + 2.5,
         boltY,
-        cx + flankBoltOffX,
-        boltY + 2.5,
-        cx + flankBoltOffX - 2.5,
-        boltY,
+        2.5,
+        2.5,
         shieldStudColor,
         shieldStudAlpha,
         clipBounds,
@@ -4048,7 +3301,7 @@ export function drawSlagAegisDetailOverlay(
         crackColor === shieldStudColor &&
         Math.abs(crackAlpha - shieldStudAlpha) < 1e-9;
       crackStyled =
-        fillStyledThickLineQuadFast(
+        fillStyledThickSegmentFast(
           g,
           cx - crackOuterX,
           crackTopY,
@@ -4060,7 +3313,7 @@ export function drawSlagAegisDetailOverlay(
           clipBounds,
           crackStyled,
         ) || crackStyled;
-      fillStyledThickLineQuadFast(
+      fillStyledThickSegmentFast(
         g,
         cx + crackOuterX,
         crackTopY,
@@ -6338,16 +5591,12 @@ export function drawAshWarderBulwarkField(
       const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
       const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
       if (
-        fillStyledQuadFast(
+        fillStyledDiamondFast(
           g,
           vx,
-          vy - dBackRad,
-          vx + dBackRad,
           vy,
-          vx,
-          vy + dBackRad,
-          vx - dBackRad,
-          vy,
+          dBackRad,
+          dBackRad,
           0x0d1015,
           0.78,
           clipBounds,
@@ -6449,16 +5698,12 @@ export function drawAshWarderBulwarkField(
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
     const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
     if (
-        fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         vx,
-        vy - dRad,
-        vx + dRad,
         vy,
-        vx,
-        vy + dRad,
-        vx - dRad,
-        vy,
+        dRad,
+        dRad,
         diamondColor,
         diamondAlpha,
         clipBounds,
@@ -6691,31 +5936,23 @@ export function drawAshWarderDetailOverlay(
     ) || wingFinStyled;
   // Pass-1 dark backing diamonds behind wing-tip emitters (0 extra fillStyle calls; total overlay 32 healthy / 34 critical <= 34 tris)
   wingFinStyled =
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       rightTipX,
-      rightTipY - tipBackR,
-      rightTipX + tipBackR,
       rightTipY,
-      rightTipX,
-      rightTipY + tipBackR,
-      rightTipX - tipBackR,
-      rightTipY,
+      tipBackR,
+      tipBackR,
       0x16222d,
       0.98,
       clipBounds,
       wingFinStyled,
     ) || wingFinStyled;
-  fillStyledQuadFast(
+  fillStyledDiamondFast(
     g,
     leftTipX,
-    leftTipY - tipBackR,
-    leftTipX + tipBackR,
     leftTipY,
-    leftTipX,
-    leftTipY + tipBackR,
-    leftTipX - tipBackR,
-    leftTipY,
+    tipBackR,
+    tipBackR,
     0x16222d,
     0.98,
     clipBounds,
@@ -6783,32 +6020,24 @@ export function drawAshWarderDetailOverlay(
   // Glowing wing-tip emitter diamonds at ±1.24r (4 tris)
   let wingTipStyled = false;
   wingTipStyled =
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       rightTipX,
-      rightTipY - tipR,
-      rightTipX + tipR,
       rightTipY,
-      rightTipX,
-      rightTipY + tipR,
-      rightTipX - tipR,
-      rightTipY,
+      tipR,
+      tipR,
       crystalColor,
       wingTealAlpha,
       clipBounds,
       wingTipStyled,
     ) || wingTipStyled;
   wingTipStyled =
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       leftTipX,
-      leftTipY - tipR,
-      leftTipX + tipR,
       leftTipY,
-      leftTipX,
-      leftTipY + tipR,
-      leftTipX - tipR,
-      leftTipY,
+      tipR,
+      tipR,
       crystalColor,
       wingTealAlpha,
       clipBounds,
@@ -6841,16 +6070,12 @@ export function drawAshWarderDetailOverlay(
     );
     // Pass-1 dark backing diamond (2 tris)
     crystalDrewAny =
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx,
-        emitCy - backR,
-        cx + backR,
         emitCy,
-        cx,
-        emitCy + backR,
-        cx - backR,
-        emitCy,
+        backR,
+        backR,
         ASH_WARDER_CRIT_BACK_HEX,
         1,
         clipBounds,
@@ -6858,16 +6083,12 @@ export function drawAshWarderDetailOverlay(
       ) || crystalDrewAny;
     // Pass-2 outer glowing fractured cyan-teal crystal (2 tris)
     crystalDrewAny =
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx,
-        emitCy - critEmitR,
-        cx + critEmitR,
         emitCy,
-        cx,
-        emitCy + critEmitR,
-        cx - critEmitR,
-        emitCy,
+        critEmitR,
+        critEmitR,
         critOuterColor,
         critOuterAlpha,
         clipBounds,
@@ -6876,16 +6097,12 @@ export function drawAshWarderDetailOverlay(
     // Pass-3 inner dark-obsidian stress-fracture void diamond (◆ -> ◇; 2 tris)
     if (crackR > 0) {
       crystalDrewAny =
-        fillStyledQuadFast(
+        fillStyledDiamondFast(
           g,
           cx,
-          emitCy - crackR,
-          cx + crackR,
           emitCy,
-          cx,
-          emitCy + crackR,
-          cx - crackR,
-          emitCy,
+          crackR,
+          crackR,
           ASH_WARDER_CRIT_VOID_HEX,
           0.96,
           clipBounds,
@@ -6897,32 +6114,15 @@ export function drawAshWarderDetailOverlay(
     const emitR = Math.min(r * 0.36, Math.max(3.6, r * 0.25)) * pulseScale;
     const backR = Math.min(emitR + 2.2, r * 0.56);
     crystalDrewAny =
-      fillStyledQuadFast(
-        g,
-        cx,
-        emitCy - backR,
-        cx + backR,
-        emitCy,
-        cx,
-        emitCy + backR,
-        cx - backR,
-        emitCy,
-        0x243442,
-        1,
-        clipBounds,
-        false,
-      ) || crystalDrewAny;
+      fillStyledDiamondFast(g, cx, emitCy, backR, backR, 0x243442, 1, clipBounds, false) ||
+      crystalDrewAny;
     crystalDrewAny =
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx,
-        emitCy - emitR,
-        cx + emitR,
         emitCy,
-        cx,
-        emitCy + emitR,
-        cx - emitR,
-        emitCy,
+        emitR,
+        emitR,
         crystalColor,
         crystalAlpha,
         clipBounds,
@@ -7458,11 +6658,19 @@ export class AshlingAuraCollapsePool {
  * Computes the maximum outer radial extent (from unit center `(cx, cy)`) of `#10 flare-skitter`'s
  * near-detonation pounce warning arc (including max 1.8 Hz pulse +0.45 px and dark backing half-width +1.9 px).
  */
-export function computeFlareSkitterPounceArcOuterRadius(r: number, hasShield: boolean): number {
+export function computeFlareSkitterPounceArcOuterRadius(
+  r: number,
+  hasShield: boolean,
+  hasHeavyFrontShield = false,
+): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   return pounceArcBaseR + 0.45 + 1.9;
 }
 
@@ -7490,6 +6698,7 @@ export function drawFlareSkitterDetailOverlay(
   nearDetonation = false,
   hasShield = false,
   reducedMotion = false,
+  hasHeavyFrontShield = false,
 ): void {
   if (
     !g ||
@@ -7503,7 +6712,11 @@ export function drawFlareSkitterDetailOverlay(
   ) {
     return;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   if (clipBounds !== undefined) {
     if (hasInvalidClipBounds(clipBounds)) {
       return;
@@ -7890,16 +7103,12 @@ export function drawFlareSkitterDetailOverlay(
 
   const innerR = sacR * 0.5;
   if (
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       cx,
-      sacCy - innerR,
-      cx + innerR,
       sacCy,
-      cx,
-      sacCy + innerR,
-      cx - innerR,
-      sacCy,
+      innerR,
+      innerR,
       vTone.coreColor,
       coreAlpha,
       clipBounds,
@@ -7918,7 +7127,7 @@ export function drawFlareSkitterDetailOverlay(
   if (nearDetonation) {
     const pounceArcR = pounceArcBaseR + 0.45 * pouncePulse01 * effFlash;
     if (
-      drawOpenArcFast(
+      drawArcStripFast(
         g,
         cx,
         cy,
@@ -7927,6 +7136,7 @@ export function drawFlareSkitterDetailOverlay(
         3.8,
         FLARE_SKITTER_POUNCE_BACKING_HEX,
         FLARE_SKITTER_POUNCE_BACKING_ALPHA,
+        false,
         clipBounds,
         activeColor === FLARE_SKITTER_POUNCE_BACKING_HEX &&
           activeAlpha === FLARE_SKITTER_POUNCE_BACKING_ALPHA,
@@ -7936,7 +7146,7 @@ export function drawFlareSkitterDetailOverlay(
       activeAlpha = FLARE_SKITTER_POUNCE_BACKING_ALPHA;
     }
     if (
-      drawOpenArcFast(
+      drawArcStripFast(
         g,
         cx,
         cy,
@@ -7945,6 +7155,7 @@ export function drawFlareSkitterDetailOverlay(
         1.6,
         amberAccentColor,
         pounceRingAlpha,
+        false,
         clipBounds,
         activeColor === amberAccentColor && activeAlpha === pounceRingAlpha,
       )
@@ -7968,15 +7179,18 @@ export interface FlareSkitterApproachSnapshot {
 
 /**
  * Pure read-only SSOT progress ratio for `#10 flare-skitter` (and `E3 flare-skitter-surge`)
- * mid-highway thermal fuse approach cue (`Commit 35BS`):
+ * mid-highway thermal fuse approach cue (`Commit 35BS` / `35CB`):
  * - Active strictly inside `y ∈ [360, 600)` (`[FLARE_SKITTER_APPROACH_MIN_Y, FLARE_SKITTER_POUNCE_MIN_Y)`),
  *   handing off cleanly to `Commit 35U` pounce visuals at `y >= 600` with zero overlap/duplication.
  * - Fails closed on non-`flare-skitter`, Boss/Warden, non-finite/`hp <= 0`, non-finite/`y < 360 || y >= 600`,
- *   non-finite/`vy <= 0` (when provided), or non-finite/`stunTicksLeft > 0` (when provided).
+ *   non-finite/`vy <= 0` (when provided), non-finite/`stunTicksLeft > 0` (when provided), or
+ *   non-finite/`y - prevY <= 1e-6` when previous fixed-tick `prevY` is supplied (closes `2b2af8c5 #3`
+ *   knockback/stall false-positive thermal fuse lighting while staying backwards-compatible when omitted).
  * - Returns a smooth monotonic ratio in `[0.15, 1]` (non-zero visible onset at `y === 360`, ramping linearly toward `1` at `y -> 600`).
  */
 export function computeFlareSkitterApproachRatio(
   asher: FlareSkitterApproachSnapshot,
+  prevY?: number,
 ): number {
   if (
     asher.kind !== 'flare-skitter' ||
@@ -8005,6 +7219,12 @@ export function computeFlareSkitterApproachRatio(
   if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
     return 0;
   }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY))
+  ) {
+    return 0;
+  }
   const span = FLARE_SKITTER_APPROACH_MAX_Y - FLARE_SKITTER_APPROACH_MIN_Y;
   const linearT = clamp01((y - FLARE_SKITTER_APPROACH_MIN_Y) / span);
   return clamp01(
@@ -8015,14 +7235,16 @@ export function computeFlareSkitterApproachRatio(
 /**
  * Pure read-only zero-GC SSOT helper returning the conservative outer bottom vertical offset
  * (`bkTipY - cy`, evaluated at peak `pulseScale = 1.12` so `#36` ember orbits never jitter with pulse)
- * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2`).
- * Used by `computeAsherShieldOuterOffsetPx` so bottom `#36` ember diamonds keep `>= 1.5px` exact 2D SAT
- * clearance across `r = 9..16` and `emberCharges = 1..4`.
+ * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2` / `35CB`).
+ * Accounts for shielded front arc outer backing (`r * 1.08 + 7.3` when `hasShield = true`) so bottom `#36`
+ * ember diamonds keep `>= 1.5px` exact 2D SAT clearance across `r = 9..16` and `emberCharges = 1..4`.
  * Fails closed to `0` on non-finite / `r <= 0` or explicitly provided non-finite / `approachRatio <= 0`.
  */
 export function computeFlareSkitterApproachFuseOuterBottomOffset(
   r: number,
   approachRatio?: number,
+  hasShield = false,
+  hasHeavyFrontShield = false,
 ): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
@@ -8046,7 +7268,11 @@ export function computeFlareSkitterApproachFuseOuterBottomOffset(
   const pad = FLARE_SKITTER_APPROACH_BACKING_PAD_PX;
   const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
   const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
-  const prowObstacleMaxY = Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const prowObstacleMaxY = Math.max(
+    r * 1.18,
+    (r + 3.4) * 1.14,
+    hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+  );
   const bkTrailOffsetY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
   const fgTipOffsetY = bkTrailOffsetY + trailDropFromBk + fgLenY;
   return fgTipOffsetY + (pad * lenOuter) / fgHalfW;
@@ -8078,6 +7304,8 @@ export function drawFlareSkitterApproachFuseOverlay(
   timeMs: number,
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
+  hasShield = false,
+  hasHeavyFrontShield = false,
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -8114,7 +7342,13 @@ export function drawFlareSkitterApproachFuseOverlay(
   const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
   const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
 
-  const prowObstacleMaxY = cy + Math.max(r * 1.18, (r + 3.4) * 1.14);
+  const prowObstacleMaxY =
+    cy +
+    Math.max(
+      r * 1.18,
+      (r + 3.4) * 1.14,
+      hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+    );
   const bkTrailY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
   const fgTrailY = bkTrailY + trailDropFromBk;
   const fgNotchY = fgTrailY + fgNotchDrop;
@@ -8633,16 +7867,12 @@ export function drawCinderBroodDetailOverlay(
   let podOuterStyled =
     lastFillKnown && lastFillColor === podOuterColor && lastFillAlpha === podOuterAlpha;
   if (
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       leftPodX,
-      leftPodY - podR,
-      leftPodX + podR,
       leftPodY,
-      leftPodX,
-      leftPodY + podR,
-      leftPodX - podR,
-      leftPodY,
+      podR,
+      podR,
       podOuterColor,
       podOuterAlpha,
       clipBounds,
@@ -8655,16 +7885,12 @@ export function drawCinderBroodDetailOverlay(
     lastFillKnown = true;
   }
   if (
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       rightPodX,
-      rightPodY - podR,
-      rightPodX + podR,
       rightPodY,
-      rightPodX,
-      rightPodY + podR,
-      rightPodX - podR,
-      rightPodY,
+      podR,
+      podR,
       podOuterColor,
       podOuterAlpha,
       clipBounds,
@@ -8678,16 +7904,12 @@ export function drawCinderBroodDetailOverlay(
   }
   if (resolvedPodCount === 3) {
     if (
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx,
-        centerPodY - podR,
-        cx + podR,
         centerPodY,
-        cx,
-        centerPodY + podR,
-        cx - podR,
-        centerPodY,
+        podR,
+        podR,
         podOuterColor,
         podOuterAlpha,
         clipBounds,
@@ -8705,16 +7927,12 @@ export function drawCinderBroodDetailOverlay(
   let podCoreStyled =
     lastFillKnown && lastFillColor === podCoreColor && lastFillAlpha === podCoreAlpha;
   if (
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       leftPodX,
-      leftPodY - coreR,
-      leftPodX + coreR,
       leftPodY,
-      leftPodX,
-      leftPodY + coreR,
-      leftPodX - coreR,
-      leftPodY,
+      coreR,
+      coreR,
       podCoreColor,
       podCoreAlpha,
       clipBounds,
@@ -8727,16 +7945,12 @@ export function drawCinderBroodDetailOverlay(
     lastFillKnown = true;
   }
   if (
-    fillStyledQuadFast(
+    fillStyledDiamondFast(
       g,
       rightPodX,
-      rightPodY - coreR,
-      rightPodX + coreR,
       rightPodY,
-      rightPodX,
-      rightPodY + coreR,
-      rightPodX - coreR,
-      rightPodY,
+      coreR,
+      coreR,
       podCoreColor,
       podCoreAlpha,
       clipBounds,
@@ -8750,16 +7964,12 @@ export function drawCinderBroodDetailOverlay(
   }
   if (resolvedPodCount === 3) {
     if (
-      fillStyledQuadFast(
+      fillStyledDiamondFast(
         g,
         cx,
-        centerPodY - coreR,
-        cx + coreR,
         centerPodY,
-        cx,
-        centerPodY + coreR,
-        cx - coreR,
-        centerPodY,
+        coreR,
+        coreR,
         podCoreColor,
         podCoreAlpha,
         clipBounds,
@@ -8905,6 +8115,255 @@ export function drawCinderBroodDetailOverlay(
     clipBounds,
     eyeStyled,
   );
+}
+
+export interface CinderBroodPreSplitSnapshot {
+  readonly kind?: string;
+  readonly eliteAffix?: AshlingEliteAffixId | string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly isBoss?: boolean;
+  readonly isWarden?: boolean;
+  readonly archetype?: string;
+}
+
+/**
+ * Pure read-only SSOT predicate for base `#11 cinder-brood` pre-split sac rupture cue (`Commit 35BY`):
+ * - Active strictly on alive non-Boss / non-Warden `#11 cinder-brood` units WITHOUT `eliteAffix === 'fission'`
+ *   once HP drops to `0 < hp / maxHp <= 0.35` (`CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9`).
+ * - Strictly mutually exclusive with `E1 fission`'s purple/cream wing-fissure telegraph (`Commit 35BJ`)
+ *   so players never confuse regular 2-dart brood splits with E1 fission splits.
+ * - Fails closed on any non-finite, missing, zero/negative `hp` or `maxHp`, other species, `fission` affix,
+ *   or Boss/Warden snapshot.
+ */
+export function isCinderBroodPreSplitActive(
+  asher: CinderBroodPreSplitSnapshot,
+): boolean {
+  if (
+    asher.kind !== 'cinder-brood' ||
+    asher.eliteAffix === 'fission' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const hp = asher.hp;
+  const maxHp = asher.maxHp;
+  if (
+    hp === undefined ||
+    maxHp === undefined ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    maxHp <= 0 ||
+    hp <= 0
+  ) {
+    return false;
+  }
+  return hp / maxHp <= CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9;
+}
+
+/**
+ * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY` / `Commit 35CA-R2`) shared across
+ * full-detail and `swarm_lod` for non-fission `#11 cinder-brood` at `hp / maxHp <= 0.35`:
+ * - Twin symmetric compact outward-downward angled shell-hugging rupture cusps anchored tightly outside the
+ *   lower-outer carapace bevel (`bk->hullBack = 2.44..2.89px <= 3.0px` & `outerBkX = 33.33px = 2.08r <= 2.18r`
+ *   at `r=16`), strictly clear of 2-pod/3-pod dorsal brood sacs, `imminentRupture` molten V-fissures,
+ *   front prow shield, and hit-flash contour (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
+ *   obsidian backing tris strictly BEFORE 2 Pass-2 warm molten-amber `#E58A35 -> #FDBA74` foreground tris).
+ * - Exact per-side `triSurvivesClipBounds` foreground bitmask (`fgSideMask`, 0-alloc) eliminates unbacked
+ *   `0x181014` clip-edge slivers across all 5 clip directions + diagonal corners, 0 orphan/duplicate `fillStyle`,
+ *   0 WebGL `strokePath`, WCAG >= 5.82:1 (>= 5.5:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
+ *   strict 8-tier monotonicity, `1.7 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
+ * - Maintains `>= 1.24px` exact 2D SAT clearance across `r = 14..22 × sway = ±0.08r × pulse = 1.08` against
+ *   non-flash hit contour (`>= 2.39px` vs hull backing), `>= 12.5px` vs 2-pod/3-pod dorsal pods,
+ *   `>= 17.3px` vs `imminentRupture` molten V-fissures, `>= 2.05px` vs `#11` prow shield (`>= 1.51px` non-flash prow),
+ *   `>= 1.64px` vs `#36` ember charges (`EMBER_SPREAD_1..4 ±0.90 rad`), `>= 7.43px` vs flipped/overhead bars,
+ *   `>= 2.28px` vs `#28`, `>= 2.89px` vs `#42` diamond (`>= 1.37px` AABB), and `>= 8.0px` vs crowns & elite sigils.
+ */
+export function drawCinderBroodPreSplitOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * CINDER_BROOD_PRESPLIT_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + (CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
+  const s = r * pulseScale;
+
+  // [Commit 35CA-R2] Tight shell-hugging lower-outer angled cusp (bk->hullBack = 2.44..2.89px <= 3.0px &
+  // outerBkX = 33.33px = 2.08r <= 2.18r at r=16): clears non-flash contour (>= 1.24px), prow shield (>= 2.05px),
+  // #36 EMBER_SPREAD_1..4 (>= 1.64px), #42 diamond (>= 2.89px / AABB >= 1.37px), #28 (>= 2.28px),
+  // flipped bars (>= 7.43px), 2/3 dorsal pods (>= 12.5px) & imminentRupture molten V-fissures (>= 17.3px).
+  const anchorOffX = r * 1.32 + 6.0;
+  const anchorY = cy + r * 0.28 + 5.6;
+  const fgTipOffX = anchorOffX + s * 0.2;
+  const fgTopOffX = anchorOffX - s * 0.07;
+  const fgBotOffX = anchorOffX - s * 0.14;
+  const fgTipY = anchorY + s * 0.08;
+  const fgTopY = anchorY - s * 0.13;
+  const fgBotY = anchorY + s * 0.14;
+
+  const fgLeftTipX = cx - fgTipOffX;
+  const fgRightTipX = cx + fgTipOffX;
+  const fgLeftTopX = cx - fgTopOffX;
+  const fgRightTopX = cx + fgTopOffX;
+  const fgLeftBotX = cx - fgBotOffX;
+  const fgRightBotX = cx + fgBotOffX;
+
+  // Per-side exact Pass-2 foreground clip bitmask (0-alloc): emit Pass-1 backing for a side
+  // IFF that side's Pass-2 foreground triangle survives `clipBounds` (0 unbacked 0x181014 slivers).
+  let fgSideMask = 3;
+  if (clipBounds !== undefined) {
+    if (
+      fgRightTipX <= clipBounds.minX ||
+      fgLeftTipX >= clipBounds.maxX ||
+      fgBotY <= clipBounds.minY ||
+      fgTopY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgSideMask = 0;
+    if (
+      triSurvivesClipBounds(
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 1;
+    }
+    if (
+      triSurvivesClipBounds(
+        fgRightTipX,
+        fgTipY,
+        fgRightBotX,
+        fgBotY,
+        fgRightTopX,
+        fgTopY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 2;
+    }
+    if (fgSideMask === 0) {
+      return;
+    }
+  }
+
+  const pad = CINDER_BROOD_PRESPLIT_BACKING_PAD_PX;
+  const m0x = CINDER_BROOD_PRESPLIT_MITER[0]! * pad;
+  const m0y = CINDER_BROOD_PRESPLIT_MITER[1]! * pad;
+  const m1x = CINDER_BROOD_PRESPLIT_MITER[2]! * pad;
+  const m1y = CINDER_BROOD_PRESPLIT_MITER[3]! * pad;
+  const m2x = CINDER_BROOD_PRESPLIT_MITER[4]! * pad;
+  const m2y = CINDER_BROOD_PRESPLIT_MITER[5]! * pad;
+
+  const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          CINDER_BROOD_PRESPLIT_STEADY_HEX,
+          CINDER_BROOD_PRESPLIT_FLASH_HEX,
+          effFlash,
+        )
+      : CINDER_BROOD_PRESPLIT_STEADY_HEX;
+  const fgAlpha = clamp(0.93 + (0.05 + 0.02 * pulse01) * effFlash, 0.93, 1);
+
+  // Pass 1: Deep obsidian analytical miter-backed contour (strictly before Pass 2, lazy batched fillStyle)
+  let pass1Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX - m0x,
+        fgTipY + m0y,
+        fgLeftTopX - m1x,
+        fgTopY + m1y,
+        fgLeftBotX - m2x,
+        fgBotY + m2y,
+        CINDER_BROOD_PRESPLIT_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX + m0x,
+      fgTipY + m0y,
+      fgRightBotX + m2x,
+      fgBotY + m2y,
+      fgRightTopX + m1x,
+      fgTopY + m1y,
+      CINDER_BROOD_PRESPLIT_BACKING_HEX,
+      backAlpha,
+      clipBounds,
+      pass1Styled,
+    );
+  }
+
+  // Pass 2: Warm molten-amber -> incandescent gold twin sac rupture cusps (lazy batched fillStyle)
+  let pass2Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX,
+      fgTipY,
+      fgRightBotX,
+      fgBotY,
+      fgRightTopX,
+      fgTopY,
+      fgColor,
+      fgAlpha,
+      clipBounds,
+      pass2Styled,
+    );
+  }
 }
 
 /**
@@ -10164,6 +9623,18 @@ export const SURGE_ELITE_RUSH_STEADY_HEX = 0xfd8a9c;
 export const SURGE_ELITE_RUSH_FLASH_HEX = 0xfecdd3;
 
 const SURGE_ELITE_RUSH_BACKING_PAD_PX = 1.15;
+const SURGE_ELITE_AFFIX_SPEED_MULT = ASHLING_ELITE_AFFIX_BY_ID.surge.speedMultiplier ?? 1.22;
+const SURGE_ELITE_AFFIX_KB_RESIST_FLOOR = ASHLING_ELITE_AFFIX_BY_ID.surge.kbResistFloor ?? 0.35;
+const SURGE_ELITE_POUNCE_MIN_Y = 600;
+const SURGE_ELITE_POUNCE_KB_RESIST_FLOOR = 0.6;
+const SURGE_ELITE_RUSH_MIN_ADVANCE_DY = 1e-6;
+const SURGE_ELITE_RUSH_SLOW_EPS = 1e-9;
+
+/**
+ * Minimum effective soft-control speed multiplier (`1 / 1.22`) required for a `surge` elite
+ * (`+22%` haste) to keep net speed strictly above `1.0×` baseline non-elite speed (`275c828a #4`).
+ */
+export const SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT = 1 / SURGE_ELITE_AFFIX_SPEED_MULT;
 
 export interface SurgeEliteRedZoneRushSnapshot {
   readonly eliteAffix?: AshlingEliteAffixId | string | null;
@@ -10174,18 +9645,128 @@ export interface SurgeEliteRedZoneRushSnapshot {
   readonly isBoss?: boolean;
   readonly isWarden?: boolean;
   readonly archetype?: string;
+  readonly kbResist?: number;
+  readonly hardness?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly snareTicksLeft?: number;
+  readonly snareSpeedMult?: number;
+  readonly quenchSlowTicksLeft?: number;
+  readonly quenchSlowSpeedMult?: number;
+  readonly slagBleedSlowTicksLeft?: number;
+  readonly slagBleedSlowSpeedMult?: number;
+  readonly barricadeSlowTicksLeft?: number;
+  readonly barricadeSlowSpeedMult?: number;
+  readonly filamentSlowTicksLeft?: number;
+  readonly filamentSlowSpeedMult?: number;
 }
 
 /**
- * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` / `35BR`):
- * returns `true` iff a living non-Boss / non-Warden unit carrying `eliteAffix === 'surge'` has
- * entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`, matching `TOP_ENGAGE_Y`) and is
- * actively marching downward (`vy > 0` when provided, and NOT stunned `stunTicksLeft <= 0`).
- * Fails closed on non-surge / missing affix, `hp <= 0`, non-finite `hp`/`y`/`vy`/`stunTicksLeft`,
- * stunned/stopped/knocked-back motion (`stunTicksLeft > 0` or `vy <= 0`), or Boss/Warden snapshots.
+ * Pure zero-GC read-only mirror of sim `computeEffectiveSnareMult` (`src/sim/engine.ts:7940-8043`)
+ * across all 5 non-Boss soft-control channels (`snare`, `quenchSlow`, `slagBleedSlow`,
+ * `barricadeSlow`, `filamentSlow`). Returns `Number.NaN` (fail-closed) if any provided slow or
+ * resist field is non-finite.
+ */
+export function computeSurgeEliteEffectiveSlowMult(
+  asher: SurgeEliteRedZoneRushSnapshot,
+): number {
+  const rawSnareTicks = asher.snareTicksLeft;
+  const rawQuenchTicks = asher.quenchSlowTicksLeft;
+  const rawSlagTicks = asher.slagBleedSlowTicksLeft;
+  const rawBarricadeTicks = asher.barricadeSlowTicksLeft;
+  const rawFilamentTicks = asher.filamentSlowTicksLeft;
+  const rawSnareMult = asher.snareSpeedMult;
+  const rawQuenchMult = asher.quenchSlowSpeedMult;
+  const rawSlagMult = asher.slagBleedSlowSpeedMult;
+  const rawBarricadeMult = asher.barricadeSlowSpeedMult;
+  const rawFilamentMult = asher.filamentSlowSpeedMult;
+  const rawKbResist = asher.kbResist;
+  const rawHardness = asher.hardness;
+
+  if (
+    (rawSnareTicks !== undefined && !Number.isFinite(rawSnareTicks)) ||
+    (rawQuenchTicks !== undefined && !Number.isFinite(rawQuenchTicks)) ||
+    (rawSlagTicks !== undefined && !Number.isFinite(rawSlagTicks)) ||
+    (rawBarricadeTicks !== undefined && !Number.isFinite(rawBarricadeTicks)) ||
+    (rawFilamentTicks !== undefined && !Number.isFinite(rawFilamentTicks)) ||
+    (rawSnareMult !== undefined && !Number.isFinite(rawSnareMult)) ||
+    (rawQuenchMult !== undefined && !Number.isFinite(rawQuenchMult)) ||
+    (rawSlagMult !== undefined && !Number.isFinite(rawSlagMult)) ||
+    (rawBarricadeMult !== undefined && !Number.isFinite(rawBarricadeMult)) ||
+    (rawFilamentMult !== undefined && !Number.isFinite(rawFilamentMult)) ||
+    (rawKbResist !== undefined && !Number.isFinite(rawKbResist)) ||
+    (rawHardness !== undefined && !Number.isFinite(rawHardness))
+  ) {
+    return Number.NaN;
+  }
+
+  const snareTicks = rawSnareTicks !== undefined && rawSnareTicks > 0 ? Math.trunc(rawSnareTicks) : 0;
+  const quenchTicks =
+    rawQuenchTicks !== undefined && rawQuenchTicks > 0 ? Math.trunc(rawQuenchTicks) : 0;
+  const slagTicks = rawSlagTicks !== undefined && rawSlagTicks > 0 ? Math.trunc(rawSlagTicks) : 0;
+  const barricadeTicks =
+    rawBarricadeTicks !== undefined && rawBarricadeTicks > 0 ? Math.trunc(rawBarricadeTicks) : 0;
+  const filamentTicks =
+    rawFilamentTicks !== undefined && rawFilamentTicks > 0 ? Math.trunc(rawFilamentTicks) : 0;
+
+  if (
+    snareTicks <= 0 &&
+    quenchTicks <= 0 &&
+    slagTicks <= 0 &&
+    barricadeTicks <= 0 &&
+    filamentTicks <= 0
+  ) {
+    return 1;
+  }
+
+  const baseKbResist =
+    rawKbResist !== undefined ? clamp(rawKbResist, 0, 1) : SURGE_ELITE_AFFIX_KB_RESIST_FLOOR;
+  const kbResist =
+    asher.isBoss !== true &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= SURGE_ELITE_POUNCE_MIN_Y
+      ? Math.max(baseKbResist, SURGE_ELITE_POUNCE_KB_RESIST_FLOOR)
+      : baseKbResist;
+
+  let mult = 1;
+  if (snareTicks > 0) {
+    const safeSnare = clamp(rawSnareMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeSnare) * (1 - 0.5 * kbResist));
+  }
+  if (quenchTicks > 0) {
+    const safeQuench = clamp(rawQuenchMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeQuench) * (1 - 0.5 * kbResist));
+  }
+  if (slagTicks > 0) {
+    const safeSlag = clamp(rawSlagMult ?? 1, 0.01, 1);
+    const safeHardness = rawHardness !== undefined ? clamp(rawHardness, 0, 1) : 0;
+    const heavyResist = Math.max(kbResist, safeHardness * 0.5);
+    mult = Math.min(mult, 1 - (1 - safeSlag) * (1 - 0.5 * heavyResist));
+  }
+  if (barricadeTicks > 0) {
+    const safeBar = clamp(rawBarricadeMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeBar) * (1 - 0.5 * kbResist));
+  }
+  if (filamentTicks > 0) {
+    const safeFil = clamp(rawFilamentMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeFil) * (1 - 0.5 * kbResist));
+  }
+  return mult;
+}
+
+/**
+ * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` /
+ * `35BR` / `35BX`): returns `true` iff a living non-Boss / non-Warden unit carrying
+ * `eliteAffix === 'surge'` has entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`,
+ * matching `TOP_ENGAGE_Y`), is unstunned (`stunTicksLeft <= 0`), is actively advancing downward
+ * (`y - prevY > 1e-6` when previous tick `prevY` is supplied, falling back to `vy > 0` when omitted;
+ * closes `@tide-core R121b-2` knockback/stall wake leak), and retains strictly `> 1.0×` baseline
+ * non-elite speed after all 5 sim soft-control slow channels (`effectiveSlowMult > 1 / 1.22`;
+ * closes `275c828a #4`). Fails closed on any invalid or non-finite field.
  */
 export function isSurgeEliteRedZoneRushing(
   asher: SurgeEliteRedZoneRushSnapshot,
+  prevY?: number,
 ): boolean {
   if (
     asher.eliteAffix !== 'surge' ||
@@ -10211,6 +9792,19 @@ export function isSurgeEliteRedZoneRushing(
   }
   const vy = asher.vy;
   if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
+    return false;
+  }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > SURGE_ELITE_RUSH_MIN_ADVANCE_DY))
+  ) {
+    return false;
+  }
+  const effectiveSlowMult = computeSurgeEliteEffectiveSlowMult(asher);
+  if (
+    !Number.isFinite(effectiveSlowMult) ||
+    !(effectiveSlowMult > SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT + SURGE_ELITE_RUSH_SLOW_EPS)
+  ) {
     return false;
   }
   return true;
@@ -10414,105 +10008,6 @@ export function drawSurgeEliteRushWakeOverlay(
 const eliteHasOwn = Object.prototype.hasOwnProperty;
 const AFFIX_MITER_SCRATCH = new Float64Array(12);
 
-function fillAffixQuadNoStroke(
-  g: AshlingVisualGraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  x3: number,
-  y3: number,
-  color: number,
-  alpha: number,
-  clipBounds?: TurretClipBounds,
-  alreadyStyled = false,
-): boolean {
-  return fillStyledQuadFast(
-    g,
-    x0,
-    y0,
-    x1,
-    y1,
-    x2,
-    y2,
-    x3,
-    y3,
-    color,
-    alpha,
-    clipBounds,
-    alreadyStyled,
-  );
-}
-
-function fillAffixDirectedSegmentNoStroke(
-  g: AshlingVisualGraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  tx: number,
-  ty: number,
-  width: number,
-  capPad: number,
-  color: number,
-  alpha: number,
-  clipBounds?: TurretClipBounds,
-  alreadyStyled = false,
-): boolean {
-  const halfW = width * 0.5;
-  const nx = -ty * halfW;
-  const ny = tx * halfW;
-  const ax = capPad > 0 ? x0 - tx * capPad : x0;
-  const ay = capPad > 0 ? y0 - ty * capPad : y0;
-  const bx = capPad > 0 ? x1 + tx * capPad : x1;
-  const by = capPad > 0 ? y1 + ty * capPad : y1;
-  return fillAffixQuadNoStroke(
-    g,
-    ax + nx,
-    ay + ny,
-    bx + nx,
-    by + ny,
-    bx - nx,
-    by - ny,
-    ax - nx,
-    ay - ny,
-    color,
-    alpha,
-    clipBounds,
-    alreadyStyled,
-  );
-}
-
-function fillAffixTriNoStroke(
-  g: AshlingVisualGraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  color: number,
-  alpha: number,
-  clipBounds?: TurretClipBounds,
-  alreadyStyled = false,
-): boolean {
-  return fillStyledTriFast(
-    g,
-    x0,
-    y0,
-    x1,
-    y1,
-    x2,
-    y2,
-    color,
-    alpha,
-    clipBounds,
-    alreadyStyled,
-  );
-}
-
 function appendMiterCornerToScratch(
   vx: number,
   vy: number,
@@ -10600,7 +10095,7 @@ function fillExpandedAffixTriNoStroke(
   }
   const cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
   if (Math.abs(cross) < 1e-9) {
-    return fillAffixTriNoStroke(g, x0, y0, x1, y1, x2, y2, color, alpha, clipBounds, alreadyStyled);
+    return fillStyledTriFast(g, x0, y0, x1, y1, x2, y2, color, alpha, clipBounds, alreadyStyled);
   }
   const sign = cross > 0 ? 1 : -1;
   const dx0 = x1 - x0;
@@ -10613,7 +10108,7 @@ function fillExpandedAffixTriNoStroke(
   const dy2 = y0 - y2;
   const len2 = Math.hypot(dx2, dy2);
   if (len0 <= 1e-6 || len1 <= 1e-6 || len2 <= 1e-6) {
-    return fillAffixTriNoStroke(g, x0, y0, x1, y1, x2, y2, color, alpha, clipBounds, alreadyStyled);
+    return fillStyledTriFast(g, x0, y0, x1, y1, x2, y2, color, alpha, clipBounds, alreadyStyled);
   }
   const nx0 = (dy0 * sign) / len0;
   const ny0 = (-dx0 * sign) / len0;
@@ -10629,140 +10124,7 @@ function fillExpandedAffixTriNoStroke(
   vCount = appendMiterCornerToScratch(x0, y0, nx2, ny2, nx0, ny0, pad, maxMiterSq, bevelDist, vCount);
   vCount = appendMiterCornerToScratch(x1, y1, nx0, ny0, nx1, ny1, pad, maxMiterSq, bevelDist, vCount);
   vCount = appendMiterCornerToScratch(x2, y2, nx1, ny1, nx2, ny2, pad, maxMiterSq, bevelDist, vCount);
-  if (vCount < 3) {
-    return false;
-  }
-
-  let pMinX = AFFIX_MITER_SCRATCH[0]!;
-  let pMaxX = pMinX;
-  let pMinY = AFFIX_MITER_SCRATCH[1]!;
-  let pMaxY = pMinY;
-  for (let i = 1; i < vCount; i += 1) {
-    const vx = AFFIX_MITER_SCRATCH[i * 2]!;
-    const vy = AFFIX_MITER_SCRATCH[i * 2 + 1]!;
-    if (vx < pMinX) pMinX = vx;
-    else if (vx > pMaxX) pMaxX = vx;
-    if (vy < pMinY) pMinY = vy;
-    else if (vy > pMaxY) pMaxY = vy;
-  }
-
-  if (clipBounds !== undefined) {
-    if (
-      pMaxX <= clipBounds.minX ||
-      pMinX >= clipBounds.maxX ||
-      pMaxY <= clipBounds.minY ||
-      pMinY >= clipBounds.maxY
-    ) {
-      return false;
-    }
-  }
-
-  if (isFastTriangleGraphics(g)) {
-    const ax = AFFIX_MITER_SCRATCH[0]!;
-    const ay = AFFIX_MITER_SCRATCH[1]!;
-    if (clipBounds !== undefined) {
-      let styled = alreadyStyled;
-      let drewAny = false;
-      for (let i = 1; i < vCount - 1; i += 1) {
-        if (
-          fillClippedStyledTriangleWebGL(
-            g,
-            ax,
-            ay,
-            AFFIX_MITER_SCRATCH[i * 2]!,
-            AFFIX_MITER_SCRATCH[i * 2 + 1]!,
-            AFFIX_MITER_SCRATCH[(i + 1) * 2]!,
-            AFFIX_MITER_SCRATCH[(i + 1) * 2 + 1]!,
-            clipBounds.minX,
-            clipBounds.maxX,
-            clipBounds.minY,
-            clipBounds.maxY,
-            color,
-            alpha,
-            styled,
-          )
-        ) {
-          styled = true;
-          drewAny = true;
-        }
-      }
-      return drewAny;
-    }
-    if (!alreadyStyled) {
-      g.fillStyle(color, alpha);
-    }
-    for (let i = 1; i < vCount - 1; i += 1) {
-      g.fillTriangle(
-        ax,
-        ay,
-        AFFIX_MITER_SCRATCH[i * 2]!,
-        AFFIX_MITER_SCRATCH[i * 2 + 1]!,
-        AFFIX_MITER_SCRATCH[(i + 1) * 2]!,
-        AFFIX_MITER_SCRATCH[(i + 1) * 2 + 1]!,
-      );
-    }
-    return true;
-  }
-
-  if (clipBounds !== undefined) {
-    const minX = clipBounds.minX;
-    const maxX = clipBounds.maxX;
-    const minY = clipBounds.minY;
-    const maxY = clipBounds.maxY;
-    if (pMinX >= minX && pMaxX <= maxX && pMinY >= minY && pMaxY <= maxY) {
-      if (!alreadyStyled) {
-        g.fillStyle(color, alpha);
-      }
-      emitCanvasPolyPath(g, AFFIX_MITER_SCRATCH, vCount);
-      return true;
-    }
-    for (let i = 0; i < vCount * 2; i += 1) {
-      CANVAS_CLIP_BUF_A[i] = AFFIX_MITER_SCRATCH[i]!;
-    }
-    let count = vCount;
-    let cur = CANVAS_CLIP_BUF_A;
-    let next = CANVAS_CLIP_BUF_B;
-    if (pMinX < minX) {
-      count = clipPolyMinX(cur, count, minX, next);
-      if (count < 3) return false;
-      const tmp = cur;
-      cur = next;
-      next = tmp;
-    }
-    if (pMaxX > maxX) {
-      count = clipPolyMaxX(cur, count, maxX, next);
-      if (count < 3) return false;
-      const tmp = cur;
-      cur = next;
-      next = tmp;
-    }
-    if (pMinY < minY) {
-      count = clipPolyMinY(cur, count, minY, next);
-      if (count < 3) return false;
-      const tmp = cur;
-      cur = next;
-      next = tmp;
-    }
-    if (pMaxY > maxY) {
-      count = clipPolyMaxY(cur, count, maxY, next);
-      if (count < 3) return false;
-      cur = next;
-    }
-    if (count < 3) {
-      return false;
-    }
-    if (!alreadyStyled) {
-      g.fillStyle(color, alpha);
-    }
-    emitCanvasPolyPath(g, cur, count);
-    return true;
-  }
-
-  if (!alreadyStyled) {
-    g.fillStyle(color, alpha);
-  }
-  emitCanvasPolyPath(g, AFFIX_MITER_SCRATCH, vCount);
-  return true;
+  return fillStyledConvexPolyFast(g, AFFIX_MITER_SCRATCH, vCount, color, alpha, clipBounds, alreadyStyled);
 }
 
 /**
@@ -10878,7 +10240,7 @@ export function drawAshlingEliteAffixSigil(
     for (let side = -1; side <= 1; side += 2) {
       const tipX = cx + side * tipOffX;
       if (
-        fillAffixDirectedSegmentNoStroke(
+        fillStyledDirectedSegmentFast(
           g,
           cx + side * upperInOffX,
           upperY0,
@@ -10897,7 +10259,7 @@ export function drawAshlingEliteAffixSigil(
         pass1Styled = true;
       }
       if (
-        fillAffixDirectedSegmentNoStroke(
+        fillStyledDirectedSegmentFast(
           g,
           tipX,
           midY,
@@ -10920,7 +10282,7 @@ export function drawAshlingEliteAffixSigil(
     for (let side = -1; side <= 1; side += 2) {
       const tipX = cx + side * tipOffX;
       if (
-        fillAffixDirectedSegmentNoStroke(
+        fillStyledDirectedSegmentFast(
           g,
           cx + side * upperInOffX,
           upperY0,
@@ -10939,7 +10301,7 @@ export function drawAshlingEliteAffixSigil(
         pass2Styled = true;
       }
       if (
-        fillAffixDirectedSegmentNoStroke(
+        fillStyledDirectedSegmentFast(
           g,
           tipX,
           midY,
@@ -10968,7 +10330,7 @@ export function drawAshlingEliteAffixSigil(
       const ix = cx + side * inX;
       const ox = cx + side * outX;
       if (
-        fillAffixQuadNoStroke(
+        fillStyledQuadFast(
           g,
           ix,
           topY,
@@ -10993,7 +10355,7 @@ export function drawAshlingEliteAffixSigil(
       const ox = cx + side * (outX - 1.0);
       // Upper pauldron crest
       if (
-        fillAffixQuadNoStroke(
+        fillStyledQuadFast(
           g,
           ix,
           topY + 1.0,
@@ -11013,7 +10375,7 @@ export function drawAshlingEliteAffixSigil(
       }
       // Lower pauldron lame
       if (
-        fillAffixQuadNoStroke(
+        fillStyledQuadFast(
           g,
           ix,
           midY + 0.55,
@@ -11050,16 +10412,12 @@ export function drawAshlingEliteAffixSigil(
     for (let side = -1; side <= 1; side += 2) {
       const px = cx + side * cellCenterOff;
       if (
-        fillAffixQuadNoStroke(
+        fillStyledDiamondFast(
           g,
           px,
-          yUpper - backHalfH,
-          px + backHalfW,
           yUpper,
-          px,
-          yUpper + backHalfH,
-          px - backHalfW,
-          yUpper,
+          backHalfW,
+          backHalfH,
           ASHLING_ELITE_BACKING_HEX,
           ASHLING_ELITE_BACKING_ALPHA,
           clipBounds,
@@ -11069,16 +10427,12 @@ export function drawAshlingEliteAffixSigil(
         pass1Styled = true;
       }
       if (
-        fillAffixQuadNoStroke(
+        fillStyledDiamondFast(
           g,
           px,
-          yLower - backHalfH,
-          px + backHalfW,
           yLower,
-          px,
-          yLower + backHalfH,
-          px - backHalfW,
-          yLower,
+          backHalfW,
+          backHalfH,
           ASHLING_ELITE_BACKING_HEX,
           ASHLING_ELITE_BACKING_ALPHA,
           clipBounds,
@@ -11092,16 +10446,12 @@ export function drawAshlingEliteAffixSigil(
     for (let side = -1; side <= 1; side += 2) {
       const px = cx + side * cellCenterOff;
       if (
-        fillAffixQuadNoStroke(
+        fillStyledDiamondFast(
           g,
           px,
-          yUpper - fgHalfH,
-          px + halfW,
           yUpper,
-          px,
-          yUpper + fgHalfH,
-          px - halfW,
-          yUpper,
+          halfW,
+          fgHalfH,
           sigilColor,
           sigilAlpha,
           clipBounds,
@@ -11111,16 +10461,12 @@ export function drawAshlingEliteAffixSigil(
         pass2Styled = true;
       }
       if (
-        fillAffixQuadNoStroke(
+        fillStyledDiamondFast(
           g,
           px,
-          yLower - fgHalfH,
-          px + halfW,
           yLower,
-          px,
-          yLower + fgHalfH,
-          px - halfW,
-          yLower,
+          halfW,
+          fgHalfH,
           sigilColor,
           sigilAlpha,
           clipBounds,
@@ -11210,7 +10556,7 @@ export function drawAshlingEliteAffixSigil(
   // Pass 2: Blazing vermilion flame-crest fins (1 batched fillStyle call)
   for (let side = -1; side <= 1; side += 2) {
     if (
-      fillAffixTriNoStroke(
+      fillStyledTriFast(
         g,
         cx + side * fgIn,
         p0y,
@@ -11227,7 +10573,7 @@ export function drawAshlingEliteAffixSigil(
       pass2Styled = true;
     }
     if (
-      fillAffixTriNoStroke(
+      fillStyledTriFast(
         g,
         cx + side * fgIn,
         s0y,
@@ -11315,50 +10661,8 @@ export function drawScorchWakeNearDeathCorePulse(
       : SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX;
   const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
 
-  // [35AZ · a37a479b NEW-4] Use lazy clip-guarded fillStyledQuadFast per diamond so partial clips emit 0 orphan fillStyle
-  fillStyledQuadFast(
-    g,
-    cx,
-    coreCy - backR,
-    cx + backR,
-    coreCy,
-    cx,
-    coreCy + backR,
-    cx - backR,
-    coreCy,
-    0x0d1015,
-    0.86,
-    clipBounds,
-    false,
-  );
-  fillStyledQuadFast(
-    g,
-    cx,
-    coreCy - outerR,
-    cx + outerR,
-    coreCy,
-    cx,
-    coreCy + outerR,
-    cx - outerR,
-    coreCy,
-    outerColor,
-    outerAlpha,
-    clipBounds,
-    false,
-  );
-  fillStyledQuadFast(
-    g,
-    cx,
-    coreCy - innerR,
-    cx + innerR,
-    coreCy,
-    cx,
-    coreCy + innerR,
-    cx - innerR,
-    coreCy,
-    coreColor,
-    coreAlpha,
-    clipBounds,
-    false,
-  );
+  // [35AZ · a37a479b NEW-4] Use lazy clip-guarded fillStyledDiamondFast per diamond so partial clips emit 0 orphan fillStyle
+  fillStyledDiamondFast(g, cx, coreCy, backR, backR, 0x0d1015, 0.86, clipBounds, false);
+  fillStyledDiamondFast(g, cx, coreCy, outerR, outerR, outerColor, outerAlpha, clipBounds, false);
+  fillStyledDiamondFast(g, cx, coreCy, innerR, innerR, coreColor, coreAlpha, clipBounds, false);
 }

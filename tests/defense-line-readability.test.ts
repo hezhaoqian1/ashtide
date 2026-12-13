@@ -26,6 +26,10 @@ import {
   type DefenseLineThreatState,
 } from '../src/render/index.ts';
 import {
+  getFastWebGLGraphicsBatchStats,
+  installFastWebGLGraphicsBatch,
+} from '../src/render/fastGraphicsBatch.ts';
+import {
   DEFENSE_LINE_Y,
   ROAD_LEFT,
   ROAD_RIGHT,
@@ -2568,5 +2572,127 @@ describe('AshtideScene Defense-Line Proximity Integration (Layer 1 ordering, cal
     populateThreat();
     s.events.emit('shutdown');
     expectReset('handleSceneCleanup(shutdown)');
+  });
+
+  it('[R5 Part B #4 / R6 P2] fails closed with 0 SEG_LEGACY and 0 non-finite rects on roadSpan overflow (-1e308..1e308), >65536 coords/widths (w=100000), and sub-ULP float32 spans', () => {
+    const makeFastGfx = () => {
+      const g = {
+        commandBuffer: [] as number[],
+        defaultFillColor: 0xffffff,
+        defaultFillAlpha: 1,
+        defaultStrokeWidth: 1,
+        defaultStrokeColor: 0xffffff,
+        defaultStrokeAlpha: 1,
+        clear() {
+          this.commandBuffer.length = 0;
+          return this;
+        },
+        fillStyle(color: number, alpha = 1) {
+          this.defaultFillColor = color;
+          this.defaultFillAlpha = alpha;
+          this.commandBuffer.push(14, color, alpha);
+          return this;
+        },
+        lineStyle(width: number, color: number, alpha = 1) {
+          this.defaultStrokeWidth = width;
+          this.defaultStrokeColor = color;
+          this.defaultStrokeAlpha = alpha;
+          this.commandBuffer.push(13, width, color, alpha);
+          return this;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          this.commandBuffer.push(4, x, y, w, h);
+          return this;
+        },
+        fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+          this.commandBuffer.push(17, x0, y0, x1, y1, x2, y2);
+          return this;
+        },
+        beginPath() {
+          this.commandBuffer.push(1);
+          return this;
+        },
+        moveTo(x: number, y: number) {
+          this.commandBuffer.push(10, x, y);
+          return this;
+        },
+        lineTo(x: number, y: number) {
+          this.commandBuffer.push(11, x, y);
+          return this;
+        },
+        closePath() {
+          this.commandBuffer.push(2);
+          return this;
+        },
+        fillPath() {
+          this.commandBuffer.push(8);
+          return this;
+        },
+        strokePath() {
+          this.commandBuffer.push(9);
+          return this;
+        },
+        renderWebGL() {},
+        preDestroy() {},
+      };
+      expect(installFastWebGLGraphicsBatch(g)).toBe(true);
+      return g;
+    };
+
+    const extremeState: DefenseLineThreatState = {
+      count: 1,
+      maxUrgency: 0.8,
+      hasBossThreat: false,
+      slots: [{ x: 0, halfWidth: 1e308, urgency: 0.8, isBoss: false }],
+    };
+    const gOverflow = makeFastGfx();
+    gOverflow.clear();
+    drawDefenseLineProximityCue(gOverflow, extremeState, -1e308, 1e308, TOP_ENGAGE_Y, DEFENSE_LINE_Y, true, 1, 100);
+    const overflowStats = getFastWebGLGraphicsBatchStats(gOverflow);
+    expect(overflowStats?.hasLegacySeg ?? false, 'R5-B#4 overflow: 0 SEG_LEGACY').toBe(false);
+    expect(overflowStats?.legacyCmdCount ?? 0, 'R5-B#4 overflow: 0 legacyCmdCount').toBe(0);
+    expect(gOverflow.commandBuffer.length, 'R5-B#4 overflow: 0 emitted commands').toBe(0);
+
+    // Coordinates > 65536 (FAST_RECT_MAX_COORD) must also fail closed without SEG_LEGACY
+    const farState: DefenseLineThreatState = {
+      count: 1,
+      maxUrgency: 0.8,
+      hasBossThreat: false,
+      slots: [{ x: 80000, halfWidth: 40, urgency: 0.8, isBoss: false }],
+    };
+    const gFar = makeFastGfx();
+    gFar.clear();
+    drawDefenseLineProximityCue(gFar, farState, 79000, 81000, TOP_ENGAGE_Y, DEFENSE_LINE_Y, true, 1, 100);
+    const farStats = getFastWebGLGraphicsBatchStats(gFar);
+    expect(farStats?.hasLegacySeg ?? false, 'R5-B#4 >65536 coords: 0 SEG_LEGACY').toBe(false);
+    expect(farStats?.legacyCmdCount ?? 0, 'R5-B#4 >65536 coords: 0 legacyCmdCount').toBe(0);
+
+    // [R6 Part 1 P2]: Negative-to-positive span inside [-65536, 65536] whose width w = 100000 > 65536 MUST NOT trip SEG_LEGACY
+    const wideSpanState: DefenseLineThreatState = {
+      count: 1,
+      maxUrgency: 0.8,
+      hasBossThreat: false,
+      slots: [{ x: 0, halfWidth: 50000, urgency: 0.8, isBoss: false }],
+    };
+    const gWide = makeFastGfx();
+    gWide.clear();
+    drawDefenseLineProximityCue(gWide, wideSpanState, -50000, 50000, TOP_ENGAGE_Y, DEFENSE_LINE_Y, true, 1, 100);
+    const wideStats = getFastWebGLGraphicsBatchStats(gWide);
+    expect(wideStats?.hasLegacySeg ?? false, 'R6-P2 wide span (w=100000 > 65536): 0 SEG_LEGACY').toBe(false);
+    expect(wideStats?.legacyCmdCount ?? 0, 'R6-P2 wide span (w=100000 > 65536): 0 legacyCmdCount').toBe(0);
+
+    // Genuine sub-ULP float32 rect width/height (e.g. rail/cap near topEngageY/clipMaxY or sub-ULP clamped height at y=60000)
+    const subUlpState: DefenseLineThreatState = {
+      count: 1,
+      maxUrgency: 0.8,
+      hasBossThreat: false,
+      slots: [{ x: 270, halfWidth: 20, urgency: 0.8, isBoss: false }],
+    };
+    const gSubUlp = makeFastGfx();
+    gSubUlp.clear();
+    drawDefenseLineProximityCue(gSubUlp, subUlpState, 50, 490, 60000 - 1e-4, 60000, true, 1, 100);
+    const subUlpStats = getFastWebGLGraphicsBatchStats(gSubUlp);
+    expect(subUlpStats?.hasLegacySeg ?? false, 'R6-P2 sub-ULP float32 span: 0 SEG_LEGACY').toBe(false);
+    expect(subUlpStats?.legacyCmdCount ?? 0, 'R6-P2 sub-ULP float32 span: 0 legacyCmdCount').toBe(0);
   });
 });

@@ -4,7 +4,13 @@ import { ASHLING_BY_ID } from '../data/enemies.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TidebringerId, TurretId } from '../data/types.ts';
-import type { MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
+import {
+  MAX_SAFE_META_INT,
+  type MetaBonusId,
+  type MetaLoadStatus,
+  type MetaUnlockMilestones,
+  type RunAshSettlement,
+} from '../meta/types.ts';
 
 /** Default duration (ms) for end-of-run numeric rolling animation. */
 export const SETTLEMENT_ROLL_DURATION_MS = 900;
@@ -24,11 +30,25 @@ export const ARMORY_CARD_TILE_MAX_WIDTH_PX = 214;
 /** Maximum logical width (px) for a single-line Armory post-purchase notice at 12px CJK sizing. */
 export const ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX = 448;
 
+/** Armory notice shown when local storage holds a newer schema version than this client supports. */
+export const ARMORY_FUTURE_VERSION_READONLY_NOTICE =
+  '检测到更新版本存档，当前为只读保护 · 请刷新页面';
+
+/** Settlement notice shown when local storage holds a newer schema version than this client supports. */
+export const SETTLEMENT_FUTURE_VERSION_NOTICE =
+  '⚠ 检测到更新版本存档：当前只读保护，请刷新页面';
+
 /** Maximum logical width (px) for the Run-Start active loadout confirmation subtitle at 13px CJK sizing. */
 export const RUN_START_LOADOUT_CUE_MAX_WIDTH_PX = 436;
 
 /** Maximum logical width (px) for each line inside the Settlement "战局复盘" panel. */
 export const SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX = 424;
+
+/** Maximum logical width (px) for the Upgrade hover/long-press detail panel title at 12.5px CJK sizing (`UPGRADE_DETAIL_WRAP_W = 444 - 28`). */
+export const UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX = 416;
+
+/** Maximum logical width (px) for the centered Upgrade overlay sub-hint at 15px CJK sizing (clears 40px margins on 540px world). */
+export const UPGRADE_SUBHINT_MAX_WIDTH_PX = 460;
 
 export type SettlementRecapHeadlineTone = 'boss_close' | 'defeat_cause' | 'loadout';
 
@@ -144,6 +164,8 @@ export interface RunSettlementViewState {
   readonly isClimaxVictory: boolean;
   /** True when persistent meta save failed on a non-stress run. */
   readonly saveFailed: boolean;
+  /** True when a newer-schema save locks storage read-only on a non-stress run. */
+  readonly futureVersionConflict: boolean;
   readonly titleText: string;
   /** Dramatic climax tagline when `isClimaxVictory` is true; `null` otherwise. */
   readonly climaxSubtitleText: string | null;
@@ -181,6 +203,8 @@ export interface BuildRunSettlementViewInput {
   readonly isClimaxVictory?: boolean;
   /** When true on a non-stress run, surfaces a storage/private-mode save-failure warning in secondaryHintText. */
   readonly saveFailed?: boolean;
+  /** When true on a non-stress run, suppresses unlock/spend prompts and switches hint copy to newer-schema read-only protection. */
+  readonly futureVersionConflict?: boolean;
   /** Optional input for building the "战局复盘" (Run Recap) view beneath the Settlement card. */
   readonly recapInput?: SettlementRunRecapInput | null;
 }
@@ -203,6 +227,38 @@ export interface ArmoryPostPurchaseNoticeOptions {
   readonly maxWidthPx?: number;
 }
 
+export interface ArmoryRecommendedBonusView {
+  readonly bonusId: MetaBonusId;
+  readonly reasonTag: string;
+}
+
+export interface ResolveRecommendedArmoryBonusInput {
+  readonly isFromEndScreen: boolean;
+  readonly saveFailed?: boolean;
+  readonly devCardsReadOnly?: boolean;
+  readonly affordableBonuses: number;
+  readonly lastDefeatCause?: SettlementFatalCause | null;
+  readonly lastDefeatHadBoss?: boolean;
+  readonly affordableBonusIds?: readonly MetaBonusId[];
+}
+
+export interface FormatArmoryBonusSubtextInput {
+  readonly isMaxed: boolean;
+  readonly level: number;
+  readonly nextCost: number | null;
+  readonly perLevelText: string;
+  readonly currentValueText: string;
+  readonly recommendedReasonTag?: string | null;
+  readonly maxWidthPx?: number;
+}
+
+export interface FormatUpgradeDetailTitleInput {
+  readonly cardName: string;
+  readonly synergyPartnerNames?: readonly string[];
+  readonly sameArchetypeNames?: readonly string[];
+  readonly maxWidthPx?: number;
+}
+
 export interface ArmoryGuidanceInput {
   readonly affordableTurrets: number;
   readonly affordableCards: number;
@@ -213,10 +269,28 @@ export interface ArmoryGuidanceInput {
   readonly activeMidRunProgress: boolean;
   readonly saveFailed: boolean;
   readonly devCardsReadOnly: boolean;
+  readonly futureVersionConflict?: boolean;
   /** Optional next cheapest locked/non-maxed Armory item for goal-pulling copy when affordableTotal === 0. */
   readonly nextCheapestUnlock?: { readonly name: string; readonly missingAsh: number } | null;
   /** Whether at least one turret remains locked (defaults to true when omitted). */
   readonly hasLockedTurret?: boolean;
+  /** Optional fatal cause from the just-ended defeat run for contextual Armory bonus guidance. */
+  readonly lastDefeatCause?: SettlementFatalCause | null;
+  /** Optional flag indicating a surviving Boss was present when the run ended in defeat. */
+  readonly lastDefeatHadBoss?: boolean;
+  /** Optional list of currently affordable permanent bonus IDs for contextual defeat recommendation. */
+  readonly affordableBonusIds?: readonly MetaBonusId[];
+}
+
+export interface ArmoryHeaderStatusView {
+  readonly label: string;
+  readonly color: string;
+}
+
+export interface ArmoryHeaderStatusOptions {
+  readonly saveFailed?: boolean;
+  readonly futureVersionConflict?: boolean;
+  readonly latchedBootStatus?: MetaLoadStatus | null;
 }
 
 export interface ArmoryGuidanceView {
@@ -230,6 +304,7 @@ export interface ArmoryGuidanceView {
   readonly cardsHeaderColor: string;
   readonly bonusesHeaderText: string;
   readonly bonusesHeaderColor: string;
+  readonly recommendedBonus?: ArmoryRecommendedBonusView | null;
 }
 
 function hasOwn(obj: object, key: PropertyKey): boolean {
@@ -716,10 +791,19 @@ export function formatArmoryCardTileSubtext(input: ArmoryCardTileSubtextInput): 
 }
 
 function sanitizeNonNegInt(value: number, fallback = 0): number {
-  if (!Number.isFinite(value)) {
-    return Math.max(0, Math.round(Number.isFinite(fallback) ? fallback : 0));
+  const candidate = Number.isFinite(value)
+    ? value
+    : Number.isFinite(fallback)
+      ? fallback
+      : 0;
+  if (candidate <= 0) {
+    return 0;
   }
-  return Math.max(0, Math.round(value));
+  if (candidate >= MAX_SAFE_META_INT) {
+    return MAX_SAFE_META_INT;
+  }
+  const rounded = Math.round(candidate);
+  return rounded <= 0 ? 0 : Math.min(MAX_SAFE_META_INT, rounded);
 }
 
 function clampRatio01(value: number): number {
@@ -753,10 +837,12 @@ export function formatAshBreakdownText(settlement: RunAshSettlement | null): str
   if (salvageLevel > 0) {
     const roundedProvided =
       Number.isFinite(settlement.salvageMultiplier) && settlement.salvageMultiplier > 0
-        ? Number(settlement.salvageMultiplier.toFixed(2))
+        ? Number(Math.min(100, settlement.salvageMultiplier).toFixed(2))
         : 0;
     const effectiveMultiplier =
-      roundedProvided > 0 ? roundedProvided : Number((1 + salvageLevel * 0.1).toFixed(2));
+      roundedProvided > 0
+        ? roundedProvided
+        : Number(Math.min(100, 1 + salvageLevel * 0.1).toFixed(2));
     parts.push(`收集器 ×${effectiveMultiplier.toString()}`);
   }
   if (firstDefeatSupplyAsh > 0) {
@@ -913,17 +999,18 @@ export function buildRunSettlementViewState(
   const newBestBadgeText =
     !input.isStressMode && settlement?.isNewBestTide === true ? '新纪录！' : '';
 
+  const futureVersionConflict = input.futureVersionConflict === true && !input.isStressMode;
   const milestones = input.isStressMode ? null : (input.milestones ?? null);
   const affordableCount = milestones ? sanitizeNonNegInt(milestones.affordableCount) : 0;
-  const hasAffordableUnlock = milestones !== null && affordableCount > 0;
+  const hasAffordableUnlock = !futureVersionConflict && milestones !== null && affordableCount > 0;
 
   let unlockTeaserText = '';
   let unlockProgressRatio = 0;
-  if (milestones !== null) {
+  if (!futureVersionConflict && milestones !== null) {
     const nextTarget = milestones.nextCheapestUnlock ?? null;
     const nextCost = nextTarget !== null ? sanitizeNonNegInt(nextTarget.cost) : 0;
     if (
-      nextTarget !== null &&
+      nextTarget != null &&
       nextCost > 0 &&
       !roll.complete &&
       !hasExternalLiveSync &&
@@ -955,7 +1042,7 @@ export function buildRunSettlementViewState(
         unlockTeaserText = `军械库有 ${affordableCount} 项新武装可解锁！`;
       }
       unlockProgressRatio = 1;
-    } else if (nextTarget !== null) {
+    } else if (nextTarget != null) {
       const missingAsh = sanitizeNonNegInt(nextTarget.missingAsh);
       unlockTeaserText = `距「${nextTarget.name}」还差 ${missingAsh} 灰烬`;
       unlockProgressRatio = clampRatio01(nextTarget.progressRatio);
@@ -985,13 +1072,17 @@ export function buildRunSettlementViewState(
     outcome: input.outcome,
     elapsedMs,
     durationMs,
-    runDurationMs: Number.isFinite(input.runDurationMs) ? Math.max(0, input.runDurationMs) : 0,
+    runDurationMs:
+      Number.isFinite(input.runDurationMs) && input.runDurationMs > 0
+        ? Math.min(MAX_SAFE_META_INT, input.runDurationMs)
+        : 0,
     scrap: sanitizeNonNegInt(input.scrap),
     score: sanitizeNonNegInt(input.score),
     settlement,
     roll,
     isClimaxVictory,
     saveFailed,
+    futureVersionConflict,
     titleText: isClimaxVictory
       ? CLIMAX_VICTORY_TITLE_TEXT
       : input.outcome === 'victory'
@@ -1000,17 +1091,21 @@ export function buildRunSettlementViewState(
     climaxSubtitleText: isClimaxVictory ? CLIMAX_VICTORY_SUBTITLE_TEXT : null,
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
     quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
-    secondaryHintText: saveFailed
+    secondaryHintText: futureVersionConflict
       ? isTouchMode
-        ? '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续'
-        : '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续'
-      : isTouchMode
-        ? input.isStressMode
-          ? '轻点屏幕任意处重新开局'
-          : '轻点上方「前往军械库」或「再来一局」'
-        : input.isStressMode
-          ? '点击画布或按 R 立即重开'
-          : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+        ? '⚠ 更新版本存档只读保护 · 请刷新页面或轻点继续'
+        : '⚠ 更新版本存档只读保护 · 请刷新页面 · [Enter/R] 继续'
+      : saveFailed
+        ? isTouchMode
+          ? '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续'
+          : '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续'
+        : isTouchMode
+          ? input.isStressMode
+            ? '轻点屏幕任意处重新开局'
+            : '轻点上方「前往军械库」或「再来一局」'
+          : input.isStressMode
+            ? '点击画布或按 R 立即重开'
+            : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
     ashBreakdownText,
     newBestBadgeText,
     hasAffordableUnlock,
@@ -1020,18 +1115,397 @@ export function buildRunSettlementViewState(
   };
 }
 
-const MAX_ARMORY_GUIDANCE_COUNT = 1_000_000_000;
-
 function sanitizeFloorNonNegInt(value: number): number {
-  return Number.isFinite(value) && value > 0
-    ? Math.min(MAX_ARMORY_GUIDANCE_COUNT, Math.floor(value))
-    : 0;
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  if (value >= MAX_SAFE_META_INT) {
+    return MAX_SAFE_META_INT;
+  }
+  return Math.floor(value);
+}
+
+/**
+ * Returns true when a persistence error string represents a newer-schema read-only conflict
+ * (`future_version_conflict*`), differentiating it from quota/privacy write failures.
+ */
+export function isFutureVersionConflictError(error: string | undefined): boolean {
+  return typeof error === 'string' && error.startsWith('future_version_conflict');
+}
+
+/**
+ * Formats a concise player-facing boot banner notice when the meta save was automatically
+ * recovered, repaired, or upgraded on startup. Returns `null` for normal `'ok' | 'fresh'` loads.
+ */
+export function formatBootSaveRecoveryNotice(status: MetaLoadStatus): string | null {
+  switch (status) {
+    case 'recovered_from_backup':
+      return '主存档异常，已从备份自动恢复进度';
+    case 'repaired_corrupt':
+      return '存档受损，已自动修复并尽力保留进度';
+    case 'migrated':
+      return '已自动升级旧版存档，原有进度已保留';
+    case 'ok':
+    case 'fresh':
+    default:
+      return null;
+  }
+}
+
+function isBootRecoveryStatus(
+  status: MetaLoadStatus | null | undefined,
+): status is 'recovered_from_backup' | 'repaired_corrupt' | 'migrated' {
+  return (
+    status === 'recovered_from_backup' ||
+    status === 'repaired_corrupt' ||
+    status === 'migrated'
+  );
+}
+
+/**
+ * Formats the Armory header status badge & color with deterministic priority:
+ * `futureVersionConflict` > `saveFailed` > `latchedBootStatus` (when live status is `'ok' | 'fresh'`) > live `status`.
+ * All returned labels stay <= 6 CJK chars for safe width clearance beside maximum Ash balances.
+ */
+export function formatArmoryHeaderStatus(
+  status: MetaLoadStatus,
+  options?: ArmoryHeaderStatusOptions,
+): ArmoryHeaderStatusView {
+  if (options?.futureVersionConflict === true) {
+    return { label: '高版本只读', color: '#fca5a5' };
+  }
+  if (options?.saveFailed === true) {
+    return { label: '保存失败', color: '#fca5a5' };
+  }
+
+  const effectiveStatus: MetaLoadStatus =
+    (status === 'ok' || status === 'fresh') && isBootRecoveryStatus(options?.latchedBootStatus)
+      ? options.latchedBootStatus
+      : status;
+
+  switch (effectiveStatus) {
+    case 'fresh':
+      return { label: '新存档', color: '#fbbf24' };
+    case 'migrated':
+      return { label: '存档已升级', color: '#93c5fd' };
+    case 'recovered_from_backup':
+      return { label: '已从备份恢复', color: '#fbbf24' };
+    case 'repaired_corrupt':
+      return { label: '坏档已修复', color: '#fdba74' };
+    case 'ok':
+    default:
+      return { label: '存档已载入', color: '#fbbf24' };
+  }
+}
+
+/** Formats the mid-run Armory return-to-combat action hint without PC key leaks on touch devices. */
+export function formatArmoryMidRunReturnHint(isTouchMode: boolean): string {
+  return isTouchMode ? '轻点返回战斗' : '[Esc] / [H] 返回战斗';
+}
+
+/** Formats the Armory turret preview button hint without desktop `点「` phrasing on touch devices. */
+export function formatArmoryPreviewActionHint(isTouchMode: boolean): string {
+  return isTouchMode ? '轻点「试射当前炮」试射' : '点「试射当前炮」试射';
+}
+
+/** Formats the Armory notice shown after equipping a turret during an active mid-run pause. */
+export function formatArmoryMidRunEquippedNotice(
+  turretName: string,
+  isTouchMode: boolean,
+): string {
+  return `已装配 ${turretName} · 新装备/改装将于下局生效 · ${formatArmoryMidRunReturnHint(isTouchMode)}`;
 }
 
 const ARMORY_DEFAULT_TURRETS_HEADER_COLOR = '#93c5fd';
 const ARMORY_DEFAULT_CARDS_HEADER_COLOR = '#7cc7e8';
 const ARMORY_DEFAULT_BONUSES_HEADER_COLOR = '#8fb88a';
 const ARMORY_ACTIONABLE_HEADER_COLOR = '#fbbf24';
+
+const ARMORY_BONUS_DISPLAY_NAMES: Readonly<Record<MetaBonusId, string>> = Object.freeze({
+  hull_reinforce: '壁垒补强',
+  barrel_calibration: '膛线定标',
+  cooling_manifold: '散热歧管',
+  ash_salvage: '灰烬收集器',
+});
+
+function hasAffordableBonusId(
+  ids: readonly MetaBonusId[],
+  target: MetaBonusId,
+): boolean {
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    if (typeof id === 'string' && hasOwn(ARMORY_BONUS_DISPLAY_NAMES, id) && id === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Maps the just-ended defeat cause / surviving Boss into the single most actionable
+ * affordable permanent Armory bonus, with graceful 20-Ash fallbacks and strict suppression
+ * outside post-defeat spendable states.
+ */
+export function resolveRecommendedArmoryBonus(
+  input: ResolveRecommendedArmoryBonusInput,
+): ArmoryRecommendedBonusView | null {
+  if (
+    !input ||
+    input.isFromEndScreen !== true ||
+    input.saveFailed === true ||
+    input.devCardsReadOnly === true ||
+    sanitizeFloorNonNegInt(input.affordableBonuses) <= 0 ||
+    !Array.isArray(input.affordableBonusIds) ||
+    input.affordableBonusIds.length === 0
+  ) {
+    return null;
+  }
+
+  const rawCause = input.lastDefeatCause;
+  const hasCauseObj = typeof rawCause === 'object' && rawCause !== null && !Array.isArray(rawCause);
+  const hadBoss = input.lastDefeatHadBoss === true;
+  if (!hasCauseObj && !hadBoss) {
+    return null;
+  }
+
+  const isSelfBurn =
+    hasCauseObj &&
+    hasOwn(rawCause, 'isSelfBurn') &&
+    rawCause.isSelfBurn === true;
+  const attackKind =
+    hasCauseObj && hasOwn(rawCause, 'attackKind') && typeof rawCause.attackKind === 'string'
+      ? rawCause.attackKind
+      : undefined;
+  const ids = input.affordableBonusIds;
+
+  if (isSelfBurn) {
+    if (hasAffordableBonusId(ids, 'cooling_manifold')) {
+      return { bonusId: 'cooling_manifold', reasonTag: '防过热' };
+    }
+    if (hasAffordableBonusId(ids, 'hull_reinforce')) {
+      return { bonusId: 'hull_reinforce', reasonTag: '稳防线' };
+    }
+    return null;
+  }
+
+  if (hadBoss || attackKind === 'spit' || attackKind === 'barrage') {
+    if (hasAffordableBonusId(ids, 'barrel_calibration')) {
+      return { bonusId: 'barrel_calibration', reasonTag: hadBoss ? '破首领' : '克远吐' };
+    }
+    if (hasAffordableBonusId(ids, 'hull_reinforce')) {
+      return { bonusId: 'hull_reinforce', reasonTag: '稳防线' };
+    }
+    return null;
+  }
+
+  if (hasCauseObj) {
+    if (hasAffordableBonusId(ids, 'hull_reinforce')) {
+      return { bonusId: 'hull_reinforce', reasonTag: '稳防线' };
+    }
+    if (hasAffordableBonusId(ids, 'barrel_calibration')) {
+      return { bonusId: 'barrel_calibration', reasonTag: '提输出' };
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats an Armory permanent-bonus tile subtext within `maxWidthPx` (default `214px` at 11px CJK).
+ * Prepends a compact `★推荐(理由)` tag when actively recommended and width permits, falling back
+ * cleanly to standard level/cost copy whenever maxed, unrecommended, or constrained.
+ */
+export function formatArmoryBonusSubtext(input: FormatArmoryBonusSubtextInput): string {
+  const perLevelText = typeof input.perLevelText === 'string' ? input.perLevelText : '';
+  const currentValueText = typeof input.currentValueText === 'string' ? input.currentValueText : '';
+  if (input.isMaxed || input.nextCost === null || !Number.isFinite(input.nextCost)) {
+    return `已满级（累计 ${currentValueText}）`;
+  }
+  const safeCost = sanitizeNonNegInt(input.nextCost);
+  const hasLevels = sanitizeFloorNonNegInt(input.level) > 0;
+  const standard = hasLevels
+    ? `当前 ${currentValueText} · 下级 ${safeCost} 灰`
+    : `${perLevelText} · 升级 ${safeCost} 灰烬`;
+
+  const rawTag = input.recommendedReasonTag;
+  if (typeof rawTag !== 'string') {
+    return standard;
+  }
+  const tag = rawTag.trim();
+  if (tag.length === 0) {
+    return standard;
+  }
+
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : ARMORY_CARD_TILE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  const trimmedPerLevel = perLevelText.trim();
+  if (trimmedPerLevel.length > 0) {
+    const fullCandidate = `★推荐(${tag}) · ${trimmedPerLevel} · ${safeCost}灰`;
+    if (estimateCjk11PxTenths(fullCandidate) <= maxWidthTenths) {
+      return fullCandidate;
+    }
+    const compactPerLevel = trimmedPerLevel.replace(/\/级$/, '').replace(/\s+/g, '');
+    if (compactPerLevel.length > 0) {
+      const compactCandidate = `★推荐(${tag}) · ${compactPerLevel} · ${safeCost}灰`;
+      if (estimateCjk11PxTenths(compactCandidate) <= maxWidthTenths) {
+        return compactCandidate;
+      }
+    }
+  }
+  const minimalCandidate = `★推荐(${tag}) · ${safeCost}灰`;
+  if (estimateCjk11PxTenths(minimalCandidate) <= maxWidthTenths) {
+    return minimalCandidate;
+  }
+  return standard;
+}
+
+function collectDistinctNonEmptyStrings(source: readonly string[] | undefined): string[] {
+  if (!Array.isArray(source) || source.length === 0) {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const raw = source[i];
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !out.includes(trimmed)) {
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/**
+ * Formats the Upgrade hover/long-press detail panel title (`精确数值 · <卡名>`) and,
+ * when owned build-link partners exist and width permits (`<= 416px` at 12.5px CJK),
+ * appends exact partner card names (`· 协同：...` or T3 onboarding `· 同系：...`).
+ */
+export function formatUpgradeDetailTitle(input: FormatUpgradeDetailTitleInput): string {
+  const safeName = typeof input?.cardName === 'string' ? input.cardName.trim() : '';
+  const base = safeName.length > 0 ? `精确数值 · ${safeName}` : '精确数值';
+  if (!input) {
+    return base;
+  }
+
+  const synergyNames = collectDistinctNonEmptyStrings(input.synergyPartnerNames);
+  const badge = synergyNames.length > 0 ? '协同' : '同系';
+  const partnerNames =
+    synergyNames.length > 0 ? synergyNames : collectDistinctNonEmptyStrings(input.sameArchetypeNames);
+  if (partnerNames.length === 0) {
+    return base;
+  }
+
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  if (partnerNames.length === 2) {
+    const pairCandidate = `${base} · ${badge}：${partnerNames[0]!} / ${partnerNames[1]!}`;
+    if (estimateCjkTenths(pairCandidate, 125, 71) <= maxWidthTenths) {
+      return pairCandidate;
+    }
+  }
+  if (partnerNames.length >= 2) {
+    const compactMulti = `${base} · ${badge}：${partnerNames[0]!} +${partnerNames.length - 1}`;
+    if (estimateCjkTenths(compactMulti, 125, 71) <= maxWidthTenths) {
+      return compactMulti;
+    }
+  }
+  const singleCandidate = `${base} · ${badge}：${partnerNames[0]!}`;
+  if (estimateCjkTenths(singleCandidate, 125, 71) <= maxWidthTenths) {
+    return singleCandidate;
+  }
+  return base;
+}
+
+export interface FormatUpgradeSubHintInput {
+  readonly isTouchMode: boolean;
+  readonly isFieldTuning: boolean;
+  readonly keyHintList: string;
+  readonly isOnboardingT3BuildLink?: boolean;
+  readonly hasDirectSynergy?: boolean;
+  readonly hasSameArchetype?: boolean;
+  readonly ownedCardName?: string;
+  readonly maxWidthPx?: number;
+}
+
+export interface UpgradeSubHintView {
+  readonly text: string;
+  readonly highlighted: boolean;
+}
+
+/**
+ * Formats the Upgrade overlay sub-hint (`15px` CJK, default `<= 460px` centered inside 540px world).
+ * During Tide-3 onboarding build-synergy drafts (`appliedUpgrades.length === 1`), highlights the
+ * connection to the player's Tide-1 card immediately (even before hover / on touch where hover does
+ * not exist), with strict 3-tier width fallback and zero PC keybind leakage in touch mode.
+ */
+export function formatUpgradeSubHint(input: FormatUpgradeSubHintInput): UpgradeSubHintView {
+  const isTouchMode = input?.isTouchMode === true;
+  const isFieldTuning = input?.isFieldTuning === true;
+  const rawKeyHint = typeof input?.keyHintList === 'string' ? input.keyHintList.trim() : '';
+  const safeKeyHint = rawKeyHint.length > 0 ? rawKeyHint : '1/2/3';
+  const baselineText = isTouchMode
+    ? isFieldTuning
+      ? '轻点一张卡片挑选野战整备'
+      : '轻点选卡 · 长按卡片查看精确数值'
+    : isFieldTuning
+      ? `点击卡片或按数字键 ${safeKeyHint} 挑选一项野战整备`
+      : `点击或按 ${safeKeyHint} 选卡 · 悬停查看精确数值`;
+
+  const hasDirectSynergy = input?.hasDirectSynergy === true;
+  const hasSameArchetype = input?.hasSameArchetype === true;
+  if (
+    isFieldTuning ||
+    input?.isOnboardingT3BuildLink !== true ||
+    (!hasDirectSynergy && !hasSameArchetype)
+  ) {
+    return { text: baselineText, highlighted: false };
+  }
+
+  const safeOwnedName = typeof input.ownedCardName === 'string' ? input.ownedCardName.trim() : '';
+  if (safeOwnedName.length === 0) {
+    return { text: baselineText, highlighted: false };
+  }
+
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : UPGRADE_SUBHINT_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+  const badge = hasDirectSynergy ? '协同' : '同系';
+  const relation = hasDirectSynergy ? '联动' : '同流派';
+
+  const tier1 = isTouchMode
+    ? `亮标「${badge}」与「${safeOwnedName}」${relation} · 轻点选 / 长按看详情`
+    : `亮标「${badge}」与「${safeOwnedName}」${relation} · 按 ${safeKeyHint} 选卡`;
+  if (estimateCjkTenths(tier1, 150, 85) <= maxWidthTenths) {
+    return { text: tier1, highlighted: true };
+  }
+
+  const tier2 = isTouchMode
+    ? `亮标卡与「${safeOwnedName}」${relation} · 轻点选卡`
+    : `亮标卡与「${safeOwnedName}」${relation} · 按 ${safeKeyHint} 选卡`;
+  if (estimateCjkTenths(tier2, 150, 85) <= maxWidthTenths) {
+    return { text: tier2, highlighted: true };
+  }
+
+  const tier3 = isTouchMode
+    ? `亮标卡与首卡${relation} · 轻点选卡`
+    : `亮标卡与首卡${relation} · 按 ${safeKeyHint} 选卡`;
+  if (estimateCjkTenths(tier3, 150, 85) <= maxWidthTenths) {
+    return { text: tier3, highlighted: true };
+  }
+
+  return { text: baselineText, highlighted: false };
+}
 
 /**
  * Pure presentation view-model for Armory top guidance copy and section header highlights.
@@ -1040,7 +1514,8 @@ const ARMORY_ACTIONABLE_HEADER_COLOR = '#fbbf24';
  * headers when Ash cannot afford anything or when spending is suppressed.
  */
 export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGuidanceView {
-  const canSpend = !input.devCardsReadOnly;
+  const isFutureReadOnly = input.futureVersionConflict === true;
+  const canSpend = !input.devCardsReadOnly && !isFutureReadOnly;
   const effTurrets = canSpend ? sanitizeFloorNonNegInt(input.affordableTurrets) : 0;
   const effCards = canSpend ? sanitizeFloorNonNegInt(input.affordableCards) : 0;
   const effBonuses = canSpend ? sanitizeFloorNonNegInt(input.affordableBonuses) : 0;
@@ -1053,23 +1528,30 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
   const defaultBonusesHeaderText = '永久改装（等级上限封顶）';
 
   const effectiveMidRunChanged = !input.isFromEndScreen && input.midRunChanged;
+  const includeRecommendationField =
+    input.lastDefeatCause !== undefined ||
+    input.lastDefeatHadBoss !== undefined ||
+    input.affordableBonusIds !== undefined;
 
-  if (input.saveFailed || effectiveMidRunChanged || affordableTotal === 0) {
-    let defaultNotice = input.saveFailed
-      ? '存档写入失败（可能处于无痕模式或空间不足）'
-      : input.isTouchMode
-        ? effectiveMidRunChanged
-          ? '新装备/改装将于下局生效 · 轻点返回战斗'
-          : '轻点炮型装配或试射 · 轻点解锁规则卡与改装'
-        : input.isFromEndScreen
-          ? '1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击'
-          : effectiveMidRunChanged
-            ? '新装备/改装将于下局生效 · [Esc] / [H] 返回战斗'
-            : input.activeMidRunProgress
-              ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'
-              : '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回';
+  if (isFutureReadOnly || input.saveFailed || effectiveMidRunChanged || affordableTotal === 0) {
+    let defaultNotice = isFutureReadOnly
+      ? ARMORY_FUTURE_VERSION_READONLY_NOTICE
+      : input.saveFailed
+        ? '存档写入失败（可能处于无痕模式或空间不足）'
+        : input.isTouchMode
+          ? effectiveMidRunChanged
+            ? '新装备/改装将于下局生效 · 轻点返回战斗'
+            : '轻点炮型装配或试射 · 轻点解锁规则卡与改装'
+          : input.isFromEndScreen
+            ? '1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击'
+            : effectiveMidRunChanged
+              ? '新装备/改装将于下局生效 · [Esc] / [H] 返回战斗'
+              : input.activeMidRunProgress
+                ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'
+                : '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回';
 
     if (
+      !isFutureReadOnly &&
       affordableTotal === 0 &&
       !input.saveFailed &&
       !effectiveMidRunChanged &&
@@ -1112,8 +1594,19 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
       cardsHeaderColor: ARMORY_DEFAULT_CARDS_HEADER_COLOR,
       bonusesHeaderText: defaultBonusesHeaderText,
       bonusesHeaderColor: ARMORY_DEFAULT_BONUSES_HEADER_COLOR,
+      ...(includeRecommendationField ? { recommendedBonus: null } : {}),
     };
   }
+
+  const recommendedBonus = resolveRecommendedArmoryBonus({
+    isFromEndScreen: input.isFromEndScreen,
+    saveFailed: input.saveFailed,
+    devCardsReadOnly: input.devCardsReadOnly,
+    affordableBonuses: effBonuses,
+    lastDefeatCause: input.lastDefeatCause,
+    lastDefeatHadBoss: input.lastDefeatHadBoss,
+    affordableBonusIds: input.affordableBonusIds,
+  });
 
   let defaultNotice: string;
   if (effTurrets === 0 && effCards === 0 && effBonuses > 0) {
@@ -1122,6 +1615,15 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
       : input.isFromEndScreen
         ? `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Enter / Space / H] 出击`
         : `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Esc] / [H] 返回`;
+    if (recommendedBonus !== null) {
+      const recBonusName = ARMORY_BONUS_DISPLAY_NAMES[recommendedBonus.bonusId];
+      const recNoticeCandidate = input.isTouchMode
+        ? `▼ ${recommendedBonus.reasonTag}推荐「${recBonusName}」· 轻点下方金框`
+        : `▼ ${recommendedBonus.reasonTag}推荐「${recBonusName}」· 点击金框强化 · [Enter] 出击`;
+      if (estimateCjk12PxWidth(recNoticeCandidate) <= ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX) {
+        defaultNotice = recNoticeCandidate;
+      }
+    }
   } else if (effTurrets === 0 && effCards > 0) {
     defaultNotice = input.isTouchMode
       ? effBonuses > 0
@@ -1174,6 +1676,7 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
     cardsHeaderColor,
     bonusesHeaderText,
     bonusesHeaderColor,
+    ...(includeRecommendationField ? { recommendedBonus } : {}),
   };
 }
 
@@ -1335,6 +1838,8 @@ export interface ShowcaseActionStateInput {
   readonly activeMidRunProgress: boolean;
   readonly restartArmed: boolean;
   readonly readOnly?: boolean;
+  /** When true, local storage holds a newer schema version so unlocking/equipping is blocked in read-only mode. */
+  readonly futureVersionConflict?: boolean;
   /** When true, switches Showcase subtitle hint copy to mobile touch-swipe discoverability wording. */
   readonly isTouchMode?: boolean;
 }
@@ -1360,15 +1865,19 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
   const unlocked = input.unlocked === true;
   const equipped = unlocked && input.equipped === true;
   const readOnly = input.readOnly === true;
+  const futureVersionConflict = input.futureVersionConflict === true;
   const isTouchMode = input.isTouchMode === true;
   const activeMidRunProgress = input.activeMidRunProgress === true;
   const restartArmed = activeMidRunProgress && input.restartArmed === true;
-  const canUnlockNow = !unlocked && !readOnly && ash >= cost;
+  const canUnlockNow = !unlocked && !readOnly && !futureVersionConflict && ash >= cost;
   const missingAsh = Math.max(1, cost - ash);
 
   let badgeText: string;
   let badgeColor: string;
-  if (unlocked && input.mode === 'unlock') {
+  if (futureVersionConflict && !equipped) {
+    badgeText = '高版本只读 · 仅试射';
+    badgeColor = '#fca5a5';
+  } else if (unlocked && input.mode === 'unlock') {
     badgeText = '新炮解锁 · 实弹试射';
     badgeColor = '#fde047';
   } else if (unlocked) {
@@ -1394,6 +1903,11 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
     launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '放弃重开') : '立即出击';
     launchTone = restartArmed ? 'danger' : 'amber';
     launchTextColor = '#0b0e14';
+  } else if (futureVersionConflict) {
+    actionKind = 'locked_insufficient';
+    launchLabel = '高版本只读';
+    launchTone = 'muted';
+    launchTextColor = '#cbd5e1';
   } else if (unlocked) {
     actionKind = 'equip_and_launch';
     launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '装配并重开') : '装配并出击';
@@ -1418,7 +1932,10 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
 
   let hintText: string;
   let hintColor: string;
-  if (unlocked) {
+  if (futureVersionConflict && !equipped) {
+    hintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+    hintColor = '#fca5a5';
+  } else if (unlocked) {
     hintText = isTouchMode
       ? '拖动靶道试射 · 下方左右滑切 6 门炮'
       : '拖动靶道试射 · 左右切炮可试射全部 6 门炮';

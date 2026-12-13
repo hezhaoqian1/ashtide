@@ -1886,13 +1886,14 @@ export class BossDeathFxController {
     }
 
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
+    const rm = accessibility?.reducedMotion === true;
     const flashIntensity =
-      accessibility != null
+      !rm && accessibility != null
         ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
     const flashAllowed = flashIntensity > 0;
     const shakeIntensity =
-      accessibility != null
+      !rm && accessibility != null
         ? resolveSafeIntensity01(accessibility.shakeEnabled, accessibility.shakeIntensity)
         : 0;
     const shakeAllowed = shakeIntensity > 0;
@@ -1993,8 +1994,9 @@ export class BossDeathFxController {
       return fb;
     }
 
+    const rm = accessibility?.reducedMotion === true;
     const flashIntensity =
-      accessibility != null
+      !rm && accessibility != null
         ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
     const flashAllowed = flashIntensity > 0;
@@ -2207,8 +2209,9 @@ export class BossDeathFxController {
     initialElapsedMs: number,
     accessibility: AccessibilitySettings,
   ): void {
+    const rm = accessibility?.reducedMotion === true;
     const flashIntensity =
-      accessibility != null
+      !rm && accessibility != null
         ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
     const flashAllowed = flashIntensity > 0;

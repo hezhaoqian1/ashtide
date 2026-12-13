@@ -5,6 +5,7 @@ const FNV_PRIME = 0x01000193;
 
 const floatBuffer = new ArrayBuffer(8);
 const floatView = new DataView(floatBuffer);
+const EMPTY_ARRAY: readonly never[] = [];
 
 function hashByte(h: number, b: number): number {
   return Math.imul(h ^ (b & 0xff), FNV_PRIME) >>> 0;
@@ -33,9 +34,21 @@ function hashUint32(h: number, value: number): number {
   return h;
 }
 
+function hashUint32Field(h: number, value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+    h = hashByte(h, 0xff);
+    return hashFloat64(h, value);
+  }
+  return hashUint32(h, value);
+}
+
 function hashInt32(h: number, value: number): number {
   if (!Number.isFinite(value)) {
     return hashNonFinite(h, value);
+  }
+  if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) {
+    h = hashByte(h, 0xff);
+    return hashFloat64(h, value);
   }
   return hashUint32(h, value | 0);
 }
@@ -45,6 +58,10 @@ function hashBool(h: number, value: boolean): number {
 }
 
 function hashFloat64(h: number, value: number): number {
+  if (Number.isNaN(value)) {
+    h = hashUint32(h, 0);
+    return hashUint32(h, 0x7ff80000);
+  }
   const normalized = value === 0 ? 0 : value;
   floatView.setFloat64(0, normalized, true);
   h = hashUint32(h, floatView.getUint32(0, true));
@@ -75,8 +92,8 @@ export function hashSimState(state: SimState): string {
   let h = FNV_OFFSET_BASIS;
 
   h = hashInt32(h, state.seed);
-  h = hashUint32(h, state.rngState);
-  h = hashUint32(h, state.tick);
+  h = hashUint32Field(h, state.rngState);
+  h = hashUint32Field(h, state.tick);
   h = hashFloat64(h, state.elapsedMs);
   h = hashString(h, state.phase);
   h = hashFloat64(h, state.hp);
@@ -208,7 +225,7 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, 0x2c02);
       h = hashString(h, p.spec.eliteAffix);
     }
-    if (p.laneX !== null) {
+    if (p.laneX !== null && p.laneX !== undefined) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
     } else {
@@ -298,14 +315,14 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.lastFuelAirHitTick ?? -1);
     if (
       a.lastPainShackleTransferTick !== undefined &&
-      (a.lastPainShackleTransferTick >= 0 || !Number.isFinite(a.lastPainShackleTransferTick))
+      a.lastPainShackleTransferTick !== -1
     ) {
       h = hashInt32(h, 0x50535431);
       h = hashInt32(h, a.lastPainShackleTransferTick);
     }
     if (
       a.lastPainShackleSourceTick !== undefined &&
-      (a.lastPainShackleSourceTick >= 0 || !Number.isFinite(a.lastPainShackleSourceTick))
+      a.lastPainShackleSourceTick !== -1
     ) {
       h = hashInt32(h, 0x50535331);
       h = hashInt32(h, a.lastPainShackleSourceTick);
@@ -414,11 +431,11 @@ export function hashSimState(state: SimState): string {
     if (p.inLaw3Hot === true) {
       h = hashInt32(h, 0x1a3f9d);
     }
-    if (p.emberPlantsCount !== undefined && (p.emberPlantsCount > 0 || !Number.isFinite(p.emberPlantsCount))) {
+    if (p.emberPlantsCount !== undefined && p.emberPlantsCount !== 0) {
       h = hashInt32(h, 0x454d4231);
       h = hashInt32(h, p.emberPlantsCount);
     }
-    if (p.emberVolleyId !== undefined && (p.emberVolleyId > 0 || !Number.isFinite(p.emberVolleyId))) {
+    if (p.emberVolleyId !== undefined && p.emberVolleyId !== 0) {
       h = hashInt32(h, 0x454d4232);
       h = hashInt32(h, p.emberVolleyId);
     }
@@ -441,6 +458,7 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x2b9c, p.isSplitSideBeam === true);
     h = hashTaggedInt(h, 0x3a91, p.terminalRefundsUsed ?? 0);
     h = hashTaggedFloat(h, 0x3a95, p.shotHeatPerProjectile ?? 0);
+    h = hashTaggedFloat(h, 0x3a96, p.critMultApplied ?? 0);
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
@@ -460,7 +478,7 @@ export function hashSimState(state: SimState): string {
     }
   }
 
-  const burnZones = state.burnZones ?? [];
+  const burnZones = state.burnZones ?? EMPTY_ARRAY;
   h = hashInt32(h, burnZones.length);
   for (let i = 0; i < burnZones.length; i += 1) {
     const z = burnZones[i]!;
@@ -476,7 +494,7 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x2b7f, z.dpsIncludesTuning === true);
   }
 
-  const deployables = state.deployables ?? [];
+  const deployables = state.deployables ?? EMPTY_ARRAY;
   h = hashInt32(h, deployables.length);
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
@@ -496,7 +514,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, d.side);
   }
 
-  const painShackles = state.painShackles ?? [];
+  const painShackles = state.painShackles ?? EMPTY_ARRAY;
   h = hashInt32(h, painShackles.length);
   for (let i = 0; i < painShackles.length; i += 1) {
     const link = painShackles[i]!;
@@ -662,7 +680,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, cm.ventBarrierMaxGrantsPerTide ?? 0);
   h = hashInt32(h, cm.ventBarrierGrantsInTide ?? 0);
   // Batch 1 expansion modifiers (undefined hashes identically to default ExpansionCardModifiers)
-  const em = state.expansionMods;
+  const em = state.expansionMods ?? undefined;
   h = hashBool(h, em?.hasGearshiftSurge === true);
   h = hashInt32(h, em?.gearshiftTriggerCooldownTicks ?? 0);
   h = hashInt32(h, em?.gearshiftWindowDurationTicks ?? 0);
@@ -786,7 +804,7 @@ export function hashSimState(state: SimState): string {
   if (
     em !== undefined &&
     em.aegisMaxShieldForgedPerTide !== undefined &&
-    (em.aegisMaxShieldForgedPerTide > 0 || !Number.isFinite(em.aegisMaxShieldForgedPerTide))
+    em.aegisMaxShieldForgedPerTide !== 0
   ) {
     h = hashInt32(h, 0x41454731);
     h = hashFloat64(h, em.aegisMaxShieldForgedPerTide);
@@ -794,7 +812,7 @@ export function hashSimState(state: SimState): string {
   if (
     em !== undefined &&
     em.aegisForgedInTide !== undefined &&
-    (em.aegisForgedInTide > 0 || !Number.isFinite(em.aegisForgedInTide))
+    em.aegisForgedInTide !== 0
   ) {
     h = hashInt32(h, 0x41454732);
     h = hashFloat64(h, em.aegisForgedInTide);
@@ -933,10 +951,16 @@ export function hashSimState(state: SimState): string {
   if (
     em !== undefined &&
     em.bulwarkRebuiltInTide !== undefined &&
-    (em.bulwarkRebuiltInTide > 0 || !Number.isFinite(em.bulwarkRebuiltInTide))
+    em.bulwarkRebuiltInTide !== 0
   ) {
     h = hashInt32(h, 0x42554c31);
     h = hashFloat64(h, em.bulwarkRebuiltInTide);
+  }
+  if (em !== undefined && em.hasBulwarkSlam === true) {
+    h = hashOptInt(h, 0x42554c32, em.bulwarkActiveVentDelayTicks);
+    h = hashOptFloat(h, 0x42554c33, em.bulwarkActiveVentBarrierCost);
+    h = hashOptFloat(h, 0x42554c34, em.bulwarkActiveVentMinBarrier);
+    h = hashTaggedInt(h, 0x42554c35, em.bulwarkActiveVentTicks ?? 0);
   }
   if (em !== undefined) {
     h = hashTaggedInt(hashTaggedBool(hashTaggedInt(hashTaggedFloat(hashTaggedInt(hashTaggedBool(h, 0x2b01, em.hasFurnaceOverpressure === true), 0x2b02, em.furnaceStacks ?? 0), 0x2b03, em.furnaceHeatAccum ?? 0), 0x2b04, em.furnaceIdleTicks ?? 0), 0x2b05, em.furnaceOverpressureArmed === true), 0x2b06, em.furnaceLastBlastShotSeq ?? 0);
@@ -1029,11 +1053,11 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x3a01, em.hasCryoInversion === true);
     h = hashOptFloat(h, 0x3a02, em.cryoHotPenaltyStartRatio); h = hashOptFloat(h, 0x3a03, em.cryoHotPenaltyPer10Pct); h = hashOptFloat(h, 0x3a04, em.cryoOverheatLockReductionRatio);
     h = hashOptFloat(h, 0x3a30, em.cryoRedlineFireRateMult); h = hashOptFloat(h, 0x3a31, em.cryoRedlineArmorShredBonus);
-    h = hashTaggedBool(h, 0x3a05, em.hasTerminalExecution === true); h = hashOptInt(h, 0x3a06, em.terminalInitialPierceDelta); h = hashOptFloat(h, 0x3a07, em.terminalDamageMult);
+    h = hashTaggedBool(h, 0x3a05, em.hasTerminalExecution === true); h = hashOptInt(h, 0x3a06, em.terminalInitialPierceDelta); h = hashOptInt(h, 0x3a32, em.terminalMaxStartingPierceLeft); h = hashOptFloat(h, 0x3a07, em.terminalDamageMult);
     if (em.terminalGuaranteedCrit !== undefined) h = hashBool(hashInt32(h, 0x3a08), em.terminalGuaranteedCrit);
     h = hashOptInt(h, 0x3a09, em.terminalKillPierceRefund); h = hashOptInt(h, 0x3a0a, em.terminalMaxRefundsPerProj);
     h = hashTaggedBool(h, 0x3a0b, em.hasClusterCinderlets === true); h = hashOptInt(h, 0x3a0c, em.cinderletCount); h = hashOptInt(h, 0x3a0d, em.cinderletCooldownResetTicks); h = hashTaggedInt(h, 0x3a0e, em.cinderletCooldownTicks ?? 0);
-    h = hashOptFloat(h, 0x3a0f, em.cinderletScatterRadiusRoadUnits); h = hashOptFloat(h, 0x3a10, em.cinderletBlastRadiusRoadUnits); h = hashOptInt(h, 0x3a11, em.cinderletFuseTicks);
+    h = hashOptFloat(h, 0x3a0f, em.cinderletScatterRadiusRoadUnits); h = hashOptFloat(h, 0x3a10, em.cinderletBlastRadiusRoadUnits); h = hashOptInt(h, 0x3a11, em.cinderletFuseTicks); h = hashOptInt(h, 0x3a33, em.cinderletArmingTicks);
     h = hashOptFloat(h, 0x3a12, em.cinderletFlatDamage); h = hashOptFloat(h, 0x3a13, em.cinderletBaseDamageScale); h = hashOptFloat(h, 0x3a14, em.cinderletDamageCap);
     h = hashOptFloat(h, 0x3a15, em.cinderletArmorShred); h = hashOptFloat(h, 0x3a16, em.cinderletMaxCritMultCap); h = hashOptInt(h, 0x3a17, em.cinderletMaxGlobal);
     h = hashTaggedBool(h, 0x3a18, em.hasTrenchBaffle === true); h = hashOptFloat(h, 0x3a19, em.trenchMeleeDamageMult); h = hashOptFloat(h, 0x3a1a, em.trenchRangedDamageMult);
@@ -1216,6 +1240,9 @@ export function hashSimState(state: SimState): string {
       h = hashString(h, typeof poolCardId === 'string' ? poolCardId : '');
     }
   }
+  if (em?.emptyCardPool === true) {
+    h = hashInt32(h, 0x504f4f4c);
+  }
 
   h = hashString(h, state.activeDraftKind ?? '');
 
@@ -1233,12 +1260,24 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, typeof appliedId === 'string' ? appliedId : '');
   }
 
-  const ownedTuningKeys = Object.keys(state.ownedTuningCounts).sort();
-  h = hashInt32(h, ownedTuningKeys.length);
-  for (let i = 0; i < ownedTuningKeys.length; i += 1) {
-    const key = ownedTuningKeys[i]!;
-    h = hashString(h, key);
-    h = hashInt32(h, state.ownedTuningCounts[key] ?? 0);
+  const ownedTuningCounts = state.ownedTuningCounts;
+  if (
+    ownedTuningCounts !== null &&
+    ownedTuningCounts !== undefined &&
+    typeof ownedTuningCounts === 'object'
+  ) {
+    const ownedTuningKeys = Object.keys(ownedTuningCounts);
+    if (ownedTuningKeys.length > 1) {
+      ownedTuningKeys.sort();
+    }
+    h = hashInt32(h, ownedTuningKeys.length);
+    for (let i = 0; i < ownedTuningKeys.length; i += 1) {
+      const key = ownedTuningKeys[i]!;
+      h = hashString(h, key);
+      h = hashInt32(h, ownedTuningCounts[key] ?? 0);
+    }
+  } else {
+    h = hashInt32(h, 0);
   }
 
   h = hashInt32(h, state.upgradeChoices.length);
@@ -1254,7 +1293,7 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, choice.oneLiner ?? '');
   }
 
-  if (state.summary !== null) {
+  if (state.summary !== null && state.summary !== undefined) {
     h = hashBool(h, true);
     h = hashString(h, state.summary.outcome);
     h = hashInt32(h, state.summary.finalTide);

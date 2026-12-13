@@ -4,12 +4,15 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BLADE_MAX_FLANK_ARC,
   BOSS_ENGAGE_Y,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   clampThrottleTier,
   computeFlareSkitterPounceSpeedMult,
+  DEFAULT_AIM_ANGLE,
   DEFAULT_MAX_HP,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   getThrottleTierSpec,
+  isBossLungeSurging,
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
   MIN_MOVING_ASHER_SPEED,
@@ -18,6 +21,8 @@ import {
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TOP_ENGAGE_Y,
+  TURRET_X,
+  TURRET_Y,
 } from './constants.ts';
 import { nextRange } from './rng.ts';
 import {
@@ -248,6 +253,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     lastOfferedRuleCardIds: [],
     consecutiveNoExpansionDrafts: 0,
     poolCardIds: [],
+    emptyCardPool: false,
   };
 }
 
@@ -266,7 +272,7 @@ export function getUnshieldedIncomingDamageMultExpansion(state: SimState): numbe
   if (state.cardMods.ventBarrierHp > 0) {
     return 1;
   }
-  return sanitizeFinite(em.aegisUnshieldedIncomingMult ?? 1.16, 1.16, 1, 10);
+  return sanitizeFinite(em.aegisUnshieldedIncomingMult, 1.16, 1, 10);
 }
 
 export const EXPANSION_MAX_BURN_ZONES = 16;
@@ -292,12 +298,12 @@ export function getCrossTideBarrierRetentionCap(state: SimState): number {
   }
   const em = state.expansionMods;
   if (em?.hasWeldDroneBay === true) {
-    const weldCap = sanitizeFinite(em.weldBarrierCap ?? WELD_CFG.barrierCap, WELD_CFG.barrierCap, 1, 36);
+    const weldCap = sanitizeFinite(em.weldBarrierCap, WELD_CFG.barrierCap, 1, 36);
     cap = Math.max(cap, weldCap);
   }
   if (em?.hasSlagPlateConverter === true) {
     const ratio = clamp(
-      sanitizeFinite(em.slagPlateBarrierCapRatio ?? SLAG_PLATE_CFG.barrierCapMaxHpRatio, SLAG_PLATE_CFG.barrierCapMaxHpRatio, 0.1, 2),
+      sanitizeFinite(em.slagPlateBarrierCapRatio, SLAG_PLATE_CFG.barrierCapMaxHpRatio, 0.1, 2),
       0.1,
       2,
     );
@@ -307,7 +313,7 @@ export function getCrossTideBarrierRetentionCap(state: SimState): number {
   }
   if (em?.hasThermalShieldCapacitor === true) {
     const cap54 = sanitizeFinite(
-      em.thermalShieldCap ?? THERMAL_SHIELD_CFG.shieldCap,
+      em.thermalShieldCap,
       THERMAL_SHIELD_CFG.shieldCap,
       1,
       1_000_000,
@@ -455,6 +461,7 @@ export interface ExpansionDamageOutcome {
   effectiveArmorShred?: number;
   shieldBeforeHit?: number;
   hardnessAtHit?: number;
+  critMultApplied?: number;
 }
 
 export interface ExpansionDamageCallbacks {
@@ -816,7 +823,7 @@ function getOrInitVacuumLanes(state: SimState): VacuumSlipstreamLane[] {
 export function getGlobalKnockbackMultExpansion(state: SimState): number {
   const em = state.expansionMods;
   return em?.hasVacuumSlipstream === true
-    ? sanitizeFinite(em.vacuumKnockbackMult ?? VACUUM_CFG.knockbackMultiplier, VACUUM_CFG.knockbackMultiplier, 0, 10)
+    ? sanitizeFinite(em.vacuumKnockbackMult, VACUUM_CFG.knockbackMultiplier, 0, 10)
     : 1;
 }
 
@@ -835,7 +842,7 @@ export function getOverheatCoolRateMultExpansion(state: SimState): number {
     }
   }
   if (em.hasCryoInversion === true) {
-    const red = clamp(sanitizeFinite(em.cryoOverheatLockReductionRatio ?? CRYO_CFG.overheatLockReductionRatio, CRYO_CFG.overheatLockReductionRatio, 0, 0.9), 0, 0.9);
+    const red = clamp(sanitizeFinite(em.cryoOverheatLockReductionRatio, CRYO_CFG.overheatLockReductionRatio, 0, 0.9), 0, 0.9);
     if (red > 0) mult *= 1 / (1 - red);
   }
   return mult;
@@ -855,15 +862,15 @@ export function getCryoHotFireRateMultExpansion(state: SimState, heatRatioOverri
   const lowMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, CRYO_CFG.lowRedlineMaxRatio, lowMin, 1), lowMin, 1);
   if (!state.turret.overheated && ratio >= lowMin - 1e-9 && ratio <= lowMax + 1e-9) {
     return sanitizeFinite(
-      em.cryoRedlineFireRateMult ?? CRYO_CFG.coldFireRateMultiplier,
+      em.cryoRedlineFireRateMult,
       CRYO_CFG.coldFireRateMultiplier,
       0.1,
       10,
     );
   }
-  const startRatio = clamp(sanitizeFinite(em.cryoHotPenaltyStartRatio ?? CRYO_CFG.hotFireRatePenaltyStartRatio, CRYO_CFG.hotFireRatePenaltyStartRatio, 0, 1), 0, 1);
+  const startRatio = clamp(sanitizeFinite(em.cryoHotPenaltyStartRatio, CRYO_CFG.hotFireRatePenaltyStartRatio, 0, 1), 0, 1);
   if (ratio <= startRatio + 1e-9) return 1;
-  const penaltyPer10 = sanitizeFinite(em.cryoHotPenaltyPer10Pct ?? CRYO_CFG.hotFireRatePenaltyPer10Pct, CRYO_CFG.hotFireRatePenaltyPer10Pct, 0, 1);
+  const penaltyPer10 = sanitizeFinite(em.cryoHotPenaltyPer10Pct, CRYO_CFG.hotFireRatePenaltyPer10Pct, 0, 1);
   return Math.max(CRYO_FIRE_RATE_MULT_FLOOR, 1 - (ratio - startRatio) * 10 * penaltyPer10);
 }
 
@@ -885,7 +892,7 @@ export function computeExpansionThrottleFireRateMult(
       : (em?.quenchRecoveryTicks ?? 0) > 0;
   if (em !== undefined && em.hasQuenchDischarge === true && (tier === 0 || recoveryActive)) {
     return sanitizeFinite(
-      em.quenchCoolTierFireRateMult ?? QUENCH_CFG.coolTierFireRateMultiplier,
+      em.quenchCoolTierFireRateMult,
       QUENCH_CFG.coolTierFireRateMultiplier,
       0.05,
       10,
@@ -915,15 +922,39 @@ function round4(value: number): number {
 }
 
 function sanitizeFinite(
-  value: number,
+  value: number | undefined,
   fallback: number,
   min: number,
   max?: number,
 ): number {
-  const safe = Number.isFinite(value) ? value : fallback;
+  const safe = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   const lowered = safe < min ? min : safe;
   const clamped = max !== undefined && lowered > max ? max : lowered;
   return clamped === 0 ? 0 : clamped;
+}
+
+function sanitizeInt(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const truncated = Math.trunc(sanitizeFinite(value, fallback, min, max));
+  return truncated === 0 ? 0 : truncated;
+}
+
+function safeAngle(angle: number, fallback = DEFAULT_AIM_ANGLE): number {
+  if (!Number.isFinite(angle)) {
+    return fallback;
+  }
+  return angle === 0 ? 0 : angle;
+}
+
+function decrementFiniteTicks(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.trunc(value) - 1);
 }
 
 function getEffectiveCritMultiplier(state: SimState): number {
@@ -946,10 +977,16 @@ function getEffectiveCritMultiplier(state: SimState): number {
   );
   const em = state.expansionMods;
   if (em !== undefined && em.hasClusterCinderlets === true) {
-    const cap = sanitizeFinite(em.cinderletMaxCritMultCap ?? CINDERLET_CFG.maxCritMultiplierCap, CINDERLET_CFG.maxCritMultiplierCap, 1, 10);
+    const cap = sanitizeFinite(em.cinderletMaxCritMultCap, CINDERLET_CFG.maxCritMultiplierCap, 1, 10);
     if (mult > cap) mult = cap;
   }
   return mult;
+}
+
+function resolveAppliedCritMult(state: SimState, applied?: number): number {
+  return applied !== undefined && Number.isFinite(applied) && applied > 1
+    ? applied
+    : getEffectiveCritMultiplier(state);
 }
 
 const CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
@@ -1162,7 +1199,7 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
   const em = state.expansionMods;
   const floorTicks = Math.max(
     1,
-    Math.trunc(sanitizeFinite(em?.emberAttachCooldownTicks ?? 15, 15, 1, 60_000)),
+    Math.trunc(sanitizeFinite(em?.emberAttachCooldownTicks, 15, 1, 60_000)),
   );
   const floorSec = floorTicks / TICK_RATE;
   const fireRate = Math.max(
@@ -1170,7 +1207,7 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
     sanitizeFinite(state.turret.spec.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.1, 1_000),
   );
   const effectiveAttachCdSec = Math.max(floorSec, 0.9 / fireRate);
-  return Math.max(1, Math.round(effectiveAttachCdSec * TICK_RATE));
+  return sanitizeInt(Math.round(effectiveAttachCdSec * TICK_RATE), 15, 1, 36_000);
 }
 
 function isAsherInvulnerable(asher: Asher): boolean {
@@ -1811,14 +1848,14 @@ export function applyExpansionCardEffect(
         Math.trunc(sanitizeFinite(effect.relayMaxTargets, 3, 1, 50)),
       );
       em.pylonRelayDamageRatio = round4(
-        sanitizeFinite(effect.relayDamageRatio, 0.5, 0, 10),
+        sanitizeFinite(effect.relayDamageRatio, 0.35, 0, 10),
       );
       em.pylonRelayArmorShred = round4(
         clamp(sanitizeFinite(effect.relayArmorShred, 0.45, 0, 1), 0, 1),
       );
       em.pylonRelayCooldownDurationTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.relayCooldownSec, 0.4, 0.02, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.relayCooldownSec, 0.65, 0.02, 60) * TICK_RATE),
       );
       em.pylonGlobalRelayCooldownTicks = 0;
       em.pylonDirectDamageMult = round4(
@@ -1880,9 +1917,25 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
       );
       em.casingUnshieldedDamageMult = round4(
-        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.9, 0.05, 10),
+        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.84, 0.05, 10),
       );
       em.casingSuppressShieldBreak = effect.suppressShieldBreakTriggers !== false;
+      if (effect.heatPerShotMultiplier !== undefined) {
+        const casingHeatMult = round4(sanitizeFinite(effect.heatPerShotMultiplier, 1, 0.05, 10));
+        if (casingHeatMult !== 1) {
+          const spec = state.turret.spec;
+          const baseHeatPerShot = sanitizeFinite(
+            spec.heatPerShot,
+            DEFAULT_TURRET_SPEC.heatPerShot,
+            0,
+            1_000_000,
+          );
+          state.turret.spec = {
+            ...spec,
+            heatPerShot: round4(baseHeatPerShot * casingHeatMult),
+          };
+        }
+      }
       break;
     }
 
@@ -1971,10 +2024,10 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.activeHeatMultiplier, 1.12, 1, 10),
       );
       em.shackleArmorShred = round4(
-        clamp(sanitizeFinite(effect.armorShred ?? 0.65, 0.65, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.armorShred, 0.65, 0, 1), 0, 1),
       );
       em.shackleDirectDamageMult = round4(
-        sanitizeFinite(effect.directDamageMultiplier ?? 0.98, 0.98, 0.05, 10),
+        sanitizeFinite(effect.directDamageMultiplier, 0.98, 0.05, 10),
       );
       em.lastShackleTargetId = 0;
       em.lastShackleHitTick = -1;
@@ -2029,6 +2082,22 @@ export function applyExpansionCardEffect(
       );
       em.bulwarkAbsorbedAccum = 0;
       em.bulwarkRebuiltInTide = 0;
+      em.bulwarkActiveVentDelayTicks = Math.max(
+        1,
+        Math.round(sanitizeFinite(effect.activeVentHoldSec, 0.35, 0.05, 60) * TICK_RATE),
+      );
+      em.bulwarkActiveVentBarrierCost = round2(
+        sanitizeFinite(effect.activeVentBarrierCost, 10, 1, 1_000_000),
+      );
+      em.bulwarkActiveVentMinBarrier = round2(
+        sanitizeFinite(
+          effect.activeVentMinBarrier,
+          em.bulwarkActiveVentBarrierCost,
+          em.bulwarkActiveVentBarrierCost,
+          1_000_000,
+        ),
+      );
+      em.bulwarkActiveVentTicks = 0;
 
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
       const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
@@ -2110,7 +2179,7 @@ export function applyExpansionCardEffect(
       em.capacitorStunImmunityTicks = Math.max(1, Math.round(sanitizeFinite(effect.stunImmunitySec, CAPACITOR_CFG.stunImmunitySec, 0.05, 60) * TICK_RATE));
       const spec = state.turret.spec;
       em.capacitorConvertedBaseCrit = round4(clamp(
-        sanitizeFinite(em.capacitorConvertedBaseCrit ?? 0, 0, 0, 1) + clamp(sanitizeFinite(spec.critChance, 0, 0, 1), 0, 1), 0, 1,
+        sanitizeFinite(em.capacitorConvertedBaseCrit, 0, 0, 1) + clamp(sanitizeFinite(spec.critChance, 0, 0, 1), 0, 1), 0, 1,
       ));
       resetBatch2BCombatState(em, true);
       state.turret.spec = { ...spec, critChance: 0 };
@@ -2141,7 +2210,7 @@ export function applyExpansionCardEffect(
       const nextSpeed = Math.max(1, round2(sanitizeFinite(spec.projectileSpeed, DEFAULT_TURRET_SPEC.projectileSpeed, 1, 100_000) * sanitizeFinite(effect.projectileSpeedMultiplier, SLAG_MINE_CFG.projectileSpeedMultiplier, 0.1, 10)));
       const fuseAddSec = sanitizeFinite(effect.mortarFuseAddSec, 0, 0, 10);
       state.turret.spec = spec.delivery === 'delayed_mortar'
-        ? { ...spec, projectileSpeed: nextSpeed, fuseSec: round4(sanitizeFinite(spec.fuseSec ?? 0.5, 0.5, 0.05, 30) + fuseAddSec) }
+        ? { ...spec, projectileSpeed: nextSpeed, fuseSec: round4(sanitizeFinite(spec.fuseSec, 0.5, 0.05, 30) + fuseAddSec) }
         : { ...spec, projectileSpeed: nextSpeed };
       break;
     }
@@ -2164,6 +2233,9 @@ export function applyExpansionCardEffect(
     case 'terminal_pierce_execution': {
       em.hasTerminalExecution = true;
       em.terminalInitialPierceDelta = Math.trunc(sanitizeFinite(effect.initialPierceDelta, TERMINAL_CFG.initialPierceDelta, -20, 0));
+      if (effect.maxStartingPierceLeft !== undefined) {
+        em.terminalMaxStartingPierceLeft = Math.max(0, Math.trunc(sanitizeFinite(effect.maxStartingPierceLeft, 2, 0, 20)));
+      }
       em.terminalDamageMult = round4(sanitizeFinite(effect.terminalDamageMultiplier, TERMINAL_CFG.terminalDamageMultiplier, 0.1, 10));
       em.terminalGuaranteedCrit = effect.terminalGuaranteedCrit !== false;
       em.terminalKillPierceRefund = Math.max(1, Math.trunc(sanitizeFinite(effect.killPierceRefund, TERMINAL_CFG.killPierceRefund, 1, 20)));
@@ -2176,6 +2248,8 @@ export function applyExpansionCardEffect(
       em.cinderletCooldownResetTicks = Math.max(1, Math.round(sanitizeFinite(effect.triggerCooldownSec, CINDERLET_CFG.triggerCooldownSec, 0.05, 60) * TICK_RATE));
       em.cinderletScatterRadiusRoadUnits = round2(sanitizeFinite(effect.scatterRadiusRoadUnits, CINDERLET_CFG.scatterRadiusRoadUnits, 1, 10_000));
       em.cinderletBlastRadiusRoadUnits = round2(sanitizeFinite(effect.blastRadiusRoadUnits, CINDERLET_CFG.blastRadiusRoadUnits, 1, 10_000));
+      const defaultArmingSec = CINDERLET_CFG.armingSec ?? 0.25;
+      em.cinderletArmingTicks = Math.max(0, Math.round(sanitizeFinite(effect.armingSec, defaultArmingSec, 0, 60) * TICK_RATE));
       em.cinderletFuseTicks = Math.max(1, Math.round(sanitizeFinite(effect.fuseSec, CINDERLET_CFG.fuseSec, 0.05, 60) * TICK_RATE));
       em.cinderletFlatDamage = round2(sanitizeFinite(effect.flatDamage, CINDERLET_CFG.flatDamage, 0, 1_000_000));
       em.cinderletBaseDamageScale = round4(sanitizeFinite(effect.baseDamageScale, CINDERLET_CFG.baseDamageScale, 0, 100));
@@ -2237,14 +2311,14 @@ export function applyExpansionCardEffect(
       em.chokeBorePierceDamageBonusPerStack = round4(clamp(sanitizeFinite(effect.pierceDamageBonusPerStack, CHOKE_BORE_CFG.pierceDamageBonusPerStack, 0, 5), 0, 5));
       em.chokeBorePierceDamageMaxStacks = Math.max(0, Math.trunc(sanitizeFinite(effect.pierceDamageMaxStacks, CHOKE_BORE_CFG.pierceDamageMaxStacks, 0, 20)));
       em.chokeBoreFirstPierceHeatRefundRatio = round4(clamp(sanitizeFinite(effect.firstPierceHeatRefundRatio, CHOKE_BORE_CFG.firstPierceHeatRefundRatio, 0, 0.5), 0, 0.5));
-      const spec = state.turret.spec; const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
+      const spec = state.turret.spec; const specRange = sanitizeFinite(spec.range, 0, 0, 100_000);
       const optMinPx = round2(sanitizeFinite(effect.optimalRangeMinRoadUnits, CHOKE_BORE_CFG.optimalRangeMinRoadUnits, 0, 100_000) * ROAD_TO_WORLD_SCALE);
-      const curOpt = sanitizeFinite(spec.optimalRangeMax ?? specRange, specRange, 0, 100_000);
+      const curOpt = sanitizeFinite(spec.optimalRangeMax, specRange, 0, 100_000);
       const baseFr = sanitizeFinite(spec.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000);
       state.turret.spec = {
         ...spec,
         spreadRad: round4(sanitizeFinite(spec.spreadRad, DEFAULT_TURRET_SPEC.spreadRad, 0, Math.PI / 2) * spreadMult),
-        heatSpreadRad: round4(sanitizeFinite(spec.heatSpreadRad ?? 0, 0, 0, Math.PI / 2) * spreadMult),
+        heatSpreadRad: round4(sanitizeFinite(spec.heatSpreadRad, 0, 0, Math.PI / 2) * spreadMult),
         projectileSpeed: Math.max(1, round2(sanitizeFinite(spec.projectileSpeed, DEFAULT_TURRET_SPEC.projectileSpeed, 1, 100_000) * sanitizeFinite(effect.projectileSpeedMultiplier, CHOKE_BORE_CFG.projectileSpeedMultiplier, 0.1, 10))),
         pierce: Math.max(0, Math.trunc(sanitizeFinite(spec.pierce, DEFAULT_TURRET_SPEC.pierce, 0, 1_000))) + Math.max(0, Math.trunc(sanitizeFinite(effect.pierceBonus, CHOKE_BORE_CFG.pierceBonus, 0, 20))),
         optimalRangeMax: specRange > 0 ? Math.min(specRange, Math.max(curOpt, optMinPx)) : Math.max(curOpt, optMinPx),
@@ -2284,7 +2358,7 @@ export function applyExpansionCardEffect(
       em.bulkheadInvulnDurationTicks = Math.max(1, Math.round(sanitizeFinite(effect.invulnDurationSec, BULKHEAD_CFG.invulnDurationSec, 0.05, 60) * TICK_RATE));
       em.bulkheadFireRateBoostMult = round4(sanitizeFinite(effect.fireRateBoostMultiplier, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10));
       em.bulkheadPostTriggerCoolMult = round4(clamp(sanitizeFinite(effect.postTriggerCoolMultiplier, BULKHEAD_CFG.postTriggerCoolMultiplier, 0.05, 10), 0.05, 10));
-      em.bulkheadMinHullLossRatio = round4(clamp(sanitizeFinite(effect.minHullLossRatioOnTrigger ?? 0.1, 0.1, 0, 1), 0, 1));
+      em.bulkheadMinHullLossRatio = round4(clamp(sanitizeFinite(effect.minHullLossRatioOnTrigger, 0.1, 0, 1), 0, 1));
       const hpMult = sanitizeFinite(effect.maxHpMultiplier, BULKHEAD_CFG.maxHpMultiplier, 0.05, 100);
       cm.maxHpMultiplier = round4(sanitizeFinite(cm.maxHpMultiplier, 1, 0.05, 100) * hpMult);
       const nextMaxHp = Math.max(1, Math.round(sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000) * hpMult));
@@ -2341,9 +2415,9 @@ export function applyExpansionCardEffect(
       em.thermalShieldPassiveCoolMult = coolMult;
       em.thermalShieldTimerTicks = 0;
       em.thermalShieldLastFireTick = -1;
-      em.thermalShieldMaxRegenPerTide = round2(sanitizeFinite(effect.maxBarrierRegenPerTide ?? 30, 30, 0, 1_000_000));
+      em.thermalShieldMaxRegenPerTide = round2(sanitizeFinite(effect.maxBarrierRegenPerTide, 30, 0, 1_000_000));
       em.thermalShieldRegenUsedInTide = 0;
-      em.thermalShieldMaxCancelsPerTide = Math.max(0, Math.trunc(sanitizeFinite(effect.maxOverheatCancelsPerTide ?? 2, 2, 0, 100)));
+      em.thermalShieldMaxCancelsPerTide = Math.max(0, Math.trunc(sanitizeFinite(effect.maxOverheatCancelsPerTide, 2, 0, 100)));
       em.thermalShieldCancelsUsedInTide = 0;
       const spec = state.turret.spec;
       const prevCool = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
@@ -2553,9 +2627,9 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.aegisEmpoweredShotsLeft = 0;
     em.aegisHitCounter = 0;
     em.aegisForgedInTide = 0;
-    const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 36, 36, 1, 1_000_000);
+    const minMax = sanitizeFinite(em.aegisMinMaxBarrier, 36, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
-    const tideStart = sanitizeFinite(em.aegisTideStartShield ?? 14, 14, 0, 1_000_000);
+    const tideStart = sanitizeFinite(em.aegisTideStartShield, 14, 0, 1_000_000);
     const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
     const retentionCap = getCrossTideBarrierRetentionCap(state);
     cm.ventBarrierHp = Math.min(
@@ -2564,9 +2638,9 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     );
   }
   if (em.hasShoulderAutocannon === true) {
-    const maxCharges = Math.max(1, Math.trunc(em.shoulderMaxAmmoCharges ?? 12));
-    const startCharges = Math.max(0, Math.trunc(em.shoulderTideStartAmmoCharges ?? 3));
-    em.shoulderAmmoCharges = Math.min(maxCharges, startCharges);
+    const maxCharges = sanitizeInt(em.shoulderMaxAmmoCharges, 12, 1, 1_000);
+    const startCharges = sanitizeInt(em.shoulderTideStartAmmoCharges, 3, 0, maxCharges);
+    em.shoulderAmmoCharges = startCharges;
     em.shoulderChargeHeatAccumulator = 0;
     em.lastMainHitTick = -1;
     em.lastMainHitAsherId = 0;
@@ -2594,9 +2668,10 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
     em.bulwarkCooldownTicks = 0;
     em.bulwarkAbsorbedAccum = 0;
     em.bulwarkRebuiltInTide = 0;
-    const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 36, 36, 1, 1_000_000);
+    em.bulwarkActiveVentTicks = 0;
+    const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier, 36, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
-    const tideStart = sanitizeFinite(em.bulwarkTideStartShield ?? 10, 10, 0, 1_000_000);
+    const tideStart = sanitizeFinite(em.bulwarkTideStartShield, 10, 0, 1_000_000);
     const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
     const retentionCap = getCrossTideBarrierRetentionCap(state);
     cm.ventBarrierHp = Math.min(
@@ -2692,6 +2767,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkAbsorbedAccum = 0;
+    em.bulwarkActiveVentTicks = 0;
   }
   resetBatch2BCombatState(em, false);
   resetBatch3ACombatState(state, em, false);
@@ -2721,6 +2797,7 @@ export function onEnterOverheatExpansion(state: SimState): void {
   }
   if (em.hasBulwarkSlam === true) {
     em.bulwarkAbsorbedAccum = 0;
+    em.bulwarkActiveVentTicks = 0;
   }
   // #24 窑压蓄爆膛: retain stacks across overheat and arm first post-overheat shot!
   if (em.hasFurnaceOverpressure === true) {
@@ -2751,7 +2828,7 @@ export function pruneDeadPainShackles(state: SimState): void {
   let write = 0;
   for (let i = 0; i < shackles.length; i += 1) {
     const link = shackles[i]!;
-    if (link.remainingTicks <= 0) {
+    if (!Number.isFinite(link.remainingTicks) || link.remainingTicks <= 0) {
       continue;
     }
     const a = findLiveAsherById(state, link.aId);
@@ -2832,7 +2909,13 @@ export function stepExpansionTickTimers(state: SimState): void {
     const wasActive = em.quenchRecoveryTicks > 0;
     const nextRecovery = decrementExpansionCooldownCounter(em.quenchRecoveryTicks);
     em.quenchRecoveryTicks = nextRecovery;
-    if (wasActive && nextRecovery === 0 && !state.turret.overheated && state.turret.fireCooldown > 0) {
+    if (
+      wasActive &&
+      nextRecovery === 0 &&
+      !state.turret.overheated &&
+      Number.isFinite(state.turret.fireCooldown) &&
+      state.turret.fireCooldown > 0
+    ) {
       const curTier = clampThrottleTier(state.turret.throttleTier);
       const baseTierMult = getThrottleTierSpec(curTier).fireRateMult;
       const prevMult = computeExpansionThrottleFireRateMult(state, curTier, baseTierMult, true);
@@ -2892,6 +2975,16 @@ export function stepExpansionTickTimers(state: SimState): void {
   ) {
     em.bulkheadInvulnTicksLeft = 0;
   }
+  if (
+    em.hasKilnDraftBellows === true &&
+    em.kilnDraftActiveTicks !== undefined &&
+    !Number.isFinite(em.kilnDraftActiveTicks)
+  ) {
+    em.kilnDraftActiveTicks = 0;
+    if ((em.kilnDraftCooldownTicks ?? 0) <= 0 || !Number.isFinite(em.kilnDraftCooldownTicks ?? 0)) {
+      em.kilnDraftCooldownTicks = getSafeKilnDraftIntervalTicks(em);
+    }
+  }
 
   if (state.phase !== 'combat') {
     return;
@@ -2905,7 +2998,7 @@ export function stepExpansionTickTimers(state: SimState): void {
     if ((em.resonancePendingVolleyId ?? 0) > 0) {
       const anchorR =
         sanitizeFinite(
-          em.resonanceAnchorRadiusRoadUnits ?? RESONANCE_CFG.anchorRadiusRoadUnits,
+          em.resonanceAnchorRadiusRoadUnits,
           RESONANCE_CFG.anchorRadiusRoadUnits,
           1,
           10_000,
@@ -3031,7 +3124,7 @@ export function stepExpansionTickTimers(state: SimState): void {
           if (expiredCharges > 0 && em.hasEmberDetonator === true) {
             em.globalEmberChargeCount = Math.max(
               0,
-              Math.trunc(sanitizeFinite(em.globalEmberChargeCount ?? 0, 0, 0, 10_000)) - expiredCharges,
+              Math.trunc(sanitizeFinite(em.globalEmberChargeCount, 0, 0, 10_000)) - expiredCharges,
             );
           }
         }
@@ -3043,7 +3136,7 @@ export function stepExpansionTickTimers(state: SimState): void {
   const shackles = state.painShackles;
   if (Array.isArray(shackles) && shackles.length > 0) {
     const breakDistPx =
-      sanitizeFinite(em.shackleBreakDistRoadUnits ?? 300, 300, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+      sanitizeFinite(em.shackleBreakDistRoadUnits, 300, 1, 10_000) * ROAD_TO_WORLD_SCALE;
     const breakDistSq = breakDistPx * breakDistPx;
     let write = 0;
     for (let i = 0; i < shackles.length; i += 1) {
@@ -3098,11 +3191,11 @@ export function onThrottleChangeExpansion(
     if ((em.gearshiftCooldownTicks ?? 0) <= 0) {
       em.sameTierFiringTicks = 0;
       em.gearshiftHoldReleaseTicks = 0;
-      em.gearshiftCooldownTicks = em.gearshiftTriggerCooldownTicks ?? 156;
+      em.gearshiftCooldownTicks = sanitizeInt(em.gearshiftTriggerCooldownTicks, 156, 0, 36_000);
       em.gearshiftSurgeActive = true;
       em.gearshiftSurgeOriginTier = prevTier;
       em.gearshiftSurgeStartedDownshift = nextTier < prevTier;
-      em.gearshiftSurgeWindowTicks = em.gearshiftWindowDurationTicks ?? 48;
+      em.gearshiftSurgeWindowTicks = sanitizeInt(em.gearshiftWindowDurationTicks, 48, 0, 36_000);
       em.gearshiftSurgeExpireTicks = GEARSHIFT_EXPIRE_TICKS;
       em.gearshiftSurgeShotsUsed = 0;
       gearshiftTriggered = true;
@@ -3146,7 +3239,7 @@ export function onThrottleChangeExpansion(
     );
     const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
     const heatRatio = maxHeat > 0 ? clamp(curHeat / maxHeat, 0, 1) : 0;
-    const minHeatRatio = clamp(sanitizeFinite(em.quenchMinHeatRatio ?? QUENCH_CFG.minHeatRatio, QUENCH_CFG.minHeatRatio, 0, 1), 0, 1);
+    const minHeatRatio = clamp(sanitizeFinite(em.quenchMinHeatRatio, QUENCH_CFG.minHeatRatio, 0, 1), 0, 1);
 
     if (heatRatio >= minHeatRatio - 1e-9) {
       const defaultQuenchCd = Math.max(1, Math.round(QUENCH_CFG.cooldownSec * TICK_RATE));
@@ -3175,28 +3268,30 @@ export function onThrottleChangeExpansion(
       );
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
       state.cardMods.ventBarrierArmed = false;
-      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? QUENCH_CFG.maxVentHeat, QUENCH_CFG.maxVentHeat, 0, 1_000_000);
-      const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat ?? QUENCH_CFG.minVentHeat, QUENCH_CFG.minVentHeat, 0, maxVent), 0, maxVent);
+      const maxVent = sanitizeFinite(em.quenchMaxVentHeat, QUENCH_CFG.maxVentHeat, 0, 1_000_000);
+      const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat, QUENCH_CFG.minVentHeat, 0, maxVent), 0, maxVent);
       const ventedHeat = round4(Math.min(curHeat, Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72))));
       turret.heat = Math.max(0, round4(curHeat - ventedHeat));
 
       const rangePx =
-        sanitizeFinite(em.quenchRangeRoadUnits ?? QUENCH_CFG.rangeRoadUnits, QUENCH_CFG.rangeRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+        sanitizeFinite(em.quenchRangeRoadUnits, QUENCH_CFG.rangeRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
       const halfAngleDeg = clamp(
-        sanitizeFinite(em.quenchConeHalfAngleDeg ?? QUENCH_CFG.coneHalfAngleDeg, QUENCH_CFG.coneHalfAngleDeg, 1, 180),
+        sanitizeFinite(em.quenchConeHalfAngleDeg, QUENCH_CFG.coneHalfAngleDeg, 1, 180),
         1,
         180,
       );
       const halfAngleRad = (halfAngleDeg * Math.PI) / 180;
-      const coneAngle = turret.aimAngle;
+      const coneAngle = safeAngle(turret.aimAngle, DEFAULT_AIM_ANGLE);
+      const turretX = Number.isFinite(turret.x) ? turret.x : TURRET_X;
+      const turretY = Number.isFinite(turret.y) ? turret.y : TURRET_Y;
       const coneUx = Math.cos(coneAngle);
       const coneUy = Math.sin(coneAngle);
-      const baseDmg = sanitizeFinite(em.quenchBaseDamage ?? QUENCH_CFG.baseDamage, QUENCH_CFG.baseDamage, 0, 1_000_000);
-      const dmgPerVented = sanitizeFinite(em.quenchDamagePerVentedHeat ?? QUENCH_CFG.damagePerVentedHeat, QUENCH_CFG.damagePerVentedHeat, 0, 100);
+      const baseDmg = sanitizeFinite(em.quenchBaseDamage, QUENCH_CFG.baseDamage, 0, 1_000_000);
+      const dmgPerVented = sanitizeFinite(em.quenchDamagePerVentedHeat, QUENCH_CFG.damagePerVentedHeat, 0, 100);
       const coneDamage = baseDmg + ventedHeat * dmgPerVented;
-      const armorShred = clamp(sanitizeFinite(em.quenchArmorShred ?? QUENCH_CFG.armorShred, QUENCH_CFG.armorShred, 0, 1), 0, 1);
+      const armorShred = clamp(sanitizeFinite(em.quenchArmorShred, QUENCH_CFG.armorShred, 0, 1), 0, 1);
       const slowMult = clamp(
-        sanitizeFinite(em.quenchSlowSpeedMult ?? QUENCH_CFG.slowSpeedMultiplier, QUENCH_CFG.slowSpeedMultiplier, 0.05, 1),
+        sanitizeFinite(em.quenchSlowSpeedMult, QUENCH_CFG.slowSpeedMultiplier, 0.05, 1),
         0.05,
         1,
       );
@@ -3223,11 +3318,11 @@ export function onThrottleChangeExpansion(
           if (!isAsherEngageable(a, state.tick)) {
             continue;
           }
-          const dx = a.x - turret.x;
-          const dy = a.y - turret.y;
+          const dx = a.x - turretX;
+          const dy = a.y - turretY;
           const distSq = dx * dx + dy * dy;
           const reach = rangePx + a.radius;
-          if (distSq > reach * reach) {
+          if (!(distSq <= reach * reach)) {
             continue;
           }
           const dist = Math.sqrt(distSq);
@@ -3235,9 +3330,11 @@ export function onThrottleChangeExpansion(
             const cosDelta = clamp((dx * coneUx + dy * coneUy) / dist, -1, 1);
             const deltaAngle = Math.acos(cosDelta);
             const angRadius = Math.asin(clamp(a.radius / dist, 0, 1));
-            if (deltaAngle > halfAngleRad + angRadius + 1e-9) {
+            if (!(deltaAngle <= halfAngleRad + angRadius + 1e-9)) {
               continue;
             }
+          } else if (!Number.isFinite(dist)) {
+            continue;
           }
           quenchTargetsScratch.push(a);
         }
@@ -3250,8 +3347,8 @@ export function onThrottleChangeExpansion(
           if (!isAsherEngageable(target, state.tick)) {
             continue;
           }
-          const dx = target.x - turret.x;
-          const dy = target.y - turret.y;
+          const dx = target.x - turretX;
+          const dy = target.y - turretY;
           const hitAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : coneAngle;
           invokeExpansionApplyDamage(
             callbacks,
@@ -3271,7 +3368,10 @@ export function onThrottleChangeExpansion(
             anyKilled = true;
             callbacks.markAsherKilled?.();
           } else {
-            target.quenchSlowTicksLeft = Math.max(target.quenchSlowTicksLeft ?? 0, slowTicks);
+            target.quenchSlowTicksLeft = Math.max(
+              sanitizeInt(target.quenchSlowTicksLeft, 0, 0, 36_000),
+              slowTicks,
+            );
             target.quenchSlowSpeedMult = slowMult;
           }
           callbacks.syncGridAdditions?.();
@@ -3288,8 +3388,8 @@ export function onThrottleChangeExpansion(
       events.push({
         type: 'quench_cone',
         tick: state.tick,
-        x: turret.x,
-        y: turret.y,
+        x: turretX,
+        y: turretY,
         angle: coneAngle,
         rangePx,
         halfAngleRad,
@@ -3312,7 +3412,7 @@ export function shouldTriggerOverheatExpansion(
   const em = state.expansionMods;
   if (em !== undefined && em.hasRedlineGovernor === true) {
     const forcedRatio = clamp(
-      sanitizeFinite(em.redlineGovForcedOverheatRatio ?? 0.9, 0.9, 0.1, 1),
+      sanitizeFinite(em.redlineGovForcedOverheatRatio, 0.9, 0.1, 1),
       0.1,
       1,
     );
@@ -3333,7 +3433,7 @@ function resolveSlagBleedDelayTicks(em: ExpansionCardModifiers): number {
   const defaultTicks = Math.max(1, Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE));
   return Math.max(
     1,
-    Math.trunc(sanitizeFinite(em.slagBleedDelayTicks ?? defaultTicks, defaultTicks, 1, 30 * TICK_RATE)),
+    Math.trunc(sanitizeFinite(em.slagBleedDelayTicks, defaultTicks, 1, 30 * TICK_RATE)),
   );
 }
 
@@ -3345,9 +3445,9 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
   let slagBleedMult = 1;
   if (state.phase === 'combat' && em.hasSlagBleedCooler === true) {
     const delayTicks = resolveSlagBleedDelayTicks(em);
-    if (forContinuousFire || sanitizeFinite(em.slagBleedCeaseTicks ?? 0, 0, 0, 60_000) < delayTicks) {
+    if (forContinuousFire || sanitizeFinite(em.slagBleedCeaseTicks, 0, 0, 60_000) < delayTicks) {
       slagBleedMult = clamp(
-        sanitizeFinite(em.slagBleedFiringCoolMult ?? SLAG_BLEED_CFG.firingCoolMultiplier, SLAG_BLEED_CFG.firingCoolMultiplier, 0, 10),
+        sanitizeFinite(em.slagBleedFiringCoolMult, SLAG_BLEED_CFG.firingCoolMultiplier, 0, 10),
         0,
         10,
       );
@@ -3356,14 +3456,14 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
       sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) > 0
     ) {
       slagBleedMult = clamp(
-        sanitizeFinite(em.slagBleedVentingCoolMult ?? SLAG_BLEED_CFG.ventingCoolMultiplier, SLAG_BLEED_CFG.ventingCoolMultiplier, 0, 10),
+        sanitizeFinite(em.slagBleedVentingCoolMult, SLAG_BLEED_CFG.ventingCoolMultiplier, 0, 10),
         0,
         10,
       );
     }
   }
   const bulkheadMult = em.hasEmergencyBulkhead === true && em.bulkheadCoolPenaltyActive === true
-    ? clamp(sanitizeFinite(em.bulkheadPostTriggerCoolMult ?? BULKHEAD_CFG.postTriggerCoolMultiplier, BULKHEAD_CFG.postTriggerCoolMultiplier, 0.05, 10), 0.05, 10)
+    ? clamp(sanitizeFinite(em.bulkheadPostTriggerCoolMult, BULKHEAD_CFG.postTriggerCoolMultiplier, 0.05, 10), 0.05, 10)
     : 1;
   const maxHeat = sanitizeFinite(
     state.turret.spec.maxHeat,
@@ -3391,7 +3491,7 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
     em.hasSlagPlateConverter === true &&
     !inCryoRedline &&
     sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000_000) > 0
-      ? clamp(sanitizeFinite(em.slagPlateShieldCoolMult ?? SLAG_PLATE_CFG.shieldedCoolMultiplier, SLAG_PLATE_CFG.shieldedCoolMultiplier, 0.1, 5), 0.1, 5)
+      ? clamp(sanitizeFinite(em.slagPlateShieldCoolMult, SLAG_PLATE_CFG.shieldedCoolMultiplier, 0.1, 5), 0.1, 5)
       : 1;
   const baseMult = slagBleedMult * bulkheadMult * slagPlateCoolMult;
   if (em.hasRedlineGovernor !== true) {
@@ -3410,7 +3510,7 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
     1,
   );
   const forcedRatio = clamp(
-    sanitizeFinite(em.redlineGovForcedOverheatRatio ?? 0.9, 0.9, 0.1, 1),
+    sanitizeFinite(em.redlineGovForcedOverheatRatio, 0.9, 0.1, 1),
     0.1,
     1,
   );
@@ -3442,7 +3542,7 @@ export function computeExpansionUpshiftHeatMult(
     em.hasGearshiftSurge === true &&
     (gearshiftSurgeTriggered || em.gearshiftSurgeActive === true)
   ) {
-    mult *= sanitizeFinite(em.gearshiftSurgeHeatMult ?? 0.65, 0.65, 0.05, 10);
+    mult *= sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
     reduced = true;
   }
 
@@ -3465,12 +3565,12 @@ export function computeExpansionUpshiftHeatMult(
         1,
       );
       const forcedRatio = clamp(
-        sanitizeFinite(em.redlineGovForcedOverheatRatio ?? 0.9, 0.9, 0.1, 1),
+        sanitizeFinite(em.redlineGovForcedOverheatRatio, 0.9, 0.1, 1),
         0.1,
         1,
       );
       if (heatRatio >= redlineMinRatio - 1e-9 && heatRatio < forcedRatio - 1e-9) {
-        mult *= sanitizeFinite(em.redlineGovHeatMult ?? 0.88, 0.88, 0, 10);
+        mult *= sanitizeFinite(em.redlineGovHeatMult, 0.88, 0, 10);
         reduced = true;
       }
     }
@@ -3513,6 +3613,8 @@ export function computeExpansionShotMods(
     return;
   }
   const cm = state.cardMods;
+  const safeHeatRatio = sanitizeFinite(heatRatioBeforeShot, 0, 0, 1);
+  const safeRedlineMin = sanitizeFinite(redlineMinRatio, REDLINE_MIN_RATIO, 0, 1);
 
   // #33 末穿断头刃: main-gun projectiles spawn with initialPierceDelta (-1), clamped >= 0 at spawn
   if (em.hasTerminalExecution === true) {
@@ -3522,7 +3624,7 @@ export function computeExpansionShotMods(
   // #24 窑压蓄爆膛: Tier 3 & armed shot lose native redline +45% dmg; Tier 3 adds +3deg total spread (half-angle, armed shot exempt); armed shot consumes stacks (ridgebreaker/ashlance)
   if (em.hasFurnaceOverpressure === true) {
     const isFurnaceArmedShot = em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0;
-    const spreadDeg = sanitizeFinite(em.furnaceTier3SpreadAddDeg ?? FURNACE_CFG.tier3SpreadAddDeg, FURNACE_CFG.tier3SpreadAddDeg, 0, 90);
+    const spreadDeg = sanitizeFinite(em.furnaceTier3SpreadAddDeg, FURNACE_CFG.tier3SpreadAddDeg, 0, 90);
     if (state.turret.throttleTier === 3 || isFurnaceArmedShot) {
       out.suppressRedlineDamageBonus = true;
     }
@@ -3530,8 +3632,8 @@ export function computeExpansionShotMods(
       out.extraSpreadRad += (spreadDeg * Math.PI) / 180 / 2;
     }
     if (isFurnaceArmedShot) {
-      const maxStacks = Math.max(1, Math.trunc(sanitizeFinite(em.furnaceMaxStacks ?? FURNACE_CFG.maxStacks, FURNACE_CFG.maxStacks, 1, 20)));
-      const directPerStack = sanitizeFinite(em.furnaceDirectDamageBonusPerStack ?? FURNACE_CFG.directDamageBonusPerStack, FURNACE_CFG.directDamageBonusPerStack, 0, 10);
+      const maxStacks = Math.max(1, Math.trunc(sanitizeFinite(em.furnaceMaxStacks, FURNACE_CFG.maxStacks, 1, 20)));
+      const directPerStack = sanitizeFinite(em.furnaceDirectDamageBonusPerStack, FURNACE_CFG.directDamageBonusPerStack, 0, 10);
       const consumed = Math.min(maxStacks, Math.max(0, Math.trunc(em.furnaceStacks)));
       const armedMult = 1 + consumed * directPerStack;
       out.directDamageMult *= armedMult;
@@ -3544,11 +3646,11 @@ export function computeExpansionShotMods(
 
   // #21 换档脉涌: positive 0.65x heat & +12% surge direct/return/mortar-main damage / +14% crit (never forces redline; stripped if sentinel 4)
   if (em.hasGearshiftSurge === true) {
-    const minShots = em.gearshiftMinShots ?? 1;
-    const maxShots = em.gearshiftMaxShots ?? 4;
-    const shotsUsed = em.gearshiftSurgeShotsUsed ?? 0;
-    const spanTicks = em.gearshiftSurgeWindowTicks ?? 0;
-    const expireTicks = em.gearshiftSurgeExpireTicks ?? 0;
+    const minShots = sanitizeInt(em.gearshiftMinShots, 1, 1, 50);
+    const maxShots = sanitizeInt(em.gearshiftMaxShots, 4, 1, 100);
+    const shotsUsed = sanitizeInt(em.gearshiftSurgeShotsUsed, 0, 0, 10_000);
+    const spanTicks = sanitizeInt(em.gearshiftSurgeWindowTicks, 0, 0, 36_000);
+    const expireTicks = sanitizeInt(em.gearshiftSurgeExpireTicks, 0, 0, 36_000);
     const surgeApplies =
       em.gearshiftSurgeActive === true &&
       expireTicks > 0 &&
@@ -3556,10 +3658,10 @@ export function computeExpansionShotMods(
       (spanTicks > 0 || shotsUsed < minShots);
 
     if (surgeApplies) {
-      out.heatMult *= sanitizeFinite(em.gearshiftSurgeHeatMult ?? 0.65, 0.65, 0.05, 10);
+      out.heatMult *= sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
       if (em.gearshiftSurgeOriginTier !== 4) {
-        out.directDamageMult *= sanitizeFinite(em.gearshiftSurgeDamageMult ?? 1.12, 1.12, 0.1, 10);
-        out.bonusCritChance += clamp(em.gearshiftBonusCritChance ?? 0.14, 0, 1);
+        out.directDamageMult *= sanitizeFinite(em.gearshiftSurgeDamageMult, 1.12, 0.1, 10);
+        out.bonusCritChance += sanitizeFinite(em.gearshiftBonusCritChance, 0.14, 0, 1);
       }
       const nextUsed = shotsUsed + 1;
       em.gearshiftSurgeShotsUsed = nextUsed;
@@ -3570,9 +3672,10 @@ export function computeExpansionShotMods(
         em.gearshiftSurgeStartedDownshift = false;
       }
     } else if (
-      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
+      sanitizeInt(em.sameTierFiringTicks, 0, 0, 1_000_000) >=
+      sanitizeInt(em.gearshiftStaleThresholdTicks, 132, 1, 36_000)
     ) {
-      out.heatMult *= sanitizeFinite(em.gearshiftStaleHeatMult ?? 1.3, 1.3, 1, 10);
+      out.heatMult *= sanitizeFinite(em.gearshiftStaleHeatMult, 1.3, 1, 10);
     }
   }
 
@@ -3585,7 +3688,7 @@ export function computeExpansionShotMods(
     );
     if (heatRatioBeforeShot >= redlineMinRatio - 1e-9 && heatRatioBeforeShot <= cryoMaxRatio + 1e-9) {
       out.extraArmorShred += clamp(
-        sanitizeFinite(em.cryoRedlineArmorShredBonus ?? CRYO_CFG.cryoRedlineArmorShredBonus, CRYO_CFG.cryoRedlineArmorShredBonus, 0, 1),
+        sanitizeFinite(em.cryoRedlineArmorShredBonus, CRYO_CFG.cryoRedlineArmorShredBonus, 0, 1),
         0,
         1,
       );
@@ -3595,22 +3698,22 @@ export function computeExpansionShotMods(
   // #22 红线稳压阀 (strictly evaluates REAL heatRatioBeforeShot)
   if (em.hasRedlineGovernor === true) {
     const forcedRatio = clamp(
-      sanitizeFinite(em.redlineGovForcedOverheatRatio ?? 0.9, 0.9, 0.1, 1),
+      sanitizeFinite(em.redlineGovForcedOverheatRatio, 0.9, 0.1, 1),
       0.1,
       1,
     );
-    if (heatRatioBeforeShot < redlineMinRatio - 1e-9) {
-      const subMult = sanitizeFinite(em.redlineGovSubRedlineDamageMult ?? 0.7, 0.7, 0.05, 10);
+    if (safeHeatRatio < safeRedlineMin - 1e-9) {
+      const subMult = sanitizeFinite(em.redlineGovSubRedlineDamageMult, 0.7, 0.05, 10);
       out.directDamageMult *= subMult;
       out.burnDpsMult *= subMult;
     } else if (
       !state.turret.overheated &&
-      heatRatioBeforeShot >= redlineMinRatio - 1e-9 &&
-      heatRatioBeforeShot < forcedRatio - 1e-9
+      safeHeatRatio >= safeRedlineMin - 1e-9 &&
+      safeHeatRatio < forcedRatio - 1e-9
     ) {
-      out.heatMult *= sanitizeFinite(em.redlineGovHeatMult ?? 0.88, 0.88, 0, 10);
+      out.heatMult *= sanitizeFinite(em.redlineGovHeatMult, 0.88, 0, 10);
       out.extraArmorShred += clamp(
-        sanitizeFinite(em.redlineGovArmorShredBonus ?? 0.04, 0.04, 0, 1),
+        sanitizeFinite(em.redlineGovArmorShredBonus, 0.04, 0, 1),
         0,
         1,
       );
@@ -3618,10 +3721,10 @@ export function computeExpansionShotMods(
         state.turret.spec.delivery !== 'rapid_stream' ||
         (Math.trunc(state.turret.shotsFired) & 1) === 0
       ) {
-        out.extraPierce += Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1));
+        out.extraPierce += sanitizeInt(em.redlineGovPierceBonus, 1, 0, 50);
       }
       out.mortarBlastMult *= sanitizeFinite(
-        em.redlineGovMortarBlastMult ?? 1.15,
+        em.redlineGovMortarBlastMult,
         1.15,
         0.1,
         10,
@@ -3635,32 +3738,33 @@ export function computeExpansionShotMods(
   }
 
   // #29 护栏折轨
-  if ((em.guardrailMaxWallBounces ?? 0) > 0) {
-    out.wallBouncesLeft = Math.max(0, Math.trunc(em.guardrailMaxWallBounces));
+  const maxWallBounces = sanitizeInt(em.guardrailMaxWallBounces, 0, 0, 100);
+  if (maxWallBounces > 0) {
+    out.wallBouncesLeft = maxWallBounces;
   }
 
   // Direct-damage-only tradeoffs (#35, #36, #42, #56, #50 — burn zones unaffected)
   if (em.hasOverkillConcussion === true) {
-    out.directDamageMult *= sanitizeFinite(em.overkillDirectDamageMult ?? 0.9, 0.9, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.overkillDirectDamageMult, 0.9, 0.05, 10);
   }
   if (em.hasEmberDetonator === true) {
-    out.directDamageMult *= sanitizeFinite(em.emberDirectDamageMult ?? 0.8, 0.8, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.emberDirectDamageMult, 0.8, 0.05, 10);
   }
   if (em.hasArcConductor === true) {
-    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult, 0.92, 0.05, 10);
   }
   if (em.hasArcPylon === true) {
-    out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult, 0.92, 0.05, 10);
   }
   if (em.hasBulwarkSlam === true) {
-    out.directDamageMult *= sanitizeFinite(em.bulwarkDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.bulwarkDirectDamageMult, 0.92, 0.05, 10);
   }
   if (em.hasPainShackle === true) {
-    out.directDamageMult *= sanitizeFinite(em.shackleDirectDamageMult ?? 0.98, 0.98, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.shackleDirectDamageMult, 0.98, 0.05, 10);
   }
   if (em.hasSlagMineStake === true) {
     out.directDamageMult *= sanitizeFinite(
-      em.slagMineDirectDamageMult ?? SLAG_MINE_CFG.directDamageMultiplier,
+      em.slagMineDirectDamageMult,
       SLAG_MINE_CFG.directDamageMultiplier,
       0.05,
       10,
@@ -3669,33 +3773,33 @@ export function computeExpansionShotMods(
 
   // #37 焦域油气爆: non-fuel-air mortar main blast radius × 0.95
   if (em.hasScorchFuelAir === true) {
-    out.mortarBlastMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.95, 0.95, 0.1, 10);
+    out.mortarBlastMult *= sanitizeFinite(em.fuelAirMortarBlastMult, 0.95, 0.1, 10);
   }
 
   // #43 痛觉铁链: while at least 1 active shackle with engageable endpoints exists on field, heatPerShot × 1.12
   if (em.hasPainShackle === true && hasActivePainShackle(state)) {
-    out.heatMult *= sanitizeFinite(em.shackleActiveHeatMult ?? 1.12, 1.12, 1, 10);
+    out.heatMult *= sanitizeFinite(em.shackleActiveHeatMult, 1.12, 1, 10);
   }
 
   // #49 蓄盾重轰: Tier 0 forges shield on hits; Tier 2/3 spends 4 shield to open 0.40s (1-4 shots) empower span (1.32x);
   // unempowered main shots (Tier 0, Tier 1, or Tier 2/3 without active span/discharge) deal 0.95x direct damage (burn unaffected).
   if (em.hasAegisDischarge === true) {
-    const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult ?? 0.95, 0.95, 0.05, 10);
+    const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult, 0.95, 0.05, 10);
     const applyAegisEmpower = (): void => {
       out.isShieldEmpowered = true;
-      out.directDamageMult *= sanitizeFinite(em.aegisEmpoweredDamageMult ?? 1.32, 1.32, 0.1, 10);
+      out.directDamageMult *= sanitizeFinite(em.aegisEmpoweredDamageMult, 1.32, 0.1, 10);
       out.extraArmorShred += clamp(
-        sanitizeFinite(em.aegisEmpoweredArmorShredBonus ?? 0.18, 0.18, 0, 1),
+        sanitizeFinite(em.aegisEmpoweredArmorShredBonus, 0.18, 0, 1),
         0,
         1,
       );
       const totalKbPx =
-        sanitizeFinite(em.aegisEmpoweredKnockbackRoadUnits ?? 15, 15, 0, 10_000) *
+        sanitizeFinite(em.aegisEmpoweredKnockbackRoadUnits, 15, 0, 10_000) *
         ROAD_TO_WORLD_SCALE;
-      const safeCount = Math.max(1, projectileCount);
+      const safeCount = sanitizeInt(projectileCount, 1, 1, 1_000);
       const bulwarkKbMult =
         em.hasBulwarkSlam === true
-          ? sanitizeFinite(em.bulwarkNormalKnockbackMult ?? 0.5, 0.5, 0, 10)
+          ? sanitizeFinite(em.bulwarkNormalKnockbackMult, 0.5, 0, 10)
           : 1;
       void snareKnockbackMult;
       out.extraKnockbackPerProj =
@@ -3706,8 +3810,8 @@ export function computeExpansionShotMods(
       out.isAegisForgeShot = true;
       out.directDamageMult *= unempMult;
     } else if (state.turret.throttleTier >= 2) {
-      const activeSpanTicks = Math.max(0, Math.trunc(em.aegisEmpoweredRemainingTicks ?? 0));
-      const activeShotsLeft = Math.max(0, Math.trunc(em.aegisEmpoweredShotsLeft ?? 0));
+      const activeSpanTicks = sanitizeInt(em.aegisEmpoweredRemainingTicks, 0, 0, 36_000);
+      const activeShotsLeft = sanitizeInt(em.aegisEmpoweredShotsLeft, 0, 0, 100);
       if (activeSpanTicks > 0 && activeShotsLeft > 0) {
         const nextShotsLeft = activeShotsLeft - 1;
         em.aegisEmpoweredShotsLeft = nextShotsLeft;
@@ -3716,22 +3820,32 @@ export function computeExpansionShotMods(
         }
         applyAegisEmpower();
       } else {
-        const cost = sanitizeFinite(em.aegisShieldCostPerTrigger ?? 4, 4, 0.1, 1_000_000);
+        const cost = sanitizeFinite(em.aegisShieldCostPerTrigger, 4, 0.1, 1_000_000);
+        const curBarrier = sanitizeFinite(cm.ventBarrierHp, 0, 0, 1_000_000);
         if (
-          cm.ventBarrierHp >= cost - 1e-9 &&
+          curBarrier >= cost - 1e-9 &&
           (em.aegisDischargeCooldownTicks ?? 0) <= 0
         ) {
-          cm.ventBarrierHp = Math.max(0, round2(cm.ventBarrierHp - cost));
-          em.aegisDischargeCooldownTicks = em.aegisDischargeIntervalTicks ?? 18;
-          const maxSpanShots = Math.max(
+          cm.ventBarrierHp = Math.max(0, round2(curBarrier - cost));
+          em.aegisDischargeCooldownTicks = sanitizeInt(
+            em.aegisDischargeIntervalTicks,
+            18,
+            0,
+            36_000,
+          );
+          const maxSpanShots = sanitizeInt(
+            em.aegisEmpoweredMaxShots > 0 ? em.aegisEmpoweredMaxShots : 4,
+            4,
             1,
-            Math.trunc(em.aegisEmpoweredMaxShots > 0 ? em.aegisEmpoweredMaxShots : 4),
+            100,
           );
           const followUpShots = maxSpanShots - 1;
           if (followUpShots > 0) {
-            const spanTicks = Math.max(
+            const spanTicks = sanitizeInt(
+              em.aegisEmpoweredWindowTicks > 0 ? em.aegisEmpoweredWindowTicks : 24,
+              24,
               1,
-              Math.trunc(em.aegisEmpoweredWindowTicks > 0 ? em.aegisEmpoweredWindowTicks : 24),
+              36_000,
             );
             em.aegisEmpoweredRemainingTicks = spanTicks;
             em.aegisEmpoweredShotsLeft = followUpShots;
@@ -3771,54 +3885,70 @@ export function onMainTurretPostFireExpansion(
     return;
   }
 
+  const safeActualHeat = sanitizeFinite(actualHeatAdded, 0, 0, 1_000_000);
+  const safeBaseHeat = sanitizeFinite(baseHeatPerShot, 0, 0, 1_000_000);
+
   // #55 路肩自律哨炮: strictly Tier 1/2/3 main shots accumulate heat-equivalent ammo charges (cap 12)
   if (em.hasShoulderAutocannon === true && state.turret.throttleTier >= 1) {
-    const maxCharges = Math.max(1, Math.trunc(em.shoulderMaxAmmoCharges ?? 12));
-    let curCharges = Math.max(0, Math.trunc(em.shoulderAmmoCharges ?? 0));
+    const maxCharges = sanitizeInt(em.shoulderMaxAmmoCharges, 12, 1, 1_000);
+    let curCharges = sanitizeInt(em.shoulderAmmoCharges, 0, 0, maxCharges);
     if (curCharges >= maxCharges) {
+      em.shoulderAmmoCharges = curCharges;
       em.shoulderChargeHeatAccumulator = 0;
     } else {
-      const heatPerCharge = sanitizeFinite(em.shoulderHeatPerCharge ?? 10, 10, 0.1, 1_000_000);
-      const floorRatio = sanitizeFinite(em.shoulderMinBaseHeatFloorRatio ?? 0.85, 0.85, 0, 10);
-      const heatCredit = Math.max(
-        Math.max(0, actualHeatAdded),
-        Math.max(0, baseHeatPerShot) * floorRatio,
-      );
+      const heatPerCharge = sanitizeFinite(em.shoulderHeatPerCharge, 10, 0.1, 1_000_000);
+      const floorRatio = sanitizeFinite(em.shoulderMinBaseHeatFloorRatio, 0.85, 0, 10);
+      const heatCredit = Math.max(safeActualHeat, safeBaseHeat * floorRatio);
       let acc =
-        sanitizeFinite(em.shoulderChargeHeatAccumulator ?? 0, 0, 0, 1_000_000) + heatCredit;
-      while (acc >= heatPerCharge - 1e-9 && curCharges < maxCharges) {
-        acc = Math.max(0, round4(acc - heatPerCharge));
-        curCharges += 1;
-      }
+        sanitizeFinite(em.shoulderChargeHeatAccumulator, 0, 0, 1_000_000) + heatCredit;
+      const gained = Math.max(
+        0,
+        Math.min(maxCharges - curCharges, Math.floor((acc + 1e-9) / heatPerCharge)),
+      );
+      curCharges += gained;
+      acc = curCharges >= maxCharges ? 0 : Math.max(0, round4(acc - gained * heatPerCharge));
       em.shoulderAmmoCharges = curCharges;
-      em.shoulderChargeHeatAccumulator = curCharges >= maxCharges ? 0 : round4(acc);
+      em.shoulderChargeHeatAccumulator = acc;
     }
   }
 
   // #56 公路导电塔: accumulate equivalent heat & spawn arc_pylon at clamped aim
   if (em.hasArcPylon === true) {
-    const floorRatio = sanitizeFinite(em.pylonMinBaseHeatFloorRatio ?? 0.85, 0.85, 0, 10);
-    const threshold = sanitizeFinite(em.pylonHeatThreshold ?? 125, 125, 1, 1_000_000);
-    const heatCredit = Math.max(
-      Math.max(0, actualHeatAdded),
-      Math.max(0, baseHeatPerShot) * floorRatio,
-    );
-    let acc = sanitizeFinite(em.pylonHeatAccumulator ?? 0, 0, 0, 1_000_000) + heatCredit;
+    const floorRatio = sanitizeFinite(em.pylonMinBaseHeatFloorRatio, 0.85, 0, 10);
+    const threshold = sanitizeFinite(em.pylonHeatThreshold, 125, 1, 1_000_000);
+    const heatCredit = Math.max(safeActualHeat, safeBaseHeat * floorRatio);
+    let acc = sanitizeFinite(em.pylonHeatAccumulator, 0, 0, 1_000_000) + heatCredit;
 
     if (acc >= threshold - 1e-9) {
       const turret = state.turret;
-      const fallbackX = turret.x + Math.cos(turret.aimAngle) * 320;
-      const fallbackY = turret.y + Math.sin(turret.aimAngle) * 320;
-      const rawX = Number.isFinite(input.aimX) ? input.aimX : fallbackX;
-      const rawY = Number.isFinite(input.aimY) ? input.aimY : fallbackY;
+      const aimAngle = safeAngle(turret.aimAngle, DEFAULT_AIM_ANGLE);
+      const defaultPylonY = (PYLON_MIN_Y + PYLON_MAX_Y) * 0.5;
+      const fallbackX = Number.isFinite(turret.x)
+        ? turret.x + Math.cos(aimAngle) * 320
+        : TURRET_X;
+      const fallbackY = Number.isFinite(turret.y)
+        ? turret.y + Math.sin(aimAngle) * 320
+        : defaultPylonY;
+      const rawX = Number.isFinite(input.aimX)
+        ? input.aimX
+        : Number.isFinite(fallbackX)
+          ? fallbackX
+          : TURRET_X;
+      const rawY = Number.isFinite(input.aimY)
+        ? input.aimY
+        : Number.isFinite(fallbackY)
+          ? fallbackY
+          : defaultPylonY;
       const px = clamp(rawX, PYLON_MIN_X, PYLON_MAX_X);
       const py = clamp(rawY, PYLON_MIN_Y, PYLON_MAX_Y);
-      const maxActive = Math.max(1, Math.trunc(em.pylonMaxActive ?? 2));
-      const lifetimeTicks = Math.max(1, Math.trunc(em.pylonLifetimeTicks ?? 600));
-      const pulseIntervalTicks = Math.max(1, Math.trunc(em.pylonPulseIntervalTicks ?? 90));
+      const maxActive = sanitizeInt(em.pylonMaxActive, 2, 1, MAX_DEPLOYABLES);
+      const lifetimeTicks = sanitizeInt(em.pylonLifetimeTicks, 600, 1, 36_000);
+      const pulseIntervalTicks = sanitizeInt(em.pylonPulseIntervalTicks, 90, 1, 36_000);
 
-      while (acc >= threshold - 1e-9) {
-        acc = Math.max(0, round4(acc - threshold));
+      const triggers = Math.max(0, Math.floor((acc + 1e-9) / threshold));
+      const spawns = Math.min(triggers, maxActive);
+      acc = Math.max(0, round4(acc - triggers * threshold));
+      for (let s = 0; s < spawns; s += 1) {
         spawnArcPylon(state, px, py, maxActive, lifetimeTicks, pulseIntervalTicks, events);
       }
     }
@@ -3827,12 +3957,12 @@ export function onMainTurretPostFireExpansion(
 
   // #24 窑压蓄爆膛: Tier-3 firing builds +1 stack per 10 heat spent (max 5 = 50 heat), retained across overheat
   if (em.hasFurnaceOverpressure === true && state.phase === 'combat' && state.turret.throttleTier === 3 && em.furnaceOverpressureArmed !== true && expansionShotModsScratch.furnaceBlastStacks <= 0) {
-    const maxS = Math.max(1, Math.trunc(sanitizeFinite(em.furnaceMaxStacks ?? FURNACE_CFG.maxStacks, FURNACE_CFG.maxStacks, 1, 20)));
+    const maxS = Math.max(1, Math.trunc(sanitizeFinite(em.furnaceMaxStacks, FURNACE_CFG.maxStacks, 1, 20)));
     let stacks = Math.max(0, Math.trunc(em.furnaceStacks ?? 0));
     if (stacks >= maxS) em.furnaceHeatAccum = 0;
     else {
-      const step = sanitizeFinite(em.furnaceHeatPerStack ?? FURNACE_CFG.heatPerStack, FURNACE_CFG.heatPerStack, 1, 1000);
-      let acc = sanitizeFinite(em.furnaceHeatAccum ?? 0, 0, 0, 1_000_000) + Math.max(0, actualHeatAdded);
+      const step = sanitizeFinite(em.furnaceHeatPerStack, FURNACE_CFG.heatPerStack, 1, 1000);
+      let acc = sanitizeFinite(em.furnaceHeatAccum, 0, 0, 1_000_000) + Math.max(0, actualHeatAdded);
       while (acc >= step - 1e-9 && stacks < maxS) { acc = Math.max(0, round4(acc - step)); stacks += 1; }
       em.furnaceStacks = stacks; em.furnaceHeatAccum = stacks >= maxS ? 0 : round4(acc);
     }
@@ -3924,20 +4054,21 @@ function detonateEmberAtPosition(
   carrierId?: number,
 ): boolean {
   const em = state.expansionMods;
-  if (charges <= 0 || em === undefined) {
+  const safeCharges = sanitizeInt(charges, 0, 0, 100);
+  if (safeCharges <= 0 || em === undefined) {
     return false;
   }
 
-  const flatDmg = sanitizeFinite(em.emberFlatBlastDamage ?? 3, 3, 0, 1_000_000);
-  const scale = sanitizeFinite(em.emberBaseDamageScale ?? 0.14, 0.14, 0, 100);
+  const flatDmg = sanitizeFinite(em.emberFlatBlastDamage, 3, 0, 1_000_000);
+  const scale = sanitizeFinite(em.emberBaseDamageScale, 0.14, 0, 100);
   const overloadMult = isAutoOverload
-    ? sanitizeFinite(em.emberAutoOverloadDamageMult ?? 0.5, 0.5, 0.05, 10)
+    ? sanitizeFinite(em.emberAutoOverloadDamageMult, 0.5, 0.05, 10)
     : 1;
   const specDmg = getUninflatedVolleyBaseDamage(state);
-  const blastDamage = charges * (flatDmg + specDmg * scale) * overloadMult;
+  const blastDamage = safeCharges * (flatDmg + specDmg * scale) * overloadMult;
   const radiusPx =
-    sanitizeFinite(em.emberBlastRadiusRoadUnits ?? 56, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const armorShred = clamp(sanitizeFinite(em.emberArmorShred ?? 0.35, 0.35, 0, 1), 0, 1);
+    sanitizeFinite(em.emberBlastRadiusRoadUnits, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const armorShred = clamp(sanitizeFinite(em.emberArmorShred, 0.35, 0, 1), 0, 1);
 
   emberBlastTargetsScratch.length = 0;
   let anyKilled = false;
@@ -4009,8 +4140,8 @@ function detonateEmberAtPosition(
   }
 
   // Only intentional 0.50s hold-fire detonation leaves a burn zone (capped at <= 4 per detonation burst); 4-stack auto-overload pops early without burn zone
-  const burnDurationTicks = Math.max(0, Math.trunc(em.emberBurnDurationTicks ?? 66));
-  const burnDps = sanitizeFinite(em.emberBurnDps ?? 10, 10, 0, 1_000_000);
+  const burnDurationTicks = sanitizeInt(em.emberBurnDurationTicks, 66, 0, 36_000);
+  const burnDps = sanitizeFinite(em.emberBurnDps, 10, 0, 1_000_000);
   if (
     !isAutoOverload &&
     allowBurnZone &&
@@ -4040,7 +4171,7 @@ function detonateEmberAtPosition(
     x: detX,
     y: detY,
     radiusPx,
-    charges,
+    charges: safeCharges,
     damage: blastDamage,
     hitCount,
     eventSpan: events.length - eventsStart,
@@ -4058,17 +4189,18 @@ function detonateEmberTarget(
   originY?: number,
 ): boolean {
   const em = state.expansionMods;
-  const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
-  if (charges <= 0 || em === undefined) {
+  const charges = sanitizeInt(carrier.emberChargeCount, 0, 0, 100);
+  carrier.emberChargeCount = 0;
+  carrier.emberChargeTicksLeft = 0;
+  if (em === undefined) {
     return false;
   }
 
-  carrier.emberChargeCount = 0;
-  carrier.emberChargeTicksLeft = 0;
-  em.globalEmberChargeCount = Math.max(
-    0,
-    Math.trunc(em.globalEmberChargeCount ?? 0) - charges,
-  );
+  const curGlobal = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
+  em.globalEmberChargeCount = Math.max(0, curGlobal - charges);
+  if (charges <= 0) {
+    return false;
+  }
 
   const detX = originX ?? carrier.x;
   const detY = originY ?? carrier.y;
@@ -4120,19 +4252,16 @@ export function stepTurretPostFireExpansion(
   // #21 换档脉涌: surge span decay & stale-tier counter
   if (em.hasGearshiftSurge === true && state.phase === 'combat') {
     if (em.gearshiftSurgeActive === true) {
-      const nextSpan = Math.max(0, Math.trunc(em.gearshiftSurgeWindowTicks ?? 0) - 1);
+      const nextSpan = decrementExpansionEffectTimer(em.gearshiftSurgeWindowTicks);
       em.gearshiftSurgeWindowTicks = nextSpan;
       if (firedThisTick) {
         em.gearshiftSurgeExpireTicks = GEARSHIFT_EXPIRE_TICKS;
       } else {
-        em.gearshiftSurgeExpireTicks = Math.max(
-          0,
-          Math.trunc(em.gearshiftSurgeExpireTicks ?? 0) - 1,
-        );
+        em.gearshiftSurgeExpireTicks = decrementExpansionEffectTimer(em.gearshiftSurgeExpireTicks);
       }
-      const minShots = em.gearshiftMinShots ?? 1;
-      const maxShots = em.gearshiftMaxShots ?? 4;
-      const shotsUsed = em.gearshiftSurgeShotsUsed ?? 0;
+      const minShots = sanitizeInt(em.gearshiftMinShots, 1, 1, 50);
+      const maxShots = sanitizeInt(em.gearshiftMaxShots, 4, 1, 100);
+      const shotsUsed = sanitizeInt(em.gearshiftSurgeShotsUsed, 0, 0, 10_000);
       if (
         em.gearshiftSurgeExpireTicks <= 0 ||
         shotsUsed >= maxShots ||
@@ -4146,12 +4275,15 @@ export function stepTurretPostFireExpansion(
 
     if (wantsFire && !turret.overheated) {
       em.gearshiftHoldReleaseTicks = 0;
-      em.sameTierFiringTicks = Math.trunc(em.sameTierFiringTicks ?? 0) + 1;
+      em.sameTierFiringTicks = sanitizeInt(em.sameTierFiringTicks, 0, 0, 1_000_000) + 1;
     } else {
-      const releaseTicks = Math.trunc(em.gearshiftHoldReleaseTicks ?? 0) + 1;
+      const releaseTicks = sanitizeInt(em.gearshiftHoldReleaseTicks, 0, 0, 1_000_000) + 1;
       em.gearshiftHoldReleaseTicks = releaseTicks;
       if (releaseTicks > GEARSHIFT_RELEASE_DECAY_DELAY_TICKS) {
-        em.sameTierFiringTicks = Math.max(0, Math.trunc(em.sameTierFiringTicks ?? 0) - 2);
+        em.sameTierFiringTicks = Math.max(
+          0,
+          sanitizeInt(em.sameTierFiringTicks, 0, 0, 1_000_000) - 2,
+        );
       }
     }
   }
@@ -4165,10 +4297,26 @@ export function stepTurretPostFireExpansion(
       !firedThisTick &&
       (input.holdFire === false || state.turret.overheated)
     ) {
-      const nextHold = Math.trunc(em.emberHoldFireTicks ?? 0) + 1;
+      const nextHold = sanitizeInt(em.emberHoldFireTicks, 0, 0, 1_000_000) + 1;
       em.emberHoldFireTicks = nextHold;
-      const requiredTicks = Math.max(1, Math.trunc(em.emberHoldFireDetonateTicks ?? 30));
-      if (nextHold >= requiredTicks && (em.globalEmberChargeCount ?? 0) > 0) {
+      const requiredTicks = sanitizeInt(em.emberHoldFireDetonateTicks, 30, 1, 36_000);
+      const rawGlobalEmber = em.globalEmberChargeCount ?? 0;
+      let curGlobalEmber: number;
+      if (!Number.isFinite(rawGlobalEmber) || rawGlobalEmber < 0) {
+        let rebuiltGlobalEmber = 0;
+        const ashers = state.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (a.hp > 0) {
+            rebuiltGlobalEmber += sanitizeInt(a.emberChargeCount, 0, 0, 100);
+          }
+        }
+        curGlobalEmber = sanitizeInt(rebuiltGlobalEmber, 0, 0, 10_000);
+        em.globalEmberChargeCount = curGlobalEmber;
+      } else {
+        curGlobalEmber = sanitizeInt(rawGlobalEmber, 0, 0, 10_000);
+      }
+      if (nextHold >= requiredTicks && curGlobalEmber > 0) {
         const isOverheatOverload = state.turret.overheated === true;
         emberMassQueueScratch.length = 0;
         emberMassXScratch.length = 0;
@@ -4193,12 +4341,12 @@ export function stepTurretPostFireExpansion(
           let totalDetonatedCharges = 0;
           for (let i = 0; i < emberMassQueueScratch.length; i += 1) {
             const carrier = emberMassQueueScratch[i]!;
-            const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
+            const charges = sanitizeInt(carrier.emberChargeCount, 0, 0, 100);
+            carrier.emberChargeCount = 0;
+            carrier.emberChargeTicksLeft = 0;
             if (charges <= 0) {
               continue;
             }
-            carrier.emberChargeCount = 0;
-            carrier.emberChargeTicksLeft = 0;
             totalDetonatedCharges += charges;
             emberMassXScratch.push(carrier.x);
             emberMassYScratch.push(carrier.y);
@@ -4206,10 +4354,7 @@ export function stepTurretPostFireExpansion(
             emberMassCarrierIdsScratch.push(carrier.id);
           }
           if (totalDetonatedCharges > 0) {
-            em.globalEmberChargeCount = Math.max(
-              0,
-              Math.trunc(em.globalEmberChargeCount ?? 0) - totalDetonatedCharges,
-            );
+            em.globalEmberChargeCount = Math.max(0, curGlobalEmber - totalDetonatedCharges);
           }
           let burnZonesSpawnedThisBurst = 0;
           for (let i = 0; i < emberMassChargesScratch.length; i += 1) {
@@ -4273,7 +4418,7 @@ export function stepTurretPostFireExpansion(
     }
   }
 
-  // #25 沥渣导热管: deploy defense-line heat band while cooling with non-zero heat after >= 0.15s cease-fire
+  // #25 沥渣导热管: deploy defense-line heat band while cooling with non-zero heat after >= 0.25s cease-fire
   if (em.hasSlagBleedCooler === true) {
     stepSlagBleedHeatBand(
       state,
@@ -4283,6 +4428,20 @@ export function stepTurretPostFireExpansion(
       overheatedBeforeThrottle,
       effectivePassiveCoolRate,
       heatBeforePassiveCool,
+      events,
+      callbacks,
+    );
+  }
+
+  // #50 破罩反震壁: active kinetic vent (cease-fire 0.35s with >= 10 barrier & enemy in 225u semicircle -> spend 10 barrier to fire bulwark_slam)
+  if (em.hasBulwarkSlam === true) {
+    stepBulwarkActiveVent(
+      state,
+      em,
+      input,
+      firedThisTick,
+      wantsFire,
+      overheatedBeforeThrottle,
       events,
       callbacks,
     );
@@ -4333,12 +4492,12 @@ export function computePierceAndBankshotMult(
     proj.isRicochetShot !== true
   ) {
     if (piercedSoFar === 0) {
-      mult *= sanitizeFinite(em.skewerFirstHitDamageMult ?? 0.94, 0.94, 0.05, 10);
+      mult *= sanitizeFinite(em.skewerFirstHitDamageMult, 0.94, 0.05, 10);
     } else {
-      const maxStacks = Math.max(1, Math.trunc(em.skewerMaxRampStacks ?? 4));
-      const perPierce = sanitizeFinite(em.skewerPerPierceBonus ?? 0.18, 0.18, 0, 10);
+      const maxStacks = sanitizeInt(em.skewerMaxRampStacks, 4, 1, 50);
+      const perPierce = sanitizeFinite(em.skewerPerPierceBonus, 0.18, 0, 10);
       const cappedN = Math.min(piercedSoFar, maxStacks);
-      const rawHardCap = sanitizeFinite(em.skewerTotalPierceRampHardCap ?? 2.75, 2.75, 0, 100);
+      const rawHardCap = sanitizeFinite(em.skewerTotalPierceRampHardCap, 2.75, 0, 100);
       const hardCap = rawHardCap > 0 ? rawHardCap : 2.75;
       // Merge additively with ashlance native pierceDamageRamp and clamp <= totalPierceRampHardCap (2.75x)
       mult *= Math.min(1 + nativeCappedN * nativeRamp + cappedN * perPierce, hardCap);
@@ -4356,8 +4515,8 @@ export function computePierceAndBankshotMult(
   ) {
     mult *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.01, 1.01, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.72, 0.72, 0.05, 10);
+        ? sanitizeFinite(em.guardrailBankedDamageMult, 1.01, 0.05, 10)
+        : sanitizeFinite(em.guardrailUnbankedDamageMult, 0.72, 0.05, 10);
   }
 
   // #32 缩膛收束套: Sabot Multi-Pierce Kinetic Punch (+15% on 2nd target, +30% cap on 3rd+ target)
@@ -4370,10 +4529,10 @@ export function computePierceAndBankshotMult(
   ) {
     const maxStacks = Math.max(
       0,
-      Math.trunc(sanitizeFinite(em.chokeBorePierceDamageMaxStacks ?? CHOKE_BORE_CFG.pierceDamageMaxStacks, CHOKE_BORE_CFG.pierceDamageMaxStacks, 0, 20)),
+      Math.trunc(sanitizeFinite(em.chokeBorePierceDamageMaxStacks, CHOKE_BORE_CFG.pierceDamageMaxStacks, 0, 20)),
     );
     const perStack = clamp(
-      sanitizeFinite(em.chokeBorePierceDamageBonusPerStack ?? CHOKE_BORE_CFG.pierceDamageBonusPerStack, CHOKE_BORE_CFG.pierceDamageBonusPerStack, 0, 5),
+      sanitizeFinite(em.chokeBorePierceDamageBonusPerStack, CHOKE_BORE_CFG.pierceDamageBonusPerStack, 0, 5),
       0,
       5,
     );
@@ -4408,10 +4567,11 @@ export function applyExpansionConditionalDamageSoftCap(
       em.hasVacuumSlipstream === true ||
       em.hasCryoInversion === true ||
       em.hasTerminalExecution === true ||
-      em.hasChokeBoreSabot === true);
+      em.hasChokeBoreSabot === true ||
+      em.hasKilnDraftBellows === true);
   const ruptureBonus =
     (asher.ruptureMarkTicksLeft ?? 0) > 0
-      ? clamp(sanitizeFinite(asher.ruptureBonusRatio ?? 0, 0, 0, 10), 0, 10)
+      ? clamp(sanitizeFinite(asher.ruptureBonusRatio, 0, 0, 10), 0, 10)
       : 0;
   if (!hasExpansionBoost && ruptureBonus <= 0) {
     return rawDamage;
@@ -4473,8 +4633,8 @@ export function prepareGuardrailWallContact(
   if (
     proj.isDeployableShot === true ||
     proj.isRicochetShot === true ||
-    proj.bouncedCount > 0 ||
-    (proj.wallBouncesLeft ?? 0) <= 0
+    proj.bouncedCount !== 0 ||
+    sanitizeInt(proj.wallBouncesLeft, 0, 0, 100) <= 0
   ) {
     return null;
   }
@@ -4539,15 +4699,17 @@ export function commitGuardrailBounce(
   proj.vy = nextVy;
   proj.prevX = proj.x;
   proj.prevY = proj.y;
-  proj.wallBouncesLeft = Math.max(0, Math.trunc(proj.wallBouncesLeft ?? 1) - 1);
+  proj.wallBouncesLeft = Math.max(0, sanitizeInt(proj.wallBouncesLeft, 1, 0, 100) - 1);
   proj.hasWallBounced = true;
   // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.76 + 1.01 double-hit;
   // reset post-bounce pierce ramp counter so pre-bounce pierces do not carry across wall reflection.
   proj.piercedCount = 0;
-  proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
+  proj.pierceLeft =
+    sanitizeInt(proj.pierceLeft, 0, 0, 1_000) +
+    sanitizeInt(em?.guardrailBankedPierceBonus, 1, 0, 50);
   proj.armorShredBonus = clamp(
-    sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) +
-      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0, 0, 0, 1), 0, 1),
+    sanitizeFinite(proj.armorShredBonus, 0, 0, 1) +
+      clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus, 0, 0, 1), 0, 1),
     0,
     1,
   );
@@ -4555,7 +4717,7 @@ export function commitGuardrailBounce(
     if (proj.falloffMaxRange === undefined) {
       proj.falloffMaxRange = proj.maxRange;
     }
-    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult ?? 1.0, 1.0, 0.5, 10);
+    const rangeMult = sanitizeFinite(em?.guardrailBankedRangeMult, 1.0, 0.5, 10);
     proj.maxRange = proj.maxRange * rangeMult;
   }
 
@@ -4620,7 +4782,7 @@ function triggerArcConductorChain(
   if (
     em === undefined ||
     em.hasArcConductor !== true ||
-    (em.arcDischargeCooldownTicks ?? 0) > 0 ||
+    !((em.arcDischargeCooldownTicks ?? 0) <= 0) ||
     !(triggerDamage > 0) ||
     (maxTotalArcEvents !== undefined && maxTotalArcEvents <= 0)
   ) {
@@ -4628,12 +4790,12 @@ function triggerArcConductorChain(
   }
 
   const searchRadiusPx =
-    sanitizeFinite(em.arcChainRadiusRoadUnits ?? 165, 165, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const baseMaxHops = Math.max(1, Math.trunc(em.arcMaxHops ?? 4));
-  const arcCooldownTicks = Math.max(1, Math.trunc(em.arcDischargeCooldownDurationTicks ?? 12));
+    sanitizeFinite(em.arcChainRadiusRoadUnits, 165, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const baseMaxHops = sanitizeInt(em.arcMaxHops, 4, 1, 50);
+  const arcCooldownTicks = sanitizeInt(em.arcDischargeCooldownDurationTicks, 12, 1, 36_000);
   const normCooldownTicks =
     gatingCooldownTicksOverride !== undefined
-      ? Math.max(1, Math.trunc(gatingCooldownTicksOverride))
+      ? sanitizeInt(gatingCooldownTicksOverride, arcCooldownTicks, 1, 36_000)
       : arcCooldownTicks;
   const arcProcNorm = getChargeReleaseCooldownProcNorm(state, normCooldownTicks);
   const normalizedTriggerDmg = arcProcNorm < 1 ? triggerDamage * arcProcNorm : triggerDamage;
@@ -4642,8 +4804,8 @@ function triggerArcConductorChain(
     volleySpecDmg > 0
       ? Math.min(normalizedTriggerDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
       : normalizedTriggerDmg;
-  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.5, 0.5, 0, 10);
-  const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.52, 0.52, 0, 1), 0, 1);
+  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio, 0.5, 0, 10);
+  const arcShred = clamp(sanitizeFinite(em.arcArmorShred, 0.52, 0, 1), 0, 1);
 
   arcVisitedAsherIdsScratch.length = 0;
   arcVisitedPylonIdsScratch.length = 0;
@@ -4734,7 +4896,7 @@ function triggerArcConductorChain(
         const a = ashers[i]!;
         if (
           !isAsherEngageable(a, state.tick) ||
-          (a.arcAnchorTicksLeft ?? 0) <= 0 ||
+          !((a.arcAnchorTicksLeft ?? 0) > 0) ||
           hasId(arcVisitedAsherIdsScratch, a.id)
         ) {
           continue;
@@ -4764,7 +4926,7 @@ function triggerArcConductorChain(
           const d = deployables[i]!;
           if (
             d.kind !== 'arc_pylon' ||
-            d.remainingTicks <= 0 ||
+            (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
             hasId(arcVisitedPylonIdsScratch, d.id)
           ) {
             continue;
@@ -4876,7 +5038,12 @@ function triggerArcConductorChain(
 
   // Empty-hop protection: only consume cooldown and start anchor if >= 1 valid hop occurred
   if (hopsDone >= 1) {
-    em.arcDischargeCooldownTicks = em.arcDischargeCooldownDurationTicks ?? 12;
+    em.arcDischargeCooldownTicks = sanitizeInt(
+      em.arcDischargeCooldownDurationTicks,
+      12,
+      1,
+      36_000,
+    );
     em.lastArcDischargeTick = state.tick;
     if (startAsher !== null) {
       startAsher.arcAnchorTicksLeft = 0;
@@ -4903,13 +5070,15 @@ function attachEmberChargeToTarget(
     return false;
   }
   const attachCd = getEffectiveEmberAttachCooldownTicks(state);
-  const maxGlobal = Math.max(1, Math.trunc(em.emberMaxGlobalCharges ?? 40));
-  const maxPerTarget = Math.max(1, Math.trunc(em.emberMaxChargesPerTarget ?? 4));
-  const lastAttach = target.emberLastAttachTick ?? -999;
+  const maxGlobal = sanitizeInt(em.emberMaxGlobalCharges, 40, 1, 10_000);
+  const maxPerTarget = sanitizeInt(em.emberMaxChargesPerTarget, 4, 1, 100);
+  const rawLastAttach = target.emberLastAttachTick;
+  const lastAttach =
+    rawLastAttach !== undefined && Number.isFinite(rawLastAttach) ? rawLastAttach : -999;
   if (state.tick - lastAttach < attachCd) {
     return false;
   }
-  let globalCount = Math.max(0, Math.trunc(em.globalEmberChargeCount ?? 0));
+  let globalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
   if (globalCount >= maxGlobal) {
     // At global cap (40): evict 1 charge from oldest carrier (lowest remaining ticks, tie-break lowest attach tick, then lowest id)
     let oldest: Asher | null = null;
@@ -4918,11 +5087,15 @@ function attachEmberChargeToTarget(
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
-      if (a.id === target.id || a.hp <= 0 || (a.emberChargeCount ?? 0) <= 0) {
+      const aCharges = sanitizeInt(a.emberChargeCount, 0, 0, 100);
+      if (a.id === target.id || a.hp <= 0 || aCharges <= 0) {
         continue;
       }
-      const rem = a.emberChargeTicksLeft ?? Number.POSITIVE_INFINITY;
-      const att = a.emberLastAttachTick ?? -999;
+      const rawRem = a.emberChargeTicksLeft;
+      const rem =
+        rawRem !== undefined && Number.isFinite(rawRem) ? rawRem : Number.POSITIVE_INFINITY;
+      const rawAtt = a.emberLastAttachTick;
+      const att = rawAtt !== undefined && Number.isFinite(rawAtt) ? rawAtt : -999;
       if (
         rem < oldestRemTicks ||
         (rem === oldestRemTicks &&
@@ -4936,7 +5109,7 @@ function attachEmberChargeToTarget(
     if (oldest === null) {
       return false;
     }
-    const nextOldestCount = Math.max(0, Math.trunc(oldest.emberChargeCount ?? 0) - 1);
+    const nextOldestCount = Math.max(0, sanitizeInt(oldest.emberChargeCount, 0, 0, 100) - 1);
     oldest.emberChargeCount = nextOldestCount;
     if (nextOldestCount <= 0) {
       oldest.emberChargeTicksLeft = 0;
@@ -4945,9 +5118,9 @@ function attachEmberChargeToTarget(
     em.globalEmberChargeCount = globalCount;
   }
 
-  const nextCharges = Math.max(0, Math.trunc(target.emberChargeCount ?? 0)) + 1;
+  const nextCharges = sanitizeInt(target.emberChargeCount, 0, 0, 100) + 1;
   target.emberChargeCount = nextCharges;
-  target.emberChargeTicksLeft = Math.max(1, Math.trunc(em.emberChargeDurationTicks ?? 360));
+  target.emberChargeTicksLeft = sanitizeInt(em.emberChargeDurationTicks, 360, 1, 36_000);
   target.emberLastAttachTick = state.tick;
   em.globalEmberChargeCount = globalCount + 1;
   if (nextCharges >= maxPerTarget) {
@@ -4967,17 +5140,21 @@ function findEmberTransferTarget(
     return null;
   }
   const attachCd = getEffectiveEmberAttachCooldownTicks(state);
-  const maxPerTarget = Math.max(1, Math.trunc(em.emberMaxChargesPerTarget ?? 4));
+  const maxPerTarget = sanitizeInt(em.emberMaxChargesPerTarget, 4, 1, 100);
   let best: Asher | null = null;
   let bestDistSq = Number.POSITIVE_INFINITY;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
+    const aCharges = sanitizeInt(a.emberChargeCount, 0, 0, 100);
+    const rawLastAttach = a.emberLastAttachTick;
+    const aLastAttach =
+      rawLastAttach !== undefined && Number.isFinite(rawLastAttach) ? rawLastAttach : -999;
     if (
       a.id === deadAsher.id ||
       !isAsherEngageable(a, state.tick) ||
-      (a.emberChargeCount ?? 0) >= maxPerTarget ||
-      state.tick - (a.emberLastAttachTick ?? -999) < attachCd
+      aCharges >= maxPerTarget ||
+      state.tick - aLastAttach < attachCd
     ) {
       continue;
     }
@@ -5008,9 +5185,9 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
   ) {
     return;
   }
-  target.arcAnchorTicksLeft = Math.max(1, Math.trunc(em.arcAnchorDurationTicks ?? 270));
+  target.arcAnchorTicksLeft = sanitizeInt(em.arcAnchorDurationTicks, 270, 1, 36_000);
   target.arcAnchorAttachedTick = state.tick;
-  const maxAnchors = Math.max(1, Math.trunc(em.arcMaxGlobalAnchors ?? 8));
+  const maxAnchors = sanitizeInt(em.arcMaxGlobalAnchors, 8, 1, 100);
   let anchoredCount = 0;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
@@ -5024,10 +5201,11 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
     let oldestTick = Number.POSITIVE_INFINITY;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
-      if (a.id === target.id || a.hp <= 0 || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+      if (a.id === target.id || !(a.hp > 0) || !((a.arcAnchorTicksLeft ?? 0) > 0)) {
         continue;
       }
-      const t = a.arcAnchorAttachedTick ?? -999;
+      const rawT = a.arcAnchorAttachedTick;
+      const t = rawT !== undefined && Number.isFinite(rawT) ? rawT : -999;
       if (t < oldestTick || (t === oldestTick && oldest !== null && a.id < oldest.id)) {
         oldestTick = t;
         oldest = a;
@@ -5062,7 +5240,7 @@ function findArcTransferTarget(
     const distSq = dx * dx + dy * dy;
     const reach = ARC_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
-      if ((a.arcAnchorTicksLeft ?? 0) <= 0) {
+      if (!((a.arcAnchorTicksLeft ?? 0) > 0)) {
         if (
           distSq < bestUnanchoredDistSq ||
           (distSq === bestUnanchoredDistSq && bestUnanchored !== null && a.id < bestUnanchored.id)
@@ -5096,9 +5274,14 @@ function detonateFuelAirBurnZone(
   if (em === undefined || em.hasScorchFuelAir !== true) {
     return false;
   }
-  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? FUEL_AIR_CFG.maxDetonationsPerTick));
-  const usedThisTick = Math.max(0, Math.trunc(em.fuelAirDetonationsThisTick ?? 0));
-  if (usedThisTick >= maxPerTick) {
+  const maxPerTick = sanitizeInt(
+    em.fuelAirMaxDetonationsPerTick,
+    FUEL_AIR_CFG.maxDetonationsPerTick,
+    1,
+    50,
+  );
+  const usedThisTick = sanitizeInt(em.fuelAirDetonationsThisTick ?? 0, maxPerTick, 0, 1_000);
+  if (!(usedThisTick < maxPerTick)) {
     return false;
   }
   const zone: BurnZone | undefined = state.burnZones[zoneIndex];
@@ -5109,16 +5292,19 @@ function detonateFuelAirBurnZone(
   state.burnZones.splice(zoneIndex, 1);
   em.fuelAirDetonationsThisTick = usedThisTick + 1;
 
-  const remainingSec = Math.max(0, zone.remainingTicks) / TICK_RATE;
-  const remainingTotalBurn = Math.max(0, zone.dps) * remainingSec;
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? FUEL_AIR_CFG.blastRadiusMultiplier, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10);
-  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? FUEL_AIR_CFG.maxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000);
-  const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
+  const remainingTicks = sanitizeFinite(zone.remainingTicks, 0, 0, 36_000);
+  const zoneDps = sanitizeFinite(zone.dps, 0, 0, 1_000_000);
+  const zoneRadius = sanitizeFinite(zone.radius, 0, 0, 10_000);
+  const remainingSec = remainingTicks / TICK_RATE;
+  const remainingTotalBurn = zoneDps * remainingSec;
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10);
+  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000);
+  const blastRadius = Math.min(maxRadiusPx, zoneRadius * radiusMult);
 
-  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? FUEL_AIR_CFG.remainingBurnDamageRatio, FUEL_AIR_CFG.remainingBurnDamageRatio, 0, 100);
-  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? FUEL_AIR_CFG.flatBonusDamage, FUEL_AIR_CFG.flatBonusDamage, 0, 1_000_000);
-  const minCap = sanitizeFinite(em.fuelAirMinDamageCap ?? FUEL_AIR_CFG.minDamageCap, FUEL_AIR_CFG.minDamageCap, 1, 1_000_000);
-  const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult ?? FUEL_AIR_CFG.maxBaseDamageCapMult, FUEL_AIR_CFG.maxBaseDamageCapMult, 0.1, 100);
+  const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio, FUEL_AIR_CFG.remainingBurnDamageRatio, 0, 100);
+  const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage, FUEL_AIR_CFG.flatBonusDamage, 0, 1_000_000);
+  const minCap = sanitizeFinite(em.fuelAirMinDamageCap, FUEL_AIR_CFG.minDamageCap, 1, 1_000_000);
+  const baseCapMult = sanitizeFinite(em.fuelAirMaxBaseDamageCapMult, FUEL_AIR_CFG.maxBaseDamageCapMult, 0.1, 100);
   const specDmg = getUninflatedVolleyBaseDamage(state);
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const damageCap = Math.min(minCap, Math.max(95, specDmg * baseCapMult));
@@ -5135,7 +5321,7 @@ function detonateFuelAirBurnZone(
   const flatCapMult = isDelayedMortar ? 8.0 : 2.5;
   const scaledFlat = Math.min(flatBonus * flatFrac, preTuningRemainingBurn * flatCapMult);
   const blastDamage = Math.min(preTuningRemainingBurn * burnRatio + scaledFlat, damageCap) * tuningMult;
-  const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? FUEL_AIR_CFG.armorShred, FUEL_AIR_CFG.armorShred, 0, 1), 0, 1);
+  const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred, FUEL_AIR_CFG.armorShred, 0, 1), 0, 1);
 
   const hasTriggerOrigin =
     triggerAsherId !== undefined &&
@@ -5246,40 +5432,47 @@ function triggerFuelAirForCircleOverlap(
   ) {
     return false;
   }
-  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? FUEL_AIR_CFG.maxDetonationsPerTick));
-  if (Math.max(0, Math.trunc(em.fuelAirDetonationsThisTick ?? 0)) >= maxPerTick) {
+  const maxPerTick = sanitizeInt(
+    em.fuelAirMaxDetonationsPerTick,
+    FUEL_AIR_CFG.maxDetonationsPerTick,
+    1,
+    50,
+  );
+  const usedThisTick = sanitizeInt(em.fuelAirDetonationsThisTick ?? 0, maxPerTick, 0, 1_000);
+  if (!(usedThisTick < maxPerTick)) {
     return false;
   }
 
-  const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? Math.round(FUEL_AIR_CFG.armingGraceSec * TICK_RATE)));
-  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? FUEL_AIR_CFG.blastRadiusMultiplier, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10);
-  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? FUEL_AIR_CFG.maxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000);
+  const defaultGraceTicks = Math.round(FUEL_AIR_CFG.armingGraceSec * TICK_RATE);
+  const graceTicks = sanitizeInt(em.fuelAirArmingGraceTicks, defaultGraceTicks, 0, 36_000);
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult, FUEL_AIR_CFG.blastRadiusMultiplier, 0.1, 10);
+  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx, FUEL_AIR_CFG.maxBlastRadiusPx, 1, 10_000);
   let bestIdx = -1;
   let bestId = Number.POSITIVE_INFINITY;
   const zones = state.burnZones;
   for (let i = 0; i < zones.length; i += 1) {
     const z = zones[i]!;
+    const zRem = sanitizeFinite(z.remainingTicks, 0, 0, 36_000);
+    const zRadius = sanitizeFinite(z.radius, 0, 0, 10_000);
+    const zDps = sanitizeFinite(z.dps, 0, 0, 1_000_000);
     if (
-      !Number.isFinite(z.remainingTicks) ||
-      z.remainingTicks <= 0 ||
-      !Number.isFinite(z.radius) ||
-      z.radius <= 0 ||
-      !Number.isFinite(z.dps) ||
-      z.dps <= 0 ||
+      zRem <= 0 ||
+      zRadius <= 0 ||
+      zDps <= 0 ||
       !Number.isFinite(z.x) ||
       !Number.isFinite(z.y)
     ) {
       continue;
     }
     const age = state.tick - (z.createdAtTick ?? 0);
-    if (age < graceTicks) {
+    if (!(age >= graceTicks)) {
       continue;
     }
     const dx = cx - z.x;
     const dy = cy - z.y;
-    const reach = z.radius + overlapRadiusPx;
+    const reach = zRadius + overlapRadiusPx;
     if (dx * dx + dy * dy <= reach * reach) {
-      const blastRadius = Math.min(maxRadiusPx, z.radius * radiusMult);
+      const blastRadius = Math.min(maxRadiusPx, zRadius * radiusMult);
       if (
         !hasFuelAirEligibleAsherInRadius(
           state,
@@ -5352,17 +5545,18 @@ function handlePainShackleMainHit(
   sourceProjectile?: Projectile,
   clampedAppliedDamage?: number,
   isSecondaryPierceHit = false,
+  critMultApplied?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasPainShackle !== true) {
     return;
   }
 
-  const linkTimeout = Math.max(1, Math.trunc(em.shackleLinkTimeoutTicks ?? 150));
+  const linkTimeout = sanitizeInt(em.shackleLinkTimeoutTicks, 150, 1, 36_000);
   const linkMaxDistPx =
-    sanitizeFinite(em.shackleLinkMaxDistRoadUnits ?? 240, 240, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const durationTicks = Math.max(1, Math.trunc(em.shackleDurationTicks ?? 360));
-  const maxActiveLinks = Math.max(1, Math.trunc(em.shackleMaxActiveLinks ?? 3));
+    sanitizeFinite(em.shackleLinkMaxDistRoadUnits, 240, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const durationTicks = sanitizeInt(em.shackleDurationTicks, 360, 1, 36_000);
+  const maxActiveLinks = sanitizeInt(em.shackleMaxActiveLinks, 3, 1, 50);
   const sourceVolleyId =
     sourceProjectile !== undefined ? Math.max(0, Math.trunc(sourceProjectile.volleyId ?? 0)) : 0;
   // Distinguish tidereel outbound vs delayed 140% return leg so same-leg multi-hits stay
@@ -5379,8 +5573,11 @@ function handlePainShackleMainHit(
   // an existing active shackle on either endpoint (a12180df D1) while still allowing
   // unlinked 2-target piercing shots to establish an initial link (preserving R48-D2).
   if (isAsherEngageable(target, state.tick)) {
-    const prevId = Math.trunc(em.lastShackleTargetId ?? 0);
-    const prevTick = Math.trunc(em.lastShackleHitTick ?? -1);
+    const prevId = sanitizeInt(em.lastShackleTargetId, 0, 0, Number.MAX_SAFE_INTEGER);
+    const prevTick =
+      em.lastShackleHitTick !== undefined && Number.isFinite(em.lastShackleHitTick)
+        ? Math.trunc(em.lastShackleHitTick)
+        : -1;
     const prevVolleyId = Math.trunc(em.lastShackleVolleyId ?? -1);
     const isSameVolleySplitHit = sourceVolleyId > 0 && prevVolleyId === sourceVolleyId;
     const isNonOverwritingHit =
@@ -5429,29 +5626,34 @@ function handlePainShackleMainHit(
                 link.aId === target.id ||
                 link.bId === target.id
               ) {
-                const remCd = Math.max(0, Math.trunc(link.cooldownTicksLeft ?? 0));
+                const remCd = sanitizeInt(
+                  link.cooldownTicksLeft ?? 0,
+                  PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS,
+                  0,
+                  36_000,
+                );
                 if (remCd > inheritedCooldownTicks) {
                   inheritedCooldownTicks = remCd;
                 }
               }
             }
             const pRecv = prevAsher.lastPainShackleTransferTick;
-            if (pRecv !== undefined && pRecv >= 0) {
+            if (pRecv !== undefined && Number.isFinite(pRecv) && pRecv >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - pRecv);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
             const pSend = prevAsher.lastPainShackleSourceTick;
-            if (pSend !== undefined && pSend >= 0) {
+            if (pSend !== undefined && Number.isFinite(pSend) && pSend >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - pSend);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
             const tRecv = target.lastPainShackleTransferTick;
-            if (tRecv !== undefined && tRecv >= 0) {
+            if (tRecv !== undefined && Number.isFinite(tRecv) && tRecv >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - tRecv);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
             const tSend = target.lastPainShackleSourceTick;
-            if (tSend !== undefined && tSend >= 0) {
+            if (tSend !== undefined && Number.isFinite(tSend) && tSend >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - tSend);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
@@ -5486,9 +5688,14 @@ function handlePainShackleMainHit(
             state.nextEntityId += 1;
             const sameVolley =
               prevTick === state.tick || (sourceVolleyId > 0 && prevVolleyId === sourceVolleyId);
-            const initialCooldownTicks = sameVolley
-              ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
-              : inheritedCooldownTicks;
+            const initialCooldownTicks = sanitizeInt(
+              sameVolley
+                ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
+                : inheritedCooldownTicks,
+              PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS,
+              0,
+              36_000,
+            );
             shackles.push({
               id: linkId,
               aId: prevAsher.id,
@@ -5528,8 +5735,9 @@ function handlePainShackleMainHit(
     for (let i = 0; i < shackles.length; i += 1) {
       const link = shackles[i]!;
       if (
+        !Number.isFinite(link.remainingTicks) ||
         link.remainingTicks <= 0 ||
-        (link.cooldownTicksLeft ?? 0) > 0 ||
+        !((link.cooldownTicksLeft ?? 0) <= 0) ||
         (sourcePassKey !== 0 && link.lastTransferVolleyId === sourcePassKey)
       ) {
         continue;
@@ -5549,9 +5757,9 @@ function handlePainShackleMainHit(
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
     ) {
       const rawPreCrit = isCrit
-        ? rawHitDamage / getEffectiveCritMultiplier(state)
+        ? rawHitDamage / resolveAppliedCritMult(state, critMultApplied ?? sourceProjectile?.critMultApplied)
         : rawHitDamage;
-      const shackleDirectMult = sanitizeFinite(em.shackleDirectDamageMult ?? 0.98, 0.98, 0.05, 10);
+      const shackleDirectMult = sanitizeFinite(em.shackleDirectDamageMult, 0.98, 0.05, 10);
       const shackleTaxInv = shackleDirectMult < 1 ? 1 / shackleDirectMult : 1;
       const taxRestoredPreCrit = shackleTaxInv > 1 ? rawPreCrit * shackleTaxInv : rawPreCrit;
       const specDmg = getUninflatedTurretBaseDamage(state);
@@ -5580,12 +5788,12 @@ function handlePainShackleMainHit(
       );
       const normalizedPreCrit =
         shackleProcNorm < 1 ? effectivePreCrit * shackleProcNorm : effectivePreCrit;
-      const capMult = sanitizeFinite(em.shackleMaxBaseDamageCapMult ?? 2.0, 2.0, 0.1, 100);
+      const capMult = sanitizeFinite(em.shackleMaxBaseDamageCapMult, 2.0, 0.1, 100);
       const cappedPreCrit =
         volleySpecDmg > 0 ? Math.min(normalizedPreCrit, volleySpecDmg * capMult) : normalizedPreCrit;
-      const normalRatio = clamp(sanitizeFinite(em.shackleTransferRatio ?? 0.4, 0.4, 0, 2), 0, 2);
+      const normalRatio = clamp(sanitizeFinite(em.shackleTransferRatio, 0.4, 0, 2), 0, 2);
       const bossRatio = clamp(
-        sanitizeFinite(em.shackleBossTransferRatio ?? 0.35, 0.35, 0, 2),
+        sanitizeFinite(em.shackleBossTransferRatio, 0.35, 0, 2),
         0,
         2,
       );
@@ -5658,7 +5866,7 @@ function handlePainShackleMainHit(
         const dy = hitY - sourceY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const shackleArmorShred = clamp(
-          sanitizeFinite(em.shackleArmorShred ?? 0.65, 0.65, 0, 1),
+          sanitizeFinite(em.shackleArmorShred, 0.65, 0, 1),
           0,
           1,
         );
@@ -5700,54 +5908,12 @@ function handlePainShackleMainHit(
   pruneDeadPainShackles(state);
 }
 
-export function onBarrierAbsorbedExpansion(
+function collectBulwarkSemicircleTargets(
   state: SimState,
-  absorbed: number,
-  prevBarrier: number,
-  nextBarrier: number,
-  events: SimEvent[],
-  callbacks: ExpansionDamageCallbacks,
-): boolean {
-  const em = state.expansionMods;
-  if (
-    em === undefined ||
-    em.hasBulwarkSlam !== true ||
-    state.phase !== 'combat' ||
-    !(absorbed > 0)
-  ) {
-    return false;
-  }
-
-  const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap ?? 36, 36, 0, 1_000_000);
-  const nextAccum = Math.min(
-    cap,
-    round2(sanitizeFinite(em.bulwarkAbsorbedAccum ?? 0, 0, 0, 1_000_000) + absorbed),
-  );
-  em.bulwarkAbsorbedAccum = nextAccum;
-
-  const threshold = sanitizeFinite(em.bulwarkAbsorbThreshold ?? 14, 14, 0.1, 1_000_000);
-  const minShatter = sanitizeFinite(
-    em.bulwarkMinShatterAbsorb > 0 ? em.bulwarkMinShatterAbsorb : 10,
-    10,
-    0,
-    threshold,
-  );
-  const shattered = prevBarrier > 0 && nextBarrier <= 1e-9;
-  const shatterQualifies = shattered && nextAccum >= minShatter - 1e-9;
-  if (
-    (em.bulwarkCooldownTicks ?? 0) > 0 ||
-    (nextAccum < threshold - 1e-9 && !shatterQualifies)
-  ) {
-    return false;
-  }
-
-  const radiusPx =
-    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits ?? 225, 225, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const originX = state.turret.x;
-  const originY = state.world.defenseLineY;
-
-  // 7e5e8190 F8: pre-scan semicircle for >=1 live engageable target BEFORE burning 2.80s CD or emitting bulwark_slam,
-  // preventing far ranged spitters from wasting cooldown/charge on phantom hitCount:0 slams.
+  originX: number,
+  originY: number,
+  radiusPx: number,
+): number {
   bulwarkTargetsScratch.length = 0;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
@@ -5762,30 +5928,61 @@ export function onBarrierAbsorbedExpansion(
       bulwarkTargetsScratch.push(a);
     }
   }
-  if (bulwarkTargetsScratch.length === 0) {
-    em.bulwarkAbsorbedAccum = Math.min(nextAccum, cap);
+  return bulwarkTargetsScratch.length;
+}
+
+function executeKineticBulwarkSlam(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  cycleAbsorbedRaw: number,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+  compactDeadAshers: boolean,
+  barrierCostToDeduct = 0,
+  clearAbsorbedAccum = false,
+): boolean {
+  const radiusPx =
+    sanitizeFinite(em.bulwarkSlamRadiusRoadUnits, 225, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const originX = state.turret.x;
+  const originY = state.world.defenseLineY;
+
+  // 7e5e8190 F8: pre-scan semicircle for >=1 live engageable target BEFORE spending barrier,
+  // burning 2.80s CD, or emitting bulwark_slam, preventing phantom hitCount:0 slams.
+  if (collectBulwarkSemicircleTargets(state, originX, originY, radiusPx) === 0) {
     return false;
   }
 
-  em.bulwarkCooldownTicks = Math.max(1, Math.trunc(em.bulwarkCooldownResetTicks ?? 168));
-  const cycleAbsorbed = Math.min(nextAccum, cap);
-  em.bulwarkAbsorbedAccum = 0;
+  if (barrierCostToDeduct > 0) {
+    const curBar = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000);
+    state.cardMods.ventBarrierHp = Math.max(0, round2(curBar - barrierCostToDeduct));
+  }
+
+  const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap, 36, 0, 1_000_000);
+  const threshold = sanitizeFinite(em.bulwarkAbsorbThreshold, 14, 0.1, 1_000_000);
+  const cycleAbsorbed = Math.min(Math.max(0, cycleAbsorbedRaw), cap);
+
+  em.bulwarkCooldownTicks = sanitizeInt(em.bulwarkCooldownResetTicks, 168, 1, 36_000);
+  em.bulwarkActiveVentTicks = 0;
+  if (clearAbsorbedAccum) {
+    em.bulwarkAbsorbedAccum = 0;
+  }
 
   const scale = clamp(cycleAbsorbed / threshold, 0, 1);
-  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage ?? 40, 40, 0, 1_000_000);
-  const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed ?? 1.2, 1.2, 0, 100);
-  const slamDamage = baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed;
-  const armorShred = clamp(sanitizeFinite(em.bulwarkArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
+  const baseDmg = sanitizeFinite(em.bulwarkBaseDamage, 40, 0, 1_000_000);
+  const dmgPerAbsorbed = sanitizeFinite(em.bulwarkDamagePerAbsorbed, 1.2, 0, 100);
+  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+  const slamDamage = (baseDmg * scale + cycleAbsorbed * dmgPerAbsorbed) * tuningMult;
+  const armorShred = clamp(sanitizeFinite(em.bulwarkArmorShred, 0.45, 0, 1), 0, 1);
   const snareKbMult =
     sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) *
     getGlobalKnockbackMultExpansion(state);
   const rawKbPx =
-    sanitizeFinite(em.bulwarkKnockbackRoadUnits ?? 92, 92, 0, 10_000) *
+    sanitizeFinite(em.bulwarkKnockbackRoadUnits, 92, 0, 10_000) *
     ROAD_TO_WORLD_SCALE *
     scale *
     snareKbMult;
   const resistBypass = clamp(
-    sanitizeFinite(em.bulwarkKbResistBypassRatio ?? 0.5, 0.5, 0, 1),
+    sanitizeFinite(em.bulwarkKbResistBypassRatio, 0.5, 0, 1),
     0,
     1,
   );
@@ -5793,6 +5990,7 @@ export function onBarrierAbsorbedExpansion(
   bulwarkKbEntriesScratch.length = 0;
   let hitCount = 0;
   let kbUsedCount = 0;
+  let anyKilled = false;
   try {
     if (bulwarkTargetsScratch.length > 1) {
       bulwarkTargetsScratch.sort(compareAshersById);
@@ -5821,9 +6019,10 @@ export function onBarrierAbsorbedExpansion(
       );
       hitCount += 1;
       if (target.hp <= 0) {
+        anyKilled = true;
         callbacks.markAsherKilled?.();
       } else if (rawKbPx > 0 && !isAsherInvulnerable(target)) {
-        const kbResist = clamp(sanitizeFinite(target.kbResist ?? 0, 0, 0, 1), 0, 1);
+        const kbResist = clamp(sanitizeFinite(target.kbResist, 0, 0, 1), 0, 1);
         const effKb = rawKbPx * (1 - (1 - resistBypass) * kbResist);
         if (effKb > 0) {
           let entry = bulwarkKbEntryPool[kbUsedCount];
@@ -5852,6 +6051,9 @@ export function onBarrierAbsorbedExpansion(
     }
   }
 
+  if (compactDeadAshers && anyKilled) {
+    compactDeadAshersInPlace(state);
+  }
   pruneDeadPainShackles(state);
 
   events.push({
@@ -5863,6 +6065,114 @@ export function onBarrierAbsorbedExpansion(
     damage: slamDamage,
     hitCount,
   });
+
+  return true;
+}
+
+function stepBulwarkActiveVent(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  input: SimInput,
+  firedThisTick: boolean,
+  wantsFire: boolean,
+  overheatedBeforeThrottle: boolean,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): void {
+  const turret = state.turret;
+  const delayTicks = sanitizeInt(em.bulwarkActiveVentDelayTicks, 21, 1, 36_000);
+  const barrierCost = sanitizeFinite(em.bulwarkActiveVentBarrierCost, 10, 1, 1_000_000);
+  const minBarrier = Math.max(
+    barrierCost,
+    sanitizeFinite(em.bulwarkActiveVentMinBarrier, barrierCost, 1, 1_000_000),
+  );
+  const curBarrier = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000);
+
+  const canCharge =
+    state.phase === 'combat' &&
+    state.hp > 0 &&
+    !turret.overheated &&
+    !overheatedBeforeThrottle &&
+    !firedThisTick &&
+    !wantsFire &&
+    input.holdFire === false &&
+    Number.isFinite(turret.fireCooldown) &&
+    turret.fireCooldown <= 1e-6 &&
+    (em.bulwarkCooldownTicks ?? 0) <= 0 &&
+    curBarrier >= minBarrier - 1e-9;
+
+  if (!canCharge) {
+    em.bulwarkActiveVentTicks = 0;
+    return;
+  }
+
+  const nextTicks = Math.min(
+    delayTicks,
+    sanitizeInt(em.bulwarkActiveVentTicks, 0, 0, 1_000_000) + 1,
+  );
+  em.bulwarkActiveVentTicks = nextTicks;
+
+  if (nextTicks >= delayTicks) {
+    executeKineticBulwarkSlam(
+      state,
+      em,
+      barrierCost,
+      events,
+      callbacks,
+      true,
+      barrierCost,
+      false,
+    );
+  }
+}
+
+export function onBarrierAbsorbedExpansion(
+  state: SimState,
+  absorbed: number,
+  prevBarrier: number,
+  nextBarrier: number,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): boolean {
+  const em = state.expansionMods;
+  if (
+    em === undefined ||
+    em.hasBulwarkSlam !== true ||
+    state.phase !== 'combat' ||
+    !(absorbed > 0)
+  ) {
+    return false;
+  }
+
+  const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap, 36, 0, 1_000_000);
+  const nextAccum = Math.min(
+    cap,
+    round2(sanitizeFinite(em.bulwarkAbsorbedAccum, 0, 0, 1_000_000) + absorbed),
+  );
+  em.bulwarkAbsorbedAccum = nextAccum;
+
+  const threshold = sanitizeFinite(em.bulwarkAbsorbThreshold, 14, 0.1, 1_000_000);
+  const minShatter = sanitizeFinite(
+    em.bulwarkMinShatterAbsorb > 0 ? em.bulwarkMinShatterAbsorb : 10,
+    10,
+    0,
+    threshold,
+  );
+  const shattered = prevBarrier > 0 && nextBarrier <= 1e-9;
+  const shatterQualifies = shattered && nextAccum >= minShatter - 1e-9;
+  if (
+    !((em.bulwarkCooldownTicks ?? 0) <= 0) ||
+    (nextAccum < threshold - 1e-9 && !shatterQualifies)
+  ) {
+    return false;
+  }
+
+  if (
+    !executeKineticBulwarkSlam(state, em, nextAccum, events, callbacks, false, 0, true)
+  ) {
+    em.bulwarkAbsorbedAccum = Math.min(nextAccum, cap);
+    return false;
+  }
 
   return true;
 }
@@ -5941,16 +6251,16 @@ export function onMainHitAsherExpansion(
 
   // #49 蓄盾重轰: Tier 0 main hits forge +4 shield per 2 hits, gated by 0.45s (27-tick) forge cooldown and maxShieldForgedPerTide (36)
   if (em.hasAegisDischarge === true && isAegisForgeShot) {
-    const maxPerTide = sanitizeFinite(em.aegisMaxShieldForgedPerTide ?? 36, 36, 0, 1_000_000);
-    const forgedInTide = sanitizeFinite(em.aegisForgedInTide ?? 0, 0, 0, 1_000_000);
-    const forgeCd = Math.max(0, Math.trunc(em.aegisForgeCooldownTicks ?? 0));
-    if (forgeCd <= 0 && forgedInTide < maxPerTide - 1e-9) {
+    const maxPerTide = sanitizeFinite(em.aegisMaxShieldForgedPerTide, 36, 0, 1_000_000);
+    const forgedInTide = sanitizeFinite(em.aegisForgedInTide, 0, 0, 1_000_000);
+    const rawForgeCd = em.aegisForgeCooldownTicks ?? 0;
+    if (Number.isFinite(rawForgeCd) && rawForgeCd <= 0 && forgedInTide < maxPerTide - 1e-9) {
       const cm = state.cardMods;
-      const hitsPerRefill = Math.max(1, Math.trunc(em.aegisHitsPerRefill ?? 2));
-      const refillAmount = sanitizeFinite(em.aegisShieldRefillAmount ?? 4, 4, 0, 1_000_000);
-      const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 36, 36, 1, 1_000_000);
-      const forgeResetTicks = Math.max(1, Math.trunc(em.aegisForgeCooldownResetTicks ?? 27));
-      const counter = Math.max(0, Math.trunc(em.aegisHitCounter ?? 0)) + 1;
+      const hitsPerRefill = sanitizeInt(em.aegisHitsPerRefill, 2, 1, 50);
+      const refillAmount = sanitizeFinite(em.aegisShieldRefillAmount, 4, 0, 1_000_000);
+      const minMax = sanitizeFinite(em.aegisMinMaxBarrier, 36, 1, 1_000_000);
+      const forgeResetTicks = sanitizeInt(em.aegisForgeCooldownResetTicks, 27, 1, 36_000);
+      const counter = sanitizeInt(em.aegisHitCounter, 0, 0, 1_000) + 1;
       if (counter >= hitsPerRefill) {
         em.aegisHitCounter = 0;
         em.aegisForgeCooldownTicks = forgeResetTicks;
@@ -5979,10 +6289,10 @@ export function onMainHitAsherExpansion(
     piercedBeforeHit >= 1 &&
     isAsherEngageable(asher, state.tick)
   ) {
-    asher.ruptureMarkTicksLeft = Math.max(1, Math.trunc(em.skewerRuptureDurationTicks ?? 240));
+    asher.ruptureMarkTicksLeft = sanitizeInt(em.skewerRuptureDurationTicks, 240, 1, 36_000);
     asher.ruptureBonusRatio = Math.max(
-      asher.ruptureBonusRatio ?? 0,
-      sanitizeFinite(em.skewerRuptureIncomingBonus ?? 0.18, 0.18, 0, 10),
+      sanitizeFinite(asher.ruptureBonusRatio, 0, 0, 10),
+      sanitizeFinite(em.skewerRuptureIncomingBonus, 0.18, 0, 10),
     );
   }
 
@@ -5998,10 +6308,10 @@ export function onMainHitAsherExpansion(
     piercedBeforeHit === 1 &&
     !state.turret.overheated
   ) {
-    const paidHeatShare = sanitizeFinite(sourceProjectile.shotHeatPerProjectile ?? 0, 0, 0, 1_000_000);
+    const paidHeatShare = sanitizeFinite(sourceProjectile.shotHeatPerProjectile, 0, 0, 1_000_000);
     const refundRatio = clamp(
       sanitizeFinite(
-        em.chokeBoreFirstPierceHeatRefundRatio ?? CHOKE_BORE_CFG.firstPierceHeatRefundRatio,
+        em.chokeBoreFirstPierceHeatRefundRatio,
         CHOKE_BORE_CFG.firstPierceHeatRefundRatio,
         0,
         0.5,
@@ -6085,9 +6395,9 @@ export function onMainHitAsherExpansion(
         (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
       ) {
         const rawPreCrit = isCrit
-          ? rawHitDamage / getEffectiveCritMultiplier(state)
+          ? rawHitDamage / resolveAppliedCritMult(state, hitOutcome?.critMultApplied ?? sourceProjectile?.critMultApplied)
           : rawHitDamage;
-        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
+        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult, 0.92, 0.05, 10);
         const unClampedTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         const specDmg = getUninflatedTurretBaseDamage(state);
         const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
@@ -6149,6 +6459,7 @@ export function onMainHitAsherExpansion(
       sourceProjectile,
       clampedAppliedDamage,
       piercedBeforeHit > 0 || hadPriorHit,
+      hitOutcome?.critMultApplied ?? sourceProjectile?.critMultApplied,
     );
   }
 
@@ -6197,15 +6508,14 @@ export function onMainHitAsherExpansion(
     }
     // #27 灰窑鼓风潮: during active kiln draft wind, main non-ricochet hit applies max non-stacking 2.0s scorch burn
     if (
-      em.hasKilnDraftBellows === true &&
-      (em.kilnDraftActiveTicks ?? 0) > 0 &&
+      isKilnDraftWindActive(em) &&
       state.phase === 'combat' &&
       isAsherEngageable(asher, state.tick) &&
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
     ) {
       applyKilnDraftBurnOnHit(state, em, asher);
     }
-    // #47 跨发弧丝: record first hit per volley (distinguishing tidereel return pass) & stretch electric filament between spaced passes
+    // #47 跨发弧丝: record first hit per monotonic volley & stretch electric filament between spaced volleys
     if (
       em.hasTwinBeamFilament === true &&
       state.phase === 'combat' &&
@@ -6225,19 +6535,17 @@ export function onMainHitAsherExpansion(
 }
 
 export function releaseAsherEmberCharges(state: SimState, asher: Asher): void {
-  const charges = Math.max(0, Math.trunc(asher.emberChargeCount ?? 0));
-  if (charges > 0) {
+  if (asher.emberChargeCount !== undefined && asher.emberChargeCount !== 0) {
+    const charges = sanitizeInt(asher.emberChargeCount, 0, 0, 100);
     asher.emberChargeCount = 0;
     asher.emberChargeTicksLeft = 0;
     const em = state.expansionMods;
     if (em !== undefined && em.hasEmberDetonator === true) {
-      em.globalEmberChargeCount = Math.max(
-        0,
-        Math.trunc(em.globalEmberChargeCount ?? 0) - charges,
-      );
+      const curGlobal = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
+      em.globalEmberChargeCount = Math.max(0, curGlobal - charges);
     }
   }
-  if ((asher.arcAnchorTicksLeft ?? 0) > 0) {
+  if (asher.arcAnchorTicksLeft !== undefined && asher.arcAnchorTicksLeft !== 0) {
     asher.arcAnchorTicksLeft = 0;
   }
 }
@@ -6253,6 +6561,7 @@ export function onAsherKilledExpansion(
   isCrit = false,
   isRicochetShot = false,
   volleyId = 0,
+  critMultApplied?: number,
 ): void {
   // Snapshot ember/arc statuses BEFORE releaseAsherEmberCharges clears them so #45 contagion sees them
   const deadEmberCount = Math.max(0, Math.trunc(deadAsher.emberChargeCount ?? 0));
@@ -6289,10 +6598,10 @@ export function onAsherKilledExpansion(
     damageSource !== 'bulwark_slam' &&
     deadAsher.y >= state.world.defenseLineY - BULWARK_REBUILD_RANGE_PX - 1e-9
   ) {
-    const rebuilt = sanitizeFinite(em.bulwarkRebuiltInTide ?? 0, 0, 0, 1_000_000);
+    const rebuilt = sanitizeFinite(em.bulwarkRebuiltInTide, 0, 0, 1_000_000);
     const remainingBudget = Math.max(0, round2(BULWARK_MAX_REBUILD_PER_TIDE - rebuilt));
     if (remainingBudget > 0) {
-      const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier ?? 36, 36, 1, 1_000_000);
+      const minMax = sanitizeFinite(em.bulwarkMinMaxBarrier, 36, 1, 1_000_000);
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
       const prevBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
       const allowed = Math.min(BULWARK_REBUILD_AMOUNT, remainingBudget);
@@ -6308,15 +6617,15 @@ export function onAsherKilledExpansion(
   // #35 溢伤震爆: directional 90° piercing concussion cone along travel angle
   // (non-ricochet direct/returning_blade kills only; pre-crit overkill * 0.55, capped <= 0.95x volley base damage, radius 80 road units, max 1 trigger/tick & per volley, max 1 blast hit per target per tick, shrapnelDepth=2)
   const preCritOverkill =
-    isCrit === true ? overkillDamage / getEffectiveCritMultiplier(state) : overkillDamage;
+    isCrit === true ? overkillDamage / resolveAppliedCritMult(state, critMultApplied) : overkillDamage;
   if (
     em.hasOverkillConcussion === true &&
     !isRicochetShot &&
     preCritOverkill >= 1 &&
     (damageSource === 'direct_projectile' || damageSource === 'returning_blade')
   ) {
-    const maxPerTick = Math.max(1, Math.trunc(em.overkillMaxTriggersPerTick ?? 1));
-    const triggersSoFar = Math.max(0, Math.trunc(em.overkillTriggersThisTick ?? 0));
+    const maxPerTick = sanitizeInt(em.overkillMaxTriggersPerTick, 1, 1, 100);
+    const triggersSoFar = sanitizeInt(em.overkillTriggersThisTick, 0, 0, 1_000);
     if (triggersSoFar >= maxPerTick) {
       return;
     }
@@ -6328,8 +6637,8 @@ export function onAsherKilledExpansion(
       }
     }
 
-    const transferRatio = sanitizeFinite(em.overkillTransferRatio ?? 0.55, 0.55, 0, 10);
-    const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult ?? 0.95, 0.95, 0.1, 100);
+    const transferRatio = sanitizeFinite(em.overkillTransferRatio, 0.55, 0, 10);
+    const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult, 0.95, 0.1, 100);
     const specDmg = getUninflatedTurretBaseDamage(state);
     const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
     const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
@@ -6351,22 +6660,22 @@ export function onAsherKilledExpansion(
           : specDmg * maxCapMult;
     const blastDmg = Math.min(preCritOverkill * multiPelletOverkillScale * transferRatio, blastCap);
     if (blastDmg > 0) {
-      const coneAngle = hitAngle;
+      const coneAngle = safeAngle(hitAngle, DEFAULT_AIM_ANGLE);
       const halfAngleRad =
-        (clamp(sanitizeFinite(em.overkillConeHalfAngleDeg ?? 45, 45, 5, 180), 5, 180) * Math.PI) /
+        (clamp(sanitizeFinite(em.overkillConeHalfAngleDeg, 45, 5, 180), 5, 180) * Math.PI) /
         180;
       const cosHalf = Math.cos(halfAngleRad);
       const coneUx = Math.cos(coneAngle);
       const coneUy = Math.sin(coneAngle);
 
       const radiusPx =
-        sanitizeFinite(em.overkillRadiusRoadUnits ?? 80, 80, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-      const armorShred = clamp(sanitizeFinite(em.overkillArmorShred ?? 0.4, 0.4, 0, 1), 0, 1);
+        sanitizeFinite(em.overkillRadiusRoadUnits, 80, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+      const armorShred = clamp(sanitizeFinite(em.overkillArmorShred, 0.4, 0, 1), 0, 1);
       const snareKbMult =
         sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) *
         getGlobalKnockbackMultExpansion(state);
       const kbPx =
-        sanitizeFinite(em.overkillKnockbackRoadUnits ?? 24, 24, 0, 10_000) *
+        sanitizeFinite(em.overkillKnockbackRoadUnits, 24, 0, 10_000) *
         ROAD_TO_WORLD_SCALE *
         snareKbMult;
 
@@ -6388,11 +6697,14 @@ export function onAsherKilledExpansion(
           const dy = other.y - deadAsher.y;
           const distSq = dx * dx + dy * dy;
           const reach = radiusPx + other.radius;
-          if (distSq > reach * reach) {
+          if (!(distSq <= reach * reach)) {
             continue;
           }
           const dist = Math.sqrt(distSq);
-          if (dist > 1e-9 && dx * coneUx + dy * coneUy < dist * cosHalf - 1e-9) {
+          if (!Number.isFinite(dist)) {
+            continue;
+          }
+          if (dist > 1e-9 && !(dx * coneUx + dy * coneUy >= dist * cosHalf - 1e-9)) {
             continue;
           }
           overkillTargetsScratch.push(other);
@@ -6561,11 +6873,11 @@ function collectNearestAshersInRadius(
 function computeAsherSnareSpeedMult(asher: Asher): number {
   const snareTicks = Math.max(
     0,
-    Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
+    Math.trunc(sanitizeFinite(asher.snareTicksLeft, 0, 0, 1_000_000)),
   );
   const quenchTicks = Math.max(
     0,
-    Math.trunc(sanitizeFinite(asher.quenchSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+    Math.trunc(sanitizeFinite(asher.quenchSlowTicksLeft, 0, 0, 1_000_000)),
   );
   const hasSlagSlow = (asher.slagBleedSlowTicksLeft ?? 0) > 0;
   const hasBarSlow = (asher.barricadeSlowTicksLeft ?? 0) > 0;
@@ -6576,31 +6888,34 @@ function computeAsherSnareSpeedMult(asher: Asher): number {
   const kbResist = resolveEffectiveKnockbackResist(asher);
   let mult = 1;
   if (snareTicks > 0) {
-    const rawSnareMult = clamp(sanitizeFinite(asher.snareSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
+    const rawSnareMult = clamp(sanitizeFinite(asher.snareSpeedMult, 1, 0.01, 1), 0.01, 1);
     mult = Math.min(mult, 1 - (1 - rawSnareMult) * (1 - 0.5 * kbResist));
   }
   if (quenchTicks > 0) {
     const rawQuenchMult = clamp(
-      sanitizeFinite(asher.quenchSlowSpeedMult ?? 1, 1, 0.01, 1),
+      sanitizeFinite(asher.quenchSlowSpeedMult, 1, 0.01, 1),
       0.01,
       1,
     );
     mult = Math.min(mult, 1 - (1 - rawQuenchMult) * (1 - 0.5 * kbResist));
   }
   if (hasSlagSlow) {
-    const rawSlagMult = clamp(sanitizeFinite(asher.slagBleedSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
-    const heavyResist = Math.max(kbResist, clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5);
+    const rawSlagMult = clamp(sanitizeFinite(asher.slagBleedSlowSpeedMult, 1, 0.01, 1), 0.01, 1);
+    const heavyResist = Math.max(kbResist, clamp(sanitizeFinite(asher.hardness, 0, 0, 1), 0, 1) * 0.5);
     mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
   }
   if (hasBarSlow) {
-    const rawBarMult = clamp(sanitizeFinite(asher.barricadeSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
+    const rawBarMult = clamp(sanitizeFinite(asher.barricadeSlowSpeedMult, 1, 0.01, 1), 0.01, 1);
     const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawBarMult) * 0.5 : rawBarMult;
     mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
   }
   if (hasFilSlow) {
-    const rawFilMult = clamp(sanitizeFinite(asher.filamentSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
+    const rawFilMult = clamp(sanitizeFinite(asher.filamentSlowSpeedMult, 1, 0.01, 1), 0.01, 1);
     const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawFilMult) * 0.5 : rawFilMult;
     mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
+  }
+  if (isBossLungeSurging(asher)) {
+    return Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, mult);
   }
   return mult;
 }
@@ -6664,7 +6979,7 @@ function computeShoulderLeadIntercept(
 
     if (tIntercept !== null && Number.isFinite(tIntercept)) {
       let tEffective = tIntercept;
-      const rawStopRange = sanitizeFinite(target.stopRange ?? 0, 0, 0, 10_000);
+      const rawStopRange = sanitizeFinite(target.stopRange, 0, 0, 10_000);
       const stopY =
         rawStopRange > 0
           ? Math.min(world.defenseLineY, world.defenseLineY - rawStopRange)
@@ -6768,13 +7083,20 @@ export function stepDeployablesExpansion(
   const em = state.expansionMods;
   // #57 震雷地桩: plant shootable stake every 3.50s ONLY while actively firing (fired within last 2.0s)
   if (em !== undefined && em.hasSlagMineStake === true) {
-    const activeSpan = Math.max(1, Math.trunc(em.slagMineActiveFireSpanTicks ?? Math.round(SLAG_MINE_CFG.activeFireSpanSec * TICK_RATE)));
-    const lastFire = Math.trunc(em.slagMineLastFireTick ?? -1);
-    if (lastFire >= 0 && state.tick - lastFire <= activeSpan) {
-      const nextCd = Math.max(0, Math.trunc(em.slagMineSpawnCooldownTicks ?? 0) - 1);
+    const defaultActiveSpan = Math.max(1, Math.round(SLAG_MINE_CFG.activeFireSpanSec * TICK_RATE));
+    const activeSpan = sanitizeInt(em.slagMineActiveFireSpanTicks, defaultActiveSpan, 1, 36_000);
+    const rawLastFire = em.slagMineLastFireTick;
+    const hasValidLastFire = typeof rawLastFire === 'number' && Number.isFinite(rawLastFire);
+    const lastFire = hasValidLastFire ? Math.trunc(rawLastFire) : -1;
+    if (hasValidLastFire && lastFire >= 0 && lastFire <= state.tick && state.tick - lastFire <= activeSpan) {
+      const defaultSpawnInterval = Math.max(1, Math.round(SLAG_MINE_CFG.spawnIntervalSec * TICK_RATE));
+      const safeInterval = sanitizeInt(em.slagMineSpawnIntervalTicks, defaultSpawnInterval, 1, 36_000);
+      const rawCd = em.slagMineSpawnCooldownTicks;
+      const curCd = rawCd === undefined ? 0 : sanitizeInt(rawCd, safeInterval, 0, 36_000);
+      const nextCd = Math.max(0, curCd - 1);
       if (nextCd <= 0) {
         spawnSlagMineStake(state, events);
-        em.slagMineSpawnCooldownTicks = Math.max(1, Math.trunc(em.slagMineSpawnIntervalTicks ?? Math.round(SLAG_MINE_CFG.spawnIntervalSec * TICK_RATE)));
+        em.slagMineSpawnCooldownTicks = safeInterval;
       } else em.slagMineSpawnCooldownTicks = nextCd;
     }
   }
@@ -6798,15 +7120,15 @@ export function stepDeployablesExpansion(
     em?.hasShoulderAutocannon === true &&
     !state.turret.overheated &&
     (input.holdFire === false || state.turret.throttleTier === 0);
-  const shoulderIntervalTicks = Math.max(1, Math.trunc(em?.shoulderFireIntervalTicks ?? 19));
-  const baseShoulderDmg = sanitizeFinite(em?.shoulderTurretDamage ?? 10, 10, 0, 1_000_000);
+  const shoulderIntervalTicks = sanitizeInt(em?.shoulderFireIntervalTicks, 19, 1, 36_000);
+  const baseShoulderDmg = sanitizeFinite(em?.shoulderTurretDamage, 10, 0, 1_000_000);
   const cm = state.cardMods;
   const shoulderDmgScale =
     1 +
     Math.max(0, sanitizeFinite(cm.tuningDamageBonus, 0, 0, 100)) +
     Math.max(0, sanitizeFinite(cm.activeTideDamageBonus, 0, 0, 100));
   const shoulderDmg = round2(baseShoulderDmg * shoulderDmgScale);
-  const shoulderShred = clamp(sanitizeFinite(em?.shoulderTurretArmorShred ?? 0.3, 0.3, 0, 1), 0, 1);
+  const shoulderShred = clamp(sanitizeFinite(em?.shoulderTurretArmorShred, 0.3, 0, 1), 0, 1);
   const shoulderRangePx = sanitizeFinite(
     em?.shoulderTurretRangePx ?? 400 * ROAD_TO_WORLD_SCALE,
     400 * ROAD_TO_WORLD_SCALE,
@@ -6814,13 +7136,13 @@ export function stepDeployablesExpansion(
     10_000,
   );
 
-  const pylonPulseInterval = Math.max(1, Math.trunc(em?.pylonPulseIntervalTicks ?? 90));
+  const pylonPulseInterval = sanitizeInt(em?.pylonPulseIntervalTicks, 90, 1, 36_000);
   const pylonPulseRadiusPx =
-    sanitizeFinite(em?.pylonPulseRadiusRoadUnits ?? 115, 115, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const pylonPulseMaxTargets = Math.max(1, Math.trunc(em?.pylonPulseMaxTargets ?? 1));
-  const pylonPulseDmg = sanitizeFinite(em?.pylonPulseDamage ?? 14, 14, 0, 1_000_000);
+    sanitizeFinite(em?.pylonPulseRadiusRoadUnits, 115, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const pylonPulseMaxTargets = sanitizeInt(em?.pylonPulseMaxTargets, 1, 1, 50);
+  const pylonPulseDmg = sanitizeFinite(em?.pylonPulseDamage, 14, 0, 1_000_000);
   const pylonPulseShred = clamp(
-    sanitizeFinite(em?.pylonPulseArmorShred ?? 0.35, 0.35, 0, 1),
+    sanitizeFinite(em?.pylonPulseArmorShred, 0.35, 0, 1),
     0,
     1,
   );
@@ -6832,15 +7154,22 @@ export function stepDeployablesExpansion(
     const d = deployables[i]!;
 
     if (d.kind === 'shoulder_autocannon') {
-      if (d.actionCooldownTicks > 0) {
-        d.actionCooldownTicks -= 1;
+      if (d.actionCooldownTicks !== 0) {
+        d.actionCooldownTicks = decrementFiniteTicks(d.actionCooldownTicks);
+      }
+      if (d.relayCooldownTicks !== 0) {
+        d.relayCooldownTicks = decrementFiniteTicks(d.relayCooldownTicks);
+      }
+      if (em !== undefined && !Number.isFinite(em.shoulderAmmoCharges)) {
+        em.shoulderAmmoCharges = 0;
       }
       if (shoulderActive && em !== undefined && (em.shoulderAmmoCharges ?? 0) > 0) {
         if (d.actionCooldownTicks <= 0 && (em.shoulderAmmoCharges ?? 0) > 0) {
           const target = findShoulderTarget(state, d.x, d.y, shoulderRangePx);
           if (target !== null) {
             d.actionCooldownTicks = shoulderIntervalTicks;
-            em.shoulderAmmoCharges = Math.max(0, Math.trunc(em.shoulderAmmoCharges ?? 0) - 1);
+            const curAmmo = sanitizeInt(em.shoulderAmmoCharges, 0, 0, 1_000);
+            em.shoulderAmmoCharges = Math.max(0, curAmmo - 1);
             computeShoulderLeadIntercept(
               d.x,
               d.y,
@@ -6898,21 +7227,31 @@ export function stepDeployablesExpansion(
 
     if (d.kind === 'arc_pylon') {
       if (d.createdAtTick === state.tick) {
+        if (!Number.isFinite(d.relayCooldownTicks)) {
+          d.relayCooldownTicks = 0;
+        }
+        if (!Number.isFinite(d.actionCooldownTicks)) {
+          d.actionCooldownTicks = 0;
+        }
+        if (!d.permanent && !Number.isFinite(d.remainingTicks)) {
+          d.remainingTicks = 0;
+          continue;
+        }
         deployables[write] = d;
         write += 1;
         continue;
       }
-      if (d.relayCooldownTicks > 0) {
-        d.relayCooldownTicks -= 1;
+      if (d.relayCooldownTicks !== 0) {
+        d.relayCooldownTicks = decrementFiniteTicks(d.relayCooldownTicks);
       }
-      if (!d.permanent && d.remainingTicks >= 0) {
-        d.remainingTicks = Math.max(0, Math.trunc(d.remainingTicks) - 1);
+      if (!d.permanent) {
+        d.remainingTicks = decrementFiniteTicks(d.remainingTicks);
         if (d.remainingTicks <= 0) {
           continue;
         }
       }
-      if (d.actionCooldownTicks > 0) {
-        d.actionCooldownTicks -= 1;
+      if (d.actionCooldownTicks !== 0) {
+        d.actionCooldownTicks = decrementFiniteTicks(d.actionCooldownTicks);
       }
       if (d.actionCooldownTicks <= 0) {
         pylonPulseCandidatesScratch.length = 0;
@@ -6988,7 +7327,7 @@ export function stepDeployablesExpansion(
         }
         if (d.actionCooldownTicks > 0) d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
         else {
-          const proxTrigRoad = sanitizeFinite(em?.slagMineProximityTriggerRoadUnits ?? SLAG_MINE_CFG.proximityTriggerRoadUnits, SLAG_MINE_CFG.proximityTriggerRoadUnits, 1, 10_000);
+          const proxTrigRoad = sanitizeFinite(em?.slagMineProximityTriggerRoadUnits, SLAG_MINE_CFG.proximityTriggerRoadUnits, 1, 10_000);
           if (hasEngageableAsherInRadius(state, d.x, d.y, proxTrigRoad * ROAD_TO_WORLD_SCALE)) {
             d.remainingTicks = 0;
             if (detonateSlagMineStake(state, d, false, events, callbacks)) anyAsherKilled = true;
@@ -7028,15 +7367,15 @@ export function stepDeployablesExpansion(
     }
 
     if (d.kind === 'gravity_barricade') {
-      if (d.hp <= 0) {
+      if (!Number.isFinite(d.hp) || d.hp <= 0) {
         if (detonateGravityBarricade(state, em, d, events, callbacks)) {
           anyAsherKilled = true;
         }
         continue;
       }
       if (d.createdAtTick !== state.tick) {
-        if (d.actionCooldownTicks > 0) {
-          d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
+        if (d.actionCooldownTicks !== 0) {
+          d.actionCooldownTicks = decrementExpansionCooldownCounter(d.actionCooldownTicks, 60 * TICK_RATE);
         }
         if (d.actionCooldownTicks <= 0) {
           const chewDmg = computeGravityBarricadeChewDamage(state, d);
@@ -7059,8 +7398,14 @@ export function stepDeployablesExpansion(
     }
 
     // Generic deployable lifetime fallback
-    if (!d.permanent && d.remainingTicks >= 0) {
-      d.remainingTicks = Math.max(0, Math.trunc(d.remainingTicks) - 1);
+    if (d.actionCooldownTicks !== 0) {
+      d.actionCooldownTicks = decrementFiniteTicks(d.actionCooldownTicks);
+    }
+    if (d.relayCooldownTicks !== 0) {
+      d.relayCooldownTicks = decrementFiniteTicks(d.relayCooldownTicks);
+    }
+    if (!d.permanent) {
+      d.remainingTicks = decrementFiniteTicks(d.remainingTicks);
       if (d.remainingTicks <= 0) {
         continue;
       }
@@ -7174,9 +7519,9 @@ function triggerArcPylonRelay(
 ): boolean {
   const em = state.expansionMods;
   const relayRadiusPx =
-    sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const relayMaxTargets = Math.max(1, Math.trunc(em?.pylonRelayMaxTargets ?? 3));
-  const relayCooldown = Math.max(1, Math.trunc(em?.pylonRelayCooldownDurationTicks ?? 24));
+    sanitizeFinite(em?.pylonRelayRadiusRoadUnits, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const relayMaxTargets = sanitizeInt(em?.pylonRelayMaxTargets, 3, 1, 50);
+  const relayCooldown = sanitizeInt(em?.pylonRelayCooldownDurationTicks, 39, 1, 36_000);
   const relayProcNorm = getChargeReleaseCooldownProcNorm(state, relayCooldown);
   const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
@@ -7187,8 +7532,8 @@ function triggerArcPylonRelay(
       ? Math.min(normalizedPreRelayDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
       : normalizedPreRelayDmg;
   const relayDmg =
-    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio ?? 0.5, 0.5, 0, 10);
-  const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
+    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio, 0.35, 0, 10);
+  const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred, 0.45, 0, 1), 0, 1);
   if (!(relayDmg > 0)) {
     return false;
   }
@@ -7285,7 +7630,7 @@ function triggerArcPylonRelay(
 
     // Linkage with #42 导弧磁锚: pass un-normalized pre-crit (or R51-D2 phase-clamped) trigger dmg
     // + #56's relayCooldown gating override (triggerArcConductorChain normalizes once with #56's
-    // 24t gating cadence + 2.0x cap, zero double-normalization, exact #42/#56 = 0.45/0.50 = 0.9000
+    // 39t gating cadence + 2.0x cap, zero double-normalization, exact #42/#56 = 0.50/0.35
     // across all 4 throttle tiers!), enforce PYLON_RELAY_SHARED_ARC_BUDGET (5) across #56 relay +
     // #42 chain, and pass triggering pylon.id + relay-electrocuted IDs as pre-visited to prevent double hits!
     let remainingArcBudget = Math.max(0, PYLON_RELAY_SHARED_ARC_BUDGET - relayArcsEmitted);
@@ -7297,7 +7642,7 @@ function triggerArcPylonRelay(
       remainingArcBudget > 0
     ) {
       for (let k = 0; k < pylonRelayAnchoredTargetsScratch.length; k += 1) {
-        if ((em.arcDischargeCooldownTicks ?? 0) > 0 || remainingArcBudget <= 0) {
+        if (!((em.arcDischargeCooldownTicks ?? 0) <= 0) || remainingArcBudget <= 0) {
           break;
         }
         const anchoredTarget = pylonRelayAnchoredTargetsScratch[k]!;
@@ -7388,10 +7733,10 @@ function computePylonRelayTriggerDamage(
   const em = state.expansionMods;
   let dmg = sanitizeFinite(proj.damage, 0, 0);
   if (proj.isCrit === true) {
-    dmg /= getEffectiveCritMultiplier(state);
+    dmg /= resolveAppliedCritMult(state, proj.critMultApplied);
   }
   // Undo ONLY #56's own direct tax (never other stacked cards' direct taxes), clamped <= 2.0x volley base damage
-  const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
+  const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult, 0.92, 0.05, 10);
   if (ownTaxMult < 1) {
     dmg /= ownTaxMult;
   }
@@ -7418,8 +7763,8 @@ function computePylonRelayTriggerDamage(
   ) {
     dmg *=
       proj.hasWallBounced === true
-        ? sanitizeFinite(em.guardrailBankedDamageMult ?? 1.01, 1.01, 0.05, 10)
-        : sanitizeFinite(em.guardrailUnbankedDamageMult ?? 0.72, 0.72, 0.05, 10);
+        ? sanitizeFinite(em.guardrailBankedDamageMult, 1.01, 0.05, 10)
+        : sanitizeFinite(em.guardrailUnbankedDamageMult, 0.72, 0.05, 10);
   }
   return dmg;
 }
@@ -7445,7 +7790,7 @@ export function checkProjectilePylonRelayExpansion(
     return 'none';
   }
   const em = state.expansionMods;
-  if ((em?.pylonGlobalRelayCooldownTicks ?? 0) > 0) {
+  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
     return 'none';
   }
   const deployables = state.deployables;
@@ -7453,13 +7798,17 @@ export function checkProjectilePylonRelayExpansion(
     return 'none';
   }
   const relayRadiusPx =
-    sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+    sanitizeFinite(em?.pylonRelayRadiusRoadUnits, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const projRadius = overrideCircleRadius ?? proj.radius;
   let bestPylon: DeployableEntity | null = null;
   let bestMetric = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'arc_pylon' || d.remainingTicks <= 0 || d.relayCooldownTicks > 0) {
+    if (
+      d.kind !== 'arc_pylon' ||
+      (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
+      !(d.relayCooldownTicks <= 0)
+    ) {
       continue;
     }
     const combinedR = projRadius + d.radius;
@@ -7504,9 +7853,10 @@ export function checkMortarPylonRelayExpansion(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
   isCrit = false,
+  critMultApplied?: number,
 ): void {
   const em = state.expansionMods;
-  if ((em?.pylonGlobalRelayCooldownTicks ?? 0) > 0) {
+  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
     return;
   }
   const deployables = state.deployables;
@@ -7514,12 +7864,16 @@ export function checkMortarPylonRelayExpansion(
     return;
   }
   const relayRadiusPx =
-    sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+    sanitizeFinite(em?.pylonRelayRadiusRoadUnits, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   let bestPylon: DeployableEntity | null = null;
   let bestDistSq = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'arc_pylon' || d.remainingTicks <= 0 || d.relayCooldownTicks > 0) {
+    if (
+      d.kind !== 'arc_pylon' ||
+      (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
+      !(d.relayCooldownTicks <= 0)
+    ) {
       continue;
     }
     const dx = d.x - tx;
@@ -7536,8 +7890,8 @@ export function checkMortarPylonRelayExpansion(
     }
   }
   if (bestPylon !== null) {
-    const rawPreCrit = isCrit ? detDamage / getEffectiveCritMultiplier(state) : detDamage;
-    const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
+    const rawPreCrit = isCrit ? detDamage / resolveAppliedCritMult(state, critMultApplied) : detDamage;
+    const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult, 0.92, 0.05, 10);
     const preCritDetDamage = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
     triggerArcPylonRelay(state, bestPylon, preCritDetDamage, events, callbacks);
   }
@@ -7629,10 +7983,10 @@ function detonateFurnaceOverpressureBlast(
 ): void {
   const em = state.expansionMods;
   if (em === undefined || stacks <= 0) return;
-  const radiusRoad = sanitizeFinite(em.furnaceBlastRadiusRoadUnits ?? FURNACE_CFG.blastRadiusRoadUnits, FURNACE_CFG.blastRadiusRoadUnits, 1, 10_000);
-  const dmgPerStack = sanitizeFinite(em.furnaceBlastDamagePerStack ?? FURNACE_CFG.blastDamagePerStack, FURNACE_CFG.blastDamagePerStack, 0, 1_000_000);
-  const dmgCap = sanitizeFinite(em.furnaceBlastDamageCap ?? FURNACE_CFG.blastDamageCap, FURNACE_CFG.blastDamageCap, 1, 1_000_000);
-  const shred = clamp(sanitizeFinite(em.furnaceBlastArmorShred ?? FURNACE_CFG.blastArmorShred, FURNACE_CFG.blastArmorShred, 0, 1), 0, 1);
+  const radiusRoad = sanitizeFinite(em.furnaceBlastRadiusRoadUnits, FURNACE_CFG.blastRadiusRoadUnits, 1, 10_000);
+  const dmgPerStack = sanitizeFinite(em.furnaceBlastDamagePerStack, FURNACE_CFG.blastDamagePerStack, 0, 1_000_000);
+  const dmgCap = sanitizeFinite(em.furnaceBlastDamageCap, FURNACE_CFG.blastDamageCap, 1, 1_000_000);
+  const shred = clamp(sanitizeFinite(em.furnaceBlastArmorShred, FURNACE_CFG.blastArmorShred, 0, 1), 0, 1);
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const radiusPx = radiusRoad * ROAD_TO_WORLD_SCALE;
   const blastDamage = round2(Math.min(dmgCap, dmgPerStack * stacks) * tuningMult);
@@ -7651,18 +8005,22 @@ function handleVacuumSlipstreamHit(state: SimState, proj: Projectile, asherId: n
   if (em?.hasVacuumSlipstream !== true || proj.vacuumLaneSpawned === true) return;
   const ids = proj.vacuumHitIds ?? (proj.vacuumHitIds = []);
   if (hasId(ids, asherId)) return;
-  if (ids.length === 0) { proj.vacuumFirstHitX = hitX; proj.vacuumFirstHitY = hitY; }
+  const w = state.world; const minY = TOP_ENGAGE_Y; const maxY = Math.max(minY + 12, w.defenseLineY - 12);
+  const safeHitX = sanitizeFinite(hitX, state.turret.x, w.roadLeft, w.roadRight);
+  const safeHitY = sanitizeFinite(hitY, minY, minY, maxY);
+  if (ids.length === 0) { proj.vacuumFirstHitX = safeHitX; proj.vacuumFirstHitY = safeHitY; }
   ids.push(asherId);
-  const minDistinct = Math.max(1, Math.trunc(em.vacuumMinDistinctHits ?? VACUUM_CFG.minDistinctHits));
+  const minDistinct = sanitizeInt(em.vacuumMinDistinctHits, VACUUM_CFG.minDistinctHits, 1, 100);
   if (ids.length < minDistinct && !isBoss) return;
   proj.vacuumLaneSpawned = true;
-  const w = state.world; const minY = TOP_ENGAGE_Y; const maxY = Math.max(minY + 12, w.defenseLineY - 12);
-  let x0 = clamp(proj.vacuumFirstHitX ?? hitX, w.roadLeft, w.roadRight); let y0 = clamp(proj.vacuumFirstHitY ?? hitY, minY, maxY);
-  let x1 = clamp(hitX, w.roadLeft, w.roadRight); let y1 = clamp(hitY, minY, maxY);
+  let x0 = sanitizeFinite(proj.vacuumFirstHitX, safeHitX, w.roadLeft, w.roadRight);
+  let y0 = sanitizeFinite(proj.vacuumFirstHitY, safeHitY, minY, maxY);
+  let x1 = safeHitX; let y1 = safeHitY;
   const segLen = Math.hypot(x1 - x0, y1 - y0);
   const minLaneLenPx = 180;
   if (segLen < minLaneLenPx) {
-    const spd = Math.hypot(proj.vx, proj.vy);
+    const rawSpd = Number.isFinite(proj.vx) && Number.isFinite(proj.vy) ? Math.hypot(proj.vx, proj.vy) : 0;
+    const spd = Number.isFinite(rawSpd) ? rawSpd : 0;
     const ux = segLen > 1e-4 ? (x1 - x0) / segLen : (spd > 1e-6 ? proj.vx / spd : 0);
     const uy = segLen > 1e-4 ? (y1 - y0) / segLen : (spd > 1e-6 ? proj.vy / spd : -1);
     const midX = (x0 + x1) * 0.5; const midY = (y0 + y1) * 0.5;
@@ -7671,10 +8029,11 @@ function handleVacuumSlipstreamHit(state: SimState, proj: Projectile, asherId: n
     x1 = clamp(midX + ux * halfExt, w.roadLeft, w.roadRight); y1 = clamp(midY + uy * halfExt, minY, maxY);
   }
   const lanes = getOrInitVacuumLanes(state);
-  const maxLanes = Math.max(1, Math.trunc(em.vacuumMaxActiveLanes ?? VACUUM_CFG.maxActiveLanes));
+  const maxLanes = sanitizeInt(em.vacuumMaxActiveLanes, VACUUM_CFG.maxActiveLanes, 1, 16);
   while (lanes.length >= maxLanes) lanes.shift();
-  const durTicks = Math.max(1, Math.trunc(em.vacuumLaneDurationTicks ?? Math.round(VACUUM_CFG.laneDurationSec * TICK_RATE)));
-  const laneWidthRoad = sanitizeFinite(em.vacuumLaneWidthRoadUnits ?? VACUUM_CFG.laneWidthRoadUnits, VACUUM_CFG.laneWidthRoadUnits, 1, 10_000);
+  const defaultDurTicks = Math.max(1, Math.round(VACUUM_CFG.laneDurationSec * TICK_RATE));
+  const durTicks = sanitizeInt(em.vacuumLaneDurationTicks, defaultDurTicks, 1, 36_000);
+  const laneWidthRoad = sanitizeFinite(em.vacuumLaneWidthRoadUnits, VACUUM_CFG.laneWidthRoadUnits, 1, 10_000);
   const halfWidthPx = laneWidthRoad * 0.5 * ROAD_TO_WORLD_SCALE;
   const laneId = state.nextEntityId; state.nextEntityId += 1;
   lanes.push({ id: laneId, x0, y0, x1, y1, halfWidthPx, remainingTicks: durTicks, maxTicks: durTicks, createdAtTick: state.tick });
@@ -7697,10 +8056,19 @@ export function computeVacuumBossDamageMult(
   ) {
     return 1;
   }
-  const bossBonus = sanitizeFinite(em.vacuumBossInLaneDamageBonus ?? VACUUM_CFG.bossInLaneDamageBonus, VACUUM_CFG.bossInLaneDamageBonus, 0, 10);
+  const bossBonus = sanitizeFinite(em.vacuumBossInLaneDamageBonus, VACUUM_CFG.bossInLaneDamageBonus, 0, 10);
   for (let l = 0; l < lanes.length; l += 1) {
     const lane = lanes[l]!;
-    if (lane.remainingTicks <= 0) continue;
+    if (
+      !Number.isFinite(lane.remainingTicks) ||
+      lane.remainingTicks <= 0 ||
+      !Number.isFinite(lane.x0) ||
+      !Number.isFinite(lane.y0) ||
+      !Number.isFinite(lane.x1) ||
+      !Number.isFinite(lane.y1) ||
+      !Number.isFinite(lane.halfWidthPx) ||
+      lane.halfWidthPx <= 0
+    ) continue;
     const sx = lane.x1 - lane.x0; const sy = lane.y1 - lane.y0; const segLenSq = sx * sx + sy * sy;
     const t = segLenSq > 1e-9 ? clamp(((asher.x - lane.x0) * sx + (asher.y - lane.y0) * sy) / segLenSq, 0, 1) : 0;
     const dx = lane.x0 + t * sx - asher.x; const dy = lane.y0 + t * sy - asher.y;
@@ -7713,7 +8081,7 @@ export function computeVacuumBossDamageMult(
 export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
   const lanes = state.vacuumLanes;
   if (state.phase !== 'combat' || !Array.isArray(lanes) || lanes.length === 0) return;
-  const pullSpeed = sanitizeFinite(state.expansionMods?.vacuumPullSpeedRoadUnitsPerSec ?? VACUUM_CFG.pullSpeedRoadUnitsPerSec, VACUUM_CFG.pullSpeedRoadUnitsPerSec, 0, 10_000);
+  const pullSpeed = sanitizeFinite(state.expansionMods?.vacuumPullSpeedRoadUnitsPerSec, VACUUM_CFG.pullSpeedRoadUnitsPerSec, 0, 10_000);
   const basePullPxPerTick = (pullSpeed * ROAD_TO_WORLD_SCALE) / TICK_RATE;
   if (!(basePullPxPerTick > 0)) return;
   const { ashers, world } = state;
@@ -7726,7 +8094,16 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
     let bestDx = 0; let bestDistSq = Number.POSITIVE_INFINITY; let bestLaneId = Number.POSITIVE_INFINITY; let matched = false;
     for (let l = 0; l < lanes.length; l += 1) {
       const lane = lanes[l]!;
-      if (lane.remainingTicks <= 0) continue;
+      if (
+        !Number.isFinite(lane.remainingTicks) ||
+        lane.remainingTicks <= 0 ||
+        !Number.isFinite(lane.x0) ||
+        !Number.isFinite(lane.y0) ||
+        !Number.isFinite(lane.x1) ||
+        !Number.isFinite(lane.y1) ||
+        !Number.isFinite(lane.halfWidthPx) ||
+        lane.halfWidthPx <= 0
+      ) continue;
       const sx = lane.x1 - lane.x0; const sy = lane.y1 - lane.y0; const segLenSq = sx * sx + sy * sy;
       const t = segLenSq > 1e-9 ? clamp(((a.x - lane.x0) * sx + (a.y - lane.y0) * sy) / segLenSq, 0, 1) : 0;
       const dx = lane.x0 + t * sx - a.x; const dy = lane.y0 + t * sy - a.y;
@@ -7866,7 +8243,7 @@ function canProjectileReachResonanceAnchor(
     const apexX = p.targetX ?? p.x;
     const apexY = p.targetY ?? p.y;
     const phase = p.bladePhase ?? 'outbound';
-    const blastR = sanitizeFinite(p.blastRadius ?? 0, 0, 0, 10_000);
+    const blastR = sanitizeFinite(p.blastRadius, 0, 0, 10_000);
     const canHitPreReturn = isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
     if (phase === 'outbound' && canHitPreReturn && distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq) {
       return true;
@@ -7889,7 +8266,7 @@ function canProjectileReachResonanceAnchor(
     const perpY = chordLen > 1e-6 ? chordX / chordLen : 0;
     const flankSign = p.returnFlankSign === -1 ? -1 : 1;
     const peakArc = flankSign * Math.min(blastR * 0.85, BLADE_MAX_FLANK_ARC);
-    const startU = phase === 'return' ? clamp(sanitizeFinite(p.returnProgress ?? 0, 0, 0, 1), 0, 1) : 0;
+    const startU = phase === 'return' ? clamp(sanitizeFinite(p.returnProgress, 0, 0, 1), 0, 1) : 0;
     const minClampedX = state.world.roadLeft + pRadius;
     const maxClampedX = state.world.roadRight - pRadius;
     const arcReach = reach + 0.5;
@@ -7913,7 +8290,7 @@ function canProjectileReachResonanceAnchor(
   if (vSq <= 1e-9) { const dx = ax - p.x; const dy = ay - p.y; return dx * dx + dy * dy <= reachSq; }
   const speed = Math.sqrt(vSq);
   const hasMaxRange = p.maxRange !== undefined && Number.isFinite(p.maxRange) && p.maxRange > 0;
-  const traveled = sanitizeFinite(p.traveledDist ?? 0, 0, 0, 1e9);
+  const traveled = sanitizeFinite(p.traveledDist, 0, 0, 1e9);
   const tMax = hasMaxRange ? Math.max(0, p.maxRange! - traveled) / speed : Number.POSITIVE_INFINITY;
   const canWallBounce =
     (p.wallBouncesLeft ?? 0) > 0 &&
@@ -7944,7 +8321,7 @@ function canProjectileReachResonanceAnchor(
         rvx *= scale;
         rvy *= scale;
       }
-      const rangeMult = sanitizeFinite(state.expansionMods?.guardrailBankedRangeMult ?? 1.0, 1.0, 0.5, 10);
+      const rangeMult = sanitizeFinite(state.expansionMods?.guardrailBankedRangeMult, 1.0, 0.5, 10);
       const tPostMax = hasMaxRange
         ? Math.max(0, p.maxRange! * rangeMult - (traveled + speed * tWall)) / speed
         : Number.POSITIVE_INFINITY;
@@ -8009,13 +8386,13 @@ export function computeResonanceDirectDamageMult(
 ): number {
   const em = state.expansionMods;
   if (em?.hasResonanceCrater !== true || isRicochetShot) return 1;
-  const offAnchorMult = sanitizeFinite(em.resonanceOffAnchorDamageMult ?? RESONANCE_CFG.offAnchorDamageMultiplier, RESONANCE_CFG.offAnchorDamageMultiplier, 0.05, 10);
+  const offAnchorMult = sanitizeFinite(em.resonanceOffAnchorDamageMult, RESONANCE_CFG.offAnchorDamageMultiplier, 0.05, 10);
   const isResetVolley = isResonanceVolleyReset(em, volleyId);
   if (isResetVolley && !isReturningBladeReturn) return offAnchorMult;
   if (isResonanceVolleyMatched(em, volleyId)) return 1;
   let ax = em.resonanceAnchorX ?? 0; let ay = em.resonanceAnchorY ?? 0;
   let active = state.tick <= (em.resonanceAnchorExpireTick ?? -1);
-  const anchorR = sanitizeFinite(em.resonanceAnchorRadiusRoadUnits ?? RESONANCE_CFG.anchorRadiusRoadUnits, RESONANCE_CFG.anchorRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const anchorR = sanitizeFinite(em.resonanceAnchorRadiusRoadUnits, RESONANCE_CFG.anchorRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const pendId = em.resonancePendingVolleyId ?? 0;
   if (
     pendId > 0 &&
@@ -8038,7 +8415,7 @@ function handleResonanceCraterHit(
 ): void {
   const em = state.expansionMods;
   if (em?.hasResonanceCrater !== true || isResonanceVolleyResolved(em, volleyId)) return;
-  const anchorR = sanitizeFinite(em.resonanceAnchorRadiusRoadUnits ?? RESONANCE_CFG.anchorRadiusRoadUnits, RESONANCE_CFG.anchorRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const anchorR = sanitizeFinite(em.resonanceAnchorRadiusRoadUnits, RESONANCE_CFG.anchorRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const pendId = em.resonancePendingVolleyId ?? 0;
   if (
     pendId > 0 &&
@@ -8084,7 +8461,7 @@ function handleResonanceCraterHit(
   em.resonanceAnchorStacks = nextStacks;
   if (nextStacks >= reqStacks) {
     const anchorX = em.resonanceAnchorX; const anchorY = em.resonanceAnchorY;
-    const radiusPx = sanitizeFinite(em.resonanceCraterRadiusRoadUnits ?? RESONANCE_CFG.craterRadiusRoadUnits, RESONANCE_CFG.craterRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+    const radiusPx = sanitizeFinite(em.resonanceCraterRadiusRoadUnits, RESONANCE_CFG.craterRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
     // R53-D3: pre-check for at least 1 live engageable target inside crater radius (exact parity with applyCircularExpansionBlast)
     // so a 3rd-hit lethal finisher on a lone enemy holds (reqStacks - 1) stacks without burning 1.35s CD or emitting a phantom hitCount:0 crater.
     let hasLiveCraterTarget = false;
@@ -8104,12 +8481,12 @@ function handleResonanceCraterHit(
     em.resonanceCooldownTicks = Math.max(1, Math.trunc(em.resonanceCooldownResetTicks ?? Math.round(RESONANCE_CFG.cooldownSec * TICK_RATE)));
     const specDmg = getUninflatedVolleyBaseDamage(state);
     const falloffMult = proj !== undefined ? computeProjectileRangeFalloffMult(proj, proj.originX ?? state.turret.x, proj.originY ?? state.turret.y, asher.x, asher.y) : 1;
-    const maxDmgCap = sanitizeFinite(em.resonanceMaxDamageCap ?? RESONANCE_CFG.maxDamageCap, RESONANCE_CFG.maxDamageCap, 1, 1_000_000);
-    const dmgScale = sanitizeFinite(em.resonanceDamageScalePerStack ?? RESONANCE_CFG.damageScalePerStack, RESONANCE_CFG.damageScalePerStack, 0, 100);
+    const maxDmgCap = sanitizeFinite(em.resonanceMaxDamageCap, RESONANCE_CFG.maxDamageCap, 1, 1_000_000);
+    const dmgScale = sanitizeFinite(em.resonanceDamageScalePerStack, RESONANCE_CFG.damageScalePerStack, 0, 100);
     const craterDmg = Math.min(maxDmgCap, reqStacks * specDmg * falloffMult * dmgScale);
-    const kbRoad = sanitizeFinite(em.resonanceKnockbackRoadUnits ?? RESONANCE_CFG.knockbackRoadUnits, RESONANCE_CFG.knockbackRoadUnits, 0, 10_000);
+    const kbRoad = sanitizeFinite(em.resonanceKnockbackRoadUnits, RESONANCE_CFG.knockbackRoadUnits, 0, 10_000);
     const kbPx = kbRoad * ROAD_TO_WORLD_SCALE * sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state);
-    const armorShred = clamp(sanitizeFinite(em.resonanceArmorShred ?? RESONANCE_CFG.armorShred, RESONANCE_CFG.armorShred, 0, 1), 0, 1);
+    const armorShred = clamp(sanitizeFinite(em.resonanceArmorShred, RESONANCE_CFG.armorShred, 0, 1), 0, 1);
     const eventsStart = events.length;
     const res = applyCircularExpansionBlast(state, anchorX, anchorY, radiusPx, craterDmg, armorShred, kbPx, 'resonance_crater', events, callbacks);
     events.push({ type: 'resonance_crater', tick: state.tick, x: anchorX, y: anchorY, radiusPx, damage: craterDmg, hitCount: res.hitCount, eventSpan: events.length - eventsStart });
@@ -8146,12 +8523,12 @@ function getCapacitorConvertedCritChance(state: SimState, targetDistRoad: number
   const maxStacks = Math.max(0, Math.trunc(sanitizeFinite(cm.offspringMaxStacksPerTide, 0, 0, 1_000)));
   const stacks = maxStacks > 0 ? Math.max(0, Math.trunc(sanitizeFinite(cm.offspringHarvestStacks, 0, 0, maxStacks))) : 0;
   const gearshift = proj !== undefined
-    ? clamp(sanitizeFinite(proj.gearshiftBonusCrit ?? 0, 0, 0, 1), 0, 1)
-    : (em?.hasGearshiftSurge === true && em.gearshiftSurgeActive === true && em.gearshiftSurgeOriginTier !== 4 ? clamp(sanitizeFinite(em.gearshiftBonusCritChance ?? 0, 0, 0, 1), 0, 1) : 0);
+    ? clamp(sanitizeFinite(proj.gearshiftBonusCrit, 0, 0, 1), 0, 1)
+    : (em?.hasGearshiftSurge === true && em.gearshiftSurgeActive === true && em.gearshiftSurgeOriginTier !== 4 ? clamp(sanitizeFinite(em.gearshiftBonusCritChance, 0, 0, 1), 0, 1) : 0);
   const farThreshold = sanitizeFinite(cm.longRangeFarThreshold, 0, 0, 10_000);
   const farCrit = farThreshold > 0 && targetDistRoad > farThreshold ? clamp(sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1), 0, 1) : 0;
   return clamp(
-    clamp(sanitizeFinite(em?.capacitorConvertedBaseCrit ?? 0, 0, 0, 1), 0, 1) +
+    clamp(sanitizeFinite(em?.capacitorConvertedBaseCrit, 0, 0, 1), 0, 1) +
     clamp(sanitizeFinite(state.turret.spec.critChance, 0, 0, 1), 0, 1) +
     stacks * sanitizeFinite(cm.offspringCritChancePerKill, 0, 0, 1) + gearshift + farCrit, 0, 1,
   );
@@ -8176,7 +8553,7 @@ function handleCapacitorStrikeHit(
   em.capacitorChargeCount = nextCharge;
   em.capacitorDecayTicks = CAPACITOR_DECAY_INITIAL_TICKS;
   if (nextCharge < hitsRequired) return;
-  const chainRadiusPx = sanitizeFinite(em.capacitorChainRadiusRoadUnits ?? CAPACITOR_CFG.chainRadiusRoadUnits, CAPACITOR_CFG.chainRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const chainRadiusPx = sanitizeFinite(em.capacitorChainRadiusRoadUnits, CAPACITOR_CFG.chainRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   // Empty-strike guard (2477f4bf #2): if hit #5 killed a lone enemy with 0 live engageable neighbors,
   // hold 4/5 armed charges with 0 cooldown and 0 phantom VFX (parity with #42/#56 empty-target guards).
   let hasValidTarget = isAsherEngageable(asher, state.tick);
@@ -8202,11 +8579,11 @@ function handleCapacitorStrikeHit(
   const distRoad = Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
   const effCritMult = getEffectiveCritMultiplier(state);
   const convertedCrit = getCapacitorConvertedCritChance(state, distRoad, proj);
-  const dmgCap = sanitizeFinite(em.capacitorDamageCap ?? CAPACITOR_CFG.damageCap, CAPACITOR_CFG.damageCap, 1, 1_000_000);
-  const baseDmg = sanitizeFinite(em.capacitorBaseDamage ?? CAPACITOR_CFG.baseDamage, CAPACITOR_CFG.baseDamage, 0, 1_000_000);
-  const baseScale = sanitizeFinite(em.capacitorBaseDamageScale ?? CAPACITOR_CFG.baseDamageScale, CAPACITOR_CFG.baseDamageScale, 0, 100);
-  const critConv = sanitizeFinite(em.capacitorCritConversionScale ?? CAPACITOR_CFG.critConversionScale, CAPACITOR_CFG.critConversionScale, 0, 100);
-  const armorShred = clamp(sanitizeFinite(em.capacitorArmorShred ?? CAPACITOR_CFG.armorShred, CAPACITOR_CFG.armorShred, 0, 1), 0, 1);
+  const dmgCap = sanitizeFinite(em.capacitorDamageCap, CAPACITOR_CFG.damageCap, 1, 1_000_000);
+  const baseDmg = sanitizeFinite(em.capacitorBaseDamage, CAPACITOR_CFG.baseDamage, 0, 1_000_000);
+  const baseScale = sanitizeFinite(em.capacitorBaseDamageScale, CAPACITOR_CFG.baseDamageScale, 0, 100);
+  const critConv = sanitizeFinite(em.capacitorCritConversionScale, CAPACITOR_CFG.critConversionScale, 0, 100);
+  const armorShred = clamp(sanitizeFinite(em.capacitorArmorShred, CAPACITOR_CFG.armorShred, 0, 1), 0, 1);
   const maxHops = Math.max(1, Math.trunc(em.capacitorMaxHops ?? CAPACITOR_CFG.maxHops));
   const strikeDmg =
     Math.min(
@@ -8291,8 +8668,10 @@ function spawnSlagMineStake(state: SimState, events: SimEvent[]): void {
     if (!crowded) break;
     sx = pickLateralX(); sy = clamp(minY + nextRange(state, 0, Math.max(1, maxY - minY)), minY, maxY);
   }
-  const lifetimeTicks = Math.max(60, Math.trunc(em.slagMineStakeLifetimeTicks ?? Math.round(SLAG_MINE_CFG.stakeLifetimeSec * TICK_RATE)));
-  const armingTicks = Math.max(1, Math.trunc(em.slagMineArmingDelayTicks ?? Math.round(SLAG_MINE_CFG.armingDelaySec * TICK_RATE)));
+  const defaultLifetime = Math.max(60, Math.round(SLAG_MINE_CFG.stakeLifetimeSec * TICK_RATE));
+  const lifetimeTicks = sanitizeInt(em.slagMineStakeLifetimeTicks, defaultLifetime, 60, 36_000);
+  const defaultArming = Math.max(1, Math.round(SLAG_MINE_CFG.armingDelaySec * TICK_RATE));
+  const armingTicks = sanitizeInt(em.slagMineArmingDelayTicks, defaultArming, 1, 36_000);
   const id = state.nextEntityId; state.nextEntityId += 1;
   deployables.push({ id, kind: 'slag_mine_stake', x: sx, y: sy, radius: SLAG_MINE_STAKE_RADIUS_PX, permanent: false, remainingTicks: lifetimeTicks, maxTicks: lifetimeTicks, actionCooldownTicks: armingTicks, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: state.tick, side: 0 });
   events.push({ type: 'deployable_spawn', tick: state.tick, deployableId: id, kind: 'slag_mine_stake', x: sx, y: sy });
@@ -8303,26 +8682,27 @@ function detonateSlagMineStake(
 ): boolean {
   const em = state.expansionMods;
   if (em === undefined) return false;
-  const empBlastRoad = sanitizeFinite(em.slagMineEmpoweredBlastRoadUnits ?? SLAG_MINE_CFG.empoweredBlastRoadUnits, SLAG_MINE_CFG.empoweredBlastRoadUnits, 1, 10_000);
-  const proxBlastRoad = sanitizeFinite(em.slagMineProximityBlastRoadUnits ?? SLAG_MINE_CFG.proximityBlastRoadUnits, SLAG_MINE_CFG.proximityBlastRoadUnits, 1, 10_000);
+  const empBlastRoad = sanitizeFinite(em.slagMineEmpoweredBlastRoadUnits, SLAG_MINE_CFG.empoweredBlastRoadUnits, 1, 10_000);
+  const proxBlastRoad = sanitizeFinite(em.slagMineProximityBlastRoadUnits, SLAG_MINE_CFG.proximityBlastRoadUnits, 1, 10_000);
   const radiusPx = (empowered ? empBlastRoad : proxBlastRoad) * ROAD_TO_WORLD_SCALE;
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
-  const empDmg = sanitizeFinite(em.slagMineEmpoweredDamage ?? SLAG_MINE_CFG.empoweredDamage, SLAG_MINE_CFG.empoweredDamage, 0, 1_000_000);
-  const proxDmg = sanitizeFinite(em.slagMineProximityDamage ?? SLAG_MINE_CFG.proximityDamage, SLAG_MINE_CFG.proximityDamage, 0, 1_000_000);
+  const empDmg = sanitizeFinite(em.slagMineEmpoweredDamage, SLAG_MINE_CFG.empoweredDamage, 0, 1_000_000);
+  const proxDmg = sanitizeFinite(em.slagMineProximityDamage, SLAG_MINE_CFG.proximityDamage, 0, 1_000_000);
   const dmg = (empowered ? empDmg : proxDmg) * tuningMult;
-  const empShred = clamp(sanitizeFinite(em.slagMineEmpoweredArmorShred ?? SLAG_MINE_CFG.empoweredArmorShred, SLAG_MINE_CFG.empoweredArmorShred, 0, 1), 0, 1);
-  const proxShred = clamp(sanitizeFinite(em.slagMineProximityArmorShred ?? SLAG_MINE_CFG.proximityArmorShred, SLAG_MINE_CFG.proximityArmorShred, 0, 1), 0, 1);
+  const empShred = clamp(sanitizeFinite(em.slagMineEmpoweredArmorShred, SLAG_MINE_CFG.empoweredArmorShred, 0, 1), 0, 1);
+  const proxShred = clamp(sanitizeFinite(em.slagMineProximityArmorShred, SLAG_MINE_CFG.proximityArmorShred, 0, 1), 0, 1);
   const shred = empowered ? empShred : proxShred;
-  const empKbRoad = sanitizeFinite(em.slagMineEmpoweredKnockbackRoadUnits ?? SLAG_MINE_CFG.empoweredKnockbackRoadUnits, SLAG_MINE_CFG.empoweredKnockbackRoadUnits, 0, 10_000);
+  const empKbRoad = sanitizeFinite(em.slagMineEmpoweredKnockbackRoadUnits, SLAG_MINE_CFG.empoweredKnockbackRoadUnits, 0, 10_000);
   const kbPx = empowered ? empKbRoad * ROAD_TO_WORLD_SCALE * sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state) : 0;
   const eventsStart = events.length;
   const res = applyCircularExpansionBlast(state, stake.x, stake.y, radiusPx, dmg, shred, kbPx, 'slag_mine_blast', events, callbacks);
   if (allowBurnZone && state.phase === 'combat') {
-    const fullBurnDur = Math.max(0, Math.trunc(em.slagMineBurnDurationTicks ?? Math.round(SLAG_MINE_CFG.burnDurationSec * TICK_RATE)));
+    const defaultBurnDur = Math.max(0, Math.round(SLAG_MINE_CFG.burnDurationSec * TICK_RATE));
+    const fullBurnDur = sanitizeInt(em.slagMineBurnDurationTicks, defaultBurnDur, 0, 36_000);
     const burnDur = empowered ? fullBurnDur : Math.max(0, Math.round(fullBurnDur * 0.5));
-    const fullBurnRoad = sanitizeFinite(em.slagMineBurnRadiusRoadUnits ?? SLAG_MINE_CFG.burnRadiusRoadUnits, SLAG_MINE_CFG.burnRadiusRoadUnits, 0, 10_000);
+    const fullBurnRoad = sanitizeFinite(em.slagMineBurnRadiusRoadUnits, SLAG_MINE_CFG.burnRadiusRoadUnits, 0, 10_000);
     const burnRadiusPx = (empowered ? fullBurnRoad : Math.min(fullBurnRoad, 70)) * ROAD_TO_WORLD_SCALE;
-    const baseBurnDps = sanitizeFinite(em.slagMineBurnDps ?? SLAG_MINE_CFG.burnDps, SLAG_MINE_CFG.burnDps, 0, 1_000_000);
+    const baseBurnDps = sanitizeFinite(em.slagMineBurnDps, SLAG_MINE_CFG.burnDps, 0, 1_000_000);
     if (burnDur > 0 && baseBurnDps > 0 && state.burnZones.length < EXPANSION_MAX_BURN_ZONES) {
       const zoneId = state.nextEntityId; state.nextEntityId += 1;
       const scaledBurnDps = round2(baseBurnDps * tuningMult);
@@ -8402,7 +8782,7 @@ function resetBatch3ACombatState(state: SimState, em: ExpansionCardModifiers, is
     em.weldTimerTicks = 0; em.weldLastFireTick = -1;
     if (isBeginTide) {
       em.weldBarrierGrantedInTide = 0; em.weldHullRepairedInTide = 0; em.weldPulseSeq = 0;
-      const barrierCap = sanitizeFinite(em.weldBarrierCap ?? WELD_CFG.barrierCap, WELD_CFG.barrierCap, 1, 1_000_000);
+      const barrierCap = sanitizeFinite(em.weldBarrierCap, WELD_CFG.barrierCap, 1, 1_000_000);
       state.cardMods.ventBarrierMax = Math.max(sanitizeFinite(state.cardMods.ventBarrierMax, 0, 0, 1_000_000), barrierCap);
       const retentionCap = getCrossTideBarrierRetentionCap(state);
       const curBar = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, state.cardMods.ventBarrierMax);
@@ -8426,18 +8806,18 @@ export function tryRefundTerminalPierceExpansion(state: SimState, proj: Projecti
 function spawnClusterCinderlets(state: SimState, originX: number, originY: number, falloffMult = 1): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasClusterCinderlets !== true) return;
-  const count = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletCount ?? CINDERLET_CFG.cinderletCount, CINDERLET_CFG.cinderletCount, 1, 20)));
+  const count = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletCount, CINDERLET_CFG.cinderletCount, 1, 20)));
   const defaultCdTicks = Math.max(1, Math.round(CINDERLET_CFG.triggerCooldownSec * TICK_RATE));
-  em.cinderletCooldownTicks = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletCooldownResetTicks ?? defaultCdTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
-  const scatterR = sanitizeFinite(em.cinderletScatterRadiusRoadUnits ?? CINDERLET_CFG.scatterRadiusRoadUnits, CINDERLET_CFG.scatterRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const blastR = sanitizeFinite(em.cinderletBlastRadiusRoadUnits ?? CINDERLET_CFG.blastRadiusRoadUnits, CINDERLET_CFG.blastRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  em.cinderletCooldownTicks = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletCooldownResetTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
+  const scatterR = sanitizeFinite(em.cinderletScatterRadiusRoadUnits, CINDERLET_CFG.scatterRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const blastR = sanitizeFinite(em.cinderletBlastRadiusRoadUnits, CINDERLET_CFG.blastRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const defaultFuseTicks = Math.max(1, Math.round(CINDERLET_CFG.fuseSec * TICK_RATE));
-  const fuseTicks = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletFuseTicks ?? defaultFuseTicks, defaultFuseTicks, 1, 60 * TICK_RATE)));
-  const flatDmg = sanitizeFinite(em.cinderletFlatDamage ?? CINDERLET_CFG.flatDamage, CINDERLET_CFG.flatDamage, 0, 1_000_000);
-  const scale = sanitizeFinite(em.cinderletBaseDamageScale ?? CINDERLET_CFG.baseDamageScale, CINDERLET_CFG.baseDamageScale, 0, 100);
-  const dmgCap = sanitizeFinite(em.cinderletDamageCap ?? CINDERLET_CFG.damageCap, CINDERLET_CFG.damageCap, 1, 1_000_000);
-  const shred = clamp(sanitizeFinite(em.cinderletArmorShred ?? CINDERLET_CFG.armorShred, CINDERLET_CFG.armorShred, 0, 1), 0, 1);
-  const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletMaxGlobal ?? CINDERLET_CFG.maxGlobalCinderlets, CINDERLET_CFG.maxGlobalCinderlets, 1, 100)));
+  const fuseTicks = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletFuseTicks, defaultFuseTicks, 1, 60 * TICK_RATE)));
+  const flatDmg = sanitizeFinite(em.cinderletFlatDamage, CINDERLET_CFG.flatDamage, 0, 1_000_000);
+  const scale = sanitizeFinite(em.cinderletBaseDamageScale, CINDERLET_CFG.baseDamageScale, 0, 100);
+  const dmgCap = sanitizeFinite(em.cinderletDamageCap, CINDERLET_CFG.damageCap, 1, 1_000_000);
+  const shred = clamp(sanitizeFinite(em.cinderletArmorShred, CINDERLET_CFG.armorShred, 0, 1), 0, 1);
+  const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletMaxGlobal, CINDERLET_CFG.maxGlobalCinderlets, 1, 100)));
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const safeFalloff = clamp(sanitizeFinite(falloffMult, 1, 0.05, 1), 0.05, 1);
   const mineDmg = round2(Math.min(dmgCap, flatDmg + getUninflatedVolleyBaseDamage(state) * scale) * safeFalloff * tuningMult);
@@ -8461,14 +8841,39 @@ function spawnClusterCinderlets(state: SimState, originX: number, originY: numbe
 function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks: ExpansionDamageCallbacks): void {
   const cinderlets = state.cinderlets;
   if (!Array.isArray(cinderlets) || cinderlets.length === 0) return;
+  const defaultArmingTicks = Math.max(0, Math.round((CINDERLET_CFG.armingSec ?? 0.25) * TICK_RATE));
+  const armingTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(state.expansionMods?.cinderletArmingTicks, defaultArmingTicks, 0, 60 * TICK_RATE)),
+  );
+  const ashers = state.ashers;
   let anyKilled = false; let write = 0;
   cinderletOverlapIdsScratch.length = 0;
   cinderletOverlapCountsScratch.length = 0;
   try {
     for (let i = 0; i < cinderlets.length; i += 1) {
       const mine = cinderlets[i]!;
-      if (mine.createdAtTick !== state.tick) mine.fuseTicksLeft = Math.max(0, Math.trunc(mine.fuseTicksLeft) - 1);
-      if (mine.fuseTicksLeft <= 0) {
+      const ticked = mine.createdAtTick !== state.tick;
+      if (ticked) mine.fuseTicksLeft = Math.max(0, Math.trunc(mine.fuseTicksLeft) - 1);
+      let triggeredByProx = false;
+      if (mine.fuseTicksLeft > 0 && ticked) {
+        const maxFuse = Number.isFinite(mine.maxFuseTicks) && mine.maxFuseTicks > 0 ? Math.trunc(mine.maxFuseTicks) : mine.fuseTicksLeft;
+        const elapsed = maxFuse - mine.fuseTicksLeft;
+        if (elapsed >= armingTicks) {
+          for (let j = 0; j < ashers.length; j += 1) {
+            const a = ashers[j]!;
+            if (!isAsherEngageable(a, state.tick)) continue;
+            const dx = a.x - mine.x;
+            const dy = a.y - mine.y;
+            const reach = mine.blastRadiusPx + a.radius;
+            if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+              triggeredByProx = true;
+              break;
+            }
+          }
+        }
+      }
+      if (mine.fuseTicksLeft <= 0 || triggeredByProx) {
         const eventsStart = events.length;
         const res = applyCircularExpansionBlast(
           state, mine.x, mine.y, mine.blastRadiusPx, mine.damage, mine.armorShred, 0, 'cinderlet_blast', events, callbacks,
@@ -8491,15 +8896,15 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
 export function getTrenchBaffleIncomingMultExpansion(state: SimState, isMelee: boolean, isRanged: boolean): number {
   const em = state.expansionMods;
   if (em === undefined || em.hasTrenchBaffle !== true) return 1;
-  if (isMelee) return sanitizeFinite(em.trenchMeleeDamageMult ?? TRENCH_CFG.meleeDamageTakenMultiplier, TRENCH_CFG.meleeDamageTakenMultiplier, 0.05, 10);
-  if (isRanged) return sanitizeFinite(em.trenchRangedDamageMult ?? TRENCH_CFG.rangedDamageTakenMultiplier, TRENCH_CFG.rangedDamageTakenMultiplier, 0.05, 10);
+  if (isMelee) return sanitizeFinite(em.trenchMeleeDamageMult, TRENCH_CFG.meleeDamageTakenMultiplier, 0.05, 10);
+  if (isRanged) return sanitizeFinite(em.trenchRangedDamageMult, TRENCH_CFG.rangedDamageTakenMultiplier, 0.05, 10);
   return 1;
 }
 
 export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimEvent[], callbacks: ExpansionDamageCallbacks, attackerX?: number): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasTrenchBaffle !== true || state.phase !== 'combat' || (em.trenchSpikeCooldownTicks ?? 0) > 0) return false;
-  const radiusPx = sanitizeFinite(em.trenchSpikeRadiusRoadUnits ?? TRENCH_CFG.spikeRadiusRoadUnits, TRENCH_CFG.spikeRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const radiusPx = sanitizeFinite(em.trenchSpikeRadiusRoadUnits, TRENCH_CFG.spikeRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const minCenterX = state.world.roadLeft + 30;
   const maxCenterX = state.world.roadRight - 30;
   const rawCenterX = attackerX !== undefined && Number.isFinite(attackerX) ? attackerX : state.turret.x;
@@ -8517,10 +8922,10 @@ export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimE
     const defaultSpikeCdTicks = Math.max(1, Math.round(TRENCH_CFG.spikeCooldownSec * TICK_RATE));
     em.trenchSpikeCooldownTicks = Math.max(
       1,
-      Math.trunc(sanitizeFinite(em.trenchSpikeCooldownResetTicks ?? defaultSpikeCdTicks, defaultSpikeCdTicks, 1, 60 * TICK_RATE)),
+      Math.trunc(sanitizeFinite(em.trenchSpikeCooldownResetTicks, defaultSpikeCdTicks, 1, 60 * TICK_RATE)),
     );
-    spikeDmg = round2(sanitizeFinite(em.trenchSpikeDamage ?? TRENCH_CFG.spikeDamage, TRENCH_CFG.spikeDamage, 0, 1_000_000) * (1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100))));
-    const shred = clamp(sanitizeFinite(em.trenchSpikeArmorShred ?? TRENCH_CFG.spikeArmorShred, TRENCH_CFG.spikeArmorShred, 0, 1), 0, 1);
+    spikeDmg = round2(sanitizeFinite(em.trenchSpikeDamage, TRENCH_CFG.spikeDamage, 0, 1_000_000) * (1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100))));
+    const shred = clamp(sanitizeFinite(em.trenchSpikeArmorShred, TRENCH_CFG.spikeArmorShred, 0, 1), 0, 1);
     if (trenchSpikeTargetsScratch.length > 1) trenchSpikeTargetsScratch.sort(compareAshersById);
     for (let i = 0; i < trenchSpikeTargetsScratch.length; i += 1) {
       const target = trenchSpikeTargetsScratch[i]!;
@@ -8539,7 +8944,7 @@ export function ensureWeldDrones(state: SimState, events?: SimEvent[]): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasWeldDroneBay !== true) return;
   const deployables = getOrInitDeployables(state);
-  const targetCount = Math.max(1, Math.min(MAX_WELD_DRONES, Math.trunc(em.weldDroneCount ?? WELD_CFG.droneCount)));
+  const targetCount = sanitizeInt(em.weldDroneCount, WELD_CFG.droneCount, 1, MAX_WELD_DRONES);
   let hasLeft = false; let hasRight = false;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
@@ -8557,7 +8962,7 @@ export function ensureWeldDrones(state: SimState, events?: SimEvent[]): void {
 function emitWeldDronePulseEvent(state: SimState, em: ExpansionCardModifiers, events: SimEvent[]): void {
   const deployables = state.deployables;
   if (!Array.isArray(deployables) || deployables.length === 0) return;
-  const seq = Math.max(0, Math.trunc(em.weldPulseSeq ?? 0));
+  const seq = sanitizeInt(em.weldPulseSeq, 0, 0, 1_000_000_000);
   let first: DeployableEntity | null = null; let second: DeployableEntity | null = null;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
@@ -8571,13 +8976,17 @@ function emitWeldDronePulseEvent(state: SimState, em: ExpansionCardModifiers, ev
 function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasWeldDroneBay !== true || state.phase !== 'combat' || state.hp <= 0) return;
-  const intervalTicks = Math.max(1, Math.trunc(em.weldIntervalTicks ?? Math.round(WELD_CFG.intervalSec * TICK_RATE)));
-  const activeSpan = Math.max(1, Math.trunc(em.weldActiveFireSpanTicks ?? Math.round(WELD_CFG.activeFireSpanSec * TICK_RATE)));
-  const lastFire = Math.trunc(em.weldLastFireTick ?? -1);
+  const defaultIntervalTicks = Math.max(1, Math.round(WELD_CFG.intervalSec * TICK_RATE));
+  const intervalTicks = sanitizeInt(em.weldIntervalTicks, defaultIntervalTicks, 1, 36_000);
+  const defaultActiveSpan = Math.max(1, Math.round(WELD_CFG.activeFireSpanSec * TICK_RATE));
+  const activeSpan = sanitizeInt(em.weldActiveFireSpanTicks, defaultActiveSpan, 1, 36_000);
+  const rawLastFire = em.weldLastFireTick;
+  const hasValidLastFire = typeof rawLastFire === 'number' && Number.isFinite(rawLastFire);
+  const lastFire = hasValidLastFire ? Math.trunc(rawLastFire) : -1;
   const cm = state.cardMods;
   const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-  const maxRepairPerTide = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
-  const usedRepairInTide = sanitizeFinite(cm.fieldRepairUsedInTide ?? 0, 0, 0, 1_000_000);
+  const maxRepairPerTide = sanitizeFinite(cm.fieldRepairMaxPerTide, 0, 0, 1_000_000);
+  const usedRepairInTide = sanitizeFinite(cm.fieldRepairUsedInTide, 0, 0, 1_000_000);
   const fieldRepairCanHeal =
     state.hp > 0 &&
     state.hp < safeMaxHp &&
@@ -8589,22 +8998,22 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
     fieldRepairCanHeal &&
     sanitizeFinite(cm.fieldRepairPerSec, 0, 0, 1_000_000) > 0 &&
     Math.trunc(sanitizeFinite(cm.fieldRepairHoldTicks, 0, 0, 1_000_000_000)) > fieldRepairDelayTicks;
-  if (lastFire >= 0 && state.tick - lastFire <= activeSpan && !state.turret.overheated && !fieldRepairActive) {
-    const tierStep = state.turret.throttleTier === 0 ? sanitizeFinite(em.weldTier0SpeedMult ?? WELD_CFG.tier0SpeedMultiplier, WELD_CFG.tier0SpeedMultiplier, 0.1, 10) : 1;
+  if (hasValidLastFire && lastFire >= 0 && lastFire <= state.tick && state.tick - lastFire <= activeSpan && !state.turret.overheated && !fieldRepairActive) {
+    const tierStep = state.turret.throttleTier === 0 ? sanitizeFinite(em.weldTier0SpeedMult, WELD_CFG.tier0SpeedMultiplier, 0.1, 10) : 1;
     const step = em.bulkheadCoolPenaltyActive === true ? tierStep * 0.5 : tierStep;
-    let timer = round4(sanitizeFinite(em.weldTimerTicks ?? 0, 0, 0, 1_000_000) + step);
-    const barrierGrant = sanitizeFinite(em.weldBarrierGrant ?? WELD_CFG.barrierGrant, WELD_CFG.barrierGrant, 0, 1_000_000);
-    const barrierCap = sanitizeFinite(em.weldBarrierCap ?? WELD_CFG.barrierCap, WELD_CFG.barrierCap, 1, 1_000_000);
-    const maxBarPerTide = sanitizeFinite(em.weldMaxBarrierPerTide ?? WELD_CFG.maxBarrierPerTide, WELD_CFG.maxBarrierPerTide, 0, 1_000_000);
-    const hullAmt = sanitizeFinite(em.weldHullRepairAmount ?? WELD_CFG.hullRepairAmount, WELD_CFG.hullRepairAmount, 0, 1_000_000);
-    const maxHullPerTide = sanitizeFinite(em.weldMaxHullRepairPerTide ?? WELD_CFG.maxHullRepairPerTide, WELD_CFG.maxHullRepairPerTide, 0, 1_000_000);
+    let timer = round4(sanitizeFinite(em.weldTimerTicks, 0, 0, 1_000_000) + step);
+    const barrierGrant = sanitizeFinite(em.weldBarrierGrant, WELD_CFG.barrierGrant, 0, 1_000_000);
+    const barrierCap = sanitizeFinite(em.weldBarrierCap, WELD_CFG.barrierCap, 1, 1_000_000);
+    const maxBarPerTide = sanitizeFinite(em.weldMaxBarrierPerTide, WELD_CFG.maxBarrierPerTide, 0, 1_000_000);
+    const hullAmt = sanitizeFinite(em.weldHullRepairAmount, WELD_CFG.hullRepairAmount, 0, 1_000_000);
+    const maxHullPerTide = sanitizeFinite(em.weldMaxHullRepairPerTide, WELD_CFG.maxHullRepairPerTide, 0, 1_000_000);
     while (timer >= intervalTicks - 1e-9) {
       timer = Math.max(0, round4(timer - intervalTicks));
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), barrierCap);
       const effectiveCap = Math.min(cm.ventBarrierMax, barrierCap);
       const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
-      const grantedInTide = sanitizeFinite(em.weldBarrierGrantedInTide ?? 0, 0, 0, 1_000_000);
-      const repairedInTide = sanitizeFinite(em.weldHullRepairedInTide ?? 0, 0, 0, 1_000_000);
+      const grantedInTide = sanitizeFinite(em.weldBarrierGrantedInTide, 0, 0, 1_000_000);
+      const repairedInTide = sanitizeFinite(em.weldHullRepairedInTide, 0, 0, 1_000_000);
       if (curBar < effectiveCap - 1e-9) {
         if (grantedInTide < maxBarPerTide - 1e-9) {
           const allowed = Math.min(barrierGrant, round2(effectiveCap - curBar), round2(maxBarPerTide - grantedInTide));
@@ -8621,7 +9030,7 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
     }
     em.weldTimerTicks = timer;
   }
-  const remCd = Math.max(0, Math.ceil(intervalTicks - sanitizeFinite(em.weldTimerTicks ?? 0, 0, 0, intervalTicks)));
+  const remCd = Math.max(0, Math.ceil(intervalTicks - sanitizeFinite(em.weldTimerTicks, 0, 0, intervalTicks)));
   if (Array.isArray(state.deployables)) {
     for (let i = 0; i < state.deployables.length; i += 1) if (state.deployables[i]!.kind === 'weld_drone') state.deployables[i]!.actionCooldownTicks = remCd;
   }
@@ -8648,7 +9057,7 @@ export function updateSlagBleedCeaseStateExpansion(state: SimState, firedThisTic
   if (state.turret.overheated || overheatedBeforeThrottle || firedThisTick || wantsFire || state.turret.fireCooldown > 1e-6) {
     em.slagBleedCeaseTicks = 0; em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0;
   } else {
-    const prevCease = Math.max(0, Math.trunc(sanitizeFinite(em.slagBleedCeaseTicks ?? 0, 0, 0, 60_000)));
+    const prevCease = Math.max(0, Math.trunc(sanitizeFinite(em.slagBleedCeaseTicks, 0, 0, 60_000)));
     em.slagBleedCeaseTicks = Math.min(60_000, prevCease + 1);
   }
 }
@@ -8661,15 +9070,15 @@ function stepSlagBleedHeatBand(
   const turret = state.turret;
   const delayTicks = resolveSlagBleedDelayTicks(em);
   const canDeploy = state.phase === 'combat' && !turret.overheated && !overheatedBeforeThrottle && !firedThisTick && !wantsFire
-    && sanitizeFinite(em.slagBleedCeaseTicks ?? 0, 0, 0, 60_000) >= delayTicks && heatBeforePassiveCool > 0 && effectivePassiveCoolRate > 0;
+    && sanitizeFinite(em.slagBleedCeaseTicks, 0, 0, 60_000) >= delayTicks && heatBeforePassiveCool > 0 && effectivePassiveCoolRate > 0;
   if (!canDeploy) { em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0; return; }
-  const dpsPerCool = sanitizeFinite(em.slagBleedDpsPerCoolRate ?? SLAG_BLEED_CFG.dpsPerCoolRate, SLAG_BLEED_CFG.dpsPerCoolRate, 0, 100);
-  const maxDps = sanitizeFinite(em.slagBleedMaxBandDps ?? SLAG_BLEED_CFG.maxBandDps, SLAG_BLEED_CFG.maxBandDps, 0, 10_000);
+  const dpsPerCool = sanitizeFinite(em.slagBleedDpsPerCoolRate, SLAG_BLEED_CFG.dpsPerCoolRate, 0, 100);
+  const maxDps = sanitizeFinite(em.slagBleedMaxBandDps, SLAG_BLEED_CFG.maxBandDps, 0, 10_000);
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const bandDps = Math.min(maxDps, effectivePassiveCoolRate * dpsPerCool) * tuningMult;
-  const bandDepthPx = sanitizeFinite(em.slagBleedBandDepthRoadUnits ?? SLAG_BLEED_CFG.bandDepthRoadUnits, SLAG_BLEED_CFG.bandDepthRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const armorShred = clamp(sanitizeFinite(em.slagBleedArmorShred ?? SLAG_BLEED_CFG.armorShred, SLAG_BLEED_CFG.armorShred, 0, 1), 0, 1);
-  const slowMult = clamp(sanitizeFinite(em.slagBleedSlowSpeedMult ?? SLAG_BLEED_CFG.slowSpeedMultiplier, SLAG_BLEED_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1);
+  const bandDepthPx = sanitizeFinite(em.slagBleedBandDepthRoadUnits, SLAG_BLEED_CFG.bandDepthRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const armorShred = clamp(sanitizeFinite(em.slagBleedArmorShred, SLAG_BLEED_CFG.armorShred, 0, 1), 0, 1);
+  const slowMult = clamp(sanitizeFinite(em.slagBleedSlowSpeedMult, SLAG_BLEED_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1);
   const defY = state.world.defenseLineY; const tickDmg = bandDps * FIXED_DT;
   const maxHeat = sanitizeFinite(turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
   const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
@@ -8717,7 +9126,7 @@ function queryBestActiveBurnZoneAtAsher(state: SimState, asher: Asher): boolean 
     const dx = asher.x - z.x; const dy = asher.y - z.y; const reach = z.radius + asher.radius;
     if (dx * dx + dy * dy <= reach * reach + 1e-9) {
       found = true;
-      const zShred = clamp(sanitizeFinite(z.armorShred ?? 0.35, 0.35, 0, 1), 0, 1);
+      const zShred = clamp(sanitizeFinite(z.armorShred, 0.35, 0, 1), 0, 1);
       const zTicks = Math.max(0, Math.trunc(sanitizeFinite(z.remainingTicks, 0, 0, 1_000_000)));
       if (
         z.dps > burnZoneQueryDpsScratch ||
@@ -8813,11 +9222,11 @@ export function stepAsherScorchBurnsExpansion(
         continue;
       }
       if (!isAsherEngageable(a, state.tick)) continue;
-      const dps = sanitizeFinite(a.scorchBurnDps ?? 0, 0, 0, 1_000_000);
+      const dps = sanitizeFinite(a.scorchBurnDps, 0, 0, 1_000_000);
       const dedupWithZone = a.scorchBurnFromZone !== false;
       const inZone = dedupWithZone ? queryBestActiveBurnZoneAtAsher(state, a) : false;
       const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
-      if (effectiveDps > 0 && snareDirectDamageMult > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT * snareDirectDamageMult, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
+      if (effectiveDps > 0 && snareDirectDamageMult > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT * snareDirectDamageMult, clamp(sanitizeFinite(a.scorchBurnArmorShred, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
       if (a.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
       else if (deferDecay) {
         deferredScorchDecayAshersScratch.push(a);
@@ -8854,7 +9263,7 @@ export function flushDeferredAsherScorchBurnDecayExpansion(): void {
 const MAX_CONTAGION_STATUS_TICKS = 60 * TICK_RATE;
 
 function sanitizeContagionTicks(v: number | undefined): number {
-  return Math.trunc(sanitizeFinite(v ?? 0, 0, 0, MAX_CONTAGION_STATUS_TICKS));
+  return Math.trunc(sanitizeFinite(v, 0, 0, MAX_CONTAGION_STATUS_TICKS));
 }
 
 function applyContagionArcAnchor(state: SimState, target: Asher, durationTicks: number): void {
@@ -8902,7 +9311,7 @@ function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks
       ),
     ),
   );
-  const cur = Math.max(0, Math.trunc(sanitizeFinite(target.emberChargeCount ?? 0, 0, 0, 100)));
+  const cur = Math.max(0, Math.trunc(sanitizeFinite(target.emberChargeCount, 0, 0, 100)));
   const prevTicks = sanitizeContagionTicks(target.emberChargeTicksLeft);
   if (cur >= maxPerTarget - 1) {
     target.emberChargeCount = cur;
@@ -8910,8 +9319,8 @@ function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks
     return;
   }
   if (em?.hasEmberDetonator === true) {
-    const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.emberMaxGlobalCharges ?? 40, 40, 1, 10_000)));
-    const globalCount = Math.max(0, Math.trunc(sanitizeFinite(em.globalEmberChargeCount ?? 0, 0, 0, 10_000)));
+    const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.emberMaxGlobalCharges, 40, 1, 10_000)));
+    const globalCount = Math.max(0, Math.trunc(sanitizeFinite(em.globalEmberChargeCount, 0, 0, 10_000)));
     if (globalCount >= maxGlobal) {
       em.globalEmberChargeCount = globalCount;
       target.emberChargeCount = cur;
@@ -8930,9 +9339,9 @@ function handleSlagContagionOnKill(
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasSlagContagion !== true) return;
-  const maxDepth = Math.max(1, Math.min(2, Math.trunc(sanitizeFinite(em.slagContagionMaxChainDepth ?? CONTAGION_CFG.maxChainDepth, CONTAGION_CFG.maxChainDepth, 1, 2))));
-  const maxPerTick = Math.max(1, Math.trunc(sanitizeFinite(em.slagContagionMaxTriggersPerTick ?? CONTAGION_CFG.maxTriggersPerTick, CONTAGION_CFG.maxTriggersPerTick, 1, 10)));
-  const triggersSoFar = Math.max(0, Math.trunc(sanitizeFinite(em.slagContagionTriggersThisTick ?? 0, 0, 0, 10_000)));
+  const maxDepth = Math.max(1, Math.min(2, Math.trunc(sanitizeFinite(em.slagContagionMaxChainDepth, CONTAGION_CFG.maxChainDepth, 1, 2))));
+  const maxPerTick = Math.max(1, Math.trunc(sanitizeFinite(em.slagContagionMaxTriggersPerTick, CONTAGION_CFG.maxTriggersPerTick, 1, 10)));
+  const triggersSoFar = Math.max(0, Math.trunc(sanitizeFinite(em.slagContagionTriggersThisTick, 0, 0, 10_000)));
   if (slagContagionChainDepth >= maxDepth) return;
   if (slagContagionChainDepth === 0) {
     if ((em.slagContagionCooldownTicksLeft ?? 0) > 0 || triggersSoFar >= maxPerTick) return;
@@ -8950,8 +9359,8 @@ function handleSlagContagionOnKill(
   const depthIdx = slagContagionChainDepth;
   const targets = contagionTargetsScratch[depthIdx]!; const distSqBuf = contagionDistSqScratch[depthIdx]!;
   const txBuf = contagionTxScratch[depthIdx]!; const tyBuf = contagionTyScratch[depthIdx]!;
-  const radiusPx = sanitizeFinite(em.slagContagionRadiusRoadUnits ?? CONTAGION_CFG.radiusRoadUnits, CONTAGION_CFG.radiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const maxTargets = Math.max(1, Math.min(3, Math.trunc(sanitizeFinite(em.slagContagionMaxTargets ?? CONTAGION_CFG.maxTargets, CONTAGION_CFG.maxTargets, 1, 3))));
+  const radiusPx = sanitizeFinite(em.slagContagionRadiusRoadUnits, CONTAGION_CFG.radiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const maxTargets = Math.max(1, Math.min(3, Math.trunc(sanitizeFinite(em.slagContagionMaxTargets, CONTAGION_CFG.maxTargets, 1, 3))));
   const cm = state.cardMods;
   const hasTetherSnare = Number.isFinite(cm.snareDurationSec) && cm.snareDurationSec > 0;
   const deadSnareTicks = sanitizeContagionTicks(deadAsher.snareTicksLeft);
@@ -8964,12 +9373,12 @@ function handleSlagContagionOnKill(
   const quenchDur = hasQuench ? Math.min(maxQuenchDur, Math.max(1, sanitizeContagionTicks(deadAsher.quenchSlowTicksLeft))) : 0;
   const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, QUENCH_CFG.slowSpeedMultiplier, 0.05, 1), 0.05, 1) : 1;
   const slagSlowDur = hasSlagSlow ? Math.min(90, Math.max(1, sanitizeContagionTicks(deadAsher.slagBleedSlowTicksLeft))) : 0;
-  const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? SLAG_BLEED_CFG.slowSpeedMultiplier, SLAG_BLEED_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
+  const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult, SLAG_BLEED_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
   const maxFilamentSlowDur = Math.max(1, Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(sanitizeFinite(em.filamentPulseIntervalTicks ?? Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE), Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE), 1, MAX_CONTAGION_STATUS_TICKS)) + 5));
   const filamentSlowDur = hasFilamentSlow ? Math.min(maxFilamentSlowDur, Math.max(1, sanitizeContagionTicks(deadAsher.filamentSlowTicksLeft))) : 0;
-  const filamentSlowMult = hasFilamentSlow ? clamp(sanitizeFinite(deadAsher.filamentSlowSpeedMult ?? em.filamentSlowSpeedMult ?? TWIN_BEAM_CFG.slowSpeedMultiplier, TWIN_BEAM_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
+  const filamentSlowMult = hasFilamentSlow ? clamp(sanitizeFinite(deadAsher.filamentSlowSpeedMult ?? em.filamentSlowSpeedMult, TWIN_BEAM_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
   const barricadeSlowDur = hasBarricadeSlow ? Math.min(30, Math.max(12, sanitizeContagionTicks(deadAsher.barricadeSlowTicksLeft))) : 0;
-  const barricadeSlowMult = hasBarricadeSlow ? clamp(sanitizeFinite(deadAsher.barricadeSlowSpeedMult ?? em.gravityBarricadeSlowSpeedMult ?? GRAVITY_BARRICADE_CFG.slowSpeedMultiplier, GRAVITY_BARRICADE_CFG.slowSpeedMultiplier, 0.05, 1), 0.05, 1) : 1;
+  const barricadeSlowMult = hasBarricadeSlow ? clamp(sanitizeFinite(deadAsher.barricadeSlowSpeedMult ?? em.gravityBarricadeSlowSpeedMult, GRAVITY_BARRICADE_CFG.slowSpeedMultiplier, 0.05, 1), 0.05, 1) : 1;
   const maxRuptureDur = Number.isFinite(em.skewerRuptureDurationTicks) && em.skewerRuptureDurationTicks > 0 ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.skewerRuptureDurationTicks)) : 240;
   const ruptureDur = hasRupture ? Math.min(maxRuptureDur, Math.max(1, sanitizeContagionTicks(deadAsher.ruptureMarkTicksLeft))) : 0;
   const ruptureBonus = hasRupture ? clamp(sanitizeFinite(deadAsher.ruptureBonusRatio ?? em.skewerRuptureIncomingBonus, 0.18, 0, 10), 0, 10) : 0;
@@ -8979,18 +9388,18 @@ function handleSlagContagionOnKill(
         inBurnZone ? (burnZoneQueryTicksLeftScratch > 0 ? Math.min(120, Math.trunc(burnZoneQueryTicksLeftScratch)) : 120) : 0,
       )
     : 0;
-  const burnDps = hasBurn ? Math.max(sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000), inBurnZone ? burnZoneQueryDpsScratch : 0) : 0;
-  const burnShred = hasBurn ? Math.max(clamp(sanitizeFinite(deadAsher.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1), inBurnZone ? burnZoneQueryShredScratch : 0.35) : 0.35;
+  const burnDps = hasBurn ? Math.max(sanitizeFinite(deadAsher.scorchBurnDps, 0, 0, 1_000_000), inBurnZone ? burnZoneQueryDpsScratch : 0) : 0;
+  const burnShred = hasBurn ? Math.max(clamp(sanitizeFinite(deadAsher.scorchBurnArmorShred, 0, 0, 1), 0, 1), inBurnZone ? burnZoneQueryShredScratch : 0.35) : 0.35;
   const deadDirectBurnActive = (deadAsher.scorchBurnTicksLeft ?? 0) > 0 && deadAsher.scorchBurnFromZone === false;
   const spreadDirectBurn =
     deadDirectBurnActive &&
-    (!inBurnZone || sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000) >= burnZoneQueryDpsScratch - 1e-9);
+    (!inBurnZone || sanitizeFinite(deadAsher.scorchBurnDps, 0, 0, 1_000_000) >= burnZoneQueryDpsScratch - 1e-9);
   const maxArcDur = Number.isFinite(em.arcAnchorDurationTicks) && em.arcAnchorDurationTicks > 0 ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.arcAnchorDurationTicks)) : 270;
   const arcDur = hasArc ? Math.min(maxArcDur, Math.max(1, sanitizeContagionTicks(deadArcTicks))) : 0;
   const emberDur = hasEmber ? Math.min(180, Math.max(1, deadEmberTicks > 0 ? sanitizeContagionTicks(deadEmberTicks) : 180)) : 0;
   const maxShredDebuffDur = Number.isFinite(em.shredResonanceDebuffTicks ?? 0) && (em.shredResonanceDebuffTicks ?? 0) > 0 ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.shredResonanceDebuffTicks!)) : 180;
   const shredDebuffDur = hasShredDebuff ? Math.min(maxShredDebuffDur, Math.max(1, sanitizeContagionTicks(deadAsher.shredResonanceTicksLeft))) : 0;
-  const shredDebuffRed = hasShredDebuff ? clamp(sanitizeFinite(deadAsher.shredResonanceReduction ?? em.shredResonanceMitigationReduction ?? 0.25, 0.25, 0, 1), 0, 1) : 0;
+  const shredDebuffRed = hasShredDebuff ? clamp(sanitizeFinite(deadAsher.shredResonanceReduction ?? em.shredResonanceMitigationReduction, 0.25, 0, 1), 0, 1) : 0;
 
   try {
     collectNearestAshersInRadius(state, deadAsher.x, deadAsher.y, radiusPx, maxTargets, targets, distSqBuf, deadAsher.id);
@@ -9003,14 +9412,14 @@ function handleSlagContagionOnKill(
     } else {
       slagContagionDepth2Count += 1;
     }
-    const baseBlight = sanitizeFinite(em.slagContagionBlightDamage ?? CONTAGION_CFG.blightDamage, CONTAGION_CFG.blightDamage, 0, 1_000_000);
-    const capMult = sanitizeFinite(em.slagContagionMaxBaseCapMult ?? CONTAGION_CFG.maxBaseDamageCapMult, CONTAGION_CFG.maxBaseDamageCapMult, 0.1, 100);
+    const baseBlight = sanitizeFinite(em.slagContagionBlightDamage, CONTAGION_CFG.blightDamage, 0, 1_000_000);
+    const capMult = sanitizeFinite(em.slagContagionMaxBaseCapMult, CONTAGION_CFG.maxBaseDamageCapMult, 0.1, 100);
     const tuningMult = 1 + Math.max(0, sanitizeFinite(cm.tuningDamageBonus, 0, 0, 100));
     const volleyBaseDmg = getUninflatedVolleyBaseDamage(state);
     const curChainDepth = slagContagionChainDepth + 1; const eventsStart = events.length;
     const depthScale = curChainDepth >= 2 ? 0.5 : 1;
     const blightDmg = round2((volleyBaseDmg > 0 ? Math.min(baseBlight, volleyBaseDmg * capMult) : baseBlight) * depthScale * tuningMult);
-    const blightShred = clamp(sanitizeFinite(em.slagContagionArmorShred ?? CONTAGION_CFG.armorShred, CONTAGION_CFG.armorShred, 0, 1), 0, 1);
+    const blightShred = clamp(sanitizeFinite(em.slagContagionArmorShred, CONTAGION_CFG.armorShred, 0, 1), 0, 1);
     let appliedCount = 0;
     slagContagionChainDepth = curChainDepth;
     try {
@@ -9116,32 +9525,32 @@ function handleShredResonanceHit(
   if (clampedAppliedDamage !== undefined && !(clampedAppliedDamage > 0)) return;
   const shieldBefore = hitOutcome?.shieldBeforeHit ?? struckAsher.shield;
   const hardnessBefore = hitOutcome?.hardnessAtHit ?? struckAsher.hardness;
-  const minHardness = clamp(sanitizeFinite(em.shredResonanceMinHardness ?? SHRED_RES_CFG.minTargetHardness, SHRED_RES_CFG.minTargetHardness, 0, 1), 0, 1);
+  const minHardness = clamp(sanitizeFinite(em.shredResonanceMinHardness, SHRED_RES_CFG.minTargetHardness, 0, 1), 0, 1);
   if (!(shieldBefore > 0 || hardnessBefore >= minHardness - 1e-9)) return;
   const effShred = clamp(sanitizeFinite(hitOutcome?.effectiveArmorShred ?? (sanitizeFinite(state.cardMods.baseArmorShred, 0, 0, 1) + sanitizeFinite(state.cardMods.activeTideArmorShredBonus, 0, 0, 1)), 0, 0, 1), 0, 1);
-  const shredPerArc = clamp(sanitizeFinite(em.shredResonanceShredPerArc ?? SHRED_RES_CFG.shredPerArc, SHRED_RES_CFG.shredPerArc, 0.01, 1), 0.01, 1);
-  const maxArcs = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceMaxArcs ?? SHRED_RES_CFG.maxArcs, SHRED_RES_CFG.maxArcs, 1, 10)));
+  const shredPerArc = clamp(sanitizeFinite(em.shredResonanceShredPerArc, SHRED_RES_CFG.shredPerArc, 0.01, 1), 0.01, 1);
+  const maxArcs = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceMaxArcs, SHRED_RES_CFG.maxArcs, 1, 10)));
   const arcCount = Math.min(maxArcs, Math.floor((effShred + 1e-9) / shredPerArc));
   if (arcCount <= 0) return;
-  const radiusPx = sanitizeFinite(em.shredResonanceRadiusRoadUnits ?? SHRED_RES_CFG.arcRadiusRoadUnits, SHRED_RES_CFG.arcRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const radiusPx = sanitizeFinite(em.shredResonanceRadiusRoadUnits, SHRED_RES_CFG.arcRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   try {
     collectNearestAshersInRadius(state, originX, originY, radiusPx, arcCount, shredArcTargetsScratch, shredArcDistSqScratch, struckAsher.id);
     if (shredArcTargetsScratch.length === 0) return;
     const defaultCdTicks = Math.max(1, Math.round(SHRED_RES_CFG.cooldownSec * TICK_RATE));
-    const cdTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceCooldownResetTicks ?? defaultCdTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
+    const cdTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceCooldownResetTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
     em.shredResonanceCooldownTicks = cdTicks;
-    const rawPreCrit = isCrit ? rawHitDamage / getEffectiveCritMultiplier(state) : rawHitDamage;
+    const rawPreCrit = isCrit ? rawHitDamage / resolveAppliedCritMult(state, hitOutcome?.critMultApplied) : rawHitDamage;
     const specDmg = getUninflatedTurretBaseDamage(state); const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
     const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
     let normalizedHit = (splitInv > 1 ? rawPreCrit * splitInv : rawPreCrit) * getChargeReleaseCooldownProcNorm(state, cdTicks);
     if (clampedAppliedDamage !== undefined) normalizedHit = Math.min(normalizedHit, Math.max(0, clampedAppliedDamage));
-    const arcRatio = sanitizeFinite(em.shredResonanceArcDamageRatio ?? SHRED_RES_CFG.arcDamageRatio, SHRED_RES_CFG.arcDamageRatio, 0, 10);
-    const capMult = sanitizeFinite(em.shredResonanceMaxBaseCapMult ?? SHRED_RES_CFG.maxBaseDamageCapMult, SHRED_RES_CFG.maxBaseDamageCapMult, 0.1, 100);
+    const arcRatio = sanitizeFinite(em.shredResonanceArcDamageRatio, SHRED_RES_CFG.arcDamageRatio, 0, 10);
+    const capMult = sanitizeFinite(em.shredResonanceMaxBaseCapMult, SHRED_RES_CFG.maxBaseDamageCapMult, 0.1, 100);
     const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
     const arcDmg = round2(Math.min(normalizedHit * arcRatio, volleySpecDmg > 0 ? volleySpecDmg * capMult * tuningMult : normalizedHit * arcRatio));
     const defaultDebuffTicks = Math.max(1, Math.round(SHRED_RES_CFG.debuffDurationSec * TICK_RATE));
-    const debuffTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceDebuffTicks ?? defaultDebuffTicks, defaultDebuffTicks, 1, 120 * TICK_RATE)));
-    const debuffRed = clamp(sanitizeFinite(em.shredResonanceMitigationReduction ?? SHRED_RES_CFG.shieldMitigationReduction, SHRED_RES_CFG.shieldMitigationReduction, 0, 1), 0, 1);
+    const debuffTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceDebuffTicks, defaultDebuffTicks, 1, 120 * TICK_RATE)));
+    const debuffRed = clamp(sanitizeFinite(em.shredResonanceMitigationReduction, SHRED_RES_CFG.shieldMitigationReduction, 0, 1), 0, 1);
     for (let i = 0; i < shredArcTargetsScratch.length; i += 1) {
       const target = shredArcTargetsScratch[i]!;
       if (!isAsherEngageable(target, state.tick)) continue;
@@ -9172,7 +9581,7 @@ export const SURVIVAL_FIRE_RATE_MULT_CAP = 2.5;
 export function getEmergencyBulkheadFireRateMultExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (em === undefined || !isBulkheadInvulnerableExpansion(state)) return 1;
-  return sanitizeFinite(em.bulkheadFireRateBoostMult ?? BULKHEAD_CFG.fireRateBoostMultiplier, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10);
+  return sanitizeFinite(em.bulkheadFireRateBoostMult, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10);
 }
 
 export function computeEffectiveMissingTenPctForAdrenaline(
@@ -9251,7 +9660,7 @@ export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: Si
   const defaultInvulnTicks = Math.max(1, Math.round(BULKHEAD_CFG.invulnDurationSec * TICK_RATE));
   const invulnTicks = Math.max(
     1,
-    Math.trunc(sanitizeFinite(em.bulkheadInvulnDurationTicks ?? defaultInvulnTicks, defaultInvulnTicks, 1, 60 * TICK_RATE)),
+    Math.trunc(sanitizeFinite(em.bulkheadInvulnDurationTicks, defaultInvulnTicks, 1, 60 * TICK_RATE)),
   );
   const appliedInvulnTicks = state.phase === 'combat' ? invulnTicks : 0;
   em.bulkheadInvulnTicksLeft = appliedInvulnTicks;
@@ -9291,13 +9700,13 @@ function resetBatch4B1CombatState(
       em.thermalShieldCancelsUsedInTide = 0;
       const cm = state.cardMods;
       const cap = sanitizeFinite(
-        em.thermalShieldCap ?? THERMAL_SHIELD_CFG.shieldCap,
+        em.thermalShieldCap,
         THERMAL_SHIELD_CFG.shieldCap,
         1,
         1_000_000,
       );
       const tideStart = sanitizeFinite(
-        em.thermalShieldTideStart ?? THERMAL_SHIELD_CFG.tideStartShield,
+        em.thermalShieldTideStart,
         THERMAL_SHIELD_CFG.tideStartShield,
         0,
         1_000_000,
@@ -9338,13 +9747,13 @@ export function applyVolatileAshfallOnSpawnExpansion(
     return;
   }
   const hpMult = sanitizeFinite(
-    em.volatileAshfallHpMult ?? VOLATILE_ASHFALL_CFG.hpMultiplier,
+    em.volatileAshfallHpMult,
     VOLATILE_ASHFALL_CFG.hpMultiplier,
     0.1,
     10,
   );
   const speedMult = sanitizeFinite(
-    em.volatileAshfallSpeedMult ?? VOLATILE_ASHFALL_CFG.speedMultiplier,
+    em.volatileAshfallSpeedMult,
     VOLATILE_ASHFALL_CFG.speedMultiplier,
     0.1,
     10,
@@ -9369,7 +9778,7 @@ export function getVolatileAshfallNearTurretDamageExpansion(
     return 0;
   }
   return sanitizeFinite(
-    em.volatileAshfallNearTurretDamage ?? VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
+    em.volatileAshfallNearTurretDamage,
     VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
     0,
     1_000_000,
@@ -9379,7 +9788,7 @@ export function getVolatileAshfallNearTurretDamageExpansion(
 export function getVolatileAshfallBlastRadiusPxExpansion(state: SimState): number {
   const em = state.expansionMods;
   const radiusRoad = sanitizeFinite(
-    em?.volatileAshfallBlastRadiusRoadUnits ?? VOLATILE_ASHFALL_CFG.blastRadiusRoadUnits,
+    em?.volatileAshfallBlastRadiusRoadUnits,
     VOLATILE_ASHFALL_CFG.blastRadiusRoadUnits,
     1,
     10_000,
@@ -9414,21 +9823,21 @@ function handleVolatileAshfallOnKill(
   try {
     const safeDistPx =
       sanitizeFinite(
-        em.volatileAshfallSafeDistRoadUnits ?? VOLATILE_ASHFALL_CFG.safeDistanceRoadUnits,
+        em.volatileAshfallSafeDistRoadUnits,
         VOLATILE_ASHFALL_CFG.safeDistanceRoadUnits,
         0,
         10_000,
       ) * ROAD_TO_WORLD_SCALE;
     const blastRadiusPx = getVolatileAshfallBlastRadiusPxExpansion(state);
     const baseBlastDmg = sanitizeFinite(
-      em.volatileAshfallBlastDamage ?? VOLATILE_ASHFALL_CFG.blastDamage,
+      em.volatileAshfallBlastDamage,
       VOLATILE_ASHFALL_CFG.blastDamage,
       0,
       1_000_000,
     );
     const shred = clamp(
       sanitizeFinite(
-        em.volatileAshfallBlastArmorShred ?? VOLATILE_ASHFALL_CFG.blastArmorShred,
+        em.volatileAshfallBlastArmorShred,
         VOLATILE_ASHFALL_CFG.blastArmorShred,
         0,
         1,
@@ -9437,7 +9846,7 @@ function handleVolatileAshfallOnKill(
       1,
     );
     const nearTurretDmg = sanitizeFinite(
-      em.volatileAshfallNearTurretDamage ?? VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
+      em.volatileAshfallNearTurretDamage,
       VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
       0,
       1_000_000,
@@ -9586,7 +9995,7 @@ export function computeStormPylonSpitterStopRangeExpansion(
   void radiusPx;
   const bonusPx =
     sanitizeFinite(
-      em.stormPylonSpitterRangeBonusRoadUnits ?? STORM_PYLON_CFG.spitterRangeBonusRoadUnits,
+      em.stormPylonSpitterRangeBonusRoadUnits,
       STORM_PYLON_CFG.spitterRangeBonusRoadUnits,
       0,
       2_000,
@@ -9598,7 +10007,7 @@ export function computeStormPylonSpitterStopRangeExpansion(
     baseStopRangePx,
     state.world.defenseLineY - TOP_ENGAGE_Y - 12,
   );
-  const turretRange = sanitizeFinite(state.turret.spec.range ?? 0, 0, 0, 100_000);
+  const turretRange = sanitizeFinite(state.turret.spec.range, 0, 0, 100_000);
   let maxAllowed = topEngageCap;
   if (turretRange > 0) {
     const turretBehindLine = Math.max(
@@ -9646,7 +10055,7 @@ function handleStormPylonSurgeOnKill(
   em.stormPylonCooldownTicks = STORM_PYLON_COOLDOWN_TICKS;
 
   const heatVent = sanitizeFinite(
-    em.stormPylonHeatVentOnKill ?? STORM_PYLON_CFG.heatVentOnKill,
+    em.stormPylonHeatVentOnKill,
     STORM_PYLON_CFG.heatVentOnKill,
     0,
     1_000,
@@ -9678,14 +10087,14 @@ function handleStormPylonSurgeOnKill(
     Math.trunc(em.stormPylonChainMaxHops ?? STORM_PYLON_CFG.chainMaxHops),
   );
   const baseDmg = sanitizeFinite(
-    em.stormPylonChainDamage ?? STORM_PYLON_CFG.chainDamage,
+    em.stormPylonChainDamage,
     STORM_PYLON_CFG.chainDamage,
     0,
     1_000_000,
   );
   const shred = clamp(
     sanitizeFinite(
-      em.stormPylonChainArmorShred ?? STORM_PYLON_CFG.chainArmorShred,
+      em.stormPylonChainArmorShred,
       STORM_PYLON_CFG.chainArmorShred,
       0,
       1,
@@ -9794,35 +10203,42 @@ function stepThermalShieldCapacitorRecharge(
     return;
   }
   const maxRegenPerTide = sanitizeFinite(
-    em.thermalShieldMaxRegenPerTide ?? THERMAL_SHIELD_CFG.maxBarrierRegenPerTide ?? 30,
+    em.thermalShieldMaxRegenPerTide ?? THERMAL_SHIELD_CFG.maxBarrierRegenPerTide,
     30,
     0,
     1_000_000,
   );
-  const usedRegen = sanitizeFinite(em.thermalShieldRegenUsedInTide ?? 0, 0, 0, 1_000_000);
+  const usedRegen = sanitizeFinite(em.thermalShieldRegenUsedInTide, 0, 0, 1_000_000);
   if (usedRegen >= maxRegenPerTide - 1e-9) {
     return;
   }
+  const defaultIntervalTicks = Math.max(1, Math.round(THERMAL_SHIELD_CFG.periodicIntervalSec * TICK_RATE));
   const intervalTicks = Math.max(
     1,
     Math.trunc(
-      em.thermalShieldIntervalTicks ?? Math.round(THERMAL_SHIELD_CFG.periodicIntervalSec * TICK_RATE),
+      sanitizeFinite(
+        em.thermalShieldIntervalTicks,
+        defaultIntervalTicks,
+        1,
+        600 * TICK_RATE,
+      ),
     ),
   );
-  const nextTimer = Math.max(0, Math.trunc(em.thermalShieldTimerTicks ?? 0)) + 1;
+  const safeTimer = Math.trunc(sanitizeFinite(em.thermalShieldTimerTicks, 0, 0, 600 * TICK_RATE));
+  const nextTimer = safeTimer + 1;
   if (nextTimer < intervalTicks) {
     em.thermalShieldTimerTicks = nextTimer;
     return;
   }
   em.thermalShieldTimerTicks = 0;
   const grant = sanitizeFinite(
-    em.thermalShieldPeriodicGrant ?? THERMAL_SHIELD_CFG.periodicShieldGrant,
+    em.thermalShieldPeriodicGrant,
     THERMAL_SHIELD_CFG.periodicShieldGrant,
     0,
     1_000_000,
   );
   const cap = sanitizeFinite(
-    em.thermalShieldCap ?? THERMAL_SHIELD_CFG.shieldCap,
+    em.thermalShieldCap,
     THERMAL_SHIELD_CFG.shieldCap,
     1,
     1_000_000,
@@ -9862,11 +10278,11 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     return out;
   }
   const cm = state.cardMods;
-  const consumed = round2(sanitizeFinite(cm.ventBarrierHp, 0, 0, 1_000_000));
-  cm.ventBarrierHp = 0;
+  const available = round2(sanitizeFinite(cm.ventBarrierHp, 0, 0, 1_000_000));
   out.active = true;
-  out.consumed = consumed;
-  if (!(consumed > 0)) {
+  if (!(available > 0)) {
+    cm.ventBarrierHp = 0;
+    out.consumed = 0;
     out.cancelled = false;
     out.cutTicks = 0;
     out.cutSec = 0;
@@ -9874,17 +10290,31 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     return out;
   }
   const threshold = sanitizeFinite(
-    em.thermalShieldCancelThreshold ?? THERMAL_SHIELD_CFG.cancelOverheatThreshold,
+    em.thermalShieldCancelThreshold,
     THERMAL_SHIELD_CFG.cancelOverheatThreshold,
     0,
     1_000_000,
   );
+  const defaultMaxCancels = THERMAL_SHIELD_CFG.maxOverheatCancelsPerTide ?? 2;
   const maxCancels = Math.max(
     0,
-    Math.trunc(em.thermalShieldMaxCancelsPerTide ?? THERMAL_SHIELD_CFG.maxOverheatCancelsPerTide ?? 2),
+    Math.trunc(
+      sanitizeFinite(
+        em.thermalShieldMaxCancelsPerTide,
+        defaultMaxCancels,
+        0,
+        100,
+      ),
+    ),
   );
-  const cancelsUsed = Math.max(0, Math.trunc(em.thermalShieldCancelsUsedInTide ?? 0));
-  if (consumed >= threshold - 1e-9 && cancelsUsed < maxCancels) {
+  const cancelsUsed = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(em.thermalShieldCancelsUsedInTide, 0, 0, 1000)),
+  );
+  if (available >= threshold - 1e-9 && cancelsUsed < maxCancels) {
+    const spent = round2(Math.min(available, threshold));
+    cm.ventBarrierHp = round2(Math.max(0, available - spent));
+    out.consumed = spent;
     em.thermalShieldCancelsUsedInTide = cancelsUsed + 1;
     const maxHeat = sanitizeFinite(
       state.turret.spec.maxHeat,
@@ -9894,7 +10324,7 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     );
     const resetRatio = clamp(
       sanitizeFinite(
-        em.thermalShieldCancelHeatRatio ?? THERMAL_SHIELD_CFG.cancelHeatResetRatio,
+        em.thermalShieldCancelHeatRatio,
         THERMAL_SHIELD_CFG.cancelHeatResetRatio,
         0,
         1,
@@ -9908,8 +10338,11 @@ export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
     out.resetHeat = round4(maxHeat * resetRatio);
     return out;
   }
+  const consumed = available;
+  cm.ventBarrierHp = 0;
+  out.consumed = consumed;
   const secPerShield = sanitizeFinite(
-    em.thermalShieldLockCutPerShieldSec ?? THERMAL_SHIELD_CFG.lockReductionSecPerShield,
+    em.thermalShieldLockCutPerShieldSec,
     THERMAL_SHIELD_CFG.lockReductionSecPerShield,
     0,
     10,
@@ -9956,7 +10389,7 @@ function tryTriggerThermalSinkTower(
   }
   const threshold = clamp(
     sanitizeFinite(
-      em.thermalSinkHeatThresholdRatio ?? THERMAL_SINK_CFG.heatThresholdRatio,
+      em.thermalSinkHeatThresholdRatio,
       THERMAL_SINK_CFG.heatThresholdRatio,
       0.1,
       1,
@@ -9969,7 +10402,7 @@ function tryTriggerThermalSinkTower(
   }
   const deployDistPx =
     sanitizeFinite(
-      em.thermalSinkDeployDistanceRoadUnits ?? THERMAL_SINK_CFG.deployDistanceRoadUnits,
+      em.thermalSinkDeployDistanceRoadUnits,
       THERMAL_SINK_CFG.deployDistanceRoadUnits,
       10,
       5_000,
@@ -10063,7 +10496,7 @@ export function getThermalSinkBonusCoolRateExpansion(state: SimState): number {
     if (maxHeat > 0) {
       const heatRatio = clamp(sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat, 0, 1);
       const redlineMinRatio = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
-      const forcedRatio = clamp(sanitizeFinite(em.redlineGovForcedOverheatRatio ?? 0.9, 0.9, 0.1, 1), 0.1, 1);
+      const forcedRatio = clamp(sanitizeFinite(em.redlineGovForcedOverheatRatio, 0.9, 0.1, 1), 0.1, 1);
       if (heatRatio >= redlineMinRatio - 1e-9 && heatRatio < forcedRatio - 1e-9) {
         return 0;
       }
@@ -10074,7 +10507,7 @@ export function getThermalSinkBonusCoolRateExpansion(state: SimState): number {
     return 0;
   }
   const perTower = sanitizeFinite(
-    em.thermalSinkBonusCoolPerSecPerTower ?? THERMAL_SINK_CFG.bonusCoolPerSecPerTower,
+    em.thermalSinkBonusCoolPerSecPerTower,
     THERMAL_SINK_CFG.bonusCoolPerSecPerTower,
     0,
     1_000,
@@ -10111,20 +10544,20 @@ function pulseThermalSinkTowerAura(
 ): boolean {
   const auraRadiusPx =
     sanitizeFinite(
-      em?.thermalSinkAuraRadiusRoadUnits ?? THERMAL_SINK_CFG.auraRadiusRoadUnits,
+      em?.thermalSinkAuraRadiusRoadUnits,
       THERMAL_SINK_CFG.auraRadiusRoadUnits,
       1,
       10_000,
     ) * ROAD_TO_WORLD_SCALE;
   const baseDps = sanitizeFinite(
-    em?.thermalSinkAuraDps ?? THERMAL_SINK_CFG.auraDps,
+    em?.thermalSinkAuraDps,
     THERMAL_SINK_CFG.auraDps,
     0,
     1_000_000,
   );
   const shred = clamp(
     sanitizeFinite(
-      em?.thermalSinkAuraArmorShred ?? THERMAL_SINK_CFG.auraArmorShred,
+      em?.thermalSinkAuraArmorShred,
       THERMAL_SINK_CFG.auraArmorShred,
       0,
       1,
@@ -10196,7 +10629,7 @@ export function getExpansionEnemyVitalityMult(state: SimState): number {
   }
   return clamp(
     sanitizeFinite(
-      em.gravityBarricadeEnemyVitalityMult ?? GRAVITY_BARRICADE_CFG.enemyVitalityMultiplier,
+      em.gravityBarricadeEnemyVitalityMult,
       GRAVITY_BARRICADE_CFG.enemyVitalityMultiplier,
       0.1,
       10,
@@ -10229,7 +10662,7 @@ function spawnGravityBarricadeSlot(
   }
   const maxHp = round2(
     sanitizeFinite(
-      em.gravityBarricadeMaxHp ?? GRAVITY_BARRICADE_CFG.barricadeHp,
+      em.gravityBarricadeMaxHp,
       GRAVITY_BARRICADE_CFG.barricadeHp,
       1,
       1_000_000,
@@ -10237,7 +10670,7 @@ function spawnGravityBarricadeSlot(
   );
   const radius = round2(
     sanitizeFinite(
-      em.gravityBarricadeRadiusPx ?? GRAVITY_BARRICADE_CFG.barricadeRadiusPx,
+      em.gravityBarricadeRadiusPx,
       GRAVITY_BARRICADE_CFG.barricadeRadiusPx,
       4,
       200,
@@ -10290,18 +10723,18 @@ function stepGravityBarricadeRebuilds(
   em: ExpansionCardModifiers,
   events: SimEvent[],
 ): void {
-  const leftCd = Math.max(0, Math.trunc(em.gravityBarricadeLeftRebuildTicks ?? 0));
-  if (leftCd > 0) {
-    const nextLeft = leftCd - 1;
+  const rawLeft = em.gravityBarricadeLeftRebuildTicks;
+  if (rawLeft !== undefined && rawLeft !== 0) {
+    const nextLeft = decrementExpansionCooldownCounter(rawLeft, 60 * TICK_RATE);
     if (nextLeft <= 0) {
       em.gravityBarricadeLeftRebuildTicks = spawnGravityBarricadeSlot(state, -1, events) ? 0 : 1;
     } else {
       em.gravityBarricadeLeftRebuildTicks = nextLeft;
     }
   }
-  const rightCd = Math.max(0, Math.trunc(em.gravityBarricadeRightRebuildTicks ?? 0));
-  if (rightCd > 0) {
-    const nextRight = rightCd - 1;
+  const rawRight = em.gravityBarricadeRightRebuildTicks;
+  if (rawRight !== undefined && rawRight !== 0) {
+    const nextRight = decrementExpansionCooldownCounter(rawRight, 60 * TICK_RATE);
     if (nextRight <= 0) {
       em.gravityBarricadeRightRebuildTicks = spawnGravityBarricadeSlot(state, 1, events) ? 0 : 1;
     } else {
@@ -10317,14 +10750,14 @@ function applyGravityBarricadeFieldSlow(
 ): void {
   const slowRadiusPx =
     sanitizeFinite(
-      em?.gravityBarricadeSlowRadiusRoadUnits ?? GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
+      em?.gravityBarricadeSlowRadiusRoadUnits,
       GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
       1,
       10_000,
     ) * ROAD_TO_WORLD_SCALE;
   const slowMult = clamp(
     sanitizeFinite(
-      em?.gravityBarricadeSlowSpeedMult ?? GRAVITY_BARRICADE_CFG.slowSpeedMultiplier,
+      em?.gravityBarricadeSlowSpeedMult,
       GRAVITY_BARRICADE_CFG.slowSpeedMultiplier,
       0.05,
       1,
@@ -10342,7 +10775,11 @@ function applyGravityBarricadeFieldSlow(
     const dy = a.y - barricade.y;
     const reach = slowRadiusPx + a.radius;
     if (dx * dx + dy * dy <= reach * reach + 1e-9) {
-      const prevTicks = a.barricadeSlowTicksLeft ?? 0;
+      const rawPrevBar = a.barricadeSlowTicksLeft;
+      const prevTicks =
+        typeof rawPrevBar === 'number' && Number.isFinite(rawPrevBar) && rawPrevBar > 0
+          ? Math.trunc(rawPrevBar)
+          : 0;
       a.barricadeSlowTicksLeft = Math.max(prevTicks, 2);
       a.barricadeSlowSpeedMult =
         prevTicks > 0 && Number.isFinite(a.barricadeSlowSpeedMult)
@@ -10389,20 +10826,20 @@ function detonateGravityBarricade(
 ): boolean {
   const blastRadiusPx =
     sanitizeFinite(
-      em?.gravityBarricadeBlastRadiusRoadUnits ?? GRAVITY_BARRICADE_CFG.blastRadiusRoadUnits,
+      em?.gravityBarricadeBlastRadiusRoadUnits,
       GRAVITY_BARRICADE_CFG.blastRadiusRoadUnits,
       1,
       10_000,
     ) * ROAD_TO_WORLD_SCALE;
   const baseDmg = sanitizeFinite(
-    em?.gravityBarricadeBlastDamage ?? GRAVITY_BARRICADE_CFG.blastDamage,
+    em?.gravityBarricadeBlastDamage,
     GRAVITY_BARRICADE_CFG.blastDamage,
     0,
     1_000_000,
   );
   const shred = clamp(
     sanitizeFinite(
-      em?.gravityBarricadeBlastArmorShred ?? GRAVITY_BARRICADE_CFG.blastArmorShred,
+      em?.gravityBarricadeBlastArmorShred,
       GRAVITY_BARRICADE_CFG.blastArmorShred,
       0,
       1,
@@ -10439,9 +10876,17 @@ function detonateGravityBarricade(
     eventSpan: events.length - eventsStart,
   });
   if (em !== undefined && em.hasGravityBarricadeRig === true) {
+    const defaultRebuildTicks = Math.max(1, Math.round(GRAVITY_BARRICADE_CFG.rebuildSec * TICK_RATE));
     const rebuildTicks = Math.max(
       1,
-      Math.trunc(em.gravityBarricadeRebuildTicks ?? Math.round(GRAVITY_BARRICADE_CFG.rebuildSec * TICK_RATE)),
+      Math.trunc(
+        sanitizeFinite(
+          em.gravityBarricadeRebuildTicks,
+          defaultRebuildTicks,
+          1,
+          60 * TICK_RATE,
+        ),
+      ),
     );
     if (slotSide === -1) {
       em.gravityBarricadeLeftRebuildTicks = rebuildTicks;
@@ -10477,13 +10922,13 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
   }
   const slowRadiusPx =
     sanitizeFinite(
-      em.gravityBarricadeSlowRadiusRoadUnits ?? GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
+      em.gravityBarricadeSlowRadiusRoadUnits,
       GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
       1,
       10_000,
     ) * ROAD_TO_WORLD_SCALE;
   const pullPxPerSec = sanitizeFinite(
-    em.gravityBarricadePullSpeedPxPerSec ?? GRAVITY_BARRICADE_CFG.pullSpeedPxPerSec,
+    em.gravityBarricadePullSpeedPxPerSec,
     GRAVITY_BARRICADE_CFG.pullSpeedPxPerSec,
     0,
     2_000,
@@ -10509,7 +10954,7 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
     let targetPullX = centerX;
     for (let j = 0; j < deployables.length; j += 1) {
       const d = deployables[j]!;
-      if (d.kind !== 'gravity_barricade' || d.hp <= 0) {
+      if (d.kind !== 'gravity_barricade' || !Number.isFinite(d.hp) || d.hp <= 0) {
         continue;
       }
       const dx = a.x - d.x;
@@ -10523,10 +10968,16 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
       const reach = slowRadiusPx + a.radius;
       if (distSq <= reach * reach + 1e-9) {
         inField = true;
-        // Enemies approaching from above on the outer wing funnel into the wing barricade
-        // (so they physically collide & chew it down) rather than being yanked past x=d.x;
-        // enemies already inside the center chute or past y > d.y+r funnel straight to centerX.
-        if (a.y < d.y + d.radius && ((d.side === -1 && a.x <= d.x + 1e-6) || (d.side === 1 && a.x >= d.x - 1e-6))) {
+        // Enemies approaching from above on the outer wing — including #34 rail corridors
+        // (175±12 <= 160+28=188 and 365±12 >= 380-28=352) — funnel into the wing barricade
+        // so they physically chew it down and preserve #34 dual-rail separation (>=60px);
+        // enemies inside the center chute (188 < x < 352) or past y > d.y+r funnel straight to centerX.
+        const wingChewEdge = d.radius + 10;
+        if (
+          a.y < d.y + d.radius &&
+          ((d.side === -1 && a.x <= d.x + wingChewEdge + 1e-6) ||
+            (d.side === 1 && a.x >= d.x - wingChewEdge - 1e-6))
+        ) {
           targetPullX = d.x;
         }
       }
@@ -10550,7 +11001,11 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
           : -effMaxStep;
     const minX = world.roadLeft + a.radius;
     const maxX = world.roadRight - a.radius;
-    a.x = minX > maxX ? centerX : clamp(a.x + stepX, minX, maxX);
+    const nextX = minX > maxX ? centerX : clamp(a.x + stepX, minX, maxX);
+    if (nextX !== a.x) {
+      a.x = nextX;
+      invalidateRailCorridorDrCache();
+    }
   }
 }
 
@@ -10566,6 +11021,21 @@ function getOrInitFilaments(state: SimState): ElectricFilament[] {
   return state.filaments;
 }
 
+function getSafeKilnDraftIntervalTicks(em: ExpansionCardModifiers): number {
+  const defaultIntervalTicks = Math.max(1, Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE));
+  return Math.max(
+    1,
+    Math.trunc(
+      sanitizeFinite(
+        em.kilnDraftIntervalTicks,
+        defaultIntervalTicks,
+        1,
+        300 * TICK_RATE,
+      ),
+    ),
+  );
+}
+
 function resetBatch4ACombatState(
   state: SimState,
   em: ExpansionCardModifiers,
@@ -10573,10 +11043,7 @@ function resetBatch4ACombatState(
 ): void {
   if (em.hasKilnDraftBellows === true) {
     em.kilnDraftActiveTicks = 0;
-    em.kilnDraftCooldownTicks = Math.max(
-      1,
-      Math.trunc(em.kilnDraftIntervalTicks ?? Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE)),
-    );
+    em.kilnDraftCooldownTicks = getSafeKilnDraftIntervalTicks(em);
   }
   if (em.hasTwinBeamFilament === true) {
     em.filamentLastHitX = 0;
@@ -10591,7 +11058,7 @@ function resetBatch4ACombatState(
   if (em.hasSlagPlateConverter === true && isBeginTide) {
     em.slagPlateBarrierConvertedInTide = 0;
     const ratio = clamp(
-      sanitizeFinite(em.slagPlateBarrierCapRatio ?? SLAG_PLATE_CFG.barrierCapMaxHpRatio, SLAG_PLATE_CFG.barrierCapMaxHpRatio, 0.1, 2),
+      sanitizeFinite(em.slagPlateBarrierCapRatio, SLAG_PLATE_CFG.barrierCapMaxHpRatio, 0.1, 2),
       0.1,
       2,
     );
@@ -10609,6 +11076,14 @@ function resetBatch4ACombatState(
   }
 }
 
+function isKilnDraftWindActive(em: ExpansionCardModifiers | undefined): boolean {
+  if (em === undefined || em.hasKilnDraftBellows !== true) {
+    return false;
+  }
+  const raw = em.kilnDraftActiveTicks;
+  return typeof raw === 'number' && Number.isFinite(raw) && Math.trunc(raw) > 0;
+}
+
 export function stepKilnDraftBellowsExpansion(
   state: SimState,
   events: SimEvent[],
@@ -10617,15 +11092,21 @@ export function stepKilnDraftBellowsExpansion(
   if (em === undefined || em.hasKilnDraftBellows !== true || state.phase !== 'combat') {
     return;
   }
-  const activeTicks = Math.max(0, Math.trunc(em.kilnDraftActiveTicks ?? 0));
+  const safeInterval = getSafeKilnDraftIntervalTicks(em);
+  const rawActive = em.kilnDraftActiveTicks;
+  if (rawActive !== undefined && !Number.isFinite(rawActive)) {
+    em.kilnDraftActiveTicks = 0;
+    if ((em.kilnDraftCooldownTicks ?? 0) <= 0 || !Number.isFinite(em.kilnDraftCooldownTicks ?? 0)) {
+      em.kilnDraftCooldownTicks = safeInterval;
+    }
+    return;
+  }
+  const activeTicks = rawActive !== undefined && rawActive > 0 ? Math.trunc(rawActive) : 0;
   if (activeTicks > 0) {
-    const nextActive = activeTicks - 1;
+    const nextActive = decrementExpansionEffectTimer(rawActive, 120 * TICK_RATE);
     em.kilnDraftActiveTicks = nextActive;
     if (nextActive <= 0) {
-      em.kilnDraftCooldownTicks = Math.max(
-        1,
-        Math.trunc(em.kilnDraftIntervalTicks ?? Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE)),
-      );
+      em.kilnDraftCooldownTicks = safeInterval;
       events.push({
         type: 'kiln_draft_wind',
         tick: state.tick,
@@ -10635,15 +11116,33 @@ export function stepKilnDraftBellowsExpansion(
     }
     return;
   }
-  const cd = Math.max(
-    0,
-    Math.trunc(em.kilnDraftCooldownTicks ?? Math.round(KILN_DRAFT_CFG.intervalSec * TICK_RATE)),
-  );
-  const nextCd = Math.max(0, cd - 1);
+  if (rawActive !== undefined && rawActive !== 0) {
+    em.kilnDraftActiveTicks = 0;
+    if (rawActive > 0) {
+      if ((em.kilnDraftCooldownTicks ?? 0) <= 0 || !Number.isFinite(em.kilnDraftCooldownTicks ?? 0)) {
+        em.kilnDraftCooldownTicks = safeInterval;
+      }
+      return;
+    }
+  }
+  const rawCd = em.kilnDraftCooldownTicks;
+  const cdMaxTicks = Math.max(safeInterval, 60 * TICK_RATE);
+  const nextCd =
+    rawCd === undefined || Number.isNaN(rawCd)
+      ? Math.max(0, safeInterval - 1)
+      : decrementExpansionCooldownCounter(rawCd, cdMaxTicks);
   if (nextCd <= 0) {
+    const defaultDurTicks = Math.max(1, Math.round(KILN_DRAFT_CFG.durationSec * TICK_RATE));
     const dur = Math.max(
       1,
-      Math.trunc(em.kilnDraftDurationTicks ?? Math.round(KILN_DRAFT_CFG.durationSec * TICK_RATE)),
+      Math.trunc(
+        sanitizeFinite(
+          em.kilnDraftDurationTicks,
+          defaultDurTicks,
+          1,
+          120 * TICK_RATE,
+        ),
+      ),
     );
     em.kilnDraftCooldownTicks = 0;
     em.kilnDraftActiveTicks = dur;
@@ -10661,16 +11160,14 @@ export function stepKilnDraftBellowsExpansion(
 export function getKilnDraftForcedHeatPerSecExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (
-    em === undefined ||
-    em.hasKilnDraftBellows !== true ||
+    !isKilnDraftWindActive(em) ||
     state.phase !== 'combat' ||
-    state.turret.overheated ||
-    (em.kilnDraftActiveTicks ?? 0) <= 0
+    state.turret.overheated
   ) {
     return 0;
   }
   return sanitizeFinite(
-    em.kilnDraftForcedHeatPerSec ?? KILN_DRAFT_CFG.forcedHeatPerSec,
+    em!.kilnDraftForcedHeatPerSec,
     KILN_DRAFT_CFG.forcedHeatPerSec,
     0,
     200,
@@ -10680,16 +11177,14 @@ export function getKilnDraftForcedHeatPerSecExpansion(state: SimState): number {
 export function getKilnDraftNonBossSpeedMultExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (
-    em === undefined ||
-    em.hasKilnDraftBellows !== true ||
-    state.phase !== 'combat' ||
-    (em.kilnDraftActiveTicks ?? 0) <= 0
+    !isKilnDraftWindActive(em) ||
+    state.phase !== 'combat'
   ) {
     return 1;
   }
   return clamp(
     sanitizeFinite(
-      em.kilnDraftEnemySpeedMult ?? KILN_DRAFT_CFG.enemySpeedMultiplier,
+      em!.kilnDraftEnemySpeedMult,
       KILN_DRAFT_CFG.enemySpeedMultiplier,
       0.5,
       3,
@@ -10702,15 +11197,13 @@ export function getKilnDraftNonBossSpeedMultExpansion(state: SimState): number {
 export function getKilnDraftCritMultBonusExpansion(state: SimState): number {
   const em = state.expansionMods;
   if (
-    em === undefined ||
-    em.hasKilnDraftBellows !== true ||
-    state.phase !== 'combat' ||
-    (em.kilnDraftActiveTicks ?? 0) <= 0
+    !isKilnDraftWindActive(em) ||
+    state.phase !== 'combat'
   ) {
     return 0;
   }
   return sanitizeFinite(
-    em.kilnDraftCritMultBonus ?? KILN_DRAFT_CFG.critMultiplierBonus,
+    em!.kilnDraftCritMultBonus,
     KILN_DRAFT_CFG.critMultiplierBonus,
     0,
     5,
@@ -10724,23 +11217,35 @@ function applyKilnDraftBurnOnHit(
 ): void {
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const burnDps = round2(
-    sanitizeFinite(em.kilnDraftBurnDps ?? KILN_DRAFT_CFG.burnDps, KILN_DRAFT_CFG.burnDps, 0, 10_000) *
+    sanitizeFinite(em.kilnDraftBurnDps, KILN_DRAFT_CFG.burnDps, 0, 10_000) *
       tuningMult,
   );
+  const defaultBurnTicks = Math.max(1, Math.round(KILN_DRAFT_CFG.burnDurationSec * TICK_RATE));
   const burnTicks = Math.max(
     1,
-    Math.trunc(em.kilnDraftBurnDurationTicks ?? Math.round(KILN_DRAFT_CFG.burnDurationSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.kilnDraftBurnDurationTicks,
+        defaultBurnTicks,
+        1,
+        60 * TICK_RATE,
+      ),
+    ),
   );
   const burnShred = clamp(
-    sanitizeFinite(em.kilnDraftBurnArmorShred ?? KILN_DRAFT_CFG.burnArmorShred, KILN_DRAFT_CFG.burnArmorShred, 0, 1),
+    sanitizeFinite(em.kilnDraftBurnArmorShred, KILN_DRAFT_CFG.burnArmorShred, 0, 1),
     0,
     1,
   );
   if (!(burnDps > 0)) {
     return;
   }
-  const curTicks = Math.max(0, Math.trunc(target.scorchBurnTicksLeft ?? 0));
-  const curDps = sanitizeFinite(target.scorchBurnDps ?? 0, 0, 0, 1_000_000);
+  const rawCurTicks = target.scorchBurnTicksLeft;
+  const curTicks =
+    typeof rawCurTicks === 'number' && Number.isFinite(rawCurTicks) && rawCurTicks > 0
+      ? Math.trunc(rawCurTicks)
+      : 0;
+  const curDps = sanitizeFinite(target.scorchBurnDps, 0, 0, 1_000_000);
   if (curTicks <= 0 || burnDps > curDps + 1e-9) {
     target.scorchBurnDps = burnDps;
     target.scorchBurnArmorShred = burnShred;
@@ -10748,7 +11253,7 @@ function applyKilnDraftBurnOnHit(
     target.scorchBurnFromZone = false;
   } else if (Math.abs(burnDps - curDps) <= 1e-9) {
     target.scorchBurnArmorShred = Math.max(
-      clamp(sanitizeFinite(target.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1),
+      clamp(sanitizeFinite(target.scorchBurnArmorShred, 0, 0, 1), 0, 1),
       burnShred,
     );
     target.scorchBurnTicksLeft = Math.max(curTicks, burnTicks);
@@ -10797,18 +11302,18 @@ export function resolveRailCorridorSpawnXExpansion(
     return rawX;
   }
   const leftCenter = clamp(
-    sanitizeFinite(em.railCorridorLeftX ?? RAIL_CORRIDOR_CFG.leftRailX, RAIL_CORRIDOR_CFG.leftRailX, rawMinX, rawMaxX),
+    sanitizeFinite(em.railCorridorLeftX, RAIL_CORRIDOR_CFG.leftRailX, rawMinX, rawMaxX),
     rawMinX,
     rawMaxX,
   );
   const rightCenter = clamp(
-    sanitizeFinite(em.railCorridorRightX ?? RAIL_CORRIDOR_CFG.rightRailX, RAIL_CORRIDOR_CFG.rightRailX, rawMinX, rawMaxX),
+    sanitizeFinite(em.railCorridorRightX, RAIL_CORRIDOR_CFG.rightRailX, rawMinX, rawMaxX),
     rawMinX,
     rawMaxX,
   );
   const jitter = Math.max(
     0,
-    sanitizeFinite(em.railCorridorHalfJitterPx ?? RAIL_CORRIDOR_CFG.halfJitterPx, RAIL_CORRIDOR_CFG.halfJitterPx, 0, 200),
+    sanitizeFinite(em.railCorridorHalfJitterPx, RAIL_CORRIDOR_CFG.halfJitterPx, 0, 200),
   );
   const leftMin = Math.max(rawMinX, leftCenter - jitter);
   const leftMax = Math.min(rawMaxX, leftCenter + jitter);
@@ -10901,6 +11406,239 @@ export function resolveRailCorridorSpawnXExpansion(
   return clamp(bestX, rawMinX, rawMaxX);
 }
 
+// Zero-GC O(N log N) monotonic-deque exact sweep for #34 rail-corridor mutual DR (sim + render shared)
+let railLeftIdx = new Int32Array(64);
+let railRightIdx = new Int32Array(64);
+let railDeque = new Int32Array(64);
+let railDrSetKeys = new Int32Array(256);
+let railDrSetStamps = new Int32Array(256);
+let railDrSetStamp = 1;
+let railDrScopeState: SimState | null = null;
+let railDrCacheValid = false;
+let railDrCacheTick = -1;
+let railDrCacheLen = -1;
+let railDrCacheCenterX = Number.NaN;
+let railDrCacheYBand = Number.NaN;
+
+export function beginRailCorridorDrScope(state: SimState): void {
+  railDrScopeState = state;
+  railDrCacheValid = false;
+}
+
+export function endRailCorridorDrScope(): void {
+  railDrScopeState = null;
+  railDrCacheValid = false;
+}
+
+export function invalidateRailCorridorDrCache(): void {
+  railDrCacheValid = false;
+}
+
+function ensureRailScratch(n: number): void {
+  if (n > railLeftIdx.length) {
+    let cap = railLeftIdx.length;
+    while (cap < n) cap <<= 1;
+    railLeftIdx = new Int32Array(cap);
+    railRightIdx = new Int32Array(cap);
+    railDeque = new Int32Array(cap);
+  }
+}
+
+function resetRailDrSet(minEntries: number): void {
+  const needed = Math.max(256, minEntries * 2 + 16);
+  if (needed > railDrSetKeys.length) {
+    let cap = railDrSetKeys.length;
+    while (cap < needed) cap <<= 1;
+    railDrSetKeys = new Int32Array(cap);
+    railDrSetStamps = new Int32Array(cap);
+    railDrSetStamp = 1;
+  } else {
+    railDrSetStamp = (railDrSetStamp + 1) | 0;
+    if (railDrSetStamp <= 0) {
+      railDrSetStamps.fill(0);
+      railDrSetStamp = 1;
+    }
+  }
+}
+
+function addRailDrId(id: number): void {
+  const mask = railDrSetKeys.length - 1;
+  let slot = Math.imul(id, 2654435761) & mask;
+  while (railDrSetStamps[slot] === railDrSetStamp) {
+    if (railDrSetKeys[slot] === id) return;
+    slot = (slot + 1) & mask;
+  }
+  railDrSetKeys[slot] = id;
+  railDrSetStamps[slot] = railDrSetStamp;
+}
+
+function hasRailDrId(id: number): boolean {
+  const mask = railDrSetKeys.length - 1;
+  let slot = Math.imul(id, 2654435761) & mask;
+  while (railDrSetStamps[slot] === railDrSetStamp) {
+    if (railDrSetKeys[slot] === id) return true;
+    slot = (slot + 1) & mask;
+  }
+  return false;
+}
+
+function sortRailIndicesByY(idx: Int32Array, count: number, ashers: readonly Asher[]): void {
+  if (count <= 1) return;
+  if (count <= 24) {
+    for (let i = 1; i < count; i += 1) {
+      const key = idx[i]!;
+      const ky = ashers[key]!.y;
+      let j = i - 1;
+      while (j >= 0 && ashers[idx[j]!]!.y > ky) {
+        idx[j + 1] = idx[j]!;
+        j -= 1;
+      }
+      idx[j + 1] = key;
+    }
+    return;
+  }
+  // In-place zero-GC heapsort: guaranteed O(N log N) worst-case
+  for (let start = (count >> 1) - 1; start >= 0; start -= 1) {
+    let root = start;
+    while (true) {
+      let child = (root << 1) + 1;
+      if (child >= count) break;
+      if (child + 1 < count && ashers[idx[child]!]!.y < ashers[idx[child + 1]!]!.y) child += 1;
+      if (ashers[idx[root]!]!.y < ashers[idx[child]!]!.y) {
+        const tmp = idx[root]!; idx[root] = idx[child]!; idx[child] = tmp;
+        root = child;
+      } else break;
+    }
+  }
+  for (let end = count - 1; end > 0; end -= 1) {
+    const tmp = idx[0]!; idx[0] = idx[end]!; idx[end] = tmp;
+    let root = 0;
+    while (true) {
+      let child = (root << 1) + 1;
+      if (child >= end) break;
+      if (child + 1 < end && ashers[idx[child]!]!.y < ashers[idx[child + 1]!]!.y) child += 1;
+      if (ashers[idx[root]!]!.y < ashers[idx[child]!]!.y) {
+        const t2 = idx[root]!; idx[root] = idx[child]!; idx[child] = t2;
+        root = child;
+      } else break;
+    }
+  }
+}
+
+function sweepRailCorridorPairs(
+  ashers: readonly Asher[],
+  tick: number,
+  centerX: number,
+  yBandPx: number,
+  recordAllIds: boolean,
+): boolean {
+  const n = ashers.length;
+  if (n < 2) {
+    if (recordAllIds) resetRailDrSet(0);
+    return false;
+  }
+  ensureRailScratch(n);
+  let nL = 0;
+  let nR = 0;
+  for (let i = 0; i < n; i += 1) {
+    const a = ashers[i]!;
+    if (
+      a.isBoss ||
+      a.tidebringerId !== undefined ||
+      !isAsherEngageable(a, tick) ||
+      !Number.isFinite(a.x) ||
+      !Number.isFinite(a.y)
+    ) {
+      continue;
+    }
+    if (a.x < centerX) {
+      railLeftIdx[nL] = i;
+      nL += 1;
+    } else {
+      railRightIdx[nR] = i;
+      nR += 1;
+    }
+  }
+  if (recordAllIds) resetRailDrSet(nL + nR);
+  if (nL === 0 || nR === 0) return false;
+  sortRailIndicesByY(railLeftIdx, nL, ashers);
+  sortRailIndicesByY(railRightIdx, nR, ashers);
+  const yTol = yBandPx + 1e-9;
+  const xMinSep = 60 - 1e-9;
+
+  // Pass 1 (Left ashers vs monotonic decreasing-X band of Right ashers)
+  let anyMatch = false;
+  let head = 0;
+  let tail = 0;
+  let rPtr = 0;
+  for (let i = 0; i < nL; i += 1) {
+    const la = ashers[railLeftIdx[i]!]!;
+    const ly = la.y;
+    const maxY = ly + yTol;
+    const minY = ly - yTol;
+    while (rPtr < nR && ashers[railRightIdx[rPtr]!]!.y <= maxY) {
+      const rx = ashers[railRightIdx[rPtr]!]!.x;
+      while (tail > head && ashers[railRightIdx[railDeque[tail - 1]!]!]!.x <= rx) {
+        tail -= 1;
+      }
+      railDeque[tail] = rPtr;
+      tail += 1;
+      rPtr += 1;
+    }
+    while (head < tail && ashers[railRightIdx[railDeque[head]!]!]!.y < minY) {
+      head += 1;
+    }
+    if (head < tail && ashers[railRightIdx[railDeque[head]!]!]!.x - la.x >= xMinSep) {
+      if (!recordAllIds) return true;
+      anyMatch = true;
+      addRailDrId(la.id);
+    }
+  }
+  if (!recordAllIds || !anyMatch) return anyMatch;
+
+  // Pass 2 (Right ashers vs monotonic increasing-X band of Left ashers)
+  head = 0;
+  tail = 0;
+  let lPtr = 0;
+  for (let i = 0; i < nR; i += 1) {
+    const ra = ashers[railRightIdx[i]!]!;
+    const ry = ra.y;
+    const maxY = ry + yTol;
+    const minY = ry - yTol;
+    while (lPtr < nL && ashers[railLeftIdx[lPtr]!]!.y <= maxY) {
+      const lx = ashers[railLeftIdx[lPtr]!]!.x;
+      while (tail > head && ashers[railLeftIdx[railDeque[tail - 1]!]!]!.x >= lx) {
+        tail -= 1;
+      }
+      railDeque[tail] = lPtr;
+      tail += 1;
+      lPtr += 1;
+    }
+    while (head < tail && ashers[railLeftIdx[railDeque[head]!]!]!.y < minY) {
+      head += 1;
+    }
+    if (head < tail && ra.x - ashers[railLeftIdx[railDeque[head]!]!]!.x >= xMinSep) {
+      addRailDrId(ra.id);
+    }
+  }
+  return true;
+}
+
+export function hasRailCorridorMutualDrActiveExpansion(state: SimState): boolean {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasRailCorridorProtocol !== true || state.ashers.length < 2) {
+    return false;
+  }
+  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const yBandPx = sanitizeFinite(
+    em.railCorridorYBandPx ?? RAIL_CORRIDOR_CFG.mutualYBandRoadUnits * ROAD_TO_WORLD_SCALE,
+    RAIL_CORRIDOR_CFG.mutualYBandRoadUnits * ROAD_TO_WORLD_SCALE,
+    1,
+    10_000,
+  );
+  return sweepRailCorridorPairs(state.ashers, state.tick, centerX, yBandPx, false);
+}
+
 export function computeRailCorridorMutualDrExpansion(
   state: SimState,
   asher: Asher,
@@ -10916,7 +11654,7 @@ export function computeRailCorridorMutualDrExpansion(
     return 0;
   }
   const dr = clamp(
-    sanitizeFinite(em.railCorridorMutualDr ?? RAIL_CORRIDOR_CFG.mutualDamageReduction, RAIL_CORRIDOR_CFG.mutualDamageReduction, 0, 0.8),
+    sanitizeFinite(em.railCorridorMutualDr, RAIL_CORRIDOR_CFG.mutualDamageReduction, 0, 0.8),
     0,
     0.8,
   );
@@ -10930,6 +11668,23 @@ export function computeRailCorridorMutualDrExpansion(
     10_000,
   );
   const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  if (railDrScopeState === state && isAsherEngageable(asher, state.tick)) {
+    if (
+      !railDrCacheValid ||
+      railDrCacheTick !== state.tick ||
+      railDrCacheLen !== state.ashers.length ||
+      railDrCacheCenterX !== centerX ||
+      railDrCacheYBand !== yBandPx
+    ) {
+      sweepRailCorridorPairs(state.ashers, state.tick, centerX, yBandPx, true);
+      railDrCacheValid = true;
+      railDrCacheTick = state.tick;
+      railDrCacheLen = state.ashers.length;
+      railDrCacheCenterX = centerX;
+      railDrCacheYBand = yBandPx;
+    }
+    return hasRailDrId(asher.id) ? dr : 0;
+  }
   const myLeft = asher.x < centerX;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
@@ -10961,7 +11716,7 @@ export function getShatterBreachShieldEfficiencyMultExpansion(state: SimState): 
   }
   return clamp(
     sanitizeFinite(
-      em.shatterBreachShieldEfficiencyMult ?? SHATTER_BREACH_CFG.shieldDamageEfficiencyMultiplier,
+      em.shatterBreachShieldEfficiencyMult,
       SHATTER_BREACH_CFG.shieldDamageEfficiencyMultiplier,
       0.1,
       2,
@@ -10993,13 +11748,13 @@ export function onAsherShieldBrokenExpansion(
     return;
   }
   const ratio = sanitizeFinite(
-    em.shatterBreachShieldDamageRatio ?? SHATTER_BREACH_CFG.shieldDamageRatio,
+    em.shatterBreachShieldDamageRatio,
     SHATTER_BREACH_CFG.shieldDamageRatio,
     0,
     5,
   );
   const cap = sanitizeFinite(
-    em.shatterBreachMaxDamageCap ?? SHATTER_BREACH_CFG.maxDamageCap,
+    em.shatterBreachMaxDamageCap,
     SHATTER_BREACH_CFG.maxDamageCap,
     1,
     1_000_000,
@@ -11011,14 +11766,14 @@ export function onAsherShieldBrokenExpansion(
   }
   const lengthPx =
     sanitizeFinite(
-      em.shatterBreachConeLengthRoadUnits ?? SHATTER_BREACH_CFG.coneLengthRoadUnits,
+      em.shatterBreachConeLengthRoadUnits,
       SHATTER_BREACH_CFG.coneLengthRoadUnits,
       10,
       10_000,
     ) * ROAD_TO_WORLD_SCALE;
   const halfAngleDeg = clamp(
     sanitizeFinite(
-      em.shatterBreachConeHalfAngleDeg ?? SHATTER_BREACH_CFG.coneHalfAngleDeg,
+      em.shatterBreachConeHalfAngleDeg,
       SHATTER_BREACH_CFG.coneHalfAngleDeg,
       5,
       90,
@@ -11030,7 +11785,7 @@ export function onAsherShieldBrokenExpansion(
   const cosHalf = Math.cos(halfAngleRad);
   const shred = clamp(
     sanitizeFinite(
-      em.shatterBreachArmorShred ?? SHATTER_BREACH_CFG.armorShred,
+      em.shatterBreachArmorShred,
       SHATTER_BREACH_CFG.armorShred,
       0,
       1,
@@ -11040,7 +11795,7 @@ export function onAsherShieldBrokenExpansion(
   );
   const kbPx =
     sanitizeFinite(
-      em.shatterBreachKnockbackRoadUnits ?? SHATTER_BREACH_CFG.knockbackRoadUnits,
+      em.shatterBreachKnockbackRoadUnits,
       SHATTER_BREACH_CFG.knockbackRoadUnits,
       0,
       10_000,
@@ -11155,7 +11910,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   }
   const sameSpotMult = clamp(
     sanitizeFinite(
-      em.filamentSameSpotDamageMult ?? TWIN_BEAM_CFG.sameSpotDamageMultiplier,
+      em.filamentSameSpotDamageMult,
       TWIN_BEAM_CFG.sameSpotDamageMultiplier,
       0.1,
       2,
@@ -11165,6 +11920,11 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   );
   const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
+  // Out-of-order older volley (e.g. tidereel V1 return arriving after V2 outbound, or delayed far hit):
+  // NEVER penalize an older volley against a newer volley's anchor!
+  if (passKey > 0 && lastVolleyId > 0 && passKey < lastVolleyId) {
+    return 1;
+  }
   const usePrevAnchor = passKey !== 0 && passKey === lastVolleyId;
   const refTick = Math.trunc(
     usePrevAnchor ? (em.filamentPrevHitTick ?? -999) : (em.filamentLastHitTick ?? -999),
@@ -11172,16 +11932,24 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   if (refTick < 0) {
     return 1;
   }
+  const defaultWinTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE));
   const windowTicks = Math.max(
     1,
-    Math.trunc(em.filamentWindowTicks ?? Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.filamentWindowTicks,
+        defaultWinTicks,
+        1,
+        60 * TICK_RATE,
+      ),
+    ),
   );
   if (state.tick - refTick > windowTicks) {
     return 1;
   }
   const minDistPx =
     sanitizeFinite(
-      em.filamentMinDistRoadUnits ?? TWIN_BEAM_CFG.minDistanceRoadUnits,
+      em.filamentMinDistRoadUnits,
       TWIN_BEAM_CFG.minDistanceRoadUnits,
       1,
       5_000,
@@ -11205,26 +11973,36 @@ function handleTwinBeamFilamentHit(
   const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
-  if (passKey !== 0 && passKey === lastVolleyId) {
+  // Monotonic volley deduplication: ignore same volley AND out-of-order older volleys so tidereel
+  // return ping-pong or delayed hits never spawn duplicate filaments or rewind filamentLastVolleyId!
+  if (passKey !== 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
     return;
   }
   if (passKey === 0 && lastTick === state.tick) {
     return;
   }
+  const defaultWinTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE));
   const windowTicks = Math.max(
     1,
-    Math.trunc(em.filamentWindowTicks ?? Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.filamentWindowTicks,
+        defaultWinTicks,
+        1,
+        60 * TICK_RATE,
+      ),
+    ),
   );
   const minDistPx =
     sanitizeFinite(
-      em.filamentMinDistRoadUnits ?? TWIN_BEAM_CFG.minDistanceRoadUnits,
+      em.filamentMinDistRoadUnits,
       TWIN_BEAM_CFG.minDistanceRoadUnits,
       1,
       5_000,
     ) * ROAD_TO_WORLD_SCALE;
   const maxDistPx =
     sanitizeFinite(
-      em.filamentMaxDistRoadUnits ?? TWIN_BEAM_CFG.maxDistanceRoadUnits,
+      em.filamentMaxDistRoadUnits,
       TWIN_BEAM_CFG.maxDistanceRoadUnits,
       1,
       10_000,
@@ -11241,7 +12019,12 @@ function handleTwinBeamFilamentHit(
       penalized = true;
     } else if (distSq <= maxDistPx * maxDistPx + 1e-9) {
       const filaments = getOrInitFilaments(state);
-      const maxActive = Math.max(1, Math.min(12, Math.trunc(em.filamentMaxActive ?? TWIN_BEAM_CFG.maxActive)));
+      const maxActive = Math.max(
+        1,
+        Math.trunc(
+          sanitizeFinite(em.filamentMaxActive, TWIN_BEAM_CFG.maxActive, 1, 12),
+        ),
+      );
       while (filaments.length >= maxActive) {
         let oldestIdx = 0;
         let oldestId = filaments[0]!.id;
@@ -11253,9 +12036,17 @@ function handleTwinBeamFilamentHit(
         }
         filaments.splice(oldestIdx, 1);
       }
+      const defaultDurTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.durationSec * TICK_RATE));
       const durationTicks = Math.max(
         1,
-        Math.trunc(em.filamentDurationTicks ?? Math.round(TWIN_BEAM_CFG.durationSec * TICK_RATE)),
+        Math.trunc(
+          sanitizeFinite(
+            em.filamentDurationTicks,
+            defaultDurTicks,
+            1,
+            120 * TICK_RATE,
+          ),
+        ),
       );
       const id = state.nextEntityId;
       state.nextEntityId += 1;
@@ -11331,22 +12122,30 @@ function stepFilamentsExpansion(
   if (!Array.isArray(filaments) || filaments.length === 0) {
     return;
   }
+  const defaultPulseTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE));
   const pulseInterval = Math.max(
     1,
-    Math.trunc(em.filamentPulseIntervalTicks ?? Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE)),
+    Math.trunc(
+      sanitizeFinite(
+        em.filamentPulseIntervalTicks,
+        defaultPulseTicks,
+        1,
+        10 * TICK_RATE,
+      ),
+    ),
   );
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const pulseDmg = round2(
-    sanitizeFinite(em.filamentPulseDamage ?? TWIN_BEAM_CFG.pulseDamage, TWIN_BEAM_CFG.pulseDamage, 0, 1_000_000) *
+    sanitizeFinite(em.filamentPulseDamage, TWIN_BEAM_CFG.pulseDamage, 0, 1_000_000) *
       tuningMult,
   );
   const shred = clamp(
-    sanitizeFinite(em.filamentArmorShred ?? TWIN_BEAM_CFG.armorShred, TWIN_BEAM_CFG.armorShred, 0, 1),
+    sanitizeFinite(em.filamentArmorShred, TWIN_BEAM_CFG.armorShred, 0, 1),
     0,
     1,
   );
   const slowMult = clamp(
-    sanitizeFinite(em.filamentSlowSpeedMult ?? TWIN_BEAM_CFG.slowSpeedMultiplier, TWIN_BEAM_CFG.slowSpeedMultiplier, 0.1, 1),
+    sanitizeFinite(em.filamentSlowSpeedMult, TWIN_BEAM_CFG.slowSpeedMultiplier, 0.1, 1),
     0.1,
     1,
   );
@@ -11361,12 +12160,12 @@ function stepFilamentsExpansion(
       write += 1;
       continue;
     }
-    const nextRem = Math.max(0, Math.trunc(f.remainingTicks) - 1);
+    const nextRem = decrementExpansionEffectTimer(f.remainingTicks, 120 * TICK_RATE);
     f.remainingTicks = nextRem;
     if (nextRem <= 0) {
       continue;
     }
-    const nextCd = Math.max(0, Math.trunc(f.pulseCooldownTicks) - 1);
+    const nextCd = decrementExpansionCooldownCounter(f.pulseCooldownTicks, 60 * TICK_RATE);
     if (nextCd <= 0) {
       f.pulseCooldownTicks = pulseInterval;
       filamentTargetsScratch.length = 0;
@@ -11391,7 +12190,11 @@ function stepFilamentsExpansion(
           if (!isAsherEngageable(target, state.tick)) {
             continue;
           }
-          const prevFilamentTicks = target.filamentSlowTicksLeft ?? 0;
+          const rawPrevFil = target.filamentSlowTicksLeft;
+          const prevFilamentTicks =
+            typeof rawPrevFil === 'number' && Number.isFinite(rawPrevFil) && rawPrevFil > 0
+              ? Math.trunc(rawPrevFil)
+              : 0;
           target.filamentSlowTicksLeft = Math.max(prevFilamentTicks, slowDurTicks);
           target.filamentSlowSpeedMult =
             prevFilamentTicks > 0 && Number.isFinite(target.filamentSlowSpeedMult)
@@ -11459,14 +12262,14 @@ export function convertHullHealToBarrierExpansion(
     return 0;
   }
   const convMult = sanitizeFinite(
-    em.slagPlateConversionMult ?? SLAG_PLATE_CFG.conversionMultiplier,
+    em.slagPlateConversionMult,
     SLAG_PLATE_CFG.conversionMultiplier,
     0.1,
     10,
   );
   const capRatio = clamp(
     sanitizeFinite(
-      em.slagPlateBarrierCapRatio ?? SLAG_PLATE_CFG.barrierCapMaxHpRatio,
+      em.slagPlateBarrierCapRatio,
       SLAG_PLATE_CFG.barrierCapMaxHpRatio,
       0.1,
       2,
@@ -11475,12 +12278,12 @@ export function convertHullHealToBarrierExpansion(
     2,
   );
   const maxPerTide = sanitizeFinite(
-    em.slagPlateMaxBarrierPerTide ?? SLAG_PLATE_CFG.maxBarrierPerTide,
+    em.slagPlateMaxBarrierPerTide,
     SLAG_PLATE_CFG.maxBarrierPerTide,
     0,
     1_000_000,
   );
-  const usedInTide = sanitizeFinite(em.slagPlateBarrierConvertedInTide ?? 0, 0, 0, 1_000_000);
+  const usedInTide = sanitizeFinite(em.slagPlateBarrierConvertedInTide, 0, 0, 1_000_000);
   const remBudget = Math.max(0, round2(maxPerTide - usedInTide));
   if (!(remBudget > 0)) {
     return 0;
@@ -11512,7 +12315,7 @@ export function getSlagPlateTuningHealMultExpansion(state: SimState): number {
   }
   return clamp(
     sanitizeFinite(
-      em.slagPlateTuningHealMult ?? SLAG_PLATE_CFG.tuningHealMultiplier,
+      em.slagPlateTuningHealMult,
       SLAG_PLATE_CFG.tuningHealMultiplier,
       0,
       2,

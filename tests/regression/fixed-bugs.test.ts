@@ -2952,12 +2952,14 @@ describe('Regression Guardian 10: Tide 20 Ashencrown P2 bare-core 3.5% HP backfi
     seed: number,
     initialHp: number,
     initialShield: number,
+    damageOverride?: number,
   ): { readonly sim: SimState; readonly boss: Asher } {
     const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']);
     const sim = createSimState(seed, {
       ...ridgeOpts,
       turretSpec: {
         ...ridgeOpts.turretSpec,
+        ...(damageOverride !== undefined ? { damage: damageOverride } : {}),
         critChance: 0,
         spreadRad: 0,
         heatSpreadRad: 0,
@@ -3022,33 +3024,56 @@ describe('Regression Guardian 10: Tide 20 Ashencrown P2 bare-core 3.5% HP backfi
     return { interruptEv: interruptEv!, phaseChangeEvs };
   }
 
-  it('triggers shield-break interrupt on thin-shield Ashencrown P2 ranged_barrage WITHOUT double-dipping 3.5% bare-core HP backfire', () => {
+  it('triggers shield-break interrupt on thin-shield Ashencrown P2 ranged_barrage with R41-F1 zero-spillover on <=0.5*threshold pokes and #463 R69 #1 continuous proportional spillover WITHOUT full 3.5% double-dip', () => {
     const initialHp = 2600;
-    const thinShield = 35; // >= minMeaningfulShield (27), broken by a single 100-damage ridgebreaker shot
-    const { sim, boss } = setupAshencrownP2BarrageSim(20261240, initialHp, thinShield);
+    const thinShield = 35; // >= minMeaningfulShield (27), broken by a single shot
     const fullBareCoreBackfire = Math.round(
-      boss.maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
+      ashencrownDef.baseHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
     );
 
-    const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss, 40);
+    // (a) R41-F1 low-damage poke (50 <= 0.5 * 135 = 67.5) breaking meaningful shield -> 0 HP backfire & no counterplayBreak
+    {
+      const { sim, boss } = setupAshencrownP2BarrageSim(20261239, initialHp, thinShield, 50);
+      const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss, 40);
 
-    expect(boss.shield).toBe(0);
-    expect(boss.telegraphKind).toBeNull();
-    expect(phaseChangeEvs).toHaveLength(0);
-    expect(
-      interruptEv.counterplayBreak,
-      '#81A: shield-break interrupt (prevShield > 0) MUST NOT emit bare-core counterplayBreak',
-    ).toBeUndefined();
-    expect(interruptEv.backfireShieldDamage).toBeUndefined();
+      expect(boss.shield).toBe(0);
+      expect(boss.telegraphKind).toBeNull();
+      expect(phaseChangeEvs).toHaveLength(0);
+      expect(
+        interruptEv.counterplayBreak,
+        'R41-F1: low-damage shield-break poke (<=0.5*threshold) MUST NOT emit bare-core counterplayBreak',
+      ).toBeUndefined();
+      expect(interruptEv.backfireHpDamage).toBeUndefined();
+      expect(interruptEv.backfireShieldDamage).toBeUndefined();
 
-    // Single ridgebreaker shot deals 100 total -> 35 to shield + < 70 HP overflow (NEVER +158 bare-core backfire!)
-    const hpLost = initialHp - boss.hp;
-    expect(hpLost).toBeGreaterThan(0);
-    expect(
-      hpLost,
-      '#81A: breaking last shield HP must not double-dip 3.5% bare-core HP backfire',
-    ).toBeLessThan(100);
-    expect(hpLost).toBeLessThan(fullBareCoreBackfire);
+      const hpLost = initialHp - boss.hp;
+      expect(hpLost).toBeGreaterThan(0);
+      expect(hpLost).toBeLessThan(20);
+    }
+
+    // (b) High-damage single shot (100 > 0.5 * 135 = 67.5) breaking thin shield -> #463 R69 #1 smooth proportional spillover strictly below full 3.5% bare-core backfire
+    {
+      const { sim, boss } = setupAshencrownP2BarrageSim(20261240, initialHp, thinShield);
+      const { interruptEv, phaseChangeEvs } = fireUntilChargeInterrupt(sim, boss, 40);
+
+      expect(boss.shield).toBe(0);
+      expect(boss.telegraphKind).toBeNull();
+      expect(phaseChangeEvs).toHaveLength(0);
+      expect(
+        interruptEv.counterplayBreak,
+        '#463 R69 #1: >0.5*threshold thin-shield break emits proportional spillover counterplayBreak',
+      ).toBe(true);
+      expect(interruptEv.backfireHpDamage).toBeGreaterThan(0);
+      expect(interruptEv.backfireHpDamage!).toBeLessThan(fullBareCoreBackfire);
+      expect(interruptEv.backfireShieldDamage).toBeUndefined();
+
+      const hpLost = initialHp - boss.hp;
+      expect(hpLost).toBeGreaterThan(interruptEv.backfireHpDamage!);
+      expect(
+        hpLost,
+        '#81A / #463 R69 #1: thin-shield break spillover + direct overflow must stay strictly below full 3.5% bare-core HP backfire',
+      ).toBeLessThan(fullBareCoreBackfire);
+    }
   });
 
   it('applies rounded 3.5% bare-core HP backfire on true unshielded P2 interrupt, clamps strictly above Phase-3 threshold, and suppresses phantom counterplayBreak on <0.5 dust', () => {

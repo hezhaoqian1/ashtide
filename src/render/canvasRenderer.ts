@@ -17,6 +17,7 @@ import {
   SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ,
   SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
   SURGE_ELITE_RUSH_FLASH_HEX,
+  SURGE_ELITE_RUSH_MIN_Y,
   SURGE_ELITE_RUSH_PULSE_HZ,
   SURGE_ELITE_RUSH_STEADY_HEX,
   computeKilnRamPreEnrageRatio,
@@ -3523,7 +3524,6 @@ function drawEnemyEliteAffixSigil(
     let rushBkTrailY = 0;
     let rushBkTipY = 0;
     let rushBkNotchY = 0;
-    let rushBackAlpha = 0.92;
     let rushFgAlpha = 0.94;
     if (showSurgeRush) {
       const rushPulse01 =
@@ -3557,7 +3557,6 @@ function drawEnemyEliteAffixSigil(
         (rushFgNotchDrop * rushBkArmW + SURGE_ELITE_RUSH_BACKING_PAD_PX * rushLenInner) /
           rushFgHalfW;
 
-      rushBackAlpha = clamp(0.92 + 0.04 * safeFlash, 0.92, 0.96);
       rushFgAlpha = clamp(0.94 + (0.03 + 0.03 * rushPulse01) * safeFlash, 0.94, 1);
     }
 
@@ -3571,14 +3570,21 @@ function drawEnemyEliteAffixSigil(
     }
 
     if (showSurgeRush) {
-      ctx.fillStyle = PALETTE.damageNumber.stroke;
-      ctx.globalAlpha = rushBackAlpha;
       for (let side = -1; side <= 1; side += 2) {
         const mx = side * rushMidX;
         const bInX = side * (rushMidX - rushBkArmW);
         const bOutX = side * (rushMidX + rushBkArmW);
-        fillCanvasTriangle(ctx, mx, rushBkTipY, bInX, rushBkTrailY, mx, rushBkNotchY);
-        fillCanvasTriangle(ctx, mx, rushBkTipY, mx, rushBkNotchY, bOutX, rushBkTrailY);
+        fillCanvasQuad(
+          ctx,
+          mx,
+          rushBkTipY,
+          bInX,
+          rushBkTrailY,
+          mx,
+          rushBkNotchY,
+          bOutX,
+          rushBkTrailY,
+        );
       }
     }
 
@@ -3598,8 +3604,17 @@ function drawEnemyEliteAffixSigil(
         const mx = side * rushMidX;
         const fInX = side * (rushMidX - rushFgHalfW);
         const fOutX = side * (rushMidX + rushFgHalfW);
-        fillCanvasTriangle(ctx, mx, rushFgTipY, fInX, rushFgTrailY, mx, rushFgNotchY);
-        fillCanvasTriangle(ctx, mx, rushFgTipY, mx, rushFgNotchY, fOutX, rushFgTrailY);
+        fillCanvasQuad(
+          ctx,
+          mx,
+          rushFgTipY,
+          fInX,
+          rushFgTrailY,
+          mx,
+          rushFgNotchY,
+          fOutX,
+          rushFgTrailY,
+        );
       }
     }
   } else if (affixId === 'bastion') {
@@ -3929,6 +3944,8 @@ function drawEnemy(
   defenseLineY?: number,
   hitFlashA11y: AccessibilitySettings = pipeline.accessibility,
   isHorizontalRoad = false,
+  roadLeft = 0,
+  roadRight = 0,
 ): void {
   const ex = finiteOr(enemy.x, 0);
   const ey = finiteOr(enemy.y, 0);
@@ -4097,7 +4114,15 @@ function drawEnemy(
     ) {
       SURGE_ELITE_RUSH_SCRATCH.eliteAffix = enemy.eliteAffix;
       SURGE_ELITE_RUSH_SCRATCH.hp = enemy.hp;
-      SURGE_ELITE_RUSH_SCRATCH.y = enemy.y;
+      SURGE_ELITE_RUSH_SCRATCH.y = isHorizontalRoad
+        ? Number.isFinite(enemy.y) &&
+          Number.isFinite(roadLeft) &&
+          Number.isFinite(roadRight) &&
+          enemy.x >= roadLeft &&
+          enemy.x <= roadRight
+          ? SURGE_ELITE_RUSH_MIN_Y
+          : 0
+        : enemy.y;
       SURGE_ELITE_RUSH_SCRATCH.vy = isHorizontalRoad
         ? Number.isFinite(enemy.vx)
           ? Math.abs(enemy.vx)
@@ -6718,6 +6743,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
         defenseLineY,
         CANVAS_HIT_FLASH_A11Y_SCRATCH,
         isHorizontalRoad,
+        road.left,
+        road.right,
       );
     }
 
@@ -6725,7 +6752,11 @@ export class CanvasRenderer implements CanvasStrobeGate {
     drawProjectiles(ctx, snapshot.projectiles, transientFlashIntensity);
     drawFrontParticles(ctx, activeParticles, transientFlashIntensity, this);
 
-    // Damage numbers always render above enemies, flashes, projectiles, and particles
+    if (showAimReticle) {
+      drawAimReticle(ctx, snapshot.turret, maxSightLength);
+    }
+
+    // Damage numbers always render above enemies, flashes, projectiles, particles, and aim reticle
     drawDamageNumbers(
       ctx,
       activeDamageNumbers,
@@ -6734,10 +6765,6 @@ export class CanvasRenderer implements CanvasStrobeGate {
       transientFlashIntensity,
       this,
     );
-
-    if (showAimReticle) {
-      drawAimReticle(ctx, snapshot.turret, maxSightLength);
-    }
     ctx.restore();
 
     if (showMinimalHud) {

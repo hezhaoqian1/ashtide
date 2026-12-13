@@ -409,6 +409,8 @@ export interface Projectile {
   terminalRefundsUsed?: number;
   /** Actual shot heat share paid per projectile when #32 choke_bore_sabot is active (conditionally hashed when > 0). */
   shotHeatPerProjectile?: number;
+  /** Effective crit multiplier baked into `damage` at fire time when #27 kiln_draft_bellows is active (conditionally hashed when > 0). */
+  critMultApplied?: number;
   /**
    * Offspring entity IDs spawned by lone non-native fission kills from this projectile
    * that are exempt from being hit by this same straight-line/hover pass (never copied into
@@ -814,6 +816,10 @@ export interface ExpansionCardModifiers {
   bulwarkDirectDamageMult: number;
   bulwarkAbsorbedAccum: number;
   bulwarkRebuiltInTide: number;
+  bulwarkActiveVentDelayTicks?: number;
+  bulwarkActiveVentBarrierCost?: number;
+  bulwarkActiveVentMinBarrier?: number;
+  bulwarkActiveVentTicks?: number;
   hasFurnaceOverpressure: boolean; furnaceStacks: number; furnaceHeatAccum: number; furnaceIdleTicks: number;
   furnaceOverpressureArmed: boolean; furnaceLastBlastShotSeq: number;
   furnaceHeatPerStack?: number; furnaceMaxStacks?: number; furnaceIdleResetTicks?: number;
@@ -853,11 +859,11 @@ export interface ExpansionCardModifiers {
   // Batch 3A optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
   hasCryoInversion?: boolean; cryoHotPenaltyStartRatio?: number; cryoHotPenaltyPer10Pct?: number;
   cryoOverheatLockReductionRatio?: number; cryoRedlineFireRateMult?: number; cryoRedlineArmorShredBonus?: number;
-  hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalDamageMult?: number;
+  hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalMaxStartingPierceLeft?: number; terminalDamageMult?: number;
   terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
   hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
   cinderletCooldownTicks?: number; cinderletScatterRadiusRoadUnits?: number; cinderletBlastRadiusRoadUnits?: number;
-  cinderletFuseTicks?: number; cinderletFlatDamage?: number; cinderletBaseDamageScale?: number;
+  cinderletArmingTicks?: number; cinderletFuseTicks?: number; cinderletFlatDamage?: number; cinderletBaseDamageScale?: number;
   cinderletDamageCap?: number; cinderletArmorShred?: number; cinderletMaxCritMultCap?: number;
   cinderletMaxGlobal?: number;
   hasTrenchBaffle?: boolean; trenchMeleeDamageMult?: number; trenchRangedDamageMult?: number;
@@ -950,6 +956,7 @@ export interface ExpansionCardModifiers {
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
+  emptyCardPool: boolean;
 }
 
 export interface UpgradeChoiceView {
@@ -1127,6 +1134,8 @@ export interface BossAbilityEvent {
   readonly value: number;
   /** Actual shield shattered by ranged_barrage interrupt backfire (omitted when 0). */
   readonly backfireShieldDamage?: number;
+  /** Actual Boss HP drained by bare-core interrupt / furnace backfire (omitted when 0). */
+  readonly backfireHpDamage?: number;
   /** True when a `shield_tether` full break (value=0) was caused by a genuine player counterplay kill of the final anchor. */
   readonly counterplayBreak?: boolean;
 }

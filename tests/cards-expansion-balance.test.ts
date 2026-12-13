@@ -29,6 +29,7 @@ import {
 import {
   BATCH1_SYNERGY_PRESETS,
   BATCH3_SYNERGY_PRESETS,
+  BATCH4_EXPANSION_CARDS,
   EXPANSION_BOT_FALLBACK_DEFAULTS,
   EXPANSION_SYNERGY_PRESETS,
   chooseDraftCardIndex,
@@ -3123,13 +3124,13 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const r2 = countCrits(secCrit, 120, 460, false);
     expect(r2.crits).toBeGreaterThan(0);
     expect(r2.triggers).toBe(0);
-    // 3) True terminal hits (piercedCount=4 kill refund +2 -> piercedCount=6 2nd terminal) -> EXACTLY 2
+    // 3) True terminal hits (#436 Q10P maxStartingPierceLeft=2: piercedCount=2 kill refund +2 -> piercedCount=4 2nd terminal) -> EXACTLY 2
     const termCol = mkCritTurret('ridgebreaker', ['ballistics-terminal-execution']);
     termCol.ashers = [580, 530, 480, 430, 380, 330, 280].map((y, idx) =>
-      makeAsher({ id: 8510 + idx, x: TURRET_X, y, hp: idx === 4 ? 40 : 9999, maxHp: 9999, vy: 0 }),
+      makeAsher({ id: 8510 + idx, x: TURRET_X, y, hp: idx === 2 ? 40 : 9999, maxHp: 9999, vy: 0 }),
     );
     expect(countCrits(termCol, 45, 280, false).triggers).toBe(2);
-    // 4) #22 Redline Governor (+1 pierce in redline) shifts ashlance terminal depth 4 -> 5
+    // 4) #22 Redline Governor (+1 pierce in redline) shifts ashlance Q10P terminal depth 2 -> 3
     const govTerm = mkCritTurret('ashlance', ['chassis-redline-governor', 'ballistics-terminal-execution']);
     govTerm.turret.heat = 76;
     govTerm.ashers = [600, 550, 500, 450, 400, 350].map((y, idx) =>
@@ -4972,5 +4973,495 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       qProtIn.holdFire,
       'when Tier 1 shot would breach hardLimitHeat under #16 protection, release fire cleanly at Tier >= 1',
     ).toBe(false);
+  });
+
+  it('[R37 Audit P1-3] fails closed on Infinity timers/barriers in expansion bot (#54 buyout, #49 empower, #21 surge)', () => {
+    // 1) #54 ventBarrierHp = +Infinity during criticalBreach must fail closed (matching core sim consumed=0/cancelled=false), NOT force Tier 3 at 97% heat
+    const inf54 = makeBotTestState('ridgebreaker', []);
+    inf54.tide = 5;
+    expect(
+      applyUpgradeCard(inf54, 'survival-thermal-shield-capacitor', [
+        ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+        ...BATCH4_EXPANSION_CARDS,
+      ]),
+    ).toBe(true);
+    inf54.cardMods.ventBarrierHp = Number.POSITIVE_INFINITY;
+    inf54.turret.heat = inf54.turret.spec.maxHeat * 0.97;
+    inf54.ashers = [makeAsher({ id: 99981, x: TURRET_X, y: 760, vy: 50, hp: 300, maxHp: 300 })];
+    const inf54In = chooseExpansionBotInput(inf54, 'ridgebreaker', createExpansionBotState());
+    expect(
+      inf54In.throttleTier,
+      '#54 +Infinity ventBarrierHp must fail closed (no buyout push into Tier 3 overheat)',
+    ).toBeLessThan(3);
+
+    // 2) #49 aegisEmpoweredRemainingTicks = +Infinity with 0 barrier must fail closed (drop to Tier 0 to forge shield, not push Tier 3)
+    const inf49 = makeBotTestState('ashlance', ['survival-aegis-discharge']);
+    inf49.turret.heat = 40;
+    inf49.cardMods.ventBarrierHp = 0;
+    inf49.expansionMods!.aegisEmpoweredRemainingTicks = Number.POSITIVE_INFINITY;
+    inf49.expansionMods!.aegisEmpoweredShotsLeft = 2;
+    inf49.ashers = [makeAsher({ id: 99982, x: TURRET_X, y: 360, vy: 0, hp: 400, maxHp: 400 })];
+    const inf49In = chooseExpansionBotInput(inf49, 'ashlance', createExpansionBotState());
+    expect(
+      inf49In.throttleTier,
+      '#49 +Infinity aegisEmpoweredRemainingTicks must fail closed and drop to Tier 0 for shield forging',
+    ).toBe(0);
+
+    // 3) #21 gearshiftSurgeExpireTicks = +Infinity with stale heat must NOT falsely apply 0.65x surge discount in bot heat prediction
+    const inf21 = makeBotTestState('ashlance', ['chassis-gearshift-surge', 'chassis-redline-governor']);
+    inf21.turret.heat = 79;
+    inf21.turret.throttleTier = 1;
+    inf21.expansionMods!.gearshiftSurgeActive = true;
+    inf21.expansionMods!.gearshiftSurgeExpireTicks = Number.POSITIVE_INFINITY;
+    inf21.expansionMods!.gearshiftSurgeWindowTicks = Number.POSITIVE_INFINITY;
+    inf21.expansionMods!.gearshiftCooldownTicks = 60;
+    inf21.expansionMods!.sameTierFiringTicks = 140; // stale 1.30x! At heat=79: 79 + 11.2*1.30 = 93.56 >= 88.5 (must drop from T1 -> T0 or stop!)
+    inf21.ashers = [makeAsher({ id: 99983, x: TURRET_X, y: 360, vy: 0, hp: 400, maxHp: 400 })];
+    const inf21In = chooseExpansionBotInput(inf21, 'ashlance', createExpansionBotState());
+    expect(
+      inf21In.throttleTier === 0 || inf21In.holdFire === false,
+      '#21 +Infinity surge timers must fail closed so bot accounts for 1.30x stale heat instead of fake 0.65x surge',
+    ).toBe(true);
+  });
+
+  it('[Post-#350 Bot Fidelity] fixes #25 deep vent window & 45% early resume, #31 ashrain far-armored swap & redline T1/Furnace guard, #57 mawbore lateral stake flick, and #57+#37 ashlance column diversion', () => {
+    // 1) #25 Slag Bleed: deliberate vent at heat=95 commits a full post-recovery vent window (>= 60 ticks to amortize
+    // fireCooldown + 9t activation delay), then exits early once heatRatio cools to <= 0.45 with reentry cooldown active
+    const sbDeep = makeBotTestState('ashlance', ['chassis-slag-bleed-cooler']);
+    sbDeep.turret.heat = 95;
+    sbDeep.turret.throttleTier = 1;
+    sbDeep.turret.fireCooldown = 0;
+    sbDeep.ashers = [makeAsher({ id: 99951, x: TURRET_X, y: 400, vy: 0, hp: 500, maxHp: 500 })];
+    const sbBot = createExpansionBotState();
+    const sbIn = chooseExpansionBotInput(sbDeep, 'ashlance', sbBot);
+    expect(sbIn.holdFire, '#25 deliberate vent at heat=95 must pause fire').toBe(false);
+    expect(
+      sbBot.slagBleedHoldTicksLeft,
+      '#25 deliberate vent must commit a deep post-delay vent hold (>= 60 ticks) to amortize cooldown+delay',
+    ).toBeGreaterThanOrEqual(60);
+    // Once heatRatio drops to <= 0.45, bot must immediately resume fire and clear remaining hold with reentry cooldown
+    sbDeep.turret.heat = 45;
+    const sbResumeIn = chooseExpansionBotInput(sbDeep, 'ashlance', sbBot);
+    expect(sbResumeIn.holdFire, '#25 vent hold must exit early once heatRatio <= 0.45').toBe(true);
+    expect(sbBot.slagBleedHoldTicksLeft).toBe(0);
+    expect(sbBot.slagVentCooldownTicks).toBeGreaterThan(0);
+
+    // #25 non-finite fireCooldown (NaN / +Infinity) must fail closed to 0 recovery ticks instead of poisoning slagBleedHoldTicksLeft
+    for (const badCd of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const sbEarlyBad = makeBotTestState('ashlance', ['chassis-slag-bleed-cooler']);
+      sbEarlyBad.turret.heat = 95;
+      sbEarlyBad.turret.fireCooldown = badCd;
+      sbEarlyBad.ashers = [makeAsher({ id: 999511, x: TURRET_X, y: 400, vy: 0, hp: 500, maxHp: 500 })];
+      const sbEarlyBot = createExpansionBotState();
+      const sbEarlyIn = chooseExpansionBotInput(sbEarlyBad, 'ashlance', sbEarlyBot);
+      expect(sbEarlyIn.holdFire).toBe(false);
+      expect(Number.isFinite(sbEarlyBot.slagBleedHoldTicksLeft)).toBe(true);
+      expect(sbEarlyBot.slagBleedHoldTicksLeft).toBeGreaterThanOrEqual(60);
+      expect(sbEarlyBot.slagBleedHoldTicksLeft).toBeLessThanOrEqual(90);
+    }
+
+    // 2) #31 Casing Bypass on ashrain: must NOT abandon close unshielded crawler (y=520) for distant unshielded armored (y=200),
+    // and must stay in Tier 1 (100% dmg) instead of paying Tier 2 (-10% tax) at heat=74 on unprotected targets
+    const cbAsh = makeBotTestState('ashrain', ['ballistics-casing-bypass']);
+    cbAsh.turret.heat = 74;
+    cbAsh.turret.throttleTier = 1;
+    cbAsh.ashers = [
+      makeAsher({ id: 99952, x: TURRET_X - 70, y: 520, vy: 0, hp: 180, maxHp: 180, armor: 0, shield: 0 }),
+      makeAsher({ id: 99953, x: TURRET_X + 90, y: 200, vy: 0, hp: 300, maxHp: 300, armor: 60, shield: 0, archetype: 'armored' }),
+    ];
+    const cbIn = chooseExpansionBotInput(cbAsh, 'ashrain', createExpansionBotState());
+    expect(cbIn.aimY, '#31 ashrain must focus closer swarm (y=520) instead of far unshielded armored (y=200)').toBeCloseTo(520, 0);
+    expect(cbIn.throttleTier, '#31 unprotected target at heat=74 must use Tier 1 (100% dmg) instead of Tier 2 (-10% tax)').toBe(1);
+
+    // #24 Furnace Overpressure + #31 Casing Bypass against unprotected target at heat=55 (< 66%) must NOT force Tier 3
+    // (avoids #24 +3 deg spread & premature low-stack furnaceHeatAccum push AND #31 -10% Tier 2/3 tax)
+    const cbFurnace = makeBotTestState('ridgebreaker', ['chassis-furnace-overpressure', 'ballistics-casing-bypass']);
+    cbFurnace.turret.heat = 55;
+    cbFurnace.turret.throttleTier = 1;
+    cbFurnace.ashers = [makeAsher({ id: 999531, x: TURRET_X, y: 380, vy: 0, hp: 300, maxHp: 300, armor: 0, shield: 0 })];
+    const cbFurnaceIn = chooseExpansionBotInput(cbFurnace, 'ridgebreaker', createExpansionBotState());
+    expect(cbFurnaceIn.holdFire).toBe(true);
+    expect(cbFurnaceIn.throttleTier, '#24+#31 unprotected at heat=55 must select Tier 1, never Tier 3').toBe(1);
+
+    // 3) #57 Slag Mine Stake on mawbore: must NOT flick laterally off center threat (y=550) to shoot a 1-enemy off-axis stake
+    const stakeMaw = makeBotTestState('mawbore', ['ballistics-slag-mine-stake']);
+    stakeMaw.turret.heat = 40;
+    stakeMaw.ashers = [
+      makeAsher({ id: 99954, x: TURRET_X, y: 550, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99955, x: TURRET_X + 100, y: 360, vy: 0, hp: 200, maxHp: 200 }),
+    ];
+    stakeMaw.deployables = [
+      {
+        id: 99959,
+        kind: 'slag_mine_stake',
+        x: TURRET_X + 95,
+        y: 360,
+        radius: 12,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 0,
+        side: 0,
+      },
+    ];
+    const stakeIn = chooseExpansionBotInput(stakeMaw, 'mawbore', createExpansionBotState());
+    expect(stakeIn.aimX, '#57 mawbore must stay on center front-line threat instead of flicking to 1-enemy off-axis stake').toBeCloseTo(TURRET_X, 0);
+    expect(stakeIn.aimY).toBeCloseTo(550, 0);
+
+    // 4) #57 + #37 on ashlance: must NOT abandon a 4-enemy center pierce column for a 1-enemy lateral #57 burn zone,
+    // while still firing at a 3-enemy packed armed burn zone
+    const lanceCol = makeBotTestState('ashlance', ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air']);
+    lanceCol.tick = 120;
+    lanceCol.turret.heat = 50;
+    lanceCol.ashers = [
+      makeAsher({ id: 99961, x: TURRET_X, y: 520, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99962, x: TURRET_X, y: 460, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99963, x: TURRET_X, y: 400, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99964, x: TURRET_X, y: 340, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99965, x: TURRET_X + 105, y: 440, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    lanceCol.burnZones = [
+      { id: 99970, x: TURRET_X + 105, y: 440, radius: 70, dps: 18, armorShred: 0.25, remainingTicks: 120, maxTicks: 150, createdAtTick: 60 },
+    ];
+    const lanceColIn = chooseExpansionBotInput(lanceCol, 'ashlance', createExpansionBotState());
+    expect(lanceColIn.aimX, '#57+#37 ashlance must preserve 4-enemy center pierce column over 1-enemy lateral burn zone').toBeCloseTo(TURRET_X, 0);
+
+    // Packed 3-enemy armed burn zone SHOULD be detonated even on ashlance
+    lanceCol.ashers.push(
+      makeAsher({ id: 99966, x: TURRET_X + 120, y: 430, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99967, x: TURRET_X + 90, y: 455, vy: 0, hp: 300, maxHp: 300 }),
+    );
+    const lancePackIn = chooseExpansionBotInput(lanceCol, 'ashlance', createExpansionBotState());
+    expect(lancePackIn.aimX, '#57+#37 ashlance must detonate 3-enemy packed armed burn zone').toBeGreaterThan(TURRET_X + 60);
+  });
+
+  it('[R41 Audit P1-1/P1-2/P2-4 Bot] guards NaN/Infinity in #37 grace/burnZones, #30 vacuumLanes, #59 weldLastFireTick, and hoists #37 zone blastCount O(Z*N)', () => {
+    // 1) [P2-4] #37 NaN fuelAirArmingGraceTicks must fall back to 15t grace and skip unarmed age-0 burn zone (aim at closer main threat instead)
+    const faNan = makeBotTestState('ashrain', ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air']);
+    faNan.tick = 200;
+    faNan.expansionMods!.fuelAirArmingGraceTicks = Number.NaN;
+    faNan.ashers = [
+      makeAsher({ id: 99971, x: TURRET_X - 80, y: 520, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99972, x: TURRET_X + 100, y: 360, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    faNan.burnZones = [
+      { id: 99973, x: TURRET_X + 100, y: 360, radius: 70, dps: 25, armorShred: 0.25, remainingTicks: 120, maxTicks: 150, createdAtTick: 200 },
+    ];
+    const faNanIn = chooseExpansionBotInput(faNan, 'ashrain', createExpansionBotState());
+    expect(
+      faNanIn.aimX,
+      '#37 NaN graceTicks must fall back to 15t and skip age-0 unarmed burn zone',
+    ).toBeCloseTo(TURRET_X - 80, 0);
+
+    // #37 +Infinity burnZone.remainingTicks must fail closed and NOT dominate with score=+Infinity
+    faNan.expansionMods!.fuelAirArmingGraceTicks = 15;
+    faNan.burnZones = [
+      { id: 99974, x: TURRET_X + 100, y: 360, radius: 70, dps: 25, armorShred: 0.25, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 150, createdAtTick: 100 },
+    ];
+    const faInfIn = chooseExpansionBotInput(faNan, 'ashrain', createExpansionBotState());
+    expect(
+      faInfIn.aimX,
+      '#37 +Infinity burnZone.remainingTicks must fail closed and ignore corrupted zone',
+    ).toBeCloseTo(TURRET_X - 80, 0);
+
+    // #37 hoisted O(Z*N) blastCount parity on dense wave (100 ashers x 12 overlapping armed zones)
+    const faDense = makeBotTestState('ashrain', ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air']);
+    faDense.tick = 200;
+    faDense.ashers = [];
+    for (let i = 0; i < 80; i += 1) {
+      faDense.ashers.push(
+        makeAsher({ id: 99100 + i, x: TURRET_X - 110 + (i % 8) * 6, y: 360 + Math.floor(i / 8) * 6, vy: 0, hp: 300, maxHp: 300 }),
+      );
+    }
+    for (let i = 0; i < 20; i += 1) {
+      faDense.ashers.push(
+        makeAsher({ id: 99200 + i, x: TURRET_X + 100 + (i % 4) * 5, y: 400 + Math.floor(i / 4) * 5, vy: 0, hp: 300, maxHp: 300 }),
+      );
+    }
+    faDense.burnZones = [];
+    for (let z = 0; z < 11; z += 1) {
+      faDense.burnZones.push({
+        id: 99300 + z, x: TURRET_X + 100, y: 400, radius: 60, dps: 25, armorShred: 0.25, remainingTicks: 100, maxTicks: 150, createdAtTick: 100,
+      });
+    }
+    faDense.burnZones.push({
+      id: 99311, x: TURRET_X - 90, y: 390, radius: 60, dps: 25, armorShred: 0.25, remainingTicks: 100, maxTicks: 150, createdAtTick: 100,
+    });
+    const faDenseIn = chooseExpansionBotInput(faDense, 'ashrain', createExpansionBotState());
+    expect(faDenseIn.aimX, 'hoisted O(Z*N) burn-zone scan must select denser 80-enemy cluster zone').toBeLessThan(TURRET_X - 50);
+
+    // 2) [P1-1 Bot] #30 NaN remainingTicks vacuum lane must fail closed and NOT pull aim off closer threat
+    // Spread 3 non-Boss in-lane enemies horizontally by 32px (> radius 14 + 10 = 24px ray tolerance) to isolate findVacuumLaneTarget from findSkewerAlignedTarget
+    const vacNan = makeBotTestState('ashlance', ['ballistics-vacuum-slipstream']);
+    vacNan.ashers = [
+      makeAsher({ id: 99975, x: TURRET_X - 90, y: 520, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99976, x: TURRET_X + 68, y: 340, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99977, x: TURRET_X + 100, y: 340, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99978, x: TURRET_X + 132, y: 340, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    // Positive control: finite active lane DOES pull aim to the 3-enemy lane cluster
+    vacNan.vacuumLanes = [
+      { id: 99979, x0: TURRET_X + 100, y0: 250, x1: TURRET_X + 100, y1: 400, halfWidthPx: 40, remainingTicks: 90, maxTicks: 156, createdAtTick: 0 },
+    ];
+    const vacOkIn = chooseExpansionBotInput(vacNan, 'ashlance', createExpansionBotState());
+    expect(vacOkIn.aimX, 'positive control: valid active vacuum lane pulls aim').toBeCloseTo(TURRET_X + 100, 0);
+    // Negative control: corrupted NaN remainingTicks lane MUST fail closed back to closer threat (TURRET_X - 90)
+    vacNan.vacuumLanes = [
+      { id: 99979, x0: TURRET_X + 100, y0: 250, x1: TURRET_X + 100, y1: 400, halfWidthPx: 40, remainingTicks: Number.NaN, maxTicks: 156, createdAtTick: 0 },
+    ];
+    const vacNanIn = chooseExpansionBotInput(vacNan, 'ashlance', createExpansionBotState());
+    expect(vacNanIn.aimX, '#30 NaN lane remainingTicks must fail closed').toBeCloseTo(TURRET_X - 90, 0);
+
+    // 3) [P1-2 Bot] #59 +Infinity weldLastFireTick must be treated as stale (weldFireStale=true) so #25 does NOT hold cease-fire
+    const weldInf = makeBotTestState('ashrain', ['chassis-slag-bleed-cooler', 'survival-weld-drone-bay']);
+    weldInf.tick = 500;
+    weldInf.turret.heat = 78;
+    weldInf.ashers = [
+      makeAsher({ id: 99980, x: TURRET_X - 30, y: DEFENSE_LINE_Y - 110, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99981, x: TURRET_X + 30, y: DEFENSE_LINE_Y - 120, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99982, x: TURRET_X - 10, y: DEFENSE_LINE_Y - 130, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99983, x: TURRET_X + 10, y: DEFENSE_LINE_Y - 140, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    // Positive control: fresh weldLastFireTick=490 allows #25 packed-band cease-fire
+    weldInf.expansionMods!.weldLastFireTick = 490;
+    const weldFreshBot = createExpansionBotState();
+    const weldFreshIn = chooseExpansionBotInput(weldInf, 'ashrain', weldFreshBot);
+    expect(weldFreshIn.holdFire, 'positive control: fresh weldLastFireTick allows #25 band vent').toBe(false);
+    expect(weldFreshBot.slagBleedHoldTicksLeft).toBeGreaterThan(0);
+    // Negative control: +Infinity weldLastFireTick MUST fail closed as stale (weldFireStale=true) and keep firing
+    weldInf.expansionMods!.weldLastFireTick = Number.POSITIVE_INFINITY;
+    const weldInfBot = createExpansionBotState();
+    const weldInfIn = chooseExpansionBotInput(weldInf, 'ashrain', weldInfBot);
+    expect(
+      weldInfIn.holdFire,
+      '#59 +Infinity weldLastFireTick must be treated as stale so bot resumes firing instead of pausing for #25',
+    ).toBe(true);
+    expect(weldInfBot.slagBleedHoldTicksLeft).toBe(0);
+  });
+
+  it('[Post-#460 Bot & Telemetry Precision] gates #59 Tier 0 refill to quiet non-boss tides and hardens #33 Q10P pierce cap & telemetry edge cases', () => {
+    // 1) #59 Weld Drone Bay: dense surge (6 enemies at y=420) must NOT starve DPS at Tier 0
+    const weldDense = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldDense.cardMods.ventBarrierHp = 0;
+    weldDense.turret.heat = 20;
+    weldDense.ashers = Array.from({ length: 6 }, (_, i) =>
+      makeAsher({ id: 99984 + i, x: TURRET_X - 75 + i * 30, y: 420, vy: 0, hp: 300, maxHp: 300 }),
+    );
+    const weldDenseIn = chooseExpansionBotInput(weldDense, 'ashrain', createExpansionBotState());
+    expect(weldDenseIn.holdFire).toBe(true);
+    expect(
+      weldDenseIn.throttleTier,
+      '#59 dense 6-enemy surge at y=420 must keep combat DPS tier (>= 2) instead of forcing Tier 0',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Live Boss encounter (even solo at y=380) must NOT starve Boss DPS at Tier 0
+    const weldBoss = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldBoss.cardMods.ventBarrierHp = 0;
+    weldBoss.turret.heat = 20;
+    weldBoss.ashers = [
+      makeAsher({ id: 99990, x: TURRET_X, y: 380, vy: 0, hp: 2000, maxHp: 2000, isBoss: true }),
+    ];
+    const weldBossIn = chooseExpansionBotInput(weldBoss, 'ashrain', createExpansionBotState());
+    expect(weldBossIn.holdFire).toBe(true);
+    expect(
+      weldBossIn.throttleTier,
+      '#59 live Boss encounter must keep combat DPS tier (>= 2) instead of forcing Tier 0',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Mid-field contact (even 1 enemy at y=480 >= 460) must NOT force Tier 0
+    const weldMid = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldMid.cardMods.ventBarrierHp = 0;
+    weldMid.turret.heat = 20;
+    weldMid.ashers = [makeAsher({ id: 99991, x: TURRET_X, y: 480, vy: 0, hp: 300, maxHp: 300 })];
+    const weldMidIn = chooseExpansionBotInput(weldMid, 'ashrain', createExpansionBotState());
+    expect(weldMidIn.holdFire).toBe(true);
+    expect(
+      weldMidIn.throttleTier,
+      '#59 mid-field enemy at y=480 must keep combat DPS tier (>= 2)',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Positive control: quiet non-boss tide (2 enemies at y=420 < 460) DOES dip to Tier 0 for 1.5x weld drone speed
+    const weldQuiet = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldQuiet.cardMods.ventBarrierHp = 0;
+    weldQuiet.turret.heat = 20;
+    weldQuiet.ashers = [
+      makeAsher({ id: 99992, x: TURRET_X - 20, y: 420, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99993, x: TURRET_X + 20, y: 420, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    const weldQuietIn = chooseExpansionBotInput(weldQuiet, 'ashrain', createExpansionBotState());
+    expect(weldQuietIn.holdFire).toBe(true);
+    expect(
+      weldQuietIn.throttleTier,
+      'positive control: quiet 2-enemy tide at y=420 uses Tier 0 for 1.5x weld speed',
+    ).toBe(0);
+
+    // 2) #33 same-tick fire + terminal-pierce hit telemetry must honor terminalMaxStartingPierceLeft (Q10P cap = 2)
+    const owned33 = new Set<string>(['ballistics-terminal-execution']);
+    const sameTick33 = makeBotTestState('ridgebreaker', ['ballistics-terminal-execution']);
+    sameTick33.turret.spec = { ...sameTick33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    sameTick33.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 12, DEFENSE_LINE_Y - 22].map((y, idx) =>
+      makeAsher({ id: 99994 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const counts33 = new Map<string, number>();
+    const evs33 = stepSimWithCardTelemetry(
+      sameTick33,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33,
+      counts33,
+    );
+    const hitCount33 = evs33.filter((ev) => ev.type === 'hit').length;
+    expect(hitCount33, 'setup sanity: all 3 close collinear targets must be pierced on the same tick as fire').toBe(3);
+    expect(
+      counts33.get('ballistics-terminal-execution') ?? 0,
+      '#33 same-tick fire+hit on ridgebreaker (Q10P maxStartingPierceLeft=2) must record exactly 1 terminal trigger',
+    ).toBe(1);
+
+    // 3) #33 + #22 Redline Governor (+1 pierce in redline) on same-tick fire+hit -> ashlance (pierce=6, Q10P cap 2 + gov 1 = 3)
+    const owned33Gov = new Set<string>(['chassis-redline-governor', 'ballistics-terminal-execution']);
+    const sameTickGov = makeBotTestState('ashlance', ['chassis-redline-governor', 'ballistics-terminal-execution']);
+    sameTickGov.turret.spec = { ...sameTickGov.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    sameTickGov.turret.heat = 76;
+    sameTickGov.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 9, DEFENSE_LINE_Y - 16, DEFENSE_LINE_Y - 23].map((y, idx) =>
+      makeAsher({ id: 99997 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const countsGov = new Map<string, number>();
+    const evsGov = stepSimWithCardTelemetry(
+      sameTickGov,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33Gov,
+      countsGov,
+    );
+    const hitCountGov = evsGov.filter((ev) => ev.type === 'hit').length;
+    expect(hitCountGov, 'setup sanity: all 4 close collinear targets must be pierced on the same tick as fire').toBe(4);
+    expect(
+      countsGov.get('ballistics-terminal-execution') ?? 0,
+      '#33+#22 same-tick fire+hit on ashlance in redline (cap 2 + gov 1 = 3) must record exactly 1 terminal trigger',
+    ).toBe(1);
+
+    // 4) [R45 P1-1] NaN/Infinity terminalKillPierceRefund & terminalMaxRefundsPerProj must fail safe (no dropped k=0 or infinite loop)
+    const nanRefund33 = makeBotTestState('ridgebreaker', ['ballistics-terminal-execution']);
+    nanRefund33.turret.spec = { ...nanRefund33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    nanRefund33.expansionMods!.terminalKillPierceRefund = Number.NaN;
+    nanRefund33.expansionMods!.terminalMaxRefundsPerProj = Number.NaN;
+    nanRefund33.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 12, DEFENSE_LINE_Y - 22].map((y, idx) =>
+      makeAsher({ id: 100010 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const nanCounts33 = new Map<string, number>();
+    stepSimWithCardTelemetry(
+      nanRefund33,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33,
+      nanCounts33,
+    );
+    expect(
+      nanCounts33.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P1-1] NaN terminal refund fields must fall back to defaults and still count k=0 terminal hit',
+    ).toBe(1);
+
+    const infRefund33 = makeBotTestState('ridgebreaker', ['ballistics-terminal-execution']);
+    infRefund33.turret.spec = { ...infRefund33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    infRefund33.expansionMods!.terminalKillPierceRefund = Number.POSITIVE_INFINITY;
+    infRefund33.expansionMods!.terminalMaxRefundsPerProj = Number.POSITIVE_INFINITY;
+    infRefund33.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 12, DEFENSE_LINE_Y - 22].map((y, idx) =>
+      makeAsher({ id: 100013 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const infCounts33 = new Map<string, number>();
+    stepSimWithCardTelemetry(
+      infRefund33,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33,
+      infCounts33,
+    );
+    expect(
+      infCounts33.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P1-1] +Infinity terminalMaxRefundsPerProj must fail safe without looping and still count k=0 terminal hit',
+    ).toBe(1);
+
+    // 5) [R45 P1-2] delayed_mortar (cinderlob) with synthetic #33 must NEVER count mortar blast crits as terminal triggers
+    const mortar33 = makeBotTestState('cinderlob');
+    mortar33.turret.spec = { ...mortar33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    Object.assign(mortar33.expansionMods!, {
+      hasTerminalExecution: true,
+      terminalInitialPierceDelta: -1,
+      terminalMaxStartingPierceLeft: 2,
+      terminalDamageMult: 1.35,
+      terminalKillPierceRefund: 2,
+      terminalMaxRefundsPerProj: 2,
+    });
+    mortar33.ashers = [makeAsher({ id: 100020, x: TURRET_X, y: 520, hp: 9999, maxHp: 9999, vy: 0 })];
+    const mortarCounts = new Map<string, number>();
+    let mortarCrits = 0;
+    for (let t = 0; t < 200; t += 1) {
+      for (const ev of stepSimWithCardTelemetry(
+        mortar33,
+        { aimX: TURRET_X, aimY: 520, holdFire: true, throttleTier: 0 },
+        owned33,
+        mortarCounts,
+      )) {
+        if (ev.type === 'hit' && ev.isCrit) mortarCrits += 1;
+      }
+    }
+    expect(mortarCrits, 'setup sanity: delayed_mortar shell must detonate and crit').toBeGreaterThan(0);
+    expect(
+      mortarCounts.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P1-2] delayed_mortar crit must never be counted as #33 terminal hit',
+    ).toBe(0);
+
+    // 6) [R45 P2-3] rapid_stream (ashrain, spec.pierce=1) odd vs even shot in redline with #22+#33:
+    //    odd shot skips #22 +1 pierce -> pierceLeft=0 (1 hit, terminal at depth 0);
+    //    even shot gets #22 +1 pierce -> pierceLeft=1 (2 hits, terminal at depth 1)
+    const makeRapid33 = (shotsFired: number): SimState => {
+      const s = makeBotTestState('ashrain', ['chassis-redline-governor']);
+      s.turret.spec = { ...s.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+      s.turret.heat = 76;
+      s.turret.shotsFired = shotsFired;
+      Object.assign(s.expansionMods!, {
+        hasTerminalExecution: true,
+        terminalInitialPierceDelta: -1,
+        terminalMaxStartingPierceLeft: 2,
+        terminalDamageMult: 1.35,
+        terminalKillPierceRefund: 2,
+        terminalMaxRefundsPerProj: 2,
+      });
+      s.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 8].map((y, idx) =>
+        makeAsher({ id: 100030 + shotsFired * 10 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+      );
+      return s;
+    };
+    const oddRapidCounts = new Map<string, number>();
+    const oddRapidEvs = stepSimWithCardTelemetry(
+      makeRapid33(1),
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33Gov,
+      oddRapidCounts,
+    );
+    expect(
+      oddRapidEvs.filter((ev) => ev.type === 'hit').length,
+      'setup sanity: odd rapid_stream shot with pierceLeft=0 hits exactly 1 target on fire tick',
+    ).toBe(1);
+    expect(
+      oddRapidCounts.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P2-3] rapid_stream odd shot in redline (#22 skipped) must record terminal hit at depth 0',
+    ).toBe(1);
+
+    const evenRapidCounts = new Map<string, number>();
+    const evenRapidEvs = stepSimWithCardTelemetry(
+      makeRapid33(0),
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33Gov,
+      evenRapidCounts,
+    );
+    expect(
+      evenRapidEvs.filter((ev) => ev.type === 'hit').length,
+      'setup sanity: even rapid_stream shot with pierceLeft=1 pierces both close targets on fire tick',
+    ).toBe(2);
+    expect(
+      evenRapidCounts.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P2-3] rapid_stream even shot in redline (#22 +1 pierce) must record terminal hit at depth 1 (not depth 0)',
+    ).toBe(1);
   });
 });

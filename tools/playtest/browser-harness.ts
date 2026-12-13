@@ -9,6 +9,7 @@ import {
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
+import { TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import {
   DEFENSE_LINE_Y,
@@ -33,7 +34,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const adr = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')?.ruleHook.effects.find(
     (e) => e.kind === 'missing_hp_overdrive',
   );
-  const cap = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
+  const cap = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')?.ruleHook.effects.find(
     (e) => e.kind === 'charge_release_cadence',
   );
   const glass = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')?.ruleHook.effects.find(
@@ -92,6 +93,26 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
     (e) => e.kind === 'casing_bypass_core',
   );
+  const casingBypassRaw:
+    | { readonly kind: 'casing_bypass_core'; readonly heatPerShotMultiplier?: number }
+    | undefined = casingBypass?.kind === 'casing_bypass_core' ? casingBypass : undefined;
+  const turretIdsSorted = Object.keys(TURRET_BY_ID).sort();
+  const turretBaseHeatPerShot: Record<string, number> = {};
+  const turretBaseFireRate: Record<string, number> = {};
+  const turretBaseCoolRate: Record<string, number> = {};
+  for (let i = 0; i < turretIdsSorted.length; i += 1) {
+    const tid = turretIdsSorted[i] as TurretId | undefined;
+    if (!tid) {
+      continue;
+    }
+    const turret = TURRET_BY_ID[tid];
+    if (!turret) {
+      continue;
+    }
+    turretBaseHeatPerShot[tid] = turret.stats.heatPerShot;
+    turretBaseFireRate[tid] = turret.stats.fireRate;
+    turretBaseCoolRate[tid] = turret.stats.coolPerSec;
+  }
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
   const fullCardCatalog = Array.from(
@@ -197,6 +218,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         : 1.25,
     casingBypassShieldRatio:
       casingBypass?.kind === 'casing_bypass_core' ? casingBypass.shieldBypassRatio : 0.48,
+    casingBypassHeatMult:
+      typeof casingBypassRaw?.heatPerShotMultiplier === 'number' &&
+      Number.isFinite(casingBypassRaw.heatPerShotMultiplier) &&
+      casingBypassRaw.heatPerShotMultiplier > 0
+        ? casingBypassRaw.heatPerShotMultiplier
+        : 1,
     scorchWakeSpeedMult:
       typeof scorchWakeAffix.speedMultiplier === 'number' ? scorchWakeAffix.speedMultiplier : 1.12,
     scorchWakeBreachHeat:
@@ -223,6 +250,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       armorSalvage.maxHealPerTide > 0
         ? armorSalvage.maxHealPerTide
         : 12,
+    turretBaseHeatPerShot,
+    turretBaseFireRate,
+    turretBaseCoolRate,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
@@ -289,6 +319,7 @@ export interface BrowserHarnessConfig {
   readonly screenshotsEnabled: boolean;
   readonly mobile?: boolean;
   readonly steadyBaselineEnabled?: boolean;
+  readonly startTide?: number | null;
   readonly metaSeed: SeededMetaStoragePayload;
 }
 
@@ -361,6 +392,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     screenshotsEnabled: config.screenshotsEnabled,
     mobile: config.mobile === true,
     steadyBaselineEnabled: config.steadyBaselineEnabled === true,
+    startTide:
+      config.mode === 'normal' &&
+      typeof config.startTide === 'number' &&
+      Number.isSafeInteger(config.startTide) &&
+      config.startTide >= 2 &&
+      config.startTide <= 20
+        ? config.startTide
+        : null,
     touchLayout: MOBILE_TOUCH_LAYOUT,
     metaPrimaryKey: config.metaSeed.primaryKey,
     metaBackupKey: config.metaSeed.backupKey,
@@ -543,13 +582,22 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let endPhaseHeapPausedDone = false;
   let endPhaseFrozenFrame = 0;
 
+  const fallbackStartTide =
+    cfg.mode === 'normal' &&
+    typeof cfg.startTide === 'number' &&
+    Number.isSafeInteger(cfg.startTide) &&
+    cfg.startTide >= 2 &&
+    cfg.startTide <= 20
+      ? cfg.startTide
+      : 1;
   let lastPhase = 'combat';
-  let lastTide = 1;
+  let lastTide = fallbackStartTide;
   let lastTelemetry = null;
   let lastPreDefeatTelemetry = null;
   let deathContext = null;
 
   let rightMouseHeld = false;
+  let desktopEmptyRoadHoldLatched = false;
   let lastClientX = 0;
   let lastClientY = 0;
   const IS_MOBILE = cfg.mobile === true;
@@ -936,6 +984,16 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return { canvas: cachedCanvasEl, rect: cachedCanvasRect };
   }
 
+  function normalizeBridgeTide(rawTide) {
+    if (typeof rawTide === 'number' && Number.isSafeInteger(rawTide) && rawTide >= 1) {
+      return rawTide;
+    }
+    if (typeof lastTide === 'number' && Number.isSafeInteger(lastTide) && lastTide >= 1) {
+      return lastTide;
+    }
+    return fallbackStartTide;
+  }
+
   function notifyHost(payload) {
     if (typeof window.__playtestNotify === 'function') {
       try {
@@ -1248,6 +1306,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function releaseCombatControls(canvas) {
+    desktopEmptyRoadHoldLatched = false;
+    botController.lastHoldFire = false;
     if (IS_MOBILE) {
       releaseAllTouches(canvas);
     } else {
@@ -1463,6 +1523,110 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
+    // [R74-7 / R77-1] Desktop-only empty-road fire discipline: Mobile lifts TOUCH_AIM_ID=1 when
+    // !aimDecision.hasEngageable, whereas Desktop hands-free auto-fire can still fire into
+    // empty air unless RMB is held during spawn gaps / tide start / invulnerable Boss walk-in.
+    // Includes #22 chassis-redline-governor, next-shot overheat headroom, cooling hysteresis
+    // (latch >= 0.68 / unlatch <= 0.56), and botController.lastHoldFire sync with rightMouseHeld.
+    let desktopEmptyRoadHold = false;
+    if (
+      cfg.policy === 'tactical' &&
+      !aimDecision.hasEngageable &&
+      !inEndPhase &&
+      !(t.turret && t.turret.overheated)
+    ) {
+      const hasValidHeat = Boolean(
+        t.turret &&
+          typeof t.turret.heat === 'number' &&
+          Number.isFinite(t.turret.heat) &&
+          typeof t.turret.maxHeat === 'number' &&
+          Number.isFinite(t.turret.maxHeat) &&
+          t.turret.maxHeat > 0,
+      );
+      const heatRatio = hasValidHeat ? t.turret.heat / t.turret.maxHeat : 0;
+      let hasSpecialCard = false;
+      for (let i = 0; i < appliedCardIds.length; i += 1) {
+        const cid = appliedCardIds[i];
+        if (
+          cid === 'chassis-redline-governor' ||
+          cid === 'chassis-cold-bore-chamber' ||
+          cid === 'chassis-cryo-inversion-core' ||
+          cid === 'chassis-gearshift-surge' ||
+          cid === 'survival-aegis-discharge' ||
+          cid === 'chassis-slag-bleed-cooler'
+        ) {
+          hasSpecialCard = true;
+          break;
+        }
+      }
+      let nextShotThreat = false;
+      if (
+        hasValidHeat &&
+        !hasSpecialCard &&
+        heatRatio < 0.68 &&
+        typeof botPolicy.computeEffectiveHeatPerShot === 'function'
+      ) {
+        let ashencrownForm = 0;
+        if (Array.isArray(t.ashers)) {
+          for (let i = 0; i < t.ashers.length; i += 1) {
+            const a = t.ashers[i];
+            if (
+              a &&
+              a.isBoss &&
+              a.hp > 0 &&
+              a.kind === 'tidebringer-ashencrown' &&
+              typeof a.formIndex === 'number' &&
+              Number.isFinite(a.formIndex)
+            ) {
+              ashencrownForm = a.formIndex;
+              break;
+            }
+          }
+        }
+        const rawTier =
+          typeof t.turret.throttleTier === 'number' && Number.isFinite(t.turret.throttleTier)
+            ? Math.max(0, Math.min(3, Math.trunc(t.turret.throttleTier)))
+            : 1;
+        const tierHeatMult =
+          Array.isArray(botPolicy.TIER_HEAT_MULT) &&
+          typeof botPolicy.TIER_HEAT_MULT[rawTier] === 'number' &&
+          Number.isFinite(botPolicy.TIER_HEAT_MULT[rawTier])
+            ? botPolicy.TIER_HEAT_MULT[rawTier]
+            : 1.0;
+        const ventBarrierHp =
+          typeof t.turret.ventBarrierHp === 'number' && Number.isFinite(t.turret.ventBarrierHp)
+            ? t.turret.ventBarrierHp
+            : null;
+        const effHeat = botPolicy.computeEffectiveHeatPerShot(
+          cfg.turretId,
+          appliedCardIds,
+          typeof t.hp === 'number' ? t.hp : null,
+          typeof t.maxHp === 'number' ? t.maxHp : null,
+          ashencrownForm,
+          heatRatio,
+          undefined,
+          true,
+          ventBarrierHp,
+        );
+        if (typeof effHeat === 'number' && Number.isFinite(effHeat) && effHeat > 0) {
+          const nextShotRatio = (effHeat * tierHeatMult) / t.turret.maxHeat;
+          // Without #22 chassis-redline-governor (handled via hasSpecialCard above), overheat cap is 1.0.
+          nextShotThreat = heatRatio + nextShotRatio >= 1.0 - 0.04;
+        }
+      }
+      if (hasSpecialCard || heatRatio >= 0.68 || nextShotThreat) {
+        desktopEmptyRoadHoldLatched = true;
+      } else if (desktopEmptyRoadHoldLatched && hasValidHeat && heatRatio > 0.56) {
+        desktopEmptyRoadHoldLatched = true;
+      } else {
+        desktopEmptyRoadHoldLatched = false;
+      }
+      desktopEmptyRoadHold = desktopEmptyRoadHoldLatched;
+    } else {
+      desktopEmptyRoadHoldLatched = false;
+    }
+    const desktopWantHoldFire = wantHoldFire || desktopEmptyRoadHold;
+
     if (canvas && isValidCanvasRect(rect)) {
       const clientX = rect.left + (aimDecision.aimX / WORLD_WIDTH) * rect.width;
       const clientY = rect.top + (aimDecision.aimY / WORLD_HEIGHT) * rect.height;
@@ -1471,14 +1635,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
       dispatchMouse(canvas, 'mousemove', clientX, clientY, 0, rightMouseHeld ? 2 : 0);
 
-      if (wantHoldFire && !rightMouseHeld) {
+      if (desktopWantHoldFire && !rightMouseHeld) {
         dispatchMouse(canvas, 'mousedown', clientX, clientY, 2, 2);
         rightMouseHeld = true;
-      } else if (!wantHoldFire && rightMouseHeld) {
+      } else if (!desktopWantHoldFire && rightMouseHeld) {
         dispatchMouse(canvas, 'mouseup', clientX, clientY, 2, 0);
         rightMouseHeld = false;
       }
     }
+    botController.lastHoldFire = rightMouseHeld;
 
     if (throttleDecision.action === 'down') {
       dispatchKeyTap('q', 'KeyQ', 81);
@@ -1529,21 +1694,31 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (!finished && !inEndPhase && measuredStartWallMs !== null) {
       screenshotPauseStartMs = pauseNow;
     }
-    pausedForScreenshot = {
+    const pauseInfo = {
       key,
       frame: renderedFrames,
       tick: t.tick,
-      tide: t.tide,
+      tide: normalizeBridgeTide(t ? t.tide : null),
       phase: t.phase,
     };
-    realRaf(() => {
+    pausedForScreenshot = pauseInfo;
+    // [R76-2] Cancel the stale onRealRaf scheduled by Phaser during batch execution
+    // before queueing the post-paint screenshot notification rAF, and track its handle
+    // so terminal teardown or premature resume cancels it cleanly.
+    cancelScheduledNativeRaf();
+    cancelPendingScreenshotNotifyRaf();
+    screenshotNotifyRafHandle = realRaf(() => {
+      if (pausedForScreenshot !== pauseInfo) {
+        return;
+      }
+      screenshotNotifyRafHandle = null;
       notifyHost({
         type: 'screenshot',
-        key,
-        frame: renderedFrames,
-        tick: t.tick,
-        tide: t.tide,
-        phase: t.phase,
+        key: pauseInfo.key,
+        frame: pauseInfo.frame,
+        tick: pauseInfo.tick,
+        tide: pauseInfo.tide,
+        phase: pauseInfo.phase,
       });
     });
   }
@@ -1682,7 +1857,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     );
     lastTelemetry = t;
     lastPhase = t.phase;
-    lastTide = t.tide;
+    if (typeof t.tide === 'number' && Number.isSafeInteger(t.tide) && t.tide >= 1) {
+      lastTide = t.tide;
+    }
 
     if (t.turret && typeof t.turret.id === 'string' && t.turret.id.length > 0) {
       reportedSimTurretId = t.turret.id;
@@ -2034,12 +2211,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         // while runner captures pre-GC & post-GC end heap in screenshot-free runs.
         pausedForScreenshot = 'done';
         cancelScheduledNativeRaf();
+        cancelPendingScreenshotNotifyRaf();
         notifyHost({
           type: 'done',
           outcome,
           frame: renderedFrames,
           tick: t.tick,
-          tide: t.tide,
+          tide: normalizeBridgeTide(t ? t.tide : null),
           phase: t.phase,
         });
       }
@@ -2056,6 +2234,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     ) {
       warmupPausedDone = true;
       pausedForScreenshot = 'warmup-complete';
+      cancelScheduledNativeRaf();
+      cancelPendingScreenshotNotifyRaf();
       const pauseNow = realPerfNow();
       screenshotPauseStartMs = pauseNow;
       screenshotPauseWindows.push({ start: pauseNow, end: null });
@@ -2063,7 +2243,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         type: 'warmup-complete',
         frame: renderedFrames,
         tick: t.tick,
-        tide: t.tide,
+        tide: normalizeBridgeTide(t ? t.tide : null),
         phase: t.phase,
       });
       return;
@@ -2178,7 +2358,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         type: 'progress',
         frame: renderedFrames,
         tick: t.tick,
-        tide: t.tide,
+        tide: normalizeBridgeTide(t ? t.tide : null),
         kills: t.kills,
         phase: t.phase,
       });
@@ -2190,6 +2370,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let nextHandle = 1;
   let rafScheduled = false;
   let nativeRafHandle = 0;
+  let screenshotNotifyRafHandle = null;
+
+  function cancelPendingScreenshotNotifyRaf() {
+    if (screenshotNotifyRafHandle !== null) {
+      realCaf(screenshotNotifyRafHandle);
+      screenshotNotifyRafHandle = null;
+    }
+  }
 
   function cancelScheduledNativeRaf() {
     if (rafScheduled && nativeRafHandle !== 0) {
@@ -2269,12 +2457,20 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         reportedStressTargetCount = bootTelemetry.stressTargetCount;
       }
       lastPhase = bootTelemetry ? bootTelemetry.phase : 'combat';
-      lastTide = bootTelemetry ? bootTelemetry.tide : 1;
+      if (
+        bootTelemetry &&
+        typeof bootTelemetry.tide === 'number' &&
+        Number.isSafeInteger(bootTelemetry.tide) &&
+        bootTelemetry.tide >= 1
+      ) {
+        lastTide = bootTelemetry.tide;
+      }
+      const bootBridgeTide = normalizeBridgeTide(bootTelemetry ? bootTelemetry.tide : null);
       notifyHost({
         type: 'booted',
         frame: 0,
         tick: bootTelemetry ? bootTelemetry.tick : 0,
-        tide: bootTelemetry ? bootTelemetry.tide : 1,
+        tide: bootBridgeTide,
       });
       // [R26-3.1] Even when warmupFrames === 0 (default normal mode), pause once BEFORE measured
       // frame 1 (keeping pendingCallbacks intact) so host collects pause-isolated cdpPostGcStartMb.
@@ -2288,7 +2484,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           type: 'warmup-complete',
           frame: 0,
           tick: bootTelemetry ? bootTelemetry.tick : 0,
-          tide: bootTelemetry ? bootTelemetry.tide : 1,
+          tide: bootBridgeTide,
           phase: bootTelemetry ? bootTelemetry.phase : 'combat',
         });
         return;
@@ -2503,6 +2699,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         steadyBaselinePausedDone = true;
         pausedForScreenshot = 'steady-baseline';
         cancelScheduledNativeRaf();
+        cancelPendingScreenshotNotifyRaf();
         const pauseNow = realPerfNow();
         steadyBaselinePauseStartMs = pauseNow;
         screenshotPauseWindows.push({ start: pauseNow, end: null });
@@ -2510,7 +2707,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           type: 'steady-baseline',
           frame: renderedFrames,
           tick: telemetryAfter.tick,
-          tide: telemetryAfter.tide,
+          tide: normalizeBridgeTide(telemetryAfter ? telemetryAfter.tide : null),
           phase: telemetryAfter.phase,
         });
       }
@@ -2522,13 +2719,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (inEndPhase && !endPhaseHeapPausedDone && !finished && pausedForScreenshot === null) {
       endPhaseHeapPausedDone = true;
       pausedForScreenshot = 'end-phase-enter';
+      cancelScheduledNativeRaf();
+      cancelPendingScreenshotNotifyRaf();
       const pauseNow = realPerfNow();
       screenshotPauseWindows.push({ start: pauseNow, end: null });
       notifyHost({
         type: 'end-phase-enter',
         frame: endPhaseFrozenFrame,
         tick: telemetryAfter.tick,
-        tide: telemetryAfter.tide,
+        tide: normalizeBridgeTide(telemetryAfter ? telemetryAfter.tide : null),
         phase: telemetryAfter.phase,
       });
     }
@@ -2552,6 +2751,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   };
 
   window.__playtestResume = function playtestResume() {
+    cancelPendingScreenshotNotifyRaf();
     const wasFinished = finished;
     const last = lastTelemetry;
     const resumeNow = realPerfNow();
@@ -2594,7 +2794,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         outcome,
         frame: renderedFrames,
         tick: last ? last.tick : 0,
-        tide: last ? last.tide : 0,
+        tide: normalizeBridgeTide(last ? last.tide : null),
         phase: last ? last.phase : 'defeat',
       });
       return;

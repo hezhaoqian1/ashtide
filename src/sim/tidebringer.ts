@@ -1,3 +1,4 @@
+import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import type {
   TidebringerDef,
@@ -73,6 +74,7 @@ export interface TidebringerAbilityCallbacks {
     rawDamage: number,
     events: SimEvent[],
     projectileCount?: number,
+    cardPoolOverride?: readonly AnyUpgradeCardDef[],
   ) => void;
   readonly onBossShieldBroken?: (state: SimState, boss: Asher, events: SimEvent[]) => void;
   readonly summonHelpers: TidebringerSummonHelpers;
@@ -1971,17 +1973,24 @@ export function maybeTriggerTidebringerChargeInterrupt(
       isBarrageBareCoreBackfireBoss(asher) &&
       Number.isFinite(prevShield) &&
       Number.isFinite(asher.shield) &&
-      asher.shield <= 0 &&
-      (!meaningfulShieldBreak || accumulatedDmg >= damageThreshold)
+      asher.shield <= 0
     ) {
       // Total telegraph shield consumed (direct hits + backfire) guarantees continuity across
-      // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak.
+      // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak,
+      // while scaling meaningfulShieldBreak smoothly across [0.5*threshold, threshold] (decoupled from
+      // accumulatedShieldDmg so S_0 near threshold has zero collapsed ramp cliff or inverse-reward dead zone
+      // while R41-F1 low-dmg pokes <= 0.5*threshold still remain 0 HP).
       const shieldUsed = Math.min(
         targetShieldBackfire,
         accumulatedShieldDmg + actualBackfireShieldDamage,
       );
+      const rampStart = damageThreshold * 0.5;
+      const effortScale = meaningfulShieldBreak
+        ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
+        : 1;
       const leftoverFrac =
-        targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1;
+        (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *
+        effortScale;
       if (leftoverFrac > 0) {
         const rawBackfireHp = Math.round(
           safeMaxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO * leftoverFrac,
@@ -2047,17 +2056,24 @@ export function maybeTriggerTidebringerChargeInterrupt(
     if (
       Number.isFinite(prevShield) &&
       Number.isFinite(asher.shield) &&
-      asher.shield <= 0 &&
-      (!meaningfulShieldBreak || accumulatedDmg >= damageThreshold)
+      asher.shield <= 0
     ) {
       // Total telegraph shield consumed (direct hits + backfire) guarantees continuity across
-      // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak.
+      // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak,
+      // while scaling meaningfulShieldBreak smoothly across [0.5*threshold, threshold] (decoupled from
+      // accumulatedShieldDmg so S_0 near threshold has zero collapsed ramp cliff or inverse-reward dead zone
+      // while R41-F1 low-dmg pokes <= 0.5*threshold still remain 0 HP).
       const shieldUsed = Math.min(
         targetShieldBackfire,
         accumulatedShieldDmg + actualBackfireShieldDamage,
       );
+      const rampStart = damageThreshold * 0.5;
+      const effortScale = meaningfulShieldBreak
+        ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
+        : 1;
       const leftoverFrac =
-        targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1;
+        (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *
+        effortScale;
       if (leftoverFrac > 0) {
         const rawBackfireHp = Math.round(
           safeMaxHp * ASHENCROWN_LUNGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO * leftoverFrac,
@@ -2167,6 +2183,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     y: asher.y,
     value: Math.round(accumulatedDmg + actualBackfireHpDamage),
     ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
+    ...(roundedBackfireHp > 0 ? { backfireHpDamage: roundedBackfireHp } : {}),
     ...(roundedBackfireHp > 0 || turretHeatCooled ? { counterplayBreak: true } : {}),
   });
   if (shieldBrokenByBackfire) {
@@ -2281,6 +2298,7 @@ export function stepTidebringerAbilities(
   events: SimEvent[],
   callbacks: TidebringerAbilityCallbacks,
   activeBosses?: readonly Asher[],
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
 ): void {
   if (!(state.hp > 0)) {
     return;
@@ -2611,6 +2629,7 @@ export function stepTidebringerAbilities(
                 }
               }
               const roundedBackfireShield = Math.round(actualShieldDrain);
+              const roundedBackfireHp = Math.round(actualHpDrain);
               events.push({
                 type: 'boss_ability',
                 tick: state.tick,
@@ -2622,6 +2641,7 @@ export function stepTidebringerAbilities(
                 y: asher.y,
                 value: 0,
                 ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
+                ...(roundedBackfireHp > 0 ? { backfireHpDamage: roundedBackfireHp } : {}),
                 counterplayBreak: true,
               });
               if (shieldBrokenByBackfire) {
@@ -2926,6 +2946,7 @@ export function stepTidebringerAbilities(
                 pressure.projectileCount * pressure.damagePerHit,
                 events,
                 pressure.projectileCount,
+                cardPoolOverride,
               );
               if (!(state.hp > 0)) {
                 break;

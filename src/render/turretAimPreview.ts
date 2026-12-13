@@ -111,7 +111,7 @@ function buildUnitCircleTable(segs: number): Float32Array {
   return table;
 }
 
-const UNIT_CIRCLE_24 = buildUnitCircleTable(24);
+const UNIT_CIRCLE_20 = buildUnitCircleTable(20);
 
 // Module-level primitive scratch coordinates to guarantee zero per-call object allocations
 let clampedAimX = 0;
@@ -271,157 +271,46 @@ function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
 }
 
-function clipPolyAgainstMinX(
+function clipPolyAgainstPlane(
   inX: Float64Array,
   inY: Float64Array,
   inCount: number,
-  boundX: number,
+  plane: 0 | 1 | 2 | 3,
+  bound: number,
   outX: Float64Array,
   outY: Float64Array,
 ): number {
+  const isX = plane < 2;
+  const isMin = (plane & 1) === 0;
   let outCount = 0;
   let px = inX[inCount - 1]!;
   let py = inY[inCount - 1]!;
-  let pIn = px >= boundX;
+  let pp = isX ? px : py;
+  let pIn = isMin ? pp >= bound : pp <= bound;
   for (let i = 0; i < inCount; i += 1) {
     const cx = inX[i]!;
     const cy = inY[i]!;
-    const cIn = cx >= boundX;
+    const cp = isX ? cx : cy;
+    const cIn = isMin ? cp >= bound : cp <= bound;
     if (cIn) {
-      if (!pIn && cx > boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
-        outX[outCount] = boundX;
-        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
+      if (!pIn && (isMin ? cp > bound : cp < bound)) {
+        const t = clamp01((bound - pp) / (cp - pp));
+        outX[outCount] = isX ? bound : clampBetween(px + (cx - px) * t, px, cx);
+        outY[outCount] = isX ? clampBetween(py + (cy - py) * t, py, cy) : bound;
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn && px > boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
-      outX[outCount] = boundX;
-      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
+    } else if (pIn && (isMin ? pp > bound : pp < bound)) {
+      const t = clamp01((bound - pp) / (cp - pp));
+      outX[outCount] = isX ? bound : clampBetween(px + (cx - px) * t, px, cx);
+      outY[outCount] = isX ? clampBetween(py + (cy - py) * t, py, cy) : bound;
       outCount += 1;
     }
     px = cx;
     py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyAgainstMaxX(
-  inX: Float64Array,
-  inY: Float64Array,
-  inCount: number,
-  boundX: number,
-  outX: Float64Array,
-  outY: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inX[inCount - 1]!;
-  let py = inY[inCount - 1]!;
-  let pIn = px <= boundX;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inX[i]!;
-    const cy = inY[i]!;
-    const cIn = cx <= boundX;
-    if (cIn) {
-      if (!pIn && cx < boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
-        outX[outCount] = boundX;
-        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
-        outCount += 1;
-      }
-      outX[outCount] = cx;
-      outY[outCount] = cy;
-      outCount += 1;
-    } else if (pIn && px < boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
-      outX[outCount] = boundX;
-      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyAgainstMinY(
-  inX: Float64Array,
-  inY: Float64Array,
-  inCount: number,
-  boundY: number,
-  outX: Float64Array,
-  outY: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inX[inCount - 1]!;
-  let py = inY[inCount - 1]!;
-  let pIn = py >= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inX[i]!;
-    const cy = inY[i]!;
-    const cIn = cy >= boundY;
-    if (cIn) {
-      if (!pIn && cy > boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
-        outY[outCount] = boundY;
-        outCount += 1;
-      }
-      outX[outCount] = cx;
-      outY[outCount] = cy;
-      outCount += 1;
-    } else if (pIn && py > boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
-      outY[outCount] = boundY;
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyAgainstMaxY(
-  inX: Float64Array,
-  inY: Float64Array,
-  inCount: number,
-  boundY: number,
-  outX: Float64Array,
-  outY: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inX[inCount - 1]!;
-  let py = inY[inCount - 1]!;
-  let pIn = py <= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inX[i]!;
-    const cy = inY[i]!;
-    const cIn = cy <= boundY;
-    if (cIn) {
-      if (!pIn && cy < boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
-        outY[outCount] = boundY;
-        outCount += 1;
-      }
-      outX[outCount] = cx;
-      outY[outCount] = cy;
-      outCount += 1;
-    } else if (pIn && py < boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
-      outY[outCount] = boundY;
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
+    pp = cp;
     pIn = cIn;
   }
   return outCount;
@@ -504,7 +393,7 @@ function fillQuad(
   let nextX = clipPolyX1;
   let nextY = clipPolyY1;
   if (qMinX < clipMinX) {
-    count = clipPolyAgainstMinX(curX, curY, count, clipMinX, nextX, nextY);
+    count = clipPolyAgainstPlane(curX, curY, count, 0, clipMinX, nextX, nextY);
     if (count < 3) {
       return;
     }
@@ -516,7 +405,7 @@ function fillQuad(
     nextY = tmpY;
   }
   if (qMaxX > clipMaxX) {
-    count = clipPolyAgainstMaxX(curX, curY, count, clipMaxX, nextX, nextY);
+    count = clipPolyAgainstPlane(curX, curY, count, 1, clipMaxX, nextX, nextY);
     if (count < 3) {
       return;
     }
@@ -528,7 +417,7 @@ function fillQuad(
     nextY = tmpY;
   }
   if (qMinY < clipMinY) {
-    count = clipPolyAgainstMinY(curX, curY, count, clipMinY, nextX, nextY);
+    count = clipPolyAgainstPlane(curX, curY, count, 2, clipMinY, nextX, nextY);
     if (count < 3) {
       return;
     }
@@ -540,7 +429,7 @@ function fillQuad(
     nextY = tmpY;
   }
   if (qMaxY > clipMaxY) {
-    count = clipPolyAgainstMaxY(curX, curY, count, clipMaxY, nextX, nextY);
+    count = clipPolyAgainstPlane(curX, curY, count, 3, clipMaxY, nextX, nextY);
     if (count < 3) {
       return;
     }
@@ -973,175 +862,58 @@ function drawDelayedMortarPreview(
   const arcX1 = clipSegX1;
   const arcY1 = clipSegY1;
 
-  // Pass 1: Batched 0x0d1015 dark backing underneath dashed ring, cardinal ticks, drop diamond & incoming arc tick
-  setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
-  if (hasClipRect) {
-    fillClippedPolyRing(
+  // Strict 2-Pass: Pass 0 batched 0x0d1015 dark backing -> Pass 1 bright foreground
+  for (let pass = 0; pass < 2; pass += 1) {
+    const isBack = pass === 0;
+    const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
+    if (isBack) {
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+    } else if (hasClipRect) {
+      setLazyFillStyle(baseColor, ringAlpha);
+    }
+    if (hasClipRect) {
+      fillClippedPolyRing(
+        g,
+        landX,
+        landY,
+        blastR,
+        2.6 + pad,
+        UNIT_CIRCLE_20,
+        2,
+        localClipMinX,
+        localClipMaxX,
+        localClipMinY,
+        localClipMaxY,
+      );
+    }
+    if (!isBack) {
+      setLazyFillStyle(baseColor, tickAlpha);
+    }
+    if (hasClipRect) {
+      fillClippedThickLineStyled(g, landX - perimOut, landY, landX - perimIn, landY, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
+      fillClippedThickLineStyled(g, landX + perimIn, landY, landX + perimOut, landY, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
+      fillClippedThickLineStyled(g, landX, landY - perimOut, landX, landY - perimIn, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
+      fillClippedThickLineStyled(g, landX, landY + perimIn, landX, landY + perimOut, 2.2 + pad, localClipMinX, localClipMaxX, localClipMinY, localClipMaxY);
+    }
+    const diamondR = 3.0 + pad * 0.5;
+    fillQuad(
       g,
-      landX,
-      landY,
-      blastR,
-      2.6 + AIM_PREVIEW_BACKING_PAD_PX,
-      UNIT_CIRCLE_24,
-      2,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
+      clamp(landX, minX, maxX),
+      clamp(landY - diamondR, minY, diamondMaxY),
+      clamp(landX + diamondR, minX, maxX),
+      clamp(landY, minY, diamondMaxY),
+      clamp(landX, minX, maxX),
+      clamp(landY + diamondR, minY, diamondMaxY),
+      clamp(landX - diamondR, minX, maxX),
+      clamp(landY, minY, diamondMaxY),
     );
-    fillClippedThickLineStyled(
-      g,
-      landX - perimOut,
-      landY,
-      landX - perimIn,
-      landY,
-      2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-    fillClippedThickLineStyled(
-      g,
-      landX + perimIn,
-      landY,
-      landX + perimOut,
-      landY,
-      2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-    fillClippedThickLineStyled(
-      g,
-      landX,
-      landY - perimOut,
-      landX,
-      landY - perimIn,
-      2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-    fillClippedThickLineStyled(
-      g,
-      landX,
-      landY + perimIn,
-      landX,
-      landY + perimOut,
-      2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-  }
-  const backDiamondR = 3.0 + AIM_PREVIEW_BACKING_PAD_PX * 0.5;
-  fillQuad(
-    g,
-    clamp(landX, minX, maxX),
-    clamp(landY - backDiamondR, minY, diamondMaxY),
-    clamp(landX + backDiamondR, minX, maxX),
-    clamp(landY, minY, diamondMaxY),
-    clamp(landX, minX, maxX),
-    clamp(landY + backDiamondR, minY, diamondMaxY),
-    clamp(landX - backDiamondR, minX, maxX),
-    clamp(landY, minY, diamondMaxY),
-  );
-  if (hasArcTick) {
-    fillThickLineStyled(g, arcX0, arcY0, arcX1, arcY1, 2.0 + AIM_PREVIEW_BACKING_PAD_PX);
-  }
-
-  // Pass 2: Foreground dashed blast-radius landing preview ring (exact blastRadius, clipped cleanly to highway rect)
-  if (hasClipRect) {
-    setLazyFillStyle(baseColor, ringAlpha);
-    fillClippedPolyRing(
-      g,
-      landX,
-      landY,
-      blastR,
-      2.6,
-      UNIT_CIRCLE_24,
-      2,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-  }
-
-  // 2. Four cardinal perimeter bracket ticks at exact blastRadius boundary (clipped to highway rect)
-  setLazyFillStyle(baseColor, tickAlpha);
-  if (hasClipRect) {
-    fillClippedThickLineStyled(
-      g,
-      landX - perimOut,
-      landY,
-      landX - perimIn,
-      landY,
-      2.2,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-    fillClippedThickLineStyled(
-      g,
-      landX + perimIn,
-      landY,
-      landX + perimOut,
-      landY,
-      2.2,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-    fillClippedThickLineStyled(
-      g,
-      landX,
-      landY - perimOut,
-      landX,
-      landY - perimIn,
-      2.2,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-    fillClippedThickLineStyled(
-      g,
-      landX,
-      landY + perimIn,
-      landX,
-      landY + perimOut,
-      2.2,
-      localClipMinX,
-      localClipMaxX,
-      localClipMinY,
-      localClipMaxY,
-    );
-  }
-
-  // 3. Surgical drop center diamond (avoids redundant +-3.5..11px cross arms behind generic reticle;
-  //    clamped strictly inside highway rect so edge/corner aims never protrude outside guardrails/HUD)
-  fillQuad(
-    g,
-    clamp(landX, minX, maxX),
-    clamp(landY - 3.0, minY, diamondMaxY),
-    clamp(landX + 3.0, minX, maxX),
-    clamp(landY, minY, diamondMaxY),
-    clamp(landX, minX, maxX),
-    clamp(landY + 3.0, minY, diamondMaxY),
-    clamp(landX - 3.0, minX, maxX),
-    clamp(landY, minY, diamondMaxY),
-  );
-
-  // 4. Subtle incoming arc indicator ticks toward turret origin (clipped to highway rect)
-  if (hasArcTick) {
-    fillThickLine(g, arcX0, arcY0, arcX1, arcY1, 2.0, baseColor, ringAlpha);
+    if (hasArcTick) {
+      if (isBack) {
+        fillThickLineStyled(g, arcX0, arcY0, arcX1, arcY1, 2.0 + pad);
+      } else {
+        fillThickLine(g, arcX0, arcY0, arcX1, arcY1, 2.0, baseColor, ringAlpha);
+      }
+    }
   }
 }
 
@@ -1216,133 +988,32 @@ function drawBreachScatterPreview(
   const scatterIn = overheated ? 23 : 16;
   const scatterOut = overheated ? 27 : 20;
 
-  // Pass 1: Batched 0x0d1015 dark backing underneath spread-cone ticks, sweet-spot arc, caliper serifs & cursor ticks
-  setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
-  for (let s = 0; s < 3; s += 1) {
-    const r0 = sweetSpotR * (0.28 + s * 0.26);
-    const r1 = sweetSpotR * (0.42 + s * 0.26);
-    const segEnd = s === 2 ? sweetSpotR : r1;
-    fillThickLineStyled(
-      g,
-      turretX + lCos * r0,
-      turretY + lSin * r0,
-      turretX + lCos * segEnd,
-      turretY + lSin * segEnd,
-      2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-    );
-    fillThickLineStyled(
-      g,
-      turretX + rCos * r0,
-      turretY + rSin * r0,
-      turretX + rCos * segEnd,
-      turretY + rSin * segEnd,
-      2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-    );
+  // Strict 2-Pass: Pass 0 batched 0x0d1015 dark backing -> Pass 1 bright foreground
+  for (let pass = 0; pass < 2; pass += 1) {
+    const isBack = pass === 0;
+    const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
+    if (isBack) {
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+    } else {
+      setLazyFillStyle(coneColor, coneAlpha);
+    }
+    for (let s = 0; s < 3; s += 1) {
+      const r0 = sweetSpotR * (0.28 + s * 0.26);
+      const segEnd = s === 2 ? sweetSpotR : sweetSpotR * (0.42 + s * 0.26);
+      fillThickLineStyled(g, turretX + lCos * r0, turretY + lSin * r0, turretX + lCos * segEnd, turretY + lSin * segEnd, 2.2 + pad);
+      fillThickLineStyled(g, turretX + rCos * r0, turretY + rSin * r0, turretX + rCos * segEnd, turretY + rSin * segEnd, 2.2 + pad);
+    }
+    if (isBack) {
+      fillDashedArcStyled(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4 + pad);
+    } else {
+      fillDashedArc(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4, arcColor, arcAlpha);
+      setLazyFillStyle(coneColor, coneAlpha);
+    }
+    fillThickLineStyled(g, turretX + lCos * sweetSpotR, turretY + lSin * sweetSpotR, turretX + lCos * sweetSpotR - lPerpX * 7, turretY + lSin * sweetSpotR - lPerpY * 7, 2.2 + pad);
+    fillThickLineStyled(g, turretX + rCos * sweetSpotR, turretY + rSin * sweetSpotR, turretX + rCos * sweetSpotR + rPerpX * 7, turretY + rSin * sweetSpotR + rPerpY * 7, 2.2 + pad);
+    fillThickLineStyled(g, cx + perpX * scatterIn - cos * 5, cy + perpY * scatterIn - sin * 5, cx + perpX * scatterOut + cos * 6, cy + perpY * scatterOut + sin * 6, 2.2 + pad);
+    fillThickLineStyled(g, cx - perpX * scatterIn - cos * 5, cy - perpY * scatterIn - sin * 5, cx - perpX * scatterOut + cos * 6, cy - perpY * scatterOut + sin * 6, 2.2 + pad);
   }
-  fillDashedArcStyled(
-    g,
-    turretX,
-    turretY,
-    sweetSpotR,
-    leftAngle,
-    rightAngle,
-    5,
-    2.4 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    turretX + lCos * sweetSpotR,
-    turretY + lSin * sweetSpotR,
-    turretX + lCos * sweetSpotR - lPerpX * 7,
-    turretY + lSin * sweetSpotR - lPerpY * 7,
-    2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    turretX + rCos * sweetSpotR,
-    turretY + rSin * sweetSpotR,
-    turretX + rCos * sweetSpotR + rPerpX * 7,
-    turretY + rSin * sweetSpotR + rPerpY * 7,
-    2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    cx + perpX * scatterIn - cos * 5,
-    cy + perpY * scatterIn - sin * 5,
-    cx + perpX * scatterOut + cos * 6,
-    cy + perpY * scatterOut + sin * 6,
-    2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    cx - perpX * scatterIn - cos * 5,
-    cy - perpY * scatterIn - sin * 5,
-    cx - perpX * scatterOut + cos * 6,
-    cy - perpY * scatterOut + sin * 6,
-    2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-
-  // Pass 2: Foreground spread-cone directional ticks, dashed sweet-spot arc, caliper serifs & cursor ticks
-  setLazyFillStyle(coneColor, coneAlpha);
-  for (let s = 0; s < 3; s += 1) {
-    const r0 = sweetSpotR * (0.28 + s * 0.26);
-    const r1 = sweetSpotR * (0.42 + s * 0.26);
-    const segEnd = s === 2 ? sweetSpotR : r1;
-    fillThickLineStyled(
-      g,
-      turretX + lCos * r0,
-      turretY + lSin * r0,
-      turretX + lCos * segEnd,
-      turretY + lSin * segEnd,
-      2.2,
-    );
-    fillThickLineStyled(
-      g,
-      turretX + rCos * r0,
-      turretY + rSin * r0,
-      turretX + rCos * segEnd,
-      turretY + rSin * segEnd,
-      2.2,
-    );
-  }
-
-  // 2. Subtle dashed optimal-range (sweet-spot) arc centered on turret within aim cone
-  fillDashedArc(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4, arcColor, arcAlpha);
-
-  // Inward caliper serifs anchoring the sweet-spot arc ends & cursor twin directional spread ticks
-  setLazyFillStyle(coneColor, coneAlpha);
-  fillThickLineStyled(
-    g,
-    turretX + lCos * sweetSpotR,
-    turretY + lSin * sweetSpotR,
-    turretX + lCos * sweetSpotR - lPerpX * 7,
-    turretY + lSin * sweetSpotR - lPerpY * 7,
-    2.2,
-  );
-  fillThickLineStyled(
-    g,
-    turretX + rCos * sweetSpotR,
-    turretY + rSin * sweetSpotR,
-    turretX + rCos * sweetSpotR + rPerpX * 7,
-    turretY + rSin * sweetSpotR + rPerpY * 7,
-    2.2,
-  );
-  fillThickLineStyled(
-    g,
-    cx + perpX * scatterIn - cos * 5,
-    cy + perpY * scatterIn - sin * 5,
-    cx + perpX * scatterOut + cos * 6,
-    cy + perpY * scatterOut + sin * 6,
-    2.2,
-  );
-  fillThickLineStyled(
-    g,
-    cx - perpX * scatterIn - cos * 5,
-    cy - perpY * scatterIn - sin * 5,
-    cx - perpX * scatterOut + cos * 6,
-    cy - perpY * scatterOut + sin * 6,
-    2.2,
-  );
 }
 
 function drawReturningBladePreview(
@@ -1418,159 +1089,81 @@ function drawReturningBladePreview(
   const apexClearR = overheated ? 24 : 15;
   const dashCount = 7;
 
-  // Pass 1: Batched 0x0d1015 dark backing underneath apex diamond, outbound ticks, curved return dashes & chevron
-  setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
-  const backDiamondW = 2.2 + AIM_PREVIEW_BACKING_PAD_PX;
-  fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, backDiamondW);
-  fillThickLineStyled(g, apexX, apexY - d, apexX + arm, apexY - d + arm, backDiamondW);
-  fillThickLineStyled(g, apexX + d - arm, apexY - arm, apexX + d, apexY, backDiamondW);
-  fillThickLineStyled(g, apexX + d, apexY, apexX + d - arm, apexY + arm, backDiamondW);
-  fillThickLineStyled(g, apexX + arm, apexY + d - arm, apexX, apexY + d, backDiamondW);
-  fillThickLineStyled(g, apexX, apexY + d, apexX - arm, apexY + d - arm, backDiamondW);
-  fillThickLineStyled(g, apexX - d + arm, apexY + arm, apexX - d, apexY, backDiamondW);
-  fillThickLineStyled(g, apexX - d, apexY, apexX - d + arm, apexY - arm, backDiamondW);
+  // Strict 2-Pass: Pass 0 batched 0x0d1015 dark backing -> Pass 1 bright foreground
+  for (let pass = 0; pass < 2; pass += 1) {
+    const isBack = pass === 0;
+    const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
+    if (isBack) {
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+    } else {
+      setLazyFillStyle(outColor, outAlpha);
+    }
+    const diamondW = 2.2 + pad;
+    fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, diamondW);
+    fillThickLineStyled(g, apexX, apexY - d, apexX + arm, apexY - d + arm, diamondW);
+    fillThickLineStyled(g, apexX + d - arm, apexY - arm, apexX + d, apexY, diamondW);
+    fillThickLineStyled(g, apexX + d, apexY, apexX + d - arm, apexY + arm, diamondW);
+    fillThickLineStyled(g, apexX + arm, apexY + d - arm, apexX, apexY + d, diamondW);
+    fillThickLineStyled(g, apexX, apexY + d, apexX - arm, apexY + d - arm, diamondW);
+    fillThickLineStyled(g, apexX - d + arm, apexY + arm, apexX - d, apexY, diamondW);
+    fillThickLineStyled(g, apexX - d, apexY, apexX - d + arm, apexY - arm, diamondW);
 
-  if (chordLen > 48) {
-    const ox = -chordX / chordLen;
-    const oy = -chordY / chordLen;
-    const maxOutboundDist = chordLen - apexClearR;
-    for (let k = 0; k < 3; k += 1) {
-      const dist0 = chordLen * (0.28 + k * 0.18);
-      const dist1 = Math.min(dist0 + 12, maxOutboundDist);
-      if (dist1 - dist0 < 3) {
+    if (chordLen > 48) {
+      const ox = -chordX / chordLen;
+      const oy = -chordY / chordLen;
+      const maxOutboundDist = chordLen - apexClearR;
+      for (let k = 0; k < 3; k += 1) {
+        const dist0 = chordLen * (0.28 + k * 0.18);
+        const dist1 = Math.min(dist0 + 12, maxOutboundDist);
+        if (dist1 - dist0 < 3) {
+          continue;
+        }
+        fillThickLineStyled(g, turretX + ox * dist0, turretY + oy * dist0, turretX + ox * dist1, turretY + oy * dist1, 1.8 + pad);
+      }
+    }
+
+    if (!isBack) {
+      setLazyFillStyle(retColor, retAlpha);
+    }
+    for (let i = 0; i < dashCount; i += 1) {
+      const t0 = 0.08 + i * 0.118;
+      const t1 = t0 + 0.068;
+      const arc0 = 4 * t0 * (1 - t0);
+      const arc1 = 4 * t1 * (1 - t1);
+      let x0 = clamp(apexX + chordX * t0 + perpX * peakArc * arc0, padMinX, padMaxX);
+      let y0 = apexY + chordY * t0 + perpY * peakArc * arc0;
+      const x1 = clamp(apexX + chordX * t1 + perpX * peakArc * arc1, padMinX, padMaxX);
+      const y1 = apexY + chordY * t1 + perpY * peakArc * arc1;
+      const d1Apex = Math.hypot(x1 - apexX, y1 - apexY);
+      if (d1Apex <= apexClearR) {
         continue;
       }
-      fillThickLineStyled(
-        g,
-        turretX + ox * dist0,
-        turretY + oy * dist0,
-        turretX + ox * dist1,
-        turretY + oy * dist1,
-        1.8 + AIM_PREVIEW_BACKING_PAD_PX,
-      );
-    }
-  }
-
-  for (let i = 0; i < dashCount; i += 1) {
-    const t0 = 0.08 + i * 0.118;
-    const t1 = t0 + 0.068;
-    const arc0 = 4 * t0 * (1 - t0);
-    const arc1 = 4 * t1 * (1 - t1);
-    let x0 = clamp(apexX + chordX * t0 + perpX * peakArc * arc0, padMinX, padMaxX);
-    let y0 = apexY + chordY * t0 + perpY * peakArc * arc0;
-    const x1 = clamp(apexX + chordX * t1 + perpX * peakArc * arc1, padMinX, padMaxX);
-    const y1 = apexY + chordY * t1 + perpY * peakArc * arc1;
-    const d1Apex = Math.hypot(x1 - apexX, y1 - apexY);
-    if (d1Apex <= apexClearR) {
-      continue;
-    }
-    const d0Apex = Math.hypot(x0 - apexX, y0 - apexY);
-    if (d0Apex < apexClearR) {
-      const segDx0 = x1 - x0;
-      const segDy0 = y1 - y0;
-      const segLen0 = Math.hypot(segDx0, segDy0);
-      if (segLen0 <= 1e-4) {
-        continue;
+      const d0Apex = Math.hypot(x0 - apexX, y0 - apexY);
+      if (d0Apex < apexClearR) {
+        const segDx0 = x1 - x0;
+        const segDy0 = y1 - y0;
+        const segLen0 = Math.hypot(segDx0, segDy0);
+        if (segLen0 <= 1e-4) {
+          continue;
+        }
+        const trim = Math.min(0.95, (apexClearR - d0Apex) / Math.max(1e-4, d1Apex - d0Apex));
+        x0 += segDx0 * trim;
+        y0 += segDy0 * trim;
+        if (Math.hypot(x1 - x0, y1 - y0) < 2.5) {
+          continue;
+        }
       }
-      const trim = Math.min(0.95, (apexClearR - d0Apex) / Math.max(1e-4, d1Apex - d0Apex));
-      x0 += segDx0 * trim;
-      y0 += segDy0 * trim;
-      if (Math.hypot(x1 - x0, y1 - y0) < 2.5) {
-        continue;
-      }
-    }
-    fillThickLineStyled(g, x0, y0, x1, y1, 2.4 + AIM_PREVIEW_BACKING_PAD_PX);
+      fillThickLineStyled(g, x0, y0, x1, y1, 2.4 + pad);
 
-    if (i === 3 && d1Apex > apexClearR + 7) {
-      const segDx = x1 - x0;
-      const segDy = y1 - y0;
-      const segLen = Math.hypot(segDx, segDy);
-      if (segLen > 1e-4) {
-        const sx = segDx / segLen;
-        const sy = segDy / segLen;
-        fillChevronStyled(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2 + AIM_PREVIEW_BACKING_PAD_PX);
-      }
-    }
-  }
-
-  // Pass 2: Foreground apex turnaround diamond + outbound guide ticks
-  setLazyFillStyle(outColor, outAlpha);
-  // Top vertex corner
-  fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, 2.2);
-  fillThickLineStyled(g, apexX, apexY - d, apexX + arm, apexY - d + arm, 2.2);
-  // Right vertex corner
-  fillThickLineStyled(g, apexX + d - arm, apexY - arm, apexX + d, apexY, 2.2);
-  fillThickLineStyled(g, apexX + d, apexY, apexX + d - arm, apexY + arm, 2.2);
-  // Bottom vertex corner
-  fillThickLineStyled(g, apexX + arm, apexY + d - arm, apexX, apexY + d, 2.2);
-  fillThickLineStyled(g, apexX, apexY + d, apexX - arm, apexY + d - arm, 2.2);
-  // Left vertex corner
-  fillThickLineStyled(g, apexX - d + arm, apexY + arm, apexX - d, apexY, 2.2);
-  fillThickLineStyled(g, apexX - d, apexY, apexX - d + arm, apexY - arm, 2.2);
-
-  // Subtle outbound guide ticks along direct line (clipped outside apex cursor/overheat clearance)
-  if (chordLen > 48) {
-    const ox = -chordX / chordLen;
-    const oy = -chordY / chordLen;
-    const maxOutboundDist = chordLen - apexClearR;
-    for (let k = 0; k < 3; k += 1) {
-      const dist0 = chordLen * (0.28 + k * 0.18);
-      const dist1 = Math.min(dist0 + 12, maxOutboundDist);
-      if (dist1 - dist0 < 3) {
-        continue;
-      }
-      fillThickLineStyled(
-        g,
-        turretX + ox * dist0,
-        turretY + oy * dist0,
-        turretX + ox * dist1,
-        turretY + oy * dist1,
-        1.8,
-      );
-    }
-  }
-
-  // Hot 134% curved return flank dashes from apex back toward turret (respecting apex cursor/overheat clearance)
-  setLazyFillStyle(retColor, retAlpha);
-  for (let i = 0; i < dashCount; i += 1) {
-    const t0 = 0.08 + i * 0.118;
-    const t1 = t0 + 0.068;
-    const arc0 = 4 * t0 * (1 - t0);
-    const arc1 = 4 * t1 * (1 - t1);
-    let x0 = clamp(apexX + chordX * t0 + perpX * peakArc * arc0, padMinX, padMaxX);
-    let y0 = apexY + chordY * t0 + perpY * peakArc * arc0;
-    const x1 = clamp(apexX + chordX * t1 + perpX * peakArc * arc1, padMinX, padMaxX);
-    const y1 = apexY + chordY * t1 + perpY * peakArc * arc1;
-    const d1Apex = Math.hypot(x1 - apexX, y1 - apexY);
-    if (d1Apex <= apexClearR) {
-      continue;
-    }
-    const d0Apex = Math.hypot(x0 - apexX, y0 - apexY);
-    if (d0Apex < apexClearR) {
-      const segDx0 = x1 - x0;
-      const segDy0 = y1 - y0;
-      const segLen0 = Math.hypot(segDx0, segDy0);
-      if (segLen0 <= 1e-4) {
-        continue;
-      }
-      const trim = Math.min(0.95, (apexClearR - d0Apex) / Math.max(1e-4, d1Apex - d0Apex));
-      x0 += segDx0 * trim;
-      y0 += segDy0 * trim;
-      if (Math.hypot(x1 - x0, y1 - y0) < 2.5) {
-        continue;
-      }
-    }
-    fillThickLineStyled(g, x0, y0, x1, y1, 2.4);
-
-    // Return-direction arrowhead chevron on mid-return dash (only when outside apex clearance)
-    if (i === 3 && d1Apex > apexClearR + 7) {
-      const segDx = x1 - x0;
-      const segDy = y1 - y0;
-      const segLen = Math.hypot(segDx, segDy);
-      if (segLen > 1e-4) {
-        const sx = segDx / segLen;
-        const sy = segDy / segLen;
-        fillChevronStyled(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2);
+      if (i === 3 && d1Apex > apexClearR + 7) {
+        const segDx = x1 - x0;
+        const segDy = y1 - y0;
+        const segLen = Math.hypot(segDx, segDy);
+        if (segLen > 1e-4) {
+          const sx = segDx / segLen;
+          const sy = segDy / segLen;
+          fillChevronStyled(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2 + pad);
+        }
       }
     }
   }
@@ -1762,187 +1355,52 @@ function drawEscalatingLancePreview(
   const segLen = Math.min(28, stepD * 0.56);
   const chevronOffset = overheated ? 31 : 23;
 
-  // Pass 1: Batched 0x0d1015 dark backing underneath rail ticks, capacitor hash ticks & cursor spearhead chevron
-  setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
-  for (let i = 0; i < segmentCount; i += 1) {
-    const d0 = startD + i * stepD;
-    const d1 = d0 + segLen;
-    if (!hasExclusion || d1 <= exclMin || d0 >= exclMax) {
-      fillThickLineStyled(
-        g,
-        turretX + cos * d0,
-        turretY + sin * d0,
-        turretX + cos * d1,
-        turretY + sin * d1,
-        backRailThickness,
-      );
+  // Strict 2-Pass: Pass 0 batched 0x0d1015 dark backing -> Pass 1 bright foreground
+  for (let pass = 0; pass < 2; pass += 1) {
+    const isBack = pass === 0;
+    const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
+    const segW = railThickness + pad;
+    if (isBack) {
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
     } else {
-      const leftEnd = Math.min(d1, exclMin);
-      if (leftEnd - d0 >= 4) {
-        fillThickLineStyled(
-          g,
-          turretX + cos * d0,
-          turretY + sin * d0,
-          turretX + cos * leftEnd,
-          turretY + sin * leftEnd,
-          backRailThickness,
-        );
-      }
-      const rightStart = Math.max(d0, exclMax);
-      if (d1 - rightStart >= 4) {
-        fillThickLineStyled(
-          g,
-          turretX + cos * rightStart,
-          turretY + sin * rightStart,
-          turretX + cos * d1,
-          turretY + sin * d1,
-          backRailThickness,
-        );
+      setLazyFillStyle(railColor, railAlpha);
+    }
+    for (let i = 0; i < segmentCount; i += 1) {
+      const d0 = startD + i * stepD;
+      const d1 = d0 + segLen;
+      if (!hasExclusion || d1 <= exclMin || d0 >= exclMax) {
+        fillThickLineStyled(g, turretX + cos * d0, turretY + sin * d0, turretX + cos * d1, turretY + sin * d1, segW);
+      } else {
+        const leftEnd = Math.min(d1, exclMin);
+        if (leftEnd - d0 >= 4) {
+          fillThickLineStyled(g, turretX + cos * d0, turretY + sin * d0, turretX + cos * leftEnd, turretY + sin * leftEnd, segW);
+        }
+        const rightStart = Math.max(d0, exclMax);
+        if (d1 - rightStart >= 4) {
+          fillThickLineStyled(g, turretX + cos * rightStart, turretY + sin * rightStart, turretX + cos * d1, turretY + sin * d1, segW);
+        }
       }
     }
-    if (i % 2 === 1) {
-      const midD = d0 * 0.5 + d1 * 0.5;
+    if (spreadRad > 1e-4 && railAlpha > 0) {
+      drawFlankingSpreadTicks(
+        g, turretX, turretY, cursorX, cursorY, aimAngle, spreadRad,
+        minX, maxX, minY, maxCursorY + CURSOR_DEFENSE_MARGIN,
+        range, clearR, 5, 22, 0.45, 1.8, isBack ? 'backing' : 'foreground',
+      );
+    }
+    if (!isBack) {
+      setLazyFillStyle(coreColor, coreAlpha);
+    }
+    for (let i = 1; i < segmentCount; i += 2) {
+      const midD = startD + i * stepD + segLen * 0.5;
       if (!hasExclusion || Math.abs(midD - cursorDist) >= exclRadius + 2) {
         const mx = turretX + cos * midD;
         const my = turretY + sin * midD;
-        fillThickLineStyled(
-          g,
-          mx - perpX * 5.5,
-          my - perpY * 5.5,
-          mx + perpX * 5.5,
-          my + perpY * 5.5,
-          1.8 + AIM_PREVIEW_BACKING_PAD_PX,
-        );
+        fillThickLineStyled(g, mx - perpX * 5.5, my - perpY * 5.5, mx + perpX * 5.5, my + perpY * 5.5, 1.8 + pad);
       }
     }
+    fillChevronStyled(g, cursorX + cos * chevronOffset, cursorY + sin * chevronOffset, cos, sin, perpX, perpY, 7.5, 6, 2.2 + pad);
   }
-  fillChevronStyled(
-    g,
-    cursorX + cos * chevronOffset,
-    cursorY + sin * chevronOffset,
-    cos,
-    sin,
-    perpX,
-    perpY,
-    7.5,
-    6,
-    2.2 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  if (spreadRad > 1e-4 && railAlpha > 0) {
-    drawFlankingSpreadTicks(
-      g,
-      turretX,
-      turretY,
-      cursorX,
-      cursorY,
-      aimAngle,
-      spreadRad,
-      minX,
-      maxX,
-      minY,
-      maxCursorY + CURSOR_DEFENSE_MARGIN,
-      range,
-      clearR,
-      5,
-      22,
-      0.45,
-      1.8,
-      'backing',
-    );
-  }
-
-  // Pass 2: Foreground rail ticks, flanking spread ticks, capacitor hash ticks & cursor spearhead chevron
-  setLazyFillStyle(railColor, railAlpha);
-  for (let i = 0; i < segmentCount; i += 1) {
-    const d0 = startD + i * stepD;
-    const d1 = d0 + segLen;
-    if (!hasExclusion || d1 <= exclMin || d0 >= exclMax) {
-      fillThickLineStyled(
-        g,
-        turretX + cos * d0,
-        turretY + sin * d0,
-        turretX + cos * d1,
-        turretY + sin * d1,
-        railThickness,
-      );
-    } else {
-      const leftEnd = Math.min(d1, exclMin);
-      if (leftEnd - d0 >= 4) {
-        fillThickLineStyled(
-          g,
-          turretX + cos * d0,
-          turretY + sin * d0,
-          turretX + cos * leftEnd,
-          turretY + sin * leftEnd,
-          railThickness,
-        );
-      }
-      const rightStart = Math.max(d0, exclMax);
-      if (d1 - rightStart >= 4) {
-        fillThickLineStyled(
-          g,
-          turretX + cos * rightStart,
-          turretY + sin * rightStart,
-          turretX + cos * d1,
-          turretY + sin * d1,
-          railThickness,
-        );
-      }
-    }
-  }
-  if (spreadRad > 1e-4 && railAlpha > 0) {
-    drawFlankingSpreadTicks(
-      g,
-      turretX,
-      turretY,
-      cursorX,
-      cursorY,
-      aimAngle,
-      spreadRad,
-      minX,
-      maxX,
-      minY,
-      maxCursorY + CURSOR_DEFENSE_MARGIN,
-      range,
-      clearR,
-      5,
-      22,
-      0.45,
-      1.8,
-      'foreground',
-    );
-  }
-  setLazyFillStyle(coreColor, coreAlpha);
-  for (let i = 1; i < segmentCount; i += 2) {
-    const d0 = startD + i * stepD;
-    const midD = d0 + segLen * 0.5;
-    if (!hasExclusion || Math.abs(midD - cursorDist) >= exclRadius + 2) {
-      const mx = turretX + cos * midD;
-      const my = turretY + sin * midD;
-      fillThickLineStyled(
-        g,
-        mx - perpX * 5.5,
-        my - perpY * 5.5,
-        mx + perpX * 5.5,
-        my + perpY * 5.5,
-        1.8,
-      );
-    }
-  }
-
-  // 2. Piercing needle cursor spearhead offset outside generic r=10px reticle (and r=18px overheat ring)
-  fillChevronStyled(
-    g,
-    cursorX + cos * chevronOffset,
-    cursorY + sin * chevronOffset,
-    cos,
-    sin,
-    perpX,
-    perpY,
-    7.5,
-    6,
-    2.2,
-  );
 }
 
 function drawPierceSlugPreview(
@@ -1995,191 +1453,36 @@ function drawPierceSlugPreview(
   const leadFar = leadNear + 16;
   const chevronOffset = overheated ? 30.5 : 20;
 
-  // Pass 1: Batched 0x0d1015 dark backing underneath rail brackets, lead-in ticks & forward chevron
-  setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
-  fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx + cos * halfH, ly + sin * halfH, 2.8 + AIM_PREVIEW_BACKING_PAD_PX);
-  fillThickLineStyled(
-    g,
-    lx + cos * halfH,
-    ly + sin * halfH,
-    lx + cos * halfH - perpX * serif,
-    ly + sin * halfH - perpY * serif,
-    2.4 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    lx - cos * halfH,
-    ly - sin * halfH,
-    lx - cos * halfH - perpX * serif,
-    ly - sin * halfH - perpY * serif,
-    2.4 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx + cos * halfH, ry + sin * halfH, 2.8 + AIM_PREVIEW_BACKING_PAD_PX);
-  fillThickLineStyled(
-    g,
-    rx + cos * halfH,
-    ry + sin * halfH,
-    rx + cos * halfH + perpX * serif,
-    ry + sin * halfH + perpY * serif,
-    2.4 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    rx - cos * halfH,
-    ry - sin * halfH,
-    rx - cos * halfH + perpX * serif,
-    ry - sin * halfH + perpY * serif,
-    2.4 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    cx - cos * leadFar + perpX * 4.5,
-    cy - sin * leadFar + perpY * 4.5,
-    cx - cos * leadNear + perpX * 4.5,
-    cy - sin * leadNear + perpY * 4.5,
-    2.0 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillThickLineStyled(
-    g,
-    cx - cos * leadFar - perpX * 4.5,
-    cy - sin * leadFar - perpY * 4.5,
-    cx - cos * leadNear - perpX * 4.5,
-    cy - sin * leadNear - perpY * 4.5,
-    2.0 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  fillChevronStyled(
-    g,
-    cx + cos * chevronOffset,
-    cy + sin * chevronOffset,
-    cos,
-    sin,
-    perpX,
-    perpY,
-    8.5,
-    8.5,
-    2.6 + AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  if (spreadRad > 1e-4 && bracketAlpha > 0) {
-    drawFlankingSpreadTicks(
-      g,
-      turretX,
-      turretY,
-      cx,
-      cy,
-      aimAngle,
-      spreadRad,
-      minX,
-      maxX,
-      minY,
-      maxCursorY + CURSOR_DEFENSE_MARGIN,
-      range,
-      overheated ? 23 : 14,
-      4,
-      22,
-      0.42,
-      2.0,
-      'backing',
-    );
+  // Strict 2-Pass: Pass 0 batched 0x0d1015 dark backing -> Pass 1 bright foreground
+  for (let pass = 0; pass < 2; pass += 1) {
+    const isBack = pass === 0;
+    const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
+    if (isBack) {
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+    } else {
+      setLazyFillStyle(bracketColor, bracketAlpha);
+    }
+    fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx + cos * halfH, ly + sin * halfH, 2.8 + pad);
+    fillThickLineStyled(g, lx + cos * halfH, ly + sin * halfH, lx + cos * halfH - perpX * serif, ly + sin * halfH - perpY * serif, 2.4 + pad);
+    fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx - cos * halfH - perpX * serif, ly - sin * halfH - perpY * serif, 2.4 + pad);
+    fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx + cos * halfH, ry + sin * halfH, 2.8 + pad);
+    fillThickLineStyled(g, rx + cos * halfH, ry + sin * halfH, rx + cos * halfH + perpX * serif, ry + sin * halfH + perpY * serif, 2.4 + pad);
+    fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx - cos * halfH + perpX * serif, ry - sin * halfH + perpY * serif, 2.4 + pad);
+    fillThickLineStyled(g, cx - cos * leadFar + perpX * 4.5, cy - sin * leadFar + perpY * 4.5, cx - cos * leadNear + perpX * 4.5, cy - sin * leadNear + perpY * 4.5, 2.0 + pad);
+    fillThickLineStyled(g, cx - cos * leadFar - perpX * 4.5, cy - sin * leadFar - perpY * 4.5, cx - cos * leadNear - perpX * 4.5, cy - sin * leadNear - perpY * 4.5, 2.0 + pad);
+    if (spreadRad > 1e-4 && bracketAlpha > 0) {
+      drawFlankingSpreadTicks(
+        g, turretX, turretY, cx, cy, aimAngle, spreadRad,
+        minX, maxX, minY, maxCursorY + CURSOR_DEFENSE_MARGIN,
+        range, overheated ? 23 : 14, 4, 22, 0.42, 2.0, isBack ? 'backing' : 'foreground',
+      );
+    }
+    if (isBack) {
+      fillChevronStyled(g, cx + cos * chevronOffset, cy + sin * chevronOffset, cos, sin, perpX, perpY, 8.5, 8.5, 2.6 + pad);
+    } else {
+      fillChevron(g, cx + cos * chevronOffset, cy + sin * chevronOffset, cos, sin, perpX, perpY, 8.5, 8.5, 2.6, chevronColor, chevronAlpha);
+    }
   }
-
-  // Pass 2: Foreground heavy rail brackets + lead-in ticks + flanking spread ticks + forward knockback chevron
-  setLazyFillStyle(bracketColor, bracketAlpha);
-
-  // Left heavy rail bracket
-  fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx + cos * halfH, ly + sin * halfH, 2.8);
-  fillThickLineStyled(
-    g,
-    lx + cos * halfH,
-    ly + sin * halfH,
-    lx + cos * halfH - perpX * serif,
-    ly + sin * halfH - perpY * serif,
-    2.4,
-  );
-  fillThickLineStyled(
-    g,
-    lx - cos * halfH,
-    ly - sin * halfH,
-    lx - cos * halfH - perpX * serif,
-    ly - sin * halfH - perpY * serif,
-    2.4,
-  );
-
-  // Right heavy rail bracket
-  fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx + cos * halfH, ry + sin * halfH, 2.8);
-  fillThickLineStyled(
-    g,
-    rx + cos * halfH,
-    ry + sin * halfH,
-    rx + cos * halfH + perpX * serif,
-    ry + sin * halfH + perpY * serif,
-    2.4,
-  );
-  fillThickLineStyled(
-    g,
-    rx - cos * halfH,
-    ry - sin * halfH,
-    rx - cos * halfH + perpX * serif,
-    ry - sin * halfH + perpY * serif,
-    2.4,
-  );
-
-  // Twin parallel rail lead-in ticks behind reticle
-  fillThickLineStyled(
-    g,
-    cx - cos * leadFar + perpX * 4.5,
-    cy - sin * leadFar + perpY * 4.5,
-    cx - cos * leadNear + perpX * 4.5,
-    cy - sin * leadNear + perpY * 4.5,
-    2.0,
-  );
-  fillThickLineStyled(
-    g,
-    cx - cos * leadFar - perpX * 4.5,
-    cy - sin * leadFar - perpY * 4.5,
-    cx - cos * leadNear - perpX * 4.5,
-    cy - sin * leadNear - perpY * 4.5,
-    2.0,
-  );
-
-  // Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
-  if (spreadRad > 1e-4 && bracketAlpha > 0) {
-    drawFlankingSpreadTicks(
-      g,
-      turretX,
-      turretY,
-      cx,
-      cy,
-      aimAngle,
-      spreadRad,
-      minX,
-      maxX,
-      minY,
-      maxCursorY + CURSOR_DEFENSE_MARGIN,
-      range,
-      overheated ? 23 : 14,
-      4,
-      22,
-      0.42,
-      2.0,
-      'foreground',
-    );
-  }
-
-  // 2. Crisp forward knockback chevron tick ahead of reticle (clears r=18px overheat ring)
-  fillChevron(
-    g,
-    cx + cos * chevronOffset,
-    cy + sin * chevronOffset,
-    cos,
-    sin,
-    perpX,
-    perpY,
-    8.5,
-    8.5,
-    2.6,
-    chevronColor,
-    chevronAlpha,
-  );
 }
 
 function pointToSegDistSq(
@@ -2330,89 +1633,18 @@ function drawRapidStreamPreview(
   const rCos = Math.cos(aimAngle + tiltRad);
   const rSin = Math.sin(aimAngle + tiltRad);
 
-  // Pass 1: Batched 0x0d1015 dark backing underneath left & right dynamic bloom brackets
-  setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
-  tryDrawRapidBracket(
-    g,
-    cx,
-    cy,
-    cx + perpX * bloomHalfPx,
-    cy + perpY * bloomHalfPx,
-    lCos,
-    lSin,
-    -lSin,
-    lCos,
-    perpX,
-    perpY,
-    -1,
-    bracketMinX,
-    bracketMaxX,
-    bracketMinY,
-    bracketMaxY,
-    minClearSq,
-    AIM_PREVIEW_BACKING_PAD_PX,
-  );
-  tryDrawRapidBracket(
-    g,
-    cx,
-    cy,
-    cx - perpX * bloomHalfPx,
-    cy - perpY * bloomHalfPx,
-    rCos,
-    rSin,
-    -rSin,
-    rCos,
-    -perpX,
-    -perpY,
-    1,
-    bracketMinX,
-    bracketMaxX,
-    bracketMinY,
-    bracketMaxY,
-    minClearSq,
-    AIM_PREVIEW_BACKING_PAD_PX,
-  );
-
-  // Pass 2: Foreground left & right dynamic bloom brackets
-  setLazyFillStyle(color, alpha);
-  tryDrawRapidBracket(
-    g,
-    cx,
-    cy,
-    cx + perpX * bloomHalfPx,
-    cy + perpY * bloomHalfPx,
-    lCos,
-    lSin,
-    -lSin,
-    lCos,
-    perpX,
-    perpY,
-    -1,
-    bracketMinX,
-    bracketMaxX,
-    bracketMinY,
-    bracketMaxY,
-    minClearSq,
-  );
-  tryDrawRapidBracket(
-    g,
-    cx,
-    cy,
-    cx - perpX * bloomHalfPx,
-    cy - perpY * bloomHalfPx,
-    rCos,
-    rSin,
-    -rSin,
-    rCos,
-    -perpX,
-    -perpY,
-    1,
-    bracketMinX,
-    bracketMaxX,
-    bracketMinY,
-    bracketMaxY,
-    minClearSq,
-  );
+  // Strict 2-Pass: Pass 0 batched 0x0d1015 dark backing -> Pass 1 bright foreground
+  for (let pass = 0; pass < 2; pass += 1) {
+    const isBack = pass === 0;
+    const pad = isBack ? AIM_PREVIEW_BACKING_PAD_PX : 0;
+    if (isBack) {
+      setLazyFillStyle(AIM_PREVIEW_BACKING_COLOR, AIM_PREVIEW_BACKING_ALPHA);
+    } else {
+      setLazyFillStyle(color, alpha);
+    }
+    tryDrawRapidBracket(g, cx, cy, cx + perpX * bloomHalfPx, cy + perpY * bloomHalfPx, lCos, lSin, -lSin, lCos, perpX, perpY, -1, bracketMinX, bracketMaxX, bracketMinY, bracketMaxY, minClearSq, pad);
+    tryDrawRapidBracket(g, cx, cy, cx - perpX * bloomHalfPx, cy - perpY * bloomHalfPx, rCos, rSin, -rSin, rCos, -perpX, -perpY, 1, bracketMinX, bracketMaxX, bracketMinY, bracketMaxY, minClearSq, pad);
+  }
 }
 
 /**

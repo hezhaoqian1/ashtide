@@ -43,8 +43,20 @@ export const DEFAULT_NORMAL_MAX_FRAMES = 60_000;
 export const DEFAULT_STRESS_MAX_FRAMES = 1_000;
 export const DEFAULT_NORMAL_WARMUP_FRAMES = 0;
 export const DEFAULT_STRESS_WARMUP_FRAMES = 120;
-const DEFAULT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
+const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
+
+function sanitizeRunTimeoutMs(ms: unknown, fallbackMs: number): number {
+  const safeFallback =
+    typeof fallbackMs === 'number' && Number.isFinite(fallbackMs) && fallbackMs > 0
+      ? Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(1, Math.trunc(fallbackMs)))
+      : 1;
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
+    return safeFallback;
+  }
+  return Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(1, Math.trunc(ms)));
+}
 
 interface BridgeBootedMessage {
   readonly type: 'booted';
@@ -223,19 +235,31 @@ export interface GitProvenanceMetadata {
   readonly qaHarnessDirty: boolean | null;
 }
 
+export function buildSanitizedGitEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+): NodeJS.ProcessEnv {
+  // [R26-2.1][R74-3][R75-3] Strip all ambient GIT_* env vars case-insensitively so running inside
+  // git hooks, custom git configs, or Windows mixed-case environments never redirects or spoofs
+  // provenance probes, and pin GIT_OPTIONAL_LOCKS=0 / GIT_TERMINAL_PROMPT=0 to stay non-blocking.
+  const cleanEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined || key.toUpperCase().startsWith('GIT_')) {
+      continue;
+    }
+    cleanEnv[key] = value;
+  }
+  cleanEnv['GIT_OPTIONAL_LOCKS'] = '0';
+  cleanEnv['GIT_TERMINAL_PROMPT'] = '0';
+  return cleanEnv;
+}
+
 function runGitCapture(
   projectRoot: string,
   args: readonly string[],
   preserveLeadingWhitespace = false,
 ): string | null {
   try {
-    // [R26-2.1] Strip ambient git-hook env vars so running inside pre-commit/pre-push hooks
-    // never redirects provenance probes away from projectRoot.
-    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete cleanEnv['GIT_DIR'];
-    delete cleanEnv['GIT_WORK_TREE'];
-    delete cleanEnv['GIT_INDEX_FILE'];
-    delete cleanEnv['GIT_COMMON_DIR'];
+    const cleanEnv = buildSanitizedGitEnv(process.env);
     const res = spawnSync('git', args, {
       cwd: projectRoot,
       env: cleanEnv,
@@ -907,6 +931,15 @@ export interface EndPhaseHeapSnapshotParams {
   readonly timelineSampleMode?: 'pre-gc' | 'post-gc';
 }
 
+function normalizePositiveTide(tide: number | null | undefined, fallbackTide = 1): number {
+  if (typeof tide === 'number' && Number.isSafeInteger(tide) && tide >= 1) {
+    return tide;
+  }
+  return typeof fallbackTide === 'number' && Number.isSafeInteger(fallbackTide) && fallbackTide >= 1
+    ? fallbackTide
+    : 1;
+}
+
 export async function captureEndPhaseHeapSnapshot(
   params: EndPhaseHeapSnapshotParams,
 ): Promise<{
@@ -946,9 +979,13 @@ export async function captureEndPhaseHeapSnapshot(
       params.warmupStartFrame >= 0 &&
       params.warmupStartFrame === params.endFrame;
     if (!lastSample || lastSample.frame !== params.endFrame || isSoleWarmupStartBaseline) {
+      const fallbackEndTide =
+        lastSample !== undefined && Number.isSafeInteger(lastSample.tide) && lastSample.tide >= 1
+          ? lastSample.tide
+          : 1;
       params.cdpHeapTimeline.push({
         frame: params.endFrame,
-        tide: params.endTide,
+        tide: normalizePositiveTide(params.endTide, fallbackEndTide),
         usedMb: sampleMb,
       });
     }
@@ -1143,7 +1180,15 @@ async function executeIsolatedChromeRun(
     throw createAbortError(abortSignal);
   }
   const chromePath = resolveChromePath(options.chromePath);
-  const requestedStartTide = options.startTide ?? null;
+  const requestedStartTide =
+    options.mode === 'normal' &&
+    typeof options.startTide === 'number' &&
+    Number.isSafeInteger(options.startTide) &&
+    options.startTide >= 2 &&
+    options.startTide <= 20
+      ? options.startTide
+      : null;
+  const fallbackTide = requestedStartTide ?? 1;
   const url = buildPlaytestUrl(
     baseUrl,
     options.mode,
@@ -1230,6 +1275,7 @@ async function executeIsolatedChromeRun(
       screenshotsEnabled,
       mobile: Boolean(options.mobile),
       steadyBaselineEnabled: options.mode === 'normal',
+      startTide: requestedStartTide,
       metaSeed,
     });
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
@@ -1246,7 +1292,15 @@ async function executeIsolatedChromeRun(
     const endPhaseHeap = createEndPhaseHeapTracker();
     let doneFrame: number | null = null;
     let doneTide: number | null = null;
-    const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+    let lastValidTide = fallbackTide;
+    const resolveBridgeTide = (rawTide: number | null | undefined): number => {
+      const normalized = normalizePositiveTide(rawTide, Math.max(fallbackTide, lastValidTide));
+      if (normalized > lastValidTide) {
+        lastValidTide = normalized;
+      }
+      return normalized;
+    };
+    const runTimeoutMs = sanitizeRunTimeoutMs(options.timeoutMs, DEFAULT_RUN_TIMEOUT_MS);
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
       let settled = false;
@@ -1376,6 +1430,9 @@ async function executeIsolatedChromeRun(
         if (msg === null) {
           return;
         }
+        if (Number.isSafeInteger(msg.tide) && msg.tide >= 1 && msg.tide > lastValidTide) {
+          lastValidTide = msg.tide;
+        }
         if (!receivedAnyActivity) {
           receivedAnyActivity = true;
           clearTimeout(bootTimer);
@@ -1392,7 +1449,7 @@ async function executeIsolatedChromeRun(
           // If warmup GC fails (returns null), skip pushing into cdpHeapTimeline instead of silently
           // downgrading to a pre-GC reading (which would invert start vs post-GC end baselines).
           const startFrame = msg.frame;
-          const startTide = msg.tide;
+          const startTide = resolveBridgeTide(msg.tide);
           screenshotQueue = screenshotQueue.then(async () => {
             if (settled) {
               return;
@@ -1409,8 +1466,8 @@ async function executeIsolatedChromeRun(
                 postGcStartMb >= 0 &&
                 Number.isInteger(startFrame) &&
                 startFrame >= 0 &&
-                Number.isInteger(startTide) &&
-                startTide >= 0 &&
+                Number.isSafeInteger(startTide) &&
+                startTide >= 1 &&
                 !cdpHeapTimeline.some((sample) => sample.frame === startFrame)
               ) {
                 cdpHeapTimeline.push({
@@ -1457,7 +1514,7 @@ async function executeIsolatedChromeRun(
           // [R29-D3-1/R29-R2-P2-1/R65-1] Capture pre-settlement pre-GC & post-GC heap inside the
           // end-phase pause window so cdpHeapTimeline stays strictly post-GC, ordered, and race-free.
           const endFrame = msg.frame;
-          const endTide = msg.tide;
+          const endTide = resolveBridgeTide(msg.tide);
           screenshotQueue = screenshotQueue.then(async () => {
             const snap = await captureEndPhaseHeapSnapshot({
               isSettled: () => settled,
@@ -1492,11 +1549,12 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'screenshot') {
+          const shotTide = resolveBridgeTide(msg.tide);
           screenshotQueue = screenshotQueue.then(async () => {
             const snap = await handleScreenshotBridgeEvent({
               key: msg.key,
               frame: msg.frame,
-              tide: msg.tide,
+              tide: shotTide,
               hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
               isSettled: () => settled,
               drainPendingHeapSamples: noopDrainHeapSamples,
@@ -1517,7 +1575,7 @@ async function executeIsolatedChromeRun(
                         path: filePath,
                         frame: msg.frame,
                         tick: msg.tick,
-                        tide: msg.tide,
+                        tide: shotTide,
                         phase: msg.phase,
                         bytes: shot.bytes,
                       });
@@ -1541,7 +1599,7 @@ async function executeIsolatedChromeRun(
 
         if (msg.type === 'done') {
           doneFrame = msg.frame;
-          doneTide = msg.tide;
+          doneTide = resolveBridgeTide(msg.tide);
           screenshotQueue
             .then(() => {
               finishOk();
@@ -1599,7 +1657,7 @@ async function executeIsolatedChromeRun(
     const { endHeapSnap, rawResult } = await finalizeEndHeapBeforeGetResult({
       hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
       doneFrame: doneFrame ?? 0,
-      doneTide: doneTide ?? 1,
+      doneTide: resolveBridgeTide(doneTide),
       cdpHeapTimeline,
       readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
       collectPostGcMb: () => collectPostGcHeapMb(cdp),
@@ -1960,7 +2018,7 @@ export function normalizeRunOptions(
     ...(partial.chromePath !== undefined ? { chromePath: partial.chromePath } : {}),
     tmpRoot: partial.tmpRoot ?? DEFAULT_TMP_ROOT,
     ...(partial.runLabel !== undefined ? { runLabel: partial.runLabel } : {}),
-    ...(partial.timeoutMs !== undefined ? { timeoutMs: partial.timeoutMs } : {}),
+    timeoutMs: sanitizeRunTimeoutMs(partial.timeoutMs, DEFAULT_RUN_TIMEOUT_MS),
   };
 }
 

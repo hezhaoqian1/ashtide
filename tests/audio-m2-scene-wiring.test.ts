@@ -21,9 +21,22 @@ import {
 } from '../src/audio/index.ts';
 import { FIELD_TUNINGS } from '../src/data/tunings.ts';
 import { ARMORY_PREVIEW_BTN } from '../src/game/armoryShowcaseRenderer.ts';
-import { SETTLEMENT_ROLL_DURATION_MS } from '../src/game/settlementFlow.ts';
+import {
+  ARMORY_FUTURE_VERSION_READONLY_NOTICE,
+  SETTLEMENT_ROLL_DURATION_MS,
+} from '../src/game/settlementFlow.ts';
 import { SHOWCASE_CLOSE_BTN } from '../src/game/turretShowcase.ts';
-import { META_GATED_CARD_IDS } from '../src/meta/index.ts';
+import {
+  META_GATED_CARD_IDS,
+  META_SAVE_BACKUP_KEY,
+  META_SAVE_KEY,
+  computeMetaChecksum,
+  createDefaultMetaSaveData,
+  migrateAndSanitizeMetaSave,
+  saveMetaSave,
+  type MetaBonusCatalogEntry,
+  type MetaCardCatalogEntry,
+} from '../src/meta/index.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   EXPANSION_IMPLEMENTED_CARDS,
@@ -661,6 +674,8 @@ interface SceneAccess {
   endCooldownMs: number;
   settlementRollMs: number;
   devCardsMode: 'all' | 'expansion' | null;
+  devTurretOverride: string | null;
+  armoryNotice: string;
   touchTracker: { isTouchModeActive(): boolean };
   events: { emit(ev: string, ...args: unknown[]): void };
   scale: { width: number; height: number; emit(ev: string, ...args: unknown[]): void };
@@ -692,8 +707,20 @@ interface SceneAccess {
   closeArmoryResumeRun(fromPointerClick?: boolean): void;
   closeArmoryAndLaunch(fromPointerClick?: boolean): void;
   requestArmoryLaunch(fromPointerClick?: boolean): void;
-  openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
+  openTurretShowcase(turretId: string, mode: 'unlock' | 'preview', applyEntryInputLock?: boolean): void;
   closeTurretShowcase(): void;
+  isMetaFutureVersionConflict(): boolean;
+  handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+  handleArmoryCardAction(entry: MetaCardCatalogEntry, slotIndex: number, skipSync?: boolean): void;
+  handleArmoryBonusAction(entry: MetaBonusCatalogEntry, slotIndex: number, skipSync?: boolean): void;
+  handleShowcaseLaunchAction(fromPointerClick: boolean, allowAcknowledgeBootRecovery?: boolean): void;
+  getShowcaseActionState(
+    turretId: string,
+    mode: 'unlock' | 'preview',
+    activeMidRunProgress: boolean,
+    restartArmed: boolean,
+  ): { actionKind: string; [key: string]: unknown };
+  renderOverlays(): void;
   hitTestUpgradeCard(px: number, py: number): number;
   getArmoryTurretSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryCardSlotRect(index: number): { x: number; y: number; w: number; h: number };
@@ -1742,6 +1769,244 @@ describe('M2.4 Card, Armory & Run-End Audio Scene Wiring in AshtideScene', () =>
       rarity: 'rare',
       category: '潮汐',
     } satisfies PlayUpgradeSelectOptions);
+
+    s.events.emit('shutdown');
+  });
+
+  it('10. [Audit 86e74ddb P2] plays armory audio across all future-version readonly guards, showcase dev-readonly guards, and showcase cross-tab auto-equip', () => {
+    const makeV99Raw = (ash: number): string => {
+      const payload = {
+        ...migrateAndSanitizeMetaSave({ ash, unlockedTurretIds: ['ashrain'] }),
+        schemaVersion: 99,
+        futureRelics: ['tide-prism'],
+      };
+      return JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(payload),
+        payload,
+      });
+    };
+
+    const seedBaseV2 = (): void => {
+      localStorage.removeItem(META_SAVE_KEY);
+      localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      saveMetaSave(localStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 400,
+        totalAshEarned: 400,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+    };
+
+    const activateV99Conflict = (store: ReturnType<AshtideScene['getMetaStore']>): void => {
+      const v99Raw = makeV99Raw(999);
+      localStorage.setItem(META_SAVE_KEY, v99Raw);
+      localStorage.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      store.syncFromStorage();
+    };
+
+    seedBaseV2();
+    const { scene, s, audioCtx } = createSceneWithAudio(0x2026aa);
+    let store = scene.getMetaStore();
+    const armorySpy = vi.spyOn(s.soundEngine, 'playArmoryAction');
+
+    s.openArmory(0);
+    activateV99Conflict(store);
+    expect(s.isMetaFutureVersionConflict()).toBe(true);
+
+    // 10a. handleArmoryTurretAction — unlocked turret under future-version conflict -> 'reject'
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleArmoryTurretAction(1, true);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    expect(store.getState().selectedTurretId).toBe('ashrain');
+
+    // 10b. handleArmoryTurretAction — locked turret under future-version conflict -> 'reject'
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleArmoryTurretAction(2, true);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // 10c. handleArmoryCardAction — locked card under future-version conflict -> 'reject'
+    const lockedCard = store.getCatalogSnapshot().cards.find((c) => !c.starter && !c.unlocked)!;
+    expect(lockedCard).toBeDefined();
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleArmoryCardAction(lockedCard, 0);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // 10d. handleArmoryBonusAction — permanent bonus upgrade under future-version conflict -> 'reject'
+    const bonus0 = store.getCatalogSnapshot().bonuses[0]!;
+    expect(bonus0).toBeDefined();
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleArmoryBonusAction(bonus0, 0);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // 10e. handleShowcaseLaunchAction — equip_and_launch under future-version conflict -> 'reject'
+    audioCtx.advanceTime(0.1);
+    s.openTurretShowcase('ridgebreaker', 'preview', false);
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleShowcaseLaunchAction(true);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // 10f. handleShowcaseLaunchAction — unlock under future-version conflict -> 'reject'
+    audioCtx.advanceTime(0.1);
+    s.openTurretShowcase('mawbore', 'preview', false);
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleShowcaseLaunchAction(true);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // 10g. handleShowcaseLaunchAction — equip_and_launch under devTurretOverride readonly lock -> 'reject'
+    seedBaseV2();
+    s.devCardsMode = 'all';
+    s.devTurretOverride = null;
+    audioCtx.advanceTime(0.1);
+    s.openTurretShowcase('ridgebreaker', 'preview', false);
+    s.devTurretOverride = 'ashrain';
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleShowcaseLaunchAction(true);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe('当前已锁定指定测试炮型，无法切换装配');
+
+    // 10h. handleShowcaseLaunchAction — defensive unlock guard under devCardsMode readonly -> 'reject'
+    s.devTurretOverride = null;
+    audioCtx.advanceTime(0.1);
+    s.openTurretShowcase('mawbore', 'preview', false);
+    const actionStateSpy = vi.spyOn(s, 'getShowcaseActionState').mockReturnValue({
+      actionKind: 'unlock',
+    });
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleShowcaseLaunchAction(true);
+    actionStateSpy.mockRestore();
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe('测试卡池模式不可消耗灰烬或改写存档');
+    s.devCardsMode = null;
+    store = scene.getMetaStore();
+
+    // 10i. handleArmoryTurretAction — res.reason === 'already_unlocked' colliding with future-version conflict -> 'reject'
+    audioCtx.advanceTime(0.1);
+    s.closeTurretShowcase();
+    seedBaseV2();
+    store.syncFromStorage();
+    expect(s.isMetaFutureVersionConflict()).toBe(false);
+    const turretPurchaseSpy = vi.spyOn(store, 'purchaseTurret').mockImplementationOnce(() => {
+      activateV99Conflict(store);
+      const currentState = store.getState();
+      return {
+        ok: false,
+        reason: 'already_unlocked',
+        costSpent: 0,
+        newAshBalance: currentState.ash,
+        state: currentState,
+      };
+    });
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleArmoryTurretAction(2, false);
+    expect(turretPurchaseSpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    turretPurchaseSpy.mockRestore();
+
+    // 10j. handleAlreadyUnlockedInShowcase — future-version conflict guard -> 'reject'
+    seedBaseV2();
+    store.syncFromStorage();
+    expect(s.isMetaFutureVersionConflict()).toBe(false);
+    audioCtx.advanceTime(0.1);
+    s.openTurretShowcase('mawbore', 'preview', false);
+    s.renderOverlays();
+    const showcasePurchaseSpy = vi.spyOn(store, 'purchaseTurret').mockImplementationOnce(() => {
+      activateV99Conflict(store);
+      const currentState = store.getState();
+      return {
+        ok: false,
+        reason: 'already_unlocked',
+        costSpent: 0,
+        newAshBalance: currentState.ash,
+        state: currentState,
+      };
+    });
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleShowcaseLaunchAction(true);
+    expect(showcasePurchaseSpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('reject');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+    showcasePurchaseSpy.mockRestore();
+
+    // 10k. handleAlreadyUnlockedInShowcase — cross-tab auto-equip success -> 'equip' (and silent if already equipped)
+    seedBaseV2();
+    store.syncFromStorage();
+    audioCtx.advanceTime(0.1);
+    s.closeTurretShowcase();
+    audioCtx.advanceTime(0.1);
+    s.openTurretShowcase('cinderlob', 'preview', false);
+    s.renderOverlays();
+    saveMetaSave(localStorage, {
+      ...createDefaultMetaSaveData(),
+      ash: 190,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'cinderlob'],
+      selectedTurretId: 'ashrain',
+    });
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleShowcaseLaunchAction(true);
+    expect(store.getState().selectedTurretId).toBe('cinderlob');
+    expect(armorySpy).toHaveBeenCalledTimes(1);
+    expect(armorySpy).toHaveBeenLastCalledWith('equip');
+    expect(armorySpy.mock.results.at(-1)?.value).toBe(true);
+
+    // Cross-tab already-unlocked AND already-selected -> must NOT double-fire 'equip'
+    audioCtx.advanceTime(0.1);
+    s.closeTurretShowcase();
+    audioCtx.advanceTime(0.1);
+    s.openTurretShowcase('mawbore', 'preview', false);
+    s.renderOverlays();
+    saveMetaSave(localStorage, {
+      ...createDefaultMetaSaveData(),
+      ash: 70,
+      totalAshEarned: 400,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'cinderlob', 'mawbore'],
+      selectedTurretId: 'mawbore',
+    });
+    armorySpy.mockClear();
+    audioCtx.advanceTime(0.1);
+    s.handleShowcaseLaunchAction(true);
+    expect(store.getState().selectedTurretId).toBe('mawbore');
+    expect(armorySpy).toHaveBeenCalledTimes(0);
 
     s.events.emit('shutdown');
   });

@@ -353,6 +353,7 @@ export interface FastGraphicsBatchStats {
 const INSTALLED_STATES = new WeakMap<object, FastBatchState>();
 const FAST_BATCH_STATE_SYM = Symbol('ashtideFastBatchState');
 const NOOP_ON_BATCH_CACHE = new WeakMap<object, boolean>();
+const STANDARD_SHOULD_FLUSH_CACHE = new WeakMap<object, boolean>();
 
 const SCRATCH_CAM_MAT: ScratchMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 const SCRATCH_SPRITE_MAT: ScratchMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -949,6 +950,39 @@ function isNoopOnBatch(fn: unknown): boolean {
   return isNoop;
 }
 
+const STANDARD_SHOULD_FLUSH_MIN_RE =
+  /^\s*(?:function(?:\s+[A-Za-z_$][A-Za-z0-9_$]*)?|shouldFlush)\s*\(\s*(?!undefined\b)([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\{\s*(?:return\s+(?:\1\s*===\s*(?:undefined|void\s+0|void\s*\(\s*0\s*\))|(?:undefined|void\s+0|void\s*\(\s*0\s*\))\s*===\s*\1)\s*&&\s*\(\s*\1\s*=\s*0\s*\)\s*,\s*|(?:\1\s*===\s*(?:undefined|void\s+0|void\s*\(\s*0\s*\))|(?:undefined|void\s+0|void\s*\(\s*0\s*\))\s*===\s*\1)\s*&&\s*\(\s*\1\s*=\s*0\s*\)\s*;\s*return\s+)(?:\(\s*this\.vertexCount\s*\+\s*\1\s*>\s*this\.vertexCapacity\s*\)|this\.vertexCount\s*\+\s*\1\s*>\s*this\.vertexCapacity)\s*;?\s*\}\s*$/;
+
+const STANDARD_SHOULD_FLUSH_DEV_RE =
+  /^\s*(?:function(?:\s+[A-Za-z_$][A-Za-z0-9_$]*)?|shouldFlush)\s*\(\s*(?!undefined\b)([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\{\s*if\s*\(\s*(?:\1\s*===\s*(?:undefined|void\s+0|void\s*\(\s*0\s*\))|(?:undefined|void\s+0|void\s*\(\s*0\s*\))\s*===\s*\1)\s*\)\s*(?:\{\s*\1\s*=\s*0\s*;?\s*\}|\1\s*=\s*0\s*;)\s*return(?:\s+this\.vertexCount\s*\+\s*\1\s*>\s*this\.vertexCapacity|\s*\(\s*this\.vertexCount\s*\+\s*\1\s*>\s*this\.vertexCapacity\s*\))\s*;?\s*\}\s*$/;
+
+const STANDARD_SHOULD_FLUSH_SHORT_RE =
+  /^\s*(?:function(?:\s+[A-Za-z_$][A-Za-z0-9_$]*)?|shouldFlush)\s*\(\s*(?!undefined\b)([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*=\s*0)?\s*\)\s*\{\s*return(?:\s+this\.vertexCount\s*\+\s*\1\s*>\s*this\.vertexCapacity|\s*\(\s*this\.vertexCount\s*\+\s*\1\s*>\s*this\.vertexCapacity\s*\))\s*;?\s*\}\s*$/;
+
+function isStandardShouldFlush(fn: unknown): boolean {
+  if (typeof fn !== 'function') {
+    return false;
+  }
+  const cached = STANDARD_SHOULD_FLUSH_CACHE.get(fn);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let standard = false;
+  try {
+    const source = Function.prototype.toString.call(fn);
+    if (source.length <= 512) {
+      standard =
+        STANDARD_SHOULD_FLUSH_MIN_RE.test(source) ||
+        STANDARD_SHOULD_FLUSH_DEV_RE.test(source) ||
+        STANDARD_SHOULD_FLUSH_SHORT_RE.test(source);
+    }
+  } catch {
+    standard = false;
+  }
+  STANDARD_SHOULD_FLUSH_CACHE.set(fn, standard);
+  return standard;
+}
+
 function hasCompatibleMultiPipelineAttributes(shader: FastPipelineShader): boolean {
   if (shader.vertexSize !== undefined && shader.vertexSize !== 28) {
     return false;
@@ -1207,6 +1241,499 @@ function computeCalcMatrix(
   out.f = sourceE * localB + sourceF * localD + localF;
 }
 
+function emitPureTrisIdentity(
+  coords: Float32Array,
+  f32: Float32Array,
+  u32: Uint32Array,
+  cOff: number,
+  cEnd: number,
+  vOff: number,
+  unit: number,
+  packedTint: number,
+): void {
+  while (cOff < cEnd) {
+    f32[vOff] = coords[cOff]!;
+    f32[vOff + 1] = coords[cOff + 1]!;
+    f32[vOff + 2] = 0;
+    f32[vOff + 3] = 0;
+    f32[vOff + 4] = unit;
+    f32[vOff + 5] = 2;
+    u32[vOff + 6] = packedTint;
+
+    f32[vOff + 7] = coords[cOff + 2]!;
+    f32[vOff + 8] = coords[cOff + 3]!;
+    f32[vOff + 9] = 0;
+    f32[vOff + 10] = 1;
+    f32[vOff + 11] = unit;
+    f32[vOff + 12] = 2;
+    u32[vOff + 13] = packedTint;
+
+    f32[vOff + 14] = coords[cOff + 4]!;
+    f32[vOff + 15] = coords[cOff + 5]!;
+    f32[vOff + 16] = 1;
+    f32[vOff + 17] = 1;
+    f32[vOff + 18] = unit;
+    f32[vOff + 19] = 2;
+    u32[vOff + 20] = packedTint;
+
+    cOff += 6;
+    vOff += 21;
+  }
+}
+
+function emitPureTrisAxisAligned(
+  coords: Float32Array,
+  f32: Float32Array,
+  u32: Uint32Array,
+  cOff: number,
+  cEnd: number,
+  vOff: number,
+  unit: number,
+  packedTint: number,
+  a: number,
+  d: number,
+  e: number,
+  f: number,
+): void {
+  while (cOff < cEnd) {
+    f32[vOff] = coords[cOff]! * a + e;
+    f32[vOff + 1] = coords[cOff + 1]! * d + f;
+    f32[vOff + 2] = 0;
+    f32[vOff + 3] = 0;
+    f32[vOff + 4] = unit;
+    f32[vOff + 5] = 2;
+    u32[vOff + 6] = packedTint;
+
+    f32[vOff + 7] = coords[cOff + 2]! * a + e;
+    f32[vOff + 8] = coords[cOff + 3]! * d + f;
+    f32[vOff + 9] = 0;
+    f32[vOff + 10] = 1;
+    f32[vOff + 11] = unit;
+    f32[vOff + 12] = 2;
+    u32[vOff + 13] = packedTint;
+
+    f32[vOff + 14] = coords[cOff + 4]! * a + e;
+    f32[vOff + 15] = coords[cOff + 5]! * d + f;
+    f32[vOff + 16] = 1;
+    f32[vOff + 17] = 1;
+    f32[vOff + 18] = unit;
+    f32[vOff + 19] = 2;
+    u32[vOff + 20] = packedTint;
+
+    cOff += 6;
+    vOff += 21;
+  }
+}
+
+function emitPureTrisAffine(
+  coords: Float32Array,
+  f32: Float32Array,
+  u32: Uint32Array,
+  cOff: number,
+  cEnd: number,
+  vOff: number,
+  unit: number,
+  packedTint: number,
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  e: number,
+  f: number,
+): void {
+  while (cOff < cEnd) {
+    const x0 = coords[cOff]!;
+    const y0 = coords[cOff + 1]!;
+    const x1 = coords[cOff + 2]!;
+    const y1 = coords[cOff + 3]!;
+    const x2 = coords[cOff + 4]!;
+    const y2 = coords[cOff + 5]!;
+    cOff += 6;
+
+    f32[vOff] = x0 * a + y0 * c + e;
+    f32[vOff + 1] = x0 * b + y0 * d + f;
+    f32[vOff + 2] = 0;
+    f32[vOff + 3] = 0;
+    f32[vOff + 4] = unit;
+    f32[vOff + 5] = 2;
+    u32[vOff + 6] = packedTint;
+
+    f32[vOff + 7] = x1 * a + y1 * c + e;
+    f32[vOff + 8] = x1 * b + y1 * d + f;
+    f32[vOff + 9] = 0;
+    f32[vOff + 10] = 1;
+    f32[vOff + 11] = unit;
+    f32[vOff + 12] = 2;
+    u32[vOff + 13] = packedTint;
+
+    f32[vOff + 14] = x2 * a + y2 * c + e;
+    f32[vOff + 15] = x2 * b + y2 * d + f;
+    f32[vOff + 16] = 1;
+    f32[vOff + 17] = 1;
+    f32[vOff + 18] = unit;
+    f32[vOff + 19] = 2;
+    u32[vOff + 20] = packedTint;
+
+    vOff += 21;
+  }
+}
+
+function emitRectMixedIdentity(
+  coords: Float32Array,
+  triKinds: Uint8Array,
+  f32: Float32Array,
+  u32: Uint32Array,
+  tIdx: number,
+  tEnd: number,
+  cOff: number,
+  vOff: number,
+  unit: number,
+  packedTint: number,
+): void {
+  while (tIdx < tEnd) {
+    if (triKinds[tIdx] === TRI_KIND_RECT_HEAD && tIdx + 1 < tEnd) {
+      const x0 = coords[cOff]!;
+      const y0 = coords[cOff + 1]!;
+      const x1 = coords[cOff + 4]!;
+      const y1 = coords[cOff + 5]!;
+      cOff += 12;
+      tIdx += 2;
+
+      f32[vOff] = x0;
+      f32[vOff + 1] = y0;
+      f32[vOff + 2] = 0;
+      f32[vOff + 3] = 0;
+      f32[vOff + 4] = unit;
+      f32[vOff + 5] = 2;
+      u32[vOff + 6] = packedTint;
+
+      f32[vOff + 7] = x0;
+      f32[vOff + 8] = y1;
+      f32[vOff + 9] = 0;
+      f32[vOff + 10] = 1;
+      f32[vOff + 11] = unit;
+      f32[vOff + 12] = 2;
+      u32[vOff + 13] = packedTint;
+
+      f32[vOff + 14] = x1;
+      f32[vOff + 15] = y1;
+      f32[vOff + 16] = 1;
+      f32[vOff + 17] = 1;
+      f32[vOff + 18] = unit;
+      f32[vOff + 19] = 2;
+      u32[vOff + 20] = packedTint;
+
+      f32[vOff + 21] = x0;
+      f32[vOff + 22] = y0;
+      f32[vOff + 23] = 0;
+      f32[vOff + 24] = 0;
+      f32[vOff + 25] = unit;
+      f32[vOff + 26] = 2;
+      u32[vOff + 27] = packedTint;
+
+      f32[vOff + 28] = x1;
+      f32[vOff + 29] = y1;
+      f32[vOff + 30] = 1;
+      f32[vOff + 31] = 1;
+      f32[vOff + 32] = unit;
+      f32[vOff + 33] = 2;
+      u32[vOff + 34] = packedTint;
+
+      f32[vOff + 35] = x1;
+      f32[vOff + 36] = y0;
+      f32[vOff + 37] = 1;
+      f32[vOff + 38] = 0;
+      f32[vOff + 39] = unit;
+      f32[vOff + 40] = 2;
+      u32[vOff + 41] = packedTint;
+
+      vOff += 42;
+    } else {
+      const isRectTail = triKinds[tIdx] === TRI_KIND_RECT_TAIL;
+      tIdx += 1;
+
+      f32[vOff] = coords[cOff]!;
+      f32[vOff + 1] = coords[cOff + 1]!;
+      f32[vOff + 2] = 0;
+      f32[vOff + 3] = 0;
+      f32[vOff + 4] = unit;
+      f32[vOff + 5] = 2;
+      u32[vOff + 6] = packedTint;
+
+      f32[vOff + 7] = coords[cOff + 2]!;
+      f32[vOff + 8] = coords[cOff + 3]!;
+      f32[vOff + 9] = isRectTail ? 1 : 0;
+      f32[vOff + 10] = 1;
+      f32[vOff + 11] = unit;
+      f32[vOff + 12] = 2;
+      u32[vOff + 13] = packedTint;
+
+      f32[vOff + 14] = coords[cOff + 4]!;
+      f32[vOff + 15] = coords[cOff + 5]!;
+      f32[vOff + 16] = 1;
+      f32[vOff + 17] = isRectTail ? 0 : 1;
+      f32[vOff + 18] = unit;
+      f32[vOff + 19] = 2;
+      u32[vOff + 20] = packedTint;
+
+      cOff += 6;
+      vOff += 21;
+    }
+  }
+}
+
+function emitRectMixedAxisAligned(
+  coords: Float32Array,
+  triKinds: Uint8Array,
+  f32: Float32Array,
+  u32: Uint32Array,
+  tIdx: number,
+  tEnd: number,
+  cOff: number,
+  vOff: number,
+  unit: number,
+  packedTint: number,
+  a: number,
+  d: number,
+  e: number,
+  f: number,
+): void {
+  while (tIdx < tEnd) {
+    if (triKinds[tIdx] === TRI_KIND_RECT_HEAD && tIdx + 1 < tEnd) {
+      const tx0 = coords[cOff]! * a + e;
+      const ty0 = coords[cOff + 1]! * d + f;
+      const tx1 = coords[cOff + 4]! * a + e;
+      const ty1 = coords[cOff + 5]! * d + f;
+      cOff += 12;
+      tIdx += 2;
+
+      f32[vOff] = tx0;
+      f32[vOff + 1] = ty0;
+      f32[vOff + 2] = 0;
+      f32[vOff + 3] = 0;
+      f32[vOff + 4] = unit;
+      f32[vOff + 5] = 2;
+      u32[vOff + 6] = packedTint;
+
+      f32[vOff + 7] = tx0;
+      f32[vOff + 8] = ty1;
+      f32[vOff + 9] = 0;
+      f32[vOff + 10] = 1;
+      f32[vOff + 11] = unit;
+      f32[vOff + 12] = 2;
+      u32[vOff + 13] = packedTint;
+
+      f32[vOff + 14] = tx1;
+      f32[vOff + 15] = ty1;
+      f32[vOff + 16] = 1;
+      f32[vOff + 17] = 1;
+      f32[vOff + 18] = unit;
+      f32[vOff + 19] = 2;
+      u32[vOff + 20] = packedTint;
+
+      f32[vOff + 21] = tx0;
+      f32[vOff + 22] = ty0;
+      f32[vOff + 23] = 0;
+      f32[vOff + 24] = 0;
+      f32[vOff + 25] = unit;
+      f32[vOff + 26] = 2;
+      u32[vOff + 27] = packedTint;
+
+      f32[vOff + 28] = tx1;
+      f32[vOff + 29] = ty1;
+      f32[vOff + 30] = 1;
+      f32[vOff + 31] = 1;
+      f32[vOff + 32] = unit;
+      f32[vOff + 33] = 2;
+      u32[vOff + 34] = packedTint;
+
+      f32[vOff + 35] = tx1;
+      f32[vOff + 36] = ty0;
+      f32[vOff + 37] = 1;
+      f32[vOff + 38] = 0;
+      f32[vOff + 39] = unit;
+      f32[vOff + 40] = 2;
+      u32[vOff + 41] = packedTint;
+
+      vOff += 42;
+    } else {
+      const x0 = coords[cOff]!;
+      const y0 = coords[cOff + 1]!;
+      const x1 = coords[cOff + 2]!;
+      const y1 = coords[cOff + 3]!;
+      const x2 = coords[cOff + 4]!;
+      const y2 = coords[cOff + 5]!;
+      cOff += 6;
+
+      const isRectTail = triKinds[tIdx] === TRI_KIND_RECT_TAIL;
+      tIdx += 1;
+
+      f32[vOff] = x0 * a + e;
+      f32[vOff + 1] = y0 * d + f;
+      f32[vOff + 2] = 0;
+      f32[vOff + 3] = 0;
+      f32[vOff + 4] = unit;
+      f32[vOff + 5] = 2;
+      u32[vOff + 6] = packedTint;
+
+      f32[vOff + 7] = x1 * a + e;
+      f32[vOff + 8] = y1 * d + f;
+      f32[vOff + 9] = isRectTail ? 1 : 0;
+      f32[vOff + 10] = 1;
+      f32[vOff + 11] = unit;
+      f32[vOff + 12] = 2;
+      u32[vOff + 13] = packedTint;
+
+      f32[vOff + 14] = x2 * a + e;
+      f32[vOff + 15] = y2 * d + f;
+      f32[vOff + 16] = 1;
+      f32[vOff + 17] = isRectTail ? 0 : 1;
+      f32[vOff + 18] = unit;
+      f32[vOff + 19] = 2;
+      u32[vOff + 20] = packedTint;
+
+      vOff += 21;
+    }
+  }
+}
+
+function emitRectMixedAffine(
+  coords: Float32Array,
+  triKinds: Uint8Array,
+  f32: Float32Array,
+  u32: Uint32Array,
+  tIdx: number,
+  tEnd: number,
+  cOff: number,
+  vOff: number,
+  unit: number,
+  packedTint: number,
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  e: number,
+  f: number,
+): void {
+  while (tIdx < tEnd) {
+    if (triKinds[tIdx] === TRI_KIND_RECT_HEAD && tIdx + 1 < tEnd) {
+      const x0 = coords[cOff]!;
+      const y0 = coords[cOff + 1]!;
+      const x1 = coords[cOff + 4]!;
+      const y1 = coords[cOff + 5]!;
+      cOff += 12;
+      tIdx += 2;
+
+      // Precompute only the 8 products and add in exact left-to-right ((x*a + y*c) + e)
+      // / ((x*b + y*d) + f) order for IEEE-754 bit-exactness with single-tri emission.
+      const x0a = x0 * a;
+      const x0b = x0 * b;
+      const x1a = x1 * a;
+      const x1b = x1 * b;
+      const y0c = y0 * c;
+      const y0d = y0 * d;
+      const y1c = y1 * c;
+      const y1d = y1 * d;
+
+      const px00 = x0a + y0c + e;
+      const py00 = x0b + y0d + f;
+      const px01 = x0a + y1c + e;
+      const py01 = x0b + y1d + f;
+      const px11 = x1a + y1c + e;
+      const py11 = x1b + y1d + f;
+      const px10 = x1a + y0c + e;
+      const py10 = x1b + y0d + f;
+
+      f32[vOff] = px00;
+      f32[vOff + 1] = py00;
+      f32[vOff + 2] = 0;
+      f32[vOff + 3] = 0;
+      f32[vOff + 4] = unit;
+      f32[vOff + 5] = 2;
+      u32[vOff + 6] = packedTint;
+
+      f32[vOff + 7] = px01;
+      f32[vOff + 8] = py01;
+      f32[vOff + 9] = 0;
+      f32[vOff + 10] = 1;
+      f32[vOff + 11] = unit;
+      f32[vOff + 12] = 2;
+      u32[vOff + 13] = packedTint;
+
+      f32[vOff + 14] = px11;
+      f32[vOff + 15] = py11;
+      f32[vOff + 16] = 1;
+      f32[vOff + 17] = 1;
+      f32[vOff + 18] = unit;
+      f32[vOff + 19] = 2;
+      u32[vOff + 20] = packedTint;
+
+      f32[vOff + 21] = px00;
+      f32[vOff + 22] = py00;
+      f32[vOff + 23] = 0;
+      f32[vOff + 24] = 0;
+      f32[vOff + 25] = unit;
+      f32[vOff + 26] = 2;
+      u32[vOff + 27] = packedTint;
+
+      f32[vOff + 28] = px11;
+      f32[vOff + 29] = py11;
+      f32[vOff + 30] = 1;
+      f32[vOff + 31] = 1;
+      f32[vOff + 32] = unit;
+      f32[vOff + 33] = 2;
+      u32[vOff + 34] = packedTint;
+
+      f32[vOff + 35] = px10;
+      f32[vOff + 36] = py10;
+      f32[vOff + 37] = 1;
+      f32[vOff + 38] = 0;
+      f32[vOff + 39] = unit;
+      f32[vOff + 40] = 2;
+      u32[vOff + 41] = packedTint;
+
+      vOff += 42;
+    } else {
+      const x0 = coords[cOff]!;
+      const y0 = coords[cOff + 1]!;
+      const x1 = coords[cOff + 2]!;
+      const y1 = coords[cOff + 3]!;
+      const x2 = coords[cOff + 4]!;
+      const y2 = coords[cOff + 5]!;
+      cOff += 6;
+
+      const isRectTail = triKinds[tIdx] === TRI_KIND_RECT_TAIL;
+      tIdx += 1;
+
+      f32[vOff] = x0 * a + y0 * c + e;
+      f32[vOff + 1] = x0 * b + y0 * d + f;
+      f32[vOff + 2] = 0;
+      f32[vOff + 3] = 0;
+      f32[vOff + 4] = unit;
+      f32[vOff + 5] = 2;
+      u32[vOff + 6] = packedTint;
+
+      f32[vOff + 7] = x1 * a + y1 * c + e;
+      f32[vOff + 8] = x1 * b + y1 * d + f;
+      f32[vOff + 9] = isRectTail ? 1 : 0;
+      f32[vOff + 10] = 1;
+      f32[vOff + 11] = unit;
+      f32[vOff + 12] = 2;
+      u32[vOff + 13] = packedTint;
+
+      f32[vOff + 14] = x2 * a + y2 * c + e;
+      f32[vOff + 15] = x2 * b + y2 * d + f;
+      f32[vOff + 16] = 1;
+      f32[vOff + 17] = isRectTail ? 0 : 1;
+      f32[vOff + 18] = unit;
+      f32[vOff + 19] = 2;
+      u32[vOff + 20] = packedTint;
+
+      vOff += 21;
+    }
+  }
+}
+
 function emitFastRunRange(
   pipeline: FastWebGLPipeline,
   state: FastBatchState,
@@ -1215,6 +1742,10 @@ function emitFastRunRange(
   calcMat: ScratchMatrix,
   combinedAlpha: number,
 ): void {
+  if (startRun >= endRun) {
+    return;
+  }
+
   const a = calcMat.a;
   const b = calcMat.b;
   const c = calcMat.c;
@@ -1231,8 +1762,16 @@ function emitFastRunRange(
   const runAlphas = state.runAlpha;
   const runHasRect = state.runHasRect;
   const capacity = pipeline.vertexCapacity;
+  const standardShouldFlush = isStandardShouldFlush(pipeline.shouldFlush);
 
   let triCursor = startRun === 0 ? 0 : runEnds[startRun - 1]!;
+  let vCount = pipeline.vertexCount;
+  let batch = pipeline.currentBatch;
+  let unit = batch ? pipeline.currentUnit : 0;
+  let f32 = pipeline.vertexViewF32;
+  let u32 = pipeline.vertexViewU32;
+  let availTris = ((capacity - vCount) / 3) | 0;
+  let dirty = false;
 
   for (let r = startRun; r < endRun; r += 1) {
     const runEnd = runEnds[r]!;
@@ -1240,220 +1779,106 @@ function emitFastRunRange(
       continue;
     }
 
-    const packedTint = packTint(runColors[r]!, runAlphas[r]! * combinedAlpha);
+    const effAlpha = combinedAlpha === 1 ? runAlphas[r]! : runAlphas[r]! * combinedAlpha;
+    const packedTint = packTint(runColors[r]!, effAlpha);
     const hasRect = runHasRect[r] !== 0;
 
     while (triCursor < runEnd) {
-      if (pipeline.shouldFlush(3) || pipeline.vertexCount + 3 > capacity) {
-        pipeline.flush();
-      }
-
-      let unit: number;
-      if (!pipeline.currentBatch) {
-        unit = pipeline.setTexture2D(undefined);
+      if (standardShouldFlush) {
+        if (availTris <= 0) {
+          if (dirty) {
+            pipeline.vertexCount = vCount;
+            if (batch) {
+              batch.count = vCount - batch.start;
+            }
+            dirty = false;
+          }
+          pipeline.flush();
+          vCount = pipeline.vertexCount;
+          batch = pipeline.currentBatch;
+          if (batch) {
+            unit = pipeline.currentUnit;
+          }
+          f32 = pipeline.vertexViewF32;
+          u32 = pipeline.vertexViewU32;
+          availTris = ((capacity - vCount) / 3) | 0;
+        }
+        if (!batch) {
+          if (dirty) {
+            pipeline.vertexCount = vCount;
+            dirty = false;
+          }
+          unit = pipeline.setTexture2D(undefined);
+          vCount = pipeline.vertexCount;
+          batch = pipeline.currentBatch;
+          f32 = pipeline.vertexViewF32;
+          u32 = pipeline.vertexViewU32;
+          availTris = ((capacity - vCount) / 3) | 0;
+        }
+        if (availTris <= 0) {
+          return;
+        }
       } else {
-        unit = pipeline.currentUnit;
-      }
-
-      const availTris = ((capacity - pipeline.vertexCount) / 3) | 0;
-      if (availTris <= 0) {
-        return;
+        if (dirty) {
+          pipeline.vertexCount = vCount;
+          if (batch) {
+            batch.count = vCount - batch.start;
+          }
+          dirty = false;
+        }
+        if (pipeline.shouldFlush(3) || pipeline.vertexCount + 3 > capacity) {
+          pipeline.flush();
+        }
+        batch = pipeline.currentBatch;
+        if (!batch) {
+          unit = pipeline.setTexture2D(undefined);
+          batch = pipeline.currentBatch;
+        } else {
+          unit = pipeline.currentUnit;
+        }
+        vCount = pipeline.vertexCount;
+        f32 = pipeline.vertexViewF32;
+        u32 = pipeline.vertexViewU32;
+        availTris = ((capacity - vCount) / 3) | 0;
+        if (availTris <= 0) {
+          return;
+        }
       }
 
       const remaining = runEnd - triCursor;
       const chunkTris = remaining < availTris ? remaining : availTris;
 
-      const f32 = pipeline.vertexViewF32;
-      const u32 = pipeline.vertexViewU32;
-
-      let cOff = triCursor * 6;
-      const cEnd = cOff + chunkTris * 6;
-      let vOff = pipeline.vertexCount * 7;
+      const cOff = triCursor * 6;
+      const vOff = vCount * 7;
 
       if (!hasRect) {
+        const cEnd = cOff + chunkTris * 6;
         if (isIdentity) {
-          while (cOff < cEnd) {
-            f32[vOff] = coords[cOff]!;
-            f32[vOff + 1] = coords[cOff + 1]!;
-            f32[vOff + 2] = 0;
-            f32[vOff + 3] = 0;
-            f32[vOff + 4] = unit;
-            f32[vOff + 5] = 2;
-            u32[vOff + 6] = packedTint;
-
-            f32[vOff + 7] = coords[cOff + 2]!;
-            f32[vOff + 8] = coords[cOff + 3]!;
-            f32[vOff + 9] = 0;
-            f32[vOff + 10] = 1;
-            f32[vOff + 11] = unit;
-            f32[vOff + 12] = 2;
-            u32[vOff + 13] = packedTint;
-
-            f32[vOff + 14] = coords[cOff + 4]!;
-            f32[vOff + 15] = coords[cOff + 5]!;
-            f32[vOff + 16] = 1;
-            f32[vOff + 17] = 1;
-            f32[vOff + 18] = unit;
-            f32[vOff + 19] = 2;
-            u32[vOff + 20] = packedTint;
-
-            cOff += 6;
-            vOff += 21;
-          }
+          emitPureTrisIdentity(coords, f32, u32, cOff, cEnd, vOff, unit, packedTint);
         } else if (isAxisAligned) {
-          while (cOff < cEnd) {
-            f32[vOff] = coords[cOff]! * a + e;
-            f32[vOff + 1] = coords[cOff + 1]! * d + f;
-            f32[vOff + 2] = 0;
-            f32[vOff + 3] = 0;
-            f32[vOff + 4] = unit;
-            f32[vOff + 5] = 2;
-            u32[vOff + 6] = packedTint;
-
-            f32[vOff + 7] = coords[cOff + 2]! * a + e;
-            f32[vOff + 8] = coords[cOff + 3]! * d + f;
-            f32[vOff + 9] = 0;
-            f32[vOff + 10] = 1;
-            f32[vOff + 11] = unit;
-            f32[vOff + 12] = 2;
-            u32[vOff + 13] = packedTint;
-
-            f32[vOff + 14] = coords[cOff + 4]! * a + e;
-            f32[vOff + 15] = coords[cOff + 5]! * d + f;
-            f32[vOff + 16] = 1;
-            f32[vOff + 17] = 1;
-            f32[vOff + 18] = unit;
-            f32[vOff + 19] = 2;
-            u32[vOff + 20] = packedTint;
-
-            cOff += 6;
-            vOff += 21;
-          }
+          emitPureTrisAxisAligned(coords, f32, u32, cOff, cEnd, vOff, unit, packedTint, a, d, e, f);
         } else {
-          while (cOff < cEnd) {
-            const x0 = coords[cOff]!;
-            const y0 = coords[cOff + 1]!;
-            const x1 = coords[cOff + 2]!;
-            const y1 = coords[cOff + 3]!;
-            const x2 = coords[cOff + 4]!;
-            const y2 = coords[cOff + 5]!;
-            cOff += 6;
-
-            f32[vOff] = x0 * a + y0 * c + e;
-            f32[vOff + 1] = x0 * b + y0 * d + f;
-            f32[vOff + 2] = 0;
-            f32[vOff + 3] = 0;
-            f32[vOff + 4] = unit;
-            f32[vOff + 5] = 2;
-            u32[vOff + 6] = packedTint;
-
-            f32[vOff + 7] = x1 * a + y1 * c + e;
-            f32[vOff + 8] = x1 * b + y1 * d + f;
-            f32[vOff + 9] = 0;
-            f32[vOff + 10] = 1;
-            f32[vOff + 11] = unit;
-            f32[vOff + 12] = 2;
-            u32[vOff + 13] = packedTint;
-
-            f32[vOff + 14] = x2 * a + y2 * c + e;
-            f32[vOff + 15] = x2 * b + y2 * d + f;
-            f32[vOff + 16] = 1;
-            f32[vOff + 17] = 1;
-            f32[vOff + 18] = unit;
-            f32[vOff + 19] = 2;
-            u32[vOff + 20] = packedTint;
-
-            vOff += 21;
-          }
+          emitPureTrisAffine(coords, f32, u32, cOff, cEnd, vOff, unit, packedTint, a, b, c, d, e, f);
         }
+      } else if (isIdentity) {
+        emitRectMixedIdentity(coords, triKinds, f32, u32, triCursor, triCursor + chunkTris, cOff, vOff, unit, packedTint);
       } else if (isAxisAligned) {
-        let tIdx = triCursor;
-        while (cOff < cEnd) {
-          const x0 = coords[cOff]!;
-          const y0 = coords[cOff + 1]!;
-          const x1 = coords[cOff + 2]!;
-          const y1 = coords[cOff + 3]!;
-          const x2 = coords[cOff + 4]!;
-          const y2 = coords[cOff + 5]!;
-          cOff += 6;
-
-          const isRectTail = triKinds[tIdx] === TRI_KIND_RECT_TAIL;
-          tIdx += 1;
-
-          f32[vOff] = x0 * a + e;
-          f32[vOff + 1] = y0 * d + f;
-          f32[vOff + 2] = 0;
-          f32[vOff + 3] = 0;
-          f32[vOff + 4] = unit;
-          f32[vOff + 5] = 2;
-          u32[vOff + 6] = packedTint;
-
-          f32[vOff + 7] = x1 * a + e;
-          f32[vOff + 8] = y1 * d + f;
-          f32[vOff + 9] = isRectTail ? 1 : 0;
-          f32[vOff + 10] = 1;
-          f32[vOff + 11] = unit;
-          f32[vOff + 12] = 2;
-          u32[vOff + 13] = packedTint;
-
-          f32[vOff + 14] = x2 * a + e;
-          f32[vOff + 15] = y2 * d + f;
-          f32[vOff + 16] = 1;
-          f32[vOff + 17] = isRectTail ? 0 : 1;
-          f32[vOff + 18] = unit;
-          f32[vOff + 19] = 2;
-          u32[vOff + 20] = packedTint;
-
-          vOff += 21;
-        }
+        emitRectMixedAxisAligned(coords, triKinds, f32, u32, triCursor, triCursor + chunkTris, cOff, vOff, unit, packedTint, a, d, e, f);
       } else {
-        let tIdx = triCursor;
-        while (cOff < cEnd) {
-          const x0 = coords[cOff]!;
-          const y0 = coords[cOff + 1]!;
-          const x1 = coords[cOff + 2]!;
-          const y1 = coords[cOff + 3]!;
-          const x2 = coords[cOff + 4]!;
-          const y2 = coords[cOff + 5]!;
-          cOff += 6;
-
-          const isRectTail = triKinds[tIdx] === TRI_KIND_RECT_TAIL;
-          tIdx += 1;
-
-          f32[vOff] = x0 * a + y0 * c + e;
-          f32[vOff + 1] = x0 * b + y0 * d + f;
-          f32[vOff + 2] = 0;
-          f32[vOff + 3] = 0;
-          f32[vOff + 4] = unit;
-          f32[vOff + 5] = 2;
-          u32[vOff + 6] = packedTint;
-
-          f32[vOff + 7] = x1 * a + y1 * c + e;
-          f32[vOff + 8] = x1 * b + y1 * d + f;
-          f32[vOff + 9] = isRectTail ? 1 : 0;
-          f32[vOff + 10] = 1;
-          f32[vOff + 11] = unit;
-          f32[vOff + 12] = 2;
-          u32[vOff + 13] = packedTint;
-
-          f32[vOff + 14] = x2 * a + y2 * c + e;
-          f32[vOff + 15] = x2 * b + y2 * d + f;
-          f32[vOff + 16] = 1;
-          f32[vOff + 17] = isRectTail ? 0 : 1;
-          f32[vOff + 18] = unit;
-          f32[vOff + 19] = 2;
-          u32[vOff + 20] = packedTint;
-
-          vOff += 21;
-        }
+        emitRectMixedAffine(coords, triKinds, f32, u32, triCursor, triCursor + chunkTris, cOff, vOff, unit, packedTint, a, b, c, d, e, f);
       }
 
-      pipeline.vertexCount += chunkTris * 3;
-      if (pipeline.currentBatch) {
-        pipeline.currentBatch.count = pipeline.vertexCount - pipeline.currentBatch.start;
-      }
-
+      vCount += chunkTris * 3;
+      availTris -= chunkTris;
+      dirty = true;
       triCursor += chunkTris;
+    }
+  }
+
+  if (dirty) {
+    pipeline.vertexCount = vCount;
+    if (batch) {
+      batch.count = vCount - batch.start;
     }
   }
 }
@@ -1740,85 +2165,83 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       return gfx;
     }
 
-    // Zero-area rects (width===0 or height===0) emit 0 pixels on WebGL; record in SEG_ZERO_RECT
-    // so WebGL stays in pure FAST mode (0 batch splits, 0 small-mixed fallback) while Canvas2D
-    // GeometryMask (allowClip=true) still materializes every zero-area rect in exact Z-order.
     if (
       state.canFastWrite &&
-      (width === 0 || height === 0) &&
-      Number.isFinite(x) &&
-      Number.isFinite(y) &&
-      Number.isFinite(width) &&
-      Number.isFinite(height) &&
-      recordZeroAreaFastRect(state, x, y, width, height)
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      typeof width === 'number' &&
+      typeof height === 'number'
     ) {
-      return gfx;
-    }
-
-    const x1 = x + width;
-    const y1 = y + height;
-    const fastRectEligible =
-      state.canFastWrite &&
-      width !== 0 &&
-      height !== 0 &&
-      Number.isFinite(x) &&
-      Number.isFinite(y) &&
-      Number.isFinite(width) &&
-      Number.isFinite(height) &&
-      Number.isFinite(x1) &&
-      Number.isFinite(y1) &&
-      Math.abs(x) <= FAST_RECT_MAX_COORD &&
-      Math.abs(y) <= FAST_RECT_MAX_COORD &&
-      Math.abs(width) <= FAST_RECT_MAX_COORD &&
-      Math.abs(height) <= FAST_RECT_MAX_COORD &&
-      Math.abs(x1) <= FAST_RECT_MAX_COORD &&
-      Math.abs(y1) <= FAST_RECT_MAX_COORD &&
-      Math.fround(x1) !== Math.fround(x) &&
-      Math.fround(y1) !== Math.fround(y);
-
-    if (fastRectEligible) {
-      const triIdx = state.triCount;
-      const nextTriCount = triIdx + 2;
-      const hasTriRoom =
-        nextTriCount <= state.triCapacity || growTriCoords(state, nextTriCount);
-      if (hasTriRoom) {
-        const coords = state.triCoords;
-        const off = triIdx * 6;
-
-        // Matches MultiPipeline.batchQuad geometry: (x,y)-(x,y+h)-(x+w,y+h) and (x,y)-(x+w,y+h)-(x+w,y)
-        coords[off] = x;
-        coords[off + 1] = y;
-        coords[off + 2] = x;
-        coords[off + 3] = y1;
-        coords[off + 4] = x1;
-        coords[off + 5] = y1;
-
-        coords[off + 6] = x;
-        coords[off + 7] = y;
-        coords[off + 8] = x1;
-        coords[off + 9] = y1;
-        coords[off + 10] = x1;
-        coords[off + 11] = y;
-
-        state.triIsRectHead[triIdx] = TRI_KIND_RECT_HEAD;
-        state.triIsRectHead[triIdx + 1] = TRI_KIND_RECT_TAIL;
-
-        if (state.activeFastRun >= 0) {
-          state.triCount = nextTriCount;
-          state.runTriEnd[state.activeFastRun] = nextTriCount;
-          state.runHasRect[state.activeFastRun] = 1;
-          if (state.hasLivePath) {
-            state.pathInterruptedByFast = true;
-          }
+      // Zero-area rects (width===0 or height===0) emit 0 pixels on WebGL; record in SEG_ZERO_RECT
+      // so WebGL stays in pure FAST mode (0 batch splits, 0 small-mixed fallback) while Canvas2D
+      // GeometryMask (allowClip=true) still materializes every zero-area rect in exact Z-order.
+      if (width === 0 || height === 0) {
+        if (
+          Number.isFinite(x) &&
+          Number.isFinite(y) &&
+          Number.isFinite(width) &&
+          Number.isFinite(height) &&
+          recordZeroAreaFastRect(state, x, y, width, height)
+        ) {
           return gfx;
         }
-        if (commitFastRunSlow(state, nextTriCount)) {
-          state.triCount = nextTriCount;
-          state.runHasRect[state.activeFastRun] = 1;
-          if (state.hasLivePath) {
-            state.pathInterruptedByFast = true;
+      } else {
+        const x1 = x + width;
+        const y1 = y + height;
+        if (
+          Math.abs(x) <= FAST_RECT_MAX_COORD &&
+          Math.abs(y) <= FAST_RECT_MAX_COORD &&
+          Math.abs(width) <= FAST_RECT_MAX_COORD &&
+          Math.abs(height) <= FAST_RECT_MAX_COORD &&
+          Math.abs(x1) <= FAST_RECT_MAX_COORD &&
+          Math.abs(y1) <= FAST_RECT_MAX_COORD &&
+          (Math.abs(width) >= 0.01 || Math.fround(x1) !== Math.fround(x)) &&
+          (Math.abs(height) >= 0.01 || Math.fround(y1) !== Math.fround(y))
+        ) {
+          const triIdx = state.triCount;
+          const nextTriCount = triIdx + 2;
+          const hasTriRoom =
+            nextTriCount <= state.triCapacity || growTriCoords(state, nextTriCount);
+          if (hasTriRoom) {
+            const coords = state.triCoords;
+            const off = triIdx * 6;
+
+            // Matches MultiPipeline.batchQuad geometry: (x,y)-(x,y+h)-(x+w,y+h) and (x,y)-(x+w,y+h)-(x+w,y)
+            coords[off] = x;
+            coords[off + 1] = y;
+            coords[off + 2] = x;
+            coords[off + 3] = y1;
+            coords[off + 4] = x1;
+            coords[off + 5] = y1;
+
+            coords[off + 6] = x;
+            coords[off + 7] = y;
+            coords[off + 8] = x1;
+            coords[off + 9] = y1;
+            coords[off + 10] = x1;
+            coords[off + 11] = y;
+
+            state.triIsRectHead[triIdx] = TRI_KIND_RECT_HEAD;
+            state.triIsRectHead[triIdx + 1] = TRI_KIND_RECT_TAIL;
+
+            if (state.activeFastRun >= 0) {
+              state.triCount = nextTriCount;
+              state.runTriEnd[state.activeFastRun] = nextTriCount;
+              state.runHasRect[state.activeFastRun] = 1;
+              if (state.hasLivePath) {
+                state.pathInterruptedByFast = true;
+              }
+              return gfx;
+            }
+            if (commitFastRunSlow(state, nextTriCount)) {
+              state.triCount = nextTriCount;
+              state.runHasRect[state.activeFastRun] = 1;
+              if (state.hasLivePath) {
+                state.pathInterruptedByFast = true;
+              }
+              return gfx;
+            }
           }
-          return gfx;
         }
       }
     }
@@ -3007,6 +3430,95 @@ export function tryFillQuadFastBatch(
   coords[off + 11] = y3;
   state.triIsRectHead[triIdx] = TRI_KIND_NORMAL;
   state.triIsRectHead[triIdx + 1] = TRI_KIND_NORMAL;
+  if (state.activeFastRun >= 0) {
+    state.triCount = nextTriCount;
+    state.runTriEnd[state.activeFastRun] = nextTriCount;
+  } else {
+    if (!commitFastRunSlow(state, nextTriCount)) {
+      return false;
+    }
+    state.triCount = nextTriCount;
+  }
+  if (state.hasLivePath) {
+    state.pathInterruptedByFast = true;
+  }
+  return true;
+}
+
+/**
+ * Direct zero-GC fast-batch emitter for a 5-vertex convex polygon fanned from `(x0, y0)` into
+ * 3 triangles `(0,1,2)`, `(0,2,3)`, `(0,3,4)` (e.g., `swarm_lod` directional grunt wedges).
+ * Returns `false` (leaving state untouched) on non-fast, spied, destroyed, non-finite, or
+ * out-of-range inputs so callers fall back cleanly to standard `g.fillTriangle(...)`.
+ */
+export function tryFillPentagonFanFastBatch(
+  gfx: unknown,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  x4: number,
+  y4: number,
+): boolean {
+  const state = resolveDirectFastBatchState(gfx);
+  if (
+    state === null ||
+    typeof x0 !== 'number' ||
+    typeof y0 !== 'number' ||
+    typeof x1 !== 'number' ||
+    typeof y1 !== 'number' ||
+    typeof x2 !== 'number' ||
+    typeof y2 !== 'number' ||
+    typeof x3 !== 'number' ||
+    typeof y3 !== 'number' ||
+    typeof x4 !== 'number' ||
+    typeof y4 !== 'number' ||
+    !(Math.abs(x0) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y0) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x1) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y1) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x2) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y2) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x3) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y3) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x4) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y4) <= FAST_RECT_MAX_COORD)
+  ) {
+    return false;
+  }
+  const triIdx = state.triCount;
+  const nextTriCount = triIdx + 3;
+  if (nextTriCount > state.triCapacity && !growTriCoords(state, nextTriCount)) {
+    return false;
+  }
+  const coords = state.triCoords;
+  const off = triIdx * 6;
+  coords[off] = x0;
+  coords[off + 1] = y0;
+  coords[off + 2] = x1;
+  coords[off + 3] = y1;
+  coords[off + 4] = x2;
+  coords[off + 5] = y2;
+  coords[off + 6] = x0;
+  coords[off + 7] = y0;
+  coords[off + 8] = x2;
+  coords[off + 9] = y2;
+  coords[off + 10] = x3;
+  coords[off + 11] = y3;
+  coords[off + 12] = x0;
+  coords[off + 13] = y0;
+  coords[off + 14] = x3;
+  coords[off + 15] = y3;
+  coords[off + 16] = x4;
+  coords[off + 17] = y4;
+  const kinds = state.triIsRectHead;
+  kinds[triIdx] = TRI_KIND_NORMAL;
+  kinds[triIdx + 1] = TRI_KIND_NORMAL;
+  kinds[triIdx + 2] = TRI_KIND_NORMAL;
   if (state.activeFastRun >= 0) {
     state.triCount = nextTriCount;
     state.runTriEnd[state.activeFastRun] = nextTriCount;

@@ -154,7 +154,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
   it('#30 ballistics-vacuum-slipstream: >=3 distinct hits spawns 108t/96u lane (max 3), tidereel return never double-counts same enemy, 0 KB & +12% heat', () => {
     const s = makeSim(3001, { damage: 20, heatPerShot: 10, pierce: 5, knockback: 60 });
     expect(applyUpgradeCard(s, 'ballistics-vacuum-slipstream')).toBe(true);
-    expect(s.turret.spec.heatPerShot).toBeCloseTo(11.2, 3);
+    expect(s.turret.spec.heatPerShot).toBeCloseTo(10.8, 3);
     const a1 = makeAsher({ id: 1, x: TURRET_X, y: 500 }); const pull = makeAsher({ id: 4, x: TURRET_X + 36, y: 420, speed: 46, vy: 46, kbResist: 0.5 });
     const boss = makeAsher({ id: 5, x: TURRET_X + 36, y: 360, isBoss: true }); const top = makeAsher({ id: 6, x: TURRET_X + 25, y: TOP_ENGAGE_Y - 10 });
     s.ashers.push(a1, makeAsher({ id: 2, x: TURRET_X, y: 420 }), makeAsher({ id: 3, x: TURRET_X, y: 340 }), pull, boss, top);
@@ -544,7 +544,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
     sb.ashers.push(makeAsher({ id: 10, x: TURRET_X, y: 400, radius: 34, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true }));
     expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(100, 1);
     expect(sb.vacuumLanes?.length).toBe(1); expect(sb.vacuumLanes![0]!.halfWidthPx).toBeCloseTo(48 * ROAD_TO_WORLD_SCALE, 3);
-    expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(124, 1);
+    expect(fireShots(sb, 1, TURRET_X, 400, 35, 'hit').find((e): e is HitEvent => e.type === 'hit')!.damage).toBeCloseTo(135, 1);
   });
 
   it('[B2B-7] all Batch 2B secondary AoEs/chains pass shrapnelDepth=2 (0 #10 cascade) and enforce ruleChangeSummary <= 192 chars', () => {
@@ -828,7 +828,7 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
 
     it('[18c489d0-9 | P2 Copy Drift] syncs #30 oneLiner Boss +16%, #44 no-banking copy, #24/#30/#38 exclusions, docs/CARDS.md #43 40%, and removes stale +5.5deg comment', () => {
       const c30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
-      expect(c30.oneLiner.length).toBeLessThanOrEqual(28); expect(c30.oneLiner).toContain('24%'); expect(c30.ruleHook.ruleChangeSummary).toContain('断脊');
+      expect(c30.oneLiner.length).toBeLessThanOrEqual(28); expect(c30.oneLiner).toContain('35%'); expect(c30.ruleHook.ruleChangeSummary).toContain('断脊');
       const c24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!;
       expect(c24.ruleHook.ruleChangeSummary).toContain('折潮'); expect(c24.ruleHook.ruleChangeSummary).toContain('上限 280'); expect(c24.ruleHook.ruleChangeSummary).toContain('72% 破甲');
       expect(EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.ruleHook.ruleChangeSummary).toContain('骤雨');
@@ -838,6 +838,138 @@ describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
       const syn7Line = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8').split(/\r?\n/).find((l) => l.includes('灰疫痛链传染网')) ?? '';
       expect(syn7Line).toContain('40%'); expect(syn7Line).not.toContain('50% 破甲穿透电弧');
       expect(readFileSync(resolve(process.cwd(), 'src/sim/cardsExpansion.ts'), 'utf8')).not.toContain('+5.5deg');
+    });
+
+    it('[Balance Rescue #30] trims #30 vacuum-slipstream heat tax 1.12 -> 1.08 and lifts in-lane pierced/Boss bonus +24% -> +35% while keeping 0 KB and 1.0x unpierced non-Boss hit', () => {
+      const c30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!;
+      const eff30 = c30.ruleHook.effects[0]!;
+      expect(eff30.kind).toBe('vacuum_slipstream_lane');
+      if (eff30.kind === 'vacuum_slipstream_lane') {
+        expect(eff30.heatPerShotMultiplier).toBe(1.08);
+        expect(eff30.bossInLaneDamageBonus).toBe(0.35);
+        expect(eff30.knockbackMultiplier).toBe(0);
+      }
+      expect(c30.oneLiner.length).toBeLessThanOrEqual(28);
+      expect(c30.oneLiner).toContain('+35%');
+      expect(c30.ruleHook.ruleChangeSummary).toContain('+35%');
+      expect(c30.ruleHook.ruleChangeSummary).toContain('+8%');
+      expect(c30.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+
+      // Runtime check: heatPerShot scales by 1.08x; unpierced non-Boss hit #1 stays 1.0x (100) with 0 knockback, pierced hit #2 inside lane gets 1.35x (135)
+      const s = makeSim(3035, { damage: 100, fireRate: 6, heatPerShot: 10, pierce: 5, knockback: 50, pierceDamageRamp: 0 }, 3);
+      expect(applyUpgradeCard(s, 'ballistics-vacuum-slipstream')).toBe(true);
+      expect(s.turret.spec.heatPerShot).toBeCloseTo(10.8, 3);
+      s.vacuumLanes = [{ id: 1, x0: TURRET_X, y0: 250, x1: TURRET_X, y1: 680, halfWidthPx: 36, remainingTicks: 90, maxTicks: 156, createdAtTick: s.tick }];
+      const front = makeAsher({ id: 301, x: TURRET_X, y: 560, hp: 2000, maxHp: 2000, speed: 0, vy: 0 });
+      const back = makeAsher({ id: 302, x: TURRET_X, y: 450, hp: 2000, maxHp: 2000, speed: 0, vy: 0 });
+      s.ashers.push(front, back);
+      const hits = fireShots(s, 1, TURRET_X, 450, 35).filter((e): e is HitEvent => e.type === 'hit');
+      expect(front.y, '#30 must enforce 0 forward knockback on hit').toBe(560);
+      expect(hits.find((h) => h.targetId === 301)?.damage).toBeCloseTo(100, 1);
+      expect(hits.find((h) => h.targetId === 302)?.damage).toBeCloseTo(135, 1);
+    });
+
+    it('[R41 Audit P1-1..P1-3] fails closed on NaN/+Infinity in #30 vacuum lanes, #59 weld drones, and #57 stake spawner', () => {
+      // [P1-1a] #30 NaN vacuumMinDistinctHits must NOT fail open on 1 non-Boss hit
+      const s30Min = makeSim(4101, { damage: 20, fireRate: 6, heatPerShot: 2, pierce: 5, knockback: 0 }, 3);
+      expect(applyUpgradeCard(s30Min, 'ballistics-vacuum-slipstream')).toBe(true);
+      s30Min.expansionMods!.vacuumMinDistinctHits = Number.NaN;
+      s30Min.ashers.push(makeAsher({ id: 411, x: TURRET_X, y: 500, hp: 500, maxHp: 500 }));
+      fireShots(s30Min, 1, TURRET_X, 500, 35);
+      expect(s30Min.vacuumLanes?.length ?? 0, '#30 NaN minDistinctHits must fall back to 2, not spawn on 1 hit').toBe(0);
+
+      // [P1-1b] #30 +Infinity vacuumMaxActiveLanes must NOT bypass 3-lane cap, and NaN remainingTicks lane must NOT grant +35% bonus
+      const s30Cap = makeSim(4102, { damage: 100, fireRate: 6, heatPerShot: 2, pierce: 5, knockback: 0, pierceDamageRamp: 0 }, 3);
+      expect(applyUpgradeCard(s30Cap, 'ballistics-vacuum-slipstream')).toBe(true);
+      s30Cap.expansionMods!.vacuumMaxActiveLanes = Number.POSITIVE_INFINITY;
+      s30Cap.expansionMods!.vacuumLaneDurationTicks = Number.NaN;
+      s30Cap.nextEntityId = 9100;
+      s30Cap.vacuumLanes = [
+        { id: 9001, x0: TURRET_X, y0: 250, x1: TURRET_X, y1: 600, halfWidthPx: 36, remainingTicks: 90, maxTicks: 156, createdAtTick: 0 },
+        { id: 9002, x0: TURRET_X, y0: 250, x1: TURRET_X, y1: 600, halfWidthPx: 36, remainingTicks: 90, maxTicks: 156, createdAtTick: 0 },
+        { id: 9003, x0: TURRET_X, y0: 250, x1: TURRET_X, y1: 600, halfWidthPx: 36, remainingTicks: 90, maxTicks: 156, createdAtTick: 0 },
+      ];
+      s30Cap.ashers.push(
+        makeAsher({ id: 412, x: TURRET_X, y: 550, hp: 2000, maxHp: 2000 }),
+        makeAsher({ id: 413, x: TURRET_X, y: 450, hp: 2000, maxHp: 2000 }),
+      );
+      fireShots(s30Cap, 1, TURRET_X, 450, 35);
+      expect(s30Cap.vacuumLanes.length, '#30 +Infinity maxActiveLanes must clamp to 3').toBe(3);
+      expect(s30Cap.vacuumLanes[0]!.id, '#30 oldest lane #9001 must be evicted').toBe(9002);
+      expect(s30Cap.vacuumLanes[2]!.id, '#30 newly spawned lane must replace evicted slot').toBeGreaterThanOrEqual(9100);
+      expect(Number.isFinite(s30Cap.vacuumLanes[2]!.remainingTicks)).toBe(true);
+      expect(s30Cap.vacuumLanes[2]!.remainingTicks).toBeGreaterThan(0);
+
+      // Corrupted NaN remainingTicks lane must NOT grant +35% damage in computeVacuumBossDamageMult
+      const s30NanLane = makeSim(4103, { damage: 100, fireRate: 6, heatPerShot: 2, pierce: 5, knockback: 0, pierceDamageRamp: 0 }, 3);
+      expect(applyUpgradeCard(s30NanLane, 'ballistics-vacuum-slipstream')).toBe(true);
+      s30NanLane.vacuumLanes = [
+        { id: 9, x0: TURRET_X, y0: 250, x1: TURRET_X, y1: 650, halfWidthPx: 36, remainingTicks: Number.NaN, maxTicks: 156, createdAtTick: 0 },
+      ];
+      s30NanLane.ashers.push(makeAsher({ id: 414, x: TURRET_X, y: 440, radius: 34, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true }));
+      const nanLaneHit = fireShots(s30NanLane, 1, TURRET_X, 440, 35, 'hit').find((e): e is HitEvent => e.type === 'hit');
+      expect(nanLaneHit?.damage, '#30 NaN remainingTicks lane must fail closed to 1.0x (100), not 1.35x').toBeCloseTo(100, 1);
+
+      // [P1-2] #59 Weld Drone Bay: +Infinity weldLastFireTick must NOT weld while idle; NaN weldIntervalTicks must NOT poison actionCooldownTicks; NaN weldPulseSeq must recover
+      const s59 = makeSim(4104, { damage: 20, fireRate: 6, heatPerShot: 2, pierce: 0, knockback: 0 }, 3);
+      expect(applyUpgradeCard(s59, 'survival-weld-drone-bay')).toBe(true);
+      s59.tick = 500;
+      s59.cardMods.ventBarrierHp = 0;
+      s59.expansionMods!.weldLastFireTick = Number.POSITIVE_INFINITY;
+      s59.expansionMods!.weldTimerTicks = 239;
+      s59.expansionMods!.weldIntervalTicks = Number.NaN;
+      s59.expansionMods!.weldPulseSeq = Number.NaN;
+      const idle59Evs = stepSim(s59, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
+      expect(s59.cardMods.ventBarrierHp, '#59 +Infinity weldLastFireTick must NOT grant barrier while idle').toBe(0);
+      expect(idle59Evs.some((e) => e.type === 'deployable_fire' && e.kind === 'weld_drone')).toBe(false);
+      const drones59 = s59.deployables.filter((d) => d.kind === 'weld_drone');
+      expect(drones59.length).toBe(2);
+      for (const d of drones59) {
+        expect(Number.isFinite(d.actionCooldownTicks), '#59 NaN weldIntervalTicks must NOT poison drone actionCooldownTicks').toBe(true);
+      }
+      // Valid active fire with NaN weldPulseSeq must recover finite sequence & emit pulse
+      s59.expansionMods!.weldLastFireTick = s59.tick;
+      s59.expansionMods!.weldTimerTicks = 239;
+      const active59Evs = stepSim(s59, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
+      expect(active59Evs.some((e) => e.type === 'deployable_fire' && e.kind === 'weld_drone')).toBe(true);
+      expect(Number.isFinite(s59.expansionMods!.weldPulseSeq)).toBe(true);
+      expect(s59.expansionMods!.weldPulseSeq).toBe(1);
+
+      // [P1-3] #57 Slag Mine Stake: +Infinity slagMineLastFireTick must NOT spawn while idle; NaN/+Infinity cooldown must heal (no permanent deadlock, no instant cheat)
+      const s57 = makeSim(4105, { damage: 20, fireRate: 6, heatPerShot: 2, pierce: 0, knockback: 0 }, 3);
+      expect(applyUpgradeCard(s57, 'ballistics-slag-mine-stake')).toBe(true);
+      s57.tick = 400;
+      s57.ashers.push(makeAsher({ id: 415, x: TURRET_X, y: 420, hp: 5000, maxHp: 5000 }));
+      s57.expansionMods!.slagMineLastFireTick = Number.POSITIVE_INFINITY;
+      s57.expansionMods!.slagMineSpawnCooldownTicks = 1;
+      stepSim(s57, { aimX: TURRET_X, aimY: 420, holdFire: false, throttleTier: 1 });
+      expect(
+        s57.deployables.filter((d) => d.kind === 'slag_mine_stake').length,
+        '#57 +Infinity slagMineLastFireTick must NOT spawn stake while idle',
+      ).toBe(0);
+
+      for (const badCd of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        s57.expansionMods!.slagMineLastFireTick = s57.tick;
+        s57.expansionMods!.slagMineSpawnCooldownTicks = badCd;
+        stepSim(s57, { aimX: TURRET_X, aimY: 420, holdFire: false, throttleTier: 1 });
+        expect(
+          s57.deployables.filter((d) => d.kind === 'slag_mine_stake').length,
+          `#57 ${String(badCd)} cooldown must NOT trigger free instant stake spawn`,
+        ).toBe(0);
+        expect(
+          s57.expansionMods!.slagMineSpawnCooldownTicks,
+          `#57 ${String(badCd)} cooldown must heal to safeInterval - 1 (209)`,
+        ).toBe(209);
+      }
+      // Stepping the remaining 209 active ticks after healing MUST actually spawn a stake (proving deadlock is healed)
+      for (let t = 0; t < 209; t += 1) {
+        s57.expansionMods!.slagMineLastFireTick = s57.tick;
+        stepSim(s57, { aimX: TURRET_X, aimY: 420, holdFire: false, throttleTier: 1 });
+      }
+      expect(
+        s57.deployables.filter((d) => d.kind === 'slag_mine_stake').length,
+        '#57 healed cooldown must resume spawning after 209 active ticks',
+      ).toBe(1);
     });
   });
 });

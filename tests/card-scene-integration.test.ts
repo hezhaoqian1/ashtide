@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CARD_BY_ID } from '../src/data/cards.ts';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
@@ -566,7 +567,13 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene, lerpColorMonotonic, parseSceneQueryConfig } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  computeBossLungeSnareMult,
+  computeBossLungeTerminusY,
+  lerpColorMonotonic,
+  parseSceneQueryConfig,
+} from '../src/game/AshtideScene.ts';
 
 type RecGfxInstance = InstanceType<typeof RecordingGraphics>;
 type RecTextInstance = InstanceType<typeof RecordingText>;
@@ -4553,17 +4560,17 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.sim.expansionMods!.quenchRecoveryTicks = 0;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen - baseCool, 5);
 
-      // 2. #37 Scorch Fuel-Air (unlocked on ashrain via #36 burn source): permanently applies +8% to turret.spec.heatPerShot (must NOT double-count!)
+      // 2. #37 Scorch Fuel-Air (unlocked on ashrain via #36 burn source): permanently applies +5% to turret.spec.heatPerShot (must NOT double-count!)
       expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator')).toBe(true);
       expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air')).toBe(true);
-      expect(s.sim.turret.spec.heatPerShot).toBeCloseTo(origHeatPerShot * 1.08, 4);
+      expect(s.sim.turret.spec.heatPerShot).toBeCloseTo(origHeatPerShot * 1.05, 4);
       s.sim.turret.throttleTier = 2;
-      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.08 - baseCool, 4);
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.05 - baseCool, 4);
 
       // 3. #43 Pain Shackle: +12% heatPerShot ONLY while painShackles.length > 0
       expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle')).toBe(true);
       s.sim.painShackles = [];
-      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.08 - baseCool, 4);
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.05 - baseCool, 4);
 
       const liveA = makeTestAsher({ id: 5101, x: 220, y: 360 });
       const liveB = makeTestAsher({ id: 5102, x: 300, y: 360 });
@@ -4571,12 +4578,12 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.sim.painShackles = [
         { id: 1, aId: liveA.id, bId: liveB.id, remainingTicks: 240, maxTicks: 300 },
       ];
-      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.08 * 1.12 - baseCool, 4);
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.05 * 1.12 - baseCool, 4);
 
-      // Combined stacking at Tier 0 (#23 0.55x fire rate * #37 1.08x * #43 1.12x)
+      // Combined stacking at Tier 0 (#23 0.55x fire rate * #37 1.05x * #43 1.12x)
       s.sim.turret.throttleTier = 0;
       const stackedT0ExpectedGen =
-        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult * 1.12;
+        origFireRate * 0.55 * (origHeatPerShot * 1.05) * t0Spec.heatPerShotMult * 1.12;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(stackedT0ExpectedGen - baseCool, 4);
 
       // Exact live sim parity check: step 1 real shot with #23 + #37 + active #43 at Tier 0 and compare per-shot heat & cooldown
@@ -4594,7 +4601,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       liveA.entranceComplete = true;
       liveA.phaseTransitionTicks = 27;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
+        origFireRate * 0.55 * (origHeatPerShot * 1.05) * t0Spec.heatPerShotMult,
         4,
       );
       liveA.phaseTransitionTicks = 0;
@@ -4603,7 +4610,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // Clearing painShackles immediately removes the +12% heat surcharge
       s.sim.painShackles = [];
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
+        origFireRate * 0.55 * (origHeatPerShot * 1.05) * t0Spec.heatPerShotMult,
         4,
       );
     });
@@ -4906,14 +4913,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.resetExpansionFxPools();
       expect(s.furnaceBlastBrightCooldownMs).toBe(0);
 
-      // 4. #30 Vacuum Slipstream +12% heatPerShot parity without double-counting (eligible ashlance; ridgebreaker excluded)
+      // 4. #30 Vacuum Slipstream +8% heatPerShot parity without double-counting (eligible ashlance; ridgebreaker excluded)
       const vacScene = mountScene('?cards=expansion&turret=ashlance');
       const vs = asInternals(vacScene);
       vs.sim.tide = 3;
       const baseCool = vs.sim.turret.spec.coolRate * (1 + vs.sim.cardMods.tuningCoolRateBonus);
       const preVacuumGen = vs.computeEffectiveNetHeatPerSec() + baseCool;
       expect(applyUpgradeCard(vs.sim, 'ballistics-vacuum-slipstream')).toBe(true);
-      expect(vs.computeEffectiveNetHeatPerSec() + baseCool).toBeCloseTo(preVacuumGen * 1.12, 4);
+      expect(vs.computeEffectiveNetHeatPerSec() + baseCool).toBeCloseTo(preVacuumGen * 1.08, 4);
       vacScene.events.emit('shutdown');
 
       scene.events.emit('shutdown');
@@ -5741,7 +5748,11 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       scene.update(160, 17);
       expect(s.sim.projectiles).toHaveLength(0);
       expect(s.terminalExecutionFxPool.filter((e) => e.active).map((e) => e.refunded)).toEqual([false]);
-      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const rawBaseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const baseTerm =
+        typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+          ? Math.min(rawBaseTerm, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+          : rawBaseTerm;
       resetCombat();
       s.sim.ashers = [{ ...makeB3AAsher(43, TURRET_X, 504, 5), kind: 'slag-aegis', shield: 5, maxShield: 5, shieldBlocksPierce: true }];
       s.sim.projectiles = [{ ...baseSlug, id: 742, lifeTicks: 1, prevX: TURRET_X, prevY: 540, x: TURRET_X, y: 480, pierceLeft: 1, piercedCount: 2, terminalRefundsUsed: 1, hitIds: [43] }];
@@ -6226,7 +6237,11 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       em.hasResonanceCrater = false;
 
       // 4. [R78-D1b] Same-tick #05 ricochet honors (!critRequired || ev.isCrit), blocks shield-blocked & non-terminal piercedCount hits
-      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const rawBaseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const baseTerm =
+        typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+          ? Math.min(rawBaseTerm, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+          : rawBaseTerm;
       const mkTermHit = (tick: number, targetId: number, y: number, piercedCount: number, isCrit: boolean, shieldDamage = 0): SimEvent => ({
         type: 'hit', tick, targetId, x: TURRET_X, y, damage: 40, isCrit, shieldDamage, hpDamage: shieldDamage > 0 ? 5 : 40,
         armorMitigated: 0, hardness: 0, piercedCount, angle: -Math.PI / 2, flashMs: 40,
@@ -6280,7 +6295,11 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.sim.phase = 'combat'; s.sim.tick = 500; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 0;
       const em = getOrCreateExpansionMods(s.sim);
       for (const eff of BATCH3A_CARD_BY_ID['ballistics-terminal-execution']!.ruleHook.effects) applyExpansionCardEffect(s.sim, eff);
-      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1))); // 6 - 1 = 5
+      const rawBaseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const baseTerm =
+        typeof em.terminalMaxStartingPierceLeft === 'number' && Number.isFinite(em.terminalMaxStartingPierceLeft)
+          ? Math.min(rawBaseTerm, Math.max(0, Math.trunc(em.terminalMaxStartingPierceLeft)))
+          : rawBaseTerm; // 6 - 1 = 5
       const mkHit = (tick: number, targetId: number, x: number, y: number, piercedCount: number, isCrit: boolean, shieldDamage = 0): SimEvent => ({
         type: 'hit', tick, targetId, x, y, damage: 40, isCrit, shieldDamage, hpDamage: shieldDamage > 0 ? 5 : 40,
         armorMitigated: 0, hardness: 0, piercedCount, angle: -Math.PI / 2, flashMs: 40,
@@ -6838,6 +6857,155 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         gB.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`),
       );
       scene.events.emit('shutdown');
+    });
+
+    it('[328a8c79-R6 #1 P1] computeBossLungeSnareMult matches live stepSim Boss lunge_surge travel (<0.01px) for #60 barricade slow, #47 filament slow, and staggered 5-channel expiry', () => {
+      const runBossLungeCase = (
+        seed: number,
+        slowFields: Partial<Pick<
+          Asher,
+          | 'snareTicksLeft'
+          | 'snareSpeedMult'
+          | 'quenchSlowTicksLeft'
+          | 'quenchSlowSpeedMult'
+          | 'slagBleedSlowTicksLeft'
+          | 'slagBleedSlowSpeedMult'
+          | 'barricadeSlowTicksLeft'
+          | 'barricadeSlowSpeedMult'
+          | 'filamentSlowTicksLeft'
+          | 'filamentSlowSpeedMult'
+        >>,
+      ) => {
+        const def = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+        const phase = def.phases[2]!;
+        const pressure = phase.pressure!;
+        if (pressure.kind !== 'lunge_surge') {
+          throw new Error('Expected ironspine P3 lunge_surge');
+        }
+        const surgeTicks = Math.max(1, Math.round(pressure.durationSec * 60));
+        const sim = createSimState(seed, {
+          enableUpgrades: false,
+          includeExpansionCards: true,
+          tideProvider: (tide) => ({
+            tide,
+            name: 'R6 Lunge Parity Tide',
+            isBossTide: false,
+            intermissionTicks: 0,
+            groups: [],
+          }),
+        });
+        getOrCreateExpansionMods(sim);
+        sim.phase = 'combat';
+        sim.tide = 5;
+        sim.tideState.totalToSpawn = 1;
+        sim.tideState.spawnedCount = 1;
+        sim.tideState.pendingSpawns = [];
+        const boss: Asher = {
+          id: 96001,
+          kind: 'tidebringer-ironspine',
+          name: def.name,
+          archetype: 'armored',
+          x: TURRET_X,
+          y: 200,
+          vx: 0,
+          vy: 0,
+          radius: def.bodyRadius,
+          hp: 500,
+          maxHp: def.baseHp,
+          shield: 0,
+          maxShield: 100,
+          shieldDamageReduction: phase.shieldDamageReduction,
+          armor: 0,
+          hardness: phase.armorHardness,
+          baseHardness: phase.armorHardness,
+          kbResist: phase.knockbackResist,
+          speed: phase.speed,
+          contactDamage: def.contactDamage,
+          reward: 0,
+          isBoss: true,
+          tidebringerId: 'tidebringer-ironspine',
+          formIndex: 3,
+          entranceComplete: true,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 1,
+          telegraphTotalTicks: Math.round(pressure.telegraphSec * 60),
+          telegraphDamageTaken: 0,
+          telegraphShieldDamageTaken: 0,
+          surgeTicksLeft: 0,
+          pressureCooldownTicks: 270,
+          hitFlashMs: 0,
+          ...slowFields,
+        };
+        sim.ashers = [boss];
+        const predMult = computeBossLungeSnareMult(
+          boss,
+          pressure.surgeKnockbackResist,
+          1,
+          pressure.durationSec,
+          phase.knockbackResist,
+        );
+        const predY = computeBossLungeTerminusY(
+          200,
+          def.bodyRadius,
+          phase.speed,
+          pressure.speedMultiplier,
+          pressure.durationSec,
+          DEFENSE_LINE_Y,
+          predMult,
+        );
+        for (let t = 0; t < surgeTicks; t += 1) {
+          stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+        return { predMult, predY, actualY: boss.y };
+      };
+
+      // Case A: #60 barricade slow only (fails pre-fix by +11.73px)
+      const caseBarricade = runBossLungeCase(606001, {
+        barricadeSlowTicksLeft: 120,
+        barricadeSlowSpeedMult: 0.48,
+      });
+      expect(caseBarricade.predMult).toBeLessThan(0.95);
+      expect(Math.abs(caseBarricade.predY - caseBarricade.actualY)).toBeLessThan(0.01);
+
+      // Case B: #47 filament slow only (fails pre-fix by +7.65px)
+      const caseFilament = runBossLungeCase(606002, {
+        filamentSlowTicksLeft: 120,
+        filamentSlowSpeedMult: 0.75,
+      });
+      expect(caseFilament.predMult).toBeLessThan(0.96);
+      expect(Math.abs(caseFilament.predY - caseFilament.actualY)).toBeLessThan(0.01);
+
+      // Case C: Staggered 5-channel expiry (all 5 slow channels expiring at distinct ticks across surge)
+      const caseStaggered5 = runBossLungeCase(606003, {
+        snareTicksLeft: 15,
+        snareSpeedMult: 0.50,
+        quenchSlowTicksLeft: 28,
+        quenchSlowSpeedMult: 0.60,
+        slagBleedSlowTicksLeft: 42,
+        slagBleedSlowSpeedMult: 0.65,
+        barricadeSlowTicksLeft: 54,
+        barricadeSlowSpeedMult: 0.48,
+        filamentSlowTicksLeft: 64,
+        filamentSlowSpeedMult: 0.75,
+      });
+      expect(Math.abs(caseStaggered5.predY - caseStaggered5.actualY)).toBeLessThan(0.01);
+
+      // Case D: Constant-mult mode & non-finite safety for #60/#47
+      expect(
+        computeBossLungeSnareMult({ barricadeSlowTicksLeft: 20, barricadeSlowSpeedMult: 0.48, kbResist: 0.75 }, 0.95),
+      ).toBeCloseTo(0.9, 6);
+      expect(
+        computeBossLungeSnareMult({ filamentSlowTicksLeft: 20, filamentSlowSpeedMult: 0.75, kbResist: 0.75 }, 0.95),
+      ).toBeCloseTo(1 - (1 - (1 - (1 - 0.75) * 0.5)) * (1 - 0.5 * 0.95), 6);
+      expect(
+        computeBossLungeSnareMult(
+          { barricadeSlowTicksLeft: Number.NaN, barricadeSlowSpeedMult: Number.NaN, filamentSlowTicksLeft: -5, filamentSlowSpeedMult: Number.POSITIVE_INFINITY },
+          0.95,
+          1,
+          1.1,
+          0.75,
+        ),
+      ).toBe(1);
     });
   });
 });

@@ -31,7 +31,9 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
   let doubleDeletes = 0;
   let contextLost = false;
   let glContextLost = false;
+  let nullHandleNextUpload = false;
   let throwOnUpdateText = false;
+  let throwOnUpdateTextMatch: ((t: { _text: string }) => boolean) | null = null;
 
   const makeTex = (canvasSnapshot: { width: number; height: number; snapshot: string }): FakeGLTex => {
     const tex: FakeGLTex = {
@@ -68,15 +70,17 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
       dst: FakeGLTex | null,
     ): FakeGLTex {
       canvasToTextureCalls += 1;
+      const forceNullHandle = nullHandleNextUpload;
+      nullHandleNextUpload = false;
       if (dst !== null) {
         dst.pixels = canvas;
-        if (glContextLost) {
+        if (glContextLost || forceNullHandle) {
           dst.webGLTexture = null;
         }
         return dst;
       }
       const created = makeTex(canvas);
-      if (glContextLost) {
+      if (glContextLost || forceNullHandle) {
         created.webGLTexture = null;
       }
       return created;
@@ -310,7 +314,7 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
           },
           updateText() {
             updateTextCalls += 1;
-            if (throwOnUpdateText) {
+            if (throwOnUpdateText || (throwOnUpdateTextMatch !== null && throwOnUpdateTextMatch(textObj))) {
               throw new Error('simulated updateText failure');
             }
             const fs = Number.parseFloat(textObj.style.fontSize) || 26;
@@ -325,18 +329,15 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
             const snap = `${textObj._text}|${textObj.style.fontSize}|${textObj.style.fontStyle}|${textObj.style.color}|${textObj.style.stroke}|r${r}`;
             textObj.canvas.snapshot = snap;
             textObj.lastRenderedSnapshot = snap;
-            // Phaser 3.90 Text.js:1309 parity: ONLY call frame.setSize when canvas dims change!
+            // Phaser 3.90 Text.js:1309-1315 parity: ONLY call frame.setSize when canvas dims change,
+            // and NEVER mutate frame.source.width/height inside Text.updateText()!
             if (textObj.canvas.width !== pixelW || textObj.canvas.height !== pixelH) {
               textObj.canvas.width = pixelW;
               textObj.canvas.height = pixelH;
-              if (frame.source) {
-                frame.source.width = pixelW;
-                frame.source.height = pixelH;
-              }
               frame.setSize(pixelW, pixelH);
             }
             if (frame.source) {
-              frame.source.glTexture = renderer.canvasToTexture(
+              frame.source.glTexture = textObj.renderer.canvasToTexture(
                 textObj.canvas,
                 frame.source.glTexture,
               );
@@ -383,7 +384,7 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
           destroy() {
             textObj.scene = undefined;
             if (frame.source?.glTexture) {
-              renderer.deleteTexture(frame.source.glTexture);
+              textObj.renderer.deleteTexture(frame.source.glTexture);
               frame.source.glTexture = null;
             }
             frame.source = null;
@@ -413,8 +414,14 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
       contextLost = lost;
       glContextLost = lost;
     },
+    setNullHandleNextUpload: (v: boolean) => {
+      nullHandleNextUpload = v;
+    },
     setThrowOnUpdateText: (v: boolean) => {
       throwOnUpdateText = v;
+    },
+    setThrowOnUpdateTextMatch: (pred: ((t: { _text: string }) => boolean) | null) => {
+      throwOnUpdateTextMatch = pred;
     },
     mutateAllLiveHandlesSilently: () => {
       // Simulates WebGL handles invalidated before restorewebgl listener runs (e.g. earlier listener calls render())
@@ -423,11 +430,15 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
       }
     },
     emitRestoreWebGL: () => {
-      // Phaser 3.90 WebGLRenderer.dispatchContextRestored re-uploads wrapper.pixels & swaps native handle
+      // Phaser 3.90 WebGLRenderer.dispatchContextRestored: WebGLTextureWrapper.createResource()
+      // re-uploads each live wrapper's bound `pixels` (its creator slot's current canvas, even if overwritten!).
       contextLost = false;
       glContextLost = false;
       for (const tex of liveTextures) {
         tex.webGLTexture = { handle: nextTexId++ };
+        if (tex.pixels) {
+          tex.pixels = { ...tex.pixels };
+        }
       }
       for (const fn of [...restoreListeners]) {
         fn();
@@ -850,6 +861,196 @@ describe('Commit C4a: PhaserDamageNumberRenderer shared WebGL glyph texture cach
       const recovered = h.createdTexts.find((x) => x.text === '555')!;
       expect(recovered.lastRenderedSnapshot).toContain('555|');
       expect(recovered.frame.glTexture).not.toBeNull();
+      dmgr.destroy();
+      expect(h.liveTextures.size).toBe(0);
+      expect(h.getDoubleDeletes()).toBe(0);
+    }
+  });
+
+  it('[Audit a9af5c96 · P1 #1 & P1 #3] isolates per-slot throws/contextLost inside setTextResolution() and prevents mutual recursion in invalidateSharedGlyphCacheMidPass()', () => {
+    // 1. P1 #1: setTextResolution() with mid-loop throw on slot 0 MUST NOT abort setTextResolution,
+    //    MUST hide slot 0 (never visible with glTexture===null), and MUST still resize slot 1 cleanly!
+    {
+      const h = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h.scene, 8, 2, 4);
+      const itemA = makeItem(1, '64', { tier: 'crit', color: '#fde047', strokeColor: '#451a03', fontSizePx: 30 });
+      const itemB = makeItem(2, '88', { tier: 'normal', color: '#f8fafc', fontSizePx: 22 });
+      dmgr.render([itemA, itemB], [], 1, 16);
+
+      // Simulate slot0 throwing during setTextResolution(4)
+      h.setThrowOnUpdateTextMatch((t) => t._text === '64');
+      expect(() => dmgr.setTextResolution(4)).not.toThrow();
+      h.setThrowOnUpdateTextMatch(null);
+
+      // Slot 0 failed redraw -> must NOT remain visible with glTexture === null!
+      // Slot 1 ('88') MUST have been resized cleanly to r4 with valid non-null glTexture!
+      const slot64 = h.createdTexts.find((t) => t.text === '64')!;
+      const slot88 = h.createdTexts.find((t) => t.text === '88')!;
+      expect(slot64.visible).toBe(false);
+      expect(slot88.visible).toBe(true);
+      expect(slot88.style.resolution).toBe(4);
+      expect(slot88.frame.glTexture).not.toBeNull();
+      expect(slot88.frame.glTexture!.destroyed).toBe(false);
+      expect(slot88.frame.glTexture!.pixels!.snapshot).toContain('88|22px|800|#f8fafc|#090b10|r4');
+
+      // Also test setTextResolution during contextLost: no visible WebGL slot may end with glTexture === null OR webGLTexture === null
+      h.setContextLost(true);
+      expect(() => dmgr.setTextResolution(3)).not.toThrow();
+      for (const t of h.createdTexts.filter((x) => x.visible)) {
+        expect(t.frame.glTexture).not.toBeNull();
+        expect(t.frame.glTexture!.webGLTexture).not.toBeNull();
+      }
+      dmgr.destroy();
+      expect(h.liveTextures.size).toBe(0);
+      expect(h.getDoubleDeletes()).toBe(0);
+    }
+
+    // 2. [Audit a9af5c96 · P1 #3 + Audit 7a7426b9 · P1 #3]: Distinct renderer instances across >= 3 visible slots
+    //    must NOT trigger unbounded mutual recursion, must NEVER alias textures across WebGL contexts (duplicate text),
+    //    and must leave 0 leaked textures on BOTH h1 and h2 after destroy()!
+    {
+      const h1 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const h2 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h1.scene, 8, 2, 4);
+      const item1 = makeItem(1, '11');
+      const item2 = makeItem(2, '22');
+      const item3 = makeItem(3, '33');
+      dmgr.render([item1, item2, item3], [], 1, 16);
+
+      // Mutate slots 1 & 2 to reference a second WebGL renderer R2 while slot 0 stays on R1
+      const r2 = (h2.scene as unknown as { game: { renderer: typeof h1.createdTexts[0]['renderer'] } }).game.renderer;
+      h1.createdTexts[1]!.renderer = r2;
+      h1.createdTexts[2]!.renderer = r2;
+
+      const updatesBefore = h1.getUpdateTextCalls();
+      expect(() => dmgr.render([item1, item2, item3], [], 1, 16)).not.toThrow();
+      // Bounded work (NOT stack-exhausting thousands of recursive redraws!)
+      expect(h1.getUpdateTextCalls() - updatesBefore).toBeLessThan(15);
+      for (const t of h1.createdTexts.filter((x) => x.visible)) {
+        expect(t.frame.glTexture).not.toBeNull();
+        expect(t.frame.glTexture!.webGLTexture).not.toBeNull();
+        expect(t.frame.glTexture!.destroyed).toBe(false);
+      }
+
+      // Duplicate text across R1 (item1 '11') and R2 (item2 '11', item3 '11'):
+      // MUST NEVER alias an R1 texture onto an R2 slot!
+      const dup1 = makeItem(1, '11');
+      const dup2 = makeItem(2, '11');
+      const dup3 = makeItem(3, '11');
+      dmgr.render([dup1, dup2, dup3], [], 1, 16);
+      const slot0 = h1.createdTexts[0]!;
+      const slot1 = h1.createdTexts[1]!;
+      const slot2 = h1.createdTexts[2]!;
+      expect(slot0.visible).toBe(true);
+      expect(slot1.visible).toBe(true);
+      expect(slot2.visible).toBe(true);
+      expect(slot0.frame.glTexture).not.toBeNull();
+      expect(slot1.frame.glTexture).not.toBeNull();
+      expect(slot0.frame.glTexture).not.toBe(slot1.frame.glTexture);
+      expect(h1.liveTextures.has(slot0.frame.glTexture!)).toBe(true);
+      expect(h2.liveTextures.has(slot1.frame.glTexture!)).toBe(true);
+      expect(slot2.frame.glTexture).toBe(slot1.frame.glTexture);
+
+      dmgr.destroy();
+      expect(h1.liveTextures.size).toBe(0);
+      expect(h2.liveTextures.size).toBe(0);
+      expect(h1.getDoubleDeletes()).toBe(0);
+      expect(h2.getDoubleDeletes()).toBe(0);
+    }
+
+    // 3. [Audit 7a7426b9 · P1 #3 direct 2-frame trigger]: slot0 ('11') & slot1 ('22') both cached on R1 in Frame 1,
+    //    then slot1 switches to R2 and renders SAME text '11' in Frame 2 -> invalidateSharedGlyphCacheMidPass
+    //    repairs slot0 unshared on R1, and slot1 renders its own R2 texture (0 cross-context aliasing, 0 leaks)!
+    {
+      const h1 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const h2 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h1.scene, 8, 2, 4);
+      dmgr.render([makeItem(1, '11'), makeItem(2, '22')], [], 1, 16);
+
+      const r2 = (h2.scene as unknown as { game: { renderer: typeof h1.createdTexts[0]['renderer'] } }).game.renderer;
+      h1.createdTexts[1]!.renderer = r2;
+
+      dmgr.render([makeItem(1, '11'), makeItem(2, '11')], [], 1, 16);
+      const slot0 = h1.createdTexts[0]!;
+      const slot1 = h1.createdTexts[1]!;
+      expect(slot0.visible).toBe(true);
+      expect(slot1.visible).toBe(true);
+      expect(slot0.frame.glTexture).not.toBeNull();
+      expect(slot1.frame.glTexture).not.toBeNull();
+      expect(slot0.frame.glTexture).not.toBe(slot1.frame.glTexture);
+      expect(h1.liveTextures.has(slot0.frame.glTexture!)).toBe(true);
+      expect(h2.liveTextures.has(slot1.frame.glTexture!)).toBe(true);
+
+      dmgr.destroy();
+      expect(h1.liveTextures.size).toBe(0);
+      expect(h2.liveTextures.size).toBe(0);
+      expect(h1.getDoubleDeletes()).toBe(0);
+      expect(h2.getDoubleDeletes()).toBe(0);
+    }
+  });
+
+  it('[Audit 7a7426b9 · P1 #2] deletes dead webGLTexture===null wrappers instead of poisoning freeSharedGlyphTextures or reusing them in-place, and hides null-handle slots', () => {
+    // 2a. Transient null-handle upload on slot A -> slot A is hidden, then next healthy miss deletes dead wrapper & recovers caching
+    {
+      const h = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h.scene, 8, 2, 4);
+
+      h.setNullHandleNextUpload(true);
+      dmgr.render([makeItem(1, '77')], [], 1, 16);
+      const slotA = h.createdTexts[0]!;
+      const deadTexA = slotA.frame.glTexture!;
+      expect(deadTexA).not.toBeNull();
+      expect(deadTexA.webGLTexture).toBeNull();
+      expect(slotA.visible).toBe(false);
+
+      // Next frame healthy miss ('88'): must delete deadTexA, allocate fresh valid wrapper, show slotA, and share with concurrent '88'
+      dmgr.render([makeItem(1, '88'), makeItem(2, '88')], [], 1, 16);
+      expect(deadTexA.destroyed).toBe(true);
+      expect(slotA.visible).toBe(true);
+      expect(slotA.frame.glTexture).not.toBeNull();
+      expect(slotA.frame.glTexture).not.toBe(deadTexA);
+      expect(slotA.frame.glTexture!.webGLTexture).not.toBeNull();
+      const slotB = h.createdTexts[1]!;
+      expect(slotB.visible).toBe(true);
+      expect(slotB.frame.glTexture).toBe(slotA.frame.glTexture);
+
+      dmgr.destroy();
+      expect(h.liveTextures.size).toBe(0);
+      expect(h.getDoubleDeletes()).toBe(0);
+    }
+
+    // 2b. Dead null-handle wrapper on slot B followed by shared cache hit MUST delete dead wrapper immediately
+    //     (NEVER push it into freeSharedGlyphTextures to poison subsequent slot C!)
+    {
+      const h = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h.scene, 8, 2, 4);
+
+      // Seed cached glyph '99' on slot 0
+      dmgr.render([makeItem(1, '99')], [], 1, 16);
+      const cachedTex99 = h.createdTexts[0]!.frame.glTexture!;
+      expect(cachedTex99.webGLTexture).not.toBeNull();
+
+      // Inject transient null-handle upload on slot 1 ('55')
+      h.setNullHandleNextUpload(true);
+      dmgr.render([makeItem(1, '99'), makeItem(2, '55')], [], 1, 16);
+      const slot1 = h.createdTexts[1]!;
+      const deadTexB = slot1.frame.glTexture!;
+      expect(deadTexB).not.toBeNull();
+      expect(deadTexB.webGLTexture).toBeNull();
+      expect(slot1.visible).toBe(false);
+
+      // Now slot 1 hits cached '99', and brand-new slot 2 misses with '66':
+      // deadTexB MUST be deleted (not recycled into freeSharedGlyphTextures), so slot 2 gets a live wrapper!
+      dmgr.render([makeItem(1, '99'), makeItem(2, '99'), makeItem(3, '66')], [], 1, 16);
+      expect(deadTexB.destroyed).toBe(true);
+      expect(slot1.visible).toBe(true);
+      expect(slot1.frame.glTexture).toBe(cachedTex99);
+      const slot2 = h.createdTexts[2]!;
+      expect(slot2.visible).toBe(true);
+      expect(slot2.frame.glTexture).not.toBeNull();
+      expect(slot2.frame.glTexture).not.toBe(deadTexB);
+      expect(slot2.frame.glTexture!.webGLTexture).not.toBeNull();
+
       dmgr.destroy();
       expect(h.liveTextures.size).toBe(0);
       expect(h.getDoubleDeletes()).toBe(0);
