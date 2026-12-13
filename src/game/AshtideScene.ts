@@ -3063,7 +3063,7 @@ function fillQuadFast(
         clipBounds.minY,
         clipBounds.maxY,
       );
-    } else {
+    } else if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
       g.fillTriangle(x0, y0, x1, y1, x2, y2);
       g.fillTriangle(x0, y0, x2, y2, x3, y3);
     }
@@ -3730,11 +3730,15 @@ function fillMiteredChevronFast(
     g.fillStyle(color, alpha);
   }
   // Left mitered arm (strictly x <= cx): 2 disjoint triangles meeting along (leftOuter -> apexInner)
-  g.fillTriangle(leftOuterX, leftOuterY, cx, apexOuterY, cx, apexInnerY);
-  g.fillTriangle(leftOuterX, leftOuterY, cx, apexInnerY, leftInnerX, leftInnerY);
+  if (!tryFillQuadFastBatch(g, leftOuterX, leftOuterY, cx, apexOuterY, cx, apexInnerY, leftInnerX, leftInnerY)) {
+    g.fillTriangle(leftOuterX, leftOuterY, cx, apexOuterY, cx, apexInnerY);
+    g.fillTriangle(leftOuterX, leftOuterY, cx, apexInnerY, leftInnerX, leftInnerY);
+  }
   // Right mitered arm (strictly x >= cx): 2 disjoint triangles meeting along (apexOuter -> rightInner)
-  g.fillTriangle(cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY);
-  g.fillTriangle(cx, apexOuterY, rightInnerX, rightInnerY, cx, apexInnerY);
+  if (!tryFillQuadFastBatch(g, cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY, cx, apexInnerY)) {
+    g.fillTriangle(cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY);
+    g.fillTriangle(cx, apexOuterY, rightInnerX, rightInnerY, cx, apexInnerY);
+  }
 }
 
 /**
@@ -3797,11 +3801,15 @@ function fillMiteredHorizontalChevronFast(
     g.fillStyle(color, alpha);
   }
   // Top mitered arm (strictly y <= cy): 2 disjoint triangles meeting along (topOuter -> apexInner)
-  g.fillTriangle(topOuterX, topOuterY, apexOuterX, cy, apexInnerX, cy);
-  g.fillTriangle(topOuterX, topOuterY, apexInnerX, cy, topInnerX, topInnerY);
+  if (!tryFillQuadFastBatch(g, topOuterX, topOuterY, apexOuterX, cy, apexInnerX, cy, topInnerX, topInnerY)) {
+    g.fillTriangle(topOuterX, topOuterY, apexOuterX, cy, apexInnerX, cy);
+    g.fillTriangle(topOuterX, topOuterY, apexInnerX, cy, topInnerX, topInnerY);
+  }
   // Bottom mitered arm (strictly y >= cy): 2 disjoint triangles meeting along (apexOuter -> bottomInner)
-  g.fillTriangle(apexOuterX, cy, bottomOuterX, bottomOuterY, bottomInnerX, bottomInnerY);
-  g.fillTriangle(apexOuterX, cy, bottomInnerX, bottomInnerY, apexInnerX, cy);
+  if (!tryFillQuadFastBatch(g, apexOuterX, cy, bottomOuterX, bottomOuterY, bottomInnerX, bottomInnerY, apexInnerX, cy)) {
+    g.fillTriangle(apexOuterX, cy, bottomOuterX, bottomOuterY, bottomInnerX, bottomInnerY);
+    g.fillTriangle(apexOuterX, cy, bottomInnerX, bottomInnerY, apexInnerX, cy);
+  }
 }
 
 const CLIP_SEG_SCRATCH = new Float64Array(4);
@@ -6603,8 +6611,10 @@ export function strokeClosedPolyFast(
           g.fillStyle(color, alpha);
           styled = true;
         }
-        g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-        g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+        if (!tryFillQuadFastBatch(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny)) {
+          g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+          g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+        }
         drewAny = true;
       }
     }
@@ -6733,6 +6743,19 @@ export function fillPolyDisk(
         py = ny;
       }
       return;
+    }
+    if (count * 2 <= SCENE_DISK_SCRATCH.length && Math.abs(cx) + r <= 65_536 && Math.abs(cy) + r <= 65_536) {
+      SCENE_DISK_SCRATCH[0] = firstX;
+      SCENE_DISK_SCRATCH[1] = firstY;
+      SCENE_DISK_SCRATCH[2] = px;
+      SCENE_DISK_SCRATCH[3] = py;
+      for (let i = 2; i < count; i += 1) {
+        SCENE_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+        SCENE_DISK_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+      }
+      if (tryFillConvexPolyFanFastBatch(g, SCENE_DISK_SCRATCH, count)) {
+        return;
+      }
     }
     for (let i = 2; i < count; i += 1) {
       const nx = cx + table[i * 2]! * r;
@@ -7138,8 +7161,10 @@ export function drawPolyArcFast(
       const iy1 = cy + sin * innerR;
       const ox1 = cx + cos * outerR;
       const oy1 = cy + sin * outerR;
-      g.fillTriangle(ix0, iy0, ox0, oy0, ox1, oy1);
-      g.fillTriangle(ix0, iy0, ox1, oy1, ix1, iy1);
+      if (!tryFillQuadFastBatch(g, ix0, iy0, ox0, oy0, ox1, oy1, ix1, iy1)) {
+        g.fillTriangle(ix0, iy0, ox0, oy0, ox1, oy1);
+        g.fillTriangle(ix0, iy0, ox1, oy1, ix1, iy1);
+      }
       ix0 = ix1;
       iy0 = iy1;
       ox0 = ox1;
@@ -9511,6 +9536,7 @@ export class AshtideScene extends Phaser.Scene {
     fuseRemainingTicks: number | undefined;
     fuseTicks: number | undefined;
     bladePhase: BladePhase | undefined;
+    muzzleTailClampDist: number | undefined;
   } = {
     x: 0,
     y: 0,
@@ -9530,6 +9556,7 @@ export class AshtideScene extends Phaser.Scene {
     fuseRemainingTicks: undefined,
     fuseTicks: undefined,
     bladePhase: undefined,
+    muzzleTailClampDist: undefined,
   };
   private readonly aimPreviewScratch: {
     delivery: TurretDelivery;
@@ -24683,6 +24710,39 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
+    // [M5-8A] Clamp emerging main-turret escalating_lance rear tails clear of the r=49 spearhead ferrule
+    // so launch frames never bury the M5-7A obsidian/steel barrel or 3 capacitor rings (zero sim edits, zero GC).
+    let muzzleTailClampDist: number | undefined = undefined;
+    if (
+      p.delivery === 'escalating_lance' &&
+      p.isDeployableShot !== true &&
+      p.bouncedCount === 0
+    ) {
+      const turret = this.sim?.turret;
+      if (
+        turret !== undefined &&
+        Number.isFinite(px) &&
+        Number.isFinite(py) &&
+        Number.isFinite(p.vx) &&
+        Number.isFinite(p.vy) &&
+        Number.isFinite(turret.x) &&
+        Number.isFinite(turret.y)
+      ) {
+        const speed = Math.hypot(p.vx, p.vy);
+        if (speed > 1e-4) {
+          const dx = p.vx / speed;
+          const dy = p.vy / speed;
+          const rx = px - turret.x;
+          const ry = py - turret.y;
+          const fwd = rx * dx + ry * dy;
+          const lat = Math.abs(rx * -dy + ry * dx);
+          if (fwd > 0 && fwd < 115 && lat <= 24) {
+            muzzleTailClampDist = Math.max(4, fwd - 49);
+          }
+        }
+      }
+    }
+    scratch.muzzleTailClampDist = muzzleTailClampDist;
     return scratch;
   }
 
@@ -57531,7 +57591,7 @@ export class AshtideScene extends Phaser.Scene {
       const rimH = Math.min(2, panelH);
       const trimH = Math.max(0, panelH - rimH);
       const headerH = Math.max(0, Math.min(19, trimH - 4));
-      const hasTroughRoom = panelH >= 38;
+      const hasTroughRoom = panelH >= 41;
       g.fillStyle(0x0b0e14, a);
       g.fillRect(panelX, panelY, panelW, panelH);
       if (headerH > 0) {
@@ -57894,10 +57954,12 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(panelX, panelY + panelH - rimH, panelW, rimH);
       }
 
-      // Sync top Boss HP bar text labels (dirty-checked to eliminate 60Hz string allocations)
+      // Sync top Boss HP bar text labels (dirty-checked to eliminate 60Hz string allocations;
+      // lift Form label 38% toward #f8fafc for WCAG AAA >= 8.0:1 over #151b26 while preserving per-form hue)
       if (bar.profile.barTrim !== this.lastBossBarTrimHex) {
         this.lastBossBarTrimHex = bar.profile.barTrim;
-        this.lastBossBarTrimCss = `#${bar.profile.barTrim.toString(16).padStart(6, '0')}`;
+        const formLabelHex = lerpColor(bar.profile.barTrim, 0xf8fafc, 0.38);
+        this.lastBossBarTrimCss = `#${formLabelHex.toString(16).padStart(6, '0')}`;
       }
       const formDisplay =
         this.stressTargetCount > 0 && bar.notches.length === 0 ? '重甲执潮者' : bar.formLabel;

@@ -968,11 +968,12 @@ describe('[M5-7B] Boss Top-Bar Header Opaque Separation & Crit 暴击 Pill Verti
       }
       // Also verify flipped non-boss bar avoidance encloses full Pass-1D backing with 0px intrusion
       pipeline.damageNumbers.clear();
-      pipeline.damageNumbers.setBossSilhouetteExclusion(null, null, null);
+      pipeline.damageNumbers.clearBossSilhouetteExclusion();
       const flippedBarBottom = 180;
-      pipeline.damageNumbers.setNonBossFlippedBarExclusions([
-        { x: 270, top: 170, bottom: flippedBarBottom, halfWidth: 32 },
-      ]);
+      pipeline.damageNumbers.setNonBossFlippedBarExclusions(
+        [270 - 32, 270 + 32, 170, flippedBarBottom],
+        1,
+      );
       const flippedSpawn = pipeline.damageNumbers.spawn({
         x: 270,
         y: 172,
