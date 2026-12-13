@@ -6,7 +6,11 @@ import {
   BATCH3A_EXPANSION_CARDS,
   BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
+  BATCH4A1_EXPANSION_CARDS,
+  BATCH4B1_EXPANSION_CARDS,
+  BATCH4B2_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
+  getAnyKnownCardDef,
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../../src/data/turrets.ts';
@@ -90,6 +94,21 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const bulkhead = BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']?.ruleHook.effects.find(
     (e) => e.kind === 'emergency_bulkhead_last_stand',
   );
+  const kilnDraft = getAnyKnownCardDef('tide-kiln-draft-bellows')?.ruleHook.effects.find(
+    (e) => e.kind === 'kiln_draft_bellows_tide',
+  );
+  const thermalShield = getAnyKnownCardDef(
+    'survival-thermal-shield-capacitor',
+  )?.ruleHook.effects.find((e) => e.kind === 'thermal_shield_capacitor');
+  const slagPlate = getAnyKnownCardDef('survival-slag-plate-converter')?.ruleHook.effects.find(
+    (e) => e.kind === 'slag_plate_converter',
+  );
+  const thermalSink = getAnyKnownCardDef('chassis-thermal-sink-tower')?.ruleHook.effects.find(
+    (e) => e.kind === 'thermal_sink_tower_deploy',
+  );
+  const volatileAshfall = getAnyKnownCardDef('tide-volatile-ashfall')?.ruleHook.effects.find(
+    (e) => e.kind === 'volatile_ashfall_tide',
+  );
   const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
     (e) => e.kind === 'casing_bypass_core',
   );
@@ -117,9 +136,14 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
   const fullCardCatalog = Array.from(
     new Map(
-      [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].map(
-        (card) => [card.id, card] as const,
-      ),
+      [
+        ...ALL_UPGRADE_CARDS,
+        ...BATCH3A_EXPANSION_CARDS,
+        ...BATCH3B_EXPANSION_CARDS,
+        ...BATCH4B1_EXPANSION_CARDS,
+        ...BATCH4B2_EXPANSION_CARDS,
+        ...BATCH4A1_EXPANSION_CARDS,
+      ].map((card) => [card.id, card] as const),
     ).values(),
   );
   return {
@@ -250,6 +274,37 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       armorSalvage.maxHealPerTide > 0
         ? armorSalvage.maxHealPerTide
         : 12,
+    kilnDraftForcedHeatPerSec:
+      kilnDraft?.kind === 'kiln_draft_bellows_tide' &&
+      Number.isFinite(kilnDraft.forcedHeatPerSec) &&
+      kilnDraft.forcedHeatPerSec >= 0
+        ? kilnDraft.forcedHeatPerSec
+        : 6.0,
+    thermalShieldPassiveCoolMult:
+      thermalShield?.kind === 'thermal_shield_capacitor' &&
+      Number.isFinite(thermalShield.passiveCoolMultiplier) &&
+      thermalShield.passiveCoolMultiplier > 0
+        ? thermalShield.passiveCoolMultiplier
+        : 0.82,
+    slagPlateShieldedCoolMult:
+      slagPlate?.kind === 'slag_plate_converter' &&
+      Number.isFinite(slagPlate.shieldedCoolMultiplier) &&
+      slagPlate.shieldedCoolMultiplier > 0
+        ? slagPlate.shieldedCoolMultiplier
+        : 1.06,
+    thermalSinkDeployThresholdRatio:
+      thermalSink?.kind === 'thermal_sink_tower_deploy' &&
+      Number.isFinite(thermalSink.heatThresholdRatio) &&
+      thermalSink.heatThresholdRatio > 0 &&
+      thermalSink.heatThresholdRatio <= 1
+        ? thermalSink.heatThresholdRatio
+        : 0.72,
+    volatileAshfallSafeDistRoadUnits:
+      volatileAshfall?.kind === 'volatile_ashfall_tide' &&
+      Number.isFinite(volatileAshfall.safeDistanceRoadUnits) &&
+      volatileAshfall.safeDistanceRoadUnits > 0
+        ? volatileAshfall.safeDistanceRoadUnits
+        : 150,
     turretBaseHeatPerShot,
     turretBaseFireRate,
     turretBaseCoolRate,
