@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { Script, createContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
   TOUCH_AIM_MAX_X,
@@ -27,8 +28,12 @@ import {
 } from '../../tools/playtest/browser-harness.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
+  PLAYTEST_MOBILE_PLATFORM,
+  PLAYTEST_MOBILE_USER_AGENT,
+  RUNTIME_EMULATION_PROBE_EXPRESSION,
   buildDeviceEmulationCommands,
   normalizeRunOptions,
+  readRuntimeEmulationProbe,
 } from '../../tools/playtest/runner.ts';
 import type {
   HarnessResultPayload,
@@ -1164,8 +1169,21 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
           params: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true },
         },
         {
+          method: 'Emulation.setEmulatedMedia',
+          params: {
+            features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+          },
+        },
+        {
           method: 'Emulation.setTouchEmulationEnabled',
           params: { enabled: true, maxTouchPoints: 5 },
+        },
+        {
+          method: 'Emulation.setUserAgentOverride',
+          params: {
+            userAgent: PLAYTEST_MOBILE_USER_AGENT,
+            platform: PLAYTEST_MOBILE_PLATFORM,
+          },
         },
       ]);
     });
@@ -3294,6 +3312,328 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       // maxFrames=4 finished run -> ResizeObserver must be cleanly disconnected
       expect(sandbox.getResult().finished).toBe(true);
       expect(sandbox.triggerResizeObserver()).toBe(0);
+    });
+  });
+
+  describe('5. [R87-4 / R88-1] CDP prefers-reduced-motion pinning & --mobile Android UA override for #544 MobilePipeline parity', () => {
+    it('[R87-4] buildDeviceEmulationCommands pins prefers-reduced-motion: no-preference for both desktop and mobile, and readRuntimeEmulationProbe evaluates real matchMedia/UA via Runtime.evaluate', async () => {
+      const desktopCmds = buildDeviceEmulationCommands({ width: 1280, height: 720 }, 1, false);
+      const mobileCmds = buildDeviceEmulationCommands({ width: 390, height: 844 }, 3, true);
+
+      const expectedMediaCmd = {
+        method: 'Emulation.setEmulatedMedia',
+        params: {
+          features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+        },
+      };
+
+      expect(desktopCmds).toContainEqual(expectedMediaCmd);
+      expect(mobileCmds).toContainEqual(expectedMediaCmd);
+
+      const runnerSource = readFileSync(resolve(process.cwd(), 'tools/playtest/runner.ts'), 'utf8');
+      const execStart = runnerSource.indexOf('async function executeIsolatedChromeRun(');
+      expect(execStart).toBeGreaterThan(-1);
+      const execBody = runnerSource.slice(execStart);
+      const emulationIdx = execBody.indexOf('buildDeviceEmulationCommands(');
+      const navigateIdx = execBody.indexOf("cdp.send('Page.navigate'");
+      const probeCallIdx = execBody.indexOf('readRuntimeEmulationProbe(cdp, options.mobile)');
+      const closeIdx = execBody.indexOf("cdp.send('Browser.close'");
+      expect(emulationIdx).toBeGreaterThan(-1);
+      expect(navigateIdx).toBeGreaterThan(-1);
+      expect(probeCallIdx).toBeGreaterThan(-1);
+      expect(closeIdx).toBeGreaterThan(-1);
+      expect(emulationIdx).toBeLessThan(navigateIdx);
+      expect(navigateIdx).toBeLessThan(probeCallIdx);
+      expect(probeCallIdx).toBeLessThan(closeIdx);
+      expect(runnerSource).toContain('prefers-reduced-motion: reduce');
+      expect(runnerSource).toContain('reducedMotion:');
+
+      // Execute RUNTIME_EMULATION_PROBE_EXPRESSION inside Node vm against simulated matchMedia/navigator
+      const runProbeInVm = (
+        reducedMatches: boolean,
+        userAgent: string,
+        mobile: boolean,
+      ) =>
+        readRuntimeEmulationProbe(
+          {
+            evaluate: async <T>(expression: string): Promise<T> => {
+              expect(expression).toBe(RUNTIME_EMULATION_PROBE_EXPRESSION);
+              const res: unknown = new Script(expression).runInContext(
+                createContext({
+                  window: {
+                    matchMedia: (query: string) => ({
+                      matches: query === '(prefers-reduced-motion: reduce)' ? reducedMatches : false,
+                    }),
+                  },
+                  navigator: { userAgent },
+                }),
+              );
+              return res as T;
+            },
+          },
+          mobile,
+        );
+
+      const desktopNoPref = await runProbeInVm(
+        false,
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        false,
+      );
+      expect(desktopNoPref).toEqual({ reducedMotion: false, mobileUserAgent: null });
+
+      const desktopReduced = await runProbeInVm(
+        true,
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        false,
+      );
+      expect(desktopReduced).toEqual({ reducedMotion: true, mobileUserAgent: null });
+
+      const mobileOverridden = await runProbeInVm(false, PLAYTEST_MOBILE_USER_AGENT, true);
+      expect(mobileOverridden).toEqual({
+        reducedMotion: false,
+        mobileUserAgent: PLAYTEST_MOBILE_USER_AGENT,
+      });
+
+      // If CDP UA override somehow failed on --mobile, probe records the true desktop UA (never fabricates)
+      const desktopUaLeak =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+      const mobileFallbackLeak = await runProbeInVm(false, desktopUaLeak, true);
+      expect(mobileFallbackLeak).toEqual({
+        reducedMotion: false,
+        mobileUserAgent: desktopUaLeak,
+      });
+
+      // When Runtime.evaluate returns null/undefined, throws, or prototype-only properties (e.g. minimal mock CDP),
+      // probe degrades to undefined without fabricating false or a fake UA.
+      await expect(
+        readRuntimeEmulationProbe(
+          { evaluate: async <T>() => null as unknown as T },
+          false,
+        ),
+      ).resolves.toEqual({ reducedMotion: undefined, mobileUserAgent: undefined });
+      await expect(
+        readRuntimeEmulationProbe(
+          {
+            evaluate: async <T>() =>
+              Object.create({
+                reducedMotion: false,
+                userAgent: PLAYTEST_MOBILE_USER_AGENT,
+              }) as unknown as T,
+          },
+          true,
+        ),
+      ).resolves.toEqual({ reducedMotion: undefined, mobileUserAgent: undefined });
+      await expect(
+        readRuntimeEmulationProbe(
+          {
+            evaluate: async () => {
+              throw new Error('CDP unavailable');
+            },
+          },
+          true,
+        ),
+      ).resolves.toEqual({ reducedMotion: undefined, mobileUserAgent: undefined });
+      // Empty own userAgent on --mobile records explicit null so downstream provenance gates reject it
+      const mobileEmptyUa = await runProbeInVm(false, '   ', true);
+      expect(mobileEmptyUa).toEqual({ reducedMotion: false, mobileUserAgent: null });
+    });
+
+    it('[R87-4 / R88-1] RUNTIME_EMULATION_PROBE_EXPRESSION isolates matchMedia/navigator errors and readRuntimeEmulationProbe degrades safely without fabricating values', async () => {
+      const desktopUa =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+      const runProbeInCustomVm = (
+        vmGlobals: Record<string, unknown>,
+        mobile: boolean,
+      ) =>
+        readRuntimeEmulationProbe(
+          {
+            evaluate: async <T>(expression: string): Promise<T> => {
+              expect(expression).toBe(RUNTIME_EMULATION_PROBE_EXPRESSION);
+              const res: unknown = new Script(expression).runInContext(createContext(vmGlobals));
+              return res as T;
+            },
+          },
+          mobile,
+        );
+
+      // 1. Empty global {} (no window / navigator): never throws; desktop never fabricates
+      // reducedMotion: false or mobileUserAgent: null; mobile records explicit null for fail-closed gate.
+      await expect(runProbeInCustomVm({}, false)).resolves.toEqual({
+        reducedMotion: undefined,
+        mobileUserAgent: undefined,
+      });
+      await expect(runProbeInCustomVm({}, true)).resolves.toEqual({
+        reducedMotion: undefined,
+        mobileUserAgent: null,
+      });
+      await expect(
+        runProbeInCustomVm({ window: null, navigator: null }, false),
+      ).resolves.toEqual({
+        reducedMotion: undefined,
+        mobileUserAgent: undefined,
+      });
+
+      // 2. window = {} (missing matchMedia) -> reducedMotion === undefined (never coerced to false)
+      await expect(
+        runProbeInCustomVm({ window: {}, navigator: { userAgent: desktopUa } }, false),
+      ).resolves.toEqual({
+        reducedMotion: undefined,
+        mobileUserAgent: null,
+      });
+      await expect(runProbeInCustomVm({ window: {} }, false)).resolves.toEqual({
+        reducedMotion: undefined,
+        mobileUserAgent: undefined,
+      });
+
+      // 3. matchMedia returning null / {} / { matches: 'yes' } -> reducedMotion === undefined
+      // while navigator.userAgent is still read intact
+      for (const malformedMql of [null, {}, { matches: 'yes' }] as const) {
+        await expect(
+          runProbeInCustomVm(
+            {
+              window: { matchMedia: () => malformedMql },
+              navigator: { userAgent: PLAYTEST_MOBILE_USER_AGENT },
+            },
+            true,
+          ),
+        ).resolves.toEqual({
+          reducedMotion: undefined,
+          mobileUserAgent: PLAYTEST_MOBILE_USER_AGENT,
+        });
+        await expect(
+          runProbeInCustomVm(
+            {
+              window: { matchMedia: () => malformedMql },
+              navigator: { userAgent: desktopUa },
+            },
+            false,
+          ),
+        ).resolves.toEqual({
+          reducedMotion: undefined,
+          mobileUserAgent: null,
+        });
+      }
+
+      // 4. matchMedia throws while navigator.userAgent is a desktop UA -> --mobile still reads the
+      // true desktop UA so downstream provenance gates catch it instead of swallowing the exception
+      await expect(
+        runProbeInCustomVm(
+          {
+            window: {
+              matchMedia: () => {
+                throw new Error('matchMedia unavailable');
+              },
+            },
+            navigator: { userAgent: desktopUa },
+          },
+          true,
+        ),
+      ).resolves.toEqual({
+        reducedMotion: undefined,
+        mobileUserAgent: desktopUa,
+      });
+
+      // 5. Array return values from Runtime.evaluate are safely ignored as invalid probe payloads
+      const taintedArray = Object.assign([], {
+        reducedMotion: false,
+        userAgent: PLAYTEST_MOBILE_USER_AGENT,
+      });
+      for (const arrPayload of [[], taintedArray] as const) {
+        await expect(
+          readRuntimeEmulationProbe(
+            { evaluate: async <T>() => arrPayload as unknown as T },
+            false,
+          ),
+        ).resolves.toEqual({ reducedMotion: undefined, mobileUserAgent: undefined });
+        await expect(
+          readRuntimeEmulationProbe(
+            { evaluate: async <T>() => arrPayload as unknown as T },
+            true,
+          ),
+        ).resolves.toEqual({ reducedMotion: undefined, mobileUserAgent: undefined });
+      }
+    });
+
+    it('[R88-1] --mobile emits Emulation.setUserAgentOverride (desktop omits it) and real phaser-slim-device-os.cjs resolves os.desktop===false && os.android===true across Win/Linux/macOS', () => {
+      const desktopCmds = buildDeviceEmulationCommands({ width: 1280, height: 720 }, 1, false);
+      expect(
+        desktopCmds.some((cmd) => cmd.method === 'Emulation.setUserAgentOverride'),
+      ).toBe(false);
+
+      const mobileCmds = buildDeviceEmulationCommands({ width: 390, height: 844 }, 3, true);
+      const uaCmd = mobileCmds.find((cmd) => cmd.method === 'Emulation.setUserAgentOverride');
+      expect(uaCmd).toEqual({
+        method: 'Emulation.setUserAgentOverride',
+        params: {
+          userAgent: PLAYTEST_MOBILE_USER_AGENT,
+          platform: PLAYTEST_MOBILE_PLATFORM,
+        },
+      });
+      expect(PLAYTEST_MOBILE_PLATFORM).toBe('Android');
+
+      const deviceOsSource = readFileSync(
+        resolve(process.cwd(), 'tools/release/phaser-slim-device-os.cjs'),
+        'utf8',
+      );
+      const evalPhaserSlimOs = (
+        userAgent: string,
+        maxTouchPoints: number,
+      ): Record<string, unknown> => {
+        const mod: { exports: Record<string, unknown> } = { exports: {} };
+        const sandbox = {
+          module: mod,
+          exports: mod.exports,
+          navigator: {
+            userAgent,
+            appVersion: userAgent.replace(/^Mozilla\//, ''),
+            maxTouchPoints,
+          },
+          window: {
+            devicePixelRatio: 3,
+          },
+        };
+        new Script(deviceOsSource).runInContext(createContext(sandbox));
+        return mod.exports;
+      };
+
+      // Pre-R88-1 cross-host divergence controls (touch enabled without UA override):
+      const winControl = evalPhaserSlimOs(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36',
+        5,
+      );
+      expect(winControl['windows']).toBe(true);
+      expect(winControl['desktop']).toBe(true);
+
+      const linuxControl = evalPhaserSlimOs(
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36',
+        5,
+      );
+      expect(linuxControl['linux']).toBe(true);
+      expect(linuxControl['desktop']).toBe(true);
+
+      const macControl = evalPhaserSlimOs(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36',
+        5,
+      );
+      expect(macControl['iOS']).toBe(true);
+      expect(macControl['iPad']).toBe(true);
+      expect(macControl['desktop']).toBe(false);
+
+      // Post-R88-1 unified PLAYTEST_MOBILE_USER_AGENT -> guaranteed MobilePipeline on Win/Linux/macOS!
+      const mobileOverrideOs = evalPhaserSlimOs(PLAYTEST_MOBILE_USER_AGENT, 5);
+      expect(mobileOverrideOs['desktop']).toBe(false);
+      expect(mobileOverrideOs['android']).toBe(true);
+      expect(mobileOverrideOs['windows']).toBe(false);
+      expect(mobileOverrideOs['linux']).toBe(false);
+      expect(mobileOverrideOs['macOS']).toBe(false);
+
+      // Verify #544 pipeline manager selects MOBILE_PIPELINE when !Device.os.desktop
+      const pipelineMgrSource = readFileSync(
+        resolve(process.cwd(), 'tools/release/phaser-slim-pipeline-manager.cjs'),
+        'utf8',
+      );
+      expect(pipelineMgrSource).toContain('var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);');
+      expect(pipelineMgrSource).toContain('this._ensureBuiltIn(CONST.MOBILE_PIPELINE)');
     });
   });
 });

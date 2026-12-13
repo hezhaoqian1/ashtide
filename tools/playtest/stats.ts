@@ -367,6 +367,74 @@ function readOwnViewportMobile(
   return { valid: false, value: false, raw };
 }
 
+function readOwnReducedMotion(env: unknown): {
+  readonly present: boolean;
+  readonly valid: boolean;
+  readonly value: boolean | undefined;
+  readonly raw: unknown;
+} {
+  if (!isPlainObject(env)) {
+    return { present: false, valid: false, value: undefined, raw: undefined };
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, 'reducedMotion')) {
+    return { present: false, valid: true, value: undefined, raw: undefined };
+  }
+  const raw = env['reducedMotion'];
+  if (typeof raw === 'boolean') {
+    return { present: true, valid: true, value: raw, raw };
+  }
+  return { present: true, valid: false, value: undefined, raw };
+}
+
+function isValidMobileUserAgentString(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed !== value) {
+    return false;
+  }
+  // Reject desktop-first UA tokens that Phaser Device.os classifies as desktop (MultiPipeline).
+  if (/Windows|CrOS/.test(trimmed)) {
+    return false;
+  }
+  if (/Mac OS/.test(trimmed) && !/like Mac OS/.test(trimmed)) {
+    return false;
+  }
+  if (/Linux/.test(trimmed) && !/Android/.test(trimmed)) {
+    return false;
+  }
+  return /\b(?:Android|iPhone|iPad|iPod|Mobile)\b/i.test(trimmed);
+}
+
+function readOwnMobileUserAgent(
+  env: unknown,
+  isMobile: boolean,
+): {
+  readonly present: boolean;
+  readonly valid: boolean;
+  readonly value: string | null | undefined;
+  readonly raw: unknown;
+} {
+  if (!isPlainObject(env)) {
+    return { present: false, valid: false, value: undefined, raw: undefined };
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, 'mobileUserAgent')) {
+    return { present: false, valid: true, value: undefined, raw: undefined };
+  }
+  const raw = env['mobileUserAgent'];
+  if (isMobile) {
+    if (isValidMobileUserAgentString(raw)) {
+      return { present: true, valid: true, value: raw, raw };
+    }
+    return { present: true, valid: false, value: undefined, raw };
+  }
+  if (raw === null) {
+    return { present: true, valid: true, value: null, raw };
+  }
+  return { present: true, valid: false, value: undefined, raw };
+}
+
 /**
  * Normalizes Chrome launch flags for cross-run comparability checks:
  * - Preserves all rendering, VSync, window, and pacing flags verbatim (via JSON array serialization to avoid whitespace ambiguity)
@@ -1889,11 +1957,32 @@ export function validateCoreSingleRunProvenance(
       `${label}: environment.viewport backing/textResolution must be finite positive numbers (${formatSafeValue(readOwnField(ownViewport, 'backingWidth'))}x${formatSafeValue(readOwnField(ownViewport, 'backingHeight'))}@t${formatSafeValue(readOwnField(ownViewport, 'textResolution'))})`,
     );
   }
-  if (isPlainObject(ownViewport)) {
-    const mobileMeta = readOwnViewportMobile(ownViewport);
-    if (!mobileMeta.valid) {
+  const mobileMeta = isPlainObject(ownViewport) ? readOwnViewportMobile(ownViewport) : null;
+  if (mobileMeta !== null && !mobileMeta.valid) {
+    issues.push(
+      `${label}: environment.viewport.mobile=${formatSafeValue(mobileMeta.raw)} (must be boolean when present)`,
+    );
+  }
+  // [R87-4] Enforce boolean domain on own environment.reducedMotion when present
+  const reducedMotionMeta = readOwnReducedMotion(env);
+  if (!reducedMotionMeta.valid) {
+    issues.push(
+      `${label}: environment.reducedMotion=${formatSafeValue(reducedMotionMeta.raw)} (must be boolean when present)`,
+    );
+  }
+  // [R88-1] Enforce environment.mobileUserAgent domain coupled to viewport.mobile when present
+  if (mobileMeta !== null && mobileMeta.valid) {
+    const mobileUaMeta = readOwnMobileUserAgent(env, mobileMeta.value);
+    if (!mobileUaMeta.valid) {
       issues.push(
-        `${label}: environment.viewport.mobile=${formatSafeValue(mobileMeta.raw)} (must be boolean when present)`,
+        `${label}: environment.mobileUserAgent=${formatSafeValue(mobileUaMeta.raw)} (${mobileMeta.value ? 'must be non-empty mobile user-agent string when viewport.mobile is true' : 'must be null when viewport.mobile is false'})`,
+      );
+    }
+  } else if (hasOwnField(env, 'mobileUserAgent')) {
+    const rawMobileUa = readOwnField(env, 'mobileUserAgent');
+    if (rawMobileUa !== null && !isValidMobileUserAgentString(rawMobileUa)) {
+      issues.push(
+        `${label}: environment.mobileUserAgent=${formatSafeValue(rawMobileUa)} (must be null or non-empty mobile user-agent string)`,
       );
     }
   }
@@ -5474,6 +5563,36 @@ export function evaluateComparableMultiRunSpread(
         formatComparableViewport(readOwnField(base.environment, 'viewport')),
         formatComparableViewport(readOwnField(cur.environment, 'viewport')),
       );
+      // [R87-4] Reject cross-run environment.reducedMotion drift (true vs false OR present vs omitted)
+      const baseReducedMotion = readOwnReducedMotion(base.environment);
+      const curReducedMotion = readOwnReducedMotion(cur.environment);
+      if (
+        baseReducedMotion.valid &&
+        curReducedMotion.valid &&
+        (baseReducedMotion.present !== curReducedMotion.present ||
+          baseReducedMotion.value !== curReducedMotion.value)
+      ) {
+        issues.push(
+          `run[${i}] environment.reducedMotion mismatch: ${baseReducedMotion.present ? String(baseReducedMotion.value) : '<missing>'} vs ${curReducedMotion.present ? String(curReducedMotion.value) : '<missing>'}`,
+        );
+      }
+      // [R88-1] Reject cross-run environment.mobileUserAgent drift (differing UA OR present vs omitted)
+      const baseVpMobileForUa = readOwnViewportMobile(readOwnField(base.environment, 'viewport'));
+      const curVpMobileForUa = readOwnViewportMobile(readOwnField(cur.environment, 'viewport'));
+      if (baseVpMobileForUa.valid && curVpMobileForUa.valid) {
+        const baseMobileUa = readOwnMobileUserAgent(base.environment, baseVpMobileForUa.value);
+        const curMobileUa = readOwnMobileUserAgent(cur.environment, curVpMobileForUa.value);
+        if (
+          baseMobileUa.valid &&
+          curMobileUa.valid &&
+          (baseMobileUa.present !== curMobileUa.present ||
+            baseMobileUa.value !== curMobileUa.value)
+        ) {
+          issues.push(
+            `run[${i}] environment.mobileUserAgent mismatch: ${baseMobileUa.present ? formatSafeValue(baseMobileUa.value) : '<missing>'} vs ${curMobileUa.present ? formatSafeValue(curMobileUa.value) : '<missing>'}`,
+          );
+        }
+      }
       checkField(
         'performance.warmupFrames',
         readOwnField(base.performance, 'warmupFrames'),
@@ -7397,6 +7516,87 @@ export function compareDeterminism(
     }
   }
 
+  // [R87-4] Strict own-property & domain parity check on environment.reducedMotion
+  const rm1 = readOwnReducedMotion(e1Obj);
+  const rm2 = readOwnReducedMotion(e2Obj);
+  if (!rm1.valid || !rm2.valid) {
+    mismatches.push({
+      field: 'environment.reducedMotion',
+      run1: !rm1.present
+        ? '<missing>'
+        : rm1.valid
+          ? rm1.value
+          : `<invalid:${formatSafeValue(rm1.raw)}>`,
+      run2: !rm2.present
+        ? '<missing>'
+        : rm2.valid
+          ? rm2.value
+          : `<invalid:${formatSafeValue(rm2.raw)}>`,
+    });
+  } else if (rm1.present !== rm2.present || rm1.value !== rm2.value) {
+    mismatches.push({
+      field: 'environment.reducedMotion',
+      run1: rm1.present ? rm1.value : '<missing>',
+      run2: rm2.present ? rm2.value : '<missing>',
+    });
+  }
+
+  // [R88-1] Strict own-property, viewport.mobile coupling & parity check on environment.mobileUserAgent
+  const vp1MobileForUa = vp1 !== null ? readOwnViewportMobile(vp1) : null;
+  const vp2MobileForUa = vp2 !== null ? readOwnViewportMobile(vp2) : null;
+  if (
+    vp1MobileForUa !== null &&
+    vp2MobileForUa !== null &&
+    vp1MobileForUa.valid &&
+    vp2MobileForUa.valid
+  ) {
+    const mua1 = readOwnMobileUserAgent(e1Obj, vp1MobileForUa.value);
+    const mua2 = readOwnMobileUserAgent(e2Obj, vp2MobileForUa.value);
+    if (!mua1.valid || !mua2.valid) {
+      mismatches.push({
+        field: 'environment.mobileUserAgent',
+        run1: !mua1.present
+          ? '<missing>'
+          : mua1.valid
+            ? mua1.value
+            : `<invalid:${formatSafeValue(mua1.raw)}>`,
+        run2: !mua2.present
+          ? '<missing>'
+          : mua2.valid
+            ? mua2.value
+            : `<invalid:${formatSafeValue(mua2.raw)}>`,
+      });
+    } else if (mua1.present !== mua2.present || mua1.value !== mua2.value) {
+      mismatches.push({
+        field: 'environment.mobileUserAgent',
+        run1: mua1.present ? mua1.value : '<missing>',
+        run2: mua2.present ? mua2.value : '<missing>',
+      });
+    }
+  } else if (hasOwnField(e1Obj, 'mobileUserAgent') || hasOwnField(e2Obj, 'mobileUserAgent')) {
+    const has1 = hasOwnField(e1Obj, 'mobileUserAgent');
+    const has2 = hasOwnField(e2Obj, 'mobileUserAgent');
+    const raw1 = has1 ? readOwnField(e1Obj, 'mobileUserAgent') : undefined;
+    const raw2 = has2 ? readOwnField(e2Obj, 'mobileUserAgent') : undefined;
+    const v1Ok =
+      !has1 ||
+      (vp1MobileForUa !== null && vp1MobileForUa.valid
+        ? readOwnMobileUserAgent(e1Obj, vp1MobileForUa.value).valid
+        : raw1 === null || isValidMobileUserAgentString(raw1));
+    const v2Ok =
+      !has2 ||
+      (vp2MobileForUa !== null && vp2MobileForUa.valid
+        ? readOwnMobileUserAgent(e2Obj, vp2MobileForUa.value).valid
+        : raw2 === null || isValidMobileUserAgentString(raw2));
+    if (!v1Ok || !v2Ok || has1 !== has2 || raw1 !== raw2) {
+      mismatches.push({
+        field: 'environment.mobileUserAgent',
+        run1: !has1 ? '<missing>' : v1Ok ? raw1 : `<invalid:${formatSafeValue(raw1)}>`,
+        run2: !has2 ? '<missing>' : v2Ok ? raw2 : `<invalid:${formatSafeValue(raw2)}>`,
+      });
+    }
+  }
+
   const checkOwnNestedField = <T>(
     key: string,
     compare: (left: T, right: T) => readonly DeterminismMismatch[],
@@ -8338,6 +8538,34 @@ export function evaluatePolicyPairGate(
     provenanceIssues.push(
       `viewport=(${formatSafeValue(readOwnField(dumbViewport, 'width'))}x${formatSafeValue(readOwnField(dumbViewport, 'height'))}@${formatSafeValue(readOwnField(dumbViewport, 'dpr'))}x[mobile=${String(dumbViewportMobile.value)},${formatSafeValue(readOwnField(dumbViewport, 'backingWidth'))}x${formatSafeValue(readOwnField(dumbViewport, 'backingHeight'))}@t${formatSafeValue(readOwnField(dumbViewport, 'textResolution'))}], ${formatSafeValue(readOwnField(tactViewport, 'width'))}x${formatSafeValue(readOwnField(tactViewport, 'height'))}@${formatSafeValue(readOwnField(tactViewport, 'dpr'))}x[mobile=${String(tactViewportMobile.value)},${formatSafeValue(readOwnField(tactViewport, 'backingWidth'))}x${formatSafeValue(readOwnField(tactViewport, 'backingHeight'))}@t${formatSafeValue(readOwnField(tactViewport, 'textResolution'))}])`,
     );
+  }
+  // [R87-4] Enforce environment.reducedMotion parity across policy pair
+  const dumbReducedMotion = readOwnReducedMotion(dumbEnv);
+  const tactReducedMotion = readOwnReducedMotion(tactEnv);
+  if (
+    dumbReducedMotion.valid &&
+    tactReducedMotion.valid &&
+    (dumbReducedMotion.present !== tactReducedMotion.present ||
+      dumbReducedMotion.value !== tactReducedMotion.value)
+  ) {
+    provenanceIssues.push(
+      `reducedMotion=(${dumbReducedMotion.present ? String(dumbReducedMotion.value) : '<missing>'}, ${tactReducedMotion.present ? String(tactReducedMotion.value) : '<missing>'})`,
+    );
+  }
+  // [R88-1] Enforce environment.mobileUserAgent parity across policy pair
+  if (dumbViewportMobile.valid && tactViewportMobile.valid) {
+    const dumbMobileUa = readOwnMobileUserAgent(dumbEnv, dumbViewportMobile.value);
+    const tactMobileUa = readOwnMobileUserAgent(tactEnv, tactViewportMobile.value);
+    if (
+      dumbMobileUa.valid &&
+      tactMobileUa.valid &&
+      (dumbMobileUa.present !== tactMobileUa.present ||
+        dumbMobileUa.value !== tactMobileUa.value)
+    ) {
+      provenanceIssues.push(
+        `mobileUserAgent=(${dumbMobileUa.present ? formatSafeValue(dumbMobileUa.value) : '<missing>'}, ${tactMobileUa.present ? formatSafeValue(tactMobileUa.value) : '<missing>'})`,
+      );
+    }
   }
   const dumbPace = readOwnField(dumbEnv, 'pace');
   const tactPace = readOwnField(tactEnv, 'pace');
