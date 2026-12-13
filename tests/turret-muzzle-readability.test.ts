@@ -1625,5 +1625,85 @@ describe('P2-6 Live AshtideScene.drawTurret() Plan-A 2-Pass 6-Turret Bespoke Muz
     ]) {
       expect(Object.prototype.hasOwnProperty.call(scratch, key), `P2-6 scratch has monomorphic key ${key}`).toBe(true);
     }
+
+    // [Deep Audit #2 (P2)]: Tight clipBounds off-clip MUST emit 0 orphan fillStyle calls (WebGL + Canvas2D),
+    // and grazing clipBounds where foreground clips 100% out MUST emit 0 orphan #0d1015 backing triangles (all 6 deliveries)
+    const tightClip = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+    for (const delivery of TURRET_DELIVERIES) {
+      // Case A: clearly outside clipBounds (y=845 aiming +Y downward so rear extent is still > 820) — within loose maxReach (~76px)
+      const offBase = makeOpts({
+        delivery,
+        x: 270,
+        y: 845,
+        angle: Math.PI / 2,
+        progress: 1,
+        scale: 1,
+        inRedline: false,
+        flashVisible: true,
+        flashIntensity: 1,
+        bright: true,
+        clipBounds: tightClip,
+      });
+      const wgOffFg = new WebGLRecordingGfx();
+      const wgOffBack = new WebGLRecordingGfx();
+      const c2dOffFg = new Canvas2DRecordingGfx();
+      drawTurretMuzzleFlash(wgOffFg, { ...offBase, passMode: 'foreground' });
+      drawTurretMuzzleFlash(wgOffBack, { ...offBase, passMode: 'backing', backingPadPx: 2 });
+      drawTurretMuzzleFlash(c2dOffFg, { ...offBase, passMode: 'foreground' });
+      expect(wgOffFg.triangles.length, `Deep-Audit P2 ${delivery} off-clip WebGL fg tris=0`).toBe(0);
+      expect(wgOffFg.fillCalls.length, `Deep-Audit P2 ${delivery} off-clip WebGL fg 0 orphan fillStyle`).toBe(0);
+      expect(wgOffBack.triangles.length, `Deep-Audit P2 ${delivery} off-clip WebGL backing tris=0`).toBe(0);
+      expect(wgOffBack.fillCalls.length, `Deep-Audit P2 ${delivery} off-clip WebGL backing 0 orphan fillStyle`).toBe(0);
+      expect(c2dOffFg.polys.length, `Deep-Audit P2 ${delivery} off-clip Canvas2D fg polys=0`).toBe(0);
+      expect(c2dOffFg.fillCalls.length, `Deep-Audit P2 ${delivery} off-clip Canvas2D fg 0 orphan fillStyle`).toBe(0);
+    }
+
+    // Case B: exact grazing-clip repro (rapid_stream y=824 aiming +Y -> fg minY=820.8 > 820, padded backing minY=818.8 < 820)
+    // plus grazing sweep across all 6 deliveries where foreground emits 0 tris -> backing MUST emit 0 tris & 0 fillStyle
+    for (const delivery of TURRET_DELIVERIES) {
+      let foundGrazingSpot = false;
+      for (let y = 820.5; y <= 832; y += 0.5) {
+        const gBase = makeOpts({
+          delivery,
+          x: 270,
+          y,
+          angle: Math.PI / 2,
+          progress: 1,
+          scale: 1,
+          inRedline: false,
+          flashVisible: true,
+          flashIntensity: 1,
+          bright: true,
+          clipBounds: tightClip,
+        });
+        const wgFg = new WebGLRecordingGfx();
+        drawTurretMuzzleFlash(wgFg, { ...gBase, passMode: 'foreground' });
+        if (wgFg.triangles.length === 0) {
+          foundGrazingSpot = true;
+          const wgBack = new WebGLRecordingGfx();
+          const c2dBack = new Canvas2DRecordingGfx();
+          drawTurretMuzzleFlash(wgBack, { ...gBase, passMode: 'backing', backingPadPx: 2 });
+          drawTurretMuzzleFlash(c2dBack, { ...gBase, passMode: 'backing', backingPadPx: 2 });
+          expect(
+            wgBack.triangles.length,
+            `Deep-Audit P2 ${delivery} grazing y=${y}: fg=0 tris => WebGL backing MUST emit 0 orphan tris`,
+          ).toBe(0);
+          expect(
+            wgBack.fillCalls.length,
+            `Deep-Audit P2 ${delivery} grazing y=${y}: fg=0 tris => WebGL backing MUST emit 0 orphan fillStyle`,
+          ).toBe(0);
+          expect(
+            c2dBack.polys.length,
+            `Deep-Audit P2 ${delivery} grazing y=${y}: fg=0 tris => Canvas2D backing MUST emit 0 orphan polys`,
+          ).toBe(0);
+          expect(
+            c2dBack.fillCalls.length,
+            `Deep-Audit P2 ${delivery} grazing y=${y}: fg=0 tris => Canvas2D backing MUST emit 0 orphan fillStyle`,
+          ).toBe(0);
+          break;
+        }
+      }
+      expect(foundGrazingSpot, `Deep-Audit P2 ${delivery}: located grazing clip boundary`).toBe(true);
+    }
   });
 });

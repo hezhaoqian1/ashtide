@@ -896,6 +896,33 @@ function fillChevronBatched(
 // Zero-GC O(1) Foreground Pre-Cull Guards (Zero Orphan Backing on Grazing Cues)
 // ---------------------------------------------------------------------------
 
+// Zero-GC exact foreground probe sinks (1:1 WebGL & Canvas2D clipping parity for straddling cues)
+let telegraphProbeHit = false;
+const TELEGRAPH_PROBE_BATCH_SCRATCH: FillStyleBatchScratch = createFillStyleBatchScratch();
+const TELEGRAPH_PROBE_WEBGL_GFX: TelegraphGraphicsLike = {
+  fillStyle() {},
+  fillTriangle() {
+    telegraphProbeHit = true;
+  },
+  beginPath() {},
+  moveTo() {},
+  lineTo() {},
+  closePath() {},
+  fillPath() {
+    telegraphProbeHit = true;
+  },
+};
+const TELEGRAPH_PROBE_CANVAS2D_GFX: TelegraphGraphicsLike = {
+  fillStyle() {},
+  beginPath() {},
+  moveTo() {},
+  lineTo() {},
+  closePath() {},
+  fillPath() {
+    telegraphProbeHit = true;
+  },
+};
+
 function canAreaBlastForegroundOverlap(
   cx: number,
   cy: number,
@@ -926,7 +953,7 @@ function canAreaBlastForegroundOverlap(
   ) {
     return false;
   }
-  // Exact corner-quadrant circle-vs-AABB cull so corner-grazing cues never emit orphan dark backing
+  // Overflow-safe corner-quadrant circle-vs-AABB quick reject (exact corner grazing is verified by probe)
   const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
   const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
   const dx = Math.abs(cx - nearX);
@@ -936,11 +963,55 @@ function canAreaBlastForegroundOverlap(
       dx > tickFgHalfW && dy > tickFgHalfW
         ? Math.max(outerRingR, innerRingR, Math.hypot(diagOut, tickFgHalfW))
         : Math.max(outerRingR, innerRingR, Math.hypot(cardinalOut, tickFgHalfW));
-    if (dx * dx + dy * dy >= cornerR * cornerR) {
+    if (Math.hypot(dx, dy) >= cornerR) {
       return false;
     }
   }
   return true;
+}
+
+function isCueStrictlyInsideClip(
+  kind: TelegraphKind,
+  x: number,
+  y: number,
+  radius: number,
+  width: number,
+  laneLength: number,
+  urgencyWeight: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  if (kind === 'area_blast') {
+    const padExtent = radius + 6 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_16;
+    return (
+      Number.isFinite(padExtent) &&
+      x - padExtent >= minX &&
+      x + padExtent <= maxX &&
+      y - padExtent >= minY &&
+      y + padExtent <= maxY
+    );
+  }
+  if (kind === 'lane_charge') {
+    const halfW = width * 0.5 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX);
+    const yPad = 2.0 + 0.4 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX;
+    return (
+      Number.isFinite(halfW) &&
+      x - halfW >= minX &&
+      x + halfW <= maxX &&
+      y - yPad >= minY &&
+      y + laneLength + yPad <= maxY
+    );
+  }
+  const padExtent = radius + 18 + (2.2 + 0.55 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_8;
+  return (
+    Number.isFinite(padExtent) &&
+    x - padExtent >= minX &&
+    x + padExtent <= maxX &&
+    y - padExtent >= minY &&
+    y + padExtent <= maxY
+  );
 }
 
 function canLaneChargeForegroundOverlap(
@@ -1769,6 +1840,81 @@ export function drawTelegraphCue(
           );
   if (!canOverlapFg) {
     return false;
+  }
+
+  // Exact zero-GC foreground probe for cues straddling clipBounds before Pass 1 backing:
+  // guarantees 100% mathematical iff between Pass 1 #0d1015 backing and Pass 2 bright foreground
+  // across every corner, chamfer, end-cap, and tilted arrowhead angle on both WebGL and Canvas2D.
+  if (
+    drawBacking &&
+    !isCueStrictlyInsideClip(
+      kind,
+      spec.x,
+      spec.y,
+      radius,
+      width,
+      laneLength,
+      tone.urgencyWeight,
+      minX,
+      maxX,
+      minY,
+      maxY,
+    )
+  ) {
+    telegraphProbeHit = false;
+    resetFillStyleBatch(TELEGRAPH_PROBE_BATCH_SCRATCH);
+    const probeGfx = hasFastTri ? TELEGRAPH_PROBE_WEBGL_GFX : TELEGRAPH_PROBE_CANVAS2D_GFX;
+    if (kind === 'area_blast') {
+      emitAreaBlastPass(
+        probeGfx,
+        spec.x,
+        spec.y,
+        radius,
+        spec.progress,
+        tone.urgencyWeight,
+        false,
+        tone.fgColor,
+        tone.fgAlpha,
+        TELEGRAPH_PROBE_BATCH_SCRATCH,
+        clipBounds,
+        hasFastTri,
+      );
+    } else if (kind === 'lane_charge') {
+      emitLaneChargePass(
+        probeGfx,
+        spec.x,
+        spec.y,
+        width,
+        laneLength,
+        spec.progress,
+        tone.urgencyWeight,
+        false,
+        tone.fgColor,
+        tone.fgAlpha,
+        TELEGRAPH_PROBE_BATCH_SCRATCH,
+        clipBounds,
+        hasFastTri,
+      );
+    } else {
+      emitRangedDropPass(
+        probeGfx,
+        spec.x,
+        spec.y,
+        radius,
+        spec.progress,
+        incomingAngle,
+        tone.urgencyWeight,
+        false,
+        tone.fgColor,
+        tone.fgAlpha,
+        TELEGRAPH_PROBE_BATCH_SCRATCH,
+        clipBounds,
+        hasFastTri,
+      );
+    }
+    if (!telegraphProbeHit) {
+      return false;
+    }
   }
 
   let scratch: FillStyleBatchScratch;

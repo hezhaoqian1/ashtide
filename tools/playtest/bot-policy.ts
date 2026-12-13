@@ -4685,14 +4685,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const slagBleedHoldInvalidated =
       controller.slagBleedCoolCycleActive &&
       (barrelLockedInReload || maxNonBossSimY >= 740 || hasBossInterruptTelegraph);
-    // [R69-3 / R72-3] Under Ashencrown P3 Law 3 (<50% heat), firing in (28%, 48%] loses BOTH #07 cold bonus and Law 3 +50%
-    // (-63.7% effective damage vs <=28% 2.7565x w/ 35% shred). Because Ashencrown P3 has stopRange=0 and parks at the wall,
-    // P3 crisis is lunge_surge interrupt or a non-boss wall breacher (maxNonBossSimY >= WALL_BREACH_BYPASS_Y); preserve the
-    // cold-bore lock in P3 crisis ONLY when heatRatio <= p3ColdLaw3CrisisHeatCap (coldBoreColdRatio + 0.08, extended up to
-    // +0.12 solely to cover a single heavy-cannon T1 cold shot's post-reload residual) and maxNonBossSimY < WALL_BREACH_BYPASS_Y.
-    // Above that cap (e.g. 45%) or on non-boss wall breach, restore crisis firing immediately instead of freezing 57-86t.
-    const inAshencrownP3ColdLaw3 = ashencrownForm === 3 && heatRatio < 0.5;
-    const hasColdBoreCrisis = inAshencrownP3ColdLaw3
+    // [R69-3 / R72-3 / R75-1] Under Ashencrown P3 Law 3, firing in (28%, 48%] loses BOTH #07 cold bonus and Law 3 +50%
+    // (-63.7% effective damage vs <=28% 2.7565x w/ 35% shred), and firing >=50% eats the 0.73x hot-bore penalty (0% shred).
+    // Because Ashencrown P3 has stopRange=0 and parks at the wall (simY >= WALL_BREACH_BYPASS_Y), P3 crisis is ALWAYS
+    // lunge_surge interrupt or a non-boss wall breacher (maxNonBossSimY >= WALL_BREACH_BYPASS_Y) across ALL heat ratios
+    // (including >=50% post-lunge heat, preventing permanent 0.73x hot-bore lock). Keep inAshencrownP3ColdLaw3 (<50%)
+    // solely on p3ColdLaw3CrisisLock so real P3 crises above p3ColdLaw3CrisisHeatCap (or >=50%) and non-boss wall breaches
+    // fire immediately without being locked.
+    const isAshencrownP3 = ashencrownForm === 3;
+    const inAshencrownP3ColdLaw3 = isAshencrownP3 && heatRatio < 0.5;
+    const hasColdBoreCrisis = isAshencrownP3
       ? hasBossInterruptTelegraph || maxNonBossSimY >= WALL_BREACH_BYPASS_Y
       : hasBossInterruptTelegraph || maxAsherSimY >= WALL_BREACH_BYPASS_Y;
     const reloadTicksT1ForColdBore = Math.max(
@@ -4712,7 +4714,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       heatRatio <= p3ColdLaw3CrisisHeatCap + 1e-9 &&
       maxNonBossSimY < WALL_BREACH_BYPASS_Y;
     const coldBoreCrisisBypass = hasColdBoreCrisis && !p3ColdLaw3CrisisLock;
-    const shouldHoldForColdBore = inAshencrownP3ColdLaw3
+    const shouldHoldForColdBore = isAshencrownP3
       ? !coldBoreCrisisBypass && heatRatio >= coldBoreHoldStart
       : !hasColdBoreCrisis &&
         heatRatio >= coldBoreHoldStart &&

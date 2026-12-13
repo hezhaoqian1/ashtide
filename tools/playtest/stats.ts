@@ -712,6 +712,51 @@ export function validateFrameWorkStats(
  *   subset-sum `avg` bounds hold within `(cfw.count + simActive.count + hitstopFrozenFrames) * 0.0005 + 1e-6`
  *   (accounting for 3-decimal `roundMetric` rounding on `min`, `avg`, `max`).
  */
+function checkSimActiveSubsetSumBounds(
+  cfw: PercentileStats,
+  simActive: PercentileStats,
+  frozenFrames: number,
+  label: string,
+  simActivePath: string,
+  cfwPath: string,
+  frozenFieldName: string,
+  issues: string[],
+): void {
+  const EPS = 1e-6;
+  const subsetSumTol = (cfw.count + simActive.count + frozenFrames) * 0.0005 + EPS;
+  const totalSum = cfw.count * cfw.avg;
+  const activeSum = simActive.count * simActive.avg;
+  const minCombinedSum = activeSum + frozenFrames * cfw.min;
+  const maxCombinedSum = activeSum + frozenFrames * cfw.max;
+  const upperBoundSum = totalSum + subsetSumTol;
+  const lowerBoundSum = totalSum - subsetSumTol;
+  if (
+    !Number.isFinite(subsetSumTol) ||
+    !Number.isFinite(totalSum) ||
+    !Number.isFinite(minCombinedSum) ||
+    !Number.isFinite(maxCombinedSum) ||
+    !Number.isFinite(upperBoundSum) ||
+    !Number.isFinite(lowerBoundSum)
+  ) {
+    issues.push(
+      `${label}: ${simActivePath} subset-sum overflow (count=${cfw.count}, cfw.avg=${cfw.avg}, simActive.avg=${simActive.avg})`,
+    );
+  } else {
+    if (minCombinedSum > upperBoundSum) {
+      const impliedFrozenAvg = (totalSum - activeSum) / frozenFrames;
+      issues.push(
+        `${label}: ${simActivePath}.avg=${simActive.avg} violates subset-sum lower bound against ${cfwPath} (count=${cfw.count}, avg=${cfw.avg}, min=${cfw.min}, ${frozenFieldName}=${frozenFrames}, impliedFrozenAvg=${roundMetric(impliedFrozenAvg, 3)}ms)`,
+      );
+    }
+    if (maxCombinedSum < lowerBoundSum) {
+      const impliedFrozenAvg = (totalSum - activeSum) / frozenFrames;
+      issues.push(
+        `${label}: ${simActivePath}.avg=${simActive.avg} violates subset-sum upper bound against ${cfwPath} (count=${cfw.count}, avg=${cfw.avg}, max=${cfw.max}, ${frozenFieldName}=${frozenFrames}, impliedFrozenAvg=${roundMetric(impliedFrozenAvg, 3)}ms)`,
+      );
+    }
+  }
+}
+
 export function validateSimActiveCombatFrameWorkMs(
   r: PlaytestRunReport,
   label: string,
@@ -837,33 +882,16 @@ export function validateSimActiveCombatFrameWorkMs(
           `${label}: performance.simActiveCombatFrameWorkMs.max=${simActive.max} exceeds performance.combatFrameWorkMs.max=${cfw.max}`,
         );
       }
-      const subsetSumTol = (cfw.count + simActive.count + hitstopFrozen) * 0.0005 + EPS;
-      const totalSum = cfw.count * cfw.avg;
-      const activeSum = simActive.count * simActive.avg;
-      const minCombinedSum = activeSum + hitstopFrozen * cfw.min;
-      const maxCombinedSum = activeSum + hitstopFrozen * cfw.max;
-      if (
-        !Number.isFinite(totalSum) ||
-        !Number.isFinite(minCombinedSum) ||
-        !Number.isFinite(maxCombinedSum)
-      ) {
-        issues.push(
-          `${label}: performance.simActiveCombatFrameWorkMs subset-sum overflow (count=${cfw.count}, cfw.avg=${cfw.avg}, simActive.avg=${simActive.avg})`,
-        );
-      } else {
-        if (minCombinedSum > totalSum + subsetSumTol) {
-          const impliedFrozenAvg = (totalSum - activeSum) / hitstopFrozen;
-          issues.push(
-            `${label}: performance.simActiveCombatFrameWorkMs.avg=${simActive.avg} violates subset-sum lower bound against combatFrameWorkMs (count=${cfw.count}, avg=${cfw.avg}, min=${cfw.min}, hitstopFrozenFrames=${hitstopFrozen}, impliedFrozenAvg=${roundMetric(impliedFrozenAvg, 3)}ms)`,
-          );
-        }
-        if (maxCombinedSum < totalSum - subsetSumTol) {
-          const impliedFrozenAvg = (totalSum - activeSum) / hitstopFrozen;
-          issues.push(
-            `${label}: performance.simActiveCombatFrameWorkMs.avg=${simActive.avg} violates subset-sum upper bound against combatFrameWorkMs (count=${cfw.count}, avg=${cfw.avg}, max=${cfw.max}, hitstopFrozenFrames=${hitstopFrozen}, impliedFrozenAvg=${roundMetric(impliedFrozenAvg, 3)}ms)`,
-          );
-        }
-      }
+      checkSimActiveSubsetSumBounds(
+        cfw,
+        simActive,
+        hitstopFrozen,
+        label,
+        'performance.simActiveCombatFrameWorkMs',
+        'combatFrameWorkMs',
+        'hitstopFrozenFrames',
+        issues,
+      );
     }
   }
 
@@ -2795,6 +2823,24 @@ export function validateCoreSingleRunProvenance(
     'combatFrameWorkMs',
   );
 
+  // [R73-2] Shared tide-domain bounds check for gameplay.peakConcurrentByTide & performance.perfByTide keys
+  const checkTideMapKeyRange = (mapPath: string, tideKey: string): void => {
+    const tideNum = Number(tideKey);
+    if (!Number.isSafeInteger(tideNum) || tideNum > MAX_ENDLESS_TIDE_CAP) {
+      issues.push(
+        `${label}: ${mapPath} key "${tideKey}" is out of range (must be safe integer in [1, ${MAX_ENDLESS_TIDE_CAP}])`,
+      );
+    } else if (maxAllowedRunTide !== null && tideNum > maxAllowedRunTide) {
+      issues.push(
+        `${label}: ${mapPath} key "${tideKey}" exceeds max allowed tide ${maxAllowedRunTide} (finalTide=${ownFinalTide}, startTide=${formatSafeValue(ownStartTide ?? null)})`,
+      );
+    } else if (validEffectiveStartTide && tideNum < rawEffectiveStartTide) {
+      issues.push(
+        `${label}: ${mapPath} key "${tideKey}" is below effective startTide=${rawEffectiveStartTide}`,
+      );
+    }
+  };
+
   const ownPeakConcurrentByTide = readOwnField(g, 'peakConcurrentByTide');
   const hasValidPeakConcurrentMap = isPlainObject(ownPeakConcurrentByTide);
   if (!hasValidPeakConcurrentMap) {
@@ -2802,8 +2848,8 @@ export function validateCoreSingleRunProvenance(
       `${label}: gameplay.peakConcurrentByTide must be a plain object (got ${formatSafeValue(ownPeakConcurrentByTide)})`,
     );
   } else {
-    // [R68-4] Reverse full-key validation of gameplay.peakConcurrentByTide (canonical tide keys,
-    // non-negative integer values, and own-property membership in performance.perfByTide)
+    // [R68-4 / R73-2] Reverse full-key validation of gameplay.peakConcurrentByTide (canonical tide keys,
+    // safe-integer & run-tide domain bounds, non-negative integer values, and own-property membership in performance.perfByTide)
     const peakKeys = Object.keys(ownPeakConcurrentByTide);
     const perfByTideIsPlain = isPlainObject(rawPerfByTide);
     for (let pi = 0; pi < peakKeys.length; pi += 1) {
@@ -2814,6 +2860,8 @@ export function validateCoreSingleRunProvenance(
         issues.push(
           `${label}: gameplay.peakConcurrentByTide key "${peakKey}" is invalid (must be canonical positive-integer string /^[1-9]\\d*$/)`,
         );
+      } else {
+        checkTideMapKeyRange('gameplay.peakConcurrentByTide', peakKey);
       }
       if (!isValidNonNegativeInt(peakVal)) {
         issues.push(
@@ -2875,6 +2923,8 @@ export function validateCoreSingleRunProvenance(
         issues.push(
           `${label}: performance.perfByTide key "${tideKey}" is invalid (must be canonical positive-integer string /^[1-9]\\d*$/)`,
         );
+      } else {
+        checkTideMapKeyRange('performance.perfByTide', tideKey);
       }
       const slice: unknown = rawPerfByTide[tideKey];
       if (!isPlainObject(slice)) {
@@ -3078,6 +3128,16 @@ export function validateCoreSingleRunProvenance(
             `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs.max=${rawSliceSimActiveFw.max} exceeds frameWorkMs.max=${rawSliceFw.max}`,
           );
         }
+        checkSimActiveSubsetSumBounds(
+          rawSliceFw,
+          rawSliceSimActiveFw,
+          sliceCombatFrames - sliceSimActiveFrames,
+          label,
+          `performance.perfByTide[${tideKey}].simActiveFrameWorkMs`,
+          `perfByTide[${tideKey}].frameWorkMs`,
+          'sliceFrozenFrames',
+          issues,
+        );
       }
     }
     if (options?.enforcePerfByTideSum !== false && validCombatFrames) {
@@ -3297,7 +3357,7 @@ export function validateCoreSingleRunProvenance(
     );
   }
 
-  // [R71-1] Validate R68-1 post-hydration steady-state CDP heap fields (backward-compatible when all 4 absent)
+  // [R71-1 / R74-2] Validate R68-1 post-hydration steady-state CDP heap fields (backward-compatible when all 4 absent)
   const hasOwnSteadyMb = hasOwnField(p, 'cdpPostGcSteadyStartMb');
   const hasOwnSteadyFrame = hasOwnField(p, 'cdpPostGcSteadyStartFrame');
   const hasOwnLazyDelta = hasOwnField(p, 'cdpLazyHydrationDeltaMb');
@@ -3310,7 +3370,9 @@ export function validateCoreSingleRunProvenance(
   const steadyPresentFrame = hasOwnSteadyFrame && rawSteadyFrame !== undefined;
   const steadyPresentLazyDelta = hasOwnLazyDelta && rawLazyDelta !== undefined;
   const steadyPresentSteadyDelta = hasOwnSteadyDelta && rawSteadyDelta !== undefined;
-  if (steadyPresentMb || steadyPresentFrame || steadyPresentLazyDelta || steadyPresentSteadyDelta) {
+  const hasSteadyHeapFields =
+    steadyPresentMb || steadyPresentFrame || steadyPresentLazyDelta || steadyPresentSteadyDelta;
+  if (hasSteadyHeapFields) {
     if (!steadyPresentMb) {
       issues.push(
         `${label}: performance.cdpPostGcSteadyStartMb is missing (all 4 R68-1 steady-heap fields must be own properties when any is present)`,
@@ -3332,25 +3394,36 @@ export function validateCoreSingleRunProvenance(
       );
     }
 
-    if (ownMode === 'stress') {
+    const steadyMustBeNullReason =
+      ownMode === 'stress'
+        ? 'mode=stress'
+        : ownMode === 'normal' && validFinalTide && ownFinalTide <= effectiveStartTideForRaf
+          ? `mode=normal with finalTide=${ownFinalTide} <= effectiveStartTide=${effectiveStartTideForRaf}`
+          : ownMode === 'normal' && validGameplayMeasuredFrames && rawGameplayMeasuredFrames === 0
+            ? 'mode=normal with gameplay.measuredFrames=0'
+            : ownMode === 'normal' && validCombatFrames && ownCombatFrames === 0
+              ? 'mode=normal with gameplay.combatFrames=0'
+              : null;
+
+    if (steadyMustBeNullReason !== null) {
       if (steadyPresentMb && rawSteadyMb !== null) {
         issues.push(
-          `${label}: performance.cdpPostGcSteadyStartMb=${formatSafeValue(rawSteadyMb)} (must be null for mode=stress)`,
+          `${label}: performance.cdpPostGcSteadyStartMb=${formatSafeValue(rawSteadyMb)} (must be null for ${steadyMustBeNullReason})`,
         );
       }
       if (steadyPresentFrame && rawSteadyFrame !== null) {
         issues.push(
-          `${label}: performance.cdpPostGcSteadyStartFrame=${formatSafeValue(rawSteadyFrame)} (must be null for mode=stress)`,
+          `${label}: performance.cdpPostGcSteadyStartFrame=${formatSafeValue(rawSteadyFrame)} (must be null for ${steadyMustBeNullReason})`,
         );
       }
       if (steadyPresentLazyDelta && rawLazyDelta !== null) {
         issues.push(
-          `${label}: performance.cdpLazyHydrationDeltaMb=${formatSafeValue(rawLazyDelta)} (must be null for mode=stress)`,
+          `${label}: performance.cdpLazyHydrationDeltaMb=${formatSafeValue(rawLazyDelta)} (must be null for ${steadyMustBeNullReason})`,
         );
       }
       if (steadyPresentSteadyDelta && rawSteadyDelta !== null) {
         issues.push(
-          `${label}: performance.cdpSteadyRetainedDeltaMb=${formatSafeValue(rawSteadyDelta)} (must be null for mode=stress)`,
+          `${label}: performance.cdpSteadyRetainedDeltaMb=${formatSafeValue(rawSteadyDelta)} (must be null for ${steadyMustBeNullReason})`,
         );
       }
     } else if (steadyPresentMb && rawSteadyMb === null) {
@@ -3391,6 +3464,14 @@ export function validateCoreSingleRunProvenance(
             issues.push(
               `${label}: performance.cdpPostGcSteadyStartFrame=${rawSteadyFrame} must be strictly greater than gameplay.warmupFrames=${rawGameplayWarmupFrames}`,
             );
+          }
+          if (validGameplayWarmupFrames && validGameplayMeasuredFrames) {
+            const measuredEndFrame = rawGameplayWarmupFrames + rawGameplayMeasuredFrames;
+            if (!Number.isSafeInteger(measuredEndFrame) || rawSteadyFrame > measuredEndFrame) {
+              issues.push(
+                `${label}: performance.cdpPostGcSteadyStartFrame=${rawSteadyFrame} exceeds measured end frame ${measuredEndFrame} (warmupFrames=${rawGameplayWarmupFrames} + measuredFrames=${rawGameplayMeasuredFrames})`,
+              );
+            }
           }
           if (validGameplayRenderedFrames && rawSteadyFrame > rawGameplayRenderedFrames) {
             issues.push(
@@ -3575,17 +3656,100 @@ export function validateCoreSingleRunProvenance(
   const heapTlResult = validateHeapTimelineArray(readOwnField(p, 'heapTimeline'), 'heapTimeline', {
     requireTide: false,
   });
+
+  // [R73-3] Validate performance.heapSamplesMb & performance.heapPeakMb (own properties, dense non-negative array,
+  // parity with heapTimeline, null iff empty, and peak parity with max(heapSamplesMb) & heapSummary.peakMb)
+  const rawHeapSamplesMb: unknown = readOwnField(p, 'heapSamplesMb');
+  const rawHeapPeakMb: unknown = readOwnField(p, 'heapPeakMb');
+  let heapSamplesValid = false;
+  let heapSamplesLen = 0;
+  let computedHeapSamplesPeak: number | null = null;
+  if (!Array.isArray(rawHeapSamplesMb)) {
+    issues.push(
+      `${label}: performance.heapSamplesMb must be an array (got ${formatSafeValue(rawHeapSamplesMb)})`,
+    );
+  } else {
+    heapSamplesLen = rawHeapSamplesMb.length;
+    let allSamplesValid = true;
+    for (let si = 0; si < heapSamplesLen; si += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawHeapSamplesMb, si)) {
+        issues.push(`${label}: performance.heapSamplesMb[${si}] is a sparse hole`);
+        allSamplesValid = false;
+        break;
+      }
+      const sample: unknown = rawHeapSamplesMb[si];
+      if (typeof sample !== 'number' || !Number.isFinite(sample) || sample < 0) {
+        issues.push(
+          `${label}: performance.heapSamplesMb[${si}]=${formatSafeValue(sample)} (must be finite non-negative number)`,
+        );
+        allSamplesValid = false;
+        break;
+      }
+      if (computedHeapSamplesPeak === null || sample > computedHeapSamplesPeak) {
+        computedHeapSamplesPeak = sample;
+      }
+    }
+    heapSamplesValid = allSamplesValid;
+    if (heapSamplesValid && heapTlResult.valid) {
+      if (heapSamplesLen !== heapTlResult.points.length) {
+        issues.push(
+          `${label}: performance.heapSamplesMb.length=${heapSamplesLen} mismatches performance.heapTimeline.length=${heapTlResult.points.length}`,
+        );
+      } else {
+        for (let si = 0; si < heapSamplesLen; si += 1) {
+          const sample = rawHeapSamplesMb[si] as number;
+          const tlUsedMb = heapTlResult.points[si]!.usedMb;
+          if (roundMetric(Math.abs(sample - tlUsedMb), 6) > 0.01) {
+            issues.push(
+              `${label}: performance.heapSamplesMb[${si}]=${sample} mismatches performance.heapTimeline[${si}].usedMb=${tlUsedMb} (tol=0.01MB)`,
+            );
+            break;
+          }
+        }
+      }
+    }
+  }
+  const hasValidHeapPeakNum =
+    typeof rawHeapPeakMb === 'number' && Number.isFinite(rawHeapPeakMb) && rawHeapPeakMb >= 0;
+  if (rawHeapPeakMb !== null && !hasValidHeapPeakNum) {
+    issues.push(
+      `${label}: performance.heapPeakMb=${formatSafeValue(rawHeapPeakMb)} (must be finite non-negative number or null)`,
+    );
+  } else if (heapSamplesValid) {
+    if (heapSamplesLen === 0) {
+      if (rawHeapPeakMb !== null) {
+        issues.push(
+          `${label}: performance.heapPeakMb=${rawHeapPeakMb} (must be null when performance.heapSamplesMb is empty)`,
+        );
+      }
+    } else if (rawHeapPeakMb === null) {
+      issues.push(
+        `${label}: performance.heapPeakMb=null (must be finite non-negative number matching max(performance.heapSamplesMb)=${computedHeapSamplesPeak} when heapSamplesMb is non-empty)`,
+      );
+    } else if (
+      hasValidHeapPeakNum &&
+      computedHeapSamplesPeak !== null &&
+      roundMetric(Math.abs(rawHeapPeakMb - computedHeapSamplesPeak), 6) > 0.01
+    ) {
+      issues.push(
+        `${label}: performance.heapPeakMb=${rawHeapPeakMb} mismatches max(performance.heapSamplesMb)=${computedHeapSamplesPeak} (tol=0.01MB)`,
+      );
+    }
+  }
+
   const cdpHeapTlResult = validateHeapTimelineArray(
     readOwnField(p, 'cdpHeapTimeline'),
     'cdpHeapTimeline',
     { requireTide: true },
   );
 
-  // [R68-2 / R70-2] Cross-check cdpHeapTimeline cardinality & endpoints against post-GC start/end baselines (#320 R65-1)
+  // [R68-2 / R70-2 / R74-4] Cross-check cdpHeapTimeline cardinality, duplicate-frame ban & endpoints against post-GC start/end baselines (#320 R65-1)
   if (cdpHeapTlResult.valid) {
     const cdpPts = cdpHeapTlResult.points;
     const startMissing = postGcStart === null || postGcStart === undefined;
     const endMissing = postGcEnd === null || postGcEnd === undefined;
+    const sameValidStartEndFrame =
+      validStartFrame !== null && validEndFrame !== null && validStartFrame === validEndFrame;
     if (startMissing && endMissing) {
       if (cdpPts.length !== 0) {
         issues.push(
@@ -3605,14 +3769,26 @@ export function validateCoreSingleRunProvenance(
         );
       }
     } else if (hasValidStart && hasValidEnd) {
-      const minExpectedCdpPts =
-        validStartFrame !== null && validEndFrame !== null && validStartFrame === validEndFrame
-          ? 1
-          : 2;
+      const minExpectedCdpPts = sameValidStartEndFrame ? 1 : 2;
       if (cdpPts.length < minExpectedCdpPts) {
         issues.push(
           `${label}: performance.cdpHeapTimeline.length=${cdpPts.length} (must be >= ${minExpectedCdpPts} when both cdpPostGcStartMb=${postGcStart} and cdpPostGcEndMb=${postGcEnd} are finite)`,
         );
+      }
+      if (cdpPts.length > 2 && (sameValidStartEndFrame || hasSteadyHeapFields)) {
+        issues.push(
+          `${label}: performance.cdpHeapTimeline.length=${cdpPts.length} (must be <= 2 ${sameValidStartEndFrame ? `when cdpPostGcStartFrame === cdpPostGcEndFrame === ${validStartFrame}` : 'when R68-1 steady-heap fields are present'})`,
+        );
+      }
+    }
+    if (!(cdpPts.length === 2 && sameValidStartEndFrame)) {
+      for (let ci = 1; ci < cdpPts.length; ci += 1) {
+        if (cdpPts[ci]!.frame === cdpPts[ci - 1]!.frame) {
+          issues.push(
+            `${label}: performance.cdpHeapTimeline[${ci}].frame=${cdpPts[ci]!.frame} duplicates performance.cdpHeapTimeline[${ci - 1}].frame=${cdpPts[ci - 1]!.frame} (duplicate frames are only allowed for 2-point same-frame start/end baselines)`,
+          );
+          break;
+        }
       }
     }
     if (hasValidStart && validStartFrame !== null) {
@@ -3680,12 +3856,12 @@ export function validateCoreSingleRunProvenance(
     fieldName: string,
     expectedPoints: readonly { readonly frame: number; readonly usedMb: number }[],
     canRecompute: boolean,
-  ): void => {
+  ): { readonly valid: boolean; readonly peakMb: number | null } => {
     if (!isPlainObject(rawSummary)) {
       issues.push(
         `${label}: performance.${fieldName} must be a plain object (got ${formatSafeValue(rawSummary)})`,
       );
-      return;
+      return { valid: false, peakMb: null };
     }
     const startMb = readOwnField(rawSummary, 'startMb');
     const peakMb = readOwnField(rawSummary, 'peakMb');
@@ -3722,7 +3898,7 @@ export function validateCoreSingleRunProvenance(
       structValid = false;
     }
     if (!structValid) {
-      return;
+      return { valid: false, peakMb: null };
     }
     const s = startMb as number | null;
     const pk = peakMb as number | null;
@@ -3734,22 +3910,22 @@ export function validateCoreSingleRunProvenance(
       issues.push(
         `${label}: performance.${fieldName} cannot mix null and non-null startMb/peakMb/endMb (startMb=${formatSafeValue(s)}, peakMb=${formatSafeValue(pk)}, endMb=${formatSafeValue(e)})`,
       );
-      return;
+      return { valid: false, peakMb: null };
     }
     if (allNull && sl !== null) {
       issues.push(
         `${label}: performance.${fieldName}.slopeMbPer1kFrames=${sl} must be null when startMb/peakMb/endMb are null`,
       );
-      return;
+      return { valid: false, peakMb: null };
     }
     if (allNonNull && pk < Math.max(s, e)) {
       issues.push(
         `${label}: performance.${fieldName}.peakMb=${pk} is below max(startMb=${s}, endMb=${e})`,
       );
-      return;
+      return { valid: false, peakMb: null };
     }
     if (!canRecompute) {
-      return;
+      return { valid: true, peakMb: pk };
     }
     const expected = computeHeapSummary(expectedPoints);
     const HEAP_SUMMARY_TOL = 0.02;
@@ -3758,15 +3934,17 @@ export function validateCoreSingleRunProvenance(
         issues.push(
           `${label}: performance.${fieldName} must be all-null when source timeline is empty (got startMb=${formatSafeValue(s)}, peakMb=${formatSafeValue(pk)}, endMb=${formatSafeValue(e)}, slope=${formatSafeValue(sl)})`,
         );
+        return { valid: false, peakMb: null };
       }
-      return;
+      return { valid: true, peakMb: null };
     }
     if (!allNonNull) {
       issues.push(
         `${label}: performance.${fieldName} is null while source timeline has ${expectedPoints.length} sample(s) (expected startMb=${expected.startMb}, peakMb=${expected.peakMb}, endMb=${expected.endMb})`,
       );
-      return;
+      return { valid: false, peakMb: null };
     }
+    let recomputeValid = true;
     if (
       Math.abs(s - expected.startMb) > HEAP_SUMMARY_TOL ||
       Math.abs(pk - expected.peakMb) > HEAP_SUMMARY_TOL ||
@@ -3775,18 +3953,22 @@ export function validateCoreSingleRunProvenance(
       issues.push(
         `${label}: performance.${fieldName} (start=${s}, peak=${pk}, end=${e}) mismatches recomputed computeHeapSummary (start=${expected.startMb}, peak=${expected.peakMb}, end=${expected.endMb}, tol=${HEAP_SUMMARY_TOL}MB)`,
       );
+      recomputeValid = false;
     }
     if (expected.slopeMbPer1kFrames === null) {
       if (sl !== null) {
         issues.push(
           `${label}: performance.${fieldName}.slopeMbPer1kFrames=${sl} must be null (recomputed slope is null)`,
         );
+        recomputeValid = false;
       }
     } else if (sl === null || Math.abs(sl - expected.slopeMbPer1kFrames) > HEAP_SUMMARY_TOL) {
       issues.push(
         `${label}: performance.${fieldName}.slopeMbPer1kFrames=${formatSafeValue(sl)} mismatches recomputed ${expected.slopeMbPer1kFrames} (tol=${HEAP_SUMMARY_TOL}MB)`,
       );
+      recomputeValid = false;
     }
+    return { valid: recomputeValid, peakMb: pk };
   };
 
   const heapSummarySourceAligned =
@@ -3806,12 +3988,31 @@ export function validateCoreSingleRunProvenance(
       : expectedHeapSummarySource === 'cdp_timeline'
         ? cdpHeapTlResult.valid
         : heapTlResult.valid && cdpHeapTlResult.valid);
-  validateHeapSummaryField(
+  const heapSummaryCheck = validateHeapSummaryField(
     readOwnField(p, 'heapSummary'),
     'heapSummary',
     heapSummaryPoints,
     canRecomputeHeapSummary,
   );
+  if (ownHeapSummarySource === 'performance_memory' && heapSummaryCheck.valid) {
+    if (
+      hasValidHeapPeakNum &&
+      heapSummaryCheck.peakMb !== null &&
+      roundMetric(Math.abs(rawHeapPeakMb - heapSummaryCheck.peakMb), 6) > 0.01
+    ) {
+      issues.push(
+        `${label}: performance.heapPeakMb=${rawHeapPeakMb} mismatches performance.heapSummary.peakMb=${heapSummaryCheck.peakMb} (heapSummarySource=performance_memory, tol=0.01MB)`,
+      );
+    } else if (hasValidHeapPeakNum && heapSummaryCheck.peakMb === null) {
+      issues.push(
+        `${label}: performance.heapPeakMb=${rawHeapPeakMb} mismatches performance.heapSummary.peakMb=null (heapSummarySource=performance_memory)`,
+      );
+    } else if (rawHeapPeakMb === null && heapSummaryCheck.peakMb !== null) {
+      issues.push(
+        `${label}: performance.heapPeakMb=null mismatches performance.heapSummary.peakMb=${heapSummaryCheck.peakMb} (heapSummarySource=performance_memory)`,
+      );
+    }
+  }
   validateHeapSummaryField(
     readOwnField(p, 'cdpHeapSummary'),
     'cdpHeapSummary',

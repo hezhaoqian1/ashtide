@@ -4064,6 +4064,24 @@ function handleBossTetherShieldBroken(
   }
 }
 
+function hasOtherLivingOrPendingBoss(state: SimState, killedBossId: number): boolean {
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const other = ashers[i];
+    if (other !== undefined && other.id !== killedBossId && other.isBoss && other.hp > 0) {
+      return true;
+    }
+  }
+  const pending = state.tideState.pendingSpawns;
+  for (let i = 0; i < pending.length; i += 1) {
+    const spec = pending[i]?.spec;
+    if (spec !== undefined && (spec.isBoss === true || spec.tidebringerId !== undefined)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function applyDamageToAsher(
   state: SimState,
   asher: Asher,
@@ -4381,9 +4399,18 @@ function applyDamageToAsher(
     }
 
     // Grand Climax Boss (Tide 20 Ashencrown) collapse: instantly shatters/banishes all remaining
-    // non-boss ashers and cancels remaining pending spawns so the Ash Tide recedes cleanly on victory
-    // without post-Boss straggler mop-up or cheap post-climax hull defeats.
-    if (asher.isBoss && isClimaxTidebringer(asher) && state.hp > 0) {
+    // non-boss ashers and cancels remaining pending spawns ONLY when the run's final tide is ending
+    // with no other living or pending Boss remaining (protects Endless T40+ dual-Boss & ongoing runs
+    // while keeping Campaign Tide 20 100% bit-identical).
+    if (
+      asher.isBoss &&
+      isClimaxTidebringer(asher) &&
+      state.hp > 0 &&
+      Number.isFinite(state.tide) &&
+      Number.isFinite(state.totalTides) &&
+      state.tide >= state.totalTides &&
+      !hasOtherLivingOrPendingBoss(state, asher.id)
+    ) {
       state.tideState.pendingSpawns.length = 0;
       for (let m = 0; m < state.ashers.length; m += 1) {
         const other = state.ashers[m]!;
@@ -7622,10 +7649,24 @@ function fireTurretVolley(
         launchDist > 1e-6
           ? (launchDy / launchDist) * specSpeed
           : Math.sin(fallbackAngle) * specSpeed;
-      const bladeMaxPierce = Math.max(
-        0,
-        specPierce + expansionShotModsScratch.extraPierce,
-      );
+      const termDeltaBlade =
+        state.expansionMods?.hasTerminalExecution === true
+          ? Math.trunc(state.expansionMods.terminalInitialPierceDelta ?? -1)
+          : 0;
+      const terminalMaxStartBlade =
+        state.expansionMods?.hasTerminalExecution === true &&
+        typeof state.expansionMods.terminalMaxStartingPierceLeft === 'number' &&
+        Number.isFinite(state.expansionMods.terminalMaxStartingPierceLeft)
+          ? Math.max(0, Math.trunc(state.expansionMods.terminalMaxStartingPierceLeft))
+          : undefined;
+      const bladeMaxPierce =
+        terminalMaxStartBlade !== undefined
+          ? Math.max(
+              0,
+              Math.min(Math.max(0, specPierce + termDeltaBlade), terminalMaxStartBlade) +
+                (expansionShotModsScratch.extraPierce - termDeltaBlade),
+            )
+          : Math.max(0, specPierce + expansionShotModsScratch.extraPierce);
 
       state.projectiles.push({
         id: projId,
@@ -7701,7 +7742,22 @@ function fireTurretVolley(
       isCrit,
       inRedline: effectiveInRedline,
       inLaw3Hot: effectiveInLaw3Hot,
-      pierceLeft: Math.max(0, specPierce + expansionShotModsScratch.extraPierce),
+      pierceLeft: (() => {
+        const emTerm = state.expansionMods;
+        if (
+          emTerm?.hasTerminalExecution === true &&
+          typeof emTerm.terminalMaxStartingPierceLeft === 'number' &&
+          Number.isFinite(emTerm.terminalMaxStartingPierceLeft)
+        ) {
+          const termDelta = Math.trunc(emTerm.terminalInitialPierceDelta ?? -1);
+          const cappedBase = Math.min(
+            Math.max(0, specPierce + termDelta),
+            Math.max(0, Math.trunc(emTerm.terminalMaxStartingPierceLeft)),
+          );
+          return Math.max(0, cappedBase + (expansionShotModsScratch.extraPierce - termDelta));
+        }
+        return Math.max(0, specPierce + expansionShotModsScratch.extraPierce);
+      })(),
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
       bouncedCount: 0,
@@ -8944,7 +9000,7 @@ function resolveProjectileImpact(
       asher.archetype === 'armored' ||
       (asher.baseHardness ?? asher.hardness) >= 0.7;
     if (!targetProtected) {
-      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.9, 0.9, 0.05, 10);
+      dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.84, 0.84, 0.05, 10);
     }
   }
   if (hitX !== undefined && hitY !== undefined) {
