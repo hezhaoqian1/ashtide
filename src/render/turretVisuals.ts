@@ -2809,6 +2809,50 @@ export function createTurretMuzzleFlashScratch(): TurretMuzzleFlashOptions {
   };
 }
 
+let muzzleProbeHit = false;
+const MUZZLE_PROBE_GFX: MuzzleFlashGraphicsLike = {
+  fillStyle() {},
+  fillTriangle() {
+    muzzleProbeHit = true;
+  },
+  beginPath() {},
+  moveTo() {},
+  lineTo() {},
+  closePath() {},
+  fillPath() {
+    muzzleProbeHit = true;
+  },
+};
+
+function flushPendingMuzzleFillStyle(fx: MuzzleFlashGraphicsLike): void {
+  if (pendingStyleActive) {
+    fx.fillStyle(pendingStyleColor, pendingStyleAlpha);
+    pendingStyleActive = false;
+  }
+}
+
+function muzzleDiskOverlapsClip(
+  useFastTri: boolean,
+  cx: number,
+  cy: number,
+  r: number,
+  table: Float32Array,
+): boolean {
+  const savedActive = pendingStyleActive;
+  const savedColor = pendingStyleColor;
+  const savedAlpha = pendingStyleAlpha;
+  pendingStyleActive = false;
+  muzzleProbeHit = false;
+  try {
+    emitMuzzleDisk(MUZZLE_PROBE_GFX, useFastTri, cx, cy, r, table);
+    return muzzleProbeHit;
+  } finally {
+    pendingStyleActive = savedActive;
+    pendingStyleColor = savedColor;
+    pendingStyleAlpha = savedAlpha;
+  }
+}
+
 function emitMuzzleTriangle(
   fx: MuzzleFlashGraphicsLike,
   x0: number,
@@ -2834,6 +2878,7 @@ function emitMuzzleTriangle(
     );
     return;
   }
+  flushPendingMuzzleFillStyle(fx);
   fx.fillTriangle!(x0, y0, x1, y1, x2, y2);
 }
 
@@ -2909,6 +2954,7 @@ function emitClippedConvexPolyCanvas2D(
     }
   }
 
+  flushPendingMuzzleFillStyle(fx);
   fx.beginPath!();
   fx.moveTo!(cur[0]!, cur[1]!);
   for (let i = 1; i < count; i += 1) {
@@ -2947,6 +2993,7 @@ function emitMuzzleQuad(
     emitClippedConvexPolyCanvas2D(fx, MUZZLE_CLIP_BUF_A, 4);
     return;
   }
+  flushPendingMuzzleFillStyle(fx);
   fx.beginPath!();
   fx.moveTo!(x0, y0);
   fx.lineTo!(x1, y1);
@@ -3025,6 +3072,7 @@ function emitMuzzleDisk(
     emitClippedConvexPolyCanvas2D(fx, MUZZLE_CLIP_BUF_A, count);
     return;
   }
+  flushPendingMuzzleFillStyle(fx);
   fx.beginPath!();
   fx.moveTo!(firstX, firstY);
   for (let i = 1; i < count; i += 1) {
@@ -3118,6 +3166,7 @@ function emitMuzzleArcStrip(
     return;
   }
 
+  flushPendingMuzzleFillStyle(fx);
   fx.beginPath!();
   for (let i = 0; i < count; i += 1) {
     const off = i * 4;
@@ -3203,209 +3252,36 @@ function emitScatterPetal(
  * WCAG 1.4.11 >= 3.19:1 vs #333845 in unthrottled Flash-OFF, and zero self-overlap
  * (composited ΔL < 0.085 at every pixel) in cadence-throttled (!bright) mode.
  */
-export function drawTurretMuzzleFlash(
+function emitMuzzleFlashSilhouette(
   fx: MuzzleFlashGraphicsLike,
-  options: TurretMuzzleFlashOptions,
+  useFastTri: boolean,
+  delivery: TurretDelivery,
+  mx: number,
+  my: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  t: number,
+  scale: number,
+  modeScale: number,
+  sm: number,
+  baseLen: number,
+  baseW: number,
+  pad: number,
+  bright: boolean,
+  smoothMorph: boolean,
+  isBackingPass: boolean,
+  backingCoreEnabled: boolean,
+  emitCore: boolean,
+  coreAlpha: number,
+  intensity: number,
+  inRedline: boolean,
+  resolvedBackColor: number,
+  resolvedBackAlpha: number,
+  checkClipPerDisk: boolean,
 ): void {
-  const mx = options.x;
-  const my = options.y;
-  const angle = options.angle;
-  const rawProgress = options.progress;
-  const scale = options.scale;
-  const rawIntensity = options.flashIntensity;
-  const bright = Boolean(options.bright);
-  const flashVisible = Boolean(options.flashVisible);
-
-  if (
-    !Number.isFinite(mx) ||
-    !Number.isFinite(my) ||
-    !Number.isFinite(angle) ||
-    !Number.isFinite(rawProgress) ||
-    !Number.isFinite(scale) ||
-    (flashVisible && bright && !Number.isFinite(rawIntensity)) ||
-    !(rawProgress > 0) ||
-    !(scale > 0)
-  ) {
-    return;
-  }
-
-  const clip = options.clipBounds;
-  let useClip = false;
-  let cMinX = 0;
-  let cMaxX = 0;
-  let cMinY = 0;
-  let cMaxY = 0;
-  if (clip !== undefined) {
-    if (
-      !Number.isFinite(clip.minX) ||
-      !Number.isFinite(clip.maxX) ||
-      !Number.isFinite(clip.minY) ||
-      !Number.isFinite(clip.maxY) ||
-      !(clip.minX < clip.maxX) ||
-      !(clip.minY < clip.maxY)
-    ) {
-      return;
-    }
-    useClip = true;
-    cMinX = clip.minX;
-    cMaxX = clip.maxX;
-    cMinY = clip.minY;
-    cMaxY = clip.maxY;
-  }
-
-  const useFastTri = typeof fx.fillTriangle === 'function';
-  if (
-    !useFastTri &&
-    (typeof fx.beginPath !== 'function' ||
-      typeof fx.moveTo !== 'function' ||
-      typeof fx.lineTo !== 'function' ||
-      typeof fx.fillPath !== 'function')
-  ) {
-    return;
-  }
-
-  const t = rawProgress > 1 ? 1 : rawProgress;
-  const intensity = flashVisible && bright ? clamp01(rawIntensity) : 0;
-  const inRedline = Boolean(options.inRedline);
-  const isBrightFlash = flashVisible && intensity > 0 && bright;
-  const isBackingPass = options.passMode === 'backing';
-  if (isBackingPass && !bright) {
-    return;
-  }
-  const pad = isBackingPass
-    ? options.backingPadPx !== undefined
-      ? Number.isFinite(options.backingPadPx) && options.backingPadPx >= 0
-        ? options.backingPadPx
-        : 0
-      : 2
-    : 0;
-  const emitCore = !isBackingPass && isBrightFlash;
-  const backingCoreEnabled =
-    isBackingPass &&
-    isBrightFlash &&
-    (options.coreAlphaOverride === undefined ||
-      (Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0));
-  let coreAlpha = 0;
-  if (emitCore) {
-    if (options.coreAlphaOverride !== undefined) {
-      coreAlpha =
-        Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0
-          ? clamp01(options.coreAlphaOverride)
-          : 0;
-    } else {
-      coreAlpha = (0.52 + 0.44 * intensity) * t;
-    }
-  }
-
-  const prevClipEnabled = activeClipEnabled;
-  const prevClipMinX = activeClipMinX;
-  const prevClipMaxX = activeClipMaxX;
-  const prevClipMinY = activeClipMinY;
-  const prevClipMaxY = activeClipMaxY;
-  activeClipEnabled = useClip;
-  activeClipMinX = cMinX;
-  activeClipMaxX = cMaxX;
-  activeClipMinY = cMinY;
-  activeClipMaxY = cMaxY;
-  try {
-
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const perpX = -sin;
-  const perpY = cos;
-
-  const modeScale = options.smoothMorph
-    ? bright
-      ? MUZZLE_FLASH_OFF_SIZE_SCALE + (1 - MUZZLE_FLASH_OFF_SIZE_SCALE) * intensity
-      : MUZZLE_FLASH_OFF_SIZE_SCALE
-    : isBrightFlash
-      ? 1
-      : MUZZLE_FLASH_OFF_SIZE_SCALE;
-  const pulse = 0.31 + 0.69 * t;
-  const sm = scale * modeScale * pulse;
-  const baseLen = (18 * t + 8) * scale * modeScale;
-  const baseW = (8 * t + 3) * scale * modeScale;
-  const isRapidThrottledDisk =
-    Boolean(options.smoothMorph) &&
-    !bright &&
-    !isBackingPass &&
-    options.delivery !== 'pierce_slug' &&
-    options.delivery !== 'breach_scatter' &&
-    options.delivery !== 'escalating_lance' &&
-    options.delivery !== 'delayed_mortar' &&
-    options.delivery !== 'returning_blade';
-  const baseReach = baseLen * 2.5 + baseW + pad * 2;
-  const maxReach = isRapidThrottledDisk ? Math.max(baseReach, 5 + (4 * t + 2) * scale) : baseReach;
-  if (
-    !Number.isFinite(sm) ||
-    !Number.isFinite(maxReach) ||
-    !Number.isFinite(mx + maxReach) ||
-    !Number.isFinite(mx - maxReach) ||
-    !Number.isFinite(my + maxReach) ||
-    !Number.isFinite(my - maxReach) ||
-    (useClip &&
-      (mx + maxReach <= cMinX ||
-        mx - maxReach >= cMaxX ||
-        my + maxReach <= cMinY ||
-        my - maxReach >= cMaxY))
-  ) {
-    return;
-  }
-
-  // 1. Resolve exact backing / outer / ember color & alpha BEFORE any geometry (preserves fillCalls[0] contract; fail-closed on non-finite/non-positive overrides)
-  let resolvedBackColor = 0x0d1015;
-  let resolvedBackAlpha = 0;
-  if (isBackingPass) {
-    if (options.backingColor !== undefined) {
-      if (!Number.isFinite(options.backingColor)) {
-        return;
-      }
-      resolvedBackColor = options.backingColor;
-    }
-    if (options.backingAlpha !== undefined) {
-      if (!Number.isFinite(options.backingAlpha) || !(options.backingAlpha > 0)) {
-        return;
-      }
-      resolvedBackAlpha = clamp01(options.backingAlpha);
-    } else {
-      resolvedBackAlpha = (0.88 + 0.02 * intensity) * t;
-    }
-    if (!(resolvedBackAlpha > 0)) {
-      return;
-    }
-    fx.fillStyle(resolvedBackColor, resolvedBackAlpha);
-  } else {
-    let outerColor: number;
-    if (options.outerColorOverride !== undefined) {
-      if (!Number.isFinite(options.outerColorOverride)) {
-        return;
-      }
-      outerColor = options.outerColorOverride;
-    } else if (isBrightFlash) {
-      outerColor = inRedline ? MUZZLE_OUTER_REDLINE_HEX : MUZZLE_OUTER_NORMAL_HEX;
-    } else {
-      outerColor = inRedline ? MUZZLE_EMBER_REDLINE_HEX : MUZZLE_EMBER_NORMAL_HEX;
-    }
-    let outerAlpha: number;
-    if (options.outerAlphaOverride !== undefined) {
-      if (!Number.isFinite(options.outerAlphaOverride) || !(options.outerAlphaOverride > 0)) {
-        return;
-      }
-      outerAlpha = clamp01(options.outerAlphaOverride);
-    } else if (isBrightFlash) {
-      outerAlpha = (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
-    } else {
-      const baseAlpha = bright ? (inRedline ? 0.82 : 0.76) : 0.35;
-      outerAlpha = baseAlpha * t;
-    }
-    if (!(outerAlpha > 0)) {
-      return;
-    }
-    fx.fillStyle(outerColor, outerAlpha);
-  }
-
-  // 2. Emit strictly non-overlapping outer silhouette per turret delivery (zero self-overlap in !bright mode)
-  switch (options.delivery) {
+  switch (delivery) {
     case 'pierce_slug': {
       // Heavy twin-baffle muzzle brake blast: deep forward shock diamond + disjoint perpendicular side-port plumes
       const tip = baseLen * 1.22;
@@ -3485,7 +3361,7 @@ export function drawTurretMuzzleFlash(
       );
 
       if (emitCore && coreAlpha > 0) {
-        fx.fillStyle(
+        setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
         );
@@ -3618,15 +3494,20 @@ export function drawTurretMuzzleFlash(
       );
 
       if (backingCoreEnabled) {
-        // Back the bright breech core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
-        if (intensity < 1) {
-          fx.fillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+        const coreCx = mx + cos * 3.0 * sm;
+        const coreCy = my + sin * 3.0 * sm;
+        const coreR = 3.4 * sm;
+        if (!checkClipPerDisk || muzzleDiskOverlapsClip(useFastTri, coreCx, coreCy, coreR, UNIT_CIRCLE_10)) {
+          // Back the bright breech core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
+          if (intensity < 1) {
+            setPendingFillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+          }
+          emitMuzzleDisk(fx, useFastTri, coreCx, coreCy, coreR + pad, UNIT_CIRCLE_10);
         }
-        emitMuzzleDisk(fx, useFastTri, mx + cos * 3.0 * sm, my + sin * 3.0 * sm, 3.4 * sm + pad, UNIT_CIRCLE_10);
       }
 
       if (emitCore && coreAlpha > 0) {
-        fx.fillStyle(
+        setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
         );
@@ -3756,7 +3637,7 @@ export function drawTurretMuzzleFlash(
       );
 
       if (emitCore && coreAlpha > 0) {
-        fx.fillStyle(
+        setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
         );
@@ -3830,15 +3711,20 @@ export function drawTurretMuzzleFlash(
       emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_HALO_OUTER_LUT, pad);
 
       if (backingCoreEnabled) {
-        // Back the bright bore core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
-        if (intensity < 1) {
-          fx.fillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+        const coreCx = mx + cos * 3.2 * sm;
+        const coreCy = my + sin * 3.2 * sm;
+        const coreR = 3.8 * sm;
+        if (!checkClipPerDisk || muzzleDiskOverlapsClip(useFastTri, coreCx, coreCy, coreR, UNIT_CIRCLE_10)) {
+          // Back the bright bore core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
+          if (intensity < 1) {
+            setPendingFillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+          }
+          emitMuzzleDisk(fx, useFastTri, coreCx, coreCy, coreR + pad, UNIT_CIRCLE_10);
         }
-        emitMuzzleDisk(fx, useFastTri, mx + cos * 3.2 * sm, my + sin * 3.2 * sm, 3.8 * sm + pad, UNIT_CIRCLE_10);
       }
 
       if (emitCore && coreAlpha > 0) {
-        fx.fillStyle(
+        setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
         );
@@ -3856,7 +3742,7 @@ export function drawTurretMuzzleFlash(
       emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_OUTER_LUT, pad);
 
       if (emitCore && coreAlpha > 0) {
-        fx.fillStyle(
+        setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
         );
@@ -3868,7 +3754,7 @@ export function drawTurretMuzzleFlash(
 
     case 'rapid_stream':
     default: {
-      if (options.smoothMorph && !bright && !isBackingPass) {
+      if (smoothMorph && !bright && !isBackingPass) {
         // Cadence-throttled (!bright) rapid_stream preserves exact 10-gon calm ember silhouette (8 tris, 0 self-overlap)
         emitMuzzleDisk(
           fx,
@@ -3905,7 +3791,7 @@ export function drawTurretMuzzleFlash(
       );
 
       if (emitCore && coreAlpha > 0) {
-        fx.fillStyle(
+        setPendingFillStyle(
           inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
           coreAlpha,
         );
@@ -3914,18 +3800,310 @@ export function drawTurretMuzzleFlash(
           useFastTri,
           mx + cos * 3.8 * sm,
           my + sin * 3.8 * sm,
-          (4.2 * t + 1.8) * scale * (options.smoothMorph ? modeScale : 1),
+          (4.2 * t + 1.8) * scale * (smoothMorph ? modeScale : 1),
           UNIT_CIRCLE_10,
         );
       }
       break;
     }
   }
+}
+
+export function drawTurretMuzzleFlash(
+  fx: MuzzleFlashGraphicsLike,
+  options: TurretMuzzleFlashOptions,
+): void {
+  const mx = options.x;
+  const my = options.y;
+  const angle = options.angle;
+  const rawProgress = options.progress;
+  const scale = options.scale;
+  const rawIntensity = options.flashIntensity;
+  const bright = Boolean(options.bright);
+  const flashVisible = Boolean(options.flashVisible);
+
+  if (
+    !Number.isFinite(mx) ||
+    !Number.isFinite(my) ||
+    !Number.isFinite(angle) ||
+    !Number.isFinite(rawProgress) ||
+    !Number.isFinite(scale) ||
+    (flashVisible && bright && !Number.isFinite(rawIntensity)) ||
+    !(rawProgress > 0) ||
+    !(scale > 0)
+  ) {
+    return;
+  }
+
+  const clip = options.clipBounds;
+  let useClip = false;
+  let cMinX = 0;
+  let cMaxX = 0;
+  let cMinY = 0;
+  let cMaxY = 0;
+  if (clip !== undefined) {
+    if (
+      !Number.isFinite(clip.minX) ||
+      !Number.isFinite(clip.maxX) ||
+      !Number.isFinite(clip.minY) ||
+      !Number.isFinite(clip.maxY) ||
+      !(clip.minX < clip.maxX) ||
+      !(clip.minY < clip.maxY)
+    ) {
+      return;
+    }
+    useClip = true;
+    cMinX = clip.minX;
+    cMaxX = clip.maxX;
+    cMinY = clip.minY;
+    cMaxY = clip.maxY;
+  }
+
+  const useFastTri = typeof fx.fillTriangle === 'function';
+  if (
+    !useFastTri &&
+    (typeof fx.beginPath !== 'function' ||
+      typeof fx.moveTo !== 'function' ||
+      typeof fx.lineTo !== 'function' ||
+      typeof fx.fillPath !== 'function')
+  ) {
+    return;
+  }
+
+  const t = rawProgress > 1 ? 1 : rawProgress;
+  const intensity = flashVisible && bright ? clamp01(rawIntensity) : 0;
+  const inRedline = Boolean(options.inRedline);
+  const isBrightFlash = flashVisible && intensity > 0 && bright;
+  const isBackingPass = options.passMode === 'backing';
+  if (isBackingPass && !bright) {
+    return;
+  }
+  const pad = isBackingPass
+    ? options.backingPadPx !== undefined
+      ? Number.isFinite(options.backingPadPx) && options.backingPadPx >= 0
+        ? options.backingPadPx
+        : 0
+      : 2
+    : 0;
+  const emitCore = !isBackingPass && isBrightFlash;
+  const backingCoreEnabled =
+    isBackingPass &&
+    isBrightFlash &&
+    (options.coreAlphaOverride === undefined ||
+      (Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0));
+  let coreAlpha = 0;
+  if (emitCore) {
+    if (options.coreAlphaOverride !== undefined) {
+      coreAlpha =
+        Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0
+          ? clamp01(options.coreAlphaOverride)
+          : 0;
+    } else {
+      coreAlpha = (0.52 + 0.44 * intensity) * t;
+    }
+  }
+
+  const prevClipEnabled = activeClipEnabled;
+  const prevClipMinX = activeClipMinX;
+  const prevClipMaxX = activeClipMaxX;
+  const prevClipMinY = activeClipMinY;
+  const prevClipMaxY = activeClipMaxY;
+  const prevPendingActive = pendingStyleActive;
+  const prevPendingColor = pendingStyleColor;
+  const prevPendingAlpha = pendingStyleAlpha;
+  activeClipEnabled = useClip;
+  activeClipMinX = cMinX;
+  activeClipMaxX = cMaxX;
+  activeClipMinY = cMinY;
+  activeClipMaxY = cMaxY;
+  pendingStyleActive = false;
+  try {
+
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const perpX = -sin;
+  const perpY = cos;
+  const smoothMorph = Boolean(options.smoothMorph);
+
+  const modeScale = smoothMorph
+    ? bright
+      ? MUZZLE_FLASH_OFF_SIZE_SCALE + (1 - MUZZLE_FLASH_OFF_SIZE_SCALE) * intensity
+      : MUZZLE_FLASH_OFF_SIZE_SCALE
+    : isBrightFlash
+      ? 1
+      : MUZZLE_FLASH_OFF_SIZE_SCALE;
+  const pulse = 0.31 + 0.69 * t;
+  const sm = scale * modeScale * pulse;
+  const baseLen = (18 * t + 8) * scale * modeScale;
+  const baseW = (8 * t + 3) * scale * modeScale;
+  const isRapidThrottledDisk =
+    smoothMorph &&
+    !bright &&
+    !isBackingPass &&
+    options.delivery !== 'pierce_slug' &&
+    options.delivery !== 'breach_scatter' &&
+    options.delivery !== 'escalating_lance' &&
+    options.delivery !== 'delayed_mortar' &&
+    options.delivery !== 'returning_blade';
+  const baseReach = baseLen * 2.5 + baseW + pad * 2;
+  const maxReach = isRapidThrottledDisk ? Math.max(baseReach, 5 + (4 * t + 2) * scale) : baseReach;
+  if (
+    !Number.isFinite(sm) ||
+    !Number.isFinite(maxReach) ||
+    !Number.isFinite(mx + maxReach) ||
+    !Number.isFinite(mx - maxReach) ||
+    !Number.isFinite(my + maxReach) ||
+    !Number.isFinite(my - maxReach) ||
+    (useClip &&
+      (mx + maxReach <= cMinX ||
+        mx - maxReach >= cMaxX ||
+        my + maxReach <= cMinY ||
+        my - maxReach >= cMaxY))
+  ) {
+    return;
+  }
+
+  // 1. Resolve exact backing / outer / ember color & alpha BEFORE any geometry (fail-closed on non-finite/non-positive overrides; flushed lazily on first visible primitive)
+  let resolvedBackColor = 0x0d1015;
+  let resolvedBackAlpha = 0;
+  let outerColor = 0;
+  let outerAlpha = 0;
+  if (isBackingPass) {
+    if (options.backingColor !== undefined) {
+      if (!Number.isFinite(options.backingColor)) {
+        return;
+      }
+      resolvedBackColor = options.backingColor;
+    }
+    if (options.backingAlpha !== undefined) {
+      if (!Number.isFinite(options.backingAlpha) || !(options.backingAlpha > 0)) {
+        return;
+      }
+      resolvedBackAlpha = clamp01(options.backingAlpha);
+    } else {
+      resolvedBackAlpha = (0.88 + 0.02 * intensity) * t;
+    }
+    if (!(resolvedBackAlpha > 0)) {
+      return;
+    }
+  } else {
+    if (options.outerColorOverride !== undefined) {
+      if (!Number.isFinite(options.outerColorOverride)) {
+        return;
+      }
+      outerColor = options.outerColorOverride;
+    } else if (isBrightFlash) {
+      outerColor = inRedline ? MUZZLE_OUTER_REDLINE_HEX : MUZZLE_OUTER_NORMAL_HEX;
+    } else {
+      outerColor = inRedline ? MUZZLE_EMBER_REDLINE_HEX : MUZZLE_EMBER_NORMAL_HEX;
+    }
+    if (options.outerAlphaOverride !== undefined) {
+      if (!Number.isFinite(options.outerAlphaOverride) || !(options.outerAlphaOverride > 0)) {
+        return;
+      }
+      outerAlpha = clamp01(options.outerAlphaOverride);
+    } else if (isBrightFlash) {
+      outerAlpha = (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
+    } else {
+      const baseAlpha = bright ? (inRedline ? 0.82 : 0.76) : 0.35;
+      outerAlpha = baseAlpha * t;
+    }
+    if (!(outerAlpha > 0)) {
+      return;
+    }
+  }
+
+  const fullyInsideClip =
+    !useClip ||
+    (mx - maxReach >= cMinX &&
+      mx + maxReach <= cMaxX &&
+      my - maxReach >= cMinY &&
+      my + maxReach <= cMaxY);
+
+  // Grazing-clip guard: when passMode === 'backing' straddles clipBounds, verify unpadded foreground (pad = 0)
+  // actually survives clipBounds before emitting any #0d1015 dark backing (zero orphan dark smear, zero GC).
+  if (isBackingPass && useClip && !fullyInsideClip) {
+    muzzleProbeHit = false;
+    pendingStyleActive = false;
+    emitMuzzleFlashSilhouette(
+      MUZZLE_PROBE_GFX,
+      useFastTri,
+      options.delivery,
+      mx,
+      my,
+      cos,
+      sin,
+      perpX,
+      perpY,
+      t,
+      scale,
+      modeScale,
+      sm,
+      baseLen,
+      baseW,
+      0,
+      bright,
+      smoothMorph,
+      false,
+      false,
+      backingCoreEnabled,
+      backingCoreEnabled ? 1 : 0,
+      intensity,
+      inRedline,
+      resolvedBackColor,
+      resolvedBackAlpha,
+      false,
+    );
+    pendingStyleActive = false;
+    if (!muzzleProbeHit) {
+      return;
+    }
+  }
+
+  if (isBackingPass) {
+    setPendingFillStyle(resolvedBackColor, resolvedBackAlpha);
+  } else {
+    setPendingFillStyle(outerColor, outerAlpha);
+  }
+
+  // 2. Emit strictly non-overlapping outer silhouette per turret delivery (zero self-overlap in !bright mode)
+  emitMuzzleFlashSilhouette(
+    fx,
+    useFastTri,
+    options.delivery,
+    mx,
+    my,
+    cos,
+    sin,
+    perpX,
+    perpY,
+    t,
+    scale,
+    modeScale,
+    sm,
+    baseLen,
+    baseW,
+    pad,
+    bright,
+    smoothMorph,
+    isBackingPass,
+    backingCoreEnabled,
+    emitCore,
+    coreAlpha,
+    intensity,
+    inRedline,
+    resolvedBackColor,
+    resolvedBackAlpha,
+    isBackingPass && useClip && !fullyInsideClip,
+  );
   } finally {
     activeClipEnabled = prevClipEnabled;
     activeClipMinX = prevClipMinX;
     activeClipMaxX = prevClipMaxX;
     activeClipMinY = prevClipMinY;
     activeClipMaxY = prevClipMaxY;
+    pendingStyleActive = prevPendingActive;
+    pendingStyleColor = prevPendingColor;
+    pendingStyleAlpha = prevPendingAlpha;
   }
 }

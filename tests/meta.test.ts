@@ -28403,6 +28403,586 @@ describe('Batch 4 canonical card save recognition (Wave-31U)', () => {
   });
 });
 
+describe('Deferred settle_run first-defeat supply replay (Wave-31X)', () => {
+  it('160. [Wave-31X] preserves enableFirstDefeatSupply across transient storage read error on clean empty storage while strictly blocking veteran, repaired_corrupt, opt-out, future-conflict, and duplicate-supply replays', () => {
+    const run1Summary = { outcome: 'defeat' as const, finalTide: 2, kills: 10 }; // base 8 Ash; +12 supply -> 20 Ash
+
+    // (a1) Positive: clean empty storage + boot-time transient SecurityError -> Run-1 T2 defeat (10 kills, base 8 Ash)
+    //      with enableFirstDefeatSupply: true -> read error clears with empty disk -> syncFromStorage() reconciles to 20 Ash (+12 supply),
+    //      persists both primary & backup keys, updates lastRunSettlement, and Run 2 does NOT trigger supply again.
+    const emptyBacking = createMemoryStorage();
+    let failBootRead = true;
+    const flakyBootStorage: StorageLike = {
+      getItem: (k) => {
+        if (failBootRead) {
+          throw new DOMException('Transient boot SecurityError', 'SecurityError');
+        }
+        return emptyBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (failBootRead) {
+          throw new DOMException('Transient boot SecurityError', 'SecurityError');
+        }
+        emptyBacking.setItem(k, v);
+      },
+      removeItem: (k) => emptyBacking.removeItem(k),
+    };
+    const freshStore = new MetaProgressionStore(flakyBootStorage);
+    expect(freshStore.getLoadStatus()).toBe('fresh');
+    expect(freshStore.getLastSaveResult().ok).toBe(false);
+
+    const deferredRun1 = freshStore.settleRun(run1Summary, { enableFirstDefeatSupply: true });
+    expect(deferredRun1.totalAshEarned).toBe(8);
+    expect(deferredRun1.firstDefeatSupplyAsh).toBeUndefined();
+    expect(freshStore.getState().ash).toBe(8);
+    expect(freshStore.hasPendingRunSettlementReconciliation()).toBe(true);
+    expect(freshStore.getLastSaveResult().ok).toBe(false);
+
+    failBootRead = false;
+    const revBeforeSync = freshStore.getRevision();
+    let notifiedAfterSync = 0;
+    const unsubFresh = freshStore.subscribe(() => {
+      notifiedAfterSync += 1;
+    });
+    const syncedFresh = freshStore.syncFromStorage();
+    unsubFresh();
+
+    expect(syncedFresh).toBe(true);
+    expect(freshStore.getRevision()).toBeGreaterThan(revBeforeSync);
+    expect(notifiedAfterSync).toBe(1);
+    expect(freshStore.hasPendingRunSettlementReconciliation()).toBe(false);
+    expect(freshStore.getState().ash).toBe(20);
+    expect(freshStore.getState().totalAshEarned).toBe(20);
+    expect(freshStore.getState().stats.runsCompleted).toBe(1);
+    expect(freshStore.getState().stats.bestTide).toBe(2);
+    expect(freshStore.getState().stats.totalKills).toBe(10);
+    const reconciledRun1 = freshStore.getLastRunSettlement();
+    expect(reconciledRun1).not.toBeNull();
+    expect(reconciledRun1?.firstDefeatSupplyAsh).toBe(12);
+    expect(reconciledRun1?.totalAshEarned).toBe(20);
+    expect(reconciledRun1?.newAshBalance).toBe(20);
+    expect(freshStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(emptyBacking.getItem(META_SAVE_KEY)).not.toBeNull();
+    expect(emptyBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(emptyBacking.getItem(META_SAVE_KEY));
+    const reloadedFresh = loadMetaSave(emptyBacking, { readOnly: true });
+    expect(reloadedFresh.status).toBe('ok');
+    expect(reloadedFresh.data.ash).toBe(20);
+    expect(reloadedFresh.data.stats.runsCompleted).toBe(1);
+
+    // Spend all 20 Ash so ash === 0, then Run 2 early defeat MUST NOT trigger first-defeat supply a second time
+    expect(freshStore.purchaseBonus('cooling_manifold').ok).toBe(true);
+    expect(freshStore.getState().ash).toBe(0);
+    const run2AfterFresh = freshStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(run2AfterFresh.firstDefeatSupplyAsh).toBeUndefined();
+    expect(run2AfterFresh.totalAshEarned).toBe(4);
+    expect(run2AfterFresh.newAshBalance).toBe(4);
+    expect(freshStore.getState().stats.runsCompleted).toBe(2);
+
+    // (a2) Positive: healthy empty boot -> transient SecurityError at settleRun() -> recovers on empty disk -> +12 supply -> 20 Ash
+    const midBacking = createMemoryStorage();
+    let failMidRead = false;
+    const midFlakyStorage: StorageLike = {
+      getItem: (k) => {
+        if (failMidRead) {
+          throw new DOMException('Transient settleRun SecurityError', 'SecurityError');
+        }
+        return midBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (failMidRead) {
+          throw new DOMException('Transient settleRun SecurityError', 'SecurityError');
+        }
+        midBacking.setItem(k, v);
+      },
+      removeItem: (k) => midBacking.removeItem(k),
+    };
+    const midStore = new MetaProgressionStore(midFlakyStorage);
+    failMidRead = true;
+    const midDeferred = midStore.settleRun(run1Summary, { enableFirstDefeatSupply: true });
+    expect(midDeferred.totalAshEarned).toBe(8);
+    expect(midDeferred.firstDefeatSupplyAsh).toBeUndefined();
+    expect(midStore.hasPendingRunSettlementReconciliation()).toBe(true);
+
+    failMidRead = false;
+    expect(midStore.syncFromStorage()).toBe(true);
+    expect(midStore.getState().ash).toBe(20);
+    expect(midStore.getLastRunSettlement()?.firstDefeatSupplyAsh).toBe(12);
+    expect(midStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(midBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(midBacking.getItem(META_SAVE_KEY));
+    expect(loadMetaSave(midBacking, { readOnly: true }).data.ash).toBe(20);
+    const midRun2 = midStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(midRun2.firstDefeatSupplyAsh).toBeUndefined();
+    expect(midRun2.totalAshEarned).toBe(4);
+
+    // (a3) Cross-tab duplicate-supply guard after deferred supply + QuotaExceededError on flush:
+    //      if flush fails after deferred replay grants +12 supply, replayedOp retains firstDefeatSupplyAsh
+    //      so if Tab B persists Run 1 first, Tab A strips the +12 supply and adds only base 8 Ash (20 + 8 = 28).
+    const quotaAfterDeferBacking = createMemoryStorage();
+    let failQuotaDeferRead = true;
+    let failQuotaDeferWrite = true;
+    const quotaAfterDeferStorage: StorageLike = {
+      getItem: (k) => {
+        if (failQuotaDeferRead) {
+          throw new DOMException('Transient read SecurityError', 'SecurityError');
+        }
+        return quotaAfterDeferBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (failQuotaDeferWrite) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        quotaAfterDeferBacking.setItem(k, v);
+      },
+      removeItem: (k) => quotaAfterDeferBacking.removeItem(k),
+    };
+    const tabADeferQuota = new MetaProgressionStore(quotaAfterDeferStorage);
+    tabADeferQuota.settleRun(run1Summary, { enableFirstDefeatSupply: true });
+    failQuotaDeferRead = false;
+    expect(tabADeferQuota.syncFromStorage()).toBe(true);
+    expect(tabADeferQuota.getState().ash).toBe(20);
+    expect(tabADeferQuota.getLastSaveResult().ok).toBe(false);
+
+    // Tab B persists Run 1 with supply (20 Ash) while Tab A's flush is still quota-blocked
+    const tabBDeferQuota = new MetaProgressionStore(quotaAfterDeferBacking);
+    const tabBRun1 = tabBDeferQuota.settleRun(run1Summary, { enableFirstDefeatSupply: true });
+    expect(tabBRun1.totalAshEarned).toBe(20);
+    expect(tabBRun1.firstDefeatSupplyAsh).toBe(12);
+
+    // Quota clears -> Tab A replays against Tab B's persisted save -> strips +12 supply (20 + 8 = 28, NOT 40!)
+    failQuotaDeferWrite = false;
+    expect(tabADeferQuota.syncFromStorage()).toBe(true);
+    expect(tabADeferQuota.getFirstDefeatSupplyStripCount()).toBe(1);
+    expect(tabADeferQuota.getState().ash).toBe(28);
+    expect(tabADeferQuota.getState().stats.runsCompleted).toBe(2);
+    expect(loadMetaSave(quotaAfterDeferBacking, { readOnly: true }).data.ash).toBe(28);
+
+    // (b) Negative 1 (Veteran recovery): boot SecurityError -> Run-1 settleRun with enableFirstDefeatSupply: true ->
+    //     read recovers to existing veteran save (runsCompleted >= 1 OR ash > 0) -> NEVER grants first-defeat supply.
+    const veteranCases: readonly {
+      readonly label: string;
+      readonly saved: Parameters<typeof migrateAndSanitizeMetaSave>[0];
+      readonly expectedAsh: number;
+      readonly expectedRuns: number;
+    }[] = [
+      {
+        label: 'veteran-runs-and-ash',
+        saved: {
+          ash: 50,
+          totalAshEarned: 50,
+          stats: { runsCompleted: 2, victories: 0, bestTide: 5, totalKills: 80 },
+        },
+        expectedAsh: 58,
+        expectedRuns: 3,
+      },
+      {
+        label: 'veteran-ash-only-gt-0',
+        saved: {
+          ash: 10,
+          totalAshEarned: 10,
+          stats: { runsCompleted: 0, victories: 0, bestTide: 0, totalKills: 0 },
+        },
+        expectedAsh: 18,
+        expectedRuns: 1,
+      },
+      {
+        label: 'veteran-runs-gt-0-ash-0',
+        saved: {
+          ash: 0,
+          totalAshEarned: 20,
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 1,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 1, victories: 0, bestTide: 2, totalKills: 15 },
+        },
+        expectedAsh: 8,
+        expectedRuns: 2,
+      },
+    ];
+    for (const vc of veteranCases) {
+      const vetBacking = createMemoryStorage();
+      saveMetaSave(vetBacking, migrateAndSanitizeMetaSave(vc.saved));
+      let failVetRead = true;
+      const vetStorage: StorageLike = {
+        getItem: (k) => {
+          if (failVetRead) {
+            throw new DOMException('Transient veteran SecurityError', 'SecurityError');
+          }
+          return vetBacking.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (failVetRead) {
+            throw new DOMException('Transient veteran SecurityError', 'SecurityError');
+          }
+          vetBacking.setItem(k, v);
+        },
+        removeItem: (k) => vetBacking.removeItem(k),
+      };
+      const vetStore = new MetaProgressionStore(vetStorage);
+      const vetDeferred = vetStore.settleRun(run1Summary, { enableFirstDefeatSupply: true });
+      expect(vetDeferred.totalAshEarned, `${vc.label} deferred base`).toBe(8);
+      expect(vetDeferred.firstDefeatSupplyAsh, `${vc.label} deferred supply`).toBeUndefined();
+
+      failVetRead = false;
+      vetStore.syncFromStorage();
+      expect(vetStore.getState().ash, `${vc.label} reconciled ash`).toBe(vc.expectedAsh);
+      expect(vetStore.getState().stats.runsCompleted, `${vc.label} reconciled runs`).toBe(
+        vc.expectedRuns,
+      );
+      expect(
+        vetStore.getLastRunSettlement()?.firstDefeatSupplyAsh,
+        `${vc.label} reconciled supply omitted`,
+      ).toBeUndefined();
+      expect(vetStore.getLastRunSettlement()?.totalAshEarned, `${vc.label} reconciled earned`).toBe(
+        8,
+      );
+      expect(
+        loadMetaSave(vetBacking, { readOnly: true }).data.ash,
+        `${vc.label} persisted ash`,
+      ).toBe(vc.expectedAsh);
+    }
+
+    // (c) Negative 2 (Corrupted disk -> repaired_corrupt): boot SecurityError -> settleRun with enableFirstDefeatSupply: true ->
+    //     read recovers to corrupted disk (both un-salvageable and salvageable) -> NEVER grants first-defeat supply.
+    const corruptCases: readonly {
+      readonly label: string;
+      readonly primary: string;
+      readonly backup: string;
+      readonly expectedAsh: number;
+    }[] = [
+      {
+        label: 'unsalvageable-corrupt',
+        primary: '{corrupt-primary-w31x',
+        backup: '{corrupt-backup-w31x',
+        expectedAsh: 8,
+      },
+      {
+        label: 'salvageable-onboarding-only-corrupt',
+        primary: JSON.stringify({
+          v: 2,
+          checksum: 'bad_w31x_onb',
+          payload: {
+            schemaVersion: 2,
+            ash: 0,
+            totalAshEarned: 0,
+            onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+          },
+        }),
+        backup: '{corrupt-backup-w31x-onb',
+        expectedAsh: 8,
+      },
+      {
+        label: 'salvageable-veteran-corrupt',
+        primary: JSON.stringify({
+          v: 2,
+          checksum: 'bad_w31x_vet',
+          payload: {
+            schemaVersion: 2,
+            ash: 40,
+            totalAshEarned: 40,
+            stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 90 },
+          },
+        }),
+        backup: '{corrupt-backup-w31x-vet',
+        expectedAsh: 48,
+      },
+    ];
+    for (const cc of corruptCases) {
+      const corruptBacking = createMemoryStorage({
+        [META_SAVE_KEY]: cc.primary,
+        [META_SAVE_BACKUP_KEY]: cc.backup,
+      });
+      let failCorruptRead = true;
+      const corruptStorage: StorageLike = {
+        getItem: (k) => {
+          if (failCorruptRead) {
+            throw new DOMException('Transient corrupt SecurityError', 'SecurityError');
+          }
+          return corruptBacking.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (failCorruptRead) {
+            throw new DOMException('Transient corrupt SecurityError', 'SecurityError');
+          }
+          corruptBacking.setItem(k, v);
+        },
+        removeItem: (k) => corruptBacking.removeItem(k),
+      };
+      const corruptStore = new MetaProgressionStore(corruptStorage);
+      const corruptDeferred = corruptStore.settleRun(run1Summary, {
+        enableFirstDefeatSupply: true,
+      });
+      expect(corruptDeferred.totalAshEarned, `${cc.label} deferred base`).toBe(8);
+      expect(corruptDeferred.firstDefeatSupplyAsh, `${cc.label} deferred supply`).toBeUndefined();
+
+      failCorruptRead = false;
+      corruptStore.syncFromStorage();
+      expect(corruptStore.wasRepairedFromCorruption(), `${cc.label} repaired flag`).toBe(true);
+      expect(corruptStore.getState().ash, `${cc.label} reconciled ash`).toBe(cc.expectedAsh);
+      expect(
+        corruptStore.getLastRunSettlement()?.firstDefeatSupplyAsh,
+        `${cc.label} reconciled supply omitted`,
+      ).toBeUndefined();
+      expect(
+        corruptStore.getLastRunSettlement()?.totalAshEarned,
+        `${cc.label} reconciled earned`,
+      ).toBe(8);
+      expect(
+        loadMetaSave(corruptBacking, { readOnly: true }).data.ash,
+        `${cc.label} persisted ash`,
+      ).toBe(cc.expectedAsh);
+    }
+
+    // (d) Negative 3 (Opt-out): clean empty storage + boot SecurityError -> settleRun WITHOUT enableFirstDefeatSupply: true
+    //     (omitted or explicit false) -> recovers on empty disk -> NEVER grants first-defeat supply (stays base 8 Ash).
+    const optOutOptions: readonly (undefined | { readonly enableFirstDefeatSupply: false })[] = [
+      undefined,
+      { enableFirstDefeatSupply: false },
+    ];
+    for (const opts of optOutOptions) {
+      const optOutBacking = createMemoryStorage();
+      let failOptOutRead = true;
+      const optOutStorage: StorageLike = {
+        getItem: (k) => {
+          if (failOptOutRead) {
+            throw new DOMException('Transient opt-out SecurityError', 'SecurityError');
+          }
+          return optOutBacking.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (failOptOutRead) {
+            throw new DOMException('Transient opt-out SecurityError', 'SecurityError');
+          }
+          optOutBacking.setItem(k, v);
+        },
+        removeItem: (k) => optOutBacking.removeItem(k),
+      };
+      const optOutStore = new MetaProgressionStore(optOutStorage);
+      const optOutDeferred = optOutStore.settleRun(run1Summary, opts);
+      expect(optOutDeferred.totalAshEarned).toBe(8);
+      expect(optOutDeferred.firstDefeatSupplyAsh).toBeUndefined();
+
+      failOptOutRead = false;
+      optOutStore.syncFromStorage();
+      expect(optOutStore.getState().ash).toBe(8);
+      expect(optOutStore.getLastRunSettlement()?.firstDefeatSupplyAsh).toBeUndefined();
+      expect(optOutStore.getLastRunSettlement()?.totalAshEarned).toBe(8);
+      expect(optOutBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(optOutBacking.getItem(META_SAVE_KEY));
+      expect(loadMetaSave(optOutBacking, { readOnly: true }).data.ash).toBe(8);
+    }
+
+    // (e) Negative 4 (Future-version conflict guard): settling under external v3 conflict NEVER grants supply,
+    //     neither while v3 remains nor if v3 is later cleared to empty.
+    const futureConflictBacking = createMemoryStorage();
+    const futureConflictStore = new MetaProgressionStore(futureConflictBacking);
+    const v3Payload = {
+      ...createDefaultMetaSaveData(),
+      schemaVersion: 3,
+      ash: 60,
+      totalAshEarned: 120,
+      stats: { runsCompleted: 4, victories: 0, bestTide: 8, totalKills: 240 },
+    };
+    const v3Raw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3Payload),
+      payload: v3Payload,
+    });
+    futureConflictBacking.setItem(META_SAVE_KEY, v3Raw);
+    futureConflictBacking.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    const futureDeferred = futureConflictStore.settleRun(run1Summary, {
+      enableFirstDefeatSupply: true,
+    });
+    expect(futureDeferred.totalAshEarned).toBe(8);
+    expect(futureDeferred.firstDefeatSupplyAsh).toBeUndefined();
+    expect(futureConflictStore.hasExternalFutureVersionConflict()).toBe(true);
+    expect(futureConflictStore.syncFromStorage()).toBe(false);
+    expect(futureConflictStore.getState().ash).toBe(8);
+
+    futureConflictBacking.removeItem(META_SAVE_KEY);
+    futureConflictBacking.removeItem(META_SAVE_BACKUP_KEY);
+    futureConflictStore.syncFromStorage();
+    expect(futureConflictStore.getState().ash).toBe(8);
+    expect(futureConflictStore.getLastRunSettlement()?.firstDefeatSupplyAsh).toBeUndefined();
+
+    // (e2) Negative 4b (Wave-31X R2 P1 Path A): boot readError -> deferred settleRun(enableFirstDefeatSupply: true) ->
+    //      recoverFromReadError hits external v3 future_version_conflict -> v3 later cleared to empty ->
+    //      MUST NOT retroactively grant +12 supply (stays 8 Ash).
+    const bootFutureBacking = createMemoryStorage({
+      [META_SAVE_KEY]: v3Raw,
+      [META_SAVE_BACKUP_KEY]: v3Raw,
+    });
+    let failBootFutureRead = true;
+    const bootFutureStorage: StorageLike = {
+      getItem: (k) => {
+        if (failBootFutureRead) {
+          throw new DOMException('Transient boot future SecurityError', 'SecurityError');
+        }
+        return bootFutureBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (failBootFutureRead) {
+          throw new DOMException('Transient boot future SecurityError', 'SecurityError');
+        }
+        bootFutureBacking.setItem(k, v);
+      },
+      removeItem: (k) => bootFutureBacking.removeItem(k),
+    };
+    const bootFutureStore = new MetaProgressionStore(bootFutureStorage);
+    const bootFutureDeferred = bootFutureStore.settleRun(run1Summary, {
+      enableFirstDefeatSupply: true,
+    });
+    expect(bootFutureDeferred.totalAshEarned).toBe(8);
+    expect(bootFutureDeferred.firstDefeatSupplyAsh).toBeUndefined();
+    expect(bootFutureStore.hasPendingRunSettlementReconciliation()).toBe(true);
+
+    failBootFutureRead = false;
+    bootFutureStore.syncFromStorage();
+    expect(bootFutureStore.hasExternalFutureVersionConflict()).toBe(true);
+    expect(bootFutureStore.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(bootFutureStore.getState().ash).toBe(8);
+
+    bootFutureBacking.removeItem(META_SAVE_KEY);
+    bootFutureBacking.removeItem(META_SAVE_BACKUP_KEY);
+    bootFutureStore.syncFromStorage();
+    expect(bootFutureStore.hasExternalFutureVersionConflict()).toBe(false);
+    expect(bootFutureStore.hasPendingRunSettlementReconciliation()).toBe(false);
+    expect(bootFutureStore.getState().ash).toBe(8);
+    expect(bootFutureStore.getState().stats.runsCompleted).toBe(1);
+    expect(bootFutureStore.getLastRunSettlement()?.firstDefeatSupplyAsh).toBeUndefined();
+    expect(bootFutureStore.getLastRunSettlement()?.totalAshEarned).toBe(8);
+    expect(bootFutureStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(loadMetaSave(bootFutureBacking, { readOnly: true }).data.ash).toBe(8);
+
+    // (e3) Negative 4c (Wave-31X R2 P1 Path B): clean empty boot -> transient readError during settleRun ->
+    //      syncExternalStorage hits external v3 future_version_conflict -> v3 later cleared to empty ->
+    //      MUST NOT retroactively grant +12 supply (stays 8 Ash).
+    const midFutureBacking = createMemoryStorage();
+    let failMidFutureRead = false;
+    const midFutureStorage: StorageLike = {
+      getItem: (k) => {
+        if (failMidFutureRead) {
+          throw new DOMException('Transient settleRun future SecurityError', 'SecurityError');
+        }
+        return midFutureBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (failMidFutureRead) {
+          throw new DOMException('Transient settleRun future SecurityError', 'SecurityError');
+        }
+        midFutureBacking.setItem(k, v);
+      },
+      removeItem: (k) => midFutureBacking.removeItem(k),
+    };
+    const midFutureStore = new MetaProgressionStore(midFutureStorage);
+    expect(midFutureStore.getLoadStatus()).toBe('fresh');
+    failMidFutureRead = true;
+    const midFutureDeferred = midFutureStore.settleRun(run1Summary, {
+      enableFirstDefeatSupply: true,
+    });
+    expect(midFutureDeferred.totalAshEarned).toBe(8);
+    expect(midFutureDeferred.firstDefeatSupplyAsh).toBeUndefined();
+    expect(midFutureStore.hasPendingRunSettlementReconciliation()).toBe(true);
+
+    midFutureBacking.setItem(META_SAVE_KEY, v3Raw);
+    midFutureBacking.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    failMidFutureRead = false;
+    midFutureStore.syncFromStorage();
+    expect(midFutureStore.hasExternalFutureVersionConflict()).toBe(true);
+    expect(midFutureStore.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(midFutureStore.getState().ash).toBe(8);
+
+    midFutureBacking.removeItem(META_SAVE_KEY);
+    midFutureBacking.removeItem(META_SAVE_BACKUP_KEY);
+    midFutureStore.syncFromStorage();
+    expect(midFutureStore.hasExternalFutureVersionConflict()).toBe(false);
+    expect(midFutureStore.hasPendingRunSettlementReconciliation()).toBe(false);
+    expect(midFutureStore.getState().ash).toBe(8);
+    expect(midFutureStore.getState().stats.runsCompleted).toBe(1);
+    expect(midFutureStore.getLastRunSettlement()?.firstDefeatSupplyAsh).toBeUndefined();
+    expect(midFutureStore.getLastRunSettlement()?.totalAshEarned).toBe(8);
+    expect(midFutureStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(loadMetaSave(midFutureBacking, { readOnly: true }).data.ash).toBe(8);
+
+    // (f) Wave-31X R2 P2 (Multi-run deferred replay under persistent readError):
+    //     Two consecutive early defeats queued with rawSummary + enableFirstDefeatSupply: true during readError;
+    //     after empty-disk recovery, ONLY the 1st run grants +12 supply (8+12=20), 2nd adds base 4 Ash -> total 24 Ash,
+    //     runsCompleted === 2, and lastRunSettlement.firstDefeatSupplyAsh === undefined.
+    const multiRunBacking = createMemoryStorage();
+    let failMultiRunRead = true;
+    const multiRunStorage: StorageLike = {
+      getItem: (k) => {
+        if (failMultiRunRead) {
+          throw new DOMException('Persistent multi-run SecurityError', 'SecurityError');
+        }
+        return multiRunBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (failMultiRunRead) {
+          throw new DOMException('Persistent multi-run SecurityError', 'SecurityError');
+        }
+        multiRunBacking.setItem(k, v);
+      },
+      removeItem: (k) => multiRunBacking.removeItem(k),
+    };
+    const multiRunStore = new MetaProgressionStore(multiRunStorage);
+    const multiDeferred1 = multiRunStore.settleRun(run1Summary, { enableFirstDefeatSupply: true });
+    expect(multiDeferred1.totalAshEarned).toBe(8);
+    expect(multiDeferred1.firstDefeatSupplyAsh).toBeUndefined();
+    const multiDeferred2 = multiRunStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(multiDeferred2.totalAshEarned).toBe(4);
+    expect(multiDeferred2.firstDefeatSupplyAsh).toBeUndefined();
+    expect(multiRunStore.getState().ash).toBe(12);
+    expect(multiRunStore.getState().stats.runsCompleted).toBe(2);
+    expect(multiRunStore.hasPendingRunSettlementReconciliation()).toBe(true);
+
+    failMultiRunRead = false;
+    expect(multiRunStore.syncFromStorage()).toBe(true);
+    expect(multiRunStore.hasPendingRunSettlementReconciliation()).toBe(false);
+    expect(multiRunStore.getState().ash).toBe(24);
+    expect(multiRunStore.getState().totalAshEarned).toBe(24);
+    expect(multiRunStore.getState().stats.runsCompleted).toBe(2);
+    expect(multiRunStore.getState().stats.bestTide).toBe(2);
+    expect(multiRunStore.getState().stats.totalKills).toBe(15);
+    expect(multiRunStore.getLastRunSettlement()?.firstDefeatSupplyAsh).toBeUndefined();
+    expect(multiRunStore.getLastRunSettlement()?.totalAshEarned).toBe(4);
+    expect(multiRunStore.getLastRunSettlement()?.newAshBalance).toBe(24);
+    expect(multiRunStore.getLastSaveResult()).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(loadMetaSave(multiRunBacking, { readOnly: true }).data.ash).toBe(24);
+    expect(loadMetaSave(multiRunBacking, { readOnly: true }).data.stats.runsCompleted).toBe(2);
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

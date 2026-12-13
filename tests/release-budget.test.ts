@@ -72,9 +72,9 @@ function makeHealthyInventory(): ArtifactEntry[] {
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-BSKByo2A.js',
-      bytes: 347_947,
-      gzipBytes: 92_001,
+      relativePath: 'assets/phaser-engine-DjNI8_Go.js',
+      bytes: 339_790,
+      gzipBytes: 89_992,
       sha256: '4'.repeat(64),
     },
     {
@@ -154,14 +154,14 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(8);
-      expect(report.totalRawBytes).toBe(2_520_353);
-      expect(report.totalGzipBytes).toBe(704_001);
+      expect(report.totalRawBytes).toBe(2_512_196);
+      expect(report.totalGzipBytes).toBe(701_992);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-BSKByo2A.js',
-        bytes: 347_947,
-        gzipBytes: 92_001,
+        path: 'assets/phaser-engine-DjNI8_Go.js',
+        bytes: 339_790,
+        gzipBytes: 89_992,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -231,8 +231,9 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 346 KiB guardrail
+      // 1b. Regressing to Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 338 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4B', 348_442, 92_119],
         ['Round-4A-Batch2', 355_219, 93_360],
         ['Round-4A-Batch1', 372_476, 98_400],
         ['Round-3', 394_093, 105_993],
@@ -484,8 +485,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-2.0, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-0.1, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-2.3, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-0.4, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>
