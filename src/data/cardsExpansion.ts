@@ -1597,17 +1597,17 @@ const FURNACE_OVERPRESSURE: ExpansionUpgradeCardDef = {
 
 const VACUUM_SLIPSTREAM: ExpansionUpgradeCardDef = {
   id: 'ballistics-vacuum-slipstream', name: '穿幕真空槽', category: 'ballistics', archetype: 'pierce', rarity: 'rare',
-  oneLiner: '2穿开槽聚怪，槽内贯穿与执潮+24%伤；零击退增热',
+  oneLiner: '2穿开槽聚怪，槽内贯穿与执潮+35%伤；零击退增热',
   tags: ['pierce_pull', 'vacuum_lane', 'funnel'],
   ruleHook: {
     targetRule: 'impact_trigger', trigger: 'on_hit',
-    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 2.60 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +24%；但全局正向击退归零且单发产热 +12%（排除余烬/骤雨/裂口/断脊）。',
-    playstyleShift: '打造自循环纵列串烧阵——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿享 +24% 增伤并重创槽内执潮者。',
-    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +12%，且不会牵引已停驻的远吐灰者。',
+    ruleChangeSummary: '单发弹体命中 ≥ 2 名不同灰者或命中执潮者时，沿弹道撕开持续 2.60 秒的宽幅真空槽（上限 3 条，超出覆盖最旧）：每帧将槽内推进中非执潮者横向吸拢向中轴（跳过停驻与麻痹，重甲抗性减半抵消）；槽内贯穿命中与执潮者所受直伤 +35%；但全局正向击退归零且单发产热 +8%（排除余烬/骤雨/裂口/断脊）。',
+    playstyleShift: '打造自循环纵列串烧阵——先用 2 穿或直击执潮者撕开宽幅真空槽把两侧散怪吸成一线，下一发顺中轴贯穿享 +35% 增伤并重创槽内执潮者。',
+    tradeoffSummary: '彻底丧失正向击退救场能力且单发产热永久 +8%，且不会牵引已停驻的远吐灰者。',
     effects: [{
       kind: 'vacuum_slipstream_lane', minDistinctHits: 2, laneDurationSec: 2.6, laneWidthRoadUnits: 96,
-      maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 124, bossInLaneDamageBonus: 0.24,
-      knockbackMultiplier: 0, heatPerShotMultiplier: 1.12,
+      maxActiveLanes: 3, pullSpeedRoadUnitsPerSec: 124, bossInLaneDamageBonus: 0.35,
+      knockbackMultiplier: 0, heatPerShotMultiplier: 1.08,
     }],
   },
   draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['cinderlob', 'ashrain', 'mawbore', 'ridgebreaker'] },

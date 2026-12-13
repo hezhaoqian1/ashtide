@@ -43,8 +43,20 @@ export const DEFAULT_NORMAL_MAX_FRAMES = 60_000;
 export const DEFAULT_STRESS_MAX_FRAMES = 1_000;
 export const DEFAULT_NORMAL_WARMUP_FRAMES = 0;
 export const DEFAULT_STRESS_WARMUP_FRAMES = 120;
-const DEFAULT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
+const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
+
+function sanitizeRunTimeoutMs(ms: unknown, fallbackMs: number): number {
+  const safeFallback =
+    typeof fallbackMs === 'number' && Number.isFinite(fallbackMs) && fallbackMs > 0
+      ? Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(1, Math.trunc(fallbackMs)))
+      : 1;
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
+    return safeFallback;
+  }
+  return Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(1, Math.trunc(ms)));
+}
 
 interface BridgeBootedMessage {
   readonly type: 'booted';
@@ -223,17 +235,23 @@ export interface GitProvenanceMetadata {
   readonly qaHarnessDirty: boolean | null;
 }
 
-const STRIPPED_GIT_ENV_KEYS = new Set<string>([
-  'GIT_DIR',
-  'GIT_WORK_TREE',
-  'GIT_INDEX_FILE',
-  'GIT_COMMON_DIR',
-  'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_QUARANTINE_PATH',
-  'GIT_CONFIG_PARAMETERS',
-  'GIT_CONFIG_COUNT',
-]);
+export function buildSanitizedGitEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+): NodeJS.ProcessEnv {
+  // [R26-2.1][R74-3][R75-3] Strip all ambient GIT_* env vars case-insensitively so running inside
+  // git hooks, custom git configs, or Windows mixed-case environments never redirects or spoofs
+  // provenance probes, and pin GIT_OPTIONAL_LOCKS=0 / GIT_TERMINAL_PROMPT=0 to stay non-blocking.
+  const cleanEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined || key.toUpperCase().startsWith('GIT_')) {
+      continue;
+    }
+    cleanEnv[key] = value;
+  }
+  cleanEnv['GIT_OPTIONAL_LOCKS'] = '0';
+  cleanEnv['GIT_TERMINAL_PROMPT'] = '0';
+  return cleanEnv;
+}
 
 function runGitCapture(
   projectRoot: string,
@@ -241,15 +259,7 @@ function runGitCapture(
   preserveLeadingWhitespace = false,
 ): string | null {
   try {
-    // [R26-2.1][R74-3] Strip ambient git-hook/repo env vars case-insensitively so running inside
-    // pre-commit/pre-push hooks or Windows mixed-case environments never redirects provenance probes.
-    const cleanEnv: NodeJS.ProcessEnv = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value === undefined || STRIPPED_GIT_ENV_KEYS.has(key.toUpperCase())) {
-        continue;
-      }
-      cleanEnv[key] = value;
-    }
+    const cleanEnv = buildSanitizedGitEnv(process.env);
     const res = spawnSync('git', args, {
       cwd: projectRoot,
       env: cleanEnv,
@@ -1260,7 +1270,7 @@ async function executeIsolatedChromeRun(
     const endPhaseHeap = createEndPhaseHeapTracker();
     let doneFrame: number | null = null;
     let doneTide: number | null = null;
-    const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+    const runTimeoutMs = sanitizeRunTimeoutMs(options.timeoutMs, DEFAULT_RUN_TIMEOUT_MS);
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
       let settled = false;
@@ -1974,7 +1984,7 @@ export function normalizeRunOptions(
     ...(partial.chromePath !== undefined ? { chromePath: partial.chromePath } : {}),
     tmpRoot: partial.tmpRoot ?? DEFAULT_TMP_ROOT,
     ...(partial.runLabel !== undefined ? { runLabel: partial.runLabel } : {}),
-    ...(partial.timeoutMs !== undefined ? { timeoutMs: partial.timeoutMs } : {}),
+    timeoutMs: sanitizeRunTimeoutMs(partial.timeoutMs, DEFAULT_RUN_TIMEOUT_MS),
   };
 }
 
