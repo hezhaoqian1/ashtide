@@ -105,6 +105,8 @@ const MAX_SAFE_TICKS = 1e6;
 const MAX_SAFE_HP = 1e12;
 const MAX_SAFE_TIME_MS = 1e12;
 const MAX_LAW_SPEED_MULT = 2.5;
+/** 24-step flash macro-quantization guaranteeing 0 float & 0 8-bit luminance inversions across 0..100% while preserving 6/8-tier strict monotonicity. */
+const VOLATILE_FLASH_MACRO_STEPS = 24;
 
 /** Reusable 8-vertex scratch buffers for exact Sutherland-Hodgman quad/tri clipping (Zero-GC). */
 const CLIP_BUF_A = new Float64Array(16);
@@ -212,6 +214,7 @@ export function computeVolatileBreachTelegraph(
   if (
     asher === null ||
     asher === undefined ||
+    typeof asher !== 'object' ||
     asher.isBoss === true ||
     !(asher.selfDestructOnAttack === true || asher.kind === 'flare-skitter') ||
     !Number.isFinite(asher.hp) ||
@@ -350,17 +353,85 @@ export function computeVolatileBreachTelegraph(
   return out;
 }
 
-function lerpColorHex(a: number, b: number, t: number): number {
+function quantizeFlashStep(t: number, steps: number): number {
+  if (!Number.isFinite(t) || t <= 0) {
+    return 0;
+  }
+  if (t >= 1) {
+    return 1;
+  }
+  return steps > 0 ? Math.round(t * steps) / steps : t;
+}
+
+function srgbByteToLinear(c8: number): number {
+  const s = c8 / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) {
+    return 0;
+  }
+  const c = v >= 1 ? 1 : v;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(s * 255);
+}
+
+function lerpHexRgbMonotonic(a: number, b: number, t: number): number {
   const k = clamp01(t);
+  if (k <= 0) {
+    return a >>> 0;
+  }
+  if (k >= 1) {
+    return b >>> 0;
+  }
   const r1 = (a >>> 16) & 0xff;
   const g1 = (a >>> 8) & 0xff;
   const b1 = a & 0xff;
   const r2 = (b >>> 16) & 0xff;
   const g2 = (b >>> 8) & 0xff;
   const b2 = b & 0xff;
+  if (r2 >= r1 && g2 >= g1 && b2 >= b1) {
+    const r = Math.round(lerp(r1, r2, k));
+    const g = Math.round(lerp(g1, g2, k));
+    const bl = Math.round(lerp(b1, b2, k));
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
+  const lr1 = srgbByteToLinear(r1);
+  const lg1 = srgbByteToLinear(g1);
+  const lb1 = srgbByteToLinear(b1);
+  const lr2 = srgbByteToLinear(r2);
+  const lg2 = srgbByteToLinear(g2);
+  const lb2 = srgbByteToLinear(b2);
+  const l1 = 0.2126 * lr1 + 0.7152 * lg1 + 0.0722 * lb1;
+  const l2 = 0.2126 * lr2 + 0.7152 * lg2 + 0.0722 * lb2;
+  if (l2 <= l1) {
+    const r = Math.round(lerp(r1, r2, k));
+    const g = Math.round(lerp(g1, g2, k));
+    const bl = Math.round(lerp(b1, b2, k));
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
+  const lTarget = l1 + (l2 - l1) * k;
+  const rCap = r2 > r1 ? 0.2126 * (lr2 - lr1) : 0;
+  const gCap = g2 > g1 ? 0.7152 * (lg2 - lg1) : 0;
+  if (rCap >= gCap && r2 > r1) {
+    const g = Math.round(lerp(g1, g2, k));
+    const bl = Math.round(lerp(b1, b2, k));
+    const needR = (lTarget - 0.7152 * srgbByteToLinear(g) - 0.0722 * srgbByteToLinear(bl)) / 0.2126;
+    const r = clamp(linearToSrgbByte(needR), r1, r2);
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
+  if (g2 > g1) {
+    const r = Math.round(lerp(r1, r2, k));
+    const bl = Math.round(lerp(b1, b2, k));
+    const needG = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.0722 * srgbByteToLinear(bl)) / 0.7152;
+    const g = clamp(linearToSrgbByte(needG), g1, g2);
+    return ((r << 16) | (g << 8) | bl) >>> 0;
+  }
   const r = Math.round(lerp(r1, r2, k));
   const g = Math.round(lerp(g1, g2, k));
-  const bl = Math.round(lerp(b1, b2, k));
+  const needB = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.7152 * srgbByteToLinear(g)) / 0.0722;
+  const bl = clamp(linearToSrgbByte(needB), b1, b2);
   return ((r << 16) | (g << 8) | bl) >>> 0;
 }
 
@@ -368,6 +439,7 @@ function isValidClipBounds(bounds: TurretClipBounds | null | undefined): bounds 
   return (
     bounds !== null &&
     bounds !== undefined &&
+    typeof bounds === 'object' &&
     Number.isFinite(bounds.minX) &&
     Number.isFinite(bounds.maxX) &&
     Number.isFinite(bounds.minY) &&
@@ -606,6 +678,319 @@ function fillClippedQuad(
   fillClippedScratchPoly(g, fastWebGL, 4, minX, maxX, minY, maxY);
 }
 
+function isScratchPolyVisibleInClip(
+  inCount: 3 | 4,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  let pMinX = CLIP_BUF_A[0]!;
+  let pMaxX = pMinX;
+  let pMinY = CLIP_BUF_A[1]!;
+  let pMaxY = pMinY;
+  if (!isSafeClipVertexCoord(pMinX) || !isSafeClipVertexCoord(pMinY)) {
+    return false;
+  }
+  for (let i = 1; i < inCount; i += 1) {
+    const vx = CLIP_BUF_A[i * 2]!;
+    const vy = CLIP_BUF_A[i * 2 + 1]!;
+    if (!isSafeClipVertexCoord(vx) || !isSafeClipVertexCoord(vy)) {
+      return false;
+    }
+    if (vx < pMinX) pMinX = vx;
+    else if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    else if (vy > pMaxY) pMaxY = vy;
+  }
+
+  if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+    return false;
+  }
+
+  let count: number = inCount;
+  if (pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY) {
+    count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 0, minX);
+    if (count < 3) {
+      return false;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+    if (count < 3) {
+      return false;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+    if (count < 3) {
+      return false;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+    if (count < 3) {
+      return false;
+    }
+    for (let i = 0; i < count; i += 1) {
+      const ix = i * 2;
+      CLIP_BUF_A[ix] = clamp(CLIP_BUF_A[ix]!, minX, maxX);
+      CLIP_BUF_A[ix + 1] = clamp(CLIP_BUF_A[ix + 1]!, minY, maxY);
+    }
+  }
+
+  const p0x = CLIP_BUF_A[0]!;
+  const p0y = CLIP_BUF_A[1]!;
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = CLIP_BUF_A[i * 2]! - p0x;
+    const ay = CLIP_BUF_A[i * 2 + 1]! - p0y;
+    const bx = CLIP_BUF_A[(i + 1) * 2]! - p0x;
+    const by = CLIP_BUF_A[(i + 1) * 2 + 1]! - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  return Math.abs(area2) > 1e-6;
+}
+
+function isTriVisibleInClip(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  return isScratchPolyVisibleInClip(3, minX, maxX, minY, maxY);
+}
+
+function isQuadVisibleInClip(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+  return isScratchPolyVisibleInClip(4, minX, maxX, minY, maxY);
+}
+
+function isAxisAlignedRectVisibleInClip(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  if (
+    !isSafeClipVertexCoord(x0) ||
+    !isSafeClipVertexCoord(y0) ||
+    !isSafeClipVertexCoord(x1) ||
+    !isSafeClipVertexCoord(y1)
+  ) {
+    return false;
+  }
+  const ix0 = x0 > minX ? x0 : minX;
+  const ix1 = x1 < maxX ? x1 : maxX;
+  const iy0 = y0 > minY ? y0 : minY;
+  const iy1 = y1 < maxY ? y1 : maxY;
+  return ix1 > ix0 && iy1 > iy0 && (ix1 - ix0) * (iy1 - iy0) * 2 > 1e-6;
+}
+
+function drawFourCornerBracketsBacking(
+  g: AshlingVisualGraphicsLike,
+  fastWebGL: boolean,
+  cx: number,
+  cy: number,
+  bracketR: number,
+  fgArmLen: number,
+  fgHalfW: number,
+  bkArmLen: number,
+  bkHalfW: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  const fgInwardBend = fgArmLen * 0.28;
+  const bkInwardBend = bkArmLen * 0.28;
+  for (let i = 0; i < 4; i += 1) {
+    const dirX = BRACKET_DIR_COS[i]!;
+    const dirY = BRACKET_DIR_SIN[i]!;
+    const tx = -dirY;
+    const ty = dirX;
+    const midX = cx + dirX * bracketR;
+    const midY = cy + dirY * bracketR;
+
+    const fgO0x = midX + dirX * fgHalfW;
+    const fgO0y = midY + dirY * fgHalfW;
+    const fgI0x = midX - dirX * fgHalfW;
+    const fgI0y = midY - dirY * fgHalfW;
+    const fgBendX = dirX * fgInwardBend;
+    const fgBendY = dirY * fgInwardBend;
+    const fgArmX = tx * fgArmLen;
+    const fgArmY = ty * fgArmLen;
+
+    const bkO0x = midX + dirX * bkHalfW;
+    const bkO0y = midY + dirY * bkHalfW;
+    const bkI0x = midX - dirX * bkHalfW;
+    const bkI0y = midY - dirY * bkHalfW;
+    const bkBendX = dirX * bkInwardBend;
+    const bkBendY = dirY * bkInwardBend;
+    const bkArmX = tx * bkArmLen;
+    const bkArmY = ty * bkArmLen;
+
+    if (
+      isQuadVisibleInClip(
+        fgO0x,
+        fgO0y,
+        fgO0x - fgArmX - fgBendX,
+        fgO0y - fgArmY - fgBendY,
+        fgI0x - fgArmX - fgBendX,
+        fgI0y - fgArmY - fgBendY,
+        fgI0x,
+        fgI0y,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      )
+    ) {
+      fillClippedQuad(
+        g,
+        fastWebGL,
+        bkO0x,
+        bkO0y,
+        bkO0x - bkArmX - bkBendX,
+        bkO0y - bkArmY - bkBendY,
+        bkI0x - bkArmX - bkBendX,
+        bkI0y - bkArmY - bkBendY,
+        bkI0x,
+        bkI0y,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      );
+    }
+
+    if (
+      isQuadVisibleInClip(
+        fgO0x,
+        fgO0y,
+        fgI0x,
+        fgI0y,
+        fgI0x + fgArmX - fgBendX,
+        fgI0y + fgArmY - fgBendY,
+        fgO0x + fgArmX - fgBendX,
+        fgO0y + fgArmY - fgBendY,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      )
+    ) {
+      fillClippedQuad(
+        g,
+        fastWebGL,
+        bkO0x,
+        bkO0y,
+        bkI0x,
+        bkI0y,
+        bkI0x + bkArmX - bkBendX,
+        bkI0y + bkArmY - bkBendY,
+        bkO0x + bkArmX - bkBendX,
+        bkO0y + bkArmY - bkBendY,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      );
+    }
+  }
+}
+
+function drawInnerHexRingBacking(
+  g: AshlingVisualGraphicsLike,
+  fastWebGL: boolean,
+  cx: number,
+  cy: number,
+  fgIn: number,
+  fgOut: number,
+  bkIn: number,
+  bkOut: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  const safeFgIn = Math.max(0.5, fgIn);
+  const safeBkIn = Math.max(0.5, bkIn);
+  if (!(fgOut > safeFgIn) || !(bkOut > safeBkIn)) {
+    return;
+  }
+  for (let i = 0; i < 6; i += 1) {
+    const j = i === 5 ? 0 : i + 1;
+    const c0 = INNER_RING_COS[i]!;
+    const s0 = INNER_RING_SIN[i]!;
+    const c1 = INNER_RING_COS[j]!;
+    const s1 = INNER_RING_SIN[j]!;
+    if (
+      isQuadVisibleInClip(
+        cx + c0 * safeFgIn,
+        cy + s0 * safeFgIn,
+        cx + c0 * fgOut,
+        cy + s0 * fgOut,
+        cx + c1 * fgOut,
+        cy + s1 * fgOut,
+        cx + c1 * safeFgIn,
+        cy + s1 * safeFgIn,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      )
+    ) {
+      fillClippedQuad(
+        g,
+        fastWebGL,
+        cx + c0 * safeBkIn,
+        cy + s0 * safeBkIn,
+        cx + c0 * bkOut,
+        cy + s0 * bkOut,
+        cx + c1 * bkOut,
+        cy + s1 * bkOut,
+        cx + c1 * safeBkIn,
+        cy + s1 * safeBkIn,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      );
+    }
+  }
+}
+
 function drawFourCornerBrackets(
   g: AshlingVisualGraphicsLike,
   fastWebGL: boolean,
@@ -742,7 +1127,8 @@ export function drawVolatileBreachTelegraph(
     typeof g.fillStyle !== 'function' ||
     state === null ||
     state === undefined ||
-    !state.active ||
+    typeof state !== 'object' ||
+    state.active !== true ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(defenseLineY) ||
@@ -799,18 +1185,22 @@ export function drawVolatileBreachTelegraph(
       ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * VOLATILE_TELEGRAPH_PULSE_HZ)
       : 0;
 
+  const qFlashT = quantizeFlashStep(flashT, VOLATILE_FLASH_MACRO_STEPS);
   const amberColor =
-    flashT > 0
-      ? lerpColorHex(VOLATILE_AMBER_STEADY_HEX, VOLATILE_AMBER_FLASH_HEX, flashT)
+    qFlashT > 0
+      ? lerpHexRgbMonotonic(VOLATILE_AMBER_STEADY_HEX, VOLATILE_AMBER_FLASH_HEX, qFlashT)
       : VOLATILE_AMBER_STEADY_HEX;
   const imminentColor =
-    flashT > 0
-      ? lerpColorHex(VOLATILE_IMMINENT_STEADY_HEX, VOLATILE_IMMINENT_FLASH_HEX, flashT)
+    qFlashT > 0
+      ? lerpHexRgbMonotonic(VOLATILE_IMMINENT_STEADY_HEX, VOLATILE_IMMINENT_FLASH_HEX, qFlashT)
       : VOLATILE_IMMINENT_STEADY_HEX;
 
   const backingAlpha = clamp(0.88 + 0.06 * urgency, 0.88, 0.94);
-  const amberAlpha = clamp(0.88 + 0.04 * urgency + 0.08 * flashT, 0.88, 1);
+  const amberAlpha = clamp(0.88 + 0.04 * urgency + 0.08 * qFlashT, 0.88, 1);
 
+  // Precompute all 3 layer geometries on stack (Zero-GC) for Plan-A 2-Pass rendering:
+  // ALL Pass-0 0x0d1015 dark backings strictly BEFORE ALL Pass-1 bright foregrounds,
+  // preserving 3 lazy beginLazyPassStyle groups per pass (6 full / 2 partial).
   // 1. Contracting 4-corner countdown brackets (1.56r -> 1.04r)
   const bracketR = r * lerp(VOLATILE_BRACKET_START_SCALE, VOLATILE_BRACKET_END_SCALE, urgency);
   const armPulse = 1 + 0.08 * flashT * pulse01;
@@ -818,13 +1208,61 @@ export function drawVolatileBreachTelegraph(
   const strokeHalfW = clamp(r * 0.08, 1.05, 2.0);
   const backHalfW = strokeHalfW + 1.15;
 
+  // 2. Forward breach dashes (2~3 short segments) + defense-line landing warning diamond (urgency >= 0.30)
+  const diamondPulse = 1 + 0.12 * flashT * pulse01;
+  const diamondHalfW = showLaneCue
+    ? clamp(r * (0.44 + 0.16 * urgency), 5.0, 13.5) * diamondPulse
+    : 0;
+  const diamondHalfH = showLaneCue
+    ? clamp(r * (0.36 + 0.12 * urgency), 4.2, 11.0) * diamondPulse
+    : 0;
+  const backPadY = 1.5;
+  const backPadX = 1.8;
+  // Keep the entire landing diamond (including dark backing apex) strictly inside y <= defenseLineY
+  const diamondCy = showLaneCue ? defenseLineY - diamondHalfH - backPadY : 0;
+  const dashStartY = cy + r * 0.95;
+  const dashEndY = diamondCy - diamondHalfH - 3.5;
+  const dashSpanY = showLaneCue ? dashEndY - dashStartY : 0;
+  const dashHalfW = clamp(r * 0.11, 1.3, 2.4);
+  const dashBackHalfW = dashHalfW + 1.15;
+  const dashCount =
+    !showLaneCue ? 0 : dashSpanY >= 78 ? 3 : dashSpanY >= 24 ? 2 : dashSpanY >= 8 ? 1 : 0;
+  const slotH = dashCount > 0 ? dashSpanY / dashCount : 0;
+  const halfDashLen = dashCount > 0 ? clamp(slotH * 0.54, 4.5, 16.0) * 0.5 : 0;
+
+  // 3. Imminent lock-on layer (state.imminent === true, urgency >= 0.72):
+  //    compact inner hex ring + twin forward sprint arrows
+  const isImminent = state.imminent === true;
+  const immT = isImminent
+    ? clamp01((urgency - VOLATILE_IMMINENT_URGENCY) / (1 - VOLATILE_IMMINENT_URGENCY))
+    : 0;
+  const immAlpha = isImminent ? clamp(0.9 + 0.02 * immT + 0.08 * qFlashT, 0.9, 1) : 0;
+  const ringPulse = 1 + 0.06 * flashT * pulse01;
+  const ringR = isImminent ? r * lerp(0.86, 0.76, immT) * ringPulse : 0;
+  const ringHalfW = clamp(r * 0.075, 0.95, 1.8);
+  const ringBackHalfW = ringHalfW + 1.05;
+  const arrowPulse = 1 + 0.08 * flashT * pulse01;
+  const pulseSlideY = flashT > 0 && !reducedMotion ? pulse01 * r * 0.14 * flashT : 0;
+  const baseY1 = cy + r * 0.88 + pulseSlideY;
+  const len1 = clamp(r * 0.34, 4.0, 8.5);
+  const halfW1 = isImminent ? clamp(r * lerp(0.3, 0.38, immT), 3.6, 10.0) * arrowPulse : 0;
+  const tipY1 = baseY1 + len1;
+  const baseY2 = tipY1 + clamp(r * 0.12, 1.6, 3.5);
+  const len2 = len1 * 0.88;
+  const halfW2 = halfW1 * 0.78;
+  const tipY2 = baseY2 + len2;
+
+  // --- Pass 0: ALL 0x0d1015 dark backings (3 lazy style groups, foreground-visibility gated) ---
+  // 0a. Brackets dark backing
   beginLazyPassStyle(VOLATILE_BACKING_HEX, backingAlpha);
-  drawFourCornerBrackets(
+  drawFourCornerBracketsBacking(
     g,
     fastWebGL,
     cx,
     cy,
     bracketR,
+    armLen,
+    strokeHalfW,
     armLen + 1.4,
     backHalfW,
     minX,
@@ -833,6 +1271,162 @@ export function drawVolatileBreachTelegraph(
     maxY,
   );
 
+  // 0b. Lane dashes + landing diamond dark backing
+  if (showLaneCue) {
+    beginLazyPassStyle(VOLATILE_BACKING_HEX, backingAlpha);
+    if (dashCount > 0) {
+      for (let k = 0; k < dashCount; k += 1) {
+        const segMidY = dashStartY + slotH * (k + 0.5);
+        const fgY0 = segMidY - halfDashLen;
+        const fgY1 = segMidY + halfDashLen;
+        if (
+          isAxisAlignedRectVisibleInClip(
+            cx - dashHalfW,
+            fgY0,
+            cx + dashHalfW,
+            fgY1,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          )
+        ) {
+          const y0 = fgY0 - 1.15;
+          const y1 = fgY1 + 1.15;
+          fillClippedQuad(
+            g,
+            fastWebGL,
+            cx - dashBackHalfW,
+            y0,
+            cx + dashBackHalfW,
+            y0,
+            cx + dashBackHalfW,
+            y1,
+            cx - dashBackHalfW,
+            y1,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          );
+        }
+      }
+    }
+
+    if (
+      isQuadVisibleInClip(
+        cx,
+        diamondCy - diamondHalfH,
+        cx + diamondHalfW,
+        diamondCy,
+        cx,
+        diamondCy + diamondHalfH,
+        cx - diamondHalfW,
+        diamondCy,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      )
+    ) {
+      fillClippedQuad(
+        g,
+        fastWebGL,
+        cx,
+        diamondCy - diamondHalfH - backPadY,
+        cx + diamondHalfW + backPadX,
+        diamondCy,
+        cx,
+        diamondCy + diamondHalfH + backPadY,
+        cx - diamondHalfW - backPadX,
+        diamondCy,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      );
+    }
+  }
+
+  // 0c. Imminent inner hex ring + twin sprint arrows dark backing
+  if (isImminent) {
+    beginLazyPassStyle(VOLATILE_BACKING_HEX, 0.92);
+    drawInnerHexRingBacking(
+      g,
+      fastWebGL,
+      cx,
+      cy,
+      ringR - ringHalfW,
+      ringR + ringHalfW,
+      ringR - ringBackHalfW,
+      ringR + ringBackHalfW,
+      minX,
+      maxX,
+      minY,
+      maxY,
+    );
+    if (
+      isTriVisibleInClip(
+        cx - halfW1,
+        baseY1,
+        cx + halfW1,
+        baseY1,
+        cx,
+        tipY1,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      )
+    ) {
+      fillClippedTri(
+        g,
+        fastWebGL,
+        cx - halfW1 - 1.5,
+        baseY1 - 1.0,
+        cx + halfW1 + 1.5,
+        baseY1 - 1.0,
+        cx,
+        tipY1 + 1.8,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      );
+    }
+    if (
+      isTriVisibleInClip(
+        cx - halfW2,
+        baseY2,
+        cx + halfW2,
+        baseY2,
+        cx,
+        tipY2,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      )
+    ) {
+      fillClippedTri(
+        g,
+        fastWebGL,
+        cx - halfW2 - 1.5,
+        baseY2 - 1.0,
+        cx + halfW2 + 1.5,
+        baseY2 - 1.0,
+        cx,
+        tipY2 + 1.8,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      );
+    }
+  }
+
+  // --- Pass 1: ALL bright foregrounds (3 lazy style groups) ---
+  // 1a. Brackets foreground amber pass
   beginLazyPassStyle(amberColor, amberAlpha);
   drawFourCornerBrackets(
     g,
@@ -848,75 +1442,10 @@ export function drawVolatileBreachTelegraph(
     maxY,
   );
 
-  // 2. Forward breach dashes (2~3 short segments) + defense-line landing warning diamond (urgency >= 0.30)
+  // 1b. Lane dashes + landing diamond foreground amber pass
   if (showLaneCue) {
-    const diamondPulse = 1 + 0.12 * flashT * pulse01;
-    const diamondHalfW = clamp(r * (0.44 + 0.16 * urgency), 5.0, 13.5) * diamondPulse;
-    const diamondHalfH = clamp(r * (0.36 + 0.12 * urgency), 4.2, 11.0) * diamondPulse;
-    const backPadY = 1.5;
-    const backPadX = 1.8;
-    // Keep the entire landing diamond (including dark backing apex) strictly inside y <= defenseLineY
-    const diamondCy = defenseLineY - diamondHalfH - backPadY;
-
-    const dashStartY = cy + r * 0.95;
-    const dashEndY = diamondCy - diamondHalfH - 3.5;
-    const dashSpanY = dashEndY - dashStartY;
-    const dashHalfW = clamp(r * 0.11, 1.3, 2.4);
-    const dashBackHalfW = dashHalfW + 1.15;
-    const dashCount = dashSpanY >= 78 ? 3 : dashSpanY >= 24 ? 2 : dashSpanY >= 8 ? 1 : 0;
-
-    // Backing pass for dashes + landing diamond
-    beginLazyPassStyle(VOLATILE_BACKING_HEX, backingAlpha);
-    if (dashCount > 0) {
-      const slotH = dashSpanY / dashCount;
-      const dashLen = clamp(slotH * 0.54, 4.5, 16.0);
-      const halfDashLen = dashLen * 0.5;
-      for (let k = 0; k < dashCount; k += 1) {
-        const segMidY = dashStartY + slotH * (k + 0.5);
-        const y0 = segMidY - halfDashLen - 1.15;
-        const y1 = segMidY + halfDashLen + 1.15;
-        fillClippedQuad(
-          g,
-          fastWebGL,
-          cx - dashBackHalfW,
-          y0,
-          cx + dashBackHalfW,
-          y0,
-          cx + dashBackHalfW,
-          y1,
-          cx - dashBackHalfW,
-          y1,
-          minX,
-          maxX,
-          minY,
-          maxY,
-        );
-      }
-    }
-
-    fillClippedQuad(
-      g,
-      fastWebGL,
-      cx,
-      diamondCy - diamondHalfH - backPadY,
-      cx + diamondHalfW + backPadX,
-      diamondCy,
-      cx,
-      diamondCy + diamondHalfH + backPadY,
-      cx - diamondHalfW - backPadX,
-      diamondCy,
-      minX,
-      maxX,
-      minY,
-      maxY,
-    );
-
-    // Foreground amber pass for dashes + landing diamond
     beginLazyPassStyle(amberColor, amberAlpha);
     if (dashCount > 0) {
-      const slotH = dashSpanY / dashCount;
-      const dashLen = clamp(slotH * 0.54, 4.5, 16.0);
-      const halfDashLen = dashLen * 0.5;
       for (let k = 0; k < dashCount; k += 1) {
         const segMidY = dashStartY + slotH * (k + 0.5);
         const y0 = segMidY - halfDashLen;
@@ -958,75 +1487,8 @@ export function drawVolatileBreachTelegraph(
     );
   }
 
-  // 3. Imminent lock-on layer (state.imminent === true, urgency >= 0.72):
-  //    compact inner hex ring + twin forward sprint arrows
-  if (state.imminent) {
-    const immT = clamp01(
-      (urgency - VOLATILE_IMMINENT_URGENCY) / (1 - VOLATILE_IMMINENT_URGENCY),
-    );
-    const immAlpha = clamp(0.9 + 0.02 * immT + 0.08 * flashT, 0.9, 1);
-
-    const ringPulse = 1 + 0.06 * flashT * pulse01;
-    const ringR = r * lerp(0.86, 0.76, immT) * ringPulse;
-    const ringHalfW = clamp(r * 0.075, 0.95, 1.8);
-    const ringBackHalfW = ringHalfW + 1.05;
-
-    const arrowPulse = 1 + 0.08 * flashT * pulse01;
-    const pulseSlideY = flashT > 0 && !reducedMotion ? pulse01 * r * 0.14 * flashT : 0;
-    const baseY1 = cy + r * 0.88 + pulseSlideY;
-    const len1 = clamp(r * 0.34, 4.0, 8.5);
-    const halfW1 = clamp(r * lerp(0.3, 0.38, immT), 3.6, 10.0) * arrowPulse;
-    const tipY1 = baseY1 + len1;
-
-    const baseY2 = tipY1 + clamp(r * 0.12, 1.6, 3.5);
-    const len2 = len1 * 0.88;
-    const halfW2 = halfW1 * 0.78;
-    const tipY2 = baseY2 + len2;
-
-    // Dark backing pass for inner ring + twin sprint arrows
-    beginLazyPassStyle(VOLATILE_BACKING_HEX, 0.92);
-    drawInnerHexRing(
-      g,
-      fastWebGL,
-      cx,
-      cy,
-      ringR - ringBackHalfW,
-      ringR + ringBackHalfW,
-      minX,
-      maxX,
-      minY,
-      maxY,
-    );
-    fillClippedTri(
-      g,
-      fastWebGL,
-      cx - halfW1 - 1.5,
-      baseY1 - 1.0,
-      cx + halfW1 + 1.5,
-      baseY1 - 1.0,
-      cx,
-      tipY1 + 1.8,
-      minX,
-      maxX,
-      minY,
-      maxY,
-    );
-    fillClippedTri(
-      g,
-      fastWebGL,
-      cx - halfW2 - 1.5,
-      baseY2 - 1.0,
-      cx + halfW2 + 1.5,
-      baseY2 - 1.0,
-      cx,
-      tipY2 + 1.8,
-      minX,
-      maxX,
-      minY,
-      maxY,
-    );
-
-    // Foreground imminent gold pass for inner ring + twin sprint arrows
+  // 1c. Imminent inner hex ring + twin sprint arrows foreground gold pass
+  if (isImminent) {
     beginLazyPassStyle(imminentColor, immAlpha);
     drawInnerHexRing(
       g,
