@@ -690,44 +690,61 @@ const contagionTyScratch: readonly number[][] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]
 const SLAG_CONTAGION_COOLDOWN_TICKS = 15;
 let slagContagionChainDepth = 0;
 let slagContagionDepth2Count = 0;
-let slagContagionFiredState: SimState | null = null;
-let slagContagionFiredTick = -1;
-const slagContagionFiredIdsScratch: number[] = [];
+interface SlagContagionFiredTracker {
+  tick: number;
+  ids: number[];
+}
+const slagContagionFiredByState = new WeakMap<SimState, SlagContagionFiredTracker>();
 const slagMineBlastKilledScratch: Asher[] = [];
 
-function syncSlagContagionFiredTracker(state: SimState): void {
-  if (slagContagionFiredState !== state || slagContagionFiredTick !== state.tick) {
-    slagContagionFiredState = state;
-    slagContagionFiredTick = state.tick;
-    slagContagionFiredIdsScratch.length = 0;
+function getSlagContagionFiredTracker(
+  state: SimState,
+  create: boolean,
+): SlagContagionFiredTracker | undefined {
+  let tracker = slagContagionFiredByState.get(state);
+  if (tracker === undefined) {
+    if (!create) return undefined;
+    tracker = { tick: state.tick, ids: [] };
+    slagContagionFiredByState.set(state, tracker);
+    return tracker;
   }
+  if (tracker.tick !== state.tick) {
+    tracker.tick = state.tick;
+    tracker.ids.length = 0;
+  }
+  return tracker;
 }
 
 function clearSlagContagionFiredForAsher(state: SimState, asherId: number): void {
-  syncSlagContagionFiredTracker(state);
-  for (let i = slagContagionFiredIdsScratch.length - 1; i >= 0; i -= 1) {
-    if (slagContagionFiredIdsScratch[i] === asherId) {
-      const last = slagContagionFiredIdsScratch.length - 1;
-      slagContagionFiredIdsScratch[i] = slagContagionFiredIdsScratch[last]!;
-      slagContagionFiredIdsScratch.length = last;
+  const tracker = getSlagContagionFiredTracker(state, false);
+  if (tracker === undefined) return;
+  const ids = tracker.ids;
+  for (let i = ids.length - 1; i >= 0; i -= 1) {
+    if (ids[i] === asherId) {
+      const last = ids.length - 1;
+      ids[i] = ids[last]!;
+      ids.length = last;
     }
   }
 }
 
 function markSlagContagionFiredForAsher(state: SimState, asherId: number): void {
-  syncSlagContagionFiredTracker(state);
-  for (let i = 0; i < slagContagionFiredIdsScratch.length; i += 1) {
-    if (slagContagionFiredIdsScratch[i] === asherId) return;
+  const tracker = getSlagContagionFiredTracker(state, true)!;
+  const ids = tracker.ids;
+  for (let i = 0; i < ids.length; i += 1) {
+    if (ids[i] === asherId) return;
   }
-  slagContagionFiredIdsScratch.push(asherId);
+  ids.push(asherId);
 }
 
 export function hasSlagContagionFiredForAsherExpansion(state: SimState, asherId: number): boolean {
-  if (slagContagionFiredState !== state || slagContagionFiredTick !== state.tick) {
+  const tracker = getSlagContagionFiredTracker(state, false);
+  if (tracker === undefined) {
     return false;
   }
-  for (let i = 0; i < slagContagionFiredIdsScratch.length; i += 1) {
-    if (slagContagionFiredIdsScratch[i] === asherId) return true;
+  const ids = tracker.ids;
+  for (let i = 0; i < ids.length; i += 1) {
+    if (ids[i] === asherId) return true;
   }
   return false;
 }
@@ -2727,11 +2744,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
 }
 
 export function onLeaveCombatExpansion(state: SimState): void {
-  if (slagContagionFiredState === state) {
-    slagContagionFiredState = null;
-    slagContagionFiredTick = -1;
-    slagContagionFiredIdsScratch.length = 0;
-  }
+  slagContagionFiredByState.delete(state);
   const deployables = getOrInitDeployables(state);
   let write = 0;
   for (let i = 0; i < deployables.length; i += 1) {
@@ -6582,7 +6595,13 @@ export function onMainHitAsherExpansion(
     let pendingDeadEmberTicks = 0;
     let emberProjQuotaUsed = 0;
     let emberVolleyId = 0;
-    if (em.hasEmberDetonator === true && !isRicochetShot && emberChargesBeforeHit <= 0) {
+    let emberEvictTarget: Asher | null = null;
+    if (
+      em.hasEmberDetonator === true &&
+      !isRicochetShot &&
+      emberChargesBeforeHit <= 0 &&
+      appliedPositive
+    ) {
       emberProjQuotaUsed =
         sourceProjectile !== undefined
           ? Math.max(0, Math.trunc(sourceProjectile.emberPlantsCount ?? 0))
@@ -6601,9 +6620,46 @@ export function onMainHitAsherExpansion(
         const lastAttach =
           rawLastAttach !== undefined && Number.isFinite(rawLastAttach) ? rawLastAttach : -999;
         if (state.tick - lastAttach >= attachCd) {
-          pendingDeadEmberCount = 1;
-          pendingDeadEmberTicks = sanitizeInt(em.emberChargeDurationTicks, 360, 1, 36_000);
-          postKillStatusAdded = true;
+          const maxGlobal = sanitizeInt(em.emberMaxGlobalCharges, 40, 1, 10_000);
+          const globalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
+          let canAttachEmber = true;
+          if (globalCount >= maxGlobal) {
+            let oldest: Asher | null = null;
+            let oldestRemTicks = Number.POSITIVE_INFINITY;
+            let oldestAttachTick = Number.POSITIVE_INFINITY;
+            const ashers = state.ashers;
+            for (let i = 0; i < ashers.length; i += 1) {
+              const a = ashers[i]!;
+              const aCharges = sanitizeInt(a.emberChargeCount, 0, 0, 100);
+              if (a.id === asher.id || a.hp <= 0 || aCharges <= 0) {
+                continue;
+              }
+              const rawRem = a.emberChargeTicksLeft;
+              const rem =
+                rawRem !== undefined && Number.isFinite(rawRem) ? rawRem : Number.POSITIVE_INFINITY;
+              const rawAtt = a.emberLastAttachTick;
+              const att = rawAtt !== undefined && Number.isFinite(rawAtt) ? rawAtt : -999;
+              if (
+                rem < oldestRemTicks ||
+                (rem === oldestRemTicks &&
+                  (att < oldestAttachTick || (att === oldestAttachTick && oldest !== null && a.id < oldest.id)))
+              ) {
+                oldestRemTicks = rem;
+                oldestAttachTick = att;
+                oldest = a;
+              }
+            }
+            if (oldest === null) {
+              canAttachEmber = false;
+            } else {
+              emberEvictTarget = oldest;
+            }
+          }
+          if (canAttachEmber) {
+            pendingDeadEmberCount = 1;
+            pendingDeadEmberTicks = sanitizeInt(em.emberChargeDurationTicks, 360, 1, 36_000);
+            postKillStatusAdded = true;
+          }
         }
       }
     }
@@ -6612,12 +6668,27 @@ export function onMainHitAsherExpansion(
       em.hasArcConductor === true &&
       !isRicochetShot &&
       !wasAnchoredBeforeHit &&
-      em.lastArcDischargeTick !== state.tick
+      em.lastArcDischargeTick !== state.tick &&
+      appliedPositive
     ) {
       pendingDeadArcTicks = sanitizeInt(em.arcAnchorDurationTicks, 270, 1, 36_000);
       postKillStatusAdded = true;
     }
     if (postKillStatusAdded) {
+      let prevEvictCount = 0;
+      let prevEvictTicks: number | undefined;
+      let prevGlobalCount = 0;
+      if (emberEvictTarget !== null && pendingDeadEmberCount > 0) {
+        prevEvictCount = sanitizeInt(emberEvictTarget.emberChargeCount, 0, 0, 100);
+        prevEvictTicks = emberEvictTarget.emberChargeTicksLeft;
+        prevGlobalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
+        const nextOldestCount = Math.max(0, prevEvictCount - 1);
+        emberEvictTarget.emberChargeCount = nextOldestCount;
+        if (nextOldestCount <= 0) {
+          emberEvictTarget.emberChargeTicksLeft = 0;
+        }
+        em.globalEmberChargeCount = Math.max(0, prevGlobalCount - 1);
+      }
       const contagionFired = handleSlagContagionOnKill(
         state,
         asher,
@@ -6640,6 +6711,10 @@ export function onMainHitAsherExpansion(
         if (pendingDeadArcTicks > 0) {
           skipArcTransferForDeadContagion = true;
         }
+      } else if (emberEvictTarget !== null && pendingDeadEmberCount > 0) {
+        emberEvictTarget.emberChargeCount = prevEvictCount;
+        emberEvictTarget.emberChargeTicksLeft = prevEvictTicks;
+        em.globalEmberChargeCount = prevGlobalCount;
       }
     }
   }

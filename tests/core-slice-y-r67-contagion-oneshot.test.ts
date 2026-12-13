@@ -22,6 +22,11 @@ import {
   type SlagContagionEvent,
   type TideConfig,
 } from '../src/sim/index.ts';
+import {
+  hasSlagContagionFiredForAsherExpansion,
+  onAsherKilledExpansion,
+  onMainHitAsherExpansion,
+} from '../src/sim/cardsExpansion.ts';
 
 const FULL_POOL: readonly AnyUpgradeCardDef[] = [
   ...ALL_UPGRADE_CARDS,
@@ -655,5 +660,141 @@ describe('Core Slice Y — R67-1 #45 slag contagion one-shot kill ordering parit
     expect(arcGuardEvs.filter((e) => e.type === 'slag_contagion').length).toBe(0);
     expect(arcNb.arcAnchorTicksLeft ?? 0).toBe(0);
     expect(arcNb.hp).toBe(400);
+  });
+
+  it('10. [R1 Red-Team R2] #36 global-cap oldest===null / 40/40 eviction parity, WeakMap twin-SimState isolation & appliedPositive guard', () => {
+    // 10A: global cap full & oldest === null -> NO phantom #45 contagion, 0 blight damage, 0 cooldown burn
+    const sNoEvict = makeSim(670121, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
+    expect(draftCard(sNoEvict, 'ballistics-ember-detonator')).toBe(true);
+    expect(draftCard(sNoEvict, 'ballistics-slag-contagion')).toBe(true);
+    sNoEvict.expansionMods!.emberMaxGlobalCharges = 4;
+    sNoEvict.expansionMods!.globalEmberChargeCount = 4;
+    const cleanNoEvict = makeAsher({ id: 1001, x: TURRET_X, y: 720, hp: 20, maxHp: 100 });
+    const nbNoEvict = makeAsher({ id: 1002, x: TURRET_X + 45, y: 720, hp: 400, maxHp: 400 });
+    sNoEvict.ashers.push(cleanNoEvict, nbNoEvict);
+
+    const noEvictEvs = fireOnce(sNoEvict, cleanNoEvict.x, cleanNoEvict.y, 10);
+    expect(noEvictEvs.filter((e) => e.type === 'slag_contagion').length).toBe(0);
+    expect(nbNoEvict.hp).toBe(400);
+    expect(nbNoEvict.emberChargeCount ?? 0).toBe(0);
+    expect(sNoEvict.expansionMods!.slagContagionCooldownTicksLeft ?? 0).toBe(0);
+    expect(sNoEvict.expansionMods!.globalEmberChargeCount).toBe(4);
+
+    // 10B: Organic 40/40 global cap with live carriers -> 1-shot evicts 1 from oldest & spreads 1 ember to neighbor (exact 2-hit parity)
+    const sFullCap = makeSim(670122, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
+    expect(draftCard(sFullCap, 'ballistics-ember-detonator')).toBe(true);
+    expect(draftCard(sFullCap, 'ballistics-slag-contagion')).toBe(true);
+    const carriers: Asher[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const c = makeAsher({
+        id: 1100 + i,
+        x: TURRET_X - 180 + (i % 5) * 15,
+        y: 120 + Math.floor(i / 5) * 20,
+        hp: 400,
+        maxHp: 400,
+        emberChargeCount: 2,
+        emberChargeTicksLeft: 100 + i * 5,
+        emberLastAttachTick: -50 + i,
+      });
+      carriers.push(c);
+    }
+    sFullCap.expansionMods!.emberMaxGlobalCharges = 40;
+    sFullCap.expansionMods!.globalEmberChargeCount = 40;
+    const cleanCap = makeAsher({ id: 1201, x: TURRET_X, y: 720, hp: 20, maxHp: 100 });
+    const nbCap1 = makeAsher({ id: 1202, x: TURRET_X + 35, y: 720, hp: 400, maxHp: 400 });
+    const nbCap2 = makeAsher({ id: 1203, x: TURRET_X + 60, y: 720, hp: 400, maxHp: 400 });
+    sFullCap.ashers.push(...carriers, cleanCap, nbCap1, nbCap2);
+
+    const capEvs = fireOnce(sFullCap, cleanCap.x, cleanCap.y, 10);
+    expect(capEvs.filter((e) => e.type === 'slag_contagion').length).toBe(1);
+    expect(carriers[0]!.emberChargeCount).toBe(1);
+    expect(nbCap1.emberChargeCount).toBe(1);
+    expect(nbCap2.emberChargeCount ?? 0).toBe(0);
+    expect(nbCap1.hp).toBeLessThan(400);
+    expect(nbCap2.hp).toBeLessThan(400);
+    expect(sFullCap.expansionMods!.globalEmberChargeCount).toBe(40);
+
+    // 10B-2: When #45 is on cooldown at 40/40 cap, eviction is rolled back losslessly and #36 fallback transfer still works
+    const sCapCd = makeSim(670123, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
+    expect(draftCard(sCapCd, 'ballistics-ember-detonator')).toBe(true);
+    expect(draftCard(sCapCd, 'ballistics-slag-contagion')).toBe(true);
+    const oldestCd = makeAsher({
+      id: 1250,
+      x: TURRET_X - 180,
+      y: 120,
+      hp: 400,
+      maxHp: 400,
+      emberChargeCount: 2,
+      emberChargeTicksLeft: 80,
+      emberLastAttachTick: -50,
+    });
+    sCapCd.expansionMods!.emberMaxGlobalCharges = 2;
+    sCapCd.expansionMods!.globalEmberChargeCount = 2;
+    sCapCd.expansionMods!.slagContagionCooldownTicksLeft = 10;
+    const cleanCapCd = makeAsher({ id: 1251, x: TURRET_X, y: 720, hp: 20, maxHp: 100 });
+    const nbCapCd = makeAsher({ id: 1252, x: TURRET_X + 35, y: 720, hp: 400, maxHp: 400 });
+    sCapCd.ashers.push(oldestCd, cleanCapCd, nbCapCd);
+
+    const capCdEvs = fireOnce(sCapCd, cleanCapCd.x, cleanCapCd.y, 10);
+    expect(capCdEvs.filter((e) => e.type === 'slag_contagion').length).toBe(0);
+    expect(oldestCd.emberChargeCount).toBe(1);
+    expect(nbCapCd.emberChargeCount).toBe(1);
+    expect(nbCapCd.hp).toBe(400);
+    expect(sCapCd.expansionMods!.globalEmberChargeCount).toBe(2);
+
+    // 10C: Interleaved twin-SimState same-tick tracker isolation (WeakMap prevents clobber & double-fire)
+    const sA = makeSim(670124, { damage: 100 }, 3);
+    const sB = makeSim(670125, { damage: 100 }, 3);
+    expect(draftCard(sA, 'ballistics-gravity-tether')).toBe(true);
+    expect(draftCard(sB, 'ballistics-gravity-tether')).toBe(true);
+    expect(draftCard(sA, 'ballistics-slag-contagion')).toBe(true);
+    expect(draftCard(sB, 'ballistics-slag-contagion')).toBe(true);
+    const deadA = makeAsher({ id: 1301, x: TURRET_X, y: 600, hp: 0, maxHp: 100, snareTicksLeft: 60, snareSpeedMult: 0.7 });
+    const nbA = makeAsher({ id: 1302, x: TURRET_X + 40, y: 600, hp: 400, maxHp: 400 });
+    const deadB = makeAsher({ id: 1311, x: TURRET_X, y: 600, hp: 0, maxHp: 100, snareTicksLeft: 60, snareSpeedMult: 0.7 });
+    const nbB = makeAsher({ id: 1312, x: TURRET_X + 40, y: 600, hp: 400, maxHp: 400 });
+    sA.ashers.push(deadA, nbA);
+    sB.ashers.push(deadB, nbB);
+    const noopCallbacks = {
+      applyDamage: () => {},
+    };
+    const evA: SimEvent[] = [];
+    const evB: SimEvent[] = [];
+    onAsherKilledExpansion(sA, deadA, 0, undefined, -Math.PI / 2, evA, noopCallbacks);
+    expect(hasSlagContagionFiredForAsherExpansion(sA, deadA.id)).toBe(true);
+    onAsherKilledExpansion(sB, deadB, 0, undefined, -Math.PI / 2, evB, noopCallbacks);
+    expect(hasSlagContagionFiredForAsherExpansion(sB, deadB.id)).toBe(true);
+    expect(hasSlagContagionFiredForAsherExpansion(sA, deadA.id)).toBe(true);
+
+    // 10D: Uniform appliedPositive guard blocks direct clampedAppliedDamage === 0 calls for #36/#42
+    const sZero = makeSim(670126, { damage: 100 }, 3);
+    expect(draftCard(sZero, 'ballistics-ember-detonator')).toBe(true);
+    expect(draftCard(sZero, 'ballistics-arc-conductor')).toBe(true);
+    expect(draftCard(sZero, 'ballistics-slag-contagion')).toBe(true);
+    const deadZero = makeAsher({ id: 1401, x: TURRET_X, y: 600, hp: 0, maxHp: 100 });
+    const nbZero = makeAsher({ id: 1402, x: TURRET_X + 40, y: 600, hp: 400, maxHp: 400 });
+    sZero.ashers.push(deadZero, nbZero);
+    const evZero: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      sZero,
+      deadZero,
+      false,
+      100,
+      0,
+      true,
+      evZero,
+      noopCallbacks,
+      0,
+      false,
+      false,
+      false,
+      false,
+      undefined,
+      deadZero.x,
+      deadZero.y,
+      0,
+    );
+    expect(evZero.filter((e) => e.type === 'slag_contagion').length).toBe(0);
+    expect(nbZero.hp).toBe(400);
   });
 });
