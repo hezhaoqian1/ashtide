@@ -183,7 +183,7 @@ var PipelineManager = new Class({
         }
     },
 
-    _registerConfigPipeline: function (pipelineName, pipelineClass)
+    _registerConfigPipeline: function (pipelineName, pipelineClass, rollbackLog)
     {
         if (typeof pipelineClass !== 'function')
         {
@@ -200,9 +200,14 @@ var PipelineManager = new Class({
 
         if (instance.isPostFX)
         {
-            if (resolvedName)
+            if (resolvedName && !this.postPipelineClasses.has(resolvedName))
             {
                 this.postPipelineClasses.set(resolvedName, pipelineClass);
+
+                if (rollbackLog)
+                {
+                    rollbackLog.postClasses.push(resolvedName);
+                }
             }
 
             if (typeof instance.destroy === 'function')
@@ -210,12 +215,18 @@ var PipelineManager = new Class({
                 instance.destroy();
             }
         }
-        else if (resolvedName && !this.pipelines.has(resolvedName))
+        else if (resolvedName && !this.pipelines.has(resolvedName) && !(this._lazyBuiltIns && this._lazyBuiltIns[resolvedName]))
         {
             try
             {
                 this.add(resolvedName, instance);
                 this.classes.set(resolvedName, pipelineClass);
+
+                if (rollbackLog)
+                {
+                    rollbackLog.pipelines.push(resolvedName);
+                    rollbackLog.classes.push(resolvedName);
+                }
             }
             catch (err)
             {
@@ -244,8 +255,25 @@ var PipelineManager = new Class({
 
     boot: function (pipelineConfig, defaultPipeline, autoMobilePipeline)
     {
+        var prevFrameInc = this.frameInc;
+        var rollbackLog = {
+            pipelines: [],
+            classes: [],
+            postClasses: []
+        };
+
         try
         {
+            if (pipelineConfig && typeof pipelineConfig === 'object' && !Array.isArray(pipelineConfig))
+            {
+                var cfgFrameInc = pipelineConfig.frameInc;
+
+                if (typeof cfgFrameInc === 'number' && Number.isFinite(cfgFrameInc) && cfgFrameInc > 0)
+                {
+                    this.frameInc = Math.floor(cfgFrameInc);
+                }
+            }
+
             if (Array.isArray(pipelineConfig))
             {
                 for (var i = 0; i < pipelineConfig.length; i++)
@@ -254,11 +282,11 @@ var PipelineManager = new Class({
 
                     if (typeof entry === 'function')
                     {
-                        this._registerConfigPipeline(undefined, entry);
+                        this._registerConfigPipeline(undefined, entry, rollbackLog);
                     }
                     else if (entry && typeof entry === 'object' && typeof entry.pipeline === 'function')
                     {
-                        this._registerConfigPipeline(entry.name, entry.pipeline);
+                        this._registerConfigPipeline(entry.name, entry.pipeline, rollbackLog);
                     }
                 }
             }
@@ -271,7 +299,7 @@ var PipelineManager = new Class({
                         continue;
                     }
 
-                    this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName]);
+                    this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName], rollbackLog);
                 }
             }
 
@@ -305,6 +333,42 @@ var PipelineManager = new Class({
         }
         catch (err)
         {
+            for (var r = rollbackLog.pipelines.length - 1; r >= 0; r--)
+            {
+                var addedName = rollbackLog.pipelines[r];
+                var addedInst = this.pipelines.get(addedName);
+
+                this.pipelines.delete(addedName);
+
+                if (addedInst)
+                {
+                    addedInst.manager = null;
+
+                    if (typeof addedInst.destroy === 'function')
+                    {
+                        try
+                        {
+                            addedInst.destroy();
+                        }
+                        catch (rollbackErr)
+                        {
+                            // Preserve original boot error if rollback cleanup throws.
+                        }
+                    }
+                }
+            }
+
+            for (var c = 0; c < rollbackLog.classes.length; c++)
+            {
+                this.classes.delete(rollbackLog.classes[c]);
+            }
+
+            for (var p = 0; p < rollbackLog.postClasses.length; p++)
+            {
+                this.postPipelineClasses.delete(rollbackLog.postClasses[p]);
+            }
+
+            this.frameInc = prevFrameInc;
             this._booted = false;
             this.default = null;
             throw err;
