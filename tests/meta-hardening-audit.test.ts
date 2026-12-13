@@ -4053,4 +4053,123 @@ describe('Wave-20 Deep Retro Audit Fixes (#1, #5, #6)', () => {
       unsub();
     }
   });
+
+  it('8. [Supply UX Defect 1] stripping firstDefeatSupplyAsh reconciles store.lastRunSettlement (incl. reentrant syncFromStorage inside settleRun)', () => {
+    // Part A: non-reentrant cross-tab sync strips firstDefeatSupplyAsh and reconciles lastRunSettlement
+    {
+      let blockWrites = true;
+      const backing = createMemoryStorage();
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(storage);
+      const initial = store.settleRun(
+        { outcome: 'defeat', finalTide: 1, kills: 5 },
+        { enableFirstDefeatSupply: true },
+      );
+      expect(initial.totalAshEarned).toBe(20);
+      expect(initial.firstDefeatSupplyAsh).toBe(16);
+      expect(initial.isNewBestTide).toBe(true);
+
+      // Tab B writes existing veteran progress, then quota clears
+      const veteran = migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 120 },
+      });
+      backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+      blockWrites = false;
+
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(104);
+      const reconciled = store.getLastRunSettlement();
+      expect(reconciled).not.toBeNull();
+      expect(reconciled!.firstDefeatSupplyAsh).toBeUndefined();
+      expect(reconciled!.totalAshEarned).toBe(4);
+      expect(reconciled!.previousAsh).toBe(100);
+      expect(reconciled!.newAshBalance).toBe(104);
+      expect(reconciled!.prevBestTide).toBe(5);
+      expect(reconciled!.newBestTide).toBe(5);
+      expect(reconciled!.isNewBestTide).toBe(false);
+    }
+
+    // Part B: reentrant syncFromStorage() inside subscribe() during settleRun() returns reconciled settlement directly
+    {
+      let blockWrites = true;
+      const backing = createMemoryStorage();
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(storage);
+      let triggered = false;
+      const unsub = store.subscribe(() => {
+        if (triggered) return;
+        triggered = true;
+        const veteran = migrateAndSanitizeMetaSave({
+          ash: 100,
+          totalAshEarned: 100,
+          stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 120 },
+        });
+        backing.setItem(META_SAVE_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+        backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(veteran)));
+        blockWrites = false;
+        store.syncFromStorage();
+      });
+      try {
+        const returned = store.settleRun(
+          { outcome: 'defeat', finalTide: 1, kills: 5 },
+          { enableFirstDefeatSupply: true },
+        );
+        expect(store.getState().ash).toBe(104);
+        expect(returned.firstDefeatSupplyAsh).toBeUndefined();
+        expect(returned.totalAshEarned).toBe(4);
+        expect(returned.newAshBalance).toBe(104);
+        expect(returned.isNewBestTide).toBe(false);
+      } finally {
+        unsub();
+      }
+    }
+  });
+
+  it('9. [Supply UX Defect 4] un-salvageable cross-tab corruption with pending firstDefeatSupplyAsh records lastRecoveredLoadStatus=repaired_corrupt before healing to ok', () => {
+    let blockWrites = true;
+    const backing = createMemoryStorage();
+    const storage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (blockWrites) throw new DOMException('Quota', 'QuotaExceededError');
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+    const store = new MetaProgressionStore(storage);
+    const settled = store.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(settled.firstDefeatSupplyAsh).toBe(16);
+    expect(store.getState().ash).toBe(20);
+
+    // Un-salvageable corruption in both keys + quota clears
+    backing.setItem(META_SAVE_KEY, '{corrupt_primary');
+    backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt_backup');
+    blockWrites = false;
+
+    store.syncFromStorage();
+    expect(store.getState().ash).toBe(4);
+    expect(store.getLoadStatus()).toBe('ok');
+    expect(store.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+    expect(store.getLastRecoveredLoadStatusSeq()).toBeGreaterThanOrEqual(1);
+  });
 });

@@ -838,7 +838,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.turret.fireCooldown = 0;
     const evs3Tier2 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     const unshHitTier2 = evs3Tier2.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 312)!;
-    expect(unshHitTier2.damage).toBeCloseTo(100 * 0.9, 2);
+    expect(unshHitTier2.damage).toBeCloseTo(100 * 0.84, 2);
 
     // BurnZone DoT on unshielded target is NOT reduced by 0.94x!
     const hpBeforeBurn = unshielded.hp;
@@ -1978,9 +1978,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(card31.draftPolicy.minTide).toBe(5);
     expect(card31.draftPolicy.excludedTurrets).toContain('cinderlob');
     expect(eff31.shieldBypassRatio).toBe(0.48);
-    expect(eff31.unshieldedDamageMultiplier).toBe(0.9);
+    expect(eff31.unshieldedDamageMultiplier).toBe(0.84);
     expect(meta31.detailSummary).toContain('48%');
-    expect(meta31.detailSummary).toContain('打无盾常怪降至 90%');
+    expect(meta31.detailSummary).toContain('打无盾常怪降至 84%');
     expect(meta31.detailSummary).not.toContain('无盾无甲');
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
 
@@ -2051,7 +2051,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const bossHit = bossEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 95153)!;
     expect(bossHit.damage).toBeCloseTo(100, 2);
 
-    // Unshielded crawler: Tier 1 first hit stays full 100 (stance off), Tier 2 active stance takes 0.90x (90)
+    // Unshielded crawler: Tier 1 first hit stays full 100 (stance off), Tier 2 active stance takes 0.84x (84)
     const crawler = makeTestAsher({ id: 95154, archetype: 'crawler', x: TURRET_X, y: 500, hp: 500, maxHp: 500 });
     sim.ashers = [crawler];
     sim.turret.fireCooldown = 0;
@@ -2061,7 +2061,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     sim.turret.fireCooldown = 0;
     const crEvsT2 = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     const crHitT2 = crEvsT2.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 95154)!;
-    expect(crHitT2.damage).toBeCloseTo(90, 2);
+    expect(crHitT2.damage).toBeCloseTo(84, 2);
   });
 
   it('[bbbbfd95 · Fix 6] #43 pain-shackle: excludes ridgebreaker+cinderlob+mawbore, enforces max 1 active link per enemy (no hub), enforces 9-tick (0.15s) per-link transfer cooldown, and hashes cooldownTicksLeft', () => {
