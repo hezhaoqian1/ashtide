@@ -9452,6 +9452,17 @@ export class AshtideScene extends Phaser.Scene {
     minY: TOP_ENGAGE_Y,
     maxY: DEFENSE_LINE_Y,
   };
+  private readonly sightlineAimClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: WORLD_PROJECTILE_CLIP_BOUNDS.minX,
+    maxX: WORLD_PROJECTILE_CLIP_BOUNDS.maxX,
+    minY: WORLD_PROJECTILE_CLIP_BOUNDS.minY,
+    maxY: WORLD_PROJECTILE_CLIP_BOUNDS.maxY,
+  };
   private lastFrameSwarmLodCount = 0;
   private lastFrameEliteCount = 0;
   private lastKillClusterTier: KillBurstTier | null = null;
@@ -33492,10 +33503,12 @@ export class AshtideScene extends Phaser.Scene {
         : 0;
     const flashVisible = worldFlashIntensity > 0;
     const worldReducedMotion = this.isReducedMotionActive();
-    const renderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
-    const renderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
+    const rawRenderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
+    const renderAimAngle = Number.isFinite(rawRenderAimAngle) ? rawRenderAimAngle : -Math.PI * 0.5;
+    const rawRenderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
+    const renderRecoil = Number.isFinite(rawRenderRecoil) ? rawRenderRecoil : 0;
 
-    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx; fail-closed under reducedMotion / Flash-OFF / non-finite flashIntensity / non-positive peakScale)
+    // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx; fail-closed under reducedMotion / Flash-OFF / non-finite flashIntensity, peakScale or bounds)
     if (
       Number.isFinite(this.breachFlashMs) &&
       this.breachFlashMs > 0 &&
@@ -33519,51 +33532,67 @@ export class AshtideScene extends Phaser.Scene {
       const roadSpan = roadRight - roadLeft;
       const defY = this.sim.world.defenseLineY;
       const backAlpha = 0.95 * stripRatio;
-      if (flashVisible && !worldReducedMotion) {
-        const flashIntensity = worldFlashIntensity;
-        const alpha = breachRatio * 0.45 * breachPeakScale * flashIntensity;
-        if (alpha > 0) {
-          fx.fillStyle(0xef4444, alpha);
-          fx.fillRect(roadLeft, defY - 12, roadSpan, 24);
-        }
-        // Dark-backed monotonic crisp defense-line accent strip (>= 5.12:1 over #bc8025 hazard stripes & #25282f asphalt, strictly >= 0% steady lum)
-        const lineAlpha = (0.78 + 0.18 * flashIntensity * breachPeakScale) * stripRatio;
-        if (typeof fx.fillTriangle === 'function') {
-          fx.fillStyle(0x0d1015, backAlpha);
-          fx.fillRect(roadLeft, defY - 2.5, roadSpan, 5);
-          fx.fillStyle(0xfb923c, lineAlpha);
-          fx.fillRect(roadLeft, defY - 1.5, roadSpan, 3);
+      const breachWebGL = typeof fx.fillTriangle === 'function';
+      if (
+        Number.isFinite(roadLeft) &&
+        Number.isFinite(roadRight) &&
+        Number.isFinite(roadSpan) &&
+        Number.isFinite(defY) &&
+        roadSpan > 0 &&
+        backAlpha > 0 &&
+        (!breachWebGL ||
+          (roadSpan <= 65536 &&
+            Math.abs(roadLeft) <= 65536 &&
+            Math.abs(roadRight) <= 65536 &&
+            Math.abs(defY) <= 65520 &&
+            Math.fround(roadRight) !== Math.fround(roadLeft)))
+      ) {
+        if (flashVisible && !worldReducedMotion) {
+          const flashIntensity = worldFlashIntensity;
+          const alpha = breachRatio * 0.45 * breachPeakScale * flashIntensity;
+          if (alpha > 0) {
+            fx.fillStyle(0xef4444, alpha);
+            fx.fillRect(roadLeft, defY - 12, roadSpan, 24);
+          }
+          // Dark-backed monotonic crisp defense-line accent strip (>= 5.12:1 over #bc8025 hazard stripes & #25282f asphalt, strictly >= 0% steady lum)
+          const lineAlpha = (0.78 + 0.18 * flashIntensity * breachPeakScale) * stripRatio;
+          if (typeof fx.fillTriangle === 'function') {
+            fx.fillStyle(0x0d1015, backAlpha);
+            fx.fillRect(roadLeft, defY - 2.5, roadSpan, 5);
+            fx.fillStyle(0xfb923c, lineAlpha);
+            fx.fillRect(roadLeft, defY - 1.5, roadSpan, 3);
+          } else {
+            fx.lineStyle(5, 0x0d1015, backAlpha);
+            fx.beginPath();
+            fx.moveTo(roadLeft, defY);
+            fx.lineTo(roadRight, defY);
+            fx.strokePath();
+            fx.lineStyle(3, 0xfb923c, lineAlpha);
+            fx.beginPath();
+            fx.moveTo(roadLeft, defY);
+            fx.lineTo(roadRight, defY);
+            fx.strokePath();
+          }
         } else {
-          fx.lineStyle(5, 0x0d1015, backAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
-          fx.lineStyle(3, 0xfb923c, lineAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
-        }
-      } else {
-        // Non-flashing dark-backed crimson-coral strip (>= 5.0:1 float & 8-bit over #bc8025 hazard stripes AND #25282f asphalt, monotonic <= Flash-ON 1%)
-        const steadyAlpha = 0.93 * stripRatio;
-        if (typeof fx.fillTriangle === 'function') {
-          fx.fillStyle(0x0d1015, backAlpha);
-          fx.fillRect(roadLeft, defY - 2.5, roadSpan, 5);
-          fx.fillStyle(0xf46060, steadyAlpha);
-          fx.fillRect(roadLeft, defY - 1.5, roadSpan, 3);
-        } else {
-          fx.lineStyle(5, 0x0d1015, backAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
-          fx.lineStyle(3, 0xf46060, steadyAlpha);
-          fx.beginPath();
-          fx.moveTo(roadLeft, defY);
-          fx.lineTo(roadRight, defY);
-          fx.strokePath();
+          // Non-flashing dark-backed crimson-coral strip (>= 5.0:1 float & 8-bit over #bc8025 hazard stripes AND #25282f asphalt, monotonic <= Flash-ON 1%)
+          const steadyAlpha = 0.93 * stripRatio;
+          if (typeof fx.fillTriangle === 'function') {
+            fx.fillStyle(0x0d1015, backAlpha);
+            fx.fillRect(roadLeft, defY - 2.5, roadSpan, 5);
+            fx.fillStyle(0xf46060, steadyAlpha);
+            fx.fillRect(roadLeft, defY - 1.5, roadSpan, 3);
+          } else {
+            fx.lineStyle(5, 0x0d1015, backAlpha);
+            fx.beginPath();
+            fx.moveTo(roadLeft, defY);
+            fx.lineTo(roadRight, defY);
+            fx.strokePath();
+            fx.lineStyle(3, 0xf46060, steadyAlpha);
+            fx.beginPath();
+            fx.moveTo(roadLeft, defY);
+            fx.lineTo(roadRight, defY);
+            fx.strokePath();
+          }
         }
       }
     } else if (
@@ -33661,43 +33690,63 @@ export class AshtideScene extends Phaser.Scene {
         sightLen = Math.min(sightLen, (sightMinY - sightStartY) / aimDirY);
       }
       sightLen = Math.max(0, sightLen);
+      const sightValid =
+        Number.isFinite(sightStartX) &&
+        Number.isFinite(sightStartY) &&
+        Number.isFinite(sightLen) &&
+        sightLen > 1e-6;
       if (typeof g.fillTriangle === 'function') {
-        if (sightLen > 1e-6) {
-          // Two-pass fillStyle batching: all 3.2px backing dashes (0.85 alpha -> >= 4.70:1 back/bg & >= 3.9:1 fg/back over #bc8025), then all 1.5px foreground dashes
-          g.fillStyle(0x0d1015, 0.85);
-          for (let d = 0; d < sightLen; d += 22) {
-            const dEnd = Math.min(sightLen, d + 10);
-            fillThickLineFast(
-              g,
-              sightStartX + aimDirX * d,
-              sightStartY + aimDirY * d,
-              sightStartX + aimDirX * dEnd,
-              sightStartY + aimDirY * dEnd,
-              3.2,
-              0x0d1015,
-              0.85,
-              WORLD_PROJECTILE_CLIP_BOUNDS,
-              true,
-            );
-          }
-          g.fillStyle(sightColor, sightAlpha);
-          for (let d = 0; d < sightLen; d += 22) {
-            const dEnd = Math.min(sightLen, d + 10);
-            fillThickLineFast(
-              g,
-              sightStartX + aimDirX * d,
-              sightStartY + aimDirY * d,
-              sightStartX + aimDirX * dEnd,
-              sightStartY + aimDirY * dEnd,
-              1.5,
-              sightColor,
-              sightAlpha,
-              WORLD_PROJECTILE_CLIP_BOUNDS,
-              true,
-            );
+        if (sightValid) {
+          const sightClip = this.sightlineAimClipScratch;
+          sightClip.minX = WORLD_PROJECTILE_CLIP_BOUNDS.minX;
+          sightClip.maxX = WORLD_PROJECTILE_CLIP_BOUNDS.maxX;
+          sightClip.minY = Math.max(WORLD_PROJECTILE_CLIP_BOUNDS.minY, worldAimClipTopY);
+          sightClip.maxY = WORLD_PROJECTILE_CLIP_BOUNDS.maxY;
+          if (sightClip.minX < sightClip.maxX && sightClip.minY < sightClip.maxY) {
+            // Lazy two-pass fillStyle batching: 0 orphan fillStyle, all 3.2px dark backings before all 1.5px foreground dashes
+            let sightBackStyled = false;
+            for (let d = 0; d < sightLen; d += 22) {
+              const dEnd = Math.min(sightLen, d + 10);
+              if (
+                fillThickLineFast(
+                  g,
+                  sightStartX + aimDirX * d,
+                  sightStartY + aimDirY * d,
+                  sightStartX + aimDirX * dEnd,
+                  sightStartY + aimDirY * dEnd,
+                  3.2,
+                  0x0d1015,
+                  0.85,
+                  sightClip,
+                  sightBackStyled,
+                )
+              ) {
+                sightBackStyled = true;
+              }
+            }
+            let sightFgStyled = false;
+            for (let d = 0; d < sightLen; d += 22) {
+              const dEnd = Math.min(sightLen, d + 10);
+              if (
+                fillThickLineFast(
+                  g,
+                  sightStartX + aimDirX * d,
+                  sightStartY + aimDirY * d,
+                  sightStartX + aimDirX * dEnd,
+                  sightStartY + aimDirY * dEnd,
+                  1.5,
+                  sightColor,
+                  sightAlpha,
+                  sightClip,
+                  sightFgStyled,
+                )
+              ) {
+                sightFgStyled = true;
+              }
+            }
           }
         }
-      } else if (sightLen > 1e-6) {
+      } else if (sightValid) {
         g.beginPath();
         for (let d = 0; d < sightLen; d += 22) {
           const dEnd = Math.min(sightLen, d + 10);
@@ -33729,19 +33778,24 @@ export class AshtideScene extends Phaser.Scene {
       onboardingMinReticleY,
       topPlateMinReticleY,
     );
+    const safeAimX = Number.isFinite(this.aimX) ? this.aimX : TURRET_X;
+    const safeAimY = Number.isFinite(this.aimY) ? this.aimY : 300;
+    const maxReticleY = Number.isFinite(turret.y) ? turret.y - AIM_Y_MIN_OFFSET : TURRET_Y - AIM_Y_MIN_OFFSET;
     const clampedReticleY = clamp(
-      this.aimY,
+      safeAimY,
       minReticleY,
-      turret.y - AIM_Y_MIN_OFFSET,
+      maxReticleY,
     );
-    let reticleX = clamp(this.aimX, 0, WORLD_WIDTH);
+    let reticleX = clamp(safeAimX, 0, WORLD_WIDTH);
     if (
       !isPointTargetedDelivery &&
-      this.aimY < clampedReticleY &&
-      aimDirY < -1e-6
+      safeAimY < clampedReticleY &&
+      aimDirY < -1e-6 &&
+      Number.isFinite(turret.x) &&
+      Number.isFinite(turret.y)
     ) {
       const projT = (clampedReticleY - turret.y) / aimDirY;
-      if (projT > 0) {
+      if (Number.isFinite(projT) && projT > 0) {
         reticleX = clamp(turret.x + aimDirX * projT, 0, WORLD_WIDTH);
       }
     }
@@ -33756,13 +33810,13 @@ export class AshtideScene extends Phaser.Scene {
       prev.delivery = previewDelivery;
       prev.turretX = turret.x;
       prev.turretY = turret.y;
-      prev.aimX = isPointTargetedDelivery ? this.aimX : reticleX;
+      prev.aimX = isPointTargetedDelivery ? safeAimX : reticleX;
       // Point-targeted deliveries (mortar/blade) keep raw sim aimX/aimY so blast/hover previews stay 0px aligned
       // with stepSim while clipTopY clips behind the Boss HP bar; ray/bracket deliveries track ray-projected reticle.
       prev.aimY =
-        !isPointTargetedDelivery && this.aimY < clampedReticleY
+        !isPointTargetedDelivery && safeAimY < clampedReticleY
           ? clampedReticleY
-          : this.aimY;
+          : safeAimY;
       prev.aimAngle = renderAimAngle;
       prev.roadLeft = this.sim.world.roadLeft;
       prev.roadRight = this.sim.world.roadRight;
@@ -33823,136 +33877,173 @@ export class AshtideScene extends Phaser.Scene {
             refVy /= refNorm;
             const clipMinX = roadLeft + 1;
             const clipMaxX = roadRight - 1;
-            this.bankshotAimClipScratch.minX = clipMinX;
-            this.bankshotAimClipScratch.maxX = clipMaxX;
-            this.bankshotAimClipScratch.minY = clipTopY;
-            this.bankshotAimClipScratch.maxY = defenseLineY;
+            if (
+              Number.isFinite(clipMinX) &&
+              Number.isFinite(clipMaxX) &&
+              Number.isFinite(clipTopY) &&
+              Number.isFinite(defenseLineY) &&
+              clipMinX < clipMaxX &&
+              clipTopY < defenseLineY
+            ) {
+              this.bankshotAimClipScratch.minX = clipMinX;
+              this.bankshotAimClipScratch.maxX = clipMaxX;
+              this.bankshotAimClipScratch.minY = clipTopY;
+              this.bankshotAimClipScratch.maxY = defenseLineY;
 
-            const bounceX = side === 'left' ? clipMinX : clipMaxX;
-            const bounceY = hitY;
-            const tStart =
-              bounceY > defenseLineY && refVy < -1e-6 ? (defenseLineY - bounceY) / refVy : 0;
-            const tOpp =
-              refVx > 1e-6
-                ? (clipMaxX - bounceX) / refVx
-                : refVx < -1e-6
-                  ? (clipMinX - bounceX) / refVx
-                  : Number.POSITIVE_INFINITY;
-            const tTop = refVy < -1e-6 ? (clipTopY - bounceY) / refVy : Number.POSITIVE_INFINITY;
-            const bankedRangeMult = this.sim.expansionMods?.guardrailBankedRangeMult ?? 1.0;
-            const maxRefLen = hasFiniteRange
-              ? Math.max(0, rawRange * bankedRangeMult - (tWall + TURRET_MUZZLE_LENGTH))
-              : 460;
-            const refEndDist = Math.min(maxRefLen, tOpp, tTop);
-            if (refEndDist > tStart + 2) {
-              const bankColor = flashVisible
-                ? lerpColor(0x7bb9db, 0x90cbeb, sightFlashIntensity)
-                : 0x7bb9db;
-              const bankAlpha = flashVisible ? 0.74 + 0.16 * sightFlashIntensity : 0.74;
-              const hasAnchor = bounceY >= clipTopY && bounceY <= defenseLineY;
-              const anchorX = side === 'left' ? clipMinX + 3 : clipMaxX - 3;
-              if (typeof g.fillTriangle === 'function') {
-                // Pass 1: 3.4px dark backing (0x0d1015 @ 0.85, matching main sightline) lifts contrast >= 3.84:1 over #FFFDF7 & >= 4.74:1 over #bc8025 (1 fillStyle call)
-                g.fillStyle(0x0d1015, 0.85);
-                for (let d = tStart; d < refEndDist; d += 22) {
-                  const dEnd = Math.min(refEndDist, d + 12);
-                  fillThickLineFast(
-                    g,
-                    bounceX + refVx * d,
-                    bounceY + refVy * d,
-                    bounceX + refVx * dEnd,
-                    bounceY + refVy * dEnd,
-                    3.4,
-                    0x0d1015,
-                    0.85,
-                    this.bankshotAimClipScratch,
-                    true,
-                  );
+              const bounceX = side === 'left' ? clipMinX : clipMaxX;
+              const bounceY = hitY;
+              const tStart =
+                bounceY > defenseLineY && refVy < -1e-6 ? (defenseLineY - bounceY) / refVy : 0;
+              const tOpp =
+                refVx > 1e-6
+                  ? (clipMaxX - bounceX) / refVx
+                  : refVx < -1e-6
+                    ? (clipMinX - bounceX) / refVx
+                    : Number.POSITIVE_INFINITY;
+              const tTop = refVy < -1e-6 ? (clipTopY - bounceY) / refVy : Number.POSITIVE_INFINITY;
+              const bankedRangeMult = this.sim.expansionMods?.guardrailBankedRangeMult ?? 1.0;
+              const maxRefLen = hasFiniteRange
+                ? Math.max(0, rawRange * bankedRangeMult - (tWall + TURRET_MUZZLE_LENGTH))
+                : 460;
+              const refEndDist = Math.min(maxRefLen, tOpp, tTop);
+              if (Number.isFinite(refEndDist) && Number.isFinite(tStart) && refEndDist > tStart + 2) {
+                const bankColor = flashVisible
+                  ? lerpColor(0x7bb9db, 0x90cbeb, sightFlashIntensity)
+                  : 0x7bb9db;
+                const bankAlpha = flashVisible ? 0.74 + 0.16 * sightFlashIntensity : 0.74;
+                const hasAnchor = bounceY >= clipTopY && bounceY <= defenseLineY;
+                const anchorX = side === 'left' ? clipMinX + 3 : clipMaxX - 3;
+                if (typeof g.fillTriangle === 'function') {
+                  // Pass 1: 3.4px dark backing (0x0d1015 @ 0.85, matching main sightline) lifts contrast >= 3.84:1 over #FFFDF7 & >= 4.74:1 over #bc8025 (lazy 1 fillStyle call, 0 orphan)
+                  let bankBackStyled = false;
+                  for (let d = tStart; d < refEndDist; d += 22) {
+                    const dEnd = Math.min(refEndDist, d + 12);
+                    if (
+                      fillThickLineFast(
+                        g,
+                        bounceX + refVx * d,
+                        bounceY + refVy * d,
+                        bounceX + refVx * dEnd,
+                        bounceY + refVy * dEnd,
+                        3.4,
+                        0x0d1015,
+                        0.85,
+                        this.bankshotAimClipScratch,
+                        bankBackStyled,
+                      )
+                    ) {
+                      bankBackStyled = true;
+                    }
+                  }
+                  if (hasAnchor) {
+                    if (
+                      fillClippedStyledTriangleWebGL(
+                        g,
+                        anchorX,
+                        bounceY - 4.5,
+                        anchorX + 4.5,
+                        bounceY,
+                        anchorX,
+                        bounceY + 4.5,
+                        clipMinX,
+                        clipMaxX,
+                        clipTopY,
+                        defenseLineY,
+                        0x0d1015,
+                        0.85,
+                        bankBackStyled,
+                      )
+                    ) {
+                      bankBackStyled = true;
+                    }
+                    fillClippedStyledTriangleWebGL(
+                      g,
+                      anchorX,
+                      bounceY - 4.5,
+                      anchorX,
+                      bounceY + 4.5,
+                      anchorX - 4.5,
+                      bounceY,
+                      clipMinX,
+                      clipMaxX,
+                      clipTopY,
+                      defenseLineY,
+                      0x0d1015,
+                      0.85,
+                      bankBackStyled,
+                    );
+                  }
+                  // Pass 2: 2.0px cold-steel blue foreground dashes + bounce anchor diamond (lazy 1 fillStyle call, 0 orphan; total 2)
+                  let bankFgStyled = false;
+                  for (let d = tStart; d < refEndDist; d += 22) {
+                    const dEnd = Math.min(refEndDist, d + 12);
+                    if (
+                      fillThickLineFast(
+                        g,
+                        bounceX + refVx * d,
+                        bounceY + refVy * d,
+                        bounceX + refVx * dEnd,
+                        bounceY + refVy * dEnd,
+                        2.0,
+                        bankColor,
+                        bankAlpha,
+                        this.bankshotAimClipScratch,
+                        bankFgStyled,
+                      )
+                    ) {
+                      bankFgStyled = true;
+                    }
+                  }
+                  if (hasAnchor) {
+                    if (
+                      fillClippedStyledTriangleWebGL(
+                        g,
+                        anchorX,
+                        bounceY - 3.5,
+                        anchorX + 3.5,
+                        bounceY,
+                        anchorX,
+                        bounceY + 3.5,
+                        clipMinX,
+                        clipMaxX,
+                        clipTopY,
+                        defenseLineY,
+                        bankColor,
+                        bankAlpha,
+                        bankFgStyled,
+                      )
+                    ) {
+                      bankFgStyled = true;
+                    }
+                    fillClippedStyledTriangleWebGL(
+                      g,
+                      anchorX,
+                      bounceY - 3.5,
+                      anchorX,
+                      bounceY + 3.5,
+                      anchorX - 3.5,
+                      bounceY,
+                      clipMinX,
+                      clipMaxX,
+                      clipTopY,
+                      defenseLineY,
+                      bankColor,
+                      bankAlpha,
+                      bankFgStyled,
+                    );
+                  }
+                } else {
+                  g.beginPath();
+                  for (let d = tStart; d < refEndDist; d += 22) {
+                    const dEnd = Math.min(refEndDist, d + 12);
+                    g.moveTo(bounceX + refVx * d, bounceY + refVy * d);
+                    g.lineTo(bounceX + refVx * dEnd, bounceY + refVy * dEnd);
+                  }
+                  g.lineStyle(3.4, 0x0d1015, 0.85);
+                  g.strokePath();
+                  g.lineStyle(2.0, bankColor, bankAlpha);
+                  g.strokePath();
                 }
-                if (hasAnchor) {
-                  fillClippedTriangle(
-                    g,
-                    anchorX,
-                    bounceY - 4.5,
-                    anchorX + 4.5,
-                    bounceY,
-                    anchorX,
-                    bounceY + 4.5,
-                    clipMinX,
-                    clipMaxX,
-                    clipTopY,
-                    defenseLineY,
-                  );
-                  fillClippedTriangle(
-                    g,
-                    anchorX,
-                    bounceY - 4.5,
-                    anchorX,
-                    bounceY + 4.5,
-                    anchorX - 4.5,
-                    bounceY,
-                    clipMinX,
-                    clipMaxX,
-                    clipTopY,
-                    defenseLineY,
-                  );
-                }
-                // Pass 2: 2.0px cold-steel blue foreground dashes + bounce anchor diamond (1 fillStyle call; total 2)
-                g.fillStyle(bankColor, bankAlpha);
-                for (let d = tStart; d < refEndDist; d += 22) {
-                  const dEnd = Math.min(refEndDist, d + 12);
-                  fillThickLineFast(
-                    g,
-                    bounceX + refVx * d,
-                    bounceY + refVy * d,
-                    bounceX + refVx * dEnd,
-                    bounceY + refVy * dEnd,
-                    2.0,
-                    bankColor,
-                    bankAlpha,
-                    this.bankshotAimClipScratch,
-                    true,
-                  );
-                }
-                if (hasAnchor) {
-                  fillClippedTriangle(
-                    g,
-                    anchorX,
-                    bounceY - 3.5,
-                    anchorX + 3.5,
-                    bounceY,
-                    anchorX,
-                    bounceY + 3.5,
-                    clipMinX,
-                    clipMaxX,
-                    clipTopY,
-                    defenseLineY,
-                  );
-                  fillClippedTriangle(
-                    g,
-                    anchorX,
-                    bounceY - 3.5,
-                    anchorX,
-                    bounceY + 3.5,
-                    anchorX - 3.5,
-                    bounceY,
-                    clipMinX,
-                    clipMaxX,
-                    clipTopY,
-                    defenseLineY,
-                  );
-                }
-              } else {
-                g.beginPath();
-                for (let d = tStart; d < refEndDist; d += 22) {
-                  const dEnd = Math.min(refEndDist, d + 12);
-                  g.moveTo(bounceX + refVx * d, bounceY + refVy * d);
-                  g.lineTo(bounceX + refVx * dEnd, bounceY + refVy * dEnd);
-                }
-                g.lineStyle(3.4, 0x0d1015, 0.85);
-                g.strokePath();
-                g.lineStyle(2.0, bankColor, bankAlpha);
-                g.strokePath();
               }
             }
           }
@@ -37442,10 +37533,187 @@ export class AshtideScene extends Phaser.Scene {
           : 0xe66a6a;
         lockCrossAlpha = flashVisible ? 0.86 + 0.12 * flashIntensity : 0.86;
       }
-      // Strict 2-Pass: Pass-1 emits ALL 0x090b10 dark backings (base reticle + overheat ring/lock cross),
+      // Pre-evaluate dark-backed reticle sub-cues (chambering/ready-pip, counterplay-break chevrons,
+      // overheat-unlock snap ring) so ALL dark backings emit in unified Pass-1 strictly BEFORE ALL
+      // bright foregrounds in Pass-2 (0 darkAfterBright across all 9 simultaneous reticle layers,
+      // 0 consecutive duplicate fillStyle by sharing 0x090b10@0.92, 0 strokePath/SEG_LEGACY/GC on WebGL).
+      let chamberDrawMode: 0 | 1 | 2 = 0; // 0=none, 1=chambering arc, 2=ready pip
+      let chamberProgress = 0;
+      let chamberArcColor = RETICLE_CHAMBER_ARC_OFF_COLOR;
+      let chamberArcAlpha = 0.86;
+      let chamberPipRadius = RETICLE_CHAMBER_READY_PIP_REDUCED_R;
+      let chamberPipColor = RETICLE_CHAMBER_READY_PIP_OFF_COLOR;
+      let chamberPipAlpha = 0.88;
+      if (!turret.overheated && this.sim.phase === 'combat' && !this.armoryOpen) {
+        const reticleChamber = this.sampleReticleChamberMetrics();
+        const chamberReadyMs = Number.isFinite(this.reticleChamberReadyMs)
+          ? this.reticleChamberReadyMs
+          : 0;
+        const wantsChamberVisual =
+          reticleChamber.valid &&
+          reticleChamber.heavyCadence &&
+          (reticleChamber.chambering || chamberReadyMs > 0);
+        if (!wantsChamberVisual) {
+          this.reticleChamberVisualActive = false;
+        } else {
+          const backingCooldown = Number.isFinite(this.reticleChamberBackingCooldownMs)
+            ? this.reticleChamberBackingCooldownMs
+            : 0;
+          if (this.reticleChamberVisualActive || backingCooldown <= 0) {
+            this.reticleChamberVisualActive = true;
+            this.reticleChamberBackingCooldownMs = Math.max(
+              backingCooldown,
+              RETICLE_CHAMBER_BACKING_COOLDOWN_MS,
+            );
+            const reducedMotion = this.isReducedMotionActive();
+            const calmMode = !flashVisible || reducedMotion;
+            const chamberFi =
+              !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+            if (reticleChamber.chambering) {
+              const buffered =
+                !this.isManualCoolEngaged() &&
+                ((Number.isFinite(this.fireInputBufferMs) && this.fireInputBufferMs > 0) ||
+                  this.pointerDownLeft);
+              const offColor = buffered
+                ? RETICLE_CHAMBER_ARC_BUFFERED_OFF_COLOR
+                : RETICLE_CHAMBER_ARC_OFF_COLOR;
+              const onColor = buffered
+                ? RETICLE_CHAMBER_ARC_BUFFERED_ON_COLOR
+                : RETICLE_CHAMBER_ARC_ON_COLOR;
+              const offAlpha = buffered ? 0.88 : 0.86;
+              const onAlpha = buffered ? 0.9 : 0.88;
+              chamberArcColor = calmMode ? offColor : lerpColor(offColor, onColor, chamberFi);
+              chamberArcAlpha = calmMode ? offAlpha : offAlpha + (onAlpha - offAlpha) * chamberFi;
+              chamberProgress = reticleChamber.chamberProgress;
+              chamberDrawMode = 1;
+            } else if (chamberReadyMs > 0) {
+              const snapProgress =
+                1 - clamp(chamberReadyMs / RETICLE_CHAMBER_READY_SNAP_MS, 0, 1);
+              chamberPipRadius = reducedMotion
+                ? RETICLE_CHAMBER_READY_PIP_REDUCED_R
+                : RETICLE_CHAMBER_READY_PIP_START_R -
+                  (RETICLE_CHAMBER_READY_PIP_START_R - RETICLE_CHAMBER_READY_PIP_END_R) *
+                    snapProgress;
+              chamberPipColor = calmMode
+                ? RETICLE_CHAMBER_READY_PIP_OFF_COLOR
+                : lerpColor(
+                    RETICLE_CHAMBER_READY_PIP_OFF_COLOR,
+                    RETICLE_CHAMBER_READY_PIP_ON_COLOR,
+                    chamberFi,
+                  );
+              chamberPipAlpha = calmMode ? 0.88 : 0.88 + 0.03 * chamberFi * (1 - snapProgress);
+              chamberDrawMode = 2;
+            }
+          }
+        }
+      } else {
+        this.reticleChamberVisualActive = false;
+      }
+
+      let counterplayBreakDraw = false;
+      let breakColor = RETICLE_COUNTERPLAY_GOLD_OFF_COLOR;
+      let breakAlpha = 0.88;
+      let breakChevCy = clampedReticleY;
+      let breakLeftWingX = reticleX;
+      let breakLeftApexX = reticleX;
+      let breakRightWingX = reticleX;
+      let breakRightApexX = reticleX;
+      const rawCounterplayBreakMs = this.reticleCounterplayBreakMs;
+      const safeCounterplayBreakMs =
+        Number.isFinite(rawCounterplayBreakMs) && rawCounterplayBreakMs > 0
+          ? rawCounterplayBreakMs
+          : 0;
+      const counterplayBreakKind = this.reticleCounterplayBreakKind;
+      const wantsCounterplayBreakVisual =
+        safeCounterplayBreakMs > 0 &&
+        (counterplayBreakKind === 1 || counterplayBreakKind === 2) &&
+        this.sim.phase === 'combat' &&
+        !this.armoryOpen;
+      if (!wantsCounterplayBreakVisual) {
+        if (this.reticleCounterplayBreakVisualActive) {
+          this.reticleCounterplayBreakVisualActive = false;
+          const prevBreakCooldown =
+            Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
+            this.reticleCounterplayBreakCooldownMs > 0
+              ? this.reticleCounterplayBreakCooldownMs
+              : 0;
+          this.reticleCounterplayBreakCooldownMs = Math.max(
+            prevBreakCooldown,
+            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+          );
+        }
+      } else {
+        const breakCooldown =
+          Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
+          this.reticleCounterplayBreakCooldownMs > 0
+            ? this.reticleCounterplayBreakCooldownMs
+            : 0;
+        if (this.reticleCounterplayBreakVisualActive || breakCooldown <= 0) {
+          this.reticleCounterplayBreakVisualActive = true;
+          this.reticleCounterplayBreakCooldownMs = Math.max(
+            breakCooldown,
+            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+          );
+          const breakProgress =
+            1 - clamp(safeCounterplayBreakMs / RETICLE_COUNTERPLAY_BREAK_BURST_MS, 0, 1);
+          const reducedMotion = this.isReducedMotionActive();
+          const calmMode = !flashVisible || reducedMotion;
+          const breakFi =
+            !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
+          const offColor =
+            counterplayBreakKind === 1
+              ? RETICLE_COUNTERPLAY_GOLD_OFF_COLOR
+              : RETICLE_COUNTERPLAY_CYAN_OFF_COLOR;
+          const onColor =
+            counterplayBreakKind === 1
+              ? RETICLE_COUNTERPLAY_GOLD_ON_COLOR
+              : RETICLE_COUNTERPLAY_CYAN_ON_COLOR;
+          breakColor = calmMode ? offColor : lerpColor(offColor, onColor, breakFi);
+          breakAlpha = calmMode ? 0.88 : 0.88 + 0.03 * breakFi * (1 - breakProgress);
+          const popPx = reducedMotion
+            ? 0
+            : RETICLE_COUNTERPLAY_BREAK_POP_PX * (1 - breakProgress);
+          const wingOffset = RETICLE_COUNTERPLAY_BREAK_WING_OFFSET + popPx;
+          const apexOffset = wingOffset + RETICLE_COUNTERPLAY_BREAK_APEX_DELTA;
+          breakChevCy = clampedReticleY + RETICLE_COUNTERPLAY_BREAK_CY_OFFSET;
+          breakLeftWingX = reticleX - wingOffset;
+          breakLeftApexX = reticleX - apexOffset;
+          breakRightWingX = reticleX + wingOffset;
+          breakRightApexX = reticleX + apexOffset;
+          counterplayBreakDraw = true;
+        }
+      }
+
+      let overheatUnlockDraw = false;
+      let unlockRingR = 13;
+      let unlockFade = 0;
+      let unlockColor = 0x5ea3cc;
+      let unlockAlpha = 0;
+      if (
+        !overheatReticleActive &&
+        Number.isFinite(this.overheatUnlockReticleMs) &&
+        this.overheatUnlockReticleMs > 0 &&
+        this.sim.phase === 'combat' &&
+        !this.armoryOpen
+      ) {
+        const progress = 1 - clamp(this.overheatUnlockReticleMs / OVERHEAT_UNLOCK_RETICLE_MS, 0, 1);
+        const snapEase = 1 - (1 - progress) * (1 - progress);
+        const reducedMotion = this.isReducedMotionActive();
+        unlockRingR = reducedMotion ? 13 : 18 - 7.5 * snapEase;
+        unlockFade = 1 - progress * progress;
+        if (unlockFade > 0.01) {
+          const calmUnlock = !flashVisible || reducedMotion;
+          unlockColor = calmUnlock ? 0x5ea3cc : lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity);
+          unlockAlpha = (calmUnlock ? 0.84 : 0.84 + 0.14 * flashIntensity) * unlockFade;
+          overheatUnlockDraw = true;
+        }
+      }
+
+      // Unified Strict 2-Pass: Pass-1 emits ALL 0x090b10 dark backings (base reticle + overheat ring/lock cross +
+      // chambering disk + counterplay-break chevrons + overheat-unlock snap ring),
       // Pass-2 emits ALL bright foregrounds (zero darkAfterBright, zero strokePath/SEG_LEGACY/GC on WebGL).
       if (fxFastPath) {
-        // Pass-1: ALL 0x090b10 dark backings
+        // Pass-1: ALL 0x090b10 dark backings (batched under shared 0x090b10@0.92 fillStyle)
         drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 3.6, 0x090b10, 0.92);
         fx.fillRect(reticleX - 15.5 - recoilKickPx, clampedReticleY - 1.8, 10, 3.6);
         fx.fillRect(reticleX + 5.5 + recoilKickPx, clampedReticleY - 1.8, 10, 3.6);
@@ -37477,7 +37745,55 @@ export class AshtideScene extends Phaser.Scene {
             undefined,
             true,
           );
+        }
+        if (chamberDrawMode !== 0) {
+          // Reuse active 0x090b10@0.92 fillStyle for center chambering bore dark backing disk
+          fillPolyDisk(
+            fx,
+            reticleX,
+            clampedReticleY,
+            RETICLE_CHAMBER_BACKING_RADIUS,
+            RETICLE_CHAMBER_BACKING_SEGS,
+          );
+        }
+        if (counterplayBreakDraw) {
+          // Reuse active 0x090b10@0.92 fillStyle (RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA === 0.92)
+          fillMiteredHorizontalChevronFast(
+            fx,
+            breakChevCy,
+            breakLeftApexX,
+            breakLeftWingX,
+            RETICLE_COUNTERPLAY_BREAK_HALF_H,
+            RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
+            0x090b10,
+            RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
+            true,
+          );
+          fillMiteredHorizontalChevronFast(
+            fx,
+            breakChevCy,
+            breakRightApexX,
+            breakRightWingX,
+            RETICLE_COUNTERPLAY_BREAK_HALF_H,
+            RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
+            0x090b10,
+            RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
+            true,
+          );
+        }
+        if (overheatReticleActive) {
           drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
+        } else if (overheatUnlockDraw) {
+          drawPrecomputedRingFast(
+            fx,
+            reticleX,
+            clampedReticleY,
+            unlockRingR,
+            24,
+            4.2,
+            0x090b10,
+            0.86 * unlockFade,
+          );
         }
 
         // Pass-2: ALL bright foregrounds
@@ -37566,6 +37882,35 @@ export class AshtideScene extends Phaser.Scene {
           fx.moveTo(reticleX + 5.5, clampedReticleY - 5.5);
           fx.lineTo(reticleX - 5.5, clampedReticleY + 5.5);
           fx.strokePath();
+        }
+        if (chamberDrawMode !== 0) {
+          fx.fillStyle(0x090b10, 0.92);
+          fillPolyDisk(
+            fx,
+            reticleX,
+            clampedReticleY,
+            RETICLE_CHAMBER_BACKING_RADIUS,
+            RETICLE_CHAMBER_BACKING_SEGS,
+          );
+        }
+        if (counterplayBreakDraw) {
+          fx.lineStyle(
+            RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
+            0x090b10,
+            RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
+          );
+          fx.beginPath();
+          fx.moveTo(breakLeftWingX, breakChevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.lineTo(breakLeftApexX, breakChevCy);
+          fx.lineTo(breakLeftWingX, breakChevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.moveTo(breakRightWingX, breakChevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.lineTo(breakRightApexX, breakChevCy);
+          fx.lineTo(breakRightWingX, breakChevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.strokePath();
+        }
+        if (overheatUnlockDraw) {
+          fx.lineStyle(4.2, 0x090b10, 0.86 * unlockFade);
+          strokePolyRing(fx, reticleX, clampedReticleY, unlockRingR, 24);
         }
 
         // Pass-2: ALL bright foregrounds (Canvas2D fallback)
@@ -37695,109 +38040,28 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      if (!turret.overheated && this.sim.phase === 'combat' && !this.armoryOpen) {
-        const reticleChamber = this.sampleReticleChamberMetrics();
-        const chamberReadyMs = Number.isFinite(this.reticleChamberReadyMs)
-          ? this.reticleChamberReadyMs
-          : 0;
-        const wantsChamberVisual =
-          reticleChamber.valid &&
-          reticleChamber.heavyCadence &&
-          (reticleChamber.chambering || chamberReadyMs > 0);
-        if (!wantsChamberVisual) {
-          this.reticleChamberVisualActive = false;
-        } else {
-          const backingCooldown = Number.isFinite(this.reticleChamberBackingCooldownMs)
-            ? this.reticleChamberBackingCooldownMs
-            : 0;
-          if (this.reticleChamberVisualActive || backingCooldown <= 0) {
-            this.reticleChamberVisualActive = true;
-            this.reticleChamberBackingCooldownMs = Math.max(
-              backingCooldown,
-              RETICLE_CHAMBER_BACKING_COOLDOWN_MS,
-            );
-            if (reticleChamber.chambering) {
-              const reducedMotion = this.isReducedMotionActive();
-              const calmMode = !flashVisible || reducedMotion;
-              const chamberFi =
-                !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
-              const buffered =
-                !this.isManualCoolEngaged() &&
-                ((Number.isFinite(this.fireInputBufferMs) && this.fireInputBufferMs > 0) ||
-                  this.pointerDownLeft);
-              const offColor = buffered
-                ? RETICLE_CHAMBER_ARC_BUFFERED_OFF_COLOR
-                : RETICLE_CHAMBER_ARC_OFF_COLOR;
-              const onColor = buffered
-                ? RETICLE_CHAMBER_ARC_BUFFERED_ON_COLOR
-                : RETICLE_CHAMBER_ARC_ON_COLOR;
-              const offAlpha = buffered ? 0.88 : 0.86;
-              const onAlpha = buffered ? 0.9 : 0.88;
-              const chamberArcColor = calmMode ? offColor : lerpColor(offColor, onColor, chamberFi);
-              const chamberArcAlpha = calmMode
-                ? offAlpha
-                : offAlpha + (onAlpha - offAlpha) * chamberFi;
-              fx.fillStyle(0x090b10, 0.92);
-              fillPolyDisk(
-                fx,
-                reticleX,
-                clampedReticleY,
-                RETICLE_CHAMBER_BACKING_RADIUS,
-                RETICLE_CHAMBER_BACKING_SEGS,
-              );
-              if (reticleChamber.chamberProgress > 0) {
-                drawPrecomputedSweepArcFast(
-                  fx,
-                  reticleX,
-                  clampedReticleY,
-                  RETICLE_CHAMBER_ARC_RADIUS,
-                  reticleChamber.chamberProgress,
-                  RETICLE_CHAMBER_ARC_WIDTH,
-                  chamberArcColor,
-                  chamberArcAlpha,
-                );
-              }
-            } else if (chamberReadyMs > 0) {
-              const reducedMotion = this.isReducedMotionActive();
-              const calmMode = !flashVisible || reducedMotion;
-              const chamberFi =
-                !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
-              const snapProgress =
-                1 - clamp(chamberReadyMs / RETICLE_CHAMBER_READY_SNAP_MS, 0, 1);
-              const pipRadius = reducedMotion
-                ? RETICLE_CHAMBER_READY_PIP_REDUCED_R
-                : RETICLE_CHAMBER_READY_PIP_START_R -
-                  (RETICLE_CHAMBER_READY_PIP_START_R - RETICLE_CHAMBER_READY_PIP_END_R) *
-                    snapProgress;
-              const pipColor = calmMode
-                ? RETICLE_CHAMBER_READY_PIP_OFF_COLOR
-                : lerpColor(
-                    RETICLE_CHAMBER_READY_PIP_OFF_COLOR,
-                    RETICLE_CHAMBER_READY_PIP_ON_COLOR,
-                    chamberFi,
-                  );
-              const pipAlpha = calmMode ? 0.88 : 0.88 + 0.03 * chamberFi * (1 - snapProgress);
-              fx.fillStyle(0x090b10, 0.92);
-              fillPolyDisk(
-                fx,
-                reticleX,
-                clampedReticleY,
-                RETICLE_CHAMBER_BACKING_RADIUS,
-                RETICLE_CHAMBER_BACKING_SEGS,
-              );
-              fx.fillStyle(pipColor, pipAlpha);
-              fillPolyDisk(
-                fx,
-                reticleX,
-                clampedReticleY,
-                pipRadius,
-                RETICLE_CHAMBER_READY_PIP_SEGS,
-              );
-            }
-          }
+      if (chamberDrawMode === 1) {
+        if (chamberProgress > 0) {
+          drawPrecomputedSweepArcFast(
+            fx,
+            reticleX,
+            clampedReticleY,
+            RETICLE_CHAMBER_ARC_RADIUS,
+            chamberProgress,
+            RETICLE_CHAMBER_ARC_WIDTH,
+            chamberArcColor,
+            chamberArcAlpha,
+          );
         }
-      } else {
-        this.reticleChamberVisualActive = false;
+      } else if (chamberDrawMode === 2) {
+        fx.fillStyle(chamberPipColor, chamberPipAlpha);
+        fillPolyDisk(
+          fx,
+          reticleX,
+          clampedReticleY,
+          chamberPipRadius,
+          RETICLE_CHAMBER_READY_PIP_SEGS,
+        );
       }
 
       if (
@@ -37947,6 +38211,7 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (
+        Number.isFinite(this.reticleThrottleShiftMs) &&
         this.reticleThrottleShiftMs > 0 &&
         this.reticleThrottleShiftDir !== 0 &&
         this.sim.phase === 'combat' &&
@@ -38030,140 +38295,41 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      const rawCounterplayBreakMs = this.reticleCounterplayBreakMs;
-      const safeCounterplayBreakMs =
-        Number.isFinite(rawCounterplayBreakMs) && rawCounterplayBreakMs > 0
-          ? rawCounterplayBreakMs
-          : 0;
-      const counterplayBreakKind = this.reticleCounterplayBreakKind;
-      const wantsCounterplayBreakVisual =
-        safeCounterplayBreakMs > 0 &&
-        (counterplayBreakKind === 1 || counterplayBreakKind === 2) &&
-        this.sim.phase === 'combat' &&
-        !this.armoryOpen;
-      if (!wantsCounterplayBreakVisual) {
-        if (this.reticleCounterplayBreakVisualActive) {
-          this.reticleCounterplayBreakVisualActive = false;
-          const prevBreakCooldown =
-            Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
-            this.reticleCounterplayBreakCooldownMs > 0
-              ? this.reticleCounterplayBreakCooldownMs
-              : 0;
-          this.reticleCounterplayBreakCooldownMs = Math.max(
-            prevBreakCooldown,
-            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+      if (counterplayBreakDraw) {
+        if (fxFastPath) {
+          fx.fillStyle(breakColor, breakAlpha);
+          fillMiteredHorizontalChevronFast(
+            fx,
+            breakChevCy,
+            breakLeftApexX,
+            breakLeftWingX,
+            RETICLE_COUNTERPLAY_BREAK_HALF_H,
+            RETICLE_COUNTERPLAY_BREAK_FG_WIDTH,
+            breakColor,
+            breakAlpha,
+            true,
           );
-        }
-      } else {
-        const breakCooldown =
-          Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
-          this.reticleCounterplayBreakCooldownMs > 0
-            ? this.reticleCounterplayBreakCooldownMs
-            : 0;
-        if (this.reticleCounterplayBreakVisualActive || breakCooldown <= 0) {
-          this.reticleCounterplayBreakVisualActive = true;
-          this.reticleCounterplayBreakCooldownMs = Math.max(
-            breakCooldown,
-            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+          fillMiteredHorizontalChevronFast(
+            fx,
+            breakChevCy,
+            breakRightApexX,
+            breakRightWingX,
+            RETICLE_COUNTERPLAY_BREAK_HALF_H,
+            RETICLE_COUNTERPLAY_BREAK_FG_WIDTH,
+            breakColor,
+            breakAlpha,
+            true,
           );
-          const breakProgress =
-            1 - clamp(safeCounterplayBreakMs / RETICLE_COUNTERPLAY_BREAK_BURST_MS, 0, 1);
-          const reducedMotion = this.isReducedMotionActive();
-          const calmMode = !flashVisible || reducedMotion;
-          const breakFi =
-            !calmMode && Number.isFinite(flashIntensity) ? clamp(flashIntensity, 0, 1) : 0;
-          const offColor =
-            counterplayBreakKind === 1
-              ? RETICLE_COUNTERPLAY_GOLD_OFF_COLOR
-              : RETICLE_COUNTERPLAY_CYAN_OFF_COLOR;
-          const onColor =
-            counterplayBreakKind === 1
-              ? RETICLE_COUNTERPLAY_GOLD_ON_COLOR
-              : RETICLE_COUNTERPLAY_CYAN_ON_COLOR;
-          const breakColor = calmMode ? offColor : lerpColor(offColor, onColor, breakFi);
-          const breakAlpha = calmMode ? 0.88 : 0.88 + 0.03 * breakFi * (1 - breakProgress);
-          const popPx = reducedMotion
-            ? 0
-            : RETICLE_COUNTERPLAY_BREAK_POP_PX * (1 - breakProgress);
-          const wingOffset = RETICLE_COUNTERPLAY_BREAK_WING_OFFSET + popPx;
-          const apexOffset = wingOffset + RETICLE_COUNTERPLAY_BREAK_APEX_DELTA;
-          const chevCy = clampedReticleY + RETICLE_COUNTERPLAY_BREAK_CY_OFFSET;
-          const leftWingX = reticleX - wingOffset;
-          const leftApexX = reticleX - apexOffset;
-          const rightWingX = reticleX + wingOffset;
-          const rightApexX = reticleX + apexOffset;
-          if (fxFastPath) {
-            fx.fillStyle(0x090b10, RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA);
-            fillMiteredHorizontalChevronFast(
-              fx,
-              chevCy,
-              leftApexX,
-              leftWingX,
-              RETICLE_COUNTERPLAY_BREAK_HALF_H,
-              RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
-              0x090b10,
-              RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
-              true,
-            );
-            fillMiteredHorizontalChevronFast(
-              fx,
-              chevCy,
-              rightApexX,
-              rightWingX,
-              RETICLE_COUNTERPLAY_BREAK_HALF_H,
-              RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
-              0x090b10,
-              RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
-              true,
-            );
-            fx.fillStyle(breakColor, breakAlpha);
-            fillMiteredHorizontalChevronFast(
-              fx,
-              chevCy,
-              leftApexX,
-              leftWingX,
-              RETICLE_COUNTERPLAY_BREAK_HALF_H,
-              RETICLE_COUNTERPLAY_BREAK_FG_WIDTH,
-              breakColor,
-              breakAlpha,
-              true,
-            );
-            fillMiteredHorizontalChevronFast(
-              fx,
-              chevCy,
-              rightApexX,
-              rightWingX,
-              RETICLE_COUNTERPLAY_BREAK_HALF_H,
-              RETICLE_COUNTERPLAY_BREAK_FG_WIDTH,
-              breakColor,
-              breakAlpha,
-              true,
-            );
-          } else {
-            fx.lineStyle(
-              RETICLE_COUNTERPLAY_BREAK_BACK_WIDTH,
-              0x090b10,
-              RETICLE_COUNTERPLAY_BREAK_BACK_ALPHA,
-            );
-            fx.beginPath();
-            fx.moveTo(leftWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.lineTo(leftApexX, chevCy);
-            fx.lineTo(leftWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.moveTo(rightWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.lineTo(rightApexX, chevCy);
-            fx.lineTo(rightWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.strokePath();
-
-            fx.lineStyle(RETICLE_COUNTERPLAY_BREAK_FG_WIDTH, breakColor, breakAlpha);
-            fx.beginPath();
-            fx.moveTo(leftWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.lineTo(leftApexX, chevCy);
-            fx.lineTo(leftWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.moveTo(rightWingX, chevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.lineTo(rightApexX, chevCy);
-            fx.lineTo(rightWingX, chevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
-            fx.strokePath();
-          }
+        } else {
+          fx.lineStyle(RETICLE_COUNTERPLAY_BREAK_FG_WIDTH, breakColor, breakAlpha);
+          fx.beginPath();
+          fx.moveTo(breakLeftWingX, breakChevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.lineTo(breakLeftApexX, breakChevCy);
+          fx.lineTo(breakLeftWingX, breakChevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.moveTo(breakRightWingX, breakChevCy - RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.lineTo(breakRightApexX, breakChevCy);
+          fx.lineTo(breakRightWingX, breakChevCy + RETICLE_COUNTERPLAY_BREAK_HALF_H);
+          fx.strokePath();
         }
       }
 
@@ -38327,45 +38493,21 @@ export class AshtideScene extends Phaser.Scene {
         this.overheatReticleLabel.setVisible(true);
       } else {
         this.overheatReticleLabel.setVisible(false);
-        if (this.overheatUnlockReticleMs > 0 && this.sim.phase === 'combat' && !this.armoryOpen) {
-          const progress = 1 - clamp(this.overheatUnlockReticleMs / OVERHEAT_UNLOCK_RETICLE_MS, 0, 1);
-          const snapEase = 1 - (1 - progress) * (1 - progress);
-          const reducedMotion = this.isReducedMotionActive();
-          const ringR = reducedMotion ? 13 : 18 - 7.5 * snapEase;
-          const fade = 1 - progress * progress;
-          if (fade > 0.01) {
-            const calmUnlock = !flashVisible || reducedMotion;
-            const unlockColor = calmUnlock
-              ? 0x5ea3cc
-              : lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity);
-            const unlockAlpha = (calmUnlock ? 0.84 : 0.84 + 0.14 * flashIntensity) * fade;
-            if (fxFastPath) {
-              drawPrecomputedRingFast(
-                fx,
-                reticleX,
-                clampedReticleY,
-                ringR,
-                24,
-                4.2,
-                0x090b10,
-                0.86 * fade,
-              );
-              drawPrecomputedRingFast(
-                fx,
-                reticleX,
-                clampedReticleY,
-                ringR,
-                24,
-                2.0,
-                unlockColor,
-                unlockAlpha,
-              );
-            } else {
-              fx.lineStyle(4.2, 0x090b10, 0.86 * fade);
-              strokePolyRing(fx, reticleX, clampedReticleY, ringR, 24);
-              fx.lineStyle(2.0, unlockColor, unlockAlpha);
-              strokePolyRing(fx, reticleX, clampedReticleY, ringR, 24);
-            }
+        if (overheatUnlockDraw) {
+          if (fxFastPath) {
+            drawPrecomputedRingFast(
+              fx,
+              reticleX,
+              clampedReticleY,
+              unlockRingR,
+              24,
+              2.0,
+              unlockColor,
+              unlockAlpha,
+            );
+          } else {
+            fx.lineStyle(2.0, unlockColor, unlockAlpha);
+            strokePolyRing(fx, reticleX, clampedReticleY, unlockRingR, 24);
           }
         }
       }
