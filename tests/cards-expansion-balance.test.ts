@@ -3124,13 +3124,13 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const r2 = countCrits(secCrit, 120, 460, false);
     expect(r2.crits).toBeGreaterThan(0);
     expect(r2.triggers).toBe(0);
-    // 3) True terminal hits (piercedCount=4 kill refund +2 -> piercedCount=6 2nd terminal) -> EXACTLY 2
+    // 3) True terminal hits (#436 Q10P maxStartingPierceLeft=2: piercedCount=2 kill refund +2 -> piercedCount=4 2nd terminal) -> EXACTLY 2
     const termCol = mkCritTurret('ridgebreaker', ['ballistics-terminal-execution']);
     termCol.ashers = [580, 530, 480, 430, 380, 330, 280].map((y, idx) =>
-      makeAsher({ id: 8510 + idx, x: TURRET_X, y, hp: idx === 4 ? 40 : 9999, maxHp: 9999, vy: 0 }),
+      makeAsher({ id: 8510 + idx, x: TURRET_X, y, hp: idx === 2 ? 40 : 9999, maxHp: 9999, vy: 0 }),
     );
     expect(countCrits(termCol, 45, 280, false).triggers).toBe(2);
-    // 4) #22 Redline Governor (+1 pierce in redline) shifts ashlance terminal depth 4 -> 5
+    // 4) #22 Redline Governor (+1 pierce in redline) shifts ashlance terminal depth 2 -> 3
     const govTerm = mkCritTurret('ashlance', ['chassis-redline-governor', 'ballistics-terminal-execution']);
     govTerm.turret.heat = 76;
     govTerm.ashers = [600, 550, 500, 450, 400, 350].map((y, idx) =>
