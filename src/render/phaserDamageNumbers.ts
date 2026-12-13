@@ -42,8 +42,9 @@ export const DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS = 340;
 
 const DAMAGE_TAIL_FADE_START_NORMAL = DEFAULT_FEEL_CONFIG.damageNumbers.fadeOutStartRatio;
 const DAMAGE_TAIL_FADE_START_CRIT = clamp01(DAMAGE_TAIL_FADE_START_NORMAL + 0.03);
-const DAMAGE_TAIL_FADE_EXTRA_EXP = 0.85;
-const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.16;
+const DAMAGE_TAIL_FADE_EXTRA_EXP_NON_CRIT = 0.5;
+const DAMAGE_TAIL_FADE_EXTRA_EXP_CRIT = 0.85;
+const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.26;
 const DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT = 0.32;
 const CRIT_PLATE_INTERIOR_FADE_END_ALPHA = 0.65;
 const CRIT_PLATE_INTERIOR_FADE_START_ALPHA = 0.75;
@@ -79,9 +80,9 @@ function hasValidWebGLTexture(
 
 /**
  * Shapes combat damage-number tail alpha strictly within the final fadeout tail
- * (`progress > fadeStart`), steepening `(1 - tailT)` to `~1.85` power and snapping
- * cleanly to `0` below `0.16` (`0.32` for crit plates/tabs) so fading popups vanish
- * crisply instead of lingering as muddy low-contrast dark-brown ghosts over asphalt.
+ * (`progress > fadeStart`), using a gentler `1.5` power and `0.26` crisp snap cutoff for
+ * non-crit popups (lifting `580/680` glance opacity while vanishing muddy `0.16..0.25` ghosts)
+ * and preserving `1.85` power with `0.32` cutoff for crit plates/tabs.
  * Hold-window (`progress <= fadeStart`) and non-aging synthetic items preserve linear `rawAlpha`.
  */
 export function resolveCrispDamageNumberAlpha(
@@ -105,7 +106,9 @@ export function resolveCrispDamageNumberAlpha(
     return safeAlpha;
   }
   const tailT = clamp01((progress - fadeStart) / (1 - fadeStart));
-  const shaped = safeAlpha * Math.pow(1 - tailT, DAMAGE_TAIL_FADE_EXTRA_EXP);
+  const extraExp =
+    tier === 'crit' ? DAMAGE_TAIL_FADE_EXTRA_EXP_CRIT : DAMAGE_TAIL_FADE_EXTRA_EXP_NON_CRIT;
+  const shaped = safeAlpha * Math.pow(1 - tailT, extraExp);
   const cutoff = tier === 'crit' ? DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT : DAMAGE_TAIL_FADE_CUTOFF_ALPHA;
   return shaped < cutoff ? 0 : clamp01(shaped);
 }
