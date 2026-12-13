@@ -3130,7 +3130,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       makeAsher({ id: 8510 + idx, x: TURRET_X, y, hp: idx === 2 ? 40 : 9999, maxHp: 9999, vy: 0 }),
     );
     expect(countCrits(termCol, 45, 280, false).triggers).toBe(2);
-    // 4) #22 Redline Governor (+1 pierce in redline) shifts ashlance terminal depth 2 -> 3
+    // 4) #22 Redline Governor (+1 pierce in redline) shifts ashlance Q10P terminal depth 2 -> 3
     const govTerm = mkCritTurret('ashlance', ['chassis-redline-governor', 'ballistics-terminal-execution']);
     govTerm.turret.heat = 76;
     govTerm.ashers = [600, 550, 500, 450, 400, 350].map((y, idx) =>
@@ -5241,5 +5241,227 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       '#59 +Infinity weldLastFireTick must be treated as stale so bot resumes firing instead of pausing for #25',
     ).toBe(true);
     expect(weldInfBot.slagBleedHoldTicksLeft).toBe(0);
+  });
+
+  it('[Post-#460 Bot & Telemetry Precision] gates #59 Tier 0 refill to quiet non-boss tides and hardens #33 Q10P pierce cap & telemetry edge cases', () => {
+    // 1) #59 Weld Drone Bay: dense surge (6 enemies at y=420) must NOT starve DPS at Tier 0
+    const weldDense = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldDense.cardMods.ventBarrierHp = 0;
+    weldDense.turret.heat = 20;
+    weldDense.ashers = Array.from({ length: 6 }, (_, i) =>
+      makeAsher({ id: 99984 + i, x: TURRET_X - 75 + i * 30, y: 420, vy: 0, hp: 300, maxHp: 300 }),
+    );
+    const weldDenseIn = chooseExpansionBotInput(weldDense, 'ashrain', createExpansionBotState());
+    expect(weldDenseIn.holdFire).toBe(true);
+    expect(
+      weldDenseIn.throttleTier,
+      '#59 dense 6-enemy surge at y=420 must keep combat DPS tier (>= 2) instead of forcing Tier 0',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Live Boss encounter (even solo at y=380) must NOT starve Boss DPS at Tier 0
+    const weldBoss = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldBoss.cardMods.ventBarrierHp = 0;
+    weldBoss.turret.heat = 20;
+    weldBoss.ashers = [
+      makeAsher({ id: 99990, x: TURRET_X, y: 380, vy: 0, hp: 2000, maxHp: 2000, isBoss: true }),
+    ];
+    const weldBossIn = chooseExpansionBotInput(weldBoss, 'ashrain', createExpansionBotState());
+    expect(weldBossIn.holdFire).toBe(true);
+    expect(
+      weldBossIn.throttleTier,
+      '#59 live Boss encounter must keep combat DPS tier (>= 2) instead of forcing Tier 0',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Mid-field contact (even 1 enemy at y=480 >= 460) must NOT force Tier 0
+    const weldMid = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldMid.cardMods.ventBarrierHp = 0;
+    weldMid.turret.heat = 20;
+    weldMid.ashers = [makeAsher({ id: 99991, x: TURRET_X, y: 480, vy: 0, hp: 300, maxHp: 300 })];
+    const weldMidIn = chooseExpansionBotInput(weldMid, 'ashrain', createExpansionBotState());
+    expect(weldMidIn.holdFire).toBe(true);
+    expect(
+      weldMidIn.throttleTier,
+      '#59 mid-field enemy at y=480 must keep combat DPS tier (>= 2)',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Positive control: quiet non-boss tide (2 enemies at y=420 < 460) DOES dip to Tier 0 for 1.5x weld drone speed
+    const weldQuiet = makeBotTestState('ashrain', ['survival-weld-drone-bay']);
+    weldQuiet.cardMods.ventBarrierHp = 0;
+    weldQuiet.turret.heat = 20;
+    weldQuiet.ashers = [
+      makeAsher({ id: 99992, x: TURRET_X - 20, y: 420, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99993, x: TURRET_X + 20, y: 420, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    const weldQuietIn = chooseExpansionBotInput(weldQuiet, 'ashrain', createExpansionBotState());
+    expect(weldQuietIn.holdFire).toBe(true);
+    expect(
+      weldQuietIn.throttleTier,
+      'positive control: quiet 2-enemy tide at y=420 uses Tier 0 for 1.5x weld speed',
+    ).toBe(0);
+
+    // 2) #33 same-tick fire + terminal-pierce hit telemetry must honor terminalMaxStartingPierceLeft (Q10P cap = 2)
+    const owned33 = new Set<string>(['ballistics-terminal-execution']);
+    const sameTick33 = makeBotTestState('ridgebreaker', ['ballistics-terminal-execution']);
+    sameTick33.turret.spec = { ...sameTick33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    sameTick33.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 12, DEFENSE_LINE_Y - 22].map((y, idx) =>
+      makeAsher({ id: 99994 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const counts33 = new Map<string, number>();
+    const evs33 = stepSimWithCardTelemetry(
+      sameTick33,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33,
+      counts33,
+    );
+    const hitCount33 = evs33.filter((ev) => ev.type === 'hit').length;
+    expect(hitCount33, 'setup sanity: all 3 close collinear targets must be pierced on the same tick as fire').toBe(3);
+    expect(
+      counts33.get('ballistics-terminal-execution') ?? 0,
+      '#33 same-tick fire+hit on ridgebreaker (Q10P maxStartingPierceLeft=2) must record exactly 1 terminal trigger',
+    ).toBe(1);
+
+    // 3) #33 + #22 Redline Governor (+1 pierce in redline) on same-tick fire+hit -> ashlance (pierce=6, Q10P cap 2 + gov 1 = 3)
+    const owned33Gov = new Set<string>(['chassis-redline-governor', 'ballistics-terminal-execution']);
+    const sameTickGov = makeBotTestState('ashlance', ['chassis-redline-governor', 'ballistics-terminal-execution']);
+    sameTickGov.turret.spec = { ...sameTickGov.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    sameTickGov.turret.heat = 76;
+    sameTickGov.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 9, DEFENSE_LINE_Y - 16, DEFENSE_LINE_Y - 23].map((y, idx) =>
+      makeAsher({ id: 99997 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const countsGov = new Map<string, number>();
+    const evsGov = stepSimWithCardTelemetry(
+      sameTickGov,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33Gov,
+      countsGov,
+    );
+    const hitCountGov = evsGov.filter((ev) => ev.type === 'hit').length;
+    expect(hitCountGov, 'setup sanity: all 4 close collinear targets must be pierced on the same tick as fire').toBe(4);
+    expect(
+      countsGov.get('ballistics-terminal-execution') ?? 0,
+      '#33+#22 same-tick fire+hit on ashlance in redline (cap 2 + gov 1 = 3) must record exactly 1 terminal trigger',
+    ).toBe(1);
+
+    // 4) [R45 P1-1] NaN/Infinity terminalKillPierceRefund & terminalMaxRefundsPerProj must fail safe (no dropped k=0 or infinite loop)
+    const nanRefund33 = makeBotTestState('ridgebreaker', ['ballistics-terminal-execution']);
+    nanRefund33.turret.spec = { ...nanRefund33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    nanRefund33.expansionMods!.terminalKillPierceRefund = Number.NaN;
+    nanRefund33.expansionMods!.terminalMaxRefundsPerProj = Number.NaN;
+    nanRefund33.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 12, DEFENSE_LINE_Y - 22].map((y, idx) =>
+      makeAsher({ id: 100010 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const nanCounts33 = new Map<string, number>();
+    stepSimWithCardTelemetry(
+      nanRefund33,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33,
+      nanCounts33,
+    );
+    expect(
+      nanCounts33.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P1-1] NaN terminal refund fields must fall back to defaults and still count k=0 terminal hit',
+    ).toBe(1);
+
+    const infRefund33 = makeBotTestState('ridgebreaker', ['ballistics-terminal-execution']);
+    infRefund33.turret.spec = { ...infRefund33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    infRefund33.expansionMods!.terminalKillPierceRefund = Number.POSITIVE_INFINITY;
+    infRefund33.expansionMods!.terminalMaxRefundsPerProj = Number.POSITIVE_INFINITY;
+    infRefund33.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 12, DEFENSE_LINE_Y - 22].map((y, idx) =>
+      makeAsher({ id: 100013 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    const infCounts33 = new Map<string, number>();
+    stepSimWithCardTelemetry(
+      infRefund33,
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33,
+      infCounts33,
+    );
+    expect(
+      infCounts33.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P1-1] +Infinity terminalMaxRefundsPerProj must fail safe without looping and still count k=0 terminal hit',
+    ).toBe(1);
+
+    // 5) [R45 P1-2] delayed_mortar (cinderlob) with synthetic #33 must NEVER count mortar blast crits as terminal triggers
+    const mortar33 = makeBotTestState('cinderlob');
+    mortar33.turret.spec = { ...mortar33.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    Object.assign(mortar33.expansionMods!, {
+      hasTerminalExecution: true,
+      terminalInitialPierceDelta: -1,
+      terminalMaxStartingPierceLeft: 2,
+      terminalDamageMult: 1.35,
+      terminalKillPierceRefund: 2,
+      terminalMaxRefundsPerProj: 2,
+    });
+    mortar33.ashers = [makeAsher({ id: 100020, x: TURRET_X, y: 520, hp: 9999, maxHp: 9999, vy: 0 })];
+    const mortarCounts = new Map<string, number>();
+    let mortarCrits = 0;
+    for (let t = 0; t < 200; t += 1) {
+      for (const ev of stepSimWithCardTelemetry(
+        mortar33,
+        { aimX: TURRET_X, aimY: 520, holdFire: true, throttleTier: 0 },
+        owned33,
+        mortarCounts,
+      )) {
+        if (ev.type === 'hit' && ev.isCrit) mortarCrits += 1;
+      }
+    }
+    expect(mortarCrits, 'setup sanity: delayed_mortar shell must detonate and crit').toBeGreaterThan(0);
+    expect(
+      mortarCounts.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P1-2] delayed_mortar crit must never be counted as #33 terminal hit',
+    ).toBe(0);
+
+    // 6) [R45 P2-3] rapid_stream (ashrain, spec.pierce=1) odd vs even shot in redline with #22+#33:
+    //    odd shot skips #22 +1 pierce -> pierceLeft=0 (1 hit, terminal at depth 0);
+    //    even shot gets #22 +1 pierce -> pierceLeft=1 (2 hits, terminal at depth 1)
+    const makeRapid33 = (shotsFired: number): SimState => {
+      const s = makeBotTestState('ashrain', ['chassis-redline-governor']);
+      s.turret.spec = { ...s.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+      s.turret.heat = 76;
+      s.turret.shotsFired = shotsFired;
+      Object.assign(s.expansionMods!, {
+        hasTerminalExecution: true,
+        terminalInitialPierceDelta: -1,
+        terminalMaxStartingPierceLeft: 2,
+        terminalDamageMult: 1.35,
+        terminalKillPierceRefund: 2,
+        terminalMaxRefundsPerProj: 2,
+      });
+      s.ashers = [DEFENSE_LINE_Y - 2, DEFENSE_LINE_Y - 8].map((y, idx) =>
+        makeAsher({ id: 100030 + shotsFired * 10 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+      );
+      return s;
+    };
+    const oddRapidCounts = new Map<string, number>();
+    const oddRapidEvs = stepSimWithCardTelemetry(
+      makeRapid33(1),
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33Gov,
+      oddRapidCounts,
+    );
+    expect(
+      oddRapidEvs.filter((ev) => ev.type === 'hit').length,
+      'setup sanity: odd rapid_stream shot with pierceLeft=0 hits exactly 1 target on fire tick',
+    ).toBe(1);
+    expect(
+      oddRapidCounts.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P2-3] rapid_stream odd shot in redline (#22 skipped) must record terminal hit at depth 0',
+    ).toBe(1);
+
+    const evenRapidCounts = new Map<string, number>();
+    const evenRapidEvs = stepSimWithCardTelemetry(
+      makeRapid33(0),
+      { aimX: TURRET_X, aimY: DEFENSE_LINE_Y - 40, holdFire: true, throttleTier: 0 },
+      owned33Gov,
+      evenRapidCounts,
+    );
+    expect(
+      evenRapidEvs.filter((ev) => ev.type === 'hit').length,
+      'setup sanity: even rapid_stream shot with pierceLeft=1 pierces both close targets on fire tick',
+    ).toBe(2);
+    expect(
+      evenRapidCounts.get('ballistics-terminal-execution') ?? 0,
+      '[R45 P2-3] rapid_stream even shot in redline (#22 +1 pierce) must record terminal hit at depth 1 (not depth 0)',
+    ).toBe(1);
   });
 });

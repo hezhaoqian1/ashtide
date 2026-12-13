@@ -167,9 +167,7 @@ function probeTcpPortState(
   if (signal?.aborted) {
     return Promise.resolve('timeout');
   }
-  const safeTimeoutMs = Number.isFinite(timeoutMs)
-    ? Math.min(2_147_483_647, Math.max(1, Math.trunc(timeoutMs)))
-    : 400;
+  const safeTimeoutMs = sanitizeTimeoutMs(timeoutMs, 400);
   return new Promise<TcpPortProbeState>((resolveState) => {
     const socket = createConnection({ host, port });
     let settled = false;
@@ -280,6 +278,7 @@ export interface AshtideHttpProbeResult {
   readonly qaRoot: string | null;
   readonly matchesQaRoot: boolean;
   readonly instanceId: string | null;
+  readonly phaserMode: string | null;
   readonly status: number;
 }
 
@@ -290,9 +289,7 @@ export async function probeAshtideHttp(
   signal?: AbortSignal,
 ): Promise<AshtideHttpProbeResult> {
   try {
-    const safeTimeoutMs = Number.isFinite(timeoutMs)
-      ? Math.min(2_147_483_647, Math.max(1, Math.trunc(timeoutMs)))
-      : 2_000;
+    const safeTimeoutMs = sanitizeTimeoutMs(timeoutMs, 2_000);
     const timeoutSignal = AbortSignal.timeout(safeTimeoutMs);
     const requestSignal =
       signal !== undefined ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
@@ -305,6 +302,7 @@ export async function probeAshtideHttp(
         qaRoot: null,
         matchesQaRoot: false,
         instanceId: null,
+        phaserMode: null,
         status: res.status,
       };
     }
@@ -323,6 +321,8 @@ export async function probeAshtideHttp(
           normalizeComparablePath(qaRoot) === normalizeComparablePath(expectedQaRoot);
     const rawInstanceId = res.headers.get('x-ashtide-qa-instance')?.trim() ?? '';
     const instanceId = rawInstanceId.length > 0 ? rawInstanceId : null;
+    const rawPhaserMode = res.headers.get('x-ashtide-qa-phaser-mode')?.trim().toLowerCase() ?? '';
+    const phaserMode = rawPhaserMode.length > 0 ? rawPhaserMode : null;
     return {
       ok: true,
       isAshtide,
@@ -330,6 +330,7 @@ export async function probeAshtideHttp(
       qaRoot,
       matchesQaRoot,
       instanceId,
+      phaserMode,
       status: res.status,
     };
   } catch {
@@ -340,6 +341,7 @@ export async function probeAshtideHttp(
       qaRoot: null,
       matchesQaRoot: false,
       instanceId: null,
+      phaserMode: null,
       status: 0,
     };
   }
@@ -359,8 +361,16 @@ function isMatchingQaServerProbe(
     probe.isAshtide &&
     probe.hasCrossOriginIsolation &&
     probe.matchesQaRoot &&
+    (probe.phaserMode === null || probe.phaserMode === 'slim') &&
     (excludeInstanceId === undefined || probe.instanceId !== excludeInstanceId)
   );
+}
+
+function formatIncompatibleAshtideServerDetail(
+  probe: AshtideHttpProbeResult,
+  expectedQaRoot: string,
+): string {
+  return `(COOP/COEP=${String(probe.hasCrossOriginIsolation)}, X-Ashtide-Qa-Root=${String(probe.qaRoot)}, expected=${expectedQaRoot}, X-Ashtide-Qa-Phaser-Mode=${probe.phaserMode ?? 'none'})`;
 }
 
 type WarmingPollResult =
@@ -564,7 +574,7 @@ export async function ensureViteServer(
         }
         if (probe.ok && probe.isAshtide) {
           throw new Error(
-            `Port ${port} is occupied by an incompatible Ashtide server (COOP/COEP=${String(probe.hasCrossOriginIsolation)}, X-Ashtide-Qa-Root=${String(probe.qaRoot)}, expected=${normalizedProjectRoot}). Stop it or use a different --port.`,
+            `Port ${port} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot)}. Stop it or use a different --port.`,
           );
         }
         throw new Error(
@@ -704,6 +714,15 @@ export async function ensureViteServer(
           });
           if (pollResult.outcome === 'matched') {
             return await reuseSiblingServer(resolvedPort, siblingBaseUrl, 'early-exit');
+          }
+          if (
+            pollResult.outcome === 'incompatible' &&
+            pollResult.probe.ok &&
+            pollResult.probe.isAshtide
+          ) {
+            throw new Error(
+              `Vite exited early with code ${exitCode} while starting on port ${port}: port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(pollResult.probe, normalizedProjectRoot)}.\n${logs.join('')}`,
+            );
           }
         }
         throw new Error(

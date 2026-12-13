@@ -9,6 +9,7 @@ import {
   ONBOARDING_CONFIRM_DONE_MS,
   ONBOARDING_CONFIRM_STEP_MS,
   ONBOARDING_MAX_PROMPT_CHARS,
+  ONBOARDING_NEW_TURRET_TIP_DURATION_MS,
   ONBOARDING_PULSE_HZ,
   ONBOARDING_PULSE_STEADY_ALPHA,
   ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO,
@@ -21,6 +22,7 @@ import {
   ONBOARDING_THROTTLE_TIMEOUT_MS,
   OnboardingFlowController,
   createOnboardingViewScratch,
+  getNewTurretTip,
 } from '../src/game/onboardingFlow.ts';
 import {
   MAX_SUPPRESSED_POINTERS,
@@ -5810,5 +5812,137 @@ describe('[Wave-18 P2-1] Cross-tab onboarding completion persistence', () => {
           r.w === ONBOARDING_BANNER_RECT.w,
       ),
     ).toBe(true);
+  });
+
+  it('[Commit M10] New-turret first-deployment micro-tip covers all 5 unlockable turrets cleanly, respects bannerDeferred/expiry/phase-exit/session-dedupe, and never disturbs Run-1 onboarding', () => {
+    const viewIn = {
+      phase: 'combat' as const,
+      isTouchMode: false,
+      visualTimeMs: 2000,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    // 1. Starter turret ('ashrain'), unknown keys, and prototype keys return null cleanly
+    expect(getNewTurretTip('ashrain')).toBeNull();
+    expect(getNewTurretTip('unknown-turret')).toBeNull();
+    expect(getNewTurretTip('toString')).toBeNull();
+    expect(getNewTurretTip('constructor')).toBeNull();
+    expect(getNewTurretTip('__proto__')).toBeNull();
+
+    // 2. All 5 unlockable turrets have crisp 2-char badges & <= 22-char / <= 260px (13px CJK) prompts inside the 308px text slot
+    const unlockableIds = ['ridgebreaker', 'cinderlob', 'mawbore', 'ashlance', 'tidereel'] as const;
+    for (const id of unlockableIds) {
+      const tip = getNewTurretTip(id);
+      expect(tip, `${id} must define a delivery micro-tip`).not.toBeNull();
+      expect(tip!.badge.length).toBe(2);
+      expect(tip!.prompt.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+      let estWidthPx = 0;
+      for (let i = 0; i < tip!.prompt.length; i += 1) {
+        estWidthPx += tip!.prompt.charCodeAt(i) > 0xff ? 13 : 7.4;
+      }
+      expect(estWidthPx, `${id} prompt must fit comfortably inside 308px banner slot`).toBeLessThanOrEqual(260);
+    }
+
+    // 3. Disabled or incomplete Run-1 controllers reject triggerNewTurretTip without burning session dedupe
+    const disabledCtrl = new OnboardingFlowController({
+      initialProgress: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      disabled: true,
+    });
+    expect(disabledCtrl.triggerNewTurretTip('ridgebreaker')).toBe(false);
+    expect(disabledCtrl.isNewTurretTipActive()).toBe(false);
+
+    const run1Ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    expect(run1Ctrl.triggerNewTurretTip('ridgebreaker')).toBe(false);
+    expect(run1Ctrl.isNewTurretTipActive()).toBe(false);
+    // Completing Run-1 onboarding later still allows 'ridgebreaker' to coach once
+    run1Ctrl.syncExternalProgress({ completed: true, aimed: true, shiftedThrottle: true, pickedCard: true });
+    expect(run1Ctrl.triggerNewTurretTip('ridgebreaker')).toBe(true);
+    expect(run1Ctrl.isNewTurretTipActive()).toBe(true);
+
+    // 4. Full lifecycle on completed veteran controller: deferred during 1500ms wave banner, visible for exact 6500ms, calm cueTarget='none'
+    const ctrl = new OnboardingFlowController({
+      initialProgress: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    expect(ctrl.triggerNewTurretTip('ashrain')).toBe(false);
+    expect(ctrl.triggerNewTurretTip('ridgebreaker')).toBe(true);
+    expect(ctrl.isNewTurretTipActive()).toBe(true);
+
+    // Deferred behind 1500ms Tide-1 wave banner: remaining duration stays frozen
+    for (let t = 0; t < 1500; t += 50) {
+      expect(ctrl.step(50, 'combat', true)).toBe(false);
+    }
+    const visibleView = ctrl.getViewState(viewIn);
+    expect(visibleView.active).toBe(true);
+    expect(visibleView.bannerVisible).toBe(true);
+    expect(visibleView.step).toBe('done');
+    expect(visibleView.cueTarget).toBe('none');
+    expect(visibleView.pulseAlpha).toBe(0);
+    expect(visibleView.stepTag).toBe('断脊');
+    expect(visibleView.promptText).toBe(getNewTurretTip('ridgebreaker')!.prompt);
+
+    // Exact duration: still active at duration - 1ms, dismissed cleanly at duration
+    expect(ctrl.step(ONBOARDING_NEW_TURRET_TIP_DURATION_MS - 1, 'combat', false)).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(true);
+    expect(ctrl.getViewState(viewIn).bannerVisible).toBe(true);
+    expect(ctrl.step(1, 'combat', false)).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(false);
+    expect(ctrl.getViewState(viewIn).active).toBe(false);
+    expect(ctrl.getViewState(viewIn).bannerVisible).toBe(false);
+
+    // 5. Session-scoped deduplication: re-launching with 'ridgebreaker' NEVER nags twice, while switching to 'cinderlob' coaches once
+    ctrl.resetForNewRun();
+    expect(ctrl.triggerNewTurretTip('ridgebreaker')).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(false);
+
+    expect(ctrl.triggerNewTurretTip('cinderlob')).toBe(true);
+    const cinderView = ctrl.getViewState(viewIn);
+    expect(cinderView.bannerVisible).toBe(true);
+    expect(cinderView.stepTag).toBe('余烬');
+    expect(cinderView.promptText).toBe(getNewTurretTip('cinderlob')!.prompt);
+
+    // 6. Leaving combat (e.g. Tide-1 clear -> 'intermission' / 'upgrade') immediately dismisses the tip so it never leaks into Tide 2
+    expect(ctrl.step(16, 'intermission', false)).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(false);
+    expect(ctrl.getViewState(viewIn).active).toBe(false);
+
+    // 7. recordRunEnded / resetForNewRun clears any active tip cleanly
+    expect(ctrl.triggerNewTurretTip('mawbore')).toBe(true);
+    expect(ctrl.isNewTurretTipActive()).toBe(true);
+    ctrl.recordRunEnded({ finalTide: 1, kills: 3 });
+    expect(ctrl.isNewTurretTipActive()).toBe(false);
+    expect(ctrl.triggerNewTurretTip('mawbore')).toBe(false);
+
+    // 8. [Commit M11 hardening] Non-finite/non-positive dtMs, non-string turretId, and same-frame thermal-rescue expiry snapshot
+    expect(ctrl.triggerNewTurretTip(null as unknown as 'ashlance')).toBe(false);
+    expect(ctrl.triggerNewTurretTip(123 as unknown as 'ashlance')).toBe(false);
+    expect(ctrl.triggerNewTurretTip('ashlance')).toBe(true);
+    for (const badDt of [Number.NaN, 0, -50, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(ctrl.step(badDt, 'combat', false)).toBe(false);
+    }
+    expect(ctrl.step(ONBOARDING_NEW_TURRET_TIP_DURATION_MS - 1, 'combat', false)).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(true);
+    expect(ctrl.step(1, 'combat', false)).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(false);
+
+    // Same-frame thermal rescue expiry must NOT consume turret-tip countdown in the exact frame thermal rescue expires
+    const rescueThenTipCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    rescueThenTipCtrl.recordCardPicked();
+    rescueThenTipCtrl.step(ONBOARDING_CONFIRM_DONE_MS, 'combat', false);
+    expect(rescueThenTipCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(rescueThenTipCtrl.triggerNewTurretTip('tidereel')).toBe(true);
+    // Advance full ONBOARDING_THERMAL_RESCUE_DURATION_MS (7500ms > 6500ms) in one tick:
+    // thermal rescue expires this frame, so hadThermalRescueBefore freezes turretTipRemainingMs at full 6500ms!
+    rescueThenTipCtrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS, 'combat', false);
+    expect(rescueThenTipCtrl.isThermalRescueActive()).toBe(false);
+    expect(rescueThenTipCtrl.isNewTurretTipActive()).toBe(true);
+    rescueThenTipCtrl.step(ONBOARDING_NEW_TURRET_TIP_DURATION_MS - 1, 'combat', false);
+    expect(rescueThenTipCtrl.isNewTurretTipActive()).toBe(true);
+    rescueThenTipCtrl.step(1, 'combat', false);
+    expect(rescueThenTipCtrl.isNewTurretTipActive()).toBe(false);
   });
 });

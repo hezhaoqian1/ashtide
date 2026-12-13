@@ -47,6 +47,9 @@ export const SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX = 424;
 /** Maximum logical width (px) for the Upgrade hover/long-press detail panel title at 12.5px CJK sizing (`UPGRADE_DETAIL_WRAP_W = 444 - 28`). */
 export const UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX = 416;
 
+/** Maximum logical width (px) for the centered Upgrade overlay sub-hint at 15px CJK sizing (clears 40px margins on 540px world). */
+export const UPGRADE_SUBHINT_MAX_WIDTH_PX = 460;
+
 export type SettlementRecapHeadlineTone = 'boss_close' | 'defeat_cause' | 'loadout';
 
 export interface SettlementFatalCause {
@@ -1420,6 +1423,88 @@ export function formatUpgradeDetailTitle(input: FormatUpgradeDetailTitleInput): 
     return singleCandidate;
   }
   return base;
+}
+
+export interface FormatUpgradeSubHintInput {
+  readonly isTouchMode: boolean;
+  readonly isFieldTuning: boolean;
+  readonly keyHintList: string;
+  readonly isOnboardingT3BuildLink?: boolean;
+  readonly hasDirectSynergy?: boolean;
+  readonly hasSameArchetype?: boolean;
+  readonly ownedCardName?: string;
+  readonly maxWidthPx?: number;
+}
+
+export interface UpgradeSubHintView {
+  readonly text: string;
+  readonly highlighted: boolean;
+}
+
+/**
+ * Formats the Upgrade overlay sub-hint (`15px` CJK, default `<= 460px` centered inside 540px world).
+ * During Tide-3 onboarding build-synergy drafts (`appliedUpgrades.length === 1`), highlights the
+ * connection to the player's Tide-1 card immediately (even before hover / on touch where hover does
+ * not exist), with strict 3-tier width fallback and zero PC keybind leakage in touch mode.
+ */
+export function formatUpgradeSubHint(input: FormatUpgradeSubHintInput): UpgradeSubHintView {
+  const isTouchMode = input?.isTouchMode === true;
+  const isFieldTuning = input?.isFieldTuning === true;
+  const rawKeyHint = typeof input?.keyHintList === 'string' ? input.keyHintList.trim() : '';
+  const safeKeyHint = rawKeyHint.length > 0 ? rawKeyHint : '1/2/3';
+  const baselineText = isTouchMode
+    ? isFieldTuning
+      ? '轻点一张卡片挑选野战整备'
+      : '轻点选卡 · 长按卡片查看精确数值'
+    : isFieldTuning
+      ? `点击卡片或按数字键 ${safeKeyHint} 挑选一项野战整备`
+      : `点击或按 ${safeKeyHint} 选卡 · 悬停查看精确数值`;
+
+  const hasDirectSynergy = input?.hasDirectSynergy === true;
+  const hasSameArchetype = input?.hasSameArchetype === true;
+  if (
+    isFieldTuning ||
+    input?.isOnboardingT3BuildLink !== true ||
+    (!hasDirectSynergy && !hasSameArchetype)
+  ) {
+    return { text: baselineText, highlighted: false };
+  }
+
+  const safeOwnedName = typeof input.ownedCardName === 'string' ? input.ownedCardName.trim() : '';
+  if (safeOwnedName.length === 0) {
+    return { text: baselineText, highlighted: false };
+  }
+
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : UPGRADE_SUBHINT_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+  const badge = hasDirectSynergy ? '协同' : '同系';
+  const relation = hasDirectSynergy ? '联动' : '同流派';
+
+  const tier1 = isTouchMode
+    ? `亮标「${badge}」与「${safeOwnedName}」${relation} · 轻点选 / 长按看详情`
+    : `亮标「${badge}」与「${safeOwnedName}」${relation} · 按 ${safeKeyHint} 选卡`;
+  if (estimateCjkTenths(tier1, 150, 85) <= maxWidthTenths) {
+    return { text: tier1, highlighted: true };
+  }
+
+  const tier2 = isTouchMode
+    ? `亮标卡与「${safeOwnedName}」${relation} · 轻点选卡`
+    : `亮标卡与「${safeOwnedName}」${relation} · 按 ${safeKeyHint} 选卡`;
+  if (estimateCjkTenths(tier2, 150, 85) <= maxWidthTenths) {
+    return { text: tier2, highlighted: true };
+  }
+
+  const tier3 = isTouchMode
+    ? `亮标卡与首卡${relation} · 轻点选卡`
+    : `亮标卡与首卡${relation} · 按 ${safeKeyHint} 选卡`;
+  if (estimateCjkTenths(tier3, 150, 85) <= maxWidthTenths) {
+    return { text: tier3, highlighted: true };
+  }
+
+  return { text: baselineText, highlighted: false };
 }
 
 /**
