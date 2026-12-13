@@ -38875,11 +38875,11 @@ describe('Playtest Harness Regression Suite', () => {
       expect(createBotPolicyRuntime({ stormPylonSpitterRangeBonusRoadUnits: 0 }).CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(0);
       expect(createBotPolicyRuntime({ stormPylonSpitterRangeBonusRoadUnits: 500 }).CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(300);
 
-      // Blank-VM new Function zero-closure 73-key parity + harness script injection (Commit 6J 2-card tolerance)
+      // Blank-VM new Function zero-closure 80-key parity + harness script injection (Commit 6J 2-card tolerance)
       const vmFactory = new Function(`return (${createBotPolicyRuntime.toString()});`)() as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
       expect(vmBot.CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(40);
-      expect(Object.keys(liveConsts)).toHaveLength(73);
+      expect(Object.keys(liveConsts)).toHaveLength(80);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(
@@ -40480,7 +40480,7 @@ describe('Playtest Harness Regression Suite', () => {
         createContext({}),
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
-      expect(Object.keys(liveConsts)).toHaveLength(73);
+      expect(Object.keys(liveConsts)).toHaveLength(80);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(vmBot.CARD_CONSTANTS.bulwarkActiveVentHoldSec).toBeCloseTo(0.35, 6);
@@ -42275,6 +42275,624 @@ describe('Playtest Harness Regression Suite', () => {
           `[R79-3 R3 / P2] ${scenario}: 0 wasted bulwark holds during cooldown after reactive slam`,
         ).toBe(0);
       }
+    });
+  });
+
+  describe('60. Bot-Realism Wave: R86-1 (#55/#58 SSOT, #58 Redline Singularity & #22+#54 Synergy), R83-5 (ashrain+#22 Parity & cinderlob+#02), R84-4 (tidereel #47 Corridor & SSOT)', () => {
+    const FULL_60_CARDS = [
+      ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+    ];
+
+    it('[R86-1] injects #55/#58 SSOT constants, avoids bidirectional #58 redline singularity on cinderlob without harming light turrets, and boosts #22+#54 synergy on fast turrets', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      const defaultBot = createBotPolicyRuntime();
+
+      // (a) SSOT parity for #55 & #58 constants (live vs default vs blank-VM)
+      const shoulderEff = EXPANSION_CARD_BY_ID['chassis-shoulder-autocannon']?.ruleHook.effects.find(
+        (e) => e.kind === 'shoulder_autocannon_pair',
+      );
+      const sinkEff = BATCH4B2_CARD_BY_ID['chassis-thermal-sink-tower']?.ruleHook.effects.find(
+        (e) => e.kind === 'thermal_sink_tower_deploy',
+      );
+      expect(shoulderEff?.kind).toBe('shoulder_autocannon_pair');
+      expect(sinkEff?.kind).toBe('thermal_sink_tower_deploy');
+      if (shoulderEff?.kind === 'shoulder_autocannon_pair') {
+        expect(liveConsts.shoulderAutocannonFireRateMult).toBeCloseTo(
+          shoulderEff.mainTurretFireRateMultiplier,
+          6,
+        );
+        expect(liveConsts.shoulderAutocannonHeatMult).toBeCloseTo(
+          shoulderEff.mainTurretHeatMultiplier,
+          6,
+        );
+      }
+      if (sinkEff?.kind === 'thermal_sink_tower_deploy') {
+        expect(liveConsts.thermalSinkMaxHeatMultiplier).toBeCloseTo(sinkEff.maxHeatMultiplier, 6);
+      }
+      expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonFireRateMult).toBeCloseTo(0.94, 6);
+      expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonHeatMult).toBeCloseTo(1.08, 6);
+      expect(defaultBot.CARD_CONSTANTS.thermalSinkMaxHeatMultiplier).toBeCloseTo(0.85, 6);
+      expect(Object.keys(liveConsts)).toHaveLength(80);
+
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory();
+      expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
+
+      // Dynamic perturbation proves hardcoded 0.94 / 1.08 are eliminated
+      const perturbed55 = createBotPolicyRuntime({
+        ...liveConsts,
+        shoulderAutocannonFireRateMult: 0.8,
+        shoulderAutocannonHeatMult: 1.25,
+      });
+      expect(
+        perturbed55.computeEffectiveFireRate('cinderlob', ['chassis-shoulder-autocannon'], 124, 124),
+      ).toBeCloseTo(TURRET_BY_ID.cinderlob.stats.fireRate * 0.8, 4);
+      expect(
+        perturbed55.computeEffectiveHeatPerShot(
+          'cinderlob',
+          ['chassis-shoulder-autocannon'],
+          124,
+          124,
+        ),
+      ).toBeCloseTo(TURRET_BY_ID.cinderlob.stats.heatPerShot * 1.25, 4);
+
+      // Defensive sanitization for invalid #55/#58 constants
+      for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -2] as const) {
+        const sanitized = createBotPolicyRuntime({
+          shoulderAutocannonFireRateMult: badVal,
+          shoulderAutocannonHeatMult: badVal,
+          thermalSinkMaxHeatMultiplier: badVal,
+        });
+        expect(sanitized.CARD_CONSTANTS.shoulderAutocannonFireRateMult).toBeCloseTo(0.94, 6);
+        expect(sanitized.CARD_CONSTANTS.shoulderAutocannonHeatMult).toBeCloseTo(1.08, 6);
+        expect(sanitized.CARD_CONSTANTS.thermalSinkMaxHeatMultiplier).toBeCloseTo(0.85, 6);
+      }
+
+      // (b) Bidirectional #58 redline singularity avoidance on cinderlob (penalized < 40)
+      const card58: TelemetryUpgradeChoice = {
+        id: 'chassis-thermal-sink-tower',
+        name: '散热导炉桩',
+        kind: 'rule_card',
+      };
+      const card55: TelemetryUpgradeChoice = {
+        id: 'chassis-shoulder-autocannon',
+        name: '路肩自律哨炮',
+        kind: 'rule_card',
+      };
+      const card37: TelemetryUpgradeChoice = {
+        id: 'ballistics-scorch-fuel-air',
+        name: '焦域油气爆',
+        kind: 'rule_card',
+      };
+      const card11: TelemetryUpgradeChoice = {
+        id: 'ballistics-gravity-tether',
+        name: '重力锚栓',
+        kind: 'rule_card',
+      };
+      const feedServo: TelemetryUpgradeChoice = {
+        id: 'tuning-feed-servo',
+        name: '供弹伺服',
+        kind: 'field_tuning',
+      };
+      const bulkheadBrace: TelemetryUpgradeChoice = {
+        id: 'tuning-bulkhead-brace',
+        name: '壁垒加固',
+        kind: 'field_tuning',
+      };
+      const bloodSurge: TelemetryUpgradeChoice = {
+        id: 'tide-blood-surge',
+        name: '急潮悬赏',
+        kind: 'rule_card',
+      };
+      const cleanCtx = { hp: 124, maxHp: 124, tide: 6, appliedCardIds: [] as readonly string[] };
+
+      // Direction 1: cinderlob owning #58 rejects #55 & #37 in favor of tuning-feed-servo AND tide-blood-surge (40)
+      const owning58 = { ...cleanCtx, appliedCardIds: ['chassis-thermal-sink-tower'] };
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card55, feedServo], owning58),
+        '[R86-1] cinderlob owning #58 must pick tuning-feed-servo over #55 (redline singularity)',
+      ).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card37, feedServo], owning58),
+        '[R86-1] cinderlob owning #58 must pick tuning-feed-servo over #37 (redline singularity)',
+      ).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card55, bloodSurge], owning58),
+        '[R86-1] cinderlob owning #58 must penalize #55 strictly below 40',
+      ).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card37, bloodSurge], owning58),
+        '[R86-1] cinderlob owning #58 must penalize #37 strictly below 40',
+      ).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card11, feedServo], owning58),
+        '[R86-1] cinderlob owning #58 must NOT penalize non-heat card #11',
+      ).toBe(0);
+
+      // Direction 2: cinderlob owning #55+#37 (including with #11 synergy) rejects #58 in favor of tuning-bulkhead-brace AND tide-blood-surge (40)
+      for (const ownedCards of [
+        ['chassis-shoulder-autocannon', 'ballistics-scorch-fuel-air'],
+        ['chassis-shoulder-autocannon', 'ballistics-scorch-fuel-air', 'ballistics-gravity-tether'],
+      ] as const) {
+        const ctx5537 = { ...cleanCtx, appliedCardIds: ownedCards };
+        expect(
+          liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card58, bulkheadBrace], ctx5537),
+          `[R86-1] cinderlob owning ${ownedCards.join('+')} must pick tuning-bulkhead-brace over #58`,
+        ).toBe(1);
+        expect(
+          liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card58, bloodSurge], ctx5537),
+          `[R86-1] cinderlob owning ${ownedCards.join('+')} must penalize #58 strictly below 40`,
+        ).toBe(1);
+      }
+
+      // Control: cinderlob WITHOUT #58 still drafts #55 & #37 over tuning-feed-servo
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card55, feedServo], cleanCtx),
+      ).toBe(0);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card37, feedServo], cleanCtx),
+      ).toBe(0);
+
+      // Non-singularity turrets (ashrain / ashlance) with ample Redline headroom are unaffected
+      for (const lightTid of ['ashrain', 'ashlance'] as const) {
+        expect(
+          liveBot.selectUpgradeChoiceIndex('tactical', lightTid, [card55, feedServo], owning58),
+          `[R86-1] ${lightTid} owning #58 still has ample Redline headroom and must pick #55`,
+        ).toBe(0);
+      }
+
+      // Dynamic SSOT singularity check: widening thermalSinkMaxHeatMultiplier to 0.96 eliminates the singularity
+      const wideSinkBot = createBotPolicyRuntime({
+        ...liveConsts,
+        thermalSinkMaxHeatMultiplier: 0.96,
+      });
+      expect(
+        wideSinkBot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [card55, feedServo], owning58),
+        '[R86-1] synthetic thermalSinkMaxHeatMultiplier=0.96 removes cinderlob #58+#55 singularity',
+      ).toBe(0);
+
+      // (c) #22 + #54 synergy bonus on eligible fast turrets (ashrain / ashlance / tidereel)
+      const card54: TelemetryUpgradeChoice = {
+        id: 'survival-thermal-shield-capacitor',
+        name: '吸热稳盾槽',
+        kind: 'rule_card',
+      };
+      const card22: TelemetryUpgradeChoice = {
+        id: 'chassis-redline-governor',
+        name: '红线稳压阀',
+        kind: 'rule_card',
+      };
+      const barrelRifling: TelemetryUpgradeChoice = {
+        id: 'tuning-barrel-rifling',
+        name: '膛线精校',
+        kind: 'field_tuning',
+      };
+      const fullCtx = { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] as readonly string[] };
+      const owning22 = { ...fullCtx, appliedCardIds: ['chassis-redline-governor'] };
+      const owning54 = { ...fullCtx, appliedCardIds: ['survival-thermal-shield-capacitor'] };
+
+      // Without #22 at full HP, #54 trails feed-servo (76) on ashrain/ashlance and barrel-rifling (74) on tidereel
+      expect(liveBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [card54, feedServo], fullCtx)).toBe(1);
+      expect(liveBot.selectUpgradeChoiceIndex('tactical', 'ashlance', [card54, feedServo], fullCtx)).toBe(1);
+      expect(liveBot.selectUpgradeChoiceIndex('tactical', 'tidereel', [card54, barrelRifling], fullCtx)).toBe(1);
+
+      // With #22 owned, #54 synergy lifts #54 above those tunings on ashrain / ashlance / tidereel
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [card54, feedServo], owning22),
+        '[R86-1] ashrain owning #22 must boost #54 above tuning-feed-servo',
+      ).toBe(0);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'ashlance', [card54, feedServo], owning22),
+        '[R86-1] ashlance owning #22 must boost #54 above tuning-feed-servo',
+      ).toBe(0);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'tidereel', [card54, barrelRifling], owning22),
+        '[R86-1] tidereel owning #22 must boost #54 above tuning-barrel-rifling',
+      ).toBe(0);
+
+      // Reverse direction: owning #54 boosts #22 on ashrain / ashlance / tidereel
+      const capStrike: TelemetryUpgradeChoice = {
+        id: 'ballistics-capacitor-strike',
+        name: '蓄荷五击雷',
+        kind: 'rule_card',
+      };
+      const sniperHorizon: TelemetryUpgradeChoice = {
+        id: 'ballistics-sniper-horizon',
+        name: '远界惯性',
+        kind: 'rule_card',
+      };
+      expect(liveBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [card22, capStrike], fullCtx)).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [card22, capStrike], owning54),
+        '[R86-1] ashrain owning #54 must boost #22 above ballistics-capacitor-strike (82)',
+      ).toBe(0);
+      expect(liveBot.selectUpgradeChoiceIndex('tactical', 'ashlance', [card22, sniperHorizon], fullCtx)).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'ashlance', [card22, sniperHorizon], owning54),
+        '[R86-1] ashlance owning #54 must boost #22 above ballistics-sniper-horizon (90)',
+      ).toBe(0);
+      expect(liveBot.selectUpgradeChoiceIndex('tactical', 'tidereel', [card22, card11], fullCtx)).toBe(1);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'tidereel', [card22, card11], owning54),
+        '[R86-1] tidereel owning #54 must boost #22 above ballistics-gravity-tether (88)',
+      ).toBe(0);
+    });
+
+    it('[R83-5] aligns computePiercingRayCap & decideAim with ashrain+#22 even-shot pierce parity and calibrates cinderlob+#02 draft weight to 42..52', () => {
+      const bot = createBotPolicyRuntime(readLiveBotCardConstants());
+
+      // (a) Real 60Hz sim parity for ashrain (rapid_stream) + #22 redline-governor even/odd shotsFired
+      const sim = createSimState(20261214, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
+        startTide: 10,
+        enableUpgrades: false,
+        upgradeCards: FULL_60_CARDS,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-redline-governor', FULL_60_CARDS)).toBe(true);
+
+      for (let shotIdx = 0; shotIdx < 4; shotIdx += 1) {
+        sim.projectiles.length = 0;
+        sim.turret.heat = 78;
+        sim.turret.inRedlineZone = true;
+        sim.turret.fireCooldown = 0;
+        expect(sim.turret.shotsFired).toBe(shotIdx);
+        stepSim(sim, { aimX: TURRET_X, aimY: 220, holdFire: true, throttleTier: 1 });
+        const proj = sim.projectiles[0];
+        expect(proj, `shot ${shotIdx} must spawn projectile`).toBeDefined();
+        const actualHits = (proj?.pierceLeft ?? -1) + 1;
+        const expectedHits = (shotIdx & 1) === 0 ? 3 : 2;
+        expect(actualHits, `sim ashrain+#22 shot ${shotIdx} pierceLeft+1`).toBe(expectedHits);
+        expect(
+          bot.computePiercingRayCap('ashrain', ['chassis-redline-governor'], true, shotIdx),
+          `[R83-5] computePiercingRayCap('ashrain', ['#22'], true, ${shotIdx}) must match sim parity`,
+        ).toBe(expectedHits);
+      }
+
+      // Omitted / malformed shotsFired on ashrain+#22 must NOT blindly assume 100% 3-pierce (guaranteed cap = 2)
+      expect(
+        bot.computePiercingRayCap('ashrain', ['chassis-redline-governor'], true),
+        '[R83-5] omitted shotsFired on ashrain+#22 returns conservative guaranteed cap 2',
+      ).toBe(2);
+      for (const badShots of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1] as const) {
+        expect(
+          bot.computePiercingRayCap('ashrain', ['chassis-redline-governor'], true, badShots),
+          `[R83-5] bad shotsFired=${String(badShots)} sanitizes to guaranteed cap 2`,
+        ).toBe(2);
+      }
+      // Non-rapid_stream turrets still get +1 pierce on every Redline shot regardless of shotsFired parity
+      expect(bot.computePiercingRayCap('ashlance', ['chassis-redline-governor'], true, 1)).toBe(7);
+      expect(bot.computePiercingRayCap('tidereel', ['chassis-redline-governor'], true, 1)).toBe(5);
+      expect(bot.computePiercingRayCap('ashlance', ['chassis-redline-governor'], true)).toBe(7);
+
+      // Behavioral decideAim check on piercing ashrain+#08+#22 (guaranteed cap 3; even-shot cap 4):
+      // left ray [dragger, dragger, dragger, spitter] vs right ray [dragger, dragger, spitter]
+      const makeRayTarget = (
+        id: number,
+        angleDeg: number,
+        dist: number,
+        kind: TelemetryAsherSnapshot['kind'],
+      ): TelemetryAsherSnapshot => {
+        const rad = ((angleDeg - 90) * Math.PI) / 180;
+        const x = TURRET_X + Math.cos(rad) * dist;
+        const y = TURRET_Y + Math.sin(rad) * dist;
+        return makeAsher({ id, kind, simX: x, simY: y, hp: 300, maxHp: 300, radius: 17 });
+      };
+      const parityCards = ['chassis-charge-capacitor', 'chassis-redline-governor'] as const;
+      expect(bot.computePiercingRayCap('ashrain', parityCards, true, 0)).toBe(4);
+      expect(bot.computePiercingRayCap('ashrain', parityCards, true, 1)).toBe(3);
+      expect(bot.computePiercingRayCap('ashrain', parityCards, true)).toBe(3);
+      const parityTargets: TelemetryAsherSnapshot[] = [
+        makeRayTarget(8351, -22, 250, 'ash-dragger'),
+        makeRayTarget(8352, -22, 320, 'ash-dragger'),
+        makeRayTarget(8353, -22, 390, 'ash-dragger'),
+        makeRayTarget(8354, -22, 460, 'ember-spitter'),
+        makeRayTarget(8361, 22, 250, 'ash-dragger'),
+        makeRayTarget(8362, 22, 320, 'ash-dragger'),
+        makeRayTarget(8363, 22, 390, 'ember-spitter'),
+      ];
+      // Unknown parity (stateless): right 3-target guaranteed spitter (5.4) beats left 50%-even 4th spitter (4.7)
+      expect(
+        bot.decideAim('tactical', 'ashrain', parityTargets, parityCards, true).aimX,
+        '[R83-5] stateless ashrain+#08+#22 discounts even-only 4th hit (picks guaranteed right spitter ray)',
+      ).toBeGreaterThan(TURRET_X);
+      // Even shot (lastShotsFired=0): left 4-target spitter ray (6.4) beats right (5.4)
+      const evenCtrl = bot.createControllerState();
+      evenCtrl.lastShotsFired = 0;
+      expect(
+        bot.decideAim('tactical', 'ashrain', parityTargets, parityCards, true, 0, evenCtrl).aimX,
+        '[R83-5] even shot ashrain+#08+#22 (lastShotsFired=0) pierces all 4 on left ray',
+      ).toBeLessThan(TURRET_X);
+      // Odd shot (lastShotsFired=1): right 3-target spitter ray (5.4) beats left (3.0)
+      const oddCtrl = bot.createControllerState();
+      oddCtrl.lastShotsFired = 1;
+      expect(
+        bot.decideAim('tactical', 'ashrain', parityTargets, parityCards, true, 0, oddCtrl).aimX,
+        '[R83-5] odd shot ashrain+#08+#22 (lastShotsFired=1) only hits 3 targets (picks right ray)',
+      ).toBeGreaterThan(TURRET_X);
+
+      // (b) cinderlob + #02 chassis-kill-vent calibrated to 42..52 (avoiding over-drafting above core tunings)
+      const killVent: TelemetryUpgradeChoice = {
+        id: 'chassis-kill-vent',
+        name: '杀烬急冷',
+        kind: 'rule_card',
+      };
+      const feedServo: TelemetryUpgradeChoice = {
+        id: 'tuning-feed-servo',
+        name: '供弹伺服',
+        kind: 'field_tuning',
+      };
+      const coolingFins: TelemetryUpgradeChoice = {
+        id: 'tuning-cooling-fins',
+        name: '散热扩容',
+        kind: 'field_tuning',
+      };
+      const barrelRifling: TelemetryUpgradeChoice = {
+        id: 'tuning-barrel-rifling',
+        name: '膛线精校',
+        kind: 'field_tuning',
+      };
+      const bulkheadBrace: TelemetryUpgradeChoice = {
+        id: 'tuning-bulkhead-brace',
+        name: '壁垒加固',
+        kind: 'field_tuning',
+      };
+      const bloodSurge: TelemetryUpgradeChoice = {
+        id: 'tide-blood-surge',
+        name: '急潮悬赏',
+        kind: 'rule_card',
+      };
+      const cinderCtx = { hp: 124, maxHp: 124, tide: 5, appliedCardIds: [] as readonly string[] };
+
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [killVent, barrelRifling], cinderCtx),
+        '[R83-5] cinderlob must prefer tuning-barrel-rifling (74) over #02 kill-vent',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [killVent, coolingFins], cinderCtx),
+        '[R83-5] cinderlob must prefer tuning-cooling-fins (75) over #02 kill-vent',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [killVent, feedServo], cinderCtx),
+        '[R83-5] cinderlob must prefer tuning-feed-servo (76) over #02 kill-vent',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [killVent, bloodSurge], cinderCtx),
+        '[R83-5] cinderlob #02 kill-vent stays above tide-blood-surge (40)',
+      ).toBe(0);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [killVent, bulkheadBrace], cinderCtx),
+        '[R83-5] cinderlob #02 kill-vent stays above full-HP tuning-bulkhead-brace (46)',
+      ).toBe(0);
+      // High-cadence turrets still strongly prioritize #02 kill-vent (94 > 76)
+      for (const fastTid of ['ashrain', 'mawbore', 'tidereel'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex('tactical', fastTid, [killVent, feedServo], cinderCtx),
+          `[R83-5] ${fastTid} keeps high #02 kill-vent priority over tuning-feed-servo`,
+        ).toBe(0);
+      }
+    });
+
+    it('[R84-4] aligns tidereel #47 filament corridor half-width (14.3 + safeRadius) and injects #47 SSOT constants with blank-VM parity', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      const defaultBot = createBotPolicyRuntime();
+
+      // (a) SSOT parity for #47 constants
+      const filEff = BATCH4A1_CARD_BY_ID['chassis-twin-beam-filament']?.ruleHook.effects.find(
+        (e) => e.kind === 'twin_beam_filament',
+      );
+      expect(filEff?.kind).toBe('twin_beam_filament');
+      if (filEff?.kind === 'twin_beam_filament') {
+        expect(liveConsts.filamentMinDistRoadUnits).toBeCloseTo(filEff.minDistanceRoadUnits, 6);
+        expect(liveConsts.filamentMaxDistRoadUnits).toBeCloseTo(filEff.maxDistanceRoadUnits, 6);
+        expect(liveConsts.filamentWindowSec).toBeCloseTo(filEff.windowSec, 6);
+      }
+      const expectedCorridorBase = Math.max(
+        7.5,
+        Math.min(18, TURRET_BY_ID.tidereel.stats.blastRadius * 0.55),
+      );
+      expect(liveConsts.filamentCorridorBasePx).toBeCloseTo(expectedCorridorBase, 6);
+      expect(defaultBot.CARD_CONSTANTS.filamentMinDistRoadUnits).toBe(40);
+      expect(defaultBot.CARD_CONSTANTS.filamentMaxDistRoadUnits).toBe(220);
+      expect(defaultBot.CARD_CONSTANTS.filamentWindowSec).toBeCloseTo(1.2, 6);
+      expect(defaultBot.CARD_CONSTANTS.filamentCorridorBasePx).toBeCloseTo(14.3, 6);
+
+      // Sanitization & clamping
+      for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5] as const) {
+        const sanitized = createBotPolicyRuntime({
+          filamentMinDistRoadUnits: badVal,
+          filamentMaxDistRoadUnits: badVal,
+          filamentWindowSec: badVal,
+          filamentCorridorBasePx: badVal,
+        });
+        expect(sanitized.CARD_CONSTANTS.filamentMinDistRoadUnits).toBe(40);
+        expect(sanitized.CARD_CONSTANTS.filamentMaxDistRoadUnits).toBe(220);
+        expect(sanitized.CARD_CONSTANTS.filamentWindowSec).toBeCloseTo(1.2, 6);
+        expect(sanitized.CARD_CONSTANTS.filamentCorridorBasePx).toBeCloseTo(14.3, 6);
+      }
+      // maxDist clamps up to minDist when configured below minDist
+      const clampedMax = createBotPolicyRuntime({
+        filamentMinDistRoadUnits: 120,
+        filamentMaxDistRoadUnits: 60,
+      });
+      expect(clampedMax.CARD_CONSTANTS.filamentMaxDistRoadUnits).toBe(120);
+
+      // Blank-VM zero-closure parity
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory();
+      expect(vmBot.CARD_CONSTANTS.filamentCorridorBasePx).toBeCloseTo(14.3, 6);
+      expect(vmBot.CARD_CONSTANTS.filamentMinDistRoadUnits).toBe(40);
+      expect(vmBot.CARD_CONSTANTS.filamentMaxDistRoadUnits).toBe(220);
+      expect(vmBot.CARD_CONSTANTS.filamentWindowSec).toBeCloseTo(1.2, 6);
+
+      // (b) tidereel #47 hitCorridor = 14.3 + safeRadius (replaces hardcoded 28)
+      const spitter = makeAsher({
+        id: 8441,
+        kind: 'ember-spitter',
+        simX: TURRET_X,
+        simY: 325,
+        radius: 17,
+        hp: 200,
+        maxHp: 200,
+      });
+      // Large blocker (radius=24 -> corridor=38.3px > 28px) at perp=34px MUST intercept first-hit projection
+      const largeCarapace = makeAsher({
+        id: 8442,
+        kind: 'slag-carapace',
+        simX: TURRET_X + 34,
+        simY: 480,
+        radius: 24,
+        hp: 400,
+        maxHp: 400,
+      });
+      const largeCtrl = liveBot.createControllerState();
+      const largeAim = liveBot.decideAim(
+        'tactical',
+        'tidereel',
+        [spitter, largeCarapace],
+        ['chassis-twin-beam-filament'],
+        false,
+        0,
+        largeCtrl,
+      );
+      expect(largeAim.aimX).toBeCloseTo(TURRET_X, 1);
+      expect(
+        largeCtrl.pendingAimHitX,
+        '[R84-4] tidereel blade (14.3 + 24 = 38.3px) must project first hit onto large carapace at perp=34px',
+      ).toBeCloseTo(TURRET_X + 34, 1);
+      expect(largeCtrl.pendingAimHitY).toBeCloseTo(480, 1);
+
+      // Small mite (radius=10 -> corridor=24.3px < 28px) at perp=26px must NOT intercept first-hit projection
+      const smallMite = makeAsher({
+        id: 8443,
+        kind: 'ash-mite',
+        simX: TURRET_X + 26,
+        simY: 480,
+        radius: 10,
+        hp: 60,
+        maxHp: 60,
+      });
+      const smallCtrl = liveBot.createControllerState();
+      const smallAim = liveBot.decideAim(
+        'tactical',
+        'tidereel',
+        [spitter, smallMite],
+        ['chassis-twin-beam-filament'],
+        false,
+        0,
+        smallCtrl,
+      );
+      expect(smallAim.aimX).toBeCloseTo(TURRET_X, 1);
+      expect(
+        smallCtrl.pendingAimHitX,
+        '[R84-4] tidereel blade (14.3 + 10 = 24.3px) must NOT falsely intercept ash-mite at perp=26px',
+      ).toBeCloseTo(TURRET_X, 1);
+      expect(smallCtrl.pendingAimHitY).toBeCloseTo(325, 1);
+
+      // Non-finite radius falls back to safeRadius=16 (14.3 + 16 = 30.3px); negative clamps to 0 (14.3px)
+      const nanRadiusUnit = makeAsher({
+        id: 8444,
+        kind: 'ash-dragger',
+        simX: TURRET_X + 29,
+        simY: 480,
+        radius: Number.NaN,
+        hp: 200,
+        maxHp: 200,
+      });
+      const nanCtrl = liveBot.createControllerState();
+      liveBot.decideAim(
+        'tactical',
+        'tidereel',
+        [spitter, nanRadiusUnit],
+        ['chassis-twin-beam-filament'],
+        false,
+        0,
+        nanCtrl,
+      );
+      expect(nanCtrl.pendingAimHitX).toBeCloseTo(TURRET_X + 29, 1);
+      expect(nanCtrl.pendingAimHitY).toBeCloseTo(480, 1);
+
+      const negRadiusUnit = makeAsher({
+        id: 8445,
+        kind: 'ash-dragger',
+        simX: TURRET_X + 20,
+        simY: 480,
+        radius: -50,
+        hp: 200,
+        maxHp: 200,
+      });
+      const negCtrl = liveBot.createControllerState();
+      liveBot.decideAim(
+        'tactical',
+        'tidereel',
+        [spitter, negRadiusUnit],
+        ['chassis-twin-beam-filament'],
+        false,
+        0,
+        negCtrl,
+      );
+      expect(negCtrl.pendingAimHitX).toBeCloseTo(TURRET_X, 1);
+      expect(negCtrl.pendingAimHitY).toBeCloseTo(325, 1);
+
+      // (c) Dynamic SSOT override proves minDist / windowSec / corridorBasePx drive live #47 behavior
+      const wideCorridorBot = createBotPolicyRuntime({
+        ...liveConsts,
+        filamentCorridorBasePx: 18,
+      });
+      const wideCtrl = wideCorridorBot.createControllerState();
+      wideCorridorBot.decideAim(
+        'tactical',
+        'tidereel',
+        [spitter, smallMite],
+        ['chassis-twin-beam-filament'],
+        false,
+        0,
+        wideCtrl,
+      );
+      expect(
+        wideCtrl.pendingAimHitX,
+        '[R84-4] synthetic filamentCorridorBasePx=18 widens corridor to 28px and intercepts perp=26px mite',
+      ).toBeCloseTo(TURRET_X + 26, 1);
+
+      const pair = [
+        makeAsher({ id: 8450, kind: 'slag-carapace', simX: 220, simY: 470, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 8451, kind: 'slag-carapace', simX: 330, simY: 465, hp: 500, maxHp: 500 }),
+      ];
+      // Short windowSec=0.2 (12t + 14t = 26t expiry) expires a 40t-old anchor that stayed fresh under 1.2s (86t)
+      const shortWinBot = createBotPolicyRuntime({
+        ...liveConsts,
+        filamentWindowSec: 0.2,
+      });
+      const liveWinCtrl = liveBot.createControllerState();
+      liveWinCtrl.filamentAnchorX = 220;
+      liveWinCtrl.filamentAnchorY = 470;
+      liveWinCtrl.filamentAnchorTick = 100;
+      liveWinCtrl.lastSeenTick = 140;
+      expect(
+        liveBot.decideAim('tactical', 'ashlance', pair, ['chassis-twin-beam-filament'], false, 40, liveWinCtrl).aimX,
+        '[R84-4] 1.2s window keeps 40t anchor fresh and alternates to x=330',
+      ).toBeCloseTo(330, 1);
+
+      const shortWinCtrl = shortWinBot.createControllerState();
+      shortWinCtrl.filamentAnchorX = 220;
+      shortWinCtrl.filamentAnchorY = 470;
+      shortWinCtrl.filamentAnchorTick = 100;
+      shortWinCtrl.lastSeenTick = 140;
+      expect(
+        shortWinBot.decideAim('tactical', 'ashlance', pair, ['chassis-twin-beam-filament'], false, 40, shortWinCtrl).aimX,
+        '[R84-4] synthetic filamentWindowSec=0.2 expires 40t anchor and stays on x=220',
+      ).toBeCloseTo(220, 1);
     });
   });
 });
