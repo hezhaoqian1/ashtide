@@ -1289,6 +1289,62 @@ function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
   );
 }
 
+function validateGameplayRenderedFramesBounds(
+  mode: unknown,
+  outcome: unknown,
+  renderedFrames: unknown,
+  warmupFrames: unknown,
+  measuredFrames: unknown,
+  label: string,
+): string[] {
+  const issues: string[] = [];
+  if (!isValidNonNegativeInt(renderedFrames)) {
+    issues.push(
+      `${label}: gameplay.renderedFrames=${formatSafeValue(renderedFrames)} (must be finite non-negative integer)`,
+    );
+    return issues;
+  }
+  if (!isValidNonNegativeInt(warmupFrames) || !isValidNonNegativeInt(measuredFrames)) {
+    return issues;
+  }
+  const expectedRenderedFrames = warmupFrames + measuredFrames;
+  if (!Number.isSafeInteger(renderedFrames) || !Number.isSafeInteger(expectedRenderedFrames)) {
+    issues.push(
+      `${label}: gameplay.renderedFrames=${renderedFrames} or warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) exceeds safe integer range`,
+    );
+  } else if (renderedFrames < expectedRenderedFrames) {
+    issues.push(
+      `${label}: gameplay.renderedFrames=${renderedFrames} is below warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames}`,
+    );
+  } else {
+    const renderedDelta = renderedFrames - expectedRenderedFrames;
+    if (mode === 'stress' || outcome === 'stress_complete' || outcome === 'timeout') {
+      if (renderedDelta !== 0) {
+        issues.push(
+          `${label}: gameplay.renderedFrames=${renderedFrames} mismatches warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} must be 0 for mode=${formatSafeValue(mode)}, outcome=${formatSafeValue(outcome)})`,
+        );
+      }
+    } else if (mode === 'normal' && outcome === 'victory') {
+      if (renderedDelta > 320) {
+        issues.push(
+          `${label}: gameplay.renderedFrames=${renderedFrames} exceeds warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 320 end-phase settlement frames for mode=normal, outcome=victory)`,
+        );
+      }
+    } else if (mode === 'normal' && outcome === 'defeat') {
+      if (renderedDelta > 60) {
+        issues.push(
+          `${label}: gameplay.renderedFrames=${renderedFrames} exceeds warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 60 end-phase settlement frames for mode=normal, outcome=defeat)`,
+        );
+      }
+    } else if (renderedDelta !== 0) {
+      issues.push(
+        `${label}: gameplay.renderedFrames=${renderedFrames} mismatches warmupFrames(${warmupFrames}) + measuredFrames(${measuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} requires own mode=normal and outcome=victory|defeat)`,
+      );
+    }
+  }
+  return issues;
+}
+
 /**
  * [R50-4 / R51-8 / R52-4 / R52-10] Shared single-run mode, `noHitstop`, `ticksPerFrame`,
  * `policy` triple-sync, `warmupFrames` sync, outcome, terminal `combatFrames > 0`,
@@ -1760,54 +1816,16 @@ export function validateCoreSingleRunProvenance(
       `${label}: measuredFrames desynced gameplay=${rawGameplayMeasuredFrames} performance=${rawPerfMeasuredFrames}`,
     );
   }
-  if (!validGameplayRenderedFrames) {
-    issues.push(
-      `${label}: gameplay.renderedFrames=${formatSafeValue(rawGameplayRenderedFrames)} (must be finite non-negative integer)`,
-    );
-  } else if (validGameplayWarmupFrames && validGameplayMeasuredFrames) {
-    const expectedRenderedFrames = rawGameplayWarmupFrames + rawGameplayMeasuredFrames;
-    if (
-      !Number.isSafeInteger(rawGameplayRenderedFrames) ||
-      !Number.isSafeInteger(expectedRenderedFrames)
-    ) {
-      issues.push(
-        `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} or warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) exceeds safe integer range`,
-      );
-    } else if (rawGameplayRenderedFrames < expectedRenderedFrames) {
-      issues.push(
-        `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} is below warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames}`,
-      );
-    } else {
-      const renderedDelta = rawGameplayRenderedFrames - expectedRenderedFrames;
-      if (
-        ownMode === 'stress' ||
-        ownOutcome === 'stress_complete' ||
-        ownOutcome === 'timeout'
-      ) {
-        if (renderedDelta !== 0) {
-          issues.push(
-            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} must be 0 for mode=${formatSafeValue(ownMode)}, outcome=${formatSafeValue(ownOutcome)})`,
-          );
-        }
-      } else if (ownMode === 'normal' && ownOutcome === 'victory') {
-        if (renderedDelta > 320) {
-          issues.push(
-            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 320 end-phase settlement frames for mode=normal, outcome=victory)`,
-          );
-        }
-      } else if (ownMode === 'normal' && ownOutcome === 'defeat') {
-        if (renderedDelta > 60) {
-          issues.push(
-            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 60 end-phase settlement frames for mode=normal, outcome=defeat)`,
-          );
-        }
-      } else if (renderedDelta !== 0) {
-        issues.push(
-          `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} requires own mode=normal and outcome=victory|defeat)`,
-        );
-      }
-    }
-  }
+  issues.push(
+    ...validateGameplayRenderedFramesBounds(
+      ownMode,
+      ownOutcome,
+      rawGameplayRenderedFrames,
+      rawGameplayWarmupFrames,
+      rawGameplayMeasuredFrames,
+      label,
+    ),
+  );
 
   const hitstopFrozen = readOwnField(p, 'hitstopFrozenFrames');
   if (ownNoHitstop === true && isValidNonNegativeInt(hitstopFrozen) && hitstopFrozen !== 0) {
@@ -6490,10 +6508,8 @@ export function compareDeterminism(
     v === null || (typeof v === 'string' && v.trim().length > 0);
   const isNullableString = (v: unknown): boolean => v === null || typeof v === 'string';
   const isNullableFiniteNumber = (v: unknown): boolean => v === null || isFiniteNumber(v);
-  const isNullableNonNegNumber = (v: unknown): boolean =>
-    v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
-  const isNullablePosNumber = (v: unknown): boolean =>
-    v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const isNonNegNumber = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0;
   const isNullableNonNegInt = (v: unknown): boolean => v === null || isValidNonNegativeInt(v);
   const isNullableJumpStartTide = (v: unknown): boolean =>
     v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 2 && v <= 20);
@@ -6760,9 +6776,9 @@ export function compareDeterminism(
       left: g1Obj,
       right: g2Obj,
       key: 'finalHp',
-      isValid: isNullableNonNegNumber,
+      isValid: isNonNegNumber,
     },
-    { field: 'maxHp', left: g1Obj, right: g2Obj, key: 'maxHp', isValid: isNullablePosNumber },
+    { field: 'maxHp', left: g1Obj, right: g2Obj, key: 'maxHp', isValid: isPosFinite },
     {
       field: 'lastRunAshEarned',
       left: g1Obj,
@@ -7252,6 +7268,31 @@ export function compareDeterminism(
     });
   }
 
+  // [R85-2] Validate environment.timerResolutionMs against crossOriginIsolated on both runs (fail-closed on paired invalid/missing)
+  const leftHasTimerRes = hasOwnField(e1Obj, 'timerResolutionMs');
+  const rightHasTimerRes = hasOwnField(e2Obj, 'timerResolutionMs');
+  const e1CoiOwn = readOwnField(e1Obj, 'crossOriginIsolated');
+  const e2CoiOwn = readOwnField(e2Obj, 'crossOriginIsolated');
+  const rawTimer1 = leftHasTimerRes ? readOwnField(e1Obj, 'timerResolutionMs') : undefined;
+  const rawTimer2 = rightHasTimerRes ? readOwnField(e2Obj, 'timerResolutionMs') : undefined;
+  const timer1Valid = leftHasTimerRes && isValidTimerResolutionMs(e1CoiOwn, rawTimer1);
+  const timer2Valid = rightHasTimerRes && isValidTimerResolutionMs(e2CoiOwn, rawTimer2);
+  if (!timer1Valid || !timer2Valid) {
+    mismatches.push({
+      field: 'environment.timerResolutionMs',
+      run1: timer1Valid
+        ? rawTimer1
+        : leftHasTimerRes
+          ? `<invalid-for-coi-${formatSafeValue(e1CoiOwn)}:${formatSafeValue(rawTimer1)}>`
+          : '<missing>',
+      run2: timer2Valid
+        ? rawTimer2
+        : rightHasTimerRes
+          ? `<invalid-for-coi-${formatSafeValue(e2CoiOwn)}:${formatSafeValue(rawTimer2)}>`
+          : '<missing>',
+    });
+  }
+
   const leftHasChromeFlags = hasOwnField(e1Obj, 'chromeFlags');
   const rightHasChromeFlags = hasOwnField(e2Obj, 'chromeFlags');
   const rawFlags1 = leftHasChromeFlags
@@ -7685,6 +7726,152 @@ export function compareDeterminism(
   checkOwnNestedField<PlaytestGameplayMetrics['deathContext']>('deathContext', (a, b) =>
     compareDeathContext(a, b),
   );
+
+  // [R85-1] Paired core gameplay validity: HP/outcome bounds, frame ledger, throttle/redline/overheat, boss & deathContext consistency
+  const r1HpIssues = validateOutcomeHpBounds(run1, 'run1', { enforceDefeatZeroHp: true });
+  const r2HpIssues = validateOutcomeHpBounds(run2, 'run2', { enforceDefeatZeroHp: true });
+  if (r1HpIssues.length > 0 || r2HpIssues.length > 0) {
+    mismatches.push({
+      field: 'outcomeHpBounds',
+      run1: r1HpIssues.length > 0 ? r1HpIssues : null,
+      run2: r2HpIssues.length > 0 ? r2HpIssues : null,
+    });
+  }
+
+  const g1WarmupOwn = readOwnField(g1Obj, 'warmupFrames');
+  const g2WarmupOwn = readOwnField(g2Obj, 'warmupFrames');
+  const r1RenderedIssues = validateGameplayRenderedFramesBounds(
+    r1ModeOwn,
+    g1OutcomeOwn,
+    g1RenderedFramesOwn,
+    g1WarmupOwn,
+    g1MeasuredOwn,
+    'run1',
+  );
+  const r2RenderedIssues = validateGameplayRenderedFramesBounds(
+    r2ModeOwn,
+    g2OutcomeOwn,
+    g2RenderedFramesOwn,
+    g2WarmupOwn,
+    g2MeasuredOwn,
+    'run2',
+  );
+  if (
+    (r1RenderedIssues.length > 0 || r2RenderedIssues.length > 0) &&
+    !mismatches.some((m) => m.field === 'renderedFrames')
+  ) {
+    mismatches.push({
+      field: 'renderedFrames',
+      run1: r1RenderedIssues.length > 0 ? r1RenderedIssues : g1RenderedFramesOwn,
+      run2: r2RenderedIssues.length > 0 ? r2RenderedIssues : g2RenderedFramesOwn,
+    });
+  }
+
+  const g1CombatFramesOwn = readOwnField(g1Obj, 'combatFrames');
+  const g2CombatFramesOwn = readOwnField(g2Obj, 'combatFrames');
+  const r1CombatExceedsMeasured =
+    isValidNonNegativeInt(g1CombatFramesOwn) &&
+    isValidNonNegativeInt(g1MeasuredOwn) &&
+    g1CombatFramesOwn > g1MeasuredOwn;
+  const r2CombatExceedsMeasured =
+    isValidNonNegativeInt(g2CombatFramesOwn) &&
+    isValidNonNegativeInt(g2MeasuredOwn) &&
+    g2CombatFramesOwn > g2MeasuredOwn;
+  const r1TerminalZeroCombat =
+    (g1OutcomeOwn === 'victory' ||
+      g1OutcomeOwn === 'defeat' ||
+      g1OutcomeOwn === 'stress_complete') &&
+    isValidNonNegativeInt(g1CombatFramesOwn) &&
+    g1CombatFramesOwn === 0;
+  const r2TerminalZeroCombat =
+    (g2OutcomeOwn === 'victory' ||
+      g2OutcomeOwn === 'defeat' ||
+      g2OutcomeOwn === 'stress_complete') &&
+    isValidNonNegativeInt(g2CombatFramesOwn) &&
+    g2CombatFramesOwn === 0;
+  if (
+    (r1CombatExceedsMeasured ||
+      r2CombatExceedsMeasured ||
+      r1TerminalZeroCombat ||
+      r2TerminalZeroCombat) &&
+    !mismatches.some((m) => m.field === 'combatFrames')
+  ) {
+    mismatches.push({
+      field: 'combatFrames',
+      run1: r1CombatExceedsMeasured
+        ? `<exceeds-measuredFrames:${g1CombatFramesOwn}>${g1MeasuredOwn}>`
+        : r1TerminalZeroCombat
+          ? `<zero-for-${String(g1OutcomeOwn)}>`
+          : g1CombatFramesOwn,
+      run2: r2CombatExceedsMeasured
+        ? `<exceeds-measuredFrames:${g2CombatFramesOwn}>${g2MeasuredOwn}>`
+        : r2TerminalZeroCombat
+          ? `<zero-for-${String(g2OutcomeOwn)}>`
+          : g2CombatFramesOwn,
+    });
+  }
+
+  const r1ThrottleIssues = validateThrottleAndRedlineConsistency(run1, 'run1');
+  const r2ThrottleIssues = validateThrottleAndRedlineConsistency(run2, 'run2');
+  if (r1ThrottleIssues.length > 0 || r2ThrottleIssues.length > 0) {
+    mismatches.push({
+      field: 'throttleAndRedlineConsistency',
+      run1: r1ThrottleIssues.length > 0 ? r1ThrottleIssues : null,
+      run2: r2ThrottleIssues.length > 0 ? r2ThrottleIssues : null,
+    });
+  }
+
+  const g1BossEncounteredOwn = readOwnField(g1Obj, 'bossEncountered');
+  const g2BossEncounteredOwn = readOwnField(g2Obj, 'bossEncountered');
+  const g1BossEncountersOwn = readOwnField(g1Obj, 'bossEncounters');
+  const g2BossEncountersOwn = readOwnField(g2Obj, 'bossEncounters');
+  const r1BossDesync =
+    typeof g1BossEncounteredOwn === 'boolean' &&
+    Array.isArray(g1BossEncountersOwn) &&
+    g1BossEncounteredOwn !== (g1BossEncountersOwn.length > 0);
+  const r2BossDesync =
+    typeof g2BossEncounteredOwn === 'boolean' &&
+    Array.isArray(g2BossEncountersOwn) &&
+    g2BossEncounteredOwn !== (g2BossEncountersOwn.length > 0);
+  if (
+    (r1BossDesync || r2BossDesync) &&
+    !mismatches.some((m) => m.field === 'bossEncountered')
+  ) {
+    mismatches.push({
+      field: 'bossEncountered',
+      run1: r1BossDesync
+        ? `<mismatches-bossEncounters.length:${String(g1BossEncounteredOwn)}/${(g1BossEncountersOwn as readonly unknown[]).length}>`
+        : g1BossEncounteredOwn,
+      run2: r2BossDesync
+        ? `<mismatches-bossEncounters.length:${String(g2BossEncounteredOwn)}/${(g2BossEncountersOwn as readonly unknown[]).length}>`
+        : g2BossEncounteredOwn,
+    });
+  }
+
+  const g1DeathCtxOwn = readOwnField(g1Obj, 'deathContext');
+  const g2DeathCtxOwn = readOwnField(g2Obj, 'deathContext');
+  const r1BadDeathCtxOutcome =
+    (g1OutcomeOwn === 'victory' ||
+      g1OutcomeOwn === 'stress_complete' ||
+      g1OutcomeOwn === 'timeout') &&
+    g1DeathCtxOwn !== null &&
+    g1DeathCtxOwn !== undefined;
+  const r2BadDeathCtxOutcome =
+    (g2OutcomeOwn === 'victory' ||
+      g2OutcomeOwn === 'stress_complete' ||
+      g2OutcomeOwn === 'timeout') &&
+    g2DeathCtxOwn !== null &&
+    g2DeathCtxOwn !== undefined;
+  if (
+    (r1BadDeathCtxOutcome || r2BadDeathCtxOutcome) &&
+    !mismatches.some((m) => m.field === 'deathContext' || m.field.startsWith('deathContext.'))
+  ) {
+    mismatches.push({
+      field: 'deathContext',
+      run1: r1BadDeathCtxOutcome ? `<disallowed-for-${String(g1OutcomeOwn)}>` : g1DeathCtxOwn,
+      run2: r2BadDeathCtxOutcome ? `<disallowed-for-${String(g2OutcomeOwn)}>` : g2DeathCtxOwn,
+    });
+  }
 
   return mismatches;
 }
