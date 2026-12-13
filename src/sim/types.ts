@@ -853,7 +853,7 @@ export interface ExpansionCardModifiers {
   // Batch 3A optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
   hasCryoInversion?: boolean; cryoHotPenaltyStartRatio?: number; cryoHotPenaltyPer10Pct?: number;
   cryoOverheatLockReductionRatio?: number; cryoRedlineFireRateMult?: number; cryoRedlineArmorShredBonus?: number;
-  hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalDamageMult?: number;
+  hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalMaxStartingPierceLeft?: number; terminalDamageMult?: number;
   terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
   hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
   cinderletCooldownTicks?: number; cinderletScatterRadiusRoadUnits?: number; cinderletBlastRadiusRoadUnits?: number;
@@ -1128,6 +1128,8 @@ export interface BossAbilityEvent {
   readonly value: number;
   /** Actual shield shattered by ranged_barrage interrupt backfire (omitted when 0). */
   readonly backfireShieldDamage?: number;
+  /** Actual Boss HP drained by bare-core interrupt / furnace backfire (omitted when 0). */
+  readonly backfireHpDamage?: number;
   /** True when a `shield_tether` full break (value=0) was caused by a genuine player counterplay kill of the final anchor. */
   readonly counterplayBreak?: boolean;
 }

@@ -187,6 +187,7 @@ type PendingMetaMutation =
       readonly ashEarned: number;
       readonly firstDefeatSupplyAsh?: number;
       readonly enableFirstDefeatSupply?: boolean;
+      readonly firstDefeatSupplySeq?: number;
       readonly runs: number;
       readonly victories: number;
       readonly maxBestTide: number;
@@ -1285,7 +1286,10 @@ export class MetaProgressionStore {
       kind: 'settle_run',
       ashEarned: settlement.totalAshEarned,
       ...(settlement.firstDefeatSupplyAsh !== undefined && settlement.firstDefeatSupplyAsh > 0
-        ? { firstDefeatSupplyAsh: settlement.firstDefeatSupplyAsh }
+        ? {
+            firstDefeatSupplyAsh: settlement.firstDefeatSupplyAsh,
+            firstDefeatSupplySeq: seq,
+          }
         : {}),
       runs: 1,
       victories: settlement.outcome === 'victory' ? 1 : 0,
@@ -1459,10 +1463,16 @@ export class MetaProgressionStore {
           (entry.firstDefeatSupplyAsh ?? 0) + (op.firstDefeatSupplyAsh ?? 0),
           MAX_SAFE_META_INT,
         );
+        const mergedSupplySeq = entry.firstDefeatSupplySeq ?? op.firstDefeatSupplySeq;
         list[i] = {
           kind: 'settle_run',
           ashEarned: clampMetaInt(entry.ashEarned + op.ashEarned, MAX_SAFE_META_INT),
-          ...(mergedSupply > 0 ? { firstDefeatSupplyAsh: mergedSupply } : {}),
+          ...(mergedSupply > 0
+            ? {
+                firstDefeatSupplyAsh: mergedSupply,
+                ...(mergedSupplySeq !== undefined ? { firstDefeatSupplySeq: mergedSupplySeq } : {}),
+              }
+            : {}),
           runs: clampMetaInt(entry.runs + op.runs, MAX_SAFE_META_INT),
           victories: clampMetaInt(entry.victories + op.victories, MAX_SAFE_META_INT),
           maxBestTide: Math.max(entry.maxBestTide, op.maxBestTide),
@@ -1585,6 +1595,7 @@ export class MetaProgressionStore {
           let maxBestTide = op.maxBestTide;
           let stripSupply = false;
           let deferredSupplyAsh = 0;
+          let strippedSupplyAsh = 0;
           if (op.rawSummary !== undefined) {
             reconciledAnyDeferred = true;
             const allowDeferredSupply =
@@ -1617,6 +1628,7 @@ export class MetaProgressionStore {
               supplyAsh > 0 && (this.repairedFromCorruption || !isCleanFreshAccount(current));
             if (stripSupply) {
               this.firstDefeatSupplyStripCount += 1;
+              strippedSupplyAsh = supplyAsh;
             }
             effectiveAshEarned = stripSupply
               ? clampMetaInt(op.ashEarned - supplyAsh, MAX_SAFE_META_INT)
@@ -1643,6 +1655,24 @@ export class MetaProgressionStore {
             current.stats.totalKills + op.kills,
             MAX_SAFE_META_INT,
           );
+          if (
+            stripSupply &&
+            op.firstDefeatSupplySeq !== undefined &&
+            op.firstDefeatSupplySeq === this.lastRunSettlementSeq &&
+            this.lastRunSettlement !== null
+          ) {
+            const last = this.lastRunSettlement;
+            const { firstDefeatSupplyAsh: _strippedSupply, ...restLast } = last;
+            reconciledSettlement = {
+              ...restLast,
+              totalAshEarned: Math.max(0, last.totalAshEarned - strippedSupplyAsh),
+              previousAsh: current.ash,
+              newAshBalance: nextAsh,
+              prevBestTide: current.stats.bestTide,
+              newBestTide: nextBestTide,
+              isNewBestTide: last.finalTide > current.stats.bestTide,
+            };
+          }
           current = {
             ...current,
             ash: nextAsh,
@@ -1659,7 +1689,14 @@ export class MetaProgressionStore {
               ? {
                   kind: 'settle_run' as const,
                   ashEarned: effectiveAshEarned,
-                  ...(deferredSupplyAsh > 0 ? { firstDefeatSupplyAsh: deferredSupplyAsh } : {}),
+                  ...(deferredSupplyAsh > 0
+                    ? {
+                        firstDefeatSupplyAsh: deferredSupplyAsh,
+                        ...(op.settlementSeq !== undefined
+                          ? { firstDefeatSupplySeq: op.settlementSeq }
+                          : {}),
+                      }
+                    : {}),
                   runs: op.runs,
                   victories: op.victories,
                   maxBestTide: op.rawSummary !== undefined ? nextBestTide : op.maxBestTide,
@@ -2488,6 +2525,10 @@ export class MetaProgressionStore {
             this.firstDefeatSupplyStripCount !== stripCountBefore;
           if (stateChanged) {
             this.state = replayed.state;
+          }
+          if (stateChanged || !hadVerifiedState) {
+            this.lastRecoveredLoadStatus = 'repaired_corrupt';
+            this.lastRecoveredLoadStatusSeq += 1;
           }
         } else {
           const finalized = this.finalizeDeferredSettlementsAgainstBaseline();

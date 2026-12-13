@@ -1417,13 +1417,22 @@ export class ProceduralSoundEngine {
     this.setSettings({ masterVolume: volume });
   }
 
+  isAudioUnlocked(): boolean {
+    return (
+      this.isUnlocked &&
+      !this.disposed &&
+      this.ctx !== null &&
+      this.ctx.state === 'running'
+    );
+  }
+
   getTelemetry(): AudioTelemetrySnapshot {
     if (this.ctx !== null) {
       const nowSec = this.getSafeCurrentTime();
       this.syncAudioClock(nowSec);
       this.pruneExpiredVoices(nowSec);
     }
-    const unlocked = this.isUnlocked && !this.disposed && this.ctx !== null && this.ctx.state === 'running';
+    const unlocked = this.isAudioUnlocked();
     return {
       unlocked,
       activeVoices: this.activeVoiceHandles.length,
