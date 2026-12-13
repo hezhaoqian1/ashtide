@@ -33198,6 +33198,1028 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
   });
+
+  describe('[R90-6 / R90-7 / R90-8] Determinism timerResolutionMs ratio guard, CLI finalizer re-verification & metadata parity, and paired-invalid defeat/boss/uint32-seed gates', () => {
+    const validBossEncounter: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+      tide: 5,
+      displayName: '铁脊执潮者',
+      firstSeenTick: 6100,
+      defeatedTick: 7200,
+      defeated: true,
+      minHpRatio: 0,
+      maxFormSeen: 3,
+    };
+    const validDeathCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+      tick: 9000,
+      tide: 8,
+      turretOverheated: false,
+      turretHeatRatio: 0.72,
+      throttleTier: 1,
+      activeAsherCount: 12,
+      reserveCount: 4,
+      activeByKind: { 'ash-dragger': 8, 'cinder-dart': 4 },
+      nearDefenseLineTop5: [
+        { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+      ],
+      bossAlive: false,
+      bossDisplayName: null,
+      bossFormIndex: 0,
+      bossHpRatio: null,
+    };
+    const makeR90Report = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport =>
+      makeSampleRunReport({
+        ...overrides,
+        gameplay: {
+          bossEncountered: false,
+          bossDisplayName: null,
+          bossEncounters: [],
+          deathContext: null,
+          ...overrides?.gameplay,
+        },
+      });
+    const makeR90StressReport = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport =>
+      makeR90Report({
+        mode: 'stress',
+        noHitstop: true,
+        ...overrides,
+        environment: {
+          screenshotsEnabled: false,
+          ...overrides?.environment,
+        },
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalTide: 1,
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          renderedFrames: 1120,
+          combatFrames: 1000,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+          appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+          ...overrides?.gameplay,
+        },
+        performance: {
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          ...overrides?.performance,
+        },
+      });
+
+    const makeTamperedVerified = (
+      run1: PlaytestRunReport,
+      run2: PlaytestRunReport,
+      overrides?: Partial<DeterminismVerificationReport>,
+    ): DeterminismVerificationReport => ({
+      schemaVersion: 1,
+      timestampIso: '2026-12-13T12:00:00.000Z',
+      verified: true,
+      turret: 'ashrain',
+      seed: 20261129,
+      mode: 'normal',
+      mismatches: [],
+      run1,
+      run2,
+      ...overrides,
+    });
+
+    it('[R90-6] compareDeterminism, buildDeterminismVerificationReport, and finalizeCliDeterminismVerification enforce symmetric > 2.0x environment.timerResolutionMs ratio guard', () => {
+      // Positive controls: <= 2.0x timerResolutionMs ratio stays green across COI=true and COI=false
+      const greenPairs: readonly [string, boolean, number, number][] = [
+        ['coi-true-1.04x', true, 0.005, 0.0052],
+        ['coi-true-exact-2.0x', true, 0.005, 0.01],
+        ['coi-true-exact-2.0x-rev', true, 0.01, 0.005],
+        ['coi-false-1.2x', false, 0.1, 0.12],
+        ['coi-false-exact-2.0x', false, 0.1, 0.2],
+        ['coi-false-exact-2.0x-rev', false, 0.2, 0.1],
+      ];
+      for (const [label, coi, t1, t2] of greenPairs) {
+        const r1 = makeR90Report({ environment: { crossOriginIsolated: coi, timerResolutionMs: t1 } });
+        const r2 = makeR90Report({ environment: { crossOriginIsolated: coi, timerResolutionMs: t2 } });
+        expect(compareDeterminism(r1, r2), `[R90-6] compareDeterminism(${label}) must pass`).toEqual([]);
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          r1,
+          r2,
+        );
+        expect(built.verified, `[R90-6] buildDeterminismVerificationReport(${label}) must pass`).toBe(true);
+        expect(built.mismatches).toEqual([]);
+        const finalized = finalizeCliDeterminismVerification(built);
+        expect(finalized.report.verified, `[R90-6] finalizeCliDeterminismVerification(${label}) must pass`).toBe(
+          true,
+        );
+        expect(finalized.report.mismatches).toEqual([]);
+      }
+
+      // Negative controls: > 2.0x ratio MUST fail symmetrically across all 3 determinism gates
+      const badRatioPairs: readonly [string, boolean, number, number][] = [
+        ['coi-true-9.8x', true, 0.005, 0.049],
+        ['coi-true-9.8x-rev', true, 0.049, 0.005],
+        ['coi-true-2.02x', true, 0.005, 0.0101],
+        ['coi-false-50x', false, 0.005, 0.25],
+        ['coi-false-50x-rev', false, 0.25, 0.005],
+        ['coi-false-2.01x', false, 0.1, 0.201],
+      ];
+      for (const [label, coi, t1, t2] of badRatioPairs) {
+        const r1 = makeR90Report({ environment: { crossOriginIsolated: coi, timerResolutionMs: t1 } });
+        const r2 = makeR90Report({ environment: { crossOriginIsolated: coi, timerResolutionMs: t2 } });
+
+        const detDiffs = compareDeterminism(r1, r2);
+        expect(
+          detDiffs,
+          `[R90-6] compareDeterminism(${label}) must emit environment.timerResolutionMs mismatch`,
+        ).toContainEqual({
+          field: 'environment.timerResolutionMs',
+          run1: t1,
+          run2: t2,
+        });
+
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          r1,
+          r2,
+        );
+        expect(built.verified, `[R90-6] buildDeterminismVerificationReport(${label}) must fail`).toBe(false);
+        expect(built.mismatches).toContainEqual({
+          field: 'environment.timerResolutionMs',
+          run1: t1,
+          run2: t2,
+        });
+
+        // Tampered verified:true payload bypassing buildDeterminismVerificationReport MUST still be caught by CLI finalizer
+        const tampered = makeTamperedVerified(r1, r2);
+        const finalized = finalizeCliDeterminismVerification(tampered);
+        expect(
+          finalized.report.verified,
+          `[R90-6] finalizeCliDeterminismVerification(tampered ${label}) must fail`,
+        ).toBe(false);
+        expect(finalized.report.mismatches).toContainEqual({
+          field: 'environment.timerResolutionMs',
+          run1: t1,
+          run2: t2,
+        });
+      }
+    });
+
+    it('[R90-7] finalizeCliDeterminismVerification re-runs compareDeterminism, verifies top-level {turret, seed, mode} against run1/run2, dedupes mismatches, and enforces strict vs explicit opt-in semantics', () => {
+      const baseRep = makeR90Report();
+      const divergedKillsRep = makeR90Report({ gameplay: { kills: baseRep.gameplay.kills + 7 } });
+
+      // 1. Tampered { verified: true, mismatches: [] } with individually valid diverging runs MUST fail closed
+      const tamperedDiverged = makeTamperedVerified(baseRep, divergedKillsRep);
+      const resDiverged = finalizeCliDeterminismVerification(tamperedDiverged);
+      expect(resDiverged.run1Validation.ok).toBe(true);
+      expect(resDiverged.run2Validation.ok).toBe(true);
+      expect(resDiverged.report.verified).toBe(false);
+      expect(resDiverged.report.mismatches).toContainEqual({
+        field: 'kills',
+        run1: baseRep.gameplay.kills,
+        run2: divergedKillsRep.gameplay.kills,
+      });
+
+      // 2. Genuine failed report from buildDeterminismVerificationReport MUST dedupe identical recomputed mismatches
+      const realFailed = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        baseRep,
+        divergedKillsRep,
+      );
+      expect(realFailed.verified).toBe(false);
+      const resDeduped = finalizeCliDeterminismVerification(realFailed);
+      expect(resDeduped.report.verified).toBe(false);
+      expect(resDeduped.report.mismatches.filter((m) => m.field === 'kills')).toHaveLength(1);
+
+      // 3. Top-level { turret, seed, mode } drift against valid identical runs MUST fail closed
+      const cinderRep = makeR90Report({
+        gameplay: {
+          turretId: 'cinderlob',
+          simTurretId: 'cinderlob',
+          selectedTurretConfirmed: 'cinderlob',
+          requestedSeed: 123456,
+          seed: 123456,
+        },
+      });
+      const validCinderFinalized = finalizeCliDeterminismVerification(
+        makeTamperedVerified(cinderRep, cinderRep, {
+          turret: 'cinderlob',
+          seed: 123456,
+          mode: 'normal',
+        }),
+      );
+      expect(validCinderFinalized.report.verified).toBe(true);
+      expect(validCinderFinalized.report.mismatches).toEqual([]);
+
+      const turretTampered = finalizeCliDeterminismVerification(
+        makeTamperedVerified(cinderRep, cinderRep, {
+          turret: 'ashrain',
+          seed: 123456,
+          mode: 'normal',
+        }),
+      );
+      expect(turretTampered.report.verified).toBe(false);
+      expect(turretTampered.report.mismatches.some((m) => m.field === 'verification.turret')).toBe(true);
+
+      const seedTampered = finalizeCliDeterminismVerification(
+        makeTamperedVerified(cinderRep, cinderRep, {
+          turret: 'cinderlob',
+          seed: 20261129,
+          mode: 'normal',
+        }),
+      );
+      expect(seedTampered.report.verified).toBe(false);
+      expect(seedTampered.report.mismatches.some((m) => m.field === 'verification.seed')).toBe(true);
+
+      const modeTampered = finalizeCliDeterminismVerification(
+        makeTamperedVerified(cinderRep, cinderRep, {
+          turret: 'cinderlob',
+          seed: 123456,
+          mode: 'stress',
+        }),
+      );
+      expect(modeTampered.report.verified).toBe(false);
+      expect(modeTampered.report.mismatches.some((m) => m.field === 'verification.mode')).toBe(true);
+
+      // 4. Tampered verified:false with empty mismatches:[] MUST fail closed AND record a verification.verified mismatch
+      const falseEmpty = finalizeCliDeterminismVerification(
+        makeTamperedVerified(baseRep, baseRep, { verified: false, mismatches: [] }),
+      );
+      expect(falseEmpty.report.verified).toBe(false);
+      expect(falseEmpty.report.mismatches.some((m) => m.field === 'verification.verified')).toBe(true);
+
+      // 5. Tampered verified:true with non-empty caller mismatches MUST stay verified:false and keep caller mismatch
+      const trueWithMismatch = finalizeCliDeterminismVerification(
+        makeTamperedVerified(baseRep, baseRep, {
+          verified: true,
+          mismatches: [{ field: 'caller.synthetic', run1: 1, run2: 2 }],
+        }),
+      );
+      expect(trueWithMismatch.report.verified).toBe(false);
+      expect(trueWithMismatch.report.mismatches).toContainEqual({
+        field: 'caller.synthetic',
+        run1: 1,
+        run2: 2,
+      });
+
+      // 6. Strict vs explicit opt-in semantics for allowDirty & allowUnrecognizedEntities (including cross-run drift under opt-in)
+      const dirtyRep = makeR90Report({ environment: { gameDirty: true } });
+      const dirtyCleanMixed = makeTamperedVerified(baseRep, dirtyRep);
+      const resDirtyMixedOptIn = finalizeCliDeterminismVerification(dirtyCleanMixed, { allowDirty: true });
+      expect(resDirtyMixedOptIn.run1Validation.ok).toBe(true);
+      expect(resDirtyMixedOptIn.run2Validation.ok).toBe(true);
+      expect(resDirtyMixedOptIn.report.verified).toBe(false);
+      expect(
+        resDirtyMixedOptIn.report.mismatches.some((m) => m.field === 'environment.gameDirty'),
+      ).toBe(true);
+
+      const unrecA = makeR90Report({ gameplay: { unrecognizedAshlingKinds: ['mystery-a'] } });
+      const unrecB = makeR90Report({ gameplay: { unrecognizedAshlingKinds: ['mystery-b'] } });
+      const resUnrecMixedOptIn = finalizeCliDeterminismVerification(
+        makeTamperedVerified(unrecA, unrecB),
+        { allowUnrecognizedEntities: true },
+      );
+      expect(resUnrecMixedOptIn.run1Validation.ok).toBe(true);
+      expect(resUnrecMixedOptIn.run2Validation.ok).toBe(true);
+      expect(resUnrecMixedOptIn.report.verified).toBe(false);
+      expect(
+        resUnrecMixedOptIn.report.mismatches.some((m) => m.field === 'unrecognizedAshlingKinds'),
+      ).toBe(true);
+
+      // 7. Direct compareDeterminism opt-in semantics + prototype pollution immunity
+      expect(compareDeterminism(dirtyRep, dirtyRep).some((m) => m.field === 'environment.gameDirty')).toBe(
+        true,
+      );
+      expect(compareDeterminism(dirtyRep, dirtyRep, { allowDirty: true })).toEqual([]);
+      expect(
+        compareDeterminism(baseRep, dirtyRep, { allowDirty: true }).some(
+          (m) => m.field === 'environment.gameDirty',
+        ),
+      ).toBe(true);
+      expect(
+        compareDeterminism(unrecA, unrecA).some((m) => m.field === 'unrecognizedAshlingKinds'),
+      ).toBe(true);
+      expect(compareDeterminism(unrecA, unrecA, { allowUnrecognizedEntities: true })).toEqual([]);
+      expect(
+        compareDeterminism(unrecA, unrecB, { allowUnrecognizedEntities: true }).some(
+          (m) => m.field === 'unrecognizedAshlingKinds',
+        ),
+      ).toBe(true);
+
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'allowDirty', {
+        value: true,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(objProto, 'allowUnrecognizedEntities', {
+        value: true,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(
+          compareDeterminism(dirtyRep, dirtyRep).some((m) => m.field === 'environment.gameDirty'),
+        ).toBe(true);
+        expect(
+          compareDeterminism(
+            dirtyRep,
+            dirtyRep,
+            Object.create({ allowDirty: true }) as { allowDirty?: boolean },
+          ).some((m) => m.field === 'environment.gameDirty'),
+        ).toBe(true);
+        expect(
+          compareDeterminism(unrecA, unrecA).some((m) => m.field === 'unrecognizedAshlingKinds'),
+        ).toBe(true);
+        expect(
+          compareDeterminism(
+            unrecA,
+            unrecA,
+            Object.create({ allowUnrecognizedEntities: true }) as {
+              allowUnrecognizedEntities?: boolean;
+            },
+          ).some((m) => m.field === 'unrecognizedAshlingKinds'),
+        ).toBe(true);
+      } finally {
+        delete objProto['allowDirty'];
+        delete objProto['allowUnrecognizedEntities'];
+      }
+
+      // 8. Non-serializable caller mismatch payloads (circular / BigInt / Symbol) MUST NOT throw during dedupe
+      const circular: Record<string, unknown> = { label: 'loop' };
+      circular['self'] = circular;
+      const hostileMismatchRes = finalizeCliDeterminismVerification(
+        makeTamperedVerified(baseRep, baseRep, {
+          verified: false,
+          mismatches: [
+            { field: 'hostile.circular', run1: circular, run2: BigInt(42) },
+            { field: 'hostile.circular', run1: circular, run2: BigInt(42) },
+            { field: 'hostile.symbol', run1: Symbol('x'), run2: Number.NaN },
+          ],
+        }),
+      );
+      expect(hostileMismatchRes.report.verified).toBe(false);
+      expect(
+        hostileMismatchRes.report.mismatches.filter((m) => m.field === 'hostile.circular'),
+      ).toHaveLength(1);
+    });
+
+    it('[R90-7 R2] finalizeCliDeterminismVerification dedupe handles throwing getters/Proxies, preserves distinct non-plain/deep/Symbol mismatches, dedupes same-ref cycles, and guards huge sparse arrays', () => {
+      const baseRep = makeR90Report();
+
+      // 1. Throwing object getter, throwing array getter, and throwing Proxies MUST NOT throw
+      const throwingObj: Record<string, unknown> = {};
+      Object.defineProperty(throwingObj, 'boom', {
+        enumerable: true,
+        get() {
+          throw new Error('obj-getter-boom');
+        },
+      });
+      const throwingArr: unknown[] = [1];
+      Object.defineProperty(throwingArr, 0, {
+        enumerable: true,
+        get() {
+          throw new Error('arr-getter-boom');
+        },
+      });
+      const throwingProxy = new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error('proxy-proto-boom');
+          },
+          ownKeys() {
+            throw new Error('proxy-keys-boom');
+          },
+          get() {
+            throw new Error('proxy-get-boom');
+          },
+        },
+      );
+      const revocable = Proxy.revocable({}, {});
+      revocable.revoke();
+
+      let hostileRes: ReturnType<typeof finalizeCliDeterminismVerification> | undefined;
+      expect(() => {
+        hostileRes = finalizeCliDeterminismVerification(
+          makeTamperedVerified(baseRep, baseRep, {
+            verified: false,
+            mismatches: [
+              { field: 'hostile.objGetter', run1: throwingObj, run2: 1 },
+              { field: 'hostile.objGetter', run1: throwingObj, run2: 1 },
+              { field: 'hostile.arrGetter', run1: throwingArr, run2: 2 },
+              { field: 'hostile.proxy', run1: throwingProxy, run2: 3 },
+              { field: 'hostile.revokedProxy', run1: revocable.proxy, run2: 4 },
+            ],
+          }),
+        );
+      }).not.toThrow();
+      expect(hostileRes?.report.verified).toBe(false);
+      expect(hostileRes?.report.mismatches.filter((m) => m.field === 'hostile.objGetter')).toHaveLength(1);
+      expect(hostileRes?.report.mismatches.filter((m) => m.field === 'hostile.arrGetter')).toHaveLength(1);
+      expect(hostileRes?.report.mismatches.filter((m) => m.field === 'hostile.proxy')).toHaveLength(1);
+      expect(hostileRes?.report.mismatches.filter((m) => m.field === 'hostile.revokedProxy')).toHaveLength(1);
+
+      // 2. Distinct non-plain objects (Error/Date/Map/Set/RegExp), deep objects (depth >= 6),
+      //    distinct Symbol('x'), distinct functions, and distinct circular objects MUST NOT be silently dropped
+      const deepA = { a: { b: { c: { d: { e: { f: { leaf: 1 } } } } } } };
+      const deepB = { a: { b: { c: { d: { e: { f: { leaf: 2 } } } } } } };
+      const circA: Record<string, unknown> = { id: 'a' };
+      circA['self'] = circA;
+      const circB: Record<string, unknown> = { id: 'b' };
+      circB['self'] = circB;
+      const sharedSym = Symbol('shared');
+
+      const distinctRes = finalizeCliDeterminismVerification(
+        makeTamperedVerified(baseRep, baseRep, {
+          verified: false,
+          mismatches: [
+            { field: 'distinct.error', run1: new Error('disk full'), run2: null },
+            { field: 'distinct.error', run1: new Error('permission denied'), run2: null },
+            { field: 'distinct.date', run1: new Date(1000), run2: null },
+            { field: 'distinct.date', run1: new Date(2000), run2: null },
+            { field: 'distinct.map', run1: new Map([['k', 1]]), run2: null },
+            { field: 'distinct.map', run1: new Map([['k', 2]]), run2: null },
+            { field: 'distinct.set', run1: new Set([1]), run2: null },
+            { field: 'distinct.set', run1: new Set([2]), run2: null },
+            { field: 'distinct.regexp', run1: /alpha/g, run2: null },
+            { field: 'distinct.regexp', run1: /beta/i, run2: null },
+            { field: 'distinct.deep', run1: deepA, run2: null },
+            { field: 'distinct.deep', run1: deepB, run2: null },
+            { field: 'distinct.symbol', run1: Symbol('x'), run2: null },
+            { field: 'distinct.symbol', run1: Symbol('x'), run2: null },
+            { field: 'same.symbol', run1: sharedSym, run2: null },
+            { field: 'same.symbol', run1: sharedSym, run2: null },
+            { field: 'distinct.fn', run1: () => 1, run2: null },
+            { field: 'distinct.fn', run1: () => 2, run2: null },
+            { field: 'distinct.circular', run1: circA, run2: null },
+            { field: 'distinct.circular', run1: circA, run2: null },
+            { field: 'distinct.circular', run1: circB, run2: null },
+            // Identical recomputed plain JSON payloads with different key order MUST still dedupe to 1
+            { field: 'plain.recomputed', run1: { a: 1, b: [2, 3] }, run2: { x: 'ok' } },
+            { field: 'plain.recomputed', run1: { b: [2, 3], a: 1 }, run2: { x: 'ok' } },
+          ],
+        }),
+      );
+      expect(distinctRes.report.verified).toBe(false);
+      for (const field of [
+        'distinct.error',
+        'distinct.date',
+        'distinct.map',
+        'distinct.set',
+        'distinct.regexp',
+        'distinct.deep',
+        'distinct.symbol',
+        'distinct.fn',
+        'distinct.circular',
+      ]) {
+        expect(
+          distinctRes.report.mismatches.filter((m) => m.field === field),
+          `[R90-7 R2] ${field} must preserve both distinct mismatches`,
+        ).toHaveLength(2);
+      }
+      expect(distinctRes.report.mismatches.filter((m) => m.field === 'same.symbol')).toHaveLength(1);
+      expect(distinctRes.report.mismatches.filter((m) => m.field === 'plain.recomputed')).toHaveLength(1);
+
+      // 3. Sparse huge array new Array(2_000_000) MUST complete fast without hanging/OOM
+      const hugeSparseA = new Array<unknown>(2_000_000);
+      const hugeSparseB = new Array<unknown>(2_000_000);
+      const t0 = performance.now();
+      const hugeRes = finalizeCliDeterminismVerification(
+        makeTamperedVerified(baseRep, baseRep, {
+          verified: false,
+          mismatches: [
+            { field: 'hostile.hugeSparse', run1: hugeSparseA, run2: null },
+            { field: 'hostile.hugeSparse', run1: hugeSparseA, run2: null },
+            { field: 'hostile.hugeSparse', run1: hugeSparseB, run2: null },
+          ],
+        }),
+      );
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs, '[R90-7 R2] huge sparse array dedupe must finish rapidly (<500ms)').toBeLessThan(500);
+      expect(hugeRes.report.verified).toBe(false);
+      expect(hugeRes.report.mismatches.filter((m) => m.field === 'hostile.hugeSparse')).toHaveLength(2);
+    });
+
+    it('[R90-8a] outcome === "defeat" requires non-null valid deathContext across compareDeterminism, buildDeterminismVerificationReport, and finalizeCliDeterminismVerification', () => {
+      const validDefeat = makeR90Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          maxHp: 120,
+          deathContext: validDeathCtx,
+        },
+      });
+      expect(compareDeterminism(validDefeat, validDefeat)).toEqual([]);
+      const validDefeatBuilt = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        validDefeat,
+        validDefeat,
+      );
+      expect(validDefeatBuilt.verified).toBe(true);
+      expect(finalizeCliDeterminismVerification(validDefeatBuilt).report.verified).toBe(true);
+
+      const nullDeathCtxDefeat = makeR90Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          maxHp: 120,
+          deathContext: null,
+        },
+      });
+      const detDiffs = compareDeterminism(nullDeathCtxDefeat, nullDeathCtxDefeat);
+      expect(
+        detDiffs.some((m) => m.field === 'deathContext'),
+        `[R90-8a] compareDeterminism must reject paired defeat+deathContext:null (got: ${JSON.stringify(detDiffs)})`,
+      ).toBe(true);
+
+      const builtBad = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        nullDeathCtxDefeat,
+        nullDeathCtxDefeat,
+      );
+      expect(builtBad.verified).toBe(false);
+      expect(builtBad.mismatches.some((m) => m.field === 'deathContext')).toBe(true);
+
+      const finalizedTampered = finalizeCliDeterminismVerification(
+        makeTamperedVerified(nullDeathCtxDefeat, nullDeathCtxDefeat),
+      );
+      expect(finalizedTampered.report.verified).toBe(false);
+      expect(finalizedTampered.report.mismatches.some((m) => m.field === 'deathContext')).toBe(true);
+    });
+
+    it('[R90-8a R2] compareDeathContext enforces authentic browser-harness field types and domains on paired defeat runs across all 3 determinism gates', () => {
+      // Positive controls: authentic browser-harness.ts defeat shapes (bossAlive:false, bossAlive:true with ratio, bossAlive:true with null ratio)
+      const defeatBossDeadOverheat = makeR90Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          maxHp: 120,
+          deathContext: {
+            ...validDeathCtx,
+            turretOverheated: true,
+            turretHeatRatio: 1.05,
+            throttleTier: 3,
+            activeAsherCount: 0,
+            reserveCount: 0,
+            activeByKind: {},
+            nearDefenseLineTop5: [
+              { kind: 'ash-dragger', simX: 220.5, simY: -12.5, hp: 0, shield: 0 },
+            ],
+            bossAlive: false,
+            bossDisplayName: null,
+            bossFormIndex: 0,
+            bossHpRatio: null,
+          },
+        },
+      });
+      const defeatBossAliveWithRatio = makeR90Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          maxHp: 120,
+          bossEncountered: true,
+          bossDisplayName: '铁脊执潮者',
+          bossEncounters: [validBossEncounter],
+          deathContext: {
+            ...validDeathCtx,
+            bossAlive: true,
+            bossDisplayName: '铁脊执潮者',
+            bossFormIndex: 2,
+            bossHpRatio: 0.65,
+          },
+        },
+      });
+      const defeatBossAliveNullRatio = makeR90Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          maxHp: 120,
+          bossEncountered: true,
+          bossDisplayName: '执潮者',
+          bossEncounters: [{ ...validBossEncounter, displayName: '执潮者' }],
+          deathContext: {
+            ...validDeathCtx,
+            bossAlive: true,
+            bossDisplayName: '执潮者',
+            bossFormIndex: 1,
+            bossHpRatio: null,
+          },
+        },
+      });
+
+      for (const [label, rep] of [
+        ['defeat-boss-dead-overheat', defeatBossDeadOverheat],
+        ['defeat-boss-alive-ratio-0.65', defeatBossAliveWithRatio],
+        ['defeat-boss-alive-ratio-null', defeatBossAliveNullRatio],
+      ] as const) {
+        expect(compareDeterminism(rep, rep), `[R90-8a R2] compareDeterminism(${label})`).toEqual([]);
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          rep,
+          rep,
+        );
+        expect(built.verified, `[R90-8a R2] buildDeterminismVerificationReport(${label})`).toBe(true);
+        expect(finalizeCliDeterminismVerification(built).report.verified, `[R90-8a R2] CLI(${label})`).toBe(true);
+      }
+
+      // Negative controls: paired wrong-typed / out-of-domain deathContext fields MUST fail all 3 determinism gates
+      const makeBadDefeat = (
+        ctxOverride: Record<string, unknown>,
+        bossOnRun = false,
+      ): PlaytestRunReport =>
+        makeR90Report({
+          gameplay: {
+            outcome: 'defeat',
+            finalHp: 0,
+            maxHp: 120,
+            ...(bossOnRun
+              ? {
+                  bossEncountered: true,
+                  bossDisplayName: '铁脊执潮者',
+                  bossEncounters: [validBossEncounter],
+                }
+              : {}),
+            deathContext: {
+              ...validDeathCtx,
+              ...ctxOverride,
+            } as unknown as PlaytestRunReport['gameplay']['deathContext'],
+          },
+        });
+
+      const badDeathCtxCases: readonly [string, PlaytestRunReport, string][] = [
+        ['tick-string', makeBadDefeat({ tick: 'bogus' }), 'deathContext.tick'],
+        ['tick-negative', makeBadDefeat({ tick: -1 }), 'deathContext.tick'],
+        ['tick-float', makeBadDefeat({ tick: 12.5 }), 'deathContext.tick'],
+        ['tide-null', makeBadDefeat({ tide: null }), 'deathContext.tide'],
+        ['tide-zero', makeBadDefeat({ tide: 0 }), 'deathContext.tide'],
+        ['turretOverheated-number', makeBadDefeat({ turretOverheated: 999 }), 'deathContext.turretOverheated'],
+        ['turretHeatRatio-string', makeBadDefeat({ turretHeatRatio: 'hot' }), 'deathContext.turretHeatRatio'],
+        ['turretHeatRatio-negative', makeBadDefeat({ turretHeatRatio: -0.1 }), 'deathContext.turretHeatRatio'],
+        ['throttleTier-boolean', makeBadDefeat({ throttleTier: false }), 'deathContext.throttleTier'],
+        ['throttleTier-out-of-range', makeBadDefeat({ throttleTier: 4 }), 'deathContext.throttleTier'],
+        ['throttleTier-float', makeBadDefeat({ throttleTier: 1.5 }), 'deathContext.throttleTier'],
+        ['activeAsherCount-negative', makeBadDefeat({ activeAsherCount: -5 }), 'deathContext.activeAsherCount'],
+        ['reserveCount-negative', makeBadDefeat({ reserveCount: -1 }), 'deathContext.reserveCount'],
+        ['bossAlive-string', makeBadDefeat({ bossAlive: 'yes' }), 'deathContext.bossAlive'],
+        ['bossDisplayName-number', makeBadDefeat({ bossDisplayName: 123 }), 'deathContext.bossDisplayName'],
+        ['bossDead-nonnull-name', makeBadDefeat({ bossAlive: false, bossDisplayName: '铁脊执潮者' }), 'deathContext.bossDisplayName'],
+        ['bossAlive-null-name', makeBadDefeat({ bossAlive: true, bossDisplayName: null, bossHpRatio: 0.5 }, true), 'deathContext.bossDisplayName'],
+        ['bossAlive-blank-name', makeBadDefeat({ bossAlive: true, bossDisplayName: '   ', bossHpRatio: 0.5 }, true), 'deathContext.bossDisplayName'],
+        ['bossFormIndex-negative', makeBadDefeat({ bossFormIndex: -1 }), 'deathContext.bossFormIndex'],
+        ['bossDead-nonnull-hpRatio', makeBadDefeat({ bossAlive: false, bossHpRatio: 0.5 }), 'deathContext.bossHpRatio'],
+        ['bossAlive-string-hpRatio', makeBadDefeat({ bossAlive: true, bossDisplayName: '铁脊执潮者', bossHpRatio: 'half' }, true), 'deathContext.bossHpRatio'],
+        ['bossAlive-gt1-hpRatio', makeBadDefeat({ bossAlive: true, bossDisplayName: '铁脊执潮者', bossHpRatio: 1.2 }, true), 'deathContext.bossHpRatio'],
+        ['activeByKind-negative', makeBadDefeat({ activeByKind: { 'ash-dragger': -2 } }), 'deathContext.activeByKind.ash-dragger'],
+        ['activeByKind-float', makeBadDefeat({ activeByKind: { 'ash-dragger': 1.5 } }), 'deathContext.activeByKind.ash-dragger'],
+        ['activeByKind-blank-key', makeBadDefeat({ activeByKind: { '   ': 2 } }), 'deathContext.activeByKind.   '],
+        [
+          'top5-blank-kind',
+          makeBadDefeat({
+            nearDefenseLineTop5: [{ kind: '  ', simX: 250, simY: 780, hp: 20, shield: 0 }],
+          }),
+          'deathContext.nearDefenseLineTop5[0].kind',
+        ],
+        [
+          'top5-string-simX',
+          makeBadDefeat({
+            nearDefenseLineTop5: [{ kind: 'ash-dragger', simX: '250', simY: 780, hp: 20, shield: 0 }],
+          }),
+          'deathContext.nearDefenseLineTop5[0].simX',
+        ],
+        [
+          'top5-negative-hp',
+          makeBadDefeat({
+            nearDefenseLineTop5: [{ kind: 'ash-dragger', simX: 250, simY: 780, hp: -1, shield: 0 }],
+          }),
+          'deathContext.nearDefenseLineTop5[0].hp',
+        ],
+        [
+          'top5-negative-shield',
+          makeBadDefeat({
+            nearDefenseLineTop5: [{ kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: -3 }],
+          }),
+          'deathContext.nearDefenseLineTop5[0].shield',
+        ],
+      ];
+
+      for (const [label, badRep, expectedField] of badDeathCtxCases) {
+        const detDiffs = compareDeterminism(badRep, badRep);
+        expect(
+          detDiffs.some((m) => m.field === expectedField),
+          `[R90-8a R2] compareDeterminism(${label}) must flag ${expectedField} (got: ${JSON.stringify(detDiffs)})`,
+        ).toBe(true);
+
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          badRep,
+          badRep,
+        );
+        expect(built.verified, `[R90-8a R2] buildDeterminismVerificationReport(${label}) must fail`).toBe(false);
+        expect(built.mismatches.some((m) => m.field === expectedField)).toBe(true);
+
+        const finalized = finalizeCliDeterminismVerification(makeTamperedVerified(badRep, badRep));
+        expect(finalized.report.verified, `[R90-8a R2] CLI(${label}) must fail`).toBe(false);
+        expect(finalized.report.mismatches.some((m) => m.field === expectedField)).toBe(true);
+      }
+    });
+
+    it('[R90-8b] tightens bossDisplayName to trimmed non-empty nullable string, enforces bidirectional bossEncountered binding, and allows authentic stress-mode Boss wardens', () => {
+      // Positive controls: normal without boss, normal with boss, stress without boss, AND authentic stress with Boss wardens
+      const normalNoBoss = makeR90Report();
+      const normalWithBoss = makeR90Report({
+        gameplay: {
+          bossEncountered: true,
+          bossDisplayName: '铁脊执潮者',
+          bossEncounters: [validBossEncounter],
+        },
+      });
+      const stressNoBoss = makeR90StressReport();
+      const stressWithWardenBoss = makeR90StressReport({
+        gameplay: {
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 重甲',
+          bossEncounters: [
+            {
+              tide: 1,
+              displayName: '执潮者 · 重甲',
+              firstSeenTick: 1,
+              defeatedTick: null,
+              defeated: false,
+              minHpRatio: 0.42,
+              maxFormSeen: 1,
+            },
+          ],
+        },
+      });
+      for (const [label, rep, mode] of [
+        ['normal-no-boss', normalNoBoss, 'normal'],
+        ['normal-with-boss', normalWithBoss, 'normal'],
+        ['stress-no-boss', stressNoBoss, 'stress'],
+        ['stress-with-warden-boss', stressWithWardenBoss, 'stress'],
+      ] as const) {
+        expect(compareDeterminism(rep, rep), `[R90-8b] ${label} compareDeterminism`).toEqual([]);
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode },
+          rep,
+          rep,
+        );
+        expect(built.verified, `[R90-8b] ${label} buildDeterminismVerificationReport`).toBe(true);
+        expect(finalizeCliDeterminismVerification(built).report.verified, `[R90-8b] ${label} CLI`).toBe(
+          true,
+        );
+      }
+
+      // Paired-invalid bossDisplayName / bossEncountered cases (normal AND stress modes)
+      const badBossCases: readonly [string, PlaytestRunReport, 'normal' | 'stress', string][] = [
+        [
+          'bossEncountered-true-empty-name',
+          makeR90Report({
+            gameplay: {
+              bossEncountered: true,
+              bossDisplayName: '',
+              bossEncounters: [validBossEncounter],
+            },
+          }),
+          'normal',
+          'bossDisplayName',
+        ],
+        [
+          'bossEncountered-true-blank-name',
+          makeR90Report({
+            gameplay: {
+              bossEncountered: true,
+              bossDisplayName: '   ',
+              bossEncounters: [validBossEncounter],
+            },
+          }),
+          'normal',
+          'bossDisplayName',
+        ],
+        [
+          'bossEncountered-true-padded-name',
+          makeR90Report({
+            gameplay: {
+              bossEncountered: true,
+              bossDisplayName: ' 铁脊执潮者 ',
+              bossEncounters: [validBossEncounter],
+            },
+          }),
+          'normal',
+          'bossDisplayName',
+        ],
+        [
+          'bossEncountered-true-null-name',
+          makeR90Report({
+            gameplay: {
+              bossEncountered: true,
+              bossDisplayName: null,
+              bossEncounters: [validBossEncounter],
+            },
+          }),
+          'normal',
+          'bossDisplayName',
+        ],
+        [
+          'bossEncountered-false-nonnull-name',
+          makeR90Report({
+            gameplay: {
+              bossEncountered: false,
+              bossDisplayName: '铁脊执潮者',
+              bossEncounters: [],
+            },
+          }),
+          'normal',
+          'bossDisplayName',
+        ],
+        [
+          'bossEncountered-false-empty-name',
+          makeR90Report({
+            gameplay: {
+              bossEncountered: false,
+              bossDisplayName: '',
+              bossEncounters: [],
+            },
+          }),
+          'normal',
+          'bossDisplayName',
+        ],
+        [
+          'bossEncountered-false-blank-name',
+          makeR90Report({
+            gameplay: {
+              bossEncountered: false,
+              bossDisplayName: '   ',
+              bossEncounters: [],
+            },
+          }),
+          'normal',
+          'bossDisplayName',
+        ],
+        [
+          'stress-mode-bossEncountered-true-empty-encounters',
+          makeR90StressReport({
+            gameplay: {
+              bossEncountered: true,
+              bossDisplayName: '执潮者 · 重甲',
+              bossEncounters: [],
+            },
+          }),
+          'stress',
+          'bossEncountered',
+        ],
+        [
+          'stress-mode-bossEncountered-true-null-name',
+          makeR90StressReport({
+            gameplay: {
+              bossEncountered: true,
+              bossDisplayName: null,
+              bossEncounters: [
+                {
+                  tide: 1,
+                  displayName: '执潮者 · 重甲',
+                  firstSeenTick: 1,
+                  defeatedTick: null,
+                  defeated: false,
+                  minHpRatio: 0.42,
+                  maxFormSeen: 1,
+                },
+              ],
+            },
+          }),
+          'stress',
+          'bossDisplayName',
+        ],
+      ];
+
+      for (const [label, badRep, mode, expectedField] of badBossCases) {
+        const detDiffs = compareDeterminism(badRep, badRep);
+        expect(
+          detDiffs.some((m) => m.field === expectedField),
+          `[R90-8b] compareDeterminism(${label}) must flag ${expectedField} (got: ${JSON.stringify(detDiffs)})`,
+        ).toBe(true);
+
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode },
+          badRep,
+          badRep,
+        );
+        expect(built.verified, `[R90-8b] buildDeterminismVerificationReport(${label}) must fail`).toBe(
+          false,
+        );
+        expect(built.mismatches.some((m) => m.field === expectedField)).toBe(true);
+
+        const tampered = makeTamperedVerified(badRep, badRep, { mode });
+        const finalized = finalizeCliDeterminismVerification(tampered);
+        expect(
+          finalized.report.verified,
+          `[R90-8b] finalizeCliDeterminismVerification(${label}) must fail`,
+        ).toBe(false);
+        expect(finalized.report.mismatches.some((m) => m.field === expectedField)).toBe(true);
+      }
+    });
+
+    it('[R90-8c] unifies strict uint32 seed validation [0, 0xffffffff] across stats.ts, runner.ts, and cli.ts', () => {
+      // Positive boundary controls: 0 and 0xffffffff (4294967295) pass every validator
+      for (const validSeed of [0, 0xffffffff] as const) {
+        const validRep = makeR90Report({
+          gameplay: { requestedSeed: validSeed, seed: validSeed },
+        });
+        expect(validateRunProvenance(validRep, `Seed-${validSeed}`)).toEqual([]);
+        expect(validateRunReport(`Seed-${validSeed}`, validRep).ok).toBe(true);
+        expect(evaluateComparableMultiRunSpread([validRep, validRep]).comparable).toBe(true);
+        expect(compareDeterminism(validRep, validRep)).toEqual([]);
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: validSeed, mode: 'normal' },
+          validRep,
+          validRep,
+        );
+        expect(built.verified).toBe(true);
+        expect(built.seed).toBe(validSeed);
+        const finalized = finalizeCliDeterminismVerification(built);
+        expect(finalized.report.verified).toBe(true);
+        expect(finalized.report.seed).toBe(validSeed);
+      }
+
+      // Negative controls: negative, fractional, and > 0xffffffff seeds MUST fail across all validators
+      const badSeeds: readonly [string, number][] = [
+        ['negative-int', -1],
+        ['negative-float', -1.5],
+        ['positive-float', 1.5],
+        ['uint32-overflow', 4294967296],
+        ['max-safe-int', Number.MAX_SAFE_INTEGER],
+      ];
+      const cleanRep = makeR90Report();
+      for (const [label, badSeed] of badSeeds) {
+        const badSeedRep = makeR90Report({
+          gameplay: { requestedSeed: badSeed, seed: badSeed },
+        });
+
+        expect(
+          validateRunProvenance(badSeedRep, label).some((e) => e.includes('gameplay.seed')),
+          `[R90-8c] validateRunProvenance(${label}) must reject seed=${badSeed}`,
+        ).toBe(true);
+        expect(
+          validateRunReport(label, badSeedRep).ok,
+          `[R90-8c] validateRunReport(${label}) must reject seed=${badSeed}`,
+        ).toBe(false);
+        expect(
+          evaluateComparableMultiRunSpread([badSeedRep, badSeedRep]).comparable,
+          `[R90-8c] evaluateComparableMultiRunSpread(${label}) must reject seed=${badSeed}`,
+        ).toBe(false);
+
+        const detDiffs = compareDeterminism(badSeedRep, badSeedRep);
+        expect(
+          detDiffs.some((m) => m.field === 'requestedSeed'),
+          `[R90-8c] compareDeterminism(${label}) must flag requestedSeed`,
+        ).toBe(true);
+        expect(
+          detDiffs.some((m) => m.field === 'seed'),
+          `[R90-8c] compareDeterminism(${label}) must flag seed`,
+        ).toBe(true);
+
+        const built = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: badSeed, mode: 'normal' },
+          badSeedRep,
+          badSeedRep,
+        );
+        expect(built.verified, `[R90-8c] buildDeterminismVerificationReport(${label}) must fail`).toBe(
+          false,
+        );
+        expect(Number.isNaN(built.seed), `[R90-8c] built.seed(${label}) must be NaN`).toBe(true);
+        expect(built.mismatches.some((m) => m.field === 'options.seed')).toBe(true);
+
+        const finalizedBadMeta = finalizeCliDeterminismVerification(
+          makeTamperedVerified(cleanRep, cleanRep, { seed: badSeed }),
+        );
+        expect(
+          finalizedBadMeta.report.verified,
+          `[R90-8c] finalizeCliDeterminismVerification(meta ${label}) must fail`,
+        ).toBe(false);
+        expect(Number.isNaN(finalizedBadMeta.report.seed)).toBe(true);
+        expect(
+          finalizedBadMeta.report.mismatches.some((m) => m.field === 'verification.seed'),
+        ).toBe(true);
+
+        const finalizedBadRuns = finalizeCliDeterminismVerification(
+          makeTamperedVerified(badSeedRep, badSeedRep, { seed: badSeed }),
+        );
+        expect(
+          finalizedBadRuns.report.verified,
+          `[R90-8c] finalizeCliDeterminismVerification(runs ${label}) must fail`,
+        ).toBe(false);
+        expect(finalizedBadRuns.run1Validation.ok).toBe(false);
+        expect(finalizedBadRuns.run2Validation.ok).toBe(false);
+      }
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {

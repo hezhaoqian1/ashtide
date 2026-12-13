@@ -1,4 +1,5 @@
 import type { TurretDelivery } from '../data/types.ts';
+import { sanitizeVisualTimeSec } from '../render/config.ts';
 import {
   tryFillConvexPolyFanFastBatch,
   tryFillQuadFastBatch,
@@ -143,10 +144,14 @@ const clamp = (v: number, min: number, max: number): number => {
 };
 const clamp01 = (v: number): number => clamp(v, 0, 1);
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * clamp01(t);
+const MAX_SAFE_FLASH_INTENSITY = 1e6;
+const MAX_SAFE_BADGE_COORD = 65_000;
+const quantizeStep = (k: number, steps: number): number =>
+  k <= 0 ? 0 : k >= 1 ? 1 : Math.min(steps - 1, Math.floor(k * steps + 1e-12)) / steps;
 const effectiveFlash = (enabled: boolean, intensity: number): number => {
-  if (!enabled) return 0;
+  if (enabled !== true) return 0;
   if (Number.isNaN(intensity) || intensity === Number.POSITIVE_INFINITY) return 1;
-  if (intensity === Number.NEGATIVE_INFINITY) return 0;
+  if (intensity === Number.NEGATIVE_INFINITY || intensity > MAX_SAFE_FLASH_INTENSITY) return 0;
   return clamp01(intensity);
 };
 const sanitizeColor = (color: number, fallback: number): number =>
@@ -315,9 +320,10 @@ export function drawSettlementMilestoneExtras(g: GraphicsLike, input: Settlement
   if (input.hasAffordableUnlock) {
     const pulse01 =
       effFlash > 0 && input.reducedMotion !== true
-        ? 0.5 + 0.5 * Math.sin(finiteOr(input.visualTimeMs, 0) * 0.001 * TWO_PI * MILESTONE_PULSE_HZ)
+        ? 0.5 + 0.5 * Math.sin(sanitizeVisualTimeSec(input.visualTimeMs) * TWO_PI * MILESTONE_PULSE_HZ)
         : 0;
-    const borderColor = lerpColorHex(c.milestoneBorderAffordableSteady, c.milestoneBorderAffordableFlash, effFlash * (0.45 + 0.55 * pulse01));
+    const effRamp = quantizeStep(effFlash, 12);
+    const borderColor = lerpColorHex(c.milestoneBorderAffordableSteady, c.milestoneBorderAffordableFlash, effRamp * (0.45 + 0.55 * pulse01));
     drawRectBorderFast(
       g,
       bar.x,
@@ -326,7 +332,7 @@ export function drawSettlementMilestoneExtras(g: GraphicsLike, input: Settlement
       bar.h,
       1.5,
       borderColor,
-      clamp(0.88 + (0.04 + 0.08 * pulse01) * effFlash, 0.88, 1) * masterAlpha,
+      clamp(0.88 + (0.04 + 0.08 * pulse01) * effRamp, 0.88, 1) * masterAlpha,
     );
   } else {
     drawRectBorderFast(g, bar.x, bar.y, bar.w, bar.h, 1.5, c.milestoneBorderBuilding, 0.92 * masterAlpha);
@@ -382,6 +388,10 @@ export function drawArmoryLockedTurretPreviewBadge(g: GraphicsLike, slotRect: Re
     !Number.isFinite(slotRect.y) ||
     !Number.isFinite(slotRect.w) ||
     !Number.isFinite(slotRect.h) ||
+    Math.abs(slotRect.x) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(slotRect.y) > MAX_SAFE_BADGE_COORD ||
+    slotRect.w > MAX_SAFE_BADGE_COORD ||
+    slotRect.h > MAX_SAFE_BADGE_COORD ||
     !(slotRect.w > 0) ||
     !(slotRect.h > 0)
   ) {
@@ -395,6 +405,10 @@ export function drawArmoryLockedTurretPreviewBadge(g: GraphicsLike, slotRect: Re
     !Number.isFinite(badgeY) ||
     !Number.isFinite(badgeX + size) ||
     !Number.isFinite(badgeY + size) ||
+    Math.abs(badgeX) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(badgeY) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(badgeX + size) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(badgeY + size) > MAX_SAFE_BADGE_COORD ||
     badgeX < slotRect.x ||
     badgeY < slotRect.y ||
     badgeX + size > slotRect.x + slotRect.w ||
@@ -422,6 +436,10 @@ export function drawArmoryOwnedBonusBadge(g: GraphicsLike, slotRect: Rect): void
     !Number.isFinite(slotRect.y) ||
     !Number.isFinite(slotRect.w) ||
     !Number.isFinite(slotRect.h) ||
+    Math.abs(slotRect.x) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(slotRect.y) > MAX_SAFE_BADGE_COORD ||
+    slotRect.w > MAX_SAFE_BADGE_COORD ||
+    slotRect.h > MAX_SAFE_BADGE_COORD ||
     !(slotRect.w > 0) ||
     !(slotRect.h > 0)
   ) {
@@ -436,6 +454,10 @@ export function drawArmoryOwnedBonusBadge(g: GraphicsLike, slotRect: Rect): void
     !Number.isFinite(badgeY) ||
     !Number.isFinite(badgeX + w) ||
     !Number.isFinite(badgeY + h) ||
+    Math.abs(badgeX) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(badgeY) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(badgeX + w) > MAX_SAFE_BADGE_COORD ||
+    Math.abs(badgeY + h) > MAX_SAFE_BADGE_COORD ||
     badgeX < slotRect.x ||
     badgeY < slotRect.y ||
     badgeX + w > slotRect.x + slotRect.w ||
@@ -649,10 +671,11 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
     const dy = clamp(d.y, LANE_TOP + margin, LANE_BOTTOM - margin);
     const brightBoost = clamp01((hitAlpha - 0.25) / 0.3);
-    const rimLow = lerpColorHex(0xb45309, 0xe89b3c, brightBoost);
-    const rimHigh = lerpColorHex(0xf59e0b, 0xfde047, brightBoost);
-    const rimColor = lerpColorHex(rimLow, rimHigh, effFlash);
-    const rimAlpha = clamp(((0.45 + 0.2 * brightBoost) + 0.3 * effFlash) * hitAlpha, 0, 0.95);
+    const rimRamp = quantizeStep(effFlash, 5);
+    const rimLow = lerpColorHex(0xeed0b8, 0xf2d4b8, brightBoost);
+    const rimHigh = lerpColorHex(0xfdeab8, 0xfef3c7, brightBoost);
+    const rimColor = lerpColorHex(rimLow, rimHigh, rimRamp);
+    const rimAlpha = clamp(((0.45 + 0.2 * brightBoost) + 0.3 * rimRamp) * hitAlpha, 0, 0.95);
     if (rimColor !== lastHitColor || rimAlpha !== lastHitAlpha) {
       g.fillStyle(rimColor, rimAlpha);
       lastHitColor = rimColor;
@@ -753,6 +776,7 @@ function drawShowcaseTurretAndMuzzle(
   const inRedline = heat >= 0.7;
   const safeAimAngle = clamp(finiteOr(state.aimAngle, -Math.PI * 0.5), SHOWCASE_AIM_MIN_ANGLE, SHOWCASE_AIM_MAX_ANGLE);
   const safeRecoil = clamp(finiteOr(state.recoilPx, 0), 0, 18);
+  const recoil = reducedMotion === true ? 0 : safeRecoil;
 
   g.fillStyle(0x0b0e14, 1);
   fillPolyDisk(g, SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, 21, UNIT_CIRCLE_8);
@@ -770,29 +794,30 @@ function drawShowcaseTurretAndMuzzle(
   fillPolyRingRange(g, SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, 16.8, 2.2, UNIT_CIRCLE_8, 0, 8);
 
   drawTurretBarrelProfile(
-    g, SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, safeAimAngle, safeRecoil, def.delivery, heat, inRedline, flashVisible, effFlash, false,
+    g, SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, safeAimAngle, recoil, def.delivery, heat, inRedline, flashVisible, effFlash, false,
   );
 
   const muzzleA = clamp01(finiteOr(state.muzzleFlashAlpha, 0));
   if (muzzleA > 0.02) {
-    const muzzleFlash = reducedMotion ? 0 : effFlash;
+    const muzzleFlash = reducedMotion === true ? 0 : effFlash;
     const cos = Math.cos(safeAimAngle), sin = Math.sin(safeAimAngle);
     const perpX = -sin, perpY = cos;
     const tipOffset = hasOwn(MUZZLE_TIP_OFFSET, def.delivery) ? MUZZLE_TIP_OFFSET[def.delivery] : 37.5;
-    const baseDist = Math.max(18, tipOffset - safeRecoil);
+    const baseDist = Math.max(18, tipOffset - recoil);
     const mx = SHOWCASE_TURRET_X + cos * baseDist, my = SHOWCASE_TURRET_Y + sin * baseDist;
     const brightBoost = clamp01((muzzleA - 0.25) / 0.35);
+    const muzzleRamp = quantizeStep(muzzleFlash, 4);
     const outerLen = 10 + 10 * muzzleFlash, outerHalfW = 4.5 + 3.5 * muzzleFlash;
-    const outerLow = lerpColorHex(0xb45309, 0xd97706, brightBoost);
-    const outerHigh = lerpColorHex(0xf59e0b, 0xfde047, brightBoost);
-    const outerAlpha = clamp((0.42 + (0.34 + 0.16 * brightBoost) * muzzleFlash) * muzzleA, 0, 0.94);
-    g.fillStyle(lerpColorHex(outerLow, outerHigh, muzzleFlash), outerAlpha);
+    const outerLow = lerpColorHex(0xd8a696, 0xe2b296, brightBoost);
+    const outerHigh = lerpColorHex(0xf5c898, 0xfde6a4, brightBoost);
+    const outerAlpha = clamp((0.42 + (0.34 + 0.16 * brightBoost) * muzzleRamp) * muzzleA, 0, 0.94);
+    g.fillStyle(lerpColorHex(outerLow, outerHigh, muzzleRamp), outerAlpha);
     g.fillTriangle(mx + perpX * outerHalfW, my + perpY * outerHalfW, mx + cos * outerLen, my + sin * outerLen, mx - perpX * outerHalfW, my - perpY * outerHalfW);
     if (muzzleFlash > 0 && brightBoost > 0) {
       const coreAlpha = clamp(0.92 * muzzleFlash * muzzleA * brightBoost, 0, 0.96);
       if (coreAlpha > 0.01) {
         const coreLen = 6 + 7 * muzzleFlash, coreHalfW = 2.2 + 1.8 * muzzleFlash;
-        g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, muzzleFlash), coreAlpha);
+        g.fillStyle(lerpColorHex(0xfef3c7, 0xfffbeb, muzzleFlash), coreAlpha);
         g.fillTriangle(mx + perpX * coreHalfW, my + perpY * coreHalfW, mx + cos * coreLen, my + sin * coreLen, mx - perpX * coreHalfW, my - perpY * coreHalfW);
       }
     }
@@ -994,7 +1019,7 @@ export function drawTurretShowcaseModal(
   const effFlash = effectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const flashVisible = effFlash > 0;
   const reducedMotion = opts.reducedMotion === true;
-  const elapsedMs = finiteOr(state.elapsedMs, 0);
+  const elapsedMs = sanitizeVisualTimeSec(state.elapsedMs) * 1000;
   const switchPulseDir: -1 | 0 | 1 =
     opts.switchPulseDir === -1 ? -1 : opts.switchPulseDir === 1 ? 1 : 0;
   const switchPulseRatio =
@@ -1015,7 +1040,7 @@ export function drawTurretShowcaseModal(
   if (isUnlock) {
     const pulse01 =
       flashVisible && !reducedMotion
-        ? 0.5 + 0.5 * Math.sin(finiteOr(opts.visualTimeMs, 0) * 0.001 * TWO_PI * MODAL_UNLOCK_PULSE_HZ)
+        ? 0.5 + 0.5 * Math.sin(sanitizeVisualTimeSec(opts.visualTimeMs) * TWO_PI * MODAL_UNLOCK_PULSE_HZ)
         : 0;
     const arm = 16;
     g.fillStyle(lerpColorHex(c.modalBorderUnlock, c.modalBorderUnlockFlash, effFlash * (0.45 + 0.55 * pulse01)), 1);

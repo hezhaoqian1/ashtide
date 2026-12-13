@@ -23,13 +23,19 @@ import {
   DEFAULT_VERIFY_PORT,
   DEFAULT_VERIFY_SUBPATH,
   findLatestReleaseZip,
+  MOBILE_VERIFY_DEVICE_SCALE_FACTOR,
+  MOBILE_VERIFY_PLATFORM,
+  MOBILE_VERIFY_USER_AGENT,
+  MOBILE_VERIFY_VIEWPORT_HEIGHT,
+  MOBILE_VERIFY_VIEWPORT_WIDTH,
   normalizeVerifySubpath,
   resolveChromeExecutable,
   startStaticReleaseServer,
+  WEBGL_TELEMETRY_PRELOAD_SCRIPT,
 } from './verify.ts';
 import { extractZipSafe } from './zip.ts';
 
-export { BOOT_SHELL_DISMISSED_SNIPPET };
+export { BOOT_SHELL_DISMISSED_SNIPPET, WEBGL_TELEMETRY_PRELOAD_SCRIPT };
 
 export const DEFAULT_BENCH_DIR = 'dist';
 export const DEFAULT_BENCH_RUNS = 5;
@@ -44,11 +50,10 @@ export const DEFAULT_BENCH_COMPRESSION: BenchCompressionMode = 'gzip';
 export const DEFAULT_BENCH_DEVICE: BenchDevicePresetName = 'desktop';
 export const BENCH_VIEWPORT_WIDTH = 1280;
 export const BENCH_VIEWPORT_HEIGHT = 720;
-export const BENCH_MOBILE_VIEWPORT_WIDTH = 390;
-export const BENCH_MOBILE_VIEWPORT_HEIGHT = 844;
-export const BENCH_MOBILE_DEVICE_SCALE_FACTOR = 3;
-export const BENCH_MOBILE_USER_AGENT =
-  'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+export const BENCH_MOBILE_VIEWPORT_WIDTH = MOBILE_VERIFY_VIEWPORT_WIDTH;
+export const BENCH_MOBILE_VIEWPORT_HEIGHT = MOBILE_VERIFY_VIEWPORT_HEIGHT;
+export const BENCH_MOBILE_DEVICE_SCALE_FACTOR = MOBILE_VERIFY_DEVICE_SCALE_FACTOR;
+export const BENCH_MOBILE_USER_AGENT = MOBILE_VERIFY_USER_AGENT;
 
 const DEVTOOLS_ENDPOINT_REGEX =
   /DevTools listening on ws:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
@@ -213,7 +218,7 @@ const DEVICE_PRESETS: Readonly<Record<BenchDevicePresetName, BenchDevicePreset>>
     deviceScaleFactor: BENCH_MOBILE_DEVICE_SCALE_FACTOR,
     mobile: true,
     userAgent: BENCH_MOBILE_USER_AGENT,
-    platform: 'Linux armv81',
+    platform: MOBILE_VERIFY_PLATFORM,
   },
 };
 
@@ -894,99 +899,21 @@ interface FinalMetricsSnapshot {
   readonly decodedBodyBytes: number;
 }
 
-export const WEBGL_TELEMETRY_PRELOAD_SCRIPT = `(function () {
-  if (typeof window === 'undefined') return;
-  var stats = window.__ASHTIDE_BENCH_GL__;
-  if (!stats || typeof stats !== 'object') {
-    stats = { shaders: 0, programs: 0, ready: true };
-    try {
-      Object.defineProperty(window, '__ASHTIDE_BENCH_GL__', {
-        value: stats,
-        configurable: false,
-        enumerable: false,
-        writable: false,
-      });
-    } catch (_) {
-      try {
-        window.__ASHTIDE_BENCH_GL__ = stats;
-      } catch (_2) {
-        return;
-      }
-    }
-  }
-  var shaderDepth = 0;
-  var programDepth = 0;
-  var hasOwn = Object.prototype.hasOwnProperty;
-  function findMethodOwner(proto, key) {
-    var cur = proto;
-    while (cur && cur !== Object.prototype) {
-      if (hasOwn.call(cur, key)) return cur;
-      cur = Object.getPrototypeOf(cur);
-    }
-    return null;
-  }
-  function wrapMethod(proto, key, counterKey, isShader) {
-    var owner = findMethodOwner(proto, key);
-    if (!owner) return;
-    var orig = owner[key];
-    if (typeof orig !== 'function') return;
-    if (orig.__ashtideBenchGlWrapper === true) return;
-    var wrapped = function () {
-      if (isShader) shaderDepth += 1;
-      else programDepth += 1;
-      try {
-        var res = orig.apply(this, arguments);
-        var depth = isShader ? shaderDepth : programDepth;
-        if (depth === 1 && res !== null && res !== undefined) {
-          stats[counterKey] += 1;
-        }
-        return res;
-      } finally {
-        if (isShader) shaderDepth -= 1;
-        else programDepth -= 1;
-      }
-    };
-    try {
-      Object.defineProperty(wrapped, '__ashtideBenchGlWrapper', {
-        value: true,
-        configurable: false,
-        enumerable: false,
-        writable: false,
-      });
-    } catch (_) {
-      wrapped.__ashtideBenchGlWrapper = true;
-    }
-    try {
-      owner[key] = wrapped;
-    } catch (_) {
-      stats.ready = false;
-      return;
-    }
-    if (owner[key] !== wrapped) {
-      stats.ready = false;
-    }
-  }
-  function wrapProto(proto) {
-    if (!proto) return;
-    wrapMethod(proto, 'createShader', 'shaders', true);
-    wrapMethod(proto, 'createProgram', 'programs', false);
-  }
-  if (typeof window.WebGLRenderingContext === 'function') {
-    wrapProto(window.WebGLRenderingContext.prototype);
-  }
-  if (typeof window.WebGL2RenderingContext === 'function') {
-    wrapProto(window.WebGL2RenderingContext.prototype);
-  }
-})();`;
-
 export function evaluateWebglProgramBudget(params: {
   readonly runIndex: number;
   readonly maxWebglPrograms: number | undefined;
   readonly webglPrograms: number | undefined;
   readonly webglShaders: number | undefined;
+  readonly renderer?: BenchRendererMode;
+  readonly rendererKind?: BenchRendererKind;
 }): string | null {
   if (params.maxWebglPrograms === undefined) {
     return null;
+  }
+  if (!Number.isSafeInteger(params.maxWebglPrograms) || params.maxWebglPrograms < 0) {
+    throw new Error(
+      `Invalid maxWebglPrograms=${String(params.maxWebglPrograms)}: expected non-negative safe integer`,
+    );
   }
   if (
     params.webglPrograms === undefined ||
@@ -996,13 +923,21 @@ export function evaluateWebglProgramBudget(params: {
     return `run #${params.runIndex}: WebGL telemetry unavailable; cannot enforce --max-webgl-programs=${params.maxWebglPrograms}`;
   }
   const programs = Math.floor(params.webglPrograms);
+  const shadersText =
+    params.webglShaders !== undefined &&
+    Number.isFinite(params.webglShaders) &&
+    params.webglShaders >= 0
+      ? String(Math.floor(params.webglShaders))
+      : 'unknown';
+  if (params.maxWebglPrograms >= 1 && params.renderer !== 'canvas') {
+    if (params.rendererKind !== undefined && params.rendererKind !== 'webgl') {
+      return `run #${params.runIndex}: expected WebGL renderer to enforce --max-webgl-programs=${params.maxWebglPrograms}, got "${params.rendererKind}" (programs=${programs}, shaders=${shadersText})`;
+    }
+    if (programs < 1) {
+      return `run #${params.runIndex}: expected >= 1 WebGL program to enforce --max-webgl-programs=${params.maxWebglPrograms}, got ${programs} (shaders=${shadersText})`;
+    }
+  }
   if (programs > params.maxWebglPrograms) {
-    const shadersText =
-      params.webglShaders !== undefined &&
-      Number.isFinite(params.webglShaders) &&
-      params.webglShaders >= 0
-        ? String(Math.floor(params.webglShaders))
-        : 'unknown';
     return `run #${params.runIndex}: WebGL program count ${programs} exceeded --max-webgl-programs=${params.maxWebglPrograms} (shaders=${shadersText})`;
   }
   return null;
@@ -1922,6 +1857,8 @@ async function runSingleBenchRun(params: {
       maxWebglPrograms: params.maxWebglPrograms,
       webglPrograms,
       webglShaders,
+      renderer: params.renderer,
+      rendererKind,
     });
     if (webglBudgetError !== null) {
       runErrors.push(webglBudgetError);

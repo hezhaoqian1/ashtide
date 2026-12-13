@@ -121,7 +121,7 @@ const BULWARK_FILL_FLASH_COLOR = 0x67e8f9;
 const BULWARK_MEMBER_RIM_STEADY_COLOR = 0x72d0ee;
 const BULWARK_MEMBER_RIM_FLASH_COLOR = 0x7dd3fc;
 
-const VOLATILE_OUTER_STEADY_COLOR = 0xf0a038;
+const VOLATILE_OUTER_STEADY_COLOR = 0xf2a63c;
 const VOLATILE_OUTER_FLASH_COLOR = 0xfcb852;
 const VOLATILE_CORE_STEADY_COLOR = 0xead87a;
 const VOLATILE_CORE_FLASH_COLOR = 0xfef08a;
@@ -131,7 +131,7 @@ const ENRAGED_VENT_FLASH_COLOR = 0xfde047;
 const ENRAGED_VENT_MAX_ALPHA = 0.55;
 const ENRAGED_WAKE_STEADY_COLOR = 0xf2b454;
 const ENRAGED_WAKE_FLASH_COLOR = 0xffc478;
-const ENRAGED_RIM_STEADY_COLOR = 0xf28c8c;
+const ENRAGED_RIM_STEADY_COLOR = 0xf49494;
 const ENRAGED_RIM_FLASH_COLOR = 0xfca5a5;
 
 export interface SwarmLodVisualFlags {
@@ -816,7 +816,9 @@ function syncEnrageFlashRamp(effFlash: number): number {
 }
 
 const ACID_SPIT_RAMP_STEPS = 24;
+const VOLATILE_CORE_TONE_RAMP_STEPS = 20;
 const BULWARK_RIM_RAMP_STEPS = 12;
+const BULWARK_FILL_RAMP_STEPS = 6;
 
 /**
  * Synchronized monotonic 24-step flash ramp for acid spit bolts (`0 -> 0`, `1 -> 1`):
@@ -842,6 +844,22 @@ function syncAcidFlashRamp(effFlash: number): number {
   );
 }
 
+function syncVolatileCoreToneRamp(effFlash: number): number {
+  const k = clamp01(effFlash);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return (
+    Math.min(
+      VOLATILE_CORE_TONE_RAMP_STEPS - 1,
+      Math.floor(k * VOLATILE_CORE_TONE_RAMP_STEPS + 1e-12),
+    ) / VOLATILE_CORE_TONE_RAMP_STEPS
+  );
+}
+
 function syncBulwarkRimRamp(effFlash: number): number {
   const k = clamp01(effFlash);
   if (k <= 0) {
@@ -853,6 +871,25 @@ function syncBulwarkRimRamp(effFlash: number): number {
   return (
     Math.min(BULWARK_RIM_RAMP_STEPS - 1, Math.floor(k * BULWARK_RIM_RAMP_STEPS + 1e-12)) /
     BULWARK_RIM_RAMP_STEPS
+  );
+}
+
+/**
+ * Synchronized monotonic 6-step flash ramp for Bulwark aura fills (`0 -> 0`, `0.5 -> 0.5`, `1 -> 1`):
+ * exact divisor of `BULWARK_RIM_RAMP_STEPS` (12) so 1x/2x aura fill steps align with rim/volatile/enraged
+ * macro-steps and hold 0 float & 0 8-bit drops across `#181c23..#4e5460`, `#464b56`, `#bc8025`, and `2xBulwarkPeak`.
+ */
+function syncBulwarkFillRamp(effFlash: number): number {
+  const k = clamp01(effFlash);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return (
+    Math.min(BULWARK_FILL_RAMP_STEPS - 1, Math.floor(k * BULWARK_FILL_RAMP_STEPS + 1e-12)) /
+    BULWARK_FILL_RAMP_STEPS
   );
 }
 
@@ -994,14 +1031,15 @@ export function fillBulwarkAuraVisualTone(
 ): BulwarkAuraTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const rimRamp = syncBulwarkRimRamp(effFlash);
+  const fillRamp = syncBulwarkFillRamp(effFlash);
   const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BULWARK_AURA_PULSE_HZ) : 0;
 
   out.rimColor = lerpColorHex(BULWARK_RIM_STEADY_COLOR, BULWARK_RIM_FLASH_COLOR, rimRamp);
   out.rimAlpha = clamp(0.76 + (0.04 + 0.14 * pulse01) * rimRamp, 0, 0.94);
-  out.fillColor = lerpColorHex(BULWARK_FILL_STEADY_COLOR, BULWARK_FILL_FLASH_COLOR, effFlash);
+  out.fillColor = lerpColorHex(BULWARK_FILL_STEADY_COLOR, BULWARK_FILL_FLASH_COLOR, fillRamp);
   out.fillAlpha = clamp(
-    0.06 + (0.04 + 0.04 * pulse01) * effFlash,
+    0.06 + (0.04 + 0.04 * pulse01) * fillRamp,
     0,
     BULWARK_AURA_MAX_FILL_ALPHA,
   );
@@ -1039,15 +1077,16 @@ export function fillVolatileCoreVisualTone(
   timeMs: number,
 ): VolatileCoreTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const toneRamp = syncVolatileCoreToneRamp(effFlash);
   const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * VOLATILE_CORE_PULSE_HZ) : 0;
 
-  out.outerColor = lerpColorHex(VOLATILE_OUTER_STEADY_COLOR, VOLATILE_OUTER_FLASH_COLOR, effFlash);
-  out.outerAlpha = clamp(0.84 + (0.05 + 0.05 * pulse01) * effFlash, 0, 0.94);
-  out.coreColor = lerpColorHex(VOLATILE_CORE_STEADY_COLOR, VOLATILE_CORE_FLASH_COLOR, effFlash);
-  out.coreAlpha = clamp(0.44 + (0.05 + 0.05 * pulse01) * effFlash, 0, VOLATILE_CORE_MAX_ALPHA);
-  out.pulseScale = 1 + (0.04 + 0.14 * pulse01) * effFlash;
+  out.outerColor = lerpColorHex(VOLATILE_OUTER_STEADY_COLOR, VOLATILE_OUTER_FLASH_COLOR, toneRamp);
+  out.outerAlpha = clamp(0.84 + (0.05 + 0.05 * pulse01) * toneRamp, 0, 0.94);
+  out.coreColor = lerpColorHex(VOLATILE_CORE_STEADY_COLOR, VOLATILE_CORE_FLASH_COLOR, toneRamp);
+  out.coreAlpha = clamp(0.44 + (0.05 + 0.05 * pulse01) * toneRamp, 0, VOLATILE_CORE_MAX_ALPHA);
+  out.pulseScale = 1 + (0.04 + 0.14 * pulse01) * toneRamp;
   return out;
 }
 
@@ -1078,15 +1117,16 @@ export function fillEnragedVisualTone(
   timeMs: number,
 ): EnragedVisualTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const toneRamp = syncBulwarkRimRamp(effFlash);
   const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ENRAGED_PULSE_HZ) : 0;
 
-  out.ventColor = lerpColorHex(ENRAGED_VENT_STEADY_COLOR, ENRAGED_VENT_FLASH_COLOR, effFlash);
-  out.ventAlpha = clamp(0.48 + (0.035 + 0.035 * pulse01) * effFlash, 0, ENRAGED_VENT_MAX_ALPHA);
-  out.wakeColor = lerpColorHex(ENRAGED_WAKE_STEADY_COLOR, ENRAGED_WAKE_FLASH_COLOR, effFlash);
-  out.wakeAlpha = clamp(0.78 + (0.04 + 0.08 * pulse01) * effFlash, 0, 0.9);
-  out.rimColor = lerpColorHex(ENRAGED_RIM_STEADY_COLOR, ENRAGED_RIM_FLASH_COLOR, effFlash);
-  out.rimAlpha = clamp(0.88 + (0.06 + 0.02 * pulse01) * effFlash, 0, 0.96);
+  out.ventColor = lerpColorHex(ENRAGED_VENT_STEADY_COLOR, ENRAGED_VENT_FLASH_COLOR, toneRamp);
+  out.ventAlpha = clamp(0.48 + (0.035 + 0.035 * pulse01) * toneRamp, 0, ENRAGED_VENT_MAX_ALPHA);
+  out.wakeColor = lerpColorHex(ENRAGED_WAKE_STEADY_COLOR, ENRAGED_WAKE_FLASH_COLOR, toneRamp);
+  out.wakeAlpha = clamp(0.78 + (0.04 + 0.08 * pulse01) * toneRamp, 0, 0.9);
+  out.rimColor = lerpColorHex(ENRAGED_RIM_STEADY_COLOR, ENRAGED_RIM_FLASH_COLOR, toneRamp);
+  out.rimAlpha = clamp(0.88 + (0.06 + 0.02 * pulse01) * toneRamp, 0, 0.96);
   return out;
 }
 
@@ -1905,12 +1945,13 @@ export class HordeSpecialFxController {
     const alphaRamp = isHeat
       ? colorRamp * (0.8 + 0.2 * colorRamp)
       : colorRamp * (0.65 + 0.35 * colorRamp);
+    const coreRamp = syncBulwarkRimRamp(effFlash);
     slot.boltColor = isHeat
       ? lerpColorHexMonotonic(HEAT_SPIT_NON_FLASH_BOLT_COLOR, HEAT_SPIT_FLASH_BOLT_COLOR, colorRamp)
       : lerpColorHexMonotonic(ACID_SPIT_NON_FLASH_BOLT_COLOR, ACID_SPIT_FLASH_BOLT_COLOR, colorRamp);
     slot.coreColor = isHeat
-      ? lerpColorHex(HEAT_SPIT_NON_FLASH_CORE_COLOR, HEAT_SPIT_FLASH_CORE_COLOR, effFlash)
-      : lerpColorHex(ACID_SPIT_NON_FLASH_CORE_COLOR, ACID_SPIT_FLASH_CORE_COLOR, effFlash);
+      ? lerpColorHex(HEAT_SPIT_NON_FLASH_CORE_COLOR, HEAT_SPIT_FLASH_CORE_COLOR, coreRamp)
+      : lerpColorHex(ACID_SPIT_NON_FLASH_CORE_COLOR, ACID_SPIT_FLASH_CORE_COLOR, coreRamp);
     const nonFlashTrailPeak = isHeat
       ? HEAT_SPIT_NON_FLASH_TRAIL_PEAK
       : ACID_SPIT_NON_FLASH_TRAIL_PEAK;
@@ -1920,8 +1961,8 @@ export class HordeSpecialFxController {
       ACID_SPIT_FLASH_TRAIL_MAX,
     );
     slot.coreAlpha =
-      effFlash > 0
-        ? clamp(ACID_SPIT_FLASH_CORE_MAX * effFlash * trailEnvelope, 0, ACID_SPIT_FLASH_CORE_MAX)
+      coreRamp > 0
+        ? clamp(ACID_SPIT_FLASH_CORE_MAX * coreRamp * trailEnvelope, 0, ACID_SPIT_FLASH_CORE_MAX)
         : 0;
     const nonFlashMuzzlePeak = isHeat
       ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK

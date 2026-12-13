@@ -408,6 +408,9 @@ export class KillClusterer {
   }
 
   setConfig(config: KillClusterConfig): void {
+    if (!config || typeof config !== 'object') {
+      return;
+    }
     this.resolvedConfig = normalizeKillClusterConfig({
       mergeWindowMs: config.mergeWindowMs ?? this.resolvedConfig.mergeWindowMs,
       clusterRadiusPx: config.clusterRadiusPx ?? this.resolvedConfig.clusterRadiusPx,
@@ -433,6 +436,9 @@ export class KillClusterer {
   }
 
   push(kill: KillSample): void {
+    if (!kill || typeof kill !== 'object') {
+      return;
+    }
     this.pendingClusterCount = this.ingestSample(
       this.pendingPool,
       this.pendingClusterCount,
@@ -477,22 +483,30 @@ export class KillClusterer {
     kills: readonly KillSample[],
     accessibility: Partial<AccessibilityConfig> = DEFAULT_ACCESSIBILITY,
   ): readonly KillClusterOutput[] {
-    const inputLength = kills.length;
-    if (inputLength === 0) {
+    if (
+      !kills ||
+      typeof kills !== 'object' ||
+      typeof kills.length !== 'number' ||
+      !Number.isFinite(kills.length) ||
+      kills.length <= 0
+    ) {
       this.outputView.length = 0;
       return this.outputView;
     }
+    const inputLength = kills.length;
 
     let activeCount = 0;
+    let validCount = 0;
     for (let i = 0; i < inputLength; i += 1) {
       const sample = kills[i];
-      if (sample === undefined) {
+      if (!sample || typeof sample !== 'object') {
         continue;
       }
       activeCount = this.ingestSample(this.batchPool, activeCount, sample);
+      validCount += 1;
     }
 
-    const finalCount = this.consolidatePool(this.batchPool, activeCount, inputLength);
+    const finalCount = this.consolidatePool(this.batchPool, activeCount, validCount);
     return this.finalizePool(this.batchPool, finalCount, accessibility);
   }
 
@@ -523,6 +537,9 @@ export class KillClusterer {
     activeCount: number,
     kill: KillSample,
   ): number {
+    if (!kill || typeof kill !== 'object') {
+      return activeCount;
+    }
     const x = Number.isFinite(kill.x) ? kill.x : 0;
     const y = Number.isFinite(kill.y) ? kill.y : 0;
     const radius =
@@ -893,23 +910,33 @@ export class KillClusterer {
       return this.outputView;
     }
 
-    const safeAcc = accessibility ?? DEFAULT_ACCESSIBILITY;
+    const validAcc =
+      accessibility !== null && accessibility !== undefined && typeof accessibility === 'object';
+    const reducedMotion = validAcc && accessibility.reducedMotion === true;
     const flashEnabled =
-      typeof safeAcc.flashEnabled === 'boolean'
-        ? safeAcc.flashEnabled
-        : DEFAULT_ACCESSIBILITY.flashEnabled;
-    const flashIntensity = resolveAccessibilityIntensity(
-      safeAcc.flashIntensity,
-      DEFAULT_ACCESSIBILITY.flashIntensity,
-    );
+      validAcc &&
+      !reducedMotion &&
+      (accessibility.flashEnabled === undefined
+        ? DEFAULT_ACCESSIBILITY.flashEnabled
+        : accessibility.flashEnabled === true);
+    const flashIntensity = validAcc
+      ? resolveAccessibilityIntensity(
+          accessibility.flashIntensity,
+          DEFAULT_ACCESSIBILITY.flashIntensity,
+        )
+      : 0;
     const shakeEnabled =
-      typeof safeAcc.shakeEnabled === 'boolean'
-        ? safeAcc.shakeEnabled
-        : DEFAULT_ACCESSIBILITY.shakeEnabled;
-    const shakeIntensity = resolveAccessibilityIntensity(
-      safeAcc.shakeIntensity,
-      DEFAULT_ACCESSIBILITY.shakeIntensity,
-    );
+      validAcc &&
+      !reducedMotion &&
+      (accessibility.shakeEnabled === undefined
+        ? DEFAULT_ACCESSIBILITY.shakeEnabled
+        : accessibility.shakeEnabled === true);
+    const shakeIntensity = validAcc
+      ? resolveAccessibilityIntensity(
+          accessibility.shakeIntensity,
+          DEFAULT_ACCESSIBILITY.shakeIntensity,
+        )
+      : 0;
     const shakeScale = shakeEnabled ? shakeIntensity : 0;
 
     // Deterministically order indices by priority: boss first, then count desc, then overkill desc.

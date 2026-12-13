@@ -14,10 +14,12 @@ import {
 } from './runner.ts';
 import {
   DEFAULT_P50_WARN_THRESHOLD_RATIO,
+  compareDeterminism,
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   formatInvalidEntityIdListReason,
+  isUint32Seed,
   isValidTimerResolutionMs,
   readOwnExactNonBlankString,
   resolveComparableSpreadThresholds,
@@ -135,7 +137,7 @@ function parseUint32Arg(flag: string, rawValue: string): number {
     throw new Error(`Invalid ${flag} value "${rawValue}": expected unsigned 32-bit integer`);
   }
   const num = Number(rawValue);
-  if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) {
+  if (!isUint32Seed(num)) {
     throw new Error(`Invalid ${flag} value "${rawValue}": out of uint32 range`);
   }
   return num >>> 0;
@@ -593,14 +595,12 @@ export function validateRunReport(
   const ownRequestedSeed = readOwnRecordProp(gRecord, 'requestedSeed');
   const ownSeed = readOwnRecordProp(gRecord, 'seed');
   if (
-    typeof ownRequestedSeed !== 'number' ||
-    !Number.isFinite(ownRequestedSeed) ||
-    typeof ownSeed !== 'number' ||
-    !Number.isFinite(ownSeed) ||
+    !isUint32Seed(ownRequestedSeed) ||
+    !isUint32Seed(ownSeed) ||
     ownSeed !== ownRequestedSeed
   ) {
     errors.push(
-      `[${safeLabel}] Seed mismatch: requested ${safeScalarString(ownRequestedSeed)}, reported ${safeScalarString(ownSeed)}`,
+      `[${safeLabel}] Seed mismatch: requested ${safeScalarString(ownRequestedSeed)}, reported ${safeScalarString(ownSeed)} (must be uint32 integer in [0, 4294967295])`,
     );
   }
   const hasOwnRequestedStartTide = Object.prototype.hasOwnProperty.call(gRecord, 'requestedStartTide');
@@ -1292,11 +1292,120 @@ export function formatComparableMultiRunSpreadSummary(
   return `[MultiRunSpread] comparable=${safeScalarString(readOwnRecordProp(result, 'comparable'))} count=${countLabel} metric=combatFrameWorkMs.p50 min=${minLabel}ms median=${medianLabel}ms max=${maxLabel}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel} tailHighVarianceWarning=${tailHighVarLabel} issues=${issuesCount}${simActiveNote}${tailP95Note}${tailP99Note}${simTailP95Note}${simTailP99Note}`;
 }
 
+const MAX_MISMATCH_CANONICAL_DEPTH = 6;
+const MAX_MISMATCH_CANONICAL_ENTRIES = 256;
+const MAX_MISMATCH_CANONICAL_NODES = 512;
+
+function canonicalizeMismatchValue(
+  value: unknown,
+  depth = 0,
+  seen: Set<object> = new Set(),
+  budget: { nodes: number } = { nodes: 0 },
+): string | null {
+  budget.nodes += 1;
+  if (budget.nodes > MAX_MISMATCH_CANONICAL_NODES) {
+    return null;
+  }
+  if (value === undefined) return 'u';
+  if (value === null) return 'n';
+  if (typeof value === 'boolean') return value ? 'b:1' : 'b:0';
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return 'num:NaN';
+    if (Object.is(value, -0)) return 'num:-0';
+    return `num:${String(value)}`;
+  }
+  if (typeof value === 'bigint') return `bi:${value.toString()}`;
+  if (typeof value === 'string') return `s:${JSON.stringify(value)}`;
+  if (typeof value === 'symbol' || typeof value === 'function') return null;
+  if (typeof value === 'object') {
+    if (depth >= MAX_MISMATCH_CANONICAL_DEPTH || seen.has(value)) {
+      return null;
+    }
+    seen.add(value);
+    try {
+      const isArr = Array.isArray(value);
+      const proto: unknown = Object.getPrototypeOf(value);
+      if (isArr) {
+        if (proto !== Array.prototype) {
+          return null;
+        }
+        const len = value.length;
+        if (
+          typeof len !== 'number' ||
+          !Number.isInteger(len) ||
+          len < 0 ||
+          len > MAX_MISMATCH_CANONICAL_ENTRIES
+        ) {
+          return null;
+        }
+        if (Object.getOwnPropertySymbols(value).length > 0) {
+          return null;
+        }
+        const ownNames = Object.getOwnPropertyNames(value);
+        if (ownNames.length > MAX_MISMATCH_CANONICAL_ENTRIES + 1) {
+          return null;
+        }
+        for (let i = 0; i < ownNames.length; i += 1) {
+          const name = ownNames[i]!;
+          if (name === 'length') continue;
+          const idx = Number(name);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= len || String(idx) !== name) {
+            return null;
+          }
+        }
+        const parts: string[] = [];
+        for (let i = 0; i < len; i += 1) {
+          if (!Object.prototype.hasOwnProperty.call(value, i)) {
+            parts.push('<hole>');
+          } else {
+            const elemKey = canonicalizeMismatchValue(value[i], depth + 1, seen, budget);
+            if (elemKey === null) {
+              return null;
+            }
+            parts.push(elemKey);
+          }
+        }
+        return `[${parts.join(',')}]`;
+      }
+      if (proto !== Object.prototype && proto !== null) {
+        return null;
+      }
+      if (Object.getOwnPropertySymbols(value).length > 0) {
+        return null;
+      }
+      const keys = Object.keys(value);
+      if (keys.length > MAX_MISMATCH_CANONICAL_ENTRIES) {
+        return null;
+      }
+      if (Object.getOwnPropertyNames(value).length !== keys.length) {
+        return null;
+      }
+      keys.sort();
+      const rec = value as Record<string, unknown>;
+      const parts: string[] = [];
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i]!;
+        const propKey = canonicalizeMismatchValue(rec[k], depth + 1, seen, budget);
+        if (propKey === null) {
+          return null;
+        }
+        parts.push(`${JSON.stringify(k)}:${propKey}`);
+      }
+      return `{${parts.join(',')}}`;
+    } catch {
+      return null;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return null;
+}
+
 /**
- * [R83-2 / R85-5] Finalizes `--verify-determinism` by running full `validateRunReport` on both runs BEFORE
- * reporting PASS/FAIL or writing the JSON report, preventing paired-invalid runs (e.g. timeouts
- * without `--allow-timeout`, corrupted perf/HP, or console errors) or malformed/prototype-polluted
- * verification payloads from ever throwing, printing PASS, or persisting `verified: true`.
+ * [R83-2 / R85-5 / R90-7 / R90-8] Finalizes `--verify-determinism` by running full `validateRunReport` on
+ * both runs, independently re-running `compareDeterminism` (respecting explicit own opt-in options while
+ * staying fail-closed by default), and verifying top-level `{turret, seed, mode}` parity against `run1/run2`
+ * BEFORE reporting PASS/FAIL or writing the JSON report.
  */
 export function finalizeCliDeterminismVerification(
   verification: DeterminismVerificationReport,
@@ -1367,52 +1476,88 @@ export function finalizeCliDeterminismVerification(
   const run2Validation = validateRunReport('Run 2', rawRun2 as PlaytestRunReport, validationOptions);
 
   const combinedMismatches: DeterminismMismatch[] = [];
+  const seenCanonicalKeys = new Set<string>();
+  const nonCanonicalMismatches: DeterminismMismatch[] = [];
+  const pushUniqueMismatch = (mismatch: DeterminismMismatch): void => {
+    const k1 = canonicalizeMismatchValue(mismatch.run1);
+    const k2 = k1 !== null ? canonicalizeMismatchValue(mismatch.run2) : null;
+    if (k1 !== null && k2 !== null) {
+      const key = JSON.stringify([mismatch.field, k1, k2]);
+      if (!seenCanonicalKeys.has(key)) {
+        seenCanonicalKeys.add(key);
+        combinedMismatches.push(mismatch);
+      }
+      return;
+    }
+    for (let i = 0; i < nonCanonicalMismatches.length; i += 1) {
+      const prev = nonCanonicalMismatches[i]!;
+      if (
+        prev.field === mismatch.field &&
+        Object.is(prev.run1, mismatch.run1) &&
+        Object.is(prev.run2, mismatch.run2)
+      ) {
+        return;
+      }
+    }
+    nonCanonicalMismatches.push(mismatch);
+    combinedMismatches.push(mismatch);
+  };
+
   let rawMismatchesValid = true;
   const rawMismatches = readOwnRecordProp(verification, 'mismatches');
   if (!Array.isArray(rawMismatches)) {
     rawMismatchesValid = false;
     const kind = rawMismatches === null ? 'null' : typeof rawMismatches;
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'verification.mismatches',
       run1: `<invalid:${kind}>`,
       run2: null,
     });
   } else {
     for (let i = 0; i < rawMismatches.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(rawMismatches, i)) {
+      try {
+        if (!Object.prototype.hasOwnProperty.call(rawMismatches, i)) {
+          rawMismatchesValid = false;
+          pushUniqueMismatch({
+            field: `verification.mismatches[${i}]`,
+            run1: '<sparse-hole>',
+            run2: null,
+          });
+          continue;
+        }
+        const entry: unknown = rawMismatches[i];
+        if (!isPlainRecord(entry)) {
+          rawMismatchesValid = false;
+          pushUniqueMismatch({
+            field: `verification.mismatches[${i}]`,
+            run1: `<invalid:${safeScalarString(entry)}>`,
+            run2: null,
+          });
+          continue;
+        }
+        const rawField = readOwnRecordProp(entry, 'field');
+        pushUniqueMismatch({
+          field:
+            typeof rawField === 'string' && rawField.length > 0
+              ? rawField
+              : `<invalid-field:${safeScalarString(rawField)}>`,
+          run1: readOwnRecordProp(entry, 'run1'),
+          run2: readOwnRecordProp(entry, 'run2'),
+        });
+      } catch {
         rawMismatchesValid = false;
-        combinedMismatches.push({
+        pushUniqueMismatch({
           field: `verification.mismatches[${i}]`,
-          run1: '<sparse-hole>',
+          run1: '<unreadable-entry>',
           run2: null,
         });
-        continue;
       }
-      const entry: unknown = rawMismatches[i];
-      if (!isPlainRecord(entry)) {
-        rawMismatchesValid = false;
-        combinedMismatches.push({
-          field: `verification.mismatches[${i}]`,
-          run1: `<invalid:${safeScalarString(entry)}>`,
-          run2: null,
-        });
-        continue;
-      }
-      const rawField = readOwnRecordProp(entry, 'field');
-      combinedMismatches.push({
-        field:
-          typeof rawField === 'string' && rawField.length > 0
-            ? rawField
-            : `<invalid-field:${safeScalarString(rawField)}>`,
-        run1: readOwnRecordProp(entry, 'run1'),
-        run2: readOwnRecordProp(entry, 'run2'),
-      });
     }
   }
 
   const ownVerified = readOwnRecordProp(verification, 'verified');
   if (typeof ownVerified !== 'boolean') {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'verification.verified',
       run1: `<invalid:${safeScalarString(ownVerified)}>`,
       run2: null,
@@ -1422,7 +1567,7 @@ export function finalizeCliDeterminismVerification(
   const ownSchemaVersion = readOwnRecordProp(verification, 'schemaVersion');
   const validSchemaVersion = ownSchemaVersion === 1;
   if (!validSchemaVersion) {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'verification.schemaVersion',
       run1: `<invalid:${safeScalarString(ownSchemaVersion)}>`,
       run2: null,
@@ -1433,55 +1578,140 @@ export function finalizeCliDeterminismVerification(
   const validTimestampIso =
     typeof ownTimestampIso === 'string' && ownTimestampIso.trim().length > 0;
   if (!validTimestampIso) {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'verification.timestampIso',
       run1: `<invalid:${safeScalarString(ownTimestampIso)}>`,
       run2: null,
     });
   }
 
+  const r1Rec = isPlainRecord(rawRun1) ? rawRun1 : null;
+  const r2Rec = isPlainRecord(rawRun2) ? rawRun2 : null;
+  const g1Raw = r1Rec !== null ? readOwnRecordProp(r1Rec, 'gameplay') : undefined;
+  const g2Raw = r2Rec !== null ? readOwnRecordProp(r2Rec, 'gameplay') : undefined;
+  const e1Raw = r1Rec !== null ? readOwnRecordProp(r1Rec, 'environment') : undefined;
+  const e2Raw = r2Rec !== null ? readOwnRecordProp(r2Rec, 'environment') : undefined;
+  const g1Rec = isPlainRecord(g1Raw) ? g1Raw : null;
+  const g2Rec = isPlainRecord(g2Raw) ? g2Raw : null;
+  const e1Rec = isPlainRecord(e1Raw) ? e1Raw : null;
+  const e2Rec = isPlainRecord(e2Raw) ? e2Raw : null;
+
   const ownTurret = readOwnRecordProp(verification, 'turret');
   const validTurret = isSupportedPlaytestTurret(ownTurret);
   if (!validTurret) {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'verification.turret',
       run1: `<invalid:${safeScalarString(ownTurret)}>`,
       run2: null,
     });
+  } else if (g1Rec !== null || g2Rec !== null) {
+    const r1Turret = g1Rec !== null ? readOwnRecordProp(g1Rec, 'turretId') : undefined;
+    const r2Turret = g2Rec !== null ? readOwnRecordProp(g2Rec, 'turretId') : undefined;
+    const r1TurretMatch = g1Rec !== null && r1Turret === ownTurret;
+    const r2TurretMatch = g2Rec !== null && r2Turret === ownTurret;
+    if (!r1TurretMatch || !r2TurretMatch) {
+      pushUniqueMismatch({
+        field: 'verification.turret',
+        run1: r1TurretMatch
+          ? r1Turret
+          : `<expected-${safeScalarString(ownTurret)}:${safeScalarString(r1Turret)}>`,
+        run2: r2TurretMatch
+          ? r2Turret
+          : `<expected-${safeScalarString(ownTurret)}:${safeScalarString(r2Turret)}>`,
+      });
+    }
   }
 
   const ownSeed = readOwnRecordProp(verification, 'seed');
-  const validSeed = typeof ownSeed === 'number' && Number.isFinite(ownSeed);
+  const validSeed = isUint32Seed(ownSeed);
   if (!validSeed) {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'verification.seed',
       run1: `<invalid:${safeScalarString(ownSeed)}>`,
       run2: null,
     });
+  } else if (g1Rec !== null || g2Rec !== null) {
+    const r1ReqSeed = g1Rec !== null ? readOwnRecordProp(g1Rec, 'requestedSeed') : undefined;
+    const r1Seed = g1Rec !== null ? readOwnRecordProp(g1Rec, 'seed') : undefined;
+    const r2ReqSeed = g2Rec !== null ? readOwnRecordProp(g2Rec, 'requestedSeed') : undefined;
+    const r2Seed = g2Rec !== null ? readOwnRecordProp(g2Rec, 'seed') : undefined;
+    const r1SeedMatch = g1Rec !== null && r1ReqSeed === ownSeed && r1Seed === ownSeed;
+    const r2SeedMatch = g2Rec !== null && r2ReqSeed === ownSeed && r2Seed === ownSeed;
+    if (!r1SeedMatch || !r2SeedMatch) {
+      pushUniqueMismatch({
+        field: 'verification.seed',
+        run1: r1SeedMatch
+          ? r1Seed
+          : `<expected-${safeScalarString(ownSeed)}:requested=${safeScalarString(r1ReqSeed)},reported=${safeScalarString(r1Seed)}>`,
+        run2: r2SeedMatch
+          ? r2Seed
+          : `<expected-${safeScalarString(ownSeed)}:requested=${safeScalarString(r2ReqSeed)},reported=${safeScalarString(r2Seed)}>`,
+      });
+    }
   }
 
   const ownMode = readOwnRecordProp(verification, 'mode');
   const validMode = ownMode === 'normal' || ownMode === 'stress';
   if (!validMode) {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'verification.mode',
       run1: `<invalid:${safeScalarString(ownMode)}>`,
       run2: null,
     });
+  } else if (r1Rec !== null || r2Rec !== null) {
+    const r1Mode = r1Rec !== null ? readOwnRecordProp(r1Rec, 'mode') : undefined;
+    const r2Mode = r2Rec !== null ? readOwnRecordProp(r2Rec, 'mode') : undefined;
+    const r1ModeMatch = r1Rec !== null && r1Mode === ownMode;
+    const r2ModeMatch = r2Rec !== null && r2Mode === ownMode;
+    if (!r1ModeMatch || !r2ModeMatch) {
+      pushUniqueMismatch({
+        field: 'verification.mode',
+        run1: r1ModeMatch
+          ? r1Mode
+          : `<expected-${safeScalarString(ownMode)}:${safeScalarString(r1Mode)}>`,
+        run2: r2ModeMatch
+          ? r2Mode
+          : `<expected-${safeScalarString(ownMode)}:${safeScalarString(r2Mode)}>`,
+      });
+    }
+  }
+
+  // [R90-7] Independently re-run compareDeterminism whenever both runs have gameplay & environment sections
+  // so tampered `{ verified: true, mismatches: [] }` payloads can never hide cross-run divergence or paired invalidity.
+  if (g1Rec !== null && g2Rec !== null && e1Rec !== null && e2Rec !== null) {
+    const recomputedMismatches = compareDeterminism(
+      rawRun1 as PlaytestRunReport,
+      rawRun2 as PlaytestRunReport,
+      {
+        allowDirty: validationOptions.allowDirty === true,
+        allowUnrecognizedEntities: validationOptions.allowUnrecognizedEntities === true,
+      },
+    );
+    for (let i = 0; i < recomputedMismatches.length; i += 1) {
+      pushUniqueMismatch(recomputedMismatches[i]!);
+    }
   }
 
   if (!run1Validation.ok) {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'run1.validation',
       run1: run1Validation.errors,
       run2: null,
     });
   }
   if (!run2Validation.ok) {
-    combinedMismatches.push({
+    pushUniqueMismatch({
       field: 'run2.validation',
       run1: null,
       run2: run2Validation.errors,
+    });
+  }
+
+  if (ownVerified === false && combinedMismatches.length === 0) {
+    pushUniqueMismatch({
+      field: 'verification.verified',
+      run1: false,
+      run2: '<input-verified-false-without-mismatches>',
     });
   }
 

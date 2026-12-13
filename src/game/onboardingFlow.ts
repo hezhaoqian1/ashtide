@@ -1,4 +1,5 @@
 import type { TurretId } from '../data/types.ts';
+import { resolveSafeIntensity01, sanitizeVisualTimeSec } from '../render/config.ts';
 import type { SimPhase } from '../sim/types.ts';
 
 export interface OnboardingProgressSnapshot {
@@ -173,10 +174,6 @@ function clamp01(value: number): number {
     return 0;
   }
   return value >= 1 ? 1 : value;
-}
-
-function sanitizeIntensity01(value: number): number {
-  return clamp01(value);
 }
 
 function isLiveGameplayPhase(phase: SimPhase): boolean {
@@ -1059,7 +1056,7 @@ export class OnboardingFlowController {
   ): OnboardingViewState {
     const state = out ?? createOnboardingViewScratch();
 
-    if (this.disabled) {
+    if (this.disabled || !input || typeof input !== 'object') {
       state.active = false;
       state.bannerVisible = false;
       state.step = 'done';
@@ -1144,9 +1141,8 @@ export class OnboardingFlowController {
 
     const active = !this.completed || confirmAlpha > 0 || bannerVisible;
 
-    const timeSec = (Number.isFinite(input.visualTimeMs) ? input.visualTimeMs : 0) * 0.001;
-    const rawIntensity = sanitizeIntensity01(input.flashIntensity);
-    const effectiveFlash = input.flashEnabled ? rawIntensity : 0;
+    const timeSec = sanitizeVisualTimeSec(input.visualTimeMs);
+    const effectiveFlash = resolveSafeIntensity01(input.flashEnabled === true, input.flashIntensity);
     const reducedMotion = input.reducedMotion === true;
 
     let pulseAlpha = 0;

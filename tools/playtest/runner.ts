@@ -21,6 +21,7 @@ import {
   computeHeapSummary,
   computePercentiles,
   evaluateDifficultyGate,
+  isUint32Seed,
   isValidTimerResolutionMs,
   roundMetric,
   validateCoreSingleRunProvenance,
@@ -2256,7 +2257,7 @@ export function buildDeterminismVerificationReport(
   const optSeed = readOwnProp(optRec, 'seed');
   const optMode = readOwnProp(optRec, 'mode');
   const validOptTurret = isSupportedPlaytestTurret(optTurret);
-  const validOptSeed = typeof optSeed === 'number' && Number.isFinite(optSeed);
+  const validOptSeed = isUint32Seed(optSeed);
   const validOptMode = optMode === 'normal' || optMode === 'stress';
 
   const r1Rec = isPlainRecord(run1) ? run1 : null;

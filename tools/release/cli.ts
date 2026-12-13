@@ -23,6 +23,7 @@ import {
 } from './repro.ts';
 import { normalizeReleaseTag } from './version.ts';
 import {
+  DEFAULT_VERIFY_MAX_MOBILE_WEBGL_PROGRAMS,
   DEFAULT_VERIFY_PORT,
   DEFAULT_VERIFY_SUBPATH,
   normalizeVerifySubpath,
@@ -40,6 +41,8 @@ export interface ParsedReleaseCliArgs {
   readonly noBudget: boolean;
   readonly precompress: boolean;
   readonly smoke: boolean;
+  readonly skipMobile?: boolean;
+  readonly maxMobileWebglPrograms?: number;
   readonly port: number;
   readonly subpath: string;
   readonly releaseDir?: string;
@@ -151,6 +154,25 @@ export async function runReleasePipeline(
   if (args.noBudget && args.baselinePath !== undefined) {
     throw new Error('Cannot combine --no-budget with --baseline');
   }
+  const skipMobile = args.skipMobile ?? false;
+  const rawMaxMobileWebglPrograms = args.maxMobileWebglPrograms;
+  if (
+    rawMaxMobileWebglPrograms !== undefined &&
+    (!Number.isSafeInteger(rawMaxMobileWebglPrograms) || rawMaxMobileWebglPrograms < 0)
+  ) {
+    throw new Error(
+      `Invalid maxMobileWebglPrograms=${String(rawMaxMobileWebglPrograms)}: expected non-negative safe integer`,
+    );
+  }
+  if (skipMobile && rawMaxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot combine --skip-mobile with --max-mobile-webgl-programs');
+  }
+  const maxMobileWebglPrograms =
+    rawMaxMobileWebglPrograms === undefined
+      ? undefined
+      : rawMaxMobileWebglPrograms === 0
+        ? 0
+        : rawMaxMobileWebglPrograms;
 
   // Validate and snapshot --baseline BEFORE Gate #1 / Gate #4 so:
   // (1) nonexistent/malformed baselines fail fast without running builds, and
@@ -477,6 +499,8 @@ export async function runReleasePipeline(
         port: args.port,
         subpath: args.subpath,
         skipBrowser: false,
+        ...(skipMobile ? { skipMobile: true } : {}),
+        ...(maxMobileWebglPrograms !== undefined ? { maxMobileWebglPrograms } : {}),
         ...(args.chromePath !== undefined
           ? { chromePath: resolve(resolvedRoot, args.chromePath) }
           : {}),
@@ -504,13 +528,14 @@ export async function runReleasePipeline(
       };
     }
     const smokeDuration = Math.max(0, Math.round(performance.now() - smokeStarted));
+    const verifiedRouteLabels = smokeReport.browserRoutes.map((r) => r.label).join(' + ');
     gates.push({
       name: 'browser-smoke',
       ok: smokeReport.ok,
       skipped: false,
       durationMs: smokeDuration,
       detail: smokeReport.ok
-        ? `root + ${args.subpath} verified in Chrome`
+        ? `${verifiedRouteLabels.length > 0 ? verifiedRouteLabels : `root + ${args.subpath}`} verified in Chrome`
         : smokeReport.errors.join('; '),
     });
     if (!smokeReport.ok) {
@@ -559,10 +584,12 @@ export function formatReleasePipelineUsage(): string {
     '  --baseline=<path>     Optional baseline build-info.json for size-budget delta report',
     '  --precompress         Emit deterministic .gz (L9) and Brotli .br (Q11) static sidecars',
     '  --skip-checks         Skip typecheck & unit test gates (for fast local packaging)',
-    '  --smoke               Also unzip and smoke-verify in real Headless Chrome',
-    `  --port=<N>            Port for --smoke Chrome verification (default: ${DEFAULT_VERIFY_PORT})`,
-    `  --subpath=<path>      Subpath for --smoke Chrome verification (default: ${DEFAULT_VERIFY_SUBPATH})`,
-    '  --chrome-path=<path>  Explicit Chrome/Edge executable path for --smoke',
+    '  --smoke                           Also unzip and smoke-verify in real Headless Chrome',
+    '  --skip-mobile                     Skip Android Pixel 7 mobile-subpath route during --smoke',
+    `  --max-mobile-webgl-programs=<N>   Override mobile WebGL program ceiling during --smoke (default: ${DEFAULT_VERIFY_MAX_MOBILE_WEBGL_PROGRAMS})`,
+    `  --port=<N>                        Port for --smoke Chrome verification (default: ${DEFAULT_VERIFY_PORT})`,
+    `  --subpath=<path>                  Subpath for --smoke Chrome verification (default: ${DEFAULT_VERIFY_SUBPATH})`,
+    '  --chrome-path=<path>              Explicit Chrome/Edge executable path for --smoke',
     '  --json                Emit full structured JSON report to stdout',
     '  --help, -h            Show this message',
   ].join('\n');
@@ -576,6 +603,8 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
   let noBudget = false;
   let precompress = false;
   let smoke = false;
+  let skipMobile = false;
+  let maxMobileWebglPrograms: number | undefined;
   let port = DEFAULT_VERIFY_PORT;
   let subpath = DEFAULT_VERIFY_SUBPATH;
   let releaseDir: string | undefined;
@@ -615,6 +644,10 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
     }
     if (arg === '--smoke') {
       smoke = true;
+      continue;
+    }
+    if (arg === '--skip-mobile') {
+      skipMobile = true;
       continue;
     }
 
@@ -691,6 +724,22 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
       case '--chrome-path':
         chromePath = consumeValue();
         break;
+      case '--max-mobile-webgl-programs': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(
+            `Invalid --max-mobile-webgl-programs="${val}": expected non-negative safe integer`,
+          );
+        }
+        const parsed = Number(val);
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          throw new Error(
+            `Invalid --max-mobile-webgl-programs="${val}": expected non-negative safe integer`,
+          );
+        }
+        maxMobileWebglPrograms = parsed;
+        break;
+      }
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -698,6 +747,9 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
 
   if (noBudget && baselinePath !== undefined) {
     throw new Error('Cannot combine --no-budget with --baseline');
+  }
+  if (skipMobile && maxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot combine --skip-mobile with --max-mobile-webgl-programs');
   }
 
   return {
@@ -708,6 +760,8 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
     noBudget,
     precompress,
     smoke,
+    skipMobile,
+    ...(maxMobileWebglPrograms !== undefined ? { maxMobileWebglPrograms } : {}),
     port,
     subpath,
     ...(releaseDir !== undefined ? { releaseDir } : {}),
