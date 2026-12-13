@@ -125,13 +125,13 @@
 --dir=<path>               待校验的 dist/ 目录（默认：dist，相对于当前工作目录）
 --zip=<path>               可选：同时校验指定 .zip 试玩包体积上限
 --baseline=<path>          可选：传入历史 build-info.json 输出逐块与总量字节差分
---max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：3100000）
---max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：860000）
+--max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：3450000）
+--max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：940000）
 --max-chunk=<bytes>        覆盖单 JS 分块上限（默认：1048576 / 1024 KiB）
 --max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：321536 / 314 KiB）
 --max-html=<bytes>         覆盖 index.html 上限（默认：12288 / 12 KiB）
---max-zip=<bytes>          覆盖 .zip 归档上限（默认：901120 / 880 KiB）
---precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 2457600 / 2400 KiB）
+--max-zip=<bytes>          覆盖 .zip 归档上限（默认：983040 / 960 KiB）
+--precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 2713600 / 2650 KiB）
 --json                     向 stdout 输出完整结构化 JSON 报告
 --help, -h                 打印帮助信息
 ```
