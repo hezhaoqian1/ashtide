@@ -12504,6 +12504,9 @@ export class AshtideScene extends Phaser.Scene {
     this.bossGroundXScratch.length = 0;
     this.bossGroundYScratch.length = 0;
     this.summonedEscortScratch.length = 0;
+    if (preserveCooldown && this.sceneBrightOpenedThisFrame) {
+      this.damageNumberRenderer?.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    }
     this.sceneBrightOpenedThisFrame = false;
     this.externalExpansionBrightLockMs = preserveCooldown
       ? preserveStrobeCooldown(this.externalExpansionBrightLockMs, EXPANSION_BRIGHT_COOLDOWN_MS)
@@ -13970,6 +13973,18 @@ export class AshtideScene extends Phaser.Scene {
 
   private notifyHordeSpecialBrightOpened(burstTick = this.sim.tick): void {
     this.notifyCrossPoolBrightBurstOpened('horde', false, false, burstTick);
+  }
+
+  private triggerBossCounterplayHitFlash(
+    targetId: number,
+    hardness: number,
+    burstTick: number,
+  ): void {
+    const prevHitFlashGen = this.hitFlashController.brightBurstGeneration;
+    this.hitFlashController.trigger(this.getEntityIdKey(targetId), hardness, false);
+    if (this.hitFlashController.brightBurstGeneration !== prevHitFlashGen) {
+      this.notifyCrossPoolBrightBurstOpened('hitflash', false, false, burstTick);
+    }
   }
 
   private triggerAshlingShieldShatter(
@@ -27936,10 +27951,10 @@ export class AshtideScene extends Phaser.Scene {
                     livingBoss.hp > 0 &&
                     !killedEntities.has(ev.targetId)
                   ) {
-                    this.hitFlashController.trigger(
-                      this.getEntityIdKey(ev.targetId),
+                    this.triggerBossCounterplayHitFlash(
+                      ev.targetId,
                       livingBoss.hardness ?? 0.35,
-                      false,
+                      ev.tick,
                     );
                     if (effectiveBackfireHp > 0) {
                       const trail = this.hpTrailMap.get(ev.targetId);
@@ -28658,10 +28673,10 @@ export class AshtideScene extends Phaser.Scene {
                   livingBoss.hp > 0 &&
                   !killedEntities.has(ev.targetId)
                 ) {
-                  this.hitFlashController.trigger(
-                    this.getEntityIdKey(ev.targetId),
+                  this.triggerBossCounterplayHitFlash(
+                    ev.targetId,
                     livingBoss.hardness ?? 0.35,
-                    false,
+                    ev.tick,
                   );
                   if (rawBackfireHp > 0) {
                     const trail = this.hpTrailMap.get(ev.targetId);
@@ -30007,7 +30022,7 @@ export class AshtideScene extends Phaser.Scene {
     if (bossDrop < 1) {
       return;
     }
-    this.hitFlashController.trigger(this.getEntityIdKey(boss.id), boss.hardness ?? 0.35, false);
+    this.triggerBossCounterplayHitFlash(boss.id, boss.hardness ?? 0.35, this.sim.tick);
     if (backlashHpDrop > 0) {
       const trail = this.hpTrailMap.get(boss.id);
       if (trail !== undefined) {

@@ -897,12 +897,12 @@ export function fillClippedStyledTriangleCanvas2D(
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }
@@ -1166,6 +1166,21 @@ export function fillClippedStyledTriangleWebGL(
   alpha: number,
   alreadyStyled: boolean,
 ): boolean {
+  if (
+    !isFastTriangleGraphics(g) ||
+    typeof g.fillStyle !== 'function' ||
+    hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
+  ) {
+    return false;
+  }
   const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
   const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
   const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
@@ -1494,12 +1509,12 @@ function fillStyledTriFast(
   if (
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }

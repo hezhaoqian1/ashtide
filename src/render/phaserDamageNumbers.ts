@@ -465,6 +465,7 @@ export class PhaserDamageNumberRenderer {
   private baseOpCount = 0;
   private critOpItems: Array<DamageNumberItem | undefined>;
   private critOpBadges: Array<PooledCritBadge | undefined>;
+  private critOpMainSlots: Array<PooledMainText | undefined>;
   private critOpData: Float64Array;
   private critOpCount = 0;
   private renderFrameGen = 0;
@@ -523,6 +524,7 @@ export class PhaserDamageNumberRenderer {
     const critOpCap = Math.max(16, this.capacity);
     this.critOpItems = new Array<DamageNumberItem | undefined>(critOpCap);
     this.critOpBadges = new Array<PooledCritBadge | undefined>(critOpCap);
+    this.critOpMainSlots = new Array<PooledMainText | undefined>(critOpCap);
     this.critOpData = new Float64Array(critOpCap * CRIT_OP_STRIDE);
     this.textResolution = Math.max(
       1,
@@ -1546,18 +1548,21 @@ export class PhaserDamageNumberRenderer {
     alpha: number,
     tiltRad: number,
     badge: PooledCritBadge,
+    mainSlot: PooledMainText,
   ): void {
     const idx = this.critOpCount;
     if (idx >= this.critOpItems.length) {
       const nextCap = Math.max(this.critOpItems.length * 2, idx + 16);
       this.critOpItems.length = nextCap;
       this.critOpBadges.length = nextCap;
+      this.critOpMainSlots.length = nextCap;
       const nextData = new Float64Array(nextCap * CRIT_OP_STRIDE);
       nextData.set(this.critOpData);
       this.critOpData = nextData;
     }
     this.critOpItems[idx] = item;
     this.critOpBadges[idx] = badge;
+    this.critOpMainSlots[idx] = mainSlot;
     const off = idx * CRIT_OP_STRIDE;
     const data = this.critOpData;
     data[off] = fontSizePx;
@@ -1574,18 +1579,65 @@ export class PhaserDamageNumberRenderer {
     for (let i = 0; i < count; i += 1) {
       this.critOpItems[i] = undefined;
       this.critOpBadges[i] = undefined;
+      this.critOpMainSlots[i] = undefined;
     }
     this.critOpCount = 0;
   }
 
-  private flushCritGfxForeground(): void {
+  private flushCritGfx(): void {
     const count = this.critOpCount;
     if (count === 0) {
       return;
     }
     const items = this.critOpItems;
     const badges = this.critOpBadges;
+    const mainSlots = this.critOpMainSlots;
     const data = this.critOpData;
+
+    // Pass 1: Emit ALL #0E1116 dark backings & #120D0A obsidian fills ONLY for crit slots that
+    // survived the entire Pass-2 glyph-cache pass (closing R113-3 empty-plate & orphan-badge leaks).
+    for (let i = 0; i < count; i += 1) {
+      const item = items[i];
+      const badge = badges[i];
+      const mainSlot = mainSlots[i];
+      if (!item || !badge || !mainSlot) {
+        continue;
+      }
+      if (!mainSlot.visible || this.isMissingWebGLTexture(mainSlot.obj as unknown as PhaserTextInternal)) {
+        if (mainSlot.visible) {
+          mainSlot.obj.setVisible(false);
+          mainSlot.visible = false;
+        }
+        if (badge.visible) {
+          badge.obj.setVisible(false);
+          badge.visible = false;
+        }
+        if (badge.boundItemId === item.id) {
+          badge.boundItemId = null;
+          badge.seenGen = 0;
+          this.badgeSlotById.delete(item.id);
+        }
+        items[i] = undefined;
+        badges[i] = undefined;
+        mainSlots[i] = undefined;
+        continue;
+      }
+      const off = i * CRIT_OP_STRIDE;
+      this.drawCritBackdrop(
+        item,
+        data[off]!,
+        data[off + 1]!,
+        data[off + 2]!,
+        data[off + 3]!,
+        data[off + 4]!,
+        data[off + 5]!,
+        badge,
+        this.ptTextOut,
+        'backing',
+      );
+    }
+
+    // Pass 2: Emit ALL bright gold/orange foregrounds + '暴击' badges strictly after Pass 1
     for (let i = 0; i < count; i += 1) {
       const item = items[i];
       const badge = badges[i];
@@ -1606,6 +1658,7 @@ export class PhaserDamageNumberRenderer {
       }
       items[i] = undefined;
       badges[i] = undefined;
+      mainSlots[i] = undefined;
     }
     this.critOpCount = 0;
   }
@@ -3122,19 +3175,10 @@ export class PhaserDamageNumberRenderer {
           } else {
             const badge = this.acquireCritBadge(item.id);
             if (badge) {
-              this.drawCritBackdrop(
-                item,
-                fontSizePx,
-                cx,
-                cy,
-                scale,
-                alpha,
-                tiltRad,
-                badge,
-                this.ptTextOut,
-                'backing',
-              );
-              this.enqueueCritOp(item, fontSizePx, cx, cy, scale, alpha, tiltRad, badge);
+              const cos = Math.cos(tiltRad);
+              const sin = Math.sin(tiltRad);
+              projectLocal(cx, cy, 2, 1, cos, sin, scale, this.ptTextOut);
+              this.enqueueCritOp(item, fontSizePx, cx, cy, scale, alpha, tiltRad, badge, slot);
               textX = this.ptTextOut.x;
               textY = this.ptTextOut.y;
             }
@@ -3167,8 +3211,9 @@ export class PhaserDamageNumberRenderer {
       this.inRenderPass2 = false;
     }
 
-    // Flush Pass 2 of critGfx (bright gold/orange foregrounds + critBadges) strictly after ALL Pass-1 dark backings
-    this.flushCritGfxForeground();
+    // Flush ALL queued critGfx ops in strict pool-level 2-Pass (Pass 1 dark backings -> Pass 2 bright foregrounds + badges)
+    // strictly after Pass-2 glyph validation finishes so mid-pass cache invalidation never leaves empty crit plates.
+    this.flushCritGfx();
 
     // Flush ALL queued baseGfx ops in strict pool-level 2-Pass (Pass 1 dark COLOR_STROKE -> Pass 2 bright foregrounds)
     this.flushBaseGfx(safeFlashIntensity);
@@ -3387,6 +3432,7 @@ export class PhaserDamageNumberRenderer {
     this.critBadges.length = 0;
     this.critOpItems.length = 0;
     this.critOpBadges.length = 0;
+    this.critOpMainSlots.length = 0;
     for (const key of [...this.ownedCritBadgeKeys]) {
       this.removeCritBadgeTexture(key);
     }

@@ -75,6 +75,7 @@ export interface MutableCombatTelegraphCue {
   incomingAngleRad: number | undefined;
   urgency: TelegraphUrgency;
   alpha: number;
+  throttled: boolean;
   sourceX: number | undefined;
   sourceY: number | undefined;
 }
@@ -139,6 +140,7 @@ export function createCombatTelegraphScratch(
       incomingAngleRad: undefined,
       urgency: 'standard',
       alpha: 1,
+      throttled: false,
       sourceX: undefined,
       sourceY: undefined,
     });
@@ -215,6 +217,7 @@ function copyCueSlot(dst: MutableCombatTelegraphCue, src: MutableCombatTelegraph
   dst.incomingAngleRad = src.incomingAngleRad;
   dst.urgency = src.urgency;
   dst.alpha = src.alpha;
+  dst.throttled = src.throttled;
   dst.sourceX = src.sourceX;
   dst.sourceY = src.sourceY;
 }
@@ -233,6 +236,7 @@ function insertCueSorted(
   sourceX: number | undefined,
   sourceY: number | undefined,
   alpha: number,
+  throttled: boolean,
 ): number {
   const candUrgencyRank = urgencyRank(urgency);
   const candKindRank = kindRank(kind);
@@ -262,6 +266,7 @@ function insertCueSorted(
   dst.incomingAngleRad = incomingAngleRad;
   dst.urgency = urgency;
   dst.alpha = alpha;
+  dst.throttled = throttled;
   dst.sourceX = sourceX;
   dst.sourceY = sourceY;
 
@@ -370,7 +375,8 @@ export function collectCombatTelegraphCues(
       const radius = isHeat ? RANGED_DROP_HEAT_RADIUS_PX : RANGED_DROP_ACID_RADIUS_PX;
       const progress = clamp01(rawProgress);
       const incomingAngleRad = computeIncomingAngleRad(sourceX, sourceY, targetX, targetY);
-      const cueAlpha = bolt.bright === false ? RANGED_DROP_THROTTLED_ALPHA : 1;
+      const isThrottled = bolt.bright === false;
+      const cueAlpha = isThrottled ? RANGED_DROP_THROTTLED_ALPHA : 1;
 
       count = insertCueSorted(
         out,
@@ -386,6 +392,7 @@ export function collectCombatTelegraphCues(
         sourceX,
         sourceY,
         cueAlpha,
+        isThrottled,
       );
     }
   }
@@ -451,7 +458,29 @@ export function collectCombatTelegraphCues(
         undefined,
         undefined,
         1,
+        false,
       );
+    }
+  }
+
+  // [R113-1] Normalize concurrent throttled ranged_drop cues by 1/K (zero GC) so stacking up to
+  // MAX_COMBAT_TELEGRAPH_CUES=12 cooldown-gated bolts keeps combined |ΔL| strictly below 0.09.
+  if (count > 1) {
+    let throttledRangedCount = 0;
+    for (let i = 0; i < count; i += 1) {
+      const slot = out[i]!;
+      if (slot.kind === 'ranged_drop' && slot.throttled) {
+        throttledRangedCount += 1;
+      }
+    }
+    if (throttledRangedCount > 1) {
+      const normalizedAlpha = RANGED_DROP_THROTTLED_ALPHA / throttledRangedCount;
+      for (let i = 0; i < count; i += 1) {
+        const slot = out[i]!;
+        if (slot.kind === 'ranged_drop' && slot.throttled) {
+          slot.alpha = normalizedAlpha;
+        }
+      }
     }
   }
 
