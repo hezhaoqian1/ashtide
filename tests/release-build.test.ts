@@ -99,6 +99,7 @@ import {
   PHASER_SLIM_KEYBOARD_PLUGIN,
   PHASER_SLIM_TEXT,
   PHASER_SLIM_TEXT_STYLE,
+  PHASER_SLIM_CANVAS_RENDERER,
   PHASER_SLIM_LIST,
   PHASER_SLIM_LOADER_EVENTS,
   PHASER_SLIM_MAP,
@@ -552,6 +553,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_KEYBOARD_PLUGIN)).toBe(true);
     expect(existsSync(PHASER_SLIM_TEXT)).toBe(true);
     expect(existsSync(PHASER_SLIM_TEXT_STYLE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CANVAS_RENDERER)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -6073,6 +6075,574 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(glTexRecord.destroyedCount).toBe(1);
     expect((glText.style as Record<string, unknown>).parent).toBeUndefined();
     expect((glText.updateText as () => unknown)()).toBe(glText);
+
+    // 17. Round-4K-2: Execute phaser-slim-canvas-renderer.cjs in VM with stock GetBlendModes & TransformMatrix parity
+    const canvasSlimResolve = (
+      createPhaserSlimInternalsPlugin(customRoot).resolveId as (
+        source: string,
+        importer?: string,
+      ) => Promise<string | null>
+    );
+    expect(await canvasSlimResolve('phaser/src/renderer/canvas/CanvasRenderer.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-canvas-renderer.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve(
+        '../renderer/canvas/CanvasRenderer',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/core/CreateRenderer.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-canvas-renderer.cjs').replace(/\\/g, '/'));
+
+    const realConst = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/const.js'), () => ({})) as Record<
+      string,
+      unknown
+    >;
+    const realBlendModes = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/renderer/BlendModes.js'),
+      () => ({}),
+    ) as Record<string, number>;
+    const stockGetBlendModes = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/renderer/canvas/utils/GetBlendModes.js'),
+      (id) => {
+        if (id === '../../BlendModes') return realBlendModes;
+        if (id === '../../../device/CanvasFeatures') return { supportNewBlendModes: true };
+        throw new Error(`Unexpected GetBlendModes require: ${id}`);
+      },
+    ) as () => string[];
+    const realMathConst = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/const.js'), () => ({}));
+    const realTransformMatrix = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/components/TransformMatrix.js'),
+      (id) => {
+        if (id === '../../utils/Class') return realPhaserClass;
+        if (id === '../../math/const') return realMathConst;
+        if (id === '../../math/Vector2') return runCjsStub(PHASER_SLIM_VECTOR2, (vid) => {
+          if (vid === 'phaser/src/utils/Class.js') return realPhaserClass;
+          throw new Error(`Unexpected Vector2 require: ${vid}`);
+        });
+        throw new Error(`Unexpected TransformMatrix require: ${id}`);
+      },
+    ) as new () => Record<string, unknown>;
+    const realGetCalcMatrix = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/GetCalcMatrix.js'),
+      (id) => {
+        if (id === './components/TransformMatrix') return realTransformMatrix;
+        throw new Error(`Unexpected GetCalcMatrix require: ${id}`);
+      },
+    );
+    const stockSetTransform = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/renderer/canvas/utils/SetTransform.js'),
+      (id) => {
+        if (id === '../../../gameobjects/GetCalcMatrix') return realGetCalcMatrix;
+        throw new Error(`Unexpected SetTransform require: ${id}`);
+      },
+    ) as (r: unknown, ctx: unknown, src: unknown, cam: unknown, pm?: unknown) => boolean;
+    const StockCanvasRenderer = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/renderer/canvas/CanvasRenderer.js'),
+      (id) => {
+        if (id === '../../cameras/2d/events') return PHASER_SLIM_EVENT_BARRELS['cameras/2d/events/index.js'];
+        if (id === '../snapshot/CanvasSnapshot') return () => undefined;
+        if (id === '../../utils/Class') return realPhaserClass;
+        if (id === '../../const') return realConst;
+        if (id === 'eventemitter3') return TinyEmitter;
+        if (id === '../events') return PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js'];
+        if (id === './utils/GetBlendModes') return stockGetBlendModes;
+        if (id === '../../scale/events') return PHASER_SLIM_EVENT_BARRELS['scale/events/index.js'];
+        if (id === '../../textures/events') return PHASER_SLIM_EVENT_BARRELS['textures/events/index.js'];
+        if (id === '../../core/events') return PHASER_SLIM_EVENT_BARRELS['core/events/index.js'];
+        if (id === '../../gameobjects/components/TransformMatrix') return realTransformMatrix;
+        throw new Error(`Unexpected stock CanvasRenderer require: ${id}`);
+      },
+    ) as new (game: unknown) => Record<string, unknown>;
+    const SlimCanvasRenderer = runCjsStub(PHASER_SLIM_CANVAS_RENDERER, (id) => {
+      if (id === 'phaser/src/cameras/2d/events/index.js') return PHASER_SLIM_EVENT_BARRELS['cameras/2d/events/index.js'];
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      if (id === 'phaser/src/const.js') return realConst;
+      if (id === 'phaser/src/events/EventEmitter.js') return TinyEmitter;
+      if (id === 'phaser/src/renderer/events/index.js') return PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js'];
+      if (id === 'phaser/src/core/events/index.js') return PHASER_SLIM_EVENT_BARRELS['core/events/index.js'];
+      if (id === 'phaser/src/scale/events/index.js') return PHASER_SLIM_EVENT_BARRELS['scale/events/index.js'];
+      if (id === 'phaser/src/textures/events/index.js') return PHASER_SLIM_EVENT_BARRELS['textures/events/index.js'];
+      if (id === 'phaser/src/gameobjects/components/TransformMatrix.js') return realTransformMatrix;
+      throw new Error(`Unexpected CanvasRenderer require: ${id}`);
+    }) as new (game: unknown) => Record<string, unknown>;
+
+    const makeMock2dCtx = () => {
+      let saveDepth = 0;
+      const ops: Array<Record<string, unknown>> = [];
+      const ctx: Record<string, unknown> = {
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        fillStyle: '',
+        imageSmoothingEnabled: true,
+        _ops: ops,
+        _getSaveDepth: () => saveDepth,
+        setTransform: (...args: unknown[]) => ops.push({ op: 'setTransform', args }),
+        transform: (...args: unknown[]) => ops.push({ op: 'transform', args }),
+        clearRect: (...args: unknown[]) => ops.push({ op: 'clearRect', args }),
+        fillRect: (...args: unknown[]) => ops.push({ op: 'fillRect', fillStyle: ctx.fillStyle, args }),
+        save: () => {
+          saveDepth += 1;
+          ops.push({ op: 'save' });
+        },
+        restore: () => {
+          saveDepth -= 1;
+          ops.push({ op: 'restore' });
+        },
+        beginPath: () => ops.push({ op: 'beginPath' }),
+        rect: (...args: unknown[]) => ops.push({ op: 'rect', args }),
+        clip: () => ops.push({ op: 'clip' }),
+        drawImage: (...args: unknown[]) =>
+          ops.push({
+            op: 'drawImage',
+            args,
+            alpha: ctx.globalAlpha,
+            blend: ctx.globalCompositeOperation,
+            smooth: ctx.imageSmoothingEnabled,
+          }),
+      };
+      return ctx;
+    };
+
+    const makeCanvasGame = (opts: {
+      transparent?: boolean;
+      antialias?: boolean;
+      customCtx?: Record<string, unknown> | null;
+      returnNullCtx?: boolean;
+      customViewports?: boolean;
+    } = {}) => {
+      const ctx = opts.returnNullCtx ? null : (opts.customCtx ?? makeMock2dCtx());
+      const events = new TinyEmitter();
+      const textures = new TinyEmitter();
+      const scale = Object.assign(new TinyEmitter(), { baseSize: { width: 540, height: 960 } });
+      let getContextOpts: unknown = null;
+      let getContextCalls = 0;
+      const gameCanvas = {
+        width: 540,
+        height: 960,
+        getContext: (_kind: string, options: unknown) => {
+          getContextCalls += 1;
+          getContextOpts = options;
+          return ctx;
+        },
+      };
+      const game = {
+        canvas: gameCanvas,
+        config: {
+          clearBeforeRender: true,
+          backgroundColor: { rgba: 'rgba(18,20,26,1)' },
+          antialias: opts.antialias ?? true,
+          roundPixels: false,
+          transparent: Boolean(opts.transparent),
+          desynchronized: false,
+          context: opts.customCtx ?? null,
+        },
+        events,
+        textures,
+        scale,
+        scene: { customViewports: Boolean(opts.customViewports) },
+      };
+      return {
+        game,
+        ctx,
+        events,
+        textures,
+        scale,
+        getContextOpts: () => getContextOpts,
+        getContextCalls: () => getContextCalls,
+      };
+    };
+
+    // 17a. Exact 28-entry BLEND_MODES parity with stock Phaser GetBlendModes(supportNewBlendModes=true), instance isolation & gameConfig.context bypass
+    const env1 = makeCanvasGame();
+    const cr = new SlimCanvasRenderer(env1.game);
+    const cr2 = new SlimCanvasRenderer(makeCanvasGame().game);
+    expect(cr.type).toBe(realConst.CANVAS);
+    expect(cr.antialias).toBe(true);
+    expect(cr.blendModes).toEqual(stockGetBlendModes());
+    expect(cr.blendModes).not.toBe(cr2.blendModes);
+    expect(env1.getContextOpts()).toEqual({ alpha: false, desynchronized: false, willReadFrequently: false });
+    // [Audit R111 P3 #3] Explicit gameConfig.context must bypass gameCanvas.getContext() and antialias=false must propagate to stock SetTransform.js
+    const providedCtx = makeMock2dCtx();
+    const customCtxEnv = makeCanvasGame({ customCtx: providedCtx, antialias: false });
+    const customCtxCr = new SlimCanvasRenderer(customCtxEnv.game);
+    expect(customCtxEnv.getContextCalls()).toBe(0);
+    expect(customCtxCr.gameContext).toBe(providedCtx);
+    expect(customCtxCr.currentContext).toBe(providedCtx);
+    expect(customCtxCr.antialias).toBe(false);
+    const stCamMatrix = new realTransformMatrix();
+    (stCamMatrix.applyITRS as (...a: number[]) => unknown)(12, -8, 0.25, 1.2, 0.85);
+    const stParentMatrix = new realTransformMatrix();
+    (stParentMatrix.applyITRS as (...a: number[]) => unknown)(40, 15, -0.15, 0.9, 1.1);
+    const stOk = stockSetTransform(
+      customCtxCr,
+      providedCtx,
+      {
+        x: 50,
+        y: 60,
+        rotation: 0.4,
+        scaleX: 1.5,
+        scaleY: 0.75,
+        scrollFactorX: 1,
+        scrollFactorY: 1,
+        alpha: 0.5,
+        blendMode: realBlendModes.ADD,
+        frame: null,
+      },
+      { alpha: 0.8, scrollX: 10, scrollY: 20, matrix: stCamMatrix, roundPixels: false, renderRoundPixels: false },
+      stParentMatrix,
+    );
+    expect(stOk).toBe(true);
+    expect(providedCtx.globalCompositeOperation).toBe('lighter');
+    expect(providedCtx.globalAlpha).toBeCloseTo(0.4, 5);
+    expect(providedCtx.imageSmoothingEnabled).toBe(false);
+    (customCtxCr.destroy as () => void)();
+
+    // 17b. Boot + opaque initial fill + resize dedupe + context helpers
+    const resizeEvents: Array<[number, number]> = [];
+    (cr.on as (ev: string, fn: (w: number, h: number) => void) => void)('resize', (w, h) => resizeEvents.push([w, h]));
+    env1.events.emit('boot');
+    expect((env1.ctx!._ops as Array<Record<string, unknown>>).some((o) => o.op === 'fillRect' && o.fillStyle === 'rgba(18,20,26,1)')).toBe(true);
+    env1.textures.emit('ready');
+    expect(cr.isBooted).toBe(true);
+    expect(cr.width).toBe(540);
+    expect(cr.height).toBe(960);
+    expect(resizeEvents).toEqual([[540, 960]]);
+    // Duplicate boot() call must not attach a second RESIZE listener
+    (cr.boot as () => void)();
+    expect(env1.scale.listeners.get('resize')?.length ?? 0).toBe(1);
+    env1.scale.emit('resize', null, { width: 540, height: 960 }); // unchanged -> no event
+    expect(resizeEvents).toHaveLength(1);
+    env1.scale.emit('resize', null, { width: 800, height: 600 });
+    expect(resizeEvents).toEqual([[540, 960], [800, 600]]);
+    env1.scale.emit('resize', null, null); // null baseSize safe
+
+    const altCtx = makeMock2dCtx();
+    expect((cr.setContext as (c?: unknown) => unknown)(altCtx)).toBe(cr);
+    expect(cr.currentContext).toBe(altCtx);
+    (cr.setBlendMode as (m: string) => unknown)('lighter');
+    (cr.setAlpha as (a: number) => unknown)(0.5);
+    (cr.resetTransform as () => void)();
+    expect(altCtx.globalCompositeOperation).toBe('lighter');
+    expect(altCtx.globalAlpha).toBe(0.5);
+    expect((altCtx._ops as Array<Record<string, unknown>>).some((o) => o.op === 'setTransform')).toBe(true);
+    (cr.setContext as (c?: unknown) => unknown)();
+    expect(cr.currentContext).toBe(env1.ctx);
+
+    // 17c. preRender -> render -> batchSprite (normal, cropped+flipped, parentTransformMatrix, roundPixels, alpha=0) -> postRender
+    const rendererEvents = PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js']!;
+    const frameEvents: string[] = [];
+    for (const ev of [
+      rendererEvents.PRE_RENDER_CLEAR!,
+      rendererEvents.PRE_RENDER!,
+      rendererEvents.RENDER!,
+      rendererEvents.POST_RENDER!,
+    ]) {
+      (cr.on as (e: string, fn: () => void) => void)(ev, () => frameEvents.push(ev));
+    }
+    (cr.preRender as () => void)();
+    expect((env1.ctx!._getSaveDepth as () => number)()).toBe(1);
+
+    const camMatrix = new realTransformMatrix();
+    const camEvents: string[] = [];
+    let flashPostCalls = 0;
+    let fadePostCalls = 0;
+    const canvasMockCamera = Object.assign(new TinyEmitter(), {
+      x: 10,
+      y: 20,
+      width: 500,
+      height: 900,
+      alpha: 0.8,
+      transparent: false,
+      backgroundColor: { rgba: 'rgba(10,12,16,1)' },
+      matrix: camMatrix,
+      scrollX: 5,
+      scrollY: 10,
+      roundPixels: true,
+      renderRoundPixels: true,
+      dirty: true,
+      mask: null as unknown,
+      renderToTexture: false,
+      flashEffect: { postRenderCanvas: () => { flashPostCalls += 1; } },
+      fadeEffect: { postRenderCanvas: () => { fadePostCalls += 1; } },
+    });
+    canvasMockCamera.on(PHASER_SLIM_EVENT_BARRELS['cameras/2d/events/index.js']!.PRE_RENDER!, () => camEvents.push('pre'));
+    canvasMockCamera.on(PHASER_SLIM_EVENT_BARRELS['cameras/2d/events/index.js']!.POST_RENDER!, () => camEvents.push('post'));
+
+    const fakeImg = { tag: 'img' };
+    let cropUpdates = 0;
+    const makeFrame = () => ({
+      canvasData: { x: 2, y: 4 },
+      cutWidth: 40,
+      cutHeight: 20,
+      realWidth: 40,
+      realHeight: 20,
+      x: 0,
+      y: 0,
+      customPivot: false,
+      source: { resolution: 2, scaleMode: 0, image: fakeImg },
+      updateCropUVs: (crop: Record<string, unknown>, fx: boolean, fy: boolean) => {
+        cropUpdates += 1;
+        crop.flipX = fx;
+        crop.flipY = fy;
+      },
+    });
+    const fakeFrame = makeFrame();
+    const normalSprite = {
+      x: 100.7,
+      y: 200.9,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      flipX: false,
+      flipY: false,
+      scrollFactorX: 1,
+      scrollFactorY: 1,
+      displayOriginX: 10,
+      displayOriginY: 5,
+      alpha: 0.5,
+      blendMode: realBlendModes.ADD,
+      isCropped: false,
+      mask: null,
+      renderCanvas: (r: Record<string, unknown>, s: unknown, c: unknown) => {
+        (r.batchSprite as (sp: unknown, fr: unknown, cam: unknown, pm?: unknown) => void)(s, fakeFrame, c);
+      },
+    };
+    const croppedFlippedSprite = {
+      ...normalSprite,
+      flipX: true,
+      flipY: true,
+      isCropped: true,
+      _crop: { flipX: false, flipY: false, cw: 16, ch: 8, cx: 4, cy: 6, x: 2, y: 3 },
+      renderCanvas: (r: Record<string, unknown>, s: unknown, c: unknown) => {
+        const pm = new realTransformMatrix();
+        (r.batchSprite as (sp: unknown, fr: unknown, cam: unknown, pm?: unknown) => void)(s, fakeFrame, c, pm);
+      },
+    };
+    const invisibleSprite = {
+      ...normalSprite,
+      alpha: 0,
+      renderCanvas: (r: Record<string, unknown>, s: unknown, c: unknown) => {
+        (r.batchSprite as (sp: unknown, fr: unknown, cam: unknown) => void)(s, fakeFrame, c);
+      },
+    };
+    env1.game.scene.customViewports = true;
+    const mockScene = { sys: { context: env1.ctx } };
+    (cr.render as (sc: unknown, ch: unknown[], cam: unknown) => void)(
+      mockScene,
+      [normalSprite, croppedFlippedSprite, invisibleSprite],
+      canvasMockCamera,
+    );
+    expect(cr.drawCount).toBe(3);
+    expect(canvasMockCamera.dirty).toBe(false);
+    expect(flashPostCalls).toBe(1);
+    expect(fadePostCalls).toBe(1);
+    expect(camEvents).toEqual(['pre', 'post']);
+    expect(cropUpdates).toBe(1);
+    const drawCalls = (env1.ctx!._ops as Array<Record<string, unknown>>).filter((o) => o.op === 'drawImage');
+    expect(drawCalls).toHaveLength(2); // alpha=0 sprite skipped
+    expect(drawCalls[0]?.blend).toBe('lighter');
+    expect(drawCalls[0]?.alpha).toBeCloseTo(0.4, 5);
+    expect(drawCalls[0]?.smooth).toBe(true);
+    expect((env1.ctx!._ops as Array<Record<string, unknown>>).some((o) => o.op === 'clip')).toBe(true);
+    expect((env1.ctx!._getSaveDepth as () => number)()).toBe(1); // still only preRender's save
+    (cr.postRender as () => void)();
+    expect((env1.ctx!._getSaveDepth as () => number)()).toBe(0);
+    expect(frameEvents).toEqual([
+      rendererEvents.PRE_RENDER_CLEAR!,
+      rendererEvents.PRE_RENDER!,
+      rendererEvents.RENDER!,
+      rendererEvents.POST_RENDER!,
+    ]);
+
+    // [Audit R111 P2 #1] Differential batchSprite parity vs REAL stock Phaser 3.90 CanvasRenderer.js across non-identity camera & parent matrices,
+    // roundPixels/renderRoundPixels, crop+flip (both x<0/y<0 and x>=0/y>=0), customPivot, scaleMode=1, cutWidth=0, and alpha=0
+    const diffSlimEnv = makeCanvasGame();
+    const diffStockEnv = makeCanvasGame();
+    const diffSlimCr = new SlimCanvasRenderer(diffSlimEnv.game);
+    const diffStockCr = new StockCanvasRenderer(diffStockEnv.game);
+    const diffCamMatrix = new realTransformMatrix();
+    (diffCamMatrix.applyITRS as (...a: number[]) => unknown)(17.3, -11.6, 0.22, 1.3, 0.85);
+    const diffParentMatrix = new realTransformMatrix();
+    (diffParentMatrix.applyITRS as (...a: number[]) => unknown)(-24.4, 31.8, -0.35, 1.45, 0.72);
+    const diffCases = [
+      {
+        label: 'normal + roundPixels + renderRoundPixels',
+        cam: { alpha: 0.75, scrollX: 13.4, scrollY: -7.2, matrix: diffCamMatrix, roundPixels: true, renderRoundPixels: true },
+        sprite: {
+          x: 101.7, y: 202.8, rotation: 0.3, scaleX: 1.25, scaleY: 0.8, flipX: false, flipY: false,
+          scrollFactorX: 0.5, scrollFactorY: 1, displayOriginX: 12, displayOriginY: 6, alpha: 0.6,
+          blendMode: realBlendModes.ADD, isCropped: false, mask: null,
+        },
+        frame: makeFrame(),
+        parent: undefined,
+      },
+      {
+        label: 'cropped+flipped x<0/y<0 + non-identity parentTransformMatrix',
+        cam: { alpha: 1, scrollX: 19, scrollY: 23, matrix: diffCamMatrix, roundPixels: false, renderRoundPixels: false },
+        sprite: {
+          x: 45.5, y: -18.25, rotation: -0.4, scaleX: 0.9, scaleY: 1.4, flipX: true, flipY: true,
+          scrollFactorX: 1, scrollFactorY: 0.75, displayOriginX: 10, displayOriginY: 8, alpha: 0.9,
+          blendMode: realBlendModes.MULTIPLY, isCropped: true,
+          _crop: { flipX: false, flipY: false, cw: 16, ch: 8, cx: 4, cy: 6, x: 2, y: 3 }, mask: null,
+        },
+        frame: makeFrame(),
+        parent: diffParentMatrix,
+      },
+      {
+        label: 'cropped+flipped x>=0/y>=0',
+        cam: { alpha: 0.9, scrollX: -5, scrollY: 9, matrix: diffCamMatrix, roundPixels: true, renderRoundPixels: false },
+        sprite: {
+          x: 80.4, y: 90.6, rotation: 0.15, scaleX: 1.1, scaleY: 1.1, flipX: true, flipY: true,
+          scrollFactorX: 1, scrollFactorY: 1, displayOriginX: 2, displayOriginY: 1, alpha: 1,
+          blendMode: realBlendModes.SCREEN, isCropped: true,
+          _crop: { flipX: false, flipY: false, cw: 14, ch: 10, cx: 3, cy: 5, x: 14, y: 12 }, mask: null,
+        },
+        frame: makeFrame(),
+        parent: undefined,
+      },
+      {
+        label: 'customPivot=true + flipX/Y + scaleMode=1 (nearest)',
+        cam: { alpha: 1, scrollX: 0, scrollY: 0, matrix: diffCamMatrix, roundPixels: false, renderRoundPixels: true },
+        sprite: {
+          x: 33.3, y: 66.6, rotation: 0.5, scaleX: 2, scaleY: 0.5, flipX: true, flipY: true,
+          scrollFactorX: 1, scrollFactorY: 1, displayOriginX: 15, displayOriginY: 9, alpha: 0.5,
+          blendMode: realBlendModes.NORMAL, isCropped: false, mask: null,
+        },
+        frame: { ...makeFrame(), customPivot: true, source: { resolution: 1, scaleMode: 1, image: fakeImg } },
+        parent: diffParentMatrix,
+      },
+      {
+        label: 'zero-width frame skips drawImage',
+        cam: { alpha: 1, scrollX: 0, scrollY: 0, matrix: diffCamMatrix, roundPixels: false, renderRoundPixels: false },
+        sprite: {
+          x: 10, y: 20, rotation: 0, scaleX: 1, scaleY: 1, flipX: false, flipY: false,
+          scrollFactorX: 1, scrollFactorY: 1, displayOriginX: 0, displayOriginY: 0, alpha: 1,
+          blendMode: realBlendModes.NORMAL, isCropped: false, mask: null,
+        },
+        frame: { ...makeFrame(), cutWidth: 0 },
+        parent: undefined,
+      },
+      {
+        label: 'alpha=0 early abort',
+        cam: { alpha: 1, scrollX: 0, scrollY: 0, matrix: diffCamMatrix, roundPixels: false, renderRoundPixels: false },
+        sprite: {
+          x: 10, y: 20, rotation: 0, scaleX: 1, scaleY: 1, flipX: false, flipY: false,
+          scrollFactorX: 1, scrollFactorY: 1, displayOriginX: 0, displayOriginY: 0, alpha: 0,
+          blendMode: realBlendModes.NORMAL, isCropped: false, mask: null,
+        },
+        frame: makeFrame(),
+        parent: undefined,
+      },
+    ];
+    for (const tc of diffCases) {
+      const slimOps = diffSlimEnv.ctx!._ops as Array<Record<string, unknown>>;
+      const stockOps = diffStockEnv.ctx!._ops as Array<Record<string, unknown>>;
+      slimOps.length = 0;
+      stockOps.length = 0;
+      const slimSprite = tc.sprite.isCropped ? { ...tc.sprite, _crop: { ...tc.sprite._crop } } : { ...tc.sprite };
+      const stockSprite = tc.sprite.isCropped ? { ...tc.sprite, _crop: { ...tc.sprite._crop } } : { ...tc.sprite };
+      (diffSlimCr.batchSprite as (sp: unknown, fr: unknown, cam: unknown, pm?: unknown) => void)(
+        slimSprite,
+        tc.frame,
+        tc.cam,
+        tc.parent,
+      );
+      (diffStockCr.batchSprite as (sp: unknown, fr: unknown, cam: unknown, pm?: unknown) => void)(
+        stockSprite,
+        tc.frame,
+        tc.cam,
+        tc.parent,
+      );
+      expect(slimOps, `batchSprite stock parity mismatch for "${tc.label}"`).toEqual(stockOps);
+    }
+    // Verify scaleMode=1 specifically turned off smoothing and cutWidth=0 emitted no drawImage
+    const nearestSlimOps = diffSlimEnv.ctx!._ops as Array<Record<string, unknown>>;
+    nearestSlimOps.length = 0;
+    (diffSlimCr.batchSprite as (sp: unknown, fr: unknown, cam: unknown, pm?: unknown) => void)(
+      diffCases[3]!.sprite,
+      diffCases[3]!.frame,
+      diffCases[3]!.cam,
+      diffCases[3]!.parent,
+    );
+    expect(nearestSlimOps.find((o) => o.op === 'drawImage')?.smooth).toBe(false);
+    // [Audit R111 P3 #3] Throwing ctx.drawImage inside batchSprite MUST still restore ctx.save() depth
+    const throwingDrawCtx = makeMock2dCtx();
+    throwingDrawCtx.drawImage = () => {
+      throw new Error('drawImage-boom');
+    };
+    (diffSlimCr.setContext as (c: unknown) => unknown)(throwingDrawCtx);
+    expect(() =>
+      (diffSlimCr.batchSprite as (sp: unknown, fr: unknown, cam: unknown) => void)(
+        diffCases[0]!.sprite,
+        diffCases[0]!.frame,
+        diffCases[0]!.cam,
+      ),
+    ).toThrow('drawImage-boom');
+    expect((throwingDrawCtx._getSaveDepth as () => number)()).toBe(0);
+    (diffSlimCr.destroy as () => void)();
+    (diffStockCr.destroy as () => void)();
+
+    // 17d. Fail-loud pruned snapshot* / renderToTexture / mask & balanced ctx.save()/restore() on throw
+    for (const prunedMethod of ['snapshot', 'snapshotArea', 'snapshotPixel', 'snapshotCanvas']) {
+      expect(() => (cr[prunedMethod] as () => void)()).toThrow(
+        new RegExp(`Renderer\\.Canvas\\.CanvasRenderer\\.${prunedMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    canvasMockCamera.renderToTexture = true;
+    expect(() => (cr.render as (sc: unknown, ch: unknown[], cam: unknown) => void)(mockScene, [], canvasMockCamera)).toThrow(
+      /Renderer\.Canvas\.CanvasRenderer\.renderToTexture/,
+    );
+    canvasMockCamera.renderToTexture = false;
+    canvasMockCamera.mask = { active: true };
+    expect(() => (cr.render as (sc: unknown, ch: unknown[], cam: unknown) => void)(mockScene, [], canvasMockCamera)).toThrow(
+      /Renderer\.Canvas\.CanvasRenderer\.mask/,
+    );
+    canvasMockCamera.mask = null;
+    expect((env1.ctx!._getSaveDepth as () => number)()).toBe(0);
+    // Child throwing mask error inside render() still restores ctx.save() cleanly!
+    expect(() =>
+      (cr.render as (sc: unknown, ch: unknown[], cam: unknown) => void)(mockScene, [{ mask: { active: true } }], canvasMockCamera),
+    ).toThrow(/Renderer\.Canvas\.CanvasRenderer\.mask/);
+    expect((env1.ctx!._getSaveDepth as () => number)()).toBe(0);
+    expect(() =>
+      (cr.batchSprite as (sp: unknown, fr: unknown, cam: unknown) => void)({ mask: { active: true }, alpha: 0 }, fakeFrame, canvasMockCamera),
+    ).toThrow(/Renderer\.Canvas\.CanvasRenderer\.mask/);
+
+    // 17e. Pre-boot & post-boot destroy() detach BOOT / READY / RESIZE cleanly, are idempotent, and make preRender/postRender safe
+    const preBootEnv = makeCanvasGame();
+    const preBootCr = new SlimCanvasRenderer(preBootEnv.game);
+    expect(preBootEnv.events.listeners.get('boot')?.length ?? 0).toBe(1);
+    expect(preBootEnv.textures.listeners.get('ready')?.length ?? 0).toBe(1);
+    (preBootCr.destroy as () => void)();
+    expect(preBootEnv.events.listeners.get('boot')?.length ?? 0).toBe(0);
+    expect(preBootEnv.textures.listeners.get('ready')?.length ?? 0).toBe(0);
+    expect(() => preBootEnv.events.emit('boot')).not.toThrow();
+    expect(() => preBootEnv.textures.emit('ready')).not.toThrow();
+    expect(() => (preBootCr.destroy as () => void)()).not.toThrow();
+    expect(() => (preBootCr.preRender as () => void)()).not.toThrow();
+    expect(() => (preBootCr.postRender as () => void)()).not.toThrow();
+
+    // [Audit R111 P3 #2] Null gameContext (context exhaustion or post-destroy) must symmetrically suppress PRE_RENDER_CLEAR, PRE_RENDER, AND POST_RENDER
+    const nullCtxEnv = makeCanvasGame({ returnNullCtx: true });
+    const nullCtxCr = new SlimCanvasRenderer(nullCtxEnv.game);
+    const nullCtxEvents: string[] = [];
+    for (const ev of [
+      rendererEvents.PRE_RENDER_CLEAR!,
+      rendererEvents.PRE_RENDER!,
+      rendererEvents.POST_RENDER!,
+    ]) {
+      (nullCtxCr.on as (e: string, fn: () => void) => void)(ev, () => nullCtxEvents.push(ev));
+    }
+    (nullCtxCr.preRender as () => void)();
+    (nullCtxCr.postRender as () => void)();
+    expect(nullCtxEvents).toEqual([]);
+    (nullCtxCr.destroy as () => void)();
+
+    (cr.destroy as () => void)();
+    expect(env1.scale.listeners.get('resize')?.length ?? 0).toBe(0);
+    expect(cr.isBooted).toBe(false);
+    expect(cr.currentContext).toBeNull();
+    expect(() => (cr.destroy as () => void)()).not.toThrow();
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -9114,9 +9684,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4K-1 keeps phaser-engine < 286 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-1 286 KiB ceiling`).toBeLessThan(
-        286 * 1024,
+      // Phaser Slim Round-4K-2 keeps phaser-engine < 285 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-2 285 KiB ceiling`).toBeLessThan(
+        285 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -9137,6 +9707,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('Math.RandomDataGenerator.');
       expect(builtPhaserCode).toContain('GameObjects.Text.');
       expect(builtPhaserCode).toContain('GameObjects.TextStyle.');
+      expect(builtPhaserCode).toContain('Renderer.Canvas.CanvasRenderer.');
       expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
       expect(builtPhaserCode).toContain('Structs.List.');
       expect(builtPhaserCode).toContain('Scenes.GetPhysicsPlugins');
@@ -9214,6 +9785,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('capacitor://');
       expect(builtPhaserCode).not.toContain('addCaptures(');
       expect(builtPhaserCode).not.toContain('wordWrapWidth < a single character');
+      expect(builtPhaserCode).not.toContain('renderToGame');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -9287,6 +9859,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('capacitor://');
       expect(builtFullPhaserCode).toContain('addCaptures(');
       expect(builtFullPhaserCode).toContain('wordWrapWidth < a single character');
+      expect(builtFullPhaserCode).toContain('renderToGame');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -9653,6 +10226,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       '/node_modules/phaser/src/utils/object/GetAdvancedValue.js',
       '/node_modules/phaser/src/dom/RemoveFromDOM.js',
       '/tools/release/phaser-slim-math.cjs',
+      '/node_modules/phaser/src/renderer/canvas/CanvasRenderer.js',
+      '/node_modules/phaser/src/renderer/canvas/utils/GetBlendModes.js',
     ]) {
       expect(
         normalizedModuleIds.some((id) => id.endsWith(excludedSubpath)),
@@ -9852,6 +10427,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('capacitor://');
       expect(allDepsBody).not.toContain('addCaptures(');
       expect(allDepsBody).not.toContain('wordWrapWidth < a single character');
+      expect(allDepsBody).not.toContain('renderToGame');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -9870,6 +10446,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('Math.RandomDataGenerator.');
       expect(allDepsBody).toContain('GameObjects.Text.');
       expect(allDepsBody).toContain('GameObjects.TextStyle.');
+      expect(allDepsBody).toContain('Renderer.Canvas.CanvasRenderer.');
       expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
       expect(allDepsBody).toContain('Structs.List.');
       expect(allDepsBody).toContain('Scenes.GetPhysicsPlugins');
@@ -9985,6 +10562,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/utils/object/GetAdvancedValue.js',
         '// node_modules/phaser/src/dom/RemoveFromDOM.js',
         '// tools/release/phaser-slim-math.cjs',
+        '// node_modules/phaser/src/renderer/canvas/CanvasRenderer.js',
+        '// node_modules/phaser/src/renderer/canvas/utils/GetBlendModes.js',
       ]) {
         expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
           excludedDevModule,
