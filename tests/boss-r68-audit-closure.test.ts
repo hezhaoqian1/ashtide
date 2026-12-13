@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import {
+  COMBAT_PARTICLE_HARD_CAP,
   DEFAULT_ACCESSIBILITY,
   computeBossVisualRadius,
   type AccessibilitySettings,
+  type CombatParticlePriority,
   type DamageNumberPool,
   type HitFlashController,
 } from '../src/render/index.ts';
@@ -348,6 +350,24 @@ interface HpTrailEntry {
   holdMs: number;
 }
 
+interface ParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: number;
+  alpha: number;
+  elapsedMs: number;
+  lifeMs: number;
+  kind: 'spark' | 'shard' | 'steam';
+  priority: CombatParticlePriority;
+  clipToHighway?: boolean;
+  bright?: boolean;
+  renderColorHint?: number;
+}
+
 interface SceneInternals {
   sim: SimState;
   accessibility: AccessibilitySettings & { reducedMotion?: boolean };
@@ -357,6 +377,8 @@ interface SceneInternals {
   hitFlashController: HitFlashController;
   hpTrailMap: Map<number, HpTrailEntry>;
   impactRings: ImpactRingSlot[];
+  particles: ParticleSlot[];
+  particleCursor: number;
   bossInterruptRecoilTrails: RecoilTrailSlot[];
   sweepCalloutLabel: {
     text: string;
@@ -375,6 +397,29 @@ interface SceneInternals {
   bossBarBoundsApplied: boolean;
   bossLawBadgeVisible: boolean;
   visualTimeMs: number;
+  countActiveCombatParticles: () => number;
+  spawnParticle: (
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    size: number,
+    color: number,
+    lifeMs: number,
+    kind: ParticleSlot['kind'],
+    clipToHighway?: boolean,
+    bright?: boolean,
+    renderColorHint?: number,
+    priority?: CombatParticlePriority,
+    knownActiveCombat?: number,
+  ) => boolean;
+  syncBossDeathFxA11yScratch: (source: AccessibilitySettings) => AccessibilitySettings;
+  applyAshencrownEscortBacklashFx: (
+    bossId: number,
+    events: readonly SimEvent[],
+    bossFxFi: number,
+    hasBossPhaseChangeInBatch: boolean,
+  ) => void;
   capturePreStepAsherSnapshots: () => void;
   consumeSimEvents: (events: readonly SimEvent[]) => void;
   drawBossInterruptRecoilTrails: (
@@ -674,7 +719,8 @@ describe('[R68 #1 · P1 · Class 3] computeBossLungeSnareMult includes #60 Gravi
           const bossAdj = 1 - (1 - asher.filamentSlowSpeedMult) * 0.5;
           m = Math.min(m, Math.max(floor, 1 - (1 - bossAdj) * (1 - 0.5 * kb)));
         }
-        sum += m;
+        const isFinalUnflooredTick = useFinalKb && t === surgeTicks - 1;
+        sum += isFinalUnflooredTick ? m : Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, m);
       }
       return sum / surgeTicks;
     };
@@ -1728,5 +1774,424 @@ describe('[R68 #5 · P2 · Class 3] ranged_barrage telegraph draws ALL dark back
         ).toBeLessThan(firstBrightIdx);
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. [@tide-core R122-2 · P1] Boss 6-Shard priority=3 & Single Pre-Counted knownActiveCombat
+// ---------------------------------------------------------------------------
+
+describe('[@tide-core R122-2 · P1] Ashencrown P1 furnace-backfire & P2/P3 escort-backlash 6-shard bursts use priority=3 and single pre-counted knownActiveCombat', () => {
+  function saturatePoolWithRoutineSparks(s: SceneInternals): void {
+    for (const p of s.particles) {
+      p.active = false;
+    }
+    s.particleCursor = 0;
+    for (let i = 0; i < COMBAT_PARTICLE_HARD_CAP; i += 1) {
+      s.spawnParticle(
+        100 + (i % 10),
+        120 + Math.floor(i / 10),
+        12,
+        -18,
+        2.0,
+        0xfef08a,
+        600,
+        'spark',
+        false,
+        false,
+        0,
+        1,
+        i,
+      );
+      const slot = s.particles[i];
+      if (slot) {
+        slot.elapsedMs = 100 + i;
+      }
+    }
+    expect(s.countActiveCombatParticles()).toBe(COMBAT_PARTICLE_HARD_CAP);
+  }
+
+  function floodRoutinePriority1Sparks(s: SceneInternals, count: number): void {
+    let activeCombat = s.countActiveCombatParticles();
+    for (let i = 0; i < count; i += 1) {
+      s.spawnParticle(
+        180 + (i % 12),
+        220,
+        8,
+        16,
+        1.8,
+        0xfef08a,
+        400,
+        'spark',
+        false,
+        false,
+        0,
+        1,
+        activeCombat,
+      );
+      activeCombat = s.countActiveCombatParticles();
+    }
+  }
+
+  it('hoists countActiveCombatParticles to <=1 call per 6-shard burst and tags all 6 shards priority=3 surviving an 80-particle routine-spark pool', () => {
+    const { s } = mountScene();
+
+    // --- 6A: Ashencrown P1 cease-fire furnace-backfire 6-shard burst (heat_flare) ---
+    const bossP1 = makeAshencrown({
+      id: 68601,
+      formIndex: 1,
+      x: TURRET_X,
+      y: 420,
+      hp: 6000,
+      maxHp: 7200,
+      shield: 0,
+      maxShield: 288,
+      telegraphKind: 'heat_flare',
+    });
+    s.sim.ashers = [bossP1];
+    s.capturePreStepAsherSnapshots();
+    clearFx(s);
+    bossP1.hp = 5424;
+    bossP1.y = 372;
+    bossP1.telegraphKind = null;
+
+    saturatePoolWithRoutineSparks(s);
+
+    const countSpy = vi.spyOn(s, 'countActiveCombatParticles');
+    const origSpawn = s.spawnParticle.bind(s);
+    const shardCallsP1: Array<{
+      priority: CombatParticlePriority | undefined;
+      knownActiveCombat: number | undefined;
+      internalCountCalls: number;
+    }> = [];
+    const spawnSpy = vi
+      .spyOn(s, 'spawnParticle')
+      .mockImplementation(
+        (
+          x,
+          y,
+          vx,
+          vy,
+          size,
+          color,
+          lifeMs,
+          kind,
+          clipToHighway,
+          bright,
+          renderColorHint,
+          priority,
+          knownActiveCombat,
+        ) => {
+          const before = countSpy.mock.calls.length;
+          const ok = origSpawn(
+            x,
+            y,
+            vx,
+            vy,
+            size,
+            color,
+            lifeMs,
+            kind,
+            clipToHighway,
+            bright,
+            renderColorHint,
+            priority,
+            knownActiveCombat,
+          );
+          const after = countSpy.mock.calls.length;
+          if (kind === 'shard') {
+            shardCallsP1.push({
+              priority,
+              knownActiveCombat,
+              internalCountCalls: after - before,
+            });
+          }
+          return ok;
+        },
+      );
+
+    s.consumeSimEvents([
+      {
+        type: 'boss_ability',
+        tick: 1230,
+        targetId: bossP1.id,
+        kind: bossP1.kind,
+        abilityKind: 'heat_flare',
+        phase: 'trigger',
+        x: bossP1.x,
+        y: bossP1.y,
+        value: 0,
+        backfireHpDamage: 576,
+        counterplayBreak: true,
+      } as SimEvent,
+    ]);
+
+    // 1 call for 8-spark coolant backwash burst + 1 call for 6-shard furnace backfire burst (never 1 + 6 = 7)
+    expect(
+      countSpy.mock.calls.length,
+      'P1 heat_flare furnace backfire must pre-count once per burst (<=2 total across backwash + furnace bursts, not 7)',
+    ).toBeLessThanOrEqual(2);
+    expect(shardCallsP1.length, 'P1 furnace backfire spawns exactly 6 shards').toBe(6);
+    for (const c of shardCallsP1) {
+      expect(c.priority, 'P1 furnace backfire shard tagged priority=3').toBe(3);
+      expect(
+        typeof c.knownActiveCombat === 'number' && Number.isFinite(c.knownActiveCombat),
+        'P1 furnace backfire shard receives pre-counted knownActiveCombat',
+      ).toBe(true);
+      expect(c.internalCountCalls, 'spawnParticle never recounts per shard').toBe(0);
+    }
+
+    spawnSpy.mockRestore();
+    countSpy.mockRestore();
+
+    const p1Shards = s.particles.filter(
+      (p) => p.active && p.kind === 'shard' && p.x === bossP1.x && p.y === bossP1.y,
+    );
+    expect(p1Shards.length, 'all 6 P1 furnace backfire shards enter saturated 80-slot pool').toBe(6);
+    expect(p1Shards.every((p) => p.priority === 3)).toBe(true);
+    expect(s.countActiveCombatParticles()).toBeLessThanOrEqual(COMBAT_PARTICLE_HARD_CAP);
+
+    // Flood pool with 80 routine priority=1 sparks -> all 6 priority=3 furnace shards must survive!
+    floodRoutinePriority1Sparks(s, COMBAT_PARTICLE_HARD_CAP);
+    const p1ShardsAfterFlood = s.particles.filter(
+      (p) => p.active && p.kind === 'shard' && p.x === bossP1.x && p.y === bossP1.y && p.priority === 3,
+    );
+    expect(
+      p1ShardsAfterFlood.length,
+      'all 6 priority=3 P1 furnace backfire shards survive subsequent routine priority=1 spark flood',
+    ).toBe(6);
+
+    // --- 6B: Ashencrown P2 escort-backlash 6-shard burst via consumeSimEvents ---
+    const bossP2 = makeAshencrown({
+      id: 68602,
+      formIndex: 2,
+      x: TURRET_X,
+      y: 380,
+      hp: 4600,
+      maxHp: 7200,
+      shield: 0,
+      maxShield: 720,
+    });
+    const escortP2 = makeEscort(68603, { summonerBossId: bossP2.id });
+    s.sim.ashers = [bossP2, escortP2];
+    s.capturePreStepAsherSnapshots();
+    clearFx(s);
+    bossP2.hp = 4312;
+    s.sim.ashers = [bossP2];
+
+    saturatePoolWithRoutineSparks(s);
+
+    const countSpyP2 = vi.spyOn(s, 'countActiveCombatParticles');
+    const shardCallsP2: Array<{
+      priority: CombatParticlePriority | undefined;
+      knownActiveCombat: number | undefined;
+      internalCountCalls: number;
+    }> = [];
+    const spawnSpyP2 = vi
+      .spyOn(s, 'spawnParticle')
+      .mockImplementation(
+        (
+          x,
+          y,
+          vx,
+          vy,
+          size,
+          color,
+          lifeMs,
+          kind,
+          clipToHighway,
+          bright,
+          renderColorHint,
+          priority,
+          knownActiveCombat,
+        ) => {
+          const before = countSpyP2.mock.calls.length;
+          const ok = origSpawn(
+            x,
+            y,
+            vx,
+            vy,
+            size,
+            color,
+            lifeMs,
+            kind,
+            clipToHighway,
+            bright,
+            renderColorHint,
+            priority,
+            knownActiveCombat,
+          );
+          const after = countSpyP2.mock.calls.length;
+          if (kind === 'shard' && x === bossP2.x && y === bossP2.y) {
+            shardCallsP2.push({
+              priority,
+              knownActiveCombat,
+              internalCountCalls: after - before,
+            });
+          }
+          return ok;
+        },
+      );
+
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 1231,
+        targetId: escortP2.id,
+        kind: escortP2.kind,
+        x: escortP2.x,
+        y: escortP2.y,
+        reward: escortP2.reward,
+        isBoss: false,
+      } as SimEvent,
+    ]);
+
+    // 1 call for escort emitKillShatter + 1 call for applyAshencrownEscortBacklashFx (never 1 + 6 = 7)
+    expect(
+      countSpyP2.mock.calls.length,
+      'P2 escort backlash via consumeSimEvents must pre-count once per burst (<=2 total, not 7)',
+    ).toBeLessThanOrEqual(2);
+    expect(shardCallsP2.length, 'P2 escort backlash spawns exactly 6 shards at Boss position').toBe(6);
+    for (const c of shardCallsP2) {
+      expect(c.priority, 'P2 escort backlash shard tagged priority=3').toBe(3);
+      expect(
+        typeof c.knownActiveCombat === 'number' && Number.isFinite(c.knownActiveCombat),
+        'P2 escort backlash shard receives pre-counted knownActiveCombat',
+      ).toBe(true);
+      expect(c.internalCountCalls, 'spawnParticle never recounts per escort-backlash shard').toBe(0);
+    }
+
+    spawnSpyP2.mockRestore();
+    countSpyP2.mockRestore();
+
+    const p2Shards = s.particles.filter(
+      (p) => p.active && p.kind === 'shard' && p.x === bossP2.x && p.y === bossP2.y,
+    );
+    expect(p2Shards.length, 'all 6 P2 escort backlash shards enter saturated 80-slot pool').toBe(6);
+    expect(p2Shards.every((p) => p.priority === 3)).toBe(true);
+    expect(s.countActiveCombatParticles()).toBeLessThanOrEqual(COMBAT_PARTICLE_HARD_CAP);
+
+    floodRoutinePriority1Sparks(s, COMBAT_PARTICLE_HARD_CAP);
+    const p2ShardsAfterFlood = s.particles.filter(
+      (p) => p.active && p.kind === 'shard' && p.x === bossP2.x && p.y === bossP2.y && p.priority === 3,
+    );
+    expect(
+      p2ShardsAfterFlood.length,
+      'all 6 priority=3 P2 escort backlash shards survive subsequent routine priority=1 spark flood',
+    ).toBe(6);
+
+    // --- 6C: Direct isolated P3 applyAshencrownEscortBacklashFx call proves exact 1 countActiveCombatParticles call ---
+    const bossP3 = makeAshencrown({
+      id: 68604,
+      formIndex: 3,
+      x: TURRET_X,
+      y: 360,
+      hp: 2000,
+      maxHp: 7200,
+      shield: 400,
+      maxShield: 720,
+    });
+    s.sim.ashers = [bossP3];
+    s.capturePreStepAsherSnapshots();
+    clearFx(s);
+    bossP3.shield = 112;
+
+    saturatePoolWithRoutineSparks(s);
+
+    const countSpyP3 = vi.spyOn(s, 'countActiveCombatParticles');
+    s.applyAshencrownEscortBacklashFx(bossP3.id, [], 1, false);
+    expect(
+      countSpyP3.mock.calls.length,
+      'direct applyAshencrownEscortBacklashFx calls countActiveCombatParticles at most 1 time (not 6)',
+    ).toBe(1);
+    countSpyP3.mockRestore();
+
+    const p3Shards = s.particles.filter(
+      (p) => p.active && p.kind === 'shard' && p.x === bossP3.x && p.y === bossP3.y,
+    );
+    expect(p3Shards.length).toBe(6);
+    expect(p3Shards.every((p) => p.priority === 3)).toBe(true);
+    expect(s.countActiveCombatParticles()).toBeLessThanOrEqual(COMBAT_PARTICLE_HARD_CAP);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. [DiffReview_89N1 · P2] syncBossDeathFxA11yScratch Finite Sanitization
+// ---------------------------------------------------------------------------
+
+describe('[DiffReview_89N1 · P2] syncBossDeathFxA11yScratch fails closed to 0 on non-finite flashIntensity & shakeIntensity', () => {
+  it('sanitizes +Infinity, NaN, and -Infinity to 0 while clamping finite intensities to [0, 1] and honoring reducedMotion', () => {
+    const { s } = mountScene();
+    const nonFiniteValues = [
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      Number.NEGATIVE_INFINITY,
+    ] as const;
+
+    let scratchRef: AccessibilitySettings | null = null;
+    for (const badVal of nonFiniteValues) {
+      const out = s.syncBossDeathFxA11yScratch({
+        shakeEnabled: true,
+        shakeIntensity: badVal,
+        flashEnabled: true,
+        flashIntensity: badVal,
+      });
+      if (scratchRef === null) {
+        scratchRef = out;
+      } else {
+        expect(out, 'zero-GC scratch object reused across calls').toBe(scratchRef);
+      }
+      expect(
+        out.shakeIntensity,
+        `shakeIntensity=${String(badVal)} must fail closed to 0`,
+      ).toBe(0);
+      expect(
+        out.flashIntensity,
+        `flashIntensity=${String(badVal)} must fail closed to 0`,
+      ).toBe(0);
+    }
+
+    // Finite out-of-range values clamp cleanly to [0, 1], valid values pass through
+    const clampedHi = s.syncBossDeathFxA11yScratch({
+      shakeEnabled: true,
+      shakeIntensity: 1.75,
+      flashEnabled: true,
+      flashIntensity: 2.5,
+    });
+    expect(clampedHi.shakeIntensity).toBe(1);
+    expect(clampedHi.flashIntensity).toBe(1);
+
+    const clampedLo = s.syncBossDeathFxA11yScratch({
+      shakeEnabled: true,
+      shakeIntensity: -0.4,
+      flashEnabled: true,
+      flashIntensity: -0.9,
+    });
+    expect(clampedLo.shakeIntensity).toBe(0);
+    expect(clampedLo.flashIntensity).toBe(0);
+
+    const mid = s.syncBossDeathFxA11yScratch({
+      shakeEnabled: true,
+      shakeIntensity: 0.35,
+      flashEnabled: true,
+      flashIntensity: 0.65,
+    });
+    expect(mid.shakeEnabled).toBe(true);
+    expect(mid.shakeIntensity).toBeCloseTo(0.35, 10);
+    expect(mid.flashEnabled).toBe(true);
+    expect(mid.flashIntensity).toBeCloseTo(0.65, 10);
+
+    // reducedMotion suppresses both channels even when source intensities are finite or +Infinity
+    s.accessibility = { ...s.accessibility, reducedMotion: true };
+    const rmOut = s.syncBossDeathFxA11yScratch({
+      shakeEnabled: true,
+      shakeIntensity: Number.POSITIVE_INFINITY,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(rmOut.shakeEnabled).toBe(false);
+    expect(rmOut.shakeIntensity).toBe(0);
+    expect(rmOut.flashEnabled).toBe(false);
+    expect(rmOut.flashIntensity).toBe(0);
   });
 });
