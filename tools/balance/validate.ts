@@ -7878,7 +7878,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           hasExplicitFiringCool && isFiniteNum(rawFiringCool) && rawFiringCool >= 0 && rawFiringCool <= 1
             ? rawFiringCool
             : 0.85;
-        // [Commit 6E / R49-SYS-2 -> Commit 6I R57-SYS-4] Tier-3 [70%,90%] burst-pause sustained duty-ratio monitor vs baseline
+        // [Commit 6E / R49-SYS-2 -> Commit 6J / R58-SYS-4] Reachable [70%,90%] burst-pause sustained duty-ratio monitor vs baseline
         const rawVent =
           isFiniteNum(slagRec.ventingCoolMultiplier) && Number(slagRec.ventingCoolMultiplier) > 1
             ? Number(slagRec.ventingCoolMultiplier)
@@ -9094,6 +9094,29 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 `cross-card slag-plate+overheat: ${expCard.id} + ${other.id} keeps un-wiped ${ratioLabel51} cross-tide barrier intact across intentional overheat cycles (engine only wipes #16/#49/#50)`,
               );
             }
+            // [Commit 6K / R59-SYS-4] Monitor co-draftable #51 + #17 full-HP barrier conversion snowball (engine.ts:3886 converts #17 & tide-clear at 100% HP)
+            const salvageEff = other.effects.find(
+              (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'armor_break_salvage_surge',
+            ) as Record<string, unknown> | undefined;
+            if (salvageEff !== undefined && isFiniteNum(eff.conversionMultiplier) && eff.conversionMultiplier > 0) {
+              const rawCap17 = Number(salvageEff.maxHealPerTide);
+              const salvageHealCap = isFiniteNum(rawCap17) && rawCap17 > 0 ? rawCap17 : 0;
+              if (salvageHealCap > 0) {
+                const salvageBarrier = salvageHealCap * eff.conversionMultiplier;
+                const tideClearBarrier = 10 * eff.conversionMultiplier;
+                const rawTotalBarrier = salvageBarrier + tideClearBarrier;
+                const effectivePerTideBarrier =
+                  isFiniteNum(eff.maxBarrierPerTide) && eff.maxBarrierPerTide > 0
+                    ? Math.min(eff.maxBarrierPerTide, rawTotalBarrier)
+                    : rawTotalBarrier;
+                const capRatio51 = isFiniteNum(eff.barrierCapMaxHpRatio) ? eff.barrierCapMaxHpRatio : 0;
+                if (effectivePerTideBarrier >= 36 - 1e-9 || (salvageBarrier >= 18 - 1e-9 && capRatio51 >= 0.5 - 1e-9)) {
+                  warnings.push(
+                    `cross-card slag-plate+salvage: ${expCard.id} + ${other.id} converts up to +${salvageBarrier.toFixed(1)} combat + +${tideClearBarrier.toFixed(1)} tide-clear = +${effectivePerTideBarrier.toFixed(1)} un-wiped barrier/tide at 100% HP (cap ${ratioLabel51})`,
+                  );
+                }
+              }
+            }
           }
         }
       }
@@ -9173,6 +9196,36 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
             continue;
           }
+          // [Commit 6K / R59-SYS-1] Co-draftable #22 redline_governor_valve + #58 (maxHeatMultiplier < 1):
+          // #22 zeroes #58 cooling inside [70%,90%) while #58 compresses forcedOverheat ceiling, collapsing safe Redline band
+          const govEff = other.effects.find(
+            (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'redline_governor_valve',
+          ) as Record<string, unknown> | undefined;
+          if (govEff !== undefined) {
+            const rawForcedRatio = Number(govEff.forcedOverheatRatio);
+            const forcedRatio = isFiniteNum(rawForcedRatio) && rawForcedRatio > REDLINE_MIN_RATIO && rawForcedRatio <= 1 ? rawForcedRatio : REDLINE_MAX_RATIO;
+            const rawRedHeatMult = Number(govEff.redlineHeatMultiplier);
+            const redHeatMult = isFiniteNum(rawRedHeatMult) && rawRedHeatMult > 0 ? rawRedHeatMult : 1;
+            const forcedMaxHeat = forcedRatio * effMaxHeat;
+            const redlineMinHeat = REDLINE_MIN_RATIO * effMaxHeat;
+            const govTrapTurrets: string[] = [];
+            for (const t of bundle.turrets) {
+              if (combinedExcl.has(t.id) || !isFiniteNum(t.stats.heatPerShot) || t.stats.heatPerShot <= 0) continue;
+              const hT1 = t.stats.heatPerShot * redHeatMult;
+              const hT3 = hT1 * THROTTLE_TIERS[3].heatPerShotMult;
+              const safeT1Pct = Math.max(0, ((forcedMaxHeat - hT1 - redlineMinHeat) / effMaxHeat) * 100);
+              const safeT3Pct = Math.max(0, ((forcedMaxHeat - hT3 - redlineMinHeat) / effMaxHeat) * 100);
+              if (safeT3Pct <= 2.5 + 1e-9 || safeT1Pct < 10.0 - 1e-9) {
+                govTrapTurrets.push(`${t.id}(T1=${safeT1Pct.toFixed(1)}%,T3=${safeT3Pct.toFixed(1)}%)`);
+              }
+            }
+            if (govTrapTurrets.length > 0) {
+              warnings.push(
+                `cross-card redline-gov+max-heat: ${other.id} + ${expCard.id} (maxHeat=${effMaxHeat.toFixed(0)}) zeroes sink cooling inside Redline and compresses safe Redline window on [${govTrapTurrets.join(', ')}]`,
+              );
+            }
+            continue;
+          }
           // General co-draftable heat-tax partners (e.g. #55 mainTurretHeatMultiplier=1.08, #37 heatPerShotMultiplier=1.05)
           let partnerHeatMult = 1;
           let partnerFrMult = 1;
@@ -9184,9 +9237,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const mhm = Number(rec.mainTurretHeatMultiplier);
             if (isFiniteNum(mhm) && mhm > 1) partnerHeatMult *= mhm;
             const fm = Number(rec.fireRateMultiplier);
-            if (isFiniteNum(fm) && fm > 0 && fm < 1) partnerFrMult *= fm;
+            if (isFiniteNum(fm) && fm > 0) partnerFrMult *= fm;
             const mfm = Number(rec.mainTurretFireRateMultiplier);
-            if (isFiniteNum(mfm) && mfm > 0 && mfm < 1) partnerFrMult *= mfm;
+            if (isFiniteNum(mfm) && mfm > 0) partnerFrMult *= mfm;
           }
           if (partnerHeatMult > 1 + 1e-9) {
             const taxSingTurrets = evalRedlineSingularity(partnerHeatMult, partnerFrMult, combinedExcl);
@@ -9387,33 +9440,23 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               const gross = t.stats.fireRate * t.stats.heatPerShot * minGrossHeatFactor;
               const effMaxH0 = HEAT_MAX * eff.maxHeatMultiplier;
               const effMaxHFins = (HEAT_MAX + maxCoolHeatCapBonus) * eff.maxHeatMultiplier;
-              // Evaluate both 0-tuning and pooled cooling_capacity under scaled (spec intent) and unscaled live-engine cooling
+              // [Commit 6K / R59-SYS-2] Post-#526 Core Slice Q live engine (engine.ts:8195-8196) always scales #58 flat cooling by permCoolPenaltyMult
               const scaledCool0 = t.stats.coolPerSec * kvCoolMult + peakSinkCool58 * Math.min(1, kvCoolMult) + kvRefundCap;
-              const unscaledCool0 = t.stats.coolPerSec * kvCoolMult + peakSinkCool58 + kvRefundCap;
               const scaledCoolFins =
                 t.stats.coolPerSec * (1 + maxCoolTuningBonus) * kvCoolMult + peakSinkCool58 * Math.min(1, kvCoolMult) + kvRefundCap;
-              const unscaledCoolFins =
-                t.stats.coolPerSec * (1 + maxCoolTuningBonus) * kvCoolMult + peakSinkCool58 + kvRefundCap;
-              const worstSurplus = unscaledCool0 - gross;
+              const worstSurplus = scaledCool0 - gross;
               const secScaled0 = gross - scaledCool0 <= 1e-6 ? Number.POSITIVE_INFINITY : effMaxH0 / (gross - scaledCool0);
-              const secUnscaled0 = gross - unscaledCool0 <= 1e-6 ? Number.POSITIVE_INFINITY : effMaxH0 / (gross - unscaledCool0);
               const secScaledFins = gross - scaledCoolFins <= 1e-6 ? Number.POSITIVE_INFINITY : effMaxHFins / (gross - scaledCoolFins);
-              const secUnscaledFins =
-                gross - unscaledCoolFins <= 1e-6 ? Number.POSITIVE_INFINITY : effMaxHFins / (gross - unscaledCoolFins);
               if (worstSurplus > 6 + 1e-9) {
                 kvErr58.push(`${t.id}(surplus=${worstSurplus.toFixed(2)}/s)`);
               } else if (
                 !Number.isFinite(secScaled0) ||
                 secScaled0 > 38 + 1e-9 ||
-                !Number.isFinite(secUnscaled0) ||
-                secUnscaled0 > 38 + 1e-9 ||
                 !Number.isFinite(secScaledFins) ||
-                secScaledFins > 38 + 1e-9 ||
-                !Number.isFinite(secUnscaledFins) ||
-                secUnscaledFins > 38 + 1e-9
+                secScaledFins > 38 + 1e-9
               ) {
                 kvWarn58.push(
-                  `${t.id}(0-tun=${fmtSec(secScaled0)}/${fmtSec(secUnscaled0)},pooled=${fmtSec(secScaledFins)}/${fmtSec(secUnscaledFins)})`,
+                  `${t.id}(0-tun=${fmtSec(secScaled0)},pooled=${fmtSec(secScaledFins)})`,
                 );
               }
             }

@@ -1470,3 +1470,14 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > >    - **`#14 静默自修`**：Eq10 由 `-12.5pp` 大幅抬升 **`+7.3pp` 至 `-5.2pp`**（Solo Δ潮 `-0.07T → +0.03T` 翻正；`ashlance -25.0 → 0.0pp`、`ridgebreaker -12.5 → 0.0pp`、`ashrain -6.3 → 0.0pp`）；
 > >    - **`#16 紧急泄压罩`**：`tidereel` 抬升 **`+12.5pp`（`-43.8 → -31.3pp`）**，整体 Eq10 `-5.2pp → -4.2pp`；
 > >    - 其余 8 卡：`#05 路障跳弹 (+0.0pp / +6.3pp)`、`#02 杀烬急冷 (+0.0pp / -2.1pp，tidereel +25.0pp)`、`#20 薄壳死斗 (-1.3pp / -2.5pp，ashrain +37.5pp vs mawbore -12.5pp)`、`#03 濒死狂振 (+5.0pp / -5.0pp，cinderlob +43.8pp)`、`#18 断桥窄道 (+0.0pp / -6.3pp，cinderlob +31.3pp)`、`#13 剥蚀护板 (+0.0pp / -7.3pp)`；当前仍最弱 2 项为 **`#07 冷膛首弹 (-13.8pp，待 #526 解耦后启用实机破盾乘数)`** 与 **`#12 远界惯性 (-14.6pp @ T1 强制开局，360 局选卡胜率已稳在 69.8%)`**。
+>
+> ---
+>
+> ## 四十四、Commit 6K（`R59-SYS-1..4` + `#526 Core Slice Q` 对齐：`#22+#58` 红线压缩陷阱、`#51+#17` 满血滚盾、清除 `#58+#02` `ashrain` 幽灵假阳性与 `散热扩容` 热容倍率说明）
+>
+> > **背景**：继 `Commit 6J` 零冲突合入 `github/main@6b3012f8 (#532)` 并同步 `#534` 后，独立只读四类严审 `R59`（`dcf3ee71`）在 `#526 Core Slice Q` 合流基线上检出 5 项全新真缺陷（含跨组 `R59-CORE-1` `#41+#13` 触线双段绕过护板实锤，已同步 `SYNC.md [21:34]`）。本提交严格先红后绿（`RED_6K_EXIT=1 → 82/82 PASS`）一次性闭环全部 4 项本组缺陷并顺手收口 `Commit 6J` 审查 4 项非阻塞 P2 细节：
+> > 1. **`R59-SYS-1`（`tools/balance/validate.ts:9199`）**：新增 `cross-card redline-gov+max-heat:` 监测共抽 `#22 红线稳压阀 + #58 散热导炉桩`（`#22` 在 `[70%, 90%)` 将 `#58` 散热清零且 `#58` 压缩 `maxHeat=85`，精准捕获 `ashlance(T1=7.6%,T3=0.0%)` 与 `tidereel(T1=5.3%,T3=0.0%)` 3 档安全窗归零陷阱，不误报 `ashrain`）；同步在 `heat-tax+max-heat` 折叠 `fireRateMultiplier > 1`（`Commit 6J P2-2`）。
+> > 2. **`R59-SYS-2`（`tools/balance/validate.ts:9443`）**：同步 `#526 Core Slice Q`（`src/sim/engine.ts:8195-8196` 永久冷却税实机生效），删除过期的 `unscaledCool*` 分支，彻底清除 `ashrain` 幽灵假阳性（实机 `24.8s / 32.1s <= 38s`）并改用实机 `scaledCool0` 计算 `> +6/s` 盈余硬报错（保留 `cinderlob 137.5s/691.5s`、`mawbore 354.2s/Inf`、`tidereel Inf/Inf` 真实告警）。
+> > 3. **`R59-SYS-4`（`tools/balance/validate.ts:9097`）**：新增 `cross-card slag-plate+salvage:` 监测共抽 `#51 熔壳铸盾炉 + #17 破甲熔炉` 满血白嫖转盾（`+21.6 战中 + +18.0 潮修 = +39.6 未清跨潮盾/潮`，上限 `75% maxHp`）；60 卡全量 CLI **`0 errors / 62 warnings`**（较 Commit 6J `60` 条精准净增 `redline-gov+max-heat` 与 `slag-plate+salvage` 2 条，同时清零 `ashrain` 幽灵误报）。
+> > 4. **`R59-SYS-3` & `Commit 6J` P2 细节收口（`src/data/tunings.ts:29`, `docs/CODEX.md:143`, `tools/balance/validate.ts:7881`, `tools/balance/sim.ts:1179`, `tests/balance-sim.test.ts:4567`）**：同步 `#526 Core Slice Q` `src/sim/upgrades.ts:2716-2721`，在 `tuning-cooling-fins` 文案与 `CODEX.md` 明确「基础热量上限 +2 点（受热容倍率影响）」（对齐 `壁垒加固` 写法）；顺手修正 3 处注释漂移。
+> > 5. **360 局 CLI 技能梯度指纹（无 `sim.ts` 逻辑变更，与 Commit 6J 100% 位级一致，6/6 严格单调）**：`novice 19.2% (15.72T, 36940e9d)` < `tactical 43.6% (19.11T, a50a560e)` < `ace 78.9% (19.89T, b1f78c76)`。

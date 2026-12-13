@@ -1176,7 +1176,7 @@ function scoreCardForAi(
           clashPenalty -= 0.1;
         }
         if (ownedKinds.has('hold_fire_field_repair')) {
-          // [Commit 6J] Symmetric clash penalty with #14 (hold_fire_field_repair already penalizes #03 by -0.16)
+          // [Commit 6J] Clash penalty with #14 (mirrors #14 penalizing #03, unscaled clashPenalty vs score)
           clashPenalty -= 0.16;
         }
         break;
