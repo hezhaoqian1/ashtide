@@ -3277,7 +3277,7 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
       baseTip = 36.7;
       break;
     case 'returning_blade':
-      baseTip = 38.5;
+      baseTip = 40.2;
       break;
     case 'rapid_stream':
     default:

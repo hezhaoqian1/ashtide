@@ -7,7 +7,7 @@ import {
   type DeliveryProjectileSnapshot,
   type GraphicsLike,
 } from '../src/render/index.ts';
-import { createSimState } from '../src/sim/engine.ts';
+import { createSimState, stepSim } from '../src/sim/engine.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import { turretDefToSimSpec } from '../src/sim/turretAdapter.ts';
 import type { Projectile, SimState } from '../src/sim/types.ts';
@@ -161,13 +161,18 @@ function makeLabel() {
   return lbl;
 }
 
-function createHarness(turretId: 'ashlance' | 'ridgebreaker' | 'mawbore' | 'ashrain') {
+function createHarness(
+  turretId: 'ashlance' | 'ridgebreaker' | 'mawbore' | 'ashrain' | 'cinderlob' | 'tidereel',
+  preserveSimTurretY = false,
+) {
   const def = TURRET_BY_ID[turretId]!;
   const turretSpec = turretDefToSimSpec(def);
   const sim = createSimState(3301, { turretSpec });
   sim.phase = 'combat';
-  sim.turret.x = 270;
-  sim.turret.y = 840;
+  if (!preserveSimTurretY) {
+    sim.turret.x = 270;
+    sim.turret.y = 840;
+  }
   sim.turret.aimAngle = -Math.PI / 2;
   sim.turret.recoil = 0;
 
@@ -177,6 +182,7 @@ function createHarness(turretId: 'ashlance' | 'ridgebreaker' | 'mawbore' | 'ashr
     worldGfx: StrictWebGLSpy;
     hudGfx: StrictWebGLSpy;
     overlayGfx: StrictWebGLSpy;
+    visualTimeMs: number;
     damageNumberPool: DamageNumberPool;
     damageNumberRenderer: { render: () => void };
     overheatReticleLabel: ReturnType<typeof makeLabel>;
@@ -184,6 +190,7 @@ function createHarness(turretId: 'ashlance' | 'ridgebreaker' | 'mawbore' | 'ashr
     onboardingHintLabel: ReturnType<typeof makeLabel>;
     renderInterp: {
       captureBeforeTick: (state: SimState) => void;
+      getProjectilePos: (p: Projectile, alpha: number, out: { x: number; y: number }) => { x: number; y: number };
     };
     fillDeliveryProjScratch: (p: Projectile, px: number, py: number, isRedline: boolean) => DeliveryProjectileSnapshot;
     renderWorld: (alpha: number) => void;
@@ -455,5 +462,212 @@ describe('[Audit R33] Deep Cross-Commit 5-Defect Closure (RED -> GREEN)', () => 
     // Valid quad inside <=1e6 still emits cleanly
     fillQuadFast(webgl as never, 10, 10, 20, 10, 20, 20, 10, 20, { minX: 0, maxX: 100, minY: 0, maxY: 100 });
     expect(webgl.triangles.length).toBe(2);
+  });
+
+  it('6. [R33-R2 #1 P1] tidereel returning_blade clears ACTUAL drawTurretBarrelProfile(..., recoil=0) 40.2px fork prongs across r=7.5/14.3 & renderAlpha=0..1, and getTurretMuzzleTipAxial >= 40.2', () => {
+    const { scene, sim, fxSpy, barrelTipAxial } = createHarness('tidereel');
+    expect(barrelTipAxial, 'tidereel zero-recoil fork prongs reach 40.2px').toBeCloseTo(40.2, 2);
+    expect(getTurretMuzzleTipAxial('returning_blade', 0)).toBeGreaterThanOrEqual(barrelTipAxial - 1e-3);
+
+    const turX = sim.turret.x;
+    const turY = sim.turret.y;
+    sim.turret.aimAngle = -Math.PI / 2;
+    for (const radius of [7.5, 14.3, 20] as const) {
+      for (const renderAlpha of [0, 0.25, 0.5, 1] as const) {
+        const dt = 1 / 60;
+        const speed = 780;
+        const blade: Projectile = {
+          id: 6000 + Math.round(radius * 10) + Math.round(renderAlpha * 100),
+          weaponId: 'tidereel',
+          x: turX,
+          y: turY - 34 - speed * dt,
+          prevX: turX,
+          prevY: turY - 34,
+          vx: 0,
+          vy: -speed,
+          damage: 30,
+          baseDamage: 30,
+          radius,
+          pierceLeft: 99,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          lifeTicks: 90,
+          traveledDist: speed * dt,
+          maxRange: 500,
+          hitIds: [],
+          isCrit: false,
+          inRedline: false,
+          delivery: 'returning_blade',
+          bladePhase: 'outbound',
+          targetX: turX,
+          targetY: turY - 260,
+        };
+        sim.projectiles = [];
+        scene.renderInterp.captureBeforeTick(sim);
+        sim.projectiles = [blade];
+        // Sweep worst-case spin phases via visualTimeMs
+        for (const tMs of [0, 140, 280, 420]) {
+          scene.visualTimeMs = tMs;
+          fxSpy.clear();
+          scene.renderWorld(renderAlpha);
+          expect(fxSpy.triangles.length, `tidereel r=${radius} alpha=${renderAlpha} emits blade tris`).toBeGreaterThanOrEqual(8);
+          const minAxial = Math.min(
+            ...fxSpy.triangles.flatMap((t) => [turY - t.y0, turY - t.y1, turY - t.y2]),
+          );
+          expect(
+            minAxial,
+            `tidereel r=${radius} alpha=${renderAlpha} tMs=${tMs}: minAxial (${minAxial.toFixed(3)}) MUST clear real 40.2px fork prongs (${barrelTipAxial.toFixed(3)})`,
+          ).toBeGreaterThanOrEqual(barrelTipAxial - 1e-2);
+        }
+      }
+    }
+  });
+
+  it('7. [R33-R2 #2 P1] cinderlob & tidereel clear real zero-recoil barrels under authentic zero-card stepSim defensive aims (200,820)/(200,830)/(220,844)/(230,840), smooth lat=23..43 with 0 cliff & 0 downrange trig', () => {
+    const aimPoints: ReadonlyArray<{ label: string; aimX: number; aimY: number }> = [
+      { label: 'defense-line flank (200,820)', aimX: 200, aimY: 820 },
+      { label: 'low flank (200,830)', aimX: 200, aimY: 830 },
+      { label: 'extreme bottom flank (220,844)', aimX: 220, aimY: 844 },
+      { label: 'near-center low flank (230,840)', aimX: 230, aimY: 840 },
+    ];
+
+    for (const turretId of ['cinderlob', 'tidereel'] as const) {
+      const { barrelTipAxial } = createHarness(turretId, true);
+      const expectedTip = turretId === 'cinderlob' ? 36.7 : 40.2;
+      expect(barrelTipAxial, `${turretId} real zero-recoil barrel tip`).toBeCloseTo(expectedTip, 2);
+
+      for (const pt of aimPoints) {
+        const { scene, sim, fxSpy } = createHarness(turretId, true);
+        // Zero cards, zero heat, real stepSim firing toward defensive aim point!
+        sim.turret.heat = 0;
+        sim.turret.fireCooldown = 0;
+        sim.turret.overheated = false;
+        sim.projectiles = [];
+        scene.renderInterp.captureBeforeTick(sim);
+        stepSim(sim, { holdFire: true, aimX: pt.aimX, aimY: pt.aimY });
+        expect(sim.projectiles.length, `${turretId} @ ${pt.label} fires real tick-0 projectile`).toBeGreaterThanOrEqual(1);
+        const p = sim.projectiles[0]!;
+        const turX = sim.turret.x;
+        const turY = sim.turret.y;
+        const ax = Math.cos(sim.turret.aimAngle);
+        const ay = Math.sin(sim.turret.aimAngle);
+
+        for (const renderAlpha of [0, 0.5, 1] as const) {
+          fxSpy.clear();
+          // Isolate ONLY projectile airborne shell / sawblade triangles (for delayed_mortar, exclude ground reticle around targetX/Y by testing via fillDeliveryProjScratch + drawDeliveryProjectile with reticle disabled via invalid reticleClipBounds)
+          const pos = scene.renderInterp.getProjectilePos(p, renderAlpha, { x: 0, y: 0 });
+          const snap = scene.fillDeliveryProjScratch(p, pos.x, pos.y, false);
+          // Target ground reticle MUST remain 100% untouched
+          expect(snap.targetX).toBe(p.targetX);
+          expect(snap.targetY).toBe(p.targetY);
+          const projSpy = new StrictWebGLSpy();
+          // For delayed_mortar pass invalid reticleClipBounds so projSpy captures ONLY airborne shell + fin backing + drop-shadow
+          const invalidReticleClip = turretId === 'cinderlob' ? { minX: 1, maxX: 0, minY: 1, maxY: 0 } : undefined;
+          for (const tMs of turretId === 'tidereel' ? [0, 140, 280, 420] : [0]) {
+            projSpy.triangles.length = 0;
+            drawDeliveryProjectile(projSpy, snap, false, 0, tMs, undefined, invalidReticleClip, false, 'both');
+            expect(projSpy.triangles.length, `${turretId} @ ${pt.label} alpha=${renderAlpha} emits airborne tris`).toBeGreaterThanOrEqual(6);
+            // Exclude translucent ground drop-shadow (alpha < 0.6) when measuring solid shell/fin casing clearance; check ALL solid backing+fg vertices!
+            const solidTris = projSpy.triangles.filter((t) => t.alpha >= 0.6);
+            expect(solidTris.length).toBeGreaterThanOrEqual(6);
+            const minBarrelAxial = Math.min(
+              ...solidTris.flatMap((t) => [
+                (t.x0 - turX) * ax + (t.y0 - turY) * ay,
+                (t.x1 - turX) * ax + (t.y1 - turY) * ay,
+                (t.x2 - turX) * ax + (t.y2 - turY) * ay,
+              ]),
+            );
+            expect(
+              minBarrelAxial,
+              `${turretId} @ ${pt.label} alpha=${renderAlpha} tMs=${tMs}: minBarrelAxial (${minBarrelAxial.toFixed(3)}) MUST clear real barrel tip (${barrelTipAxial.toFixed(3)})`,
+            ).toBeGreaterThanOrEqual(barrelTipAxial - 1e-2);
+          }
+        }
+      }
+
+      // Smooth lat sweep over [23, 43] (0 teleport cliff across lat=24 or lat=34.5..42)
+      const { scene, sim } = createHarness(turretId, true);
+      const turX = sim.turret.x;
+      const turY = sim.turret.y;
+      sim.turret.aimAngle = -Math.PI / 2;
+      let prevShift = NaN;
+      for (let lat10 = 230; lat10 <= 430; lat10 += 1) {
+        const lat = lat10 * 0.1;
+        const p: Projectile = {
+          id: 7500 + lat10,
+          weaponId: turretId,
+          x: turX + lat,
+          y: turY - 24,
+          prevX: turX + lat,
+          prevY: turY - 24,
+          vx: 0,
+          vy: -600,
+          damage: 30,
+          baseDamage: 30,
+          radius: turretId === 'cinderlob' ? 7 : 14.3,
+          pierceLeft: 99,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          lifeTicks: 90,
+          traveledDist: 24,
+          maxRange: 500,
+          hitIds: [],
+          isCrit: false,
+          inRedline: false,
+          delivery: turretId === 'cinderlob' ? 'delayed_mortar' : 'returning_blade',
+          bladePhase: turretId === 'tidereel' ? 'outbound' : undefined,
+          targetX: turX + lat,
+          targetY: turY - 240,
+        };
+        const snap = scene.fillDeliveryProjScratch(p, p.x, p.y, false);
+        const shift = (turY - snap.y) - 24;
+        if (Number.isFinite(prevShift)) {
+          expect(
+            Math.abs(shift - prevShift),
+            `${turretId} lat=${lat.toFixed(1)}: 0.1px lat step shift delta (${Math.abs(shift - prevShift).toFixed(3)}) <= 1.2px (0 cliff)`,
+          ).toBeLessThanOrEqual(1.2);
+        }
+        prevShift = shift;
+      }
+      expect(prevShift, `${turretId} lat=43 cleanly exits to shift===0`).toBeCloseTo(0, 6);
+
+      // Downrange 0-trig proof
+      const cosSpy = vi.spyOn(Math, 'cos');
+      const sinSpy = vi.spyOn(Math, 'sin');
+      const farProj: Projectile = {
+        id: 7999,
+        weaponId: turretId,
+        x: turX,
+        y: turY - 350,
+        prevX: turX,
+        prevY: turY - 340,
+        vx: 0,
+        vy: -600,
+        damage: 30,
+        baseDamage: 30,
+        radius: turretId === 'cinderlob' ? 7 : 14.3,
+        pierceLeft: 99,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        lifeTicks: 90,
+        traveledDist: 350,
+        maxRange: 500,
+        hitIds: [],
+        isCrit: false,
+        inRedline: false,
+        delivery: turretId === 'cinderlob' ? 'delayed_mortar' : 'returning_blade',
+        bladePhase: turretId === 'tidereel' ? 'outbound' : undefined,
+        targetX: turX,
+        targetY: turY - 450,
+      };
+      scene.fillDeliveryProjScratch(farProj, farProj.x, farProj.y, false);
+      expect(cosSpy.mock.calls.length, `${turretId} downrange triggers 0 Math.cos`).toBe(0);
+      expect(sinSpy.mock.calls.length, `${turretId} downrange triggers 0 Math.sin`).toBe(0);
+      cosSpy.mockRestore();
+      sinSpy.mockRestore();
+    }
   });
 });

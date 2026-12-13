@@ -24802,7 +24802,7 @@ export class AshtideScene extends Phaser.Scene {
     scratch.bladePhase = p.bladePhase;
     // [M5-8A + M5-9A + M5-10 + M5-11 + R142-1 + R33] Smooth C0 axial launch projection (+ rear-tail clamp
     // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=57.5, pierce_slug r=50.0, rapid_stream r=40.0,
-    // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=39.5) so tick-0 birth frames clear barrels
+    // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=40.8) so tick-0 birth frames clear barrels
     // with 0.00px overlap (zero sim edits, zero GC; delayed_mortar & returning_blade keep muzzleTailClampDist === undefined).
     let renderPx = px;
     let renderPy = py;
@@ -24893,72 +24893,132 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
           } else if (p.delivery === 'delayed_mortar') {
-            // [M5-11] Cinderlob mortar barrel tip = 36.7px -> muzzleWallR = 37.5px; max handoffFwd = 85.5 < 96.
-            // Never shifts scratch.targetX/targetY (ground impact reticle stays 100% locked to exact sim blast site).
-            if (fwd > 0 && fwd < 96 && lat <= 24) {
+            // [M5-11 + R33-R2 #2 P1] Cinderlob mortar barrel tip = 36.7px -> muzzleWallR = 37.5px.
+            // Smooth C0 turret-axis plane clearance (full up to +-60deg aimDot >= 0.50, smooth blend [0.35, 0.50],
+            // smooth latBlend [34.5, 42], 0 downrange trig) handles zero-card defensive aims clamped to maxMortarY=808
+            // and hot-tube spread while keeping scratch.targetX/targetY 100% locked to exact sim blast site.
+            if (fwd > 0 && lat < 42) {
               const muzzleWallR = 37.5;
               const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 7;
-              // Covers Pass-1 rear stabilizer fin backing (1.45 * shellR + 1.2) including real tick-0 arcLift
-              // (mortarProgress = 1/30 -> shellScale ≈ 1.0502 adds +0.48px for canonical r=7), capped at 18px.
-              const minRear = Math.min(18, Math.max(5.5, safeRadius * 0.95) * 1.45 + 2.0);
-              const clearStart = muzzleWallR + minRear;
-              const handoffFwd = clearStart + 30;
-              if (fwd < handoffFwd) {
-                const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
-                let renderFwd = clearStart + u * (handoffFwd - clearStart);
-                // Short-range guard: airborne shell must never visually overshoot its own ground target reticle.
-                if (
-                  p.targetX !== undefined &&
-                  p.targetY !== undefined &&
-                  Number.isFinite(p.targetX) &&
-                  Number.isFinite(p.targetY)
-                ) {
-                  const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
-                  if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
-                    renderFwd = targetFwd;
+              const baseShellR = Math.max(5.5, safeRadius * 0.95);
+              const maxShellR = baseShellR * 1.48;
+              const maxMinRear = maxShellR * 1.45 + 1.6;
+              const maxLatHalf = Math.max(maxShellR + 1.4, maxShellR * 0.92 + 2.8);
+              const maxFwd = muzzleWallR * 2.0 + lat * 1.75 + maxMinRear + maxLatHalf * 1.75 + 36;
+              if (fwd < maxFwd) {
+                const mortarProg =
+                  typeof p.mortarProgress === 'number' && Number.isFinite(p.mortarProgress)
+                    ? Math.max(0, Math.min(1, p.mortarProgress))
+                    : typeof p.fuseRemainingTicks === 'number' &&
+                        typeof p.fuseTicks === 'number' &&
+                        Number.isFinite(p.fuseRemainingTicks) &&
+                        Number.isFinite(p.fuseTicks) &&
+                        p.fuseTicks > 0
+                      ? Math.max(0, Math.min(1, 1 - p.fuseRemainingTicks / p.fuseTicks))
+                      : 0;
+                const shellScale = 1 + 0.48 * Math.sin(Math.PI * mortarProg);
+                const shellR = baseShellR * shellScale;
+                const minRear = shellR * 1.45 + 1.6;
+                const rawLatHalf = Math.max(shellR + 1.4, shellR * 0.92 + 2.8);
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.35 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = rawLatHalf * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.35) / 0.15);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
                   }
                 }
-                renderFwd = Math.max(fwd, renderFwd);
-                const shift = renderFwd - fwd;
-                if (shift > 0) {
-                  renderPx = px + dx * shift;
-                  renderPy = py + dy * shift;
+                const handoffFwd = clearStart + 30;
+                if (fwd < handoffFwd) {
+                  const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  let renderFwd = clearStart + u * (handoffFwd - clearStart);
+                  // Short-range guard: airborne shell must never visually overshoot its own ground target reticle.
+                  if (
+                    p.targetX !== undefined &&
+                    p.targetY !== undefined &&
+                    Number.isFinite(p.targetX) &&
+                    Number.isFinite(p.targetY)
+                  ) {
+                    const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
+                    if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
+                      renderFwd = targetFwd;
+                    }
+                  }
+                  renderFwd = Math.max(fwd, renderFwd);
+                  const shift = (renderFwd - fwd) * latBlend;
+                  if (shift > 0) {
+                    renderPx = px + dx * shift;
+                    renderPy = py + dy * shift;
+                  }
                 }
               }
             }
           } else if (p.delivery === 'returning_blade') {
-            // [M5-11] Tidereel magnetic rail tip = 38.5px -> muzzleWallR = 39.5px; outbound-only (hover/return excluded above).
-            // Max handoffFwd = 39.5 + 27 + 30 = 96.5 < 104 (0px exit pop across all valid radii).
-            if (fwd > 0 && fwd < 104 && lat <= 24) {
-              const muzzleWallR = 39.5;
+            // [M5-11 + R33-R2 #1/#2 P1] Tidereel fork prong backing reaches s+36.2 = 40.2px at recoil=0 -> muzzleWallR = 40.8px.
+            // Outbound-only (hover/return excluded above) with smooth C0 turret-axis plane clearance using exact circular
+            // 360deg sawblade outer radius (full up to +-60deg aimDot >= 0.50, smooth blend [0.35, 0.50], smooth latBlend
+            // [34.5, 42], 0 downrange trig) so zero-card defensive aims clamped to maxBladeY=796 clear 40.2px prongs cleanly.
+            if (fwd > 0 && lat < 42) {
+              const muzzleWallR = 40.8;
               const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 7.5;
               const bladeR = Math.max(9.5, safeRadius * 1.05);
               const toothOuterR = bladeR + 3.8;
               // Covers spinning 4-tooth Pass-1 backing including exact sharp-tip miter (+4.58px at r=7.5,
-              // +3.82px at canonical tidereel r=14.3, +3.56px at max r=18) across all 360deg spin angles.
-              const minRear = Math.min(27, toothOuterR + 4.8);
-              const clearStart = muzzleWallR + minRear;
-              const handoffFwd = clearStart + 30;
-              if (fwd < handoffFwd) {
-                const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
-                let renderFwd = clearStart + u * (handoffFwd - clearStart);
-                // Short-range apex guard (BLADE_MIN_APEX_DIST / maxBladeY): never overshoot outbound apex.
-                if (
-                  p.targetX !== undefined &&
-                  p.targetY !== undefined &&
-                  Number.isFinite(p.targetX) &&
-                  Number.isFinite(p.targetY)
-                ) {
-                  const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
-                  if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
-                    renderFwd = targetFwd;
+              // +3.82px at canonical tidereel r=14.3, +3.56px at r=18) across all 360deg spin angles & all radii.
+              const minRear = toothOuterR + 4.8;
+              const maxFwd = (muzzleWallR + minRear) * 2.0 + lat * 1.75 + 36;
+              if (fwd < maxFwd) {
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.35 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + minRear) / aimDot;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.35) / 0.15);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
                   }
                 }
-                renderFwd = Math.max(fwd, renderFwd);
-                const shift = renderFwd - fwd;
-                if (shift > 0) {
-                  renderPx = px + dx * shift;
-                  renderPy = py + dy * shift;
+                const handoffFwd = clearStart + 30;
+                if (fwd < handoffFwd) {
+                  const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  let renderFwd = clearStart + u * (handoffFwd - clearStart);
+                  // Short-range apex guard (BLADE_MIN_APEX_DIST / maxBladeY): never overshoot outbound apex.
+                  if (
+                    p.targetX !== undefined &&
+                    p.targetY !== undefined &&
+                    Number.isFinite(p.targetX) &&
+                    Number.isFinite(p.targetY)
+                  ) {
+                    const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
+                    if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
+                      renderFwd = targetFwd;
+                    }
+                  }
+                  renderFwd = Math.max(fwd, renderFwd);
+                  const shift = (renderFwd - fwd) * latBlend;
+                  if (shift > 0) {
+                    renderPx = px + dx * shift;
+                    renderPy = py + dy * shift;
+                  }
                 }
               }
             }

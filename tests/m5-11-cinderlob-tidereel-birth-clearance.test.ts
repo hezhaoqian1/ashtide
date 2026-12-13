@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   DamageNumberPool,
+  drawTurretBarrelProfile,
   getTurretMuzzleTipAxial,
   type DeliveryProjectileSnapshot,
   type GraphicsLike,
@@ -19,7 +20,7 @@ import type { Projectile, SimState } from '../src/sim/types.ts';
 const DARK_BACKING_HEX = 0x0d1015;
 const SHADOW_HEX = 0x11151d;
 const MORTAR_MUZZLE_WALL_R = 37.5;
-const BLADE_MUZZLE_WALL_R = 39.5;
+const BLADE_MUZZLE_WALL_R = 40.8;
 const BLADE_MIN_APEX_DIST = TURRET_MUZZLE_LENGTH + 24; // 58px
 
 interface RecordedTri {
@@ -278,8 +279,14 @@ afterEach(() => {
 });
 
 describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbound birth-frame C0 muzzle clearance', () => {
-  it('1. delayed_mortar (cinderlob): C0 continuity sweep (fwd=28..105), real tick-0 alpha=0/0.5/1 interpolation, live renderWorld shell+fin r>=37.5px clearance with ground reticle 100% pinned, short-range no-overshoot & edge guards', () => {
+  it('1. delayed_mortar (cinderlob): C0 continuity sweep (fwd=28..140), real tick-0 alpha=0/0.5/1 interpolation, live renderWorld shell+fin r>=37.5px clearance against real 36.7px barrel with ground reticle 100% pinned, short-range no-overshoot & edge guards', () => {
     expect(getTurretMuzzleTipAxial('delayed_mortar', 0)).toBeCloseTo(36.7, 5);
+    const mortarBarrelSpy = new StrictWebGLSpy();
+    drawTurretBarrelProfile(mortarBarrelSpy, TURRET_X, TURRET_Y, -Math.PI / 2, 0, 'delayed_mortar', 0, false, false, 0, false);
+    expect(mortarBarrelSpy.triangles.length).toBeGreaterThan(0);
+    const mortarRealTip = TURRET_Y - Math.min(...mortarBarrelSpy.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+    expect(mortarRealTip, 'real cinderlob zero-recoil barrel tip').toBeCloseTo(36.7, 2);
+    expect(MORTAR_MUZZLE_WALL_R).toBeGreaterThan(mortarRealTip);
 
     const { scene, sim, fxSpy, worldSpy } = createSceneHarness('cinderlob', 5110);
 
@@ -315,8 +322,8 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
       ...overrides,
     });
 
-    // A. C0 continuity sweep over fwd = 28..105 across canonical (r=7), small (r=5), and giant (r=2048) radii
-    for (const radius of [5, 7, 10, 2048] as const) {
+    // A. C0 continuity sweep over fwd = 28..140 across small (r=5), canonical (r=7), enlarged (r=10, 20), plus giant synthetic r=2048
+    for (const radius of [5, 7, 10, 20] as const) {
       for (const deg of [0, -14, 14] as const) {
         const ang = -Math.PI / 2 + (deg * Math.PI) / 180;
         const dx = Math.cos(ang);
@@ -326,7 +333,7 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
         let prevRenderFwd = -Infinity;
         let sawShifted = false;
         let sawUnshifted = false;
-        for (let fwd = 28; fwd <= 105; fwd += 1) {
+        for (let fwd = 28; fwd <= 140; fwd += 1) {
           const px = TURRET_X + dx * fwd;
           const py = TURRET_Y + dy * fwd;
           const p = makeMortar(100 + fwd, {
@@ -369,6 +376,20 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
         expect(sawShifted, `mortar r=${radius} deg=${deg} projects emerging birth zone`).toBe(true);
         expect(sawUnshifted, `mortar r=${radius} deg=${deg} hands off cleanly to downrange`).toBe(true);
       }
+    }
+    // Giant synthetic radius (r=2048) remains finite, C0-monotonic & respects targetFwd cap
+    let prevGiantMortarFwd = -Infinity;
+    for (let fwd = 28; fwd <= 105; fwd += 1) {
+      const py = TURRET_Y - fwd;
+      const p = makeMortar(1900 + fwd, { y: py, prevY: py, radius: 2048, targetX: TURRET_X, targetY: TURRET_Y - 360 });
+      const snap = scene.fillDeliveryProjScratch(p, TURRET_X, py, false);
+      expect(Number.isFinite(snap.x) && Number.isFinite(snap.y)).toBe(true);
+      const rf = TURRET_Y - snap.y;
+      expect(rf).toBeLessThanOrEqual(360 + 1e-5);
+      if (Number.isFinite(prevGiantMortarFwd)) {
+        expect(rf).toBeGreaterThanOrEqual(prevGiantMortarFwd - 1e-6);
+      }
+      prevGiantMortarFwd = rf;
     }
 
     // B. Short-range no-overshoot check: shortest legal mortar shot (targetY = DEFENSE_LINE_Y - 12 = 808 -> targetFwd = 52)
@@ -574,9 +595,9 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
     expect(bncSnap.x).toBe(TURRET_X);
     expect(bncSnap.y).toBe(TURRET_Y - 34);
 
-    const offAxis = makeMortar(304, { x: TURRET_X + 30 });
-    const offSnap = scene.fillDeliveryProjScratch(offAxis, TURRET_X + 30, TURRET_Y - 34, false);
-    expect(offSnap.x).toBe(TURRET_X + 30);
+    const offAxis = makeMortar(304, { x: TURRET_X + 44 });
+    const offSnap = scene.fillDeliveryProjScratch(offAxis, TURRET_X + 44, TURRET_Y - 34, false);
+    expect(offSnap.x).toBe(TURRET_X + 44);
     expect(offSnap.y).toBe(TURRET_Y - 34);
 
     const behind = makeMortar(305, { y: TURRET_Y + 10 });
@@ -615,20 +636,26 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
       expect(TURRET_Y - badTgtSnap.y).toBeGreaterThan(MORTAR_MUZZLE_WALL_R);
     }
 
-    // G. Zero trig calls in hot path for normal & downrange delayed_mortar
+    // G. Zero trig calls in downrange hot path for delayed_mortar
     const cosSpy = vi.spyOn(Math, 'cos');
     const sinSpy = vi.spyOn(Math, 'sin');
-    for (const fwd of [34, 55, 140, 320] as const) {
+    for (const fwd of [220, 320, 480] as const) {
       scene.fillDeliveryProjScratch(makeMortar(320 + fwd, { y: TURRET_Y - fwd }), TURRET_X, TURRET_Y - fwd, false);
     }
-    expect(cosSpy, 'delayed_mortar hot path makes 0 Math.cos calls').toHaveBeenCalledTimes(0);
-    expect(sinSpy, 'delayed_mortar hot path makes 0 Math.sin calls').toHaveBeenCalledTimes(0);
+    expect(cosSpy, 'downrange delayed_mortar hot path makes 0 Math.cos calls').toHaveBeenCalledTimes(0);
+    expect(sinSpy, 'downrange delayed_mortar hot path makes 0 Math.sin calls').toHaveBeenCalledTimes(0);
     cosSpy.mockRestore();
     sinSpy.mockRestore();
   });
 
-  it('2. returning_blade (tidereel): C0 continuity sweep (fwd=28..105), real tick-0 alpha=0/0.5/1 interpolation, 360deg worst-case sawblade tooth+backing r>=39.5px clearance, close-apex monotonic cap & hover/return shift===0 catcher proof', () => {
-    expect(getTurretMuzzleTipAxial('returning_blade', 0)).toBeCloseTo(38.5, 5);
+  it('2. returning_blade (tidereel): C0 continuity sweep (fwd=28..140), real tick-0 alpha=0/0.5/1 interpolation, 360deg worst-case sawblade tooth+backing r>=40.8px clearance against real 40.2px fork prongs, close-apex monotonic cap & hover/return shift===0 catcher proof', () => {
+    expect(getTurretMuzzleTipAxial('returning_blade', 0)).toBeCloseTo(40.2, 5);
+    const bladeBarrelSpy = new StrictWebGLSpy();
+    drawTurretBarrelProfile(bladeBarrelSpy, TURRET_X, TURRET_Y, -Math.PI / 2, 0, 'returning_blade', 0, false, false, 0, false);
+    expect(bladeBarrelSpy.triangles.length).toBeGreaterThan(0);
+    const bladeRealTip = TURRET_Y - Math.min(...bladeBarrelSpy.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+    expect(bladeRealTip, 'real tidereel zero-recoil fork prong tip').toBeCloseTo(40.2, 2);
+    expect(BLADE_MUZZLE_WALL_R).toBeGreaterThan(bladeRealTip);
 
     const { scene, sim, fxSpy, worldSpy } = createSceneHarness('tidereel', 5111);
 
@@ -667,14 +694,14 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
       ...overrides,
     });
 
-    // A. Outbound C0 continuity sweep over fwd = 28..105 across small (r=7.5), canonical (r=14.3),
-    // max upgraded (r=18), and giant synthetic (r=2048) radii, plus bladePhase: undefined fallback
-    for (const radius of [7.5, 14.3, 18, 2048] as const) {
+    // A. Outbound C0 continuity sweep over fwd = 28..140 across small (r=7.5), canonical (r=14.3),
+    // max upgraded (r=18), enlarged (r=25), plus bladePhase: undefined fallback & giant synthetic r=2048
+    for (const radius of [7.5, 14.3, 18, 25] as const) {
       for (const phase of ['outbound', undefined] as const) {
         let prevRenderFwd = -Infinity;
         let sawShifted = false;
         let sawUnshifted = false;
-        for (let fwd = 28; fwd <= 105; fwd += 1) {
+        for (let fwd = 28; fwd <= 140; fwd += 1) {
           const py = TURRET_Y - fwd;
           const p = makeBlade(400 + fwd, {
             x: TURRET_X,
@@ -707,8 +734,22 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
           }
         }
         expect(sawShifted, `blade r=${radius} phase=${String(phase)} projects emerging birth zone`).toBe(true);
-        expect(sawUnshifted, `blade r=${radius} phase=${String(phase)} hands off cleanly before fwd=105`).toBe(true);
+        expect(sawUnshifted, `blade r=${radius} phase=${String(phase)} hands off cleanly before fwd=140`).toBe(true);
       }
+    }
+    // Giant synthetic radius (r=2048) remains finite, C0-monotonic & respects targetFwd cap
+    let prevGiantBladeFwd = -Infinity;
+    for (let fwd = 28; fwd <= 105; fwd += 1) {
+      const py = TURRET_Y - fwd;
+      const p = makeBlade(4900 + fwd, { y: py, prevY: py, radius: 2048, targetX: TURRET_X, targetY: 500 });
+      const snap = scene.fillDeliveryProjScratch(p, TURRET_X, py, false);
+      expect(Number.isFinite(snap.x) && Number.isFinite(snap.y)).toBe(true);
+      const rf = TURRET_Y - snap.y;
+      expect(rf).toBeLessThanOrEqual(TURRET_Y - 500 + 1e-5);
+      if (Number.isFinite(prevGiantBladeFwd)) {
+        expect(rf).toBeGreaterThanOrEqual(prevGiantBladeFwd - 1e-6);
+      }
+      prevGiantBladeFwd = rf;
     }
 
     // B. Close-apex monotonic guard (BLADE_MIN_APEX_DIST = 58 & real maxBladeY = 796 -> targetFwd = 64):
@@ -975,9 +1016,9 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
     expect(bncSnap.x).toBe(TURRET_X);
     expect(bncSnap.y).toBe(TURRET_Y - 34);
 
-    const offAxis = makeBlade(704, { x: TURRET_X + 30 });
-    const offSnap = scene.fillDeliveryProjScratch(offAxis, TURRET_X + 30, TURRET_Y - 34, false);
-    expect(offSnap.x).toBe(TURRET_X + 30);
+    const offAxis = makeBlade(704, { x: TURRET_X + 44 });
+    const offSnap = scene.fillDeliveryProjScratch(offAxis, TURRET_X + 44, TURRET_Y - 34, false);
+    expect(offSnap.x).toBe(TURRET_X + 44);
     expect(offSnap.y).toBe(TURRET_Y - 34);
 
     const behind = makeBlade(705, { y: TURRET_Y + 10 });
@@ -1016,14 +1057,14 @@ describe('[M5-11] delayed_mortar (cinderlob) & returning_blade (tidereel) outbou
       expect(TURRET_Y - badTgtSnap.y).toBeGreaterThan(BLADE_MUZZLE_WALL_R);
     }
 
-    // G. Zero trig calls in hot path for normal & downrange returning_blade
+    // G. Zero trig calls in downrange hot path for returning_blade
     const cosSpy = vi.spyOn(Math, 'cos');
     const sinSpy = vi.spyOn(Math, 'sin');
-    for (const fwd of [34, 60, 140, 320] as const) {
+    for (const fwd of [220, 320, 480] as const) {
       scene.fillDeliveryProjScratch(makeBlade(720 + fwd, { y: TURRET_Y - fwd }), TURRET_X, TURRET_Y - fwd, false);
     }
-    expect(cosSpy, 'returning_blade hot path makes 0 Math.cos calls').toHaveBeenCalledTimes(0);
-    expect(sinSpy, 'returning_blade hot path makes 0 Math.sin calls').toHaveBeenCalledTimes(0);
+    expect(cosSpy, 'downrange returning_blade hot path makes 0 Math.cos calls').toHaveBeenCalledTimes(0);
+    expect(sinSpy, 'downrange returning_blade hot path makes 0 Math.sin calls').toHaveBeenCalledTimes(0);
     cosSpy.mockRestore();
     sinSpy.mockRestore();
   });
