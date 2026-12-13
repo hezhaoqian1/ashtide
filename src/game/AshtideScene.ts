@@ -9029,6 +9029,16 @@ export class AshtideScene extends Phaser.Scene {
   };
   private frameAsherDebutBottomY = -1;
   private frameAsherOnboardingBottomY = -1;
+  private frameDrawAsherCtxGfx: Phaser.GameObjects.Graphics | null = null;
+  private frameDrawAsherFlashVisible = false;
+  private frameDrawAsherFlashIntensity = 0;
+  private frameDrawAsherQWarderFlash = 0;
+  private frameDrawAsherHasFastTri = false;
+  private frameDrawAsherBossBarHudActive = false;
+  private frameDrawAsherDebutBottomY = 0;
+  private frameDrawAsherOnboardingBottomY = 0;
+  private frameDrawAsherOverlayMinYNonWarden = TOP_ENGAGE_Y;
+  private frameDrawAsherOverlayMinYWarden = TOP_ENGAGE_Y;
   private readonly enrageWakeClipScratch: {
     minX: number;
     maxX: number;
@@ -34915,6 +34925,51 @@ export class AshtideScene extends Phaser.Scene {
       this.tetheredEscortScratch.length = 0;
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
+      const frameRawAsherFlash = this.accessibility.flashIntensity;
+      const frameAsherFlashVis =
+        this.accessibility.flashEnabled &&
+        Number.isFinite(frameRawAsherFlash) &&
+        frameRawAsherFlash > 0;
+      const frameAsherFlashInt = frameAsherFlashVis ? clamp(frameRawAsherFlash, 0, 1) : 0;
+      const frameBossBarOpaque = bossPres.bar.visible
+        ? bossPres.bar.alpha >= 0.95
+        : this.bossBarBoundsApplied;
+      const frameBaseOverlayMinYNonWarden = this.bossLawBadgeVisible
+        ? 131
+        : flippedBarBossHudActive
+          ? 110
+          : TOP_ENGAGE_Y;
+      const frameBaseOverlayMinYWarden = this.bossLawBadgeVisible
+        ? 131
+        : frameBossBarOpaque
+          ? 110
+          : TOP_ENGAGE_Y;
+      const frameDebutOverlayMinYNonWarden =
+        flippedBarDebutBottom > frameBaseOverlayMinYNonWarden
+          ? flippedBarDebutBottom
+          : frameBaseOverlayMinYNonWarden;
+      const frameDebutOverlayMinYWarden =
+        flippedBarDebutBottom > frameBaseOverlayMinYWarden
+          ? flippedBarDebutBottom
+          : frameBaseOverlayMinYWarden;
+      const frameOnboardingOverlayMinY =
+        flippedBarOnboardingBottom > 0 ? flippedBarOnboardingBottom + 2 : 0;
+      this.frameDrawAsherFlashVisible = frameAsherFlashVis;
+      this.frameDrawAsherFlashIntensity = frameAsherFlashInt;
+      this.frameDrawAsherQWarderFlash = quantizeAshWarderFlash(frameAsherFlashInt);
+      this.frameDrawAsherHasFastTri = typeof g.fillTriangle === 'function';
+      this.frameDrawAsherBossBarHudActive = flippedBarBossHudActive;
+      this.frameDrawAsherDebutBottomY = flippedBarDebutBottom;
+      this.frameDrawAsherOnboardingBottomY = flippedBarOnboardingBottom;
+      this.frameDrawAsherOverlayMinYNonWarden =
+        frameOnboardingOverlayMinY > frameDebutOverlayMinYNonWarden
+          ? frameOnboardingOverlayMinY
+          : frameDebutOverlayMinYNonWarden;
+      this.frameDrawAsherOverlayMinYWarden =
+        frameOnboardingOverlayMinY > frameDebutOverlayMinYWarden
+          ? frameOnboardingOverlayMinY
+          : frameDebutOverlayMinYWarden;
+      this.frameDrawAsherCtxGfx = g;
       for (let i = 0; i < activeCount; i += 1) {
         const asher = this.sim.ashers[i]!;
         if (asher.isBoss) {
@@ -35150,6 +35205,7 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
+      this.frameDrawAsherCtxGfx = null;
       this.lastFrameSwarmLodCount = swarmLodCount;
       this.lastFrameEliteCount = eliteCount;
 
@@ -38381,6 +38437,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.sceneBrightOpenedThisFrame = false;
     } finally {
+      this.frameDrawAsherCtxGfx = null;
       this.frameAsherDebutBottomY = -1;
       this.frameAsherOnboardingBottomY = -1;
       this.sceneBrightOpenedThisFrame = false;
@@ -40264,51 +40321,125 @@ export class AshtideScene extends Phaser.Scene {
   ): void {
     // Render Tidebringer Boss at >= 2.5x colossal scale (44px vs 17px normal crawler)
     const r = asher.isBoss ? computeBossVisualRadius(asher.radius) : asher.radius;
-    const isWarden = asher.isBoss || asher.archetype === 'warden';
-    const isIronspine = asher.kind === 'tidebringer-ironspine';
-    const isVeilcaster =
-      asher.kind === 'tidebringer-veilcaster' || asher.tidebringerId === 'tidebringer-veilcaster';
-    const isBreachfang =
-      asher.kind === 'tidebringer-breachfang' || asher.tidebringerId === 'tidebringer-breachfang';
-    const isAshencrown =
-      asher.kind === 'tidebringer-ashencrown' || asher.tidebringerId === 'tidebringer-ashencrown';
+    const archetype = asher.archetype;
+    const kind = asher.kind;
+    const isWarden = asher.isBoss || archetype === 'warden';
+    let isIronspine = false;
+    let isVeilcaster = false;
+    let isBreachfang = false;
+    let isAshencrown = false;
+    let isAshMiteKind = false;
+    let isFlareSkitterKind = false;
+    let isSlagAegisKind = false;
+    let isAshWarderKind = false;
+    let isCinderBroodKind = false;
+    let isScorchHexerKind = false;
+    let isKilnRamKind = false;
+    switch (kind) {
+      case 'tidebringer-ironspine':
+        isIronspine = true;
+        break;
+      case 'tidebringer-veilcaster':
+        isVeilcaster = true;
+        break;
+      case 'tidebringer-breachfang':
+        isBreachfang = true;
+        break;
+      case 'tidebringer-ashencrown':
+        isAshencrown = true;
+        break;
+      case 'ash-mite':
+        isAshMiteKind = true;
+        break;
+      case 'flare-skitter':
+        isFlareSkitterKind = true;
+        break;
+      case 'slag-aegis':
+        isSlagAegisKind = true;
+        break;
+      case 'ash-warder':
+        isAshWarderKind = true;
+        break;
+      case 'cinder-brood':
+        isCinderBroodKind = true;
+        break;
+      case 'scorch-hexer':
+        isScorchHexerKind = true;
+        break;
+      case 'kiln-ram':
+        isKilnRamKind = true;
+        break;
+      default:
+        break;
+    }
+    const tidebringerId = asher.tidebringerId;
+    if (tidebringerId !== undefined) {
+      if (tidebringerId === 'tidebringer-veilcaster') {
+        isVeilcaster = true;
+      } else if (tidebringerId === 'tidebringer-breachfang') {
+        isBreachfang = true;
+      } else if (tidebringerId === 'tidebringer-ashencrown') {
+        isAshencrown = true;
+      }
+    }
     const wardenForm = isWarden ? asher.formIndex : 0;
-    const isMite = !isWarden && asher.kind === 'ash-mite';
-    const isSprinter = !isWarden && !isMite && asher.archetype === 'sprinter';
-    const isArmored = !isWarden && asher.archetype === 'armored';
-    const rawAsherFlash = this.accessibility.flashIntensity;
-    const flashVisible =
-      this.accessibility.flashEnabled && Number.isFinite(rawAsherFlash) && rawAsherFlash > 0;
-    const asherFlashIntensity = flashVisible ? clamp(rawAsherFlash, 0, 1) : 0;
-    const qWarderFlash = quantizeAshWarderFlash(asherFlashIntensity);
-    const hasFastTri = typeof g.fillTriangle === 'function';
-    const bossBarState = this.bossPresentation.getState().bar;
-    const bossBarHudActive =
-      this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
-    const bossBarOpaque = bossBarState.visible
-      ? bossBarState.alpha >= 0.95
-      : this.bossBarBoundsApplied;
-    const bossBarClipActive = isWarden ? bossBarOpaque : bossBarHudActive;
-    const debutPlateBottomY =
-      this.frameAsherDebutBottomY >= 0
-        ? this.frameAsherDebutBottomY
-        : bossBarHudActive
-          ? 0
-          : this.getAshlingDebutPlateBottomY();
-    const onboardingBottomY =
-      this.frameAsherOnboardingBottomY >= 0
-        ? this.frameAsherOnboardingBottomY
-        : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
-    const baseOverlayMinY = this.bossLawBadgeVisible
-      ? 131
-      : bossBarClipActive
-        ? 110
-        : TOP_ENGAGE_Y;
-    const debutOverlayMinY =
-      debutPlateBottomY > baseOverlayMinY ? debutPlateBottomY : baseOverlayMinY;
-    const onboardingOverlayMinY = onboardingBottomY > 0 ? onboardingBottomY + 2 : 0;
-    const overlayClipMinY =
-      onboardingOverlayMinY > debutOverlayMinY ? onboardingOverlayMinY : debutOverlayMinY;
+    const isMite = !isWarden && isAshMiteKind;
+    const isSprinter = !isWarden && !isMite && archetype === 'sprinter';
+    const isArmored = !isWarden && archetype === 'armored';
+    let flashVisible: boolean;
+    let asherFlashIntensity: number;
+    let qWarderFlash: number;
+    let hasFastTri: boolean;
+    let bossBarHudActive: boolean;
+    let debutPlateBottomY: number;
+    let onboardingBottomY: number;
+    let overlayClipMinY: number;
+    if (this.frameDrawAsherCtxGfx === g) {
+      flashVisible = this.frameDrawAsherFlashVisible;
+      asherFlashIntensity = this.frameDrawAsherFlashIntensity;
+      qWarderFlash = this.frameDrawAsherQWarderFlash;
+      hasFastTri = this.frameDrawAsherHasFastTri;
+      bossBarHudActive = this.frameDrawAsherBossBarHudActive;
+      debutPlateBottomY = this.frameDrawAsherDebutBottomY;
+      onboardingBottomY = this.frameDrawAsherOnboardingBottomY;
+      overlayClipMinY = isWarden
+        ? this.frameDrawAsherOverlayMinYWarden
+        : this.frameDrawAsherOverlayMinYNonWarden;
+    } else {
+      const rawAsherFlash = this.accessibility.flashIntensity;
+      flashVisible =
+        this.accessibility.flashEnabled && Number.isFinite(rawAsherFlash) && rawAsherFlash > 0;
+      asherFlashIntensity = flashVisible ? clamp(rawAsherFlash, 0, 1) : 0;
+      qWarderFlash = quantizeAshWarderFlash(asherFlashIntensity);
+      hasFastTri = typeof g.fillTriangle === 'function';
+      const bossBarState = this.bossPresentation.getState().bar;
+      bossBarHudActive =
+        this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
+      const bossBarOpaque = bossBarState.visible
+        ? bossBarState.alpha >= 0.95
+        : this.bossBarBoundsApplied;
+      const bossBarClipActive = isWarden ? bossBarOpaque : bossBarHudActive;
+      debutPlateBottomY =
+        this.frameAsherDebutBottomY >= 0
+          ? this.frameAsherDebutBottomY
+          : bossBarHudActive
+            ? 0
+            : this.getAshlingDebutPlateBottomY();
+      onboardingBottomY =
+        this.frameAsherOnboardingBottomY >= 0
+          ? this.frameAsherOnboardingBottomY
+          : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
+      const baseOverlayMinY = this.bossLawBadgeVisible
+        ? 131
+        : bossBarClipActive
+          ? 110
+          : TOP_ENGAGE_Y;
+      const debutOverlayMinY =
+        debutPlateBottomY > baseOverlayMinY ? debutPlateBottomY : baseOverlayMinY;
+      const onboardingOverlayMinY = onboardingBottomY > 0 ? onboardingBottomY + 2 : 0;
+      overlayClipMinY =
+        onboardingOverlayMinY > debutOverlayMinY ? onboardingOverlayMinY : debutOverlayMinY;
+    }
     const overlayClip = this.asherOverlayClipScratch;
     overlayClip.minX = ROAD_LEFT;
     overlayClip.maxX = ROAD_RIGHT;
@@ -40316,6 +40447,7 @@ export class AshtideScene extends Phaser.Scene {
     overlayClip.maxY = DEFENSE_LINE_Y;
     const bodyClip = overlayClip;
 
+    const kilnRamVisualEnraged = isKilnRamKind ? isKilnRamVisualEnraged(asher) : false;
     const hullFill = isWarden
       ? isVeilcaster
         ? wardenForm === 1
@@ -40340,26 +40472,26 @@ export class AshtideScene extends Phaser.Scene {
               : isIronspine && wardenForm === 2
                 ? 0x4f261c
                 : 0x7f1d1d
-      : asher.kind === 'flare-skitter'
+      : isFlareSkitterKind
         ? 0x1b1412
         : isSprinter || isMite
           ? 0x2c313c
-          : asher.kind === 'slag-aegis'
+          : isSlagAegisKind
           ? 0x262c36
-          : asher.kind === 'ash-warder'
+          : isAshWarderKind
             ? 0x243442
             : isArmored
               ? 0x475569
-            : asher.kind === 'cinder-brood'
+            : isCinderBroodKind
               ? CINDER_BROOD_HULL_FILL_HEX
-            : asher.archetype === 'splitter'
+            : archetype === 'splitter'
               ? 0x574c66
-                : asher.kind === 'scorch-hexer'
+                : isScorchHexerKind
                   ? 0x291714
-                  : asher.archetype === 'spitter'
+                  : archetype === 'spitter'
                     ? 0x45594c
-                    : asher.kind === 'kiln-ram'
-                      ? isKilnRamVisualEnraged(asher)
+                    : isKilnRamKind
+                      ? kilnRamVisualEnraged
                         ? KILN_RAM_HULL_ENRAGED_HEX
                         : KILN_RAM_HULL_CALM_HEX
                       : 0x4e5460;
@@ -40390,25 +40522,25 @@ export class AshtideScene extends Phaser.Scene {
                 : isIronspine && wardenForm === 3
                   ? 0xf87171
                   : 0xe6e8ec
-      : asher.kind === 'flare-skitter'
+      : isFlareSkitterKind
         ? asherFlashIntensity > 0
           ? lerpColor(0xd99226, 0xfba83c, asherFlashIntensity)
           : 0xd99226
         : isSprinter || isMite
           ? 0xf59e0b
-          : asher.kind === 'slag-aegis'
+          : isSlagAegisKind
             ? asherFlashIntensity > 0
               ? lerpColor(0x94a3b8, 0xcbd5e1, asherFlashIntensity)
               : 0x94a3b8
-            : asher.kind === 'ash-warder'
+            : isAshWarderKind
             ? qWarderFlash > 0
               ? lerpColor(0x38a89d, 0x2dd4bf, qWarderFlash)
               : 0x38a89d
-            : asher.kind === 'scorch-hexer'
+            : isScorchHexerKind
             ? asherFlashIntensity > 0
               ? lerpColor(0xd99226, 0xfba83c, asherFlashIntensity)
               : 0xd99226
-            : asher.kind === 'cinder-brood'
+            : isCinderBroodKind
               ? asherFlashIntensity > 0
                 ? lerpColor(
                     CINDER_BROOD_RIM_STEADY_HEX,
@@ -40416,8 +40548,8 @@ export class AshtideScene extends Phaser.Scene {
                     asherFlashIntensity,
                   )
                 : CINDER_BROOD_RIM_STEADY_HEX
-            : asher.kind === 'kiln-ram'
-              ? isKilnRamVisualEnraged(asher)
+            : isKilnRamKind
+              ? kilnRamVisualEnraged
                 ? asherFlashIntensity > 0
                   ? lerpColor(
                       KILN_RAM_RIM_ENRAGED_STEADY_HEX,
@@ -40432,24 +40564,24 @@ export class AshtideScene extends Phaser.Scene {
                       asherFlashIntensity,
                     )
                   : KILN_RAM_RIM_CALM_STEADY_HEX
-            : isArmored || asher.archetype === 'spitter'
+            : isArmored || archetype === 'spitter'
               ? 0x8b95a3
               : 0xa9aeb5;
     const hullStrokeWidth = isWarden ? 2.5 : 2;
     // [Commit #80A / R39-F3 #5] Include isWarden Boss hulls so warm-gold/bright Boss contours stay WCAG >= 3.0:1 over #bc8025/#FFFDF7
     const needsHullDarkBacking =
       isWarden ||
-      asher.kind === 'slag-aegis' ||
-      asher.kind === 'scorch-hexer' ||
-      asher.kind === 'ash-warder' ||
-      asher.kind === 'flare-skitter' ||
-      asher.kind === 'cinder-brood' ||
-      asher.kind === 'kiln-ram';
+      isSlagAegisKind ||
+      isScorchHexerKind ||
+      isAshWarderKind ||
+      isFlareSkitterKind ||
+      isCinderBroodKind ||
+      isKilnRamKind;
     const hullDarkPad = !needsHullDarkBacking
       ? 0
-      : asher.kind === 'cinder-brood'
+      : isCinderBroodKind
         ? 0.85
-        : asher.kind === 'scorch-hexer' || asher.kind === 'flare-skitter'
+        : isScorchHexerKind || isFlareSkitterKind
           ? 1.0
           : 1.6;
 
@@ -40459,8 +40591,8 @@ export class AshtideScene extends Phaser.Scene {
       const cy = renderY;
       const ro = r + 1.8;
       const rb = ro + 1.6;
-      const isKilnRamLod = asher.kind === 'kiln-ram';
-      const isScorchHexerLod = asher.kind === 'scorch-hexer';
+      const isKilnRamLod = isKilnRamKind;
+      const isScorchHexerLod = isScorchHexerKind;
       const hexerShieldedLod = isScorchHexerLod && Number.isFinite(asher.shield) && asher.shield > 0;
       let hexerChargeLod = 0;
       let hexerApproachLod = 0;
@@ -40711,14 +40843,14 @@ export class AshtideScene extends Phaser.Scene {
         asher.bulwarkAura !== undefined &&
         asher.bulwarkAura.radius > 0 &&
         asher.bulwarkAura.damageReduction > 0;
-      lodFlags.isEnraged = isKilnRamLod ? isKilnRamVisualEnraged(asher) : asher.enraged === true;
+      lodFlags.isEnraged = isKilnRamLod ? kilnRamVisualEnraged : asher.enraged === true;
       lodFlags.hasHeatAttack = (asher.turretHeatOnHit ?? 0) > 0;
       lodFlags.isVolatile = asher.selfDestructOnAttack === true;
-      const lodStyle = resolveSwarmLodStyle(asher.archetype, asher.kind, lodFlags);
-      const isAshWarderLod = asher.kind === 'ash-warder';
-      const isSlagAegisLod = asher.kind === 'slag-aegis';
-      const isFlareSkitterLod = asher.kind === 'flare-skitter';
-      const isCinderBroodLod = asher.kind === 'cinder-brood';
+      const lodStyle = resolveSwarmLodStyle(archetype, kind, lodFlags);
+      const isAshWarderLod = isAshWarderKind;
+      const isSlagAegisLod = isSlagAegisKind;
+      const isFlareSkitterLod = isFlareSkitterKind;
+      const isCinderBroodLod = isCinderBroodKind;
       const spineW = Math.max(3, r * 0.42);
       const spineH = Math.max(4, r * 0.68);
       const lodSpineColor = isFlareSkitterLod
