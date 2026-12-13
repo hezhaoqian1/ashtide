@@ -84,6 +84,8 @@ const PYLON_RELAY_SHOOT_COOLDOWN_TICKS = 28;
 const URGENT_NEAR_LINE_Y = 670;
 const CRITICAL_BREACH_Y = 740;
 const AEGIS_FORGE_DANGER_Y = 540;
+const WELD_QUIET_FIELD_MAX_Y = 460;
+const WELD_QUIET_FIELD_MAX_ENEMIES = 3;
 const PYLON_AIM_DANGER_Y = 600;
 const IDLE_AIM_Y = 260;
 const GUARDRAIL_MIN_SLOPE = 0.18;
@@ -1720,23 +1722,53 @@ function findShredResonanceTarget(
   return shredResonancePickScratch;
 }
 
+function computeTerminalStartingPierceLeft(
+  specPierce: number,
+  delivery: SimState['turret']['spec']['delivery'],
+  shotIndex: number,
+  em: NonNullable<SimState['expansionMods']>,
+  inRedline: boolean,
+): number {
+  const safeSpecPierce =
+    typeof specPierce === 'number' && Number.isFinite(specPierce)
+      ? Math.max(0, Math.trunc(specPierce))
+      : 0;
+  const rawDelta = em.terminalInitialPierceDelta;
+  const termDelta =
+    typeof rawDelta === 'number' && Number.isFinite(rawDelta) ? Math.trunc(rawDelta) : -1;
+  const rawGovBonus = em.redlineGovPierceBonus;
+  const safeShotIdx = Number.isFinite(shotIndex) ? Math.trunc(shotIndex) : 0;
+  const govAppliesToShot = delivery !== 'rapid_stream' || (safeShotIdx & 1) === 0;
+  const redlinePierceBonus =
+    em.hasRedlineGovernor === true && inRedline && govAppliesToShot
+      ? Math.max(
+          0,
+          typeof rawGovBonus === 'number' && Number.isFinite(rawGovBonus)
+            ? Math.trunc(rawGovBonus)
+            : 1,
+        )
+      : 0;
+  const rawCap = em.terminalMaxStartingPierceLeft;
+  if (typeof rawCap === 'number' && Number.isFinite(rawCap)) {
+    const cappedBase = Math.min(
+      Math.max(0, safeSpecPierce + termDelta),
+      Math.max(0, Math.trunc(rawCap)),
+    );
+    return Math.max(0, cappedBase + redlinePierceBonus);
+  }
+  return Math.max(0, safeSpecPierce + termDelta + redlinePierceBonus);
+}
+
 function findTerminalExecutionTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
   if (em?.hasTerminalExecution !== true || state.turret.spec.delivery === 'delayed_mortar') return null;
-  const rawDelta = em.terminalInitialPierceDelta;
-  const termDelta = typeof rawDelta === 'number' && Number.isFinite(rawDelta) ? Math.trunc(rawDelta) : -1;
-  const rawBasePierce = Math.max(0, Math.trunc(state.turret.spec.pierce) + termDelta);
-  const rawCap = em.terminalMaxStartingPierceLeft;
-  const cappedBase =
-    typeof rawCap === 'number' && Number.isFinite(rawCap)
-      ? Math.min(rawBasePierce, Math.max(0, Math.trunc(rawCap)))
-      : rawBasePierce;
-  const rawGovBonus = em.redlineGovPierceBonus;
-  const redlinePierceBonus =
-    em.hasRedlineGovernor === true && state.turret.inRedlineZone
-      ? Math.max(0, typeof rawGovBonus === 'number' && Number.isFinite(rawGovBonus) ? Math.trunc(rawGovBonus) : 1)
-      : 0;
-  const initialPierceLeft = cappedBase + redlinePierceBonus;
+  const initialPierceLeft = computeTerminalStartingPierceLeft(
+    state.turret.spec.pierce,
+    state.turret.spec.delivery,
+    state.turret.shotsFired,
+    em,
+    state.turret.inRedlineZone,
+  );
   const sampleLimit = Math.min(state.ashers.length, 16);
   if (initialPierceLeft < 2 || sampleLimit < 3) return null;
   const tx = state.turret.x; const ty = state.turret.y;
@@ -2537,6 +2569,8 @@ export function chooseExpansionBotInput(
 
   // Single-pass live battlefield scan for closest threat depth, boss telegraphs, active boss tethers & #25 band pack
   let maxEnemyY = Number.NEGATIVE_INFINITY;
+  let engageableEnemyCount = 0;
+  let hasActiveBoss = false;
   let bossHeatFlare = false;
   let bossUrgentTelegraph = false;
   let bossHasActiveTether = false;
@@ -2548,6 +2582,7 @@ export function chooseExpansionBotInput(
       continue;
     }
     if (a.isBoss) {
+      hasActiveBoss = true;
       if (a.telegraphKind === 'heat_flare') {
         bossHeatFlare = true;
       }
@@ -2556,6 +2591,7 @@ export function chooseExpansionBotInput(
       }
     }
     if (isAsherEngageable(state, a)) {
+      engageableEnemyCount += 1;
       if (a.y > maxEnemyY) {
         maxEnemyY = a.y;
       }
@@ -3059,9 +3095,12 @@ export function chooseExpansionBotInput(
     hasWeldDroneBay &&
     weldNeedsRefill &&
     !hasUrgent &&
-    maxEnemyY < AEGIS_FORGE_DANGER_Y
+    !hasActiveBoss &&
+    engageableEnemyCount <= WELD_QUIET_FIELD_MAX_ENEMIES &&
+    maxEnemyY < WELD_QUIET_FIELD_MAX_Y
   ) {
-    // #59 Weld Drone Bay: T0 runs weld drones at 1.5x speed while maintaining active-fire cadence
+    // #59 Weld Drone Bay: dip to Tier 0 (1.5x weld drone speed) only during quiet non-boss tides
+    // so dense surges & Boss encounters never suffer -50% DPS starvation while refilling barrier/hull
     tier = 0;
   } else if (hasAegis) {
     // High shield -> aggressive 2/3 tier discharge (0.40s empowered window);
@@ -3767,9 +3806,25 @@ function incrementMap(map: Map<string, number>, key: string, delta: number): voi
 }
 
 const terminalDepthScratch = { mask: 0, largeDepth: -1 };
+function sanitizeTerminalRefundStep(raw: number | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.max(1, Math.min(100, Math.trunc(raw)))
+    : 2;
+}
+function sanitizeTerminalMaxRefunds(raw: number | undefined): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.max(0, Math.min(16, Math.trunc(raw)))
+    : 2;
+}
 function recordTerminalPierceDepths(startDepth: number, refundStep: number, maxRefundsLeft: number): void {
-  for (let k = 0; k <= maxRefundsLeft; k += 1) {
-    const depth = startDepth + k * refundStep;
+  if (!Number.isFinite(startDepth) || !Number.isFinite(refundStep) || !Number.isFinite(maxRefundsLeft)) {
+    return;
+  }
+  const safeStart = Math.max(0, Math.trunc(startDepth));
+  const safeStep = Math.max(1, Math.min(100, Math.trunc(refundStep)));
+  const safeMax = Math.max(0, Math.min(16, Math.trunc(maxRefundsLeft)));
+  for (let k = 0; k <= safeMax; k += 1) {
+    const depth = safeStart + k * safeStep;
     if (depth >= 0 && depth <= 30) terminalDepthScratch.mask |= 1 << depth;
     else if (depth > 30 && (terminalDepthScratch.largeDepth < 0 || depth < terminalDepthScratch.largeDepth)) {
       terminalDepthScratch.largeDepth = depth;
@@ -3790,6 +3845,7 @@ function recordCardTriggerEvents(
   prevMaxVacuumLaneId: number,
   prevSlagBleedActive: boolean,
   prevSlagPlateConverted: number,
+  prevShotsFired: number,
   ownedSet: ReadonlySet<string>,
   counts: Map<string, number>,
 ): void {
@@ -3892,8 +3948,9 @@ function recordCardTriggerEvents(
     if (newLanes > 0) incrementMap(counts, 'ballistics-vacuum-slipstream', newLanes);
   }
 
-  const termRefund = hasTerminalExec ? Math.max(1, Math.trunc(em?.terminalKillPierceRefund ?? 2)) : 2;
-  const termMaxRefunds = hasTerminalExec ? Math.max(0, Math.trunc(em?.terminalMaxRefundsPerProj ?? 2)) : 0;
+  const termRefund = hasTerminalExec ? sanitizeTerminalRefundStep(em?.terminalKillPierceRefund) : 2;
+  const termMaxRefunds = hasTerminalExec ? sanitizeTerminalMaxRefunds(em?.terminalMaxRefundsPerProj) : 0;
+  let fireShotIdx = Number.isFinite(prevShotsFired) ? Math.max(0, Math.trunc(prevShotsFired)) : 0;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i]!;
@@ -3922,11 +3979,22 @@ function recordCardTriggerEvents(
         ) {
           incrementMap(counts, 'chassis-cryo-inversion-core', 1);
         }
-        if (hasTerminalExec && em?.hasTerminalExecution === true) {
-          const govBonus = em.hasRedlineGovernor === true && ev.inRedline === true ? Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1)) : 0;
-          const spawnPierce = Math.max(0, Math.trunc(state.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1) + govBonus);
+        if (
+          hasTerminalExec &&
+          em?.hasTerminalExecution === true &&
+          state.turret.spec.delivery !== 'delayed_mortar' &&
+          ev.delivery !== 'delayed_mortar'
+        ) {
+          const spawnPierce = computeTerminalStartingPierceLeft(
+            state.turret.spec.pierce,
+            state.turret.spec.delivery,
+            fireShotIdx,
+            em,
+            ev.inRedline === true,
+          );
           recordTerminalPierceDepths(spawnPierce, termRefund, termMaxRefunds);
         }
+        fireShotIdx += 1;
         break;
       case 'hit':
         if (hasSkewer && ev.piercedCount >= 1) {
@@ -4113,16 +4181,30 @@ export function stepSimWithCardTelemetry(
   const trackSlagBleed = ownedSet.has('chassis-slag-bleed-cooler');
   const prevSlagBleedActive = trackSlagBleed && state.expansionMods?.slagBleedActive === true;
   const prevSlagPlateConverted = state.expansionMods?.slagPlateBarrierConvertedInTide ?? 0;
+  const prevShotsFired = state.turret.shotsFired;
   terminalDepthScratch.mask = 0;
   terminalDepthScratch.largeDepth = -1;
   if (ownedSet.has('ballistics-terminal-execution') && state.expansionMods?.hasTerminalExecution === true) {
     const emPre = state.expansionMods;
-    const refundStep = Math.max(1, Math.trunc(emPre.terminalKillPierceRefund ?? 2));
-    const maxRefunds = Math.max(0, Math.trunc(emPre.terminalMaxRefundsPerProj ?? 2));
+    const refundStep = sanitizeTerminalRefundStep(emPre.terminalKillPierceRefund);
+    const maxRefunds = sanitizeTerminalMaxRefunds(emPre.terminalMaxRefundsPerProj);
     for (let i = 0; i < state.projectiles.length; i += 1) {
       const p = state.projectiles[i]!;
-      if (p.isDeployableShot === true || p.isRicochetShot === true || p.bouncedCount > 0 || p.pierceLeft < 0) continue;
-      recordTerminalPierceDepths(p.piercedCount + p.pierceLeft, refundStep, Math.max(0, maxRefunds - Math.max(0, Math.trunc(p.terminalRefundsUsed ?? 0))));
+      if (
+        p.isDeployableShot === true ||
+        p.isRicochetShot === true ||
+        p.delivery === 'delayed_mortar' ||
+        p.bouncedCount > 0 ||
+        p.pierceLeft < 0
+      ) {
+        continue;
+      }
+      const rawRefundsUsed = p.terminalRefundsUsed;
+      const usedRefunds =
+        typeof rawRefundsUsed === 'number' && Number.isFinite(rawRefundsUsed)
+          ? Math.max(0, Math.trunc(rawRefundsUsed))
+          : 0;
+      recordTerminalPierceDepths(p.piercedCount + p.pierceLeft, refundStep, Math.max(0, maxRefunds - usedRefunds));
     }
   }
 
@@ -4159,6 +4241,7 @@ export function stepSimWithCardTelemetry(
       prevMaxVacuumLaneId,
       prevSlagBleedActive,
       prevSlagPlateConverted,
+      prevShotsFired,
       ownedSet,
       counts,
     );
