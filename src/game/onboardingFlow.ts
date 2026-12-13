@@ -1,3 +1,4 @@
+import type { TurretId } from '../data/types.ts';
 import type { SimPhase } from '../sim/types.ts';
 
 export interface OnboardingProgressSnapshot {
@@ -93,6 +94,48 @@ export const ONBOARDING_THERMAL_DOWNSHIFT_MIN_RATIO = 0.45;
 export const ONBOARDING_THERMAL_MANUAL_COOL_HOLD_MS = 250;
 export const ONBOARDING_THERMAL_RESCUE_DURATION_MS = 7500;
 export const ONBOARDING_THERMAL_RESCUE_MAX_TRIGGERS = 2;
+export const ONBOARDING_NEW_TURRET_TIP_DURATION_MS = 6500;
+
+export interface NewTurretTipEntry {
+  readonly badge: string;
+  readonly prompt: string;
+}
+
+const NEW_TURRET_TIPS: Readonly<Record<Exclude<TurretId, 'ashrain'>, NewTurretTipEntry>> = Object.freeze({
+  ridgebreaker: Object.freeze({ badge: '断脊', prompt: '直线6穿重击退 · 瞄纵列连串并控温' }),
+  cinderlob: Object.freeze({ badge: '余烬', prompt: '0.5秒引信爆破 · 预判提前量防过热' }),
+  mawbore: Object.freeze({ badge: '裂口', prompt: '贴脸220内满伤 · 远射衰减防锁死' }),
+  ashlance: Object.freeze({ badge: '贯灰', prompt: '借前排作踏板 · 纵列连穿越穿伤越高' }),
+  tidereel: Object.freeze({ badge: '折潮', prompt: '悬停折返140%重斩 · 借回程弧扫侧翼' }),
+});
+
+function getNewTurretTipBit(turretId: string): number {
+  switch (turretId) {
+    case 'ridgebreaker':
+      return 1;
+    case 'cinderlob':
+      return 2;
+    case 'mawbore':
+      return 4;
+    case 'ashlance':
+      return 8;
+    case 'tidereel':
+      return 16;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Returns the concise non-modal first-deployment delivery micro-tip for unlockable turrets
+ * (returns `null` for starter `ashrain` or unknown/prototype keys).
+ */
+export function getNewTurretTip(turretId: string): NewTurretTipEntry | null {
+  if (typeof turretId !== 'string' || !Object.prototype.hasOwnProperty.call(NEW_TURRET_TIPS, turretId)) {
+    return null;
+  }
+  return NEW_TURRET_TIPS[turretId as Exclude<TurretId, 'ashrain'>];
+}
 
 const TWO_PI = Math.PI * 2;
 const CONFIRM_FADE_TAIL_RATIO = 0.35;
@@ -228,6 +271,10 @@ export class OnboardingFlowController {
   private thermalRescueLockShownInEpisode = false;
   private manualCoolHoldMs = 0;
 
+  private coachedTurretMask = 0;
+  private activeTurretTipId: Exclude<TurretId, 'ashrain'> | null = null;
+  private turretTipRemainingMs = 0;
+
   constructor(options: OnboardingFlowOptions) {
     this.disabled = Boolean(options.disabled);
     const init = options.initialProgress;
@@ -275,6 +322,11 @@ export class OnboardingFlowController {
     this.thermalRescueEpisodeActive = false;
     this.thermalRescueLockShownInEpisode = false;
     this.manualCoolHoldMs = 0;
+  }
+
+  private clearTurretTip(): void {
+    this.activeTurretTipId = null;
+    this.turretTipRemainingMs = 0;
   }
 
   private canRunThermalRescue(tide: number, phase: SimPhase): boolean {
@@ -430,6 +482,7 @@ export class OnboardingFlowController {
     }
     if (phase !== 'combat') {
       this.clearThermalRescueState();
+      this.clearTurretTip();
     }
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
     if (safeDt <= 0 || bannerDeferred === true || phase === 'boss_intro') {
@@ -445,8 +498,9 @@ export class OnboardingFlowController {
       }
     }
 
+    const hadThermalRescueBefore = this.thermalRescueMode !== 'none';
     if (
-      this.thermalRescueMode !== 'none' &&
+      hadThermalRescueBefore &&
       !hadConfirmBefore &&
       this.thermalRescueRemainingMs > 0
     ) {
@@ -455,6 +509,19 @@ export class OnboardingFlowController {
         this.thermalRescueMode = 'none';
         this.thermalRescueRemainingMs = 0;
         this.manualCoolHoldMs = 0;
+      }
+    }
+
+    if (
+      this.completed &&
+      this.activeTurretTipId !== null &&
+      !hadConfirmBefore &&
+      !hadThermalRescueBefore &&
+      this.turretTipRemainingMs > 0
+    ) {
+      this.turretTipRemainingMs -= safeDt;
+      if (this.turretTipRemainingMs <= 0) {
+        this.clearTurretTip();
       }
     }
 
@@ -805,6 +872,34 @@ export class OnboardingFlowController {
     );
   }
 
+  /**
+   * Arms a one-shot, non-modal Tide-1 delivery micro-tip when a veteran player deploys
+   * a newly unlocked or freshly equipped unlockable turret for the first time this session.
+   * Rejects without burning the session dedupe bit when disabled or Run-1 onboarding is incomplete.
+   */
+  triggerNewTurretTip(turretId: TurretId): boolean {
+    if (this.disabled || !this.completed || typeof turretId !== 'string') {
+      return false;
+    }
+    const bit = getNewTurretTipBit(turretId);
+    if (bit === 0 || (this.coachedTurretMask & bit) !== 0) {
+      return false;
+    }
+    this.coachedTurretMask |= bit;
+    this.activeTurretTipId = turretId as Exclude<TurretId, 'ashrain'>;
+    this.turretTipRemainingMs = ONBOARDING_NEW_TURRET_TIP_DURATION_MS;
+    return true;
+  }
+
+  isNewTurretTipActive(): boolean {
+    return (
+      !this.disabled &&
+      this.completed &&
+      this.activeTurretTipId !== null &&
+      this.turretTipRemainingMs > 0
+    );
+  }
+
   recordRunEnded(info?: OnboardingRunEndInfo): OnboardingProgressPatch | null {
     if (this.disabled) {
       return null;
@@ -814,6 +909,7 @@ export class OnboardingFlowController {
     this.hasLandedHit = false;
     this.stepElapsedMs = 0;
     this.clearThermalRescueState();
+    this.clearTurretTip();
     this.clearConfirmToast();
     this.stepCompletedCue = false;
 
@@ -860,6 +956,7 @@ export class OnboardingFlowController {
     this.stepElapsedMs = 0;
     this.clearConfirmToast();
     this.clearThermalRescueState();
+    this.clearTurretTip();
     this.stepCompletedCue = false;
     this.startedAsNewPlayer = !this.disabled && !this.completed;
     this.thermalRescueTriggers = 0;
@@ -1035,6 +1132,23 @@ export class OnboardingFlowController {
           : input.isTouchMode
             ? PROMPT_THERMAL_NEAR_TOUCH
             : PROMPT_THERMAL_NEAR_DESKTOP;
+    }
+
+    if (
+      !bannerVisible &&
+      confirmAlpha <= 0 &&
+      input.phase === 'combat' &&
+      this.completed &&
+      this.activeTurretTipId !== null &&
+      this.turretTipRemainingMs > 0
+    ) {
+      const tip = getNewTurretTip(this.activeTurretTipId);
+      if (tip !== null) {
+        bannerVisible = true;
+        cueTarget = 'none';
+        stepTag = tip.badge;
+        promptText = tip.prompt;
+      }
     }
 
     const active = !this.completed || confirmAlpha > 0 || bannerVisible;

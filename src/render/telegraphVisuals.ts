@@ -48,7 +48,7 @@ export const TELEGRAPH_BACKING_PAD_PX = 2.4;
 export const TELEGRAPH_PULSE_HZ = 1.5;
 
 /** Default combat-highway clip rectangle aligned with ROAD_LEFT..ROAD_RIGHT & TOP_ENGAGE_Y..DEFENSE_LINE_Y+6. */
-export const TELEGRAPH_DEFAULT_CLIP_BOUNDS: TelegraphClipBounds = Object.freeze({
+export const TELEGRAPH_DEFAULT_CLIP_BOUNDS: TelegraphClipBounds = /*#__PURE__*/ Object.freeze({
   minX: 50,
   maxX: 490,
   minY: 74,
@@ -94,53 +94,53 @@ export interface TelegraphPalettePair {
 
 export const TELEGRAPH_PALETTES: Readonly<
   Record<TelegraphKind, Readonly<Record<TelegraphUrgency, TelegraphPalettePair>>>
-> = Object.freeze({
-  area_blast: Object.freeze({
-    standard: Object.freeze({
+> = /*#__PURE__*/ Object.freeze({
+  area_blast: /*#__PURE__*/ Object.freeze({
+    standard: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_AREA_STANDARD_STEADY_HEX,
       flashHex: TELEGRAPH_AREA_STANDARD_FLASH_HEX,
       baseFgAlpha: 0.86,
     }),
-    critical: Object.freeze({
+    critical: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_AREA_CRITICAL_STEADY_HEX,
       flashHex: TELEGRAPH_AREA_CRITICAL_FLASH_HEX,
       baseFgAlpha: 0.88,
     }),
-    boss: Object.freeze({
+    boss: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_AREA_BOSS_STEADY_HEX,
       flashHex: TELEGRAPH_AREA_BOSS_FLASH_HEX,
       baseFgAlpha: 0.9,
     }),
   }),
-  lane_charge: Object.freeze({
-    standard: Object.freeze({
+  lane_charge: /*#__PURE__*/ Object.freeze({
+    standard: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_LANE_STANDARD_STEADY_HEX,
       flashHex: TELEGRAPH_LANE_STANDARD_FLASH_HEX,
       baseFgAlpha: 0.88,
     }),
-    critical: Object.freeze({
+    critical: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_LANE_CRITICAL_STEADY_HEX,
       flashHex: TELEGRAPH_LANE_CRITICAL_FLASH_HEX,
       baseFgAlpha: 0.9,
     }),
-    boss: Object.freeze({
+    boss: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_LANE_BOSS_STEADY_HEX,
       flashHex: TELEGRAPH_LANE_BOSS_FLASH_HEX,
       baseFgAlpha: 0.92,
     }),
   }),
-  ranged_drop: Object.freeze({
-    standard: Object.freeze({
+  ranged_drop: /*#__PURE__*/ Object.freeze({
+    standard: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_DROP_STANDARD_STEADY_HEX,
       flashHex: TELEGRAPH_DROP_STANDARD_FLASH_HEX,
       baseFgAlpha: 0.86,
     }),
-    critical: Object.freeze({
+    critical: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_DROP_CRITICAL_STEADY_HEX,
       flashHex: TELEGRAPH_DROP_CRITICAL_FLASH_HEX,
       baseFgAlpha: 0.88,
     }),
-    boss: Object.freeze({
+    boss: /*#__PURE__*/ Object.freeze({
       steadyHex: TELEGRAPH_DROP_BOSS_STEADY_HEX,
       flashHex: TELEGRAPH_DROP_BOSS_FLASH_HEX,
       baseFgAlpha: 0.9,
@@ -220,8 +220,6 @@ const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI * 0.5;
 const BACKING_HALF_PAD_PX = TELEGRAPH_BACKING_PAD_PX * 0.5;
 const MIN_SEGMENT_LEN_PX = 1e-4;
-const COS_PI_8 = Math.cos(Math.PI / 8);
-const SIN_PI_8 = Math.sin(Math.PI / 8);
 const INCOMING_BARB_SPREAD_RAD = (32 * Math.PI) / 180;
 const INCOMING_BARB_COS = Math.cos(INCOMING_BARB_SPREAD_RAD);
 const INCOMING_BARB_SIN = Math.sin(INCOMING_BARB_SPREAD_RAD);
@@ -291,18 +289,18 @@ function resolveUrgencyWeight(urgency: TelegraphUrgency): number {
   return 0;
 }
 
-function resolvePalettePair(kind: TelegraphKind, urgency: TelegraphUrgency): TelegraphPalettePair | null {
-  if (kind === 'area_blast') {
-    return TELEGRAPH_PALETTES.area_blast[urgency];
-  }
-  if (kind === 'lane_charge') {
-    return TELEGRAPH_PALETTES.lane_charge[urgency];
-  }
-  if (kind === 'ranged_drop') {
-    return TELEGRAPH_PALETTES.ranged_drop[urgency];
-  }
-  return null;
-}
+// Flat packed palette LUT [steadyHex, flashHex, baseFgAlpha] indexed by (kindIdx * 3 + urgencyIdx) * 3
+const TELEGRAPH_PALETTE_FLAT = [
+  TELEGRAPH_AREA_STANDARD_STEADY_HEX, TELEGRAPH_AREA_STANDARD_FLASH_HEX, 0.86,
+  TELEGRAPH_AREA_CRITICAL_STEADY_HEX, TELEGRAPH_AREA_CRITICAL_FLASH_HEX, 0.88,
+  TELEGRAPH_AREA_BOSS_STEADY_HEX, TELEGRAPH_AREA_BOSS_FLASH_HEX, 0.9,
+  TELEGRAPH_LANE_STANDARD_STEADY_HEX, TELEGRAPH_LANE_STANDARD_FLASH_HEX, 0.88,
+  TELEGRAPH_LANE_CRITICAL_STEADY_HEX, TELEGRAPH_LANE_CRITICAL_FLASH_HEX, 0.9,
+  TELEGRAPH_LANE_BOSS_STEADY_HEX, TELEGRAPH_LANE_BOSS_FLASH_HEX, 0.92,
+  TELEGRAPH_DROP_STANDARD_STEADY_HEX, TELEGRAPH_DROP_STANDARD_FLASH_HEX, 0.86,
+  TELEGRAPH_DROP_CRITICAL_STEADY_HEX, TELEGRAPH_DROP_CRITICAL_FLASH_HEX, 0.88,
+  TELEGRAPH_DROP_BOSS_STEADY_HEX, TELEGRAPH_DROP_BOSS_FLASH_HEX, 0.9,
+];
 
 /**
  * Resolves WCAG 1.4.11 compliant, channel-wise Flash-monotonic, time-invariant (when Flash is OFF or
@@ -320,14 +318,18 @@ export function fillTelegraphTone(
   alpha = 1,
 ): TelegraphTone {
   const safeUrgency = resolveUrgency(urgency);
-  const pair = resolvePalettePair(kind, safeUrgency);
+  const kindIdx = kind === 'area_blast' ? 0 : kind === 'lane_charge' ? 1 : kind === 'ranged_drop' ? 2 : -1;
+  const urgIdx = safeUrgency === 'boss' ? 2 : safeUrgency === 'critical' ? 1 : 0;
   const urgencyWeight = resolveUrgencyWeight(safeUrgency);
 
   out.backingColor = TELEGRAPH_BACKING_HEX;
   out.urgencyWeight = urgencyWeight;
 
+  const base = kindIdx >= 0 ? (kindIdx * 3 + urgIdx) * 3 : -1;
+  const steadyHex = base >= 0 ? TELEGRAPH_PALETTE_FLAT[base]! : TELEGRAPH_AREA_STANDARD_STEADY_HEX;
+
   if (
-    pair === null ||
+    base < 0 ||
     !Number.isFinite(progress) ||
     progress < 0 ||
     progress >= 1 ||
@@ -335,15 +337,17 @@ export function fillTelegraphTone(
     alpha <= 0
   ) {
     out.backingAlpha = 0;
-    out.fgColor = pair ? pair.steadyHex : TELEGRAPH_AREA_STANDARD_STEADY_HEX;
+    out.fgColor = steadyHex;
     out.fgAlpha = 0;
-    out.accentColor = out.fgColor;
+    out.accentColor = steadyHex;
     out.accentAlpha = 0;
     out.pulsePhase = 0;
     out.effectiveFlash = 0;
     return out;
   }
 
+  const flashHex = TELEGRAPH_PALETTE_FLAT[base + 1]!;
+  const baseFgAlpha = TELEGRAPH_PALETTE_FLAT[base + 2]!;
   const p = progress;
   const alphaScale = alpha > 1 ? 1 : alpha;
   const clampedFlash =
@@ -360,10 +364,10 @@ export function fillTelegraphTone(
     effectiveFlash = clampedFlash * (0.45 + 0.55 * pulsePhase);
   }
 
-  const fgColor = isFlashOn ? lerpHexColor(pair.steadyHex, pair.flashHex, effectiveFlash) : pair.steadyHex;
+  const fgColor = isFlashOn ? lerpHexColor(steadyHex, flashHex, effectiveFlash) : steadyHex;
   const backingAlpha = Math.min(0.94, TELEGRAPH_BACKING_BASE_ALPHA + 0.06 * p) * alphaScale;
   const fgAlpha =
-    Math.min(0.98, pair.baseFgAlpha + (0.94 - pair.baseFgAlpha) * p + 0.04 * effectiveFlash) *
+    Math.min(0.98, baseFgAlpha + (0.94 - baseFgAlpha) * p + 0.04 * effectiveFlash) *
     alphaScale;
 
   out.backingAlpha = backingAlpha;
@@ -390,84 +394,41 @@ function clipPolyAgainstPlane(
   if (srcCount < 3) {
     return 0;
   }
+  const isX = plane < 2;
+  const isMin = (plane & 1) === 0;
   let outCount = 0;
   let prevX = src[(srcCount - 1) * 2]!;
   let prevY = src[(srcCount - 1) * 2 + 1]!;
-  let prevIn =
-    plane === 0
-      ? prevX >= bound
-      : plane === 1
-        ? prevX <= bound
-        : plane === 2
-          ? prevY >= bound
-          : prevY <= bound;
-  let prevStrictlyIn =
-    plane === 0
-      ? prevX > bound
-      : plane === 1
-        ? prevX < bound
-        : plane === 2
-          ? prevY > bound
-          : prevY < bound;
+  let prevP = isX ? prevX : prevY;
+  let prevIn = isMin ? prevP >= bound : prevP <= bound;
+  let prevStrictlyIn = isMin ? prevP > bound : prevP < bound;
 
   for (let i = 0; i < srcCount; i += 1) {
     const curX = src[i * 2]!;
     const curY = src[i * 2 + 1]!;
-    const curIn =
-      plane === 0
-        ? curX >= bound
-        : plane === 1
-          ? curX <= bound
-          : plane === 2
-            ? curY >= bound
-            : curY <= bound;
-    const curStrictlyIn =
-      plane === 0
-        ? curX > bound
-        : plane === 1
-          ? curX < bound
-          : plane === 2
-            ? curY > bound
-            : curY < bound;
+    const curP = isX ? curX : curY;
+    const curIn = isMin ? curP >= bound : curP <= bound;
+    const curStrictlyIn = isMin ? curP > bound : curP < bound;
 
     if (curIn !== prevIn && (prevIn ? prevStrictlyIn : curStrictlyIn)) {
-      let ix: number;
-      let iy: number;
-      if (plane === 0 || plane === 1) {
-        const dx = curX - prevX;
-        let rawT: number;
-        if (Number.isFinite(dx)) {
-          rawT = dx !== 0 ? (bound - prevX) / dx : 0;
-        } else {
-          const halfDx = curX * 0.5 - prevX * 0.5;
-          rawT = halfDx !== 0 ? (bound * 0.5 - prevX * 0.5) / halfDx : 0;
-        }
-        const t = !(rawT > 0) ? 0 : rawT >= 1 ? 1 : rawT;
-        const dyEdge = curY - prevY;
-        const rawIy = Number.isFinite(dyEdge) ? prevY + dyEdge * t : prevY * (1 - t) + curY * t;
-        const loY = prevY <= curY ? prevY : curY;
-        const hiY = prevY <= curY ? curY : prevY;
-        ix = bound;
-        iy = !Number.isFinite(rawIy) ? loY : rawIy < loY ? loY : rawIy > hiY ? hiY : rawIy;
+      const dp = curP - prevP;
+      let rawT: number;
+      if (Number.isFinite(dp)) {
+        rawT = dp !== 0 ? (bound - prevP) / dp : 0;
       } else {
-        const dy = curY - prevY;
-        let rawT: number;
-        if (Number.isFinite(dy)) {
-          rawT = dy !== 0 ? (bound - prevY) / dy : 0;
-        } else {
-          const halfDy = curY * 0.5 - prevY * 0.5;
-          rawT = halfDy !== 0 ? (bound * 0.5 - prevY * 0.5) / halfDy : 0;
-        }
-        const t = !(rawT > 0) ? 0 : rawT >= 1 ? 1 : rawT;
-        const dxEdge = curX - prevX;
-        const rawIx = Number.isFinite(dxEdge) ? prevX + dxEdge * t : prevX * (1 - t) + curX * t;
-        const loX = prevX <= curX ? prevX : curX;
-        const hiX = prevX <= curX ? curX : prevX;
-        ix = !Number.isFinite(rawIx) ? loX : rawIx < loX ? loX : rawIx > hiX ? hiX : rawIx;
-        iy = bound;
+        const halfDp = curP * 0.5 - prevP * 0.5;
+        rawT = halfDp !== 0 ? (bound * 0.5 - prevP * 0.5) / halfDp : 0;
       }
-      dst[outCount * 2] = ix;
-      dst[outCount * 2 + 1] = iy;
+      const t = !(rawT > 0) ? 0 : rawT >= 1 ? 1 : rawT;
+      const prevO = isX ? prevY : prevX;
+      const curO = isX ? curY : curX;
+      const dO = curO - prevO;
+      const rawO = Number.isFinite(dO) ? prevO + dO * t : prevO * (1 - t) + curO * t;
+      const loO = prevO <= curO ? prevO : curO;
+      const hiO = prevO <= curO ? curO : prevO;
+      const clampedO = !Number.isFinite(rawO) ? loO : rawO < loO ? loO : rawO > hiO ? hiO : rawO;
+      dst[outCount * 2] = isX ? bound : clampedO;
+      dst[outCount * 2 + 1] = isX ? clampedO : bound;
       outCount += 1;
     }
     if (curIn) {
@@ -477,6 +438,7 @@ function clipPolyAgainstPlane(
     }
     prevX = curX;
     prevY = curY;
+    prevP = curP;
     prevIn = curIn;
     prevStrictlyIn = curStrictlyIn;
   }
@@ -923,51 +885,49 @@ const TELEGRAPH_PROBE_CANVAS2D_GFX: TelegraphGraphicsLike = {
   },
 };
 
-function canAreaBlastForegroundOverlap(
-  cx: number,
-  cy: number,
+function canCueRoughlyOverlapClip(
+  kind: TelegraphKind,
+  x: number,
+  y: number,
   radius: number,
-  progress: number,
+  width: number,
+  laneLength: number,
   urgencyWeight: number,
   minX: number,
   maxX: number,
   minY: number,
   maxY: number,
 ): boolean {
-  const outerFgW = 2.4 + 0.6 * urgencyWeight;
-  const innerFgW = 2.0 + 0.5 * progress + 0.3 * urgencyWeight;
-  const tickFgHalfW = (2.1 + 0.35 * urgencyWeight) * 0.5;
-  const outerRingR = radius + outerFgW * 0.5 * SEC_16;
-  const innerRingR = radius * (0.92 - 0.78 * progress) + innerFgW * 0.5 * SEC_12;
-  const cardinalOut = radius + Math.min(6, Math.max(radius * 0.1, Math.min(3, radius * 0.25)));
-  const diagOut = radius + Math.min(3.5, Math.max(radius * 0.05, Math.min(1.8, radius * 0.14)));
-  const fgExtent = Math.max(outerRingR, innerRingR, cardinalOut);
-  if (!Number.isFinite(fgExtent)) {
-    return false;
-  }
-  if (
-    cx + fgExtent <= minX ||
-    cx - fgExtent >= maxX ||
-    cy + fgExtent <= minY ||
-    cy - fgExtent >= maxY
-  ) {
-    return false;
-  }
-  // Overflow-safe corner-quadrant circle-vs-AABB quick reject (exact corner grazing is verified by probe)
-  const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
-  const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
-  const dx = Math.abs(cx - nearX);
-  const dy = Math.abs(cy - nearY);
-  if (dx > 0 && dy > 0) {
-    const cornerR =
-      dx > tickFgHalfW && dy > tickFgHalfW
-        ? Math.max(outerRingR, innerRingR, Math.hypot(diagOut, tickFgHalfW))
-        : Math.max(outerRingR, innerRingR, Math.hypot(cardinalOut, tickFgHalfW));
-    if (Math.hypot(dx, dy) >= cornerR) {
+  if (kind === 'lane_charge') {
+    const halfW = width * 0.5 + 2.4 + 0.6 * urgencyWeight;
+    const yPad = 14 + 0.4 * urgencyWeight;
+    const botY = y + laneLength;
+    if (!Number.isFinite(halfW) || !Number.isFinite(botY)) {
       return false;
     }
+    const xSlop = Math.abs(x) * 1e-12 + halfW * 1e-12;
+    const ySlop = Math.abs(y) * 1e-12 + Math.abs(botY) * 1e-12 + yPad * 1e-12;
+    return (
+      x + halfW + xSlop > minX &&
+      x - halfW - xSlop < maxX &&
+      botY + yPad + ySlop > minY &&
+      y - yPad - ySlop < maxY
+    );
   }
-  return true;
+  const ext =
+    kind === 'area_blast'
+      ? radius + 6 + (2.4 + 0.6 * urgencyWeight) * SEC_16
+      : radius + 18 + (2.2 + 0.55 * urgencyWeight) * SEC_8;
+  if (!Number.isFinite(ext)) {
+    return false;
+  }
+  const slop = Math.abs(x) * 1e-12 + Math.abs(y) * 1e-12 + ext * 1e-12;
+  return (
+    x + ext + slop > minX &&
+    x - ext - slop < maxX &&
+    y + ext + slop > minY &&
+    y - ext - slop < maxY
+  );
 }
 
 function isCueStrictlyInsideClip(
@@ -983,15 +943,16 @@ function isCueStrictlyInsideClip(
   minY: number,
   maxY: number,
 ): boolean {
-  if (kind === 'area_blast') {
-    const padExtent = radius + 6 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_16;
-    return (
-      Number.isFinite(padExtent) &&
-      x - padExtent >= minX &&
-      x + padExtent <= maxX &&
-      y - padExtent >= minY &&
-      y + padExtent <= maxY
-    );
+  // At extreme float64 magnitudes (>= 1e12, ULP >= 2.4e-4 px), defer to the exact foreground probe
+  // so ULP collapse cannot skip Pass-2 foreground while still emitting Pass-1 padded backing.
+  if (
+    !(Math.abs(x) < 1e12) ||
+    !(Math.abs(y) < 1e12) ||
+    !(radius < 1e12) ||
+    !(width < 1e12) ||
+    !(laneLength < 1e12)
+  ) {
+    return false;
   }
   if (kind === 'lane_charge') {
     const halfW = width * 0.5 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX);
@@ -1004,7 +965,10 @@ function isCueStrictlyInsideClip(
       y + laneLength + yPad <= maxY
     );
   }
-  const padExtent = radius + 18 + (2.2 + 0.55 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_8;
+  const padExtent =
+    kind === 'area_blast'
+      ? radius + 6 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_16
+      : radius + 18 + (2.2 + 0.55 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_8;
   return (
     Number.isFinite(padExtent) &&
     x - padExtent >= minX &&
@@ -1012,170 +976,6 @@ function isCueStrictlyInsideClip(
     y - padExtent >= minY &&
     y + padExtent <= maxY
   );
-}
-
-function canLaneChargeForegroundOverlap(
-  cx: number,
-  topY: number,
-  width: number,
-  laneLength: number,
-  progress: number,
-  urgencyWeight: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-): boolean {
-  const halfW = width * 0.5;
-  const botY = topY + laneLength;
-  if (!Number.isFinite(halfW) || !Number.isFinite(botY)) {
-    return false;
-  }
-
-  const railFgW = 2.4 + 0.6 * urgencyWeight;
-  const railHalfW = railFgW * 0.5;
-  const capFgHalfW = (2.0 + 0.4 * urgencyWeight) * 0.5;
-  const capLen = Math.min(halfW * 0.46, 12);
-
-  const hasRails = laneLength > MIN_SEGMENT_LEN_PX;
-  const hasCaps = capLen >= 2 && capLen > MIN_SEGMENT_LEN_PX;
-  const innerHalfW = halfW - railHalfW - 3.2;
-  const hasChevrons = innerHalfW >= 2.5 && laneLength >= 14;
-  if (!hasRails && !hasCaps && !hasChevrons) {
-    return false;
-  }
-
-  const xPad = hasRails ? railHalfW : 0;
-  const fgMinX = cx - halfW - xPad;
-  const fgMaxX = cx + halfW + xPad;
-  let fgMinY = hasCaps ? topY - capFgHalfW : topY;
-  let fgMaxY = hasCaps ? botY + capFgHalfW : botY;
-
-  if (hasChevrons) {
-    const chevHalfW = Math.min(innerHalfW, Math.max(3.5, halfW * 0.62));
-    const chevH = Math.min(laneLength * 0.22, Math.max(4.5, chevHalfW * 0.58));
-    const chevronCount = laneLength >= 96 ? 3 : laneLength >= 48 ? 2 : 1;
-    const spacing = Math.min(laneLength * 0.19, Math.max(chevH + 5, 18));
-    const formationH = chevH + (chevronCount - 1) * spacing;
-    const padTop = Math.min(6, laneLength * 0.08);
-    const padBot = Math.min(6, laneLength * 0.08);
-    const travelSpan = Math.max(0, laneLength - padTop - padBot - formationH);
-    const headTipY = topY + padTop + formationH + travelSpan * progress;
-    const chevFgW = 2.1 + 0.45 * urgencyWeight + 0.3 * progress;
-    const vt = (chevFgW * 0.5 * Math.hypot(chevHalfW, chevH)) / chevHalfW;
-    const chevMinY = headTipY - (chevronCount - 1) * spacing - chevH - vt;
-    const chevMaxY = headTipY + vt;
-    if (chevMinY < fgMinY) fgMinY = chevMinY;
-    if (chevMaxY > fgMaxY) fgMaxY = chevMaxY;
-  }
-
-  return fgMaxX > minX && fgMinX < maxX && fgMaxY > minY && fgMinY < maxY;
-}
-
-function canRangedDropForegroundOverlap(
-  cx: number,
-  cy: number,
-  radius: number,
-  progress: number,
-  incomingAngleRad: number,
-  urgencyWeight: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-): boolean {
-  const outerFgW = 2.2 + 0.55 * urgencyWeight;
-  const innerFgW = 1.9 + 0.45 * progress + 0.3 * urgencyWeight;
-  const indicatorFgW = 2.1 + 0.35 * urgencyWeight;
-  const octOuterR = radius + outerFgW * 0.5 * SEC_8;
-  // Exact horizontal/vertical half-extent of the pi/8-rotated chamfered octagon
-  const octExtent = octOuterR * COS_PI_8;
-  const diamondExtent = radius * (0.84 - 0.7 * progress) + innerFgW * 0.5 * SEC_4;
-  const dotR = Math.min(2.8, Math.max(0.5, radius * 0.085));
-  const baseExtent = Math.max(octExtent, diamondExtent, dotR);
-  if (!Number.isFinite(baseExtent)) {
-    return false;
-  }
-
-  // 1. Check base octagon + inner diamond + bullseye dot (including exact 45-deg L1 corner chamfer plane)
-  if (
-    cx + baseExtent > minX &&
-    cx - baseExtent < maxX &&
-    cy + baseExtent > minY &&
-    cy - baseExtent < maxY
-  ) {
-    const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
-    const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
-    const dx = Math.abs(cx - nearX);
-    const dy = Math.abs(cy - nearY);
-    if (dx === 0 || dy === 0) {
-      return true;
-    }
-    const chamferLimit = Math.max(octOuterR * (COS_PI_8 + SIN_PI_8), diamondExtent, dotR);
-    if (dx + dy < chamferLimit) {
-      return true;
-    }
-  }
-
-  // 2. Check exact butt-capped quad extents of incoming shaft & twin arrowhead barbs independently
-  const dirX = Math.cos(incomingAngleRad);
-  const dirY = Math.sin(incomingAngleRad);
-  const tipDist = radius * 0.96;
-  const tailDist = radius + Math.min(18, Math.max(radius * 0.46, Math.min(8, radius * 0.7)));
-  const tipX = cx + dirX * tipDist;
-  const tipY = cy + dirY * tipDist;
-  const tailX = cx + dirX * tailDist;
-  const tailY = cy + dirY * tailDist;
-
-  if (tailDist - tipDist > MIN_SEGMENT_LEN_PX) {
-    const indHalfW = indicatorFgW * 0.5;
-    const nx = Math.abs(dirY) * indHalfW;
-    const ny = Math.abs(dirX) * indHalfW;
-    if (
-      Math.max(tipX, tailX) + nx > minX &&
-      Math.min(tipX, tailX) - nx < maxX &&
-      Math.max(tipY, tailY) + ny > minY &&
-      Math.min(tipY, tailY) - ny < maxY
-    ) {
-      return true;
-    }
-  }
-
-  const barbLen = Math.min(8, Math.max(radius * 0.24, Math.min(4.5, radius * 0.36)));
-  if (barbLen > MIN_SEGMENT_LEN_PX) {
-    const barbHalfW = indicatorFgW * 0.9 * 0.5;
-    const b1x = dirX * INCOMING_BARB_COS - dirY * INCOMING_BARB_SIN;
-    const b1y = dirX * INCOMING_BARB_SIN + dirY * INCOMING_BARB_COS;
-    const e1x = tipX + b1x * barbLen;
-    const e1y = tipY + b1y * barbLen;
-    const n1x = Math.abs(b1y) * barbHalfW;
-    const n1y = Math.abs(b1x) * barbHalfW;
-    if (
-      Math.max(tipX, e1x) + n1x > minX &&
-      Math.min(tipX, e1x) - n1x < maxX &&
-      Math.max(tipY, e1y) + n1y > minY &&
-      Math.min(tipY, e1y) - n1y < maxY
-    ) {
-      return true;
-    }
-
-    const b2x = dirX * INCOMING_BARB_COS + dirY * INCOMING_BARB_SIN;
-    const b2y = -dirX * INCOMING_BARB_SIN + dirY * INCOMING_BARB_COS;
-    const e2x = tipX + b2x * barbLen;
-    const e2y = tipY + b2y * barbLen;
-    const n2x = Math.abs(b2y) * barbHalfW;
-    const n2y = Math.abs(b2x) * barbHalfW;
-    if (
-      Math.max(tipX, e2x) + n2x > minX &&
-      Math.min(tipX, e2x) - n2x < maxX &&
-      Math.max(tipY, e2y) + n2y > minY &&
-      Math.min(tipY, e2y) - n2y < maxY
-    ) {
-      return true;
-    }
-  }
-
-  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1366,73 +1166,10 @@ function emitLaneChargePass(
   // 2. Compact horizontal corner end-brackets framing origin & impact boundary
   const capLen = Math.min(halfW * 0.46, 12);
   if (capLen >= 2) {
-    if (
-      fillPaddedSegmentBatched(
-        g,
-        leftX,
-        topY,
-        leftX + capLen,
-        topY,
-        capW,
-        endPad,
-        color,
-        alpha,
-        scratch,
-        clipBounds,
-      )
-    ) {
-      emitted = true;
-    }
-    if (
-      fillPaddedSegmentBatched(
-        g,
-        rightX - capLen,
-        topY,
-        rightX,
-        topY,
-        capW,
-        endPad,
-        color,
-        alpha,
-        scratch,
-        clipBounds,
-      )
-    ) {
-      emitted = true;
-    }
-    if (
-      fillPaddedSegmentBatched(
-        g,
-        leftX,
-        botY,
-        leftX + capLen,
-        botY,
-        capW,
-        endPad,
-        color,
-        alpha,
-        scratch,
-        clipBounds,
-      )
-    ) {
-      emitted = true;
-    }
-    if (
-      fillPaddedSegmentBatched(
-        g,
-        rightX - capLen,
-        botY,
-        rightX,
-        botY,
-        capW,
-        endPad,
-        color,
-        alpha,
-        scratch,
-        clipBounds,
-      )
-    ) {
-      emitted = true;
+    for (let row = 0; row < 2; row += 1) {
+      const capY = row === 0 ? topY : botY;
+      if (fillPaddedSegmentBatched(g, leftX, capY, leftX + capLen, capY, capW, endPad, color, alpha, scratch, clipBounds)) emitted = true;
+      if (fillPaddedSegmentBatched(g, rightX - capLen, capY, rightX, capY, capW, endPad, color, alpha, scratch, clipBounds)) emitted = true;
     }
   }
 
@@ -1657,6 +1394,33 @@ function emitRangedDropPass(
   return emitted;
 }
 
+function emitCuePass(
+  g: TelegraphGraphicsLike,
+  kind: TelegraphKind,
+  x: number,
+  y: number,
+  radius: number,
+  width: number,
+  laneLength: number,
+  progress: number,
+  incomingAngle: number,
+  urgencyWeight: number,
+  isBacking: boolean,
+  color: number,
+  alpha: number,
+  scratch: FillStyleBatchScratch,
+  clipBounds: TelegraphClipBounds,
+  hasFastTri: boolean,
+): boolean {
+  if (kind === 'area_blast') {
+    return emitAreaBlastPass(g, x, y, radius, progress, urgencyWeight, isBacking, color, alpha, scratch, clipBounds, hasFastTri);
+  }
+  if (kind === 'lane_charge') {
+    return emitLaneChargePass(g, x, y, width, laneLength, progress, urgencyWeight, isBacking, color, alpha, scratch, clipBounds, hasFastTri);
+  }
+  return emitRangedDropPass(g, x, y, radius, progress, incomingAngle, urgencyWeight, isBacking, color, alpha, scratch, clipBounds, hasFastTri);
+}
+
 // ---------------------------------------------------------------------------
 // Public Zero-GC Drawing Entrypoints
 // ---------------------------------------------------------------------------
@@ -1798,53 +1562,27 @@ export function drawTelegraphCue(
     return false;
   }
 
-  // O(1) zero-GC foreground pre-cull BEFORE Pass 1: prevents grazing off-highway cues
-  // from emitting orphan dark `#0d1015` curb backing when foreground cannot intersect clipBounds.
-  const canOverlapFg =
-    kind === 'area_blast'
-      ? canAreaBlastForegroundOverlap(
-          spec.x,
-          spec.y,
-          radius,
-          spec.progress,
-          tone.urgencyWeight,
-          minX,
-          maxX,
-          minY,
-          maxY,
-        )
-      : kind === 'lane_charge'
-        ? canLaneChargeForegroundOverlap(
-            spec.x,
-            spec.y,
-            width,
-            laneLength,
-            spec.progress,
-            tone.urgencyWeight,
-            minX,
-            maxX,
-            minY,
-            maxY,
-          )
-        : canRangedDropForegroundOverlap(
-            spec.x,
-            spec.y,
-            radius,
-            spec.progress,
-            incomingAngle,
-            tone.urgencyWeight,
-            minX,
-            maxX,
-            minY,
-            maxY,
-          );
-  if (!canOverlapFg) {
+  // O(1) outer-AABB reject + exact zero-GC foreground probe for straddling cues before Pass 1 backing:
+  // guarantees 100% mathematical iff between Pass 1 #0d1015 backing and Pass 2 bright foreground
+  // across every corner, chamfer, end-cap, and tilted arrowhead angle on both WebGL and Canvas2D.
+  if (
+    !canCueRoughlyOverlapClip(
+      kind,
+      spec.x,
+      spec.y,
+      radius,
+      width,
+      laneLength,
+      tone.urgencyWeight,
+      minX,
+      maxX,
+      minY,
+      maxY,
+    )
+  ) {
     return false;
   }
 
-  // Exact zero-GC foreground probe for cues straddling clipBounds before Pass 1 backing:
-  // guarantees 100% mathematical iff between Pass 1 #0d1015 backing and Pass 2 bright foreground
-  // across every corner, chamfer, end-cap, and tilted arrowhead angle on both WebGL and Canvas2D.
   if (
     drawBacking &&
     !isCueStrictlyInsideClip(
@@ -1863,55 +1601,24 @@ export function drawTelegraphCue(
   ) {
     telegraphProbeHit = false;
     resetFillStyleBatch(TELEGRAPH_PROBE_BATCH_SCRATCH);
-    const probeGfx = hasFastTri ? TELEGRAPH_PROBE_WEBGL_GFX : TELEGRAPH_PROBE_CANVAS2D_GFX;
-    if (kind === 'area_blast') {
-      emitAreaBlastPass(
-        probeGfx,
-        spec.x,
-        spec.y,
-        radius,
-        spec.progress,
-        tone.urgencyWeight,
-        false,
-        tone.fgColor,
-        tone.fgAlpha,
-        TELEGRAPH_PROBE_BATCH_SCRATCH,
-        clipBounds,
-        hasFastTri,
-      );
-    } else if (kind === 'lane_charge') {
-      emitLaneChargePass(
-        probeGfx,
-        spec.x,
-        spec.y,
-        width,
-        laneLength,
-        spec.progress,
-        tone.urgencyWeight,
-        false,
-        tone.fgColor,
-        tone.fgAlpha,
-        TELEGRAPH_PROBE_BATCH_SCRATCH,
-        clipBounds,
-        hasFastTri,
-      );
-    } else {
-      emitRangedDropPass(
-        probeGfx,
-        spec.x,
-        spec.y,
-        radius,
-        spec.progress,
-        incomingAngle,
-        tone.urgencyWeight,
-        false,
-        tone.fgColor,
-        tone.fgAlpha,
-        TELEGRAPH_PROBE_BATCH_SCRATCH,
-        clipBounds,
-        hasFastTri,
-      );
-    }
+    emitCuePass(
+      hasFastTri ? TELEGRAPH_PROBE_WEBGL_GFX : TELEGRAPH_PROBE_CANVAS2D_GFX,
+      kind,
+      spec.x,
+      spec.y,
+      radius,
+      width,
+      laneLength,
+      spec.progress,
+      incomingAngle,
+      tone.urgencyWeight,
+      false,
+      tone.fgColor,
+      tone.fgAlpha,
+      TELEGRAPH_PROBE_BATCH_SCRATCH,
+      clipBounds,
+      hasFastTri,
+    );
     if (!telegraphProbeHit) {
       return false;
     }
@@ -1928,131 +1635,53 @@ export function drawTelegraphCue(
   let emitted = false;
 
   // Pass 1: Strict Plan-A dark backing (#0d1015) emitted BEFORE any bright foreground triangle
-  if (drawBacking) {
-    if (kind === 'area_blast') {
-      if (
-        emitAreaBlastPass(
-          g,
-          spec.x,
-          spec.y,
-          radius,
-          spec.progress,
-          tone.urgencyWeight,
-          true,
-          tone.backingColor,
-          tone.backingAlpha,
-          scratch,
-          clipBounds,
-          hasFastTri,
-        )
-      ) {
-        emitted = true;
-      }
-    } else if (kind === 'lane_charge') {
-      if (
-        emitLaneChargePass(
-          g,
-          spec.x,
-          spec.y,
-          width,
-          laneLength,
-          spec.progress,
-          tone.urgencyWeight,
-          true,
-          tone.backingColor,
-          tone.backingAlpha,
-          scratch,
-          clipBounds,
-          hasFastTri,
-        )
-      ) {
-        emitted = true;
-      }
-    } else {
-      if (
-        emitRangedDropPass(
-          g,
-          spec.x,
-          spec.y,
-          radius,
-          spec.progress,
-          incomingAngle,
-          tone.urgencyWeight,
-          true,
-          tone.backingColor,
-          tone.backingAlpha,
-          scratch,
-          clipBounds,
-          hasFastTri,
-        )
-      ) {
-        emitted = true;
-      }
-    }
+  if (
+    drawBacking &&
+    emitCuePass(
+      g,
+      kind,
+      spec.x,
+      spec.y,
+      radius,
+      width,
+      laneLength,
+      spec.progress,
+      incomingAngle,
+      tone.urgencyWeight,
+      true,
+      tone.backingColor,
+      tone.backingAlpha,
+      scratch,
+      clipBounds,
+      hasFastTri,
+    )
+  ) {
+    emitted = true;
   }
 
   // Pass 2: Bright WCAG-verified foreground geometry
-  if (drawForeground) {
-    if (kind === 'area_blast') {
-      if (
-        emitAreaBlastPass(
-          g,
-          spec.x,
-          spec.y,
-          radius,
-          spec.progress,
-          tone.urgencyWeight,
-          false,
-          tone.fgColor,
-          tone.fgAlpha,
-          scratch,
-          clipBounds,
-          hasFastTri,
-        )
-      ) {
-        emitted = true;
-      }
-    } else if (kind === 'lane_charge') {
-      if (
-        emitLaneChargePass(
-          g,
-          spec.x,
-          spec.y,
-          width,
-          laneLength,
-          spec.progress,
-          tone.urgencyWeight,
-          false,
-          tone.fgColor,
-          tone.fgAlpha,
-          scratch,
-          clipBounds,
-          hasFastTri,
-        )
-      ) {
-        emitted = true;
-      }
-    } else {
-      if (
-        emitRangedDropPass(
-          g,
-          spec.x,
-          spec.y,
-          radius,
-          spec.progress,
-          incomingAngle,
-          tone.urgencyWeight,
-          false,
-          tone.fgColor,
-          tone.fgAlpha,
-          scratch,
-          clipBounds,
-          hasFastTri,
-        )
-      ) {
-        emitted = true;
-      }
-    }
+  if (
+    drawForeground &&
+    emitCuePass(
+      g,
+      kind,
+      spec.x,
+      spec.y,
+      radius,
+      width,
+      laneLength,
+      spec.progress,
+      incomingAngle,
+      tone.urgencyWeight,
+      false,
+      tone.fgColor,
+      tone.fgAlpha,
+      scratch,
+      clipBounds,
+      hasFastTri,
+    )
+  ) {
+    emitted = true;
   }
 
   return emitted;
@@ -2068,7 +1697,7 @@ const INTERNAL_BATCH_PASS_OPTS: {
   passMode: TelegraphPassMode;
   batchScratch: FillStyleBatchScratch;
 } = {
-  clipBounds: TELEGRAPH_DEFAULT_CLIP_BOUNDS,
+  clipBounds: null as unknown as TelegraphClipBounds,
   flashVisible: false,
   flashIntensity: 0,
   timeMs: 0,

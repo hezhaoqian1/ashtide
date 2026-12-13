@@ -18,28 +18,24 @@ export interface BundleBudgetLimits {
   readonly requiredChunkPrefixes: readonly string[];
 }
 
-export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_400 * 1024;
+export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_650 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against github/main@8928fcd0 + Phaser Slim Round-4D 7-chunk build
-  // (zero-cycle split: phaser-engine, game-audio, game-data, game-sim, game-render, game-ui, index;
-  // phaser-engine ~333.4 KB raw / 88.4 KB gz9 / 72.0 KiB br11 after pruning FX/Utility pipelines,
-  // atlas parsers, DynamicTexture, GenerateTexture, AnimationManager, math 3D/easing/Vector2 extras,
-  // Camera follow/FX & Camera2D effects, ScenePlugin transitions, UpdateList idle queue, Matrix4/Vector3 3D,
-  // Device Video/Audio/CanvasFeatures/Fullscreen/DebugHeader, PathFollower/Texture/PostPipeline/GetBounds
-  // components, BitmapMask/GeometryMask, Utils.Array/StableSort, Structs.Map/List, DataManager,
-  // CacheManager, KeyCombo, Snapshot, Geom Circle/Ellipse/Triangle/Line & Rectangle sampling,
-  // Display.Color HSV/helpers, RandomDataGenerator extras, Loader.Events, GetPhysicsPlugins,
-  // CreateDOMContainer, and Windows FX duplicate module ID):
-  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4C (~341 KB),
-  // Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Round-4A Batch 1 (~372 KB), Round-3 (~394 KB),
-  // Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
-  maxTotalRawBytes: 3_100_000,
-  maxTotalGzipBytes: 860_000,
+  // Guardrails calibrated against full-roster github/main@f2700fdf (#460) + Phaser Slim Round-4F
+  // 7-chunk zero-cycle build (phaser-engine, game-audio, game-data, game-sim, game-render, game-ui,
+  // index; dist raw ~3,068 KB / gz9 ~838 KB, leaving ~382 KB raw / ~102 KB gz headroom for full
+  // 8-team feature expansion including dev-art telegraph wiring, 8/8 dev-combat, and Batch 4 50->60
+  // cards while keeping every single JS chunk strictly <= 1024 KiB, index.html <= 12 KiB, and
+  // phaser-engine strictly locked <= 307 KiB [-74.1% vs stock Phaser]):
+  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4E (~317 KB),
+  // Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB),
+  // Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
+  maxTotalRawBytes: 3_450_000,
+  maxTotalGzipBytes: 940_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
-  maxPhaserChunkBytes: 330 * 1024,
+  maxPhaserChunkBytes: 307 * 1024,
   maxIndexHtmlBytes: 12 * 1024,
-  maxZipBytes: 880 * 1024,
+  maxZipBytes: 960 * 1024,
   requiredChunkPrefixes: Object.freeze([
     'assets/index-',
     'assets/phaser-engine-',

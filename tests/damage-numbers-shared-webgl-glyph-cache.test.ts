@@ -31,6 +31,7 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
   let doubleDeletes = 0;
   let contextLost = false;
   let glContextLost = false;
+  let nullHandleNextUpload = false;
   let throwOnUpdateText = false;
   let throwOnUpdateTextMatch: ((t: { _text: string }) => boolean) | null = null;
 
@@ -69,15 +70,17 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
       dst: FakeGLTex | null,
     ): FakeGLTex {
       canvasToTextureCalls += 1;
+      const forceNullHandle = nullHandleNextUpload;
+      nullHandleNextUpload = false;
       if (dst !== null) {
         dst.pixels = canvas;
-        if (glContextLost) {
+        if (glContextLost || forceNullHandle) {
           dst.webGLTexture = null;
         }
         return dst;
       }
       const created = makeTex(canvas);
-      if (glContextLost) {
+      if (glContextLost || forceNullHandle) {
         created.webGLTexture = null;
       }
       return created;
@@ -334,7 +337,7 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
               frame.setSize(pixelW, pixelH);
             }
             if (frame.source) {
-              frame.source.glTexture = renderer.canvasToTexture(
+              frame.source.glTexture = textObj.renderer.canvasToTexture(
                 textObj.canvas,
                 frame.source.glTexture,
               );
@@ -381,7 +384,7 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
           destroy() {
             textObj.scene = undefined;
             if (frame.source?.glTexture) {
-              renderer.deleteTexture(frame.source.glTexture);
+              textObj.renderer.deleteTexture(frame.source.glTexture);
               frame.source.glTexture = null;
             }
             frame.source = null;
@@ -410,6 +413,9 @@ function createRealisticWebGLDamageScene(opts?: { resolution?: number }) {
     setContextLost: (lost: boolean) => {
       contextLost = lost;
       glContextLost = lost;
+    },
+    setNullHandleNextUpload: (v: boolean) => {
+      nullHandleNextUpload = v;
     },
     setThrowOnUpdateText: (v: boolean) => {
       throwOnUpdateText = v;
@@ -887,19 +893,21 @@ describe('Commit C4a: PhaserDamageNumberRenderer shared WebGL glyph texture cach
       expect(slot88.frame.glTexture!.destroyed).toBe(false);
       expect(slot88.frame.glTexture!.pixels!.snapshot).toContain('88|22px|800|#f8fafc|#090b10|r4');
 
-      // Also test setTextResolution during contextLost: no visible WebGL slot may end with glTexture === null
+      // Also test setTextResolution during contextLost: no visible WebGL slot may end with glTexture === null OR webGLTexture === null
       h.setContextLost(true);
       expect(() => dmgr.setTextResolution(3)).not.toThrow();
       for (const t of h.createdTexts.filter((x) => x.visible)) {
         expect(t.frame.glTexture).not.toBeNull();
+        expect(t.frame.glTexture!.webGLTexture).not.toBeNull();
       }
       dmgr.destroy();
       expect(h.liveTextures.size).toBe(0);
       expect(h.getDoubleDeletes()).toBe(0);
     }
 
-    // 2. P1 #3: Distinct renderer instances across >= 3 visible slots must NOT trigger unbounded mutual recursion
-    //    inside invalidateSharedGlyphCacheMidPass(), and must leave 0 visible slots with glTexture === null!
+    // 2. [Audit a9af5c96 · P1 #3 + Audit 7a7426b9 · P1 #3]: Distinct renderer instances across >= 3 visible slots
+    //    must NOT trigger unbounded mutual recursion, must NEVER alias textures across WebGL contexts (duplicate text),
+    //    and must leave 0 leaked textures on BOTH h1 and h2 after destroy()!
     {
       const h1 = createRealisticWebGLDamageScene({ resolution: 2 });
       const h2 = createRealisticWebGLDamageScene({ resolution: 2 });
@@ -920,10 +928,132 @@ describe('Commit C4a: PhaserDamageNumberRenderer shared WebGL glyph texture cach
       expect(h1.getUpdateTextCalls() - updatesBefore).toBeLessThan(15);
       for (const t of h1.createdTexts.filter((x) => x.visible)) {
         expect(t.frame.glTexture).not.toBeNull();
+        expect(t.frame.glTexture!.webGLTexture).not.toBeNull();
         expect(t.frame.glTexture!.destroyed).toBe(false);
       }
+
+      // Duplicate text across R1 (item1 '11') and R2 (item2 '11', item3 '11'):
+      // MUST NEVER alias an R1 texture onto an R2 slot!
+      const dup1 = makeItem(1, '11');
+      const dup2 = makeItem(2, '11');
+      const dup3 = makeItem(3, '11');
+      dmgr.render([dup1, dup2, dup3], [], 1, 16);
+      const slot0 = h1.createdTexts[0]!;
+      const slot1 = h1.createdTexts[1]!;
+      const slot2 = h1.createdTexts[2]!;
+      expect(slot0.visible).toBe(true);
+      expect(slot1.visible).toBe(true);
+      expect(slot2.visible).toBe(true);
+      expect(slot0.frame.glTexture).not.toBeNull();
+      expect(slot1.frame.glTexture).not.toBeNull();
+      expect(slot0.frame.glTexture).not.toBe(slot1.frame.glTexture);
+      expect(h1.liveTextures.has(slot0.frame.glTexture!)).toBe(true);
+      expect(h2.liveTextures.has(slot1.frame.glTexture!)).toBe(true);
+      expect(slot2.frame.glTexture).toBe(slot1.frame.glTexture);
+
       dmgr.destroy();
+      expect(h1.liveTextures.size).toBe(0);
+      expect(h2.liveTextures.size).toBe(0);
       expect(h1.getDoubleDeletes()).toBe(0);
+      expect(h2.getDoubleDeletes()).toBe(0);
+    }
+
+    // 3. [Audit 7a7426b9 · P1 #3 direct 2-frame trigger]: slot0 ('11') & slot1 ('22') both cached on R1 in Frame 1,
+    //    then slot1 switches to R2 and renders SAME text '11' in Frame 2 -> invalidateSharedGlyphCacheMidPass
+    //    repairs slot0 unshared on R1, and slot1 renders its own R2 texture (0 cross-context aliasing, 0 leaks)!
+    {
+      const h1 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const h2 = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h1.scene, 8, 2, 4);
+      dmgr.render([makeItem(1, '11'), makeItem(2, '22')], [], 1, 16);
+
+      const r2 = (h2.scene as unknown as { game: { renderer: typeof h1.createdTexts[0]['renderer'] } }).game.renderer;
+      h1.createdTexts[1]!.renderer = r2;
+
+      dmgr.render([makeItem(1, '11'), makeItem(2, '11')], [], 1, 16);
+      const slot0 = h1.createdTexts[0]!;
+      const slot1 = h1.createdTexts[1]!;
+      expect(slot0.visible).toBe(true);
+      expect(slot1.visible).toBe(true);
+      expect(slot0.frame.glTexture).not.toBeNull();
+      expect(slot1.frame.glTexture).not.toBeNull();
+      expect(slot0.frame.glTexture).not.toBe(slot1.frame.glTexture);
+      expect(h1.liveTextures.has(slot0.frame.glTexture!)).toBe(true);
+      expect(h2.liveTextures.has(slot1.frame.glTexture!)).toBe(true);
+
+      dmgr.destroy();
+      expect(h1.liveTextures.size).toBe(0);
+      expect(h2.liveTextures.size).toBe(0);
+      expect(h1.getDoubleDeletes()).toBe(0);
+      expect(h2.getDoubleDeletes()).toBe(0);
+    }
+  });
+
+  it('[Audit 7a7426b9 · P1 #2] deletes dead webGLTexture===null wrappers instead of poisoning freeSharedGlyphTextures or reusing them in-place, and hides null-handle slots', () => {
+    // 2a. Transient null-handle upload on slot A -> slot A is hidden, then next healthy miss deletes dead wrapper & recovers caching
+    {
+      const h = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h.scene, 8, 2, 4);
+
+      h.setNullHandleNextUpload(true);
+      dmgr.render([makeItem(1, '77')], [], 1, 16);
+      const slotA = h.createdTexts[0]!;
+      const deadTexA = slotA.frame.glTexture!;
+      expect(deadTexA).not.toBeNull();
+      expect(deadTexA.webGLTexture).toBeNull();
+      expect(slotA.visible).toBe(false);
+
+      // Next frame healthy miss ('88'): must delete deadTexA, allocate fresh valid wrapper, show slotA, and share with concurrent '88'
+      dmgr.render([makeItem(1, '88'), makeItem(2, '88')], [], 1, 16);
+      expect(deadTexA.destroyed).toBe(true);
+      expect(slotA.visible).toBe(true);
+      expect(slotA.frame.glTexture).not.toBeNull();
+      expect(slotA.frame.glTexture).not.toBe(deadTexA);
+      expect(slotA.frame.glTexture!.webGLTexture).not.toBeNull();
+      const slotB = h.createdTexts[1]!;
+      expect(slotB.visible).toBe(true);
+      expect(slotB.frame.glTexture).toBe(slotA.frame.glTexture);
+
+      dmgr.destroy();
+      expect(h.liveTextures.size).toBe(0);
+      expect(h.getDoubleDeletes()).toBe(0);
+    }
+
+    // 2b. Dead null-handle wrapper on slot B followed by shared cache hit MUST delete dead wrapper immediately
+    //     (NEVER push it into freeSharedGlyphTextures to poison subsequent slot C!)
+    {
+      const h = createRealisticWebGLDamageScene({ resolution: 2 });
+      const dmgr = new PhaserDamageNumberRenderer(h.scene, 8, 2, 4);
+
+      // Seed cached glyph '99' on slot 0
+      dmgr.render([makeItem(1, '99')], [], 1, 16);
+      const cachedTex99 = h.createdTexts[0]!.frame.glTexture!;
+      expect(cachedTex99.webGLTexture).not.toBeNull();
+
+      // Inject transient null-handle upload on slot 1 ('55')
+      h.setNullHandleNextUpload(true);
+      dmgr.render([makeItem(1, '99'), makeItem(2, '55')], [], 1, 16);
+      const slot1 = h.createdTexts[1]!;
+      const deadTexB = slot1.frame.glTexture!;
+      expect(deadTexB).not.toBeNull();
+      expect(deadTexB.webGLTexture).toBeNull();
+      expect(slot1.visible).toBe(false);
+
+      // Now slot 1 hits cached '99', and brand-new slot 2 misses with '66':
+      // deadTexB MUST be deleted (not recycled into freeSharedGlyphTextures), so slot 2 gets a live wrapper!
+      dmgr.render([makeItem(1, '99'), makeItem(2, '99'), makeItem(3, '66')], [], 1, 16);
+      expect(deadTexB.destroyed).toBe(true);
+      expect(slot1.visible).toBe(true);
+      expect(slot1.frame.glTexture).toBe(cachedTex99);
+      const slot2 = h.createdTexts[2]!;
+      expect(slot2.visible).toBe(true);
+      expect(slot2.frame.glTexture).not.toBeNull();
+      expect(slot2.frame.glTexture).not.toBe(deadTexB);
+      expect(slot2.frame.glTexture!.webGLTexture).not.toBeNull();
+
+      dmgr.destroy();
+      expect(h.liveTextures.size).toBe(0);
+      expect(h.getDoubleDeletes()).toBe(0);
     }
   });
 });

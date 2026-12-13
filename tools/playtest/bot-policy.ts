@@ -52,6 +52,7 @@ export interface BotControllerState {
   holdFireStartTick: number;
   holdFireStartHeatRatio: number;
   holdFireStartMaxAsherSimY: number;
+  holdFireStartMaxNonBossSimY: number;
   lastObservedTide: number | null;
   heatFlareStartTick: number;
   lastShotsFired: number;
@@ -1229,6 +1230,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       holdFireStartTick: -1000,
       holdFireStartHeatRatio: -1,
       holdFireStartMaxAsherSimY: -1,
+      holdFireStartMaxNonBossSimY: -1,
       lastObservedTide: null,
       heatFlareStartTick: -1000,
       lastShotsFired: -1,
@@ -3334,11 +3336,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (!a.isBoss && a.simY > maxNonBossSimY) {
           maxNonBossSimY = a.simY;
         }
-        // [R51-2] Track engageable shielded or heavy-hardness targets for Q5 #31 ballistics-casing-bypass T1->T2 pulsing
+        // [R51-2 / R76-3] Track engageable shielded, Boss, bastion elite, or heavy-hardness targets for Q5 #31 ballistics-casing-bypass T1->T2 pulsing
         if (
           !hasCasingBypassTarget &&
           isEngageableAsher(a) &&
           (a.shield > 0 ||
+            a.isBoss ||
+            a.eliteAffix === 'bastion' ||
+            (typeof a.name === 'string' && a.name.indexOf('磐甲') >= 0) ||
+            (typeof a.effectiveHardness === 'number' &&
+              Number.isFinite(a.effectiveHardness) &&
+              a.effectiveHardness >= 0.4 - 1e-9) ||
             a.kind === 'slag-aegis' ||
             a.kind === 'slag-carapace' ||
             a.kind === 'ash-warder' ||
@@ -3534,6 +3542,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.holdFireStartTick = -1000;
       controller.holdFireStartHeatRatio = -1;
       controller.holdFireStartMaxAsherSimY = -1;
+      controller.holdFireStartMaxNonBossSimY = -1;
       controller.pendingTargetTier = null;
       controller.lastThrottleTick = -1000;
       controller.lastHoldFire = false;
@@ -4416,9 +4425,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.holdFireStartHeatRatio >= 0 &&
         heatRatio <= controller.holdFireStartHeatRatio - 0.05;
       const risingEdgeWallBreach =
-        maxAsherSimY >= WALL_BREACH_BYPASS_Y &&
-        controller.holdFireStartMaxAsherSimY >= 0 &&
-        controller.holdFireStartMaxAsherSimY < WALL_BREACH_BYPASS_Y;
+        (maxAsherSimY >= WALL_BREACH_BYPASS_Y &&
+          controller.holdFireStartMaxAsherSimY >= 0 &&
+          controller.holdFireStartMaxAsherSimY < WALL_BREACH_BYPASS_Y) ||
+        (maxNonBossSimY >= WALL_BREACH_BYPASS_Y &&
+          controller.holdFireStartMaxNonBossSimY >= 0 &&
+          controller.holdFireStartMaxNonBossSimY < WALL_BREACH_BYPASS_Y);
       const allowHoldFireDwellBypass =
         bypassDwell ||
         hasBossInterruptTelegraph ||
@@ -4451,6 +4463,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             controller.holdFireStartTick = tick;
             controller.holdFireStartHeatRatio = heatRatio;
             controller.holdFireStartMaxAsherSimY = maxAsherSimY;
+            controller.holdFireStartMaxNonBossSimY = maxNonBossSimY;
           }
           controller.lastThrottleHoldFire = true;
           if (!heldByDwell) {
@@ -4465,6 +4478,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           controller.holdFireStartTick = -1000;
           controller.holdFireStartHeatRatio = -1;
           controller.holdFireStartMaxAsherSimY = -1;
+          controller.holdFireStartMaxNonBossSimY = -1;
         }
       } else if (holdFire && holdReason !== undefined && holdReason !== 'none') {
         controller.lastThrottleHoldReason = holdReason;
@@ -4724,8 +4738,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const cryoWouldBreachPenalty =
       heatRatio >= CRYO_LOW_REDLINE_MAX_RATIO - 0.02 &&
       heatRatio + nextShotCurrent > CRYO_HOT_PENALTY_START_RATIO - 0.01;
-    const cryoAbovePenaltyHold = cryoAbovePenalty && maxAsherSimY < 700;
-    const cryoWouldBreachHold = cryoWouldBreachPenalty && maxAsherSimY < 680;
+    const cryoAbovePenaltyHold = cryoAbovePenalty && maxNonBossSimY < 700;
+    const cryoWouldBreachHold = cryoWouldBreachPenalty && maxNonBossSimY < 680;
     const cryoHoldInvalidated =
       !hasCryoInversion || (!cryoAbovePenaltyHold && !cryoWouldBreachHold);
     const priorHoldReason = controller.lastThrottleHoldReason;
@@ -4845,6 +4859,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.holdFireStartTick = -1000;
       controller.holdFireStartHeatRatio = -1;
       controller.holdFireStartMaxAsherSimY = -1;
+      controller.holdFireStartMaxNonBossSimY = -1;
       controller.heatFlareStartTick = -1000;
       controller.prevNearScorchWakeIds = [];
       controller.prevNearScorchWakeYs = [];
@@ -5433,7 +5448,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const holdAbovePenalty =
           heatRatio >= cryoPenaltyStart - 0.01 &&
           !hasBossInterruptTelegraph &&
-          maxAsherSimY < 700;
+          maxNonBossSimY < 700;
         if (
           currentTier > 0 &&
           canEmitShift &&
@@ -5509,6 +5524,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
 
       // Regime 3: Inside [10%, 35%) -> step down T2/T3 -> T1 (with warmup exit hysteresis), oscillate T1 <-> T0 inside [10%, 30%]
+      const wouldBreachCryoPenalty =
+        heatRatio >= cryoMax - 0.02 &&
+        heatRatio + nextShotCurrent > cryoPenaltyStart - 0.01 &&
+        !hasBossInterruptTelegraph &&
+        maxNonBossSimY < 680;
       if (
         currentTier >= 2 &&
         (currentTier >= 3 ||
@@ -5521,7 +5541,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
-        return finish('down', shouldHoldFireOnDownshift());
+        const downshiftHold = shouldHoldFireOnDownshift();
+        return finish(
+          'down',
+          downshiftHold || wouldBreachCryoPenalty,
+          false,
+          false,
+          downshiftHold ? 'other' : wouldBreachCryoPenalty ? 'cryo' : 'none',
+        );
       }
       if (
         currentTier === 1 &&
@@ -5533,7 +5560,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 0;
-        return finish('down', shouldHoldFireOnDownshift());
+        const downshiftHold = shouldHoldFireOnDownshift();
+        return finish(
+          'down',
+          downshiftHold || wouldBreachCryoPenalty,
+          false,
+          false,
+          downshiftHold ? 'other' : wouldBreachCryoPenalty ? 'cryo' : 'none',
+        );
       }
       if (
         currentTier === 0 &&
@@ -5549,11 +5583,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return finish('up', shouldHoldFireOnUpshift(1));
       }
 
-      const wouldBreachCryoPenalty =
-        heatRatio >= cryoMax - 0.02 &&
-        heatRatio + nextShotCurrent > cryoPenaltyStart - 0.01 &&
-        !hasBossInterruptTelegraph &&
-        maxAsherSimY < 680;
       return finish(
         'none',
         cryoOverheatImminent || wouldBreachCryoPenalty,

@@ -615,7 +615,7 @@ export interface SlagPlateBarrierCueOptions {
 }
 
 /** Industrial wasteland dark-steel card surfaces (docs/CARDS.md §1.1–1.2). */
-export const CARD_SURFACE_COLORS = Object.freeze({
+export const CARD_SURFACE_COLORS = /*#__PURE__*/ Object.freeze({
   base: 0x14171d,
   elevated: 0x1b1f27,
   hover: 0x1e242e,
@@ -633,7 +633,7 @@ export const CARD_SURFACE_COLORS = Object.freeze({
 
 export const RELIC_FRAME_GOLD_HEX = CARD_SURFACE_COLORS.relicFrameGold;
 
-export const VISUAL_CARD_ARCHETYPES: readonly VisualCardArchetype[] = Object.freeze([
+export const VISUAL_CARD_ARCHETYPES: readonly VisualCardArchetype[] = /*#__PURE__*/ Object.freeze([
   'thermal',
   'pierce',
   'blast',
@@ -642,7 +642,7 @@ export const VISUAL_CARD_ARCHETYPES: readonly VisualCardArchetype[] = Object.fre
   'summon',
 ]);
 
-export const VISUAL_CARD_RARITIES: readonly VisualCardRarity[] = Object.freeze([
+export const VISUAL_CARD_RARITIES: readonly VisualCardRarity[] = /*#__PURE__*/ Object.freeze([
   'common',
   'rare',
   'relic',
@@ -650,8 +650,8 @@ export const VISUAL_CARD_RARITIES: readonly VisualCardRarity[] = Object.freeze([
 
 export const ARCHETYPE_VISUAL_STYLES: Readonly<
   Record<VisualCardArchetype, ArchetypeVisualStyle>
-> = Object.freeze({
-  thermal: Object.freeze({
+> = /*#__PURE__*/ Object.freeze({
+  thermal: /*#__PURE__*/ Object.freeze({
     id: 'thermal',
     label: '控温',
     borderHex: 0xdb7e2e,
@@ -659,7 +659,7 @@ export const ARCHETYPE_VISUAL_STYLES: Readonly<
     textCss: '#F5B16A',
     badgeBgHex: 0x2b1c12,
   }),
-  pierce: Object.freeze({
+  pierce: /*#__PURE__*/ Object.freeze({
     id: 'pierce',
     label: '穿透',
     borderHex: 0x569bc2,
@@ -667,7 +667,7 @@ export const ARCHETYPE_VISUAL_STYLES: Readonly<
     textCss: '#90CBEB',
     badgeBgHex: 0x13222a,
   }),
-  blast: Object.freeze({
+  blast: /*#__PURE__*/ Object.freeze({
     id: 'blast',
     label: '爆炸',
     borderHex: 0xd1545c,
@@ -675,7 +675,7 @@ export const ARCHETYPE_VISUAL_STYLES: Readonly<
     textCss: '#F5959B',
     badgeBgHex: 0x2a1618,
   }),
-  chain: Object.freeze({
+  chain: /*#__PURE__*/ Object.freeze({
     id: 'chain',
     label: '连锁',
     borderHex: 0xb9a83a,
@@ -683,7 +683,7 @@ export const ARCHETYPE_VISUAL_STYLES: Readonly<
     textCss: '#E3D474',
     badgeBgHex: 0x262111,
   }),
-  shield: Object.freeze({
+  shield: /*#__PURE__*/ Object.freeze({
     id: 'shield',
     label: '护盾',
     borderHex: 0x4fa384,
@@ -691,7 +691,7 @@ export const ARCHETYPE_VISUAL_STYLES: Readonly<
     textCss: '#87D4B6',
     badgeBgHex: 0x13241e,
   }),
-  summon: Object.freeze({
+  summon: /*#__PURE__*/ Object.freeze({
     id: 'summon',
     label: '召唤',
     borderHex: 0x967db8,
@@ -702,8 +702,8 @@ export const ARCHETYPE_VISUAL_STYLES: Readonly<
 });
 
 export const RARITY_VISUAL_STYLES: Readonly<Record<VisualCardRarity, RarityVisualStyle>> =
-  Object.freeze({
-    common: Object.freeze({
+  /*#__PURE__*/ Object.freeze({
+    common: /*#__PURE__*/ Object.freeze({
       id: 'common',
       label: '制式',
       pipLabel: '制式 ◆',
@@ -715,7 +715,7 @@ export const RARITY_VISUAL_STYLES: Readonly<Record<VisualCardRarity, RarityVisua
       hasCornerBrackets: false,
       hasTopCrest: false,
     }),
-    rare: Object.freeze({
+    rare: /*#__PURE__*/ Object.freeze({
       id: 'rare',
       label: '精铸',
       pipLabel: '精铸 ◆◆',
@@ -727,7 +727,7 @@ export const RARITY_VISUAL_STYLES: Readonly<Record<VisualCardRarity, RarityVisua
       hasCornerBrackets: true,
       hasTopCrest: false,
     }),
-    relic: Object.freeze({
+    relic: /*#__PURE__*/ Object.freeze({
       id: 'relic',
       label: '遗物',
       pipLabel: '遗物 ◆◆◆',
@@ -830,7 +830,7 @@ const EMBER_SPREAD_1 = new Float64Array([0]);
 const EMBER_SPREAD_2 = new Float64Array([-0.38, 0.38]);
 const EMBER_SPREAD_3 = new Float64Array([-0.68, 0, 0.68]);
 const EMBER_SPREAD_4 = new Float64Array([-0.90, -0.30, 0.30, 0.90]);
-const EMBER_SPREAD_TABLES = Object.freeze([
+const EMBER_SPREAD_TABLES = /*#__PURE__*/ Object.freeze([
   EMBER_SPREAD_1,
   EMBER_SPREAD_2,
   EMBER_SPREAD_3,
@@ -972,7 +972,7 @@ function mixLinearColorHex(a: number, b: number, t: number): number {
 }
 
 /** Precomputed common-tier brushed-steel frame colors (55% archetype + 45% #7F8996 in linear light). */
-const COMMON_FRAME_HEX_BY_ARCHETYPE: Readonly<Record<VisualCardArchetype, number>> = Object.freeze({
+const COMMON_FRAME_HEX_BY_ARCHETYPE: Readonly<Record<VisualCardArchetype, number>> = /*#__PURE__*/ Object.freeze({
   thermal: mixLinearColorHex(
     CARD_SURFACE_COLORS.commonSteelMix,
     ARCHETYPE_VISUAL_STYLES.thermal.borderHex,
@@ -1155,6 +1155,91 @@ export function computeContrastRatio(fgHex: number, bgHex: number): number {
 // Polygon Primitives (Zero arc(), Zero roundedRect(), Zero Allocation)
 // ---------------------------------------------------------------------------
 
+const FAST_BATCH_MAX_COORD = 65_536;
+
+function isFastRectEligibleWebGL(x: number, y: number, w: number, h: number): boolean {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    w === 0 ||
+    h === 0
+  ) {
+    return false;
+  }
+  const x1 = x + w;
+  const y1 = y + h;
+  return (
+    Number.isFinite(x1) &&
+    Number.isFinite(y1) &&
+    Math.abs(x) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(y) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(w) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(h) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(x1) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(y1) <= FAST_BATCH_MAX_COORD &&
+    Math.fround(x1) !== Math.fround(x) &&
+    Math.fround(y1) !== Math.fround(y)
+  );
+}
+
+function fillRectFastSafe(
+  g: ProceduralGraphicsLike,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): boolean {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    w === 0 ||
+    h === 0
+  ) {
+    return false;
+  }
+  if (typeof g.fillTriangle === 'function' && !isFastRectEligibleWebGL(x, y, w, h)) {
+    return false;
+  }
+  g.fillRect(x, y, w, h);
+  return true;
+}
+
+function fillStyledRectFastSafe(
+  g: ProceduralGraphicsLike,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: number,
+  alpha: number,
+  styleSet = false,
+): boolean {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    w === 0 ||
+    h === 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return styleSet;
+  }
+  if (typeof g.fillTriangle === 'function' && !isFastRectEligibleWebGL(x, y, w, h)) {
+    return styleSet;
+  }
+  if (!styleSet) {
+    g.fillStyle(color, alpha);
+  }
+  g.fillRect(x, y, w, h);
+  return true;
+}
+
 export function fillPolyDisk(
   g: ProceduralGraphicsLike,
   cx: number,
@@ -1196,8 +1281,29 @@ export function strokePolyRing(
   cy: number,
   r: number,
   segs: number,
+  lineWidth?: number,
+  color?: number,
+  alpha?: number,
+  bounds?: ClipBoundsRect | undefined,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (hasInvalidProvidedBounds(bounds)) {
+    return;
+  }
+  if (lineWidth !== undefined && color !== undefined) {
+    drawRingOutlineFast(
+      g,
+      cx,
+      cy,
+      r,
+      segs,
+      lineWidth,
+      color,
+      alpha === undefined ? 1 : alpha,
+      bounds,
+    );
     return;
   }
   const table = selectUnitCircle(segs);
@@ -1219,6 +1325,10 @@ export function strokePolyArc(
   startAngle: number,
   endAngle: number,
   segs: number,
+  lineWidth?: number,
+  color?: number,
+  alpha?: number,
+  bounds?: ClipBoundsRect | undefined,
 ): void {
   const span = endAngle - startAngle;
   if (
@@ -1229,6 +1339,25 @@ export function strokePolyArc(
     !Number.isFinite(span) ||
     Math.abs(span) <= 1e-6
   ) {
+    return;
+  }
+  if (hasInvalidProvidedBounds(bounds)) {
+    return;
+  }
+  if (lineWidth !== undefined && color !== undefined) {
+    drawArcOutlineFast(
+      g,
+      cx,
+      cy,
+      r,
+      startAngle,
+      endAngle,
+      segs,
+      lineWidth,
+      color,
+      alpha === undefined ? 1 : alpha,
+      bounds,
+    );
     return;
   }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
@@ -1288,61 +1417,6 @@ function fillDiamond(
   g.lineTo(cx + rx, cy);
   g.lineTo(cx, cy + ry);
   g.lineTo(cx - rx, cy);
-  g.closePath();
-  g.fillPath();
-}
-
-function fillClippedDiamond(
-  g: ProceduralGraphicsLike,
-  cx: number,
-  cy: number,
-  r: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
-    return;
-  }
-  const clampedCx = clamp(cx, minX, maxX);
-  const clampedCy = clamp(cy, minY, maxY);
-  const dxOut = Math.abs(cx - clampedCx);
-  const dyOut = Math.abs(cy - clampedCy);
-  if (dxOut + dyOut >= r) {
-    return;
-  }
-
-  const rY = r - dxOut;
-  const rX = r - dyOut;
-  const topX = clampedCx;
-  const topY = clamp(cy - rY, minY, maxY);
-  const rightX = clamp(cx + rX, minX, maxX);
-  const rightY = clampedCy;
-  const botX = clampedCx;
-  const botY = clamp(cy + rY, minY, maxY);
-  const leftX = clamp(cx - rX, minX, maxX);
-  const leftY = clampedCy;
-
-  if (typeof g.fillTriangle === 'function') {
-    const rightArea = Math.abs((rightX - topX) * (botY - topY) - (rightY - topY) * (botX - topX));
-    const leftArea = Math.abs((botX - topX) * (leftY - topY) - (botY - topY) * (leftX - topX));
-    if (rightArea > 1e-6) {
-      g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
-    }
-    if (leftArea > 1e-6) {
-      g.fillTriangle(topX, topY, botX, botY, leftX, leftY);
-    }
-    if (rightArea <= 1e-6 && leftArea <= 1e-6) {
-      g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
-    }
-    return;
-  }
-  g.beginPath();
-  g.moveTo(topX, topY);
-  g.lineTo(rightX, rightY);
-  g.lineTo(botX, botY);
-  g.lineTo(leftX, leftY);
   g.closePath();
   g.fillPath();
 }
@@ -1598,7 +1672,7 @@ function fillChamferedCard(
 ): void {
   if (typeof g.fillTriangle === 'function') {
     if (chamfer <= 0) {
-      g.fillRect(x, y, w, h);
+      fillRectFastSafe(g, x, y, w, h);
       return;
     }
     const x1 = x + w - chamfer;
@@ -1632,7 +1706,7 @@ function fillChamferedPill(
   if (typeof g.fillTriangle === 'function') {
     const b = clamp(bevel, 0, Math.min(w, h) * 0.4);
     if (b <= 0) {
-      g.fillRect(x, y, w, h);
+      fillRectFastSafe(g, x, y, w, h);
       return;
     }
     const x0 = x + b;
@@ -1707,8 +1781,7 @@ export function drawArchetypeVectorIcon(
 
       // Inner pressurized thermal column fill
       const coreW = 0.14 * r;
-      g.fillStyle(safeColor, 0.92);
-      g.fillRect(cx - coreW * 0.5, cy - 0.22 * r, coreW, 0.68 * r);
+      fillStyledRectFastSafe(g, cx - coreW * 0.5, cy - 0.22 * r, coreW, 0.68 * r, safeColor, 0.92);
 
       // Left 3 graduation notches
       let segs = 0;
@@ -1850,11 +1923,11 @@ export function drawArchetypeVectorIcon(
       // Four corner rivet studs (bounded proportionally so even tiny icons stay inside size box)
       const rivetS = Math.min(0.24 * r, Math.max(1.6, 0.14 * r));
       const halfRiv = rivetS * 0.5;
-      g.fillStyle(safeColor, 0.96);
+      let rivStyle = false;
       for (let i = 0; i < 4; i += 1) {
         const rx = cx + ICON_SHIELD_RIVETS[i * 2]! * r;
         const ry = cy + ICON_SHIELD_RIVETS[i * 2 + 1]! * r;
-        g.fillRect(rx - halfRiv, ry - halfRiv, rivetS, rivetS);
+        rivStyle = fillStyledRectFastSafe(g, rx - halfRiv, ry - halfRiv, rivetS, rivetS, safeColor, 0.96, rivStyle);
       }
       break;
     }
@@ -1867,8 +1940,7 @@ export function drawArchetypeVectorIcon(
       drawSegmentQuadFast(g, cx - 0.52 * r, cy + 0.40 * r, cx + 0.52 * r, cy + 0.40 * r, thinW, safeColor, 0.85);
 
       // Upper turret receiver block
-      g.fillStyle(safeColor, 0.92);
-      g.fillRect(cx - 0.34 * r, cy - 0.30 * r, 0.68 * r, 0.44 * r);
+      fillStyledRectFastSafe(g, cx - 0.34 * r, cy - 0.30 * r, 0.68 * r, 0.44 * r, safeColor, 0.92);
 
       // Twin barrels / beacon masts rising above receiver + transverse collar bar
       let segs = pushCardSeg(0, cx - 0.18 * r, cy - 0.30 * r, cx - 0.18 * r, cy - 0.88 * r);
@@ -1907,7 +1979,7 @@ export function drawArchetypeVectorIcon(
 // Batch 4B Procedural Card-Face Emblems (#41, #48, #54, #58, #60)
 // ---------------------------------------------------------------------------
 
-export const BATCH4B_CARD_EMBLEM_IDS = Object.freeze([
+export const BATCH4B_CARD_EMBLEM_IDS = /*#__PURE__*/ Object.freeze([
   'tide-volatile-ashfall',
   'tide-storm-pylon-surge',
   'survival-thermal-shield-capacitor',
@@ -2033,8 +2105,7 @@ export function drawBatch4bCardEmblem(
     case 'chassis-thermal-sink-tower': {
       // #58 散热导炉桩: industrial furnace-fin radiator pylon + 3 pairs of cooling fins + outer aura hex
       drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, cx, cy, 0.88 * r, thinW, safeColor, 0.48);
-      g.fillStyle(safeColor, 0.90);
-      g.fillRect(cx - 0.22 * r, cy - 0.62 * r, 0.44 * r, 1.24 * r);
+      fillStyledRectFastSafe(g, cx - 0.22 * r, cy - 0.62 * r, 0.44 * r, 1.24 * r, safeColor, 0.90);
 
       // 3 stepped radiator fin tiers + heavy pedestal
       let segs = pushCardSeg(0, cx - 0.68 * r, cy - 0.36 * r, cx + 0.68 * r, cy - 0.36 * r);
@@ -2052,9 +2123,8 @@ export function drawBatch4bCardEmblem(
     case 'tide-gravity-barricade-rig': {
       // #60 磁阻路障桩: twin armored barricade pylons flanking a magnetic funnel channel
       // Left & right armored pylon blocks
-      g.fillStyle(safeColor, 0.92);
-      g.fillRect(cx - 0.82 * r, cy - 0.56 * r, 0.34 * r, 1.16 * r);
-      g.fillRect(cx + 0.48 * r, cy - 0.56 * r, 0.34 * r, 1.16 * r);
+      const pylonStyle = fillStyledRectFastSafe(g, cx - 0.82 * r, cy - 0.56 * r, 0.34 * r, 1.16 * r, safeColor, 0.92, false);
+      fillStyledRectFastSafe(g, cx + 0.48 * r, cy - 0.56 * r, 0.34 * r, 1.16 * r, safeColor, 0.92, pylonStyle);
 
       // Twin pylon cross-bridge + inward funnel chevrons squeezing toward center axis
       let segs = pushCardSeg(0, cx - 0.50 * r, cy - 0.42 * r, cx + 0.50 * r, cy - 0.42 * r);
@@ -2077,7 +2147,7 @@ export function drawBatch4bCardEmblem(
 // Batch 4A Procedural Card-Face Emblems (#27, #34, #40, #47, #51)
 // ---------------------------------------------------------------------------
 
-export const BATCH4A_CARD_EMBLEM_IDS = Object.freeze([
+export const BATCH4A_CARD_EMBLEM_IDS = /*#__PURE__*/ Object.freeze([
   'tide-kiln-draft-bellows',
   'tide-rail-corridor-protocol',
   'ballistics-shatter-breach-charge',
@@ -2127,8 +2197,7 @@ export function drawBatch4aCardEmblem(
   switch (cardId) {
     case 'tide-kiln-draft-bellows': {
       // #27 灰窑鼓风潮: kiln bellows nozzle housing + twin sweeping rightward heat-wind chevrons + ember diamond
-      g.fillStyle(safeColor, 0.90);
-      g.fillRect(cx - 0.86 * r, cy - 0.44 * r, 0.34 * r, 0.88 * r);
+      fillStyledRectFastSafe(g, cx - 0.86 * r, cy - 0.44 * r, 0.34 * r, 0.88 * r, safeColor, 0.90);
       g.fillStyle(safeColor, 0.34);
       fillConvexQuad(
         g,
@@ -2154,9 +2223,8 @@ export function drawBatch4aCardEmblem(
 
     case 'tide-rail-corridor-protocol': {
       // #34 铁轨双渠令: twin vertical steel rail tracks + 3 horizontal crossties + central mutual-guard diamond
-      g.fillStyle(safeColor, 0.94);
-      g.fillRect(cx - 0.68 * r, cy - 0.88 * r, 0.22 * r, 1.76 * r);
-      g.fillRect(cx + 0.46 * r, cy - 0.88 * r, 0.22 * r, 1.76 * r);
+      const railBarStyle = fillStyledRectFastSafe(g, cx - 0.68 * r, cy - 0.88 * r, 0.22 * r, 1.76 * r, safeColor, 0.94, false);
+      fillStyledRectFastSafe(g, cx + 0.46 * r, cy - 0.88 * r, 0.22 * r, 1.76 * r, safeColor, 0.94, railBarStyle);
 
       let segs = pushCardSeg(0, cx - 0.86 * r, cy - 0.52 * r, cx + 0.86 * r, cy - 0.52 * r);
       segs = pushCardSeg(segs, cx - 0.86 * r, cy, cx + 0.86 * r, cy);
@@ -2170,14 +2238,13 @@ export function drawBatch4aCardEmblem(
 
     case 'ballistics-shatter-breach-charge': {
       // #40 破盾定向装药: fractured lower-left shield arc + directional outward shatter cone + 3 blast rays
-      if (typeof g.fillTriangle === 'function') {
-        g.fillStyle(safeColor, 0.24);
-        g.fillTriangle(
-          cx - 0.40 * r, cy + 0.40 * r,
-          cx + 0.26 * r, cy - 0.86 * r,
-          cx + 0.86 * r, cy - 0.26 * r,
-        );
-      }
+      g.fillStyle(safeColor, 0.24);
+      fillSingleTriangle(
+        g,
+        cx - 0.40 * r, cy + 0.40 * r,
+        cx + 0.26 * r, cy - 0.86 * r,
+        cx + 0.86 * r, cy - 0.26 * r,
+      );
       // Breached shield plate arc at lower-left
       let segs = pushCardSeg(0, cx - 0.78 * r, cy + 0.06 * r, cx - 0.44 * r, cy + 0.44 * r);
       segs = pushCardSeg(segs, cx - 0.44 * r, cy + 0.44 * r, cx - 0.06 * r, cy + 0.78 * r);
@@ -2227,9 +2294,8 @@ export function drawBatch4aCardEmblem(
       drawTableStrokeFast(g, ICON_SHIELD_POLY, cx, cy, r, true, strokeW, safeColor, 1);
 
       // Twin cast slag armor bars
-      g.fillStyle(safeColor, 0.90);
-      g.fillRect(cx - 0.38 * r, cy - 0.30 * r, 0.76 * r, 0.18 * r);
-      g.fillRect(cx - 0.32 * r, cy + 0.20 * r, 0.64 * r, 0.16 * r);
+      const barStyle = fillStyledRectFastSafe(g, cx - 0.38 * r, cy - 0.30 * r, 0.76 * r, 0.18 * r, safeColor, 0.90, false);
+      fillStyledRectFastSafe(g, cx - 0.32 * r, cy + 0.20 * r, 0.64 * r, 0.16 * r, safeColor, 0.90, barStyle);
 
       // Upward repair-to-barrier conversion chevron
       let segs = pushCardSeg(0, cx - 0.24 * r, cy + 0.10 * r, cx, cy - 0.10 * r);
@@ -2313,14 +2379,13 @@ function drawCornerIronsRelic(
   if (w >= 28 && h >= 28) {
     const trX = Math.min(x + w - c - 6.5, chamferMaxXAtY(x, y, w, c, y + 5.5) - 6.5);
     const blX = x + c + 4;
-    g.fillStyle(goldColor, 0.96);
-    g.fillRect(x + 5.5, y + 5.5, 2.5, 2.5);
+    let rivStyle = fillStyledRectFastSafe(g, x + 5.5, y + 5.5, 2.5, 2.5, goldColor, 0.96, false);
     if (trX >= x + 9) {
-      g.fillRect(trX, y + 5.5, 2.5, 2.5);
+      rivStyle = fillStyledRectFastSafe(g, trX, y + 5.5, 2.5, 2.5, goldColor, 0.96, rivStyle);
     }
-    g.fillRect(x + w - 8, y + h - 8, 2.5, 2.5);
+    rivStyle = fillStyledRectFastSafe(g, x + w - 8, y + h - 8, 2.5, 2.5, goldColor, 0.96, rivStyle);
     if (blX + 2.5 <= x + w - 9) {
-      g.fillRect(blX, y + h - 8, 2.5, 2.5);
+      fillStyledRectFastSafe(g, blX, y + h - 8, 2.5, 2.5, goldColor, 0.96, rivStyle);
     }
   }
 }
@@ -2355,6 +2420,9 @@ export function drawUpgradeCardChrome(
     w <= 0 ||
     h <= 0
   ) {
+    return;
+  }
+  if (typeof g.fillTriangle === 'function' && !isFastRectEligibleWebGL(x, y, w, h)) {
     return;
   }
 
@@ -2392,7 +2460,7 @@ export function drawUpgradeCardChrome(
   );
   if (typeof g.fillTriangle === 'function') {
     if (headerCut <= 0) {
-      g.fillRect(x, y, w, headerH);
+      fillRectFastSafe(g, x, y, w, headerH);
     } else if (headerCut < headerH) {
       const vx1 = x + w - c;
       const vx2 = x + w - c + headerCut;
@@ -2469,7 +2537,7 @@ export function drawUpgradeCardChrome(
       g.fillTriangle(x, y, x + stripeW, y, x + stripeW, botRightY);
       g.fillTriangle(x, y, x + stripeW, botRightY, x, botLeftY);
     } else if (c <= 0) {
-      g.fillRect(x, y, stripeW, h);
+      fillRectFastSafe(g, x, y, stripeW, h);
     } else {
       g.fillTriangle(x, y, x + stripeW, y, x + stripeW, y + h);
       g.fillTriangle(x, y, x + stripeW, y + h, x + c, y + h);
@@ -2515,8 +2583,7 @@ export function drawUpgradeCardChrome(
     const rx = Math.min(x + w - c - 6.5, chamferMaxXAtY(x, y, w, c, y + 6) - 6.5);
     const ry = y + 6;
     if (rx >= x + stripeW + 2 && ry + 3.5 <= y + h - 2) {
-      g.fillStyle(commonFrameColor, 0.92);
-      g.fillRect(rx, ry, 3.5, 3.5);
+      fillStyledRectFastSafe(g, rx, ry, 3.5, 3.5, commonFrameColor, 0.92);
     }
   } else if (rarityId === 'rare') {
     // Inset 3px 1.0px inner chamfered frame
@@ -2599,9 +2666,8 @@ export function drawUpgradeCardChrome(
       drawPolylineFast(g, CARD_POLY_SCRATCH, 4, 1.5, CARD_SURFACE_COLORS.relicFrameGold, 0.98, CARD_CLIP_SCRATCH);
 
       // Twin serial-plate micro-rivets
-      g.fillStyle(CARD_SURFACE_COLORS.relicFrameGold, 0.96);
-      g.fillRect(crestCx - crestHalfBot + 3, y + crestH * 0.35, 2, 2);
-      g.fillRect(crestCx + crestHalfBot - 5, y + crestH * 0.35, 2, 2);
+      const crestRivStyle = fillStyledRectFastSafe(g, crestCx - crestHalfBot + 3, y + crestH * 0.35, 2, 2, CARD_SURFACE_COLORS.relicFrameGold, 0.96, false);
+      fillStyledRectFastSafe(g, crestCx + crestHalfBot - 5, y + crestH * 0.35, 2, 2, CARD_SURFACE_COLORS.relicFrameGold, 0.96, crestRivStyle);
     }
 
     // Gentle breathing sheen strictly gated by flashEnabled & flashIntensity (0% or reducedMotion => steady-state!)
@@ -2735,45 +2801,21 @@ function emitConvexQuadFast(
   alpha: number,
   styleSet: boolean,
 ): boolean {
-  if (typeof g.fillTriangle !== 'function' || !Number.isFinite(alpha) || alpha <= 0) {
+  if (
+    typeof g.fillTriangle !== 'function' ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x3) ||
+    !Number.isFinite(y3)
+  ) {
     return styleSet;
   }
-  if (
-    !hasClip ||
-    (x0 >= loX &&
-      x0 <= hiX &&
-      y0 >= loY &&
-      y0 <= hiY &&
-      x1 >= loX &&
-      x1 <= hiX &&
-      y1 >= loY &&
-      y1 <= hiY &&
-      x2 >= loX &&
-      x2 <= hiX &&
-      y2 >= loY &&
-      y2 <= hiY &&
-      x3 >= loX &&
-      x3 <= hiX &&
-      y3 >= loY &&
-      y3 <= hiY)
-  ) {
-    const a1 = Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0));
-    const a2 = Math.abs((x2 - x0) * (y3 - y0) - (y2 - y0) * (x3 - x0));
-    if (a1 <= 1e-6 && a2 <= 1e-6) {
-      return styleSet;
-    }
-    if (!styleSet) {
-      g.fillStyle(color, alpha);
-    }
-    if (a1 > 1e-6) {
-      g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    }
-    if (a2 > 1e-6) {
-      g.fillTriangle(x0, y0, x2, y2, x3, y3);
-    }
-    return true;
-  }
-
   QUAD_CLIP_BUF_A[0] = x0;
   QUAD_CLIP_BUF_A[1] = y0;
   QUAD_CLIP_BUF_A[2] = x1;
@@ -2783,58 +2825,20 @@ function emitConvexQuadFast(
   QUAD_CLIP_BUF_A[6] = x3;
   QUAD_CLIP_BUF_A[7] = y3;
 
-  let n = clipConvexPolyEdge(QUAD_CLIP_BUF_A, 4, QUAD_CLIP_BUF_B, 0, loX);
-  if (n < 3) {
-    return styleSet;
-  }
-  n = clipConvexPolyEdge(QUAD_CLIP_BUF_B, n, QUAD_CLIP_BUF_A, 1, hiX);
-  if (n < 3) {
-    return styleSet;
-  }
-  n = clipConvexPolyEdge(QUAD_CLIP_BUF_A, n, QUAD_CLIP_BUF_B, 2, loY);
-  if (n < 3) {
-    return styleSet;
-  }
-  n = clipConvexPolyEdge(QUAD_CLIP_BUF_B, n, QUAD_CLIP_BUF_A, 3, hiY);
-  if (n < 3) {
-    return styleSet;
-  }
-
-  for (let i = 0; i < n; i += 1) {
-    QUAD_CLIP_BUF_A[i * 2] = clamp(QUAD_CLIP_BUF_A[i * 2]!, loX, hiX);
-    QUAD_CLIP_BUF_A[i * 2 + 1] = clamp(QUAD_CLIP_BUF_A[i * 2 + 1]!, loY, hiY);
-  }
-
-  const vx0 = QUAD_CLIP_BUF_A[0]!;
-  const vy0 = QUAD_CLIP_BUF_A[1]!;
-  let hasNonDegenerateTri = false;
-  for (let i = 1; i + 1 < n; i += 1) {
-    const ax = QUAD_CLIP_BUF_A[i * 2]!;
-    const ay = QUAD_CLIP_BUF_A[i * 2 + 1]!;
-    const bx = QUAD_CLIP_BUF_A[(i + 1) * 2]!;
-    const by = QUAD_CLIP_BUF_A[(i + 1) * 2 + 1]!;
-    if (Math.abs((ax - vx0) * (by - vy0) - (ay - vy0) * (bx - vx0)) > 1e-6) {
-      hasNonDegenerateTri = true;
-      break;
+  let n = 4;
+  if (
+    hasClip &&
+    (Math.min(x0, x1, x2, x3) < loX ||
+      Math.max(x0, x1, x2, x3) > hiX ||
+      Math.min(y0, y1, y2, y3) < loY ||
+      Math.max(y0, y1, y2, y3) > hiY)
+  ) {
+    n = clipConvexPolyRect(QUAD_CLIP_BUF_A, QUAD_CLIP_BUF_B, 4, loX, hiX, loY, hiY);
+    if (n < 3) {
+      return styleSet;
     }
   }
-  if (!hasNonDegenerateTri) {
-    return styleSet;
-  }
-
-  if (!styleSet) {
-    g.fillStyle(color, alpha);
-  }
-  for (let i = 1; i + 1 < n; i += 1) {
-    const ax = QUAD_CLIP_BUF_A[i * 2]!;
-    const ay = QUAD_CLIP_BUF_A[i * 2 + 1]!;
-    const bx = QUAD_CLIP_BUF_A[(i + 1) * 2]!;
-    const by = QUAD_CLIP_BUF_A[(i + 1) * 2 + 1]!;
-    if (Math.abs((ax - vx0) * (by - vy0) - (ay - vy0) * (bx - vx0)) > 1e-6) {
-      g.fillTriangle(vx0, vy0, ax, ay, bx, by);
-    }
-  }
-  return true;
+  return emitTriangleFanFromBufWebGL(g, QUAD_CLIP_BUF_A, n, color, alpha, styleSet);
 }
 
 function emitSegmentQuadBatched(
@@ -3157,6 +3161,9 @@ export function drawMiteredPolylineFast(
     }
   }
   if (n < 2) {
+    return;
+  }
+  if (hasInvalidProvidedBounds(bounds)) {
     return;
   }
 
@@ -3912,11 +3919,10 @@ export function drawWorldDeployable(
 
     // Corner mounting bolts
     const boltOff = padHalf * 0.64;
-    g.fillStyle(0x7c8796, 0.88);
-    g.fillRect(dep.x - boltOff - 1, dep.y - boltOff - 1, 2, 2);
-    g.fillRect(dep.x + boltOff - 1, dep.y - boltOff - 1, 2, 2);
-    g.fillRect(dep.x - boltOff - 1, dep.y + boltOff - 1, 2, 2);
-    g.fillRect(dep.x + boltOff - 1, dep.y + boltOff - 1, 2, 2);
+    let boltStyle = fillStyledRectFastSafe(g, dep.x - boltOff - 1, dep.y - boltOff - 1, 2, 2, 0x7c8796, 0.88, false);
+    boltStyle = fillStyledRectFastSafe(g, dep.x + boltOff - 1, dep.y - boltOff - 1, 2, 2, 0x7c8796, 0.88, boltStyle);
+    boltStyle = fillStyledRectFastSafe(g, dep.x - boltOff - 1, dep.y + boltOff - 1, 2, 2, 0x7c8796, 0.88, boltStyle);
+    fillStyledRectFastSafe(g, dep.x + boltOff - 1, dep.y + boltOff - 1, 2, 2, 0x7c8796, 0.88, boltStyle);
 
     // Twin light autocannon barrels pointing inward toward road
     let barrelSegs = 0;
@@ -4028,27 +4034,34 @@ export function drawWorldDeployable(
         const litAlpha = lerp(0.86, 1.0, effFlash);
         const emptyColor = 0x748296;
 
-        g.fillStyle(0x141820, 0.94);
-        g.fillRect(bgX, bgY, bgW, bgH);
+        fillStyledRectFastSafe(g, bgX, bgY, bgW, bgH, 0x141820, 0.94);
 
         const pipGap = 1.2;
         const pipW = (trayW - pipGap * (maxCharges - 1)) / maxCharges;
         if (maxCharges <= 6 && pipW >= 1.5) {
           for (let p = 0; p < maxCharges; p += 1) {
             const isLit = p < charges;
-            g.fillStyle(isLit ? litColor : emptyColor, isLit ? litAlpha : 0.88);
-            g.fillRect(trayX + p * (pipW + pipGap), trayY, pipW, trayH);
+            fillStyledRectFastSafe(
+              g,
+              trayX + p * (pipW + pipGap),
+              trayY,
+              pipW,
+              trayH,
+              isLit ? litColor : emptyColor,
+              isLit ? litAlpha : 0.88,
+            );
           }
         } else {
-          g.fillStyle(emptyColor, 0.88);
-          g.fillRect(trayX, trayY, trayW, trayH);
+          fillStyledRectFastSafe(g, trayX, trayY, trayW, trayH, emptyColor, 0.88);
           if (charges > 0) {
-            g.fillStyle(litColor, litAlpha);
-            g.fillRect(
+            fillStyledRectFastSafe(
+              g,
               trayX,
               trayY,
               Math.min(trayW, Math.max(Math.min(2, trayW), trayW * (charges / maxCharges))),
               trayH,
+              litColor,
+              litAlpha,
             );
           }
         }
@@ -4387,12 +4400,7 @@ export function drawArcChainBolt(
     }
     if (dist < 1e-3) {
       const nodeR = isStormPylon || opts.viaPylon ? 3.5 : 2.6;
-      g.fillStyle(outerOffColor, throttledAlpha);
-      if (hasClip) {
-        fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
-      } else {
-        fillDiamond(g, sx, sy, nodeR, nodeR);
-      }
+      fillClippedCenteredDiamond(g, sx, sy, nodeR, hasClip, loX, hiX, loY, hiY, outerOffColor, throttledAlpha, false);
       return;
     }
     const segCount = clamp(Math.round(dist / 26), 3, ARC_BOLT_MAX_SEGS);
@@ -4428,19 +4436,9 @@ export function drawArcChainBolt(
     const nodeR = isStormPylon || opts.viaPylon ? 3.5 : 2.6;
     if (isBright) {
       const backNodeR = nodeR + 1.0;
-      g.fillStyle(0x0d1015, backAlpha);
-      if (hasClip) {
-        fillClippedDiamond(g, sx, sy, backNodeR, loX, hiX, loY, hiY);
-      } else {
-        fillDiamond(g, sx, sy, backNodeR, backNodeR);
-      }
+      fillClippedCenteredDiamond(g, sx, sy, backNodeR, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, false);
     }
-    g.fillStyle(coreColor, coreAlpha);
-    if (hasClip) {
-      fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
-    } else {
-      fillDiamond(g, sx, sy, nodeR, nodeR);
-    }
+    fillClippedCenteredDiamond(g, sx, sy, nodeR, hasClip, loX, hiX, loY, hiY, coreColor, coreAlpha, false);
     return;
   }
 
@@ -4477,14 +4475,8 @@ export function drawArcChainBolt(
   if (isBright) {
     drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     const backNodeR = nodeR + 1.0;
-    g.fillStyle(0x0d1015, backAlpha);
-    if (hasClip) {
-      fillClippedDiamond(g, sx, sy, backNodeR, loX, hiX, loY, hiY);
-      fillClippedDiamond(g, ex, ey, backNodeR, loX, hiX, loY, hiY);
-    } else {
-      fillDiamond(g, sx, sy, backNodeR, backNodeR);
-      fillDiamond(g, ex, ey, backNodeR, backNodeR);
-    }
+    const backNodeStyle = fillClippedCenteredDiamond(g, sx, sy, backNodeR, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, false);
+    fillClippedCenteredDiamond(g, ex, ey, backNodeR, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backNodeStyle);
   }
 
   // Pass 1: outer electric halo
@@ -4495,14 +4487,8 @@ export function drawArcChainBolt(
 
   // Pass 3: endpoint contact nodes (clamped strictly inside clipBounds)
   const nodeAlpha = baseAlpha * lerp(0.74, 0.96, effFlash);
-  g.fillStyle(coreColor, nodeAlpha);
-  if (hasClip) {
-    fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
-    fillClippedDiamond(g, ex, ey, nodeR, loX, hiX, loY, hiY);
-  } else {
-    fillDiamond(g, sx, sy, nodeR, nodeR);
-    fillDiamond(g, ex, ey, nodeR, nodeR);
-  }
+  const nodeStyle = fillClippedCenteredDiamond(g, sx, sy, nodeR, hasClip, loX, hiX, loY, hiY, coreColor, nodeAlpha, false);
+  fillClippedCenteredDiamond(g, ex, ey, nodeR, hasClip, loX, hiX, loY, hiY, coreColor, nodeAlpha, nodeStyle);
 }
 
 // ---------------------------------------------------------------------------
@@ -4752,6 +4738,10 @@ function strokeClippedPolyArc(
   }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
   if (hasInvalidProvidedBounds(bounds)) return;
+  if (typeof g.fillTriangle === 'function' && hasLazyStyle) {
+    drawArcOutlineFast(g, cx, cy, r, startAngle, endAngle, count, lineWidth, color, safeAlpha, bounds);
+    return;
+  }
   if (!hasValidBounds(bounds)) {
     if (hasLazyStyle) {
       g.lineStyle(lineWidth, color, safeAlpha);
@@ -4936,8 +4926,7 @@ export function drawGuardrailBankshotSpark(
   const coreR = lerp(3.0, 4.2, effFlash);
   const coreAlpha = baseAlpha * lerp(0.78, 0.98, effFlash);
   const coreVisible =
-    !hasClip ||
-    Math.abs(x - clamp(x, loX, hiX)) + Math.abs(y - clamp(y, loY, hiY)) < coreR;
+    !hasClip || isDiamondVisibleInRect(x, y, coreR, coreR, loX, hiX, loY, hiY);
 
   if (isBright) {
     // [R58-F4] Bright-mode +2.0px 0x0d1015 @ 0.75-0.76 dark backing on ricochet rays & core strictly before foreground
@@ -4953,12 +4942,7 @@ export function drawGuardrailBankshotSpark(
       );
     }
     if (coreVisible) {
-      g.fillStyle(0x0d1015, backAlpha);
-      if (hasClip) {
-        fillClippedDiamond(g, x, y, coreR + 1.0, loX, hiX, loY, hiY);
-      } else {
-        fillDiamond(g, x, y, coreR + 1.0, coreR + 1.0);
-      }
+      fillClippedCenteredDiamond(g, x, y, coreR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, false);
     }
   }
   strokeScratchSegs(
@@ -4972,12 +4956,7 @@ export function drawGuardrailBankshotSpark(
   );
 
   if (coreVisible) {
-    g.fillStyle(coreColor, coreAlpha);
-    if (hasClip) {
-      fillClippedDiamond(g, x, y, coreR, loX, hiX, loY, hiY);
-    } else {
-      fillDiamond(g, x, y, coreR, coreR);
-    }
+    fillClippedCenteredDiamond(g, x, y, coreR, hasClip, loX, hiX, loY, hiY, coreColor, coreAlpha, false);
   }
 }
 
@@ -5003,6 +4982,9 @@ export function drawConcussionShockRing(
   const fade = 1 - t;
   const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) {
+    return;
+  }
+  if (hasInvalidProvidedBounds(opts.clipBounds)) {
     return;
   }
   const baseFade = 1 - t * t;
@@ -5420,20 +5402,21 @@ export function drawEmberDetonationBurst(
       const distScale = 0.82 + 0.28 * (0.5 + 0.5 * deterministicSignedUnit(safeSeed, i * 31 + 11));
       const sx = x + Math.cos(baseAngle + jitter) * shardDist * distScale;
       const sy = y + Math.sin(baseAngle + jitter) * shardDist * distScale;
-      if (hasClip) {
-        if (isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
-          if (!backShardStyleSet) {
-            g.fillStyle(0x0d1015, backAlpha);
-            backShardStyleSet = true;
-          }
-          fillClippedDiamond(g, sx, sy, backShardR, loX, hiX, loY, hiY);
-        }
-      } else {
-        if (!backShardStyleSet) {
-          g.fillStyle(0x0d1015, backAlpha);
-          backShardStyleSet = true;
-        }
-        fillDiamond(g, sx, sy, backShardR, backShardR);
+      if (!hasClip || isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
+        backShardStyleSet = fillClippedCenteredDiamond(
+          g,
+          sx,
+          sy,
+          backShardR,
+          hasClip,
+          loX,
+          hiX,
+          loY,
+          hiY,
+          0x0d1015,
+          backAlpha,
+          backShardStyleSet,
+        );
       }
     }
   }
@@ -5459,21 +5442,20 @@ export function drawEmberDetonationBurst(
     const distScale = 0.82 + 0.28 * (0.5 + 0.5 * deterministicSignedUnit(safeSeed, i * 31 + 11));
     const sx = x + Math.cos(baseAngle + jitter) * shardDist * distScale;
     const sy = y + Math.sin(baseAngle + jitter) * shardDist * distScale;
-    if (hasClip) {
-      if (isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
-        if (!shardStyleSet) {
-          g.fillStyle(shardColor, shardAlpha);
-          shardStyleSet = true;
-        }
-        fillClippedDiamond(g, sx, sy, shardR, loX, hiX, loY, hiY);
-      }
-    } else {
-      if (!shardStyleSet) {
-        g.fillStyle(shardColor, shardAlpha);
-        shardStyleSet = true;
-      }
-      fillDiamond(g, sx, sy, shardR, shardR);
-    }
+    shardStyleSet = fillClippedCenteredDiamond(
+      g,
+      sx,
+      sy,
+      shardR,
+      hasClip,
+      loX,
+      hiX,
+      loY,
+      hiY,
+      shardColor,
+      shardAlpha,
+      shardStyleSet,
+    );
   }
 }
 
@@ -5567,6 +5549,46 @@ function strokeScratchSegs(
     }
     return styleSet;
   }
+  if (hasValidBounds(bounds)) {
+    const loX = Math.min(bounds.minX, bounds.maxX);
+    const hiX = Math.max(bounds.minX, bounds.maxX);
+    const loY = Math.min(bounds.minY, bounds.maxY);
+    const hiY = Math.max(bounds.minY, bounds.maxY);
+    let drew = false;
+    for (let i = 0; i < segCount; i += 1) {
+      const base = i * 4;
+      if (
+        clipSegmentToRect(
+          buf[base]!,
+          buf[base + 1]!,
+          buf[base + 2]!,
+          buf[base + 3]!,
+          loX,
+          hiX,
+          loY,
+          hiY,
+        )
+      ) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          if (!drew) {
+            g.lineStyle(lineWidth, color, alpha);
+            g.beginPath();
+            drew = true;
+          }
+          g.moveTo(cx0, cy0);
+          g.lineTo(cx1, cy1);
+        }
+      }
+    }
+    if (drew) {
+      g.strokePath();
+    }
+    return false;
+  }
   g.lineStyle(lineWidth, color, alpha);
   g.beginPath();
   for (let i = 0; i < segCount; i += 1) {
@@ -5585,44 +5607,22 @@ function clipConvexPolyEdge(
   edge: 0 | 1 | 2 | 3,
   limit: number,
 ): number {
-  if (srcCount < 3) {
-    return 0;
-  }
+  if (srcCount < 3) return 0;
+  const isX = edge < 2;
+  const isMin = (edge & 1) === 0;
   const maxDstVerts = dst.length >> 1;
   let dstCount = 0;
   let sx = src[(srcCount - 1) * 2]!;
   let sy = src[(srcCount - 1) * 2 + 1]!;
-  let sIn =
-    edge === 0 ? sx >= limit : edge === 1 ? sx <= limit : edge === 2 ? sy >= limit : sy <= limit;
+  let sIn = isMin ? (isX ? sx : sy) >= limit : (isX ? sx : sy) <= limit;
 
   for (let i = 0; i < srcCount; i += 1) {
     const ex = src[i * 2]!;
     const ey = src[i * 2 + 1]!;
-    const eIn =
-      edge === 0 ? ex >= limit : edge === 1 ? ex <= limit : edge === 2 ? ey >= limit : ey <= limit;
+    const eIn = isMin ? (isX ? ex : ey) >= limit : (isX ? ex : ey) <= limit;
 
-    if (eIn) {
-      if (!sIn && dstCount < maxDstVerts) {
-        if (edge === 0 || edge === 1) {
-          const dx = ex - sx;
-          const t = Math.abs(dx) > 1e-12 ? (limit - sx) / dx : 0;
-          dst[dstCount * 2] = limit;
-          dst[dstCount * 2 + 1] = sy + t * (ey - sy);
-        } else {
-          const dy = ey - sy;
-          const t = Math.abs(dy) > 1e-12 ? (limit - sy) / dy : 0;
-          dst[dstCount * 2] = sx + t * (ex - sx);
-          dst[dstCount * 2 + 1] = limit;
-        }
-        dstCount += 1;
-      }
-      if (dstCount < maxDstVerts) {
-        dst[dstCount * 2] = ex;
-        dst[dstCount * 2 + 1] = ey;
-        dstCount += 1;
-      }
-    } else if (sIn && dstCount < maxDstVerts) {
-      if (edge === 0 || edge === 1) {
+    if (eIn !== sIn && dstCount < maxDstVerts) {
+      if (isX) {
         const dx = ex - sx;
         const t = Math.abs(dx) > 1e-12 ? (limit - sx) / dx : 0;
         dst[dstCount * 2] = limit;
@@ -5635,12 +5635,79 @@ function clipConvexPolyEdge(
       }
       dstCount += 1;
     }
+    if (eIn && dstCount < maxDstVerts) {
+      dst[dstCount * 2] = ex;
+      dst[dstCount * 2 + 1] = ey;
+      dstCount += 1;
+    }
 
     sx = ex;
     sy = ey;
     sIn = eIn;
   }
   return dstCount;
+}
+
+function clipConvexPolyRect(
+  bufA: Float64Array,
+  bufB: Float64Array,
+  vertexCount: number,
+  loX: number,
+  hiX: number,
+  loY: number,
+  hiY: number,
+): number {
+  let n = clipConvexPolyEdge(bufA, vertexCount, bufB, 0, loX);
+  if (n < 3) return 0;
+  n = clipConvexPolyEdge(bufB, n, bufA, 1, hiX);
+  if (n < 3) return 0;
+  n = clipConvexPolyEdge(bufA, n, bufB, 2, loY);
+  if (n < 3) return 0;
+  n = clipConvexPolyEdge(bufB, n, bufA, 3, hiY);
+  if (n < 3) return 0;
+  for (let i = 0; i < n; i += 1) {
+    bufA[i * 2] = clamp(bufA[i * 2]!, loX, hiX);
+    bufA[i * 2 + 1] = clamp(bufA[i * 2 + 1]!, loY, hiY);
+  }
+  return n;
+}
+
+function emitTriangleFanFromBufWebGL(
+  g: ProceduralGraphicsLike,
+  buf: Float64Array,
+  n: number,
+  color: number,
+  alpha: number,
+  styleSet: boolean,
+): boolean {
+  const x0 = buf[0]!;
+  const y0 = buf[1]!;
+  if (!(Math.abs(x0) <= FAST_BATCH_MAX_COORD && Math.abs(y0) <= FAST_BATCH_MAX_COORD)) {
+    return styleSet;
+  }
+  let curStyle = styleSet;
+  for (let i = 1; i + 1 < n; i += 1) {
+    const ax = buf[i * 2]!;
+    const ay = buf[i * 2 + 1]!;
+    const bx = buf[(i + 1) * 2]!;
+    const by = buf[(i + 1) * 2 + 1]!;
+    if (
+      Math.abs(ax) <= FAST_BATCH_MAX_COORD &&
+      Math.abs(ay) <= FAST_BATCH_MAX_COORD &&
+      Math.abs(bx) <= FAST_BATCH_MAX_COORD &&
+      Math.abs(by) <= FAST_BATCH_MAX_COORD
+    ) {
+      const triArea2 = Math.abs((ax - x0) * (by - y0) - (ay - y0) * (bx - x0));
+      if (Number.isFinite(triArea2) && triArea2 > 1e-6) {
+        if (!curStyle) {
+          g.fillStyle(color, alpha);
+          curStyle = true;
+        }
+        g.fillTriangle!(x0, y0, ax, ay, bx, by);
+      }
+    }
+  }
+  return curStyle;
 }
 
 /**
@@ -5660,30 +5727,18 @@ function fillClippedConvexPolyInBufA(
   styleSet: boolean,
 ): boolean {
   if (vertexCount < 3 || vertexCount > 12 || !Number.isFinite(alpha) || alpha <= 0) {
-    return false;
+    return styleSet;
   }
   let n = vertexCount;
   if (hasClip) {
-    n = clipConvexPolyEdge(POLY_CLIP_BUF_A, n, POLY_CLIP_BUF_B, 0, loX);
+    n = clipConvexPolyRect(POLY_CLIP_BUF_A, POLY_CLIP_BUF_B, n, loX, hiX, loY, hiY);
     if (n < 3) {
-      return false;
+      return styleSet;
     }
-    n = clipConvexPolyEdge(POLY_CLIP_BUF_B, n, POLY_CLIP_BUF_A, 1, hiX);
-    if (n < 3) {
-      return false;
-    }
-    n = clipConvexPolyEdge(POLY_CLIP_BUF_A, n, POLY_CLIP_BUF_B, 2, loY);
-    if (n < 3) {
-      return false;
-    }
-    n = clipConvexPolyEdge(POLY_CLIP_BUF_B, n, POLY_CLIP_BUF_A, 3, hiY);
-    if (n < 3) {
-      return false;
-    }
-    for (let i = 0; i < n; i += 1) {
-      POLY_CLIP_BUF_A[i * 2] = clamp(POLY_CLIP_BUF_A[i * 2]!, loX, hiX);
-      POLY_CLIP_BUF_A[i * 2 + 1] = clamp(POLY_CLIP_BUF_A[i * 2 + 1]!, loY, hiY);
-    }
+  }
+
+  if (typeof g.fillTriangle === 'function') {
+    return emitTriangleFanFromBufWebGL(g, POLY_CLIP_BUF_A, n, color, alpha, styleSet);
   }
 
   const x0 = POLY_CLIP_BUF_A[0]!;
@@ -5696,32 +5751,20 @@ function fillClippedConvexPolyInBufA(
     const by = POLY_CLIP_BUF_A[(i + 1) * 2 + 1]!;
     totalArea2 += Math.abs((ax - x0) * (by - y0) - (ay - y0) * (bx - x0));
   }
-  if (totalArea2 <= 1e-6) {
-    return false;
+  if (!Number.isFinite(totalArea2) || !(totalArea2 > 1e-6)) {
+    return styleSet;
   }
 
   if (!styleSet) {
     g.fillStyle(color, alpha);
   }
-  if (typeof g.fillTriangle === 'function') {
-    for (let i = 1; i + 1 < n; i += 1) {
-      const ax = POLY_CLIP_BUF_A[i * 2]!;
-      const ay = POLY_CLIP_BUF_A[i * 2 + 1]!;
-      const bx = POLY_CLIP_BUF_A[(i + 1) * 2]!;
-      const by = POLY_CLIP_BUF_A[(i + 1) * 2 + 1]!;
-      if (Math.abs((ax - x0) * (by - y0) - (ay - y0) * (bx - x0)) > 1e-6) {
-        g.fillTriangle(x0, y0, ax, ay, bx, by);
-      }
-    }
-  } else {
-    g.beginPath();
-    g.moveTo(x0, y0);
-    for (let i = 1; i < n; i += 1) {
-      g.lineTo(POLY_CLIP_BUF_A[i * 2]!, POLY_CLIP_BUF_A[i * 2 + 1]!);
-    }
-    g.closePath();
-    g.fillPath();
+  g.beginPath();
+  g.moveTo(x0, y0);
+  for (let i = 1; i < n; i += 1) {
+    g.lineTo(POLY_CLIP_BUF_A[i * 2]!, POLY_CLIP_BUF_A[i * 2 + 1]!);
   }
+  g.closePath();
+  g.fillPath();
   return true;
 }
 
@@ -5790,12 +5833,12 @@ export function drawQuenchCryoCone(
     // zero translucent body fill, zero triangle self-overlap, ceiling <= 0.054 keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7
     const throttledAlpha = visFade * lerp(0.048, 0.054, effFlash) * clamp01(alphaScale / 0.24);
     const throtArcW = Math.min(curRange * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
-    drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, throtArcW, frostOffColor, throttledAlpha, opts.clipBounds, true);
+    const arcStyle = drawArcOutlineFast(g, originX, originY, curRange, startAngle, endAngle, 6, throtArcW, frostOffColor, throttledAlpha, opts.clipBounds, true, false);
     const railEndR = curRange > 0.25 + 1e-6 ? Math.max(0.25, curRange - throtArcW) * Math.cos(halfAngle / 6) : 0;
     if (railEndR > nearR + 1e-3) {
       const throtRailW = lerp(1.4, 2.0, effFlash) * (0.55 + 0.45 * fade);
       if (typeof g.fillTriangle === 'function') {
-        const rs = emitRadialRibbonFast(g, originX, originY, startAngle, nearR, railEndR, 0, throtRailW, startAngle, angle, hasClip, loX, hiX, loY, hiY, frostOffColor, throttledAlpha, false);
+        const rs = emitRadialRibbonFast(g, originX, originY, startAngle, nearR, railEndR, 0, throtRailW, startAngle, angle, hasClip, loX, hiX, loY, hiY, frostOffColor, throttledAlpha, arcStyle);
         emitRadialRibbonFast(g, originX, originY, endAngle, nearR, railEndR, throtRailW, 0, angle, endAngle, hasClip, loX, hiX, loY, hiY, frostOffColor, throttledAlpha, rs);
       } else {
         let segs = 0;
@@ -6869,7 +6912,7 @@ function fillClippedOctagon(
   alpha: number,
   styleSet = false,
 ): boolean {
-  if (r <= 1e-6) return false;
+  if (!Number.isFinite(r) || r <= 1e-6) return styleSet;
   const step = TWO_PI / 8;
   for (let i = 0; i < 8; i += 1) {
     const a = phase + i * step;
@@ -6923,7 +6966,7 @@ function fillClippedCenteredDiamond(
   alpha: number,
   styleSet = false,
 ): boolean {
-  if (r <= 1e-6 || !Number.isFinite(alpha) || alpha <= 0) return styleSet;
+  if (!Number.isFinite(r) || r <= 1e-6 || !Number.isFinite(alpha) || alpha <= 0) return styleSet;
   if (hasClip) {
     if (isDiamondVisibleInRect(cx, cy, r, r, loX, hiX, loY, hiY)) {
       if (!styleSet) g.fillStyle(color, alpha);
@@ -7634,7 +7677,7 @@ function fillClippedHexagon(
   alpha: number,
   styleSet = false,
 ): boolean {
-  if (r <= 1e-6) return false;
+  if (!Number.isFinite(r) || r <= 1e-6) return styleSet;
   for (let i = 0; i < 6; i += 1) {
     POLY_CLIP_BUF_A[i * 2] = cx + table[i * 2]! * r;
     POLY_CLIP_BUF_A[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
@@ -8560,6 +8603,7 @@ export function drawExpansionCombatPipStrip(
   const w = opts.width !== undefined && Number.isFinite(opts.width) && opts.width > 0 ? opts.width : 74;
   const h = opts.height !== undefined && Number.isFinite(opts.height) && opts.height > 0 ? opts.height : 16;
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (typeof g.fillTriangle === 'function' && !isFastRectEligibleWebGL(x, y, w, h)) return;
 
   const maxPips = clamp(
     opts.maxPips !== undefined && Number.isFinite(opts.maxPips) ? Math.trunc(opts.maxPips) : 5,
@@ -8571,8 +8615,7 @@ export function drawExpansionCombatPipStrip(
   const useTri = typeof g.fillTriangle === 'function';
 
   // Pass 0: Dark backing plate (0x0d1015 @ 0.85) strictly before all rim, glyph & pip geometry
-  g.fillStyle(0x0d1015, 0.85);
-  g.fillRect(x, y, w, h);
+  fillStyledRectFastSafe(g, x, y, w, h, 0x0d1015, 0.85);
 
   const isFurnace = opts.kind === 'furnace';
   const isArmed = isFurnace && opts.armed === true;
@@ -8588,11 +8631,10 @@ export function drawExpansionCombatPipStrip(
       : lerpColorHex(0x469cb8, 0x6cc4de, effFlash);
   const rimAlpha = isArmed ? lerp(0.96, 1.0, effFlash) : lerp(0.92, 0.96, effFlash);
   const rimT = isArmed ? 1.5 : 1.0;
-  g.fillStyle(rimColor, rimAlpha);
-  g.fillRect(x, y, w, rimT);
-  g.fillRect(x, y + h - rimT, w, rimT);
-  g.fillRect(x, y, isArmed ? 2.5 : rimT, h);
-  g.fillRect(x + w - rimT, y, rimT, h);
+  let rimStyle = fillStyledRectFastSafe(g, x, y, w, rimT, rimColor, rimAlpha, false);
+  rimStyle = fillStyledRectFastSafe(g, x, y + h - rimT, w, rimT, rimColor, rimAlpha, rimStyle);
+  rimStyle = fillStyledRectFastSafe(g, x, y, isArmed ? 2.5 : rimT, h, rimColor, rimAlpha, rimStyle);
+  fillStyledRectFastSafe(g, x + w - rimT, y, rimT, h, rimColor, rimAlpha, rimStyle);
 
   // 2. Compact diegetic left glyph (forge flame for #24, lightning bolt for #44; fillTriangle/fillRect only)
   const accentColor = isFurnace
@@ -8610,23 +8652,37 @@ export function drawExpansionCombatPipStrip(
       ? lerp(0.94, 0.98, effFlash)
       : lerp(0.96, 1.0, effFlash);
 
-  g.fillStyle(accentColor, accentAlpha);
+  let accentStyle = false;
+  const glyphFastSafe =
+    useTri &&
+    Math.abs(x + 4.5) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(x + 12.5) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(y + 2.8) <= FAST_BATCH_MAX_COORD &&
+    Math.abs(y + 13.2) <= FAST_BATCH_MAX_COORD;
   if (isFurnace) {
     if (useTri) {
-      g.fillTriangle!(x + 8.5, y + 3.0, x + 4.5, y + 10.4, x + 12.5, y + 10.4);
+      if (glyphFastSafe) {
+        g.fillStyle(accentColor, accentAlpha);
+        accentStyle = true;
+        g.fillTriangle!(x + 8.5, y + 3.0, x + 4.5, y + 10.4, x + 12.5, y + 10.4);
+      }
     } else {
-      g.fillRect(x + 7.0, y + 3.5, 3.0, 3.5);
-      g.fillRect(x + 5.0, y + 7.0, 7.0, 3.4);
+      accentStyle = fillStyledRectFastSafe(g, x + 7.0, y + 3.5, 3.0, 3.5, accentColor, accentAlpha, accentStyle);
+      accentStyle = fillStyledRectFastSafe(g, x + 5.0, y + 7.0, 7.0, 3.4, accentColor, accentAlpha, accentStyle);
     }
-    g.fillRect(x + 5.0, y + 11.2, 7.0, 1.8);
+    accentStyle = fillStyledRectFastSafe(g, x + 5.0, y + 11.2, 7.0, 1.8, accentColor, accentAlpha, accentStyle);
   } else {
     if (useTri) {
-      g.fillTriangle!(x + 10.2, y + 2.8, x + 5.2, y + 8.4, x + 9.2, y + 8.4);
-      g.fillTriangle!(x + 7.6, y + 7.4, x + 11.8, y + 7.4, x + 6.8, y + 13.2);
+      if (glyphFastSafe) {
+        g.fillStyle(accentColor, accentAlpha);
+        accentStyle = true;
+        g.fillTriangle!(x + 10.2, y + 2.8, x + 5.2, y + 8.4, x + 9.2, y + 8.4);
+        g.fillTriangle!(x + 7.6, y + 7.4, x + 11.8, y + 7.4, x + 6.8, y + 13.2);
+      }
     } else {
-      g.fillRect(x + 7.2, y + 3.0, 3.2, 4.5);
-      g.fillRect(x + 6.0, y + 7.2, 4.8, 2.2);
-      g.fillRect(x + 6.4, y + 9.2, 3.2, 3.8);
+      accentStyle = fillStyledRectFastSafe(g, x + 7.2, y + 3.0, 3.2, 4.5, accentColor, accentAlpha, accentStyle);
+      accentStyle = fillStyledRectFastSafe(g, x + 6.0, y + 7.2, 4.8, 2.2, accentColor, accentAlpha, accentStyle);
+      accentStyle = fillStyledRectFastSafe(g, x + 6.4, y + 9.2, 3.2, 3.8, accentColor, accentAlpha, accentStyle);
     }
   }
 
@@ -8640,15 +8696,14 @@ export function drawExpansionCombatPipStrip(
   const emptyAlpha = isCooling ? 0.94 : 0.96;
 
   if (filled > 0) {
-    // accentColor/accentAlpha already active from glyph
     for (let i = 0; i < filled; i += 1) {
-      g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, pipH);
+      accentStyle = fillStyledRectFastSafe(g, pipX0 + i * (pipW + pipGap), pipY, pipW, pipH, accentColor, accentAlpha, accentStyle);
     }
   }
   if (filled < maxPips) {
-    g.fillStyle(emptyColor, emptyAlpha);
+    let emptyStyle = false;
     for (let i = filled; i < maxPips; i += 1) {
-      g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, pipH);
+      emptyStyle = fillStyledRectFastSafe(g, pipX0 + i * (pipW + pipGap), pipY, pipW, pipH, emptyColor, emptyAlpha, emptyStyle);
     }
   }
 }
@@ -8667,6 +8722,7 @@ export function drawVolatileAshfallShellCue(
   }
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
@@ -8747,6 +8803,7 @@ export function drawVolatileAshfallBlast(
   const easeOut = 1 - fade * fade;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
 
@@ -8873,6 +8930,7 @@ export function drawThermalShieldCapacitorPulse(
   const visFade = 1 - t * t;
   const easeOut = 1 - fade * fade;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
 
@@ -8987,12 +9045,14 @@ export function drawThermalSinkTower(
   }
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const r = opts.radiusPx;
   const auraR = opts.auraRadiusPx;
-  if (hasClip && (opts.x + auraR + 2 < loX || opts.x - auraR - 2 > hiX || opts.y + auraR + 2 < loY || opts.y - auraR - 2 > hiY)) {
+  const maxExtent = Math.max(auraR + 2, r * 1.18 + 4);
+  if (hasClip && (opts.x + maxExtent < loX || opts.x - maxExtent > hiX || opts.y + maxExtent < loY || opts.y - maxExtent > hiY)) {
     return;
   }
 
@@ -9102,12 +9162,14 @@ export function drawGravityBarricadeUnit(
   }
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const r = opts.radiusPx;
   const funnelR = opts.funnelRadiusPx;
-  if (hasClip && (opts.x + funnelR + 2 < loX || opts.x - funnelR - 2 > hiX || opts.y + funnelR + 2 < loY || opts.y - funnelR - 2 > hiY)) {
+  const maxExtent = Math.max(funnelR + 3, r * 1.6 + 10);
+  if (hasClip && (opts.x + maxExtent < loX || opts.x - maxExtent > hiX || opts.y + maxExtent < loY || opts.y - maxExtent > hiY)) {
     return;
   }
 
@@ -9282,6 +9344,7 @@ export function drawGravityBarricadeBlast(
   const easeOut = 1 - fade * fade;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
 
@@ -9397,6 +9460,7 @@ export function drawKilnDraftWindOverlay(
   const rem = clamp01(opts.activeRatio);
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (rem <= 0.001 || alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
@@ -9499,6 +9563,7 @@ export function drawRailCorridorTracks(
 
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
@@ -9596,6 +9661,7 @@ export function drawShatterBreachCone(
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const halfAngle = clamp(opts.halfAngleRad, 0.01, Math.PI * 0.99);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
@@ -9615,12 +9681,12 @@ export function drawShatterBreachCone(
   if (alphaScale < 0.99) {
     const throttledAlpha = visFade * lerp(0.048, 0.054, effFlash) * clamp01(alphaScale / 0.24);
     const throtArcW = Math.min(curRange * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
-    drawArcOutlineFast(g, opts.x, opts.y, curRange, startAngle, endAngle, 6, throtArcW, amberOffColor, throttledAlpha, opts.bounds, true);
+    const arcStyle = drawArcOutlineFast(g, opts.x, opts.y, curRange, startAngle, endAngle, 6, throtArcW, amberOffColor, throttledAlpha, opts.bounds, true, false);
     const railEndR = curRange > 0.25 + 1e-6 ? Math.max(0.25, curRange - throtArcW) * Math.cos(halfAngle / 6) : 0;
     if (railEndR > nearR + 1e-3) {
       const throtRailW = lerp(1.4, 2.0, effFlash) * (0.55 + 0.45 * fade);
       if (typeof g.fillTriangle === 'function') {
-        const rs = emitRadialRibbonFast(g, opts.x, opts.y, startAngle, nearR, railEndR, 0, throtRailW, startAngle, opts.dirAngle, hasClip, loX, hiX, loY, hiY, amberOffColor, throttledAlpha, false);
+        const rs = emitRadialRibbonFast(g, opts.x, opts.y, startAngle, nearR, railEndR, 0, throtRailW, startAngle, opts.dirAngle, hasClip, loX, hiX, loY, hiY, amberOffColor, throttledAlpha, arcStyle);
         emitRadialRibbonFast(g, opts.x, opts.y, endAngle, nearR, railEndR, throtRailW, 0, opts.dirAngle, endAngle, hasClip, loX, hiX, loY, hiY, amberOffColor, throttledAlpha, rs);
       } else {
         let segs = 0;
@@ -9756,6 +9822,7 @@ export function drawElectricFilament(
   const rem = clamp01(opts.remainingRatio);
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (rem <= 0.001 || alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
@@ -9874,6 +9941,7 @@ export function drawFilamentSpawnPulse(
   const fade = 1 - t;
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (fade <= 0.001 || alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
@@ -9941,6 +10009,7 @@ export function drawSlagPlateBarrierCue(
   const barrierRatio = clamp01(opts.barrierRatio);
   const alphaScale = resolveAlphaScale(opts.alphaScale);
   if (barrierRatio <= 0.001 || alphaScale <= 0.001) return;
+  if (hasInvalidProvidedBounds(opts.bounds)) return;
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;

@@ -262,7 +262,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(retHits.find((h) => h.targetId === 1)?.isCrit).toBe(true); expect(retHits.some((h) => h.targetId === 2)).toBe(true); expect(retHits.find((h) => h.targetId === 3)?.isCrit).toBe(false);
   });
 
-  it('#39 ballistics-cluster-cinderlets: caps critMult<=1.28, spawns 3 bounded mines (0.40s CD, cap 18), 0.55s non-recursive blast, #33 combo, tide clear', () => {
+  it('#39 ballistics-cluster-cinderlets: caps critMult<=1.28, spawns 3 bounded mines (0.40s CD, cap 18), 0.25s-armed proximity / 1.45s max-fuse non-recursive blast, #33 combo, tide clear', () => {
     const s = makeRealTurret(3901, 'ridgebreaker', 3);
     s.turret.spec = { ...s.turret.spec, critChance: 1.0, critMultiplier: 1.85, knockback: 0 };
     expect(applyUpgradeCard(s, 'ballistics-cluster-cinderlets')).toBe(true);
@@ -281,10 +281,11 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
       expect(m.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + 12); expect(m.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - 12);
       expect(m.blastRadiusPx).toBeCloseTo(40 * ROAD_TO_WORLD_SCALE, 3);
       expect(m.damage).toBeCloseTo(28 * tuningMult, 2);
+      expect(m.maxFuseTicks).toBe(87);
     }
 
     const detEvs: CinderletDetonateEvent[] = [];
-    for (let t = 0; t < 35; t += 1) {
+    for (let t = 0; t < 90; t += 1) {
       for (const e of stepSim(s, { aimX: target.x, aimY: target.y, holdFire: false, throttleTier: 1 })) {
         if (e.type === 'cinderlet_detonate') detEvs.push(e);
       }
@@ -300,7 +301,8 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     fireOnce(cdSim, TURRET_X, 760, 4); expect(cdSim.cinderlets?.length).toBe(3);
     for (let t = 0; t < 24; t += 1) stepSim(cdSim, { aimX: TURRET_X, aimY: 760, holdFire: false, throttleTier: 1 });
     expect(cdSim.expansionMods!.cinderletCooldownTicks).toBe(0);
-    fireOnce(cdSim, TURRET_X, 760, 4); expect(cdSim.cinderlets?.length).toBe(6); expect(cdSim.expansionMods!.cinderletCooldownTicks).toBeGreaterThan(18);
+    const liveBeforeSecond = cdSim.cinderlets?.length ?? 0;
+    fireOnce(cdSim, TURRET_X, 760, 4); expect(cdSim.cinderlets?.length).toBe(liveBeforeSecond + 3); expect(cdSim.expansionMods!.cinderletCooldownTicks).toBeGreaterThan(18);
 
     // Low-damage turret uncapped formula (ashrain: 6 + 18 * 0.22 = 9.96), #05 ricochet non-spawn, and tide transition clear
     const low = makeRealTurret(3904, 'ashrain', 3);
@@ -332,7 +334,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     capSim.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: 760, hp: 99999, maxHp: 99999 }));
     for (let b = 0; b < 8; b += 1) {
       capSim.expansionMods!.cinderletCooldownTicks = 0; capSim.turret.fireCooldown = 0;
-      for (const m of capSim.cinderlets ?? []) m.fuseTicksLeft = 30;
+      for (const m of capSim.cinderlets ?? []) m.fuseTicksLeft = m.maxFuseTicks;
       stepSim(capSim, { aimX: TURRET_X, aimY: 760, holdFire: true, throttleTier: 1 });
       stepSim(capSim, { aimX: TURRET_X, aimY: 760, holdFire: false, throttleTier: 1 });
       expect(capSim.cinderlets?.length ?? 0).toBeLessThanOrEqual(18);
@@ -344,10 +346,12 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(applyUpgradeCard(combo, 'ballistics-terminal-execution')).toBe(true);
     expect(applyUpgradeCard(combo, 'ballistics-cluster-cinderlets')).toBe(true);
     for (let i = 1; i <= 5; i += 1) combo.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 500, maxHp: 500 }));
-    const cHits = fireOnce(combo, TURRET_X, 200, 40).filter((e): e is HitEvent => e.type === 'hit');
+    const cEvs = fireOnce(combo, TURRET_X, 200, 40);
+    const cHits = cEvs.filter((e): e is HitEvent => e.type === 'hit');
+    const cDets = cEvs.filter((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
     expect(cHits[2]!.isCrit).toBe(true);
     expect(cHits[2]!.damage).toBeCloseTo(100 * 1.35 * 1.28, 1);
-    expect(combo.cinderlets?.length).toBe(3);
+    expect((combo.cinderlets?.length ?? 0) + cDets.length).toBe(3);
   });
 
   it('#52 survival-trench-baffle: 0.72x hull-only melee/breach/boss-melee, 1.45x spit/boss-barrage, upward semicircle spikes (120px, 26 dmg, 42% shred, 84t CD)', () => {
@@ -634,8 +638,8 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     }
     mawNear.ashers.push(makeAsher({ id: 51, x: TURRET_X, y: 700, hp: 5000, maxHp: 5000 }));
     mawFar.ashers.push(makeAsher({ id: 52, x: TURRET_X, y: 180, hp: 5000, maxHp: 5000 }));
-    const nearDets = fireOnce(mawNear, TURRET_X, 700, 95).filter((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
-    const farDets = fireOnce(mawFar, TURRET_X, 180, 110).filter((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
+    const nearDets = fireOnce(mawNear, TURRET_X, 700, 120).filter((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
+    const farDets = fireOnce(mawFar, TURRET_X, 180, 140).filter((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
     expect(nearDets.length).toBe(3);
     expect(farDets.length).toBe(3);
     expect(farDets[0]!.damage).toBeLessThan(nearDets[0]!.damage * 0.55);
@@ -742,7 +746,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     for (const c of nanCindSim.cinderlets!) {
       expect(Number.isFinite(c.fuseTicksLeft)).toBe(true);
       expect(c.fuseTicksLeft).toBeGreaterThanOrEqual(1);
-      expect(c.fuseTicksLeft).toBeLessThanOrEqual(33);
+      expect(c.fuseTicksLeft).toBeLessThanOrEqual(87);
     }
 
     // 2. #39 cinderletCount = Infinity + Infinity cooldown/fuse/maxGlobal must NEVER hang/OOM or permanently lock out
@@ -1136,5 +1140,132 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(s.expansionMods!.weldTimerTicks).toBeCloseTo(0.5, 4);
     stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 0 });
     expect(s.expansionMods!.weldTimerTicks).toBeCloseTo(1.25, 4);
+  });
+
+  it('[Commit Perf-34Rail-and-Feel39 · #39] proximity-armed cluster minefield: 0.25s (15t) arming guard, instant prox detonation on entry, 1.45s (87t) empty-road expiry, JSON round-trip & baseline hash invariance', () => {
+    // 1. Arming window (< 15t): enemy standing directly on top of mine must NOT detonate it early; at tick 15 it detonates immediately!
+    const armSim = makeSim(39901, { damage: 40 }, 3);
+    expect(applyUpgradeCard(armSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    expect(armSim.expansionMods!.cinderletArmingTicks).toBe(15);
+    expect(armSim.expansionMods!.cinderletFuseTicks).toBe(87);
+    const standing = makeAsher({ id: 3901, x: TURRET_X, y: 420, hp: 500, maxHp: 500, radius: 18 });
+    armSim.ashers.push(standing);
+    armSim.cinderlets = [{
+      id: 7001, x: TURRET_X, y: 420, fuseTicksLeft: 87, maxFuseTicks: 87,
+      blastRadiusPx: 30, damage: 25, armorShred: 0.25, createdAtTick: armSim.tick,
+    }];
+    // Ticks 1..14 after spawn: elapsed = 1..14 < 15 -> 0 detonations even though enemy is at distance 0
+    for (let t = 1; t <= 14; t += 1) {
+      const evs = stepSim(armSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+      expect(evs.some((e) => e.type === 'cinderlet_detonate'), `tick ${t} must not pre-detonate`).toBe(false);
+    }
+    expect(armSim.cinderlets!.length).toBe(1);
+    expect(armSim.cinderlets![0]!.fuseTicksLeft).toBe(73);
+    // Tick 15 after spawn: elapsed = 15 >= 15 -> IMMEDIATELY triggers proximity detonation well before 87t!
+    const armTickEvs = stepSim(armSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    const armDet = armTickEvs.find((e): e is CinderletDetonateEvent => e.type === 'cinderlet_detonate');
+    expect(armDet).toBeDefined();
+    expect(armDet!.hitCount).toBe(1);
+    expect(armSim.cinderlets!.length).toBe(0);
+    expect(standing.hp).toBeLessThan(500);
+
+    // 2. Armed mine waits while enemy is just outside blastRadiusPx + a.radius, then detonates immediately upon entry
+    const entrySim = makeSim(39902, { damage: 40 }, 3);
+    expect(applyUpgradeCard(entrySim, 'ballistics-cluster-cinderlets')).toBe(true);
+    const entrant = makeAsher({ id: 3902, x: TURRET_X + 49, y: 420, hp: 500, maxHp: 500, radius: 18 }); // reach = 30 + 18 = 48 < 49
+    entrySim.ashers.push(entrant);
+    entrySim.cinderlets = [{
+      id: 7002, x: TURRET_X, y: 420, fuseTicksLeft: 87, maxFuseTicks: 87,
+      blastRadiusPx: 30, damage: 25, armorShred: 0.25, createdAtTick: entrySim.tick,
+    }];
+    for (let t = 1; t <= 20; t += 1) {
+      const evs = stepSim(entrySim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+      expect(evs.some((e) => e.type === 'cinderlet_detonate')).toBe(false);
+    }
+    expect(entrySim.cinderlets!.length).toBe(1);
+    // Move entrant just inside blastRadiusPx + a.radius (48px) -> instant prox detonation!
+    entrant.x = TURRET_X + 48;
+    const entryEvs = stepSim(entrySim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(entryEvs.filter((e) => e.type === 'cinderlet_detonate')).toHaveLength(1);
+    expect(entrySim.cinderlets!.length).toBe(0);
+
+    // 3. Untouched mine on empty road lasts full 1.45s (87t) and detonates on exact expiry tick 87, with JSON round-trip determinism
+    const emptySimA = makeSim(39903, { damage: 40 }, 3);
+    expect(applyUpgradeCard(emptySimA, 'ballistics-cluster-cinderlets')).toBe(true);
+    // Keep combat alive with a distant uninvolved enemy well outside blast radius
+    emptySimA.ashers.push(makeAsher({ id: 3903, x: ROAD_RIGHT - 10, y: 200, hp: 5000, maxHp: 5000, radius: 14 }));
+    emptySimA.cinderlets = [{
+      id: 7003, x: ROAD_LEFT + 30, y: 650, fuseTicksLeft: 87, maxFuseTicks: 87,
+      blastRadiusPx: 30, damage: 25, armorShred: 0.25, createdAtTick: emptySimA.tick,
+    }];
+    // Step 40 ticks, clone via JSON round-trip, verify identical hashes and exact expiry at tick 87
+    for (let t = 1; t <= 40; t += 1) {
+      const evs = stepSim(emptySimA, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+      expect(evs.some((e) => e.type === 'cinderlet_detonate')).toBe(false);
+    }
+    const emptySimB = JSON.parse(JSON.stringify(emptySimA)) as SimState;
+    expect(hashSimState(emptySimB)).toBe(hashSimState(emptySimA));
+    for (let t = 41; t <= 86; t += 1) {
+      const evsA = stepSim(emptySimA, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+      const evsB = stepSim(emptySimB, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+      expect(evsA.some((e) => e.type === 'cinderlet_detonate'), `empty road tick ${t}`).toBe(false);
+      expect(evsB.some((e) => e.type === 'cinderlet_detonate')).toBe(false);
+    }
+    expect(emptySimA.cinderlets!.length).toBe(1);
+    expect(emptySimA.cinderlets![0]!.fuseTicksLeft).toBe(1);
+    const expEvsA = stepSim(emptySimA, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    const expEvsB = stepSim(emptySimB, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(expEvsA.filter((e) => e.type === 'cinderlet_detonate')).toHaveLength(1);
+    expect(expEvsB.filter((e) => e.type === 'cinderlet_detonate')).toHaveLength(1);
+    expect(hashSimState(emptySimB)).toBe(hashSimState(emptySimA));
+
+    // 4. NaN / Infinity cinderletArmingTicks sanitization falls back safely
+    const sanSim = makeSim(39904, { damage: 40 }, 3);
+    expect(applyUpgradeCard(sanSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    sanSim.expansionMods!.cinderletArmingTicks = Number.NaN;
+    sanSim.ashers.push(makeAsher({ id: 3904, x: TURRET_X, y: 420, hp: 500, maxHp: 500, radius: 18 }));
+    sanSim.cinderlets = [{
+      id: 7004, x: TURRET_X, y: 420, fuseTicksLeft: 87, maxFuseTicks: 87,
+      blastRadiusPx: 30, damage: 25, armorShred: 0.25, createdAtTick: sanSim.tick,
+    }];
+    for (let t = 1; t <= 14; t += 1) {
+      expect(stepSim(sanSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 }).some((e) => e.type === 'cinderlet_detonate')).toBe(false);
+    }
+    expect(stepSim(sanSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 }).some((e) => e.type === 'cinderlet_detonate')).toBe(true);
+
+    // 5. Baseline 20-card hash invariance (unowned #39 keeps cinderletArmingTicks undefined -> zero hash impact)
+    const baseA = createSimState(39905, { enableUpgrades: false, tideProvider: emptyTideProvider });
+    const baseB = createSimState(39905, { enableUpgrades: false, tideProvider: emptyTideProvider });
+    initSim(baseA, 3);
+    initSim(baseB, 3);
+    expect(baseA.expansionMods).toBeUndefined();
+    expect(hashSimState(baseA)).toBe(hashSimState(baseB));
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(baseA, { aimX: TURRET_X, aimY: 300, holdFire: t % 5 === 0, throttleTier: 1 });
+      stepSim(baseB, { aimX: TURRET_X, aimY: 300, holdFire: t % 5 === 0, throttleTier: 1 });
+    }
+    expect(hashSimState(baseA)).toBe(hashSimState(baseB));
+    // Also verify expansion pool sim without #39 keeps cinderletArmingTicks undefined & matches identical hash
+    const expNo39 = makeSim(39906, { damage: 40 }, 3);
+    expect(expNo39.expansionMods?.cinderletArmingTicks).toBeUndefined();
+    const expNo39Clone = JSON.parse(JSON.stringify(expNo39)) as SimState;
+    expect(hashSimState(expNo39)).toBe(hashSimState(expNo39Clone));
+
+    // 6. Copy & docs/CARDS.md sync check for #39 proximity arming + 1.45s max fuse
+    const c39 = BATCH3A_CARD_BY_ID['ballistics-cluster-cinderlets']!;
+    const m39 = getCardVisualMeta('ballistics-cluster-cinderlets')!;
+    expect(c39.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(m39.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(/\d/.test(m39.cardSummary)).toBe(false);
+    expect(c39.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(m39.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(c39.ruleHook.ruleChangeSummary).toContain('0.25 秒预热后遇敌即引爆（最长留存 1.45 秒自动引爆）');
+    expect(m39.detailSummary).toContain('0.25 秒预热后遇敌即引爆（最长留存 1.45 秒自动引爆）');
+    expect(/DPS/i.test(`${c39.oneLiner} ${m39.cardSummary} ${c39.ruleHook.ruleChangeSummary} ${m39.detailSummary}`)).toBe(false);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec39 = doc.slice(doc.indexOf('#### #39 `ballistics-cluster-cinderlets`'), doc.indexOf('#### #40'));
+    expect(sec39).toContain('0.25 秒');
+    expect(sec39).toContain('1.45 秒');
+    expect(sec39).toContain('1.28x');
   });
 });

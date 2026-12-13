@@ -652,6 +652,8 @@ function makeSampleRunReport(overrides?: {
       : validDefaultCombat
         ? effectiveCombatFrames
         : 0;
+  const effectiveOutcome =
+    overrides?.gameplay?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
   const defaultStartTideForTimeline =
     typeof overrides?.gameplay?.startTide === 'number' &&
     Number.isSafeInteger(overrides.gameplay.startTide) &&
@@ -663,14 +665,46 @@ function makeSampleRunReport(overrides?: {
     Number.isSafeInteger(overrides.gameplay.finalTide) &&
     overrides.gameplay.finalTide >= 1
       ? overrides.gameplay.finalTide
-      : 20;
+      : mode === 'stress'
+        ? 1
+        : 20;
   const defaultOverheatCountForTimeline =
     typeof overrides?.gameplay?.overheatCount === 'number' &&
     Number.isInteger(overrides.gameplay.overheatCount) &&
     overrides.gameplay.overheatCount >= 0
       ? overrides.gameplay.overheatCount
       : 0;
-  const defaultStartTideKey = String(defaultStartTideForTimeline);
+  const defaultFinalTickForTimeline =
+    typeof overrides?.gameplay?.finalTick === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.finalTick) &&
+    overrides.gameplay.finalTick >= 0
+      ? overrides.gameplay.finalTick
+      : 32000;
+  const defaultKillsForTimeline =
+    typeof overrides?.gameplay?.kills === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.kills) &&
+    overrides.gameplay.kills >= 0
+      ? overrides.gameplay.kills
+      : validDefaultCombat
+        ? 2600
+        : 0;
+  const defaultMaxHpForTimeline =
+    typeof overrides?.gameplay?.maxHp === 'number' &&
+    Number.isFinite(overrides.gameplay.maxHp) &&
+    overrides.gameplay.maxHp > 0
+      ? overrides.gameplay.maxHp
+      : 120;
+  const defaultFinalHpForTimeline =
+    typeof overrides?.gameplay?.finalHp === 'number' &&
+    Number.isFinite(overrides.gameplay.finalHp) &&
+    overrides.gameplay.finalHp >= 0
+      ? overrides.gameplay.finalHp
+      : effectiveOutcome === 'defeat'
+        ? 0
+        : 100;
+  const defaultTlHpStart = Math.max(defaultMaxHpForTimeline, defaultFinalHpForTimeline);
+  const defaultTimelineTide = Math.max(defaultStartTideForTimeline, defaultFinalTideForTimeline);
+  const defaultStartTideKey = String(defaultTimelineTide);
   const hasOverridePerfByTide =
     overrides?.performance?.perfByTide !== undefined &&
     overrides.performance.perfByTide !== null &&
@@ -730,6 +764,47 @@ function makeSampleRunReport(overrides?: {
     mode === 'stress' ? 0 : Math.round(effectiveCombatFrames * (20000 / 28000));
   const defaultRedlineRatio =
     effectiveCombatFrames > 0 ? roundMetric(defaultRedlineFrames / effectiveCombatFrames, 4) : 0;
+  const effectiveRedlineForTimeline =
+    typeof overrides?.gameplay?.redlineFrames === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.redlineFrames) &&
+    overrides.gameplay.redlineFrames >= 0
+      ? overrides.gameplay.redlineFrames
+      : defaultRedlineFrames;
+  const effectiveOverheatedForTimeline =
+    typeof overrides?.gameplay?.overheatedFrames === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.overheatedFrames) &&
+    overrides.gameplay.overheatedFrames >= 0
+      ? overrides.gameplay.overheatedFrames
+      : 0;
+  const rawOverrideTiers = overrides?.gameplay?.throttleTierFrames;
+  let effectiveThrottleTiersForTimeline: readonly [number, number, number, number] = [
+    defaultTier0,
+    defaultTier1,
+    defaultTier2,
+    defaultTier3,
+  ];
+  if (Array.isArray(rawOverrideTiers) && rawOverrideTiers.length === 4) {
+    let validOverrideTiers = true;
+    for (let ti = 0; ti < 4; ti += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawOverrideTiers, ti)) {
+        validOverrideTiers = false;
+        break;
+      }
+      const tierVal: unknown = rawOverrideTiers[ti];
+      if (typeof tierVal !== 'number' || !Number.isSafeInteger(tierVal) || tierVal < 0) {
+        validOverrideTiers = false;
+        break;
+      }
+    }
+    if (validOverrideTiers) {
+      effectiveThrottleTiersForTimeline = [
+        rawOverrideTiers[0] as number,
+        rawOverrideTiers[1] as number,
+        rawOverrideTiers[2] as number,
+        rawOverrideTiers[3] as number,
+      ];
+    }
+  }
   const defaultHitstopFrozenRatio =
     effectiveCombatFrames > 0 && Number.isFinite(effectiveHitstopFrozen) && effectiveHitstopFrozen >= 0
       ? roundMetric(Math.min(effectiveCombatFrames, effectiveHitstopFrozen) / effectiveCombatFrames, 4)
@@ -776,38 +851,95 @@ function makeSampleRunReport(overrides?: {
       }
       if (allInBounds && parsedSlices.length > 0 && sumCf === effectiveCombatFrames) {
         parsedSlices.sort((a, b) => a.tide - b.tide);
-        return parsedSlices.map((s, idx) => ({
-          tide: s.tide,
-          startTick: idx * 500 + 1,
-          endTick: (idx + 1) * 500,
-          hpStart: 120,
-          hpEnd: 120,
-          hpLost: 0,
-          killsInTide: 18,
-          overheatsInTide: idx === 0 ? defaultOverheatCountForTimeline : 0,
-          peakConcurrent: s.peak,
-          combatFrames: s.cf,
-          redlineFrames: Math.min(s.cf, Math.round(s.cf * 0.75)),
-          overheatedFrames: 0,
-          throttleTierFrames: [0, s.cf, 0, 0] as const,
-        }));
+        let remRedline = effectiveRedlineForTimeline;
+        let remOverheated = effectiveOverheatedForTimeline;
+        const remTiers: [number, number, number, number] = [
+          effectiveThrottleTiersForTimeline[0],
+          effectiveThrottleTiersForTimeline[1],
+          effectiveThrottleTiersForTimeline[2],
+          effectiveThrottleTiersForTimeline[3],
+        ];
+        const totalEntries =
+          parsedSlices[parsedSlices.length - 1]!.tide < defaultFinalTideForTimeline
+            ? parsedSlices.length + 1
+            : parsedSlices.length;
+        const tickStep = Math.max(1, Math.floor(defaultFinalTickForTimeline / Math.max(1, totalEntries)));
+        const entries: PlaytestRunReport['gameplay']['tideTimeline'][number][] = parsedSlices.map(
+          (s, idx) => {
+            const isLastOverall = idx === totalEntries - 1;
+            const red = Math.min(s.cf, remRedline);
+            remRedline -= red;
+            const ovh = Math.min(s.cf - red, remOverheated);
+            remOverheated -= ovh;
+            let cap = s.cf;
+            const t0 = Math.min(cap, remTiers[0]);
+            remTiers[0] -= t0;
+            cap -= t0;
+            const t1 = Math.min(cap, remTiers[1]);
+            remTiers[1] -= t1;
+            cap -= t1;
+            const t2 = Math.min(cap, remTiers[2]);
+            remTiers[2] -= t2;
+            cap -= t2;
+            const t3 = Math.min(cap, remTiers[3]);
+            remTiers[3] -= t3;
+            const startTick = Math.min(defaultFinalTickForTimeline, idx * tickStep + (defaultFinalTickForTimeline > 0 ? 1 : 0));
+            const endTick = isLastOverall
+              ? defaultFinalTickForTimeline
+              : Math.min(defaultFinalTickForTimeline, Math.max(startTick, (idx + 1) * tickStep));
+            const hpEnd = isLastOverall ? defaultFinalHpForTimeline : defaultTlHpStart;
+            return {
+              tide: s.tide,
+              startTick,
+              endTick,
+              hpStart: defaultTlHpStart,
+              hpEnd,
+              hpLost: roundMetric(Math.max(0, defaultTlHpStart - hpEnd), 2),
+              killsInTide: idx === 0 ? defaultKillsForTimeline : 0,
+              overheatsInTide: idx === 0 ? defaultOverheatCountForTimeline : 0,
+              peakConcurrent: s.peak,
+              combatFrames: s.cf,
+              redlineFrames: red,
+              overheatedFrames: ovh,
+              throttleTierFrames: [t0, t1, t2, t3] as const,
+            };
+          },
+        );
+        if (parsedSlices[parsedSlices.length - 1]!.tide < defaultFinalTideForTimeline) {
+          entries.push({
+            tide: defaultFinalTideForTimeline,
+            startTick: defaultFinalTickForTimeline,
+            endTick: defaultFinalTickForTimeline,
+            hpStart: defaultTlHpStart,
+            hpEnd: defaultFinalHpForTimeline,
+            hpLost: roundMetric(Math.max(0, defaultTlHpStart - defaultFinalHpForTimeline), 2),
+            killsInTide: 0,
+            overheatsInTide: 0,
+            peakConcurrent: 0,
+            combatFrames: 0,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, 0, 0, 0] as const,
+          });
+        }
+        return entries;
       }
     }
     return [
       {
-        tide: defaultStartTideForTimeline,
-        startTick: 1,
-        endTick: 1200,
-        hpStart: 120,
-        hpEnd: 120,
-        hpLost: 0,
-        killsInTide: 18,
+        tide: defaultTimelineTide,
+        startTick: Math.min(1, defaultFinalTickForTimeline),
+        endTick: Math.min(1200, defaultFinalTickForTimeline),
+        hpStart: defaultTlHpStart,
+        hpEnd: defaultFinalHpForTimeline,
+        hpLost: roundMetric(Math.max(0, defaultTlHpStart - defaultFinalHpForTimeline), 2),
+        killsInTide: defaultKillsForTimeline,
         overheatsInTide: defaultOverheatCountForTimeline,
         peakConcurrent: effectivePeakStartTide,
         combatFrames: effectiveCombatFrames,
-        redlineFrames: defaultRedlineFrames,
-        overheatedFrames: 0,
-        throttleTierFrames: [defaultTier0, defaultTier1, defaultTier2, defaultTier3],
+        redlineFrames: effectiveRedlineForTimeline,
+        overheatedFrames: effectiveOverheatedForTimeline,
+        throttleTierFrames: effectiveThrottleTiersForTimeline,
       },
     ];
   };
@@ -825,8 +957,6 @@ function makeSampleRunReport(overrides?: {
     ...overrides?.environment?.viewport,
   };
   const { viewport: _viewportOverride, ...envRest } = overrides?.environment ?? {};
-  const effectiveOutcome =
-    overrides?.gameplay?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
   const gameplay: PlaytestRunReport['gameplay'] = {
     outcome: effectiveOutcome,
     turretId,
@@ -837,12 +967,12 @@ function makeSampleRunReport(overrides?: {
     seed: 20261129,
     requestedStartTide: null,
     startTide: null,
-    finalTide: 20,
+    finalTide: defaultFinalTideForTimeline,
     finalTick: 32000,
     renderedFrames: defaultRenderedFrames,
     warmupFrames: 0,
     measuredFrames: effectiveMeasuredFrames,
-    kills: 2600,
+    kills: defaultKillsForTimeline,
     finalHp: effectiveOutcome === 'defeat' ? 0 : 100,
     maxHp: 120,
     lastRunAshEarned: 280,
@@ -4762,8 +4892,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(validateRunReport('OffBy2Tier', offBy2Tact).ok).toBe(false);
       expect(evaluatePolicyPairGate(baseDumb, offBy2Tact).passed).toBe(false);
 
-      // Off-by-1 stays within tolerance
-      const offBy1Tact = makeTact({ combatFrames: 1000, throttleTierFrames: [200, 500, 200, 101] });
+      // Off-by-1 below combatFrames stays within tolerance (e.g. 1 combat frame without t.turret; [R76-1] strictly caps entry tier sum <= combatFrames)
+      const offBy1Tact = makeTact({ combatFrames: 1000, throttleTierFrames: [200, 500, 200, 99] });
       expect(validateRunReport('OffBy1Tier', offBy1Tact).ok).toBe(true);
       expect(evaluatePolicyPairGate(baseDumb, offBy1Tact).passed).toBe(true);
 
@@ -10131,17 +10261,18 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           combatFrames: 20863,
           measuredFrames: 21610,
           finalTide: 14,
+          kills: 700,
           upgradesPickedCount: 13,
-          redlineFrames: 15000,
-          redlineFrameRatio: roundMetric(15000 / 20863, 4),
-          throttleTierFrames: [4000, 12000, 4000, 863],
+          redlineFrames: 14000,
+          redlineFrameRatio: roundMetric(14000 / 20863, 4),
+          throttleTierFrames: [4060, 12600, 2800, 1403],
           tideTimeline: Array.from({ length: 14 }, (_, idx) => ({
             tide: idx + 1,
             startTick: idx * 1000 + 1,
             endTick: (idx + 1) * 1000,
             hpStart: 120,
-            hpEnd: 120,
-            hpLost: 0,
+            hpEnd: idx === 13 ? 100 : 120,
+            hpLost: idx === 13 ? 20 : 0,
             killsInTide: 50,
             overheatsInTide: 0,
             peakConcurrent: idx === 13 ? 90 : 25,
@@ -14091,7 +14222,18 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           kills: 1000,
           redlineFrames: mode === 'stress' ? 0 : Math.round(combatFrames * 0.75),
           redlineFrameRatio: mode === 'stress' ? 0 : 0.75,
-          throttleTierFrames: mode === 'stress' ? [0, combatFrames, 0, 0] : [200, 600, 150, 50],
+          throttleTierFrames:
+            mode === 'stress'
+              ? [0, combatFrames, 0, 0]
+              : [
+                  Math.floor(combatFrames * 0.2),
+                  Math.floor(combatFrames * 0.6),
+                  Math.floor(combatFrames * 0.15),
+                  combatFrames -
+                    Math.floor(combatFrames * 0.2) -
+                    Math.floor(combatFrames * 0.6) -
+                    Math.floor(combatFrames * 0.15),
+                ],
           peakConcurrentByTide: { '1': mode === 'stress' ? 200 : 25 },
           ...gameplayOverride,
         },
@@ -18150,8 +18292,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
             startTick: (t - 1) * 500,
             endTick: t * 500,
             hpStart: 120,
-            hpEnd: 120,
-            hpLost: 0,
+            hpEnd: t === tideCount ? 0 : 120,
+            hpLost: t === tideCount ? 120 : 0,
             killsInTide: 80,
             overheatsInTide: 0,
             peakConcurrent: 20,
@@ -20959,17 +21101,80 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         phase: finalShotPhase,
         bytes: 62_000,
       };
+      const finalHp = overrides?.gameplay?.finalHp ?? (outcome === 'defeat' ? 0 : 100);
       const defaultTimeline: PlaytestRunReport['gameplay']['tideTimeline'] =
         mode === 'stress'
-          ? [makeTlEntry(1, 1000, { peakConcurrent: 200, redlineFrames: 0 })]
+          ? [
+              makeTlEntry(1, 1000, {
+                startTick: 1,
+                endTick: finalTick,
+                hpStart: 120,
+                hpEnd: finalHp,
+                hpLost: Math.max(0, 120 - finalHp),
+                killsInTide: 120,
+                peakConcurrent: 200,
+                redlineFrames: 0,
+                throttleTierFrames: [0, 1000, 0, 0],
+              }),
+            ]
           : startTide >= 2
             ? endTide > startTide
               ? [
-                  makeTlEntry(startTide, 400, { peakConcurrent: 12 }),
-                  makeTlEntry(endTide, 500, { peakConcurrent: 24 }),
+                  makeTlEntry(startTide, 400, {
+                    startTick: 1,
+                    endTick: 500,
+                    hpStart: 120,
+                    hpEnd: 120,
+                    hpLost: 0,
+                    killsInTide: 60,
+                    peakConcurrent: 12,
+                    throttleTierFrames: [40, 280, 60, 20],
+                  }),
+                  makeTlEntry(endTide, 500, {
+                    startTick: 501,
+                    endTick: finalTick,
+                    hpStart: 120,
+                    hpEnd: finalHp,
+                    hpLost: Math.max(0, 120 - finalHp),
+                    killsInTide: 60,
+                    peakConcurrent: 24,
+                    throttleTierFrames: [60, 320, 90, 30],
+                  }),
                 ]
-              : [makeTlEntry(startTide, 900, { peakConcurrent: 12 })]
-            : [makeTlEntry(1, 400, { peakConcurrent: 12 }), makeTlEntry(2, 500, { peakConcurrent: 24 })];
+              : [
+                  makeTlEntry(startTide, 900, {
+                    startTick: 1,
+                    endTick: finalTick,
+                    hpStart: 120,
+                    hpEnd: finalHp,
+                    hpLost: Math.max(0, 120 - finalHp),
+                    killsInTide: 120,
+                    peakConcurrent: 12,
+                    throttleTierFrames: [100, 600, 150, 50],
+                  }),
+                ]
+            : [
+                makeTlEntry(1, 400, {
+                  startTick: 1,
+                  endTick: 500,
+                  hpStart: 120,
+                  hpEnd: 120,
+                  hpLost: 0,
+                  killsInTide: 60,
+                  peakConcurrent: 12,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeTlEntry(2, 500, {
+                  startTick: 501,
+                  endTick: finalTick,
+                  hpStart: 120,
+                  hpEnd: finalHp,
+                  hpLost: Math.max(0, 120 - finalHp),
+                  killsInTide: 60,
+                  peakConcurrent: 24,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
+              ];
       const defaultPerfByTide: PlaytestRunReport['performance']['perfByTide'] =
         mode === 'stress'
           ? {
@@ -21168,8 +21373,14 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
               outcome: 'defeat',
               finalHp: 0,
               tideTimeline: [
-                makeTlEntry(1, 400, { peakConcurrent: 12 }),
-                makeTlEntry(2, 500, { peakConcurrent: 24, hpStart: 120, hpEnd: 0, hpLost: 120 }),
+                makeTlEntry(1, 400, { peakConcurrent: 12, throttleTierFrames: [40, 280, 60, 20] }),
+                makeTlEntry(2, 500, {
+                  peakConcurrent: 24,
+                  hpStart: 120,
+                  hpEnd: 0,
+                  hpLost: 120,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
               ],
             },
           }),
@@ -21219,8 +21430,14 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           outcome: 'defeat',
           finalHp: 0,
           tideTimeline: [
-            makeTlEntry(1, 400, { peakConcurrent: 12 }),
-            makeTlEntry(2, 500, { peakConcurrent: 24, hpStart: 120, hpEnd: 0, hpLost: 120 }),
+            makeTlEntry(1, 400, { peakConcurrent: 12, throttleTierFrames: [40, 280, 60, 20] }),
+            makeTlEntry(2, 500, {
+              peakConcurrent: 24,
+              hpStart: 120,
+              hpEnd: 0,
+              hpLost: 120,
+              throttleTierFrames: [60, 320, 90, 30],
+            }),
           ],
         },
       });
@@ -21468,9 +21685,22 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           'mid-tide-heal-and-tol-0.02',
           makeR7034CleanReport({
             gameplay: {
+              finalHp: 100.1,
               tideTimeline: [
-                makeTlEntry(1, 400, { hpStart: 98, hpEnd: 108, hpLost: 0, peakConcurrent: 12 }),
-                makeTlEntry(2, 500, { hpStart: 114.3, hpEnd: 100.1, hpLost: 14.18, peakConcurrent: 24 }),
+                makeTlEntry(1, 400, {
+                  hpStart: 98,
+                  hpEnd: 108,
+                  hpLost: 0,
+                  peakConcurrent: 12,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeTlEntry(2, 500, {
+                  hpStart: 114.3,
+                  hpEnd: 100.1,
+                  hpLost: 14.18,
+                  peakConcurrent: 24,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
               ],
             },
           }),
@@ -21486,10 +21716,33 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
               overheatedFrames: 20,
               overheatedFrameRatio: roundMetric(20 / 900, 4),
               tideTimeline: [
-                makeTlEntry(1, 400, { overheatsInTide: 1, peakConcurrent: 12 }),
-                makeTlEntry(2, 500, { overheatsInTide: 1, hpStart: 120, hpEnd: 40, hpLost: 80, peakConcurrent: 24 }),
-                makeTlEntry(3, 0, {
+                makeTlEntry(1, 400, {
+                  startTick: 1,
+                  endTick: 400,
+                  killsInTide: 60,
                   overheatsInTide: 1,
+                  overheatedFrames: 10,
+                  peakConcurrent: 12,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeTlEntry(2, 500, {
+                  startTick: 401,
+                  endTick: 999,
+                  killsInTide: 60,
+                  overheatsInTide: 1,
+                  overheatedFrames: 10,
+                  hpStart: 120,
+                  hpEnd: 40,
+                  hpLost: 80,
+                  peakConcurrent: 24,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
+                makeTlEntry(3, 0, {
+                  startTick: 1000,
+                  endTick: 1000,
+                  killsInTide: 0,
+                  overheatsInTide: 1,
+                  overheatedFrames: 0,
                   hpStart: 40,
                   hpEnd: 0,
                   hpLost: 40,
@@ -21604,6 +21857,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
                 makeTlEntry(1, 0, {
                   startTick: 1,
                   endTick: 10,
+                  hpStart: 120,
+                  hpEnd: 100,
+                  hpLost: 20,
+                  killsInTide: 0,
                   peakConcurrent: 0,
                   redlineFrames: 0,
                   throttleTierFrames: [0, 0, 0, 0],
@@ -22320,14 +22577,56 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         bytes: 62_000,
       };
       const singleTideNormal = mode === 'normal' && startTide === endTide;
+      const finalHp = overrides?.gameplay?.finalHp ?? (outcome === 'defeat' ? 0 : 100);
       const defaultTimeline: PlaytestRunReport['gameplay']['tideTimeline'] =
         mode === 'stress'
-          ? [makeTlEntry(1, 1000, { peakConcurrent: 200, redlineFrames: 0 })]
+          ? [
+              makeTlEntry(1, 1000, {
+                startTick: 1,
+                endTick: finalTick,
+                hpStart: 120,
+                hpEnd: finalHp,
+                hpLost: Math.max(0, 120 - finalHp),
+                killsInTide: 120,
+                peakConcurrent: 200,
+                redlineFrames: 0,
+                throttleTierFrames: [0, 1000, 0, 0],
+              }),
+            ]
           : singleTideNormal
-            ? [makeTlEntry(startTide, 900, { peakConcurrent: 12 })]
+            ? [
+                makeTlEntry(startTide, 900, {
+                  startTick: 1,
+                  endTick: finalTick,
+                  hpStart: 120,
+                  hpEnd: finalHp,
+                  hpLost: Math.max(0, 120 - finalHp),
+                  killsInTide: 120,
+                  peakConcurrent: 12,
+                  throttleTierFrames: [100, 600, 150, 50],
+                }),
+              ]
             : [
-                makeTlEntry(startTide, 400, { peakConcurrent: 12 }),
-                makeTlEntry(endTide, 500, { peakConcurrent: 24 }),
+                makeTlEntry(startTide, 400, {
+                  startTick: 1,
+                  endTick: 500,
+                  hpStart: 120,
+                  hpEnd: 120,
+                  hpLost: 0,
+                  killsInTide: 60,
+                  peakConcurrent: 12,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeTlEntry(endTide, 500, {
+                  startTick: 501,
+                  endTick: finalTick,
+                  hpStart: 120,
+                  hpEnd: finalHp,
+                  hpLost: Math.max(0, 120 - finalHp),
+                  killsInTide: 60,
+                  peakConcurrent: 24,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
               ];
       const defaultPerfByTide: PlaytestRunReport['performance']['perfByTide'] =
         mode === 'stress'
@@ -23177,6 +23476,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
                 makeTlEntry(2, 0, {
                   startTick: 1001,
                   endTick: 1010,
+                  hpStart: 120,
+                  hpEnd: 100,
+                  hpLost: 20,
                   killsInTide: 0,
                   peakConcurrent: 0,
                   redlineFrames: 0,
@@ -23394,6 +23696,9 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
                 makeTlEntry(2, 0, {
                   startTick: 1001,
                   endTick: 1010,
+                  hpStart: 120,
+                  hpEnd: 100,
+                  hpLost: 20,
                   killsInTide: 0,
                   peakConcurrent: 0,
                   redlineFrames: 0,
@@ -23757,6 +24062,1454 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         delete objProto['cdpPostGcSteadyStartFrame'];
         delete objProto['cdpLazyHydrationDeltaMb'];
         delete objProto['cdpSteadyRetainedDeltaMb'];
+      }
+    });
+  });
+
+  describe('[R76-1] gameplay.tideTimeline Remaining 6 Entry Fields & Terminal Entry Binding', () => {
+    const zeroStats: PercentileStats = {
+      count: 0,
+      min: 0,
+      avg: 0,
+      p50: 0,
+      p95: 0,
+      p99: 0,
+      max: 0,
+    };
+
+    const makeR76TlEntry = (
+      tide: number,
+      combatFrames: number,
+      overrides?: Partial<PlaytestRunReport['gameplay']['tideTimeline'][number]>,
+    ): PlaytestRunReport['gameplay']['tideTimeline'][number] => ({
+      tide,
+      startTick: tide === 1 ? 1 : 501,
+      endTick: tide === 1 ? 500 : 1000,
+      hpStart: 120,
+      hpEnd: tide === 1 ? 110 : 100,
+      hpLost: tide === 1 ? 10 : 10,
+      killsInTide: tide === 1 ? 50 : 70,
+      overheatsInTide: 0,
+      peakConcurrent: tide === 1 ? 12 : 24,
+      combatFrames,
+      redlineFrames: Math.floor(combatFrames * 0.75),
+      overheatedFrames: 0,
+      throttleTierFrames:
+        tide === 1
+          ? [40, Math.max(0, combatFrames - 120), 60, 20]
+          : [60, Math.max(0, combatFrames - 180), 90, 30],
+      ...overrides,
+    });
+
+    const makeR76CleanReport = (overrides?: {
+      readonly mode?: PlaytestRunReport['mode'];
+      readonly noHitstop?: boolean;
+      readonly environment?: Partial<PlaytestRunReport['environment']>;
+      readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+      readonly performance?: Partial<PlaytestRunReport['performance']>;
+      readonly screenshots?: PlaytestRunReport['screenshots'];
+    }): PlaytestRunReport => {
+      const mode = overrides?.mode ?? 'normal';
+      const outcome = overrides?.gameplay?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
+      const finalTide = overrides?.gameplay?.finalTide ?? (mode === 'stress' ? 1 : 2);
+      const warmupFrames = overrides?.gameplay?.warmupFrames ?? (mode === 'stress' ? 120 : 0);
+      const measuredFrames = overrides?.gameplay?.measuredFrames ?? 1000;
+      const renderedFrames = overrides?.gameplay?.renderedFrames ?? warmupFrames + measuredFrames;
+      const finalTick = overrides?.gameplay?.finalTick ?? (mode === 'stress' ? 1120 : 1000);
+      const finalHp = overrides?.gameplay?.finalHp ?? (outcome === 'defeat' ? 0 : mode === 'stress' ? 1_000_000 : 100);
+      const defaultTimeline: PlaytestRunReport['gameplay']['tideTimeline'] =
+        mode === 'stress'
+          ? [
+              makeR76TlEntry(1, 1000, {
+                startTick: warmupFrames + 1,
+                endTick: finalTick,
+                hpStart: 1_000_000,
+                hpEnd: finalHp,
+                hpLost: 0,
+                killsInTide: 991,
+                peakConcurrent: 200,
+                redlineFrames: 0,
+                overheatedFrames: 0,
+                throttleTierFrames: [0, 1000, 0, 0],
+              }),
+            ]
+          : [
+              makeR76TlEntry(1, 400, {
+                startTick: 1,
+                endTick: 500,
+                hpStart: 120,
+                hpEnd: 110,
+                hpLost: 10,
+                killsInTide: 50,
+                peakConcurrent: 12,
+                redlineFrames: 300,
+                overheatedFrames: 0,
+                throttleTierFrames: [40, 280, 60, 20],
+              }),
+              makeR76TlEntry(finalTide, 500, {
+                startTick: 501,
+                endTick: finalTick,
+                hpStart: 110,
+                hpEnd: finalHp,
+                hpLost: Math.max(0, roundMetric(110 - finalHp, 2)),
+                killsInTide: 70,
+                peakConcurrent: 24,
+                redlineFrames: 375,
+                overheatedFrames: 0,
+                throttleTierFrames: [60, 320, 90, 30],
+              }),
+            ];
+      const defaultPerfByTide: PlaytestRunReport['performance']['perfByTide'] =
+        mode === 'stress'
+          ? {
+              '1': {
+                combatFrames: 1000,
+                frameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+                simActiveCombatFrames: 1000,
+                simActiveFrameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+                peakConcurrent: 200,
+              },
+            }
+          : {
+              '1': {
+                combatFrames: 400,
+                frameWorkMs: { count: 400, min: 0.9, avg: 1.4, p50: 1.35, p95: 2.1, p99: 2.9, max: 4.2 },
+                simActiveCombatFrames: 360,
+                simActiveFrameWorkMs: { count: 360, min: 0.95, avg: 1.45, p50: 1.4, p95: 2.1, p99: 2.9, max: 4.2 },
+                peakConcurrent: 12,
+              },
+              [String(finalTide)]: {
+                combatFrames: 500,
+                frameWorkMs: { count: 500, min: 1.0, avg: 1.85, p50: 1.75, p95: 2.6, p99: 3.6, max: 5.0 },
+                simActiveCombatFrames: 440,
+                simActiveFrameWorkMs: { count: 440, min: 1.0, avg: 1.905, p50: 1.8, p95: 2.6, p99: 3.6, max: 5.0 },
+                peakConcurrent: 24,
+              },
+            };
+      const defaultPeakByTide: Record<string, number> =
+        mode === 'stress' ? { '1': 200 } : { '1': 12, [String(finalTide)]: 24 };
+      const defaultHeapTl: PlaytestRunReport['performance']['heapTimeline'] = [
+        { frame: warmupFrames + 60, usedMb: 40 },
+        { frame: warmupFrames + 120, usedMb: 41 },
+        { frame: warmupFrames + 600, usedMb: 44 },
+      ];
+      const defaultCdpTl: PlaytestRunReport['performance']['cdpHeapTimeline'] = [
+        { frame: warmupFrames, tide: 1, usedMb: 14 },
+        { frame: renderedFrames, tide: finalTide, usedMb: 16 },
+      ];
+      const finalShotPhase: PlaytestRunReport['screenshots'][number]['phase'] =
+        outcome === 'victory' ? 'victory' : outcome === 'defeat' ? 'defeat' : 'combat';
+      const defaultShots: PlaytestRunReport['screenshots'] =
+        overrides?.environment?.screenshotsEnabled === false
+          ? []
+          : [
+              {
+                key: 'early-combat',
+                path: 'D:\\learn-data\\.tmp\\r76-early.png',
+                frame: Math.min(warmupFrames + 180, renderedFrames),
+                tick: Math.min(warmupFrames + 180, finalTick),
+                tide: 1,
+                phase: 'combat',
+                bytes: 52_000,
+              },
+              {
+                key: 'final',
+                path: 'D:\\learn-data\\.tmp\\r76-final.png',
+                frame: renderedFrames,
+                tick: finalTick,
+                tide: finalTide,
+                phase: finalShotPhase,
+                bytes: 62_000,
+              },
+            ];
+
+      return makeSampleRunReport({
+        mode,
+        policy: 'tactical',
+        noHitstop: overrides?.noHitstop ?? mode === 'stress',
+        environment: {
+          screenshotsEnabled: true,
+          ...overrides?.environment,
+        },
+        gameplay: {
+          outcome,
+          simTurretId: mode === 'stress' ? 'autocannon' : 'ashrain',
+          stressTargetCount: mode === 'stress' ? 200 : 0,
+          finalTide,
+          finalTick,
+          renderedFrames,
+          warmupFrames,
+          measuredFrames,
+          combatFrames: mode === 'stress' ? 1000 : 900,
+          kills: mode === 'stress' ? 1060 : 120,
+          finalHp,
+          maxHp: mode === 'stress' ? 1_000_000 : 120,
+          overheatCount: 0,
+          redlineFrames: mode === 'stress' ? 0 : 675,
+          redlineFrameRatio: mode === 'stress' ? 0 : 0.75,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: mode === 'stress' ? [0, 1000, 0, 0] : [100, 600, 150, 50],
+          peakConcurrentByTide: defaultPeakByTide,
+          tideTimeline: defaultTimeline,
+          ...overrides?.gameplay,
+        },
+        performance: {
+          wallDurationMs: 2500,
+          combatWallDurationMs: 2250,
+          screenshotPauseMs: overrides?.environment?.screenshotsEnabled === false ? 0 : 50,
+          warmupFrames,
+          measuredFrames,
+          hitstopFrozenFrames: mode === 'stress' ? 0 : 100,
+          hitstopFrozenFrameRatio: mode === 'stress' ? 0 : roundMetric(100 / 900, 4),
+          effectiveFps: 400,
+          combatEffectiveFps: roundMetric(1000 / (mode === 'stress' ? 2.1 : 2.2), 2),
+          rafDtMs: { count: 997, min: 1.0, avg: 2.1, p50: 2.0, p95: 3.2, p99: 4.5, max: 6.0 },
+          frameWorkMs: { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 },
+          combatRafDtMs:
+            mode === 'stress'
+              ? { count: 997, min: 1.0, avg: 2.1, p50: 2.0, p95: 3.2, p99: 4.5, max: 6.0 }
+              : { count: 895, min: 1.1, avg: 2.2, p50: 2.1, p95: 3.1, p99: 4.4, max: 5.8 },
+          combatFrameWorkMs:
+            mode === 'stress'
+              ? { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 }
+              : { count: 900, min: 0.9, avg: 1.65, p50: 1.55, p95: 2.5, p99: 3.5, max: 5.0 },
+          simActiveCombatFrameWorkMs:
+            mode === 'stress'
+              ? { count: 1000, min: 0.8, avg: 1.6, p50: 1.5, p95: 2.6, p99: 3.8, max: 5.5 }
+              : { count: 800, min: 0.95, avg: 1.7, p50: 1.6, p95: 2.5, p99: 3.5, max: 5.0 },
+          perfByTide: defaultPerfByTide,
+          heapSamplesMb: [40, 41, 44],
+          heapTimeline: defaultHeapTl,
+          heapPeakMb: 44,
+          cdpJsHeapUsedMb: 41,
+          cdpJsHeapTotalMb: 64,
+          cdpPostGcStartMb: 14,
+          cdpPostGcStartFrame: warmupFrames,
+          cdpPostGcEndMb: 16,
+          cdpPostGcEndFrame: renderedFrames,
+          cdpRetainedDeltaMb: 2,
+          cdpHeapTimeline: defaultCdpTl,
+          heapSummarySource: 'performance_memory',
+          heapSummary: computeHeapSummary(defaultHeapTl),
+          cdpHeapSummary: computeHeapSummary(defaultCdpTl),
+          ...overrides?.performance,
+        },
+        screenshots: overrides?.screenshots ?? defaultShots,
+      });
+    };
+
+    it('[R76-1] validates startTick/endTick, killsInTide, redlineFrames/overheatedFrames, throttleTierFrames, terminal tide/hpEnd binding, and prototype-pollution own-property guards', () => {
+      const cleanBase = makeR76CleanReport();
+      const t0 = cleanBase.gameplay.tideTimeline[0]!;
+      const t1 = cleanBase.gameplay.tideTimeline[1]!;
+
+      const makeJumpStartT15Report = (
+        t15Kills: number,
+        t16Kills: number,
+        totalKills: number,
+      ): PlaytestRunReport =>
+        makeR76CleanReport({
+          environment: { startTide: 15 },
+          gameplay: {
+            startTide: 15,
+            requestedStartTide: 15,
+            finalTide: 16,
+            finalTick: 19000,
+            warmupFrames: 0,
+            kills: totalKills,
+            peakConcurrentByTide: { '15': 12, '16': 24 },
+            tideTimeline: [
+              makeR76TlEntry(15, 400, {
+                startTick: 18001,
+                endTick: 18500,
+                hpStart: 120,
+                hpEnd: 110,
+                hpLost: 10,
+                killsInTide: t15Kills,
+                peakConcurrent: 12,
+                redlineFrames: 300,
+                overheatedFrames: 0,
+                throttleTierFrames: [40, 280, 60, 20],
+              }),
+              makeR76TlEntry(16, 500, {
+                startTick: 18501,
+                endTick: 19000,
+                hpStart: 110,
+                hpEnd: 100,
+                hpLost: 10,
+                killsInTide: t16Kills,
+                peakConcurrent: 24,
+                redlineFrames: 375,
+                overheatedFrames: 0,
+                throttleTierFrames: [60, 320, 90, 30],
+              }),
+            ],
+          },
+          performance: {
+            perfByTide: {
+              '15': {
+                combatFrames: 400,
+                frameWorkMs: { count: 400, min: 0.9, avg: 1.4, p50: 1.35, p95: 2.1, p99: 2.9, max: 4.2 },
+                simActiveCombatFrames: 360,
+                simActiveFrameWorkMs: { count: 360, min: 0.95, avg: 1.45, p50: 1.4, p95: 2.1, p99: 2.9, max: 4.2 },
+                peakConcurrent: 12,
+              },
+              '16': {
+                combatFrames: 500,
+                frameWorkMs: { count: 500, min: 1.0, avg: 1.85, p50: 1.75, p95: 2.6, p99: 3.6, max: 5.0 },
+                simActiveCombatFrames: 440,
+                simActiveFrameWorkMs: { count: 440, min: 1.0, avg: 1.905, p50: 1.8, p95: 2.6, p99: 3.6, max: 5.0 },
+                peakConcurrent: 24,
+              },
+            },
+            cdpHeapTimeline: [
+              { frame: 0, tide: 15, usedMb: 14 },
+              { frame: 1000, tide: 16, usedMb: 16 },
+            ],
+            cdpHeapSummary: computeHeapSummary([
+              { frame: 0, usedMb: 14 },
+              { frame: 1000, usedMb: 16 },
+            ]),
+          },
+          screenshots: [
+            {
+              key: 'early-combat',
+              path: 'D:\\learn-data\\.tmp\\r76-t15-early.png',
+              frame: 180,
+              tick: 18180,
+              tide: 15,
+              phase: 'combat',
+              bytes: 52_000,
+            },
+            {
+              key: 'final',
+              path: 'D:\\learn-data\\.tmp\\r76-t15-final.png',
+              frame: 1000,
+              tick: 19000,
+              tide: 16,
+              phase: 'victory',
+              bytes: 62_000,
+            },
+          ],
+        });
+
+      const makeNullProtoTlEntry = (
+        src: PlaytestRunReport['gameplay']['tideTimeline'][number],
+        tierValues: readonly number[],
+      ): PlaytestRunReport['gameplay']['tideTimeline'][number] => {
+        const nullEntry = Object.create(null) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(src)) {
+          nullEntry[k] = v;
+        }
+        nullEntry['throttleTierFrames'] = Object.setPrototypeOf([...tierValues], null);
+        return nullEntry as unknown as PlaytestRunReport['gameplay']['tideTimeline'][number];
+      };
+
+      // Positive controls
+      const posControls: readonly [string, PlaytestRunReport, boolean?][] = [
+        ['clean-2-tide-victory', cleanBase],
+        ['start-tide-15-jump-start-kills-sum-below-total', makeJumpStartT15Report(50, 70, 820)],
+        [
+          'null-prototype-timeline-entries-and-throttleTierFrames',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                makeNullProtoTlEntry(t0, [40, 280, 60, 20]),
+                makeNullProtoTlEntry(t1, [60, 320, 90, 30]),
+              ],
+            },
+          }),
+        ],
+        [
+          'same-tick-tide-transition',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                makeR76TlEntry(1, 400, {
+                  startTick: 1,
+                  endTick: 500,
+                  hpStart: 120,
+                  hpEnd: 110,
+                  hpLost: 10,
+                  killsInTide: 50,
+                  redlineFrames: 300,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeR76TlEntry(2, 500, {
+                  startTick: 500,
+                  endTick: 1000,
+                  hpStart: 110,
+                  hpEnd: 100,
+                  hpLost: 10,
+                  killsInTide: 70,
+                  redlineFrames: 375,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
+              ],
+            },
+          }),
+        ],
+        [
+          'warmup-positive-control-kills-sum-below-total',
+          makeR76CleanReport({ mode: 'stress' }),
+        ],
+        [
+          'emergency-bulkhead-hpStart-exceeds-final-maxHp',
+          makeR76CleanReport({
+            gameplay: {
+              maxHp: 96,
+              finalHp: 96,
+              tideTimeline: [
+                makeR76TlEntry(1, 400, {
+                  startTick: 1,
+                  endTick: 500,
+                  hpStart: 120,
+                  hpEnd: 120,
+                  hpLost: 0,
+                  killsInTide: 50,
+                  redlineFrames: 300,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeR76TlEntry(2, 500, {
+                  startTick: 501,
+                  endTick: 1000,
+                  hpStart: 120,
+                  hpEnd: 96,
+                  hpLost: 24,
+                  killsInTide: 70,
+                  redlineFrames: 375,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
+              ],
+            },
+          }),
+        ],
+        [
+          'terminal-hpEnd-within-0.02-ieee754-tolerance',
+          makeR76CleanReport({
+            gameplay: {
+              finalHp: 100.08,
+              tideTimeline: [
+                makeR76TlEntry(1, 400, {
+                  startTick: 1,
+                  endTick: 500,
+                  hpStart: 120,
+                  hpEnd: 110,
+                  hpLost: 10,
+                  killsInTide: 50,
+                  redlineFrames: 300,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeR76TlEntry(2, 500, {
+                  startTick: 501,
+                  endTick: 1000,
+                  hpStart: 110,
+                  hpEnd: 100.1,
+                  hpLost: 9.9,
+                  killsInTide: 70,
+                  redlineFrames: 375,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
+              ],
+            },
+          }),
+        ],
+        [
+          'cross-tide-continuous-overheat-and-1-frame-turret-absent-tier-slack',
+          makeR76CleanReport({
+            gameplay: {
+              overheatCount: 1,
+              overheatedFrames: 35,
+              overheatedFrameRatio: roundMetric(35 / 900, 4),
+              throttleTierFrames: [100, 599, 150, 50],
+              tideTimeline: [
+                makeR76TlEntry(1, 400, {
+                  startTick: 1,
+                  endTick: 500,
+                  hpStart: 120,
+                  hpEnd: 110,
+                  hpLost: 10,
+                  killsInTide: 50,
+                  overheatsInTide: 1,
+                  redlineFrames: 300,
+                  overheatedFrames: 20,
+                  throttleTierFrames: [40, 279, 60, 20],
+                }),
+                makeR76TlEntry(2, 500, {
+                  startTick: 501,
+                  endTick: 1000,
+                  hpStart: 110,
+                  hpEnd: 100,
+                  hpLost: 10,
+                  killsInTide: 70,
+                  overheatsInTide: 0,
+                  redlineFrames: 375,
+                  overheatedFrames: 15,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
+              ],
+            },
+          }),
+        ],
+        [
+          'defeat-on-lethal-new-tide-zero-combat',
+          makeR76CleanReport({
+            gameplay: {
+              outcome: 'defeat',
+              finalTide: 3,
+              finalHp: 0,
+              peakConcurrentByTide: { '1': 12, '2': 24 },
+              tideTimeline: [
+                makeR76TlEntry(1, 400, {
+                  startTick: 1,
+                  endTick: 400,
+                  hpStart: 120,
+                  hpEnd: 80,
+                  hpLost: 40,
+                  killsInTide: 50,
+                  peakConcurrent: 12,
+                  redlineFrames: 300,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [40, 280, 60, 20],
+                }),
+                makeR76TlEntry(2, 500, {
+                  startTick: 401,
+                  endTick: 999,
+                  hpStart: 80,
+                  hpEnd: 20,
+                  hpLost: 60,
+                  killsInTide: 69,
+                  peakConcurrent: 24,
+                  redlineFrames: 375,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [60, 320, 90, 30],
+                }),
+                makeR76TlEntry(3, 0, {
+                  startTick: 1000,
+                  endTick: 1000,
+                  hpStart: 20,
+                  hpEnd: 0,
+                  hpLost: 20,
+                  killsInTide: 1,
+                  peakConcurrent: 0,
+                  redlineFrames: 0,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [0, 0, 0, 0],
+                }),
+              ],
+            },
+            performance: {
+              perfByTide: {
+                '1': {
+                  combatFrames: 400,
+                  frameWorkMs: { count: 400, min: 0.9, avg: 1.4, p50: 1.35, p95: 2.1, p99: 2.9, max: 4.2 },
+                  simActiveCombatFrames: 360,
+                  simActiveFrameWorkMs: { count: 360, min: 0.95, avg: 1.45, p50: 1.4, p95: 2.1, p99: 2.9, max: 4.2 },
+                  peakConcurrent: 12,
+                },
+                '2': {
+                  combatFrames: 500,
+                  frameWorkMs: { count: 500, min: 1.0, avg: 1.85, p50: 1.75, p95: 2.6, p99: 3.6, max: 5.0 },
+                  simActiveCombatFrames: 440,
+                  simActiveFrameWorkMs: { count: 440, min: 1.0, avg: 1.905, p50: 1.8, p95: 2.6, p99: 3.6, max: 5.0 },
+                  peakConcurrent: 24,
+                },
+              },
+            },
+            screenshots: [
+              { key: 'early-combat', path: 'D:\\learn-data\\.tmp\\r76-d-early.png', frame: 180, tick: 180, tide: 1, phase: 'combat', bytes: 52_000 },
+              { key: 'final', path: 'D:\\learn-data\\.tmp\\r76-d-final.png', frame: 1000, tick: 1000, tide: 3, phase: 'defeat', bytes: 62_000 },
+            ],
+          }),
+        ],
+        [
+          'zero-measured-timeout-empty-timeline',
+          makeR76CleanReport({
+            environment: { screenshotsEnabled: false },
+            gameplay: {
+              outcome: 'timeout',
+              finalTide: 1,
+              finalTick: 0,
+              renderedFrames: 0,
+              warmupFrames: 0,
+              measuredFrames: 0,
+              combatFrames: 0,
+              kills: 0,
+              finalHp: 120,
+              overheatCount: 0,
+              redlineFrames: 0,
+              redlineFrameRatio: 0,
+              overheatedFrames: 0,
+              overheatedFrameRatio: 0,
+              throttleTierFrames: [0, 0, 0, 0],
+              peakConcurrentByTide: {},
+              tideTimeline: [],
+            },
+            performance: {
+              wallDurationMs: 0,
+              combatWallDurationMs: 0,
+              screenshotPauseMs: 0,
+              warmupFrames: 0,
+              measuredFrames: 0,
+              hitstopFrozenFrames: 0,
+              hitstopFrozenFrameRatio: 0,
+              effectiveFps: 0,
+              combatEffectiveFps: 0,
+              rafDtMs: zeroStats,
+              frameWorkMs: zeroStats,
+              combatRafDtMs: zeroStats,
+              combatFrameWorkMs: zeroStats,
+              simActiveCombatFrameWorkMs: zeroStats,
+              perfByTide: {},
+              heapSamplesMb: [],
+              heapTimeline: [],
+              heapPeakMb: null,
+              heapSummarySource: 'cdp_timeline',
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: 14,
+              cdpPostGcEndFrame: 0,
+              cdpRetainedDeltaMb: 0,
+              cdpHeapTimeline: [{ frame: 0, tide: 1, usedMb: 14 }],
+              heapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+              cdpHeapSummary: computeHeapSummary([{ frame: 0, usedMb: 14 }]),
+            },
+            screenshots: [],
+          }),
+          true,
+        ],
+      ];
+
+      for (const [tag, rep, allowTimeout] of posControls) {
+        expect(
+          validateCoreSingleRunProvenance(rep, tag, { allowNormalTimeout: allowTimeout === true }),
+          `${tag} core`,
+        ).toEqual([]);
+        expect(
+          validateRunReport(tag, rep, { allowTimeout: allowTimeout === true }),
+          `${tag} cli`,
+        ).toEqual({ ok: true, errors: [] });
+        if (allowTimeout !== true) {
+          expect(validateRunProvenance(rep, tag), `${tag} prov`).toEqual([]);
+        }
+      }
+
+      // Sparse throttleTierFrames array for negative cases
+      const sparseTier = new Array<number>(4);
+      sparseTier[0] = 40;
+      sparseTier[2] = 60;
+      sparseTier[3] = 20;
+
+      const negCases: readonly [string, PlaytestRunReport, string, boolean?][] = [
+        // 1. startTick / endTick
+        [
+          'startTick-negative',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, startTick: -1 }, t1] } }),
+          'tideTimeline[0].startTick',
+        ],
+        [
+          'startTick-float',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, startTick: 1.5 }, t1] } }),
+          'tideTimeline[0].startTick',
+        ],
+        [
+          'startTick-unsafe-int',
+          makeR76CleanReport({
+            gameplay: { tideTimeline: [{ ...t0, startTick: Number.MAX_SAFE_INTEGER + 1 }, t1] },
+          }),
+          'tideTimeline[0].startTick',
+        ],
+        [
+          'endTick-negative',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, endTick: -5 }, t1] } }),
+          'tideTimeline[0].endTick',
+        ],
+        [
+          'endTick-nan',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, endTick: Number.NaN }, t1] } }),
+          'tideTimeline[0].endTick',
+        ],
+        [
+          'startTick-exceeds-endTick',
+          makeR76CleanReport({
+            gameplay: { tideTimeline: [{ ...t0, startTick: 501, endTick: 500 }, t1] },
+          }),
+          'startTick=501 exceeds endTick=500',
+        ],
+        [
+          'endTick-exceeds-finalTick',
+          makeR76CleanReport({
+            gameplay: { tideTimeline: [t0, { ...t1, endTick: 1001 }] },
+          }),
+          'endTick=1001 exceeds gameplay.finalTick=1000',
+        ],
+        [
+          'startTick-exceeds-finalTick-with-bad-endTick',
+          makeR76CleanReport({
+            gameplay: { tideTimeline: [t0, { ...t1, startTick: 1005, endTick: Number.NaN }] },
+          }),
+          'startTick=1005 exceeds gameplay.finalTick=1000',
+        ],
+        [
+          'cross-tide-tick-non-monotonic',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, startTick: 1, endTick: 500 },
+                { ...t1, startTick: 499, endTick: 1000 },
+              ],
+            },
+          }),
+          'tideTimeline[1].startTick=499',
+        ],
+        // 2. killsInTide
+        [
+          'killsInTide-negative',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, killsInTide: -1 }, t1] } }),
+          'tideTimeline[0].killsInTide',
+        ],
+        [
+          'killsInTide-float',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, killsInTide: 50.5 }, t1] } }),
+          'tideTimeline[0].killsInTide',
+        ],
+        [
+          'killsInTide-sum-exceeds-gameplay-kills',
+          makeR76CleanReport({
+            gameplay: { tideTimeline: [{ ...t0, killsInTide: 51 }, t1] },
+          }),
+          'killsInTide sum=121 exceeds gameplay.kills=120',
+        ],
+        [
+          'killsInTide-sum-exceeds-gameplay-kills-under-warmup',
+          makeR76CleanReport({
+            mode: 'stress',
+            gameplay: {
+              kills: 1060,
+              tideTimeline: [
+                makeR76TlEntry(1, 1000, {
+                  startTick: 121,
+                  endTick: 1120,
+                  hpStart: 1_000_000,
+                  hpEnd: 1_000_000,
+                  hpLost: 0,
+                  killsInTide: 1061,
+                  peakConcurrent: 200,
+                  redlineFrames: 0,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [0, 1000, 0, 0],
+                }),
+              ],
+            },
+          }),
+          'killsInTide sum=1061 exceeds gameplay.kills=1060',
+        ],
+        [
+          'killsInTide-sum-under-when-warmup-zero',
+          makeR76CleanReport({
+            gameplay: { tideTimeline: [{ ...t0, killsInTide: 49 }, t1] },
+          }),
+          'killsInTide sum=119 mismatches gameplay.kills=120 (warmupFrames=0, startTide=1)',
+        ],
+        [
+          'start-tide-15-jump-start-kills-sum-exceeds-gameplay-kills',
+          makeJumpStartT15Report(500, 321, 820),
+          'killsInTide sum=821 exceeds gameplay.kills=820',
+        ],
+        [
+          'explicit-startTide-1-kills-sum-under-not-exempt',
+          makeR76CleanReport({
+            environment: { startTide: 1 },
+            gameplay: {
+              startTide: 1,
+              requestedStartTide: 1,
+              tideTimeline: [{ ...t0, killsInTide: 49 }, t1],
+            },
+          }),
+          'killsInTide sum=119 mismatches gameplay.kills=120 (warmupFrames=0, startTide=1)',
+        ],
+        [
+          'forged-env-startTide-15-without-gameplay-startTide-kills-sum-under',
+          makeR76CleanReport({
+            environment: { startTide: 15 },
+            gameplay: {
+              startTide: null,
+              requestedStartTide: null,
+              tideTimeline: [{ ...t0, killsInTide: 49 }, t1],
+            },
+          }),
+          'killsInTide sum=119 mismatches gameplay.kills=120 (warmupFrames=0, startTide=1)',
+        ],
+        [
+          'killsInTide-sum-safe-int-overflow',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, killsInTide: Number.MAX_SAFE_INTEGER },
+                { ...t1, killsInTide: 1 },
+              ],
+            },
+          }),
+          'killsInTide sum',
+        ],
+        // 3. redlineFrames / overheatedFrames
+        [
+          'redlineFrames-negative',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, redlineFrames: -1 }, t1] } }),
+          'tideTimeline[0].redlineFrames',
+        ],
+        [
+          'overheatedFrames-float',
+          makeR76CleanReport({ gameplay: { tideTimeline: [{ ...t0, overheatedFrames: 0.5 }, t1] } }),
+          'tideTimeline[0].overheatedFrames',
+        ],
+        [
+          'redlineFrames-exceeds-entry-combatFrames',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, redlineFrames: 401 },
+                { ...t1, redlineFrames: 274 },
+              ],
+            },
+          }),
+          'tideTimeline[0].redlineFrames=401 exceeds combatFrames=400',
+        ],
+        [
+          'overheatedFrames-exceeds-entry-combatFrames',
+          makeR76CleanReport({
+            gameplay: {
+              overheatCount: 1,
+              redlineFrames: 0,
+              redlineFrameRatio: 0,
+              overheatedFrames: 401,
+              overheatedFrameRatio: roundMetric(401 / 900, 4),
+              tideTimeline: [
+                { ...t0, overheatsInTide: 1, redlineFrames: 0, overheatedFrames: 401 },
+                { ...t1, redlineFrames: 0, overheatedFrames: 0 },
+              ],
+            },
+          }),
+          'tideTimeline[0].overheatedFrames=401 exceeds combatFrames=400',
+        ],
+        [
+          'redline-plus-overheated-violates-mutual-exclusion',
+          makeR76CleanReport({
+            gameplay: {
+              overheatCount: 1,
+              redlineFrames: 675,
+              redlineFrameRatio: 0.75,
+              overheatedFrames: 101,
+              overheatedFrameRatio: roundMetric(101 / 900, 4),
+              tideTimeline: [
+                { ...t0, overheatsInTide: 1, redlineFrames: 300, overheatedFrames: 101 },
+                { ...t1, redlineFrames: 375, overheatedFrames: 0 },
+              ],
+            },
+          }),
+          'mutually exclusive',
+        ],
+        [
+          'redline-plus-overheated-safe-int-overflow',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                {
+                  ...t0,
+                  combatFrames: Number.MAX_SAFE_INTEGER,
+                  redlineFrames: Number.MAX_SAFE_INTEGER,
+                  overheatedFrames: 1,
+                },
+                t1,
+              ],
+            },
+          }),
+          'mutually exclusive',
+        ],
+        [
+          'redlineFrames-sum-mismatch',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [{ ...t0, redlineFrames: 299 }, t1],
+            },
+          }),
+          'redlineFrames sum=674 mismatches gameplay.redlineFrames=675',
+        ],
+        [
+          'overheatedFrames-sum-mismatch',
+          makeR76CleanReport({
+            gameplay: {
+              overheatCount: 1,
+              overheatedFrames: 20,
+              overheatedFrameRatio: roundMetric(20 / 900, 4),
+              tideTimeline: [
+                { ...t0, overheatsInTide: 1, overheatedFrames: 19 },
+                { ...t1, overheatedFrames: 0 },
+              ],
+            },
+          }),
+          'overheatedFrames sum=19 mismatches gameplay.overheatedFrames=20',
+        ],
+        [
+          'redlineFrames-cross-entry-safe-int-overflow',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, redlineFrames: Number.MAX_SAFE_INTEGER },
+                { ...t1, redlineFrames: 1 },
+              ],
+            },
+          }),
+          'gameplay.tideTimeline redlineFrames sum=9007199254740992 exceeds safe integer range',
+        ],
+        [
+          'overheatedFrames-cross-entry-safe-int-overflow',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, overheatedFrames: Number.MAX_SAFE_INTEGER },
+                { ...t1, overheatedFrames: 1 },
+              ],
+            },
+          }),
+          'gameplay.tideTimeline overheatedFrames sum=9007199254740992 exceeds safe integer range',
+        ],
+        // 4. throttleTierFrames
+        [
+          'throttleTierFrames-non-array',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                {
+                  ...t0,
+                  throttleTierFrames: null as unknown as readonly [number, number, number, number],
+                },
+                t1,
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames',
+        ],
+        [
+          'throttleTierFrames-wrong-length',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                {
+                  ...t0,
+                  throttleTierFrames: [40, 280, 80] as unknown as readonly [number, number, number, number],
+                },
+                t1,
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames',
+        ],
+        [
+          'throttleTierFrames-sparse-hole',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                {
+                  ...t0,
+                  throttleTierFrames: sparseTier as unknown as readonly [number, number, number, number],
+                },
+                t1,
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames',
+        ],
+        [
+          'throttleTierFrames-nan-element',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [40, Number.NaN, 60, 20] },
+                t1,
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames',
+        ],
+        [
+          'throttleTierFrames-negative-element',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [-1, 321, 60, 20] },
+                t1,
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames',
+        ],
+        [
+          'throttleTierFrames-entry-sum-safe-int-overflow',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [Number.MAX_SAFE_INTEGER, 1, 0, 0] },
+                t1,
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames sum',
+        ],
+        [
+          'throttleTierFrames-entry-sum-exceeds-combatFrames',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [40, 281, 60, 20] },
+                { ...t1, throttleTierFrames: [60, 319, 90, 30] },
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames sum=401 exceeds combatFrames=400',
+        ],
+        [
+          'throttleTierFrames-nonzero-when-entry-combatFrames-zero',
+          makeR76CleanReport({
+            gameplay: {
+              outcome: 'defeat',
+              finalTide: 3,
+              finalHp: 0,
+              peakConcurrentByTide: { '1': 12, '2': 24 },
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [40, 279, 60, 20] },
+                { ...t1, hpEnd: 20, hpLost: 90 },
+                makeR76TlEntry(3, 0, {
+                  startTick: 1000,
+                  endTick: 1000,
+                  hpStart: 20,
+                  hpEnd: 0,
+                  hpLost: 20,
+                  killsInTide: 0,
+                  peakConcurrent: 0,
+                  redlineFrames: 0,
+                  overheatedFrames: 0,
+                  throttleTierFrames: [0, 1, 0, 0],
+                }),
+              ],
+            },
+            performance: {
+              perfByTide: {
+                '1': cleanBase.performance.perfByTide['1']!,
+                '2': cleanBase.performance.perfByTide['2']!,
+              },
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 14 },
+                { frame: 1000, tide: 3, usedMb: 16 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 14 },
+                { frame: 1000, usedMb: 16 },
+              ]),
+            },
+            screenshots: [
+              { key: 'early-combat', path: 'D:\\learn-data\\.tmp\\r76-zcf-early.png', frame: 180, tick: 180, tide: 1, phase: 'combat', bytes: 52_000 },
+              { key: 'final', path: 'D:\\learn-data\\.tmp\\r76-zcf-final.png', frame: 1000, tick: 1000, tide: 3, phase: 'defeat', bytes: 62_000 },
+            ],
+          }),
+          'tideTimeline[2].throttleTierFrames sum=1 exceeds combatFrames=0',
+        ],
+        [
+          'throttleTierFrames-per-tier-sum-mismatch',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [41, 279, 60, 20] },
+                t1,
+              ],
+            },
+          }),
+          'throttleTierFrames[0] sum=101 mismatches gameplay.throttleTierFrames[0]=100',
+        ],
+        [
+          'throttleTierFrames-per-tier-sum-mismatch-tier3',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [40, 280, 61, 19] },
+                t1,
+              ],
+            },
+          }),
+          'throttleTierFrames[3] sum=49 mismatches gameplay.throttleTierFrames[3]=50',
+        ],
+        [
+          'throttleTierFrames-cross-entry-safe-int-overflow',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                { ...t0, throttleTierFrames: [Number.MAX_SAFE_INTEGER, 0, 0, 0] },
+                { ...t1, throttleTierFrames: [1, 0, 0, 0] },
+              ],
+            },
+          }),
+          'throttleTierFrames[0] sum',
+        ],
+        [
+          'null-prototype-entry-invalid-null-proto-throttleTierFrames',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                makeNullProtoTlEntry(t0, [40, -1, 60, 20]),
+                makeNullProtoTlEntry(t1, [60, 320, 90, 30]),
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames=[40,-1,60,20]',
+        ],
+        [
+          'null-prototype-entry-throttleTierFrames-exceeds-combatFrames',
+          makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                makeNullProtoTlEntry(t0, [40, 281, 60, 20]),
+                makeNullProtoTlEntry(t1, [60, 319, 90, 30]),
+              ],
+            },
+          }),
+          'tideTimeline[0].throttleTierFrames sum=401 exceeds combatFrames=400',
+        ],
+        // 4b. Empty timeline with non-zero kills/redline/overheated/throttleTierFrames
+        [
+          'empty-timeline-with-nonzero-redlineFrames',
+          makeR76CleanReport({
+            gameplay: {
+              combatFrames: 0,
+              redlineFrames: 10,
+              redlineFrameRatio: 0,
+              overheatedFrames: 0,
+              overheatedFrameRatio: 0,
+              throttleTierFrames: [0, 0, 0, 0],
+              peakConcurrentByTide: {},
+              tideTimeline: [],
+            },
+            performance: {
+              combatWallDurationMs: 0,
+              hitstopFrozenFrames: 0,
+              hitstopFrozenFrameRatio: 0,
+              combatEffectiveFps: 0,
+              combatRafDtMs: zeroStats,
+              combatFrameWorkMs: zeroStats,
+              simActiveCombatFrameWorkMs: zeroStats,
+              perfByTide: {},
+            },
+          }),
+          'gameplay.tideTimeline is empty while gameplay.redlineFrames=10',
+        ],
+        [
+          'empty-timeline-with-nonzero-overheatedFrames',
+          makeR76CleanReport({
+            gameplay: {
+              combatFrames: 0,
+              redlineFrames: 0,
+              redlineFrameRatio: 0,
+              overheatedFrames: 10,
+              overheatedFrameRatio: 0,
+              throttleTierFrames: [0, 0, 0, 0],
+              peakConcurrentByTide: {},
+              tideTimeline: [],
+            },
+            performance: {
+              combatWallDurationMs: 0,
+              hitstopFrozenFrames: 0,
+              hitstopFrozenFrameRatio: 0,
+              combatEffectiveFps: 0,
+              combatRafDtMs: zeroStats,
+              combatFrameWorkMs: zeroStats,
+              simActiveCombatFrameWorkMs: zeroStats,
+              perfByTide: {},
+            },
+          }),
+          'gameplay.tideTimeline is empty while gameplay.overheatedFrames=10',
+        ],
+        [
+          'empty-timeline-with-measured-kills-warmup0',
+          makeR76CleanReport({
+            environment: { screenshotsEnabled: false },
+            gameplay: {
+              outcome: 'timeout',
+              finalTide: 1,
+              finalTick: 10,
+              renderedFrames: 10,
+              warmupFrames: 0,
+              measuredFrames: 10,
+              combatFrames: 0,
+              kills: 5,
+              finalHp: 120,
+              overheatCount: 0,
+              redlineFrames: 0,
+              redlineFrameRatio: 0,
+              overheatedFrames: 0,
+              overheatedFrameRatio: 0,
+              throttleTierFrames: [0, 0, 0, 0],
+              peakConcurrentByTide: {},
+              tideTimeline: [],
+            },
+            performance: {
+              wallDurationMs: 100,
+              combatWallDurationMs: 0,
+              screenshotPauseMs: 0,
+              warmupFrames: 0,
+              measuredFrames: 10,
+              hitstopFrozenFrames: 0,
+              hitstopFrozenFrameRatio: 0,
+              effectiveFps: 100,
+              combatEffectiveFps: 0,
+              rafDtMs: { count: 9, min: 1.0, avg: 2.0, p50: 2.0, p95: 3.0, p99: 4.0, max: 5.0 },
+              frameWorkMs: { count: 10, min: 0.8, avg: 1.5, p50: 1.5, p95: 2.5, p99: 3.0, max: 4.0 },
+              combatRafDtMs: zeroStats,
+              combatFrameWorkMs: zeroStats,
+              simActiveCombatFrameWorkMs: zeroStats,
+              perfByTide: {},
+              heapSamplesMb: [40, 41],
+              heapTimeline: [
+                { frame: 0, usedMb: 40 },
+                { frame: 10, usedMb: 41 },
+              ],
+              heapPeakMb: 41,
+              heapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 40 },
+                { frame: 10, usedMb: 41 },
+              ]),
+              cdpPostGcStartMb: 14,
+              cdpPostGcStartFrame: 0,
+              cdpPostGcEndMb: 15,
+              cdpPostGcEndFrame: 10,
+              cdpRetainedDeltaMb: 1,
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 14 },
+                { frame: 10, tide: 1, usedMb: 15 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 14 },
+                { frame: 10, usedMb: 15 },
+              ]),
+            },
+            screenshots: [],
+          }),
+          'gameplay.tideTimeline is empty while gameplay.kills=5',
+          true,
+        ],
+        // 5. Terminal entry binding
+        [
+          'terminal-lastEntry-tide-below-finalTide',
+          makeR76CleanReport({
+            gameplay: {
+              finalTide: 3,
+              peakConcurrentByTide: { '1': 12, '2': 24 },
+              tideTimeline: [t0, t1],
+            },
+            performance: {
+              perfByTide: {
+                '1': cleanBase.performance.perfByTide['1']!,
+                '2': cleanBase.performance.perfByTide['2']!,
+              },
+              cdpHeapTimeline: [
+                { frame: 0, tide: 1, usedMb: 14 },
+                { frame: 1000, tide: 3, usedMb: 16 },
+              ],
+              cdpHeapSummary: computeHeapSummary([
+                { frame: 0, usedMb: 14 },
+                { frame: 1000, usedMb: 16 },
+              ]),
+            },
+            screenshots: [
+              { key: 'early-combat', path: 'D:\\learn-data\\.tmp\\r76-t-early.png', frame: 180, tick: 180, tide: 1, phase: 'combat', bytes: 52_000 },
+              { key: 'final', path: 'D:\\learn-data\\.tmp\\r76-t-final.png', frame: 1000, tick: 1000, tide: 3, phase: 'victory', bytes: 62_000 },
+            ],
+          }),
+          'tideTimeline[1].tide=2 mismatches gameplay.finalTide=3',
+        ],
+        [
+          'terminal-lastEntry-hpEnd-above-finalHp-beyond-tol',
+          makeR76CleanReport({
+            gameplay: {
+              finalHp: 100,
+              tideTimeline: [t0, { ...t1, hpEnd: 100.03, hpLost: 9.97 }],
+            },
+          }),
+          'tideTimeline[1].hpEnd=100.03 mismatches gameplay.finalHp=100',
+        ],
+        [
+          'terminal-lastEntry-hpEnd-below-finalHp-beyond-tol',
+          makeR76CleanReport({
+            gameplay: {
+              finalHp: 100,
+              tideTimeline: [t0, { ...t1, hpEnd: 99.97, hpLost: 10.03 }],
+            },
+          }),
+          'tideTimeline[1].hpEnd=99.97 mismatches gameplay.finalHp=100',
+        ],
+        [
+          'terminal-lastEntry-hpEnd-nonzero-on-defeat',
+          makeR76CleanReport({
+            gameplay: {
+              outcome: 'defeat',
+              finalHp: 0,
+              tideTimeline: [t0, { ...t1, hpEnd: 5, hpLost: 105 }],
+            },
+          }),
+          'tideTimeline[1].hpEnd=5 mismatches gameplay.finalHp=0',
+        ],
+      ];
+
+      for (const [tag, rep, expectedToken, allowTimeout] of negCases) {
+        const coreIssues = validateCoreSingleRunProvenance(rep, tag, {
+          allowNormalTimeout: allowTimeout === true,
+        });
+        expect(
+          coreIssues.some((e) => e.includes(expectedToken)),
+          `${tag}: validateCoreSingleRunProvenance must mention ${expectedToken} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const cliRes = validateRunReport(tag, rep, { allowTimeout: allowTimeout === true });
+        expect(cliRes.ok, `${tag}: validateRunReport must fail`).toBe(false);
+        expect(
+          cliRes.errors.some((e) => e.includes(expectedToken)),
+          `${tag}: validateRunReport must mention ${expectedToken} (got: ${cliRes.errors.join(' | ')})`,
+        ).toBe(true);
+        if (allowTimeout !== true) {
+          const provIssues = validateRunProvenance(rep, tag);
+          expect(
+            provIssues.some((e) => e.includes(expectedToken)),
+            `${tag}: validateRunProvenance must mention ${expectedToken} (got: ${provIssues.join(' | ')})`,
+          ).toBe(true);
+        }
+      }
+
+      // 6. Direct Object.prototype & Array.prototype pollution MUST NOT forge any of the 6 own fields or sparse throttleTierFrames holes
+      const objProto = Object.prototype as Record<string, unknown>;
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, 'startTick', { value: 1, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'endTick', { value: 500, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'killsInTide', { value: 50, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'redlineFrames', { value: 300, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'overheatedFrames', { value: 0, configurable: true, writable: true });
+        Object.defineProperty(objProto, 'throttleTierFrames', {
+          value: [40, 280, 60, 20],
+          configurable: true,
+          writable: true,
+        });
+        Object.defineProperty(objProto, '1', { value: 280, configurable: true, writable: true });
+        Object.defineProperty(arrProto, '1', { value: 280, configurable: true, writable: true });
+
+        expect(validateRunProvenance(cleanBase, 'R76-1-ProtoClean')).toEqual([]);
+
+        const stripField = (
+          field:
+            | 'startTick'
+            | 'endTick'
+            | 'killsInTide'
+            | 'redlineFrames'
+            | 'overheatedFrames'
+            | 'throttleTierFrames',
+        ): PlaytestRunReport => {
+          const ownEntry: Record<string, unknown> = {
+            ...(t0 as unknown as Record<string, unknown>),
+          };
+          delete ownEntry[field];
+          return makeR76CleanReport({
+            gameplay: {
+              tideTimeline: [
+                ownEntry as unknown as PlaytestRunReport['gameplay']['tideTimeline'][number],
+                t1,
+              ],
+            },
+          });
+        };
+
+        for (const field of [
+          'startTick',
+          'endTick',
+          'killsInTide',
+          'redlineFrames',
+          'overheatedFrames',
+          'throttleTierFrames',
+        ] as const) {
+          const issues = validateRunProvenance(stripField(field), `R76-1-ProtoStrip-${field}`);
+          expect(
+            issues.some((e) => e.includes(`tideTimeline[0].${field}`)),
+            `must reject prototype-inherited tideTimeline[0].${field} (got: ${issues.join(' | ')})`,
+          ).toBe(true);
+        }
+
+        const sparseUnderProto = makeR76CleanReport({
+          gameplay: {
+            tideTimeline: [
+              {
+                ...t0,
+                throttleTierFrames: sparseTier as unknown as readonly [number, number, number, number],
+              },
+              t1,
+            ],
+          },
+        });
+        const sparseProtoIssues = validateRunProvenance(sparseUnderProto, 'R76-1-ProtoSparseTier');
+        expect(
+          sparseProtoIssues.some((e) => e.includes('tideTimeline[0].throttleTierFrames')),
+          `must reject sparse tideTimeline[0].throttleTierFrames[1] even under prototype pollution (got: ${sparseProtoIssues.join(' | ')})`,
+        ).toBe(true);
+
+        // Null-prototype gameplay.throttleTierFrames with empty tideTimeline must not throw .some/.join TypeError
+        const nullProtoTopTiers = Object.setPrototypeOf([1, 0, 0, 0], null) as readonly [
+          number,
+          number,
+          number,
+          number,
+        ];
+        const emptyWithNullProtoTiers = makeR76CleanReport({
+          gameplay: {
+            combatFrames: 0,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            throttleTierFrames: nullProtoTopTiers,
+            peakConcurrentByTide: {},
+            tideTimeline: [],
+          },
+          performance: {
+            combatWallDurationMs: 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            combatEffectiveFps: 0,
+            combatRafDtMs: zeroStats,
+            combatFrameWorkMs: zeroStats,
+            simActiveCombatFrameWorkMs: zeroStats,
+            perfByTide: {},
+          },
+        });
+        const nullProtoTierIssues = validateCoreSingleRunProvenance(
+          emptyWithNullProtoTiers,
+          'R76-1-EmptyNullProtoTopTiers',
+        );
+        expect(
+          nullProtoTierIssues.some(
+            (e) =>
+              e.includes('gameplay.tideTimeline is empty') &&
+              e.includes('gameplay.throttleTierFrames=[1,0,0,0]'),
+          ),
+          `must safely report non-zero null-prototype throttleTierFrames on empty tideTimeline (got: ${nullProtoTierIssues.join(' | ')})`,
+        ).toBe(true);
+      } finally {
+        delete objProto['startTick'];
+        delete objProto['endTick'];
+        delete objProto['killsInTide'];
+        delete objProto['redlineFrames'];
+        delete objProto['overheatedFrames'];
+        delete objProto['throttleTierFrames'];
+        delete objProto['1'];
+        delete arrProto['1'];
       }
     });
   });
