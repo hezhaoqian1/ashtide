@@ -106,7 +106,7 @@ function buildUnitCircleTable(segs: number): Float32Array {
   return table;
 }
 
-const UNIT_CIRCLE_24 = buildUnitCircleTable(24);
+const UNIT_CIRCLE_20 = buildUnitCircleTable(20);
 
 // Module-level primitive scratch coordinates to guarantee zero per-call object allocations
 let clampedAimX = 0;
@@ -862,7 +862,7 @@ function drawDelayedMortarPreview(
       landY,
       blastR,
       2.6 + AIM_PREVIEW_BACKING_PAD_PX,
-      UNIT_CIRCLE_24,
+      UNIT_CIRCLE_20,
       2,
       localClipMinX,
       localClipMaxX,
@@ -943,7 +943,7 @@ function drawDelayedMortarPreview(
       landY,
       blastR,
       2.6,
-      UNIT_CIRCLE_24,
+      UNIT_CIRCLE_20,
       2,
       localClipMinX,
       localClipMaxX,
