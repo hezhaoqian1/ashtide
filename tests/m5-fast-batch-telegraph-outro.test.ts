@@ -342,6 +342,7 @@ function createCanvas2DMock() {
     minY: Number.POSITIVE_INFINITY,
     maxY: Number.NEGATIVE_INFINITY,
     totalPolyArea: 0,
+    totalRectArea: 0,
   };
   let curPath: Array<{ x: number; y: number }> = [];
 
@@ -378,6 +379,9 @@ function createCanvas2DMock() {
       trackPt(x + w, y + h);
       check(w);
       check(h);
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        stats.totalRectArea += w * h;
+      }
       stats.fillRectCalls += 1;
       return gfx;
     },
@@ -552,6 +556,7 @@ function assertExactFastVsBaselineParity(
     fanCounts: fastTelemetry.fanCounts,
     refFallbackTris: refH.counters.fillTriangleWrapperCalls,
     fillStyleCalls: fastH.counters.fillStyleCalls,
+    fillRectCalls: fastH.counters.fillRectWrapperCalls,
     snap: fastSnap,
   };
 }
@@ -1002,6 +1007,9 @@ describe('[#361] WebGL Fast-Batch Part 2: rangedTelegraph, volatileTelegraph & v
       );
       expect(fastH.counters.fillStyleCalls, `${label}: >0 style committed for visible shapes`).toBeGreaterThan(0);
       expect(refH.counters.fillTriangleWrapperCalls, `${label}: baseline emitted triangles`).toBeGreaterThan(0);
+      expect(fastH.gfx.commandBuffer, `${label}: exact legacy commandBuffer vertex/style parity`).toEqual(
+        refH.gfx.commandBuffer,
+      );
     };
 
     const posNear1e6: TurretClipBounds = { minX: 999_900, maxX: 1_000_000, minY: 74, maxY: 820 };
@@ -1138,7 +1146,7 @@ describe('[#361] WebGL Fast-Batch Part 2: rangedTelegraph, volatileTelegraph & v
     );
     assertClean('volatileTelegraph');
 
-    // 6C. victoryOutro idle / detonation / non-climax / zero-alpha / zero-scale inputs
+    // 6C. victoryOutro idle / detonation / non-climax / zero-alpha / zero-scale & hostile NaN/±Inf/±1e308 inputs
     const idleCtrl = new ClimaxVictoryOutroController();
     drawClimaxTideRecede(g, idleCtrl.getSnapshot(), A11Y_FLASH_ON);
     const detCtrl = new ClimaxVictoryOutroController();
@@ -1152,6 +1160,81 @@ describe('[#361] WebGL Fast-Batch Part 2: rangedTelegraph, volatileTelegraph & v
     drawClimaxVictoryCrest(g, { alpha: 1, scale: 0 });
     drawClimaxVictoryCrest(g, { alpha: -1, scale: -2 });
     assertClean('victoryOutro');
+
+    // Hostile NaN / ±Infinity / ±1e308 / Number.MAX_VALUE inputs on victoryOutro crest & recede snapshot
+    // MUST never throw, never emit non-finite coords/styles, and stay strictly within [0, 540] x [0, 960].
+    {
+      const baseAct2Ctrl = new ClimaxVictoryOutroController();
+      baseAct2Ctrl.start(true, A11Y_FLASH_ON);
+      const baseSnap = baseAct2Ctrl.update(2300, A11Y_FLASH_ON);
+
+      for (const bad of badNums) {
+        const crestH = createWebGLFastHarness();
+        const crestG = crestH.gfx as unknown as VictoryOutroGraphicsLike;
+        expect(() =>
+          drawClimaxVictoryCrest(crestG, {
+            centerX: bad,
+            centerY: 180,
+            scale: 1,
+            alpha: 1,
+            visualTimeMs: bad,
+            accessibility: A11Y_FLASH_ON,
+          }),
+        ).not.toThrow();
+        expect(() =>
+          drawClimaxVictoryCrest(crestG, {
+            centerX: 270,
+            centerY: bad,
+            scale: bad,
+            alpha: bad,
+            visualTimeMs: 420,
+            accessibility: A11Y_FLASH_ON,
+          }),
+        ).not.toThrow();
+        const crestSnap = crestH.renderAndCollect();
+        for (let vi = 0; vi < crestSnap.vertexCount; vi += 1) {
+          const vx = crestSnap.f32[vi * 7]!;
+          const vy = crestSnap.f32[vi * 7 + 1]!;
+          expect(Number.isFinite(vx), `crest bad=${String(bad)} finite x`).toBe(true);
+          expect(Number.isFinite(vy), `crest bad=${String(bad)} finite y`).toBe(true);
+          expect(vx).toBeGreaterThanOrEqual(0);
+          expect(vx).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_WIDTH);
+          expect(vy).toBeGreaterThanOrEqual(0);
+          expect(vy).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_HEIGHT);
+        }
+
+        const corruptedSnap = {
+          ...baseSnap,
+          elapsedMs: bad,
+          actElapsedMs: bad,
+          dawnWashAlpha: bad,
+          curtainBottomY: bad,
+          curtainAlpha: bad,
+          bannerAlpha: bad,
+          motes: baseSnap.motes.map((m) => ({
+            ...m,
+            x: bad,
+            y: bad,
+            radius: bad,
+            alpha: bad,
+          })),
+        };
+        const recedeH = createWebGLFastHarness();
+        const recedeG = recedeH.gfx as unknown as VictoryOutroGraphicsLike;
+        expect(() => drawClimaxTideRecede(recedeG, corruptedSnap, A11Y_FLASH_ON)).not.toThrow();
+        const recedeSnap = recedeH.renderAndCollect();
+        for (let vi = 0; vi < recedeSnap.vertexCount; vi += 1) {
+          const vx = recedeSnap.f32[vi * 7]!;
+          const vy = recedeSnap.f32[vi * 7 + 1]!;
+          expect(Number.isFinite(vx), `recede bad=${String(bad)} finite x`).toBe(true);
+          expect(Number.isFinite(vy), `recede bad=${String(bad)} finite y`).toBe(true);
+          expect(vx).toBeGreaterThanOrEqual(0);
+          expect(vx).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_WIDTH);
+          expect(vy).toBeGreaterThanOrEqual(0);
+          expect(vy).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_HEIGHT);
+        }
+      }
+    }
 
     // 6D. null / undefined / partial Graphics never throw across all 3 modules
     const act2Ctrl = new ClimaxVictoryOutroController();
@@ -1275,54 +1358,98 @@ describe('[#361] WebGL Fast-Batch Part 2: rangedTelegraph, volatileTelegraph & v
       expect(c2d.stats.totalPolyArea).toBeCloseTo(computeCapturedTriangleArea(wglRes.snap), 2);
     }
 
-    // 7C. victoryOutro Canvas2D fallback (Act 2 recede, Act 3 settlement & interior/clipped victory crest)
+    // 7C. victoryOutro Canvas2D fallback (Act 2 recede, interior & clipped victory crest: exact WebGL fillStyle/bbox/area parity)
     {
       const ctrl = new ClimaxVictoryOutroController();
       ctrl.start(true, A11Y_FLASH_ON);
       const snapAct2 = ctrl.update(2400, A11Y_FLASH_ON);
+      const wglRecede = assertExactFastVsBaselineParity(
+        'c2dParity:victoryOutro:recede',
+        (g) => {
+          drawClimaxTideRecede(g, snapAct2, A11Y_FLASH_ON);
+        },
+      );
       const c2dRecede = createCanvas2DMock();
       drawClimaxTideRecede(
         c2dRecede.gfx as unknown as VictoryOutroGraphicsLike,
         snapAct2,
         A11Y_FLASH_ON,
       );
-      expect(c2dRecede.stats.fillRectCalls).toBeGreaterThan(0);
+      expect(c2dRecede.stats.fillRectCalls).toBe(wglRecede.fillRectCalls);
       expect(c2dRecede.stats.fillPathCalls).toBeGreaterThan(0);
       expect(c2dRecede.stats.strokePathCalls).toBe(0);
       expect(c2dRecede.stats.hasNonFinite).toBe(false);
-      expect(c2dRecede.stats.minX).toBeGreaterThanOrEqual(0);
-      expect(c2dRecede.stats.maxX).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_WIDTH);
-      expect(c2dRecede.stats.minY).toBeGreaterThanOrEqual(0);
-      expect(c2dRecede.stats.maxY).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_HEIGHT);
+      expect(c2dRecede.stats.fillStyleCalls).toBe(wglRecede.fillStyleCalls);
+      const bbRecede = computeCapturedBBox(wglRecede.snap);
+      expect(c2dRecede.stats.minX).toBeCloseTo(bbRecede.minX, 3);
+      expect(c2dRecede.stats.maxX).toBeCloseTo(bbRecede.maxX, 3);
+      expect(c2dRecede.stats.minY).toBeCloseTo(bbRecede.minY, 3);
+      expect(c2dRecede.stats.maxY).toBeCloseTo(bbRecede.maxY, 3);
+      expect(c2dRecede.stats.totalPolyArea + c2dRecede.stats.totalRectArea).toBeCloseTo(
+        computeCapturedTriangleArea(wglRecede.snap),
+        1,
+      );
 
-      const c2dCrest = createCanvas2DMock();
-      drawClimaxVictoryCrest(c2dCrest.gfx as unknown as VictoryOutroGraphicsLike, {
+      const crestInput = {
         alpha: 1,
         scale: 1,
         visualTimeMs: 420,
         accessibility: A11Y_FLASH_ON,
-      });
-      expect(c2dCrest.stats.fillRectCalls).toBeGreaterThan(0);
+      };
+      const wglCrest = assertExactFastVsBaselineParity(
+        'c2dParity:victoryOutro:crest',
+        (g) => {
+          drawClimaxVictoryCrest(g, crestInput);
+        },
+      );
+      const c2dCrest = createCanvas2DMock();
+      drawClimaxVictoryCrest(c2dCrest.gfx as unknown as VictoryOutroGraphicsLike, crestInput);
+      expect(c2dCrest.stats.fillRectCalls).toBe(wglCrest.fillRectCalls);
       expect(c2dCrest.stats.fillPathCalls).toBeGreaterThan(0);
       expect(c2dCrest.stats.strokePathCalls).toBe(0);
       expect(c2dCrest.stats.hasNonFinite).toBe(false);
-      expect(c2dCrest.stats.minX).toBeGreaterThanOrEqual(0);
-      expect(c2dCrest.stats.maxX).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_WIDTH);
+      expect(c2dCrest.stats.fillStyleCalls).toBe(wglCrest.fillStyleCalls);
+      const bbCrest = computeCapturedBBox(wglCrest.snap);
+      expect(c2dCrest.stats.minX).toBeCloseTo(bbCrest.minX, 3);
+      expect(c2dCrest.stats.maxX).toBeCloseTo(bbCrest.maxX, 3);
+      expect(c2dCrest.stats.minY).toBeCloseTo(bbCrest.minY, 3);
+      expect(c2dCrest.stats.maxY).toBeCloseTo(bbCrest.maxY, 3);
+      expect(c2dCrest.stats.totalPolyArea + c2dCrest.stats.totalRectArea).toBeCloseTo(
+        computeCapturedTriangleArea(wglCrest.snap),
+        1,
+      );
 
-      const c2dCrestClip = createCanvas2DMock();
-      drawClimaxVictoryCrest(c2dCrestClip.gfx as unknown as VictoryOutroGraphicsLike, {
+      const crestClipInput = {
         centerX: 16,
         centerY: 180,
         scale: 1,
         alpha: 1,
         visualTimeMs: 420,
         accessibility: A11Y_FLASH_ON,
-      });
+      };
+      const wglCrestClip = assertExactFastVsBaselineParity(
+        'c2dParity:victoryOutro:crestClip',
+        (g) => {
+          drawClimaxVictoryCrest(g, crestClipInput);
+        },
+        { expectDirectQuadOrFan: false },
+      );
+      const c2dCrestClip = createCanvas2DMock();
+      drawClimaxVictoryCrest(c2dCrestClip.gfx as unknown as VictoryOutroGraphicsLike, crestClipInput);
+      expect(c2dCrestClip.stats.fillRectCalls).toBe(wglCrestClip.fillRectCalls);
       expect(c2dCrestClip.stats.fillPathCalls).toBeGreaterThan(0);
       expect(c2dCrestClip.stats.strokePathCalls).toBe(0);
       expect(c2dCrestClip.stats.hasNonFinite).toBe(false);
-      expect(c2dCrestClip.stats.minX).toBeGreaterThanOrEqual(0);
-      expect(c2dCrestClip.stats.maxX).toBeLessThanOrEqual(CLIMAX_OUTRO_WORLD_WIDTH);
+      expect(c2dCrestClip.stats.fillStyleCalls).toBe(wglCrestClip.fillStyleCalls);
+      const bbCrestClip = computeCapturedBBox(wglCrestClip.snap);
+      expect(c2dCrestClip.stats.minX).toBeCloseTo(bbCrestClip.minX, 3);
+      expect(c2dCrestClip.stats.maxX).toBeCloseTo(bbCrestClip.maxX, 3);
+      expect(c2dCrestClip.stats.minY).toBeCloseTo(bbCrestClip.minY, 3);
+      expect(c2dCrestClip.stats.maxY).toBeCloseTo(bbCrestClip.maxY, 3);
+      expect(c2dCrestClip.stats.totalPolyArea + c2dCrestClip.stats.totalRectArea).toBeCloseTo(
+        computeCapturedTriangleArea(wglCrestClip.snap),
+        1,
+      );
     }
   });
 });

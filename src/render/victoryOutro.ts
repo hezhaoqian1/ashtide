@@ -1,4 +1,5 @@
 import {
+  fillPolyCanvas2DInterleaved,
   fillTriangleCanvas2D,
   hasCanvas2DPolyMethods,
   hasFastFillTriangle,
@@ -769,25 +770,26 @@ function fillEllipseFan12(
       ELLIPSE_FAN_12_SCRATCH[i * 2 + 1] = vy;
     }
     if (allInBounds) {
-      if (
-        hasFastFillTriangle(g) &&
-        tryFillConvexPolyFanFastBatch(g, ELLIPSE_FAN_12_SCRATCH, segs)
-      ) {
+      if (hasFastFillTriangle(g)) {
+        if (tryFillConvexPolyFanFastBatch(g, ELLIPSE_FAN_12_SCRATCH, segs)) {
+          return;
+        }
+        const v0x = ELLIPSE_FAN_12_SCRATCH[0]!;
+        const v0y = ELLIPSE_FAN_12_SCRATCH[1]!;
+        for (let i = 1; i < segs - 1; i += 1) {
+          fillClampedTriangle(
+            g,
+            v0x,
+            v0y,
+            ELLIPSE_FAN_12_SCRATCH[i * 2]!,
+            ELLIPSE_FAN_12_SCRATCH[i * 2 + 1]!,
+            ELLIPSE_FAN_12_SCRATCH[(i + 1) * 2]!,
+            ELLIPSE_FAN_12_SCRATCH[(i + 1) * 2 + 1]!,
+          );
+        }
         return;
       }
-      const v0x = ELLIPSE_FAN_12_SCRATCH[0]!;
-      const v0y = ELLIPSE_FAN_12_SCRATCH[1]!;
-      for (let i = 1; i < segs - 1; i += 1) {
-        fillClampedTriangle(
-          g,
-          v0x,
-          v0y,
-          ELLIPSE_FAN_12_SCRATCH[i * 2]!,
-          ELLIPSE_FAN_12_SCRATCH[i * 2 + 1]!,
-          ELLIPSE_FAN_12_SCRATCH[(i + 1) * 2]!,
-          ELLIPSE_FAN_12_SCRATCH[(i + 1) * 2 + 1]!,
-        );
-      }
+      fillPolyCanvas2DInterleaved(g, ELLIPSE_FAN_12_SCRATCH, segs);
       return;
     }
   }

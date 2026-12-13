@@ -514,6 +514,16 @@ export function collectDefenseLineThreats(
   return out;
 }
 
+function hasCanvas2DChevronMethods(g: DefenseLineGraphicsLike): boolean {
+  return (
+    typeof g.lineStyle === 'function' &&
+    typeof g.beginPath === 'function' &&
+    typeof g.moveTo === 'function' &&
+    typeof g.lineTo === 'function' &&
+    typeof g.strokePath === 'function'
+  );
+}
+
 function isWebGLTriangleGraphics(
   g: DefenseLineGraphicsLike,
 ): g is DefenseLineGraphicsLike & {
@@ -711,7 +721,16 @@ export function drawDefenseLineProximityCue(
   flashIntensity: number,
   timeMs: number,
 ): void {
-  if (!Number.isFinite(state.count)) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    typeof g.fillRect !== 'function' ||
+    !state ||
+    typeof state !== 'object' ||
+    !Array.isArray(state.slots) ||
+    !Number.isFinite(state.count)
+  ) {
     return;
   }
   const drawCount = Math.min(
@@ -751,6 +770,9 @@ export function drawDefenseLineProximityCue(
     return;
   }
   const useWebGL = isWebGLTriangleGraphics(g);
+  if (!useWebGL && !hasCanvas2DChevronMethods(g)) {
+    return;
+  }
   if (
     useWebGL &&
     (Math.abs(clipMinX) > FAST_RECT_MAX_COORD ||

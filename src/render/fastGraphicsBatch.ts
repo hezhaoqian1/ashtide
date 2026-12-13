@@ -3544,7 +3544,14 @@ export function tryFillConvexPolyFanFastBatch(
   count: number,
 ): boolean {
   const state = resolveDirectFastBatchState(gfx);
-  if (state === null || !Number.isInteger(count) || count < 3 || verts.length < count * 2) {
+  if (
+    state === null ||
+    !verts ||
+    typeof verts !== 'object' ||
+    !Number.isInteger(count) ||
+    count < 3 ||
+    !(verts.length >= count * 2)
+  ) {
     return false;
   }
   const coordCount = count * 2;
@@ -3606,9 +3613,11 @@ export function tryFillStarPolyFastBatch(
   const state = resolveDirectFastBatchState(gfx);
   if (
     state === null ||
+    !verts ||
+    typeof verts !== 'object' ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
+    !(verts.length >= count * 2) ||
     typeof cx !== 'number' ||
     typeof cy !== 'number' ||
     !(Math.abs(cx) <= FAST_RECT_MAX_COORD) ||

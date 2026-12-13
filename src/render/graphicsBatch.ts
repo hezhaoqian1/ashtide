@@ -65,7 +65,15 @@ export function applyFillStyleCached(
   alpha: number,
   scratch: FillStyleBatchScratch,
 ): boolean {
-  if (!Number.isFinite(color) || !Number.isFinite(alpha)) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !scratch ||
+    typeof scratch !== 'object' ||
+    !Number.isFinite(color) ||
+    !Number.isFinite(alpha)
+  ) {
     return false;
   }
   const normColor = color === 0 ? 0 : color;
@@ -96,7 +104,11 @@ export function emitSwarmLodWedgeFast(
 ): boolean {
   if (
     !hasFastTri ||
+    !g ||
+    typeof g !== 'object' ||
     typeof g.fillTriangle !== 'function' ||
+    !clipBounds ||
+    typeof clipBounds !== 'object' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(radius) ||
@@ -253,6 +265,15 @@ export function fillThickLineBatched(
   scratch: FillStyleBatchScratch,
   clipBounds?: TurretClipBounds,
 ): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !scratch ||
+    typeof scratch !== 'object'
+  ) {
+    return false;
+  }
   const hasFastTri = typeof g.fillTriangle === 'function';
   const hasCanvasPath =
     !hasFastTri &&
@@ -280,6 +301,9 @@ export function fillThickLineBatched(
   let minY = 0;
   let maxY = 0;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return false;
+    }
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
