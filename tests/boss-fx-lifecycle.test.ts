@@ -1182,6 +1182,10 @@ describe('Commit #85B — Boss Transient FX Lifecycle (B1..B6)', () => {
       } as SimEvent,
     ]);
     expect(s.bossLawSweepBright).toBe(true);
+    // [Commit #89R70] boss_law cross-pool interlock locks sibling bossFlankCue to 340ms; drain 340ms to verify recovery
+    expect(s.bossFlankCueBrightCooldownMs).toBe(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+    s.updateVisualEffects(340, 340, 0, 340);
+    expect(s.bossFlankCueBrightCooldownMs).toBe(0);
     s.spawnBossFlankCueFx(270, 260, 180, 310, 16, true, 521, 0, 801);
     const brightCue = s.bossFlankCuePool.find((e) => e.active && e.bright);
     expect(brightCue).toBeDefined();

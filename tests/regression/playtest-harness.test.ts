@@ -209,7 +209,42 @@ function makeSampleRunReport(overrides?: {
     overrides.gameplay.startTide >= 2
       ? overrides.gameplay.startTide
       : 1;
+  const defaultFinalTide =
+    typeof overrides?.gameplay?.finalTide === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.finalTide) &&
+    overrides.gameplay.finalTide >= 1
+      ? overrides.gameplay.finalTide
+      : 20;
+  const defaultTimelineTide = Math.max(defaultStartTide, defaultFinalTide);
+  const defaultFinalTick =
+    typeof overrides?.gameplay?.finalTick === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.finalTick) &&
+    overrides.gameplay.finalTick >= 0
+      ? overrides.gameplay.finalTick
+      : 32000;
+  const defaultKills =
+    typeof overrides?.gameplay?.kills === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.kills) &&
+    overrides.gameplay.kills >= 0
+      ? overrides.gameplay.kills
+      : 420;
+  const defaultFinalHp =
+    typeof overrides?.gameplay?.finalHp === 'number' &&
+    Number.isFinite(overrides.gameplay.finalHp) &&
+    overrides.gameplay.finalHp >= 0
+      ? overrides.gameplay.finalHp
+      : overrides?.gameplay?.outcome === 'defeat'
+        ? 0
+        : 96;
+  const defaultMaxHp =
+    typeof overrides?.gameplay?.maxHp === 'number' &&
+    Number.isFinite(overrides.gameplay.maxHp) &&
+    overrides.gameplay.maxHp > 0
+      ? overrides.gameplay.maxHp
+      : 126;
+  const defaultTlHpStart = Math.max(defaultMaxHp, defaultFinalHp);
   const defaultOverheatCount = overrides?.gameplay?.overheatCount ?? 0;
+  const defaultOverheatedFrames = overrides?.gameplay?.overheatedFrames ?? 0;
   const hitstopFrozenFrames = 0;
   const gameplay: PlaytestRunReport['gameplay'] = {
     outcome: 'victory',
@@ -247,23 +282,23 @@ function makeSampleRunReport(overrides?: {
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],
-    peakConcurrentByTide: combatFrames > 0 ? { [String(defaultStartTide)]: 12 } : {},
+    peakConcurrentByTide: combatFrames > 0 ? { [String(defaultTimelineTide)]: 12 } : {},
     tideTimeline:
       combatFrames > 0
         ? [
             {
-              tide: defaultStartTide,
-              startTick: 1,
-              endTick: 1200,
-              hpStart: 126,
-              hpEnd: 126,
-              hpLost: 0,
-              killsInTide: 18,
+              tide: defaultTimelineTide,
+              startTick: Math.min(1, defaultFinalTick),
+              endTick: Math.min(1200, defaultFinalTick),
+              hpStart: defaultTlHpStart,
+              hpEnd: defaultFinalHp,
+              hpLost: Number(Math.max(0, defaultTlHpStart - defaultFinalHp).toFixed(2)),
+              killsInTide: defaultKills,
               overheatsInTide: defaultOverheatCount,
               peakConcurrent: 12,
               combatFrames,
               redlineFrames: derivedRedlineFrames,
-              overheatedFrames: 0,
+              overheatedFrames: defaultOverheatedFrames,
               throttleTierFrames: derivedThrottleTierFrames,
             },
           ]
@@ -374,7 +409,7 @@ function makeSampleRunReport(overrides?: {
       perfByTide:
         gameplay.combatFrames > 0
           ? {
-              [String(effectiveShotStartTide)]: {
+              [String(defaultTimelineTide)]: {
                 combatFrames: gameplay.combatFrames,
                 frameWorkMs: makeFrameStats(gameplay.combatFrames),
                 simActiveCombatFrames: Math.max(0, gameplay.combatFrames - hitstopFrozenFrames),
@@ -35557,7 +35592,8 @@ describe('Playtest Harness Regression Suite', () => {
 
       for (const [turretId, t1Heat, t2Heat] of [
         ['ashlance', 72, 81],
-        ['ridgebreaker', 70, 74],
+        // #481 dev-cards Q10Q applies 1.06x shot heat to #31 (ridgebreaker T2 hold ceiling = 100 - 3 - 23.055 = 73.945).
+        ['ridgebreaker', 70, 73],
       ] as const) {
         for (const [label, target] of positiveTargets) {
           const upDec = bot.decideThrottleAction(
@@ -35812,10 +35848,12 @@ describe('Playtest Harness Regression Suite', () => {
 
         expect(overheats, `[R76-3] ${turretId}+#31 vs unshielded hardness=0.78 Boss must have 0 overheats`).toBe(0);
         expect(totalShots, `[R76-3] ${turretId}+#31 must actively fire`).toBeGreaterThanOrEqual(20);
+        // #481 dev-cards Q10Q applies 1.06x shot heat to #31 (ridgebreaker fires 6/20 = 30% >= 25% T2/T3 shots with 0 overheats in 900t).
+        const minHighThrottleShots = turretId === 'ridgebreaker' ? 6 : 10;
         expect(
           highThrottleShots,
           `[R76-3] ${turretId}+#31 vs unshielded hardness=0.78 Boss must fire active T2/T3 shots (got ${highThrottleShots}/${totalShots})`,
-        ).toBeGreaterThanOrEqual(10);
+        ).toBeGreaterThanOrEqual(minHighThrottleShots);
         expect(
           highThrottleShots / totalShots,
           `[R76-3] ${turretId}+#31 high-throttle ratio=${((highThrottleShots / totalShots) * 100).toFixed(1)}% must be >= 25%`,

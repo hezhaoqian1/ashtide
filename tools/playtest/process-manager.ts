@@ -167,9 +167,7 @@ function probeTcpPortState(
   if (signal?.aborted) {
     return Promise.resolve('timeout');
   }
-  const safeTimeoutMs = Number.isFinite(timeoutMs)
-    ? Math.min(2_147_483_647, Math.max(1, Math.trunc(timeoutMs)))
-    : 400;
+  const safeTimeoutMs = sanitizeTimeoutMs(timeoutMs, 400);
   return new Promise<TcpPortProbeState>((resolveState) => {
     const socket = createConnection({ host, port });
     let settled = false;
@@ -291,9 +289,7 @@ export async function probeAshtideHttp(
   signal?: AbortSignal,
 ): Promise<AshtideHttpProbeResult> {
   try {
-    const safeTimeoutMs = Number.isFinite(timeoutMs)
-      ? Math.min(2_147_483_647, Math.max(1, Math.trunc(timeoutMs)))
-      : 2_000;
+    const safeTimeoutMs = sanitizeTimeoutMs(timeoutMs, 2_000);
     const timeoutSignal = AbortSignal.timeout(safeTimeoutMs);
     const requestSignal =
       signal !== undefined ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
