@@ -217,7 +217,10 @@ type CrossPoolOrigin =
   | 'aegis'
   | 'hitflash'
   | 'scene_fx'
-  | 'expansion';
+  | 'expansion'
+  | 'overheat'
+  | 'armorDeflect'
+  | 'knockback';
 
 interface SceneSliceMProbe {
   sim: SimState;
@@ -243,6 +246,7 @@ interface SceneSliceMProbe {
   sparkBrightBurstTick: number;
   sparkBrightBurstState: boolean;
   bossFlankCueBrightCooldownMs: number;
+  externalBossSpitBrightLockMs: number;
   bossFlankCueBrightBurstTick: number;
   bossFlankCueBrightBurstState: boolean;
   coolantBackwashSweepBrightCooldownMs: number;
@@ -252,6 +256,37 @@ interface SceneSliceMProbe {
   aegisDeflectedBoltBrightCooldownMs: number;
   externalAegisDeflectedBoltBrightLockMs: number;
   bossExternalAegisImpactLockMs: number;
+  overheatUnlockBrightCooldownMs: number;
+  overheatUnlockReticleMs: number;
+  overheatRecoveryFx: {
+    clear: () => void;
+    getBrightCooldownRemainingMs: () => number;
+    hasActiveBrightCooldown: () => boolean;
+  };
+  armorDeflectFxPool: {
+    clear: () => void;
+    getBrightCooldownRemainingMs: () => number;
+    trigger: (input: {
+      x: number;
+      y: number;
+      impactAngle: number;
+      hardness: number;
+    }) => boolean;
+    getActiveSnapshots: () => ReadonlyArray<{ bright: boolean }>;
+  };
+  knockbackAfterimages: {
+    clear: () => void;
+    brightCooldownRemainingMs: number;
+    recordKnockback: (input: {
+      fromX: number;
+      fromY: number;
+      toX: number;
+      toY: number;
+      radius: number;
+      tick: number;
+    }) => boolean;
+    getActiveSnapshots: () => ReadonlyArray<{ bright: boolean }>;
+  };
   ashlingShatterPool: { reset: () => void; getBrightCooldownRemainingMs: () => number };
   ashlingAuraCollapsePool: { reset: () => void; getBrightCooldownRemainingMs: () => number };
   hordeSpecialFx: {
@@ -297,6 +332,8 @@ interface SceneSliceMProbe {
     variant: 'aegis' | 'brood' | 'boss',
   ) => boolean;
   resetAegisDeflectedBolts: (preserveCooldown?: boolean) => void;
+  resetTransientWorldFxPools: (preserveCooldown?: boolean) => void;
+  enterUpgradePhase: () => void;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   updateVisualEffects: (
     rawDtMs: number,
@@ -335,6 +372,9 @@ function resetAllBrightPools(s: SceneSliceMProbe): void {
   s.ashlingAuraCollapsePool.reset();
   s.hordeSpecialFx.reset();
   s.hitFlashController.reset();
+  s.overheatRecoveryFx.clear();
+  s.armorDeflectFxPool.clear();
+  s.knockbackAfterimages.clear();
   s.resetAegisDeflectedBolts(false);
   s.resetVacuumLaneBrightTracking();
   s.sceneBrightOpenedThisFrame = false;
@@ -355,6 +395,7 @@ function resetAllBrightPools(s: SceneSliceMProbe): void {
   s.sparkBrightBurstTick = -1;
   s.sparkBrightBurstState = false;
   s.bossFlankCueBrightCooldownMs = 0;
+  s.externalBossSpitBrightLockMs = 0;
   s.bossFlankCueBrightBurstTick = -1;
   s.bossFlankCueBrightBurstState = false;
   s.coolantBackwashSweepBrightCooldownMs = 0;
@@ -364,6 +405,41 @@ function resetAllBrightPools(s: SceneSliceMProbe): void {
   s.aegisDeflectedBoltBrightCooldownMs = 0;
   s.externalAegisDeflectedBoltBrightLockMs = 0;
   s.bossExternalAegisImpactLockMs = 0;
+  s.overheatUnlockBrightCooldownMs = 0;
+  s.overheatUnlockReticleMs = 0;
+}
+
+function fireHeatFlareBackwash(s: SceneSliceMProbe, tick: number): void {
+  s.consumeSimEvents([
+    {
+      type: 'boss_ability',
+      tick,
+      targetId: 127101,
+      kind: 'tidebringer-ironspine',
+      abilityKind: 'heat_flare',
+      phase: 'trigger',
+      x: TURRET_X,
+      y: 260,
+      value: 0,
+      counterplayBreak: true,
+    } as SimEvent,
+  ]);
+}
+
+function fireRuleOverrideLaw(s: SceneSliceMProbe, tick: number, lawIdx = 2): void {
+  s.consumeSimEvents([
+    {
+      type: 'boss_ability',
+      tick,
+      targetId: 127102,
+      kind: 'tidebringer-ashencrown',
+      abilityKind: 'rule_override',
+      phase: 'trigger',
+      x: TURRET_X,
+      y: 260,
+      value: lawIdx,
+    } as SimEvent,
+  ]);
 }
 
 afterEach(() => {
@@ -710,6 +786,34 @@ describe('Core Slice M — Fix 1: [R127-1 · P0] Expansion Cross-Pool Strobe Int
     ).toBeCloseTo(100, 4);
     expect(s.bossLawSweepBrightCooldownMs, '240ms spitter flight keeps bossLawSweep=100').toBeCloseTo(100, 4);
     expect(s.aegisDeflectedBoltBrightCooldownMs).toBeCloseTo(100, 4);
+    // Draining the remaining 100ms reaches t=340ms (only ~164ms post-spit-impact): all 3 Boss channels MUST stay throttled end-to-end
+    s.updateVisualEffects(100, 100, 0, 100, 100);
+    expect(s.bossFlankCueBrightCooldownMs).toBe(0);
+    expect(s.coolantBackwashSweepBrightCooldownMs).toBe(0);
+    expect(s.bossLawSweepBrightCooldownMs).toBe(0);
+    expect(s.externalBossSpitBrightLockMs).toBeGreaterThan(0);
+    expect(
+      s.acquireBossFlankCueBright(991),
+      'end-to-end spitter flight keeps boss_flank throttled at t=340ms',
+    ).toBe(false);
+    fireHeatFlareBackwash(s, 992);
+    expect(
+      s.coolantBackwashSweepBright,
+      'end-to-end spitter flight keeps boss_backwash throttled at t=340ms',
+    ).toBe(false);
+    fireRuleOverrideLaw(s, 993, 2);
+    expect(
+      s.bossLawSweepBright,
+      'end-to-end spitter flight keeps boss_law throttled at t=340ms',
+    ).toBe(false);
+    // Draining the remaining post-impact lock cleanly re-arms Boss bright
+    const remainPostSpit = s.externalBossSpitBrightLockMs;
+    s.updateVisualEffects(remainPostSpit, remainPostSpit, 0, remainPostSpit, remainPostSpit);
+    expect(s.externalBossSpitBrightLockMs).toBe(0);
+    expect(
+      s.acquireBossFlankCueBright(994),
+      'end-to-end spitter flight cleanly re-arms boss_flank after full 340ms post-impact',
+    ).toBe(true);
 
     // Delayed spit MUST still raise <= 0 and heal NaN / -Infinity to 340ms
     resetAllBrightPools(s);
@@ -730,6 +834,250 @@ describe('Core Slice M — Fix 1: [R127-1 · P0] Expansion Cross-Pool Strobe Int
     expect(s.bossFlankCueBrightCooldownMs).toBe(340);
     expect(s.coolantBackwashSweepBrightCooldownMs).toBe(340);
     expect(s.bossLawSweepBrightCooldownMs).toBe(480);
+
+    // [R124 R2 P1] Delayed spit at t=176ms (primary Boss cooldowns = 164ms) MUST still enforce
+    // a FULL 340ms post-impact lock (until t=516ms) across all 3 Boss channels via externalBossSpitBrightLockMs
+    resetAllBrightPools(s);
+    s.bossFlankCueBrightCooldownMs = 164;
+    s.coolantBackwashSweepBrightCooldownMs = 164;
+    s.bossLawSweepBrightCooldownMs = 164;
+    s.notifyCrossPoolBrightBurstOpened('horde', false, true, -1);
+    expect(s.bossFlankCueBrightCooldownMs, 'R61 probe: primary bossFlankCue stays 164').toBe(164);
+    expect(s.coolantBackwashSweepBrightCooldownMs, 'R61 probe: primary coolantBackwashSweep stays 164').toBe(164);
+    expect(s.bossLawSweepBrightCooldownMs, 'R61 probe: primary bossLawSweep stays 164').toBe(164);
+
+    // Drain remaining 164ms (t=176ms -> t=340ms): primary cooldowns hit 0, but ONLY 164ms post-impact elapsed!
+    s.updateVisualEffects(164, 164, 0, 164, 164);
+    expect(s.bossFlankCueBrightCooldownMs).toBe(0);
+    expect(s.coolantBackwashSweepBrightCooldownMs).toBe(0);
+    expect(s.bossLawSweepBrightCooldownMs).toBe(0);
+
+    // ALL 3 Boss channels MUST stay throttled (non-bright) at t=340ms (164ms post-impact)
+    expect(
+      s.acquireBossFlankCueBright(1001),
+      'boss_flank @ t=340ms (164ms post-spit) MUST stay throttled',
+    ).toBe(false);
+    fireHeatFlareBackwash(s, 1002);
+    expect(
+      s.coolantBackwashSweepBright,
+      'boss_backwash @ t=340ms (164ms post-spit) MUST stay throttled',
+    ).toBe(false);
+    fireRuleOverrideLaw(s, 1003, 2);
+    expect(
+      s.bossLawSweepBright,
+      'boss_law @ t=340ms (164ms post-spit) MUST stay throttled',
+    ).toBe(false);
+    expect(
+      s.externalBossSpitBrightLockMs,
+      'externalBossSpitBrightLockMs holds remaining 176ms at t=340ms',
+    ).toBeCloseTo(176, 4);
+
+    // Hitstop freeze (effDtMs = 0) must NOT prematurely drain externalBossSpitBrightLockMs
+    s.updateVisualEffects(16, 0, 16, 16, 16);
+    expect(s.externalBossSpitBrightLockMs).toBeCloseTo(176, 4);
+
+    // preserveCooldown = true transitions (resetTransientWorldFxPools(true) & enterUpgradePhase) preserve lock
+    s.resetTransientWorldFxPools(true);
+    expect(s.externalBossSpitBrightLockMs).toBeCloseTo(176, 4);
+    expect(
+      s.acquireBossFlankCueBright(1004),
+      'boss_flank stays throttled after resetTransientWorldFxPools(true)',
+    ).toBe(false);
+    fireHeatFlareBackwash(s, 1005);
+    expect(
+      s.coolantBackwashSweepBright,
+      'boss_backwash stays throttled after resetTransientWorldFxPools(true)',
+    ).toBe(false);
+    fireRuleOverrideLaw(s, 1006, 3);
+    expect(
+      s.bossLawSweepBright,
+      'boss_law stays throttled after resetTransientWorldFxPools(true)',
+    ).toBe(false);
+
+    s.enterUpgradePhase();
+    expect(s.externalBossSpitBrightLockMs).toBeCloseTo(176, 4);
+    s.sim.phase = 'combat';
+    expect(
+      s.acquireBossFlankCueBright(1007),
+      'boss_flank stays throttled after enterUpgradePhase()',
+    ).toBe(false);
+    fireHeatFlareBackwash(s, 1008);
+    expect(
+      s.coolantBackwashSweepBright,
+      'boss_backwash stays throttled after enterUpgradePhase()',
+    ).toBe(false);
+    fireRuleOverrideLaw(s, 1009, 1);
+    expect(
+      s.bossLawSweepBright,
+      'boss_law stays throttled after enterUpgradePhase()',
+    ).toBe(false);
+
+    // Drain remaining 176ms -> t=516ms (full 340ms post-impact elapsed) -> all 3 Boss channels cleanly re-arm
+    s.updateVisualEffects(176, 176, 0, 176, 176);
+    expect(s.externalBossSpitBrightLockMs).toBe(0);
+    expect(
+      s.acquireBossFlankCueBright(1010),
+      'boss_flank cleanly re-arms at t=516ms (340ms post-spit)',
+    ).toBe(true);
+    expect(
+      s.externalBossSpitBrightLockMs,
+      'Boss origin must NOT raise externalBossSpitBrightLockMs (preserves Boss-to-Boss 3-channel split)',
+    ).toBe(0);
+
+    // Independent re-arm verification for boss_backwash and boss_law at t=516ms
+    resetAllBrightPools(s);
+    s.coolantBackwashSweepBrightCooldownMs = 164;
+    s.notifyCrossPoolBrightBurstOpened('horde', false, true, -1);
+    s.updateVisualEffects(164, 164, 0, 164, 164);
+    fireHeatFlareBackwash(s, 1020);
+    expect(s.coolantBackwashSweepBright).toBe(false);
+    s.updateVisualEffects(176, 176, 0, 176, 176);
+    fireHeatFlareBackwash(s, 1021);
+    expect(
+      s.coolantBackwashSweepBright,
+      'boss_backwash cleanly re-arms at t=516ms (340ms post-spit)',
+    ).toBe(true);
+
+    resetAllBrightPools(s);
+    s.bossLawSweepBrightCooldownMs = 164;
+    s.notifyCrossPoolBrightBurstOpened('horde', false, true, -1);
+    s.updateVisualEffects(164, 164, 0, 164, 164);
+    fireRuleOverrideLaw(s, 1030, 2);
+    expect(s.bossLawSweepBright).toBe(false);
+    s.updateVisualEffects(176, 176, 0, 176, 176);
+    fireRuleOverrideLaw(s, 1031, 2);
+    expect(
+      s.bossLawSweepBright,
+      'boss_law cleanly re-arms at t=516ms (340ms post-spit)',
+    ).toBe(true);
+
+    // Fail-closed NaN self-heal on all 3 Boss gates and updateVisualEffects
+    resetAllBrightPools(s);
+    s.externalBossSpitBrightLockMs = Number.NaN;
+    expect(s.acquireBossFlankCueBright(1040), 'NaN lock blocks boss_flank fail-closed').toBe(false);
+    expect(s.externalBossSpitBrightLockMs, 'boss_flank self-heals NaN lock -> 340').toBe(340);
+
+    resetAllBrightPools(s);
+    s.externalBossSpitBrightLockMs = Number.NaN;
+    fireHeatFlareBackwash(s, 1041);
+    expect(s.coolantBackwashSweepBright, 'NaN lock blocks boss_backwash fail-closed').toBe(false);
+    expect(s.externalBossSpitBrightLockMs, 'boss_backwash self-heals NaN lock -> 340').toBe(340);
+
+    resetAllBrightPools(s);
+    s.externalBossSpitBrightLockMs = Number.NaN;
+    fireRuleOverrideLaw(s, 1042, 1);
+    expect(s.bossLawSweepBright, 'NaN lock blocks boss_law fail-closed').toBe(false);
+    expect(s.externalBossSpitBrightLockMs, 'boss_law self-heals NaN lock -> 340').toBe(340);
+
+    s.externalBossSpitBrightLockMs = Number.POSITIVE_INFINITY;
+    s.updateVisualEffects(0, 0, 0, 0, 0);
+    expect(s.externalBossSpitBrightLockMs, 'updateVisualEffects self-heals Infinity lock -> 340').toBe(340);
+
+    // preserveCooldown = false zeroes externalBossSpitBrightLockMs
+    s.resetTransientWorldFxPools(false);
+    expect(s.externalBossSpitBrightLockMs).toBe(0);
+
+    // shutdown zeroes externalBossSpitBrightLockMs
+    s.externalBossSpitBrightLockMs = 240;
+    s.events.emit('shutdown');
+    expect(s.externalBossSpitBrightLockMs, 'shutdown zeroes externalBossSpitBrightLockMs').toBe(0);
+  });
+
+  it('1D [R127-1 x #501]: enforces bidirectional 340ms interlock between expansion FX and #501 dev-combat FX pools (overheatRecoveryFx, armorDeflectFxPool, knockbackAfterimages)', () => {
+    const s = mountScene();
+
+    // Direction 1: acquireExpansionBright locks overheatRecoveryFx, overheatUnlockBrightCooldownMs, armorDeflectFxPool, and knockbackAfterimages >= 340ms
+    resetAllBrightPools(s);
+    expect(s.acquireExpansionBright(0, 1100, 1)).toBe(true);
+    expect(s.overheatUnlockBrightCooldownMs, 'expansion locks overheatUnlock >= 340').toBeGreaterThanOrEqual(340);
+    expect(
+      s.overheatRecoveryFx.getBrightCooldownRemainingMs(),
+      'expansion locks overheatRecoveryFx >= 340',
+    ).toBeGreaterThanOrEqual(340);
+    expect(
+      s.armorDeflectFxPool.getBrightCooldownRemainingMs(),
+      'expansion locks armorDeflectFxPool >= 340',
+    ).toBeGreaterThanOrEqual(340);
+    expect(
+      s.knockbackAfterimages.brightCooldownRemainingMs,
+      'expansion locks knockbackAfterimages >= 340',
+    ).toBeGreaterThanOrEqual(340);
+
+    // 16ms later: #501 FX pools must all emit throttled (non-bright)
+    s.updateVisualEffects(16, 16, 0, 16, 16);
+    s.armorDeflectFxPool.trigger({ x: 270, y: 400, impactAngle: -Math.PI / 2, hardness: 0.7 });
+    expect(
+      s.armorDeflectFxPool.getActiveSnapshots()[0]!.bright,
+      'armorDeflect @ t+16ms after expansion MUST be non-bright',
+    ).toBe(false);
+    s.knockbackAfterimages.recordKnockback({
+      fromX: 270,
+      fromY: 420,
+      toX: 270,
+      toY: 390,
+      radius: 14,
+      tick: 1101,
+    });
+    expect(
+      s.knockbackAfterimages.getActiveSnapshots()[0]!.bright,
+      'knockbackAfterimage @ t+16ms after expansion MUST be non-bright',
+    ).toBe(false);
+    s.sim.turret.overheated = false;
+    s.consumeSimEvents([{ type: 'overheat', tick: 1101, entered: false }]);
+    expect(
+      s.overheatUnlockReticleMs,
+      'overheat unlock reticle flash @ t+16ms after expansion MUST stay suppressed',
+    ).toBe(0);
+
+    // Pre-aged vacuum lane also locks all 3 #501 FX pools
+    resetAllBrightPools(s);
+    s.sim.tick = 1150;
+    s.syncVacuumLaneBrightStates([
+      {
+        id: 11,
+        x0: 270,
+        y0: 760,
+        x1: 270,
+        y1: 200,
+        halfWidthPx: 42,
+        remainingTicks: 200,
+        maxTicks: 300,
+        createdAtTick: 100,
+      },
+    ]);
+    expect(s.isVacuumLaneBright(11)).toBe(true);
+    expect(s.overheatRecoveryFx.getBrightCooldownRemainingMs()).toBeGreaterThanOrEqual(340);
+    expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBeGreaterThanOrEqual(340);
+    expect(s.knockbackAfterimages.brightCooldownRemainingMs).toBeGreaterThanOrEqual(340);
+
+    // Direction 2: Each #501 origin ('overheat', 'armorDeflect', 'knockback') locks externalExpansionBrightLockMs >= 340ms and blocks acquireExpansionBright 16ms later
+    for (const [idx, origin] of (['overheat', 'armorDeflect', 'knockback'] as const).entries()) {
+      resetAllBrightPools(s);
+      const t0 = 1200 + idx * 10;
+      s.sim.tick = t0;
+      s.notifyCrossPoolBrightBurstOpened(origin, false, false, t0);
+      expect(
+        s.externalExpansionBrightLockMs,
+        `${origin} locks externalExpansionBrightLockMs >= 340`,
+      ).toBeGreaterThanOrEqual(340);
+      s.updateVisualEffects(16, 16, 0, 16, 16);
+      expect(
+        s.acquireExpansionBright(0, t0 + 1, 1),
+        `acquireExpansionBright @ t+16ms after ${origin} MUST be blocked`,
+      ).toBe(false);
+    }
+
+    // Real overheat exit event path locks expansion >= 340ms
+    resetAllBrightPools(s);
+    s.sim.tick = 1250;
+    s.sim.turret.overheated = false;
+    s.consumeSimEvents([{ type: 'overheat', tick: 1250, entered: false }]);
+    expect(
+      s.externalExpansionBrightLockMs,
+      'real overheat exit event locks externalExpansionBrightLockMs >= 340',
+    ).toBeGreaterThanOrEqual(340);
+    s.updateVisualEffects(16, 16, 0, 16, 16);
+    expect(s.acquireExpansionBright(0, 1251, 1)).toBe(false);
   });
 });
 
@@ -789,6 +1137,22 @@ describe('Core Slice M — Fix 2: [R127-2 · P1] #60 Gravity Barricade Halted Im
     expect(hexA.x, 'halted scorch-hexer A must NOT be laterally pulled by #60').toBeCloseTo(startXA, 5);
     expect(hexB.x, 'halted scorch-hexer B must NOT be laterally pulled by #60').toBeCloseTo(startXB, 5);
     expect(minRatio, 'halted scorch-hexers maintain non-overlapping spacing >= 0.98').toBeGreaterThanOrEqual(0.98);
+
+    // Non-finite barricade hp (NaN / +Infinity) must be treated as inactive by hasActiveGravityBarricade (P2 parity)
+    for (const d of s.deployables ?? []) {
+      if (d.kind === 'gravity_barricade') {
+        d.hp = Number.POSITIVE_INFINITY;
+      }
+    }
+    stepSim(s, IDLE_INPUT);
+    expect(Number.isFinite(hexA.x) && Number.isFinite(hexB.x)).toBe(true);
+    for (const d of s.deployables ?? []) {
+      if (d.kind === 'gravity_barricade') {
+        d.hp = Number.NaN;
+      }
+    }
+    stepSim(s, IDLE_INPUT);
+    expect(Number.isFinite(hexA.x) && Number.isFinite(hexB.x)).toBe(true);
   });
 
   it('2B [R127-2]: 12-crawler dense formation under #60 gravity-barricade-rig avoids <0.85 compression and pinch-stall deadlock over 240 ticks', () => {

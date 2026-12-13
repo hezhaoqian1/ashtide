@@ -20520,7 +20520,7 @@ function hasActiveGravityBarricade(state: SimState): boolean {
   }
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind === 'gravity_barricade' && d.hp > 0) {
+    if (d.kind === 'gravity_barricade' && Number.isFinite(d.hp) && d.hp > 0) {
       return true;
     }
   }
