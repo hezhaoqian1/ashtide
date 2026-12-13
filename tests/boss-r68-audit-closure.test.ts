@@ -1110,9 +1110,9 @@ describe('[R68 #2 · P1 · Class 2] BossAbilityEvent emits backfireHpDamage and 
 
     const popupsA = s.damageNumberPool.getActiveView().filter((p) => p.targetId === String(bossA.id));
     expect(
-      popupsA.length,
-      'zero false escort backlash damage popup when Boss HP drop is fully explained by charge_interrupt.backfireHpDamage',
-    ).toBe(0);
+      popupsA.map((p) => p.damage),
+      'only charge_interrupt [480] emitted; zero false escort backlash popup when Boss HP drop is fully explained by charge_interrupt.backfireHpDamage',
+    ).toEqual([480]);
     expect(s.sweepCalloutLabel.text).not.toBe('卫队反噬!');
 
     // Case B: Same-tick charge_interrupt bare-core (480 HP) + genuine escort backlash (210 HP) = 690 total HP drop -> escort popup shows EXACT 210 (not 690!)
@@ -1162,8 +1162,10 @@ describe('[R68 #2 · P1 · Class 2] BossAbilityEvent emits backfireHpDamage and 
     ]);
 
     const popupsB = s.damageNumberPool.getActiveView().filter((p) => p.targetId === String(bossB.id));
-    expect(popupsB.length, 'exact 1 escort backlash popup emitted').toBe(1);
-    expect(popupsB[0]!.damage, 'escort backlash popup shows exact 210 net backlash, not 690').toBe(210);
+    expect(
+      popupsB.map((p) => p.damage),
+      'emits [480 charge_interrupt, 210 net escort backlash] — never 690 double-counted',
+    ).toEqual([480, 210]);
 
     // Case C: Symmetry in heat_flare — subtracts other.backfireHpDamage AND respects ev.backfireHpDamage
     const bossC = makeAshencrown({
@@ -1214,8 +1216,10 @@ describe('[R68 #2 · P1 · Class 2] BossAbilityEvent emits backfireHpDamage and 
     ]);
 
     const popupsC = s.damageNumberPool.getActiveView().filter((p) => p.targetId === String(bossC.id));
-    expect(popupsC.length, 'heat_flare emits 1 furnace backfire popup').toBe(1);
-    expect(popupsC[0]!.damage, 'heat_flare subtracts sibling backfireHpDamage (350, not 750)').toBe(350);
+    expect(
+      popupsC.map((p) => p.damage),
+      'emits [400 charge_interrupt, 350 net heat_flare] — heat_flare subtracts sibling backfireHpDamage (never 750)',
+    ).toEqual([400, 350]);
 
     // Case D: Synthetic heat_flare carrying ev.backfireHpDamage WITHOUT preStep snapshot respects rawBackfireHp cleanly
     const bossD = makeAshencrown({

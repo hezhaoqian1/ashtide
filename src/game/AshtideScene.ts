@@ -153,19 +153,14 @@ import {
 import type { GraphicsLike } from '../render/turretVisuals.ts';
 import {
   ASHLING_DEBUT_CLEAR_Y,
-  AshlingAuraCollapsePool,
   AshlingDebutBannerController,
+  EARLY_TIDE_ASHLING_DEBUTS,
+  drawAshlingDebutBannerPlate,
+  resolveEarlyAshlingDebutMaskBit,
+} from '../render/ashlingDebut.ts';
+import {
+  AshlingAuraCollapsePool,
   AshlingShieldShatterPool,
-  BOSS_BAR_TRAIL_HEX,
-  BOSS_CLIMAX_KILL_HITSTOP_MS,
-  BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
-  BOSS_DEATH_NON_FLASH_RING_COLOR,
-  BOSS_KILL_HITSTOP_MS,
-  BossDeathFxController,
-  BossPresentationController,
-  CLIMAX_OUTRO_BANNER_RECT,
-  CLIMAX_OUTRO_CREST_BOUNDS,
-  ClimaxVictoryOutroController,
   CINDER_BROOD_EYE_FLASH_HEX,
   CINDER_BROOD_EYE_STEADY_HEX,
   CINDER_BROOD_HULL_FILL_HEX,
@@ -180,18 +175,9 @@ import {
   CINDER_BROOD_SHIELD_FLASH_HEX,
   CINDER_BROOD_SHIELD_STEADY_HEX,
   CINDER_BROOD_SPINE_HEX,
-  COMBAT_PARTICLE_HARD_CAP,
-  DEFAULT_ACCESSIBILITY,
-  DEFAULT_THROTTLE_CONTROLS_LAYOUT,
-  DamageNumberPool,
-  DenseDamageAggregator,
-  EARLY_TIDE_ASHLING_DEBUTS,
   FLARE_SKITTER_POUNCE_BACKING_ALPHA,
   FLARE_SKITTER_POUNCE_BACKING_HEX,
   FLARE_SKITTER_POUNCE_PULSE_HZ,
-  HitFlashController,
-  HitstopController,
-  HordeSpecialFxController,
   KILN_RAM_EYE_CALM_FLASH_HEX,
   KILN_RAM_EYE_CALM_STEADY_HEX,
   KILN_RAM_EYE_ENRAGED_FLASH_HEX,
@@ -213,49 +199,12 @@ import {
   KILN_RAM_RIM_CALM_STEADY_HEX,
   KILN_RAM_RIM_ENRAGED_FLASH_HEX,
   KILN_RAM_RIM_ENRAGED_STEADY_HEX,
-  KillClusterer,
-  MAX_ACID_SPIT_BOLTS,
-  MAX_HIT_SPARKS_PER_TICK,
-  MAX_NON_BOSS_FLIPPED_BARS,
-  MAX_SPLIT_POD_BURSTS,
-  REDLINE_ENTER_FLASH_MS,
-  SCRAP_MOLTEN_COLOR,
-  THROTTLE_SWITCH_FLASH_MS,
-  TOP_HUD_EMERGENCE_SHADOW_BANDS,
-  applyFillStyleCached,
-  classifyHordeEntityLod,
-  collectDefenseLineThreats,
-  computeBossVisualRadius,
-  computeBossWalkInRenderY,
-  computeDamageNumberHandoffMs,
-  computeHorizonHordeState,
-  computePartingVisualOffsetX,
-  computeTextResolution,
-  countDamageNumberOverlaps,
-  createAshencrownLawTelegraphScratch,
-  createAshencrownLawTelegraphToneScratch,
-  createBulwarkAuraToneScratch,
-  createDefenseLineThreatScratch,
-  createEnragedVisualToneScratch,
-  createFillStyleBatchScratch,
-  createHorizonHordeScratch,
-  createSwarmLodHullOutlineScratch,
-  createThrottleRedlineScratch,
-  createTransientFxCongestionScratch,
-  createTurretMuzzleFlashScratch,
-  createVolatileCoreToneScratch,
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
-  drawAshlingDebutBannerPlate,
   drawAshlingEliteAffixSigil,
-  drawBurnZone,
-  drawClimaxTideRecede,
-  drawClimaxVictoryCrest,
   drawCinderBroodDetailOverlay,
   drawCinderBroodShieldHitFlash,
   drawCinderBroodShieldNonFlashCue,
-  drawDefenseLineProximityCue,
-  drawDeliveryProjectile,
   drawFlareSkitterDetailOverlay,
   drawKilnRamDetailOverlay,
   drawScorchHexerDetailOverlay,
@@ -264,80 +213,172 @@ import {
   drawSlagAegisDetailOverlay,
   drawSlagAegisShieldHitFlash,
   drawSlagAegisShieldNonFlashCue,
-  drawTurretAimPreview,
-  drawTurretBarrelProfile,
-  drawTurretMuzzleFlash,
-  emitSwarmLodWedgeFast,
-  fillAshencrownLawTelegraph,
-  fillAshencrownLawTelegraphTone,
-  fillBulwarkAuraVisualTone,
   fillClippedConvexPolyCanvas2D,
   fillClippedQuadCanvas2D,
   fillClippedStyledQuadCanvas2D,
-  fillClippedTriangle,
   fillClippedTriangleCanvas2D,
-  fillCongestedSparkStyle,
-  fillEnragedVisualTone,
-  fillThickLineBatched,
-  fillTransientFxCongestionProfile,
-  fillVolatileCoreVisualTone,
-  getEliteVisualMarker,
-  getTurretFeelProfile,
-  hitTestThrottleControl,
-  lerpHexColor,
   quantizeAshWarderFlash,
-  readOptionalTurretThrottle,
-  resetAshencrownLawTelegraphState,
-  resetFillStyleBatch,
-  resolveEarlyAshlingDebutMaskBit,
-  resolveHordeHitHitstopKind,
-  resolveHordeKillHitstopKind,
-  resolveKillShardCount,
-  resolveMultiHitSparkCount,
-  resolveSwarmLodHullOutline,
-  resolveSwarmLodStyle,
-  resolveThrottleRedlineState,
-  resolveTransientFxStrokeWidth,
-  selectCombatParticleSlot,
-  shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
-  type AccessibilitySettings,
-  type AcidSpitBolt,
+  type AshlingShieldShatterVariant,
+} from '../render/ashlingVisuals.ts';
+import {
+  BOSS_CLIMAX_KILL_HITSTOP_MS,
+  BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
+  BOSS_DEATH_NON_FLASH_RING_COLOR,
+  BOSS_KILL_HITSTOP_MS,
+  BossDeathFxController,
+  SCRAP_MOLTEN_COLOR,
+  lerpHexColor,
+  type BossDeathStepFeedback,
+} from '../render/bossDeathFx.ts';
+import {
+  BOSS_BAR_TRAIL_HEX,
+  BossPresentationController,
+  computeBossVisualRadius,
+  computeBossWalkInRenderY,
+  computePartingVisualOffsetX,
+  createAshencrownLawTelegraphScratch,
+  createAshencrownLawTelegraphToneScratch,
+  fillAshencrownLawTelegraph,
+  fillAshencrownLawTelegraphTone,
+  resetAshencrownLawTelegraphState,
   type AshencrownLawTelegraphState,
   type AshencrownLawTelegraphTone,
-  type AshlingShieldShatterVariant,
-  type BossDeathStepFeedback,
   type BossFlashAccessibility,
   type BossPresentationInput,
   type BossSnapshot,
-  type BulwarkAuraTone,
-  type ClimaxVictoryOutroAct,
-  type CombatParticlePriority,
-  type CongestedSparkStyle,
-  type DamageNumberItem,
-  type DamageNumberSpawnParams,
-  type DeliveryProjectileSnapshot,
-  type EnragedVisualTone,
-  type EntityLodTier,
-  type KillBurstTier,
-  type KillClusterOutput,
-  type KillSample,
   type MutableAshencrownLawTelegraphInput,
   type MutableAshencrownLawTelegraphToneOptions,
   type MutableBossWalkInLayout,
-  type MutableEliteMarkerSpec,
+} from '../render/bossPresentation.ts';
+import {
+  MAX_COMBAT_TELEGRAPH_CUES,
+  collectCombatTelegraphCues,
+  createCombatTelegraphScratch,
+  createTelegraphDrawOptionsScratch,
+  type MutableCombatTelegraphCue,
+  type MutableTelegraphDrawOptions,
+} from '../render/combatTelegraphCollector.ts';
+import {
+  DEFAULT_ACCESSIBILITY,
+  computeDamageNumberHandoffMs,
+  type AccessibilitySettings,
+} from '../render/config.ts';
+import { DenseDamageAggregator } from '../render/damageAggregator.ts';
+import {
+  DamageNumberPool,
+  MAX_NON_BOSS_FLIPPED_BARS,
+  countDamageNumberOverlaps,
+  type DamageNumberItem,
+  type DamageNumberSpawnParams,
+} from '../render/damageNumbers.ts';
+import {
+  collectDefenseLineThreats,
+  createDefenseLineThreatScratch,
+  drawDefenseLineProximityCue,
+} from '../render/defenseLineVisuals.ts';
+import {
+  applyFillStyleCached,
+  createFillStyleBatchScratch,
+  emitSwarmLodWedgeFast,
+  fillThickLineBatched,
+  resetFillStyleBatch,
+} from '../render/graphicsBatch.ts';
+import {
+  HitFlashController,
   type MutableHitFlashState,
-  type MutableOptionalSimThrottleFields,
-  type MutableSwarmLodHullOutline,
-  type MutableThrottleRedlineState,
+} from '../render/hitFlash.ts';
+import { HitstopController } from '../render/hitstop.ts';
+import {
+  HordeSpecialFxController,
+  MAX_ACID_SPIT_BOLTS,
+  MAX_SPLIT_POD_BURSTS,
+  createBulwarkAuraToneScratch,
+  createEnragedVisualToneScratch,
+  createVolatileCoreToneScratch,
+  fillBulwarkAuraVisualTone,
+  fillEnragedVisualTone,
+  fillVolatileCoreVisualTone,
+  resolveSwarmLodStyle,
+  type AcidSpitBolt,
+  type BulwarkAuraTone,
+  type EnragedVisualTone,
   type SplitPodBurst,
   type SwarmLodVisualFlags,
-  type ThrottleRedlineState,
-  type TransientFxCongestionProfile,
-  type TurretAimPreviewInput,
-  type TurretClipBounds,
   type VolatileCoreTone,
-} from '../render/index.ts';
+} from '../render/hordeSpecialFx.ts';
+import {
+  TOP_HUD_EMERGENCE_SHADOW_BANDS,
+  classifyHordeEntityLod,
+  computeHorizonHordeState,
+  createHorizonHordeScratch,
+  createSwarmLodHullOutlineScratch,
+  getEliteVisualMarker,
+  resolveSwarmLodHullOutline,
+  shouldDrawEntityHealthBar,
+  type EntityLodTier,
+  type MutableEliteMarkerSpec,
+  type MutableSwarmLodHullOutline,
+} from '../render/hordeVisuals.ts';
+import {
+  KillClusterer,
+  type KillBurstTier,
+  type KillClusterOutput,
+  type KillSample,
+} from '../render/killCluster.ts';
+import { drawTelegraphCueBatch } from '../render/telegraphVisuals.ts';
+import {
+  DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  REDLINE_ENTER_FLASH_MS,
+  THROTTLE_SWITCH_FLASH_MS,
+  createThrottleRedlineScratch,
+  hitTestThrottleControl,
+  readOptionalTurretThrottle,
+  resolveHordeHitHitstopKind,
+  resolveHordeKillHitstopKind,
+  resolveThrottleRedlineState,
+  type MutableOptionalSimThrottleFields,
+  type MutableThrottleRedlineState,
+  type ThrottleRedlineState,
+} from '../render/throttleRedline.ts';
+import {
+  drawTurretAimPreview,
+  type TurretAimPreviewInput,
+} from '../render/turretAimPreview.ts';
+import {
+  createTurretMuzzleFlashScratch,
+  drawBurnZone,
+  drawDeliveryProjectile,
+  drawTurretBarrelProfile,
+  drawTurretMuzzleFlash,
+  fillClippedTriangle,
+  getTurretFeelProfile,
+  type DeliveryProjectileSnapshot,
+  type TurretClipBounds,
+} from '../render/turretVisuals.ts';
+import {
+  COMBAT_PARTICLE_HARD_CAP,
+  MAX_HIT_SPARKS_PER_TICK,
+  createTransientFxCongestionScratch,
+  fillCongestedSparkStyle,
+  fillTransientFxCongestionProfile,
+  resolveKillShardCount,
+  resolveMultiHitSparkCount,
+  resolveTransientFxStrokeWidth,
+  selectCombatParticleSlot,
+  type CombatParticlePriority,
+  type CongestedSparkStyle,
+  type TransientFxCongestionProfile,
+} from '../render/vfxBudget.ts';
+import {
+  CLIMAX_OUTRO_BANNER_RECT,
+  CLIMAX_OUTRO_CREST_BOUNDS,
+  ClimaxVictoryOutroController,
+  drawClimaxTideRecede,
+  drawClimaxVictoryCrest,
+  type ClimaxVictoryOutroAct,
+} from '../render/victoryOutro.ts';
+import { computeTextResolution } from '../render/viewportScale.ts';
 import {
   ASH_WARDER_CRIT_BACK_HEX,
   ASH_WARDER_CRIT_FLASH_HEX,
@@ -8112,6 +8153,11 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpdateClockMs = -1;
   private breachFlashPeakScale = 1;
   private readonly defenseLineThreatScratch = createDefenseLineThreatScratch();
+  private readonly combatTelegraphCuesScratch: MutableCombatTelegraphCue[] =
+    createCombatTelegraphScratch(MAX_COMBAT_TELEGRAPH_CUES);
+  private readonly combatTelegraphOptionsScratch: MutableTelegraphDrawOptions =
+    createTelegraphDrawOptionsScratch(WORLD_HIGHWAY_CLIP_BOUNDS);
+  private readonly volatileTelegraphAsherScratch: Asher[] = [];
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
   private readonly lowHpWarningScratch: MutableLowHpWarningState = createLowHpWarningScratch();
@@ -11006,10 +11052,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (!this.isMetaPersistenceDisabled()) {
       const bannerDeferred =
-        shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-        this.isAshlingDebutBlockingTopSlot() ||
-        this.isBossWarningBannerActive() ||
-        this.sim.phase === 'boss_intro';
+        this.shouldDeferOnboardingBannerNow() || this.sim.phase === 'boss_intro';
       if (this.onboardingFlow.step(rawDt, this.sim.phase, bannerDeferred)) {
         this.flushOnboardingPersistPatch();
       }
@@ -19138,6 +19181,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bossInputScratch.enteringBoss = null;
       this.activeBossScratch.length = 0;
       this.summonedEscortScratch.length = 0;
+      this.volatileTelegraphAsherScratch.length = 0;
       this.tetheredEscortScratch.length = 0;
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
@@ -19777,6 +19821,7 @@ export class AshtideScene extends Phaser.Scene {
     this.renderWorldHasActiveBossScan = false;
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
+    this.volatileTelegraphAsherScratch.length = 0;
     this.bossWarningPlateBottomY = 0;
     this.bossBarBoundsApplied = false;
     this.bossLawBadgeVisible = false;
@@ -20086,16 +20131,34 @@ export class AshtideScene extends Phaser.Scene {
     this.funnelEarlyDangerCueReportedMask = 0;
     this.funnelOfferCardIdsScratch.length = 0;
     this.onboardingFunnel.onTideStart(this.sim.tide, this.sessionFunnelElapsedMs);
-    const runStartLoadoutCue =
+    const reconciledLoadoutChanges =
       isStressMode || this.isDevJumpMode()
-        ? ''
-        : formatRunStartLoadoutCue(
-            this.reconcilePendingRunStartLoadoutChanges(
-              this.getMetaStore().getState(),
-              launchedTurretId,
-            ),
-            { activeTurretId: launchedTurretId },
+        ? null
+        : this.reconcilePendingRunStartLoadoutChanges(
+            this.getMetaStore().getState(),
+            launchedTurretId,
           );
+    const runStartLoadoutCue =
+      reconciledLoadoutChanges === null
+        ? ''
+        : formatRunStartLoadoutCue(reconciledLoadoutChanges, { activeTurretId: launchedTurretId });
+    let hasNewlyDeployedTurretChange = false;
+    if (
+      reconciledLoadoutChanges !== null &&
+      !this.isMetaPersistenceDisabled() &&
+      this.sim.tide === 1
+    ) {
+      for (let i = 0; i < reconciledLoadoutChanges.length; i += 1) {
+        const change = reconciledLoadoutChanges[i]!;
+        if (
+          (change.kind === 'unlock_turret' || change.kind === 'equip_turret') &&
+          change.id === launchedTurretId
+        ) {
+          hasNewlyDeployedTurretChange = true;
+          break;
+        }
+      }
+    }
     this.pendingRunStartLoadoutChanges = [];
     this.activeRunTurretId = launchedTurretId;
     this.syncA11yToastPosition();
@@ -20330,6 +20393,9 @@ export class AshtideScene extends Phaser.Scene {
       this.touchTracker.resetAllPointers();
     }
     this.onboardingFlow.resetForNewRun();
+    if (hasNewlyDeployedTurretChange) {
+      this.onboardingFlow.triggerNewTurretTip(launchedTurretId);
+    }
     this.coolPadLabel?.setVisible(false);
     this.onboardingStepTagLabel?.setVisible(false);
     this.onboardingPromptLabel?.setVisible(false);
@@ -27271,10 +27337,19 @@ export class AshtideScene extends Phaser.Scene {
                 (preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
                 (preStep?.telegraphKind == null && bossPhaseDef?.pressure?.kind === 'lunge_surge') ||
                 (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
-              const shieldBackfired =
+              const rawBackfireShield =
                 typeof ev.backfireShieldDamage === 'number' &&
                 Number.isFinite(ev.backfireShieldDamage) &&
-                ev.backfireShieldDamage > 0;
+                ev.backfireShieldDamage > 0
+                  ? ev.backfireShieldDamage
+                  : 0;
+              const rawBackfireHp =
+                typeof ev.backfireHpDamage === 'number' &&
+                Number.isFinite(ev.backfireHpDamage) &&
+                ev.backfireHpDamage > 0
+                  ? ev.backfireHpDamage
+                  : 0;
+              const shieldBackfired = rawBackfireShield > 0;
               const hasThermalLungeVentDef =
                 (bossPhaseDef?.chargeInterrupt?.counterplayTurretHeatCool ?? 0) > 0 ||
                 (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
@@ -27493,6 +27568,56 @@ export class AshtideScene extends Phaser.Scene {
                     chargeIntActiveCombat,
                   );
                   chargeIntActiveCombat += this.lastSpawnCombatDelta;
+                }
+              }
+              const totalChargeBackfireDmg = Math.round(rawBackfireShield + rawBackfireHp);
+              if (totalChargeBackfireDmg >= 1) {
+                if (
+                  livingBoss !== null &&
+                  livingBoss.hp > 0 &&
+                  !killedEntities.has(ev.targetId)
+                ) {
+                  this.hitFlashController.trigger(
+                    this.getEntityIdKey(ev.targetId),
+                    livingBoss.hardness ?? 0.35,
+                    false,
+                  );
+                  if (rawBackfireHp > 0) {
+                    const trail = this.hpTrailMap.get(ev.targetId);
+                    if (trail !== undefined) {
+                      trail.holdMs = HP_TRAIL_HOLD_MS;
+                      if (
+                        this.freshHpTrailIdsScratch.has(ev.targetId) &&
+                        livingBoss.maxHp > 0
+                      ) {
+                        trail.ratio = clamp(
+                          trail.ratio + rawBackfireHp / livingBoss.maxHp,
+                          0,
+                          1,
+                        );
+                      }
+                    } else if (livingBoss.maxHp > 0) {
+                      const preRatio = clamp(
+                        (livingBoss.hp + rawBackfireHp) / livingBoss.maxHp,
+                        0,
+                        1,
+                      );
+                      this.hpTrailMap.set(
+                        ev.targetId,
+                        this.acquireHpTrailEntry(preRatio, HP_TRAIL_HOLD_MS),
+                      );
+                      this.freshHpTrailIdsScratch.add(ev.targetId);
+                    }
+                  }
+                }
+                if (!hasRunEnd && !hasRunEndInBatch && this.sim.phase === 'combat') {
+                  this.spawnBossBackfireDamageNumber(
+                    ev.targetId,
+                    livingBoss?.x ?? ev.x,
+                    livingBoss?.y ?? ev.y,
+                    livingBoss?.radius ?? preStep?.radius ?? 46,
+                    totalChargeBackfireDmg,
+                  );
                 }
               }
               if (lungeThermalVent) {
@@ -34765,6 +34890,7 @@ export class AshtideScene extends Phaser.Scene {
     let eliteCount = 0;
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
+    this.volatileTelegraphAsherScratch.length = 0;
     this.renderWorldHasActiveBossScan = false;
     try {
       const flippedBarBossHudActive =
@@ -34839,6 +34965,9 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (asher.summonerBossId !== undefined && asher.y + asher.radius > TOP_ENGAGE_Y) {
           this.summonedEscortScratch.push(asher);
+        }
+        if (asher.selfDestructOnAttack === true) {
+          this.volatileTelegraphAsherScratch.push(asher);
         }
         if (
           asher.kind === 'scorch-hexer' ||
@@ -35177,6 +35306,44 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
+
+      // Live combat danger telegraphs (in-flight Spitter/Scorch-Hexer ranged drops & imminent volatile area blasts):
+      // zero-GC Pass-0 piggyback + scratch collection + strict Plan-A 2-Pass backing-before-foreground batch on ground
+      // layer strictly BEFORE Ashers, projectiles, damage numbers & reticle; 0 draws / 0 fillStyle on calm frames.
+      if (
+        !this.armoryOpen &&
+        (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+      ) {
+        const activeSpits = this.hordeSpecialFx.getActiveSpitsView();
+        if (activeSpits.length > 0 || this.volatileTelegraphAsherScratch.length > 0) {
+          const combatTelegraphCount = collectCombatTelegraphCues(
+            this.combatTelegraphCuesScratch,
+            activeSpits,
+            this.volatileTelegraphAsherScratch,
+            TOP_ENGAGE_Y,
+            this.sim.world.defenseLineY,
+          );
+          if (combatTelegraphCount > 0) {
+            const telegraphOpts = this.combatTelegraphOptionsScratch;
+            telegraphOpts.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+            telegraphOpts.flashVisible = flashVisible;
+            telegraphOpts.flashIntensity = worldFlashIntensity;
+            telegraphOpts.timeMs = worldReducedMotion ? 0 : this.visualTimeMs;
+            telegraphOpts.reducedMotion = worldReducedMotion;
+            drawTelegraphCueBatch(
+              g,
+              this.combatTelegraphCuesScratch,
+              combatTelegraphCount,
+              telegraphOpts.clipBounds,
+              telegraphOpts.flashVisible,
+              telegraphOpts.flashIntensity,
+              telegraphOpts.timeMs,
+              telegraphOpts.reducedMotion,
+            );
+          }
+        }
+      }
+      this.volatileTelegraphAsherScratch.length = 0;
 
       // Draw ashers (灰者) at interpolated positions with O(1) 200-entity LOD, parting corridor & Boss walk-in
       let nearStandardGruntBudget = activeCount > 60 ? 24 : activeCount;
@@ -38843,6 +39010,7 @@ export class AshtideScene extends Phaser.Scene {
       this.renderWorldHasActiveBossScan = false;
       this.activeBossScratch.length = 0;
       this.summonedEscortScratch.length = 0;
+      this.volatileTelegraphAsherScratch.length = 0;
     }
   }
 
@@ -42469,19 +42637,6 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
       }
-      if (!isWarden && isCinderBroodLod && isCinderBroodPreSplitActive(asher)) {
-        drawCinderBroodPreSplitOverlay(
-          g,
-          cx,
-          cy,
-          r,
-          flashVisible,
-          asherFlashIntensity,
-          this.visualTimeMs,
-          bodyClip,
-          this.isReducedMotionActive(),
-        );
-      }
       if (
         !isWarden &&
         asher.eliteAffix === 'surge' &&
@@ -42805,6 +42960,22 @@ export class AshtideScene extends Phaser.Scene {
             );
           }
         }
+      }
+
+      // [Commit 35CA / 4df77ee6 Shot 04] Render #11 pre-split sac rupture cusps strictly AFTER
+      // hit-flash mask (0xfffdf7) & non-flash contour so focus-fire never washes out the warning.
+      if (!isWarden && isCinderBroodLod && isCinderBroodPreSplitActive(asher)) {
+        drawCinderBroodPreSplitOverlay(
+          g,
+          cx,
+          cy,
+          r,
+          flashVisible,
+          asherFlashIntensity,
+          this.visualTimeMs,
+          bodyClip,
+          this.isReducedMotionActive(),
+        );
       }
 
       if (shouldDrawEntityHealthBar(asher, lodTier, activeCount)) {
@@ -45325,20 +45496,28 @@ export class AshtideScene extends Phaser.Scene {
           const barrageArcEnd = wallClipTeleArc
             ? Math.PI + Math.PI * Math.max(0.05, teleProgress)
             : -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, teleProgress);
-          drawBackedBossArcFast(
-            g,
-            cx,
-            cy,
-            r + 10,
-            barrageArcStart,
-            barrageArcEnd,
-            18,
-            3.2,
-            barrageColor,
+          const barrageArcR = r + 10;
+          const barrageArcBackAlpha = computeBossRingBackingAlpha(
             arcAlpha,
-            bossHudClip,
             BOSS_HIGH_CONTRAST_BACKING_ALPHA,
           );
+          // [Commit #89R69A / R69 #3] Pass-0 r + 10 progress arc 0x0d1015 dark backing emitted BEFORE Pass-1/2 sightline & crossbar dark backings
+          if (barrageArcBackAlpha > 0) {
+            const arcPadRad = (barrageArcEnd >= barrageArcStart ? 1 : -1) * (1.1 / barrageArcR);
+            drawPolyArcFast(
+              g,
+              cx,
+              cy,
+              barrageArcR,
+              barrageArcStart - arcPadRad,
+              barrageArcEnd + arcPadRad,
+              18,
+              3.2 + BOSS_RING_BACKING_EXTRA_W,
+              BOSS_RING_BACKING_COLOR,
+              barrageArcBackAlpha,
+              bossHudClip,
+            );
+          }
           const roadMinX = this.sim.world.roadLeft + 18;
           const roadMaxX = this.sim.world.roadRight - 18;
           const beamSteadyAlpha = clamp(0.68 + teleProgress * 0.12, 0.68, 0.82);
@@ -45462,6 +45641,22 @@ export class AshtideScene extends Phaser.Scene {
               bossHudClip,
             );
           }
+
+          // [Commit #89R69A R2 / R69 #3] Pass-4b luminous r + 10 foreground progress arc emitted strictly AFTER Pass-4 crossbars
+          // (keeps barrageBatch unbroken across Pass-1..4 <= 4 fillStyle switches & strict 2-Pass dark < bright ordering)
+          drawPolyArcFast(
+            g,
+            cx,
+            cy,
+            barrageArcR,
+            barrageArcStart,
+            barrageArcEnd,
+            18,
+            3.2,
+            barrageColor,
+            arcAlpha,
+            bossHudClip,
+          );
 
           // [Commit #73 + Commit #80A / R39-F3 #1] Defer T20 Ashencrown P2 Barrage Core-Exposed cue until AFTER Boss 0xfffdf7 hit-flash overlay
           if (isBossBarrageCoreExposed(asher)) {
@@ -46050,19 +46245,6 @@ export class AshtideScene extends Phaser.Scene {
         bodyClip,
         this.isReducedMotionActive(),
       );
-      if (isCinderBroodPreSplitActive(asher)) {
-        drawCinderBroodPreSplitOverlay(
-          g,
-          cx,
-          cy,
-          r,
-          flashVisible,
-          asherFlashIntensity,
-          this.visualTimeMs,
-          bodyClip,
-          this.isReducedMotionActive(),
-        );
-      }
     } else if (asher.archetype === 'splitter' || asher.kind === 'fissure-husk') {
       // Fissure-husk / generic splitter: cracked obsidian-violet carapace + pod blisters
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.56;
@@ -47133,6 +47315,22 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
+    }
+
+    // [Commit 35CA / 4df77ee6 Shot 04] Render #11 pre-split sac rupture cusps strictly AFTER
+    // hit-flash mask (0xfffdf7) & non-flash contour so focus-fire never washes out the warning.
+    if (!isWarden && asher.kind === 'cinder-brood' && isCinderBroodPreSplitActive(asher)) {
+      drawCinderBroodPreSplitOverlay(
+        g,
+        cx,
+        cy,
+        r,
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+        bodyClip,
+        this.isReducedMotionActive(),
+      );
     }
 
     // [Commit #73 + Commit #80A / R39-F3 #1] T20 Ashencrown P2 Barrage Core-Exposed Aperture Ring + 4 diagonal inward Weakpoint V-Brackets
@@ -49886,15 +50084,21 @@ export class AshtideScene extends Phaser.Scene {
     return warning.warningActive && warning.bannerAlpha > 0.02;
   }
 
+  private shouldDeferOnboardingBannerNow(): boolean {
+    return (
+      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+      this.isAshlingDebutBlockingTopSlot() ||
+      this.isBossWarningBannerActive()
+    );
+  }
+
   private isBossOnboardingBannerActive(): boolean {
     if (
       !this.bossBarBoundsApplied ||
       this.armoryOpen ||
       this.isMetaPersistenceDisabled() ||
       this.onboardingFlow.isDisabled() ||
-      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.isAshlingDebutBlockingTopSlot() ||
-      this.isBossWarningBannerActive()
+      this.shouldDeferOnboardingBannerNow()
     ) {
       return false;
     }
@@ -49965,10 +50169,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const bossBarActive = this.bossBarBoundsApplied && this.sim.phase !== 'upgrade';
     const bossLawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
-    const deferBanner =
-      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.isAshlingDebutBlockingTopSlot() ||
-      this.isBossWarningBannerActive();
+    const deferBanner = this.shouldDeferOnboardingBannerNow();
     const showRoadHint =
       hudFastPath &&
       view.active &&
@@ -52504,9 +52705,7 @@ export class AshtideScene extends Phaser.Scene {
       this.isMetaPersistenceDisabled() ||
       !this.onboardingFlow ||
       this.onboardingFlow.isDisabled() ||
-      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.isAshlingDebutBlockingTopSlot() ||
-      this.isBossWarningBannerActive()
+      this.shouldDeferOnboardingBannerNow()
     ) {
       return 0;
     }
@@ -56106,7 +56305,7 @@ export class AshtideScene extends Phaser.Scene {
       if (
         !isOnboardingDisabled &&
         !this.onboardingFlow.isDisabled() &&
-        !shouldDeferOnboardingBanner(this.bannerTimerMs)
+        !this.shouldDeferOnboardingBannerNow()
       ) {
         const viewIn = this.onboardingViewInputScratch;
         viewIn.phase = 'upgrade';
@@ -57163,7 +57362,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !this.isMetaPersistenceDisabled() &&
       !this.onboardingFlow.isDisabled() &&
-      !shouldDeferOnboardingBanner(this.bannerTimerMs)
+      !this.shouldDeferOnboardingBannerNow()
     ) {
       const viewIn = this.onboardingViewInputScratch;
       viewIn.phase = 'upgrade';

@@ -1977,19 +1977,16 @@ export function maybeTriggerTidebringerChargeInterrupt(
     ) {
       // Total telegraph shield consumed (direct hits + backfire) guarantees continuity across
       // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak,
-      // while scaling meaningfulShieldBreak smoothly across [max(accumulatedShieldDmg, 0.5*threshold), threshold]
-      // so R41-F1 low-dmg pokes remain 0 HP and d = threshold - 1 -> threshold has zero step cliff.
+      // while scaling meaningfulShieldBreak smoothly across [0.5*threshold, threshold] (decoupled from
+      // accumulatedShieldDmg so S_0 near threshold has zero collapsed ramp cliff or inverse-reward dead zone
+      // while R41-F1 low-dmg pokes <= 0.5*threshold still remain 0 HP).
       const shieldUsed = Math.min(
         targetShieldBackfire,
         accumulatedShieldDmg + actualBackfireShieldDamage,
       );
-      const rampStart = Math.max(accumulatedShieldDmg, damageThreshold * 0.5);
+      const rampStart = damageThreshold * 0.5;
       const effortScale = meaningfulShieldBreak
-        ? damageThreshold > rampStart
-          ? clamp((accumulatedDmg - rampStart) / (damageThreshold - rampStart), 0, 1)
-          : accumulatedDmg >= damageThreshold
-            ? 1
-            : 0
+        ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
         : 1;
       const leftoverFrac =
         (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *
@@ -2063,19 +2060,16 @@ export function maybeTriggerTidebringerChargeInterrupt(
     ) {
       // Total telegraph shield consumed (direct hits + backfire) guarantees continuity across
       // d = S_0 - 1 (1-HP sliver remaining) vs d = S_0 (same-hit break) with zero full-shield leak,
-      // while scaling meaningfulShieldBreak smoothly across [max(accumulatedShieldDmg, 0.5*threshold), threshold]
-      // so R41-F1 low-dmg pokes remain 0 HP and d = threshold - 1 -> threshold has zero step cliff.
+      // while scaling meaningfulShieldBreak smoothly across [0.5*threshold, threshold] (decoupled from
+      // accumulatedShieldDmg so S_0 near threshold has zero collapsed ramp cliff or inverse-reward dead zone
+      // while R41-F1 low-dmg pokes <= 0.5*threshold still remain 0 HP).
       const shieldUsed = Math.min(
         targetShieldBackfire,
         accumulatedShieldDmg + actualBackfireShieldDamage,
       );
-      const rampStart = Math.max(accumulatedShieldDmg, damageThreshold * 0.5);
+      const rampStart = damageThreshold * 0.5;
       const effortScale = meaningfulShieldBreak
-        ? damageThreshold > rampStart
-          ? clamp((accumulatedDmg - rampStart) / (damageThreshold - rampStart), 0, 1)
-          : accumulatedDmg >= damageThreshold
-            ? 1
-            : 0
+        ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
         : 1;
       const leftoverFrac =
         (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *

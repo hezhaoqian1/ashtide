@@ -27,3 +27,4 @@ export * from './vfxBudget';
 export * from './defenseLineVisuals';
 export * from './graphicsBatch';
 export * from './telegraphVisuals';
+export * from './combatTelegraphCollector';

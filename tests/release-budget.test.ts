@@ -72,9 +72,9 @@ function makeHealthyInventory(): ArtifactEntry[] {
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-DppJhSlV.js',
-      bytes: 333_390,
-      gzipBytes: 88_396,
+      relativePath: 'assets/phaser-engine-Bu9h1bZZ.js',
+      bytes: 316_748,
+      gzipBytes: 83_901,
       sha256: '4'.repeat(64),
     },
     {
@@ -154,14 +154,14 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(8);
-      expect(report.totalRawBytes).toBe(2_505_796);
-      expect(report.totalGzipBytes).toBe(700_396);
+      expect(report.totalRawBytes).toBe(2_489_154);
+      expect(report.totalGzipBytes).toBe(695_901);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-DppJhSlV.js',
-        bytes: 333_390,
-        gzipBytes: 88_396,
+        path: 'assets/phaser-engine-Bu9h1bZZ.js',
+        bytes: 316_748,
+        gzipBytes: 83_901,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -191,8 +191,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         },
         {
           relativePath: 'assets/game-sim-Cf88-aM6.js',
-          bytes: 781_427,
-          gzipBytes: 226_330,
+          bytes: 1_100_000,
+          gzipBytes: 310_000,
           sha256: 'b'.repeat(64),
         },
         {
@@ -212,7 +212,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       const report = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
         inventory: regressedInventory,
-        zipBytes: 920_000,
+        zipBytes: 1_020_000,
       });
 
       expect(report.ok).toBe(false);
@@ -231,8 +231,9 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 330 KiB guardrail
+      // 1b. Regressing to Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 314 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4D', 333_390, 88_396],
         ['Round-4C', 340_566, 90_179],
         ['Round-4B', 348_442, 92_119],
         ['Round-4A-Batch2', 355_219, 93_360],
@@ -267,6 +268,52 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       });
       expect(bloatedHtmlReport.ok).toBe(false);
       expect(bloatedHtmlReport.violations.some((v) => v.includes('index.html'))).toBe(true);
+
+      // 1d. Full-roster calibration: ~3.16 MB raw / ~874 KB gzip / 920 KiB zip passes when all per-chunk caps hold,
+      //     while an isolated otherwise-healthy 7-chunk build exceeding 3.45 MB raw / 940 KB gzip / 960 KiB zip fails cleanly
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalRawBytes).toBe(3_450_000);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalGzipBytes).toBe(940_000);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxZipBytes).toBe(960 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxSingleJsChunkBytes).toBe(1_024 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(314 * 1024);
+      const fullRosterInv = makeHealthyInventory().map((e) => {
+        if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 950_000, gzipBytes: 242_000 };
+        if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 720_000, gzipBytes: 210_000 };
+        if (e.relativePath.startsWith('assets/game-sim-')) return { ...e, bytes: 670_000, gzipBytes: 190_000 };
+        return e;
+      });
+      const fullRosterPass = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: fullRosterInv,
+        zipBytes: 920 * 1024,
+      });
+      expect(fullRosterPass.ok).toBe(true);
+      expect(fullRosterPass.totalRawBytes).toBeGreaterThan(3_100_000);
+      expect(fullRosterPass.totalRawBytes).toBeLessThan(3_450_000);
+      expect(fullRosterPass.totalGzipBytes).toBeGreaterThan(860_000);
+      expect(fullRosterPass.totalGzipBytes).toBeLessThan(940_000);
+      expect(fullRosterPass.zipBytes).toBeGreaterThan(880 * 1024);
+      expect(fullRosterPass.zipBytes).toBeLessThan(960 * 1024);
+
+      const fullRosterOverInv = makeHealthyInventory().map((e) => {
+        if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 1_020_000, gzipBytes: 265_000 };
+        if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 960_000, gzipBytes: 260_000 };
+        if (e.relativePath.startsWith('assets/game-sim-')) return { ...e, bytes: 780_000, gzipBytes: 215_000 };
+        return e;
+      });
+      const fullRosterOverBudget = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: fullRosterOverInv,
+        zipBytes: 960 * 1024 + 1,
+      });
+      expect(fullRosterOverBudget.ok).toBe(false);
+      expect(fullRosterOverBudget.totalRawBytes).toBeGreaterThan(3_450_000);
+      expect(fullRosterOverBudget.totalGzipBytes).toBeGreaterThan(940_000);
+      expect(fullRosterOverBudget.largestJsChunk?.bytes).toBeLessThanOrEqual(1_024 * 1024);
+      expect(fullRosterOverBudget.violations).toHaveLength(3);
+      expect(fullRosterOverBudget.violations.some((v) => v.includes('total raw size'))).toBe(true);
+      expect(fullRosterOverBudget.violations.some((v) => v.includes('total gzip size'))).toBe(true);
+      expect(fullRosterOverBudget.violations.some((v) => v.includes('Playable ZIP archive'))).toBe(true);
 
       // 2. [Finding #2a & P3] Non-JS decoy (.js.map) and empty-hash (phaser-engine-.js) MUST NOT satisfy required-chunks or phaser-engine-chunk
       const decoyInventory = makeHealthyInventory().filter(
@@ -486,8 +533,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-2.6, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-0.6, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-3.2, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-1.2, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>

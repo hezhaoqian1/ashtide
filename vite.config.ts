@@ -170,6 +170,22 @@ export const PHASER_SLIM_CAMERA = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-camera.cjs',
 );
+export const PHASER_SLIM_INPUT_PLUGIN = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-input-plugin.cjs',
+);
+export const PHASER_SLIM_PLUGIN_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-plugin-manager.cjs',
+);
+export const PHASER_SLIM_FEATURES = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-features.cjs',
+);
+export const PHASER_SLIM_TO_JSON = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-to-json.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -416,6 +432,10 @@ export function createPhaserSlimInternalsPlugin(
   const slimFullscreen = resolveSlimTarget('tools/release/phaser-slim-fullscreen.cjs');
   const slimScenePlugin = resolveSlimTarget('tools/release/phaser-slim-scene-plugin.cjs');
   const slimCamera = resolveSlimTarget('tools/release/phaser-slim-camera.cjs');
+  const slimInputPlugin = resolveSlimTarget('tools/release/phaser-slim-input-plugin.cjs');
+  const slimPluginManager = resolveSlimTarget('tools/release/phaser-slim-plugin-manager.cjs');
+  const slimFeatures = resolveSlimTarget('tools/release/phaser-slim-features.cjs');
+  const slimToJson = resolveSlimTarget('tools/release/phaser-slim-to-json.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -461,6 +481,10 @@ export function createPhaserSlimInternalsPlugin(
     ['device/Fullscreen.js', slimFullscreen],
     ['scene/ScenePlugin.js', slimScenePlugin],
     ['cameras/2d/Camera.js', slimCamera],
+    ['input/InputPlugin.js', slimInputPlugin],
+    ['plugins/PluginManager.js', slimPluginManager],
+    ['device/Features.js', slimFeatures],
+    ['gameobjects/components/ToJSON.js', slimToJson],
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {
@@ -570,9 +594,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4D (~333 kB) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~333 kB), game-audio (~179 kB), game-data (~194 kB), game-sim (~606 kB),
-      // game-render (~647 kB), game-ui (~123 kB), and index (~869 kB) keep every chunk well below
+      // Slim Phaser Round-4E (~317 kB) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~317 kB), game-audio (~182 kB), game-data (~194 kB), game-sim (~629 kB),
+      // game-render (~674 kB), game-ui (~128 kB), and index (~910 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {
