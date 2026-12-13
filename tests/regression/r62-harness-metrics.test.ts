@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { StorageLike } from '../../src/meta/types.ts';
+import { createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
 import {
   buildBrowserHarnessScript,
+  readLiveBotCardConstants,
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cdp.ts';
@@ -7325,23 +7327,59 @@ describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guar
   });
 
   it('guards heavy single-shot overheat jumps below 68% (#08 charge-capacitor & Tier 3) and includes #22 chassis-redline-governor in empty-road hold without self-overheat', () => {
-    // 1. cinderlob + #08 charge-capacitor (#495 Commit 6G heatPerShot=22.5 * 1.42 = 31.95%):
-    //    at heat=65 (< 0.68 and < safeCeiling=0.6655 so decideThrottleAction holdFire=false),
-    //    0.65 + 0.3195 = 0.9695 >= 0.96 -> nextShotThreat MUST hold RMB!
+    // 1. [R77-1 / R80-4] Dynamically derive cinderlob + #08 charge-capacitor test heat from live SSOT
+    //    so it lands cleanly below 68% and below safeCeiling (decideThrottleAction holdFire=false)
+    //    while heat + nextShotHeat >= 96% -> nextShotThreat MUST hold RMB!
+    const liveConsts = readLiveBotCardConstants();
+    const liveBot = createBotPolicyRuntime(liveConsts);
+    const cinderBaseHeat = liveConsts.turretBaseHeatPerShot.cinderlob ?? 22.5;
+    const capShotPct = cinderBaseHeat * liveConsts.chargeCapacitorHeatMult;
+    const safeCeilPct =
+      liveBot.computeSafeCeiling('cinderlob', 1, 100, ['chassis-charge-capacitor'], 100, 100, false) * 100;
+    const lowerPct = 96 - capShotPct;
+    const upperPct = Math.min(68, safeCeilPct);
+    expect(upperPct, '[R80-4] cinderlob + #08 nextShotThreat window (96 - shotPct, min(68, safeCeil)) must be non-empty').toBeGreaterThan(
+      lowerPct + 0.1,
+    );
+    const chargeCapHeat = Math.round(((lowerPct + upperPct) / 2) * 10) / 10;
+    expect(chargeCapHeat, '[R80-4] derived #08 heat must stay strictly below 68%').toBeLessThan(68);
+    expect(chargeCapHeat + capShotPct, '[R80-4] derived #08 heat + next shot must reach >= 96%').toBeGreaterThanOrEqual(96);
+    const chargeCapSnap = makeTelemetrySnapshot({
+      tick: 30,
+      ashers: [],
+      appliedUpgrades: ['chassis-charge-capacitor'],
+      turret: makeCombatTurret('cinderlob', { heat: chargeCapHeat, throttleTier: 1 }),
+    });
+    const chargeCapThrottleDec = liveBot.decideThrottleAction(
+      'tactical',
+      'cinderlob',
+      {
+        tick: chargeCapSnap.tick,
+        tide: chargeCapSnap.tide,
+        hitstopMs: chargeCapSnap.hitstopMs,
+        hp: chargeCapSnap.hp,
+        maxHp: chargeCapSnap.maxHp,
+        hasEngageable: false,
+        ashers: chargeCapSnap.ashers,
+        turret: chargeCapSnap.turret,
+      },
+      liveBot.createControllerState(),
+      chargeCapSnap.appliedUpgrades ?? [],
+    );
+    expect(chargeCapHeat / 100, '[R80-4] derived #08 heatRatio must stay strictly below safeCeiling').toBeLessThan(
+      chargeCapThrottleDec.safeCeiling,
+    );
+    expect(
+      chargeCapThrottleDec.holdFire,
+      '[R77-1 / R80-4] decideThrottleAction must leave holdFire=false on the exact snapshot so RMB hold proves nextShotThreat',
+    ).toBe(false);
     const chargeCapRun = runMultiFrameDesktopCombat({
       turretId: 'cinderlob',
-      frames: [
-        makeTelemetrySnapshot({
-          tick: 30,
-          ashers: [],
-          appliedUpgrades: ['chassis-charge-capacitor'],
-          turret: makeCombatTurret('cinderlob', { heat: 65, throttleTier: 1 }),
-        }),
-      ],
+      frames: [chargeCapSnap],
     });
     expect(
       chargeCapRun.rmbByFrame,
-      '[R77-1] cinderlob + #08 at heat=65 (0.65 + 0.3195 >= 0.96) must hold RMB via nextShotThreat even below 0.68',
+      `[R77-1 / R80-4] cinderlob + #08 at dynamic heat=${chargeCapHeat} (${(chargeCapHeat + capShotPct).toFixed(2)}% >= 96%) must hold RMB via nextShotThreat even below 0.68`,
     ).toEqual([true]);
 
     // 2. cinderlob vanilla at Tier 3 (heatPerShot=22.5 * 1.9 = 42.75%):

@@ -91,6 +91,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const chokeBore = BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']?.ruleHook.effects.find(
     (e) => e.kind === 'choke_bore_sabot',
   );
+  const terminalExec = BATCH3A_CARD_BY_ID['ballistics-terminal-execution']?.ruleHook.effects.find(
+    (e) => e.kind === 'terminal_pierce_execution',
+  );
   const bulkhead = BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']?.ruleHook.effects.find(
     (e) => e.kind === 'emergency_bulkhead_last_stand',
   );
@@ -152,9 +155,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     adrenalineHeatPer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.heatPerShotPer10PctMissing : 0.08,
     chargeCapacitorFireRateMult:
-      cap?.kind === 'charge_release_cadence' ? cap.fireRateMultiplier : 0.62,
+      cap?.kind === 'charge_release_cadence' ? cap.fireRateMultiplier : 0.72,
     chargeCapacitorHeatMult:
-      cap?.kind === 'charge_release_cadence' ? cap.heatPerShotMultiplier : 1.66,
+      cap?.kind === 'charge_release_cadence' ? cap.heatPerShotMultiplier : 1.42,
+    chargeCapacitorPierceBonus:
+      cap?.kind === 'charge_release_cadence' && Number.isFinite(cap.pierceBonus)
+        ? Math.max(0, Math.trunc(cap.pierceBonus)) || 0
+        : 1,
     glassBountySpeedMult:
       glass?.kind === 'mutual_fragility_pact' ? glass.enemySpeedMultiplier : 1.1,
     sniperFarWorldPx:
@@ -174,7 +181,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     quenchConeHalfAngleDeg:
       quench?.kind === 'quench_discharge_cone' ? quench.coneHalfAngleDeg : 12,
     fuelAirHeatMult:
-      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.05,
     fuelAirBlastRadiusMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.95,
     feedServoFireRateBonus:
@@ -192,7 +199,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     slagMineMortarFuseAddSec:
       slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
-      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
+      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.08,
     coldBoreColdThreshold:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 28,
     coldBoreHotThreshold:
@@ -219,19 +226,37 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     weldDroneBarrierCap:
       weldDrone?.kind === 'weld_drone_bay' ? weldDrone.barrierCap : 24,
     slagBleedCeaseFireDelaySec:
-      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ceaseFireDelaySec : 0.15,
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ceaseFireDelaySec : 0.25,
     slagBleedBandDepthRoadUnits:
       slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.bandDepthRoadUnits : 280,
     slagBleedFiringCoolMult:
       slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.firingCoolMultiplier : 0.85,
     slagBleedVentingCoolMult:
-      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ventingCoolMultiplier : 1.85,
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ventingCoolMultiplier : 1.45,
     chokeBoreFireRateMult:
       chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.fireRateMultiplier : 0.86,
     chokeBoreHeatPerShotMult:
       chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.heatPerShotMultiplier : 1.28,
     chokeBoreOptimalRangeMinRoadUnits:
       chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.optimalRangeMinRoadUnits : 460,
+    chokeBorePierceBonus:
+      chokeBore?.kind === 'choke_bore_sabot' && Number.isFinite(chokeBore.pierceBonus)
+        ? Math.max(0, Math.trunc(chokeBore.pierceBonus)) || 0
+        : 2,
+    terminalInitialPierceDelta:
+      terminalExec?.kind === 'terminal_pierce_execution' &&
+      Number.isFinite(terminalExec.initialPierceDelta) &&
+      terminalExec.initialPierceDelta <= 0
+        ? Math.max(-5, Math.trunc(terminalExec.initialPierceDelta)) || 0
+        : -1,
+    terminalMaxStartingPierceLeft:
+      terminalExec?.kind === 'terminal_pierce_execution'
+        ? typeof terminalExec.maxStartingPierceLeft === 'number' &&
+          Number.isFinite(terminalExec.maxStartingPierceLeft) &&
+          terminalExec.maxStartingPierceLeft >= 0
+          ? Math.min(10, Math.trunc(terminalExec.maxStartingPierceLeft)) || 0
+          : 10
+        : 2,
     emergencyBulkheadPostTriggerCoolMult:
       bulkhead?.kind === 'emergency_bulkhead_last_stand'
         ? bulkhead.postTriggerCoolMultiplier
@@ -243,11 +268,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     casingBypassShieldRatio:
       casingBypass?.kind === 'casing_bypass_core' ? casingBypass.shieldBypassRatio : 0.48,
     casingBypassHeatMult:
-      typeof casingBypassRaw?.heatPerShotMultiplier === 'number' &&
-      Number.isFinite(casingBypassRaw.heatPerShotMultiplier) &&
-      casingBypassRaw.heatPerShotMultiplier > 0
-        ? casingBypassRaw.heatPerShotMultiplier
-        : 1,
+      casingBypassRaw !== undefined
+        ? typeof casingBypassRaw.heatPerShotMultiplier === 'number' &&
+          Number.isFinite(casingBypassRaw.heatPerShotMultiplier) &&
+          casingBypassRaw.heatPerShotMultiplier > 0
+          ? casingBypassRaw.heatPerShotMultiplier
+          : 1
+        : 1.06,
     scorchWakeSpeedMult:
       typeof scorchWakeAffix.speedMultiplier === 'number' ? scorchWakeAffix.speedMultiplier : 1.12,
     scorchWakeBreachHeat:
