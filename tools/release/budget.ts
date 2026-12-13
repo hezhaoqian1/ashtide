@@ -21,11 +21,11 @@ export interface BundleBudgetLimits {
 export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_650 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against full-roster github/main@8d656046 (#523) + Phaser Slim Round-4K-3
+  // Guardrails calibrated against full-roster github/main@5c02803c (#533) + Phaser Slim Round-4K-4A
   // 7-chunk zero-cycle build (phaser-engine, game-audio, game-data, game-sim, game-render, game-ui,
-  // index; dist raw ~3,130 KB / gz9 ~866 KB, leaving ~320 KB raw / ~74 KB gz headroom for full
+  // index; dist raw ~3,137 KB / gz9 ~868 KB, leaving ~310 KB raw / ~72 KB gz headroom for full
   // 8-team feature expansion while keeping every single JS chunk strictly <= 1024 KiB, index.html
-  // <= 12 KiB, and phaser-engine strictly locked <= 275 KiB [-76.7% vs stock Phaser]):
+  // <= 12 KiB, and phaser-engine strictly locked <= 274 KiB [-76.8% vs stock Phaser]):
   // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4K-2 (~289 KB),
   // Round-4K-1 (~290 KB), Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB),
   // Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB),
@@ -34,7 +34,7 @@ export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
   maxTotalRawBytes: 3_450_000,
   maxTotalGzipBytes: 940_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
-  maxPhaserChunkBytes: 275 * 1024,
+  maxPhaserChunkBytes: 274 * 1024,
   maxIndexHtmlBytes: 12 * 1024,
   maxZipBytes: 960 * 1024,
   requiredChunkPrefixes: Object.freeze([

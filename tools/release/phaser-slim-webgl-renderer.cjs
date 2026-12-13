@@ -1070,7 +1070,17 @@ var WebGLRenderer = new Class({
 
         if (childCount === 0)
         {
-            this.setBlendMode(CONST.BlendModes.NORMAL);
+            try
+            {
+                this.setBlendMode(CONST.BlendModes.NORMAL);
+            }
+            catch (err)
+            {
+                unwindCameraOnError(this, camera);
+
+                throw err;
+            }
+
             this.postRenderCamera(camera);
 
             return;
