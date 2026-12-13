@@ -231,7 +231,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4K-2 (~289 KB), Round-4K-1 (~290 KB), Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB), Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 275 KiB guardrail
+      // 1b. Regressing to Round-4K-2 (~289 KB), Round-4K-1 (~290 KB), Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB), Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 274 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
         ['Round-4K-2', 289_278, 76_197],
         ['Round-4K-1', 290_255, 76_480],
@@ -283,7 +283,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalGzipBytes).toBe(940_000);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxZipBytes).toBe(960 * 1024);
       expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxSingleJsChunkBytes).toBe(1_024 * 1024);
-      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(275 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(274 * 1024);
       const fullRosterInv = makeHealthyInventory().map((e) => {
         if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 950_000, gzipBytes: 242_000 };
         if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 720_000, gzipBytes: 210_000 };

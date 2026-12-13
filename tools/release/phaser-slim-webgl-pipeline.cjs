@@ -599,6 +599,11 @@ var WebGLPipeline = new Class({
             }
         }
 
+        if (this.currentShader && shaders.length > 0 && this.currentShader !== shaders[0])
+        {
+            this.currentShader.rebind();
+        }
+
         this.activeTextures.length = 0;
 
         this.emit(Events.REBIND, this.currentShader);

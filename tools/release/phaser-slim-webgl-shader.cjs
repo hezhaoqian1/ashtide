@@ -1,0 +1,503 @@
+/**
+ * Slim Renderer.WebGL.WebGLShader for Phaser 3.90 (ASHTIDE_PHASER_MODE=slim).
+ *
+ * Compared to stock Phaser 3.90 `renderer/webgl/WebGLShader.js` (~45.0 kB source / ~6.1 kB min), this:
+ * 1. Drops 18 unused uniform setters (`setUniform3`, `setUniform4`, `setBoolean`, `set1f`, `set3f`,
+ *    `set4f`, `set1fv..4fv`, `set2iv..4iv`, `set2i..4i`, `setMatrix2fv`, `setMatrix3fv`) with
+ *    fail-loud diagnostics while retaining the 4 live uniform setters (`set1i`, `set1iv`, `set2f`,
+ *    `setMatrix4fv`) used by `MultiPipeline`, `MobilePipeline`, and `WebGLPipeline`.
+ * 2. Preserves 100% live attribute layout (`vertexSize`, `vertexComponentCount`, `attributes`
+ *    verified by `src/render/fastGraphicsBatch.ts` `hasCompatibleMultiPipelineAttributes`),
+ *    `bind`, `rebind`, `setAttribPointers`, `createUniforms` (incl. `uMainSampler[0]` array
+ *    aliasing), `syncUniforms` (context restore), `hasUniform`, `resetUniform`, `setUniform1`,
+ *    `setUniform2`, `createProgram`, and `destroy`.
+ * 3. Fixes stock Phaser's `destroy()` uniform-wrapper leak (`ArrayEach(this.uniforms, ...)` on a
+ *    plain object `{}` iterated `0..undefined` and never deleted uniform location wrappers!) and
+ *    makes `destroy()` cleanly idempotent.
+ *
+ * Escape hatch: build with ASHTIDE_PHASER_MODE=full to bundle stock Phaser 3.90 untouched.
+ */
+
+'use strict';
+
+var Class = require('phaser/src/utils/Class.js');
+var GetFastValue = require('phaser/src/utils/object/GetFastValue.js');
+var WEBGL_CONST = require('phaser/src/renderer/webgl/const.js');
+
+var PRUNED_METHODS = [
+    'setUniform3',
+    'setUniform4',
+    'setBoolean',
+    'set1f',
+    'set3f',
+    'set4f',
+    'set1fv',
+    'set2fv',
+    'set3fv',
+    'set4fv',
+    'set2iv',
+    'set3iv',
+    'set4iv',
+    'set2i',
+    'set3i',
+    'set4i',
+    'setMatrix2fv',
+    'setMatrix3fv'
+];
+
+function unsupportedSlimWebGLShader (featureName)
+{
+    throw new Error(
+        '[Ashtide Phaser Slim] Renderer.WebGL.WebGLShader.' +
+            featureName +
+            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable custom WebGLShader uniform setters.'
+    );
+}
+
+var WebGLShader = new Class({
+
+    initialize:
+
+    function WebGLShader (pipeline, name, vertexShader, fragmentShader, attributes)
+    {
+        this.pipeline = pipeline;
+        this.name = name;
+        this.renderer = pipeline.renderer;
+        this.gl = this.renderer.gl;
+        this.fragSrc = fragmentShader;
+        this.vertSrc = vertexShader;
+        this.program = this.renderer.createProgram(vertexShader, fragmentShader);
+        this.attributes = [];
+        this.vertexComponentCount = 0;
+        this.vertexSize = 0;
+        this.uniforms = {};
+
+        this.createAttributes(attributes);
+        this.createUniforms();
+    },
+
+    createAttributes: function (attributes)
+    {
+        var count = 0;
+        var offset = 0;
+        var result = [];
+
+        this.vertexComponentCount = 0;
+
+        if (attributes)
+        {
+            for (var i = 0; i < attributes.length; i++)
+            {
+                var element = attributes[i];
+                var size = GetFastValue(element, 'size', 1);
+                var glType = GetFastValue(element, 'type', WEBGL_CONST.FLOAT);
+                var type = glType.enum;
+                var typeSize = glType.size;
+                var normalized = element.normalized ? true : false;
+
+                result.push({
+                    name: element.name,
+                    size: size,
+                    type: type,
+                    normalized: normalized,
+                    offset: offset,
+                    enabled: false,
+                    location: -1
+                });
+
+                count += (typeSize === 4) ? size : 1;
+                offset += size * typeSize;
+            }
+        }
+
+        this.vertexSize = offset;
+        this.vertexComponentCount = count;
+        this.attributes = result;
+    },
+
+    bind: function (setAttributes, flush)
+    {
+        if (setAttributes === undefined) { setAttributes = false; }
+        if (flush === undefined) { flush = false; }
+
+        if (flush)
+        {
+            this.pipeline.flush();
+        }
+
+        this.renderer.setProgram(this.program);
+
+        if (setAttributes)
+        {
+            this.setAttribPointers();
+        }
+
+        return this;
+    },
+
+    rebind: function ()
+    {
+        this.renderer.setProgram(this.program);
+
+        this.setAttribPointers(true);
+
+        return this;
+    },
+
+    setAttribPointers: function (reset)
+    {
+        if (reset === undefined) { reset = false; }
+
+        var gl = this.gl;
+        var renderer = this.renderer;
+        var vertexSize = this.vertexSize;
+        var attributes = this.attributes;
+        var program = this.program;
+
+        for (var i = 0; i < attributes.length; i++)
+        {
+            var element = attributes[i];
+            var size = element.size;
+            var type = element.type;
+            var offset = element.offset;
+            var enabled = element.enabled;
+            var location = element.location;
+            var normalized = element.normalized ? true : false;
+
+            if (reset)
+            {
+                if (location !== -1)
+                {
+                    renderer.deleteAttribLocation(location);
+                }
+
+                var attribLocation = renderer.createAttribLocation(program, element.name);
+
+                if (attribLocation.webGLAttribLocation >= 0)
+                {
+                    gl.enableVertexAttribArray(attribLocation.webGLAttribLocation);
+                    gl.vertexAttribPointer(attribLocation.webGLAttribLocation, size, type, normalized, vertexSize, offset);
+
+                    element.enabled = true;
+                    element.location = attribLocation;
+                }
+                else
+                {
+                    renderer.deleteAttribLocation(attribLocation);
+
+                    element.enabled = false;
+                    element.location = -1;
+                }
+            }
+            else if (enabled)
+            {
+                gl.vertexAttribPointer(location.webGLAttribLocation, size, type, normalized, vertexSize, offset);
+            }
+            else if (location !== -1 && location.webGLAttribLocation > -1)
+            {
+                gl.disableVertexAttribArray(location.webGLAttribLocation);
+
+                renderer.deleteAttribLocation(location);
+
+                element.location = -1;
+            }
+        }
+
+        return this;
+    },
+
+    createUniforms: function ()
+    {
+        var gl = this.gl;
+        var renderer = this.renderer;
+        var program = this.program;
+        var uniforms = this.uniforms;
+
+        if (!uniforms)
+        {
+            uniforms = {};
+            this.uniforms = uniforms;
+        }
+
+        var totalUniforms = gl.getProgramParameter(program.webGLProgram, gl.ACTIVE_UNIFORMS);
+
+        for (var i = 0; i < totalUniforms; i++)
+        {
+            var info = gl.getActiveUniform(program.webGLProgram, i);
+
+            if (!info)
+            {
+                continue;
+            }
+
+            var name = info.name;
+            var location = renderer.createUniformLocation(program, name);
+
+            if (location !== null)
+            {
+                uniforms[name] = {
+                    name: name,
+                    location: location,
+                    setter: null,
+                    value1: null,
+                    value2: null,
+                    value3: null,
+                    value4: null
+                };
+            }
+
+            var struct = name.indexOf('[');
+
+            if (struct > 0)
+            {
+                var baseName = name.substring(0, struct);
+
+                if (!Object.prototype.hasOwnProperty.call(uniforms, baseName))
+                {
+                    location = renderer.createUniformLocation(program, baseName);
+
+                    if (location !== null)
+                    {
+                        uniforms[baseName] = {
+                            name: baseName,
+                            location: location,
+                            setter: null,
+                            value1: null,
+                            value2: null,
+                            value3: null,
+                            value4: null
+                        };
+                    }
+                }
+            }
+        }
+
+        return this;
+    },
+
+    syncUniforms: function ()
+    {
+        var gl = this.gl;
+        var uniforms = this.uniforms;
+
+        this.renderer.setProgram(this.program);
+
+        for (var name in uniforms)
+        {
+            if (Object.prototype.hasOwnProperty.call(uniforms, name))
+            {
+                var uniform = uniforms[name];
+
+                if (uniform.setter)
+                {
+                    if (uniform.arity === 2)
+                    {
+                        uniform.setter.call(gl, uniform.location.webGLUniformLocation, uniform.value1, uniform.value2);
+                    }
+                    else
+                    {
+                        uniform.setter.call(gl, uniform.location.webGLUniformLocation, uniform.value1);
+                    }
+                }
+            }
+        }
+    },
+
+    hasUniform: function (name)
+    {
+        return Boolean(this.uniforms && Object.prototype.hasOwnProperty.call(this.uniforms, name));
+    },
+
+    resetUniform: function (name)
+    {
+        var uniforms = this.uniforms;
+
+        if (uniforms && Object.prototype.hasOwnProperty.call(uniforms, name))
+        {
+            var uniform = uniforms[name];
+
+            uniform.setter = null;
+            uniform.value1 = null;
+            uniform.value2 = null;
+            uniform.value3 = null;
+            uniform.value4 = null;
+        }
+
+        return this;
+    },
+
+    setUniform1: function (setter, name, value1, skipCheck)
+    {
+        var uniforms = this.uniforms;
+
+        if (!uniforms || !Object.prototype.hasOwnProperty.call(uniforms, name))
+        {
+            return this;
+        }
+
+        var uniform = uniforms[name];
+
+        if (skipCheck || uniform.value1 !== value1)
+        {
+            uniform.setter = setter;
+            uniform.arity = 1;
+            uniform.value1 = value1;
+
+            this.renderer.setProgram(this.program);
+
+            setter.call(this.gl, uniform.location.webGLUniformLocation, value1);
+
+            this.pipeline.currentShader = this;
+        }
+
+        return this;
+    },
+
+    setUniform2: function (setter, name, value1, value2, skipCheck)
+    {
+        var uniforms = this.uniforms;
+
+        if (!uniforms || !Object.prototype.hasOwnProperty.call(uniforms, name))
+        {
+            return this;
+        }
+
+        var uniform = uniforms[name];
+
+        if (skipCheck || uniform.value1 !== value1 || uniform.value2 !== value2)
+        {
+            uniform.setter = setter;
+            uniform.arity = 2;
+            uniform.value1 = value1;
+            uniform.value2 = value2;
+
+            this.renderer.setProgram(this.program);
+
+            setter.call(this.gl, uniform.location.webGLUniformLocation, value1, value2);
+
+            this.pipeline.currentShader = this;
+        }
+
+        return this;
+    },
+
+    set2f: function (name, x, y)
+    {
+        return this.gl ? this.setUniform2(this.gl.uniform2f, name, x, y) : this;
+    },
+
+    set1iv: function (name, arr)
+    {
+        return this.gl ? this.setUniform1(this.gl.uniform1iv, name, arr, true) : this;
+    },
+
+    set1i: function (name, x)
+    {
+        return this.gl ? this.setUniform1(this.gl.uniform1i, name, x) : this;
+    },
+
+    setMatrix4fv: function (name, transpose, matrix)
+    {
+        return this.gl ? this.setUniform2(this.gl.uniformMatrix4fv, name, transpose, matrix, true) : this;
+    },
+
+    createProgram: function (vertSrc, fragSrc)
+    {
+        if (vertSrc === undefined) { vertSrc = this.vertSrc; }
+        if (fragSrc === undefined) { fragSrc = this.fragSrc; }
+
+        var renderer = this.renderer;
+        var newProgram = renderer.createProgram(vertSrc, fragSrc);
+        var oldUniforms = this.uniforms;
+        var oldProgram = this.program;
+
+        this.vertSrc = vertSrc;
+        this.fragSrc = fragSrc;
+        this.program = newProgram;
+        this.uniforms = {};
+
+        if (oldUniforms)
+        {
+            for (var key in oldUniforms)
+            {
+                if (Object.prototype.hasOwnProperty.call(oldUniforms, key) && oldUniforms[key].location)
+                {
+                    renderer.deleteUniformLocation(oldUniforms[key].location);
+                }
+            }
+        }
+
+        if (oldProgram)
+        {
+            renderer.deleteProgram(oldProgram);
+        }
+
+        this.createUniforms();
+
+        return this.rebind();
+    },
+
+    destroy: function ()
+    {
+        var renderer = this.renderer;
+
+        if (!renderer)
+        {
+            return;
+        }
+
+        var uniforms = this.uniforms;
+
+        if (uniforms)
+        {
+            for (var key in uniforms)
+            {
+                if (Object.prototype.hasOwnProperty.call(uniforms, key) && uniforms[key].location)
+                {
+                    renderer.deleteUniformLocation(uniforms[key].location);
+                }
+            }
+        }
+
+        this.uniforms = null;
+
+        var attributes = this.attributes;
+
+        if (attributes)
+        {
+            for (var i = 0; i < attributes.length; i++)
+            {
+                if (attributes[i].location && attributes[i].location !== -1)
+                {
+                    renderer.deleteAttribLocation(attributes[i].location);
+                }
+            }
+        }
+
+        this.attributes = null;
+
+        if (this.program)
+        {
+            renderer.deleteProgram(this.program);
+        }
+
+        this.pipeline = null;
+        this.renderer = null;
+        this.gl = null;
+        this.program = null;
+    }
+
+});
+
+for (var p = 0; p < PRUNED_METHODS.length; p++)
+{
+    (function (methodName)
+    {
+        WebGLShader.prototype[methodName] = function ()
+        {
+            unsupportedSlimWebGLShader(methodName);
+        };
+    })(PRUNED_METHODS[p]);
+}
+
+module.exports = WebGLShader;

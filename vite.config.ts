@@ -250,6 +250,18 @@ export const PHASER_SLIM_WEBGL_PIPELINE = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-webgl-pipeline.cjs',
 );
+export const PHASER_SLIM_WEBGL_SHADER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-webgl-shader.cjs',
+);
+export const PHASER_SLIM_DEVICE_OS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-device-os.cjs',
+);
+export const PHASER_SLIM_DEVICE_BROWSER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-device-browser.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -517,6 +529,9 @@ export function createPhaserSlimInternalsPlugin(
   const slimCanvasRenderer = resolveSlimTarget('tools/release/phaser-slim-canvas-renderer.cjs');
   const slimWebGLRenderer = resolveSlimTarget('tools/release/phaser-slim-webgl-renderer.cjs');
   const slimWebGLPipeline = resolveSlimTarget('tools/release/phaser-slim-webgl-pipeline.cjs');
+  const slimWebGLShader = resolveSlimTarget('tools/release/phaser-slim-webgl-shader.cjs');
+  const slimDeviceOS = resolveSlimTarget('tools/release/phaser-slim-device-os.cjs');
+  const slimDeviceBrowser = resolveSlimTarget('tools/release/phaser-slim-device-browser.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -581,6 +596,9 @@ export function createPhaserSlimInternalsPlugin(
     ['renderer/canvas/CanvasRenderer.js', slimCanvasRenderer],
     ['renderer/webgl/WebGLRenderer.js', slimWebGLRenderer],
     ['renderer/webgl/WebGLPipeline.js', slimWebGLPipeline],
+    ['renderer/webgl/WebGLShader.js', slimWebGLShader],
+    ['device/OS.js', slimDeviceOS],
+    ['device/Browser.js', slimDeviceBrowser],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
