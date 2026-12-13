@@ -53,6 +53,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const armorSalvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')?.ruleHook.effects.find(
     (e) => e.kind === 'armor_break_salvage_surge',
   );
+  const narrowChoke = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')?.ruleHook.effects.find(
+    (e) => e.kind === 'corridor_chokepoint_compression',
+  );
   const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'quench_discharge_cone',
   );
@@ -507,6 +510,18 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       shatterBreach.coneHalfAngleDeg > 0
         ? shatterBreach.coneHalfAngleDeg
         : 35,
+    narrowChokeSpawnWidthMult:
+      narrowChoke?.kind === 'corridor_chokepoint_compression' &&
+      Number.isFinite(narrowChoke.spawnWidthMultiplier) &&
+      narrowChoke.spawnWidthMultiplier > 0
+        ? Math.min(1, Math.max(0.25, narrowChoke.spawnWidthMultiplier))
+        : 0.56,
+    narrowChokeEnemyHpMult:
+      narrowChoke?.kind === 'corridor_chokepoint_compression' &&
+      Number.isFinite(narrowChoke.enemyHpMultiplier) &&
+      narrowChoke.enemyHpMultiplier > 0
+        ? Math.min(2, Math.max(1, narrowChoke.enemyHpMultiplier))
+        : 1.13,
     turretBaseHeatPerShot,
     turretBaseFireRate,
     turretBaseCoolRate,
