@@ -967,6 +967,43 @@ describe('M5-4 Part 2: Higher-Contrast Clutch Defense-Line Proximity Chevrons', 
         }
       }
 
+      // Canvas2D parity: every Canvas2D clutch apex cap corner sits strictly inside the butt-capped 0x0d1015 backing V-strokes
+      const c2dApexCaps = c2d.rects.filter(
+        (r) => r.color !== DEFENSE_LINE_BACKING_HEX && r.y + r.h <= maxChevY + 1e-6 && r.w <= 6,
+      );
+      const c2dBkStrokes = c2d.strokes.filter(
+        (s) => s.color === DEFENSE_LINE_BACKING_HEX && s.points.length === 2,
+      );
+      const firstC2dFgStrokeOrder =
+        c2d.strokes.find((s) => s.color !== DEFENSE_LINE_BACKING_HEX)?.order ?? Infinity;
+      const pointInButtStroke = (px: number, py: number, s: RecordedStroke): boolean => {
+        const [x0, y0] = s.points[0]!;
+        const [x1, y1] = s.points[1]!;
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        if (!(len > 1e-6)) return false;
+        const along = ((px - x0) * dx + (py - y0) * dy) / len;
+        const perp = Math.abs((px - x0) * dy - (py - y0) * dx) / len;
+        return along > 0.1 && along < len - 0.1 && perp < s.width * 0.5 - 0.1;
+      };
+      expect(c2dApexCaps.length).toBe(apexCaps.length);
+      for (const cap of c2dApexCaps) {
+        for (const [px, py] of [
+          [cap.x, cap.y],
+          [cap.x + cap.w, cap.y],
+          [cap.x, cap.y + cap.h],
+          [cap.x + cap.w, cap.y + cap.h],
+        ] as const) {
+          expect(
+            c2dBkStrokes.some(
+              (s) => s.order < firstC2dFgStrokeOrder && s.order < cap.order && pointInButtStroke(px, py, s),
+            ),
+            `Canvas2D apex cap corner (${px.toFixed(2)},${py.toFixed(2)}) covered by butt-capped 0x0d1015 backing V-strokes`,
+          ).toBe(true);
+        }
+      }
+
       const fgStrokeWidth = c2d.strokes.find((s) => s.color !== DEFENSE_LINE_BACKING_HEX)?.width ?? 0;
       const bkStrokeWidth = c2d.strokes.find((s) => s.color === DEFENSE_LINE_BACKING_HEX)?.width ?? 0;
       return { minY, maxY, height: maxY - minY, fgStrokeWidth, bkStrokeWidth, apexCapCount: apexCaps.length, fgTriCount: fgTris.length };
