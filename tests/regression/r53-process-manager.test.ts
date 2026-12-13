@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import * as nodeNet from 'node:net';
 import {
   createConnection,
   createServer as createNetServer,
@@ -71,6 +72,23 @@ interface ImmediateHandle {
 interface NodeImmediateGlobals {
   readonly setImmediate?: (callback: () => void) => ImmediateHandle;
   readonly clearImmediate?: (handle: ImmediateHandle) => void;
+}
+
+interface NetSocketRuntime extends NetSocket {
+  readonly connecting?: boolean;
+}
+
+interface NetSocketPrototypeLike {
+  setTimeout(this: NetSocketRuntime, timeoutMs: number, callback?: () => void): NetSocketRuntime;
+  destroy(this: NetSocketRuntime, error?: Error): NetSocketRuntime;
+}
+
+interface NetModuleWithSocketCtor {
+  readonly Socket: { readonly prototype: NetSocketPrototypeLike };
+}
+
+function getNetSocketPrototype(): NetSocketPrototypeLike {
+  return (nodeNet as unknown as NetModuleWithSocketCtor).Socket.prototype;
 }
 
 function scheduleImmediate(callback: () => void): () => void {
@@ -243,6 +261,16 @@ async function withRetryableFreePort<T>(
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+async function findConfirmedClosedPort(maxAttempts = 5): Promise<number> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const candidatePort = await findFreePort();
+    if (!(await isPortListening(candidatePort, '127.0.0.1', 400))) {
+      return candidatePort;
+    }
+  }
+  throw new Error(`Failed to allocate a confirmed closed TCP port after ${maxAttempts} attempts`);
 }
 
 function extractFetchRequestUrl(input: unknown): string | null {
@@ -4698,7 +4726,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R74-5][R75-5] CdpClient.send, CdpClient.connect, and waitForPageTarget clamp/sanitize Infinity, >32-bit, NaN, and <=0 timeoutMs without 1ms overflow', async () => {
+  it('[R74-5][R75-5][R77-7] CdpClient.send, CdpClient.connect, and waitForPageTarget clamp/sanitize Infinity, >32-bit, NaN, and <=0 timeoutMs without 1ms overflow', async () => {
     const realSetTimeout = globalThis.setTimeout;
     const realDateNow = Date.now;
     const createdSockets: MockTimeoutWebSocket[] = [];
@@ -4892,6 +4920,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       // 3b. Deterministic deadline-clamp mutation-killing checks:
       // waitForPageTarget fallback is 15_000ms (cdp.ts:89) and MAX_CDP_TIMEOUT_MS clamp is 2_147_483_647ms (cdp.ts:67).
       const deadlineCases: ReadonlyArray<readonly [number, number]> = [
+        [Number.NaN, 15_000],
+        [0, 15_000],
+        [-10, 15_000],
         [Number.POSITIVE_INFINITY, 15_000],
         [3_000_000_000, 2_147_483_647],
       ];
@@ -4983,9 +5014,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     );
   });
 
-  it('[R75-4] waitForPortClosed sanitizes NaN, <=0, Infinity, fractional, and >32-bit timeoutMs and enforces bounded deadlines', async () => {
+  it('[R75-4][R77-7] waitForPortClosed sanitizes NaN, <=0, Infinity, fractional, and >32-bit timeoutMs and enforces bounded deadlines', async () => {
     // 1. waitForPortClosed(closedPort, badTimeout) returns true across NaN / <=0 / Infinity / >32-bit / fractional
-    const closedPort = await findFreePort();
+    // Guard against ephemeral-port TOCTOU collision by confirming the port is closed and retrying only if stolen.
+    let closedPort = await findConfirmedClosedPort();
     for (const badTimeout of [
       Number.NaN,
       0,
@@ -4995,16 +5027,35 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       3_000_000_000,
       1_500.9,
     ]) {
+      let portClosed = false;
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        if (await isPortListening(closedPort, '127.0.0.1', 200)) {
+          closedPort = await findConfirmedClosedPort();
+        }
+        portClosed = await waitForPortClosed(closedPort, badTimeout);
+        if (portClosed || !(await isPortListening(closedPort, '127.0.0.1', 200))) {
+          break;
+        }
+        closedPort = await findConfirmedClosedPort();
+      }
       expect(
-        await waitForPortClosed(closedPort, badTimeout),
+        portClosed,
         `waitForPortClosed(closedPort, ${String(badTimeout)}) should return true`,
       ).toBe(true);
     }
 
-    // 2. waitForPortClosed(boundPort, Infinity | 3_000_000_000 | 0.4) bounds deadline to 5_000ms / 2_147_483_647ms / 1ms
+    // 2. waitForPortClosed(boundPort, NaN | <=0 | Infinity | 3_000_000_000 | 0.4) bounds deadline
+    // to 5_000ms / 2_147_483_647ms / 1ms using event-driven clock advancement coupled to TCP probe
+    // socket completion (zero coupling to internal Date.now() call counts or client/server accept races).
     const realSetTimeout = globalThis.setTimeout;
     const realDateNow = Date.now;
+    const netSocketPrototype = getNetSocketPrototype();
+    const realSocketSetTimeout = netSocketPrototype.setTimeout;
+    const realSocketDestroy = netSocketPrototype.destroy;
     const deadlineCases: ReadonlyArray<readonly [number, number]> = [
+      [Number.NaN, 5_000],
+      [0, 5_000],
+      [-10, 5_000],
       [Number.POSITIVE_INFINITY, 5_000],
       [3_000_000_000, 2_147_483_647],
       [0.4, 1],
@@ -5035,7 +5086,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       });
 
       const baseNow = realDateNow();
-      let dateNowCalls = 0;
+      let fakeNow = baseNow;
+      let probeCount = 0;
+      const probeSockets = new Set<NetSocketRuntime>();
+      const observedProbeTimeouts: number[] = [];
       const observedSleepDelays: Array<number | undefined> = [];
       const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
         handler: Parameters<typeof setTimeout>[0],
@@ -5045,16 +5099,29 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         observedSleepDelays.push(timeout);
         return realSetTimeout(handler, timeout, ...(args as []));
       }) as typeof setTimeout);
-      const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
-        dateNowCalls += 1;
-        if (dateNowCalls <= 2) {
-          return baseNow;
-        }
-        if (dateNowCalls === 3) {
-          return baseNow + expectedBudgetMs - 1;
-        }
-        return baseNow + expectedBudgetMs;
-      });
+      const socketSetTimeoutSpy = vi
+        .spyOn(netSocketPrototype, 'setTimeout')
+        .mockImplementation(function (this: NetSocketRuntime, timeout: number, callback?: () => void) {
+          if (this.connecting) {
+            probeSockets.add(this);
+            observedProbeTimeouts.push(timeout);
+          }
+          return realSocketSetTimeout.call(this, timeout, callback);
+        });
+      const socketDestroySpy = vi
+        .spyOn(netSocketPrototype, 'destroy')
+        .mockImplementation(function (this: NetSocketRuntime, error?: Error) {
+          if (probeSockets.delete(this)) {
+            probeCount += 1;
+            if (probeCount === 1) {
+              fakeNow = baseNow + expectedBudgetMs - 1;
+            } else {
+              fakeNow = baseNow + expectedBudgetMs + 1;
+            }
+          }
+          return realSocketDestroy.call(this, error);
+        });
+      const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
 
       let waitPromise: Promise<boolean> | null = null;
       let raceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -5085,13 +5152,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           result,
           `waitForPortClosed(boundPort, ${String(badTimeout)}) must exit false at +${expectedBudgetMs}ms`,
         ).toBe(false);
-        expect(dateNowCalls).toBe(4);
+        expect(probeCount).toBe(2);
+        expect(observedProbeTimeouts).toEqual([Math.min(1_000, expectedBudgetMs), 1]);
         expect(observedSleepDelays).toContain(1);
+        for (const delay of observedSleepDelays) {
+          expect(typeof delay).toBe('number');
+          expect(Number.isInteger(delay)).toBe(true);
+          expect(delay!).toBeGreaterThanOrEqual(1);
+          expect(delay!).toBeLessThanOrEqual(2_147_483_647);
+        }
       } finally {
         if (raceTimer !== null) {
           clearTimeout(raceTimer);
         }
         dateNowSpy.mockRestore();
+        socketDestroySpy.mockRestore();
+        socketSetTimeoutSpy.mockRestore();
         setTimeoutSpy.mockRestore();
         await closeBoundServer();
         if (waitPromise !== null) {
@@ -5100,6 +5176,185 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   }, 20_000);
+
+  it('[R77-5] probeAshtideHttp sanitizes <=0, NaN, Infinity, non-number, fractional, and >32-bit timeoutMs via fallback 2_000ms instead of 1ms abort', async () => {
+    const expectedRoot = resolve(getProjectRoot());
+    const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+    const heldResponses = new Set<HttpResponseWithEvents>();
+    let holdResponse = false;
+
+    const server = createManagedHttpServer((_req, res) => {
+      const responseWithEvents = res as HttpResponseWithEvents;
+      if (holdResponse) {
+        heldResponses.add(responseWithEvents);
+        responseWithEvents.once('close', () => {
+          heldResponses.delete(responseWithEvents);
+        });
+        return;
+      }
+      const timer = setTimeout(() => {
+        pendingTimers.delete(timer);
+        if (responseWithEvents.writableEnded) {
+          return;
+        }
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: expectedRoot,
+          [QA_INSTANCE_HEADER]: 'qa-r77-5-http',
+          [QA_PHASER_MODE_HEADER]: 'slim',
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      }, 60);
+      pendingTimers.add(timer);
+      responseWithEvents.once('close', () => {
+        clearTimeout(timer);
+        pendingTimers.delete(timer);
+      });
+    });
+
+    const realAbortTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const observedHttpTimeouts: number[] = [];
+    const abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      observedHttpTimeouts.push(ms);
+      return realAbortTimeout(ms);
+    });
+
+    try {
+      const port = await server.listen(0);
+      const baseUrl = `http://127.0.0.1:${port}`;
+
+      const fallbackAndClampCases: ReadonlyArray<readonly [number, number]> = [
+        [0, 2_000],
+        [-10, 2_000],
+        [Number.NaN, 2_000],
+        [Number.POSITIVE_INFINITY, 2_000],
+        [Number.NEGATIVE_INFINITY, 2_000],
+        ['500' as unknown as number, 2_000],
+        [3_000_000_000, 2_147_483_647],
+      ];
+
+      for (const [badTimeout, expectedTimeoutMs] of fallbackAndClampCases) {
+        holdResponse = false;
+        observedHttpTimeouts.length = 0;
+
+        const probe = await probeAshtideHttp(baseUrl, badTimeout, expectedRoot);
+        expect(
+          {
+            ok: probe.ok,
+            status: probe.status,
+            timeouts: [...observedHttpTimeouts],
+          },
+          `probeAshtideHttp(${String(badTimeout)}) should pass ${expectedTimeoutMs}ms to AbortSignal.timeout and succeed against 60ms-delayed server`,
+        ).toEqual({
+          ok: true,
+          status: 200,
+          timeouts: [expectedTimeoutMs],
+        });
+        expect(probe.isAshtide).toBe(true);
+        expect(probe.hasCrossOriginIsolation).toBe(true);
+        expect(probe.matchesQaRoot).toBe(true);
+        expect(probe.instanceId).toBe('qa-r77-5-http');
+        expect(probe.phaserMode).toBe('slim');
+      }
+
+      // Positive fractional timeout (0.4ms) still clamps to 1ms and aborts a held response promptly
+      holdResponse = true;
+      observedHttpTimeouts.length = 0;
+      const fractionalProbe = await probeAshtideHttp(baseUrl, 0.4, expectedRoot);
+      expect(observedHttpTimeouts).toEqual([1]);
+      expect(fractionalProbe.ok).toBe(false);
+      expect(fractionalProbe.status).toBe(0);
+    } finally {
+      abortTimeoutSpy.mockRestore();
+      for (const timer of pendingTimers) {
+        clearTimeout(timer);
+      }
+      pendingTimers.clear();
+      for (const res of heldResponses) {
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+      heldResponses.clear();
+      await server.close();
+    }
+  }, 15_000);
+
+  it('[R77-5] isPortListening sanitizes <=0, NaN, Infinity, non-number, fractional, and >32-bit timeoutMs via fallback 400ms instead of 1ms clamp', async () => {
+    const acceptedSockets = new Set<NetSocket>();
+    const boundServer = createNetServer((sock) => {
+      acceptedSockets.add(sock);
+      sock.on('error', () => {
+        /* Ignore peer reset from probe destroy */
+      });
+      sock.once('close', () => {
+        acceptedSockets.delete(sock);
+      });
+      sock.end();
+    });
+    const boundPort = await new Promise<number>((resolvePort, rejectPort) => {
+      boundServer.once('error', rejectPort);
+      boundServer.listen(0, '127.0.0.1', () => {
+        const addr = boundServer.address();
+        if (addr === null || typeof addr === 'string') {
+          rejectPort(new Error('Failed to allocate bound TCP server port'));
+          return;
+        }
+        resolvePort(addr.port);
+      });
+    });
+
+    const netSocketPrototype = getNetSocketPrototype();
+    const realSocketSetTimeout = netSocketPrototype.setTimeout;
+    const observedSocketTimeouts: number[] = [];
+    const socketSetTimeoutSpy = vi
+      .spyOn(netSocketPrototype, 'setTimeout')
+      .mockImplementation(function (this: NetSocketRuntime, timeout: number, callback?: () => void) {
+        if (this.connecting) {
+          observedSocketTimeouts.push(timeout);
+        }
+        return realSocketSetTimeout.call(this, timeout, callback);
+      });
+
+    try {
+      const tcpTimeoutCases: ReadonlyArray<readonly [number, number]> = [
+        [0, 400],
+        [-10, 400],
+        [Number.NaN, 400],
+        [Number.POSITIVE_INFINITY, 400],
+        [Number.NEGATIVE_INFINITY, 400],
+        ['100' as unknown as number, 400],
+        [0.4, 1],
+        [3_000_000_000, 2_147_483_647],
+      ];
+
+      for (const [badTimeout, expectedTimeoutMs] of tcpTimeoutCases) {
+        observedSocketTimeouts.length = 0;
+        const listening = await isPortListening(boundPort, '127.0.0.1', badTimeout);
+        expect(
+          observedSocketTimeouts,
+          `isPortListening(${String(badTimeout)}) should set socket timeout to ${expectedTimeoutMs}ms`,
+        ).toEqual([expectedTimeoutMs]);
+        if (expectedTimeoutMs >= 400) {
+          expect(listening).toBe(true);
+        } else {
+          expect(typeof listening).toBe('boolean');
+        }
+      }
+    } finally {
+      socketSetTimeoutSpy.mockRestore();
+      for (const sock of acceptedSockets) {
+        sock.destroy();
+      }
+      acceptedSockets.clear();
+      await new Promise<void>((resolveClose) => {
+        boundServer.close(() => resolveClose());
+      });
+    }
+  }, 15_000);
 
   it('[R75-2] createViteQaConfig emits X-Ashtide-Qa-Phaser-Mode header for slim/full/mixed-case env while remaining import-safe under invalid ASHTIDE_PHASER_MODE', () => {
     const projectRoot = resolve(getProjectRoot());
