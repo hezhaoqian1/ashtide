@@ -600,6 +600,7 @@ import {
   computeEffectiveHardness,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
+  computeExpansionPassiveCoolPenaltyMult,
   computeExpansionThrottleFireRateMult,
   computeHeatFlareVentCoolAmount,
   computeScorchHexerChargeRatio,
@@ -2720,11 +2721,11 @@ export function fillConvexPolyFan(
     }
     return;
   }
-  if (useClip && clipBounds !== undefined) {
-    fillClippedConvexPolyCanvas2D(g, verts, count, clipBounds);
+  if (!canCanvas2DFillPath(g)) {
     return;
   }
-  if (!canCanvas2DFillPath(g)) {
+  if (useClip && clipBounds !== undefined) {
+    fillClippedConvexPolyCanvas2D(g, verts, count, clipBounds);
     return;
   }
   g.beginPath();
@@ -53952,11 +53953,15 @@ export class AshtideScene extends Phaser.Scene {
       1_000_000,
     );
     const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim, true);
+    const expansionCoolPenaltyMult = computeExpansionPassiveCoolPenaltyMult(this.sim, true);
+    const permCoolPenaltyMult = Number.isFinite(cm.permanentPassiveCoolPenaltyMult)
+      ? clamp(cm.permanentPassiveCoolPenaltyMult!, 0, 1)
+      : 1;
     const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(this.sim);
     const kilnForcedHeatPerSec = getKilnDraftForcedHeatPerSecExpansion(this.sim);
     const effectivePassiveCool =
       baseCoolRate * tuningCoolMult * lawCoolMult * expansionCoolMult +
-      thermalSinkFlatCool * lawCoolMult * Math.min(1, expansionCoolMult);
+      thermalSinkFlatCool * lawCoolMult * permCoolPenaltyMult * expansionCoolPenaltyMult;
     return effectiveFireRate * effectiveHeatPerShot + kilnForcedHeatPerSec - effectivePassiveCool;
   }
 

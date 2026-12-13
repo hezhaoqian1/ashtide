@@ -1079,6 +1079,7 @@ export function fillClippedConvexPolyCanvas2D(
 ): boolean {
   if (
     !g ||
+    !hasCanvas2DPathMethods(g) ||
     !Number.isInteger(count) ||
     count < 3 ||
     verts.length < count * 2 ||
@@ -1114,6 +1115,9 @@ export function fillClippedConvexPolyCanvas2D(
     return false;
   }
   if (pMinX >= minX && pMaxX <= maxX && pMinY >= minY && pMaxY <= maxY) {
+    if (!(Math.abs(polygonArea2(verts, count)) > 1e-6)) {
+      return false;
+    }
     emitCanvasPolyPath(g, verts, count);
     return true;
   }
