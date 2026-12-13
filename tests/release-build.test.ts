@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, parse, resolve } from 'node:path';
+import { dirname, join, parse, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { build as viteBuild, createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
@@ -73,6 +73,8 @@ import {
   PHASER_SLIM_DEVICE_VIDEO,
   PHASER_SLIM_DYNAMIC_TEXTURE_STUB,
   PHASER_SLIM_ENTRY,
+  PHASER_SLIM_EVENT_BARRELS,
+  PHASER_SLIM_EVENT_VIRTUAL_PREFIX,
   PHASER_SLIM_FEATURES,
   PHASER_SLIM_FULLSCREEN,
   PHASER_SLIM_FX_STUB,
@@ -4606,6 +4608,107 @@ describe('vite.config.ts build hardening & determinism', () => {
     // Targeted off() preserves external PRE_RENDER listeners!
     imGameEvents.emit('prerender');
     expect([externalPreRenderCalls, imPollCalls]).toEqual([2, 1]);
+
+    // 14. Round-4I: Consolidated Phaser event barrels (10 namespaces / 153 string constants replacing 163 CJS files)
+    expect(Object.isFrozen(PHASER_SLIM_EVENT_BARRELS)).toBe(true);
+    const barrelEntries = Object.entries(PHASER_SLIM_EVENT_BARRELS);
+    expect(barrelEntries.length).toBe(10);
+    const loadHook = typeof plugin.load === 'function' ? plugin.load : plugin.load?.handler;
+    expect(typeof loadHook).toBe('function');
+    let totalConsolidatedEventConstants = 0;
+    for (const [subpath, consolidated] of barrelEntries) {
+      expect(Object.isFrozen(consolidated)).toBe(true);
+      const stockBarrelPath = resolve(PROJECT_ROOT, 'node_modules/phaser/src', subpath);
+      const stockBarrelDir = dirname(stockBarrelPath);
+      const stockBarrel = runCjsStub(stockBarrelPath, (reqId) =>
+        runCjsStub(resolve(stockBarrelDir, reqId.endsWith('.js') ? reqId : `${reqId}.js`)),
+      ) as Record<string, unknown>;
+      expect(consolidated, `stock parity mismatch for ${subpath}`).toEqual(stockBarrel);
+      const keys = Object.keys(consolidated);
+      expect(keys.length).toBe(Object.keys(stockBarrel).length);
+      for (const k of keys) {
+        expect(typeof consolidated[k]).toBe('string');
+      }
+      totalConsolidatedEventConstants += keys.length;
+
+      // Verify bare phaser/src/<subpath> and virtual load() output execute to exact stock parity
+      const virtualId = `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`;
+      const bareResolved = await resolveHook!.call({} as never, `phaser/src/${subpath}`, undefined, {} as never);
+      expect(bareResolved).toBe(virtualId);
+      const dirSubpath = subpath.replace(/\/index\.js$/, '');
+      const bareDirResolved = await resolveHook!.call({} as never, `phaser/src/${dirSubpath}`, undefined, {} as never);
+      expect(bareDirResolved).toBe(virtualId);
+      const loadedCode = await loadHook!.call({} as never, virtualId);
+      expect(typeof loadedCode).toBe('string');
+      const vmMod = { exports: {} as Record<string, unknown> };
+      (
+        runInContext(
+          `(function (module, exports) {\n${loadedCode as string}\n})`,
+          createContext({}),
+        ) as (m: unknown, e: unknown) => void
+      )(vmMod, vmMod.exports);
+      expect(vmMod.exports).toEqual(stockBarrel);
+    }
+    expect(totalConsolidatedEventConstants).toBe(153);
+    // Relative importer routing & strict negative scoping
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        './events',
+        'D:/repo/node_modules/phaser/src/input/InputManager.js',
+        {} as never,
+      ),
+    ).toBe(`${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}input/events/index.js`);
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        '../events',
+        'D:/repo/node_modules/phaser/src/input/keyboard/KeyboardPlugin.js',
+        {} as never,
+      ),
+    ).toBe(`${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}input/events/index.js`);
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        '../core/events',
+        'D:/repo/node_modules/phaser/src/scene/SceneManager.js',
+        {} as never,
+      ),
+    ).toBe(`${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}core/events/index.js`);
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        '../../core/events',
+        'D:/repo/node_modules/phaser/src/scene/SceneManager.js',
+        {} as never,
+      ),
+    ).toBeNull();
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        './events',
+        'D:/repo/node_modules/phaser/src/sound/index.js',
+        {} as never,
+      ),
+    ).toBeNull();
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}input/events/index.js`,
+        undefined,
+        {} as never,
+      ),
+    ).toBeNull();
+    // load() MUST reject non-prefixed IDs, unknown subpaths, and Object.prototype keys
+    for (const invalidVirtualId of [
+      'input/events/index.js',
+      `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}sound/events/index.js`,
+      `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}toString`,
+      `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}__proto__`,
+      `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}constructor`,
+    ]) {
+      expect(await loadHook!.call({} as never, invalidVirtualId)).toBeNull();
+    }
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -8057,6 +8160,34 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
     expect(
       normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/Contains.js')),
     ).toBe(true);
+    // Round-4I: ALL 10 virtual event barrels MUST live inside phaser-engine (zero chunk bleed, zero stock event subfiles across ALL chunks)
+    const allChunkModuleIds = buildOutputs.flatMap((o) =>
+      o.type === 'chunk'
+        ? o.moduleIds.map((id) => id.replace(/\\/g, '/').split('?', 1)[0] ?? '')
+        : [],
+    );
+    const remainingStockEventModules = allChunkModuleIds.filter(
+      (id) =>
+        id.includes('/node_modules/phaser/src/') &&
+        id.includes('/events/') &&
+        !id.endsWith('/node_modules/phaser/src/events/EventEmitter.js'),
+    );
+    expect(remainingStockEventModules, 'expected zero stock Phaser event-constant files across all chunks').toEqual([]);
+    for (const barrelSubpath of Object.keys(PHASER_SLIM_EVENT_BARRELS)) {
+      const expectedVirtualId = `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${barrelSubpath}`;
+      expect(
+        normalizedModuleIds.includes(expectedVirtualId),
+        `expected phaser-engine to contain ${expectedVirtualId}`,
+      ).toBe(true);
+    }
+    const leakedVirtualEventChunks = buildOutputs
+      .filter((o) => o.type === 'chunk' && !/^assets\/phaser-engine-[^/]+\.js$/.test(o.fileName))
+      .filter((o) =>
+        o.type === 'chunk' &&
+        o.moduleIds.some((id) => id.startsWith(PHASER_SLIM_EVENT_VIRTUAL_PREFIX)),
+      )
+      .map((o) => o.fileName);
+    expect(leakedVirtualEventChunks, 'expected zero virtual event barrels outside phaser-engine').toEqual([]);
     for (const excludedSubpath of [
       '/node_modules/phaser/src/renderer/webgl/PipelineManager.js',
       '/node_modules/phaser/src/gameobjects/components/FX.js',
@@ -8421,10 +8552,54 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/math/distance/DistanceBetween.js',
         '// node_modules/phaser/src/math/fuzzy/Equal.js',
         '// node_modules/phaser/src/math/interpolation/SmoothStepInterpolation.js',
+        '// node_modules/phaser/src/input/events/index.js',
+        '// node_modules/phaser/src/input/events/POINTER_DOWN_EVENT.js',
+        '// node_modules/phaser/src/scene/events/index.js',
+        '// node_modules/phaser/src/scene/events/CREATE_EVENT.js',
+        '// node_modules/phaser/src/core/events/index.js',
+        '// node_modules/phaser/src/core/events/BOOT_EVENT.js',
+        '// node_modules/phaser/src/cameras/2d/events/index.js',
+        '// node_modules/phaser/src/gameobjects/events/index.js',
+        '// node_modules/phaser/src/scale/events/index.js',
+        '// node_modules/phaser/src/textures/events/index.js',
+        '// node_modules/phaser/src/renderer/events/index.js',
+        '// node_modules/phaser/src/renderer/webgl/pipelines/events/index.js',
+        '// node_modules/phaser/src/input/keyboard/events/index.js',
       ]) {
         expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
           excludedDevModule,
         );
+      }
+      // Round-4I: Zero stock Phaser event-constant files (ONLY EventEmitter.js) may remain in dev optimizeDeps,
+      // and all 10 consolidated virtual event barrels MUST positively appear in dev optimizeDeps with zero duplicates.
+      const matchedDevStockEvents = [
+        ...allDepsBody.matchAll(/^\/\/ (node_modules\/phaser\/src\/(?:[^\r\n]*\/)?events\/[^\r\n]+)$/gm),
+      ].map((m) => m[1]!);
+      expect(
+        matchedDevStockEvents,
+        'expected ONLY EventEmitter.js among stock Phaser /events/ headers in dev optimizeDeps',
+      ).toEqual(['node_modules/phaser/src/events/EventEmitter.js']);
+      for (const barrelSubpath of Object.keys(PHASER_SLIM_EVENT_BARRELS)) {
+        const expectedMarker = `ashtide-phaser-slim-events:${barrelSubpath}`;
+        const hits = allDepsBody.split(expectedMarker).length - 1;
+        expect(hits, `expected dev optimizeDeps to contain virtual barrel ${expectedMarker} exactly once`).toBe(1);
+      }
+      for (const uniqueEventLiteral of [
+        'camerafadeincomplete',
+        'contextlost',
+        'textureready',
+        'pointerlockchange',
+        'keycombomatch',
+        'losewebgl',
+        'pipelineafterflush',
+        'enterfullscreen',
+        'transitioncomplete',
+        'addtexture-',
+      ]) {
+        expect(
+          allDepsBody,
+          `expected dev optimizeDeps to include consolidated event literal "${uniqueEventLiteral}"`,
+        ).toContain(uniqueEventLiteral);
       }
     } finally {
       await server?.close();
