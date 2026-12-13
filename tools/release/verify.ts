@@ -47,6 +47,137 @@ import { extractZipSafe } from './zip.ts';
 
 export const DEFAULT_VERIFY_PORT = 16819;
 export const DEFAULT_VERIFY_SUBPATH = '/ashtide-playtest/';
+export const MOBILE_VERIFY_VIEWPORT_WIDTH = 390;
+export const MOBILE_VERIFY_VIEWPORT_HEIGHT = 844;
+export const MOBILE_VERIFY_DEVICE_SCALE_FACTOR = 3;
+export const MOBILE_VERIFY_USER_AGENT =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+export const MOBILE_VERIFY_PLATFORM = 'Linux armv81';
+export const DEFAULT_VERIFY_MAX_MOBILE_WEBGL_PROGRAMS = 1;
+
+/**
+ * Idempotent preload script injected via CDP `Page.addScriptToEvaluateOnNewDocument` to count
+ * non-null WebGL/WebGL2 `createShader` and `createProgram` allocations without polluting
+ * enumerable `window` keys. Marks `ready = false` fail-closed if prototype wrapping fails.
+ */
+export const WEBGL_TELEMETRY_PRELOAD_SCRIPT = `(function () {
+  if (typeof window === 'undefined') return;
+  var stats = window.__ASHTIDE_BENCH_GL__;
+  if (!stats || typeof stats !== 'object') {
+    stats = { shaders: 0, programs: 0, ready: true };
+    try {
+      Object.defineProperty(window, '__ASHTIDE_BENCH_GL__', {
+        value: stats,
+        configurable: false,
+        enumerable: false,
+        writable: false,
+      });
+    } catch (_) {
+      try {
+        window.__ASHTIDE_BENCH_GL__ = stats;
+      } catch (_2) {
+        return;
+      }
+    }
+  }
+  var shaderDepth = 0;
+  var programDepth = 0;
+  var hasOwn = Object.prototype.hasOwnProperty;
+  function findMethodOwner(proto, key) {
+    var cur = proto;
+    while (cur && cur !== Object.prototype) {
+      if (hasOwn.call(cur, key)) return cur;
+      cur = Object.getPrototypeOf(cur);
+    }
+    return null;
+  }
+  function wrapMethod(proto, key, counterKey, isShader) {
+    var owner = findMethodOwner(proto, key);
+    if (!owner) return;
+    var orig = owner[key];
+    if (typeof orig !== 'function') return;
+    if (orig.__ashtideBenchGlWrapper === true) return;
+    var wrapped = function () {
+      if (isShader) shaderDepth += 1;
+      else programDepth += 1;
+      try {
+        var res = orig.apply(this, arguments);
+        var depth = isShader ? shaderDepth : programDepth;
+        if (depth === 1 && res !== null && res !== undefined) {
+          stats[counterKey] += 1;
+        }
+        return res;
+      } finally {
+        if (isShader) shaderDepth -= 1;
+        else programDepth -= 1;
+      }
+    };
+    try {
+      Object.defineProperty(wrapped, '__ashtideBenchGlWrapper', {
+        value: true,
+        configurable: false,
+        enumerable: false,
+        writable: false,
+      });
+    } catch (_) {
+      wrapped.__ashtideBenchGlWrapper = true;
+    }
+    try {
+      owner[key] = wrapped;
+    } catch (_) {
+      stats.ready = false;
+      return;
+    }
+    if (owner[key] !== wrapped) {
+      stats.ready = false;
+    }
+  }
+  function wrapProto(proto) {
+    if (!proto) return;
+    wrapMethod(proto, 'createShader', 'shaders', true);
+    wrapMethod(proto, 'createProgram', 'programs', false);
+  }
+  if (typeof window.WebGLRenderingContext === 'function') {
+    wrapProto(window.WebGLRenderingContext.prototype);
+  }
+  if (typeof window.WebGL2RenderingContext === 'function') {
+    wrapProto(window.WebGL2RenderingContext.prototype);
+  }
+})();`;
+
+export function evaluateVerifyWebglProgramBudget(params: {
+  readonly label: 'root' | 'subpath' | 'mobile-subpath';
+  readonly maxWebglPrograms: number | undefined;
+  readonly webglPrograms: number | undefined;
+  readonly webglShaders: number | undefined;
+}): string | null {
+  if (params.maxWebglPrograms === undefined) {
+    return null;
+  }
+  if (!Number.isSafeInteger(params.maxWebglPrograms) || params.maxWebglPrograms < 0) {
+    throw new Error(
+      `Invalid maxWebglPrograms=${String(params.maxWebglPrograms)}: expected non-negative safe integer`,
+    );
+  }
+  if (
+    params.webglPrograms === undefined ||
+    !Number.isFinite(params.webglPrograms) ||
+    params.webglPrograms < 0
+  ) {
+    return `${params.label}: WebGL telemetry unavailable; cannot enforce maxMobileWebglPrograms=${params.maxWebglPrograms}`;
+  }
+  const programs = Math.floor(params.webglPrograms);
+  if (programs > params.maxWebglPrograms) {
+    const shadersText =
+      params.webglShaders !== undefined &&
+      Number.isFinite(params.webglShaders) &&
+      params.webglShaders >= 0
+        ? String(Math.floor(params.webglShaders))
+        : 'unknown';
+    return `${params.label}: WebGL program count ${programs} exceeded maxMobileWebglPrograms=${params.maxWebglPrograms} (shaders=${shadersText})`;
+  }
+  return null;
+}
 
 /**
  * Shared DOM snippet verifying that any optional `#boot-loader` overlay is visually dismissed
@@ -222,7 +353,8 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 };
 
 export interface BrowserRouteCheckResult {
-  readonly label: 'root' | 'subpath';
+  readonly label: 'root' | 'subpath' | 'mobile-subpath';
+  readonly device?: 'desktop' | 'mobile';
   readonly url: string;
   readonly expectedAssetPrefix: string;
   readonly ok: boolean;
@@ -230,6 +362,8 @@ export interface BrowserRouteCheckResult {
   readonly bootShellDismissed: boolean;
   readonly canvasWidth: number;
   readonly canvasHeight: number;
+  readonly webglShaders?: number;
+  readonly webglPrograms?: number;
   readonly jsLoadedFromExpectedPrefix: boolean;
   readonly loadedUrlCount: number;
   readonly metaTags: Readonly<Record<string, string>>;
@@ -247,6 +381,8 @@ export interface VerifyReleaseArtifactOptions {
   readonly port?: number;
   readonly subpath?: string;
   readonly skipBrowser?: boolean;
+  readonly skipMobile?: boolean;
+  readonly maxMobileWebglPrograms?: number;
   readonly chromePath?: string;
   readonly browserTimeoutMs?: number;
 }
@@ -269,6 +405,8 @@ export interface ParsedVerifyCliArgs {
   readonly help: boolean;
   readonly json: boolean;
   readonly skipBrowser: boolean;
+  readonly skipMobile: boolean;
+  readonly maxMobileWebglPrograms?: number;
   readonly zipPath?: string;
   readonly dirPath?: string;
   readonly port: number;
@@ -1115,14 +1253,17 @@ async function waitForDevToolsWsUrl(
 }
 
 async function runSingleBrowserRouteCheck(params: {
-  readonly label: 'root' | 'subpath';
+  readonly label: 'root' | 'subpath' | 'mobile-subpath';
   readonly url: string;
   readonly expectedAssetPrefix: string;
   readonly expectedRoutePrefix?: string;
+  readonly mobile?: boolean;
+  readonly maxWebglPrograms?: number;
   readonly chromeExecutable: string;
   readonly buildInfo: BuildInfoDocument | null;
   readonly timeoutMs: number;
 }): Promise<BrowserRouteCheckResult> {
+  const isMobile = params.mobile === true;
   const profileDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-verify-chrome-'));
   let chrome: ReturnType<typeof spawn> | null = null;
   const cdp = new MinimalCdpClient();
@@ -1144,23 +1285,27 @@ async function runSingleBrowserRouteCheck(params: {
       return left;
     };
 
-    const spawned = spawn(
-      params.chromeExecutable,
-      [
-        '--headless=new',
-        '--disable-gpu-sandbox',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--remote-debugging-port=0',
-        `--user-data-dir=${profileDir}`,
-        '--window-size=1280,720',
-        'about:blank',
-      ],
-      {
-        stdio: ['ignore', 'ignore', 'pipe'],
-        windowsHide: true,
-      },
-    );
+    const windowSizeArg = isMobile
+      ? `--window-size=${MOBILE_VERIFY_VIEWPORT_WIDTH},${MOBILE_VERIFY_VIEWPORT_HEIGHT}`
+      : '--window-size=1280,720';
+    const chromeArgs = [
+      '--headless=new',
+      '--disable-gpu-sandbox',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profileDir}`,
+      windowSizeArg,
+    ];
+    if (isMobile) {
+      chromeArgs.push(`--force-device-scale-factor=${MOBILE_VERIFY_DEVICE_SCALE_FACTOR}`);
+      chromeArgs.push(`--user-agent=${MOBILE_VERIFY_USER_AGENT}`);
+    }
+    chromeArgs.push('about:blank');
+    const spawned = spawn(params.chromeExecutable, chromeArgs, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
     chrome = spawned;
 
     const decoder = new TextDecoder('utf-8');
@@ -1233,6 +1378,41 @@ async function runSingleBrowserRouteCheck(params: {
       { cacheDisabled: true },
       remainingMs('Network.setCacheDisabled'),
     );
+    await cdp.send(
+      'Page.addScriptToEvaluateOnNewDocument',
+      { source: WEBGL_TELEMETRY_PRELOAD_SCRIPT },
+      remainingMs('Page.addScriptToEvaluateOnNewDocument'),
+    );
+    if (isMobile) {
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        {
+          width: MOBILE_VERIFY_VIEWPORT_WIDTH,
+          height: MOBILE_VERIFY_VIEWPORT_HEIGHT,
+          screenWidth: MOBILE_VERIFY_VIEWPORT_WIDTH,
+          screenHeight: MOBILE_VERIFY_VIEWPORT_HEIGHT,
+          deviceScaleFactor: MOBILE_VERIFY_DEVICE_SCALE_FACTOR,
+          mobile: true,
+        },
+        remainingMs('Emulation.setDeviceMetricsOverride'),
+      );
+      await cdp.send(
+        'Emulation.setTouchEmulationEnabled',
+        {
+          enabled: true,
+          maxTouchPoints: 5,
+        },
+        remainingMs('Emulation.setTouchEmulationEnabled'),
+      );
+      await cdp.send(
+        'Emulation.setUserAgentOverride',
+        {
+          userAgent: MOBILE_VERIFY_USER_AGENT,
+          platform: MOBILE_VERIFY_PLATFORM,
+        },
+        remainingMs('Emulation.setUserAgentOverride'),
+      );
+    }
 
     const recordHttpUrl = (rawUrl: unknown): void => {
       if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) {
@@ -1285,6 +1465,8 @@ async function runSingleBrowserRouteCheck(params: {
       readonly bootShellDismissed: boolean;
       readonly canvasWidth: number;
       readonly canvasHeight: number;
+      readonly webglShaders: number | null;
+      readonly webglPrograms: number | null;
       readonly metaTags: Record<string, string>;
       readonly runtimeBuild: Record<string, unknown> | null;
       readonly runtimeBuildFrozen: boolean;
@@ -1296,6 +1478,8 @@ async function runSingleBrowserRouteCheck(params: {
       bootShellDismissed: false,
       canvasWidth: 0,
       canvasHeight: 0,
+      webglShaders: null,
+      webglPrograms: null,
       metaTags: {},
       runtimeBuild: null,
       runtimeBuildFrozen: false,
@@ -1318,11 +1502,23 @@ async function runSingleBrowserRouteCheck(params: {
             }
             const rb = window.__ASHTIDE_BUILD__ ?? null;
             const desc = Object.getOwnPropertyDescriptor(window, '__ASHTIDE_BUILD__');
+            const glStats = window.__ASHTIDE_BENCH_GL__;
+            const glReady = Boolean(glStats && typeof glStats === 'object' && glStats.ready === true);
+            const webglShaders =
+              glReady && typeof glStats.shaders === 'number' && Number.isFinite(glStats.shaders) && glStats.shaders >= 0
+                ? Math.floor(glStats.shaders)
+                : null;
+            const webglPrograms =
+              glReady && typeof glStats.programs === 'number' && Number.isFinite(glStats.programs) && glStats.programs >= 0
+                ? Math.floor(glStats.programs)
+                : null;
             return {
               canvasReady: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
               bootShellDismissed,
               canvasWidth: canvas ? canvas.width : 0,
               canvasHeight: canvas ? canvas.height : 0,
+              webglShaders,
+              webglPrograms,
               metaTags,
               runtimeBuild: rb && typeof rb === 'object' ? { ...rb } : null,
               runtimeBuildFrozen: Boolean(rb && Object.isFrozen(rb)),
@@ -1354,20 +1550,101 @@ async function runSingleBrowserRouteCheck(params: {
         }
       }
 
-      // Settle briefly within remaining deadline to catch deferred exceptions or late failed requests
-      if (probe.canvasReady) {
-        const settleSleepMs = Math.min(400, Math.max(0, routeDeadline - Date.now()));
+      // Settle briefly within remaining deadline to catch deferred exceptions, late failed requests,
+      // post-boot unmounts/navigations, renderer crashes, or deferred shader/program compilations.
+      if (probe.canvasReady && probe.bootShellDismissed) {
+        const POST_SETTLE_EVAL_RESERVE_MS = 500;
+        const settleSleepMs = Math.min(
+          400,
+          Math.max(0, routeDeadline - Date.now() - POST_SETTLE_EVAL_RESERVE_MS),
+        );
         if (settleSleepMs > 0) {
           await new Promise<void>((r) => setTimeout(r, settleSleepMs));
         }
+        const postSettleTimeout = Math.min(2_000, routeDeadline - Date.now());
+        if (postSettleTimeout < 100) {
+          probe = { ...probe, webglShaders: null, webglPrograms: null };
+          routeErrors.push(`${params.label}: route deadline expired before post-settle verification`);
+        } else {
+          try {
+            const postProbe = await cdp.evaluate<
+              | {
+                  readonly canvasReady: boolean;
+                  readonly bootShellDismissed: boolean;
+                  readonly canvasWidth: number;
+                  readonly canvasHeight: number;
+                  readonly webglShaders: number | null;
+                  readonly webglPrograms: number | null;
+                }
+              | undefined
+            >(
+              `(() => {
+              const canvas = document.querySelector('#app canvas');${BOOT_SHELL_DISMISSED_SNIPPET}
+              const glStats = window.__ASHTIDE_BENCH_GL__;
+              const glReady = Boolean(glStats && typeof glStats === 'object' && glStats.ready === true);
+              return {
+                canvasReady: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
+                bootShellDismissed,
+                canvasWidth: canvas ? canvas.width : 0,
+                canvasHeight: canvas ? canvas.height : 0,
+                webglShaders:
+                  glReady && typeof glStats.shaders === 'number' && Number.isFinite(glStats.shaders) && glStats.shaders >= 0
+                    ? Math.floor(glStats.shaders)
+                    : null,
+                webglPrograms:
+                  glReady && typeof glStats.programs === 'number' && Number.isFinite(glStats.programs) && glStats.programs >= 0
+                    ? Math.floor(glStats.programs)
+                    : null,
+              };
+            })()`,
+              postSettleTimeout,
+            );
+            if (postProbe !== undefined && postProbe !== null && typeof postProbe === 'object') {
+              probe = {
+                ...probe,
+                canvasReady: postProbe.canvasReady,
+                bootShellDismissed: postProbe.bootShellDismissed,
+                canvasWidth: postProbe.canvasWidth,
+                canvasHeight: postProbe.canvasHeight,
+                webglShaders: postProbe.webglShaders,
+                webglPrograms: postProbe.webglPrograms,
+              };
+            } else {
+              probe = { ...probe, webglShaders: null, webglPrograms: null };
+              routeErrors.push(
+                `${params.label}: post-settle WebGL telemetry probe returned empty result`,
+              );
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            probe = { ...probe, webglShaders: null, webglPrograms: null };
+            routeErrors.push(`${params.label}: post-settle verification failed (${msg})`);
+          }
+        }
       }
     }
+
+    const webglShaders =
+      typeof probe.webglShaders === 'number' &&
+      Number.isFinite(probe.webglShaders) &&
+      probe.webglShaders >= 0
+        ? Math.floor(probe.webglShaders)
+        : undefined;
+    const webglPrograms =
+      typeof probe.webglPrograms === 'number' &&
+      Number.isFinite(probe.webglPrograms) &&
+      probe.webglPrograms >= 0
+        ? Math.floor(probe.webglPrograms)
+        : undefined;
 
     const jsLoadedFromExpectedPrefix = loadedUrls.some(
       (u) => u.status === 200 && isExpectedJsBundleUrl(u.url, params.expectedAssetPrefix),
     );
 
-    if (params.label === 'subpath' && params.expectedRoutePrefix !== undefined) {
+    if (
+      (params.label === 'subpath' || params.label === 'mobile-subpath') &&
+      params.expectedRoutePrefix !== undefined
+    ) {
       const routeOrigin = new URL(params.url).origin;
       for (const reqUrl of observedHttpUrls) {
         if (isLeakedSameOriginSubpathRequest(reqUrl, routeOrigin, params.expectedRoutePrefix)) {
@@ -1387,6 +1664,15 @@ async function runSingleBrowserRouteCheck(params: {
       routeErrors.push(
         `${params.label}: no JS bundle returned HTTP 200 under expected prefix "${params.expectedAssetPrefix}"`,
       );
+    }
+    const webglBudgetError = evaluateVerifyWebglProgramBudget({
+      label: params.label,
+      maxWebglPrograms: params.maxWebglPrograms,
+      webglPrograms,
+      webglShaders,
+    });
+    if (webglBudgetError !== null) {
+      routeErrors.push(webglBudgetError);
     }
     if (consoleErrors.length > 0) {
       routeErrors.push(`${params.label}: ${consoleErrors.length} console error(s)`);
@@ -1445,6 +1731,7 @@ async function runSingleBrowserRouteCheck(params: {
 
     return {
       label: params.label,
+      device: isMobile ? 'mobile' : 'desktop',
       url: params.url,
       expectedAssetPrefix: params.expectedAssetPrefix,
       ok: routeErrors.length === 0,
@@ -1452,6 +1739,8 @@ async function runSingleBrowserRouteCheck(params: {
       bootShellDismissed: probe.bootShellDismissed,
       canvasWidth: probe.canvasWidth,
       canvasHeight: probe.canvasHeight,
+      ...(webglShaders !== undefined ? { webglShaders } : {}),
+      ...(webglPrograms !== undefined ? { webglPrograms } : {}),
       jsLoadedFromExpectedPrefix,
       loadedUrlCount: loadedUrls.length,
       metaTags: probe.metaTags,
@@ -2029,6 +2318,28 @@ export async function verifyReleaseArtifact(
     throw new Error(`Invalid port=${String(port)}: expected integer in [0, 65535]`);
   }
   const skipBrowser = options.skipBrowser ?? false;
+  const skipMobile = options.skipMobile ?? false;
+  const rawMaxMobileWebglPrograms = options.maxMobileWebglPrograms;
+  if (
+    rawMaxMobileWebglPrograms !== undefined &&
+    (!Number.isSafeInteger(rawMaxMobileWebglPrograms) || rawMaxMobileWebglPrograms < 0)
+  ) {
+    throw new Error(
+      `Invalid maxMobileWebglPrograms=${String(rawMaxMobileWebglPrograms)}: expected non-negative safe integer`,
+    );
+  }
+  if (skipMobile && rawMaxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot combine skipMobile with maxMobileWebglPrograms');
+  }
+  if (skipBrowser && rawMaxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot combine skipBrowser with maxMobileWebglPrograms');
+  }
+  const maxMobileWebglPrograms =
+    rawMaxMobileWebglPrograms === undefined
+      ? DEFAULT_VERIFY_MAX_MOBILE_WEBGL_PROGRAMS
+      : rawMaxMobileWebglPrograms === 0
+        ? 0
+        : rawMaxMobileWebglPrograms;
   const timeoutMs = options.browserTimeoutMs ?? 20_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error(`Invalid browserTimeoutMs=${String(timeoutMs)}: expected positive number`);
@@ -2234,6 +2545,30 @@ export async function verifyReleaseArtifact(
                   `Browser (subpath): ${err instanceof Error ? err.message : String(err)}`,
                 );
               }
+
+              if (!skipMobile) {
+                try {
+                  const mobileRoute = await runSingleBrowserRouteCheck({
+                    label: 'mobile-subpath',
+                    url: subpathUrl,
+                    expectedAssetPrefix: `${origin}${subpath}assets/`,
+                    expectedRoutePrefix: `${origin}${subpath}`,
+                    mobile: true,
+                    maxWebglPrograms: maxMobileWebglPrograms,
+                    chromeExecutable,
+                    buildInfo,
+                    timeoutMs,
+                  });
+                  browserRoutes.push(mobileRoute);
+                  for (let i = 0; i < mobileRoute.errors.length; i += 1) {
+                    errors.push(`Browser (${mobileRoute.label}): ${mobileRoute.errors[i]!}`);
+                  }
+                } catch (err) {
+                  errors.push(
+                    `Browser (mobile-subpath): ${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              }
             } finally {
               await server.close();
             }
@@ -2305,8 +2640,12 @@ export function formatVerifyReport(report: ReleaseVerificationReport): string {
   } else {
     for (let i = 0; i < report.browserRoutes.length; i += 1) {
       const route = report.browserRoutes[i]!;
+      const glInfo =
+        route.webglShaders !== undefined && route.webglPrograms !== undefined
+          ? ` gl=${route.webglShaders}/${route.webglPrograms}`
+          : '';
       lines.push(
-        `  browser[${route.label}]: ${route.ok ? 'PASS' : 'FAIL'} url=${route.url} canvas=${route.canvasWidth}x${route.canvasHeight} bootDismissed=${String(route.bootShellDismissed)} jsPrefixOk=${String(route.jsLoadedFromExpectedPrefix)} frozenBuild=${String(route.runtimeBuildFrozen)} errs=${route.consoleErrors.length}/${route.pageErrors.length}/${route.failedRequests.length}`,
+        `  browser[${route.label}]: ${route.ok ? 'PASS' : 'FAIL'} url=${route.url} canvas=${route.canvasWidth}x${route.canvasHeight} bootDismissed=${String(route.bootShellDismissed)} jsPrefixOk=${String(route.jsLoadedFromExpectedPrefix)} frozenBuild=${String(route.runtimeBuildFrozen)}${glInfo} errs=${route.consoleErrors.length}/${route.pageErrors.length}/${route.failedRequests.length}`,
       );
     }
   }
@@ -2331,10 +2670,12 @@ export function formatVerifyCliUsage(): string {
     '  --dir=<path>          Path to unpacked playable package directory',
     `  --port=<N>            Local HTTP server port for Chrome verification (default: ${DEFAULT_VERIFY_PORT})`,
     `  --subpath=<path>      Subpath route to verify (default: ${DEFAULT_VERIFY_SUBPATH})`,
-    '  --chrome-path=<path>  Explicit Chrome/Edge executable path',
-    '  --skip-browser        Only verify ZIP extraction, CHECKSUMS.sha256, build-info.json & HTML audit',
-    '  --json                Emit structured JSON report to stdout',
-    '  --help, -h            Show this message',
+    '  --chrome-path=<path>              Explicit Chrome/Edge executable path',
+    '  --skip-browser                    Only verify ZIP extraction, CHECKSUMS.sha256, build-info.json & HTML audit',
+    '  --skip-mobile                     Skip the Android Pixel 7 mobile subpath & WebGL program cap check',
+    `  --max-mobile-webgl-programs=<N>   Fail-closed ceiling on mobile cold-boot WebGL programs (default: ${DEFAULT_VERIFY_MAX_MOBILE_WEBGL_PROGRAMS})`,
+    '  --json                            Emit structured JSON report to stdout',
+    '  --help, -h                        Show this message',
   ].join('\n');
 }
 
@@ -2342,6 +2683,8 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
   let help = false;
   let json = false;
   let skipBrowser = false;
+  let skipMobile = false;
+  let maxMobileWebglPrograms: number | undefined;
   let zipPath: string | undefined;
   let dirPath: string | undefined;
   let port = DEFAULT_VERIFY_PORT;
@@ -2360,6 +2703,10 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
     }
     if (arg === '--skip-browser') {
       skipBrowser = true;
+      continue;
+    }
+    if (arg === '--skip-mobile') {
+      skipMobile = true;
       continue;
     }
 
@@ -2406,6 +2753,22 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
       case '--chrome-path':
         chromePath = consumeValue();
         break;
+      case '--max-mobile-webgl-programs': {
+        const val = consumeValue();
+        if (!/^\d+$/.test(val)) {
+          throw new Error(
+            `Invalid --max-mobile-webgl-programs="${val}": expected non-negative safe integer`,
+          );
+        }
+        const parsed = Number(val);
+        if (!Number.isSafeInteger(parsed) || parsed < 0) {
+          throw new Error(
+            `Invalid --max-mobile-webgl-programs="${val}": expected non-negative safe integer`,
+          );
+        }
+        maxMobileWebglPrograms = parsed;
+        break;
+      }
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -2414,13 +2777,21 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
   if (zipPath !== undefined && dirPath !== undefined) {
     throw new Error('Cannot combine --zip and --dir');
   }
+  if (skipMobile && maxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot combine --skip-mobile with --max-mobile-webgl-programs');
+  }
+  if (skipBrowser && maxMobileWebglPrograms !== undefined) {
+    throw new Error('Cannot combine --skip-browser with --max-mobile-webgl-programs');
+  }
 
   return {
     help,
     json,
     skipBrowser,
+    skipMobile,
     port,
     subpath,
+    ...(maxMobileWebglPrograms !== undefined ? { maxMobileWebglPrograms } : {}),
     ...(zipPath !== undefined ? { zipPath } : {}),
     ...(dirPath !== undefined ? { dirPath } : {}),
     ...(chromePath !== undefined ? { chromePath } : {}),
@@ -2471,6 +2842,10 @@ export async function runVerifyCli(
       port: args.port,
       subpath: args.subpath,
       skipBrowser: args.skipBrowser,
+      skipMobile: args.skipMobile,
+      ...(args.maxMobileWebglPrograms !== undefined
+        ? { maxMobileWebglPrograms: args.maxMobileWebglPrograms }
+        : {}),
       ...(args.chromePath !== undefined
         ? { chromePath: resolve(resolvedRoot, args.chromePath) }
         : {}),
