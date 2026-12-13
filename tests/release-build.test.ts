@@ -106,6 +106,9 @@ import {
   PHASER_SLIM_CANVAS_RENDERER,
   PHASER_SLIM_DEVICE_BROWSER,
   PHASER_SLIM_DEVICE_OS,
+  PHASER_SLIM_EARCUT,
+  PHASER_SLIM_FRAME,
+  PHASER_SLIM_TEXTURE,
   PHASER_SLIM_WEBGL_PIPELINE,
   PHASER_SLIM_WEBGL_RENDERER,
   PHASER_SLIM_WEBGL_SHADER,
@@ -8136,6 +8139,21 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(r118MultiPipe.currentShader).toBe(r118Shaders[1]);
     expect(r115Glr.currentProgram).toBe(r118Shaders[1]!.program);
     (r118MultiPipe.destroy as () => unknown)();
+    // [Audit R121 #2] updateCanvasTexture/canvasToTexture must short-circuit zero/negative canvas dimensions without calling dstTexture.update
+    let zeroCanvasUpdates = 0;
+    const mockDstTex = {
+      format: 6408,
+      update: () => {
+        zeroCanvasUpdates += 1;
+      },
+    };
+    expect(
+      (r115Glr.updateCanvasTexture as (c: unknown, t: unknown) => unknown)({ width: 0, height: 16 }, mockDstTex),
+    ).toBe(mockDstTex);
+    expect(
+      (r115Glr.canvasToTexture as (c: unknown, t: unknown) => unknown)({ width: 16, height: -4 }, mockDstTex),
+    ).toBe(mockDstTex);
+    expect(zeroCanvasUpdates).toBe(0);
     (r115Glr.destroy as () => void)();
 
     // 19. Round-4K-4A: WebGLShader + Device.OS + Device.Browser slim intercepts & VM runtime contracts
@@ -8585,6 +8603,340 @@ describe('vite.config.ts build hardening & determinism', () => {
         runDeviceBrowserInEnv(PHASER_SLIM_DEVICE_BROWSER, osObj, { navigator: { userAgent: ua } }),
       ).toEqual(
         runDeviceBrowserInEnv(stockBrowserPath, osObj, { navigator: { userAgent: ua } }),
+      );
+    }
+
+    // 20. Round-4K-4B: Earcut + Frame + Texture slim intercepts & VM runtime contracts
+    expect(await canvasSlimResolve('phaser/src/geom/polygon/Earcut.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-earcut.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve(
+        '../../../geom/polygon/Earcut',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/renderer/webgl/pipelines/MultiPipeline.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-earcut.cjs').replace(/\\/g, '/'));
+    expect(await canvasSlimResolve('phaser/src/textures/Frame.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-frame.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve('./Frame', `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/textures/Texture.js`),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-frame.cjs').replace(/\\/g, '/'));
+    expect(await canvasSlimResolve('phaser/src/textures/Texture.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-texture.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await canvasSlimResolve(
+        './Texture',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/textures/TextureManager.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-texture.cjs').replace(/\\/g, '/'));
+
+    // 20a. phaser-slim-earcut.cjs differential tests vs stock Mapbox Earcut.js (concave starburst, L/U shapes, CW/CCW, collinear, degenerate/NaN, fail-loud holes/dim/helpers)
+    const StockEarcut = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/geom/polygon/Earcut.js'), () => {
+      throw new Error('Unexpected stock Earcut require');
+    }) as ((data: number[], holes?: number[], dim?: number) => number[]) & {
+      deviation: (...args: unknown[]) => number;
+      flatten: (...args: unknown[]) => unknown;
+    };
+    const SlimEarcut = runCjsStub(PHASER_SLIM_EARCUT, () => {
+      throw new Error('Unexpected slim Earcut require');
+    }) as ((data: number[], holes?: number[], dim?: number) => number[]) & {
+      deviation: () => void;
+      flatten: () => void;
+    };
+    const computeTriangulatedArea = (pts: number[], indices: number[]): number => {
+      let total = 0;
+      for (let idx = 0; idx < indices.length; idx += 3) {
+        const i0 = indices[idx]! * 2;
+        const i1 = indices[idx + 1]! * 2;
+        const i2 = indices[idx + 2]! * 2;
+        total +=
+          Math.abs(
+            (pts[i1]! - pts[i0]!) * (pts[i2 + 1]! - pts[i0 + 1]!) -
+              (pts[i2]! - pts[i0]!) * (pts[i1 + 1]! - pts[i0 + 1]!),
+          ) * 0.5;
+      }
+      return total;
+    };
+    // Exact AshtideScene.ts 8-vertex concave 4-point starburst (outerR=7, innerR=2.3)
+    const starburst: number[] = [];
+    for (let k = 0; k < 8; k += 1) {
+      const ang = (k * Math.PI) / 4;
+      const r = k % 2 === 0 ? 7 : 2.3;
+      starburst.push(Math.cos(ang) * r, Math.sin(ang) * r);
+    }
+    const starburstClosed = [...starburst, starburst[0]!, starburst[1]!];
+    const starburstRev: number[] = [];
+    for (let i = starburst.length - 2; i >= 0; i -= 2) {
+      starburstRev.push(starburst[i]!, starburst[i + 1]!);
+    }
+    const lShape = [0, 0, 10, 0, 10, 4, 4, 4, 4, 10, 0, 10];
+    const uShape = [0, 0, 10, 0, 10, 10, 7, 10, 7, 3, 3, 3, 3, 10, 0, 10];
+    const collinearSquare = [0, 0, 5, 0, 10, 0, 10, 5, 10, 10, 0, 10, 0, 0];
+    for (const [label, poly] of [
+      ['starburst', starburst],
+      ['starburstClosed', starburstClosed],
+      ['starburstRev', starburstRev],
+      ['lShape', lShape],
+      ['uShape', uShape],
+      ['collinearSquare', collinearSquare],
+    ] as const) {
+      const stockIdx = StockEarcut([...poly]);
+      const slimIdx = SlimEarcut([...poly]);
+      expect(slimIdx.length % 3, `${label}: triangle index count multiple of 3`).toBe(0);
+      expect(slimIdx.length, `${label}: non-empty triangulation`).toBeGreaterThan(0);
+      for (let ti = 0; ti < slimIdx.length; ti += 3) {
+        const v0 = slimIdx[ti]!;
+        const v1 = slimIdx[ti + 1]!;
+        const v2 = slimIdx[ti + 2]!;
+        expect(v0).toBeGreaterThanOrEqual(0);
+        expect(v0).toBeLessThan(poly.length / 2);
+        expect(v1).toBeGreaterThanOrEqual(0);
+        expect(v1).toBeLessThan(poly.length / 2);
+        expect(v2).toBeGreaterThanOrEqual(0);
+        expect(v2).toBeLessThan(poly.length / 2);
+        // Signed triangle winding parity: Earcut emits consistent non-positive signed area (q.y-p.y)*(r.x-q.x)-(q.x-p.x)*(r.y-q.y) <= 0
+        const signed =
+          (poly[v1 * 2 + 1]! - poly[v0 * 2 + 1]!) * (poly[v2 * 2]! - poly[v1 * 2]!) -
+          (poly[v1 * 2]! - poly[v0 * 2]!) * (poly[v2 * 2 + 1]! - poly[v1 * 2 + 1]!);
+        expect(signed, `${label}: consistent triangle winding`).toBeLessThanOrEqual(0);
+      }
+      const stockArea = computeTriangulatedArea([...poly], stockIdx);
+      const slimArea = computeTriangulatedArea([...poly], slimIdx);
+      expect(Math.abs(slimArea - stockArea), `${label}: exact area parity vs stock Earcut`).toBeLessThan(1e-9);
+    }
+    // [Audit R120 #1 & R121 #1] Bit-exact parity vs stock Mapbox Earcut on bowtie, collinear-spike (f1), local-crossing (f2),
+    // true cureLocalIntersections firing fixture (emits cured triangle (0,4,6) via lines 276-281), and splitEarcut/splitPolygon (f3)
+    for (const [label, poly] of [
+      ['bowtie', [0, 0, 10, 10, 10, 0, 0, 10]],
+      ['collinearSpike', [0, 0, 10, 0, 10, 10, 5, 5, 8, 2, 2, 8, 0, 10]],
+      ['localCrossing', [0, 0, 4, 0, 4, 4, 0, 4, 0, -4, -8, -4]],
+      ['cureLocalIntersectionRing', [7, 7, 6, 2, 9, 8, 5, 7, 3, 7, 6, 8, 4, 2, 5, 7, 5, 9]],
+      ['splitPolygonRing', [0, 0, 10, 0, 10, 10, 0, 10, 0, 0, 2, 2, 8, 2, 8, 8, 2, 8, 2, 2]],
+    ] as const) {
+      const stockRes = StockEarcut([...poly]);
+      const slimRes = SlimEarcut([...poly]);
+      expect(slimRes.length, `${label}: non-empty`).toBeGreaterThan(0);
+      expect(slimRes, `${label}: exact index parity vs stock Earcut`).toEqual(stockRes);
+    }
+    // Odd-length input truncates the trailing unpaired scalar safely without reading undefined/NaN
+    expect(SlimEarcut([0, 0, 10, 0, 10, 10, 99])).toEqual(SlimEarcut([0, 0, 10, 0, 10, 10]));
+    // [Audit R120 #2] dim === null / dim === 0 default to 2 (stock `dim || 2` parity), while dim=3 / dim=1 fail loud
+    expect(SlimEarcut([0, 0, 10, 0, 10, 10], undefined, null as unknown as number)).toEqual(
+      StockEarcut([0, 0, 10, 0, 10, 10], undefined, null as unknown as number),
+    );
+    expect(SlimEarcut([0, 0, 10, 0, 10, 10], undefined, 0)).toEqual(StockEarcut([0, 0, 10, 0, 10, 10], undefined, 0));
+    // Degenerate / NaN / Infinity inputs return empty array safely
+    expect(SlimEarcut([])).toEqual([]);
+    expect(SlimEarcut([0, 0, 5, 0])).toEqual([]);
+    expect(SlimEarcut([0, 0, 5, 0, 10, 0])).toEqual([]);
+    expect(SlimEarcut([0, 0, Number.NaN, 1, 2, 2])).toEqual([]);
+    expect(SlimEarcut([0, 0, Number.POSITIVE_INFINITY, 1, 2, 2])).toEqual([]);
+    // Pruned features fail loud
+    expect(() => SlimEarcut(lShape, [4])).toThrow(/Geom\.Polygon\.Earcut\.holeIndices[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => SlimEarcut(lShape, undefined, 3)).toThrow(/Geom\.Polygon\.Earcut\.dim!=2[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => SlimEarcut(lShape, undefined, 1)).toThrow(/Geom\.Polygon\.Earcut\.dim!=2[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => SlimEarcut.deviation()).toThrow(/Geom\.Polygon\.Earcut\.deviation[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(() => SlimEarcut.flatten()).toThrow(/Geom\.Polygon\.Earcut\.flatten[\s\S]*ASHTIDE_PHASER_MODE=full/);
+
+    // 20b. phaser-slim-frame.cjs VM + differential setCropUVs parity vs stock Frame.js
+    const realClamp = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/Clamp.js'), () => {
+      throw new Error('Unexpected Clamp require');
+    });
+    const realIsPlainObject = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/object/IsPlainObject.js'), () => {
+      throw new Error('Unexpected IsPlainObject require');
+    });
+    const realExtend = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/object/Extend.js'), (id) => {
+      if (id === './IsPlainObject') return realIsPlainObject;
+      throw new Error(`Unexpected Extend require: ${id}`);
+    });
+    const StockFrame = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/textures/Frame.js'), (id) => {
+      if (id === '../math/Clamp') return realClamp;
+      if (id === '../utils/Class') return realPhaserClass;
+      if (id === '../utils/object/Extend') return realExtend;
+      throw new Error(`Unexpected stock Frame require: ${id}`);
+    }) as new (...args: unknown[]) => Record<string, unknown>;
+    const SlimFrame = runCjsStub(PHASER_SLIM_FRAME, (id) => {
+      if (id === 'phaser/src/math/Clamp.js') return realClamp;
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      throw new Error(`Unexpected slim Frame require: ${id}`);
+    }) as new (...args: unknown[]) => Record<string, unknown>;
+
+    const glTexA = { id: 'tex-A' };
+    const glTexB = { id: 'tex-B' };
+    const fakeFrameTex = { source: [{ width: 256, height: 128, glTexture: glTexA, image: { tag: 'img0' } }] };
+    const slimFrame = new SlimFrame(fakeFrameTex, '__BASE', 0, 16, 8, 120, 60);
+    const stockFrame = new StockFrame(fakeFrameTex, '__BASE', 0, 16, 8, 120, 60);
+    expect(slimFrame.x).toBe(0);
+    expect(slimFrame.y).toBe(0);
+    expect(slimFrame.cutWidth).toBe(120);
+    expect(slimFrame.cutHeight).toBe(60);
+    expect(slimFrame.realWidth).toBe(120);
+    expect(slimFrame.realHeight).toBe(60);
+    expect(slimFrame.customPivot).toBe(false);
+    expect(slimFrame.u0).toBeCloseTo(16 / 256, 10);
+    expect(slimFrame.v0).toBeCloseTo(8 / 128, 10);
+    expect(slimFrame.u1).toBeCloseTo(136 / 256, 10);
+    expect(slimFrame.v1).toBeCloseTo(68 / 128, 10);
+    expect(slimFrame.canvasData).toEqual({ x: 16, y: 8, width: 120, height: 60 });
+    // Live glTexture getter reflects dynamic source.glTexture swap (cachedWebGLText / phaserDamageNumbers invariant!)
+    expect(slimFrame.glTexture).toBe(glTexA);
+    fakeFrameTex.source[0]!.glTexture = glTexB;
+    expect(slimFrame.glTexture).toBe(glTexB);
+    // setSize() invokes updateUVs() ONCE (vs 3x in stock) and defaults x/y to 0
+    let uvUpdates = 0;
+    const origUpdateUvs = slimFrame.updateUVs as () => unknown;
+    slimFrame.updateUVs = function (this: Record<string, unknown>) {
+      uvUpdates += 1;
+      return origUpdateUvs.call(this);
+    };
+    (slimFrame.setSize as (w: number, h: number) => unknown)(64, 32);
+    expect(uvUpdates).toBe(1);
+    expect(slimFrame.cutX).toBe(0);
+    expect(slimFrame.cutY).toBe(0);
+    expect(slimFrame.width).toBe(64);
+    expect(slimFrame.height).toBe(32);
+    slimFrame.updateUVs = origUpdateUvs;
+    (slimFrame.setSize as (w: number, h: number, x: number, y: number) => unknown)(120, 60, 16, 8);
+    // Differential setCropUVs & updateCropUVs parity vs stock Frame.js across all flip combinations & out-of-bounds clamping
+    for (const [cx, cy, cw, ch, fx, fy] of [
+      [10, 5, 50, 30, false, false],
+      [10, 5, 50, 30, true, false],
+      [10, 5, 50, 30, false, true],
+      [10, 5, 50, 30, true, true],
+      [-20, -10, 999, 999, false, false],
+    ] as const) {
+      const slimCrop: Record<string, unknown> = {};
+      const stockCrop: Record<string, unknown> = {};
+      (slimFrame.setCropUVs as (...a: unknown[]) => unknown)(slimCrop, cx, cy, cw, ch, fx, fy);
+      (stockFrame.setCropUVs as (...a: unknown[]) => unknown)(stockCrop, cx, cy, cw, ch, fx, fy);
+      expect(slimCrop).toEqual(stockCrop);
+      (slimFrame.updateCropUVs as (...a: unknown[]) => unknown)(slimCrop, !fx, !fy);
+      (stockFrame.updateCropUVs as (...a: unknown[]) => unknown)(stockCrop, !fx, !fy);
+      expect(slimCrop).toEqual(stockCrop);
+    }
+    // Zero-dimension source safety (no NaN UVs)
+    const zeroSrcFrame = new SlimFrame({ source: [{ width: 0, height: 0, glTexture: null }] }, '__BASE', 0, 0, 0, 10, 10);
+    expect(zeroSrcFrame.u0).toBe(0);
+    expect(zeroSrcFrame.u1).toBe(0);
+    expect(zeroSrcFrame.v0).toBe(0);
+    expect(zeroSrcFrame.v1).toBe(0);
+    // clone() preserves mutated x/y/width/height ([Audit R120 #3]), destroy() nulls source (cachedWebGLText isDestroyedText invariant), post-destroy safety & 6 pruned methods
+    slimFrame.x = 4;
+    slimFrame.y = 6;
+    slimFrame.width = 110;
+    slimFrame.height = 55;
+    const clonedFrame = (slimFrame.clone as () => Record<string, unknown>)();
+    expect(clonedFrame).toBeInstanceOf(SlimFrame);
+    expect(clonedFrame.cutWidth).toBe(120);
+    expect(clonedFrame.x).toBe(4);
+    expect(clonedFrame.y).toBe(6);
+    expect(clonedFrame.width).toBe(110);
+    expect(clonedFrame.height).toBe(55);
+    (slimFrame.destroy as () => void)();
+    expect(slimFrame.source).toBeNull();
+    expect(slimFrame.texture).toBeNull();
+    expect(slimFrame.glTexture).toBeNull();
+    expect(() => (slimFrame.updateUVs as () => unknown)()).not.toThrow();
+    expect(() => (slimFrame.destroy as () => void)()).not.toThrow();
+    for (const prunedFrameMethod of [
+      'setCutPosition',
+      'setCutSize',
+      'setTrim',
+      'setScale9',
+      'setUVs',
+      'updateUVsInverted',
+    ]) {
+      expect(() => (clonedFrame[prunedFrameMethod] as () => void)()).toThrow(
+        new RegExp(`Textures\\.Frame\\.${prunedFrameMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // 20c. phaser-slim-texture.cjs VM + CanvasTexture Phaser Class inheritance & destroy lifecycle
+    const destroyedSources: unknown[] = [];
+    const FakeTextureSource = function (
+      this: Record<string, unknown>,
+      texture: unknown,
+      image: unknown,
+      width: number,
+      height: number,
+    ) {
+      this.texture = texture;
+      this.image = image;
+      this.width = width || (image as { width?: number })?.width || 0;
+      this.height = height || (image as { height?: number })?.height || 0;
+      this.glTexture = { id: 'src-gl' };
+      this.destroy = () => {
+        destroyedSources.push(this);
+        this.glTexture = null;
+      };
+    };
+    const SlimTexture = runCjsStub(PHASER_SLIM_TEXTURE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      if (id === 'phaser/src/textures/Frame.js') return SlimFrame;
+      if (id === 'phaser/src/textures/TextureSource.js') return FakeTextureSource;
+      throw new Error(`Unexpected slim Texture require: ${id}`);
+    }) as new (...args: unknown[]) => Record<string, unknown>;
+    const removedTextureKeys: string[] = [];
+    const mockTexMgr = {
+      removeKey: (k: string) => removedTextureKeys.push(k),
+      game: { renderer: null },
+    };
+    const imgObj = { width: 64, height: 32 };
+    const slimTex = new SlimTexture(mockTexMgr, 'hud-tex', imgObj, 64, 32);
+    const baseFr = (slimTex.add as (...a: unknown[]) => Record<string, unknown>)('__BASE', 0, 0, 0, 64, 32);
+    expect(baseFr).toBeInstanceOf(SlimFrame);
+    expect((slimTex.add as (...a: unknown[]) => unknown)('__BASE', 0, 0, 0, 64, 32)).toBeNull();
+    expect((slimTex.has as (k: string) => boolean)('__BASE')).toBe(true);
+    expect((slimTex.has as (k: string) => boolean)('toString')).toBe(false);
+    expect((slimTex.get as (k?: unknown) => unknown)()).toBe(baseFr);
+    expect((slimTex.get as (k?: unknown) => unknown)('missing')).toBe(baseFr);
+    const zeroFr = (slimTex.add as (...a: unknown[]) => Record<string, unknown>)(0, 0, 0, 0, 16, 16);
+    expect(slimTex.firstFrame).toBe(0);
+    expect((slimTex.get as (k?: unknown) => unknown)(0)).toBe(zeroFr);
+    expect((slimTex.getSourceImage as (k?: unknown) => unknown)()).toBe(imgObj);
+    // CanvasTexture extends SlimTexture via Phaser Class (Texture.call & Texture.prototype.destroy.call)
+    const SlimCanvasTexWithRealTex = runCjsStub(PHASER_SLIM_CANVAS_TEXTURE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      if (id === 'phaser/src/const.js') return { WEBGL: 2, CANVAS: 1 };
+      if (id === 'phaser/src/math/pow2/IsSizePowerOfTwo.js') return (w: number, h: number) => (w & (w - 1)) === 0 && (h & (h - 1)) === 0;
+      if (id === 'phaser/src/textures/Texture.js') return SlimTexture;
+      throw new Error(`Unexpected CanvasTexture require: ${id}`);
+    }) as new (...args: unknown[]) => Record<string, unknown>;
+    const fakeCanvasEl = { width: 32, height: 16, getContext: () => ({ clearRect: () => undefined }) };
+    const ctInst = new SlimCanvasTexWithRealTex(mockTexMgr, 'ct-key', fakeCanvasEl, 32, 16);
+    expect(ctInst).toBeInstanceOf(SlimTexture);
+    expect((ctInst.get as () => unknown)()).toBeInstanceOf(SlimFrame);
+    const ctFrame = (ctInst.get as () => Record<string, unknown>)();
+    (ctInst.destroy as () => void)();
+    expect(ctFrame.source).toBeNull();
+    expect(() => (ctInst.destroy as () => void)()).not.toThrow();
+    // Texture.destroy() destroys sources & frames, calls manager.removeKey once, and is idempotent
+    (slimTex.destroy as () => void)();
+    expect(baseFr.source).toBeNull();
+    expect(zeroFr.source).toBeNull();
+    expect(destroyedSources.length).toBe(2); // ctInst source + slimTex source
+    expect(removedTextureKeys).toEqual(['ct-key', 'hud-tex']);
+    expect(() => (slimTex.destroy as () => void)()).not.toThrow();
+    expect(removedTextureKeys).toEqual(['ct-key', 'hud-tex']);
+    // [Audit R120 #4] Texture.get() fallback must remain prototype-safe even if firstFrame was 'toString' and texture is destroyed
+    const protoTex = new SlimTexture(mockTexMgr, 'proto-tex', imgObj, 16, 16);
+    (protoTex.add as (...a: unknown[]) => unknown)('toString', 0, 0, 0, 16, 16);
+    (protoTex.destroy as () => void)();
+    expect((protoTex.get as () => unknown)()).toBeUndefined();
+    for (const prunedTexMethod of [
+      'remove',
+      'setDataSource',
+      'getTextureSourceIndex',
+      'getFramesFromTextureSource',
+      'getFrameBounds',
+      'getFrameNames',
+      'getDataSourceImage',
+      'setFilter',
+    ]) {
+      expect(() => (slimTex[prunedTexMethod] as () => void)()).toThrow(
+        new RegExp(`Textures\\.Texture\\.${prunedTexMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
   });
@@ -11628,9 +11980,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4K-4A keeps phaser-engine < 274 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-4A 274 KiB ceiling`).toBeLessThan(
-        274 * 1024,
+      // Phaser Slim Round-4K-4B keeps phaser-engine < 269 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-4B 269 KiB ceiling`).toBeLessThan(
+        269 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -11655,6 +12007,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLRenderer.');
       expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLPipeline.');
       expect(builtPhaserCode).toContain('Renderer.WebGL.WebGLShader.');
+      expect(builtPhaserCode).toContain('Geom.Polygon.Earcut.');
+      expect(builtPhaserCode).toContain('Textures.Frame.');
+      expect(builtPhaserCode).toContain('Textures.Texture.');
       expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
       expect(builtPhaserCode).toContain('Structs.List.');
       expect(builtPhaserCode).toContain('Scenes.GetPhysicsPlugins');
@@ -11740,6 +12095,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('Windows Phone');
       expect(builtPhaserCode).not.toContain('Crosswalk');
       expect(builtPhaserCode).not.toContain('Trident\\/');
+      expect(builtPhaserCode).not.toContain('holes:[],dimensions:');
+      expect(builtPhaserCode).not.toContain('scale9Borders');
+      expect(builtPhaserCode).not.toContain('Texture "%s" has no frame "%s"');
       // Verify minified WebGLPipeline.shouldFlush & onBatch preserve fastGraphicsBatch.ts fast-path detection
       expect(builtPhaserCode).toMatch(
         /shouldFlush:function\(([A-Za-z_$][A-Za-z0-9_$]*)\)\{return \1===void 0&&\(\1=0\),this\.vertexCount\+\1>this\.vertexCapacity\}/,
@@ -11826,6 +12184,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('Windows Phone');
       expect(builtFullPhaserCode).toContain('Crosswalk');
       expect(builtFullPhaserCode).toContain('Trident\\/');
+      expect(builtFullPhaserCode).toContain('holes:[],dimensions:');
+      expect(builtFullPhaserCode).toContain('scale9Borders');
+      expect(builtFullPhaserCode).toContain('Texture "%s" has no frame "%s"');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -12419,6 +12780,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Renderer.WebGL.WebGLRenderer.');
       expect(allDepsBody).toContain('Renderer.WebGL.WebGLPipeline.');
       expect(allDepsBody).toContain('Renderer.WebGL.WebGLShader.');
+      expect(allDepsBody).toContain('Geom.Polygon.Earcut.');
+      expect(allDepsBody).toContain('Textures.Frame.');
+      expect(allDepsBody).toContain('Textures.Texture.');
       expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
       expect(allDepsBody).toContain('Structs.List.');
       expect(allDepsBody).toContain('Scenes.GetPhysicsPlugins');
@@ -12542,6 +12906,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/renderer/webgl/pipelines/SinglePipeline.js',
         '// node_modules/phaser/src/device/OS.js',
         '// node_modules/phaser/src/device/Browser.js',
+        '// node_modules/phaser/src/geom/polygon/Earcut.js',
+        '// node_modules/phaser/src/textures/Frame.js',
+        '// node_modules/phaser/src/textures/Texture.js',
         '// node_modules/phaser/src/renderer/webgl/RenderTarget.js',
         '// node_modules/phaser/src/renderer/webgl/wrappers/WebGLFramebufferWrapper.js',
         '// tools/release/phaser-slim-snapshot-stub.cjs',
