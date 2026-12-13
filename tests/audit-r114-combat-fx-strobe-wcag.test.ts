@@ -13,8 +13,14 @@ import {
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config.ts';
 import {
   KnockbackAfterimagePool,
+  KNOCKBACK_BACKING_HEX,
   KNOCKBACK_CRIT_RIM_FLASH_HEX,
+  KNOCKBACK_CRIT_RIM_STEADY_HEX,
   KNOCKBACK_NORMAL_RIM_FLASH_HEX,
+  KNOCKBACK_NORMAL_RIM_STEADY_HEX,
+  KNOCKBACK_SKID_EMBER_FLASH_HEX,
+  KNOCKBACK_SKID_NORMAL_FLASH_HEX,
+  KNOCKBACK_SKID_NORMAL_STEADY_HEX,
   MAX_KNOCKBACK_AFTERIMAGES,
 } from '../src/render/knockbackFeedback.ts';
 import {
@@ -274,15 +280,34 @@ describe('Audit R114-1/2/3/5 — Combat FX Module Strobe, 2-Pass, ReducedMotion 
     expect(firstFg60.x0).toBeCloseTo(firstFg0.x0, 5);
     expect(firstFg60.y0).toBeCloseTo(firstFg0.y0, 5);
 
-    // 3C. knockbackFeedback: steady non-flashing colors under reducedMotion=true + flashEnabled=true
+    // 3C. knockbackFeedback: steady non-flashing colors, exact FLASH_OFF parity & single-ghost collapse under reducedMotion=true
     const kbPool = new KnockbackAfterimagePool();
     kbPool.recordKnockback({ fromX: 270, fromY: 420, toX: 270, toY: 380, radius: 14, isCrit: false, tick: 1 });
     kbPool.tickBrightCooldown(340);
     kbPool.recordKnockback({ fromX: 300, fromY: 420, toX: 300, toY: 380, radius: 14, isCrit: true, tick: 2 });
     const kbSpy = new SpyWebGL();
+    const kbOffSpy = new SpyWebGL();
+    const kbNormalMotionSpy = new SpyWebGL();
     kbPool.render(kbSpy, CLIP, REDUCED_MOTION_WITH_FLASH);
+    kbPool.render(kbOffSpy, CLIP, { ...FLASH_OFF, reducedMotion: true });
+    kbPool.render(kbNormalMotionSpy, CLIP, FLASH_OFF);
+
+    expect(kbSpy.tris.length).toBeGreaterThan(0);
+    expect(kbSpy.tris.length).toBe(kbOffSpy.tris.length);
+    for (let i = 0; i < kbSpy.tris.length; i += 1) {
+      expect(kbSpy.tris[i]!.color).toBe(kbOffSpy.tris[i]!.color);
+      expect(kbSpy.tris[i]!.alpha).toBeCloseTo(kbOffSpy.tris[i]!.alpha, 8);
+    }
+    expect(kbSpy.tris.some((t) => t.color === KNOCKBACK_NORMAL_RIM_STEADY_HEX)).toBe(true);
+    expect(kbSpy.tris.some((t) => t.color === KNOCKBACK_CRIT_RIM_STEADY_HEX)).toBe(true);
     expect(kbSpy.tris.some((t) => t.color === KNOCKBACK_NORMAL_RIM_FLASH_HEX)).toBe(false);
     expect(kbSpy.tris.some((t) => t.color === KNOCKBACK_CRIT_RIM_FLASH_HEX)).toBe(false);
+    expect(kbSpy.tris.some((t) => t.color === KNOCKBACK_SKID_NORMAL_FLASH_HEX)).toBe(false);
+    expect(kbSpy.tris.some((t) => t.color === KNOCKBACK_SKID_EMBER_FLASH_HEX)).toBe(false);
+    expect(
+      kbSpy.tris.length,
+      'reducedMotion=true must collapse multi-ghost stack to leading ghost (startK = ghostCount - 1)',
+    ).toBeLessThan(kbNormalMotionSpy.tris.length);
   });
 
   it('[R114-5 P1] knockbackFeedback bright slots emit pool-level Pass-1 0x0d1015@0.86 dark backing (darkAfterBright === 0) achieving WCAG CR >= 3.0:1 across asphalt, yellow line & Bulwark', () => {
@@ -329,5 +354,80 @@ describe('Audit R114-1/2/3/5 — Combat FX Module Strobe, 2-Pass, ReducedMotion 
         ).toBeGreaterThanOrEqual(3.0);
       }
     }
+  });
+
+  it('[R25-R2 Defect A · P2] armorDeflectFx Pass-1 dark backing emits 0 unbacked dark smears on grazing clip edge and 0 steel backing when steelAlpha <= MIN_DRAW_FADE', () => {
+    // A1. Grazing left clip edge: unpadded foreground chevron/needles lie strictly < minX=50 -> 0 foreground & 0 dark backing
+    const grazePool = new ArmorDeflectFxPool();
+    grazePool.trigger({
+      x: 45.8,
+      y: 400,
+      impactAngle: Math.PI,
+      hardness: 0.5,
+      armorMitigatedRatio: 0.2,
+      isCrit: false,
+    });
+    const grazeSpy = new SpyWebGL();
+    grazePool.render(grazeSpy, CLIP, FLASH_ON);
+    const grazeFgCount = grazeSpy.tris.filter((t) => t.color !== ARMOR_DEFLECT_BACKING_HEX).length;
+    const grazeBkCount = grazeSpy.tris.filter((t) => t.color === ARMOR_DEFLECT_BACKING_HEX).length;
+    expect(grazeFgCount).toBe(0);
+    expect(grazeBkCount, '0 unbacked dark backing triangles when foreground is clipped out').toBe(0);
+
+    // A2. isCrit tail threshold (FLASH_OFF, remain = 0.0332): critAlpha > 0.005 while steelAlpha <= 0.005
+    // Pass-1 MUST emit ONLY the crit needle backing (2 tris), NOT the skipped chevron + 3 steel needles!
+    const tailPool = new ArmorDeflectFxPool();
+    tailPool.trigger({
+      x: 270,
+      y: 400,
+      impactAngle: -Math.PI / 2,
+      hardness: 0.8,
+      armorMitigatedRatio: 0.5,
+      isCrit: true,
+    });
+    const lifeMs = tailPool.getActiveSnapshots()[0]!.lifeMs;
+    tailPool.update(lifeMs * (1 - 0.0332));
+    const tailSpy = new SpyWebGL();
+    tailPool.render(tailSpy, CLIP, FLASH_OFF);
+    const tailSteelCount = tailSpy.tris.filter((t) => t.color === ARMOR_DEFLECT_STEEL_STEADY_HEX).length;
+    const tailCritCount = tailSpy.tris.filter((t) => t.color === ARMOR_DEFLECT_CRIT_CORE_STEADY_HEX).length;
+    const tailBkCount = tailSpy.tris.filter((t) => t.color === ARMOR_DEFLECT_BACKING_HEX).length;
+    expect(tailSteelCount).toBe(0);
+    expect(tailCritCount).toBe(2);
+    expect(tailBkCount, 'Only crit backing (2 tris) when steel foreground is skipped').toBe(2);
+  });
+
+  it('[R25-R2 Defect B · P2] knockbackFeedback Pass-1 honors per-ghost rankTaper fade threshold and rejects sub-threshold zero-area skid quads', () => {
+    // B1. Per-ghost taper threshold: k=2 clipped above minY=415, k=0 inside clip but rimAlpha = 0.00439 <= 0.005 -> 0 foreground & 0 dark backing
+    const tailPool = new KnockbackAfterimagePool();
+    tailPool.recordKnockback({ fromX: 270, fromY: 420, toX: 270, toY: 380, radius: 16, tick: 1 });
+    tailPool.update(208.2);
+    const tailSpy = new SpyWebGL();
+    tailPool.render(tailSpy, { minX: 50, maxX: 490, minY: 415, maxY: 820 }, FLASH_OFF);
+    const tailFgCount = tailSpy.tris.filter((t) => t.color !== KNOCKBACK_BACKING_HEX).length;
+    const tailBkCount = tailSpy.tris.filter((t) => t.color === KNOCKBACK_BACKING_HEX).length;
+    expect(tailFgCount).toBe(0);
+    expect(tailBkCount, '0 ghost backing when per-ghost rimAlpha <= MIN_DRAW_FADE').toBe(0);
+
+    // B2. Tiny radius=1e-8: foreground skid quads have |area2| <= 1e-6 (rejected in Pass-2) -> Pass-1 MUST emit 0 dark skid backing stripes!
+    const tinyPool = new KnockbackAfterimagePool();
+    tinyPool.recordKnockback({ fromX: 270, fromY: 420, toX: 270, toY: 410, radius: 1e-8, tick: 1 });
+    const tinySpy = new SpyWebGL();
+    tinyPool.render(tinySpy, CLIP, FLASH_OFF);
+    const tinySkidFgCount = tinySpy.tris.filter(
+      (t) => t.color === KNOCKBACK_SKID_NORMAL_STEADY_HEX,
+    ).length;
+    const tinyBkCount = tinySpy.tris.filter((t) => t.color === KNOCKBACK_BACKING_HEX).length;
+    expect(tinySkidFgCount).toBe(0);
+    // Only the 2 ghost hulls (3 tris each = 6 tris) receive dark backing; 0 skid backing quads (previously emitted 6 + 4 = 10!)
+    expect(tinyBkCount, '0 skid backing stripes when foreground skid quad |area2| <= 1e-6').toBe(6);
+
+    // Isolated skid-only clip window between widely spaced ghosts (fromY=460 -> toY=380, ghosts at 447/425/402):
+    // 0 foreground AND 0 backing triangles inside y in [410, 418]
+    const tinyMidPool = new KnockbackAfterimagePool();
+    tinyMidPool.recordKnockback({ fromX: 270, fromY: 460, toX: 270, toY: 380, radius: 1e-8, tick: 2 });
+    const tinyMidSpy = new SpyWebGL();
+    tinyMidPool.render(tinyMidSpy, { minX: 250, maxX: 290, minY: 410, maxY: 418 }, FLASH_OFF);
+    expect(tinyMidSpy.tris.length).toBe(0);
   });
 });

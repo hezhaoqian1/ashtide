@@ -400,6 +400,157 @@ function fillClippedQuad(
   g.fillPath!();
 }
 
+function isQuadVisibleInClip(
+  clipBounds: ArmorDeflectClipBounds,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): boolean {
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+
+  const qMinX = Math.min(x0, x1, x2, x3);
+  const qMaxX = Math.max(x0, x1, x2, x3);
+  const qMinY = Math.min(y0, y1, y2, y3);
+  const qMaxY = Math.max(y0, y1, y2, y3);
+  if (
+    !Number.isFinite(qMinX) ||
+    !Number.isFinite(qMaxX) ||
+    !Number.isFinite(qMinY) ||
+    !Number.isFinite(qMaxY) ||
+    qMaxX <= minX ||
+    qMinX >= maxX ||
+    qMaxY <= minY ||
+    qMinY >= maxY
+  ) {
+    return false;
+  }
+
+  if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    return Math.abs(area2) > 1e-6;
+  }
+
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+
+  let count = clipPolyHalfPlane(CLIP_BUF_A, 4, CLIP_BUF_B, 0, minX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+  if (count < 3) return false;
+
+  const p0x = clamp(CLIP_BUF_A[0]!, minX, maxX);
+  const p0y = clamp(CLIP_BUF_A[1]!, minY, maxY);
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = clamp(CLIP_BUF_A[i * 2]!, minX, maxX) - p0x;
+    const ay = clamp(CLIP_BUF_A[i * 2 + 1]!, minY, maxY) - p0y;
+    const bx = clamp(CLIP_BUF_A[(i + 1) * 2]!, minX, maxX) - p0x;
+    const by = clamp(CLIP_BUF_A[(i + 1) * 2 + 1]!, minY, maxY) - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  return Math.abs(area2) > 1e-6;
+}
+
+function isGlanceChevronVisibleInClip(
+  clipBounds: ArmorDeflectClipBounds,
+  apexX: number,
+  apexY: number,
+  nx: number,
+  ny: number,
+  tx: number,
+  ty: number,
+  armLen: number,
+  backSweep: number,
+  halfW: number,
+): boolean {
+  const o0x = apexX + nx * halfW;
+  const o0y = apexY + ny * halfW;
+  const i0x = apexX - nx * halfW;
+  const i0y = apexY - ny * halfW;
+  const sweepX = nx * backSweep;
+  const sweepY = ny * backSweep;
+  const armX = tx * armLen;
+  const armY = ty * armLen;
+
+  return (
+    isQuadVisibleInClip(
+      clipBounds,
+      o0x,
+      o0y,
+      o0x - armX - sweepX,
+      o0y - armY - sweepY,
+      i0x - armX - sweepX,
+      i0y - armY - sweepY,
+      i0x,
+      i0y,
+    ) ||
+    isQuadVisibleInClip(
+      clipBounds,
+      o0x,
+      o0y,
+      i0x,
+      i0y,
+      i0x + armX - sweepX,
+      i0y + armY - sweepY,
+      o0x + armX - sweepX,
+      o0y + armY - sweepY,
+    )
+  );
+}
+
+function isRicochetNeedleVisibleInClip(
+  clipBounds: ArmorDeflectClipBounds,
+  cx: number,
+  cy: number,
+  ux: number,
+  uy: number,
+  tailDist: number,
+  tipDist: number,
+  shoulderFrac: number,
+  halfW: number,
+): boolean {
+  const len = tipDist - tailDist;
+  if (!(len > 1e-4) || !(halfW > 1e-4)) {
+    return false;
+  }
+  const midDist = tailDist + len * shoulderFrac;
+  const px = -uy;
+  const py = ux;
+  return isQuadVisibleInClip(
+    clipBounds,
+    cx + ux * tailDist,
+    cy + uy * tailDist,
+    cx + ux * midDist + px * halfW,
+    cy + uy * midDist + py * halfW,
+    cx + ux * tipDist,
+    cy + uy * tipDist,
+    cx + ux * midDist - px * halfW,
+    cy + uy * midDist - py * halfW,
+  );
+}
+
 /**
  * Draws a two-wing V-shaped metallic glance chevron whose apex points along `(nx, ny)`
  * (`impactAngle + Math.PI`) with a zero-overlap miter seam.
@@ -916,63 +1067,136 @@ export class ArmorDeflectFxPool {
         const critHalfW =
           (1.55 + 0.65 * (reducedMotion ? 0.65 : remain)) * clamp(intensityScale, 0.95, 1.25);
 
+        const backSweep = armLen * 0.56;
         beginLazyPassStyle(ARMOR_DEFLECT_BACKING_HEX, backingAlpha);
-        drawGlanceChevron(
-          g,
-          fastWebGL,
-          clipBounds,
-          apexX,
-          apexY,
-          nx,
-          ny,
-          tx,
-          ty,
-          armLen + 1.6,
-          (armLen + 1.6) * 0.56,
-          chevHalfW + 1.25,
-        );
-        drawRicochetNeedle(
-          g,
-          fastWebGL,
-          clipBounds,
-          cx,
-          cy,
-          slot.n0x,
-          slot.n0y,
-          n0Tail - 1.2,
-          n0Tip + 1.5,
-          0.28,
-          needleHalfW + 1.1,
-        );
-        drawRicochetNeedle(
-          g,
-          fastWebGL,
-          clipBounds,
-          cx,
-          cy,
-          slot.n1x,
-          slot.n1y,
-          n1Tail - 1.2,
-          n1Tip + 1.5,
-          0.28,
-          needleHalfW + 1.1,
-        );
-        if (slot.needleCount >= 3) {
-          drawRicochetNeedle(
-            g,
-            fastWebGL,
+        if (steelAlpha > MIN_DRAW_FADE) {
+          if (
+            isGlanceChevronVisibleInClip(
+              clipBounds,
+              apexX,
+              apexY,
+              nx,
+              ny,
+              tx,
+              ty,
+              armLen,
+              backSweep,
+              chevHalfW,
+            )
+          ) {
+            drawGlanceChevron(
+              g,
+              fastWebGL,
+              clipBounds,
+              apexX,
+              apexY,
+              nx,
+              ny,
+              tx,
+              ty,
+              armLen + 1.6,
+              (armLen + 1.6) * 0.56,
+              chevHalfW + 1.25,
+            );
+          }
+          if (
+            isRicochetNeedleVisibleInClip(
+              clipBounds,
+              cx,
+              cy,
+              slot.n0x,
+              slot.n0y,
+              n0Tail,
+              n0Tip,
+              0.28,
+              needleHalfW,
+            )
+          ) {
+            drawRicochetNeedle(
+              g,
+              fastWebGL,
+              clipBounds,
+              cx,
+              cy,
+              slot.n0x,
+              slot.n0y,
+              n0Tail - 1.2,
+              n0Tip + 1.5,
+              0.28,
+              needleHalfW + 1.1,
+            );
+          }
+          if (
+            isRicochetNeedleVisibleInClip(
+              clipBounds,
+              cx,
+              cy,
+              slot.n1x,
+              slot.n1y,
+              n1Tail,
+              n1Tip,
+              0.28,
+              needleHalfW,
+            )
+          ) {
+            drawRicochetNeedle(
+              g,
+              fastWebGL,
+              clipBounds,
+              cx,
+              cy,
+              slot.n1x,
+              slot.n1y,
+              n1Tail - 1.2,
+              n1Tip + 1.5,
+              0.28,
+              needleHalfW + 1.1,
+            );
+          }
+          if (
+            slot.needleCount >= 3 &&
+            isRicochetNeedleVisibleInClip(
+              clipBounds,
+              cx,
+              cy,
+              slot.n2x,
+              slot.n2y,
+              n2Tail,
+              n2Tip,
+              0.28,
+              needleHalfW,
+            )
+          ) {
+            drawRicochetNeedle(
+              g,
+              fastWebGL,
+              clipBounds,
+              cx,
+              cy,
+              slot.n2x,
+              slot.n2y,
+              n2Tail - 1.2,
+              n2Tip + 1.5,
+              0.28,
+              needleHalfW + 1.1,
+            );
+          }
+        }
+        if (
+          slot.isCrit &&
+          critAlpha > MIN_DRAW_FADE &&
+          isRicochetNeedleVisibleInClip(
             clipBounds,
             cx,
             cy,
-            slot.n2x,
-            slot.n2y,
-            n2Tail - 1.2,
-            n2Tip + 1.5,
-            0.28,
-            needleHalfW + 1.1,
-          );
-        }
-        if (slot.isCrit) {
+            slot.cosImpact,
+            slot.sinImpact,
+            critTail,
+            critTip,
+            0.3,
+            critHalfW,
+          )
+        ) {
           drawRicochetNeedle(
             g,
             fastWebGL,

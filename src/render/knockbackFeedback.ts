@@ -589,7 +589,12 @@ function isQuadVisibleInClip(
     y3 >= minY &&
     y3 <= maxY
   ) {
-    return true;
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    return Math.abs(area2) > 1e-6;
   }
   CLIP_BUF_A[0] = x0;
   CLIP_BUF_A[1] = y0;
@@ -1212,8 +1217,12 @@ export class KnockbackAfterimagePool {
           const ghostCount = slot.ghostCount === 3 ? 3 : 2;
           const fracs = ghostCount === 3 ? GHOST_FRACS_3 : GHOST_FRACS_2;
           const scales = ghostCount === 3 ? GHOST_SCALES_3 : GHOST_SCALES_2;
+          const tapers = ghostCount === 3 ? GHOST_TAPERS_3 : GHOST_TAPERS_2;
           const startK = reducedMotion ? ghostCount - 1 : 0;
           for (let k = startK; k < ghostCount; k += 1) {
+            if (maxGhostRimAlpha * tapers[k]! <= MIN_DRAW_FADE) {
+              continue;
+            }
             const frac = fracs[k]!;
             const scale = scales[k]!;
             const gx = lerp(slot.fromX, slot.toX, frac);
