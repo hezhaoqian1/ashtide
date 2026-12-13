@@ -134,6 +134,8 @@ export interface DeliveryProjectileSnapshot {
   readonly phase?: ReturningBladePhase | undefined;
   readonly isHovering?: boolean | undefined;
   readonly isReturning?: boolean | undefined;
+  /** Optional rear-tail clearance clamp in px for escalating_lance so freshly fired spears stay clear of the muzzle tip. */
+  readonly muzzleTailClampDist?: number | undefined;
 }
 
 export interface BurnZoneSnapshot {
@@ -2364,11 +2366,25 @@ export function drawDeliveryProjectile(
         const pierced = Math.max(0, Math.trunc(finiteOr(proj.piercedCount, 0)));
         const ramp = clamp01(pierced / 5);
         const spearLen = 38 + ramp * 22 + (isRedline ? 6 : 0);
+        const rawClamp = proj.muzzleTailClampDist;
+        const tailLen =
+          rawClamp !== undefined && Number.isFinite(rawClamp)
+            ? clamp(rawClamp, 4, spearLen)
+            : spearLen;
+        const spineTailLen = Math.min(spearLen * 0.8, tailLen);
         const sheathW = 5.2 + ramp * 2.6;
         const coreW = 2.2 + ramp * 1.4;
         // Always render 1 lead magnetic stabilization collar at pierced=0 so the lance reads distinctly over the 6px center dash,
-        // escalating to 2..4 electrostatic penetration chevrons as piercedCount climbs.
+        // escalating to 2..4 electrostatic penetration chevrons as piercedCount climbs, skipping any chevron extending past tailLen.
         const chevronCount = Math.min(4, 1 + pierced);
+        let visibleChevronCount = 0;
+        for (let c = 0; c < chevronCount; c += 1) {
+          if (6 + c * 9 + 3.8 <= tailLen + 1e-6) {
+            visibleChevronCount = c + 1;
+          } else {
+            break;
+          }
+        }
         const chevronW = 2.0;
 
         const spearHalfW = sheathW * 0.84;
@@ -2384,14 +2400,14 @@ export function drawDeliveryProjectile(
           setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
           fillThickLineStyled(
             g,
-            px - dirX * spearLen,
-            py - dirY * spearLen,
+            px - dirX * tailLen,
+            py - dirY * tailLen,
             px + dirX * 11,
             py + dirY * 11,
             sheathW + GROUND_CUE_BACKING_PAD_PX,
           );
           emitOffsetBackingTriangle(g, spearAx, spearAy, spearBx, spearBy, spearCx, spearCy, BACKING_TRIANGLE_PAD_PX);
-          for (let c = 0; c < chevronCount; c += 1) {
+          for (let c = 0; c < visibleChevronCount; c += 1) {
             const back = 6 + c * 9;
             const wing = 6.2 + ramp * 3.0 - c * 0.55;
             const cxPt = px - dirX * back;
@@ -2429,8 +2445,8 @@ export function drawDeliveryProjectile(
           // Pass 2: Bold magnetic needle sheath (+11 recessed inside spearhead) -> spearhead -> outerColor chevrons -> continuous incandescent coreColor spine
           fillThickLine(
             g,
-            px - dirX * spearLen,
-            py - dirY * spearLen,
+            px - dirX * tailLen,
+            py - dirY * tailLen,
             px + dirX * 11,
             py + dirY * 11,
             sheathW,
@@ -2442,40 +2458,42 @@ export function drawDeliveryProjectile(
           emitTriangle(g, spearAx, spearAy, spearBx, spearBy, spearCx, spearCy);
           // Lead stabilization collar (pierced=0) + escalating electrostatic penetration chevrons (1..4 rings, dir <= -2.4)
           // emitted strictly BEFORE the incandescent spine so dark outerColor chevrons never break the bright spine.
-          setPendingFillStyle(outerColor, outerAlpha);
-          for (let c = 0; c < chevronCount; c += 1) {
-            const back = 6 + c * 9;
-            const wing = 6.2 + ramp * 3.0 - c * 0.55;
-            const cxPt = px - dirX * back;
-            const cyPt = py - dirY * back;
-            fillThickLineStyled(
-              g,
-              cxPt + dirX * 3.6,
-              cyPt + dirY * 3.6,
-              cxPt - dirX * 3.8 + perpX * wing,
-              cyPt - dirY * 3.8 + perpY * wing,
-              chevronW,
-            );
-            fillThickLineStyled(
-              g,
-              cxPt + dirX * 3.6,
-              cyPt + dirY * 3.6,
-              cxPt - dirX * 3.8 - perpX * wing,
-              cyPt - dirY * 3.8 - perpY * wing,
-              chevronW,
-            );
+          if (visibleChevronCount > 0) {
+            setPendingFillStyle(outerColor, outerAlpha);
+            for (let c = 0; c < visibleChevronCount; c += 1) {
+              const back = 6 + c * 9;
+              const wing = 6.2 + ramp * 3.0 - c * 0.55;
+              const cxPt = px - dirX * back;
+              const cyPt = py - dirY * back;
+              fillThickLineStyled(
+                g,
+                cxPt + dirX * 3.6,
+                cyPt + dirY * 3.6,
+                cxPt - dirX * 3.8 + perpX * wing,
+                cyPt - dirY * 3.8 + perpY * wing,
+                chevronW,
+              );
+              fillThickLineStyled(
+                g,
+                cxPt + dirX * 3.6,
+                cyPt + dirY * 3.6,
+                cxPt - dirX * 3.8 - perpX * wing,
+                cyPt - dirY * 3.8 - perpY * wing,
+                chevronW,
+              );
+            }
+            setPendingFillStyle(coreColor, coreAlpha);
           }
           // Continuous incandescent needle spine strictly ABOVE sheath & chevrons
-          fillThickLine(
+          fillThickLineStyled(
             g,
-            px - dirX * (spearLen * 0.8),
-            py - dirY * (spearLen * 0.8),
+            px - dirX * spineTailLen,
+            py - dirY * spineTailLen,
             px + dirX * 16,
             py + dirY * 16,
             coreW,
-            coreColor,
-            coreAlpha,
           );
+          pendingStyleActive = false;
         }
         break;
       }
