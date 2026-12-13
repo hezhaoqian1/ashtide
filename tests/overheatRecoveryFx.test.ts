@@ -1064,7 +1064,7 @@ describe('OverheatRecoveryFxController', () => {
           (s) => s.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX,
         )[16]!;
         const rmCollar0 = gRm0.shapes.filter(
-          (s) => s.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX,
+          (s) => s.color === OVERHEAT_RECOVERY_CYAN_STEADY_HEX,
         )[16]!;
         const normalApexL0 = Math.abs(
           centroidLocal(
@@ -1107,9 +1107,10 @@ describe('OverheatRecoveryFxController', () => {
           }
 
           const cyanPolys = c2d.shapes.filter(
-            (s) => s.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX,
+            (s) => s.color === OVERHEAT_RECOVERY_CYAN_STEADY_HEX,
           );
           expect(cyanPolys).toHaveLength(22);
+          expect(c2d.shapes.some((s) => s.color === OVERHEAT_RECOVERY_CORE_FLASH_HEX)).toBe(false);
           // Alpha still decays monotonically while geometry stays locked
           expect(cyanPolys[0]!.alpha).toBeLessThan(prevAlpha);
           prevAlpha = cyanPolys[0]!.alpha;

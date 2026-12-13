@@ -9377,6 +9377,8 @@ export class AshtideScene extends Phaser.Scene {
   private hitImpactRingBrightBurstTick = -1;
   private hitImpactRingBrightBurstState = false;
   private chainSweepBrightCooldownMs = 0;
+  private chainSweepBrightBurstTick = -1;
+  private chainSweepBrightBurstState = false;
   private sparkBrightCooldownMs = 0;
   private sparkBrightBurstTick = -1;
   private sparkBrightBurstState = false;
@@ -10677,6 +10679,7 @@ export class AshtideScene extends Phaser.Scene {
               this.syncActiveBossDeathFxAccessibility();
               if (rm) {
                 this.cameraShake.reset();
+                this.hitRecoilController.reset();
                 this.cameras?.main?.setScroll(0, 0);
               }
               if (this.lowHpWarningScratch.active) {
@@ -12423,6 +12426,9 @@ export class AshtideScene extends Phaser.Scene {
       this.muzzleFlashBrightCooldownMs,
       MUZZLE_FLASH_BRIGHT_COOLDOWN_MS,
     );
+    this.muzzleFlash.remainingMs = 0;
+    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.bright = true;
     this.muzzleFlashShotSeq = 0;
     this.frameDamageNumberStrobeDtMs = 0;
     this.sceneBrightOpenedThisFrame = false;
@@ -12576,6 +12582,8 @@ export class AshtideScene extends Phaser.Scene {
     this.chainSweepBrightCooldownMs = preserveCooldown
       ? preserveStrobeCooldown(this.chainSweepBrightCooldownMs, CHAIN_SWEEP_BRIGHT_COOLDOWN_MS)
       : 0;
+    this.chainSweepBrightBurstTick = -1;
+    this.chainSweepBrightBurstState = false;
     this.sparkBrightCooldownMs = preserveCooldown
       ? preserveStrobeCooldown(this.sparkBrightCooldownMs, SPARK_BRIGHT_COOLDOWN_MS)
       : 0;
@@ -12583,7 +12591,10 @@ export class AshtideScene extends Phaser.Scene {
     this.sparkBrightBurstState = false;
     if (
       this.spitLockMs > 0 &&
-      (this.hitImpactRingBrightCooldownMs <= 0 || this.sparkBrightCooldownMs <= 0)
+      (this.hitImpactRingBrightCooldownMs <= 0 ||
+        this.sparkBrightCooldownMs <= 0 ||
+        this.muzzleFlashBrightCooldownMs <= 0 ||
+        this.chainSweepBrightCooldownMs <= 0)
     ) {
       this.externalSceneBrightLockMs = Math.max(this.externalSceneBrightLockMs, this.spitLockMs);
       this.spitLockMs = 0;
@@ -12721,6 +12732,9 @@ export class AshtideScene extends Phaser.Scene {
       this.muzzleFlashBrightCooldownMs,
       MUZZLE_FLASH_BRIGHT_COOLDOWN_MS,
     );
+    this.muzzleFlash.remainingMs = 0;
+    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.bright = true;
     this.muzzleFlashShotSeq = 0;
     this.frameDamageNumberStrobeDtMs = 0;
     this.sceneBrightOpenedThisFrame = false;
@@ -12998,6 +13012,9 @@ export class AshtideScene extends Phaser.Scene {
     this.clearActiveBossLawSweep();
     this.clearHeatFlareHudTagHold();
     this.clearCoolantBackwashSweep();
+    this.muzzleFlash.remainingMs = 0;
+    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.bright = true;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
     this.armorDeflectFxPool.reset(true);
@@ -13916,7 +13933,9 @@ export class AshtideScene extends Phaser.Scene {
       | 'expansion'
       | 'overheat'
       | 'armorDeflect'
-      | 'knockback',
+      | 'knockback'
+      | 'muzzleFlash'
+      | 'chainSweep',
     deferHordeBrightNotify = false,
     isDelayedSpitImpact = false,
     burstTick = this.sim.tick,
@@ -13929,6 +13948,24 @@ export class AshtideScene extends Phaser.Scene {
       origin === 'boss_flank' ||
       origin === 'boss_backwash' ||
       origin === 'boss_law';
+    const mfBefore = this.muzzleFlashBrightCooldownMs;
+    const mfFin = Number.isFinite(mfBefore);
+    if (origin !== 'muzzleFlash') {
+      if (!isDelayedSpitImpact || !mfFin || mfBefore <= 0) {
+        this.muzzleFlashBrightCooldownMs = raiseBrightCooldownMs(mfBefore);
+      }
+    }
+    const csBefore = this.chainSweepBrightCooldownMs;
+    const csFin = Number.isFinite(csBefore);
+    if (origin !== 'chainSweep') {
+      if (!isDelayedSpitImpact || !csFin || csBefore <= 0) {
+        if (!isDelayedSpitImpact && origin === 'scene_fx' && csFin && csBefore <= 0) {
+          this.chainSweepBrightBurstTick = safeBurstTick;
+          this.chainSweepBrightBurstState = true;
+        }
+        this.chainSweepBrightCooldownMs = raiseBrightCooldownMs(csBefore);
+      }
+    }
     if (origin !== 'shatter') {
       this.ashlingShatterPool.notifyExternalBrightBurst(340);
     }
@@ -14036,9 +14073,28 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.sparkBrightCooldownMs = raiseBrightCooldownMs(sp);
       }
-      if (isDelayedSpitImpact && ((rFin && r > 0) || (spFin && sp > 0))) {
+      if (
+        isDelayedSpitImpact &&
+        ((rFin && r > 0) || (spFin && sp > 0) || (mfFin && mfBefore > 0) || (csFin && csBefore > 0))
+      ) {
         this.spitLockMs = raiseBrightCooldownMs(this.spitLockMs);
       }
+    } else if (origin === 'muzzleFlash' || origin === 'chainSweep') {
+      const r = this.hitImpactRingBrightCooldownMs;
+      const sp = this.sparkBrightCooldownMs;
+      const rFin = Number.isFinite(r);
+      const spFin = Number.isFinite(sp);
+      if (rFin && r <= 0) {
+        this.hitImpactRingBrightBurstTick = safeBurstTick;
+        this.hitImpactRingBrightBurstState = true;
+      }
+      this.hitImpactRingBrightCooldownMs = raiseBrightCooldownMs(r);
+      if (spFin && sp <= 0) {
+        this.sparkBrightBurstTick = safeBurstTick;
+        this.sparkBrightBurstState = true;
+      }
+      this.sparkBrightCooldownMs = raiseBrightCooldownMs(sp);
+      this.spitLockMs = 0;
     } else if (origin !== 'scene_fx') {
       this.externalSceneBrightLockMs = raiseBrightCooldownMs(this.externalSceneBrightLockMs);
     }
@@ -14361,6 +14417,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !Number.isFinite(baseX) ||
       !Number.isFinite(baseY) ||
+      this.isReducedMotionActive() ||
       this.hitRecoilController.activeCount <= 0 ||
       (asher.isBoss && isBossEntering(asher))
     ) {
@@ -19870,6 +19927,8 @@ export class AshtideScene extends Phaser.Scene {
       this.hitImpactRingBrightBurstTick = -1;
       this.hitImpactRingBrightBurstState = false;
       this.chainSweepBrightCooldownMs = 0;
+      this.chainSweepBrightBurstTick = -1;
+      this.chainSweepBrightBurstState = false;
       this.sparkBrightCooldownMs = 0;
       this.sparkBrightBurstTick = -1;
       this.sparkBrightBurstState = false;
@@ -20009,6 +20068,9 @@ export class AshtideScene extends Phaser.Scene {
       this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
       this.redlineEnterCooldownMs = 0;
       this.muzzleFlashBrightCooldownMs = 0;
+      this.muzzleFlash.remainingMs = 0;
+      this.muzzleFlash.inRedline = false;
+      this.muzzleFlash.bright = true;
       this.muzzleFlashShotSeq = 0;
       this.prevHeatRatioForRedline = 0;
       this.resetUpgradeOverlayCache();
@@ -23512,10 +23574,35 @@ export class AshtideScene extends Phaser.Scene {
     if (this.chainSweeps.length === 0) {
       return;
     }
-    const bright = this.chainSweepBrightCooldownMs <= 0;
-    if (bright) {
+    const safeTick = Number.isFinite(this.sim.tick) ? Math.trunc(this.sim.tick) : -1;
+    if (!Number.isFinite(this.externalSceneBrightLockMs)) {
+      this.externalSceneBrightLockMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
+    }
+    const cd = this.chainSweepBrightCooldownMs;
+    let bright = false;
+    if (!Number.isFinite(cd)) {
       this.chainSweepBrightCooldownMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
-      this.sceneBrightOpenedThisFrame = true;
+      this.chainSweepBrightBurstTick = safeTick;
+      this.chainSweepBrightBurstState = false;
+    } else if (!this.isSceneBrightLocked(safeTick)) {
+      if (cd <= 0) {
+        bright = true;
+        this.chainSweepBrightCooldownMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
+        this.chainSweepBrightBurstTick = safeTick;
+        this.chainSweepBrightBurstState = true;
+        if (this.externalSceneBrightLockMs <= 0) {
+          this.notifyCrossPoolBrightBurstOpened('chainSweep', false, false, safeTick);
+        } else {
+          this.sceneBrightOpenedThisFrame = true;
+        }
+      } else if (
+        safeTick >= 0 &&
+        safeTick === this.chainSweepBrightBurstTick &&
+        this.chainSweepBrightBurstState
+      ) {
+        bright = true;
+        this.sceneBrightOpenedThisFrame = true;
+      }
     }
     let chosen: ChainSweepEffect | null = null;
     if (!bright) {
@@ -23705,6 +23792,8 @@ export class AshtideScene extends Phaser.Scene {
     this.sparkBrightBurstState = false;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
+    this.chainSweepBrightBurstTick = -1;
+    this.chainSweepBrightBurstState = false;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
   }
@@ -26007,11 +26096,27 @@ export class AshtideScene extends Phaser.Scene {
               : !turret.overheated &&
                 ev.heatRatio >= turret.redlineMinRatio &&
                 ev.heatRatio <= turret.redlineMaxRatio;
-          if (this.muzzleFlashBrightCooldownMs <= 0) {
+          const fireSafeTick = Number.isFinite(ev.tick) ? Math.trunc(ev.tick) : -1;
+          if (!Number.isFinite(this.externalSceneBrightLockMs)) {
+            this.externalSceneBrightLockMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
+          }
+          const muzzleCd = this.muzzleFlashBrightCooldownMs;
+          if (
+            Number.isFinite(muzzleCd) &&
+            muzzleCd <= 0 &&
+            !this.isSceneBrightLocked(fireSafeTick)
+          ) {
             this.muzzleFlash.bright = true;
             this.muzzleFlashBrightCooldownMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
-            this.sceneBrightOpenedThisFrame = true;
+            if (this.externalSceneBrightLockMs <= 0) {
+              this.notifyCrossPoolBrightBurstOpened('muzzleFlash', false, false, fireSafeTick);
+            } else {
+              this.sceneBrightOpenedThisFrame = true;
+            }
           } else {
+            if (!Number.isFinite(muzzleCd)) {
+              this.muzzleFlashBrightCooldownMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
+            }
             this.muzzleFlash.bright = false;
           }
           // Rapid stream / lance / blade rely purely on physical barrel recoil (zero camera shake);
@@ -26111,7 +26216,7 @@ export class AshtideScene extends Phaser.Scene {
               ev.hardness,
               ev.armorMitigated > 0,
             );
-            if (liveAsher !== null) {
+            if (liveAsher !== null && !this.isReducedMotionActive()) {
               this.hitRecoilController.trigger(
                 ev.targetId,
                 ev.angle,
@@ -32003,7 +32108,9 @@ export class AshtideScene extends Phaser.Scene {
     if (this.redlineEnterCooldownMs > 0) {
       this.redlineEnterCooldownMs = Math.max(0, this.redlineEnterCooldownMs - sceneStrobeDecayMs);
     }
-    if (this.muzzleFlashBrightCooldownMs > 0) {
+    const hadMuzzleCd =
+      Number.isFinite(this.muzzleFlashBrightCooldownMs) && this.muzzleFlashBrightCooldownMs > 0;
+    if (hadMuzzleCd) {
       this.muzzleFlashBrightCooldownMs = Math.max(
         0,
         this.muzzleFlashBrightCooldownMs - sceneStrobeDecayMs,
@@ -32231,7 +32338,9 @@ export class AshtideScene extends Phaser.Scene {
         this.hitImpactRingBrightCooldownMs - sceneStrobeDecayMs,
       );
     }
-    if (this.chainSweepBrightCooldownMs > 0) {
+    const hadChainSweepCd =
+      Number.isFinite(this.chainSweepBrightCooldownMs) && this.chainSweepBrightCooldownMs > 0;
+    if (hadChainSweepCd) {
       this.chainSweepBrightCooldownMs = Math.max(
         0,
         this.chainSweepBrightCooldownMs - sceneStrobeDecayMs,
@@ -32244,7 +32353,9 @@ export class AshtideScene extends Phaser.Scene {
     if (
       this.spitLockMs > 0 &&
       ((hadHitRingCd && this.hitImpactRingBrightCooldownMs <= 0) ||
-        (hadSparkCd && this.sparkBrightCooldownMs <= 0))
+        (hadSparkCd && this.sparkBrightCooldownMs <= 0) ||
+        (hadMuzzleCd && this.muzzleFlashBrightCooldownMs <= 0) ||
+        (hadChainSweepCd && this.chainSweepBrightCooldownMs <= 0))
     ) {
       this.externalSceneBrightLockMs = Math.max(this.externalSceneBrightLockMs, this.spitLockMs);
       this.sceneBrightBurstTick = -1;
@@ -50078,6 +50189,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const hasMuzzleFlash =
+      this.sim.phase === 'combat' &&
+      !this.armoryOpen &&
       this.muzzleFlash.remainingMs > 0 &&
       Number.isFinite(this.muzzleFlash.remainingMs) &&
       Number.isFinite(this.muzzleFlash.totalMs) &&
@@ -60184,6 +60297,9 @@ export class AshtideScene extends Phaser.Scene {
     this.touchShowcaseAimPointerId = null;
     this.clearTouchShowcaseSwipe();
     this.leftClickBuffered = false;
+    this.muzzleFlash.remainingMs = 0;
+    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.bright = true;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
     this.armorDeflectFxPool.reset(true);
@@ -60654,6 +60770,9 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownRight = false;
     this.heldDesktopAimPointerId = null;
     this.leftClickBuffered = false;
+    this.muzzleFlash.remainingMs = 0;
+    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.bright = true;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
     this.armorDeflectFxPool.reset(true);
