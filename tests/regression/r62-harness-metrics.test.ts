@@ -6770,6 +6770,395 @@ describe('[R76-2] requestScreenshotPause stale native rAF cancel & screenshotNot
   });
 });
 
+describe('[R78-6] window.__playtestResume() idempotency & done at-most-once guard', () => {
+  it('spurious __playtestResume() while actively running (pausedForScreenshot === null) preserves rafDtMs, combatRafDtMs, combatWallDurationMs, and inter-frame combatLongTasks continuity with 0 spurious notifications', () => {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: 5,
+      warmupFrames: 0,
+      ticksPerFrame: 1,
+      screenshotsEnabled: false,
+    });
+
+    let step = 0;
+    box.setTelemetry(
+      makeTelemetrySnapshot({
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        turret: makeTurret(1, false),
+        horde: makeHorde(4),
+      }),
+    );
+
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: step,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          kills: step,
+          turret: makeTurret(1, false),
+          horde: makeHorde(4),
+        }),
+      );
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // Frame 0 boot -> warmup-complete -> legitimate resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+    box.resumeFromPause();
+
+    // Frame 1: tBefore=1012, tAfter=1016 (establishes prevRealRafMs=1012, prevCombatEndWallMs=1016)
+    box.advanceWallMs(12);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.getResult().measuredFrames).toBe(1);
+
+    // Spurious __playtestResume() calls while actively running (pausedForScreenshot === null)
+    const notifCountBeforeSpurious1 = box.notifications.length;
+    box.resumeFromPause();
+    box.resumeFromPause();
+    expect(
+      box.notifications.length,
+      '[R78-6] spurious __playtestResume() while running must emit 0 notifications',
+    ).toBe(notifCountBeforeSpurious1);
+
+    // Frame 2: tBefore=1028, tAfter=1032 -> must keep rafDt=16 & combatWallDurationMs += 16
+    box.advanceWallMs(12);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+
+    // Second spurious __playtestResume() before an inter-frame 55ms LongTask gap [1032..1092]
+    const notifCountBeforeSpurious2 = box.notifications.length;
+    box.resumeFromPause();
+    expect(box.notifications.length).toBe(notifCountBeforeSpurious2);
+    box.emitLongTasks([{ startTime: 1034, duration: 55 }]);
+
+    // Frame 3: tBefore=1092, tAfter=1096 -> must keep rafDt=64, combatWallDurationMs += 64, and combatWinContiguous=1
+    box.advanceWallMs(60);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+
+    // Frames 4..5: normal 12ms gap + 4ms work -> completes at maxFrames=5
+    for (let f = 4; f <= 5; f += 1) {
+      box.advanceWallMs(12);
+      expect(box.pumpOneNativeRaf()).toBe(true);
+    }
+
+    const res = box.getResult();
+    expect(res.finished).toBe(true);
+    expect(res.measuredFrames).toBe(5);
+    expect(
+      res.rafDtMs,
+      '[R78-6] spurious __playtestResume() while running must not drop rafDtMs samples',
+    ).toEqual([16, 64, 16, 16]);
+    expect(
+      res.combatRafDtMs,
+      '[R78-6] spurious __playtestResume() while running must not drop combatRafDtMs samples',
+    ).toEqual([16, 64, 16, 16]);
+    expect(
+      res.combatWallDurationMs,
+      '[R78-6] spurious __playtestResume() while running must preserve combatWallDurationMs telescoping continuity (4 + 16 + 64 + 16 + 16 = 116ms)',
+    ).toBeCloseTo(116, 4);
+    expect(
+      res.combatLongTaskCount,
+      '[R78-6] spurious __playtestResume() while running must not clear lastWindowWasCombat and drop inter-frame combat LongTasks',
+    ).toBe(1);
+    expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+  });
+
+  it('duplicate __playtestResume() calls after finished === true emit { type: "done" } strictly once for both final-screenshot and screenshot-free runs', () => {
+    // Subcase A: screenshotsEnabled=true (final screenshot pause -> legitimate resume -> duplicate resumes)
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 3,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(4),
+        }),
+      );
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(4),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      for (let f = 1; f <= 3; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      // Pump post-paint screenshotNotifyRafHandle for 'final' screenshot
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      expect(
+        box.notifications.filter((n) => n['type'] === 'screenshot' && n['key'] === 'final'),
+      ).toHaveLength(1);
+      expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(0);
+
+      // Legitimate final resume emits 'done' once; duplicate resumes MUST be no-ops
+      box.resumeFromPause();
+      expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+      box.resumeFromPause();
+      box.resumeFromPause();
+      expect(
+        box.notifications.filter((n) => n['type'] === 'done'),
+        '[R78-6] duplicate __playtestResume() after final-screenshot done must emit { type: "done" } strictly once',
+      ).toHaveLength(1);
+    }
+
+    // Subcase B: screenshotsEnabled=false (immediate done -> spurious post-done resumes)
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 3,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+
+      let step = 0;
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 100,
+          turret: makeTurret(1, false),
+          horde: makeHorde(4),
+        }),
+      );
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: step,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            kills: step,
+            turret: makeTurret(1, false),
+            horde: makeHorde(4),
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+      for (let f = 1; f <= 3; f += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+      box.resumeFromPause();
+      box.resumeFromPause();
+      expect(
+        box.notifications.filter((n) => n['type'] === 'done'),
+        '[R78-6] duplicate __playtestResume() after screenshot-free done must emit { type: "done" } strictly once',
+      ).toHaveLength(1);
+    }
+  });
+
+  it('positive control: legitimate pause -> resume across warmup-complete, mid-run screenshot, steady-baseline, end-phase-enter, and final screenshot resumes cleanly and emits { type: "done" } once', () => {
+    const box = createVmHarnessSandbox({
+      mode: 'normal',
+      turretId: 'ashrain',
+      policy: 'dumb',
+      maxFrames: 20,
+      warmupFrames: 1,
+      ticksPerFrame: 1,
+      screenshotsEnabled: true,
+      steadyBaselineEnabled: true,
+    });
+
+    let step = 0;
+    box.setTelemetry(
+      makeTelemetrySnapshot({
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 100,
+        maxHp: 100,
+        turret: makeTurret(1, false),
+        horde: makeHorde(4),
+      }),
+    );
+
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(4);
+      if (step === 1) {
+        // Warmup frame 1 completes -> warmup-complete pause
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 1,
+            tide: 1,
+            phase: 'combat',
+            hp: 100,
+            maxHp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(4),
+          }),
+        );
+      } else if (step === 2) {
+        // Measured frame 1 triggers mid-run 'low-hp' screenshot pause
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 2,
+            tide: 1,
+            phase: 'combat',
+            hp: 25,
+            maxHp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(4),
+          }),
+        );
+      } else if (step === 3) {
+        // Upgrade draft sets seenUpgradePhase=true
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 3,
+            tide: 1,
+            phase: 'upgrade',
+            hp: 80,
+            maxHp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(0),
+          }),
+        );
+      } else if (step === 4) {
+        // Returning to combat triggers 'steady-baseline' pause
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 4,
+            tide: 2,
+            phase: 'combat',
+            hp: 80,
+            maxHp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(4),
+          }),
+        );
+      } else if (step === 5) {
+        // End-phase entry triggers 'end-phase-enter' pause
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 5,
+            tide: 2,
+            phase: 'defeat',
+            hp: 0,
+            maxHp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(4),
+            meta: makeMeta(false),
+          }),
+        );
+      } else {
+        // Settlement complete reaches end -> 'final' screenshot pause -> done
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick: 6,
+            tide: 2,
+            phase: 'defeat',
+            hp: 0,
+            maxHp: 100,
+            turret: makeTurret(1, false),
+            horde: makeHorde(4),
+            meta: makeMeta(true),
+          }),
+        );
+      }
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+
+    // 1. Frame 1 (warmup) -> warmup-complete
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.filter((n) => n['type'] === 'warmup-complete')).toHaveLength(1);
+    box.resumeFromPause();
+    // Immediate duplicate resume after warmup must stay a harmless no-op
+    box.resumeFromPause();
+
+    // 2. Frame 2 -> mid-run 'low-hp' screenshot pause -> flush screenshot notify rAF -> resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(
+      box.notifications.filter((n) => n['type'] === 'screenshot' && n['key'] === 'low-hp'),
+    ).toHaveLength(1);
+    box.resumeFromPause();
+
+    // 3. Frame 3 (upgrade) -> Frame 4 (combat -> steady-baseline pause) -> resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.filter((n) => n['type'] === 'steady-baseline')).toHaveLength(1);
+    box.resumeFromPause();
+
+    // 4. Frame 5 (defeat -> end-phase-enter pause) -> resume
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.notifications.filter((n) => n['type'] === 'end-phase-enter')).toHaveLength(1);
+    box.resumeFromPause();
+
+    // 5. Frame 6 (settlementReady -> final screenshot pause) -> flush notify rAF -> resume -> done
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(box.pumpOneNativeRaf()).toBe(true);
+    expect(
+      box.notifications.filter((n) => n['type'] === 'screenshot' && n['key'] === 'final'),
+    ).toHaveLength(1);
+    expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(0);
+
+    box.resumeFromPause();
+    const doneNotifs = box.notifications.filter((n) => n['type'] === 'done');
+    expect(doneNotifs).toHaveLength(1);
+    expect(doneNotifs[0]).toMatchObject({ type: 'done', outcome: 'defeat', tide: 2 });
+
+    // Trailing duplicate resume after done remains idempotent
+    box.resumeFromPause();
+    expect(box.notifications.filter((n) => n['type'] === 'done')).toHaveLength(1);
+
+    const res = box.getResult();
+    expect(res.finished).toBe(true);
+    expect(res.outcome).toBe('defeat');
+    expect(res.measuredFrames).toBe(3);
+  });
+});
+
 describe('[R77-1] Desktop empty-road RMB hysteresis, #22/next-shot overheat guard & botController.lastHoldFire sync', () => {
   function runMultiFrameDesktopCombat(params: {
     readonly turretId: 'cinderlob' | 'ashlance' | 'mawbore';
@@ -7503,4 +7892,273 @@ describe('[R77-6] Never emit tide: 0 into cdpHeapTimeline or browser-harness don
     },
     30_000,
   );
+});
+
+describe('[R78-5] Mobile empty-road fire-buffer flush >=1-frame Cool Pad hold & overheat arming guard', () => {
+  it('starting TOUCH_AIM_ID while turret.overheated === true (or overheating mid-hold before lift) does not arm aimTouchStartSimTick and emits 0 TOUCH_COOL_ID events on lift', () => {
+    const cases: readonly {
+      readonly label: string;
+      readonly frames: readonly TelemetrySnapshot[];
+    }[] = [
+      {
+        label: 'start overheated -> lift overheated',
+        frames: [
+          makeTelemetrySnapshot({
+            tick: 10,
+            ashers: [makeAsherSnapshot({ id: 7801, simX: 270, simY: 360 })],
+            turret: makeTurret(1, true, 'ashlance'),
+          }),
+          makeTelemetrySnapshot({
+            tick: 11,
+            ashers: [],
+            turret: makeTurret(1, true, 'ashlance'),
+          }),
+          makeTelemetrySnapshot({
+            tick: 12,
+            ashers: [],
+            turret: makeTurret(1, true, 'ashlance'),
+          }),
+        ],
+      },
+      {
+        label: 'start overheated -> recover before lift (proves aimTouchStartSimTick was never armed)',
+        frames: [
+          makeTelemetrySnapshot({
+            tick: 10,
+            ashers: [makeAsherSnapshot({ id: 7802, simX: 270, simY: 360 })],
+            turret: makeTurret(1, true, 'ashlance'),
+          }),
+          makeTelemetrySnapshot({
+            tick: 11,
+            ashers: [],
+            turret: makeTurret(1, false, 'ashlance'),
+          }),
+          makeTelemetrySnapshot({
+            tick: 12,
+            ashers: [],
+            turret: makeTurret(1, false, 'ashlance'),
+          }),
+        ],
+      },
+      {
+        label: 'start normal -> overheat mid-hold -> recover before lift (proves overheat clears armed window)',
+        frames: [
+          makeTelemetrySnapshot({
+            tick: 10,
+            ashers: [makeAsherSnapshot({ id: 7803, simX: 270, simY: 360 })],
+            turret: makeTurret(1, false, 'ashlance'),
+          }),
+          makeTelemetrySnapshot({
+            tick: 11,
+            ashers: [makeAsherSnapshot({ id: 7803, simX: 270, simY: 370 })],
+            turret: makeTurret(1, true, 'ashlance'),
+          }),
+          makeTelemetrySnapshot({
+            tick: 12,
+            ashers: [],
+            turret: makeTurret(1, false, 'ashlance'),
+          }),
+        ],
+      },
+    ];
+
+    for (const tc of cases) {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'dumb',
+        mobile: true,
+        maxFrames: 20,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+
+      box.setTelemetry(tc.frames[0]!);
+      let step = 0;
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        if (step < tc.frames.length) {
+          box.setTelemetry(tc.frames[step]!);
+        }
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+
+      for (let i = 0; i < tc.frames.length; i += 1) {
+        expect(box.pumpOneNativeRaf()).toBe(true);
+      }
+
+      const coolEvents = box.touchEvents.filter((ev) => ev.changedTouches.includes(2));
+      expect(
+        coolEvents,
+        `[R78-5] (${tc.label}) must not arm aimTouchStartSimTick or dispatch any TOUCH_COOL_ID=2 event`,
+      ).toEqual([]);
+      expect(
+        box.touchEvents.some((ev) => ev.type === 'touchstart' && ev.changedTouches.includes(1)),
+        `[R78-5] (${tc.label}) must still start AIM_ID=1 on engageable enemy`,
+      ).toBe(true);
+      expect(
+        box.touchEvents.some((ev) => ev.type === 'touchend' && ev.changedTouches.includes(1)),
+        `[R78-5] (${tc.label}) must cleanly lift AIM_ID=1 on empty road`,
+      ).toBe(true);
+    }
+  });
+
+  it('empty-road fire-buffer flush within <= 8 sim ticks (not overheated) holds TOUCH_COOL_ID across >= 1 full rAF frame instead of a 0 ms same-frame touchstart+touchend macro', () => {
+    // Subcase A: Road stays empty on Frame N+1 -> Frame N emits [touchend(1), touchstart(2)], Frame N+1 emits [touchend(2)]
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'dumb',
+        mobile: true,
+        maxFrames: 20,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+
+      const frames: readonly TelemetrySnapshot[] = [
+        makeTelemetrySnapshot({
+          tick: 10,
+          ashers: [makeAsherSnapshot({ id: 7810, simX: 270, simY: 360 })],
+          turret: makeTurret(1, false, 'ashlance'),
+        }),
+        makeTelemetrySnapshot({
+          tick: 11,
+          ashers: [],
+          turret: makeTurret(1, false, 'ashlance'),
+        }),
+        makeTelemetrySnapshot({
+          tick: 12,
+          ashers: [],
+          turret: makeTurret(1, false, 'ashlance'),
+        }),
+      ];
+
+      box.setTelemetry(frames[0]!);
+      let step = 0;
+      const activeTouchesDuringStep: number[][] = [];
+      const loop = (): void => {
+        step += 1;
+        const lastEv = box.touchEvents[box.touchEvents.length - 1];
+        activeTouchesDuringStep.push(lastEv ? [...lastEv.touches] : []);
+        box.advanceWallMs(4);
+        if (step < frames.length) {
+          box.setTelemetry(frames[step]!);
+        }
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+
+      // Frame 1 (tick 10): engageable enemy -> touchstart(AIM_ID=1)
+      const beforeF1 = box.touchEvents.length;
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      const f1Evs = box.touchEvents.slice(beforeF1);
+      expect(f1Evs).toEqual([{ type: 'touchstart', touches: [1], changedTouches: [1] }]);
+      expect(activeTouchesDuringStep[0]).toEqual([1]);
+
+      // Frame 2 (tick 11, delta=1<=8): road empties -> touchend(1) + touchstart(2) ONLY (NO same-frame touchend(2) macro!)
+      const beforeF2 = box.touchEvents.length;
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      const f2Evs = box.touchEvents.slice(beforeF2);
+      expect(
+        f2Evs,
+        '[R78-5] frame N empty-road fire-buffer flush must hold TOUCH_COOL_ID=2 without emitting same-frame 0 ms touchend(2)',
+      ).toEqual([
+        { type: 'touchend', touches: [], changedTouches: [1] },
+        { type: 'touchstart', touches: [2], changedTouches: [2] },
+      ]);
+      expect(
+        activeTouchesDuringStep[1],
+        '[R78-5] TOUCH_COOL_ID=2 must be genuinely held during frame N simulation step',
+      ).toEqual([2]);
+
+      // Frame 3 (tick 12): road still empty -> touchend(2) released strictly on subsequent frame (>= 1 rAF later)
+      const beforeF3 = box.touchEvents.length;
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      const f3Evs = box.touchEvents.slice(beforeF3);
+      expect(
+        f3Evs,
+        '[R78-5] frame N+1 must release TOUCH_COOL_ID=2 cleanly once no longer needed',
+      ).toEqual([{ type: 'touchend', touches: [], changedTouches: [2] }]);
+      expect(activeTouchesDuringStep[2]).toEqual([]);
+    }
+
+    // Subcase B: Enemy reappears on Frame N+1 -> Frame N+1 releases TOUCH_COOL_ID=2 BEFORE starting fresh TOUCH_AIM_ID=1
+    {
+      const box = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'dumb',
+        mobile: true,
+        maxFrames: 20,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+      });
+
+      const frames: readonly TelemetrySnapshot[] = [
+        makeTelemetrySnapshot({
+          tick: 10,
+          ashers: [makeAsherSnapshot({ id: 7820, simX: 270, simY: 360 })],
+          turret: makeTurret(1, false, 'ashlance'),
+        }),
+        makeTelemetrySnapshot({
+          tick: 11,
+          ashers: [],
+          turret: makeTurret(1, false, 'ashlance'),
+        }),
+        makeTelemetrySnapshot({
+          tick: 12,
+          ashers: [makeAsherSnapshot({ id: 7821, simX: 270, simY: 360 })],
+          turret: makeTurret(1, false, 'ashlance'),
+        }),
+      ];
+
+      box.setTelemetry(frames[0]!);
+      let step = 0;
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(4);
+        if (step < frames.length) {
+          box.setTelemetry(frames[step]!);
+        }
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      box.resumeFromPause();
+
+      // Frame 1: start AIM
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      // Frame 2: empty road -> touchend(1) + touchstart(2)
+      const beforeF2 = box.touchEvents.length;
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      expect(box.touchEvents.slice(beforeF2)).toEqual([
+        { type: 'touchend', touches: [], changedTouches: [1] },
+        { type: 'touchstart', touches: [2], changedTouches: [2] },
+      ]);
+
+      // Frame 3: enemy reappears -> touchend(2) first, then fresh touchstart(1)
+      const beforeF3 = box.touchEvents.length;
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      expect(
+        box.touchEvents.slice(beforeF3),
+        '[R78-5] frame N+1 enemy reappearance must release flush COOL_ID=2 before starting fresh AIM_ID=1',
+      ).toEqual([
+        { type: 'touchend', touches: [], changedTouches: [2] },
+        { type: 'touchstart', touches: [1], changedTouches: [1] },
+      ]);
+    }
+  });
 });

@@ -1070,16 +1070,19 @@ describe('Headless balance simulator', () => {
       stats: { ...mawBase.stats, fireRate: 0.001, damage: 100, projectileCount: 5, critChance: 0, knockback: 0 },
       hull: { maxHp: 100, tideClearRepair: 0 },
     };
+    const counterSalvoId = findCardByEffectKind('hit_triggered_counter_salvo').id;
+    const snareId = findCardByEffectKind('impact_snare_anchor').id;
+    const chargeCardDef = findCardByEffectKind('charge_release_cadence');
+    const chargeId = chargeCardDef.id;
+    const chargeEff = chargeCardDef.ruleHook.effects.find((e) => e.kind === 'charge_release_cadence')!;
+    const chargeDmgMult = chargeEff.kind === 'charge_release_cadence' ? chargeEff.damageMultiplier : 1.38;
     const counterSpitter: AshlingDef = {
       ...spitterBase,
-      hp: 100,
+      hp: Math.floor(100 * 0.68 * chargeDmgMult * 0.96) - 1,
       attackRange: 180,
       contactDamage: 10,
       attackCooldownSec: 5,
     };
-    const counterSalvoId = findCardByEffectKind('hit_triggered_counter_salvo').id;
-    const snareId = findCardByEffectKind('impact_snare_anchor').id;
-    const chargeId = findCardByEffectKind('charge_release_cadence').id;
     const counterRes = simulateRun({
       data: {
         ...DATA,
@@ -1093,7 +1096,7 @@ describe('Headless balance simulator', () => {
       startingCardIds: [counterSalvoId, snareId, chargeId],
       enableDraft: false,
     });
-    // Within optimalRangeMax=280, single-round counter (100 * 0.68 counter * 1.61 charge * 0.96 snare = 105.10 >= 100 HP; without charge it's only 65.28) kills attacker on 1st counter-hit and applies snare
+    // Within optimalRangeMax=280, single-round counter (100 * 0.68 counter * chargeDmgMult * 0.96 snare > counterSpitter.hp; without charge it's only 65.28) kills attacker on 1st counter-hit and applies snare
     expect(counterRes.telemetry.counterSalvoHits).toBe(1);
     expect(counterRes.telemetry.snaredHits).toBe(1);
     expect(counterRes.telemetry.totalKills).toBe(1);
@@ -11346,6 +11349,126 @@ describe('Headless balance simulator', () => {
         snareSurgeRes.tideStats[0]!.durationSec,
         '[R52-1] Boss lunge_surge must enforce BOSS_SURGE_SNARE_FLOOR_MULT (0.90) floor even under #11 0.35x snare at surgeKbResist=0',
       ).toBeLessThan(2.6);
+    });
+
+    it('[Commit 6G] mirrors R54-1 Ashencrown P3 5-escort backlash cap (35% maxHp) matching live flare-skitter budget', () => {
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const cinderDart = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      // Turret deals tiny 10 dmg/shot at 20 shots/s with deep pierce so 10× 1-HP escorts die quickly while direct damage to 99%-armor 10000-HP boss is negligible!
+      const probeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 2,
+          fireRate: 20,
+          pierce: 8,
+          armorShred: 0,
+          heatPerShot: 0,
+          critChance: 0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const weakEscort: AshlingDef = {
+        ...cinderDart,
+        hp: 1,
+        shield: 0,
+        speed: 40,
+        contactDamage: 0,
+        attackCooldownSec: 5,
+      };
+      // Start boss in P1 with threshold 0.9999 -> first 1 dmg flips to P2 (0.9998) -> second 1 dmg flips to P3 (0.40 -> 4000 HP, 0 shield, 99.9% armor, 10× onEnter cinder-dart escorts!).
+      // Uncapped P3 backlash: 10 × 7% = 70% maxHp (7000 dmg) clamps boss from 4000 HP all the way down to 1 HP -> next tick kills boss (~2s)!
+      // Live-parity R54-1 capped P3 backlash: max 5 triggers × 7% = 35% maxHp (3500 dmg) -> boss survives at ~500 HP with 99.9% armor (0.04 DPS -> survives to contact / timeout)!
+      const p3CapBoss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 10000,
+        contactDamage: 5000,
+        attackCooldownSec: 0.5,
+        phases: [
+          {
+            ...ashencrown.phases[0]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            speed: 10,
+            stopRange: 500,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[1]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.999,
+            transitionStaggerSec: 0,
+            speed: 10,
+            stopRange: 500,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.4,
+            transitionStaggerSec: 0,
+            speed: 150, // 200 u/s -> hits defense line in 5s and kills 500-HP hull if it survived backlash!
+            stopRange: 0,
+            shieldGrantRatio: 0,
+            armorHardness: 0.999,
+            summon: {
+              ashlingId: 'cinder-dart',
+              onEnterCount: 10,
+              periodicCount: 0,
+              intervalSec: 99,
+              maxTotalSummons: 10,
+              flankOffset: 10,
+            },
+            pressure: undefined,
+            chargeInterrupt: undefined,
+            ruleOverride: undefined,
+          },
+        ] as const,
+      };
+      const p3CapRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? probeTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'cinder-dart' ? weakEscort : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R54-1终烬P3反噬上限验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [p3CapBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      // With 10× uncapped backlash (7000 dmg > 4000 HP), boss drops to 1 HP immediately and dies in <2s (won === true).
+      // With R54-1 5-trigger cap (3500 dmg < 4000 HP), boss retains ~500 HP behind 99.9% armor and reaches the wall (won === false).
+      expect(
+        p3CapRes.won,
+        '[R54-1] Ashencrown P3 escort backlash must cap at 5 triggers (35% maxHp matching live 5x flare-skitter), NOT 10x7%=70% killing a 40%-HP boss',
+      ).toBe(false);
     });
   });
 });

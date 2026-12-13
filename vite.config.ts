@@ -198,6 +198,14 @@ export const PHASER_SLIM_CAMERA_MANAGER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-camera-manager.cjs',
 );
+export const PHASER_SLIM_BASE_CAMERA = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-base-camera.cjs',
+);
+export const PHASER_SLIM_TEXTURE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-texture-manager.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -451,6 +459,8 @@ export function createPhaserSlimInternalsPlugin(
   const slimSceneManager = resolveSlimTarget('tools/release/phaser-slim-scene-manager.cjs');
   const slimScaleManager = resolveSlimTarget('tools/release/phaser-slim-scale-manager.cjs');
   const slimCameraManager = resolveSlimTarget('tools/release/phaser-slim-camera-manager.cjs');
+  const slimBaseCamera = resolveSlimTarget('tools/release/phaser-slim-base-camera.cjs');
+  const slimTextureManager = resolveSlimTarget('tools/release/phaser-slim-texture-manager.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -503,6 +513,8 @@ export function createPhaserSlimInternalsPlugin(
     ['scene/SceneManager.js', slimSceneManager],
     ['scale/ScaleManager.js', slimScaleManager],
     ['cameras/2d/CameraManager.js', slimCameraManager],
+    ['cameras/2d/BaseCamera.js', slimBaseCamera],
+    ['textures/TextureManager.js', slimTextureManager],
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {
@@ -612,8 +624,8 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4F (~310 kB) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~310 kB), game-audio (~190 kB), game-data (~194 kB), game-sim (~632 kB),
+      // Slim Phaser Round-4G (~305 kB / 297.9 KiB) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~305 kB), game-audio (~190 kB), game-data (~194 kB), game-sim (~632 kB),
       // game-render (~677 kB), game-ui (~130 kB), and index (~926 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,

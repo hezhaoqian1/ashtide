@@ -1919,7 +1919,8 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       bootAndAdvanceFrame(sandbox, backToHotCombatSnap);
       const invulnReleaseEvs = sandbox.touchEvents.slice(beforeBecameInvuln);
       expect(invulnReleaseEvs.some((e) => e.type === 'touchend' && e.changedTouches[0]?.identifier === 1)).toBe(true);
-      expect(invulnReleaseEvs[invulnReleaseEvs.length - 1]!.touches).toHaveLength(0);
+      // [R78-5] Within <=8 sim ticks of AIM_ID=1 press, COOL_ID=2 is held across Frame 6 (not a 0ms macro)
+      expect(invulnReleaseEvs[invulnReleaseEvs.length - 1]!.touches.map((t) => t.identifier)).toEqual([2]);
 
       // Frame 7 -> 8: active COOL_ID=2 + AIM_ID=1 followed by intermission phase -> releases ALL active touches
       const intermissionSnap = makeTelemetry({
@@ -1965,7 +1966,7 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       expect(bossIntroEvs.some((e) => e.type === 'touchend' && e.changedTouches[0]?.identifier === 1)).toBe(true);
       expect(bossIntroEvs[bossIntroEvs.length - 1]!.touches).toHaveLength(0);
 
-      // Also verify dumb policy releases AIM_ID=1 on empty road (no blind firing)
+      // Also verify dumb policy releases AIM_ID=1 on empty road (no blind firing) and lifts >=1-frame flush COOL_ID=2 on next frame
       const dumbScript = buildBrowserHarnessScript(
         createHarnessConfig({ turretId: 'ashlance', policy: 'dumb', mobile: true }),
       );
@@ -1973,10 +1974,20 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       dumbSandbox.setTelemetry(makeTelemetry({ tick: 1, ashers: [makeAsher({ id: 76, simY: 360 })] }));
       bootPastInitialWarmupPause(dumbSandbox, makeTelemetry({ tick: 2, ashers: [] }));
       const beforeDumbEmpty = dumbSandbox.touchEvents.length;
-      bootAndAdvanceFrame(dumbSandbox);
+      bootAndAdvanceFrame(dumbSandbox, makeTelemetry({ tick: 3, ashers: [] }));
       const dumbEmptyEvs = dumbSandbox.touchEvents.slice(beforeDumbEmpty);
-      expect(dumbEmptyEvs.some((e) => e.type === 'touchend' && e.changedTouches[0]?.identifier === 1)).toBe(true);
-      expect(dumbEmptyEvs[dumbEmptyEvs.length - 1]!.touches).toHaveLength(0);
+      expect(dumbEmptyEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
+        ['touchend', 1],
+        ['touchstart', 2],
+      ]);
+      expect(dumbEmptyEvs[dumbEmptyEvs.length - 1]!.touches.map((t) => t.identifier)).toEqual([2]);
+      const beforeDumbRelease = dumbSandbox.touchEvents.length;
+      bootAndAdvanceFrame(dumbSandbox);
+      const dumbReleaseEvs = dumbSandbox.touchEvents.slice(beforeDumbRelease);
+      expect(dumbReleaseEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
+        ['touchend', 2],
+      ]);
+      expect(dumbReleaseEvs[dumbReleaseEvs.length - 1]!.touches).toHaveLength(0);
     });
 
     it('dispatches COOL_ID=2 touchstart strictly before AIM_ID=1 touchstart when wantHoldFire is true on initial press', () => {
@@ -2314,12 +2325,13 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
         expect(consumer.getFireInputBufferMs()).toBeGreaterThan(90);
         expect(consumer.tracker.isAimPointerActive()).toBe(true);
 
-        // Frame 2 (renderedFrames=1, delta=1<=8): empty road lifts AIM_ID=1 and immediately taps COOL_ID=2 to flush buffer
+        // Frame 2 (renderedFrames=1, delta=1<=8): empty road lifts AIM_ID=1 and holds COOL_ID=2 across >=1 frame to flush buffer ([R78-5])
         const beforeLift = sandbox.touchEvents.length;
         let bufferAtStepStart = -1;
         sandbox.registerGameRaf(() => {
           bufferAtStepStart = consumer.getFireInputBufferMs();
           consumer.advanceSimTick();
+          sandbox.setTelemetry(makeTelemetry({ tick: 3, ashers: [] }));
         });
         sandbox.pumpOneNativeRaf();
 
@@ -2327,14 +2339,11 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
         expect(liftEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
           ['touchend', 1],
           ['touchstart', 2],
-          ['touchend', 2],
         ]);
         expect(liftEvs[0]!.touches).toEqual([]);
         expect(liftEvs[0]!.targetTouches).toEqual([]);
         expect(liftEvs[1]!.touches.map((t) => t.identifier)).toEqual([2]);
         expect(liftEvs[1]!.targetTouches.map((t) => t.identifier)).toEqual([2]);
-        expect(liftEvs[2]!.touches).toEqual([]);
-        expect(liftEvs[2]!.targetTouches).toEqual([]);
         const coolTapPt = clientToSim(
           PORTRAIT_MOBILE_RECT,
           liftEvs[1]!.changedTouches[0]!.clientX,
@@ -2346,6 +2355,23 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
         expect(consumer.getFireInputBufferMs()).toBe(0);
         expect(consumer.isPointerDownLeft()).toBe(false);
         expect(consumer.tracker.isAimPointerActive()).toBe(false);
+        expect(consumer.tracker.isCoolPadHeld()).toBe(true);
+        expect(consumer.tracker.hasActiveTouchPointer()).toBe(true);
+
+        // Frame 3: releases COOL_ID=2 cleanly on subsequent rAF (>=1 frame hold)
+        const beforeCoolRelease = sandbox.touchEvents.length;
+        sandbox.registerGameRaf(() => {
+          consumer.advanceSimTick();
+        });
+        sandbox.pumpOneNativeRaf();
+
+        const releaseEvs = sandbox.touchEvents.slice(beforeCoolRelease);
+        expect(releaseEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
+          ['touchend', 2],
+        ]);
+        expect(releaseEvs[0]!.touches).toEqual([]);
+        expect(releaseEvs[0]!.targetTouches).toEqual([]);
+        expect(consumer.getFireInputBufferMs()).toBe(0);
         expect(consumer.tracker.isCoolPadHeld()).toBe(false);
         expect(consumer.tracker.hasActiveTouchPointer()).toBe(false);
       }
@@ -2385,6 +2411,7 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
         const beforeBoundaryLift = sandbox.touchEvents.length;
         sandbox.registerGameRaf(() => {
           consumer.advanceSimTick();
+          sandbox.setTelemetry(makeTelemetry({ tick: 10, ashers: [] }));
         });
         sandbox.pumpOneNativeRaf();
 
@@ -2392,9 +2419,20 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
         expect(boundaryEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
           ['touchend', 1],
           ['touchstart', 2],
-          ['touchend', 2],
         ]);
         expect(consumer.getFireInputBufferMs()).toBe(0);
+        expect(consumer.tracker.isCoolPadHeld()).toBe(true);
+
+        const beforeBoundaryRelease = sandbox.touchEvents.length;
+        sandbox.registerGameRaf(() => {
+          consumer.advanceSimTick();
+        });
+        sandbox.pumpOneNativeRaf();
+        expect(
+          sandbox.touchEvents
+            .slice(beforeBoundaryRelease)
+            .map((e) => [e.type, e.changedTouches[0]?.identifier]),
+        ).toEqual([['touchend', 2]]);
         expect(consumer.tracker.hasActiveTouchPointer()).toBe(false);
       }
 
@@ -2477,6 +2515,7 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
         sandbox.registerGameRaf(() => {
           bufferAfterRearmedFlush = consumer.getFireInputBufferMs();
           consumer.advanceSimTick();
+          sandbox.setTelemetry(makeTelemetry({ tick: 23, ashers: [] }));
         });
         sandbox.pumpOneNativeRaf();
 
@@ -2484,9 +2523,20 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
         expect(rearmedEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
           ['touchend', 1],
           ['touchstart', 2],
-          ['touchend', 2],
         ]);
         expect(bufferAfterRearmedFlush).toBe(0);
+        expect(consumer.tracker.isCoolPadHeld()).toBe(true);
+
+        const beforeRearmedRelease = sandbox.touchEvents.length;
+        sandbox.registerGameRaf(() => {
+          consumer.advanceSimTick();
+        });
+        sandbox.pumpOneNativeRaf();
+        expect(
+          sandbox.touchEvents
+            .slice(beforeRearmedRelease)
+            .map((e) => [e.type, e.changedTouches[0]?.identifier]),
+        ).toEqual([['touchend', 2]]);
         expect(consumer.tracker.hasActiveTouchPointer()).toBe(false);
       }
 
@@ -2596,12 +2646,13 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       expect(consumer.getFireInputBufferMs()).toBeGreaterThan(50);
 
       // Frame 11 (renderedFrames=10, deltaRenderedFrames=10>8, but deltaTick=5-1=4<=8):
-      // Empty road lifts AIM_ID=1 and MUST still flush non-zero fireInputBufferMs via COOL_ID=2 tap.
+      // Empty road lifts AIM_ID=1 and MUST still flush non-zero fireInputBufferMs via >=1-frame COOL_ID=2 hold.
       const beforeHitstopLift = sandbox.touchEvents.length;
       let bufferAtStepStart = -1;
       sandbox.registerGameRaf(() => {
         bufferAtStepStart = consumer.getFireInputBufferMs();
         consumer.advanceSimTick();
+        sandbox.setTelemetry(makeTelemetry({ tick: 6, hitstopMs: 0, ashers: [] }));
       });
       sandbox.pumpOneNativeRaf();
 
@@ -2609,10 +2660,22 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       expect(hitstopLiftEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
         ['touchend', 1],
         ['touchstart', 2],
-        ['touchend', 2],
       ]);
       expect(bufferAtStepStart).toBe(0);
       expect(consumer.getFireInputBufferMs()).toBe(0);
+      expect(consumer.tracker.isCoolPadHeld()).toBe(true);
+
+      // Frame 12: releases COOL_ID=2 cleanly on subsequent rAF
+      const beforeHitstopRelease = sandbox.touchEvents.length;
+      sandbox.registerGameRaf(() => {
+        consumer.advanceSimTick();
+      });
+      sandbox.pumpOneNativeRaf();
+      expect(
+        sandbox.touchEvents
+          .slice(beforeHitstopRelease)
+          .map((e) => [e.type, e.changedTouches[0]?.identifier]),
+      ).toEqual([['touchend', 2]]);
       expect(consumer.tracker.hasActiveTouchPointer()).toBe(false);
     });
 
@@ -2873,12 +2936,19 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       expect(consumer.tracker.isCoolPadHeld()).toBe(false);
       expect(consumer.getFireInputBufferMs()).toBeGreaterThan(90);
 
-      // Frame 6 (tick=21, deltaTick=1<=8): empty road lifts fresh AIM_ID=1 -> MUST flush non-zero buffer via COOL_ID=2 tap
+      // Frame 6 (tick=21, deltaTick=1<=8): empty road lifts fresh AIM_ID=1 -> MUST flush non-zero buffer via >=1-frame COOL_ID=2 hold
       const beforeRearmedLift = sandbox.touchEvents.length;
       let rearmedBufferAtStepStart = -1;
       sandbox.registerGameRaf(() => {
         rearmedBufferAtStepStart = consumer.getFireInputBufferMs();
         consumer.advanceSimTick();
+        sandbox.setTelemetry(
+          makeTelemetry({
+            tick: 22,
+            ashers: [],
+            turret: makeTurret(15, 1),
+          }),
+        );
       });
       sandbox.pumpOneNativeRaf();
 
@@ -2886,10 +2956,22 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       expect(rearmedLiftEvs.map((e) => [e.type, e.changedTouches[0]?.identifier])).toEqual([
         ['touchend', 1],
         ['touchstart', 2],
-        ['touchend', 2],
       ]);
       expect(rearmedBufferAtStepStart).toBe(0);
       expect(consumer.getFireInputBufferMs()).toBe(0);
+      expect(consumer.tracker.isCoolPadHeld()).toBe(true);
+
+      // Frame 7: releases COOL_ID=2 cleanly on subsequent rAF
+      const beforeRearmedRelease = sandbox.touchEvents.length;
+      sandbox.registerGameRaf(() => {
+        consumer.advanceSimTick();
+      });
+      sandbox.pumpOneNativeRaf();
+      expect(
+        sandbox.touchEvents
+          .slice(beforeRearmedRelease)
+          .map((e) => [e.type, e.changedTouches[0]?.identifier]),
+      ).toEqual([['touchend', 2]]);
       expect(consumer.tracker.hasActiveTouchPointer()).toBe(false);
     });
 
@@ -3114,22 +3196,35 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       expect(consumer.isUiPointerActive()).toBe(false);
       expect(consumer.getFireInputBufferMs()).toBeGreaterThan(90);
 
-      // Immediate next frame empties road (deltaTick=1<=8, no COOL_ID=2 pressed): AIM_ID=1 lifts & COOL_ID=2 tap flushes non-zero fireInputBufferMs -> 0
+      // Immediate next frame empties road (deltaTick=1<=8, no COOL_ID=2 pressed): AIM_ID=1 lifts & COOL_ID=2 holds >=1 frame to flush fireInputBufferMs -> 0
       const traceBeforePostResumeFlush = consumer.trace.length;
       let postResumeBufferAtStep = -1;
       sandbox.registerGameRaf(() => {
         postResumeBufferAtStep = consumer.getFireInputBufferMs();
         consumer.advanceSimTick();
+        sandbox.setTelemetry(makeTelemetry({ tick: 46, phase: 'combat', ashers: [], turret: makeHotTurret(20, 1) }));
       });
       sandbox.pumpOneNativeRaf();
       const postResumeFlushTrace = consumer.trace.slice(traceBeforePostResumeFlush);
       expect(postResumeFlushTrace.map((e) => [e.eventType, e.touchId])).toEqual([
         ['touchend', 1],
         ['touchstart', 2],
-        ['touchend', 2],
       ]);
       expect(postResumeBufferAtStep).toBe(0);
       expect(consumer.getFireInputBufferMs()).toBe(0);
+      expect(consumer.tracker.isAimPointerActive()).toBe(false);
+      expect(consumer.tracker.isCoolPadHeld()).toBe(true);
+      expect(consumer.isUiPointerActive()).toBe(false);
+
+      // Next rAF releases COOL_ID=2 cleanly, leaving 0 active Phaser pointer slots
+      const traceBeforePostResumeRelease = consumer.trace.length;
+      sandbox.registerGameRaf(() => {
+        consumer.advanceSimTick();
+      });
+      sandbox.pumpOneNativeRaf();
+      expect(
+        consumer.trace.slice(traceBeforePostResumeRelease).map((e) => [e.eventType, e.touchId]),
+      ).toEqual([['touchend', 2]]);
       expect(consumer.tracker.isAimPointerActive()).toBe(false);
       expect(consumer.tracker.isCoolPadHeld()).toBe(false);
       expect(consumer.isUiPointerActive()).toBe(false);
