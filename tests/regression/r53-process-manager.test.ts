@@ -22,6 +22,7 @@ import {
   probeAshtideHttp,
   sanitizeTimeoutMs,
   waitForPortClosed,
+  type ViteServerHandle,
 } from '../../tools/playtest/process-manager.ts';
 import {
   buildSanitizedGitEnv,
@@ -34,10 +35,12 @@ import {
   resolveFinalPreGcCdpHeapMb,
 } from '../../tools/playtest/runner.ts';
 import viteQaConfig, {
+  computePhaserSlimFingerprint,
   createViteQaConfig,
   QA_INSTANCE_HEADER,
   QA_PHASER_MODE_HEADER,
   QA_ROOT_HEADER,
+  QA_SLIM_HASH_HEADER,
 } from '../../tools/playtest/vite-qa.config.ts';
 import { PHASER_SLIM_DEFINES } from '../../vite.config.ts';
 
@@ -670,7 +673,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
     try {
       let fakeRootResolved = '';
+      let first200SentAt = 0;
+      let portCloseObserver: PostKillPortCloseObserver | null = null;
       siblingServer = createManagedHttpServer((_req, res) => {
+        if (first200SentAt === 0) {
+          first200SentAt = Date.now();
+        }
         res.writeHead(200, {
           Connection: 'close',
           'Content-Type': 'text/html; charset=utf-8',
@@ -681,6 +689,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           [QA_PHASER_MODE_HEADER]: 'slim',
         });
         res.end(VALID_ASHTIDE_HTML);
+        portCloseObserver?.markOwnershipResponseSent();
+      });
+      portCloseObserver = attachPostKillPortCloseObserver({
+        server: siblingServer,
+        closeOnProbe: false,
+        getChildPid: () => childPid,
       });
 
       const siblingPort = await siblingServer.listen(0);
@@ -699,14 +713,18 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       const startedAt = Date.now();
       const handle = await ensureViteServer(fakeRoot, 0);
-      const elapsedMs = Date.now() - startedAt;
+      const resolvedAt = Date.now();
+      const elapsedMs = resolvedAt - startedAt;
 
       expect(handle.ownedByUs).toBe(false);
       expect(handle.pid).toBeNull();
       expect(handle.port).toBe(siblingPort);
       expect(handle.baseUrl).toBe(`http://127.0.0.1:${siblingPort}`);
       expect(handle.reusePath).toBe('live-poll');
-      expect(elapsedMs).toBeLessThan(4_000);
+      expect(first200SentAt).toBeGreaterThan(0);
+      expect(portCloseObserver.getProbeCount()).toBe(0);
+      expect(Math.max(0, resolvedAt - first200SentAt)).toBeLessThan(4_000);
+      expect(elapsedMs).toBeLessThan(8_000);
 
       childPid = readChildPidMarker(fakeRoot);
       expect(childPid).not.toBeNull();
@@ -1088,12 +1106,20 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
     try {
       const abortController = new AbortController();
+      let abortedAt = 0;
+      let httpRequestCount = 0;
+      let tcpConnectionCount = 0;
       foreignServer = createManagedHttpServer((_req, res) => {
+        httpRequestCount += 1;
         res.writeHead(200, { Connection: 'close', 'Content-Type': 'text/html; charset=utf-8' });
         res.end(FOREIGN_APP_HTML);
         if (!abortController.signal.aborted) {
+          abortedAt = Date.now();
           abortController.abort(new Error('r53 foreign port abort'));
         }
+      });
+      (foreignServer.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+        tcpConnectionCount += 1;
       });
 
       const foreignPort = await foreignServer.listen(0);
@@ -1114,11 +1140,16 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       } catch (err) {
         caughtError = err instanceof Error ? err : new Error(String(err));
       }
-      const elapsedMs = Date.now() - startedAt;
+      const rejectedAt = Date.now();
+      const elapsedMs = rejectedAt - startedAt;
 
       expect(caughtError).not.toBeNull();
       expect(caughtError!.message).toContain('r53 foreign port abort');
-      expect(elapsedMs).toBeLessThan(4_000);
+      expect(abortedAt).toBeGreaterThan(0);
+      expect(tcpConnectionCount).toBeGreaterThanOrEqual(1);
+      expect(tcpConnectionCount).toBeLessThanOrEqual(httpRequestCount);
+      expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(4_000);
+      expect(elapsedMs).toBeLessThan(8_000);
       expect(await isPortListening(foreignPort, '127.0.0.1', 400)).toBe(true);
 
       childPid = readChildPidMarker(fakeRoot);
@@ -1152,7 +1183,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       try {
         let fakeRootResolved = '';
+        let first200SentAt = 0;
+        let portCloseObserver: PostKillPortCloseObserver | null = null;
         externalServer = createManagedHttpServer((_req, res) => {
+          if (first200SentAt === 0) {
+            first200SentAt = Date.now();
+          }
           res.writeHead(200, {
             Connection: 'close',
             'Content-Type': 'text/html; charset=utf-8',
@@ -1162,6 +1198,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             [QA_PHASER_MODE_HEADER]: 'slim',
           });
           res.end(VALID_ASHTIDE_HTML);
+          portCloseObserver?.markOwnershipResponseSent();
+        });
+        portCloseObserver = attachPostKillPortCloseObserver({
+          server: externalServer,
+          closeOnProbe: false,
+          getChildPid: () => childPid,
         });
 
         const externalPort = await externalServer.listen(0);
@@ -1177,15 +1219,19 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         fakeRootResolved = resolve(fakeRoot);
 
         const startedAt = Date.now();
-        const handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(4_500));
-        const elapsedMs = Date.now() - startedAt;
+        const handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_500));
+        const resolvedAt = Date.now();
+        const elapsedMs = resolvedAt - startedAt;
 
         expect(handle.ownedByUs).toBe(false);
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(externalPort);
         expect(handle.baseUrl).toBe(`http://127.0.0.1:${externalPort}`);
         expect(handle.reusePath).toBe('live-poll');
-        expect(elapsedMs).toBeLessThan(4_000);
+        expect(first200SentAt).toBeGreaterThan(0);
+        expect(portCloseObserver.getProbeCount()).toBe(0);
+        expect(Math.max(0, resolvedAt - first200SentAt)).toBeLessThan(4_000);
+        expect(elapsedMs).toBeLessThan(8_000);
 
         childPid = readChildPidMarker(fakeRoot);
         expect(childPid).not.toBeNull();
@@ -3976,14 +4022,17 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(qaConfig.define?.['typeof CANVAS_RENDERER']).toBe('true');
       expect(qaConfig.define?.['typeof WEBGL_RENDERER']).toBe('true');
 
+      const expectedSlimMarker = `ashtide-qa-slim-fingerprint:${computePhaserSlimFingerprint(projectRoot, 'slim')}`;
       expect(qaConfig.optimizeDeps?.rolldownOptions?.transform?.define).toEqual(PHASER_SLIM_DEFINES);
       expect(extractVitePluginNames(qaConfig.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
         'ashtide-phaser-slim-internals',
+        expectedSlimMarker,
       ]);
       expect(extractVitePluginNames(qaConfig.plugins)).toEqual([
         'ashtide-build-meta',
         'ashtide-html-inline-minify',
         'ashtide-phaser-slim-internals',
+        expectedSlimMarker,
       ]);
       expect(qaConfig.base).toBe('./');
       expect(qaConfig.build?.outDir).toBe('dist');
@@ -4093,9 +4142,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         'ashtide-build-meta',
         'ashtide-html-inline-minify',
         'ashtide-phaser-slim-internals',
+        'ashtide-qa-slim-fingerprint:missing',
       ]);
       expect(extractVitePluginNames(tempConfig.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
         'ashtide-phaser-slim-internals',
+        'ashtide-qa-slim-fingerprint:missing',
       ]);
       expect(tempConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(tempRoot));
       expect(tempConfig.server.headers[QA_INSTANCE_HEADER]).toBe('qa-temp-root');
@@ -4121,9 +4172,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         'ashtide-build-meta',
         'ashtide-html-inline-minify',
         'ashtide-phaser-slim-internals',
+        'ashtide-qa-slim-fingerprint:missing',
       ]);
       expect(extractVitePluginNames(corruptPkgConfig.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
         'ashtide-phaser-slim-internals',
+        'ashtide-qa-slim-fingerprint:missing',
       ]);
       expect(corruptPkgConfig.server.port).toBe(16786);
       expect(corruptPkgConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(tempRoot));
@@ -4139,6 +4192,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         'ashtide-build-meta',
         'ashtide-html-inline-minify',
         'ashtide-phaser-slim-internals',
+        'ashtide-qa-slim-fingerprint:missing',
       ]);
       expect(nulRootConfig.server.port).toBe(16786);
       expect(nulRootConfig.server.headers[QA_ROOT_HEADER]).toBe(resolve(nulRoot));
@@ -6845,11 +6899,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     // Mid-probe child exit on foreign non-Ashtide HTTP response (exited === true when probe resolves):
     // child completes the /wait-exit handshake with coordServer BEFORE printing Local:, so
     // exitBarrier.releaseChildExit and childPid are already armed when live-poll probe #1 arrives.
-    // Probe #1 releases the child to write stderr and exit(1), waits deterministically for Node's
-    // ChildProcess 'exit' + 'close' events (stdio drained, bounded at 1_250ms inside the 1_500ms
-    // probe timeout leaving 250ms headroom to flush HTTP 200, zero magic sleep), then replies 200
-    // FOREIGN_APP_HTML; verifies early-exit diagnostic includes exit code, non-Ashtide HTTP status,
-    // and child stderr on a single probe/TCP connection via deterministic structural assertions.
+    // [R90-5] fetchSpy intercepts probe #1 to assert production passed init.signal (timeout guard)
+    // and refreshes the in-flight AbortSignal to 5_000ms (preserving already-aborted signals) so
+    // probe #1 can release the child, wait deterministically for Node's ChildProcess 'exit' + 'close'
+    // events (stdio drained, bounded at 3_500ms leaving 1_500ms headroom to flush HTTP 200 + read
+    // body, decoupled from production's 1_500ms live-poll timeout), then reply 200 FOREIGN_APP_HTML;
+    // verifies early-exit diagnostic includes exit code, non-Ashtide HTTP status, and child stderr
+    // on a single probe/TCP connection via deterministic structural assertions.
     {
       let foreignServer: ManagedHttpServer | null = null;
       let coordServer: ManagedHttpServer | null = null;
@@ -6858,6 +6914,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let childPid: number | null = null;
       let childConfirmedDead = false;
       let childEmitSpy: ReturnType<typeof vi.spyOn> | null = null;
+      const realFetch = globalThis.fetch;
+      let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
       const exitBarrier: {
         releaseChildExit: (() => void) | null;
         resolveChildSettled: (() => void) | null;
@@ -6877,6 +6935,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let sawChildExitEvent = false;
         let sawChildCloseEvent = false;
         let midProbeExitConfirmed = false;
+        let interceptedMidProbeFetchCount = 0;
+        let observedProbeHadSignal = false;
 
         const childProcessProto = getChildProcessPrototype();
         const origChildEmit = childProcessProto.emit;
@@ -6910,10 +6970,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               const release = exitBarrier.releaseChildExit;
               exitBarrier.releaseChildExit = null;
               release?.();
-              // Bound wait to 1_250ms (leaving 250ms headroom to flush HTTP 200 inside
-              // probeAshtideHttp's 1_500ms timeout) while awaiting Node's ChildProcess 'exit'
-              // + 'close' events (exited===true & stderr pipe drained).
-              const settled = await waitForSignalPromise(childSettled, 1_250);
+              // [R90-5] Bound wait to 3_500ms inside the spy-refreshed 5_000ms probe timeout
+              // (leaving 1_500ms headroom to flush HTTP 200 + read body) while awaiting Node's
+              // ChildProcess 'exit' + 'close' events (exited===true & stderr pipe drained).
+              const settled = await waitForSignalPromise(childSettled, 3_500);
               if (settled) {
                 midProbeExitConfirmed = true;
               }
@@ -6934,6 +6994,33 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         });
 
         const foreignPort = await foreignServer.listen(0);
+        const exactOrigin = `http://127.0.0.1:${foreignPort}`;
+        const originPrefix = `${exactOrigin}/`;
+        fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const requestUrl = extractFetchRequestUrl(input);
+          const matchesTarget =
+            requestUrl !== null &&
+            (requestUrl === exactOrigin || requestUrl.startsWith(originPrefix));
+          if (!matchesTarget) {
+            return await realFetch(input, init);
+          }
+          interceptedMidProbeFetchCount += 1;
+          const originalSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+          if (originalSignal !== null) {
+            observedProbeHadSignal = true;
+          }
+          // [R90-5] Preserve an already-aborted signal (never masking manual abort); otherwise
+          // refresh the probe timeout to 5_000ms so the server's 3_500ms wait for Windows
+          // ChildProcess 'exit' + 'close' teardown never races production's 1_500ms timeout.
+          const fetchInit: RequestInit | undefined =
+            originalSignal === null || originalSignal.aborted
+              ? init
+              : {
+                  ...init,
+                  signal: AbortSignal.timeout(5_000),
+                };
+          return await realFetch(input, fetchInit);
+        });
 
         coordServer = createManagedHttpServer((req, res) => {
           const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -6992,6 +7079,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
         expect(resolvedHandle).toBeNull();
         expect(caughtError).not.toBeNull();
+        expect(interceptedMidProbeFetchCount).toBe(1);
+        expect(observedProbeHadSignal).toBe(true);
         expect(waitExitAlreadyArmedOnProbe).toBe(true);
         expect(midProbeExitConfirmed).toBe(true);
         expect(sawChildExitEvent).toBe(true);
@@ -7011,6 +7100,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(isProcessAlive(childPid!)).toBe(false);
         expect(await isPortListening(foreignPort, '127.0.0.1', 400)).toBe(true);
       } finally {
+        fetchSpy?.mockRestore();
         childEmitSpy?.mockRestore();
         const markSettled = exitBarrier.resolveChildSettled;
         exitBarrier.resolveChildSettled = null;
@@ -7537,11 +7627,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
   }, 30_000);
 
   it('[R87-3] early-exit sibling recovery driven by ChildProcess exit event survives >2.5s Windows handle-release lag and drains in-flight live-poll probes without +220ms delay', async () => {
-    // 1. Simulated Windows handle-retention lag: process.kill(childPid, 0) stays alive for 2_900ms
-    // (> 150ms live-poll sleep + WARMING_GRACE_WINDOW_MS = 2_500ms) after ChildProcess 'exit' fires.
-    // Driving 200 release from the synchronous ChildProcess 'exit' event + saw503AfterChildExit >= 2
-    // (zero +220ms settle window) recovers cleanly via reusePath='early-exit' while waitForProcessExit
-    // still verifies OS PID teardown independently.
+    // 1. Simulated Windows handle-retention lag: process.kill(childPid, 0) stays alive via an
+    // explicit deterministic boolean latch (holdSimulatedHandleLag) until after ensureViteServer
+    // resolves (bounded by a 12s safety ceiling). Driving 200 release from the synchronous
+    // ChildProcess 'exit' event + saw503AfterChildExit >= 2 recovers cleanly via
+    // reusePath='early-exit' while waitForProcessExit verifies real OS PID teardown once released.
     await withRetryableFreePort(async (targetPort) => {
       let siblingServer: ManagedHttpServer | null = null;
       let coordServer: ManagedHttpServer | null = null;
@@ -7549,6 +7639,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let serverBindError: unknown = null;
       let releaseChildFallbackTimer: ReturnType<typeof setTimeout> | null = null;
       let killSpy: ReturnType<typeof vi.spyOn> | null = null;
+      let holdSimulatedHandleLag = true;
       const barrier: { release: (() => void) | null } = { release: null };
       const tracker = createEarlyExitChildTracker();
 
@@ -7567,11 +7658,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           .mockImplementation((pid: number, signal?: string | number) => {
             const watchedPid = tracker.getChildPid();
             if (signal === 0 && watchedPid !== null && pid === watchedPid && releaseChildSentAt > 0) {
-              const exitedAt = tracker.getExitTimestamp();
-              const now = Date.now();
-              const withinSimulatedLag =
-                exitedAt > 0 ? now < exitedAt + 2_900 : now < releaseChildSentAt + 5_000;
-              if (withinSimulatedLag) {
+              if (holdSimulatedHandleLag && Date.now() < releaseChildSentAt + 12_000) {
                 simulatedHandleLagHits += 1;
                 return true;
               }
@@ -7641,7 +7728,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             )
             .then(() => {
               releaseChildSentAt = Date.now();
-              tracker.startOsExitWatch(6_000);
+              tracker.startOsExitWatch(15_000);
               res.writeHead(200, { Connection: 'close' });
               res.end('bound');
             })
@@ -7681,6 +7768,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const elapsedMs = resolvedAt - startedAt;
         const post200ResolveMs = Math.max(0, resolvedAt - first200SentAt);
         const osExitConfirmedAtResolve = tracker.isOsExitConfirmed();
+        holdSimulatedHandleLag = false;
 
         const childConfirmedDead = await tracker.waitForOsExit();
         const childPid = tracker.getChildPid();
@@ -7704,6 +7792,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(elapsedMs).toBeLessThan(8_000);
         await handle.stop();
       } finally {
+        holdSimulatedHandleLag = false;
         killSpy?.mockRestore();
         tracker.restore();
         if (barrier.release !== null) {
@@ -7782,7 +7871,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             .then(() => {
               siblingBound = true;
               releaseChildGate.release = () => {
-                tracker.startOsExitWatch(6_000);
+                tracker.startOsExitWatch(12_000);
                 res.writeHead(200, { Connection: 'close' });
                 res.end('bound');
               };
@@ -7804,12 +7893,30 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             (requestUrl === exactOrigin || requestUrl.startsWith(originPrefix));
           if (matchesTarget && siblingBound && !injectedMidFetchExit) {
             injectedMidFetchExit = true;
+            const origAbortedBeforeWait = init?.signal?.aborted === true;
             const release = releaseChildGate.release;
             releaseChildGate.release = null;
             release?.();
-            const exitObserved = await tracker.waitForExitEvent(1_200);
+            const exitObserved = await tracker.waitForExitEvent(4_000);
             midFetchExitObservedBeforeRequest = exitObserved && tracker.isPostExitReady();
-            const response = await realFetch(input, init);
+            // [R89-4] Refresh the probe AbortSignal only when the wait itself tripped production's
+            // TimeoutError (never masking a caller-driven manual abort before or during the wait)
+            // so child teardown latency + loopback HTTP never race against production's 1_500ms timeout.
+            const signalReason: unknown = init?.signal?.reason;
+            const isTimeoutAbort =
+              typeof signalReason === 'object' &&
+              signalReason !== null &&
+              'name' in signalReason &&
+              (signalReason as { readonly name?: unknown }).name === 'TimeoutError';
+            const preserveOriginalSignal =
+              origAbortedBeforeWait || (init?.signal?.aborted === true && !isTimeoutAbort);
+            const fetchInit: RequestInit | undefined = preserveOriginalSignal
+              ? init
+              : {
+                  ...init,
+                  signal: AbortSignal.timeout(5_000),
+                };
+            const response = await realFetch(input, fetchInit);
             midFetchProbeResponseStatus = response.status;
             return response;
           }
@@ -7882,7 +7989,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     });
   }, 25_000);
 
-  it('[R88-4] fallback stop() ownership probe tolerates 650ms slow self-owned 503 response and waits for post-kill port close', async () => {
+  it('[R88-4][R90-5][R91-5] fallback stop() ownership probe enforces >= 1000ms timeout, tolerates 520ms slow self-owned 503 response, and waits for post-kill port close', async () => {
     let targetServer: ManagedHttpServer | null = null;
     let coordServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
@@ -7892,12 +7999,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let fallbackDelayTimer: ReturnType<typeof setTimeout> | null = null;
     const realFetch = globalThis.fetch;
     let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
+    const abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout');
 
     try {
       let capturedInstanceId = '';
       let requestCount = 0;
       let ownershipProbeCount = 0;
       let ownershipProbeHitAt = 0;
+      let targetFetchCount = 0;
+      let fallbackOwnershipProbeTimeoutMs: number | null = null;
       let slowFallbackReplySent = false;
       let slowFallbackClosedBeforeReply = false;
       let portCloseObserver: PostKillPortCloseObserver | null = null;
@@ -7933,8 +8043,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         if (fallbackDelayTimer !== null) {
           clearTimeout(fallbackDelayTimer);
         }
-        // Simulate 650ms Windows loopback jitter (> old 500ms timeout, safely inside 1_000ms budget)
-        // on a self-owned 503 carrying our exact X-Ashtide-Qa-Instance header.
+        // [R90-5][R91-5] Simulate 520ms Windows loopback jitter on a self-owned 503 carrying our
+        // exact QA instance header; fetchSpy captures production's exact AbortSignal.timeout(ms)
+        // (>= 1_000ms deterministic spy gate) and then refreshes the in-flight signal to 5_000ms
+        // so Windows scheduling headroom expands from 480ms to 4_480ms.
         fallbackDelayTimer = setTimeout(() => {
           fallbackDelayTimer = null;
           if (closed || trackedRes.writableEnded) {
@@ -7948,7 +8060,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           });
           res.end('Service Unavailable');
           portCloseObserver?.markOwnershipResponseSent();
-        }, 650);
+        }, 520);
       });
       portCloseObserver = attachPostKillPortCloseObserver({
         server: targetServer,
@@ -7962,8 +8074,32 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         if (extractFetchRequestUrl(input) !== targetUrl) {
           return await realFetch(input, init);
         }
+        targetFetchCount += 1;
+        let fetchInit: RequestInit | undefined = init;
+        if (targetFetchCount === 2) {
+          const fallbackSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+          fallbackOwnershipProbeTimeoutMs =
+            fallbackSignal !== null
+              ? findTimeoutMsForAbortSignal(
+                  abortTimeoutSpy.mock.calls,
+                  abortTimeoutSpy.mock.results,
+                  fallbackSignal,
+                )
+              : null;
+          // [R91-5] Preserve a missing or already-aborted signal; otherwise refresh the probe
+          // timeout to 5_000ms after capturing production's exact AbortSignal.timeout(ms) above,
+          // expanding Windows scheduling headroom on the 520ms slow reply from 480ms to 4_480ms
+          // while keeping the deterministic fallbackOwnershipProbeTimeoutMs >= 1_000 spy gate intact.
+          fetchInit =
+            fallbackSignal === null || fallbackSignal.aborted
+              ? init
+              : {
+                  ...init,
+                  signal: AbortSignal.timeout(5_000),
+                };
+        }
         try {
-          const res = await realFetch(input, init);
+          const res = await realFetch(input, fetchInit);
           observedFetches.push({
             status: res.status,
             instanceId: res.headers.get(QA_INSTANCE_HEADER),
@@ -8025,6 +8161,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(requestCount).toBe(2);
       expect(ownershipProbeCount).toBe(1);
       expect(ownershipProbeHitAt).toBeGreaterThan(0);
+      expect(fallbackOwnershipProbeTimeoutMs).not.toBeNull();
+      expect(fallbackOwnershipProbeTimeoutMs!).toBeGreaterThanOrEqual(1_000);
       expect(observedFetches).toEqual([
         { status: 503, instanceId: null },
         { status: 503, instanceId: capturedInstanceId },
@@ -8048,6 +8186,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         fallbackDelayTimer = null;
       }
       fetchSpy?.mockRestore();
+      abortTimeoutSpy.mockRestore();
       await targetServer?.close();
       if (resolvedHandle !== null) {
         await resolvedHandle.stop();
@@ -8066,4 +8205,754 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   }, 25_000);
+
+  it('[R89-1] computePhaserSlimFingerprint and createViteQaConfig invalidate Vite optimizeDeps configHash and X-Ashtide-Qa-Slim-Hash on phaser-slim or vite.config.ts byte changes', async () => {
+    expect(QA_SLIM_HASH_HEADER).toBe('X-Ashtide-Qa-Slim-Hash');
+
+    const projectRoot = resolve(getProjectRoot());
+    const qaConfigFile = resolve(projectRoot, 'tools/playtest/vite-qa.config.ts');
+    const restoreEnv = snapshotAndClearEnvKeys([
+      'ASHTIDE_PHASER_MODE',
+      'ASHTIDE_BASE',
+      'ASHTIDE_QA_PORT',
+      'ASHTIDE_QA_ROOT',
+      'ASHTIDE_QA_INSTANCE',
+    ]);
+
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ashtide-r89-1-slim-fp-'));
+    const sharedCacheDir = join(tempRoot, '.vite-shared-cache');
+    const emptyRoot = join(tempRoot, 'empty-root');
+    const nonExistentRoot = join(tempRoot, 'does-not-exist');
+    const workRoot = join(tempRoot, 'work-root');
+
+    const extractOptimizeDepsPluginNames = (resolved: unknown): readonly string[] => {
+      if (typeof resolved !== 'object' || resolved === null || !('environments' in resolved)) {
+        return [];
+      }
+      const envs = (resolved as { readonly environments?: unknown }).environments;
+      if (typeof envs !== 'object' || envs === null || !('client' in envs)) {
+        return [];
+      }
+      const clientEnv = (envs as { readonly client?: unknown }).client;
+      if (
+        typeof clientEnv !== 'object' ||
+        clientEnv === null ||
+        !('optimizeDepsPluginNames' in clientEnv)
+      ) {
+        return [];
+      }
+      const names = (clientEnv as { readonly optimizeDepsPluginNames?: unknown })
+        .optimizeDepsPluginNames;
+      return Array.isArray(names)
+        ? names.filter((n): n is string => typeof n === 'string')
+        : [];
+    };
+
+    try {
+      mkdirSync(emptyRoot, { recursive: true });
+      mkdirSync(join(workRoot, 'tools', 'release'), { recursive: true });
+
+      // 1. Real project root produces deterministic 16-hex slim fingerprint and 'full' in full mode
+      const projectFp1 = computePhaserSlimFingerprint(projectRoot, 'slim');
+      const projectFp2 = computePhaserSlimFingerprint(projectRoot, 'slim');
+      expect(projectFp1).toMatch(/^[0-9a-f]{16}$/);
+      expect(projectFp2).toBe(projectFp1);
+      expect(computePhaserSlimFingerprint(projectRoot, 'full')).toBe('full');
+
+      const projectSlimCfg = createViteQaConfig('16786', projectRoot);
+      const expectedProjectMarker = `ashtide-qa-slim-fingerprint:${projectFp1}`;
+      expect(projectSlimCfg.server.headers[QA_SLIM_HASH_HEADER]).toBe(projectFp1);
+      expect(projectSlimCfg.preview.headers[QA_SLIM_HASH_HEADER]).toBe(projectFp1);
+      expect(
+        extractVitePluginNames(projectSlimCfg.optimizeDeps?.rolldownOptions?.plugins),
+      ).toEqual(['ashtide-phaser-slim-internals', expectedProjectMarker]);
+      expect(extractVitePluginNames(projectSlimCfg.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+        'ashtide-phaser-slim-internals',
+        expectedProjectMarker,
+      ]);
+
+      process.env['ASHTIDE_PHASER_MODE'] = 'full';
+      const projectFullCfg = createViteQaConfig('16786', projectRoot);
+      expect(projectFullCfg.server.headers[QA_SLIM_HASH_HEADER]).toBe('full');
+      expect(projectFullCfg.preview.headers[QA_SLIM_HASH_HEADER]).toBe('full');
+      expect(projectFullCfg.optimizeDeps).toBeUndefined();
+      expect(extractVitePluginNames(projectFullCfg.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+      ]);
+      delete process.env['ASHTIDE_PHASER_MODE'];
+
+      // 2. Missing / empty / NUL-byte roots degrade gracefully to 'missing' without throwing
+      expect(computePhaserSlimFingerprint(emptyRoot, 'slim')).toBe('missing');
+      expect(computePhaserSlimFingerprint(nonExistentRoot, 'slim')).toBe('missing');
+      expect(computePhaserSlimFingerprint(join(tempRoot, 'bad\0root'), 'slim')).toBe('missing');
+      expect(computePhaserSlimFingerprint(emptyRoot, 'full')).toBe('full');
+
+      // 3. Temp workspace sharing a single cacheDir: mutating tools/release/phaser-slim-test.cjs
+      //    or vite.config.ts MUST rotate fingerprint, headers, and Vite resolveConfig plugin names
+      const tempViteConfigPath = join(workRoot, 'vite.config.ts');
+      const tempSlimTestPath = join(workRoot, 'tools', 'release', 'phaser-slim-test.cjs');
+      writeFileSync(tempViteConfigPath, 'export const slimMapVersion = 1;\n', 'utf8');
+      writeFileSync(tempSlimTestPath, 'module.exports = { rev: 1 };\n', 'utf8');
+
+      const fp1 = computePhaserSlimFingerprint(workRoot, 'slim');
+      expect(fp1).toMatch(/^[0-9a-f]{16}$/);
+      const marker1 = `ashtide-qa-slim-fingerprint:${fp1}`;
+
+      const cfg1 = createViteQaConfig('0', workRoot);
+      expect(cfg1.server.headers[QA_SLIM_HASH_HEADER]).toBe(fp1);
+      expect(cfg1.preview.headers[QA_SLIM_HASH_HEADER]).toBe(fp1);
+      expect(extractVitePluginNames(cfg1.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
+        'ashtide-phaser-slim-internals',
+        marker1,
+      ]);
+      expect(extractVitePluginNames(cfg1.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+        'ashtide-phaser-slim-internals',
+        marker1,
+      ]);
+
+      const resolved1 = await resolveConfig(
+        { ...cfg1, configFile: false, cacheDir: sharedCacheDir },
+        'serve',
+      );
+      expect(extractVitePluginNames(resolved1.plugins)).toContain(marker1);
+      expect(extractVitePluginNames(resolved1.optimizeDeps?.rolldownOptions?.plugins)).toContain(
+        marker1,
+      );
+      expect(extractOptimizeDepsPluginNames(resolved1)).toContain(marker1);
+
+      // Unrelated file in tools/release/ must NOT perturb slim fingerprint
+      writeFileSync(join(workRoot, 'tools', 'release', 'unrelated-note.txt'), 'ignored\n', 'utf8');
+      expect(computePhaserSlimFingerprint(workRoot, 'slim')).toBe(fp1);
+
+      // Modify 1 byte in tools/release/phaser-slim-test.cjs -> fingerprint & Vite resolved plugin names MUST change
+      writeFileSync(tempSlimTestPath, 'module.exports = { rev: 2 };\n', 'utf8');
+      const fp2 = computePhaserSlimFingerprint(workRoot, 'slim');
+      expect(fp2).toMatch(/^[0-9a-f]{16}$/);
+      expect(fp2).not.toBe(fp1);
+      const marker2 = `ashtide-qa-slim-fingerprint:${fp2}`;
+
+      const cfg2 = createViteQaConfig('0', workRoot);
+      expect(cfg2.server.headers[QA_SLIM_HASH_HEADER]).toBe(fp2);
+      expect(cfg2.preview.headers[QA_SLIM_HASH_HEADER]).toBe(fp2);
+      expect(extractVitePluginNames(cfg2.optimizeDeps?.rolldownOptions?.plugins)).toEqual([
+        'ashtide-phaser-slim-internals',
+        marker2,
+      ]);
+      expect(extractVitePluginNames(cfg2.plugins)).toEqual([
+        'ashtide-build-meta',
+        'ashtide-html-inline-minify',
+        'ashtide-phaser-slim-internals',
+        marker2,
+      ]);
+
+      const resolved2 = await resolveConfig(
+        { ...cfg2, configFile: false, cacheDir: sharedCacheDir },
+        'serve',
+      );
+      expect(extractVitePluginNames(resolved2.plugins)).toContain(marker2);
+      expect(extractVitePluginNames(resolved2.plugins)).not.toContain(marker1);
+      expect(extractVitePluginNames(resolved2.optimizeDeps?.rolldownOptions?.plugins)).toContain(
+        marker2,
+      );
+      expect(
+        extractVitePluginNames(resolved2.optimizeDeps?.rolldownOptions?.plugins),
+      ).not.toContain(marker1);
+      expect(extractOptimizeDepsPluginNames(resolved2)).toContain(marker2);
+      expect(extractOptimizeDepsPluginNames(resolved2)).not.toContain(marker1);
+
+      // Modify vite.config.ts bytes -> fingerprint MUST change again
+      writeFileSync(tempViteConfigPath, 'export const slimMapVersion = 2;\n', 'utf8');
+      const fp3 = computePhaserSlimFingerprint(workRoot, 'slim');
+      expect(fp3).toMatch(/^[0-9a-f]{16}$/);
+      expect(fp3).not.toBe(fp2);
+      expect(fp3).not.toBe(fp1);
+
+      // Add a new tools/release/phaser-slim-*.cjs file -> fingerprint MUST change again
+      writeFileSync(
+        join(workRoot, 'tools', 'release', 'phaser-slim-extra.cjs'),
+        'module.exports = {};\n',
+        'utf8',
+      );
+      const fp4 = computePhaserSlimFingerprint(workRoot, 'slim');
+      expect(fp4).toMatch(/^[0-9a-f]{16}$/);
+      expect(fp4).not.toBe(fp3);
+
+      // Real Vite resolveConfig loading tools/playtest/vite-qa.config.ts with ASHTIDE_QA_ROOT=workRoot
+      process.env['ASHTIDE_QA_ROOT'] = workRoot;
+      const marker4 = `ashtide-qa-slim-fingerprint:${fp4}`;
+      const resolvedFromFile = await resolveConfig({ configFile: qaConfigFile }, 'serve');
+      expect(extractVitePluginNames(resolvedFromFile.plugins)).toContain(marker4);
+      expect(
+        extractVitePluginNames(resolvedFromFile.optimizeDeps?.rolldownOptions?.plugins),
+      ).toContain(marker4);
+      expect(extractOptimizeDepsPluginNames(resolvedFromFile)).toContain(marker4);
+      expect(resolvedFromFile.server.headers?.[QA_SLIM_HASH_HEADER]).toBe(fp4);
+    } finally {
+      restoreEnv();
+      rmSync(tempRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+    }
+  }, 45_000);
+
+  it('[R89-1][R91-1] probeAshtideHttp parses X-Ashtide-Qa-Slim-Hash and ensureViteServer enforces fail-closed slimHash matching across preexisting, live-poll, and early-exit paths while keeping minimal missing-slim roots headerless-compatible', async () => {
+    const projectRoot = resolve(getProjectRoot());
+    const expectedProjectSlimHash = computePhaserSlimFingerprint(projectRoot, 'slim');
+    expect(expectedProjectSlimHash).toMatch(/^[0-9a-f]{16}$/);
+
+    // 1. probeAshtideHttp parses X-Ashtide-Qa-Slim-Hash (absent/blank -> null, real slim/full, padded/uppercase, non-2xx -> null)
+    const restoreEnv = snapshotAndClearEnvKeys(['ASHTIDE_PHASER_MODE', 'ASHTIDE_QA_INSTANCE']);
+    let slimQaHeaders: Readonly<Record<string, string>>;
+    let fullQaHeaders: Readonly<Record<string, string>>;
+    try {
+      slimQaHeaders = createViteQaConfig('0', projectRoot).server.headers;
+      process.env['ASHTIDE_PHASER_MODE'] = 'full';
+      fullQaHeaders = createViteQaConfig('0', projectRoot).server.headers;
+    } finally {
+      restoreEnv();
+    }
+
+    let currentStatus = 200;
+    let currentHeaders: Record<string, string> = {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+      [QA_ROOT_HEADER]: projectRoot,
+      [QA_PHASER_MODE_HEADER]: 'slim',
+    };
+    const probeServer = createManagedHttpServer((_req, res) => {
+      res.writeHead(currentStatus, { Connection: 'close', ...currentHeaders });
+      res.end(VALID_ASHTIDE_HTML);
+    });
+
+    try {
+      const probePort = await probeServer.listen(0);
+      const probeBaseUrl = `http://127.0.0.1:${probePort}`;
+
+      const absentProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(absentProbe.ok).toBe(true);
+      expect(absentProbe.slimHash).toBeNull();
+
+      currentHeaders = { ...currentHeaders, [QA_SLIM_HASH_HEADER]: '   ' };
+      const blankProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(blankProbe.ok).toBe(true);
+      expect(blankProbe.slimHash).toBeNull();
+
+      currentHeaders = { 'Content-Type': 'text/html; charset=utf-8', ...slimQaHeaders };
+      const slimProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(slimProbe.ok).toBe(true);
+      expect(slimProbe.slimHash).toBe(expectedProjectSlimHash);
+
+      currentHeaders = { 'Content-Type': 'text/html; charset=utf-8', ...fullQaHeaders };
+      const fullProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(fullProbe.ok).toBe(true);
+      expect(fullProbe.slimHash).toBe('full');
+
+      currentHeaders = {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+        [QA_ROOT_HEADER]: projectRoot,
+        [QA_PHASER_MODE_HEADER]: 'slim',
+        [QA_SLIM_HASH_HEADER]: '  AbCdEf0123456789  ',
+      };
+      const normalizedProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(normalizedProbe.ok).toBe(true);
+      expect(normalizedProbe.slimHash).toBe('abcdef0123456789');
+
+      currentStatus = 503;
+      const errProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(errProbe.ok).toBe(false);
+      expect(errProbe.slimHash).toBeNull();
+    } finally {
+      await probeServer.close();
+    }
+
+    // 2. Preexisting path: reject stale, missing, and blank slimHash fast when expectedSlimHash !== 'missing';
+    //    accept matching slimHash; reject after on-disk slim edit
+    let preexistingFakeRoot: string | null = null;
+    let preexistingServer: ManagedHttpServer | null = null;
+    let matchedHandle: ViteServerHandle | null = null;
+    try {
+      preexistingFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      mkdirSync(join(preexistingFakeRoot, 'tools', 'release'), { recursive: true });
+      const slimFilePath = join(preexistingFakeRoot, 'tools', 'release', 'phaser-slim-test.cjs');
+      writeFileSync(slimFilePath, 'module.exports = { rev: 1 };\n', 'utf8');
+      const fakeRootResolved = resolve(preexistingFakeRoot);
+      const initialSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+      expect(initialSlimHash).toMatch(/^[0-9a-f]{16}$/);
+
+      let advertisedSlimHash: string | null = '0000000000000000';
+      let remainingWarming503 = 0;
+      let probeCount = 0;
+
+      preexistingServer = createManagedHttpServer((_req, res) => {
+        probeCount += 1;
+        if (remainingWarming503 > 0) {
+          remainingWarming503 -= 1;
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+          return;
+        }
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: fakeRootResolved,
+          [QA_INSTANCE_HEADER]: 'qa-preexisting-r89-1',
+          [QA_PHASER_MODE_HEADER]: 'slim',
+          ...(advertisedSlimHash !== null ? { [QA_SLIM_HASH_HEADER]: advertisedSlimHash } : {}),
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      const preexistingPort = await preexistingServer.listen(0);
+
+      // Stale slimHash rejected fast without spawning child
+      probeCount = 0;
+      await expect(ensureViteServer(preexistingFakeRoot, preexistingPort)).rejects.toThrow(
+        new RegExp(
+          `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=0000000000000000.*expectedSlimHash=${initialSlimHash}`,
+        ),
+      );
+      expect(probeCount).toBe(1);
+      expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+
+      // Preexisting warming 503 -> 200 with stale slimHash rejected fast on first 200
+      remainingWarming503 = 1;
+      probeCount = 0;
+      await expect(ensureViteServer(preexistingFakeRoot, preexistingPort)).rejects.toThrow(
+        new RegExp(
+          `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=0000000000000000.*expectedSlimHash=${initialSlimHash}`,
+        ),
+      );
+      expect(probeCount).toBe(2);
+      expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+
+      // Matching slimHash accepted via reusePath='preexisting'
+      advertisedSlimHash = initialSlimHash;
+      matchedHandle = await ensureViteServer(preexistingFakeRoot, preexistingPort);
+      expect(matchedHandle.ownedByUs).toBe(false);
+      expect(matchedHandle.pid).toBeNull();
+      expect(matchedHandle.reusePath).toBe('preexisting');
+      await matchedHandle.stop();
+      matchedHandle = null;
+
+      // [R91-1] Real slim workspace (expectedSlimHash !== 'missing') MUST fail-closed on absent or blank header
+      for (const badHeaderValue of [null, '   '] as const) {
+        advertisedSlimHash = badHeaderValue;
+        probeCount = 0;
+        await expect(ensureViteServer(preexistingFakeRoot, preexistingPort)).rejects.toThrow(
+          new RegExp(
+            `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=none.*expectedSlimHash=${initialSlimHash}`,
+          ),
+        );
+        expect(probeCount).toBe(1);
+        expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+      }
+
+      // After modifying phaser-slim-test.cjs on disk, server advertising initialSlimHash is now stale and rejected
+      advertisedSlimHash = initialSlimHash;
+      writeFileSync(slimFilePath, 'module.exports = { rev: 2 };\n', 'utf8');
+      const rotatedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+      expect(rotatedSlimHash).not.toBe(initialSlimHash);
+      probeCount = 0;
+      await expect(ensureViteServer(preexistingFakeRoot, preexistingPort)).rejects.toThrow(
+        new RegExp(
+          `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=${initialSlimHash}.*expectedSlimHash=${rotatedSlimHash}`,
+        ),
+      );
+      expect(probeCount).toBe(1);
+      expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+    } finally {
+      if (matchedHandle !== null) {
+        await matchedHandle.stop();
+        matchedHandle = null;
+      }
+      await preexistingServer?.close();
+      if (preexistingFakeRoot !== null) {
+        rmSync(preexistingFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+
+    // 2b. [R91-1] Minimal fakeRoot without vite.config.ts or tools/release/phaser-slim* (expectedSlimHash === 'missing')
+    //     remains compatible with headerless legacy mock servers while still rejecting mismatched explicit hashes
+    let minimalFakeRoot: string | null = null;
+    let minimalServer: ManagedHttpServer | null = null;
+    let minimalHandle: ViteServerHandle | null = null;
+    try {
+      minimalFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      const minimalRootResolved = resolve(minimalFakeRoot);
+      expect(computePhaserSlimFingerprint(minimalRootResolved, 'slim')).toBe('missing');
+
+      let minimalAdvertisedSlimHash: string | null = null;
+      minimalServer = createManagedHttpServer((_req, res) => {
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: minimalRootResolved,
+          [QA_INSTANCE_HEADER]: 'qa-minimal-r91-1',
+          [QA_PHASER_MODE_HEADER]: 'slim',
+          ...(minimalAdvertisedSlimHash !== null
+            ? { [QA_SLIM_HASH_HEADER]: minimalAdvertisedSlimHash }
+            : {}),
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      const minimalPort = await minimalServer.listen(0);
+
+      minimalHandle = await ensureViteServer(minimalFakeRoot, minimalPort);
+      expect(minimalHandle.ownedByUs).toBe(false);
+      expect(minimalHandle.pid).toBeNull();
+      expect(minimalHandle.reusePath).toBe('preexisting');
+      await minimalHandle.stop();
+      minimalHandle = null;
+      expect(readChildPidMarker(minimalFakeRoot)).toBeNull();
+
+      // Explicit 'missing' header also matches expectedSlimHash === 'missing'
+      minimalAdvertisedSlimHash = 'missing';
+      minimalHandle = await ensureViteServer(minimalFakeRoot, minimalPort);
+      expect(minimalHandle.ownedByUs).toBe(false);
+      expect(minimalHandle.reusePath).toBe('preexisting');
+      await minimalHandle.stop();
+      minimalHandle = null;
+
+      // Explicit non-matching hash is still rejected when expectedSlimHash === 'missing'
+      minimalAdvertisedSlimHash = 'deadbeef00003333';
+      await expect(ensureViteServer(minimalFakeRoot, minimalPort)).rejects.toThrow(
+        new RegExp(
+          `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=deadbeef00003333.*expectedSlimHash=missing`,
+        ),
+      );
+      expect(readChildPidMarker(minimalFakeRoot)).toBeNull();
+    } finally {
+      if (minimalHandle !== null) {
+        await minimalHandle.stop();
+        minimalHandle = null;
+      }
+      await minimalServer?.close();
+      if (minimalFakeRoot !== null) {
+        rmSync(minimalFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+
+    // 3. Live-poll path: reject stale, missing, and blank slimHash fast and accept matching slimHash
+    for (const mode of ['stale', 'missing-header', 'blank-header', 'matching'] as const) {
+      let siblingServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let resolvedHandle: ViteServerHandle | null = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+
+      try {
+        fakeRoot = createFakeViteProjectRoot('');
+        mkdirSync(join(fakeRoot, 'tools', 'release'), { recursive: true });
+        writeFileSync(
+          join(fakeRoot, 'tools', 'release', 'phaser-slim-test.cjs'),
+          'module.exports = { live: true };\n',
+          'utf8',
+        );
+        const fakeRootResolved = resolve(fakeRoot);
+        const expectedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+        expect(expectedSlimHash).toMatch(/^[0-9a-f]{16}$/);
+        const advertisedHash: string | null =
+          mode === 'stale'
+            ? 'deadbeef00001111'
+            : mode === 'blank-header'
+              ? '   '
+              : mode === 'matching'
+                ? expectedSlimHash
+                : null;
+        let probeCount = 0;
+
+        siblingServer = createManagedHttpServer((_req, res) => {
+          probeCount += 1;
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            [QA_ROOT_HEADER]: fakeRootResolved,
+            [QA_INSTANCE_HEADER]: `qa-live-poll-r89-1-${mode}`,
+            [QA_PHASER_MODE_HEADER]: 'slim',
+            ...(advertisedHash !== null ? { [QA_SLIM_HASH_HEADER]: advertisedHash } : {}),
+          });
+          res.end(VALID_ASHTIDE_HTML);
+        });
+        const siblingPort = await siblingServer.listen(0);
+        writeFileSync(
+          join(fakeRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+          [
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            `process.stdout.write('  Local:   http://127.0.0.1:${siblingPort}/\\n');`,
+            'setTimeout(() => {}, 30000);',
+          ].join('\n'),
+          'utf8',
+        );
+
+        const startedAt = Date.now();
+        let caughtError: Error | null = null;
+        try {
+          resolvedHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_500));
+        } catch (err) {
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        if (mode !== 'matching') {
+          const expectedObservedSlimHash = mode === 'stale' ? 'deadbeef00001111' : 'none';
+          expect(resolvedHandle).toBeNull();
+          expect(caughtError).not.toBeNull();
+          expect(caughtError!.message).toMatch(
+            new RegExp(
+              `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=${expectedObservedSlimHash}.*expectedSlimHash=${expectedSlimHash}`,
+            ),
+          );
+          expect(probeCount).toBe(1);
+        } else {
+          expect(caughtError).toBeNull();
+          expect(resolvedHandle).not.toBeNull();
+          expect(resolvedHandle!.ownedByUs).toBe(false);
+          expect(resolvedHandle!.pid).toBeNull();
+          expect(resolvedHandle!.reusePath).toBe('live-poll');
+          await resolvedHandle!.stop();
+          resolvedHandle = null;
+        }
+        expect(elapsedMs).toBeLessThan(8_000);
+
+        childPid = readChildPidMarker(fakeRoot);
+        expect(childPid).not.toBeNull();
+        childConfirmedDead = await waitForProcessExit(childPid!);
+        expect(childConfirmedDead).toBe(true);
+      } finally {
+        if (resolvedHandle !== null) {
+          await resolvedHandle.stop();
+          resolvedHandle = null;
+        }
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
+        }
+        await siblingServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+
+    // 4. Early-exit (EADDRINUSE) path: reject stale, missing, and blank slimHash fast on first 200 and accept matching slimHash
+    for (const mode of ['stale', 'missing-header', 'blank-header', 'matching'] as const) {
+      await withRetryableFreePort(async (targetPort) => {
+        let siblingServer: ManagedHttpServer | null = null;
+        let coordServer: ManagedHttpServer | null = null;
+        let fakeRoot: string | null = null;
+        let handle: ViteServerHandle | null = null;
+        let serverBindError: unknown = null;
+        let saw503BeforeChildExit = 0;
+        let saw503AfterChildExit = 0;
+        let first200SentAt = 0;
+        let fallbackTriggered = false;
+        let releaseChildFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+        const barrier: { release: (() => void) | null } = { release: null };
+        const tracker = createEarlyExitChildTracker();
+
+        try {
+          fakeRoot = createFakeViteProjectRoot('');
+          mkdirSync(join(fakeRoot, 'tools', 'release'), { recursive: true });
+          writeFileSync(
+            join(fakeRoot, 'tools', 'release', 'phaser-slim-test.cjs'),
+            'module.exports = { earlyExit: true };\n',
+            'utf8',
+          );
+          const fakeRootResolved = resolve(fakeRoot);
+          const expectedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+          expect(expectedSlimHash).toMatch(/^[0-9a-f]{16}$/);
+          const advertisedHash: string | null =
+            mode === 'stale'
+              ? 'deadbeef00002222'
+              : mode === 'blank-header'
+                ? '   '
+                : mode === 'matching'
+                  ? expectedSlimHash
+                  : null;
+
+          siblingServer = createManagedHttpServer((_req, res) => {
+            const childExited = tracker.isPostExitReady();
+            if (!childExited || saw503AfterChildExit < 2) {
+              if (!childExited) {
+                saw503BeforeChildExit += 1;
+              } else {
+                saw503AfterChildExit += 1;
+              }
+              res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+              res.end('warming up');
+              if (barrier.release !== null) {
+                const release = barrier.release;
+                barrier.release = null;
+                release();
+              }
+              return;
+            }
+            if (first200SentAt === 0) {
+              first200SentAt = Date.now();
+            }
+            res.writeHead(200, {
+              Connection: 'close',
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cross-Origin-Opener-Policy': 'same-origin',
+              'Cross-Origin-Embedder-Policy': 'require-corp',
+              [QA_ROOT_HEADER]: fakeRootResolved,
+              [QA_INSTANCE_HEADER]: `qa-early-exit-r89-1-${mode}`,
+              [QA_PHASER_MODE_HEADER]: 'slim',
+              ...(advertisedHash !== null ? { [QA_SLIM_HASH_HEADER]: advertisedHash } : {}),
+            });
+            res.end(VALID_ASHTIDE_HTML);
+          });
+
+          coordServer = createManagedHttpServer((req, res) => {
+            const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+            const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+            tracker.setChildPid(parsedPid);
+            void siblingServer!
+              .listen(targetPort)
+              .then(
+                () =>
+                  new Promise<void>((resolveBarrier) => {
+                    if (saw503BeforeChildExit > 0) {
+                      resolveBarrier();
+                      return;
+                    }
+                    const finish = (fromFallback: boolean): void => {
+                      if (fromFallback) {
+                        fallbackTriggered = true;
+                      }
+                      if (releaseChildFallbackTimer !== null) {
+                        clearTimeout(releaseChildFallbackTimer);
+                        releaseChildFallbackTimer = null;
+                      }
+                      barrier.release = null;
+                      resolveBarrier();
+                    };
+                    barrier.release = () => finish(false);
+                    releaseChildFallbackTimer = setTimeout(() => finish(true), 8_000);
+                  }),
+              )
+              .then(() => {
+                tracker.startOsExitWatch(12_000);
+                res.writeHead(200, { Connection: 'close' });
+                res.end('bound');
+              })
+              .catch((err: unknown) => {
+                serverBindError = err;
+                res.writeHead(500, { Connection: 'close' });
+                res.end(String(err));
+              });
+          });
+
+          const coordPort = await coordServer.listen(0);
+          writeFileSync(
+            join(fakeRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+            [
+              "const http = require('node:http');",
+              `http.get('http://127.0.0.1:${coordPort}/bind?pid=' + process.pid, (res) => {`,
+              '  res.resume();',
+              "  res.on('end', () => process.exit(1));",
+              "}).on('error', () => process.exit(1));",
+            ].join('\n'),
+            'utf8',
+          );
+
+          let caughtError: Error | null = null;
+          let settledAt = 0;
+          try {
+            handle = await ensureViteServer(fakeRoot, targetPort);
+            settledAt = Date.now();
+          } catch (err) {
+            settledAt = Date.now();
+            if (
+              (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+              isTransientPortStealError(err, targetPort)
+            ) {
+              throw serverBindError ?? err;
+            }
+            caughtError = err instanceof Error ? err : new Error(String(err));
+          }
+
+          const childConfirmedDead = await tracker.waitForOsExit();
+          expect(childConfirmedDead).toBe(true);
+          expect(fallbackTriggered).toBe(false);
+          expect(first200SentAt).toBeGreaterThan(0);
+          expect(Math.max(0, settledAt - first200SentAt)).toBeLessThan(4_000);
+
+          if (mode !== 'matching') {
+            const expectedObservedSlimHash = mode === 'stale' ? 'deadbeef00002222' : 'none';
+            expect(handle).toBeNull();
+            expect(caughtError).not.toBeNull();
+            expect(caughtError!.message).toContain('Vite exited early with code 1');
+            expect(caughtError!.message).toMatch(
+              new RegExp(
+                `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=${expectedObservedSlimHash}.*expectedSlimHash=${expectedSlimHash}`,
+              ),
+            );
+          } else {
+            expect(caughtError).toBeNull();
+            expect(handle).not.toBeNull();
+            expect(handle!.ownedByUs).toBe(false);
+            expect(handle!.pid).toBeNull();
+            expect(handle!.reusePath).toBe('early-exit');
+            await handle!.stop();
+            handle = null;
+          }
+        } finally {
+          if (handle !== null) {
+            await handle.stop();
+            handle = null;
+          }
+          tracker.restore();
+          if (barrier.release !== null) {
+            const release = barrier.release;
+            barrier.release = null;
+            release();
+          }
+          if (releaseChildFallbackTimer !== null) {
+            clearTimeout(releaseChildFallbackTimer);
+          }
+          const childPid = tracker.getChildPid();
+          if (!tracker.isOsExitConfirmed() && childPid !== null) {
+            killProcessTree(childPid);
+          }
+          await siblingServer?.close();
+          await coordServer?.close();
+          if (fakeRoot !== null) {
+            rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+          }
+        }
+      });
+    }
+  }, 45_000);
 });

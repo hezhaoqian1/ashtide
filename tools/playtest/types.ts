@@ -295,6 +295,8 @@ export interface PlaytestEnvironmentInfo {
   };
   readonly crossOriginIsolated: boolean;
   readonly timerResolutionMs: number;
+  readonly reducedMotion?: boolean;
+  readonly mobileUserAgent?: string | null;
   readonly nodeVersion: string;
   readonly platform: string;
 }

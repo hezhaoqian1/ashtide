@@ -822,6 +822,17 @@ export function buildPerfByTide(
   return perfByTide;
 }
 
+export const PLAYTEST_MOBILE_USER_AGENT =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+export const PLAYTEST_MOBILE_PLATFORM = 'Android';
+export const RUNTIME_EMULATION_PROBE_EXPRESSION =
+  '(() => { let reducedMotion = null; try { if (typeof window !== "undefined" && window !== null && typeof window.matchMedia === "function") { const mql = window.matchMedia("(prefers-reduced-motion: reduce)"); if (mql !== null && mql !== undefined && typeof mql.matches === "boolean") { reducedMotion = mql.matches; } } } catch {} let userAgent = null; try { if (typeof navigator !== "undefined" && navigator !== null && typeof navigator.userAgent === "string") { userAgent = navigator.userAgent; } } catch {} return { reducedMotion, userAgent }; })()';
+
+export interface RuntimeEmulationProbe {
+  readonly reducedMotion: boolean | undefined;
+  readonly mobileUserAgent: string | null | undefined;
+}
+
 export type DeviceEmulationCommand =
   | {
       readonly method: 'Emulation.setDeviceMetricsOverride';
@@ -833,10 +844,28 @@ export type DeviceEmulationCommand =
       };
     }
   | {
+      readonly method: 'Emulation.setEmulatedMedia';
+      readonly params: {
+        readonly features: readonly [
+          {
+            readonly name: 'prefers-reduced-motion';
+            readonly value: 'no-preference';
+          },
+        ];
+      };
+    }
+  | {
       readonly method: 'Emulation.setTouchEmulationEnabled';
       readonly params: {
         readonly enabled: true;
         readonly maxTouchPoints: number;
+      };
+    }
+  | {
+      readonly method: 'Emulation.setUserAgentOverride';
+      readonly params: {
+        readonly userAgent: string;
+        readonly platform: string;
       };
     };
 
@@ -856,17 +885,77 @@ export function buildDeviceEmulationCommands(
         mobile: isMobile,
       },
     },
+    // [R87-4] Pin prefers-reduced-motion: no-preference on desktop and mobile so host OS animation
+    // toggles (Windows/RDP/Linux) never silently change runtime VFX/particle workload across hosts.
+    {
+      method: 'Emulation.setEmulatedMedia',
+      params: {
+        features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+      },
+    },
   ];
   if (isMobile) {
-    commands.push({
-      method: 'Emulation.setTouchEmulationEnabled',
-      params: {
-        enabled: true,
-        maxTouchPoints: 5,
+    commands.push(
+      {
+        method: 'Emulation.setTouchEmulationEnabled',
+        params: {
+          enabled: true,
+          maxTouchPoints: 5,
+        },
       },
-    });
+      // [R88-1] Override UA to a fixed Android mobile string on --mobile so Phaser Device.os
+      // deterministically resolves os.desktop===false && os.android===true across Win/Linux/macOS
+      // and uniformly selects MobilePipeline under #544 autoMobilePipeline.
+      {
+        method: 'Emulation.setUserAgentOverride',
+        params: {
+          userAgent: PLAYTEST_MOBILE_USER_AGENT,
+          platform: PLAYTEST_MOBILE_PLATFORM,
+        },
+      },
+    );
   }
   return commands;
+}
+
+export async function readRuntimeEmulationProbe(
+  cdp: Pick<CdpClient, 'evaluate'>,
+  mobile: boolean,
+): Promise<RuntimeEmulationProbe> {
+  try {
+    const raw = await cdp.evaluate<{
+      readonly reducedMotion?: unknown;
+      readonly userAgent?: unknown;
+    }>(RUNTIME_EMULATION_PROBE_EXPRESSION, false, 5_000);
+    if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { reducedMotion: undefined, mobileUserAgent: undefined };
+    }
+    const rawReducedMotion = Object.prototype.hasOwnProperty.call(raw, 'reducedMotion')
+      ? raw.reducedMotion
+      : undefined;
+    const reducedMotion = typeof rawReducedMotion === 'boolean' ? rawReducedMotion : undefined;
+    const hasOwnUserAgent = Object.prototype.hasOwnProperty.call(raw, 'userAgent');
+    const rawUserAgent = hasOwnUserAgent ? raw.userAgent : undefined;
+    let mobileUserAgent: string | null | undefined;
+    if (mobile === true) {
+      if (hasOwnUserAgent) {
+        const observedUa = typeof rawUserAgent === 'string' ? rawUserAgent.trim() : '';
+        mobileUserAgent = observedUa.length > 0 ? observedUa : null;
+      } else {
+        mobileUserAgent = undefined;
+      }
+    } else if (reducedMotion !== undefined || typeof rawUserAgent === 'string') {
+      mobileUserAgent = null;
+    } else {
+      mobileUserAgent = undefined;
+    }
+    return {
+      reducedMotion,
+      mobileUserAgent,
+    };
+  } catch {
+    return { reducedMotion: undefined, mobileUserAgent: undefined };
+  }
 }
 
 export function resolveLiveSimTurretId(
@@ -1684,6 +1773,7 @@ async function executeIsolatedChromeRun(
     if (!rawResult || typeof rawResult !== 'object') {
       throw new Error('Browser harness did not return a valid result payload');
     }
+    const runtimeEmulationProbe = await readRuntimeEmulationProbe(cdp, options.mobile);
     const cdpHeap = await resolveFinalPreGcCdpHeapMb(endPhaseHeap, () =>
       readCdpHeapMetricsMb(cdp),
     );
@@ -1859,6 +1949,12 @@ async function executeIsolatedChromeRun(
         },
         crossOriginIsolated: Boolean(rawResult.crossOriginIsolated),
         timerResolutionMs: roundMetric(rawResult.timerResolutionMs ?? 0, 4),
+        ...(runtimeEmulationProbe.reducedMotion !== undefined
+          ? { reducedMotion: runtimeEmulationProbe.reducedMotion }
+          : {}),
+        ...(runtimeEmulationProbe.mobileUserAgent !== undefined
+          ? { mobileUserAgent: runtimeEmulationProbe.mobileUserAgent }
+          : {}),
         nodeVersion: process.version,
         platform: process.platform,
       },

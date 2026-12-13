@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import type { ChromeFramePace, PhaserBuildMode } from './types.ts';
+import { computePhaserSlimFingerprint, QA_SLIM_HASH_HEADER } from './vite-qa.config.ts';
 
 export const DEFAULT_PLAYTEST_PORT = 16786;
 export const DEFAULT_TMP_ROOT = 'D:\\learn-data\\.tmp';
@@ -280,6 +281,7 @@ export interface AshtideHttpProbeResult {
   readonly matchesQaRoot: boolean;
   readonly instanceId: string | null;
   readonly phaserMode: string | null;
+  readonly slimHash: string | null;
   readonly status: number;
 }
 
@@ -306,6 +308,7 @@ export async function probeAshtideHttp(
         matchesQaRoot: false,
         instanceId,
         phaserMode: null,
+        slimHash: null,
         status: res.status,
       };
     }
@@ -324,6 +327,8 @@ export async function probeAshtideHttp(
           normalizeComparablePath(qaRoot) === normalizeComparablePath(expectedQaRoot);
     const rawPhaserMode = res.headers.get('x-ashtide-qa-phaser-mode')?.trim().toLowerCase() ?? '';
     const phaserMode = rawPhaserMode.length > 0 ? rawPhaserMode : null;
+    const rawSlimHash = res.headers.get(QA_SLIM_HASH_HEADER)?.trim().toLowerCase() ?? '';
+    const slimHash = rawSlimHash.length > 0 ? rawSlimHash : null;
     return {
       ok: true,
       isAshtide,
@@ -332,6 +337,7 @@ export async function probeAshtideHttp(
       matchesQaRoot,
       instanceId,
       phaserMode,
+      slimHash,
       status: res.status,
     };
   } catch {
@@ -343,6 +349,7 @@ export async function probeAshtideHttp(
       matchesQaRoot: false,
       instanceId: null,
       phaserMode: null,
+      slimHash: null,
       status: 0,
     };
   }
@@ -356,6 +363,7 @@ const WARMING_PORT_CHECK_TIMEOUT_MS = 400;
 function isMatchingQaServerProbe(
   probe: AshtideHttpProbeResult,
   excludeInstanceId?: string,
+  expectedSlimHash?: string,
 ): probe is AshtideHttpProbeResult & { readonly phaserMode: PhaserBuildMode } {
   return (
     probe.ok &&
@@ -363,6 +371,9 @@ function isMatchingQaServerProbe(
     probe.hasCrossOriginIsolation &&
     probe.matchesQaRoot &&
     probe.phaserMode === 'slim' &&
+    (expectedSlimHash === undefined ||
+      probe.slimHash === expectedSlimHash ||
+      (expectedSlimHash === 'missing' && probe.slimHash === null)) &&
     (excludeInstanceId === undefined || probe.instanceId !== excludeInstanceId)
   );
 }
@@ -370,8 +381,13 @@ function isMatchingQaServerProbe(
 function formatIncompatibleAshtideServerDetail(
   probe: AshtideHttpProbeResult,
   expectedQaRoot: string,
+  expectedSlimHash?: string,
 ): string {
-  return `(COOP/COEP=${String(probe.hasCrossOriginIsolation)}, X-Ashtide-Qa-Root=${String(probe.qaRoot)}, expected=${expectedQaRoot}, X-Ashtide-Qa-Phaser-Mode=${probe.phaserMode ?? 'none'})`;
+  const slimHashDetail =
+    expectedSlimHash !== undefined
+      ? `, ${QA_SLIM_HASH_HEADER}=${probe.slimHash ?? 'none'}, expectedSlimHash=${expectedSlimHash}`
+      : `, ${QA_SLIM_HASH_HEADER}=${probe.slimHash ?? 'none'}`;
+  return `(COOP/COEP=${String(probe.hasCrossOriginIsolation)}, X-Ashtide-Qa-Root=${String(probe.qaRoot)}, expected=${expectedQaRoot}, X-Ashtide-Qa-Phaser-Mode=${probe.phaserMode ?? 'none'}${slimHashDetail})`;
 }
 
 type WarmingPollResult =
@@ -387,6 +403,7 @@ async function pollWarmingQaServer(options: {
   readonly port: number;
   readonly baseUrl: string;
   readonly expectedQaRoot: string;
+  readonly expectedSlimHash?: string;
   readonly graceDeadline: number;
   readonly excludeInstanceId?: string;
   readonly initialDelayMs?: number;
@@ -397,6 +414,7 @@ async function pollWarmingQaServer(options: {
     port,
     baseUrl,
     expectedQaRoot,
+    expectedSlimHash,
     graceDeadline,
     excludeInstanceId,
     initialDelayMs = 0,
@@ -439,7 +457,7 @@ async function pollWarmingQaServer(options: {
       lastProbe = probe;
     }
 
-    if (isMatchingQaServerProbe(probe, excludeInstanceId)) {
+    if (isMatchingQaServerProbe(probe, excludeInstanceId, expectedSlimHash)) {
       return { outcome: 'matched', probe };
     }
     if (probe.ok || (probe.status !== 0 && probe.status !== 503)) {
@@ -531,6 +549,7 @@ export async function ensureViteServer(
     throw createAbortError(signal);
   }
   const normalizedProjectRoot = resolve(projectRoot);
+  const expectedSlimHash = computePhaserSlimFingerprint(normalizedProjectRoot, 'slim');
 
   if (port > 0) {
     const baseUrl = `http://127.0.0.1:${port}`;
@@ -553,6 +572,7 @@ export async function ensureViteServer(
           port,
           baseUrl,
           expectedQaRoot: normalizedProjectRoot,
+          expectedSlimHash,
           graceDeadline: Date.now() + WARMING_GRACE_WINDOW_MS,
           initialDelayMs: probe.status === 0 ? 0 : WARMING_POLL_INTERVAL_MS,
           initialProbe: probe,
@@ -564,7 +584,7 @@ export async function ensureViteServer(
         portClosedDuringWarmup = pollResult.outcome === 'port-closed';
       }
       if (!portClosedDuringWarmup) {
-        if (isMatchingQaServerProbe(probe)) {
+        if (isMatchingQaServerProbe(probe, undefined, expectedSlimHash)) {
           return {
             port,
             baseUrl,
@@ -579,7 +599,7 @@ export async function ensureViteServer(
         }
         if (probe.ok && probe.isAshtide) {
           throw new Error(
-            `Port ${port} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot)}. Stop it or use a different --port.`,
+            `Port ${port} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot, expectedSlimHash)}. Stop it or use a different --port.`,
           );
         }
         throw new Error(
@@ -715,6 +735,7 @@ export async function ensureViteServer(
             port: resolvedPort,
             baseUrl: siblingBaseUrl,
             expectedQaRoot: normalizedProjectRoot,
+            expectedSlimHash,
             graceDeadline: Math.min(deadline, Date.now() + WARMING_GRACE_WINDOW_MS),
             excludeInstanceId: instanceId,
             signal,
@@ -733,7 +754,7 @@ export async function ensureViteServer(
             pollResult.probe.isAshtide
           ) {
             throw new Error(
-              `Vite exited early with code ${exitCode} while starting on port ${port}: port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(pollResult.probe, normalizedProjectRoot)}.\n${logs.join('')}`,
+              `Vite exited early with code ${exitCode} while starting on port ${port}: port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(pollResult.probe, normalizedProjectRoot, expectedSlimHash)}.\n${logs.join('')}`,
             );
           }
         }
@@ -765,7 +786,7 @@ export async function ensureViteServer(
           }
           throw createAbortError(signal);
         }
-        if (isMatchingQaServerProbe(probe)) {
+        if (isMatchingQaServerProbe(probe, undefined, expectedSlimHash)) {
           if (probe.instanceId === instanceId) {
             boundByUs = true;
             return {
@@ -792,11 +813,11 @@ export async function ensureViteServer(
           }
           if (exited) {
             throw new Error(
-              `Vite exited early with code ${exitCode} while starting on port ${port}: port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot)}.\n${logs.join('')}`,
+              `Vite exited early with code ${exitCode} while starting on port ${port}: port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot, expectedSlimHash)}.\n${logs.join('')}`,
             );
           }
           throw new Error(
-            `Port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot)}. Stop it or use a different --port.`,
+            `Port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot, expectedSlimHash)}. Stop it or use a different --port.`,
           );
         } else if (probe.ok || (probe.status !== 0 && probe.status !== 503)) {
           if (probe.instanceId === instanceId) {

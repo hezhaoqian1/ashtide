@@ -81,6 +81,7 @@ export interface BotControllerState {
   filamentAnchorX: number;
   filamentAnchorY: number;
   filamentAnchorTick: number;
+  railCorridorCommittedSide: number;
 }
 
 export interface CardConflictCatalogEntry {
@@ -176,6 +177,11 @@ export interface BotCardConstants {
   readonly filamentMaxDistRoadUnits?: number;
   readonly filamentWindowSec?: number;
   readonly filamentCorridorBasePx?: number;
+  readonly railCorridorLeftX?: number;
+  readonly railCorridorRightX?: number;
+  readonly railCorridorMutualYBandPx?: number;
+  readonly shatterBreachConeLengthPx?: number;
+  readonly shatterBreachConeHalfAngleDeg?: number;
   readonly turretBaseHeatPerShot?: Readonly<Record<string, number>>;
   readonly turretBaseFireRate?: Readonly<Record<string, number>>;
   readonly turretBaseCoolRate?: Readonly<Record<string, number>>;
@@ -314,6 +320,7 @@ export interface BotPolicyRuntime {
     inRedline?: boolean,
     idleTicksSinceShot?: number,
     controller?: BotControllerState,
+    liveShotsFired?: number | null,
   ): BotAimDecision;
   decideThrottleAction(
     policy: BotPolicyName,
@@ -957,6 +964,44 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     FILAMENT_SAFE_MIN_DIST_PX,
     FILAMENT_MAX_DIST_ROAD_UNITS * 0.75 - 5,
   );
+  // [R88-3] #34 tide-rail-corridor-protocol dynamic SSOT geometry constants (175px / 365px rails, 48u * 0.75 = 36px mutual band)
+  const RAIL_CORRIDOR_LEFT_X =
+    typeof cardConstants?.railCorridorLeftX === 'number' &&
+    Number.isFinite(cardConstants.railCorridorLeftX) &&
+    cardConstants.railCorridorLeftX > 0
+      ? Math.min(500, Math.max(40, cardConstants.railCorridorLeftX))
+      : 175;
+  const RAIL_CORRIDOR_RIGHT_X =
+    typeof cardConstants?.railCorridorRightX === 'number' &&
+    Number.isFinite(cardConstants.railCorridorRightX) &&
+    cardConstants.railCorridorRightX > 0
+      ? Math.min(500, Math.max(40, cardConstants.railCorridorRightX))
+      : 365;
+  const RAIL_CORRIDOR_MUTUAL_Y_BAND_PX =
+    typeof cardConstants?.railCorridorMutualYBandPx === 'number' &&
+    Number.isFinite(cardConstants.railCorridorMutualYBandPx) &&
+    cardConstants.railCorridorMutualYBandPx > 0
+      ? Math.min(1000, Math.max(1, cardConstants.railCorridorMutualYBandPx))
+      : 36;
+  const RAIL_CORRIDOR_MID_X = (RAIL_CORRIDOR_LEFT_X + RAIL_CORRIDOR_RIGHT_X) * 0.5;
+  // [R88-5] #40 ballistics-shatter-breach-charge dynamic SSOT 70deg cone geometry (210u * 0.75 = 157.5px, halfAngle = 35deg)
+  const SHATTER_BREACH_CONE_LENGTH_PX =
+    typeof cardConstants?.shatterBreachConeLengthPx === 'number' &&
+    Number.isFinite(cardConstants.shatterBreachConeLengthPx) &&
+    cardConstants.shatterBreachConeLengthPx > 0
+      ? Math.min(1000, Math.max(10, cardConstants.shatterBreachConeLengthPx))
+      : 157.5;
+  const SHATTER_BREACH_CONE_HALF_ANGLE_DEG =
+    typeof cardConstants?.shatterBreachConeHalfAngleDeg === 'number' &&
+    Number.isFinite(cardConstants.shatterBreachConeHalfAngleDeg) &&
+    cardConstants.shatterBreachConeHalfAngleDeg > 0
+      ? Math.min(90, Math.max(5, cardConstants.shatterBreachConeHalfAngleDeg))
+      : 35;
+  const SHATTER_BREACH_CONE_COS_HALF = Math.cos(
+    (SHATTER_BREACH_CONE_HALF_ANGLE_DEG * Math.PI) / 180,
+  );
+  const TURRET_POS = { x: TURRET_X, y: TURRET_Y };
+  const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set<number>();
   // [R47-A / R49-2 / R51-1 / R54-2 / Q9 / Batch4] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
   // synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A/3B + BATCH4B1/4B2/4A1 (60 cards).
   const DEFAULT_CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
@@ -1555,6 +1600,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       filamentAnchorX: -1,
       filamentAnchorY: -1,
       filamentAnchorTick: -1000,
+      railCorridorCommittedSide: 0,
     };
   }
 
@@ -2391,11 +2437,270 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     };
   }
 
+  function countShatterBreachConeVictims(
+    target: TelemetryAsherSnapshot,
+    engageable: readonly TelemetryAsherSnapshot[],
+    turretPos: { readonly x: number; readonly y: number },
+  ): number {
+    if (!Number.isFinite(target.simX) || !Number.isFinite(target.simY)) {
+      return 0;
+    }
+    const awayDx = target.simX - turretPos.x;
+    const awayDy = target.simY - turretPos.y;
+    const awayLen = Math.hypot(awayDx, awayDy);
+    const coneUx = awayLen > 1e-6 ? awayDx / awayLen : 0;
+    const coneUy = awayLen > 1e-6 ? awayDy / awayLen : -1;
+    let count = 0;
+    for (let i = 0; i < engageable.length; i += 1) {
+      const other = engageable[i]!;
+      if (other === target || other.id === target.id) {
+        continue;
+      }
+      if (!Number.isFinite(other.hp) || other.hp <= 0) {
+        continue;
+      }
+      if (!Number.isFinite(other.simX) || !Number.isFinite(other.simY)) {
+        continue;
+      }
+      const dx = other.simX - target.simX;
+      const dy = other.simY - target.simY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > SHATTER_BREACH_CONE_LENGTH_PX + 1e-9) {
+        continue;
+      }
+      if (dist > 1e-6 && dx * coneUx + dy * coneUy < dist * SHATTER_BREACH_CONE_COS_HALF - 1e-9) {
+        continue;
+      }
+      count += 1;
+    }
+    return count;
+  }
+
+  function computeShatterBreachWeightScale(
+    target: TelemetryAsherSnapshot,
+    engageable: readonly TelemetryAsherSnapshot[],
+  ): number {
+    if (!Number.isFinite(target.shield) || !(target.shield > 0)) {
+      return 0;
+    }
+    const victims = countShatterBreachConeVictims(target, engageable, TURRET_POS);
+    if (victims <= 0) {
+      return 0;
+    }
+    const victimFactor = Math.min(2.0, victims <= 3 ? victims * 0.45 : 1.35 + (victims - 3) * 0.25);
+    const rawMaxShield = (target as TelemetryAsherSnapshot & { readonly maxShield?: unknown }).maxShield;
+    let breakProgress = 0;
+    if (typeof rawMaxShield === 'number' && Number.isFinite(rawMaxShield) && rawMaxShield > 0) {
+      breakProgress = clamp(1 - target.shield / rawMaxShield, 0, 1);
+    } else {
+      const refScale =
+        Number.isFinite(target.maxHp) && target.maxHp > 0
+          ? Math.max(40, Math.min(240, target.maxHp * 0.85))
+          : 80;
+      breakProgress = clamp(1 - target.shield / refScale, 0, 1);
+    }
+    const nearBreakMult = 1 + breakProgress * 0.5;
+    return victimFactor * nearBreakMult;
+  }
+
+  function resolveRailCorridorPlan(
+    engageable: readonly TelemetryAsherSnapshot[],
+    appliedCardIds: readonly string[],
+    controller: BotControllerState | undefined,
+  ): {
+    readonly active: boolean;
+    readonly committedSide: -1 | 0 | 1;
+    readonly midX: number;
+    readonly mutualIds: ReadonlySet<number>;
+  } {
+    if (!hasCard(appliedCardIds, 'tide-rail-corridor-protocol') || engageable.length < 2) {
+      return {
+        active: false,
+        committedSide: 0,
+        midX: RAIL_CORRIDOR_MID_X,
+        mutualIds: EMPTY_NUMBER_SET,
+      };
+    }
+    const midX = RAIL_CORRIDOR_MID_X;
+    const yBand = RAIL_CORRIDOR_MUTUAL_Y_BAND_PX;
+    const minXSep = Math.min(60, Math.max(10, Math.abs(RAIL_CORRIDOR_RIGHT_X - RAIL_CORRIDOR_LEFT_X) * 0.5));
+    const leftAll: TelemetryAsherSnapshot[] = [];
+    const rightAll: TelemetryAsherSnapshot[] = [];
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      if (a.isBoss || !Number.isFinite(a.simX) || !Number.isFinite(a.simY)) {
+        continue;
+      }
+      if (a.simX < midX) {
+        leftAll.push(a);
+      } else {
+        rightAll.push(a);
+      }
+    }
+    if (leftAll.length === 0 || rightAll.length === 0) {
+      return {
+        active: false,
+        committedSide: 0,
+        midX,
+        mutualIds: EMPTY_NUMBER_SET,
+      };
+    }
+    const leftMutual: TelemetryAsherSnapshot[] = [];
+    const rightMutual: TelemetryAsherSnapshot[] = [];
+    const mutualIds = new Set<number>();
+    for (let i = 0; i < leftAll.length; i += 1) {
+      const l = leftAll[i]!;
+      for (let j = 0; j < rightAll.length; j += 1) {
+        const r = rightAll[j]!;
+        if (Math.abs(r.simX - l.simX) >= minXSep - 1e-9 && Math.abs(r.simY - l.simY) <= yBand + 1e-9) {
+          leftMutual.push(l);
+          mutualIds.add(l.id);
+          break;
+        }
+      }
+    }
+    if (leftMutual.length === 0) {
+      return {
+        active: false,
+        committedSide: 0,
+        midX,
+        mutualIds: EMPTY_NUMBER_SET,
+      };
+    }
+    for (let j = 0; j < rightAll.length; j += 1) {
+      const r = rightAll[j]!;
+      for (let i = 0; i < leftAll.length; i += 1) {
+        const l = leftAll[i]!;
+        if (Math.abs(r.simX - l.simX) >= minXSep - 1e-9 && Math.abs(r.simY - l.simY) <= yBand + 1e-9) {
+          rightMutual.push(r);
+          mutualIds.add(r.id);
+          break;
+        }
+      }
+    }
+    if (rightMutual.length === 0) {
+      return {
+        active: false,
+        committedSide: 0,
+        midX,
+        mutualIds: EMPTY_NUMBER_SET,
+      };
+    }
+    let frontMutualY = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < leftMutual.length; i += 1) {
+      if (leftMutual[i]!.simY > frontMutualY) {
+        frontMutualY = leftMutual[i]!.simY;
+      }
+    }
+    for (let i = 0; i < rightMutual.length; i += 1) {
+      if (rightMutual[i]!.simY > frontMutualY) {
+        frontMutualY = rightMutual[i]!.simY;
+      }
+    }
+    const bandCutoffY = frontMutualY - yBand * 2;
+    const frontLeft: TelemetryAsherSnapshot[] = [];
+    const frontRight: TelemetryAsherSnapshot[] = [];
+    for (let i = 0; i < leftMutual.length; i += 1) {
+      if (leftMutual[i]!.simY >= bandCutoffY - 1e-9) {
+        frontLeft.push(leftMutual[i]!);
+      }
+    }
+    for (let i = 0; i < rightMutual.length; i += 1) {
+      if (rightMutual[i]!.simY >= bandCutoffY - 1e-9) {
+        frontRight.push(rightMutual[i]!);
+      }
+    }
+    const prevSide =
+      controller !== undefined &&
+      (controller.railCorridorCommittedSide === -1 || controller.railCorridorCommittedSide === 1)
+        ? controller.railCorridorCommittedSide
+        : 0;
+    const computeSideStats = (
+      pool: readonly TelemetryAsherSnapshot[],
+      isPrevSide: boolean,
+    ): { readonly cost: number; readonly maxY: number; readonly minId: number } => {
+      let totalEhp = 0;
+      let minHpRatio = 1;
+      let maxY = Number.NEGATIVE_INFINITY;
+      let minId = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < pool.length; i += 1) {
+        const a = pool[i]!;
+        const safeHp = Number.isFinite(a.hp) && a.hp > 0 ? a.hp : 0;
+        const safeMaxHp = Number.isFinite(a.maxHp) && a.maxHp > 0 ? a.maxHp : Math.max(1, safeHp);
+        const safeShield = Number.isFinite(a.shield) && a.shield > 0 ? a.shield : 0;
+        totalEhp += safeHp + safeShield;
+        const hpRatio = clamp(safeHp / safeMaxHp, 0, 1);
+        if (hpRatio < minHpRatio) {
+          minHpRatio = hpRatio;
+        }
+        if (a.simY > maxY) {
+          maxY = a.simY;
+        }
+        if (a.id < minId) {
+          minId = a.id;
+        }
+      }
+      const baseEhp = totalEhp > 0 ? totalEhp : pool.length;
+      const countMult = 1 + 0.15 * Math.max(0, pool.length - 1);
+      const woundMult = 0.75 + 0.25 * minHpRatio;
+      const continuityMult = isPrevSide ? 0.78 : 1.0;
+      return {
+        cost: baseEhp * countMult * woundMult * continuityMult,
+        maxY,
+        minId,
+      };
+    };
+    const leftStats = computeSideStats(frontLeft.length > 0 ? frontLeft : leftMutual, prevSide === -1);
+    const rightStats = computeSideStats(frontRight.length > 0 ? frontRight : rightMutual, prevSide === 1);
+    let committedSide: -1 | 1;
+    if (leftStats.cost < rightStats.cost - 1e-9) {
+      committedSide = -1;
+    } else if (rightStats.cost < leftStats.cost - 1e-9) {
+      committedSide = 1;
+    } else if (leftStats.maxY > rightStats.maxY + 1e-9) {
+      committedSide = -1;
+    } else if (rightStats.maxY > leftStats.maxY + 1e-9) {
+      committedSide = 1;
+    } else {
+      committedSide = leftStats.minId <= rightStats.minId ? -1 : 1;
+    }
+    return {
+      active: true,
+      committedSide,
+      midX,
+      mutualIds,
+    };
+  }
+
+  function isCommittedMutualTarget(
+    target: TelemetryAsherSnapshot,
+    railPlan: {
+      readonly active: boolean;
+      readonly committedSide: -1 | 0 | 1;
+      readonly midX: number;
+      readonly mutualIds: ReadonlySet<number>;
+    },
+  ): boolean {
+    if (!railPlan.active || railPlan.committedSide === 0 || target.isBoss) {
+      return false;
+    }
+    if (!railPlan.mutualIds.has(target.id) || !Number.isFinite(target.simX)) {
+      return false;
+    }
+    return (target.simX < railPlan.midX ? -1 : 1) === railPlan.committedSide;
+  }
+
   function decideMawboreAim(
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
     idleTicksSinceShot?: number,
     inRedline = false,
+    railPlan: {
+      readonly active: boolean;
+      readonly committedSide: -1 | 0 | 1;
+      readonly midX: number;
+      readonly mutualIds: ReadonlySet<number>;
+    } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
   ): BotAimDecision {
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -2527,7 +2832,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         score += a.simY >= 520 ? 420 : 200;
       }
       if (hasShatterBreachCharge && a.shield > 0) {
-        score += 90;
+        score += 110 * computeShatterBreachWeightScale(a, engageable);
+      }
+      if (isCommittedMutualTarget(a, railPlan)) {
+        score += Math.max(115, RAIL_CORRIDOR_MUTUAL_Y_BAND_PX * 1.6);
       }
       if (
         hasTrenchBaffle &&
@@ -2639,6 +2947,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
     ashencrownForm = 0,
+    railPlan: {
+      readonly active: boolean;
+      readonly committedSide: -1 | 0 | 1;
+      readonly midX: number;
+      readonly mutualIds: ReadonlySet<number>;
+    } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
   ): BotAimDecision {
     // [R33-3 / R39-4 / R82-1] #37 scorch-fuel-air shrinks live SSOT cinderlob mortar blast radius (67 * 0.95 = 63.65px)
     const BLAST_RADIUS = hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')
@@ -2733,7 +3047,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         w += a.simY >= 500 ? 3.5 : 1.8;
       }
       if (hasShatterBreachCharge && a.shield > 0) {
-        w += 0.9;
+        w += 1.0 * computeShatterBreachWeightScale(a, engageable);
+      }
+      if (isCommittedMutualTarget(a, railPlan)) {
+        w += 1.15;
       }
       if (a.isBoss) {
         w += 1.5;
@@ -2831,6 +3148,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
     inRedline = false,
+    railPlan: {
+      readonly active: boolean;
+      readonly committedSide: -1 | 0 | 1;
+      readonly midX: number;
+      readonly mutualIds: ReadonlySet<number>;
+    } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
   ): BotAimDecision {
     const CORRIDOR_HALF_WIDTH = 28;
     const MAX_APEX_DIST = 880;
@@ -2944,7 +3267,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           w += b.simY >= 520 ? 4.2 : 2.0;
         }
         if (hasShatterBreachCharge && b.shield > 0) {
-          w += 0.9;
+          w += 1.0 * computeShatterBreachWeightScale(b, engageable);
+        }
+        if (isCommittedMutualTarget(b, railPlan)) {
+          w += 1.15;
         }
         if (b.isBoss) {
           w += 1.8;
@@ -3065,6 +3391,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     appliedCardIds: readonly string[],
     inRedline = false,
     shotsFired?: number,
+    railPlan: {
+      readonly active: boolean;
+      readonly committedSide: -1 | 0 | 1;
+      readonly midX: number;
+      readonly mutualIds: ReadonlySet<number>;
+    } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
   ): BotAimDecision {
     const isLance = turretId === 'ashlance';
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -3190,7 +3522,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           w += b.simY >= 520 ? 7.0 : 3.2;
         }
         if (hasShatterBreachCharge && b.shield > 0) {
-          w += 0.9;
+          w += 1.1 * computeShatterBreachWeightScale(b, engageable);
+        }
+        if (isCommittedMutualTarget(b, railPlan)) {
+          w += 1.35;
         }
         if (b.isBoss) {
           w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
@@ -3274,6 +3609,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   function decideAshrainAim(
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[],
+    railPlan: {
+      readonly active: boolean;
+      readonly committedSide: -1 | 0 | 1;
+      readonly midX: number;
+      readonly mutualIds: ReadonlySet<number>;
+    } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
   ): BotAimDecision {
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasSlagContagion = hasCard(appliedCardIds, 'ballistics-slag-contagion');
@@ -3396,7 +3737,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           if (hasVolatileAshfall && isSafeVolatileAshfallTarget(a)) {
             s += 260;
           }
-          if (hasShatterBreachCharge && a.shield > 0) s += 90;
+          if (hasShatterBreachCharge && a.shield > 0) {
+            s += 110 * computeShatterBreachWeightScale(a, engageable);
+          }
+          if (isCommittedMutualTarget(a, railPlan)) {
+            s += 140;
+          }
           if (a.isBoss) s += 250;
           if (
             s > bestFarScore + 1e-9 ||
@@ -3441,7 +3787,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       } else if (
         (hasSlagContagion && hasObservedNegativeStatus(a)) ||
         (hasShredResonance && isShredResonanceTarget(a)) ||
-        (hasShatterBreachCharge && a.shield > 0)
+        (hasShatterBreachCharge && a.shield > 0 && computeShatterBreachWeightScale(a, engageable) > 0)
       ) {
         cardSynergyTargets.push(a);
       } else if (a.kind === 'cinder-brood') {
@@ -3462,26 +3808,39 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (hasVolatileAshfall && isSafeVolatileAshfallTarget(u)) {
         rank += 3;
       }
-      if (hasShatterBreachCharge && u.shield > 0) rank += 1;
+      if (hasShatterBreachCharge && u.shield > 0 && computeShatterBreachWeightScale(u, engageable) > 0) {
+        rank += 1;
+      }
       return rank;
+    };
+    const railCreditPx = Math.max(90, RAIL_CORRIDOR_MUTUAL_Y_BAND_PX * 2.2);
+    const effectiveAshrainDist = (u: TelemetryAsherSnapshot): number => {
+      let d = Math.hypot(u.simX - TURRET_X, u.simY - TURRET_Y);
+      if (hasShatterBreachCharge && u.shield > 0) {
+        d -= computeShatterBreachWeightScale(u, engageable) * 120;
+      }
+      if (isCommittedMutualTarget(u, railPlan)) {
+        d -= railCreditPx;
+      }
+      return d;
     };
     const pickHighPriority = (pool: readonly TelemetryAsherSnapshot[]): TelemetryAsherSnapshot => {
       let best = pool[0]!;
-      let bestDistSq = (best.simX - TURRET_X) ** 2 + (best.simY - TURRET_Y) ** 2;
+      let bestEffDist = effectiveAshrainDist(best);
       for (let i = 1; i < pool.length; i += 1) {
         const cand = pool[i]!;
-        const distSq = (cand.simX - TURRET_X) ** 2 + (cand.simY - TURRET_Y) ** 2;
-        const equalDist = Math.abs(distSq - bestDistSq) <= 1e-9;
+        const candEffDist = effectiveAshrainDist(cand);
+        const equalDist = Math.abs(candEffDist - bestEffDist) <= 1e-9;
         const rankDiff = equalDist ? eliteTieRank(cand) - eliteTieRank(best) : 0;
         if (
-          distSq < bestDistSq - 1e-9 ||
+          candEffDist < bestEffDist - 1e-9 ||
           rankDiff > 0 ||
           (equalDist &&
             rankDiff === 0 &&
             (cand.simY > best.simY || (cand.simY === best.simY && cand.id < best.id)))
         ) {
           best = cand;
-          bestDistSq = distSq;
+          bestEffDist = candEffDist;
         }
       }
       return best;
@@ -3509,10 +3868,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ): boolean {
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
     const hasChargeCapacitor = hasCard(appliedCardIds, 'chassis-charge-capacitor');
-    if ((!hasChokeBore && !hasChargeCapacitor) || engageable.length < 2) {
+    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
+    const hasValidShotsFired =
+      typeof shotsFired === 'number' && Number.isFinite(shotsFired) && shotsFired >= 0;
+    const hasHalfChanceRedlineExtraHit =
+      hasRedlineGov && inRedline && !hasValidShotsFired;
+    const hasRedlinePierceActive =
+      hasRedlineGov &&
+      inRedline &&
+      (!hasValidShotsFired || (Math.trunc(shotsFired) & 1) === 0);
+    if (
+      (!hasChokeBore && !hasChargeCapacitor && !hasRedlinePierceActive) ||
+      engageable.length < 2
+    ) {
       return false;
     }
-    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
     const hasSniperHorizon = hasCard(appliedCardIds, 'ballistics-sniper-horizon');
     const scorchUrgentY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
     const spitterStopBonusPx = resolveSpitterStopBonusPx(appliedCardIds);
@@ -3551,7 +3921,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
     }
     const maxHitsPerRay = computePiercingRayCap('ashrain', appliedCardIds, inRedline, shotsFired);
-    if (maxHitsPerRay < 2) {
+    const effectiveMaxHitsPerRay = maxHitsPerRay + (hasHalfChanceRedlineExtraHit ? 1 : 0);
+    if (effectiveMaxHitsPerRay < 2) {
       return false;
     }
     for (let i = 0; i < engageable.length; i += 1) {
@@ -3585,23 +3956,24 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       aligned.sort((x, y) => x.along - y.along);
       let pierceHits = 0;
       let farPierceHits = 0;
-      const hitCap = Math.min(maxHitsPerRay, aligned.length);
+      const hitCap = Math.min(effectiveMaxHitsPerRay, aligned.length);
       for (let k = 0; k < hitCap; k += 1) {
         const hitAsher = aligned[k]!.asher;
-        pierceHits += 1;
+        const isHalfChanceHit = hasHalfChanceRedlineExtraHit && k === maxHitsPerRay;
+        pierceHits += isHalfChanceHit ? 0.5 : 1;
         if (
           hasSniperHorizon &&
           Math.hypot(hitAsher.simX - TURRET_X, hitAsher.simY - TURRET_Y) > SNIPER_FAR_WORLD_PX
         ) {
-          farPierceHits += 1;
+          farPierceHits += isHalfChanceHit ? 0.5 : 1;
         }
         if (blocksLinePierce(hitAsher)) {
           break;
         }
       }
       if (
-        pierceHits >= 2 &&
-        (!hasSniperHorizon || !hasFarSniperTarget || farPierceHits >= 1 || pierceHits >= 3)
+        (pierceHits >= 2 || (hasHalfChanceRedlineExtraHit && pierceHits >= 1.5)) &&
+        (!hasSniperHorizon || !hasFarSniperTarget || farPierceHits >= 0.5 || pierceHits >= 2.5)
       ) {
         return true;
       }
@@ -3708,6 +4080,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     rawAshencrownForm: number,
     idleTicksSinceShot: number | undefined,
     controller: BotControllerState | undefined,
+    railPlan: {
+      readonly active: boolean;
+      readonly committedSide: -1 | 0 | 1;
+      readonly midX: number;
+      readonly mutualIds: ReadonlySet<number>;
+    },
   ): BotAimDecision {
     if (
       controller === undefined ||
@@ -3794,6 +4172,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     const hasStormPylonSurge = hasCard(appliedCardIds, 'tide-storm-pylon-surge');
+    const isBreakingMutualRail =
+      railPlan.active &&
+      hasCard(appliedCardIds, 'tide-rail-corridor-protocol') &&
+      ((baseHit.x < railPlan.midX ? -1 : 1) === railPlan.committedSide ||
+        (baseHit.asher !== null && railPlan.mutualIds.has(baseHit.asher.id)));
+    const baseHitIsLeft = baseHit.x < railPlan.midX;
     let bestAlt: BotAimDecision | null = null;
     let bestAltHitX = baseHit.x;
     let bestAltHitY = baseHit.y;
@@ -3848,6 +4232,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         continue;
       }
       const tier = distFromAnchor <= FILAMENT_SAFE_MAX_DIST_PX ? 2 : 1;
+      // [R88-3] Under #34 rail-corridor-protocol + #47 twin-beam-filament, forbid non-filament tier=1
+      // (>160px) splits that cross midX away from the rail currently breaking -12% mutual DR.
+      if (isBreakingMutualRail && tier === 1 && (candHit.x < railPlan.midX) !== baseHitIsLeft) {
+        continue;
+      }
       // Protect wall-pinning Bosses (simY >= 740) from diverting onto non-filament tier=1 (>160px) fodder
       if (hasWallPinningBoss && tier < 2) {
         continue;
@@ -3888,11 +4277,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     inRedline = false,
     idleTicksSinceShot?: number,
     controller?: BotControllerState,
+    liveShotsFired?: number | null,
   ): BotAimDecision {
     const clearPendingAimHit = (): void => {
       if (controller !== undefined) {
         controller.pendingAimHitX = -1;
         controller.pendingAimHitY = -1;
+        controller.railCorridorCommittedSide = 0;
       }
     };
     if (!Array.isArray(ashers) || ashers.length === 0) {
@@ -4026,6 +4417,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     const rawAshencrownForm = detectActiveAshencrownForm(ashers);
+    const railPlan = resolveRailCorridorPlan(engageable, appliedCardIds, controller);
+    if (controller !== undefined) {
+      controller.railCorridorCommittedSide = railPlan.active ? railPlan.committedSide : 0;
+    }
 
     let baseDecision: BotAimDecision;
     switch (turretId) {
@@ -4035,25 +4430,39 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           appliedCardIds,
           idleTicksSinceShot,
           Boolean(inRedline),
+          railPlan,
         );
         break;
       case 'cinderlob':
-        baseDecision = decideCinderlobAim(engageable, appliedCardIds, rawAshencrownForm);
+        baseDecision = decideCinderlobAim(engageable, appliedCardIds, rawAshencrownForm, railPlan);
         break;
       case 'tidereel':
-        baseDecision = decideTidereelAim(engageable, appliedCardIds, Boolean(inRedline));
+        baseDecision = decideTidereelAim(engageable, appliedCardIds, Boolean(inRedline), railPlan);
         break;
       case 'ridgebreaker':
       case 'ashlance':
-        baseDecision = decidePiercingRayAim(turretId, engageable, appliedCardIds, Boolean(inRedline));
+        baseDecision = decidePiercingRayAim(
+          turretId,
+          engageable,
+          appliedCardIds,
+          Boolean(inRedline),
+          undefined,
+          railPlan,
+        );
         break;
       case 'ashrain': {
         const knownShotsFired =
-          controller !== undefined &&
-          Number.isFinite(controller.lastShotsFired) &&
-          controller.lastShotsFired >= 0
-            ? Math.trunc(controller.lastShotsFired)
-            : undefined;
+          liveShotsFired !== undefined
+            ? typeof liveShotsFired === 'number' &&
+              Number.isFinite(liveShotsFired) &&
+              liveShotsFired >= 0
+              ? Math.trunc(liveShotsFired)
+              : undefined
+            : controller !== undefined &&
+                Number.isFinite(controller.lastShotsFired) &&
+                controller.lastShotsFired >= 0
+              ? Math.trunc(controller.lastShotsFired)
+              : undefined;
         baseDecision = shouldUseAshrainPiercingRayAim(
           engageable,
           appliedCardIds,
@@ -4066,12 +4475,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               appliedCardIds,
               Boolean(inRedline),
               knownShotsFired,
+              railPlan,
             )
-          : decideAshrainAim(engageable, appliedCardIds);
+          : decideAshrainAim(engageable, appliedCardIds, railPlan);
         break;
       }
       default:
-        baseDecision = decideAshrainAim(engageable, appliedCardIds);
+        baseDecision = decideAshrainAim(engageable, appliedCardIds, railPlan);
         break;
     }
 
@@ -4084,6 +4494,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       rawAshencrownForm,
       idleTicksSinceShot,
       controller,
+      railPlan,
     );
   }
 
@@ -4106,6 +4517,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.lastLiveTurretHp = -1;
       controller.pendingAimHitX = -1;
       controller.pendingAimHitY = -1;
+      controller.railCorridorCommittedSide = 0;
       if (!hasCard(appliedCardIds, 'chassis-twin-beam-filament')) {
         controller.lastAimHitX = -1;
         controller.lastAimHitY = -1;
@@ -4490,6 +4902,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.filamentAnchorX = -1;
       controller.filamentAnchorY = -1;
       controller.filamentAnchorTick = -1000;
+      controller.railCorridorCommittedSide = 0;
       controller.lastShotsFired =
         isTideTransition &&
         typeof turret.shotsFired === 'number' &&
@@ -8531,6 +8944,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       filamentMaxDistRoadUnits: FILAMENT_MAX_DIST_ROAD_UNITS,
       filamentWindowSec: FILAMENT_WINDOW_SEC,
       filamentCorridorBasePx: FILAMENT_CORRIDOR_BASE_PX,
+      railCorridorLeftX: RAIL_CORRIDOR_LEFT_X,
+      railCorridorRightX: RAIL_CORRIDOR_RIGHT_X,
+      railCorridorMutualYBandPx: RAIL_CORRIDOR_MUTUAL_Y_BAND_PX,
+      shatterBreachConeLengthPx: SHATTER_BREACH_CONE_LENGTH_PX,
+      shatterBreachConeHalfAngleDeg: SHATTER_BREACH_CONE_HALF_ANGLE_DEG,
       turretBaseHeatPerShot: BASE_HEAT_PER_SHOT,
       turretBaseFireRate: BASE_FIRE_RATE,
       turretBaseCoolRate: BASE_COOL_RATE,

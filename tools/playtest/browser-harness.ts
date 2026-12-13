@@ -118,6 +118,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const twinBeamFilament = getAnyKnownCardDef(
     'chassis-twin-beam-filament',
   )?.ruleHook.effects.find((e) => e.kind === 'twin_beam_filament');
+  const railCorridor = getAnyKnownCardDef(
+    'tide-rail-corridor-protocol',
+  )?.ruleHook.effects.find((e) => e.kind === 'rail_corridor_protocol_tide');
+  const shatterBreach = getAnyKnownCardDef(
+    'ballistics-shatter-breach-charge',
+  )?.ruleHook.effects.find((e) => e.kind === 'shatter_breach_charge');
   const volatileAshfall = getAnyKnownCardDef('tide-volatile-ashfall')?.ruleHook.effects.find(
     (e) => e.kind === 'volatile_ashfall_tide',
   );
@@ -464,6 +470,36 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         ? twinBeamFilament.windowSec
         : 1.2,
     filamentCorridorBasePx,
+    railCorridorLeftX:
+      railCorridor?.kind === 'rail_corridor_protocol_tide' &&
+      Number.isFinite(railCorridor.leftRailX) &&
+      railCorridor.leftRailX > 0
+        ? railCorridor.leftRailX
+        : 175,
+    railCorridorRightX:
+      railCorridor?.kind === 'rail_corridor_protocol_tide' &&
+      Number.isFinite(railCorridor.rightRailX) &&
+      railCorridor.rightRailX > 0
+        ? railCorridor.rightRailX
+        : 365,
+    railCorridorMutualYBandPx:
+      railCorridor?.kind === 'rail_corridor_protocol_tide' &&
+      Number.isFinite(railCorridor.mutualYBandRoadUnits) &&
+      railCorridor.mutualYBandRoadUnits > 0
+        ? railCorridor.mutualYBandRoadUnits * ROAD_TO_WORLD_SCALE
+        : 48 * ROAD_TO_WORLD_SCALE,
+    shatterBreachConeLengthPx:
+      shatterBreach?.kind === 'shatter_breach_charge' &&
+      Number.isFinite(shatterBreach.coneLengthRoadUnits) &&
+      shatterBreach.coneLengthRoadUnits > 0
+        ? shatterBreach.coneLengthRoadUnits * ROAD_TO_WORLD_SCALE
+        : 210 * ROAD_TO_WORLD_SCALE,
+    shatterBreachConeHalfAngleDeg:
+      shatterBreach?.kind === 'shatter_breach_charge' &&
+      Number.isFinite(shatterBreach.coneHalfAngleDeg) &&
+      shatterBreach.coneHalfAngleDeg > 0
+        ? shatterBreach.coneHalfAngleDeg
+        : 35,
     turretBaseHeatPerShot,
     turretBaseFireRate,
     turretBaseCoolRate,
@@ -629,6 +665,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return;
   }
   window.__ashtidePlaytestInstalled = true;
+
+  // Compatibility shim for esbuild keepNames: true (\`npx tsx\`) injecting __name(...) into Function.prototype.toString()
+  const __name = function __name(target, value) {
+    try { Object.defineProperty(target, 'name', { value: value, configurable: true }); } catch {}
+    return target;
+  };
 
   // 1. Seed checksummed meta save v2 envelope into localStorage before app boot
   try {
@@ -1546,6 +1588,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.pendingAimHitY = -1;
     botController.lastAimHitX = -1;
     botController.lastAimHitY = -1;
+    botController.railCorridorCommittedSide = 0;
     botController.bulwarkSlamCycleActive = false;
     botController.bulwarkSlamHoldStartTick = -1000;
     botController.bulwarkSlamCooldownUntilTick = -1000;
@@ -1654,6 +1697,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       Boolean(t.turret && t.turret.inRedlineZone && !t.turret.overheated),
       idleTicksSinceShot,
       botController,
+      t.turret && typeof t.turret.shotsFired === 'number' ? t.turret.shotsFired : null,
     );
 
     const throttleDecision = botPolicy.decideThrottleAction(

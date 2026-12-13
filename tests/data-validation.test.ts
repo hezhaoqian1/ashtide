@@ -9354,8 +9354,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6M] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+3 R61-3/R62-2 monitors on 50-card pool)
-    const warnCeiling5M = allExpansion30.length > 30 ? 78 : 42;
+    // 3. [R31A-3 / R35 / Commit 5U–6O] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+4 R64-2/4/5 monitors minus -1 closed R63-3 deployable-cap via #569 Core Slice V on 50-card pool: 43 -> 46)
+    const warnCeiling5M = allExpansion30.length > 30 ? 92 : 52;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9558,6 +9558,13 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card aegis-discharge+blood-surge:') &&
         !w.includes('cross-card weld-drone+blood-surge:') &&
         !w.includes('cardVisualMeta.detailSummary omits active coldShieldDamageMultiplier') &&
+        !w.includes('cross-card polarity+shred-resonance:') &&
+        !w.includes('cross-card polarity+casing-bypass:') &&
+        !w.includes('cross-card deployable-cap:') &&
+        !w.includes('cross-card zero-kb+knockback-payoff:') &&
+        !w.includes('cross-card trench-baffle+barrier:') &&
+        !w.includes('cross-card ricochet+raw-hit-trigger:') &&
+        !w.includes('[guardrail_bankshot_ricochet]: break-even bank rate') &&
         !w.includes('cross-card gravity-barricade+rail-corridor:') &&
         !w.includes('silently nullifies bonus crit from co-draftable') &&
         !w.includes('armor_break_salvage_surge]: uncapped per-tide shield-break heal') &&
@@ -9858,8 +9865,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6M] +3 real R61-3/R62-2 monitors (#07+#24, #49+#06, #59+#06) on 50-card live pool (36 -> 39)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 78 : 42);
+    // [Commit 6O] +4 real R64-2/4/5 monitors minus -1 closed R63-3 deployable-cap (#569 Core Slice V) on 50-card live pool (43 -> 46)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 92 : 52);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10114,8 +10121,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6M] +3 real R61-3/R62-2 monitors (#07+#24, #49+#06, #59+#06) on 50-card live pool (36 -> 39)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 78 : 42);
+    // [Commit 6O] +4 real R64-2/4/5 monitors minus -1 closed R63-3 deployable-cap (#569 Core Slice V) on 50-card live pool (43 -> 46)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 92 : 52);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -15424,7 +15431,7 @@ describe('Ashtide game data validation', () => {
       '[R62-4] conflicting #47 with #38 must clear resonance-crater+twin-beam warning',
     ).toBe(false);
 
-    // 5. [R62-5] #54 + #02 post-cancel full shieldCap (60 * 0.035 = 2.10s) hijack covers all 5 eligible turrets incl. cinderlob(50%) & ashlance(100%)
+    // 5. [R62-5] #54 + #02 post-cancel full shieldCap (60 * 0.035 = 2.10s) hijack covers 5 of 6 eligible turrets (>=50%) incl. cinderlob(50%) & ashlance(100%)
     const hijackWarn = live60Res.warnings.find((w) => w.includes('cross-card thermal-shield+kill-vent:'));
     expect(hijackWarn, '[R62-5] thermal-shield+kill-vent warning must exist').toBeDefined();
     expect(hijackWarn).toContain('tidereel(100%)');
@@ -15432,5 +15439,446 @@ describe('Ashtide game data validation', () => {
     expect(hijackWarn).toContain('ridgebreaker(95%)');
     expect(hijackWarn).toContain('ashrain(81%)');
     expect(hijackWarn).toContain('cinderlob(50%)');
+  });
+
+  it('[Commit 6N / R63-1,2,3,5,6 + #569 Slice V] enforces #18 narrow-choke rescue & copy parity, #46 dead zero-shred + #09+#46/#31 suppression, MAX_DEPLOYABLES SSOT highway cap, #27+#45 burn contagion nuke, and #29 bankshot break-even floor', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, mutate: (c: StagedCard) => StagedCard): readonly StagedCard[] =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? mutate(c) : c));
+
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R63-1] Live #18 narrow-choke calibrated to tighter corridor (<=0.58) & fairer tax (<=1.13) + 1:1 copy parity hard ERR
+    const choke18 = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+    const chokeEff = choke18.ruleHook.effects[0];
+    expect(chokeEff?.kind).toBe('corridor_chokepoint_compression');
+    if (chokeEff?.kind === 'corridor_chokepoint_compression') {
+      expect(chokeEff.spawnWidthMultiplier).toBeLessThanOrEqual(0.58);
+      expect(chokeEff.enemyHpMultiplier).toBeLessThanOrEqual(1.13);
+    }
+    const staleCopy18 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'tide-narrow-choke'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary: '将公路横向宽度缩至 99% 形成咽喉，灰者生命提至 199%。',
+              },
+            }
+          : c,
+      ),
+      tunings: FIELD_TUNINGS,
+    });
+    expect(
+      staleCopy18.errors.some(
+        (e) =>
+          e.includes('card[tide-narrow-choke][corridor_chokepoint_compression]:') &&
+          e.includes('ruleChangeSummary'),
+      ),
+      '[R63-1] stale #18 width/HP percentages in ruleChangeSummary must hard-error',
+    ).toBe(true);
+
+    // 2. [R63-2] #46 synthetic zero-shred turret offer guard (live turrets have baseArmorShred 0.38..0.68 via turretAdapter.ts:300) + live #09+#46 / #09+#31 even-shot zero-shred suppression
+    const zeroShredBundle = validateGameData({
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'ridgebreaker' ? { ...t, stats: { ...t.stats, armorShred: 0 } } : t,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+    });
+    expect(
+      zeroShredBundle.warnings.some(
+        (w) =>
+          w.includes('expansionCard[') &&
+          w.includes('ballistics-shred-resonance][shred_resonance_arc]:') &&
+          w.includes('zero-shred'),
+      ),
+      '[R63-2] synthetic 0-shred turret eligible for #46 (shredPerArc=0.20) must emit dead zero-shred offer warning',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card polarity+shred-resonance:') &&
+          w.includes('chassis-alternating-barrels') &&
+          w.includes('ballistics-shred-resonance'),
+      ),
+      '[R63-2] live co-draftable #09 + #46 must emit even-shot zero-shred suppression warning',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card polarity+casing-bypass:') &&
+          w.includes('chassis-alternating-barrels') &&
+          w.includes('ballistics-casing-bypass'),
+      ),
+      '[R63-2] live co-draftable #09 + #31 must emit even-shot heavy-shred skip warning',
+    ).toBe(true);
+    const fixedR63_2 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards.map((c) => {
+        if (c.id === 'ballistics-shred-resonance') {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-alternating-barrels'],
+            },
+          } as StagedCard;
+        }
+        if (c.id === 'ballistics-casing-bypass') {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-alternating-barrels'],
+            },
+          } as StagedCard;
+        }
+        return c;
+      }),
+    });
+    expect(
+      fixedR63_2.warnings.some(
+        (w) =>
+          w.includes('cross-card polarity+shred-resonance:') ||
+          w.includes('cross-card polarity+casing-bypass:'),
+      ),
+      '[R63-2] conflicting #46/#31 with #09 must clear both polarity zero-shred warnings',
+    ).toBe(false);
+
+    // 3. [R63-3 / #569 Core Slice V] Co-draftable non-permanent highway deployables against live MAX_DEPLOYABLES SSOT (src/sim/types.ts:439)
+    // Core Slice V raised MAX_DEPLOYABLES=9 and unified countHighwayDeployables (isolating permanent wall mounts #55/#59 in both 50- and 60-card pools):
+    // Live 60-card highway sum = #56(2) + #57(3) + #58(2) + #60(2) = 9 <= 9 -> 0 live deployable-cap warnings!
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card deployable-cap:')),
+      '[R63-3 / Core Slice V] live 60-card pool (9 highway slots <= MAX_DEPLOYABLES=9, permanent wall mounts #55/#59 isolated) must emit 0 deployable-cap warnings',
+    ).toBe(false);
+    // Synthetic overflow: raising #57 maxActiveStakes 3 -> 4 pushes co-draftable highway sum to 10 > MAX_DEPLOYABLES=9 -> MUST warn
+    const overflowHighwayDeployables = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('ballistics-slag-mine-stake', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'slag_mine_stake_deploy' ? { ...e, maxActiveStakes: 4 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      overflowHighwayDeployables.warnings.some(
+        (w) =>
+          w.includes('cross-card deployable-cap:') &&
+          w.includes('MAX_DEPLOYABLES=9') &&
+          w.includes('ridgebreaker(10>9)'),
+      ),
+      '[R63-3 / Core Slice V] synthetic highway overflow (#56(2)+#57(4)+#58(2)+#60(2)=10 > MAX_DEPLOYABLES=9) must emit deployable-cap warning',
+    ).toBe(true);
+    // Conflict-scoped negative control: conflicting #57(4) with #58 & #60 keeps every mutually co-draftable highway subset <= 6 <= 9 (and #55 wall-mount never counts)
+    const conflicted57VsBatch4 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('ballistics-slag-mine-stake', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [
+            ...(c.draftPolicy.conflictsWithCardIds ?? []),
+            'chassis-thermal-sink-tower',
+            'tide-gravity-barricade-rig',
+          ],
+        },
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'slag_mine_stake_deploy' ? { ...e, maxActiveStakes: 4 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      conflicted57VsBatch4.warnings.some((w) => w.includes('cross-card deployable-cap:')),
+      '[R63-3 / Core Slice V] conflicting #57(4) with #58/#60 keeps every highway subset <= 6 <= MAX_DEPLOYABLES=9 (wall-mount #55 excluded) -> 0 warnings',
+    ).toBe(false);
+
+    // 4. [R63-5] #27 kiln_draft_bellows_tide (42 DPS * 3.0s direct scorch) + #45 slag_contagion_spread uncapped contagion nuke
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card kiln-draft+slag-contagion:') &&
+          w.includes('tide-kiln-draft-bellows') &&
+          w.includes('ballistics-slag-contagion'),
+      ),
+      '[R63-5] live co-draftable #27 + #45 must emit uncapped direct-scorch contagion nuke warning',
+    ).toBe(true);
+    const conflicted27x45 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('tide-kiln-draft-bellows', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'ballistics-slag-contagion'],
+        },
+      })),
+    });
+    expect(
+      conflicted27x45.warnings.some((w) => w.includes('cross-card kiln-draft+slag-contagion:')),
+      '[R63-5] conflicting #27 with #45 must clear kiln-draft+slag-contagion warning',
+    ).toBe(false);
+
+    // 5. [R63-6] #29 guardrail_bankshot_ricochet break-even bank rate (96.6% > 75%) dead-card trap monitor
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('ballistics-guardrail-bankshot][guardrail_bankshot_ricochet]:') &&
+          w.includes('break-even bank rate'),
+      ),
+      '[R63-6] live #29 (0.72 unbanked vs 1.01 banked -> 96.6% break-even) must emit break-even dead-card warning',
+    ).toBe(true);
+    const buffed29 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('ballistics-guardrail-bankshot', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'guardrail_bankshot_ricochet'
+              ? { ...e, unbankedDamageMultiplier: 0.82, bankedDamageMultiplier: 1.3 }
+              : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      buffed29.warnings.some((w) => w.includes('break-even bank rate')),
+      '[R63-6] raising #29 to 0.82 unbanked / 1.30 banked (37.5% break-even <= 75%) must clear break-even warning',
+    ).toBe(false);
+  });
+
+  it('[Commit 6O / R64-2,4,5,6] guards #11/#30 zero-KB wiping #50/#04/#09/#08 knockback, #52 pre-barrier ranged vs post-barrier melee trap, #05 0.64x cutting #35/#42/#43/#46/#56 triggers, and #54 0.035->0.04 hover rounding', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, mutate: (c: StagedCard) => StagedCard): readonly StagedCard[] =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? mutate(c) : c));
+
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R64-2] #11 & #30 (knockbackMultiplier=0) silently zeroing knockback payoff of co-draftable #50/#04/#09/#08
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card zero-kb+knockback-payoff:') &&
+          w.includes('ballistics-gravity-tether') &&
+          w.includes('survival-kinetic-bulwark-slam') &&
+          w.includes('chassis-overheat-blast'),
+      ),
+      '[R64-2] live #11 (knockbackMultiplier=0) must emit zero-kb+knockback-payoff warning citing #50 and #04',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card zero-kb+knockback-payoff:') &&
+          w.includes('ballistics-vacuum-slipstream') &&
+          w.includes('survival-kinetic-bulwark-slam') &&
+          w.includes('chassis-overheat-blast'),
+      ),
+      '[R64-2] live #30 (knockbackMultiplier=0) must emit zero-kb+knockback-payoff warning citing #50 and #04',
+    ).toBe(true);
+    const conflictedZeroKb = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-gravity-tether'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                conflictsWithCardIds: [
+                  ...(c.draftPolicy.conflictsWithCardIds ?? []),
+                  'chassis-overheat-blast',
+                  'chassis-charge-capacitor',
+                  'chassis-alternating-barrels',
+                  'survival-kinetic-bulwark-slam',
+                ],
+              },
+            }
+          : c,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('ballistics-vacuum-slipstream', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [
+            ...(c.draftPolicy.conflictsWithCardIds ?? []),
+            'chassis-overheat-blast',
+            'chassis-alternating-barrels',
+            'survival-kinetic-bulwark-slam',
+          ],
+        },
+      })),
+    });
+    expect(
+      conflictedZeroKb.warnings.some((w) => w.includes('cross-card zero-kb+knockback-payoff:')),
+      '[R64-2] conflicting #11 and #30 with high-knockback payoff cards must clear zero-kb+knockback-payoff warnings',
+    ).toBe(false);
+
+    // 2. [R64-4] #52 trench_baffle_thorns (1.45x ranged pre-barrier vs 0.72x melee post-barrier) penalizing shield-centric engines #51/#54/#59
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card trench-baffle+barrier:') &&
+          w.includes('survival-trench-baffle') &&
+          w.includes('engine.ts:20490 vs 20548') &&
+          w.includes('survival-slag-plate-converter') &&
+          w.includes('survival-thermal-shield-capacitor') &&
+          w.includes('survival-weld-drone-bay'),
+      ),
+      '[R64-4] live #52 must emit trench-baffle+barrier asymmetry warning citing live engine.ts:20490 vs 20548 and #51/#54/#59',
+    ).toBe(true);
+    const conflicted52 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('survival-trench-baffle', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [
+            ...(c.draftPolicy.conflictsWithCardIds ?? []),
+            'survival-slag-plate-converter',
+            'survival-thermal-shield-capacitor',
+            'survival-weld-drone-bay',
+          ],
+        },
+      })),
+    });
+    expect(
+      conflicted52.warnings.some((w) => w.includes('cross-card trench-baffle+barrier:')),
+      '[R64-4] conflicting #52 with #51/#54/#59 must clear trench-baffle+barrier warning',
+    ).toBe(false);
+
+    // 3. [R64-5] #05 ricochet_on_hit (0.64x direct proj.damage) silently cutting #35/#42/#43/#46/#56 non-ricochet triggers
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card ricochet+raw-hit-trigger:') &&
+          w.includes('ballistics-ricochet-edge') &&
+          w.includes('ballistics-overkill-concussion') &&
+          w.includes('ballistics-arc-conductor') &&
+          w.includes('ballistics-pain-shackle') &&
+          w.includes('ballistics-shred-resonance') &&
+          w.includes('ballistics-arc-pylon-beacon'),
+      ),
+      '[R64-5] live #05 (0.64x direct) must emit ricochet+raw-hit-trigger warning citing all 5 partners (#35/#42/#43/#46/#56)',
+    ).toBe(true);
+    const conflicted05 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-ricochet-edge'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                conflictsWithCardIds: [
+                  ...(c.draftPolicy.conflictsWithCardIds ?? []),
+                  'ballistics-overkill-concussion',
+                  'ballistics-arc-conductor',
+                  'ballistics-pain-shackle',
+                  'ballistics-shred-resonance',
+                  'ballistics-arc-pylon-beacon',
+                ],
+              },
+            }
+          : c,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+    });
+    expect(
+      conflicted05.warnings.some((w) => w.includes('cross-card ricochet+raw-hit-trigger:')),
+      '[R64-5] conflicting #05 with #35/#42/#43/#46/#56 must clear ricochet+raw-hit-trigger warning',
+    ).toBe(false);
+
+    // 4. [R64-6] #54 thermal_shield_capacitor detailSummary rounding lockReductionSecPerShield (0.035 -> 0.04) hover drift
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('expansionCard[survival-thermal-shield-capacitor][thermal_shield_capacitor]:') &&
+          w.includes('cardVisualMeta.detailSummary') &&
+          w.includes('0.035'),
+      ),
+      '[R64-6] live #54 hover detailSummary rounds 0.035 to 0.04 and must emit detailSummary rounding warning',
+    ).toBe(true);
+    const fixedMeta54 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'survival-thermal-shield-capacitor': {
+          ...stagedBundle.cardVisualMeta['survival-thermal-shield-capacitor']!,
+          detailSummary: stagedBundle.cardVisualMeta['survival-thermal-shield-capacitor']!.detailSummary.replace(
+            '0.04秒/点',
+            '0.035秒/点',
+          ),
+        },
+      },
+    });
+    expect(
+      fixedMeta54.warnings.some(
+        (w) =>
+          w.includes('expansionCard[survival-thermal-shield-capacitor][thermal_shield_capacitor]:') &&
+          w.includes('cardVisualMeta.detailSummary'),
+      ),
+      '[R64-6] fixing #54 detailSummary to show exact 0.035秒/点 must clear hover rounding warning',
+    ).toBe(false);
+    // [Commit 6O R1-P1-1] Malformed null cardVisualMeta entry or null cardVisualMeta map must fail with structured validation error, never uncaught TypeError
+    const nullEntryMeta54 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'survival-thermal-shield-capacitor': null as unknown as (typeof stagedBundle.cardVisualMeta)[string],
+      },
+    });
+    expect(
+      nullEntryMeta54.errors.length,
+      '[6O R1-P1-1] null cardVisualMeta entry for #54 must return structured validation error without throwing',
+    ).toBeGreaterThan(0);
+    const nullMapMeta54 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: null as unknown as typeof stagedBundle.cardVisualMeta,
+    });
+    expect(
+      nullMapMeta54.errors.length,
+      '[6O R1-P1-1] null cardVisualMeta map must return structured validation error without throwing',
+    ).toBeGreaterThan(0);
   });
 });
