@@ -166,7 +166,28 @@ var PipelineManager = new Class({
 
         var instance = new PipelineClass({ game: this.game });
 
-        return this.add(pipelineName, instance);
+        try
+        {
+            return this.add(pipelineName, instance);
+        }
+        catch (err)
+        {
+            instance.manager = null;
+
+            if (typeof instance.destroy === 'function')
+            {
+                try
+                {
+                    instance.destroy();
+                }
+                catch (destroyErr)
+                {
+                    // Preserve original boot/resize failure if secondary cleanup throws.
+                }
+            }
+
+            throw err;
+        }
     },
 
     _registerConfigPipeline: function (pipelineName, pipelineClass)
@@ -198,8 +219,29 @@ var PipelineManager = new Class({
         }
         else if (resolvedName && !this.pipelines.has(resolvedName))
         {
-            this.classes.set(resolvedName, pipelineClass);
-            this.add(resolvedName, instance);
+            try
+            {
+                this.add(resolvedName, instance);
+                this.classes.set(resolvedName, pipelineClass);
+            }
+            catch (err)
+            {
+                instance.manager = null;
+
+                if (typeof instance.destroy === 'function')
+                {
+                    try
+                    {
+                        instance.destroy();
+                    }
+                    catch (destroyErr)
+                    {
+                        // Preserve original registration failure if secondary cleanup throws.
+                    }
+                }
+
+                throw err;
+            }
         }
         else if (typeof instance.destroy === 'function')
         {
@@ -209,58 +251,73 @@ var PipelineManager = new Class({
 
     boot: function (pipelineConfig, defaultPipeline, autoMobilePipeline)
     {
-        this._booted = true;
-
-        if (Array.isArray(pipelineConfig))
+        try
         {
-            for (var i = 0; i < pipelineConfig.length; i++)
+            if (Array.isArray(pipelineConfig))
             {
-                var entry = pipelineConfig[i];
+                for (var i = 0; i < pipelineConfig.length; i++)
+                {
+                    var entry = pipelineConfig[i];
 
-                if (typeof entry === 'function')
-                {
-                    this._registerConfigPipeline(undefined, entry);
-                }
-                else if (entry && typeof entry === 'object' && typeof entry.pipeline === 'function')
-                {
-                    this._registerConfigPipeline(entry.name, entry.pipeline);
+                    if (typeof entry === 'function')
+                    {
+                        this._registerConfigPipeline(undefined, entry);
+                    }
+                    else if (entry && typeof entry === 'object' && typeof entry.pipeline === 'function')
+                    {
+                        this._registerConfigPipeline(entry.name, entry.pipeline);
+                    }
                 }
             }
-        }
-        else if (pipelineConfig && typeof pipelineConfig === 'object')
-        {
-            for (var pipelineName in pipelineConfig)
+            else if (pipelineConfig && typeof pipelineConfig === 'object')
             {
-                if (!Object.prototype.hasOwnProperty.call(pipelineConfig, pipelineName))
+                for (var pipelineName in pipelineConfig)
                 {
-                    continue;
+                    if (!Object.prototype.hasOwnProperty.call(pipelineConfig, pipelineName))
+                    {
+                        continue;
+                    }
+
+                    this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName]);
                 }
-
-                this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName]);
             }
-        }
 
-        var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);
+            var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);
+            var resolvedDefault = null;
 
-        if (useMobile)
-        {
-            this.default = this._ensureBuiltIn(CONST.MOBILE_PIPELINE);
-        }
-        else if (defaultPipeline === undefined || defaultPipeline === null || defaultPipeline === '')
-        {
-            this.default = this._ensureBuiltIn(CONST.MULTI_PIPELINE);
-        }
-        else
-        {
-            this.default = this.get(defaultPipeline);
+            if (useMobile)
+            {
+                resolvedDefault = this._ensureBuiltIn(CONST.MOBILE_PIPELINE);
+            }
+            else if (defaultPipeline === undefined || defaultPipeline === null || defaultPipeline === '')
+            {
+                resolvedDefault = this._ensureBuiltIn(CONST.MULTI_PIPELINE);
+            }
+            else if (defaultPipeline === CONST.MULTI_PIPELINE || defaultPipeline === CONST.MOBILE_PIPELINE)
+            {
+                resolvedDefault = this._ensureBuiltIn(defaultPipeline);
+            }
+            else
+            {
+                resolvedDefault = this.get(defaultPipeline);
+            }
 
-            if (!this.default)
+            if (!resolvedDefault)
             {
                 throw new Error(
                     'PipelineManager.boot: defaultPipeline "' + String(defaultPipeline) +
                     '" is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable pruned Phaser pipelines.'
                 );
             }
+
+            this.default = resolvedDefault;
+            this._booted = true;
+        }
+        catch (err)
+        {
+            this._booted = false;
+            this.default = null;
+            throw err;
         }
     },
 
@@ -318,6 +375,7 @@ var PipelineManager = new Class({
             if (isNew)
             {
                 pipelines.delete(name);
+                pipeline.manager = null;
 
                 if (this._lazyBuiltIns && wasLazy)
                 {

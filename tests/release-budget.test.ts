@@ -231,8 +231,35 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4K-4B (~272 KB), Round-4K-4A (~278 KB), Round-4K-3 (~278 KB), Round-4K-2 (~289 KB), Round-4K-1 (~290 KB), Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB), Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 264 KiB guardrail
+      // 1b. [Audit R130 #3] Exact 261 KiB phaser-engine boundary (PASS at 261 KiB, FAIL at 261 KiB + 1 B) + regressing to Round-4K-4C+R124 (~268 KB) or any prior round must fail the tightened 261 KiB guardrail
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(261 * 1024);
+      const exactBoundaryPassInv = makeHealthyInventory().map((e) =>
+        e.relativePath.startsWith('assets/phaser-engine-')
+          ? { ...e, bytes: 261 * 1024, gzipBytes: 69_000 }
+          : e,
+      );
+      expect(
+        evaluateBundleBudget({
+          distDir: join(rootDir, 'dist'),
+          inventory: exactBoundaryPassInv,
+        }).ok,
+      ).toBe(true);
+      const exactBoundaryFailInv = makeHealthyInventory().map((e) =>
+        e.relativePath.startsWith('assets/phaser-engine-')
+          ? { ...e, bytes: 261 * 1024 + 1, gzipBytes: 69_000 }
+          : e,
+      );
+      const exactBoundaryFailReport = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: exactBoundaryFailInv,
+      });
+      expect(exactBoundaryFailReport.ok).toBe(false);
+      expect(
+        exactBoundaryFailReport.violations.some((v) => v.includes('Phaser engine chunk')),
+      ).toBe(true);
+
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4K-4C+R124', 268_390, 70_437],
         ['Round-4K-4B', 272_422, 71_553],
         ['Round-4K-4A', 278_371, 73_780],
         ['Round-4K-3', 277_738, 73_414],
