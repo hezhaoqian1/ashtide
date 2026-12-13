@@ -64,6 +64,7 @@ export const DEFAULT_THROTTLE_TIER: ThrottleTier = 1;
 export const REDLINE_MIN_RATIO = 0.7;
 export const REDLINE_MAX_RATIO = 0.9;
 export const REDLINE_DAMAGE_BONUS = 0.45;
+export const MIN_OVERHEAT_COOL_RATE = 0.01;
 
 /**
  * Provisional 4-tier Net-Heat throttle table (continuous passive cooling while firing).

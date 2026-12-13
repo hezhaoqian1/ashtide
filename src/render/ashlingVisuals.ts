@@ -125,6 +125,18 @@ export const FLARE_SKITTER_POUNCE_STEADY_HEX = FLARE_SKITTER_STEADY_HEX;
 export const FLARE_SKITTER_POUNCE_FLASH_HEX = FLARE_SKITTER_FLASH_OUTER_HEX;
 export const FLARE_SKITTER_POUNCE_BACKING_HEX = 0x0d1015;
 export const FLARE_SKITTER_POUNCE_BACKING_ALPHA = 0.84;
+export const FLARE_SKITTER_APPROACH_MIN_Y = 360;
+export const FLARE_SKITTER_APPROACH_MAX_Y = 600;
+export const FLARE_SKITTER_APPROACH_BASE_RATIO = 0.15;
+export const FLARE_SKITTER_APPROACH_PULSE_HZ = 1.6;
+export const FLARE_SKITTER_APPROACH_BACKING_HEX = 0x181014;
+export const FLARE_SKITTER_APPROACH_STEADY_LOW_HEX = FLARE_SKITTER_STEADY_HEX;
+export const FLARE_SKITTER_APPROACH_STEADY_HIGH_HEX = 0xeaa62e;
+export const FLARE_SKITTER_APPROACH_FLASH_LOW_HEX = FLARE_SKITTER_FLASH_OUTER_HEX;
+export const FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX = 0xfde047;
+const FLARE_SKITTER_APPROACH_BACKING_PAD_PX = 1.15;
+const FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE = 1.12;
+const FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY = 1e-6;
 
 export const CINDER_BROOD_PULSE_HZ = 1.6;
 export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
@@ -142,6 +154,37 @@ export const CINDER_BROOD_POD_CORE_STEADY_HEX = 0xead87a;
 export const CINDER_BROOD_POD_CORE_FLASH_HEX = 0xfef9c3;
 export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
 export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
+export const CINDER_BROOD_PRESPLIT_HP_RATIO = 0.35;
+export const CINDER_BROOD_PRESPLIT_PULSE_HZ = 1.7;
+export const CINDER_BROOD_PRESPLIT_BACKING_HEX = 0x181014;
+export const CINDER_BROOD_PRESPLIT_STEADY_HEX = 0xe58a35;
+export const CINDER_BROOD_PRESPLIT_FLASH_HEX = 0xfdba74;
+const CINDER_BROOD_PRESPLIT_BACKING_PAD_PX = 1.15;
+const CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE = 1.08;
+// Exact analytical unit-pad outward miter offsets for right-side pre-split sac rupture cusp
+// (V0=(+0.22,0), V1=(-0.12,-0.20), V2=(-0.10,+0.20) in units of r*pulseScale; left mirrors X)
+const CINDER_BROOD_PRESPLIT_MITER = (() => {
+  const l10 = Math.hypot(0.34, 0.2);
+  const n10x = 0.2 / l10;
+  const n10y = -0.34 / l10;
+  const l02 = Math.hypot(0.32, 0.2);
+  const n02x = 0.2 / l02;
+  const n02y = 0.32 / l02;
+  const l21 = Math.hypot(0.02, 0.4);
+  const n21x = -0.4 / l21;
+  const n21y = 0.02 / l21;
+  const d0 = 1 + n10x * n02x + n10y * n02y;
+  const d1 = 1 + n21x * n10x + n21y * n10y;
+  const d2 = 1 + n02x * n21x + n02y * n21y;
+  return new Float64Array([
+    (n10x + n02x) / d0,
+    (n10y + n02y) / d0,
+    (n21x + n10x) / d1,
+    (n21y + n10y) / d1,
+    (n02x + n21x) / d2,
+    (n02y + n21y) / d2,
+  ]);
+})();
 
 export const KILN_RAM_ENRAGE_PULSE_HZ = 1.8;
 export const KILN_RAM_PRE_ENRAGE_UPPER_RATIO = 0.65;
@@ -1227,7 +1270,7 @@ export function fillClippedStyledTriangleWebGL(
   return true;
 }
 
-function fillStyledClippedRectFast(
+export function fillStyledClippedRectFast(
   g: AshlingVisualGraphicsLike,
   x: number,
   y: number,
@@ -1251,6 +1294,16 @@ function fillStyledClippedRectFast(
     return false;
   }
   if (clipBounds === undefined) {
+    const ux1 = x + w;
+    const uy1 = y + h;
+    if (
+      !Number.isFinite(ux1) ||
+      !Number.isFinite(uy1) ||
+      Math.fround(ux1) === Math.fround(x) ||
+      Math.fround(uy1) === Math.fround(y)
+    ) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
@@ -1266,7 +1319,15 @@ function fillStyledClippedRectFast(
   const y1 = y + h > clipBounds.maxY ? clipBounds.maxY : y + h;
   const cw = x1 - x0;
   const ch = y1 - y0;
-  if (cw <= 0 || ch <= 0) {
+  if (
+    !(cw > 0 && ch > 0) ||
+    !Number.isFinite(cw) ||
+    !Number.isFinite(ch) ||
+    Math.fround(x1) === Math.fround(x0) ||
+    Math.fround(y1) === Math.fround(y0) ||
+    Math.fround(x0 + cw) === Math.fround(x0) ||
+    Math.fround(y0 + ch) === Math.fround(y0)
+  ) {
     return false;
   }
   if (!alreadyStyled) {
@@ -2056,14 +2117,16 @@ export function fillStyledStarPolyFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count; i += 1) {
-      const nx = verts[i * 2]!;
-      const ny = verts[i * 2 + 1]!;
-      g.fillTriangle(cx, cy, px, py, nx, ny);
-      px = nx;
-      py = ny;
+    if (!tryFillStarPolyFastBatch(g, cx, cy, verts, count)) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = verts[i * 2]!;
+        const ny = verts[i * 2 + 1]!;
+        g.fillTriangle(cx, cy, px, py, nx, ny);
+        px = nx;
+        py = ny;
+      }
+      g.fillTriangle(cx, cy, px, py, firstX, firstY);
     }
-    g.fillTriangle(cx, cy, px, py, firstX, firstY);
     return true;
   }
   if (useClip) {
@@ -3190,14 +3253,24 @@ function fillStyledDiskFast(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < count; i += 1) {
-      const nx = cx + table[i * 2]! * r;
-      const ny = cy + table[i * 2 + 1]! * r;
-      g.fillTriangle(cx, cy, px, py, nx, ny);
-      px = nx;
-      py = ny;
+    let batched = false;
+    if (count * 2 <= CANVAS_DISK_SCRATCH.length) {
+      for (let i = 0; i < count; i += 1) {
+        CANVAS_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+        CANVAS_DISK_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+      }
+      batched = tryFillStarPolyFastBatch(g, cx, cy, CANVAS_DISK_SCRATCH, count);
     }
-    g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    if (!batched) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = cx + table[i * 2]! * r;
+        const ny = cy + table[i * 2 + 1]! * r;
+        g.fillTriangle(cx, cy, px, py, nx, ny);
+        px = nx;
+        py = ny;
+      }
+      g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    }
     return true;
   }
   if (clipBounds !== undefined) {
@@ -7183,11 +7256,19 @@ export class AshlingAuraCollapsePool {
  * Computes the maximum outer radial extent (from unit center `(cx, cy)`) of `#10 flare-skitter`'s
  * near-detonation pounce warning arc (including max 1.8 Hz pulse +0.45 px and dark backing half-width +1.9 px).
  */
-export function computeFlareSkitterPounceArcOuterRadius(r: number, hasShield: boolean): number {
+export function computeFlareSkitterPounceArcOuterRadius(
+  r: number,
+  hasShield: boolean,
+  hasHeavyFrontShield = false,
+): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   return pounceArcBaseR + 0.45 + 1.9;
 }
 
@@ -7215,11 +7296,16 @@ export function drawFlareSkitterDetailOverlay(
   nearDetonation = false,
   hasShield = false,
   reducedMotion = false,
+  hasHeavyFrontShield = false,
 ): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
   }
-  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  const pounceArcBaseR = hasHeavyFrontShield
+    ? Math.max(r * 1.46 + 4.0, r * 1.12 + 12.6)
+    : hasShield
+      ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6)
+      : r * 1.46 + 4.0;
   if (clipBounds !== undefined) {
     if (hasInvalidClipBounds(clipBounds)) {
       return;
@@ -7668,6 +7754,320 @@ export function drawFlareSkitterDetailOverlay(
       activeColor = amberAccentColor;
       activeAlpha = pounceRingAlpha;
     }
+  }
+}
+
+export interface FlareSkitterApproachSnapshot {
+  readonly kind?: string;
+  readonly hp: number;
+  readonly y: number;
+  readonly vy?: number;
+  readonly stunTicksLeft?: number;
+  readonly isBoss?: boolean;
+  readonly isWarden?: boolean;
+  readonly archetype?: string;
+}
+
+/**
+ * Pure read-only SSOT progress ratio for `#10 flare-skitter` (and `E3 flare-skitter-surge`)
+ * mid-highway thermal fuse approach cue (`Commit 35BS` / `35CB`):
+ * - Active strictly inside `y ∈ [360, 600)` (`[FLARE_SKITTER_APPROACH_MIN_Y, FLARE_SKITTER_POUNCE_MIN_Y)`),
+ *   handing off cleanly to `Commit 35U` pounce visuals at `y >= 600` with zero overlap/duplication.
+ * - Fails closed on non-`flare-skitter`, Boss/Warden, non-finite/`hp <= 0`, non-finite/`y < 360 || y >= 600`,
+ *   non-finite/`vy <= 0` (when provided), non-finite/`stunTicksLeft > 0` (when provided), or
+ *   non-finite/`y - prevY <= 1e-6` when previous fixed-tick `prevY` is supplied (closes `2b2af8c5 #3`
+ *   knockback/stall false-positive thermal fuse lighting while staying backwards-compatible when omitted).
+ * - Returns a smooth monotonic ratio in `[0.15, 1]` (non-zero visible onset at `y === 360`, ramping linearly toward `1` at `y -> 600`).
+ */
+export function computeFlareSkitterApproachRatio(
+  asher: FlareSkitterApproachSnapshot,
+  prevY?: number,
+): number {
+  if (
+    asher.kind !== 'flare-skitter' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return 0;
+  }
+  const hp = asher.hp;
+  const y = asher.y;
+  if (
+    !Number.isFinite(hp) ||
+    hp <= 0 ||
+    !Number.isFinite(y) ||
+    y < FLARE_SKITTER_APPROACH_MIN_Y ||
+    y >= FLARE_SKITTER_APPROACH_MAX_Y
+  ) {
+    return 0;
+  }
+  const stun = asher.stunTicksLeft;
+  if (stun !== undefined && (!Number.isFinite(stun) || stun > 0)) {
+    return 0;
+  }
+  const vy = asher.vy;
+  if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
+    return 0;
+  }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > FLARE_SKITTER_APPROACH_MIN_ADVANCE_DY))
+  ) {
+    return 0;
+  }
+  const span = FLARE_SKITTER_APPROACH_MAX_Y - FLARE_SKITTER_APPROACH_MIN_Y;
+  const linearT = clamp01((y - FLARE_SKITTER_APPROACH_MIN_Y) / span);
+  return clamp01(
+    FLARE_SKITTER_APPROACH_BASE_RATIO + (1 - FLARE_SKITTER_APPROACH_BASE_RATIO) * linearT,
+  );
+}
+
+/**
+ * Pure read-only zero-GC SSOT helper returning the conservative outer bottom vertical offset
+ * (`bkTipY - cy`, evaluated at peak `pulseScale = 1.12` so `#36` ember orbits never jitter with pulse)
+ * of `#10 flare-skitter`'s mid-highway forward thermal fuse approach chevron (`Commit 35BS-R2` / `35CB`).
+ * Accounts for shielded front arc outer backing (`r * 1.08 + 7.3` when `hasShield = true`) so bottom `#36`
+ * ember diamonds keep `>= 1.5px` exact 2D SAT clearance across `r = 9..16` and `emberCharges = 1..4`.
+ * Fails closed to `0` on non-finite / `r <= 0` or explicitly provided non-finite / `approachRatio <= 0`.
+ */
+export function computeFlareSkitterApproachFuseOuterBottomOffset(
+  r: number,
+  approachRatio?: number,
+  hasShield = false,
+  hasHeavyFrontShield = false,
+): number {
+  if (!Number.isFinite(r) || r <= 0) {
+    return 0;
+  }
+  let safeRatio = 1;
+  if (approachRatio !== undefined) {
+    if (!Number.isFinite(approachRatio) || approachRatio <= 0) {
+      return 0;
+    }
+    safeRatio = clamp01(approachRatio);
+  }
+  const ratioScale = 0.72 + 0.28 * safeRatio;
+  const fgHalfW =
+    Math.max(3.6, Math.min(6.4, r * 0.44)) * ratioScale * FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE;
+  const fgLenY =
+    Math.max(4.4, Math.min(7.6, r * 0.48)) * ratioScale * FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE;
+  const fgNotchDrop = fgLenY * 0.3;
+  const stemH = fgLenY - fgNotchDrop;
+  const lenOuter = Math.hypot(fgHalfW, fgLenY);
+  const lenInner = Math.hypot(fgHalfW, fgNotchDrop);
+  const pad = FLARE_SKITTER_APPROACH_BACKING_PAD_PX;
+  const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
+  const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
+  const prowObstacleMaxY = Math.max(
+    r * 1.18,
+    (r + 3.4) * 1.14,
+    hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+  );
+  const bkTrailOffsetY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
+  const fgTipOffsetY = bkTrailOffsetY + trailDropFromBk + fgLenY;
+  return fgTipOffsetY + (pad * lenOuter) / fgHalfW;
+}
+
+/**
+ * Pure zero-GC strict 2-Pass forward thermal fuse approach chevron (`Commit 35BS`) synchronized
+ * across full-detail and `swarm_lod` for `#10 flare-skitter` & `E3 flare-skitter-surge` in `y ∈ [360, 600)`:
+ * - Anchored strictly ahead of BOTH full-detail prow pincers (`cy + 1.18r`) and `swarm_lod` wedge
+ *   backing prow (`cy + (r + 3.4) * 1.14`) with `>= 1.35px` vertical clearance (`>= 1.0px` exact 2D SAT gap
+ *   against bulbous hull, eyes, pincers, HP bar, all 4 crown modes, `E3` surge shoulder sigil, and `35BO`/`35BR`
+ *   bilateral slipstream wake across `r = 9..16`).
+ * - Pass-1 exact analytical miter-offset obsidian backing (`0x181014 @ 0.92..0.96`, 2 tris, `1.15px` uniform
+ *   perpendicular margin) strictly BEFORE Pass-2 warm amber foreground (`#D99226 -> #EAA62E` steady, warming
+ *   toward `#FBA83C -> #FDE047` with `approachRatio` & `flashIntensity`, 2 tris = 4 tris total <= 6).
+ * - Per-wing `triSurvivesClipBounds` foreground gating (`fgWingMask`, 0-alloc) ensures 0 unbacked `0x181014`
+ *   clip-edge slivers across all 5 clip directions, 0 orphan/duplicate `fillStyle`, 0 WebGL `strokePath`,
+ *   WCAG >= 5.9:1 (>= 3.05:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF, strict 8-tier
+ *   monotonicity, `1.6 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
+ */
+export function drawFlareSkitterApproachFuseOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  approachRatio: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+  hasShield = false,
+  hasHeavyFrontShield = false,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(approachRatio) ||
+    approachRatio <= 0
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const safeRatio = clamp01(approachRatio);
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * FLARE_SKITTER_APPROACH_PULSE_HZ)
+      : 0;
+
+  const ratioScale = 0.72 + 0.28 * safeRatio;
+  const pulseScale = 1 + (FLARE_SKITTER_APPROACH_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
+  const fgHalfW = Math.max(3.6, Math.min(6.4, r * 0.44)) * ratioScale * pulseScale;
+  const fgLenY = Math.max(4.4, Math.min(7.6, r * 0.48)) * ratioScale * pulseScale;
+  const fgNotchDrop = fgLenY * 0.3;
+  const stemH = fgLenY - fgNotchDrop;
+  const lenOuter = Math.hypot(fgHalfW, fgLenY);
+  const lenInner = Math.hypot(fgHalfW, fgNotchDrop);
+
+  const pad = FLARE_SKITTER_APPROACH_BACKING_PAD_PX;
+  const bkArmW = fgHalfW + (pad * (lenOuter + lenInner)) / stemH;
+  const trailDropFromBk = (fgNotchDrop * bkArmW + pad * lenInner) / fgHalfW - fgNotchDrop;
+
+  const prowObstacleMaxY =
+    cy +
+    Math.max(
+      r * 1.18,
+      (r + 3.4) * 1.14,
+      hasHeavyFrontShield ? r * 1.1 + 9.4 : hasShield ? r * 1.08 + 7.3 : 0,
+    );
+  const bkTrailY = prowObstacleMaxY + 1.35 + (1 - safeRatio) * 0.65;
+  const fgTrailY = bkTrailY + trailDropFromBk;
+  const fgNotchY = fgTrailY + fgNotchDrop;
+  const fgTipY = fgTrailY + fgLenY;
+
+  // Per-wing exact Pass-2 foreground clip bitmask (0-alloc): emit Pass-1 backing for a wing
+  // IFF that wing's Pass-2 foreground triangle survives `clipBounds` (0 unbacked 0x181014 slivers).
+  let fgWingMask = 3;
+  if (clipBounds !== undefined) {
+    if (
+      cx + fgHalfW <= clipBounds.minX ||
+      cx - fgHalfW >= clipBounds.maxX ||
+      fgTipY <= clipBounds.minY ||
+      fgTrailY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgWingMask = 0;
+    if (triSurvivesClipBounds(cx, fgTipY, cx - fgHalfW, fgTrailY, cx, fgNotchY, clipBounds)) {
+      fgWingMask |= 1;
+    }
+    if (triSurvivesClipBounds(cx, fgTipY, cx, fgNotchY, cx + fgHalfW, fgTrailY, clipBounds)) {
+      fgWingMask |= 2;
+    }
+    if (fgWingMask === 0) {
+      return;
+    }
+  }
+
+  const bkTipY = fgTipY + (pad * lenOuter) / fgHalfW;
+  const bkNotchY = fgNotchY - (pad * lenInner) / fgHalfW;
+
+  const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
+  const steadyColor = lerpColorHex(
+    FLARE_SKITTER_APPROACH_STEADY_LOW_HEX,
+    FLARE_SKITTER_APPROACH_STEADY_HIGH_HEX,
+    safeRatio,
+  );
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          steadyColor,
+          lerpColorHex(
+            FLARE_SKITTER_APPROACH_FLASH_LOW_HEX,
+            FLARE_SKITTER_APPROACH_FLASH_HIGH_HEX,
+            safeRatio,
+          ),
+          effFlash,
+        )
+      : steadyColor;
+  const fgAlpha = clamp(
+    0.92 + 0.02 * safeRatio + (0.035 + 0.025 * pulse01) * effFlash,
+    0.92,
+    1,
+  );
+
+  // Pass 1: Deep obsidian miter-backed chevron contour (strictly before Pass 2, lazy batched fillStyle)
+  let pass1Styled = false;
+  if ((fgWingMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        cx,
+        bkTipY,
+        cx - bkArmW,
+        bkTrailY,
+        cx,
+        bkNotchY,
+        FLARE_SKITTER_APPROACH_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+  if ((fgWingMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      cx,
+      bkTipY,
+      cx,
+      bkNotchY,
+      cx + bkArmW,
+      bkTrailY,
+      FLARE_SKITTER_APPROACH_BACKING_HEX,
+      backAlpha,
+      clipBounds,
+      pass1Styled,
+    );
+  }
+
+  // Pass 2: Warm amber -> incandescent gold forward fuse chevron core (lazy batched fillStyle)
+  let pass2Styled = false;
+  if ((fgWingMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        cx,
+        fgTipY,
+        cx - fgHalfW,
+        fgTrailY,
+        cx,
+        fgNotchY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+  }
+  if ((fgWingMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      cx,
+      fgTipY,
+      cx,
+      fgNotchY,
+      cx + fgHalfW,
+      fgTrailY,
+      fgColor,
+      fgAlpha,
+      clipBounds,
+      pass2Styled,
+    );
   }
 }
 
@@ -8330,6 +8730,247 @@ export function drawCinderBroodDetailOverlay(
     clipBounds,
     eyeStyled,
   );
+}
+
+export interface CinderBroodPreSplitSnapshot {
+  readonly kind?: string;
+  readonly eliteAffix?: AshlingEliteAffixId | string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly isBoss?: boolean;
+  readonly isWarden?: boolean;
+  readonly archetype?: string;
+}
+
+/**
+ * Pure read-only SSOT predicate for base `#11 cinder-brood` pre-split sac rupture cue (`Commit 35BY`):
+ * - Active strictly on alive non-Boss / non-Warden `#11 cinder-brood` units WITHOUT `eliteAffix === 'fission'`
+ *   once HP drops to `0 < hp / maxHp <= 0.35` (`CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9`).
+ * - Strictly mutually exclusive with `E1 fission`'s purple/cream wing-fissure telegraph (`Commit 35BJ`)
+ *   so players never confuse regular 2-dart brood splits with E1 fission splits.
+ * - Fails closed on any non-finite, missing, zero/negative `hp` or `maxHp`, other species, `fission` affix,
+ *   or Boss/Warden snapshot.
+ */
+export function isCinderBroodPreSplitActive(
+  asher: CinderBroodPreSplitSnapshot,
+): boolean {
+  if (
+    asher.kind !== 'cinder-brood' ||
+    asher.eliteAffix === 'fission' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const hp = asher.hp;
+  const maxHp = asher.maxHp;
+  if (
+    hp === undefined ||
+    maxHp === undefined ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    maxHp <= 0 ||
+    hp <= 0
+  ) {
+    return false;
+  }
+  return hp / maxHp <= CINDER_BROOD_PRESPLIT_HP_RATIO + 1e-9;
+}
+
+/**
+ * Pure zero-GC strict 2-Pass twin sac-rupture flare cusp warning (`Commit 35BY`) shared across
+ * full-detail and `swarm_lod` for non-fission `#11 cinder-brood` at `hp / maxHp <= 0.35`:
+ * - Twin symmetric outward-pointing rupture cusps anchored on the upper-outer twin brood sac shoulders
+ *   strictly inside the existing hull envelope (`<= 4 tris`: 2 Pass-1 `0x181014` analytical miter-offset
+ *   obsidian backing tris strictly BEFORE 2 Pass-2 warm molten-amber `#E58A35 -> #FDBA74` foreground tris).
+ * - Exact per-side `triSurvivesClipBounds` foreground bitmask (`fgSideMask`, 0-alloc) eliminates unbacked
+ *   `0x181014` clip-edge slivers across all 5 clip directions + diagonal corners, 0 orphan/duplicate `fillStyle`,
+ *   0 WebGL `strokePath`, WCAG >= 5.69:1 (>= 3.05:1) across all 5 combat road surfaces, `rawL <= 0.55` at Flash-OFF,
+ *   strict 8-tier monotonicity, `1.7 Hz < 2.0 Hz` pulse (`|ΔL| <= 0.04`) frozen at `0 Hz` under Flash-OFF / `reducedMotion`.
+ * - Maintains `>= 1.0px` exact 2D SAT clearance across `r = 14..22` against eyes (full-detail & `swarm_lod`),
+ *   overhead & flipped HP/shield bars, prow shield / shield pip / front shield arc, all 4 crown modes,
+ *   `#36` ember charge orbits, `#28`/`#42` expansion markers, and elite affix shoulder sigils.
+ */
+export function drawCinderBroodPreSplitOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * CINDER_BROOD_PRESPLIT_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + (CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
+  const s = r * pulseScale;
+
+  const anchorOffX = r * 0.56;
+  const anchorY = cy - r * 0.28;
+  const fgTipOffX = anchorOffX + s * 0.22;
+  const fgTopOffX = anchorOffX - s * 0.12;
+  const fgBotOffX = anchorOffX - s * 0.1;
+  const fgTipY = anchorY;
+  const fgTopY = anchorY - s * 0.2;
+  const fgBotY = anchorY + s * 0.2;
+
+  const fgLeftTipX = cx - fgTipOffX;
+  const fgRightTipX = cx + fgTipOffX;
+  const fgLeftTopX = cx - fgTopOffX;
+  const fgRightTopX = cx + fgTopOffX;
+  const fgLeftBotX = cx - fgBotOffX;
+  const fgRightBotX = cx + fgBotOffX;
+
+  // Per-side exact Pass-2 foreground clip bitmask (0-alloc): emit Pass-1 backing for a side
+  // IFF that side's Pass-2 foreground triangle survives `clipBounds` (0 unbacked 0x181014 slivers).
+  let fgSideMask = 3;
+  if (clipBounds !== undefined) {
+    if (
+      fgRightTipX <= clipBounds.minX ||
+      fgLeftTipX >= clipBounds.maxX ||
+      fgBotY <= clipBounds.minY ||
+      fgTopY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgSideMask = 0;
+    if (
+      triSurvivesClipBounds(
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 1;
+    }
+    if (
+      triSurvivesClipBounds(
+        fgRightTipX,
+        fgTipY,
+        fgRightBotX,
+        fgBotY,
+        fgRightTopX,
+        fgTopY,
+        clipBounds,
+      )
+    ) {
+      fgSideMask |= 2;
+    }
+    if (fgSideMask === 0) {
+      return;
+    }
+  }
+
+  const pad = CINDER_BROOD_PRESPLIT_BACKING_PAD_PX;
+  const m0x = CINDER_BROOD_PRESPLIT_MITER[0]! * pad;
+  const m0y = CINDER_BROOD_PRESPLIT_MITER[1]! * pad;
+  const m1x = CINDER_BROOD_PRESPLIT_MITER[2]! * pad;
+  const m1y = CINDER_BROOD_PRESPLIT_MITER[3]! * pad;
+  const m2x = CINDER_BROOD_PRESPLIT_MITER[4]! * pad;
+  const m2y = CINDER_BROOD_PRESPLIT_MITER[5]! * pad;
+
+  const backAlpha = clamp(0.92 + 0.04 * effFlash, 0.92, 0.96);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          CINDER_BROOD_PRESPLIT_STEADY_HEX,
+          CINDER_BROOD_PRESPLIT_FLASH_HEX,
+          effFlash,
+        )
+      : CINDER_BROOD_PRESPLIT_STEADY_HEX;
+  const fgAlpha = clamp(0.93 + (0.05 + 0.02 * pulse01) * effFlash, 0.93, 1);
+
+  // Pass 1: Deep obsidian analytical miter-backed contour (strictly before Pass 2, lazy batched fillStyle)
+  let pass1Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX - m0x,
+        fgTipY + m0y,
+        fgLeftTopX - m1x,
+        fgTopY + m1y,
+        fgLeftBotX - m2x,
+        fgBotY + m2y,
+        CINDER_BROOD_PRESPLIT_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX + m0x,
+      fgTipY + m0y,
+      fgRightBotX + m2x,
+      fgBotY + m2y,
+      fgRightTopX + m1x,
+      fgTopY + m1y,
+      CINDER_BROOD_PRESPLIT_BACKING_HEX,
+      backAlpha,
+      clipBounds,
+      pass1Styled,
+    );
+  }
+
+  // Pass 2: Warm molten-amber -> incandescent gold twin sac rupture cusps (lazy batched fillStyle)
+  let pass2Styled = false;
+  if ((fgSideMask & 1) !== 0) {
+    if (
+      fillStyledTriFast(
+        g,
+        fgLeftTipX,
+        fgTipY,
+        fgLeftTopX,
+        fgTopY,
+        fgLeftBotX,
+        fgBotY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass2Styled,
+      )
+    ) {
+      pass2Styled = true;
+    }
+  }
+  if ((fgSideMask & 2) !== 0) {
+    fillStyledTriFast(
+      g,
+      fgRightTipX,
+      fgTipY,
+      fgRightBotX,
+      fgBotY,
+      fgRightTopX,
+      fgTopY,
+      fgColor,
+      fgAlpha,
+      clipBounds,
+      pass2Styled,
+    );
+  }
 }
 
 /**
@@ -9589,6 +10230,18 @@ export const SURGE_ELITE_RUSH_STEADY_HEX = 0xfd8a9c;
 export const SURGE_ELITE_RUSH_FLASH_HEX = 0xfecdd3;
 
 const SURGE_ELITE_RUSH_BACKING_PAD_PX = 1.15;
+const SURGE_ELITE_AFFIX_SPEED_MULT = ASHLING_ELITE_AFFIX_BY_ID.surge.speedMultiplier ?? 1.22;
+const SURGE_ELITE_AFFIX_KB_RESIST_FLOOR = ASHLING_ELITE_AFFIX_BY_ID.surge.kbResistFloor ?? 0.35;
+const SURGE_ELITE_POUNCE_MIN_Y = 600;
+const SURGE_ELITE_POUNCE_KB_RESIST_FLOOR = 0.6;
+const SURGE_ELITE_RUSH_MIN_ADVANCE_DY = 1e-6;
+const SURGE_ELITE_RUSH_SLOW_EPS = 1e-9;
+
+/**
+ * Minimum effective soft-control speed multiplier (`1 / 1.22`) required for a `surge` elite
+ * (`+22%` haste) to keep net speed strictly above `1.0×` baseline non-elite speed (`275c828a #4`).
+ */
+export const SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT = 1 / SURGE_ELITE_AFFIX_SPEED_MULT;
 
 export interface SurgeEliteRedZoneRushSnapshot {
   readonly eliteAffix?: AshlingEliteAffixId | string | null;
@@ -9599,18 +10252,128 @@ export interface SurgeEliteRedZoneRushSnapshot {
   readonly isBoss?: boolean;
   readonly isWarden?: boolean;
   readonly archetype?: string;
+  readonly kbResist?: number;
+  readonly hardness?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly snareTicksLeft?: number;
+  readonly snareSpeedMult?: number;
+  readonly quenchSlowTicksLeft?: number;
+  readonly quenchSlowSpeedMult?: number;
+  readonly slagBleedSlowTicksLeft?: number;
+  readonly slagBleedSlowSpeedMult?: number;
+  readonly barricadeSlowTicksLeft?: number;
+  readonly barricadeSlowSpeedMult?: number;
+  readonly filamentSlowTicksLeft?: number;
+  readonly filamentSlowSpeedMult?: number;
 }
 
 /**
- * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` / `35BR`):
- * returns `true` iff a living non-Boss / non-Warden unit carrying `eliteAffix === 'surge'` has
- * entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`, matching `TOP_ENGAGE_Y`) and is
- * actively marching downward (`vy > 0` when provided, and NOT stunned `stunTicksLeft <= 0`).
- * Fails closed on non-surge / missing affix, `hp <= 0`, non-finite `hp`/`y`/`vy`/`stunTicksLeft`,
- * stunned/stopped/knocked-back motion (`stunTicksLeft > 0` or `vy <= 0`), or Boss/Warden snapshots.
+ * Pure zero-GC read-only mirror of sim `computeEffectiveSnareMult` (`src/sim/engine.ts:7940-8043`)
+ * across all 5 non-Boss soft-control channels (`snare`, `quenchSlow`, `slagBleedSlow`,
+ * `barricadeSlow`, `filamentSlow`). Returns `Number.NaN` (fail-closed) if any provided slow or
+ * resist field is non-finite.
+ */
+export function computeSurgeEliteEffectiveSlowMult(
+  asher: SurgeEliteRedZoneRushSnapshot,
+): number {
+  const rawSnareTicks = asher.snareTicksLeft;
+  const rawQuenchTicks = asher.quenchSlowTicksLeft;
+  const rawSlagTicks = asher.slagBleedSlowTicksLeft;
+  const rawBarricadeTicks = asher.barricadeSlowTicksLeft;
+  const rawFilamentTicks = asher.filamentSlowTicksLeft;
+  const rawSnareMult = asher.snareSpeedMult;
+  const rawQuenchMult = asher.quenchSlowSpeedMult;
+  const rawSlagMult = asher.slagBleedSlowSpeedMult;
+  const rawBarricadeMult = asher.barricadeSlowSpeedMult;
+  const rawFilamentMult = asher.filamentSlowSpeedMult;
+  const rawKbResist = asher.kbResist;
+  const rawHardness = asher.hardness;
+
+  if (
+    (rawSnareTicks !== undefined && !Number.isFinite(rawSnareTicks)) ||
+    (rawQuenchTicks !== undefined && !Number.isFinite(rawQuenchTicks)) ||
+    (rawSlagTicks !== undefined && !Number.isFinite(rawSlagTicks)) ||
+    (rawBarricadeTicks !== undefined && !Number.isFinite(rawBarricadeTicks)) ||
+    (rawFilamentTicks !== undefined && !Number.isFinite(rawFilamentTicks)) ||
+    (rawSnareMult !== undefined && !Number.isFinite(rawSnareMult)) ||
+    (rawQuenchMult !== undefined && !Number.isFinite(rawQuenchMult)) ||
+    (rawSlagMult !== undefined && !Number.isFinite(rawSlagMult)) ||
+    (rawBarricadeMult !== undefined && !Number.isFinite(rawBarricadeMult)) ||
+    (rawFilamentMult !== undefined && !Number.isFinite(rawFilamentMult)) ||
+    (rawKbResist !== undefined && !Number.isFinite(rawKbResist)) ||
+    (rawHardness !== undefined && !Number.isFinite(rawHardness))
+  ) {
+    return Number.NaN;
+  }
+
+  const snareTicks = rawSnareTicks !== undefined && rawSnareTicks > 0 ? Math.trunc(rawSnareTicks) : 0;
+  const quenchTicks =
+    rawQuenchTicks !== undefined && rawQuenchTicks > 0 ? Math.trunc(rawQuenchTicks) : 0;
+  const slagTicks = rawSlagTicks !== undefined && rawSlagTicks > 0 ? Math.trunc(rawSlagTicks) : 0;
+  const barricadeTicks =
+    rawBarricadeTicks !== undefined && rawBarricadeTicks > 0 ? Math.trunc(rawBarricadeTicks) : 0;
+  const filamentTicks =
+    rawFilamentTicks !== undefined && rawFilamentTicks > 0 ? Math.trunc(rawFilamentTicks) : 0;
+
+  if (
+    snareTicks <= 0 &&
+    quenchTicks <= 0 &&
+    slagTicks <= 0 &&
+    barricadeTicks <= 0 &&
+    filamentTicks <= 0
+  ) {
+    return 1;
+  }
+
+  const baseKbResist =
+    rawKbResist !== undefined ? clamp(rawKbResist, 0, 1) : SURGE_ELITE_AFFIX_KB_RESIST_FLOOR;
+  const kbResist =
+    asher.isBoss !== true &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= SURGE_ELITE_POUNCE_MIN_Y
+      ? Math.max(baseKbResist, SURGE_ELITE_POUNCE_KB_RESIST_FLOOR)
+      : baseKbResist;
+
+  let mult = 1;
+  if (snareTicks > 0) {
+    const safeSnare = clamp(rawSnareMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeSnare) * (1 - 0.5 * kbResist));
+  }
+  if (quenchTicks > 0) {
+    const safeQuench = clamp(rawQuenchMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeQuench) * (1 - 0.5 * kbResist));
+  }
+  if (slagTicks > 0) {
+    const safeSlag = clamp(rawSlagMult ?? 1, 0.01, 1);
+    const safeHardness = rawHardness !== undefined ? clamp(rawHardness, 0, 1) : 0;
+    const heavyResist = Math.max(kbResist, safeHardness * 0.5);
+    mult = Math.min(mult, 1 - (1 - safeSlag) * (1 - 0.5 * heavyResist));
+  }
+  if (barricadeTicks > 0) {
+    const safeBar = clamp(rawBarricadeMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeBar) * (1 - 0.5 * kbResist));
+  }
+  if (filamentTicks > 0) {
+    const safeFil = clamp(rawFilamentMult ?? 1, 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - safeFil) * (1 - 0.5 * kbResist));
+  }
+  return mult;
+}
+
+/**
+ * Pure read-only SSOT predicate for `surge` Elite active-motion slipstream wake (`Commit 35BO` /
+ * `35BR` / `35BX`): returns `true` iff a living non-Boss / non-Warden unit carrying
+ * `eliteAffix === 'surge'` has entered the visible highway (`y >= SURGE_ELITE_RUSH_MIN_Y = 74`,
+ * matching `TOP_ENGAGE_Y`), is unstunned (`stunTicksLeft <= 0`), is actively advancing downward
+ * (`y - prevY > 1e-6` when previous tick `prevY` is supplied, falling back to `vy > 0` when omitted;
+ * closes `@tide-core R121b-2` knockback/stall wake leak), and retains strictly `> 1.0×` baseline
+ * non-elite speed after all 5 sim soft-control slow channels (`effectiveSlowMult > 1 / 1.22`;
+ * closes `275c828a #4`). Fails closed on any invalid or non-finite field.
  */
 export function isSurgeEliteRedZoneRushing(
   asher: SurgeEliteRedZoneRushSnapshot,
+  prevY?: number,
 ): boolean {
   if (
     asher.eliteAffix !== 'surge' ||
@@ -9636,6 +10399,19 @@ export function isSurgeEliteRedZoneRushing(
   }
   const vy = asher.vy;
   if (vy !== undefined && (!Number.isFinite(vy) || vy <= 0)) {
+    return false;
+  }
+  if (
+    prevY !== undefined &&
+    (!Number.isFinite(prevY) || !(y - prevY > SURGE_ELITE_RUSH_MIN_ADVANCE_DY))
+  ) {
+    return false;
+  }
+  const effectiveSlowMult = computeSurgeEliteEffectiveSlowMult(asher);
+  if (
+    !Number.isFinite(effectiveSlowMult) ||
+    !(effectiveSlowMult > SURGE_ELITE_RUSH_MIN_EFFECTIVE_SLOW_MULT + SURGE_ELITE_RUSH_SLOW_EPS)
+  ) {
     return false;
   }
   return true;

@@ -31,6 +31,43 @@ function isWebGLRendererScene(scene: Phaser.Scene): boolean {
 /** WCAG 2.1 SC 2.3.1 refractory cooldown (340 ms => <= 2.94 Hz < 3.0 Hz) for transient impact slashes & normal baselines. */
 export const DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS = 340;
 
+const DAMAGE_TAIL_FADE_START_NORMAL = DEFAULT_FEEL_CONFIG.damageNumbers.fadeOutStartRatio;
+const DAMAGE_TAIL_FADE_START_CRIT = clamp01(DAMAGE_TAIL_FADE_START_NORMAL + 0.03);
+const DAMAGE_TAIL_FADE_EXTRA_EXP = 0.85;
+const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.16;
+
+/**
+ * Shapes combat damage-number tail alpha strictly within the final fadeout tail
+ * (`progress > fadeStart`), steepening `(1 - tailT)` to `~1.85` power and snapping
+ * cleanly to `0` below `0.16` so fading digits vanish crisply instead of lingering
+ * as muddy low-contrast dark-brown ghosts over dark asphalt.
+ * Hold-window (`progress <= fadeStart`) and non-aging synthetic items preserve linear `rawAlpha`.
+ */
+export function resolveCrispDamageNumberAlpha(
+  rawAlpha: number,
+  ageMs: number,
+  lifetimeMs: number,
+  tier: DamageNumberTier,
+): number {
+  const safeAlpha = clamp01(finiteOr(rawAlpha, 1));
+  if (!(safeAlpha > 0)) {
+    return 0;
+  }
+  const safeAge = finiteOr(ageMs, 0);
+  const safeLife = finiteOr(lifetimeMs, 0);
+  if (!(safeLife > 0) || !(safeAge > 0)) {
+    return safeAlpha;
+  }
+  const fadeStart = tier === 'crit' ? DAMAGE_TAIL_FADE_START_CRIT : DAMAGE_TAIL_FADE_START_NORMAL;
+  const progress = clamp01(safeAge / safeLife);
+  if (progress <= fadeStart || fadeStart >= 1) {
+    return safeAlpha;
+  }
+  const tailT = clamp01((progress - fadeStart) / (1 - fadeStart));
+  const shaped = safeAlpha * Math.pow(1 - tailT, DAMAGE_TAIL_FADE_EXTRA_EXP);
+  return shaped < DAMAGE_TAIL_FADE_CUTOFF_ALPHA ? 0 : clamp01(shaped);
+}
+
 const NUMBER_FONT_FAMILY =
   '"Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
 
@@ -2267,16 +2304,13 @@ export class PhaserDamageNumberRenderer {
         !this.ownedSharedGlyphTextures.has(source.glTexture) &&
         source.glTexture.webGLTexture == null
       ) {
-        if (typeof renderer.deleteTexture === 'function') {
-          try {
-            renderer.deleteTexture(source.glTexture);
-          } catch {
-            // Isolate deletion failure on dead null-handle unowned wrapper
-          }
-        }
+        this.recycleOrDeleteUnsharedTexture(renderer, source.glTexture);
         source.glTexture = null;
       }
-
+      if (evictedTex !== null && evictedTex.webGLTexture == null) {
+        this.recycleOrDeleteUnsharedTexture(renderer, evictedTex);
+        evictedTex = null;
+      }
       let borrowedTex: WebGLTextureLike | null = null;
       if (source.glTexture !== null && !this.ownedSharedGlyphTextures.has(source.glTexture)) {
         // Keep slot's own live unowned texture in-place; recycle/delete any evicted texture so 0 textures leak
@@ -2287,13 +2321,6 @@ export class PhaserDamageNumberRenderer {
         borrowedTex = evictedTex;
         source.glTexture = evictedTex;
       } else {
-        if (evictedTex !== null && typeof renderer.deleteTexture === 'function') {
-          try {
-            renderer.deleteTexture(evictedTex);
-          } catch {
-            // Isolate deletion failure on dead evicted wrapper
-          }
-        }
         while (
           allowSharedCache &&
           (this.sharedGlyphRenderer === null || this.sharedGlyphRenderer === renderer) &&
@@ -2304,13 +2331,7 @@ export class PhaserDamageNumberRenderer {
             borrowedTex = candidate;
             break;
           }
-          if (typeof renderer.deleteTexture === 'function') {
-            try {
-              renderer.deleteTexture(candidate);
-            } catch {
-              // Isolate deletion failure on dead pooled wrapper
-            }
-          }
+          this.recycleOrDeleteUnsharedTexture(renderer, candidate);
         }
         source.glTexture = borrowedTex;
       }
@@ -2670,28 +2691,38 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    // Pass 1: stamp seenGen on surviving slots/badges/slashes and release expired ones (zero Set GC)
+    // Pass 1: stamp seenGen on surviving visible slots/badges/slashes and release expired or tail-snapped ones (zero Set GC)
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       if (!item) {
         continue;
       }
-      const mainIdx = this.mainSlotById.get(item.id);
-      if (mainIdx !== undefined) {
-        const existingSlot = this.mainTexts[mainIdx];
-        if (existingSlot) {
-          existingSlot.seenGen = frameGen;
-          existingSlot.pendingTier = tierToIndex(item.tier);
+      const visibleAlpha = resolveCrispDamageNumberAlpha(
+        item.alpha,
+        item.ageMs,
+        item.lifetimeMs,
+        item.tier,
+      );
+      if (visibleAlpha > 0) {
+        const mainIdx = this.mainSlotById.get(item.id);
+        if (mainIdx !== undefined) {
+          const existingSlot = this.mainTexts[mainIdx];
+          if (existingSlot) {
+            existingSlot.seenGen = frameGen;
+            existingSlot.pendingTier = tierToIndex(item.tier);
+          }
+        }
+        if (item.tier === 'crit') {
+          const badgeIdx = this.badgeSlotById.get(item.id);
+          if (badgeIdx !== undefined) {
+            const existingBadge = this.critBadges[badgeIdx];
+            if (existingBadge) {
+              existingBadge.seenGen = frameGen;
+            }
+          }
         }
       }
       if (item.tier === 'crit') {
-        const badgeIdx = this.badgeSlotById.get(item.id);
-        if (badgeIdx !== undefined) {
-          const existingBadge = this.critBadges[badgeIdx];
-          if (existingBadge) {
-            existingBadge.seenGen = frameGen;
-          }
-        }
         this.markSlashDecisionSeen(item.id, frameGen);
       }
     }
@@ -2756,6 +2787,15 @@ export class PhaserDamageNumberRenderer {
             continue;
           }
 
+          const rawAlpha = clamp01(finiteOr(item.alpha, 1));
+          const ageMs = finiteOr(item.ageMs, 0);
+          const lifetimeMs = finiteOr(item.lifetimeMs, 0);
+          const alpha = resolveCrispDamageNumberAlpha(rawAlpha, ageMs, lifetimeMs, item.tier);
+
+          if (!(alpha > 0)) {
+            continue;
+          }
+
           const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
           const slot = this.acquireMainSlot(
             item.id,
@@ -2772,9 +2812,7 @@ export class PhaserDamageNumberRenderer {
           const cx = finiteOr(item.x, 0);
           const cy = finiteOr(item.y, 0);
           const scale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
-          const alpha = clamp01(finiteOr(item.alpha, 1));
           const tiltRad = finiteOr(item.tiltRad, 0);
-          const ageMs = finiteOr(item.ageMs, 0);
           slot.lastAgeMs = ageMs;
 
           let textX = cx;

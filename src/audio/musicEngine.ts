@@ -171,6 +171,36 @@ const BOSS_DEFEAT_CADENCE_HIT2_PAN = 0.24;
 const BOSS_DEFEAT_CADENCE_HIT2_FILTER_START_MULT = 1.5;
 const BOSS_DEFEAT_CADENCE_HIT2_FILTER_END_MULT = 1.05;
 const BOSS_DEFEAT_CADENCE_HIT2_FILTER_Q = 1.6;
+const OVERHEAT_RECOVERY_MIN_HZ = 330;
+const OVERHEAT_RECOVERY_FIFTH_SEMITONES = 7;
+const OVERHEAT_RECOVERY_DUR_SEC = 0.24;
+const OVERHEAT_RECOVERY_ATTACK_SEC = 0.015;
+const OVERHEAT_RECOVERY_SUSTAIN_SEC = 0.03;
+const OVERHEAT_RECOVERY_MAX_GAIN = 0.036;
+const OVERHEAT_RECOVERY_FILTER_START_MULT = 1.15;
+const OVERHEAT_RECOVERY_FILTER_END_MULT = 2.4;
+const OVERHEAT_RECOVERY_FILTER_Q = 1.8;
+const OVERHEAT_RECOVERY_PAN = 0.2;
+const OVERHEAT_RECOVERY_COOLDOWN_SEC = 0.8;
+const TIDE_CLEAR_CADENCE_MIN_HZ = 220;
+const TIDE_CLEAR_CADENCE_FIFTH_SEMITONES = 7;
+const TIDE_CLEAR_CADENCE_STEP_SEC = 0.13;
+const TIDE_CLEAR_CADENCE_MAX_GAIN = 0.055;
+const TIDE_CLEAR_CADENCE_HIT1_DUR_SEC = 0.22;
+const TIDE_CLEAR_CADENCE_HIT1_ATTACK_SEC = 0.012;
+const TIDE_CLEAR_CADENCE_HIT1_SUSTAIN_SEC = 0.04;
+const TIDE_CLEAR_CADENCE_HIT1_GAIN = 0.052;
+const TIDE_CLEAR_CADENCE_HIT1_FILTER_Q = 1.5;
+const TIDE_CLEAR_CADENCE_HIT1_PAN = -0.18;
+const TIDE_CLEAR_CADENCE_HIT2_DUR_SEC = 0.34;
+const TIDE_CLEAR_CADENCE_HIT2_ATTACK_SEC = 0.014;
+const TIDE_CLEAR_CADENCE_HIT2_SUSTAIN_SEC = 0.06;
+const TIDE_CLEAR_CADENCE_HIT2_GAIN = 0.048;
+const TIDE_CLEAR_CADENCE_HIT2_FILTER_Q = 1.6;
+const TIDE_CLEAR_CADENCE_HIT2_PAN = 0.2;
+const TIDE_CLEAR_CADENCE_FILTER_START_MULT = 1.45;
+const TIDE_CLEAR_CADENCE_FILTER_END_MULT = 1.05;
+const TIDE_CLEAR_CADENCE_COOLDOWN_SEC = 0.8;
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -619,6 +649,10 @@ export class ProceduralMusicEngine {
   private playing = false;
   private suspended = false;
   private defeatPadTriggered = false;
+  private prevTurretOverheated = false;
+  private lastOverheatRecoverySec = Number.NEGATIVE_INFINITY;
+  private overheatRecoveryPanSign: -1 | 1 = 1;
+  private lastTideClearCadenceSec = Number.NEGATIVE_INFINITY;
 
   // Sequencer timeline
   private nextStepTime = -1;
@@ -732,6 +766,7 @@ export class ProceduralMusicEngine {
       this.currentBossForm = 1;
       this.currentModeMixGain = 0;
       this.nextStepTime = -1;
+      this.resetOverheatRecoveryState();
       if (this.isGraphInitialized()) {
         const now = this.resolveNowSec();
         if (this.ctx !== null && this.ctx.state === 'running') {
@@ -781,6 +816,7 @@ export class ProceduralMusicEngine {
       this.currentBossForm = 1;
       this.currentModeMixGain = 0;
       this.nextStepTime = -1;
+      this.resetOverheatRecoveryState();
       if (this.isGraphInitialized()) {
         const now = this.resolveNowSec();
         if (this.ctx !== null && this.ctx.state === 'running') {
@@ -858,6 +894,7 @@ export class ProceduralMusicEngine {
     this.currentBossForm = 1;
     this.currentModeMixGain = 0;
     this.nextStepTime = -1;
+    this.resetOverheatRecoveryState();
     if (this.isGraphInitialized()) {
       const ctx = this.ctx;
       const pruneNow =
@@ -934,6 +971,8 @@ export class ProceduralMusicEngine {
     this.playing = false;
     this.suspended = nextSuspended;
     this.defeatPadTriggered = false;
+    this.resetOverheatRecoveryState();
+    this.lastTideClearCadenceSec = Number.NEGATIVE_INFINITY;
     this.nextStepTime = -1;
     this.stepIndex = 0;
     this.barIndex = 0;
@@ -1164,6 +1203,7 @@ export class ProceduralMusicEngine {
       this.currentBossForm = 1;
       this.currentModeMixGain = 0;
       this.nextStepTime = -1;
+      this.resetOverheatRecoveryState();
       if (this.isGraphInitialized() && this.ctx !== null && this.ctx.state !== 'closed') {
         const pruneNow =
           Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0
@@ -1182,6 +1222,7 @@ export class ProceduralMusicEngine {
       }
       this.playing = false;
       this.nextStepTime = -1;
+      this.resetOverheatRecoveryState();
       if (this.isGraphInitialized()) {
         const pruneNow =
           this.ctx !== null &&
@@ -1315,6 +1356,7 @@ export class ProceduralMusicEngine {
     );
     if (!attached) {
       this.playing = false;
+      this.resetOverheatRecoveryState();
       return;
     }
 
@@ -1322,6 +1364,7 @@ export class ProceduralMusicEngine {
     const prevClimaxAct = this.currentClimaxAct;
     const prevBossId = this.currentBossId;
     const prevBossForm = this.currentBossForm;
+    const prevOverheated = this.prevTurretOverheated;
     const wasSuspended = this.suspended;
     const wasPlaying = this.playing;
     const modeChanged = prevMode !== mode || (mode === 'climax_outro' && prevClimaxAct !== state.climaxOutroAct);
@@ -1333,6 +1376,7 @@ export class ProceduralMusicEngine {
     this.currentBossForm = resolvedBossForm;
     this.currentBpm = targetBpm;
     this.currentModeMixGain = modeMixGain;
+    this.prevTurretOverheated = Boolean(state.turretOverheated);
 
     this.pruneExpiredVoices(safeNow);
 
@@ -1425,6 +1469,26 @@ export class ProceduralMusicEngine {
       prevBossId !== null
     ) {
       this.triggerBossDefeatResolutionCadence(prevBossId, safeNow);
+    } else if (
+      prevOverheated &&
+      !state.turretOverheated &&
+      (mode === 'combat' || mode === 'boss') &&
+      (prevMode === 'combat' || prevMode === 'boss') &&
+      !wasSuspended &&
+      wasPlaying &&
+      (safeNow - this.lastOverheatRecoverySec >= OVERHEAT_RECOVERY_COOLDOWN_SEC ||
+        safeNow < this.lastOverheatRecoverySec)
+    ) {
+      this.triggerOverheatRecoveryLift(mode, resolvedBossId, clampedTide, safeNow);
+    } else if (
+      prevMode === 'combat' &&
+      mode === 'intermission' &&
+      !wasSuspended &&
+      wasPlaying &&
+      (safeNow - this.lastTideClearCadenceSec >= TIDE_CLEAR_CADENCE_COOLDOWN_SEC ||
+        safeNow < this.lastTideClearCadenceSec)
+    ) {
+      this.triggerTideClearResolutionCadence(safeNow);
     }
 
     const stepBossId = mode === 'boss_warning' ? bossId : resolvedBossId;
@@ -1478,6 +1542,8 @@ export class ProceduralMusicEngine {
     this.currentBpm = 0;
     this.currentModeMixGain = 0;
     this.nextStepTime = -1;
+    this.resetOverheatRecoveryState();
+    this.lastTideClearCadenceSec = Number.NEGATIVE_INFINITY;
 
     this.teardownGraphImmediate();
   }
@@ -2409,6 +2475,186 @@ export class ProceduralMusicEngine {
       4,
       hit2Pan,
     );
+  }
+
+  private triggerOverheatRecoveryLift(
+    mode: MusicMode,
+    bossId: TidebringerId | null,
+    _tide: number,
+    nowSec: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.ctx === null ||
+      this.ctx.state !== 'running' ||
+      this.musicFilter === null
+    ) {
+      return;
+    }
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+
+    let rawRootHz: number;
+    if (mode === 'boss') {
+      if (bossId === null) {
+        return;
+      }
+      const theme = BOSS_THEMES[bossId];
+      if (theme === undefined || typeof theme.rootHz !== 'number') {
+        return;
+      }
+      rawRootHz = theme.rootHz;
+    } else if (mode === 'combat') {
+      rawRootHz = COMBAT_ROOT_HZ;
+    } else {
+      return;
+    }
+
+    if (Number.isFinite(rawRootHz) && rawRootHz > 0) {
+      let octaves = 0;
+      while (rawRootHz < OVERHEAT_RECOVERY_MIN_HZ && octaves < 8) {
+        rawRootHz *= 2;
+        octaves += 1;
+      }
+    } else {
+      rawRootHz = OVERHEAT_RECOVERY_MIN_HZ;
+    }
+
+    const maxHz = getContextMaxFreqHz(this.ctx);
+    const safeNow = this.sanitizeTime(nowSec);
+    const t0 = sanitizeVoiceStartTime(safeNow + REANCHOR_LEAD_SEC);
+
+    const startHz = safeFreqHz(rawRootHz, maxHz);
+    const endHz = safeFreqHz(semitoneHz(rawRootHz, OVERHEAT_RECOVERY_FIFTH_SEMITONES), maxHz);
+    const filterStartHz = safeFreqHz(startHz * OVERHEAT_RECOVERY_FILTER_START_MULT, maxHz);
+    const filterEndHz = safeFreqHz(endHz * OVERHEAT_RECOVERY_FILTER_END_MULT, maxHz);
+    const panSign = this.overheatRecoveryPanSign;
+    const pan =
+      startHz >= STEREO_MIN_OSC_HZ && endHz >= STEREO_MIN_OSC_HZ
+        ? OVERHEAT_RECOVERY_PAN * panSign
+        : 0;
+
+    // Headroom-guarded zero-preemption upward reopen lift (priority 4 survives same-frame P1-P3/P4 lookahead steps).
+    const activeBefore = this.activeVoices.length;
+    this.spawnFilteredToneVoice(
+      'triangle',
+      startHz,
+      endHz,
+      t0,
+      OVERHEAT_RECOVERY_DUR_SEC,
+      OVERHEAT_RECOVERY_ATTACK_SEC,
+      OVERHEAT_RECOVERY_SUSTAIN_SEC,
+      OVERHEAT_RECOVERY_MAX_GAIN,
+      'bandpass',
+      filterStartHz,
+      filterEndHz,
+      OVERHEAT_RECOVERY_FILTER_Q,
+      4,
+      pan,
+    );
+    if (this.activeVoices.length > activeBefore) {
+      this.overheatRecoveryPanSign = panSign === 1 ? -1 : 1;
+      this.lastOverheatRecoverySec = safeNow;
+    }
+  }
+
+  private triggerTideClearResolutionCadence(nowSec: number): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.ctx === null ||
+      this.ctx.state !== 'running' ||
+      this.musicFilter === null
+    ) {
+      return;
+    }
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+
+    const maxHz = getContextMaxFreqHz(this.ctx);
+    let rawHit1Hz = COMBAT_ROOT_HZ;
+    if (Number.isFinite(rawHit1Hz) && rawHit1Hz > 0) {
+      let octaves = 0;
+      while (rawHit1Hz < TIDE_CLEAR_CADENCE_MIN_HZ && octaves < 8) {
+        rawHit1Hz *= 2;
+        octaves += 1;
+      }
+    } else {
+      rawHit1Hz = TIDE_CLEAR_CADENCE_MIN_HZ;
+    }
+
+    const safeNow = this.sanitizeTime(nowSec);
+    const t0 = sanitizeVoiceStartTime(safeNow + REANCHOR_LEAD_SEC);
+    let emitted = false;
+
+    // Hit 1: warm D4 bandpass-filtered triangle opener (strict zero-preemption headroom guard,
+    // priority 4 so same-frame intermission lookahead step 0 yields older combat tails instead).
+    const hit1Hz = safeFreqHz(rawHit1Hz, maxHz);
+    const hit1FilterStartHz = safeFreqHz(hit1Hz * TIDE_CLEAR_CADENCE_FILTER_START_MULT, maxHz);
+    const hit1FilterEndHz = safeFreqHz(hit1Hz * TIDE_CLEAR_CADENCE_FILTER_END_MULT, maxHz);
+    const hit1Gain = Math.min(TIDE_CLEAR_CADENCE_MAX_GAIN, TIDE_CLEAR_CADENCE_HIT1_GAIN);
+    const hit1Pan = hit1Hz >= STEREO_MIN_OSC_HZ ? TIDE_CLEAR_CADENCE_HIT1_PAN : 0;
+    const activeBeforeHit1 = this.activeVoices.length;
+    this.spawnFilteredToneVoice(
+      'triangle',
+      hit1Hz,
+      undefined,
+      t0,
+      TIDE_CLEAR_CADENCE_HIT1_DUR_SEC,
+      TIDE_CLEAR_CADENCE_HIT1_ATTACK_SEC,
+      TIDE_CLEAR_CADENCE_HIT1_SUSTAIN_SEC,
+      hit1Gain,
+      'bandpass',
+      hit1FilterStartHz,
+      hit1FilterEndHz,
+      TIDE_CLEAR_CADENCE_HIT1_FILTER_Q,
+      4,
+      hit1Pan,
+    );
+    if (this.activeVoices.length > activeBeforeHit1) {
+      emitted = true;
+    }
+
+    // Hit 2: re-check headroom strictly before spawning ascending perfect-5th A4 bloom (zero theft, priority 4).
+    if (this.activeVoices.length < MAX_MUSIC_VOICES) {
+      const t1 = sanitizeVoiceStartTime(t0 + TIDE_CLEAR_CADENCE_STEP_SEC);
+      const hit2Hz = safeFreqHz(semitoneHz(rawHit1Hz, TIDE_CLEAR_CADENCE_FIFTH_SEMITONES), maxHz);
+      const hit2FilterStartHz = safeFreqHz(hit2Hz * TIDE_CLEAR_CADENCE_FILTER_START_MULT, maxHz);
+      const hit2FilterEndHz = safeFreqHz(hit2Hz * TIDE_CLEAR_CADENCE_FILTER_END_MULT, maxHz);
+      const hit2Gain = Math.min(TIDE_CLEAR_CADENCE_MAX_GAIN, TIDE_CLEAR_CADENCE_HIT2_GAIN);
+      const hit2Pan = hit2Hz >= STEREO_MIN_OSC_HZ ? TIDE_CLEAR_CADENCE_HIT2_PAN : 0;
+      const activeBeforeHit2 = this.activeVoices.length;
+      this.spawnFilteredToneVoice(
+        'triangle',
+        hit2Hz,
+        undefined,
+        t1,
+        TIDE_CLEAR_CADENCE_HIT2_DUR_SEC,
+        TIDE_CLEAR_CADENCE_HIT2_ATTACK_SEC,
+        TIDE_CLEAR_CADENCE_HIT2_SUSTAIN_SEC,
+        hit2Gain,
+        'bandpass',
+        hit2FilterStartHz,
+        hit2FilterEndHz,
+        TIDE_CLEAR_CADENCE_HIT2_FILTER_Q,
+        4,
+        hit2Pan,
+      );
+      if (this.activeVoices.length > activeBeforeHit2) {
+        emitted = true;
+      }
+    }
+
+    if (emitted) {
+      this.lastTideClearCadenceSec = safeNow;
+    }
   }
 
   private scheduleIronspineStep(form: 1 | 2 | 3, step: number, time: number, stepDur: number): void {
@@ -3795,6 +4041,8 @@ export class ProceduralMusicEngine {
     this.currentBpm = 0;
     this.currentModeMixGain = 0;
     this.defeatPadTriggered = false;
+    this.resetOverheatRecoveryState();
+    this.lastTideClearCadenceSec = Number.NEGATIVE_INFINITY;
     this.nextStepTime = -1;
     this.stepIndex = 0;
     this.barIndex = 0;
@@ -3804,6 +4052,12 @@ export class ProceduralMusicEngine {
     this.highWaterCtxTime = 0;
     this.resetDuckTracker(0);
     this.resetRampTrackers(0, 0, 1200, 1.0);
+  }
+
+  private resetOverheatRecoveryState(): void {
+    this.prevTurretOverheated = false;
+    this.lastOverheatRecoverySec = Number.NEGATIVE_INFINITY;
+    this.overheatRecoveryPanSign = 1;
   }
 
   private resetDuckTracker(nowSec: number): void {
@@ -3886,6 +4140,8 @@ export class ProceduralMusicEngine {
       this.highWaterCtxTime = 0;
     }
     this.nextStepTime = -1;
+    this.lastOverheatRecoverySec = Number.NEGATIVE_INFINITY;
+    this.lastTideClearCadenceSec = Number.NEGATIVE_INFINITY;
 
     // Clear voices from the prior clock domain so stale future timestamps cannot linger.
     this.stopAllVoicesImmediate();

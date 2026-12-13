@@ -9,7 +9,7 @@ import {
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
 import type { AnyUpgradeCardDef, RunSummary } from '../sim/types.ts';
-import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
+import { ALL_IMPLEMENTED_UPGRADE_CARDS, isValidUpgradeCardEntry } from '../sim/upgrades.ts';
 import {
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
@@ -177,25 +177,167 @@ export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | n
   return def.costs[clamped] ?? null;
 }
 
+const DENSE_ARRAY_SCAN_LIMIT = 4096;
+const MAX_SPARSE_SCAN_KEYS = 8192;
+const MAX_ARRAY_INDEX = 0xfffffffe;
+const MAX_ARRAY_LENGTH = 0xffffffff;
+const CANONICAL_ARRAY_INDEX_PATTERN = /^(?:0|[1-9]\d*)$/;
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readSafeArrayLength(raw: readonly unknown[]): number | null {
+  let len: unknown;
+  try {
+    len = raw.length;
+  } catch {
+    return null;
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len <= 0) {
+    return null;
+  }
+  return len > MAX_ARRAY_LENGTH ? MAX_ARRAY_LENGTH : len;
+}
+
+function forEachSafeArrayElementWithLength(
+  raw: readonly unknown[],
+  len: number,
+  visitor: (element: unknown, index: number) => boolean | void,
+): void {
+  if (len <= DENSE_ARRAY_SCAN_LIMIT) {
+    for (let i = 0; i < len; i += 1) {
+      let element: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+          continue;
+        }
+        element = raw[i];
+      } catch {
+        continue;
+      }
+      if (visitor(element, i) === false) {
+        return;
+      }
+    }
+    return;
+  }
+
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.getOwnPropertyNames(raw);
+  } catch {
+    return;
+  }
+  const rawKeyLimit = Math.min(rawKeys.length, MAX_SPARSE_SCAN_KEYS);
+  const indices: number[] = [];
+  for (let i = 0; i < rawKeyLimit; i += 1) {
+    const key = rawKeys[i]!;
+    if (!CANONICAL_ARRAY_INDEX_PATTERN.test(key)) {
+      continue;
+    }
+    const idx = Number(key);
+    if (idx <= MAX_ARRAY_INDEX && idx < len) {
+      indices.push(idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
+    let element: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(raw, idx)) {
+        continue;
+      }
+      element = raw[idx];
+    } catch {
+      continue;
+    }
+    if (visitor(element, idx) === false) {
+      return;
+    }
+  }
+}
+
+/**
+ * Bounded, DoS-safe own-element array iterator in ascending numeric index order.
+ * Uses a zero-allocation dense loop for `length <= 4096` and falls back to bounded
+ * `Object.getOwnPropertyNames` enumeration (`MAX_SPARSE_SCAN_KEYS = 8192`) with
+ * ECMA-262 array length/index upper bounds (`0xffffffff` / `0xfffffffe`) for huge
+ * sparse arrays or hostile Proxies reporting oversized `.length`.
+ * Returning `false` from `visitor` stops iteration early.
+ */
+export function forEachSafeArrayElement(
+  raw: unknown,
+  visitor: (element: unknown, index: number) => boolean | void,
+): void {
+  if (!isSafeArray(raw)) {
+    return;
+  }
+  const len = readSafeArrayLength(raw);
+  if (len === null) {
+    return;
+  }
+  forEachSafeArrayElementWithLength(raw, len, visitor);
+}
+
 /**
  * Forward-compatible card pool filter:
- * Returns every card in `allCards` (defaulting to `ALL_IMPLEMENTED_UPGRADE_CARDS`:
- * 20 base cards + 10 Batch-1 expansion cards) that is either NOT gated by an unlockable
+ * Returns every valid, deduplicated (first-come-first-served) card in `allCards`
+ * (defaulting to `ALL_IMPLEMENTED_UPGRADE_CARDS`) that is either NOT gated by an unlockable
  * meta entry OR is present in `unlockedCardIds`.
- * Any future cards added by `tide-sys` / `tide-cards` that are not explicitly gated remain automatically eligible.
+ * Invalid/malformed/sparse entries are skipped via `isValidUpgradeCardEntry` to match
+ * `sim/upgrades.ts` `registerUpgradeCards`, and any future cards added by `tide-sys` / `tide-cards`
+ * that are not explicitly gated remain automatically eligible.
  */
 export function resolveUnlockedUpgradeCards(
   unlockedCardIds: readonly string[],
   allCards: readonly AnyUpgradeCardDef[] = ALL_IMPLEMENTED_UPGRADE_CARDS,
 ): readonly AnyUpgradeCardDef[] {
-  const unlockedSet = new Set(unlockedCardIds);
+  if (!isSafeArray(allCards)) {
+    return [];
+  }
+
+  const cardCount = readSafeArrayLength(allCards);
+  if (cardCount === null) {
+    return [];
+  }
+
+  const unlockedSet = new Set<string>();
+  forEachSafeArrayElement(unlockedCardIds, (id) => {
+    if (typeof id === 'string' && META_GATED_CARD_IDS.has(id)) {
+      unlockedSet.add(id);
+      if (unlockedSet.size >= META_GATED_CARD_IDS.size) {
+        return false;
+      }
+    }
+    return undefined;
+  });
+
+  const seenIds = new Set<string>();
   const resolved: AnyUpgradeCardDef[] = [];
-  for (let i = 0; i < allCards.length; i += 1) {
-    const card = allCards[i]!;
-    if (!META_GATED_CARD_IDS.has(card.id) || unlockedSet.has(card.id)) {
+  forEachSafeArrayElementWithLength(allCards, cardCount, (card) => {
+    if (!isValidUpgradeCardEntry(card)) {
+      return;
+    }
+    let id: unknown;
+    try {
+      id = card.id;
+    } catch {
+      return;
+    }
+    if (typeof id !== 'string' || seenIds.has(id)) {
+      return;
+    }
+    seenIds.add(id);
+    if (!META_GATED_CARD_IDS.has(id) || unlockedSet.has(id)) {
       resolved.push(card);
     }
-  }
+  });
   return resolved;
 }
 
@@ -221,8 +363,8 @@ export function calculateRunAshSettlement(
   const safePrevBestTide = clampInt(prevBestTide, 0, MAX_BEST_TIDE);
   const safePreviousAsh = clampInt(previousAsh, 0, MAX_SAFE_META_INT);
 
-  // Calibrated by tide-sys 180-run headless economy simulation (T1..T20 horde density):
-  // Run-1 T4 early defeat (~22 Ash) reaches 3 Lv.1 bonuses (20/20/22) and T5 defeat (~27 Ash) reaches all 4 (20/22/20/25); 2nd turret Run 2-3; full unlock ~Run 14-17 (3,855 Ash total).
+  // Calibrated by tide-sys headless economy simulation (T1..T20 horde density):
+  // Run-1 T3 defeat (~15 Ash) reaches 2 Lv.1 bonuses (15/15) and T4 defeat (~22 Ash) reaches all 4 (15/17/15/20); 2nd turret Run 2-3; full unlock ~Run 14-17 (3,855 Ash total).
   const rawTideAsh =
     outcome === 'victory'
       ? finalTide * 5
@@ -320,8 +462,27 @@ export function computeMetaMilestones(
       ? Math.min(ash, clampInt(previousAsh, 0, MAX_SAFE_META_INT))
       : null;
 
-  const unlockedTurrets = new Set<TurretId>(state.unlockedTurretIds);
-  const unlockedCards = new Set<string>(state.unlockedCardIds);
+  const unlockedTurrets = new Set<TurretId>();
+  forEachSafeArrayElement(state.unlockedTurretIds, (id) => {
+    if (isValidTurretId(id)) {
+      unlockedTurrets.add(id);
+      if (unlockedTurrets.size >= META_TURRET_UNLOCKS.length) {
+        return false;
+      }
+    }
+    return undefined;
+  });
+
+  const unlockedCards = new Set<string>();
+  forEachSafeArrayElement(state.unlockedCardIds, (id) => {
+    if (typeof id === 'string' && Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)) {
+      unlockedCards.add(id);
+      if (unlockedCards.size >= META_CARD_UNLOCKS.length) {
+        return false;
+      }
+    }
+    return undefined;
+  });
 
   let affordableCount = 0;
   let newlyAffordableCount = 0;
@@ -417,12 +578,34 @@ export function computeMetaMilestones(
     }
   }
 
+  let bonuses: MetaSaveData['bonusLevels'] | null = null;
+  try {
+    const rawBonusLevels = state.bonusLevels;
+    if (
+      rawBonusLevels !== null &&
+      typeof rawBonusLevels === 'object' &&
+      !Array.isArray(rawBonusLevels)
+    ) {
+      bonuses = rawBonusLevels;
+    }
+  } catch {
+    bonuses = null;
+  }
   let bonusLevelsEarned = 0;
   let bonusLevelsTotal = 0;
   for (let i = 0; i < META_BONUSES.length; i += 1) {
     const def = META_BONUSES[i]!;
     bonusLevelsTotal += def.maxLevel;
-    const rawLevel = state.bonusLevels[def.id];
+    let rawLevel = 0;
+    if (bonuses !== null) {
+      try {
+        if (Object.prototype.hasOwnProperty.call(bonuses, def.id)) {
+          rawLevel = bonuses[def.id];
+        }
+      } catch {
+        rawLevel = 0;
+      }
+    }
     const level = clampInt(rawLevel, 0, def.maxLevel);
     bonusLevelsEarned += level;
 

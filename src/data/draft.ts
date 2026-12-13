@@ -33,8 +33,8 @@ export const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Canonical 6-family negative status-source card IDs (#11/#23/#25 slow, #28 rupture,
- * #36/#57 burn/ember charges, #42 arc anchor, #46 shred resonance).
+ * Canonical negative status-source card IDs (#11/#23/#25/#47/#60 slow, #28 rupture,
+ * #27/#36/#57 burn/ember charges, #42 arc anchor, #46 shred resonance).
  */
 export const STATUS_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-gravity-tether',
@@ -45,6 +45,9 @@ export const STATUS_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-arc-conductor',
   'ballistics-shred-resonance',
   'ballistics-slag-mine-stake',
+  'tide-kiln-draft-bellows',
+  'chassis-twin-beam-filament',
+  'tide-gravity-barricade-rig',
 ];
 
 export const STATUS_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
@@ -56,6 +59,9 @@ export const STATUS_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
   'arc_conductor_web',
   'shred_resonance_arc',
   'slag_mine_stake_deploy',
+  'kiln_draft_bellows_tide',
+  'twin_beam_filament',
+  'gravity_barricade_rig',
 ]);
 
 const BURN_SOURCE_CARD_IDS: readonly string[] = [
@@ -71,6 +77,9 @@ const NON_BURN_STATUS_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-ember-detonator',
   'ballistics-arc-conductor',
   'ballistics-shred-resonance',
+  'tide-kiln-draft-bellows',
+  'chassis-twin-beam-filament',
+  'tide-gravity-barricade-rig',
 ];
 
 interface IndexedBudget {
@@ -405,6 +414,29 @@ function cardProvidesNonBurnStatusSource(card: DraftableCardDef): boolean {
         }
         break;
       }
+      case 'kiln_draft_bellows_tide': {
+        const dur = rec['burnDurationSec'];
+        const dps = rec['burnDps'];
+        if (
+          typeof dur === 'number' &&
+          Number.isFinite(dur) &&
+          dur > 0 &&
+          typeof dps === 'number' &&
+          Number.isFinite(dps) &&
+          dps > 0
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'twin_beam_filament':
+      case 'gravity_barricade_rig': {
+        const slow = rec['slowSpeedMultiplier'];
+        if (typeof slow === 'number' && Number.isFinite(slow) && slow > 0 && slow < 1) {
+          return true;
+        }
+        break;
+      }
       default:
         break;
     }
@@ -626,8 +658,9 @@ function evaluateCardEligibility(
   if (state.ownedConflictBlockedIds.has(card.id)) {
     return false;
   }
-  if (policy.conflictsWithCardIds !== undefined) {
-    for (const conflictId of policy.conflictsWithCardIds) {
+  const ownConflicts = policy.conflictsWithCardIds;
+  if (ownConflicts !== undefined) {
+    for (const conflictId of ownConflicts) {
       if (conflictId !== card.id && state.ownedIds.has(conflictId)) {
         return false;
       }

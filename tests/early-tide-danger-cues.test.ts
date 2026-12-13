@@ -1514,4 +1514,106 @@ describe('R3-A Early-Tide (T1-T3) Danger Micro-Cues (zero modal, isolated from e
     expect(ps.pendingEarlyDebutFallbackMask).toBe(2);
     ps.events.emit('shutdown');
   });
+
+  it('12. [Audit 88df49f9 P2-3] drawAshlingDebutBannerPlate and AshtideScene fail closed on NaN alpha and non-finite/non-positive geometry', () => {
+    const ctrl = new AshlingDebutBannerController();
+    expect(ctrl.onEarlySpeciesEngaged(3, 'ember-spitter', false)).toBe(true);
+    ctrl.update(ASHLING_DEBUT_FADE_IN_MS);
+    const validView = ctrl.getViewState();
+
+    // 1. Pure renderer rejects NaN/non-finite alpha, plateY, slideOffsetY (in reducedMotion), and plateHeight <= 0 / NaN
+    const badViews = [
+      { ...validView, alpha: Number.NaN },
+      { ...validView, alpha: Number.POSITIVE_INFINITY },
+      { ...validView, alpha: Number.NEGATIVE_INFINITY },
+      { ...validView, plateY: Number.NaN },
+      { ...validView, plateY: Number.POSITIVE_INFINITY },
+      { ...validView, plateHeight: Number.NaN },
+      { ...validView, plateHeight: 0 },
+      { ...validView, plateHeight: -12 },
+    ];
+    for (const bad of badViews) {
+      const g = new StubGraphics();
+      drawAshlingDebutBannerPlate(g, bad, 540, true, 1.0, false);
+      expect(g.fillRects.length, `non-rm bad view ${JSON.stringify(bad)}`).toBe(0);
+    }
+    const gBadSlideRm = new StubGraphics();
+    drawAshlingDebutBannerPlate(
+      gBadSlideRm,
+      { ...validView, slideOffsetY: Number.NaN },
+      540,
+      true,
+      1.0,
+      true,
+    );
+    expect(gBadSlideRm.fillRects.length).toBe(0);
+
+    // 2. AshtideScene getAshlingDebutPlateBottomY & drawAshlingDebutBanner fail closed on NaN alpha / NaN geometry
+    installWindow('');
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe & {
+      getAshlingDebutPlateBottomY(): number;
+    };
+    try {
+      s.sim.tide = 3;
+      s.sim.phase = 'combat';
+      s.bannerTimerMs = 0;
+      expect(s.ashlingDebutBanner.onEarlySpeciesEngaged(3, 'ember-spitter', false)).toBe(true);
+      s.ashlingDebutBanner.update(ASHLING_DEBUT_FADE_IN_MS);
+
+      const mutableView = s.ashlingDebutBanner.getViewState() as {
+        alpha: number;
+        plateY: number;
+        plateHeight: number;
+      };
+      mutableView.alpha = Number.NaN;
+      expect(s.getAshlingDebutPlateBottomY()).toBe(0);
+      const gfxNanAlpha = new StubGraphics();
+      s.drawAshlingDebutBanner(gfxNanAlpha);
+      expect(gfxNanAlpha.fillRects.length).toBe(0);
+      expect(s.ashlingDebutTitleLabel.visible).toBe(false);
+
+      mutableView.alpha = 1;
+      mutableView.plateY = Number.NaN;
+      expect(s.getAshlingDebutPlateBottomY()).toBe(0);
+      const gfxNanGeo = new StubGraphics();
+      s.drawAshlingDebutBanner(gfxNanGeo);
+      expect(gfxNanGeo.fillRects.length).toBe(0);
+      expect(s.ashlingDebutTitleLabel.visible).toBe(false);
+
+      // 3. Reduced-motion boxY & alpha clamp parity between plate renderer and Scene text labels
+      const rmView = s.ashlingDebutBanner.getViewState() as {
+        alpha: number;
+        plateY: number;
+        plateHeight: number;
+        slideOffsetY: number;
+      };
+      rmView.plateY = 70;
+      rmView.slideOffsetY = -4;
+      rmView.plateHeight = 46;
+      rmView.alpha = 1.6;
+      const rmAccess = s as unknown as { prefersReducedMotion: boolean };
+      const prevRm = rmAccess.prefersReducedMotion;
+      try {
+        rmAccess.prefersReducedMotion = true;
+        const gfxRm = new StubGraphics();
+        s.drawAshlingDebutBanner(gfxRm);
+        expect(gfxRm.fillRects.length).toBe(5);
+        expect(gfxRm.fillRects[0]!.y).toBe(74); // plateY (70) - slideOffsetY (-4) = 74
+        expect(s.ashlingDebutTitleLabel.y).toBe(74 + 14);
+        expect(s.ashlingDebutCueLabel.y).toBe(74 + 33);
+        expect(s.ashlingDebutTitleLabel.alpha).toBe(1);
+        expect(s.ashlingDebutCueLabel.alpha).toBe(1);
+        expect(s.getAshlingDebutPlateBottomY()).toBe(120);
+        // Non-finite slideOffsetY while reducedMotion is active also fails closed in getAshlingDebutPlateBottomY
+        rmView.slideOffsetY = Number.NaN;
+        expect(s.getAshlingDebutPlateBottomY()).toBe(0);
+      } finally {
+        rmAccess.prefersReducedMotion = prevRm;
+      }
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });
