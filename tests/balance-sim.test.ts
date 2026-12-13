@@ -11838,9 +11838,9 @@ describe('Headless balance simulator', () => {
       ).toBe(2);
 
       // [Commit 6L / R60-1] #03 + #16 barrier counts toward #03 effective HP matching live src/sim/cardsExpansion.ts:9632-9660
-      // Setup: 2-tide run with ridgebreaker (maxHp=114, tideClearRepair=0).
-      // Tide 1: fast weak melee hits for 20 hull dmg -> hp=94 (17.5% missing), turret arms & cools #16 -> earns barrier=20 (effectiveHp = min(114, 94+20) = 114 -> 0 missing!).
-      // Tide 2: barrier=20 carries across tide while hp=94; with a slow non-attacking target, overdriveActiveTicks must stay 0 during Tide 2!
+      // Setup: 2-tide run with synthetic ridgebreaker (maxHp=100, tideClearRepair=0).
+      // Tide 1: fast weak melee hits for 20 hull dmg -> hp=80 (20% missing), turret arms & cools #16 -> earns barrier=20 (effectiveHp = min(100, 80+20) = 100 -> 0 missing!).
+      // Tide 2: barrier=20 carries across tide while hp=80; with a slow non-attacking target, overdriveActiveTicks must stay 0 during Tide 2!
       const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
       const card03 = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!;
       const card16 = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
@@ -11925,6 +11925,71 @@ describe('Headless balance simulator', () => {
         r60With16.telemetry.overdriveActiveTicks,
         '[R60-1] when #16 barrier=20 offsets 20 missing HP (effectiveHp=min(100,80+20)=100), Tide 2 must NOT accumulate #03 overdrive ticks',
       ).toBeLessThan(60);
+    });
+
+    it('[Commit 6M / R60-5] #06 tide-blood-surge ace AI suppresses greedy close-range hold while clean-clear wager is alive to avoid needless breach', () => {
+      const mawBase = TURRETS.find((t) => t.id === 'mawbore')!;
+      const card06 = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
+      const crawlerBase = ASHLINGS.find((a) => a.archetype === 'crawler')!;
+      // Fast melee crawler that dies if mawbore starts firing immediately instead of waiting for optimalRangeMax*1.1 close-range hold!
+      // Without wager-aware AI, mawbore holds fire until x <= ~315u, letting the fast tanky crawler reach x=0 and deal a wager-breaking breach!
+      const mawProbe: TurretDef = {
+        ...mawBase,
+        hull: { maxHp: 120, tideClearRepair: 0 },
+        stats: {
+          ...mawBase.stats,
+          damage: 25,
+          projectileCount: 4, // farRangeDamageMult=0.60 -> 60 dmg/shot at long range, 100 dmg/shot close
+          fireRate: 2.0,
+          heatPerShot: 5,
+          coolPerSec: 100,
+          critChance: 0,
+          armorShred: 1.0,
+          pierce: 1,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 900,
+        },
+      };
+      const rushRunner: AshlingDef = {
+        ...crawlerBase,
+        hp: 420, // dies in 7 far shots (3.5s) if firing from x=760 (travel 760/210=3.62s -> killed cleanly before wall!),
+        // but if mawbore holds fire until x<=315 (travel 315/210=1.5s -> only 3 shots=300 dmg -> reaches wall & breaches!)
+        shield: 0,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        speed: 210,
+        contactDamage: 15,
+        attackCooldownSec: 0.2,
+      };
+      const wagerRun = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'mawbore' ? mawProbe : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === crawlerBase.id ? rushRunner : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R60-5催潮赌注禁贪近停火验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: crawlerBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'mawbore',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [card06.id],
+        enableDraft: false,
+      });
+      expect(
+        wagerRun.telemetry.cleanTideClears,
+        '[R60-5] mawbore holding #06 blood-surge must fire early instead of greedy close-range hold to preserve clean-clear wager',
+      ).toBe(1);
     });
   });
 });
