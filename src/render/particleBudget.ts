@@ -1,4 +1,10 @@
-import { DEFAULT_FEEL_CONFIG, clamp01, normalizeFeelConfig, sanitizeDtMs } from './config';
+import {
+  DEFAULT_FEEL_CONFIG,
+  clamp,
+  clamp01,
+  normalizeFeelConfig,
+  sanitizeDtMs,
+} from './config';
 import type { ParticleBudgetConfig } from './config';
 import { PALETTE } from './palette';
 
@@ -75,6 +81,13 @@ interface ParticleSlot {
 
 const EMPTY_HIT_SPARK_OPTIONS: HitSparkOptions = {};
 const EMPTY_KILL_BURST_OPTIONS: KillBurstOptions = {};
+const MAX_SAFE_PARTICLE_COORD_ABS = 1e6;
+const MIN_SAFE_PARTICLE_RADIUS = 1;
+const MAX_SAFE_PARTICLE_RADIUS = 1e4;
+
+function isSafeParticleCoord(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= MAX_SAFE_PARTICLE_COORD_ABS;
+}
 
 function createEmptySlot(): ParticleSlot {
   return {
@@ -258,7 +271,7 @@ export class ParticleBudgetPool {
   }
 
   emitMuzzleFlash(x: number, y: number, angle: number, isHeavy = false): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) {
+    if (!isSafeParticleCoord(x) || !isSafeParticleCoord(y) || !isSafeParticleCoord(angle)) {
       return;
     }
 
@@ -310,12 +323,16 @@ export class ParticleBudgetPool {
     angle: number,
     options: HitSparkOptions = EMPTY_HIT_SPARK_OPTIONS,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) {
+    if (!isSafeParticleCoord(x) || !isSafeParticleCoord(y) || !isSafeParticleCoord(angle)) {
       return;
     }
 
-    const isCrit = options.isCrit === true;
-    const armorMitigated = options.armorMitigated === true;
+    const safeOptions =
+      options !== null && options !== undefined && typeof options === 'object'
+        ? options
+        : EMPTY_HIT_SPARK_OPTIONS;
+    const isCrit = safeOptions.isCrit === true;
+    const armorMitigated = safeOptions.armorMitigated === true;
     const rawCount = isCrit
       ? this.config.hitSparksCrit
       : armorMitigated
@@ -373,12 +390,17 @@ export class ParticleBudgetPool {
     angle: number,
     options: KillBurstOptions = EMPTY_KILL_BURST_OPTIONS,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    if (!isSafeParticleCoord(x) || !isSafeParticleCoord(y)) {
       return;
     }
-    const safeRadius = Number.isFinite(radius) && radius > 0 ? Math.min(100_000, radius) : 16;
-    const safeAngle = Number.isFinite(angle) ? angle : 0;
-    const isBoss = options.isBoss === true;
+    const rawRadius = Number.isFinite(radius) && radius > 0 ? radius : 16;
+    const safeRadius = clamp(rawRadius, MIN_SAFE_PARTICLE_RADIUS, MAX_SAFE_PARTICLE_RADIUS);
+    const safeAngle = isSafeParticleCoord(angle) ? angle : 0;
+    const safeOptions =
+      options !== null && options !== undefined && typeof options === 'object'
+        ? options
+        : EMPTY_KILL_BURST_OPTIONS;
+    const isBoss = safeOptions.isBoss === true;
 
     const ringSlot = this.acquireSlot(4);
     if (ringSlot !== null) {
@@ -398,7 +420,7 @@ export class ParticleBudgetPool {
       ? this.config.killShardsBossCount
       : this.config.killShardsCount;
     const shardCount = Math.min(rawShardCount, this.slots.length);
-    const shardColor = options.color ?? PALETTE.feedback.shellShardFill;
+    const shardColor = safeOptions.color ?? PALETTE.feedback.shellShardFill;
     const invCount = (Math.PI * 2) / Math.max(1, shardCount);
     const baseSpeed = isBoss ? 195 : 150;
     const baseSize = isBoss ? 7.5 : 5.5;
@@ -440,14 +462,15 @@ export class ParticleBudgetPool {
     piercedCount: number,
   ): void {
     if (
-      !Number.isFinite(x1) ||
-      !Number.isFinite(y1) ||
-      !Number.isFinite(x2) ||
-      !Number.isFinite(y2)
+      !isSafeParticleCoord(x1) ||
+      !isSafeParticleCoord(y1) ||
+      !isSafeParticleCoord(x2) ||
+      !isSafeParticleCoord(y2)
     ) {
       return;
     }
-    const safePierce = Number.isFinite(piercedCount) && piercedCount > 0 ? piercedCount : 1;
+    const safePierce =
+      Number.isFinite(piercedCount) && piercedCount > 0 ? Math.min(piercedCount, 1e4) : 1;
     const width = Math.min(5.2, 2.2 + safePierce * 0.65);
 
     const slot = this.acquireSlot(3);

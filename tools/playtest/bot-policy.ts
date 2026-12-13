@@ -1161,6 +1161,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ];
 
   function clamp(value: number, min: number, max: number): number {
+    if (Number.isNaN(value)) {
+      return min;
+    }
     if (value < min) {
       return min;
     }
@@ -1269,7 +1272,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   }
 
   function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
-    if (a == null || !(a.hp > 0)) {
+    if (
+      a == null ||
+      !Number.isFinite(a.hp) ||
+      !(a.hp > 0) ||
+      !Number.isFinite(a.simX) ||
+      !Number.isFinite(a.simY)
+    ) {
       return false;
     }
     if (a.invulnerable === true) {
@@ -1278,7 +1287,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (a.isBoss && a.simY < resolveBossEngageY(a)) {
       return false;
     }
-    const radius = typeof a.radius === 'number' && Number.isFinite(a.radius) ? a.radius : 0;
+    const radius =
+      typeof a.radius === 'number' && Number.isFinite(a.radius) && a.radius > 0 ? a.radius : 0;
     return a.simY + radius > TOP_ENGAGE_Y;
   }
 
@@ -1400,9 +1410,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         a &&
         a.isBoss &&
+        Number.isFinite(a.hp) &&
         a.hp > 0 &&
         isAshencrownSnapshot(a) &&
-        (a.simY >= resolveBossEngageY(a) || (Number.isFinite(a.formIndex) && a.formIndex >= 2))
+        ((Number.isFinite(a.simY) && a.simY >= resolveBossEngageY(a)) ||
+          (Number.isFinite(a.formIndex) && a.formIndex >= 2))
       ) {
         return Number.isFinite(a.formIndex) && a.formIndex >= 1 ? Math.trunc(a.formIndex) : 1;
       }
@@ -2467,7 +2479,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const rx = a.simX - TURRET_X;
       const ry = a.simY - TURRET_Y;
       const len = Math.hypot(rx, ry);
-      if (len <= 1e-6) {
+      if (!(len > 1e-6)) {
         continue;
       }
       const dx = rx / len;
@@ -2602,12 +2614,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     const apexDist = Math.min(MAX_APEX_DIST, bestMaxAlong + 32);
     const clamped = clampPointAlongRay(bestDx, bestDy, apexDist, TOP_ENGAGE_Y + 16, MAX_AIM_Y);
-    return {
-      aimX: clamped.x,
-      aimY: clamped.y,
-      hasEngageable: true,
-      holdFire: false,
-    };
+    return clampAimResult(clamped.x, clamped.y, true, false);
   }
 
   function computePiercingRayCap(
@@ -2675,7 +2682,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           continue;
         }
         const perp = Math.abs(vx * dy - vy * dx);
-        const hitCorridor = (Number.isFinite(b.radius) ? b.radius : 16) + 12;
+        const safeRadius = Number.isFinite(b.radius) ? clamp(b.radius, 0, 200) : 16;
+        const hitCorridor = safeRadius + 12;
         if (perp <= hitCorridor) {
           aligned.push({ asher: b, along });
         }
@@ -2796,7 +2804,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const rx = a.simX - TURRET_X;
       const ry = a.simY - TURRET_Y;
       const len = Math.hypot(rx, ry);
-      if (len <= 1e-6) {
+      if (!(len > 1e-6)) {
         continue;
       }
       const dx = rx / len;
@@ -3277,15 +3285,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     appliedCardIds: readonly string[],
   ): BotThrottleDecision {
     const turret = snapshot.turret;
-    if (!turret || !(turret.maxHeat > 0)) {
+    if (!turret || !Number.isFinite(turret.maxHeat) || !(turret.maxHeat > 0)) {
+      controller.lastHeatRatio = -1;
       controller.lastLiveVentBarrierHp = -1;
       controller.hadBreachfangP3LungePrevTick = false;
       return { action: 'none', holdFire: false, safeCeiling: 0.89 };
     }
 
     const currentTier = clampTier(turret.throttleTier);
-    const maxHeatSafe = turret.maxHeat > 0 && Number.isFinite(turret.maxHeat) ? turret.maxHeat : 100;
-    const heatRatio = clamp(turret.heat / maxHeatSafe, 0, 1.5);
+    const maxHeatSafe = turret.maxHeat;
+    const heatIsFinite = Number.isFinite(turret.heat);
+    const safeHeat = heatIsFinite ? turret.heat : maxHeatSafe;
+    const heatRatio = clamp(safeHeat / maxHeatSafe, 0, 1.5);
     const tick = Number.isFinite(snapshot.tick) ? snapshot.tick : 0;
     const currentTide =
       typeof snapshot.tide === 'number' && Number.isFinite(snapshot.tide)
@@ -3327,10 +3338,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (Array.isArray(snapshot.ashers)) {
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
-        if (!a || !(a.hp > 0)) {
+        if (!a || !Number.isFinite(a.hp) || !(a.hp > 0)) {
           continue;
         }
-        if (a.simY > maxAsherSimY) {
+        if (Number.isFinite(a.simY) && a.simY > maxAsherSimY) {
           maxAsherSimY = a.simY;
         }
         if (!a.isBoss && a.simY > maxNonBossSimY) {
@@ -3452,72 +3463,71 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // #8 scorch-hexer (+9 at stopY=415) only when near stop/cast range (simY>=400, capped to 2 simultaneous casts
         // with parked casting hexers at simY>=412 prioritized regardless of snapshot array order), and #10 flare-skitter
         // (+10 on breach) only at near-wall collision risk (simY>=600 normal / >=560 surge elite; imminent >=640 / >=600).
-        if (a.kind === 'scorch-hexer' && a.simY >= 400) {
-          if (a.simY >= 412) {
-            imminentHexerCount += 1;
-          } else {
-            approachingHexerCount += 1;
-          }
-        } else if (a.kind === 'flare-skitter') {
-          // [R54-2] Commit 35U R2: pull reserve (575 normal / 545 surge) & imminent (620 normal / 580 surge)
-          // earlier before y = 600 0.60 KB floor & progressive 1.05x->1.35x fuse sprint lock-in.
-          const isSurgeSkitter = isSurgeEliteAsher(a);
-          const skitterReserveY = isSurgeSkitter ? 545 : 575;
-          const skitterImminentY = isSurgeSkitter ? 580 : 620;
-          if (a.simY >= skitterImminentY) {
-            imminentAsherThreat += 10 / maxHeatSafe;
-          } else if (a.simY >= skitterReserveY) {
-            approachingAsherThreat += 10 / maxHeatSafe;
-          }
-        }
-        // [R48-A1 / R50-1 / R50-2 / R50-6] Commit E5 (#12 kiln-ram) & Commit E9 (#5 cinder-dart) scorch-wake elites:
-        // dynamic SSOT near-death heat (+8 at y >= 560) and breach heat (+12 on contact) without double-counting
-        // (+8 imminent + delta +4 approaching = +12 total inside [640, scorchWakeImminentY)).
-        if (isScorchWakeEliteAsher(a)) {
-          if (a.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 10) {
-            nextNearScorchWakeIds.push(a.id);
-            nextNearScorchWakeYs.push(a.simY);
-          }
-          const isFastScorchDart = a.kind === 'cinder-dart';
-          const isFastOrNearEnrage =
-            isFastScorchDart ||
-            isKilnRamEnraged(a) ||
-            (a.kind === 'kiln-ram' && a.maxHp > 0 && a.hp / a.maxHp <= 0.6 + 1e-9);
-          const scorchWakeImminentY = isFastOrNearEnrage ? 660 : 700;
-          const nearDeathTriggerY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - (isFastScorchDart ? 12 : 5);
-          const nearDeathRampY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - (isFastScorchDart ? 75 : 45);
-          if (a.simY >= scorchWakeImminentY) {
-            imminentAsherThreat +=
-              Math.max(SCORCH_WAKE_BREACH_HEAT, SCORCH_WAKE_NEAR_DEATH_HEAT) / maxHeatSafe;
-          } else if (SCORCH_WAKE_NEAR_DEATH_HEAT > 0 && a.simY >= nearDeathTriggerY) {
-            // [R52-1 / R51-A R4 NB #1] Under #22 redline-governor, a healthy high-HP heavy scorch-wake (e.g. kiln-ram > 360 EHP)
-            // mid-lane (< 640) cannot die on the current tick; classify as approaching so it never combines with
-            // a parked hexer to trap ashlance/tidereel in a <70% sub-Redline death spiral (<=360 EHP/cinder-dart stays imminent).
-            const nonDyingHeavyUnderGov = hasRedlineGov && a.simY < 640 && a.hp + a.shield > 360;
-            if (nonDyingHeavyUnderGov) {
-              approachingAsherThreat += SCORCH_WAKE_NEAR_DEATH_HEAT / maxHeatSafe;
+        if (Number.isFinite(a.simY)) {
+          if (a.kind === 'scorch-hexer' && a.simY >= 400) {
+            if (a.simY >= 412) {
+              imminentHexerCount += 1;
             } else {
-              imminentAsherThreat += SCORCH_WAKE_NEAR_DEATH_HEAT / maxHeatSafe;
+              approachingHexerCount += 1;
             }
-            if (a.simY >= 640 && SCORCH_WAKE_BREACH_HEAT > SCORCH_WAKE_NEAR_DEATH_HEAT) {
-              approachingAsherThreat +=
-                (SCORCH_WAKE_BREACH_HEAT - SCORCH_WAKE_NEAR_DEATH_HEAT) / maxHeatSafe;
+          } else if (a.kind === 'flare-skitter') {
+            // [R54-2] Commit 35U R2: pull reserve (575 normal / 545 surge) & imminent (620 normal / 580 surge)
+            // earlier before y = 600 0.60 KB floor & progressive 1.05x->1.35x fuse sprint lock-in.
+            const isSurgeSkitter = isSurgeEliteAsher(a);
+            const skitterReserveY = isSurgeSkitter ? 545 : 575;
+            const skitterImminentY = isSurgeSkitter ? 580 : 620;
+            if (a.simY >= skitterImminentY) {
+              imminentAsherThreat += 10 / maxHeatSafe;
+            } else if (a.simY >= skitterReserveY) {
+              approachingAsherThreat += 10 / maxHeatSafe;
             }
-          } else if (SCORCH_WAKE_NEAR_DEATH_HEAT > 0 && a.simY >= nearDeathRampY) {
-            approachingAsherThreat += SCORCH_WAKE_NEAR_DEATH_HEAT / maxHeatSafe;
-            if (a.simY >= 640 && SCORCH_WAKE_BREACH_HEAT > SCORCH_WAKE_NEAR_DEATH_HEAT) {
-              approachingAsherThreat +=
-                (SCORCH_WAKE_BREACH_HEAT - SCORCH_WAKE_NEAR_DEATH_HEAT) / maxHeatSafe;
-            }
-          } else if (a.simY >= 640) {
-            approachingAsherThreat += SCORCH_WAKE_BREACH_HEAT / maxHeatSafe;
           }
-        }
-        if (
-          (a.kind === 'flare-skitter' && a.simY >= 480) ||
-          (isKilnRamEnraged(a) && a.simY >= 520)
-        ) {
-          hasUrgentCloseSpecial = true;
+          // [R48-A1 / R50-1 / R50-2 / R50-6] Commit E5 (#12 kiln-ram) & Commit E9 (#5 cinder-dart) scorch-wake elites:
+          // dynamic SSOT near-death heat (+8 at y >= 560) and breach heat (+12 on contact) without double-counting
+          // (+8 imminent + delta +4 approaching = +12 total inside [640, scorchWakeImminentY)).
+          if (isScorchWakeEliteAsher(a)) {
+            if (a.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 10) {
+              nextNearScorchWakeIds.push(a.id);
+              nextNearScorchWakeYs.push(a.simY);
+            }
+            const isFastScorchDart = a.kind === 'cinder-dart';
+            const isFastOrNearEnrage =
+              isFastScorchDart ||
+              isKilnRamEnraged(a) ||
+              (a.kind === 'kiln-ram' && a.maxHp > 0 && a.hp / a.maxHp <= 0.6 + 1e-9);
+            const scorchWakeImminentY = isFastOrNearEnrage ? 660 : 700;
+            const nearDeathTriggerY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - (isFastScorchDart ? 12 : 5);
+            const nearDeathRampY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - (isFastScorchDart ? 75 : 45);
+            if (a.simY >= scorchWakeImminentY) {
+              imminentAsherThreat +=
+                Math.max(SCORCH_WAKE_BREACH_HEAT, SCORCH_WAKE_NEAR_DEATH_HEAT) / maxHeatSafe;
+            } else if (SCORCH_WAKE_NEAR_DEATH_HEAT > 0 && a.simY >= nearDeathTriggerY) {
+              const nonDyingHeavyUnderGov = hasRedlineGov && a.simY < 640 && a.hp + a.shield > 360;
+              if (nonDyingHeavyUnderGov) {
+                approachingAsherThreat += SCORCH_WAKE_NEAR_DEATH_HEAT / maxHeatSafe;
+              } else {
+                imminentAsherThreat += SCORCH_WAKE_NEAR_DEATH_HEAT / maxHeatSafe;
+              }
+              if (a.simY >= 640 && SCORCH_WAKE_BREACH_HEAT > SCORCH_WAKE_NEAR_DEATH_HEAT) {
+                approachingAsherThreat +=
+                  (SCORCH_WAKE_BREACH_HEAT - SCORCH_WAKE_NEAR_DEATH_HEAT) / maxHeatSafe;
+              }
+            } else if (SCORCH_WAKE_NEAR_DEATH_HEAT > 0 && a.simY >= nearDeathRampY) {
+              approachingAsherThreat += SCORCH_WAKE_NEAR_DEATH_HEAT / maxHeatSafe;
+              if (a.simY >= 640 && SCORCH_WAKE_BREACH_HEAT > SCORCH_WAKE_NEAR_DEATH_HEAT) {
+                approachingAsherThreat +=
+                  (SCORCH_WAKE_BREACH_HEAT - SCORCH_WAKE_NEAR_DEATH_HEAT) / maxHeatSafe;
+              }
+            } else if (a.simY >= 640) {
+              approachingAsherThreat += SCORCH_WAKE_BREACH_HEAT / maxHeatSafe;
+            }
+          }
+          if (
+            (a.kind === 'flare-skitter' && a.simY >= 480) ||
+            (isKilnRamEnraged(a) && a.simY >= 520)
+          ) {
+            hasUrgentCloseSpecial = true;
+          }
         }
       }
     }
@@ -4125,9 +4135,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const extraCoolRatio = canCompensateMultiTickCool
         ? coolPerTickForDetect * (tickDelta - 1)
         : 0;
-      // [R50-6 / R50-A R2] Subtract expected external heat from near-zone scorch-wake elites that vanished
-      // since the previous tick (+8 near-death, or +12 when prev simY could reach DEFENSE_LINE_Y = 820)
-      // so delayed/blade kills never falsely advance detectedShotCount, lastShotTick, or #21 gearshiftSurgeShotsUsed.
       let vanishedScorchHeatRatio = 0;
       const prevScorchIds = Array.isArray(controller.prevNearScorchWakeIds)
         ? controller.prevNearScorchWakeIds
@@ -4194,10 +4201,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         1,
         Math.floor(prevReloadForDetect * 0.85) - (tickDelta > 1 ? tickDelta - 1 : 0),
       );
-      // [R51-A R2 BLK-1/BLK-2] Under 1-frame RMB latency (live Chrome & tpf=2), the rising edge of holdFire
-      // (holdFireStartTick === prevSeenTick) still ran the prior frame with holdFire=false, so a real barrel
-      // shot can fire during that single frame; allow heuristic detection on that rising edge when no imminent
-      // heat-on-hit asher or vanished scorch-wake is present (and tier did not upshift into a surcharge).
       const canDetectRisingHoldShot =
         prevHoldFire &&
         prevSeenTick >= 0 &&
@@ -4206,6 +4209,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         imminentAsherThreat <= 1e-9 &&
         vanishedScorchHeatRatio <= 1e-9;
       const heuristicDetected =
+        heatIsFinite &&
         prevHeatRatio >= 0 &&
         (!prevHoldFire || canDetectRisingHoldShot) &&
         !externalBossHeatTriggeredThisTick &&
@@ -4309,7 +4313,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     } else if (controller.cooldownHighTier >= 0 && currentTier > controller.cooldownHighTier) {
       controller.cooldownHighTier = currentTier;
     }
-    controller.lastHeatRatio = heatRatio;
+    controller.lastHeatRatio = heatIsFinite ? heatRatio : -1;
     controller.lastObservedTier = currentTier;
     controller.hadHeatFlarePrevTick = hasHeatFlareTelegraph;
     controller.hadBreachfangP3LungePrevTick = hasBreachfangP3LungeHeat;

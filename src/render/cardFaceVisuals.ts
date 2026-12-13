@@ -924,8 +924,45 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+const MAX_SAFE_CARD_COORD_ABS = 1e6;
+const MAX_SAFE_CARD_RADIUS = 1e4;
+const MAX_SAFE_CARD_INTENSITY = 1e6;
+const MAX_SAFE_PHASE_TIME_ABS = 1e12;
+
+function isSafeCardCoord(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= MAX_SAFE_CARD_COORD_ABS;
+}
+
+function isSafeCardRadius(value: number): boolean {
+  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_CARD_RADIUS;
+}
+
+function isSafeCardDimension(value: number): boolean {
+  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_CARD_COORD_ABS;
+}
+
+function sanitizePhaseTimeSec(timeSec: number | undefined): number {
+  if (timeSec === undefined || !Number.isFinite(timeSec) || Math.abs(timeSec) > MAX_SAFE_PHASE_TIME_ABS) {
+    return 0;
+  }
+  const wrapped = timeSec % 600;
+  return wrapped < 0 ? wrapped + 600 : wrapped === 0 ? 0 : wrapped;
+}
+
+function sanitizePhaseTimeMsToSec(timeMs: number | undefined): number {
+  if (timeMs === undefined || !Number.isFinite(timeMs) || Math.abs(timeMs) > MAX_SAFE_PHASE_TIME_ABS) {
+    return 0;
+  }
+  return sanitizePhaseTimeSec(timeMs * 0.001);
+}
+
 function resolveEffectiveFlash(flashEnabled: boolean, flashIntensity: number): number {
-  if (!flashEnabled || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashEnabled ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_CARD_INTENSITY
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);
@@ -1044,6 +1081,20 @@ function clipSegmentToRect(
   minY: number,
   maxY: number,
 ): boolean {
+  if (
+    !isSafeCardCoord(x0) ||
+    !isSafeCardCoord(y0) ||
+    !isSafeCardCoord(x1) ||
+    !isSafeCardCoord(y1) ||
+    !isSafeCardCoord(minX) ||
+    !isSafeCardCoord(maxX) ||
+    !isSafeCardCoord(minY) ||
+    !isSafeCardCoord(maxY) ||
+    minX > maxX ||
+    minY > maxY
+  ) {
+    return false;
+  }
   const dx = x1 - x0;
   const dy = y1 - y0;
   let t0 = 0;
@@ -1099,10 +1150,13 @@ function clipSegmentToRect(
 function hasValidBounds(bounds: ClipBoundsRect | undefined): bounds is ClipBoundsRect {
   return (
     bounds !== undefined &&
-    Number.isFinite(bounds.minX) &&
-    Number.isFinite(bounds.maxX) &&
-    Number.isFinite(bounds.minY) &&
-    Number.isFinite(bounds.maxY)
+    bounds !== null &&
+    isSafeCardCoord(bounds.minX) &&
+    isSafeCardCoord(bounds.maxX) &&
+    isSafeCardCoord(bounds.minY) &&
+    isSafeCardCoord(bounds.maxY) &&
+    bounds.minX !== bounds.maxX &&
+    bounds.minY !== bounds.maxY
   );
 }
 
@@ -1247,7 +1301,7 @@ export function fillPolyDisk(
   r: number,
   segs: number,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (!g || !isSafeCardCoord(cx) || !isSafeCardCoord(cy) || !isSafeCardRadius(r)) {
     return;
   }
   const table = selectUnitCircle(segs);
@@ -1286,7 +1340,7 @@ export function strokePolyRing(
   alpha?: number,
   bounds?: ClipBoundsRect | undefined,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (!g || !isSafeCardCoord(cx) || !isSafeCardCoord(cy) || !isSafeCardRadius(r)) {
     return;
   }
   if (hasInvalidProvidedBounds(bounds)) {
@@ -1330,18 +1384,21 @@ export function strokePolyArc(
   alpha?: number,
   bounds?: ClipBoundsRect | undefined,
 ): void {
-  const span = endAngle - startAngle;
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(r) ||
-    r <= 0 ||
-    !Number.isFinite(span) ||
-    Math.abs(span) <= 1e-6
+    !g ||
+    !isSafeCardCoord(cx) ||
+    !isSafeCardCoord(cy) ||
+    !isSafeCardRadius(r) ||
+    !isSafeCardCoord(startAngle) ||
+    !isSafeCardCoord(endAngle)
   ) {
     return;
   }
   if (hasInvalidProvidedBounds(bounds)) {
+    return;
+  }
+  const span = endAngle - startAngle;
+  if (!Number.isFinite(span) || Math.abs(span) <= 1e-6) {
     return;
   }
   if (lineWidth !== undefined && color !== undefined) {
@@ -1749,7 +1806,7 @@ export function drawArchetypeVectorIcon(
   size: number,
   colorHex: number,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+  if (!g || !isSafeCardCoord(cx) || !isSafeCardCoord(cy) || !isSafeCardRadius(size)) {
     return;
   }
   const safeColor = Number.isFinite(colorHex) ? Math.trunc(colorHex) & 0xffffff : 0xd9cbb5;
@@ -2411,14 +2468,15 @@ export function drawUpgradeCardChrome(
   g: ProceduralGraphicsLike,
   params: UpgradeCardChromeParams,
 ): void {
+  if (!g || !params) {
+    return;
+  }
   const { x, y, w, h } = params;
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(w) ||
-    !Number.isFinite(h) ||
-    w <= 0 ||
-    h <= 0
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardDimension(w) ||
+    !isSafeCardDimension(h)
   ) {
     return;
   }
@@ -2436,7 +2494,7 @@ export function drawUpgradeCardChrome(
   const rarity = getRarityVisualStyle(params.rarity);
   const rarityId = rarity.id;
   const effFlash = resolveEffectiveFlash(params.flashEnabled, params.flashIntensity);
-  const timeSec = Number.isFinite(params.visualTimeMs) ? params.visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizePhaseTimeMsToSec(params.visualTimeMs);
 
   // 1. Industrial chamfered card base
   const baseFill = params.isFieldTuning
@@ -3559,6 +3617,9 @@ function drawRingOutlineFromTableFast(
   ) {
     return initialStyleSet;
   }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
+    return initialStyleSet;
+  }
   const count = table.length >> 1;
   if (hasInvalidProvidedBounds(bounds)) return initialStyleSet;
   const hasClip = hasValidBounds(bounds);
@@ -3706,6 +3767,9 @@ function drawArcOutlineFast(
   ) {
     return initialStyleSet;
   }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
+    return initialStyleSet;
+  }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
   if (hasInvalidProvidedBounds(bounds)) return initialStyleSet;
   const hasClip = hasValidBounds(bounds);
@@ -3843,12 +3907,19 @@ export function drawWorldDeployable(
   dep: WorldDeployableDrawInput,
   opts: DeployableDrawOptions,
 ): void {
-  if (!Number.isFinite(dep.x) || !Number.isFinite(dep.y)) {
+  if (
+    !g ||
+    !dep ||
+    !opts ||
+    !isSafeCardCoord(dep.x) ||
+    !isSafeCardCoord(dep.y) ||
+    !isSafeCardRadius(dep.radius)
+  ) {
     return;
   }
-  const r = Number.isFinite(dep.radius) && dep.radius > 0 ? dep.radius : 16;
+  const r = dep.radius;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
-  const timeSec = Number.isFinite(opts.visualTimeMs) ? opts.visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizePhaseTimeMsToSec(opts.visualTimeMs);
 
   if (dep.kind === 'shoulder_autocannon') {
     // #55 路肩自律哨炮: Pass-0 dark backing (+1.6px outer halo on pad & protruding barrels) + concrete shoulder pad + rotating steel body + inward twin light barrels + dark-bezeled status LED
@@ -4290,13 +4361,18 @@ export function drawArcChainBolt(
   opts: ArcChainBoltOptions,
 ): void {
   if (
-    !Number.isFinite(fromX) ||
-    !Number.isFinite(fromY) ||
-    !Number.isFinite(toX) ||
-    !Number.isFinite(toY) ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(fromX) ||
+    !isSafeCardCoord(fromY) ||
+    !isSafeCardCoord(toX) ||
+    !isSafeCardCoord(toY) ||
     !Number.isFinite(opts.alpha) ||
     opts.alpha <= 0
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
 
@@ -4386,6 +4462,9 @@ export function drawArcChainBolt(
   const dx = ex - sx;
   const dy = ey - sy;
   const dist = Math.hypot(dx, dy);
+  if (!Number.isFinite(dist)) {
+    return;
+  }
 
   if (!isBright) {
     // [R84-F1 · P1] Throttled single-layer Flash-OFF locked polyline: zero 0x0d1015 dark backing,
@@ -4503,7 +4582,17 @@ export function drawAsherExpansionMarkers(
   markers: AsherExpansionMarkersInput,
   opts: AsherMarkerDrawOptions,
 ): void {
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius) || radius <= 0) {
+  if (
+    !g ||
+    !markers ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardRadius(radius)
+  ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const emberCount = Number.isFinite(markers.emberCharges)
@@ -4736,6 +4825,9 @@ function strokeClippedPolyArc(
   ) {
     return;
   }
+  if (bounds !== undefined && !hasValidBounds(bounds)) {
+    return;
+  }
   const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
   if (hasInvalidProvidedBounds(bounds)) return;
   if (typeof g.fillTriangle === 'function' && hasLazyStyle) {
@@ -4799,11 +4891,16 @@ export function drawGuardrailBankshotSpark(
   opts: BankshotSparkOptions,
 ): void {
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
     !Number.isFinite(opts.alpha) ||
     opts.alpha <= 0
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const hasExplicitScale = opts.alphaScale !== undefined && !Number.isNaN(opts.alphaScale);
@@ -4970,12 +5067,16 @@ export function drawConcussionShockRing(
   opts: ConcussionRingOptions,
 ): void {
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(radius) ||
-    radius <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardRadius(radius) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -5004,7 +5105,7 @@ export function drawConcussionShockRing(
     // zero inner arc/spine overlap, keeping 1x < 0.045 & 2x < 0.085 across all 57 surfaces + #FFFDF7 hit-flash surface
     const throttledAlpha = baseFade * Math.min(lerp(0.044, 0.050, effFlash), alphaScale * lerp(0.22, 0.25, effFlash));
     const throtOuterW = Math.min(curR * 0.45, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade));
-    if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
+    if (opts.angle !== undefined && isSafeCardCoord(opts.angle)) {
       const halfCone = Math.PI * 0.25;
       const startAngle = opts.angle - halfCone;
       const endAngle = opts.angle + halfCone;
@@ -5122,7 +5223,7 @@ export function drawConcussionShockRing(
     innerDetailFactor,
   );
 
-  if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
+  if (opts.angle !== undefined && isSafeCardCoord(opts.angle)) {
     const halfCone = Math.PI * 0.25; // 45 deg half-angle => 90 deg total directional cone
     const startAngle = opts.angle - halfCone;
     const endAngle = opts.angle + halfCone;
@@ -5335,12 +5436,16 @@ export function drawEmberDetonationBurst(
   opts: EmberDetonationOptions,
 ): void {
   if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(radius) ||
-    radius <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardRadius(radius) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -5517,7 +5622,14 @@ function strokeScratchSegs(
   bounds?: ClipBoundsRect | undefined,
   initialStyleSet = false,
 ): boolean {
-  if (segCount <= 0 || !Number.isFinite(lineWidth) || lineWidth <= 0 || !Number.isFinite(alpha) || alpha <= 0) {
+  if (
+    segCount <= 0 ||
+    !Number.isFinite(lineWidth) ||
+    lineWidth <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    (bounds !== undefined && !hasValidBounds(bounds))
+  ) {
     return initialStyleSet;
   }
   if (hasInvalidProvidedBounds(bounds)) return initialStyleSet;
@@ -5784,15 +5896,19 @@ export function drawQuenchCryoCone(
   opts: QuenchCryoConeOptions,
 ): void {
   if (
-    !Number.isFinite(originX) ||
-    !Number.isFinite(originY) ||
-    !Number.isFinite(angle) ||
-    !Number.isFinite(rangePx) ||
-    rangePx <= 0 ||
-    !Number.isFinite(halfAngleRad) ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(originX) ||
+    !isSafeCardCoord(originY) ||
+    !isSafeCardCoord(angle) ||
+    !isSafeCardRadius(rangePx) ||
+    !isSafeCardCoord(halfAngleRad) ||
     halfAngleRad <= 0 ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -6221,12 +6337,16 @@ export function drawFuelAirDetonation(
   opts: FuelAirDetonationOptions,
 ): void {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(radiusPx) ||
-    radiusPx <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(cx) ||
+    !isSafeCardCoord(cy) ||
+    !isSafeCardRadius(radiusPx) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -6476,11 +6596,16 @@ export function drawPainShackleTether(
   opts: PainShackleTetherOptions,
 ): void {
   if (
-    !Number.isFinite(ax) ||
-    !Number.isFinite(ay) ||
-    !Number.isFinite(bx) ||
-    !Number.isFinite(by)
+    !g ||
+    !opts ||
+    !isSafeCardCoord(ax) ||
+    !isSafeCardCoord(ay) ||
+    !isSafeCardCoord(bx) ||
+    !isSafeCardCoord(by)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const baseAlpha =
@@ -6490,7 +6615,7 @@ export function drawPainShackleTether(
   }
 
   const tension = Number.isFinite(tensionRatio) ? clamp01(tensionRatio) : 0;
-  const safeTimeSec = Number.isFinite(timeSec) ? timeSec : 0;
+  const safeTimeSec = sanitizePhaseTimeSec(timeSec);
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
 
   if (hasInvalidProvidedBounds(opts.clipBounds)) return;
@@ -6546,6 +6671,9 @@ export function drawPainShackleTether(
   const dx = ex - sx;
   const dy = ey - sy;
   const dist = Math.hypot(dx, dy);
+  if (!Number.isFinite(dist)) {
+    return;
+  }
 
   if (dist < 1e-3) {
     // Only render single anchor point when input endpoints were genuinely coincident inside clipBounds
@@ -6714,12 +6842,16 @@ export function drawBulwarkSlamRing(
   opts: BulwarkSlamRingOptions,
 ): void {
   if (
-    !Number.isFinite(originX) ||
-    !Number.isFinite(originY) ||
-    !Number.isFinite(maxRadiusPx) ||
-    maxRadiusPx <= 0 ||
+    !g ||
+    !opts ||
+    !isSafeCardCoord(originX) ||
+    !isSafeCardCoord(originY) ||
+    !isSafeCardRadius(maxRadiusPx) ||
     !Number.isFinite(progress)
   ) {
+    return;
+  }
+  if (opts.clipBounds !== undefined && !hasValidBounds(opts.clipBounds)) {
     return;
   }
   const t = clamp01(progress);
@@ -6985,7 +7117,17 @@ export function drawFurnaceOverpressureBlast(
   g: ProceduralGraphicsLike,
   opts: FurnaceOverpressureBlastOptions,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardRadius(opts.radiusPx) ||
+    !Number.isFinite(opts.progress)
+  ) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const t = clamp01(opts.progress);
@@ -7112,9 +7254,18 @@ export function drawVacuumSlipstreamLane(
   opts: VacuumSlipstreamLaneOptions,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(opts.x0) || !Number.isFinite(opts.y0) || !Number.isFinite(opts.x1) || !Number.isFinite(opts.y1) || !Number.isFinite(opts.halfWidthPx) || opts.halfWidthPx <= 0) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x0) ||
+    !isSafeCardCoord(opts.y0) ||
+    !isSafeCardCoord(opts.x1) ||
+    !isSafeCardCoord(opts.y1) ||
+    !isSafeCardRadius(opts.halfWidthPx)
+  ) {
     return;
   }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) return;
   if (opts.remainingRatio !== undefined && !Number.isFinite(opts.remainingRatio)) return;
   const rem = opts.remainingRatio === undefined ? 1 : clamp01(opts.remainingRatio);
   const alphaScale = opts.alphaScale === undefined || Number.isNaN(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
@@ -7122,11 +7273,11 @@ export function drawVacuumSlipstreamLane(
   const dx = opts.x1 - opts.x0;
   const dy = opts.y1 - opts.y0;
   const len = Math.hypot(dx, dy);
-  if (len <= 1e-3) return;
+  if (!Number.isFinite(len) || len <= 1e-3) return;
 
   const visFade = 1 - (1 - rem) * (1 - rem);
   const isBright = alphaScale >= 0.99;
-  const safeTimeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
+  const safeTimeSec = sanitizePhaseTimeSec(opts.timeSec);
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
 
   if (hasInvalidProvidedBounds(opts.bounds)) return;
@@ -7213,7 +7364,17 @@ export function drawResonanceCraterFx(
   g: ProceduralGraphicsLike,
   opts: ResonanceCraterFxOptions,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardRadius(opts.radiusPx) ||
+    !Number.isFinite(opts.progress)
+  ) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const t = clamp01(opts.progress);
@@ -7348,10 +7509,20 @@ export function drawCapacitorStrikeBolt(
   g: ProceduralGraphicsLike,
   opts: CapacitorStrikeBoltOptions,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.topY) || !Number.isFinite(opts.progress)) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardCoord(opts.topY) ||
+    !Number.isFinite(opts.progress)
+  ) {
     return;
   }
-  if (opts.groundRadiusPx !== undefined && (!Number.isFinite(opts.groundRadiusPx) || opts.groundRadiusPx <= 0)) {
+  if (opts.groundRadiusPx !== undefined && !isSafeCardRadius(opts.groundRadiusPx)) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const t = clamp01(opts.progress);
@@ -7532,13 +7703,23 @@ export function drawSlagMineStake(
   opts: SlagMineStakeOptions,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.stakeRadiusPx) || opts.stakeRadiusPx <= 0 || !Number.isFinite(opts.triggerRadiusPx) || opts.triggerRadiusPx <= 0) {
+  if (
+    !g ||
+    !opts ||
+    !isSafeCardCoord(opts.x) ||
+    !isSafeCardCoord(opts.y) ||
+    !isSafeCardRadius(opts.stakeRadiusPx) ||
+    !isSafeCardRadius(opts.triggerRadiusPx)
+  ) {
+    return;
+  }
+  if (opts.bounds !== undefined && !hasValidBounds(opts.bounds)) {
     return;
   }
   const armed = Number.isFinite(opts.armedRatio) ? clamp01(opts.armedRatio) : 0;
   const trig = Number.isFinite(opts.triggeredFlash) ? clamp01(opts.triggeredFlash) : 0;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
-  const safeTimeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
+  const safeTimeSec = sanitizePhaseTimeSec(opts.timeSec);
   const isReducedMotion = reducedMotion === true || opts.reducedMotion === true;
   const pulse01 = isReducedMotion ? 0 : 0.5 + 0.5 * Math.sin(safeTimeSec * 1.35 * TWO_PI); // Strictly < 2.0 Hz; Flash-OFF & reducedMotion stay steady-state
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));

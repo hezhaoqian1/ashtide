@@ -3,7 +3,8 @@ import {
   clamp,
   clamp01,
   lerp,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
+  sanitizeVisualTimeSec,
   type AccessibilitySettings,
 } from './config';
 
@@ -672,19 +673,38 @@ function createEmptyEnrageSlot(): MutableEnrageIgnitionPulse {
   };
 }
 
-function resolveFlashIntensity(accessibility: AccessibilitySettings): number {
-  if (!accessibility.flashEnabled) {
+const MAX_SAFE_HORDE_COORD_ABS = 1e6;
+const MAX_SAFE_HORDE_RADIUS = 1e4;
+
+function isSafeHordeCoord(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_HORDE_COORD_ABS;
+}
+
+function isSafeHordeRadius(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_HORDE_RADIUS;
+}
+
+function resolveFlashIntensity(accessibility: AccessibilitySettings | null | undefined): number {
+  if (!accessibility || !accessibility.flashEnabled) {
     return 0;
   }
   const raw = accessibility.flashIntensity;
   if (raw === undefined) {
     return DEFAULT_ACCESSIBILITY.flashIntensity;
   }
+  if (!Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_HORDE_COORD_ABS) {
+    return 0;
+  }
   return Number.isFinite(raw) ? clamp01(raw) : 0;
 }
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !flashVisible ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_HORDE_COORD_ABS
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);
@@ -953,7 +973,7 @@ export function fillBulwarkAuraVisualTone(
   timeMs: number,
 ): BulwarkAuraTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(timeMs) ? timeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BULWARK_AURA_PULSE_HZ) : 0;
 
   out.rimColor = lerpColorHex(BULWARK_RIM_STEADY_COLOR, BULWARK_RIM_FLASH_COLOR, effFlash);
@@ -998,7 +1018,7 @@ export function fillVolatileCoreVisualTone(
   timeMs: number,
 ): VolatileCoreTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(timeMs) ? timeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * VOLATILE_CORE_PULSE_HZ) : 0;
 
@@ -1037,7 +1057,7 @@ export function fillEnragedVisualTone(
   timeMs: number,
 ): EnragedVisualTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(timeMs) ? timeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ENRAGED_PULSE_HZ) : 0;
 
   out.ventColor = lerpColorHex(ENRAGED_VENT_STEADY_COLOR, ENRAGED_VENT_FLASH_COLOR, effFlash);
@@ -1179,10 +1199,10 @@ export class HordeSpecialFxController {
     variant: SpitBoltVariant = 'acid',
   ): void {
     if (
-      !Number.isFinite(sourceX) ||
-      !Number.isFinite(sourceY) ||
-      !Number.isFinite(targetX) ||
-      !Number.isFinite(targetY)
+      !isSafeHordeCoord(sourceX) ||
+      !isSafeHordeCoord(sourceY) ||
+      !isSafeHordeCoord(targetX) ||
+      !isSafeHordeCoord(targetY)
     ) {
       return;
     }
@@ -1231,7 +1251,7 @@ export class HordeSpecialFxController {
     splitCount = 3,
   ): void {
     this.lastTriggeredSplitBurst = null;
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+    if (!isSafeHordeCoord(x) || !isSafeHordeCoord(y) || !isSafeHordeRadius(radius)) {
       return;
     }
 
@@ -1278,7 +1298,7 @@ export class HordeSpecialFxController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     heatAdded = 0,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+    if (!isSafeHordeCoord(x) || !isSafeHordeCoord(y) || !isSafeHordeRadius(radius)) {
       return;
     }
 
@@ -1323,7 +1343,7 @@ export class HordeSpecialFxController {
     radius: number,
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+    if (!isSafeHordeCoord(x) || !isSafeHordeCoord(y) || !isSafeHordeRadius(radius)) {
       return;
     }
 
@@ -1360,31 +1380,47 @@ export class HordeSpecialFxController {
     this.rebuildEnrageView();
   }
 
-  update(dtMs: number, accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY): void {
-    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
-    if (dt > 0) {
-      if (!Number.isFinite(this.clockMs + dt)) {
-        this.clockMs = 0;
-        this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
-        this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
-      } else {
-        this.clockMs += dt;
-      }
-      if (this.globalBrightCooldownMs > 0) {
-        this.globalBrightCooldownMs = Math.max(0, this.globalBrightCooldownMs - dt);
-      }
-      if (this.spitBrightCdMs > 0) {
-        this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
-      }
-      if (this.splitBrightCdMs > 0) {
-        this.splitBrightCdMs = Math.max(0, this.splitBrightCdMs - dt);
-      }
-      if (this.volatileBrightCdMs > 0) {
-        this.volatileBrightCdMs = Math.max(0, this.volatileBrightCdMs - dt);
-      }
-      if (this.enrageBrightCdMs > 0) {
-        this.enrageBrightCdMs = Math.max(0, this.enrageBrightCdMs - dt);
-      }
+  /**
+   * Advances all WCAG 2.1 SC 2.3.1 bright-flash refractory cooldowns using wall-clock dtMs,
+   * so cooldowns keep draining even when pools are empty or during hitstop freeze (zero GC).
+   */
+  tickBrightCooldowns(dtMs: number): void {
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
+    if (dt <= 0) {
+      return;
+    }
+    if (!Number.isFinite(this.clockMs + dt)) {
+      this.clockMs = 0;
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+      this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
+    } else {
+      this.clockMs += dt;
+    }
+    if (this.globalBrightCooldownMs > 0) {
+      this.globalBrightCooldownMs = Math.max(0, this.globalBrightCooldownMs - dt);
+    }
+    if (this.spitBrightCdMs > 0) {
+      this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
+    }
+    if (this.splitBrightCdMs > 0) {
+      this.splitBrightCdMs = Math.max(0, this.splitBrightCdMs - dt);
+    }
+    if (this.volatileBrightCdMs > 0) {
+      this.volatileBrightCdMs = Math.max(0, this.volatileBrightCdMs - dt);
+    }
+    if (this.enrageBrightCdMs > 0) {
+      this.enrageBrightCdMs = Math.max(0, this.enrageBrightCdMs - dt);
+    }
+  }
+
+  update(
+    dtMs: number,
+    accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+    tickCooldowns = true,
+  ): void {
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
+    if (tickCooldowns && dt > 0) {
+      this.tickBrightCooldowns(dt);
     }
 
     if (!this.isActive()) {

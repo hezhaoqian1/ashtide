@@ -1,7 +1,13 @@
 import { TIDEBRINGER_BY_ID, getTidebringerWarningLeadTicks } from '../data/tidebringers';
 import type { TidebringerId, TidebringerRuleOverride } from '../data/types';
 import { BOSS_ENGAGE_Y } from '../sim/constants';
-import { clamp, clamp01, sanitizeDtMs, type AccessibilitySettings } from './config';
+import {
+  clamp,
+  clamp01,
+  resolveSafeIntensity01,
+  sanitizeDtMs,
+  type AccessibilitySettings,
+} from './config';
 import { getTidebringerFormProfile, getTidebringerVisualBundle } from './tidebringerRegistry';
 
 /** Fixed simulation tick rate (Hz) used to align warning lead ticks with seconds. */
@@ -1057,11 +1063,28 @@ function sanitizeFinite(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+function resolveSafeFlashIntensity(
+  value: number | undefined,
+  defaultWhenUndefined: number,
+): number {
+  if (value === undefined) {
+    return resolveSafeIntensity01(true, defaultWhenUndefined);
+  }
+  return resolveSafeIntensity01(true, value);
+}
+
 function fract(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
   return value - Math.floor(value);
+}
+
+function addFiniteMs(base: number, delta: number): number {
+  const safeBase = Number.isFinite(base) && base >= 0 ? base : 0;
+  const safeDelta = sanitizeDtMs(delta);
+  const sum = safeBase + safeDelta;
+  return Number.isFinite(sum) ? sum : safeBase;
 }
 
 function smoothstep01(t: number): number {
@@ -1321,9 +1344,11 @@ function getBossPhaseCallout(formIndex: BossFormIndex, tidebringerId?: string): 
  */
 export function computeBossVisualRadius(simRadius: number): number {
   const safeRadius =
-    Number.isFinite(simRadius) && simRadius > 0 ? simRadius : BOSS_MIN_VISUAL_RADIUS;
+    Number.isFinite(simRadius) && simRadius > 0 && simRadius <= 1e4
+      ? simRadius
+      : BOSS_MIN_VISUAL_RADIUS;
   if (safeRadius >= BOSS_MIN_VISUAL_RADIUS) {
-    return Math.round(safeRadius);
+    return Math.min(1e4, Math.round(safeRadius));
   }
   return Math.max(BOSS_MIN_VISUAL_RADIUS, Math.round(safeRadius * BOSS_VISUAL_RADIUS_SCALE));
 }
@@ -1339,10 +1364,14 @@ export function computeBossWalkInRenderY(
   topHudBottomY = DEFAULT_BOSS_TOP_CLEAR_Y,
   out?: MutableBossWalkInLayout,
 ): BossWalkInLayout {
-  const safeSimY = sanitizeFinite(simY, BOSS_WALK_IN_START_Y);
+  const safeSimY = Number.isFinite(simY) ? clamp(simY, -1e6, 1e6) : BOSS_WALK_IN_START_Y;
   const safeVisualRadius =
-    Number.isFinite(visualRadius) && visualRadius > 0 ? visualRadius : BOSS_MIN_VISUAL_RADIUS;
-  const safeTopClearY = sanitizeFinite(topHudBottomY, DEFAULT_BOSS_TOP_CLEAR_Y);
+    Number.isFinite(visualRadius) && visualRadius > 0 && visualRadius <= 1e4
+      ? visualRadius
+      : BOSS_MIN_VISUAL_RADIUS;
+  const rawTopClearY = sanitizeFinite(topHudBottomY, DEFAULT_BOSS_TOP_CLEAR_Y);
+  const safeTopClearY =
+    Math.abs(rawTopClearY) <= 1e6 ? rawTopClearY : DEFAULT_BOSS_TOP_CLEAR_Y;
 
   const fullFrameY = safeTopClearY + safeVisualRadius;
   const span = Math.max(1, fullFrameY - BOSS_WALK_IN_START_Y);
@@ -1422,17 +1451,20 @@ export function computePartingVisualOffsetX(
   const intensity = clamp01(warningIntensity);
   const safeLeft = sanitizeFinite(roadLeft, DEFAULT_BOSS_ROAD_LEFT);
   const safeRight = sanitizeFinite(roadRight, DEFAULT_BOSS_ROAD_RIGHT);
-  const left = safeRight > safeLeft ? safeLeft : DEFAULT_BOSS_ROAD_LEFT;
-  const right = safeRight > safeLeft ? safeRight : DEFAULT_BOSS_ROAD_RIGHT;
+  const roadBoundsValid =
+    Math.abs(safeLeft) <= 1e6 && Math.abs(safeRight) <= 1e6 && safeRight > safeLeft;
+  const left = roadBoundsValid ? safeLeft : DEFAULT_BOSS_ROAD_LEFT;
+  const right = roadBoundsValid ? safeRight : DEFAULT_BOSS_ROAD_RIGHT;
   const roadWidth = right - left;
-  if (roadWidth <= 2) {
+  if (!Number.isFinite(roadWidth) || roadWidth <= 2) {
     return 0;
   }
 
   const roadMidX = left * 0.5 + right * 0.5;
-  const safeX = sanitizeFinite(asherX, roadMidX);
-  const safeY = sanitizeFinite(asherY, 200);
-  const safeCorridorX = sanitizeFinite(corridorLaneX, roadMidX);
+  const safeX = Number.isFinite(asherX) && Math.abs(asherX) <= 1e6 ? asherX : roadMidX;
+  const safeY = Number.isFinite(asherY) && Math.abs(asherY) <= 1e6 ? asherY : 200;
+  const safeCorridorX =
+    Number.isFinite(corridorLaneX) && Math.abs(corridorLaneX) <= 1e6 ? corridorLaneX : roadMidX;
 
   // Grunts in the upper/mid arrival highway part cleanly; units right at the defense wall relax naturally.
   let yWeight = 1;
@@ -1467,7 +1499,8 @@ export function computePartingVisualOffsetX(
     return 0;
   }
 
-  const safeRadius = Number.isFinite(asherRadius) && asherRadius > 0 ? asherRadius : 17;
+  const safeRadius =
+    Number.isFinite(asherRadius) && asherRadius > 0 && asherRadius <= 1e4 ? asherRadius : 17;
   const wallMargin = Math.min(Math.max(12, safeRadius), roadWidth * 0.25);
   const minX = left + wallMargin;
   const maxX = right - wallMargin;
@@ -1482,7 +1515,7 @@ export function computePartingVisualOffsetX(
   }
 
   const finalOffset = clampedTargetX - safeX;
-  return finalOffset === 0 ? 0 : finalOffset;
+  return Number.isFinite(finalOffset) && finalOffset !== 0 ? finalOffset : 0;
 }
 
 export function getBossWarningLeadTicks(tidebringerId?: string, _tide = 5): number {
@@ -1770,16 +1803,18 @@ export class BossPresentationController {
    * accessibility changes while paused, in Armory, or during hitstop (zero allocations).
    */
   syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
-    const flashEnabled = accessibility.flashEnabled;
-    const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
+    const flashEnabled = accessibility != null && Boolean(accessibility.flashEnabled);
+    const safeIntensity =
+      accessibility != null ? resolveSafeFlashIntensity(accessibility.flashIntensity, 1) : 0;
+    const flashIntensity = flashEnabled ? safeIntensity : 0;
     const reducedMotion =
-      accessibility.reducedMotion !== undefined
+      accessibility != null && accessibility.reducedMotion !== undefined
         ? accessibility.reducedMotion === true
         : this.lastReducedMotion;
     const flashVisible = flashEnabled && flashIntensity > 0;
     const effectiveFlashVisible = flashVisible && !reducedMotion;
     this.lastFlashEnabled = flashEnabled;
-    this.lastFlashIntensity = flashIntensity;
+    this.lastFlashIntensity = safeIntensity;
     this.lastReducedMotion = reducedMotion;
 
     const warning = this.warningState;
@@ -1972,12 +2007,15 @@ export class BossPresentationController {
       this.lastBossTidebringerId = tidebringerId;
     }
 
-    const flashEnabled = accessibility?.flashEnabled ?? this.lastFlashEnabled;
-    const flashIntensity = clamp01(
-      sanitizeFinite(accessibility?.flashIntensity, this.lastFlashIntensity),
-    );
+    const flashEnabled =
+      accessibility === null ? false : (accessibility?.flashEnabled ?? this.lastFlashEnabled);
+    const safeIntensity =
+      accessibility === null
+        ? 0
+        : resolveSafeFlashIntensity(accessibility?.flashIntensity, this.lastFlashIntensity);
+    const flashIntensity = flashEnabled ? safeIntensity : 0;
     this.lastFlashEnabled = flashEnabled;
-    this.lastFlashIntensity = flashIntensity;
+    this.lastFlashIntensity = safeIntensity;
     if (accessibility?.reducedMotion !== undefined) {
       this.lastReducedMotion = accessibility.reducedMotion === true;
     }
@@ -2004,8 +2042,10 @@ export class BossPresentationController {
 
     const rawRoadLeft = sanitizeFinite(input.roadLeft, DEFAULT_BOSS_ROAD_LEFT);
     const rawRoadRight = sanitizeFinite(input.roadRight, DEFAULT_BOSS_ROAD_RIGHT);
-    const roadLeft = rawRoadRight > rawRoadLeft ? rawRoadLeft : DEFAULT_BOSS_ROAD_LEFT;
-    const roadRight = rawRoadRight > rawRoadLeft ? rawRoadRight : DEFAULT_BOSS_ROAD_RIGHT;
+    const roadBoundsValid =
+      Math.abs(rawRoadLeft) <= 1e6 && Math.abs(rawRoadRight) <= 1e6 && rawRoadRight > rawRoadLeft;
+    const roadLeft = roadBoundsValid ? rawRoadLeft : DEFAULT_BOSS_ROAD_LEFT;
+    const roadRight = roadBoundsValid ? rawRoadRight : DEFAULT_BOSS_ROAD_RIGHT;
     const roadCenterX = roadLeft * 0.5 + roadRight * 0.5;
 
     // Detect tide changes or run restarts (tideTick rewound) and reset per-tide latches cleanly.
@@ -2029,24 +2069,32 @@ export class BossPresentationController {
     } else if (hasVisualTime) {
       const rawDelta =
         this.lastVisualTimeMs !== null
-          ? (input.visualTimeMs as number) - this.lastVisualTimeMs
+          ? sanitizeDtMs((input.visualTimeMs as number) - this.lastVisualTimeMs)
           : BOSS_FIXED_DT_MS;
       effectiveDtMs = rawDelta > 0 ? Math.min(MAX_BOSS_STEP_DT_MS, rawDelta) : 0;
     } else {
       effectiveDtMs = BOSS_FIXED_DT_MS;
     }
     this.lastVisualTimeMs = hasVisualTime ? (input.visualTimeMs as number) : null;
-    this.elapsedMs = Math.min(1e12, this.elapsedMs + effectiveDtMs);
+    this.elapsedMs = addFiniteMs(this.elapsedMs, effectiveDtMs);
 
-    const flashEnabled = accessibility?.flashEnabled ?? input.flashEnabled ?? true;
-    const flashIntensity = clamp01(
-      sanitizeFinite(accessibility?.flashIntensity ?? input.flashIntensity, 1),
-    );
+    const flashEnabled =
+      accessibility === null
+        ? false
+        : (accessibility?.flashEnabled ?? input.flashEnabled ?? true);
+    const rawFlashIntensity =
+      accessibility === null
+        ? 0
+        : accessibility?.flashIntensity !== undefined
+          ? accessibility.flashIntensity
+          : input.flashIntensity;
+    const safeIntensity = resolveSafeFlashIntensity(rawFlashIntensity, 1);
+    const flashIntensity = flashEnabled ? safeIntensity : 0;
     const reducedMotion =
       (accessibility?.reducedMotion ?? input.reducedMotion ?? this.lastReducedMotion) === true;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
-    this.lastFlashIntensity = flashIntensity;
+    this.lastFlashIntensity = safeIntensity;
     this.lastReducedMotion = reducedMotion;
 
     // 1. Evaluate Boss walk-in state (if an alive Boss is active).
@@ -2203,12 +2251,12 @@ export class BossPresentationController {
         this.warningElapsedMs = 0;
         this.warningTimeMs = 0;
       } else {
-        this.warningTimeMs = Math.min(1e12, this.warningTimeMs + effectiveDtMs);
+        this.warningTimeMs = addFiniteMs(this.warningTimeMs, effectiveDtMs);
         if (isNewPendingBoss) {
           this.warningElapsedMs = 0;
         }
       }
-      this.warningElapsedMs = Math.min(1e12, this.warningElapsedMs + effectiveDtMs);
+      this.warningElapsedMs = addFiniteMs(this.warningElapsedMs, effectiveDtMs);
       this.wasWarningActive = true;
       if (nextPendingSpawnTick !== null) {
         this.activeWarningPendingSpawnTick = nextPendingSpawnTick;
