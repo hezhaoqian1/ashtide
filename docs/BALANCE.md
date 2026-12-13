@@ -1549,5 +1549,22 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > >    - `tactical`：**`54.4%`**（均潮 `19.01`，峰值 `183`，指纹 **`1d7a70c9`**，最高挑率 **`72.8% <= 74%`**，`#18` 选中胜率 **`50.0%`**）— `ridgebreaker 41.7% / ashrain 61.7% / cinderlob 50.0% / mawbore 68.3% / ashlance 53.3% / tidereel 51.7%`
 > >    - `ace`：**`85.0%`**（均潮 `19.92`，峰值 `178`，指纹 **`34394e1c`**，最高挑率 **`73.2% <= 74%`**，**6 炮胜率极差稳在 `16.7pp`（`75.0%..91.7%`）**，`#18` 选中胜率 **`84.9%`**）— `ridgebreaker 88.3% / ashrain 75.0% / cinderlob 81.7% / mawbore 91.7% / ashlance 88.3% / tidereel 85.0%`
 >
+> ---
 >
+> ## 四十八、Commit 6O（同步 `#569 Core Slice V` `MAX_DEPLOYABLES=9` 真源 + `R64-2/4/5/6` 4 项全新跨卡与悬停文案精度守卫 [5 条实盘真告警] + Post-6N 全部 20 核心卡复检）
+>
+> > **背景**：继 `Commit 6N (9b00b0ca → 43b769fa)` 二轮 `0 P0 / 0 P1 / 0 P2 · APPROVE EFAD01E0` 零冲突合入 `github/main@25c1348b (#570)` 且 `@tide-core` 于 `#569 Core Slice V (a564b136)` 正式闭环我方 `R63-3`（`MAX_DEPLOYABLES: 6 → 9`、`countHighwayDeployables` 彻底隔离永久壁挂 `#55/#59`）与 `R63-4` 后，独立只读 `R64` 四类严审（`1d3f9ea8`，28 分钟）新查实 5 项跨组真实缺陷（`R64-2..6`；其中 `R64-3` `#41` 触线双击属核心组 `src/sim/engine.ts:21188-21256` 已由 `@tide-core` 列入 `Core Slice W` 候选）。本提交严格先红后绿（`RED_6O_VAL_EXIT=1 & RED_SLICE_V_SYNC_EXIT=1 & RED_6O_R2_EXIT=1 → 87/87 PASS`），不改 `src/data/` 与 `tools/balance/sim.ts`，一次性同步 `#569 Core Slice V` 真源并落地 `R64-2/4/5/6` 全部 4 项校验器守卫：
+> > 1. **`#569 Core Slice V` 真源同步与 `R64-2/4/5/6` 校验器守卫（`tools/balance/validate.ts`, `tests/data-validation.test.ts`）**：
+> >    - **`#569 Core Slice V`（`validate.ts:14,10180`）**：直接从 `src/sim/types.ts:439` 引入 `MAX_DEPLOYABLES`（`9`）单一真源并按 `countHighwayDeployables` 仅统计非永久公路工事（`#56(2)+#57(3)+#58(2)+#60(2)=9 <= 9`，永久隔离 `#55/#59` 壁挂），自动消除实盘 50/60 卡 `R63-3` 历史告警并保留合成越界守卫（`10 > 9` 仍稳报）；
+> >    - **`R64-2`（`validate.ts:10250`）**：新增 `cross-card zero-kb+knockback-payoff:` 监测共抽零击退卡（`#11 滞灰锚索`、`#30 穿幕真空槽`，`knockbackMultiplier=0`）将共适炮型下高击退回报卡（`#50/#04/#09/#08`）的半圆反震与贴脸震爆全部清零为 `0px`（共 2 条实盘告警：`#11` 与 `#30`）；
+> >    - **`R64-4`（`validate.ts:9797`）**：新增 `cross-card trench-baffle+barrier:` 监测共抽 `#52 战壕近防闸`（实机 `engine.ts:20490` 护罩前 `1.45×` 远程增伤 vs `:20548` 护罩后 `0.72×` 近战减伤）与护罩核心引擎（`#51/#54/#59`），捕获纯盾流近战 `0%` 减伤却白吃 `+45%` 远程破盾的机制错位；
+> >    - **`R64-5`（`validate.ts:10250`）**：新增 `cross-card ricochet+raw-hit-trigger:` 监测共抽 `#05 路障跳弹`（`0.64×` 直击弹丸伤税）与 5 张禁用跳弹且按税后 `rawHitDamage` 缩放的扩展卡（`#35/#42/#43/#46/#56`），捕获直击触发电弧/痛链/溢伤锥被静默再砍 `-36%`（`#35` `-100%`）；
+> >    - **`R64-6`（`validate.ts:9768`）**：新增 `#54 thermal_shield_capacitor` `cardVisualMeta.detailSummary` 三位小数精度守卫（同步补齐 `validate.ts:2204,9774,11143` `null` 畸形映射非崩溃守卫），精准捕获 `src/data/cardsExpansion.ts:4-7` `toFixed(2)` 将 `lockReductionSecPerShield: 0.035` 误舍入为 `0.04秒/点`（虚高 `+14.3%`）；
+> >    - **60 卡全量 CLI**：`0 errors / 85 warnings`（含 2 条核心侧监测 + 83 条扩编卡与跨卡监测，较 Commit 6N `81` 条精准净增 `+4`：`+5` 条 `R64` 真实缺陷监测 `− 1` 条已由 `#569 Core Slice V` 闭环的 `deployable-cap` 历史告警）。
+> > 2. **Post-6N 全部 20 核心卡复检（19 张消融实测 [`ace`, 全 4 执潮者 + 6 整备, `SEED=20261213`, `N=16/炮`, Eq10 / Solo] + `#19` 360 局 `ace` 实测）**：
+> >    - **零死卡确认**：全 20 张核心卡无一张全炮负收益死卡（全部 20 卡 360 局自由发牌 `ace` 胜率 `>= 80.6%`）；
+> >    - **强正收益 / 稳定支柱（12 张消融 Eq10 `>= 0.0pp` + `#19` 360 局高挑高胜）**：`#01 三棱折裂 (+15.6pp)`、`#10 碎壳殉爆 (+8.8pp)`、`#05 路障跳弹 (+8.3pp)`、`#17 破甲熔炉 (+6.3pp)`、`#20 薄壳死斗 (+6.3pp)`、`#08 蓄压重发 (+3.1pp)`、`#15 受创反倾 (+3.1pp)`、`#12 远界惯性 (+2.1pp)`、`#18 断桥窄道 (+2.1pp / +1.44T，较 6M -8.3pp 跃升 +10.4pp)`、`#04 熔芯泄爆 (+1.6pp / Solo +25.0pp)`、`#14 静默自修 (+1.0pp)`、`#09 奇偶双膛 (0.0pp)`、`#19 裂殖悬赏 (360 局 ace 挑率 68.4% / 胜率 81.3%)`；
+> >    - **条件强分化 / 互斥约束（7 张 T1 强制轻度负偏但 Solo 正收益或单炮强分化）**：`#02 杀敌泄热 (-3.1pp)`、`#06 催潮赌注 (-3.1pp / Solo +4.2pp)`、`#11 滞灰锚索 (-3.1pp / Solo +7.3pp)`、`#03 濒死狂振 (-3.8pp / Solo +5.0pp)`、`#13 剥蚀护板 (-4.2pp)`、`#16 紧急泄压罩 (-4.2pp / Solo +8.3pp，仅 tidereel -31.3pp 因挤占互斥强势卡 #04)`、`#07 冷膛首弹 (-7.5pp / Solo +2.5pp，mawbore +12.5pp，360 局 ace 83.3%)`。
+> > 3. **360 局 CLI 技能梯度（与 Commit 6N 逐位一致，`src/data/` 与 `tools/balance/sim.ts` 零改动）**：
+> >    - `novice`: **`20.3%`**（`d0f08573`）< `tactical`: **`54.4%`**（`1d7a70c9`, `maxPick 72.8% <= 74%`）< `ace`: **`85.0%`**（`34394e1c`, `maxPick 73.2% <= 74%`, 6 炮极差 `16.7pp`）。
 
