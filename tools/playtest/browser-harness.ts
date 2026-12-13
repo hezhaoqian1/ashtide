@@ -817,6 +817,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const capturedScreenshots = {
     earlyCombat: false,
     redlineOrOverheat: false,
+    overheat: false,
     peakHorde: false,
     peakHordeLate: false,
     lowHp: false,
@@ -1618,6 +1619,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
         }
       }
+      // [R79-4a] Sync Mobile firing suppression strictly with Cool Pad state (live
+      // AshtideScene.computeHoldFire() hands-free auto-fires whenever Cool Pad is not held).
+      botController.lastHoldFire = activeTouches.has(TOUCH_COOL_ID);
       return;
     }
 
@@ -2369,6 +2373,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         ) {
           capturedScreenshots.redlineOrOverheat = true;
           requestScreenshotPause('redline-or-overheat', t);
+          return;
+        }
+        // [R80-2] Dedicated overheat lockout capture so Redline-first runs never mask overheat visuals
+        if (
+          !capturedScreenshots.overheat &&
+          t.phase === 'combat' &&
+          renderedFrames > 60 &&
+          t.turret &&
+          t.turret.overheated === true
+        ) {
+          capturedScreenshots.overheat = true;
+          requestScreenshotPause('overheat', t);
           return;
         }
         // [C1-4] Require >= 18 ashers visibly on the road (simY >= 180) and active mid-road combat
