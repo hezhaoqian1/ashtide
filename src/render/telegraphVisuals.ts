@@ -20,7 +20,7 @@
  */
 
 import { lerpHexColor } from './bossDeathFx';
-import { clamp01 } from './config';
+import { resolveSafeIntensity01, sanitizeVisualTimeSec } from './config';
 import {
   tryFillConvexPolyFanFastBatch,
   tryFillQuadFastBatch,
@@ -328,13 +328,17 @@ export function fillTelegraphTone(
   reducedMotion = false,
   alpha = 1,
 ): TelegraphTone {
+  const target =
+    out != null && typeof out === 'object' && !Array.isArray(out)
+      ? out
+      : createTelegraphToneScratch();
   const safeUrgency = resolveUrgency(urgency);
   const kindIdx = kind === 'area_blast' ? 0 : kind === 'lane_charge' ? 1 : kind === 'ranged_drop' ? 2 : -1;
   const urgIdx = safeUrgency === 'boss' ? 2 : safeUrgency === 'critical' ? 1 : 0;
   const urgencyWeight = resolveUrgencyWeight(safeUrgency);
 
-  out.backingColor = TELEGRAPH_BACKING_HEX;
-  out.urgencyWeight = urgencyWeight;
+  target.backingColor = TELEGRAPH_BACKING_HEX;
+  target.urgencyWeight = urgencyWeight;
 
   const base = kindIdx >= 0 ? (kindIdx * 3 + urgIdx) * 3 : -1;
   const steadyHex = base >= 0 ? TELEGRAPH_PALETTE_FLAT[base]! : TELEGRAPH_AREA_STANDARD_STEADY_HEX;
@@ -347,31 +351,30 @@ export function fillTelegraphTone(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    out.backingAlpha = 0;
-    out.fgColor = steadyHex;
-    out.fgAlpha = 0;
-    out.accentColor = steadyHex;
-    out.accentAlpha = 0;
-    out.pulsePhase = 0;
-    out.effectiveFlash = 0;
-    return out;
+    target.backingAlpha = 0;
+    target.fgColor = steadyHex;
+    target.fgAlpha = 0;
+    target.accentColor = steadyHex;
+    target.accentAlpha = 0;
+    target.pulsePhase = 0;
+    target.effectiveFlash = 0;
+    return target;
   }
 
   const flashHex = TELEGRAPH_PALETTE_FLAT[base + 1]!;
   const baseFgAlpha = TELEGRAPH_PALETTE_FLAT[base + 2]!;
   const p = progress;
   const alphaScale = alpha > 1 ? 1 : alpha;
+  const isReducedMotion = reducedMotion === true;
   const clampedFlash =
-    flashVisible && !reducedMotion && Number.isFinite(flashIntensity) && flashIntensity > 0
-      ? clamp01(flashIntensity)
-      : 0;
+    flashVisible === true && !isReducedMotion ? resolveSafeIntensity01(true, flashIntensity) : 0;
   const isFlashOn = clampedFlash > 0;
 
   let pulsePhase = 0;
   let effectiveFlash = 0;
   if (isFlashOn) {
-    const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
-    pulsePhase = 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TELEGRAPH_PULSE_HZ * TWO_PI);
+    const safeTimeSec = sanitizeVisualTimeSec(timeMs);
+    pulsePhase = 0.5 + 0.5 * Math.sin(safeTimeSec * TELEGRAPH_PULSE_HZ * TWO_PI);
     effectiveFlash = clampedFlash * (0.45 + 0.55 * pulsePhase);
   }
 
@@ -381,14 +384,14 @@ export function fillTelegraphTone(
     Math.min(0.98, baseFgAlpha + (0.94 - baseFgAlpha) * p + 0.04 * effectiveFlash) *
     alphaScale;
 
-  out.backingAlpha = backingAlpha;
-  out.fgColor = fgColor;
-  out.fgAlpha = fgAlpha;
-  out.accentColor = fgColor;
-  out.accentAlpha = fgAlpha;
-  out.pulsePhase = pulsePhase;
-  out.effectiveFlash = effectiveFlash;
-  return out;
+  target.backingAlpha = backingAlpha;
+  target.fgColor = fgColor;
+  target.fgAlpha = fgAlpha;
+  target.accentColor = fgColor;
+  target.accentAlpha = fgAlpha;
+  target.pulsePhase = pulsePhase;
+  target.effectiveFlash = effectiveFlash;
+  return target;
 }
 
 // ---------------------------------------------------------------------------
@@ -971,18 +974,22 @@ function isCueStrictlyInsideClip(
   minY: number,
   maxY: number,
 ): boolean {
-  // At extreme float64 magnitudes (>= 1e12, ULP >= 2.4e-4 px), defer to the exact foreground probe
-  // so ULP collapse cannot skip Pass-2 foreground while still emitting Pass-1 padded backing.
+  // At high coordinate magnitudes (|coord| > 1e6) or sub-0.05px lane_charge spans, defer to the
+  // exact foreground probe so WebGL Float32 / Float64 ULP collapse cannot skip Pass-2 foreground
+  // while still emitting Pass-1 padded dark backing.
   if (
-    !(Math.abs(x) < 1e12) ||
-    !(Math.abs(y) < 1e12) ||
-    !(radius < 1e12) ||
-    !(width < 1e12) ||
-    !(laneLength < 1e12)
+    !(Math.abs(x) <= 1e6) ||
+    !(Math.abs(y) <= 1e6) ||
+    !(radius <= 1e6) ||
+    !(width <= 1e6) ||
+    !(laneLength <= 1e6)
   ) {
     return false;
   }
   if (kind === 'lane_charge') {
+    if (laneLength < 0.05) {
+      return false;
+    }
     const halfW = width * 0.5 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX);
     const yPad = 2.0 + 0.4 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX;
     return (
@@ -1487,7 +1494,16 @@ export function drawTelegraphCue(
   spec: TelegraphCueSpec,
   options: TelegraphDrawOptions,
 ): boolean {
-  if (!g || !spec || !options || !options.clipBounds) {
+  if (
+    g == null ||
+    typeof g !== 'object' ||
+    spec == null ||
+    typeof spec !== 'object' ||
+    options == null ||
+    typeof options !== 'object' ||
+    options.clipBounds == null ||
+    typeof options.clipBounds !== 'object'
+  ) {
     return false;
   }
   if (typeof g.fillStyle !== 'function') {
@@ -1598,6 +1614,7 @@ export function drawTelegraphCue(
   const urgency = resolveUrgency(spec.urgency);
   const reducedMotion = options.reducedMotion === true;
   const isThrottledCalm = spec.throttled === true;
+  const effectiveFlashVisible = !isThrottledCalm && options.flashVisible === true;
   const effectiveDrawBacking = drawBacking && !isThrottledCalm;
   if (!effectiveDrawBacking && !drawForeground) {
     return false;
@@ -1607,7 +1624,7 @@ export function drawTelegraphCue(
     kind,
     urgency,
     spec.progress,
-    isThrottledCalm ? false : options.flashVisible,
+    effectiveFlashVisible,
     isThrottledCalm ? 0 : options.flashIntensity,
     options.timeMs,
     reducedMotion,
@@ -1681,7 +1698,11 @@ export function drawTelegraphCue(
   }
 
   let scratch: FillStyleBatchScratch;
-  if (options.batchScratch !== undefined) {
+  if (
+    options.batchScratch != null &&
+    typeof options.batchScratch === 'object' &&
+    !Array.isArray(options.batchScratch)
+  ) {
     scratch = options.batchScratch;
   } else {
     resetFillStyleBatch(INTERNAL_BATCH_SCRATCH);
@@ -1782,7 +1803,17 @@ export function drawTelegraphCueBatch(
   reducedMotion = false,
   passMode: TelegraphPassMode = 'both',
 ): number {
-  if (!g || !specs || !clipBounds || !Number.isFinite(count)) {
+  if (
+    g == null ||
+    typeof g !== 'object' ||
+    specs == null ||
+    typeof specs !== 'object' ||
+    typeof specs.length !== 'number' ||
+    !Number.isFinite(specs.length) ||
+    clipBounds == null ||
+    typeof clipBounds !== 'object' ||
+    !Number.isFinite(count)
+  ) {
     return 0;
   }
   const n = Math.min(Math.floor(count), specs.length);
@@ -1797,10 +1828,10 @@ export function drawTelegraphCueBatch(
 
   resetFillStyleBatch(INTERNAL_BATCH_SCRATCH);
   INTERNAL_BATCH_PASS_OPTS.clipBounds = clipBounds;
-  INTERNAL_BATCH_PASS_OPTS.flashVisible = flashVisible;
+  INTERNAL_BATCH_PASS_OPTS.flashVisible = flashVisible === true;
   INTERNAL_BATCH_PASS_OPTS.flashIntensity = flashIntensity;
   INTERNAL_BATCH_PASS_OPTS.timeMs = timeMs;
-  INTERNAL_BATCH_PASS_OPTS.reducedMotion = reducedMotion;
+  INTERNAL_BATCH_PASS_OPTS.reducedMotion = reducedMotion === true;
   INTERNAL_BATCH_PASS_OPTS.batchScratch = INTERNAL_BATCH_SCRATCH;
 
   let backingDrawnCount = 0;
