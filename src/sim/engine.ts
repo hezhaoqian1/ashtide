@@ -46,6 +46,7 @@ import {
   getVolatileAshfallBlastRadiusPxExpansion,
   getVolatileAshfallNearTurretDamageExpansion,
   hasActiveNegativeStatusExpansion,
+  hasSlagContagionFiredForAsherExpansion,
   isBulkheadInvulnerableExpansion,
   isShieldBreakSuppressedExpansion,
   onAsherKilledExpansion,
@@ -68,6 +69,7 @@ import {
   stepGravityBarricadePullExpansion,
   stepKilnDraftBellowsExpansion,
   stepTurretPostFireExpansion,
+  triggerPostBurnZoneSlagContagionExpansion,
   stepVacuumSlipstreamPullExpansion,
   triggerTrenchBaffleSpikesExpansion,
   tryRefundTerminalPierceExpansion,
@@ -476,6 +478,7 @@ let sweptCandidateCount = 0;
 const sweptCandidatePool: MutableSweptHitCandidate[] = [];
 let sweptCandidatePoolPeak = 0;
 const blastTargetsScratch: Asher[] = [];
+const mortarContagionKilledScratch: Asher[] = [];
 const blastHitIdsScratch: number[] = [];
 const childExcludeIdsScratch: number[] = [];
 const shrapnelTargetsScratch: readonly [Asher[], Asher[]] = [[], []];
@@ -9821,6 +9824,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     if (blastTargetsScratch.length > 0) {
       blastTargetsScratch.length = 0;
     }
+    if (mortarContagionKilledScratch.length > 0) {
+      mortarContagionKilledScratch.length = 0;
+    }
     if (blastHitIdsScratch.length > 0) {
       blastHitIdsScratch.length = 0;
     }
@@ -9980,6 +9986,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
       let hitCount = 0;
       blastHitIdsScratch.length = 0;
+      const trackMortarContagion =
+        state.expansionMods?.hasSlagContagion === true && state.phase === 'combat';
+      if (trackMortarContagion) {
+        mortarContagionKilledScratch.length = 0;
+      }
       let epicenterTarget: Asher | null = null;
       let epicenterDistSq = Number.POSITIVE_INFINITY;
       let epicenterPreHitX = 0;
@@ -10075,6 +10086,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         blastHitIdsScratch.push(asher.id);
         if (asher.hp <= 0) {
           projExpAnyAsherKilled = true;
+          if (trackMortarContagion && !hasSlagContagionFiredForAsherExpansion(state, asher.id)) {
+            mortarContagionKilledScratch.push(asher);
+          }
         } else if (detKnockback > 0) {
           const lateralScatter = dist > 1e-6 ? (dx / dist) * (detKnockback * 0.45) : 0;
           queueProjectileKnockback(
@@ -10227,6 +10241,19 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           createdAtTick: state.tick,
           ...(state.expansionMods !== undefined ? { dpsIncludesTuning: true } : {}),
         });
+        if (trackMortarContagion && mortarContagionKilledScratch.length > 0) {
+          for (let k = 0; k < mortarContagionKilledScratch.length; k += 1) {
+            triggerPostBurnZoneSlagContagionExpansion(
+              state,
+              mortarContagionKilledScratch[k]!,
+              events,
+              PROJ_EXPANSION_CALLBACKS,
+            );
+          }
+        }
+      }
+      if (mortarContagionKilledScratch.length > 0) {
+        mortarContagionKilledScratch.length = 0;
       }
 
       proj.consumed = true;

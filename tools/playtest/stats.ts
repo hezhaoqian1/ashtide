@@ -9025,6 +9025,7 @@ export interface PlaytestDocHonestyOptions {
   readonly docDir?: string;
   readonly expectedMainCommit?: string;
   readonly enforceMethodologyConsistency?: boolean;
+  readonly checkScreenshots?: boolean;
 }
 
 const PNG_MAGIC_AND_IHDR_HEADER = [
@@ -9352,7 +9353,27 @@ function buildMatchedParenCloseIndices(text: string): Int32Array {
   return matchClose;
 }
 
-function upperBoundByEnd(
+function buildMatchedParenOpenIndices(text: string): Int32Array {
+  const matchOpen = new Int32Array(text.length);
+  matchOpen.fill(-1);
+  const openStack: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '|') {
+      openStack.length = 0;
+      continue;
+    }
+    if (ch === '(' || ch === '（') {
+      openStack.push(i);
+    } else if ((ch === ')' || ch === '）') && openStack.length > 0) {
+      const openIdx = openStack.pop()!;
+      matchOpen[i] = openIdx;
+    }
+  }
+  return matchOpen;
+}
+
+export function upperBoundByEnd(
   spans: ReadonlyArray<{ readonly end: number }>,
   target: number,
 ): number {
@@ -9369,7 +9390,7 @@ function upperBoundByEnd(
   return lo;
 }
 
-function lowerBoundByStart(
+export function lowerBoundByStart(
   spans: ReadonlyArray<{ readonly start: number }>,
   target: number,
   startIdx = 0,
@@ -9541,99 +9562,115 @@ export function validatePlaytestDocHonesty(
   }
 
   // Verify ALL local markdown image links via canonical path resolution relative to docDir
-  const defaultDocsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..', 'docs');
-  const screensDirValid = typeof screensDir === 'string' && screensDir.trim().length > 0;
-  if (!screensDirValid) {
-    errors.push(
-      `Invalid screensDir input: expected non-empty string (got ${formatSafeValue(screensDir)})`,
-    );
-  }
-  let docDir: string | null = defaultDocsDir;
-  if (validOptions?.docDir !== undefined) {
-    if (typeof validOptions.docDir !== 'string' || validOptions.docDir.trim().length === 0) {
+  let checkScreenshots = true;
+  const rawCheckScreenshots =
+    validOptions !== undefined ? readOwnField(validOptions, 'checkScreenshots') : undefined;
+  if (rawCheckScreenshots !== undefined) {
+    if (typeof rawCheckScreenshots !== 'boolean') {
       errors.push(
-        `Invalid docDir option: expected non-empty string (got ${formatSafeValue(validOptions.docDir)})`,
+        `Invalid checkScreenshots option (${formatSafeValue(rawCheckScreenshots)}): expected boolean`,
       );
-      docDir = null;
     } else {
-      docDir = validOptions.docDir;
+      checkScreenshots = rawCheckScreenshots;
     }
   }
 
   const uniquePngs = new Set<string>();
-  if (screensDirValid && docDir !== null) {
-    const screensDirResolved = resolve(screensDir);
-    const projectScreensDirResolved = resolve(docDir, '../tools/playtest/screens');
-    const allMarkdownImgPattern = /!\[[^\]]*\]\(([^)]*)\)/g;
-    for (const imgMatch of markdown.matchAll(allMarkdownImgPattern)) {
-      const rawTarget = imgMatch[1]?.trim() ?? '';
-      if (rawTarget.length === 0) {
-        errors.push(`Invalid empty markdown image link target: ${imgMatch[0]}`);
-        continue;
-      }
-      if (/^https?:\/\//i.test(rawTarget)) {
-        continue;
-      }
-      const resolvedPath = resolve(docDir, rawTarget);
-      const relActualScreens = relativeIfInsideDir(resolvedPath, screensDirResolved);
-      const relProjectScreens = relativeIfInsideDir(resolvedPath, projectScreensDirResolved);
-      const relScreenPath = relActualScreens ?? relProjectScreens;
-      if (relScreenPath !== null) {
-        if (!/^[A-Za-z0-9._-]+\.png$/.test(relScreenPath) || relScreenPath.includes('..')) {
-          errors.push(`Invalid screenshot link target: ${rawTarget}`);
-          continue;
-        }
-        uniquePngs.add(relScreenPath);
+  if (checkScreenshots) {
+    const defaultDocsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..', 'docs');
+    const screensDirValid = typeof screensDir === 'string' && screensDir.trim().length > 0;
+    if (!screensDirValid) {
+      errors.push(
+        `Invalid screensDir input: expected non-empty string (got ${formatSafeValue(screensDir)})`,
+      );
+    }
+    let docDir: string | null = defaultDocsDir;
+    if (validOptions?.docDir !== undefined) {
+      if (typeof validOptions.docDir !== 'string' || validOptions.docDir.trim().length === 0) {
+        errors.push(
+          `Invalid docDir option: expected non-empty string (got ${formatSafeValue(validOptions.docDir)})`,
+        );
+        docDir = null;
       } else {
-        if (!existsSync(resolvedPath)) {
-          errors.push(`Broken local markdown image link outside screens/: ${rawTarget}`);
+        docDir = validOptions.docDir;
+      }
+    }
+
+    if (screensDirValid && docDir !== null) {
+      const screensDirResolved = resolve(screensDir);
+      const projectScreensDirResolved = resolve(docDir, '../tools/playtest/screens');
+      const allMarkdownImgPattern = /!\[[^\]]*\]\(([^)]*)\)/g;
+      for (const imgMatch of markdown.matchAll(allMarkdownImgPattern)) {
+        const rawTarget = imgMatch[1]?.trim() ?? '';
+        if (rawTarget.length === 0) {
+          errors.push(`Invalid empty markdown image link target: ${imgMatch[0]}`);
           continue;
         }
-        const readRes = readRegularFileBytesSafe(resolvedPath);
+        if (/^https?:\/\//i.test(rawTarget)) {
+          continue;
+        }
+        const resolvedPath = resolve(docDir, rawTarget);
+        const relActualScreens = relativeIfInsideDir(resolvedPath, screensDirResolved);
+        const relProjectScreens = relativeIfInsideDir(resolvedPath, projectScreensDirResolved);
+        const relScreenPath = relActualScreens ?? relProjectScreens;
+        if (relScreenPath !== null) {
+          if (!/^[A-Za-z0-9._-]+\.png$/.test(relScreenPath) || relScreenPath.includes('..')) {
+            errors.push(`Invalid screenshot link target: ${rawTarget}`);
+            continue;
+          }
+          uniquePngs.add(relScreenPath);
+        } else {
+          if (!existsSync(resolvedPath)) {
+            errors.push(`Broken local markdown image link outside screens/: ${rawTarget}`);
+            continue;
+          }
+          const readRes = readRegularFileBytesSafe(resolvedPath);
+          if (readRes.bytes === null) {
+            errors.push(
+              `Invalid local markdown image outside screens/ (${readRes.reason ?? 'unreadable'}): ${rawTarget}`,
+            );
+            continue;
+          }
+          if (readRes.bytes.byteLength <= 10_000 || !hasValidPngMagicHeader(readRes.bytes)) {
+            errors.push(`Invalid local markdown image (size/PNG IHDR check failed): ${rawTarget}`);
+          }
+        }
+      }
+    }
+    const checkedPngs = Array.from(uniquePngs);
+    if (screensDirValid && docDir !== null) {
+      if (checkedPngs.length < 8) {
+        errors.push(`Expected >= 8 unique linked screenshots under ../tools/playtest/screens/, found ${checkedPngs.length}`);
+      }
+      for (let i = 0; i < checkedPngs.length; i += 1) {
+        const fileName = checkedPngs[i]!;
+        if (declaredMainPrefix !== null && !fileName.toLowerCase().startsWith(`${declaredMainPrefix}-`)) {
+          errors.push(
+            `Screenshot filename prefix mismatch: "${fileName}" does not match declared github/main@${declaredMainPrefix}`,
+          );
+        }
+        const fullPath = join(screensDir, fileName);
+        if (!existsSync(fullPath)) {
+          errors.push(`Linked screenshot missing on disk: ${fileName}`);
+          continue;
+        }
+        const readRes = readRegularFileBytesSafe(fullPath);
         if (readRes.bytes === null) {
           errors.push(
-            `Invalid local markdown image outside screens/ (${readRes.reason ?? 'unreadable'}): ${rawTarget}`,
+            `Linked screenshot unreadable (${readRes.reason ?? 'not a regular file'}): ${fileName}`,
           );
           continue;
         }
-        if (readRes.bytes.byteLength <= 10_000 || !hasValidPngMagicHeader(readRes.bytes)) {
-          errors.push(`Invalid local markdown image (size/PNG IHDR check failed): ${rawTarget}`);
+        if (readRes.bytes.byteLength <= 10_000) {
+          errors.push(`Linked screenshot undersized (${readRes.bytes.byteLength} bytes <= 10000): ${fileName}`);
+        }
+        if (!hasValidPngMagicHeader(readRes.bytes)) {
+          errors.push(`Linked screenshot failed PNG magic / IHDR signature check: ${fileName}`);
         }
       }
     }
   }
   const linkedPngs = Array.from(uniquePngs);
-  if (screensDirValid && docDir !== null) {
-    if (linkedPngs.length < 8) {
-      errors.push(`Expected >= 8 unique linked screenshots under ../tools/playtest/screens/, found ${linkedPngs.length}`);
-    }
-    for (let i = 0; i < linkedPngs.length; i += 1) {
-      const fileName = linkedPngs[i]!;
-      if (declaredMainPrefix !== null && !fileName.toLowerCase().startsWith(`${declaredMainPrefix}-`)) {
-        errors.push(
-          `Screenshot filename prefix mismatch: "${fileName}" does not match declared github/main@${declaredMainPrefix}`,
-        );
-      }
-      const fullPath = join(screensDir, fileName);
-      if (!existsSync(fullPath)) {
-        errors.push(`Linked screenshot missing on disk: ${fileName}`);
-        continue;
-      }
-      const readRes = readRegularFileBytesSafe(fullPath);
-      if (readRes.bytes === null) {
-        errors.push(
-          `Linked screenshot unreadable (${readRes.reason ?? 'not a regular file'}): ${fileName}`,
-        );
-        continue;
-      }
-      if (readRes.bytes.byteLength <= 10_000) {
-        errors.push(`Linked screenshot undersized (${readRes.bytes.byteLength} bytes <= 10000): ${fileName}`);
-      }
-      if (!hasValidPngMagicHeader(readRes.bytes)) {
-        errors.push(`Linked screenshot failed PNG magic / IHDR signature check: ${fileName}`);
-      }
-    }
-  }
 
   // [R47-C4 / R48-B2 / R52-9] Debut-tide consistency check against canonical
   // ASHLING_DEBUT_BY_TIDE + EXPANSION_ELITE_VARIANTS (legacy elite names are banned above).
@@ -9912,6 +9949,214 @@ export function validatePlaytestDocHonesty(
     /(?:历史|旧版|早期|更早|此前|上[一]?版|\bhistorical\b|\bprevious\b|\bprior\b|\blegacy\b|\bold\s+(?:build|version)\b)/i;
   const crossVersionComparePattern =
     /(?:(?<!比)较(?!小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为)|相比|对比|比起|对照|相较|(?<!可|占|配|噪|宽|高|长|价|百分)比(?!例|率|值|如|分|性|特|较(?:小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为))|相对(?!较?[小大低高稳好差少多长短快慢轻重])|优于|高于|低于|领先|超越|与\s*(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|上[一]?版|旧版|历史|基线)|\bvs\.?\b|\bversus\b|\bagainst\b|\brelative\s+to\b|\bcompared\s+(?:to|with)\b|\b(?:over|from)\s+(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|legacy\b|old\b))/i;
+  const pureHistoricalAttributionZhPattern =
+    /^(?:(?:均|都|皆|全|亦|也)?(?:仅|只)?(?:限(?:于)?|针对|指|见于|属于?|为|系|乃|出自|源自|来自|源于|系属|仅属|只属|仅限|只限|仅为|只为|仅系|只系)?\s*)?(?:(?:[0-9a-f]{7,40}|v\d+(?:\.\d+)*)\s+)?(?:历史(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|旧版(?:本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|早期(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|更早(?:的)?(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|此前(?:的)?(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|上[一]?版(?:本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?)(?:\s*(?:[0-9a-f]{7,40}|v\d+(?:\.\d+)*))?(?:\s*(?:的)?(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|告警|波动|数值|口径|遗留))?(?:\s*(?:仅此|如此|而已|罢了|存在|所有|特有|遗留|残留|所致|引起|造成|导致|中?出现|中?发生|记录|问题|数据|范围|限定|生效|适用))?$/i;
+  const pureHistoricalAttributionEnPattern =
+    /^(?:(?:only|solely|strictly|just|for|from|in|of|is|was|are|were|applies?\s+to|limited\s+to)\s+){0,3}(?:the\s+)?(?:historical|previous|prior|legacy|old)(?:\s+(?:build|version|run|runs|baseline|record|records|data|issue|issues|result|results|commit|only|[0-9a-f]{7,40}|v\d+(?:\.\d+)*)){0,4}(?:\s+only)?$/i;
+  const isPureHistoricalAttributionClause = (raw: string): boolean => {
+    const s = raw.trim();
+    if (s.length === 0 || !historicalRefPattern.test(s) || crossVersionComparePattern.test(s)) {
+      return false;
+    }
+    const len = s.length;
+    const matchClose = new Int32Array(len);
+    const matchOpen = new Int32Array(len);
+    matchClose.fill(-1);
+    matchOpen.fill(-1);
+    const openStack: number[] = [];
+    for (let i = 0; i < len; i += 1) {
+      const ch = s[i]!;
+      if (ch === '(' || ch === '（') {
+        openStack.push(i);
+      } else if ((ch === ')' || ch === '）') && openStack.length > 0) {
+        const openIdx = openStack.pop()!;
+        matchClose[openIdx] = i;
+        matchOpen[i] = openIdx;
+      }
+    }
+    let left = 0;
+    let right = len;
+    const peelBoundaries = (): void => {
+      let changed = true;
+      while (changed && left < right) {
+        changed = false;
+        while (left < right && /\s/.test(s[left]!)) {
+          left += 1;
+          changed = true;
+        }
+        while (right > left && /\s/.test(s[right - 1]!)) {
+          right -= 1;
+          changed = true;
+        }
+        if (left >= right) {
+          break;
+        }
+        const firstCh = s[left]!;
+        const lastCh = s[right - 1]!;
+        if ((firstCh === '(' || firstCh === '（') && matchClose[left]! === right - 1) {
+          left += 1;
+          right -= 1;
+          changed = true;
+          continue;
+        }
+        if (
+          (firstCh === '(' || firstCh === '（') &&
+          (matchClose[left]! === -1 || matchClose[left]! >= right)
+        ) {
+          left += 1;
+          changed = true;
+          continue;
+        }
+        if (
+          (lastCh === ')' || lastCh === '）') &&
+          (matchOpen[right - 1]! === -1 || matchOpen[right - 1]! < left)
+        ) {
+          right -= 1;
+          changed = true;
+          continue;
+        }
+        if (
+          lastCh === '。' ||
+          lastCh === '；' ||
+          lastCh === ';' ||
+          lastCh === '！' ||
+          lastCh === '!' ||
+          lastCh === '？' ||
+          lastCh === '?' ||
+          lastCh === '.'
+        ) {
+          right -= 1;
+          changed = true;
+          continue;
+        }
+        if (
+          firstCh === '另' ||
+          firstCh === '注' ||
+          firstCh === '备' ||
+          firstCh === '说' ||
+          firstCh === 'n' ||
+          firstCh === 'N'
+        ) {
+          const head = s.slice(left, Math.min(right, left + 4));
+          const labelMatch = /^(?:另?注|备注|说明|note)/i.exec(head);
+          if (labelMatch !== null) {
+            let colonIdx = left + labelMatch[0].length;
+            while (colonIdx < right && /\s/.test(s[colonIdx]!)) {
+              colonIdx += 1;
+            }
+            if (colonIdx < right && (s[colonIdx] === ':' || s[colonIdx] === '：')) {
+              left = colonIdx + 1;
+              changed = true;
+              continue;
+            }
+          }
+        }
+        if (lastCh === ')' || lastCh === '）') {
+          const openIdx = matchOpen[right - 1]!;
+          if (openIdx > left) {
+            const inner = s.slice(openIdx + 1, right - 1);
+            if (
+              !crossVersionComparePattern.test(inner) &&
+              !positiveCaveatPattern.test(inner)
+            ) {
+              right = openIdx;
+              changed = true;
+              continue;
+            }
+          }
+        }
+      }
+    };
+    peelBoundaries();
+    for (let idx = left + 1; idx < right; idx += 1) {
+      const ch = s[idx]!;
+      if ((ch === '(' || ch === '（') && (matchClose[idx]! === -1 || matchClose[idx]! >= right)) {
+        const tail = s.slice(idx + 1, right);
+        if (!crossVersionComparePattern.test(tail) && !positiveCaveatPattern.test(tail)) {
+          right = idx;
+          peelBoundaries();
+        }
+        break;
+      }
+    }
+    if (left >= right) {
+      return false;
+    }
+    const normalized = s.slice(left, right);
+    return (
+      pureHistoricalAttributionZhPattern.test(normalized) ||
+      pureHistoricalAttributionEnPattern.test(normalized)
+    );
+  };
+  const extractTopLevelParenText = (text: string): string => {
+    const matchClose = buildMatchedParenCloseIndices(text);
+    let out = '';
+    for (let idx = 0; idx < text.length; idx += 1) {
+      const closeIdx = matchClose[idx]!;
+      if (closeIdx !== -1) {
+        out += ' ';
+        idx = closeIdx;
+        continue;
+      }
+      const ch = text[idx]!;
+      if (ch === '(' || ch === '（') {
+        break;
+      }
+      out += ch;
+    }
+    return out.trim();
+  };
+  const containsSentenceStop = (text: string, start: number, end: number): boolean => {
+    for (let idx = start; idx < end; idx += 1) {
+      if (isSentenceStopChar(text, idx)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const stripNestedParensWithSentenceStop = (text: string): string => {
+    const matchClose = buildMatchedParenCloseIndices(text);
+    let out = '';
+    for (let idx = 0; idx < text.length; idx += 1) {
+      const closeIdx = matchClose[idx]!;
+      if (closeIdx !== -1) {
+        if (containsSentenceStop(text, idx + 1, closeIdx)) {
+          out += ' ';
+          idx = closeIdx;
+          continue;
+        }
+        out += text.slice(idx, closeIdx + 1);
+        idx = closeIdx;
+        continue;
+      }
+      const ch = text[idx]!;
+      if ((ch === '(' || ch === '（') && containsSentenceStop(text, idx + 1, text.length)) {
+        break;
+      }
+      out += ch;
+    }
+    return out;
+  };
+  const hasUnclosedHistoricalParen = (text: string): boolean => {
+    const matchClose = buildMatchedParenCloseIndices(text);
+    let firstUnclosedStart = -1;
+    for (let idx = 0; idx < text.length; idx += 1) {
+      const closeIdx = matchClose[idx]!;
+      if (closeIdx !== -1) {
+        idx = closeIdx;
+        continue;
+      }
+      const ch = text[idx]!;
+      if (ch === '(' || ch === '（') {
+        firstUnclosedStart = idx;
+        break;
+      }
+    }
+    return (
+      firstUnclosedStart !== -1 &&
+      historicalRefPattern.test(text.slice(firstUnclosedStart + 1))
+    );
+  };
   const commitHashRefPattern =
     /(?<![A-Za-z0-9_.])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}(?![A-Za-z0-9_])/i;
   const crossVersionScopePattern =
@@ -10190,17 +10435,20 @@ export function validatePlaytestDocHonesty(
       if (firstSeg.length === 0 || historicalRefPattern.test(firstSeg)) {
         return false;
       }
-      if (positiveCaveatPattern.test(firstSeg)) {
-        return true;
+      if (positiveCaveatPattern.test(stripNestedParensWithSentenceStop(firstSeg))) {
+        return !topSegs.slice(1).some((seg) => isPureHistoricalAttributionClause(seg));
       }
       for (let si = 1; si < topSegs.length; si += 1) {
         const nextSeg = topSegs[si]!.trim();
         if (nextSeg.length === 0) {
           continue;
         }
+        const topNextSeg = extractTopLevelParenText(nextSeg);
         return (
-          prescriptiveAbDisclaimerPattern.test(nextSeg) &&
-          !historicalRefPattern.test(nextSeg)
+          topNextSeg.length > 0 &&
+          prescriptiveAbDisclaimerPattern.test(topNextSeg) &&
+          !historicalRefPattern.test(nextSeg) &&
+          !topSegs.slice(si + 1).some((seg) => isPureHistoricalAttributionClause(seg))
         );
       }
       return false;
@@ -10212,8 +10460,10 @@ export function validatePlaytestDocHonesty(
     const isValidSingleClusterSubclause = (
       outer: string,
       parens: readonly string[],
+      hasBlockedHistorical: boolean,
     ): boolean => {
       if (
+        hasBlockedHistorical ||
         historicalRefPattern.test(outer) ||
         parens.some((p) => historicalRefPattern.test(p))
       ) {
@@ -10237,9 +10487,15 @@ export function validatePlaytestDocHonesty(
         return false;
       }
       const matchClose = buildMatchedParenCloseIndices(beforeText);
-      const subclauses: Array<{ readonly outer: string; readonly parens: readonly string[] }> = [];
+      const subclauses: Array<{
+        readonly outer: string;
+        readonly parens: readonly string[];
+        readonly hasBlockedHistorical: boolean;
+        readonly raw: string;
+      }> = [];
       let outerParts: string[] = [];
       let parens: string[] = [];
+      let hasBlockedHistorical = false;
       let chunkStart = 0;
       let curSubclauseStart = 0;
       let inUnclosedParen = false;
@@ -10248,9 +10504,15 @@ export function validatePlaytestDocHonesty(
           outerParts.push(beforeText.slice(chunkStart, endIdx));
         }
         if (outerParts.length > 0 || parens.length > 0) {
-          subclauses.push({ outer: outerParts.join(''), parens });
+          subclauses.push({
+            outer: outerParts.join(''),
+            parens,
+            hasBlockedHistorical,
+            raw: beforeText.slice(curSubclauseStart, endIdx),
+          });
           outerParts = [];
           parens = [];
+          hasBlockedHistorical = false;
         }
       };
       for (let i = 0; i < beforeText.length; i += 1) {
@@ -10260,7 +10522,12 @@ export function validatePlaytestDocHonesty(
             outerParts.push(beforeText.slice(chunkStart, i));
           }
           outerParts.push(' ');
-          parens.push(beforeText.slice(i, closeIdx + 1));
+          const parenText = beforeText.slice(i, closeIdx + 1);
+          if (!inUnclosedParen || !containsSentenceStop(beforeText, i + 1, closeIdx)) {
+            parens.push(parenText);
+          } else if (historicalRefPattern.test(parenText)) {
+            hasBlockedHistorical = true;
+          }
           i = closeIdx;
           chunkStart = closeIdx + 1;
           continue;
@@ -10277,6 +10544,7 @@ export function validatePlaytestDocHonesty(
           subclauses.length = 0;
           outerParts = [];
           parens = [];
+          hasBlockedHistorical = false;
           chunkStart = i + 1;
           curSubclauseStart = i + 1;
           continue;
@@ -10288,9 +10556,12 @@ export function validatePlaytestDocHonesty(
         }
       }
       flushSubclause(beforeText.length);
+      if (subclauses.some((sub) => isPureHistoricalAttributionClause(sub.raw))) {
+        return false;
+      }
       for (let si = 0; si < subclauses.length; si += 1) {
         const sub = subclauses[si]!;
-        if (isValidSingleClusterSubclause(sub.outer, sub.parens)) {
+        if (isValidSingleClusterSubclause(sub.outer, sub.parens, sub.hasBlockedHistorical)) {
           return true;
         }
       }
@@ -10302,10 +10573,17 @@ export function validatePlaytestDocHonesty(
         return false;
       }
       const matchClose = buildMatchedParenCloseIndices(afterText);
-      const subclauses: Array<{ readonly outer: string; readonly parens: readonly string[] }> = [];
+      const subclauses: Array<{
+        readonly outer: string;
+        readonly parens: readonly string[];
+        readonly hasBlockedHistorical: boolean;
+        readonly raw: string;
+      }> = [];
       let outerParts: string[] = [];
       let parens: string[] = [];
+      let hasBlockedHistorical = false;
       let chunkStart = 0;
+      let curSubclauseStart = 0;
       let inUnclosedParen = false;
       let unclosedParenStart = -1;
       const flushSubclause = (endIdx: number): void => {
@@ -10313,15 +10591,24 @@ export function validatePlaytestDocHonesty(
           outerParts.push(afterText.slice(chunkStart, endIdx));
         }
         if (outerParts.length > 0 || parens.length > 0) {
-          subclauses.push({ outer: outerParts.join(''), parens });
+          subclauses.push({
+            outer: outerParts.join(''),
+            parens,
+            hasBlockedHistorical,
+            raw: afterText.slice(curSubclauseStart, endIdx),
+          });
           outerParts = [];
           parens = [];
+          hasBlockedHistorical = false;
         }
       };
       const anySubclauseValid = (): boolean => {
+        if (subclauses.some((sub) => isPureHistoricalAttributionClause(sub.raw))) {
+          return false;
+        }
         for (let si = 0; si < subclauses.length; si += 1) {
           const sub = subclauses[si]!;
-          if (isValidSingleClusterSubclause(sub.outer, sub.parens)) {
+          if (isValidSingleClusterSubclause(sub.outer, sub.parens, sub.hasBlockedHistorical)) {
             return true;
           }
         }
@@ -10334,7 +10621,12 @@ export function validatePlaytestDocHonesty(
             outerParts.push(afterText.slice(chunkStart, i));
           }
           outerParts.push(' ');
-          parens.push(afterText.slice(i, closeIdx + 1));
+          const parenText = afterText.slice(i, closeIdx + 1);
+          if (!inUnclosedParen || !containsSentenceStop(afterText, i + 1, closeIdx)) {
+            parens.push(parenText);
+          } else if (historicalRefPattern.test(parenText)) {
+            hasBlockedHistorical = true;
+          }
           i = closeIdx;
           chunkStart = closeIdx + 1;
           continue;
@@ -10387,15 +10679,22 @@ export function validatePlaytestDocHonesty(
             k += 1;
           }
           const nextInner = afterText.slice(nextStart, k).trim();
+          const topNextInner = extractTopLevelParenText(nextInner);
+          const remainingAfterNext =
+            k < afterText.length && isSentenceStopChar(afterText, k)
+              ? splitTopLevelParenSegments(afterText.slice(k + 1))
+              : [];
           return (
-            nextInner.length > 0 &&
-            prescriptiveAbDisclaimerPattern.test(nextInner) &&
-            !historicalRefPattern.test(nextInner)
+            topNextInner.length > 0 &&
+            prescriptiveAbDisclaimerPattern.test(topNextInner) &&
+            !historicalRefPattern.test(nextInner) &&
+            !remainingAfterNext.some((seg) => isPureHistoricalAttributionClause(seg))
           );
         }
         if (!inUnclosedParen && isSubclauseDelimChar(ch)) {
           flushSubclause(i);
           chunkStart = i + 1;
+          curSubclauseStart = i + 1;
         }
       }
       flushSubclause(afterText.length);
@@ -10422,9 +10721,10 @@ export function validatePlaytestDocHonesty(
       const segEnd = Math.min(lastCurSeg.end, boundEnd);
       const beforeText = plainPara.slice(segStart, cluster.start);
       const afterText = plainPara.slice(cluster.end, segEnd);
+      const beforeHasUnclosedHistorical = hasUnclosedHistoricalParen(beforeText);
       if (
         hasValidSingleClusterBeforeCaveat(beforeText) ||
-        hasValidSingleClusterAfterCaveat(afterText)
+        (!beforeHasUnclosedHistorical && hasValidSingleClusterAfterCaveat(afterText))
       ) {
         return true;
       }
@@ -10455,11 +10755,21 @@ export function validatePlaytestDocHonesty(
         readonly inUnclosedParen: boolean;
         readonly firstStopBeforeTrimEmpty: boolean;
         readonly tailAfterUnclosedTrimEmpty: boolean;
+        readonly hasTextAfterStopInUnclosed: boolean;
+        readonly hasStopInNestedUnclosed: boolean;
         readonly hasHistoricalInAfter: boolean;
       } => {
         const matchClose = buildMatchedParenCloseIndices(segText);
         let inUnclosedParen = false;
+        let nestedUnclosedAfter = false;
+        let firstUnclosedBeforeAfter = -1;
         let unclosedParenStart = -1;
+        let cleanForWrappedContinuation = true;
+        let seenStopInUnclosed = false;
+        let seenStopInUnclosedAfter = false;
+        let hasTextAfterStopInUnclosed = false;
+        let hasStopInNestedUnclosed = false;
+        let firstStopBeforeTrimEmpty = false;
         for (let i = 0; i < afterOffset; i += 1) {
           const closeIdx = matchClose[i]!;
           if (closeIdx !== -1 && closeIdx < afterOffset) {
@@ -10468,22 +10778,9 @@ export function validatePlaytestDocHonesty(
           }
           const ch = segText[i]!;
           if (closeIdx === -1 && (ch === '(' || ch === '（')) {
-            inUnclosedParen = true;
-            unclosedParenStart = i;
-          }
-        }
-        let tailStart = afterOffset;
-        let cleanForWrappedContinuation = true;
-        let seenStopInUnclosed = false;
-        let firstStopBeforeTrimEmpty = false;
-        for (let i = afterOffset; i < segText.length; i += 1) {
-          const closeIdx = matchClose[i]!;
-          if (closeIdx !== -1) {
-            i = closeIdx;
-            continue;
-          }
-          const ch = segText[i]!;
-          if (ch === '(' || ch === '（') {
+            if (firstUnclosedBeforeAfter === -1) {
+              firstUnclosedBeforeAfter = i;
+            }
             inUnclosedParen = true;
             unclosedParenStart = i;
             seenStopInUnclosed = false;
@@ -10497,7 +10794,51 @@ export function validatePlaytestDocHonesty(
                 firstStopBeforeTrimEmpty = true;
               }
             }
+          }
+        }
+        let tailStart = afterOffset;
+        for (let i = afterOffset; i < segText.length; i += 1) {
+          const closeIdx = matchClose[i]!;
+          if (closeIdx !== -1) {
+            if (seenStopInUnclosedAfter) {
+              hasTextAfterStopInUnclosed = true;
+            }
+            i = closeIdx;
             continue;
+          }
+          const ch = segText[i]!;
+          if (ch === '(' || ch === '（') {
+            if (seenStopInUnclosedAfter) {
+              hasTextAfterStopInUnclosed = true;
+            }
+            if (inUnclosedParen) {
+              nestedUnclosedAfter = true;
+            }
+            inUnclosedParen = true;
+            unclosedParenStart = i;
+            seenStopInUnclosed = false;
+            continue;
+          }
+          if (inUnclosedParen && isSentenceStopChar(segText, i)) {
+            cleanForWrappedContinuation = false;
+            if (nestedUnclosedAfter) {
+              hasStopInNestedUnclosed = true;
+            }
+            if (seenStopInUnclosedAfter) {
+              hasTextAfterStopInUnclosed = true;
+            } else {
+              seenStopInUnclosedAfter = true;
+            }
+            if (!seenStopInUnclosed) {
+              seenStopInUnclosed = true;
+              if (segText.slice(unclosedParenStart + 1, i).trim().length === 0) {
+                firstStopBeforeTrimEmpty = true;
+              }
+            }
+            continue;
+          }
+          if (seenStopInUnclosedAfter && !/\s/.test(ch)) {
+            hasTextAfterStopInUnclosed = true;
           }
           if (!inUnclosedParen && isSubclauseDelimChar(ch)) {
             tailStart = i + 1;
@@ -10506,14 +10847,23 @@ export function validatePlaytestDocHonesty(
         if (cleanForWrappedContinuation && historicalRefPattern.test(segText.slice(tailStart))) {
           cleanForWrappedContinuation = false;
         }
+        const hasHistoricalBeforeInUnclosed =
+          firstUnclosedBeforeAfter !== -1 &&
+          historicalRefPattern.test(segText.slice(firstUnclosedBeforeAfter + 1, afterOffset));
+        if (hasHistoricalBeforeInUnclosed) {
+          cleanForWrappedContinuation = false;
+        }
         const tailAfterUnclosedTrimEmpty =
           inUnclosedParen && segText.slice(unclosedParenStart + 1).trim().length === 0;
-        const hasHistoricalInAfter = historicalRefPattern.test(segText.slice(afterOffset));
+        const hasHistoricalInAfter =
+          hasHistoricalBeforeInUnclosed || historicalRefPattern.test(segText.slice(afterOffset));
         return {
           cleanForWrappedContinuation,
           inUnclosedParen,
           firstStopBeforeTrimEmpty,
           tailAfterUnclosedTrimEmpty,
+          hasTextAfterStopInUnclosed,
+          hasStopInNestedUnclosed,
           hasHistoricalInAfter,
         };
       };
@@ -10522,6 +10872,7 @@ export function validatePlaytestDocHonesty(
           ? analyzeWrappedTail(plainPara.slice(segStart, segEnd), cluster.end - segStart)
           : null;
       const isWrappedContinuation =
+        !beforeHasUnclosedHistorical &&
         wrappedTail !== null &&
         nextSegIdx === lastCurSegIdx + 1 &&
         /[，,、：:（(]\s*$/.test(lastCurSeg.text) &&
@@ -10532,8 +10883,11 @@ export function validatePlaytestDocHonesty(
         wrappedTail.inUnclosedParen &&
         (wrappedTail.hasHistoricalInAfter ||
           wrappedTail.firstStopBeforeTrimEmpty ||
+          wrappedTail.hasTextAfterStopInUnclosed ||
+          wrappedTail.hasStopInNestedUnclosed ||
           (wrappedTail.tailAfterUnclosedTrimEmpty && nextSegIdx > lastCurSegIdx + 1));
       const isPrescriptiveAbDisclaimer =
+        !beforeHasUnclosedHistorical &&
         !isUnclosedWrappedBlocked &&
         prescriptiveAbDisclaimerPattern.test(nextSentence) &&
         !mentionsHistorical;
@@ -10545,6 +10899,13 @@ export function validatePlaytestDocHonesty(
 
     const hasMultipleClusters = clusters.length > 1;
     let multiClauseDelims: Array<{ readonly start: number; readonly end: number }> | null = null;
+    let paraMatchedOpenByClose: Int32Array | null = null;
+    const getParaMatchedOpenByClose = (): Int32Array => {
+      if (paraMatchedOpenByClose === null) {
+        paraMatchedOpenByClose = buildMatchedParenOpenIndices(plainPara);
+      }
+      return paraMatchedOpenByClose;
+    };
     const evaluateMultiClusterCaveat = (
       boundStart: number,
       boundEnd: number,
@@ -10592,11 +10953,15 @@ export function validatePlaytestDocHonesty(
         const minLeadStart =
           prevCluster !== null && prevCluster.end > boundStart ? prevCluster.end : boundStart;
         let leadStart = minLeadStart;
+        let sentenceSubStart = minLeadStart;
+        const leadSubclauses: string[] = [];
         let openParenDepth = 0;
         for (let idx = minLeadStart; idx < atomStart; idx += 1) {
           const ch = plainPara[idx]!;
           if (ch === '\n' || ch === '|') {
             leadStart = idx + 1;
+            sentenceSubStart = idx + 1;
+            leadSubclauses.length = 0;
             openParenDepth = 0;
             continue;
           }
@@ -10610,16 +10975,22 @@ export function validatePlaytestDocHonesty(
             }
             continue;
           }
-          if (
-            openParenDepth === 0 &&
-            (ch === '，' || ch === ',' || isSentenceStopChar(plainPara, idx))
-          ) {
+          if (openParenDepth === 0 && isSentenceStopChar(plainPara, idx)) {
             leadStart = idx + 1;
+            sentenceSubStart = idx + 1;
+            leadSubclauses.length = 0;
+            continue;
+          }
+          if (openParenDepth === 0 && isSubclauseDelimChar(ch)) {
+            leadSubclauses.push(plainPara.slice(sentenceSubStart, idx));
+            leadStart = idx + 1;
+            sentenceSubStart = idx + 1;
           }
         }
         if (
-          leadStart < atomStart &&
-          historicalRefPattern.test(plainPara.slice(leadStart, cluster.start))
+          (leadStart < atomStart &&
+            historicalRefPattern.test(plainPara.slice(leadStart, cluster.start))) ||
+          leadSubclauses.some((sub) => isPureHistoricalAttributionClause(sub))
         ) {
           beforeAtomValid = false;
         }
@@ -10631,38 +11002,120 @@ export function validatePlaytestDocHonesty(
         if (trailStart >= maxTrailEnd) {
           return false;
         }
-        let openParenDepth = 0;
-        let trailEnd = maxTrailEnd;
-        for (let idx = trailStart; idx < maxTrailEnd; idx += 1) {
-          const ch = plainPara[idx]!;
-          if (ch === '\n' || ch === '|') {
-            trailEnd = idx;
-            break;
+        const matchedOpenByClose = getParaMatchedOpenByClose();
+        const scanModifierSegment = (
+          segStart: number,
+        ): {
+          readonly end: number;
+          readonly stopKind: 'stop' | 'delim' | 'balancedClose';
+        } => {
+          let depth = 0;
+          for (let idx = segStart; idx < maxTrailEnd; idx += 1) {
+            const ch = plainPara[idx]!;
+            if (ch === '\n' || ch === '|') {
+              return { end: idx, stopKind: 'stop' };
+            }
+            if (ch === '(' || ch === '（') {
+              depth += 1;
+              continue;
+            }
+            if (ch === ')' || ch === '）') {
+              if (depth === 0) {
+                const matchedOpen = matchedOpenByClose[idx]!;
+                if (matchedOpen !== -1 && matchedOpen >= boundStart && matchedOpen < segStart) {
+                  return { end: idx, stopKind: 'balancedClose' };
+                }
+                continue;
+              }
+              depth -= 1;
+              continue;
+            }
+            if (depth === 0 && isSentenceStopChar(plainPara, idx)) {
+              return { end: idx, stopKind: 'stop' };
+            }
+            if (depth === 0 && isSubclauseDelimChar(ch)) {
+              return { end: idx, stopKind: 'delim' };
+            }
           }
-          if (ch === '(' || ch === '（') {
-            openParenDepth += 1;
-            continue;
-          }
-          if (ch === ')' || ch === '）') {
-            if (openParenDepth === 0) {
-              trailEnd = idx;
+          return { end: maxTrailEnd, stopKind: 'stop' };
+        };
+
+        const firstScan = scanModifierSegment(trailStart);
+        if (
+          firstScan.end > trailStart &&
+          historicalRefPattern.test(plainPara.slice(trailStart, firstScan.end))
+        ) {
+          return true;
+        }
+
+        let cursor = firstScan.end;
+        let stopKind = firstScan.stopKind;
+        while (cursor < maxTrailEnd && (stopKind === 'balancedClose' || stopKind === 'delim')) {
+          if (stopKind === 'balancedClose') {
+            let afterCloseIdx = cursor + 1;
+            while (afterCloseIdx < maxTrailEnd) {
+              const ch = plainPara[afterCloseIdx]!;
+              if (ch === ' ' || ch === '\t' || ch === '\u00a0') {
+                afterCloseIdx += 1;
+                continue;
+              }
+              if (ch === ')' || ch === '）') {
+                const nextMatchedOpen = matchedOpenByClose[afterCloseIdx]!;
+                if (
+                  nextMatchedOpen !== -1 &&
+                  nextMatchedOpen >= boundStart &&
+                  nextMatchedOpen < afterCloseIdx
+                ) {
+                  afterCloseIdx += 1;
+                  continue;
+                }
+              }
               break;
             }
-            openParenDepth -= 1;
+            if (afterCloseIdx >= maxTrailEnd) {
+              return false;
+            }
+            const afterCh = plainPara[afterCloseIdx]!;
+            if (
+              afterCh === '\n' ||
+              afterCh === '|' ||
+              isSentenceStopChar(plainPara, afterCloseIdx)
+            ) {
+              return false;
+            }
+            if (isSubclauseDelimChar(afterCh)) {
+              cursor = afterCloseIdx;
+              stopKind = 'delim';
+              continue;
+            }
+            const startedAtUnpairedClose = afterCh === ')' || afterCh === '）';
+            const postScan = scanModifierSegment(afterCloseIdx);
+            if (postScan.end > afterCloseIdx) {
+              const postText = plainPara.slice(afterCloseIdx, postScan.end);
+              if (
+                (startedAtUnpairedClose && historicalRefPattern.test(postText)) ||
+                isPureHistoricalAttributionClause(postText)
+              ) {
+                return true;
+              }
+            }
+            cursor = postScan.end;
+            stopKind = postScan.stopKind;
             continue;
           }
+
+          const nextSubStart = cursor + 1;
+          const nextScan = scanModifierSegment(nextSubStart);
           if (
-            openParenDepth === 0 &&
-            (isSubclauseDelimChar(ch) || isSentenceStopChar(plainPara, idx))
+            nextScan.end > nextSubStart &&
+            isPureHistoricalAttributionClause(plainPara.slice(nextSubStart, nextScan.end))
           ) {
-            trailEnd = idx;
-            break;
+            return true;
           }
+          cursor = nextScan.end;
+          stopKind = nextScan.stopKind;
         }
-        return (
-          trailEnd > trailStart &&
-          historicalRefPattern.test(plainPara.slice(trailStart, trailEnd))
-        );
+        return false;
       };
 
       if (
