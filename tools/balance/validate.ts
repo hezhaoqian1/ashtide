@@ -2205,10 +2205,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             bundle.cardVisualMeta !== undefined &&
             bundle.cardVisualMeta !== null &&
             typeof bundle.cardVisualMeta === 'object' &&
+            !Array.isArray(bundle.cardVisualMeta) &&
             Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, card.id)
               ? bundle.cardVisualMeta[card.id]
               : undefined;
-          if (visualMeta !== undefined && visualMeta !== null && typeof visualMeta === 'object' && typeof visualMeta.detailSummary === 'string') {
+          if (visualMeta !== undefined && visualMeta !== null && typeof visualMeta === 'object' && !Array.isArray(visualMeta) && typeof visualMeta.detailSummary === 'string') {
             const detailText = visualMeta.detailSummary;
             const detailHasNum =
               detailText.includes(`${sm.toFixed(2)}x`) ||
@@ -9342,11 +9343,12 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
         }
-        // [Commit 6P / R66-1] Monitor #51 slag_plate_converter recommending #14 hold_fire_field_repair in synergyPartnerIds without disclosing hp<maxHp gate (engine.ts:8349)
+        // [Commit 6P / R66-1 + Commit 6Q P2-1/P2-3] Monitor #51 slag_plate_converter recommending #14 hold_fire_field_repair in synergyPartnerIds without disclosing hp<maxHp gate (engine.ts:8350) in BOTH summary and hover detailSummary
         const visualMeta51 =
           bundle.cardVisualMeta !== undefined &&
           bundle.cardVisualMeta !== null &&
           typeof bundle.cardVisualMeta === 'object' &&
+          !Array.isArray(bundle.cardVisualMeta) &&
           Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, expCard.id)
             ? bundle.cardVisualMeta[expCard.id]
             : undefined;
@@ -9354,17 +9356,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           visualMeta51 !== undefined &&
           visualMeta51 !== null &&
           typeof visualMeta51 === 'object' &&
+          !Array.isArray(visualMeta51) &&
           Array.isArray(visualMeta51.synergyPartnerIds)
         ) {
           const summary51 = typeof expCard.ruleHook?.ruleChangeSummary === 'string' ? expCard.ruleHook.ruleChangeSummary : '';
           const detail51 = typeof visualMeta51.detailSummary === 'string' ? visualMeta51.detailSummary : '';
+          const hasHpGateToken = (txt: string): boolean =>
+            txt.includes('本体受损') || txt.includes('非满血') || txt.includes('受损时');
           const disclosesHpGate =
-            summary51.includes('本体受损') ||
-            summary51.includes('非满血') ||
-            summary51.includes('受损时') ||
-            detail51.includes('本体受损') ||
-            detail51.includes('非满血') ||
-            detail51.includes('受损时');
+            hasHpGateToken(summary51) && (detail51.length === 0 || hasHpGateToken(detail51));
           if (!disclosesHpGate) {
             for (const partnerId of visualMeta51.synergyPartnerIds) {
               const partnerCard = allCardsWithEffects.find((c) => c.id === partnerId);
@@ -9375,7 +9375,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 )
               ) {
                 warnings.push(
-                  `expansionCard[${expCard.id}][slag_plate_converter]: cardVisualMeta.synergyPartnerIds recommends ${partnerId} without disclosing hp<maxHp gate (engine.ts:8349) — full-HP builds gain 0 weld barrier while losing tide-clear conversion`,
+                  `expansionCard[${expCard.id}][slag_plate_converter]: cardVisualMeta.synergyPartnerIds recommends ${partnerId} without disclosing hp<maxHp gate (engine.ts:8350) — full-HP builds gain 0 weld barrier while losing tide-clear conversion`,
                 );
               }
             }
@@ -9814,6 +9814,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             bundle.cardVisualMeta !== undefined &&
             bundle.cardVisualMeta !== null &&
             typeof bundle.cardVisualMeta === 'object' &&
+            !Array.isArray(bundle.cardVisualMeta) &&
             Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, expCard.id)
               ? bundle.cardVisualMeta[expCard.id]
               : undefined;
@@ -9821,6 +9822,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             visualMeta54 !== undefined &&
             visualMeta54 !== null &&
             typeof visualMeta54 === 'object' &&
+            !Array.isArray(visualMeta54) &&
             typeof visualMeta54.detailSummary === 'string'
           ) {
             const exactStr = String(Number(eff.lockReductionSecPerShield.toFixed(3)));
@@ -10518,11 +10520,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           bundle.cardVisualMeta !== undefined &&
           bundle.cardVisualMeta !== null &&
           typeof bundle.cardVisualMeta === 'object' &&
+          !Array.isArray(bundle.cardVisualMeta) &&
           Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, srcCard.id)
             ? bundle.cardVisualMeta[srcCard.id]
             : undefined;
         const ds50 =
-          meta50 !== undefined && meta50 !== null && typeof meta50 === 'object' && typeof meta50.detailSummary === 'string'
+          meta50 !== undefined &&
+          meta50 !== null &&
+          typeof meta50 === 'object' &&
+          !Array.isArray(meta50) &&
+          typeof meta50.detailSummary === 'string'
             ? meta50.detailSummary
             : '';
         if (rc50.includes('可耗') || ds50.includes('可耗')) {
@@ -10569,14 +10576,228 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const sharedTurrets = bundle.turrets.filter((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id));
           if (
             sharedTurrets.length > 0 &&
-            sharedTurrets.every((t) => isFiniteNum(t.stats.critMultiplier) && t.stats.critMultiplier > cap + 1e-9)
+            sharedTurrets.every((t) => isFiniteNum(t.stats.critMultiplier) && t.stats.critMultiplier >= cap - 1e-9)
           ) {
             const maxStacks = isFiniteNum(splitEff.maxStacksPerTide) ? Number(splitEff.maxStacksPerTide) : 1;
-            const maxRampPct = Number(splitEff.critMultPerOffspringKill) * maxStacks * 100;
+            if (maxStacks > 0) {
+              const maxRampPct = Number(splitEff.critMultPerOffspringKill) * maxStacks * 100;
+              warnings.push(
+                `cross-card split-harvest+cinderlets: ${other.id} (+${maxRampPct.toFixed(0)}% critMult ramp) is 100% clamped to +0.00 across all ${sharedTurrets.length} shared turrets by co-draftable ${srcCard.id} (maxCritMultiplierCap=${cap.toFixed(2)}x, engine.ts:2118-2120)`,
+              );
+            }
+          }
+        }
+      }
+      // [Commit 6Q / R67-2] #37 scorch_fuel_air_blast undisclosed 2.5x non-mortar flat-bonus cap (cardsExpansion.ts:5351)
+      const faEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'scorch_fuel_air_blast' &&
+          isFiniteNum(rec.flatBonusDamage) &&
+          Number(rec.flatBonusDamage) > 0 &&
+          isFiniteNum(rec.armingGraceSec) &&
+          Number(rec.armingGraceSec) >= 0
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (faEff !== undefined) {
+        const flatBonus = Number(faEff.flatBonusDamage);
+        const armingGrace = Number(faEff.armingGraceSec);
+        const rawRc37 =
+          srcCard.ruleHook !== null && typeof srcCard.ruleHook === 'object'
+            ? (srcCard.ruleHook as unknown as Record<string, unknown>).ruleChangeSummary
+            : undefined;
+        const rc37 = typeof rawRc37 === 'string' ? rawRc37 : '';
+        const meta37 =
+          bundle.cardVisualMeta !== undefined &&
+          bundle.cardVisualMeta !== null &&
+          typeof bundle.cardVisualMeta === 'object' &&
+          !Array.isArray(bundle.cardVisualMeta) &&
+          Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, srcCard.id)
+            ? bundle.cardVisualMeta[srcCard.id]
+            : undefined;
+        const ds37 =
+          meta37 !== undefined &&
+          meta37 !== null &&
+          typeof meta37 === 'object' &&
+          !Array.isArray(meta37) &&
+          typeof meta37.detailSummary === 'string'
+            ? meta37.detailSummary
+            : '';
+        const capPattern = /余灼\s*2\.5\s*倍|2\.5\s*倍/;
+        const disclosed37 = capPattern.test(rc37) && (ds37.length === 0 || capPattern.test(ds37));
+        if (!disclosed37) {
+          const clampedBurnPartners: string[] = [];
+          for (const other of combinedCards) {
+            if (
+              other === null ||
+              typeof other !== 'object' ||
+              other.id === srcCard.id ||
+              other.draftPolicy === null ||
+              typeof other.draftPolicy !== 'object' ||
+              !Array.isArray(other.ruleHook?.effects) ||
+              !canCoDraft(srcCard, other)
+            ) {
+              continue;
+            }
+            const burnEff = other.ruleHook.effects.find((e) => {
+              if (e === null || typeof e !== 'object') return false;
+              const rec = e as unknown as Record<string, unknown>;
+              return (
+                BURN_SOURCE_EFFECT_KINDS.has(String(rec.kind ?? '')) &&
+                isFiniteNum(rec.burnDps) &&
+                Number(rec.burnDps) > 0 &&
+                isFiniteNum(rec.burnDurationSec) &&
+                Number(rec.burnDurationSec) > armingGrace
+              );
+            }) as unknown as Record<string, unknown> | undefined;
+            if (burnEff === undefined) continue;
+            const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+            const hasNonMortarShared = bundle.turrets.some(
+              (t) => t.delivery !== 'delayed_mortar' && !srcExcl.has(t.id) && !otherExcl.has(t.id),
+            );
+            if (!hasNonMortarShared) continue;
+            // [cardsExpansion.ts:8732] Proximity slag-mine burn zones run at 0.5x burnDurationSec (1.25s)
+            const burnDur =
+              burnEff.kind === 'slag_mine_stake_deploy'
+                ? Number(burnEff.burnDurationSec) * 0.5
+                : Number(burnEff.burnDurationSec);
+            const burnDps = Number(burnEff.burnDps);
+            const remSec = Math.max(0, burnDur - armingGrace);
+            const lifeFrac = burnDur > 0 ? remSec / burnDur : 0;
+            const advertisedFlat = flatBonus * lifeFrac;
+            const cappedFlat = Math.min(advertisedFlat, burnDps * remSec * 2.5);
+            if (advertisedFlat > 0 && cappedFlat < advertisedFlat * 0.85 - 1e-9) {
+              clampedBurnPartners.push(other.id);
+            }
+          }
+          if (clampedBurnPartners.length > 0) {
             warnings.push(
-              `cross-card split-harvest+cinderlets: ${other.id} (+${maxRampPct.toFixed(0)}% critMult ramp) is 100% clamped to +0.00 across all ${sharedTurrets.length} shared turrets by co-draftable ${srcCard.id} (maxCritMultiplierCap=${cap.toFixed(2)}x, engine.ts:2112)`,
+              `cross-card fuel-air+burn-source: ${srcCard.id} undisclosed 2.5x non-mortar flat-bonus cap (cardsExpansion.ts:5351) clamps [${clampedBurnPartners.join(', ')}] flat bonus by >=15% across armed lifetime`,
             );
           }
+        }
+      }
+      // [Commit 6Q / R67-3] #48 storm_pylon_surge_tide zero-tax must-pick payback audit (>4.0x added spitter HP)
+      const stormEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'storm_pylon_surge_tide' &&
+          isFiniteNum(rec.extraSpittersPerTide) &&
+          Number(rec.extraSpittersPerTide) > 0 &&
+          isFiniteNum(rec.chainDamage) &&
+          Number(rec.chainDamage) > 0 &&
+          isFiniteNum(rec.chainMaxHops) &&
+          Number(rec.chainMaxHops) >= 1
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (stormEff !== undefined) {
+        const extraPerTide = Number(stormEff.extraSpittersPerTide);
+        const minExtraTide = isFiniteNum(stormEff.minExtraTide) ? Math.max(1, Math.trunc(Number(stormEff.minExtraTide))) : 1;
+        const chainDmg = Number(stormEff.chainDamage);
+        const maxHops = Math.min(50, Math.max(1, Math.trunc(Number(stormEff.chainMaxHops))));
+        const heatVent = isFiniteNum(stormEff.heatVentOnKill) ? Number(stormEff.heatVentOnKill) : 0;
+        const perTriggerChainDmg = (chainDmg * (1 - Math.pow(0.9, maxHops))) / 0.1;
+        const spitterDef = bundle.ashlings.find((a) => a !== null && typeof a === 'object' && a.id === 'ember-spitter');
+        const spitterBaseHp = spitterDef !== undefined && isFiniteNum(spitterDef.hp) ? spitterDef.hp : 30;
+        let addedSpitterHp = 0;
+        let totalSpitterTriggers = 0;
+        for (const tide of bundle.tides) {
+          if (tide === null || typeof tide !== 'object' || !isFiniteNum(tide.tideNumber) || tide.tideNumber < minExtraTide) continue;
+          const hpScale = isFiniteNum(tide.hpScale) && tide.hpScale > 0 ? tide.hpScale : 1;
+          addedSpitterHp += extraPerTide * spitterBaseHp * hpScale;
+          totalSpitterTriggers += extraPerTide;
+          if (Array.isArray(tide.groups)) {
+            for (const g of tide.groups) {
+              if (g !== null && typeof g === 'object' && g.ashlingId === 'ember-spitter' && isFiniteNum(g.count) && g.count > 0) {
+                totalSpitterTriggers += g.count;
+              }
+            }
+          }
+        }
+        const totalChainDmg = totalSpitterTriggers * perTriggerChainDmg;
+        if (addedSpitterHp > 0 && totalChainDmg / addedSpitterHp > 4.0 + 1e-9) {
+          warnings.push(
+            `expansionCard[${srcCard.id}][storm_pylon_surge_tide]: net chain-damage payback (${(totalChainDmg / addedSpitterHp).toFixed(2)}x added spitter HP across T${minExtraTide}-T20) + free ${heatVent} heatVentOnKill with 0 offensive/defensive tax creates must-pick domination`,
+          );
+        }
+      }
+      // [Commit 6Q / R67-4] #32 choke_bore_sabot standalone 4-target line DPS (>1.55x w/ <1.08x piercing heat/s) & breach_scatter mid-range Boss DPS (>1.35x)
+      const cbEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'choke_bore_sabot' &&
+          isFiniteNum(rec.fireRateMultiplier) &&
+          isFiniteNum(rec.heatPerShotMultiplier) &&
+          isFiniteNum(rec.pierceBonus)
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (cbEff !== undefined) {
+        const frMult = Number(cbEff.fireRateMultiplier);
+        const heatMult = Number(cbEff.heatPerShotMultiplier);
+        const pierceBonus = Math.max(0, Math.trunc(Number(cbEff.pierceBonus)));
+        const dmgPerStack = isFiniteNum(cbEff.pierceDamageBonusPerStack) ? Math.max(0, Number(cbEff.pierceDamageBonusPerStack)) : 0;
+        const maxStacks = isFiniteNum(cbEff.pierceDamageMaxStacks) ? Math.max(0, Math.trunc(Number(cbEff.pierceDamageMaxStacks))) : 0;
+        const refundRatio = isFiniteNum(cbEff.firstPierceHeatRefundRatio) ? Math.max(0, Math.min(0.5, Number(cbEff.firstPierceHeatRefundRatio))) : 0;
+        const spreadMult = isFiniteNum(cbEff.spreadMultiplier) && Number(cbEff.spreadMultiplier) > 0 ? Number(cbEff.spreadMultiplier) : 1;
+        const optRoad = isFiniteNum(cbEff.optimalRangeMinRoadUnits) ? Number(cbEff.optimalRangeMinRoadUnits) : 0;
+        const piercingHeatRatio = frMult * heatMult * (1 - refundRatio);
+        const flagged32: string[] = [];
+        for (const t of bundle.turrets) {
+          if (srcExcl.has(t.id) || !isFiniteNum(t.stats.pierce) || t.stats.pierce <= 0) continue;
+          const basePierce = Math.max(1, Math.trunc(t.stats.pierce));
+          const newPierce = basePierce + pierceBonus;
+          const lineTargets = Math.min(4, newPierce);
+          let newLinePayload = 0;
+          for (let k = 0; k < lineTargets; k += 1) {
+            newLinePayload += 1 + Math.min(k, maxStacks) * dmgPerStack;
+          }
+          const baseLinePayload = Math.min(lineTargets, basePierce);
+          const lineDpsMult = frMult * (newLinePayload / baseLinePayload);
+          let bossMidMult = 0;
+          if (
+            t.delivery === 'breach_scatter' &&
+            optRoad > 0 &&
+            isFiniteNum(t.stats.spreadDeg) &&
+            t.stats.spreadDeg > 0 &&
+            isFiniteNum(t.stats.optimalRangeMax) &&
+            isFiniteNum(t.stats.range) &&
+            t.stats.range > t.stats.optimalRangeMax &&
+            isFiniteNum(t.stats.farRangeDamageMult)
+          ) {
+            const optPx = Math.min(t.stats.range, optRoad * 0.75);
+            const bossHalfAngleDeg = (Math.atan(44 / Math.max(1, optPx)) * 180) / Math.PI;
+            const pellets =
+              isFiniteNum(t.stats.projectileCount) && t.stats.projectileCount >= 2
+                ? Math.min(64, Math.trunc(t.stats.projectileCount))
+                : 1;
+            const countPelletHits = (fullSpreadDeg: number): number => {
+              if (pellets <= 1) return 1;
+              let hits = 0;
+              for (let p = 0; p < pellets; p += 1) {
+                const ang = -fullSpreadDeg / 2 + (fullSpreadDeg * p) / (pellets - 1);
+                if (Math.abs(ang) <= bossHalfAngleDeg + 1e-9) hits += 1;
+              }
+              return Math.max(1, hits);
+            };
+            const baseHits = countPelletHits(t.stats.spreadDeg);
+            const newHits = countPelletHits(t.stats.spreadDeg * spreadMult);
+            const falloffT = Math.max(0, Math.min(1, (optPx - t.stats.optimalRangeMax) / (t.stats.range - t.stats.optimalRangeMax)));
+            const baseFalloff = 1 - falloffT * (1 - t.stats.farRangeDamageMult);
+            bossMidMult = frMult * (newHits / baseHits) * (1 / Math.max(0.01, baseFalloff));
+          }
+          if ((lineDpsMult > 1.55 + 1e-9 && piercingHeatRatio < 1.08 - 1e-9) || bossMidMult > 1.35 + 1e-9) {
+            flagged32.push(
+              `${t.id}(line=${lineDpsMult.toFixed(2)}x${bossMidMult > 1.35 + 1e-9 ? `,midBoss=${bossMidMult.toFixed(2)}x` : ''})`,
+            );
+          }
+        }
+        if (flagged32.length > 0) {
+          warnings.push(
+            `expansionCard[${srcCard.id}][choke_bore_sabot]: standalone line/mid-range domination on [${flagged32.join(', ')}] (piercing gross heat/s=${piercingHeatRatio.toFixed(3)}x)`,
+          );
         }
       }
     }
@@ -11279,8 +11500,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       if (missingRule.length > 0) {
         ruleOmissions.push(`${expCard.id}(missing: ${missingRule.join('/')})`);
       }
-      const meta = bundle.cardVisualMeta?.[expCard.id];
-      if (meta !== undefined && meta !== null && isNonEmptyString(meta.detailSummary)) {
+      const meta =
+        bundle.cardVisualMeta !== undefined &&
+        bundle.cardVisualMeta !== null &&
+        typeof bundle.cardVisualMeta === 'object' &&
+        !Array.isArray(bundle.cardVisualMeta) &&
+        Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, expCard.id)
+          ? bundle.cardVisualMeta[expCard.id]
+          : undefined;
+      if (meta !== undefined && meta !== null && typeof meta === 'object' && !Array.isArray(meta) && isNonEmptyString(meta.detailSummary)) {
         const missingDetail = partnerNames.filter((name) => !meta.detailSummary.includes(name));
         if (missingDetail.length > 0) {
           detailOmissions.push(`${expCard.id}(missing: ${missingDetail.join('/')})`);
@@ -11331,8 +11559,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
       if (allPartnerNames.length > 0) {
-        const meta = bundle.cardVisualMeta?.[coreCard.id];
-        if (meta !== undefined && meta !== null && isNonEmptyString(meta.detailSummary)) {
+        const meta =
+          bundle.cardVisualMeta !== undefined &&
+          bundle.cardVisualMeta !== null &&
+          typeof bundle.cardVisualMeta === 'object' &&
+          !Array.isArray(bundle.cardVisualMeta) &&
+          Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, coreCard.id)
+            ? bundle.cardVisualMeta[coreCard.id]
+            : undefined;
+        if (meta !== undefined && meta !== null && typeof meta === 'object' && !Array.isArray(meta) && isNonEmptyString(meta.detailSummary)) {
           const missingDetail = allPartnerNames.filter((name) => !meta.detailSummary.includes(name));
           if (missingDetail.length > 0) {
             coreDetailOmissions.push(`${coreCard.id}(missing: ${missingDetail.join('/')})`);
@@ -11370,7 +11605,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         errors.push(`cardVisualMeta[${cardId}]: orphan entry for unknown card id`);
         continue;
       }
-      if (meta === undefined || meta === null || typeof meta !== 'object') {
+      if (meta === undefined || meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
         errors.push(`cardVisualMeta[${cardId}]: entry must be a non-null object`);
         continue;
       }
@@ -11411,6 +11646,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
+        // [Commit 6Q / R67-6] Verify shared cooldown disclosed in unrendered tradeoffSummary is also disclosed in draft ruleChangeSummary & hover detailSummary
+        const trSummary = fullCardForMeta?.ruleHook?.tradeoffSummary;
+        const sharedCdPattern = /共享[^\n。]*冷却/;
+        if (typeof trSummary === 'string' && sharedCdPattern.test(trSummary)) {
+          const inRc = typeof rcSummary === 'string' && sharedCdPattern.test(rcSummary);
+          const inDs = sharedCdPattern.test(meta.detailSummary);
+          if (!inRc || !inDs) {
+            const refSuffix = cardId === 'ballistics-arc-pylon-beacon' ? ' (cardsExpansion.ts:7591-7594)' : '';
+            warnings.push(
+              `cardVisualMeta[${cardId}]: tradeoffSummary declares shared cooldown omitted from draft/hover copy${refSuffix}`,
+            );
+          }
+        }
       }
       const expCard = expansionCardMap.get(cardId);
       if (expCard !== undefined) {
@@ -11420,45 +11668,54 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
       const seenPartners = new Set<string>();
       const cardExcl = new Set<string>(cardRef.draftPolicy.excludedTurrets ?? []);
-      for (const partnerId of meta.synergyPartnerIds) {
-        if (partnerId === cardId) {
-          errors.push(`cardVisualMeta[${cardId}]: synergyPartnerIds cannot reference itself`);
-          continue;
-        }
-        if (seenPartners.has(partnerId)) {
-          errors.push(`cardVisualMeta[${cardId}]: duplicate synergyPartnerId "${partnerId}"`);
-          continue;
-        }
-        seenPartners.add(partnerId);
-        const partnerRef = allCardById.get(partnerId);
-        if (partnerRef === undefined) {
-          errors.push(`cardVisualMeta[${cardId}]: synergyPartnerId "${partnerId}" does not exist`);
-          continue;
-        }
-        if (
-          cardRef.draftPolicy.exclusiveGroup !== undefined &&
-          cardRef.draftPolicy.exclusiveGroup === partnerRef.draftPolicy.exclusiveGroup
-        ) {
-          warnings.push(
-            `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" shares exclusiveGroup "${cardRef.draftPolicy.exclusiveGroup}" and can never be drafted together`,
-          );
-        }
-        if (conflictPairsByCard.get(cardId)?.has(partnerId)) {
-          warnings.push(
-            `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" collides with conflictsWithCardIds and can never be drafted together`,
-          );
-        }
-        const partnerExcl = new Set<string>(partnerRef.draftPolicy.excludedTurrets ?? []);
-        let sharedTurrets = 0;
-        for (const tid of turretIds) {
-          if (!cardExcl.has(tid) && !partnerExcl.has(tid)) {
-            sharedTurrets += 1;
+      // [Commit 6Q / R141-5] Guard non-array synergyPartnerIds so malformed metadata returns structured error instead of TypeError
+      if (!Array.isArray(meta.synergyPartnerIds)) {
+        errors.push(`cardVisualMeta[${cardId}]: synergyPartnerIds must be an array`);
+      } else {
+        for (const partnerId of meta.synergyPartnerIds) {
+          if (typeof partnerId !== 'string' || partnerId.length === 0) {
+            errors.push(`cardVisualMeta[${cardId}]: synergyPartnerIds entries must be non-empty strings`);
+            continue;
           }
-        }
-        if (turretIds.size > 0 && sharedTurrets === 0) {
-          warnings.push(
-            `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" shares 0 eligible turrets`,
-          );
+          if (partnerId === cardId) {
+            errors.push(`cardVisualMeta[${cardId}]: synergyPartnerIds cannot reference itself`);
+            continue;
+          }
+          if (seenPartners.has(partnerId)) {
+            errors.push(`cardVisualMeta[${cardId}]: duplicate synergyPartnerId "${partnerId}"`);
+            continue;
+          }
+          seenPartners.add(partnerId);
+          const partnerRef = allCardById.get(partnerId);
+          if (partnerRef === undefined) {
+            errors.push(`cardVisualMeta[${cardId}]: synergyPartnerId "${partnerId}" does not exist`);
+            continue;
+          }
+          if (
+            cardRef.draftPolicy.exclusiveGroup !== undefined &&
+            cardRef.draftPolicy.exclusiveGroup === partnerRef.draftPolicy.exclusiveGroup
+          ) {
+            warnings.push(
+              `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" shares exclusiveGroup "${cardRef.draftPolicy.exclusiveGroup}" and can never be drafted together`,
+            );
+          }
+          if (conflictPairsByCard.get(cardId)?.has(partnerId)) {
+            warnings.push(
+              `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" collides with conflictsWithCardIds and can never be drafted together`,
+            );
+          }
+          const partnerExcl = new Set<string>(partnerRef.draftPolicy.excludedTurrets ?? []);
+          let sharedTurrets = 0;
+          for (const tid of turretIds) {
+            if (!cardExcl.has(tid) && !partnerExcl.has(tid)) {
+              sharedTurrets += 1;
+            }
+          }
+          if (turretIds.size > 0 && sharedTurrets === 0) {
+            warnings.push(
+              `cardVisualMeta[${cardId}]: synergyPartner "${partnerId}" shares 0 eligible turrets`,
+            );
+          }
         }
       }
     }
