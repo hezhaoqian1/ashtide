@@ -323,7 +323,7 @@ export function fillThickLineBatched(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const len = Math.hypot(dx, dy);
-  if (!Number.isFinite(len) || !(len > 3.1622776601683795e-5)) {
+  if (!Number.isFinite(len) || !(len > 3.1622776601683795e-5) || !(len * width > 1e-6)) {
     return false;
   }
   const halfW = width * 0.5;
@@ -368,14 +368,40 @@ export function fillThickLineBatched(
   }
 
   if (!needsClip) {
-    applyFillStyleCached(g, color, alpha, scratch);
     if (hasFastTri) {
+      const maxAbs = Math.max(
+        Math.abs(ax),
+        Math.abs(ay),
+        Math.abs(bx),
+        Math.abs(by),
+        Math.abs(cx),
+        Math.abs(cy),
+        Math.abs(ex),
+        Math.abs(ey),
+      );
+      if (maxAbs <= 65_536) {
+        const fax = Math.fround(ax);
+        const fay = Math.fround(ay);
+        const fbx = Math.fround(bx);
+        const fby = Math.fround(by);
+        const fcx = Math.fround(cx);
+        const fcy = Math.fround(cy);
+        const fex = Math.fround(ex);
+        const fey = Math.fround(ey);
+        const fArea1 = Math.abs((fbx - fax) * (fcy - fay) - (fby - fay) * (fcx - fax));
+        const fArea2 = Math.abs((fcx - fax) * (fey - fay) - (fcy - fay) * (fex - fax));
+        if (!(fArea1 > 0 || fArea2 > 0)) {
+          return false;
+        }
+      }
+      applyFillStyleCached(g, color, alpha, scratch);
       if (!tryFillQuadFastBatch(g, ax, ay, bx, by, cx, cy, ex, ey)) {
         g.fillTriangle!(ax, ay, bx, by, cx, cy);
         g.fillTriangle!(ax, ay, cx, cy, ex, ey);
       }
       return true;
     }
+    applyFillStyleCached(g, color, alpha, scratch);
     g.beginPath!();
     g.moveTo!(ax, ay);
     g.lineTo!(bx, by);

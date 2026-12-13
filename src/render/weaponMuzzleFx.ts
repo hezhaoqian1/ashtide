@@ -389,12 +389,16 @@ function clipPolyHalfPlane(
   let ay = src[(srcCount - 1) * 2 + 1]!;
   let aIn =
     edge === 0 ? ax >= bound : edge === 1 ? ax <= bound : edge === 2 ? ay >= bound : ay <= bound;
+  let aStrict =
+    edge === 0 ? ax > bound : edge === 1 ? ax < bound : edge === 2 ? ay > bound : ay < bound;
   for (let i = 0; i < srcCount; i += 1) {
     const bx = src[i * 2]!;
     const by = src[i * 2 + 1]!;
     const bIn =
       edge === 0 ? bx >= bound : edge === 1 ? bx <= bound : edge === 2 ? by >= bound : by <= bound;
-    if (aIn !== bIn) {
+    const bStrict =
+      edge === 0 ? bx > bound : edge === 1 ? bx < bound : edge === 2 ? by > bound : by < bound;
+    if (aIn !== bIn && (aIn ? aStrict : bStrict)) {
       const denom = edge < 2 ? bx - ax : by - ay;
       if (Math.abs(denom) > 1e-12) {
         const ratio = edge < 2 ? (bound - ax) / denom : (bound - ay) / denom;
@@ -411,6 +415,7 @@ function clipPolyHalfPlane(
     ax = bx;
     ay = by;
     aIn = bIn;
+    aStrict = bStrict;
   }
   return outCount;
 }

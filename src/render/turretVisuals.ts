@@ -3167,7 +3167,7 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
       break;
     case 'rapid_stream':
     default:
-      baseTip = 36;
+      baseTip = 38.8;
       break;
   }
   return Math.max(18, baseTip - safeRecoil);
