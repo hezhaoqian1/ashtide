@@ -4,6 +4,7 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BLADE_MAX_FLANK_ARC,
   BOSS_ENGAGE_Y,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   clampThrottleTier,
   computeFlareSkitterPounceSpeedMult,
   DEFAULT_AIM_ANGLE,
@@ -11,6 +12,7 @@ import {
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   getThrottleTierSpec,
+  isBossLungeSurging,
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
   MIN_MOVING_ASHER_SPEED,
@@ -6764,6 +6766,9 @@ function computeAsherSnareSpeedMult(asher: Asher): number {
     const rawFilMult = clamp(sanitizeFinite(asher.filamentSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
     const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawFilMult) * 0.5 : rawFilMult;
     mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
+  }
+  if (isBossLungeSurging(asher)) {
+    return Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, mult);
   }
   return mult;
 }
