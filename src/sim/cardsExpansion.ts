@@ -464,6 +464,12 @@ export interface ExpansionDamageOutcome {
   critMultApplied?: number;
 }
 
+export interface ExternalTurretDamageResult {
+  readonly blockedByAegis: boolean;
+  readonly blockedByInvuln: boolean;
+  readonly appliedDamage: number;
+}
+
 export interface ExpansionDamageCallbacks {
   readonly applyDamage: (
     state: SimState,
@@ -490,7 +496,7 @@ export interface ExpansionDamageCallbacks {
     source: Asher,
     rawDamage: number,
     events: SimEvent[],
-  ) => void;
+  ) => ExternalTurretDamageResult | void;
 }
 
 export interface ExpansionShotMods {
@@ -1353,31 +1359,17 @@ function evictOldestNonPermanentDeployable(
   return false;
 }
 
-function countNonWeldDeployables(deployables: readonly DeployableEntity[]): number {
-  let count = 0;
-  for (let i = 0; i < deployables.length; i += 1) if (deployables[i]!.kind !== 'weld_drone') count += 1;
-  return count;
-}
-
 /**
- * Counts highway deployables against MAX_DEPLOYABLES: preserves exact Batch 1-3 behavior
- * (`countNonWeldDeployables`) when Batch 4 deployable cards are unowned, while excluding
- * permanent turret wall mounts (`#55`/`#59`) when Batch 4 `#58`/`#60` are owned so wall mounts
- * never starve highway fortifications (`docs/CARDS.md:376`).
+ * Counts non-permanent highway fortifications against MAX_DEPLOYABLES (9 = #56(2)+#57(3)+#58(2)+#60(2)),
+ * strictly separating permanent turret wall mounts (#55 shoulder_autocannon, #59 weld_drone) so wall
+ * mounts never truncate or deadlock highway deployables in either the 50-card or 60-card pool (R63-3).
  */
-function countDeployableSlotsForState(
-  state: SimState,
-  deployables: readonly DeployableEntity[],
-): number {
-  const em = state.expansionMods;
-  if (em?.hasThermalSinkTower === true || em?.hasGravityBarricadeRig === true) {
-    let count = 0;
-    for (let i = 0; i < deployables.length; i += 1) {
-      if (!deployables[i]!.permanent) count += 1;
-    }
-    return count;
+function countHighwayDeployables(deployables: readonly DeployableEntity[]): number {
+  let count = 0;
+  for (let i = 0; i < deployables.length; i += 1) {
+    if (!deployables[i]!.permanent) count += 1;
   }
-  return countNonWeldDeployables(deployables);
+  return count;
 }
 
 export function ensureShoulderAutocannons(
@@ -1403,13 +1395,6 @@ export function ensureShoulderAutocannons(
   }
 
   const spawnSide = (side: -1 | 1, x: number): void => {
-    if (!(em.hasThermalSinkTower === true || em.hasGravityBarricadeRig === true)) {
-      while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
-        if (!evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade')) {
-          return;
-        }
-      }
-    }
     const id = state.nextEntityId;
     state.nextEntityId += 1;
     deployables.push({
@@ -4051,7 +4036,7 @@ function spawnArcPylon(
     }
     activePylons -= 1;
   }
-  while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
+  while (countHighwayDeployables(deployables) >= MAX_DEPLOYABLES) {
     if (!evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade')) {
       return;
     }
@@ -7140,8 +7125,7 @@ export function stepDeployablesExpansion(
       const curCd = rawCd === undefined ? 0 : sanitizeInt(rawCd, safeInterval, 0, 36_000);
       const nextCd = Math.max(0, curCd - 1);
       if (nextCd <= 0) {
-        spawnSlagMineStake(state, events);
-        em.slagMineSpawnCooldownTicks = safeInterval;
+        em.slagMineSpawnCooldownTicks = spawnSlagMineStake(state, events) ? safeInterval : 0;
       } else em.slagMineSpawnCooldownTicks = nextCd;
     }
   }
@@ -8675,16 +8659,16 @@ function handleCapacitorStrikeHit(
   events.push({ type: 'capacitor_strike', tick: state.tick, x: strikeOriginX, y: strikeOriginY, radiusPx: chainRadiusPx, damage: strikeDmg, hopCount, stunnedCount });
 }
 
-function spawnSlagMineStake(state: SimState, events: SimEvent[]): void {
+function spawnSlagMineStake(state: SimState, events: SimEvent[]): boolean {
   const em = state.expansionMods;
-  if (em?.hasSlagMineStake !== true) return;
+  if (em?.hasSlagMineStake !== true) return false;
   const deployables = getOrInitDeployables(state);
   let activeStakes = 0;
   for (let i = 0; i < deployables.length; i += 1) if (deployables[i]!.kind === 'slag_mine_stake') activeStakes += 1;
   const maxStakes = Math.max(1, Math.trunc(em.slagMineMaxActiveStakes ?? SLAG_MINE_CFG.maxActiveStakes));
   while (activeStakes >= maxStakes) { if (!evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake')) break; activeStakes -= 1; }
-  while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
-    if (!evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake')) return;
+  while (countHighwayDeployables(deployables) >= MAX_DEPLOYABLES) {
+    if (!evictOldestNonPermanentDeployable(deployables, 'slag_mine_stake')) return false;
   }
   const w = state.world; const minX = w.roadLeft + 34; const maxX = w.roadRight - 34;
   const minY = Math.max(TOP_ENGAGE_Y + 120, 260); const maxY = Math.min(w.defenseLineY - 120, 700);
@@ -8720,6 +8704,7 @@ function spawnSlagMineStake(state: SimState, events: SimEvent[]): void {
   const id = state.nextEntityId; state.nextEntityId += 1;
   deployables.push({ id, kind: 'slag_mine_stake', x: sx, y: sy, radius: SLAG_MINE_STAKE_RADIUS_PX, permanent: false, remainingTicks: lifetimeTicks, maxTicks: lifetimeTicks, actionCooldownTicks: armingTicks, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: state.tick, side: 0 });
   events.push({ type: 'deployable_spawn', tick: state.tick, deployableId: id, kind: 'slag_mine_stake', x: sx, y: sy });
+  return true;
 }
 
 function detonateSlagMineStake(
@@ -9983,23 +9968,32 @@ function handleVolatileAshfallOnKill(
           hitTurret: false,
           eventSpan: events.length - eventsStart,
         });
-      } else if (hopIndex === 0 && nearTurretDmg > 0 && state.hp > 0) {
+      } else if (hopIndex === 0 && nearTurretDmg > 0 && state.hp > 0 && state.phase !== 'defeat') {
         const eventsStart = events.length;
         const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
-        const reportedDmg = incomingMult === 1 ? nearTurretDmg : round2(nearTurretDmg * incomingMult);
-        callbacks.applyExternalTurretDamage?.(state, current, nearTurretDmg, events);
-        events.push({
-          type: 'volatile_ashfall_blast',
-          tick: state.tick,
-          targetId: current.id,
-          x: current.x,
-          y: current.y,
-          radiusPx: blastRadiusPx,
-          damage: reportedDmg,
-          hitCount: 0,
-          hitTurret: true,
-          eventSpan: events.length - eventsStart,
-        });
+        const fallbackReportedDmg = incomingMult === 1 ? nearTurretDmg : round2(nearTurretDmg * incomingMult);
+        const extResult = callbacks.applyExternalTurretDamage?.(state, current, nearTurretDmg, events);
+        const blocked =
+          extResult !== undefined &&
+          (extResult.blockedByAegis === true || extResult.blockedByInvuln === true);
+        const reportedDmg =
+          extResult !== undefined
+            ? sanitizeFinite(extResult.appliedDamage, 0, 0, 1_000_000_000)
+            : fallbackReportedDmg;
+        if (!blocked && reportedDmg > 0) {
+          events.push({
+            type: 'volatile_ashfall_blast',
+            tick: state.tick,
+            targetId: current.id,
+            x: current.x,
+            y: current.y,
+            radiusPx: blastRadiusPx,
+            damage: reportedDmg,
+            hitCount: 0,
+            hitTurret: true,
+            eventSpan: events.length - eventsStart,
+          });
+        }
       }
     }
   } finally {
@@ -10484,7 +10478,7 @@ function tryTriggerThermalSinkTower(
     }
     activeTowers -= 1;
   }
-  while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
+  while (countHighwayDeployables(deployables) >= MAX_DEPLOYABLES) {
     if (
       !evictOldestNonPermanentDeployable(deployables, 'thermal_sink_tower') &&
       !evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade')
@@ -10700,7 +10694,7 @@ function spawnGravityBarricadeSlot(
       return true;
     }
   }
-  while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
+  while (countHighwayDeployables(deployables) >= MAX_DEPLOYABLES) {
     if (!evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade')) {
       return false;
     }

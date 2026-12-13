@@ -2713,25 +2713,50 @@ function applyImmediateCustomExpansionKnockback(
   }
 }
 
+const externalTurretDamageResultScratch: {
+  blockedByAegis: boolean;
+  blockedByInvuln: boolean;
+  appliedDamage: number;
+} = {
+  blockedByAegis: false,
+  blockedByInvuln: false,
+  appliedDamage: 0,
+};
+
 function applyExpansionExternalTurretDamage(
   state: SimState,
   source: Asher,
   rawDamage: number,
   events: SimEvent[],
-): void {
+): {
+  readonly blockedByAegis: boolean;
+  readonly blockedByInvuln: boolean;
+  readonly appliedDamage: number;
+} {
+  const out = externalTurretDamageResultScratch;
+  out.blockedByAegis = false;
+  out.blockedByInvuln = false;
+  out.appliedDamage = 0;
   if (state.hp <= 0 || state.phase === 'defeat') {
-    return;
+    return out;
   }
   const safeBase = sanitizeFinite(rawDamage, 0, 0, 1_000_000);
   if (safeBase <= 0) {
-    return;
+    return out;
   }
   const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
   const effectiveDmg = incomingMult === 1 ? safeBase : round2(safeBase * incomingMult);
+  if (effectiveDmg <= 0) {
+    return out;
+  }
   const extResult = resolveEnemyAttackOnTurret(state, source, effectiveDmg, false, events, undefined);
   if (deferKillVentInAsherStep && extResult.unspentHeatRefund > 0) {
     pendingHeatRefundRemainderScratch += extResult.unspentHeatRefund;
   }
+  out.blockedByAegis = extResult.blockedByAegis;
+  out.blockedByInvuln = extResult.blockedByInvuln;
+  out.appliedDamage = extResult.appliedDamage;
+  return out;
   // Defeat finalization (triggerDefeat -> run_end) is intentionally deferred to
   // stepAshersAndBreaches / end-of-tick so the caller finishes emitting
   // volatile_ashfall_blast / overheat_blast before run_end(defeat), while
@@ -20384,11 +20409,15 @@ let pendingHeatHitCount = 0;
 
 const enemyAttackResultScratch: {
   blockedByAegis: boolean;
+  blockedByInvuln: boolean;
+  appliedDamage: number;
   hullDamaged: boolean;
   unspentHeatRefund: number;
   emittedHitEvent: MutableTurretHitEvent | null;
 } = {
   blockedByAegis: false,
+  blockedByInvuln: false,
+  appliedDamage: 0,
   hullDamaged: false,
   unspentHeatRefund: 0,
   emittedHitEvent: null,
@@ -20404,6 +20433,8 @@ function resolveEnemyAttackOnTurret(
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
 ): {
   readonly blockedByAegis: boolean;
+  readonly blockedByInvuln: boolean;
+  readonly appliedDamage: number;
   readonly hullDamaged: boolean;
   readonly unspentHeatRefund: number;
   readonly emittedHitEvent: MutableTurretHitEvent | null;
@@ -20412,6 +20443,8 @@ function resolveEnemyAttackOnTurret(
   out.emittedHitEvent = null;
   if (state.hp <= 0 || state.phase === 'defeat') {
     out.blockedByAegis = false;
+    out.blockedByInvuln = false;
+    out.appliedDamage = 0;
     out.hullDamaged = false;
     out.unspentHeatRefund = 0;
     return out;
@@ -20441,6 +20474,8 @@ function resolveEnemyAttackOnTurret(
       out.emittedHitEvent = bulkheadEv;
     }
     out.blockedByAegis = true;
+    out.blockedByInvuln = true;
+    out.appliedDamage = 0;
     out.hullDamaged = false;
     out.unspentHeatRefund = 0;
     return out;
@@ -20483,6 +20518,8 @@ function resolveEnemyAttackOnTurret(
       out.emittedHitEvent = aegisEv;
     }
     out.blockedByAegis = true;
+    out.blockedByInvuln = false;
+    out.appliedDamage = 0;
     out.hullDamaged = false;
     out.unspentHeatRefund = 0;
     return out;
@@ -20514,6 +20551,7 @@ function resolveEnemyAttackOnTurret(
     }
   }
 
+  const totalAppliedDmg = round2(barrierAbsorbed + remainingDmg);
   let hullDamaged = false;
   let bulkheadSavedHit = false;
   if (remainingDmg > 0) {
@@ -20611,6 +20649,8 @@ function resolveEnemyAttackOnTurret(
   }
 
   out.blockedByAegis = false;
+  out.blockedByInvuln = false;
+  out.appliedDamage = totalAppliedDmg;
   out.hullDamaged = hullDamaged;
   out.unspentHeatRefund = unspentHeatRefund;
   out.emittedHitEvent = emittedHitEvent;
@@ -21199,7 +21239,7 @@ function stepAshersAndBreaches(
               if (volResult.unspentHeatRefund > 0) {
                 pendingHeatRefundRemainderScratch += volResult.unspentHeatRefund;
               }
-              if (!volResult.blockedByAegis) {
+              if (!volResult.blockedByAegis && !volResult.blockedByInvuln && volResult.appliedDamage > 0) {
                 events.push({
                   type: 'volatile_ashfall_blast',
                   tick: state.tick,
@@ -21207,7 +21247,7 @@ function stepAshersAndBreaches(
                   x: asher.x,
                   y: asher.y,
                   radiusPx: getVolatileAshfallBlastRadiusPxExpansion(state),
-                  damage: scaledVolatileDmg,
+                  damage: volResult.appliedDamage,
                   hitCount: 0,
                   hitTurret: true,
                   eventSpan: events.length - volEvStart,
