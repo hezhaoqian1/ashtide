@@ -16,7 +16,11 @@ import {
   sanitizeCooldownDtMs,
 } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
-import { installFastWebGLGraphicsBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
+import {
+  installFastWebGLGraphicsBatch,
+  tryFillConvexPolyFanFastBatch,
+  tryFillQuadFastBatch,
+} from './fastGraphicsBatch';
 import { PALETTE } from './palette';
 
 // Phaser 3.90 CONST.WEBGL === 2 (verified against node_modules/phaser/src/const.js).
@@ -347,6 +351,22 @@ interface Point2D {
   y: number;
 }
 
+const MAX_SAFE_DRAW_COORD = 65_536;
+const MIN_POLY_AREA2 = 1e-6;
+const FAN_PROJ_SCRATCH = new Float32Array(16);
+
+function isSafeCoord(v: number): boolean {
+  return Math.abs(v) <= MAX_SAFE_DRAW_COORD;
+}
+
+function hasCanvas2DPath(g: Phaser.GameObjects.Graphics): boolean {
+  return (
+    typeof g.beginPath === 'function' &&
+    typeof g.moveTo === 'function' &&
+    typeof g.lineTo === 'function'
+  );
+}
+
 function projectLocal(
   cx: number,
   cy: number,
@@ -364,6 +384,154 @@ function projectLocal(
   return out;
 }
 
+function writeChamferedOctagon(
+  buf: Float64Array,
+  halfW: number,
+  halfH: number,
+  cSmall: number,
+  cBig: number,
+): void {
+  buf[0] = -halfW + cSmall;
+  buf[1] = -halfH;
+  buf[2] = halfW - cBig;
+  buf[3] = -halfH;
+  buf[4] = halfW;
+  buf[5] = -halfH + cBig;
+  buf[6] = halfW;
+  buf[7] = halfH - cSmall;
+  buf[8] = halfW - cSmall;
+  buf[9] = halfH;
+  buf[10] = -halfW + cBig;
+  buf[11] = halfH;
+  buf[12] = -halfW;
+  buf[13] = halfH - cBig;
+  buf[14] = -halfW;
+  buf[15] = -halfH + cSmall;
+}
+
+function projectLocalRing(
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  scale: number,
+  coords: Float64Array,
+  vertexCount: number,
+  out: Float32Array,
+): boolean {
+  if (
+    vertexCount < 3 ||
+    vertexCount * 2 > coords.length ||
+    vertexCount * 2 > out.length ||
+    !isSafeCoord(cx) ||
+    !isSafeCoord(cy) ||
+    !Number.isFinite(cos) ||
+    !Number.isFinite(sin) ||
+    !(scale > 0) ||
+    !Number.isFinite(scale)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < vertexCount; i += 1) {
+    const lx = coords[i * 2]!;
+    const ly = coords[i * 2 + 1]!;
+    const sx = lx * scale;
+    const sy = ly * scale;
+    const px = cx + sx * cos - sy * sin;
+    const py = cy + sx * sin + sy * cos;
+    if (!isSafeCoord(px) || !isSafeCoord(py)) {
+      return false;
+    }
+    out[i * 2] = px;
+    out[i * 2 + 1] = py;
+  }
+  const p0x = out[0]!;
+  const p0y = out[1]!;
+  let area2 = 0;
+  for (let i = 1; i < vertexCount - 1; i += 1) {
+    area2 +=
+      (out[i * 2]! - p0x) * (out[(i + 1) * 2 + 1]! - p0y) -
+      (out[i * 2 + 1]! - p0y) * (out[(i + 1) * 2]! - p0x);
+  }
+  return Math.abs(area2) > MIN_POLY_AREA2;
+}
+
+function emitQuadFastOrFallback(
+  g: Phaser.GameObjects.Graphics,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): void {
+  if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+  }
+}
+
+function traceProjectedPoly(
+  g: Phaser.GameObjects.Graphics,
+  verts: Float32Array,
+  vertexCount: number,
+): void {
+  g.beginPath();
+  g.moveTo(verts[0]!, verts[1]!);
+  for (let i = 1; i < vertexCount; i += 1) {
+    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
+  }
+  if (typeof g.closePath === 'function') {
+    g.closePath();
+  }
+}
+
+function fillProjectedConvexPoly(
+  g: Phaser.GameObjects.Graphics,
+  verts: Float32Array,
+  vertexCount: number,
+  color: number,
+  alpha: number,
+): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !Number.isFinite(color) ||
+    !(alpha > 0) ||
+    !Number.isFinite(alpha)
+  ) {
+    return false;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    g.fillStyle(color, alpha);
+    if (!tryFillConvexPolyFanFastBatch(g, verts, vertexCount)) {
+      const p0x = verts[0]!;
+      const p0y = verts[1]!;
+      for (let i = 1; i < vertexCount - 1; i += 1) {
+        g.fillTriangle(
+          p0x,
+          p0y,
+          verts[i * 2]!,
+          verts[i * 2 + 1]!,
+          verts[(i + 1) * 2]!,
+          verts[(i + 1) * 2 + 1]!,
+        );
+      }
+    }
+    return true;
+  }
+  if (!hasCanvas2DPath(g) || typeof g.fillPath !== 'function') {
+    return false;
+  }
+  g.fillStyle(color, alpha);
+  traceProjectedPoly(g, verts, vertexCount);
+  g.fillPath();
+  return true;
+}
+
 function fillFlatPolyFan(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -373,30 +541,124 @@ function fillFlatPolyFan(
   scale: number,
   coords: Float64Array,
   vertexCount: number,
-  scratchA: Point2D,
-  scratchB: Point2D,
-): void {
-  if (vertexCount < 3) {
-    return;
+  color: number,
+  alpha: number,
+  projOut: Float32Array = FAN_PROJ_SCRATCH,
+): boolean {
+  return (
+    projectLocalRing(cx, cy, cos, sin, scale, coords, vertexCount, projOut) &&
+    fillProjectedConvexPoly(g, projOut, vertexCount, color, alpha)
+  );
+}
+
+function strokeFlatPoly(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  scale: number,
+  coords: Float64Array,
+  vertexCount: number,
+  lineWidth: number,
+  color: number,
+  alpha: number,
+): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.lineStyle !== 'function' ||
+    !hasCanvas2DPath(g) ||
+    typeof g.strokePath !== 'function' ||
+    !(lineWidth > 0) ||
+    !Number.isFinite(lineWidth) ||
+    !Number.isFinite(color) ||
+    !(alpha > 0) ||
+    !Number.isFinite(alpha) ||
+    !projectLocalRing(cx, cy, cos, sin, scale, coords, vertexCount, FAN_PROJ_SCRATCH)
+  ) {
+    return false;
+  }
+  g.lineStyle(lineWidth, color, alpha);
+  traceProjectedPoly(g, FAN_PROJ_SCRATCH, vertexCount);
+  g.strokePath();
+  return true;
+}
+
+function tryEmitThickSegment(
+  g: Phaser.GameObjects.Graphics,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  color: number,
+  alpha: number,
+  styled: boolean,
+): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !(width > 0) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(color) ||
+    !(alpha > 0) ||
+    !Number.isFinite(alpha)
+  ) {
+    return styled;
+  }
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (!(lenSq > 1e-9) || !Number.isFinite(lenSq)) {
+    return styled;
+  }
+  const len = Math.sqrt(lenSq);
+  if (!(len * width * 2 > MIN_POLY_AREA2)) {
+    return styled;
+  }
+  const invLen = (width * 0.5) / len;
+  const nx = -dy * invLen;
+  const ny = dx * invLen;
+  const anx = Math.abs(nx);
+  const any = Math.abs(ny);
+  if (
+    !(Math.abs(x0) + anx <= MAX_SAFE_DRAW_COORD) ||
+    !(Math.abs(y0) + any <= MAX_SAFE_DRAW_COORD) ||
+    !(Math.abs(x1) + anx <= MAX_SAFE_DRAW_COORD) ||
+    !(Math.abs(y1) + any <= MAX_SAFE_DRAW_COORD)
+  ) {
+    return styled;
   }
   if (typeof g.fillTriangle === 'function') {
-    projectLocal(cx, cy, coords[0] ?? 0, coords[1] ?? 0, cos, sin, scale, scratchA);
-    const firstX = scratchA.x;
-    const firstY = scratchA.y;
-    let prevX = firstX;
-    let prevY = firstY;
-    for (let i = 1; i < vertexCount; i += 1) {
-      projectLocal(cx, cy, coords[i * 2] ?? 0, coords[i * 2 + 1] ?? 0, cos, sin, scale, scratchB);
-      if (i >= 2) {
-        g.fillTriangle(firstX, firstY, prevX, prevY, scratchB.x, scratchB.y);
+    if (!styled) {
+      if (typeof g.fillStyle !== 'function') {
+        return false;
       }
-      prevX = scratchB.x;
-      prevY = scratchB.y;
+      g.fillStyle(color, alpha);
     }
-    return;
+    emitQuadFastOrFallback(
+      g,
+      x0 + nx,
+      y0 + ny,
+      x1 + nx,
+      y1 + ny,
+      x1 - nx,
+      y1 - ny,
+      x0 - nx,
+      y0 - ny,
+    );
+    return true;
   }
-  traceFlatPoly(g, cx, cy, cos, sin, scale, coords, vertexCount, scratchA);
-  g.fillPath();
+  if (typeof g.lineStyle !== 'function' || !hasCanvas2DPath(g) || typeof g.strokePath !== 'function') {
+    return styled;
+  }
+  g.lineStyle(width, color, alpha);
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.lineTo(x1, y1);
+  g.strokePath();
+  return true;
 }
 
 function fillThickSegment(
@@ -409,53 +671,7 @@ function fillThickSegment(
   color: number,
   alpha: number,
 ): void {
-  if (typeof g.fillTriangle === 'function') {
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const lenSq = dx * dx + dy * dy;
-    if (lenSq <= 1e-9) {
-      return;
-    }
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
-    g.fillStyle(color, alpha);
-    if (!tryFillQuadFastBatch(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny)) {
-      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
-    }
-    return;
-  }
-  g.lineStyle(width, color, alpha);
-  g.beginPath();
-  g.moveTo(x0, y0);
-  g.lineTo(x1, y1);
-  g.strokePath();
-}
-
-function traceFlatPoly(
-  g: Phaser.GameObjects.Graphics,
-  cx: number,
-  cy: number,
-  cos: number,
-  sin: number,
-  scale: number,
-  coords: Float64Array,
-  vertexCount: number,
-  scratch: Point2D,
-): void {
-  g.beginPath();
-  for (let i = 0; i < vertexCount; i += 1) {
-    const lx = coords[i * 2] ?? 0;
-    const ly = coords[i * 2 + 1] ?? 0;
-    projectLocal(cx, cy, lx, ly, cos, sin, scale, scratch);
-    if (i === 0) {
-      g.moveTo(scratch.x, scratch.y);
-    } else {
-      g.lineTo(scratch.x, scratch.y);
-    }
-  }
-  g.closePath();
+  tryEmitThickSegment(g, x0, y0, x1, y1, width, color, alpha, false);
 }
 
 export class PhaserDamageNumberRenderer {
@@ -505,8 +721,8 @@ export class PhaserDamageNumberRenderer {
   private readonly ptScratch: Point2D = { x: 0, y: 0 };
   private readonly ptTextOut: Point2D = { x: 0, y: 0 };
   private readonly polyScratch = new Float64Array(16);
-  private readonly projScratch = new Float64Array(16);
-  private readonly innerProjScratch = new Float64Array(16);
+  private readonly projScratch = new Float32Array(16);
+  private readonly innerProjScratch = new Float32Array(16);
   private readonly ownedCritBadgeKeys = new Set<string>();
   private readonly sharedGlyphEntries = new Map<string, SharedDamageGlyphEntry>();
   private readonly ownedSharedGlyphTextures = new Set<WebGLTextureLike>();
@@ -558,10 +774,14 @@ export class PhaserDamageNumberRenderer {
     try {
       const baseGfx = scene.add.graphics();
       this.baseGfx = baseGfx;
-      baseGfx.setDepth(36);
+      if (typeof baseGfx?.setDepth === 'function') {
+        baseGfx.setDepth(36);
+      }
       const critGfx = scene.add.graphics();
       this.critGfx = critGfx;
-      critGfx.setDepth(38);
+      if (typeof critGfx?.setDepth === 'function') {
+        critGfx.setDepth(38);
+      }
       this.installFastGraphicsOnWebGL();
       const bakedBadge = ensureBakedCritBadgeTexture(scene, this.textResolution);
       this.bakedBadgeTexKey = bakedBadge !== null ? bakedBadge.key : null;
@@ -1753,21 +1973,50 @@ export class PhaserDamageNumberRenderer {
       return;
     }
     const g = this.baseGfx;
+    if (!g || typeof g !== 'object' || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(scale) || !(scale > 0)) {
+      return;
+    }
     const baseAlpha = clamp01(1 - ageMs / 100) * alpha;
-    if (baseAlpha <= 0.01) {
+    if (!Number.isFinite(baseAlpha) || baseAlpha <= 0.01) {
       return;
     }
     const halfLineW = Math.max(10, textLen * fontSizePx * 0.25) * scale;
     const lineY = cy + fontSizePx * 0.54 * scale;
+    if (!Number.isFinite(halfLineW) || !(halfLineW > 0) || !Number.isFinite(lineY)) {
+      return;
+    }
 
     if (typeof g.fillRect === 'function') {
+      if (typeof g.fillStyle !== 'function') {
+        return;
+      }
+      const rx = cx - halfLineW;
+      const rw = halfLineW * 2;
       if (pass !== 'foreground') {
-        g.fillStyle(COLOR_STROKE, baseAlpha * 0.85);
-        g.fillRect(cx - halfLineW, lineY - 1.7, halfLineW * 2, 3.4);
+        const by0 = lineY - 1.7;
+        if (
+          isSafeCoord(rx) &&
+          isSafeCoord(rx + rw) &&
+          isSafeCoord(by0) &&
+          isSafeCoord(by0 + 3.4) &&
+          rw * 6.8 > MIN_POLY_AREA2
+        ) {
+          g.fillStyle(COLOR_STROKE, baseAlpha * 0.85);
+          g.fillRect(rx, by0, rw, 3.4);
+        }
       }
       if (pass !== 'backing') {
-        g.fillStyle(COLOR_NORMAL_FILL, baseAlpha * 0.95);
-        g.fillRect(cx - halfLineW, lineY - 1, halfLineW * 2, 2);
+        const fy0 = lineY - 1;
+        if (
+          isSafeCoord(rx) &&
+          isSafeCoord(rx + rw) &&
+          isSafeCoord(fy0) &&
+          isSafeCoord(fy0 + 2) &&
+          rw * 4 > MIN_POLY_AREA2
+        ) {
+          g.fillStyle(COLOR_NORMAL_FILL, baseAlpha * 0.95);
+          g.fillRect(rx, fy0, rw, 2);
+        }
       }
       return;
     }
@@ -1955,8 +2204,9 @@ export class PhaserDamageNumberRenderer {
     const cSmall = 4;
     const cBig = 7.5;
     const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
-    const hasFastTri = typeof g.fillTriangle === 'function';
+    const hasFastTri = g != null && typeof g === 'object' && typeof g.fillTriangle === 'function';
     const proj = this.projScratch;
+    let hasPlateProj = false;
 
     projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
@@ -1977,8 +2227,10 @@ export class PhaserDamageNumberRenderer {
     const tabTop = -halfH - 11;
     const tabBottom = -halfH + 1.5;
     const interiorScale = resolveCritPlateInteriorFillScale(alpha);
+    const validScale =
+      Number.isFinite(scale) && scale > 0 && plateW * plateH * scale * scale > MIN_POLY_AREA2;
 
-    if (pass !== 'foreground') {
+    if (pass !== 'foreground' && validScale) {
       const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
       const chamferPad = plateBackPad * (2 - Math.SQRT2);
       const oHalfW = halfW + plateBackPad;
@@ -1989,68 +2241,15 @@ export class PhaserDamageNumberRenderer {
       if (interiorScale >= 1) {
         // Hold plateau (alpha >= 0.75): full solid outer contour + obsidian plate slab
         // Pass 1A: +2.0px expanded #0E1116 fill-only outer plate dark contour (WCAG >= 3.05:1)
-        buf[0] = -oHalfW + oCSmall;
-        buf[1] = -oHalfH;
-        buf[2] = oHalfW - oCBig;
-        buf[3] = -oHalfH;
-        buf[4] = oHalfW;
-        buf[5] = -oHalfH + oCBig;
-        buf[6] = oHalfW;
-        buf[7] = oHalfH - oCSmall;
-        buf[8] = oHalfW - oCSmall;
-        buf[9] = oHalfH;
-        buf[10] = -oHalfW + oCBig;
-        buf[11] = oHalfH;
-        buf[12] = -oHalfW;
-        buf[13] = oHalfH - oCBig;
-        buf[14] = -oHalfW;
-        buf[15] = -oHalfH + oCSmall;
-        g.fillStyle(COLOR_STROKE, 0.9 * alpha);
-        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+        writeChamferedOctagon(buf, oHalfW, oHalfH, oCSmall, oCBig);
+        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, COLOR_STROKE, 0.9 * alpha);
 
         // Pass 1B: Slim translucent 45-degree chamfered obsidian plate fill (#120D0A, 0.72 alpha)
-        buf[0] = -halfW + cSmall;
-        buf[1] = -halfH;
-        buf[2] = halfW - cBig;
-        buf[3] = -halfH;
-        buf[4] = halfW;
-        buf[5] = -halfH + cBig;
-        buf[6] = halfW;
-        buf[7] = halfH - cSmall;
-        buf[8] = halfW - cSmall;
-        buf[9] = halfH;
-        buf[10] = -halfW + cBig;
-        buf[11] = halfH;
-        buf[12] = -halfW;
-        buf[13] = halfH - cBig;
-        buf[14] = -halfW;
-        buf[15] = -halfH + cSmall;
-
-        if (hasFastTri) {
-          for (let i = 0; i < 8; i += 1) {
-            const sx = buf[i * 2]! * scale;
-            const sy = buf[i * 2 + 1]! * scale;
-            proj[i * 2] = cx + sx * cos - sy * sin;
-            proj[i * 2 + 1] = cy + sx * sin + sy * cos;
-          }
-
-          // Plate fill via 6 convex triangles (projected once into projScratch, reused in Pass 2 when pass === 'both')
-          g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-          const p0x = proj[0]!;
-          const p0y = proj[1]!;
-          for (let i = 1; i < 7; i += 1) {
-            g.fillTriangle(
-              p0x,
-              p0y,
-              proj[i * 2]!,
-              proj[i * 2 + 1]!,
-              proj[(i + 1) * 2]!,
-              proj[(i + 1) * 2 + 1]!,
-            );
-          }
-        } else {
-          g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-          fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+        // Projected once into projScratch and reused in Pass 2 when pass === 'both'.
+        writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
+        hasPlateProj = projectLocalRing(cx, cy, cos, sin, scale, buf, 8, proj);
+        if (hasPlateProj) {
+          fillProjectedConvexPoly(g, proj, 8, COLOR_CRIT_PLATE_BG, 0.72 * alpha);
         }
       } else {
         // Fade tail (alpha < 0.75): hollow mitered #0E1116 perimeter frame so interior slab
@@ -2062,184 +2261,112 @@ export class PhaserDamageNumberRenderer {
 
         if (hasFastTri) {
           const innerProj = this.innerProjScratch;
-          buf[0] = -oHalfW + oCSmall;
-          buf[1] = -oHalfH;
-          buf[2] = oHalfW - oCBig;
-          buf[3] = -oHalfH;
-          buf[4] = oHalfW;
-          buf[5] = -oHalfH + oCBig;
-          buf[6] = oHalfW;
-          buf[7] = oHalfH - oCSmall;
-          buf[8] = oHalfW - oCSmall;
-          buf[9] = oHalfH;
-          buf[10] = -oHalfW + oCBig;
-          buf[11] = oHalfH;
-          buf[12] = -oHalfW;
-          buf[13] = oHalfH - oCBig;
-          buf[14] = -oHalfW;
-          buf[15] = -oHalfH + oCSmall;
-          for (let i = 0; i < 8; i += 1) {
-            const sx = buf[i * 2]! * scale;
-            const sy = buf[i * 2 + 1]! * scale;
-            proj[i * 2] = cx + sx * cos - sy * sin;
-            proj[i * 2 + 1] = cy + sx * sin + sy * cos;
-          }
-
-          buf[0] = -iHalfW + iCSmall;
-          buf[1] = -iHalfH;
-          buf[2] = iHalfW - iCBig;
-          buf[3] = -iHalfH;
-          buf[4] = iHalfW;
-          buf[5] = -iHalfH + iCBig;
-          buf[6] = iHalfW;
-          buf[7] = iHalfH - iCSmall;
-          buf[8] = iHalfW - iCSmall;
-          buf[9] = iHalfH;
-          buf[10] = -iHalfW + iCBig;
-          buf[11] = iHalfH;
-          buf[12] = -iHalfW;
-          buf[13] = iHalfH - iCBig;
-          buf[14] = -iHalfW;
-          buf[15] = -iHalfH + iCSmall;
-          for (let i = 0; i < 8; i += 1) {
-            const sx = buf[i * 2]! * scale;
-            const sy = buf[i * 2 + 1]! * scale;
-            innerProj[i * 2] = cx + sx * cos - sy * sin;
-            innerProj[i * 2 + 1] = cy + sx * sin + sy * cos;
-          }
+          writeChamferedOctagon(buf, oHalfW, oHalfH, oCSmall, oCBig);
+          const hasOuter = projectLocalRing(cx, cy, cos, sin, scale, buf, 8, proj);
+          writeChamferedOctagon(buf, iHalfW, iHalfH, iCSmall, iCBig);
+          const hasInner = projectLocalRing(cx, cy, cos, sin, scale, buf, 8, innerProj);
 
           // Pass 1A (hollow): 8 mitered perimeter dark-backing quads (16 tris, 0 interior cover)
-          g.fillStyle(COLOR_STROKE, 0.9 * alpha);
-          for (let i = 0; i < 8; i += 1) {
-            const nextIdx = (i + 1) & 7;
-            const ox0 = proj[i * 2]!;
-            const oy0 = proj[i * 2 + 1]!;
-            const ox1 = proj[nextIdx * 2]!;
-            const oy1 = proj[nextIdx * 2 + 1]!;
-            const ix0 = innerProj[i * 2]!;
-            const iy0 = innerProj[i * 2 + 1]!;
-            const ix1 = innerProj[nextIdx * 2]!;
-            const iy1 = innerProj[nextIdx * 2 + 1]!;
-            g.fillTriangle(ox0, oy0, ox1, oy1, ix1, iy1);
-            g.fillTriangle(ox0, oy0, ix1, iy1, ix0, iy0);
+          if (
+            hasOuter &&
+            hasInner &&
+            typeof g.fillStyle === 'function' &&
+            Number.isFinite(alpha) &&
+            alpha > 0
+          ) {
+            let ringStyled = false;
+            for (let i = 0; i < 8; i += 1) {
+              const nextIdx = (i + 1) & 7;
+              const ox0 = proj[i * 2]!;
+              const oy0 = proj[i * 2 + 1]!;
+              const ox1 = proj[nextIdx * 2]!;
+              const oy1 = proj[nextIdx * 2 + 1]!;
+              const ix0 = innerProj[i * 2]!;
+              const iy0 = innerProj[i * 2 + 1]!;
+              const ix1 = innerProj[nextIdx * 2]!;
+              const iy1 = innerProj[nextIdx * 2 + 1]!;
+              const area2 =
+                (ox1 - ox0) * (iy1 - oy0) -
+                (oy1 - oy0) * (ix1 - ox0) +
+                (ix1 - ox0) * (iy0 - oy0) -
+                (iy1 - oy0) * (ix0 - ox0);
+              if (!(Math.abs(area2) > MIN_POLY_AREA2)) {
+                continue;
+              }
+              if (!ringStyled) {
+                g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+                ringStyled = true;
+              }
+              emitQuadFastOrFallback(g, ox0, oy0, ox1, oy1, ix1, iy1, ix0, iy0);
+            }
           }
 
           // Pass 1A-interior + Pass 1B (C0-continuous dissolve across 0.65 < alpha < 0.75; completely omitted for alpha <= 0.65):
           // 1) Dissolve interior #0E1116 backing inside [0..iHalf] (disjoint from [iHalf..oHalf] perimeter ring, 0 overlap)
           // 2) Dissolve #120D0A obsidian slab across full [0..half] (matching alpha >= 0.75 inner border skirt, 0 cliff!)
           if (interiorScale > 0) {
-            g.fillStyle(COLOR_STROKE, 0.9 * alpha * interiorScale);
-            const i0x = innerProj[0]!;
-            const i0y = innerProj[1]!;
-            for (let i = 1; i < 7; i += 1) {
-              g.fillTriangle(
-                i0x,
-                i0y,
-                innerProj[i * 2]!,
-                innerProj[i * 2 + 1]!,
-                innerProj[(i + 1) * 2]!,
-                innerProj[(i + 1) * 2 + 1]!,
-              );
+            if (hasInner) {
+              fillProjectedConvexPoly(g, innerProj, 8, COLOR_STROKE, 0.9 * alpha * interiorScale);
             }
-
-            buf[0] = -halfW + cSmall;
-            buf[1] = -halfH;
-            buf[2] = halfW - cBig;
-            buf[3] = -halfH;
-            buf[4] = halfW;
-            buf[5] = -halfH + cBig;
-            buf[6] = halfW;
-            buf[7] = halfH - cSmall;
-            buf[8] = halfW - cSmall;
-            buf[9] = halfH;
-            buf[10] = -halfW + cBig;
-            buf[11] = halfH;
-            buf[12] = -halfW;
-            buf[13] = halfH - cBig;
-            buf[14] = -halfW;
-            buf[15] = -halfH + cSmall;
-            for (let i = 0; i < 8; i += 1) {
-              const sx = buf[i * 2]! * scale;
-              const sy = buf[i * 2 + 1]! * scale;
-              proj[i * 2] = cx + sx * cos - sy * sin;
-              proj[i * 2 + 1] = cy + sx * sin + sy * cos;
-            }
-            g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha * interiorScale);
-            const p0x = proj[0]!;
-            const p0y = proj[1]!;
-            for (let i = 1; i < 7; i += 1) {
-              g.fillTriangle(
-                p0x,
-                p0y,
-                proj[i * 2]!,
-                proj[i * 2 + 1]!,
-                proj[(i + 1) * 2]!,
-                proj[(i + 1) * 2 + 1]!,
+            writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
+            hasPlateProj = projectLocalRing(cx, cy, cos, sin, scale, buf, 8, proj);
+            if (hasPlateProj) {
+              fillProjectedConvexPoly(
+                g,
+                proj,
+                8,
+                COLOR_CRIT_PLATE_BG,
+                0.72 * alpha * interiorScale,
               );
             }
           }
         } else {
           // Canvas2D hollow perimeter dark backing stroke (0 interior fillPath when alpha <= 0.65)
-          buf[0] = -halfW + cSmall;
-          buf[1] = -halfH;
-          buf[2] = halfW - cBig;
-          buf[3] = -halfH;
-          buf[4] = halfW;
-          buf[5] = -halfH + cBig;
-          buf[6] = halfW;
-          buf[7] = halfH - cSmall;
-          buf[8] = halfW - cSmall;
-          buf[9] = halfH;
-          buf[10] = -halfW + cBig;
-          buf[11] = halfH;
-          buf[12] = -halfW;
-          buf[13] = halfH - cBig;
-          buf[14] = -halfW;
-          buf[15] = -halfH + cSmall;
-          g.lineStyle(Math.max(4.0 * scale, borderW + 2.0), COLOR_STROKE, 0.9 * alpha);
-          traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
-          g.strokePath();
+          writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
+          strokeFlatPoly(
+            g,
+            cx,
+            cy,
+            cos,
+            sin,
+            scale,
+            buf,
+            8,
+            Math.max(4.0 * scale, borderW + 2.0),
+            COLOR_STROKE,
+            0.9 * alpha,
+          );
 
           if (interiorScale > 0) {
             // Pass 1A-interior dissolving #0E1116 inside [0..iHalf] (disjoint from perimeter stroke)
-            buf[0] = -iHalfW + iCSmall;
-            buf[1] = -iHalfH;
-            buf[2] = iHalfW - iCBig;
-            buf[3] = -iHalfH;
-            buf[4] = iHalfW;
-            buf[5] = -iHalfH + iCBig;
-            buf[6] = iHalfW;
-            buf[7] = iHalfH - iCSmall;
-            buf[8] = iHalfW - iCSmall;
-            buf[9] = iHalfH;
-            buf[10] = -iHalfW + iCBig;
-            buf[11] = iHalfH;
-            buf[12] = -iHalfW;
-            buf[13] = iHalfH - iCBig;
-            buf[14] = -iHalfW;
-            buf[15] = -iHalfH + iCSmall;
-            g.fillStyle(COLOR_STROKE, 0.9 * alpha * interiorScale);
-            fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+            writeChamferedOctagon(buf, iHalfW, iHalfH, iCSmall, iCBig);
+            fillFlatPolyFan(
+              g,
+              cx,
+              cy,
+              cos,
+              sin,
+              scale,
+              buf,
+              8,
+              COLOR_STROKE,
+              0.9 * alpha * interiorScale,
+            );
 
             // Pass 1B dissolving #120D0A obsidian slab across full [0..half] (C0-continuous with alpha >= 0.75)
-            buf[0] = -halfW + cSmall;
-            buf[1] = -halfH;
-            buf[2] = halfW - cBig;
-            buf[3] = -halfH;
-            buf[4] = halfW;
-            buf[5] = -halfH + cBig;
-            buf[6] = halfW;
-            buf[7] = halfH - cSmall;
-            buf[8] = halfW - cSmall;
-            buf[9] = halfH;
-            buf[10] = -halfW + cBig;
-            buf[11] = halfH;
-            buf[12] = -halfW;
-            buf[13] = halfH - cBig;
-            buf[14] = -halfW;
-            buf[15] = -halfH + cSmall;
-            g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha * interiorScale);
-            fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+            writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
+            fillFlatPolyFan(
+              g,
+              cx,
+              cy,
+              cos,
+              sin,
+              scale,
+              buf,
+              8,
+              COLOR_CRIT_PLATE_BG,
+              0.72 * alpha * interiorScale,
+            );
           }
         }
       }
@@ -2259,112 +2386,71 @@ export class PhaserDamageNumberRenderer {
       buf[5] = tabBottom + tabBackPad;
       buf[6] = tabLeft - tabBackPad;
       buf[7] = tabBottom + tabBackPad;
-      g.fillStyle(COLOR_STROKE, 0.9 * alpha);
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_STROKE, 0.9 * alpha);
     }
 
     if (pass !== 'backing') {
-      // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
-      if (hasFastTri) {
-        if (pass === 'foreground' || interiorScale <= 0) {
-          buf[0] = -halfW + cSmall;
-          buf[1] = -halfH;
-          buf[2] = halfW - cBig;
-          buf[3] = -halfH;
-          buf[4] = halfW;
-          buf[5] = -halfH + cBig;
-          buf[6] = halfW;
-          buf[7] = halfH - cSmall;
-          buf[8] = halfW - cSmall;
-          buf[9] = halfH;
-          buf[10] = -halfW + cBig;
-          buf[11] = halfH;
-          buf[12] = -halfW;
-          buf[13] = halfH - cBig;
-          buf[14] = -halfW;
-          buf[15] = -halfH + cSmall;
-          for (let i = 0; i < 8; i += 1) {
-            const sx = buf[i * 2]! * scale;
-            const sy = buf[i * 2 + 1]! * scale;
-            proj[i * 2] = cx + sx * cos - sy * sin;
-            proj[i * 2 + 1] = cy + sx * sin + sy * cos;
+      if (validScale) {
+        // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
+        if (hasFastTri) {
+          if (!hasPlateProj) {
+            writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
+            hasPlateProj = projectLocalRing(cx, cy, cos, sin, scale, buf, 8, proj);
           }
-        }
-        const halfBorder = borderW * 0.5;
-        g.fillStyle(COLOR_CRIT_GOLD, alpha);
-        for (let i = 0; i < 8; i += 1) {
-          const nextIdx = (i + 1) & 7;
-          const x0 = proj[i * 2]!;
-          const y0 = proj[i * 2 + 1]!;
-          const x1 = proj[nextIdx * 2]!;
-          const y1 = proj[nextIdx * 2 + 1]!;
-          const dx = x1 - x0;
-          const dy = y1 - y0;
-          const lenSq = dx * dx + dy * dy;
-          if (lenSq <= 1e-9) {
-            continue;
+          if (hasPlateProj) {
+            let borderStyled = false;
+            for (let i = 0; i < 8; i += 1) {
+              const nextIdx = (i + 1) & 7;
+              borderStyled = tryEmitThickSegment(
+                g,
+                proj[i * 2]!,
+                proj[i * 2 + 1]!,
+                proj[nextIdx * 2]!,
+                proj[nextIdx * 2 + 1]!,
+                borderW,
+                COLOR_CRIT_GOLD,
+                alpha,
+                borderStyled,
+              );
+            }
           }
-          const invLen = halfBorder / Math.sqrt(lenSq);
-          const nx = -dy * invLen;
-          const ny = dx * invLen;
-          g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-          g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+        } else {
+          writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
+          strokeFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, borderW, COLOR_CRIT_GOLD, alpha);
         }
-      } else {
-        buf[0] = -halfW + cSmall;
-        buf[1] = -halfH;
-        buf[2] = halfW - cBig;
-        buf[3] = -halfH;
-        buf[4] = halfW;
-        buf[5] = -halfH + cBig;
-        buf[6] = halfW;
-        buf[7] = halfH - cSmall;
-        buf[8] = halfW - cSmall;
-        buf[9] = halfH;
-        buf[10] = -halfW + cBig;
-        buf[11] = halfH;
-        buf[12] = -halfW;
-        buf[13] = halfH - cBig;
-        buf[14] = -halfW;
-        buf[15] = -halfH + cSmall;
-        g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
-        traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
-        g.strokePath();
+
+        // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B); dissolves with interior slab
+        if (interiorScale > 0) {
+          buf[0] = -halfW + 2.5;
+          buf[1] = -halfH + 4.5;
+          buf[2] = -halfW + 5.3;
+          buf[3] = -halfH + 4.5;
+          buf[4] = -halfW + 5.3;
+          buf[5] = halfH - 7;
+          buf[6] = -halfW + 2.5;
+          buf[7] = halfH - 7;
+          fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_CRIT_ACCENT, alpha * interiorScale);
+        }
+
+        // Pass 2C: Crisp diagonal corner gleam foreground strokes
+        fillThickSegment(g, trX0, trY0, trX1, trY1, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
+        fillThickSegment(g, blX0, blY0, blX1, blY1, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
+
+        // Pass 2D: Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
+        buf[0] = tabLeft + 3;
+        buf[1] = tabTop;
+        buf[2] = tabRight;
+        buf[3] = tabTop;
+        buf[4] = tabRight - 3;
+        buf[5] = tabBottom;
+        buf[6] = tabLeft;
+        buf[7] = tabBottom;
+        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_CRIT_ACCENT, 0.96 * alpha);
+
+        projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
+        projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
+        fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.4, COLOR_CRIT_GOLD, alpha);
       }
-
-      // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B); dissolves with interior slab
-      if (interiorScale > 0) {
-        buf[0] = -halfW + 2.5;
-        buf[1] = -halfH + 4.5;
-        buf[2] = -halfW + 5.3;
-        buf[3] = -halfH + 4.5;
-        buf[4] = -halfW + 5.3;
-        buf[5] = halfH - 7;
-        buf[6] = -halfW + 2.5;
-        buf[7] = halfH - 7;
-        g.fillStyle(COLOR_CRIT_ACCENT, alpha * interiorScale);
-        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
-      }
-
-      // Pass 2C: Crisp diagonal corner gleam foreground strokes
-      fillThickSegment(g, trX0, trY0, trX1, trY1, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
-      fillThickSegment(g, blX0, blY0, blX1, blY1, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
-
-      // Pass 2D: Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
-      buf[0] = tabLeft + 3;
-      buf[1] = tabTop;
-      buf[2] = tabRight;
-      buf[3] = tabTop;
-      buf[4] = tabRight - 3;
-      buf[5] = tabBottom;
-      buf[6] = tabLeft;
-      buf[7] = tabBottom;
-      g.fillStyle(COLOR_CRIT_ACCENT, 0.96 * alpha);
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
-
-      projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
-      projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
-      fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.4, COLOR_CRIT_GOLD, alpha);
 
       projectLocal(
         cx,
@@ -2994,8 +3080,12 @@ export class PhaserDamageNumberRenderer {
     this.pendingExternalBrightCdMs = 0;
 
     const safeFlashIntensity = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
-    this.baseGfx.clear();
-    this.critGfx.clear();
+    if (typeof this.baseGfx?.clear === 'function') {
+      this.baseGfx.clear();
+    }
+    if (typeof this.critGfx?.clear === 'function') {
+      this.critGfx.clear();
+    }
     this.baseOpCount = 0;
     this.resetCritOps();
 
@@ -3324,8 +3414,12 @@ export class PhaserDamageNumberRenderer {
     if (this.destroyed) {
       return;
     }
-    this.baseGfx.clear();
-    this.critGfx.clear();
+    if (typeof this.baseGfx?.clear === 'function') {
+      this.baseGfx.clear();
+    }
+    if (typeof this.critGfx?.clear === 'function') {
+      this.critGfx.clear();
+    }
     if (preserveCooldown) {
       const mergedGlobal = Math.max(
         Number.isFinite(this.globalBrightCdMs) && this.globalBrightCdMs > 0
