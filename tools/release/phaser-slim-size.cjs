@@ -22,25 +22,7 @@
 
 var Clamp = require('phaser/src/math/Clamp.js');
 var Class = require('phaser/src/utils/Class.js');
-
-var PRUNED_METHODS = [
-    'fitTo',
-    'envelop',
-    'setWidth',
-    'setHeight',
-    'toString',
-    'setCSS',
-    'copy'
-];
-
-function unsupportedSlimSize (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Structs.Size.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser Structs.Size helpers.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function snapFloor (value, gap)
 {
@@ -304,16 +286,11 @@ var Size = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (methodName)
-    {
-        Size.prototype[methodName] = function ()
-        {
-            unsupportedSlimSize(methodName);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    Size.prototype,
+    'Structs.Size',
+    'fitTo envelop setWidth setHeight toString setCSS copy'
+);
 
 Size.NONE = 0;
 Size.WIDTH_CONTROLS_HEIGHT = 1;

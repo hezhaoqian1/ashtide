@@ -26,15 +26,7 @@ var InputEvents = require('phaser/src/input/events/index.js');
 var InputPluginCache = require('phaser/src/input/InputPluginCache.js');
 var Key = require('phaser/src/input/keyboard/keys/Key.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
-
-function unsupportedSlimKeyboardPlugin (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Input.Keyboard.KeyboardPlugin.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable KeyCombo/addKeys/createCursorKeys/string key lookups.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function attachEventControls (ev)
 {
@@ -53,7 +45,7 @@ function assertSupportedKeyEvent (methodName, event)
 {
     if (typeof event === 'string' && (event.indexOf('keydown-') === 0 || event.indexOf('keyup-') === 0))
     {
-        unsupportedSlimKeyboardPlugin(methodName + '("' + event + '")');
+        slimUnsupported.unsupported('Input.Keyboard.KeyboardPlugin.' + methodName + '("' + event + '")');
     }
 }
 
@@ -163,7 +155,7 @@ var KeyboardPlugin = new Class({
 
         if (typeof key === 'string')
         {
-            unsupportedSlimKeyboardPlugin('addKey(string)');
+            slimUnsupported.unsupported('Input.Keyboard.KeyboardPlugin.addKey(string)');
         }
 
         var keys = this.keys;
@@ -218,7 +210,7 @@ var KeyboardPlugin = new Class({
 
         if (typeof key === 'string')
         {
-            unsupportedSlimKeyboardPlugin('removeKey(string)');
+            slimUnsupported.unsupported('Input.Keyboard.KeyboardPlugin.removeKey(string)');
         }
 
         var keys = this.keys;
@@ -473,22 +465,11 @@ var KeyboardPlugin = new Class({
 
 });
 
-[
-    'getCaptures',
-    'enableGlobalCapture',
-    'disableGlobalCapture',
-    'clearCaptures',
-    'createCursorKeys',
-    'addKeys',
-    'createCombo',
-    'checkDown'
-].forEach(function (name)
-{
-    KeyboardPlugin.prototype[name] = function ()
-    {
-        unsupportedSlimKeyboardPlugin(name);
-    };
-});
+slimUnsupported.attachPruned(
+    KeyboardPlugin.prototype,
+    'Input.Keyboard.KeyboardPlugin',
+    'getCaptures enableGlobalCapture disableGlobalCapture clearCaptures createCursorKeys addKeys createCombo checkDown'
+);
 
 InputPluginCache.register('KeyboardPlugin', KeyboardPlugin, 'keyboard', 'keyboard', 'inputKeyboard');
 

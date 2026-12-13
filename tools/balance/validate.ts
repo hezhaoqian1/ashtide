@@ -9342,6 +9342,45 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
         }
+        // [Commit 6P / R66-1] Monitor #51 slag_plate_converter recommending #14 hold_fire_field_repair in synergyPartnerIds without disclosing hp<maxHp gate (engine.ts:8349)
+        const visualMeta51 =
+          bundle.cardVisualMeta !== undefined &&
+          bundle.cardVisualMeta !== null &&
+          typeof bundle.cardVisualMeta === 'object' &&
+          Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, expCard.id)
+            ? bundle.cardVisualMeta[expCard.id]
+            : undefined;
+        if (
+          visualMeta51 !== undefined &&
+          visualMeta51 !== null &&
+          typeof visualMeta51 === 'object' &&
+          Array.isArray(visualMeta51.synergyPartnerIds)
+        ) {
+          const summary51 = typeof expCard.ruleHook?.ruleChangeSummary === 'string' ? expCard.ruleHook.ruleChangeSummary : '';
+          const detail51 = typeof visualMeta51.detailSummary === 'string' ? visualMeta51.detailSummary : '';
+          const disclosesHpGate =
+            summary51.includes('本体受损') ||
+            summary51.includes('非满血') ||
+            summary51.includes('受损时') ||
+            detail51.includes('本体受损') ||
+            detail51.includes('非满血') ||
+            detail51.includes('受损时');
+          if (!disclosesHpGate) {
+            for (const partnerId of visualMeta51.synergyPartnerIds) {
+              const partnerCard = allCardsWithEffects.find((c) => c.id === partnerId);
+              if (
+                partnerCard !== undefined &&
+                partnerCard.effects.some(
+                  (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'hold_fire_field_repair',
+                )
+              ) {
+                warnings.push(
+                  `expansionCard[${expCard.id}][slag_plate_converter]: cardVisualMeta.synergyPartnerIds recommends ${partnerId} without disclosing hp<maxHp gate (engine.ts:8349) — full-HP builds gain 0 weld barrier while losing tide-clear conversion`,
+                );
+              }
+            }
+          }
+        }
       }
 
       // [Commit 6E / R50-4 -> Commit 6H / #481 Sync] Cross-card #60 gravity_barricade_rig + #34 rail_corridor_protocol_tide geometric monitor
@@ -9794,7 +9833,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
 
-      // [Commit 6O / R64-4] Cross-card #52 trench_baffle_thorns (pre-barrier ranged amp vs post-barrier melee DR, engine.ts:20490 vs 20548) penalizing shield-centric engines
+      // [Commit 6O / R64-4 + Commit 6P post-Slice-W sync] Cross-card #52 trench_baffle_thorns (pre-barrier ranged amp vs post-barrier melee DR, engine.ts:20497 vs 20556) penalizing shield-centric engines
       if (
         eff.kind === 'trench_baffle_thorns' &&
         isFiniteNum(eff.rangedDamageTakenMultiplier) &&
@@ -9820,7 +9859,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         if (shieldPartners.length > 0) {
           warnings.push(
-            `cross-card trench-baffle+barrier: ${expCard.id} (${eff.rangedDamageTakenMultiplier.toFixed(2)}x ranged pre-barrier vs ${eff.meleeDamageTakenMultiplier.toFixed(2)}x melee post-barrier, engine.ts:20490 vs 20548) penalizes shield-centric partners [${shieldPartners.join(', ')}]`,
+            `cross-card trench-baffle+barrier: ${expCard.id} (${eff.rangedDamageTakenMultiplier.toFixed(2)}x ranged pre-barrier vs ${eff.meleeDamageTakenMultiplier.toFixed(2)}x melee post-barrier, engine.ts:20497 vs 20556) penalizes shield-centric partners [${shieldPartners.join(', ')}]`,
           );
         }
       }
@@ -10364,6 +10403,180 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           warnings.push(
             `cross-card ricochet+raw-hit-trigger: ${srcCard.id} (${directMult.toFixed(2)}x direct proj.damage) silently cuts non-ricochet trigger scaling on co-draftable [${taxedTriggers.join(', ')}]`,
           );
+        }
+      }
+    }
+    // [Commit 6P / R66-2, R66-3, R66-5] Cross-card #07+#23 Tier-0 DPS trap, #50 0.35s auto-vent hold-fire collision & opt-in copy, and #19+#39 crit-cap nullification
+    const baseT0FireRateMult = THROTTLE_TIERS[0]?.fireRateMult ?? 0.65;
+    for (const srcCard of combinedCards) {
+      if (
+        srcCard === null ||
+        typeof srcCard !== 'object' ||
+        srcCard.draftPolicy === null ||
+        typeof srcCard.draftPolicy !== 'object' ||
+        !Array.isArray(srcCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const srcExcl = new Set<string>(srcCard.draftPolicy.excludedTurrets ?? []);
+      // [R66-2] #23 quench_discharge_cone + #07 cold_bore_burst un-triggerable Tier-0 DPS tax
+      const qEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'quench_discharge_cone' &&
+          isFiniteNum(rec.minHeatRatio) &&
+          isFiniteNum(rec.coolTierFireRateMultiplier) &&
+          Number(rec.coolTierFireRateMultiplier) < baseT0FireRateMult - 1e-9
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (qEff !== undefined) {
+        const minHeatPct = Number(qEff.minHeatRatio) * 100;
+        const t0Mult = Number(qEff.coolTierFireRateMultiplier);
+        for (const other of combinedCards) {
+          if (
+            other === null ||
+            typeof other !== 'object' ||
+            other.id === srcCard.id ||
+            other.draftPolicy === null ||
+            typeof other.draftPolicy !== 'object' ||
+            !Array.isArray(other.ruleHook?.effects) ||
+            !canCoDraft(srcCard, other)
+          ) {
+            continue;
+          }
+          const coldEff = other.ruleHook.effects.find(
+            (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'cold_bore_burst',
+          ) as unknown as Record<string, unknown> | undefined;
+          if (coldEff === undefined || !isFiniteNum(coldEff.hotThreshold)) continue;
+          const hotThr = Number(coldEff.hotThreshold);
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          if (minHeatPct > hotThr + 1e-9 && bundle.turrets.some((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id))) {
+            warnings.push(
+              `cross-card cold-bore+quench-discharge: ${other.id} (hot>${hotThr}%) + ${srcCard.id} (minHeat>=${minHeatPct.toFixed(0)}%, T0=${t0Mult.toFixed(2)}x < ${baseT0FireRateMult.toFixed(2)}x) imposes -${((1 - t0Mult / baseT0FireRateMult) * 100).toFixed(1)}% permanent Tier-0 fire-rate tax while un-triggerable in cold window`,
+            );
+          }
+        }
+      }
+      // [R66-3] #50 kinetic_bulwark_slam unconditional hold-fire auto-vent stealing barrier from #16/#14/#36 + opt-in copy mismatch
+      const kbEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'kinetic_bulwark_slam' &&
+          isFiniteNum(rec.activeVentHoldSec) &&
+          Number(rec.activeVentHoldSec) > 0 &&
+          isFiniteNum(rec.activeVentBarrierCost) &&
+          Number(rec.activeVentBarrierCost) > 0
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (kbEff !== undefined) {
+        const ventHoldSec = Number(kbEff.activeVentHoldSec);
+        const ventCost = Number(kbEff.activeVentBarrierCost);
+        const collidingHoldPartners: string[] = [];
+        for (const other of combinedCards) {
+          if (
+            other === null ||
+            typeof other !== 'object' ||
+            other.id === srcCard.id ||
+            other.draftPolicy === null ||
+            typeof other.draftPolicy !== 'object' ||
+            !Array.isArray(other.ruleHook?.effects) ||
+            !canCoDraft(srcCard, other)
+          ) {
+            continue;
+          }
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          if (!bundle.turrets.some((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id))) continue;
+          const collides = other.ruleHook.effects.some((e) => {
+            if (e === null || typeof e !== 'object') return false;
+            const r = e as unknown as Record<string, unknown>;
+            if (r.kind === 'manual_vent_barrier') return ventHoldSec < 0.6 - 1e-9;
+            if (r.kind === 'hold_fire_field_repair' && isFiniteNum(r.holdDelaySec)) {
+              return Number(r.holdDelaySec) > ventHoldSec + 1e-9;
+            }
+            if (r.kind === 'ember_detonator_charges' && isFiniteNum(r.holdFireDetonateSec)) {
+              return Number(r.holdFireDetonateSec) > ventHoldSec + 1e-9;
+            }
+            return false;
+          });
+          if (collides) {
+            collidingHoldPartners.push(other.id);
+          }
+        }
+        if (collidingHoldPartners.length > 0) {
+          warnings.push(
+            `cross-card bulwark-autovent+hold-fire: ${srcCard.id} (${ventHoldSec.toFixed(2)}s unconditional auto-vent, cardsExpansion.ts:6102) burns ${ventCost} barrier before co-draftable hold-fire partners [${collidingHoldPartners.join(', ')}] activate`,
+          );
+        }
+        const rawRc50 =
+          srcCard.ruleHook !== null && typeof srcCard.ruleHook === 'object'
+            ? (srcCard.ruleHook as unknown as Record<string, unknown>).ruleChangeSummary
+            : undefined;
+        const rc50 = typeof rawRc50 === 'string' ? rawRc50 : '';
+        const meta50 =
+          bundle.cardVisualMeta !== undefined &&
+          bundle.cardVisualMeta !== null &&
+          typeof bundle.cardVisualMeta === 'object' &&
+          Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, srcCard.id)
+            ? bundle.cardVisualMeta[srcCard.id]
+            : undefined;
+        const ds50 =
+          meta50 !== undefined && meta50 !== null && typeof meta50 === 'object' && typeof meta50.detailSummary === 'string'
+            ? meta50.detailSummary
+            : '';
+        if (rc50.includes('可耗') || ds50.includes('可耗')) {
+          warnings.push(
+            `expansionCard[${srcCard.id}][kinetic_bulwark_slam]: copy implies opt-in ("可耗") for unconditional ${ventHoldSec.toFixed(2)}s hold-fire auto-vent (cardsExpansion.ts:6102)`,
+          );
+        }
+      }
+      // [R66-5] #39 cluster_cinderlets_on_crit clamping 100% of #19 splitter_frenzy_harvest critMult ramp to +0.00
+      const cindEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'cluster_cinderlets_on_crit' &&
+          isFiniteNum(rec.maxCritMultiplierCap) &&
+          Number(rec.maxCritMultiplierCap) > 0
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (cindEff !== undefined) {
+        const cap = Number(cindEff.maxCritMultiplierCap);
+        for (const other of combinedCards) {
+          if (
+            other === null ||
+            typeof other !== 'object' ||
+            other.id === srcCard.id ||
+            other.draftPolicy === null ||
+            typeof other.draftPolicy !== 'object' ||
+            !Array.isArray(other.ruleHook?.effects) ||
+            !canCoDraft(srcCard, other)
+          ) {
+            continue;
+          }
+          const splitEff = other.ruleHook.effects.find((e) => {
+            if (e === null || typeof e !== 'object') return false;
+            const rec = e as unknown as Record<string, unknown>;
+            return (
+              rec.kind === 'splitter_frenzy_harvest' &&
+              isFiniteNum(rec.critMultPerOffspringKill) &&
+              Number(rec.critMultPerOffspringKill) > 0
+            );
+          }) as unknown as Record<string, unknown> | undefined;
+          if (splitEff === undefined) continue;
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          const sharedTurrets = bundle.turrets.filter((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id));
+          if (
+            sharedTurrets.length > 0 &&
+            sharedTurrets.every((t) => isFiniteNum(t.stats.critMultiplier) && t.stats.critMultiplier > cap + 1e-9)
+          ) {
+            const maxStacks = isFiniteNum(splitEff.maxStacksPerTide) ? Number(splitEff.maxStacksPerTide) : 1;
+            const maxRampPct = Number(splitEff.critMultPerOffspringKill) * maxStacks * 100;
+            warnings.push(
+              `cross-card split-harvest+cinderlets: ${other.id} (+${maxRampPct.toFixed(0)}% critMult ramp) is 100% clamped to +0.00 across all ${sharedTurrets.length} shared turrets by co-draftable ${srcCard.id} (maxCritMultiplierCap=${cap.toFixed(2)}x, engine.ts:2112)`,
+            );
+          }
         }
       }
     }
@@ -11183,6 +11396,21 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         errors.push(`cardVisualMeta[${cardId}]: detailSummary must be non-empty`);
       } else {
         checkOriginality(meta.detailSummary, `cardVisualMeta[${cardId}].detailSummary`, errors);
+        // [Commit 6P / R66-4] Verify critical mechanic disclosure tokens declared in ruleChangeSummary are not omitted from hover detailSummary
+        const fullCardForMeta =
+          expansionCardMap.get(cardId) ??
+          bundle.cards.find((c) => c !== undefined && c !== null && typeof c === 'object' && c.id === cardId);
+        const rcSummary = fullCardForMeta?.ruleHook?.ruleChangeSummary;
+        if (typeof rcSummary === 'string') {
+          const missingMechTokens = (['冷却惩罚', '吃整备'] as const).filter(
+            (tok) => rcSummary.includes(tok) && !meta.detailSummary.includes(tok),
+          );
+          if (missingMechTokens.length > 0) {
+            warnings.push(
+              `cardVisualMeta[${cardId}]: detailSummary omits ruleChangeSummary mechanic tokens [${missingMechTokens.join(', ')}]`,
+            );
+          }
+        }
       }
       const expCard = expansionCardMap.get(cardId);
       if (expCard !== undefined) {

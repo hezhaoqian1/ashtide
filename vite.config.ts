@@ -791,9 +791,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser Round-4K-4D (~264 kB / 257.7 KiB, -77.9% vs stock, 0 boot FBOs, 1 cold-boot WebGL shader, pruned GameObject/Size/TransformMatrix/Transform/Graphics/Earcut/Frame/Texture/WebGLShader/Device/Text/Renderers/Event barrels) + 7-chunk zero-cycle architectural split:
-      // phaser-engine (~264 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~641 kB),
-      // game-render (~755 kB), game-ui (~133 kB), and index (~972 kB) keep every chunk well below
+      // Slim Phaser Round-4K-5 (~249 kB / 243.2 KiB, -79.2% vs stock, 0 boot FBOs, 1 cold-boot WebGL shader, shared fail-loud helper + pruned GameObject/Size/TransformMatrix/Transform/Graphics/Earcut/Frame/Texture/WebGLShader/Device/Text/Renderers/Event barrels) + 7-chunk zero-cycle architectural split:
+      // phaser-engine (~249 kB), game-audio (~161 kB), game-data (~195 kB), game-sim (~641 kB),
+      // game-render (~761 kB), game-ui (~133 kB), and index (~976 kB) keep every chunk well below
       // 1024 kB with zero warnings while catching full stock Phaser (~1.19 MB) or collapsed chunks.
       chunkSizeWarningLimit: 1024,
       rolldownOptions: {

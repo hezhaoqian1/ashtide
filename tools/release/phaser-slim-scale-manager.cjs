@@ -34,15 +34,7 @@ var NOOP = require('phaser/src/utils/NOOP.js');
 var Rectangle = require('./phaser-slim-geom-rectangle.cjs');
 var Size = require('phaser/src/structs/Size.js');
 var Vector2 = require('./phaser-slim-vector2.cjs');
-
-function unsupportedSlimScaleManager (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Scale.ScaleManager.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser Fullscreen/EXPAND/MaxZoom/Viewport scale features.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var ScaleManager = new Class({
 
@@ -108,7 +100,7 @@ var ScaleManager = new Class({
 
         if (scaleMode === CONST.SCALE_MODE.EXPAND)
         {
-            unsupportedSlimScaleManager('EXPAND');
+            slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
 
         if (scaleMode !== CONST.SCALE_MODE.RESIZE)
@@ -152,7 +144,7 @@ var ScaleManager = new Class({
 
         if (scaleMode === CONST.SCALE_MODE.EXPAND)
         {
-            unsupportedSlimScaleManager('EXPAND');
+            slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
 
         if (typeof width === 'string')
@@ -196,7 +188,7 @@ var ScaleManager = new Class({
 
         if (zoom === CONST.ZOOM.MAX_ZOOM)
         {
-            unsupportedSlimScaleManager('getMaxZoom');
+            slimUnsupported.unsupported('Scale.ScaleManager.getMaxZoom');
         }
 
         this.zoom = zoom;
@@ -530,7 +522,7 @@ var ScaleManager = new Class({
         }
         else if (this.scaleMode === CONST.SCALE_MODE.EXPAND)
         {
-            unsupportedSlimScaleManager('EXPAND');
+            slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
         else
         {
@@ -699,21 +691,6 @@ var ScaleManager = new Class({
         }
     },
 
-    lockOrientation: function () { unsupportedSlimScaleManager('lockOrientation'); },
-    setMaxZoom: function () { unsupportedSlimScaleManager('setMaxZoom'); },
-    getMaxZoom: function () { unsupportedSlimScaleManager('getMaxZoom'); },
-    startFullscreen: function () { unsupportedSlimScaleManager('startFullscreen'); },
-    fullscreenSuccessHandler: function () { unsupportedSlimScaleManager('fullscreenSuccessHandler'); },
-    fullscreenErrorHandler: function () { unsupportedSlimScaleManager('fullscreenErrorHandler'); },
-    getFullscreenTarget: function () { unsupportedSlimScaleManager('getFullscreenTarget'); },
-    removeFullscreenTarget: function () { unsupportedSlimScaleManager('removeFullscreenTarget'); },
-    stopFullscreen: function () { unsupportedSlimScaleManager('stopFullscreen'); },
-    leaveFullScreenSuccessHandler: function () { unsupportedSlimScaleManager('leaveFullScreenSuccessHandler'); },
-    toggleFullscreen: function () { unsupportedSlimScaleManager('toggleFullscreen'); },
-    onFullScreenChange: function () { unsupportedSlimScaleManager('onFullScreenChange'); },
-    onFullScreenError: function () { unsupportedSlimScaleManager('onFullScreenError'); },
-    getViewPort: function () { unsupportedSlimScaleManager('getViewPort'); },
-
     destroy: function ()
     {
         if (!this.game)
@@ -794,5 +771,11 @@ var ScaleManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    ScaleManager.prototype,
+    'Scale.ScaleManager',
+    'lockOrientation setMaxZoom getMaxZoom startFullscreen fullscreenSuccessHandler fullscreenErrorHandler getFullscreenTarget removeFullscreenTarget stopFullscreen leaveFullScreenSuccessHandler toggleFullscreen onFullScreenChange onFullScreenError getViewPort'
+);
 
 module.exports = ScaleManager;

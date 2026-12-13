@@ -372,8 +372,8 @@ function isMatchingQaServerProbe(
     probe.matchesQaRoot &&
     probe.phaserMode === 'slim' &&
     (expectedSlimHash === undefined ||
-      probe.slimHash === null ||
-      probe.slimHash === expectedSlimHash) &&
+      probe.slimHash === expectedSlimHash ||
+      (expectedSlimHash === 'missing' && probe.slimHash === null)) &&
     (excludeInstanceId === undefined || probe.instanceId !== excludeInstanceId)
   );
 }
