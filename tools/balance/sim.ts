@@ -11,6 +11,7 @@ import {
   getTideDraftKind,
 } from '../../src/data/draft.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
+import { TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES } from '../../src/data/tidebringers.ts';
 import { HEAT_MAX, LANE_HALF_WIDTH, ROAD_LENGTH, TURRET_IDS } from '../../src/data/types.ts';
 import type {
   AshlingDef,
@@ -427,6 +428,7 @@ interface ActiveEnemy {
   tbInterruptStaggerTimer: number;
   tbSummonTimer: number;
   tbSummonsUsed: number;
+  tbEscortBacklashCount: number;
   tbPressureTimer: number;
   tbTelegraphTimer: number;
   tbTelegraphDamage: number;
@@ -2765,7 +2767,7 @@ function selectTargetForTurret(
             e.x <= 560 &&
             isInterruptibleBossTelegraph(e.tidebringer.phases[e.tbPhaseIdx])
           ) {
-            // Never let a single fast escort at x<=200 lock ace out of interrupting a Boss lunge/barrage telegraph
+            // Never let a single fast escort at x<=closeThreshold (110/75) lock ace out of interrupting a Boss lunge/barrage telegraph
             candFlag = 3;
           }
         }
@@ -3434,6 +3436,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbInterruptStaggerTimer: 0,
         tbSummonTimer: 0,
         tbSummonsUsed: 0,
+        tbEscortBacklashCount: 0,
         tbPressureTimer: 0,
         tbTelegraphTimer: 0,
         tbTelegraphDamage: 0,
@@ -3492,6 +3495,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbInterruptStaggerTimer: 0,
         tbSummonTimer: p0.summon !== undefined ? p0.summon.intervalSec : 0,
         tbSummonsUsed: 0,
+        tbEscortBacklashCount: 0,
         tbPressureTimer: pressureInterval,
         tbTelegraphTimer: 0,
         tbTelegraphDamage: 0,
@@ -3601,6 +3605,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.tbStaggerTimer = nextPhase.transitionStaggerSec;
       target.tbInterruptStaggerTimer = 0;
       target.tbSummonsUsed = 0;
+      target.tbEscortBacklashCount = 0;
       target.tbSummonTimer = nextPhase.summon !== undefined ? nextPhase.summon.intervalSec : 0;
       // [Boss #63] Mirror src/sim/tidebringer.ts:1021-1025 — include Ironspine P3 lunge_surge 0.35x opening lead
       const useOpeningLead =
@@ -4195,8 +4200,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               boss.tidebringer.id === 'tidebringer-ashencrown' &&
               (boss.tbPhaseIdx === 1 || boss.tbPhaseIdx === 2)
             ) {
-              // [Commit 6F / #347 #90B-R62] Mirror src/sim/tidebringer.ts:845-903:
+              // [Commit 6F / #347 #90B-R62 + Commit 6G / R54-1] Mirror src/sim/tidebringer.ts:845-903:
               // Killing Ashencrown P2/P3 escorts rebounds 12% maxHp (P2 non-fissure) / 5% (P2 fissure-husk) / 7% (P3) shield-first into phase-clamped HP.
+              // Cap P3 fallback cinder-dart backlash triggers to live TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES P3 maxTotalSummons (5x flare-skitter = 35% maxHp)
+              // instead of letting 10 fallback cinder-darts inflate P3 backlash 2.0x to 70% maxHp.
+              const p3LiveMaxBacklashes =
+                TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES['tidebringer-ashencrown']?.[3]?.maxTotalSummons ?? 5;
+              if (boss.tbPhaseIdx === 2 && boss.tbEscortBacklashCount >= p3LiveMaxBacklashes) {
+                break;
+              }
+              boss.tbEscortBacklashCount += 1;
               const escortBacklashRatio =
                 boss.tbPhaseIdx === 1
                   ? target.def.id === 'fissure-husk'
@@ -4889,7 +4902,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 const surgeStepSnare =
                   e.snareTimer > 0
                     ? Math.max(
-                        BOSS_SURGE_SNARE_FLOOR_MULT,
+                        nextSurge > 1e-9 ? BOSS_SURGE_SNARE_FLOOR_MULT : 0,
                         1 - (1 - e.snareSpeedMult) * (1 - clamp(stepKbResist, 0, 1) * 0.5),
                       )
                     : 1;

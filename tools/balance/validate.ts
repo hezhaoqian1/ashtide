@@ -4175,7 +4175,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!hasDownside) {
           errors.push(`${cardContext}[arc_pylon_beacon_deploy]: mainTurretDirectDamageMultiplier must be in (0, 0.96]`);
         }
-        // [Commit 6E / R49-SYS-3] Per-turret 1-target relay effective-multiplier monitor (directMult + relayRatio * min(1, 1/(fr*relayCd)))
+        // [Commit 6E / R49-SYS-3 + Commit 6G / R52-2 & R54-3] Per-turret 1-target relay effective-multiplier monitor
+        // Live src/sim/cardsExpansion.ts:7555-7571 triggers relay off 1 pellet (proj.damage) then sets global 60Hz CD blocking sibling pellets (e.g. mawbore projectileCount=5).
         if (
           hasDownside &&
           isFiniteNum(effect.relayDamageRatio) &&
@@ -4185,14 +4186,25 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ) {
           const relayWarnTurrets: string[] = [];
           const relayErrTurrets: string[] = [];
+          const relayTrapTurrets: string[] = [];
+          const cdTicks = Math.max(1, Math.round(effect.relayCooldownSec * 60));
           for (const t of bundle.turrets) {
             if (excludedSet.has(t.id) || !isFiniteNum(t.stats.fireRate) || t.stats.fireRate <= 0) continue;
-            const relayProcRate = Math.min(1, 1 / (t.stats.fireRate * effect.relayCooldownSec));
-            const effMult = effect.mainTurretDirectDamageMultiplier + effect.relayDamageRatio * relayProcRate;
+            const pelletsPerVolley =
+              isFiniteNum(t.stats.projectileCount) && t.stats.projectileCount > 1
+                ? Math.round(t.stats.projectileCount)
+                : 1;
+            const shotTicks = Math.max(1, Math.ceil(60 / t.stats.fireRate));
+            const relayProcRate = 1 / Math.max(1, Math.ceil(cdTicks / shotTicks));
+            const effMult =
+              effect.mainTurretDirectDamageMultiplier +
+              (effect.relayDamageRatio / pelletsPerVolley) * relayProcRate;
             if (effMult > 1.65 + 1e-9) {
               relayErrTurrets.push(`${t.id}(${effMult.toFixed(2)}x)`);
             } else if (effMult > 1.25 + 1e-9) {
               relayWarnTurrets.push(`${t.id}(${effMult.toFixed(2)}x)`);
+            } else if (pelletsPerVolley > 1 && effMult < 1.0 - 1e-9) {
+              relayTrapTurrets.push(`${t.id}(${effMult.toFixed(2)}x)`);
             }
           }
           if (relayErrTurrets.length > 0) {
@@ -4202,6 +4214,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           } else if (relayWarnTurrets.length > 0) {
             warnings.push(
               `${cardContext}[arc_pylon_beacon_deploy]: 1-target effective relay DPS exceeds 1.25x on [${relayWarnTurrets.join(', ')}]`,
+            );
+          }
+          if (relayTrapTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[arc_pylon_beacon_deploy]: multi-pellet 1-target relay DPS drops below 1.00x (single-pellet CD trap) on [${relayTrapTurrets.join(', ')}]`,
             );
           }
         }
@@ -4417,6 +4434,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(`${cardContext}[casing_bypass_core]: suppressShieldBreakTriggers must be boolean`);
         } else if (!effect.suppressShieldBreakTriggers) {
           warnings.push(`${cardContext}[casing_bypass_core]: suppressShieldBreakTriggers is false (allows shield-break synergy double-dip)`);
+        }
+        // [Commit 6G / R53-5] Validate Q10P optional heatPerShotMultiplier in [1.0, 1.35] so stat-stick heat discounts (<1) or NaN cannot slip through
+        const rawBypassHeatMult = (effect as unknown as Record<string, unknown>).heatPerShotMultiplier;
+        if (rawBypassHeatMult !== undefined) {
+          if (
+            !isFiniteNum(rawBypassHeatMult) ||
+            rawBypassHeatMult < 1 - 1e-9 ||
+            rawBypassHeatMult > 1.35 + 1e-9
+          ) {
+            errors.push(
+              `${cardContext}[casing_bypass_core]: heatPerShotMultiplier must be finite in [1.0, 1.35] when specified`,
+            );
+          }
         }
         // Early-draft trap warning: check if card can appear before earliest shielded enemy tide
         const allAshlingMap = new Map<string, { readonly shield: number }>();
@@ -5589,34 +5619,72 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             `${cardContext}[terminal_pierce_execution]: maxRefundsPerProjectile must be an integer in [1, 3]`,
           );
         }
+        // [Commit 6G / R53-1] Validate Q10P optional maxStartingPierceLeft in integer [1, 4] (0 would turn Hit #1 into unconditional terminal crit)
+        const rawMaxStartPierce = (effect as unknown as Record<string, unknown>).maxStartingPierceLeft;
+        let validMaxStartPierce: number | undefined;
+        if (rawMaxStartPierce !== undefined) {
+          if (
+            !isFiniteNum(rawMaxStartPierce) ||
+            !Number.isInteger(rawMaxStartPierce) ||
+            rawMaxStartPierce < 1 ||
+            rawMaxStartPierce > 4
+          ) {
+            errors.push(
+              `${cardContext}[terminal_pierce_execution]: maxStartingPierceLeft must be an integer in [1, 4] when specified`,
+            );
+          } else {
+            validMaxStartPierce = rawMaxStartPierce;
+          }
+        }
         const effDelta = validDelta ? initDelta : -1;
+        const resolveTerminalHitIndex = (pierce: number): number => {
+          const uncapped = pierce + effDelta;
+          return validMaxStartPierce !== undefined ? Math.min(uncapped, validMaxStartPierce + 1) : uncapped;
+        };
+        const truncatedRampTurrets: string[] = [];
         for (const t of bundle.turrets) {
           if (!excludedSet.has(t.id) && isFiniteNum(t.stats.pierce)) {
-            if (t.stats.pierce + effDelta < 2) {
+            const effTerminalHit = resolveTerminalHitIndex(t.stats.pierce);
+            if (effTerminalHit < 2) {
               errors.push(
-                `${cardContext}[terminal_pierce_execution]: turret "${t.id}" (pierce=${t.stats.pierce}) must be in excludedTurrets because pierce + initialPierceDelta < 2 turns shot 1 into an unconditional terminal crit`,
+                `${cardContext}[terminal_pierce_execution]: turret "${t.id}" (pierce=${t.stats.pierce}) must be in excludedTurrets because effective terminal hit (${effTerminalHit}) < 2 turns shot 1 into an unconditional terminal crit`,
               );
-            } else if (
-              isFiniteNum(t.stats.critChance) &&
-              isFiniteNum(t.stats.critMultiplier)
-            ) {
-              // [R27-P1-5 / R31A-2] Non-blocking monitor aligned to post-Q7 src/sim/engine.ts:6841-6842, 8278-8283 (50% non-terminal crit retention)
-              const baseCritEv = 1 + t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
-              const nonTerminalCritEv = 1 + 0.5 * t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
-              const singleTargetEv = baseCritEv > 0 ? nonTerminalCritEv / baseCritEv : 1;
-              if (singleTargetEv < 0.9 - 1e-9) {
-                warnings.push(
-                  `${cardContext}[terminal_pierce_execution]: turret[${t.id}] single-target / non-terminal EV (${singleTargetEv.toFixed(3)}x vs baseline crit EV ${baseCritEv.toFixed(3)}x) < 0.90x (negative-EV trap on sparse/Tidebringer tides)`,
-                );
+            } else {
+              if (
+                validMaxStartPierce !== undefined &&
+                isFiniteNum(t.stats.pierceDamageRamp) &&
+                t.stats.pierceDamageRamp > 0 &&
+                effTerminalHit <= Math.floor(t.stats.pierce * 0.5) + 1e-9
+              ) {
+                truncatedRampTurrets.push(`${t.id}(${t.stats.pierce}->${effTerminalHit} hits)`);
+              }
+              if (
+                isFiniteNum(t.stats.critChance) &&
+                isFiniteNum(t.stats.critMultiplier)
+              ) {
+                // [R27-P1-5 / R31A-2] Non-blocking monitor aligned to post-Q7 src/sim/engine.ts:6841-6842, 8278-8283 (50% non-terminal crit retention)
+                const baseCritEv = 1 + t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
+                const nonTerminalCritEv = 1 + 0.5 * t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
+                const singleTargetEv = baseCritEv > 0 ? nonTerminalCritEv / baseCritEv : 1;
+                if (singleTargetEv < 0.9 - 1e-9) {
+                  warnings.push(
+                    `${cardContext}[terminal_pierce_execution]: turret[${t.id}] single-target / non-terminal EV (${singleTargetEv.toFixed(3)}x vs baseline crit EV ${baseCritEv.toFixed(3)}x) < 0.90x (negative-EV trap on sparse/Tidebringer tides)`,
+                  );
+                }
               }
             }
           }
         }
-        // [Commit 6E / R49-CARDS-2] Reachability monitor: warn when eligible turrets need >= 5 collinear hits to trigger terminal execution
+        if (truncatedRampTurrets.length > 0) {
+          warnings.push(
+            `${cardContext}[terminal_pierce_execution]: maxStartingPierceLeft truncates ramp turret pierce depth by >=50% on [${truncatedRampTurrets.join(', ')}]`,
+          );
+        }
+        // [Commit 6E / R49-CARDS-2 + Commit 6G / R53-1] Reachability monitor respecting maxStartingPierceLeft
         const deepPierceTurrets: string[] = [];
         for (const t of bundle.turrets) {
           if (!excludedSet.has(t.id) && isFiniteNum(t.stats.pierce)) {
-            const effPierce = t.stats.pierce + effDelta;
+            const effPierce = resolveTerminalHitIndex(t.stats.pierce);
             if (effPierce >= 5) {
               deepPierceTurrets.push(`${t.id}(${effPierce}th)`);
             }
@@ -6912,12 +6980,21 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             !excludedSet.has(t.id) &&
             validWindow &&
             isFiniteNum(t.stats.fireRate) &&
-            t.stats.fireRate > 0 &&
-            1 / t.stats.fireRate > effect.windowSec + 1e-9
+            t.stats.fireRate > 0
           ) {
-            errors.push(
-              `${cardContext}[twin_beam_filament]: eligible turret "${t.id}" Tier-1 shot period (${(1 / t.stats.fireRate).toFixed(2)}s) exceeds windowSec (${effect.windowSec}s)`,
-            );
+            if (1 / t.stats.fireRate > effect.windowSec + 1e-9) {
+              errors.push(
+                `${cardContext}[twin_beam_filament]: eligible turret "${t.id}" Tier-1 shot period (${(1 / t.stats.fireRate).toFixed(2)}s) exceeds windowSec (${effect.windowSec}s)`,
+              );
+            } else {
+              // [Commit 6G / R53-3] Monitor Tier-0 throttle cadence reachability (e.g. cinderlob 1/(1.16*0.60)=1.44s > 1.20s)
+              const tier0Fr = t.stats.fireRate * THROTTLE_TIERS[0].fireRateMult;
+              if (tier0Fr > 0 && 1 / tier0Fr > effect.windowSec + 1e-9) {
+                warnings.push(
+                  `${cardContext}[twin_beam_filament]: eligible turret ${t.id}(${(1 / tier0Fr).toFixed(2)}s) Tier-0 shot period exceeds windowSec (${effect.windowSec}s)`,
+                );
+              }
+            }
           }
         }
         if (!STATUS_SOURCE_EFFECT_KINDS.has('twin_beam_filament')) {
@@ -7975,7 +8052,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               if (
                 k === 'vacuum_slipstream_lane' ||
                 k === 'scorch_fuel_air_blast' ||
-                k === 'overheat_blast'
+                k === 'overheat_blast' ||
+                k === 'casing_bypass_core'
               ) {
                 const hm = Number(rec.heatPerShotMultiplier);
                 if (isFiniteNum(hm) && hm > 1 + 1e-9) heatMult *= hm;
@@ -8791,6 +8869,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           warnings.push(
             `expansionCard[${expCard.id}][slag_plate_converter]: un-wiped cross-tide barrier cap (${ratioLabel}, maxBarrierPerTide=${String(eff.maxBarrierPerTide)}) exceeds 50% maxHp / 36 per-tide monitor ceiling`,
           );
+          // [Commit 6G / R53-2] Monitor co-draftable #51 + #06 tide_rush_wager clean-clear bypass (un-wiped barrier absorbs hits before hullLossInTide increments)
+          for (const other of allCardsWithEffects) {
+            if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
+            if (
+              other.effects.some(
+                (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'tide_rush_wager',
+              )
+            ) {
+              warnings.push(
+                `cross-card slag-plate+blood-surge: ${expCard.id} + ${other.id} allows un-wiped ${ratioLabel} cross-tide barrier to protect clean-clear wager uptime without hullLoss`,
+              );
+            }
+          }
         }
       }
 
@@ -9532,7 +9623,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (pe === null || typeof pe !== 'object') continue;
           const rec = pe as Record<string, unknown>;
           const k = String(rec.kind ?? '');
-          if (k === 'vacuum_slipstream_lane' || k === 'scorch_fuel_air_blast') {
+          if (
+            k === 'vacuum_slipstream_lane' ||
+            k === 'scorch_fuel_air_blast' ||
+            k === 'casing_bypass_core'
+          ) {
             const hm = Number(rec.heatPerShotMultiplier);
             if (isFiniteNum(hm) && hm > 1 + 1e-9) heatMult *= hm;
           } else if (k === 'pain_shackle_link') {
