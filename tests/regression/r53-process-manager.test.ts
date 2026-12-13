@@ -18,12 +18,16 @@ import {
   isPortListening,
   killProcessTree,
   probeAshtideHttp,
+  sanitizeTimeoutMs,
   waitForPortClosed,
 } from '../../tools/playtest/process-manager.ts';
 import {
+  buildSanitizedGitEnv,
   createEndPhaseHeapTracker,
+  DEFAULT_RUN_TIMEOUT_MS,
   finalizeEndHeapBeforeGetResult,
   getProjectRoot,
+  normalizeRunOptions,
   readGitMetadata,
   resolveFinalPreGcCdpHeapMb,
 } from '../../tools/playtest/runner.ts';
@@ -4192,31 +4196,38 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R74-3] readGitMetadata strips mixed-case git_dir/Git_Work_Tree and GIT_OBJECT_DIRECTORY/GIT_CONFIG_* env overrides', () => {
-    const strippedGitKeys = [
-      'GIT_DIR',
-      'GIT_WORK_TREE',
-      'GIT_INDEX_FILE',
-      'GIT_COMMON_DIR',
-      'GIT_OBJECT_DIRECTORY',
-      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-      'GIT_QUARANTINE_PATH',
-      'GIT_CONFIG_PARAMETERS',
-      'GIT_CONFIG_COUNT',
-    ] as const;
-    const strippedKeySet = new Set<string>(strippedGitKeys);
-    const restoreEnv = snapshotAndClearEnvKeys(strippedGitKeys);
+  it('[R74-3][R75-3] readGitMetadata strips all ambient GIT_* env overrides case-insensitively and pins GIT_OPTIONAL_LOCKS/GIT_TERMINAL_PROMPT', () => {
+    const savedGitEnv: Array<readonly [string, string]> = [];
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.toUpperCase().startsWith('GIT_') && value !== undefined) {
+        savedGitEnv.push([key, value]);
+        delete process.env[key];
+      }
+    }
+    const restoreEnv = (): void => {
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase().startsWith('GIT_')) {
+          delete process.env[key];
+        }
+      }
+      for (const [key, value] of savedGitEnv) {
+        process.env[key] = value;
+      }
+    };
     const tempRepoDir = mkdtempSync(join(tmpdir(), 'ashtide-r74-3-repo-'));
     const otherRepoDir = mkdtempSync(join(tmpdir(), 'ashtide-r74-3-other-'));
     const bogusObjectsDir = mkdtempSync(join(tmpdir(), 'ashtide-r74-3-bogus-obj-'));
+    const tempGitConfigDir = mkdtempSync(join(tmpdir(), 'ashtide-r75-3-gitconfig-'));
 
     const cleanGitEnv: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
-      if (value === undefined || strippedKeySet.has(key.toUpperCase())) {
+      if (value === undefined || key.toUpperCase().startsWith('GIT_')) {
         continue;
       }
       cleanGitEnv[key] = value;
     }
+    cleanGitEnv['GIT_OPTIONAL_LOCKS'] = '0';
+    cleanGitEnv['GIT_TERMINAL_PROMPT'] = '0';
 
     const runGit = (cwd: string, args: readonly string[]): void => {
       const res = spawnSync('git', args, {
@@ -4240,6 +4251,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       writeFileSync(join(repoDir, 'index.html'), '<!doctype html><html></html>\n', 'utf8');
       runGit(repoDir, ['add', '.']);
       runGit(repoDir, ['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'init']);
+    };
+
+    const clearAmbientGitEnv = (): void => {
+      for (const key of Object.keys(process.env)) {
+        if (key.toUpperCase().startsWith('GIT_')) {
+          delete process.env[key];
+        }
+      }
     };
 
     try {
@@ -4269,10 +4288,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(mixedCaseMeta.gitDirty).toBe(false);
 
       // 2. GIT_OBJECT_DIRECTORY / alternate / quarantine pointing to empty bogus dir
-      delete process.env['git_dir'];
-      delete process.env['Git_Work_Tree'];
-      delete process.env['git_index_file'];
-      delete process.env['Git_Common_Dir'];
+      clearAmbientGitEnv();
       process.env['GIT_OBJECT_DIRECTORY'] = bogusObjectsDir;
       process.env['git_alternate_object_directories'] = bogusObjectsDir;
       process.env['git_quarantine_path'] = bogusObjectsDir;
@@ -4292,13 +4308,147 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(combinedMeta.gameTreeHash).toBe(expectedMeta.gameTreeHash);
       expect(combinedMeta.gameDirty).toBe(false);
       expect(combinedMeta.gitDirty).toBe(false);
+
+      // 4. [R75-3] Both mixed-case git_config_global and uppercase GIT_CONFIG_GLOBAL with core.excludesFile
+      //    ignoring src/* must NOT spoof gameDirty=false on Windows or case-sensitive POSIX
+      clearAmbientGitEnv();
+      const globalIgnorePath = join(tempGitConfigDir, 'global-ignore');
+      const excludesConfigPath = join(tempGitConfigDir, 'excludes.gitconfig');
+      writeFileSync(globalIgnorePath, 'src/*\n', 'utf8');
+      writeFileSync(
+        excludesConfigPath,
+        `[core]\n\texcludesFile = ${globalIgnorePath.replace(/\\/g, '/')}\n`,
+        'utf8',
+      );
+      const injectedSrcFile = join(tempRepoDir, 'src', 'injected.ts');
+      writeFileSync(injectedSrcFile, 'export const injected = true;\n', 'utf8');
+      try {
+        for (const excludesKey of ['git_config_global', 'GIT_CONFIG_GLOBAL'] as const) {
+          clearAmbientGitEnv();
+          process.env[excludesKey] = excludesConfigPath;
+          const excludesSpoofMeta = readGitMetadata(tempRepoDir);
+          expect(excludesSpoofMeta.gitCommit).toBe(expectedMeta.gitCommit);
+          expect(excludesSpoofMeta.gameTreeHash).toBe(expectedMeta.gameTreeHash);
+          expect(excludesSpoofMeta.gameDirty).toBe(true);
+          expect(excludesSpoofMeta.gitDirty).toBe(true);
+        }
+      } finally {
+        rmSync(injectedSrcFile, { force: true });
+      }
+
+      // 5. [R75-3] Malformed GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (cannot be shadowed by local .git/config)
+      //    cause unstripped git to exit 128; readGitMetadata must strip them and never degrade fields to null
+      clearAmbientGitEnv();
+      const brokenConfigPath = join(tempGitConfigDir, 'broken.gitconfig');
+      writeFileSync(brokenConfigPath, '[core\n\tbroken = true\n', 'utf8');
+      for (const brokenKey of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const) {
+        const unstrippedProbe = spawnSync('git', ['status', '--porcelain'], {
+          cwd: tempRepoDir,
+          env: { ...cleanGitEnv, [brokenKey]: brokenConfigPath },
+          encoding: 'utf8',
+          stdio: 'pipe',
+          timeout: 15_000,
+          windowsHide: true,
+        });
+        expect(
+          unstrippedProbe.error,
+          `unstripped ${brokenKey} control probe spawn error: ${unstrippedProbe.error?.message}`,
+        ).toBeUndefined();
+        expect(
+          unstrippedProbe.status,
+          `unstripped ${brokenKey} with malformed gitconfig must fail git status`,
+        ).toBeGreaterThan(0);
+      }
+      for (const brokenKey of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const) {
+        clearAmbientGitEnv();
+        process.env[brokenKey] = brokenConfigPath;
+        const brokenConfigMeta = readGitMetadata(tempRepoDir);
+        expect(brokenConfigMeta.gitCommit).not.toBeNull();
+        expect(brokenConfigMeta.gitCommit).toBe(expectedMeta.gitCommit);
+        expect(brokenConfigMeta.gameTreeHash).toBe(expectedMeta.gameTreeHash);
+        expect(brokenConfigMeta.gameDirty).toBe(false);
+        expect(brokenConfigMeta.qaHarnessDirty).toBe(false);
+        expect(brokenConfigMeta.gitDirty).toBe(false);
+      }
+
+      // 6. [R75-3] GIT_LITERAL_PATHSPECS=1 with untracked tools/playtest/screens/shot.png keeps qaHarnessDirty/gitDirty false
+      //    and sanitized git env prevents :(exclude) pathspec magic from being broken by ambient GIT_LITERAL_PATHSPECS.
+      clearAmbientGitEnv();
+      const screensDir = join(tempRepoDir, 'tools', 'playtest', 'screens');
+      mkdirSync(screensDir, { recursive: true });
+      writeFileSync(join(screensDir, 'shot.png'), 'fake-png-bytes', 'utf8');
+      try {
+        process.env['GIT_LITERAL_PATHSPECS'] = '1';
+        const literalPathspecMeta = readGitMetadata(tempRepoDir);
+        expect(literalPathspecMeta.qaHarnessDirty).toBe(false);
+        expect(literalPathspecMeta.gitDirty).toBe(false);
+        expect(literalPathspecMeta.gameDirty).toBe(false);
+
+        const sanitizedStatusProbe = spawnSync(
+          'git',
+          [
+            '-c',
+            'core.quotepath=false',
+            'status',
+            '--porcelain',
+            '--untracked-files=all',
+            '--',
+            'tools/playtest/',
+            ':(exclude)tools/playtest/screens',
+          ],
+          {
+            cwd: tempRepoDir,
+            env: buildSanitizedGitEnv(process.env),
+            encoding: 'utf8',
+            stdio: 'pipe',
+            timeout: 15_000,
+            windowsHide: true,
+          },
+        );
+        expect(sanitizedStatusProbe.status).toBe(0);
+        expect(typeof sanitizedStatusProbe.stdout).toBe('string');
+        expect(
+          typeof sanitizedStatusProbe.stdout === 'string' ? sanitizedStatusProbe.stdout.trim() : '',
+        ).toBe('');
+      } finally {
+        rmSync(join(tempRepoDir, 'tools'), { recursive: true, force: true });
+      }
+
+      // 7. [R75-3] buildSanitizedGitEnv strips all ambient GIT_* case-insensitively and pins GIT_OPTIONAL_LOCKS/GIT_TERMINAL_PROMPT
+      const sanitizedEnv = buildSanitizedGitEnv({
+        KEEP_NON_GIT: 'kept',
+        OMIT_UNDEF: undefined,
+        GIT_OPTIONAL_LOCKS: '1',
+        git_optional_locks: '1',
+        GIT_TERMINAL_PROMPT: '1',
+        git_terminal_prompt: '1',
+        GIT_CONFIG_SYSTEM: brokenConfigPath,
+        git_config_system: brokenConfigPath,
+        git_config_global: excludesConfigPath,
+        GIT_LITERAL_PATHSPECS: '1',
+        git_literal_pathspecs: '1',
+        GIT_CEILING_DIRECTORIES: tempRepoDir,
+      });
+      expect(sanitizedEnv['KEEP_NON_GIT']).toBe('kept');
+      expect('OMIT_UNDEF' in sanitizedEnv).toBe(false);
+      expect(
+        Object.entries(sanitizedEnv)
+          .filter(([key]) => key.toUpperCase().startsWith('GIT_'))
+          .sort(([a], [b]) => a.localeCompare(b)),
+      ).toEqual([
+        ['GIT_OPTIONAL_LOCKS', '0'],
+        ['GIT_TERMINAL_PROMPT', '0'],
+      ]);
+      expect(sanitizedEnv['GIT_OPTIONAL_LOCKS']).toBe('0');
+      expect(sanitizedEnv['GIT_TERMINAL_PROMPT']).toBe('0');
     } finally {
       restoreEnv();
       rmSync(tempRepoDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
       rmSync(otherRepoDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
       rmSync(bogusObjectsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      rmSync(tempGitConfigDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
-  }, 15_000);
+  }, 45_000);
 
   it('[R74-5] CdpClient detaches stale socket listeners on close/failure and ignores delayed close/error/message after reconnect', async () => {
     const createdSockets: MockCdpWebSocket[] = [];
@@ -4528,8 +4678,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R74-5] CdpClient.send, CdpClient.connect, and waitForPageTarget clamp/sanitize Infinity, >32-bit, NaN, and <=0 timeoutMs without 1ms overflow', async () => {
+  it('[R74-5][R75-5] CdpClient.send, CdpClient.connect, and waitForPageTarget clamp/sanitize Infinity, >32-bit, NaN, and <=0 timeoutMs without 1ms overflow', async () => {
     const realSetTimeout = globalThis.setTimeout;
+    const realDateNow = Date.now;
     const createdSockets: MockTimeoutWebSocket[] = [];
 
     class MockTimeoutWebSocket {
@@ -4590,6 +4741,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       observedDelays.push(timeout);
       return realSetTimeout(handler, timeout, ...(args as []));
     }) as typeof setTimeout);
+    const abortTimeoutSpy = vi.spyOn(AbortSignal, 'timeout');
     vi.stubGlobal('WebSocket', MockTimeoutWebSocket);
 
     const client = new CdpClient();
@@ -4661,12 +4813,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(delay).toBeLessThanOrEqual(2_147_483_647);
       }
 
-      // 3. waitForPageTarget() with NaN / Infinity / 3_000_000_000 / <=0 must sanitize and return target
+      // 3. [R75-5] waitForPageTarget() with NaN / Infinity / 3_000_000_000 / <=0 must exercise retry + sleep(),
+      // pass bounded integer timeouts to AbortSignal.timeout & setTimeout, and enforce bounded deadlines.
+      let requestCount = 0;
+      let alwaysEmpty = false;
+      let onDevToolsRequest: ((reqIndex: number) => void) | null = null;
       devtoolsServer = createManagedHttpServer((_req, res) => {
+        requestCount += 1;
+        onDevToolsRequest?.(requestCount);
         res.writeHead(200, {
           Connection: 'close',
           'Content-Type': 'application/json; charset=utf-8',
         });
+        if (alwaysEmpty || requestCount === 1) {
+          res.end('[]');
+          return;
+        }
         res.end(
           JSON.stringify([
             {
@@ -4679,19 +4841,243 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         );
       });
       const debugPort = await devtoolsServer.listen(0);
+
       for (const badTimeout of [Number.NaN, Number.POSITIVE_INFINITY, 3_000_000_000, 0, -10]) {
+        requestCount = 0;
+        alwaysEmpty = false;
+        onDevToolsRequest = null;
+        observedDelays.length = 0;
+        abortTimeoutSpy.mockClear();
+
         const target = await waitForPageTarget(debugPort, badTimeout);
         expect(target.type).toBe('page');
         expect(target.webSocketDebuggerUrl).toBe('ws://127.0.0.1:9222/devtools/page/page-1');
+        expect(requestCount).toBeGreaterThanOrEqual(2);
+        expect(abortTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        for (const callArgs of abortTimeoutSpy.mock.calls) {
+          const timeoutArg = callArgs[0];
+          expect(Number.isInteger(timeoutArg)).toBe(true);
+          expect(timeoutArg).toBeGreaterThanOrEqual(1);
+          expect(timeoutArg).toBeLessThanOrEqual(2_147_483_647);
+        }
+        expect(observedDelays.length).toBeGreaterThanOrEqual(1);
+        for (const delay of observedDelays) {
+          expect(typeof delay).toBe('number');
+          expect(Number.isInteger(delay)).toBe(true);
+          expect(delay!).toBeGreaterThanOrEqual(1);
+          expect(delay!).toBeLessThanOrEqual(2_147_483_647);
+        }
+      }
+
+      // 3b. Deterministic deadline-clamp mutation-killing checks:
+      // waitForPageTarget fallback is 15_000ms (cdp.ts:89) and MAX_CDP_TIMEOUT_MS clamp is 2_147_483_647ms (cdp.ts:67).
+      const deadlineCases: ReadonlyArray<readonly [number, number]> = [
+        [Number.POSITIVE_INFINITY, 15_000],
+        [3_000_000_000, 2_147_483_647],
+      ];
+      for (const [badTimeout, expectedBudgetMs] of deadlineCases) {
+        const baseNow = realDateNow();
+        let fakeNow = baseNow;
+        requestCount = 0;
+        alwaysEmpty = true;
+        observedDelays.length = 0;
+        abortTimeoutSpy.mockClear();
+        onDevToolsRequest = (reqIndex) => {
+          if (reqIndex === 1) {
+            fakeNow = baseNow + expectedBudgetMs - 1;
+          } else {
+            fakeNow = baseNow + expectedBudgetMs + 1;
+          }
+        };
+        const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+        const safetyController = new AbortController();
+        const safetyTimer = realSetTimeout(() => {
+          safetyController.abort(new Error(`waitForPageTarget deadline not bounded for ${badTimeout}`));
+        }, 2_000);
+        try {
+          await expect(
+            waitForPageTarget(debugPort, badTimeout, { signal: safetyController.signal }),
+          ).rejects.toThrow(/Timed out waiting for Chrome DevTools page target/);
+          expect(requestCount).toBe(2);
+          expect(observedDelays).toContain(1);
+          for (const delay of observedDelays) {
+            expect(typeof delay).toBe('number');
+            expect(Number.isInteger(delay)).toBe(true);
+            expect(delay!).toBeGreaterThanOrEqual(1);
+            expect(delay!).toBeLessThanOrEqual(2_147_483_647);
+          }
+          expect(abortTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+          for (const callArgs of abortTimeoutSpy.mock.calls) {
+            const timeoutArg = callArgs[0];
+            expect(Number.isInteger(timeoutArg)).toBe(true);
+            expect(timeoutArg).toBeGreaterThanOrEqual(1);
+            expect(timeoutArg).toBeLessThanOrEqual(2_147_483_647);
+          }
+        } finally {
+          dateNowSpy.mockRestore();
+          onDevToolsRequest = null;
+          clearTimeout(safetyTimer);
+        }
       }
     } finally {
       for (const timer of activeTimers) {
         clearTimeout(timer);
       }
       client.close();
+      abortTimeoutSpy.mockRestore();
       setTimeoutSpy.mockRestore();
       vi.unstubAllGlobals();
       await devtoolsServer?.close();
+    }
+  });
+
+  it('[R75-4] normalizeRunOptions and sanitizeTimeoutMs sanitize NaN, Infinity, <=0, fractional, non-number, and >32-bit timeoutMs safely', () => {
+    // 1. Direct sanitizeTimeoutMs edge & fallback validation
+    expect(sanitizeTimeoutMs(Number.NaN, 5_000)).toBe(5_000);
+    expect(sanitizeTimeoutMs(Number.NaN, Number.NaN)).toBe(1);
+    expect(sanitizeTimeoutMs(0, -100)).toBe(1);
+    expect(sanitizeTimeoutMs(-1, 3_000_000_000)).toBe(2_147_483_647);
+    expect(sanitizeTimeoutMs('not-a-number', 5_000)).toBe(5_000);
+    expect(sanitizeTimeoutMs(0.4, 5_000)).toBe(1);
+    expect(sanitizeTimeoutMs(1234.9, 5_000)).toBe(1234);
+    expect(sanitizeTimeoutMs(3_000_000_000, 5_000)).toBe(2_147_483_647);
+
+    // 2. normalizeRunOptions({ timeoutMs }) sanitizes invalid/overflowing/fractional values to [1, 2_147_483_647]
+    expect(normalizeRunOptions().timeoutMs).toBe(DEFAULT_RUN_TIMEOUT_MS);
+    expect(normalizeRunOptions({ timeoutMs: undefined }).timeoutMs).toBe(DEFAULT_RUN_TIMEOUT_MS);
+    expect(normalizeRunOptions({ timeoutMs: Number.NaN }).timeoutMs).toBe(DEFAULT_RUN_TIMEOUT_MS);
+    expect(normalizeRunOptions({ timeoutMs: Number.POSITIVE_INFINITY }).timeoutMs).toBe(
+      DEFAULT_RUN_TIMEOUT_MS,
+    );
+    expect(normalizeRunOptions({ timeoutMs: Number.NEGATIVE_INFINITY }).timeoutMs).toBe(
+      DEFAULT_RUN_TIMEOUT_MS,
+    );
+    expect(normalizeRunOptions({ timeoutMs: 0 }).timeoutMs).toBe(DEFAULT_RUN_TIMEOUT_MS);
+    expect(normalizeRunOptions({ timeoutMs: -10 }).timeoutMs).toBe(DEFAULT_RUN_TIMEOUT_MS);
+    expect(normalizeRunOptions({ timeoutMs: 3_000_000_000 }).timeoutMs).toBe(2_147_483_647);
+    expect(normalizeRunOptions({ timeoutMs: 0.4 }).timeoutMs).toBe(1);
+    expect(normalizeRunOptions({ timeoutMs: 1234.9 }).timeoutMs).toBe(1234);
+    expect(normalizeRunOptions({ timeoutMs: 45_000 }).timeoutMs).toBe(45_000);
+    expect(normalizeRunOptions({ timeoutMs: '5000' as unknown as number }).timeoutMs).toBe(
+      DEFAULT_RUN_TIMEOUT_MS,
+    );
+  });
+
+  it('[R75-4] waitForPortClosed sanitizes NaN, <=0, Infinity, fractional, and >32-bit timeoutMs and enforces bounded deadlines', async () => {
+    // 1. waitForPortClosed(closedPort, badTimeout) returns true across NaN / <=0 / Infinity / >32-bit / fractional
+    const closedPort = await findFreePort();
+    for (const badTimeout of [
+      Number.NaN,
+      0,
+      -10,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      3_000_000_000,
+      1_500.9,
+    ]) {
+      expect(
+        await waitForPortClosed(closedPort, badTimeout),
+        `waitForPortClosed(closedPort, ${String(badTimeout)}) should return true`,
+      ).toBe(true);
+    }
+
+    // 2. waitForPortClosed(boundPort, Infinity | 3_000_000_000 | 0.4) bounds deadline to 5_000ms / 2_147_483_647ms / 1ms
+    const realSetTimeout = globalThis.setTimeout;
+    const realDateNow = Date.now;
+    const deadlineCases: ReadonlyArray<readonly [number, number]> = [
+      [Number.POSITIVE_INFINITY, 5_000],
+      [3_000_000_000, 2_147_483_647],
+      [0.4, 1],
+    ];
+
+    for (const [badTimeout, expectedBudgetMs] of deadlineCases) {
+      const acceptedSockets = new Set<NetSocket>();
+      const boundServer = createNetServer((sock) => {
+        acceptedSockets.add(sock);
+        sock.on('error', () => {
+          /* Ignore peer reset from probe destroy */
+        });
+        sock.once('close', () => {
+          acceptedSockets.delete(sock);
+        });
+        sock.end();
+      });
+      const boundPort = await new Promise<number>((resolvePort, rejectPort) => {
+        boundServer.once('error', rejectPort);
+        boundServer.listen(0, '127.0.0.1', () => {
+          const addr = boundServer.address();
+          if (addr === null || typeof addr === 'string') {
+            rejectPort(new Error('Failed to allocate bound TCP server port'));
+            return;
+          }
+          resolvePort(addr.port);
+        });
+      });
+
+      const baseNow = realDateNow();
+      let dateNowCalls = 0;
+      const observedSleepDelays: Array<number | undefined> = [];
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        handler: Parameters<typeof setTimeout>[0],
+        timeout?: number,
+        ...args: unknown[]
+      ) => {
+        observedSleepDelays.push(timeout);
+        return realSetTimeout(handler, timeout, ...(args as []));
+      }) as typeof setTimeout);
+      const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+        dateNowCalls += 1;
+        if (dateNowCalls <= 2) {
+          return baseNow;
+        }
+        if (dateNowCalls === 3) {
+          return baseNow + expectedBudgetMs - 1;
+        }
+        return baseNow + expectedBudgetMs;
+      });
+
+      let waitPromise: Promise<boolean> | null = null;
+      let raceTimer: ReturnType<typeof setTimeout> | null = null;
+      let serverClosed = false;
+      const closeBoundServer = async (): Promise<void> => {
+        if (serverClosed) {
+          return;
+        }
+        serverClosed = true;
+        for (const sock of acceptedSockets) {
+          sock.destroy();
+        }
+        acceptedSockets.clear();
+        await new Promise<void>((resolveClose) => {
+          boundServer.close(() => resolveClose());
+        });
+      };
+
+      try {
+        waitPromise = waitForPortClosed(boundPort, badTimeout);
+        const result = await Promise.race([
+          waitPromise,
+          new Promise<'HUNG_UNBOUNDED'>((resolveRace) => {
+            raceTimer = realSetTimeout(() => resolveRace('HUNG_UNBOUNDED'), 2_000);
+          }),
+        ]);
+        expect(
+          result,
+          `waitForPortClosed(boundPort, ${String(badTimeout)}) must exit false at +${expectedBudgetMs}ms`,
+        ).toBe(false);
+        expect(dateNowCalls).toBe(4);
+        expect(observedSleepDelays).toContain(1);
+      } finally {
+        if (raceTimer !== null) {
+          clearTimeout(raceTimer);
+        }
+        dateNowSpy.mockRestore();
+        setTimeoutSpy.mockRestore();
+        await closeBoundServer();
+        if (waitPromise !== null) {
+          await waitPromise;
+        }
+      }
     }
   });
 });
