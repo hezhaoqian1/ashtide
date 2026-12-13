@@ -111,6 +111,10 @@ import {
   PHASER_SLIM_GRAPHICS,
   PHASER_SLIM_GRAPHICS_CANVAS_RENDERER,
   PHASER_SLIM_GRAPHICS_WEBGL_RENDERER,
+  PHASER_SLIM_GAME_OBJECT,
+  PHASER_SLIM_SIZE,
+  PHASER_SLIM_TRANSFORM,
+  PHASER_SLIM_TRANSFORM_MATRIX,
   PHASER_SLIM_TEXTURE,
   PHASER_SLIM_WEBGL_PIPELINE,
   PHASER_SLIM_WEBGL_RENDERER,
@@ -569,6 +573,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_TEXT)).toBe(true);
     expect(existsSync(PHASER_SLIM_TEXT_STYLE)).toBe(true);
     expect(existsSync(PHASER_SLIM_CANVAS_RENDERER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GAME_OBJECT)).toBe(true);
+    expect(existsSync(PHASER_SLIM_SIZE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_TRANSFORM_MATRIX)).toBe(true);
+    expect(existsSync(PHASER_SLIM_TRANSFORM)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -1269,6 +1277,25 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('phaser/src/input/Pointer.js', undefined),
     ).toBe(expectSlimTarget('tools/release/phaser-slim-pointer.cjs'));
+    // Round-4K-4D intercepts (GameObject, Structs.Size, TransformMatrix, Transform)
+    expect(
+      await invokeResolve('../GameObject', 'D:/repo/node_modules/phaser/src/gameobjects/image/Image.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-game-object.cjs'));
+    expect(
+      await invokeResolve('phaser/src/gameobjects/GameObject.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-game-object.cjs'));
+    expect(
+      await invokeResolve('../structs/Size', 'D:/repo/node_modules/phaser/src/scale/ScaleManager.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-size.cjs'));
+    expect(
+      await invokeResolve('phaser/src/structs/Size.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-size.cjs'));
+    expect(
+      await invokeResolve('./components/TransformMatrix', 'D:/repo/node_modules/phaser/src/gameobjects/GetCalcMatrix.js'),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-transform-matrix.cjs'));
+    expect(
+      await invokeResolve('phaser/src/gameobjects/components/Transform.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-transform.cjs'));
     expect(
       await invokeResolve('D:/repo/node_modules/phaser/src/core/Game.js', undefined),
     ).toBeNull();
@@ -9722,6 +9749,493 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
     expect(prunedCanvasSaves).toBe(all9PrunedGfxCmds.length);
     expect(prunedCanvasRestores).toBe(prunedCanvasSaves);
+
+    // 22a. Round-4K-4D: phaser-slim-game-object.cjs differential parity vs stock GameObject.js + subclassing + destroy lifecycle + 15 pruned fail-loud methods
+    const goEventsBarrel = PHASER_SLIM_EVENT_BARRELS['gameobjects/events/index.js'] as {
+      ADDED_TO_SCENE: string;
+      REMOVED_FROM_SCENE: string;
+      DESTROY: string;
+    };
+    const sceneEventsBarrel = PHASER_SLIM_EVENT_BARRELS['scene/events/index.js'] as {
+      ADDED_TO_SCENE: string;
+      REMOVED_FROM_SCENE: string;
+    };
+    const SlimGameObject = runCjsStub(PHASER_SLIM_GAME_OBJECT, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return TinyEmitter;
+      if (id === 'phaser/src/gameobjects/events/index.js') return goEventsBarrel;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEventsBarrel;
+      throw new Error(`Unexpected SlimGameObject require: ${id}`);
+    }) as (new (scene: unknown, type: string) => Record<string, unknown>) & { RENDER_MASK: number };
+    const StockGameObject = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/GameObject.js'),
+      (id) => {
+        if (id === '../utils/Class') return realPhaserClass;
+        if (id === 'eventemitter3') return TinyEmitter;
+        if (id === './events') return goEventsBarrel;
+        if (id === '../scene/events') return sceneEventsBarrel;
+        if (id === './components/ToJSON') return () => ({});
+        if (id === '../data/DataManager') return function () {};
+        throw new Error(`Unexpected StockGameObject require: ${id}`);
+      },
+    ) as (new (scene: unknown, type: string) => Record<string, unknown>) & { RENDER_MASK: number };
+
+    expect(SlimGameObject.RENDER_MASK).toBe(15);
+    expect(SlimGameObject.RENDER_MASK).toBe(StockGameObject.RENDER_MASK);
+
+    const makeGoScene = () => {
+      const displayItems: unknown[] = [];
+      const updateRemoved: unknown[] = [];
+      const sceneEventLog: string[] = [];
+      let depthSorts = 0;
+      let inputCleared = 0;
+      const dlEvents = new TinyEmitter();
+      dlEvents.on(sceneEventsBarrel.REMOVED_FROM_SCENE, () => sceneEventLog.push('scene-removed'));
+      const displayList = {
+        active: true,
+        list: displayItems,
+        events: dlEvents,
+        willRender: (cam: { allowList?: boolean }) => cam.allowList !== false,
+        exists: (o: unknown) => displayItems.includes(o),
+        remove: (o: unknown) => {
+          const idx = displayItems.indexOf(o);
+          if (idx !== -1) displayItems.splice(idx, 1);
+        },
+        queueDepthSort: () => {
+          depthSorts += 1;
+        },
+      };
+      return {
+        displayItems,
+        updateRemoved,
+        sceneEventLog,
+        getDepthSorts: () => depthSorts,
+        getInputCleared: () => inputCleared,
+        scene: {
+          sys: {
+            displayList,
+            updateList: {
+              remove: (o: unknown) => updateRemoved.push(o),
+            },
+            input: {
+              clear: () => {
+                inputCleared += 1;
+              },
+            },
+            queueDepthSort: () => {
+              depthSorts += 1;
+            },
+          },
+        },
+      };
+    };
+
+    const slimGoEnv = makeGoScene();
+    const stockGoEnv = makeGoScene();
+    const slimGo = new SlimGameObject(slimGoEnv.scene, 'Graphics');
+    const stockGo = new StockGameObject(stockGoEnv.scene, 'Graphics');
+    for (const k of [
+      'type',
+      'state',
+      'parentContainer',
+      'name',
+      'active',
+      'tabIndex',
+      'data',
+      'renderFlags',
+      'cameraFilter',
+      'input',
+      'body',
+      'ignoreDestroy',
+      'displayList',
+    ]) {
+      expect(slimGo[k], `GameObject.${k}`).toEqual(stockGo[k]);
+    }
+    expect(slimGoEnv.getDepthSorts()).toBe(1);
+    expect(stockGoEnv.getDepthSorts()).toBe(1);
+
+    // willRender & getDisplayList parity across cameraFilter, renderFlags, displayList, and parentContainer
+    const cam1 = { id: 1, allowList: true };
+    const cam2 = { id: 2, allowList: false };
+    slimGo.displayList = slimGoEnv.scene.sys.displayList;
+    stockGo.displayList = stockGoEnv.scene.sys.displayList;
+    slimGoEnv.displayItems.push(slimGo);
+    stockGoEnv.displayItems.push(stockGo);
+    expect((slimGo.getDisplayList as () => unknown)()).toBe(slimGoEnv.displayItems);
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam1)).toBe((stockGo.willRender as (c: unknown) => boolean)(cam1));
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam2)).toBe((stockGo.willRender as (c: unknown) => boolean)(cam2));
+    slimGo.cameraFilter = 1;
+    stockGo.cameraFilter = 1;
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam1)).toBe(false);
+    expect((stockGo.willRender as (c: unknown) => boolean)(cam1)).toBe(false);
+    slimGo.cameraFilter = 0;
+    slimGo.renderFlags = 11;
+    expect((slimGo.willRender as (c: unknown) => boolean)(cam1)).toBe(false);
+    const fakeContainerList = ['child'];
+    slimGo.parentContainer = { list: fakeContainerList };
+    expect((slimGo.getDisplayList as () => unknown)()).toBe(fakeContainerList);
+    slimGo.parentContainer = null;
+
+    // destroy() respects ignoreDestroy, runs preDestroy BEFORE DESTROY event, cleans postPipelines/lists/subsystems, and is idempotent
+    const slimLifecycle: string[] = [];
+    const stockLifecycle: string[] = [];
+    for (const [go, log] of [
+      [slimGo, slimLifecycle],
+      [stockGo, stockLifecycle],
+    ] as const) {
+      go.preDestroy = () => log.push('preDestroy');
+      go.preUpdate = () => undefined;
+      go.postPipelines = [{}];
+      go.resetPostPipeline = (d: boolean) => log.push(`resetPost:${d}`);
+      go.input = {};
+      go.data = { destroy: () => log.push('data.destroy') };
+      go.body = { destroy: () => log.push('body.destroy') };
+      go.preFX = { destroy: () => log.push('preFX.destroy') };
+      go.postFX = { destroy: () => log.push('postFX.destroy') };
+      (go.on as (e: string, cb: (o: unknown, f: boolean) => void) => void)(goEventsBarrel.DESTROY, (_o, f) =>
+        log.push(`emit.destroy:${f}`),
+      );
+      go.ignoreDestroy = true;
+      (go.destroy as (f?: boolean) => void)(true);
+      expect(go.scene).toBeTruthy();
+      go.ignoreDestroy = false;
+      (go.destroy as (f?: boolean) => void)(true);
+      // Double destroy is a no-op
+      (go.destroy as (f?: boolean) => void)(false);
+    }
+    expect(slimLifecycle).toEqual(stockLifecycle);
+    expect(slimLifecycle).toEqual([
+      'preDestroy',
+      'emit.destroy:true',
+      'resetPost:true',
+      'data.destroy',
+      'body.destroy',
+      'preFX.destroy',
+      'postFX.destroy',
+    ]);
+    expect(slimGoEnv.displayItems.length).toBe(0);
+    expect(slimGoEnv.updateRemoved).toEqual([slimGo]);
+    expect(slimGoEnv.getInputCleared()).toBe(1);
+    expect(slimGoEnv.sceneEventLog).toEqual(['scene-removed']);
+    expect(slimGo.scene).toBeUndefined();
+    expect(slimGo.active).toBe(false);
+    expect(slimGo.visible).toBe(false);
+    // Null-safe post-destroy removeFromDisplayList / removeFromUpdateList
+    expect(() => (slimGo.removeFromDisplayList as () => unknown)()).not.toThrow();
+    expect(() => (slimGo.removeFromUpdateList as () => unknown)()).not.toThrow();
+
+    // All 15 pruned GameObject methods fail loudly
+    for (const prunedGoMethod of [
+      'setActive',
+      'setName',
+      'setState',
+      'setDataEnabled',
+      'setData',
+      'incData',
+      'toggleData',
+      'getData',
+      'setInteractive',
+      'disableInteractive',
+      'removeInteractive',
+      'toJSON',
+      'getIndexList',
+      'addToDisplayList',
+      'addToUpdateList',
+    ]) {
+      expect(() => (slimGo[prunedGoMethod] as () => void)(), `GameObject.${prunedGoMethod}`).toThrow(
+        new RegExp(`GameObjects\\.GameObject\\.${prunedGoMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // 22b. Round-4K-4D: phaser-slim-size.cjs differential parity vs stock Structs.Size across all 5 aspect modes, snapping, min/max/parent, post-destroy safety & 7 pruned fail-loud methods
+    const realSnapFloor = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/snap/SnapFloor.js'), () => {
+      throw new Error('Unexpected SnapFloor require');
+    });
+    const SlimSize = runCjsStub(PHASER_SLIM_SIZE, (id) => {
+      if (id === 'phaser/src/math/Clamp.js') return realClamp;
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      throw new Error(`Unexpected SlimSize require: ${id}`);
+    }) as (new (w?: number, h?: number, mode?: number, parent?: unknown) => Record<string, unknown>) & {
+      NONE: number;
+      WIDTH_CONTROLS_HEIGHT: number;
+      HEIGHT_CONTROLS_WIDTH: number;
+      FIT: number;
+      ENVELOP: number;
+    };
+    const StockSize = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/structs/Size.js'), (id) => {
+      if (id === '../math/Clamp') return realClamp;
+      if (id === '../utils/Class') return realPhaserClass;
+      if (id === '../math/snap/SnapFloor') return realSnapFloor;
+      if (id === '../math/Vector2') return SlimVector2;
+      throw new Error(`Unexpected StockSize require: ${id}`);
+    }) as typeof SlimSize;
+
+    expect([SlimSize.NONE, SlimSize.WIDTH_CONTROLS_HEIGHT, SlimSize.HEIGHT_CONTROLS_WIDTH, SlimSize.FIT, SlimSize.ENVELOP]).toEqual([
+      StockSize.NONE,
+      StockSize.WIDTH_CONTROLS_HEIGHT,
+      StockSize.HEIGHT_CONTROLS_WIDTH,
+      StockSize.FIT,
+      StockSize.ENVELOP,
+    ]);
+    const snapshotSize = (s: Record<string, unknown>) => ({
+      w: s.width,
+      h: s.height,
+      ar: s.aspectRatio,
+      mode: s.aspectMode,
+      minW: s.minWidth,
+      minH: s.minHeight,
+      maxW: s.maxWidth,
+      maxH: s.maxHeight,
+      sx: (s.snapTo as { x: number } | null)?.x ?? null,
+      sy: (s.snapTo as { y: number } | null)?.y ?? null,
+    });
+    // Zero-height default & square default
+    expect(snapshotSize(new SlimSize())).toEqual(snapshotSize(new StockSize()));
+    expect(snapshotSize(new SlimSize(128))).toEqual(snapshotSize(new StockSize(128)));
+    expect(snapshotSize(new SlimSize(128, 0))).toEqual(snapshotSize(new StockSize(128, 0)));
+    // Exercise ALL 5 modes + parent + min/max + snap + resize + setAspectRatio + width/height setters
+    for (const mode of [SlimSize.NONE, SlimSize.WIDTH_CONTROLS_HEIGHT, SlimSize.HEIGHT_CONTROLS_WIDTH, SlimSize.FIT, SlimSize.ENVELOP]) {
+      const parentBox = { width: 800, height: 600 };
+      const slimSz = new SlimSize(540, 960, mode, parentBox);
+      const stockSz = new StockSize(540, 960, mode, parentBox);
+      expect(snapshotSize(slimSz)).toEqual(snapshotSize(stockSz));
+      for (const [fn, args] of [
+        ['setMin', [100, 120]],
+        ['setMax', [1200, 1000]],
+        ['setSnap', [16, 8]],
+        ['setSize', [700, 500]],
+        ['setSize', [400, 900]],
+        ['setAspectRatio', [16 / 9]],
+        ['setParent', [{ width: 640, height: 480 }]],
+        ['resize', [543, 967]],
+        ['setAspectMode', [mode]],
+        ['constrain', [750, 420, mode === SlimSize.FIT]],
+      ] as Array<[string, unknown[]]>) {
+        (slimSz[fn] as (...a: unknown[]) => unknown)(...args);
+        (stockSz[fn] as (...a: unknown[]) => unknown)(...args);
+        expect(snapshotSize(slimSz), `Size mode=${mode} after ${fn}`).toEqual(snapshotSize(stockSz));
+      }
+      slimSz.width = 512;
+      stockSz.width = 512;
+      expect(snapshotSize(slimSz)).toEqual(snapshotSize(stockSz));
+      slimSz.height = 384;
+      stockSz.height = 384;
+      expect(snapshotSize(slimSz)).toEqual(snapshotSize(stockSz));
+    }
+    const destroySz = new SlimSize(540, 960, SlimSize.FIT, { width: 1000, height: 1000 });
+    (destroySz.destroy as () => void)();
+    expect(() => (destroySz.destroy as () => void)()).not.toThrow();
+    expect(() => (destroySz.setSnap as (x: number, y: number) => unknown)(8, 8)).not.toThrow();
+    expect(() => (destroySz.setSize as (w: number, h: number) => unknown)(400, 600)).not.toThrow();
+    expect(() => (destroySz.resize as (w: number, h: number) => unknown)(320, 480)).not.toThrow();
+    for (const prunedSizeMethod of ['fitTo', 'envelop', 'setWidth', 'setHeight', 'toString', 'setCSS', 'copy']) {
+      expect(() => (destroySz[prunedSizeMethod] as () => void)(), `Size.${prunedSizeMethod}`).toThrow(
+        new RegExp(`Structs\\.Size\\.${prunedSizeMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // 22c. Round-4K-4D: phaser-slim-transform-matrix.cjs differential parity vs stock TransformMatrix.js + return-value contracts + idempotent destroy + 12 pruned fail-loud members
+    const SlimTransformMatrix = runCjsStub(PHASER_SLIM_TRANSFORM_MATRIX, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      throw new Error(`Unexpected SlimTransformMatrix require: ${id}`);
+    }) as new (a?: number, b?: number, c?: number, d?: number, tx?: number, ty?: number) => Record<string, unknown>;
+    const StockTransformMatrix = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/components/TransformMatrix.js'),
+      (id) => {
+        if (id === '../../utils/Class') return realPhaserClass;
+        if (id === '../../math/const') return { TAU: Math.PI * 2 };
+        if (id === '../../math/Vector2') return SlimVector2;
+        throw new Error(`Unexpected StockTransformMatrix require: ${id}`);
+      },
+    ) as typeof SlimTransformMatrix;
+
+    const slimM1 = new SlimTransformMatrix();
+    const stockM1 = new StockTransformMatrix();
+    expect('decomposedMatrix' in slimM1).toBe(false);
+    expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(stockM1.matrix as Float32Array));
+    const slimM2 = new SlimTransformMatrix(2, 0.25, -0.5, 1.5, 10, -20);
+    const stockM2 = new StockTransformMatrix(2, 0.25, -0.5, 1.5, 10, -20);
+    for (const acc of ['a', 'b', 'c', 'd', 'e', 'f', 'tx', 'ty', 'scaleX', 'scaleY', 'rotation'] as const) {
+      expect(slimM2[acc], `TransformMatrix.${acc}`).toBe(stockM2[acc]);
+    }
+    (slimM1.applyITRS as (...a: number[]) => unknown)(120.3, -45.7, 0.65, 1.4, -0.85);
+    (stockM1.applyITRS as (...a: number[]) => unknown)(120.3, -45.7, 0.65, 1.4, -0.85);
+    (slimM1.translate as (x: number, y: number) => unknown)(-12, 34);
+    (stockM1.translate as (x: number, y: number) => unknown)(-12, 34);
+    (slimM1.scale as (x: number, y: number) => unknown)(1.25, 0.75);
+    (stockM1.scale as (x: number, y: number) => unknown)(1.25, 0.75);
+    expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(stockM1.matrix as Float32Array));
+    // multiply(rhs, out) MUST return out.matrix Float32Array (exact stock contract!)
+    const slimOut = new SlimTransformMatrix();
+    const stockOut = new StockTransformMatrix();
+    const slimMulRet = (slimM1.multiply as (r: unknown, o: unknown) => Float32Array)(slimM2, slimOut);
+    const stockMulRet = (stockM1.multiply as (r: unknown, o: unknown) => Float32Array)(stockM2, stockOut);
+    expect(slimMulRet).toBe(slimOut.matrix);
+    expect(Array.from(slimMulRet)).toEqual(Array.from(stockMulRet));
+    // multiplyWithOffset, copyFrom, setTransform, getX/getY, setQuad (roundPixels=false & true & custom out), copyToContext/setToContext
+    (slimOut.multiplyWithOffset as (s: unknown, ox: number, oy: number) => unknown)(slimM2, -15, 22);
+    (stockOut.multiplyWithOffset as (s: unknown, ox: number, oy: number) => unknown)(stockM2, -15, 22);
+    expect(Array.from(slimOut.matrix as Float32Array)).toEqual(Array.from(stockOut.matrix as Float32Array));
+    expect((slimOut.getX as (x: number, y: number) => number)(17, -9)).toBe((stockOut.getX as (x: number, y: number) => number)(17, -9));
+    expect((slimOut.getY as (x: number, y: number) => number)(17, -9)).toBe((stockOut.getY as (x: number, y: number) => number)(17, -9));
+    expect(Array.from((slimOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, false))).toEqual(
+      Array.from((stockOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, false)),
+    );
+    const customQuad = new Float32Array(8);
+    expect(Array.from((slimOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, true, customQuad))).toEqual(
+      Array.from((stockOut.setQuad as (...a: unknown[]) => Float32Array)(-10, -20, 40, 60, true, new Float32Array(8))),
+    );
+    const ctxOps: string[] = [];
+    const fakeMatCtx = {
+      transform: (...a: number[]) => ctxOps.push(`t:${a.join(',')}`),
+      setTransform: (...a: number[]) => ctxOps.push(`s:${a.join(',')}`),
+    };
+    expect((slimOut.copyToContext as (c: unknown) => unknown)(fakeMatCtx)).toBe(fakeMatCtx);
+    expect((slimOut.setToContext as (c: unknown) => unknown)(fakeMatCtx)).toBe(fakeMatCtx);
+    expect(ctxOps).toHaveLength(2);
+    (slimM1.copyFrom as (s: unknown) => unknown)(slimOut);
+    expect(Array.from(slimM1.matrix as Float32Array)).toEqual(Array.from(slimOut.matrix as Float32Array));
+    (slimM1.setTransform as (...a: number[]) => unknown)(1, 2, 3, 4, 5, 6);
+    expect(Array.from(slimM1.matrix as Float32Array).slice(0, 6)).toEqual([1, 2, 3, 4, 5, 6]);
+    (slimM1.loadIdentity as () => unknown)();
+    expect(Array.from(slimM1.matrix as Float32Array).slice(0, 6)).toEqual([1, 0, 0, 1, 0, 0]);
+    expect(() => slimM1.rotationNormalized).toThrow(
+      /GameObjects\.Components\.TransformMatrix\.rotationNormalized[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+    for (const prunedMatMethod of [
+      'rotate',
+      'transform',
+      'transformPoint',
+      'invert',
+      'copyFromArray',
+      'copyToArray',
+      'decomposeMatrix',
+      'applyInverse',
+      'getXRound',
+      'getYRound',
+      'getCSSMatrix',
+    ]) {
+      expect(() => (slimM1[prunedMatMethod] as () => void)(), `TransformMatrix.${prunedMatMethod}`).toThrow(
+        new RegExp(`GameObjects\\.Components\\.TransformMatrix\\.${prunedMatMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    (slimM1.destroy as () => void)();
+    expect(slimM1.matrix).toBeNull();
+    expect(slimM1.quad).toBeNull();
+    expect(() => (slimM1.destroy as () => void)()).not.toThrow();
+
+    // 22d. Round-4K-4D: phaser-slim-transform.cjs differential mixin parity vs stock Transform.js + renderFlags bit 4 + angle/rotation wrap + 12 pruned fail-loud methods
+    const realTfMathConst = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/const.js'), () => {
+      throw new Error('Unexpected math/const require');
+    });
+    const realTfWrap = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/Wrap.js'), () => {
+      throw new Error('Unexpected math/Wrap require');
+    });
+    const realWrapAngle = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/angle/Wrap.js'), (id) => {
+      if (id === '../Wrap') return realTfWrap;
+      throw new Error(`Unexpected angle/Wrap require: ${id}`);
+    });
+    const realWrapAngleDegrees = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/angle/WrapDegrees.js'),
+      (id) => {
+        if (id === '../Wrap') return realTfWrap;
+        throw new Error(`Unexpected angle/WrapDegrees require: ${id}`);
+      },
+    );
+    const SlimTransformMixin = runCjsStub(PHASER_SLIM_TRANSFORM, (id) => {
+      if (id === 'phaser/src/math/const.js') return realTfMathConst;
+      if (id === 'phaser/src/math/angle/Wrap.js') return realWrapAngle;
+      if (id === 'phaser/src/math/angle/WrapDegrees.js') return realWrapAngleDegrees;
+      throw new Error(`Unexpected SlimTransform require: ${id}`);
+    }) as Record<string, unknown>;
+    const StockTransformMixin = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/components/Transform.js'),
+      (id) => {
+        if (id === '../../math/const') return realTfMathConst;
+        if (id === './TransformMatrix') return StockTransformMatrix;
+        if (id === '../../math/TransformXY') return () => ({ x: 0, y: 0 });
+        if (id === '../../math/angle/Wrap') return realWrapAngle;
+        if (id === '../../math/angle/WrapDegrees') return realWrapAngleDegrees;
+        if (id === '../../math/Vector2') return SlimVector2;
+        throw new Error(`Unexpected StockTransform require: ${id}`);
+      },
+    ) as Record<string, unknown>;
+
+    const makeTransformHost = (mixin: Record<string, unknown>) => {
+      const HostCtor = (
+        realPhaserClass as unknown as (def: Record<string, unknown>) => new () => Record<string, unknown>
+      )({
+        Mixins: [mixin],
+        initialize: function (this: Record<string, unknown>) {
+          this.renderFlags = 15;
+        },
+      });
+      return new HostCtor();
+    };
+    const slimTf = makeTransformHost(SlimTransformMixin);
+    const stockTf = makeTransformHost(StockTransformMixin);
+    const snapTf = (o: Record<string, unknown>) => ({
+      has: o.hasTransformComponent,
+      x: o.x,
+      y: o.y,
+      z: o.z,
+      w: o.w,
+      scale: o.scale,
+      scaleX: o.scaleX,
+      scaleY: o.scaleY,
+      rotation: o.rotation,
+      angle: o.angle,
+      flags: o.renderFlags,
+    });
+    expect(snapTf(slimTf)).toEqual(snapTf(stockTf));
+    // Exercise setPosition / setScale / setRotation / scaleX=0 & scaleY=0 renderFlags bit-4 edge cases / angle wrap
+    for (const step of [
+      (o: Record<string, unknown>) => (o.setPosition as (x?: number, y?: number, z?: number, w?: number) => unknown)(12),
+      (o: Record<string, unknown>) => (o.setPosition as (x?: number, y?: number, z?: number, w?: number) => unknown)(10, 20, 3, 4),
+      (o: Record<string, unknown>) => (o.setScale as (x?: number, y?: number) => unknown)(0, 2),
+      (o: Record<string, unknown>) => {
+        o.scaleY = 3; // scaleX is STILL 0, so renderFlags bit 4 MUST stay cleared!
+      },
+      (o: Record<string, unknown>) => {
+        o.scaleX = -1.5; // now both non-zero, bit 4 MUST restore!
+      },
+      (o: Record<string, unknown>) => {
+        o.scale = 0;
+      },
+      (o: Record<string, unknown>) => {
+        o.scale = 2.5;
+      },
+      (o: Record<string, unknown>) => (o.setRotation as (r?: number) => unknown)(Math.PI * 3.5),
+      (o: Record<string, unknown>) => {
+        o.angle = -270;
+      },
+      (o: Record<string, unknown>) => {
+        o.angle = 540;
+      },
+      (o: Record<string, unknown>) => (o.setRotation as () => unknown)(),
+    ]) {
+      step(slimTf);
+      step(stockTf);
+      expect(snapTf(slimTf)).toEqual(snapTf(stockTf));
+    }
+    for (const prunedTfMethod of [
+      'copyPosition',
+      'setRandomPosition',
+      'setAngle',
+      'setX',
+      'setY',
+      'setZ',
+      'setW',
+      'getLocalTransformMatrix',
+      'getWorldTransformMatrix',
+      'getLocalPoint',
+      'getWorldPoint',
+      'getParentRotation',
+    ]) {
+      expect(() => (slimTf[prunedTfMethod] as () => void)(), `Transform.${prunedTfMethod}`).toThrow(
+        new RegExp(`GameObjects\\.Components\\.Transform\\.${prunedTfMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {

@@ -21,21 +21,21 @@ export interface BundleBudgetLimits {
 export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_650 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against full-roster github/main@712427c5 (#546) + Phaser Slim Round-4K-4C
+  // Guardrails calibrated against full-roster github/main + Phaser Slim Round-4K-4D
   // 7-chunk zero-cycle build (phaser-engine, game-audio, game-data, game-sim, game-render, game-ui,
-  // index; dist raw ~3,133 KB / gz9 ~867 KB, leaving ~317 KB raw / ~73 KB gz headroom for full
+  // index; dist raw ~3,130 KB / gz9 ~866 KB, leaving ~320 KB raw / ~74 KB gz headroom for full
   // 8-team feature expansion while keeping every single JS chunk strictly <= 1024 KiB, index.html
-  // <= 12 KiB, and phaser-engine strictly locked <= 264 KiB [-77.7% vs stock Phaser]):
-  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4K-4B (~272 KB),
-  // Round-4K-4A (~278 KB), Round-4K-3 (~278 KB), Round-4K-2 (~289 KB), Round-4K-1 (~290 KB),
-  // Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB), Round-4G (~305 KB), Round-4F (~310 KB),
-  // Round-4E (~317 KB), Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB),
-  // Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB),
-  // Round-1 (~528 KB), or full Phaser (~1.19 MB).
+  // <= 12 KiB, and phaser-engine strictly locked <= 261 KiB [-77.9% vs stock Phaser]):
+  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4K-4C (~267 KB),
+  // Round-4K-4B (~272 KB), Round-4K-4A (~278 KB), Round-4K-3 (~278 KB), Round-4K-2 (~289 KB),
+  // Round-4K-1 (~290 KB), Round-4J-1 (~297 KB), Round-4I (~298 KB), Round-4H (~302 KB),
+  // Round-4G (~305 KB), Round-4F (~310 KB), Round-4E (~317 KB), Round-4D (~333 KB),
+  // Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB),
+  // Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full Phaser (~1.19 MB).
   maxTotalRawBytes: 3_450_000,
   maxTotalGzipBytes: 940_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
-  maxPhaserChunkBytes: 264 * 1024,
+  maxPhaserChunkBytes: 261 * 1024,
   maxIndexHtmlBytes: 12 * 1024,
   maxZipBytes: 960 * 1024,
   requiredChunkPrefixes: Object.freeze([
