@@ -1926,12 +1926,8 @@ export function drawTurretBarrelProfile(
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, -9.8, 2.3, barrelSteel);
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 31.5, 9.8, 2.3, barrelSteel);
         // Beveled inward launcher rail prongs at the fork tips:
-        // preserve legacy R90 0x181c24/0xd9cbb5 sub-layer then overpaint 100% cleanly with M5-6 obsidian contour (0x0c0f14)
-        // + barrelSteelTrim bevel + forward barrelCrownLip prong tips (exact s+28.3..s+36.2 footprint, 0% overlap on guides/disc/teeth)
-        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
-        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
-        setPendingFillStyle(COLOR_CHASSIS_TRIM, 1);
-        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
+        // single-pass M5-6 obsidian contour (0x0c0f14) + barrelSteelTrim bevel + forward barrelCrownLip prong tips
+        // (exact s+28.3..s+36.2 footprint, 0% overlap on guides/disc/teeth, zero dead overdraw)
         setPendingFillStyle(COLOR_BARREL_CONTOUR_DARK, 1);
         fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.3, 3.75, s + 36.2, 2.2, 9.2);
         setPendingFillStyle(barrelSteelTrim, 1);

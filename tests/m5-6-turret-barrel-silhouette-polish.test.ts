@@ -1093,6 +1093,15 @@ describe('M5-6 Turret Barrel Silhouette Readability Polish', () => {
           );
         }
 
+        // Audit R27-R3 #1 [P2]: zero dead overdraw (0 legacy 0xd9cbb5 trim tris & 0 0x181c24 outline tris in prong tip zone)
+        const deadProngTrimTris = g.triangles.filter((t) => t.color === CHASSIS_TRIM_HEX);
+        const deadProngOutlineTris = g.triangles.filter((t) => {
+          if (t.color !== CHASSIS_OUTLINE_HEX) return false;
+          return triLocalBounds(t, CX, CY, cos, sin, perpX, perpY).maxAx > s + 32.8;
+        });
+        expect(deadProngTrimTris.length, 'returning_blade emits 0 dead 0xd9cbb5 prong trim tris').toBe(0);
+        expect(deadProngOutlineTris.length, 'returning_blade emits 0 dead 0x181c24 prong outline tris').toBe(0);
+
         // All upgraded prong geometry precedes inner glowing guide strips & sawblade disc/teeth (0% overlap)
         const maxProngOrder = Math.max(...prongLip.map((t) => t.order));
         const thermal = resolveTurretThermalPalette(0.8, true, false, 0, false);
