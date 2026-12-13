@@ -5914,5 +5914,35 @@ describe('[Wave-18 P2-1] Cross-tab onboarding completion persistence', () => {
     ctrl.recordRunEnded({ finalTide: 1, kills: 3 });
     expect(ctrl.isNewTurretTipActive()).toBe(false);
     expect(ctrl.triggerNewTurretTip('mawbore')).toBe(false);
+
+    // 8. [Commit M11 hardening] Non-finite/non-positive dtMs, non-string turretId, and same-frame thermal-rescue expiry snapshot
+    expect(ctrl.triggerNewTurretTip(null as unknown as 'ashlance')).toBe(false);
+    expect(ctrl.triggerNewTurretTip(123 as unknown as 'ashlance')).toBe(false);
+    expect(ctrl.triggerNewTurretTip('ashlance')).toBe(true);
+    for (const badDt of [Number.NaN, 0, -50, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(ctrl.step(badDt, 'combat', false)).toBe(false);
+    }
+    expect(ctrl.step(ONBOARDING_NEW_TURRET_TIP_DURATION_MS - 1, 'combat', false)).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(true);
+    expect(ctrl.step(1, 'combat', false)).toBe(false);
+    expect(ctrl.isNewTurretTipActive()).toBe(false);
+
+    // Same-frame thermal rescue expiry must NOT consume turret-tip countdown in the exact frame thermal rescue expires
+    const rescueThenTipCtrl = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    rescueThenTipCtrl.recordCardPicked();
+    rescueThenTipCtrl.step(ONBOARDING_CONFIRM_DONE_MS, 'combat', false);
+    expect(rescueThenTipCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(rescueThenTipCtrl.triggerNewTurretTip('tidereel')).toBe(true);
+    // Advance full ONBOARDING_THERMAL_RESCUE_DURATION_MS (7500ms > 6500ms) in one tick:
+    // thermal rescue expires this frame, so hadThermalRescueBefore freezes turretTipRemainingMs at full 6500ms!
+    rescueThenTipCtrl.step(ONBOARDING_THERMAL_RESCUE_DURATION_MS, 'combat', false);
+    expect(rescueThenTipCtrl.isThermalRescueActive()).toBe(false);
+    expect(rescueThenTipCtrl.isNewTurretTipActive()).toBe(true);
+    rescueThenTipCtrl.step(ONBOARDING_NEW_TURRET_TIP_DURATION_MS - 1, 'combat', false);
+    expect(rescueThenTipCtrl.isNewTurretTipActive()).toBe(true);
+    rescueThenTipCtrl.step(1, 'combat', false);
+    expect(rescueThenTipCtrl.isNewTurretTipActive()).toBe(false);
   });
 });

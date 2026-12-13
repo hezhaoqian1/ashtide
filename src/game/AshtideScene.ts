@@ -86,6 +86,7 @@ import {
   formatBootSaveRecoveryNotice,
   formatRunStartLoadoutCue,
   formatUpgradeDetailTitle,
+  formatUpgradeSubHint,
   isFutureVersionConflictError,
   type RunSettlementViewState,
   type RunStartLoadoutChange,
@@ -1136,6 +1137,40 @@ function computeStringListFnv1aHash(list: readonly string[]): number {
     hash = Math.imul(hash ^ 0x7c, 16777619);
   }
   return hash;
+}
+
+function resolveSingleAppliedRuleCardId(
+  appliedUpgrades: readonly string[],
+  ownedTuningCounts: Readonly<Record<string, number>> | undefined,
+): string {
+  let found = '';
+  for (let i = 0; i < appliedUpgrades.length; i += 1) {
+    const id = appliedUpgrades[i];
+    if (typeof id !== 'string' || id.length === 0) {
+      return '';
+    }
+    const ownedTuningCount =
+      ownedTuningCounts !== undefined &&
+      Object.prototype.hasOwnProperty.call(ownedTuningCounts, id)
+        ? ownedTuningCounts[id]
+        : 0;
+    if (
+      Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, id) ||
+      (typeof ownedTuningCount === 'number' &&
+        Number.isFinite(ownedTuningCount) &&
+        ownedTuningCount > 0)
+    ) {
+      continue;
+    }
+    if (getAnyKnownCardDef(id) === undefined) {
+      return '';
+    }
+    if (found.length > 0) {
+      return '';
+    }
+    found = id;
+  }
+  return found;
 }
 
 function collectActiveSynergyPartnerNames(
@@ -8442,6 +8477,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpgradeOverlayLastAppliedId = '';
   private lastUpgradeOverlaySynergyMask = -1;
   private lastUpgradeOverlaySameArchMask = -1;
+  private lastUpgradeOverlayOnboardingT3 = false;
   private lastUpgradeOverlayRelicSheenTick = -1;
   private lastUpgradeOverlayObBannerVisible = false;
   private lastUpgradeOverlayObShowingConfirm = false;
@@ -8484,6 +8520,15 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpgradeDetailTitleAppliedHash = 0;
   private lastUpgradeDetailTitleShowSameArch = false;
   private lastUpgradeDetailTitleCached = '';
+  private lastUpgradeSubHintTouchMode: boolean | null = null;
+  private lastUpgradeSubHintFieldTuning: boolean | null = null;
+  private lastUpgradeSubHintKeyHint = '';
+  private lastUpgradeSubHintT3BuildLink = false;
+  private lastUpgradeSubHintHasSynergy = false;
+  private lastUpgradeSubHintHasSameArch = false;
+  private lastUpgradeSubHintOwnedCardId = '';
+  private lastUpgradeSubHintText = '';
+  private lastUpgradeSubHintHighlighted = false;
   private lastArmoryStatsFooterScale = 1;
   private lastShowcaseHintScale = 1;
   private lastPausedBackdropMode: 0 | 1 | 2 = 0;
@@ -55943,6 +55988,15 @@ export class AshtideScene extends Phaser.Scene {
     this.lastUpgradeDetailTitleAppliedHash = 0;
     this.lastUpgradeDetailTitleShowSameArch = false;
     this.lastUpgradeDetailTitleCached = '';
+    this.lastUpgradeSubHintTouchMode = null;
+    this.lastUpgradeSubHintFieldTuning = null;
+    this.lastUpgradeSubHintKeyHint = '';
+    this.lastUpgradeSubHintT3BuildLink = false;
+    this.lastUpgradeSubHintHasSynergy = false;
+    this.lastUpgradeSubHintHasSameArch = false;
+    this.lastUpgradeSubHintOwnedCardId = '';
+    this.lastUpgradeSubHintText = '';
+    this.lastUpgradeSubHintHighlighted = false;
     for (let i = 0; i < this._upgradeCardSlots.length; i += 1) {
       const slot = this._upgradeCardSlots[i]!;
       slot.summaryAppliedText = '';
@@ -55976,6 +56030,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastUpgradeOverlayLastAppliedId = '';
     this.lastUpgradeOverlaySynergyMask = -1;
     this.lastUpgradeOverlaySameArchMask = -1;
+    this.lastUpgradeOverlayOnboardingT3 = false;
     this.lastUpgradeOverlayRelicSheenTick = -1;
     this.lastUpgradeOverlayObBannerVisible = false;
     this.lastUpgradeOverlayObShowingConfirm = false;
@@ -56325,6 +56380,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastUpgradeOverlayLastAppliedId === lastAppliedId &&
         this.lastUpgradeOverlaySynergyMask === synergyMask &&
         this.lastUpgradeOverlaySameArchMask === sameArchMask &&
+        this.lastUpgradeOverlayOnboardingT3 === onboardingT3SameArchEnabled &&
         this.lastUpgradeOverlayRelicSheenTick === relicSheenTick &&
         this.lastUpgradeOverlayObBannerVisible === obBannerVisible &&
         this.lastUpgradeOverlayObShowingConfirm === obShowingConfirm &&
@@ -56368,7 +56424,7 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       g.clear();
-      this.renderUpgradeOverlay(g, appliedHash);
+      this.renderUpgradeOverlay(g, appliedHash, synergyMask, sameArchMask);
       this.lastOverlayHadGraphics = true;
       this.lastUpgradeOverlayValid = true;
       this.lastUpgradeOverlayTide = this.sim.tide;
@@ -56385,6 +56441,7 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpgradeOverlayLastAppliedId = lastAppliedId;
       this.lastUpgradeOverlaySynergyMask = synergyMask;
       this.lastUpgradeOverlaySameArchMask = sameArchMask;
+      this.lastUpgradeOverlayOnboardingT3 = onboardingT3SameArchEnabled;
       this.lastUpgradeOverlayRelicSheenTick = relicSheenTick;
       this.lastUpgradeOverlayObBannerVisible = obBannerVisible;
       this.lastUpgradeOverlayObShowingConfirm = obShowingConfirm;
@@ -56722,6 +56779,8 @@ export class AshtideScene extends Phaser.Scene {
   private renderUpgradeOverlay(
     g: Phaser.GameObjects.Graphics,
     appliedHash = computeStringListFnv1aHash(this.sim.appliedUpgrades),
+    synergyMask?: number,
+    sameArchMask?: number,
   ): void {
     if (!this.ensureUpgradeOverlayHud()) {
       return;
@@ -56749,15 +56808,73 @@ export class AshtideScene extends Phaser.Scene {
     this.setTextIfChanged(this.upgradeHeader, `第 ${this.sim.tide} 潮肃清 · ${headerSuffix}`);
     this.setColorIfChanged(this.upgradeHeader, isFieldTuning ? '#5eead4' : '#fef3c7');
     this.upgradeHeader.setVisible(true);
-    this.setTextIfChanged(
+
+    const singleRuleCardId =
+      !isFieldTuning && this.sim.tide === 3 && isOnboardingT3DraftActiveSim(this.sim)
+        ? resolveSingleAppliedRuleCardId(this.sim.appliedUpgrades, this.sim.ownedTuningCounts)
+        : '';
+    const isOnboardingT3BuildLink = singleRuleCardId.length > 0;
+    let effSynergyMask = synergyMask;
+    let effSameArchMask = sameArchMask;
+    if (isOnboardingT3BuildLink && (effSynergyMask === undefined || effSameArchMask === undefined)) {
+      effSynergyMask = 0;
+      effSameArchMask = 0;
+      for (let i = 0; i < displayCount; i += 1) {
+        const c = choices[i];
+        if (!c || c.kind === 'field_tuning') {
+          continue;
+        }
+        if (hasActiveSynergyPartner(c.id, this.sim.appliedUpgrades)) {
+          effSynergyMask |= 1 << i;
+        } else if (
+          hasActiveSameArchetypePartner(
+            c.id,
+            this.resolveUpgradeChoiceArchetype(c, false),
+            this.sim.appliedUpgrades,
+          )
+        ) {
+          effSameArchMask |= 1 << i;
+        }
+      }
+    }
+    const subHintHasSynergy = isOnboardingT3BuildLink && (effSynergyMask ?? 0) !== 0;
+    const subHintHasSameArch = isOnboardingT3BuildLink && (effSameArchMask ?? 0) !== 0;
+    const subHintOwnedCardId = singleRuleCardId;
+    if (
+      this.lastUpgradeSubHintTouchMode !== isTouchMode ||
+      this.lastUpgradeSubHintFieldTuning !== isFieldTuning ||
+      this.lastUpgradeSubHintKeyHint !== keyHintList ||
+      this.lastUpgradeSubHintT3BuildLink !== isOnboardingT3BuildLink ||
+      this.lastUpgradeSubHintHasSynergy !== subHintHasSynergy ||
+      this.lastUpgradeSubHintHasSameArch !== subHintHasSameArch ||
+      this.lastUpgradeSubHintOwnedCardId !== subHintOwnedCardId ||
+      this.lastUpgradeSubHintText.length === 0
+    ) {
+      const ownedCardName =
+        subHintOwnedCardId.length > 0 ? (getAnyKnownCardDef(subHintOwnedCardId)?.name ?? '') : '';
+      const subHintView = formatUpgradeSubHint({
+        isTouchMode,
+        isFieldTuning,
+        keyHintList,
+        isOnboardingT3BuildLink,
+        hasDirectSynergy: subHintHasSynergy,
+        hasSameArchetype: subHintHasSameArch,
+        ownedCardName,
+      });
+      this.lastUpgradeSubHintTouchMode = isTouchMode;
+      this.lastUpgradeSubHintFieldTuning = isFieldTuning;
+      this.lastUpgradeSubHintKeyHint = keyHintList;
+      this.lastUpgradeSubHintT3BuildLink = isOnboardingT3BuildLink;
+      this.lastUpgradeSubHintHasSynergy = subHintHasSynergy;
+      this.lastUpgradeSubHintHasSameArch = subHintHasSameArch;
+      this.lastUpgradeSubHintOwnedCardId = subHintOwnedCardId;
+      this.lastUpgradeSubHintText = subHintView.text;
+      this.lastUpgradeSubHintHighlighted = subHintView.highlighted;
+    }
+    this.setTextIfChanged(this.upgradeSubHint, this.lastUpgradeSubHintText);
+    this.setColorIfChanged(
       this.upgradeSubHint,
-      isTouchMode
-        ? isFieldTuning
-          ? '轻点一张卡片挑选野战整备'
-          : '轻点选卡 · 长按卡片查看精确数值'
-        : isFieldTuning
-          ? `点击卡片或按数字键 ${keyHintList} 挑选一项野战整备`
-          : `点击或按 ${keyHintList} 选卡 · 悬停查看精确数值`,
+      this.lastUpgradeSubHintHighlighted ? '#fde68a' : '#cbd5e1',
     );
     this.upgradeSubHint.setAlpha(this.upgradeInputLockMs > 0 ? 0.55 : 0.95);
     this.upgradeSubHint.setVisible(true);
