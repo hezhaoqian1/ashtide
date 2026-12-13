@@ -1,4 +1,11 @@
-import { DEFAULT_FEEL_CONFIG, clamp, clamp01, normalizeFeelConfig, sanitizeDtMs } from './config';
+import {
+  DEFAULT_FEEL_CONFIG,
+  clamp,
+  clamp01,
+  normalizeFeelConfig,
+  sanitizeCooldownDtMs,
+  sanitizeDtMs,
+} from './config';
 import type { DamageNumberTierConfig, DamageNumbersConfig, PartialFeelConfig } from './config';
 import type { RenderRoadBounds } from './contracts';
 import { PALETTE } from './palette';
@@ -6041,7 +6048,7 @@ export class DamageNumberPool {
   }
 
   advancePendingReveals(rawDtMs: number): void {
-    const dt = sanitizeDtMs(rawDtMs);
+    const dt = sanitizeCooldownDtMs(rawDtMs);
     if (dt === 0) {
       return;
     }
