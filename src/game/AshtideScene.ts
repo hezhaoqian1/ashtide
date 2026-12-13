@@ -3732,12 +3732,18 @@ export function fillMiteredChevronFast(
     typeof g.fillTriangle !== 'function' ||
     (!skipFillStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cx) ||
+    Math.abs(cx) > 1e6 ||
     !Number.isFinite(apexY) ||
+    Math.abs(apexY) > 1e6 ||
     !Number.isFinite(wingY) ||
+    Math.abs(wingY) > 1e6 ||
     !Number.isFinite(halfW) ||
     halfW <= 0 ||
+    halfW > 1e4 ||
     !Number.isFinite(thickness) ||
     thickness <= 0 ||
+    thickness > 1e4 ||
+    (!skipFillStyle && !Number.isFinite(color)) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3770,15 +3776,25 @@ export function fillMiteredChevronFast(
   const rightInnerY = wingY - ny;
   if (
     !Number.isFinite(leftOuterX) ||
+    Math.abs(leftOuterX) > 1e6 ||
     !Number.isFinite(leftOuterY) ||
+    Math.abs(leftOuterY) > 1e6 ||
     !Number.isFinite(leftInnerX) ||
+    Math.abs(leftInnerX) > 1e6 ||
     !Number.isFinite(leftInnerY) ||
+    Math.abs(leftInnerY) > 1e6 ||
     !Number.isFinite(apexOuterY) ||
+    Math.abs(apexOuterY) > 1e6 ||
     !Number.isFinite(apexInnerY) ||
+    Math.abs(apexInnerY) > 1e6 ||
     !Number.isFinite(rightOuterX) ||
+    Math.abs(rightOuterX) > 1e6 ||
     !Number.isFinite(rightOuterY) ||
+    Math.abs(rightOuterY) > 1e6 ||
     !Number.isFinite(rightInnerX) ||
-    !Number.isFinite(rightInnerY)
+    Math.abs(rightInnerX) > 1e6 ||
+    !Number.isFinite(rightInnerY) ||
+    Math.abs(rightInnerY) > 1e6
   ) {
     return;
   }
@@ -3821,12 +3837,18 @@ export function fillMiteredHorizontalChevronFast(
     typeof g.fillTriangle !== 'function' ||
     (!skipFillStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cy) ||
+    Math.abs(cy) > 1e6 ||
     !Number.isFinite(apexX) ||
+    Math.abs(apexX) > 1e6 ||
     !Number.isFinite(wingX) ||
+    Math.abs(wingX) > 1e6 ||
     !Number.isFinite(halfH) ||
     halfH <= 0 ||
+    halfH > 1e4 ||
     !Number.isFinite(thickness) ||
     thickness <= 0 ||
+    thickness > 1e4 ||
+    (!skipFillStyle && !Number.isFinite(color)) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3859,15 +3881,25 @@ export function fillMiteredHorizontalChevronFast(
   const bottomInnerY = cy + halfH - ny;
   if (
     !Number.isFinite(topOuterX) ||
+    Math.abs(topOuterX) > 1e6 ||
     !Number.isFinite(topOuterY) ||
+    Math.abs(topOuterY) > 1e6 ||
     !Number.isFinite(topInnerX) ||
+    Math.abs(topInnerX) > 1e6 ||
     !Number.isFinite(topInnerY) ||
+    Math.abs(topInnerY) > 1e6 ||
     !Number.isFinite(apexOuterX) ||
+    Math.abs(apexOuterX) > 1e6 ||
     !Number.isFinite(apexInnerX) ||
+    Math.abs(apexInnerX) > 1e6 ||
     !Number.isFinite(bottomOuterX) ||
+    Math.abs(bottomOuterX) > 1e6 ||
     !Number.isFinite(bottomOuterY) ||
+    Math.abs(bottomOuterY) > 1e6 ||
     !Number.isFinite(bottomInnerX) ||
-    !Number.isFinite(bottomInnerY)
+    Math.abs(bottomInnerX) > 1e6 ||
+    !Number.isFinite(bottomInnerY) ||
+    Math.abs(bottomInnerY) > 1e6
   ) {
     return;
   }
@@ -24918,7 +24950,7 @@ export class AshtideScene extends Phaser.Scene {
                         Number.isFinite(p.fuseTicks) &&
                         p.fuseTicks > 0
                       ? Math.max(0, Math.min(1, 1 - p.fuseRemainingTicks / p.fuseTicks))
-                      : 0;
+                      : 0.5;
                 const shellScale = 1 + 0.48 * Math.sin(Math.PI * mortarProg);
                 const shellR = baseShellR * shellScale;
                 const minRear = shellR * 1.45 + 1.6;
