@@ -728,7 +728,7 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
 }
 
 function drawShowcaseTurretAndMuzzle(
-  g: GraphicsLike, state: TurretShowcaseRenderState, flashVisible: boolean, effFlash: number,
+  g: GraphicsLike, state: TurretShowcaseRenderState, flashVisible: boolean, effFlash: number, reducedMotion = false,
 ): void {
   const def = state.turretDef;
   if (def === null) return;
@@ -758,23 +758,24 @@ function drawShowcaseTurretAndMuzzle(
 
   const muzzleA = clamp01(finiteOr(state.muzzleFlashAlpha, 0));
   if (muzzleA > 0.02) {
+    const muzzleFlash = reducedMotion ? 0 : effFlash;
     const cos = Math.cos(safeAimAngle), sin = Math.sin(safeAimAngle);
     const perpX = -sin, perpY = cos;
     const tipOffset = hasOwn(MUZZLE_TIP_OFFSET, def.delivery) ? MUZZLE_TIP_OFFSET[def.delivery] : 37.5;
     const baseDist = Math.max(18, tipOffset - safeRecoil);
     const mx = SHOWCASE_TURRET_X + cos * baseDist, my = SHOWCASE_TURRET_Y + sin * baseDist;
     const brightBoost = clamp01((muzzleA - 0.25) / 0.35);
-    const outerLen = 10 + 10 * effFlash, outerHalfW = 4.5 + 3.5 * effFlash;
+    const outerLen = 10 + 10 * muzzleFlash, outerHalfW = 4.5 + 3.5 * muzzleFlash;
     const outerLow = lerpColorHex(0xb45309, 0xd97706, brightBoost);
     const outerHigh = lerpColorHex(0xf59e0b, 0xfde047, brightBoost);
-    const outerAlpha = clamp((0.42 + (0.34 + 0.16 * brightBoost) * effFlash) * muzzleA, 0, 0.94);
-    g.fillStyle(lerpColorHex(outerLow, outerHigh, effFlash), outerAlpha);
+    const outerAlpha = clamp((0.42 + (0.34 + 0.16 * brightBoost) * muzzleFlash) * muzzleA, 0, 0.94);
+    g.fillStyle(lerpColorHex(outerLow, outerHigh, muzzleFlash), outerAlpha);
     g.fillTriangle(mx + perpX * outerHalfW, my + perpY * outerHalfW, mx + cos * outerLen, my + sin * outerLen, mx - perpX * outerHalfW, my - perpY * outerHalfW);
-    if (effFlash > 0 && brightBoost > 0) {
-      const coreAlpha = clamp(0.92 * effFlash * muzzleA * brightBoost, 0, 0.96);
+    if (muzzleFlash > 0 && brightBoost > 0) {
+      const coreAlpha = clamp(0.92 * muzzleFlash * muzzleA * brightBoost, 0, 0.96);
       if (coreAlpha > 0.01) {
-        const coreLen = 6 + 7 * effFlash, coreHalfW = 2.2 + 1.8 * effFlash;
-        g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, effFlash), coreAlpha);
+        const coreLen = 6 + 7 * muzzleFlash, coreHalfW = 2.2 + 1.8 * muzzleFlash;
+        g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, muzzleFlash), coreAlpha);
         g.fillTriangle(mx + perpX * coreHalfW, my + perpY * coreHalfW, mx + cos * coreLen, my + sin * coreLen, mx - perpX * coreHalfW, my - perpY * coreHalfW);
       }
     }
@@ -1023,8 +1024,11 @@ export function drawTurretShowcaseModal(
       drawShowcaseBurnZone(g, state.burnZones[i], flashVisible, effFlash, elapsedMs, reducedMotion, 'foreground');
     }
   }
-  drawShowcaseDummies(g, state, effFlash);
-  drawShowcaseTurretAndMuzzle(g, state, flashVisible, effFlash);
+  // Suppress pure-white 0xfffbeb transient dummy hit-flash disks & muzzle cores under reducedMotion
+  // while keeping static burnZone/barrel effFlash parity with standalone drawBurnZone(reducedMotion).
+  const transientFlash = reducedMotion ? 0 : effFlash;
+  drawShowcaseDummies(g, state, transientFlash);
+  drawShowcaseTurretAndMuzzle(g, state, flashVisible, effFlash, reducedMotion);
   const projCount = state.projectiles.length;
   if (projCount === 1) {
     const proj = state.projectiles[0];
