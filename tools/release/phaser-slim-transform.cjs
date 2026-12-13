@@ -15,32 +15,9 @@
 var MATH_CONST = require('phaser/src/math/const.js');
 var WrapAngle = require('phaser/src/math/angle/Wrap.js');
 var WrapAngleDegrees = require('phaser/src/math/angle/WrapDegrees.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var _FLAG = 4;
-
-var PRUNED_METHODS = [
-    'copyPosition',
-    'setRandomPosition',
-    'setAngle',
-    'setX',
-    'setY',
-    'setZ',
-    'setW',
-    'getLocalTransformMatrix',
-    'getWorldTransformMatrix',
-    'getLocalPoint',
-    'getWorldPoint',
-    'getParentRotation'
-];
-
-function unsupportedSlimTransform (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.Components.Transform.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser Transform helpers.'
-    );
-}
 
 var Transform = {
 
@@ -195,15 +172,10 @@ var Transform = {
 
 };
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        Transform[name] = function ()
-        {
-            unsupportedSlimTransform(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    Transform,
+    'GameObjects.Components.Transform',
+    'copyPosition setRandomPosition setAngle setX setY setZ setW getLocalTransformMatrix getWorldTransformMatrix getLocalPoint getWorldPoint getParentRotation'
+);
 
 module.exports = Transform;

@@ -9,7 +9,11 @@
  * - WCAG 2.1 compliant industrial wasteland palette & Flash-OFF monotonic luminance safety.
  */
 
-import { tryFillConvexPolyFanFastBatch } from './fastGraphicsBatch';
+import {
+  tryFillConvexPolyFanFastBatch,
+  tryFillPentagonFanFastBatch,
+  tryFillQuadFastBatch,
+} from './fastGraphicsBatch';
 import {
   TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE,
   TRANSIENT_FX_MIN_STROKE_WIDTH_PX,
@@ -858,6 +862,7 @@ const QUAD_CLIP_BUF_B = new Float64Array(16);
 const PILL_OUTLINE_SCRATCH = new Float64Array(16); // 8 chamfered pill outline vertices [x, y, ...]
 const CARD_SEG_SCRATCH = new Float64Array(40); // Up to 10 card-icon / corner-bracket segments [x0, y0, x1, y1, ...]
 const CARD_POLY_SCRATCH = new Float64Array(16); // Up to 8 card-icon / crest polyline vertices [x, y, ...]
+const FAST_FAN_SCRATCH_XY = new Float64Array(48); // Up to 24 convex-polygon fan vertices [x, y, ...] (Zero-GC)
 const CARD_CLIP_SCRATCH: { minX: number; maxX: number; minY: number; maxY: number } = {
   minX: 0,
   maxX: 0,
@@ -1313,6 +1318,15 @@ export function fillPolyDisk(
   const table = selectUnitCircle(segs);
   const count = table.length >> 1;
   if (typeof g.fillTriangle === 'function') {
+    if (count * 2 <= FAST_FAN_SCRATCH_XY.length) {
+      for (let i = 0; i < count; i += 1) {
+        FAST_FAN_SCRATCH_XY[i * 2] = cx + table[i * 2]! * r;
+        FAST_FAN_SCRATCH_XY[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+      }
+      if (tryFillConvexPolyFanFastBatch(g, FAST_FAN_SCRATCH_XY, count)) {
+        return;
+      }
+    }
     const firstX = cx + table[0]! * r;
     const firstY = cy + table[1]! * r;
     let px = cx + table[2]! * r;
@@ -1441,13 +1455,20 @@ function fillFlatHex(
   r: number,
 ): void {
   if (typeof g.fillTriangle === 'function') {
-    const x0 = cx + UNIT_CIRCLE_6_FLAT[0]! * r;
-    const y0 = cy + UNIT_CIRCLE_6_FLAT[1]! * r;
-    let px = cx + UNIT_CIRCLE_6_FLAT[2]! * r;
-    let py = cy + UNIT_CIRCLE_6_FLAT[3]! * r;
+    for (let i = 0; i < 6; i += 1) {
+      FAST_FAN_SCRATCH_XY[i * 2] = cx + UNIT_CIRCLE_6_FLAT[i * 2]! * r;
+      FAST_FAN_SCRATCH_XY[i * 2 + 1] = cy + UNIT_CIRCLE_6_FLAT[i * 2 + 1]! * r;
+    }
+    if (tryFillConvexPolyFanFastBatch(g, FAST_FAN_SCRATCH_XY, 6)) {
+      return;
+    }
+    const x0 = FAST_FAN_SCRATCH_XY[0]!;
+    const y0 = FAST_FAN_SCRATCH_XY[1]!;
+    let px = FAST_FAN_SCRATCH_XY[2]!;
+    let py = FAST_FAN_SCRATCH_XY[3]!;
     for (let i = 2; i < 6; i += 1) {
-      const nx = cx + UNIT_CIRCLE_6_FLAT[i * 2]! * r;
-      const ny = cy + UNIT_CIRCLE_6_FLAT[i * 2 + 1]! * r;
+      const nx = FAST_FAN_SCRATCH_XY[i * 2]!;
+      const ny = FAST_FAN_SCRATCH_XY[i * 2 + 1]!;
       g.fillTriangle(x0, y0, px, py, nx, ny);
       px = nx;
       py = ny;
@@ -1471,8 +1492,14 @@ function fillDiamond(
   ry: number,
 ): void {
   if (typeof g.fillTriangle === 'function') {
-    g.fillTriangle(cx, cy - ry, cx + rx, cy, cx, cy + ry);
-    g.fillTriangle(cx, cy - ry, cx, cy + ry, cx - rx, cy);
+    const topY = cy - ry;
+    const rightX = cx + rx;
+    const botY = cy + ry;
+    const leftX = cx - rx;
+    if (!tryFillQuadFastBatch(g, cx, topY, rightX, cy, cx, botY, leftX, cy)) {
+      g.fillTriangle(cx, topY, rightX, cy, cx, botY);
+      g.fillTriangle(cx, topY, cx, botY, leftX, cy);
+    }
     return;
   }
   g.beginPath();
@@ -1568,11 +1595,34 @@ function fillClippedDiamondRect(
     return;
   }
   if (typeof g.fillTriangle === 'function') {
+    if (rightArea > 1e-6 && leftArea > 1e-6) {
+      if (!tryFillQuadFastBatch(g, topX, topY, rightX, rightY, botX, botY, leftX, leftY)) {
+        g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
+        g.fillTriangle(topX, topY, botX, botY, leftX, leftY);
+      }
+      return;
+    }
     if (rightArea > 1e-6) {
-      g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
+      FAST_FAN_SCRATCH_XY[0] = topX;
+      FAST_FAN_SCRATCH_XY[1] = topY;
+      FAST_FAN_SCRATCH_XY[2] = rightX;
+      FAST_FAN_SCRATCH_XY[3] = rightY;
+      FAST_FAN_SCRATCH_XY[4] = botX;
+      FAST_FAN_SCRATCH_XY[5] = botY;
+      if (!tryFillConvexPolyFanFastBatch(g, FAST_FAN_SCRATCH_XY, 3)) {
+        g.fillTriangle(topX, topY, rightX, rightY, botX, botY);
+      }
     }
     if (leftArea > 1e-6) {
-      g.fillTriangle(topX, topY, botX, botY, leftX, leftY);
+      FAST_FAN_SCRATCH_XY[0] = topX;
+      FAST_FAN_SCRATCH_XY[1] = topY;
+      FAST_FAN_SCRATCH_XY[2] = botX;
+      FAST_FAN_SCRATCH_XY[3] = botY;
+      FAST_FAN_SCRATCH_XY[4] = leftX;
+      FAST_FAN_SCRATCH_XY[5] = leftY;
+      if (!tryFillConvexPolyFanFastBatch(g, FAST_FAN_SCRATCH_XY, 3)) {
+        g.fillTriangle(topX, topY, botX, botY, leftX, leftY);
+      }
     }
     return;
   }
@@ -1683,8 +1733,10 @@ function fillConvexQuad(
   y3: number,
 ): void {
   if (typeof g.fillTriangle === 'function') {
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    }
     return;
   }
   g.beginPath();
@@ -1708,6 +1760,15 @@ function fillConvexTablePoly(
     return;
   }
   if (typeof g.fillTriangle === 'function') {
+    if (count * 2 <= FAST_FAN_SCRATCH_XY.length) {
+      for (let i = 0; i < count; i += 1) {
+        FAST_FAN_SCRATCH_XY[i * 2] = cx + table[i * 2]! * scale;
+        FAST_FAN_SCRATCH_XY[i * 2 + 1] = cy + table[i * 2 + 1]! * scale;
+      }
+      if (tryFillConvexPolyFanFastBatch(g, FAST_FAN_SCRATCH_XY, count)) {
+        return;
+      }
+    }
     const x0 = cx + table[0]! * scale;
     const y0 = cy + table[1]! * scale;
     let px = cx + table[2]! * scale;
@@ -1748,10 +1809,24 @@ function fillChamferedCard(
     const y4 = y + h;
     const x5 = x;
     const y5 = y + h - chamfer;
-    g.fillTriangle(x, y, x1, y1, x2, y2);
-    g.fillTriangle(x, y, x2, y2, x3, y3);
-    g.fillTriangle(x, y, x3, y3, x4, y4);
-    g.fillTriangle(x, y, x4, y4, x5, y5);
+    FAST_FAN_SCRATCH_XY[0] = x;
+    FAST_FAN_SCRATCH_XY[1] = y;
+    FAST_FAN_SCRATCH_XY[2] = x1;
+    FAST_FAN_SCRATCH_XY[3] = y1;
+    FAST_FAN_SCRATCH_XY[4] = x2;
+    FAST_FAN_SCRATCH_XY[5] = y2;
+    FAST_FAN_SCRATCH_XY[6] = x3;
+    FAST_FAN_SCRATCH_XY[7] = y3;
+    FAST_FAN_SCRATCH_XY[8] = x4;
+    FAST_FAN_SCRATCH_XY[9] = y4;
+    FAST_FAN_SCRATCH_XY[10] = x5;
+    FAST_FAN_SCRATCH_XY[11] = y5;
+    if (!tryFillConvexPolyFanFastBatch(g, FAST_FAN_SCRATCH_XY, 6)) {
+      g.fillTriangle(x, y, x1, y1, x2, y2);
+      g.fillTriangle(x, y, x2, y2, x3, y3);
+      g.fillTriangle(x, y, x3, y3, x4, y4);
+      g.fillTriangle(x, y, x4, y4, x5, y5);
+    }
     return;
   }
   traceChamferedCard(g, x, y, w, h, chamfer);
@@ -1788,12 +1863,30 @@ function fillChamferedPill(
     const y6 = y + h - b;
     const x7 = x;
     const y7 = y + b;
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    g.fillTriangle(x0, y0, x2, y2, x3, y3);
-    g.fillTriangle(x0, y0, x3, y3, x4, y4);
-    g.fillTriangle(x0, y0, x4, y4, x5, y5);
-    g.fillTriangle(x0, y0, x5, y5, x6, y6);
-    g.fillTriangle(x0, y0, x6, y6, x7, y7);
+    FAST_FAN_SCRATCH_XY[0] = x0;
+    FAST_FAN_SCRATCH_XY[1] = y0;
+    FAST_FAN_SCRATCH_XY[2] = x1;
+    FAST_FAN_SCRATCH_XY[3] = y1;
+    FAST_FAN_SCRATCH_XY[4] = x2;
+    FAST_FAN_SCRATCH_XY[5] = y2;
+    FAST_FAN_SCRATCH_XY[6] = x3;
+    FAST_FAN_SCRATCH_XY[7] = y3;
+    FAST_FAN_SCRATCH_XY[8] = x4;
+    FAST_FAN_SCRATCH_XY[9] = y4;
+    FAST_FAN_SCRATCH_XY[10] = x5;
+    FAST_FAN_SCRATCH_XY[11] = y5;
+    FAST_FAN_SCRATCH_XY[12] = x6;
+    FAST_FAN_SCRATCH_XY[13] = y6;
+    FAST_FAN_SCRATCH_XY[14] = x7;
+    FAST_FAN_SCRATCH_XY[15] = y7;
+    if (!tryFillConvexPolyFanFastBatch(g, FAST_FAN_SCRATCH_XY, 8)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+      g.fillTriangle(x0, y0, x3, y3, x4, y4);
+      g.fillTriangle(x0, y0, x4, y4, x5, y5);
+      g.fillTriangle(x0, y0, x5, y5, x6, y6);
+      g.fillTriangle(x0, y0, x6, y6, x7, y7);
+    }
     return;
   }
   traceChamferedPill(g, x, y, w, h, bevel);
@@ -1886,8 +1979,22 @@ export function drawArchetypeVectorIcon(
       const rightBarbY = cy - 0.24 * r;
       g.fillStyle(safeColor, 1);
       if (typeof g.fillTriangle === 'function') {
-        g.fillTriangle(tipX, tipY, leftBarbX, leftBarbY, notchX, notchY);
-        g.fillTriangle(tipX, tipY, notchX, notchY, rightBarbX, rightBarbY);
+        if (
+          !tryFillQuadFastBatch(
+            g,
+            tipX,
+            tipY,
+            leftBarbX,
+            leftBarbY,
+            notchX,
+            notchY,
+            rightBarbX,
+            rightBarbY,
+          )
+        ) {
+          g.fillTriangle(tipX, tipY, leftBarbX, leftBarbY, notchX, notchY);
+          g.fillTriangle(tipX, tipY, notchX, notchY, rightBarbX, rightBarbY);
+        }
       } else {
         g.beginPath();
         g.moveTo(tipX, tipY);
@@ -2531,15 +2638,19 @@ export function drawUpgradeCardChrome(
       const vy2 = y + headerCut;
       const vx3 = x + w;
       const vy3 = y + headerH;
-      g.fillTriangle(x, y, vx1, y, vx2, vy2);
-      g.fillTriangle(x, y, vx2, vy2, vx3, vy3);
-      g.fillTriangle(x, y, vx3, vy3, x, vy3);
+      if (!tryFillPentagonFanFastBatch(g, x, y, vx1, y, vx2, vy2, vx3, vy3, x, vy3)) {
+        g.fillTriangle(x, y, vx1, y, vx2, vy2);
+        g.fillTriangle(x, y, vx2, vy2, vx3, vy3);
+        g.fillTriangle(x, y, vx3, vy3, x, vy3);
+      }
     } else {
       const vx1 = x + w - c;
       const vx2 = x + w - c + headerCut;
       const vy2 = y + headerCut;
-      g.fillTriangle(x, y, vx1, y, vx2, vy2);
-      g.fillTriangle(x, y, vx2, vy2, x, y + headerH);
+      if (!tryFillQuadFastBatch(g, x, y, vx1, y, vx2, vy2, x, y + headerH)) {
+        g.fillTriangle(x, y, vx1, y, vx2, vy2);
+        g.fillTriangle(x, y, vx2, vy2, x, y + headerH);
+      }
     }
   } else {
     g.beginPath();
@@ -2598,14 +2709,32 @@ export function drawUpgradeCardChrome(
     if (c >= stripeW) {
       const botRightY = y + h - (c - stripeW);
       const botLeftY = y + h - c;
-      g.fillTriangle(x, y, x + stripeW, y, x + stripeW, botRightY);
-      g.fillTriangle(x, y, x + stripeW, botRightY, x, botLeftY);
+      if (!tryFillQuadFastBatch(g, x, y, x + stripeW, y, x + stripeW, botRightY, x, botLeftY)) {
+        g.fillTriangle(x, y, x + stripeW, y, x + stripeW, botRightY);
+        g.fillTriangle(x, y, x + stripeW, botRightY, x, botLeftY);
+      }
     } else if (c <= 0) {
       fillRectFastSafe(g, x, y, stripeW, h);
     } else {
-      g.fillTriangle(x, y, x + stripeW, y, x + stripeW, y + h);
-      g.fillTriangle(x, y, x + stripeW, y + h, x + c, y + h);
-      g.fillTriangle(x, y, x + c, y + h, x, y + h - c);
+      if (
+        !tryFillPentagonFanFastBatch(
+          g,
+          x,
+          y,
+          x + stripeW,
+          y,
+          x + stripeW,
+          y + h,
+          x + c,
+          y + h,
+          x,
+          y + h - c,
+        )
+      ) {
+        g.fillTriangle(x, y, x + stripeW, y, x + stripeW, y + h);
+        g.fillTriangle(x, y, x + stripeW, y + h, x + c, y + h);
+        g.fillTriangle(x, y, x + c, y + h, x, y + h - c);
+      }
     }
   } else {
     g.beginPath();

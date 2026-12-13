@@ -15,14 +15,7 @@
 'use strict';
 
 var Class = require('phaser/src/utils/Class.js');
-
-function unsupportedSlimFX (methodName)
-{
-    throw new Error(
-        'FX.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser FX.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var FX = new Class({
 
@@ -59,7 +52,7 @@ var FX = new Class({
             return;
         }
 
-        unsupportedSlimFX('enable');
+        slimUnsupported.unsupported('FX.enable');
     },
 
     clear: function ()
@@ -115,24 +108,6 @@ var FX = new Class({
         return this.gameObject;
     },
 
-    add: function () { unsupportedSlimFX('add'); },
-    addGlow: function () { unsupportedSlimFX('addGlow'); },
-    addShadow: function () { unsupportedSlimFX('addShadow'); },
-    addPixelate: function () { unsupportedSlimFX('addPixelate'); },
-    addVignette: function () { unsupportedSlimFX('addVignette'); },
-    addShine: function () { unsupportedSlimFX('addShine'); },
-    addBlur: function () { unsupportedSlimFX('addBlur'); },
-    addGradient: function () { unsupportedSlimFX('addGradient'); },
-    addBloom: function () { unsupportedSlimFX('addBloom'); },
-    addColorMatrix: function () { unsupportedSlimFX('addColorMatrix'); },
-    addCircle: function () { unsupportedSlimFX('addCircle'); },
-    addBarrel: function () { unsupportedSlimFX('addBarrel'); },
-    addDisplacement: function () { unsupportedSlimFX('addDisplacement'); },
-    addWipe: function () { unsupportedSlimFX('addWipe'); },
-    addReveal: function () { unsupportedSlimFX('addReveal'); },
-    addBokeh: function () { unsupportedSlimFX('addBokeh'); },
-    addTiltShift: function () { unsupportedSlimFX('addTiltShift'); },
-
     destroy: function ()
     {
         this.clear();
@@ -140,5 +115,11 @@ var FX = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    FX.prototype,
+    'FX',
+    'add addGlow addShadow addPixelate addVignette addShine addBlur addGradient addBloom addColorMatrix addCircle addBarrel addDisplacement addWipe addReveal addBokeh addTiltShift'
+);
 
 module.exports = FX;

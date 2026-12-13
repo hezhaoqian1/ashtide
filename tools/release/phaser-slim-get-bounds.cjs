@@ -11,25 +11,10 @@
 
 'use strict';
 
-function unsupportedSlimGetBounds (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.Components.GetBounds.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser GetBounds.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-module.exports = {
-    prepareBoundsOutput: function () { unsupportedSlimGetBounds('prepareBoundsOutput'); },
-    getCenter: function () { unsupportedSlimGetBounds('getCenter'); },
-    getTopLeft: function () { unsupportedSlimGetBounds('getTopLeft'); },
-    getTopCenter: function () { unsupportedSlimGetBounds('getTopCenter'); },
-    getTopRight: function () { unsupportedSlimGetBounds('getTopRight'); },
-    getLeftCenter: function () { unsupportedSlimGetBounds('getLeftCenter'); },
-    getRightCenter: function () { unsupportedSlimGetBounds('getRightCenter'); },
-    getBottomLeft: function () { unsupportedSlimGetBounds('getBottomLeft'); },
-    getBottomCenter: function () { unsupportedSlimGetBounds('getBottomCenter'); },
-    getBottomRight: function () { unsupportedSlimGetBounds('getBottomRight'); },
-    getBounds: function () { unsupportedSlimGetBounds('getBounds'); }
-};
+module.exports = slimUnsupported.attachPruned(
+    {},
+    'GameObjects.Components.GetBounds',
+    'prepareBoundsOutput getCenter getTopLeft getTopCenter getTopRight getLeftCenter getRightCenter getBottomLeft getBottomCenter getBottomRight getBounds'
+);

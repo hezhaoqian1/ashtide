@@ -28,14 +28,7 @@ var MobilePipeline = require('phaser/src/renderer/webgl/pipelines/MobilePipeline
 var MultiPipeline = require('phaser/src/renderer/webgl/pipelines/MultiPipeline.js');
 var ArrayEach = require('phaser/src/utils/array/Each.js');
 var ArrayRemove = require('phaser/src/utils/array/Remove.js');
-
-function unsupportedSlimPipelineMethod (methodName)
-{
-    throw new Error(
-        'PipelineManager.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser FX/Utility pipelines.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var PipelineManager = new Class({
 
@@ -166,7 +159,28 @@ var PipelineManager = new Class({
 
         var instance = new PipelineClass({ game: this.game });
 
-        return this.add(pipelineName, instance);
+        try
+        {
+            return this.add(pipelineName, instance);
+        }
+        catch (err)
+        {
+            instance.manager = null;
+
+            if (typeof instance.destroy === 'function')
+            {
+                try
+                {
+                    instance.destroy();
+                }
+                catch (destroyErr)
+                {
+                    // Preserve original boot/resize failure if secondary cleanup throws.
+                }
+            }
+
+            throw err;
+        }
     },
 
     _registerConfigPipeline: function (pipelineName, pipelineClass)
@@ -198,8 +212,29 @@ var PipelineManager = new Class({
         }
         else if (resolvedName && !this.pipelines.has(resolvedName))
         {
-            this.classes.set(resolvedName, pipelineClass);
-            this.add(resolvedName, instance);
+            try
+            {
+                this.add(resolvedName, instance);
+                this.classes.set(resolvedName, pipelineClass);
+            }
+            catch (err)
+            {
+                instance.manager = null;
+
+                if (typeof instance.destroy === 'function')
+                {
+                    try
+                    {
+                        instance.destroy();
+                    }
+                    catch (destroyErr)
+                    {
+                        // Preserve original registration failure if secondary cleanup throws.
+                    }
+                }
+
+                throw err;
+            }
         }
         else if (typeof instance.destroy === 'function')
         {
@@ -209,58 +244,70 @@ var PipelineManager = new Class({
 
     boot: function (pipelineConfig, defaultPipeline, autoMobilePipeline)
     {
-        this._booted = true;
-
-        if (Array.isArray(pipelineConfig))
+        try
         {
-            for (var i = 0; i < pipelineConfig.length; i++)
+            if (Array.isArray(pipelineConfig))
             {
-                var entry = pipelineConfig[i];
+                for (var i = 0; i < pipelineConfig.length; i++)
+                {
+                    var entry = pipelineConfig[i];
 
-                if (typeof entry === 'function')
-                {
-                    this._registerConfigPipeline(undefined, entry);
-                }
-                else if (entry && typeof entry === 'object' && typeof entry.pipeline === 'function')
-                {
-                    this._registerConfigPipeline(entry.name, entry.pipeline);
+                    if (typeof entry === 'function')
+                    {
+                        this._registerConfigPipeline(undefined, entry);
+                    }
+                    else if (entry && typeof entry === 'object' && typeof entry.pipeline === 'function')
+                    {
+                        this._registerConfigPipeline(entry.name, entry.pipeline);
+                    }
                 }
             }
-        }
-        else if (pipelineConfig && typeof pipelineConfig === 'object')
-        {
-            for (var pipelineName in pipelineConfig)
+            else if (pipelineConfig && typeof pipelineConfig === 'object')
             {
-                if (!Object.prototype.hasOwnProperty.call(pipelineConfig, pipelineName))
+                for (var pipelineName in pipelineConfig)
                 {
-                    continue;
+                    if (!Object.prototype.hasOwnProperty.call(pipelineConfig, pipelineName))
+                    {
+                        continue;
+                    }
+
+                    this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName]);
                 }
-
-                this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName]);
             }
-        }
 
-        var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);
+            var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);
+            var resolvedDefault = null;
 
-        if (useMobile)
-        {
-            this.default = this._ensureBuiltIn(CONST.MOBILE_PIPELINE);
-        }
-        else if (defaultPipeline === undefined || defaultPipeline === null || defaultPipeline === '')
-        {
-            this.default = this._ensureBuiltIn(CONST.MULTI_PIPELINE);
-        }
-        else
-        {
-            this.default = this.get(defaultPipeline);
-
-            if (!this.default)
+            if (useMobile)
             {
-                throw new Error(
-                    'PipelineManager.boot: defaultPipeline "' + String(defaultPipeline) +
-                    '" is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable pruned Phaser pipelines.'
-                );
+                resolvedDefault = this._ensureBuiltIn(CONST.MOBILE_PIPELINE);
             }
+            else if (defaultPipeline === undefined || defaultPipeline === null || defaultPipeline === '')
+            {
+                resolvedDefault = this._ensureBuiltIn(CONST.MULTI_PIPELINE);
+            }
+            else if (defaultPipeline === CONST.MULTI_PIPELINE || defaultPipeline === CONST.MOBILE_PIPELINE)
+            {
+                resolvedDefault = this._ensureBuiltIn(defaultPipeline);
+            }
+            else
+            {
+                resolvedDefault = this.get(defaultPipeline);
+            }
+
+            if (!resolvedDefault)
+            {
+                slimUnsupported.unsupported('PipelineManager.boot: defaultPipeline "' + String(defaultPipeline) + '"');
+            }
+
+            this.default = resolvedDefault;
+            this._booted = true;
+        }
+        catch (err)
+        {
+            this._booted = false;
+            this.default = null;
+            throw err;
         }
     },
 
@@ -318,6 +365,7 @@ var PipelineManager = new Class({
             if (isNew)
             {
                 pipelines.delete(name);
+                pipeline.manager = null;
 
                 if (this._lazyBuiltIns && wasLazy)
                 {
@@ -618,46 +666,6 @@ var PipelineManager = new Class({
         return !(current !== pipeline || !currentShader || currentShader.program !== renderer.currentProgram);
     },
 
-    copyFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('copyFrame');
-    },
-
-    copyToGame: function ()
-    {
-        unsupportedSlimPipelineMethod('copyToGame');
-    },
-
-    drawFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('drawFrame');
-    },
-
-    blendFrames: function ()
-    {
-        unsupportedSlimPipelineMethod('blendFrames');
-    },
-
-    blendFramesAdditive: function ()
-    {
-        unsupportedSlimPipelineMethod('blendFramesAdditive');
-    },
-
-    clearFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('clearFrame');
-    },
-
-    blitFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('blitFrame');
-    },
-
-    copyFrameRect: function ()
-    {
-        unsupportedSlimPipelineMethod('copyFrameRect');
-    },
-
     forceZero: function ()
     {
         return Boolean(this.current && this.current.forceZero);
@@ -666,16 +674,6 @@ var PipelineManager = new Class({
     setMulti: function ()
     {
         return this.set(this.MULTI_PIPELINE);
-    },
-
-    setUtility: function ()
-    {
-        unsupportedSlimPipelineMethod('setUtility');
-    },
-
-    setFX: function ()
-    {
-        unsupportedSlimPipelineMethod('setFX');
     },
 
     restoreContext: function ()
@@ -778,21 +776,6 @@ var PipelineManager = new Class({
         }
     },
 
-    getRenderTarget: function ()
-    {
-        unsupportedSlimPipelineMethod('getRenderTarget');
-    },
-
-    getSwapRenderTarget: function ()
-    {
-        unsupportedSlimPipelineMethod('getSwapRenderTarget');
-    },
-
-    getAltSwapRenderTarget: function ()
-    {
-        unsupportedSlimPipelineMethod('getAltSwapRenderTarget');
-    },
-
     destroy: function ()
     {
         if (!this.pipelines)
@@ -858,5 +841,11 @@ var PipelineManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    PipelineManager.prototype,
+    'PipelineManager',
+    'copyFrame copyToGame drawFrame blendFrames blendFramesAdditive clearFrame blitFrame copyFrameRect setUtility setFX getRenderTarget getSwapRenderTarget getAltSwapRenderTarget'
+);
 
 module.exports = PipelineManager;

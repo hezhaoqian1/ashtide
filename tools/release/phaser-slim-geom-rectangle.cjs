@@ -16,14 +16,7 @@
 
 var Contains = require('phaser/src/geom/rectangle/Contains.js');
 var GEOM_CONST = require('phaser/src/geom/const.js');
-
-function unsupportedSlimRectangle (methodName)
-{
-    throw new Error(
-        'Geom.Rectangle.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser Geometry.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function Rectangle (x, y, width, height)
 {
@@ -86,17 +79,15 @@ Rectangle.prototype = {
     isEmpty: function ()
     {
         return (this.width <= 0 || this.height <= 0);
-    },
-
-    getPoint: function () { unsupportedSlimRectangle('getPoint'); },
-    getPoints: function () { unsupportedSlimRectangle('getPoints'); },
-    getRandomPoint: function () { unsupportedSlimRectangle('getRandomPoint'); },
-    getLineA: function () { unsupportedSlimRectangle('getLineA'); },
-    getLineB: function () { unsupportedSlimRectangle('getLineB'); },
-    getLineC: function () { unsupportedSlimRectangle('getLineC'); },
-    getLineD: function () { unsupportedSlimRectangle('getLineD'); }
+    }
 
 };
+
+slimUnsupported.attachPruned(
+    Rectangle.prototype,
+    'Geom.Rectangle',
+    'getPoint getPoints getRandomPoint getLineA getLineB getLineC getLineD'
+);
 
 Object.defineProperties(Rectangle.prototype, {
 

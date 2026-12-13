@@ -14,13 +14,7 @@
 
 'use strict';
 
-function unsupportedMatrix4Method (methodName)
-{
-    throw new Error(
-        'Math.Matrix4.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser 3D Matrix4 operations.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function Matrix4 (m)
 {
@@ -144,12 +138,10 @@ Matrix4.prototype.ortho = function (left, right, bottom, top, near, far)
     );
 };
 
-Matrix4.prototype.perspective = function () { unsupportedMatrix4Method('perspective'); };
-Matrix4.prototype.lookAt = function () { unsupportedMatrix4Method('lookAt'); };
-Matrix4.prototype.multiply = function () { unsupportedMatrix4Method('multiply'); };
-Matrix4.prototype.invert = function () { unsupportedMatrix4Method('invert'); };
-Matrix4.prototype.translate = function () { unsupportedMatrix4Method('translate'); };
-Matrix4.prototype.scale = function () { unsupportedMatrix4Method('scale'); };
-Matrix4.prototype.rotate = function () { unsupportedMatrix4Method('rotate'); };
+slimUnsupported.attachPruned(
+    Matrix4.prototype,
+    'Math.Matrix4',
+    'perspective lookAt multiply invert translate scale rotate'
+);
 
 module.exports = Matrix4;

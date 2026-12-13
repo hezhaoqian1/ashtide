@@ -10,13 +10,7 @@
 
 'use strict';
 
-function unsupportedMaskMethod (methodName)
-{
-    throw new Error(
-        'GameObjects.Components.Mask.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser BitmapMask/GeometryMask.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Mask = {
     mask: null,
@@ -40,17 +34,9 @@ var Mask = {
         this.mask = null;
 
         return this;
-    },
-
-    createBitmapMask: function ()
-    {
-        unsupportedMaskMethod('createBitmapMask');
-    },
-
-    createGeometryMask: function ()
-    {
-        unsupportedMaskMethod('createGeometryMask');
     }
 };
+
+slimUnsupported.attachPruned(Mask, 'GameObjects.Components.Mask', 'createBitmapMask createGeometryMask');
 
 module.exports = Mask;

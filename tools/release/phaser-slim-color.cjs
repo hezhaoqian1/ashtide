@@ -13,13 +13,7 @@
 
 'use strict';
 
-function unsupportedSlimColor (methodName)
-{
-    throw new Error(
-        'Display.Color.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser HSV/Color manipulation.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function Color (red, green, blue, alpha)
 {
@@ -127,19 +121,15 @@ Color.prototype = {
     gray: function (shade)
     {
         return this.setTo(shade, shade, shade);
-    },
-
-    setFromHSV: function () { unsupportedSlimColor('setFromHSV'); },
-    updateHSV: function () { unsupportedSlimColor('updateHSV'); },
-    random: function () { unsupportedSlimColor('random'); },
-    randomGray: function () { unsupportedSlimColor('randomGray'); },
-    saturate: function () { unsupportedSlimColor('saturate'); },
-    desaturate: function () { unsupportedSlimColor('desaturate'); },
-    lighten: function () { unsupportedSlimColor('lighten'); },
-    darken: function () { unsupportedSlimColor('darken'); },
-    brighten: function () { unsupportedSlimColor('brighten'); }
+    }
 
 };
+
+slimUnsupported.attachPruned(
+    Color.prototype,
+    'Display.Color',
+    'setFromHSV updateHSV random randomGray saturate desaturate lighten darken brighten'
+);
 
 Object.defineProperties(Color.prototype, {
 
@@ -229,23 +219,10 @@ Object.defineProperties(Color.prototype, {
             this.gl[3] = value / 255;
             this.update();
         }
-    },
-
-    h: {
-        get: function () { unsupportedSlimColor('h'); },
-        set: function () { unsupportedSlimColor('h'); }
-    },
-
-    s: {
-        get: function () { unsupportedSlimColor('s'); },
-        set: function () { unsupportedSlimColor('s'); }
-    },
-
-    v: {
-        get: function () { unsupportedSlimColor('v'); },
-        set: function () { unsupportedSlimColor('v'); }
     }
 
 });
+
+slimUnsupported.attachPrunedAccessors(Color.prototype, 'Display.Color', 'h s v');
 
 module.exports = Color;

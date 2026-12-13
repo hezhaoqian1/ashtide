@@ -24786,13 +24786,18 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
-    // [M5-8A] Clamp emerging main-turret escalating_lance rear tails clear of the r=49 spearhead ferrule
-    // so launch frames never bury the M5-7A obsidian/steel barrel or 3 capacitor rings (zero sim edits, zero GC).
+    // [M5-8A + M5-9A + @tide-qa birth-frame fix] Smooth C0 axial launch projection + rear-tail clamp
+    // for emerging main-turret long-tail deliveries (escalating_lance r=54 crown, pierce_slug r=48 twin rails,
+    // rapid_stream r=39.5 rotary lip) so even tick-0 birth frames (fwd=34..37) clear barrels with 0.00px overlap (zero sim edits, zero GC).
+    let renderPx = px;
+    let renderPy = py;
     let muzzleTailClampDist: number | undefined = undefined;
     if (
-      p.delivery === 'escalating_lance' &&
       p.isDeployableShot !== true &&
-      p.bouncedCount === 0
+      p.bouncedCount === 0 &&
+      (p.delivery === 'escalating_lance' ||
+        p.delivery === 'pierce_slug' ||
+        p.delivery === 'rapid_stream')
     ) {
       const turret = this.sim?.turret;
       if (
@@ -24820,12 +24825,37 @@ export class AshtideScene extends Phaser.Scene {
           const ry = py - turret.y;
           const fwd = rx * dx + ry * dy;
           const lat = Math.abs(rx * -dy + ry * dx);
-          if (fwd > 0 && fwd < 115 && lat <= 24) {
-            muzzleTailClampDist = Math.max(4, fwd - 49);
+          const maxFwd =
+            p.delivery === 'pierce_slug' ? 134 : p.delivery === 'escalating_lance' ? 122 : 84;
+          const maxLat = p.delivery === 'rapid_stream' ? 22 : 24;
+          if (fwd > 0 && fwd < maxFwd && lat <= maxLat) {
+            const muzzleWallR =
+              p.delivery === 'escalating_lance' ? 54 : p.delivery === 'pierce_slug' ? 48 : 39.5;
+            const minRear =
+              p.delivery === 'pierce_slug'
+                ? Math.min(
+                    18,
+                    Math.max(16, (Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5) * 2.4) * 0.55 +
+                      1.2,
+                  )
+                : 4;
+            const clearStart = muzzleWallR + minRear;
+            const handoffFwd = p.delivery === 'rapid_stream' ? 72 : clearStart + 36;
+            let renderFwd = fwd;
+            if (fwd < handoffFwd) {
+              const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+              renderFwd = clearStart + u * (handoffFwd - clearStart);
+              const shift = renderFwd - fwd;
+              renderPx = px + dx * shift;
+              renderPy = py + dy * shift;
+            }
+            muzzleTailClampDist = Math.max(4, renderFwd - muzzleWallR);
           }
         }
       }
     }
+    scratch.x = renderPx;
+    scratch.y = renderPy;
     scratch.muzzleTailClampDist = muzzleTailClampDist;
     return scratch;
   }
@@ -37990,11 +38020,29 @@ export class AshtideScene extends Phaser.Scene {
           resetFillStyleBatch(batch);
           continue;
         }
-        const speed = Math.hypot(p.vx, p.vy) || 1;
-        const nx = p.vx / speed;
-        const ny = p.vy / speed;
+        // [R31 #1 P0] Reject corrupted non-finite or zero-velocity projectiles cleanly (0 fillStyle, 0 tris)
+        if (
+          !Number.isFinite(px) ||
+          !Number.isFinite(py) ||
+          !Number.isFinite(p.vx) ||
+          !Number.isFinite(p.vy) ||
+          (p.vx === 0 && p.vy === 0)
+        ) {
+          continue;
+        }
+        const speed = Math.hypot(p.vx, p.vy);
+        let nx: number;
+        let ny: number;
+        if (Number.isFinite(speed) && speed > 1e-4) {
+          nx = p.vx / speed;
+          ny = p.vy / speed;
+        } else {
+          const ang = Math.atan2(p.vy, p.vx);
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+        }
         const isBounced = p.bouncedCount > 0;
-        const tailLen = isDeployableShot
+        const fullTailLen = isDeployableShot
           ? 20
           : isRedlineShot
             ? p.isCrit
@@ -38007,11 +38055,40 @@ export class AshtideScene extends Phaser.Scene {
               : isBounced
                 ? 28
                 : 22;
-        const tailX = px - nx * tailLen;
-        const tailY = py - ny * tailLen;
+        // [M5-9A + birth-frame C0 launch projection] Project & clamp emerging main-turret rapid_stream bolts
+        // cleanly outside the r=39.5 rotary muzzle crown (38.8px barrel tip) with 0.00px overlap from tick 0.
+        let renderPx = px;
+        let renderPy = py;
+        let tailLen = fullTailLen;
+        if (!isDeployableShot && !isBounced) {
+          const turret = this.sim?.turret;
+          if (
+            turret !== undefined &&
+            Number.isFinite(turret.x) &&
+            Number.isFinite(turret.y)
+          ) {
+            const rx = px - turret.x;
+            const ry = py - turret.y;
+            const fwd = rx * nx + ry * ny;
+            const lat = Math.abs(rx * -ny + ry * nx);
+            if (fwd > 0 && fwd < 84 && lat <= 22) {
+              let renderFwd = fwd;
+              if (fwd < 72) {
+                const u = Math.max(0, Math.min(1, (fwd - 34) / (72 - 34)));
+                renderFwd = 43.5 + u * (72 - 43.5);
+                const shift = renderFwd - fwd;
+                renderPx = px + nx * shift;
+                renderPy = py + ny * shift;
+              }
+              tailLen = Math.min(fullTailLen, Math.max(4, renderFwd - 39.5));
+            }
+          }
+        }
+        const tailX = renderPx - nx * tailLen;
+        const tailY = renderPy - ny * tailLen;
         const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
-        const headX = px + nx * tipR * 1.1;
-        const headY = py + ny * tipR * 1.1;
+        const headX = renderPx + nx * tipR * 1.1;
+        const headY = renderPy + ny * tipR * 1.1;
         const outerWidth = isDeployableShot
           ? 4.4
           : isRedlineShot
@@ -38047,8 +38124,9 @@ export class AshtideScene extends Phaser.Scene {
         this.rapidProjHeadX[idx] = headX;
         this.rapidProjHeadY[idx] = headY;
         const coreTailFactor = isRedlineShot ? 0.65 : 0.55;
-        this.rapidProjCoreTailX[idx] = px - nx * (tailLen * coreTailFactor);
-        this.rapidProjCoreTailY[idx] = py - ny * (tailLen * coreTailFactor);
+        const coreTailLen = Math.min(fullTailLen * coreTailFactor, tailLen);
+        this.rapidProjCoreTailX[idx] = renderPx - nx * coreTailLen;
+        this.rapidProjCoreTailY[idx] = renderPy - ny * coreTailLen;
         this.rapidProjOuterW[idx] = outerWidth;
         this.rapidProjOuterColor[idx] = isDeployableShot
           ? deployOuterColor
