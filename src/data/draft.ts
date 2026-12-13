@@ -26,6 +26,10 @@ import type {
 const DEFAULT_MAX_BUDGET_SPREAD = 2;
 const BUDGET_EPSILON = 1e-12;
 const CATEGORY_IMBALANCE_RATIO_THRESHOLD = 1.5;
+const CONFLICT_COMPENSATION_MIN_EFFECTIVE_DEGREE = 3;
+const CONFLICT_COMPENSATION_EXPONENT = 3.0;
+const CONFLICT_COMPENSATION_MAX_WEIGHT = 2.4;
+const CONFLICT_COMPENSATION_MAX_BLOCK_FRACTION = 0.45;
 
 export const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
   'ember_detonator_charges',
@@ -100,6 +104,89 @@ function pickRandomIndex(rng: DraftRng, length: number): number {
   const raw = rng.next();
   const clamped = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1 - Number.EPSILON) : 0;
   return Math.min(length - 1, Math.floor(clamped * length));
+}
+
+function pickWeightedCard<TCard extends DraftableCardDef>(
+  rng: DraftRng,
+  candidates: readonly TCard[],
+  weights: ReadonlyMap<string, number> | undefined,
+): TCard | undefined {
+  if (candidates.length === 0) {
+    return undefined;
+  }
+  if (weights === undefined) {
+    return candidates[pickRandomIndex(rng, candidates.length)];
+  }
+  let totalWeight = 0;
+  for (const card of candidates) {
+    const rawW = weights.get(card.id);
+    totalWeight += rawW !== undefined && Number.isFinite(rawW) && rawW > 0 ? rawW : 1;
+  }
+  if (!Number.isFinite(totalWeight) || totalWeight <= 0) {
+    return candidates[pickRandomIndex(rng, candidates.length)];
+  }
+  const raw = rng.next();
+  const clamped = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1 - Number.EPSILON) : 0;
+  const target = clamped * totalWeight;
+  let cumulative = 0;
+  for (const card of candidates) {
+    const rawW = weights.get(card.id);
+    const w = rawW !== undefined && Number.isFinite(rawW) && rawW > 0 ? rawW : 1;
+    cumulative += w;
+    if (cumulative > target) {
+      return card;
+    }
+  }
+  return candidates[candidates.length - 1];
+}
+
+/**
+ * Computes bounded inverse-survival pick weights for high-conflict archetype anchors
+ * (`effDeg = bidirConflicts + 0.5 * groupOnlyConflicts >= 3`) inside large pools so
+ * sequential intra-offer conflict filtering does not starve build-defining cards.
+ * Returns `undefined` when no eligible card reaches the threshold (preserving bit-exact
+ * uniform picking on the 20-card core pool).
+ */
+function computeConflictCompensationWeights<TCard extends DraftableCardDef>(
+  eligible: readonly TCard[],
+): ReadonlyMap<string, number> | undefined {
+  const n = eligible.length;
+  if (n <= 1) {
+    return undefined;
+  }
+  const denom = n - 1;
+  const minSurvival = 1 / CONFLICT_COMPENSATION_MAX_WEIGHT;
+  let weights: Map<string, number> | undefined;
+
+  for (let i = 0; i < n; i++) {
+    const a = eligible[i]!;
+    const aGroup = a.draftPolicy.exclusiveGroup;
+    let bidir = 0;
+    let grpOnly = 0;
+    for (let j = 0; j < n; j++) {
+      if (i === j) {
+        continue;
+      }
+      const b = eligible[j]!;
+      if (cardsConflictBidirectionally(a, b)) {
+        bidir += 1;
+      } else if (aGroup !== undefined && aGroup.length > 0 && b.draftPolicy.exclusiveGroup === aGroup) {
+        grpOnly += 1;
+      }
+    }
+    const effDeg = bidir + 0.5 * grpOnly;
+    if (effDeg >= CONFLICT_COMPENSATION_MIN_EFFECTIVE_DEGREE) {
+      const blockFrac = Math.min(CONFLICT_COMPENSATION_MAX_BLOCK_FRACTION, effDeg / denom);
+      const survival = Math.max(minSurvival, Math.pow(1 - blockFrac, CONFLICT_COMPENSATION_EXPONENT));
+      const weight = Math.min(CONFLICT_COMPENSATION_MAX_WEIGHT, 1 / survival);
+      if (weights === undefined) {
+        weights = new Map<string, number>();
+      }
+      weights.set(a.id, weight);
+    }
+  }
+
+  return weights;
 }
 
 function toReadonlySet(input?: ReadonlySet<string> | readonly string[]): ReadonlySet<string> | undefined {
@@ -872,7 +959,8 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
     }
   }
 
-  const anchor = anchorPool[pickRandomIndex(options.rng, anchorPool.length)];
+  const conflictWeights = computeConflictCompensationWeights(eligible);
+  const anchor = pickWeightedCard(options.rng, anchorPool, conflictWeights);
   if (anchor === undefined) {
     return summarizeOffer<TCard>([]);
   }
@@ -996,7 +1084,7 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
       }
     }
 
-    const picked = bestCandidates[pickRandomIndex(options.rng, bestCandidates.length)];
+    const picked = pickWeightedCard(options.rng, bestCandidates, conflictWeights);
     if (picked === undefined) {
       break;
     }
