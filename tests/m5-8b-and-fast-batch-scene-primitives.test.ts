@@ -302,8 +302,14 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
     } as unknown as Phaser.GameObjects.Graphics;
     fillMiteredChevronFast(extremeSpy, 0, 1e308, -1e308, 10, 4, 0xffffff, 1);
     fillMiteredHorizontalChevronFast(extremeSpy, 0, 1e308, -1e308, 10, 4, 0xffffff, 1);
-    expect(extremeStyles, 'extreme 1e308/-1e308 chevrons emit 0 fillStyle').toBe(0);
-    expect(extremeTris, 'extreme 1e308/-1e308 chevrons emit 0 NaN/Inf triangles').toBe(0);
+    fillMiteredChevronFast(extremeSpy, 1e50, 10, 0, 10, 4, 0xffffff, 1);
+    fillMiteredHorizontalChevronFast(extremeSpy, 1e50, 10, 0, 10, 4, 0xffffff, 1);
+    fillMiteredChevronFast(extremeSpy, 0, 1e50, 0, 10, 4, 0xffffff, 1);
+    fillMiteredHorizontalChevronFast(extremeSpy, 0, 1e50, 0, 10, 4, 0xffffff, 1);
+    fillMiteredChevronFast(extremeSpy, 270, 300, 312, 8, 2.4, Number.NaN, 1);
+    fillMiteredHorizontalChevronFast(extremeSpy, 300, 260, 272, 8, 2.4, Number.NaN, 1);
+    expect(extremeStyles, 'extreme 1e308/1e50/NaN-color chevrons emit 0 fillStyle').toBe(0);
+    expect(extremeTris, 'extreme 1e308/1e50/NaN-color chevrons emit 0 NaN/Inf triangles').toBe(0);
 
     // [R30 #2] Null/partial-object & null clipBounds safety across ALL exported #361 Part 5 helpers
     const poly = new Float64Array([100, 100, 140, 100, 120, 140]);
