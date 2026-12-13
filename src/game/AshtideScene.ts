@@ -3000,7 +3000,7 @@ export function fillTriangleFan(
   g.fillPath();
 }
 
-function fillQuadFast(
+export function fillQuadFast(
   g: Phaser.GameObjects.Graphics,
   x0: number,
   y0: number,
@@ -3013,6 +3013,8 @@ function fillQuadFast(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
     !Number.isFinite(x1) ||
@@ -3024,7 +3026,9 @@ function fillQuadFast(
   ) {
     return;
   }
-  if (clipBounds !== undefined) {
+  const hasClip = clipBounds != null;
+  let needsClip = false;
+  if (hasClip) {
     if (
       !Number.isFinite(clipBounds.minX) ||
       !Number.isFinite(clipBounds.maxX) ||
@@ -3035,9 +3039,26 @@ function fillQuadFast(
     ) {
       return;
     }
+    const qMinX = Math.min(x0, x1, x2, x3);
+    const qMaxX = Math.max(x0, x1, x2, x3);
+    const qMinY = Math.min(y0, y1, y2, y3);
+    const qMaxY = Math.max(y0, y1, y2, y3);
+    if (
+      qMaxX <= clipBounds.minX ||
+      qMinX >= clipBounds.maxX ||
+      qMaxY <= clipBounds.minY ||
+      qMinY >= clipBounds.maxY
+    ) {
+      return;
+    }
+    needsClip =
+      qMinX < clipBounds.minX ||
+      qMaxX > clipBounds.maxX ||
+      qMinY < clipBounds.minY ||
+      qMaxY > clipBounds.maxY;
   }
   if (typeof g.fillTriangle === 'function') {
-    if (clipBounds !== undefined) {
+    if (needsClip) {
       fillClippedTriangle(
         g,
         x0,
@@ -3046,10 +3067,10 @@ function fillQuadFast(
         y1,
         x2,
         y2,
-        clipBounds.minX,
-        clipBounds.maxX,
-        clipBounds.minY,
-        clipBounds.maxY,
+        clipBounds!.minX,
+        clipBounds!.maxX,
+        clipBounds!.minY,
+        clipBounds!.maxY,
       );
       fillClippedTriangle(
         g,
@@ -3059,18 +3080,18 @@ function fillQuadFast(
         y2,
         x3,
         y3,
-        clipBounds.minX,
-        clipBounds.maxX,
-        clipBounds.minY,
-        clipBounds.maxY,
+        clipBounds!.minX,
+        clipBounds!.maxX,
+        clipBounds!.minY,
+        clipBounds!.maxY,
       );
-    } else {
+    } else if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
       g.fillTriangle(x0, y0, x1, y1, x2, y2);
       g.fillTriangle(x0, y0, x2, y2, x3, y3);
     }
     return;
   }
-  if (clipBounds !== undefined) {
+  if (needsClip) {
     fillClippedQuadCanvas2D(
       g,
       x0,
@@ -3081,10 +3102,10 @@ function fillQuadFast(
       y2,
       x3,
       y3,
-      clipBounds.minX,
-      clipBounds.maxX,
-      clipBounds.minY,
-      clipBounds.maxY,
+      clipBounds!.minX,
+      clipBounds!.maxX,
+      clipBounds!.minY,
+      clipBounds!.maxY,
     );
     return;
   }
@@ -3677,7 +3698,7 @@ export function fillThickLineFast(
  * Left and right mitered quads meet strictly along the vertical seam `(cx, apexOuterY) -> (cx, apexInnerY)`,
  * guaranteeing exact zero pairwise triangle overlap (no WebGL double-compositing) and zero allocations.
  */
-function fillMiteredChevronFast(
+export function fillMiteredChevronFast(
   g: Phaser.GameObjects.Graphics,
   cx: number,
   apexY: number,
@@ -3689,6 +3710,10 @@ function fillMiteredChevronFast(
   skipFillStyle = false,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillTriangle !== 'function' ||
+    (!skipFillStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cx) ||
     !Number.isFinite(apexY) ||
     !Number.isFinite(wingY) ||
@@ -3704,13 +3729,13 @@ function fillMiteredChevronFast(
   const dy = apexY - wingY;
   const absDy = Math.abs(dy);
   const armLen = Math.hypot(halfW, absDy);
-  if (!(armLen > 1e-6)) {
+  if (!Number.isFinite(armLen) || !(armLen > 1e-6)) {
     return;
   }
   const halfThick = thickness * 0.5;
   const dirSign = dy < 0 ? -1 : 1;
   const nx = halfThick * (absDy / armLen);
-  if (nx >= halfW) {
+  if (!Number.isFinite(nx) || !(nx < halfW)) {
     return;
   }
   const ny = dirSign * halfThick * (halfW / armLen);
@@ -3726,16 +3751,34 @@ function fillMiteredChevronFast(
   const rightOuterY = wingY + ny;
   const rightInnerX = cx + halfW - nx;
   const rightInnerY = wingY - ny;
+  if (
+    !Number.isFinite(leftOuterX) ||
+    !Number.isFinite(leftOuterY) ||
+    !Number.isFinite(leftInnerX) ||
+    !Number.isFinite(leftInnerY) ||
+    !Number.isFinite(apexOuterY) ||
+    !Number.isFinite(apexInnerY) ||
+    !Number.isFinite(rightOuterX) ||
+    !Number.isFinite(rightOuterY) ||
+    !Number.isFinite(rightInnerX) ||
+    !Number.isFinite(rightInnerY)
+  ) {
+    return;
+  }
 
   if (!skipFillStyle) {
     g.fillStyle(color, alpha);
   }
   // Left mitered arm (strictly x <= cx): 2 disjoint triangles meeting along (leftOuter -> apexInner)
-  g.fillTriangle(leftOuterX, leftOuterY, cx, apexOuterY, cx, apexInnerY);
-  g.fillTriangle(leftOuterX, leftOuterY, cx, apexInnerY, leftInnerX, leftInnerY);
+  if (!tryFillQuadFastBatch(g, leftOuterX, leftOuterY, cx, apexOuterY, cx, apexInnerY, leftInnerX, leftInnerY)) {
+    g.fillTriangle(leftOuterX, leftOuterY, cx, apexOuterY, cx, apexInnerY);
+    g.fillTriangle(leftOuterX, leftOuterY, cx, apexInnerY, leftInnerX, leftInnerY);
+  }
   // Right mitered arm (strictly x >= cx): 2 disjoint triangles meeting along (apexOuter -> rightInner)
-  g.fillTriangle(cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY);
-  g.fillTriangle(cx, apexOuterY, rightInnerX, rightInnerY, cx, apexInnerY);
+  if (!tryFillQuadFastBatch(g, cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY, cx, apexInnerY)) {
+    g.fillTriangle(cx, apexOuterY, rightOuterX, rightOuterY, rightInnerX, rightInnerY);
+    g.fillTriangle(cx, apexOuterY, rightInnerX, rightInnerY, cx, apexInnerY);
+  }
 }
 
 /**
@@ -3744,7 +3787,7 @@ function fillMiteredChevronFast(
  * Top and bottom mitered quads meet strictly along the horizontal seam `(apexOuterX, cy) -> (apexInnerX, cy)`,
  * guaranteeing exact zero pairwise triangle overlap (no WebGL double-compositing) and zero allocations.
  */
-function fillMiteredHorizontalChevronFast(
+export function fillMiteredHorizontalChevronFast(
   g: Phaser.GameObjects.Graphics,
   cy: number,
   apexX: number,
@@ -3756,6 +3799,10 @@ function fillMiteredHorizontalChevronFast(
   skipFillStyle = false,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillTriangle !== 'function' ||
+    (!skipFillStyle && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(cy) ||
     !Number.isFinite(apexX) ||
     !Number.isFinite(wingX) ||
@@ -3771,13 +3818,13 @@ function fillMiteredHorizontalChevronFast(
   const dx = apexX - wingX;
   const absDx = Math.abs(dx);
   const armLen = Math.hypot(halfH, absDx);
-  if (!(armLen > 1e-6)) {
+  if (!Number.isFinite(armLen) || !(armLen > 1e-6)) {
     return;
   }
   const halfThick = thickness * 0.5;
   const dirSign = dx < 0 ? -1 : 1;
   const ny = halfThick * (absDx / armLen);
-  if (ny >= halfH) {
+  if (!Number.isFinite(ny) || !(ny < halfH)) {
     return;
   }
   const nx = dirSign * halfThick * (halfH / armLen);
@@ -3793,16 +3840,34 @@ function fillMiteredHorizontalChevronFast(
   const bottomOuterY = cy + halfH + ny;
   const bottomInnerX = wingX - nx;
   const bottomInnerY = cy + halfH - ny;
+  if (
+    !Number.isFinite(topOuterX) ||
+    !Number.isFinite(topOuterY) ||
+    !Number.isFinite(topInnerX) ||
+    !Number.isFinite(topInnerY) ||
+    !Number.isFinite(apexOuterX) ||
+    !Number.isFinite(apexInnerX) ||
+    !Number.isFinite(bottomOuterX) ||
+    !Number.isFinite(bottomOuterY) ||
+    !Number.isFinite(bottomInnerX) ||
+    !Number.isFinite(bottomInnerY)
+  ) {
+    return;
+  }
 
   if (!skipFillStyle) {
     g.fillStyle(color, alpha);
   }
   // Top mitered arm (strictly y <= cy): 2 disjoint triangles meeting along (topOuter -> apexInner)
-  g.fillTriangle(topOuterX, topOuterY, apexOuterX, cy, apexInnerX, cy);
-  g.fillTriangle(topOuterX, topOuterY, apexInnerX, cy, topInnerX, topInnerY);
+  if (!tryFillQuadFastBatch(g, topOuterX, topOuterY, apexOuterX, cy, apexInnerX, cy, topInnerX, topInnerY)) {
+    g.fillTriangle(topOuterX, topOuterY, apexOuterX, cy, apexInnerX, cy);
+    g.fillTriangle(topOuterX, topOuterY, apexInnerX, cy, topInnerX, topInnerY);
+  }
   // Bottom mitered arm (strictly y >= cy): 2 disjoint triangles meeting along (apexOuter -> bottomInner)
-  g.fillTriangle(apexOuterX, cy, bottomOuterX, bottomOuterY, bottomInnerX, bottomInnerY);
-  g.fillTriangle(apexOuterX, cy, bottomInnerX, bottomInnerY, apexInnerX, cy);
+  if (!tryFillQuadFastBatch(g, apexOuterX, cy, bottomOuterX, bottomOuterY, bottomInnerX, bottomInnerY, apexInnerX, cy)) {
+    g.fillTriangle(apexOuterX, cy, bottomOuterX, bottomOuterY, bottomInnerX, bottomInnerY);
+    g.fillTriangle(apexOuterX, cy, bottomInnerX, bottomInnerY, apexInnerX, cy);
+  }
 }
 
 const CLIP_SEG_SCRATCH = new Float64Array(4);
@@ -4981,7 +5046,7 @@ export function drawPrecomputedRingFast(
     }
     return true;
   }
-  if (useClip || (forceFilledCanvas2D && clipBounds !== undefined)) {
+  if (useClip || (forceFilledCanvas2D && clipBounds != null)) {
     const firstInX = cx + table[0]! * innerR;
     const firstInY = cy + table[1]! * innerR;
     const firstOutX = cx + table[0]! * outerR;
@@ -6459,6 +6524,10 @@ export function strokeClosedPolyFast(
   alreadyStyled = false,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    !verts ||
+    typeof verts.length !== 'number' ||
     !Number.isInteger(vCount) ||
     vCount < 3 ||
     verts.length < vCount * 2 ||
@@ -6476,7 +6545,7 @@ export function strokeClosedPolyFast(
   let maxX = 0;
   let minY = 0;
   let maxY = 0;
-  if (clipBounds !== undefined) {
+  if (clipBounds != null) {
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
@@ -6524,7 +6593,7 @@ export function strokeClosedPolyFast(
     if (vy < pMinY) pMinY = vy;
     if (vy > pMaxY) pMaxY = vy;
   }
-  if (clipBounds !== undefined) {
+  if (clipBounds != null) {
     if (
       pMaxX + halfW <= minX ||
       pMinX - halfW >= maxX ||
@@ -6540,6 +6609,9 @@ export function strokeClosedPolyFast(
       pMaxY + halfW > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
+    if (!alreadyStyled && typeof g.fillStyle !== 'function') {
+      return false;
+    }
     let styled = alreadyStyled;
     let drewAny = false;
     for (let i = 0; i < vCount; i += 1) {
@@ -6604,14 +6676,16 @@ export function strokeClosedPolyFast(
           g.fillStyle(color, alpha);
           styled = true;
         }
-        g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-        g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+        if (!tryFillQuadFastBatch(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny)) {
+          g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+          g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+        }
         drewAny = true;
       }
     }
     return drewAny;
   }
-  if (useClip || (forceFilledCanvas2D && clipBounds !== undefined)) {
+  if (useClip || (forceFilledCanvas2D && clipBounds != null)) {
     let styled = alreadyStyled;
     let drewAny = false;
     for (let i = 0; i < vCount; i += 1) {
@@ -6677,6 +6751,8 @@ export function fillPolyDisk(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     Math.abs(cx) > 1e6 ||
@@ -6695,7 +6771,7 @@ export function fillPolyDisk(
   let maxX = 0;
   let minY = 0;
   let maxY = 0;
-  if (clipBounds !== undefined) {
+  if (clipBounds != null) {
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
@@ -6735,6 +6811,19 @@ export function fillPolyDisk(
       }
       return;
     }
+    if (count * 2 <= SCENE_DISK_SCRATCH.length && Math.abs(cx) + r <= 65_536 && Math.abs(cy) + r <= 65_536) {
+      SCENE_DISK_SCRATCH[0] = firstX;
+      SCENE_DISK_SCRATCH[1] = firstY;
+      SCENE_DISK_SCRATCH[2] = px;
+      SCENE_DISK_SCRATCH[3] = py;
+      for (let i = 2; i < count; i += 1) {
+        SCENE_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+        SCENE_DISK_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+      }
+      if (tryFillConvexPolyFanFastBatch(g, SCENE_DISK_SCRATCH, count)) {
+        return;
+      }
+    }
     for (let i = 2; i < count; i += 1) {
       const nx = cx + table[i * 2]! * r;
       const ny = cy + table[i * 2 + 1]! * r;
@@ -6747,7 +6836,7 @@ export function fillPolyDisk(
   if (!canCanvas2DFillPath(g)) {
     return;
   }
-  if (clipBounds !== undefined && useClip) {
+  if (clipBounds != null && useClip) {
     if (count <= 28) {
       for (let i = 0; i < count; i += 1) {
         SCENE_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
@@ -7002,6 +7091,8 @@ export function drawPolyArcFast(
 ): void {
   const span = endA - startA;
   if (
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     Math.abs(cx) > 1e6 ||
@@ -7037,7 +7128,7 @@ export function drawPolyArcFast(
   let maxX = 0;
   let minY = 0;
   let maxY = 0;
-  if (clipBounds !== undefined) {
+  if (clipBounds != null) {
     minX = clipBounds.minX;
     maxX = clipBounds.maxX;
     minY = clipBounds.minY;
@@ -7067,6 +7158,9 @@ export function drawPolyArcFast(
       cy + boundR > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
+    if (typeof g.fillStyle !== 'function') {
+      return;
+    }
     const cos0 = Math.cos(startA);
     const sin0 = Math.sin(startA);
     let ix0 = cx + cos0 * innerR;
@@ -7139,8 +7233,10 @@ export function drawPolyArcFast(
       const iy1 = cy + sin * innerR;
       const ox1 = cx + cos * outerR;
       const oy1 = cy + sin * outerR;
-      g.fillTriangle(ix0, iy0, ox0, oy0, ox1, oy1);
-      g.fillTriangle(ix0, iy0, ox1, oy1, ix1, iy1);
+      if (!tryFillQuadFastBatch(g, ix0, iy0, ox0, oy0, ox1, oy1, ix1, iy1)) {
+        g.fillTriangle(ix0, iy0, ox0, oy0, ox1, oy1);
+        g.fillTriangle(ix0, iy0, ox1, oy1, ix1, iy1);
+      }
       ix0 = ix1;
       iy0 = iy1;
       ox0 = ox1;
@@ -9516,6 +9612,7 @@ export class AshtideScene extends Phaser.Scene {
     fuseRemainingTicks: number | undefined;
     fuseTicks: number | undefined;
     bladePhase: BladePhase | undefined;
+    muzzleTailClampDist: number | undefined;
   } = {
     x: 0,
     y: 0,
@@ -9535,6 +9632,7 @@ export class AshtideScene extends Phaser.Scene {
     fuseRemainingTicks: undefined,
     fuseTicks: undefined,
     bladePhase: undefined,
+    muzzleTailClampDist: undefined,
   };
   private readonly aimPreviewScratch: {
     delivery: TurretDelivery;
@@ -24688,6 +24786,47 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
+    // [M5-8A] Clamp emerging main-turret escalating_lance rear tails clear of the r=49 spearhead ferrule
+    // so launch frames never bury the M5-7A obsidian/steel barrel or 3 capacitor rings (zero sim edits, zero GC).
+    let muzzleTailClampDist: number | undefined = undefined;
+    if (
+      p.delivery === 'escalating_lance' &&
+      p.isDeployableShot !== true &&
+      p.bouncedCount === 0
+    ) {
+      const turret = this.sim?.turret;
+      if (
+        turret !== undefined &&
+        Number.isFinite(px) &&
+        Number.isFinite(py) &&
+        Number.isFinite(p.vx) &&
+        Number.isFinite(p.vy) &&
+        Number.isFinite(turret.x) &&
+        Number.isFinite(turret.y)
+      ) {
+        const speed = Math.hypot(p.vx, p.vy);
+        let dx = 0;
+        let dy = 0;
+        if (Number.isFinite(speed) && speed > 1e-4) {
+          dx = p.vx / speed;
+          dy = p.vy / speed;
+        } else if (p.vx !== 0 || p.vy !== 0) {
+          const ang = Math.atan2(p.vy, p.vx);
+          dx = Math.cos(ang);
+          dy = Math.sin(ang);
+        }
+        if (dx !== 0 || dy !== 0) {
+          const rx = px - turret.x;
+          const ry = py - turret.y;
+          const fwd = rx * dx + ry * dy;
+          const lat = Math.abs(rx * -dy + ry * dx);
+          if (fwd > 0 && fwd < 115 && lat <= 24) {
+            muzzleTailClampDist = Math.max(4, fwd - 49);
+          }
+        }
+      }
+    }
+    scratch.muzzleTailClampDist = muzzleTailClampDist;
     return scratch;
   }
 
@@ -57555,7 +57694,7 @@ export class AshtideScene extends Phaser.Scene {
       const rimH = Math.min(2, panelH);
       const trimH = Math.max(0, panelH - rimH);
       const headerH = Math.max(0, Math.min(19, trimH - 4));
-      const hasTroughRoom = panelH >= 38;
+      const hasTroughRoom = panelH >= 41;
       g.fillStyle(0x0b0e14, a);
       g.fillRect(panelX, panelY, panelW, panelH);
       if (headerH > 0) {
@@ -57569,8 +57708,6 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(panelX + panelW - 4, panelY, 4, trimH);
         drawRectTrimFast(g, panelX, panelY, panelW, trimH, trimT, trimHex, 0.92 * a);
       }
-      g.fillStyle(0x06080c, a);
-      g.fillRect(panelX, panelY + panelH - rimH, panelW, rimH);
 
       // HP bar trough + high-contrast outer border (guarded to fit strictly inside panelH)
       if (hasTroughRoom) {
@@ -57913,15 +58050,18 @@ export class AshtideScene extends Phaser.Scene {
             );
           }
         }
-        // Re-seal bottom separation rim strictly above transient phase-flash overlay/frame (0% overpaint across WebGL & Canvas2D)
-        g.fillStyle(0x06080c, a);
-        g.fillRect(panelX, panelY + panelH - rimH, panelW, rimH);
       }
 
-      // Sync top Boss HP bar text labels (dirty-checked to eliminate 60Hz string allocations)
+      // Single-pass unoccluded bottom separation rim emitted strictly AFTER inner notches, law-switch bridge & phase-flash overlay/frame (0% overpaint across WebGL & Canvas2D)
+      g.fillStyle(0x06080c, a);
+      g.fillRect(panelX, panelY + panelH - rimH, panelW, rimH);
+
+      // Sync top Boss HP bar text labels (dirty-checked to eliminate 60Hz string allocations;
+      // lift Form label 38% toward #f8fafc for WCAG AAA >= 8.0:1 over #151b26 while preserving per-form hue)
       if (bar.profile.barTrim !== this.lastBossBarTrimHex) {
         this.lastBossBarTrimHex = bar.profile.barTrim;
-        this.lastBossBarTrimCss = `#${bar.profile.barTrim.toString(16).padStart(6, '0')}`;
+        const formLabelHex = lerpColor(bar.profile.barTrim, 0xf8fafc, 0.38);
+        this.lastBossBarTrimCss = `#${formLabelHex.toString(16).padStart(6, '0')}`;
       }
       const formDisplay =
         this.stressTargetCount > 0 && bar.notches.length === 0 ? '重甲执潮者' : bar.formLabel;

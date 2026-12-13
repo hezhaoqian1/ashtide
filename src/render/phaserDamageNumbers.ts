@@ -2348,8 +2348,8 @@ export class PhaserDamageNumberRenderer {
 
     const tabLeft = -halfW + 3;
     const tabRight = -halfW + 39;
-    const tabTop = -halfH - 13;
-    const tabBottom = -halfH + 1.5;
+    const tabTop = -halfH - 11;
+    const tabBottom = -halfH + 3.5;
     const interiorScale = resolveCritPlateInteriorFillScale(alpha);
 
     if (pass !== 'foreground' && validDraw) {
@@ -2567,9 +2567,11 @@ export class PhaserDamageNumberRenderer {
         buf[7] = tabBottom;
         const tabDrawn = fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_CRIT_ACCENT, 0.96 * alpha);
 
-        projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
-        projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
-        fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.4, COLOR_CRIT_GOLD, alpha);
+        if (tabDrawn) {
+          projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
+          projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
+          fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.4, COLOR_CRIT_GOLD, alpha);
+        }
 
         projectLocal(
           cx,

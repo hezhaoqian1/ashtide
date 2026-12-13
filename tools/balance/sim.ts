@@ -1234,7 +1234,8 @@ function scoreCardForAi(
         } else if (turret.delivery === 'rapid_stream') {
           score += profile === 'ace' ? -0.07 : -0.02;
         } else if (turret.delivery === 'delayed_mortar') {
-          score += profile === 'ace' ? 0.03 : 0.14;
+          // [Commit 6N] #06 is neutral (0.0pp) on cinderlob while rescued #18 is +12.5pp; trim ace weight (0.03 -> -0.06) to hold [R5-C3] <= 82%
+          score += profile === 'ace' ? -0.06 : 0.14;
         } else if (turret.delivery === 'pierce_slug') {
           score += profile === 'ace' ? -0.04 : 0;
         } else if (turret.delivery === 'breach_scatter') {
@@ -1605,7 +1606,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.1 : 0.15;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.1 : 0.01;
+            // [Commit 6N / R63-1] Rescued #18 (0.56 width / 1.13 HP) lifts cinderlob +12.5pp Eq10; align ace weight (-0.10 -> +0.02) & ease #06 crowding
+            score += profile === 'ace' ? 0.02 : 0.01;
             break;
           case 'returning_blade':
             score += 0.17;

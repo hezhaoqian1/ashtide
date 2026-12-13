@@ -115,7 +115,7 @@ export function formatCliUsage(): string {
     '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
     '  --viewport=<WxH>               Viewport dimensions (default: 1280x720; 390x844 with --mobile)',
     '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1; 3 with --mobile)',
-    '  --mobile[=<true|false>]        Enable CDP mobile viewport & touch emulation (default: false; defaults viewport to 390x844 and dpr to 3)',
+    '  --mobile[=<true|false>]        Enable CDP mobile viewport, touch & Android UA emulation (default: false; defaults viewport to 390x844 and dpr to 3)',
     '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
     '  --out=<json-path>              Write structured JSON report to file',
     '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
@@ -959,6 +959,10 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     ? readOwnRecordProp(rawOwnEnv, 'phaserMode')
     : undefined;
   const phaserModeStr = safeScalarString(ownPhaserMode ?? 'n/a');
+  const ownReducedMotion = isPlainRecord(rawOwnEnv)
+    ? readOwnRecordProp(rawOwnEnv, 'reducedMotion')
+    : undefined;
+  const reducedMotionNote = ownReducedMotion === true ? ' WARN(reducedMotion=true)' : '';
   const ownSteadyStartMb =
     pRecord !== null ? readOwnRecordProp(pRecord, 'cdpPostGcSteadyStartMb') : undefined;
   const steadyHeapNote =
@@ -967,7 +971,7 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       : '';
 
   return [
-    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x${env?.viewport?.mobile === true ? '(mobile)' : ''} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr} phaser=${phaserModeStr}${stressTargetsNote}`,
+    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x${env?.viewport?.mobile === true ? '(mobile)' : ''} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr} phaser=${phaserModeStr}${stressTargetsNote}${reducedMotionNote}`,
     `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} t0=${formatDisplayRatioPct(tier0Ratio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
     `  hpByTide: ${hpCurve}`,
     ...diffGateLines,
