@@ -4,7 +4,11 @@ import {
   drawAshlingEliteAffixSigil,
   drawBastionEliteShieldCrackOverlay,
   drawCinderBroodDetailOverlay,
+  drawCinderBroodShieldHitFlash,
+  drawCinderBroodShieldNonFlashCue,
   drawFissionEliteImminentSplitTelegraph,
+  drawSlagAegisShieldHitFlash,
+  drawSlagAegisShieldNonFlashCue,
   drawSurgeEliteRushWakeOverlay,
   type AshlingVisualGraphicsLike,
   type AshlingVisualSnapshot,
@@ -29,6 +33,11 @@ import {
   drawTurretMuzzleFlash,
   type GraphicsLike,
 } from '../src/render/turretVisuals.ts';
+import {
+  WEAPON_MUZZLE_BACKING_HEX,
+  drawWeaponMuzzleFlash,
+  type WeaponMuzzleGraphicsLike,
+} from '../src/render/weaponMuzzleFx.ts';
 
 function createWebGLSpy() {
   let color = 0;
@@ -321,5 +330,96 @@ describe('Audit R26 post-merge hardening (#2..#6: 1x P1 + 4x P2)', () => {
     }
     expect(c2d.fillStyleCalls, 'unclipped Canvas2D muzzle flash must emit 0 orphan fillStyle on 1e-5/1e39').toBe(0);
     expect(c2d.fillPathCalls).toBe(0);
+  });
+
+  it('R26-R2 #1 [P1 · ashlingVisuals]: drawBarricadeStripFast & exported shield cue APIs guard null/undefined/partial Graphics without throwing or orphan fillStyle', () => {
+    let styleCalls = 0;
+    const partialGraphicsList = [
+      null,
+      undefined,
+      {},
+      {
+        fillStyle: () => {
+          styleCalls += 1;
+        },
+      },
+      {
+        fillTriangle: () => {},
+      },
+      {
+        lineStyle: () => {},
+      },
+    ] as unknown as AshlingVisualGraphicsLike[];
+
+    for (const pg of partialGraphicsList) {
+      expect(() => drawCinderBroodShieldHitFlash(pg, 100, 100, 16, 0.8)).not.toThrow();
+      expect(() => drawCinderBroodShieldNonFlashCue(pg, 100, 100, 16, 0.8)).not.toThrow();
+      expect(() => drawSlagAegisShieldHitFlash(pg, 100, 100, 16, 0.8)).not.toThrow();
+      expect(() => drawSlagAegisShieldNonFlashCue(pg, 100, 100, 16, 0.8)).not.toThrow();
+    }
+    expect(styleCalls).toBe(0);
+  });
+
+  it('R26-R2 #2 [P2 · turretVisuals]: unclipped Canvas2D emitMuzzleDisk rejects sub-epsilon area2 (scale=5e-5, r=3e-4) matching WebGL with 0 orphan fillStyle & 0 fillPath', () => {
+    for (const bright of [false, true]) {
+      const wg = createWebGLSpy();
+      const c2d = createCanvas2DSpy();
+      const opts = {
+        x: 400,
+        y: 400,
+        angle: 0,
+        progress: 1,
+        scale: 5e-5,
+        delivery: 'rapid_stream' as const,
+        inRedline: false,
+        flashVisible: bright,
+        flashIntensity: bright ? 1 : 0,
+        bright,
+        smoothMorph: true,
+      };
+      drawTurretMuzzleFlash(wg.gfx as unknown as GraphicsLike, opts);
+      drawTurretMuzzleFlash(c2d.gfx as unknown as GraphicsLike, opts);
+      expect(wg.tris.length).toBe(0);
+      expect(wg.fillStyleCalls).toBe(0);
+      expect(c2d.fillPathCalls, `unclipped Canvas2D emitMuzzleDisk (bright=${bright}) must emit 0 degenerate fillPath`).toBe(0);
+      expect(c2d.fillStyleCalls, `unclipped Canvas2D emitMuzzleDisk (bright=${bright}) must emit 0 orphan fillStyle`).toBe(0);
+    }
+  });
+
+  it('R26-R2 #3 [P2 · weaponMuzzleFx]: grazing clip where Pass-1 +2px backing straddles minX=50 while unpadded Pass-2/3 miss emits 0 orphan 0x0d1015 tris & 0 fillPath', () => {
+    const clip = { minX: 50, maxX: 700, minY: 100, maxY: 750 };
+    const input = {
+      x: 43,
+      y: 400,
+      angle: Math.PI,
+      t: 1,
+      delivery: 'pierce_slug' as const,
+      recoilTier: 'light' as const,
+      inRedline: false,
+      bright: true,
+      shotSeq: 0,
+    };
+    const wg = createWebGLSpy();
+    drawWeaponMuzzleFlash(
+      wg.gfx as unknown as WeaponMuzzleGraphicsLike,
+      input,
+      clip,
+      { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 },
+    );
+    const bkTris = wg.tris.filter((t) => t.color === WEAPON_MUZZLE_BACKING_HEX).length;
+    const fgTris = wg.tris.filter((t) => t.color !== WEAPON_MUZZLE_BACKING_HEX).length;
+    expect(fgTris).toBe(0);
+    expect(bkTris, 'WebGL weaponMuzzleFx must emit 0 orphan dark backing tris on grazing clip').toBe(0);
+    expect(wg.fillStyleCalls).toBe(0);
+
+    const c2d = createCanvas2DSpy();
+    drawWeaponMuzzleFlash(
+      c2d.gfx as unknown as WeaponMuzzleGraphicsLike,
+      input,
+      clip,
+      { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 },
+    );
+    expect(c2d.fillPathCalls, 'Canvas2D weaponMuzzleFx must emit 0 orphan dark backing fillPath on grazing clip').toBe(0);
+    expect(c2d.fillStyleCalls).toBe(0);
   });
 });

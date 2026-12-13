@@ -3388,6 +3388,22 @@ function emitMuzzleDisk(
   ) {
     return;
   }
+  const fdx = firstX - cx;
+  const fdy = firstY - cy;
+  let prevX = fdx;
+  let prevY = fdy;
+  let area2 = 0;
+  for (let i = 1; i < count; i += 1) {
+    const vx = table[i * 2]! * r;
+    const vy = table[i * 2 + 1]! * r;
+    area2 += prevX * vy - prevY * vx;
+    prevX = vx;
+    prevY = vy;
+  }
+  area2 += prevX * fdy - prevY * fdx;
+  if (!Number.isFinite(area2) || !(Math.abs(area2) > 1e-6)) {
+    return;
+  }
   flushPendingMuzzleFillStyle(fx);
   fx.beginPath!();
   fx.moveTo!(firstX, firstY);

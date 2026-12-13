@@ -1333,17 +1333,17 @@ describe('[#361] WebGL Fast-Batch Part 3: telegraphVisuals & weaponMuzzleFx', ()
       },
       {
         label: 'muzzle:grazeMiss',
-        // Pointing strictly left away from minX=50 so whole-flash AABB overlaps but every poly clips empty
+        // True grazing band: Pass-1 +2px backing reaches wx=51.585 > minX=50 while unpadded Pass-2/3 stop at wx=48.94 < 50
         drawFn: (g) => {
           drawWeaponMuzzleFlash(
             g,
             {
-              x: 20,
+              x: 43,
               y: 400,
               angle: Math.PI,
-              t: 0.85,
+              t: 1,
               delivery: 'pierce_slug',
-              recoilTier: 'medium',
+              recoilTier: 'light',
               inRedline: false,
               bright: true,
               shotSeq: 0,

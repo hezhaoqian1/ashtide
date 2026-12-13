@@ -96,6 +96,32 @@ export type WeaponMuzzleClipBounds = TurretClipBounds;
 const MAX_SAFE_COORD_ABS = 999_000;
 const MAX_SAFE_BOUNDS_ABS = 1e6;
 
+// Zero-GC exact foreground probe sinks for grazing-clip Pass-1 backing guard (1:1 WebGL & 2D path parity)
+let weaponMuzzleProbeHit = false;
+const WEAPON_MUZZLE_PROBE_WEBGL_GFX: WeaponMuzzleGraphicsLike = {
+  fillStyle() {},
+  fillTriangle() {
+    weaponMuzzleProbeHit = true;
+  },
+  beginPath() {},
+  moveTo() {},
+  lineTo() {},
+  closePath() {},
+  fillPath() {
+    weaponMuzzleProbeHit = true;
+  },
+};
+const WEAPON_MUZZLE_PROBE_PATH2D_GFX: WeaponMuzzleGraphicsLike = {
+  fillStyle() {},
+  beginPath() {},
+  moveTo() {},
+  lineTo() {},
+  closePath() {},
+  fillPath() {
+    weaponMuzzleProbeHit = true;
+  },
+};
+
 /** Restrained geometric multiplier for Flash-OFF unthrottled steady silhouettes. */
 const FLASH_OFF_STEADY_GEOM_SCALE = 0.84;
 
@@ -1611,6 +1637,7 @@ export function drawWeaponMuzzleFlash(
   const rlScale = (inRedline ? 1.32 : 1.0) * tierScale;
 
   // Conservative whole-flash AABB early reject before trig or fillStyle work
+  let straddlesClip = false;
   if (validatedClip !== undefined) {
     const maxExtent = 68 * rlScale;
     if (
@@ -1621,6 +1648,11 @@ export function drawWeaponMuzzleFlash(
     ) {
       return;
     }
+    straddlesClip =
+      mx - maxExtent < validatedClip.minX ||
+      mx + maxExtent > validatedClip.maxX ||
+      my - maxExtent < validatedClip.minY ||
+      my + maxExtent > validatedClip.maxY;
   }
 
   const cos = normalizeUnitComponent(Math.cos(angle));
@@ -1652,6 +1684,52 @@ export function drawWeaponMuzzleFlash(
         );
     const modeScale =
       FLASH_OFF_STEADY_GEOM_SCALE + (1 - FLASH_OFF_STEADY_GEOM_SCALE) * flashT;
+
+    // Grazing-clip guard: when flash straddles clipBounds, probe unpadded foreground (Pass 2 / Pass 3)
+    // before emitting Pass-1 +2px 0x0d1015 dark backing so grazing edges emit 0 orphan backing triangles.
+    if (straddlesClip) {
+      const probeGfx = fastWebGL ? WEAPON_MUZZLE_PROBE_WEBGL_GFX : WEAPON_MUZZLE_PROBE_PATH2D_GFX;
+      weaponMuzzleProbeHit = false;
+      beginLazyPassStyle(WEAPON_MUZZLE_EMBER_NORMAL_HEX, 1, 0);
+      drawWeaponOuterGeometry(
+        probeGfx,
+        fastWebGL,
+        validatedClip,
+        delivery,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        baseTip,
+        baseSide,
+        rlScale,
+        modeScale,
+        seqSign,
+      );
+      if (!weaponMuzzleProbeHit && flashT > 0 && 0.96 * flashT * fade > 0) {
+        beginLazyPassStyle(WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX, 1, 0);
+        drawWeaponCoreGeometry(
+          probeGfx,
+          fastWebGL,
+          validatedClip,
+          delivery,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          baseTip * modeScale,
+          baseSide * modeScale,
+          seqSign,
+        );
+      }
+      if (!weaponMuzzleProbeHit) {
+        return;
+      }
+    }
 
     // Pass 1: +2px 0x0d1015 dark contrast backing (0.88 @ 0% -> 0.90 @ 100%, WCAG >= 3.05:1 over #bc8025 & #181c23..#333845)
     const backAlpha = (0.88 + 0.02 * muzzleMonoT) * fade;

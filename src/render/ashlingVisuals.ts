@@ -2239,13 +2239,22 @@ function drawBarricadeStripFast(
   clipBounds?: TurretClipBounds,
   alreadyStyled = false,
 ): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !posTable ||
+    !normTable
+  ) {
+    return false;
+  }
   const pts = posTable.length >> 1;
   if (
     pts < 2 ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(innerOffsetPx) ||
     !Number.isFinite(outerOffsetPx) ||
     !Number.isFinite(alpha) ||
@@ -2309,6 +2318,9 @@ function drawBarricadeStripFast(
     }
   }
   if (isFastTriangleGraphics(g)) {
+    if (!alreadyStyled && typeof g.fillStyle !== 'function') {
+      return false;
+    }
     const x0 = cx + posTable[0]! * r;
     const y0 = cy + posTable[1]! * r;
     const nx0 = normTable[0]!;
@@ -2399,6 +2411,13 @@ function drawBarricadeStripFast(
     return true;
   }
   if (clipBounds !== undefined) {
+    if (
+      (!alreadyStyled && typeof g.fillStyle !== 'function') ||
+      !hasCanvas2DPathMethods(g) ||
+      typeof g.fillPath !== 'function'
+    ) {
+      return false;
+    }
     const x0 = cx + posTable[0]! * r;
     const y0 = cy + posTable[1]! * r;
     const nx0 = normTable[0]!;
@@ -2447,6 +2466,13 @@ function drawBarricadeStripFast(
       prevOutY = outY;
     }
     return drewAny;
+  }
+  if (
+    typeof g.lineStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
+    typeof g.strokePath !== 'function'
+  ) {
+    return false;
   }
   const midOff = (innerOffsetPx + outerOffsetPx) * 0.5;
   const width = Math.max(1, Math.abs(outerOffsetPx - innerOffsetPx));
@@ -7663,13 +7689,22 @@ function fillStyledProwStripFast(
   clipBounds: TurretClipBounds | undefined,
   alreadyStyled: boolean,
 ): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !posTable ||
+    !normTable
+  ) {
+    return false;
+  }
   const pts = posTable.length >> 1;
   if (
     pts < 2 ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(innerOffsetPx) ||
     !Number.isFinite(outerOffsetPx) ||
     !Number.isFinite(alpha) ||
@@ -8520,10 +8555,13 @@ export function drawCinderBroodShieldHitFlash(
   alreadyStyled = false,
 ): boolean {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !g ||
+    typeof g !== 'object' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
@@ -8564,10 +8602,13 @@ export function drawCinderBroodShieldNonFlashCue(
   alreadyStyled = false,
 ): boolean {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !g ||
+    typeof g !== 'object' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
