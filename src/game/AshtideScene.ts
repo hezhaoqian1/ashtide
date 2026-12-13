@@ -7926,6 +7926,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastSettlementViewRef: RunSettlementViewState | null = null;
   private lastSettlementStatsViewRef: RunSettlementViewState | null = null;
   private lastSettlementStatsText = '';
+  private lastSettlementBreakdownScale = 1;
   private readonly settlementRecapFingerprintScratch = {
     turretId: '',
     cardsCount: 0,
@@ -14446,6 +14447,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchA11yPillDownIndex = null;
     this.touchA11yPillDownMs = 0;
     this.touchA11yPillLongPressTriggered = false;
+    this.syncTouchAudioPillHoldProgress();
   }
 
   private pollTouchAudioPillLongPress(): void {
@@ -18766,24 +18768,25 @@ export class AshtideScene extends Phaser.Scene {
       this.syncMetaStoreRespectingArmoryOcclusion();
       this.getMetaStore().retryBackupMirror();
     };
+    const flushMetaOnBackground = (): void => {
+      if (!this.isMetaPersistenceDisabled() && !this.isMetaFutureVersionConflict()) {
+        try {
+          if (this.isMetaSaveFailed()) {
+            this.syncMetaStoreRespectingArmoryOcclusion();
+          }
+          if (!this.isMetaFutureVersionConflict()) {
+            this.getMetaStore().retryBackupMirror();
+          }
+        } catch {
+          /* best-effort unload flush */
+        }
+      }
+    };
     const handleVisibilityChange = (): void => {
       if (doc?.hidden === true) {
         this.resetHeldInputs();
         this.clearTransientArmoryShowcasePulses();
-        if (
-          !this.isMetaPersistenceDisabled() &&
-          this.isMetaSaveFailed() &&
-          !this.isMetaFutureVersionConflict()
-        ) {
-          try {
-            this.syncMetaStoreRespectingArmoryOcclusion();
-            if (!this.isMetaFutureVersionConflict()) {
-              this.getMetaStore().retryBackupMirror();
-            }
-          } catch {
-            /* best-effort unload flush */
-          }
-        }
+        flushMetaOnBackground();
         this.soundEngine.pruneExpired?.();
         this.soundEngine?.suspendMusic?.();
         return;
@@ -18797,20 +18800,7 @@ export class AshtideScene extends Phaser.Scene {
     };
     const handlePageHide = (): void => {
       this.resetHeldInputs();
-      if (
-        !this.isMetaPersistenceDisabled() &&
-        this.isMetaSaveFailed() &&
-        !this.isMetaFutureVersionConflict()
-      ) {
-        try {
-          this.syncMetaStoreRespectingArmoryOcclusion();
-          if (!this.isMetaFutureVersionConflict()) {
-            this.getMetaStore().retryBackupMirror();
-          }
-        } catch {
-          /* best-effort unload flush */
-        }
-      }
+      flushMetaOnBackground();
     };
     const handleScenePause = (): void => {
       this.resetHeldInputs();
@@ -33367,6 +33357,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearUpgradeOverlayHudRefs();
     this.clearArmoryOverlayHudRefs();
     this.clearShowcaseOverlayHudRefs();
+    this.lastSettlementBreakdownScale = 1;
     this.resetUpgradeOverlayCache();
     this.resetArmoryOverlayCache();
     this.resetShowcaseActionCache();
@@ -56125,6 +56116,10 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementViewRef = null;
     this.lastSettlementStatsViewRef = null;
     this.lastSettlementStatsText = '';
+    if (this.lastSettlementBreakdownScale !== 1) {
+      this.lastSettlementBreakdownScale = 1;
+      this.settlementBreakdownLabel?.setScale?.(1);
+    }
     this.lastSettlementRecapTurretId = '';
     this.lastSettlementRecapCardsCount = -1;
     this.lastSettlementRecapCardsHash = 0;
@@ -57972,31 +57967,32 @@ export class AshtideScene extends Phaser.Scene {
     this.setTextIfChanged(this.overlayStats, this.lastSettlementStatsText);
     this.overlayStats.setAlpha(fadeAlpha);
 
+    let breakdownText = '';
+    let breakdownColor = '';
     if (!isMetaDisabled && futureVersionConflict) {
-      this.setTextIfChanged(
-        this.settlementBreakdownLabel,
-        SETTLEMENT_FUTURE_VERSION_NOTICE,
-      );
-      this.setColorIfChanged(this.settlementBreakdownLabel, '#fca5a5');
-      this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
+      breakdownText = SETTLEMENT_FUTURE_VERSION_NOTICE;
+      breakdownColor = '#fca5a5';
     } else if (!isMetaDisabled && saveFailed) {
-      this.setTextIfChanged(
-        this.settlementBreakdownLabel,
-        '⚠ 存档写入失败：本局灰烬仅留当前会话',
-      );
-      this.setColorIfChanged(this.settlementBreakdownLabel, '#fca5a5');
-      this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
+      breakdownText = '⚠ 存档写入失败：本局灰烬仅留当前会话';
+      breakdownColor = '#fca5a5';
     } else if (!isMetaDisabled && view.ashBreakdownText.length > 0) {
-      this.setTextIfChanged(this.settlementBreakdownLabel, view.ashBreakdownText);
+      breakdownText = view.ashBreakdownText;
       const rawFirstSupply = view.settlement?.firstDefeatSupplyAsh;
       const hasFirstDefeatSupply =
         rawFirstSupply !== undefined &&
         Number.isFinite(rawFirstSupply) &&
         Math.round(rawFirstSupply) > 0;
-      this.setColorIfChanged(
-        this.settlementBreakdownLabel,
-        hasFirstDefeatSupply ? '#fde68a' : '#cbd5e1',
-      );
+      breakdownColor = hasFirstDefeatSupply ? '#fde68a' : '#cbd5e1';
+    }
+    if (breakdownText.length > 0) {
+      const estWidth = estimateHudLabelWidthPx(breakdownText, 12);
+      const scale = estWidth > 424 ? 424 / estWidth : 1;
+      if (scale !== this.lastSettlementBreakdownScale) {
+        this.lastSettlementBreakdownScale = scale;
+        this.settlementBreakdownLabel.setScale?.(scale);
+      }
+      this.setTextIfChanged(this.settlementBreakdownLabel, breakdownText);
+      this.setColorIfChanged(this.settlementBreakdownLabel, breakdownColor);
       this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
     } else {
       this.settlementBreakdownLabel.setVisible(false);
@@ -58677,6 +58673,14 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private rejectShowcaseAction(notice: string): void {
+    this.armoryNotice = notice;
+    this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
+    this.showcaseInsufficientHintText = notice;
+    this.resetArmoryOverlayCache();
+    this.soundEngine.playArmoryAction('reject');
+  }
+
   private handleAlreadyUnlockedInShowcase(
     store: MetaProgressionStore,
     turretId: TurretId,
@@ -58691,11 +58695,7 @@ export class AshtideScene extends Phaser.Scene {
     if (!this.isMetaPersistenceDisabled()) {
       if (this.isMetaFutureVersionConflict()) {
         this.armoryInsufficientAshTarget = null;
-        this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-        this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
-        this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-        this.resetArmoryOverlayCache();
-        this.soundEngine.playArmoryAction('reject');
+        this.rejectShowcaseAction(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
         return;
       }
       const isMidRun = this.canResumeMidRunFromArmory();
@@ -58810,11 +58810,7 @@ export class AshtideScene extends Phaser.Scene {
           this.clearArmoryRestartConfirm();
           this.clearArmoryLockedPulse();
           this.showcaseLockedPulseMs = 0;
-          this.armoryNotice = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
-          this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
-          this.showcaseInsufficientHintText = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
-          this.resetArmoryOverlayCache();
-          this.soundEngine.playArmoryAction('reject');
+          this.rejectShowcaseAction(ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE);
           return;
         }
         if (!this.isMetaPersistenceDisabled() && this.isMetaFutureVersionConflict()) {
@@ -58822,11 +58818,7 @@ export class AshtideScene extends Phaser.Scene {
           this.clearArmoryLockedPulse();
           this.showcaseLockedPulseMs = 0;
           this.armoryInsufficientAshTarget = null;
-          this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-          this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
-          this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-          this.resetArmoryOverlayCache();
-          this.soundEngine.playArmoryAction('reject');
+          this.rejectShowcaseAction(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
           return;
         }
         if (activeMidRunProgress && !this.armoryMidRunRestartArmed) {
@@ -58877,11 +58869,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (this.isMetaFutureVersionConflict()) {
           this.armoryInsufficientAshTarget = null;
-          this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-          this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
-          this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-          this.resetArmoryOverlayCache();
-          this.soundEngine.playArmoryAction('reject');
+          this.rejectShowcaseAction(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
           return;
         }
         const res = store.purchaseTurret(turretId);
@@ -58935,14 +58923,14 @@ export class AshtideScene extends Phaser.Scene {
             this.clearArmoryLockedPulse();
             this.showcaseLockedPulseMs = 0;
             this.armoryInsufficientAshTarget = null;
-            this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-            this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
-            this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
-            this.resetArmoryOverlayCache();
-            this.soundEngine.playArmoryAction('reject');
+            this.rejectShowcaseAction(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
             return;
           }
           this.triggerShowcaseInsufficientFeedback(turretId, store.getState(), activeMidRunProgress);
+        } else {
+          this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+          this.resetArmoryOverlayCache();
+          this.soundEngine.playArmoryAction('reject');
         }
         return;
       }
@@ -59426,6 +59414,23 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private handleArmoryFutureReadOnlyCleared(preSyncFutureReadOnly: boolean): boolean {
+    if (
+      !preSyncFutureReadOnly ||
+      this.isMetaFutureVersionConflict() ||
+      this.isMetaPersistenceDisabled()
+    ) {
+      return false;
+    }
+    this.clearArmoryLockedPulse();
+    this.armoryInsufficientAshTarget = null;
+    this.resetArmoryOverlayCache();
+    this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
+    this.armoryNotice = '存档已同步：只读保护已解除 · 请再点确认';
+    this.soundEngine.playArmoryAction('reject');
+    return true;
+  }
+
   private handleArmoryTurretAction(index: number, fromPointer = false): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
@@ -59435,10 +59440,11 @@ export class AshtideScene extends Phaser.Scene {
       preSyncDef !== undefined &&
       !preSyncState.unlockedTurretIds.includes(preSyncDef.id) &&
       preSyncState.ash < preSyncDef.cost;
+    const preSyncFutureReadOnly = this.isMetaFutureVersionConflict();
     this.prepareArmoryActionSync();
     const snapshot = store.getCatalogSnapshot();
     const entry: MetaTurretCatalogEntry | undefined = snapshot.turrets[index];
-    if (!entry) {
+    if (!entry || this.handleArmoryFutureReadOnlyCleared(preSyncFutureReadOnly)) {
       return;
     }
     if (
@@ -59645,10 +59651,11 @@ export class AshtideScene extends Phaser.Scene {
     const preSyncCard = preSyncUnlockableCards[slotIndex];
     const preSyncLocked = preSyncCard !== undefined && !preSyncCard.unlocked;
     const preSyncLockedUnaffordable = preSyncLocked && !preSyncCard.canAfford;
+    const preSyncFutureReadOnly = this.isMetaFutureVersionConflict();
     this.prepareArmoryActionSync();
     const postSyncUnlockableCards = store.getCatalogSnapshot().cards.filter((c) => !c.starter);
     const entry = postSyncUnlockableCards[slotIndex];
-    if (!entry) {
+    if (!entry || this.handleArmoryFutureReadOnlyCleared(preSyncFutureReadOnly)) {
       return;
     }
     if (
@@ -59793,10 +59800,11 @@ export class AshtideScene extends Phaser.Scene {
     const preSyncCost = preSyncEntry !== undefined ? preSyncEntry.nextCost : null;
     const preSyncUnaffordable =
       preSyncEntry !== undefined && !preSyncEntry.isMaxed && !preSyncEntry.canAfford;
+    const preSyncFutureReadOnly = this.isMetaFutureVersionConflict();
     this.prepareArmoryActionSync();
     const snapshot = store.getCatalogSnapshot();
     const entry = snapshot.bonuses[slotIndex];
-    if (!entry) {
+    if (!entry || this.handleArmoryFutureReadOnlyCleared(preSyncFutureReadOnly)) {
       return;
     }
     const postSyncLevel = entry.level;
