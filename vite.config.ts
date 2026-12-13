@@ -262,6 +262,18 @@ export const PHASER_SLIM_DEVICE_BROWSER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-device-browser.cjs',
 );
+export const PHASER_SLIM_EARCUT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-earcut.cjs',
+);
+export const PHASER_SLIM_FRAME = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-frame.cjs',
+);
+export const PHASER_SLIM_TEXTURE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-texture.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -532,6 +544,9 @@ export function createPhaserSlimInternalsPlugin(
   const slimWebGLShader = resolveSlimTarget('tools/release/phaser-slim-webgl-shader.cjs');
   const slimDeviceOS = resolveSlimTarget('tools/release/phaser-slim-device-os.cjs');
   const slimDeviceBrowser = resolveSlimTarget('tools/release/phaser-slim-device-browser.cjs');
+  const slimEarcut = resolveSlimTarget('tools/release/phaser-slim-earcut.cjs');
+  const slimFrame = resolveSlimTarget('tools/release/phaser-slim-frame.cjs');
+  const slimTexture = resolveSlimTarget('tools/release/phaser-slim-texture.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -599,6 +614,9 @@ export function createPhaserSlimInternalsPlugin(
     ['renderer/webgl/WebGLShader.js', slimWebGLShader],
     ['device/OS.js', slimDeviceOS],
     ['device/Browser.js', slimDeviceBrowser],
+    ['geom/polygon/Earcut.js', slimEarcut],
+    ['textures/Frame.js', slimFrame],
+    ['textures/Texture.js', slimTexture],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
