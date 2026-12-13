@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import type { ChromeFramePace } from './types.ts';
+import type { ChromeFramePace, PhaserBuildMode } from './types.ts';
 
 export const DEFAULT_PLAYTEST_PORT = 16786;
 export const DEFAULT_TMP_ROOT = 'D:\\learn-data\\.tmp';
@@ -20,6 +20,7 @@ export interface ViteServerHandle {
   readonly baseUrl: string;
   readonly ownedByUs: boolean;
   readonly pid: number | null;
+  readonly phaserMode: PhaserBuildMode;
   readonly reusePath?: ViteServerReusePath;
   stop(): Promise<void>;
 }
@@ -355,7 +356,7 @@ const WARMING_PORT_CHECK_TIMEOUT_MS = 400;
 function isMatchingQaServerProbe(
   probe: AshtideHttpProbeResult,
   excludeInstanceId?: string,
-): boolean {
+): probe is AshtideHttpProbeResult & { readonly phaserMode: PhaserBuildMode } {
   return (
     probe.ok &&
     probe.isAshtide &&
@@ -374,7 +375,10 @@ function formatIncompatibleAshtideServerDetail(
 }
 
 type WarmingPollResult =
-  | { readonly outcome: 'matched'; readonly probe: AshtideHttpProbeResult }
+  | {
+      readonly outcome: 'matched';
+      readonly probe: AshtideHttpProbeResult & { readonly phaserMode: PhaserBuildMode };
+    }
   | { readonly outcome: 'incompatible'; readonly probe: AshtideHttpProbeResult }
   | { readonly outcome: 'port-closed'; readonly probe: AshtideHttpProbeResult }
   | { readonly outcome: 'timed-out'; readonly probe: AshtideHttpProbeResult | null };
@@ -566,6 +570,7 @@ export async function ensureViteServer(
             baseUrl,
             ownedByUs: false,
             pid: null,
+            phaserMode: probe.phaserMode,
             reusePath: 'preexisting',
             stop: async () => {
               // Do not terminate an externally started matching QA Vite server
@@ -670,6 +675,7 @@ export async function ensureViteServer(
   const reuseSiblingServer = async (
     siblingPort: number,
     siblingBaseUrl: string,
+    phaserMode: PhaserBuildMode,
     reusePath: Exclude<ViteServerReusePath, 'preexisting'>,
   ): Promise<ViteServerHandle> => {
     // [R53-3] Terminate our duplicate child; boundByUs stays false so stop() never stalls 5s
@@ -681,6 +687,7 @@ export async function ensureViteServer(
       baseUrl: siblingBaseUrl,
       ownedByUs: false,
       pid: null,
+      phaserMode,
       reusePath,
       stop: async () => {
         // Do not terminate a sibling QA Vite server that won the port race
@@ -713,7 +720,12 @@ export async function ensureViteServer(
             signal,
           });
           if (pollResult.outcome === 'matched') {
-            return await reuseSiblingServer(resolvedPort, siblingBaseUrl, 'early-exit');
+            return await reuseSiblingServer(
+              resolvedPort,
+              siblingBaseUrl,
+              pollResult.probe.phaserMode,
+              'early-exit',
+            );
           }
           if (
             pollResult.outcome === 'incompatible' &&
@@ -737,7 +749,6 @@ export async function ensureViteServer(
           normalizedProjectRoot,
           signal,
         );
-        const matchesQaServer = isMatchingQaServerProbe(probe);
         if (signal?.aborted) {
           if (probe.ok && probe.isAshtide) {
             if (probe.instanceId === instanceId) {
@@ -754,7 +765,7 @@ export async function ensureViteServer(
           }
           throw createAbortError(signal);
         }
-        if (matchesQaServer) {
+        if (isMatchingQaServerProbe(probe)) {
           if (probe.instanceId === instanceId) {
             boundByUs = true;
             return {
@@ -762,10 +773,16 @@ export async function ensureViteServer(
               baseUrl: candidateBaseUrl,
               ownedByUs: true,
               pid,
+              phaserMode: probe.phaserMode,
               stop,
             };
           }
-          return await reuseSiblingServer(resolvedPort, candidateBaseUrl, 'live-poll');
+          return await reuseSiblingServer(
+            resolvedPort,
+            candidateBaseUrl,
+            probe.phaserMode,
+            'live-poll',
+          );
         }
         if (probe.ok && probe.isAshtide) {
           if (probe.instanceId === instanceId) {
