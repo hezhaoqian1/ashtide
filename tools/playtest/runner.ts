@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createBotPolicyRuntime } from './bot-policy.ts';
 import { buildBrowserHarnessScript } from './browser-harness.ts';
 import { CdpClient, waitForPageTarget } from './cdp.ts';
-import { buildPlaytestMetaStoragePayload } from './meta-seed.ts';
+import { buildPlaytestMetaStoragePayload, isSupportedPlaytestTurret } from './meta-seed.ts';
 import {
   DEFAULT_PLAYTEST_PORT,
   DEFAULT_TMP_ROOT,
@@ -21,6 +21,7 @@ import {
   computeHeapSummary,
   computePercentiles,
   evaluateDifficultyGate,
+  isValidTimerResolutionMs,
   roundMetric,
   validateCoreSingleRunProvenance,
   validateOutcomeHpBounds,
@@ -2079,14 +2080,34 @@ export async function runPlaytest(
 }
 
 /**
- * [R83-2] Builds a DeterminismVerificationReport combining `compareDeterminism` with single-run
- * core provenance/HP/simActive/throttle checks so paired invalid runs never report `verified: true`.
+ * [R83-2 / R85-2] Builds a DeterminismVerificationReport combining `compareDeterminism` with single-run
+ * core provenance/HP/simActive/throttle/timerResolutionMs checks and requested `options.{turret,seed,mode}`
+ * parity so paired invalid or drifted runs never report `verified: true`.
  */
 export function buildDeterminismVerificationReport(
   options: Pick<PlaytestRunOptions, 'turret' | 'seed' | 'mode'>,
   run1: PlaytestRunReport,
   run2: PlaytestRunReport,
 ): DeterminismVerificationReport {
+  const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+    v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v);
+  const readOwnProp = (obj: Record<string, unknown> | null, key: string): unknown =>
+    obj !== null && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  const formatScalar = (v: unknown): string => {
+    if (v === null) return 'null';
+    if (v === undefined) return 'undefined';
+    if (
+      typeof v === 'string' ||
+      typeof v === 'number' ||
+      typeof v === 'boolean' ||
+      typeof v === 'bigint'
+    ) {
+      return String(v);
+    }
+    if (typeof v === 'symbol') return v.toString();
+    return Array.isArray(v) ? '[array]' : `[${typeof v}]`;
+  };
+
   const mismatches: DeterminismMismatch[] = [...compareDeterminism(run1, run2)];
   const collectSingleRunValidityIssues = (
     rep: PlaytestRunReport,
@@ -2111,6 +2132,18 @@ export function buildDeterminismVerificationReport(
     pushUnique(validateOutcomeHpBounds(rep, label, { enforceDefeatZeroHp: true }));
     pushUnique(validateSimActiveCombatFrameWorkMs(rep, label));
     pushUnique(validateThrottleAndRedlineConsistency(rep, label));
+    const repRec = isPlainRecord(rep) ? rep : null;
+    const rawEnv = readOwnProp(repRec, 'environment');
+    const envRec = isPlainRecord(rawEnv) ? rawEnv : null;
+    if (envRec !== null) {
+      const ownCoi = readOwnProp(envRec, 'crossOriginIsolated');
+      const ownTimerRes = readOwnProp(envRec, 'timerResolutionMs');
+      if (!isValidTimerResolutionMs(ownCoi, ownTimerRes)) {
+        pushUnique([
+          `${label}: environment.timerResolutionMs=${formatScalar(ownTimerRes)} invalid for crossOriginIsolated=${formatScalar(ownCoi)}`,
+        ]);
+      }
+    }
     return collected;
   };
   const run1Issues = collectSingleRunValidityIssues(run1, 'run1');
@@ -2121,13 +2154,79 @@ export function buildDeterminismVerificationReport(
   if (run2Issues.length > 0) {
     mismatches.push({ field: 'run2.provenance', run1: null, run2: run2Issues });
   }
+
+  const optRec = isPlainRecord(options) ? options : null;
+  const optTurret = readOwnProp(optRec, 'turret');
+  const optSeed = readOwnProp(optRec, 'seed');
+  const optMode = readOwnProp(optRec, 'mode');
+  const validOptTurret = isSupportedPlaytestTurret(optTurret);
+  const validOptSeed = typeof optSeed === 'number' && Number.isFinite(optSeed);
+  const validOptMode = optMode === 'normal' || optMode === 'stress';
+
+  const r1Rec = isPlainRecord(run1) ? run1 : null;
+  const r2Rec = isPlainRecord(run2) ? run2 : null;
+  const g1Raw = readOwnProp(r1Rec, 'gameplay');
+  const g2Raw = readOwnProp(r2Rec, 'gameplay');
+  const g1Rec = isPlainRecord(g1Raw) ? g1Raw : null;
+  const g2Rec = isPlainRecord(g2Raw) ? g2Raw : null;
+
+  const r1Turret = readOwnProp(g1Rec, 'turretId');
+  const r2Turret = readOwnProp(g2Rec, 'turretId');
+  const r1TurretMatch = validOptTurret && r1Turret === optTurret;
+  const r2TurretMatch = validOptTurret && r2Turret === optTurret;
+  if (!validOptTurret || !r1TurretMatch || !r2TurretMatch) {
+    mismatches.push({
+      field: 'options.turret',
+      run1: r1TurretMatch
+        ? r1Turret
+        : `<expected-${formatScalar(optTurret)}:${formatScalar(r1Turret)}>`,
+      run2: r2TurretMatch
+        ? r2Turret
+        : `<expected-${formatScalar(optTurret)}:${formatScalar(r2Turret)}>`,
+    });
+  }
+
+  const r1ReqSeed = readOwnProp(g1Rec, 'requestedSeed');
+  const r1Seed = readOwnProp(g1Rec, 'seed');
+  const r2ReqSeed = readOwnProp(g2Rec, 'requestedSeed');
+  const r2Seed = readOwnProp(g2Rec, 'seed');
+  const r1SeedMatch = validOptSeed && r1ReqSeed === optSeed && r1Seed === optSeed;
+  const r2SeedMatch = validOptSeed && r2ReqSeed === optSeed && r2Seed === optSeed;
+  if (!validOptSeed || !r1SeedMatch || !r2SeedMatch) {
+    mismatches.push({
+      field: 'options.seed',
+      run1: r1SeedMatch
+        ? r1Seed
+        : `<expected-${formatScalar(optSeed)}:requested=${formatScalar(r1ReqSeed)},reported=${formatScalar(r1Seed)}>`,
+      run2: r2SeedMatch
+        ? r2Seed
+        : `<expected-${formatScalar(optSeed)}:requested=${formatScalar(r2ReqSeed)},reported=${formatScalar(r2Seed)}>`,
+    });
+  }
+
+  const r1Mode = readOwnProp(r1Rec, 'mode');
+  const r2Mode = readOwnProp(r2Rec, 'mode');
+  const r1ModeMatch = validOptMode && r1Mode === optMode;
+  const r2ModeMatch = validOptMode && r2Mode === optMode;
+  if (!validOptMode || !r1ModeMatch || !r2ModeMatch) {
+    mismatches.push({
+      field: 'options.mode',
+      run1: r1ModeMatch
+        ? r1Mode
+        : `<expected-${formatScalar(optMode)}:${formatScalar(r1Mode)}>`,
+      run2: r2ModeMatch
+        ? r2Mode
+        : `<expected-${formatScalar(optMode)}:${formatScalar(r2Mode)}>`,
+    });
+  }
+
   return {
     schemaVersion: 1,
     timestampIso: new Date().toISOString(),
     verified: mismatches.length === 0,
-    turret: options.turret,
-    seed: options.seed,
-    mode: options.mode,
+    turret: (validOptTurret ? optTurret : '') as TurretId,
+    seed: validOptSeed ? optSeed : Number.NaN,
+    mode: validOptMode ? optMode : 'normal',
     mismatches,
     run1,
     run2,

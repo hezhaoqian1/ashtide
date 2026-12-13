@@ -282,6 +282,7 @@ import { DenseDamageAggregator } from '../render/damageAggregator.ts';
 import {
   DamageNumberPool,
   MAX_NON_BOSS_FLIPPED_BARS,
+  MAX_NON_BOSS_SOFT_AVOID_BODIES,
   countDamageNumberOverlaps,
   type DamageNumberItem,
   type DamageNumberSpawnParams,
@@ -3256,6 +3257,34 @@ function fillStyledQuadFast(
   return true;
 }
 
+const VELTKAMP_SPLIT = 134217729; // 2^27 + 1 for exact 106-bit Dekker TwoProd
+
+function exactCross2D(a: number, b: number, c: number, d: number): number {
+  const p = a * b;
+  const ac = VELTKAMP_SPLIT * a;
+  const aHi = ac - (ac - a);
+  const aLo = a - aHi;
+  const bc = VELTKAMP_SPLIT * b;
+  const bHi = bc - (bc - b);
+  const bLo = b - bHi;
+  const pErr = aHi * bHi - p + aHi * bLo + aLo * bHi + aLo * bLo;
+
+  const q = c * d;
+  const cc = VELTKAMP_SPLIT * c;
+  const cHi = cc - (cc - c);
+  const cLo = c - cHi;
+  const dc = VELTKAMP_SPLIT * d;
+  const dHi = dc - (dc - d);
+  const dLo = d - dHi;
+  const qErr = cHi * dHi - q + cHi * dLo + cLo * dHi + cLo * dLo;
+
+  const diffHi = p - q;
+  const qVirt = p - diffHi;
+  const pVirt = diffHi + qVirt;
+  const diffLo = p - pVirt - (q - qVirt);
+  return diffHi + (diffLo + (pErr - qErr));
+}
+
 export function fillThickLineFast(
   g: Phaser.GameObjects.Graphics,
   x0: number,
@@ -3315,73 +3344,187 @@ export function fillThickLineFast(
   const dx = sx1 - sx0;
   const dy = sy1 - sy0;
   const len = Math.hypot(dx, dy);
-  if (!Number.isFinite(len) || !(len > 3.1622776601683795e-5)) {
+  const halfW = width * 0.5;
+  let ux = 0;
+  let uy = 0;
+  if (Number.isFinite(len)) {
+    if (!(len > 3.1622776601683795e-5)) {
+      return false;
+    }
+    ux = dx / len;
+    uy = dy / len;
+  } else if (clipBounds !== undefined) {
+    const maxAbs = Math.max(Math.abs(sx0), Math.abs(sy0), Math.abs(sx1), Math.abs(sy1));
+    if (!Number.isFinite(maxAbs) || !(maxAbs > 0)) {
+      return false;
+    }
+    const sdx = sx1 / maxAbs - sx0 / maxAbs;
+    const sdy = sy1 / maxAbs - sy0 / maxAbs;
+    const slen = Math.hypot(sdx, sdy);
+    if (!Number.isFinite(slen) || !(slen > 0)) {
+      return false;
+    }
+    ux = sdx / slen;
+    uy = sdy / slen;
+  } else {
     return false;
   }
-  const halfW = width * 0.5;
-  const ux = dx / len;
-  const uy = dy / len;
   if (
     clipBounds !== undefined &&
     (Math.abs(sx0) > 1e6 || Math.abs(sy0) > 1e6 || Math.abs(sx1) > 1e6 || Math.abs(sy1) > 1e6)
   ) {
-    let rx0 = sx0;
-    let ry0 = sy0;
-    let rux = ux;
-    let ruy = uy;
-    if (Math.abs(sx0) + Math.abs(sy0) > Math.abs(sx1) + Math.abs(sy1)) {
-      rx0 = sx1;
-      ry0 = sy1;
-      rux = -ux;
-      ruy = -uy;
-    }
     const pad = halfW + 1;
     const eMinX = clipBounds.minX - pad;
     const eMaxX = clipBounds.maxX + pad;
     const eMinY = clipBounds.minY - pad;
     const eMaxY = clipBounds.maxY + pad;
-    let s0 = 0;
-    let s1 = len;
-    for (let edge = 0; edge < 4; edge += 1) {
-      const p = edge === 0 ? -rux : edge === 1 ? rux : edge === 2 ? -ruy : ruy;
-      const q =
-        edge === 0
-          ? rx0 - eMinX
-          : edge === 1
-            ? eMaxX - rx0
-            : edge === 2
-              ? ry0 - eMinY
-              : eMaxY - ry0;
-      if (p === 0) {
-        if (q < 0) {
+    if (
+      (sx0 < eMinX && sx1 < eMinX) ||
+      (sx0 > eMaxX && sx1 > eMaxX) ||
+      (sy0 < eMinY && sy1 < eMinY) ||
+      (sy0 > eMaxY && sy1 > eMaxY)
+    ) {
+      return false;
+    }
+    if (sy0 === sy1) {
+      sx0 = clamp(sx0, eMinX, eMaxX);
+      sx1 = clamp(sx1, eMinX, eMaxX);
+      if (!(Math.abs(sx1 - sx0) > 3.1622776601683795e-5)) {
+        return false;
+      }
+    } else if (sx0 === sx1) {
+      sy0 = clamp(sy0, eMinY, eMaxY);
+      sy1 = clamp(sy1, eMinY, eMaxY);
+      if (!(Math.abs(sy1 - sy0) > 3.1622776601683795e-5)) {
+        return false;
+      }
+    } else {
+      const clipCx = 0.5 * (clipBounds.minX + clipBounds.maxX);
+      const clipCy = 0.5 * (clipBounds.minY + clipBounds.maxY);
+      let rx0 = Number.NaN;
+      let ry0 = Number.NaN;
+      let s0 = 0;
+      let s1 = 0;
+      if (Math.abs(sx0 - clipCx) <= 1e5 && Math.abs(sy0 - clipCy) <= 1e5) {
+        rx0 = sx0;
+        ry0 = sy0;
+        s0 = 0;
+        s1 = Number.isFinite(len) ? len : Infinity;
+      } else if (Math.abs(sx1 - clipCx) <= 1e5 && Math.abs(sy1 - clipCy) <= 1e5) {
+        rx0 = sx1;
+        ry0 = sy1;
+        s0 = Number.isFinite(len) ? -len : -Infinity;
+        s1 = 0;
+      } else {
+        const maxX = Math.max(Math.abs(sx0), Math.abs(sx1));
+        const maxY = Math.max(Math.abs(sy0), Math.abs(sy1));
+        const expX = maxX > 0 ? clamp(Math.floor(Math.log2(maxX)), -950, 1023) : 0;
+        const expY = maxY > 0 ? clamp(Math.floor(Math.log2(maxY)), -950, 1023) : 0;
+        const scaleX = Math.pow(2, expX);
+        const scaleY = Math.pow(2, expY);
+        const scaleMax = Math.max(scaleX, scaleY);
+        const scaleMin = Math.min(scaleX, scaleY);
+        const dxNorm = sx1 / scaleMax - sx0 / scaleMax;
+        const dyNorm = sy1 / scaleMax - sy0 / scaleMax;
+        const lenNorm = Math.hypot(dxNorm, dyNorm);
+        if (!Number.isFinite(lenNorm) || !(lenNorm > 0)) {
           return false;
         }
-      } else {
-        const r = q / p;
-        if (p < 0) {
-          if (r > s1) {
+        ux = dxNorm / lenNorm;
+        uy = dyNorm / lenNorm;
+
+        let x0n = sx0 / scaleX;
+        let y0n = sy0 / scaleY;
+        let x1n = sx1 / scaleX;
+        let y1n = sy1 / scaleY;
+        let boost = 1;
+        const m0 = Math.max(Math.abs(x0n), Math.abs(y0n));
+        const m1 = Math.max(Math.abs(x1n), Math.abs(y1n));
+        if (m0 > 0 && m0 < 1e-120) {
+          const bExp = Math.min(950, -Math.floor(Math.log2(m0)));
+          const bFactor = Math.pow(2, bExp);
+          x0n *= bFactor;
+          y0n *= bFactor;
+          boost *= bFactor;
+        }
+        if (m1 > 0 && m1 < 1e-120) {
+          const bExp = Math.min(950, -Math.floor(Math.log2(m1)));
+          const bFactor = Math.pow(2, bExp);
+          x1n *= bFactor;
+          y1n *= bFactor;
+          boost *= bFactor;
+        }
+        const detScaled = exactCross2D(x0n, y1n, y0n, x1n);
+        const dOrigin = (scaleMin / boost) * (detScaled / lenNorm);
+        const tPerp = clipCx * uy - clipCy * ux - dOrigin;
+        const clipHalfDiag = 0.5 * Math.hypot(eMaxX - eMinX, eMaxY - eMinY) + 2;
+        if (!Number.isFinite(tPerp) || Math.abs(tPerp) > clipHalfDiag) {
+          return false;
+        }
+        rx0 = clipCx - tPerp * uy;
+        ry0 = clipCy + tPerp * ux;
+        if (!Number.isFinite(rx0) || !Number.isFinite(ry0)) {
+          return false;
+        }
+        const d0x = sx0 - rx0;
+        const d0y = sy0 - ry0;
+        let sStart = d0x * ux + d0y * uy;
+        if (!Number.isFinite(sStart)) {
+          sStart = (sx0 / scaleMax) * ux + (sy0 / scaleMax) * uy < 0 ? -Infinity : Infinity;
+        }
+        const d1x = sx1 - rx0;
+        const d1y = sy1 - ry0;
+        let sEnd = d1x * ux + d1y * uy;
+        if (!Number.isFinite(sEnd)) {
+          sEnd = (sx1 / scaleMax) * ux + (sy1 / scaleMax) * uy >= 0 ? Infinity : -Infinity;
+        }
+        if (!(sEnd > sStart)) {
+          return false;
+        }
+        s0 = sStart;
+        s1 = sEnd;
+      }
+      for (let edge = 0; edge < 4; edge += 1) {
+        const p = edge === 0 ? -ux : edge === 1 ? ux : edge === 2 ? -uy : uy;
+        const q =
+          edge === 0
+            ? rx0 - eMinX
+            : edge === 1
+              ? eMaxX - rx0
+              : edge === 2
+                ? ry0 - eMinY
+                : eMaxY - ry0;
+        if (p === 0) {
+          if (q < 0) {
             return false;
-          }
-          if (r > s0) {
-            s0 = r;
           }
         } else {
-          if (r < s0) {
-            return false;
-          }
-          if (r < s1) {
-            s1 = r;
+          const r = q / p;
+          if (p < 0) {
+            if (r > s1) {
+              return false;
+            }
+            if (r > s0) {
+              s0 = r;
+            }
+          } else {
+            if (r < s0) {
+              return false;
+            }
+            if (r < s1) {
+              s1 = r;
+            }
           }
         }
       }
+      if (!Number.isFinite(s0) || !Number.isFinite(s1) || !(s1 > s0 + 3.1622776601683795e-5)) {
+        return false;
+      }
+      sx0 = rx0 + s0 * ux;
+      sy0 = ry0 + s0 * uy;
+      sx1 = rx0 + s1 * ux;
+      sy1 = ry0 + s1 * uy;
     }
-    if (!(s1 > s0 + 3.1622776601683795e-5)) {
-      return false;
-    }
-    sx0 = rx0 + s0 * rux;
-    sy0 = ry0 + s0 * ruy;
-    sx1 = rx0 + s1 * rux;
-    sy1 = ry0 + s1 * ruy;
     if (
       !Number.isFinite(sx0) ||
       !Number.isFinite(sy0) ||
@@ -8741,6 +8884,11 @@ export class AshtideScene extends Phaser.Scene {
   private nonBossFlippedBarCachePartingIntensity = Number.NaN;
   private nonBossFlippedBarCacheCorridorLaneX = Number.NaN;
   private nonBossFlippedBarCacheCount = 0;
+  private readonly nonBossSoftAvoidScratch = new Float64Array(MAX_NON_BOSS_SOFT_AVOID_BODIES * 3);
+  private nonBossSoftAvoidCacheAshersRef: readonly Asher[] | null = null;
+  private nonBossSoftAvoidCacheTick = -1;
+  private nonBossSoftAvoidCacheActiveCount = -1;
+  private nonBossSoftAvoidCacheAlpha = Number.NaN;
   private damageNumberRenderer!: PhaserDamageNumberRenderer;
   private readonly killClusterer = new KillClusterer();
   private readonly clusterA11yScratch: {
@@ -9789,6 +9937,17 @@ export class AshtideScene extends Phaser.Scene {
     minY: TOP_ENGAGE_Y,
     maxY: DEFENSE_LINE_Y,
   };
+  private readonly asherBodyClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
   private frameAsherDebutBottomY = -1;
   private frameAsherOnboardingBottomY = -1;
   private frameDrawAsherCtxGfx: Phaser.GameObjects.Graphics | null = null;
@@ -9801,6 +9960,8 @@ export class AshtideScene extends Phaser.Scene {
   private frameDrawAsherOnboardingBottomY = 0;
   private frameDrawAsherOverlayMinYNonWarden = TOP_ENGAGE_Y;
   private frameDrawAsherOverlayMinYWarden = TOP_ENGAGE_Y;
+  private frameDrawAsherBodyMinYNonWarden = TOP_ENGAGE_Y;
+  private frameDrawAsherBodyMinYWarden = TOP_ENGAGE_Y;
   private readonly enrageWakeClipScratch: {
     minX: number;
     maxX: number;
@@ -27408,7 +27569,8 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'overheat_blast': {
           const endY = Math.max(TOP_ENGAGE_Y, ev.y - ev.radius);
-          this.spawnBlastBand(ROAD_LEFT, ROAD_RIGHT, ev.y, endY, 340);
+          const blastBandBright = this.acquireHitImpactRingBright(ev.tick);
+          this.spawnBlastBand(ROAD_LEFT, ROAD_RIGHT, ev.y, endY, 340, blastBandBright);
           this.considerShake('overheat_blast', Math.PI / 2);
           const roadSpan = ROAD_RIGHT - ROAD_LEFT;
           let blastActiveCombat = this.countActiveCombatParticles();
@@ -28520,33 +28682,20 @@ export class AshtideScene extends Phaser.Scene {
                   }
                   this.soundEngine.playHeatVent(false);
                 }
-                // Full-highway downward thermal pressure sweep from Boss to defense line ([R11-6]);
-                // honor boss-visuals-audit:6845 when no bright blastBand fired within 340ms, while blocking back-to-back <340ms highway curtain strobes.
+                // Full-highway downward thermal pressure sweep from Boss to defense line ([R11-6], [R135-1]);
+                // share heatFlareRingBright so the full-highway curtain strictly honors the 340ms cross-pool anti-strobe lock.
                 const sweepStartY = clamp(
                   ev.y,
                   TOP_ENGAGE_Y,
                   Math.max(TOP_ENGAGE_Y + 4, this.sim.world.defenseLineY - 12),
                 );
-                let hasRecentBrightBlastBand = false;
-                for (let bi = 0; bi < this.blastBands.length; bi += 1) {
-                  const existingBand = this.blastBands[bi]!;
-                  if (
-                    existingBand.active &&
-                    existingBand.bright !== false &&
-                    Number.isFinite(existingBand.elapsedMs) &&
-                    existingBand.elapsedMs < HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS
-                  ) {
-                    hasRecentBrightBlastBand = true;
-                    break;
-                  }
-                }
                 this.spawnBlastBand(
                   this.sim.world.roadLeft,
                   this.sim.world.roadRight,
                   sweepStartY,
                   this.sim.world.defenseLineY,
                   340,
-                  !hasRecentBrightBlastBand,
+                  heatFlareRingBright,
                 );
               }
             } else if (ev.abilityKind === 'lunge_surge') {
@@ -29711,6 +29860,7 @@ export class AshtideScene extends Phaser.Scene {
           const spawnRenderAlpha = computeRenderAlpha(this.accumulatorMs, FIXED_DT_MS);
           this.syncDamageNumberBossSilhouette(spawnRenderAlpha);
           this.syncDamageNumberNonBossFlippedBars(spawnRenderAlpha);
+          this.syncDamageNumberNonBossBodyAvoidance(spawnRenderAlpha);
           this.damageNumberPool.spawnBatch(immediateBatch, true);
         }
       }
@@ -30411,6 +30561,7 @@ export class AshtideScene extends Phaser.Scene {
     const spawnRenderAlpha = computeRenderAlpha(this.accumulatorMs, FIXED_DT_MS);
     this.syncDamageNumberBossSilhouette(spawnRenderAlpha);
     this.syncDamageNumberNonBossFlippedBars(spawnRenderAlpha);
+    this.syncDamageNumberNonBossBodyAvoidance(spawnRenderAlpha);
     this.damageNumberPool.spawnBatch(this.bossBackfirePopupBatchScratch, true);
   }
 
@@ -33178,6 +33329,7 @@ export class AshtideScene extends Phaser.Scene {
             this.lastAggregatedSpawns = flushedHits.length;
             this.syncDamageNumberBossSilhouette(this.currentRenderAlpha);
             this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+            this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
             this.damageNumberPool.spawnBatch(flushedHits, true);
           }
         }
@@ -37221,6 +37373,16 @@ export class AshtideScene extends Phaser.Scene {
           : frameBaseOverlayMinYWarden;
       const frameOnboardingOverlayMinY =
         flippedBarOnboardingBottom > 0 ? flippedBarOnboardingBottom + 2 : 0;
+      const frameDebutGlassDuckOpen =
+        Number.isFinite(this.debutBannerBackdropDuck) && this.debutBannerBackdropDuck > 0.01;
+      const frameBodyDebutMinYNonWarden =
+        frameDebutGlassDuckOpen && !flippedBarBossHudActive
+          ? frameBaseOverlayMinYNonWarden
+          : frameDebutOverlayMinYNonWarden;
+      const frameBodyDebutMinYWarden =
+        frameDebutGlassDuckOpen && !frameBossBarOpaque
+          ? frameBaseOverlayMinYWarden
+          : frameDebutOverlayMinYWarden;
       this.frameDrawAsherFlashVisible = frameAsherFlashVis;
       this.frameDrawAsherFlashIntensity = frameAsherFlashInt;
       this.frameDrawAsherQWarderFlash = quantizeAshWarderFlash(frameAsherFlashInt);
@@ -37236,6 +37398,14 @@ export class AshtideScene extends Phaser.Scene {
         frameOnboardingOverlayMinY > frameDebutOverlayMinYWarden
           ? frameOnboardingOverlayMinY
           : frameDebutOverlayMinYWarden;
+      this.frameDrawAsherBodyMinYNonWarden =
+        frameOnboardingOverlayMinY > frameBodyDebutMinYNonWarden
+          ? frameOnboardingOverlayMinY
+          : frameBodyDebutMinYNonWarden;
+      this.frameDrawAsherBodyMinYWarden =
+        frameOnboardingOverlayMinY > frameBodyDebutMinYWarden
+          ? frameOnboardingOverlayMinY
+          : frameBodyDebutMinYWarden;
       this.frameDrawAsherCtxGfx = g;
       for (let i = 0; i < activeCount; i += 1) {
         const asher = this.sim.ashers[i]!;
@@ -42935,6 +43105,7 @@ export class AshtideScene extends Phaser.Scene {
     let debutPlateBottomY: number;
     let onboardingBottomY: number;
     let overlayClipMinY: number;
+    let bodyClipMinY: number;
     if (this.frameDrawAsherCtxGfx === g) {
       flashVisible = this.frameDrawAsherFlashVisible;
       asherFlashIntensity = this.frameDrawAsherFlashIntensity;
@@ -42946,6 +43117,9 @@ export class AshtideScene extends Phaser.Scene {
       overlayClipMinY = isWarden
         ? this.frameDrawAsherOverlayMinYWarden
         : this.frameDrawAsherOverlayMinYNonWarden;
+      bodyClipMinY = isWarden
+        ? this.frameDrawAsherBodyMinYWarden
+        : this.frameDrawAsherBodyMinYNonWarden;
     } else {
       asherFlashIntensity = this.resolveSafeFlashIntensity();
       flashVisible = asherFlashIntensity > 0;
@@ -42978,13 +43152,23 @@ export class AshtideScene extends Phaser.Scene {
       const onboardingOverlayMinY = onboardingBottomY > 0 ? onboardingBottomY + 2 : 0;
       overlayClipMinY =
         onboardingOverlayMinY > debutOverlayMinY ? onboardingOverlayMinY : debutOverlayMinY;
+      const debutGlassDuckOpen =
+        Number.isFinite(this.debutBannerBackdropDuck) && this.debutBannerBackdropDuck > 0.01;
+      const bodyDebutMinY =
+        debutGlassDuckOpen && !bossBarClipActive ? baseOverlayMinY : debutOverlayMinY;
+      bodyClipMinY =
+        onboardingOverlayMinY > bodyDebutMinY ? onboardingOverlayMinY : bodyDebutMinY;
     }
     const overlayClip = this.asherOverlayClipScratch;
     overlayClip.minX = ROAD_LEFT;
     overlayClip.maxX = ROAD_RIGHT;
     overlayClip.minY = overlayClipMinY;
     overlayClip.maxY = DEFENSE_LINE_Y;
-    const bodyClip = overlayClip;
+    const bodyClip = this.asherBodyClipScratch;
+    bodyClip.minX = ROAD_LEFT;
+    bodyClip.maxX = ROAD_RIGHT;
+    bodyClip.minY = bodyClipMinY;
+    bodyClip.maxY = DEFENSE_LINE_Y;
 
     const kilnRamVisualEnraged = isKilnRamKind ? isKilnRamVisualEnraged(asher) : false;
     const hullFill = isWarden
@@ -55436,7 +55620,8 @@ export class AshtideScene extends Phaser.Scene {
           a.radius,
         );
       }
-      if (isCircleOverlappingDebutBannerRect(drawX, drawY, radius, boxX, boxY, boxW, boxH)) {
+      const overlapRadius = a.isBoss ? radius : radius + 4;
+      if (isCircleOverlappingDebutBannerRect(drawX, drawY, overlapRadius, boxX, boxY, boxW, boxH)) {
         return true;
       }
     }
@@ -55838,7 +56023,54 @@ export class AshtideScene extends Phaser.Scene {
 
   private clearDamageNumberNonBossFlippedBars(): void {
     this.invalidateNonBossFlippedBarCache();
+    this.nonBossSoftAvoidCacheAshersRef = null;
+    this.nonBossSoftAvoidCacheTick = -1;
+    this.nonBossSoftAvoidCacheActiveCount = -1;
+    this.nonBossSoftAvoidCacheAlpha = Number.NaN;
     this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
+    this.damageNumberPool?.setNonBossBodyAvoidance?.(null, 0);
+  }
+
+  private syncDamageNumberNonBossBodyAvoidance(renderAlpha: number): void {
+    if (!this.damageNumberPool || !this.sim) {
+      return;
+    }
+    const ashers = this.sim.ashers;
+    const activeCount = ashers.length;
+    const tick = this.sim.tick;
+    if (
+      this.nonBossSoftAvoidCacheAshersRef === ashers &&
+      this.nonBossSoftAvoidCacheTick === tick &&
+      this.nonBossSoftAvoidCacheActiveCount === activeCount &&
+      this.nonBossSoftAvoidCacheAlpha === renderAlpha
+    ) {
+      return;
+    }
+    this.nonBossSoftAvoidCacheAshersRef = ashers;
+    this.nonBossSoftAvoidCacheTick = tick;
+    this.nonBossSoftAvoidCacheActiveCount = activeCount;
+    this.nonBossSoftAvoidCacheAlpha = renderAlpha;
+
+    const dst = this.nonBossSoftAvoidScratch;
+    let count = 0;
+    for (let i = 0; i < activeCount && count < MAX_NON_BOSS_SOFT_AVOID_BODIES; i += 1) {
+      const a = ashers[i]!;
+      if (a.isBoss || !Number.isFinite(a.hp) || a.hp <= 0 || !Number.isFinite(a.radius) || a.radius <= 0) {
+        continue;
+      }
+      const pos = this.renderInterp
+        ? this.renderInterp.getAsherPos(a, renderAlpha, this.interpPosScratch)
+        : a;
+      if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || pos.y + a.radius <= TOP_ENGAGE_Y) {
+        continue;
+      }
+      const base = count * 3;
+      dst[base] = pos.x;
+      dst[base + 1] = pos.y;
+      dst[base + 2] = a.radius;
+      count += 1;
+    }
+    this.damageNumberPool.setNonBossBodyAvoidance?.(dst, count);
   }
 
   private recordNonBossFlippedBarCache(

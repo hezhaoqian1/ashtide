@@ -53,10 +53,10 @@ export interface TopHudEmergenceShadowBand {
 }
 
 export const TOP_HUD_EMERGENCE_SHADOW_BANDS: readonly TopHudEmergenceShadowBand[] = Object.freeze([
-  Object.freeze({ y: 66, height: 3, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.48 }),
-  Object.freeze({ y: 69, height: 3, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.28 }),
-  Object.freeze({ y: 72, height: 4, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.12 }),
-  Object.freeze({ y: 76, height: 4, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.04 }),
+  Object.freeze({ y: 66, height: 4, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.88 }),
+  Object.freeze({ y: 70, height: 4, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.72 }),
+  Object.freeze({ y: 74, height: 3, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.44 }),
+  Object.freeze({ y: 77, height: 3, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.16 }),
 ]);
 
 export const HORIZON_DUST_COLORS = [0x4b5563, 0x64748b, 0x78716c] as const;

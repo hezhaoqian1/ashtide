@@ -954,6 +954,11 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       ? `${(p.wallDurationMs / 1000).toFixed(2)}s`
       : 'n/a';
   const pRecord = p as unknown as Record<string, unknown> | null;
+  const rawOwnEnv = readOwnRecordProp(report, 'environment');
+  const ownPhaserMode = isPlainRecord(rawOwnEnv)
+    ? readOwnRecordProp(rawOwnEnv, 'phaserMode')
+    : undefined;
+  const phaserModeStr = safeScalarString(ownPhaserMode ?? 'n/a');
   const ownSteadyStartMb =
     pRecord !== null ? readOwnRecordProp(pRecord, 'cdpPostGcSteadyStartMb') : undefined;
   const steadyHeapNote =
@@ -962,7 +967,7 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       : '';
 
   return [
-    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x${env?.viewport?.mobile === true ? '(mobile)' : ''} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr}${stressTargetsNote}`,
+    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x${env?.viewport?.mobile === true ? '(mobile)' : ''} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr} phaser=${phaserModeStr}${stressTargetsNote}`,
     `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} t0=${formatDisplayRatioPct(tier0Ratio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
     `  hpByTide: ${hpCurve}`,
     ...diffGateLines,
@@ -1284,10 +1289,10 @@ export function formatComparableMultiRunSpreadSummary(
 }
 
 /**
- * [R83-2] Finalizes `--verify-determinism` by running full `validateRunReport` on both runs BEFORE
+ * [R83-2 / R85-5] Finalizes `--verify-determinism` by running full `validateRunReport` on both runs BEFORE
  * reporting PASS/FAIL or writing the JSON report, preventing paired-invalid runs (e.g. timeouts
- * without `--allow-timeout`, corrupted perf/HP, or console errors) from ever printing PASS or
- * persisting `verified: true`.
+ * without `--allow-timeout`, corrupted perf/HP, or console errors) or malformed/prototype-polluted
+ * verification payloads from ever throwing, printing PASS, or persisting `verified: true`.
  */
 export function finalizeCliDeterminismVerification(
   verification: DeterminismVerificationReport,
@@ -1297,17 +1302,170 @@ export function finalizeCliDeterminismVerification(
   readonly run1Validation: RunValidationResult;
   readonly run2Validation: RunValidationResult;
 } {
+  const optRec = isPlainRecord(options) ? options : null;
+  const rawAllowTimeout = optRec !== null ? readOwnRecordProp(optRec, 'allowTimeout') : undefined;
+  const rawAllowUnrec =
+    optRec !== null ? readOwnRecordProp(optRec, 'allowUnrecognizedEntities') : undefined;
+  const rawAllowDirty = optRec !== null ? readOwnRecordProp(optRec, 'allowDirty') : undefined;
+  const rawEnforcePerfByTideSum =
+    optRec !== null ? readOwnRecordProp(optRec, 'enforcePerfByTideSum') : undefined;
   const validationOptions: RunValidationOptions = {
-    allowTimeout: options?.allowTimeout === true,
-    ...(options?.allowUnrecognizedEntities !== undefined
-      ? { allowUnrecognizedEntities: options.allowUnrecognizedEntities }
-      : {}),
-    ...(options?.allowDirty !== undefined ? { allowDirty: options.allowDirty } : {}),
-    enforcePerfByTideSum: options?.enforcePerfByTideSum ?? true,
+    allowTimeout: rawAllowTimeout === true,
+    allowUnrecognizedEntities: rawAllowUnrec === true,
+    allowDirty: rawAllowDirty === true,
+    enforcePerfByTideSum:
+      typeof rawEnforcePerfByTideSum === 'boolean' ? rawEnforcePerfByTideSum : true,
   };
-  const run1Validation = validateRunReport('Run 1', verification.run1, validationOptions);
-  const run2Validation = validateRunReport('Run 2', verification.run2, validationOptions);
-  const combinedMismatches: DeterminismMismatch[] = [...verification.mismatches];
+
+  if (!isPlainRecord(verification)) {
+    const kind =
+      verification === null ? 'null' : Array.isArray(verification) ? 'array' : typeof verification;
+    const missingRun = undefined as unknown as PlaytestRunReport;
+    const run1Validation = validateRunReport('Run 1', missingRun, validationOptions);
+    const run2Validation = validateRunReport('Run 2', missingRun, validationOptions);
+    const mismatches: DeterminismMismatch[] = [
+      {
+        field: 'verification',
+        run1: `<invalid:${kind}>`,
+        run2: null,
+      },
+      {
+        field: 'run1.validation',
+        run1: run1Validation.errors,
+        run2: null,
+      },
+      {
+        field: 'run2.validation',
+        run1: null,
+        run2: run2Validation.errors,
+      },
+    ];
+    return {
+      report: {
+        schemaVersion: 1,
+        timestampIso: new Date().toISOString(),
+        verified: false,
+        turret: '' as unknown as DeterminismVerificationReport['turret'],
+        seed: Number.NaN,
+        mode: 'normal',
+        mismatches,
+        run1: missingRun,
+        run2: missingRun,
+      },
+      run1Validation,
+      run2Validation,
+    };
+  }
+
+  const rawRun1 = readOwnRecordProp(verification, 'run1');
+  const rawRun2 = readOwnRecordProp(verification, 'run2');
+  const run1Validation = validateRunReport('Run 1', rawRun1 as PlaytestRunReport, validationOptions);
+  const run2Validation = validateRunReport('Run 2', rawRun2 as PlaytestRunReport, validationOptions);
+
+  const combinedMismatches: DeterminismMismatch[] = [];
+  let rawMismatchesValid = true;
+  const rawMismatches = readOwnRecordProp(verification, 'mismatches');
+  if (!Array.isArray(rawMismatches)) {
+    rawMismatchesValid = false;
+    const kind = rawMismatches === null ? 'null' : typeof rawMismatches;
+    combinedMismatches.push({
+      field: 'verification.mismatches',
+      run1: `<invalid:${kind}>`,
+      run2: null,
+    });
+  } else {
+    for (let i = 0; i < rawMismatches.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawMismatches, i)) {
+        rawMismatchesValid = false;
+        combinedMismatches.push({
+          field: `verification.mismatches[${i}]`,
+          run1: '<sparse-hole>',
+          run2: null,
+        });
+        continue;
+      }
+      const entry: unknown = rawMismatches[i];
+      if (!isPlainRecord(entry)) {
+        rawMismatchesValid = false;
+        combinedMismatches.push({
+          field: `verification.mismatches[${i}]`,
+          run1: `<invalid:${safeScalarString(entry)}>`,
+          run2: null,
+        });
+        continue;
+      }
+      const rawField = readOwnRecordProp(entry, 'field');
+      combinedMismatches.push({
+        field:
+          typeof rawField === 'string' && rawField.length > 0
+            ? rawField
+            : `<invalid-field:${safeScalarString(rawField)}>`,
+        run1: readOwnRecordProp(entry, 'run1'),
+        run2: readOwnRecordProp(entry, 'run2'),
+      });
+    }
+  }
+
+  const ownVerified = readOwnRecordProp(verification, 'verified');
+  if (typeof ownVerified !== 'boolean') {
+    combinedMismatches.push({
+      field: 'verification.verified',
+      run1: `<invalid:${safeScalarString(ownVerified)}>`,
+      run2: null,
+    });
+  }
+
+  const ownSchemaVersion = readOwnRecordProp(verification, 'schemaVersion');
+  const validSchemaVersion = ownSchemaVersion === 1;
+  if (!validSchemaVersion) {
+    combinedMismatches.push({
+      field: 'verification.schemaVersion',
+      run1: `<invalid:${safeScalarString(ownSchemaVersion)}>`,
+      run2: null,
+    });
+  }
+
+  const ownTimestampIso = readOwnRecordProp(verification, 'timestampIso');
+  const validTimestampIso =
+    typeof ownTimestampIso === 'string' && ownTimestampIso.trim().length > 0;
+  if (!validTimestampIso) {
+    combinedMismatches.push({
+      field: 'verification.timestampIso',
+      run1: `<invalid:${safeScalarString(ownTimestampIso)}>`,
+      run2: null,
+    });
+  }
+
+  const ownTurret = readOwnRecordProp(verification, 'turret');
+  const validTurret = isSupportedPlaytestTurret(ownTurret);
+  if (!validTurret) {
+    combinedMismatches.push({
+      field: 'verification.turret',
+      run1: `<invalid:${safeScalarString(ownTurret)}>`,
+      run2: null,
+    });
+  }
+
+  const ownSeed = readOwnRecordProp(verification, 'seed');
+  const validSeed = typeof ownSeed === 'number' && Number.isFinite(ownSeed);
+  if (!validSeed) {
+    combinedMismatches.push({
+      field: 'verification.seed',
+      run1: `<invalid:${safeScalarString(ownSeed)}>`,
+      run2: null,
+    });
+  }
+
+  const ownMode = readOwnRecordProp(verification, 'mode');
+  const validMode = ownMode === 'normal' || ownMode === 'stress';
+  if (!validMode) {
+    combinedMismatches.push({
+      field: 'verification.mode',
+      run1: `<invalid:${safeScalarString(ownMode)}>`,
+      run2: null,
+    });
+  }
+
   if (!run1Validation.ok) {
     combinedMismatches.push({
       field: 'run1.validation',
@@ -1322,16 +1480,30 @@ export function finalizeCliDeterminismVerification(
       run2: run2Validation.errors,
     });
   }
+
   const verified =
-    verification.verified &&
+    ownVerified === true &&
+    validSchemaVersion &&
+    validTimestampIso &&
+    validTurret &&
+    validSeed &&
+    validMode &&
+    rawMismatchesValid &&
     combinedMismatches.length === 0 &&
     run1Validation.ok &&
     run2Validation.ok;
+
   return {
     report: {
-      ...verification,
+      schemaVersion: 1,
+      timestampIso: validTimestampIso ? ownTimestampIso : new Date().toISOString(),
       verified,
+      turret: (validTurret ? ownTurret : '') as TurretId,
+      seed: validSeed ? ownSeed : Number.NaN,
+      mode: validMode ? ownMode : 'normal',
       mismatches: combinedMismatches,
+      run1: rawRun1 as PlaytestRunReport,
+      run2: rawRun2 as PlaytestRunReport,
     },
     run1Validation,
     run2Validation,
