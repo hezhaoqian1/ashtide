@@ -6,6 +6,7 @@ import {
   hasFastFillTriangle,
 } from './canvas2dFallback';
 import { clamp, clamp01, lerp } from './config';
+import { tryFillConvexPolyFanFastBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast verification. */
 export const TURRET_VISUALS_ASPHALT_HEX = 0x25282f;
@@ -592,6 +593,8 @@ function resolveMortarProgress(proj: DeliveryProjectileSnapshot): number {
 // A triangle (3 verts) clipped against 4 half-planes produces at most 7 vertices = 14 floats (<= 16).
 const CLIP_TRI_BUF_A = new Float64Array(16);
 const CLIP_TRI_BUF_B = new Float64Array(16);
+// Preallocated convex polygon fan scratch (up to 20 verts = 40 floats) for direct WebGL fast-batch disks.
+const POLY_FAN_SCRATCH = new Float64Array(40);
 // Preallocated scratch for 4 sawblade teeth (4 * 6 = 24 floats: x0, y0, xTip, yTip, xBack, yBack).
 const BLADE_TOOTH_VERT_SCRATCH = new Float64Array(24);
 // Preallocated scratch for 4 kinked slag veins (4 * 7 = 28 floats: p0x, p0y, p1x, p1y, p2x, p2y, coreW).
@@ -818,6 +821,9 @@ export function fillClippedTriangle(
     fillPolyCanvas2DInterleaved(g, cur, count);
     return;
   }
+  if (count >= 4 && tryFillConvexPolyFanFastBatch(g, cur, count)) {
+    return;
+  }
   const ax = cur[0]!;
   const ay = cur[1]!;
   for (let i = 1; i + 1 < count; i += 1) {
@@ -1027,8 +1033,79 @@ function fillQuad(
   x3: number,
   y3: number,
 ): void {
-  emitTriangle(g, x0, y0, x1, y1, x2, y2);
-  emitTriangle(g, x0, y0, x2, y2, x3, y3);
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x3) ||
+    !Number.isFinite(y3)
+  ) {
+    return;
+  }
+  const qMinX = Math.min(x0, x1, x2, x3);
+  const qMaxX = Math.max(x0, x1, x2, x3);
+  const qMinY = Math.min(y0, y1, y2, y3);
+  const qMaxY = Math.max(y0, y1, y2, y3);
+  if (activeClipEnabled) {
+    if (
+      isInvalidTurretClipBounds(activeClipMinX, activeClipMaxX, activeClipMinY, activeClipMaxY) ||
+      qMaxX <= activeClipMinX ||
+      qMinX >= activeClipMaxX ||
+      qMaxY <= activeClipMinY ||
+      qMinY >= activeClipMaxY
+    ) {
+      return;
+    }
+    if (
+      !(
+        qMinX >= activeClipMinX &&
+        qMaxX <= activeClipMaxX &&
+        qMinY >= activeClipMinY &&
+        qMaxY <= activeClipMaxY
+      )
+    ) {
+      emitTriangle(g, x0, y0, x1, y1, x2, y2);
+      emitTriangle(g, x0, y0, x2, y2, x3, y3);
+      return;
+    }
+  } else if (
+    Math.abs(qMinX) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(qMaxX) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(qMinY) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(qMaxY) > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
+    return;
+  }
+  const tri1NonZero = Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) > 1e-6;
+  const tri2NonZero = Math.abs((x2 - x0) * (y3 - y0) - (y2 - y0) * (x3 - x0)) > 1e-6;
+  if (!tri1NonZero && !tri2NonZero) {
+    return;
+  }
+  if (!tri1NonZero || !tri2NonZero) {
+    if (tri1NonZero) {
+      emitTriangle(g, x0, y0, x1, y1, x2, y2);
+    }
+    if (tri2NonZero) {
+      emitTriangle(g, x0, y0, x2, y2, x3, y3);
+    }
+    return;
+  }
+  if (pendingStyleActive) {
+    g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+    pendingStyleActive = false;
+  }
+  if (hasFastFillTriangle(g)) {
+    if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    }
+  } else {
+    fillTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2);
+    fillTriangleCanvas2D(g, x0, y0, x2, y2, x3, y3);
+  }
 }
 
 function fillRotatedRectOffset(
@@ -1133,12 +1210,80 @@ function fillPolyDisk(
   r: number,
   table: Float32Array,
 ): void {
-  if (!(r > 0)) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || !(r > 1e-4)) {
     return;
   }
   const count = table.length >> 1;
   if (count < 3) {
     return;
+  }
+  if (activeClipEnabled) {
+    if (
+      isInvalidTurretClipBounds(activeClipMinX, activeClipMaxX, activeClipMinY, activeClipMaxY) ||
+      cx + r <= activeClipMinX ||
+      cx - r >= activeClipMaxX ||
+      cy + r <= activeClipMinY ||
+      cy - r >= activeClipMaxY
+    ) {
+      return;
+    }
+  } else if (
+    Math.abs(cx) + r > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(cy) + r > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
+    return;
+  }
+  if (
+    hasFastFillTriangle(g) &&
+    count <= 20 &&
+    Math.abs(cx) + r <= MAX_SAFE_TURRET_CLIP_VERTEX &&
+    Math.abs(cy) + r <= MAX_SAFE_TURRET_CLIP_VERTEX &&
+    (!activeClipEnabled ||
+      (cx - r >= activeClipMinX &&
+        cx + r <= activeClipMaxX &&
+        cy - r >= activeClipMinY &&
+        cy + r <= activeClipMaxY))
+  ) {
+    for (let i = 0; i < count; i += 1) {
+      POLY_FAN_SCRATCH[i * 2] = cx + table[i * 2]! * r;
+      POLY_FAN_SCRATCH[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+    }
+    if (!hasNonZeroPolyArea(POLY_FAN_SCRATCH, count)) {
+      return;
+    }
+    const p0x = POLY_FAN_SCRATCH[0]!;
+    const p0y = POLY_FAN_SCRATCH[1]!;
+    let allTrisNonZero = true;
+    for (let i = 1; i + 1 < count; i += 1) {
+      const ax = POLY_FAN_SCRATCH[i * 2]! - p0x;
+      const ay = POLY_FAN_SCRATCH[i * 2 + 1]! - p0y;
+      const bx = POLY_FAN_SCRATCH[(i + 1) * 2]! - p0x;
+      const by = POLY_FAN_SCRATCH[(i + 1) * 2 + 1]! - p0y;
+      if (!(Math.abs(ax * by - ay * bx) > 1e-6)) {
+        allTrisNonZero = false;
+        break;
+      }
+    }
+    if (allTrisNonZero) {
+      if (pendingStyleActive) {
+        g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+        pendingStyleActive = false;
+      }
+      if (tryFillConvexPolyFanFastBatch(g, POLY_FAN_SCRATCH, count)) {
+        return;
+      }
+      for (let i = 1; i + 1 < count; i += 1) {
+        g.fillTriangle(
+          p0x,
+          p0y,
+          POLY_FAN_SCRATCH[i * 2]!,
+          POLY_FAN_SCRATCH[i * 2 + 1]!,
+          POLY_FAN_SCRATCH[(i + 1) * 2]!,
+          POLY_FAN_SCRATCH[(i + 1) * 2 + 1]!,
+        );
+      }
+      return;
+    }
   }
   const firstX = cx + table[0]! * r;
   const firstY = cy + table[1]! * r;
@@ -2916,18 +3061,6 @@ function muzzleDiskOverlapsClip(
   }
 }
 
-function emitMuzzleTriangle(
-  fx: MuzzleFlashGraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): void {
-  emitTriangle(fx as unknown as GraphicsLike, x0, y0, x1, y1, x2, y2);
-}
-
 function emitClippedConvexPolyCanvas2D(
   fx: MuzzleFlashGraphicsLike,
   inBuf: Float64Array,
@@ -3037,8 +3170,7 @@ function emitMuzzleQuad(
   y3: number,
 ): void {
   if (useFastTri) {
-    emitMuzzleTriangle(fx, x0, y0, x1, y1, x2, y2);
-    emitMuzzleTriangle(fx, x0, y0, x2, y2, x3, y3);
+    fillQuad(fx as unknown as GraphicsLike, x0, y0, x1, y1, x2, y2, x3, y3);
     return;
   }
   if (activeClipEnabled) {
@@ -3103,33 +3235,31 @@ function emitMuzzleDisk(
   r: number,
   table: Float32Array,
 ): void {
-  if (!(r > 0)) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || !(r > 1e-4)) {
     return;
   }
   const count = table.length >> 1;
   if (count < 3) {
     return;
   }
-  const firstX = cx + table[0]! * r;
-  const firstY = cy + table[1]! * r;
   if (useFastTri) {
-    let px = cx + table[2]! * r;
-    let py = cy + table[3]! * r;
-    for (let i = 2; i < count; i += 1) {
-      const nx = cx + table[i * 2]! * r;
-      const ny = cy + table[i * 2 + 1]! * r;
-      emitMuzzleTriangle(fx, firstX, firstY, px, py, nx, ny);
-      px = nx;
-      py = ny;
-    }
+    fillPolyDisk(fx as unknown as GraphicsLike, cx, cy, r, table);
     return;
   }
+  const firstX = cx + table[0]! * r;
+  const firstY = cy + table[1]! * r;
   if (activeClipEnabled && count <= 12) {
     for (let i = 0; i < count; i += 1) {
       MUZZLE_CLIP_BUF_A[i * 2] = cx + table[i * 2]! * r;
       MUZZLE_CLIP_BUF_A[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
     }
     emitClippedConvexPolyCanvas2D(fx, MUZZLE_CLIP_BUF_A, count);
+    return;
+  }
+  if (
+    Math.abs(cx) + r > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(cy) + r > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
     return;
   }
   flushPendingMuzzleFillStyle(fx);

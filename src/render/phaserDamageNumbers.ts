@@ -36,6 +36,31 @@ const DAMAGE_TAIL_FADE_START_CRIT = clamp01(DAMAGE_TAIL_FADE_START_NORMAL + 0.03
 const DAMAGE_TAIL_FADE_EXTRA_EXP = 0.85;
 const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.16;
 const DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT = 0.32;
+const CRIT_PLATE_INTERIOR_FADE_END_ALPHA = 0.65;
+const CRIT_PLATE_INTERIOR_FADE_START_ALPHA = 0.75;
+
+/**
+ * Decouples the heavy solid crit-plate interior slab (~95x42px obsidian fill +
+ * solid dark backing + interior energy bar) from the crisp stroked gold digits
+ * and chamfered perimeter frame during the fadeout tail. Holds full `1` for
+ * `alpha >= 0.75` (exact hold-window parity), dissolves smoothly across
+ * `(0.65, 0.75)`, and snaps cleanly to `0` for `alpha <= 0.65` so the entire
+ * `0.32..0.65` fade window renders with zero muddy dark-brown filled box over
+ * asphalt/reticle while preserving strict 2-Pass hollow framing until 0.32.
+ */
+export function resolveCritPlateInteriorFillScale(alpha: number): number {
+  const safeAlpha = clamp01(finiteOr(alpha, 1));
+  if (safeAlpha >= CRIT_PLATE_INTERIOR_FADE_START_ALPHA) {
+    return 1;
+  }
+  if (safeAlpha <= CRIT_PLATE_INTERIOR_FADE_END_ALPHA) {
+    return 0;
+  }
+  const t =
+    (safeAlpha - CRIT_PLATE_INTERIOR_FADE_END_ALPHA) /
+    (CRIT_PLATE_INTERIOR_FADE_START_ALPHA - CRIT_PLATE_INTERIOR_FADE_END_ALPHA);
+  return t * t;
+}
 
 function hasValidWebGLTexture(
   tex: WebGLTextureLike | null | undefined,
@@ -466,6 +491,7 @@ export class PhaserDamageNumberRenderer {
   private readonly ptTextOut: Point2D = { x: 0, y: 0 };
   private readonly polyScratch = new Float64Array(16);
   private readonly projScratch = new Float64Array(16);
+  private readonly innerProjScratch = new Float64Array(16);
   private readonly ownedCritBadgeKeys = new Set<string>();
   private readonly sharedGlyphEntries = new Map<string, SharedDamageGlyphEntry>();
   private readonly ownedSharedGlyphTextures = new Set<WebGLTextureLike>();
@@ -1883,6 +1909,7 @@ export class PhaserDamageNumberRenderer {
     const tabRight = -halfW + 39;
     const tabTop = -halfH - 11;
     const tabBottom = -halfH + 1.5;
+    const interiorScale = resolveCritPlateInteriorFillScale(alpha);
 
     if (pass !== 'foreground') {
       const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
@@ -1892,69 +1919,262 @@ export class PhaserDamageNumberRenderer {
       const oCSmall = cSmall + chamferPad;
       const oCBig = cBig + chamferPad;
 
-      // Pass 1A: +2.0px expanded #0E1116 fill-only outer plate dark contour (WCAG >= 3.05:1)
-      buf[0] = -oHalfW + oCSmall;
-      buf[1] = -oHalfH;
-      buf[2] = oHalfW - oCBig;
-      buf[3] = -oHalfH;
-      buf[4] = oHalfW;
-      buf[5] = -oHalfH + oCBig;
-      buf[6] = oHalfW;
-      buf[7] = oHalfH - oCSmall;
-      buf[8] = oHalfW - oCSmall;
-      buf[9] = oHalfH;
-      buf[10] = -oHalfW + oCBig;
-      buf[11] = oHalfH;
-      buf[12] = -oHalfW;
-      buf[13] = oHalfH - oCBig;
-      buf[14] = -oHalfW;
-      buf[15] = -oHalfH + oCSmall;
-      g.fillStyle(COLOR_STROKE, 0.9 * alpha);
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+      if (interiorScale >= 1) {
+        // Hold plateau (alpha >= 0.75): full solid outer contour + obsidian plate slab
+        // Pass 1A: +2.0px expanded #0E1116 fill-only outer plate dark contour (WCAG >= 3.05:1)
+        buf[0] = -oHalfW + oCSmall;
+        buf[1] = -oHalfH;
+        buf[2] = oHalfW - oCBig;
+        buf[3] = -oHalfH;
+        buf[4] = oHalfW;
+        buf[5] = -oHalfH + oCBig;
+        buf[6] = oHalfW;
+        buf[7] = oHalfH - oCSmall;
+        buf[8] = oHalfW - oCSmall;
+        buf[9] = oHalfH;
+        buf[10] = -oHalfW + oCBig;
+        buf[11] = oHalfH;
+        buf[12] = -oHalfW;
+        buf[13] = oHalfH - oCBig;
+        buf[14] = -oHalfW;
+        buf[15] = -oHalfH + oCSmall;
+        g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
 
-      // Pass 1B: Slim translucent 45-degree chamfered obsidian plate fill (#120D0A, 0.72 alpha)
-      buf[0] = -halfW + cSmall;
-      buf[1] = -halfH;
-      buf[2] = halfW - cBig;
-      buf[3] = -halfH;
-      buf[4] = halfW;
-      buf[5] = -halfH + cBig;
-      buf[6] = halfW;
-      buf[7] = halfH - cSmall;
-      buf[8] = halfW - cSmall;
-      buf[9] = halfH;
-      buf[10] = -halfW + cBig;
-      buf[11] = halfH;
-      buf[12] = -halfW;
-      buf[13] = halfH - cBig;
-      buf[14] = -halfW;
-      buf[15] = -halfH + cSmall;
+        // Pass 1B: Slim translucent 45-degree chamfered obsidian plate fill (#120D0A, 0.72 alpha)
+        buf[0] = -halfW + cSmall;
+        buf[1] = -halfH;
+        buf[2] = halfW - cBig;
+        buf[3] = -halfH;
+        buf[4] = halfW;
+        buf[5] = -halfH + cBig;
+        buf[6] = halfW;
+        buf[7] = halfH - cSmall;
+        buf[8] = halfW - cSmall;
+        buf[9] = halfH;
+        buf[10] = -halfW + cBig;
+        buf[11] = halfH;
+        buf[12] = -halfW;
+        buf[13] = halfH - cBig;
+        buf[14] = -halfW;
+        buf[15] = -halfH + cSmall;
 
-      if (hasFastTri) {
-        for (let i = 0; i < 8; i += 1) {
-          const sx = buf[i * 2]! * scale;
-          const sy = buf[i * 2 + 1]! * scale;
-          proj[i * 2] = cx + sx * cos - sy * sin;
-          proj[i * 2 + 1] = cy + sx * sin + sy * cos;
-        }
+        if (hasFastTri) {
+          for (let i = 0; i < 8; i += 1) {
+            const sx = buf[i * 2]! * scale;
+            const sy = buf[i * 2 + 1]! * scale;
+            proj[i * 2] = cx + sx * cos - sy * sin;
+            proj[i * 2 + 1] = cy + sx * sin + sy * cos;
+          }
 
-        // Plate fill via 6 convex triangles (projected once into projScratch, reused in Pass 2 when pass === 'both')
-        g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-        const p0x = proj[0]!;
-        const p0y = proj[1]!;
-        for (let i = 1; i < 7; i += 1) {
-          g.fillTriangle(
-            p0x,
-            p0y,
-            proj[i * 2]!,
-            proj[i * 2 + 1]!,
-            proj[(i + 1) * 2]!,
-            proj[(i + 1) * 2 + 1]!,
-          );
+          // Plate fill via 6 convex triangles (projected once into projScratch, reused in Pass 2 when pass === 'both')
+          g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
+          const p0x = proj[0]!;
+          const p0y = proj[1]!;
+          for (let i = 1; i < 7; i += 1) {
+            g.fillTriangle(
+              p0x,
+              p0y,
+              proj[i * 2]!,
+              proj[i * 2 + 1]!,
+              proj[(i + 1) * 2]!,
+              proj[(i + 1) * 2 + 1]!,
+            );
+          }
+        } else {
+          g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
+          fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
         }
       } else {
-        g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+        // Fade tail (alpha < 0.75): hollow mitered #0E1116 perimeter frame so interior slab
+        // dissolves cleanly across (0.65, 0.75) and vanishes completely for alpha <= 0.65
+        const iHalfW = Math.max(2, halfW - plateBackPad);
+        const iHalfH = Math.max(2, halfH - plateBackPad);
+        const iCSmall = Math.max(0.5, cSmall - chamferPad);
+        const iCBig = Math.max(1.0, cBig - chamferPad);
+
+        if (hasFastTri) {
+          const innerProj = this.innerProjScratch;
+          buf[0] = -oHalfW + oCSmall;
+          buf[1] = -oHalfH;
+          buf[2] = oHalfW - oCBig;
+          buf[3] = -oHalfH;
+          buf[4] = oHalfW;
+          buf[5] = -oHalfH + oCBig;
+          buf[6] = oHalfW;
+          buf[7] = oHalfH - oCSmall;
+          buf[8] = oHalfW - oCSmall;
+          buf[9] = oHalfH;
+          buf[10] = -oHalfW + oCBig;
+          buf[11] = oHalfH;
+          buf[12] = -oHalfW;
+          buf[13] = oHalfH - oCBig;
+          buf[14] = -oHalfW;
+          buf[15] = -oHalfH + oCSmall;
+          for (let i = 0; i < 8; i += 1) {
+            const sx = buf[i * 2]! * scale;
+            const sy = buf[i * 2 + 1]! * scale;
+            proj[i * 2] = cx + sx * cos - sy * sin;
+            proj[i * 2 + 1] = cy + sx * sin + sy * cos;
+          }
+
+          buf[0] = -iHalfW + iCSmall;
+          buf[1] = -iHalfH;
+          buf[2] = iHalfW - iCBig;
+          buf[3] = -iHalfH;
+          buf[4] = iHalfW;
+          buf[5] = -iHalfH + iCBig;
+          buf[6] = iHalfW;
+          buf[7] = iHalfH - iCSmall;
+          buf[8] = iHalfW - iCSmall;
+          buf[9] = iHalfH;
+          buf[10] = -iHalfW + iCBig;
+          buf[11] = iHalfH;
+          buf[12] = -iHalfW;
+          buf[13] = iHalfH - iCBig;
+          buf[14] = -iHalfW;
+          buf[15] = -iHalfH + iCSmall;
+          for (let i = 0; i < 8; i += 1) {
+            const sx = buf[i * 2]! * scale;
+            const sy = buf[i * 2 + 1]! * scale;
+            innerProj[i * 2] = cx + sx * cos - sy * sin;
+            innerProj[i * 2 + 1] = cy + sx * sin + sy * cos;
+          }
+
+          // Pass 1A (hollow): 8 mitered perimeter dark-backing quads (16 tris, 0 interior cover)
+          g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+          for (let i = 0; i < 8; i += 1) {
+            const nextIdx = (i + 1) & 7;
+            const ox0 = proj[i * 2]!;
+            const oy0 = proj[i * 2 + 1]!;
+            const ox1 = proj[nextIdx * 2]!;
+            const oy1 = proj[nextIdx * 2 + 1]!;
+            const ix0 = innerProj[i * 2]!;
+            const iy0 = innerProj[i * 2 + 1]!;
+            const ix1 = innerProj[nextIdx * 2]!;
+            const iy1 = innerProj[nextIdx * 2 + 1]!;
+            g.fillTriangle(ox0, oy0, ox1, oy1, ix1, iy1);
+            g.fillTriangle(ox0, oy0, ix1, iy1, ix0, iy0);
+          }
+
+          // Pass 1A-interior + Pass 1B (C0-continuous dissolve across 0.65 < alpha < 0.75; completely omitted for alpha <= 0.65):
+          // 1) Dissolve interior #0E1116 backing inside [0..iHalf] (disjoint from [iHalf..oHalf] perimeter ring, 0 overlap)
+          // 2) Dissolve #120D0A obsidian slab across full [0..half] (matching alpha >= 0.75 inner border skirt, 0 cliff!)
+          if (interiorScale > 0) {
+            g.fillStyle(COLOR_STROKE, 0.9 * alpha * interiorScale);
+            const i0x = innerProj[0]!;
+            const i0y = innerProj[1]!;
+            for (let i = 1; i < 7; i += 1) {
+              g.fillTriangle(
+                i0x,
+                i0y,
+                innerProj[i * 2]!,
+                innerProj[i * 2 + 1]!,
+                innerProj[(i + 1) * 2]!,
+                innerProj[(i + 1) * 2 + 1]!,
+              );
+            }
+
+            buf[0] = -halfW + cSmall;
+            buf[1] = -halfH;
+            buf[2] = halfW - cBig;
+            buf[3] = -halfH;
+            buf[4] = halfW;
+            buf[5] = -halfH + cBig;
+            buf[6] = halfW;
+            buf[7] = halfH - cSmall;
+            buf[8] = halfW - cSmall;
+            buf[9] = halfH;
+            buf[10] = -halfW + cBig;
+            buf[11] = halfH;
+            buf[12] = -halfW;
+            buf[13] = halfH - cBig;
+            buf[14] = -halfW;
+            buf[15] = -halfH + cSmall;
+            for (let i = 0; i < 8; i += 1) {
+              const sx = buf[i * 2]! * scale;
+              const sy = buf[i * 2 + 1]! * scale;
+              proj[i * 2] = cx + sx * cos - sy * sin;
+              proj[i * 2 + 1] = cy + sx * sin + sy * cos;
+            }
+            g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha * interiorScale);
+            const p0x = proj[0]!;
+            const p0y = proj[1]!;
+            for (let i = 1; i < 7; i += 1) {
+              g.fillTriangle(
+                p0x,
+                p0y,
+                proj[i * 2]!,
+                proj[i * 2 + 1]!,
+                proj[(i + 1) * 2]!,
+                proj[(i + 1) * 2 + 1]!,
+              );
+            }
+          }
+        } else {
+          // Canvas2D hollow perimeter dark backing stroke (0 interior fillPath when alpha <= 0.65)
+          buf[0] = -halfW + cSmall;
+          buf[1] = -halfH;
+          buf[2] = halfW - cBig;
+          buf[3] = -halfH;
+          buf[4] = halfW;
+          buf[5] = -halfH + cBig;
+          buf[6] = halfW;
+          buf[7] = halfH - cSmall;
+          buf[8] = halfW - cSmall;
+          buf[9] = halfH;
+          buf[10] = -halfW + cBig;
+          buf[11] = halfH;
+          buf[12] = -halfW;
+          buf[13] = halfH - cBig;
+          buf[14] = -halfW;
+          buf[15] = -halfH + cSmall;
+          g.lineStyle(Math.max(4.0 * scale, borderW + 2.0), COLOR_STROKE, 0.9 * alpha);
+          traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
+          g.strokePath();
+
+          if (interiorScale > 0) {
+            // Pass 1A-interior dissolving #0E1116 inside [0..iHalf] (disjoint from perimeter stroke)
+            buf[0] = -iHalfW + iCSmall;
+            buf[1] = -iHalfH;
+            buf[2] = iHalfW - iCBig;
+            buf[3] = -iHalfH;
+            buf[4] = iHalfW;
+            buf[5] = -iHalfH + iCBig;
+            buf[6] = iHalfW;
+            buf[7] = iHalfH - iCSmall;
+            buf[8] = iHalfW - iCSmall;
+            buf[9] = iHalfH;
+            buf[10] = -iHalfW + iCBig;
+            buf[11] = iHalfH;
+            buf[12] = -iHalfW;
+            buf[13] = iHalfH - iCBig;
+            buf[14] = -iHalfW;
+            buf[15] = -iHalfH + iCSmall;
+            g.fillStyle(COLOR_STROKE, 0.9 * alpha * interiorScale);
+            fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+
+            // Pass 1B dissolving #120D0A obsidian slab across full [0..half] (C0-continuous with alpha >= 0.75)
+            buf[0] = -halfW + cSmall;
+            buf[1] = -halfH;
+            buf[2] = halfW - cBig;
+            buf[3] = -halfH;
+            buf[4] = halfW;
+            buf[5] = -halfH + cBig;
+            buf[6] = halfW;
+            buf[7] = halfH - cSmall;
+            buf[8] = halfW - cSmall;
+            buf[9] = halfH;
+            buf[10] = -halfW + cBig;
+            buf[11] = halfH;
+            buf[12] = -halfW;
+            buf[13] = halfH - cBig;
+            buf[14] = -halfW;
+            buf[15] = -halfH + cSmall;
+            g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha * interiorScale);
+            fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+          }
+        }
       }
 
       // Pass 1C: Diagonal corner gleam dark backings (WCAG >= 4.1:1 over Bulwark aura)
@@ -1979,7 +2199,7 @@ export class PhaserDamageNumberRenderer {
     if (pass !== 'backing') {
       // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
       if (hasFastTri) {
-        if (pass === 'foreground') {
+        if (pass === 'foreground' || interiorScale <= 0) {
           buf[0] = -halfW + cSmall;
           buf[1] = -halfH;
           buf[2] = halfW - cBig;
@@ -2045,17 +2265,19 @@ export class PhaserDamageNumberRenderer {
         g.strokePath();
       }
 
-      // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B)
-      buf[0] = -halfW + 2.5;
-      buf[1] = -halfH + 4.5;
-      buf[2] = -halfW + 5.3;
-      buf[3] = -halfH + 4.5;
-      buf[4] = -halfW + 5.3;
-      buf[5] = halfH - 7;
-      buf[6] = -halfW + 2.5;
-      buf[7] = halfH - 7;
-      g.fillStyle(COLOR_CRIT_ACCENT, alpha);
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+      // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B); dissolves with interior slab
+      if (interiorScale > 0) {
+        buf[0] = -halfW + 2.5;
+        buf[1] = -halfH + 4.5;
+        buf[2] = -halfW + 5.3;
+        buf[3] = -halfH + 4.5;
+        buf[4] = -halfW + 5.3;
+        buf[5] = halfH - 7;
+        buf[6] = -halfW + 2.5;
+        buf[7] = halfH - 7;
+        g.fillStyle(COLOR_CRIT_ACCENT, alpha * interiorScale);
+        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+      }
 
       // Pass 2C: Crisp diagonal corner gleam foreground strokes
       fillThickSegment(g, trX0, trY0, trX1, trY1, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);

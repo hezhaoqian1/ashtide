@@ -11355,7 +11355,7 @@ describe('Headless balance simulator', () => {
       const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
       const cinderDart = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
       const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
-      // Turret deals tiny 10 dmg/shot at 20 shots/s with deep pierce so 10× 1-HP escorts die quickly while direct damage to 99%-armor 10000-HP boss is negligible!
+      // Turret deals tiny 2 dmg/shot at 20 shots/s (40 DPS) with deep pierce so 10× 1-HP escorts die quickly while direct damage to the 10000-HP boss is negligible!
       const probeTurret: TurretDef = {
         ...ashBase,
         stats: {
@@ -11381,9 +11381,9 @@ describe('Headless balance simulator', () => {
         contactDamage: 0,
         attackCooldownSec: 5,
       };
-      // Start boss in P1 with threshold 0.9999 -> first 1 dmg flips to P2 (0.9998) -> second 1 dmg flips to P3 (0.40 -> 4000 HP, 0 shield, 99.9% armor, 10× onEnter cinder-dart escorts!).
-      // Uncapped P3 backlash: 10 × 7% = 70% maxHp (7000 dmg) clamps boss from 4000 HP all the way down to 1 HP -> next tick kills boss (~2s)!
-      // Live-parity R54-1 capped P3 backlash: max 5 triggers × 7% = 35% maxHp (3500 dmg) -> boss survives at ~500 HP with 99.9% armor (0.04 DPS -> survives to contact / timeout)!
+      // Boss transitions P1 -> P2 (0.999) -> P3 (0.40 -> 4000 HP, 0 shield, 10× onEnter cinder-dart escorts).
+      // Uncapped P3 backlash: 10 × 7% = 70% maxHp (7000 dmg) clamps boss from 4000 HP down to 1 HP -> dies immediately (won === true).
+      // Live-parity R54-1 capped P3 backlash: max 5 triggers × 7% = 35% maxHp (3500 dmg) -> boss retains ~500 HP and reaches the wall (won === false).
       const p3CapBoss: TidebringerDef = {
         ...ashencrown,
         tideNumber: 1,

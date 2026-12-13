@@ -114,7 +114,7 @@ var CanvasTexture = new Class({
     {
         if (height === undefined) { height = width; }
 
-        if (!this.canvas || !this._source)
+        if (!this.canvas || !this._source || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
         {
             return this;
         }

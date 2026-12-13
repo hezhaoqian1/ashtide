@@ -1126,7 +1126,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const DEFAULT_BASE_COOL_RATE: Readonly<Record<string, number>> = {
     ashlance: 23.0,
     ashrain: 22.4,
-    cinderlob: 21.6,
+    cinderlob: 20.9,
     mawbore: 21.2,
     ridgebreaker: 20.5,
     tidereel: 20.2,
