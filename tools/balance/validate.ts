@@ -2178,13 +2178,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
-        // [Commit 6E / R49-SYS-5] Warn when coldShieldDamageMultiplier > 1 is configured before src/sim/ wires shield-damage scaling
-        const coldShieldMult = (eff as unknown as Record<string, unknown>).coldShieldDamageMultiplier;
-        if (isFiniteNum(coldShieldMult) && coldShieldMult > 1 + 1e-9 && coldShieldMult <= 1.6 + 1e-9) {
-          warnings.push(
-            `card[${card.id}][cold_bore_burst]: coldShieldDamageMultiplier=${coldShieldMult.toFixed(2)} is configured in data but not yet wired in live src/sim/ (pending core/cards runtime support)`,
-          );
-        }
+        // [Commit 6E / R49-SYS-5 -> Commit 6J / R58-SYS-3] #519 Core Slice P wired coldShieldDamageMultiplier
+        // in live src/sim/upgrades.ts, engine.ts & hash.ts ([1.0, 1.60]); bounds enforced above at lines 512-519.
       }
       // [Commit 6D / R47-SYS-1] Discrete heat-chunk Redline-singularity guard for charge_release_cadence (#08):
       // flags turrets where T1 safe ceiling (96 - chargedHeat) drops below Redline min (70%) AND T0 reload cooling
@@ -7896,6 +7891,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const bpWarnTurrets: string[] = [];
           const bpErrTurrets: string[] = [];
           const redlineSpan = (REDLINE_MAX_RATIO - REDLINE_MIN_RATIO) * HEAT_MAX;
+          // [Commit 6J / R58-SYS-4] Evaluate highest physically reachable tier (ti in 3..1) whose shot from 70% Redline does NOT immediately overheat
+          const pickReachableRedlineTier = (heatPerShot: number, effMax: number): number => {
+            for (const ti of [3, 2, 1] as const) {
+              if (REDLINE_MIN_RATIO * effMax + heatPerShot * THROTTLE_TIERS[ti].heatPerShotMult < effMax - 1e-9) {
+                return ti;
+              }
+            }
+            return -1;
+          };
           for (const t of bundle.turrets) {
             if (
               expExcl.has(t.id) ||
@@ -7908,32 +7912,34 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             ) {
               continue;
             }
-            const frT3 = t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult;
-            const hT3 = t.stats.heatPerShot * THROTTLE_TIERS[3].heatPerShotMult;
-            const burstShots = Math.max(1, Math.floor(redlineSpan / hT3));
-            const totalHeat = burstShots * hT3;
+            const chosenTier = pickReachableRedlineTier(t.stats.heatPerShot, HEAT_MAX);
+            if (chosenTier < 0) continue;
+            const frTier = t.stats.fireRate * THROTTLE_TIERS[chosenTier]!.fireRateMult;
+            const hTier = t.stats.heatPerShot * THROTTLE_TIERS[chosenTier]!.heatPerShotMult;
+            const burstShots = Math.max(1, Math.floor(redlineSpan / hTier));
+            const totalHeat = burstShots * hTier;
             const baseCycleSec = totalHeat / t.stats.coolPerSec;
-            const firingPhaseSec = burstShots / frT3 + ceaseDelaySec;
+            const firingPhaseSec = burstShots / frTier + ceaseDelaySec;
             const remHeat = Math.max(0, totalHeat - firingPhaseSec * t.stats.coolPerSec * firingCoolMult);
             const cardCycleSec = firingPhaseSec + remHeat / (t.stats.coolPerSec * rawVent);
             if (!(cardCycleSec > 0)) continue;
             const dutyRatio = baseCycleSec / cardCycleSec;
             if (dutyRatio > 1.5 + 1e-9) {
-              bpErrTurrets.push(`${t.id}(${dutyRatio.toFixed(3)}x)`);
+              bpErrTurrets.push(`${t.id}(T${chosenTier}:${dutyRatio.toFixed(3)}x)`);
             } else if (dutyRatio > 1.2 + 1e-9) {
-              bpWarnTurrets.push(`${t.id}(${dutyRatio.toFixed(3)}x)`);
+              bpWarnTurrets.push(`${t.id}(T${chosenTier}:${dutyRatio.toFixed(3)}x)`);
             }
           }
           if (bpErrTurrets.length > 0) {
             errors.push(
-              `expansionCard[${expCard.id}][slag_bleed_heat_band]: Tier-3 [70%,90%] burst-pause sustained duty exceeds 1.50x hard ceiling on [${bpErrTurrets.join(', ')}]`,
+              `expansionCard[${expCard.id}][slag_bleed_heat_band]: reachable [70%,90%] burst-pause sustained duty exceeds 1.50x hard ceiling on [${bpErrTurrets.join(', ')}]`,
             );
           } else if (bpWarnTurrets.length > 0) {
             warnings.push(
-              `expansionCard[${expCard.id}][slag_bleed_heat_band]: Tier-3 [70%,90%] burst-pause sustained duty exceeds 1.20x vs baseline on [${bpWarnTurrets.join(', ')}]`,
+              `expansionCard[${expCard.id}][slag_bleed_heat_band]: reachable [70%,90%] burst-pause sustained duty exceeds 1.20x vs baseline on [${bpWarnTurrets.join(', ')}]`,
             );
           }
-          // [Commit 6I / R57-SYS-2] Cross-card #25 + #51 (shieldedCoolMultiplier) / #58 (thermal_sink_tower_deploy) Tier-3 burst-pause duty monitor
+          // [Commit 6I / R57-SYS-2 -> Commit 6J / R58-SYS-4] Cross-card #25 + #51 / #58 physically reachable [70%,90%] burst-pause duty monitor
           for (const other of allCardsWithEffects) {
             if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
             const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
@@ -7965,6 +7971,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 ? Number(skEff.maxHeatMultiplier)
                 : 1;
             if (spCoolMult <= 1 + 1e-9 && skFlatCool <= 0) continue;
+            const effMax = HEAT_MAX * skMaxHeatMult;
             const spanEff = redlineSpan * skMaxHeatMult;
             const crossWarn: string[] = [];
             const crossErr: string[] = [];
@@ -7981,12 +7988,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               ) {
                 continue;
               }
-              const frT3 = t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult;
-              const hT3 = t.stats.heatPerShot * THROTTLE_TIERS[3].heatPerShotMult;
-              const burstShots = Math.max(1, Math.floor(spanEff / hT3));
-              const totalHeat = burstShots * hT3;
+              const chosenTier = pickReachableRedlineTier(t.stats.heatPerShot, effMax);
+              if (chosenTier < 0) continue;
+              const frTier = t.stats.fireRate * THROTTLE_TIERS[chosenTier]!.fireRateMult;
+              const hTier = t.stats.heatPerShot * THROTTLE_TIERS[chosenTier]!.heatPerShotMult;
+              const burstShots = Math.max(1, Math.floor(spanEff / hTier));
+              const totalHeat = burstShots * hTier;
               const baseCycleSec = totalHeat / t.stats.coolPerSec;
-              const firingPhaseSec = burstShots / frT3 + ceaseDelaySec;
+              const firingPhaseSec = burstShots / frTier + ceaseDelaySec;
               const fireCoolRate =
                 t.stats.coolPerSec * firingCoolMult * spCoolMult + skFlatCool * Math.min(1, firingCoolMult * spCoolMult);
               const ventCoolRate =
@@ -7996,18 +8005,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               if (!(cardCycleSec > 0)) continue;
               const dutyRatio = baseCycleSec / cardCycleSec;
               if (dutyRatio > 1.5 + 1e-9) {
-                crossErr.push(`${t.id}(${dutyRatio.toFixed(3)}x)`);
+                crossErr.push(`${t.id}(T${chosenTier}:${dutyRatio.toFixed(3)}x)`);
               } else if (dutyRatio > 1.2 + 1e-9) {
-                crossWarn.push(`${t.id}(${dutyRatio.toFixed(3)}x)`);
+                crossWarn.push(`${t.id}(T${chosenTier}:${dutyRatio.toFixed(3)}x)`);
               }
             }
             if (crossErr.length > 0) {
               errors.push(
-                `cross-card slag-bleed+cooling: ${expCard.id} + ${other.id} Tier-3 [70%,90%] burst-pause sustained duty exceeds 1.50x hard ceiling on [${crossErr.join(', ')}]`,
+                `cross-card slag-bleed+cooling: ${expCard.id} + ${other.id} reachable [70%,90%] burst-pause sustained duty exceeds 1.50x hard ceiling on [${crossErr.join(', ')}]`,
               );
             } else if (crossWarn.length > 0) {
               warnings.push(
-                `cross-card slag-bleed+cooling: ${expCard.id} + ${other.id} Tier-3 [70%,90%] burst-pause sustained duty exceeds 1.20x vs baseline on [${crossWarn.join(', ')}]`,
+                `cross-card slag-bleed+cooling: ${expCard.id} + ${other.id} reachable [70%,90%] burst-pause sustained duty exceeds 1.20x vs baseline on [${crossWarn.join(', ')}]`,
               );
             }
           }
@@ -9116,24 +9125,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
 
-      // [Commit 6H / R56-5A] Cross-card #08 charge_release_cadence + #58 thermal_sink_tower_deploy (maxHeatMultiplier < 1) Redline singularity monitor
+      // [Commit 6H / R56-5A -> Commit 6J / R58-SYS-1] Solo #58 + #08/#55/#37 heat-tax + maxHeatMultiplier < 1 discrete heat-chunk Redline singularity monitor
       if (eff.kind === 'thermal_sink_tower_deploy' && isFiniteNum(eff.maxHeatMultiplier) && eff.maxHeatMultiplier > 0 && eff.maxHeatMultiplier < 1 - 1e-9) {
         const effMaxHeat = HEAT_MAX * eff.maxHeatMultiplier;
         const redlineMinPct = REDLINE_MIN_RATIO * 100;
         const redlineWidthPct = (REDLINE_MAX_RATIO - REDLINE_MIN_RATIO) * 100;
-        for (const other of allCardsWithEffects) {
-          if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
-          const chargeEff = other.effects.find(
-            (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'charge_release_cadence',
-          ) as Record<string, unknown> | undefined;
-          if (chargeEff === undefined) continue;
-          const frMult = Number(chargeEff.fireRateMultiplier);
-          const heatMult = Number(chargeEff.heatPerShotMultiplier);
-          if (!isFiniteNum(frMult) || frMult <= 0 || !isFiniteNum(heatMult) || heatMult <= 0) continue;
-          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
-          const revivedTurrets: string[] = [];
+        const evalRedlineSingularity = (heatMult: number, frMult: number, exclSet: ReadonlySet<string>): string[] => {
+          const hits: string[] = [];
           for (const t of bundle.turrets) {
-            if (expExcl.has(t.id) || otherExcl.has(t.id)) continue;
+            if (exclSet.has(t.id)) continue;
             if (!isFiniteNum(t.stats.fireRate) || t.stats.fireRate <= 0 || !isFiniteNum(t.stats.heatPerShot) || t.stats.heatPerShot <= 0 || !isFiniteNum(t.stats.coolPerSec) || t.stats.coolPerSec <= 0) {
               continue;
             }
@@ -9143,13 +9143,58 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const t0ReloadSec = 1 / (chargedFr * THROTTLE_TIERS[0].fireRateMult);
             const t0NetPct = ((chargedHeat * THROTTLE_TIERS[0].heatPerShotMult - t.stats.coolPerSec * t0ReloadSec) / effMaxHeat) * 100;
             if (t1SafePct < redlineMinPct - 1e-9 && t0NetPct < -redlineWidthPct - 1e-9) {
-              revivedTurrets.push(`${t.id}(T1safe=${t1SafePct.toFixed(1)}%<${redlineMinPct.toFixed(0)}%, T0net=${t0NetPct.toFixed(1)}%<-${redlineWidthPct.toFixed(0)}%)`);
+              hits.push(`${t.id}(T1safe=${t1SafePct.toFixed(1)}%<${redlineMinPct.toFixed(0)}%, T0net=${t0NetPct.toFixed(1)}%<-${redlineWidthPct.toFixed(0)}%)`);
             }
           }
-          if (revivedTurrets.length > 0) {
-            warnings.push(
-              `cross-card charge+max-heat: ${other.id} + ${expCard.id} (maxHeat=${effMaxHeat.toFixed(0)}) revives discrete heat-chunk Redline singularity on [${revivedTurrets.join(', ')}]`,
-            );
+          return hits;
+        };
+        const soloSingTurrets = evalRedlineSingularity(1, 1, expExcl);
+        if (soloSingTurrets.length > 0) {
+          warnings.push(
+            `expansionCard[${expCard.id}][thermal_sink_tower_deploy]: reduced maxHeat (${effMaxHeat.toFixed(0)}) creates discrete heat-chunk Redline singularity on [${soloSingTurrets.join(', ')}]`,
+          );
+        }
+        for (const other of allCardsWithEffects) {
+          if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
+          const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+          const combinedExcl = new Set<string>([...expExcl, ...otherExcl]);
+          const chargeEff = other.effects.find(
+            (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'charge_release_cadence',
+          ) as Record<string, unknown> | undefined;
+          if (chargeEff !== undefined) {
+            const frMult = Number(chargeEff.fireRateMultiplier);
+            const heatMult = Number(chargeEff.heatPerShotMultiplier);
+            if (!isFiniteNum(frMult) || frMult <= 0 || !isFiniteNum(heatMult) || heatMult <= 0) continue;
+            const revivedTurrets = evalRedlineSingularity(heatMult, frMult, combinedExcl);
+            if (revivedTurrets.length > 0) {
+              warnings.push(
+                `cross-card charge+max-heat: ${other.id} + ${expCard.id} (maxHeat=${effMaxHeat.toFixed(0)}) revives discrete heat-chunk Redline singularity on [${revivedTurrets.join(', ')}]`,
+              );
+            }
+            continue;
+          }
+          // General co-draftable heat-tax partners (e.g. #55 mainTurretHeatMultiplier=1.08, #37 heatPerShotMultiplier=1.05)
+          let partnerHeatMult = 1;
+          let partnerFrMult = 1;
+          for (const e of other.effects) {
+            if (e === null || typeof e !== 'object') continue;
+            const rec = e as Record<string, unknown>;
+            const hm = Number(rec.heatPerShotMultiplier);
+            if (isFiniteNum(hm) && hm > 1) partnerHeatMult *= hm;
+            const mhm = Number(rec.mainTurretHeatMultiplier);
+            if (isFiniteNum(mhm) && mhm > 1) partnerHeatMult *= mhm;
+            const fm = Number(rec.fireRateMultiplier);
+            if (isFiniteNum(fm) && fm > 0 && fm < 1) partnerFrMult *= fm;
+            const mfm = Number(rec.mainTurretFireRateMultiplier);
+            if (isFiniteNum(mfm) && mfm > 0 && mfm < 1) partnerFrMult *= mfm;
+          }
+          if (partnerHeatMult > 1 + 1e-9) {
+            const taxSingTurrets = evalRedlineSingularity(partnerHeatMult, partnerFrMult, combinedExcl);
+            if (taxSingTurrets.length > 0) {
+              warnings.push(
+                `cross-card heat-tax+max-heat: ${other.id} + ${expCard.id} (maxHeat=${effMaxHeat.toFixed(0)}) creates discrete heat-chunk Redline singularity on [${taxSingTurrets.join(', ')}]`,
+              );
+            }
           }
         }
       }
@@ -9193,6 +9238,22 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             errors.push(
               `expansionCard[${expCard.id}][thermal_shield_capacitor]: must conflict with ${other.id}`,
             );
+          }
+          // [Commit 6J / R58-SYS-2] Warn when co-draftable with #22 redline_governor_valve (thermal-shield overheat buyout cancels 90% forced-overheat downside)
+          if (
+            other.effects.some(
+              (e) => e !== null && typeof e === 'object' && String((e as Record<string, unknown>).kind ?? '') === 'redline_governor_valve',
+            )
+          ) {
+            const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+            const sharedTurrets = bundle.turrets
+              .filter((t) => !expExcl.has(t.id) && !otherExcl.has(t.id))
+              .map((t) => t.id);
+            if (sharedTurrets.length > 0) {
+              warnings.push(
+                `cross-card redline-gov+thermal-shield: ${other.id} + ${expCard.id} allows thermal-shield overheat buyout to bypass #22 90% forced-overheat hard downside on [${sharedTurrets.join(', ')}]`,
+              );
+            }
           }
         }
       }

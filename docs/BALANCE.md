@@ -1448,3 +1448,25 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > >    - `tactical`：**`43.6%`**（`157/360 = 43.61%`，均潮 `19.14`，指纹 **`01b7b6b1`**）— `ridgebreaker 31.7% / ashrain 43.3% / cinderlob 26.7% / mawbore 68.3% / ashlance 41.7% / tidereel 50.0%`
 > >    - `ace`：**`79.4%`**（`286/360 = 79.44%`，均潮 `19.86`，指纹 **`32ed9e0e`**）— `ridgebreaker 73.3% / ashrain 73.3% / cinderlob 78.3% / mawbore 91.7% / ashlance 75.0% / tidereel 85.0%`
 > > 5. **Commit 6I 核心 10 卡消融抽检（`ace`, `N=16/炮`, Solo / Eq10）**：正收益/稳健 6 张——`#01 三棱折裂 (+6.3pp / +37.5pp)`、`#04 熔芯泄爆 (+25.0pp / +9.4pp)`、`#17 破甲熔炉 (+2.1pp / +4.2pp)`、`#06 催潮赌注 (-1.0pp / -1.0pp)`、`#11 滞灰锚索 (+6.3pp / -4.2pp)`、`#09 奇偶双膛 (0.0pp / -6.3pp)`；机制已救援 1 张——`#12 远界惯性`（`Eq10 -10.4pp → -6.3pp`，`N=20/炮` Solo `-0.33T → +0.08T`）；明显负贡献/待跨组协同救援 3 张——`#14 静默自修 (0.0pp / -12.5pp，含 sim.ts:5913-5923 停火自修 AI 触发保真疑点)`、`#20 薄壳死斗 (-1.3pp / -15.0pp，受 mawbore -25pp 拖累，待 @tide-qa 解耦 excludedTurrets)`、`#07 冷膛首弹 (-1.3pp / -18.8pp，待 @tide-core Core Slice P 实机接线 coldShieldDamageMultiplier + @tide-qa 排除 tidereel)`。
+>
+> ---
+>
+> ## 四十三、Commit 6J（`R58-SYS-1..4` + `#14 静默自修` / `#16 紧急泄压罩` AI 救援：单卡 `#58` 红线奇点、`#22+#54` 免锁绕过、`#519 Core Slice P` `#07` `[1, 1.6]` 对齐与 `#25` 可达红线档位修正）
+>
+> > **背景**：继 `Commit 6I` 零冲突合入 `github/main@8d656046 (#523)` 并合流 `#525`（含 `@tide-core` `#519 Core Slice P` 上线 `#07 coldShieldDamageMultiplier`）后，独立只读四类严审 `R58`（`564adb8c`）检出 5 项全新真缺陷（跨组实锤已同步 `SYNC.md [20:03]`），同时 10 卡消融与只读调研精准定位了 `#14 静默自修`（`-12.5pp`）与 `#16 紧急泄压罩`（`tidereel -43.8pp`）的模拟器 AI 失真。本提交严格先红后绿（`RED_6J_VAL_EXIT=1 & RED_6J_SIM_EXIT=1 → 81/81 & 90/90 PASS`）一次性闭环：
+> > 1. **`R58-SYS-1 & R58-SYS-2 & R58-SYS-3 & R58-SYS-4` 校验器 4 项闭环（`tools/balance/validate.ts`, `tests/data-validation.test.ts`）**：
+> >    - **`R58-SYS-1`（`validate.ts:9128`）**：将 `#58` 红线奇点守卫由仅查 `#08+#58` 推广至**单卡 `#58`**（捕获 `cinderlob T1safe=69.5% < 70%, T0net=-20.7% < -20%`）及**所有共抽产热税卡**（`cross-card heat-tax+max-heat:`，捕获 `#55 路肩自律哨炮` `cinderlob 67.4% / -21.8%` 与 `#37 焦域油气爆` `cinderlob 68.2% / -20.1%`）；
+> >    - **`R58-SYS-2`（`validate.ts:9242`）**：新增 `cross-card redline-gov+thermal-shield:` 监测共抽 `#22 红线稳压阀 + #54 吸热稳盾槽`（在共适炮型 `ashrain / ashlance / tidereel` 上用买断抵消 `#22` `90%` 强锁硬代价）；
+> >    - **`R58-SYS-3`（`validate.ts:2181`, `sim.ts:863`）**：因 `#519 Core Slice P` 已在 `src/sim/upgrades.ts`/`engine.ts`/`hash.ts` 完成 `#07 coldShieldDamageMultiplier` 实机接线，正式移除 `validate.ts:2181` 过期「未接线」告警（保留 `[1.0, 1.60]` 硬边界），并将 `sim.ts:863` 叠乘上限由 `[1, 2]` 收齐至实机 **`[1.0, 1.60]`**（待 `@tide-core` Core Slice Q `#526` 解耦 `core-slice-p-cold-bore-shield.test.ts:894-920` 后立即落盘 `#07` 破盾乘数）；
+> >    - **`R58-SYS-4`（`validate.ts:7894,7942`）**：修正单卡 `#25` 与跨卡 `#25 + #51/#58` 点停占空比公式，仅评估 `70%` 红线起点发射 1 枪不立即过热的最高物理可达档位（`ti ∈ {3, 2, 1}` 且 `0.70×effMax + hTier < effMax`），彻底消除 `ridgebreaker` / `cinderlob` / `mawbore` 上 1 枪瞬过热的 2 条幽灵 Tier-3 假阳性（实盘全 6 炮可达占空比均 `<= 1.181×`）；60 卡全量 CLI **`0 errors / 60 warnings`**（较 Commit 6I `58` 条：`-2` 幽灵假阳性 + `+4` 真实红线奇点与 `#22+#54` 监测）。
+> > 2. **`#14 静默自修` & `#16 紧急泄压罩` 模拟器 AI 保真救援（`tools/balance/sim.ts`, `tests/balance-sim.test.ts`）**：
+> >    - **`#14 静默自修`（`sim.ts:1179,5923-5950`）**：将原单条件 `wantsFieldRepairHold` 拆分为**潮末残怪安全焊修**（刷怪耗尽、`!hasActiveBossInRange`、`hasTargetInRange`、`hp < effectiveMaxHp - 2`、安全触墙时间 `nearestX / maxLivingSpeed >= 2.2s`）与**安全潮中应急焊修**（`hp < 72%`、`nearestX > 500`），并加入 `#03` 高血禁修保护与 `scoreCard` 对称 `-0.16` 互斥惩罚；同期微调 `alternating_salvo_polarity` 仅 `ace` 选卡权重（`sim.ts:1326-1350`）严守 `[F2] <= 74.0%` 门禁（最高 `#17 73.6%`，`#09 72.5%`）；
+> >    - **`#16 紧急泄压罩`（`sim.ts:5838`）**：在应急过热避让分支补齐 `mods.hasManualVentBarrier`，杜绝 `tidereel`（短锁 `1.5s`）在应急高压下主动飙 3 档自杀过热反复清盾与吃 5 点自灼真伤。
+> > 3. **Commit 6J 360 局技能梯度实测（`node tools/balance/sim.ts --runs=360 --seed=20261129`, 6/6 严格单调）**：
+> >    - `novice`：**`19.2%`**（`69/360 = 19.17%`，均潮 `15.72`，指纹 **`36940e9d`**）— `ridgebreaker 6.7% / ashrain 36.7% / cinderlob 13.3% / mawbore 26.7% / ashlance 5.0% / tidereel 26.7%`
+> >    - `tactical`：**`43.6%`**（`157/360 = 43.61%`，均潮 `19.11`，指纹 **`a50a560e`**）— `ridgebreaker 28.3% / ashrain 43.3% / cinderlob 30.0% / mawbore 66.7% / ashlance 41.7% / tidereel 51.7%`
+> >    - `ace`：**`78.9%`**（`284/360 = 78.89%`，均潮 `19.89`，指纹 **`b1f78c76`**）— `ridgebreaker 73.3% / ashrain 75.0% / cinderlob 81.7% / mawbore 93.3% / ashlance 68.3% / tidereel 81.7%`
+> > 4. **Commit 6J 核心 10 卡同种子前后消融对比（`ace`, `SEED=20261213`, `N=16/炮`, Solo / Eq10）**：
+> >    - **`#14 静默自修`**：Eq10 由 `-12.5pp` 大幅抬升 **`+7.3pp` 至 `-5.2pp`**（Solo Δ潮 `-0.07T → +0.03T` 翻正；`ashlance -25.0 → 0.0pp`、`ridgebreaker -12.5 → 0.0pp`、`ashrain -6.3 → 0.0pp`）；
+> >    - **`#16 紧急泄压罩`**：`tidereel` 抬升 **`+12.5pp`（`-43.8 → -31.3pp`）**，整体 Eq10 `-5.2pp → -4.2pp`；
+> >    - 其余 8 卡：`#05 路障跳弹 (+0.0pp / +6.3pp)`、`#02 杀烬急冷 (+0.0pp / -2.1pp，tidereel +25.0pp)`、`#20 薄壳死斗 (-1.3pp / -2.5pp，ashrain +37.5pp vs mawbore -12.5pp)`、`#03 濒死狂振 (+5.0pp / -5.0pp，cinderlob +43.8pp)`、`#18 断桥窄道 (+0.0pp / -6.3pp，cinderlob +31.3pp)`、`#13 剥蚀护板 (+0.0pp / -7.3pp)`；当前仍最弱 2 项为 **`#07 冷膛首弹 (-13.8pp，待 #526 解耦后启用实机破盾乘数)`** 与 **`#12 远界惯性 (-14.6pp @ T1 强制开局，360 局选卡胜率已稳在 69.8%)`**。
