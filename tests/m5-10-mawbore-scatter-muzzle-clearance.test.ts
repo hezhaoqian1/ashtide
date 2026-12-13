@@ -676,6 +676,10 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
       overheatReticleLabel: ReturnType<typeof makeLabel>;
       sweepCalloutLabel: ReturnType<typeof makeLabel>;
       onboardingHintLabel: ReturnType<typeof makeLabel>;
+      renderInterp: {
+        captureBeforeTick: (state: SimState) => void;
+        getProjectilePos: (p: Projectile, alpha: number, out: { x: number; y: number }) => { x: number; y: number };
+      };
       fillDeliveryProjScratch: (p: Projectile, px: number, py: number, isRedline: boolean) => DeliveryProjectileSnapshot;
       renderWorld: (alpha: number) => void;
     };
@@ -819,18 +823,22 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
         }),
       },
       {
-        label: 'tick-0 interpolated birth volley (alpha=0.5 from turret pivot to r=34, spread=±18°)',
+        label: 'authentic tick-0 interpolated birth volley via renderInterp.captureBeforeTick (alpha=0/0.5/1, r=4.5, spread=±18°)',
         renderAlpha: 0.5,
         pellets: spreadDegs.map((deg, idx) => {
           const ang = -Math.PI / 2 + (deg * Math.PI) / 180;
+          const vx = Math.cos(ang) * 980;
+          const vy = Math.sin(ang) * 980;
+          const dt = 1 / 60;
+          // Post-step tick-0 pellet position = muzzle(0,-34) + v * FIXED_DT; captureBeforeTick before spawn makes renderInterp back-project cleanly!
           return makePellet(205 + idx, {
-            x: TURRET_X,
-            y: TURRET_Y - 34,
+            x: TURRET_X + vx * dt,
+            y: TURRET_Y - 34 + vy * dt,
             prevX: TURRET_X,
-            prevY: TURRET_Y,
-            vx: Math.cos(ang) * 980,
-            vy: Math.sin(ang) * 980,
-            radius: 6,
+            prevY: TURRET_Y - 34,
+            vx,
+            vy,
+            radius: 4.5,
           });
         }),
       },
@@ -860,7 +868,20 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
     for (const scenario of birthScenarios) {
       fxSpy.clear();
       worldSpy.clear();
-      sim.projectiles = scenario.pellets;
+      if (scenario.renderAlpha !== 1) {
+        // [R32 #3] Prime renderInterp snapshot BEFORE adding newly spawned tick-0 pellets so interpolation REALLY executes!
+        sim.projectiles = [];
+        scene.renderInterp.captureBeforeTick(sim);
+        sim.projectiles = scenario.pellets;
+        const probe = { x: 0, y: 0 };
+        scene.renderInterp.getProjectilePos(scenario.pellets[2]!, 0.5, probe);
+        expect(
+          Math.abs(probe.y - scenario.pellets[2]!.y),
+          'renderInterp MUST actively back-project tick-0 pellet at alpha=0.5 (non-vacuous interpolation)',
+        ).toBeGreaterThan(5);
+      } else {
+        sim.projectiles = scenario.pellets;
+      }
       scene.renderWorld(scenario.renderAlpha);
 
       const bkTris = fxSpy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
@@ -962,6 +983,130 @@ describe('[M5-10] breach_scatter (mawbore) birth-frame & muzzle-tail clearance',
         maxYUnclamped,
         `${label} scatter at fwd=34 stays unclamped (full fan backing reaches y=823.2)`,
       ).toBeCloseTo(TURRET_Y - 34 + SCATTER_FAN_BACKING_REAR_PX, 2);
+    }
+
+    // F. [R32 #1 P1] Continuous turret.aimAngle sweep across aimDot = 0.75 (no 10.6..21.2px teleport pop!)
+    const outerAng = (-102 * Math.PI) / 180;
+    const outerDx = Math.cos(outerAng);
+    const outerDy = Math.sin(outerAng);
+    const step1 = 980 / 60;
+    const outerPellet = makePellet(401, {
+      x: TURRET_X + outerDx * step1,
+      y: TURRET_Y - 34 + outerDy * step1,
+      vx: outerDx * 980,
+      vy: outerDy * 980,
+      radius: 4.5,
+    });
+    for (const crossDeg of [-143.41, -60.59] as const) {
+      sim.turret.aimAngle = ((crossDeg + 0.03) * Math.PI) / 180;
+      const snapA = scene.fillDeliveryProjScratch(outerPellet, outerPellet.x, outerPellet.y, true);
+      const axA = snapA.x;
+      const ayA = snapA.y;
+      sim.turret.aimAngle = ((crossDeg - 0.03) * Math.PI) / 180;
+      const snapB = scene.fillDeliveryProjScratch(outerPellet, outerPellet.x, outerPellet.y, true);
+      const jumpPx = Math.hypot(snapB.x - axA, snapB.y - ayA);
+      expect(
+        jumpPx,
+        `[R32 #1] 0.06deg aim sweep across aimDot=0.75 (${crossDeg}deg) must stay C0 continuous (< 0.5px, no teleport pop)`,
+      ).toBeLessThan(0.5);
+    }
+    // Also verify handoff boundary continuity across aimDot=0.75 at fwd ~ 75.26
+    const handoffPellet = makePellet(402, {
+      x: TURRET_X + outerDx * 42,
+      y: TURRET_Y - 34 + outerDy * 42,
+      vx: outerDx * 980,
+      vy: outerDy * 980,
+      radius: 4.5,
+    });
+    sim.turret.aimAngle = (-143.38 * Math.PI) / 180;
+    const hA = scene.fillDeliveryProjScratch(handoffPellet, handoffPellet.x, handoffPellet.y, true);
+    const hAx = hA.x;
+    const hAy = hA.y;
+    sim.turret.aimAngle = (-143.44 * Math.PI) / 180;
+    const hB = scene.fillDeliveryProjScratch(handoffPellet, handoffPellet.x, handoffPellet.y, true);
+    expect(
+      Math.hypot(hB.x - hAx, hB.y - hAy),
+      '[R32 #1] handoff boundary across aimDot=0.75 must stay C0 continuous (< 0.5px)',
+    ).toBeLessThan(0.5);
+
+    // G. [R32 #2 P1] Downrange breach_scatter pellets (fwd >= 134) MUST skip Math.cos/Math.sin & plane math completely
+    sim.turret.aimAngle = -Math.PI / 2;
+    const cosSpy = vi.spyOn(Math, 'cos');
+    const sinSpy = vi.spyOn(Math, 'sin');
+    for (const dist of [140, 260, 480, 740] as const) {
+      const drPellet = makePellet(410 + dist, {
+        x: TURRET_X + 6,
+        y: TURRET_Y - dist,
+        vx: 0,
+        vy: -980,
+        radius: 4.5,
+      });
+      const drSnap = scene.fillDeliveryProjScratch(drPellet, drPellet.x, drPellet.y, true);
+      expect(drSnap.muzzleTailClampDist).toBeUndefined();
+      expect(drSnap.y).toBe(TURRET_Y - dist);
+    }
+    expect(cosSpy, '[R32 #2] downrange breach_scatter must make 0 Math.cos calls').toHaveBeenCalledTimes(0);
+    expect(sinSpy, '[R32 #2] downrange breach_scatter must make 0 Math.sin calls').toHaveBeenCalledTimes(0);
+    cosSpy.mockRestore();
+    sinSpy.mockRestore();
+
+    // H. [R32 #4 P2] Boundary hardening: non-finite aimAngle, negative rawClamp=-5, degenerate radius (0/NaN/Infinity),
+    // and real muzzle-origin C0 continuity with actual sim radius=4.5 across s=0..80
+    for (const badAim of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+      sim.turret.aimAngle = badAim;
+      const bSnap = scene.fillDeliveryProjScratch(outerPellet, outerPellet.x, outerPellet.y, true);
+      expect(Number.isFinite(bSnap.x) && Number.isFinite(bSnap.y)).toBe(true);
+      expect(bSnap.muzzleTailClampDist).toBeDefined();
+    }
+    sim.turret.aimAngle = -Math.PI / 2;
+    for (const badRad of [0, Number.NaN, Number.POSITIVE_INFINITY] as const) {
+      const rPellet = makePellet(450, { radius: badRad });
+      const rSnap = scene.fillDeliveryProjScratch(rPellet, TURRET_X, TURRET_Y - 34, true);
+      expect(Number.isFinite(rSnap.x) && Number.isFinite(rSnap.y)).toBe(true);
+      const negSpy = new StrictWebGLSpy();
+      drawDeliveryProjectile(
+        negSpy,
+        {
+          x: TURRET_X,
+          y: 500,
+          vx: 0,
+          vy: -980,
+          radius: Number.isFinite(badRad) ? badRad : 4.5,
+          delivery: 'breach_scatter',
+          muzzleTailClampDist: -5,
+        },
+        true,
+        0.5,
+        250,
+      );
+      expect(negSpy.triangles.length).toBeGreaterThanOrEqual(6);
+      for (const t of negSpy.triangles) {
+        expect(
+          Number.isFinite(t.x0) &&
+            Number.isFinite(t.y0) &&
+            Number.isFinite(t.x1) &&
+            Number.isFinite(t.y1) &&
+            Number.isFinite(t.x2) &&
+            Number.isFinite(t.y2),
+          `negative clamp=-5 radius=${String(badRad)} finite vertices`,
+        ).toBe(true);
+      }
+    }
+    let prevMuzzleY = Infinity;
+    for (let s = 0; s <= 80; s += 2) {
+      const mp = makePellet(500 + s, {
+        x: TURRET_X + outerDx * s,
+        y: TURRET_Y - 34 + outerDy * s,
+        vx: outerDx * 980,
+        vy: outerDy * 980,
+        radius: 4.5,
+      });
+      const ms = scene.fillDeliveryProjScratch(mp, mp.x, mp.y, true);
+      if (Number.isFinite(prevMuzzleY)) {
+        expect(prevMuzzleY - ms.y, `real muzzle-origin r=4.5 s=${s} monotonic forward`).toBeGreaterThanOrEqual(-1e-6);
+        expect(prevMuzzleY - ms.y, `real muzzle-origin r=4.5 s=${s} C0 step <= 2.2px`).toBeLessThanOrEqual(2.2);
+      }
+      prevMuzzleY = ms.y;
     }
   });
 });

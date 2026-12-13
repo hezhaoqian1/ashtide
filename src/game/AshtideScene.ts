@@ -24830,7 +24830,8 @@ export class AshtideScene extends Phaser.Scene {
           const fwd = rx * dx + ry * dy;
           const lat = Math.abs(rx * -dy + ry * dx);
           if (p.delivery === 'breach_scatter') {
-            if (fwd > 0 && lat <= 26) {
+            // [R32 #2 P1] Short-circuit downrange pellets (max possible handoffFwd <= 115.04 < 124) to skip trig & plane math
+            if (fwd > 0 && fwd < 124 && lat <= 26) {
               const muzzleWallR = 38.5;
               const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
               const shardR = Math.max(4.5, safeRadius * 0.95);
@@ -24842,13 +24843,16 @@ export class AshtideScene extends Phaser.Scene {
                 const ay = Math.sin(turret.aimAngle);
                 const aimDot = dx * ax + dy * ay;
                 const aimSin = Math.abs(-dy * ax + dx * ay);
-                if (aimDot >= 0.75 && aimSin > 1e-4) {
+                if (aimDot > 0.75 && aimSin > 1e-4) {
                   const baseTurretFwd = rx * ax + ry * ay;
                   const latMargin = Math.min(22, Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1)) * aimSin;
                   const rayLag = fwd - baseTurretFwd / aimDot;
                   const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
-                  if (clearStartPlane > clearStart) {
-                    clearStart = clearStartPlane;
+                  if (clearStartPlane > clearStartRay) {
+                    // [R32 #1 P1] Smoothly blend plane-clearance excess over aimDot in [0.75, 0.85]
+                    // (100% full plane clearance up to +-31.8deg spread, zero step teleport across aimDot=0.75)
+                    const planeBlend = Math.min(1, (aimDot - 0.75) / 0.1);
+                    clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
                   }
                 }
               }
