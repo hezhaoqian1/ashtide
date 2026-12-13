@@ -19101,4 +19101,148 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.events.emit('shutdown');
     }
   });
+
+  it('67. [Commit M9] Upgrade hover/long-press detail title names owned synergy & T3 onboarding same-archetype partners cleanly with card-face parity, Batch 4 resolution, in-place cache invalidation, and 0 steady-state redraws', () => {
+    type DetailPartnerAccess = SceneTestAccess & {
+      keyboardFocusedUpgradeIndex: number;
+      touchUpgradeDetailIndex: number;
+      upgradeInputLockMs: number;
+      _upgradeCardSlots: Array<{ synergyText: { text: string; visible: boolean } }>;
+      renderOverlays: () => void;
+      renderUpgradeOverlay: (g: unknown, appliedHash?: number) => void;
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as DetailPartnerAccess;
+    try {
+      s.bannerTimerMs = 0;
+      s.sim.phase = 'upgrade';
+      s.sim.tide = 3;
+      s.sim.enableOnboardingT3Draft = true;
+      s.sim.appliedUpgrades = ['chassis-kill-vent'];
+      s.sim.activeDraftKind = 'rule_card';
+      s.upgradeInputLockMs = 0;
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-gearshift-surge',
+          name: '换档脉涌',
+          category: '炮体改造',
+          summary: '切档触发短暂爆发',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'rare',
+        },
+        {
+          id: 'chassis-quench-discharge',
+          name: '骤冷卸压弹',
+          category: '炮体改造',
+          summary: '退热释放冰爆',
+          kind: 'rule_card',
+          archetype: 'thermal',
+          rarity: 'common',
+        },
+        {
+          id: 'ballistics-ricochet-edge',
+          name: '路障跳弹',
+          category: '弹道附加',
+          summary: '弹道跳射邻敌',
+          kind: 'rule_card',
+          archetype: 'ricochet',
+          rarity: 'common',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+
+      // 1. Focusing/hovering direct synergy partner on T3 -> names Tide-1 owned card '杀烬急冷' (1:1 card-face parity)
+      s.keyboardFocusedUpgradeIndex = 0;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷');
+      expect(s._upgradeCardSlots[0]?.synergyText.visible).toBe(true);
+      expect(s._upgradeCardSlots[0]?.synergyText.text).toBe('协同');
+
+      // 2. Focusing non-synergy same-archetype card on T3 onboarding -> names owned thermal card '同系：杀烬急冷' (1:1 card-face parity)
+      s.keyboardFocusedUpgradeIndex = 1;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 骤冷卸压弹 · 同系：杀烬急冷');
+      expect(s._upgradeCardSlots[1]?.synergyText.visible).toBe(true);
+      expect(s._upgradeCardSlots[1]?.synergyText.text).toBe('同系');
+
+      // 3. Focusing unrelated card -> stays exact legacy baseline title and card-face badge stays hidden
+      s.keyboardFocusedUpgradeIndex = 2;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 路障跳弹');
+      expect(s._upgradeCardSlots[2]?.synergyText.visible).toBe(false);
+
+      // 4. Outside T3 onboarding (Tide 5 or enableOnboardingT3Draft=false):
+      //    same-archetype hides '同系' (matching card-face badge), while direct synergy STILL names partner!
+      s.sim.tide = 5;
+      s.sim.enableOnboardingT3Draft = false;
+      s.keyboardFocusedUpgradeIndex = 1;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 骤冷卸压弹');
+      expect(s._upgradeCardSlots[1]?.synergyText.visible).toBe(false);
+
+      s.keyboardFocusedUpgradeIndex = 0;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷');
+      expect(s._upgradeCardSlots[0]?.synergyText.visible).toBe(true);
+      expect(s._upgradeCardSlots[0]?.synergyText.text).toBe('协同');
+
+      // 5. Dual owned synergy partners including REAL Batch 4B-2 staged partner ('chassis-thermal-sink-tower' -> '散热导炉桩')
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'chassis-thermal-sink-tower'];
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 散热导炉桩');
+
+      // 6. In-place mutation of appliedUpgrades[0] (same length=2, same last element, same synergyMask=1)
+      //    MUST invalidate FNV-1a cache immediately and drop the removed partner name
+      s.sim.appliedUpgrades = ['ballistics-ricochet-edge', 'chassis-thermal-sink-tower'];
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：散热导炉桩');
+
+      // 7. Real touch mode + touchUpgradeDetailIndex (with pointer/aim off all cards) surfaces partner title cleanly + 0 steady-state redraws
+      s.aimX = 10;
+      s.aimY = 10;
+      s.keyboardFocusedUpgradeIndex = -1;
+      s.input.emit('pointerdown', makePointer(1, 20, 80, true, true));
+      s.input.emit('pointerup', makePointer(1, 20, 80, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.touchUpgradeDetailIndex = 0;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：散热导炉桩');
+
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let f = 0; f < 20; f += 1) {
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+
+      // 8. 1-arg direct call to renderUpgradeOverlay(g) still hashes appliedUpgrades via default param (no stale undefined===undefined hit)
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'chassis-thermal-sink-tower'];
+      s.renderUpgradeOverlay(s.overlayGfx);
+      expect(s.upgradeDetailTitle.text).toBe('精确数值 · 换档脉涌 · 协同：杀烬急冷 / 散热导炉桩');
+
+      // 9. Field-tuning draft hides detail panel completely and never leaks rule-card synergy copy
+      s.sim.activeDraftKind = 'field_tuning';
+      s.sim.upgradeChoices = [
+        {
+          id: 'tuning-damage-up',
+          name: '弹头加装',
+          category: '火力强化',
+          summary: '直伤提升',
+          kind: 'field_tuning',
+        },
+      ] as unknown as typeof s.sim.upgradeChoices;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });
