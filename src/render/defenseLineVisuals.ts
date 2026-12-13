@@ -947,7 +947,7 @@ export function drawDefenseLineProximityCue(
       continue;
     }
     const minTipY = Math.min(maxTipY, minWingY + chevH);
-    const tipY = safeClamp(defenseLineY - 9.4 - 0.8 * clutch + bobY, minTipY, maxTipY);
+    const tipY = safeClamp(defenseLineY - 9.2 + bobY, minTipY, maxTipY);
     const maxWingY = tipY - 2;
     if (maxWingY < minWingY) {
       continue;
@@ -959,6 +959,31 @@ export function drawDefenseLineProximityCue(
 
     const bkHalfW = chevHalfW + 1.0;
     const bkWingY = tipY - (bkHalfW / chevHalfW) * (tipY - wingY);
+
+    // Seat the high-contrast clutch apex cap strictly inside the upper V-pocket (y <= tipY - botClear)
+    // so ALL 4 corners stay covered by BOTH WebGL dark backing triangles AND Canvas2D butt-capped V strokes
+    // with zero extra Canvas2D-only backing rects (exact WebGL/Canvas2D rect parity).
+    const apexBotClear = 0.45;
+    let apexCapW = 0;
+    let apexCapH = 0;
+    let hasApexCap = false;
+    if (clutch > 0) {
+      const actualH = tipY - wingY;
+      const actualSlope = actualH / chevHalfW;
+      const actualBkVt = (bkLineW * 0.5 * Math.hypot(chevHalfW, actualH)) / chevHalfW;
+      const maxSafeCapH = Math.min(
+        actualBkVt - apexBotClear - 0.5,
+        actualH * 0.78 - apexBotClear,
+      );
+      apexCapH = Math.min(1.8 + 0.4 * clutch, Math.max(0, maxSafeCapH));
+      const maxSafeHalfCapW = Math.max(
+        0,
+        (actualBkVt + apexBotClear - 0.5) / Math.max(0.5, actualSlope),
+      );
+      apexCapW = Math.min(3.2 + 1.4 * clutch, chevHalfW * 0.85, maxSafeHalfCapW * 2);
+      hasApexCap = apexCapW >= 2.0 && apexCapH >= 1.6;
+    }
+
     for (let pass = 0; pass < 2; pass += 1) {
       const isBack = pass === 0;
       const lineW = isBack ? bkLineW : fgLineW;
@@ -988,49 +1013,39 @@ export function drawDefenseLineProximityCue(
       }
     }
 
-    // High-contrast clutch apex cap seated strictly inside the dark-backed (0x0d1015) chevron apex
-    // (exact WebGL & Canvas2D fillRect parity, guarded by canEmitDefenseLineRect, 0 orphan fillStyle)
-    if (clutch > 0) {
-      const actualSlope = (tipY - wingY) / chevHalfW;
-      const actualBkVt = (bkLineW * 0.5 * Math.hypot(chevHalfW, tipY - wingY)) / chevHalfW;
-      const capH = Math.min(2.4 + 0.8 * clutch, Math.max(0, actualBkVt * 0.72));
-      const maxSafeHalfCapW = Math.max(
-        0,
-        (actualBkVt - capH * 0.5 - 0.5) / Math.max(0.5, actualSlope),
-      );
-      const capW = Math.min(3.2 + 1.4 * clutch, chevHalfW * 0.85, maxSafeHalfCapW * 2);
-      if (capW >= 2.0 && capH >= 1.6) {
-        const apexColor =
-          tone.effectiveFlash > 0
-            ? lerpHexColor(
-                DEFENSE_LINE_APEX_CAP_STEADY_HEX,
-                DEFENSE_LINE_APEX_CAP_FLASH_HEX,
-                tone.effectiveFlash,
-              )
-            : DEFENSE_LINE_APEX_CAP_STEADY_HEX;
-        let styledApex = false;
-        const capTop = safeClamp(tipY - capH * 0.5, clipMinY, chevronMaxY);
-        const capBot = safeClamp(tipY + capH * 0.5, clipMinY, chevronMaxY);
-        const clampedCapH = capBot - capTop;
-        for (let k = 0; k < chevronCount; k += 1) {
-          const cx =
-            chevronCount === 1
-              ? segCenterX
-              : chevronCount === 2
-                ? k === 0
-                  ? segCenterX - spread
-                  : segCenterX + spread
-                : segCenterX + (k - 1) * spread;
-          const capLeft = safeClamp(cx - capW * 0.5, clipMinX, clipMaxX);
-          const capRight = safeClamp(cx + capW * 0.5, clipMinX, clipMaxX);
-          const clampedCapW = capRight - capLeft;
-          if (canEmitDefenseLineRect(capLeft, capTop, clampedCapW, clampedCapH, useWebGL)) {
-            if (!styledApex) {
-              g.fillStyle(apexColor, tone.fgAlpha);
-              styledApex = true;
-            }
-            g.fillRect(capLeft, capTop, clampedCapW, clampedCapH);
+    // High-contrast clutch apex cap seated strictly inside the upper V-pocket (y in [tipY - topOff, tipY - botClear])
+    // so both WebGL backing triangles and Canvas2D butt-capped 0x0d1015 strokes enclose all 4 corners.
+    if (hasApexCap) {
+      const apexColor =
+        tone.effectiveFlash > 0
+          ? lerpHexColor(
+              DEFENSE_LINE_APEX_CAP_STEADY_HEX,
+              DEFENSE_LINE_APEX_CAP_FLASH_HEX,
+              tone.effectiveFlash,
+            )
+          : DEFENSE_LINE_APEX_CAP_STEADY_HEX;
+      let styledApex = false;
+      const apexTop = safeClamp(tipY - apexBotClear - apexCapH, clipMinY, chevronMaxY);
+      const apexBot = safeClamp(tipY - apexBotClear, clipMinY, chevronMaxY);
+      const clampedCapH = apexBot - apexTop;
+      for (let k = 0; k < chevronCount; k += 1) {
+        const cx =
+          chevronCount === 1
+            ? segCenterX
+            : chevronCount === 2
+              ? k === 0
+                ? segCenterX - spread
+                : segCenterX + spread
+              : segCenterX + (k - 1) * spread;
+        const capLeft = safeClamp(cx - apexCapW * 0.5, clipMinX, clipMaxX);
+        const capRight = safeClamp(cx + apexCapW * 0.5, clipMinX, clipMaxX);
+        const clampedCapW = capRight - capLeft;
+        if (canEmitDefenseLineRect(capLeft, apexTop, clampedCapW, clampedCapH, useWebGL)) {
+          if (!styledApex) {
+            g.fillStyle(apexColor, tone.fgAlpha);
+            styledApex = true;
           }
+          g.fillRect(capLeft, apexTop, clampedCapW, clampedCapH);
         }
       }
     }

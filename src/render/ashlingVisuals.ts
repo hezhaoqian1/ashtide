@@ -1581,6 +1581,9 @@ function fillStyledTriFast(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    (!alreadyStyled && typeof g.fillStyle !== 'function') ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
     !isSafeAshlingClipVertex(x0) ||
@@ -1614,11 +1617,18 @@ function fillStyledTriFast(
         alreadyStyled,
       );
     }
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
     g.fillTriangle(x0, y0, x1, y1, x2, y2);
     return true;
+  }
+  if (!hasCanvas2DPathMethods(g)) {
+    return false;
   }
   if (clipBounds !== undefined) {
     return fillClippedStyledTriangleCanvas2D(
@@ -1637,6 +1647,10 @@ function fillStyledTriFast(
       alpha,
       alreadyStyled,
     );
+  }
+  const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+  if (!(Math.abs(area2) > 1e-6)) {
+    return false;
   }
   if (!alreadyStyled) {
     g.fillStyle(color, alpha);
@@ -7745,7 +7759,16 @@ export function drawCinderBroodDetailOverlay(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !asher ||
+    typeof asher !== 'object' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0
+  ) {
     return;
   }
   if (clipBounds !== undefined) {
@@ -9289,7 +9312,14 @@ export function drawFissionEliteImminentSplitTelegraph(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0
+  ) {
     return;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -9324,14 +9354,34 @@ export function drawFissionEliteImminentSplitTelegraph(
   const bkNotchX = fgNotchX - 1.95;
   const bkArmH = fgArmH + 2.75;
 
-  if (
-    clipBounds !== undefined &&
-    (cx + bkTipX <= clipBounds.minX ||
-      cx - bkTipX >= clipBounds.maxX ||
-      midY + bkArmH <= clipBounds.minY ||
-      midY - bkArmH >= clipBounds.maxY)
-  ) {
-    return;
+  // Per-side exact Pass-1 foreground clip bitmask (0-alloc):
+  // emit Pass-0 obsidian backing for side `side` IFF that side's Pass-1 foreground chevron survives `clipBounds`.
+  let fgSideMask = 3;
+  if (clipBounds !== undefined) {
+    if (
+      cx + fgTipX <= clipBounds.minX ||
+      cx - fgTipX >= clipBounds.maxX ||
+      midY + fgArmH <= clipBounds.minY ||
+      midY - fgArmH >= clipBounds.maxY
+    ) {
+      return;
+    }
+    fgSideMask = 0;
+    for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+      const side = sideIdx === 0 ? -1 : 1;
+      const fTipX = cx + side * fgTipX;
+      const fBaseX = cx + side * fgBaseX;
+      const fNotchX = cx + side * fgNotchX;
+      if (
+        triSurvivesClipBounds(fTipX, midY, fBaseX, midY - fgArmH, fNotchX, midY, clipBounds) ||
+        triSurvivesClipBounds(fTipX, midY, fNotchX, midY, fBaseX, midY + fgArmH, clipBounds)
+      ) {
+        fgSideMask |= 1 << sideIdx;
+      }
+    }
+    if (fgSideMask === 0) {
+      return;
+    }
   }
 
   const backAlpha = clamp(0.9 + 0.06 * effFlash, 0.9, 0.96);
@@ -9345,9 +9395,13 @@ export function drawFissionEliteImminentSplitTelegraph(
       : FISSION_IMMINENT_SPLIT_STEADY_HEX;
   const fgAlpha = clamp(0.95 + (0.025 + 0.025 * pulse01) * effFlash, 0.95, 1);
 
-  // Pass-0: Deep obsidian chevron backing (strictly before Pass-1, lazy batched fillStyle)
+  // Pass-0: Deep obsidian chevron backing (strictly before Pass-1, lazy batched fillStyle, gated by fgSideMask)
   let pass0Styled = false;
-  for (let side = -1; side <= 1; side += 2) {
+  for (let sideIdx = 0; sideIdx < 2; sideIdx += 1) {
+    if ((fgSideMask & (1 << sideIdx)) === 0) {
+      continue;
+    }
+    const side = sideIdx === 0 ? -1 : 1;
     const tipX = cx + side * bkTipX;
     const baseX = cx + side * bkBaseX;
     const notchX = cx + side * bkNotchX;
@@ -9515,6 +9569,8 @@ export function drawBastionEliteShieldCrackOverlay(
   reducedMotion = false,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(shieldCy) ||
     !Number.isFinite(shieldRadius) ||
@@ -9955,7 +10011,14 @@ export function drawSurgeEliteRushWakeOverlay(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0
+  ) {
     return;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -10271,6 +10334,8 @@ export function drawAshlingEliteAffixSigil(
   fissionImminentSplit = false,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(r) ||

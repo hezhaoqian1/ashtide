@@ -866,8 +866,18 @@ function emitTriangle(
       !Number.isFinite(x1) ||
       !Number.isFinite(y1) ||
       !Number.isFinite(x2) ||
-      !Number.isFinite(y2)
+      !Number.isFinite(y2) ||
+      Math.abs(x0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(y0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(x1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(y1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(x2) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(y2) > MAX_SAFE_TURRET_CLIP_VERTEX
     ) {
+      return;
+    }
+    const area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
       return;
     }
     if (pendingStyleActive) {
@@ -3273,6 +3283,34 @@ function emitMuzzleQuad(
     emitClippedConvexPolyCanvas2D(fx, MUZZLE_CLIP_BUF_A, 4);
     return;
   }
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x3) ||
+    !Number.isFinite(y3) ||
+    Math.abs(x0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(x1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(x2) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y2) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(x3) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y3) > MAX_SAFE_TURRET_CLIP_VERTEX
+  ) {
+    return;
+  }
+  const quadArea2 =
+    (x1 - x0) * (y2 - y0) -
+    (y1 - y0) * (x2 - x0) +
+    (x2 - x0) * (y3 - y0) -
+    (y2 - y0) * (x3 - x0);
+  if (!(Math.abs(quadArea2) > 1e-6)) {
+    return;
+  }
   flushPendingMuzzleFillStyle(fx);
   fx.beginPath!();
   fx.moveTo!(x0, y0);
@@ -3441,6 +3479,74 @@ function emitMuzzleArcStrip(
       pOutX = nOutX;
       pOutY = nOutY;
     }
+    return;
+  }
+
+  // Validate safe finite vertices and non-zero shifted-origin shoelace area before committing fillStyle (WebGL parity)
+  let firstX = 0;
+  let firstY = 0;
+  let prevDx = 0;
+  let prevDy = 0;
+  let stripArea2 = 0;
+  let hasPrev = false;
+  for (let i = 0; i < count; i += 1) {
+    const off = i * 4;
+    const c = lut[off]!;
+    const s = lut[off + 1]!;
+    const rOut = lut[off + 3]! * scale + padPx;
+    const ox = hasPad ? (i === 0 ? -startTanX : i === count - 1 ? endTanX : 0) : 0;
+    const oy = hasPad ? (i === 0 ? -startTanY : i === count - 1 ? endTanY : 0) : 0;
+    const wx = cx + (cos * c + perpX * s) * rOut + ox;
+    const wy = cy + (sin * c + perpY * s) * rOut + oy;
+    if (
+      !Number.isFinite(wx) ||
+      !Number.isFinite(wy) ||
+      Math.abs(wx) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(wy) > MAX_SAFE_TURRET_CLIP_VERTEX
+    ) {
+      return;
+    }
+    if (i === 0) {
+      firstX = wx;
+      firstY = wy;
+    } else {
+      const dx = wx - firstX;
+      const dy = wy - firstY;
+      if (hasPrev) {
+        stripArea2 += prevDx * dy - prevDy * dx;
+      }
+      prevDx = dx;
+      prevDy = dy;
+      hasPrev = true;
+    }
+  }
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const off = i * 4;
+    const c = lut[off]!;
+    const s = lut[off + 1]!;
+    const rIn = hasPad ? Math.max(0, lut[off + 2]! * scale - padPx) : lut[off + 2]! * scale;
+    const ox = hasPad ? (i === 0 ? -startTanX : i === count - 1 ? endTanX : 0) : 0;
+    const oy = hasPad ? (i === 0 ? -startTanY : i === count - 1 ? endTanY : 0) : 0;
+    const wx = cx + (cos * c + perpX * s) * rIn + ox;
+    const wy = cy + (sin * c + perpY * s) * rIn + oy;
+    if (
+      !Number.isFinite(wx) ||
+      !Number.isFinite(wy) ||
+      Math.abs(wx) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(wy) > MAX_SAFE_TURRET_CLIP_VERTEX
+    ) {
+      return;
+    }
+    const dx = wx - firstX;
+    const dy = wy - firstY;
+    if (hasPrev) {
+      stripArea2 += prevDx * dy - prevDy * dx;
+    }
+    prevDx = dx;
+    prevDy = dy;
+    hasPrev = true;
+  }
+  if (!(Math.abs(stripArea2) > 1e-6)) {
     return;
   }
 
